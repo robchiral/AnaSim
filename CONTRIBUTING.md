@@ -34,7 +34,7 @@ Each type of change also needs the checks below.
 | Change | Relevant checks |
 |--------|-----------------|
 | Physiology, pharmacology, or ventilation | `pytest -m "invariant or clinical" -q`, `python -m tests.intubation_replays`, and tests of the affected subsystem at several step sizes |
-| Browser commands or state fields | `tests/test_web.py`, `tests/test_state_semantics.py`, and local and hosted browser previews |
+| Browser commands or state fields | `tests/test_web.py`, `tests/test_core_engine.py`, and local and hosted browser previews |
 | Settings controls or monitor display | `node --test tests/test_*.mjs` and browser checks |
 | Cases | `tests/test_scenarios.py`, `tests/test_case_runtime.py`, and complete browser runs of the changed case in both modes |
 | Local server | `tests/test_local.py` in native Python |
@@ -52,8 +52,9 @@ a `ScenarioSpec` in the [registry](anasim/scenarios/__init__.py). Use
 (TCI).
 
 Add the browser commands that complete each guided step to
-`SCENARIO_WALKTHROUGHS` in `tests/test_scenarios.py`. The test runs them with
-TCI enabled and disabled and requires every debrief outcome.
+`SCENARIO_WALKTHROUGHS` in `tests/test_scenarios.py`. The test runs each
+walkthrough in manual mode (and with TCI enabled for TCI-applicable cases) and
+requires every debrief outcome.
 
 ## Interface changes
 

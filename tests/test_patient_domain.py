@@ -92,15 +92,11 @@ def test_supported_patient_boundaries_run_through_integrated_model():
         assert engine.state.bis < baseline.bis
 
 
-def test_opioid_regimen_changes_propofol_exposure():
-    patient = Patient()
-    concentrations = []
-    for concomitant_opioids in (False, True):
-        config = SimulationConfig(mode="awake", dt=0.5, concomitant_opioids=concomitant_opioids, rng_seed=1)
-        engine, baseline = _run(patient, config, (("Propofol", 1.5 * patient.weight),), duration_s=60.0)
-        assert engine.state.bis < baseline.bis
-        concentrations.append(engine.state.propofol_cp)
-    assert concentrations[1] > concentrations[0]
+def test_opioid_regimen_changes_propofol_exposure(engine_factory):
+    no_opioids = engine_factory(config=SimulationConfig(mode="awake", concomitant_opioids=False, rng_seed=1))
+    with_opioids = engine_factory(config=SimulationConfig(mode="awake", concomitant_opioids=True, rng_seed=1))
+    assert with_opioids.pk["propofol"].v3 < no_opioids.pk["propofol"].v3
+    assert with_opioids.pk["propofol"].cl1 < no_opioids.pk["propofol"].cl1
 
 
 def test_invalid_patient_values_are_rejected():
@@ -139,13 +135,20 @@ def test_invalid_patient_values_are_rejected():
             Patient(**patient_kwargs)
 
 
-def test_invalid_simulation_config_is_rejected():
-    invalid_values = (
+def test_invalid_simulation_config_is_rejected(engine_factory):
+    invalid_values: tuple[tuple[dict[str, Any], str], ...] = (
         ({"dt": float("nan")}, "dt"),
+        ({"dt": 2.5}, "dt"),
         ({"concomitant_opioids": "false"}, "concomitant_opioids"),
         ({"sevoflurane_enabled": "false"}, "sevoflurane_enabled"),
+        ({"arterial_line_enabled": "no"}, "arterial_line_enabled"),
         ({"maint_type": "balanced", "sevoflurane_enabled": False}, "sevoflurane_enabled"),
+        ({"maintenance_fluid_ml_hr": -10.0}, "maintenance_fluid_ml_hr"),
     )
     for config_kwargs, field_name in invalid_values:
         with pytest.raises(ValueError, match=field_name):
             SimulationConfig(**config_kwargs)
+
+    engine = engine_factory(start=True)
+    with pytest.raises(ValueError):
+        engine.set_continuous_fluid_rate(-5.0)

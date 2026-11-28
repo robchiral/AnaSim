@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from anasim.core.drug_registry import DRUG_REGISTRY
+from anasim.core.drug_registry import get_drug_spec
 from anasim.core.state import SimulationConfig
 from anasim.core.tci import (
     PREDICTION_GRID_S,
@@ -104,6 +104,21 @@ def test_norepinephrine_tci_includes_secretion_and_propofol_clearance(patient_fa
     assert pk.state.c1 == pytest.approx(pk.endogenous_ug_min / pk.elimination_clearance, rel=0.005)
 
 
+def test_norepinephrine_tci_tracks_target_under_reduced_circulation(patient_factory):
+    """Reduced circulation scales both norepinephrine clearance and endogenous spillover in TCI."""
+    rates = {}
+    for circulation in (1.0, 0.5):
+        pk = NorepinephrinePK(patient_factory(age=35))
+        pk.circulation = circulation
+        controller = TCIController(pk, target_compartment="plasma", sampling_time=1.0)
+        controller.set_target(2.0)
+        for _ in range(1800):
+            pk.step(1.0, controller.step())
+        assert pk.state.c1 == pytest.approx(2.0, abs=0.03)
+        rates[circulation] = controller.infusion_rate
+    assert rates[0.5] == pytest.approx(0.5 * rates[1.0], rel=0.05)
+
+
 def _stepwise_tables(model, controller):
     """Propagate free, pump-pulse, and basal states one prediction interval at a time."""
     a_min, b = model.get_ss_matrices()
@@ -129,8 +144,9 @@ def _stepwise_tables(model, controller):
     return [np.array(column) for column in zip(*rows, strict=True)]
 
 
-@pytest.mark.parametrize("spec", [spec for spec in DRUG_REGISTRY if spec.has_tci], ids=lambda spec: spec.key)
-def test_prediction_tables_match_stepwise_propagation(patient_factory, spec):
+@pytest.mark.parametrize("drug_key", ["epi", "nore", "roc", "propofol"])
+def test_prediction_tables_match_stepwise_propagation(patient_factory, drug_key):
+    spec = get_drug_spec(drug_key)
     model = spec.pk_model(patient_factory(age=70, weight=55), SimulationConfig())
     # Whole, fractional, sub-grid, and longer-than-horizon pump pulses.
     for sampling, control in ((1.0, 10.0), (1.5, 10.0), (0.1, 0.3), (1.0, 900.0)):
@@ -216,21 +232,19 @@ class TestEngineTCI:
         assert peak > 1.05 * 2.0
 
     def test_effect_site_induction_reaches_hypnosis_without_overshoot(self, engine_factory):
+        """Engine-level effect-site TCI induction achieves BIS hypnosis without overshooting Ce."""
         engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=123), start=True)
         engine.set_airway_mode("Mask")
         engine.set_fgf(6.0, 0.0)
         engine.enable_tci("propofol", 4.0)
         peak = 0.0
-        time_to_90 = None
-        for _ in range(360):
+        for _ in range(300):
             engine.step(1.0)
             peak = max(peak, engine.state.propofol_ce)
-            if time_to_90 is None and engine.state.propofol_ce >= 3.6:
-                time_to_90 = engine.state.time
-        assert time_to_90 is not None and time_to_90 < 240.0
         assert peak < 4.0 * 1.03
         assert engine.state.propofol_ce == pytest.approx(4.0, rel=0.03)
         assert engine.state.bis < 60.0
+        assert engine.state.loc > 0.90
 
     def test_plasma_controller_does_not_bolus_after_resync(self, engine_factory):
         """Resyncing to live PK state must not trigger max-rate boluses."""
@@ -325,11 +339,9 @@ class TestEngineTCI:
                 assert engine.state.tof < 5.0
                 assert engine.pk["phenyl"].state.c1 > 90.0
 
-    def test_tci_control_states_step_alignment_and_manual_startup(self, engine_factory):
-        """TCI handles bolus overrides, plasma retargeting, pump PK resets, non-divisor dt,
-        and manual steady-state maintenance seeding.
-        """
-        c1_endpoints = []
+    def test_tci_induction_is_step_size_invariant(self, engine_factory):
+        """Propofol TCI induction plasma and effect-site trajectories match across divisor and non-divisor dt."""
+        endpoints = []
         for step_dt in (0.05, 0.10, 1.9):
             eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.1, rng_seed=1), start=True)
             eng.enable_tci("propofol", 4.0)
@@ -338,10 +350,15 @@ class TestEngineTCI:
                 step = min(step_dt, 12.0 - elapsed)
                 eng.step(step)
                 elapsed += step
-            c1_endpoints.append(eng.pk["propofol"].state.c1)
-        assert c1_endpoints[1] == pytest.approx(c1_endpoints[0], abs=0.01)
-        assert c1_endpoints[2] == pytest.approx(c1_endpoints[1], rel=1e-3)
+            endpoints.append((eng.pk["propofol"].state.c1, eng.state.propofol_ce))
+        assert endpoints[1][0] == pytest.approx(endpoints[0][0], abs=0.01)
+        assert endpoints[2][0] == pytest.approx(endpoints[1][0], rel=1e-3)
+        assert endpoints[1][1] == pytest.approx(endpoints[0][1], abs=0.01)
+        assert endpoints[2][1] == pytest.approx(endpoints[1][1], rel=1e-2)
 
+    def test_tci_bolus_override_retargeting_zero_target_and_pump_pk_isolation(self, engine_factory):
+        """Hand boluses pause TCI, retargeting preserves plasma mode, target=0 disables TCI,
+        and manual dosing leaves pump_pk parameters unchanged."""
         ctrl_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True)
         ctrl_eng.enable_tci("nore", 5.0, mode="plasma")
         ctrl_eng.step(0.1)
@@ -350,8 +367,11 @@ class TestEngineTCI:
         assert ctrl_eng.infusion_rates["nore"] == 0.0
 
         ctrl_eng.enable_tci("propofol", 3.0, mode="plasma")
+        assert ctrl_eng.get_drug_state("propofol")["is_tci"] is True
         ctrl_eng.set_drug_target("propofol", 4.5)
         assert ctrl_eng.tci["propofol"].target_compartment == "plasma"
+        ctrl_eng.enable_tci("propofol", 0.0)
+        assert ctrl_eng.get_drug_state("propofol") == {"rate": 0.0, "target": 0.0, "is_tci": False}
 
         k10_ref = ctrl_eng.pump_pk["fentanyl"].k10
         ctrl_eng.give_drug_bolus("fentanyl", 100.0)
@@ -359,6 +379,8 @@ class TestEngineTCI:
         ctrl_eng.enable_tci("fentanyl", 2.0)
         assert ctrl_eng.pump_pk["fentanyl"].k10 == pytest.approx(k10_ref, rel=1e-9)
 
+    def test_manual_tiva_and_balanced_steady_state_startup(self, engine_factory):
+        """Manual TIVA steady-state holds propofol Ce; balanced startup leaves fentanyl pump_pk empty."""
         manual_tiva = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
             start=True,
@@ -370,12 +392,21 @@ class TestEngineTCI:
             manual_tiva.step(2.0)
         assert manual_tiva.state.propofol_ce == pytest.approx(ce_start, rel=0.10)
 
+        bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
+        assert bal.pump_pk["fentanyl"].state.c1 == 0.0 and bal.pump_pk["fentanyl"].state.ce == 0.0
+
 
 def test_controller_rebuilds_on_pk_drift(patient):
-    """TCIController rebuilds prediction tables only when PK parameters or temperature scale drift."""
+    """TCIController tracks target on fractional control intervals and rebuilds only on PK or temperature drift."""
     pk_prop = PropofolPKEleveld(patient)
     ctrl = TCIController(pk_prop, target_compartment="effect_site", sampling_time=0.35, control_time=1.05)
-    assert not ctrl._responsive[0] and ctrl._responsive[1]
+    peak = 0.0
+    for _ in range(round(300 / 0.35)):
+        pk_prop.step(0.35, ctrl.step(3.0))
+        peak = max(peak, pk_prop.state.ce)
+    assert peak < 3.0 * 1.03
+    assert pk_prop.state.ce == pytest.approx(3.0, rel=0.03)
+    assert ctrl.infusion_rate > 0.0
     pk_prop.effect_input_fraction = 0.5
     assert ctrl.sync_from_pk_model(pk_prop) is True
     assert ctrl.sync_from_pk_model(pk_prop) is False

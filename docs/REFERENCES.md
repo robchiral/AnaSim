@@ -240,6 +240,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Herbstreit et al. (2009). *Anesthesiology*. [Residual block and pharyngeal closing pressure](https://pubmed.ncbi.nlm.nih.gov/19417617/).
 - Herbstreit et al. (2010). *Anesthesiology*. [Neostigmine impairment of upper-airway dilator function after recovery from neuromuscular block](https://pubmed.ncbi.nlm.nih.gov/20980910/).
 - Cronnelly et al. (1979). *Anesthesiology*. [Neostigmine pharmacokinetics in normal and anephric patients](https://pubmed.ncbi.nlm.nih.gov/382915/).
+- Sunew and Hicks (1978). *Anesthesiology*. [Neostigmine and pyridostigmine effects on succinylcholine duration and pseudocholinesterase activity](https://pubmed.ncbi.nlm.nih.gov/686441/).
+- Bishop and Hornbein (1983). *Anesthesiology*. [Prolonged succinylcholine effect after neostigmine and pyridostigmine in renal failure](https://pubmed.ncbi.nlm.nih.gov/6340560/).
+- Fleming et al. (1996). *Br J Anaesth*. [Succinylcholine duration after vecuronium reversal by edrophonium, pyridostigmine, or neostigmine](https://pubmed.ncbi.nlm.nih.gov/8942334/).
 - Kirkegaard et al. (2002). *Anesthesiology*. [Neostigmine reversal time from tactile train-of-four counts](https://pubmed.ncbi.nlm.nih.gov/11753000/).
 - Jones et al. (2008). *Anesthesiology*. [Sugammadex versus neostigmine for reversal of profound rocuronium block](https://pubmed.ncbi.nlm.nih.gov/18946293/).
 - Blobner et al. (2010). *Eur J Anaesthesiol*. [Sugammadex versus neostigmine for reversal of moderate rocuronium block](https://pubmed.ncbi.nlm.nih.gov/20683334/).
@@ -467,6 +470,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Li et al. (2012). *Crit Care*. [Diuretic effects of esmolol and phenylephrine during intravenous anesthesia](https://pubmed.ncbi.nlm.nih.gov/22289281/).
 - Philbin and Coggins (1978). *Anesthesiology*. [Antidiuretic hormone during anesthesia and cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/686433/).
 - Scheingraber et al. (1999). *Anesthesiology*. [Hyperchloremic acidosis after rapid saline infusion](https://pubmed.ncbi.nlm.nih.gov/10319771/).
+- Hadimioglu et al. (2008). *Anesth Analg*. [Crystalloid solutions and acid-base balance during kidney transplantation](https://pubmed.ncbi.nlm.nih.gov/18635497/).
+- Davies et al. (2011). *Crit Care*. [Plasma acetate and gluconate profiles during Plasma-Lyte 148 cardiopulmonary bypass priming](https://pubmed.ncbi.nlm.nih.gov/21235742/).
+- Weinberg et al. (2015). *Minerva Anestesiol*. [Plasma-Lyte 148 versus Hartmann's solution during major liver resection](https://pubmed.ncbi.nlm.nih.gov/25407026/).
+- Weinberg et al. (2018). *Perfusion*. [Plasma-Lyte 148 versus Hartmann's solution for cardiopulmonary bypass pump prime](https://pubmed.ncbi.nlm.nih.gov/29144182/).
+- Chaussard et al. (2020). *J Appl Physiol (1985)*. [Ringer's lactate versus Plasma-Lyte resuscitation in critically ill burn patients](https://pubmed.ncbi.nlm.nih.gov/32027547/).
 - Kahn et al. (1979). *Anesth Analg*. [Ionized calcium, citrate, and pH during massive transfusion](https://pubmed.ncbi.nlm.nih.gov/36816/).
 - Kramer et al. (2003). *Crit Care Med*. [Citrate PK in critically ill patients](https://pubmed.ncbi.nlm.nih.gov/14530750/).
 - Ludbrook and Wynn (1958). *Br Med J*. [Citrate intoxication during hypothermia](https://pubmed.ncbi.nlm.nih.gov/13572825/).
@@ -725,8 +733,13 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Hiraoka et al. (2004). *Clin Pharmacol Ther*. [Unbound propofol concentrations during CPB hemodilution](https://pubmed.ncbi.nlm.nih.gov/15060510/).
 - Michelsen et al. (2001). *Anesth Analg*. [Remifentanil pharmacokinetics during hypothermic CPB](https://pubmed.ncbi.nlm.nih.gov/11682375/).
 - Mathew et al. (2001). *J Clin Anesth*. [Hypothermia and Bispectral Index during CPB](https://pubmed.ncbi.nlm.nih.gov/11435056/).
+- Wiesenack et al. (2002). *Anesthesiology*. [In vivo isoflurane uptake and elimination across membrane oxygenators during CPB](https://pubmed.ncbi.nlm.nih.gov/12131114/).
+- Philipp et al. (2002). *Perfusion*. [Isoflurane transfer limitations across plasma-tight diffusion membrane oxygenators during CPB](https://pubmed.ncbi.nlm.nih.gov/12017384/).
 - Prasser et al. (2008). *Eur J Anaesthesiol*. [Sevoflurane elimination across plasma-tight versus conventional oxygenators](https://pubmed.ncbi.nlm.nih.gov/17655810/).
 - Nitzschke et al. (2013). *Br J Anaesth*. [Sevoflurane plasma concentration during oxygenator delivery on CPB](https://pubmed.ncbi.nlm.nih.gov/23462192/).
+- Rand et al. (2018). *J Artif Organs*. [Inhalative isoflurane sedation with small tidal volumes during venovenous ECMO](https://pubmed.ncbi.nlm.nih.gov/29508167/).
+- Scherer et al. (2020). *Crit Care Explor*. [Isoflurane sedation during venoarterial ECMO for cardiogenic shock](https://pubmed.ncbi.nlm.nih.gov/32259109/).
+- Morales Castro et al. (2026). *Eur J Drug Metab Pharmacokinet*. [Ex vivo sevoflurane kinetics across extracorporeal membrane oxygenators](https://pubmed.ncbi.nlm.nih.gov/42096041/).
 - Shekar et al. (2012). *Crit Care*. [Drug sequestration in whole-blood ECMO circuits](https://pubmed.ncbi.nlm.nih.gov/23068416/).
 - Morales Castro et al. (2025). *Ann Am Thorac Soc*. [Propofol and fentanyl PK/PD during venovenous ECMO](https://pubmed.ncbi.nlm.nih.gov/39383576/).
 - Lee et al. (2015). *Clin Toxicol (Phila)*. [Lipid emulsion agglutination and circuit thrombosis during extracorporeal life support](https://pubmed.ncbi.nlm.nih.gov/25634667/).
@@ -747,6 +760,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Meng et al. (2003). *J Trauma*. [Effects of temperature and pH on coagulation factor activity and thrombin generation](https://pubmed.ncbi.nlm.nih.gov/14608161/).
 - Ternström et al. (2010). *Thromb Res*. [Plasma coagulation factors and platelet counts during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/20580414/).
 - Harker et al. (1980). *Blood*. [Mechanism of abnormal bleeding in patients undergoing cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/6448643/).
+- Schöchl et al. (2010). *Crit Care*. [ROTEM-guided fibrinogen concentrate and prothrombin complex concentrate in major trauma](https://pubmed.ncbi.nlm.nih.gov/20374650/).
+- Haas et al. (2012). *Br J Anaesth*. [Comparison of ROTEM with standard coagulation tests in pediatric surgery](https://pubmed.ncbi.nlm.nih.gov/22086509/).
+- Weber et al. (2012). *Anesthesiology*. [Randomized trial of point-of-care ROTEM guidance in coagulopathic cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/22914710/).
+- Whiting and DiNardo (2014). *Am J Hematol*. [TEG and ROTEM viscoelastic hemostatic technology and clinical applications](https://pubmed.ncbi.nlm.nih.gov/24123050/).
+- Baksaas-Aasen et al. (2021). *Intensive Care Med*. [Viscoelastic hemostatic assay augmented protocols in major trauma hemorrhage (ITACTIC)](https://pubmed.ncbi.nlm.nih.gov/33048195/).
 
 ## Airway, thoracic, and embolic crises
 

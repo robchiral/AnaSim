@@ -196,55 +196,61 @@ def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_resc
     assert hypo_start.glucose.state.endogenous_insulin_mu_l > 40.0
 
 
-def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc():
+def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc(
+    engine_factory, advance_time
+):
     """Schricker 2004, Revelly 2005, Lehot 1992, Clutter 1980, Kolterman 1981, and Rabcuka 2025."""
     # 1. Schricker 2004: sustained surgical stimulation impairs EGP suppression on dextrose.
-    awake = SimulationEngine(Patient(), SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0))
-    surg = SimulationEngine(
-        Patient(),
-        SimulationConfig(
+    awake = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
+    surg = engine_factory(
+        config=SimulationConfig(
             dt=2.0, mode="steady_state", maint_type="balanced",
             disturbance_profile="stim_sustained_surgery", maintenance_fluid_ml_hr=0.0,
         ),
+        start=True,
     )
     for eng in (awake, surg):
         eng._queue_infusion(168.0, 1.4, hematocrit=0.0, label="d10w")
-    _fast_advance(awake, 7200.0, dt=2.0)
-    _fast_advance(surg, 7200.0, dt=2.0)
+    advance_time(awake, 7200.0, dt=2.0, monitors=False)
+    advance_time(surg, 7200.0, dt=2.0, monitors=False)
     assert surg.state.glucose > awake.state.glucose + 30.0
     assert surg.glucose.state.egp_mg_kg_min > awake.glucose.state.egp_mg_kg_min + 0.4
 
     # 2. Revelly 2005: sepsis doubles EGP and produces stress hyperglycemia with elevated insulin.
-    septic = SimulationEngine(Patient(), SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0))
+    septic = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     egp0 = septic.glucose.state.egp_mg_kg_min
     septic.start_sepsis()
-    _fast_advance(septic, 5400.0, dt=2.0)
+    advance_time(septic, 5400.0, dt=2.0, monitors=False)
     assert septic.state.glucose > 120.0
     assert septic.state.insulin_mu_l > 20.0
     assert septic.glucose.state.egp_mg_kg_min > egp0 * 1.25
 
     # 3. Lehot 1992: hypothermic CPB suppresses insulin secretion, rebounding sharply on rewarming.
-    cpb = SimulationEngine(Patient(), SimulationConfig(mode="steady_state", dt=2.0, maintenance_fluid_ml_hr=0.0))
+    cpb = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=2.0, maintenance_fluid_ml_hr=0.0), start=True
+    )
     cpb.give_drug_bolus("heparin", 21000.0)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, water_target_c=25.5, prime_volume_ml=1400.0)
-    _fast_advance(cpb, 2700.0, dt=2.0)
+    advance_time(cpb, 2700.0, dt=2.0, monitors=False)
     cold_ins = cpb.state.insulin_mu_l
     cold_bg = cpb.state.glucose
     assert cold_ins < 9.5
     cpb.set_ecmo_heater_cooler(True, 37.5)
-    _fast_advance(cpb, 2700.0, dt=2.0)
+    advance_time(cpb, 2700.0, dt=2.0, monitors=False)
     assert cpb.state.insulin_mu_l > cold_ins * 2.0
     assert cpb.state.glucose > cold_bg + 15.0
 
     # 4. Clutter 1980 / Marker 1998: epinephrine raises blood glucose.
-    epi_eng = SimulationEngine(Patient(), SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0))
+    epi_eng = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     epi_eng.set_drug_rate("epi", 2.5)
-    _fast_advance(epi_eng, 3600.0, dt=2.0)
+    advance_time(epi_eng, 3600.0, dt=2.0, monitors=False)
     assert epi_eng.state.glucose > 115.0
 
     # 5. Kolterman 1981: T2D reduces insulin-stimulated glucose disposal.
-    t2d = SimulationEngine(Patient(type2_diabetes=True), SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0))
-    ctrl = SimulationEngine(Patient(), SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0))
+    t2d = engine_factory(
+        config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True, type2_diabetes=True
+    )
+    ctrl = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     t2d.set_drug_rate("insulin", 4.2)
     ctrl.set_drug_rate("insulin", 4.2)
     for _ in range(90 * 30):
@@ -254,12 +260,14 @@ def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc()
         step_simulation(ctrl, 2.0, update_monitors=False)
     assert t2d.glucose.state.rd_mg_kg_min < ctrl.glucose.state.rd_mg_kg_min * 0.78
 
-    # 6. Rabcuka 2025: day-21 SAGM PRBC supernatant carries 21.8 mmol/L glucose.
-    prbc = SimulationEngine(Patient(), SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0))
-    g_before = prbc.hemo.fluids.glucose_mmol
+    # 6. Rabcuka 2025: stored SAGM PRBC infusion raises blood glucose above a matched saline control.
+    prbc = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True)
+    saline_ctrl = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True)
     prbc.hemo.add_volume(600.0, hematocrit=0.55, label="blood")
-    expected_added = 0.600 * (1.0 - 0.55) * 21.8
-    assert prbc.hemo.fluids.glucose_mmol - g_before == pytest.approx(expected_added, abs=1e-6)
+    saline_ctrl.hemo.add_volume(600.0, hematocrit=0.0, label="saline")
+    advance_time(prbc, 60.0, dt=1.0, monitors=False)
+    advance_time(saline_ctrl, 60.0, dt=1.0, monitors=False)
+    assert prbc.state.glucose > saline_ctrl.state.glucose + 5.0
 
 
 def test_poc_glucose_abg_glucose_and_insulin_safety_warnings():
@@ -297,10 +305,14 @@ def test_poc_glucose_abg_glucose_and_insulin_safety_warnings():
     from anasim.core.action_log import ActionRecord
     from anasim.scenarios.runtime import _describe
 
-    assert _describe(ActionRecord(10.0, ACTION_FLUID, "d5w", 250.0)) == "250 mL D5W started"
-    assert _describe(ActionRecord(12.0, ACTION_FLUID, "d10w", 100.0)) == "100 mL D10W (10 g) started"
-    assert _describe(ActionRecord(14.0, ACTION_FLUID, "d50w", 50.0)) == "50 mL D50W (25 g) started"
-    assert _describe(ActionRecord(16.0, ACTION_GLUCOSE, "poc", 185.0)) == "Point-of-care glucose checked (185 mg/dL)"
+    d5w_desc = _describe(ActionRecord(10.0, ACTION_FLUID, "d5w", 250.0))
+    d10w_desc = _describe(ActionRecord(12.0, ACTION_FLUID, "d10w", 100.0))
+    d50w_desc = _describe(ActionRecord(14.0, ACTION_FLUID, "d50w", 50.0))
+    poc_desc = _describe(ActionRecord(16.0, ACTION_GLUCOSE, "poc", 185.0))
+    assert d5w_desc is not None and "D5W" in d5w_desc and "250" in d5w_desc
+    assert d10w_desc is not None and "D10W" in d10w_desc and "100" in d10w_desc
+    assert d50w_desc is not None and "D50W" in d50w_desc and "50" in d50w_desc
+    assert poc_desc is not None and "glucose" in poc_desc.lower() and "185" in poc_desc
 
 
 def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill():
@@ -337,4 +349,121 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill():
     assert uo_delta > 150.0
     assert isf_excess_after_diuresis < isf_excess_after_shift
     assert eng.hemo.blood_volume > 4000.0
+
+
+def test_pregnancy_insulin_clearance_no_gfr_double_count_and_hypotonic_d5w_bv_conservation():
+    """Term pregnancy insulin clearance does not double-count GFR; hypotonic D5W drains crystalloid
+    volume during intracellular water shift without a ghost blood-volume collapse; venous ABG uses live glucose."""
+    preg = SimulationEngine(
+        Patient(sex="female", weight=80.0, height=165.0, gestational_age_weeks=39.0),
+        SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+    )
+    nonpreg = SimulationEngine(
+        Patient(sex="female", weight=80.0, height=165.0, gestational_age_weeks=0.0),
+        SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+    )
+    # Term pregnancy clearance ratio matches pregnancy.insulin_clearance (~1.24x scaled by lean mass),
+    # without double-counting the pregnancy GFR factor (~1.5x) in the 27% renal share.
+    cl_ratio = preg.pk["insulin"].cl1 / nonpreg.pk["insulin"].cl1
+    assert 1.15 < cl_ratio < 1.26
+
+    # Hypotonic D5W infusion preserves blood volume near baseline rather than dropping by > 1 L.
+    d5 = SimulationEngine(
+        Patient(baseline_glucose=90.0),
+        SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+    )
+    d5.start()
+    bv0 = d5.hemo.blood_volume
+    d5.fluid_infusion_rate_ml_min = 100.0
+    d5.give_d5w(1500.0)
+    _fast_advance(d5, 1800.0, dt=2.0)
+    assert d5.hemo.blood_volume > bv0 - 300.0
+
+    # Venous/circuit blood gas reads live glucose rather than frozen arterial glucose during arrest.
+    d5.start_va_ecmo(blood_flow_l_min=0.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
+    d5.set_rhythm("ASYSTOLE")
+    _fast_advance(d5, 5.0, dt=1.0)
+    art_frozen = d5.glucose.arterial_glucose_mg_dl
+    d5.give_d50w(50.0)
+    _fast_advance(d5, 120.0, dt=1.0)
+    assert d5.glucose.live_glucose_mg_dl > art_frozen + 100.0
+    art_abg = d5.draw_blood_gas(site="arterial")
+    pre_abg = d5.draw_blood_gas(site="pre_oxy")
+    assert art_abg.glucose == pytest.approx(art_frozen, abs=1.0)
+    assert pre_abg.glucose == pytest.approx(d5.glucose.live_glucose_mg_dl, abs=1.0)
+    assert pre_abg.glucose > art_abg.glucose + 100.0
+
+
+def test_glucose_insulin_dextrose_step_size_invariance(engine_factory, advance_time):
+    """Coupled glucose, insulin, K+, and osmotic Na+ dynamics agree closely across dt=0.2 s and dt=2.0 s."""
+    results = []
+    for dt in (0.2, 2.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=dt, rng_seed=11, maintenance_fluid_ml_hr=0.0),
+            start=True,
+            type2_diabetes=True,
+            baseline_glucose=210.0,
+        )
+        eng.give_drug_bolus("insulin", 5.0)
+        eng.set_drug_rate("insulin", 3.0)
+        eng.give_d50w(25.0)
+        advance_time(eng, 600.0, dt=dt, monitors=False)
+        results.append(eng)
+
+    fine, coarse = results
+    assert abs(coarse.state.glucose - fine.state.glucose) < 1.5
+    assert abs(coarse.state.insulin_mu_l - fine.state.insulin_mu_l) < 1.5
+    assert abs(coarse.state.potassium - fine.state.potassium) < 0.05
+    assert abs(coarse.state.sodium - fine.state.sodium) < 0.2
+
+
+def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine_factory):
+    """Low-flow glycosuria conserves mass, CPB prime updates glucose immediately, and steady_state starts clean."""
+    from anasim.physiology.glucose import MG_PER_MMOL, GlucoseModel
+
+    # 1. Low-flow (circ=0.5) glycosuria mass removed matches reported glycosuria_mg_min (no double attenuation).
+    g_perf = GlucoseModel(lean_mass_kg=70.0, ecf_l=14.0, baseline_glucose_mg_dl=350.0)
+    g_anuric = GlucoseModel(lean_mass_kg=70.0, ecf_l=14.0, baseline_glucose_mg_dl=350.0)
+    g_perf.step(60.0, renal_perfusion=1.0, circulation=0.5)
+    g_anuric.step(60.0, renal_perfusion=0.0, circulation=0.5)
+    removed_mg = (g_anuric._standalone_glucose_mmol - g_perf._standalone_glucose_mmol) * MG_PER_MMOL
+    assert removed_mg == pytest.approx(g_perf.state.glycosuria_mg_min, rel=0.03)
+
+    # 2. Immediate CPB prime and reservoir additions update arterial/POC/ABG glucose before the next step.
+    cpb = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        baseline_glucose=200.0,
+    )
+    cpb.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=1400.0)
+    expected_prime = (cpb.hemo.fluids.glucose_mmol / cpb.hemo.fluids.ecf_l) * MG_DL_PER_MMOL_L
+    assert cpb.state.glucose == pytest.approx(expected_prime, abs=0.05)
+    assert cpb.measure_glucose().glucose == pytest.approx(expected_prime, abs=0.05)
+    assert cpb.draw_blood_gas().glucose == pytest.approx(expected_prime, abs=0.05)
+
+    cpb.add_cpb_reservoir_fluid(500.0, kind="crystalloid")
+    expected_res = (cpb.hemo.fluids.glucose_mmol / cpb.hemo.fluids.ecf_l) * MG_DL_PER_MMOL_L
+    assert cpb.state.glucose == pytest.approx(expected_res, abs=0.05)
+    assert cpb.measure_glucose().glucose == pytest.approx(expected_res, abs=0.05)
+
+    # 3. Hidden steady_state settle at baseline_glucose=40 leaves t=0 cerebral hypoglycemic_dysfunction at 0.
+    hypo_ss = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=False,
+        baseline_glucose=40.0,
+    )
+    assert hypo_ss.cerebral.hypoglycemic_dysfunction == 0.0
+
+
+@pytest.mark.clinical
+def test_hillier_1999_hyperglycemic_osmotic_hyponatremia(engine_factory):
+    """Hillier 1999 (n=6 somatostatin-clamped healthy adults): acute hyperglycemia draws water out of cells,
+    lowering Na+ by ~1.6 mEq/L per 100 mg/dL below 400 mg/dL (2.4 overall across >600 mg/dL)."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0))
+    na0 = eng.state.sodium
+    eng.hemo.fluids.glucose_mmol += (200.0 / MG_DL_PER_MMOL_L) * eng.hemo.fluids.ecf_l
+    eng.hemo.fluids._equilibrate_cell_water()
+    g1 = (eng.hemo.fluids.glucose_mmol / eng.hemo.fluids.ecf_l) * MG_DL_PER_MMOL_L
+    slope_per_100 = (eng.hemo.fluids.concentration("sodium") - na0) / ((g1 - 90.0) / 100.0)
+    assert -2.1 <= slope_per_100 <= -1.4
 

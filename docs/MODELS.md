@@ -343,7 +343,11 @@ faster central effect site relieves laryngospasm rapidly at sub-intubating doses
 (Chung and Rowbottom 1993). Phase I block reduces single-twitch height without
 TOF fade and releases potassium from skeletal muscle (Martyn and Richtsfeld
 2006), while high cumulative exposure produces Phase II block with TOF fade and
-central muscle weakness (Lee 1975).
+central muscle weakness (Lee 1975). Recent neostigmine inhibits plasma
+butyrylcholinesterase and slows junctional Phase I washout, extending
+succinylcholine duration two- to threefold without premature Phase II fade
+(Sunew and Hicks 1978; Fleming 1996), with longer prolongation when severe
+renal impairment retains neostigmine (Bishop and Hornbein 1983).
 
 ## Hemodynamics
 
@@ -1036,8 +1040,15 @@ water.
 
 Each fluid contributes its own ions, albumin, and buffer base according to its
 strong ion difference. Large volumes of 0.9% saline therefore produce
-hyperchloremic metabolic acidosis, whereas lactated Ringer's does not
-(Scheingraber 1999). Stored packed red cells support selectable storage ages
+hyperchloremic metabolic acidosis, whereas balanced crystalloids do not
+(Scheingraber 1999; Hadimioglu 2008; Chowdhury 2012). Plasma-Lyte A / 148
+contains 140 mmol/L Na⁺, 5 mmol/L K⁺, 1.5 mmol/L Mg²⁺, 98 mmol/L Cl⁻,
+27 mmol/L acetate, and 23 mmol/L gluconate without calcium (Chowdhury 2012).
+Acetate oxidizes rapidly through hepatic and extrahepatic pathways so
+alkalinization is largely preserved in liver disease, whereas gluconate clears
+slowly (predominantly by unchanged urinary excretion without generating base,
+plus minor slow metabolism) and binds ionized calcium weakly (Davies 2011;
+Weinberg 2015; Weinberg 2018; Chaussard 2020; Hadimioglu 2008). Stored packed red cells support selectable storage ages
 from 1 to 42 days (default 21 days), interpolating supernatant potassium,
 lactate, glucose, pH, and PCO₂ across the SAGM storage trajectory (Rabcuka 2025)
 while depleting red-cell 2,3-DPG over storage (Bennett-Guerrero 2007) to
@@ -1571,10 +1582,10 @@ timing parameters.
 | Mode | Behavior |
 |------|----------|
 | VCV | Delivers set tidal volume within the pressure limit |
-| PCV | Holds set inspiratory pressure for the set inspiratory time |
+| PCV | Holds set inspiratory pressure within the pressure limit for the set inspiratory time |
 | PCV-VG | Adjusts inspiratory pressure toward target volume within the pressure limit |
-| SIMV | Synchronizes mandatory breaths with patient efforts at the set rate |
-| PSV | Cycles support off inspiratory flow, with apnea backup ventilation |
+| SIMV | Synchronizes mandatory breaths with patient efforts at the set rate within the pressure limit |
+| PSV | Cycles support off inspiratory flow within the pressure limit, with apnea backup ventilation |
 | CPAP | Maintains constant airway pressure during spontaneous breathing |
 
 Mandatory breaths include volume already drawn by the patient's own effort.
@@ -1780,8 +1791,11 @@ twitch reports T1 relative to an unblocked baseline.
 An [arterial blood gas](../anasim/monitors/blood_gas.py) records arterial
 values at the time of the draw and reports the result 2 minutes later. As in a
 clinical blood gas analyzer, pH, PaCO₂, and PaO₂ are warmed anaerobically to
-37 °C, so a hypothermic sample reads higher PaCO₂ and PaO₂ and lower pH than in
-vivo. Reports include bicarbonate, standard base excess, lactate, glucose (mg/dL),
+37 °C under alpha-stat reporting, so a hypothermic sample reads higher PaCO₂
+and PaO₂ and lower pH than in vivo. When CPB pH-stat management is enabled
+during hypothermia, the report temperature-corrects pH, PaCO₂, PaO₂, and SaO₂ to
+patient core temperature while keeping standard base excess and bicarbonate
+temperature-independent. Reports include bicarbonate, standard base excess, lactate, glucose (mg/dL),
 sodium, potassium, chloride, ionized calcium, serum magnesium (mmol/L),
 methemoglobin (%), fractional SaO₂, hemoglobin, and FiO₂. During
 extracorporeal support, samples can also be drawn from the right radial artery
@@ -1841,9 +1855,9 @@ Karagiannidis 2017).
   vitro data of Eckmann 2000), and active heat exchange drives a two-compartment
   core-periphery thermal model whose post-bypass afterdrop is blunted by
   forced-air warming (Rajek 2000). CPB also supports alpha-stat versus pH-stat
-  cerebral blood flow management (Murkin 1987), aortic cross-clamping with
-  intermittent cardioplegia, and optional bypass alarm suppression while pump
-  flow is active.
+  acid-base and cerebral blood flow management with adjustable sweep gas CO₂
+  (0 to 10%, Murkin 1987), aortic cross-clamping with intermittent
+  cardioplegia, and optional bypass alarm suppression while pump flow is active.
 - **CPB cardioplegia** ([`cardioplegia.py`](../anasim/extracorporeal/cardioplegia.py))
   supports Buckberg 4:1 blood:crystalloid (induction ~25 mEq/L K⁺, maintenance
   ~10 mEq/L K⁺, ~20 min redose window; Buckberg 1995; Ikonomidis 1994) and del
@@ -1867,10 +1881,22 @@ unbound fraction (CPB study of Hiraoka 2004, extended to ECMO). Hypothermia
 slows remifentanil and propofol clearance (Michelsen 2001; Leslie 1995) and
 independently lowers BIS below 34 °C toward burst suppression and
 electrocerebral silence (calibrated from Stecker 2001, rather than applying the
-mild-cooling slope of Mathew 2001 above 34 °C). Sevoflurane transfers rapidly
-across microporous polypropylene CPB oxygenators and minimally across
-plasma-tight polymethylpentene membranes (minimized CPB comparison in Prasser
-2008, extended to ECMO), while lipophilic drugs (including propofol, fentanyl,
+mild-cooling slope of Mathew 2001 above 34 °C). Sevoflurane transfers across extracorporeal oxygenators via an NTU-effectiveness
+membrane conductance model scaled to membrane area and sweep gas flow.
+Microporous polypropylene CPB oxygenators equilibrate rapidly with sweep gas,
+whereas plasma-tight polymethylpentene (PMP) ECMO membranes transmit roughly an
+order of magnitude less volatile anesthetic in vivo (isoflurane CPB trials in
+Wiesenack 2002 and Philipp 2002, minimized CPB sevoflurane washout in Prasser
+2008, CPB oxygenator dosing in Nitzschke 2013, and ex vivo PMP sevoflurane
+kinetics in Morales Castro 2026) and trigger a non-blocking clinical warning if
+oxygenator sevoflurane is dialed on a PMP circuit. Pulmonary delivery via the
+ventilator maintains effective volatile anesthesia during PMP VV and VA ECMO
+(extrapolated from isoflurane AnaConDa studies in Rand 2018 and Scherer 2020).
+During peripheral femoral VA ECMO, regional arterial volatile tension partitions
+across the aortic watershed between native LV output and retrograde pump return
+(extending the flow-mixing simulation of Stevens 2017 to volatile gas
+transport), so upper-body and cerebral MAC track native lung ventilation while
+lower-body perfusion reflects circuit return. Lipophilic drugs (including propofol, fentanyl,
 midazolam, bupivacaine, and ropivacaine) undergo saturable, passivating circuit
 sequestration that spares morphine (ex vivo data of Shekar 2012; clinical VV
 ECMO study of Morales Castro 2025). Administering 20% lipid emulsion during
@@ -1911,7 +1937,20 @@ platelet dysfunction that recovers over hours after weaning or dilutes
 immediately with fresh platelet transfusion (Ternström 2010; Harker 1980).
 Plasma fibrinogen, platelet count, composite clotting-factor
 activity, and derived INR can be sampled through a 2-minute laboratory
-coagulation panel in the Labs tab. Targeted component replacement mixes by mass
+coagulation panel in the Labs tab. Rotational thromboelastometry (ROTEM:
+EXTEM, INTEM, HEPTEM, FIBTEM, and APTEM) is also available in the Labs tab,
+streaming live after a 60-second preparation delay across a 45-minute run so
+CT, CFT, alpha angle, A5, A10, live MCF, and lysis indices (LI30 and ML) appear
+progressively as each milestone elapses. Clot firmness derives from additive
+fibrin and platelet shear elasticity in a 37 °C recalcified cuvette (Whiting
+and DiNardo 2014; Schöchl 2010; pediatric correlation data in Haas 2012;
+cardiac-surgery thresholds in Weber 2012; trauma VHA guidance in Baksaas-Aasen
+2021), separating heparin effect (prolonged or flatlined INTEM with preserved
+HEPTEM and HEPTEM/INTEM CT ratio below 0.8), hypofibrinogenemia (low FIBTEM
+A10 and MCF), thrombocytopenia or CPB platelet dysfunction (low EXTEM with
+preserved FIBTEM), factor deficiency or protamine excess (prolonged EXTEM and
+HEPTEM CT), and systemic thrombolysis (elevated EXTEM ML corrected in APTEM).
+Targeted component replacement mixes by mass
 against pre-infusion plasma volume once circulating (FFP for clotting factors
 and modest fibrinogen with refrigerated 6 °C cooling if unwarmed, platelets for
 thrombocytopenia with baseline dilution, and cryoprecipitate for concentrated
@@ -2132,7 +2171,8 @@ raises a warning without blocking the action when:
 - assisted ventilation is stopped during apnea without active extracorporeal
   gas exchange (blood flow at least 1.5 L/min and positive sweep gas)
 - a defibrillator shock is delivered to a responsive patient with systemic
-  perfusion
+  perfusion, or an unsynchronized shock is delivered during an organized
+  perfusing rhythm (`SINUS`, `AFIB`, or `SVT`)
 - protamine is administered during active ECMO or cardiopulmonary bypass
 - cardiopulmonary bypass is started with an activated clotting time below 400
   seconds
@@ -2141,9 +2181,10 @@ raises a warning without blocking the action when:
 - sodium bicarbonate is given during alkalemia (37 °C arterial pH above 7.50)
 - sodium bicarbonate is given during severe hypernatremia (plasma sodium above
   155 mmol/L)
-- vasopressin, beta-blockers (esmolol or labetalol), lidocaine, flumazenil,
-  high-dose epinephrine (above 1.5 mcg/kg or 100 mcg), or large propofol boluses
-  during cardiovascular compromise are given during active LAST
+- vasopressin, beta-blockers (esmolol or labetalol), local anesthetics
+  (lidocaine, bupivacaine, or ropivacaine, including neuraxial doses),
+  flumazenil, high-dose epinephrine (above 1.5 mcg/kg or 100 mcg), or large
+  propofol boluses during cardiovascular compromise are given during active LAST
 - magnesium sulfate is given during severe renal impairment (`renal_function` at
   or below 0.45)
 - cumulative methylene blue exceeds 7 mg/kg

@@ -27,6 +27,7 @@ class BloodGasResult:
     glucose: float = 90.0  # Blood glucose, mg/dL.
     magnesium: float = 0.8  # Serum magnesium, mmol/L.
     methb_pct: float = 0.0  # Co-oximetry methemoglobin percentage, %.
+    report_temp_c: float = 37.0  # Reporting temperature (°C; 37 °C alpha-stat, patient temp for pH-stat).
 
     @property
     def ready_at(self) -> float:

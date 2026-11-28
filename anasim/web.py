@@ -15,12 +15,14 @@ from anasim.core.clinical_actions import (
     ActionFeedback,
     check_airway_removal,
     check_drug_administration,
+    check_ecmo_volatile,
     check_extracorporeal_start,
     check_ventilation_withdrawal,
 )
 from anasim.core.drug_registry import get_drug_spec
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
+from anasim.core.monitors import display_tenths, refresh_instant_alarms
 from anasim.core.projection import (
     assisted_positive_pressure,
     circuit_connected,
@@ -33,7 +35,12 @@ from anasim.monitors.blood_gas import BloodGasResult
 from anasim.monitors.ecg import displayed_rhythm, st_analyzable_scale
 from anasim.patient import domain
 from anasim.patient.patient import Patient
-from anasim.physiology.coagulation import ACTResult, CoagPanelResult
+from anasim.physiology.coagulation import (
+    ACTResult,
+    CoagPanelResult,
+    ROTEMChannelResult,
+    ROTEMResult,
+)
 from anasim.physiology.disturbances import list_disturbance_profiles
 from anasim.physiology.glucose import GlucoseResult
 from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
@@ -82,6 +89,7 @@ LOOP_INTERVAL_S = 0.03  # Spacing of loop points, about 170 per 5-second breath
 # Fluid kind: (engine method, receipt label).
 FLUIDS = {
     "crystalloid": ("give_fluid", "lactated Ringer's"),
+    "plasmalyte": ("give_plasmalyte", "Plasma-Lyte"),
     "saline": ("give_saline", "0.9% saline"),
     "albumin": ("give_albumin", "5% albumin"),
     "d5w": ("give_d5w", "5% dextrose (D5W)"),
@@ -156,6 +164,7 @@ def _blood_gas(result: BloodGasResult) -> dict:
         "magnesium": _num(result.magnesium, 2), "methb_pct": _num(result.methb_pct, 1),
         "glucose": _num(result.glucose, 0),
         "fio2": _num(result.fio2, 3), "site": result.site,
+        "report_temp_c": _num(result.report_temp_c, 1),
     }
 
 
@@ -175,6 +184,37 @@ def _coag_panel(result: CoagPanelResult) -> dict:
         "platelets_10e9_l": _num(result.platelets_10e9_l, 0),
         "inr": _num(result.inr, 2),
         "factor_activity_pct": _num(result.factor_activity_pct, 0),
+    }
+
+
+def _rotem_channel(ch: ROTEMChannelResult) -> dict:
+    return {
+        "ct_s": _num(ch.ct_s, 0),
+        "cft_s": None if ch.cft_s is None else _num(ch.cft_s, 0),
+        "alpha_deg": None if ch.alpha_deg is None else _num(ch.alpha_deg, 0),
+        "a5_mm": _num(ch.a5_mm, 1),
+        "a10_mm": _num(ch.a10_mm, 1),
+        "mcf_mm": _num(ch.mcf_mm, 1),
+        "li30_pct": None if ch.li30_pct is None else _num(ch.li30_pct, 0),
+        "ml_pct": None if ch.ml_pct is None else _num(ch.ml_pct, 0),
+        "tau_s": None if ch.tau_s is None else _num(ch.tau_s, 1),
+    }
+
+
+def _rotem(result: ROTEMResult) -> dict:
+    return {
+        "drawn_at": _num(result.drawn_at, 3),
+        "started_at": _num(result.started_at, 3),
+        "ready_at": _num(result.ready_at, 3),
+        "complete_at": _num(result.complete_at, 3),
+        "extem": _rotem_channel(result.extem),
+        "intem": _rotem_channel(result.intem),
+        "heptem": _rotem_channel(result.heptem),
+        "fibtem": _rotem_channel(result.fibtem),
+        "aptem": _rotem_channel(result.aptem),
+        "heptem_intem_ct_ratio": (
+            None if result.heptem_intem_ct_ratio is None else _num(result.heptem_intem_ct_ratio, 2)
+        ),
     }
 
 
@@ -360,6 +400,7 @@ class WebSession:
             "blood_gases": [_blood_gas(result) for result in engine.blood_gases],
             "acts": [_act(result) for result in engine.acts],
             "coag_panels": [_coag_panel(result) for result in engine.coag_panels],
+            "rotems": [_rotem(result) for result in engine.rotems],
             "glucoses": [_glucose(result) for result in engine.glucoses],
             "trends": list(self._trend_history),
             "nmb_history": engine.nmb.trend_history(),
@@ -417,10 +458,12 @@ class WebSession:
 
     def step(self, real_dt: float) -> None:
         """Advance without consuming snapshots, for the native server clock."""
+        if not isinstance(real_dt, (int, float)) or not math.isfinite(real_dt) or real_dt <= 0.0:
+            return
         engine = self.engine
         if engine.running:
             start_time = engine.state.time
-            clamped = min(max(float(real_dt), 0.0), MAX_REAL_DT_S)
+            clamped = min(float(real_dt), MAX_REAL_DT_S)
             self._accumulator += clamped * self.speed
             base_step = engine.config.dt
             cap_step = self._step_cap()
@@ -583,7 +626,7 @@ class WebSession:
             # Without an airway, respiratory rate comes from chest impedance.
             "rr_source": "co2" if connected else "impedance",
             "bis": _num(s.display_bis, 1),
-            "temp": _num(s.temp_c, 2),
+            "temp": _num(display_tenths(s.temp_c), 1),
             "fluid_in": _num(s.fluid_in_ml, 1),
             "blood_in": _num(s.blood_in_ml, 1),
             "urine_out": _num(s.urine_out_ml, 1),
@@ -594,7 +637,7 @@ class WebSession:
             "peep": _num(s.peep, 1) if connected else None,
             "pmean": _num(s.paw_mean, 1) if connected else None,
             "vte": _num(s.vt, 0) if connected else None,
-            "mv": _num(s.mv, 2) if connected else None,
+            "mv": _num(display_tenths(s.mv), 1) if connected else None,
             "cdyn": _num(s.compliance_dyn, 0) if assisted else None,
             "fio2": _num(s.fio2 * 100.0, 1),
             "eto2": _num(s.et_o2, 1) if exhaled else None,
@@ -993,6 +1036,7 @@ class WebSession:
             "flow": _num(st.blood_flow_l_min, 2),
             "sweep": _num(st.sweep_gas_l_min, 2),
             "fio2": _num(st.sweep_fio2 * 100.0, 0),
+            "fco2": _num(st.sweep_fco2 * 100.0, 1),
             "sevo": _num(st.sweep_sevo_percent, 1),
             "heater_cooler_on": bool(st.heater_cooler_on),
             "water_target_c": _num(st.water_target_c, 1),
@@ -1063,10 +1107,15 @@ class WebSession:
 
     def command(self, name: str, args_json: str = "{}") -> str:
         """JSON command entry point for the Pyodide worker."""
-        return json.dumps(self.apply_command(name, json.loads(args_json or "{}")))
+        parsed = json.loads(args_json or "{}")
+        if not isinstance(parsed, dict):
+            raise ValueError("Command arguments must be a JSON object")
+        return json.dumps(self.apply_command(name, parsed))
 
     def apply_command(self, name: str, args: dict):
         """Apply one learner control and return its result."""
+        if not isinstance(args, dict):
+            raise ValueError("Command arguments must be a dict")
         if self.case_run is not None:
             if self.case_run.report is not None:
                 stopping = (name == "record" and not args.get("active")) or (name == "run" and not args.get("running"))
@@ -1082,6 +1131,8 @@ class WebSession:
         if handler is None:
             raise ValueError(f"Unknown command: {name!r}")
         result = handler(**args)
+        if not self.engine.running and name not in ("run", "speed", "record", "dismiss_feedback"):
+            refresh_instant_alarms(self.engine)
         if self.case_run is not None:
             self.case_run.observe(force=True)
         return result
@@ -1128,7 +1179,11 @@ class WebSession:
         self.engine.set_airway_mode(mode)
         if not circuit_connected(self.engine):
             self._reset_loop()
-        if feedback is None and target == AirwayType.NONE and was_assisted:
+        if (
+            feedback is None
+            and was_assisted
+            and (target == AirwayType.NONE or (target == AirwayType.MASK and self.engine.mask_seal <= 0.0))
+        ):
             feedback = check_ventilation_withdrawal(self.engine)
         return self._clinical_result(feedback)
 
@@ -1173,9 +1228,10 @@ class WebSession:
         self, drug: str = "bupivacaine", dose_mg: float = 12.5, baricity: str = "hyperbaric",
     ):
         dose = domain.bounded_number("spinal dose", dose_mg, 1.0, 150.0, unit="mg")
+        feedback = check_drug_administration(self.engine, str(drug).strip().lower(), amount=dose)
         self.engine.give_spinal(drug=drug, dose_mg=dose, baricity=baricity)
         text = f"Spinal {baricity} {drug} {dose:g} mg given"
-        return self._medication_receipt("neuraxial", text)
+        return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
 
     def _cmd_neuraxial_epidural_catheter(self, placed: bool = True):
         self.engine.place_epidural(bool(placed))
@@ -1189,6 +1245,7 @@ class WebSession:
     ):
         vol = domain.bounded_number("epidural bolus volume", volume_ml, 1.0, 30.0, unit="mL")
         conc = domain.bounded_number("epidural concentration", concentration_pct, 0.05, 2.0, unit="%")
+        feedback = check_drug_administration(self.engine, str(drug).strip().lower(), amount=vol * conc * 10.0)
         self.engine.give_epidural_bolus(
             drug=drug,
             volume_ml=vol,
@@ -1197,20 +1254,26 @@ class WebSession:
         )
         epi_str = " + 1:200k epi" if with_epinephrine else ""
         text = f"Epidural {vol:g} mL {conc:g}% {drug}{epi_str}"
-        return self._medication_receipt("neuraxial", text)
+        return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
 
     def _cmd_neuraxial_epidural_rate(
         self, ml_hr: float, drug: str = "bupivacaine", concentration_pct: float = 0.125,
     ):
         rate = domain.bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
-        conc = domain.bounded_number("epidural concentration", concentration_pct, 0.05, 0.5, unit="%")
+        max_conc = 2.0 if str(drug).strip().lower() == "lidocaine" else 0.5
+        conc = domain.bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
+        feedback = (
+            check_drug_administration(self.engine, str(drug).strip().lower(), amount=rate * conc * 10.0)
+            if rate > 0.0
+            else None
+        )
         self.engine.set_epidural_infusion(rate, drug=drug, concentration_pct=conc)
         text = (
             f"Epidural infusion {rate:g} mL/hr ({conc:g}% {drug})"
             if rate > 0
             else "Epidural infusion stopped"
         )
-        return self._medication_receipt("neuraxial", text)
+        return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
 
     def _cmd_neuraxial_check_level(self):
         check = self.engine.check_neuraxial_level()
@@ -1228,9 +1291,13 @@ class WebSession:
         self.engine.stop_neuraxial()
 
     def _cmd_mask_seal(self, percent: float):
+        was_assisted = circuit_connected(self.engine) and assisted_positive_pressure(self.engine)
         self.engine.set_mask_seal(domain.bounded_number("mask seal", percent, 0.0, 100.0, unit="%") / 100.0)
         if not circuit_connected(self.engine):
             self._reset_loop()
+            if was_assisted:
+                return self._clinical_result(check_ventilation_withdrawal(self.engine))
+        return None
 
     def _clinical_result(self, feedback: ActionFeedback | None, receipt: dict | None = None):
         """Record feedback for the debrief and return what the browser shows now."""
@@ -1558,7 +1625,7 @@ class WebSession:
 
     def _cmd_extracorporeal_start(self, mode: str, **kwargs):
         common = {
-            "blood_flow", "sweep_gas", "sweep_fio2", "fio2_percent", "membrane_type",
+            "blood_flow", "sweep_gas", "sweep_fio2", "fio2_percent", "sweep_sevo", "membrane_type",
             "prime_volume_ml", "heater_cooler_on", "water_target_c", "arterial_fr", "venous_fr",
         }
         mode_specs = {
@@ -1566,7 +1633,10 @@ class WebSession:
             "va_ecmo": ("VA ECMO", common | {"cannulation", "lv_vent", "bypass_alarm_mode"}),
             "cpb": (
                 "CPB",
-                common | {"sweep_fco2", "sweep_sevo", "initial_reservoir_ml", "blood_gas_strategy", "venous_clamp", "bypass_alarm_mode"},
+                common | {
+                    "sweep_fco2", "fco2_percent", "initial_reservoir_ml",
+                    "blood_gas_strategy", "venous_clamp", "bypass_alarm_mode",
+                },
             ),
         }
         if mode not in mode_specs:
@@ -1589,6 +1659,8 @@ class WebSession:
                 opts["venous_clamp_open"] = domain.bounded_number("venous clamp", value, 0.0, 100.0, unit="%") / 100.0
             elif key == "fio2_percent":
                 opts["sweep_fio2"] = domain.bounded_number("sweep FiO2", value, 21.0, 100.0, unit="%") / 100.0
+            elif key == "fco2_percent":
+                opts["sweep_fco2"] = domain.bounded_number("sweep FCO2", value, 0.0, 10.0, unit="%") / 100.0
             else:
                 opts[rename.get(key, key)] = value
         feedback = check_extracorporeal_start(self.engine, mode) if mode == "cpb" else None
@@ -1598,6 +1670,8 @@ class WebSession:
             self.engine.start_va_ecmo(**opts)
         else:
             self.engine.start_cpb(**opts)
+        if feedback is None and float(opts.get("sweep_sevo_percent", 0.0)) > 0.0:
+            feedback = check_ecmo_volatile(self.engine, float(opts["sweep_sevo_percent"]))
         return self._clinical_result(feedback)
 
     def _cmd_extracorporeal_stop(self, reinfuse: bool = False, reinfuse_reservoir: bool | None = None):
@@ -1610,7 +1684,7 @@ class WebSession:
 
     def _cmd_extracorporeal_settings(self, **fields):
         allowed = {
-            "blood_flow", "sweep_gas", "sweep_fio2", "fio2_percent", "sweep_fco2", "sweep_sevo",
+            "blood_flow", "sweep_gas", "sweep_fio2", "fio2_percent", "sweep_fco2", "fco2_percent", "sweep_sevo",
             "heater_cooler_on", "water_target_c", "venous_clamp", "cross_clamp", "cardioplegia",
             "lv_vent", "blood_gas_strategy", "bypass_alarm_mode", "arterial_fr", "venous_fr",
         }
@@ -1634,8 +1708,14 @@ class WebSession:
             )
         if "sweep_fco2" in fields:
             self.engine.set_ecmo_fco2(fields["sweep_fco2"])
+        if "fco2_percent" in fields:
+            self.engine.set_ecmo_fco2(
+                domain.bounded_number("sweep FCO2", fields["fco2_percent"], 0.0, 10.0, unit="%") / 100.0
+            )
+        feedback: ActionFeedback | None = None
         if "sweep_sevo" in fields:
             self.engine.set_ecmo_sevo(fields["sweep_sevo"])
+            feedback = check_ecmo_volatile(self.engine, self.engine.extracorporeal.state.sweep_sevo_percent)
         if "heater_cooler_on" in fields or "water_target_c" in fields:
             on = bool(fields.get("heater_cooler_on", self.engine.extracorporeal.state.heater_cooler_on))
             target = fields.get("water_target_c")
@@ -1654,6 +1734,7 @@ class WebSession:
             self.engine.set_cpb_blood_gas_strategy(fields["blood_gas_strategy"])
         if "bypass_alarm_mode" in fields:
             self.engine.set_bypass_alarm_mode(bool(fields["bypass_alarm_mode"]))
+        return self._clinical_result(feedback) if feedback is not None else None
 
     def _cmd_cardioplegia_dose(
         self,
@@ -1678,11 +1759,12 @@ class WebSession:
         self.engine.stop_cardioplegia()
 
     def _cmd_cpb_reservoir_fluid(self, volume_ml: float, kind: str = "crystalloid"):
-        if kind not in {"crystalloid", "saline", "albumin", "colloid", "blood"}:
+        if kind not in {"crystalloid", "plasmalyte", "saline", "albumin", "colloid", "blood"}:
             raise ValueError(f"Unknown reservoir fluid: {kind!r}")
         added = self.engine.add_cpb_reservoir_fluid(volume_ml, kind=kind)
         labels = {
             "crystalloid": "lactated Ringer's",
+            "plasmalyte": "Plasma-Lyte",
             "saline": "0.9% saline",
             "albumin": "5% albumin",
             "colloid": "5% albumin",
@@ -1844,6 +1926,9 @@ class WebSession:
 
     def _cmd_coag_panel(self):
         return {"coag_panel": _coag_panel(self.engine.measure_coag_panel())}
+
+    def _cmd_rotem(self):
+        return {"rotem": _rotem(self.engine.measure_rotem())}
 
     def _cmd_glucose(self):
         return {"glucose": _glucose(self.engine.measure_glucose())}

@@ -27,6 +27,8 @@ class FluidComposition:
     albumin: float = 0.0  # g/L
     lactate: float = 0.0
     citrate: float = 0.0
+    acetate: float = 0.0
+    gluconate: float = 0.0
     l_lactate_fraction: float = 1.0
     carbon: float = 0.0  # Bicarbonate plus dissolved CO2
     glucose: float = 0.0  # mmol/L
@@ -34,7 +36,8 @@ class FluidComposition:
     @property
     def sid(self) -> float:
         return (self.sodium + self.potassium + 2.0 * (self.calcium + self.magnesium)
-                - self.chloride - self.lactate - 3.0 * self.citrate)
+                - self.chloride - self.lactate - 3.0 * self.citrate
+                - self.acetate - self.gluconate)
 
 
 @dataclass(slots=True)
@@ -44,6 +47,8 @@ class PendingBloodSync:
     retention_factor: float = 1.0
     transfused_cells_l: float = 0.0
     retained_cells_l: float = 0.0
+    transfused_rbc_co2_mmol: float = 0.0
+    retained_rbc_co2_mmol: float = 0.0
     carbon_mmol: float = 0.0
     blood_carbon_in_mmol: float = 0.0
     blood_carbon_retained_mmol: float = 0.0
@@ -61,6 +66,7 @@ class PendingBloodSync:
         self.bled_base_est_meq += bled_base_est
         self.retention_factor *= keep
         self.retained_cells_l *= keep
+        self.retained_rbc_co2_mmol *= keep
         self.blood_carbon_retained_mmol *= keep
         self.blood_base_retained_meq *= keep
         self.water_shift_retained_l *= keep
@@ -71,6 +77,8 @@ class PendingBloodSync:
         self.retention_factor = 1.0
         self.transfused_cells_l = 0.0
         self.retained_cells_l = 0.0
+        self.transfused_rbc_co2_mmol = 0.0
+        self.retained_rbc_co2_mmol = 0.0
         self.carbon_mmol = 0.0
         self.blood_carbon_in_mmol = 0.0
         self.blood_carbon_retained_mmol = 0.0
@@ -96,6 +104,7 @@ DEFAULT_PRBC_STORAGE_DAYS = 21.0
 PRBC_STORAGE_DAYS_RANGE = (1.0, 42.0)
 _STORED_BICARBONATE = plasma_bicarbonate(STORED_BLOOD_PH, STORED_BLOOD_PCO2)
 _STORED_CITRATE = 1.32 / 0.135
+_STORED_BLOOD_CL = 116.0 + 38.0 + 1.0 - 22.5 - 3.0 * _STORED_CITRATE - _STORED_BICARBONATE
 _GLUCOSE_MMOL_PER_G = 1000.0 / 180.16
 
 # Rabcuka 2025 Table 3 SAGM PRBC storage lesion trajectory (Days 2, 7, 21, 35, 42).
@@ -140,7 +149,9 @@ def prbc_composition(storage_days: float = DEFAULT_PRBC_STORAGE_DAYS) -> tuple[F
     pco2_mmhg = pco2_kpa * _MMHG_PER_KPA
     hco3 = plasma_bicarbonate(ph, pco2_mmhg)
     na = 154.0 - k
-    cl = na + k + 1.0 - lac - 3.0 * _STORED_CITRATE - hco3
+    # Whole-bag chloride stays conserved inside the sealed PRBC bag across storage age;
+    # anaerobic glycolysis adds lactic acid without destroying strong anion Cl-.
+    cl = _STORED_BLOOD_CL
     comp = FluidComposition(
         na,
         k,
@@ -157,10 +168,15 @@ def prbc_composition(storage_days: float = DEFAULT_PRBC_STORAGE_DAYS) -> tuple[F
 
 FLUID_COMPOSITIONS = {
     "crystalloid": FluidComposition(130.0, 4.0, 109.0, calcium=1.5, lactate=28.0, l_lactate_fraction=0.5),
+    # Plasma-Lyte A / 148 (Chowdhury 2012; Davies 2011; Weinberg 2018):
+    # Na 140, K 5, Mg 1.5 mmol/L (3 mEq/L), Cl 98, acetate 27, gluconate 23 mmol/L; in-bag SID = 0.
+    "plasmalyte": FluidComposition(
+        140.0, 5.0, 98.0, calcium=0.0, magnesium=1.5, acetate=27.0, gluconate=23.0,
+    ),
     "saline": FluidComposition(154.0, 0.0, 154.0),
     "colloid": FluidComposition(145.0, 0.0, 132.0, albumin=50.0),
     "blood": FluidComposition(
-        116.0, 38.0, 116.0 + 38.0 + 1.0 - 22.5 - 3.0 * _STORED_CITRATE - _STORED_BICARBONATE,
+        116.0, 38.0, _STORED_BLOOD_CL,
         magnesium=0.5, phosphate=1.0, lactate=22.5, citrate=_STORED_CITRATE,
         carbon=_STORED_BICARBONATE * (1.0 + 10.0**(6.1 - STORED_BLOOD_PH)),
         glucose=21.8,
@@ -190,7 +206,7 @@ FLUID_COMPOSITIONS = {
     # Calcium-free, lactate-free cardioplegia crystalloid carriers; net KCl and MgSO4
     # are supplied separately from CardioplegiaController without double-counting.
     "cardioplegia_buckberg": FluidComposition(140.0, 0.0, 116.0, carbon=24.0),
-    "cardioplegia_del_nido": FluidComposition(140.0, 0.0, 110.0, carbon=18.0),
+    "cardioplegia_del_nido": FluidComposition(140.0, 0.0, 122.0, carbon=18.0),
 }
 _IONS = ("sodium", "potassium", "chloride", "calcium", "magnesium", "phosphate")
 _IONIZED_CALCIUM = 1.2  # mmol/L at pH 7.4
@@ -214,6 +230,16 @@ _MAGNESIUM_CENTRAL_FRACTION = 0.72
 _MAGNESIUM_MIXING_PER_MIN = 0.08
 _MAGNESIUM_PERI_EXCHANGE_PER_MIN = 0.010  # Q ~3.9-4.6 L/h (Du 2019: 3.66 L/h at 85 kg)
 _MAGNESIUM_CLEARANCE_L_MIN_70KG = 0.080  # 4.8 L/h non-pregnant -> 5.9-6.4 L/h healthy pregnancy
+
+# Plasma-Lyte organic anion disposition (Davies 2011; Weinberg 2018; Chaussard 2020; Hadimioglu 2008):
+# Acetate oxidizes rapidly (~300 mmol/h healthy capacity, predominantly extrahepatic/muscle),
+# while gluconate is ~80% excreted unchanged in urine (electroneutral anion loss, zero alkalinization)
+# and ~20% slowly metabolized (t1/2 ~2.0-2.4 h in normal renal function) with weak 1:1 Ca2+ binding.
+_ACETATE_CENTRAL_FRACTION = 0.52
+_ACETATE_MIXING_PER_MIN = 0.22
+_GLUCONATE_CENTRAL_FRACTION = 0.40
+_GLUCONATE_MIXING_PER_MIN = 0.055
+_GLUCONATE_CA_KD = 38.0  # mmol/L effective weak Ca2+-gluconate binding constant
 
 
 def _albumin_binding(albumin_g_l: float, ph: float) -> float:
@@ -258,6 +284,12 @@ class FluidBalance:
         # alone is too weak for the whole-body CO2 responses of Brackett 1965 and Arbus 1969.
         self.cell_buffer_mmol = 23.5 * 2.0 * blood_volume_ml / 1000.0
         self.citrate_mmol = 0.0
+        self.acetate_mmol = 0.0
+        self.acetate_unmixed_mmol = 0.0
+        self.gluconate_mmol = 0.0
+        self.gluconate_unmixed_mmol = 0.0
+        self._mgso4_ecf_mmol = 0.0
+        self._mgso4_peri_mmol = 0.0
         self.calcium_unmixed_mmol = 0.0
         self.amounts["calcium"] = self.ecf_l * self._total_calcium(_IONIZED_CALCIUM, 7.4)
         self.ph = self.resting_ph = resting_ph
@@ -276,6 +308,8 @@ class FluidBalance:
         self._arterial_k = 4.0
         self._arterial_cl = 104.0
         self._arterial_mg = _MAGNESIUM_RESTING
+        self._arterial_acetate = 0.0
+        self._arterial_gluconate = 0.0
         self._arterial_ica = self.calcium_set_point
         self._arterial_ica_resting = self.calcium_set_point
         self._arterial_ica_ph = resting_ph
@@ -293,6 +327,8 @@ class FluidBalance:
         self.base_meq = 0.0
         self.donor_rbc_base_meq_l = 0.0
         self.donor_rbc_normal_base_meq_l = 0.0
+        self._donor_rbc_co2_default = 0.0
+        self._donor_chem = None
         self.blood_base_meq_l = 0.0
         self.renal_base_meq = 0.0
         self.net_acid_excretion_mmol = 0.0
@@ -362,6 +398,51 @@ class FluidBalance:
         return self._arterial_mg
 
     @property
+    def plasma_acetate(self) -> float:
+        """Plasma acetate (mmol/L), including central pass not yet mixed across ECF."""
+        if self.acetate_mmol <= 0.0 and self.acetate_unmixed_mmol <= 0.0:
+            return 0.0
+        if self.ecf_l <= 0.0:
+            return 0.0
+        return (
+            self.acetate_mmol / self.ecf_l
+            + self.acetate_unmixed_mmol / (_ACETATE_CENTRAL_FRACTION * self.ecf_l)
+        )
+
+    @property
+    def arterial_acetate(self) -> float:
+        """Arterial-sample acetate (mmol/L); frozen during zero-flow arrest."""
+        if self._circulation >= 0.99:
+            return self.plasma_acetate
+        return self._arterial_acetate
+
+    @property
+    def plasma_gluconate(self) -> float:
+        """Plasma gluconate (mmol/L), including central pass not yet mixed across ECF."""
+        if self.gluconate_mmol <= 0.0 and self.gluconate_unmixed_mmol <= 0.0:
+            return 0.0
+        if self.ecf_l <= 0.0:
+            return 0.0
+        return (
+            self.gluconate_mmol / self.ecf_l
+            + self.gluconate_unmixed_mmol / (_GLUCONATE_CENTRAL_FRACTION * self.ecf_l)
+        )
+
+    @property
+    def arterial_gluconate(self) -> float:
+        """Arterial-sample gluconate (mmol/L); frozen during zero-flow arrest."""
+        if self._circulation >= 0.99:
+            return self.plasma_gluconate
+        return self._arterial_gluconate
+
+    @property
+    def unmeasured_organic_anions_meq_l(self) -> float:
+        """Unmeasured infused organic strong anions (acetate + gluconate + 3*citrate + D-lactate, mEq/L)."""
+        citrate_meq = 3.0 * self.citrate_mmol / self.citrate_volume_l if self.citrate_mmol > 0.0 else 0.0
+        d_lac_meq = self.d_lactate_mmol / self.lactate_volume_l if self.d_lactate_mmol > 0.0 else 0.0
+        return self.plasma_acetate + self.plasma_gluconate + citrate_meq + d_lac_meq
+
+    @property
     def arterial_rbc_23dpg_fraction(self) -> float:
         """Arterial-sample RBC 2,3-DPG fraction (0-1); frozen during zero-flow arrest."""
         if self._circulation >= 0.99:
@@ -390,8 +471,9 @@ class FluidBalance:
             return self._arterial_ica_resting
         if abs(ph - self._arterial_ica_ph) < 1e-9:
             return self._arterial_ica
-        ratio = (1.0 + _albumin_binding(self._arterial_alb, self._arterial_ica_ph)) / (
-            1.0 + _albumin_binding(self._arterial_alb, ph)
+        glu_bind = self._arterial_gluconate / _GLUCONATE_CA_KD
+        ratio = (1.0 + _albumin_binding(self._arterial_alb, self._arterial_ica_ph) + glu_bind) / (
+            1.0 + _albumin_binding(self._arterial_alb, ph) + glu_bind
         )
         return self._arterial_ica * ratio
 
@@ -452,14 +534,26 @@ class FluidBalance:
         donor_rbc_base_meq_l: float,
         blood_base_meq_l: float,
         donor_rbc_normal_base_meq_l: float | None = None,
+        *,
+        donor_chem=None,
+        donor_rbc_co2_default: float = 0.0,
     ) -> None:
         self.base_meq = base_meq
         self.donor_rbc_base_meq_l = donor_rbc_base_meq_l
         self.donor_rbc_normal_base_meq_l = (
             donor_rbc_base_meq_l if donor_rbc_normal_base_meq_l is None else donor_rbc_normal_base_meq_l
         )
+        self._donor_chem = donor_chem
+        self._donor_rbc_co2_default = float(donor_rbc_co2_default)
         self.blood_base_meq_l = blood_base_meq_l
         self._running_blood_base_meq = None
+
+    def _donor_rbc_co2_for(self, storage_ph: float, storage_pco2: float, storage_days: float) -> float:
+        if self._donor_chem is None or abs(storage_days - DEFAULT_PRBC_STORAGE_DAYS) <= 1e-6:
+            return self._donor_rbc_co2_default
+        donor = self._donor_chem.evaluate(storage_ph, storage_pco2, STORED_BLOOD_SO2)
+        plasma_carbon = donor.plasma_bicarbonate * (1.0 + 10.0 ** (6.1 - storage_ph))
+        return max(0.0, (donor.total_co2 - 0.45 * plasma_carbon) / 0.55)
 
     def consume_blood_sync(self) -> PendingBloodSync:
         """Return and reset accumulated vascular transfers for respiratory synchronization."""
@@ -489,10 +583,11 @@ class FluidBalance:
         running_blood_base = self._ensure_running_blood_base()
         sync = self._blood_sync
         if hematocrit > 0.0:
-            fluid, storage_ph, _, donor_dpg = prbc_composition(storage_days)
+            fluid, storage_ph, storage_pco2, donor_dpg = prbc_composition(storage_days)
         else:
             fluid = FLUID_COMPOSITIONS[label]
             storage_ph = STORED_BLOOD_PH
+            storage_pco2 = STORED_BLOOD_PCO2
             donor_dpg = 1.0
         volume = amount_ml / 1000.0
         cells = retained_ml * hematocrit / 1000.0
@@ -509,6 +604,10 @@ class FluidBalance:
             ) / (prev_rbc_l + cells)
         sync.transfused_cells_l += cells
         sync.retained_cells_l += cells
+        if cells > 0.0:
+            rbc_co2_mmol = cells * self._donor_rbc_co2_for(storage_ph, storage_pco2, storage_days)
+            sync.transfused_rbc_co2_mmol += rbc_co2_mmol
+            sync.retained_rbc_co2_mmol += rbc_co2_mmol
         sync.carbon_mmol += water * fluid.carbon
         age_acid_scale = (
             clamp((7.4 - storage_ph) / (7.4 - STORED_BLOOD_PH), 0.2, 1.5)
@@ -521,6 +620,14 @@ class FluidBalance:
         self.base_meq += total_base_in
         sync.infuse_base_meq += total_base_in
         self.citrate_mmol += water * fluid.citrate
+        if fluid.acetate > 0.0:
+            acet_in = water * fluid.acetate
+            self.acetate_mmol += acet_in
+            self.acetate_unmixed_mmol += acet_in * (1.0 - _ACETATE_CENTRAL_FRACTION)
+        if fluid.gluconate > 0.0:
+            gluc_in = water * fluid.gluconate
+            self.gluconate_mmol += gluc_in
+            self.gluconate_unmixed_mmol += gluc_in * (1.0 - _GLUCONATE_CENTRAL_FRACTION)
         self.infused_l_lactate_mmol += water * fluid.lactate * fluid.l_lactate_fraction
         if cells > 0.0:
             # Stored RBCs carry intracellular L-lactate equilibrated with supernatant
@@ -563,8 +670,10 @@ class FluidBalance:
         self._blood_sync.bleed(keep, bled_base_est)
         free_calcium = self.ionized_calcium(self.ph)
         plasma_albumin = self.plasma_albumin_g / self.plasma_l
-        plasma_calcium = (free_calcium * (1.0 + _albumin_binding(plasma_albumin, self.ph))
-                          + self._citrate_calcium(free_calcium))
+        plasma_calcium = (
+            free_calcium * (1.0 + _albumin_binding(plasma_albumin, self.ph) + self._gluconate_binding())
+            + self._citrate_calcium(free_calcium)
+        )
         central_ca_l = _CALCIUM_CENTRAL_FRACTION * self.ecf_l
         central_ca_frac = min(1.0, max(0.0, water / central_ca_l)) if central_ca_l > 0.0 else 1.0
         resting_plasma_ca = self.calcium_set_point * (1.0 + _albumin_binding(plasma_albumin, self.resting_ph))
@@ -578,6 +687,17 @@ class FluidBalance:
         central_mg_l = _MAGNESIUM_CENTRAL_FRACTION * self.ecf_l
         central_mg_frac = min(1.0, max(0.0, water / central_mg_l)) if central_mg_l > 0.0 else 1.0
         self.magnesium_unmixed_mmol *= 1.0 - central_mg_frac
+        self._mgso4_ecf_mmol *= max(0.0, 1.0 - fraction)
+        if self.acetate_mmol > 0.0 or self.acetate_unmixed_mmol > 0.0:
+            central_ac_l = _ACETATE_CENTRAL_FRACTION * self.ecf_l
+            central_ac_frac = min(1.0, max(0.0, water / central_ac_l)) if central_ac_l > 0.0 else 1.0
+            self.acetate_mmol *= max(0.0, 1.0 - fraction)
+            self.acetate_unmixed_mmol *= 1.0 - central_ac_frac
+        if self.gluconate_mmol > 0.0 or self.gluconate_unmixed_mmol > 0.0:
+            central_gl_l = _GLUCONATE_CENTRAL_FRACTION * self.ecf_l
+            central_gl_frac = min(1.0, max(0.0, water / central_gl_l)) if central_gl_l > 0.0 else 1.0
+            self.gluconate_mmol *= max(0.0, 1.0 - fraction)
+            self.gluconate_unmixed_mmol *= 1.0 - central_gl_frac
         shed_excess_ca = max(0.0, shed_ca - water * resting_plasma_ca)
         self.exogenous_calcium_mmol = max(
             0.0,
@@ -646,6 +766,8 @@ class FluidBalance:
             self._arterial_k = self.concentration("potassium")
             self._arterial_cl = self.concentration("chloride")
             self._arterial_mg = self.serum_magnesium()
+            self._arterial_acetate = self.plasma_acetate
+            self._arterial_gluconate = self.plasma_gluconate
             snap_ph = self.ph if ph is None else ph
             self._arterial_ica = self.ionized_calcium(snap_ph)
             self._arterial_ica_resting = self.ionized_calcium(self.resting_ph)
@@ -698,7 +820,10 @@ class FluidBalance:
                 1.0,
                 1.0 - (1.0 - self.rbc_23dpg_fraction) * math.exp(-minutes * clamp01(oxygen_supply) / 840.0),
             )
-        self._renal_balance(minutes, ph, paco2, resting_paco2, renal_function, renal_perfusion)
+        self._renal_balance(
+            minutes, ph, paco2, resting_paco2, renal_function, renal_perfusion,
+            renal_clearance_factor=renal_clearance_factor,
+        )
         self._exchange_potassium(
             minutes, epinephrine, ph=ph, paco2=paco2, resting_paco2=resting_paco2,
             succinylcholine_ce=succinylcholine_ce, mh_severity=mh_severity,
@@ -711,6 +836,8 @@ class FluidBalance:
             self._arterial_k += (self.concentration("potassium") - self._arterial_k) * alpha
             self._arterial_cl += (self.concentration("chloride") - self._arterial_cl) * alpha
             self._arterial_mg += (self.serum_magnesium() - self._arterial_mg) * alpha
+            self._arterial_acetate += (self.plasma_acetate - self._arterial_acetate) * alpha
+            self._arterial_gluconate += (self.plasma_gluconate - self._arterial_gluconate) * alpha
             art_ica_at_ph = self.arterial_ionized_calcium(ph)
             self._arterial_ica = art_ica_at_ph + (self.ionized_calcium(ph) - art_ica_at_ph) * alpha
             self._arterial_ica_resting += (self.ionized_calcium(self.resting_ph) - self._arterial_ica_resting) * alpha
@@ -725,7 +852,15 @@ class FluidBalance:
     def _metabolize_buffers(
         self, minutes: float, hepatic_function: float, oxygen_supply: float, *, temp_c: float = 37.0,
     ) -> None:
-        if self.citrate_mmol <= 0.0 and self.d_lactate_mmol <= 0.0 and self.stored_rbc_acid_mmol <= 0.0:
+        if (
+            self.citrate_mmol <= 0.0
+            and self.d_lactate_mmol <= 0.0
+            and self.stored_rbc_acid_mmol <= 0.0
+            and self.acetate_mmol <= 0.0
+            and self.acetate_unmixed_mmol <= 0.0
+            and self.gluconate_mmol <= 0.0
+            and self.gluconate_unmixed_mmol <= 0.0
+        ):
             return
         # Kramer 2003: control Vdss 21 L and clearance 710 mL/min, with cirrhotic
         # clearance ~48% of control (matched at hepatic_function = 0.5).
@@ -733,7 +868,7 @@ class FluidBalance:
         # of normothermic (Q10 ~2.0 on the ~80% hepatic fraction, 20% renal).
         oxy = clamp01(oxygen_supply)
         temp_q10 = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
-        citrate_removed = d_removed = rbc_acid_removed = 0.0
+        citrate_removed = d_removed = rbc_acid_removed = acet_removed = gluc_met = 0.0
         if self.citrate_mmol > 0.0:
             citrate_temp = 0.20 + 0.80 * temp_q10
             hepatic_citrate = 0.05 + 0.95 * (max(0.0, hepatic_function) ** 1.15)
@@ -751,15 +886,62 @@ class FluidBalance:
             rbc_acid_rate = 0.045 * (0.25 + 0.75 * hepatic_function) * temp_q10 * oxy
             rbc_acid_removed = self.stored_rbc_acid_mmol * -math.expm1(-rbc_acid_rate * minutes)
             self.stored_rbc_acid_mmol -= rbc_acid_removed
-        organic_base = 3.0 * citrate_removed + d_removed
+        if self.acetate_unmixed_mmol > 0.0:
+            self.acetate_unmixed_mmol *= math.exp(-_ACETATE_MIXING_PER_MIN * minutes * self._circulation)
+            if self.acetate_unmixed_mmol < 1e-9:
+                self.acetate_unmixed_mmol = 0.0
+        if self.acetate_mmol > 0.0 and self.ecf_l > 0.0:
+            # Davies 2011; Weinberg 2018: rapid aerobic acetate clearance (~300 mmol/h healthy
+            # capacity, 60% extrahepatic/muscle preserved in hepatic impairment and moderate shock).
+            extrahepatic_oxy = clamp01(oxy / 0.15)
+            acet_vmax = (
+                5.0 * (self.lean_mass_kg / 70.0)
+                * (0.60 * extrahepatic_oxy + 0.40 * max(0.0, hepatic_function) * oxy)
+                * temp_q10
+            )
+            if acet_vmax > 0.0:
+                prev_acet = self.acetate_mmol
+                c_acet = prev_acet / self.ecf_l
+                k_acet = acet_vmax / (self.ecf_l * (2.0 + c_acet))
+                acet_removed = prev_acet * -math.expm1(-k_acet * minutes)
+                self.acetate_mmol = max(0.0, prev_acet - acet_removed)
+                if self.acetate_mmol < 1e-9:
+                    self.acetate_mmol = 0.0
+                    self.acetate_unmixed_mmol = 0.0
+                elif prev_acet > 0.0:
+                    self.acetate_unmixed_mmol *= self.acetate_mmol / prev_acet
+        if self.gluconate_unmixed_mmol > 0.0:
+            self.gluconate_unmixed_mmol *= math.exp(-_GLUCONATE_MIXING_PER_MIN * minutes * self._circulation)
+            if self.gluconate_unmixed_mmol < 1e-9:
+                self.gluconate_unmixed_mmol = 0.0
+        if self.gluconate_mmol > 0.0 and self.ecf_l > 0.0:
+            # Davies 2011; Weinberg 2018; Chaussard 2020: ~20% slow metabolic clearance
+            # alongside ~80% unchanged renal excretion in _renal_balance.
+            cl_gluc_met = (
+                0.017 * (self.lean_mass_kg / 70.0)
+                * (0.35 + 0.65 * max(0.0, hepatic_function))
+                * temp_q10 * oxy
+            )
+            if cl_gluc_met > 0.0:
+                prev_gluc = self.gluconate_mmol
+                gluc_met = prev_gluc * -math.expm1(-(cl_gluc_met / self.ecf_l) * minutes)
+                self.gluconate_mmol = max(0.0, prev_gluc - gluc_met)
+                if self.gluconate_mmol < 1e-9:
+                    self.gluconate_mmol = 0.0
+                    self.gluconate_unmixed_mmol = 0.0
+                elif prev_gluc > 0.0:
+                    self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_gluc
+        organic_base = 3.0 * citrate_removed + d_removed + acet_removed + gluc_met
         self.base_meq += organic_base + rbc_acid_removed
         # Chioléro 1993: aerobic oxidation of exogenous sodium lactate lowers RER
         # (0.85 -> 0.75) and pulmonary VCO2 (-5.3%) as bicarbonate is retained; extended
-        # here to citrate oxidation rather than scavenging 1 mmol endogenous CO2 per mEq base.
+        # here to citrate, acetate, and gluconate oxidation rather than scavenging 1 mmol
+        # endogenous CO2 per mEq base.
         self.metabolized_organic_carbon_mmol += 0.85 * organic_base
 
     def _renal_balance(self, minutes: float, ph: float, paco2: float, resting_paco2: float,
-                       renal_function: float, renal_perfusion: float) -> None:
+                       renal_function: float, renal_perfusion: float, *,
+                       renal_clearance_factor: float | None = None) -> None:
         basal = 0.7 * self.lean_mass_kg / 1440.0
         target_pco2 = max(15.0, min(70.0, paco2))
         delta = target_pco2 - resting_paco2
@@ -798,32 +980,56 @@ class FluidBalance:
         self.renal_base_meq += compensation
         self.net_acid_excretion_mmol += net_acid
         self.fixed_acid_mmol += basal * minutes
+        gluconate_urine = 0.0
+        if self.gluconate_mmol > 0.0 and urine > 0.0 and ecf_before > 0.0 and minutes > 0.0:
+            gluc_rf = renal_function if renal_clearance_factor is None else max(0.0, renal_clearance_factor)
+            urine_gate = clamp01(urine / (0.15 * self.lean_mass_kg / 1000.0 / 60.0 * minutes))
+            cl_gluc_ren = (
+                0.068 * (self.lean_mass_kg / 70.0)
+                * gluc_rf * clamp01(renal_perfusion) * urine_gate * self._circulation
+            )
+            if cl_gluc_ren > 0.0:
+                prev_gluc = self.gluconate_mmol
+                gluconate_urine = prev_gluc * -math.expm1(-(cl_gluc_ren / ecf_before) * minutes)
+                self.gluconate_mmol = max(0.0, prev_gluc - gluconate_urine)
+                if self.gluconate_mmol < 1e-9:
+                    self.gluconate_mmol = 0.0
+                    self.gluconate_unmixed_mmol = 0.0
+                elif prev_gluc > 0.0:
+                    self.gluconate_unmixed_mmol *= self.gluconate_mmol / prev_gluc
         self.urine_pending_l = 0.0
         # Fixed acid leaves with its own unmeasured anions. Compensation excretes
         # ammonium chloride or retains chloride, while volume-expansion natriuresis
         # excretes additional isotonic NaCl (Reid 2003; Chowdhury 2012) so urine SID
-        # remains -compensation without causing hypernatremia.
+        # remains -compensation without causing hypernatremia. During hypotonic
+        # hyponatremia (e.g. D5W free-water loading), ADH suppression spares NaCl and
+        # excretes dilute electrolyte-free water instead of wasting sodium.
+        # Unmetabolized gluconate leaves as an obligate strong anion in urine,
+        # displacing urinary Cl- first so renal gluconate loss adds zero base.
+        hypo_conserve = clamp01((138.0 - conc_na) / 6.0) if urine > 0.0 else 0.0
+        salt_scale = 1.0 - 0.85 * hypo_conserve
         natriuresis_share = (
-            clamp01((ecf_before - self.initial_ecf_l) / 1.5)
+            clamp01((ecf_before - self.initial_ecf_l) / 1.5) * (1.0 - hypo_conserve)
             if urine > 0.0 and ecf_before > self.initial_ecf_l
             else 0.0
         )
-        base_na_conc = max(0.0, conc_cl - non_na_cations / urine) if urine > 0.0 else 0.0
+        base_na_conc = max(0.0, conc_cl * salt_scale - non_na_cations / urine) if urine > 0.0 else 0.0
         extra_nacl = (
             urine * min(max(0.0, conc_na - base_na_conc), 45.0) * natriuresis_share
             if natriuresis_share > 0.0
             else 0.0
         )
-        chloride = min(self.amounts["chloride"], max(0.0, urine * conc_cl + compensation + extra_nacl))
-        target_na = chloride - compensation - non_na_cations
+        raw_chloride = max(0.0, urine * conc_cl * salt_scale + compensation + extra_nacl)
+        chloride = min(self.amounts["chloride"], max(0.0, raw_chloride - gluconate_urine))
+        target_na = chloride + gluconate_urine - compensation - non_na_cations
         if target_na >= 0.0:
             sodium = min(self.amounts["sodium"], target_na)
             if sodium < target_na:
                 chloride = max(0.0, chloride - (target_na - sodium))
         else:
             sodium = 0.0
-            chloride = min(self.amounts["chloride"], max(0.0, non_na_cations + compensation))
-        sid_excreted = sodium + non_na_cations - chloride
+            chloride = min(self.amounts["chloride"], max(0.0, non_na_cations + compensation - gluconate_urine))
+        sid_excreted = sodium + non_na_cations - chloride - gluconate_urine
         self.base_meq += -sid_excreted - basal * (1.0 - capacity) * minutes
         bicarbonate = max(0.0, -net_acid)
         self.bicarbonate_excreted_mmol += bicarbonate
@@ -889,7 +1095,10 @@ class FluidBalance:
             resp_drop = min(-delta_ph, max(0.0, self.resting_ph - resp_ph))
             metab_drop = max(0.0, -delta_ph - resp_drop)
             curr_hco3 = plasma_bicarbonate(ph, eff_paco2)
-            non_lac_hco3 = curr_hco3 + max(0.0, lactate_acid_meq_l)
+            organic_meq_l = max(0.0, lactate_acid_meq_l)
+            if self.ecf_l > 0.0 and (self.acetate_mmol > 0.0 or self.gluconate_mmol > 0.0):
+                organic_meq_l += (self.acetate_mmol + self.gluconate_mmol) / self.ecf_l
+            non_lac_hco3 = curr_hco3 + organic_meq_l
             non_lac_ph = plasma_ph(max(1e-6, non_lac_hco3), eff_paco2)
             organic_drop = clamp(non_lac_ph - ph, 0.0, metab_drop)
             mineral_drop = max(0.0, metab_drop - organic_drop)
@@ -953,14 +1162,19 @@ class FluidBalance:
             return 0.0
         return self.citrate_mmol / self.citrate_volume_l * free / (_CITRATE_KD + free)
 
+    def _gluconate_binding(self) -> float:
+        if self.gluconate_mmol <= 0.0 and self.gluconate_unmixed_mmol <= 0.0:
+            return 0.0
+        return self.plasma_gluconate / _GLUCONATE_CA_KD
+
     def _total_calcium(self, free: float, ph: float) -> float:
-        return free * (1.0 + self._protein_binding(ph)) + self._citrate_calcium(free)
+        return free * (1.0 + self._protein_binding(ph) + self._gluconate_binding()) + self._citrate_calcium(free)
 
     def ionized_calcium(self, ph: float) -> float:
         """Plasma ionized calcium, including injected calcium not yet mixed through extracellular fluid."""
         total = (self.concentration("calcium")
                  + self.calcium_unmixed_mmol / (_CALCIUM_CENTRAL_FRACTION * self.ecf_l))
-        a = 1.0 + self._protein_binding(ph)
+        a = 1.0 + self._protein_binding(ph) + self._gluconate_binding()
         if self.citrate_mmol == 0.0:
             return total / a
         b = _CITRATE_KD * a + self.citrate_mmol / self.citrate_volume_l - total
@@ -997,6 +1211,7 @@ class FluidBalance:
         if mmol <= 0.0:
             return
         self.amounts["magnesium"] += mmol
+        self._mgso4_ecf_mmol += mmol
         self.magnesium_unmixed_mmol += mmol * (1.0 - _MAGNESIUM_CENTRAL_FRACTION)
 
     def _step_magnesium(
@@ -1024,6 +1239,17 @@ class FluidBalance:
             target_ecf = total_excess * self.ecf_l / (self.ecf_l + peri_vol)
             transfer = (excess_ecf - target_ecf) * -math.expm1(-_MAGNESIUM_PERI_EXCHANGE_PER_MIN * minutes)
             transfer = clamp(transfer, -self.magnesium_peripheral_mmol, excess_ecf)
+            if transfer > 0.0 and excess_ecf > 0.0:
+                so4_transfer = min(self._mgso4_ecf_mmol, transfer * clamp01(self._mgso4_ecf_mmol / excess_ecf))
+                self._mgso4_ecf_mmol -= so4_transfer
+                self._mgso4_peri_mmol += so4_transfer
+            elif transfer < 0.0 and self.magnesium_peripheral_mmol > 0.0:
+                so4_return = min(
+                    self._mgso4_peri_mmol,
+                    (-transfer) * clamp01(self._mgso4_peri_mmol / self.magnesium_peripheral_mmol),
+                )
+                self._mgso4_peri_mmol -= so4_return
+                self._mgso4_ecf_mmol += so4_return
             self.amounts["magnesium"] -= transfer
             self.magnesium_peripheral_mmol += transfer
             excess_ecf = max(0.0, self.amounts["magnesium"] - resting_amount)
@@ -1039,7 +1265,14 @@ class FluidBalance:
             if cl_l_min > 0.0 and self.ecf_l > 0.0:
                 k_el = cl_l_min / self.ecf_l
                 cleared = excess_ecf * -math.expm1(-k_el * minutes)
+                so4_cleared = min(self._mgso4_ecf_mmol, cleared * clamp01(self._mgso4_ecf_mmol / excess_ecf))
                 self.amounts["magnesium"] -= cleared
+                self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol - so4_cleared)
+                non_so4_cleared = cleared - so4_cleared
+                if non_so4_cleared > 0.0:
+                    # Non-MgSO4 magnesium (e.g. Plasma-Lyte) entered base_meq via fluid.sid;
+                    # pair its renal elimination with 2 Cl- to preserve Stewart charge balance.
+                    self.amounts["chloride"] = max(0.0, self.amounts["chloride"] - 2.0 * non_so4_cleared)
 
     def give_magnesium_sulfate(
         self, mmol: float, circulation: float | None = None, *, bolus_push_s: float = 60.0,

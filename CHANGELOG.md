@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added live-streaming rotational thromboelastometry (ROTEM) in the Labs tab
+  with progressive temograms and milestone readouts.
+- Added Plasma-Lyte A / 148 balanced crystalloid with acetate and gluconate
+  kinetics for intravenous and CPB use.
+- Added neostigmine butyrylcholinesterase inhibition and Phase I
+  succinylcholine prolongation, including renal retention effects.
+- Updated extracorporeal volatile transfer for microporous versus PMP
+  oxygenators and peripheral VA-ECMO aortic watershed partitioning.
+- Reorganized the browser sidebar to separate blood products from IV fluids,
+  regroup medications by OR workflow, collapse routine drawers, and group lab
+  ordering.
 - Removed the runtime `scipy` dependency by replacing its matrix exponential,
   Brent root finder, and bounded 2D solver with pure Python/NumPy
   implementations, so the package and browser Pyodide runtime load only NumPy.
@@ -100,18 +111,22 @@
   faster high-dose sugammadex reversal.
 - Updated fluid and acid-base physiology across natriuresis, hypovolemic
   retention, osmotic dextrose water shifts, and organic-anion CO₂ production.
+- Added CPB sweep CO₂ control and temperature-corrected pH-stat blood gas
+  reporting during hypothermic bypass.
 - Added dedicated arrest and lethal-rhythm alarms (`Asystole`, `VFIB`, `VTACH`,
   `Arrest`) and core temperature alarms.
 - Improved monitors with perfusion-scaled SpO₂ lag, arterial pulse-pressure
   behavior in shock, deflation-averaged NIBP, Phase III capnography, and updated
   TOF and PTC behavior.
 - Improved clinical cases and action warnings for airway management, ventilation
-  withdrawal, defibrillation, succinylcholine safety, and sepsis.
+  withdrawal, defibrillation, LAST contraindications, succinylcholine safety,
+  and sepsis.
 - Enforced non-negative validation on maintenance fluid rates and recording
-  intervals, and flushed a final CSV row on headless irreversible arrest.
+  intervals, global `Pmax` pressure limits across ventilator modes, and a final
+  CSV row on headless irreversible arrest.
 - Fixed browser controls, including ECMO setting submission, preserving
-  neuraxial infusion inputs, CPB reservoir reinfusion on stop, post-lock Trends
-  viewing, and defibrillator sync reset.
+  neuraxial infusion inputs, CPB reservoir reinfusion on stop, paused-command
+  alarm updates, post-lock Trends viewing, and defibrillator sync reset.
 - Added frozen-parameter external validation against MOVER (`validation/mover/`),
   including flowsheet subsetting from raw EPIC files (`prepare_flowsheets.py`).
 - Expanded VitalDB comparisons (`validation/vitaldb/`) across the full adult

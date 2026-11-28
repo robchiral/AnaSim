@@ -88,7 +88,7 @@ def test_headless_zero_record_interval_records_every_step(tmp_path):
             record_interval=0.0,
         )
     )
-    files = list(out_dir.glob("*.csv")) + list(out_dir.glob("*.parquet")) + list(out_dir.glob("*.json*"))
+    files = list(out_dir.glob("*.csv"))
     assert files
     lines = files[0].read_text().strip().splitlines()
     assert len(lines) >= 6

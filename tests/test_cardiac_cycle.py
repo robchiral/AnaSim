@@ -82,10 +82,11 @@ def test_pulse_oximeter_requires_perfusion_and_an_organized_pulse():
         assert pleth == 0.0
         assert saturation == 98.0
 
-    # Multi-beat confirmation prevents single-sample reacquisition, then tracks finger transit.
+    # Multi-beat confirmation prevents single-sample reacquisition, first beat waits for peripheral_delay_s,
+    # then tracks finger transit.
     sample = cycle.seed(60.0, RhythmType.SINUS)
-    _, saturation = spo2.step(0.1, sample, 50.0, 1.0)
-    assert not spo2.signal_valid
+    pleth_0, saturation = spo2.step(0.01, sample, 50.0, 1.0)
+    assert pleth_0 == 0.0 and not spo2.signal_valid
     for _ in range(30):
         sample = cycle.step(0.1, 60.0, RhythmType.SINUS)
         _, saturation = spo2.step(0.1, sample, 50.0, 1.0)
@@ -239,12 +240,22 @@ def test_display_hr_window_decay_and_rhythm_switch_flush(awake_engine, advance_t
     awake_engine.step(0.5)
     assert awake_engine.state.display_hr > 130.0
 
-    spo2 = SpO2Monitor()
-    b0 = cycle.seed(60.0, RhythmType.SINUS)
-    spo2.step(0.01, b0, 98.0, 0.20)
-    b1 = cycle.step(0.10, 60.0, RhythmType.SINUS)
-    spo2.step(0.10, b1, 98.0, 1.00)
-    assert spo2._beat_perf == pytest.approx(0.20)
+    low_start, high_start = SpO2Monitor(), SpO2Monitor()
+    c_low, c_high = CardiacCycle(np.random.default_rng(1)), CardiacCycle(np.random.default_rng(1))
+    low_start.step(0.01, c_low.seed(60.0, RhythmType.SINUS), 98.0, 0.20)
+    high_start.step(0.01, c_high.seed(60.0, RhythmType.SINUS), 98.0, 1.00)
+    # Raising perfusion mid-beat preserves the current beat's latched pleth amplitude.
+    low_beat, high_beat = [], []
+    for _ in range(50):
+        low_beat.append(low_start.step(0.01, c_low.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
+        high_beat.append(high_start.step(0.01, c_high.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
+    assert max(low_beat) == pytest.approx(0.20 * max(high_beat), rel=1e-6)
+    # The next beat latches the updated perfusion at its upstroke.
+    next_low, next_high = [], []
+    for _ in range(100):
+        next_low.append(low_start.step(0.01, c_low.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
+        next_high.append(high_start.step(0.01, c_high.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
+    assert max(next_low) == pytest.approx(max(next_high), rel=1e-6)
 
 
 def test_agonal_hr_recovery_rescales_pending_interval_and_zero_hr_ecg_flatlines():
@@ -266,8 +277,8 @@ def test_agonal_hr_recovery_rescales_pending_interval_and_zero_hr_ecg_flatlines(
     assert max(abs(ecg.step(0.01, s_zero)) for _ in range(50)) <= 0.02
 
 
-def test_spo2_cpr_invalidation_vasoconstriction_dropout_first_beat_and_transit(engine_factory, advance_time):
-    """CPR invalidates numeric SpO2; 28 C + phenylephrine drops pleth; first beat waits for peripheral_delay_s;
+def test_spo2_cpr_invalidation_vasoconstriction_dropout_and_transit(engine_factory, advance_time):
+    """CPR invalidates numeric SpO2; 28 C + phenylephrine drops pleth;
     vasoconstriction lengthens lung-to-finger transit (MacLeod 2005)."""
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     cpr.set_rhythm("VFIB")
@@ -282,14 +293,6 @@ def test_spo2_cpr_invalidation_vasoconstriction_dropout_first_beat_and_transit(e
     cold_vaso.give_drug_bolus("phenyl", 1000.0)
     advance_time(cold_vaso, 45.0, dt=0.5)
     assert not cold_vaso.state.spo2_signal_valid
-
-    cycle = CardiacCycle(np.random.default_rng(1))
-    spo2 = SpO2Monitor()
-    s_vf = cycle.seed(0.0, RhythmType.VFIB)
-    spo2.step(0.5, s_vf, 98.0, 0.0)
-    s_first = cycle.seed(60.0, RhythmType.SINUS)
-    pleth_0, _ = spo2.step(0.01, s_first, 98.0, 1.0)
-    assert pleth_0 == 0.0 and not spo2.signal_valid
 
     fast_mon, slow_mon = SpO2Monitor(), SpO2Monitor()
     c_fast, c_slow = CardiacCycle(np.random.default_rng(2)), CardiacCycle(np.random.default_rng(2))

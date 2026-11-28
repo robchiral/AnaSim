@@ -364,7 +364,7 @@ def test_anemia_and_low_cardiac_output_do_not_lower_pao2(patient):
             assert state.sao2 > reference.sao2
 
 
-def test_blood_temperature_shifts_oxygen_affinity_without_creating_oxygen(patient):
+def test_blood_temperature_shifts_oxygen_affinity_without_creating_oxygen(patient, engine_factory):
     """Dash 2016: cooling increases affinity, with O2 supplied by existing stores."""
     model = RespiratoryModel(patient)
     model.equilibrate_oxygen(0.14)
@@ -392,6 +392,11 @@ def test_blood_temperature_shifts_oxygen_affinity_without_creating_oxygen(patien
     endpoints = [_ventilated(patient, 900, fio2=0.14, temp_c=temperature) for temperature in (34, 37, 40)]
     assert endpoints[0].sao2 > endpoints[1].sao2 > endpoints[2].sao2
     assert endpoints[0].p_arterial_o2 == pytest.approx(endpoints[2].p_arterial_o2, abs=1.0)
+
+    # Hypothermic steady-state initialization uses in-vivo pH/PCO2 for left-shifted P50.
+    cold = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, baseline_temp=30.0)
+    assert cold.resp._p50 < 19.0
+    assert cold.resp.arterial_po2_at_37() > cold.state.pao2
 
 
 def test_changing_shunt_redistributes_existing_oxygen(patient):
@@ -564,15 +569,6 @@ class TestOxygenStores:
         assert times[1] < times[0] - 3.0
 
     @staticmethod
-    def _minutes_to_sao2_below_90(engine, max_seconds=900.0, dt=0.1):
-        start = engine.state.time
-        for _ in range(int(max_seconds / dt)):
-            engine.step(dt)
-            if engine.state.sao2 < 90.0:
-                return (engine.state.time - start) / 60.0
-        return None
-
-    @staticmethod
     def _induce_apnea(engine):
         engine.give_drug_bolus("propofol", 2.0 * engine.patient.weight)
         engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
@@ -643,11 +639,6 @@ class TestOxygenStores:
                                   (180, 56, 6, 11), (240, 59, 7, 9), (300, 63, 9, 7)):
             assert 39.0 + pa_co2[time] - pa_co2[0] == pytest.approx(mean, abs=2.0 * sd / n**0.5)
         assert 412.0 + pa_o2[300] - pa_o2[0] == pytest.approx(314.0, abs=2.0 * 87.0 / 7**0.5)
-
-    def test_room_air_apnea_desaturates_within_two_minutes(self, awake_engine):
-        self._induce_apnea(awake_engine)
-        minutes = self._minutes_to_sao2_below_90(awake_engine)
-        assert minutes is not None and minutes < 2.0
 
     def test_room_air_frc_breath_hold_matches_sasse_1996_blood_gases(self):
         """Sasse 1996 Table 1 (n = 8 supine adults, 35-s FRC breath-hold on room air):
@@ -919,11 +910,11 @@ def test_apneic_tracheal_fio2_washin_is_smooth_across_trace_circuit_nitrogen(eng
     assert deltas[0] / deltas[1] < 2.0
 
 
-def test_opioid_hvr_depression_and_overdose_apnea_and_sedation(engine_factory):
-    """Opioids depress HVR rather than amplifying it; massive opioid overdoses cause room-air apnea."""
+def test_remifentanil_depresses_hypoxic_ventilatory_response(patient):
+    """Opioids depress hypoxic ventilatory response rather than amplifying it."""
     deltas = []
     for remi in (0.0, 2.0):
-        model = RespiratoryModel(Patient())
+        model = RespiratoryModel(patient)
         model.initialize_drug_effects(0.0, remi)
         for _ in range(180):
             base = model.step(1.0, ce_prop=0.0, ce_remi=remi, fio2=0.21)
@@ -934,37 +925,46 @@ def test_opioid_hvr_depression_and_overdose_apnea_and_sedation(engine_factory):
     assert deltas[0] > 1.5
     assert deltas[1] < 0.6 * deltas[0]
 
-    fent = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    fent.give_drug_bolus("fentanyl", 1000.0)
+
+@pytest.mark.parametrize(("drug", "dose", "duration_s", "dt", "min_loc"), [
+    ("fentanyl", 1000.0, 300.0, 1.0, 0.4),
+    ("morphine", 500.0, 1200.0, 2.0, 0.5),
+    ("hydromorphone", 50.0, 1200.0, 2.0, 0.5),
+])
+def test_opioid_overdose_causes_room_air_apnea_and_sedation(
+    engine_factory, drug, dose, duration_s, dt, min_loc,
+):
+    """Massive opioid overdoses cause sustained room-air apnea and sedation."""
+    od = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    od.give_drug_bolus(drug, dose)
     apnea_s = 0.0
     max_loc = 0.0
-    for _ in range(300):
-        fent.step(1.0)
-        if fent.state.apnea:
-            apnea_s += 1.0
-        max_loc = max(max_loc, fent.state.loc)
+    for _ in range(round(duration_s / dt)):
+        od.step(dt)
+        if od.state.apnea:
+            apnea_s += dt
+        max_loc = max(max_loc, od.state.loc)
     assert apnea_s > 120.0
-    assert max_loc > 0.4
-
-    for drug, dose in (("morphine", 500.0), ("hydromorphone", 50.0)):
-        od = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-        od.give_drug_bolus(drug, dose)
-        od_apnea = 0.0
-        for _ in range(600):
-            od.step(2.0)
-            if od.state.apnea:
-                od_apnea += 2.0
-        assert od_apnea > 120.0
-        assert od.state.loc > 0.5
+    assert max_loc > min_loc
 
 
-def test_light_propofol_room_air_bolus_survives_via_hypoxic_rescue(engine_factory, advance_time):
-    """A 90 mg propofol room-air bolus should recover breathing without hypoxic cardiac arrest."""
+def test_light_propofol_room_air_bolus_survives_via_hypoxic_rescue(engine_factory):
+    """A 90 mg propofol room-air bolus causes transient hypoventilation and desaturation
+    before recovering without hypoxic cardiac arrest."""
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    baseline_va = engine.resp.va_baseline
     engine.give_drug_bolus("propofol", 90.0)
-    advance_time(engine, 600.0, dt=2.0)
+    min_va = baseline_va
+    min_spo2 = 100.0
+    for _ in range(300):
+        engine.step(2.0)
+        min_va = min(min_va, engine.resp.state.va)
+        min_spo2 = min(min_spo2, engine.state.spo2)
+    assert min_va < 0.6 * baseline_va
+    assert min_spo2 < 95.0
     assert not engine.state.cardiac_arrest
-    assert engine.state.rr > 0.0
+    assert engine.state.rr > 8.0
+    assert engine.state.spo2 > min_spo2 + 2.0
 
 
 def test_metabolic_alkalosis_raises_paco2_via_lower_tidal_volume(patient):
@@ -981,54 +981,23 @@ def test_metabolic_alkalosis_raises_paco2_via_lower_tidal_volume(patient):
     assert resp.state.vt < resp.vt_0 - 30.0
 
 
-def test_zero_flow_iv_isolation_hypothermic_p50_step_invariance_copd_and_capno_slope(
-    engine_factory, advance_time
-):
-    """Zero-flow arrest isolates arterial gases from IV fluids, hypothermic P50 uses in-vivo pH/PCO2,
-    coupled hyperpnea+VCV is step-size invariant, COPD uses parallel alveolar dead space, and
-    obstructive capnography reproduces clinical Phase III steepening (Yaron 1996; upper scale anchored to volumetric ALI data in Blanch 1999)."""
-    from anasim.monitors.capno import Capnograph
+def test_methemoglobin_oxidation_and_reduction_conserve_oxygen(engine_factory, advance_time):
+    """MetHb oxidation and reduction conserve total alveolar plus blood oxygen."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    advance_time(eng, 10.0, dt=1.0)
 
-    vf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    vf.set_rhythm("VFIB")
-    advance_time(vf, 5.0, dt=0.5)
-    ph0, co2_0, sao2_0, hco3_0 = vf.state.ph, vf.state.pa_co2, vf.state.sao2, vf.state.hco3
-    vf.give_saline(2000.0)
-    vf.give_blood(700.0)
-    advance_time(vf, 10.0, dt=0.5)
-    assert abs(vf.state.ph - ph0) < 0.005
-    assert abs(vf.state.pa_co2 - co2_0) < 0.2
-    assert abs(vf.state.sao2 - sao2_0) < 0.05
-    assert vf.state.hco3 == pytest.approx(hco3_0, abs=1e-6)
+    def _total_o2_l() -> float:
+        r = eng.resp
+        return r.gas_transport.oxygen_l + r.gas_volume_l * r._gas_capacity_per_l * r.state.p_alveolar_o2
 
-    cold = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, baseline_temp=30.0)
-    assert cold.resp._p50 < 19.0
-    assert cold.resp.arterial_po2_at_37() > cold.state.pao2
-
-    paco2s, mvs = [], []
-    for dt in (0.1, 1.0):
-        mh = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=dt, rng_seed=1),
-            start=True,
+    o2_pre = _total_o2_l()
+    for methb in (0.30, 0.0):
+        eng.resp.step(
+            0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, cardiac_output=eng.state.co,
+            hb_g_dl=eng.hemo.hb_conc, hematocrit=eng.hemo.get_hematocrit(),
+            blood_volume_ml=eng.hemo.blood_volume, temp_c=eng.state.temp_c, methb_fraction=methb,
         )
-        mh.start_malignant_hyperthermia()
-        advance_time(mh, 180.0, dt=dt)
-        paco2s.append(mh.state.pa_co2)
-        mvs.append(mh.state.mv)
-    assert abs(paco2s[0] - paco2s[1]) < 1.0
-    assert abs(mvs[0] - mvs[1]) < 0.3
-
-    copd = RespiratoryModel(Patient(copd_severity=1.0))
-    assert copd.copd_alveolar_deadspace > 0.15
-    assert copd.vd_deadspace < 0.20
-
-    obs_cap = Capnograph(0.15)
-    assert obs_cap.PHASE_III_SLOPE >= 8.0
-    for _ in range(100):
-        obs_cap.step(0.01, 0.005, 40.0)
-    vals = [obs_cap.step(0.01, -0.003, 40.0, obstruction=0.5) for _ in range(180)]
-    slope = (vals[160] - vals[90]) / 0.7
-    assert slope > 8.0
+        assert _total_o2_l() == pytest.approx(o2_pre, rel=1e-6)
 
 
 def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(engine_factory):

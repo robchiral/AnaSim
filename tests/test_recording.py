@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from anasim.cli import run_headless
-from anasim.core.recorder import RecordingError
+from anasim.core.recorder import DataRecorder, RecordingError
 
 
 class FailingFile(io.StringIO):
@@ -133,14 +133,11 @@ def test_deepcopy_during_active_recording_and_json_alarm_serialization(awake_eng
     parsed_alarms = json.loads(rows[-1]["alarms"])
     assert isinstance(parsed_alarms, dict) and "BIS" in parsed_alarms
 
-    recorder = awake_engine.recorder
-    recorder.start()
-    first_path = recorder.file_path
-    recorder.stop()
-    recorder.start()
-    second_path = recorder.file_path
-    recorder.stop()
-    assert first_path != second_path
+
+@pytest.mark.parametrize("interval", [float("nan"), -1.0])
+def test_recorder_rejects_invalid_sample_interval(tmp_path, interval):
+    with pytest.raises(ValueError, match="sample_interval_sec"):
+        DataRecorder(output_dir=str(tmp_path), sample_interval_sec=interval)
 
 
 def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, monkeypatch):
@@ -155,10 +152,13 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
 
     monkeypatch.setattr(SimulationEngine, "start", _start_asystole)
 
-    # Off-grid sample interval: final irreversible arrest row is flushed between 30 s intervals.
+    cfg_path = tmp_path / "fast.json"
+    cfg_path.write_text('{"dt": 1.0}')
+
+    # Off-grid sample interval: final irreversible arrest row is flushed between 37 s intervals.
     dir_off = tmp_path / "off_grid"
     run_headless(SimpleNamespace(
-        config=None, duration=900.0, record=True, record_dir=str(dir_off), record_interval=30.0,
+        config=str(cfg_path), duration=900.0, record=True, record_dir=str(dir_off), record_interval=37.0,
     ))
     csv_files = list(dir_off.glob("*.csv"))
     assert len(csv_files) == 1
@@ -168,12 +168,10 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
     assert len(times) == len(set(times))
     assert rows[-1]["cardiac_arrest"] in ("True", "1")
     assert times[-1] > 300.0
-    assert (times[-1] - times[-2]) < 30.0
+    assert (times[-1] - times[-2]) < 37.0
 
-    # On-grid sample interval (dt = 0.01, interval = 0.0): no duplicate final row.
+    # On-grid sample interval (dt = 1.0, interval = 1.0): no duplicate final row.
     dir_on = tmp_path / "on_grid"
-    cfg_path = tmp_path / "fast.json"
-    cfg_path.write_text('{"dt": 1.0}')
     run_headless(SimpleNamespace(
         config=str(cfg_path), duration=900.0, record=True, record_dir=str(dir_on), record_interval=1.0,
     ))

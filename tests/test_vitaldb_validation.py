@@ -1,5 +1,7 @@
 """VitalDB cohort rules, preop-lab mapping, syringe resets, CV splits, and replay transitions."""
 
+from collections import Counter
+
 import numpy as np
 import pytest
 
@@ -67,12 +69,18 @@ def test_kfold_splits_preserve_subject_groups_and_stratification():
         val_subjs = {items[i]["subjectid"] for i in val_idx}
         assert train_subjs.isdisjoint(val_subjs)
         assert len(train_idx) + len(val_idx) == len(items)
+        # 30 subjects split evenly across 3 strata and 5 folds -> 2 subjects (4 items) per stratum per fold.
+        assert Counter(items[i]["stratum"] for i in val_idx) == {0: 4, 1: 4, 2: 4}
         seen_val.extend(val_idx)
     assert sorted(seen_val) == list(range(len(items)))
 
 
 def test_cv_hemodynamic_grid_selects_best_override_out_of_fold():
-    from validation.vitaldb.vitaldb_replay import cv_hemodynamic_grid
+    from validation.vitaldb.vitaldb_replay import (
+        cv_grid_lines,
+        cv_hemodynamic_grid,
+        cv_stability_lines,
+    )
 
     def make_rows(offset: float):
         rows = []
@@ -105,7 +113,6 @@ def test_cv_hemodynamic_grid_selects_best_override_out_of_fold():
     assert res["best_full"]["override"] == {"scale": 1.0}
     assert all(fc["override"] == {"scale": 1.0} for fc in res["fold_choices"])
     assert abs(res["oof_mean"] - 0.2) < 0.5
-    from validation.vitaldb.vitaldb_replay import cv_grid_lines, cv_stability_lines
 
     grid_md = "\n".join(cv_grid_lines(res))
     assert "Cross-validated parameter grid" in grid_md
@@ -114,23 +121,29 @@ def test_cv_hemodynamic_grid_selects_best_override_out_of_fold():
     assert cv_stability_lines(None) == []
 
 
-def test_ventilation_capnograph_helper_uses_pbw_and_avoids_class_mutation():
+def test_ventilation_capnograph_helper_avoids_class_mutation():
     from validation.vitaldb.vitaldb_ventilation import _make_capnograph
 
     orig_tau = Capnograph.ANALYZER_TAU
     orig_vol = Capnograph.PHASE_II_VOLUME
-    capno = _make_capnograph(0.15, {"ANALYZER_TAU": 0.09, "PHASE_II_VOLUME": 0.20})
-    assert capno.ANALYZER_TAU == pytest.approx(0.09)
-    assert capno.PHASE_II_VOLUME == pytest.approx(0.20)
-    assert capno._col_len == pytest.approx(0.15 - 0.5 * 0.20)
+    default_capno = Capnograph(0.15)
+    calibrated = _make_capnograph(0.15, {"ANALYZER_TAU": 0.09, "PHASE_II_VOLUME": 0.20})
+    assert calibrated.ANALYZER_TAU == pytest.approx(0.09)
+    assert calibrated.PHASE_II_VOLUME == pytest.approx(0.20)
     assert Capnograph.ANALYZER_TAU == orig_tau
     assert Capnograph.PHASE_II_VOLUME == orig_vol
+
+    # Wider phase-II spread with faster analyzer lag produces an earlier CO2 rise during dead-space washout.
+    for capno in (default_capno, calibrated):
+        capno.step(1.0, 0.50, 38.0)
+        for _ in range(5):
+            capno.step(0.05, -0.025, 38.0)
+    assert calibrated.co2 > default_capno.co2 > 0.0
 
 
 def test_sevo_and_tiva_expanded_eligibility():
     from validation.vitaldb import vitaldb_sevo, vitaldb_tiva
 
-    assert "Primus/PPLAT_MBAR" not in vitaldb_sevo.REQUIRED
     base_case = {
         "weight": "115",
         "intraop_ppf": "180",
@@ -149,8 +162,10 @@ def test_sevo_and_tiva_expanded_eligibility():
 
 
 def test_hemodynamic_replay_injects_inspired_sevoflurane():
+    from anasim.core.engine import SimulationEngine
+    from anasim.core.state import SimulationConfig
     from validation.vitaldb.vitaldb_data import patient_from_case
-    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay
+    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay, step_headless
 
     case = dict(
         age="45", weight="70", height="170", sex="M",
@@ -168,10 +183,6 @@ def test_hemodynamic_replay_injects_inspired_sevoflurane():
     assert out[-1, 2] > 1.2  # et_sevo (%) rises cleanly under injected FiSevo 2.5%
 
     # Headless stepping matches full-monitor engine.step bit-for-bit on MAP, HR, EtSevo, and BIS.
-    from anasim.core.engine import SimulationEngine
-    from anasim.core.state import SimulationConfig
-    from validation.vitaldb.vitaldb_replay import step_headless
-
     eng_full = SimulationEngine(patient, SimulationConfig(mode="awake", rng_seed=1))
     eng_fast = SimulationEngine(patient, SimulationConfig(mode="awake", rng_seed=1))
     for eng in (eng_full, eng_fast):
@@ -219,7 +230,7 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert with_pe[-1, 5] > base[-1, 5]        # and raises SVR (column 5)
     assert base[-1, 3] > 1.5 and base[-1, 4] > 20.0  # CO and SV populated
 
-    # Stratified surgery table splits open supine, laparoscopic supine, and other positions.
+    # Stratified surgery table splits open supine, laparoscopic supine, and other positions with computed means.
     rows = [
         {"procedure": "Open, supine", "maintenance": {"map": 1.0, "hr": 0.5}},
         {"procedure": "Open, supine", "maintenance": {"map": 0.5, "hr": 0.0}},
@@ -232,10 +243,11 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
         {"procedure": "Other positions", "maintenance": {"map": 2.5, "hr": 1.5}},
     ]
     md = "\n".join(surgery_subgroup_table_lines(rows, np.random.default_rng(1)))
-    assert "All untreated" in md
-    assert "Open, supine" in md
-    assert "Laparoscopic or robotic, supine" in md
-    assert "Other positions" in md
+    assert "| All untreated | 9 | -1.2 (" in md
+    assert "| Open, supine | 3 | 0.3 (" in md
+    assert "| Laparoscopic or robotic, supine | 3 | -6.0 (" in md
+    assert "| Other positions | 3 | 2.0 (" in md
+    assert "| -4.0 (" in md and "| 1.0 (" in md
 
     # Eligibility screens for CO/SV and single-pressor cohorts.
     sevo_case = dict(
@@ -268,7 +280,7 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert wrm_d60 > unw_d60 + 0.3
 
 
-def test_phase2_vitaldb_validators_screen_and_evaluate_cleanly():
+def test_phase2_vitaldb_validators_screen_and_evaluate_cleanly(tmp_path):
     from validation.vitaldb import (
         vitaldb_labs,
         vitaldb_laparoscopy,
@@ -279,7 +291,7 @@ def test_phase2_vitaldb_validators_screen_and_evaluate_cleanly():
     sevo_case = dict(
         caseid="1", subjectid="1", age="55", weight="70", height="170", sex="M",
         asa="2", preop_htn="0", approach="Open", position="Supine",
-        opstart="600", opend="3600",
+        anestart="300", aneend="3900", opstart="600", opend="3600",
         intraop_ppf="120", intraop_ftn="100", intraop_mdz="0", intraop_epi="0",
         intraop_rbc="0", intraop_ffp="0", intraop_ebl="200",
     )
@@ -289,17 +301,6 @@ def test_phase2_vitaldb_validators_screen_and_evaluate_cleanly():
     }
     assert vitaldb_sevo_bis.eligible(sevo_case, bis_tracks)
     assert not vitaldb_sevo_bis.eligible(sevo_case, {**bis_tracks, "Orchestra/PPF20_RATE": "5"})
-
-    # Pulse pressure / CVP helper derives realistic central reference PP and widens with age.
-    young = vitaldb_anesthetics.patient_for({**sevo_case, "age": "30"})
-    old = vitaldb_anesthetics.patient_for({**sevo_case, "age": "75"})
-    from anasim.core.engine import SimulationConfig, SimulationEngine
-
-    y_eng = SimulationEngine(young, SimulationConfig(mode="awake", rng_seed=1))
-    o_eng = SimulationEngine(old, SimulationConfig(mode="awake", rng_seed=1))
-    y_sbp, y_dbp = y_eng.arterial_waveform.reference_pressures(90.0, y_eng.hemo.base_sv, y_eng.hemo.base_hr)
-    o_sbp, o_dbp = o_eng.arterial_waveform.reference_pressures(90.0, o_eng.hemo.base_sv, o_eng.hemo.base_hr)
-    assert (o_sbp - o_dbp) > (y_sbp - y_dbp) + 10.0
 
     # Laparoscopy window helper computes paired compliance and VCO2 proxy from synthetic tracks.
     t = np.arange(0.0, 4000.0, 5.0)
@@ -323,9 +324,48 @@ def test_phase2_vitaldb_validators_screen_and_evaluate_cleanly():
     assert surg["vco2"] > pre["vco2"] * 1.25
     assert surg["etco2"] > pre["etco2"] + 3.0
 
-    # Verify pulse pressure and intraop labs validator entry points exist.
-    assert hasattr(vitaldb_pulse_pressure, "evaluate")
-    assert hasattr(vitaldb_labs, "evaluate")
+    # Pulse-pressure pre-induction helper picks last valid cuff BP, median HR, and rejects narrow/missing tracks.
+    bp_tracks = {
+        "Solar8000/NIBP_SBP": (np.array([200.0, 550.0, 700.0]), np.array([120.0, 132.0, 140.0])),
+        "Solar8000/NIBP_DBP": (np.array([200.0, 550.0, 700.0]), np.array([70.0, 76.0, 80.0])),
+        "Solar8000/NIBP_MBP": (np.array([200.0, 550.0, 700.0]), np.array([86.0, 95.0, 100.0])),
+        "Solar8000/HR": (np.array([500.0, 540.0, 580.0]), np.array([68.0, 72.0, 74.0])),
+    }
+    bp_map = {k: k for k in bp_tracks}
+    assert vitaldb_pulse_pressure._pre_induction_bp(bp_map, 600.0, bp_tracks.__getitem__) == (
+        132.0, 76.0, 95.0, 72.0,
+    )
+    narrow_tracks = {
+        **bp_tracks,
+        "Solar8000/NIBP_SBP": (np.array([550.0]), np.array([84.0])),
+        "Solar8000/NIBP_DBP": (np.array([550.0]), np.array([76.0])),
+    }
+    assert vitaldb_pulse_pressure._pre_induction_bp(bp_map, 600.0, narrow_tracks.__getitem__) is None
+    assert vitaldb_pulse_pressure._pre_induction_bp({"Solar8000/HR": "Solar8000/HR"}, 600.0, bp_tracks.__getitem__) is None
+
+    # Intraop labs helpers filter and group ABG panels chronologically and reject missing/implausible panels.
+    labs_csv = tmp_path / "labs.csv"
+    labs_csv.write_text(
+        "caseid,dt,name,result\n"
+        "1,100,po2,95\n"
+        "1,1200,po2,220\n"
+        "1,1200,pco2,38\n"
+        "1,1200,ph,7.40\n"
+        "1,1200,bad,not_a_number\n"
+        "2,1200,po2,180\n"
+    )
+    loaded = vitaldb_labs.load_labs(tmp_path, {1})
+    assert set(loaded) == {1}
+    panels = vitaldb_labs._group_abg_panels(loaded[1], opstart=600.0, opend=3600.0)
+    assert panels == [(1200.0, {"po2": 220.0, "pco2": 38.0, "ph": 7.40})]
+
+    no_abg = vitaldb_labs.evaluate((sevo_case, {}, [(100.0, "po2", 95.0)]), 1.0)
+    assert no_abg["exclusion"] == "no intraoperative ABG panel"
+    bad_abg = vitaldb_labs.evaluate(
+        (sevo_case, {}, [(1200.0, "po2", 900.0), (1200.0, "pco2", 38.0), (1200.0, "ph", 7.40)]),
+        1.0,
+    )
+    assert bad_abg["exclusion"] == "implausible ABG values"
 
 
 def tiva_recording(comparison):

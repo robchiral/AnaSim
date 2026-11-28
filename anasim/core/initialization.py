@@ -192,7 +192,8 @@ def _solve_startup_targets(
         opioid_remi_eq = (
             opioid_ce * FENTANYL_REMI_POTENCY if profile.opioid_drug == "fentanyl" else opioid_ce
         )
-        bis_val = bis_model.compute_bis(prop_ce, mac_sevo=mac)
+        bis_temp = engine.patient.baseline_temp if profile.primary_hypnotic != "volatile" else 37.0
+        bis_val = bis_model.compute_bis(prop_ce, mac_sevo=mac, temp_c=bis_temp)
         tol_val = response_model.tolerance(prop_ce, opioid_remi_eq, mac_sevo=mac)
         tol_deficit = max(0.0, profile.tol_target - tol_val)
         return (
@@ -280,7 +281,7 @@ def _seed_steady_state_subsystems(
         else:
             nom_model = nominal_pk[key]
             rate_per_min = _seed_linear_history(
-                engine.pk[key], target_ce, profile.history_minutes, engine.pump_pk.get(key),
+                engine.pk[key], target_ce, profile.history_minutes, None,
                 reference_model=nom_model,
             )
             nom_model.set_state_vector(_infusion_history(nom_model, profile.history_minutes) * rate_per_min)
@@ -487,6 +488,7 @@ def _run_hidden_settle(
     capno_start = max(0, steps - math.ceil(15.0 / profile.settle_dt_seconds))
     for step_idx in range(steps):
         collect_capno = step_idx >= capno_start
+        runtime_core.update_shivering(engine, profile.settle_dt_seconds)
         thermal = engine.thermal
         thermal.depth_index, thermal.metabolic_factor = thermal.depth_and_metabolism(
             engine.patient.baseline_temp,
@@ -561,6 +563,9 @@ def _run_hidden_settle(
     # Redistribution belongs to the maintenance history, not the visible start.
     engine.thermal.settle_at_depth()
     engine.glucose.reset_to_baseline(engine.hemo.fluids)
+    engine.lactate.reset(delivered_mmol=engine.hemo.fluids.infused_l_lactate_mmol)
+    engine.state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
+    engine.state.lactate = float(engine.lactate.arterial_concentration)
     engine.cerebral.hypoglycemic_dysfunction = 0.0
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0

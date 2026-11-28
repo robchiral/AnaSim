@@ -110,7 +110,7 @@ def test_phase_i_web_monitor_keeps_selected_mode_and_survives_reconnect(advance_
 
 
 def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
-    """PTC runs 10 s after a zero TOF count, reports 0-15 counts in deep block, and enforces 60 s lockout."""
+    """PTC runs 10 s after a zero TOF count, reports intermediate counts in deep block, and enforces 60 s lockout."""
     nmb = NeuromuscularMonitor()
     nmb.set_repeat(0, 0.0)
     nmb.measure(0.0)
@@ -120,6 +120,9 @@ def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
     nmb.measure(10.0)
     nmb.step(10.0, 0.0, 0.0, deep_block_ratio=2.0)
     nmb.step(12.0, 0.0, 0.0, deep_block_ratio=2.0)
+    assert nmb.reading is not None
+    assert nmb.reading.mode == "ptc"
+    assert 0 < nmb.reading.count < 15
     nmb.set_mode("tof", 25.0)
     with pytest.raises(ValueError, match="60"):
         nmb.measure(25.0)
@@ -133,9 +136,23 @@ def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
     reading = engine.nmb.reading
     assert reading is not None
     assert reading.mode == "ptc"
-    assert 0 <= reading.count <= 15
-    with pytest.raises(ValueError, match="60"):
-        engine.nmb.measure(engine.state.time)
+    assert 0 < reading.count < 15
+
+
+def test_ptc_count_decreases_monotonically_with_deeper_block_and_lower_scale():
+    """Higher deep_block_ratio or lower ptc_scale monotonically reduces the reported PTC count."""
+    ptc_vals = []
+    for dbr, scale in ((1.0, 1.0), (1.5, 1.0), (2.2, 1.0), (2.2, 0.5), (3.5, 0.5)):
+        nm = NeuromuscularMonitor()
+        nm.set_mode("ptc", 0.0)
+        nm.set_repeat(0, 0.0)
+        nm.measure(0.0)
+        nm.step(0.0, t1=0.0, ratio=0.0, deep_block_ratio=dbr, ptc_scale=scale)
+        nm.step(2.5, t1=0.0, ratio=0.0, deep_block_ratio=dbr, ptc_scale=scale)
+        assert nm.reading is not None
+        ptc_vals.append(nm.reading.count)
+    assert ptc_vals == sorted(ptc_vals, reverse=True)
+    assert ptc_vals[0] > ptc_vals[-1] == 0
 
 
 def test_ptc_reports_zero_under_succinylcholine_with_subthreshold_residual_rocuronium(engine_factory, advance_time):

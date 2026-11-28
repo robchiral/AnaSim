@@ -316,7 +316,7 @@ class GasSupplySystem:
 
         o2_avail_before = self.o2.available
         req_o2_fgf = max(0.0, float(o2_fgf))
-        req_o2_flush = max(0.0, float(o2_flush)) if o2_avail_before else 0.0
+        req_o2_flush = max(0.0, float(o2_flush))
         o2_total_flow_req = req_o2_fgf + req_o2_flush
         deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, o2_drive_req)
         if o2_total_flow_req > 1e-12:

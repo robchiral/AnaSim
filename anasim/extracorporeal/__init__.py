@@ -12,6 +12,7 @@ from .cardioplegia import (
 from .oxygenator import (
     MembraneOxygenator,
     recirculation_fraction,
+    volatile_membrane_conductance,
     volatile_membrane_permeability,
 )
 from .sequestration import SEQUESTRATION_SPECS, CircuitSequestration, SequestrationSpec
@@ -47,6 +48,7 @@ __all__ = [
     "SequestrationSpec",
     "recirculation_fraction",
     "sinard_pressure_drop_mmhg",
+    "volatile_membrane_conductance",
     "volatile_membrane_permeability",
     "watershed_ecmo_fractions",
 ]

@@ -82,15 +82,41 @@ def recirculation_fraction(
 
 
 def volatile_membrane_permeability(membrane_type: MembraneType) -> float:
-    """Relative volatile anesthetic transfer permeability (Prasser 2008).
+    """Relative volatile anesthetic transfer permeability (Wiesenack 2002; Prasser 2008).
 
-    Microporous polypropylene CPB oxygenators equilibrate volatile agents across
-    the gas phase; plasma-tight PMP ECMO oxygenators transmit minimal volatile
-    gas (~3-fold higher retained blood sevoflurane at 30-60 min with zero measurable exhaust).
+    Microporous polypropylene CPB oxygenators equilibrate volatile agents rapidly
+    through gas-filled pores; plasma-tight PMP diffusion membranes impose a solid
+    0.05 um barrier with roughly 10-fold lower in-vivo uptake (Wiesenack 2002;
+    Philipp 2002) and ~3-fold higher 30-60 min wash-out retention (Prasser 2008).
     """
     if membrane_type == MembraneType.MICROPOROUS:
         return 1.0
-    return 0.04
+    return 0.009
+
+
+def volatile_membrane_conductance(
+    membrane_type: MembraneType,
+    area_m2: float = 1.8,
+    sweep_gas_l_min: float = 3.0,
+) -> float:
+    """Volatile anesthetic diffusing capacity D_mem (L/min/atm) across the oxygenator.
+
+    Microporous polypropylene (10.0 L/min/m^2) is blood/sweep-flow limited (Nitzschke 2013;
+    Wiesenack 2002). Plasma-tight PMP (0.090 L/min/m^2 at 3 L/min sweep, weakly scaling
+    with sweep boundary layer) reproduces both ~10-fold lower in-vivo isoflurane uptake
+    (Wiesenack 2002), ~40-50% 30-60 min sevoflurane wash-out retention (Prasser 2008),
+    and nonzero ex-vivo PMP loop transfer across 1-10 L/min sweep (Morales Castro 2026).
+    """
+    area_raw = float(area_m2)
+    if math.isnan(area_raw) or area_raw <= 0.0:
+        return 0.0
+    area = min(10.0, area_raw)
+    if membrane_type == MembraneType.MICROPOROUS:
+        return 10.0 * area
+    sweep_raw = float(sweep_gas_l_min)
+    sweep = 3.0 if math.isnan(sweep_raw) else clamp(sweep_raw, 0.1, 16.0)
+    sweep_scale = clamp((sweep / 3.0) ** 0.25, 0.65, 1.40)
+    return 0.090 * area * sweep_scale
 
 
 class MembraneOxygenator:
@@ -276,6 +302,7 @@ class MembraneOxygenator:
         area = self.area_m2 if area_m2 is None else max(0.2, float(area_m2))
         methb = clamp(float(methb_fraction), 0.0, 0.85)
         frac_scale = 1.0 - methb
+        hb_o2 = max(0.0, float(hb_g_dl)) * frac_scale
         temp_p50_now = temperature_p50(temp_c)
         pco2_scale = temperature_pco2_scale(temp_c)
         o2_sol = temperature_o2_solubility(temp_c)
@@ -285,7 +312,7 @@ class MembraneOxygenator:
             co2_in_mmol_l,
             o2_in_l_l,
             base_in_meq_l,
-            hb_g_dl,
+            hb_o2,
             temp_c,
             pco2_in_guess,
             ph_in_guess,
@@ -338,7 +365,7 @@ class MembraneOxygenator:
                 co2_s,
                 o2_s,
                 base_in_meq_l,
-                hb_g_dl,
+                hb_o2,
                 temp_c,
                 chemistry,
                 pco2_g,
@@ -361,7 +388,7 @@ class MembraneOxygenator:
             co2_out,
             o2_out,
             base_in_meq_l,
-            hb_g_dl,
+            hb_o2,
             temp_c,
             pco2_g,
             ph_g,
@@ -490,7 +517,8 @@ class MembraneOxygenator:
 
         co2_post = venous_co2_mmol_l
         o2_post = venous_o2_l_l
-        max_o2 = max(venous_o2_l_l, 0.0134 * max(0.0, hb_g_dl) + 0.00004 * _ATM_DRY_MMHG) + 0.05
+        hb_o2_vv = max(0.0, float(hb_g_dl)) * (1.0 - clamp(float(methb_fraction), 0.0, 0.85))
+        max_o2 = max(venous_o2_l_l, 0.0134 * hb_o2_vv + 0.00004 * _ATM_DRY_MMHG) + 0.05
         pass_res: OxygenatorPassResult | None = None
         for _ in range(25):
             r1 = _eval_post(co2_post, o2_post)

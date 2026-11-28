@@ -170,36 +170,43 @@ def test_untreated_mh_case_earns_no_treatment_credit():
             assert not session.engine.resp.state.apnea
             late_mvs.append(session.engine.state.mv)
     assert min(late_mvs) > 10
-    assert session.engine.state.mv > 10
     report = json.loads(session.command("case_finish"))["debrief"]
     assert not any(o["achieved"] for o in report["outcomes"] if o["id"] != "stability")
 
 
-def test_complete_dantrolene_rescue_sustains_remission_until_reexposed(engine_factory):
-    """Complete dantrolene rescue does not relapse after washout, whereas stopping
-    volatile agent alone without dantrolene fails to arrest a developing crisis.
-    """
+@pytest.mark.parametrize(("dose_mg_kg", "sustains_remission"), [(2.5, True), (1.0, False)])
+def test_dantrolene_dose_controls_mh_remission_vs_relapse(
+    engine_factory, advance_time, dose_mg_kg, sustains_remission
+):
+    """Full-dose dantrolene (2.5 mg/kg) sustains remission after washout until trigger re-exposure,
+    whereas subtherapeutic dosing (1.0 mg/kg) relapses and trigger withdrawal alone fails."""
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True
     )
     engine.start_malignant_hyperthermia()
-    _run(engine, 120)
+    advance_time(engine, 120.0, dt=2.0, monitors=False)
     engine.set_vaporizer(0)
     engine.set_fgf(10, 0)
     engine.set_drug_rate("propofol", 100)
-    engine.give_drug_bolus("dantrolene", 2.5 * engine.patient.weight)
-    _run(engine, 2100, dt=2.0)
+    engine.give_drug_bolus("dantrolene", dose_mg_kg * engine.patient.weight)
+    advance_time(engine, 2100.0, dt=2.0, monitors=False)
+
+    if not sustains_remission:
+        assert engine.malignant_hyperthermia.active is True
+        assert engine.malignant_hyperthermia.severity > 0.03
+        return
+
     assert engine.malignant_hyperthermia.severity == 0.0
     assert not engine.malignant_hyperthermia.active
 
     engine.pk["dantrolene"].reset()
     engine.state.dantrolene_ce = 0.0
-    _run(engine, 60, dt=1.0)
+    advance_time(engine, 60.0, dt=1.0, monitors=False)
     assert not engine.malignant_hyperthermia.active and engine.malignant_hyperthermia.severity == 0.0
 
     engine.set_vaporizer(2.0)
     engine.set_fgf(6, 0)
-    _run(engine, 180)
+    advance_time(engine, 180.0, dt=2.0, monitors=False)
     assert engine.malignant_hyperthermia.active and engine.malignant_hyperthermia.severity > 0.05
 
     early_stop = MalignantHyperthermia()
@@ -247,19 +254,3 @@ def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
     outcomes = {o["id"]: o["achieved"] for o in report["outcomes"]}
     assert outcomes["triggers"] is False
     assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])
-
-
-def test_subtherapeutic_dantrolene_does_not_latch_permanent_remission(engine_factory):
-    """Subtherapeutic 1.0 mg/kg dantrolene fails the sustained suppression dwell and relapses."""
-    engine = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True
-    )
-    engine.start_malignant_hyperthermia()
-    _run(engine, 120)
-    engine.set_vaporizer(0)
-    engine.set_fgf(10, 0)
-    engine.set_drug_rate("propofol", 100)
-    engine.give_drug_bolus("dantrolene", 1.0 * engine.patient.weight)
-    _run(engine, 2100, dt=2.0)
-    assert engine.malignant_hyperthermia.active is True
-    assert engine.malignant_hyperthermia.severity > 0.03

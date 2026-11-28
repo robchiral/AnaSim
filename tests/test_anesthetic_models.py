@@ -1,6 +1,6 @@
 """Fixed anesthetic model endpoints and their integrated opioid behavior."""
 
-import json
+import random
 from itertools import pairwise
 
 import numpy as np
@@ -15,7 +15,6 @@ from anasim.patient.pd.anesthesia import (
     BISModel,
     ClinicalResponseModel,
 )
-from anasim.web import WebSession, catalog
 
 
 def test_published_response_thresholds_and_bis_delay():
@@ -54,12 +53,42 @@ def test_published_response_thresholds_and_bis_delay():
         val = bis_85.step(0.1, bis_85.c50, cortical_function=0.2)
     assert val == pytest.approx(bis_85.baseline * 0.5 * 0.2)
 
-    for mac, remi in ((0.5, 0.0), (1.0, 0.0), (0.5, 2.0)):
-        curves = [
-            response.cardiovascular_response_fractions(cp, remi, mac_sevo=mac, intensity=1.0)
-            for cp in (0.0, 2.0, 5.0, 8.0, 12.0, 20.0)
+
+def test_sevoflurane_deepens_bis_continuously(patient):
+    bis = BISModel(patient)
+    values = [bis.compute_bis(3.0, mac_sevo=mac) for mac in (0.0, 1e-4, 0.01, 0.02, 0.5, 1.0)]
+    assert values[1] == pytest.approx(values[0], abs=0.05)
+    assert all(later <= earlier for earlier, later in pairwise(values))
+
+
+def test_cardiovascular_response_fractions_monotonic_across_all_seven_drugs():
+    """Increasing any single drug never increases residual cardiovascular stimulation."""
+    crm = ClinicalResponseModel(age=40.0)
+    rng = random.Random(101)
+    for _ in range(400):
+        base = [
+            rng.uniform(0.0, 8.0),   # ce_prop
+            rng.uniform(0.0, 12.0),  # ce_remi
+            rng.uniform(0.0, 2.5),   # mac_sevo
+            rng.uniform(0.0, 0.8),   # mac_n2o
+            rng.uniform(0.0, 4.0),   # ce_ketamine
+            rng.uniform(0.0, 6.0),   # ce_lidocaine
+            rng.uniform(0.0, 8.0),   # ce_fentanyl
         ]
-        assert all(b[0] <= a[0] + 1e-12 and b[1] <= a[1] + 1e-12 for a, b in pairwise(curves))
+        intensity = rng.uniform(0.8, 1.9)
+        p0, h0 = crm.cardiovascular_response_fractions(
+            base[0], base[1], base[2], base[3], base[4], base[5],
+            intensity=intensity, ce_fentanyl=base[6],
+        )
+        for idx in range(7):
+            bumped = list(base)
+            bumped[idx] += rng.uniform(0.05, 2.0)
+            p1, h1 = crm.cardiovascular_response_fractions(
+                bumped[0], bumped[1], bumped[2], bumped[3], bumped[4], bumped[5],
+                intensity=intensity, ce_fentanyl=bumped[6],
+            )
+            assert p1 <= p0 + 1e-12
+            assert h1 <= h0 + 1e-12
 
 
 def test_deeper_iv_hypnosis_preserves_cardiovascular_stimulation(engine_factory):
@@ -188,12 +217,3 @@ def test_induction_uses_separate_clinical_and_bis_sites(awake_engine):
     assert clinical_onset is not None and bis_onset is not None
     assert clinical_onset < bis_onset
     assert engine.state.loc < 0.5
-
-
-def test_browser_has_one_anesthetic_model_set_and_rejects_removed_options():
-    assert "models" not in json.loads(catalog())
-    for name in ("pk_model_propofol", "bis_model", "loc_model", "pk_model_nore", "pk_model_epi"):
-        with pytest.raises(ValueError, match=name):
-            WebSession({name: "Eleveld"})
-    with pytest.raises(ValueError, match="maintenance initialization includes opioids"):
-        WebSession({"mode": "steady_state", "concomitant_opioids": False})

@@ -57,6 +57,15 @@ def display_int(value: float) -> float:
     return float(math.floor(round(value, 1) + 0.5))
 
 
+def display_tenths(value: float) -> float:
+    """Round to one decimal place (half away from zero), matching JS toFixed(1)."""
+    if not math.isfinite(value):
+        return value
+    scaled = value * 10.0
+    rounded = math.floor(scaled + 0.5 + 1e-12) if scaled >= 0.0 else math.ceil(scaled - 0.5 - 1e-12)
+    return rounded / 10.0
+
+
 def waveform_substeps(dt: float) -> int:
     """Waveform samples in a step of dt; beat-synchronous monitors advance once per sample."""
     return max(1, math.ceil(dt / WAVEFORM_MAX_INTERVAL_S - 1e-12))
@@ -81,7 +90,7 @@ def is_nibp_pulsatile(engine: SimulationEngine) -> bool:
         and hemo_state.intrinsic_co >= ARREST_CO_L_MIN
         and math.isfinite(pp)
         and pp >= 8.0
-        and state.map >= 20.0
+        and state.map > 30.0
     )
 
 
@@ -579,11 +588,16 @@ def step_monitors(
                 bis_alarm = None if inducing_lag else bis_int
             else:
                 bis_alarm = None
-    map_alarm = (
-        display_int(state.art_map)
-        if engine.config.arterial_line_enabled
-        else (0.0 if state.nibp_measurement_failed else display_int(state.nibp_map))
-    )
+    bypass_silence = _is_bypass_silence(engine)
+    if engine.config.arterial_line_enabled:
+        map_alarm: float | None = display_int(state.art_map)
+    elif state.nibp_measurement_failed:
+        if bypass_silence or (is_nibp_pulsatile(engine) and state.map >= engine.alarms.thresholds["MAP_min"]):
+            map_alarm = None
+        else:
+            map_alarm = 0.0
+    else:
+        map_alarm = display_int(state.nibp_map)
     etco2_alarm = (
         display_int(state.display_etco2)
         if (sealed or vent.is_on or engine.bag_mask_active) and not engine.etco2_readout.awaiting_first_breath
@@ -605,11 +619,6 @@ def step_monitors(
         and ppeak_val >= ppeak_limit
     )
     ppeak_alarm = ppeak_limit + 1.0 if (vent_pressure_alarm or bag_pressure_alarm) else ppeak_val
-    bypass_silence = (
-        engine.extracorporeal.is_arterial_support
-        and engine.extracorporeal.state.bypass_alarm_mode
-        and engine.hemo.state.pump_flow > ARREST_CO_L_MIN
-    )
     state.alarms = engine.alarms.update(
         {
             "BIS": bis_alarm,
@@ -617,16 +626,63 @@ def step_monitors(
             "HR": None if bypass_silence else display_int(state.display_hr),
             "EtCO2": None if bypass_silence else etco2_alarm,
             "RR": None if bypass_silence else (display_int(state.rr) if not vent.is_on else None),
-            "Temp": round(state.temp_c, 1),
+            "Temp": display_tenths(state.temp_c),
             "SpO2": None if bypass_silence else (display_int(state.display_spo2) if state.spo2_signal_valid else 0.0),
             "Ppeak": None if bypass_silence else ppeak_alarm,
             # The ventilator measures only gas returning through the circuit.
-            "MV": None if bypass_silence else ((round(state.mv, 1) if sealed else 0.0) if vent.is_on else None),
+            "MV": None if bypass_silence else ((display_tenths(state.mv) if sealed else 0.0) if vent.is_on else None),
             "VTe": None if bypass_silence else vte_percent,
             "FiO2": None if bypass_silence else (display_int(state.fio2 * 100.0) if sealed else None),
         },
         dt=dt,
     )
+    _apply_instant_alarms(engine, bypass_silence)
+    start, breath = state.time, vent.breath_count
+    if substeps == 1:
+        ecg, pleth, art = cardiac_waves[0]
+        paw, flow, volume = airway_waves[0]
+        engine.output_buffer.append(WaveformSample(
+            start + dt, ecg, pleth, float(capno_waves[0]), art, float(paw), float(flow), float(volume), breath,
+        ))
+    else:
+        engine.output_buffer.extend(
+            WaveformSample(start + dt if index == substeps - 1 else start + (index + 1) * substep_dt,
+                           ecg, pleth, float(co2), art, float(paw), float(flow), float(volume), breath)
+            for index, ((ecg, pleth, art), co2, (paw, flow, volume)) in enumerate(
+                zip(cardiac_waves, capno_waves, airway_waves, strict=True))
+        )
+
+
+_INSTANT_ALARM_KEYS = (
+    "ReservoirLow",
+    "ArtLinePressure",
+    "CSPressure",
+    "O2Supply",
+    "O2Pipeline",
+    "O2Cylinder",
+    "AirPipeline",
+    "AirCylinder",
+    "N2OPipeline",
+    "N2OCylinder",
+    "VentDrive",
+    "Asystole",
+    "VFIB",
+    "VTACH",
+    "Arrest",
+)
+_BYPASS_SILENCED_KEYS = ("HR", "EtCO2", "RR", "SpO2", "Ppeak", "MV", "VTe", "FiO2")
+
+
+def _is_bypass_silence(engine: SimulationEngine) -> bool:
+    return (
+        engine.extracorporeal.is_arterial_support
+        and engine.extracorporeal.state.bypass_alarm_mode
+        and engine.hemo.state.pump_flow > ARREST_CO_L_MIN
+    )
+
+
+def _apply_instant_alarms(engine: SimulationEngine, bypass_silence: bool) -> None:
+    state = engine.state
     if engine.extracorporeal.is_cpb and engine.extracorporeal.state.reservoir_low_alarm:
         state.alarms["ReservoirLow"] = {"low": True, "high": False}
     if engine.extracorporeal.is_active and engine.extracorporeal.state.arterial_line_high_alarm:
@@ -660,17 +716,15 @@ def step_monitors(
             state.alarms["VTACH"] = {"low": False, "high": True}
         elif state.cardiac_arrest:
             state.alarms["Arrest"] = {"low": False, "high": True}
-    start, breath = state.time, vent.breath_count
-    if substeps == 1:
-        ecg, pleth, art = cardiac_waves[0]
-        paw, flow, volume = airway_waves[0]
-        engine.output_buffer.append(WaveformSample(
-            start + dt, ecg, pleth, float(capno_waves[0]), art, float(paw), float(flow), float(volume), breath,
-        ))
-    else:
-        engine.output_buffer.extend(
-            WaveformSample(start + dt if index == substeps - 1 else start + (index + 1) * substep_dt,
-                           ecg, pleth, float(co2), art, float(paw), float(flow), float(volume), breath)
-            for index, ((ecg, pleth, art), co2, (paw, flow, volume)) in enumerate(
-                zip(cardiac_waves, capno_waves, airway_waves, strict=True))
-        )
+
+
+def refresh_instant_alarms(engine: SimulationEngine) -> None:
+    """Re-evaluate instantaneous equipment, gas-supply, rhythm, and bypass-mode alarms while paused."""
+    state = engine.state
+    for key in _INSTANT_ALARM_KEYS:
+        state.alarms.pop(key, None)
+    bypass_silence = _is_bypass_silence(engine)
+    if bypass_silence:
+        for key in _BYPASS_SILENCED_KEYS:
+            state.alarms.pop(key, None)
+    _apply_instant_alarms(engine, bypass_silence)

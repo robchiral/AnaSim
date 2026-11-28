@@ -447,11 +447,21 @@ class RespiratoryModel:
         keep_0 = clamp01(sync.retention_factor)
         bleed_frac_0 = 1.0 - keep_0
 
-        bled_donor_cells_l = max(0.0, sync.transfused_cells_l - sync.retained_cells_l)
-        added_carbon = sync.transfused_cells_l * self._donor_rbc_co2 + sync.carbon_mmol
-        blood_infuse_carbon = sync.retained_cells_l * self._donor_rbc_co2 + sync.blood_carbon_retained_mmol
+        transfused_rbc_co2 = (
+            sync.transfused_rbc_co2_mmol
+            if sync.transfused_rbc_co2_mmol > 0.0
+            else sync.transfused_cells_l * self._donor_rbc_co2
+        )
+        retained_rbc_co2 = (
+            sync.retained_rbc_co2_mmol
+            if sync.retained_rbc_co2_mmol > 0.0 or sync.transfused_rbc_co2_mmol > 0.0
+            else sync.retained_cells_l * self._donor_rbc_co2
+        )
+        bled_rbc_co2 = max(0.0, transfused_rbc_co2 - retained_rbc_co2)
+        added_carbon = transfused_rbc_co2 + sync.carbon_mmol
+        blood_infuse_carbon = retained_rbc_co2 + sync.blood_carbon_retained_mmol
         bled_infuse_carbon = (
-            bled_donor_cells_l * self._donor_rbc_co2
+            bled_rbc_co2
             + max(0.0, sync.blood_carbon_in_mmol - sync.blood_carbon_retained_mmol)
         )
         blood_infuse_base = sync.blood_base_retained_meq
@@ -781,11 +791,16 @@ class RespiratoryModel:
             donor_chem = BloodChemistry(self._donor_mchc_g_dl * 0.55 / _HB_G_DL_PER_MMOL_L, 0.55)
             donor = donor_chem.evaluate(STORED_BLOOD_PH, STORED_BLOOD_PCO2, STORED_BLOOD_SO2)
             donor_normal = donor_chem.evaluate(7.4, 40.0, 0.98)
-            self.fluids.seed_base(
-                transport.base_meq, donor.rbc_base, reference.buffer_base, donor_normal.rbc_base,
-            )
             plasma_carbon = donor.plasma_bicarbonate * (1.0 + 10.0**(6.1 - STORED_BLOOD_PH))
             self._donor_rbc_co2 = (donor.total_co2 - 0.45 * plasma_carbon) / 0.55
+            self.fluids.seed_base(
+                transport.base_meq,
+                donor.rbc_base,
+                reference.buffer_base,
+                donor_normal.rbc_base,
+                donor_chem=donor_chem,
+                donor_rbc_co2_default=self._donor_rbc_co2,
+            )
             self._urine_carbon_applied = 0.0
             self._organic_carbon_applied = self.fluids.metabolized_organic_carbon_mmol
 
@@ -1694,9 +1709,11 @@ class RespiratoryModel:
         hb_art_o2 = hb * (1.0 - art_methb)
         old_o2_solubility = self._o2_solubility_now
         new_solubility = self._temperature_o2_solubility(temp_c)
+        old_hb, old_hct = self._chemistry_composition
+        standalone_hb_changed = self.fluids is None and abs(hb - old_hb) > 1e-6 * old_hb
         if cardiac_output > 0.0:
-            if hb_o2 != self._oxygen_hb:
-                # Each pool keeps its PO2 and saturation as functional O2-binding Hb changes.
+            if standalone_hb_changed:
+                # Standalone callers changing total Hb rescale pool O2 content at fixed PO2/sat.
                 transport.oxygen = [
                     _O2_PER_HB * (hb_art_o2 if idx == 1 else hb_o2) * saturation + old_o2_solubility * po2
                     for idx, (po2, saturation) in enumerate(zip(self._blood_po2, self._blood_saturations, strict=True))
@@ -1705,29 +1722,42 @@ class RespiratoryModel:
                 self._pulm_hb = hb_o2
                 self._arterial_hb = hb
                 self._arterial_hb_o2 = hb_art_o2
-            elif hb_art_o2 != self._arterial_hb_o2:
-                old_art_o2 = transport.oxygen[1]
-                new_art_o2 = (
-                    _O2_PER_HB * hb_art_o2 * self._blood_saturations[1] + old_o2_solubility * self._blood_po2[1]
-                )
-                transport.oxygen[1] = new_art_o2
-                if transport.volumes[2] > 0.0:
-                    transport.oxygen[2] = max(
-                        0.0,
-                        transport.oxygen[2] + (old_art_o2 - new_art_o2) * transport.volumes[1] / transport.volumes[2],
-                    )
+            elif hb_o2 != self._oxygen_hb or hb_art_o2 != self._arterial_hb_o2:
+                # MetHb oxidation/reduction changes functional O2-binding capacity without
+                # fabricating or destroying total blood O2 molecules; conserve transport.oxygen
+                # and re-solve PO2/saturation against the updated functional hemoglobin.
+                self._oxygen_hb = hb_o2
+                self._pulm_hb = hb_o2
                 self._arterial_hb = hb
                 self._arterial_hb_o2 = hb_art_o2
+                for idx in range(3):
+                    pool_hb_o2 = hb_art_o2 if idx == 1 else hb_o2
+                    self._blood_po2[idx], self._blood_saturations[idx] = self._po2_and_sat_from_content(
+                        transport.oxygen[idx],
+                        pool_hb_o2,
+                        self._blood_p50[idx],
+                        self._blood_po2[idx],
+                        old_o2_solubility,
+                    )
             else:
                 self._arterial_hb = hb
         elif hb_o2 != self._oxygen_hb:
-            for idx in (0, 2):
-                transport.oxygen[idx] = (
-                    _O2_PER_HB * hb_o2 * self._blood_saturations[idx] + old_o2_solubility * self._blood_po2[idx]
-                )
+            if standalone_hb_changed:
+                for idx in (0, 2):
+                    transport.oxygen[idx] = (
+                        _O2_PER_HB * hb_o2 * self._blood_saturations[idx] + old_o2_solubility * self._blood_po2[idx]
+                    )
+            else:
+                for idx in (0, 2):
+                    self._blood_po2[idx], self._blood_saturations[idx] = self._po2_and_sat_from_content(
+                        transport.oxygen[idx],
+                        hb_o2,
+                        self._blood_p50[idx],
+                        self._blood_po2[idx],
+                        old_o2_solubility,
+                    )
             self._oxygen_hb = hb_o2
             self._pulm_hb = hb_o2
-        old_hb, old_hct = self._chemistry_composition
         # Fluid kinetics move Hb slightly every step; rebuild buffering for measurable changes.
         if abs(hb - old_hb) > 1e-6 * old_hb or abs(hct - old_hct) > 1e-6 * old_hct:
             if self.fluids is None:
@@ -2012,7 +2042,7 @@ class RespiratoryModel:
                         transport.co2[2],
                         transport.oxygen[2],
                         transport.base[2],
-                        hb_o2,
+                        hb,
                         temp_c,
                         self.chemistry,
                         pco2_v_guess=self._blood_pressures[2],

@@ -125,7 +125,7 @@ class GlucoseModel:
         # Calibrated organ insulin clearance split informed by Sherwin 1974, Rabkin 1970, and Letiexhe 1993,
         # matched to InsulinPK lean mass (Polonsky 1988) and gestational MCR expansion (Catalano 1998).
         self._organ_cl_scale = (
-            0.55 * self.hepatic_function + 0.27 * self.renal_clearance_factor + 0.18
+            0.55 * self.hepatic_function + 0.27 * self.renal_function + 0.18
         )
         ins_lean_w = self.lean_mass_kg if insulin_lean_mass_kg is None else max(20.0, float(insulin_lean_mass_kg))
         v1_base = 0.045 * ins_lean_w
@@ -510,7 +510,7 @@ class GlucoseModel:
         )
 
         # Endogenous insulin clearance scales with organ function, perfusion, and temperature.
-        nonrenal_share = 1.0 - (0.27 * self.renal_clearance_factor / self._organ_cl_scale)
+        nonrenal_share = 1.0 - (0.27 * self.renal_function / self._organ_cl_scale)
         renal_share = 1.0 - nonrenal_share
         cl_flow = nonrenal_share * (max(0.1, co_ratio) ** 0.5) * temp_q10 + renal_share * clamp(renal_perfusion, 0.0, 2.0)
         mcr_now = self._insulin_mcr_base_l_min * cl_flow * circ

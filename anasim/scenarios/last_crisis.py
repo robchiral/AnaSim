@@ -6,6 +6,7 @@ from anasim.core.action_log import (
     ACTION_FLUID,
     ACTION_INFUSION_RATE,
     ACTION_LIPID_INFUSION,
+    ACTION_NEURAXIAL,
     ACTION_TCI_TARGET,
 )
 from anasim.core.monitors import display_int
@@ -89,13 +90,20 @@ def _airway_supported(engine) -> bool:
 
 def _contraindicated_drugs_avoided(engine) -> bool:
     boluses = engine.actions.since_event(
-        "last_crisis", ACTION_DRUG_BOLUS, labels=("vaso", "esmolol", "labetalol", "lidocaine", "flumazenil"),
+        "last_crisis", ACTION_DRUG_BOLUS,
+        labels=("vaso", "esmolol", "labetalol", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
     )
     infusions = engine.actions.since_event(
         "last_crisis", ACTION_INFUSION_RATE, ACTION_TCI_TARGET,
-        labels=("vaso", "esmolol", "lidocaine", "flumazenil"),
+        labels=("vaso", "esmolol", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
     )
+    neuraxial = engine.actions.since_event("last_crisis", ACTION_NEURAXIAL)
     if any(r.amount > 0.0 for r in (*boluses, *infusions)):
+        return False
+    if any(
+        r.amount > 0.0 and r.label.startswith(("spinal:", "epidural_bolus:", "epidural_rate:"))
+        for r in neuraxial
+    ):
         return False
     epi_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("epi",))
     epi_limit = max(100.0, 1.5 * engine.patient.weight)

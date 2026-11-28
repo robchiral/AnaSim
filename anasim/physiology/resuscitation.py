@@ -134,7 +134,8 @@ def compression_pressures(
     Incomplete chest-wall recoil raises diastolic right-atrial back-pressure (leaning_rap)
     while reducing aortic relaxation pressure and CPP (Yannopoulos 2005; Zuercher 2010).
     """
-    relaxation = max(0.0, venous_pressure - max(0.0, float(leaning_rap))) + perfusion_pressure
+    net_perfusion = max(0.0, perfusion_pressure - max(0.0, float(leaning_rap)))
+    relaxation = max(0.0, venous_pressure) + net_perfusion
     pulse = COMPRESSION_PULSE_MMHG * clamp01(filling_factor) * max(0.0, float(pulse_scale))
     return relaxation + pulse, relaxation
 
@@ -311,8 +312,8 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
         energy_scale = _biphasic_energy_scale(RhythmType.VFIB, energy_j, bmi)
         base_success = min(0.98, DEFIBRILLATION_SUCCESS * energy_scale)
         success = base_success * (1.0 - FINE_VF_SUCCESS_LOSS * depletion)
-        # Either drug reduced the shocks needed (Kudenchuk 2016). The effect size is a calibration.
-        success += 0.5 * (1.0 - success) * clamp01(antiarrhythmic)
+        # Either drug reduced the shocks needed (Kudenchuk 2016), gated by shock energy efficacy.
+        success += 0.5 * (1.0 - success) * clamp01(antiarrhythmic) * clamp01(energy_scale)
         success *= reversible_cause_scale
         u = rng.random()
         if u >= success:

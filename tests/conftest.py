@@ -118,14 +118,42 @@ def anesthetized_engine(patient):
 @pytest.fixture
 def advance_time():
     """Helper to advance simulations using consistent step handling."""
-    def _advance(engine, seconds, dt=1.0):
+    from anasim.core import runtime as runtime_core
+
+    def _step(engine: SimulationEngine, step_dt: float, monitors: bool) -> None:
+        if monitors:
+            engine.step(step_dt)
+        elif step_dt > 0 and engine.running:
+            runtime_core.step_simulation(engine, step_dt, update_monitors=False)
+            engine.state.time = round(engine.state.time + step_dt, 9)
+
+    def _advance(engine, seconds, dt=1.0, *, monitors=True):
         if seconds <= 0:
             return
         steps = int(seconds / dt)
         for _ in range(steps):
-            engine.step(dt)
+            _step(engine, dt, monitors)
         remainder = seconds - steps * dt
         if remainder > 1e-9:
-            engine.step(remainder)
+            _step(engine, remainder, monitors)
 
     return _advance
+
+
+@pytest.fixture
+def advance_web_session():
+    """Advance a WebSession by `seconds` at 50x speed in 10 s simulation chunks."""
+    import json
+
+    def _advance_web(session, seconds: float) -> dict[str, Any]:
+        session.command("speed", json.dumps({"value": 50}))
+        session.command("run", json.dumps({"running": True}))
+        remaining = float(seconds)
+        snap = json.loads(session.advance(0.0))
+        while remaining > 0.0:
+            chunk = min(10.0, remaining)
+            snap = json.loads(session.advance(chunk / 50.0))
+            remaining -= chunk
+        return snap
+
+    return _advance_web

@@ -222,7 +222,7 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
         if not synchronized and engine.hemo.rhythm_type in (RhythmType.VFIB, RhythmType.VTACH):
             shocks = [
                 r for r in engine.actions.since_case(ACTION_SHOCK, labels=("unsynchronized",))
-                if r.time <= engine.state.time
+                if engine._last_rosc_time <= r.time <= engine.state.time
             ]
             if shocks and (engine.state.time - shocks[-1].time) < 60.0:
                 return ActionFeedback(
@@ -235,6 +235,11 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
         return ActionFeedback(
             "shock_while_responsive",
             "Shock delivered to a responsive patient.",
+        )
+    if not synchronized and engine.hemo.rhythm_type in (RhythmType.SINUS, RhythmType.AFIB, RhythmType.SVT):
+        return ActionFeedback(
+            "unsync_shock_perfusing",
+            "Use synchronized cardioversion rather than an unsynchronized shock on a perfusing organized rhythm to avoid R-on-T ventricular fibrillation.",
         )
     return None
 
@@ -253,10 +258,10 @@ def check_drug_administration(
                 "beta_blocker_in_last",
                 "Beta-blockers are avoided in local anesthetic systemic toxicity and can precipitate cardiovascular collapse.",
             )
-        if key == "lidocaine":
+        if key in {"lidocaine", "bupivacaine", "ropivacaine"}:
             return ActionFeedback(
                 "lidocaine_in_last",
-                "Avoid local anesthetics (including lidocaine) for arrhythmias in LAST; sodium-channel blockade is additive.",
+                "Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during LAST; sodium-channel blockade is additive.",
             )
         if key == "flumazenil":
             return ActionFeedback(
@@ -355,6 +360,22 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
         return ActionFeedback(
             "cpb_low_act",
             "Cardiopulmonary bypass initiated without therapeutic heparinization (ACT < 400 s); verify heparin dosing and ACT.",
+        )
+    return None
+
+
+def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> ActionFeedback | None:
+    """Warn when delivering volatile anesthetic across a plasma-tight PMP oxygenator."""
+    from anasim.extracorporeal.types import MembraneType
+
+    if (
+        sweep_sevo_percent > 0.0
+        and engine.extracorporeal.is_active
+        and engine.extracorporeal.state.membrane_type is MembraneType.PMP
+    ):
+        return ActionFeedback(
+            "pmp_volatile_delivery",
+            "Polymethylpentene (PMP) oxygenator membranes strongly limit volatile anesthetic diffusion; expect low transfer and risk of awareness without IV sedation.",
         )
     return None
 

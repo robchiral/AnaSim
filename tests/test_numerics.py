@@ -115,3 +115,25 @@ def test_minimize_bounded_matches_lbfgsb_on_interior_and_bound_optima():
     got_c = minimize_bounded(bowl, (1.2, 0.5), bounds_clipped)
     ref_c = scipy_minimize(bowl, (1.2, 0.5), bounds=bounds_clipped, method="L-BFGS-B").x
     np.testing.assert_allclose(got_c, ref_c, atol=1e-7)
+
+
+def test_expm_large_trace_and_minimize_bounded_edge_cases():
+    """expm guards huge trace shifts against overflow; minimize_bounded handles n=0, large scales, and negative minima."""
+    a_big = np.array([[-500.0, 1.0], [0.0, -500.0]])
+    out_big = expm(a_big)
+    assert np.all(np.isfinite(out_big))
+    assert out_big[0, 0] == pytest.approx(0.0, abs=1e-12)
+
+    out_1x1 = expm(np.array([[-800.0]]))
+    assert np.all(np.isfinite(out_1x1)) and out_1x1[0, 0] == pytest.approx(0.0, abs=1e-12)
+
+    x_empty = minimize_bounded(lambda x: 4.2, [], [])
+    assert x_empty.size == 0
+
+    # Objective crosses zero toward a negative minimum; solver must not stop early at f(x) <= ftol.
+    x_neg = minimize_bounded(lambda x: float((x[0] - 3.0) ** 2 - 10.0), [0.0], [(0.0, 10.0)])
+    assert x_neg[0] == pytest.approx(3.0, abs=1e-5)
+
+    # Large-coordinate objective uses scaled finite-difference steps.
+    x_hi = minimize_bounded(lambda x: float(((x[0] - 1.25e5) / 1e3) ** 2), [1.0e5], [(0.5e5, 2.0e5)])
+    assert x_hi[0] == pytest.approx(1.25e5, rel=1e-5)

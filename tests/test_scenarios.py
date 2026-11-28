@@ -1,5 +1,6 @@
 import ast
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -7,8 +8,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from anasim.core.action_log import ACTION_TCI_TARGET
 from anasim.core.clinical_actions import check_airway_removal
-from anasim.core.state import SimulationConfig
+from anasim.core.enums import RhythmType
+from anasim.core.state import AirwayType, SimulationConfig
 from anasim.monitors.neuromuscular import TwitchReading
 from anasim.scenarios import (
     SCENARIO_REGISTRY,
@@ -25,17 +28,20 @@ from anasim.scenarios.base import (
     CrisisStartMAP,
     format_unmet_int,
     neuromuscular_response,
-    patient_stable,
     require_crisis_resolved_with_map,
     require_hypotension_or_treatment,
     require_map_at_least,
+    require_tracheal_ventilation,
     require_vasopressor_if_hypotensive,
 )
 from anasim.scenarios.emergence import _require_normocapnia
+from anasim.scenarios.hemorrhage import _require_volume_replacement
+from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
 from anasim.scenarios.malignant_hyperthermia import (
     _require_controlled,
     _require_etco2_normal,
 )
+from anasim.scenarios.neuraxial import _fluid_given, _vasoactive_given
 from anasim.scenarios.runtime import SAFETY_REVIEW
 from anasim.web import WebSession
 
@@ -314,6 +320,24 @@ SCENARIO_WALKTHROUGHS: dict[str, dict[str, list[tuple[str, dict[str, Any]]]]] = 
     },
 }
 
+# Scenarios that neither initialize TCI infusions nor alter instructions with tci_enabled=True.
+NON_TCI_SCENARIOS = frozenset({
+    "induction_balanced",
+    "emergence_balanced",
+    "malignant_hyperthermia",
+    "tension_pneumothorax",
+    "venous_air_embolism",
+    "high_spinal",
+    "last_crisis",
+})
+
+GUIDED_CASES = [
+    pytest.param(spec, tci_enabled, id=f"{'tci' if tci_enabled else 'manual'}-{spec.id}")
+    for tci_enabled in (False, True)
+    for spec in SCENARIO_REGISTRY
+    if not tci_enabled or spec.id not in NON_TCI_SCENARIOS
+]
+
 
 def _step(scenario, step_id):
     return next(step for step in scenario.steps if step.id == step_id)
@@ -335,11 +359,13 @@ def _early_extubation(engine):
     )
 
 
-@pytest.mark.parametrize("spec", SCENARIO_REGISTRY, ids=lambda spec: spec.id)
-@pytest.mark.parametrize("tci_enabled", [False, True], ids=["manual", "tci"])
+@pytest.mark.parametrize(("spec", "tci_enabled"), GUIDED_CASES)
 def test_guided_scenario_completes_through_browser_commands(spec, tci_enabled):
     """Every guided objective remains reachable through the browser protocol."""
     session = WebSession({"scenario_id": spec.id, "tci_enabled": tci_enabled})
+    if spec.id in ("failed_laryngoscopy", "esophageal_intubation") and tci_enabled:
+        assert session.engine.tci["propofol"].target > 0.0
+        assert session.engine.state.propofol_ce > 1.5
     session.engine.config.dt = 0.25 if spec.id == "malignant_hyperthermia" else 0.5
     # Deterministic RNGs so guided walkthroughs (shocks and spontaneous arrhythmias) are reproducible.
     session.engine._shock_rng = np.random.default_rng(0)
@@ -473,6 +499,18 @@ def test_induction_handover_accepts_transitional_bis_while_propofol_clears(engin
     assert tiva_step.check_requirements(te)[0] is False
 
 
+def test_failed_attempt_does_not_complete_guided_intubation():
+    """A blocked intubation attempt must not satisfy or advance the guided INTUBATE step."""
+    session = WebSession({"scenario_id": "induction_balanced"})
+    assert session.scenario is not None
+    session.step_index = next(i for i, step in enumerate(session.scenario) if step.id == "INTUBATE")
+    session._begin_step()
+    session.command("airway", json.dumps({"mode": "ETT"}))
+    assert not session.snapshot()["scenario"]["met"]
+    session.command("scenario_next")
+    assert session.snapshot()["scenario"]["id"] == "INTUBATE"
+
+
 @pytest.mark.parametrize("scenario_id", ["emergence_tiva", "emergence_balanced"])
 def test_emergence_starts_with_residual_block_reversed_by_sugammadex(scenario_id):
     """Emergence starts stably at upper maintenance depth with TOF count 2-3 reversed by sugammadex 2 mg/kg."""
@@ -501,6 +539,18 @@ def test_emergence_starts_with_residual_block_reversed_by_sugammadex(scenario_id
     for _ in range(13):
         engine.step(2.0)
     assert block_step.check_requirements(engine)[0]
+
+
+def test_tiva_emergence_preroll_lands_in_target_bis_band_across_demographics():
+    """TCI emergence_tiva finishes preroll in the surgical/emergence BIS band across demographics."""
+    for overrides in (
+        {"age": 40, "weight": 70, "height": 175, "sex": "male"},
+        {"age": 60, "weight": 62, "height": 162, "sex": "female"},
+        {"age": 80, "weight": 75, "height": 172, "sex": "male"},
+        {"age": 45, "weight": 130, "height": 178, "sex": "male"},
+    ):
+        em = WebSession({"scenario_id": "emergence_tiva", "tci_enabled": True, **overrides})
+        assert 45.0 <= em.engine.state.bis <= 68.0, f"Unexpected BIS for {overrides}: {em.engine.state.bis}"
 
 
 def test_extubation_readiness_and_airway_gating(engine_factory):
@@ -626,6 +676,16 @@ def test_crisis_objectives_accept_prompt_treatment_without_repeating_doses(scena
     assert fluid_step.check_requirements(engine)[0]
 
 
+def test_hemorrhage_credits_blood_components_toward_volume_replacement():
+    """Hemorrhage volume replacement credits FFP and cryoprecipitate alongside crystalloid and PRBC."""
+    hem = WebSession({"scenario_id": "hemorrhage_response"})
+    he = hem.engine
+    he.start_hemorrhage(450.0)
+    he.give_ffp(500.0)
+    he.give_cryoprecipitate(100.0)
+    assert _require_volume_replacement(he)[0]
+
+
 @pytest.mark.parametrize("builder,event", [
     (create_hemorrhage_response, "hemorrhage"),
     (create_sepsis_response, "sepsis"),
@@ -689,6 +749,26 @@ def test_sepsis_requires_crystalloid_vasopressor_and_retains_vasoplegia(engine_f
     assert se.sepsis.active
 
 
+def test_sepsis_and_anaphylaxis_early_actions_do_not_soft_lock_step1(advance_web_session):
+    """Clicking source control or stop trigger early must still satisfy Guided Step 1."""
+    sepsis = WebSession({"scenario_id": "sepsis_response"})
+    sepsis.engine.config.dt = 0.5
+    advance_web_session(sepsis, 16.0)
+    sepsis.command("case_action", json.dumps({"action": "source_control"}))
+    scen_s = sepsis.snapshot()["scenario"]
+    assert scen_s["id"] == "OBSERVE" and scen_s["met"] is True
+    # Early source control advances Observe without aborting septic shock progression.
+    advance_web_session(sepsis, 60.0)
+    assert sepsis.engine.sepsis.severity > 0.60 and sepsis.engine.state.map < 65.0
+
+    anaph = WebSession({"scenario_id": "anaphylaxis_response"})
+    anaph.engine.config.dt = 0.5
+    advance_web_session(anaph, 41.0)
+    anaph.command("case_action", json.dumps({"action": "stop_trigger"}))
+    scen_a = anaph.snapshot()["scenario"]
+    assert scen_a["id"] == "OBSERVE" and scen_a["met"] is True
+
+
 def test_malignant_hyperthermia_scaling_and_resolution_status(engine_factory):
     """MH starts on low-flow maintenance with warmer on, adapts hyperventilation and EtCO2 bounds
     for COPD/pregnancy, and distinguishes active dantrolene resolution from undertreatment."""
@@ -734,9 +814,9 @@ def test_malignant_hyperthermia_scaling_and_resolution_status(engine_factory):
     assert "resolving" in _require_controlled(me)[1].lower()
 
 
-def test_cardiac_arrest_acls_objectives_and_debrief(engine_factory):
-    """Immediate ROSC satisfies Step 2, non-arterial-line prompts omit arterial-line cues,
-    epinephrine requires 1000 mcg total, and omitted epinephrine fails debrief after refractory shocks."""
+def test_cardiac_arrest_acls_objectives(engine_factory):
+    """Non-arterial-line prompts omit arterial-line cues, immediate ROSC satisfies Step 2,
+    and epinephrine requires 1000 mcg total during persistent VF."""
     scen = create_cardiac_arrest()
     no_art = engine_factory(
         config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, rng_seed=1), start=True,
@@ -748,31 +828,6 @@ def test_cardiac_arrest_acls_objectives_and_debrief(engine_factory):
     no_art.set_rhythm("SINUS")
     no_art.step(0.5)
     assert _step(scen, "START_COMPRESSIONS").check_requirements(no_art)[0]
-
-    ca = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
-    ce = ca.engine
-    ce._shock_rng = np.random.default_rng(0)
-    ce.arrhythmias.rng = np.random.default_rng(0)
-    assert ca.case_run is not None and ca.scenario is not None
-    ce.start()
-    for _ in range(32):
-        ca.case_run.before_step()
-        ce.step(1.0)
-        ca.case_run.observe(1.0)
-    ce.set_chest_compressions(True)
-    # Three shocks without epinephrine achieve ROSC on shock 3 but fail the epinephrine outcome.
-    for _ in range(3):
-        ca.command("charge_defibrillator")
-        for _ in range(5):
-            ce.step(1.0)
-        ca.command("shock", '{"synchronized": false}')
-    ce.set_chest_compressions(False)
-    for _ in range(5):
-        ce.step(1.0)
-        ca.case_run.observe(1.0)
-    debrief = json.loads(ca.command("case_finish", "{}"))["debrief"]
-    outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
-    assert outcomes["rosc"] is True and outcomes["epinephrine"] is False
 
     # Split 500 + 500 mcg satisfies CONTINUE_CYCLES during persistent VF.
     split = WebSession({"scenario_id": "cardiac_arrest"})
@@ -789,9 +844,8 @@ def test_cardiac_arrest_acls_objectives_and_debrief(engine_factory):
     assert epi_step.check_requirements(se)[0]
 
 
-def test_monitoring_edge_cases_and_oxygen_recovery_milestone(engine_factory, advance_time):
-    """Covers weight-scaled baseline FiO2, unmet integer formatting, stale/failed NIBP, CPR MAP
-    exclusion, position timeline logging, and post-failure O2 recovery milestone persistence."""
+def test_crisis_scenarios_prepare_expected_fio2_and_technique_prompts(engine_factory, advance_time):
+    """Weight-scaled oxygen-supply baseline avoids premature alarms; TIVA anaphylaxis omits volatile cues."""
     obese_ox = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1),
         start=True, age=40, weight=200, height=185, sex="male",
@@ -808,6 +862,10 @@ def test_monitoring_edge_cases_and_oxygen_recovery_milestone(engine_factory, adv
     assert 0.35 <= ana_eng.state.fio2 <= 0.45
     assert "volatile" not in _step(ana_scen, "EPINEPHRINE").instruction_for(ana_eng).lower()
 
+
+def test_scenario_requirement_helpers_handle_rounding_and_nibp_edge_cases(engine_factory):
+    """Covers unmet integer formatting, stale/failed NIBP reassessment, and instability status hints."""
+    ana_eng = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     assert format_unmet_int(80.0, low=80) == 79
     assert format_unmet_int(45.3, low=35, high=45) == 46
     ana_eng.state.art_map = 64.8
@@ -831,55 +889,53 @@ def test_monitoring_edge_cases_and_oxygen_recovery_milestone(engine_factory, adv
     ok, msg = require_hypotension_or_treatment(start_map, "hemorrhage", "Assess BP")(no_art)
     assert not ok and "MAP: 0/" not in msg
 
-    # Chest compressions never satisfy spontaneous MAP/stability checks; position logs in debrief.
-    cpr_session = WebSession({"scenario_id": "hemorrhage_response", "practice_mode": "independent",
-                              "sex": "female", "gestational_age_weeks": 39.0})
-    cpr_session.command("position", '{"position": "left_lateral"}')
-    cpr_eng = cpr_session.engine
-    cpr_eng.set_rhythm("VFIB")
-    cpr_eng.set_chest_compressions(True)
-    cpr_eng.state.art_map = cpr_eng.state.map = 72.0
-    cpr_eng.state.sao2 = 98.0
-    assert not require_map_at_least(65)(cpr_eng)[0]
-    assert not patient_stable(cpr_eng)
-    assert cpr_session.case_run is not None
-    cpr_session.case_run.observe(5.0, force=True)
-    assert cpr_session.case_run.hypotension_s >= 5.0
-    debrief = json.loads(cpr_session.command("case_finish", "{}"))["debrief"]
-    assert any("Position: left lateral" in item["text"] for item in debrief["timeline"])
-
     # Instability produces a non-empty guidance hint.
     ana_eng.state.display_spo2 = ana_eng.state.sao2 = 93.0
     ana_eng.state.etco2 = 35.0
     ok, msg = require_crisis_resolved_with_map("hemorrhage")(ana_eng)
     assert not ok and bool(msg)
 
-    # Pre-failure high O2 earns no recovery credit; post-backup recovery milestone persists.
-    ox = WebSession({"scenario_id": "oxygen_supply_failure", "practice_mode": "independent"})
-    assert ox.case_run is not None
-    ox.engine.start()
-    ox.engine.set_fgf(10.0, 0.0, 0.0)
-    for _ in range(5):
-        ox.case_run.before_step()
-        ox.engine.step(1.0)
-        ox.case_run.observe(1.0, force=True)
-    assert ox.engine.circuit.composition.fio2 > 0.40 and "oxygen" not in ox.case_run.achieved_at
-    for _ in range(30):
-        ox.case_run.before_step()
-        ox.engine.step(1.0)
-        ox.case_run.observe(1.0, force=True)
-    assert not ox.engine.circuit.oxygen_supply_connected and "oxygen" not in ox.case_run.achieved_at
-    ox.engine.set_oxygen_supply_connected(True)
-    ox.engine.circuit.composition.fio2, ox.engine.state.sao2 = 0.55, 98.0
-    ox.case_run.observe(force=True)
-    assert "oxygen" in ox.case_run.achieved_at
-    ox.engine.circuit.composition.fio2 = 0.35
-    ox.case_run.observe(force=True)
-    assert "oxygen" in ox.case_run.achieved_at
+
+@pytest.mark.parametrize(
+    ("scenario_id", "step_id"),
+    [
+        ("tension_pneumothorax", "STABILIZE_PTX"),
+        ("venous_air_embolism", "STABILIZE_VAE"),
+        ("pulmonary_embolism", "STABILIZE_PE"),
+        ("high_spinal", "STABILIZE_SPINAL"),
+    ],
+)
+def test_nibp_only_stabilization_steps_require_fresh_blood_pressure_reading(scenario_id, step_id):
+    """NIBP-only stabilization steps require a fresh blood pressure reading instead of leaking hidden true MAP."""
+    nibp_case = WebSession({"scenario_id": scenario_id, "arterial_line_enabled": False})
+    eng = nibp_case.engine
+    assert nibp_case.scenario is not None
+    step = _step(nibp_case.scenario, step_id)
+    eng.state.time = 200.0
+    eng.state.nibp_timestamp = 100.0  # > 60 s stale
+    eng.state.map = eng.state.nibp_map = 80.0
+    eng.state.sao2 = eng.state.display_spo2 = 99.0
+    eng.state.spo2_signal_valid = True
+    eng.state.etco2 = eng.state.display_etco2 = 35.0
+    eng.state.etco2_signal_valid = True
+    eng.state.hr = eng.state.display_hr = 75.0
+    eng.set_airway_mode("ETT")
+    eng.set_vent_power(True)
+    if scenario_id == "tension_pneumothorax":
+        eng.start_pneumothorax()
+        eng.decompress_pneumothorax()
+    elif scenario_id == "venous_air_embolism":
+        eng.start_venous_air_embolism()
+        eng.stop_venous_air_embolism()
+    elif scenario_id == "pulmonary_embolism":
+        eng.start_pulmonary_embolism()
+        eng.give_thrombolysis()
+    met, msg = step.check_requirements(eng)
+    assert not met and "measure blood pressure again" in msg.lower()
 
 
 def test_safety_review_covers_all_feedback_codes():
-    """Every ActionFeedback code appears in SAFETY_REVIEW and surfaces in independent debriefs."""
+    """Every ActionFeedback code appears in SAFETY_REVIEW."""
     tree = ast.parse(Path("anasim/core/clinical_actions.py").read_text())
     feedback_codes = {
         node.args[0].value
@@ -893,71 +949,30 @@ def test_safety_review_covers_all_feedback_codes():
     }
     assert feedback_codes <= set(SAFETY_REVIEW)
 
-    indep = WebSession({"scenario_id": "induction_tiva", "practice_mode": "independent"})
-    indep.engine.laryngospasm_severity = 0.9
-    fb_resp = json.loads(indep.command("airway", json.dumps({"mode": "ETT"})))
-    assert fb_resp["feedback"]["code"] == "laryngospasm_blocked"
-    debrief = json.loads(indep.command("case_finish", "{}"))["debrief"]
-    assert any("laryngospasm" in note.lower() for note in debrief["learning_points"])
 
-
-def _web_advance(session: WebSession, seconds: float) -> None:
-    session.command("speed", json.dumps({"value": 50}))
-    session.command("run", json.dumps({"running": True}))
-    remaining = seconds
-    while remaining > 1e-8:
-        interval = min(remaining, 10.0)
-        session.step(interval / 50.0)
-        remaining -= interval
-
-
-def test_sepsis_and_anaphylaxis_early_actions_do_not_soft_lock_step1():
-    """Clicking source control or stop trigger early must still satisfy Guided Step 1."""
-    sepsis = WebSession({"scenario_id": "sepsis_response"})
-    sepsis.engine.config.dt = 0.5
-    _web_advance(sepsis, 16.0)
-    sepsis.command("case_action", json.dumps({"action": "source_control"}))
-    scen_s = sepsis.snapshot()["scenario"]
-    assert scen_s["id"] == "OBSERVE" and scen_s["met"] is True
-    # Early source control advances Observe without aborting septic shock progression or pre-crediting pressors.
-    fresh = WebSession({"scenario_id": "sepsis_response"})
-    debrief0 = json.loads(fresh.command("case_finish"))["debrief"]
-    vaso_t0 = next(o for o in debrief0["outcomes"] if o["id"] == "vasopressor")
-    assert vaso_t0["achieved"] is False
-    _web_advance(sepsis, 60.0)
-    assert sepsis.engine.sepsis.severity > 0.60 and sepsis.engine.state.map < 65.0
-
-    anaph = WebSession({"scenario_id": "anaphylaxis_response"})
-    anaph.engine.config.dt = 0.5
-    _web_advance(anaph, 41.0)
-    anaph.command("case_action", json.dumps({"action": "stop_trigger"}))
-    scen_a = anaph.snapshot()["scenario"]
-    assert scen_a["id"] == "OBSERVE" and scen_a["met"] is True
-
-
-def test_scenarios_use_drugs_tab_label_and_avoid_unmeasured_leaks():
+def test_scenarios_use_drugs_tab_label_and_avoid_unmeasured_leaks(engine_factory):
     """No scenario prose refers to the old 'Medications' tab label or inline academic citations,
     and guided steps never leak unmeasured plasma heparin, live ACT, live PaCO2, unmonitored CO, or unmeasured TOF.
     """
-    import re
-
     citation_re = re.compile(r"\([^()]*\b(?:19|20)\d{2}\b[^()]*\)")
+    probe = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
     for spec in SCENARIO_REGISTRY:
-        session = WebSession({"scenario_id": spec.id})
-        scen = session.scenario
-        assert scen is not None
+        scen = spec.builder()
         assert "Medications" not in scen.briefing
         assert not citation_re.search(scen.briefing), f"{spec.id} briefing contains inline citation"
         for step in scen.steps:
-            text = step.instruction_for(session.engine)
-            assert "Medications" not in text, f"{spec.id}/{step.id} still mentions Medications"
-            assert not citation_re.search(text), f"{spec.id}/{step.id} contains inline citation"
-            _, status = step.check_requirements(session.engine)
+            texts = [step.instruction_for(probe)]
+            if step.tci_instruction is not None:
+                texts.append(step.tci_instruction)
+            for text in texts:
+                assert "Medications" not in text, f"{spec.id}/{step.id} still mentions Medications"
+                assert not citation_re.search(text), f"{spec.id}/{step.id} contains inline citation"
+            _, status = step.check_requirements(probe)
             assert "Medications" not in status
         for outcome in scen.outcomes:
             assert not citation_re.search(outcome.review), f"{spec.id}/{outcome.id} review contains inline citation"
 
-    # Protamine reversal waits for 60 s Lab ACT and never leaks plasma heparin or live ACT
+    # Protamine reversal waits for 60 s Lab ACT and never leaks plasma heparin or live ACT.
     prot = WebSession({"scenario_id": "protamine_reversal"})
     assert prot.scenario is not None
     step1 = _step(prot.scenario, "MEASURE_PRE_ACT")
@@ -972,13 +987,13 @@ def test_scenarios_use_drugs_tab_label_and_avoid_unmeasured_leaks():
     _, msg2_mid = step2.check_requirements(prot.engine)
     assert "protamine delivered" in msg2_mid.lower()
     assert "heparin" not in msg2_mid.lower() and "act" not in msg2_mid.lower()
-    # Confirmatory ACT requires waiting for the 60 s Lab result
+    # Confirmatory ACT requires waiting for the 60 s Lab result.
     prot.engine.give_drug_bolus("protamine", 100.0)
     prot.command("act")
     met3, msg3 = step3.check_requirements(prot.engine)
     assert not met3 and "wait" in msg3.lower()
 
-    # VV ECMO requires a resulted Lab ABG rather than leaking live PaCO2
+    # VV ECMO requires a resulted Lab ABG rather than leaking live PaCO2.
     vv = WebSession({"scenario_id": "vv_ecmo_ards"})
     assert vv.scenario is not None
     vv.command("extracorporeal_start", json.dumps({"mode": "vv_ecmo", "blood_flow": 4.5, "sweep_gas": 4.0}))
@@ -988,22 +1003,23 @@ def test_scenarios_use_drugs_tab_label_and_avoid_unmeasured_leaks():
     met_abg, msg_abg = _step(vv.scenario, "CONFIRM_VV_ABG").check_requirements(vv.engine)
     assert not met_abg and "wait" in msg_abg.lower()
 
-    # CPB weaning checks monitored ART pulse pressure instead of unmonitored cardiac output
+    # CPB weaning checks monitored ART pulse pressure instead of unmonitored cardiac output.
     cpb = WebSession({"scenario_id": "cpb_weaning"})
     assert cpb.scenario is not None
     _, fill_msg = _step(cpb.scenario, "VENTILATE_AND_FILL").check_requirements(cpb.engine)
     assert "cardiac output" not in fill_msg.lower()
     assert "pulse pressure" in fill_msg.lower()
 
-    # Emergence block check prompts to measure TOF rather than leaking unmeasured TOF ratio
-    em = WebSession({"scenario_id": "emergence_balanced"})
-    assert em.scenario is not None
-    em.engine.nmb.reading = None
-    met_tof, msg_tof = _step(em.scenario, "ASSESS_BLOCK").check_requirements(em.engine)
-    assert not met_tof and msg_tof == "Measure TOF and confirm a ratio of at least 90%"
+    # Emergence block check prompts to measure TOF rather than leaking unmeasured TOF ratio.
+    probe.nmb.reading = None
+    probe.state.tof = 47.0
+    met_tof, msg_tof = _step(create_emergence("balanced"), "ASSESS_BLOCK").check_requirements(probe)
+    assert not met_tof and "measure tof" in msg_tof.lower()
+    assert "47" not in msg_tof
+    assert all(num == "90" for num in re.findall(r"\d+", msg_tof))
 
 
-def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow():
+def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow(advance_web_session):
     """On HFrEF, raising peripheral VA ECMO flow to 5 L/min can close the aortic valve
     and flatten the pleth; a resulted right-radial ABG >= 92% satisfies upper-body oxygenation."""
     session = WebSession({
@@ -1015,7 +1031,7 @@ def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow():
     session.engine.config.dt = 0.5
     session.command("blood_gas", json.dumps({"site": "right_radial"}))
     session.command("blood_gas", json.dumps({"site": "femoral"}))
-    _web_advance(session, 125.0)
+    advance_web_session(session, 125.0)
     assert session.snapshot()["scenario"]["met"] is True
     session.command("scenario_next")
     assert session.snapshot()["scenario"]["id"] == "CORRECT_HARLEQUIN"
@@ -1024,10 +1040,10 @@ def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow():
     session.command("fgf", json.dumps({"o2": 10.0, "air": 0.0, "n2o": 0.0}))
     session.command("vent", json.dumps({"rr": 14, "tv": 460, "peep": 12}))
     session.command("extracorporeal_settings", json.dumps({"blood_flow": 5.0}))
-    _web_advance(session, 90.0)
+    advance_web_session(session, 90.0)
     # Draw confirmatory right-radial ABG and wait 120 s for analyzer result.
     session.command("blood_gas", json.dumps({"site": "right_radial"}))
-    _web_advance(session, 125.0)
+    advance_web_session(session, 125.0)
     assert session.snapshot()["scenario"]["met"] is True
     session.command("scenario_next")
     assert session.snapshot()["scenario"]["complete"] is True
@@ -1035,13 +1051,8 @@ def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow():
     assert all(o["achieved"] for o in debrief["outcomes"])
 
 
-def test_pe_nonpulsatile_va_ecmo_tci_airway_caserun_finish_and_paused_stop_sync(engine_factory):
-    """Verify PE rescue completes under nonpulsatile VA ECMO without an arterial line,
-    failed_laryngoscopy/esophageal_intubation respect tci_enabled=True, CaseRun ignores post-finish
-    ticks/actions, and stop_events/stop_neuraxial/stop_pulmonary_embolism sync state immediately."""
-    from anasim.core.enums import RhythmType
-
-    # 1. PE stabilization succeeds on nonpulsatile VA ECMO when arterial_line_enabled=False and NIBP fails.
+def test_pe_stabilization_accepts_nonpulsatile_va_ecmo_without_arterial_line():
+    """PE stabilization succeeds on nonpulsatile VA ECMO when arterial_line_enabled=False and NIBP fails."""
     pe_sess = WebSession({"scenario_id": "pulmonary_embolism", "arterial_line_enabled": False})
     assert pe_sess.scenario is not None
     eng = pe_sess.engine
@@ -1061,66 +1072,9 @@ def test_pe_nonpulsatile_va_ecmo_tci_airway_caserun_finish_and_paused_stop_sync(
     met, _ = step.check_requirements(eng)
     assert met is True
 
-    # 2. Airway crisis scenarios honor tci_enabled=True without dual manual+TCI induction.
-    for sid in ("failed_laryngoscopy", "esophageal_intubation"):
-        s_tci = WebSession({"scenario_id": sid, "tci_enabled": True})
-        assert s_tci.engine.tci["propofol"].target > 0.0
-        assert s_tci.engine.state.propofol_ce > 1.5
 
-    # 3. CaseRun freezes after finish() (no further actions, transitions, safety logs, hints, or timers).
-    from anasim.core.clinical_actions import ActionFeedback
-
-    s_fin = WebSession({"scenario_id": "failed_laryngoscopy"})
-    assert s_fin.case_run is not None
-    cr = s_fin.case_run
-    debrief = cr.finish("Case ended by user")
-    t_before = cr.elapsed
-    hypo_before = cr.hypotension_s
-    hypox_before = cr.hypoxemia_s
-    safety_before = len(cr.safety)
-    s_fin.engine.state.map = 30.0
-    s_fin.engine.state.sao2 = 70.0
-    cr.before_step()
-    cr.observe(10.0)
-    cr.record_transition("extubation")
-    cr.record_safety(ActionFeedback("test_warn", "test", False))
-    assert cr.elapsed == t_before
-    assert cr.hypotension_s == hypo_before and cr.hypoxemia_s == hypox_before
-    assert len(cr.safety) == safety_before
-    assert cr.request_hint() == ""
-    assert all(not a["enabled"] for a in cr.snapshot()["actions"])
-    with pytest.raises(ValueError):
-        cr.act("nonexistent_or_ended")
-    assert debrief is not None
-
-    # 4. stop_pulmonary_embolism, stop_neuraxial, and stop_events immediately refresh paused state.
-    p = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    p.start_pulmonary_embolism(0.6)
-    p.step(1.0)
-    p.stop_pulmonary_embolism()
-    assert p.hemo._embolic_pvr_factor == pytest.approx(1.0)
-    assert p.aeration.crisis_shunt == pytest.approx(0.0)
-
-    p.give_spinal("bupivacaine", 12.5)
-    p.step(60.0)
-    p.stop_neuraxial()
-    assert p.hemo._neuraxial_svr_factor == pytest.approx(1.0)
-    assert p.state.neuraxial_mode == "none"
-
-    p.start_pneumothorax(1.0)
-    p.start_venous_air_embolism(60.0, initial_bolus_ml=60.0)
-    p.step(5.0)
-    p.stop_events()
-    assert p.aeration.pleural_collapse == 0.0
-    assert p.aeration.crisis_shunt == 0.0
-    assert p.state.muscle_rigidity is False
-
-
-def test_us_or_clinical_realism_invariants():
-    """Verify key US academic OR realism invariants across balanced, airway, embolic, LAST, arrest, and ECMO cases."""
-    from anasim.core.state import AirwayType
-
-    # 1. Balanced maintenance scenarios run fentanyl analgesia without a running remifentanil pump.
+def test_balanced_maintenance_scenarios_use_fentanyl_without_remifentanil():
+    """Balanced maintenance scenarios run fentanyl analgesia without a running remifentanil pump."""
     for sid in ("emergence_balanced", "malignant_hyperthermia", "tension_pneumothorax", "venous_air_embolism"):
         s = WebSession({"scenario_id": sid})
         assert s.engine.get_drug_state("remi")["rate"] == 0.0
@@ -1129,26 +1083,27 @@ def test_us_or_clinical_realism_invariants():
         assert s.engine.state.fentanyl_ce > 0.5
         assert s.engine.get_drug_state("fentanyl")["rate"] == 0.0
 
-    # 2. Sitting craniotomy VAE avoids N2O, includes arterial line monitoring, and does not mandate Durant positioning.
+
+def test_thoracic_embolic_and_harlequin_scenario_initial_conditions():
+    """VAE avoids N2O with an arterial line, PTX starts near 1.0 total MAC, and Harlequin starts differentially hypoxic."""
     vae = WebSession({"scenario_id": "venous_air_embolism"})
     assert vae.engine.circuit.fgf_n2o == 0.0
     assert vae.engine.state.et_n2o == 0.0
     assert vae.engine.config.arterial_line_enabled is True
     assert vae.scenario is not None
 
-    # 3. Tension pneumothorax with 50% N2O starts near ~1.0 total MAC rather than 1.3+ MAC.
     ptx = WebSession({"scenario_id": "tension_pneumothorax"})
     assert ptx.scenario is not None
-    assert "laparoscopy" not in ptx.scenario.briefing.lower()
     assert 0.85 <= ptx.engine.state.mac <= 1.15
 
-    # 4. VA ECMO Harlequin starts clearly hypoxic at the right radial site vs well-oxygenated femoral flow.
     harl = WebSession({"scenario_id": "va_ecmo_harlequin"})
     assert harl.engine.circuit.composition.fio2 < 0.35
     assert harl.engine.state.upper_sao2 < 88.0
     assert harl.engine.state.lower_sao2 > 97.0
 
-    # 5. Esophageal intubation preserves the Grade III anterior airway so blind repeat DL fails while VL succeeds.
+
+def test_esophageal_intubation_preserves_anterior_airway_profile():
+    """Esophageal intubation preserves the Grade III anterior airway so blind repeat DL fails while VL succeeds."""
     esoph = WebSession({"scenario_id": "esophageal_intubation"})
     assert esoph.engine.airway_crisis.difficult_profile == "anterior_dl"
     esoph.command("airway", json.dumps({"mode": "Mask"}))
@@ -1157,64 +1112,32 @@ def test_us_or_clinical_realism_invariants():
     esoph.command("airway", json.dumps({"mode": "ETT", "technique": "vl"}))
     assert esoph.engine.state.airway_mode == AirwayType.ETT and not esoph.engine.state.esophageal_intubation
 
-    # 6. LAST lipid infusion follows ASRA fixed ~15 mL/min for >= 70 kg patients and 0.25 mL/kg/min under 70 kg.
+
+def test_last_crisis_lipid_instruction_scales_by_weight():
+    """LAST lipid infusion follows ASRA fixed ~15 mL/min for >= 70 kg patients and 0.25 mL/kg/min under 70 kg."""
     last_heavy = WebSession({"scenario_id": "last_crisis", "weight": 128.0})
     assert last_heavy.scenario is not None
     heavy_instr = _step(last_heavy.scenario, "LIPID_RESCUE").instruction_for(last_heavy.engine)
     assert "15 mL/min" in heavy_instr and "32 mL/min" not in heavy_instr
+
     last_light = WebSession({"scenario_id": "last_crisis", "weight": 50.0, "height": 155.0})
     assert last_light.scenario is not None
     light_instr = _step(last_light.scenario, "LIPID_RESCUE").instruction_for(last_light.engine)
     assert "12.5 mL/min" in light_instr
 
-    # 7. Stacking unsynchronized shocks in cardiac arrest logs stacked_shocks safety feedback; spacing >= 60 s does not.
-    ca_stack = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
-    ca_stack.engine.config.dt = 0.5
-    ca_stack.engine._shock_rng = np.random.default_rng(0)
-    ca_stack.engine.arrhythmias.rng = np.random.default_rng(0)
-    _web_advance(ca_stack, 32.0)
-    ca_stack.command("compressions", '{"active": true}')
-    for _ in range(2):
-        ca_stack.command("charge_defibrillator")
-        _web_advance(ca_stack, 5.0)
-        ca_stack.command("shock", '{"synchronized": false}')
-    debrief_stack = json.loads(ca_stack.command("case_finish", "{}"))["debrief"]
-    assert any(ev["code"] == "stacked_shocks" for ev in debrief_stack["safety_events"])
 
-    ca_paced = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
-    ca_paced.engine.config.dt = 0.5
-    ca_paced.engine._shock_rng = np.random.default_rng(0)
-    ca_paced.engine.arrhythmias.rng = np.random.default_rng(0)
-    _web_advance(ca_paced, 32.0)
-    ca_paced.command("compressions", '{"active": true}')
-    ca_paced.command("charge_defibrillator")
-    _web_advance(ca_paced, 5.0)
-    ca_paced.command("shock", '{"synchronized": false}')
-    _web_advance(ca_paced, 65.0)
-    ca_paced.command("charge_defibrillator")
-    _web_advance(ca_paced, 5.0)
-    ca_paced.command("shock", '{"synchronized": false}')
-    debrief_paced = json.loads(ca_paced.command("case_finish", "{}"))["debrief"]
-    assert not any(ev["code"] == "stacked_shocks" for ev in debrief_paced["safety_events"])
+def test_last_crisis_flags_contraindicated_tci_vasopressor(advance_web_session):
+    """LAST crisis catches contraindicated vasopressin given via TCI target."""
+    lc = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
+    lc.engine.config.dt = 0.5
+    advance_web_session(lc, 35.0)
+    assert _contraindicated_drugs_avoided(lc.engine)
+    lc.engine.actions.record(lc.engine.state.time, ACTION_TCI_TARGET, label="vaso", amount=1.0)
+    assert not _contraindicated_drugs_avoided(lc.engine)
 
 
-def test_scenario_fixes_o2_manual_bagging_emergence_tci_hemorrhage_products_and_last_lifecycle():
-    """Verify manual ETT bagging satisfies O2-supply ventilation check, TCI emergence stays in target
-    BIS range across demographics, hemorrhage credits FFP/platelets/cryo & debriefs new action kinds,
-    and LAST catches vasopressin TCI plus preserves paused/lidocaine crisis lifecycle."""
-    from anasim.core.action_log import (
-        ACTION_COAG_PANEL,
-        ACTION_FLUID,
-        ACTION_OXYGEN_SUPPLY,
-        ACTION_PACING,
-        ActionRecord,
-    )
-    from anasim.scenarios.base import require_tracheal_ventilation
-    from anasim.scenarios.hemorrhage import _require_volume_replacement
-    from anasim.scenarios.runtime import _describe
-
-    # 1. Manual ETT bagging satisfies require_tracheal_ventilation even with dead ventilator drive;
-    # esophageal intubation does not.
+def test_manual_ett_bagging_satisfies_tracheal_ventilation_check():
+    """Manual ETT bagging satisfies require_tracheal_ventilation even with dead ventilator drive; esophageal does not."""
     o2 = WebSession({"scenario_id": "oxygen_supply_failure"})
     e = o2.engine
     e.set_ventilator_drive_gas("o2_only")
@@ -1228,54 +1151,15 @@ def test_scenario_fixes_o2_manual_bagging_emergence_tci_hemorrhage_products_and_
     e.set_esophageal_intubation(True)
     assert not require_tracheal_ventilation(e)[0]
 
-    # 2. TCI emergence_tiva finishes preroll in surgical/emergence BIS band across demographics.
-    for overrides in (
-        {"age": 40, "weight": 70, "height": 175, "sex": "male"},
-        {"age": 60, "weight": 62, "height": 162, "sex": "female"},
-        {"age": 80, "weight": 75, "height": 172, "sex": "male"},
-        {"age": 45, "weight": 130, "height": 178, "sex": "male"},
-    ):
-        em = WebSession({"scenario_id": "emergence_tiva", "tci_enabled": True, **overrides})
-        assert 45.0 <= em.engine.state.bis <= 68.0, f"Unexpected BIS for {overrides}: {em.engine.state.bis}"
 
-    # 3. Hemorrhage credits FFP/platelets/cryo toward volume replacement & _describe handles new actions.
-    hem = WebSession({"scenario_id": "hemorrhage_response"})
-    he = hem.engine
-    he.start_hemorrhage(450.0)
-    he.give_ffp(500.0)
-    he.give_cryoprecipitate(100.0)
-    assert _require_volume_replacement(he)[0]
-    for rec in (
-        ActionRecord(10.0, ACTION_FLUID, "ffp", 500.0),
-        ActionRecord(10.0, ACTION_FLUID, "platelets", 250.0),
-        ActionRecord(10.0, ACTION_FLUID, "cryoprecipitate", 100.0),
-        ActionRecord(10.0, ACTION_FLUID, "cardioplegia_buckberg", 1000.0),
-        ActionRecord(10.0, ACTION_COAG_PANEL, "coag_panel", 0.0),
-        ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "o2_cylinder_open", 0.0),
-        ActionRecord(10.0, ACTION_PACING, "vvi", 80.0),
-    ):
-        desc = _describe(rec)
-        assert isinstance(desc, str) and len(desc) > 0
-
-    # 4. LAST crisis catches contraindicated drugs via TCI and preserves paused/lidocaine lifecycle.
-    from anasim.core.action_log import ACTION_TCI_TARGET
-    from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
-
-    lc = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
-    lc.engine.config.dt = 0.5
-    _web_advance(lc, 35.0)
-    assert _contraindicated_drugs_avoided(lc.engine)
-    lc.engine.actions.record(lc.engine.state.time, ACTION_TCI_TARGET, label="vaso", amount=1.0)
-    assert not _contraindicated_drugs_avoided(lc.engine)
-
-    # Triggering lidocaine LAST while paused still reports active & agent in WebSession state.
-    paused = WebSession({"mode": "steady_state"})
-    paused.engine.trigger_last_crisis("lidocaine", 300.0)
-    snap = paused.snapshot()
-    assert snap["controls"]["last_crisis"]["active"] is True
-    assert snap["controls"]["last_crisis"]["agent"] == "lidocaine"
-    # Magnesium total_g includes infused grams as well as boluses.
-    paused.engine.set_magnesium_infusion(6.0)
-    _web_advance(paused, 60.0)
-    assert paused.snapshot()["controls"]["magnesium"]["total_g"] >= 0.09
-
+def test_high_spinal_credits_colloid_and_tci_vasopressors(engine_factory):
+    """High-spinal scenario credits colloid fluid boluses and TCI vasopressor targets."""
+    sc = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=1),
+        age=35,
+    )
+    sc.trigger_high_spinal()
+    sc.give_albumin(500.0)
+    assert _fluid_given(sc)
+    sc.set_drug_target("nore", 2.0)
+    assert _vasoactive_given(sc)

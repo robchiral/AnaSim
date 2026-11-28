@@ -204,6 +204,8 @@ class SimulationState:
     hco3: float = 24.5  # Plasma bicarbonate, mmol/L.
     base_excess: float = 0.0  # Standard base excess, mmol/L.
     lactate: float = 0.9  # Plasma lactate, mmol/L.
+    acetate: float = 0.0  # Plasma acetate from balanced crystalloid (Plasma-Lyte), mmol/L.
+    gluconate: float = 0.0  # Plasma gluconate from balanced crystalloid (Plasma-Lyte), mmol/L.
     sodium: float = 140.0  # mmol/L
     potassium: float = 4.0  # mmol/L
     chloride: float = 104.0  # mmol/L

@@ -234,13 +234,28 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     assert abs(depleted.state.map - map_dep0) < 6.0
 
 
+@pytest.mark.clinical
 def test_ephedrine_raises_pressure_and_preserves_output(engine_factory, advance_time):
-    """Meng 2011 under TIVA, at peak MAP: MAP +24 to +28 mmHg, HR +2 to +8 bpm, CO preserved.
+    """Meng 2011 under TIVA, at peak MAP: ephedrine raises MAP 15-30 mmHg and HR 0-10 bpm
+    while preserving CO; phenylephrine 100 mcg raises MAP 15-25 mmHg with reflex bradycardia.
 
     The 30-min washout checks have no matched single-bolus data.
     """
-    engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=4), start=True)
-    advance_time(engine, 30, dt=2.0)
+    template = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=4), start=True)
+    advance_time(template, 30, dt=2.0)
+
+    phenyl = copy.deepcopy(template)
+    pe_base_map, pe_base_hr = phenyl.state.map, phenyl.state.hr
+    phenyl.give_drug_bolus("phenyl", 100.0)
+    pe_peak = (pe_base_map, pe_base_hr)
+    for _ in range(200):
+        phenyl.step(1.0)
+        if phenyl.state.map > pe_peak[0]:
+            pe_peak = (phenyl.state.map, phenyl.state.hr)
+    assert 15.0 <= pe_peak[0] - pe_base_map <= 25.0
+    assert -15.0 <= pe_peak[1] - pe_base_hr <= -5.0
+
+    engine = template
     baseline = engine.state.map, engine.state.hr, engine.state.co
     engine.give_drug_bolus("ephedrine", 0.1 * engine.patient.weight)
     peak = baseline
@@ -248,17 +263,19 @@ def test_ephedrine_raises_pressure_and_preserves_output(engine_factory, advance_
         engine.step(0.5)
         if engine.state.map > peak[0]:
             peak = engine.state.map, engine.state.hr, engine.state.co
-    assert 15 < peak[0] - baseline[0] < 40
-    assert 0 < peak[1] - baseline[1] < 12
+    assert 15.0 <= peak[0] - baseline[0] <= 30.0
+    assert 0.0 <= peak[1] - baseline[1] <= 10.0
     assert peak[2] > baseline[2]
-    advance_time(engine, 30 * 60, dt=2.0)
-    assert engine.state.map < peak[0] - 5
-    assert abs(engine.state.hr - baseline[1]) < 8
+    advance_time(engine, 30 * 60, dt=2.0, monitors=False)
+    assert engine.state.map < peak[0] - 5.0
+    assert abs(engine.state.hr - baseline[1]) < 8.0
 
 
-def test_ephedrine_preserves_pressure_during_induction(engine_factory):
+@pytest.mark.clinical
+def test_ephedrine_preserves_pressure_during_induction(engine_factory, advance_time):
     """Sjøen 2026: ephedrine 0.1 mg/kg at propofol-remifentanil induction reduced
-    the SBP fall by 15 mmHg (95% CI 9-22) and retained benefit at five minutes.
+    the SBP fall by 15 mmHg (95% CI 9-22), preserved CO, and retained benefit at
+    five minutes, whereas phenylephrine 1.0 mcg/kg raised SVR with lower HR.
 
     Eleveld plasma targets approximate the study's Marsh/Minto protocol;
     effect-site targets would leave the patient unresponsive during sedation.
@@ -315,6 +332,45 @@ def test_ephedrine_preserves_pressure_during_induction(engine_factory):
     assert pressure_benefit[-1] > 0.5 * pressure_benefit.max()
     assert treated[-1, 1] > control[-1, 1]
     assert treated[-1, 2] > control[-1, 2]
+
+    # Sjøen 2026 arm comparison: ephedrine preserves SBP and CO while phenylephrine raises SVR with lower HR.
+    arms = {}
+    for arm in ("placebo", "ephedrine", "phenyl"):
+        eng = engine_factory(
+            config=SimulationConfig(
+                mode="awake", dt=1.0, rng_seed=1, tci_enabled=True, maintenance_fluid_ml_hr=0.0,
+            ),
+            start=True, age=40.0, weight=71.0, height=166.0, sex="female",
+            baseline_map=88.0, baseline_hr=72.0,
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
+        eng.set_fgf(2.0, 2.0, 0.0)
+        sbp0, co0, hr0, svr0 = eng.state.sbp, eng.state.co, eng.state.hr, eng.state.svr
+        eng.set_drug_target("propofol", 6.0)
+        eng.set_drug_target("remi", 8.0)
+        if arm == "ephedrine":
+            eng.give_drug_bolus("ephedrine", 0.1 * 71.0)
+        elif arm == "phenyl":
+            eng.give_drug_bolus("phenyl", 1.0 * 71.0)
+        min_sbp, min_co, min_hr, max_svr = sbp0, co0, hr0, svr0
+        for _ in range(300):
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+            min_sbp = min(min_sbp, eng.state.sbp)
+            min_co = min(min_co, eng.state.co)
+            min_hr = min(min_hr, eng.state.hr)
+            max_svr = max(max_svr, eng.state.svr)
+        arms[arm] = (
+            (min_sbp - sbp0) / sbp0,
+            (min_co - co0) / co0,
+            (min_hr - hr0) / hr0,
+            (max_svr - svr0) / svr0,
+        )
+    assert arms["ephedrine"][0] > arms["placebo"][0] + 0.06
+    assert arms["ephedrine"][1] > arms["placebo"][1] + 0.05
+    assert arms["phenyl"][3] > arms["placebo"][3] + 0.20
+    assert arms["phenyl"][2] < arms["ephedrine"][2]
 
 
 def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
@@ -417,3 +473,34 @@ def test_succinylcholine_dose_response_matches_kopman_calibration(
     if dose == 1.0:
         central_recovery = next(t for t, _, strength in trace if t > peak_time and strength >= 0.9)
         assert central_recovery / 60.0 == pytest.approx(7.2, abs=1.0)  # Dhonneur 1999
+
+
+def test_succinylcholine_phase2_fade_and_neostigmine_interaction(engine_factory, advance_time):
+    """Repeated succinylcholine produces Phase II TOF fade and central weakness, tracks
+    phase2_exposure in has_mass(), and suppresses unopposed neostigmine fade during active block.
+    """
+    sux_eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    for _ in range(8):
+        sux_eng.give_drug_bolus("succinylcholine", 100.0)
+        advance_time(sux_eng, 45.0, dt=1.0)
+    advance_time(sux_eng, 600.0, dt=2.0)
+    assert sux_eng.state.tof < 70.0
+    assert sux_eng.resp.state.muscle_factor < 0.90
+
+    sux_pk = SuccinylcholinePK(Patient())
+    assert not sux_pk.has_mass()
+    sux_pk.phase2_exposure = 1.0
+    assert sux_pk.has_mass()
+    sux_pk.phase2_exposure = 0.0
+    assert not sux_pk.has_mass()
+
+    # Unopposed neostigmine fade (-6%) is suppressed during active succinylcholine block.
+    sux = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    sux.pk["roc"].reset()
+    sux.tof_pd.ce = 0.0
+    sux.give_drug_bolus("succinylcholine", 100.0)
+    advance_time(sux, 60.0, dt=1.0)
+    tof_pre = sux.state.tof
+    sux.give_drug_bolus("neostigmine", 2.5)
+    advance_time(sux, 60.0, dt=1.0)
+    assert sux.state.tof >= tof_pre - 1.0

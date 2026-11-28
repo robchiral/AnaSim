@@ -1,0 +1,270 @@
+"""Volatile anesthetic and nitrous oxide pharmacokinetics, gas-exchange interactions, and PD endpoints."""
+
+import copy
+
+import pytest
+
+from anasim.core.state import SimulationConfig
+from anasim.patient.patient import Patient
+from anasim.patient.pd.anesthesia import ClinicalResponseModel
+from anasim.patient.pd.nmba import TOFModel
+from anasim.patient.volatile_pk import VolatilePK
+
+
+def _sevo(patient_factory):
+    return VolatilePK(patient_factory(), name="Sevoflurane", lambda_b_g=0.65, mac_40=2.0)
+
+
+def _breathe(pk, seconds, fi, va=5.0, co=5.0):
+    for _ in range(seconds):
+        pk.step(1.0, fi, va, co)
+
+
+def test_volatile_washin_and_washout_compartment_ordering(patient_factory):
+    """Brain equilibrates and washes out in minutes while fat lags in both directions (Carpenter 1986; Yasuda 1991)."""
+    washin = _sevo(patient_factory)
+    _breathe(washin, 600, 0.04)
+    assert washin.state.p_vrg > 0.4 * 0.04
+    assert washin.state.p_fat < 0.3 * washin.state.p_vrg
+    _breathe(washin, 1200, 0.04)
+    assert 1.5 < washin.state.mac < 2.5
+
+    washout = _sevo(patient_factory)
+    _breathe(washout, 3600, 0.02)
+    vrg_start, fat_start = washout.state.p_vrg, washout.state.p_fat
+    _breathe(washout, 600, 0.0)
+    assert washout.state.p_vrg < 0.6 * vrg_start
+    _breathe(washout, 1200, 0.0)
+    assert washout.state.p_fat / fat_start > washout.state.p_vrg / vrg_start
+
+
+@pytest.mark.parametrize("shunt", [0.0, 0.3])
+def test_apnea_redistributes_volatile_without_losing_agent(patient_factory, shunt):
+    pk = _sevo(patient_factory)
+    pk.state.p_alv = pk.state.p_art = 0.02
+    initial_amount = pk.frc * pk.state.p_alv
+    for _ in range(10):
+        pk.step(60.0, fi_agent=0.0, alveolar_vent_l=0.0, cardiac_output_l=5.0, shunt_fraction=shunt)
+        state = pk.state
+        pressures = (state.p_alv, state.p_vrg, state.p_mus, state.p_fat)
+        assert all(0.0 <= value <= 0.02 for value in pressures)
+        amount = pk.frc * state.p_alv + pk.lambda_b_g * (
+            pk.v_vrg * pk.lambda_t_b_vrg * state.p_vrg
+            + pk.v_mus * pk.lambda_t_b_mus * state.p_mus
+            + pk.v_fat * pk.lambda_t_b_fat * state.p_fat
+        )
+        assert amount == pytest.approx(initial_amount, abs=1e-12)
+    assert pk.state.p_vrg > 0.0
+
+
+def test_gas_monitor_mac_follows_end_tidal_during_washin(engine_factory):
+    engine = engine_factory(start=True)
+    engine.set_airway_mode("Mask")
+    engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    engine.set_vent_power(True)
+    engine.set_fgf(6.0, 0.0)
+    engine.set_vaporizer(6.0)
+    for _ in range(60):
+        engine.step(1.0)
+    assert engine.state.et_mac > engine.state.mac > 0.0
+
+
+def test_high_ventilation_and_flow_substepping_preserves_volatile_uptake(patient):
+    """VolatilePK substeps large dt under high VA and CO to match fine integration."""
+    fine = VolatilePK(patient, name="N2O", lambda_b_g=0.47, mac_40=104.0)
+    coarse = VolatilePK(patient, name="N2O", lambda_b_g=0.47, mac_40=104.0)
+    for _ in range(1200):
+        fine.step(0.05, 0.70, alveolar_vent_l=18.0, cardiac_output_l=12.0)
+    for _ in range(60):
+        coarse.step(1.0, 0.70, alveolar_vent_l=18.0, cardiac_output_l=12.0)
+    assert coarse.state.p_alv == pytest.approx(fine.state.p_alv, rel=0.005)
+    assert coarse.state.p_vrg == pytest.approx(fine.state.p_vrg, rel=0.005)
+
+
+def test_volatile_pk_sex_ffm_scaling_and_zero_lung_volume_guard(patient_factory):
+    """Male fat-free mass yields larger vessel-rich volume than a matched female,
+    and zero lung_volume_l integrates without ZeroDivisionError.
+    """
+    male = VolatilePK(patient_factory(age=40, weight=70, height=170, sex="male"), name="Sevo", lambda_b_g=0.65, mac_40=2.0)
+    female = VolatilePK(patient_factory(age=40, weight=70, height=170, sex="female"), name="Sevo", lambda_b_g=0.65, mac_40=2.0)
+    assert male.v_vrg > female.v_vrg * 1.15
+    assert female.v_fat > male.v_fat
+
+    male.step(0.1, 0.02, alveolar_vent_l=4.0, cardiac_output_l=5.0, lung_volume_l=0.0)
+    assert male.state.mac >= 0.0
+
+
+def test_low_cardiac_output_accelerates_brain_volatile_equilibration(engine_factory, advance_time):
+    """Low cardiac output / hemorrhagic shock accelerates alveolar wash-in and brain MAC equilibration."""
+    p = Patient()
+    pk_norm = VolatilePK(p, "Sevoflurane", 0.65, mac_40=2.0)
+    pk_low = VolatilePK(p, "Sevoflurane", 0.65, mac_40=2.0)
+    for _ in range(300):
+        pk_norm.step(1.0, 0.02, 4.0, 5.0)
+        pk_low.step(1.0, 0.02, 4.0, 2.0)
+    assert pk_low.state.p_alv > pk_norm.state.p_alv
+    assert pk_low.state.mac > pk_norm.state.mac + 0.05
+
+    healthy = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    shocked = copy.deepcopy(healthy)
+    shocked.hemo.add_volume(-1800.0)
+    for eng in (healthy, shocked):
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
+        eng.set_fgf(6.0, 0.0)
+        eng.set_vaporizer(6.0)
+    advance_time(healthy, 180.0, dt=1.0)
+    advance_time(shocked, 180.0, dt=1.0)
+    assert shocked.state.co < healthy.state.co * 0.65
+    assert shocked.state.mac_sevo > healthy.state.mac_sevo
+
+
+def test_fat_partition_temperature_cycle_conserves_volatile_mass():
+    """Cooling lowers tissue partial pressure while cooling and rewarming in a closed system conserve dissolved volatile mass."""
+    vpk = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65, mac_40=1.80)
+    for _ in range(180):
+        vpk.step(10.0, 0.02, 4.5, 5.0, temp_c=37.0)
+    s0 = vpk.state
+    p_vrg_37 = s0.p_vrg
+
+    def total_mass(temp_c: float) -> float:
+        l_bg = vpk.lambda_b_g_at_temp(temp_c)
+        fat_scale = (l_bg / vpk.lambda_b_g) ** 0.5
+        s = vpk.state
+        return (
+            vpk.frc * s.p_alv
+            + vpk.v_vrg * vpk.lambda_t_b_vrg * l_bg * s.p_vrg
+            + vpk.v_mus * vpk.lambda_t_b_mus * l_bg * s.p_mus
+            + vpk.v_fat * vpk.lambda_t_b_fat * vpk.lambda_b_g * fat_scale * s.p_fat
+        )
+
+    m0 = total_mass(37.0)
+    assert s0.p_fat > 0.0
+    for _ in range(60):
+        vpk.step(5.0, 0.0, 0.0, 5.0, temp_c=30.0)
+    assert 0.55 * p_vrg_37 < vpk.state.p_vrg < p_vrg_37
+    m_cold = total_mass(30.0)
+    for _ in range(60):
+        vpk.step(5.0, 0.0, 0.0, 5.0, temp_c=37.0)
+    m_rewarm = total_mass(37.0)
+    assert m_cold == pytest.approx(m0, rel=1e-3)
+    assert m_rewarm == pytest.approx(m0, rel=1e-3)
+
+
+def test_vv_ecmo_volatile_exchange_keeps_pressures_bounded():
+    """High-flow VV ECMO sweep exchange keeps alveolar and brain partial pressures bounded."""
+    vpk = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65)
+    vpk.state.p_alv = 0.015
+    vpk.state.p_vrg = 0.010
+    for _ in range(20):
+        vpk.step(
+            0.5, 0.02, 4.0, 1.0,
+            ecmo_blood_flow_l=4.0, ecmo_sweep_l=3.0, ecmo_permeability=1.0, ecmo_is_arterial=False,
+        )
+    assert 0.0 <= vpk.state.p_alv <= 0.03 and 0.0 <= vpk.state.p_vrg <= 0.03
+
+
+def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, advance_time):
+    """N2O wash-in deepens hypnosis and potentiates partial nondepolarizing block less strongly than equipotent sevoflurane (calibrated from vecuronium in Fiset 1991)."""
+    endpoints = []
+    for n2o_flow in (0.0, 8.0):
+        engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=123), start=True)
+        engine.set_airway_mode("Mask")
+        engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        engine.set_vent_power(True)
+        advance_time(engine, 30.0, dt=0.5)
+        engine.give_drug_bolus("roc", 0.15 * engine.patient.weight)
+        engine.set_fgf(2.0, 0.0, n2o_l_min=n2o_flow)
+        advance_time(engine, 300.0, dt=0.5)
+        endpoints.append((engine.state.mac_n2o, engine.state.loc, engine.state.tof))
+
+    control, with_n2o = endpoints
+    assert with_n2o[0] > 0.2
+    assert with_n2o[1] > control[1] + 0.05
+    assert 10.0 < control[2] < 90.0
+    assert with_n2o[2] < control[2] - 10.0
+
+    tof = TOFModel(Patient())
+    tof_ctrl = tof.compute_tof_from_ce(0.85, mac_sevo=0.0, mac_n2o=0.0)
+    tof_n2o = tof.compute_tof_from_ce(0.85, mac_sevo=0.0, mac_n2o=1.0)
+    tof_sevo = tof.compute_tof_from_ce(0.85, mac_sevo=1.0, mac_n2o=0.0)
+    assert tof_sevo < tof_n2o < tof_ctrl
+
+
+def test_n2o_and_sevoflurane_interaction_by_endpoint():
+    """Katoh 1997: 45% N2O halves sevoflurane MAC-awake, less than additively.
+    For noxious stimulation, MAC fractions of the two agents add.
+    """
+    model = ClinicalResponseModel(age=40.0)
+    sevo_awake = 0.90 / model.mac_reference  # Sevoflurane MAC-awake in MAC
+
+    def awake_loss(sevo_fraction, n2o_percent):
+        return model.loss_of_response(0.0, 0.0, mac_sevo=sevo_fraction * sevo_awake, mac_n2o=n2o_percent / 104.0)
+
+    assert awake_loss(0.5, 45.0) == pytest.approx(0.5, abs=0.05)
+    # Half of each agent's MAC-awake falls short of the additive 50%.
+    assert awake_loss(0.5, 0.61 * 104.0 / 2.0) < 0.4
+    # The interaction fades with residual sevoflurane instead of switching off.
+    assert awake_loss(1e-6, 60.0) == pytest.approx(awake_loss(0.0, 60.0), abs=1e-4)
+
+    for n2o_mac in (0.3, 0.6):
+        assert model.tolerance(0.0, 1.0, mac_sevo=0.8, mac_n2o=n2o_mac) == pytest.approx(
+            model.tolerance(0.0, 1.0, mac_sevo=0.8 + n2o_mac)
+        )
+
+
+def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factory, advance_time):
+    """High-flow N2O accelerates early sevoflurane wash-in, and switching from 75% N2O to room air
+    transiently dilutes alveolar O2 unless O2 is given.
+    """
+    sevo_air = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    sevo_n2o = copy.deepcopy(sevo_air)
+    blocked = copy.deepcopy(sevo_air)
+    ctrl_air = copy.deepcopy(sevo_air)
+    wash_air = copy.deepcopy(sevo_air)
+    blocked.set_airway_mode("ETT")
+    blocked.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    blocked.set_vent_power(True)
+    blocked.set_fgf(2.0, 0.0, n2o_l_min=6.0)
+    blocked.set_airway_obstruction(1.0)
+    advance_time(blocked, 30.0, dt=1.0)
+    assert blocked.pk_n2o.state.p_alv == 0.0
+    for model, fgf in ((sevo_air, (2.0, 6.0, 0.0)), (sevo_n2o, (2.0, 0.0, 6.0))):
+        model.set_airway_mode("ETT")
+        model.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        model.set_vent_power(True)
+        model.set_fgf(fgf[0], fgf[1], n2o_l_min=fgf[2])
+        model.set_vaporizer(2.0)
+        advance_time(model, 90.0, dt=1.0)
+    assert sevo_n2o.state.et_sevo > sevo_air.state.et_sevo + 0.08
+
+    for model, fgf in ((wash_air, (2.0, 0.0, 6.0)), (ctrl_air, (0.5, 7.5, 0.0))):
+        model.set_airway_mode("ETT")
+        model.set_vent_settings(rr=10, vt=0.45, peep=5.0, ie="1:2", mode="VCV")
+        model.set_vent_power(True)
+        model.set_fgf(fgf[0], fgf[1], n2o_l_min=fgf[2])
+        advance_time(model, 600.0, dt=2.0)
+    wash_o2 = copy.deepcopy(wash_air)
+    apneic = copy.deepcopy(wash_air)
+    blocked_wash = copy.deepcopy(wash_air)
+    blocked_wash.set_fgf(10.0, 0.0, n2o_l_min=0.0)
+    blocked_wash.set_airway_obstruction(1.0)
+    advance_time(blocked_wash, 30.0, dt=1.0)
+    assert blocked_wash.pk_n2o.state.p_alv > 0.55
+
+    fn2_before = apneic.resp.alveolar_fn2
+    apneic.give_drug_bolus("roc", 70.0)
+    apneic.set_vent_power(False)
+    apneic.set_fgf(10.0, 0.0, n2o_l_min=0.0)
+    advance_time(apneic, 15.0, dt=0.5)
+    assert apneic.resp.alveolar_fn2 <= fn2_before + 1e-3
+
+    for model in (wash_air, ctrl_air):
+        model.set_auto_laryngospasm(False)
+        model.set_airway_mode("None")
+    wash_o2.set_fgf(10.0, 0.0, n2o_l_min=0.0)
+    for model in (wash_air, ctrl_air, wash_o2):
+        advance_time(model, 120.0, dt=1.0)
+    assert wash_air.state.pao2 < ctrl_air.state.pao2 - 3.0 and wash_air.state.pao2 < 90.0
+    assert wash_o2.state.pao2 > 220.0

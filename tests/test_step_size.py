@@ -59,20 +59,8 @@ def test_tci_maintenance_concentrations_match_across_step_sizes(engine_factory):
         assert trace == pytest.approx(traces[0], rel=0.01)
 
 
-def test_tci_bolus_sugammadex_coupling_and_bis_display_noise_are_step_size_invariant(engine_factory):
-    """TCI induction, sugammadex reversal coupling, and BIS display noise variance remain consistent across dt."""
-    # TCI induction mass/time conservation across dt=0.1 vs 1.0 s.
-    tci_fine = engine_factory(
-        config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.1, rng_seed=1), start=True
-    )
-    tci_fine.enable_tci("propofol", 3.0)
-    tci_coarse = copy.deepcopy(tci_fine)
-    for _ in range(100):
-        tci_fine.step(0.1)
-    for _ in range(10):
-        tci_coarse.step(1.0)
-    assert tci_coarse.state.propofol_ce == pytest.approx(tci_fine.state.propofol_ce, abs=0.05)
-
+def test_sugammadex_coupling_and_bis_display_noise_are_step_size_invariant(engine_factory):
+    """Sugammadex reversal coupling and BIS display noise variance remain consistent across dt."""
     # Sugammadex-rocuronium binding substeps keep TOF recovery invariant across dt=0.05 vs 1.0 s.
     sug_fine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     sug_fine.give_drug_bolus("roc", 70.0)

@@ -66,7 +66,8 @@ def expm(a: np.ndarray) -> np.ndarray:
     if n == 0:
         return np.empty((0, 0), dtype=float)
     if n == 1:
-        return np.array([[math.exp(float(arr[0, 0]))]], dtype=float)
+        val = float(arr[0, 0])
+        return np.array([[math.inf if val >= 709.782712893384 else math.exp(val)]], dtype=float)
 
     norm1 = float(np.linalg.norm(arr, 1))
     if norm1 == 0.0:
@@ -75,11 +76,13 @@ def expm(a: np.ndarray) -> np.ndarray:
         raise ValueError("expm input contains non-finite values")
 
     # Trace shift A -> A - mu*I reduces norm and cancellation on dissipative systems (Higham 2005).
+    # Skip the shift when |mu| or ||A - mu*I||_1 is large enough that exp(mu) or exp(A - mu*I)
+    # could overflow/underflow into 0*inf = NaN on stiff dissipative systems.
     eye = np.eye(n, dtype=float)
     mu = float(np.trace(arr)) / n
     shifted = arr - mu * eye
     shifted_norm1 = float(np.linalg.norm(shifted, 1))
-    if shifted_norm1 < norm1:
+    if shifted_norm1 < norm1 and abs(mu) <= 300.0 and shifted_norm1 <= 300.0:
         work = shifted
         work_norm1 = shifted_norm1
         scale_factor = math.exp(mu)
@@ -227,6 +230,9 @@ def minimize_bounded(
         raise ValueError("Lower bound exceeds upper bound")
     x = np.clip(np.asarray(x0, dtype=float), lo, hi)
     n = x.size
+    if n == 0:
+        return x
+    bound_tol = np.minimum(1e-12 * np.maximum(1.0, hi - lo), 0.1 * (hi - lo))
 
     def _grad(pt: np.ndarray, f_pt: float) -> np.ndarray:
         g = np.zeros(n, dtype=float)
@@ -234,7 +240,7 @@ def minimize_bounded(
             span = hi[i] - lo[i]
             if span <= 0.0:
                 continue
-            step = min(eps, 0.5 * span)
+            step = min(eps * max(1.0, abs(float(pt[i]))), 0.5 * span)
             if pt[i] + step <= hi[i]:
                 trial = pt.copy()
                 trial[i] = pt[i] + step
@@ -246,9 +252,9 @@ def minimize_bounded(
         return g
 
     def _projected_grad(pt: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        at_lo = (pt <= lo + 1e-15) & (g > 0.0)
-        at_hi = (pt >= hi - 1e-15) & (g < 0.0)
-        free = ~(at_lo | at_hi)
+        at_lo = (pt <= lo + bound_tol) & (g > 0.0)
+        at_hi = (pt >= hi - bound_tol) & (g < 0.0)
+        free = (hi > lo) & ~(at_lo | at_hi)
         pg = np.where(free, g, 0.0)
         return pg, free
 
@@ -259,7 +265,7 @@ def minimize_bounded(
 
     for _ in range(maxiter):
         pg, free = _projected_grad(x, g)
-        if fx <= ftol or float(np.max(np.abs(pg))) <= gtol:
+        if float(np.max(np.abs(pg))) <= gtol:
             break
 
         direction = np.zeros(n, dtype=float)

@@ -719,6 +719,18 @@ class HemodynamicModel:
         applied = clamp(delta_ml, min(0.0, min_bv - self.blood_volume), max_gain)
         if applied == 0.0:
             return
+        if applied < 0.0 and (self.crystalloid.central_ml > 0.0 or self.crystalloid.interstitial_ml > 0.0):
+            plasma_share = self.fluids.plasma_l / max(1e-6, self.fluids.ecf_l)
+            ecf_out_ml = -applied / max(0.05, plasma_share)
+            isf_out_ml = max(0.0, ecf_out_ml + applied)
+            c_take = min(self.crystalloid.central_ml, -applied)
+            self.crystalloid.central_ml -= c_take
+            i_need = isf_out_ml + (-applied - c_take)
+            i_take = min(self.crystalloid.interstitial_ml, i_need)
+            self.crystalloid.interstitial_ml -= i_take
+            rem = i_need - i_take
+            if rem > 0.0 and self.crystalloid.central_ml > 0.0:
+                self.crystalloid.central_ml = max(0.0, self.crystalloid.central_ml - rem)
         self.fluids.shift_osmotic_plasma_water(applied)
         self.blood_volume += applied
         self.total_osmotic_plasma_shift_ml += applied
@@ -884,7 +896,7 @@ class HemodynamicModel:
         rhythm = self._rhythm_type
         rhythm_beating = (
             not self._electrically_silent
-            and rhythm not in PULSELESS_RHYTHMS
+            and (rhythm not in PULSELESS_RHYTHMS or self._pacing_captured)
             and not self._compressions
         )
         flow_activity = clamp01(self._last_intrinsic_co / ARREST_CO_L_MIN) if rhythm_beating else 0.0
@@ -1383,7 +1395,7 @@ class HemodynamicModel:
 
         term = self._hr_sv_factor(current_hr)
         if (
-            (pacing_active or rhythm is RhythmType.SINUS or rhythm not in RHYTHM_SV_FACTOR)
+            (rhythm is RhythmType.SINUS or (pacing_active and rhythm is not RhythmType.AFIB) or rhythm not in RHYTHM_SV_FACTOR)
             and (self._unstim_rate > 0.0 or self._unstim_rate_unloaded > 0.0)
         ):
             preload_avail = (
@@ -1552,22 +1564,23 @@ class HemodynamicModel:
         map_ao_closed = clamp(pump_flow * 1000.0 * eff_tpr, venous_pressure, 300.0)
         if map_ao_closed - imap_0 >= p_margin:
             sv_lv = 0.0
-            co_lv = 0.0
         else:
-            sv_lv = sv_0
-            co_lv = intrinsic_co
-            for _ in range(10):
-                map_ao = clamp((co_lv + pump_flow) * 1000.0 * eff_tpr, venous_pressure, 300.0)
-                excess_map = max(0.0, map_ao - imap_0)
-                afterload_keep = clamp01(1.0 - excess_map / p_margin)
-                sv_next = sv_0 * afterload_keep
-                co_next = current_hr * sv_next / 1000.0
-                if abs(sv_next - sv_lv) < 1e-4:
-                    sv_lv = sv_next
-                    co_lv = co_next
-                    break
-                sv_lv = 0.5 * sv_lv + 0.5 * sv_next
-                co_lv = 0.5 * co_lv + 0.5 * co_next
+            p_pump = pump_flow * 1000.0 * eff_tpr
+            k = current_hr * eff_tpr
+            map_ao_full = clamp(p_pump + k * sv_0, venous_pressure, 300.0)
+            if map_ao_full <= imap_0:
+                sv_lv = sv_0
+            else:
+                # Exact piecewise-linear fixed point of sv = sv_0 * clamp01(1 - (map_ao - imap_0)/p_margin).
+                sv_hi = sv_0 * clamp01(1.0 - max(0.0, 300.0 - imap_0) / p_margin)
+                sv_lo = sv_0 * clamp01(1.0 - max(0.0, venous_pressure - imap_0) / p_margin)
+                if p_pump + k * sv_hi >= 300.0:
+                    sv_lv = sv_hi
+                elif p_pump + k * sv_lo <= venous_pressure:
+                    sv_lv = sv_lo
+                else:
+                    sv_lv = clamp(sv_0 * (p_margin + imap_0 - p_pump) / (p_margin + sv_0 * k), 0.0, sv_0)
+        co_lv = current_hr * sv_lv / 1000.0
         return sv_lv, co_lv, clamp(co_lv * 1000.0 * eff_tpr, 0.0, 300.0)
 
     def _compute_state(
@@ -2598,7 +2611,11 @@ class HemodynamicModel:
                 combined_svr_factor - 1.0 - cfg.alpha_block_tpr * alpha_occ * resting_tone
             )
 
-            if ((rhythm is not RhythmType.SINUS and rhythm in RHYTHM_SV_FACTOR) and not self._pacing_captured) or self._compressions:
+            if (
+                rhythm is RhythmType.AFIB
+                or ((rhythm is not RhythmType.SINUS and rhythm in RHYTHM_SV_FACTOR) and not self._pacing_captured)
+                or self._compressions
+            ):
                 self._unstim_rate = 0.0
             else:
                 rhythm_hr = (
@@ -2818,17 +2835,25 @@ class HemodynamicModel:
         self._lv_pit_preload = self.f_preload_pit
         pvr_factor = self._calc_pvr_factor(95.0, peep_cmH2O)
 
-        def flow_factor(mcfp: float) -> float:
+        def flow_factor(mcfp: float, pit_val: float | None = None) -> tuple[float, float]:
             rap = self.config.rap_baseline * min(1.0, mcfp / self.mcfp_0)
-            return (mcfp - rap) / self.venous_return_resistance * self._inv_base_co_l_min
+            if pit_val is not None:
+                pit_gate = clamp01((pit_val - 2.0) / 3.0)
+                raw_keep = clamp01((mcfp - pit_val) / max(1.0, 0.35 * mcfp)) if pit_val > 0.65 * mcfp else 1.0
+                s_keep = 1.0 - pit_gate * (1.0 - raw_keep)
+            else:
+                s_keep = 1.0
+            delta_p = max(0.0, mcfp - rap) * s_keep
+            return delta_p / self.venous_return_resistance * self._inv_base_co_l_min, s_keep
 
         self._position_preload = self._supine_preload if self.position == "supine" else 1.0
-        self._pulm_reference_factor = flow_factor(self._venous_reference_mcfp)
-        self._pulm_flow_factor = flow_factor(self._last_mcfp) * (
+        self._pulm_reference_factor, _ = flow_factor(self._venous_reference_mcfp)
+        vr_flow_init, starling_keep_init = flow_factor(self._last_mcfp, pit)
+        self._pulm_flow_factor = vr_flow_init * (
             pvr_factor ** (-self.config.pvr_flow_exponent)
         )
         self._last_eff_pvr = max(1.0, pvr_factor)
-        self._last_starling_keep = 1.0
+        self._last_starling_keep = starling_keep_init
         self._last_venous_preload = self._pulm_flow_factor / self._pulm_reference_factor * self._position_preload
         f_preload = self._last_venous_preload * self.f_preload_pit
         preload_sv = self._frank_starling(f_preload)
@@ -2881,10 +2906,20 @@ class HemodynamicModel:
             sv_z = self._cap_sv_by_venous_return(sv_z, tpr_z, hr_z, init_sv_factor)
             return hr_z * sv_z * tpr_z * self._inv_base_rmap_denom - z
 
-        try:
-            z_ss = brentq(residual, 0.01, 5.0)
-        except (ValueError, RuntimeError) as exc:
-            raise RuntimeError("Unable to solve hemodynamic steady state") from exc
+        if preload_sv <= 0.0:
+            z_ss = 0.01
+        else:
+            f_lo = residual(0.01)
+            f_hi = residual(5.0)
+            if f_lo <= 0.0:
+                z_ss = 0.01
+            elif f_hi >= 0.0:
+                z_ss = 5.0
+            else:
+                try:
+                    z_ss = brentq(residual, 0.01, 5.0)
+                except (ValueError, RuntimeError) as exc:
+                    raise RuntimeError("Unable to solve hemodynamic steady state") from exc
 
         z_fb = z_ss ** self.config.fb
         self.hr_tone = self.base_hr * self._hr_feedback(z_fb, eff_tachy_depth)

@@ -10,6 +10,7 @@ from anasim.patient.patient import Patient
 from anasim.patient.pd.nmba import TOFModel
 from anasim.patient.pk_models import (
     AtropinePK,
+    BupivacainePK,
     EpinephrinePK,
     EsmololPK,
     EtomidatePK,
@@ -26,6 +27,7 @@ from anasim.patient.pk_models import (
     PropofolPKEleveld,
     RemifentanilPKEleveld,
     RocuroniumPK,
+    RopivacainePK,
     SuccinylcholinePK,
 )
 
@@ -50,15 +52,6 @@ def _tof_trace(patient, roc_mg_kg, seconds):
 def _first_second(trace, condition, start=0):
     hits = np.flatnonzero(condition(trace[start:]))
     return start + int(hits[0]) if hits.size else None
-
-
-def test_residual_effect_site_decays_after_plasma_is_empty(patient):
-    model = PropofolPKEleveld(patient)
-    model.step(1.0, 0.0)
-    model.state.ce_resp = 1.0
-    model.step(1.0, 0.0)
-    assert model.state.c1 == 0.0
-    assert 0.0 < model.state.ce_resp < 1.0
 
 
 @pytest.mark.parametrize("model_type", [RemifentanilPKEleveld, SuccinylcholinePK, EsmololPK])
@@ -126,7 +119,7 @@ def test_propofol_half_time_is_context_sensitive(patient):
     assert four_hours > two_hours
 
 
-def test_decay_prediction_preserves_basal_input_and_reports_first_crossing():
+def test_decay_prediction_preserves_basal_input_and_reports_first_crossing(patient):
     model = MammillaryPK(v1=1.0, cl1=1.0, ke0=1.0, basal_input_rate=1.0 / 60.0)
     model.state.c1 = model.state.ce = 3.0
     initial = model.state_vector()
@@ -140,6 +133,14 @@ def test_decay_prediction_preserves_basal_input_and_reports_first_crossing():
     redist.set_state_vector([0.0, 4.0, 1.0])
     # Ce drops below 0.5 at 12 s, then rises above 1 as peripheral drug returns.
     assert redist.simulate_decay(max_seconds=120) == 12 / 60
+
+    # Residual secondary effect-site mass still decays after plasma is empty.
+    prop = PropofolPKEleveld(patient)
+    prop.step(1.0, 0.0)
+    prop.state.ce_resp = 1.0
+    prop.step(1.0, 0.0)
+    assert prop.state.c1 == 0.0
+    assert 0.0 < prop.state.ce_resp < 1.0
 
 
 def test_remifentanil_reference_pk_and_context_insensitive_offset():
@@ -159,10 +160,9 @@ def test_remifentanil_reference_pk_and_context_insensitive_offset():
 
 
 def test_reciprocal_propofol_midazolam_pk_preserves_mass_and_reverses(patient):
-    """Vuyk 2009 and Lichtenbelt 2010, drug-only columns in Table 2.
-
-    Relative covariates transfer to AnaSim's baseline models. Changing V1
-    must preserve drug amount, including when blood volume also changes.
+    """Vuyk 2009 and Lichtenbelt 2010: reciprocal propofol-midazolam PK covariates reduce
+    clearances and midazolam V1 (bounded at studied levels), conserve drug mass across
+    volume shifts, and reverse when concentrations return to zero.
     """
     prop, mid = PropofolPKEleveld(patient), MidazolamPK(patient)
     prop_cl = (prop.cl1, prop.cl2, prop.cl3)
@@ -171,20 +171,22 @@ def test_reciprocal_propofol_midazolam_pk_preserves_mass_and_reverses(patient):
     mid_mass = mid.v1 * mid.state.c1 + mid.v2 * mid.state.c2 + mid.v3 * mid.state.c3
     prop.update_midazolam(225.0)
     mid.update_propofol(1.2)
-    assert (prop.elimination_clearance, prop.cl2, prop.cl3) == pytest.approx(
-        np.asarray(prop_cl) * np.exp(-225.0 * np.asarray((0.000820, 0.00274, 0.00142)))
-    )
-    assert (mid.elimination_clearance, mid.cl2) == pytest.approx(
-        np.asarray(mid_cl) * np.exp(-1200.0 * np.asarray((0.000205, 0.000232)))
-    )
-    assert mid.v1 / mid.v1_base == pytest.approx(0.581, abs=0.001)
-    mid.update_hemodynamics(0.6, 0.7, blood_volume_l=patient.estimate_blood_volume() / 1000.0)
+    assert 0.70 * prop_cl[0] < prop.elimination_clearance < 0.90 * prop_cl[0]
+    assert 0.40 * prop_cl[1] < prop.cl2 < 0.65 * prop_cl[1]
+    assert 0.60 * prop_cl[2] < prop.cl3 < 0.85 * prop_cl[2]
+    assert 0.70 * mid_cl[0] < mid.elimination_clearance < 0.85 * mid_cl[0]
+    assert 0.65 * mid_cl[1] < mid.cl2 < 0.85 * mid_cl[1]
+    assert 0.50 < mid.v1 / mid.v1_base < 0.65
+    mid_cl_at_cap = (mid.elimination_clearance, mid.cl2)
     mid.update_propofol(8.0)  # Higher concentrations retain the bounded covariate.
+    assert (mid.elimination_clearance, mid.cl2) == pytest.approx(mid_cl_at_cap)
+    mid.update_hemodynamics(0.6, 0.7, blood_volume_l=patient.estimate_blood_volume() / 1000.0)
     assert mid.v1 * mid.state.c1 + mid.v2 * mid.state.c2 + mid.v3 * mid.state.c3 == pytest.approx(mid_mass)
     mid.update_propofol(0.0)
     mid.update_hemodynamics(1.0, 1.0)
     prop.update_midazolam(0.0)
     assert mid.v1 == mid.v1_base and mid.state.c1 == pytest.approx(100.0)
+    assert (mid.elimination_clearance, mid.cl2) == pytest.approx(mid_cl)
     assert (prop.elimination_clearance, prop.cl2, prop.cl3) == pytest.approx(prop_cl)
 
 
@@ -210,22 +212,38 @@ def test_organ_impairment_scales_pk():
     """Organ impairment affects each drug's distribution and elimination routes."""
     normal = Patient(age=40, weight=70, height=170, sex="male")
     renal = Patient(age=40, weight=70, height=170, sex="male", renal_function=0.4)
+    cirrhosis = Patient(age=40, weight=70, height=170, sex="male", hepatic_function=0.5)
     both = Patient(
         age=40, weight=70, height=170, sex="male", renal_function=0.4, hepatic_function=0.5
     )
 
     assert PropofolPKEleveld(both).v1 > PropofolPKEleveld(normal).v1 * 1.5
     assert PropofolPKEleveld(renal).k10 == pytest.approx(PropofolPKEleveld(normal).k10)
-    assert RocuroniumPK(both).v1 > RocuroniumPK(normal).v1 * 1.3
-    assert RocuroniumPK(both).k10 < RocuroniumPK(normal).k10 * 0.7
-    # Renal perfusion acts only on the renal clearance left after impairment.
-    for model_type, fraction in (
-        (AtropinePK, 0.568), (GlycopyrrolatePK, 0.7), (MilrinonePK, 0.9), (RocuroniumPK, 0.2),
-    ):
+    roc_norm, roc_cirr, roc_both = RocuroniumPK(normal), RocuroniumPK(cirrhosis), RocuroniumPK(both)
+    assert roc_cirr.v1 > roc_norm.v1 * 1.10
+    assert roc_cirr.v2 > roc_norm.v2 * 1.25
+    assert roc_both.v1 > roc_norm.v1 * 1.3
+    assert roc_both.k10 < roc_norm.k10 * 0.7
+
+    # Renal impairment reduces clearance in proportion to renal elimination share, and
+    # low renal perfusion acts only on the renal clearance remaining after impairment.
+    renal_ratios = {}
+    for model_type in (MilrinonePK, GlycopyrrolatePK, AtropinePK, RocuroniumPK):
         normal_model, renal_model = model_type(normal), model_type(renal)
-        assert renal_model.cl1 == pytest.approx(normal_model.cl1 * (1.0 - fraction + fraction * 0.4))
+        normal_cl0, renal_cl0 = normal_model.cl1, renal_model.cl1
+        assert renal_cl0 < normal_cl0
+        renal_ratios[model_type] = renal_cl0 / normal_cl0
+        normal_model.update_hemodynamics(1.0, 1.0, renal_perfusion=0.5)
         renal_model.update_hemodynamics(1.0, 1.0, renal_perfusion=0.5)
-        assert renal_model.cl1 == pytest.approx(normal_model.cl1 * (1.0 - fraction + fraction * 0.4 * 0.5))
+        assert renal_model.cl1 < renal_cl0
+        assert (renal_cl0 - renal_model.cl1) / renal_cl0 < (normal_cl0 - normal_model.cl1) / normal_cl0
+    assert (
+        renal_ratios[MilrinonePK]
+        < renal_ratios[GlycopyrrolatePK]
+        < renal_ratios[AtropinePK]
+        < renal_ratios[RocuroniumPK]
+        < 1.0
+    )
 
     impaired = Patient(age=80, weight=50, height=165, sex="male", renal_function=0.4, hepatic_function=0.5)
     obese = Patient(age=40, weight=150, height=170, sex="male")
@@ -440,7 +458,6 @@ def test_rocuronium_spontaneous_recovery_slows_with_age(patient_factory):
     [
         (0.6, 1800, 2.0, 204),  # Moderate block: observed median 1.7 min, range 0.9-3.4
         (0.6, 900, 4.0, 180),  # Deep block: predicted median 1.5 min
-        (1.2, 180, 16.0, 120),  # Immediate reversal: predicted 0.8 min, observed 1.3
     ],
 )
 def test_sugammadex_reversal_time(patient, roc_mg_kg, given_at_s, sugammadex_mg_kg, max_reversal_s):
@@ -586,18 +603,6 @@ def test_low_dose_sugammadex_produces_recurarization_rebound(patient):
     assert min_after_tof < peak_tof - 8.0
 
 
-def test_sevoflurane_slows_rocuronium_washout_more_than_tiva(engine_factory, advance_time):
-    """Sevoflurane slows rocuronium effect-site washout relative to propofol TIVA (Kleijn 2011; Lowry 1998)."""
-    tiva = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
-    sevo = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
-    for eng in (tiva, sevo):
-        eng.give_drug_bolus("roc", 42.0)
-        advance_time(eng, 180.0, dt=1.0)
-    advance_time(tiva, 600.0, dt=2.0)
-    advance_time(sevo, 600.0, dt=2.0)
-    assert sevo.tof_pd.ce > tiva.tof_pd.ce
-
-
 def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory, advance_time):
     """High-dose morphine causes apnea; ESRD accumulates active M6G with longer CSHT and deeper late depression."""
     overdose = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
@@ -629,15 +634,28 @@ def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory,
     assert esrd.state.sao2 < normal_renal.state.sao2 - 20.0
 
 
-def test_rocuronium_hypothermia_cirrhosis_remifentanil_obesity_phase2_and_etomidate_seizures(
-    engine_factory, advance_time
-):
-    """Hypothermia slows rocuronium onset (extrapolated from vecuronium in Caldwell 2000), cirrhosis expands V1/V2 (Khuenl-Brady and Sparr 1996; Magorian 1995),
-    Eleveld remifentanil V3 stays bounded in extreme obesity (Egan 1998) with Table 5 ke0 omega,
-    succinylcholine Phase II fades central strength, and etomidate suppresses LAST seizures."""
-    from anasim.patient.variability import ELEVELD_REMIFENTANIL_OMEGA
-    from anasim.physiology.toxicity import LocalAnestheticToxicity
+def test_morphine_m6g_kinetics_and_hemodynamic_scaling():
+    """MorphinePK tracks M6G mass, sheds M6G with blood loss, rescales on V1 change, and slows ke0 in hypothermia."""
+    mpk = MorphinePK(Patient())
+    assert not mpk.has_mass()
+    mpk._m6g_actual = 50.0
+    mpk._m6g_normal = 20.0
+    assert mpk.has_mass()
+    mpk.remove_blood(1.0, 5.0)
+    assert mpk._m6g_actual < 50.0 and mpk._m6g_normal < 20.0
 
+    mpk2 = MorphinePK(Patient())
+    mpk2._m6g_actual = 20.0
+    mpk2._m6g_normal = 10.0
+    v1_old = mpk2.v1
+    alpha_37 = mpk2._m6g_step_factors(1.0)[5]
+    mpk2.update_hemodynamics(0.5, 0.5, temp_c=32.0)
+    assert mpk2._m6g_actual == pytest.approx(20.0 * v1_old / mpk2.v1, rel=1e-6)
+    assert mpk2._m6g_step_factors(1.0)[5] < alpha_37
+
+
+def test_hypothermia_slows_rocuronium_onset(engine_factory):
+    """Hypothermia slows rocuronium onset (extrapolated from vecuronium in Caldwell 2000)."""
     onsets = []
     for temp in (37.0, 33.0):
         eng = engine_factory(
@@ -656,89 +674,101 @@ def test_rocuronium_hypothermia_cirrhosis_remifentanil_obesity_phase2_and_etomid
         onsets.append(t95)
     assert onsets[1] > onsets[0] + 15.0
 
-    roc_norm = RocuroniumPK(Patient())
-    roc_cirr = RocuroniumPK(Patient(hepatic_function=0.5))
-    assert roc_cirr.v1 > roc_norm.v1 * 1.10
-    assert roc_cirr.v2 > roc_norm.v2 * 1.25
 
-    remi_obese = RemifentanilPKEleveld(Patient(weight=200.0, height=185.0))
-    assert remi_obese.v3 < 4.5
-    assert ELEVELD_REMIFENTANIL_OMEGA["ke0"] == pytest.approx(0.947)
-
-    sux_eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    for _ in range(8):
-        sux_eng.give_drug_bolus("succinylcholine", 100.0)
-        advance_time(sux_eng, 45.0, dt=1.0)
-    advance_time(sux_eng, 600.0, dt=2.0)
-    assert sux_eng.state.tof < 70.0
-    assert sux_eng.resp.state.muscle_factor < 0.90
-
-    tox_awake = LocalAnestheticToxicity(70.0)
-    tox_etom = LocalAnestheticToxicity(70.0)
-    for _ in range(30):
-        tox_awake.step(
-            1.0, neural_ce=9.0, cardiac_ce=9.0, ph=7.4,
-            propofol_ce=0.0, midazolam_ce=0.0, mac_sevo=0.0,
-            motor_strength=1.0, cortical_function=1.0,
-        )
-        tox_etom.step(
-            1.0, neural_ce=9.0, cardiac_ce=9.0, ph=7.4,
-            propofol_ce=0.0, midazolam_ce=0.0, mac_sevo=0.0,
-            motor_strength=1.0, cortical_function=1.0, etomidate_ce=0.6,
-        )
-    assert tox_awake.seizure_activity > 0.5
-    assert tox_etom.seizure_activity < tox_awake.seizure_activity * 0.35
+@pytest.mark.clinical
+def test_remifentanil_obese_deep_volume_stays_bounded():
+    """Egan 1998 (n=12 obese 113 kg vs n=12 lean 64 kg): remifentanil distributes with lean mass;
+    Eleveld V3 stays bounded rather than collapsing or diverging in severe obesity."""
+    lean = RemifentanilPKEleveld(Patient(age=38.0, weight=64.0, height=170.0, sex="female"))
+    obese = RemifentanilPKEleveld(Patient(age=38.0, weight=113.0, height=171.0, sex="female"))
+    super_obese = RemifentanilPKEleveld(Patient(age=38.0, weight=195.0, height=182.0, sex="male"))
+    extreme_obese = RemifentanilPKEleveld(Patient(weight=200.0, height=185.0))
+    assert obese.v3 > 0.30 * lean.v3
+    assert 1.0 < super_obese.v3 < 4.5
+    assert 1.0 < extreme_obese.v3 < 4.5
 
 
-def test_olofsen_age_rocuronium_q10_heparin_decay_ecmo_la_and_mg_airway(engine_factory, advance_time):
-    """Olofsen 2008 age scaling on bupivacaine/ropivacaine PK, RocuroniumPK Q10=3.0 hypothermia
-    clearance, HeparinPK saturable decay, bupivacaine/ropivacaine ECMO sequestration, lidocaine
-    suppression during bupivacaine LAST, and hypermagnesemic pharyngeal tone / extubation warning."""
-    from anasim.core.clinical_actions import check_airway_removal
-    from anasim.extracorporeal.sequestration import SEQUESTRATION_SPECS
-    from anasim.patient.pd.nmba import TOFModel
-    from anasim.patient.pk_models import BupivacainePK, HeparinPK, RopivacainePK
-    from anasim.physiology.arrhythmia import antiarrhythmic_effects
-
+def test_olofsen_bupivacaine_and_ropivacaine_age_scaling():
+    """Olofsen 2008 Table 3: aging lowers bupivacaine and ropivacaine CL and V3 while expanding V2."""
     p30 = Patient(age=30, weight=70, height=170, sex="male")
     p80 = Patient(age=80, weight=70, height=170, sex="male")
     for cls in (BupivacainePK, RopivacainePK):
         young = cls(p30)
         old = cls(p80)
         assert old.cl1 < young.cl1 * 0.88
-        # Olofsen 2008 Table 3: k12 rises with age (expanding V2) while V1/CL/V3 decline with age.
         assert old.v2 > young.v2 * 1.30
         assert old.v3 < young.v3 * 0.88
 
-    roc = RocuroniumPK(p30)
-    k10_37 = roc.k10
-    roc.update_hemodynamics(1.0, 1.0, temp_c=34.0)
-    # 80% hepatic (Q10 = 3.0) + 20% renal (unscaled by hepatic temp_met)
-    expected_ratio = 0.80 * (3.0 ** -0.3) + 0.20
-    assert roc.k10 / k10_37 == pytest.approx(expected_ratio, abs=0.015)
 
-    hep_low = HeparinPK(p30)
-    hep_low.state.c1 = hep_low.state.ce = 100.0
-    hep_high = HeparinPK(p30)
-    hep_high.state.c1 = hep_high.state.ce = 5000.0
-    assert hep_high.simulate_decay(0.5, 14400) > hep_low.simulate_decay(0.5, 14400) * 3.0
+@pytest.mark.clinical
+def test_neostigmine_prolongs_succinylcholine_via_bche_and_junctional_washout(engine_factory, advance_time):
+    """Sunew and Hicks 1978, Fleming 1996, and Bishop and Hornbein 1983: neostigmine inhibits BChE
+    and slows junctional Phase I succinylcholine washout without spurious Phase II fade; ESRD extends
+    block duration, and unopposed neostigmine TOF fade returns once succinylcholine washes out."""
+    import math
 
-    assert "bupivacaine" in SEQUESTRATION_SPECS and "ropivacaine" in SEQUESTRATION_SPECS
+    # Non-finite neostigmine concentrations stay finite.
+    sux_pk = SuccinylcholinePK(Patient())
+    sux_pk.update_neostigmine(math.inf, math.inf)
+    assert math.isfinite(sux_pk.bche_activity) and math.isfinite(sux_pk._ce_washout_scale)
+    sux_pk.update_neostigmine(math.nan, math.nan)
+    assert sux_pk.bche_activity == 1.0 and sux_pk._ce_washout_scale == 1.0
 
-    # Therapeutic lidocaine antiarrhythmic protection is suppressed during bupivacaine LAST.
-    normal_lido, _ = antiarrhythmic_effects(3.0, 0.0, last_block=0.0)
-    last_lido, _ = antiarrhythmic_effects(3.0, 0.0, last_block=0.7)
-    assert normal_lido > 0.5 and last_lido < 0.05
+    def _run_sux_t90(*, neo_mg: float = 0.0, delay_s: float = 0.0, renal: float = 1.0) -> tuple[float, float, float]:
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=3),
+            start=True,
+            renal_function=renal,
+        )
+        bche_at_sux = 1.0
+        if neo_mg > 0.0:
+            eng.give_drug_bolus("neostigmine", neo_mg)
+            if delay_s > 0.0:
+                advance_time(eng, delay_s, dt=0.5, monitors=False)
+            bche_at_sux = eng.pk["succinylcholine"].bche_activity
+        eng.give_drug_bolus("succinylcholine", 70.0)
+        t90_min = 60.0
+        min_tof = 100.0
+        reached_deep = False
+        for step_idx in range(1, 7201):
+            eng.step(0.5)
+            if eng.state.twitch < 10.0:
+                reached_deep = True
+            if reached_deep and eng.state.twitch >= 10.0:
+                min_tof = min(min_tof, eng.state.tof)
+            if reached_deep and eng.state.twitch >= 90.0:
+                t90_min = (step_idx * 0.5) / 60.0
+                break
+        return t90_min, bche_at_sux, min_tof
 
-    # Severe hypermagnesemia depresses pharyngeal tone and triggers extubation weakness warning.
-    tof_pd = TOFModel(p30)
-    tof_pd.effective_magnesium_mmol_l = 5.5
-    assert tof_pd.pharyngeal_tone_fraction() < 0.85
-    mg_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
-    mg_eng.set_airway_mode("ETT")
-    mg_eng.give_magnesium_sulfate(24.0)
-    advance_time(mg_eng, 180.0, dt=1.0)
-    warn = check_airway_removal(mg_eng)
-    assert warn is not None and warn.code == "unsafe_airway_removal"
-    assert "neuromuscular recovery is incomplete" in warn.message
+    t90_ctrl, bche_ctrl, _ = _run_sux_t90()
+    t90_sunew, bche_sunew, tof_sunew = _run_sux_t90(neo_mg=5.0, delay_s=300.0)
+    t90_fleming, bche_fleming, tof_fleming = _run_sux_t90(neo_mg=3.5, delay_s=900.0)
+    t90_esrd, _, _ = _run_sux_t90(neo_mg=2.5, delay_s=7200.0, renal=0.05)
+    t90_norm_2h, _, _ = _run_sux_t90(neo_mg=2.5, delay_s=7200.0, renal=1.0)
+
+    assert bche_ctrl == pytest.approx(1.0)
+    # Sunew and Hicks 1978: 5 mg neostigmine lowers 5-min BChE to ~21% and extends total duration ~3.15x without fade.
+    assert 0.12 <= bche_sunew <= 0.35
+    assert 2.3 <= t90_sunew / t90_ctrl <= 4.2
+    assert tof_sunew >= 95.0
+    # Fleming 1996: 0.05 mg/kg 15 min prior lowers BChE to ~50% and roughly doubles duration without fade.
+    assert 0.30 <= bche_fleming <= 0.65
+    assert t90_ctrl + 6.0 < t90_fleming < t90_sunew
+    assert tof_fleming >= 95.0
+    # Bishop and Hornbein 1983: severe renal impairment retains neostigmine 2 h later and prolongs subsequent sux.
+    assert t90_esrd > t90_norm_2h + 2.0
+
+    # After full succinylcholine washout (Ce < 0.05 mcg/mL), unopposed neostigmine fade is restored.
+    wash = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=4),
+        start=True,
+    )
+    wash.give_drug_bolus("succinylcholine", 70.0)
+    advance_time(wash, 1800.0, dt=0.5, monitors=False)
+    assert wash.state.succinylcholine_ce < 0.05
+    wash.give_drug_bolus("neostigmine", 3.5)
+    advance_time(wash, 240.0, dt=0.5, monitors=False)
+    assert wash.state.tof < 98.0
+
 

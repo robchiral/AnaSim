@@ -135,7 +135,7 @@ def st_analyzable_scale(
         _ramp(conduction_failure, _QRS_WIDENING),
         clamp01(sodium_block),
         clamp01(hyperkalemia_block),
-        clamp01(magnesium_block),
+        0.85 * clamp01(magnesium_block),
     )
     return 1.0 - wide
 

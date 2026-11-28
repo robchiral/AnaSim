@@ -115,7 +115,7 @@ def create_anaphylaxis_scenario() -> Scenario:
     epinephrine = _require_epinephrine_started()
     fluids = require_fluid_bolus(
         1000.0,
-        labels=("crystalloid", "saline", "colloid"),
+        labels=("crystalloid", "plasmalyte", "saline", "colloid"),
         fail_prefix="Start fluid resuscitation",
         event_name="anaphylaxis",
     )
