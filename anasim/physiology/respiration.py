@@ -302,6 +302,7 @@ class RespiratoryModel:
         self.baseline_hct = patient.baseline_hct
         self._oxygen_hb = self.baseline_hb
         self._arterial_hb = self.baseline_hb
+        self._arterial_hb_o2 = self.baseline_hb
         self._pulm_hb = self.baseline_hb
         self._methb_fraction = 0.0
         self._arterial_methb_fraction = 0.0
@@ -548,8 +549,8 @@ class RespiratoryModel:
         hb_art_o2 = hb * (1.0 - self._arterial_methb_fraction)
         self._oxygen_hb = hb_o2
         if not venous_only:
-            if abs(prev_oxygen_hb - self._arterial_hb) > 1e-6 and v2 > 0.0:
-                eff_art_hb = self._arterial_hb * art_o2_scale * (old_volumes[1] / v1) if v1 > 0.0 else self._arterial_hb
+            if abs(prev_oxygen_hb - self._arterial_hb_o2) > 1e-6 and v2 > 0.0:
+                eff_art_hb = self._arterial_hb_o2 * art_o2_scale * (old_volumes[1] / v1) if v1 > 0.0 else self._arterial_hb_o2
                 po2_1, sat_1 = self._po2_and_sat_from_content(
                     transport.oxygen[1], eff_art_hb, self._blood_p50[1],
                     self._blood_po2[1], self._o2_solubility_now,
@@ -578,7 +579,8 @@ class RespiratoryModel:
                 if v0 > 0.0:
                     transport.oxygen[0] -= shift_0 / v0
                 transport.oxygen[2] += shift_0 / v2
-            self._arterial_hb = hb_art_o2
+            self._arterial_hb = hb
+            self._arterial_hb_o2 = hb_art_o2
             if not no_pulm_flow:
                 self._pulm_hb = hb_o2
 
@@ -734,6 +736,7 @@ class RespiratoryModel:
         self._apneic_gas_deficit_l = 0.0
         self._pending_mech_absorption_btps_l = 0.0
         self._arterial_hb = hb
+        self._arterial_hb_o2 = hb
         self._pulm_hb = hb
 
     def equilibrate_blood_gases(self, cardiac_output: float, production_l_min: float) -> None:
@@ -1044,7 +1047,13 @@ class RespiratoryModel:
         carbon, base = transport.co2[index], transport.base[index]
         # Start from the saturation that carries the new O2 content at the pool's current pH and PCO2.
         pco2, ph = self._blood_pressures[index], self._blood_ph[index]
-        p50 = self._acid_base_p50(ph, pco2)
+        methb = self._arterial_methb_fraction if index == 1 else self._methb_fraction
+        dpg = (
+            self.fluids.arterial_rbc_23dpg_fraction
+            if (index == 1 and self.fluids is not None)
+            else (self.fluids.rbc_23dpg_fraction if self.fluids is not None else 1.0)
+        )
+        p50 = self._acid_base_p50(ph, pco2, methb_fraction=methb, dpg_fraction=dpg)
         po2, saturation = self._po2_and_sat_from_content(
             transport.oxygen[index], hb, p50, self._blood_po2[index], solubility=self._o2_solubility_now
         )
@@ -1054,7 +1063,7 @@ class RespiratoryModel:
             changed = iterate.ph != ph or iterate.pco2 != pco2
             ph, pco2 = iterate.ph, iterate.pco2
             if changed:
-                p50 = self._acid_base_p50(ph, pco2)
+                p50 = self._acid_base_p50(ph, pco2, methb_fraction=methb, dpg_fraction=dpg)
                 po2, saturation = self._po2_and_sat_from_content(
                     transport.oxygen[index], hb, p50, po2, solubility=self._o2_solubility_now
                 )
@@ -1217,12 +1226,13 @@ class RespiratoryModel:
 
     def arterial_po2_and_sat_at_37(self) -> tuple[float, float]:
         """Arterial (PO2 mmHg, fractional SaO2 %) after the analyzer warms the sample to 37 °C."""
+        art_dpg = self.fluids.arterial_rbc_23dpg_fraction if self.fluids is not None else 1.0
         p50 = self._acid_base_p50(
             self._blood_ph[1], self._blood_pressures[1],
-            at_37=True, methb_fraction=self._arterial_methb_fraction,
+            at_37=True, methb_fraction=self._arterial_methb_fraction, dpg_fraction=art_dpg,
         )
         po2_37, sat_37 = self._po2_and_sat_from_content(
-            self.gas_transport.oxygen[1], self._arterial_hb, p50, self._blood_po2[1], solubility=_O2_SOLUBILITY,
+            self.gas_transport.oxygen[1], self._arterial_hb_o2, p50, self._blood_po2[1], solubility=_O2_SOLUBILITY,
         )
         return float(po2_37), float(sat_37 * (1.0 - self._arterial_methb_fraction) * 100.0)
 
@@ -1693,8 +1703,9 @@ class RespiratoryModel:
                 ]
                 self._oxygen_hb = hb_o2
                 self._pulm_hb = hb_o2
-                self._arterial_hb = hb_art_o2
-            elif hb_art_o2 != self._arterial_hb:
+                self._arterial_hb = hb
+                self._arterial_hb_o2 = hb_art_o2
+            elif hb_art_o2 != self._arterial_hb_o2:
                 old_art_o2 = transport.oxygen[1]
                 new_art_o2 = (
                     _O2_PER_HB * hb_art_o2 * self._blood_saturations[1] + old_o2_solubility * self._blood_po2[1]
@@ -1705,7 +1716,10 @@ class RespiratoryModel:
                         0.0,
                         transport.oxygen[2] + (old_art_o2 - new_art_o2) * transport.volumes[1] / transport.volumes[2],
                     )
-                self._arterial_hb = hb_art_o2
+                self._arterial_hb = hb
+                self._arterial_hb_o2 = hb_art_o2
+            else:
+                self._arterial_hb = hb
         elif hb_o2 != self._oxygen_hb:
             for idx in (0, 2):
                 transport.oxygen[idx] = (
@@ -1945,7 +1959,9 @@ class RespiratoryModel:
             lung_production = lung_demand * lung_supply
             delivery = max(0.0, cardiac_output) * transport.oxygen[1]
             # Ferric MetHb locks remaining ferrous hemes in the high-affinity R-state,
-            # shifting P50 leftward and impairing capillary O2 unloading to tissues.
+            # impairing capillary O2 unloading. By contrast, low-2,3-DPG P50 left-shift
+            # lowers PvO2 without changing critical DO2 or O2ER (Schumacker 1987; Valeri 1971),
+            # so CRITICAL_EXTRACTION is not reduced by dpg_fraction.
             eff_crit_ext = (
                 self.CRITICAL_EXTRACTION * (1.0 - 0.55 * methb)
                 if methb > 0.0
@@ -1985,7 +2001,7 @@ class RespiratoryModel:
                     ecmo_st.o2_transfer_ml_min = 0.0
                     ecmo_st.co2_removal_ml_min = 0.0
                     ecmo_st.pre_oxy_po2 = float(self._blood_po2[2])
-                    ecmo_st.pre_oxy_so2 = float(self._blood_saturations[2] * 100.0)
+                    ecmo_st.pre_oxy_so2 = float(self._blood_saturations[2] * (1.0 - methb) * 100.0)
                     ecmo_st.post_oxy_po2 = ecmo_st.pre_oxy_po2
                     ecmo_st.post_oxy_so2 = ecmo_st.pre_oxy_so2
                     extracorporeal.clear_last_pass()
@@ -2002,6 +2018,8 @@ class RespiratoryModel:
                         pco2_v_guess=self._blood_pressures[2],
                         ph_v_guess=self._blood_ph[2],
                         po2_v_guess=self._blood_po2[2],
+                        dpg_fraction=self.fluids.rbc_23dpg_fraction if self.fluids is not None else 1.0,
+                        methb_fraction=methb,
                     )
                 if ecmo_res is not None and sub_dt > 0.0:
                     ecmo_o2_step = ecmo_res.o2_transfer_l_min * sub_dt / 60.0
@@ -2147,13 +2165,15 @@ class RespiratoryModel:
             else:
                 # Arterial blood stays isolated during zero-flow arrest; only update
                 # its in-vivo O2 dissociation if temperature shifted anaerobically.
+                art_dpg = self.fluids.arterial_rbc_23dpg_fraction if self.fluids is not None else 1.0
                 art_p50 = self._acid_base_p50(
                     self._blood_ph[1], self._blood_pressures[1],
                     methb_fraction=self._arterial_methb_fraction,
+                    dpg_fraction=art_dpg,
                 )
                 if abs(art_p50 - self._blood_p50[1]) > 1e-12 or new_solubility != old_o2_solubility:
                     art_po2, art_sat = self._po2_and_sat_from_content(
-                        transport.oxygen[1], self._arterial_hb, art_p50, self._blood_po2[1],
+                        transport.oxygen[1], self._arterial_hb_o2, art_p50, self._blood_po2[1],
                         solubility=self._o2_solubility_now,
                     )
                     self._blood_p50[1] = art_p50
@@ -2164,7 +2184,7 @@ class RespiratoryModel:
             self._resolve_blood_pool(2, hb_o2)
             self._publish_blood_gases()
             if ecmo_active and substep_idx == count - 1:
-                self._update_extracorporeal_regional_gases(extracorporeal, ecmo_res, pulm_co, hb_o2, temp_c)
+                self._update_extracorporeal_regional_gases(extracorporeal, ecmo_res, pulm_co, hb, temp_c)
             if sub_dt > 0.0:
                 self._pulmonary_o2_uptake = max(0.0, uptake_o2 * 60.0 / sub_dt) + actual_lung_prod_rate / self.rq
                 self._pulmonary_co2_delivery = max(0.0, delivered_co2 * 60.0 / sub_dt) + actual_lung_prod_rate
@@ -2245,17 +2265,22 @@ class RespiratoryModel:
         ecmo_co2 = ecmo_res.co2_out_mmol_l
         ecmo_base = transport.base[2]
 
+        art_methb = self._arterial_methb_fraction
+        hb_o2 = hb * (1.0 - art_methb)
+        art_dpg = self.fluids.arterial_rbc_23dpg_fraction if self.fluids is not None else 1.0
+
         def _mix_resolve(frac_ecmo: float) -> tuple[float, float, float, float]:
             o2_c = frac_ecmo * ecmo_o2 + (1.0 - frac_ecmo) * lv_o2
             co2_c = frac_ecmo * ecmo_co2 + (1.0 - frac_ecmo) * lv_co2
             base_c = frac_ecmo * ecmo_base + (1.0 - frac_ecmo) * lv_base
             pco2_37, ph_37, po2, sat, _, _ = _blood_resolve_contents(
-                self.chemistry, co2_c, o2_c, base_c, hb, temp_c,
+                self.chemistry, co2_c, o2_c, base_c, hb_o2, temp_c,
                 self._blood_pressures[1], self._blood_ph[1], self._blood_po2[1],
                 temp_p50=self._temperature_p50_now, pco2_scale=self._pco2_temp_scale_now,
                 solubility=self._o2_solubility_now,
+                dpg_fraction=art_dpg, methb_fraction=art_methb,
             )
-            return sat * (1.0 - self._arterial_methb_fraction) * 100.0, po2, pco2_37, ph_37
+            return sat * (1.0 - art_methb) * 100.0, po2, pco2_37, ph_37
 
         st.upper_body_sao2, st.upper_body_pao2, st.upper_body_paco2_37, st.upper_body_ph_37 = _mix_resolve(f_upper)
         st.lower_body_sao2, st.lower_body_pao2, st.lower_body_paco2_37, st.lower_body_ph_37 = _mix_resolve(f_lower)
@@ -2527,23 +2552,31 @@ class RespiratoryModel:
         return _blood_temperature_p50(temp_c)
 
     def _acid_base_p50(
-        self, ph_37: float, pco2_37: float, *, at_37: bool = False, methb_fraction: float | None = None,
+        self,
+        ph_37: float,
+        pco2_37: float,
+        *,
+        at_37: bool = False,
+        methb_fraction: float | None = None,
+        dpg_fraction: float | None = None,
     ) -> float:
         """Dash 2016 Eqs. 9-10 at in-vivo temperature (or 37 °C for ABG warming), shifted leftward by MetHb and 2,3-DPG depletion."""
-        dpg_fraction = self.fluids.rbc_23dpg_fraction if self.fluids is not None else 1.0
-        p50 = _blood_acid_base_p50(
+        dpg = (
+            (self.fluids.rbc_23dpg_fraction if self.fluids is not None else 1.0)
+            if dpg_fraction is None
+            else dpg_fraction
+        )
+        m = self._methb_fraction if methb_fraction is None else clamp(methb_fraction, 0.0, 0.70)
+        return _blood_acid_base_p50(
             ph_37,
             pco2_37,
             self._temp_c,
             temp_p50=self._temperature_p50_now,
             pco2_scale=self._pco2_temp_scale_now,
             at_37=at_37,
-            dpg_fraction=dpg_fraction,
+            dpg_fraction=dpg,
+            methb_fraction=m,
         )
-        m = self._methb_fraction if methb_fraction is None else clamp(methb_fraction, 0.0, 0.70)
-        if m > 0.0:
-            p50 *= 1.0 - 0.55 * min(0.70, m)
-        return p50
 
     @staticmethod
     def _saturation_at_p50(pao2: float, p50: float) -> float:

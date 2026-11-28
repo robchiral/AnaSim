@@ -113,10 +113,15 @@ def circuit_connected(engine: SimulationEngine) -> bool:
     return mode != AirwayType.NONE and (mode != AirwayType.MASK or effective_mask_seal(engine) > 0.0)
 
 
+def ventilator_active(engine: SimulationEngine) -> bool:
+    """Whether the ventilator is powered on and has active drive gas or electric power."""
+    return engine.vent.is_on and engine.circuit.gas_supply.vent_drive_available
+
+
 def assisted_positive_pressure(engine: SimulationEngine) -> bool:
     """Whether positive-pressure tidal or support breaths are active."""
     return (
-        (engine.vent.is_on and engine.vent.settings.mode != "CPAP")
+        (ventilator_active(engine) and engine.vent.settings.mode != "CPAP")
         or (engine.apl_cmh2o > 0.0 and (engine.bag_mask_active or engine.vent.manual_breath_active))
     )
 
@@ -145,17 +150,18 @@ def mask_circuit_share(engine: SimulationEngine) -> float:
     unsupported = max(0.0, spirometry.mv_exp - spirometry.mv_supported)
     spont_mv = engine.resp.state.mv if not engine.resp.state.apnea else 0.0
     if not engine.vent.has_measured_breath and supported + unsupported <= 0.0:
+        vent_on = ventilator_active(engine)
         pressurized = (
             (
-                (assisted or (engine.vent.is_on and engine.vent.settings.peep > 0.0))
+                (assisted or (vent_on and engine.vent.settings.peep > 0.0))
                 and engine.circuit.bellows_fraction > 0.0
             )
             or engine._apl_pressure > 0.0
         )
         if pressurized and seal < 1.0 and spont_mv > 0.0 and assisted:
-            if engine.bag_mask_active and not engine.vent.is_on:
+            if engine.bag_mask_active and not vent_on:
                 est_sup = engine.bag_mask_rr * engine.bag_mask_vt
-            elif engine.vent.is_on and engine.vent.settings.rr > 0.0:
+            elif vent_on and engine.vent.settings.rr > 0.0:
                 est_sup = engine.vent.settings.rr * engine.vent.settings.tv / 1000.0
             else:
                 est_sup = 0.0
@@ -625,11 +631,14 @@ def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float
     """
     state = engine.state
     nal_dr = naloxone_dose_ratio(engine)
-    opioid_eq = opioid_equivalent(engine.pk["remi"].state.ce, 0.0, state.morphine_ce, state.hydromorphone_ce)
-    fent_ce = state.fentanyl_ce
-    if nal_dr > 1.0:
-        opioid_eq /= nal_dr
-        fent_ce /= nal_dr
+    inv_dr = 1.0 / nal_dr if nal_dr > 1.0 else 1.0
+    opioid_eq = opioid_equivalent(
+        engine.pk["remi"].state.ce * inv_dr,
+        0.0,
+        state.morphine_ce * inv_dr,
+        state.hydromorphone_ce * inv_dr,
+    )
+    fent_ce = state.fentanyl_ce * inv_dr
     return engine.response.cardiovascular_response_fractions(
         cardiovascular_hypnotic_ce(engine),
         opioid_eq,
@@ -664,21 +673,29 @@ def sync_pk_state(engine: SimulationEngine) -> None:
     state.fibrinogen_g_l = float(coag_state.fibrinogen_g_l)
     state.platelets_10e9_l = float(coag_state.platelets_10e9_l)
     state.inr = float(coag_state.inr)
-    state.rbc_23dpg_fraction = float(engine.hemo.fluids.rbc_23dpg_fraction)
+    fluids = engine.hemo.fluids
+    state.rbc_23dpg_fraction = float(
+        fluids.arterial_rbc_23dpg_fraction if fluids._circulation <= 0.02 else fluids.rbc_23dpg_fraction
+    )
     state.insulin_mu_l = float(engine.glucose.state.insulin_mu_l)
     morphine_pk = engine.pk["morphine"]
     m6g_excess = morphine_pk.m6g_excess_ce if isinstance(morphine_pk, MorphinePK) else 0.0
     if m6g_excess > 0.0:
         state.morphine_ce = float(morphine_pk.state.ce + m6g_excess)
     nal_dr = naloxone_dose_ratio(engine)
-    raw_opioid_ce = opioid_equivalent(
-        engine.pk["remi"].state.ce, state.fentanyl_ce, state.morphine_ce, state.hydromorphone_ce,
-    )
-    raw_opioid_cp = opioid_equivalent(
-        engine.pk["remi"].state.c1, state.fentanyl_cp, state.morphine_cp, state.hydromorphone_cp,
-    )
-    state.opioid_ce = float(raw_opioid_ce / nal_dr if nal_dr > 1.0 else raw_opioid_ce)
-    state.opioid_cp = float(raw_opioid_cp / nal_dr if nal_dr > 1.0 else raw_opioid_cp)
+    inv_dr = 1.0 / nal_dr if nal_dr > 1.0 else 1.0
+    state.opioid_ce = float(opioid_equivalent(
+        engine.pk["remi"].state.ce * inv_dr,
+        state.fentanyl_ce * inv_dr,
+        state.morphine_ce * inv_dr,
+        state.hydromorphone_ce * inv_dr,
+    ))
+    state.opioid_cp = float(opioid_equivalent(
+        engine.pk["remi"].state.c1 * inv_dr,
+        state.fentanyl_cp * inv_dr,
+        state.morphine_cp * inv_dr,
+        state.hydromorphone_cp * inv_dr,
+    ))
     sync_neuromuscular_state(engine)
     eto_ce = engine.pk["etomidate"].state.ce
     midaz_ce = effective_midazolam_ce(engine)
@@ -792,14 +809,13 @@ def project_arterial(
 
 
 def _projected_st_depression(hemo, hemo_state: HemoState) -> float:
-    if hemo_state.paced_capture and hemo_state.paced_mode != "aai":
-        return 0.0
     st_scale = st_analyzable_scale(
         hemo_state.rhythm_type,
         hemo.coronary.energy_failure,
         hemo.sodium_block,
         hemo.hyperkalemia_block,
         hemo.magnesium_block,
+        paced_wide_qrs=(hemo_state.paced_capture and hemo_state.paced_mode != "aai"),
     )
     return float(hemo.coronary.st_depression_mv * st_scale)
 
@@ -863,8 +879,15 @@ def project_hemodynamics(engine: SimulationEngine, hemo_state: HemoState) -> Non
     state.pacing_capture = bool(hemo_state.paced_capture)
     state.pacing_threshold_ma = float(pacer.status.threshold_ma)
     state.blood_volume = float(engine.hemo.blood_volume)
-    state.hb_g_dl = float(engine.hemo.hb_conc)
-    state.hct = float(engine.hemo.get_hematocrit())
+    hct_now = engine.hemo.get_hematocrit()
+    if engine.hemo.fluids._circulation <= 0.02:
+        art_hb = float(engine.resp._arterial_hb)
+        mchc = engine.hemo.hb_conc / hct_now if hct_now > 1e-6 else engine.hemo.config.donor_mchc_g_dl
+        state.hb_g_dl = art_hb
+        state.hct = float(clamp(art_hb / max(1.0, mchc), 0.0, 0.85))
+    else:
+        state.hb_g_dl = float(engine.hemo.hb_conc)
+        state.hct = float(hct_now)
     state.colloid_in_ml = float(total_colloid)
     state.fluid_in_ml = float(fluid_in_ml)
     state.blood_in_ml = float(blood_in_ml)
@@ -901,6 +924,8 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
         state.ionized_calcium = fluids.arterial_ionized_calcium(resp_state.ph_37)
         state.magnesium = float(fluids.arterial_magnesium)
         state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
+        state.albumin_g_l = float(fluids.arterial_plasma_albumin_g_l)
+        state.phosphate = float(fluids.arterial_phosphate)
     else:
         state.sodium = fluids.concentration("sodium")
         state.potassium = fluids.concentration("potassium")
@@ -908,9 +933,9 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
         state.ionized_calcium = fluids.ionized_calcium(resp_state.ph_37)
         state.magnesium = float(fluids.serum_magnesium())
         state.glucose = float(engine.glucose.state.glucose_mg_dl)
+        state.albumin_g_l = fluids.plasma_albumin_g_l
+        state.phosphate = fluids.concentration("phosphate")
     state.methb_pct = float(100.0 * engine.methemoglobin.arterial_methb_fraction)
-    state.albumin_g_l = fluids.plasma_albumin_g_l
-    state.phosphate = fluids.concentration("phosphate")
     state.insulin_mu_l = float(engine.glucose.state.insulin_mu_l)
     state.alveolar_co2 = float(resp_state.p_alveolar_co2)
     state.pao2 = float(resp_state.p_arterial_o2)
@@ -996,7 +1021,7 @@ def advance_tracheal_gas(
         return target
     esophageal = is_esophageal_intubation(engine)
     sealed = circuit_connected(engine) and not esophageal
-    if sealed and (engine.vent.is_on or assisted_positive_pressure(engine)):
+    if sealed and (ventilator_active(engine) or assisted_positive_pressure(engine)):
         assisted_rr, assisted_vt_l = circuit_ventilation(engine)
         if assisted_rr * assisted_vt_l > 0.05:
             engine._tracheal_gas = target
@@ -1252,7 +1277,7 @@ def build_snapshot_from_models(
 ) -> PhysiologyStepState:
     """Build the respiratory projection shared by initialization and runtime."""
     sealed = circuit_connected(engine)
-    assisted = sealed and (engine.vent.is_on or assisted_positive_pressure(engine))
+    assisted = sealed and (ventilator_active(engine) or assisted_positive_pressure(engine))
     kept = delivered_fraction(engine) if sealed else 0.0
     rr_display, vt_display_ml, mv_display_l_min = measured_ventilation(
         engine, sealed, resp_state.rr, resp_state.vt / 1000.0, kept=kept if sealed else None,
@@ -1344,7 +1369,7 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
         ecmo.is_arterial_support and (ecmo.state.aortic_cross_clamp or ecmo.state.cardioplegia_arrest)
     )
     if hemo_state.compressions and not pump_override:
-        _, pulse_mult, _ = compression_quality_factors(
+        _, pulse_mult, rap_leaning_add = compression_quality_factors(
             engine.hemo.cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
         )
         cpr_sbp, cpr_dbp = compression_pressures(
@@ -1352,6 +1377,7 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
             hemo_state.venous_pressure,
             filling_factor=engine.hemo.cpr_filling_factor,
             pulse_scale=pulse_mult,
+            leaning_rap=rap_leaning_add,
         )
         if hemo_state.intrinsic_co > 0.0 and hemo_state.rhythm_type not in PULSELESS_RHYTHMS:
             i_sbp, i_dbp = engine.arterial_waveform.reference_pressures(
@@ -1390,7 +1416,9 @@ def seed_arterial_monitors(
 ):
     """Seed cardiac cycle, arterial waveform, and arterial line monitor, projecting into state."""
     cardiac_sample = engine.cardiac_cycle.seed(
-        hemo_state.hr if hr is None else hr, hemo_state.rhythm_type,
+        hemo_state.hr if hr is None else hr,
+        hemo_state.rhythm_type,
+        paced_capture=hemo_state.paced_capture,
     )
     static_p = (
         hemo_state.nonpulsatile_map
@@ -1436,13 +1464,14 @@ def step_coronary_from_state(
     if cpr_driving:
         if hemo_state.cpr_perfusion_map <= 0.0:
             hemo_state = hemo.evaluate_state(include_stim=False)
-        _, pulse_mult, _ = compression_quality_factors(
+        _, pulse_mult, rap_leaning_add = compression_quality_factors(
             hemo.cpr_rate, hemo.cpr_depth_cm, hemo.cpr_recoil,
         )
         cpr_sbp, cpr_dbp = compression_pressures(
             hemo_state.cpr_perfusion_map, hemo_state.venous_pressure,
             filling_factor=hemo.cpr_filling_factor,
             pulse_scale=pulse_mult,
+            leaning_rap=rap_leaning_add,
         )
         coronary_sbp = max(coronary_sbp, cpr_sbp) if hemo_state.intrinsic_co > 0.0 else cpr_sbp
         coronary_dbp = max(coronary_dbp, cpr_dbp) if hemo_state.intrinsic_co > 0.0 else cpr_dbp
@@ -1465,12 +1494,12 @@ def step_coronary_from_state(
     before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     coronary_temp = (
         ecmo.state.myocardial_temp_c
-        if ecmo.is_cpb and ecmo.state.aortic_cross_clamp and ecmo.cardioplegia.dose_count > 0
+        if ecmo.is_cpb and ecmo.state.aortic_cross_clamp and ecmo.cardioplegia.doses_this_clamp > 0
         else state.temp_c
     )
     cpg_prot = (
         ecmo.state.cardioplegia_protection
-        if ecmo.is_cpb and ecmo.cardioplegia.dose_count > 0
+        if ecmo.is_cpb and ecmo.cardioplegia.doses_this_clamp > 0
         else 1.0
     )
     coronary.step(

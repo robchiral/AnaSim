@@ -9,8 +9,13 @@ from anasim.machine.ventilator import VOLUME_TARGETED
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
 from anasim.monitors.nibp import NIBPReading
+from anasim.patient.pd.nmba import (
+    magnesium_muscle_strength,
+    succinylcholine_twitch_fraction,
+)
 from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.disturbances import DisturbanceEffects
+from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 from anasim.physiology.resuscitation import (
     compression_mean_pressure,
     compression_pressures,
@@ -279,7 +284,7 @@ def step_cardiac_monitors(
     )
     compressions = hemo_state.compressions and not pump_override
     cpr_rate = engine.hemo.cpr_rate
-    _, cpr_pulse_scale, _ = compression_quality_factors(
+    _, cpr_pulse_scale, cpr_leaning_rap = compression_quality_factors(
         cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
     )
     if compressions:
@@ -288,6 +293,7 @@ def step_cardiac_monitors(
             hemo_state.venous_pressure,
             filling_factor=engine.hemo.cpr_filling_factor,
             pulse_scale=cpr_pulse_scale,
+            leaning_rap=cpr_leaning_rap,
         )
         compression_mean = compression_mean_pressure(compression_sbp, compression_dbp)
     else:
@@ -311,6 +317,7 @@ def step_cardiac_monitors(
             hemo_state.hr,
             rhythm,
             conduction_failure,
+            paced_capture=hemo_state.paced_capture,
         )
         if defib.waiting_for_r and engine.step_defibrillator(start_time + (index + 1) * substep_dt, cardiac_sample):
             # A shock can change the rhythm partway through a step; physiology follows on the next step.
@@ -322,12 +329,15 @@ def step_cardiac_monitors(
             )
             if new_rhythm != rhythm:
                 rhythm = new_rhythm
-                cardiac_sample = cardiac_cycle.seed(hemo_state.hr, rhythm)
+                cardiac_sample = cardiac_cycle.seed(
+                    hemo_state.hr, rhythm, paced_capture=hemo_state.paced_capture,
+                )
             if compressions:
                 compression_sbp, compression_dbp = compression_pressures(
                     hemo_state.cpr_perfusion_map, hemo_state.venous_pressure,
                     filling_factor=engine.hemo.cpr_filling_factor,
                     pulse_scale=cpr_pulse_scale,
+                    leaning_rap=cpr_leaning_rap,
                 )
                 compression_mean = compression_mean_pressure(compression_sbp, compression_dbp)
         # Compressions, when running, envelope any weaker intrinsic beat rather than adding onto MAP.
@@ -470,19 +480,18 @@ def step_monitors(
     )
 
     update_nibp(engine, dt, engine.hemo.state)
-    roc_t1 = (
-        1.0 - engine.tof_pd.twitch_block(state.roc_ce, state.mac_sevo, state.mac_n2o)
-        if (state.roc_ce > 1e-9 or state.neostigmine_ce > 1e-9)
-        else 1.0
-    )
+    sux_t1 = succinylcholine_twitch_fraction(state.succinylcholine_ce) if state.succinylcholine_ce > 0.0 else 1.0
+    dant_t1 = dantrolene_twitch_fraction(state.dantrolene_ce) if state.dantrolene_ce > 0.0 else 1.0
+    mg_t1 = magnesium_muscle_strength(engine.hemo.effective_magnesium)
     deep_block_ratio = (
         state.roc_ce / max(1e-6, engine.tof_pd._ec50(state.mac_sevo, state.mac_n2o))
-        if engine.nmb.mode == "ptc" and state.roc_ce > 0.0 and roc_t1 < 0.05
+        if engine.nmb.mode == "ptc" and state.roc_ce > 0.0
         else 0.0
     )
     engine.nmb.step(
         state.time + dt, state.twitch / 100.0, state.tof / 100.0,
         deep_block_ratio=deep_block_ratio,
+        ptc_scale=clamp01(sux_t1 * dant_t1 * mg_t1),
     )
 
     airway_wave = engine.airway_sensor.reading

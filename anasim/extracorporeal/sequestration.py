@@ -52,6 +52,8 @@ SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     "ketamine": SequestrationSpec(adsorption_cl_l_min=0.10, capacity_mass=60.0, coat_tau_s=14400.0),
     "etomidate": SequestrationSpec(adsorption_cl_l_min=0.08, capacity_mass=15.0, coat_tau_s=14400.0),
     "lidocaine": SequestrationSpec(adsorption_cl_l_min=0.06, capacity_mass=80.0, coat_tau_s=14400.0),
+    "bupivacaine": SequestrationSpec(adsorption_cl_l_min=0.14, capacity_mass=40.0, coat_tau_s=14400.0),
+    "ropivacaine": SequestrationSpec(adsorption_cl_l_min=0.10, capacity_mass=50.0, coat_tau_s=14400.0),
     # Morphine (Shekar 2012: 103% recovery), remifentanil (hydrophilic ester), NMBAs, pressors:
     # negligible circuit sequestration (omitted -> 0.0).
 }

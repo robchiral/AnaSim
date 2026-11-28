@@ -155,7 +155,7 @@ class LactateModel:
         infused = max(0.0, infused_lactate_mmol - self._delivered_mmol)
         self._delivered_mmol = infused_lactate_mmol
         minutes = dt / 60.0
-        temp_q10 = 2.0 ** ((clamp(temp_c, 22.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+        temp_q10 = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
         basal_now = self.basal_mmol_min * temp_q10
         if epinephrine_ng_ml > 0.0:
             epi_sq = epinephrine_ng_ml * epinephrine_ng_ml

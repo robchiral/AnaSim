@@ -17,8 +17,8 @@ from operator import attrgetter
 from typing import TypedDict
 
 import numpy as np
-from scipy.linalg import expm
 
+from anasim.core.numerics import expm
 from anasim.core.utils import clamp, fill_response_rows
 
 from .patient import Patient
@@ -203,8 +203,10 @@ class MammillaryPK:
         deficit = min(1.0, v_ratio)
         if temp_met is None or temp_dist is None:
             clamped_t = clamp(temp_c, 18.0, 38.5)
-            temp_met = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
-            temp_dist = 1.6 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+            if temp_met is None:
+                temp_met = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+            if temp_dist is None:
+                temp_dist = 1.6 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         self.temp_dist_scale = temp_dist
         nonrenal = (1.0 - self.renal_fraction) * _pow(co_ratio, self.cl1_co_exponent) * temp_met
         self.cl1 = self.cl1_base * (nonrenal + self.renal_fraction * renal_perfusion)
@@ -1283,11 +1285,11 @@ class BupivacainePK(_EpiduralAbsorptionPK):
         v1_age = age_ratio ** -0.193
         k12_age = age_ratio ** 0.579
         v1_ref = 6.85 * lean_size * v1_age
-        cl1 = 0.358 * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
-        q2 = 6.85 * 0.152 * k12_age * (lean_size ** 0.75)
-        v2 = (6.85 * 0.152 / 0.0884) * lean_size
-        q3 = 6.85 * 0.0519 * (lean_size ** 0.75)
-        v3 = (6.85 * 0.0519 / 0.00732) * size
+        cl1 = 0.358 * v1_age * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
+        q2 = 6.85 * 0.152 * v1_age * k12_age * (lean_size ** 0.75)
+        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size
+        q3 = 6.85 * 0.0519 * v1_age * (lean_size ** 0.75)
+        v3 = (6.85 * 0.0519 / 0.00732) * v1_age * size
         super().__init__(
             v1=_pregnancy_v1(patient, v1_ref),
             cl1=cl1,
@@ -1325,11 +1327,11 @@ class RopivacainePK(_EpiduralAbsorptionPK):
         v1_age = age_ratio ** -0.193
         k12_age = age_ratio ** 0.579
         v1_ref = 6.85 * lean_size * v1_age
-        cl1 = 0.358 * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
-        q2 = 6.85 * 0.152 * k12_age * (lean_size ** 0.75)
-        v2 = (6.85 * 0.152 / 0.0884) * lean_size
-        q3 = 6.85 * 0.0519 * (lean_size ** 0.75)
-        v3 = (6.85 * 0.0519 / 0.0137) * size
+        cl1 = 0.358 * v1_age * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
+        q2 = 6.85 * 0.152 * v1_age * k12_age * (lean_size ** 0.75)
+        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size
+        q3 = 6.85 * 0.0519 * v1_age * (lean_size ** 0.75)
+        v3 = (6.85 * 0.0519 / 0.0137) * v1_age * size
         super().__init__(
             v1=_pregnancy_v1(patient, v1_ref),
             cl1=cl1,
@@ -1790,6 +1792,23 @@ class HeparinPK(MammillaryPK):
         lin_cl = self._cl_linear_base * (lin_nonrenal + self._lin_renal_frac * self._renal_perf)
         self.cl1 = (sat_cl + lin_cl) * self._deficit_scale
         self.cl1_scale = 1.0
+
+    def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
+        """Return minutes for Ce to fall to `target_fraction` under saturable clearance."""
+        import copy
+
+        ce_target = self.state.ce * target_fraction
+        if ce_target <= 0.0:
+            return 0.0
+        if self.circulation == 0.0 or max_seconds <= 0:
+            return max_seconds / 60.0
+        clone = copy.deepcopy(self)
+        for second in range(1, max_seconds + 1):
+            clone.update_nonlinear_clearance()
+            clone.step(1.0, 0.0)
+            if clone.state.ce <= ce_target:
+                return second / 60.0
+        return max_seconds / 60.0
 
 
 class ProtaminePK(MammillaryPK):

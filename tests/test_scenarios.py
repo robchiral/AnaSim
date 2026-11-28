@@ -1196,3 +1196,86 @@ def test_us_or_clinical_realism_invariants():
     ca_paced.command("shock", '{"synchronized": false}')
     debrief_paced = json.loads(ca_paced.command("case_finish", "{}"))["debrief"]
     assert not any(ev["code"] == "stacked_shocks" for ev in debrief_paced["safety_events"])
+
+
+def test_scenario_fixes_o2_manual_bagging_emergence_tci_hemorrhage_products_and_last_lifecycle():
+    """Verify manual ETT bagging satisfies O2-supply ventilation check, TCI emergence stays in target
+    BIS range across demographics, hemorrhage credits FFP/platelets/cryo & debriefs new action kinds,
+    and LAST catches vasopressin TCI plus preserves paused/lidocaine crisis lifecycle."""
+    from anasim.core.action_log import (
+        ACTION_COAG_PANEL,
+        ACTION_FLUID,
+        ACTION_OXYGEN_SUPPLY,
+        ACTION_PACING,
+        ActionRecord,
+    )
+    from anasim.scenarios.base import require_tracheal_ventilation
+    from anasim.scenarios.hemorrhage import _require_volume_replacement
+    from anasim.scenarios.runtime import _describe
+
+    # 1. Manual ETT bagging satisfies require_tracheal_ventilation even with dead ventilator drive;
+    # esophageal intubation does not.
+    o2 = WebSession({"scenario_id": "oxygen_supply_failure"})
+    e = o2.engine
+    e.set_ventilator_drive_gas("o2_only")
+    e.set_oxygen_supply_connected(False)
+    for _ in range(10):
+        e.step(0.5)
+    assert not require_tracheal_ventilation(e)[0]
+    e.set_bag_mask_ventilation(True, p_max=20.0)
+    e.step(0.5)
+    assert require_tracheal_ventilation(e)[0]
+    e.set_esophageal_intubation(True)
+    assert not require_tracheal_ventilation(e)[0]
+
+    # 2. TCI emergence_tiva finishes preroll in surgical/emergence BIS band across demographics.
+    for overrides in (
+        {"age": 40, "weight": 70, "height": 175, "sex": "male"},
+        {"age": 60, "weight": 62, "height": 162, "sex": "female"},
+        {"age": 80, "weight": 75, "height": 172, "sex": "male"},
+        {"age": 45, "weight": 130, "height": 178, "sex": "male"},
+    ):
+        em = WebSession({"scenario_id": "emergence_tiva", "tci_enabled": True, **overrides})
+        assert 45.0 <= em.engine.state.bis <= 68.0, f"Unexpected BIS for {overrides}: {em.engine.state.bis}"
+
+    # 3. Hemorrhage credits FFP/platelets/cryo toward volume replacement & _describe handles new actions.
+    hem = WebSession({"scenario_id": "hemorrhage_response"})
+    he = hem.engine
+    he.start_hemorrhage(450.0)
+    he.give_ffp(500.0)
+    he.give_cryoprecipitate(100.0)
+    assert _require_volume_replacement(he)[0]
+    for rec in (
+        ActionRecord(10.0, ACTION_FLUID, "ffp", 500.0),
+        ActionRecord(10.0, ACTION_FLUID, "platelets", 250.0),
+        ActionRecord(10.0, ACTION_FLUID, "cryoprecipitate", 100.0),
+        ActionRecord(10.0, ACTION_FLUID, "cardioplegia_buckberg", 1000.0),
+        ActionRecord(10.0, ACTION_COAG_PANEL, "coag_panel", 0.0),
+        ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "o2_cylinder_open", 0.0),
+        ActionRecord(10.0, ACTION_PACING, "vvi", 80.0),
+    ):
+        desc = _describe(rec)
+        assert isinstance(desc, str) and len(desc) > 0
+
+    # 4. LAST crisis catches contraindicated drugs via TCI and preserves paused/lidocaine lifecycle.
+    from anasim.core.action_log import ACTION_TCI_TARGET
+    from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
+
+    lc = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
+    lc.engine.config.dt = 0.5
+    _web_advance(lc, 35.0)
+    assert _contraindicated_drugs_avoided(lc.engine)
+    lc.engine.actions.record(lc.engine.state.time, ACTION_TCI_TARGET, label="vaso", amount=1.0)
+    assert not _contraindicated_drugs_avoided(lc.engine)
+
+    # Triggering lidocaine LAST while paused still reports active & agent in WebSession state.
+    paused = WebSession({"mode": "steady_state"})
+    paused.engine.trigger_last_crisis("lidocaine", 300.0)
+    snap = paused.snapshot()
+    assert snap["controls"]["last_crisis"]["active"] is True
+    assert snap["controls"]["last_crisis"]["agent"] == "lidocaine"
+    # Magnesium total_g includes infused grams as well as boluses.
+    paused.engine.set_magnesium_infusion(6.0)
+    _web_advance(paused, 60.0)
+    assert paused.snapshot()["controls"]["magnesium"]["total_g"] >= 0.09
+

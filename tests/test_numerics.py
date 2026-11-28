@@ -1,0 +1,117 @@
+"""Parity and zero-scipy-dependency tests for anasim.core.numerics."""
+
+from __future__ import annotations
+
+import ast
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.linalg import expm as scipy_expm
+from scipy.optimize import minimize as scipy_minimize
+from scipy.optimize import root_scalar as scipy_root_scalar
+
+from anasim.core.numerics import brentq, expm, minimize_bounded
+from anasim.patient.patient import Patient
+from anasim.patient.pk_models import (
+    BupivacainePK,
+    MorphinePK,
+    PropofolPKEleveld,
+    RemifentanilPKEleveld,
+)
+
+
+def test_anasim_runtime_has_no_scipy_imports():
+    """Runtime anasim package and browser worker must stay free of scipy imports."""
+    root = Path("anasim")
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "scipy" or alias.name.startswith("scipy."):
+                        offenders.append(f"{path}:{node.lineno}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module == "scipy" or node.module.startswith("scipy."):
+                    offenders.append(f"{path}:{node.lineno}")
+    assert offenders == []
+    worker_js = (root / "web_assets" / "worker.js").read_text(encoding="utf-8")
+    assert '"scipy"' not in worker_js and "'scipy'" not in worker_js
+
+
+def test_expm_matches_scipy_across_scales_and_pk_matrices():
+    """Pure-NumPy Pade [13/13] expm matches scipy.linalg.expm across norms, stiffness, and PK systems."""
+    assert expm(np.empty((0, 0))).shape == (0, 0)
+    assert expm(np.array([[-0.25]])).item() == pytest.approx(math.exp(-0.25), rel=1e-15)
+    np.testing.assert_allclose(expm(np.zeros((4, 4))), np.eye(4), atol=1e-15)
+
+    rng = np.random.default_rng(12345)
+    for scale in (1e-4, 1e-2, 0.15, 0.7, 1.8, 4.5, 18.0, 120.0):
+        for n in (2, 3, 4, 5):
+            mat = rng.normal(size=(n, n)) * (scale / n)
+            if scale >= 18.0:
+                mat -= np.eye(n) * (0.8 * scale)
+            got = expm(mat)
+            ref = scipy_expm(mat)
+            np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-13)
+
+    # Stiff augmented 3x3 arterial transducer system and singular ZOH PK blocks.
+    omega = 2.0 * math.pi * 20.0
+    art = np.array([[0.0, 1.0, 0.0], [-omega * omega, -0.4 * omega, omega * omega], [0.0, 0.0, 0.0]])
+    for dt in (0.005, 0.05, 1.0):
+        np.testing.assert_allclose(expm(art * dt), scipy_expm(art * dt), rtol=1e-11, atol=1e-11)
+
+    patient = Patient(age=45.0, weight=75.0, height=175.0, sex="male")
+    for model in (
+        PropofolPKEleveld(patient),
+        RemifentanilPKEleveld(patient),
+        MorphinePK(patient),
+        BupivacainePK(patient),
+    ):
+        a_mat, b_mat = model.get_ss_matrices()
+        n = a_mat.shape[0]
+        aug = np.zeros((n + 1, n + 1), dtype=float)
+        aug[:n, :n] = a_mat / 60.0
+        aug[:n, n:] = b_mat
+        np.testing.assert_allclose(expm(aug * 10.0), scipy_expm(aug * 10.0), rtol=1e-13, atol=1e-14)
+        np.testing.assert_allclose(expm(a_mat * 30.0), scipy_expm(a_mat * 30.0), rtol=1e-13, atol=1e-14)
+
+
+def test_brentq_matches_scipy_and_checks_brackets():
+    """Brent root finder matches scipy.optimize.brentq and validates brackets cleanly."""
+    cases = [
+        (lambda x: x**3 - 2.0 * x - 5.0, 1.0, 3.0),
+        (lambda x: math.exp(-x) - x, 0.0, 2.0),
+        (lambda x: 1.4 * (x ** -0.45) - x, 0.01, 5.0),
+        (lambda x: math.sin(x), 2.5, 4.0),
+    ]
+    for fn, lo, hi in cases:
+        got = brentq(fn, lo, hi)
+        ref = float(scipy_root_scalar(fn, bracket=[lo, hi], method="brentq").root)
+        assert got == pytest.approx(ref, abs=1e-11)
+
+    assert brentq(lambda x: x - 2.0, 2.0, 5.0) == 2.0
+    assert brentq(lambda x: x - 5.0, 2.0, 5.0) == 5.0
+    with pytest.raises(ValueError, match="different signs"):
+        brentq(lambda x: x * x + 1.0, 0.0, 2.0)
+    with pytest.raises(RuntimeError, match="converge"):
+        brentq(lambda x: x - 0.5, 0.0, 10.0, maxiter=1)
+
+
+def test_minimize_bounded_matches_lbfgsb_on_interior_and_bound_optima():
+    """Projected BFGS matches L-BFGS-B for smooth 2D interior and box-constrained problems."""
+    def bowl(x: np.ndarray) -> float:
+        return 3.0 * (x[0] - 0.82) ** 2 + 1.5 * (x[1] - 1.35) ** 2 + 0.4 * (x[0] - 0.82) * (x[1] - 1.35)
+
+    bounds = ((0.2, 1.5), (0.0, 2.5))
+    got = minimize_bounded(bowl, (0.5, 0.5), bounds)
+    ref = scipy_minimize(bowl, (0.5, 0.5), bounds=bounds, method="L-BFGS-B").x
+    np.testing.assert_allclose(got, ref, atol=1e-7)
+
+    # Optimum clipped onto box boundaries.
+    bounds_clipped = ((0.9, 1.5), (0.0, 1.0))
+    got_c = minimize_bounded(bowl, (1.2, 0.5), bounds_clipped)
+    ref_c = scipy_minimize(bowl, (1.2, 0.5), bounds=bounds_clipped, method="L-BFGS-B").x
+    np.testing.assert_allclose(got_c, ref_c, atol=1e-7)

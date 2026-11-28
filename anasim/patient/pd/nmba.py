@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.linalg import expm
 
+from anasim.core.numerics import expm
 from anasim.core.utils import clamp, clamp01, fill_response_rows, hill_function
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import (
@@ -474,6 +474,9 @@ class TOFModel:
         if neo_occ > 0.0:
             unopposed = self._unopposed_fraction(self.ce, mac_sevo, mac_n2o)
             tone *= 1.0 - 0.20 * neo_occ * unopposed
+        mg_strength = magnesium_muscle_strength(self.effective_magnesium_mmol_l)
+        if mg_strength < 1.0:
+            tone = min(tone, 0.46 + 0.54 * mg_strength)
         return tone
 
 

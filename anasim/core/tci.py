@@ -3,8 +3,8 @@
 import math
 
 import numpy as np
-from scipy.linalg import expm
 
+from anasim.core.numerics import expm
 from anasim.core.utils import clamp, fill_response_rows
 from anasim.patient.domain import finite_number
 

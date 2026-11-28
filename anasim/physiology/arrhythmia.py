@@ -38,10 +38,19 @@ POST_SHOCK_ASYSTOLE_TAU_S = 32.0
 POST_SHOCK_BRADY_S = 30.0
 
 
-def antiarrhythmic_effects(lidocaine: float, amiodarone: float) -> tuple[float, float]:
-    """Antiarrhythmic effects, 0-1. Lidocaine loses its benefit between 6 and 15 mcg/mL."""
+def antiarrhythmic_effects(
+    lidocaine: float, amiodarone: float, *, last_block: float = 0.0,
+) -> tuple[float, float]:
+    """Antiarrhythmic effects, 0-1.
+
+    Lidocaine loses benefit between 6 and 15 mcg/mL and provides no antiarrhythmic
+    benefit during bupivacaine/ropivacaine Na+-channel toxicity (ASRA LAST guidance).
+    """
     lido, amio = max(0.0, lidocaine), max(0.0, amiodarone)
-    therapeutic_lido = lido / (lido + LIDOCAINE_C50) * (1.0 - clamp01((lido - 6.0) / 9.0))
+    last_suppress = 1.0 - clamp01((max(0.0, last_block) - 0.05) / 0.15)
+    therapeutic_lido = (
+        lido / (lido + LIDOCAINE_C50) * (1.0 - clamp01((lido - 6.0) / 9.0)) * last_suppress
+    )
     return therapeutic_lido, amio / (amio + AMIODARONE_C50)
 
 
@@ -109,7 +118,8 @@ class ArrhythmiaModel:
              lidocaine: float, amiodarone: float, hyperkalemia: float = 0.0,
              hypothermia: float = 0.0, energy_reserve: float = 1.0,
              compressions: bool = False, hr: float | None = None,
-             beta_block: float = 0.0, toxic_stress: float = 0.0) -> RhythmType:
+             beta_block: float = 0.0, toxic_stress: float = 0.0,
+             last_block: float = 0.0) -> RhythmType:
         if rhythm != self._rhythm:
             self._rhythm = rhythm
             self._remaining.clear()
@@ -137,7 +147,7 @@ class ArrhythmiaModel:
         substrate = clamp01((stress - 0.6) / 0.4) * viable
         hyperk = clamp01(hyperkalemia)
         hypotherm = clamp01(hypothermia)
-        lido, amio = antiarrhythmic_effects(lidocaine, amiodarone)
+        lido, amio = antiarrhythmic_effects(lidocaine, amiodarone, last_block=last_block)
         events: tuple[tuple[str, float, RhythmType], ...]
         recurrence = (
             REFIBRILLATION_RATE * self._post_shock_stress * math.sqrt(stress) * viable

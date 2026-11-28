@@ -90,13 +90,16 @@ class CardiacCycle:
         self._recent_rr_total = 0.0
         self._display_hr = self._measured_hr
         self._agonal_spread = 0.0
+        self._paced_capture = False
 
     @staticmethod
     def _mean_rr(hr: float) -> float:
         return 60.0 / float(hr)
 
-    def _next_rr(self, hr: float, rhythm_type: RhythmType) -> float:
+    def _next_rr(self, hr: float, rhythm_type: RhythmType, *, paced_capture: bool = False) -> float:
         mean_rr = self._mean_rr(hr)
+        if paced_capture:
+            return mean_rr
         if rhythm_type == RhythmType.AFIB:
             spread = _af_spread(mean_rr)
             factor = float(self.rng.uniform(1.0 - spread, 1.0 + spread))
@@ -105,13 +108,15 @@ class CardiacCycle:
             return mean_rr * float(self.rng.uniform(1.0 - self._agonal_spread, 1.0 + self._agonal_spread))
         return mean_rr
 
-    def _beat_stroke_fraction(self, preceding_rr_s: float, rhythm_type: RhythmType) -> float:
+    def _beat_stroke_fraction(
+        self, preceding_rr_s: float, rhythm_type: RhythmType, *, paced_capture: bool = False,
+    ) -> float:
         """Stroke volume relative to the rhythm's average beat.
 
         SV rises curvilinearly with the preceding R-R in AF (Hardman 1998), and more
         steeply at faster rates (Kerr 1998).
         """
-        if preceding_rr_s == self._mean_rr_s:
+        if paced_capture or preceding_rr_s == self._mean_rr_s:
             return 1.0
         if rhythm_type == RhythmType.AFIB:
             average = _mean_af_filling(self._mean_rr_s)
@@ -139,15 +144,18 @@ class CardiacCycle:
         """Current phase without advancing time or emitting another R event."""
         return self._sample(beat_started=False)
 
-    def _restart(self, hr: float, rhythm_type: RhythmType) -> CardiacCycleSample:
+    def _restart(
+        self, hr: float, rhythm_type: RhythmType, *, paced_capture: bool = False,
+    ) -> CardiacCycleSample:
         self._initialized = True
         self._rhythm_type = rhythm_type
+        self._paced_capture = bool(paced_capture)
         self._organized = (rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS) and hr > 0.0
         self._elapsed_s = 0.0
         self._stroke_fraction = 1.0
         if self._organized:
             self._mean_rr_s = self._mean_rr(hr)
-            self._rr_interval_s = self._next_rr(hr, rhythm_type)
+            self._rr_interval_s = self._next_rr(hr, rhythm_type, paced_capture=self._paced_capture)
             self._measured_hr = 60.0 / self._rr_interval_s
         else:
             self._measured_hr = 0.0
@@ -188,20 +196,30 @@ class CardiacCycle:
         self._recent_rr.clear()
         self._recent_rr_total = 0.0
 
-    def seed(self, hr: float, rhythm_type: RhythmType) -> CardiacCycleSample:
+    def seed(
+        self, hr: float, rhythm_type: RhythmType, *, paced_capture: bool = False,
+    ) -> CardiacCycleSample:
         """Initialize timing at a ventricular depolarization."""
         self._recent_rr.clear()
         self._recent_rr_total = 0.0
-        return self._restart(hr, rhythm_type)
+        return self._restart(hr, rhythm_type, paced_capture=paced_capture)
 
-    def step(self, dt: float, hr: float, rhythm_type: RhythmType,
-             conduction_failure: float = 0.0) -> CardiacCycleSample:
+    def step(
+        self,
+        dt: float,
+        hr: float,
+        rhythm_type: RhythmType,
+        conduction_failure: float = 0.0,
+        *,
+        paced_capture: bool = False,
+    ) -> CardiacCycleSample:
         """Advance the beat clock and report any beat boundaries crossed."""
         if dt <= 0.0:
             raise ValueError("cardiac cycle dt must be greater than zero")
+        paced = bool(paced_capture)
         self._agonal_spread = (
             0.0
-            if conduction_failure <= AGONAL_FAILURE
+            if paced or conduction_failure <= AGONAL_FAILURE
             else AGONAL_RR_SPREAD * clamp01((conduction_failure - AGONAL_FAILURE) / (1.0 - AGONAL_FAILURE))
         )
 
@@ -209,7 +227,7 @@ class CardiacCycle:
         seeded_beat = False
         if not self._initialized or rhythm_type is not self._rhythm_type or organized != self._organized:
             # An organized rhythm change keeps the monitor's rate history.
-            sample = self._restart(hr, rhythm_type)
+            sample = self._restart(hr, rhythm_type, paced_capture=paced)
             if not sample.organized:
                 return sample
             seeded_beat = sample.beat_started
@@ -220,6 +238,9 @@ class CardiacCycle:
         prev_mean_rr = self._mean_rr_s
         new_mean_rr = self._mean_rr(hr)
         self._mean_rr_s = new_mean_rr
+        if paced and not self._paced_capture:
+            self._rr_interval_s = max(self._elapsed_s + 1e-6, min(self._rr_interval_s, new_mean_rr))
+        self._paced_capture = paced
         if prev_mean_rr > 0.0 and new_mean_rr < prev_mean_rr:
             # Rescale remaining wait proportionally when HR accelerates so recovery
             # from agonal bradycardia does not stall behind a stale long R-R interval.
@@ -238,8 +259,10 @@ class CardiacCycle:
                 self._recent_rr.clear()
                 self._recent_rr_total = 0.0
                 self._measured_hr = 60.0 / new_mean_rr
-            self._stroke_fraction = self._beat_stroke_fraction(completed_rr, rhythm_type)
-            self._rr_interval_s = self._next_rr(hr, rhythm_type)
+            self._stroke_fraction = self._beat_stroke_fraction(
+                completed_rr, rhythm_type, paced_capture=paced,
+            )
+            self._rr_interval_s = self._next_rr(hr, rhythm_type, paced_capture=paced)
             beat_started = True
         if beat_started:
             self._recent_rr_total = sum(self._recent_rr)

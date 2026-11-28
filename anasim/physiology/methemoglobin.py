@@ -55,6 +55,7 @@ class MethemoglobinModel:
         self.trigger_agent = "none"
         self.cumulative_mb_mg = 0.0
         self.mb_optical_dip = 0.0  # Transient post-IV methylene blue pulse-ox dip (%)
+        self._pending_mb_optical_dip = 0.0
 
     @property
     def active(self) -> bool:
@@ -93,6 +94,7 @@ class MethemoglobinModel:
         self.trigger_agent = "none"
         self.cumulative_mb_mg = 0.0
         self.mb_optical_dip = 0.0
+        self._pending_mb_optical_dip = 0.0
 
     def trigger(
         self,
@@ -126,14 +128,22 @@ class MethemoglobinModel:
                 if self._circulation >= 0.99:
                     self._arterial_methb = self.methb_fraction
 
-    def record_methylene_blue_dose(self, dose_mg: float) -> None:
+    def record_methylene_blue_dose(self, dose_mg: float, *, circulation: float | None = None) -> None:
         """Record IV methylene blue dose for cumulative toxicity tracking and optical dip."""
         if dose_mg <= 0.0:
             return
         self.cumulative_mb_mg += dose_mg
         # Guay 2009: IV methylene blue dye causes a brief (~2-4 min) false SpO2 dip.
+        circ = self._circulation if circulation is None else clamp01(circulation)
         dose_mg_kg = dose_mg / self.weight_kg
-        self.mb_optical_dip = clamp(self.mb_optical_dip + 5.0 * clamp(dose_mg_kg / 1.5, 0.2, 2.0), 0.0, 12.0)
+        dip_add = 5.0 * clamp(dose_mg_kg / 1.5, 0.2, 2.0)
+        if circ <= 0.02:
+            self._pending_mb_optical_dip = clamp(self._pending_mb_optical_dip + dip_add, 0.0, 12.0)
+        else:
+            self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 12.0)
+            self._pending_mb_optical_dip = clamp(
+                self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 12.0,
+            )
 
     def sync_circulation(self, circulation: float) -> None:
         new_circ = clamp01(circulation)
@@ -156,13 +166,21 @@ class MethemoglobinModel:
                 self.methb_fraction <= 0.0
                 and self.oxidizer_load <= 0.0
                 and self.mb_optical_dip <= 0.0
+                and self._pending_mb_optical_dip <= 0.0
                 and self.cumulative_mb_mg_kg <= MAX_METHYLENE_BLUE_MG_KG
             )
         ):
             return
         circ = self._circulation
         dt_min = dt / 60.0
-        # Optical dye bolus clears rapidly from central arterial pass (~90 s tau).
+        # Optical dye bolus flushes in with circulation and clears from central arterial pass (~90 s tau).
+        if self._pending_mb_optical_dip > 0.0 and circ > 0.0:
+            flush = self._pending_mb_optical_dip * -math.expm1(-dt * circ / 15.0)
+            self._pending_mb_optical_dip = max(0.0, self._pending_mb_optical_dip - flush)
+            if self._pending_mb_optical_dip < 0.02:
+                flush += self._pending_mb_optical_dip
+                self._pending_mb_optical_dip = 0.0
+            self.mb_optical_dip = clamp(self.mb_optical_dip + flush, 0.0, 12.0)
         if self.mb_optical_dip > 0.0 and circ > 0.0:
             self.mb_optical_dip *= math.exp(-dt * circ / 90.0)
             if self.mb_optical_dip < 0.02:
@@ -182,9 +200,13 @@ class MethemoglobinModel:
                 methylene_blue_ce, 1.0, 1.5,
             ) * circ
 
+        # Smoothly taper NADPH-reductase benefit as cumulative dose exceeds the 7 mg/kg ceiling.
+        reductase_keep = 1.0 - clamp01(excess_mb_mg_kg / 3.0)
         mb_red = (
-            _MB_REDUCTASE_MAX_PER_MIN * hill_function(max(0.0, methylene_blue_ce), _MB_EC50_UG_ML, 1.4)
-            if methylene_blue_ce > 0.0 and excess_mb_mg_kg <= 2.0
+            _MB_REDUCTASE_MAX_PER_MIN
+            * hill_function(max(0.0, methylene_blue_ce), _MB_EC50_UG_ML, 1.4)
+            * reductase_keep
+            if methylene_blue_ce > 0.0 and reductase_keep > 0.0
             else 0.0
         )
         reduction_rate = _ENDOGENOUS_REDUCTASE_PER_MIN + mb_red * max(0.15, circ)

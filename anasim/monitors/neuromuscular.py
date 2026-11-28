@@ -54,6 +54,7 @@ class NeuromuscularMonitor:
         self._train_t1: float = 0.0
         self._train_ratio: float = 1.0
         self._deep_block_ratio: float = 0.0
+        self._ptc_scale: float = 1.0
 
     def _min_repeat_s(self) -> float:
         """Minimum quiet period after the previous stimulation (shortened from Fuchs-Buder 2007 for simulation usability)."""
@@ -98,7 +99,15 @@ class NeuromuscularMonitor:
         self._responses = []
         self._next_start = time + self.interval
 
-    def step(self, time: float, t1: float, ratio: float, *, deep_block_ratio: float = 0.0) -> None:
+    def step(
+        self,
+        time: float,
+        t1: float,
+        ratio: float,
+        *,
+        deep_block_ratio: float = 0.0,
+        ptc_scale: float = 1.0,
+    ) -> None:
         time_eps = 1e-9 * max(1.0, abs(time))
         if self._started is None:
             if not self.automatic or time + time_eps < self._next_start:
@@ -112,6 +121,7 @@ class NeuromuscularMonitor:
                 self._train_t1 = clamp01(t1)
                 self._train_ratio = clamp01(ratio)
                 self._deep_block_ratio = max(0.0, float(deep_block_ratio))
+                self._ptc_scale = clamp01(ptc_scale)
                 self._responses.append(self._train_t1)
             if time + time_eps < self._started + 2.0:
                 return
@@ -126,6 +136,7 @@ class NeuromuscularMonitor:
                 self._train_t1 = clamp01(t1)
                 self._train_ratio = clamp01(ratio)
                 self._deep_block_ratio = max(0.0, float(deep_block_ratio))
+                self._ptc_scale = clamp01(ptc_scale)
             # Geometric interpolation supplies T2/T3 between the modeled T1/T4.
             self._responses.append(self._train_t1 * self._train_ratio ** (index / 3.0))
         self._finish(time)
@@ -139,7 +150,7 @@ class NeuromuscularMonitor:
             elif self._deep_block_ratio > 0.0:
                 # Around Ce/EC50 ~ 1.6 (T1 just disappearing) PTC is ~12-15;
                 # above ~3.5x EC50 (intense block) PTC reaches 0.
-                frac = clamp01((3.5 - self._deep_block_ratio) / 2.0)
+                frac = clamp01((3.5 - self._deep_block_ratio) / 2.0) * self._ptc_scale
                 ptc = round(PTC_MAX_COUNT * frac)
             else:
                 ptc = 0

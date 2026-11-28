@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp, clamp01
 
 O2_PER_HB = 0.0134  # STPD L O2 per L blood per g/dL Hb (1.34 mL/g).
 O2_SOLUBILITY = 0.000031  # STPD L O2 per L blood per mmHg at 37 °C.
@@ -41,6 +41,7 @@ def acid_base_p50(
     pco2_scale: float | None = None,
     at_37: bool = False,
     dpg_fraction: float = 1.0,
+    methb_fraction: float = 0.0,
 ) -> float:
     """Dash 2016 Eqs. 9-10 at in-vivo temperature (or 37 °C for ABG warming).
 
@@ -48,7 +49,8 @@ def acid_base_p50(
     in-vivo pH and PCO2 applies the Bohr/CO2 shifts consistently with
     temperature-dependent P50. Dash uses pH_RBC = 0.795 pH_plasma + 1.357.
     2,3-DPG depletion (dpg_fraction < 1.0, e.g. stored PRBCs in Bennett-Guerrero 2007)
-    left-shifts P50 by up to 28% (Dash 2016 Eq. 9c).
+    left-shifts P50 by up to 28% (Dash 2016 Eq. 9c), and Fe3+ heme oxidation
+    (methb_fraction > 0) further left-shifts P50 via allosteric heme coupling.
     """
     if at_37:
         ph, pco2, t_p50 = ph_37, pco2_37, 26.8
@@ -64,6 +66,8 @@ def acid_base_p50(
     p50 = t_p50 * ph_factor * co2_factor / 26.8**2
     if dpg_fraction < 1.0:
         p50 *= 1.0 - 0.28 * (1.0 - clamp01(dpg_fraction))
+    if methb_fraction > 0.0:
+        p50 *= 1.0 - 0.55 * clamp(methb_fraction, 0.0, 0.70)
     return p50
 
 
@@ -153,6 +157,8 @@ def resolve_blood_contents(
     temp_p50: float | None = None,
     pco2_scale: float | None = None,
     solubility: float | None = None,
+    dpg_fraction: float = 1.0,
+    methb_fraction: float = 0.0,
 ) -> tuple[float, float, float, float, float, float]:
     """Solve coupled CO2/pH/O2 equilibrium for a blood sample.
 
@@ -162,7 +168,10 @@ def resolve_blood_contents(
     t_p50 = temperature_p50(temp_c) if temp_p50 is None else temp_p50
     c_scale = temperature_pco2_scale(temp_c) if pco2_scale is None else pco2_scale
     pco2, ph = pco2_guess, ph_guess
-    p50 = acid_base_p50(ph, pco2, temp_c, temp_p50=t_p50, pco2_scale=c_scale)
+    p50 = acid_base_p50(
+        ph, pco2, temp_c,
+        temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+    )
     po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2_guess, solubility=sol)
     hco3 = 24.5
     for _ in range(24):
@@ -171,7 +180,10 @@ def resolve_blood_contents(
         ph, pco2 = iterate.ph, iterate.pco2
         hco3 = iterate.blood.plasma_bicarbonate
         if changed:
-            p50 = acid_base_p50(ph, pco2, temp_c, temp_p50=t_p50, pco2_scale=c_scale)
+            p50 = acid_base_p50(
+                ph, pco2, temp_c,
+                temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+            )
             po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
         if iterate.converged:
             break

@@ -1010,3 +1010,64 @@ def test_cardiac_pacing_capture_threshold_atrial_kick_high_rate_plateau_and_cad_
     cad.set_pacing(mode="vvi", rate_bpm=110.0)
     _run(cad, 2.0)
     assert cad.state.st_depression_mv == 0.0
+
+
+def test_pacing_afib_baroreflex_transcutaneous_spikes_sync_shock_and_ecmo_defib(engine_factory):
+    """Verify transcutaneous mode guard, ECG pacing spike fidelity across rates, regular AFib VVI
+    capture without double SV penalty, pacing baroreflex, WebSession ST blanking, asystole
+    synchronized-cardioversion rejection, and VA ECMO perfusing defibrillation."""
+    from anasim.web import WebSession
+
+    # 1. Transcutaneous pacing rejects atrial/dual-chamber modes.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    for bad_mode in ("aai", "ddd", "doo"):
+        with pytest.raises(ValueError):
+            eng.set_pacing(mode=bad_mode, route="transcutaneous", rate_bpm=80.0, output_ma=80.0)
+
+    # 2. ECG impulse spikes are reliably detected across 60-120 bpm, and AFib VVI capture stays regular
+    # without double-penalizing atrial-kick loss (Clark 1997).
+    af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
+    af.set_rhythm("AFIB")
+    _run(af, 20.0, dt=0.5)
+    sv_afib = af.state.sv
+    af_hr = af.state.hr
+    af.set_pacing(mode="vvi", route="epicardial", rate_bpm=max(110.0, round(af_hr) + 12.0), output_ma=10.0)
+    _run(af, 15.0, dt=0.5)
+    assert af.state.pacing_capture
+    assert af.state.sv > sv_afib * 0.72  # Regular VVI capture in AFib does not double-penalize atrial kick
+
+    for rate in (60.0, 75.0, 80.0, 100.0, 120.0):
+        spk = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+        spk.set_rhythm("ASYSTOLE")
+        spk.set_pacing(mode="vvi", route="epicardial", rate_bpm=rate, output_ma=10.0)
+        spk.output_buffer.clear()
+        _run(spk, 4.0, dt=0.5)
+        peaks = sum(1 for s in spk.output_buffer if s.ecg_voltage > 1.2)
+        expected_min = max(2, int(rate / 60.0 * 4.0) - 2)
+        assert peaks >= expected_min, f"Missed pacing spikes at {rate} bpm: {peaks}"
+
+    # 3. Synchronized cardioversion is rejected when underlying rhythm is ASYSTOLE even if paced.
+    paced_asys = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    paced_asys.set_rhythm("ASYSTOLE")
+    paced_asys.set_pacing(mode="vvi", route="epicardial", rate_bpm=75.0, output_ma=10.0)
+    _run(paced_asys, 4.0, dt=0.5)
+    assert paced_asys.state.pacing_capture
+    paced_asys.charge_defibrillator()
+    _run(paced_asys, CHARGE_TIME_S + 0.5, dt=0.5)
+    assert paced_asys.defibrillate(synchronized=True) == ShockResult.NOT_DELIVERED
+
+    # 4. WebSession _vitals() blanks ST depression during ventricular pacing.
+    ws = WebSession({"scenario_id": "hemorrhage_response"})
+    ws.engine.hemo.coronary.ischemia = 0.6
+    ws.engine.set_pacing(mode="vvi", route="epicardial", rate_bpm=110.0, output_ma=10.0)
+    _run(ws.engine, 4.0, dt=0.5)
+    assert ws._vitals()["st_depression_mv"] is None
+
+    # 5. VA ECMO provides perfusing flow during VF defibrillation checks.
+    ecmo = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    ecmo.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0)
+    ecmo.set_rhythm("VFIB")
+    _run(ecmo, 5.0, dt=0.5)
+    assert ecmo.state.co >= 3.5
+    assert not ecmo.state.cardiac_arrest
+

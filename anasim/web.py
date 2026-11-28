@@ -21,7 +21,11 @@ from anasim.core.clinical_actions import (
 from anasim.core.drug_registry import get_drug_spec
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
-from anasim.core.projection import assisted_positive_pressure, circuit_connected
+from anasim.core.projection import (
+    assisted_positive_pressure,
+    circuit_connected,
+    ventilator_active,
+)
 from anasim.core.recorder import RecordingError
 from anasim.core.state import AirwayType, SimulationConfig, WaveformSample
 from anasim.core.utils import clamp01
@@ -548,7 +552,7 @@ class WebSession:
         # Spirometry needs gas through the circuit, Pplat a positive-pressure
         # breath, and end-tidal values an exhaled breath.
         connected = circuit_connected(engine)
-        assisted = connected and (engine.vent.is_on or assisted_positive_pressure(engine))
+        assisted = connected and (ventilator_active(engine) or assisted_positive_pressure(engine))
         exhaled = (s.etco2_signal_valid or engine.etco2_readout.gas_valid) and not s.esophageal_intubation
         nibp_ts = (
             engine.nibp.failed_timestamp
@@ -561,6 +565,7 @@ class WebSession:
             engine.toxicity.conduction_block,
             engine.hemo.hyperkalemia_block,
             engine.hemo.magnesium_block,
+            paced_wide_qrs=(engine.hemo.state.paced_capture and engine.hemo.state.paced_mode != "aai"),
         )
         return {
             "hr": None if engine.hemo.state.rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
@@ -790,11 +795,16 @@ class WebSession:
             "lipid": {"rate": engine.lipid_infusion_ml_min, "total_ml": engine.toxicity.total_lipid_ml},
             "magnesium": {
                 "rate": engine.magnesium_infusion_g_hr,
-                "total_g": engine.actions.total(ACTION_DRUG_BOLUS, "magnesium_sulfate"),
+                "total_g": engine.actions.total(ACTION_DRUG_BOLUS, "magnesium_sulfate") + engine.magnesium_infused_g,
                 "serum_mmol_l": _num(engine.state.magnesium, 2),
             },
             "position": engine.hemo.position,
             "fgf": {"o2": circuit.fgf_o2, "air": circuit.fgf_air, "n2o": circuit.fgf_n2o},
+            "fgf_delivered": {
+                "o2": _num(circuit.delivered_o2_flow(), 2),
+                "air": _num(circuit.delivered_air_flow(), 2),
+                "n2o": _num(circuit.delivered_n2o_flow(), 2),
+            },
             "o2_connected": circuit.oxygen_supply_connected,
             "gas_supply": {
                 "o2_pipeline": circuit.gas_supply.o2.pipeline_connected,
@@ -803,16 +813,24 @@ class WebSession:
                 "o2_cylinder_psig": _num(circuit.gas_supply.o2.cylinder_pressure_psig, 0),
                 "o2_cylinder_l": _num(circuit.gas_supply.o2.cylinder_volume_l, 0),
                 "o2_source": circuit.gas_supply.o2.active_source,
+                "o2_available": circuit.gas_supply.o2.available,
+                "o2_scale": _num(circuit.gas_supply.o2.delivery_scale, 3),
                 "air_pipeline": circuit.gas_supply.air.pipeline_connected,
                 "air_pipeline_psig": _num(circuit.gas_supply.air.effective_pipeline_psig, 0),
                 "air_cylinder_open": circuit.gas_supply.air.cylinder_valve_open,
                 "air_cylinder_psig": _num(circuit.gas_supply.air.cylinder_pressure_psig, 0),
                 "air_cylinder_l": _num(circuit.gas_supply.air.cylinder_volume_l, 0),
+                "air_source": circuit.gas_supply.air.active_source,
+                "air_available": circuit.gas_supply.air.available,
+                "air_scale": _num(circuit.gas_supply.air.delivery_scale, 3),
                 "n2o_pipeline": circuit.gas_supply.n2o.pipeline_connected,
                 "n2o_pipeline_psig": _num(circuit.gas_supply.n2o.effective_pipeline_psig, 0),
                 "n2o_cylinder_open": circuit.gas_supply.n2o.cylinder_valve_open,
                 "n2o_cylinder_psig": _num(circuit.gas_supply.n2o.cylinder_pressure_psig, 0),
                 "n2o_cylinder_l": _num(circuit.gas_supply.n2o.cylinder_volume_l, 0),
+                "n2o_source": circuit.gas_supply.n2o.active_source,
+                "n2o_available": circuit.gas_supply.n2o.available,
+                "n2o_scale": _num(circuit.gas_supply.n2o.delivery_scale, 3),
                 "vent_drive_mode": circuit.gas_supply.drive_gas_mode,
                 "vent_drive_available": circuit.gas_supply.vent_drive_available,
                 "vent_drive_l_min": _num(circuit.gas_supply.last_drive_gas_l_min, 1),
@@ -892,8 +910,12 @@ class WebSession:
             "malignant_hyperthermia": engine.malignant_hyperthermia.active,
             "protamine_reaction": engine.coagulation.reaction_active,
             "last_crisis": {
-                "active": engine.toxicity.active,
-                "agent": engine.toxicity.dominant_agent,
+                "active": engine.event_active("last_crisis"),
+                "agent": (
+                    engine._last_crisis_drug
+                    if engine.toxicity.dominant_agent == "none" and engine.event_active("last_crisis") and engine._last_crisis_drug
+                    else engine.toxicity.dominant_agent
+                ),
             },
             "methemoglobinemia": {
                 "active": engine.methemoglobin.active,
@@ -1212,7 +1234,9 @@ class WebSession:
 
     def _clinical_result(self, feedback: ActionFeedback | None, receipt: dict | None = None):
         """Record feedback for the debrief and return what the browser shows now."""
-        informational = feedback is not None and feedback.code in {"intubation_note", "failed_laryngoscopy", "sga_failed"}
+        informational = feedback is not None and feedback.code in {
+            "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
+        }
         if feedback is not None and self.case_run is not None and not informational:
             self.case_run.record_safety(feedback)
             if self.case_run.mode == "independent" and not feedback.blocked:
@@ -1426,14 +1450,21 @@ class WebSession:
                 text = f"{volume:g} mL {label} started"
         receipt = {"time": self.engine.state.time, "text": text}
         if kind in ("lipid", "d50w", "d10w"):
-            return self._clinical_result(None, {"fluid": receipt, **self._medication_receipt(kind, text)})
+            feedback = check_drug_administration(self.engine, "lipid", amount=volume) if kind == "lipid" else None
+            return self._clinical_result(feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
         return {"fluid": receipt}
 
     def _cmd_lipid_rate(self, ml_min: float):
+        previous = self.engine.lipid_infusion_ml_min
         self.engine.set_lipid_infusion(ml_min)
         applied = self.engine.lipid_infusion_ml_min
         text = f"20% lipid infusion {applied:g} mL/min" if applied > 0 else "20% lipid infusion stopped"
-        return self._medication_receipt("lipid", text)
+        feedback = (
+            check_drug_administration(self.engine, "lipid", amount=applied)
+            if applied > 0 and applied > previous
+            else None
+        )
+        return self._clinical_result(feedback, self._medication_receipt("lipid", text))
 
     def _cmd_compressions(self, active: bool):
         self.engine.set_chest_compressions(bool(active))

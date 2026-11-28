@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
-from scipy.linalg import expm
 
+from anasim.core.numerics import expm
 from anasim.core.utils import clamp
 from anasim.physiology.resuscitation import (
     compression_mean_pressure,

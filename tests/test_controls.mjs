@@ -1249,3 +1249,95 @@ test("gas supply, pacemaker, and coagulation panel controls sync and submit", as
   assert.ok(sent.some(([n, a]) => n === "pacing" && a.mode === "vvi"));
   assert.ok(sent.some(([n]) => n === "coag_panel"));
 });
+
+test("pacemaker route limits, gas supply partial drop, coag cutoffs, and stale selects sync", () => {
+  const makeEl = (value = "") => ({
+    value, max: "", step: "", hidden: false, disabled: false, open: false, textContent: "", className: "",
+    dataset: {}, attributes: {}, children: [], options: null,
+    classList: { toggle() {} },
+    addEventListener() {}, removeEventListener() {}, remove() {},
+    getAttribute(n) { return this.attributes[n] ?? null; },
+    setAttribute(n, v) { this.attributes[n] = v; },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    querySelectorAll() { return []; },
+    querySelector(sel) { return sel === "table" ? coagTable : null; },
+  });
+  const coagBody = makeEl();
+  const coagTable = { tHead: makeEl(), tBodies: [coagBody] };
+  const ids = [
+    "gas-supply-module", "gas-supply-summary", "c-gas-supply-readout", "c-vent-drive",
+    "c-o2-cyl-valve", "c-air-cyl-valve", "c-n2o-cyl-valve",
+    "pacemaker-module", "pacemaker-summary", "c-pace-mode", "c-pace-route", "c-pace-rate",
+    "c-pace-output", "c-pace-readout",
+    "coag-pending", "coag-results",
+    "c-prbc-age", "c-cpg-protocol", "c-cpg-route", "c-cpg-phase", "c-last-drug", "c-methb-agent",
+  ];
+  const elements = new Map(ids.map((id) => [id, makeEl()]));
+  const paceMode = elements.get("c-pace-mode");
+  paceMode.options = ["off", "vvi", "voo", "aai", "ddd", "doo"].map((v) => ({ value: v, disabled: false }));
+  globalThis.document = {
+    activeElement: null,
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({
+      tag, scope: "", className: "", textContent: "",
+      children: tag === "div" ? [{}, {}] : [],
+      append(...n) { this.children.push(...n); },
+      remove() {},
+    }),
+    querySelectorAll: () => [],
+  };
+  const controls = Object.create(Controls.prototype);
+  controls.time = 300;
+  controls.coagPanels = [];
+
+  // 1. Transcutaneous pacing disables atrial/dual-chamber modes and scales output to 200 mA / step 5.
+  controls.syncPacemaker({
+    mode: "vvi", route: "transcutaneous", rate: 75, output_ma: 80, capture: true,
+    threshold_ma: 55, inhibited: false, async_competition: false,
+  });
+  assert.equal(elements.get("c-pace-output").max, "200");
+  assert.equal(elements.get("c-pace-output").step, "5");
+  for (const opt of paceMode.options) {
+    assert.equal(opt.disabled, ["aai", "ddd", "doo"].includes(opt.value));
+  }
+  controls.syncPacemaker({
+    mode: "ddd", route: "epicardial", rate: 80, output_ma: 10, capture: true,
+    threshold_ma: 4, inhibited: false, async_competition: false,
+  });
+  assert.equal(elements.get("c-pace-output").max, "25");
+  assert.equal(elements.get("c-pace-output").step, "0.5");
+  assert.ok(paceMode.options.every((opt) => !opt.disabled));
+
+  // 2. Partial O2 pipeline drop (<25 psig) flags summary & Air/N2O cylinder pressures appear in readout.
+  controls.syncGasSupply({
+    o2_pipeline: true, o2_pipeline_psig: 18, o2_cylinder_open: false, o2_cylinder_psig: 1900,
+    o2_cylinder_l: 620, o2_source: "none", o2_available: false,
+    air_pipeline: false, air_pipeline_psig: 0, air_cylinder_open: true, air_cylinder_psig: 1500,
+    air_source: "cylinder", air_available: true,
+    n2o_pipeline: false, n2o_pipeline_psig: 0, n2o_cylinder_open: true, n2o_cylinder_psig: 745,
+    n2o_source: "cylinder", n2o_available: true,
+    vent_drive_mode: "o2_only", vent_drive_available: false, vent_drive_l_min: 0,
+  });
+  assert.match(elements.get("gas-supply-summary").textContent, /O₂ lost/);
+  assert.match(elements.get("gas-supply-summary").textContent, /Air cyl/);
+  assert.match(elements.get("gas-supply-summary").textContent, /N₂O cyl/);
+  assert.match(elements.get("c-gas-supply-readout").textContent, /Air 0 \/ cyl 1500 psig/);
+  assert.match(elements.get("c-gas-supply-readout").textContent, /N₂O 0 \/ cyl 745 psig/);
+
+  // 3. Coagulation panel highlight cutoffs align with caption (INR 0.9-1.2, Fib 2.0-4.0, Plt 150-400).
+  controls.coagPanels = [
+    { drawn_at: 0, ready_at: 120, inr: 1.25, fibrinogen_g_l: 1.8, platelets_10e9_l: 140 },
+    { drawn_at: 60, ready_at: 180, inr: 1.10, fibrinogen_g_l: 2.5, platelets_10e9_l: 220 },
+  ];
+  controls.showCoagPanels();
+  assert.equal(coagBody.children.length, 2);
+  // Most recent row (normal) has no high/low classes; abnormal row flags all three.
+  const [normalRow, abnormalRow] = coagBody.children;
+  assert.equal(normalRow.children[1].className, "");
+  assert.equal(normalRow.children[2].className, "");
+  assert.equal(normalRow.children[3].className, "");
+  assert.equal(abnormalRow.children[1].className, "abg-high");
+  assert.equal(abnormalRow.children[2].className, "abg-low");
+  assert.equal(abnormalRow.children[3].className, "abg-low");
+});

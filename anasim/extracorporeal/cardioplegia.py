@@ -2,8 +2,9 @@
 
 Protocol compositions, dosing volumes, and redose windows follow Buckberg (1995),
 Ikonomidis et al. (1994), Matte & del Nido (2012), and Ad et al. (2018).
-Antegrade versus retrograde myocardial distribution and coronary sinus pressure
-ceilings follow Partington et al. (1989) and Ikonomidis et al. (1994).
+Antegrade versus retrograde myocardial distribution, right-ventricular perfusion
+limits, and coronary sinus pressure ceilings follow Partington et al. (1989),
+Ikonomidis et al. (1994), and Allen et al. (1995).
 Cannula pressure-flow M-number scaling follows Sinard et al. (1991).
 """
 
@@ -239,6 +240,9 @@ class CardioplegiaController:
         self.total_volume_ml: float = 0.0
         self.total_crystalloid_ml: float = 0.0
         self.dose_count: int = 0
+        self.doses_this_clamp: int = 0
+        self.had_antegrade_this_clamp: bool = False
+        self.had_retrograde_this_clamp: bool = False
         self.protection: float = 0.0  # 0-1 myocardial cardioplegic arrest & metabolic protection
         self.myocardial_temp_c: float = 37.0
         self.protection_window_s: float = 1200.0
@@ -297,6 +301,11 @@ class CardioplegiaController:
         self.manual_arrest_hold = False
         self.breakthrough = False
         self.dose_count += 1
+        self.doses_this_clamp += 1
+        if norm_route == "antegrade":
+            self.had_antegrade_this_clamp = True
+        else:
+            self.had_retrograde_this_clamp = True
         self.protection_window_s = rec.protection_window_s
         return rec
 
@@ -338,6 +347,9 @@ class CardioplegiaController:
             self.stop_infusion()
             self.manual_arrest_hold = False
             self.breakthrough = False
+            self.doses_this_clamp = 0
+            self.had_antegrade_this_clamp = False
+            self.had_retrograde_this_clamp = False
             # Reperfusion rapidly washes out cardioplegic arrest and rewarms myocardium.
             self.protection *= math.exp(-dt / 15.0)
             if self.protection < 1e-3:
@@ -368,22 +380,36 @@ class CardioplegiaController:
             self.total_crystalloid_ml += out.net_crystalloid_ml
             self.time_since_dose_s = 0.0
 
-            # Delivery pressure mechanics (Partington 1989; Ikonomidis 1994).
+            # Delivery pressure mechanics (Partington 1989; Ikonomidis 1994; Allen 1995).
             eff_visc = viscosity_ratio * (1.0 - 0.35 * rec.crystalloid_fraction)
             if self.route == "antegrade":
                 # Aortic root pressure ~70-100 mmHg at 250 mL/min; rises modestly with CAD stenosis.
                 root_r = (0.31 + 0.14 * cad_severity) * max(0.5, eff_visc)
                 out.delivery_pressure_mmhg = clamp(self.flow_ml_min * root_r, 0.0, 250.0)
                 out.coronary_sinus_pressure_mmhg = 0.0
-                # Partington 1989: antegrade maldistribution behind severe CAD limits full arrest coverage.
-                coverage = 1.0 - 0.30 * cad_severity
+                # Partington 1989: antegrade maldistribution behind severe CAD limits full arrest coverage;
+                # combined antegrade + retrograde perfusion closes the distribution gap (Allen 1995).
+                base_cov = 1.0 - 0.30 * cad_severity
+                coverage = max(base_cov, 0.98) if self.had_retrograde_this_clamp else base_cov
             else:
-                # Retrograde CS catheter: target <=40 mmHg (200-250 mL/min -> ~25-35 mmHg; >350 mL/min >40).
-                cs_p = self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc))
+                # Retrograde CS catheter: target <=40 mmHg (Ikonomidis 1994; Partington 1989).
+                # Warm perfusate (37 C) runs lower CS pressure (~18-28 mmHg at 200-300 mL/min)
+                # than cold perfusate (8-10 C), which exceeds 40 mmHg above ~350 mL/min.
+                cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
+                cs_p = self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
                 out.delivery_pressure_mmhg = cs_p
                 out.coronary_sinus_pressure_mmhg = cs_p
-                # Retrograde bypasses epicardial coronary stenoses (Partington 1989).
-                coverage = 0.94
+                # Retrograde bypasses epicardial stenoses but underperfuses the RV free wall
+                # (Partington 1989; Allen 1995); warm retrograde requires >=200 mL/min to limit
+                # coronary venous acidosis (Ikonomidis 1994).
+                if self.temp_c > 24.0:
+                    base_cov = 0.84 * (0.72 + 0.28 * clamp01((self.flow_ml_min - 50.0) / 150.0))
+                else:
+                    base_cov = 0.90
+                if self.had_antegrade_this_clamp:
+                    base_cov = max(base_cov, 0.98 if self.temp_c <= 24.0 else 0.92)
+                # Excess CS pressure (>60 mmHg) increases arteriovenous shunting and edema (Partington 1989).
+                coverage = base_cov * (1.0 - 0.15 * clamp01((cs_p - 60.0) / 30.0))
 
             self.last_delivery_pressure_mmhg = out.delivery_pressure_mmhg
             self.last_cs_pressure_mmhg = out.coronary_sinus_pressure_mmhg
@@ -393,21 +419,25 @@ class CardioplegiaController:
             target_prot = coverage if rec.phase != "hot_shot" else max(self.protection, 0.70 * coverage)
             self.protection = max(self.protection, min(1.0, self.protection + (target_prot - self.protection) * -math.expm1(-delivered_ml / 220.0)))
             if rec.phase == "hot_shot":
-                out.hot_shot_energy_boost = 0.18 * (delivered_ml / max(100.0, rec.default_volume_ml))
+                # Retrograde-only warm reperfusion leaves RV free-wall O2 extraction elevated (Allen 1995).
+                hot_shot_base = (
+                    0.13 if (self.route == "retrograde" and not self.had_antegrade_this_clamp) else 0.18
+                )
+                out.hot_shot_energy_boost = hot_shot_base * (delivered_ml / max(100.0, rec.default_volume_ml))
             self.breakthrough = False
         else:
             self.last_delivery_pressure_mmhg = 0.0
             self.last_cs_pressure_mmhg = 0.0
             if not self.manual_arrest_hold and self.protection > 0.0:
                 self.time_since_dose_s += dt
-                # Passive ambient/mediastinal rewarming of arrested myocardium toward core temperature.
-                self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt / 900.0)
-                # Warmer myocardium consumes arrest protection faster (Buckberg 1995).
-                warm_rate = 1.0 + 1.2 * clamp01((self.myocardial_temp_c - 18.0) / 18.0)
+                # Passive ambient/mediastinal rewarming of arrested myocardium with topical cooling.
+                self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt / 1800.0)
+                # Warmer myocardium (>24 °C) consumes arrest protection faster (Buckberg 1995; Ad 2018).
+                warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
                 # Protection falls slowly during the safe window and drops sharply once overdue.
                 window = max(300.0, self.protection_window_s / warm_rate)
                 if self.time_since_dose_s <= window:
-                    decay_tau = window * 1.8
+                    decay_tau = window * 2.4
                 else:
                     decay_tau = 180.0
                 self.protection = max(0.0, self.protection * math.exp(-dt / decay_tau))
@@ -426,6 +456,6 @@ class CardioplegiaController:
         """Estimated seconds remaining before cardioplegia redose is recommended (0 if due)."""
         if self.manual_arrest_hold or self.protection <= 0.0:
             return 0.0
-        warm_rate = 1.0 + 1.2 * clamp01((self.myocardial_temp_c - 18.0) / 18.0)
+        warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
         window = max(300.0, self.protection_window_s / warm_rate)
         return max(0.0, window - self.time_since_dose_s)

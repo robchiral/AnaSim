@@ -1,12 +1,13 @@
 """Temporary cardiac pacing (transcutaneous and epicardial) physiology.
 
 Capture thresholds and conscious transcutaneous tolerance follow Zoll et al.
-(Circulation 1985; 71:937-944). Atrial-kick stroke-volume loss during VVI/VOO
-versus AAI/DDD pacing across filling pressures follows Greenberg et al.
-(Circulation 1979; 60:1194-1201). Paced cardiac-output flattening and high-rate
-decline follow Ross et al. (Circ Res 1965; 16:332-342), Tweed et al.
-(Anesthesiology 1972; 37:613-619), and Hogue et al. (Anesth Analg 1996;
-83:271-278).
+(Circulation 1985; 71:937-944). Metabolic acid-base capture-threshold shifts
+follow Hughes et al. (J Thorac Cardiovasc Surg 1975; 69:743-746). Atrial-kick
+stroke-volume loss during VVI/VOO versus AAI/DDD pacing across filling
+pressures follows Greenberg et al. (Am Heart J 1979; 98:742-751). Paced
+cardiac-output flattening and high-rate decline follow Ross et al.
+(Circ Res 1965; 16:332-342), Tweed et al. (Anesthesiology 1972; 37:613-619),
+and Hogue et al. (Anesth Analg 1996; 83:271-278).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from anasim.physiology.toxicity import SILENT_BLOCK
 
 PACING_MODES = ("off", "vvi", "voo", "aai", "ddd", "doo")
 PACING_ROUTES = ("transcutaneous", "epicardial")
+TRANSCUTANEOUS_MODES = frozenset({"off", "vvi", "voo"})
 
 DEMAND_MODES = frozenset({"vvi", "aai", "ddd"})
 ASYNC_MODES = frozenset({"voo", "doo"})
@@ -67,6 +69,9 @@ class CardiacPacemaker:
         self.output_ma: float = 0.0
         self.status = PacingStatus()
         self._spike_elapsed_s: float = 0.0
+        self._silent_latched: bool = False
+        self._smoothed_discomfort: float = 0.0
+        self._competition_threshold: float | None = None
 
     @property
     def is_on(self) -> bool:
@@ -99,6 +104,12 @@ class CardiacPacemaker:
                 choices = ", ".join(PACING_MODES)
                 raise ValueError(f"Unknown pacing mode {mode!r}; choose one of: {choices}")
             new_mode = norm_mode
+        if new_route == "transcutaneous" and new_mode not in TRANSCUTANEOUS_MODES:
+            if mode is not None:
+                raise ValueError(
+                    "Transcutaneous pacing only supports ventricular modes (off, vvi, voo)"
+                )
+            new_mode = "voo" if new_mode == "doo" else "vvi"
         new_rate = self.rate_bpm
         if rate_bpm is not None:
             new_rate = bounded_number("pacing rate", rate_bpm, *PACING_RATE_RANGE, unit="bpm")
@@ -114,6 +125,8 @@ class CardiacPacemaker:
         self.rate_bpm = new_rate
         self.output_ma = new_output
         if self.mode == "off":
+            self._smoothed_discomfort = 0.0
+            self._competition_threshold = None
             self.status = PacingStatus(
                 mode="off",
                 route=self.route,
@@ -132,12 +145,17 @@ class CardiacPacemaker:
         sodium_block: float = 0.0,
         magnesium_block: float = 0.0,
         temp_c: float = 37.0,
+        base_excess: float = 0.0,
     ) -> float:
-        """Myocardial capture threshold (mA); rises with ischemia, hypoxia, hyperK, and hypothermia."""
+        """Myocardial capture threshold (mA); rises with ischemia, hypoxia, hyperK, hypothermia, and metabolic acid-base shifts."""
         if self.route == "epicardial":
             base = EPICARDIAL_BASE_THRESHOLD_MA
         else:
             base = TRANSCUTANEOUS_BASE_THRESHOLD_MA + 1.2 * max(0.0, self.bmi - 25.0)
+        # Hughes 1975: metabolic acidosis and alkalosis (BE +-15 mEq/L) both elevate
+        # ventricular capture threshold symmetrically (~+56% voltage); scaled conservatively
+        # so metabolic acidemia does not double-count concurrent hyperkalemia_block.
+        metabolic_shift = 0.40 * clamp01((abs(base_excess) - 2.0) / 13.0)
         mult = (
             1.0
             + 0.70 * clamp01(ischemia)
@@ -147,6 +165,7 @@ class CardiacPacemaker:
             + 1.50 * clamp01(sodium_block)
             + 0.80 * clamp01(magnesium_block)
             + 0.60 * clamp01((34.0 - temp_c) / 6.0)
+            + metabolic_shift
         )
         return base * mult
 
@@ -163,8 +182,10 @@ class CardiacPacemaker:
         sodium_block: float = 0.0,
         magnesium_block: float = 0.0,
         temp_c: float = 37.0,
+        base_excess: float = 0.0,
         cardioplegia_arrest: bool = False,
         stimulus_tolerance: float = 1.0,
+        dt: float = 0.0,
     ) -> PacingStatus:
         """Evaluate sensing, capture, AV synchrony SV modifier, and transcutaneous discomfort."""
         threshold = self.capture_threshold_ma(
@@ -175,8 +196,12 @@ class CardiacPacemaker:
             sodium_block=sodium_block,
             magnesium_block=magnesium_block,
             temp_c=temp_c,
+            base_excess=base_excess,
         )
         if self.mode == "off":
+            self._silent_latched = False
+            self._smoothed_discomfort = 0.0
+            self._competition_threshold = None
             self.status = PacingStatus(
                 mode="off",
                 route=self.route,
@@ -187,18 +212,20 @@ class CardiacPacemaker:
             return self.status
 
         mode = self.mode
-        electrically_silent = (
-            cardioplegia_arrest
-            or energy_failure >= 0.99
-            or hyperkalemia_block >= SILENT_BLOCK
-            or sodium_block >= SILENT_BLOCK
-            or magnesium_block >= SILENT_BLOCK
-        )
+        max_block = max(energy_failure, hyperkalemia_block, sodium_block, magnesium_block)
+        # Hysteresis prevents step-rate capture chatter near the SILENT_BLOCK threshold
+        # when rate-dependent Na+-channel block (e.g., severe bupivacaine LAST) shifts with HR.
+        if cardioplegia_arrest or max_block >= SILENT_BLOCK:
+            self._silent_latched = True
+        elif max_block < SILENT_BLOCK - 0.04:
+            self._silent_latched = False
+        electrically_silent = self._silent_latched
         eff_intrinsic_hr = 0.0 if (
             electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB)
         ) else max(0.0, float(intrinsic_hr))
 
-        inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm - 1e-6
+        inhibit_margin = 2.0 if self.status.captured else -1e-6
+        inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 
         can_capture_chamber = (
@@ -207,20 +234,29 @@ class CardiacPacemaker:
             and not (mode == "aai" and intrinsic_rhythm == RhythmType.AFIB)
         )
         suprathreshold = delivering_spikes and self.output_ma >= threshold
-        # In asynchronous modes, overdrive capture occurs when paced rate exceeds intrinsic rate
-        # (or during asystole); slower asynchronous spikes compete rather than raising HR.
-        overrides_rate = self.rate_bpm > eff_intrinsic_hr - 1e-6
+        # Demand modes use the sensing margin above; asynchronous modes overdrive-capture
+        # when paced rate exceeds intrinsic rate (slower async spikes compete instead).
+        overrides_rate = (not inhibited) if mode in DEMAND_MODES else (self.rate_bpm > eff_intrinsic_hr - 1e-6)
         captured = bool(suprathreshold and can_capture_chamber and overrides_rate)
+        # Dual-chamber DOO overdrive well above intrinsic sinus rate suppresses competing
+        # native beats, whereas VOO or under-driving DOO can deliver spikes during native T waves.
+        doo_overdrive = (
+            mode == "doo"
+            and captured
+            and intrinsic_rhythm != RhythmType.AFIB
+            and self.rate_bpm >= eff_intrinsic_hr + 10.0
+        )
         async_competition = bool(
             mode in ASYNC_MODES
             and suprathreshold
             and can_capture_chamber
             and eff_intrinsic_hr > 0.0
             and intrinsic_rhythm not in (RhythmType.ASYSTOLE, RhythmType.VFIB)
+            and not doo_overdrive
         )
 
-        # Greenberg 1979: losing atrial kick in VVI/VOO drops SV ~24% at normal PCWP (<20 mmHg)
-        # and ~10% at high PCWP (>=20 mmHg); AAI and DDD/DOO preserve AV synchrony.
+        # Greenberg 1979: losing atrial kick in VVI/VOO (or AFib) drops SV ~24% at normal
+        # PCWP (<20 mmHg) and ~10% at high PCWP (>=20 mmHg); AAI and DDD/DOO preserve AV synchrony.
         av_synchrony = (
             mode not in VENTRICULAR_MODES
             and intrinsic_rhythm != RhythmType.AFIB
@@ -228,7 +264,7 @@ class CardiacPacemaker:
         wide_qrs = captured and mode != "aai"
         sv_mult = 1.0
         if captured:
-            if mode in VENTRICULAR_MODES and intrinsic_rhythm != RhythmType.AFIB:
+            if not av_synchrony:
                 kick_loss = 0.24 - 0.14 * clamp01((lap - 14.0) / 10.0)
                 sv_mult *= 1.0 - kick_loss
             # Ross 1965: rapid atrial/dual-chamber pacing flattens CI across 80-120 bpm
@@ -238,11 +274,18 @@ class CardiacPacemaker:
                 sv_mult /= 1.0 + 0.55 * (excess ** 1.7)
 
         # Zoll 1985: conscious transcutaneous pacing produces skeletal-muscle discomfort
-        # proportional to current output when not sedated/analgesed.
-        discomfort = 0.0
+        # proportional to current output when not sedated/analgesed; smooth over a brief
+        # autonomic time constant so demand sensing does not chatter step-to-step.
+        raw_discomfort = 0.0
         if self.route == "transcutaneous" and delivering_spikes and self.output_ma >= 20.0:
             intensity = clamp01((self.output_ma - 20.0) / 70.0)
-            discomfort = intensity * clamp01(1.0 - stimulus_tolerance)
+            raw_discomfort = intensity * clamp01(1.0 - stimulus_tolerance)
+        if dt > 0.0:
+            tau_d = 5.0 if raw_discomfort > self._smoothed_discomfort else 35.0
+            self._smoothed_discomfort += (raw_discomfort - self._smoothed_discomfort) * -math.expm1(-dt / tau_d)
+            discomfort = self._smoothed_discomfort
+        else:
+            discomfort = raw_discomfort
 
         self.status = PacingStatus(
             mode=mode,
@@ -279,10 +322,23 @@ class CardiacPacemaker:
         if not self.status.captured:
             return ()
         if self.mode == "aai":
-            return (-0.185,)
-        if self.mode in DUAL_CHAMBER_MODES:
-            return (-0.185, -0.045)
-        return (-0.045,)
+            return (-0.210,)
+        if self.mode in DUAL_CHAMBER_MODES and self.status.av_synchrony:
+            return (-0.230, -0.095)
+        return (-0.095,)
+
+    def step_competition_vf(self, dt: float, rng) -> bool:
+        """Advance dt-invariant R-on-T VF hazard during competing asynchronous pacing."""
+        if not self.status.async_competition or dt <= 0.0:
+            self._competition_threshold = None
+            return False
+        if self._competition_threshold is None:
+            self._competition_threshold = float(rng.exponential(1.0))
+        self._competition_threshold -= 0.012 * dt
+        if self._competition_threshold <= 0.0:
+            self._competition_threshold = None
+            return True
+        return False
 
     @staticmethod
     def competition_vf_probability(dt: float, async_competition: bool) -> float:

@@ -483,7 +483,7 @@ class GlucoseModel:
         substeps = max(1, math.ceil(dt / 2.0)) if dt > 2.0 else 1
         h = dt / substeps
         h_min = h / 60.0
-        clamped_t = clamp(temp_c, 22.0, 42.0)
+        clamped_t = clamp(temp_c, 18.0, 42.0)
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         beta2_dr = max(1.0, float(beta2_dose_ratio))
         exo_ins = max(0.0, float(exo_insulin_cp))

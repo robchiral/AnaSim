@@ -58,7 +58,7 @@ def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
         else:
             engine.set_fgf(1.0, 1.0, 0.0)
             if engine.config.tci_enabled:
-                engine.set_drug_target("propofol", round(engine.get_drug_state("propofol")["target"] * 0.78, 2))
+                engine.set_drug_target("propofol", round(engine.get_drug_state("propofol")["target"] * 0.85, 2))
                 engine.set_drug_target("remi", round(engine.get_drug_state("remi")["target"] * 0.60, 2))
             else:
                 engine.infusion_rates["propofol"] *= 0.58

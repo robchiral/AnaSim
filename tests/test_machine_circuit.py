@@ -494,3 +494,60 @@ def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_ga
     strict.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
     advance_time(strict, 15.0, dt=0.5)
     assert strict.state.mv > 4.0
+
+
+def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_drive_gas(engine_factory, advance_time):
+    """cylinder_minutes_remaining hits 0 at failsafe cutoff, set_pipeline(True) restores 50 psig,
+    PSV/SIMV spontaneous breaths consume drive gas, and zero-VT obstructed VCV draws compression gas."""
+    from anasim.machine.gas_supply import (
+        FAILSAFE_CUTOFF_PSIG,
+        O2_CYLINDER_CAPACITY_L,
+        O2_CYLINDER_FULL_PSIG,
+        GasSupplySystem,
+    )
+
+    gs = GasSupplySystem()
+    gs.o2.set_pipeline(False)
+    gs.o2.set_cylinder_valve(True)
+    gs.o2.last_flow_l_min = 6.0
+    # Near cutoff (26 psig) usable minutes are tiny; below cutoff (<25 psig) returns 0.0.
+    gs.o2.cylinder_volume_l = O2_CYLINDER_CAPACITY_L * (26.0 / O2_CYLINDER_FULL_PSIG)
+    rem_above = gs.o2.cylinder_minutes_remaining
+    assert rem_above is not None and 0.0 < rem_above < 0.2
+    gs.o2.cylinder_volume_l = O2_CYLINDER_CAPACITY_L * ((FAILSAFE_CUTOFF_PSIG - 1.0) / O2_CYLINDER_FULL_PSIG)
+    assert gs.o2.cylinder_minutes_remaining == 0.0
+
+    # Reconnecting pipeline after partial sag (<25 psig) restores nominal 50 psig.
+    gs.o2.set_pipeline_pressure(20.0)
+    assert gs.o2.pipeline_pressure_psig == pytest.approx(20.0)
+    gs.o2.set_pipeline(True)
+    assert gs.o2.pipeline_pressure_psig == pytest.approx(50.0)
+
+    # Zero-VT obstructed VCV uses compression-only drive gas rather than falling back to set VT.
+    dg_zero = gs.ventilator_drive_gas_demand_l_min(
+        vent_is_on=True, mode="VCV", rr=12.0, vt_l=0.5, ie_ratio=0.5, t_insp=1.0,
+        pip_cmh2o=40.0, fgf_l_min=1.0, mv_supported_l_min=0.0,
+    )
+    dg_full = gs.ventilator_drive_gas_demand_l_min(
+        vent_is_on=True, mode="VCV", rr=12.0, vt_l=0.5, ie_ratio=0.5, t_insp=1.0,
+        pip_cmh2o=40.0, fgf_l_min=1.0, mv_supported_l_min=6.0,
+    )
+    assert 0.2 < dg_zero < dg_full * 0.45
+
+    # PSV (set RR = 0) and SIMV draw ventilator drive gas during spontaneous breaths.
+    psv = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    psv.set_airway_mode("ETT")
+    psv.set_ventilator_drive_gas("o2")
+    psv.set_vent_settings(rr=0, vt=0.5, peep=5.0, ie="1:2", mode="PSV")
+    psv.set_vent_power(True)
+    advance_time(psv, 20.0, dt=0.5)
+    assert psv.circuit.gas_supply.last_drive_gas_l_min > 1.0
+
+    simv = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    simv.set_airway_mode("ETT")
+    simv.set_ventilator_drive_gas("o2")
+    simv.set_vent_settings(rr=6, vt=0.5, peep=5.0, ie="1:2", mode="SIMV-VC")
+    simv.set_vent_power(True)
+    advance_time(simv, 20.0, dt=0.5)
+    assert simv.circuit.gas_supply.last_drive_gas_l_min > 1.5
+

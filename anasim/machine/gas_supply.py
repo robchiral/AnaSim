@@ -136,13 +136,18 @@ class GasSource:
 
     @property
     def cylinder_minutes_remaining(self) -> float | None:
-        """Estimated E-cylinder runtime at current draw rate (min), or None if not drawing."""
+        """Estimated usable E-cylinder runtime above fail-safe cutoff (min), or None if not drawing."""
         if self.active_source != "cylinder":
             return None
+        if not self.available:
+            return 0.0
+        ref_vol = self.liquid_exhaustion_l if self.liquid_exhaustion_l > 0.0 else self.cylinder_capacity_l
+        cutoff_l = ref_vol * (FAILSAFE_CUTOFF_PSIG / max(1e-6, self.cylinder_full_psig))
+        usable_l = max(0.0, self.cylinder_volume_l - cutoff_l)
         rate = self.total_draw_l_min
         if rate <= 1e-6:
-            return math.inf if self.cylinder_volume_l > 0.0 else 0.0
-        return self.cylinder_volume_l / rate
+            return math.inf if usable_l > 0.0 else 0.0
+        return usable_l / rate
 
     def set_pipeline(self, connected: bool, pressure_psig: float | None = None) -> None:
         self.pipeline_connected = bool(connected)
@@ -151,7 +156,7 @@ class GasSource:
         elif pressure_psig is not None:
             p = finite_number(f"{self.gas} pipeline pressure", pressure_psig)
             self.pipeline_pressure_psig = clamp(p, 0.0, 100.0)
-        elif self.pipeline_pressure_psig <= 0.0:
+        elif self.pipeline_pressure_psig < FAILSAFE_CUTOFF_PSIG:
             self.pipeline_pressure_psig = PIPELINE_NOMINAL_PSIG
 
     def set_pipeline_pressure(self, pressure_psig: float) -> None:
@@ -287,8 +292,8 @@ class GasSupplySystem:
         else:
             t_i = period * ie_ratio / (1.0 + ie_ratio)
         eff_vt_l = max(0.0, vt_l)
-        if mv_supported_l_min is not None and mv_supported_l_min > 0.0:
-            eff_vt_l = mv_supported_l_min / rr
+        if mv_supported_l_min is not None:
+            eff_vt_l = max(0.0, mv_supported_l_min) / rr
         fgf_insp_l = max(0.0, fgf_l_min) * (t_i / 60.0)
         dg_breath_l = max(0.0, eff_vt_l - fgf_insp_l) + CIRCUIT_VENT_COMPLIANCE_L_CMH2O * max(0.0, pip_cmh2o)
         return max(0.0, dg_breath_l * rr)

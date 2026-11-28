@@ -124,6 +124,8 @@ class MembraneOxygenator:
         pco2_scale: float,
         o2_sol: float,
         pre_pco2_37: float = 0.0,
+        dpg_fraction: float = 1.0,
+        methb_fraction: float = 0.0,
     ) -> tuple[float, float, float, float, float, float]:
         """Advance blood through one crossflow stage; return (co2, o2, pco2_37, ph_37, po2, sat)."""
         if qb_eff <= 1e-9 or qs_stage <= 1e-9:
@@ -140,6 +142,8 @@ class MembraneOxygenator:
                 temp_p50=temp_p50_now,
                 pco2_scale=pco2_scale,
                 solubility=o2_sol,
+                dpg_fraction=dpg_fraction,
+                methb_fraction=methb_fraction,
             )
             return co2_in, o2_in, pco2, ph, po2, sat
 
@@ -206,7 +210,11 @@ class MembraneOxygenator:
             # 2) Solve O2 transfer for exiting PO2 at updated (pH, PCO2).
             # g(PO2) = qb_eff * (C_O2(PO2) - o2_in) - d_o2 * (Pg_O2(VO2) - PO2) = 0
             # Strictly increasing with PO2 -> guaranteed unique root in [0, ATM_DRY].
-            p50 = acid_base_p50(ph_37, pco2_37, temp_c, temp_p50=temp_p50_now, pco2_scale=pco2_scale)
+            p50 = acid_base_p50(
+                ph_37, pco2_37, temp_c,
+                temp_p50=temp_p50_now, pco2_scale=pco2_scale,
+                dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+            )
             lo_o2, hi_o2 = 0.0, _ATM_DRY_MMHG
             po2_curr = clamp(po2_out, 1e-3, hi_o2)
             for _ in range(22):
@@ -259,11 +267,15 @@ class MembraneOxygenator:
         pco2_in_guess: float = 46.0,
         ph_in_guess: float = 7.36,
         po2_in_guess: float = 40.0,
+        dpg_fraction: float = 1.0,
+        methb_fraction: float = 0.0,
     ) -> OxygenatorPassResult:
         """Compute exiting blood composition and O2/CO2 transfer across the membrane lung."""
         qb = max(0.0, float(blood_flow_l_min))
         qs = max(0.0, float(sweep_gas_l_min))
         area = self.area_m2 if area_m2 is None else max(0.2, float(area_m2))
+        methb = clamp(float(methb_fraction), 0.0, 0.85)
+        frac_scale = 1.0 - methb
         temp_p50_now = temperature_p50(temp_c)
         pco2_scale = temperature_pco2_scale(temp_c)
         o2_sol = temperature_o2_solubility(temp_c)
@@ -281,6 +293,8 @@ class MembraneOxygenator:
             temp_p50=temp_p50_now,
             pco2_scale=pco2_scale,
             solubility=o2_sol,
+            dpg_fraction=dpg_fraction,
+            methb_fraction=methb,
         )
         if qb <= 1e-6 or qs <= 1e-6:
             return OxygenatorPassResult(
@@ -293,9 +307,9 @@ class MembraneOxygenator:
                 o2_transfer_l_min=0.0,
                 co2_removal_l_min=0.0,
                 pre_po2=pre_po2,
-                pre_so2=pre_sat * 100.0,
+                pre_so2=pre_sat * frac_scale * 100.0,
                 post_po2=pre_po2,
-                post_so2=pre_sat * 100.0,
+                post_so2=pre_sat * frac_scale * 100.0,
                 pre_pco2_37=pre_pco2_37,
                 pre_ph_37=pre_ph_37,
             )
@@ -334,6 +348,8 @@ class MembraneOxygenator:
                 pco2_scale,
                 o2_sol,
                 stage_in_pco2,
+                dpg_fraction,
+                methb,
             )
             stage_in_pco2 = pco2_g
 
@@ -353,6 +369,8 @@ class MembraneOxygenator:
             temp_p50=temp_p50_now,
             pco2_scale=pco2_scale,
             solubility=o2_sol,
+            dpg_fraction=dpg_fraction,
+            methb_fraction=methb,
         )
         self._last_out_pco2 = pco2_out_37
         self._last_out_ph = ph_out_37
@@ -370,9 +388,9 @@ class MembraneOxygenator:
             o2_transfer_l_min=o2_transfer_l_min,
             co2_removal_l_min=co2_removal_l_min,
             pre_po2=pre_po2,
-            pre_so2=pre_sat * 100.0,
+            pre_so2=pre_sat * frac_scale * 100.0,
             post_po2=po2_out,
-            post_so2=sat_out * 100.0,
+            post_so2=sat_out * frac_scale * 100.0,
             pre_pco2_37=pre_pco2_37,
             pre_ph_37=pre_ph_37,
         )
@@ -396,6 +414,8 @@ class MembraneOxygenator:
         pco2_v_guess: float = 46.0,
         ph_v_guess: float = 7.36,
         po2_v_guess: float = 40.0,
+        dpg_fraction: float = 1.0,
+        methb_fraction: float = 0.0,
     ) -> tuple[OxygenatorPassResult, float]:
         """Solve VV ECMO oxygenator pass with self-consistent venous recirculation.
 
@@ -421,6 +441,8 @@ class MembraneOxygenator:
                 pco2_in_guess=pco2_v_guess,
                 ph_in_guess=ph_v_guess,
                 po2_in_guess=po2_v_guess,
+                dpg_fraction=dpg_fraction,
+                methb_fraction=methb_fraction,
             )
             return result, 1.0
         if recirc <= 1e-6 or blood_flow_l_min <= 1e-6 or sweep_gas_l_min <= 1e-6:
@@ -439,6 +461,8 @@ class MembraneOxygenator:
                 pco2_in_guess=pco2_v_guess,
                 ph_in_guess=ph_v_guess,
                 po2_in_guess=po2_v_guess,
+                dpg_fraction=dpg_fraction,
+                methb_fraction=methb_fraction,
             )
             return result, recirc
 
@@ -460,6 +484,8 @@ class MembraneOxygenator:
                 pco2_in_guess=pco2_v_guess,
                 ph_in_guess=ph_v_guess,
                 po2_in_guess=po2_v_guess,
+                dpg_fraction=dpg_fraction,
+                methb_fraction=methb_fraction,
             )
 
         co2_post = venous_co2_mmol_l

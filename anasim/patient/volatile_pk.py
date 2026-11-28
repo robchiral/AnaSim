@@ -207,12 +207,15 @@ class VolatilePK:
         if ecmo_active:
             # Series blood-membrane-sweep conductance (Prasser 2008; Nitzschke 2013):
             # microporous PPL equilibrates rapidly; plasma-tight PMP blocks volatile gas.
-            c_b = q_ecmo * lambda_bg_now
-            g_mem = ecmo_permeability * 3.0 * c_b
-            eff_g = (g_mem * ecmo_sweep_l) / (g_mem + ecmo_sweep_l)
-            k_vol = (c_b * eff_g) / (c_b + eff_g)
-            ecmo_equil = clamp01(k_vol / c_b)
-            exhaust_gain = k_vol / ecmo_sweep_l
+            # On VV ECMO, effective oxygenator blood flow cannot exceed systemic venous return (CO).
+            q_ecmo_eff = q_ecmo if ecmo_is_arterial else min(q_ecmo, max(0.0, q_co))
+            c_b = q_ecmo_eff * lambda_bg_now
+            if c_b > 1e-12:
+                g_mem = ecmo_permeability * 3.0 * c_b
+                eff_g = (g_mem * ecmo_sweep_l) / (g_mem + ecmo_sweep_l)
+                k_vol = (c_b * eff_g) / (c_b + eff_g)
+                ecmo_equil = clamp01(k_vol / c_b)
+                exhaust_gain = k_vol / ecmo_sweep_l
         # Tissue rate constant k = (flow / volume) / lambda (1/min). A high
         # partition coefficient slows equilibration: VRG in minutes, fat in hours.
         # Fat solubility scales with sqrt(lambda_b_g), so fat:blood partition scales

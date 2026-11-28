@@ -24,8 +24,10 @@ from anasim.core.enums import RhythmType
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
     dantrolene_twitch_fraction,
+    is_esophageal_intubation,
     seed_arterial_monitors,
     sync_state_from_models,
+    ventilator_active,
 )
 from anasim.core.state import AirwayType, WaveformSample
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
@@ -373,7 +375,8 @@ def require_hypotension_or_treatment(
         map_val = monitor_value(engine, "map")
         threshold = 65.0 if start.value is None else min(65.0, 0.8 * start.value)
         fluids = engine.actions.since_event(
-            event_name, ACTION_FLUID, labels=("crystalloid", "saline", "colloid", "blood"),
+            event_name, ACTION_FLUID,
+            labels=("crystalloid", "saline", "colloid", "blood", "ffp", "platelets", "cryoprecipitate"),
         )
         pressor_actions = engine.actions.since_event(
             event_name, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, ACTION_DRUG_BOLUS, labels=pressors,
@@ -519,10 +522,11 @@ def require_etco2_above(threshold: float = 20) -> Requirement:
 
 
 def require_tracheal_ventilation(engine) -> tuple[bool, str]:
-    """Require the ventilator to be running through the tracheal tube."""
-    if engine.state.airway_mode != AirwayType.ETT:
+    """Require active positive-pressure ventilation through a tracheal tube."""
+    if engine.state.airway_mode != AirwayType.ETT or is_esophageal_intubation(engine):
         return False, "Select Tracheal tube"
-    return engine.vent.is_on, "" if engine.vent.is_on else "Start the ventilator"
+    active = ventilator_active(engine) or (engine.bag_mask_active and engine.apl_cmh2o > 0.0)
+    return active, "" if active else "Start the ventilator"
 
 
 def require_mac_above(threshold: float = 0.5) -> Requirement:
@@ -727,7 +731,9 @@ def preroll_scenario(
     engine.vent.breath_count = 0
     engine.blood_gases.clear()
     engine.acts.clear()
+    engine.coag_panels.clear()
     engine.glucoses.clear()
+    engine.magnesium_infused_g = 0.0
     engine.coagulation.cumulative_protamine_mg = 0.0
     if reset_fluid_totals:
         engine.pending_infusions.clear()

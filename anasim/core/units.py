@@ -55,6 +55,22 @@ _RATE_CONVERSIONS: dict[tuple[str, str], float] = {
 }
 
 
+_RATE_TO_CANONICAL: dict[str, tuple[str, float]] = {
+    "mg/sec": ("mass", 1000.0),
+    "mg/min": ("mass", 1000.0 / 60.0),
+    "mg/hr": ("mass", 1000.0 / 3600.0),
+    "ug/sec": ("mass", 1.0),
+    "ug/min": ("mass", 1.0 / 60.0),
+    "ug/hr": ("mass", 1.0 / 3600.0),
+    "u/sec": ("units", 1000.0),
+    "u/min": ("units", 1000.0 / 60.0),
+    "u/hr": ("units", 1000.0 / 3600.0),
+    "mu/sec": ("units", 1.0),
+    "mu/min": ("units", 1.0 / 60.0),
+    "mu/hr": ("units", 1.0 / 3600.0),
+}
+
+
 @lru_cache(maxsize=64)
 def normalize_rate_unit(unit: str) -> str:
     """Normalize a rate unit string, e.g. "mcg/min" to "ug/min"."""
@@ -99,4 +115,8 @@ def convert_rate(
     reverse = (to_norm, from_norm)
     if reverse in _RATE_CONVERSIONS:
         return value / _RATE_CONVERSIONS[reverse]
+    src = _RATE_TO_CANONICAL.get(from_norm)
+    dst = _RATE_TO_CANONICAL.get(to_norm)
+    if src is not None and dst is not None and src[0] == dst[0]:
+        return value * (src[1] / dst[1])
     raise ValueError(f"Unsupported rate conversion: {from_unit} -> {to_unit}")

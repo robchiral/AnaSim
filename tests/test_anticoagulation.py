@@ -317,3 +317,68 @@ def test_hiippala_1995_dilutional_coagulopathy_lethal_triad_and_targeted_rescue(
     live.give_platelets(500.0)
     _step_for(live, 120.0, dt=1.0)
     assert live.state.platelets_10e9_l > plt_before_plt + 40.0
+
+
+def test_preinfusion_blood_product_mixing_cryo_inr_platelet_dilution_and_ffp_cooling():
+    """Cryoprecipitate raises fibrinogen without falsely repairing PT/INR, platelets dilute existing
+    baseline count rather than adding a raw increment, and unwarmed FFP cools the patient."""
+    eng = _steady_engine(dt=1.0)
+    eng.coagulation.record_blood_loss(1.5 * eng.hemo.blood_volume_0, eng.hemo.blood_volume_0)
+    eng.step(1.0)
+    inr_before = eng.state.inr
+    fib_before = eng.state.fibrinogen_g_l
+    eng.blood_infusion_rate_ml_min = 300.0
+    eng.give_cryoprecipitate(200.0)
+    _step_for(eng, 60.0, dt=1.0)
+    assert eng.state.fibrinogen_g_l > fib_before + 0.8
+    # Cryoprecipitate lacks II/V/VII/X and must not improve PT/INR.
+    assert eng.state.inr >= inr_before - 0.02
+
+    # High baseline platelet count (250) with 250 mL apheresis unit mixes by mass rather than unbounded raw sum.
+    norm = _steady_engine(dt=1.0)
+    norm.coagulation.record_transfusion("platelets", 250.0, 3000.0, retained_ml=250.0, circulation=1.0)
+    # 3000*250 + 250*(250 + ~360) divided by 3250 is strictly below 250 + 360*250/3000 raw addition.
+    assert 260.0 < norm.coagulation.state.platelets_10e9_l < 305.0
+
+    # Unwarmed refrigerated FFP (6 C) lowers core temperature more than warmed FFP.
+    cold_ffp = _steady_engine(dt=1.0)
+    warm_ffp = _steady_engine(dt=1.0)
+    cold_ffp.set_fluid_warmer(False)
+    warm_ffp.set_fluid_warmer(True)
+    cold_ffp.give_ffp(1000.0)
+    warm_ffp.give_ffp(1000.0)
+    _step_for(cold_ffp, 180.0, dt=1.0)
+    _step_for(warm_ffp, 180.0, dt=1.0)
+    assert cold_ffp.state.temp_c < warm_ffp.state.temp_c - 0.08
+
+
+def test_acidemia_cpb_hemodilution_and_reversible_platelet_dysfunction():
+    """Acidemia increases active-bleeding multiplier without altering 37 C INR; CPB prime,
+    reservoir crystalloid, and del Nido cardioplegia hemodilute hemostatic factors."""
+    eng = _steady_engine(dt=1.0)
+    eng.coagulation.sync_hemostasis(temp_c=37.0, ph=7.40, ionized_calcium_mmol_l=1.2)
+    m_norm = eng.coagulation.state.bleeding_multiplier
+    inr_norm = eng.coagulation.state.inr
+    eng.coagulation.sync_hemostasis(temp_c=37.0, ph=7.05, ionized_calcium_mmol_l=1.2)
+    assert eng.coagulation.state.bleeding_multiplier > m_norm + 0.25
+    assert eng.coagulation.state.inr == pytest.approx(inr_norm, abs=1e-9)
+
+    fib0 = eng.state.fibrinogen_g_l
+    plt0 = eng.state.platelets_10e9_l
+    eng.give_drug_bolus("heparin", 22000.0)
+    _step_for(eng, 10.0, dt=1.0)
+    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0)
+    assert eng.state.fibrinogen_g_l < fib0 * 0.80
+    assert eng.state.platelets_10e9_l < plt0 * 0.88
+
+    fib_after_prime = eng.state.fibrinogen_g_l
+    eng.add_cpb_reservoir_fluid(500.0, kind="crystalloid")
+    assert eng.state.fibrinogen_g_l < fib_after_prime * 0.94
+
+    fib_before_cpg = eng.state.fibrinogen_g_l
+    eng.give_cardioplegia("del_nido", route="antegrade", phase="induction")
+    _step_for(eng, 260.0, dt=1.0)
+    assert eng.state.fibrinogen_g_l < fib_before_cpg * 0.92
+    assert eng.coagulation.state.cpb_platelet_dysfunction > 0.03
+
+
