@@ -10,12 +10,9 @@
   succinylcholine prolongation, including renal retention effects.
 - Updated extracorporeal volatile transfer for microporous versus PMP
   oxygenators and peripheral VA-ECMO aortic watershed partitioning.
-- Reorganized the browser sidebar to separate blood products from IV fluids,
-  regroup medications by OR workflow, collapse routine drawers, and group lab
-  ordering.
 - Removed the runtime `scipy` dependency by replacing its matrix exponential,
   Brent root finder, and bounded 2D solver with pure Python/NumPy
-  implementations, so the package and browser Pyodide runtime load only NumPy.
+  implementations.
 - Added central O₂, air, and N₂O wall pipelines, finite backup E-cylinders with
   automatic regulator switchover, pneumatic ventilator drive-gas consumption,
   and separate source-pressure alarms.

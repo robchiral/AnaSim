@@ -75,6 +75,13 @@ CONFIG_FIELDS = (
     "fluid_warmer_enabled",
     "patient_variability",
 )
+UI_MODULE_FIELDS = (
+    "extracorporeal_enabled",
+    "neuraxial_enabled",
+    "coag_labs_enabled",
+    "gas_supply_enabled",
+    "crisis_procedures_enabled",
+)
 
 SPEED_RANGE = (0.1, 50.0)
 STEP_S = 0.05  # The engine still samples waveforms every 10 ms.
@@ -130,6 +137,7 @@ def catalog() -> str:
                 "category": spec.category if spec.category is not None else ("crisis" if spec.surgery else "routine"),
                 "start_mode": spec.start_mode,
                 "maint_type": spec.maint_type,
+                "modules": list(spec.modules),
             }
             for spec in SCENARIO_REGISTRY
         ],
@@ -279,7 +287,10 @@ class WebSession:
 
     def __init__(self, params: dict, recordings_dir: str | None = None, *, retain_recordings: bool = False):
         params = dict(params)
-        unknown = set(params) - set(PATIENT_FIELDS) - set(CONFIG_FIELDS) - {"scenario_id", "practice_mode"}
+        unknown = (
+            set(params) - set(PATIENT_FIELDS) - set(CONFIG_FIELDS) - set(UI_MODULE_FIELDS)
+            - {"scenario_id", "practice_mode"}
+        )
         if unknown:
             raise ValueError(f"Unknown session setting(s): {', '.join(sorted(unknown))}")
 
@@ -296,6 +307,20 @@ class WebSession:
 
         patient = Patient(**{key: params[key] for key in PATIENT_FIELDS if key in params})
         config = SimulationConfig(dt=STEP_S, **{key: params[key] for key in CONFIG_FIELDS if key in params})
+        spec_modules = set(spec.modules) if spec is not None else set()
+        self._ui_modules: dict[str, bool] = {
+            "extracorporeal": bool(params.get("extracorporeal_enabled", False)) or "extracorporeal" in spec_modules,
+            "neuraxial": (
+                bool(params.get("neuraxial_enabled", False))
+                or "neuraxial" in spec_modules
+                or patient.gestational_age_weeks > 0
+            ),
+            "coag_labs": bool(params.get("coag_labs_enabled", False)) or "coag_labs" in spec_modules,
+            "gas_supply": bool(params.get("gas_supply_enabled", False)) or "gas_supply" in spec_modules,
+            "crisis_procedures": (
+                bool(params.get("crisis_procedures_enabled", False)) or "crisis_procedures" in spec_modules
+            ),
+        }
         # Maintenance starts during surgery unless a scenario, such as emergence, says otherwise.
         surgery = spec.surgery if spec is not None else config.mode == "steady_state"
         if surgery:
@@ -375,6 +400,7 @@ class WebSession:
                 "gestational_age_weeks": patient.gestational_age_weeks,
             },
             "arterial_line": engine.config.arterial_line_enabled,
+            "modules": dict(self._ui_modules),
             "alarm_thresholds": dict(engine.alarms.thresholds),
             "recordings_dir": self._recordings_dir if self.retain_recordings else None,
             "sample_interval": engine.waveform_interval,

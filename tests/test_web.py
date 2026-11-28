@@ -1152,6 +1152,23 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     assert "Plasma-Lyte" in res_pl["fluid"]["text"]
     cmd(session, "extracorporeal_stop", reinfuse=False)
 
+    # Optional UI modules default off in open sim, honor explicit flags, and auto-enable for matching cases/pregnancy.
+    assert parse(session.info())["modules"] == {
+        "extracorporeal": False,
+        "neuraxial": False,
+        "coag_labs": False,
+        "gas_supply": False,
+        "crisis_procedures": False,
+    }
+    custom = WebSession({**PATIENT, "mode": "awake", "extracorporeal_enabled": True, "coag_labs_enabled": True})
+    assert parse(custom.info())["modules"]["extracorporeal"] is True
+    assert parse(custom.info())["modules"]["coag_labs"] is True
+    cpb_case = WebSession({**PATIENT, "scenario_id": "cpb_weaning"})
+    assert parse(cpb_case.info())["modules"]["extracorporeal"] is True
+    assert parse(cpb_case.info())["modules"]["coag_labs"] is True
+    ob = WebSession({**PATIENT, "sex": "female", "gestational_age_weeks": 36, "mode": "awake"})
+    assert parse(ob.info())["modules"]["neuraxial"] is True
+
 
 # --- Airway Crises, Thoracic/Embolism Events, and Neuraxial ----------------
 
