@@ -38,6 +38,7 @@ let nextId = 1;
 function show(screen) {
   const wasHidden = $(screen).hidden;
   audioOptions.open = false;
+  if ($("equipment-menu")) $("equipment-menu").open = false;
   setToolsOpen(false);
   if (screen !== "app") {
     $("trends-dialog").close();
@@ -168,6 +169,7 @@ function buildCaseBrowser(scenarios) {
     if (!matching.length) continue;
     const section = document.createElement("div");
     section.className = "case-group";
+    section.dataset.category = group.key;
     const heading = document.createElement("div");
     heading.className = "case-group-title";
     heading.textContent = group.title;
@@ -201,6 +203,10 @@ function buildCaseBrowser(scenarios) {
   }
 }
 
+function setupStartLabel(form) {
+  return form?.elements?.session?.value === "case" ? "Start case" : "Open session";
+}
+
 function buildSetup() {
   const form = $("setup-form");
   $("version").textContent = `v${catalog.version}`;
@@ -209,22 +215,69 @@ function buildSetup() {
   }
   buildCaseBrowser(catalog.scenarios);
 
+  const openModules = {
+    extracorporeal_enabled: Boolean(form.elements.extracorporeal_enabled?.checked),
+    neuraxial_enabled: Boolean(form.elements.neuraxial_enabled?.checked),
+    coag_labs_enabled: Boolean(form.elements.coag_labs_enabled?.checked),
+  };
+  for (const key of Object.keys(openModules)) {
+    const input = form.elements[key];
+    if (!input) continue;
+    input.addEventListener("change", () => {
+      if (form.elements.session.value !== "case") openModules[key] = input.checked;
+    });
+  }
+
   const syncMaintenance = () => {
     $("maintenance-row").hidden = form.elements.mode.value !== "steady_state";
   };
   for (const radio of form.elements.mode) radio.onchange = syncMaintenance;
   syncMaintenance();
+
   // Cases set their own starting state; open simulation asks for it.
   const syncSession = () => {
     const isCase = form.elements.session.value === "case";
     $("case-fields").hidden = !isCase;
     $("initial-state").hidden = isCase;
+    setText($("setup-start"), setupStartLabel(form));
     const selectedId = form.elements.scenario_id.value;
     const scenario = catalog.scenarios.find((s) => s.id === selectedId) ?? catalog.scenarios[0];
     if (scenario) setText($("case-summary"), scenario.summary);
+    const modNote = $("setup-modules-note");
+    if (modNote) setText(modNote, isCase ? "Auto-enabled by case" : "");
+    if (isCase && scenario) {
+      const mods = new Set(scenario.modules ?? []);
+      if (form.elements.extracorporeal_enabled) form.elements.extracorporeal_enabled.checked = mods.has("extracorporeal");
+      if (form.elements.neuraxial_enabled) form.elements.neuraxial_enabled.checked = mods.has("neuraxial") || form.elements.pregnant.checked;
+      if (form.elements.coag_labs_enabled) form.elements.coag_labs_enabled.checked = mods.has("coag_labs");
+    } else {
+      if (form.elements.extracorporeal_enabled) form.elements.extracorporeal_enabled.checked = openModules.extracorporeal_enabled;
+      if (form.elements.neuraxial_enabled) form.elements.neuraxial_enabled.checked = openModules.neuraxial_enabled || form.elements.pregnant.checked;
+      if (form.elements.coag_labs_enabled) form.elements.coag_labs_enabled.checked = openModules.coag_labs_enabled;
+    }
   };
   for (const radio of form.elements.session) radio.onchange = syncSession;
   $("case-browser").addEventListener("change", syncSession);
+
+  const filterButtons = [...document.querySelectorAll("#case-filter button")];
+  for (const button of filterButtons) {
+    button.onclick = () => {
+      const category = button.dataset.category;
+      for (const b of filterButtons) b.setAttribute("aria-pressed", String(b === button));
+      const groups = [...$("case-browser").querySelectorAll(".case-group")];
+      for (const group of groups) {
+        group.hidden = category !== "all" && group.dataset.category !== category;
+        const title = group.querySelector(".case-group-title");
+        if (title) title.hidden = category !== "all";
+      }
+      const checked = $("case-browser").querySelector('input[name="scenario_id"]:checked');
+      if (!checked || checked.closest(".case-group")?.hidden) {
+        const firstVisible = $("case-browser").querySelector('.case-group:not([hidden]) input[name="scenario_id"]');
+        if (firstVisible) firstVisible.checked = true;
+      }
+      syncSession();
+    };
+  }
   syncSession();
 
   const syncPregnancy = () => {
@@ -235,6 +288,15 @@ function buildSetup() {
     setText($("weight-label"), pregnant ? "Pre-preg weight" : "Weight");
     $("gestation-row").hidden = !pregnant;
     $("position-row").hidden = !pregnant;
+    if (form.elements.neuraxial_enabled) {
+      if (pregnant) {
+        form.elements.neuraxial_enabled.checked = true;
+      } else if (form.elements.session.value !== "case") {
+        form.elements.neuraxial_enabled.checked = openModules.neuraxial_enabled;
+      } else {
+        syncSession();
+      }
+    }
   };
   form.elements.sex.onchange = syncPregnancy;
   form.elements.pregnant.onchange = syncPregnancy;
@@ -353,6 +415,9 @@ function readSetup(form) {
   params.arterial_line_enabled = f.arterial_line_enabled.checked;
   params.tci_enabled = f.tci_enabled.checked;
   params.patient_variability = f.patient_variability.checked;
+  if (f.extracorporeal_enabled) params.extracorporeal_enabled = f.extracorporeal_enabled.checked;
+  if (f.neuraxial_enabled) params.neuraxial_enabled = f.neuraxial_enabled.checked;
+  if (f.coag_labs_enabled) params.coag_labs_enabled = f.coag_labs_enabled.checked;
   if (f.session.value === "case") {
     params.scenario_id = f.scenario_id.value;
     params.practice_mode = f.guidance.value;
@@ -363,13 +428,11 @@ function readSetup(form) {
   return params;
 }
 
-const SETUP_START_LABEL = "Open session";
-
 function setupError(message) {
   $("setup-error").textContent = message;
   $("setup-error").hidden = false;
   $("setup-start").disabled = false;
-  $("setup-start").textContent = SETUP_START_LABEL;
+  $("setup-start").textContent = setupStartLabel($("setup-form"));
 }
 
 // --- Session ------------------------------------------------------------
@@ -386,7 +449,7 @@ function startSession(sessionInfo) {
   arrestShown = false;
   delete $("step-instruction").dataset.instruction;
   $("setup-start").disabled = false;
-  $("setup-start").textContent = SETUP_START_LABEL;
+  $("setup-start").textContent = setupStartLabel($("setup-form"));
   $("setup-cancel").hidden = false;
   show("app");
   workspace.scrollTop = 0;
@@ -567,17 +630,31 @@ sessionTools.parentElement.addEventListener("keydown", (event) => {
   setToolsOpen(false);
   toolsToggle.focus();
 });
+const equipmentMenu = $("equipment-menu");
 document.addEventListener("pointerdown", (event) => {
   if (!audioOptions.contains(event.target)) audioOptions.open = false;
+  if (equipmentMenu && !equipmentMenu.contains(event.target)) equipmentMenu.open = false;
   if (!toolsToggle.contains(event.target) && !sessionTools.contains(event.target)) setToolsOpen(false);
 });
-audioOptions.querySelector("summary").onclick = () => setToolsOpen(false);
+audioOptions.querySelector("summary").onclick = () => {
+  setToolsOpen(false);
+  if (equipmentMenu) equipmentMenu.open = false;
+};
 audioOptions.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !audioOptions.open) return;
   event.preventDefault();
   audioOptions.open = false;
   audioOptions.querySelector("summary").focus();
 });
+if (equipmentMenu) {
+  equipmentMenu.querySelector("summary").onclick = () => { audioOptions.open = false; };
+  equipmentMenu.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !equipmentMenu.open) return;
+    event.preventDefault();
+    equipmentMenu.open = false;
+    equipmentMenu.querySelector("summary").focus();
+  });
+}
 
 async function newSession() {
   if (last?.recording) {

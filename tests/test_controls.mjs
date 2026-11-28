@@ -647,9 +647,49 @@ test("medications tab builds specialty bolus cards and filters/restores groups a
   $("drug-search").value = "";
   controls.filterMedications();
   assert.equal(controls.medicationRows.get("d50w").card.hidden, false);
-  assert.equal($("neuraxial-module").hidden, false);
+  assert.equal($("neuraxial-module").hidden, true);
   assert.equal($("neuraxial-module").open, false);
   assert.equal(rescueGroup.section.open, false);
+});
+
+test("optional workspace modules start hidden, toggle via Modules menu, auto-reveal on active states, and collapse manual vent", (t) => {
+  const { controls, $ } = setupControls(t);
+
+  // Routine session starts with specialty modules hidden.
+  for (const id of [
+    "ecmo-module", "pacemaker-module", "neuraxial-module", "gas-supply-module",
+    "crisis-procedures-module", "c-act", "c-coag-panel", "c-rotem",
+  ]) {
+    assert.equal($(id).hidden, true, `${id} starts hidden`);
+  }
+
+  // Live toggle in Modules menu reveals and hides extracorporeal + ACT controls.
+  $("m-extracorporeal").checked = true;
+  $("m-extracorporeal").onchange();
+  assert.equal($("ecmo-module").hidden, false);
+  assert.equal($("pacemaker-module").hidden, false);
+  assert.equal($("c-act").hidden, false);
+  $("m-extracorporeal").checked = false;
+  $("m-extracorporeal").onchange();
+  assert.equal($("ecmo-module").hidden, true);
+  assert.equal($("c-act").hidden, true);
+
+  // Clinical triggers auto-reveal matching modules, and vent.on collapses manual ventilation.
+  controls.sync(makeState({ vent: { ...BASE_CONTROLS.vent, on: false } }), 10);
+  assert.equal($("manual-vent-module").open, true);
+  controls.sync(makeState({
+    vent: { ...BASE_CONTROLS.vent, on: true },
+    hemorrhage: { active: true, rate: 500 },
+    pneumothorax: { active: true, decompressed: false },
+    neuraxial: { active: true, epidural_catheter: false },
+    gas_supply: { o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: true },
+  }), 20);
+  assert.equal($("manual-vent-module").open, false);
+  assert.equal($("c-rotem").hidden, false);
+  assert.equal($("c-coag-panel").hidden, false);
+  assert.equal($("crisis-procedures-module").hidden, false);
+  assert.equal($("neuraxial-module").hidden, false);
+  assert.equal($("gas-supply-module").hidden, false);
 });
 
 test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and sync cardioplegia selects", async (t) => {

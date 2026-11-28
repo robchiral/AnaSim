@@ -41,6 +41,7 @@ class ScenarioSpec:
     builder: Callable[[], Scenario]
     surgery: bool = False  # Starts with sustained surgical stimulation in progress
     category: Literal["routine", "crisis"] | None = None  # Defaults to crisis when surgery=True
+    modules: tuple[str, ...] = ()  # Optional UI modules enabled automatically for this case
 
 
 def _create_emergence_tiva() -> Scenario:
@@ -92,6 +93,7 @@ SCENARIO_REGISTRY = (
         "tiva",
         create_oxygen_supply_failure,
         surgery=True,
+        modules=("gas_supply",),
     ),
     ScenarioSpec(
         "hemorrhage_response",
@@ -101,6 +103,7 @@ SCENARIO_REGISTRY = (
         "tiva",
         create_hemorrhage_response,
         surgery=True,
+        modules=("coag_labs",),
     ),
     ScenarioSpec(
         "anaphylaxis_response",
@@ -137,6 +140,7 @@ SCENARIO_REGISTRY = (
         "tiva",
         create_cardiac_arrest,
         surgery=True,
+        modules=("extracorporeal",),
     ),
     ScenarioSpec(
         "failed_laryngoscopy",
@@ -164,6 +168,7 @@ SCENARIO_REGISTRY = (
         "balanced",
         create_tension_pneumothorax,
         surgery=True,
+        modules=("crisis_procedures",),
     ),
     ScenarioSpec(
         "venous_air_embolism",
@@ -173,6 +178,7 @@ SCENARIO_REGISTRY = (
         "balanced",
         create_venous_air_embolism,
         surgery=True,
+        modules=("crisis_procedures",),
     ),
     ScenarioSpec(
         "pulmonary_embolism",
@@ -182,6 +188,7 @@ SCENARIO_REGISTRY = (
         "tiva",
         create_pulmonary_embolism,
         surgery=True,
+        modules=("crisis_procedures", "coag_labs"),
     ),
     ScenarioSpec(
         "high_spinal",
@@ -191,6 +198,7 @@ SCENARIO_REGISTRY = (
         "tiva",
         create_high_spinal,
         category="crisis",
+        modules=("neuraxial",),
     ),
     ScenarioSpec(
         "last_crisis",
@@ -200,6 +208,7 @@ SCENARIO_REGISTRY = (
         "tiva",
         create_last_crisis,
         category="crisis",
+        modules=("neuraxial",),
     ),
     ScenarioSpec(
         "vv_ecmo_ards",
@@ -208,6 +217,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         create_vv_ecmo_ards,
+        modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
         "va_ecmo_harlequin",
@@ -216,6 +226,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         create_va_ecmo_harlequin,
+        modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
         "cpb_weaning",
@@ -224,6 +235,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         create_cpb_weaning,
+        modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
         "protamine_reversal",
@@ -232,6 +244,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         create_protamine_reversal,
+        modules=("extracorporeal", "coag_labs"),
     ),
 )
 

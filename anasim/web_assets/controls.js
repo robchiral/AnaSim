@@ -255,10 +255,29 @@ export class Controls {
         this.history = this.history.slice(-50);
         this.showMedicationHistory();
         this.showMedicationFeedback(result.medication);
+        if (result.medication.key === "heparin" || result.medication.key === "protamine") {
+          this.enableAutoModule("coag_labs");
+        }
       }
       return result;
     };
     this.state = null;
+    this.pregnant = info.patient.gestational_age_weeks > 0;
+    this.modules = {
+      extracorporeal: Boolean(info.modules?.extracorporeal),
+      neuraxial: Boolean(info.modules?.neuraxial ?? this.pregnant),
+      coag_labs: Boolean(info.modules?.coag_labs),
+      gas_supply: Boolean(info.modules?.gas_supply),
+      crisis_procedures: Boolean(info.modules?.crisis_procedures),
+    };
+    this.autoModules = {
+      extracorporeal: false,
+      neuraxial: false,
+      coag_labs: false,
+      gas_supply: false,
+      crisis_procedures: false,
+    };
+    this.lastVentOn = null;
     $("clinical-feedback-dismiss").onclick = () => this.send("dismiss_feedback");
     this.bindTabs();
     this.bindMachine();
@@ -273,10 +292,62 @@ export class Controls {
     this.bindCrisisProcedures();
     this.bindLabs();
     this.bindEvents(info);
-    this.pregnant = info.patient.gestational_age_weeks > 0;
+    this.bindModules();
     // Cases start their own events.
     this.tabs.find((tab) => tab.dataset.tab === "Events").hidden = Boolean(info.scenario);
     this.showMedicationHistory();
+    this.applyModules();
+  }
+
+  bindModules() {
+    const menu = $("equipment-menu");
+    if (!menu) return;
+    menu.open = false;
+    for (const input of menu.querySelectorAll("input[data-module]")) {
+      const key = input.dataset.module;
+      input.checked = Boolean(this.modules[key] || this.autoModules[key]);
+      input.onchange = () => {
+        this.modules[key] = input.checked;
+        if (!input.checked) this.autoModules[key] = false;
+        this.applyModules();
+      };
+    }
+  }
+
+  moduleEnabled(key) {
+    return Boolean(this.modules[key] || this.autoModules[key]);
+  }
+
+  enableAutoModule(key) {
+    if (this.autoModules[key]) return;
+    this.autoModules[key] = true;
+    this.applyModules();
+  }
+
+  applyModules() {
+    const ecmoOn = this.moduleEnabled("extracorporeal");
+    const neuraxialOn = this.moduleEnabled("neuraxial");
+    const coagOn = this.moduleEnabled("coag_labs");
+    const gasOn = this.moduleEnabled("gas_supply");
+    const crisisOn = this.moduleEnabled("crisis_procedures");
+
+    if ($("ecmo-module")) $("ecmo-module").hidden = !ecmoOn;
+    if ($("pacemaker-module")) $("pacemaker-module").hidden = !ecmoOn;
+    if ($("gas-supply-module")) $("gas-supply-module").hidden = !gasOn;
+    if ($("crisis-procedures-module")) $("crisis-procedures-module").hidden = !crisisOn;
+    if ($("c-coag-panel")) $("c-coag-panel").hidden = !coagOn;
+    if ($("c-rotem")) $("c-rotem").hidden = !coagOn;
+    if ($("c-act")) $("c-act").hidden = !(coagOn || ecmoOn);
+    if ($("neuraxial-module") && !$("drug-search")?.value?.trim()) {
+      $("neuraxial-module").hidden = !neuraxialOn;
+    }
+    const menu = $("equipment-menu");
+    if (menu) {
+      for (const input of menu.querySelectorAll("input[data-module]")) {
+        const key = input.dataset.module;
+        input.checked = this.moduleEnabled(key);
+      }
+    }
   }
 
   editSettings(fields, apply, container = fields[0].closest("fieldset"), onChange) {
@@ -389,6 +460,13 @@ export class Controls {
     if (tempMod) {
       tempMod.open = false;
       tempMod.ontoggle = () => this.onViewChanged?.();
+    }
+    const manualMod = $("manual-vent-module");
+    if (manualMod) {
+      manualMod.ontoggle = () => {
+        if ($("manual-vent-summary")) $("manual-vent-summary").hidden = manualMod.open;
+        this.onViewChanged?.();
+      };
     }
     $("c-bair").onchange = () => this.send("bair_hugger", { target_c: Number($("c-bair").value) });
     $("c-fluid-warmer").onclick = () => this.send("fluid_warmer", { enabled: !this.state.fluid_warmer });
@@ -809,7 +887,9 @@ export class Controls {
     });
     let found = foundDrugs;
     if (neuraxial) {
-      const neuraxialMatches = !query || neuraxialSearchText.includes(query);
+      const neuraxialMatches = query
+        ? neuraxialSearchText.includes(query)
+        : this.moduleEnabled("neuraxial");
       neuraxial.hidden = !neuraxialMatches;
       if (query && neuraxialMatches && !foundDrugs) neuraxial.open = true;
       if (!query && this.searchGroupState !== null) neuraxial.open = Boolean(this.searchNeuraxialOpen);
@@ -962,6 +1042,7 @@ export class Controls {
         const result = await this.performAction(button, "fluid", payload);
         if (this.destroyed || result === undefined) return;
         const isBlood = BLOOD_PRODUCT_KINDS.has(kind);
+        if (isBlood) this.enableAutoModule("coag_labs");
         const feedback = (isBlood && $("blood-feedback")) ? $("blood-feedback") : $("fluid-feedback");
         setText(feedback, result.fluid.text);
         feedback.hidden = false;
@@ -2402,6 +2483,34 @@ export class Controls {
     this.showRotems();
     this.showGlucoses();
     this.showClinicalFeedback(c.clinical_feedback);
+    if (c.extracorporeal?.active || (c.pacemaker && c.pacemaker.mode !== "off")) {
+      this.enableAutoModule("extracorporeal");
+    }
+    if (c.neuraxial?.active || c.neuraxial?.epidural_catheter) {
+      this.enableAutoModule("neuraxial");
+    }
+    if (
+      c.hemorrhage?.active || c.protamine_reaction || c.extracorporeal?.active
+      || c.embolism?.thrombolysis || (c.drugs?.heparin?.rate ?? 0) > 0
+      || (this.acts?.length ?? 0) > 0 || (this.coagPanels?.length ?? 0) > 0 || (this.rotems?.length ?? 0) > 0
+    ) {
+      this.enableAutoModule("coag_labs");
+    }
+    if (
+      c.gas_supply && (
+        !c.o2_connected
+        || !c.gas_supply.o2_pipeline || (c.gas_supply.o2_pipeline_psig ?? 50) < 35
+        || !c.gas_supply.air_pipeline || (c.gas_supply.air_pipeline_psig ?? 50) < 35
+        || !c.gas_supply.n2o_pipeline || (c.gas_supply.n2o_pipeline_psig ?? 50) < 35
+        || c.gas_supply.o2_cylinder_open || c.gas_supply.air_cylinder_open || c.gas_supply.n2o_cylinder_open
+        || c.gas_supply.vent_drive_available === false
+      )
+    ) {
+      this.enableAutoModule("gas_supply");
+    }
+    if (c.pneumothorax?.active || c.embolism?.pe_active || c.embolism?.vae_active) {
+      this.enableAutoModule("crisis_procedures");
+    }
     if (c.gas_supply) this.syncGasSupply(c.gas_supply);
 
     for (const button of (this.airwayButtons ??= [...$("c-airway").querySelectorAll("button")])) {
@@ -2555,6 +2664,25 @@ export class Controls {
     setValue($("c-bag-rr"), c.bag.rr);
     setValue($("c-bag-tv"), c.bag.tv);
     const vent = c.vent;
+    const manualMod = $("manual-vent-module");
+    if (manualMod) {
+      if (this.lastVentOn === null) {
+        manualMod.open = !vent.on || c.bag_mask;
+      } else if (vent.on !== this.lastVentOn) {
+        manualMod.open = !vent.on;
+      } else if (c.bag_mask) {
+        manualMod.open = true;
+      }
+      const manualSummary = $("manual-vent-summary");
+      if (manualSummary) {
+        const mText = c.bag_mask
+          ? `Bagging ${c.bag.rr}/min · ${c.bag.tv} mL`
+          : `Bag ${bagLabel.toLowerCase()} · APL ${aplStandby ? "standby" : c.apl === 0 ? "open" : `${c.apl}`}`;
+        manualSummary.hidden = manualMod.open;
+        setText(manualSummary, mText);
+      }
+    }
+    this.lastVentOn = vent.on;
     setPressed($("c-vent-power"), vent.on, vent.on ? "Stop ventilator" : "Start ventilator");
     setValue($("c-vent-mode"), vent.mode);
     this.applyVentMode($("c-vent-mode").value);
