@@ -688,3 +688,57 @@ def test_rocuronium_hypothermia_cirrhosis_remifentanil_obesity_phase2_and_etomid
         )
     assert tox_awake.seizure_activity > 0.5
     assert tox_etom.seizure_activity < tox_awake.seizure_activity * 0.35
+
+
+def test_olofsen_age_rocuronium_q10_heparin_decay_ecmo_la_and_mg_airway(engine_factory, advance_time):
+    """Olofsen 2008 age scaling on bupivacaine/ropivacaine PK, RocuroniumPK Q10=3.0 hypothermia
+    clearance, HeparinPK saturable decay, bupivacaine/ropivacaine ECMO sequestration, lidocaine
+    suppression during bupivacaine LAST, and hypermagnesemic pharyngeal tone / extubation warning."""
+    from anasim.core.clinical_actions import check_airway_removal
+    from anasim.extracorporeal.sequestration import SEQUESTRATION_SPECS
+    from anasim.patient.pd.nmba import TOFModel
+    from anasim.patient.pk_models import BupivacainePK, HeparinPK, RopivacainePK
+    from anasim.physiology.arrhythmia import antiarrhythmic_effects
+
+    p30 = Patient(age=30, weight=70, height=170, sex="male")
+    p80 = Patient(age=80, weight=70, height=170, sex="male")
+    for cls in (BupivacainePK, RopivacainePK):
+        young = cls(p30)
+        old = cls(p80)
+        assert old.cl1 < young.cl1 * 0.88
+        # Olofsen 2008 Table 3: k12 rises with age (expanding V2) while V1/CL/V3 decline with age.
+        assert old.v2 > young.v2 * 1.30
+        assert old.v3 < young.v3 * 0.88
+
+    roc = RocuroniumPK(p30)
+    k10_37 = roc.k10
+    roc.update_hemodynamics(1.0, 1.0, temp_c=34.0)
+    # 80% hepatic (Q10 = 3.0) + 20% renal (unscaled by hepatic temp_met)
+    expected_ratio = 0.80 * (3.0 ** -0.3) + 0.20
+    assert roc.k10 / k10_37 == pytest.approx(expected_ratio, abs=0.015)
+
+    hep_low = HeparinPK(p30)
+    hep_low.state.c1 = hep_low.state.ce = 100.0
+    hep_high = HeparinPK(p30)
+    hep_high.state.c1 = hep_high.state.ce = 5000.0
+    assert hep_high.simulate_decay(0.5, 14400) > hep_low.simulate_decay(0.5, 14400) * 3.0
+
+    assert "bupivacaine" in SEQUESTRATION_SPECS and "ropivacaine" in SEQUESTRATION_SPECS
+
+    # Therapeutic lidocaine antiarrhythmic protection is suppressed during bupivacaine LAST.
+    normal_lido, _ = antiarrhythmic_effects(3.0, 0.0, last_block=0.0)
+    last_lido, _ = antiarrhythmic_effects(3.0, 0.0, last_block=0.7)
+    assert normal_lido > 0.5 and last_lido < 0.05
+
+    # Severe hypermagnesemia depresses pharyngeal tone and triggers extubation weakness warning.
+    tof_pd = TOFModel(p30)
+    tof_pd.effective_magnesium_mmol_l = 5.5
+    assert tof_pd.pharyngeal_tone_fraction() < 0.85
+    mg_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    mg_eng.set_airway_mode("ETT")
+    mg_eng.give_magnesium_sulfate(24.0)
+    advance_time(mg_eng, 180.0, dt=1.0)
+    warn = check_airway_removal(mg_eng)
+    assert warn is not None and warn.code == "unsafe_airway_removal"
+    assert "neuromuscular recovery is incomplete" in warn.message
+

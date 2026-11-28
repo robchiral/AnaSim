@@ -125,8 +125,12 @@ class MalignantHyperthermia:
             self._controlled = False
 
     @property
+    def anoxic_reserve(self) -> float:
+        return self._anoxic_reserve
+
+    @property
     def excess_metabolism(self) -> float:
-        return 4.0 * self.severity
+        return 4.0 * self.severity * self._anoxic_reserve
 
     @property
     def extra_heat_w_per_kg(self) -> float:

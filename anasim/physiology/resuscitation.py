@@ -113,7 +113,7 @@ def compression_quality_factors(
     else:
         depth_co = 1.0 + 0.06 * math.tanh((d - COMPRESSION_DEPTH_CM) / 1.0)
 
-    recoil_co = max(0.25, 1.0 - 0.90 * leaning)
+    recoil_co = 0.12 + 0.88 * (rec ** 1.15)
     co_mult = max(0.05, rate_co * depth_co * recoil_co)
     pulse_mult = max(0.25, (d / COMPRESSION_DEPTH_CM) * (1.0 - 0.30 * leaning))
     # Zuercher 2010: 20% leaning raises diastolic RAP ~4 mmHg (9 -> 13 mmHg), cutting CPP and MBF.
@@ -127,9 +127,14 @@ def compression_pressures(
     *,
     filling_factor: float = 1.0,
     pulse_scale: float = 1.0,
+    leaning_rap: float = 0.0,
 ) -> tuple[float, float]:
-    """Arterial pressure at the compression peak and between compressions (mmHg)."""
-    relaxation = venous_pressure + perfusion_pressure
+    """Arterial pressure at the compression peak and between compressions (mmHg).
+
+    Incomplete chest-wall recoil raises diastolic right-atrial back-pressure (leaning_rap)
+    while reducing aortic relaxation pressure and CPP (Yannopoulos 2005; Zuercher 2010).
+    """
+    relaxation = max(0.0, venous_pressure - max(0.0, float(leaning_rap))) + perfusion_pressure
     pulse = COMPRESSION_PULSE_MMHG * clamp01(filling_factor) * max(0.0, float(pulse_scale))
     return relaxation + pulse, relaxation
 

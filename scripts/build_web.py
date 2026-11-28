@@ -3,7 +3,7 @@
     python scripts/build_web.py            # write build/web
     python scripts/build_web.py --serve    # build, then serve http://localhost:8000
 
-The site is anasim/web_assets/ plus a zip of the anasim package. Pyodide, numpy, and scipy
+The site is anasim/web_assets/ plus a zip of the anasim package. Pyodide and numpy
 load from the Pyodide CDN.
 """
 

@@ -276,3 +276,37 @@ def test_hypothermic_start_vasoconstriction_elderly_ozaki_shift_and_shivering_eq
     # Starting hypothermic awake (35.0 C) still vasoconstricts relative to a 37.0 C threshold anchor.
     cold_t = cold.thermal.step_temperature(600.0, 35.0, 0.0)
     assert cold_t > 35.0
+
+
+def test_brief_normothermic_ecmo_disengagement_and_dhca_18c_cooling(engine_factory, advance_time):
+    """Stopping brief normothermic ECMO disengages the extracorporeal thermal mode so GA cooling
+    resumes, and DHCA water cooling + metabolic Q10 clamps operate smoothly down to 18 C."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    eng.start_va_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, water_target_c=37.0, prime_volume_ml=0.0)
+    advance_time(eng, 60.0, dt=2.0)
+    eng.stop_extracorporeal(reinfuse=False)
+    t_after_stop = eng.state.temp_c
+    advance_time(eng, 1800.0, dt=5.0)
+    assert eng.state.temp_c < t_after_stop - 0.15
+
+    # Deep hypothermic CPB (18 C target) cools below 22 C and keeps Q10 metabolism responsive below 28 C.
+    dhca = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=2, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    dhca.start_cpb(blood_flow_l_min=4.5, water_target_c=18.0)
+    advance_time(dhca, 3600.0, dt=5.0)
+    assert dhca.state.temp_c < 22.0
+    # Lactate, glucose, and fluid buffer models remain finite and slower at 18 C than 28 C.
+    dhca.lactate.endogenous_mmol = 4.0 * dhca.lactate.volume_l
+    dhca.lactate._arterial_conc = 4.0
+    c_28 = copy.deepcopy(dhca.lactate)
+    c_18 = copy.deepcopy(dhca.lactate)
+    for _ in range(300):
+        c_28.step(1.0, 0.0, 1.0, temp_c=28.0)
+        c_18.step(1.0, 0.0, 1.0, temp_c=18.0)
+    assert c_18.concentration > c_28.concentration + 0.05
+

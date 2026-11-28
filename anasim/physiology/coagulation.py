@@ -70,6 +70,7 @@ class CoagulationState:
     platelets_10e9_l: float = BASELINE_PLATELETS_10E9_L  # Platelet count (x10^9/L = K/uL)
     factor_activity_pct: float = BASELINE_FACTOR_ACTIVITY_PCT  # Composite clotting factor activity (%)
     inr: float = 1.0  # International normalized ratio
+    cpb_platelet_dysfunction: float = 0.0  # Reversible CPB platelet dysfunction (0-1; Harker 1980)
     bleeding_multiplier: float = 1.0  # Surgical hemorrhage amplification (>= 1.0)
 
 
@@ -105,6 +106,8 @@ class CoagulationModel:
         self.reaction_armed: bool = False
         self.reaction_active: bool = False
         self.reaction_severity: float = 0.0
+        # Zero-flow arrest queues plasma-product transfusions until systemic circulation resumes.
+        self._pending_transfusions: dict[str, tuple[float, float]] = {}
 
     def reset(self) -> None:
         self.state = CoagulationState(act_s=self.baseline_act_s)
@@ -115,6 +118,7 @@ class CoagulationModel:
         self.reaction_armed = False
         self.reaction_active = False
         self.reaction_severity = 0.0
+        self._pending_transfusions.clear()
 
     @classmethod
     def neutralize_step_mg(
@@ -165,18 +169,52 @@ class CoagulationModel:
         act_s: float,
         *,
         temp_c: float = 37.0,
+        ph: float = 7.4,
         ionized_calcium_mmol_l: float = 1.2,
     ) -> float:
-        """Amplify active hemorrhage from anticoagulation, dilutional coagulopathy, hypothermia, and hypocalcemia."""
+        """Amplify active hemorrhage from anticoagulation, dilutional coagulopathy, lethal triad, and CPB."""
         st = self.state
         hep_bleed = 0.40 * clamp01((act_s - 150.0) / 330.0)
         fib_def = clamp01((1.5 - st.fibrinogen_g_l) / 1.0)
         plt_def = clamp01((80.0 - st.platelets_10e9_l) / 60.0)
         fac_def = clamp01((50.0 - st.factor_activity_pct) / 35.0)
         dil_bleed = 0.35 * fib_def + 0.25 * plt_def + 0.25 * fac_def
-        cold_bleed = 0.25 * clamp01((35.5 - temp_c) / 3.5)
+        # Hypothermia (Meng 2003 Q10 ~2; Martini 2005 swine 32 C +57% BT; Harker 1980 baboon <30 C)
+        # and acidemia (Martini 2005 pH 7.1 +41% BT; Meng 2003 pH 7.0 -55/-70% enzyme activity).
+        cold_bleed = (
+            0.25 * clamp01((35.5 - temp_c) / 3.5)
+            + 0.15 * clamp01((32.0 - temp_c) / 6.0)
+        )
+        acid_bleed = 0.35 * clamp01((7.35 - ph) / 0.35)
         ca_bleed = 0.25 * clamp01((0.90 - ionized_calcium_mmol_l) / 0.40)
-        return 1.0 + hep_bleed + dil_bleed + cold_bleed + ca_bleed
+        # Transient reversible CPB platelet alpha-granule dysfunction (Harker 1980, scaled conservatively
+        # for modern membrane oxygenators per Ternstrom 2010).
+        cpb_plt_bleed = 0.20 * clamp01(st.cpb_platelet_dysfunction)
+        return 1.0 + hep_bleed + dil_bleed + cold_bleed + acid_bleed + ca_bleed + cpb_plt_bleed
+
+    def record_hemodilution(
+        self,
+        pv_pre_ml: float,
+        pv_post_ml: float,
+        bv_pre_ml: float,
+        bv_post_ml: float,
+        *,
+        temp_c: float = 37.0,
+        ph: float = 7.4,
+        ionized_calcium_mmol_l: float = 1.2,
+    ) -> None:
+        """Apply mass-conserving dilution from circuit prime or crystalloid cardioplegia (Ternstrom 2010; Harker 1980)."""
+        st = self.state
+        if pv_pre_ml > 0.0 and pv_post_ml > pv_pre_ml:
+            p_ratio = pv_pre_ml / pv_post_ml
+            st.fibrinogen_g_l = max(0.2, st.fibrinogen_g_l * p_ratio)
+            st.factor_activity_pct = max(8.0, st.factor_activity_pct * p_ratio)
+        if bv_pre_ml > 0.0 and bv_post_ml > bv_pre_ml:
+            b_ratio = bv_pre_ml / bv_post_ml
+            st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * b_ratio)
+        self.sync_hemostasis(
+            temp_c=temp_c, ph=ph, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
+        )
 
     def record_blood_loss(self, loss_ml: float, cbv_ml: float) -> None:
         """Wash out fibrinogen, clotting factors, and platelets during hemorrhage (Hiippala 1995)."""
@@ -189,36 +227,65 @@ class CoagulationModel:
         st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * math.exp(-WASHOUT_K_PLATELETS * frac))
         st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
 
-    def record_transfusion(self, label: str, volume_ml: float, plasma_volume_ml: float) -> None:
-        """Update dilutional hemostasis for plasma, platelet, or cryoprecipitate transfusion."""
-        if volume_ml <= 0.0:
+    def record_transfusion(
+        self,
+        label: str,
+        volume_ml: float,
+        plasma_volume_ml: float,
+        *,
+        retained_ml: float | None = None,
+        circulation: float = 1.0,
+    ) -> None:
+        """Update dilutional hemostasis for plasma, platelet, or cryoprecipitate transfusion.
+
+        plasma_volume_ml is the pre-infusion intravascular plasma volume; retained_ml
+        is the intravascular fraction retained from volume_ml (defaults to volume_ml).
+        During zero-flow arrest (circulation <= 0), doses queue until flow resumes.
+        """
+        if volume_ml <= 0.0 or label not in ("ffp", "platelets", "cryoprecipitate"):
             return
-        pv = max(500.0, plasma_volume_ml)
+        eff_ret = max(0.0, volume_ml if retained_ml is None else retained_ml)
+        if circulation <= 0.0:
+            prev_v, prev_r = self._pending_transfusions.get(label, (0.0, 0.0))
+            self._pending_transfusions[label] = (prev_v + volume_ml, prev_r + eff_ret)
+            return
+        pv_pre = max(500.0, plasma_volume_ml)
+        pv_post = pv_pre + eff_ret
         st = self.state
         if label == "ffp":
-            st.fibrinogen_g_l = min(6.0, (st.fibrinogen_g_l * pv + 2.5 * volume_ml) / (pv + volume_ml))
-            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv + 100.0 * volume_ml) / (pv + volume_ml))
-            st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * pv / (pv + volume_ml))
+            st.fibrinogen_g_l = min(6.0, (st.fibrinogen_g_l * pv_pre + 2.5 * volume_ml) / pv_post)
+            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv_pre + 100.0 * volume_ml) / pv_post)
+            st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * pv_pre / pv_post)
         elif label == "platelets":
-            # One 250 mL apheresis unit raises adult platelet count by ~35 x 10^9/L in 3 L plasma.
-            plt_gain = 35.0 * (3000.0 / pv) * (volume_ml / 250.0)
-            st.platelets_10e9_l = min(600.0, st.platelets_10e9_l + plt_gain)
-            st.fibrinogen_g_l = min(6.0, (st.fibrinogen_g_l * pv + 2.2 * volume_ml) / (pv + volume_ml))
-            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv + 80.0 * volume_ml) / (pv + volume_ml))
+            # One 250 mL apheresis unit delivers ~105 x 10^9 platelets (~35 x 10^9/L in 3 L plasma).
+            plt_pre = st.platelets_10e9_l
+            plt_mass = 35.0 * 3000.0 * (volume_ml / 250.0)
+            st.platelets_10e9_l = min(600.0, (plt_pre * pv_pre + plt_mass) / pv_post)
+            if st.cpb_platelet_dysfunction > 0.0:
+                # Fresh transfused platelets restore hemostatic function proportionally (Harker 1980).
+                st.cpb_platelet_dysfunction *= (plt_pre * pv_pre) / max(1e-6, plt_pre * pv_pre + plt_mass)
+            st.fibrinogen_g_l = min(6.0, (st.fibrinogen_g_l * pv_pre + 2.2 * volume_ml) / pv_post)
+            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv_pre + 80.0 * volume_ml) / pv_post)
         elif label == "cryoprecipitate":
-            # One 100 mL adult 10-unit pool supplies ~1.8 g fibrinogen (~18 g/L) plus concentrated FVIII/vWF/FXIII.
-            st.fibrinogen_g_l = min(8.0, (st.fibrinogen_g_l * pv + 18.0 * volume_ml) / (pv + volume_ml))
-            st.factor_activity_pct = min(140.0, (st.factor_activity_pct * pv + 160.0 * volume_ml) / (pv + volume_ml))
-        else:
-            return
+            # One 100 mL adult 10-unit pool supplies ~1.8 g fibrinogen (~18 g/L) plus FVIII/vWF/FXIII,
+            # with negligible PT/INR factors (FII/FV/FVII/FX) and no platelets.
+            st.fibrinogen_g_l = min(8.0, (st.fibrinogen_g_l * pv_pre + 18.0 * volume_ml) / pv_post)
+            st.factor_activity_pct = max(8.0, st.factor_activity_pct * pv_pre / pv_post)
+            st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * pv_pre / pv_post)
         st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
 
-    def sync_hemostasis(self, *, temp_c: float = 37.0, ionized_calcium_mmol_l: float = 1.2) -> None:
+    def sync_hemostasis(
+        self,
+        *,
+        temp_c: float = 37.0,
+        ph: float = 7.4,
+        ionized_calcium_mmol_l: float = 1.2,
+    ) -> None:
         """Recompute INR and active-hemorrhage bleeding multiplier from current hemostasis."""
         st = self.state
         st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
         st.bleeding_multiplier = self._compute_bleeding_multiplier(
-            st.act_s, temp_c=temp_c, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
+            st.act_s, temp_c=temp_c, ph=ph, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
         )
 
     def compute_act(
@@ -270,10 +337,13 @@ class CoagulationModel:
         heparin_rate_u_s: float = 0.0,
         protamine_rate_mg_s: float = 0.0,
         temp_c: float = 37.0,
+        ph: float = 7.4,
         hematocrit: float = 0.42,
         baseline_hct: float = 0.42,
         circulation: float = 1.0,
         ionized_calcium_mmol_l: float = 1.2,
+        plasma_volume_ml: float = 3000.0,
+        cpb_active: bool = False,
     ) -> CoagulationState:
         """Advance heparin PK, protamine PK, plasma neutralization, ACT, and protamine hemodynamics."""
         circ = clamp01(circulation)
@@ -291,6 +361,24 @@ class CoagulationModel:
                     self._pending_bolus_vaso_ug_ml += 0.35 * infusion_delta
             return self.state
 
+        if self._pending_transfusions and dt > 0.0:
+            flush_frac = -math.expm1(-dt * circ / 15.0)
+            pv_now = max(500.0, plasma_volume_ml)
+            for label in list(self._pending_transfusions):
+                p_vol, p_ret = self._pending_transfusions[label]
+                dv = p_vol * flush_frac
+                dr = p_ret * flush_frac
+                if dv > 0.0:
+                    self.record_transfusion(
+                        label, dv, max(500.0, pv_now - dr), retained_ml=dr, circulation=1.0,
+                    )
+                rem_v = max(0.0, p_vol - dv)
+                rem_r = max(0.0, p_ret - dr)
+                if rem_v < 1e-3:
+                    del self._pending_transfusions[label]
+                else:
+                    self._pending_transfusions[label] = (rem_v, rem_r)
+
         if self._pending_bolus_vaso_ug_ml > 0.0 and dt > 0.0:
             # Flush queued arrest/low-flow bolus exposure continuously with circulation
             # so low-flow ROSC or CPB weaning neither deletes dose nor diverges with dt.
@@ -303,6 +391,24 @@ class CoagulationModel:
             if self.reaction_armed and self._vaso_exposure_ug_ml > 0.25:
                 self.reaction_active = True
                 self.reaction_armed = False
+
+        if dt > 0.0:
+            st_cpb = self.state
+            if cpb_active:
+                # Mild membrane-CPB factor/platelet consumption (Ternstrom 2010: -9 to -14%
+                # hemodilution-adjusted over ~72 min) and transient platelet dysfunction (Harker 1980).
+                dt_hr = (dt * circ) / 3600.0
+                st_cpb.fibrinogen_g_l = max(0.2, st_cpb.fibrinogen_g_l * math.exp(-0.08 * dt_hr))
+                st_cpb.factor_activity_pct = max(8.0, st_cpb.factor_activity_pct * math.exp(-0.06 * dt_hr))
+                st_cpb.platelets_10e9_l = max(10.0, st_cpb.platelets_10e9_l * math.exp(-0.06 * dt_hr))
+                st_cpb.cpb_platelet_dysfunction += (1.0 - st_cpb.cpb_platelet_dysfunction) * (
+                    -math.expm1(-dt * circ / 5400.0)
+                )
+            elif st_cpb.cpb_platelet_dysfunction > 0.0:
+                # Reversible post-CPB platelet recovery over 20 min to 2-4 h (Harker 1980).
+                st_cpb.cpb_platelet_dysfunction *= math.exp(-dt * circ / 4800.0)
+                if st_cpb.cpb_platelet_dysfunction < 1e-4:
+                    st_cpb.cpb_platelet_dysfunction = 0.0
 
         has_hep = heparin_rate_u_s > 0.0 or heparin_pk.has_mass()
         has_prot = protamine_rate_mg_s > 0.0 or protamine_pk.has_mass()
@@ -325,7 +431,7 @@ class CoagulationModel:
             st.protamine_reaction_active = False
             st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
             st.bleeding_multiplier = self._compute_bleeding_multiplier(
-                st.act_s, temp_c=temp_c, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
+                st.act_s, temp_c=temp_c, ph=ph, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
             )
             return st
 
@@ -433,6 +539,6 @@ class CoagulationModel:
         st.protamine_reaction_active = self.reaction_active
         st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
         st.bleeding_multiplier = self._compute_bleeding_multiplier(
-            act_s, temp_c=temp_c, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
+            act_s, temp_c=temp_c, ph=ph, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
         )
         return st

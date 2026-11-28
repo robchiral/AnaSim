@@ -12,6 +12,7 @@ from anasim.core.action_log import (
     ACTION_BLOOD_GAS,
     ACTION_CASE_ACTION,
     ACTION_CHEST_DECOMPRESS,
+    ACTION_COAG_PANEL,
     ACTION_COMPRESSIONS,
     ACTION_COOLING,
     ACTION_DRUG_BOLUS,
@@ -27,6 +28,8 @@ from anasim.core.action_log import (
     ACTION_MAGNESIUM_INFUSION,
     ACTION_NEURAXIAL,
     ACTION_O2_FLUSH,
+    ACTION_OXYGEN_SUPPLY,
+    ACTION_PACING,
     ACTION_POSITION,
     ACTION_SHOCK,
     ACTION_TCI_TARGET,
@@ -57,6 +60,7 @@ SAFETY_REVIEW = {
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
+    "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, prefer a separate IV line and monitor circuit pressures and ACT for lipid agglutination or thrombosis.",
     "cpb_low_act": "Verify therapeutic heparin anticoagulation (ACT ≥ 400–480 s) before initiating cardiopulmonary bypass.",
     "insulin_in_hypoglycemia": "Check blood glucose and treat hypoglycemia before giving insulin.",
     "insulin_in_hypokalemia": "Check and replete low serum potassium before administering insulin.",
@@ -283,9 +287,12 @@ def _describe(record: ActionRecord) -> str | None:
             "saline": "0.9% saline",
             "colloid": "5% albumin",
             "blood": "PRBC",
+            "ffp": "FFP",
+            "platelets": "platelets",
+            "cryoprecipitate": "cryoprecipitate",
             "lipid": "20% lipid emulsion",
             "d5w": "D5W",
-        }[label]
+        }.get(label, label)
         return f"{amount:g} mL {fluid} started"
     if action == ACTION_LIPID_INFUSION:
         return f"20% lipid emulsion infusion {amount:g} mL/min" if amount > 0 else "Lipid emulsion infusion stopped"
@@ -302,8 +309,26 @@ def _describe(record: ActionRecord) -> str | None:
         return f"Blood gas drawn ({site})" if site else "Arterial blood gas drawn"
     if action == ACTION_ACT:
         return f"ACT drawn ({amount:.0f} s)"
+    if action == ACTION_COAG_PANEL:
+        return f"Coagulation panel drawn (INR {amount:.2f})"
     if action == ACTION_GLUCOSE:
         return f"Point-of-care glucose checked ({amount:.0f} mg/dL)"
+    if action == ACTION_OXYGEN_SUPPLY:
+        supply_labels = {
+            "connected": "Oxygen supply connected",
+            "disconnected": "Oxygen supply disconnected",
+            "pipeline_connected": f"O₂ pipeline connected ({amount:.0f} psig)",
+            "pipeline_disconnected": "O₂ pipeline disconnected",
+            "cylinder_open": f"O₂ backup cylinder opened ({amount:.0f} psig)",
+            "cylinder_closed": "O₂ backup cylinder closed",
+            "cylinder_replaced": f"O₂ backup cylinder replaced ({amount:.0f} psig)",
+        }
+        return supply_labels.get(label, f"Oxygen supply: {label}")
+    if action == ACTION_PACING:
+        mode, _, route = label.partition(":")
+        if mode == "off" or amount <= 0:
+            return "Temporary pacemaker turned off"
+        return f"Temporary pacing {mode.upper()} ({route}) at {amount:g}/min"
     if action == ACTION_EXTRACORPOREAL:
         labels = {
             "start_vv_ecmo": f"VV ECMO started ({amount:g} L/min)",
@@ -321,12 +346,16 @@ def _describe(record: ActionRecord) -> str | None:
             "cross_clamp_off": "Aortic cross-clamp released",
             "cardioplegia_on": "Cardioplegia arrest started",
             "cardioplegia_off": "Cardioplegia arrest stopped",
+            "cardioplegia_stop": "Cardioplegia infusion stopped",
             "lv_vent": f"LV vent {amount:g} L/min",
             "bg_alpha_stat": "Blood-gas strategy: alpha-stat",
             "bg_ph_stat": "Blood-gas strategy: pH-stat",
         }
         if label in labels:
             return labels[label]
+        if label.startswith("cardioplegia_"):
+            desc = label.removeprefix("cardioplegia_").replace("_", " ")
+            return f"Cardioplegia started ({desc}, {amount:g} mL)" if amount > 0 else f"Cardioplegia ({desc})"
         if label.startswith("reservoir_"):
             kind = label.removeprefix("reservoir_")
             return f"Added {amount:g} mL {kind} to CPB reservoir"

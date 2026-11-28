@@ -40,11 +40,12 @@ def _prepare_hemorrhage(engine) -> None:
 def _require_volume_replacement(engine) -> tuple[bool, str]:
     """Require 1000 mL crystalloid, 500 mL colloid, 2 units PRBC (600 mL), or an equivalent combination."""
     records = engine.actions.since_event(
-        "hemorrhage", ACTION_FLUID, labels=("crystalloid", "saline", "colloid", "blood"),
+        "hemorrhage", ACTION_FLUID,
+        labels=("crystalloid", "saline", "colloid", "blood", "ffp", "platelets", "cryoprecipitate"),
     )
     cryst_ml = sum(r.amount for r in records if r.label in ("crystalloid", "saline"))
     colloid_ml = sum(r.amount for r in records if r.label == "colloid")
-    blood_ml = sum(r.amount for r in records if r.label == "blood")
+    blood_ml = sum(r.amount for r in records if r.label in ("blood", "ffp", "platelets", "cryoprecipitate"))
     progress = cryst_ml / 1000.0 + colloid_ml / 500.0 + blood_ml / 600.0
     if progress >= 1.0 - 1e-9:
         return True, ""

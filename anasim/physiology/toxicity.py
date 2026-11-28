@@ -382,11 +382,13 @@ class LocalAnestheticToxicity:
             cond_lipid_gain = 0.22
             cont_lipid_gain = 0.35
             arr_lipid_gain = 0.35
+            w_long = 0.0
         else:
             total_c = max(1e-9, cardiac_cond)
             w_bupi = (_BUPI_CONDUCTION_POTENCY * bupi_eff_cv * bupi_rate_mult) / total_c
             w_ropi = (_ROPI_CONDUCTION_POTENCY * ropi_eff_cv * ropi_rate_mult) / total_c
             w_lido = lido_cardiac / total_c
+            w_long = clamp01(w_bupi + w_ropi)
             # Acidosis impairs lipid binding for lipophilic LAs; high-dose epi and vasopressin
             # blunt lipid resuscitation efficacy (Hiller 2009; Di Gregorio 2009).
             pressors_keep = (1.0 - 0.55 * self.epi_last_harm) * (1.0 - 0.60 * self.vaso_last_harm)
@@ -401,8 +403,8 @@ class LocalAnestheticToxicity:
         self.conduction_block = _response(eff_cardiac_cond, 18.0, 48.0)
 
         # Direct cardiotonic lipid rescue strengthens once Na+-channel block drops below
-        # complete channel paralysis (Neal 2018).
-        cardiotonic_gate = 1.0 - 0.45 * clamp01((self.conduction_block - 0.75) / 0.25) if has_long_acting else 1.0
+        # complete channel paralysis (Neal 2018), weighted smoothly by long-acting LA share.
+        cardiotonic_gate = 1.0 - 0.45 * w_long * clamp01((self.conduction_block - 0.75) / 0.25)
         raw_contract = _response(cardiac_contract, 13.0, 42.0) * (
             1.0 - cont_lipid_gain * eff_lipid * cardiotonic_gate
         )

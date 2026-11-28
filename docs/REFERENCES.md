@@ -339,7 +339,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 ### Phenylephrine and ephedrine
 
-- US Food and Drug Administration (2012). [Clinical pharmacology review of phenylephrine, NDA 203826](https://www.accessdata.fda.gov/drugsatfda_docs/nda/203826_phenylephrine_toc.cfm).
+- US Food and Drug Administration (2012). [Clinical pharmacology review of phenylephrine, NDA 203826](https://www.accessdata.fda.gov/drugsatfda_docs/nda/2012/203826Orig1s000ClinPharmR.pdf).
 - Rebet et al. (2016). *Eur J Anaesthesiol*. [Preload-dependent phenylephrine cardiac-output responses](https://pubmed.ncbi.nlm.nih.gov/27164015/).
 - Kalmar et al. (2018). *J Clin Monit Comput*. [Preload recruitment and cardiac output after phenylephrine bolus in preload-dependent patients](https://pubmed.ncbi.nlm.nih.gov/29569112/).
 - Poterman et al. (2015). *Eur J Anaesthesiol*. [Phenylephrine versus norepinephrine infusion for propofol-remifentanil hypotension](https://pubmed.ncbi.nlm.nih.gov/25760679/).
@@ -422,14 +422,15 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Corino et al. (2015). *J Cardiovasc Electrophysiol*. [R-R variability in atrial fibrillation](https://pubmed.ncbi.nlm.nih.gov/25367150/).
 - Hogue et al. (1996). *Anesthesiology*. [Post-induction bradycardia and atrial pacing](https://pubmed.ncbi.nlm.nih.gov/8694384/).
 - Zoll et al. (1985). *Circulation*. [External noninvasive temporary cardiac pacing clinical trials](https://pubmed.ncbi.nlm.nih.gov/3886190/).
-- Greenberg et al. (1979). *Circulation*. [Role of atrial systole in left ventricular stroke volume across filling pressures](https://pubmed.ncbi.nlm.nih.gov/495426/).
-- Mittal et al. (1999). *Circulation*. [Rectilinear biphasic versus monophasic waveform defibrillation of ventricular fibrillation](https://pubmed.ncbi.nlm.nih.gov/10551711/).
-- Mittal et al. (2000). *J Am Coll Cardiol*. [Rectilinear biphasic versus monophasic cardioversion of atrial fibrillation](https://pubmed.ncbi.nlm.nih.gov/10725288/).
+- Hughes et al. (1975). *J Thorac Cardiovasc Surg*. [Metabolic acidosis and alkalosis effects on myocardial pacing threshold](https://pubmed.ncbi.nlm.nih.gov/1127972/).
+- Greenberg et al. (1979). *Am Heart J*. [Role of atrial systole in left ventricular stroke volume across filling pressures](https://pubmed.ncbi.nlm.nih.gov/495426/).
+- Mittal et al. (1999). *J Am Coll Cardiol*. [Rectilinear biphasic versus monophasic waveform defibrillation of ventricular fibrillation](https://pubmed.ncbi.nlm.nih.gov/10551711/).
+- Mittal et al. (2000). *Circulation*. [Rectilinear biphasic versus monophasic cardioversion of atrial fibrillation](https://pubmed.ncbi.nlm.nih.gov/10725288/).
 - Glover et al. (2008). *Heart*. [Biphasic escalating shock energy for atrial fibrillation cardioversion](https://pubmed.ncbi.nlm.nih.gov/17591649/).
-- Stec et al. (2011). *Kardiol Pol*. [Biphasic energy requirements for cardioversion of supraventricular tachycardias](https://pubmed.ncbi.nlm.nih.gov/21305483/).
+- Stec et al. (2011). *Cardiol J*. [Biphasic energy requirements for cardioversion of supraventricular tachycardias](https://pubmed.ncbi.nlm.nih.gov/21305483/).
 - Schmidt et al. (2020). *Eur Heart J*. [Maximum-fixed versus escalating-energy biphasic cardioversion of atrial fibrillation](https://pubmed.ncbi.nlm.nih.gov/31504412/).
 - Feneley et al. (1988). *Circulation*. [Influence of compression rate on initial success of resuscitation in dogs](https://pubmed.ncbi.nlm.nih.gov/3335070/).
-- Yannopoulos et al. (2005). *Crit Care Med*. [Incomplete chest wall decompression impairs hemodynamics and perfusion during CPR](https://pubmed.ncbi.nlm.nih.gov/15733767/).
+- Yannopoulos et al. (2005). *Resuscitation*. [Incomplete chest wall decompression impairs hemodynamics and perfusion during CPR](https://pubmed.ncbi.nlm.nih.gov/15733767/).
 - Zuercher et al. (2010). *Crit Care Med*. [Leaning during chest compressions impairs cardiac output and myocardial blood flow](https://pubmed.ncbi.nlm.nih.gov/20081529/).
 - Sheak et al. (2015). *Resuscitation*. [Quantitative relationship between end-tidal CO₂ and CPR quality during cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/25643651/).
 - Mort (2004a). *J Clin Anesth*. [Hypoxemia and intubation-related cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/15590254/).
@@ -471,10 +472,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Ludbrook and Wynn (1958). *Br Med J*. [Citrate intoxication during hypothermia](https://pubmed.ncbi.nlm.nih.gov/13572825/).
 - Rabcuka et al. (2025). *Transfusion*. [Acid-base and metabolite changes in stored red cell concentrates](https://pubmed.ncbi.nlm.nih.gov/41122829/).
 - Bennett-Guerrero et al. (2007). *Proc Natl Acad Sci U S A*. [Evolution of adverse changes in stored red blood cells](https://pubmed.ncbi.nlm.nih.gov/17940021/).
-- Ewalenko et al. (1986). *Br J Anaesth*. [Ionized calcium and citrate loads during fresh frozen plasma infusion](https://pubmed.ncbi.nlm.nih.gov/3943320/).
+- Valeri and Collins (1971). *J Appl Physiol*. [Physiologic effects of 2,3-DPG-depleted red cells with high oxygen affinity](https://pubmed.ncbi.nlm.nih.gov/5123658/).
+- Schumacker et al. (1987). *J Appl Physiol*. [Effects of decreased hemoglobin P₅₀ on critical oxygen delivery and extraction](https://pubmed.ncbi.nlm.nih.gov/3597253/).
+- Ewalenko et al. (1986). *Crit Care Med*. [Composition and citrate content of fresh frozen plasma](https://pubmed.ncbi.nlm.nih.gov/3943320/).
 - Dzik and Kirkley (1988). *Transfus Med Rev*. [Citrate toxicity during massive blood transfusion](https://pubmed.ncbi.nlm.nih.gov/2980082/).
-- Giancarelli et al. (2016). *Injury*. [Hypocalcemia in trauma patients receiving massive transfusion](https://pubmed.ncbi.nlm.nih.gov/27083965/).
-- Byerly et al. (2020). *J Trauma Acute Care Surg*. [Admission ionized hypocalcemia and mortality in severely injured trauma patients](https://pubmed.ncbi.nlm.nih.gov/32734451/).
+- Giancarelli et al. (2016). *J Surg Res*. [Hypocalcemia in trauma patients receiving massive transfusion](https://pubmed.ncbi.nlm.nih.gov/27083965/).
+- Byerly et al. (2020). *World J Surg*. [Transfusion-related hypocalcemia after trauma](https://pubmed.ncbi.nlm.nih.gov/32734451/).
 - Thode et al. (1983). *Scand J Clin Lab Invest Suppl*. [Relation between pH and ionized calcium in vitro and in vivo](https://pubmed.ncbi.nlm.nih.gov/6578581/).
 - Bolan et al. (2001). *Transfusion*. [Citrate, ionized calcium, and PTH during plateletpheresis](https://pubmed.ncbi.nlm.nih.gov/11552076/).
 - Ansari et al. (2025). *Anesthesiology*. [IV calcium PK during cesarean delivery](https://pubmed.ncbi.nlm.nih.gov/39361822/).
@@ -495,6 +498,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Huseby and Gumprecht (1981). *Chest*. [Hemodynamic effects of rapid bolus hypertonic sodium bicarbonate in dogs](https://pubmed.ncbi.nlm.nih.gov/7226933/).
 - Blumberg et al. (1988). *Am J Med*. [Effects of antihyperkalemic therapies including sodium bicarbonate in renal failure](https://pubmed.ncbi.nlm.nih.gov/3052050/).
 - Lu and Nightingale (2000). *Clin Pharmacokinet*. [Magnesium sulfate PK and toxicity thresholds in pre-eclampsia](https://pubmed.ncbi.nlm.nih.gov/10803454/).
+- Brookfield et al. (2016). *Am J Obstet Gynecol*. [Population pharmacokinetics of magnesium sulfate in pregnant women with and without preeclampsia](https://pubmed.ncbi.nlm.nih.gov/26767791/).
+- Du et al. (2019). *J Clin Pharmacol*. [Two-compartment population pharmacokinetics of magnesium sulfate in preeclampsia](https://pubmed.ncbi.nlm.nih.gov/30422321/).
 
 ## Glucose and insulin
 
@@ -570,7 +575,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Levraut et al. (1998). *Am J Respir Crit Care Med*. [Lactate distribution and impaired clearance in stable septic patients](https://pubmed.ncbi.nlm.nih.gov/9563714/).
 - Grip et al. (2015). *Clin Sci (Lond)*. [Whole-body and muscle lactate kinetics during epinephrine infusion](https://pubmed.ncbi.nlm.nih.gov/25828264/).
 - Zitek et al. (2018). *J Emerg Med*. [Serum lactate after 30 mL/kg of lactated Ringer's](https://pubmed.ncbi.nlm.nih.gov/30037514/).
-- Chioléro et al. (1993). *Am J Clin Nutr*. [Energy expenditure and substrate oxidation during sodium lactate infusion](https://pubmed.ncbi.nlm.nih.gov/8237873/).
+- Chioléro et al. (1993). *Am J Clin Nutr*. [Energy expenditure and substrate oxidation during sodium lactate infusion](https://pubmed.ncbi.nlm.nih.gov/8237864/).
 - Dash et al. (2016). *Eur J Appl Physiol*. [Hemoglobin dissociation curves across oxygen tension, temperature, pH, and PCO₂](https://pubmed.ncbi.nlm.nih.gov/26298270/).
 - Rees et al. (2010). *Eur J Appl Physiol*. [Plasma and red-cell acid-base chemistry with oxygen-dependent buffering](https://pubmed.ncbi.nlm.nih.gov/19841930/).
 - Figge et al. (2018). *J Crit Care*. [Albumin and phosphate charge in plasma acid-base chemistry](https://pubmed.ncbi.nlm.nih.gov/29080515/).
@@ -710,8 +715,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Nissinen et al. (2009). *Perfusion*. [Safe aortic cross-clamp and cardiopulmonary bypass time limits in adult cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/20007817/).
 - Al-Sarraf et al. (2011). *Int J Surg*. [Aortic cross-clamp duration and postoperative low cardiac output in cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/20965288/).
 - Buckberg (1995). *Ann Thorac Surg*. [Update on current techniques of myocardial protection](https://pubmed.ncbi.nlm.nih.gov/7677538/).
-- Ikonomidis et al. (1994). *Ann Thorac Surg*. [Safety and efficacy of retrograde warm blood cardioplegia](https://pubmed.ncbi.nlm.nih.gov/8302071/).
+- Ikonomidis et al. (1994). *J Thorac Cardiovasc Surg*. [Safety and efficacy of retrograde warm blood cardioplegia](https://pubmed.ncbi.nlm.nih.gov/8302071/).
 - Partington et al. (1989). *J Thorac Cardiovasc Surg*. [Regional myocardial distribution of antegrade versus retrograde cardioplegia](https://pubmed.ncbi.nlm.nih.gov/2927164/).
+- Allen et al. (1995). *J Thorac Cardiovasc Surg*. [Right ventricular perfusion and protection limits of retrograde cardioplegia](https://pubmed.ncbi.nlm.nih.gov/7776676/).
 - Sinard et al. (1991). *ASAIO Trans*. [Pressure-flow relationships and M-numbers of extracorporeal cannulas](https://pubmed.ncbi.nlm.nih.gov/1854554/).
 - Matte and del Nido (2012). *J Extra Corpor Technol*. [History and use of del Nido cardioplegia solution at Boston Children's Hospital](https://pubmed.ncbi.nlm.nih.gov/23198389/).
 - Ad et al. (2018). *J Thorac Cardiovasc Surg*. [Randomized trial of del Nido versus whole blood Buckberg cardioplegia in adults](https://pubmed.ncbi.nlm.nih.gov/29246552/).
@@ -723,6 +729,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Nitzschke et al. (2013). *Br J Anaesth*. [Sevoflurane plasma concentration during oxygenator delivery on CPB](https://pubmed.ncbi.nlm.nih.gov/23462192/).
 - Shekar et al. (2012). *Crit Care*. [Drug sequestration in whole-blood ECMO circuits](https://pubmed.ncbi.nlm.nih.gov/23068416/).
 - Morales Castro et al. (2025). *Ann Am Thorac Soc*. [Propofol and fentanyl PK/PD during venovenous ECMO](https://pubmed.ncbi.nlm.nih.gov/39383576/).
+- Lee et al. (2015). *Clin Toxicol (Phila)*. [Lipid emulsion agglutination and circuit thrombosis during extracorporeal life support](https://pubmed.ncbi.nlm.nih.gov/25634667/).
 
 ### Heparin, protamine, and hemostasis
 
@@ -736,6 +743,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Horrow (1985). *Anesth Analg*. [Review of protamine toxicity and hemodynamic reactions](https://pubmed.ncbi.nlm.nih.gov/3883848/).
 - Lowenstein et al. (1983). *Anesthesiology*. [Catastrophic pulmonary vasoconstriction during protamine reversal](https://pubmed.ncbi.nlm.nih.gov/6638558/).
 - Hiippala et al. (1995). *Anesth Analg*. [Hemostatic factors and replacement of major blood loss with plasma-poor red cell concentrates](https://pubmed.ncbi.nlm.nih.gov/7542432/).
+- Martini et al. (2005). *J Trauma*. [Independent and combined effects of acidosis and hypothermia on coagulation and bleeding in swine](https://pubmed.ncbi.nlm.nih.gov/15920416/).
+- Meng et al. (2003). *J Trauma*. [Effects of temperature and pH on coagulation factor activity and thrombin generation](https://pubmed.ncbi.nlm.nih.gov/14608161/).
+- Ternström et al. (2010). *Thromb Res*. [Plasma coagulation factors and platelet counts during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/20580414/).
+- Harker et al. (1980). *Blood*. [Mechanism of abnormal bleeding in patients undergoing cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/6448643/).
 
 ## Airway, thoracic, and embolic crises
 

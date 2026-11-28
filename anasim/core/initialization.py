@@ -5,8 +5,6 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from scipy.linalg import expm
-from scipy.optimize import minimize
 
 from anasim.patient.patient import Patient
 from anasim.patient.pd import BISModel, ClinicalResponseModel
@@ -22,6 +20,7 @@ from . import runtime as runtime_core
 from .constants import CMH2O_TO_MMHG
 from .drug_api import _tci_max_rate
 from .drug_registry import get_drug_spec
+from .numerics import expm, minimize_bounded
 from .state import AirwayType
 from .tci import TCIController, _discretize
 from .utils import clamp, clamp01
@@ -202,14 +201,14 @@ def _solve_startup_targets(
         )
 
     x0 = (sum(profile.primary_bounds) / 2.0, sum(profile.remi_bounds) / 2.0)
-    result = minimize(
+    sol_x = minimize_bounded(
         objective,
         x0,
         bounds=(profile.primary_bounds, profile.remi_bounds),
-        method="L-BFGS-B",
-        options={"ftol": 1e-14, "gtol": 1e-12},
+        ftol=1e-14,
+        gtol=1e-12,
     )
-    primary_load, opioid_ce = map(float, result.x)
+    primary_load, opioid_ce = map(float, sol_x)
     opioid_kwargs = (
         {"fentanyl_ce": opioid_ce} if profile.opioid_drug == "fentanyl" else {"remi_ce": opioid_ce}
     )

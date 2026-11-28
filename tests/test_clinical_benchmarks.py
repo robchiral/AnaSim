@@ -8,6 +8,7 @@ bounds so parameter changes cannot silently break clinical trial calibration.
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -1729,3 +1730,188 @@ def test_yassen_2007b_klotz_1988_lu_2000_barker_1989_guay_2009_reversals_magnesi
         step_simulation(mb_eng, 2.0, update_monitors=False)
         mb_eng.state.time += 2.0
     assert mb_eng.state.methb_pct < 12.0
+
+
+def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemostasis(engine_factory):
+    """Martini 2005 (porcine pH 7.1 +41% BT, 32 C +57% BT, 37 C lab PT unchanged), Meng 2003
+    (in vitro pH 7.0 -55/-70% enzyme activity, Q10 ~2), Ternstrom 2010 (n=57 membrane CPB
+    hemodilution -32% fibrinogen and -9 to -14% Hct-adjusted consumption), and Harker 1980
+    (n=31 CPB reversible platelet dysfunction corrected by fresh platelet transfusion)."""
+    from anasim.core.runtime import step_simulation
+    from anasim.physiology.coagulation import CoagulationModel
+
+    # Martini 2005 & Meng 2003: acidemia and hypothermia amplify bleeding multiplier without altering 37 C INR.
+    coag = CoagulationModel()
+    coag.sync_hemostasis(temp_c=37.0, ph=7.40, ionized_calcium_mmol_l=1.20)
+    inr_base = coag.state.inr
+    mult_base = coag.state.bleeding_multiplier
+    coag.sync_hemostasis(temp_c=37.0, ph=7.55, ionized_calcium_mmol_l=1.20)
+    assert coag.state.bleeding_multiplier == pytest.approx(mult_base, abs=1e-9)
+    coag.sync_hemostasis(temp_c=37.0, ph=7.10, ionized_calcium_mmol_l=1.20)
+    mult_acid = coag.state.bleeding_multiplier
+    assert coag.state.inr == pytest.approx(inr_base, abs=1e-9)
+    assert mult_acid >= mult_base + 0.22
+    coag.sync_hemostasis(temp_c=33.0, ph=7.40, ionized_calcium_mmol_l=1.20)
+    mult_33 = coag.state.bleeding_multiplier
+    coag.sync_hemostasis(temp_c=26.0, ph=7.40, ionized_calcium_mmol_l=1.20)
+    mult_26 = coag.state.bleeding_multiplier
+    assert mult_26 > mult_33 > mult_base
+    coag.sync_hemostasis(temp_c=32.0, ph=7.10, ionized_calcium_mmol_l=0.75)
+    assert coag.state.bleeding_multiplier > mult_acid + 0.25
+    assert coag.state.inr == pytest.approx(inr_base, abs=1e-9)
+
+    # Ternstrom 2010 & Harker 1980: CPB crystalloid prime hemodilutes fibrinogen/platelets,
+    # 60 min CPB adds mild consumption + reversible platelet dysfunction, and platelets dilute dysfunction.
+    cpb = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=41),
+        start=True, age=62.0, weight=75.0, height=175.0, sex="male",
+    )
+    fib0 = cpb.state.fibrinogen_g_l
+    plt0 = cpb.state.platelets_10e9_l
+    cpb.give_drug_bolus("heparin", 22500.0)
+    cpb.step(10.0)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, water_target_c=34.0)
+    assert 0.62 * fib0 <= cpb.state.fibrinogen_g_l <= 0.78 * fib0
+    assert 0.72 * plt0 <= cpb.state.platelets_10e9_l <= 0.86 * plt0
+    fib_prime = cpb.state.fibrinogen_g_l
+    plt_prime = cpb.state.platelets_10e9_l
+
+    for _ in range(1800):  # 60 min CPB
+        step_simulation(cpb, 2.0, update_monitors=False)
+        cpb.state.time += 2.0
+    assert cpb.state.fibrinogen_g_l < fib_prime * 0.96
+    assert cpb.state.platelets_10e9_l < plt_prime * 0.97
+    dys_cpb = cpb.coagulation.state.cpb_platelet_dysfunction
+    assert 0.35 <= dys_cpb <= 0.65
+
+    cpb.stop_extracorporeal(reinfuse=True)
+    cpb_plt = copy.deepcopy(cpb)
+    cpb_plt.blood_infusion_rate_ml_min = 300.0
+    cpb_plt.give_platelets(500.0)
+    for _ in range(120):
+        step_simulation(cpb_plt, 1.0, update_monitors=False)
+        cpb_plt.state.time += 1.0
+    assert cpb_plt.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.78
+
+    for _ in range(1800):  # 60 min post-CPB natural platelet recovery
+        step_simulation(cpb, 2.0, update_monitors=False)
+        cpb.state.time += 2.0
+    assert cpb.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.55
+
+
+def test_brookfield_2016_du_2019_hughes_1975_allen_1995_ikonomidis_1994_schumacker_1987_lee_2015(engine_factory):
+    """Brookfield 2016 & Du 2019 (pregnancy hyperfiltration vs preeclamptic MgSO4 clearance),
+    Hughes 1975 (symmetric metabolic acid-base pacing threshold rise), Allen 1995 & Ikonomidis 1994
+    (retrograde RV coverage, warm flow floor <40 mmHg, combined antegrade+retrograde, hot-shot),
+    Schumacker 1987 & Valeri 1971 (preserved critical O2ER under low-2,3-DPG P50 shift), and
+    Lee 2015 (non-blocking lipid-on-extracorporeal clinical advisory)."""
+    from anasim.core.runtime import step_simulation
+    from anasim.extracorporeal.cardioplegia import CardioplegiaController
+    from anasim.physiology.pacing import CardiacPacemaker
+    from anasim.web import WebSession
+
+    # Brookfield 2016 & Du 2019: 4 g load + 2 g/h MgSO4 reaches lower concentration in healthy
+    # term pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35).
+    mg_3h: dict[float, float] = {}
+    mg_18h: dict[float, float] = {}
+    rate_mmol_min = (2.0 * 4.057) / 60.0
+    for rf in (1.0, 0.65, 0.35):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+            start=True, age=29.0, weight=72.0, height=161.0, sex="female",
+            gestational_age_weeks=38.0, renal_function=rf,
+        )
+        eng.give_magnesium_sulfate(4.0)
+        eng.set_magnesium_infusion(2.0)
+        for _ in range(5400):  # 3 h full-engine check (within dt <= 2.0 s)
+            step_simulation(eng, 2.0, update_monitors=False)
+            eng.state.time += 2.0
+        mg_3h[rf] = eng.state.magnesium
+        # Advance FluidBalance another 15 h (to 18 h near steady state) matching Brookfield 2016 & Du 2019.
+        fb = eng.hemo.fluids
+        for _ in range(15 * 60):
+            fb.give_magnesium_sulfate(rate_mmol_min, circulation=1.0, bolus_push_s=0.0)
+            fb.step(
+                60.0,
+                ph=7.40,
+                paco2=32.0,
+                resting_paco2=32.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=1.0,
+                hepatic_function=1.0,
+                oxygen_supply=1.0,
+                epinephrine=0.0,
+            )
+        mg_18h[rf] = fb.serum_magnesium()
+    assert 1.70 <= mg_3h[1.0] <= 1.95
+    assert mg_3h[0.65] > mg_3h[1.0] + 0.15
+    assert mg_3h[0.35] > mg_3h[0.65] + 0.15
+    assert 2.00 <= mg_18h[1.0] <= 2.30
+    assert 2.60 <= mg_18h[0.65] <= 3.10
+    assert mg_18h[0.35] >= 3.55
+
+    # Hughes 1975: metabolic acidosis and alkalosis (BE +-15 mEq/L) raise pacing threshold symmetrically.
+    pacer = CardiacPacemaker(bmi=24.0)
+    pacer.configure(mode="vvi", route="epicardial", rate_bpm=70.0, output_ma=10.0)
+    th_0 = pacer.capture_threshold_ma(base_excess=0.0)
+    th_acid = pacer.capture_threshold_ma(base_excess=-15.0)
+    th_alk = pacer.capture_threshold_ma(base_excess=+15.0)
+    assert th_acid == pytest.approx(th_alk, rel=1e-6)
+    assert th_acid == pytest.approx(th_0 * 1.40, rel=0.02)
+
+    # Allen 1995, Ikonomidis 1994, Partington 1989: retrograde cardioplegia RV/flow/hot-shot dynamics.
+    def _run_cpg(route: str, *, temp_c: float, flow: float, phase: str = "induction", pre_ante: bool = False):
+        ctrl = CardioplegiaController()
+        if pre_ante:
+            ctrl.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=500.0, flow_ml_min=250.0, temp_c=8.0)
+            for _ in range(120):
+                ctrl.step(1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.2, patient_mg_mmol_l=0.9)
+        ctrl.start_dose("buckberg", route=route, phase=phase, volume_ml=1000.0, flow_ml_min=flow, temp_c=temp_c)
+        peak_cs = 0.0
+        hot_boost = 0.0
+        for _ in range(600):
+            out = ctrl.step(1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.2, patient_mg_mmol_l=0.9)
+            peak_cs = max(peak_cs, out.coronary_sinus_pressure_mmhg)
+            hot_boost += out.hot_shot_energy_boost
+            if not ctrl.active_infusion:
+                break
+        return ctrl.protection, peak_cs, hot_boost
+
+    prot_ret_only, cs_cold_250, _ = _run_cpg("retrograde", temp_c=8.0, flow=250.0)
+    prot_combined, _, _ = _run_cpg("retrograde", temp_c=8.0, flow=250.0, pre_ante=True)
+    prot_warm_low, cs_warm_low, _ = _run_cpg("retrograde", temp_c=37.0, flow=75.0)
+    prot_warm_250, cs_warm_250, _ = _run_cpg("retrograde", temp_c=37.0, flow=250.0)
+    _, _, boost_ant = _run_cpg("antegrade", temp_c=37.0, flow=200.0, phase="hot_shot")
+    _, _, boost_ret = _run_cpg("retrograde", temp_c=37.0, flow=200.0, phase="hot_shot")
+    assert cs_cold_250 <= 40.0
+    assert cs_warm_low < cs_warm_250 < 35.0
+    assert prot_combined > prot_ret_only + 0.05
+    assert prot_warm_250 > prot_warm_low + 0.12
+    assert boost_ant > boost_ret + 0.05
+
+    # Schumacker 1987 & Valeri 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing critical O2ER
+    # or producing endogenous hypoxic lactic acidosis (total lactate reflects exogenous SAGM supernatant).
+    fresh_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    aged_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    for eng, age_d in ((fresh_eng, 1.0), (aged_eng, 35.0)):
+        eng.blood_infusion_rate_ml_min = 300.0
+        eng.hemo.add_volume(-1500.0)
+        eng.give_blood(1500.0, storage_days=age_d)
+        for _ in range(360):
+            step_simulation(eng, 1.0, update_monitors=False)
+            eng.state.time += 1.0
+    assert aged_eng.state.rbc_23dpg_fraction < 0.72
+    assert aged_eng.resp._blood_po2[2] < fresh_eng.resp._blood_po2[2] - 1.0
+    assert aged_eng.resp.oxygen_supply_fraction == pytest.approx(1.0, abs=1e-6)
+    assert aged_eng.lactate.excess_endogenous_mmol_l <= fresh_eng.lactate.excess_endogenous_mmol_l + 0.05
+
+    # Lee 2015: 20% lipid bolus or infusion on active VA-ECMO emits non-blocking lipid_on_extracorporeal advisory.
+    sess = WebSession({"age": 45, "weight": 75, "height": 175, "sex": "male", "mode": "steady_state"})
+    sess.command("extracorporeal_start", json.dumps({"mode": "va_ecmo", "blood_flow": 4.0, "sweep_gas": 3.0}))
+    bolus_res = json.loads(sess.command("fluid", json.dumps({"kind": "lipid", "volume_ml": 100.0})))
+    assert bolus_res["feedback"]["code"] == "lipid_on_extracorporeal"
+    assert bolus_res["feedback"]["level"] == "warning"
+    rate_res = json.loads(sess.command("lipid_rate", json.dumps({"ml_min": 15.0})))
+    assert rate_res["feedback"]["code"] == "lipid_on_extracorporeal"
+

@@ -110,7 +110,7 @@ its clinical actions.
 | Midazolam | Albrecht 1999, with age-dependent distribution and effect-site equilibration; clearance scales with hepatic function |
 | Etomidate | Arden 1986, with age-dependent central volume and clearance; clearance scales with hepatic function (Van Hamme 1978) |
 | Ketamine | Kamp 2020, with hepatic clearance scaling, a cardiac-output effect site (S-ketamine equilibration in Kamp 2021 applied to racemic ketamine), and a faster calibrated heart-rate effect site |
-| Lidocaine, bupivacaine, and ropivacaine | Lidocaine uses Foong 2025 (cirrhosis enlarges volumes and lowers hepatic clearance; Thomson 1973). Bupivacaine and ropivacaine use the Olofsen 2008 arterial three-compartment model (consistent with Burm 1987, 1994, Lee 1989, and Emanuelsson 1997) with biphasic epidural absorption pools slowed by co-administered epinephrine |
+| Lidocaine, bupivacaine, and ropivacaine | Lidocaine uses Foong 2025 (cirrhosis enlarges volumes and lowers hepatic clearance; Thomson 1973). Bupivacaine and ropivacaine use the Olofsen 2008 arterial three-compartment model with age-dependent volumes and clearance (consistent with Burm 1987, 1994, Lee 1989, and Emanuelsson 1997) and biphasic epidural absorption pools slowed by co-administered epinephrine |
 | Naloxone, flumazenil, and methylene blue | Naloxone uses the Yassen 2007b arterial two-compartment model (consistent with Ngai 1976 and Dowling 2008); flumazenil uses a two-compartment model anchored to Roncari 1986 and Klotz and Kanto 1988; methylene blue uses a calibrated two-compartment model for erythrocyte methemoglobin reduction |
 | Amiodarone | Korth-Bradley 1996, with hepatic clearance scaling and separate effect sites for bolus vasodilation, contractility and rhythm conversion, and sinus slowing |
 | Rocuronium | Kleijn 2011, scaled toward ideal body weight in obesity (Meyhoff 2009); cirrhosis enlarges early distribution volumes (Khuenl-Brady and Sparr 1996; Magorian 1995) and lowers clearance (van Miert 1997), scaled with hepatic function |
@@ -330,7 +330,7 @@ more resistant to rocuronium and recover earlier than the adductor pollicis
 (Cantineau 1994a; Plaud 1995; Dhonneur 1999), with faster laryngeal
 equilibration modeled after Plaud 1995. Spontaneous breathing and vital capacity
 therefore recover before full TOF recovery, while upper-airway inspiratory flow
-remains impaired until TOF nears normal (Eikermann 2003). Residual block lowers pharyngeal dilator tone and raises upper-airway closing
+remains impaired until TOF nears normal (Eikermann 2003). Residual neuromuscular block and severe hypermagnesemia lower pharyngeal dilator tone and raise upper-airway closing
 pressure (Herbstreit 2009), making collapse more likely under hypnotics; as a
 simulator calibration, severe weakness causes upper-airway collapse even when
 awake. Depolarizing and nondepolarizing blocks share the same
@@ -872,21 +872,26 @@ Compressions can continue while charging, and disarming or changing energy
 cancels a charge or pending synchronized shock.
 
 [Temporary cardiac pacing](../anasim/physiology/pacing.py) supports
-transcutaneous (0 to 200 mA) and epicardial (0 to 25 mA) delivery across demand
-(`VVI`, `AAI`, `DDD`) and asynchronous (`VOO`, `DOO`) modes from 30 to 180 bpm
-(Zoll 1985; Hogue 1996). Electrical capture requires current above a threshold
-that rises with BMI for transcutaneous pads and with myocardial ischemia,
-hypoxia, hyperkalemia, local anesthetic sodium-channel block, hypermagnesemia,
-and hypothermia; pacing does not capture VF, VT, or energy-depleted arrest, and
-asynchronous spikes during an organized intrinsic rhythm carry R-on-T VF risk.
-Ventricular-only modes (`VVI`, `VOO`) sacrifice atrial kick and lower stroke
-volume relative to atrioventricular-synchronous modes (`AAI`, `DDD`, `DOO`),
-especially at normal or low filling pressures (Greenberg 1979). Without
-adrenergic stimulation, paced cardiac output flattens above roughly 100 to 120
-bpm and declines at very high rates as stroke volume falls with shorter
-diastolic filling (Ross 1965; Tweed 1972). Unsedated transcutaneous pacing adds
-sympathetic discomfort stress, and ECG traces render pacing spikes with wide
-paced ventricular QRS complexes during `VVI`/`VOO`/`DDD`/`DOO` capture.
+transcutaneous ventricular pacing (`VVI`, `VOO`; 0 to 200 mA) and epicardial
+single- or dual-chamber pacing (`VVI`, `VOO`, `AAI`, `DDD`, `DOO`; 0 to 25 mA)
+from 30 to 180 bpm (Zoll 1985; Hogue 1996). Electrical capture requires current
+above a threshold that rises with BMI for transcutaneous pads and with
+myocardial ischemia, hypoxia, hyperkalemia, local anesthetic sodium-channel
+block, hypermagnesemia, hypothermia, and metabolic acid-base shifts (Hughes
+1975); pacing does not capture VF, VT, or
+energy-depleted arrest, and asynchronous spikes during an organized intrinsic
+rhythm carry R-on-T VF risk (except dual-chamber `DOO` overdrive well above the
+native sinus rate). Ventricular-only modes (`VVI`, `VOO`) sacrifice atrial kick
+and lower stroke volume relative to atrioventricular-synchronous modes (`AAI`,
+`DDD`, `DOO`), especially at normal or low filling pressures (Greenberg 1979),
+without double-counting atrial-kick loss during atrial fibrillation. Fixed-rate
+capture engages arterial baroreflex vascular regulation, and without adrenergic
+stimulation paced cardiac output flattens above roughly 100 to 120 bpm and
+declines at very high rates as stroke volume falls with shorter diastolic
+filling (Ross 1965; Tweed 1972). Unsedated transcutaneous pacing adds
+sympathetic discomfort stress, and ECG traces render discrete pacing spikes
+with wide paced ventricular QRS complexes and blanked automated ST analysis
+during ventricular capture.
 
 ### Ventricular arrhythmias
 
@@ -1036,8 +1041,10 @@ hyperchloremic metabolic acidosis, whereas lactated Ringer's does not
 from 1 to 42 days (default 21 days), interpolating supernatant potassium,
 lactate, glucose, pH, and PCO₂ across the SAGM storage trajectory (Rabcuka 2025)
 while depleting red-cell 2,3-DPG over storage (Bennett-Guerrero 2007) to
-left-shift oxyhemoglobin P₅₀ (Dash 2016) until in-vivo regeneration recovers
-over hours. Older packed red cells therefore deliver larger potassium, lactate,
+left-shift oxyhemoglobin P₅₀ (Dash 2016) and lower mixed venous PO₂ without
+reducing critical systemic oxygen extraction or resting oxygen uptake
+(Schumacker 1987; Valeri and Collins 1971) until in-vivo regeneration recovers
+over hours (Valeri and Collins 1971). Older packed red cells therefore deliver larger potassium, lactate,
 and acid loads alongside higher oxygen affinity than fresh units. Fresh frozen plasma, platelets, and cryoprecipitate carry roughly four times the
 citrate load per unit of additive-solution packed red cells (~19 to 20 mmol/L
 citrate; Ewalenko 1986; Dzik and Kirkley 1988), driving deeper hypocalcemia
@@ -1091,9 +1098,11 @@ gone roughly 30 minutes after infusion start (Ansari 2025). Shed blood removes
 calcium, and calcium lost to dilution or bound by citrate is not replaced by
 endogenous stores within a session (consistent with progressive ionized calcium
 falls during citrate apheresis in Bolan 2001). Electroneutral intravenous magnesium sulfate (1 g heptahydrate = 4.057 mmol
-Mg²⁺) follows a two-compartment renal-elimination model anchored to pre-eclampsia
-pharmacokinetics (Lu and Nightingale 2000), accumulating during oliguria or renal
-impairment without altering strong ion difference. Therapeutic hypermagnesemia
+Mg²⁺) follows a two-compartment renal-elimination model anchored to obstetric
+and pre-eclampsia pharmacokinetics (Lu and Nightingale 2000; Brookfield 2016;
+Du 2019), reflecting gestational hyperfiltration in healthy pregnancy and
+accumulating during oliguria or renal impairment without altering strong ion
+difference. Therapeutic hypermagnesemia
 potentiates nondepolarizing neuromuscular blockade (calibrated in
 [`nmba.py`](../anasim/patient/pd/nmba.py)), while severe hypermagnesemia produces
 presynaptic muscle weakness and respiratory paralysis above 5 mmol/L,
@@ -1396,8 +1405,10 @@ expiratory flow enough to cause gas trapping and intrinsic PEEP. Epinephrine
 reverses bronchospasm via beta-2 receptors (antagonized by labetalol), while
 sevoflurane and ketamine provide partial bronchodilation.
 
-[Lung aeration](../anasim/physiology/lung.py) depends on pressure history, with
-recruitment and collapse changing gas volume, shunt, and compliance. Two
+[Lung aeration](../anasim/physiology/lung.py) depends on transpulmonary pressure
+history (scaled inversely by chest-wall stiffness so abdominal insufflation or
+chest-wall rigidity does not spuriously reopen airways), with recruitment and
+collapse changing gas volume, shunt, and compliance. Two
 separate mechanisms govern pressure-dependent mechanics and gas exchange: a
 high-pressure dense-atelectasis pool whose CT reopening requires inflation
 pressures near 31 to 40 cmH₂O (Brismar 1985; Rothen 1993, 1999) and drives true
@@ -1512,12 +1523,16 @@ below 45 psig while preserving cylinder gas whenever the wall pipeline is
 intact. Oxygen pressure below the 25 psig fail-safe threshold shuts off nitrous oxide
 delivery and scales oxygen flow down to zero.
 
-Pneumatic bellows ventilators consume drive gas equal to delivered minute
-ventilation plus internal circuit-bellows compression volume (Szpisjak 2008),
-selectable across oxygen drive (`o2`, which switches automatically to air if
-oxygen fails), oxygen-only drive (`o2_only`, which stops on oxygen loss), air
-drive (`air`, with oxygen fallback), or electric drive (`electric`, which
-consumes no drive gas). Opening an oxygen E-cylinder during wall oxygen failure
+Pneumatic bellows ventilators consume drive gas equal to delivered supported
+minute ventilation across mandatory and patient-triggered breaths (`VCV`, `PCV`,
+`PCV-VG`, `SIMV`, `PSV`) plus internal circuit-bellows compression volume
+(Szpisjak 2008), selectable across oxygen drive (`o2`, which switches
+automatically to air if oxygen fails), oxygen-only drive (`o2_only`, which stops
+on oxygen loss), air drive (`air`, with oxygen fallback), or electric drive
+(`electric`, which consumes no drive gas). When pneumatic drive gas is lost, the
+stalled ventilator stops positive-pressure delivery, circuit leak venting, and
+mask airway splinting until drive gas is restored or manual bagging is started.
+Opening an oxygen E-cylinder during wall oxygen failure
 therefore depletes faster under pneumatic oxygen-driven ventilation or high
 fresh gas flow than under manual bagging or electric drive. Separate
 source-pressure alarms flag pipeline failure (`O2Pipeline`, `AirPipeline`,
@@ -1802,7 +1817,7 @@ Karagiannidis 2017).
 - **VA ECMO** diverts venous blood in parallel into the arterial tree,
   separating native LV output, pulmonary flow, and pump flow (simulation of
   Donker 2019), with closed-circuit VV and VA drainage bounded by available
-  venous return volume. Higher retrograde flow raises aortic afterload, reduces
+  venous return volume and venous cannula conductance. Higher retrograde flow raises aortic afterload, reduces
   native stroke volume (porcine data of Ostadal 2015), and elevates left atrial
   pressure unless relieved by lower pump flow (Aissaoui 2012), LV venting,
   inotropes, or volume unloading (Donker 2019). In peripheral femoral VA ECMO,
@@ -1835,13 +1850,16 @@ Karagiannidis 2017).
   Nido 1:4 blood:crystalloid (~24 mEq/L K⁺, ~7.3 mmol/L Mg²⁺, ~98 mg/L
   lidocaine, mannitol, 60 to 75 min single-dose protection; Matte and del Nido
   2012; Ad 2018), plus terminal warm reperfusion ("hot-shot") doses. Delivered
-  infusions transfer net potassium, magnesium, crystalloid hemodilution,
+  infusions use calcium- and lactate-free crystalloid bases, transfer net potassium, magnesium, crystalloid hemodilution,
   lidocaine, and thermal cooling into the patient and circuit, track myocardial
   temperature and protection decay toward electrical breakthrough if redosing is
   overdue, and distinguish antegrade aortic-root delivery (impaired myocardial
   coverage behind severe coronary stenosis) from retrograde coronary-sinus
-  delivery (bypassing epicardial stenoses with a 40 mmHg coronary-sinus
-  pressure alarm, `CSPressure`; Partington 1989; Ikonomidis 1994; Nissinen 2009;
+  delivery (bypassing epicardial stenoses but underperfusing the right
+  ventricular free wall unless paired with antegrade delivery, requiring flows
+  of at least 200 mL/min during warm delivery within the 40 mmHg coronary-sinus
+  pressure alarm, `CSPressure`, and losing effective coverage from shunting
+  above 60 mmHg; Partington 1989; Ikonomidis 1994; Allen 1995; Nissinen 2009;
   Al-Sarraf 2011).
 
 Circuit priming expands central volume and dilutes albumin, raising propofol's
@@ -1852,10 +1870,12 @@ electrocerebral silence (calibrated from Stecker 2001, rather than applying the
 mild-cooling slope of Mathew 2001 above 34 °C). Sevoflurane transfers rapidly
 across microporous polypropylene CPB oxygenators and minimally across
 plasma-tight polymethylpentene membranes (minimized CPB comparison in Prasser
-2008, extended to ECMO), while lipophilic drugs undergo saturable, passivating
-circuit
+2008, extended to ECMO), while lipophilic drugs (including propofol, fentanyl,
+midazolam, bupivacaine, and ropivacaine) undergo saturable, passivating circuit
 sequestration that spares morphine (ex vivo data of Shekar 2012; clinical VV
-ECMO study of Morales Castro 2025).
+ECMO study of Morales Castro 2025). Administering 20% lipid emulsion during
+active ECMO or CPB raises a non-blocking clinical advisory for oxygenator
+fouling and circuit thrombosis risk (Lee 2015).
 
 ### Heparin, protamine, ACT, and dilutional hemostasis
 
@@ -1884,14 +1904,22 @@ Major blood loss replaced with crystalloid, colloid, or packed red cells also
 washes out plasma fibrinogen, clotting factors, and platelets along first-order
 depletion curves anchored to Hiippala 1995 (critical fibrinogen below 1.0 g/L
 near 142% blood-volume loss, preceding clotting-factor and platelet depletion
-above 200% loss). Plasma fibrinogen, platelet count, composite clotting-factor
+above 200% loss). Extracorporeal circuit primes, reservoir crystalloid, and
+crystalloid cardioplegia hemodilute fibrinogen, factors, and platelets by mass,
+while active CPB adds mild ongoing consumption and transient reversible
+platelet dysfunction that recovers over hours after weaning or dilutes
+immediately with fresh platelet transfusion (Ternström 2010; Harker 1980).
+Plasma fibrinogen, platelet count, composite clotting-factor
 activity, and derived INR can be sampled through a 2-minute laboratory
-coagulation panel in the Labs tab. Targeted component replacement restores
-deficit-specific pools (FFP for clotting factors and modest fibrinogen,
-platelets for thrombocytopenia, cryoprecipitate for concentrated fibrinogen).
-Therapeutic anticoagulation, dilutional coagulopathy, hypothermia below 35.5 °C,
-and hypocalcemia below 0.90 mmol/L (Giancarelli 2016; Byerly 2020) each amplify
-active surgical hemorrhage.
+coagulation panel in the Labs tab. Targeted component replacement mixes by mass
+against pre-infusion plasma volume once circulating (FFP for clotting factors
+and modest fibrinogen with refrigerated 6 °C cooling if unwarmed, platelets for
+thrombocytopenia with baseline dilution, and cryoprecipitate for concentrated
+fibrinogen without altering PT/INR). Therapeutic anticoagulation, dilutional
+coagulopathy, transient CPB platelet dysfunction, hypothermia below 35.5 °C
+(continuing below 32 °C), acidemia below pH 7.35, and hypocalcemia below
+0.90 mmol/L (Martini 2005; Meng 2003; Giancarelli 2016; Byerly 2020) each
+amplify active surgical hemorrhage without shifting the 37 °C laboratory INR.
 
 ## Airway, thoracic, and embolic crises
 

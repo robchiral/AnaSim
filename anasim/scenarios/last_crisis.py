@@ -6,6 +6,7 @@ from anasim.core.action_log import (
     ACTION_FLUID,
     ACTION_INFUSION_RATE,
     ACTION_LIPID_INFUSION,
+    ACTION_TCI_TARGET,
 )
 from anasim.core.monitors import display_int
 from anasim.core.state import AirwayType
@@ -91,7 +92,8 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         "last_crisis", ACTION_DRUG_BOLUS, labels=("vaso", "esmolol", "labetalol", "lidocaine", "flumazenil"),
     )
     infusions = engine.actions.since_event(
-        "last_crisis", ACTION_INFUSION_RATE, labels=("vaso", "esmolol", "lidocaine", "flumazenil"),
+        "last_crisis", ACTION_INFUSION_RATE, ACTION_TCI_TARGET,
+        labels=("vaso", "esmolol", "lidocaine", "flumazenil"),
     )
     if any(r.amount > 0.0 for r in (*boluses, *infusions)):
         return False

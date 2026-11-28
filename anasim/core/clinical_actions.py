@@ -13,6 +13,7 @@ from anasim.patient.pd.anesthesia import (
     PROPOFOL_LOC_TRANSFER,
     hypothermia_narcosis_fraction,
 )
+from anasim.patient.pd.nmba import magnesium_muscle_strength
 
 from .projection import (
     cardiovascular_hypnotic_ce,
@@ -188,7 +189,8 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     reasons = []
     if engine.resp.state.apnea:
         reasons.append("the patient is apneic")
-    if min(engine.state.tof, 100.0 * nmba_twitch_fraction(engine)) < 90.0:
+    mg_strength = magnesium_muscle_strength(engine.hemo.effective_magnesium)
+    if min(engine.state.tof, 100.0 * nmba_twitch_fraction(engine), 100.0 * mg_strength) < 90.0:
         reasons.append("neuromuscular recovery is incomplete")
     if unconscious >= 0.20 and extub_tol < 0.65:
         reasons.append("airway reflexes are reactive (Stage II)")
@@ -291,6 +293,11 @@ def check_drug_administration(
         return ActionFeedback(
             "protamine_on_bypass",
             "Protamine given during active extracorporeal circulation risks catastrophic circuit thrombosis.",
+        )
+    if key == "lipid" and engine.extracorporeal.is_active:
+        return ActionFeedback(
+            "lipid_on_extracorporeal",
+            "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis; prefer a separate IV line and monitor circuit pressures and ACT.",
         )
     if key == "insulin":
         if engine.glucose.arterial_glucose_mg_dl < 70.0:

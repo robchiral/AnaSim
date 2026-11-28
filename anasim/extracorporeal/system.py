@@ -13,6 +13,7 @@ from .cardioplegia import (
     CORONARY_SINUS_HIGH_MMHG,
     DEFAULT_ARTERIAL_CANNULA_FR,
     DEFAULT_VENOUS_CANNULA_FR,
+    VENOUS_CANNULA_M,
     CardioplegiaController,
     CardioplegiaStepOutput,
     cannula_m_number,
@@ -366,7 +367,7 @@ class ExtracorporealSystem:
         patient_blood_volume_ml: float,
         min_patient_blood_volume_ml: float = 500.0,
     ) -> float:
-        """Limit closed-circuit VV/VA ECMO pump flow when venous drainage collapses in severe hypovolemia."""
+        """Limit closed-circuit VV/VA ECMO pump flow for hypovolemia and venous cannula suction."""
         st = self.state
         if not self.is_active or self.is_cpb:
             return st.blood_flow_l_min if self.is_active else 0.0
@@ -374,7 +375,12 @@ class ExtracorporealSystem:
         vol_gate = clamp01(vol_margin / 500.0)
         stress_gate = clamp01(max(0.0, patient_stressed_vol_ml) / 200.0)
         drain_gate = min(vol_gate, stress_gate)
-        st.blood_flow_l_min = st.target_blood_flow_l_min * drain_gate
+        # Active centrifugal suction drainage ceiling scales with Sinard venous cannula conductance
+        # (6.0 L/min at 24 Fr -> ~3.8 L/min at 20 Fr before venous chatter/suction limit).
+        m_ref = cannula_m_number(24, VENOUS_CANNULA_M)
+        m_cur = cannula_m_number(st.venous_cannula_fr, VENOUS_CANNULA_M)
+        cannula_cap_l_min = min(8.0, 6.0 * (10.0 ** ((m_ref - m_cur) / 1.75)))
+        st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min) * drain_gate
         st.venous_drainage_l_min = st.blood_flow_l_min
         if self.is_va:
             st.effective_blood_flow_l_min = st.blood_flow_l_min
@@ -494,6 +500,9 @@ class ExtracorporealSystem:
             self.cardioplegia.stop_infusion()
             self.cardioplegia.manual_arrest_hold = False
             self.cardioplegia.breakthrough = False
+            self.cardioplegia.doses_this_clamp = 0
+            self.cardioplegia.had_antegrade_this_clamp = False
+            self.cardioplegia.had_retrograde_this_clamp = False
             self._sync_cardioplegia_state()
 
     def set_cardioplegia_arrest(self, arrested: bool) -> None:
@@ -668,6 +677,8 @@ class ExtracorporealSystem:
         pco2_v_guess: float = 46.0,
         ph_v_guess: float = 7.36,
         po2_v_guess: float = 40.0,
+        dpg_fraction: float = 1.0,
+        methb_fraction: float = 0.0,
     ) -> OxygenatorPassResult | None:
         """Advance oxygenator gas transfer and update telemetry."""
         st = self.state
@@ -692,6 +703,8 @@ class ExtracorporealSystem:
                 pco2_v_guess=pco2_v_guess,
                 ph_v_guess=ph_v_guess,
                 po2_v_guess=po2_v_guess,
+                dpg_fraction=dpg_fraction,
+                methb_fraction=methb_fraction,
             )
             st.recirculation_fraction = recirc
             st.effective_blood_flow_l_min = st.blood_flow_l_min * (1.0 - recirc)
@@ -711,6 +724,8 @@ class ExtracorporealSystem:
                 pco2_in_guess=pco2_v_guess,
                 ph_in_guess=ph_v_guess,
                 po2_in_guess=po2_v_guess,
+                dpg_fraction=dpg_fraction,
+                methb_fraction=methb_fraction,
             )
             st.recirculation_fraction = 0.0
             st.effective_blood_flow_l_min = st.blood_flow_l_min

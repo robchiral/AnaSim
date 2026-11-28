@@ -400,12 +400,20 @@ export class Controls {
   syncGasSupply(gs) {
     const module = $("gas-supply-module");
     if (!module || !gs) return;
+    const o2Avail = gs.o2_available ?? (gs.o2_pipeline || gs.o2_source === "cylinder");
+    const airAvail = gs.air_available ?? (gs.air_pipeline || gs.air_source === "cylinder");
+    const n2oAvail = gs.n2o_available ?? (gs.n2o_pipeline || gs.n2o_source === "cylinder");
+    const o2PipeOk = gs.o2_pipeline && (gs.o2_pipeline_psig ?? 50) >= 25;
     const summary = $("gas-supply-summary");
     if (summary) {
       const tags = [];
-      if (!gs.o2_pipeline) tags.push(gs.o2_source === "cylinder" ? "O₂ cyl" : "O₂ lost");
-      if (!gs.air_pipeline) tags.push("Air lost");
-      if (!gs.n2o_pipeline) tags.push("N₂O lost");
+      if (!o2PipeOk) tags.push(gs.o2_source === "cylinder" && o2Avail ? "O₂ cyl" : "O₂ lost");
+      if (!gs.air_pipeline || (gs.air_pipeline_psig ?? 50) < 25) {
+        tags.push(gs.air_source === "cylinder" && airAvail ? "Air cyl" : "Air lost");
+      }
+      if (!gs.n2o_pipeline || (gs.n2o_pipeline_psig ?? 50) < 25) {
+        tags.push(gs.n2o_source === "cylinder" && n2oAvail ? "N₂O cyl" : "N₂O lost");
+      }
       if (!gs.vent_drive_available) tags.push("Drive lost");
       summary.hidden = tags.length === 0;
       setText(summary, tags.join(" · "));
@@ -415,12 +423,14 @@ export class Controls {
       const parts = [
         `O₂ Pipe ${Math.round(gs.o2_pipeline_psig ?? 0)} psig`,
         `Cyl ${Math.round(gs.o2_cylinder_psig ?? 0)} psig (${Math.round(gs.o2_cylinder_l ?? 0)} L)`,
-        `Air ${Math.round(gs.air_pipeline_psig ?? 0)}`,
-        `N₂O ${Math.round(gs.n2o_pipeline_psig ?? 0)}`,
+        `Air ${Math.round(gs.air_pipeline_psig ?? 0)}`
+          + (gs.air_cylinder_open ? ` / cyl ${Math.round(gs.air_cylinder_psig ?? 0)} psig` : ""),
+        `N₂O ${Math.round(gs.n2o_pipeline_psig ?? 0)}`
+          + (gs.n2o_cylinder_open ? ` / cyl ${Math.round(gs.n2o_cylinder_psig ?? 0)} psig` : ""),
       ];
       if ((gs.vent_drive_l_min ?? 0) > 0) parts.push(`Drive ${gs.vent_drive_l_min.toFixed(1)} L/min`);
       setText(readout, parts.join(" · "));
-      readout.className = "ecmo-readout" + ((!gs.o2_pipeline || !gs.vent_drive_available) ? " bad" : "");
+      readout.className = "ecmo-readout" + ((!o2PipeOk || !o2Avail || !gs.vent_drive_available) ? " bad" : "");
     }
     const drive = $("c-vent-drive");
     if (drive && gs.vent_drive_mode) setValue(drive, gs.vent_drive_mode);
@@ -852,6 +862,8 @@ export class Controls {
       }
     }
     $("fluid-feedback").hidden = true;
+    const prbcAge = $("c-prbc-age");
+    if (prbcAge) prbcAge.value = "21";
     for (const button of document.querySelectorAll("[data-fluid]")) {
       button.onclick = async () => {
         const kind = button.dataset.fluid;
@@ -962,10 +974,26 @@ export class Controls {
         setText(summary, `${pm.mode.toUpperCase()} ${Math.round(pm.rate)}/min · ${cap}`);
       }
     }
-    if ($("c-pace-mode")) setValue($("c-pace-mode"), pm.mode);
+    const modeSelect = $("c-pace-mode");
+    const isEpicardial = pm.route === "epicardial";
+    if (modeSelect) {
+      if (modeSelect.options) {
+        for (const opt of Array.from(modeSelect.options)) {
+          if (opt.value === "aai" || opt.value === "ddd" || opt.value === "doo") {
+            opt.disabled = !isEpicardial;
+          }
+        }
+      }
+      setValue(modeSelect, pm.mode);
+    }
     if ($("c-pace-route")) setValue($("c-pace-route"), pm.route);
     if ($("c-pace-rate")) setValue($("c-pace-rate"), Math.round(pm.rate));
-    if ($("c-pace-output")) setValue($("c-pace-output"), round(pm.output_ma, 1));
+    const outInput = $("c-pace-output");
+    if (outInput) {
+      outInput.max = isEpicardial ? "25" : "200";
+      outInput.step = isEpicardial ? "0.5" : "5";
+      setValue(outInput, round(pm.output_ma, 1));
+    }
     const readout = $("c-pace-readout");
     if (readout) {
       readout.hidden = !active;
@@ -1113,6 +1141,9 @@ export class Controls {
       });
     }
     const cpgGive = $("c-cpg-give");
+    if ($("c-cpg-protocol")) $("c-cpg-protocol").value = "buckberg";
+    if ($("c-cpg-route")) $("c-cpg-route").value = "antegrade";
+    if ($("c-cpg-phase")) $("c-cpg-phase").value = "induction";
     if (cpgGive) {
       cpgGive.onclick = async () => {
         const result = await this.performAction(cpgGive, "cardioplegia_dose", {
@@ -1514,6 +1545,10 @@ export class Controls {
           ec.cardioplegia ? "Stop cardioplegia" : "Start cardioplegia");
       }
       if ($("c-cpg-stop")) $("c-cpg-stop").hidden = !ec.cardioplegia_active;
+      if (ec.cardioplegia_active) {
+        if ($("c-cpg-protocol") && ec.cardioplegia_protocol) setValue($("c-cpg-protocol"), ec.cardioplegia_protocol);
+        if ($("c-cpg-route") && ec.cardioplegia_route) setValue($("c-cpg-route"), ec.cardioplegia_route);
+      }
       const cpgReadout = $("c-cpg-readout");
       if (cpgReadout) {
         const showCpg = Boolean(ec.cross_clamp || ec.cardioplegia || ec.cardioplegia_active || (ec.cardioplegia_protection ?? 0) > 0);
@@ -1636,9 +1671,9 @@ export class Controls {
       const pltText = result.platelets_10e9_l == null ? "—" : String(Math.round(result.platelets_10e9_l));
       row.append(
         timeCell,
-        addCell(inrText, result.inr != null && result.inr > 1.3 ? "H" : ""),
-        addCell(fibText, result.fibrinogen_g_l != null && result.fibrinogen_g_l < 1.5 ? "L" : ""),
-        addCell(pltText, result.platelets_10e9_l != null && result.platelets_10e9_l < 100 ? "L" : ""),
+        addCell(inrText, result.inr != null ? (result.inr > 1.2 ? "H" : result.inr < 0.9 ? "L" : "") : ""),
+        addCell(fibText, result.fibrinogen_g_l != null ? (result.fibrinogen_g_l < 2.0 ? "L" : result.fibrinogen_g_l > 4.0 ? "H" : "") : ""),
+        addCell(pltText, result.platelets_10e9_l != null ? (result.platelets_10e9_l < 150 ? "L" : result.platelets_10e9_l > 400 ? "H" : "") : ""),
       );
       return row;
     }));
@@ -1912,6 +1947,7 @@ export class Controls {
         active: !(this.state?.neuraxial?.active && this.state?.neuraxial?.mode === "high_spinal"),
       });
     }
+    if ($("c-last-drug")) $("c-last-drug").value = "bupivacaine";
     const lastCrisis = $("c-last-crisis");
     if (lastCrisis) {
       lastCrisis.onclick = () => this.send("last_crisis", {
@@ -1919,6 +1955,7 @@ export class Controls {
         drug: $("c-last-drug")?.value || "bupivacaine",
       });
     }
+    if ($("c-methb-agent")) $("c-methb-agent").value = "benzocaine";
     const methb = $("c-methb");
     if (methb) {
       methb.onclick = () => this.send("methemoglobinemia", {
@@ -2035,16 +2072,27 @@ export class Controls {
     setValue($("c-o2"), round(c.fgf.o2));
     setValue($("c-air"), round(c.fgf.air));
     setValue($("c-n2o"), round(c.fgf.n2o));
-    const deliveredO2 = c.o2_connected ? c.fgf.o2 : 0;
-    const deliveredN2o = c.o2_connected ? Math.min(c.fgf.n2o, 3 * deliveredO2) : 0;
-    const totalFgf = deliveredO2 + c.fgf.air + deliveredN2o;
+    const gs = c.gas_supply;
+    const o2Scale = c.o2_connected ? (gs?.o2_scale ?? 1) : (gs && gs.o2_available === false ? (gs.o2_scale ?? 0) : 0);
+    const airScale = gs?.air_scale ?? (gs?.air_available === false ? 0 : 1);
+    const n2oScale = gs?.n2o_scale ?? (gs?.n2o_available === false ? 0 : 1);
+    const deliveredO2 = c.fgf.o2 * o2Scale;
+    const deliveredAir = c.fgf.air * airScale;
+    const deliveredN2o = c.o2_connected ? Math.min(c.fgf.n2o * n2oScale, 3 * deliveredO2) : 0;
+    const totalFgf = deliveredO2 + deliveredAir + deliveredN2o;
     const barO2 = $("fgf-bar-o2");
     if (barO2?.style) barO2.style.setProperty("--fill", `${Math.min(100, (deliveredO2 / 15) * 100).toFixed(0)}%`);
     if (barO2?.dataset) barO2.dataset.fault = String(!c.o2_connected);
     const barAir = $("fgf-bar-air");
-    if (barAir?.style) barAir.style.setProperty("--fill", `${Math.min(100, (c.fgf.air / 15) * 100).toFixed(0)}%`);
+    if (barAir?.style) barAir.style.setProperty("--fill", `${Math.min(100, (deliveredAir / 15) * 100).toFixed(0)}%`);
+    if (barAir?.dataset && c.gas_supply && c.gas_supply.air_available !== undefined) {
+      barAir.dataset.fault = String(!c.gas_supply.air_available);
+    }
     const barN2o = $("fgf-bar-n2o");
     if (barN2o?.style) barN2o.style.setProperty("--fill", `${Math.min(100, (deliveredN2o / 15) * 100).toFixed(0)}%`);
+    if (barN2o?.dataset && c.gas_supply && c.gas_supply.n2o_available !== undefined) {
+      barN2o.dataset.fault = String(!c.o2_connected || !c.gas_supply.n2o_available);
+    }
     const totalFgfEl = $("c-total-fgf");
     if (totalFgfEl) setText(totalFgfEl, `${totalFgf.toFixed(1)} L/min`);
     const o2Alert = $("c-o2-supply-alert");
@@ -2238,12 +2286,22 @@ export class Controls {
     if ($("c-last-crisis") && c.last_crisis) {
       const lastActive = Boolean(c.last_crisis.active);
       setPressed($("c-last-crisis"), lastActive, lastActive ? "Clear LAST" : "Trigger LAST");
-      if ($("c-last-drug")) $("c-last-drug").disabled = lastActive;
+      if ($("c-last-drug")) {
+        if (lastActive && c.last_crisis.agent && c.last_crisis.agent !== "none") {
+          setValue($("c-last-drug"), c.last_crisis.agent);
+        }
+        $("c-last-drug").disabled = lastActive;
+      }
     }
     if ($("c-methb") && c.methemoglobinemia) {
       const mhActive = Boolean(c.methemoglobinemia.active);
       setPressed($("c-methb"), mhActive, mhActive ? "Clear MetHb" : "Trigger MetHb");
-      if ($("c-methb-agent")) $("c-methb-agent").disabled = mhActive;
+      if ($("c-methb-agent")) {
+        if (mhActive && c.methemoglobinemia.agent && c.methemoglobinemia.agent !== "none") {
+          setValue($("c-methb-agent"), c.methemoglobinemia.agent);
+        }
+        $("c-methb-agent").disabled = mhActive;
+      }
     }
     setPressed($("c-mh"), c.malignant_hyperthermia,
       c.malignant_hyperthermia ? "Stop malignant hyperthermia" : "Start malignant hyperthermia");

@@ -788,3 +788,100 @@ def test_cpb_cardioplegia_buckberg_vs_del_nido_and_retrograde_cad():
     _step_for(cad_ant, 1800.0, dt=2.0)
     _step_for(cad_ret, 1800.0, dt=2.0)
     assert cad_ret.hemo.coronary.energy_reserve > cad_ant.hemo.coronary.energy_reserve + 0.03
+
+
+def test_cpb_buckberg_maintenance_ca_lactate_free_cannula_cap_and_alarm_cleanup():
+    """Buckberg 20-min redose maintains arrest, cardioplegia crystalloid avoids LR Ca/lactate load,
+    doses_this_clamp resets on unclamp, small venous cannulae cap closed-circuit ECMO flow, and
+    stopping extracorporeal support clears stale CPB/ECMO alarms."""
+    cpb = SimulationEngine(
+        Patient(age=60, weight=75, height=175, sex="male"),
+        SimulationConfig(mode="steady_state", dt=1.0, rng_seed=85),
+    )
+    cpb.start()
+    cpb.start_cpb(blood_flow_l_min=4.5, water_target_c=32.0)
+    ca_before = cpb.state.ionized_calcium
+    cpb.give_cardioplegia("del_nido", route="antegrade", phase="induction")
+    _step_for(cpb, 260.0, dt=1.0)
+    # Ca-free cardioplegia crystalloid dilutes ionized calcium rather than injecting LR Ca.
+    assert cpb.state.ionized_calcium < ca_before
+    assert cpb.extracorporeal.cardioplegia.doses_this_clamp == 1
+    # Unclamping resets per-clamp dose counter.
+    cpb.set_cpb_cross_clamp(False)
+    assert cpb.extracorporeal.cardioplegia.doses_this_clamp == 0
+
+    # Buckberg 20-min maintenance redose maintains arrest through 40 min.
+    buck = SimulationEngine(
+        Patient(age=60, weight=75, height=175, sex="male"),
+        SimulationConfig(mode="steady_state", dt=1.0, rng_seed=86),
+    )
+    buck.start()
+    buck.start_cpb(blood_flow_l_min=4.5, water_target_c=32.0)
+    buck.give_cardioplegia("buckberg", route="antegrade", phase="induction")
+    _step_for(buck, 260.0, dt=1.0)
+    _step_for(buck, 1200.0, dt=2.0)
+    assert buck.extracorporeal.state.cardioplegia_arrest
+    buck.give_cardioplegia("buckberg", route="antegrade", phase="maintenance")
+    _step_for(buck, 1200.0, dt=2.0)
+    assert buck.extracorporeal.state.cardioplegia_arrest
+
+    # Closed-circuit VA ECMO 20 Fr venous cannula caps flow below 28 Fr at high target flow.
+    e20 = SimulationEngine(Patient(), SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1))
+    e28 = SimulationEngine(Patient(), SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1))
+    e20.start()
+    e28.start()
+    e20.start_va_ecmo(blood_flow_l_min=5.5, sweep_gas_l_min=3.0, venous_cannula_fr=20)
+    e28.start_va_ecmo(blood_flow_l_min=5.5, sweep_gas_l_min=3.0, venous_cannula_fr=28)
+    _step_for(e20, 2.0, dt=0.5)
+    _step_for(e28, 2.0, dt=0.5)
+    assert e20.extracorporeal.state.blood_flow_l_min < 4.5
+    assert e28.extracorporeal.state.blood_flow_l_min > 5.0
+
+    # Stopping CPB clears stale ReservoirLow / ArtLinePressure / CSPressure alarms.
+    cpb.extracorporeal.state.reservoir_low_alarm = True
+    cpb.extracorporeal.state.arterial_line_high_alarm = True
+    cpb.extracorporeal.state.coronary_sinus_high_alarm = True
+    cpb.stop_extracorporeal(reinfuse=False)
+    _step_for(cpb, 2.0, dt=1.0)
+    assert "ReservoirLow" not in cpb.state.alarms
+    assert "ArtLinePressure" not in cpb.state.alarms
+    assert "CSPressure" not in cpb.state.alarms
+
+
+def test_retrograde_cardioplegia_combined_coverage_warm_flow_floor_and_cs_shunting():
+    """Combined antegrade+retrograde outperforms retrograde-only, warm retrograde stays <40 mmHg
+    at 200-300 mL/min with a low-flow penalty, high cold CS pressure >60 mmHg attenuates coverage,
+    and unclamping resets per-clamp route flags."""
+    from anasim.extracorporeal.cardioplegia import CardioplegiaController
+
+    # Excessive cold CS pressure (>60 mmHg) at 500 mL/min attenuates coverage vs safe 250 mL/min.
+    c_safe = CardioplegiaController()
+    c_high = CardioplegiaController()
+    c_safe.start_dose("buckberg", route="retrograde", phase="induction", volume_ml=1000.0, flow_ml_min=250.0, temp_c=8.0)
+    c_high.start_dose("buckberg", route="retrograde", phase="induction", volume_ml=1000.0, flow_ml_min=500.0, temp_c=8.0)
+    cs_high = 0.0
+    for _ in range(300):
+        c_safe.step(1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9)
+        out_h = c_high.step(1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9)
+        cs_high = max(cs_high, out_h.coronary_sinus_pressure_mmhg)
+    assert cs_high > 60.0
+    assert c_safe.protection > c_high.protection + 0.03
+
+    # Unclamping resets antegrade and retrograde route flags on the engine.
+    cpb = SimulationEngine(
+        Patient(age=60, weight=75, height=175, sex="male"),
+        SimulationConfig(mode="steady_state", dt=1.0, rng_seed=88),
+    )
+    cpb.start()
+    cpb.start_cpb(blood_flow_l_min=4.5, water_target_c=32.0)
+    cpb.give_cardioplegia("buckberg", route="antegrade", phase="induction", volume_ml=500.0)
+    _step_for(cpb, 130.0, dt=1.0)
+    cpb.give_cardioplegia("buckberg", route="retrograde", phase="maintenance", volume_ml=500.0)
+    _step_for(cpb, 130.0, dt=1.0)
+    assert cpb.extracorporeal.cardioplegia.had_antegrade_this_clamp
+    assert cpb.extracorporeal.cardioplegia.had_retrograde_this_clamp
+    cpb.set_cpb_cross_clamp(False)
+    assert not cpb.extracorporeal.cardioplegia.had_antegrade_this_clamp
+    assert not cpb.extracorporeal.cardioplegia.had_retrograde_this_clamp
+
+

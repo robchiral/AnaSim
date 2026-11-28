@@ -1,8 +1,6 @@
 import math
 from dataclasses import replace
 
-from scipy.optimize import root_scalar
-
 from anasim.core.constants import (
     ARREST_CO_L_MIN,
     ARREST_CONFIRM_S,
@@ -13,6 +11,7 @@ from anasim.core.constants import (
     TEMP_TPR_COEFFICIENT,
 )
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
+from anasim.core.numerics import brentq
 from anasim.core.utils import clamp, clamp01, hill_function
 from anasim.patient.conditions import HEART_FAILURE_PROFILES
 from anasim.patient.patient import Patient
@@ -1350,6 +1349,17 @@ class HemodynamicModel:
         if pacing_active:
             current_hr = clamp(self._pacing_rate_bpm, HR_MIN, HR_MAX)
             reflex_tpr_factor = 1.0
+            if (
+                not electrically_silent
+                and not self._compressions
+                and self.smoothed_baro_hr > 0.0
+            ):
+                reflex_hr = self.smoothed_baro_hr
+                reflex_hr_base = max(hr_base + eff_crisis_hr + eff_dist_hr - reflex_hr - self.smoothed_epi_hr, HR_MIN)
+                anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - self.coronary.energy_failure)
+                distributive_intact = (1.0 - sepsis_sev) * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+                reflex_tpr_gain = self._venous_tone * distributive_intact * self.acidosis_factor * anoxic_intact
+                reflex_tpr_factor = 1.0 + (reflex_hr / reflex_hr_base) * reflex_tpr_gain
         else:
             current_hr = self._rhythm_rate(sinus_hr)
             reflex_tpr_factor = 1.0
@@ -1461,7 +1471,7 @@ class HemodynamicModel:
         )
         current_sv = max(0.0, current_sv) * coronary_sv_keep * self.acidosis_factor
 
-        if rhythm is not RhythmType.SINUS and not (pacing_active and rhythm is RhythmType.ASYSTOLE):
+        if rhythm is not RhythmType.SINUS and not pacing_active:
             current_sv *= self._rhythm_sv_factor(current_hr)
         if pacing_active:
             current_sv *= self._pacing_sv_mult
@@ -1642,6 +1652,8 @@ class HemodynamicModel:
                 )
             co = intrinsic_co + pump_flow
             pulmonary_flow = intrinsic_co
+            if intrinsic_co <= 0.0:
+                rv_co_val = lv_inflow_val = 0.0
             if co > 0.0:
                 nonpulsatile_map = clamp(pump_flow * 1000.0 * eff_tpr, venous_pressure, 300.0)
                 map_val = perfusion_map = clamp(co * 1000.0 * eff_tpr, venous_pressure, 300.0)
@@ -1680,6 +1692,7 @@ class HemodynamicModel:
                 venous_pressure,
                 filling_factor=clamp01(cpr_filling),
                 pulse_scale=pulse_mult,
+                leaning_rap=rap_leaning_add,
             )
             cpr_art_map = clamp(compression_mean_pressure(cpr_sbp, cpr_dbp), 0.0, 300.0)
             map_val = max(intrinsic_map, cpr_art_map)
@@ -2428,13 +2441,16 @@ class HemodynamicModel:
                 sensed_error = max(0.0, sensed_error - cfg.ketamine_baro_shift * ketamine_hr)
                 reflex_intact = 1.0 - cfg.baro_anesthetic_depression * reflex_depth
                 baro_gain = cfg.baro_gain_brady * (1.0 - vagal) * self._age_vagal_baroreflex * reflex_intact
-                if (rhythm is RhythmType.SINUS or rhythm not in PULSELESS_RHYTHMS) and not self._compressions:
-                    rhythm_holds_rate_up = self._rhythm_rate(sinus_est - 1.0) > sinus_est - 1.0
-                    rhythm_slowing_blocked = (
-                        clamp01(1.0 - (self._rhythm_rate(sinus_est) - self._rhythm_rate(sinus_est - 1.0)))
-                        if rhythm_holds_rate_up
-                        else 0.0
-                    )
+                if (rhythm is RhythmType.SINUS or rhythm not in PULSELESS_RHYTHMS or self._pacing_captured) and not self._compressions:
+                    if self._pacing_captured:
+                        rhythm_slowing_blocked = 1.0
+                    else:
+                        rhythm_holds_rate_up = self._rhythm_rate(sinus_est - 1.0) > sinus_est - 1.0
+                        rhythm_slowing_blocked = (
+                            clamp01(1.0 - (self._rhythm_rate(sinus_est) - self._rhythm_rate(sinus_est - 1.0)))
+                            if rhythm_holds_rate_up
+                            else 0.0
+                        )
                     adrenergic_override = clamp01((self._adrenergic_chrono - 55.0) / 30.0) * clamp01(
                         (sensed_error - 65.0) / 30.0
                     )
@@ -2866,12 +2882,9 @@ class HemodynamicModel:
             return hr_z * sv_z * tpr_z * self._inv_base_rmap_denom - z
 
         try:
-            sol = root_scalar(residual, bracket=[0.01, 5.0], method='brentq')
+            z_ss = brentq(residual, 0.01, 5.0)
         except (ValueError, RuntimeError) as exc:
             raise RuntimeError("Unable to solve hemodynamic steady state") from exc
-        if not sol.converged:
-            raise RuntimeError("Hemodynamic steady-state solver did not converge")
-        z_ss = sol.root
 
         z_fb = z_ss ** self.config.fb
         self.hr_tone = self.base_hr * self._hr_feedback(z_fb, eff_tachy_depth)

@@ -34,7 +34,6 @@ classifiers = [
 requires-python = ">=3.12"
 dependencies = [
     "numpy",
-    "scipy",
 ]
 
 [project.optional-dependencies]
@@ -44,6 +43,7 @@ dev = [
     "pytest",
     "pytest-xdist",
     "ruff",
+    "scipy",
     "twine",
 ]
 
@@ -62,6 +62,7 @@ anasim = "anasim.cli:main"
 validation = [
     "duckdb",
     "matplotlib",
+    "scipy",
 ]
 demo = [
     "pillow",

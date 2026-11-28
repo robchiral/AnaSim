@@ -1429,8 +1429,10 @@ class AnesthesiaVentilator:
         if aeration is not None:
             # Recoil plus tissue pressure excludes airway and circuit drops,
             # including the extra drop when expiratory flow is limited.
+            # Scale tidal respiratory-system recoil back to lung-equivalent
+            # transpulmonary distending pressure when chest-wall stiffness rises.
             peep_area = peep_eff * t
-            distending = raw_distending
+            distending = raw_distending / max(1.0, aeration.chest_wall_stiffness)
             if (
                 self._source in ("vent", "bag")
                 or (self._breath is not None and self._breath.kind == "MANUAL")

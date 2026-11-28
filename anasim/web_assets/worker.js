@@ -22,7 +22,7 @@ async function load() {
   const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);
   pyodide = await loadPyodide({ indexURL: build.pyodide });
   post({ type: "load_progress", stage: 2, label: "Loading libraries" });
-  await pyodide.loadPackage(["numpy", "scipy"], { messageCallback: () => {} });
+  await pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
   post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
   const archive = await (await fetch(build.package)).arrayBuffer();
   await pyodide.unpackArchive(archive, "zip");

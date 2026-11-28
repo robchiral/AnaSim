@@ -187,6 +187,10 @@ FLUID_COMPOSITIONS = {
     # buffer-base distribution grounded in 7.5% human data (Singer 1955).
     "bicarbonate": FluidComposition(1000.0, 0.0, 0.0, carbon=1000.0),
     "lipid": FluidComposition(0.0, 0.0, 0.0),
+    # Calcium-free, lactate-free cardioplegia crystalloid carriers; net KCl and MgSO4
+    # are supplied separately from CardioplegiaController without double-counting.
+    "cardioplegia_buckberg": FluidComposition(140.0, 0.0, 116.0, carbon=24.0),
+    "cardioplegia_del_nido": FluidComposition(140.0, 0.0, 110.0, carbon=18.0),
 }
 _IONS = ("sodium", "potassium", "chloride", "calcium", "magnesium", "phosphate")
 _IONIZED_CALCIUM = 1.2  # mmol/L at pH 7.4
@@ -199,14 +203,17 @@ _CALCIUM_CENTRAL_FRACTION = 10.9 / (10.9 + 16.5)
 _CALCIUM_MIXING_PER_MIN = 1.25 * (1.0 / 10.9 + 1.0 / 16.5)
 _CALCIUM_CLEARANCE_PER_MIN = 0.183 / (10.9 + 16.5)
 
-# Lu and Nightingale 2000: IV MgSO4 2-cpt disposition (Vc 0.25 L/kg, Vdss 0.37-0.44 L/kg,
-# 100% renal elimination with normal t1/2_beta ~4 h; 4 g load peaks 2.1-3.8 mmol/L and
-# 1-2 g/h maintenance holds 1.7-2.2 mmol/L in normal renal function, accumulating sharply in oliguria).
+# Lu and Nightingale 2000, Brookfield 2016, and Du 2019: IV MgSO4 2-cpt disposition
+# (Vc ~0.22 L/kg, Vdss ~0.37-0.44 L/kg, 100% renal elimination). Anchored so non-pregnant
+# CL ~4.8 L/h (70 kg lean), healthy term pregnancy hyperfiltration (1.327x) gives ~5.9 L/h
+# (Css ~2.1-2.2 mmol/L at 2 g/h; Brookfield 2016: 5.88 L/h, 5.1 mg/dL), and preeclamptic
+# renal impairment (rf ~0.65 -> CL ~3.8 L/h, Css ~2.9 mmol/L; Brookfield 2016: 3.98 L/h,
+# Du 2019: 3.72 L/h at 85 kg/SCr 0.8) accumulates sharply at rf <= 0.50 (SCr >= 1.2).
 _MAGNESIUM_RESTING = 0.8  # mmol/L
 _MAGNESIUM_CENTRAL_FRACTION = 0.72
 _MAGNESIUM_MIXING_PER_MIN = 0.08
-_MAGNESIUM_PERI_EXCHANGE_PER_MIN = 0.032
-_MAGNESIUM_CLEARANCE_L_MIN_70KG = 0.090  # 5.4 L/h -> ~1.55 mmol/L at 1 g/h, ~2.3 mmol/L at 2 g/h
+_MAGNESIUM_PERI_EXCHANGE_PER_MIN = 0.010  # Q ~3.9-4.6 L/h (Du 2019: 3.66 L/h at 85 kg)
+_MAGNESIUM_CLEARANCE_L_MIN_70KG = 0.080  # 4.8 L/h non-pregnant -> 5.9-6.4 L/h healthy pregnancy
 
 
 def _albumin_binding(albumin_g_l: float, ph: float) -> float:
@@ -273,6 +280,9 @@ class FluidBalance:
         self._arterial_ica_resting = self.calcium_set_point
         self._arterial_ica_ph = resting_ph
         self._arterial_alb = (self.plasma_albumin_g + self.interstitial_albumin_g) / self.ecf_l
+        self._arterial_plasma_alb = 42.0
+        self._arterial_phosphate = 1.0
+        self._arterial_dpg = 1.0
         self._pre_partitioned_free_water_l = 0.0
         self._cell_solute = self.icf_l * self._extracellular_solute() / self.ecf_l
         self.d_lactate_mmol = 0.0
@@ -350,6 +360,27 @@ class FluidBalance:
         if self._circulation >= 0.99:
             return self.serum_magnesium()
         return self._arterial_mg
+
+    @property
+    def arterial_rbc_23dpg_fraction(self) -> float:
+        """Arterial-sample RBC 2,3-DPG fraction (0-1); frozen during zero-flow arrest."""
+        if self._circulation >= 0.99:
+            return self.rbc_23dpg_fraction
+        return self._arterial_dpg
+
+    @property
+    def arterial_plasma_albumin_g_l(self) -> float:
+        """Arterial-sample plasma albumin (g/L); frozen during zero-flow arrest."""
+        if self._circulation >= 0.99:
+            return self.plasma_albumin_g_l
+        return self._arterial_plasma_alb
+
+    @property
+    def arterial_phosphate(self) -> float:
+        """Arterial-sample phosphate (mmol/L); frozen during zero-flow arrest."""
+        if self._circulation >= 0.99:
+            return self.concentration("phosphate")
+        return self._arterial_phosphate
 
     def arterial_ionized_calcium(self, ph: float) -> float:
         """Arterial-sample ionized calcium (mmol/L); frozen during zero-flow arrest and lags peripheral infusion during low flow."""
@@ -620,6 +651,9 @@ class FluidBalance:
             self._arterial_ica_resting = self.ionized_calcium(self.resting_ph)
             self._arterial_ica_ph = snap_ph
             self._arterial_alb = (self.plasma_albumin_g + self.interstitial_albumin_g) / self.ecf_l
+            self._arterial_plasma_alb = self.plasma_albumin_g_l
+            self._arterial_phosphate = self.concentration("phosphate")
+            self._arterial_dpg = self.rbc_23dpg_fraction
         self._circulation = new_circ
 
     def step(self, dt: float, *, ph: float, paco2: float, resting_paco2: float,
@@ -627,7 +661,8 @@ class FluidBalance:
              oxygen_supply: float, epinephrine: float,
              succinylcholine_ce: float = 0.0, mh_severity: float = 0.0,
              circulation: float = 1.0, lactate_acid_meq_l: float = 0.0,
-             temp_c: float = 37.0, insulin_k_uptake: float = 0.0) -> float:
+             temp_c: float = 37.0, insulin_k_uptake: float = 0.0,
+             renal_clearance_factor: float | None = None) -> float:
         self.ph = ph
         self.sync_circulation(circulation, ph=ph)
         if self._circulation >= 0.99:
@@ -649,14 +684,16 @@ class FluidBalance:
             self._deliver_magnesium(delivered_mg)
         minutes = dt / 60.0
         self._clear_calcium(minutes * self._circulation, renal_function=renal_function)
+        mg_renal = renal_function if renal_clearance_factor is None else renal_clearance_factor
         self._step_magnesium(
             minutes * self._circulation,
-            renal_function=renal_function,
+            renal_clearance_factor=mg_renal,
             renal_perfusion=renal_perfusion,
         )
         self._metabolize_buffers(minutes, hepatic_function, oxygen_supply, temp_c=temp_c)
         if self.rbc_23dpg_fraction < 1.0:
-            # In-vivo regeneration of transfused RBC 2,3-DPG over ~12-24 h (tau ~14 h).
+            # In-vivo regeneration of transfused RBC 2,3-DPG over ~12-24 h (tau ~14 h;
+            # Valeri and Collins 1971 human 24-h 2,3-DPG and P50 recovery).
             self.rbc_23dpg_fraction = min(
                 1.0,
                 1.0 - (1.0 - self.rbc_23dpg_fraction) * math.exp(-minutes * clamp01(oxygen_supply) / 840.0),
@@ -680,6 +717,9 @@ class FluidBalance:
             self._arterial_ica_ph = ph
             ecf_alb = (self.plasma_albumin_g + self.interstitial_albumin_g) / self.ecf_l
             self._arterial_alb += (ecf_alb - self._arterial_alb) * alpha
+            self._arterial_plasma_alb += (self.plasma_albumin_g_l - self._arterial_plasma_alb) * alpha
+            self._arterial_phosphate += (self.concentration("phosphate") - self._arterial_phosphate) * alpha
+            self._arterial_dpg += (self.rbc_23dpg_fraction - self._arterial_dpg) * alpha
         return osmotic_plasma_ml
 
     def _metabolize_buffers(
@@ -692,7 +732,7 @@ class FluidBalance:
         # Ludbrook and Wynn 1958: 28-29 °C hypothermia lowers citrate clearance to ~65%
         # of normothermic (Q10 ~2.0 on the ~80% hepatic fraction, 20% renal).
         oxy = clamp01(oxygen_supply)
-        temp_q10 = 2.0 ** ((clamp(temp_c, 22.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+        temp_q10 = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
         citrate_removed = d_removed = rbc_acid_removed = 0.0
         if self.citrate_mmol > 0.0:
             citrate_temp = 0.20 + 0.80 * temp_q10
@@ -960,7 +1000,11 @@ class FluidBalance:
         self.magnesium_unmixed_mmol += mmol * (1.0 - _MAGNESIUM_CENTRAL_FRACTION)
 
     def _step_magnesium(
-        self, minutes: float, *, renal_function: float = 1.0, renal_perfusion: float = 1.0,
+        self,
+        minutes: float,
+        *,
+        renal_clearance_factor: float = 1.0,
+        renal_perfusion: float = 1.0,
     ) -> None:
         if minutes <= 0.0:
             return
@@ -973,7 +1017,7 @@ class FluidBalance:
         if excess_ecf <= 0.0 and self.magnesium_peripheral_mmol <= 0.0:
             return
         # 2-compartment equilibration between ECF and peripheral tissue/bone store
-        # (Vdss ~0.37-0.44 L/kg, Lu and Nightingale 2000).
+        # (Vdss ~0.37-0.44 L/kg; Lu and Nightingale 2000; Du 2019).
         peri_vol = 0.85 * self.ecf_l
         if peri_vol > 0.0 and self.ecf_l > 0.0:
             total_excess = excess_ecf + self.magnesium_peripheral_mmol
@@ -983,12 +1027,13 @@ class FluidBalance:
             self.amounts["magnesium"] -= transfer
             self.magnesium_peripheral_mmol += transfer
             excess_ecf = max(0.0, self.amounts["magnesium"] - resting_amount)
-        # 100% renal elimination of excess exogenous MgSO4 (electroneutral with SO4^2-).
+        # 100% renal elimination of excess exogenous MgSO4 (electroneutral with SO4^2-);
+        # uncapped renal_clearance_factor captures pregnancy hyperfiltration (Brookfield 2016).
         if excess_ecf > 0.0:
             cl_l_min = (
                 _MAGNESIUM_CLEARANCE_L_MIN_70KG
                 * (self.lean_mass_kg / 70.0)
-                * clamp01(renal_function)
+                * max(0.0, renal_clearance_factor)
                 * clamp01(renal_perfusion)
             )
             if cl_l_min > 0.0 and self.ecf_l > 0.0:

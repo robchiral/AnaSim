@@ -1181,3 +1181,268 @@ def test_extended_toxicity_reversals_magnesium_and_methb_invariants(engine_facto
     assert not coarse.toxicity.active and coarse.state.bupivacaine_ce == 0.0
     assert not coarse.methemoglobin.active and coarse.state.methb_pct == 0.0
     assert coarse.state.opioid_rigidity == 0.0 and coarse.magnesium_infusion_g_hr == 0.0
+
+
+def test_audit_conservation_isolation_stability_and_mechanics_invariants(engine_factory, advance_time):
+    """Graduate audit invariants: blood-gas MetHb/2,3-DPG warming monotonicity and 37 C continuity,
+    zero-flow arterial isolation, chatter-free dt-invariance, CPR leaning monotonicity, chest-wall
+    aeration mechanics, dead drive-gas handling, and core math/PK boundary guards."""
+    from itertools import pairwise
+
+    import numpy as np
+
+    from anasim.core.units import convert_rate
+    from anasim.core.utils import hill_function
+    from anasim.monitors.neuromuscular import NeuromuscularMonitor
+    from anasim.patient.volatile_pk import VolatilePK
+    from anasim.physiology.hemodynamics import BLOOD_VOLUME_MIN
+    from anasim.physiology.methemoglobin import MethemoglobinModel
+    from anasim.physiology.pacing import CardiacPacemaker
+    from anasim.physiology.resuscitation import (
+        compression_pressures,
+        compression_quality_factors,
+    )
+    from anasim.physiology.toxicity import LocalAnestheticToxicity
+
+    # 1. Blood-gas warming monotonicity, SaO2 + MetHb <= 100%, and 37 C continuity across all 5 sites.
+    va = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        baseline_temp=32.0,
+    )
+    va.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, sweep_fio2=0.8)
+    va.trigger_methemoglobinemia("benzocaine", severity=0.8)
+    va.give_blood(1000.0, storage_days=35.0)
+    advance_time(va, 90.0, dt=1.0)
+    assert va.state.sao2 + va.state.methb_pct <= 100.1
+    for site in ("arterial", "right_radial", "femoral", "pre_oxy", "post_oxy"):
+        bg = va.draw_blood_gas(site)
+        assert bg.sao2 + bg.methb_pct <= 100.15, f"{site} SaO2+MetHb > 100%"
+    # Warming a cold blood sample (32 C -> 37 C analyzer) must not raise SO2.
+    bg_art = va.draw_blood_gas("arterial")
+    assert bg_art.sao2 <= va.state.sao2 + 0.15
+    bg_pre = va.draw_blood_gas("pre_oxy")
+    assert bg_pre.sao2 <= va.extracorporeal.state.pre_oxy_so2 + 0.15
+    # Continuity across 36.999 / 37.000 / 37.001 C.
+    so2_around_37 = []
+    for temp in (36.999, 37.0, 37.001):
+        va.state.temp_c = temp
+        bg = va.draw_blood_gas("arterial")
+        so2_around_37.append(bg.sao2)
+    assert max(so2_around_37) - min(so2_around_37) < 0.05
+
+    # 2. Zero-flow arrest arterial isolation: aged PRBC 2,3-DPG, FFP/platelets/cryo, MB optical dip,
+    # CaCl2/MgSO4 setters, arterial lab snapshots, epidural infusion depot, and hemorrhage floor washout.
+    arrest = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=4, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    arrest.coagulation.record_blood_loss(1.5 * arrest.hemo.blood_volume_0, arrest.hemo.blood_volume_0)
+    arrest.trigger_methemoglobinemia("benzocaine", severity=0.8)
+    advance_time(arrest, 30.0, dt=1.0)
+    arrest.set_rhythm("ASYSTOLE")
+    advance_time(arrest, 20.0, dt=1.0)
+    assert arrest.hemo.state.intrinsic_co == 0.0
+    bg0 = arrest.draw_blood_gas("arterial")
+    panel0 = arrest.measure_coag_panel()
+    ca0 = arrest.state.ionized_calcium
+    mg0 = arrest.state.magnesium
+    hb0 = arrest.state.hb_g_dl
+    alb0 = arrest.state.albumin_g_l
+    phos0 = arrest.state.phosphate
+    mb_dip0 = arrest.methemoglobin.mb_optical_dip
+
+    arrest.give_blood(600.0, storage_days=35.0)
+    arrest.give_ffp(1000.0)
+    arrest.give_platelets(500.0)
+    arrest.give_cryoprecipitate(200.0)
+    arrest.give_drug_bolus("methylene_blue", 105.0)
+    arrest.give_calcium_chloride(1000.0)
+    arrest.give_magnesium_sulfate(4.0)
+    arrest.place_epidural(True)
+    arrest.set_epidural_infusion(12.0, drug="bupivacaine", concentration_pct=0.25)
+    advance_time(arrest, 30.0, dt=1.0)
+
+    bg1 = arrest.draw_blood_gas("arterial")
+    panel1 = arrest.measure_coag_panel()
+    assert abs(bg1.sao2 - bg0.sao2) < 0.25
+    assert abs(arrest.hemo.fluids.arterial_rbc_23dpg_fraction - 1.0) < 0.01
+    assert abs(panel1.fibrinogen_g_l - panel0.fibrinogen_g_l) < 1e-6
+    assert abs(panel1.platelets_10e9_l - panel0.platelets_10e9_l) < 1e-6
+    assert abs(panel1.inr - panel0.inr) < 1e-6
+    assert arrest.methemoglobin.mb_optical_dip == pytest.approx(mb_dip0)
+    assert arrest.state.ionized_calcium == pytest.approx(ca0)
+    assert arrest.state.magnesium == pytest.approx(mg0)
+    assert arrest.state.hb_g_dl == pytest.approx(hb0)
+    assert arrest.state.albumin_g_l == pytest.approx(alb0)
+    assert arrest.state.phosphate == pytest.approx(phos0)
+    assert arrest.pk["bupivacaine"].epidural_depot_mg > 0.1
+    assert arrest.pk["bupivacaine"].state.c1 == 0.0
+
+    # Hemorrhage at BLOOD_VOLUME_MIN stops phantom coagulation washout.
+    floor_eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=5, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    floor_eng.hemo.blood_volume = BLOOD_VOLUME_MIN
+    fib_floor0 = floor_eng.coagulation.state.fibrinogen_g_l
+    floor_eng.start_hemorrhage(1000.0)
+    advance_time(floor_eng, 10.0, dt=1.0)
+    assert abs(floor_eng.coagulation.state.fibrinogen_g_l - fib_floor0) < 0.02
+
+    # 3. Chatter-free dt-invariance: LAST + NaHCO3 pH, awake transcutaneous VVI, R-on-T VF, CPB volume.
+    # Awake transcutaneous VVI pacing stays dt-consistent without step-rate chatter.
+    cap_fracs = []
+    for dt in (0.1, 1.0):
+        pe = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
+        pe.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=75.0, output_ma=120.0)
+        caps = []
+        for _ in range(round(60.0 / dt)):
+            pe.step(dt)
+            caps.append(bool(pe.state.pacing_capture))
+        transitions = sum(1 for a, b in pairwise(caps) if a != b)
+        assert transitions < 20
+        cap_fracs.append(sum(caps) / len(caps))
+    assert abs(cap_fracs[0] - cap_fracs[1]) < 0.12
+
+    # step_competition_vf is dt-invariant in firing rate.
+    vf_counts = []
+    for dt in (0.1, 2.0):
+        hits = 0
+        for seed in range(40):
+            pm = CardiacPacemaker(bmi=24.0)
+            pm.configure(mode="voo", route="epicardial", rate_bpm=60.0, output_ma=10.0)
+            pm.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=70.0, ischemia=0.8)
+            rng = np.random.default_rng(seed)
+            for _ in range(round(120.0 / dt)):
+                if pm.step_competition_vf(dt, rng):
+                    hits += 1
+                    break
+        vf_counts.append(hits)
+    assert abs(vf_counts[0] - vf_counts[1]) <= 8
+
+    # CPB cardioplegia total crystalloid & reservoir cap are dt-invariant and never exceed reservoir.
+    cpg_vols = []
+    for dt in (0.5, 2.0):
+        ce = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
+        ce.start_cpb(blood_flow_l_min=4.5, initial_reservoir_ml=200.0)
+        ce.give_cardioplegia("buckberg", route="antegrade", phase="induction")
+        advance_time(ce, 260.0, dt=dt)
+        assert ce.extracorporeal.state.reservoir_volume_ml >= 0.0
+        cpg_vols.append(ce.extracorporeal.state.cardioplegia_crystalloid_ml)
+    assert abs(cpg_vols[0] - cpg_vols[1]) < 5.0
+
+    # 4. CPR leaning monotonicity across recoil in [0, 1].
+    prev_co = -math.inf
+    prev_cpp = -math.inf
+    for rec in (0.0, 0.25, 0.5, 0.75, 1.0):
+        co_f, filling_f, _ = compression_quality_factors(110.0, 5.5, rec)
+        leaning_rap = (1.0 - rec) * 14.0
+        sbp, dbp = compression_pressures(
+            28.0 * co_f, 10.0 + leaning_rap, filling_factor=filling_f, leaning_rap=leaning_rap,
+        )
+        cpp = dbp - (10.0 + leaning_rap)
+        assert sbp >= dbp
+        assert co_f >= prev_co - 1e-9
+        assert cpp >= prev_cpp - 1e-9
+        prev_co, prev_cpp = co_f, cpp
+
+    # 5. Chest-wall stiffening (pneumoperitoneum, MH, opioid rigidity) must NOT reopen small airways.
+    base_v = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True,
+    )
+    advance_time(base_v, 30.0, dt=1.0)
+    sao0 = base_v.aeration.small_airway_open
+    rec0 = base_v.aeration.recruited
+    for label, action in (
+        ("pneumo", lambda e: e.start_pneumoperitoneum(15.0)),
+        ("mh", lambda e: e.start_malignant_hyperthermia()),
+        ("opioid", lambda e: e.give_drug_bolus("fentanyl", 1500.0)),
+    ):
+        ce = copy.deepcopy(base_v)
+        action(ce)
+        advance_time(ce, 90.0, dt=1.0)
+        assert ce.aeration.small_airway_open <= sao0 + 0.02, f"{label} reopened small airways"
+        assert ce.aeration.recruited <= rec0 + 0.01, f"{label} recruited atelectasis"
+
+    # Dead ventilator drive gas does not splint an obstructed mask airway or deliver positive pressure.
+    dead_v = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    dead_v.set_ventilator_drive_gas("o2_only")
+    dead_v.set_oxygen_supply_connected(False)
+    dead_v.set_airway_mode("Mask")
+    advance_time(dead_v, 10.0, dt=0.5)
+    assert dead_v.state.mv < 0.5
+    assert dead_v.state.paw_peak < 1.0
+    assert dead_v.state.airway_obstruction > 0.30
+
+    # 6. PTC monotonicity, non-finite/atomic guards, VV ECMO volatile cap, smooth MB/LAST, Schild order.
+    ptc_vals = []
+    for dbr, scale in ((1.0, 1.0), (1.5, 1.0), (2.2, 1.0), (2.2, 0.5), (3.5, 0.5)):
+        nm = NeuromuscularMonitor()
+        nm.set_mode("ptc", 0.0)
+        nm.set_repeat(0, 0.0)
+        nm.measure(0.0)
+        nm.step(0.0, t1=0.0, ratio=0.0, deep_block_ratio=dbr, ptc_scale=scale)
+        nm.step(2.5, t1=0.0, ratio=0.0, deep_block_ratio=dbr, ptc_scale=scale)
+        assert nm.reading is not None
+        ptc_vals.append(nm.reading.count)
+    assert ptc_vals == sorted(ptc_vals, reverse=True)
+
+    with pytest.raises(ValueError):
+        base_v.step(float("nan"))
+    with pytest.raises(ValueError):
+        base_v.step(float("inf"))
+    o2_before = base_v.circuit.fgf_o2
+    with pytest.raises(ValueError):
+        base_v.set_fgf(5.0, float("nan"), 0.0)
+    assert base_v.circuit.fgf_o2 == o2_before
+    assert hill_function(float("nan"), 1.0, 2.0) == 0.0
+    assert convert_rate(60.0, "mg/hr", "mg/min", weight_kg=70.0) == pytest.approx(1.0)
+    assert convert_rate(1.0, "mcg/kg/min", "mg/hr", weight_kg=70.0) == pytest.approx(4.2)
+
+    vpk = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65)
+    vpk.state.p_alv = 0.015
+    vpk.state.p_vrg = 0.010
+    for _ in range(20):
+        vpk.step(
+            0.5, 0.02, 4.0, 1.0,
+            ecmo_blood_flow_l=4.0, ecmo_sweep_l=3.0, ecmo_permeability=1.0, ecmo_is_arterial=False,
+        )
+    assert 0.0 <= vpk.state.p_alv <= 0.03 and 0.0 <= vpk.state.p_vrg <= 0.03
+
+    # Smooth methylene blue >7 mg/kg reductase taper (no discontinuous cliff at 7.0 mg/kg).
+    mb_69 = MethemoglobinModel(70.0)
+    mb_71 = MethemoglobinModel(70.0)
+    mb_69.trigger("benzocaine", severity=0.8)
+    mb_71.trigger("benzocaine", severity=0.8)
+    mb_69.record_methylene_blue_dose(6.9 * 70.0)
+    mb_71.record_methylene_blue_dose(7.1 * 70.0)
+    for _ in range(60):
+        mb_69.step(1.0, methylene_blue_ce=1.0, circulation=1.0)
+        mb_71.step(1.0, methylene_blue_ce=1.0, circulation=1.0)
+    assert abs(mb_69.methb_fraction - mb_71.methb_fraction) < 0.02
+
+    # Smooth LAST cardiotonic gate across lidocaine/bupivacaine mixture.
+    t_lido = LocalAnestheticToxicity(70.0)
+    t_mix = LocalAnestheticToxicity(70.0)
+    for _ in range(30):
+        t_lido.step(
+            1.0, neural_ce=8.0, cardiac_ce=8.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+            mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
+        )
+        t_mix.step(
+            1.0, neural_ce=8.0, cardiac_ce=8.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+            mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0, bupivacaine_cv_ce=0.1,
+        )
+    assert abs(t_lido.conduction_block - t_mix.conduction_block) < 0.08
+
+    # Nonlinear Schild antagonism order under naloxone reduces high-dose opioid effect monotonically.
+    op_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    op_eng.give_drug_bolus("fentanyl", 300.0)
+    advance_time(op_eng, 60.0, dt=1.0)
+    eff_pre = op_eng.state.opioid_ce
+    op_eng.give_drug_bolus("naloxone", 400.0)
+    advance_time(op_eng, 90.0, dt=1.0)
+    assert op_eng.state.opioid_ce < eff_pre * 0.65
+

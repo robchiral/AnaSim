@@ -122,8 +122,12 @@ def st_analyzable_scale(
     sodium_block: float = 0.0,
     hyperkalemia_block: float = 0.0,
     magnesium_block: float = 0.0,
+    *,
+    paced_wide_qrs: bool = False,
 ) -> float:
     """Fraction (0-1) of ischemic ST deviation analyzable on the surface ECG."""
+    if paced_wide_qrs:
+        return 0.0
     morphology = _MORPHOLOGIES.get(rhythm)
     if morphology is None or not morphology.t_amplitude:
         return 0.0
@@ -169,6 +173,7 @@ class ECGMonitor:
         self._rhythm: RhythmType | None = None
         self._rr_s = (0.0, 0.0, 0.0)
         self._waves: list[tuple[float, float, float, float, float]] = []
+        self._spike_times: list[float] = []
         self._st_window: tuple[float, float, float] | None = None
         self._st_scale = 1.0
         self._vulnerable_window: tuple[float, float] | None = None
@@ -212,8 +217,8 @@ class ECGMonitor:
         qrs_wide = max(ischemic_wide, hyperk)
         peaked_t = clamp01((potassium - 5.3) / 2.2)
         rr_into_prev, rr_into_current, rr_to_next = self._rr_s
-        # A wide complex carries its own repolarization changes in place of ischemic ST depression.
-        self._st_scale = 1.0 - qrs_wide
+        # A wide complex or ventricular-paced beat carries discordant repolarization in place of ischemic ST depression.
+        self._st_scale = 0.0 if paced_wide_qrs else (1.0 - qrs_wide)
         self._st_window = None
         self._vulnerable_window = None
         if morphology.t_amplitude:
@@ -225,6 +230,7 @@ class ECGMonitor:
             self._vulnerable_window = (0.075, 0.185)
         beats = ((-rr_into_current, rr_into_prev), (0.0, rr_into_current), (rr_to_next, rr_to_next))
         waves: list[tuple[float, float, float, float, float]] = []
+        spike_times: list[float] = []
         for r_time, preceding_rr in beats:
             for offset, amplitude, width in morphology.waves(
                 preceding_rr, p_scale, ischemic_wide, peaked_t, hyperk=hyperk, pr_shift_s=pr_shift_s,
@@ -233,12 +239,9 @@ class ECGMonitor:
                 cutoff = _WAVE_CUTOFF_SIGMAS * width
                 waves.append((center - cutoff, center + cutoff, center, amplitude, -0.5 / (width * width)))
             for spike_offset in pacing_spikes:
-                # Sharp narrow vertical pacing artifact (2 ms sigma, ~1.4 mV biphasic spike).
-                s_center = r_time + spike_offset
-                s_width = 0.0025
-                s_cut = _WAVE_CUTOFF_SIGMAS * s_width
-                waves.append((s_center - s_cut, s_center + s_cut, s_center, 1.45, -0.5 / (s_width * s_width)))
+                spike_times.append(r_time + spike_offset)
         self._waves = waves
+        self._spike_times = spike_times
 
     def vulnerable(self, cycle: CardiacCycleSample) -> bool:
         """Whether an unsynchronized discharge falls around this beat's T peak."""
@@ -310,6 +313,13 @@ class ECGMonitor:
             if low < t < high:
                 offset = t - center
                 val += amplitude * math.exp(neg_half_inv_var * offset * offset)
+        if self._spike_times:
+            half_dt = 0.5 * max(dt, 1e-4)
+            t_low = t - half_dt
+            t_high = t + half_dt
+            for s_center in self._spike_times:
+                if t_low <= s_center < t_high:
+                    val += 1.45
         if st_depression_mv > 0.0:
             val -= st_depression_mv * self._st_scale * self._st_profile(t)
 

@@ -49,9 +49,9 @@ def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) ->
 def hill_function(c: float, c50: float, gamma: float) -> float:
     """Fractional effect (c/c50)^gamma / (1 + (c/c50)^gamma), in [0, 1).
 
-    Returns 0 for non-positive inputs and caps gamma and c/c50 to avoid overflow.
+    Returns 0 for non-positive or non-finite inputs and caps gamma and c/c50 to avoid overflow.
     """
-    if c <= 0 or c50 <= 0 or gamma <= 0:
+    if not (math.isfinite(c) and math.isfinite(c50) and math.isfinite(gamma)) or c <= 0 or c50 <= 0 or gamma <= 0:
         return 0.0
     gamma = min(gamma, GAMMA_MAX)
     ratio = c / c50

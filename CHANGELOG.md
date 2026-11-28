@@ -2,21 +2,27 @@
 
 ## Unreleased
 
+- Removed the runtime `scipy` dependency by replacing its matrix exponential,
+  Brent root finder, and bounded 2D solver with pure Python/NumPy
+  implementations, so the package and browser Pyodide runtime load only NumPy.
 - Added central O₂, air, and N₂O wall pipelines, finite backup E-cylinders with
   automatic regulator switchover, pneumatic ventilator drive-gas consumption,
   and separate source-pressure alarms.
-- Added temporary transcutaneous and epicardial pacing (`VVI`, `VOO`, `AAI`,
-  `DDD`, `DOO`), selectable 20 to 360 J biphasic shock energy, and variable CPR
-  rate, depth, and recoil.
+- Added temporary transcutaneous (`VVI`, `VOO`) and epicardial (`VVI`, `VOO`,
+  `AAI`, `DDD`, `DOO`) pacing with metabolic acid-base threshold shifts,
+  selectable 20 to 360 J biphasic shock energy, and variable CPR rate, depth,
+  and recoil.
 - Added Buckberg and del Nido CPB cardioplegia protocols (antegrade,
-  retrograde, redosing, and warm hot-shot) and cannula pressure-flow mechanics
-  with arterial-line and coronary-sinus pressure alarms.
+  retrograde, combined coverage, warm flow limits, redosing, and warm hot-shot)
+  and cannula pressure-flow mechanics with arterial-line and coronary-sinus
+  pressure alarms.
 - Added low-pressure small-airway PEEP reopening separate from dense
   atelectatic shunt so moderate PEEP improves compliance without clearing
   high-pressure collapse.
 - Added variable PRBC storage age (1 to 42 days, including 2,3-DPG P₅₀ shifts),
   FFP, platelets, and cryoprecipitate with product-specific citrate loads,
-  dilutional hemostasis tracking, and a laboratory coagulation panel.
+  dilutional, acidemic, and CPB hemostasis tracking, and a laboratory
+  coagulation panel.
 - Added difficult-airway escalation tools (videolaryngoscopy, bougie,
   bronchoscopy, oral airway, jaw thrust, SGA rescue, and eFONA), accidental
   esophageal intubation, and failed-airway cases.
@@ -31,9 +37,9 @@
 - Added intravenous naloxone and flumazenil reversal with renarcotization,
   resedation, withdrawal surge, LAST seizure unmasking, and rapid-bolus opioid
   rigidity.
-- Added intravenous magnesium sulfate with renal accumulation, NMBA
-  potentiation, hypermagnesemic weakness and conduction block, calcium
-  antagonism, and blood-gas magnesium reporting.
+- Added intravenous magnesium sulfate with gestational hyperfiltration and renal
+  accumulation, NMBA potentiation, hypermagnesemic weakness and conduction
+  block, calcium antagonism, and blood-gas magnesium reporting.
 - Added local-anesthetic methemoglobinemia with pulse-oximetry bias near 85%,
   blood-gas methemoglobin reporting, and intravenous methylene blue therapy.
 - Added laparoscopic CO₂ pneumoperitoneum (4 to 25 mmHg IAP) with chest-wall

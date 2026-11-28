@@ -290,8 +290,9 @@ class ThermalModel:
             if warmer_active
             else 0.0
         )
+        surface_floor = 18.0 if self._extracorporeal_thermal_engaged else tuning.temp_min_c
         cooling = (
-            tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, temp_c - tuning.temp_min_c)
+            tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, temp_c - surface_floor)
             if surface_cooling
             else 0.0
         )
@@ -321,6 +322,19 @@ class ThermalModel:
             ) / max(1.0, k_cp_init)
             self.peripheral_temp_c = float(clamp(temp_c - grad_eq, 15.0, temp_c))
             self._extracorporeal_thermal_engaged = True
+        elif not extracorporeal_active and self._extracorporeal_thermal_engaged:
+            # Return to the 1-compartment GA redistribution model once extracorporeal support
+            # has ended and no post-bypass core-periphery afterdrop gradient remains.
+            k_cp_eq = (
+                (24.0 + 28.0 * redist_depth * (1.0 - 0.65 * vasoconst)) * self._bsa_scale
+                if perfusing
+                else 10.0 * self._bsa_scale
+            )
+            grad_eq = (
+                0.80 * conductance * exposed_fraction * max(0.0, temp_c - tuning.ambient_temp_c)
+            ) / max(1.0, k_cp_eq)
+            if temp_c >= tuning.temp_min_c + 1.0 and abs((temp_c - self.peripheral_temp_c) - grad_eq) <= 0.15:
+                self._extracorporeal_thermal_engaged = False
 
         if not self._extracorporeal_thermal_engaged:
             net_heat_w = production + warming - heat_loss - sweating_w - redistribution_w - cooling
