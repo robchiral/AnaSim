@@ -64,7 +64,7 @@ def create_sepsis_response() -> Scenario:
     decompensation_started = False
     hypotension_noted = False
     observe_done = False
-    fluids = require_fluid_bolus(500, labels=("crystalloid", "saline"), event_name="sepsis")
+    fluids = require_fluid_bolus(500, labels=("crystalloid", "plasmalyte", "saline"), event_name="sepsis")
     vasopressor = require_infusion_started(
         "nore", fail_message="Start or adjust norepinephrine for persistent hypotension",
         event_name="sepsis",

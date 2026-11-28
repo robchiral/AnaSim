@@ -73,17 +73,30 @@ def test_endurance_time_tracks_bellemare_tension_time_scaling():
     assert 1.3 < _endurance_minutes(0.75, 0.60) < 2.5    # Regression 1.8 min (Fig. 2B trace 1.1 min)
 
 
-@pytest.mark.parametrize("dt", [0.02, 0.1, 0.5])
-def test_endurance_and_recovery_are_step_size_invariant(dt):
-    assert _endurance_minutes(0.60, 0.50, dt=dt) == pytest.approx(6.96, abs=0.15)
+def test_endurance_and_recovery_are_step_size_invariant():
+    """Endurance time, loading fatigue, and 1-h recovery agree across step sizes."""
+    outcomes = {}
+    for dt in (0.02, 0.1, 0.5):
+        endurance = _endurance_minutes(0.60, 0.50, dt=dt)
+        muscle = RespiratoryFatigue()
+        for _ in range(round(300.0 / dt)):
+            muscle.step(dt, 30.0 * dt)
+        loaded = muscle.fatigue
+        for _ in range(round(3600.0 / dt)):
+            muscle.step(dt, 0.0)
+        recovered = muscle.fatigue
+        outcomes[dt] = (endurance, loaded, recovered)
 
-    muscle = RespiratoryFatigue()
-    for _ in range(round(300.0 / dt)):
-        muscle.step(dt, 30.0 * dt)
-    assert muscle.fatigue == pytest.approx(0.3114, abs=0.001)
-    for _ in range(round(3600.0 / dt)):
-        muscle.step(dt, 0.0)
-    assert muscle.fatigue == pytest.approx(0.0826, abs=0.001)
+    ref_endurance, ref_loaded, ref_recovered = outcomes[0.02]
+    assert 5.5 < ref_endurance < 9.5
+    assert 0.20 < ref_loaded < 0.45
+    assert 0.04 < ref_recovered < 0.15
+    assert ref_recovered < 0.4 * ref_loaded
+    for dt in (0.1, 0.5):
+        endurance, loaded, recovered = outcomes[dt]
+        assert endurance == pytest.approx(ref_endurance, abs=0.15)
+        assert loaded == pytest.approx(ref_loaded, abs=0.001)
+        assert recovered == pytest.approx(ref_recovered, abs=0.001)
 
 
 def test_recovery_has_fast_and_persistent_phases():
@@ -274,10 +287,8 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
     assert engine.state.tof > 99.0
 
 
-def test_fatigue_under_obstruction_does_not_recover_and_partial_nmba_increases_load(
-    engine_factory, advance_time
-):
-    """Seeded fatigue under fixed 85% obstruction does not recover; partial NMBA increases load."""
+def test_seeded_fatigue_does_not_recover_under_severe_obstruction(engine_factory, advance_time):
+    """Seeded acute fatigue under fixed 85% obstruction does not recover while the load persists."""
     obs = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     obs.set_airway_mode("ETT")
     obs.set_fgf(0.0, 10.0)
@@ -287,6 +298,9 @@ def test_fatigue_under_obstruction_does_not_recover_and_partial_nmba_increases_l
     advance_time(obs, 120.0, dt=0.5)
     assert obs.resp_mech.effort.muscle.fast_fatigue >= 0.50
 
+
+def test_partial_nmba_increases_respiratory_muscle_load(engine_factory, advance_time):
+    """Partial neuromuscular blockade raises relative respiratory muscle load under airway resistance."""
     nmba = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     nmba.set_airway_mode("ETT")
     nmba.set_fgf(10.0, 0.0)

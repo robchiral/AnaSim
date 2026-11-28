@@ -1,3 +1,7 @@
+import pytest
+
+from anasim.core.enums import RhythmType
+from anasim.core.monitors import display_tenths
 from anasim.core.state import SimulationConfig
 from anasim.monitors.alarms import AlarmSystem
 
@@ -67,6 +71,9 @@ def test_pregnancy_adapts_low_etco2_alarm_limit(engine_factory, advance_time):
     advance_time(gravid, 15.0, dt=1.0)
     assert "EtCO2" not in gravid.state.alarms
 
+
+def test_apnea_triggers_low_rr_alarm_after_delay(engine_factory, advance_time):
+    """Drug-induced apnea waits for the configured alarm delay before raising RR LOW."""
     apneic = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     apneic.give_drug_bolus("propofol", 200.0)
     apneic.give_drug_bolus("remi", 150.0)
@@ -76,37 +83,61 @@ def test_pregnancy_adapts_low_etco2_alarm_limit(engine_factory, advance_time):
     assert apneic.state.alarms["RR"]["low"] is True
 
 
-def test_ppeak_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advance_time):
-    """Default VCV Ppeak alarms at 40 cmH2O limit and clears on mode switch; low bag APL does not false-alarm;
-    O2Supply, Temp, PEA Arrest, and lethal rhythms alarm; ST blanks in VF/asystole."""
+@pytest.mark.parametrize(
+    ("case", "expect_alarm"),
+    [
+        ("obstructed_vcv", True),
+        ("low_pmax_vcv", True),
+        ("loose_mask_vcv", True),
+        ("bag_mask_low_apl", False),
+        ("empty_bellows_pcv_vg", False),
+    ],
+)
+def test_ppeak_alarm_cases(engine_factory, advance_time, case, expect_alarm):
+    """Ppeak alarms on pressure-limited VCV (default, lowered p_max, loose mask) and clears on PCV,
+    while low bag-mask APL and empty-bellows PCV-VG do not false-alarm."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    engine.set_oxygen_supply_connected(False)
-    engine.step(0.5)
-    assert engine.state.alarms.get("O2Supply", {}).get("low") is True
-    engine.set_oxygen_supply_connected(True)
-    engine.step(0.5)
-    assert "O2Supply" not in engine.state.alarms
+    if case == "obstructed_vcv":
+        engine.set_airway_obstruction(1.0)
+        advance_time(engine, 10.0, dt=0.2)
+    elif case == "low_pmax_vcv":
+        engine.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2", p_max=30.0)
+        engine.set_airway_obstruction(1.0)
+        advance_time(engine, 10.0, dt=0.2)
+    elif case == "loose_mask_vcv":
+        engine.set_airway_mode("Mask")
+        engine.set_mask_seal(0.5)
+        engine.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2", p_max=40.0)
+        engine.set_airway_obstruction(1.0)
+        advance_time(engine, 10.0, dt=0.2)
+    elif case == "bag_mask_low_apl":
+        engine.set_vent_power(False)
+        engine.set_bag_mask_settings(rr=12.0, vt=0.8, p_max=20.0)
+        engine.set_bag_mask_ventilation(True)
+        engine.set_airway_obstruction(0.95)
+        advance_time(engine, 10.0, dt=0.2)
+        assert engine.vent.pressure_limited is True
+    else:
+        engine.set_vent_settings(mode="PCV-VG", rr=12, vt=0.5, peep=5.0, ie="1:2", p_max=40.0)
+        engine.set_fgf(0.0, 0.0, 0.0)
+        engine.circuit.reservoir_volume = 0.0
+        advance_time(engine, 15.0, dt=0.5)
 
-    engine.set_airway_obstruction(1.0)
-    advance_time(engine, 10.0, dt=0.2)
-    assert engine.state.alarms.get("Ppeak", {}).get("high") is True
+    if expect_alarm:
+        assert engine.state.alarms.get("Ppeak", {}).get("high") is True
+    else:
+        assert "Ppeak" not in engine.state.alarms
 
-    engine.set_airway_obstruction(0.0)
-    engine.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=12.0, peep=5.0, ie="1:2")
-    advance_time(engine, 6.0, dt=0.2)
-    assert "Ppeak" not in engine.state.alarms
+    if case == "obstructed_vcv":
+        engine.set_airway_obstruction(0.0)
+        engine.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=12.0, peep=5.0, ie="1:2")
+        advance_time(engine, 6.0, dt=0.2)
+        assert "Ppeak" not in engine.state.alarms
 
-    engine.set_vent_power(False)
-    engine.set_bag_mask_settings(rr=12.0, vt=0.8, p_max=20.0)
-    engine.set_bag_mask_ventilation(True)
-    engine.set_airway_obstruction(0.95)
-    advance_time(engine, 10.0, dt=0.2)
-    assert engine.vent.pressure_limited is True
-    assert "Ppeak" not in engine.state.alarms
-    engine.set_airway_obstruction(0.0)
-    engine.set_bag_mask_ventilation(False)
-    engine.set_vent_power(True)
 
+def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advance_time):
+    """Temp, PEA Arrest, and lethal rhythms alarm accurately, and ST blanks in VF/asystole."""
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.state.temp_c = 39.2
     engine.step(0.5)
     assert engine.state.alarms.get("Temp", {}).get("high") is True
@@ -138,36 +169,15 @@ def test_ppeak_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, 
     assert pea.state.cardiac_arrest is True and pea.state.alarms.get("Arrest", {}).get("high") is True
 
 
-def test_ppeak_and_vte_alarms_cover_lowered_pmax_loose_mask_disconnect_and_mode_switch(
-    engine_factory, advance_time
-):
-    """Pressure-limited VCV alarms at lowered p_max and loose mask, empty-bellows PCV-VG stays silent,
-    AirwayType.NONE disconnect fires VTe, and PCV->VCV mode switch does not false-alarm VTe."""
-    low_pmax = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    low_pmax.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2", p_max=30.0)
-    low_pmax.set_airway_obstruction(1.0)
-    advance_time(low_pmax, 10.0, dt=0.2)
-    assert low_pmax.state.alarms.get("Ppeak", {}).get("high") is True
-
-    loose = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    loose.set_airway_mode("Mask")
-    loose.set_mask_seal(0.5)
-    loose.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2", p_max=40.0)
-    loose.set_airway_obstruction(1.0)
-    advance_time(loose, 10.0, dt=0.2)
-    assert loose.state.alarms.get("Ppeak", {}).get("high") is True
-
-    empty_vg = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    empty_vg.set_vent_settings(mode="PCV-VG", rr=12, vt=0.5, peep=5.0, ie="1:2", p_max=40.0)
-    empty_vg.set_fgf(0.0, 0.0, 0.0)
-    empty_vg.circuit.reservoir_volume = 0.0
-    advance_time(empty_vg, 15.0, dt=0.5)
-    assert "Ppeak" not in empty_vg.state.alarms
-
+def test_vte_disconnect_room_air_fio2_and_mode_switch_alarms(engine_factory, advance_time):
+    """AirwayType.NONE disconnect fires VTe without false room-air FiO2 LOW, and PCV->VCV stays quiet."""
     disc = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     disc.set_airway_mode("None")
-    advance_time(disc, 12.0, dt=0.5)
+    advance_time(disc, 1.0, dt=0.5)
+    assert not disc.state.alarms.get("FiO2", {}).get("low")
+    advance_time(disc, 11.0, dt=0.5)
     assert disc.state.alarms.get("VTe", {}).get("low") is True
+    assert not disc.state.alarms.get("FiO2", {}).get("low")
 
     switched = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     switched.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=14.0, peep=5.0, ie="1:2")
@@ -211,3 +221,32 @@ def test_separate_pipeline_and_cylinder_supply_alarms(engine_factory):
     engine.step(0.5)
     assert engine.state.alarms.get("AirPipeline", {}).get("low") is True
     assert engine.state.alarms.get("N2OPipeline", {}).get("low") is True
+
+    # Reconnecting wall O2 clears O2Pipeline and O2Supply even after closing the backup cylinder.
+    engine.set_cylinder_valve("o2", False)
+    engine.set_oxygen_supply_connected(True)
+    engine.step(0.5)
+    assert "O2Pipeline" not in engine.state.alarms
+    assert "O2Supply" not in engine.state.alarms
+
+
+def test_display_tenths_and_nibp_afib_bypass_silence(engine_factory):
+    """display_tenths matches JS toFixed(1), and normotensive AFib or bypass_silence NIBP
+    failures avoid false MAP LOW alarms."""
+    assert display_tenths(35.95) == 36.0
+    assert display_tenths(36.05) == 36.1
+    assert display_tenths(35.94) == 35.9
+
+    # Normotensive AFib cuff retry failure does not raise false MAP LOW alarm.
+    eng = engine_factory(config=SimulationConfig(mode="awake", arterial_line_enabled=False, rng_seed=1), start=True)
+    eng.set_rhythm(RhythmType.AFIB)
+    eng.state.nibp_measurement_failed = True
+    eng.step(0.5)
+    assert "MAP" not in eng.state.alarms
+
+    # Non-pulsatile CPB with bypass_alarm_mode=True and no arterial line does not false-alarm MAP LOW.
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, rng_seed=1), start=True)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, bypass_alarm_mode=True)
+    cpb.state.nibp_measurement_failed = True
+    cpb.step(0.5)
+    assert "MAP" not in cpb.state.alarms

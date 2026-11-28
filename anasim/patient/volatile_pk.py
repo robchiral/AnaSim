@@ -7,6 +7,13 @@ from anasim.core.utils import clamp, clamp01
 from .patient import Patient
 from .pk_models import janmahasatian_ffm
 
+# Anatomical upper-body (aortic arch) shares of each mass-bearing tissue bed for
+# peripheral VA-ECMO watershed partitioning; total resting upper-body flow share
+# (~28.0%) matches the 28.7% arch-branch share in Stevens 2017 Table 1.
+_UPPER_VRG_SHARE = 0.33
+_UPPER_MUS_SHARE = 0.13
+_UPPER_FAT_SHARE = 0.13
+
 
 class _IntegrationResult(NamedTuple):
     p_alv: float
@@ -20,6 +27,8 @@ class _IntegrationResult(NamedTuple):
     net_btps_l: float
     blood_uptake_btps_l: float
     exhaust_fraction: float = 0.0
+    p_art_upper: float = 0.0
+    p_art_lower: float = 0.0
 
 
 @dataclass(slots=True)
@@ -31,6 +40,8 @@ class VolatileState:
 
     p_alv: float = 0.0
     p_art: float = 0.0
+    p_art_upper: float = 0.0  # Upper-body / aortic-arch arterial partial pressure (regional on peripheral VA ECMO)
+    p_art_lower: float = 0.0  # Lower-body / descending-aorta arterial partial pressure
     p_ven: float = 0.0  # Mixed venous
     p_vrg: float = 0.0  # Vessel-rich group, including brain
     p_brain: float = 0.0  # Autoregulated brain compartment for MAC effect site
@@ -145,7 +156,9 @@ class VolatilePK:
         ecmo_sweep_l: float = 0.0,
         ecmo_fi_agent: float = 0.0,
         ecmo_permeability: float = 0.0,
+        ecmo_conductance_l_min: float | None = None,
         ecmo_is_arterial: bool = False,
+        ecmo_upper_share: float | None = None,
     ) -> _IntegrationResult:
         dt_min = dt / 60.0
         q_co = max(0.0, cardiac_output_l)
@@ -162,6 +175,12 @@ class VolatilePK:
         washout_outflow = max(0.0, -companion_uptake_l_min)
         p_alv = self.state.p_alv
         p_art = self.state.p_art
+        if self.state.p_art_upper == 0.0 and self.state.p_art_lower == 0.0 and p_art > 0.0:
+            p_art_upper = p_art
+            p_art_lower = p_art
+        else:
+            p_art_upper = self.state.p_art_upper
+            p_art_lower = self.state.p_art_lower
         p_vrg = self.state.p_vrg
         p_brain = self.state.p_brain
         p_mus = self.state.p_mus
@@ -172,6 +191,8 @@ class VolatilePK:
         if temp_c != self._temp_c and lambda_bg_now > 0.0:
             sol_scale = self.lambda_b_g_at_temp(self._temp_c) / lambda_bg_now
             p_art = clamp01(p_art * sol_scale)
+            p_art_upper = clamp01(p_art_upper * sol_scale)
+            p_art_lower = clamp01(p_art_lower * sol_scale)
             p_vrg = clamp01(p_vrg * sol_scale)
             p_brain = clamp01(p_brain * sol_scale)
             p_mus = clamp01(p_mus * sol_scale)
@@ -195,27 +216,48 @@ class VolatilePK:
             p_alv = clamp01(agent_vol / v_frc) if v_frc > 0.0 else 0.0
         one_minus_shunt = 1.0 - shunt_fraction
         lambda_q = q_pulm * one_minus_shunt * lambda_bg_now
+        d_mem = (
+            max(0.0, float(ecmo_conductance_l_min))
+            if ecmo_conductance_l_min is not None
+            else max(0.0, float(ecmo_permeability)) * 18.0
+        )
         ecmo_active = (
             ecmo_blood_flow_l > 1e-6
             and ecmo_sweep_l > 1e-6
-            and ecmo_permeability > 1e-6
+            and d_mem > 1e-6
             and lambda_bg_now > 0.0
         )
         q_ecmo = max(0.0, ecmo_blood_flow_l)
         ecmo_equil = 0.0
         exhaust_gain = 0.0
         if ecmo_active:
-            # Series blood-membrane-sweep conductance (Prasser 2008; Nitzschke 2013):
-            # microporous PPL equilibrates rapidly; plasma-tight PMP blocks volatile gas.
+            # Single-pass NTU-effectiveness membrane transfer (Wiesenack 2002; Prasser 2008;
+            # Nitzschke 2013; Morales Castro 2026): area-scaled diffusing capacity D_mem yields
+            # blood/sweep-limited equilibrium in microporous PPL and partial diffusion in PMP.
             # On VV ECMO, effective oxygenator blood flow cannot exceed systemic venous return (CO).
             q_ecmo_eff = q_ecmo if ecmo_is_arterial else min(q_ecmo, max(0.0, q_co))
             c_b = q_ecmo_eff * lambda_bg_now
             if c_b > 1e-12:
-                g_mem = ecmo_permeability * 3.0 * c_b
-                eff_g = (g_mem * ecmo_sweep_l) / (g_mem + ecmo_sweep_l)
-                k_vol = (c_b * eff_g) / (c_b + eff_g)
+                k_ideal = (c_b * ecmo_sweep_l) / (c_b + ecmo_sweep_l)
+                k_vol = k_ideal * -math.expm1(-d_mem / k_ideal) if k_ideal > 1e-12 else 0.0
                 ecmo_equil = clamp01(k_vol / c_b)
-                exhaust_gain = k_vol / ecmo_sweep_l
+                exhaust_gain = clamp01(k_vol / ecmo_sweep_l)
+        # Peripheral VA-ECMO regional aortic watershed weights (Stevens 2017; Scherer 2020),
+        # bounded to the physical feasibility box so flow-weighted tissue inflow equals p_art identically.
+        s_ecmo = clamp01(max(0.0, q_co - q_pulm) / q_co) if (ecmo_is_arterial and q_co > 0.0) else 0.0
+        if ecmo_is_arterial and ecmo_upper_share is not None and q_co > 0.0:
+            phi_up = f_vrg * _UPPER_VRG_SHARE + f_mus * _UPPER_MUS_SHARE + f_fat * _UPPER_FAT_SHARE
+            phi_lo = 1.0 - phi_up
+            w_up = clamp(
+                float(ecmo_upper_share),
+                max(0.0, (s_ecmo - phi_lo) / phi_up),
+                min(1.0, s_ecmo / phi_up),
+            )
+            w_lo = (s_ecmo - phi_up * w_up) / phi_lo
+            regional_va = abs(w_up - w_lo) > 1e-9
+        else:
+            w_up = w_lo = s_ecmo
+            regional_va = False
         # Tissue rate constant k = (flow / volume) / lambda (1/min). A high
         # partition coefficient slows equilibration: VRG in minutes, fat in hours.
         # Fat solubility scales with sqrt(lambda_b_g), so fat:blood partition scales
@@ -314,37 +356,68 @@ class VolatilePK:
                     p_lv = p_pa
                 if ecmo_is_arterial:
                     if q_co >= 0.25:
-                        p_art = (q_pulm * p_lv + max(0.0, q_co - q_pulm) * p_post_oxy) / q_co
+                        p_art = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
+                        if regional_va:
+                            p_art_upper = (1.0 - w_up) * p_lv + w_up * p_post_oxy
+                            p_art_lower = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
+                        else:
+                            p_art_upper = p_art_lower = p_art
                     elif q_co > 0.0:
-                        p_art_target = (q_pulm * p_lv + max(0.0, q_co - q_pulm) * p_post_oxy) / q_co
-                        p_art += (p_art_target - p_art) * -math.expm1(-interval * q_co / 0.5)
+                        lag = -math.expm1(-interval * q_co / 0.5)
+                        p_art_target = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
+                        p_art += (p_art_target - p_art) * lag
+                        if regional_va:
+                            p_up_target = (1.0 - w_up) * p_lv + w_up * p_post_oxy
+                            p_lo_target = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
+                            p_art_upper += (p_up_target - p_art_upper) * lag
+                            p_art_lower += (p_lo_target - p_art_lower) * lag
+                        else:
+                            p_art_upper = p_art_lower = p_art
                 else:
                     if q_pulm >= 0.25:
                         p_art = p_lv
                     elif q_pulm > 0.0:
                         p_art += (p_lv - p_art) * -math.expm1(-interval * q_pulm / 0.5)
-            p_vrg += k_vrg_dt * (p_art - p_vrg)
-            p_brain += k_brain_dt * (p_art - p_brain)
-            p_mus += k_mus_dt * (p_art - p_mus)
-            p_fat += k_fat_dt * (p_art - p_fat)
+                    p_art_upper = p_art_lower = p_art
+            if regional_va:
+                p_art_vrg = _UPPER_VRG_SHARE * p_art_upper + (1.0 - _UPPER_VRG_SHARE) * p_art_lower
+                p_art_mus = _UPPER_MUS_SHARE * p_art_upper + (1.0 - _UPPER_MUS_SHARE) * p_art_lower
+                p_art_fat = _UPPER_FAT_SHARE * p_art_upper + (1.0 - _UPPER_FAT_SHARE) * p_art_lower
+                p_vrg += k_vrg_dt * (p_art_vrg - p_vrg)
+                p_brain += k_brain_dt * (p_art_upper - p_brain)
+                p_mus += k_mus_dt * (p_art_mus - p_mus)
+                p_fat += k_fat_dt * (p_art_fat - p_fat)
+            else:
+                p_vrg += k_vrg_dt * (p_art - p_vrg)
+                p_brain += k_brain_dt * (p_art - p_brain)
+                p_mus += k_mus_dt * (p_art - p_mus)
+                p_fat += k_fat_dt * (p_art - p_fat)
         p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
         if standard_path:
             if q_pulm >= 0.25:
                 p_art = (one_minus_shunt * p_alv + shunt_fraction * p_ven) if v_frc > 0.0 else p_ven
+            if q_pulm > 0.0:
+                p_art_upper = p_art_lower = p_art
         else:
             p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
             exhaust_frac = clamp01(ecmo_fi_agent + exhaust_gain * (p_ven - ecmo_fi_agent)) if ecmo_active else 0.0
             if ecmo_is_arterial:
                 if q_co >= 0.25:
                     p_lv = (one_minus_shunt * p_alv + shunt_fraction * p_ven) if v_frc > 0.0 else p_ven
-                    p_art = (q_pulm * p_lv + max(0.0, q_co - q_pulm) * p_post_oxy) / q_co
+                    p_art = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
+                    if regional_va:
+                        p_art_upper = (1.0 - w_up) * p_lv + w_up * p_post_oxy
+                        p_art_lower = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
+                    else:
+                        p_art_upper = p_art_lower = p_art
             elif q_pulm >= 0.25:
                 f_ecmo = clamp01(q_ecmo / q_co) if (ecmo_active and q_co > 1e-6) else 0.0
                 p_pa = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
                 p_art = (one_minus_shunt * p_alv + shunt_fraction * p_pa) if v_frc > 0.0 else p_pa
+                p_art_upper = p_art_lower = p_art
         return _IntegrationResult(
             p_alv, p_vrg, p_brain, p_mus, p_fat, p_ven, p_art, v_frc, net_btps_l, blood_uptake_btps_l,
-            exhaust_frac,
+            exhaust_frac, p_art_upper, p_art_lower,
         )
 
     def _is_empty(self) -> bool:
@@ -377,7 +450,9 @@ class VolatilePK:
         ecmo_sweep_l: float = 0.0,
         ecmo_fi_agent: float = 0.0,
         ecmo_permeability: float = 0.0,
+        ecmo_conductance_l_min: float | None = None,
         ecmo_is_arterial: bool = False,
+        ecmo_upper_share: float | None = None,
     ) -> tuple[float, _IntegrationResult | None]:
         """Return (circuit uptake BTPS L/min, integration result) without mutating state."""
         if dt <= 0.0 or circuit_share <= 0.0:
@@ -407,7 +482,9 @@ class VolatilePK:
             ecmo_sweep_l=ecmo_sweep_l,
             ecmo_fi_agent=ecmo_fi_agent,
             ecmo_permeability=ecmo_permeability,
+            ecmo_conductance_l_min=ecmo_conductance_l_min,
             ecmo_is_arterial=ecmo_is_arterial,
+            ecmo_upper_share=ecmo_upper_share,
         )
         return result.net_btps_l / (dt / 60.0), result
 
@@ -421,6 +498,8 @@ class VolatilePK:
         state.p_fat = result.p_fat
         state.p_ven = result.p_ven
         state.p_art = result.p_art
+        state.p_art_upper = result.p_art_upper
+        state.p_art_lower = result.p_art_lower
         self.frc = result.v_frc
         self._temp_c = float(temp_c)
         self.last_blood_uptake_l_min = result.blood_uptake_btps_l / (dt / 60.0) if dt > 0.0 else 0.0
@@ -437,7 +516,9 @@ class VolatilePK:
              ecmo_sweep_l: float = 0.0,
              ecmo_fi_agent: float = 0.0,
              ecmo_permeability: float = 0.0,
-             ecmo_is_arterial: bool = False):
+             ecmo_conductance_l_min: float | None = None,
+             ecmo_is_arterial: bool = False,
+             ecmo_upper_share: float | None = None):
         """Advance with inspired fraction, ventilation/output in L/min, and temperature in °C.
 
         lung_volume_l is end-expiratory gas volume; shunt_fraction is the
@@ -449,7 +530,7 @@ class VolatilePK:
         if fi_agent <= 0.0 and ecmo_fi_agent <= 0.0 and self._is_empty():
             if lung_volume_l is not None:
                 self.frc = lung_volume_l
-            state.p_ven = state.p_art = state.mac = 0.0
+            state.p_ven = state.p_art = state.p_art_upper = state.p_art_lower = state.mac = 0.0
             self.last_blood_uptake_l_min = 0.0
             self.last_exhaust_fraction = 0.0
             return
@@ -469,6 +550,8 @@ class VolatilePK:
             ecmo_sweep_l=ecmo_sweep_l,
             ecmo_fi_agent=ecmo_fi_agent,
             ecmo_permeability=ecmo_permeability,
+            ecmo_conductance_l_min=ecmo_conductance_l_min,
             ecmo_is_arterial=ecmo_is_arterial,
+            ecmo_upper_share=ecmo_upper_share,
         )
         self.commit_integration(result, dt, temp_c=temp_c)

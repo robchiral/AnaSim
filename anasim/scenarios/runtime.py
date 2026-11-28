@@ -31,6 +31,7 @@ from anasim.core.action_log import (
     ACTION_OXYGEN_SUPPLY,
     ACTION_PACING,
     ACTION_POSITION,
+    ACTION_ROTEM,
     ACTION_SHOCK,
     ACTION_TCI_TARGET,
     ACTION_VAPORIZER,
@@ -56,12 +57,14 @@ SAFETY_REVIEW = {
     "unsafe_airway_removal": "Confirm ventilation, neuromuscular recovery, and a safe anesthetic plane before removing the tube.",
     "ventilation_stopped": "Maintain assisted ventilation while the patient is apneic.",
     "shock_while_responsive": "Give sedation or anesthesia before cardioversion in a responsive patient.",
+    "unsync_shock_perfusing": "Use synchronized cardioversion rather than an unsynchronized shock on a perfusing organized rhythm.",
     "stacked_shocks": "Resume chest compressions for a 2-minute CPR cycle between defibrillation shocks instead of stacking shocks.",
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, prefer a separate IV line and monitor circuit pressures and ACT for lipid agglutination or thrombosis.",
     "cpb_low_act": "Verify therapeutic heparin anticoagulation (ACT ≥ 400–480 s) before initiating cardiopulmonary bypass.",
+    "pmp_volatile_delivery": "Polymethylpentene (PMP) oxygenators strongly limit volatile diffusion; maintain IV sedation to prevent awareness.",
     "insulin_in_hypoglycemia": "Check blood glucose and treat hypoglycemia before giving insulin.",
     "insulin_in_hypokalemia": "Check and replete low serum potassium before administering insulin.",
     "bicarbonate_in_alkalemia": "Avoid sodium bicarbonate when arterial pH is already alkalemic.",
@@ -73,7 +76,7 @@ SAFETY_REVIEW = {
     "opioid_rigidity_blocked": "Treat opioid-induced glottic rigidity with a neuromuscular blocker or naloxone before attempting intubation.",
     "vasopressin_in_last": "Avoid vasopressin in local anesthetic systemic toxicity; it worsens pulmonary edema and resuscitation outcomes.",
     "beta_blocker_in_last": "Avoid beta-blockers during local anesthetic systemic toxicity.",
-    "lidocaine_in_last": "Avoid lidocaine for arrhythmias caused by local anesthetic systemic toxicity.",
+    "lidocaine_in_last": "Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during local anesthetic systemic toxicity.",
     "flumazenil_in_last": "Avoid flumazenil during local anesthetic systemic toxicity; it removes benzodiazepine seizure protection.",
     "high_dose_epi_in_last": "Use reduced epinephrine doses (≤ 1 mcg/kg) during LAST resuscitation.",
     "propofol_in_last_cv": "Avoid large propofol doses during LAST cardiovascular instability; treat seizures with benzodiazepines.",
@@ -284,6 +287,7 @@ def _describe(record: ActionRecord) -> str | None:
             return f"{amount:g} mL D10W ({amount * 0.1:g} g) started"
         fluid = {
             "crystalloid": "lactated Ringer's",
+            "plasmalyte": "Plasma-Lyte",
             "saline": "0.9% saline",
             "colloid": "5% albumin",
             "blood": "PRBC",
@@ -311,6 +315,8 @@ def _describe(record: ActionRecord) -> str | None:
         return f"ACT drawn ({amount:.0f} s)"
     if action == ACTION_COAG_PANEL:
         return f"Coagulation panel drawn (INR {amount:.2f})"
+    if action == ACTION_ROTEM:
+        return f"ROTEM drawn (EXTEM A10 {amount:.0f} mm)"
     if action == ACTION_GLUCOSE:
         return f"Point-of-care glucose checked ({amount:.0f} mg/dL)"
     if action == ACTION_OXYGEN_SUPPLY:

@@ -118,16 +118,19 @@ class CerebralModel:
             cbf = base_cbf * (1.0 - 0.38 * hypocapnia)
             supply = min(pressure * min(resting_cbf, base_cbf * oxygen), cbf * oxygen)
             cbf_actual = min(pressure * base_cbf, cbf)
-        if ph_stat and temp_c < 36.0:
-            # Murkin 1987: hypothermic pH-stat CO2 addition (~26-27 °C) uncouples CBF
-            # from CMRO2 (~1.5-2.2x higher CBF) and makes CBF pressure-passive.
+        if temp_c < 36.0:
+            # Murkin 1987: hypothermic CO2 addition (pH-stat chemistry, raising 37 °C PaCO2
+            # above alpha-stat normocapnia) uncouples CBF from CMRO2 (~1.5-2.2x higher CBF)
+            # and makes CBF pressure-passive, driven strictly by actual PaCO2/pH chemistry.
             hypo_blend = clamp01((36.0 - temp_c) / 6.0)
-            pco2_excess = clamp01((max(10.0, pa_co2) - 40.0) / 20.0)
-            dilated_cbf = cbf * (1.0 + 1.15 * hypo_blend * (0.4 + 0.6 * pco2_excess))
-            passive_pressure = clamp((cpp - 5.0) / 70.0, 0.0, 1.5)
-            eff_pressure = pressure + hypo_blend * (passive_pressure - pressure)
-            cbf_actual = eff_pressure * dilated_cbf
-            supply = min(cbf_actual * oxygen, 2.5)
+            pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
+            luxury_drive = hypo_blend * pco2_excess
+            if luxury_drive > 0.0:
+                dilated_cbf = cbf * (1.0 + 1.15 * luxury_drive)
+                passive_pressure = clamp((cpp - 5.0) / 70.0, 0.0, 1.5)
+                eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
+                cbf_actual = eff_pressure * dilated_cbf
+                supply = min(cbf_actual * oxygen, 2.5)
         self.last_cbf_ratio = cbf_actual
         if cpr_cap is not None:
             # Passive CPR flow ceiling is referenced to normothermic awake resting CBF
@@ -165,10 +168,9 @@ class CerebralModel:
             self.dysfunction += (target - self.dysfunction) * -math.expm1(-dt / tau)
         # Acute hypercapnia impairs response more with acidemia; compensated
         # retention does so only above 100 mmHg. Gating pH by PaCO2 keeps
-        # metabolic acidosis from causing narcosis. Under hypothermic pH-stat CPB,
-        # CO2 is intentionally added to hold in-vivo PaCO2/pH normal, so evaluate
-        # narcosis on temperature-corrected in-vivo values.
-        if ph_stat and temp_c < 36.0:
+        # metabolic acidosis from causing narcosis. Evaluate on in-vivo PaCO2/pH
+        # during hypothermia so pH-stat CO2 addition does not falsely trigger narcosis.
+        if temp_c < 37.0:
             narcosis_paco2 = pa_co2 * temperature_pco2_scale(temp_c)
             narcosis_ph = ph + 0.0147 * (37.0 - temp_c)
         else:

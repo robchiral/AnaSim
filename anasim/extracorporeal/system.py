@@ -20,7 +20,11 @@ from .cardioplegia import (
     sinard_pressure_drop_mmhg,
     venous_drainage_cannula_scale,
 )
-from .oxygenator import MembraneOxygenator, volatile_membrane_permeability
+from .oxygenator import (
+    MembraneOxygenator,
+    volatile_membrane_conductance,
+    volatile_membrane_permeability,
+)
 from .sequestration import CircuitSequestration
 from .types import (
     BloodGasManagement,
@@ -48,8 +52,9 @@ def watershed_ecmo_fractions(
     In peripheral (femoral) VA ECMO, retrograde aortic flow meets antegrade LV
     ejection at a flow-dependent aortic watershed (CFD arch-branch simulation in
     Stevens 2017; clinical bedside CEUS localization in Buchtele 2020): below
-    70-75% ECMO support arch branches remain LV-perfused, with 50% brachiocephalic
-    mixing near 82% ECMO support. Lower-body (0.25) and coronary-root (0.88)
+    70-75% ECMO support arch branches remain LV-perfused, with 50% left carotid
+    mixing near 82% and 50% brachiocephalic mixing above 90% ECMO support. The
+    composite upper-body (0.78), lower-body (0.25), and coronary-root (0.88)
     sigmoid midpoints are simulator calibrations.
     """
     q_pump = max(0.0, pump_flow_l_min)
@@ -117,6 +122,14 @@ class ExtracorporealSystem:
         return volatile_membrane_permeability(self.state.membrane_type)
 
     @property
+    def volatile_conductance_l_min(self) -> float:
+        return volatile_membrane_conductance(
+            self.state.membrane_type,
+            self.state.membrane_area_m2,
+            self.state.sweep_gas_l_min,
+        )
+
+    @property
     def total_circuit_mixing_volume_ml(self) -> float:
         """Extracorporeal tubing + hard-shell reservoir blood volume (mL) held outside patient vessels."""
         if not self.is_active:
@@ -180,6 +193,7 @@ class ExtracorporealSystem:
         blood_flow_l_min: float = 4.0,
         sweep_gas_l_min: float = 4.0,
         sweep_fio2: float = 1.0,
+        sweep_sevo_percent: float = 0.0,
         cannulation: CannulationType | str = CannulationType.FEM_JUG,
         membrane_type: MembraneType | str = MembraneType.PMP,
         membrane_area_m2: float | None = None,
@@ -210,7 +224,8 @@ class ExtracorporealSystem:
             venous_cannula_fr=24 if venous_cannula_fr is None else venous_cannula_fr,
         )
         st = self.state
-        st.sweep_fco2 = st.sweep_sevo_percent = st.lv_vent_l_min = st.reservoir_volume_ml = 0.0
+        st.sweep_fco2 = st.lv_vent_l_min = st.reservoir_volume_ml = 0.0
+        self.set_sweep_sevo(sweep_sevo_percent)
         st.venous_clamp_open = 1.0
         st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
         if fresh:
@@ -224,6 +239,7 @@ class ExtracorporealSystem:
         blood_flow_l_min: float = 4.0,
         sweep_gas_l_min: float = 4.0,
         sweep_fio2: float = 1.0,
+        sweep_sevo_percent: float = 0.0,
         cannulation: CannulationType | str = CannulationType.PERIPHERAL_FEM,
         membrane_type: MembraneType | str = MembraneType.PMP,
         membrane_area_m2: float | None = None,
@@ -258,7 +274,8 @@ class ExtracorporealSystem:
         )
         self.set_lv_vent(lv_vent_l_min)
         st = self.state
-        st.sweep_fco2 = st.sweep_sevo_percent = st.reservoir_volume_ml = 0.0
+        st.sweep_fco2 = st.reservoir_volume_ml = 0.0
+        self.set_sweep_sevo(sweep_sevo_percent)
         st.venous_clamp_open = 1.0
         st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
         if fresh:
@@ -357,7 +374,11 @@ class ExtracorporealSystem:
         if not self.is_active:
             raise ValueError("Extracorporeal blood flow can only be adjusted during active support")
         self.state.target_blood_flow_l_min = bounded_number("extracorporeal blood flow", l_min, 0.0, 8.0, unit="L/min")
-        if not self.is_cpb:
+        if self.is_cpb:
+            gate = clamp01(self.state.reservoir_volume_ml / 100.0)
+            self.state.blood_flow_l_min = self.state.target_blood_flow_l_min * gate
+            self.state.effective_blood_flow_l_min = self.state.blood_flow_l_min
+        else:
             self.state.blood_flow_l_min = self.state.target_blood_flow_l_min
             self.state.effective_blood_flow_l_min = self.state.blood_flow_l_min * (1.0 - self.state.recirculation_fraction)
 
@@ -405,8 +426,6 @@ class ExtracorporealSystem:
         if not self.is_active:
             raise ValueError("Oxygenator sevoflurane can only be adjusted during active support")
         val = bounded_number("oxygenator sevoflurane", percent, 0.0, 8.0, unit="%")
-        if val > 0.0 and not self.is_cpb and self.state.membrane_type != MembraneType.MICROPOROUS:
-            raise ValueError("Oxygenator sevoflurane vaporizer requires CPB or a microporous oxygenator")
         self.state.sweep_sevo_percent = val
 
     def set_membrane_area(self, area_m2: float) -> None:
@@ -499,6 +518,7 @@ class ExtracorporealSystem:
         if not clamped:
             self.cardioplegia.stop_infusion()
             self.cardioplegia.manual_arrest_hold = False
+            self.cardioplegia.protection = 0.0
             self.cardioplegia.breakthrough = False
             self.cardioplegia.doses_this_clamp = 0
             self.cardioplegia.had_antegrade_this_clamp = False
@@ -554,6 +574,8 @@ class ExtracorporealSystem:
         patient_mg_mmol_l: float,
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
+        max_crystalloid_ml: float | None = None,
+        blood_supply_available: bool = True,
     ) -> CardioplegiaStepOutput:
         """Advance CPB cardioplegia delivery, pressures, and redose protection."""
         out = self.cardioplegia.step(
@@ -564,6 +586,8 @@ class ExtracorporealSystem:
             patient_mg_mmol_l=patient_mg_mmol_l,
             coronary_flow_reserve=coronary_flow_reserve,
             viscosity_ratio=viscosity_ratio,
+            max_crystalloid_ml=max_crystalloid_ml,
+            blood_supply_available=blood_supply_available,
         )
         self._sync_cardioplegia_state()
         return out

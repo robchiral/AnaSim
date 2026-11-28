@@ -6,6 +6,8 @@ import { Monitor } from "../anasim/web_assets/monitor.js";
 import { NeuromuscularDisplay } from "../anasim/web_assets/neuromuscular.js";
 import { Trends } from "../anasim/web_assets/trends.js";
 
+const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
+
 const PY_FIXTURES = JSON.parse(execFileSync("python3", ["-B", "-c", `
 import json
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
@@ -44,46 +46,90 @@ stopped = arrest_session.snapshot()
 print(json.dumps({"info": info, "snapshots": snapshots, "cpr": cpr, "stopped": stopped}))
 `], { cwd: new URL("..", import.meta.url), encoding: "utf8" }));
 
-function setupPage() {
-  const page = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
-  const elements = new Map([...page.matchAll(/<([\w-]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)].map(
+const BASE_INFO = {
+  arterial_line: true, sample_interval: 0.01, nmb_history: [],
+  patient: {
+    age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
+    coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other",
+  },
+};
+
+function makeSnapshot(vitals = {}) {
+  return {
+    time: 1.0, ended: false, loop: [], alarms: {}, nmb_trend: [],
+    waves: { ecg: [], pleth: [], capno: [], art: [], paw: [], flow: [], volume: [] },
+    nmb: { mode: "tof", reading: null, measuring: false, next: null, baseline: 1, repeat: 0, wait: 0 },
+    vitals: {
+      hr: 70, st_depression_mv: 0, spo2: 98, art: [120, 80, 93], nibp: [120, 80, 93],
+      nibp_age: 0, nibp_cycling: false, nibp_failed: false, nibp_cuff: null,
+      etco2: 38, rr: 12, rr_source: "airway", bis: 45, temp: 37.0,
+      net_fluid: 0, fluid_in: 0, blood_in: 0, urine_out: 0, blood_out: 0,
+      ppeak: 18, pplat: 14, peep: 5, pmean: 8, vte: 500, mv: 6.0, cdyn: 50,
+      fio2: 40, eto2: 36, fi_n2o: 0, et_n2o: 0, fi_sevo: 2.0, et_sevo: 1.9, et_mac: 1.0,
+      ...vitals,
+    },
+  };
+}
+
+function restoreGlobals(t, overrides) {
+  const saved = {};
+  for (const [name, value] of Object.entries(overrides)) {
+    saved[name] = globalThis[name];
+    globalThis[name] = value;
+  }
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  });
+}
+
+function setupPage(t) {
+  const elements = new Map([...INDEX_HTML.matchAll(/<([\w-]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)].map(
     ([, tag, id]) => [id, {
       id, tag, textContent: "", dataset: {}, style: { setProperty() {} }, attributes: {},
       setAttribute(name, value) { this.attributes[name] = value; },
     }],
   ));
-  globalThis.document = {
-    getElementById: id => elements.get(id) ?? null,
-    querySelector: selector => selector === ".monitor-body" ? { style: { setProperty() {} } } :
-      elements.get(selector.slice(1)),
-    querySelectorAll: selector => selector === ".monitor output" ?
-      [...elements.values()].filter(el => el.tag === "output") : [],
-  };
-  globalThis.window = { devicePixelRatio: 1 };
-  globalThis.ResizeObserver = class {
-    constructor(callback) { this.callback = callback; }
-    observe() {}
-    disconnect() {}
-  };
   const frames = new Map();
   let nextFrame = 0;
-  globalThis.requestAnimationFrame = callback => {
-    const id = nextFrame++;
-    frames.set(id, callback);
-    return id;
+  restoreGlobals(t, {
+    document: {
+      getElementById: (id) => elements.get(id) ?? null,
+      querySelector: (selector) => (selector === ".monitor-body" ? { style: { setProperty() {} } }
+        : elements.get(selector.slice(1))),
+      querySelectorAll: (selector) => (selector === ".monitor output"
+        ? [...elements.values()].filter((el) => el.tag === "output") : []),
+    },
+    window: { devicePixelRatio: 1 },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    requestAnimationFrame: (callback) => {
+      const id = nextFrame++;
+      frames.set(id, callback);
+      return id;
+    },
+    cancelAnimationFrame: (id) => frames.delete(id),
+    getComputedStyle: globalThis.getComputedStyle,
+  });
+  return {
+    elements,
+    frames,
+    drawFrame() {
+      assert.equal(frames.size, 1);
+      const [id, callback] = frames.entries().next().value;
+      frames.delete(id);
+      callback();
+    },
   };
-  globalThis.cancelAnimationFrame = id => frames.delete(id);
-  return { elements, frames, drawFrame() {
-    assert.equal(frames.size, 1);
-    const [id, callback] = frames.entries().next().value;
-    frames.delete(id);
-    callback();
-  } };
 }
 
-test("monitor renders sampled TOF counts, qualified ratios, and selected single twitch", () => {
-  const { elements } = setupPage();
-
+test("monitor renders sampled TOF counts, qualified ratios, and selected single twitch", (t) => {
+  const { elements } = setupPage(t);
   const { info, snapshots } = PY_FIXTURES;
   const monitor = new Monitor(info);
   monitor.update(snapshots[0]);
@@ -112,20 +158,19 @@ test("monitor renders sampled TOF counts, qualified ratios, and selected single 
   monitor.destroy();
 });
 
-test("monitor blanks arterial systolic and diastolic numerics while retaining static MAP in arrest", () => {
-  const { elements } = setupPage();
+test("monitor blanks arterial systolic and diastolic numerics while retaining static MAP in arrest", (t) => {
+  const { elements } = setupPage(t);
   const alarmClasses = new Set();
   elements.get("n-art").classList = {
     toggle(name, force) { force ? alarmClasses.add(name) : alarmClasses.delete(name); },
   };
-  globalThis.document.querySelectorAll = selector => {
-    if (selector === ".monitor output") return [...elements.values()].filter(el => el.tag === "output");
+  globalThis.document.querySelectorAll = (selector) => {
+    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
     if (selector === ".monitor [data-alarm]") return [elements.get("n-art")];
     return [];
   };
 
   const { info, cpr, stopped } = PY_FIXTURES;
-
   const monitor = new Monitor(info);
   monitor.update(cpr);
   assert.match(elements.get("v-art").textContent, /^\d+\/\d+$/);
@@ -139,13 +184,9 @@ test("monitor blanks arterial systolic and diastolic numerics while retaining st
   monitor.destroy();
 });
 
-test("monitor coalesces updates and redraws resized loops while paused without an idle frame loop", () => {
-  const { frames, drawFrame } = setupPage();
-  const monitor = new Monitor({
-    arterial_line: true, sample_interval: 0.01, nmb_history: [],
-    patient: { age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
-      coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other" },
-  });
+test("monitor coalesces updates and redraws resized loops while paused without an idle frame loop", (t) => {
+  const { frames, drawFrame } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
   drawFrame();
   assert.equal(frames.size, 0);
   monitor.updateNumerics = () => {};
@@ -183,8 +224,8 @@ test("monitor coalesces updates and redraws resized loops while paused without a
   assert.equal(frames.size, 0, "replaced sessions must cancel their pending redraw");
 });
 
-test("neuromuscular trends scroll retained readings, expire old results, and preserve mode and signal labels", () => {
-  const { elements } = setupPage();
+test("neuromuscular trends scroll retained readings, expire old results, and preserve mode and signal labels", (t) => {
+  const { elements } = setupPage(t);
   const group = elements.get("nmb-trend-points");
   let markup = "", replacements = 0;
   Object.defineProperty(group, "innerHTML", {
@@ -194,8 +235,10 @@ test("neuromuscular trends scroll retained readings, expire old results, and pre
   const display = new NeuromuscularDisplay([
     [100, "tof", 50, false], [200, "single", 25, false], [300, "tof", 75, true],
   ]);
-  const nmb = { mode: "tof", reading: null, measuring: false, next: null,
-    baseline: 1, repeat: 20, wait: 0 };
+  const nmb = {
+    mode: "tof", reading: null, measuring: false, next: null,
+    baseline: 1, repeat: 20, wait: 0,
+  };
   const positions = () => {
     const offset = Number(group.attributes.transform.match(/translate\(([^ ]+)/)[1]);
     return [...markup.matchAll(/M([^ ]+) ([^h]+)h0/g)].map(([, x, y]) => [Number(x) + offset, Number(y)]);
@@ -223,57 +266,14 @@ test("neuromuscular trends scroll retained readings, expire old results, and pre
   assert.equal(positions().length, 1, "switching modes must retain the other mode's recent readings");
 });
 
-test("monitor rounds integer numerics to nearest whole number", () => {
-  const { elements } = setupPage();
-  const monitor = new Monitor({
-    arterial_line: true, sample_interval: 0.01, nmb_history: [],
-    patient: { age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
-      coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other" },
-  });
-  monitor.update({
-    time: 1.0,
-    ended: false,
-    waves: { ecg: [], pleth: [], capno: [], art: [], paw: [], flow: [], volume: [] },
-    loop: [],
-    alarms: {},
-    vitals: {
-      hr: 59.6,
-      st_depression_mv: 0.0,
-      spo2: 94.6,
-      art: [119.6, 79.4, 59.6],
-      nibp: [120.4, 80.5, 64.6],
-      nibp_age: 0,
-      nibp_cycling: false,
-      nibp_failed: false,
-      nibp_cuff: null,
-      etco2: 34.6,
-      rr: 11.6,
-      rr_source: "airway",
-      bis: 80.4,
-      temp: 37.0,
-      net_fluid: 0,
-      fluid_in: 0,
-      blood_in: 0,
-      urine_out: 0,
-      blood_out: 0,
-      ppeak: 18.6,
-      pplat: 14.4,
-      peep: 4.6,
-      pmean: 8.6,
-      vte: 499.6,
-      mv: 6.0,
-      cdyn: 49.6,
-      fio2: 39.6,
-      eto2: 35.6,
-      fi_n2o: 0.0,
-      et_n2o: 0.0,
-      fi_sevo: 2.0,
-      et_sevo: 1.9,
-      et_mac: 1.0,
-    },
-    nmb: { mode: "tof", reading: null, measuring: false, next: null, baseline: 1, repeat: 0, wait: 0 },
-    nmb_trend: [],
-  });
+test("monitor rounds integer numerics to nearest whole number", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  monitor.update(makeSnapshot({
+    hr: 59.6, spo2: 94.6, art: [119.6, 79.4, 59.6], nibp: [120.4, 80.5, 64.6],
+    etco2: 34.6, rr: 11.6, bis: 80.4,
+    ppeak: 18.6, pplat: 14.4, peep: 4.6, pmean: 8.6, vte: 499.6, cdyn: 49.6, fio2: 39.6, eto2: 35.6,
+  }));
   assert.equal(elements.get("v-hr").textContent, "60");
   assert.equal(elements.get("v-spo2").textContent, "95");
   assert.equal(elements.get("v-art").textContent, "120/79");
@@ -283,42 +283,36 @@ test("monitor rounds integer numerics to nearest whole number", () => {
   monitor.destroy();
 });
 
-test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lane bounds", () => {
-  setupPage();
+test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lane bounds", (t) => {
+  setupPage(t);
   const drawnY = [];
   const ctx = {
     setTransform() {}, clearRect() {}, beginPath() {}, stroke() {}, fillText() {},
     moveTo(_x, y) { drawnY.push(y); }, lineTo(_x, y) { drawnY.push(y); },
   };
   const canvas = { clientWidth: 200, clientHeight: 80, width: 200, height: 80, getContext: () => ctx };
-  globalThis.document.querySelectorAll = selector => {
+  globalThis.document.querySelectorAll = (selector) => {
     if (selector === ".wave") {
-      return ["ecg", "pleth", "art", "co2", "paw", "flow"].map(name => ({
+      return ["ecg", "pleth", "art", "co2", "paw", "flow"].map((name) => ({
         dataset: { wave: name }, hidden: false, querySelector: () => canvas,
       }));
     }
     return [];
   };
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "#0f0" });
-  const monitor = new Monitor({
-    arterial_line: true, sample_interval: 0.01, nmb_history: [],
-    patient: { age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
-      coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other" },
-  });
+  const monitor = new Monitor(BASE_INFO);
   const ecg = monitor.sweeps.ecg;
   ecg.resize();
   drawnY.length = 0;
   ecg.write([-1.2, 2.4]);
   assert.ok(ecg.range[0] <= -1.0 && ecg.range[1] >= 2.5);
   ecg.draw();
-  assert.ok(drawnY.length >= 2 && drawnY.every(y => y >= 22 && y <= 78));
+  assert.ok(drawnY.length >= 2 && drawnY.every((y) => y >= 22 && y <= 78));
   monitor.destroy();
 });
 
-test("monitor highlights HR tile and banner for lethal rhythm and arrest alarms without ECG strip labels", () => {
-  const { elements } = setupPage();
-  assert.equal(elements.has("v-rhythm-alarm"), false);
-  assert.equal(elements.has("v-st"), false);
+test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and prioritizes banner states", (t) => {
+  const { elements } = setupPage(t);
   const hrClasses = new Set();
   const hrTile = {
     dataset: { alarm: "HR" },
@@ -326,17 +320,30 @@ test("monitor highlights HR tile and banner for lethal rhythm and arrest alarms 
       toggle(name, force) { force ? hrClasses.add(name) : hrClasses.delete(name); },
     },
   };
-  globalThis.document.querySelectorAll = selector => {
-    if (selector === ".monitor output") return [...elements.values()].filter(el => el.tag === "output");
+  globalThis.document.querySelectorAll = (selector) => {
+    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
     if (selector === ".monitor [data-alarm]") return [hrTile];
     return [];
   };
+
+  // Explicit test thresholds decouple limit formatting from Python default values.
   const monitor = new Monitor({
-    arterial_line: true, sample_interval: 0.01, nmb_history: [],
-    patient: { age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
-      coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other" },
+    ...BASE_INFO,
+    alarm_thresholds: {
+      HR_min: 50, HR_max: 115, MAP_min: 65, MAP_max: 105,
+      SpO2_min: 92, SpO2_max: 100, Ppeak_max: 35, MV_min: 3.5, FiO2_min: 25,
+    },
   });
+  assert.equal(elements.get("lim-hr").textContent, "115\n50");
+  assert.equal(elements.get("lim-map").textContent, "105\n65");
+  assert.equal(elements.get("lim-spo2").textContent, "100\n92");
+  assert.equal(elements.get("lim-ppeak").textContent, "35");
+  assert.equal(elements.get("lim-mv").textContent, "3.5");
+  assert.equal(elements.get("lim-fio2").textContent, "≥25");
+
+  const banner = elements.get("alarm-banner");
   const bannerText = elements.get("alarm-banner-text");
+
   for (const [key, expected] of [
     ["Asystole", "ASYSTOLE"],
     ["VFIB", "VFIB"],
@@ -348,25 +355,10 @@ test("monitor highlights HR tile and banner for lethal rhythm and arrest alarms 
     assert.equal(hrClasses.has("alarm-high"), true);
     assert.equal(bannerText.textContent, expected);
   }
-  monitor.updateAlarms({});
+
+  monitor.updateAlarms({}, { o2_connected: true }, false);
   assert.equal(hrClasses.has("alarm-critical"), false);
   assert.equal(hrClasses.has("alarm-high"), false);
-  assert.equal(bannerText.textContent, "");
-  monitor.destroy();
-});
-
-test("monitor renders alarm limits from session info and prioritizes alarm banner states", () => {
-  const { elements } = setupPage();
-  const { info } = PY_FIXTURES;
-  const monitor = new Monitor(info);
-  assert.equal(elements.get("lim-hr").textContent, "120\n45");
-  assert.equal(elements.get("lim-map").textContent, "110\n60");
-  assert.equal(elements.get("lim-spo2").textContent, "100\n90");
-  assert.equal(elements.get("lim-ppeak").textContent, "40");
-
-  const banner = elements.get("alarm-banner");
-  const bannerText = elements.get("alarm-banner-text");
-  monitor.updateAlarms({}, { o2_connected: true }, false);
   assert.equal(banner.dataset.severity, "normal");
   assert.equal(bannerText.textContent, "");
 
@@ -398,7 +390,7 @@ test("monitor renders alarm limits from session info and prioritizes alarm banne
   monitor.destroy();
 });
 
-test("trends render negative pre-case history at session start", () => {
+test("trends render negative pre-case history at session start", (t) => {
   const labels = [];
   const ctx = {
     setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
@@ -420,19 +412,21 @@ test("trends render negative pre-case history at session start", () => {
   const trigger = new EventTarget();
   trigger.focus = () => {};
   const mapLabel = { textContent: "" };
-  globalThis.document = {
-    documentElement: {},
-    body: {},
-    getElementById: id => ({
-      "trends-dialog": dialog,
-      "trend-window": windowSelect,
-      "trend-map-label": mapLabel,
-      "show-trends": trigger,
-    }[id] ?? null),
-  };
-  globalThis.getComputedStyle = () => ({ fontFamily: "sans-serif", getPropertyValue: () => "#0f0" });
-  globalThis.window = { devicePixelRatio: 1 };
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  restoreGlobals(t, {
+    document: {
+      documentElement: {},
+      body: {},
+      getElementById: (id) => ({
+        "trends-dialog": dialog,
+        "trend-window": windowSelect,
+        "trend-map-label": mapLabel,
+        "show-trends": trigger,
+      }[id] ?? null),
+    },
+    getComputedStyle: () => ({ fontFamily: "sans-serif", getPropertyValue: () => "#0f0" }),
+    window: { devicePixelRatio: 1 },
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
   const trends = new Trends({
     arterial_line: true,
     alarm_thresholds: { EtCO2_min: 30, EtCO2_max: 45 },

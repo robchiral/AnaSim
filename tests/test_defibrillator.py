@@ -3,6 +3,7 @@ import pytest
 
 from anasim.core.action_log import ACTION_SHOCK
 from anasim.core.enums import RhythmType
+from anasim.core.state import SimulationConfig
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.monitors.ecg import ECGMonitor
 from anasim.physiology.resuscitation import (
@@ -12,6 +13,56 @@ from anasim.physiology.resuscitation import (
     ShockResult,
     shock_outcome,
 )
+
+
+class _ShockSucceeds:
+    """Stands in for the shock generator so termination is certain."""
+
+    def random(self):
+        return 0.0
+
+
+def _shock_rate(
+    rhythm: RhythmType,
+    energy_j: float = 200.0,
+    *,
+    bmi: float = 24.0,
+    synced: bool = True,
+    energy_failure: float = 0.0,
+    antiarrhythmic: float = 0.0,
+    perfusing: bool = True,
+    temp_c: float = 37.0,
+    hyperkalemia_block: float = 0.0,
+    terminated: bool = False,
+    trials: int = 600,
+    seed: int = 42,
+) -> float:
+    rng = np.random.default_rng(seed)
+    hits = sum(
+        (
+            outcome != rhythm
+            if terminated
+            else outcome == RhythmType.SINUS
+        )
+        for _ in range(trials)
+        for outcome in (
+            shock_outcome(
+                rhythm,
+                synchronized=synced,
+                energy_failure=energy_failure,
+                electrically_silent=False,
+                vulnerable=False,
+                antiarrhythmic=antiarrhythmic,
+                rng=rng,
+                perfusing=perfusing,
+                temp_c=temp_c,
+                hyperkalemia_block=hyperkalemia_block,
+                energy_j=energy_j,
+                bmi=bmi,
+            ),
+        )
+    )
+    return hits / trials
 
 
 def test_charging_consumption_disarming_and_expiry_use_simulation_time():
@@ -110,9 +161,62 @@ def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(e
     assert engine.defibrillate(synchronized=True) == ShockResult.NOT_DELIVERED
 
 
+def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_state(
+    engine_factory, advance_time
+):
+    """Synchronized shocks across SVT/AFIB/VTACH ignore repeat trigger calls while pending,
+    log 'synchronized', and immediately project post-shock HR and MAP on mid-step conversion."""
+    engine = engine_factory(start=True)
+    engine._shock_rng = _ShockSucceeds()
+    assert engine.defibrillate() == ShockResult.NOT_READY
+    engine.set_rhythm("VFIB")
+    engine.charge_defibrillator()
+    advance_time(engine, CHARGE_TIME_S, dt=1.0)
+    assert engine.defibrillate(synchronized=True) == ShockResult.NOT_DELIVERED
+    assert engine.defibrillator.status(engine.state.time) == "ready"
+    assert not engine.actions.since_case(ACTION_SHOCK)
+
+    for rhythm in ("SVT", "AFIB", "VTACH"):
+        engine.set_rhythm(rhythm)
+        engine.charge_defibrillator()
+        advance_time(engine, CHARGE_TIME_S, dt=1.0)
+        requested = engine.state.time
+        count = len(engine.actions.since_case(ACTION_SHOCK))
+        assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
+        assert engine.defibrillate() == ShockResult.PENDING
+        assert engine.hemo.rhythm_type != RhythmType.SINUS
+        assert len(engine.actions.since_case(ACTION_SHOCK)) == count
+        for _ in range(200):
+            engine.step(0.01)
+            if engine.defibrillator.last_shock and engine.defibrillator.last_shock[0] > requested:
+                break
+        assert engine.hemo.rhythm_type == RhythmType.SINUS
+        assert len(engine.actions.since_case(ACTION_SHOCK)) == count + 1
+        assert requested <= engine.defibrillator.last_shock[0] <= requested + 2
+        assert engine.defibrillate() == ShockResult.NOT_READY
+    shocks = engine.actions.since_case(ACTION_SHOCK)
+    assert [record.label for record in shocks] == ["synchronized"] * 3
+
+    # Mid-step synchronized conversion projects post-shock HR and MAP immediately.
+    svt = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    svt.set_rhythm("SVT")
+    advance_time(svt, 5.0, dt=0.5)
+    svt.charge_defibrillator()
+    advance_time(svt, CHARGE_TIME_S, dt=0.5)
+    assert svt.defibrillate(synchronized=True) == ShockResult.PENDING
+    for _ in range(5):
+        svt.step(0.5)
+        if svt.defibrillator.last_shock is not None:
+            assert svt.state.hr == pytest.approx(svt.hemo.state.hr, abs=1e-6)
+            assert svt.state.map == pytest.approx(svt.hemo.state.map, abs=1e-6)
+            break
+    assert svt.defibrillator.last_shock is not None
+
+
 def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_factory):
     """Selectable biphasic energies (50-360 J) scale charge time, energy/BMI conversion efficacy
-    (Mittal 1999/2000; Glover 2008; Stec 2011; Schmidt 2020), and post-shock stunning.
+    (Mittal 1999/2000; Glover 2008; Stec 2011; Schmidt 2020), reversible-cause penalties,
+    antiarrhythmic facilitation, unsynchronized VT parity, and post-shock stunning.
     """
     dev = Defibrillator()
     assert dev.charge_time_s(200.0) == pytest.approx(CHARGE_TIME_S)
@@ -122,32 +226,41 @@ def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_fa
     dev.set_energy(360.0)
     assert dev.status(4.05) == "idle"  # Changing energy dial disarms an active charge.
 
-    def rate_for(rhythm, energy_j, *, bmi=24.0, synced=True, trials=600):
-        rng = np.random.default_rng(42)
-        hits = sum(
-            shock_outcome(
-                rhythm, synchronized=synced, energy_failure=0.0, electrically_silent=False,
-                vulnerable=False, antiarrhythmic=0.0, rng=rng, energy_j=energy_j, bmi=bmi,
-            ) == RhythmType.SINUS
-            for _ in range(trials)
-        )
-        return hits / trials
-
     # AFib cardioversion rises sharply with energy and drops at high BMI (CHESS; BEST AF).
-    af_50 = rate_for(RhythmType.AFIB, 50.0)
-    af_100 = rate_for(RhythmType.AFIB, 100.0)
-    af_200 = rate_for(RhythmType.AFIB, 200.0)
-    af_360 = rate_for(RhythmType.AFIB, 360.0)
-    af_100_obese = rate_for(RhythmType.AFIB, 100.0, bmi=40.0)
-    af_360_obese = rate_for(RhythmType.AFIB, 360.0, bmi=40.0)
+    af_50 = _shock_rate(RhythmType.AFIB, 50.0)
+    af_100 = _shock_rate(RhythmType.AFIB, 100.0)
+    af_200 = _shock_rate(RhythmType.AFIB, 200.0)
+    af_360 = _shock_rate(RhythmType.AFIB, 360.0)
+    af_100_obese = _shock_rate(RhythmType.AFIB, 100.0, bmi=40.0)
+    af_360_obese = _shock_rate(RhythmType.AFIB, 360.0, bmi=40.0)
     assert af_50 < af_100 < af_200 < af_360
     assert af_100_obese < af_100 - 0.08
     assert af_360_obese > af_100_obese + 0.25
 
     # SVT requires lower energy than AFib (Stec 2011), while VF fails frequently at 50 J.
-    assert rate_for(RhythmType.SVT, 50.0) > af_50 + 0.20
-    assert rate_for(RhythmType.VFIB, 50.0, synced=False) < 0.45
-    assert rate_for(RhythmType.VFIB, 200.0, synced=False) > 0.85
+    assert _shock_rate(RhythmType.SVT, 50.0) > af_50 + 0.20
+    vf_200 = _shock_rate(RhythmType.VFIB, 200.0, synced=False)
+    assert _shock_rate(RhythmType.VFIB, 50.0, synced=False) < 0.45
+    assert vf_200 > 0.85
+
+    # Hypothermia and severe hyperkalemia sharply suppress VF defibrillation success.
+    assert _shock_rate(RhythmType.VFIB, 200.0, synced=False, temp_c=27.0, terminated=True) < 0.20
+    assert _shock_rate(RhythmType.VFIB, 200.0, synced=False, hyperkalemia_block=0.85, terminated=True) < 0.25
+
+    # Antiarrhythmic facilitates VF defibrillation without making it certain, and scales with energy.
+    vf_200_aa = _shock_rate(RhythmType.VFIB, 200.0, synced=False, antiarrhythmic=1.0)
+    assert vf_200 < vf_200_aa < 1.0
+    vf_fine = _shock_rate(RhythmType.VFIB, 200.0, synced=False, energy_failure=1.0, terminated=True)
+    vf_fine_aa = _shock_rate(
+        RhythmType.VFIB, 200.0, synced=False, energy_failure=1.0, antiarrhythmic=1.0, terminated=True,
+    )
+    assert vf_fine < vf_fine_aa < 0.85
+    assert _shock_rate(RhythmType.VFIB, 20.0, synced=False, antiarrhythmic=1.0, terminated=True) < 0.25
+
+    # Unsynchronized VT shock efficacy does not depend on perfusing status.
+    vt_perf = _shock_rate(RhythmType.VTACH, 200.0, synced=False, perfusing=True, seed=7)
+    vt_nonperf = _shock_rate(RhythmType.VTACH, 200.0, synced=False, perfusing=False, seed=7)
+    assert vt_perf == vt_nonperf and vt_perf > 0.80
 
     # Higher delivered energy increases post-shock myocardial stunning in the engine.
     low_e = engine_factory(start=True)

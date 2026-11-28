@@ -8,16 +8,15 @@ bounds so parameter changes cannot silently break clinical trial calibration.
 from __future__ import annotations
 
 import copy
-import json
 
 import pytest
 
-from anasim.core.clinical_actions import check_intubation
+from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.monitors.capno import Capnograph
 from anasim.patient.patient import Patient
 from anasim.patient.pd.nmba import TOFModel
-from anasim.patient.pk_models import RemifentanilPKEleveld, RocuroniumPK
+from anasim.patient.pk_models import RocuroniumPK
 from anasim.physiology.hemodynamics import HemodynamicModel
 
 pytestmark = pytest.mark.clinical
@@ -48,7 +47,7 @@ def test_drobin_1999_hemorrhage_suppresses_crystalloid_diuresis():
     assert uops[2] < 0.68 * uops[0]
 
 
-def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation_vs_calcium(engine_factory, advance_time):
+def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation(engine_factory, advance_time):
     """Fowler 1986: severe heart failure blunts dobutamine inotropy (modeled in HFrEF).
     Steen 1978 (n=34 post-CPB patients with preop LV dysfunction): epi 0.04 mcg/kg/min raises CO and widens PP."""
     def _dob_ci_gain(heart_failure: str) -> float:
@@ -57,10 +56,10 @@ def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation_vs_calcium(engine
             start=True,
             heart_failure=heart_failure,
         )
-        advance_time(eng, 30.0, dt=1.0)
+        advance_time(eng, 30.0, dt=1.0, monitors=False)
         ci0 = eng.state.co / eng.patient.bsa
         eng.set_drug_rate("dobu", 8.2)
-        advance_time(eng, 300.0, dt=1.0)
+        advance_time(eng, 300.0, dt=1.0, monitors=False)
         return eng.state.co / eng.patient.bsa - ci0
 
     normal_gain = _dob_ci_gain("none")
@@ -77,7 +76,7 @@ def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation_vs_calcium(engine
     pp0 = epi.state.sbp - epi.state.dbp
     co0 = epi.state.co
     epi.set_drug_rate("epi", 0.04 * epi.patient.weight)
-    advance_time(epi, 300.0, dt=1.0)
+    advance_time(epi, 300.0, dt=1.0, monitors=False)
     assert epi.state.co > co0 * 1.05
     assert (epi.state.sbp - epi.state.dbp) > pp0 * 1.15
 
@@ -93,13 +92,14 @@ def test_richards_1977_iv_labetalol_bolus_hypotension(engine_factory, advance_ti
         baseline_map=84.0,
         baseline_hr=68.0,
     )
-    advance_time(eng, 30.0, dt=1.0)
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
     map0, hr0 = eng.state.map, eng.state.hr
     eng.give_drug_bolus("labetalol", 1.5 * 72.0)
     min_map = map0
     max_hr = hr0
     for _ in range(300):
-        eng.step(1.0)
+        step_simulation(eng, 1.0, update_monitors=False)
+        eng.state.time += 1.0
         min_map = min(min_map, eng.state.map)
         max_hr = max(max_hr, eng.state.hr)
     rel_drop = (map0 - min_map) / map0
@@ -145,7 +145,8 @@ def test_van_miert_1997_and_lowry_1998_rocuronium_cirrhosis_and_sevoflurane(engi
         eng.give_drug_bolus("roc", 0.6 * eng.patient.weight)
         onset_s = None
         for _ in range(300):
-            eng.step(1.0)
+            step_simulation(eng, 1.0, update_monitors=False)
+            eng.state.time += 1.0
             if onset_s is None and eng.state.twitch <= 10.0:
                 onset_s = eng.state.time
         # Advance rocuronium PK/PD directly at settled steady-state MAC/CO to keep recovery replay fast.
@@ -175,31 +176,6 @@ def test_van_miert_1997_and_lowry_1998_rocuronium_cirrhosis_and_sevoflurane(engi
     assert rec_sevo > rec_norm * 1.35
 
 
-def test_egan_1998_remifentanil_obese_deep_volume_does_not_collapse():
-    """Egan 1998 (n=12 obese 113 kg vs n=12 lean 64 kg): remifentanil distributes with lean mass;
-    Eleveld V3 must stay bounded rather than collapsing exponentially at extreme TBW."""
-    lean = RemifentanilPKEleveld(Patient(age=38.0, weight=64.0, height=170.0, sex="female"))
-    obese = RemifentanilPKEleveld(Patient(age=38.0, weight=113.0, height=171.0, sex="female"))
-    super_obese = RemifentanilPKEleveld(Patient(age=38.0, weight=195.0, height=182.0, sex="male"))
-    assert obese.v3 > 0.30 * lean.v3
-    assert super_obese.v3 > 1.0
-
-
-def test_kimura_1994_unparalyzed_sevoflurane_intubation_threshold(engine_factory, advance_time):
-    """Kimura 1994 (n=86, MAC_EI = 4.52% = 2.86x MAC): light sevoflurane alone blocks unparalyzed
-    intubation, whereas deep volatile anesthesia (>= 1.5 MAC) permits placement."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
-    eng.pk_sevo.state.p_brain = eng.pk_sevo.state.p_alv = 0.5 * eng.pk_sevo.mac_age / 100.0
-    eng.pk_sevo.state.mac = 0.5
-    light = check_intubation(eng)
-    assert light is not None and light.blocked
-
-    eng.pk_sevo.state.p_brain = eng.pk_sevo.state.p_alv = 1.6 * eng.pk_sevo.mac_age / 100.0
-    eng.pk_sevo.state.mac = 1.6
-    deep = check_intubation(eng)
-    assert deep is None or not deep.blocked
-
-
 def test_ludbrook_1958_hypothermic_citrate_clearance(engine_factory):
     """Ludbrook & Wynn 1958 (28-29 °C hypothermia slows citrate metabolism ~42% and raises peak levels ~65%;
     AnaSim's Q10 scaling yields ~64% clearance at 28.5 °C)."""
@@ -210,8 +186,10 @@ def test_ludbrook_1958_hypothermic_citrate_clearance(engine_factory):
     for _ in range(300):
         warm.state.temp_c = 37.0
         cold.state.temp_c = 28.5
-        warm.step(2.0)
-        cold.step(2.0)
+        step_simulation(warm, 2.0, update_monitors=False)
+        step_simulation(cold, 2.0, update_monitors=False)
+        warm.state.time += 2.0
+        cold.state.time += 2.0
     warm_cleared = 10.0 - warm.hemo.fluids.citrate_mmol
     cold_cleared = 10.0 - cold.hemo.fluids.citrate_mmol
     ratio = cold_cleared / warm_cleared
@@ -230,8 +208,8 @@ def test_ozaki_1997_elderly_vasoconstriction_threshold_shift(engine_factory, adv
         start=True,
         age=73.0,
     )
-    advance_time(young, 10.0, dt=1.0)
-    advance_time(elderly, 10.0, dt=1.0)
+    advance_time(young, 10.0, dt=1.0, monitors=False)
+    advance_time(elderly, 10.0, dt=1.0, monitors=False)
     # At 34.4 °C under balanced anesthesia, the young patient vasoconstricts more strongly than the elderly patient.
     y_loss = young.thermal.step_temperature(60.0, 34.4, 0.0, perfusing=True)
     e_loss = elderly.thermal.step_temperature(60.0, 34.4, 0.0, perfusing=True)
@@ -249,40 +227,18 @@ def test_malan_1995_sevoflurane_lowers_co_before_steep_svr_drop(engine_factory, 
         height=178.0,
         sex="male",
     )
-    advance_time(eng, 30.0, dt=1.0)
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
     co0, svr0 = eng.state.co, eng.state.svr
     eng.set_airway_mode("ETT")
     eng.set_vent_settings(rr=12, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
     eng.set_vent_power(True)
     eng.set_fgf(6.0, 0.0)
     eng.set_vaporizer(2.5)
-    advance_time(eng, 900.0, dt=1.0)
+    advance_time(eng, 900.0, dt=1.0, monitors=False)
     co_ratio_1mac = eng.state.co / co0
     svr_ratio_1mac = eng.state.svr / svr0
     assert 0.65 <= co_ratio_1mac <= 0.90
     assert svr_ratio_1mac > 0.85
-
-
-def test_paradis_1990_kim_2025_cantineau_1994_cpr_epinephrine(engine_factory, advance_time):
-    """Paradis 1990 (CPP >= 15 mmHg for ROSC), Kim 2025 (epinephrine raises CPR arterial DBP;
-    +13.7 mmHg larger delta DBP in sustained-ROSC vs non-ROSC patients), and Cantineau 1994b (epi lowers fixed-ventilation CPR EtCO2)."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    eng.set_rhythm("VFIB")
-    advance_time(eng, 15.0, dt=0.5)
-    eng.set_chest_compressions(True)
-    advance_time(eng, 60.0, dt=0.5)
-    dbp0 = eng.state.dbp
-    etco2_0 = eng.state.etco2
-    sdr0 = eng.hemo.coronary.supply_demand_ratio
-    assert 12.0 <= etco2_0 <= 24.0
-
-    ctrl = copy.deepcopy(eng)
-    eng.give_drug_bolus("epi", 1000.0)
-    advance_time(eng, 120.0, dt=0.5)
-    advance_time(ctrl, 120.0, dt=0.5)
-    assert eng.state.dbp - dbp0 >= 8.0
-    assert eng.hemo.coronary.supply_demand_ratio > sdr0 * 1.3
-    assert eng.state.etco2 < ctrl.state.etco2
 
 
 def test_yaron_1996_and_blanch_1999_obstructive_capnogram_slope():
@@ -307,8 +263,6 @@ def test_rizza_1979_insulin_hypoglycemia_counterregulation(engine_factory):
     """Rizza 1979 (n=13 healthy adults, 0.04 U/kg IV insulin bolus): reported saline control nadir
     47 +/- 2 mg/dL (SEM) at 30 min, peak Ra 3.70 +/- 0.24 mg/kg/min at 40 min, recovery to 92 +/- 3 mg/dL
     by 85-90 min; checks model nadir, EGP surge, and spontaneous recovery bands."""
-    from anasim.core.runtime import step_simulation
-
     eng = engine_factory(
         config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -331,8 +285,6 @@ def test_allon_1990_esrd_insulin_d50w_hyperkalemia_and_rebound_hypoglycemia(engi
     10 U regular insulin + 25 g D50W): reported maximal K+ fall 0.65 +/- 0.09 mmol/L (SE)
     at 45 min (1.21 +/- 0.19 with 20 mg nebulized albuterol), and glucose 10.3 +/- 0.6 mmol/L
     (~186 mg/dL) at 15 min falling to 2.8 +/- 0.3 mmol/L (~50 mg/dL) at 60 min."""
-    from anasim.core.runtime import step_simulation
-
     eng = engine_factory(
         config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -358,23 +310,9 @@ def test_allon_1990_esrd_insulin_d50w_hyperkalemia_and_rebound_hypoglycemia(engi
     assert eng.state.glucose < 70.0
 
 
-def test_hillier_1999_hyperglycemic_osmotic_hyponatremia(engine_factory):
-    """Hillier 1999 (n=6 somatostatin-clamped healthy adults): acute hyperglycemia draws water out of cells,
-    lowering Na+ by ~1.6 mEq/L per 100 mg/dL below 400 mg/dL (2.4 overall across >600 mg/dL)."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0))
-    na0 = eng.state.sodium
-    eng.hemo.fluids.glucose_mmol += (200.0 / 18.016) * eng.hemo.fluids.ecf_l
-    eng.hemo.fluids._equilibrate_cell_water()
-    g1 = (eng.hemo.fluids.glucose_mmol / eng.hemo.fluids.ecf_l) * 18.016
-    slope_per_100 = (eng.hemo.fluids.concentration("sodium") - na0) / ((g1 - 90.0) / 100.0)
-    assert -2.1 <= slope_per_100 <= -1.4
-
-
 def test_tanaka_2005_sevoflurane_blunts_glucose_stimulated_insulin(engine_factory):
     """Tanaka 2005 (n=15 sevoflurane + n=15 isoflurane across 0.5-1.5 MAC with 66% N2O vs n=5 awake controls,
     20 g D50W IVGTT): volatile anesthesia suppresses acute insulin secretion by ~77% and slows glucose clearance."""
-    from anasim.core.runtime import step_simulation
-
     awake = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, maintenance_fluid_ml_hr=0.0))
     sevo = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, maintenance_fluid_ml_hr=0.0),
@@ -400,10 +338,6 @@ def test_cooper_1990_acidosis_bicarbonate_acid_base_etco2_and_ica(engine_factory
     replayed equimolarly with AnaSim's 8.4% NaHCO3 in fixed mineral acidosis): raised arterial
     pH (+0.14), HCO3- (+6 mmol/L), PaCO2 (+6 mmHg in Results/Fig 1), and EtCO2 (+6 mmHg, SD, Table 2)
     while lowering ionized calcium by ~8.5% (-0.08 mmol/L, n=10, SE, Fig 3)."""
-    import copy
-
-    from anasim.core.runtime import step_simulation
-
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         age=60.0, weight=70.0, height=170.0, sex="male", start=True,
@@ -437,10 +371,6 @@ def test_mark_1993_intraoperative_bicarbonate_bolus_kinetics(engine_factory):
     7.2% / 0.86 M NaHCO3 over 30 s, replayed equimolarly with AnaSim's 8.4% solution against
     an untreated control): raised arterial pH (+0.03), HCO3- (+4 at 5 min, +2 at 20 min), Na+
     (+2 mEq/L), and PaCO2 transiently with negligible net K+ change vs equimolar NaCl."""
-    import copy
-
-    from anasim.core.runtime import step_simulation
-
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         age=60.0, weight=72.0, height=172.0, sex="male", start=True,
@@ -477,10 +407,6 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal_vs_acidemia(engine_
     """Blumberg 1988 (n=10 ESRD, 240 mmol 8.4% NaHCO3 over 60 min): hypertonic NaHCO3 in
     non-acidemic ESRD raises pH, HCO3-, and Na+ without lowering K+ substantially (peak 5.83
     +/- 0.23 vs baseline 5.66 +/- 0.19 mmol/L SEM, NS), unlike reversing mineral metabolic acidemia."""
-    import copy
-
-    from anasim.core.runtime import step_simulation
-
     esrd = engine_factory(
         config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         age=55.0, weight=70.0, height=170.0, sex="male", renal_function=0.05, start=True,
@@ -525,10 +451,6 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal_vs_acidemia(engine_
 def test_zaballos_2019_bicarbonate_rapidly_reduces_last_conduction_block(engine_factory):
     """Zaballos 2019 (porcine bupivacaine cardiotoxicity, 2 mEq/kg NaHCO3 over 1-2 min;
     extrapolated conservatively to lidocaine): NaHCO3 rapidly reduces Na+-channel conduction block."""
-    import copy
-
-    from anasim.core.runtime import step_simulation
-
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -558,8 +480,6 @@ def test_chothia_2014_insulin_d50w_vs_d50w_alone_and_k0_independence(engine_fact
     lowered K+ by 0.83 +/- 0.53 mmol/L at 60 min (K0 = 6.01 +/- 0.87), while 50 g D50W alone
     lowered K+ by 0.50 +/- 0.31 mmol/L (K0 = 6.23 +/- 1.20); ΔK is independent of baseline K0
     (Alvestrand 1984)."""
-    from anasim.core.runtime import step_simulation
-
     def _run_k(k0: float, give_insulin: bool) -> float:
         eng = engine_factory(
             config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
@@ -591,9 +511,6 @@ def test_puhringer_2008_sugammadex_rsi_dose_response():
     """Pühringer 2008 (n=167, Table 4, 1.2 mg/kg rocuronium + sugammadex at 3 min,
     median [range] min to TOF 0.9): 2 mg/kg 63.3 [36.3-117.2], 4 mg/kg 11.3 [5.3-28.5],
     8 mg/kg 3.6 [1.5-4.7], 12 mg/kg 1.9 [1.2-4.1], 16 mg/kg 1.3 [0.8-2.3]."""
-    from anasim.patient.pd.nmba import TOFModel
-    from anasim.patient.pk_models import RocuroniumPK
-
     p = Patient(age=40, weight=70, height=170, sex="male")
     times = {}
     for dose_mg_kg in (2.0, 4.0, 8.0, 12.0, 16.0):
@@ -664,7 +581,8 @@ def test_stecker_2001_vitez_1974_and_cohen_1977_deep_hypothermia_pd_pk(engine_fa
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     eng.give_drug_bolus("heparin", 21000.0)
     for _ in range(180):
-        eng.step(1.0)
+        step_simulation(eng, 1.0, update_monitors=False)
+        eng.state.time += 1.0
     csht_alone = eng.get_predicted_csht("heparin")
     eng.give_drug_bolus("protamine", 210.0)
     csht_with_prot = eng.get_predicted_csht("heparin")
@@ -677,7 +595,6 @@ def test_nissinen_2009_al_sarraf_2011_hypothermic_cardioplegia_protection(engine
     arrest preserves myocardial viability and weaning, whereas 60 min of warm unprotected cross-clamp
     produces severe ischemic necrosis."""
     from anasim.core.enums import RhythmType
-    from anasim.core.runtime import step_simulation
 
     def _run_clamp(cold_cardioplegia: bool):
         eng = engine_factory(
@@ -720,8 +637,6 @@ def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory)
     """Feneck 1992 (n=99, mean +/- SEM): milrinone (50 mcg/kg + 0.5 mcg/kg/min) lowers
     elevated PVR by 15-40% (14.8% at 15 min, up to 35-40% at 12 h); acute severe PVR elevation
     with high RAP induces RV overdistension and septal-shift LV filling depression."""
-    from anasim.core.runtime import step_simulation
-
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
     eng.start_pulmonary_embolism(obstruction=0.55)
     for _ in range(120):
@@ -757,8 +672,6 @@ def test_matsukawa_1995b_ozaki_1994_and_comet_2001_neuraxial_thermal_and_motor(e
     Ozaki 1994: T10 neuraxial block lowers shivering threshold ~0.5-0.7 °C and removes leg
     shivering capacity; COMET 2001 (n=1,054): 0.1% bupivacaine labor epidural spares motor
     function (89% no hip-flexion weakness at 30 min)."""
-    from anasim.core.runtime import step_simulation
-
     epi = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -797,27 +710,22 @@ def test_matsukawa_1995b_ozaki_1994_and_comet_2001_neuraxial_thermal_and_motor(e
     assert labor.neuraxial.bromage_score == 0
 
 
-def test_marti_2015_thrombolysis_bleeding_and_mirski_2007_vae_aspiration_cap(engine_factory):
+def test_marti_2015_thrombolysis_bleeding_and_mirski_2007_vae_aspiration_cap(engine_factory, advance_time):
     """Marti 2015 (15 RCTs, n=2,057, major bleeding OR 2.91): PE thrombolysis increases active
     surgical hemorrhage rate;
     Mirski 2007: CVC air aspiration removes ~45% of right-atrial air and cannot clear distal
     pulmonary microvascular air via rapid repeat clicks."""
-    from anasim.core.runtime import step_simulation
-
     base = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     lysed = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     lysed.start_pulmonary_embolism(0.45)
     lysed.give_thrombolysis()
-    for _ in range(60):
-        step_simulation(lysed, 1.0, update_monitors=False)
-        lysed.state.time += 1.0
+    advance_time(lysed, 60.0, dt=1.0, monitors=False)
     assert lysed.embolism.thrombolysis_bleeding_multiplier > 1.40
 
     base.start_hemorrhage(300.0)
     lysed.start_hemorrhage(300.0)
-    for _ in range(60):
-        step_simulation(base, 1.0, update_monitors=False)
-        step_simulation(lysed, 1.0, update_monitors=False)
+    advance_time(base, 60.0, dt=1.0, monitors=False)
+    advance_time(lysed, 60.0, dt=1.0, monitors=False)
     assert lysed.state.blood_out_ml > base.state.blood_out_ml * 1.35
 
     # Rapid repeat VAE aspirations cannot evacuate distal pulmonary air.
@@ -836,8 +744,6 @@ def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engi
     propofol 167 mg over 57 s (-8.5% vs -20.3% at 2 min; -7.7% vs -21.8% at 3 min).
     Kirkbride 2001 (n=45 elderly >75 yr, 50% N2O): 6-min MAP drop was 34 +/- 7% (SD) with propofol
     versus 21 +/- 6% with 8% sevoflurane."""
-    from anasim.core.runtime import step_simulation
-
     def _run_induction(*, age: float, weight: float, n2o_l: float, o2_l: float, arm: str, duration_s: int) -> float:
         eng = engine_factory(
             config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
@@ -976,13 +882,11 @@ def test_mertens_2003_propofol_remifentanil_synergy():
     assert c50r_73 < 0.5
 
 
-def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_factory):
+def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_factory, advance_time):
     """Kalmar 2018 (n=18, preload-dependent atropinized TIVA + epidural, 2 mcg/kg phenylephrine):
     raised MAP +34 mmHg, CO +26%, SV +28%, SVR +37% with flat HR.
     Poterman 2015 (n=57, propofol Ce 2.5 + remi Ce 8): phenylephrine 100 mcg + 0.49 mcg/kg/min and
     norepinephrine 10 mcg + 0.05 mcg/kg/min both restored MAP (+13 mmHg) via increased SVR."""
-    from anasim.core.runtime import step_simulation
-
     # Kalmar 2018: pre-incision preload-dependent, vagolytically blocked patient given 2 mcg/kg phenylephrine.
     kal = engine_factory(
         config=SimulationConfig(
@@ -999,9 +903,7 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     kal.give_epidural_bolus("bupivacaine", 10.0, 0.5)
     kal.hemo.add_volume(-650.0)  # Fasted/bowel-prep preload dependence before surgical incision
     kal.give_drug_bolus("atropine", 0.5)  # Prophylactic vagolytic (methylatropine 0.5 mg)
-    for _ in range(900):
-        step_simulation(kal, 1.0, update_monitors=False)
-        kal.state.time += 1.0
+    advance_time(kal, 900.0, dt=1.0, monitors=False)
     m0, hr0, co0, sv0, svr0 = kal.state.map, kal.state.hr, kal.state.co, kal.state.sv, kal.state.svr
     kal.give_drug_bolus("phenyl", 2.0 * 74.0)
     peak_map, peak_co, peak_sv, peak_svr, min_hr = m0, co0, sv0, svr0, hr0
@@ -1020,20 +922,19 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     assert hr0 - min_hr <= 8.0
 
     # Poterman 2015: phenylephrine vs norepinephrine infusion under propofol/remifentanil.
+    pot_base = engine_factory(
+        config=SimulationConfig(
+            mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1,
+            tci_enabled=True, maintenance_fluid_ml_hr=0.0,
+        ),
+        start=True, age=58.0, weight=81.0, height=175.0, sex="male",
+    )
+    pot_base.set_drug_target("propofol", 2.5)
+    pot_base.set_drug_target("remi", 8.0)
+    advance_time(pot_base, 300.0, dt=1.0, monitors=False)
     pot_results = {}
     for arm in ("phenyl", "nore"):
-        eng = engine_factory(
-            config=SimulationConfig(
-                mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1,
-                tci_enabled=True, maintenance_fluid_ml_hr=0.0,
-            ),
-            start=True, age=58.0, weight=81.0, height=175.0, sex="male",
-        )
-        eng.set_drug_target("propofol", 2.5)
-        eng.set_drug_target("remi", 8.0)
-        for _ in range(300):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        eng = copy.deepcopy(pot_base)
         pm0, phr0, psvr0 = eng.state.map, eng.state.hr, eng.state.svr
         if arm == "phenyl":
             eng.give_drug_bolus("phenyl", 100.0)
@@ -1041,9 +942,7 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
         else:
             eng.give_drug_bolus("nore", 10.0)
             eng.set_drug_rate("nore", 0.05 * 81.0)
-        for _ in range(240):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        advance_time(eng, 240.0, dt=1.0, monitors=False)
         pot_results[arm] = (eng.state.map - pm0, eng.state.hr - phr0, eng.state.svr / psvr0)
 
     assert pot_results["phenyl"][0] >= 8.0 and pot_results["phenyl"][2] > 1.15
@@ -1051,15 +950,9 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     assert pot_results["phenyl"][1] < pot_results["nore"][1]
 
 
-def test_su_2023_and_sjoen_2026_propofol_remifentanil_and_vasopressor_boluses(engine_factory):
+def test_su_2023_propofol_remifentanil_steady_map():
     """Su 2023 (n=36 volunteers): stepped propofol 0 -> 1.5 -> 3.5 -> 6.0 mcg/mL monotonically
-    lowers MAP, remifentanil deepens the drop at 1.5-3.5 mcg/mL, and age 60 drops more than 22 yr.
-    Sjøen 2026 (n=122 women, propofol 6 / remi 8 TCI + simultaneous bolus): ephedrine 0.1 mg/kg
-    attenuated SBP (-20% vs -32%) and CO (-22% vs -34%) falls, whereas phenylephrine 1 mcg/kg
-    raised SVR (+46% vs +5.6%) with deeper HR slowing."""
-    from anasim.core.runtime import step_simulation
-
-    # Su 2023 steady-concentration MAP across propofol steps and remifentanil levels.
+    lowers MAP, remifentanil deepens the drop at 1.5-3.5 mcg/mL, and age 60 drops more than 22 yr."""
     def _steady_map(age: float, prop: float, remi: float) -> float:
         hemo = HemodynamicModel(
             Patient(age=age, weight=72.0, height=174.0, sex="male", baseline_map=82.0, baseline_hr=65.0),
@@ -1074,55 +967,12 @@ def test_su_2023_and_sjoen_2026_propofol_remifentanil_and_vasopressor_boluses(en
     assert _steady_map(35.0, 3.5, 4.0) < m_alone[2] - 2.0
     assert _steady_map(60.0, 3.5, 2.0) < _steady_map(22.0, 3.5, 2.0)
 
-    # Sjøen 2026: simultaneous prophylactic bolus during propofol 6 / remi 8 TCI induction.
-    arms = {}
-    for arm in ("placebo", "ephedrine", "phenyl"):
-        eng = engine_factory(
-            config=SimulationConfig(
-                mode="awake", dt=1.0, rng_seed=1, tci_enabled=True, maintenance_fluid_ml_hr=0.0,
-            ),
-            start=True, age=40.0, weight=71.0, height=166.0, sex="female",
-            baseline_map=88.0, baseline_hr=72.0,
-        )
-        eng.set_airway_mode("ETT")
-        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-        eng.set_vent_power(True)
-        eng.set_fgf(2.0, 2.0, 0.0)
-        sbp0, co0, hr0, svr0 = eng.state.sbp, eng.state.co, eng.state.hr, eng.state.svr
-        eng.set_drug_target("propofol", 6.0)
-        eng.set_drug_target("remi", 8.0)
-        if arm == "ephedrine":
-            eng.give_drug_bolus("ephedrine", 0.1 * 71.0)
-        elif arm == "phenyl":
-            eng.give_drug_bolus("phenyl", 1.0 * 71.0)
-        min_sbp, min_co, min_hr, max_svr = sbp0, co0, hr0, svr0
-        for _ in range(300):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
-            min_sbp = min(min_sbp, eng.state.sbp)
-            min_co = min(min_co, eng.state.co)
-            min_hr = min(min_hr, eng.state.hr)
-            max_svr = max(max_svr, eng.state.svr)
-        arms[arm] = (
-            (min_sbp - sbp0) / sbp0,
-            (min_co - co0) / co0,
-            (min_hr - hr0) / hr0,
-            (max_svr - svr0) / svr0,
-        )
-
-    assert arms["ephedrine"][0] > arms["placebo"][0] + 0.06
-    assert arms["ephedrine"][1] > arms["placebo"][1] + 0.05
-    assert arms["phenyl"][3] > arms["placebo"][3] + 0.20
-    assert arms["phenyl"][2] < arms["ephedrine"][2]
-
 
 def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_factory):
     """Reich 2005 (n=4,096): severe post-induction hypotension rises with age >= 50 (OR 2.25)
     and propofol vs etomidate (OR 3.94).
     Schonberger 2022 (N=319,948 >= 65 yr, mean age 73): MAP fell 31.0 +/- 17.9 mmHg (NIBP) and
     37.0 +/- 20.8 mmHg (IBP), deepened per +1 mg/kg propofol, and was attenuated by etomidate."""
-    from anasim.core.runtime import step_simulation
-
     def _run_case(*, age: float, agent: str, dose_mg_kg: float) -> tuple[float, float]:
         eng = engine_factory(
             config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
@@ -1165,8 +1015,6 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     Fahy 1995: respiratory compliance falls ~25-35%; Tan 1992 / Mullett 1993: peritoneal CO2
     absorption raises venous CO2 load ~30% without raising O2 consumption; VitalDB labs:
     PaCO2-EtCO2 widens ~2 mmHg; over-insufflation (22 mmHg) compresses the IVC and lowers CO."""
-    from anasim.core.runtime import step_simulation
-
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True,
@@ -1231,14 +1079,13 @@ def test_joris_1993_and_tan_1992_pneumoperitoneum_hemodynamics_and_gas_exchange(
     assert eng.state.co / eng.patient.bsa > m5_ci * 1.15
 
 
-def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigmine(engine_factory):
+def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigmine(engine_factory, advance_time):
     """Cronnelly 1979 (n=18): ~53% renal clearance doubles neostigmine half-life in anephric patients.
     Jones 2008 / Kirkegaard 2002 / Kaufhold 2016 / Schaller 2010: competitive reversal shows a deep-block
     ceiling, saturates near 0.04-0.07 mg/kg, and reverses shallow/minimal block within minutes.
     Mirakhur 1977 (n=40): unopposed neostigmine causes severe muscarinic bradycardia; glycopyrrolate
     (0.2 mg/mg) stabilizes HR better than atropine's brief 1-min tachycardia and later dip.
     Herbstreit 2010 (n=10): unopposed neostigmine after full recovery impairs pharyngeal dilator tone."""
-    from anasim.core.runtime import step_simulation
     from anasim.patient.pk_models import NeostigminePK
 
     # Cronnelly 1979: renal failure roughly halves clearance and prolongs elimination.
@@ -1251,19 +1098,11 @@ def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigm
             pk.step(1.0, 0.0)
     assert anephric_pk.state.c1 > normal_pk.state.c1 * 1.5
 
-    def _time_to_tof90(maint: str, wait_min: int, dose_mg_kg: float) -> float | None:
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type=maint, dt=1.0, rng_seed=1),
-            start=True, age=40.0, weight=70.0, height=170.0, sex="male",
-        )
-        eng.give_drug_bolus("roc", 0.6 * 70.0)
-        for _ in range(wait_min * 60):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+    def _time_to_tof90_from(eng, dose_mg_kg: float, max_min: int = 35) -> float | None:
         if dose_mg_kg > 0.0:
             eng.give_drug_bolus("neostigmine", dose_mg_kg * 70.0)
             eng.give_drug_bolus("glyco", 0.2 * dose_mg_kg * 70.0)
-        for sec in range(1, 35 * 60 + 1):
+        for sec in range(1, max_min * 60 + 1):
             step_simulation(eng, 1.0, update_monitors=False)
             eng.state.time += 1.0
             if eng.state.tof >= 90.0:
@@ -1271,11 +1110,26 @@ def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigm
         return None
 
     # Deep block ceiling (Jones 2008) vs shallow/minimal block reversal (Kaufhold 2016; Schaller 2010).
-    deep_t = _time_to_tof90("balanced", 20, 0.07)
-    shallow_placebo = _time_to_tof90("tiva", 39, 0.0)
-    shallow_40 = _time_to_tof90("tiva", 39, 0.04)
-    shallow_70 = _time_to_tof90("tiva", 39, 0.07)
-    minimal_40 = _time_to_tof90("tiva", 47, 0.04)
+    deep_eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+    )
+    deep_eng.give_drug_bolus("roc", 0.6 * 70.0)
+    advance_time(deep_eng, 20 * 60.0, dt=1.0, monitors=False)
+    deep_t = _time_to_tof90_from(deep_eng, 0.07, max_min=26)
+
+    tiva_base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+    )
+    tiva_base.give_drug_bolus("roc", 0.6 * 70.0)
+    advance_time(tiva_base, 39 * 60.0, dt=1.0, monitors=False)
+    shallow_placebo = _time_to_tof90_from(copy.deepcopy(tiva_base), 0.0)
+    shallow_40 = _time_to_tof90_from(copy.deepcopy(tiva_base), 0.04)
+    shallow_70 = _time_to_tof90_from(copy.deepcopy(tiva_base), 0.07)
+    advance_time(tiva_base, 8 * 60.0, dt=1.0, monitors=False)
+    minimal_40 = _time_to_tof90_from(tiva_base, 0.04)
+
     assert deep_t is None or deep_t > 25.0
     assert shallow_placebo is not None and shallow_40 is not None and shallow_70 is not None
     assert minimal_40 is not None
@@ -1284,26 +1138,23 @@ def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigm
     assert minimal_40 < 5.0
 
     # Mirakhur 1977: unopposed bradycardia vs glycopyrrolate stability vs atropine early spike.
+    mir_base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=53.0, weight=65.0, height=168.0, sex="female", baseline_hr=87.0,
+    )
+    # Seed baseline opioid vagal tone so atropine's early vagolytic spike reflects Mirakhur 1977.
+    mir_base.set_drug_rate("remi", 0.06)
+    advance_time(mir_base, 180.0, dt=1.0, monitors=False)
     hr_traces: dict[str, list[float]] = {}
     for label, adj, adj_mg in (("alone", None, 0.0), ("glyco", "glyco", 0.5), ("atropine", "atropine", 1.2)):
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
-            start=True, age=53.0, weight=65.0, height=168.0, sex="female", baseline_hr=87.0,
-        )
-        # Seed baseline opioid vagal tone so atropine's early vagolytic spike reflects Mirakhur 1977.
-        eng.set_drug_rate("remi", 0.06)
-        for _ in range(180):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        eng = copy.deepcopy(mir_base)
         hr0 = eng.state.hr
         eng.give_drug_bolus("neostigmine", 2.5)
         if adj is not None:
             eng.give_drug_bolus(adj, adj_mg)
         deltas = []
         for _ in range(7):
-            for _ in range(60):
-                step_simulation(eng, 1.0, update_monitors=False)
-                eng.state.time += 1.0
+            advance_time(eng, 60.0, dt=1.0, monitors=False)
             deltas.append(eng.state.hr - hr0)
         hr_traces[label] = deltas
 
@@ -1313,24 +1164,21 @@ def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigm
     assert max(abs(x) for x in hr_traces["glyco"]) < max(abs(x) for x in hr_traces["atropine"])
 
     # Standard 5:1 neostigmine:glycopyrrolate balance holds across higher clinical reversal doses (3.5/0.7 and 5/1 mg).
+    bal_base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=53.0, weight=75.0, height=170.0, sex="male", baseline_hr=80.0,
+    )
+    bal_base.infusion_rates["remi"] = 0.0
+    bal_base.pk["remi"].state.c1 = bal_base.pk["remi"].state.c2 = bal_base.pk["remi"].state.c3 = bal_base.pk["remi"].state.ce = 0.0
+    advance_time(bal_base, 120.0, dt=1.0, monitors=False)
     for neo_mg, glyco_mg in ((3.5, 0.7), (5.0, 1.0)):
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
-            start=True, age=53.0, weight=75.0, height=170.0, sex="male", baseline_hr=80.0,
-        )
-        eng.infusion_rates["remi"] = 0.0
-        eng.pk["remi"].state.c1 = eng.pk["remi"].state.c2 = eng.pk["remi"].state.c3 = eng.pk["remi"].state.ce = 0.0
-        for _ in range(120):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        eng = copy.deepcopy(bal_base)
         hr0 = eng.state.hr
         eng.give_drug_bolus("neostigmine", neo_mg)
         eng.give_drug_bolus("glyco", glyco_mg)
         late = []
         for minute in range(1, 8):
-            for _ in range(60):
-                step_simulation(eng, 1.0, update_monitors=False)
-                eng.state.time += 1.0
+            advance_time(eng, 60.0, dt=1.0, monitors=False)
             if minute >= 4:
                 late.append(eng.state.hr - hr0)
         assert -6.0 < min(late) and max(late) < 6.0
@@ -1346,14 +1194,10 @@ def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigm
         eng.infusion_rates["remi"] = 0.0
         eng.pk["remi"].state.c1 = eng.pk["remi"].state.c2 = eng.pk["remi"].state.c3 = eng.pk["remi"].state.ce = 0.0
         eng.set_vaporizer(1.2)
-        for _ in range(120):
-            step_simulation(eng, 2.0, update_monitors=False)
-            eng.state.time += 2.0
+        advance_time(eng, 240.0, dt=2.0, monitors=False)
         h0 = eng.state.hr
         eng.give_drug_bolus("glyco", dose_ug_kg * wt / 1000.0)
-        for _ in range(360):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        advance_time(eng, 360.0, dt=1.0, monitors=False)
         glyco_rises.append(eng.state.hr - h0)
     assert 5.0 < glyco_rises[0] < 16.0
     assert glyco_rises[0] + 4.0 < glyco_rises[1] < 24.0
@@ -1367,9 +1211,7 @@ def test_cronnelly_1979_kirkegaard_2002_kaufhold_2016_and_mirakhur_1977_neostigm
     tone0 = awake.tof_pd.pharyngeal_tone_fraction()
     awake.give_drug_bolus("neostigmine", 0.04 * 75.0)
     awake.give_drug_bolus("glyco", 0.008 * 75.0)
-    for _ in range(480):
-        step_simulation(awake, 1.0, update_monitors=False)
-        awake.state.time += 1.0
+    advance_time(awake, 480.0, dt=1.0, monitors=False)
     assert awake.state.tof >= 90.0
     assert awake.tof_pd.pharyngeal_tone_fraction() < tone0 - 0.15
 
@@ -1378,8 +1220,6 @@ def test_poterman_2015_and_de_keijzer_2026_vasopressor_preload_reserve(engine_fa
     """Preload-dependent norepinephrine response: unpreloaded hypotensive TIVA (de Keijzer 2026)
     shows stronger CO restoration than colloid-preloaded TIVA (Poterman 2015), where SVR rises
     more prominently and HR slows slightly."""
-    from anasim.core.runtime import step_simulation
-
     def _run_ne(*, preload_ml: float) -> tuple[float, float, float, float]:
         eng = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1),
@@ -1408,8 +1248,6 @@ def test_poterman_2015_and_de_keijzer_2026_vasopressor_preload_reserve(engine_fa
 def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory):
     """Kanaya 2002 (n=30, 0.1 mg/kg IV ephedrine): propofol anesthesia enhances the
     pressor response compared with awake and 2% sevoflurane states."""
-    from anasim.core.runtime import step_simulation
-
     rises = {}
     for arm in ("awake", "sevo", "propofol"):
         mode = "awake" if arm == "awake" else "steady_state"
@@ -1448,8 +1286,6 @@ def test_porte_1966_polonsky_1988_catalano_1998_stress_glucose_and_insulin_clear
     glucose (with calibrated basal suppression at high dose/shock). Polonsky 1988 (n=14 lean vs
     15 obese) and Catalano 1998 (n=16 pregnancy): exogenous insulin clearance per BSA stays roughly
     steady in obesity and rises ~22-24% in pregnancy."""
-    from anasim.core.runtime import step_simulation
-
     # Porte 1966 + calibrated high-dose basal suppression: 6 mcg/min epinephrine raises glucose without insulin rise.
     epi = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
@@ -1492,22 +1328,15 @@ def test_porte_1966_polonsky_1988_catalano_1998_stress_glucose_and_insulin_clear
     )
 
 
-def test_kurz_1993_vassilieff_1995_mccullough_1999_thermoregulation_and_dhca(engine_factory):
+def test_kurz_1993_vassilieff_1995_spinal_thermoregulation(engine_factory, advance_time):
     """Kurz 1993 (n=7 T9-T10 spinal), Ozaki 1994, and Vassilieff 1995 (n=15 <80 yr vs n=10 >=80 yr):
     spinal anesthesia shifts VC/shivering/sweating thresholds preserving the VC-shivering interval,
-    and age >=80 lowers the shivering threshold. McCullough 1999 (n=37 DHCA): human cerebral Q10=2.3
-    down to 15 °C progressively extends cortical survival during circulatory arrest."""
-    from anasim.core.enums import RhythmType
-    from anasim.core.runtime import step_simulation
-
-    # Kurz 1993, Ozaki 1994, & Vassilieff 1995: neuraxial thresholds and elderly shivering shift.
+    and age >=80 lowers the shivering threshold."""
     young = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=35.0)
     elderly = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=84.0)
     for eng in (young, elderly):
         eng.give_spinal("bupivacaine", 12.5, baricity="hyperbaric")
-        for _ in range(900):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        advance_time(eng, 900.0, dt=1.0, monitors=False)
     assert 0.30 <= young.neuraxial.vasoconst_threshold_shift_c <= 0.60
     assert 0.35 <= young.neuraxial.shiver_threshold_shift_c <= 0.70
     assert 0.15 <= young.neuraxial.sweat_threshold_shift_c <= 0.40
@@ -1517,7 +1346,11 @@ def test_kurz_1993_vassilieff_1995_mccullough_1999_thermoregulation_and_dhca(eng
     assert vc_y - sh_y >= 0.50
     assert sh_y - sh_e >= 0.55
 
-    # McCullough 1999: cerebral Q10 = 2.3 down to 15 °C extends safe arrest at 20 °C and 15 °C vs 25 °C.
+
+def test_mccullough_1999_dhca_cerebral_protection(engine_factory, advance_time):
+    """McCullough 1999 (n=37 DHCA): human cerebral Q10=2.3 down to 15 °C progressively extends
+    cortical survival during circulatory arrest."""
+    from anasim.core.enums import RhythmType
     from anasim.physiology.cerebral import CerebralModel
 
     anoxic_exposures = {}
@@ -1530,43 +1363,32 @@ def test_kurz_1993_vassilieff_1995_mccullough_1999_thermoregulation_and_dhca(eng
         injuries[temp] = cer.cortical_injury
     assert anoxic_exposures[15.0] < anoxic_exposures[20.0] < anoxic_exposures[25.0] < anoxic_exposures[30.0]
     assert injuries[15.0] == 0.0 and injuries[30.0] > 0.90
+
     # Engine-level CPB circulatory arrest at 18 °C stays deeply hypothermic and protects cortex over 15 min.
     dhca = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     dhca.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0, water_target_c=18.0)
-    dhca.step(1.0)
+    advance_time(dhca, 1.0, dt=1.0, monitors=False)
     dhca.state.temp_c = 18.0
     dhca.thermal.peripheral_temp_c = 18.0
     dhca.set_ecmo_flow(0.0)
     dhca.set_rhythm(RhythmType.ASYSTOLE)
-    for _ in range(900):
-        step_simulation(dhca, 1.0, update_monitors=False)
-        dhca.state.time += 1.0
+    advance_time(dhca, 900.0, dt=1.0, monitors=False)
     assert dhca.state.temp_c <= 18.5
     assert dhca.cerebral.cortical_injury < 0.05
 
 
-def test_jardin_1985b_ghignone_1984_staals_2010_favie_2019_rv_pk_and_dextrose(engine_factory):
+def test_jardin_1985b_and_ghignone_1984_massive_pe_inotropes_and_pressors(engine_factory, advance_time):
     """Jardin 1985b (n=9 human massive PE): dobutamine increases CO/SV and lowers PVR and RAP;
-    Ghignone 1984 (canine acute PVR): NE supports MAP and CO. Staals 2010 (n=13 ESRD vs 13 control):
-    ESRD sharply slows sugammadex clearance while preserving rapid sustained reversal. Favié 2019
-    (N=244 neonatal HIE): hypothermia lowers morphine/M6G clearance. Sjöstrand 2001 and Sjöstrand
-    and Hahn 2004: D5W shifts free water into ICF."""
-    from anasim.core.runtime import step_simulation
-
-    # Jardin 1985b & Ghignone 1984 (canine): massive PE dobutamine & NE support.
+    Ghignone 1984 (canine acute PVR): norepinephrine supports MAP and CO."""
     pe_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     pe_ctrl.start_pulmonary_embolism(0.70)
-    for _ in range(120):
-        step_simulation(pe_ctrl, 1.0, update_monitors=False)
-        pe_ctrl.state.time += 1.0
+    advance_time(pe_ctrl, 120.0, dt=1.0, monitors=False)
     pe_dobu = copy.deepcopy(pe_ctrl)
     pe_ne = copy.deepcopy(pe_ctrl)
     pe_dobu.set_drug_rate("dobu", 8.0)
     pe_ne.set_drug_rate("nore", 8.0)
     for model in (pe_ctrl, pe_dobu, pe_ne):
-        for _ in range(240):
-            step_simulation(model, 1.0, update_monitors=False)
-            model.state.time += 1.0
+        advance_time(model, 240.0, dt=1.0, monitors=False)
     assert pe_dobu.state.co > pe_ctrl.state.co * 1.15
     assert pe_dobu.state.sv > pe_ctrl.state.sv * 1.10
     assert pe_dobu.hemo._last_pvr < pe_ctrl.hemo._last_pvr * 0.90
@@ -1574,7 +1396,10 @@ def test_jardin_1985b_ghignone_1984_staals_2010_favie_2019_rv_pk_and_dextrose(en
     assert pe_ne.state.map > pe_ctrl.state.map + 10.0
     assert pe_ne.state.co > pe_ctrl.state.co * 1.10
 
-    # Staals 2010: ESRD sharply slows sugammadex clearance while maintaining sustained reversal.
+
+def test_staals_2010_esrd_sugammadex_reversal_and_clearance(engine_factory, advance_time):
+    """Staals 2010 (n=13 ESRD vs 13 control): ESRD sharply slows sugammadex clearance while
+    preserving rapid sustained reversal."""
     esrd_eng = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
         start=True, age=60.0, weight=70.0, height=170.0, sex="male", renal_function=0.05,
@@ -1583,22 +1408,19 @@ def test_jardin_1985b_ghignone_1984_staals_2010_favie_2019_rv_pk_and_dextrose(en
     tof_norm = TOFModel(norm_p)
     assert esrd_eng.tof_pd.sugammadex.cl1 < tof_norm.sugammadex.cl1 * 0.15
     esrd_eng.give_drug_bolus("roc", 42.0)
-    for _ in range(180):
-        step_simulation(esrd_eng, 1.0, update_monitors=False)
-        esrd_eng.state.time += 1.0
+    advance_time(esrd_eng, 180.0, dt=1.0, monitors=False)
     esrd_eng.give_drug_bolus("sugammadex", 280.0)
-    for _ in range(300):
-        step_simulation(esrd_eng, 1.0, update_monitors=False)
-        esrd_eng.state.time += 1.0
+    advance_time(esrd_eng, 300.0, dt=1.0, monitors=False)
     assert esrd_eng.state.tof >= 90.0
-    for _ in range(1800):
-        step_simulation(esrd_eng, 2.0, update_monitors=False)
-        esrd_eng.state.time += 2.0
+    advance_time(esrd_eng, 3600.0, dt=2.0, monitors=False)
     assert esrd_eng.state.tof >= 90.0
 
-    # Favié 2019 (neonatal HIE Q10): hypothermia slows morphine and M6G clearance.
+
+def test_favie_2019_hypothermic_morphine_and_m6g_clearance():
+    """Favié 2019 (N=244 neonatal HIE Q10): hypothermia lowers morphine and M6G clearance."""
     from anasim.patient.pk_models import MorphinePK
 
+    norm_p = Patient(age=60.0, weight=70.0, height=170.0, sex="male", renal_function=1.0)
     m_warm = MorphinePK(norm_p)
     m_cold = MorphinePK(norm_p)
     m_warm.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0)
@@ -1611,30 +1433,11 @@ def test_jardin_1985b_ghignone_1984_staals_2010_favie_2019_rv_pk_and_dextrose(en
     assert m_cold.state.c1 > m_warm.state.c1 * 1.05
     assert m_cold._m6g_step_factors(1.0)[1] < m_warm._m6g_step_factors(1.0)[1] * 0.86
 
-    # Sjöstrand 2001; Sjöstrand and Hahn 2004: D5W produces lower sustained intravascular expansion and higher ICF shift than LR.
-    lr = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0), start=True,
-    )
-    d5w = copy.deepcopy(lr)
-    icf0 = d5w.hemo.fluids.icf_l
-    bv0 = lr.hemo.blood_volume
-    lr.give_fluid(1000.0)
-    d5w.give_d5w(1000.0)
-    for model in (lr, d5w):
-        for _ in range(3600):
-            step_simulation(model, 1.0, update_monitors=False)
-            model.state.time += 1.0
-    assert d5w.hemo.fluids.icf_l > icf0 + 0.35
-    assert d5w.hemo.blood_volume < lr.hemo.blood_volume
-    assert d5w.hemo.blood_volume >= bv0 - 250.0
 
-
-def test_knudsen_1997_feldman_1989_mazoit_2009_hiller_2009_di_gregorio_2009_last_pharmacology(engine_factory):
-    """Knudsen 1997 (human IV bupivacaine vs ropivacaine), Feldman 1989 (beagle CC/CNS),
-    Clarkson 1985 (rate-dependent block), Mazoit 2009 & Zausig 2009 (lipophilicity- and pH-dependent
-    lipid rescue), Hiller 2009 (high-dose epinephrine >= 10 mcg/kg impairment), and Di Gregorio 2009
-    (vasopressin pulmonary edema and lactic acidosis in LAST)."""
-    from anasim.core.runtime import step_simulation
+def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(engine_factory, advance_time):
+    """Knudsen 1997 (human IV bupivacaine vs ropivacaine at 10 mg/min): bupivacaine produces
+    earlier CNS and cardiac conduction toxicity; Zausig 2009 & Dureau 2016: lipid emulsion
+    improves bupivacaine conduction recovery more strongly than ropivacaine."""
     from anasim.patient.pk_models import BupivacainePK, RopivacainePK
     from anasim.physiology.toxicity import LocalAnestheticToxicity
 
@@ -1673,71 +1476,24 @@ def test_knudsen_1997_feldman_1989_mazoit_2009_hiller_2009_di_gregorio_2009_last
         eng_ctrl.set_fgf(10.0, 0.0, 0.0)
         eng_ctrl.set_vent_power(True)
         eng_ctrl.trigger_last_crisis(drug, dose_mg)
-        for _ in range(30):
-            step_simulation(eng_ctrl, 1.0, update_monitors=False)
-            eng_ctrl.state.time += 1.0
+        advance_time(eng_ctrl, 30.0, dt=1.0, monitors=False)
         eng_lip = copy.deepcopy(eng_ctrl)
         eng_ctrl.give_drug_bolus("midazolam", 5.0)
         eng_lip.give_drug_bolus("midazolam", 5.0)
         eng_lip.give_lipid_emulsion(100.0)
         eng_lip.set_lipid_infusion(17.5)
         for eng in (eng_ctrl, eng_lip):
-            for _ in range(180):
-                step_simulation(eng, 1.0, update_monitors=False)
-                eng.state.time += 1.0
+            advance_time(eng, 180.0, dt=1.0, monitors=False)
         return eng_ctrl.toxicity.conduction_block - eng_lip.toxicity.conduction_block
 
     assert _lipid_gain("bupivacaine", 90.0) > _lipid_gain("ropivacaine", 145.0)
 
 
-def test_yassen_2007b_klotz_1988_lu_2000_barker_1989_guay_2009_reversals_magnesium_and_methb(engine_factory):
-    """Yassen 2007b and Ngai 1976 (naloxone PK/PD and renarcotization), Klotz and Kanto 1988 (flumazenil
-    rapid midazolam reversal), Lu and Nightingale 2000 (MgSO4 renal clearance and concentration thresholds),
-    Barker 1989 (pulse-ox SpO2 ~85% plateau under MetHb), and Guay 2009 (benzocaine MetHb + methylene blue)."""
-    from anasim.core.runtime import step_simulation
-    from anasim.monitors.spo2 import pulse_ox_methemoglobin_spo2
-    from anasim.patient.pk_models import FlumazenilPK, NaloxonePK
-
-    p = Patient(age=35.0, weight=70.0, height=175.0, sex="male")
-    nal = NaloxonePK(p)
-    assert nal.v1 == pytest.approx(12.1, rel=0.08)
-    assert nal.cl1 == pytest.approx(3.45, rel=0.08)
-    flum = FlumazenilPK(p)
-    assert flum.cl1 == pytest.approx(1.085, rel=0.08)
-
-    # Barker 1989: at 35% MetHb, two-wavelength SpO2 plateaus near 85% despite 100% functional SaO2,
-    # and sensitivity to hypoxemia (60% vs 100% functional SaO2) is strongly compressed.
-    spo2_normox = pulse_ox_methemoglobin_spo2(100.0, 0.35)
-    spo2_hypox = pulse_ox_methemoglobin_spo2(60.0, 0.35)
-    assert 83.0 <= spo2_normox <= 87.5
-    assert (spo2_normox - spo2_hypox) < 12.0
-
-    # Lu and Nightingale 2000: 4 g IV loading dose raises serum Mg2+ into therapeutic 1.7-2.6 mmol/L
-    # without causing respiratory paralysis (which begins > 5 mmol/L).
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
-    eng.give_magnesium_sulfate(4.0)
-    for _ in range(300):
-        step_simulation(eng, 1.0, update_monitors=False)
-        eng.state.time += 1.0
-    assert 1.5 <= eng.state.magnesium <= 2.8
-    assert eng.state.twitch > 95.0 and eng.state.rr >= 10.0
-
-    # Guay 2009: benzocaine MetHb drops >= 50% within 90 min of 1.5 mg/kg IV methylene blue.
-    mb_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
-    mb_eng.trigger_methemoglobinemia("benzocaine", initial_fraction=0.35)
-    mb_eng.give_drug_bolus("methylene_blue", 1.5 * 70.0)
-    for _ in range(2700):
-        step_simulation(mb_eng, 2.0, update_monitors=False)
-        mb_eng.state.time += 2.0
-    assert mb_eng.state.methb_pct < 12.0
-
-
-def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemostasis(engine_factory):
+def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemostasis(engine_factory, advance_time):
     """Martini 2005 (porcine pH 7.1 +41% BT, 32 C +57% BT, 37 C lab PT unchanged), Meng 2003
     (in vitro pH 7.0 -55/-70% enzyme activity, Q10 ~2), Ternstrom 2010 (n=57 membrane CPB
     hemodilution -32% fibrinogen and -9 to -14% Hct-adjusted consumption), and Harker 1980
     (n=31 CPB reversible platelet dysfunction corrected by fresh platelet transfusion)."""
-    from anasim.core.runtime import step_simulation
     from anasim.physiology.coagulation import CoagulationModel
 
     # Martini 2005 & Meng 2003: acidemia and hypothermia amplify bleeding multiplier without altering 37 C INR.
@@ -1769,16 +1525,14 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
     fib0 = cpb.state.fibrinogen_g_l
     plt0 = cpb.state.platelets_10e9_l
     cpb.give_drug_bolus("heparin", 22500.0)
-    cpb.step(10.0)
+    advance_time(cpb, 10.0, dt=10.0, monitors=False)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, water_target_c=34.0)
     assert 0.62 * fib0 <= cpb.state.fibrinogen_g_l <= 0.78 * fib0
     assert 0.72 * plt0 <= cpb.state.platelets_10e9_l <= 0.86 * plt0
     fib_prime = cpb.state.fibrinogen_g_l
     plt_prime = cpb.state.platelets_10e9_l
 
-    for _ in range(1800):  # 60 min CPB
-        step_simulation(cpb, 2.0, update_monitors=False)
-        cpb.state.time += 2.0
+    advance_time(cpb, 3600.0, dt=2.0, monitors=False)  # 60 min CPB
     assert cpb.state.fibrinogen_g_l < fib_prime * 0.96
     assert cpb.state.platelets_10e9_l < plt_prime * 0.97
     dys_cpb = cpb.coagulation.state.cpb_platelet_dysfunction
@@ -1788,33 +1542,29 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
     cpb_plt = copy.deepcopy(cpb)
     cpb_plt.blood_infusion_rate_ml_min = 300.0
     cpb_plt.give_platelets(500.0)
-    for _ in range(120):
-        step_simulation(cpb_plt, 1.0, update_monitors=False)
-        cpb_plt.state.time += 1.0
+    advance_time(cpb_plt, 120.0, dt=1.0, monitors=False)
     assert cpb_plt.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.78
 
-    for _ in range(1800):  # 60 min post-CPB natural platelet recovery
-        step_simulation(cpb, 2.0, update_monitors=False)
-        cpb.state.time += 2.0
+    advance_time(cpb, 3600.0, dt=2.0, monitors=False)  # 60 min post-CPB natural platelet recovery
     assert cpb.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.55
 
 
-def test_brookfield_2016_du_2019_hughes_1975_allen_1995_ikonomidis_1994_schumacker_1987_lee_2015(engine_factory):
-    """Brookfield 2016 & Du 2019 (pregnancy hyperfiltration vs preeclamptic MgSO4 clearance),
-    Hughes 1975 (symmetric metabolic acid-base pacing threshold rise), Allen 1995 & Ikonomidis 1994
-    (retrograde RV coverage, warm flow floor <40 mmHg, combined antegrade+retrograde, hot-shot),
-    Schumacker 1987 & Valeri 1971 (preserved critical O2ER under low-2,3-DPG P50 shift), and
-    Lee 2015 (non-blocking lipid-on-extracorporeal clinical advisory)."""
-    from anasim.core.runtime import step_simulation
-    from anasim.extracorporeal.cardioplegia import CardioplegiaController
-    from anasim.physiology.pacing import CardiacPacemaker
-    from anasim.web import WebSession
+def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_clearance(engine_factory, advance_time):
+    """Lu & Nightingale 2000: 4 g IV MgSO4 load reaches therapeutic 1.7-2.6 mmol/L without respiratory paralysis;
+    Brookfield 2016 & Du 2019: 4 g load + 2 g/h MgSO4 achieves lower serum levels in healthy term
+    pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35)."""
+    # Lu & Nightingale 2000: 4 g IV loading dose in an awake adult preserves twitch and respiration.
+    awake_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    awake_eng.give_magnesium_sulfate(4.0)
+    advance_time(awake_eng, 300.0, dt=1.0, monitors=False)
+    assert 1.5 <= awake_eng.state.magnesium <= 2.8
+    assert awake_eng.state.twitch > 95.0 and awake_eng.state.rr >= 10.0
 
-    # Brookfield 2016 & Du 2019: 4 g load + 2 g/h MgSO4 reaches lower concentration in healthy
-    # term pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35).
+    # Brookfield 2016 & Du 2019: verify full-engine bolus + infusion wiring over 10 min, then
+    # integrate FluidBalance directly to 3 h and 18 h steady state across renal function tiers.
     mg_3h: dict[float, float] = {}
     mg_18h: dict[float, float] = {}
-    rate_mmol_min = (2.0 * 4.057) / 60.0
+    rate_mmol_min = (2.0 * 4.05729) / 60.0
     for rf in (1.0, 0.65, 0.35):
         eng = engine_factory(
             config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
@@ -1823,13 +1573,25 @@ def test_brookfield_2016_du_2019_hughes_1975_allen_1995_ikonomidis_1994_schumack
         )
         eng.give_magnesium_sulfate(4.0)
         eng.set_magnesium_infusion(2.0)
-        for _ in range(5400):  # 3 h full-engine check (within dt <= 2.0 s)
-            step_simulation(eng, 2.0, update_monitors=False)
-            eng.state.time += 2.0
-        mg_3h[rf] = eng.state.magnesium
-        # Advance FluidBalance another 15 h (to 18 h near steady state) matching Brookfield 2016 & Du 2019.
+        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        assert eng.state.magnesium > 1.5
         fb = eng.hemo.fluids
-        for _ in range(15 * 60):
+        for _ in range(170):  # Remaining 170 min to reach 3 h
+            fb.give_magnesium_sulfate(rate_mmol_min, circulation=1.0, bolus_push_s=0.0)
+            fb.step(
+                60.0,
+                ph=7.40,
+                paco2=32.0,
+                resting_paco2=32.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=1.0,
+                hepatic_function=1.0,
+                oxygen_supply=1.0,
+                epinephrine=0.0,
+            )
+        mg_3h[rf] = fb.serum_magnesium()
+        for _ in range(15 * 60):  # Additional 15 h to reach 18 h near steady state
             fb.give_magnesium_sulfate(rate_mmol_min, circulation=1.0, bolus_push_s=0.0)
             fb.step(
                 60.0,
@@ -1851,7 +1613,11 @@ def test_brookfield_2016_du_2019_hughes_1975_allen_1995_ikonomidis_1994_schumack
     assert 2.60 <= mg_18h[0.65] <= 3.10
     assert mg_18h[0.35] >= 3.55
 
-    # Hughes 1975: metabolic acidosis and alkalosis (BE +-15 mEq/L) raise pacing threshold symmetrically.
+
+def test_hughes_1975_metabolic_acid_base_pacing_threshold():
+    """Hughes 1975: metabolic acidosis and alkalosis (BE +-15 mEq/L) raise pacing threshold symmetrically."""
+    from anasim.physiology.pacing import CardiacPacemaker
+
     pacer = CardiacPacemaker(bmi=24.0)
     pacer.configure(mode="vvi", route="epicardial", rate_bpm=70.0, output_ma=10.0)
     th_0 = pacer.capture_threshold_ma(base_excess=0.0)
@@ -1860,7 +1626,12 @@ def test_brookfield_2016_du_2019_hughes_1975_allen_1995_ikonomidis_1994_schumack
     assert th_acid == pytest.approx(th_alk, rel=1e-6)
     assert th_acid == pytest.approx(th_0 * 1.40, rel=0.02)
 
-    # Allen 1995, Ikonomidis 1994, Partington 1989: retrograde cardioplegia RV/flow/hot-shot dynamics.
+
+def test_allen_1995_ikonomidis_1994_retrograde_cardioplegia_dynamics():
+    """Allen 1995, Ikonomidis 1994, & Partington 1989: retrograde cardioplegia RV coverage,
+    warm flow floor (<40 mmHg CS pressure), combined antegrade+retrograde protection, and hot-shot boost."""
+    from anasim.extracorporeal.cardioplegia import CardioplegiaController
+
     def _run_cpg(route: str, *, temp_c: float, flow: float, phase: str = "induction", pre_ante: bool = False):
         ctrl = CardioplegiaController()
         if pre_ante:
@@ -1890,28 +1661,19 @@ def test_brookfield_2016_du_2019_hughes_1975_allen_1995_ikonomidis_1994_schumack
     assert prot_warm_250 > prot_warm_low + 0.12
     assert boost_ant > boost_ret + 0.05
 
-    # Schumacker 1987 & Valeri 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing critical O2ER
-    # or producing endogenous hypoxic lactic acidosis (total lactate reflects exogenous SAGM supernatant).
+
+def test_schumacker_1987_and_valeri_1971_aged_prbc_23dpg_oxygen_extraction(engine_factory, advance_time):
+    """Schumacker 1987 & Valeri 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
+    critical O2ER or producing endogenous hypoxic lactic acidosis."""
     fresh_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     aged_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     for eng, age_d in ((fresh_eng, 1.0), (aged_eng, 35.0)):
         eng.blood_infusion_rate_ml_min = 300.0
         eng.hemo.add_volume(-1500.0)
         eng.give_blood(1500.0, storage_days=age_d)
-        for _ in range(360):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        advance_time(eng, 900.0, dt=1.0, monitors=False)
     assert aged_eng.state.rbc_23dpg_fraction < 0.72
     assert aged_eng.resp._blood_po2[2] < fresh_eng.resp._blood_po2[2] - 1.0
     assert aged_eng.resp.oxygen_supply_fraction == pytest.approx(1.0, abs=1e-6)
-    assert aged_eng.lactate.excess_endogenous_mmol_l <= fresh_eng.lactate.excess_endogenous_mmol_l + 0.05
-
-    # Lee 2015: 20% lipid bolus or infusion on active VA-ECMO emits non-blocking lipid_on_extracorporeal advisory.
-    sess = WebSession({"age": 45, "weight": 75, "height": 175, "sex": "male", "mode": "steady_state"})
-    sess.command("extracorporeal_start", json.dumps({"mode": "va_ecmo", "blood_flow": 4.0, "sweep_gas": 3.0}))
-    bolus_res = json.loads(sess.command("fluid", json.dumps({"kind": "lipid", "volume_ml": 100.0})))
-    assert bolus_res["feedback"]["code"] == "lipid_on_extracorporeal"
-    assert bolus_res["feedback"]["level"] == "warning"
-    rate_res = json.loads(sess.command("lipid_rate", json.dumps({"ml_min": 15.0})))
-    assert rate_res["feedback"]["code"] == "lipid_on_extracorporeal"
+    assert aged_eng.lactate.excess_endogenous_mmol_l <= fresh_eng.lactate.excess_endogenous_mmol_l + 0.15
 

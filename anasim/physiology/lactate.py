@@ -94,6 +94,38 @@ class LactateModel:
         """Endogenous lactate concentration above resting baseline, mmol/L."""
         return max(0.0, (self.endogenous_mmol - self._resting_pool_mmol) / max(1e-6, self.volume_l))
 
+    def reset(self, *, delivered_mmol: float = 0.0) -> None:
+        """Reset lactate pools and cumulative acid load back to resting baseline."""
+        self.resting_mmol = self._resting_conc * self.volume_l
+        self._resting_pool_mmol = self.resting_mmol
+        self.endogenous_mmol = self.resting_mmol
+        self.infused_mmol = 0.0
+        self.cleared_infused_mmol = 0.0
+        self.last_cleared_infused_mmol = 0.0
+        self._delivered_mmol = max(0.0, float(delivered_mmol))
+        self._base_removed_mmol = 0.0
+        self._arterial_conc = self._resting_conc
+        self._circulation = 1.0
+
+    def sync_circulation(self, circulation: float) -> None:
+        """Update circulation state immediately (e.g. arrest or ECMO/CPB transition while paused)."""
+        circ = clamp01(circulation)
+        if self._circulation >= 0.99 and circ < 0.99:
+            self._arterial_conc = self.concentration
+        self._circulation = circ
+
+    def sync_volume_and_infusion(
+        self, volume_l: float, lost_plasma_l: float, infused_lactate_mmol: float,
+    ) -> None:
+        """Synchronize immediate distribution-volume and infused L-lactate changes while paused."""
+        self.update_fluid_volume(volume_l, lost_plasma_l)
+        infused = max(0.0, float(infused_lactate_mmol) - self._delivered_mmol)
+        self._delivered_mmol = max(self._delivered_mmol, float(infused_lactate_mmol))
+        if infused > 0.0:
+            self.infused_mmol += infused
+            if self._circulation >= 0.99:
+                self._arterial_conc = self.concentration
+
     def update_fluid_volume(self, volume_l: float, lost_plasma_l: float) -> None:
         remaining = 1.0 - lost_plasma_l / self.volume_l
         self.endogenous_mmol *= remaining

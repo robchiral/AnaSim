@@ -96,22 +96,24 @@ class VentSettings:
         for setting in fields(self):
             if setting.name != "mode":
                 setattr(self, setting.name, finite_number(setting.name, getattr(self, setting.name)))
-        if self.rr < 0.0:
-            raise ValueError("ventilator rate must not be negative")
-        if self.tv < 0.0:
-            raise ValueError("tidal volume must not be negative")
-        if self.peep < 0.0:
-            raise ValueError("PEEP must not be negative")
-        if self.p_insp < 0.0:
-            raise ValueError("inspiratory pressure must not be negative")
-        if self.ie_ratio <= 0.0:
-            raise ValueError("I:E ratio must be greater than zero")
+        if not 0.0 <= self.rr <= 80.0:
+            raise ValueError("ventilator rate must be between 0 and 80")
+        if not 0.0 <= self.tv <= 2500.0:
+            raise ValueError("tidal volume must be between 0 and 2500")
+        if not 0.0 <= self.peep <= 50.0:
+            raise ValueError("PEEP must be between 0 and 50")
+        if not 0.0 <= self.p_insp <= 80.0:
+            raise ValueError("inspiratory pressure must be between 0 and 80")
+        if not 0.05 <= self.ie_ratio <= 10.0:
+            raise ValueError("I:E ratio must be between 0.05 and 10")
+        if not 0.0 <= self.fio2 <= 1.0:
+            raise ValueError("FiO2 must be between 0 and 1")
         limits = {"t_insp": (0.2, 5.0), "trigger": (0.2, 20.0), "p_support": (0.0, 60.0), "pause": (0.0, 60.0)}
         for name, (low, high) in limits.items():
             if not low <= getattr(self, name) <= high:
                 raise ValueError(f"{name} must be between {low:g} and {high:g}")
-        if self.p_max <= self.peep:
-            raise ValueError("Pmax must exceed PEEP")
+        if self.p_max <= self.peep or self.p_max > 100.0:
+            raise ValueError("Pmax must exceed PEEP and be at most 100")
 
     @property
     def ie(self) -> str:
@@ -134,6 +136,7 @@ class VentMonitors:
     mv_exp: float = 0.0  # Recent breaths
     mv_supported: float = 0.0  # Recent breaths with positive-pressure support
     rr_total: float = 0.0
+    rr_supported: float = 0.0
     compliance_dyn: float = math.nan  # VTe / (Ppeak - PEEP)
 
 
@@ -748,7 +751,7 @@ class AnesthesiaVentilator:
                 ti *= target / goal if goal > 0.0 else 0.0
             flow_end = ti
         elif kind == "PC":
-            target = s.p_insp
+            target = min(s.p_insp, max(0.0, self._pressure_cap(peep)))
         elif kind == "VG":
             if s.tv <= 0.0:
                 target, ti, flow_end = 0.0, 0.0, 0.0
@@ -759,7 +762,7 @@ class AnesthesiaVentilator:
                 self._vg_pressure = min(max(self._vg_pressure, VG_MIN), self._vg_ceiling(peep))
                 target = self._vg_pressure
         elif kind == "PS":
-            target, ti = s.p_support, SUPPORT_MAX_S
+            target, ti = min(s.p_support, max(0.0, self._pressure_cap(peep))), SUPPORT_MAX_S
             flow_end = ti
         else:  # SPONT
             ti = flow_end = math.inf  # Unsupported inspiration ends only when flow reverses.
@@ -924,7 +927,8 @@ class AnesthesiaVentilator:
         else:
             apnea_timeout = APNEA_S
         if not self._recent or self._since_measured >= apnea_timeout:
-            self.monitors.rr_total = self.monitors.tv_exp = self.monitors.mv_exp = self.monitors.mv_supported = 0.0
+            self.monitors.rr_total = self.monitors.rr_supported = 0.0
+            self.monitors.tv_exp = self.monitors.mv_exp = self.monitors.mv_supported = 0.0
             if self._since_measured >= apnea_timeout:
                 self._recent.clear()
                 self._recent_totals = (0.0, 0.0, 0.0, 0.0, 0.0)
@@ -946,6 +950,8 @@ class AnesthesiaVentilator:
         # A breath that runs long, as in apnea, lowers the rate before it ends.
         span = total if self._recent_provisional else max(total, total - self._recent[0][0] + self._since_measured)
         self.monitors.rr_total = 60.0 * len(self._recent) / span
+        supported_count = sum(1 for item in self._recent if item[3] > 0.0 or item[4] > 0.0)
+        self.monitors.rr_supported = 60.0 * supported_count / span
         self.monitors.mv_exp = 60.0 * volume / span
         self.monitors.mv_supported = 60.0 * supported / span
 

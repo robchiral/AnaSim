@@ -6,10 +6,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from anasim.core.projection import cardiovascular_response_fractions, stimulus_tolerance
-from anasim.core.runtime import step_disturbances
+from anasim.core.projection import stimulus_tolerance
+from anasim.core.runtime import step_disturbances, stimulus_effects
 from anasim.core.state import SimulationConfig
 from anasim.patient.pd.anesthesia import opioid_equivalent
+from anasim.web import WebSession
 from tests.intubation_replays import (
     BILLARD_CASES,
     SAWANO_CASES,
@@ -53,19 +54,24 @@ def test_kazama_fentanyl_cardiovascular_calibration(
     assert treated.hr / control.hr == pytest.approx(expected_hr_fraction, abs=0.14)
 
 
-def test_fentanyl_stimulation_transfer_with_other_anesthetics(engine_factory):
-    """Fentanyl blunting adds to sevoflurane and remifentanil."""
-    engine = engine_factory(start=True)
-    engine.state.mac_sevo = 1.0
-    control, control_hr = cardiovascular_response_fractions(engine, 1.64)
-    engine.state.fentanyl_ce = 3.0
-    engine.state.opioid_ce = opioid_equivalent(0.0, 3.0)
-    fentanyl, fentanyl_hr = cardiovascular_response_fractions(engine, 1.64)
-    engine.pk["remi"].state.ce = 1.0
-    engine.state.opioid_ce = opioid_equivalent(1.0, 3.0)
-    combined, combined_hr = cardiovascular_response_fractions(engine, 1.64)
-    assert 0.0 < combined < fentanyl < control
-    assert 0.0 < combined_hr < fentanyl_hr < control_hr
+def test_intubation_transient_preserves_ongoing_surgery_and_expires(advance_time):
+    session = WebSession({"mode": "steady_state"})
+    engine = session.engine
+    engine.start()
+    engine.set_airway_mode("Mask")
+    profile, started = engine.disturbance_profile, engine.disturbance_start_time
+    engine.attempt_intubation()
+    assert engine.intubation_start_time == engine.state.time
+    advance_time(engine, 20, dt=0.1)
+    combined = stimulus_effects(engine, 0.1)
+    pulse_start = engine.intubation_start_time
+    engine.intubation_start_time = None
+    surgery = stimulus_effects(engine, 0.1)
+    engine.intubation_start_time = pulse_start
+    assert combined.hr > surgery.hr and combined.svr > surgery.svr
+    advance_time(engine, 281, dt=1.0)
+    assert engine.intubation_start_time is None
+    assert engine.disturbance_active and (engine.disturbance_profile, engine.disturbance_start_time) == (profile, started)
 
 
 @pytest.mark.clinical

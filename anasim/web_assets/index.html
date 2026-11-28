@@ -732,22 +732,24 @@
           </div>
         </details>
 
-        <fieldset class="group temperature-controls">
-          <legend>Temperature</legend>
-          <div class="control-setting">
-            <div class="control-setting-head"><label for="c-bair">Forced-air warmer</label></div>
-            <select id="c-bair">
-              <option value="0">Off</option>
-              <option value="32">Low (32 °C)</option>
-              <option value="38">Medium (38 °C)</option>
-              <option value="43">High (43 °C)</option>
-            </select>
+        <details class="control-drawer" id="temperature-module">
+          <summary><span>Temperature</span><output id="temperature-summary" hidden></output></summary>
+          <div class="drawer-body temperature-controls">
+            <div class="control-setting">
+              <div class="control-setting-head"><label for="c-bair">Forced-air warmer</label></div>
+              <select id="c-bair">
+                <option value="0">Off</option>
+                <option value="32">Low (32 °C)</option>
+                <option value="38">Medium (38 °C)</option>
+                <option value="43">High (43 °C)</option>
+              </select>
+            </div>
+            <div class="thermal-toggles">
+              <button type="button" class="btn toggle" id="c-fluid-warmer" aria-pressed="false">Fluid warmer: Off</button>
+              <button type="button" class="btn toggle t-warning" id="c-cooling" aria-pressed="false">Start surface cooling</button>
+            </div>
           </div>
-          <div class="thermal-toggles">
-            <button type="button" class="btn toggle" id="c-fluid-warmer" aria-pressed="false">Fluid warmer: Off</button>
-            <button type="button" class="btn toggle t-warning" id="c-cooling" aria-pressed="false">Start surface cooling</button>
-          </div>
-        </fieldset>
+        </details>
       </div>
 
       <div class="tab-panel" id="panel-medications" data-panel="Medications" role="tabpanel" aria-labelledby="tab-medications" hidden>
@@ -805,6 +807,7 @@
             <p id="c-magnesium-feedback" class="medication-feedback" role="status" hidden></p>
           </div>
         </details>
+        <div id="drug-cards"></div>
         <details class="control-drawer neuraxial-drawer" id="neuraxial-module">
           <summary><span>Neuraxial anesthesia</span><output id="neuraxial-summary" hidden></output></summary>
           <div class="drawer-body">
@@ -859,19 +862,30 @@
             <p id="c-neuraxial-readout" class="action-feedback" role="status" hidden></p>
           </div>
         </details>
-        <div id="drug-cards"></div>
         <p id="drug-search-empty" role="status" hidden>No medications found.</p>
       </div>
 
       <div class="tab-panel" id="panel-circulation" data-panel="Circulation" role="tabpanel" aria-labelledby="tab-circulation" hidden>
         <fieldset class="group">
-          <legend>Fluids and blood</legend>
+          <legend>IV fluids</legend>
           <div class="fluid-grid">
             <button type="button" class="btn fluid-key" data-fluid="crystalloid" data-volume="250"><span>Lactated Ringer's</span><small>250 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="crystalloid" data-volume="500"><span>Lactated Ringer's</span><small>500 mL</small></button>
+            <button type="button" class="btn fluid-key" data-fluid="plasmalyte" data-volume="500"><span>Plasma-Lyte</span><small>500 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="saline" data-volume="500"><span>Saline 0.9%</span><small>500 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="albumin" data-volume="250"><span>Albumin 5%</span><small>250 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="d5w" data-volume="250"><span>D5W</span><small>250 mL</small></button>
+          </div>
+          <p id="fluid-feedback" class="action-feedback" role="status" hidden></p>
+          <div class="control-setting">
+            <div class="control-setting-head"><label for="c-maint">Maintenance fluid</label><span>mL/hr</span></div>
+            <input id="c-maint" type="number" min="0" max="5000" step="25">
+          </div>
+        </fieldset>
+
+        <fieldset class="group blood-group">
+          <legend>Blood products</legend>
+          <div class="fluid-grid">
             <button type="button" class="btn fluid-key" data-fluid="blood" data-volume="300"><span>PRBC</span><small>300 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="ffp" data-volume="250"><span>FFP</span><small>250 mL</small></button>
             <button type="button" class="btn fluid-key" data-fluid="platelets" data-volume="250"><span>Platelets</span><small>250 mL</small></button>
@@ -885,60 +899,61 @@
               <option value="42">Old (42 days)</option>
             </select>
           </div>
-          <p id="fluid-feedback" class="action-feedback" role="status" hidden></p>
-          <div class="control-setting">
-            <div class="control-setting-head"><label for="c-maint">Maintenance fluid</label><span>mL/hr</span></div>
-            <input id="c-maint" type="number" min="0" max="5000" step="25">
-          </div>
+          <p id="blood-feedback" class="action-feedback" role="status" hidden></p>
         </fieldset>
 
-        <section class="action-section" aria-labelledby="compressions-title">
-          <h2 id="compressions-title">Chest compressions <span class="legend-unit" id="c-cpr-summary">110/min · 5.5 cm</span></h2>
-          <button type="button" class="btn toggle t-danger" id="c-compressions" aria-pressed="false">Start compressions</button>
-          <p id="c-compressions-status" class="action-feedback cpr-timer" hidden></p>
-          <details class="control-drawer" id="cpr-quality-module">
-            <summary><span>CPR quality</span></summary>
-            <div class="drawer-body">
-              <div class="vent-settings" id="c-cpr-settings">
-                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-rate">Rate</label><span>/min</span></div><input id="c-cpr-rate" type="number" min="60" max="160" step="5" value="110"></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-depth">Depth</label><span>cm</span></div><input id="c-cpr-depth" type="number" min="2" max="7" step="0.5" value="5.5"></div>
-                <div class="control-setting span-full"><div class="control-setting-head"><label for="c-cpr-recoil">Full recoil</label><span>%</span></div><input id="c-cpr-recoil" type="number" min="0" max="100" step="10" value="100"></div>
+        <details class="control-drawer resus-drawer" id="resus-module">
+          <summary><span>CPR and defibrillator</span><output id="resus-summary" hidden></output></summary>
+          <div class="drawer-body resus-stack">
+            <section class="action-section" aria-labelledby="compressions-title">
+              <h2 id="compressions-title">Chest compressions <span class="legend-unit" id="c-cpr-summary">110/min · 5.5 cm</span></h2>
+              <button type="button" class="btn toggle t-danger" id="c-compressions" aria-pressed="false">Start compressions</button>
+              <p id="c-compressions-status" class="action-feedback cpr-timer" hidden></p>
+              <details class="control-drawer" id="cpr-quality-module">
+                <summary><span>CPR quality</span></summary>
+                <div class="drawer-body">
+                  <div class="vent-settings" id="c-cpr-settings">
+                    <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-rate">Rate</label><span>/min</span></div><input id="c-cpr-rate" type="number" min="60" max="160" step="5" value="110"></div>
+                    <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-depth">Depth</label><span>cm</span></div><input id="c-cpr-depth" type="number" min="2" max="7" step="0.5" value="5.5"></div>
+                    <div class="control-setting span-full"><div class="control-setting-head"><label for="c-cpr-recoil">Full recoil</label><span>%</span></div><input id="c-cpr-recoil" type="number" min="0" max="100" step="10" value="100"></div>
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <fieldset class="group defib-section" id="defib-module" data-status="idle">
+              <legend>Defibrillator <span class="legend-unit" id="c-defib-energy-label">200 J biphasic</span></legend>
+              <div class="segmented" id="c-sync">
+                <button type="button" data-value="false" aria-pressed="true">Unsynchronized</button>
+                <button type="button" data-value="true" aria-pressed="false">Synchronized</button>
               </div>
-            </div>
-          </details>
-        </section>
-
-        <fieldset class="group defib-section" id="defib-module" data-status="idle">
-          <legend>Defibrillator <span class="legend-unit" id="c-defib-energy-label">200 J biphasic</span></legend>
-          <div class="segmented" id="c-sync">
-            <button type="button" data-value="false" aria-pressed="true">Unsynchronized</button>
-            <button type="button" data-value="true" aria-pressed="false">Synchronized</button>
+              <div class="control-setting">
+                <div class="control-setting-head"><label for="c-defib-energy">Shock energy</label><span>J</span></div>
+                <select id="c-defib-energy">
+                  <option value="50">50 J (SVT / AFL)</option>
+                  <option value="100">100 J (VT / AF)</option>
+                  <option value="120">120 J</option>
+                  <option value="150">150 J</option>
+                  <option value="200" selected>200 J (default)</option>
+                  <option value="300">300 J</option>
+                  <option value="360">360 J (escalated)</option>
+                </select>
+              </div>
+              <div class="defib-readout">
+                <div class="defib-status-line">
+                  <span class="defib-sync-flag" id="defib-sync-badge" hidden>SYNC</span>
+                  <p id="c-defibrillator-status" class="action-feedback" role="status">Not charged</p>
+                </div>
+                <div class="defib-charge-track" id="defib-charge-track" hidden><i id="defib-charge-bar"></i></div>
+              </div>
+              <div class="defib-actions">
+                <button type="button" class="btn" id="c-charge">Charge</button>
+                <button type="button" class="btn defib-shock-btn" id="c-shock" disabled>Shock</button>
+              </div>
+              <p id="c-shock-feedback" class="action-feedback" role="status" hidden></p>
+            </fieldset>
           </div>
-          <div class="control-setting">
-            <div class="control-setting-head"><label for="c-defib-energy">Shock energy</label><span>J</span></div>
-            <select id="c-defib-energy">
-              <option value="50">50 J (SVT / AFL)</option>
-              <option value="100">100 J (VT / AF)</option>
-              <option value="120">120 J</option>
-              <option value="150">150 J</option>
-              <option value="200" selected>200 J (default)</option>
-              <option value="300">300 J</option>
-              <option value="360">360 J (escalated)</option>
-            </select>
-          </div>
-          <div class="defib-readout">
-            <div class="defib-status-line">
-              <span class="defib-sync-flag" id="defib-sync-badge" hidden>SYNC</span>
-              <p id="c-defibrillator-status" class="action-feedback" role="status">Not charged</p>
-            </div>
-            <div class="defib-charge-track" id="defib-charge-track" hidden><i id="defib-charge-bar"></i></div>
-          </div>
-          <div class="defib-actions">
-            <button type="button" class="btn" id="c-charge">Charge</button>
-            <button type="button" class="btn defib-shock-btn" id="c-shock" disabled>Shock</button>
-          </div>
-          <p id="c-shock-feedback" class="action-feedback" role="status" hidden></p>
-        </fieldset>
+        </details>
 
         <details class="control-drawer" id="pacemaker-module">
           <summary><span>Temporary pacemaker</span><output id="pacemaker-summary" hidden></output></summary>
@@ -988,7 +1003,8 @@
                 <div class="control-setting span-full" id="ecmo-lv-vent-row" hidden><div class="control-setting-head"><label for="c-ecmo-lv-vent">LV vent</label><span>L/min</span></div><input id="c-ecmo-lv-vent" type="number" min="0" max="3" step="0.25"></div>
                 <div class="control-setting" id="ecmo-sevo-row" hidden><div class="control-setting-head"><label for="c-ecmo-sevo">Oxy sevo</label><span>%</span></div><input id="c-ecmo-sevo" type="number" min="0" max="8" step="0.2"></div>
                 <div class="control-setting" id="ecmo-venous-row" hidden><div class="control-setting-head"><label for="c-ecmo-venous-clamp">Venous line</label><span>% open</span></div><input id="c-ecmo-venous-clamp" type="number" min="0" max="100" step="10"></div>
-                <div class="control-setting span-full" id="ecmo-bg-row" hidden><div class="control-setting-head"><label for="c-ecmo-bg-strategy">Blood gas</label></div><select id="c-ecmo-bg-strategy"><option value="alpha_stat">Alpha-stat</option><option value="ph_stat">pH-stat</option></select></div>
+                <div class="control-setting" id="ecmo-fco2-row" hidden><div class="control-setting-head"><label for="c-ecmo-fco2">Sweep CO₂</label><span>%</span></div><input id="c-ecmo-fco2" type="number" min="0" max="10" step="0.5"></div>
+                <div class="control-setting" id="ecmo-bg-row" hidden><div class="control-setting-head"><label for="c-ecmo-bg-strategy">Blood gas</label></div><select id="c-ecmo-bg-strategy"><option value="alpha_stat">Alpha-stat</option><option value="ph_stat">pH-stat</option></select></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-art-fr">Art cannula</label><span>Fr</span></div><input id="c-ecmo-art-fr" type="number" min="15" max="24" step="1"></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-ven-fr">Ven cannula</label><span>Fr</span></div><input id="c-ecmo-ven-fr" type="number" min="20" max="36" step="1"></div>
               </div>
@@ -996,25 +1012,32 @@
                 <button type="button" class="btn toggle t-ok full" id="c-ecmo-hc" aria-pressed="true">Heater-cooler: On</button>
                 <button type="button" class="btn toggle t-warning full" id="c-cpb-alarm-mode" aria-pressed="false" hidden>Bypass alarm mode: Off</button>
                 <div id="ecmo-cpb-controls" class="ecmo-cpb-controls" hidden>
-                  <div class="toggle-grid">
-                    <button type="button" class="btn toggle t-warning" id="c-cpb-cross-clamp" aria-pressed="false">Apply aortic cross-clamp</button>
-                    <button type="button" class="btn toggle t-warning" id="c-cpb-cardioplegia" aria-pressed="false">Start cardioplegia</button>
+                  <div class="drawer-subsection">
+                    <span class="subsection-title">Cross-clamp and cardioplegia</span>
+                    <div class="toggle-grid">
+                      <button type="button" class="btn toggle t-warning" id="c-cpb-cross-clamp" aria-pressed="false">Apply aortic cross-clamp</button>
+                      <button type="button" class="btn toggle t-warning" id="c-cpb-cardioplegia" aria-pressed="false">Start cardioplegia</button>
+                    </div>
+                    <div class="vent-settings" id="c-cpg-settings">
+                      <div class="control-setting"><div class="control-setting-head"><label for="c-cpg-protocol">Cardioplegia</label></div><select id="c-cpg-protocol"><option value="buckberg">Buckberg 4:1</option><option value="del_nido">del Nido 1:4</option></select></div>
+                      <div class="control-setting"><div class="control-setting-head"><label for="c-cpg-route">Route</label></div><select id="c-cpg-route"><option value="antegrade">Antegrade</option><option value="retrograde">Retrograde CS</option></select></div>
+                      <div class="control-setting span-full"><div class="control-setting-head"><label for="c-cpg-phase">Dose phase</label></div><select id="c-cpg-phase"><option value="induction">Induction</option><option value="maintenance">Maintenance</option><option value="hot_shot">Warm hot-shot</option></select></div>
+                    </div>
+                    <div class="action-row">
+                      <button type="button" class="btn outlined" id="c-cpg-give">Give cardioplegia</button>
+                      <button type="button" class="btn outlined" id="c-cpg-stop" hidden>Stop dose</button>
+                    </div>
+                    <p id="c-cpg-readout" class="dim small" hidden></p>
                   </div>
-                  <div class="vent-settings" id="c-cpg-settings">
-                    <div class="control-setting"><div class="control-setting-head"><label for="c-cpg-protocol">Cardioplegia</label></div><select id="c-cpg-protocol"><option value="buckberg">Buckberg 4:1</option><option value="del_nido">del Nido 1:4</option></select></div>
-                    <div class="control-setting"><div class="control-setting-head"><label for="c-cpg-route">Route</label></div><select id="c-cpg-route"><option value="antegrade">Antegrade</option><option value="retrograde">Retrograde CS</option></select></div>
-                    <div class="control-setting span-full"><div class="control-setting-head"><label for="c-cpg-phase">Dose phase</label></div><select id="c-cpg-phase"><option value="induction">Induction</option><option value="maintenance">Maintenance</option><option value="hot_shot">Warm hot-shot</option></select></div>
+                  <div class="drawer-subsection">
+                    <span class="subsection-title">CPB reservoir</span>
+                    <div class="fluid-grid">
+                      <button type="button" class="btn fluid-key" data-reservoir-fluid="crystalloid" data-volume="500"><span>Reservoir LR</span><small>+500 mL</small></button>
+                      <button type="button" class="btn fluid-key" data-reservoir-fluid="plasmalyte" data-volume="500"><span>Reservoir PL</span><small>+500 mL</small></button>
+                      <button type="button" class="btn fluid-key" data-reservoir-fluid="blood" data-volume="300"><span>Reservoir PRBC</span><small>+300 mL</small></button>
+                    </div>
+                    <p id="ecmo-fluid-feedback" class="action-feedback" role="status" hidden></p>
                   </div>
-                  <div class="action-row">
-                    <button type="button" class="btn outlined" id="c-cpg-give">Give cardioplegia</button>
-                    <button type="button" class="btn outlined" id="c-cpg-stop" hidden>Stop dose</button>
-                  </div>
-                  <p id="c-cpg-readout" class="dim small" hidden></p>
-                  <div class="fluid-grid">
-                    <button type="button" class="btn fluid-key" data-reservoir-fluid="crystalloid" data-volume="500"><span>Reservoir LR</span><small>+500 mL</small></button>
-                    <button type="button" class="btn fluid-key" data-reservoir-fluid="blood" data-volume="300"><span>Reservoir PRBC</span><small>+300 mL</small></button>
-                  </div>
-                  <p id="ecmo-fluid-feedback" class="action-feedback" role="status" hidden></p>
                 </div>
                 <button type="button" class="btn toggle t-danger full ecmo-stop-btn" id="c-ecmo-stop">Stop support</button>
               </div>
@@ -1036,11 +1059,17 @@
       </div>
 
       <div class="tab-panel" id="panel-labs" data-panel="Labs" role="tabpanel" aria-labelledby="tab-labs" hidden>
-        <section class="action-section" aria-labelledby="abg-title">
-          <h2 id="abg-title">Arterial blood gas</h2>
-          <button type="button" class="btn outlined" id="c-abg">Draw sample</button>
+        <fieldset class="group labs-order-group">
+          <legend>Order labs</legend>
+          <div class="labs-order-grid">
+            <button type="button" class="btn outlined" id="c-abg">Blood gas (ABG)</button>
+            <button type="button" class="btn outlined" id="c-act">ACT</button>
+            <button type="button" class="btn outlined" id="c-coag-panel">Coag panel</button>
+            <button type="button" class="btn outlined" id="c-rotem">ROTEM</button>
+            <button type="button" class="btn outlined" id="c-glucose">Glucose</button>
+          </div>
           <div class="control-setting" id="c-abg-site-row" hidden>
-            <div class="control-setting-head"><label for="c-abg-site">Sample site</label></div>
+            <div class="control-setting-head"><label for="c-abg-site">ABG sample site</label></div>
             <select id="c-abg-site">
               <option value="arterial">Arterial (default)</option>
               <option value="right_radial">Right radial (pre-ductal)</option>
@@ -1049,19 +1078,38 @@
               <option value="post_oxy">Post-oxygenator</option>
             </select>
           </div>
+        </fieldset>
+
+        <p id="labs-empty" class="dim small">No lab samples drawn yet.</p>
+
+        <section class="lab-card" id="abg-card" aria-labelledby="abg-title" hidden>
+          <h2 id="abg-title">Arterial blood gas</h2>
           <p id="abg-pending" class="action-feedback" hidden></p>
           <div id="abg-results" class="abg-results" hidden>
             <table>
-              <caption>37 °C · H/L outside adult reference range.</caption>
+              <caption>37 °C (or temp-corrected pH-stat) · H/L outside adult reference range.</caption>
               <thead><tr><th scope="col">Analyte</th><th scope="col">Ref</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
         </section>
 
-        <section class="action-section" aria-labelledby="act-title">
+        <section class="lab-card" id="rotem-card" aria-labelledby="rotem-title" hidden>
+          <h2 id="rotem-title">ROTEM (viscoelastic)</h2>
+          <p id="rotem-pending" class="action-feedback" hidden></p>
+          <div id="rotem-results" class="abg-results rotem-results" hidden>
+            <p id="rotem-summary" class="rotem-summary"></p>
+            <div id="rotem-traces" class="rotem-traces"></div>
+            <table>
+              <caption>Live trace (45 min run): EXTEM CT 35–80 s · INTEM/HEPTEM CT 100–240 s · EXTEM A5 34–55 / A10 43–65 / MCF 53–72 mm · FIBTEM A10 7–23 / MCF 9–25 mm · ML ≤15%.</caption>
+              <thead><tr><th scope="col">Assay</th><th scope="col">CT (s)</th><th scope="col">CFT (s)</th><th scope="col">α (°)</th><th scope="col">A5</th><th scope="col">A10</th><th scope="col">MCF</th><th scope="col">ML (%)</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="lab-card" id="act-card" aria-labelledby="act-title" hidden>
           <h2 id="act-title">Activated clotting time</h2>
-          <button type="button" class="btn outlined" id="c-act">Measure ACT</button>
           <p id="act-pending" class="action-feedback" hidden></p>
           <div id="act-results" class="abg-results" hidden>
             <table>
@@ -1072,9 +1120,8 @@
           </div>
         </section>
 
-        <section class="action-section" aria-labelledby="coag-title">
+        <section class="lab-card" id="coag-card" aria-labelledby="coag-title" hidden>
           <h2 id="coag-title">Coagulation panel</h2>
-          <button type="button" class="btn outlined" id="c-coag-panel">Draw coag panel</button>
           <p id="coag-pending" class="action-feedback" hidden></p>
           <div id="coag-results" class="abg-results" hidden>
             <table>
@@ -1085,9 +1132,8 @@
           </div>
         </section>
 
-        <section class="action-section" aria-labelledby="glucose-title">
+        <section class="lab-card" id="glucose-card" aria-labelledby="glucose-title" hidden>
           <h2 id="glucose-title">Point-of-care glucose</h2>
-          <button type="button" class="btn outlined" id="c-glucose">Check glucose</button>
           <p id="glucose-pending" class="action-feedback" hidden></p>
           <div id="glucose-results" class="abg-results" hidden>
             <table>

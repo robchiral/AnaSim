@@ -187,7 +187,10 @@ class LocalAnestheticToxicity:
         epi_ce: float = 0.0,
         vaso_ce: float = 0.0,
         flumazenil_ce: float = 0.0,
+        circulation: float = 1.0,
     ) -> None:
+        circ = clamp01(circulation)
+        eff_dt = dt * circ if dt > 0.0 else 0.0
         lido_neuro = max(0.0, neural_ce)
         lido_cv = max(0.0, cardiac_ce)
         bupi_neuro = max(0.0, bupivacaine_neuro_ce)
@@ -245,7 +248,7 @@ class LocalAnestheticToxicity:
         # Slow myocardial Na+-channel unbinding for bupivacaine ("fast-in, slow-out",
         # Clarkson 1985) and intermediate kinetics for ropivacaine. Lipid shuttle
         # (Kuo 2013; Neal 2018) and alkalinization/Na+ loading accelerate washout.
-        if has_long_acting and dt > 0.0:
+        if has_long_acting and eff_dt > 0.0:
             # Preliminary pressor harm from previous step modulates shuttle speed.
             shuttle_keep = max(0.25, 1.0 - 0.55 * self.epi_last_harm) * max(0.20, 1.0 - 0.60 * self.vaso_last_harm)
             bupi_shuttle = 1.0 + 3.2 * self.lipid_effect * acid_lipid_keep * shuttle_keep + 0.8 * (
@@ -255,14 +258,14 @@ class LocalAnestheticToxicity:
                 1.0 - bicarb_conduction_factor
             )
             bupi_tau = 15.0 if bupi_cv >= self._bupi_channel_ce else (220.0 / bupi_shuttle)
-            self._bupi_channel_ce += (bupi_cv - self._bupi_channel_ce) * -math.expm1(-dt / bupi_tau)
+            self._bupi_channel_ce += (bupi_cv - self._bupi_channel_ce) * -math.expm1(-eff_dt / bupi_tau)
             if self._bupi_channel_ce < 1e-6 and bupi_cv == 0.0:
                 self._bupi_channel_ce = 0.0
             ropi_tau = 15.0 if ropi_cv >= self._ropi_channel_ce else (75.0 / ropi_shuttle)
-            self._ropi_channel_ce += (ropi_cv - self._ropi_channel_ce) * -math.expm1(-dt / ropi_tau)
+            self._ropi_channel_ce += (ropi_cv - self._ropi_channel_ce) * -math.expm1(-eff_dt / ropi_tau)
             if self._ropi_channel_ce < 1e-6 and ropi_cv == 0.0:
                 self._ropi_channel_ce = 0.0
-        elif has_long_acting:
+        elif has_long_acting and dt <= 0.0:
             self._bupi_channel_ce = max(self._bupi_channel_ce, bupi_cv)
             self._ropi_channel_ce = max(self._ropi_channel_ce, ropi_cv)
 
@@ -327,21 +330,21 @@ class LocalAnestheticToxicity:
 
         # ASRA resuscitation pharmacology: high-dose epinephrine (>= 10 mcg/kg -> epi_ce > 15 ng/mL,
         # Hiller 2009) and vasopressin (Di Gregorio 2009; Neal 2018) impair LAST resuscitation.
-        cardiac_toxic_present = cardiac_cond > 10.0 or self.conduction_block > 0.10 or self.contractility_loss > 0.10
+        cardiac_toxic_present = cardiac_cond > 10.0 or cardiac_contract > 13.0
         epi_harm_target = _response(max(0.0, epi_ce), 15.0, 60.0) if cardiac_toxic_present else 0.0
         vaso_harm_target = _response(max(0.0, vaso_ce), 10.0, 45.0) if cardiac_toxic_present else 0.0
-        if dt > 0.0:
+        if eff_dt > 0.0:
             self.epi_last_harm += (epi_harm_target - self.epi_last_harm) * -math.expm1(
-                -dt / (20.0 if epi_harm_target > self.epi_last_harm else 90.0),
+                -eff_dt / (20.0 if epi_harm_target > self.epi_last_harm else 90.0),
             )
             self.vaso_last_harm += (vaso_harm_target - self.vaso_last_harm) * -math.expm1(
-                -dt / (25.0 if vaso_harm_target > self.vaso_last_harm else 120.0),
+                -eff_dt / (25.0 if vaso_harm_target > self.vaso_last_harm else 120.0),
             )
             if self.epi_last_harm < 1e-4 and epi_harm_target == 0.0:
                 self.epi_last_harm = 0.0
             if self.vaso_last_harm < 1e-4 and vaso_harm_target == 0.0:
                 self.vaso_last_harm = 0.0
-        else:
+        elif dt <= 0.0:
             self.epi_last_harm = epi_harm_target
             self.vaso_last_harm = vaso_harm_target
         # Di Gregorio 2009: vasopressin during LAST arrest causes hemorrhagic pulmonary
@@ -491,7 +494,10 @@ class OpioidToxicityModel:
         mac_sevo: float = 0.0,
         surgical_stress: float = 0.0,
         paco2: float = 40.0,
+        circulation: float = 1.0,
     ) -> None:
+        circ = clamp01(circulation)
+        eff_dt = dt * circ if dt > 0.0 else 0.0
         nal_dr = 1.0 + max(0.0, naloxone_ce) / NALOXONE_KB_NG_ML if naloxone_ce > 0.0 else 1.0
         eff_fast = (1.4 * max(0.0, fentanyl_ce) + max(0.0, remi_ce)) / nal_dr
         eff_total = max(0.0, opioid_ce_raw) / nal_dr
@@ -510,9 +516,9 @@ class OpioidToxicityModel:
 
         # Slow adaptation prevents steady maintenance TIVA infusions from triggering
         # wooden-chest rigidity while preserving rapid-bolus onset (~45-90 s, Benthuysen 1986).
-        if dt > 0.0:
+        if eff_dt > 0.0:
             adapt_tau = 420.0 if eff_fast >= self._adapted_fast_opioid else 180.0
-            self._adapted_fast_opioid += (eff_fast - self._adapted_fast_opioid) * -math.expm1(-dt / adapt_tau)
+            self._adapted_fast_opioid += (eff_fast - self._adapted_fast_opioid) * -math.expm1(-eff_dt / adapt_tau)
         surge = max(0.0, eff_fast - 0.65 * self._adapted_fast_opioid)
         # GABAergic hypnotics modestly attenuate opioid rigidity without blocking massive boluses.
         gaba_attenuation = (
@@ -526,12 +532,12 @@ class OpioidToxicityModel:
             - 0.30 * hill_function(max(0.0, mac_sevo), 1.0, 2.0)
         )
         target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation
-        if dt > 0.0:
+        if eff_dt > 0.0:
             tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
-            self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-dt / tau_rig)
+            self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-eff_dt / tau_rig)
             if self.central_rigidity < 1e-4 and target_rigidity == 0.0:
                 self.central_rigidity = 0.0
-        else:
+        elif dt <= 0.0:
             self.central_rigidity = target_rigidity
 
         strength = clamp01(muscle_strength)
@@ -544,21 +550,21 @@ class OpioidToxicityModel:
         # Acute naloxone-precipitated sympathetic surge when high opioid occupancy
         # is abruptly displaced by competitive antagonism.
         curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
-        if naloxone_ce > 0.25 and self._prior_opioid_occ > curr_occ + 0.05:
-            displaced = clamp01((self._prior_opioid_occ - curr_occ) / 0.55)
-            hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0)
-            stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
-            surge_target = clamp01(displaced * stress_mult)
-            if surge_target > self.withdrawal_surge:
-                self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-dt / 12.0)
-        elif dt > 0.0 and self.withdrawal_surge > 0.0:
-            self.withdrawal_surge *= math.exp(-dt / 180.0)
-            if self.withdrawal_surge < 1e-4:
-                self.withdrawal_surge = 0.0
-        if dt > 0.0:
+        if eff_dt > 0.0:
+            if naloxone_ce > 0.25 and self._prior_opioid_occ > curr_occ + 0.05:
+                displaced = clamp01((self._prior_opioid_occ - curr_occ) / 0.55)
+                hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0)
+                stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
+                surge_target = clamp01(displaced * stress_mult)
+                if surge_target > self.withdrawal_surge:
+                    self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 12.0)
+            elif self.withdrawal_surge > 0.0:
+                self.withdrawal_surge *= math.exp(-eff_dt / 180.0)
+                if self.withdrawal_surge < 1e-4:
+                    self.withdrawal_surge = 0.0
             occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
-            self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-dt / occ_tau)
-        else:
+            self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_dt / occ_tau)
+        elif dt <= 0.0:
             self._prior_opioid_occ = curr_occ
         self.heart_rate_increase = 28.0 * self.withdrawal_surge
         self.svr_increase = 4.5 * self.withdrawal_surge

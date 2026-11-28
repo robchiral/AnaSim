@@ -290,9 +290,8 @@ class ThermalModel:
             if warmer_active
             else 0.0
         )
-        surface_floor = 18.0 if self._extracorporeal_thermal_engaged else tuning.temp_min_c
         cooling = (
-            tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, temp_c - surface_floor)
+            tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, temp_c - tuning.temp_min_c)
             if surface_cooling
             else 0.0
         )
@@ -309,6 +308,27 @@ class ThermalModel:
         else:
             fluid_heat_j = 0.0
 
+        def _two_cpt_periph_eq(k_cp_val: float) -> float:
+            p_cond_eff = 0.80 * conductance * exposed_fraction
+            p_cond = (
+                (p_cond_eff * k_cp_val) / (k_cp_val - p_cond_eff)
+                if k_cp_val > p_cond_eff + 0.5
+                else p_cond_eff
+            )
+            p_warm_gain = (
+                1.45 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale
+                if warmer_active
+                else 0.0
+            )
+            denom = max(1.0, k_cp_val + p_warm_gain + p_cond)
+            num = (
+                k_cp_val * temp_c
+                + p_warm_gain * warmer_target_c
+                + p_cond * tuning.ambient_temp_c
+                - 0.70 * cooling
+            )
+            return float(clamp(num / denom, 15.0, tuning.temp_max_c))
+
         if extracorporeal_active and not self._extracorporeal_thermal_engaged:
             # Seed peripheral temperature at the two-compartment steady-state gradient
             # so normothermic extracorporeal engagement has zero equilibrium drift.
@@ -317,10 +337,7 @@ class ThermalModel:
                 if perfusing
                 else 10.0 * self._bsa_scale
             )
-            grad_eq = (
-                0.80 * conductance * exposed_fraction * max(0.0, temp_c - tuning.ambient_temp_c)
-            ) / max(1.0, k_cp_init)
-            self.peripheral_temp_c = float(clamp(temp_c - grad_eq, 15.0, temp_c))
+            self.peripheral_temp_c = _two_cpt_periph_eq(k_cp_init)
             self._extracorporeal_thermal_engaged = True
         elif not extracorporeal_active and self._extracorporeal_thermal_engaged:
             # Return to the 1-compartment GA redistribution model once extracorporeal support
@@ -330,10 +347,8 @@ class ThermalModel:
                 if perfusing
                 else 10.0 * self._bsa_scale
             )
-            grad_eq = (
-                0.80 * conductance * exposed_fraction * max(0.0, temp_c - tuning.ambient_temp_c)
-            ) / max(1.0, k_cp_eq)
-            if temp_c >= tuning.temp_min_c + 1.0 and abs((temp_c - self.peripheral_temp_c) - grad_eq) <= 0.15:
+            t_periph_eq = _two_cpt_periph_eq(k_cp_eq)
+            if temp_c >= tuning.temp_min_c + 1.0 and abs(self.peripheral_temp_c - t_periph_eq) <= 0.25:
                 self._extracorporeal_thermal_engaged = False
 
         if not self._extracorporeal_thermal_engaged:

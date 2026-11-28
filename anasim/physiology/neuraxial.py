@@ -313,7 +313,11 @@ class NeuraxialModel:
             # 12.5 mg hyperbaric bupivacaine -> ~T6 (17.0) in 40 yo, ~T4 in 73 yo or pregnant;
             # 15 mg -> ~T5; >30 mg intrathecal overdose -> high/total spinal (C4-Brainstem).
             # Multiply depot slightly (~1.12) so the bi-exponential onset/regression peak lands on target.
-            raw_target = clamp(17.0 + 0.40 * (bupi_eq - 12.5) + age_shift + preg_shift + bar_shift, 8.0, 32.5)
+            dose_ramp = clamp01(bupi_eq / 3.0)
+            raw_target = (
+                clamp(17.0 + 0.40 * (bupi_eq - 12.5) + age_shift + preg_shift + bar_shift, 8.0, 32.5)
+                * dose_ramp
+            )
             target = min(34.5, raw_target * 1.12)
             overdose = clamp01((bupi_eq - 25.0) / 20.0)
             base_tau_on = (
@@ -366,8 +370,15 @@ class NeuraxialModel:
             self.last_drug = drug_norm
             return
         if accidental_intrathecal:
-            self.give_spinal(drug=drug_norm, dose_mg=max(dose_mg, 40.0), high_spinal=True)
-            self.last_mode = "high_spinal"
+            bupi_eq = dose_mg * _NEURAXIAL_SPINAL_EQUIV[drug_norm]
+            is_high = bupi_eq >= 15.0
+            self.give_spinal(
+                drug=drug_norm,
+                dose_mg=max(dose_mg, 40.0) if is_high else dose_mg,
+                high_spinal=is_high,
+            )
+            if is_high:
+                self.last_mode = "high_spinal"
             return
         age_shift = 0.05 * (self.age - 40.0)
         preg_shift = 2.5 if self.pregnant else 0.0
@@ -375,7 +386,8 @@ class NeuraxialModel:
         # Calibrated volume-spread curve (0.5% surgical: 10 mL -> ~T8, 15 mL -> ~T5, 20 mL -> ~T3;
         # dilute 0.1% labor boluses produce narrower analgesia around T10-T8, COMET 2001).
         conc_scale = clamp(0.65 + 0.70 * bupi_conc_eq, 0.70, 1.0)
-        raw_target = clamp((10.0 + 0.55 * vol + age_shift + preg_shift) * conc_scale, 8.0, 23.0)
+        bolus_ramp = clamp01((vol * bupi_conc_eq) / 0.5)
+        raw_target = clamp((10.0 + 0.55 * vol + age_shift + preg_shift) * conc_scale, 8.0, 23.0) * bolus_ramp
         target = min(26.5, raw_target * 1.20)
         density = clamp(0.25 + 0.70 * bupi_conc_eq, 0.25, 0.65)
         if self._epidural_depot <= 0.05:
@@ -428,7 +440,8 @@ class NeuraxialModel:
             )
         self.epidural_infusion_ml_hr = rate
         self.epidural_infusion_drug = drug_norm
-        self.epidural_infusion_conc_pct = clamp(float(concentration_pct), 0.05, 0.5)
+        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
+        self.epidural_infusion_conc_pct = clamp(float(concentration_pct), 0.05, max_conc)
         if rate > 0.0 and self.last_mode == "none":
             self.last_mode = "epidural"
             self.last_drug = drug_norm
@@ -504,11 +517,15 @@ class NeuraxialModel:
         if self.epidural_infusion_ml_hr > 0.0:
             bupi_inf_conc = self.epidural_infusion_conc_pct * _NEURAXIAL_EPIDURAL_EQUIV[self.epidural_infusion_drug]
             potency_scale = clamp(0.65 + 2.8 * bupi_inf_conc, 0.70, 1.05)
-            inf_target = clamp(
-                (9.5 + 0.55 * self.epidural_infusion_ml_hr + 0.04 * (self.age - 40.0) + (2.0 if self.pregnant else 0.0))
-                * potency_scale,
-                8.0,
-                18.5,
+            rate_ramp = clamp01(self.epidural_infusion_ml_hr / 2.0)
+            inf_target = (
+                clamp(
+                    (9.5 + 0.55 * self.epidural_infusion_ml_hr + 0.04 * (self.age - 40.0) + (2.0 if self.pregnant else 0.0))
+                    * potency_scale,
+                    8.0,
+                    18.5,
+                )
+                * rate_ramp
             )
             inf_density = clamp(0.20 + 0.70 * bupi_inf_conc, 0.20, 0.55)
             if self._epidural_depot < inf_target:

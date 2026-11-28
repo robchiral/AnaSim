@@ -376,7 +376,7 @@ def require_hypotension_or_treatment(
         threshold = 65.0 if start.value is None else min(65.0, 0.8 * start.value)
         fluids = engine.actions.since_event(
             event_name, ACTION_FLUID,
-            labels=("crystalloid", "saline", "colloid", "blood", "ffp", "platelets", "cryoprecipitate"),
+            labels=("crystalloid", "plasmalyte", "saline", "colloid", "blood", "ffp", "platelets", "cryoprecipitate"),
         )
         pressor_actions = engine.actions.since_event(
             event_name, ACTION_INFUSION_RATE, ACTION_TCI_TARGET, ACTION_DRUG_BOLUS, labels=pressors,
@@ -732,6 +732,7 @@ def preroll_scenario(
     engine.blood_gases.clear()
     engine.acts.clear()
     engine.coag_panels.clear()
+    engine.rotems.clear()
     engine.glucoses.clear()
     engine.magnesium_infused_g = 0.0
     engine.coagulation.cumulative_protamine_mg = 0.0

@@ -14,11 +14,6 @@ from anasim.patient.pk_models import EsmololPK, LabetalolPK
 from anasim.physiology.hemodynamics import HemodynamicModel
 
 
-def _advance(engine, seconds, dt=1.0):
-    for _ in range(round(seconds / dt)):
-        engine.step(dt)
-
-
 def _extreme_hr(engine, seconds, pick, dt=0.5):
     values = []
     for _ in range(round(seconds / dt)):
@@ -77,7 +72,7 @@ def test_labetalol_lowers_heart_rate_longer_than_blood_pressure():
     assert changes[179][0] < -3.0
 
 
-def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory):
+def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory, advance_time):
     """Wiest 2012: a 500 mcg/kg load gives 90% of beta block by 5 min, recovery
     takes 18-30 min after stopping, and esmolol controls the AF ventricular rate.
     Sum 1983: steady-state blood level 0.569 mcg/mL at 150 mcg/kg/min.
@@ -110,33 +105,33 @@ def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory):
 
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=3), start=True)
     engine.set_rhythm("AFIB")
-    _advance(engine, 120, dt=2.0)
+    advance_time(engine, 120, dt=2.0)
     assert engine.state.hr == pytest.approx(110.0, abs=2.0)
     engine.set_drug_rate("esmolol", 500.0)
-    _advance(engine, 60, dt=2.0)
+    advance_time(engine, 60, dt=2.0)
     engine.set_drug_rate("esmolol", 150.0)
-    _advance(engine, 240, dt=2.0)
+    advance_time(engine, 240, dt=2.0)
     assert engine.state.hr < 95.0
 
 
-def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory):
+def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory, advance_time):
     """Wiest 2012: esmolol 1-2 mg/kg attenuates the HR response to laryngoscopy.
     Competitive beta-1 block shifts the epinephrine chronotropy curve right.
     """
     base_engine = _tiva(engine_factory)
     # Let remifentanil wash out once, then branch for control vs esmolol.
     base_engine.set_drug_rate("remi", 0.0)
-    _advance(base_engine, 900, dt=2.0)
+    advance_time(base_engine, 900, dt=2.0)
 
     responses = {}
     for esmolol_mg in (0.0, 70.0):
         engine = copy.deepcopy(base_engine) if esmolol_mg == 0.0 else base_engine
         engine.give_drug_bolus("esmolol", esmolol_mg)
-        _advance(engine, 120, dt=2.0)
+        advance_time(engine, 120, dt=2.0)
         base_hr = engine.state.hr
         engine.start_disturbance("stim_intubation_pulse")
         stimulation = _extreme_hr(engine, 60, max, dt=0.5) - base_hr
-        _advance(engine, 60, dt=2.0)
+        advance_time(engine, 60, dt=2.0)
         base_hr = engine.state.hr
         engine.give_drug_bolus("epi", 10.0)
         responses[esmolol_mg] = stimulation, _extreme_hr(engine, 120, max, dt=0.5) - base_hr
@@ -147,7 +142,7 @@ def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory):
     assert epi_on < 0.6 * epi_off
 
 
-def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory):
+def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory, advance_time):
     """Ali-Melkkilä 1993: 4 mcg/kg after induction gave 11.8 ng/mL about 5 min
     later and prevented reflex bradycardia during eye-muscle traction.
     """
@@ -155,13 +150,13 @@ def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory)
     base_hr = engine.state.hr
     engine.give_drug_bolus("phenyl", 100.0)
     reflex_before = _extreme_hr(engine, 180, min) - base_hr
-    _advance(engine, 300)
+    advance_time(engine, 300)
 
     base_hr = engine.state.hr
     engine.give_drug_bolus("glyco", 0.004 * engine.patient.weight)
-    _advance(engine, 60)
+    advance_time(engine, 60)
     assert engine.state.hr - base_hr > 3.0
-    _advance(engine, 240)
+    advance_time(engine, 240)
     assert engine.pk["glyco"].state.c1 == pytest.approx(11.8, rel=0.25)
     # Mirakhur 1981: glycopyrrolate peaks around 3.7 min; Poterman 2017: under
     # remifentanil-propofol, methylatropine HR rose from mean 80 +/- 14 bpm to a
@@ -175,14 +170,14 @@ def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory)
     assert reflex_after > 0.5 * reflex_before
 
     engine.set_rhythm("SINUS_BRADY")
-    _advance(engine, 120)
+    advance_time(engine, 120)
     assert engine.state.hr > 60.0
 
     engine.set_rhythm("SINUS")
-    _advance(engine, 30)
+    advance_time(engine, 30)
     hr_after_glyco = engine.state.hr
     engine.give_drug_bolus("atropine", 0.5)
-    _advance(engine, 60)
+    advance_time(engine, 60)
     assert engine.state.hr >= hr_after_glyco - 0.5
 
 
@@ -212,10 +207,8 @@ def test_ephedrine_competitive_blockade_and_acidosis_blunting(patient):
     assert tol_acid._ephedrine_tolerance_ce == pytest.approx(tol_norm._ephedrine_tolerance_ce, rel=1e-9)
 
 
-def test_atropine_exceeds_glycopyrrolate_under_propofol_and_ephedrine_repeats_at_one_hour(
-    engine_factory, advance_time
-):
-    """Under propofol, atropine raises HR more than glycopyrrolate; ephedrine retains >55% effect at 1 h."""
+def test_atropine_exceeds_glycopyrrolate_under_propofol(engine_factory, advance_time):
+    """Under propofol, atropine raises HR more than glycopyrrolate."""
     tiva_a = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     tiva_g = copy.deepcopy(tiva_a)
     tiva_a.give_drug_bolus("atropine", 1.0)
@@ -224,6 +217,9 @@ def test_atropine_exceeds_glycopyrrolate_under_propofol_and_ephedrine_repeats_at
     advance_time(tiva_g, 300.0, dt=1.0)
     assert tiva_a.state.hr > tiva_g.state.hr
 
+
+def test_ephedrine_retains_pressor_effect_at_one_hour(engine_factory, advance_time):
+    """A repeat ephedrine bolus 1 h after the initial dose retains >55% of its pressor effect."""
     eph = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=4), start=True)
     advance_time(eph, 30.0, dt=1.0)
     m0 = eph.state.map
@@ -232,7 +228,7 @@ def test_atropine_exceeds_glycopyrrolate_under_propofol_and_ephedrine_repeats_at
     for _ in range(300):
         eph.step(1.0)
         peak1 = max(peak1, eph.state.map)
-    advance_time(eph, 3300.0, dt=2.0)
+    advance_time(eph, 3300.0, dt=2.0, monitors=False)
     m1 = eph.state.map
     eph.give_drug_bolus("ephedrine", 10.0)
     peak2 = m1

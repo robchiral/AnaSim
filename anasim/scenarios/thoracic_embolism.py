@@ -353,7 +353,7 @@ def create_venous_air_embolism() -> Scenario:
         name="Venous air embolism (VAE)",
         briefing=(
             "Posterior fossa craniotomy in the sitting position under sevoflurane with air/O₂ (FiO₂ ~45%, no N₂O). "
-            "An arterial line, precordial Doppler, and a right-atrial multiorifice central venous catheter are in place."
+            "Precordial Doppler and a right-atrial multiorifice central venous catheter are in place."
         ),
         setup_engine=prepare,
         events=(

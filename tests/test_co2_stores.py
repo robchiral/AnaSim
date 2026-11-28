@@ -1,5 +1,7 @@
 """Carbon conservation and acute respiratory acid-base behavior."""
 
+import copy
+
 import numpy as np
 import pytest
 from scipy.optimize import curve_fit
@@ -70,6 +72,8 @@ def _controlled(patient, cardiac_output=3.0):
 @pytest.mark.parametrize("dt", [0.1, 1.0])
 def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patient, dt):
     model, settings = _controlled(patient, cardiac_output=5.0)
+    hemodiluted = copy.deepcopy(model) if dt == 1.0 else None
+    hemodiluted_settings = dict(settings) if dt == 1.0 else None
     initial_pressure, initial_ph = model.state.pa_co2, model.state.ph
     initial_tissue = model.gas_transport.tissue_co2_l
     initial_carbon = _carbon_l(model)
@@ -100,15 +104,19 @@ def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patie
     assert model.state.pa_co2 > initial_pressure - 3.0
     assert model.gas_transport.tissue_co2_l < retained
 
-
-def test_ventilated_arrest_after_hemodilution_settles_at_lung_tissue_co2(patient):
-    """Ventilation set for PaCO2 40 clears 5% of production when only lung tissue produces CO2."""
-    model, settings = _controlled(patient, cardiac_output=5.0)
-    settings.update(cardiac_output=0.0, hb_g_dl=9.0, hematocrit=model.baseline_hct * 9.0 / model.baseline_hb)
-    for _ in range(1800):
-        model.step(1.0, **settings)
-    assert model.state.p_alveolar_co2 == pytest.approx(40.0 * model.LUNG_TISSUE_FRACTION, rel=0.01)
-    assert model.state.etco2 < 2.0
+    if hemodiluted is not None and hemodiluted_settings is not None:
+        # Ventilation set for PaCO2 40 clears 5% of production when only lung tissue produces CO2.
+        hemodiluted_settings.update(
+            cardiac_output=0.0,
+            hb_g_dl=9.0,
+            hematocrit=hemodiluted.baseline_hct * 9.0 / hemodiluted.baseline_hb,
+        )
+        for _ in range(1800):
+            hemodiluted.step(1.0, **hemodiluted_settings)
+        assert hemodiluted.state.p_alveolar_co2 == pytest.approx(
+            40.0 * hemodiluted.LUNG_TISSUE_FRACTION, rel=0.01,
+        )
+        assert hemodiluted.state.etco2 < 2.0
 
 
 def test_low_flow_separates_venous_and_arterial_acid_base_status(patient):

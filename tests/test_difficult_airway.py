@@ -4,42 +4,41 @@ import json
 
 import pytest
 
-from anasim.core.clinical_actions import check_airway_removal
-from anasim.core.engine import SimulationEngine
+from anasim.core.clinical_actions import (
+    check_airway_removal,
+    check_intubation,
+    check_sga_placement,
+)
 from anasim.core.state import AirwayType, SimulationConfig
-from anasim.patient.patient import Patient
+from anasim.scenarios.airway import _check_esoph_removed
 from anasim.web import WebSession
 
 
-def _advance(engine: SimulationEngine, seconds: float, dt: float = 0.5) -> None:
-    engine.running = True
-    for _ in range(round(seconds / dt)):
-        engine.step(dt)
-
-
-def _induce_paralyzed_mask(patient: Patient | None = None) -> SimulationEngine:
-    engine = SimulationEngine(patient or Patient(), SimulationConfig(mode="awake", rng_seed=1))
+def _induce_paralyzed_mask(engine_factory, advance_time, **patient_overrides):
+    engine = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True, **patient_overrides,
+    )
     engine.set_airway_mode("Mask")
     engine.set_fgf(10.0, 0.0, 0.0)
     engine.set_apl_valve(20.0)
-    _advance(engine, 30.0)
+    advance_time(engine, 30.0, dt=0.5)
     engine.give_drug_bolus("fentanyl", 100.0)
     engine.give_drug_bolus("propofol", 200.0)
     engine.give_drug_bolus("roc", 50.0)
     engine.set_drug_rate("propofol", 110.0)
     engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
-    _advance(engine, 75.0)
+    advance_time(engine, 75.0, dt=0.5)
     return engine
 
 
 @pytest.mark.clinical
-def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation():
+def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation(engine_factory, advance_time):
     """Anterior difficult DL fails direct laryngoscopy, improves mask seal with OPA/2-hand (Joffe 2010),
     succeeds with VL+bougie, and escalates airway edema on repeated failed attempts (ASA 2022; calibrated from Mort 2004b)."""
-    engine = _induce_paralyzed_mask()
+    engine = _induce_paralyzed_mask(engine_factory, advance_time)
     engine.set_mask_seal(0.65)
     engine.set_difficult_airway("anterior_dl")
-    _advance(engine, 10.0)
+    advance_time(engine, 10.0, dt=0.5)
 
     # 1. Direct laryngoscopy fails with Cormack-Lehane Grade III view.
     fb = engine.attempt_intubation("dl")
@@ -54,7 +53,7 @@ def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation():
     assert engine.set_oral_airway(True) is None
     engine.set_two_hand_mask(True)
     engine.call_airway_help()
-    _advance(engine, 15.0)
+    advance_time(engine, 15.0, dt=0.5)
     assert engine.state.airway_obstruction < obs_before
     assert engine.state.vt > vt_before
     assert engine.state.airway_help_called
@@ -74,15 +73,15 @@ def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation():
     assert engine.state.airway_mode == AirwayType.ETT
     assert not engine.state.esophageal_intubation
     engine.set_vent_power(True)
-    _advance(engine, 30.0)
+    advance_time(engine, 30.0, dt=0.5)
     assert engine.state.etco2 >= 25.0 and engine.state.sao2 >= 94.0
 
 
 @pytest.mark.clinical
-def test_sga_rescue_and_cico_efona_pathway():
+def test_sga_rescue_and_cico_efona_pathway(engine_factory, advance_time):
     """2nd-gen SGA rescues anterior difficult airway; severe CICO fails intubation and SGA and is rescued by eFONA."""
     # Anterior difficult airway rescued by SGA.
-    sga_eng = _induce_paralyzed_mask()
+    sga_eng = _induce_paralyzed_mask(engine_factory, advance_time)
     sga_eng.set_difficult_airway("anterior_dl")
     fb_dl = sga_eng.attempt_intubation("dl")
     assert fb_dl is not None and fb_dl.blocked
@@ -90,13 +89,13 @@ def test_sga_rescue_and_cico_efona_pathway():
     assert fb_sga is None or not fb_sga.blocked
     assert sga_eng.state.airway_mode == AirwayType.SGA
     sga_eng.set_vent_power(True)
-    _advance(sga_eng, 25.0)
+    advance_time(sga_eng, 25.0, dt=0.5)
     assert sga_eng.state.etco2 >= 25.0 and sga_eng.state.sao2 >= 95.0
 
     # Severe CICO: all supraglottic/intubation attempts fail, eFONA bypasses glottis with +3 cmH2O/(L/s) R.
-    cico = _induce_paralyzed_mask()
+    cico = _induce_paralyzed_mask(engine_factory, advance_time)
     cico.set_difficult_airway("severe_cico")
-    _advance(cico, 15.0)
+    advance_time(cico, 15.0, dt=0.5)
     for fb_fail in (
         cico.attempt_intubation("dl"),
         cico.attempt_intubation("vl_bougie"),
@@ -111,17 +110,17 @@ def test_sga_rescue_and_cico_efona_pathway():
     assert fb_fona is None
     assert cico.state.airway_mode == AirwayType.FONA
     cico.set_vent_power(True)
-    _advance(cico, 30.0)
+    advance_time(cico, 30.0, dt=0.5)
     assert cico.state.airway_obstruction == 0.0
     assert cico.resp_mech.resistance == pytest.approx(r_base + cico.airway_tuning.fona_resistance_add, abs=0.2)
     assert cico.state.etco2 >= 25.0 and cico.state.sao2 >= 94.0
 
 
 @pytest.mark.clinical
-def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_removal():
-    """Esophageal intubation shows decaying gastric CO2 (<7 breaths >7.5 mmHg; Linko 1983, Chrimes 2022),
-    very low returned VTe (Sum-Ping 1989), true apneic desaturation, and penalty-free tube removal."""
-    engine = _induce_paralyzed_mask()
+def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_removal(engine_factory, advance_time):
+    """Esophageal intubation shows decaying gastric CO2 after mask ventilation (0 without prior mask;
+    Linko 1983, Chrimes 2022), low returned VTe (Sum-Ping 1989), apneic desaturation, and penalty-free removal."""
+    engine = _induce_paralyzed_mask(engine_factory, advance_time)
     engine.set_bag_mask_ventilation(False)
     engine.arm_esophageal_intubation(True)
     # Blind DL enters esophagus; prior mask ventilation seeds ~18 mmHg gastric CO2.
@@ -137,16 +136,16 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     # First ~2 breaths show attenuated, per-breath decaying gastric CO2 (no stale mask EtCO2 hold)
     # and no low-FiO2 alarm on 100% O2; by 65 s CO2 is flatline 0, VTe is ~70 mL, alveolar
     # ventilation is 0, and preoxygenated SpO2 stays >98% while PaCO2 rises (Linko 1983; Sum-Ping 1989; Chrimes 2022).
-    _advance(engine, 6.0)
+    advance_time(engine, 6.0, dt=0.5)
     et_b1 = engine.state.display_etco2
     assert 0.5 < et_b1 < 18.0
-    _advance(engine, 5.0)
+    advance_time(engine, 5.0, dt=0.5)
     assert engine.state.display_etco2 < et_b1
     assert 0.5 < engine.state.etco2 < 12.0
     assert "FiO2" not in engine.state.alarms
     assert engine.state.fio2 > 0.85
     pao2_peak = engine.state.pao2
-    _advance(engine, 54.0)
+    advance_time(engine, 54.0, dt=0.5)
     assert engine.state.etco2 == 0.0
     assert engine.state.display_etco2 < 1.0
     assert engine.state.sao2 > 98.0
@@ -154,17 +153,32 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     assert engine.state.va == 0.0
     assert engine.state.pa_co2 > paco2_start + 3.0
     # Sustained unrecognized esophageal intubation steadily drains alveolar O2 and eventually desaturates.
-    _advance(engine, 240.0)
+    advance_time(engine, 240.0, dt=0.5)
     assert engine.state.pao2 < pao2_peak - 200.0
     assert engine.state.pa_co2 > paco2_start + 15.0
 
-    # Direct ETT -> ETT re-intubation over an esophageal ETT clears esophageal placement for all techniques.
+    # Without prior mask ventilation, esophageal placement produces 0 mmHg CO2 from breath 1 (Linko 1983).
+    no_mask = engine_factory(config=SimulationConfig(mode="awake", rng_seed=2), start=True)
+    no_mask.give_drug_bolus("propofol", 200.0)
+    no_mask.give_drug_bolus("roc", 50.0)
+    advance_time(no_mask, 60.0, dt=0.5)
+    no_mask.arm_esophageal_intubation(True)
+    no_mask.attempt_intubation("dl")
+    assert no_mask.state.esophageal_intubation
+    assert no_mask.airway_crisis.esophageal_co2_mmhg == 0.0
+
+    # Direct ETT -> ETT re-intubation over an esophageal ETT clears esophageal placement for all techniques,
+    # and direct VL satisfies esophageal Step 1 without deadlock.
     for tech in ("dl", "vl", "vl_bougie", "fiberoptic"):
-        direct = _induce_paralyzed_mask()
+        direct = _induce_paralyzed_mask(engine_factory, advance_time)
         direct.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
+        if tech == "vl":
+            assert not _check_esoph_removed(direct)[0]
         direct.attempt_intubation(tech)
         assert direct.state.airway_mode == AirwayType.ETT
         assert not direct.state.esophageal_intubation
+        if tech == "vl":
+            assert _check_esoph_removed(direct)[0]
 
     # PUMA default tube removal incurs zero safety warning even during apnea + paralysis.
     assert check_airway_removal(engine) is None
@@ -176,23 +190,10 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     # Re-intubation under VL places tube in trachea and restores sustained EtCO2 and oxygenation.
     engine.attempt_intubation("vl")
     assert engine.state.airway_mode == AirwayType.ETT and not engine.state.esophageal_intubation
-    _advance(engine, 30.0)
+    advance_time(engine, 30.0, dt=0.5)
     assert engine.state.display_etco2 >= 25.0
     assert engine.state.vt >= 420.0
     assert engine.state.sao2 >= 96.0
-
-
-@pytest.mark.clinical
-def test_esophageal_without_prior_mask_ventilation_has_zero_gastric_co2():
-    """Without prior mask ventilation, esophageal placement produces 0 mmHg CO2 from breath 1 (Linko 1983)."""
-    engine = SimulationEngine(Patient(), SimulationConfig(mode="awake", rng_seed=2))
-    engine.give_drug_bolus("propofol", 200.0)
-    engine.give_drug_bolus("roc", 50.0)
-    _advance(engine, 60.0)
-    engine.arm_esophageal_intubation(True)
-    engine.attempt_intubation("dl")
-    assert engine.state.esophageal_intubation
-    assert engine.airway_crisis.esophageal_co2_mmhg == 0.0
 
 
 def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup():
@@ -222,49 +223,54 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup():
     assert unmet == []
 
 
-def test_esophageal_volume_continuity_mask_adjunct_cleanup_mild_coma_block_and_direct_vl():
-    """Esophageal transitions preserve lung volume without phantom +500 mL jumps, Mask -> ETT
-    clears mask adjuncts, mild hypothermia does not bypass awake intubation block, and direct VL
-    re-intubation satisfies esophageal Step 1."""
-    from anasim.core.clinical_actions import check_intubation, check_sga_placement
-    from anasim.scenarios.airway import _check_esoph_removed
+def test_esophageal_volume_continuity_fona_exit_and_input_validation(engine_factory, advance_time):
+    """Esophageal transitions preserve lung volume, eFONA avoids extubation stimulus, and NaN CO2 is rejected."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    with pytest.raises(ValueError):
+        eng.set_esophageal_intubation(True, gastric_co2_mmhg=float("nan"))
 
-    # 1. Esophageal entry/exit does not inject phantom lung volume into resp_mech.
-    eng = SimulationEngine(Patient(), SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1))
-    eng.start()
-    _advance(eng, 10.0)
+    advance_time(eng, 10.0, dt=0.5)
     eng.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
-    _advance(eng, 15.0)
+    advance_time(eng, 15.0, dt=0.5)
     vol_before_exit = eng.resp_mech.volume
     eng.set_esophageal_intubation(False)
     assert abs(eng.resp_mech.volume - vol_before_exit) < 0.05
 
-    # 2. Switching off Mask clears OPA and two-hand jaw thrust.
-    masked = _induce_paralyzed_mask()
-    masked.set_oral_airway(True)
-    masked.set_two_hand_mask(True)
-    masked.set_airway_mode("ETT")
-    assert not masked.airway_crisis.oral_airway and not masked.state.oral_airway
-    assert not masked.airway_crisis.two_hand_mask and not masked.state.two_hand_mask
+    fona = _induce_paralyzed_mask(engine_factory, advance_time)
+    fona.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
+    fona._extubation_stimulus_until = -1.0
+    fona.perform_fona()
+    assert fona._extubation_stimulus_until < 0.0
 
-    # 3. Mild hypothermia (33.5 °C) in an awake unparalyzed patient still blocks intubation and SGA.
-    cold = SimulationEngine(Patient(), SimulationConfig(mode="awake", dt=0.5, rng_seed=1))
+
+def test_mask_adjunct_relief_cleanup_and_mode_guards(engine_factory, advance_time):
+    """OPA relieves sedated pharyngeal collapse on AirwayType.NONE, Mask -> ETT clears both
+    mask adjuncts, and invalid airway/adjunct combinations raise ValueError."""
+    opa = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    opa.give_drug_bolus("propofol", 140.0)
+    advance_time(opa, 25.0, dt=0.5)
+    obs_no_opa = opa.state.airway_obstruction
+    assert opa.set_oral_airway(True) is None
+    advance_time(opa, 2.0, dt=0.5)
+    assert opa.state.airway_obstruction < obs_no_opa
+    with pytest.raises(ValueError):
+        opa.set_two_hand_mask(True)
+
+    opa.set_airway_mode("Mask")
+    opa.set_oral_airway(True)
+    opa.set_two_hand_mask(True)
+    opa.set_airway_mode("ETT")
+    assert not opa.airway_crisis.oral_airway and not opa.state.oral_airway
+    assert not opa.airway_crisis.two_hand_mask and not opa.state.two_hand_mask
+    with pytest.raises(ValueError):
+        opa.set_oral_airway(True)
+
+
+def test_mild_hypothermia_does_not_bypass_awake_airway_guards(engine_factory):
+    """Mild hypothermia (33.5 °C) in an awake unparalyzed patient still blocks intubation and SGA."""
+    cold = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1))
     cold.state.temp_c = 33.5
     fb_ett = check_intubation(cold)
     fb_sga = check_sga_placement(cold)
     assert fb_ett is not None and fb_ett.blocked and fb_ett.code == "awake_intubation"
     assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "awake_sga"
-
-    # 4. Direct VL re-intubation over an esophageal tube satisfies Step 1 without deadlock,
-    # and eFONA from an esophageal tube does not trigger tracheal extubation stimulus.
-    direct = _induce_paralyzed_mask()
-    direct.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
-    assert not _check_esoph_removed(direct)[0]
-    direct.attempt_intubation("vl")
-    assert _check_esoph_removed(direct)[0]
-
-    fona = _induce_paralyzed_mask()
-    fona.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
-    fona._extubation_stimulus_until = -1.0
-    fona.perform_fona()
-    assert fona._extubation_stimulus_until < 0.0

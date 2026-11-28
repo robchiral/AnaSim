@@ -777,6 +777,7 @@ class MorphinePK(MammillaryPK):
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
     ) -> None:
+        old_v1 = self.v1
         self._renal_perfusion = max(0.0, renal_perfusion)
         self._temp_c = temp_c
         super().update_hemodynamics(
@@ -784,6 +785,10 @@ class MorphinePK(MammillaryPK):
             blood_volume_l=blood_volume_l, temp_c=temp_c,
             temp_met=temp_met, temp_dist=temp_dist,
         )
+        if self.v1 != old_v1 and self.v1 > 0.0 and (self._m6g_actual > 0.0 or self._m6g_normal > 0.0):
+            scale = old_v1 / self.v1
+            self._m6g_actual *= scale
+            self._m6g_normal *= scale
 
     _M6G_K_FORM_BASE = 0.011
     _M6G_POTENCY_WEIGHT = 0.28
@@ -807,7 +812,7 @@ class MorphinePK(MammillaryPK):
         k_elim_act = k_elim_ref * eff_gfr
         decay_norm = math.exp(-k_elim_ref * dt_min)
         decay_act = math.exp(-k_elim_act * dt_min)
-        ke0_m6g = (math.log(2.0) / self._M6G_CE_T_HALF_MIN) * circ
+        ke0_m6g = (math.log(2.0) / self._M6G_CE_T_HALF_MIN) * circ * self.temp_dist_scale
         alpha_ce = -math.expm1(-ke0_m6g * dt_min)
         return k_form, k_elim_ref, k_elim_act, decay_norm, decay_act, alpha_ce
 
@@ -950,11 +955,19 @@ class SuccinylcholinePK(MammillaryPK):
     """Roy 2002 plasma PK with effect-site timing calibrated to Kopman 2003.
 
     Transit and effect-site rates (1/min) fit Table 2 twitch time courses at
-    0.4-1 mg/kg. Concentrations are mcg/mL; hydrolysis has no organ/flow covariate.
-    A faster central/laryngeal site (`ce_central`, Dhonneur 1999; Chung and Rowbottom 1993)
-    mediates rapid glottic/diaphragmatic onset, and cumulative effect-site
-    exposure tracks Phase II desensitization (Lee 1975).
+    0.4-1 mg/kg. Concentrations are mcg/mL; baseline hydrolysis has no organ/flow
+    covariate. Neostigmine inhibits plasma butyrylcholinesterase (BChE) and
+    slows junctional Phase I washout (Sunew and Hicks 1978; Fleming 1996;
+    Bishop and Hornbein 1983). A faster central/laryngeal site (`ce_central`,
+    Dhonneur 1999; Chung and Rowbottom 1993) mediates rapid glottic/diaphragmatic
+    onset, and cumulative effect-site exposure tracks Phase II desensitization
+    (Lee 1975).
     """
+
+    NEOSTIGMINE_BCHE_IC50_NG_ML = 20.0
+    NEOSTIGMINE_BCHE_IMAX = 0.95
+    NEOSTIGMINE_WASHOUT_C50_NG_ML = 13.0
+    NEOSTIGMINE_WASHOUT_MAX_REDUCTION = 0.85
 
     def __init__(self, patient: Patient):
         params = _from_rate_constants(0.009 * patient.weight, 5.0, 2.9, 1.6, 0.0, 0.0)
@@ -965,21 +978,149 @@ class SuccinylcholinePK(MammillaryPK):
             intravascular_clearance=True, **_NO_CO_COVARIATE,
         )
         self.phase2_exposure = 0.0  # Cumulative mcg*min/mL exposure driving Phase II fade
+        self.bche_activity = 1.0  # Fractional plasma BChE activity (0.05-1.0)
+        self._ce_washout_scale = 1.0  # Junctional Phase I efflux multiplier under AChE inhibition
 
     def reset(self) -> None:
         super().reset()
         self.phase2_exposure = 0.0
+        self.bche_activity = 1.0
+        self._ce_washout_scale = 1.0
 
     def has_mass(self) -> bool:
         return super().has_mass() or self.phase2_exposure > 1e-9
 
+    def update_neostigmine(self, cp_ng_ml: float, ce_nmj_ng_ml: float = 0.0) -> bool:
+        """Apply neostigmine plasma BChE inhibition and junctional Phase I washout slowing."""
+        cp_raw = float(cp_ng_ml)
+        ce_raw = float(ce_nmj_ng_ml)
+        cp = 0.0 if (math.isnan(cp_raw) or cp_raw <= 0.0) else (1e6 if math.isinf(cp_raw) else cp_raw)
+        ce_nmj = 0.0 if (math.isnan(ce_raw) or ce_raw <= 0.0) else (1e6 if math.isinf(ce_raw) else ce_raw)
+        if (
+            cp == 0.0
+            and ce_nmj == 0.0
+            and self.bche_activity == 1.0
+            and self._ce_washout_scale == 1.0
+            and self.cl1_scale == 1.0
+        ):
+            return False
+        bche = (
+            1.0 - (self.NEOSTIGMINE_BCHE_IMAX * cp) / (self.NEOSTIGMINE_BCHE_IC50_NG_ML + cp)
+            if cp > 0.0
+            else 1.0
+        )
+        occ_nmj = ce_nmj / (self.NEOSTIGMINE_WASHOUT_C50_NG_ML + ce_nmj) if ce_nmj > 0.0 else 0.0
+        washout = 1.0 - self.NEOSTIGMINE_WASHOUT_MAX_REDUCTION * occ_nmj
+        changed = (
+            abs(bche - self.bche_activity) > 1e-6
+            or abs(washout - self._ce_washout_scale) > 1e-6
+        )
+        self.bche_activity = bche
+        self._ce_washout_scale = washout
+        if cp == 0.0:
+            if self.cl1_scale != 1.0:
+                self.cl1_scale = 1.0
+                changed = True
+        else:
+            changed = self._set_interaction_scales(cl1=bche) or changed
+        return changed
+
+    def _step_asymmetric_washout(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        """Conserved midpoint integration with slowed NMJ Phase I efflux during AChE inhibition."""
+        s = self.state
+        if not (input_rate_per_sec or super().has_mass()):
+            return s
+        v1, v2 = self.v1, self.v2
+        inv_v1, inv_v2 = 1.0 / v1, self._inv_v2
+        circulation = self.circulation
+        effect_transport = circulation * self.temp_dist_scale
+        cl2 = self.cl2 * circulation if v2 > 0 else 0.0
+        elimination_cl = self.elimination_clearance
+        fastest_rate = max(
+            (elimination_cl + cl2) * inv_v1,
+            cl2 * inv_v2,
+            self._max_effect_rate * effect_transport,
+        )
+        substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
+        dt_min = dt_sec / (60.0 * substeps)
+        half_dt_min = 0.5 * dt_min
+        input_per_min = input_rate_per_sec * 60.0
+        effect_frac = self.effect_input_fraction
+        washout = self._ce_washout_scale
+
+        # Effect sites order: ("ce_transit", 1.3), ("ce_central", 0.50), ("ce", 0.40)
+        r_tr = self._site_rates[0] * effect_transport
+        r_cen_in = self._site_rates[1] * effect_transport
+        r_cen_out = r_cen_in * washout
+        r_ce_in = self._site_rates[2] * effect_transport
+        r_ce_out = r_ce_in * washout
+
+        c1, c2 = s.c1, s.c2
+        tr, cen, ce = s.ce_transit, s.ce_central, s.ce
+        for _ in range(substeps):
+            flux2_0 = cl2 * (c1 - c2)
+            elim_0 = elimination_cl * c1
+            c1_mid = c1 + (input_per_min - elim_0 - flux2_0) * inv_v1 * half_dt_min
+            c2_mid = c2 + flux2_0 * inv_v2 * half_dt_min if v2 > 0 else 0.0
+            c1_eff_0 = c1 * effect_frac
+            c1_eff_mid = c1_mid * effect_frac
+
+            tr_mid = tr + r_tr * half_dt_min * (c1_eff_0 - tr)
+            tr = tr + r_tr * dt_min * (c1_eff_mid - tr_mid)
+
+            k_cen_0 = r_cen_in if c1_eff_0 >= cen else r_cen_out
+            cen_mid = cen + k_cen_0 * half_dt_min * (c1_eff_0 - cen)
+            k_cen_m = r_cen_in if c1_eff_mid >= cen_mid else r_cen_out
+            cen = cen + k_cen_m * dt_min * (c1_eff_mid - cen_mid)
+
+            k_ce_0 = r_ce_in if tr >= ce else r_ce_out
+            ce_mid = ce + k_ce_0 * half_dt_min * (tr - ce)
+            k_ce_m = r_ce_in if tr_mid >= ce_mid else r_ce_out
+            ce = ce + k_ce_m * dt_min * (tr_mid - ce_mid)
+
+            flux2_mid = cl2 * (c1_mid - c2_mid)
+            elim_mid = elimination_cl * c1_mid
+            c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1 * dt_min
+            if v2 > 0:
+                c2 = c2 + flux2_mid * inv_v2 * dt_min
+
+        s.c1 = c1
+        if v2 > 0:
+            s.c2 = c2
+        s.ce_transit = tr
+        s.ce_central = cen
+        s.ce = ce
+        return s
+
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
-        state = super().step(dt_sec, input_rate_per_sec)
+        if self._ce_washout_scale >= 1.0 - 1e-9:
+            state = super().step(dt_sec, input_rate_per_sec)
+        else:
+            state = self._step_asymmetric_washout(dt_sec, input_rate_per_sec)
         if dt_sec > 0.0 and (state.ce > 0.0 or self.phase2_exposure > 0.0):
             dt_min = dt_sec / 60.0
             decay = math.exp(-math.log(2.0) * dt_min / 30.0)
-            self.phase2_exposure = self.phase2_exposure * decay + state.ce * dt_min
+            p2_scale = math.sqrt(self.cl1_scale) * self._ce_washout_scale
+            self.phase2_exposure = self.phase2_exposure * decay + state.ce * p2_scale * dt_min
         return state
+
+    def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
+        """Return minutes for Ce to fall to `target_fraction`, accounting for neostigmine washout slowing."""
+        if self._ce_washout_scale >= 1.0 - 1e-9:
+            return super().simulate_decay(target_fraction=target_fraction, max_seconds=max_seconds)
+        import copy
+
+        ce_target = self.state.ce * target_fraction
+        if ce_target <= 0.0:
+            return 0.0
+        if self.circulation == 0.0 or max_seconds <= 0:
+            return max_seconds / 60.0
+        clone = copy.deepcopy(self)
+        for second in range(1, max_seconds + 1):
+            clone.step(1.0, 0.0)
+            if clone.state.ce <= ce_target:
+                return second / 60.0
+        return max_seconds / 60.0
 
 
 class MidazolamPK(MammillaryPK):
@@ -1178,11 +1319,15 @@ class _EpiduralAbsorptionPK(MammillaryPK):
             or self._epi_slow_mg > 1e-12
         )
 
-    def reset(self) -> None:
-        super().reset()
+    def clear_epidural_depot(self) -> None:
+        """Clear unabsorbed epidural local anesthetic pools without disturbing plasma drug."""
         self._epi_fast_mg = 0.0
         self._epi_fast_epi_mg = 0.0
         self._epi_slow_mg = 0.0
+
+    def reset(self) -> None:
+        super().reset()
+        self.clear_epidural_depot()
 
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         absorbed_rate = 0.0
@@ -1858,9 +2003,10 @@ class InsulinPK(MammillaryPK):
         v3 = 0.095 * lean_w
         cl2 = 0.142 * v1_base
         cl3 = 0.042 * v1_base
-        clearance_scale, renal_fraction = renal_capacity_scaling(
-            patient, 0.27, hepatic_fraction=0.55,
-        )
+        # Catalano 1998 pregnancy insulin_clearance captures total gestational MCR expansion,
+        # so the organ-capacity split uses non-pregnant renal_function to avoid double-counting GFR.
+        clearance_scale = 0.55 * patient.hepatic_function + 0.27 * patient.renal_function + 0.18
+        renal_fraction = (0.27 * patient.renal_function) / clearance_scale
         cl1 = 0.251 * v1_base * clearance_scale * patient.pregnancy.insulin_clearance
         super().__init__(
             v1=_pregnancy_v1(patient, v1_base),

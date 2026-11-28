@@ -99,6 +99,7 @@ class CoronaryModel:
              aortic_cross_clamp: bool = False,
              cardioplegia_arrest: bool = False,
              cardioplegia_protection: float = 1.0,
+             cardioplegia_infusing: bool = False,
              temp_c: float = 37.0) -> None:
         """Advance ischemia toward the supply shortfall; saturation is in percent.
 
@@ -161,8 +162,20 @@ class CoronaryModel:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
                 pressure *= 1.0 - 0.55 * stenosis * (dbp_deficit ** 1.3)
         oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05)
-        self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
-        target = clamp01(1.0 - self.supply_demand_ratio)
+        if aortic_cross_clamp and cardioplegia_infusing:
+            # Active oxygenated blood cardioplegia / warm hot-shot perfuses the coronary bed.
+            self.supply_demand_ratio = max(1.2, self._supply_scale * 60.0 * oxygen / max(0.05, demand))
+            target = 0.0
+        elif aortic_cross_clamp and cardioplegia_arrest:
+            # Cold diastolic cardioplegic arrest suppresses metabolic demand; ischemia stays
+            # low while protection holds and climbs as protection decays or ATP depletes.
+            self.supply_demand_ratio = 0.0
+            unprotected = 1.0 - clamp01(cardioplegia_protection)
+            exhaustion = clamp01((0.75 - self.energy_reserve) / 0.75)
+            target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
+        else:
+            self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
+            target = clamp01(1.0 - self.supply_demand_ratio)
         if target != self.ischemia:
             if fibrillating or compressions:
                 tau_off = REPERFUSION_SLOW_TAU_S
@@ -182,7 +195,12 @@ class CoronaryModel:
         # reserve, so a perfusing rhythm can return within about 4 minutes of
         # no flow, as in the electrical phase of arrest (Weisfeldt and Becker 2002).
         # Excitation then fails and injury accumulates. The timing is a teaching calibration.
-        severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
+        if aortic_cross_clamp and cardioplegia_infusing:
+            severity = 0.0
+        elif aortic_cross_clamp and cardioplegia_arrest:
+            severity = 1.0
+        else:
+            severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
         # Cold cardioplegic protection sustains ~90-120 min cross-clamp tolerance at 28 °C
         # (LCOS rises above 90 min in Al-Sarraf 2011; mortality jumps past 150 min in Nissinen 2009),
         # while incomplete coverage (e.g., antegrade delivery behind severe CAD) leaves residual depletion.

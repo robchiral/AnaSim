@@ -337,6 +337,8 @@ class CardioplegiaController:
         patient_mg_mmol_l: float,
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
+        max_crystalloid_ml: float | None = None,
+        blood_supply_available: bool = True,
     ) -> CardioplegiaStepOutput:
         """Advance infusion delivery, cannula/CS pressures, myocardial temperature, and protection."""
         out = CardioplegiaStepOutput(infusate_temp_c=self.temp_c)
@@ -360,14 +362,22 @@ class CardioplegiaController:
         cad_severity = clamp01((2.5 - coronary_flow_reserve) / 1.5)
         if self.active_infusion and self.remaining_ml > 1e-6:
             rec = self.recipe(self.protocol, self.phase)
+            blood_frac = 1.0 - rec.crystalloid_fraction
             delivered_ml = min(self.remaining_ml, self.flow_ml_min * (dt / 60.0))
+            if blood_frac > 0.0 and not blood_supply_available:
+                delivered_ml = 0.0
+            elif max_crystalloid_ml is not None and rec.crystalloid_fraction > 0.0:
+                delivered_ml = min(delivered_ml, max(0.0, float(max_crystalloid_ml)) / rec.crystalloid_fraction)
+            if delivered_ml <= 1e-9:
+                self.last_delivery_pressure_mmhg = 0.0
+                self.last_cs_pressure_mmhg = 0.0
+                return out
             self.remaining_ml = max(0.0, self.remaining_ml - delivered_ml)
             if self.remaining_ml <= 1e-6:
                 self.active_infusion = False
                 self.remaining_ml = 0.0
 
             delivered_l = delivered_ml / 1000.0
-            blood_frac = 1.0 - rec.crystalloid_fraction
             out.delivered_total_ml = delivered_ml
             out.net_crystalloid_ml = delivered_ml * rec.crystalloid_fraction
             # Blood fraction comes from the CPB circuit; only excess over circuit concentration is net added.

@@ -4,7 +4,11 @@ import pytest
 
 from anasim.core.clinical_actions import check_intubation
 from anasim.core.enums import RhythmType
-from anasim.core.projection import extubation_tolerance, stimulus_tolerance
+from anasim.core.projection import (
+    extubation_tolerance,
+    stimulus_tolerance,
+    sync_monitor_baselines,
+)
 from anasim.core.state import SimulationConfig
 from anasim.physiology.cerebral import CerebralModel
 
@@ -199,7 +203,10 @@ def test_extreme_hypercapnia_depresses_medullary_drive_and_prolonged_coma_lags_r
         fine.step(1.0, 90.0, 13.5, 98.0, 135.0, 7.05)
     for _ in range(720):
         coarse.step(10.0, 90.0, 13.5, 98.0, 135.0, 7.05)
-    for _ in range(600):
+    for _ in range(300):
+        fine.step(1.0, 90.0, 13.5, 98.0, 45.0, 7.38)
+    assert fine.respiratory_drive < 0.5
+    for _ in range(300):
         fine.step(1.0, 90.0, 13.5, 98.0, 45.0, 7.38)
     for _ in range(60):
         coarse.step(10.0, 90.0, 13.5, 98.0, 45.0, 7.38)
@@ -231,37 +238,6 @@ def test_extreme_hypercapnia_depresses_medullary_drive_and_prolonged_coma_lags_r
     assert engine.state.pa_co2 > stim_paco2 + 12.0
 
 
-def test_prolonged_co2_narcosis_delays_respiratory_recovery_and_cpr_preserves_cerebral_cpp(
-    engine_factory, monkeypatch
-):
-    """Prolonged hypercapnic narcosis applies the prolonged recovery time constant to respiratory
-    drive as well as coma, and CPR passes venous_pressure and a forward-flow ceiling so
-    cerebral CPP is not double-subtracted or inflated to wake a VFIB patient."""
-    brain = CerebralModel(13.5)
-    brain.step(7200.0, 90.0, 13.5, 98.0, 140.0, 7.05)
-    brain.step(300.0, 90.0, 13.5, 98.0, 42.0, 7.39)
-    assert brain.respiratory_drive < 0.5
-
-    cpr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    cpr.set_rhythm("VFIB")
-    cpr.set_chest_compressions(True)
-    seen_calls: list[tuple[float, float, float | None]] = []
-    orig_step = CerebralModel.step
-
-    def capture(dt, map_val, *args, **kwargs):
-        seen_calls.append((map_val, kwargs.get("venous_pressure", 10.0), kwargs.get("flow_ceiling")))
-        return orig_step(cpr.cerebral, dt, map_val, *args, **kwargs)
-
-    monkeypatch.setattr(cpr.cerebral, "step", capture)
-    for _ in range(10):
-        cpr.step(1.0)
-    hs = cpr.hemo.state
-    last_map, last_vp, last_cap = seen_calls[-1]
-    assert last_map == pytest.approx(hs.venous_pressure + hs.cpr_perfusion_map, abs=1e-6)
-    assert last_vp == pytest.approx(hs.venous_pressure, abs=1e-6)
-    assert last_cap is not None and 0.15 < last_cap <= 0.35
-
-
 def test_cpr_cerebral_perfusion_does_not_wake_vfib_patient_and_limits_anoxia(
     engine_factory, advance_time
 ):
@@ -282,8 +258,9 @@ def test_cpr_cerebral_perfusion_does_not_wake_vfib_patient_and_limits_anoxia(
 
 
 def test_cerebral_cmro2_neuroprotection_and_chronic_htn_autoregulation(engine_factory, advance_time):
-    """Hypothermia reduces anoxic exposure via CMRO2 Q10 (including during CPR);
-    chronic hypertension shifts autoregulation right."""
+    """Hypothermia reduces anoxic exposure via CMRO2 Q10 while keeping hypothermic CPR
+    apneic and isoelectric (CPR flow fraction from Michael 1984); chronic hypertension
+    shifts autoregulation right."""
     normo = CerebralModel(13.5)
     hypo = CerebralModel(13.5)
     normo.step(300.0, 0.0, 13.5, 98.0, 40.0, 7.4, temp_c=37.0)
@@ -298,6 +275,8 @@ def test_cerebral_cmro2_neuroprotection_and_chronic_htn_autoregulation(engine_fa
         eng.set_chest_compressions(True)
         advance_time(eng, 180.0, dt=2.0)
     assert cpr_cold.cerebral.anoxic_s < 0.7 * cpr_norm.cerebral.anoxic_s
+    assert cpr_cold.cerebral.cortical_function < 0.05
+    assert cpr_cold.cerebral.respiratory_drive < 1e-6
 
     normotensive = CerebralModel(13.5, baseline_map=90.0)
     hypertensive = CerebralModel(13.5, baseline_map=140.0)
@@ -332,13 +311,9 @@ def test_non_drug_coma_raises_stimulus_and_extubation_tolerance(engine_factory):
     assert extubation_tolerance(coma) >= 0.94
 
 
-def test_hypothermic_cpr_stays_apneic_and_isoelectric_while_preserving_neuroprotection():
-    """29 C CPR stays below the cortical/brainstem CBF threshold (CPR flow fraction from Michael 1984) while hypothermia slows anoxic injury."""
-    warm = CerebralModel(13.5)
-    cold = CerebralModel(13.5)
-    for _ in range(180):
-        warm.step(1.0, 35.0, 13.5, 95.0, 40.0, 7.35, temp_c=37.0, flow_ceiling=0.30)
-        cold.step(1.0, 35.0, 13.5, 95.0, 40.0, 7.35, temp_c=29.0, flow_ceiling=0.30)
-    assert cold.cortical_function < 0.05
-    assert cold.respiratory_drive < 1e-6
-    assert cold.anoxic_s < warm.anoxic_s * 0.5
+def test_sync_monitor_baselines_seeds_bis_from_cerebral_ischemia(engine_factory):
+    """sync_monitor_baselines initializes BIS cortical function from cerebral ischemia."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=25)
+    eng.cerebral.ischemia = 0.8
+    sync_monitor_baselines(eng)
+    assert eng.bis.cortical_function == pytest.approx(eng.cerebral.cortical_function, rel=1e-9)

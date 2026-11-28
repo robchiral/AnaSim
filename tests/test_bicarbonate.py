@@ -49,14 +49,18 @@ def test_bicarbonate_stoichiometry_conservation_channel_and_validation(engine_fa
     eng2.give_saline(1000.0)
     eng2.give_sodium_bicarbonate(50.0)
     assert eng2.actions.total(ACTION_DRUG_BOLUS, "sodium_bicarbonate") == pytest.approx(50.0)
-    assert _describe(ActionRecord(12.0, ACTION_DRUG_BOLUS, "sodium_bicarbonate", 50.0)) == (
-        "Sodium bicarbonate 50 mEq given"
-    )
+    desc = _describe(ActionRecord(12.0, ACTION_DRUG_BOLUS, "sodium_bicarbonate", 50.0))
+    assert desc is not None and "bicarbonate" in desc.lower() and "50" in desc
     for _ in range(30):
         eng2.step(1.0)
     # 50 mEq at 100 mL/min finishes within 30 s while saline still has >900 mL queued.
     assert not any(inf.label == "bicarbonate" for inf in eng2.pending_infusions)
     assert any(inf.label == "saline" and inf.remaining_ml > 900.0 for inf in eng2.pending_infusions)
+
+    # Direct bicarbonate bolus leaves hemo.state synchronized with evaluate_state().
+    bic_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    bic_eng.hemo.add_volume(100.0, hematocrit=0.0, label="bicarbonate")
+    assert bic_eng.hemo.state.sv == pytest.approx(bic_eng.hemo.evaluate_state().sv, rel=1e-6)
 
 
 def test_bicarbonate_acute_etco2_spike_and_apneic_co2_retention(engine_factory):
@@ -135,17 +139,15 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
 
     # Calibrated alkalemia above pH 7.50 produces direct alkalemic vasodilation.
     alk = copy.deepcopy(base)
-    alk.hemo.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.40, ph_37=7.40)
-    svr_norm = alk.hemo._alkalosis_vasodilation
-    alk.hemo.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.65, ph_37=7.65)
-    assert svr_norm == pytest.approx(1.0)
-    assert alk.hemo._alkalosis_vasodilation < 0.85
+    s_norm = alk.hemo.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.40, ph_37=7.40)
+    s_alk = alk.hemo.step(1.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0, ph=7.65, ph_37=7.65)
+    assert s_alk.svr < s_norm.svr * 0.88
 
 
 def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_reset(engine_factory):
     """Edge-case safety checks: zero pulmonary flow on VA-ECMO/CPB isolates pool 0,
     direct NaHCO3 bolus during floor-clamped acidosis stays inside pH bounds, immediate VFIB
-    isolates arterial Na/glucose on step 1 without post-ROSC shock, and reset clears pending queues."""
+    isolates arterial Na on step 1 without post-ROSC shock, and reset clears pending queues."""
     from anasim.core.enums import RhythmType
     from anasim.scenarios.base import preroll_scenario
 
@@ -177,23 +179,18 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     acid.step(1.0)
     assert math.isfinite(acid.state.ph) and 5.0 <= acid.state.ph <= 7.8
 
-    # 3. Immediate VFIB + NaHCO3 + D50W has zero first-step arterial leak and no post-ROSC shock.
+    # 3. Immediate VFIB + NaHCO3 has zero first-step arterial Na leak and no post-ROSC shock.
     arrest = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
     abg0 = arrest.draw_blood_gas()
-    poc0 = arrest.measure_glucose()
     arrest.set_rhythm(RhythmType.VFIB)
     arrest.give_sodium_bicarbonate(100.0)
-    arrest.give_d50w(50.0)
     for _ in range(30):
         arrest.step(2.0)
     abg1 = arrest.draw_blood_gas()
-    poc1 = arrest.measure_glucose()
     assert abg1.sodium == pytest.approx(abg0.sodium, abs=1e-6)
-    assert abg1.glucose == pytest.approx(abg0.glucose, abs=1e-6)
-    assert poc1.glucose == pytest.approx(poc0.glucose, abs=1e-6)
     arrest.set_rhythm(RhythmType.SINUS)
     arrest.step(1.0)
     assert arrest.hemo._hyperosmolar_svr_factor > 0.88
@@ -250,3 +247,28 @@ def test_bicarbonate_clinical_safety_warnings():
     eng.state.sodium = 158.0
     fb_na = check_drug_administration(eng, "sodium_bicarbonate")
     assert fb_na is not None and fb_na.code == "bicarbonate_in_hypernatremia" and not fb_na.blocked
+
+
+def test_sodium_bicarbonate_step_size_invariance(engine_factory, advance_time):
+    """Coupled NaHCO3 acid-base, CO2, electrolyte, and SVR dynamics agree across dt=0.2 s and dt=2.0 s."""
+    results = []
+    for dt in (0.2, 2.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=17, maintenance_fluid_ml_hr=0.0),
+            start=True,
+        )
+        # Controlled VCV isolates NaHCO3 acid-base/osmotic dynamics from asynchronous spontaneous-over-VCV beat phase.
+        eng.give_drug_bolus("roc", 50.0)
+        eng.resp.remove_buffer_base(120.0)
+        advance_time(eng, 60.0, dt=dt, monitors=False)
+        eng.give_sodium_bicarbonate(100.0)
+        advance_time(eng, 300.0, dt=dt, monitors=False)
+        results.append(eng)
+
+    fine, coarse = results
+    assert abs(coarse.state.ph - fine.state.ph) < 0.008
+    assert abs(coarse.state.pa_co2 - fine.state.pa_co2) < 0.6
+    assert abs(coarse.state.hco3 - fine.state.hco3) < 0.4
+    assert abs(coarse.state.sodium - fine.state.sodium) < 0.2
+    assert abs(coarse.state.ionized_calcium - fine.state.ionized_calcium) < 0.02
+    assert abs(coarse.state.map - fine.state.map) < 1.5

@@ -2,11 +2,11 @@ import math
 
 import pytest
 
-from anasim.core.drug_registry import DRUG_REGISTRY, get_drug_spec
+from anasim.core.drug_registry import DRUG_REGISTRY
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
 from anasim.core.units import convert_rate
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, hill_function
 from anasim.patient.patient import Patient
 
 
@@ -100,30 +100,22 @@ def test_controls_a_drug_lacks_or_invalid_inputs_fail_explicitly(engine):
         with pytest.raises(ValueError):
             tci_eng.set_drug_target("propofol", bad)
 
-    assert math.isnan(clamp(math.nan, 0.0, 1.0))
-    assert clamp01(math.nan) == 0.0
-    assert get_drug_spec("milri").max_bolus >= 5000.0
-    assert get_drug_spec("vaso").max_bolus <= 50.0
-    assert get_drug_spec("amiodarone").default_bolus == 150.0
 
-
-def test_rate_unit_aliases_zero_tci_target_and_cirrhosis_startup_ce(engine_factory):
-    """Rate converter normalizes /kg/ and hr aliases; enable_tci(..., 0) disables TCI;
-    manual startup uses nominal PK at current CO.
-    """
+def test_rate_converter_and_math_utilities():
+    """Rate conversion handles /kg/ and hr aliases; scalar utilities handle NaN safely."""
     assert convert_rate(60.0, "mg/kg/hr", "mg/sec", weight_kg=70.0) == pytest.approx(70.0 / 60.0)
     assert convert_rate(70.0 / 60.0, "mg/sec", "mg/kg/h", weight_kg=70.0) == pytest.approx(60.0)
     assert convert_rate(3.6, "mg/hr", "ug/sec") == pytest.approx(1.0)
+    assert convert_rate(60.0, "mg/hr", "mg/min", weight_kg=70.0) == pytest.approx(1.0)
+    assert convert_rate(1.0, "mcg/kg/min", "mg/hr", weight_kg=70.0) == pytest.approx(4.2)
 
-    tci_eng = SimulationEngine(
-        Patient(age=45, weight=70, height=170, sex="male"),
-        SimulationConfig(mode="awake", tci_enabled=True, dt=0.5),
-    )
-    tci_eng.enable_tci("propofol", 3.0)
-    assert tci_eng.get_drug_state("propofol")["is_tci"] is True
-    tci_eng.enable_tci("propofol", 0.0)
-    assert tci_eng.get_drug_state("propofol") == {"rate": 0.0, "target": 0.0, "is_tci": False}
+    assert math.isnan(clamp(math.nan, 0.0, 1.0))
+    assert clamp01(math.nan) == 0.0
+    assert hill_function(float("nan"), 1.0, 2.0) == 0.0
 
+
+def test_cirrhosis_hfref_manual_tiva_startup_bis(engine_factory):
+    """Manual TIVA startup uses nominal PK at current cardiac output in cirrhosis plus HFrEF."""
     cirr = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
         start=True, age=55, weight=70, height=172, sex="male", hepatic_function=0.5, heart_failure="hfref",

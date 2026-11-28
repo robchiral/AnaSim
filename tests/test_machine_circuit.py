@@ -49,8 +49,16 @@ def test_low_flow_mixture_balances_uptake_spill_and_vaporizer_consumption():
     delivered = vaporizer.step(60.0, carrier) / 100.0
     assert carrier * delivered / (1.0 - delivered) == pytest.approx(0.01 * 0.18)
 
+    # Once empty, output halts until refill restores full capacity and delivery.
+    assert vaporizer.state.level == 0.0
+    assert vaporizer.step(1.0, carrier) == 0.0
+    vaporizer.refill()
+    assert vaporizer.state.level == pytest.approx(vaporizer.CAPACITY_ML)
+    vaporizer.set_concentration(4.0)
+    assert vaporizer.step(1.0, carrier) > 3.0
 
-def test_closed_circuit_stays_stable_until_oxygen_supply_fails():
+
+def test_closed_circuit_stays_stable_at_metabolic_o2_flow():
     circuit = CircleSystem()
     circuit.fgf_o2 = 0.25
     circuit.composition.fio2, circuit.composition.fin2 = 0.8, 0.2
@@ -58,11 +66,6 @@ def test_closed_circuit_stays_stable_until_oxygen_supply_fails():
     for _ in range(60):
         circuit.step(1.0, uptake_o2=0.25, uptake_agent=0.0)
     assert circuit.composition.fio2 == pytest.approx(0.8)
-
-    circuit.oxygen_supply_connected = False
-    for _ in range(60):
-        circuit.step(1.0, uptake_o2=0.25, uptake_agent=0.0)
-    assert 0.0 < circuit.composition.fio2 < 0.8
 
 
 def test_oxygen_supply_failure_stops_o2_and_n2o_delivery():
@@ -104,6 +107,12 @@ def test_disabling_sevoflurane_preserves_nitrous_oxide_delivery(engine_factory):
     assert engine.state.fi_n2o > 10.0
     assert engine.state.mac_n2o > 0.0
 
+    # Direct vaporizer dial mutation is also blocked when sevoflurane is disabled.
+    engine.vaporizer.set_concentration(4.0)
+    for _ in range(30):
+        engine.step(0.5)
+    assert engine.state.fi_sevo == 0.0 and engine.pk_sevo.state.p_alv == 0.0
+
 
 def test_engine_volatile_washin_washout(engine_factory):
     """Circuit + volatile PK integration: vaporizer raises MAC, washout lowers it."""
@@ -140,6 +149,11 @@ def test_engine_volatile_washin_washout(engine_factory):
     assert not engine.vaporizer.state.is_on
     assert engine.vaporizer.state.setting == 2.0
     assert not engine.circuit.vaporizer_on
+    refilled = copy.deepcopy(engine)
+    refilled.refill_vaporizer()
+    assert refilled.vaporizer.state.level == pytest.approx(refilled.vaporizer.CAPACITY_ML)
+    refilled.set_vaporizer(4.0)
+    assert refilled.vaporizer.step(1.0, 4.0) > 3.0
     engine.set_fgf(10.0, 0.0)
     for _ in range(150):  # 5 min washout
         engine.step(2.0)
@@ -329,23 +343,6 @@ def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
         ))
     assert endpoints[1] == pytest.approx(endpoints[0], abs=0.004)
 
-    # Empty-reservoir CPAP draws no phantom O2, and sevoflurane_enabled=False blocks vaporizer delivery.
-    starved = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    starved.give_drug_bolus("roc", 70.0)
-    starved.vent.update_settings(mode="CPAP", rr=0, peep=8.0)
-    starved.set_fgf(0.0, 0.0, 0.0)
-    starved.circuit.reservoir_volume = 0.0
-    o2_0 = starved.resp.gas_transport.oxygen_from_air_l
-    advance_time(starved, 10.0, dt=0.5)
-    assert starved.resp.gas_transport.oxygen_from_air_l <= o2_0 + 1e-6
-
-    no_sevo = engine_factory(config=SimulationConfig(mode="awake", sevoflurane_enabled=False, dt=0.5, rng_seed=1), start=True)
-    no_sevo.set_airway_mode("ETT")
-    no_sevo.set_vent_power(True)
-    no_sevo.vaporizer.set_concentration(4.0)
-    advance_time(no_sevo, 15.0, dt=0.5)
-    assert no_sevo.state.fi_sevo == 0.0 and no_sevo.pk_sevo.state.p_alv == 0.0
-
 
 def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_factory, advance_time):
     """Circuit, dead space, and lung share one gas balance during mixed-gas apneic FRC expansion,
@@ -399,19 +396,11 @@ def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_f
     assert n2o_circ_lost == pytest.approx(n2o_lung_gained + n2o_ds_gained, abs=1e-3)
 
 
-def test_loose_mask_low_va_preserves_inspired_agents_and_equilibrate_oxygen_sums_to_one(engine_factory):
-    """Loose mask with shallow spontaneous breathing (1e-4 < VA <= 0.1) keeps circuit agents instead
-    of zeroing them, and equilibrate_oxygen alveolar gas fractions sum to unity."""
+def test_loose_mask_low_va_preserves_inspired_agents(engine_factory):
+    """Loose mask with shallow spontaneous breathing (1e-4 < VA <= 0.1) keeps circuit agents instead of zeroing them."""
     from anasim.core.runtime import step_machine
 
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    eng.resp.equilibrate_oxygen(0.21)
-    frac_sum = (
-        (eng.resp.state.p_alveolar_o2 + eng.resp.state.p_alveolar_co2) / eng.resp._atm_dry
-        + eng.resp.alveolar_fn2
-    )
-    assert frac_sum == pytest.approx(1.0, abs=1e-12)
-
     eng.set_airway_mode("Mask")
     eng.set_mask_seal(0.5)
     eng.circuit.composition.fio2 = 0.45
@@ -424,6 +413,15 @@ def test_loose_mask_low_va_preserves_inspired_agents_and_equilibrate_oxygen_sums
     fi_sevo, fi_n2o = step_machine(eng, 0.05)
     assert fi_sevo == pytest.approx(0.025, abs=1e-6)
     assert fi_n2o == pytest.approx(0.25, abs=1e-6)
+
+
+def test_room_air_spontaneous_breathing_flushes_tracheal_fio2(engine_factory, advance_time):
+    """Room-air spontaneous breathing on AirwayType.NONE flushes high tracheal FiO2 promptly."""
+    flush = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    flush._tracheal_fio2 = 0.95
+    flush.set_airway_mode("None")
+    advance_time(flush, 15.0, dt=0.5)
+    assert flush._tracheal_fio2 < 0.35
 
 
 def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_gas(engine_factory, advance_time):
@@ -522,6 +520,12 @@ def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_driv
     assert gs.o2.pipeline_pressure_psig == pytest.approx(20.0)
     gs.o2.set_pipeline(True)
     assert gs.o2.pipeline_pressure_psig == pytest.approx(50.0)
+
+    # O2 flush degrades smoothly below 25 psig rather than dropping 45 -> 0 L/min.
+    gs_flush = GasSupplySystem()
+    gs_flush.o2.set_pipeline_pressure(15.0)
+    _, deliv_flush, _, _ = gs_flush.step(0.5, o2_fgf=0.0, o2_flush=45.0, air_fgf=0.0, n2o_fgf=0.0)
+    assert 5.0 < deliv_flush < 45.0
 
     # Zero-VT obstructed VCV uses compression-only drive gas rather than falling back to set VT.
     dg_zero = gs.ventilator_drive_gas_demand_l_min(

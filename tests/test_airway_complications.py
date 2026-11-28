@@ -114,11 +114,11 @@ def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory):
 
 
 def test_residual_and_near_recovered_block_increase_sedated_collapse_while_preserving_awake_patency(
-    engine_factory,
+    engine_factory, advance_time,
 ):
-    """Herbstreit 2009: resting awake ventilation persists at TOF 0.8 while sedated
-    collapse increases; at normalized TOF 0.98 closing-pressure reserve remains 16%
-    below baseline.
+    """Herbstreit 2009: moderate awake block (TOF 40-85%) preserves patency whereas
+    severe awake block (TOF < 10%) obstructs, and sedated collapse increases through
+    TOF 0.98 (closing-pressure reserve remains 16% below baseline).
     """
     awake = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True), start=True)
     awake.set_continuous_fluid_rate(0.0)
@@ -129,6 +129,14 @@ def test_residual_and_near_recovered_block_increase_sedated_collapse_while_prese
         awake.step(2.0)
     assert 40.0 < awake.state.tof < 85.0
     assert awake.state.airway_obstruction == 0.0
+
+    severe_awake = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    severe_awake.set_airway_mode("Mask")
+    severe_awake.give_drug_bolus("rocuronium", 25.0)
+    advance_time(severe_awake, 240.0, dt=1.0)
+    assert severe_awake.state.tof < 10.0
+    assert severe_awake.state.loc < 0.05
+    assert severe_awake.state.airway_obstruction > 0.3
 
     control = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True), start=True)
     control.set_continuous_fluid_rate(0.0)
@@ -451,10 +459,8 @@ def test_psv_bronchospasm_reduces_va_and_mask_leak_entrainment_scales_smoothly(e
     assert starved.state.va < 0.5
 
 
-def test_succinylcholine_preserves_apneic_oxygenation_and_severe_awake_block_obstructs(
-    engine_factory, advance_time
-):
-    """Succinylcholine does not seal the airway airtight; severe awake TOF < 10% causes obstruction."""
+def test_succinylcholine_preserves_apneic_oxygenation(engine_factory, advance_time):
+    """Succinylcholine does not seal the airway airtight during apneic oxygenation."""
     sux = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
         start=True, weight=115.0, height=170.0,
@@ -467,14 +473,6 @@ def test_succinylcholine_preserves_apneic_oxygenation_and_severe_awake_block_obs
     advance_time(sux, 180.0, dt=1.0)
     assert sux.airway_status.patency >= 0.10
     assert sux.state.sao2 > 95.0
-
-    awake_roc = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    awake_roc.set_airway_mode("Mask")
-    awake_roc.give_drug_bolus("rocuronium", 25.0)
-    advance_time(awake_roc, 240.0, dt=1.0)
-    assert awake_roc.state.tof < 10.0
-    assert awake_roc.state.loc < 0.05
-    assert awake_roc.state.airway_obstruction > 0.3
 
 
 def test_succinylcholine_laryngospasm_relief_is_dose_responsive(engine_factory, advance_time):
@@ -494,3 +492,46 @@ def test_succinylcholine_laryngospasm_relief_is_dose_responsive(engine_factory, 
         times[dose_mg] = relieved_t
     assert times[50.0] is not None
     assert times[10.0] is None or times[50.0] < times[10.0]
+
+
+def test_obstructed_breathing_aeration_and_oxygenation_dt_parity(engine_factory, advance_time):
+    """Obstructed breathing maintains dt=0.05 vs dt=0.5 s aeration.frc and PaO2 parity."""
+    obstr_pao2 = {}
+    obstr_frc = {}
+    for dt in (0.05, 0.5):
+        obs = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
+        obs.set_airway_obstruction(0.85)
+        advance_time(obs, 90.0, dt=dt)
+        obstr_pao2[dt] = obs.state.pao2
+        obstr_frc[dt] = obs.aeration.frc
+    assert abs(obstr_pao2[0.05] - obstr_pao2[0.5]) < 1.5
+    assert abs(obstr_frc[0.05] - obstr_frc[0.5]) < 0.08
+
+
+def test_dead_drive_gas_does_not_splint_obstructed_mask_airway(engine_factory, advance_time):
+    """Dead ventilator drive gas does not splint an obstructed mask airway or deliver positive pressure."""
+    dead_v = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    dead_v.set_ventilator_drive_gas("o2_only")
+    dead_v.set_oxygen_supply_connected(False)
+    dead_v.set_airway_mode("Mask")
+    advance_time(dead_v, 10.0, dt=0.5)
+    assert dead_v.state.mv < 0.5
+    assert dead_v.state.paw_peak < 1.0
+    assert dead_v.state.airway_obstruction > 0.30
+
+
+def test_asystole_cannot_trigger_laryngospasm(engine_factory, advance_time):
+    """Airway stimulation provokes laryngospasm in sinus rhythm but not in established asystole."""
+    sinus = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    sinus.set_airway_mode("Mask")
+    sinus.start_disturbance("stim_intubation_pulse")
+    advance_time(sinus, 10.0, dt=0.2)
+    assert sinus.laryngospasm_severity > 0.5
+
+    arrest = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    arrest.set_airway_mode("Mask")
+    arrest.set_rhythm("ASYSTOLE")
+    advance_time(arrest, 30.0, dt=1.0)
+    arrest.start_disturbance("stim_intubation_pulse")
+    advance_time(arrest, 10.0, dt=0.2)
+    assert arrest.laryngospasm_severity < 0.05

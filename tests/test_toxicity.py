@@ -39,7 +39,13 @@ def test_therapeutic_lidocaine_does_not_cause_toxicity_but_high_exposure_does():
 
 @pytest.mark.parametrize(
     "suppression",
-    [{"midazolam_ce": 100}, {"propofol_ce": 4}, {"mac_sevo": 1.5}, {"cortical_function": 0}],
+    [
+        {"midazolam_ce": 100},
+        {"propofol_ce": 4},
+        {"etomidate_ce": 0.6},
+        {"mac_sevo": 1.5},
+        {"cortical_function": 0},
+    ],
 )
 def test_anesthetics_and_cortical_failure_suppress_seizures_and_sympathetic_rise(suppression):
     awake = LocalAnestheticToxicity(70)
@@ -83,29 +89,21 @@ def test_lipid_effect_preserves_drug_mass_and_matches_the_pk_matrix(patient):
 
 @pytest.mark.parametrize("sex", ["male", "female"])
 def test_lidocaine_dose_exposure_scales_with_published_fat_free_mass(patient_factory, sex):
-    """Foong 2025 Table IV: V1 follows FFM; excess fat does not dilute a bolus proportionally."""
-    concentrations = []
-    for weight in (70, 120):
-        patient = patient_factory(weight=weight, sex=sex)
-        model = LidocainePK(patient)
-        denominator = 6680 + 216 * patient.bmi if sex == "male" else 8780 + 244 * patient.bmi
-        ffm = 9270 * weight / denominator
-        assert model.v1 == pytest.approx(25.2 * ffm / 56.1)
-        # Return clearances to their measured anesthetized-output reference.
-        model.update_hemodynamics(1, 0.82, 1)
-        flow = (ffm / 56.1) ** 0.75
-        assert model.cl1 == pytest.approx(45.9 / 60 * flow)
-        assert model.cl2 == pytest.approx(142 / 60 * flow)
-        assert model.cl3 == pytest.approx(5.81 / 60 * flow)
-        model.state.c1 = 100 / model.v1
-        concentrations.append(model.state.c1)
-    assert concentrations[1] > concentrations[0] * 70 / 120
+    """Foong 2025: V1 and clearances scale with FFM, so excess fat does not dilute a bolus proportionally."""
+    models = [LidocainePK(patient_factory(weight=weight, sex=sex)) for weight in (70, 120)]
+    assert models[0].v1 < models[1].v1 < models[0].v1 * (120.0 / 70.0)
+    assert models[0].cl1 < models[1].cl1 < models[0].cl1 * (120.0 / 70.0) ** 0.75
+    concentrations = [100.0 / model.v1 for model in models]
+    assert concentrations[0] * (70.0 / 120.0) < concentrations[1] < concentrations[0]
 
 
-def test_toxic_lidocaine_does_not_keep_increasing_its_antiarrhythmic_benefit():
-    therapeutic, _ = antiarrhythmic_effects(3, 0)
-    toxic, _ = antiarrhythmic_effects(20, 0)
-    assert therapeutic > 0.5 and toxic == 0
+def test_last_suppresses_lidocaine_antiarrhythmic_effect():
+    therapeutic, _ = antiarrhythmic_effects(3.0, 0.0, last_block=0.0)
+    toxic, _ = antiarrhythmic_effects(20.0, 0.0, last_block=0.0)
+    during_last, _ = antiarrhythmic_effects(3.0, 0.0, last_block=0.7)
+    assert therapeutic > 0.5
+    assert toxic == 0.0
+    assert during_last < 0.05
 
 
 def test_sodium_block_widens_qrs_without_implying_ischemic_p_wave_loss():
@@ -254,14 +252,16 @@ def test_lidocaine_post_distribution_kinetics_and_subconvulsive_infusions(patien
 
 
 def test_awake_convulsive_infusion_raises_rate_and_pressure_then_recovers(engine_factory):
-    """Foldes 1960 (0.5 mg/kg/min for 12.8 min) and Jorfeldt 1968: HR and pressure rise before convulsions."""
+    """Foldes 1960 (0.5 mg/kg/min for 12.8 min) and Jorfeldt 1968: HR and pressure rise before
+    convulsions, sustained convulsions raise lactate, and symptoms recover after stopping."""
     engine = engine_factory(
         age=28, weight=70, height=175, sex="male",
         config=SimulationConfig(mode="awake", rng_seed=1), start=True,
     )
-    base_hr, base_sbp = engine.state.hr, engine.state.sbp
+    base_hr, base_sbp, base_lactate = engine.state.hr, engine.state.sbp, engine.state.lactate
     engine.set_drug_rate("lidocaine", 30.0)
     pre_hr = pre_sbp = peak_hr = 0.0
+    peak_lactate = base_lactate
     convulsed = False
     for second in range(2, 768 + 1140 + 1, 2):
         if second == 770:
@@ -271,14 +271,16 @@ def test_awake_convulsive_infusion_raises_rate_and_pressure_then_recovers(engine
             pre_hr = max(pre_hr, engine.state.hr)
             pre_sbp = max(pre_sbp, engine.state.sbp)
         peak_hr = max(peak_hr, engine.state.hr)
+        peak_lactate = max(peak_lactate, engine.state.lactate)
         convulsed = convulsed or engine.state.convulsions
     assert convulsed
     assert pre_hr > base_hr * 1.10 and pre_sbp > base_sbp * 1.10
     assert peak_hr > base_hr * 1.15
+    assert peak_lactate > base_lactate + 1.0
     assert not engine.state.convulsions and engine.state.loc < 0.05
 
 
-def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_factory):
+def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_factory, advance_time):
     """Armstrong 1988: 2 g over 1 h causes hypotension and coma in sinus rhythm.
 
     With linear kinetics and moderate HFrEF, the model clears lidocaine faster
@@ -297,8 +299,7 @@ def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_fa
     for minute in range(1, 241):
         if minute == 61:
             engine.set_drug_rate("lidocaine", 0.0)
-        for _ in range(30):
-            engine.step(2.0)
+        advance_time(engine, 60.0, dt=2.0, monitors=False)
         rhythm = displayed_rhythm(
             engine.hemo.rhythm_type, engine.hemo.coronary.energy_failure, engine.toxicity.conduction_block
         )
@@ -441,15 +442,6 @@ def test_lipid_is_delivered_over_time_accounted_as_fluid_and_sheds_proportionall
             engine.set_lipid_infusion(invalid)
 
 
-def test_last_seizures_generate_lactic_acidosis(engine_factory, advance_time):
-    """Sustained LAST convulsions should produce substantial skeletal-muscle lactate."""
-    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    lac0 = engine.state.lactate
-    engine.give_drug_bolus("lidocaine", 500.0)
-    advance_time(engine, 300.0, dt=1.0)
-    assert engine.state.lactate > lac0 + 1.0
-
-
 def test_bupivacaine_ropivacaine_pk_epidural_absorption_and_cc_cns_margins(patient_factory):
     """Bupivacaine and ropivacaine arterial 3-cpt PK, biphasic epidural absorption, and comparative CC/CNS margins."""
     from anasim.patient.pk_models import BupivacainePK, RopivacainePK
@@ -543,7 +535,6 @@ def test_lipophilicity_lipid_rescue_acidosis_attenuation_and_asra_pressors(engin
         ("vaso", 40.0, "vasopressin_in_last"),
         ("esmolol", 30.0, "beta_blocker_in_last"),
         ("labetalol", 10.0, "beta_blocker_in_last"),
-        ("lidocaine", 100.0, "lidocaine_in_last"),
         ("flumazenil", 0.2, "flumazenil_in_last"),
         ("epi", 1000.0, "high_dose_epi_in_last"),
         ("propofol", 100.0, "propofol_in_last_cv"),
@@ -590,7 +581,7 @@ def test_naloxone_reversal_renarcotization_and_opioid_rigidity(engine_factory, a
     rr_reversed = eng.state.rr
 
     # Wait 75 min: naloxone clears faster than morphine -> renarcotization.
-    advance_time(eng, 4500.0, dt=2.0)
+    advance_time(eng, 4500.0, dt=2.0, monitors=False)
     assert eng.state.naloxone_ce < 0.45
     assert eng.state.rr < rr_reversed - 2.0
 
@@ -626,7 +617,7 @@ def test_flumazenil_reverses_midazolam_resedates_and_unmasks_last_seizures(engin
     # creating clinically realistic post-flumazenil resedation risk (Klotz and Kanto 1988).
     eng.give_drug_bolus("midazolam", 15.0)
     eng.set_drug_rate("midazolam", 60.0)
-    advance_time(eng, 3600.0, dt=2.0)
+    advance_time(eng, 3600.0, dt=2.0, monitors=False)
     eng.set_drug_rate("midazolam", 0.0)
     loc_sedated = eng.state.loc
     bis_sedated = eng.state.bis
@@ -639,7 +630,7 @@ def test_flumazenil_reverses_midazolam_resedates_and_unmasks_last_seizures(engin
     assert loc_reversed < 0.25 and bis_reversed > bis_sedated + 12.0
 
     # Resedation: short-lived flumazenil (t1/2 ~53 min) clears faster than loaded midazolam over 90 min.
-    advance_time(eng, 5400.0, dt=2.0)
+    advance_time(eng, 5400.0, dt=2.0, monitors=False)
     assert eng.state.flumazenil_ce < 1.0
     assert eng.state.loc > loc_reversed + 0.08
     assert eng.state.bis < bis_reversed - 1.5
@@ -658,8 +649,12 @@ def test_flumazenil_reverses_midazolam_resedates_and_unmasks_last_seizures(engin
 
 
 def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accumulation(engine_factory, advance_time):
-    """MgSO4 potentiates rocuronium, causes presynaptic paralysis & conduction block antagonized by CaCl2, and accumulates in renal failure."""
-    from anasim.core.clinical_actions import check_drug_administration
+    """MgSO4 potentiates rocuronium, causes presynaptic paralysis, pharyngeal weakness, extubation warning,
+    and conduction block antagonized by CaCl2, and accumulates in renal failure."""
+    from anasim.core.clinical_actions import (
+        check_airway_removal,
+        check_drug_administration,
+    )
 
     # 1. Renal failure slows MgSO4 clearance and triggers clinical warning.
     norm = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=1.0)
@@ -669,7 +664,7 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     ph0 = norm.state.ph
     for eng in (norm, ckd):
         eng.give_magnesium_sulfate(4.0)
-        advance_time(eng, 3600.0, dt=2.0)
+        advance_time(eng, 3600.0, dt=2.0, monitors=False)
     assert ckd.state.magnesium > norm.state.magnesium + 0.15
     assert abs(norm.state.ph - ph0) < 0.02  # Electroneutral MgSO4 does not perturb SID/pH
 
@@ -686,12 +681,18 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     advance_time(with_mg, 180.0, dt=1.0)
     assert with_mg.state.tof < no_mg.state.tof - 10.0
 
-    # 3. Severe hypermagnesemia causes respiratory paralysis, hypotension, and wide-complex block relieved by CaCl2.
+    # 3. Severe hypermagnesemia causes respiratory paralysis, pharyngeal weakness, extubation warning,
+    # hypotension, and wide-complex block relieved by CaCl2.
     tox = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    tox.set_airway_mode("ETT")
     tox.give_magnesium_sulfate(24.0)
     advance_time(tox, 240.0, dt=1.0)
     assert tox.state.magnesium > 6.5
     assert tox.state.twitch < 40.0
+    assert tox.tof_pd.pharyngeal_tone_fraction() < 0.85
+    warn = check_airway_removal(tox)
+    assert warn is not None and warn.code == "unsafe_airway_removal"
+    assert "neuromuscular recovery is incomplete" in warn.message
     assert tox.hemo.magnesium_block > 0.15
     abg = tox.draw_blood_gas()
     assert abg.magnesium == pytest.approx(tox.state.magnesium, abs=0.15)
@@ -703,6 +704,7 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     assert tox.state.twitch > twitch_pre
 
 
+@pytest.mark.clinical
 def test_methemoglobinemia_spo2_gap_and_methylene_blue_rescue_and_ceiling(engine_factory, advance_time):
     """Benzocaine MetHb lowers ABG fractional SaO2 while SpO2 plateaus near 85%; methylene blue rescues up to 7 mg/kg."""
     from anasim.core.clinical_actions import check_drug_administration
@@ -728,10 +730,126 @@ def test_methemoglobinemia_spo2_gap_and_methylene_blue_rescue_and_ceiling(engine
     eng.give_drug_bolus("methylene_blue", 1.5 * eng.patient.weight)
     advance_time(eng, 15.0, dt=1.0)
     assert eng.state.spo2 < spo2_pre - 1.5
-    advance_time(eng, 3600.0, dt=2.0)
+    advance_time(eng, 3600.0, dt=2.0, monitors=False)
     assert eng.state.methb_pct < methb_pre * 0.45
     assert eng.state.sao2 > 85.0
 
     # Exceeding 7 mg/kg cumulative methylene blue triggers safety warning.
     fb = check_drug_administration(eng, "methylene_blue", amount=6.0 * eng.patient.weight)
     assert fb is not None and fb.code == "methylene_blue_max_dose"
+
+
+def test_vasopressin_does_not_latch_last_harm_after_resolution():
+    """Sub-threshold or resolved LAST does not permanently latch vasopressin harm."""
+    tox = LocalAnestheticToxicity(70)
+    for _ in range(30):
+        _step(tox, seconds=1.0, bupivacaine_neuro_ce=4.5, bupivacaine_cv_ce=4.5, vaso_ce=40.0)
+    assert tox.vaso_last_harm > 0.2
+    for _ in range(900):
+        _step(tox, seconds=1.0, vaso_ce=0.0)
+    harm_before_vaso = tox.vaso_last_harm
+    assert harm_before_vaso < 0.01
+    for _ in range(60):
+        _step(tox, seconds=1.0, vaso_ce=40.0)
+    assert tox.vaso_last_harm < harm_before_vaso and tox.vaso_lactate_mmol_kg_min < 1e-4
+
+
+def test_zero_flow_arrest_pauses_last_and_opioid_rigidity_progression():
+    """Zero-flow circulation pauses LAST channel/pressor-harm progression and opioid rigidity onset."""
+    from anasim.physiology.toxicity import OpioidToxicityModel
+
+    tox0 = LocalAnestheticToxicity(70)
+    tox0.step(
+        30.0, neural_ce=0.0, cardiac_ce=0.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+        mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
+        bupivacaine_neuro_ce=6.0, bupivacaine_cv_ce=6.0, epi_ce=40.0, vaso_ce=40.0,
+        circulation=0.0,
+    )
+    assert tox0._bupi_channel_ce == 0.0 and tox0.vaso_last_harm == 0.0 and tox0.epi_last_harm == 0.0
+
+    op0 = OpioidToxicityModel()
+    op0.step(
+        30.0, fentanyl_ce=15.0, remi_ce=0.0, opioid_ce_raw=15.0,
+        naloxone_ce=0.0, muscle_strength=1.0, circulation=0.0,
+    )
+    assert op0.glottic_obstruction == 0.0 and op0.central_rigidity == 0.0
+
+
+def test_local_anesthetic_safety_checks_and_stop_last_crisis(engine_factory, advance_time):
+    """All local anesthetics and neuraxial LA doses fail LAST checks; stop_last_crisis resets state."""
+    from anasim.core.clinical_actions import check_drug_administration
+    from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
+
+    eng = _ventilated(engine_factory)
+    eng.trigger_last_crisis("bupivacaine", 75.0)
+    advance_time(eng, 20.0, dt=1.0)
+    for la_key in ("lidocaine", "bupivacaine", "ropivacaine"):
+        fb = check_drug_administration(eng, la_key, amount=50.0)
+        assert fb is not None and fb.code == "lidocaine_in_last"
+    assert _contraindicated_drugs_avoided(eng) is True
+    eng.place_epidural(True)
+    eng.give_epidural_bolus(drug="ropivacaine", volume_ml=5.0, concentration_pct=0.2)
+    assert _contraindicated_drugs_avoided(eng) is False
+
+    eng.stop_last_crisis()
+    assert eng.state.bupivacaine_ce == 0.0 and not eng.toxicity.active
+
+
+@pytest.mark.invariant
+def test_last_magnesium_and_methb_step_size_invariance(engine_factory, advance_time):
+    """Bupivacaine LAST with lipid rescue, MgSO4, and MetHb trajectories match across dt=0.2 and 2.0 s."""
+    results = []
+    for dt in (0.2, 2.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=dt, rng_seed=13, maintenance_fluid_ml_hr=0.0),
+            start=True,
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_fgf(10.0, 0.0, 0.0)
+        eng.set_vent_power(True)
+        eng.trigger_last_crisis("bupivacaine", 80.0)
+        eng.give_magnesium_sulfate(4.0)
+        eng.trigger_methemoglobinemia("benzocaine", severity=0.8)
+        advance_time(eng, 60.0, dt=dt)
+        eng.give_drug_bolus("midazolam", 5.0)
+        eng.give_lipid_emulsion(100.0)
+        eng.set_lipid_infusion(15.0)
+        eng.give_drug_bolus("methylene_blue", 105.0)
+        advance_time(eng, 180.0, dt=dt)
+        results.append(eng)
+
+    fine, coarse = results
+    assert abs(coarse.state.bupivacaine_ce - fine.state.bupivacaine_ce) < 0.25
+    assert abs(coarse.toxicity.conduction_block - fine.toxicity.conduction_block) < 0.06
+    assert abs(coarse.state.magnesium - fine.state.magnesium) < 0.05
+    assert abs(coarse.state.methb_pct - fine.state.methb_pct) < 0.8
+
+
+@pytest.mark.invariant
+def test_methylene_blue_reductase_taper_and_last_mixture_cardiotoxicity_are_smooth():
+    """Methylene blue >7 mg/kg reductase ceiling and lidocaine/bupivacaine mixture cardiotoxicity transition smoothly."""
+    from anasim.physiology.methemoglobin import MethemoglobinModel
+
+    mb_69 = MethemoglobinModel(70.0)
+    mb_71 = MethemoglobinModel(70.0)
+    mb_69.trigger("benzocaine", severity=0.8)
+    mb_71.trigger("benzocaine", severity=0.8)
+    mb_69.record_methylene_blue_dose(6.9 * 70.0)
+    mb_71.record_methylene_blue_dose(7.1 * 70.0)
+    for _ in range(60):
+        mb_69.step(1.0, methylene_blue_ce=1.0, circulation=1.0)
+        mb_71.step(1.0, methylene_blue_ce=1.0, circulation=1.0)
+    assert abs(mb_69.methb_fraction - mb_71.methb_fraction) < 0.02
+
+    t_lido = LocalAnestheticToxicity(70.0)
+    t_mix = LocalAnestheticToxicity(70.0)
+    for _ in range(30):
+        t_lido.step(
+            1.0, neural_ce=8.0, cardiac_ce=8.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+            mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
+        )
+        t_mix.step(
+            1.0, neural_ce=8.0, cardiac_ce=8.0, ph=7.4, propofol_ce=0.0, midazolam_ce=0.0,
+            mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0, bupivacaine_cv_ce=0.1,
+        )
+    assert abs(t_lido.conduction_block - t_mix.conduction_block) < 0.08

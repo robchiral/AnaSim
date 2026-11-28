@@ -52,6 +52,7 @@ from anasim.patient.pk_models import (
     HeparinPK,
     NorepinephrinePK,
     ProtaminePK,
+    SuccinylcholinePK,
     _EpiduralAbsorptionPK,
     _lean_weight_kg,
     janmahasatian_ffm,
@@ -65,7 +66,12 @@ from anasim.physiology.airway_crisis import (
 )
 from anasim.physiology.arrhythmia import ArrhythmiaModel, antiarrhythmic_effects
 from anasim.physiology.cerebral import CerebralModel
-from anasim.physiology.coagulation import ACTResult, CoagPanelResult, CoagulationModel
+from anasim.physiology.coagulation import (
+    ACTResult,
+    CoagPanelResult,
+    CoagulationModel,
+    ROTEMResult,
+)
 from anasim.physiology.disturbances import Disturbances
 from anasim.physiology.embolism import PulmonaryEmbolismModel
 from anasim.physiology.events import SeverityRamp
@@ -74,7 +80,11 @@ from anasim.physiology.fluid_balance import (
     PRBC_STORAGE_DAYS_RANGE,
 )
 from anasim.physiology.glucose import GlucoseModel, GlucoseResult
-from anasim.physiology.hemodynamics import MAX_HEMATOCRIT, HemodynamicModel
+from anasim.physiology.hemodynamics import (
+    BLOOD_VOLUME_MIN,
+    MAX_HEMATOCRIT,
+    HemodynamicModel,
+)
 from anasim.physiology.lactate import LactateModel
 from anasim.physiology.lung import LungAeration
 from anasim.physiology.malignant_hyperthermia import (
@@ -135,6 +145,7 @@ from .action_log import (
     ACTION_OXYGEN_SUPPLY,
     ACTION_PACING,
     ACTION_POSITION,
+    ACTION_ROTEM,
     ACTION_SHOCK,
     ACTION_VAPORIZER,
     ACTION_VENTILATION,
@@ -275,6 +286,7 @@ class SimulationEngine(DrugControllerMixin):
         self.arrhythmias = ArrhythmiaModel(np.random.default_rng(None if seed is None else [seed, 2]))
 
         self._pulseless_s = 0.0
+        self._last_rosc_time = -math.inf
         self.compressions_started_at: float | None = None
         self.defibrillator = Defibrillator()
         self._last_shock_feedback: ActionFeedback | None = None
@@ -286,6 +298,7 @@ class SimulationEngine(DrugControllerMixin):
     def initialize_state(self):
         """Seed the public state from the initialized subsystems."""
         self._step_gas = None
+        self._last_rosc_time = -math.inf
         self.magnesium_infused_g = 0.0
         self._tox_ph = None
         self._last_crisis_pending = False
@@ -473,6 +486,7 @@ class SimulationEngine(DrugControllerMixin):
         self.blood_gases: list[BloodGasResult] = []
         self.acts: list[ACTResult] = []
         self.coag_panels: list[CoagPanelResult] = []
+        self.rotems: list[ROTEMResult] = []
         self.glucoses: list[GlucoseResult] = []
         self.state.nibp_interval_sec = self.nibp.interval
 
@@ -594,6 +608,10 @@ class SimulationEngine(DrugControllerMixin):
         """Queue a crystalloid bolus at 150 mL/min."""
         self._queue_infusion(volume_ml, self.fluid_infusion_rate_ml_min, hematocrit=0.0)
 
+    def give_plasmalyte(self, volume_ml: float = 500.0):
+        """Queue Plasma-Lyte A / 148 (acetate/gluconate balanced crystalloid) at the crystalloid rate."""
+        self._queue_infusion(volume_ml, self.fluid_infusion_rate_ml_min, hematocrit=0.0, label="plasmalyte")
+
     def give_saline(self, volume_ml: float):
         """Queue 0.9% saline at the crystalloid infusion rate."""
         self._queue_infusion(volume_ml, self.fluid_infusion_rate_ml_min, hematocrit=0.0, label="saline")
@@ -618,11 +636,7 @@ class SimulationEngine(DrugControllerMixin):
         circulation = self.hemo.circulation_fraction()
         fluids = self.hemo.fluids
         fluids.give_calcium_chloride(dose * 0.0068, circulation=circulation, bolus_push_s=90.0)
-        self.state.ionized_calcium = float(
-            fluids.arterial_ionized_calcium(self.resp.state.ph_37)
-            if fluids._circulation <= 0.02
-            else fluids.ionized_calcium(self.resp.state.ph_37)
-        )
+        self.state.ionized_calcium = float(fluids.arterial_ionized_calcium(self.resp.state.ph_37))
         self.actions.record(self.state.time, ACTION_DRUG_BOLUS, label="calcium_chloride", amount=dose)
 
     def give_magnesium_sulfate(self, grams: float):
@@ -633,9 +647,7 @@ class SimulationEngine(DrugControllerMixin):
         circulation = self.hemo.circulation_fraction()
         fluids = self.hemo.fluids
         fluids.give_magnesium_sulfate(dose_g * 4.05729, circulation=circulation, bolus_push_s=120.0)
-        self.state.magnesium = float(
-            fluids.arterial_magnesium if fluids._circulation <= 0.02 else fluids.serum_magnesium()
-        )
+        self.state.magnesium = float(fluids.arterial_magnesium)
         self.actions.record(self.state.time, ACTION_DRUG_BOLUS, label="magnesium_sulfate", amount=dose_g)
 
     def set_magnesium_infusion(self, g_hr: float):
@@ -770,6 +782,10 @@ class SimulationEngine(DrugControllerMixin):
         model.state.c1 += dose / model.v1
         if spec.key == "succinylcholine":
             self._last_succinylcholine_time = self.state.time
+        elif spec.key == "neostigmine":
+            sux_pk = self.pk["succinylcholine"]
+            if isinstance(sux_pk, SuccinylcholinePK):
+                sux_pk.update_neostigmine(model.state.c1, model.state.ce_nmj)
         if spec.key in ("heparin", "protamine"):
             circ = self.hemo.circulation_fraction()
             was_prot_rxn = self.event_active("protamine_reaction")
@@ -789,6 +805,7 @@ class SimulationEngine(DrugControllerMixin):
                 circulation=circ,
                 ionized_calcium_mmol_l=self.hemo.fluids.ionized_calcium(self.resp.state.ph_37),
                 plasma_volume_ml=self.hemo.fluids.plasma_l * 1000.0,
+                blood_volume_ml=self.hemo.blood_volume,
                 cpb_active=self.extracorporeal.is_cpb,
             )
             if not was_prot_rxn and self.event_active("protamine_reaction"):
@@ -888,6 +905,12 @@ class SimulationEngine(DrugControllerMixin):
         self.aeration.chest_wall_stiffness = 1.0
         self.aeration.pleural_collapse = 0.0
         self.aeration.crisis_shunt = 0.0
+        self.aeration.extra_shunt = 0.0
+        self.thermal.extra_heat_w = 0.0
+        self.bronchospasm_manual = 0.0
+        self.resp_mech.bronchospasm = 0.0
+        self.aeration.bronchospasm = 0.0
+        self.state.bronchospasm = 0.0
         self.stop_protamine_reaction()
         self.coagulation.reaction_severity = 0.0
         self.coagulation.state.protamine_svr_factor = 1.0
@@ -1141,6 +1164,8 @@ class SimulationEngine(DrugControllerMixin):
         self.state.convulsions = False
         self.hemo.sodium_block = 0.0
         self.hemo.toxic_contractility_loss = 0.0
+        self._pk_hemo_scale_cache = None
+        runtime_core.update_pk_covariates(self, self.state.co)
         projection_core.sync_pk_state(self)
         self.hemo.invalidate_state_cache()
         self._sync_cardiac_state()
@@ -1186,7 +1211,9 @@ class SimulationEngine(DrugControllerMixin):
     ) -> None:
         """Set continuous epidural infusion rate (mL/hr)."""
         rate = bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
-        conc = bounded_number("epidural concentration", concentration_pct, 0.05, 0.5, unit="%")
+        drug_norm = str(drug).strip().lower()
+        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
+        conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         self.neuraxial.set_epidural_infusion(rate, drug=drug, concentration_pct=conc)
         self._sync_neuraxial_state()
         self.actions.record(
@@ -1222,6 +1249,10 @@ class SimulationEngine(DrugControllerMixin):
         if self.event_active("high_spinal"):
             self._log_event("high_spinal", False)
         self.neuraxial.clear()
+        for key in ("bupivacaine", "ropivacaine", "lidocaine"):
+            la_pk = self.pk[key]
+            if isinstance(la_pk, _EpiduralAbsorptionPK):
+                la_pk.clear_epidural_depot()
         self.hemo._neuraxial_svr_factor = 1.0
         self.hemo._neuraxial_venous_pool_frac = 0.0
         self.hemo._neuraxial_symp_vasc_block = 0.0
@@ -1438,8 +1469,10 @@ class SimulationEngine(DrugControllerMixin):
         return feedback
 
     def set_oral_airway(self, placed: bool) -> ActionFeedback | None:
-        """Insert or remove an oropharyngeal airway (OPA) for mask ventilation."""
+        """Insert or remove an oropharyngeal airway (OPA) for mask or unsupported airway patency."""
         placed = bool(placed)
+        if placed and self.state.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA):
+            raise ValueError("Oropharyngeal airway cannot be placed with an invasive or supraglottic airway")
         if placed and not self.airway_crisis.oral_airway:
             feedback = check_oral_airway(self)
             if feedback is not None and feedback.blocked:
@@ -1455,6 +1488,8 @@ class SimulationEngine(DrugControllerMixin):
     def set_two_hand_mask(self, active: bool) -> None:
         """Enable or disable two-handed jaw-thrust mask ventilation (Joffe 2010)."""
         active = bool(active)
+        if active and self.state.airway_mode != AirwayType.MASK:
+            raise ValueError("Two-handed jaw thrust requires facemask airway mode")
         if self.airway_crisis.two_hand_mask != active:
             self.airway_crisis.two_hand_mask = active
             self.state.two_hand_mask = active
@@ -1535,9 +1570,10 @@ class SimulationEngine(DrugControllerMixin):
                     and projection_core.extubation_tolerance(self) < 0.65
                 ):
                     self._extubation_stimulus_until = self.state.time + 25.0
-        if previous_mode == AirwayType.MASK and self.state.airway_mode != AirwayType.MASK:
+        if self.state.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA):
             if self.airway_crisis.oral_airway:
                 self.set_oral_airway(False)
+        if self.state.airway_mode != AirwayType.MASK:
             if self.airway_crisis.two_hand_mask:
                 self.set_two_hand_mask(False)
         self.actions.record(
@@ -1597,26 +1633,19 @@ class SimulationEngine(DrugControllerMixin):
             self.hemo._cpb_reservoir_ml = 0.0
         self.hemo.invalidate_state_cache()
         self._sync_cardiac_state()
-        runtime_core.update_pk_covariates(self, self.hemo.state.co)
         fluids = self.hemo.fluids
-        if fluids._circulation <= 0.02:
-            self.state.sodium = float(fluids.arterial_sodium)
-            self.state.potassium = float(fluids.arterial_potassium)
-            self.state.chloride = float(fluids.arterial_chloride)
-            self.state.ionized_calcium = float(fluids.arterial_ionized_calcium(self.resp.state.ph_37))
-            self.state.magnesium = float(fluids.arterial_magnesium)
-            self.state.glucose = float(self.glucose.arterial_glucose_mg_dl)
-        else:
-            self.state.sodium = float(fluids.concentration("sodium"))
-            self.state.potassium = float(fluids.concentration("potassium"))
-            self.state.chloride = float(fluids.concentration("chloride"))
-            self.state.ionized_calcium = float(fluids.ionized_calcium(self.resp.state.ph_37))
-            self.state.magnesium = float(fluids.serum_magnesium())
-            self.state.glucose = float(self.glucose.live_glucose_mg_dl)
+        self.state.sodium = float(fluids.arterial_sodium)
+        self.state.potassium = float(fluids.arterial_potassium)
+        self.state.chloride = float(fluids.arterial_chloride)
+        self.state.ionized_calcium = float(fluids.arterial_ionized_calcium(self.resp.state.ph_37))
+        self.state.magnesium = float(fluids.arterial_magnesium)
+        self.state.glucose = float(self.glucose.arterial_glucose_mg_dl)
         self.state.methb_pct = float(100.0 * self.methemoglobin.arterial_methb_fraction)
-        self.state.albumin_g_l = float(fluids.plasma_albumin_g_l)
-        self.state.phosphate = float(fluids.concentration("phosphate"))
-        self.state.lactate = float(self.lactate.concentration)
+        self.state.albumin_g_l = float(fluids.arterial_plasma_albumin_g_l)
+        self.state.phosphate = float(fluids.arterial_phosphate)
+        self.state.lactate = float(self.lactate.arterial_concentration)
+        self.state.acetate = float(fluids.arterial_acetate)
+        self.state.gluconate = float(fluids.arterial_gluconate)
         projection_core.project_extracorporeal(self)
 
     @staticmethod
@@ -1624,7 +1653,9 @@ class SimulationEngine(DrugControllerMixin):
         norm = str(label).strip().lower()
         if norm == "albumin":
             return "colloid"
-        if norm not in ("crystalloid", "saline", "colloid", "blood"):
+        if norm in ("plasma_lyte", "plasma-lyte", "plasmalyte_148", "plasmalyte_a"):
+            return "plasmalyte"
+        if norm not in ("crystalloid", "plasmalyte", "saline", "colloid", "blood"):
             raise ValueError(f"Unknown circuit prime fluid: {label!r}")
         return norm
 
@@ -1655,6 +1686,39 @@ class SimulationEngine(DrugControllerMixin):
         st.post_oxy_po2 = float(r.p_arterial_o2)
         st.post_oxy_so2 = float(r.sao2)
 
+    def _apply_closed_circuit_drainage_limit(self) -> None:
+        ecmo = self.extracorporeal
+        if ecmo.is_active and not ecmo.is_cpb:
+            ecmo.apply_closed_circuit_drainage_limit(
+                self.hemo._calc_stressed_volume(), self.hemo.patient_blood_volume, BLOOD_VOLUME_MIN,
+            )
+
+    def _sync_coagulation_now(self) -> None:
+        hep_pk = self.pk["heparin"]
+        prot_pk = self.pk["protamine"]
+        assert isinstance(hep_pk, HeparinPK) and isinstance(prot_pk, ProtaminePK)
+        self.coagulation.step(
+            0.0,
+            hep_pk,
+            prot_pk,
+            temp_c=self.state.temp_c,
+            ph=self.resp.state.ph_37,
+            hematocrit=self.hemo.get_hematocrit(),
+            baseline_hct=self.hemo.baseline_hct,
+            circulation=self.hemo.circulation_fraction(),
+            ionized_calcium_mmol_l=self.hemo.fluids.ionized_calcium(self.resp.state.ph_37),
+            plasma_volume_ml=self.hemo.fluids.plasma_l * 1000.0,
+            blood_volume_ml=self.hemo.blood_volume,
+            cpb_active=self.extracorporeal.is_cpb,
+        )
+        coag_st = self.coagulation.state
+        self.state.heparin_u_ml = float(coag_st.heparin_u_ml)
+        self.state.protamine_ug_ml = float(coag_st.protamine_ug_ml)
+        self.state.act_s = float(coag_st.act_s)
+        self.state.fibrinogen_g_l = float(coag_st.fibrinogen_g_l)
+        self.state.platelets_10e9_l = float(coag_st.platelets_10e9_l)
+        self.state.inr = float(coag_st.inr)
+
     def _refresh_extracorporeal_line_pressures(self) -> None:
         hct = self.hemo.get_hematocrit()
         visc = math.exp(2.2 * (hct - 0.41)) * (1.0 + 0.025 * max(0.0, 37.0 - self.state.temp_c))
@@ -1678,6 +1742,11 @@ class SimulationEngine(DrugControllerMixin):
                 label=prime_label,
                 suppress_tde=True,
             )
+            self.lactate.sync_volume_and_infusion(
+                self.hemo.fluids.lactate_volume_l,
+                self.hemo.fluids.consume_lactate_loss_l(),
+                self.hemo.fluids.infused_l_lactate_mmol,
+            )
             self.coagulation.record_hemodilution(
                 before_pv,
                 self.hemo.fluids.plasma_l * 1000.0,
@@ -1687,10 +1756,6 @@ class SimulationEngine(DrugControllerMixin):
                 ph=self.resp.state.ph_37,
                 ionized_calcium_mmol_l=self.hemo.fluids.ionized_calcium(self.resp.state.ph_37),
             )
-            coag_st = self.coagulation.state
-            self.state.fibrinogen_g_l = float(coag_st.fibrinogen_g_l)
-            self.state.platelets_10e9_l = float(coag_st.platelets_10e9_l)
-            self.state.inr = float(coag_st.inr)
             is_blood = prime_label == "blood" or prime_hematocrit > 0.0
             st = self.extracorporeal.state
             if st.heater_cooler_on:
@@ -1698,6 +1763,7 @@ class SimulationEngine(DrugControllerMixin):
             else:
                 prime_temp = 37.0 if self.state.fluid_warmer else (6.0 if is_blood else 21.0)
             self.thermal.add_fluid_heat_j(prime_ml, prime_temp, self.state.temp_c, is_blood=is_blood)
+        self._apply_closed_circuit_drainage_limit()
         if self.extracorporeal._last_pass is None:
             self._seed_extracorporeal_gases()
         self._refresh_extracorporeal_line_pressures()
@@ -1705,6 +1771,7 @@ class SimulationEngine(DrugControllerMixin):
             self.state.alarms.pop("ReservoirLow", None)
             self.state.alarms.pop("CSPressure", None)
         self._sync_extracorporeal_state()
+        self._sync_coagulation_now()
         self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label=action_label, amount=blood_flow_l_min)
 
     def start_vv_ecmo(
@@ -1713,6 +1780,7 @@ class SimulationEngine(DrugControllerMixin):
         blood_flow_l_min: float = 4.0,
         sweep_gas_l_min: float = 4.0,
         sweep_fio2: float = 1.0,
+        sweep_sevo_percent: float = 0.0,
         cannulation: CannulationType | str = CannulationType.FEM_JUG,
         membrane_type: MembraneType | str = MembraneType.PMP,
         membrane_area_m2: float | None = None,
@@ -1732,6 +1800,7 @@ class SimulationEngine(DrugControllerMixin):
             blood_flow_l_min=blood_flow_l_min,
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
+            sweep_sevo_percent=sweep_sevo_percent,
             cannulation=cannulation,
             membrane_type=membrane_type,
             membrane_area_m2=membrane_area_m2,
@@ -1749,6 +1818,7 @@ class SimulationEngine(DrugControllerMixin):
         blood_flow_l_min: float = 4.0,
         sweep_gas_l_min: float = 4.0,
         sweep_fio2: float = 1.0,
+        sweep_sevo_percent: float = 0.0,
         cannulation: CannulationType | str = CannulationType.PERIPHERAL_FEM,
         membrane_type: MembraneType | str = MembraneType.PMP,
         membrane_area_m2: float | None = None,
@@ -1770,6 +1840,7 @@ class SimulationEngine(DrugControllerMixin):
             blood_flow_l_min=blood_flow_l_min,
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
+            sweep_sevo_percent=sweep_sevo_percent,
             cannulation=cannulation,
             membrane_type=membrane_type,
             membrane_area_m2=membrane_area_m2,
@@ -1853,6 +1924,7 @@ class SimulationEngine(DrugControllerMixin):
 
     def set_ecmo_flow(self, l_min: float) -> None:
         self.extracorporeal.set_blood_flow(l_min)
+        self._apply_closed_circuit_drainage_limit()
         self._refresh_extracorporeal_line_pressures()
         self._sync_extracorporeal_state()
         self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label="flow", amount=l_min)
@@ -1901,6 +1973,7 @@ class SimulationEngine(DrugControllerMixin):
     ) -> None:
         """Set arterial and/or venous extracorporeal cannula sizes (French)."""
         self.extracorporeal.set_cannula_sizes(arterial_fr=arterial_fr, venous_fr=venous_fr)
+        self._apply_closed_circuit_drainage_limit()
         self._refresh_extracorporeal_line_pressures()
         self._sync_extracorporeal_state()
 
@@ -1911,7 +1984,8 @@ class SimulationEngine(DrugControllerMixin):
         had_breakthrough = cpg.breakthrough
         last_proto = cpg.last_protocol_used or cpg.protocol
         self.extracorporeal.set_aortic_cross_clamp(clamped)
-        if was_clamped and not clamped and had_protocol_cpg:
+        reperfusing = self.extracorporeal.state.blood_flow_l_min > 0.2
+        if was_clamped and not clamped and had_protocol_cpg and reperfusing:
             _, _, silent = runtime_core.myocardial_substrate(self)
             if not silent:
                 # Spontaneous sinus return vs reperfusion VF on cross-clamp release (Ad 2018:
@@ -1925,7 +1999,7 @@ class SimulationEngine(DrugControllerMixin):
                     p_vf = min(0.85, p_vf + 0.12)
                 if self._shock_rng.random() < p_vf:
                     self.hemo.rhythm_type = RhythmType.VFIB
-                elif self.hemo.rhythm_type == RhythmType.ASYSTOLE:
+                else:
                     self.hemo.rhythm_type = RhythmType.SINUS
         self._sync_extracorporeal_state()
         self.actions.record(
@@ -2009,6 +2083,11 @@ class SimulationEngine(DrugControllerMixin):
         self.hemo.add_volume(actual_vol, hematocrit=hct, retention_fraction=1.0, label=norm_kind, suppress_tde=True)
         added_bv = max(0.0, self.hemo.blood_volume - before_bv)
         if added_bv > 0.0:
+            self.lactate.sync_volume_and_infusion(
+                self.hemo.fluids.lactate_volume_l,
+                self.hemo.fluids.consume_lactate_loss_l(),
+                self.hemo.fluids.infused_l_lactate_mmol,
+            )
             self.coagulation.record_hemodilution(
                 before_pv,
                 self.hemo.fluids.plasma_l * 1000.0,
@@ -2018,16 +2097,13 @@ class SimulationEngine(DrugControllerMixin):
                 ph=self.resp.state.ph_37,
                 ionized_calcium_mmol_l=self.hemo.fluids.ionized_calcium(self.resp.state.ph_37),
             )
-            coag_st = self.coagulation.state
-            self.state.fibrinogen_g_l = float(coag_st.fibrinogen_g_l)
-            self.state.platelets_10e9_l = float(coag_st.platelets_10e9_l)
-            self.state.inr = float(coag_st.inr)
             is_blood = norm_kind == "blood" or hct > 0.0
             fluid_temp = 37.0 if self.state.fluid_warmer else (6.0 if is_blood else 21.0)
             self.thermal.add_fluid_heat_j(added_bv, fluid_temp, self.state.temp_c, is_blood=is_blood)
         st.reservoir_volume_ml = min(cfg.cpb_reservoir_max_ml, st.reservoir_volume_ml + added_bv)
         st.reservoir_low_alarm = st.reservoir_volume_ml < cfg.cpb_reservoir_low_ml
         self._sync_extracorporeal_state()
+        self._sync_coagulation_now()
         self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label=f"reservoir_{kind}", amount=added_bv)
         return added_bv
 
@@ -2079,6 +2155,12 @@ class SimulationEngine(DrugControllerMixin):
         self.hemo.post_shock_asystole = self.arrhythmias.post_shock_asystole
         self._sync_pacemaker()
         hemo_state = self.hemo.state
+        circ = self.hemo.circulation_fraction(hemo_state.co)
+        self.hemo.fluids.sync_circulation(circ, ph=self.resp.state.ph_37)
+        self.glucose.sync_circulation(circ, self.hemo.fluids)
+        self.lactate.sync_circulation(circ)
+        self.methemoglobin.sync_circulation(circ)
+        runtime_core.update_pk_covariates(self, hemo_state.co)
         projection_core.project_hemodynamics(self, hemo_state)
         sbp, dbp = projection_core.reference_arterial_pressures(self, hemo_state)
         self.state.sbp = float(max(sbp, self.state.map))
@@ -2368,6 +2450,7 @@ class SimulationEngine(DrugControllerMixin):
             oxygen_content,
             po2_and_sat_from_content,
             temperature_o2_solubility,
+            temperature_pco2_scale,
         )
 
         site_norm = str(site).strip().lower()
@@ -2386,10 +2469,14 @@ class SimulationEngine(DrugControllerMixin):
         abg_be = float(state.base_excess)
         abg_fio2 = (
             float(st.sweep_fio2)
-            if (ecmo.is_arterial_support and not self.vent.is_on and st.cannulation is CannulationType.CENTRAL)
+            if (
+                ecmo.is_arterial_support
+                and st.cannulation is CannulationType.CENTRAL
+                and (not self.vent.is_on or st.aortic_cross_clamp or self.hemo.state.pulmonary_flow <= 1e-4)
+            )
             else float(state.fio2)
         )
-        is_venous_site = site_norm == "pre_oxy"
+        is_venous_site = site_norm in ("pre_oxy", "post_oxy")
         hb_sample = float(
             self.hemo.hb_conc if (is_venous_site or fluids._circulation >= 0.99) else self.resp._arterial_hb
         )
@@ -2397,6 +2484,12 @@ class SimulationEngine(DrugControllerMixin):
             self.methemoglobin.methb_fraction if is_venous_site else self.methemoglobin.arterial_methb_fraction
         )
         temp_c = float(state.temp_c)
+        ph_stat_report = (
+            ecmo.is_cpb
+            and st.blood_gas_strategy is BloodGasManagement.PH_STAT
+            and abs(temp_c - 37.0) > 1e-3
+        )
+        report_temp_c = temp_c if ph_stat_report else 37.0
 
         def _warm_po2_and_sat_to_37(
             po2_invivo: float, ph_37: float, pco2_37: float, sat_invivo_pct: float,
@@ -2415,6 +2508,8 @@ class SimulationEngine(DrugControllerMixin):
             )
             return float(po2_37), float(sat_37 * 100.0 * (1.0 - methb_sample))
 
+        invivo_po2_override = float(self.resp.state.p_arterial_o2)
+        invivo_sat_override = float(self.resp.state.sao2)
         if ecmo.is_active:
             peripheral_va = ecmo.is_arterial_support and st.cannulation is CannulationType.PERIPHERAL_FEM
             last_pass = ecmo._last_pass
@@ -2436,17 +2531,32 @@ class SimulationEngine(DrugControllerMixin):
                     st.pre_oxy_po2, st.pre_oxy_so2, float(st.sweep_fio2),
                 )
             elif site_norm == "post_oxy":
+                seeded_post = (
+                    abs(st.post_oxy_po2 - st.pre_oxy_po2) > 1e-6
+                    or abs(st.post_oxy_so2 - st.pre_oxy_so2) > 1e-6
+                )
+                fallback_idx = 1 if seeded_post else 2
                 site_values = (
-                    last_pass.ph_out_37 if last_pass is not None else self.resp._blood_ph[2],
-                    last_pass.pco2_out_37 if last_pass is not None else self.resp._blood_pressures[2],
+                    last_pass.ph_out_37 if last_pass is not None else self.resp._blood_ph[fallback_idx],
+                    last_pass.pco2_out_37 if last_pass is not None else self.resp._blood_pressures[fallback_idx],
                     st.post_oxy_po2, st.post_oxy_so2, float(st.sweep_fio2),
                 )
             if site_values is not None:
                 ph_37, pco2_37, po2_invivo, sat_invivo, abg_fio2 = site_values
                 abg_ph, abg_paco2 = float(ph_37), float(pco2_37)
+                invivo_po2_override, invivo_sat_override = float(po2_invivo), float(sat_invivo)
                 abg_pao2, abg_sao2 = _warm_po2_and_sat_to_37(po2_invivo, abg_ph, abg_paco2, sat_invivo)
                 abg_hco3 = float(plasma_bicarbonate(abg_ph, abg_paco2))
                 abg_be = float(standard_base_excess(abg_ph, abg_hco3))
+
+        abg_ph_37 = abg_ph
+        if ph_stat_report:
+            # pH-stat temperature correction reports pH, PaCO2, and PaO2 at patient core temp
+            # while preserving temperature-independent standard base excess and HCO3.
+            abg_ph = float(abg_ph_37 + 0.0147 * (37.0 - temp_c))
+            abg_paco2 = float(abg_paco2 * temperature_pco2_scale(temp_c))
+            abg_pao2 = float(invivo_po2_override)
+            abg_sao2 = float(invivo_sat_override)
 
         result = BloodGasResult(
             drawn_at=state.time, ph=abg_ph, pa_co2=abg_paco2, pao2=abg_pao2,
@@ -2455,14 +2565,15 @@ class SimulationEngine(DrugControllerMixin):
             sodium=float(fluids.concentration("sodium") if is_venous_site else fluids.arterial_sodium),
             potassium=float(fluids.concentration("potassium") if is_venous_site else fluids.arterial_potassium),
             chloride=float(fluids.concentration("chloride") if is_venous_site else fluids.arterial_chloride),
-            ionized_calcium=float(fluids.ionized_calcium(abg_ph) if is_venous_site else fluids.arterial_ionized_calcium(abg_ph)),
+            ionized_calcium=float(fluids.ionized_calcium(abg_ph_37) if is_venous_site else fluids.arterial_ionized_calcium(abg_ph_37)),
             sao2=abg_sao2,
             hb=hb_sample,
             fio2=abg_fio2,
             site=site_norm,
-            glucose=float(self.glucose.state.glucose_mg_dl if is_venous_site else self.glucose.arterial_glucose_mg_dl),
+            glucose=float(self.glucose.live_glucose_mg_dl if is_venous_site else self.glucose.arterial_glucose_mg_dl),
             magnesium=float(fluids.serum_magnesium() if is_venous_site else fluids.arterial_magnesium),
             methb_pct=float(100.0 * methb_sample),
+            report_temp_c=float(report_temp_c),
         )
         self.blood_gases.append(result)
         self.actions.record(state.time, ACTION_BLOOD_GAS, label=site_norm)
@@ -2487,6 +2598,17 @@ class SimulationEngine(DrugControllerMixin):
         )
         self.coag_panels.append(result)
         self.actions.record(self.state.time, ACTION_COAG_PANEL, amount=result.inr)
+        return result
+
+    def measure_rotem(self) -> ROTEMResult:
+        """Draw a whole-blood ROTEM panel (EXTEM, INTEM, HEPTEM, FIBTEM, APTEM); results post after 90 s."""
+        result = self.coagulation.compute_rotem(
+            drawn_at=self.state.time,
+            ph=float(self.resp.state.ph_37),
+            thrombolysis_level=float(self.embolism._thrombolysis_bleed_level),
+        )
+        self.rotems.append(result)
+        self.actions.record(self.state.time, ACTION_ROTEM, amount=result.extem.a10_mm)
         return result
 
     def measure_glucose(self) -> GlucoseResult:

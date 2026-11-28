@@ -224,14 +224,18 @@ class CardiacPacemaker:
             electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB)
         ) else max(0.0, float(intrinsic_hr))
 
-        inhibit_margin = 2.0 if self.status.captured else -1e-6
+        tc_discomfort = self.route == "transcutaneous" and self._smoothed_discomfort > 0.05
+        if self.status.captured:
+            inhibit_margin = 5.0 if tc_discomfort else 2.0
+        else:
+            inhibit_margin = -3.0 if tc_discomfort else -1e-6
         inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 
         can_capture_chamber = (
             not electrically_silent
-            and intrinsic_rhythm != RhythmType.VFIB
-            and not (mode == "aai" and intrinsic_rhythm == RhythmType.AFIB)
+            and intrinsic_rhythm not in (RhythmType.VFIB, RhythmType.VTACH, RhythmType.SVT)
+            and not (mode == "aai" and intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE))
         )
         suprathreshold = delivering_spikes and self.output_ma >= threshold
         # Demand modes use the sensing margin above; asynchronous modes overdrive-capture
@@ -243,7 +247,7 @@ class CardiacPacemaker:
         doo_overdrive = (
             mode == "doo"
             and captured
-            and intrinsic_rhythm != RhythmType.AFIB
+            and intrinsic_rhythm == RhythmType.SINUS
             and self.rate_bpm >= eff_intrinsic_hr + 10.0
         )
         async_competition = bool(

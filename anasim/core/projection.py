@@ -564,9 +564,10 @@ def _succinylcholine_phase2_exposure(engine: SimulationEngine) -> float:
 def nmba_twitch_fraction(engine: SimulationEngine) -> float:
     """Remaining peripheral T1 twitch fraction from neuromuscular blockers alone."""
     s = engine.state
+    neo_ce_for_roc = 0.0 if (s.succinylcholine_ce > 0.05 and s.roc_ce <= 1e-9) else None
     roc_t1 = (
-        1.0 - engine.tof_pd.twitch_block(s.roc_ce, s.mac_sevo, s.mac_n2o)
-        if (s.roc_ce > 1e-9 or s.neostigmine_ce > 1e-9)
+        1.0 - engine.tof_pd.twitch_block(s.roc_ce, s.mac_sevo, s.mac_n2o, neostigmine_ce=neo_ce_for_roc)
+        if (s.roc_ce > 1e-9 or (s.neostigmine_ce > 1e-9 and neo_ce_for_roc is None))
         else 1.0
     )
     sux_t1 = succinylcholine_twitch_fraction(s.succinylcholine_ce) if s.succinylcholine_ce > 0.0 else 1.0
@@ -674,9 +675,7 @@ def sync_pk_state(engine: SimulationEngine) -> None:
     state.platelets_10e9_l = float(coag_state.platelets_10e9_l)
     state.inr = float(coag_state.inr)
     fluids = engine.hemo.fluids
-    state.rbc_23dpg_fraction = float(
-        fluids.arterial_rbc_23dpg_fraction if fluids._circulation <= 0.02 else fluids.rbc_23dpg_fraction
-    )
+    state.rbc_23dpg_fraction = float(fluids.arterial_rbc_23dpg_fraction)
     state.insulin_mu_l = float(engine.glucose.state.insulin_mu_l)
     morphine_pk = engine.pk["morphine"]
     m6g_excess = morphine_pk.m6g_excess_ce if isinstance(morphine_pk, MorphinePK) else 0.0
@@ -718,9 +717,12 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
     engine.tof_pd.effective_magnesium_mmol_l = float(engine.hemo.effective_magnesium)
     exposure = _succinylcholine_phase2_exposure(engine)
     phase2_fade = succinylcholine_phase2_tof_fraction(exposure) if exposure > 32.0 else 1.0
+    neo_ce_for_roc = 0.0 if (s.succinylcholine_ce > 0.05 and s.roc_ce <= 1e-9) else None
     roc_tof = (
-        engine.tof_pd.compute_tof_from_ce(s.roc_ce, s.mac_sevo, s.mac_n2o)
-        if (s.roc_ce > 1e-9 or s.neostigmine_ce > 1e-9)
+        engine.tof_pd.compute_tof_from_ce(
+            s.roc_ce, s.mac_sevo, s.mac_n2o, neostigmine_ce=neo_ce_for_roc,
+        )
+        if (s.roc_ce > 1e-9 or (s.neostigmine_ce > 1e-9 and neo_ce_for_roc is None))
         else 100.0
     )
     s.tof = float(roc_tof * phase2_fade)
@@ -915,26 +917,18 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.ph = float(resp_state.ph)
     state.hco3 = float(resp_state.hco3)
     state.base_excess = float(resp_state.base_excess)
-    state.lactate = float(engine.lactate.concentration)
+    state.lactate = float(engine.lactate.arterial_concentration)
     fluids = engine.hemo.fluids
-    if fluids._circulation <= 0.02:
-        state.sodium = fluids.arterial_sodium
-        state.potassium = fluids.arterial_potassium
-        state.chloride = fluids.arterial_chloride
-        state.ionized_calcium = fluids.arterial_ionized_calcium(resp_state.ph_37)
-        state.magnesium = float(fluids.arterial_magnesium)
-        state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
-        state.albumin_g_l = float(fluids.arterial_plasma_albumin_g_l)
-        state.phosphate = float(fluids.arterial_phosphate)
-    else:
-        state.sodium = fluids.concentration("sodium")
-        state.potassium = fluids.concentration("potassium")
-        state.chloride = fluids.concentration("chloride")
-        state.ionized_calcium = fluids.ionized_calcium(resp_state.ph_37)
-        state.magnesium = float(fluids.serum_magnesium())
-        state.glucose = float(engine.glucose.state.glucose_mg_dl)
-        state.albumin_g_l = fluids.plasma_albumin_g_l
-        state.phosphate = fluids.concentration("phosphate")
+    state.acetate = float(fluids.arterial_acetate)
+    state.gluconate = float(fluids.arterial_gluconate)
+    state.sodium = float(fluids.arterial_sodium)
+    state.potassium = float(fluids.arterial_potassium)
+    state.chloride = float(fluids.arterial_chloride)
+    state.ionized_calcium = float(fluids.arterial_ionized_calcium(resp_state.ph_37))
+    state.magnesium = float(fluids.arterial_magnesium)
+    state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
+    state.albumin_g_l = float(fluids.arterial_plasma_albumin_g_l)
+    state.phosphate = float(fluids.arterial_phosphate)
     state.methb_pct = float(100.0 * engine.methemoglobin.arterial_methb_fraction)
     state.insulin_mu_l = float(engine.glucose.state.insulin_mu_l)
     state.alveolar_co2 = float(resp_state.p_alveolar_co2)
@@ -1512,6 +1506,7 @@ def step_coronary_from_state(
         aortic_cross_clamp=aortic_cross_clamp,
         cardioplegia_arrest=cardioplegia_arrest,
         cardioplegia_protection=cpg_prot,
+        cardioplegia_infusing=bool(ecmo.is_cpb and ecmo.state.cardioplegia_active_infusion),
         temp_c=coronary_temp,
     )
     after = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
