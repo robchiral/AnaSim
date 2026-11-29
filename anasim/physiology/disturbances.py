@@ -111,11 +111,10 @@ class Disturbances:
 
         if dist_profile is None:
             return
-        try:
-            self.spec = PROFILE_SPECS[dist_profile]
-        except KeyError as exc:
+        if not isinstance(dist_profile, str) or dist_profile not in PROFILE_SPECS:
             choices = ", ".join(PROFILE_SPECS)
-            raise ValueError(f"dist_profile must be one of {choices} or None") from exc
+            raise ValueError(f"dist_profile must be one of {choices} or None")
+        self.spec = PROFILE_SPECS[dist_profile]
         pts = self.spec.points
         self._times = tuple(float(row[0]) for row in pts)
         self._rows = tuple((float(row[1]), float(row[2]), float(row[3]), float(row[4])) for row in pts)

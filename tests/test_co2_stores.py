@@ -172,7 +172,7 @@ def test_base_excess_keeps_patient_reference_through_hemodilution(patient_factor
 
 
 def test_preceding_hypocapnia_and_prolonged_apnea_depend_on_stored_co2(patient):
-    """Gentz 1998 and Eger 1961 used brief and sustained preceding hyperventilation."""
+    """Gentz 1998 and Eger and Severinghaus 1961 used brief and sustained preceding hyperventilation."""
     first_minutes = []
     for preparation in (0, 600, 4200):
         model, settings = _controlled(patient)

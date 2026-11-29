@@ -27,8 +27,16 @@ def temperature_o2_solubility(temp_c: float) -> float:
 
 
 def temperature_p50(temp_c: float) -> float:
-    """Dash 2016 Eq. 9d; pH, PCO2, and 2,3-DPG held at reference values."""
-    delta = temp_c - 37.0
+    """Dash 2016 Eq. 9d above 10 °C, with a positive C1 exponential tail below 10 °C."""
+    if not math.isfinite(temp_c):
+        raise ValueError("temp_c must be finite")
+    if temp_c < 10.0:
+        # At 10 °C (delta = -27): P50 = 4.9007 mmHg, dP50/dT = 0.6873 mmHg/°C.
+        p50_10 = 26.8 + (-27.0) * (1.435 + (-27.0) * (0.04163 + (-27.0) * 0.000686))
+        slope_10 = 1.435 + (-27.0) * (2.0 * 0.04163 + 3.0 * (-27.0) * 0.000686)
+        exponent = max(-50.0, (slope_10 / p50_10) * (temp_c - 10.0))
+        return max(0.5, p50_10 * math.exp(exponent))
+    delta = min(temp_c, 45.0) - 37.0
     return 26.8 + delta * (1.435 + delta * (0.04163 + delta * 0.000686))
 
 
@@ -48,9 +56,12 @@ def acid_base_p50(
     Internal chemistry tracks 37 °C alpha-stat pH and PCO2; converting to
     in-vivo pH and PCO2 applies the Bohr/CO2 shifts consistently with
     temperature-dependent P50. Dash uses pH_RBC = 0.795 pH_plasma + 1.357.
-    2,3-DPG depletion (dpg_fraction < 1.0, e.g. stored PRBCs in Bennett-Guerrero 2007)
-    left-shifts P50 by up to 28% (Dash 2016 Eq. 9c), and Fe3+ heme oxidation
-    (methb_fraction > 0) further left-shifts P50 via allosteric heme coupling.
+    Human whole-blood alkaline Bohr shift saturates near pH 6.4 (P50 ~70 mmHg
+    at 37 °C, unchanged down to pH 6.0 and PCO2 30->90 mmHg; Refsum 1997), so
+    pH and PCO2 inputs are bounded to prevent polynomial divergence beyond the
+    Dash 2016 fit range. 2,3-DPG depletion (dpg_fraction < 1.0, Bennett-Guerrero
+    2007) left-shifts P50 by up to 28% (Dash 2016 Eq. 9c), and Fe3+ heme
+    oxidation (methb_fraction > 0) further left-shifts P50 via allosteric coupling.
     """
     if at_37:
         ph, pco2, t_p50 = ph_37, pco2_37, 26.8
@@ -59,8 +70,10 @@ def acid_base_p50(
         ph = ph_37 + 0.0147 * (37.0 - temp_c)
         pco2 = pco2_37 * scale
         t_p50 = temperature_p50(temp_c) if temp_p50 is None else temp_p50
-    delta_ph = 0.795 * (ph - 7.4)
-    delta_co2 = pco2 - 40.0
+    ph_eff = clamp(ph, 6.4, 7.8)
+    pco2_eff = clamp(pco2, 10.0, 100.0)
+    delta_ph = 0.795 * (ph_eff - 7.4)
+    delta_co2 = pco2_eff - 40.0
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
     p50 = t_p50 * ph_factor * co2_factor / 26.8**2
@@ -68,28 +81,42 @@ def acid_base_p50(
         p50 *= 1.0 - 0.28 * (1.0 - clamp01(dpg_fraction))
     if methb_fraction > 0.0:
         p50 *= 1.0 - 0.55 * clamp(methb_fraction, 0.0, 0.70)
-    return p50
+    return max(0.5, p50)
 
 
 def saturation_at_p50(pao2: float, p50: float) -> float:
     """Dash 2016 Eqs. 6 and 11, including low-saturation cooperativity."""
-    if pao2 <= 0.0:
+    if not math.isfinite(p50) or p50 <= 0.0:
+        raise ValueError("p50 must be positive and finite")
+    if not math.isfinite(pao2) or pao2 <= 0.0:
         return 0.0
-    exponent = 2.82 - 1.20 * 10.0 ** (-pao2 / 29.25)
-    return 1.0 / (1.0 + (p50 / pao2) ** exponent)
+    exponent = 2.82 - 1.20 * math.exp(-pao2 * O2_EXP_DECAY)
+    log_ratio = exponent * (math.log(p50) - math.log(pao2))
+    if log_ratio >= 700.0:
+        return 0.0
+    if log_ratio <= -700.0:
+        return 1.0
+    return 1.0 / (1.0 + math.exp(log_ratio))
 
 
 def saturation_gradient(pao2: float, p50: float) -> tuple[float, float]:
     """S and dS/dPO2 share the pressure-dependent Hill exponent."""
-    if pao2 <= 0.0:
+    if not math.isfinite(p50) or p50 <= 0.0:
+        raise ValueError("p50 must be positive and finite")
+    if not math.isfinite(pao2) or pao2 <= 0.0:
         return 0.0, 0.0
-    correction = 1.20 * 10.0 ** (-pao2 / 29.25)
+    correction = 1.20 * math.exp(-pao2 * O2_EXP_DECAY)
     exponent = 2.82 - correction
     exponent_derivative = O2_EXP_DECAY * correction
-    sat = 1.0 / (1.0 + (p50 / pao2) ** exponent)
-    derivative = sat * (1.0 - sat) * (
-        exponent / pao2 + exponent_derivative * math.log(pao2 / p50)
-    )
+    log_p_over_p50 = math.log(pao2) - math.log(p50)
+    log_ratio = -exponent * log_p_over_p50
+    if log_ratio >= 700.0:
+        return 0.0, 0.0
+    if log_ratio <= -700.0:
+        return 1.0, 0.0
+    sat = 1.0 / (1.0 + math.exp(log_ratio))
+    raw_slope = exponent / pao2 + exponent_derivative * log_p_over_p50
+    derivative = max(0.0, sat * (1.0 - sat) * raw_slope)
     return sat, derivative
 
 
@@ -112,27 +139,42 @@ def po2_and_sat_from_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """Invert total blood O2 content (STPD L/L) to (PO2 mmHg, saturation fraction)."""
-    if content <= 0.0:
+    if not math.isfinite(p50) or p50 <= 0.0:
+        raise ValueError("p50 must be positive and finite")
+    if not math.isfinite(solubility) or solubility <= 0.0:
+        raise ValueError("solubility must be positive and finite")
+    if not math.isfinite(content) or content <= 0.0:
         return 0.0, 0.0
-    bound_capacity = O2_PER_HB * hb
+    bound_capacity = O2_PER_HB * max(0.0, hb)
     if bound_capacity <= 0.0:
         return content / solubility, 0.0
     lower, upper = 0.0, content / solubility
+    if upper <= 0.0:
+        return 0.0, 0.0
     min_guess = min(1e-6, 0.5 * upper)
-    pressure = max(min_guess, min(upper, previous))
+    prev = previous if math.isfinite(previous) else min_guess
+    pressure = max(min_guess, min(upper, prev))
     abs_tol = min(1e-12, 1e-9 * content)
-    near_tol = min(1e-7, 1e-6 * content)
-    for _ in range(32):
-        correction = 1.20 * 10.0 ** (-pressure / 29.25)
+    log_p50 = math.log(p50)
+    for _ in range(48):
+        correction = 1.20 * math.exp(-pressure * O2_EXP_DECAY)
         exponent = 2.82 - correction
-        saturation = 1.0 / (1.0 + (p50 / pressure) ** exponent)
+        log_p_over_p50 = math.log(pressure) - log_p50
+        log_ratio = -exponent * log_p_over_p50
+        if log_ratio >= 700.0:
+            saturation = 0.0
+            saturation_derivative = 0.0
+        elif log_ratio <= -700.0:
+            saturation = 1.0
+            saturation_derivative = 0.0
+        else:
+            saturation = 1.0 / (1.0 + math.exp(log_ratio))
+            raw_slope = exponent / pressure + O2_EXP_DECAY * correction * log_p_over_p50
+            saturation_derivative = max(0.0, saturation * (1.0 - saturation) * raw_slope)
         value = bound_capacity * saturation + solubility * pressure
         residual = value - content
-        if abs(residual) < abs_tol:
+        if abs(residual) <= abs_tol or (upper - lower) <= 1e-12 * max(1.0, upper):
             return pressure, saturation
-        saturation_derivative = saturation * (1.0 - saturation) * (
-            exponent / pressure + O2_EXP_DECAY * correction * math.log(pressure / p50)
-        )
         derivative = bound_capacity * saturation_derivative + solubility
         if residual > 0.0:
             upper = pressure
@@ -140,9 +182,10 @@ def po2_and_sat_from_content(
             lower = pressure
         step = residual / derivative
         candidate = pressure - step
-        if abs(residual) < near_tol and lower < candidate < upper:
-            return candidate, clamp01(saturation - saturation_derivative * step)
-        pressure = candidate if lower < candidate < upper else (lower + upper) / 2.0
+        next_pressure = candidate if lower < candidate < upper else 0.5 * (lower + upper)
+        if next_pressure == pressure:
+            return pressure, saturation
+        pressure = next_pressure
     raise RuntimeError("Blood O2 content solve did not converge")
 
 
@@ -179,17 +222,24 @@ def resolve_blood_contents(
     hco3 = 24.5
     for _ in range(24):
         iterate = chemistry.iterate_contents(co2_mmol_l, base_meq_l, sat, pco2, ph)
-        changed = iterate.ph != ph or iterate.pco2 != pco2
+        d_ph = abs(iterate.ph - ph)
+        d_pco2 = abs(iterate.pco2 - pco2)
         ph, pco2 = iterate.ph, iterate.pco2
         hco3 = iterate.blood.plasma_bicarbonate
-        if changed:
+        if iterate.converged:
+            if d_ph > 0.0 or d_pco2 > 0.0:
+                p50 = acid_base_p50(
+                    ph, pco2, temp_c,
+                    temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+                )
+                po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+            break
+        if d_ph > 0.0 or d_pco2 > 0.0:
             p50 = acid_base_p50(
                 ph, pco2, temp_c,
                 temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
             )
             po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
-        if iterate.converged:
-            break
     else:
         raise RuntimeError("Blood O2/CO2 equilibrium did not converge")
     return pco2, ph, po2, sat, p50, hco3

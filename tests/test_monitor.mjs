@@ -448,6 +448,11 @@ test("trends render negative pre-case history at session start", (t) => {
   assert.equal(labels.includes("-3:30"), true);
   assert.equal(labels.includes("0:00"), true);
   assert.equal(labels.includes("No readings"), false);
+  // Empty initial trends array accepts incoming samples without throwing on at(-1).
+  dialog.open = false;
+  trends.samples = [];
+  trends.update({ time: 1, trends: [{ time: 1, hr: 72, etco2: 38, bis: 50, map: 82, map_time: 1 }] });
+  assert.equal(trends.samples.length, 1);
   trends.destroy();
 });
 
@@ -481,5 +486,25 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
   // Near-zero negative net fluid formats as "+0 mL" rather than "-0 mL".
   monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2 }).vitals);
   assert.equal(elements.get("v-net").textContent, "+0 mL");
+
+  // O2Supply banner shows even when controls are null or on connected-pipeline brownout.
+  monitor.updateAlarms({ O2Supply: "low" }, null, false, { spo2: 98 });
+  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
+  monitor.updateAlarms(
+    { O2Supply: "low", O2Pipeline: "low" },
+    { o2_connected: false, gas_supply: { o2_pipeline: true } },
+    false,
+    { spo2: 98 },
+  );
+  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
+  assert.match(elements.get("alarm-banner-text").textContent, /O₂ pipeline LOW/);
+
+  // T1 89.6% floors to 89% (matching scenario readiness gate).
+  const nmb = new NeuromuscularDisplay([], () => {});
+  nmb.update({
+    mode: "tof", repeat: 0, measuring: false, pulses: 0, next: null, wait: 0, baseline: 1.0,
+    reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },
+  }, [], 6, false);
+  assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
   monitor.destroy();
 });

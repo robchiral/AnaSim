@@ -3,11 +3,11 @@
 Evaluates:
 1. Awake pre-induction cuff pulse pressure (NIBP_SBP - NIBP_DBP) across age and
    hypertension strata on the retained TIVA + Sevoflurane domain cohort against
-   AnaSim's HemodynamicModel resting Windkessel/arterial-compliance curve
+   AnaSim's ArterialWaveformRenderer resting arterial-compliance curve
    (Franklin 1997; Langewouters 1984).
 2. Intraoperative arterial-line SBP, DBP, pulse pressure, and CVP during untreated
    surgical maintenance compared with steady-state MAP/HR-matched Windkessel pulse
-   pressure and resting right atrial pressure.
+   pressure and steady-state right atrial pressure.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def _pre_induction_bp(
     onset: float,
     load: Any,
 ) -> tuple[float, float, float, float] | None:
-    """Return last valid pre-induction (sbp, dbp, map, hr) within 15 min before onset."""
+    """Return last valid pre-induction (sbp, dbp, map) within 15 min and median hr within 2 min before onset."""
     if "Solar8000/NIBP_SBP" not in tracks or "Solar8000/NIBP_DBP" not in tracks:
         return None
     st, sv = load(tracks["Solar8000/NIBP_SBP"])

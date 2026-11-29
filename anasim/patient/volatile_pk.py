@@ -131,7 +131,7 @@ class VolatilePK:
         """Smooth arterial-pool equilibration rate (1/min) across trickle to normal flows.
 
         Equals 0 at zero flow, matches Q / 0.5 L at low CPR/trickle flows, and ramps
-        smoothly to fast equilibration (~0.1 s) by 0.5 L/min without a step at 0.25 L/min.
+        smoothly to fast equilibration (~0.1 s) by 0.5 L/min.
         """
         if flow_l_min <= 0.0:
             return 0.0
@@ -249,9 +249,9 @@ class VolatilePK:
         ecmo_equil = 0.0
         exhaust_gain = 0.0
         if ecmo_active:
-            # Single-pass NTU-effectiveness membrane transfer (Wiesenack 2002; Prasser 2008;
-            # Nitzschke 2013; Morales Castro 2026): area-scaled diffusing capacity D_mem yields
-            # blood/sweep-limited equilibrium in microporous PPL and partial diffusion in PMP.
+            # Single-pass NTU-effectiveness membrane transfer (isoflurane CPB in Wiesenack 2002;
+            # sevoflurane CPB in Prasser 2008, Nitzschke 2013; ex vivo PMP in Morales Castro 2026):
+            # area-scaled diffusing capacity D_mem gives blood/sweep-limited transfer in PPL and partial diffusion in PMP.
             # On VV ECMO, effective oxygenator blood flow cannot exceed systemic venous return (CO).
             q_ecmo_eff = q_ecmo if ecmo_is_arterial else min(q_ecmo, max(0.0, q_co))
             c_b = q_ecmo_eff * lambda_bg_now
@@ -260,7 +260,8 @@ class VolatilePK:
                 k_vol = k_ideal * -math.expm1(-d_mem / k_ideal) if k_ideal > 1e-12 else 0.0
                 ecmo_equil = clamp01(k_vol / c_b)
                 exhaust_gain = clamp01(k_vol / ecmo_sweep_l)
-        # Peripheral VA-ECMO regional aortic watershed weights (Stevens 2017; Scherer 2020),
+        # Peripheral VA-ECMO regional aortic watershed weights (flow-mixing CFD in Stevens 2017;
+        # isoflurane VA-ECMO sedation in Scherer 2020, extended to volatile gas transport),
         # bounded to the physical feasibility box so flow-weighted tissue inflow equals p_art identically.
         s_ecmo = clamp01(max(0.0, q_co - q_pulm) / q_co) if (ecmo_is_arterial and q_co > 0.0) else 0.0
         if ecmo_is_arterial and ecmo_upper_share is not None and q_co > 0.0:
@@ -308,9 +309,9 @@ class VolatilePK:
             else (q_co if ecmo_is_arterial else q_pulm)
         )
         k_art = self._art_equilibration_rate_min(art_flow)
-        art_rate_cap = min(k_art, 20.0) if (0.0 < art_flow < 0.50) else 0.0
+        art_rate_cap = min(k_art, 20.0) * clamp01((0.55 - art_flow) / 0.10) if art_flow > 0.0 else 0.0
         fastest_rate = max(alveolar_rate, k_vrg, k_brain, k_mus, k_fat, art_rate_cap)
-        substeps = max(1, math.ceil(dt_min * fastest_rate / 0.05))
+        substeps = max(1, min(100000, math.ceil(dt_min * fastest_rate / 0.05)))
         interval = dt_min / substeps
         k_vrg_dt = k_vrg * interval
         k_brain_dt = k_brain * interval
@@ -325,29 +326,7 @@ class VolatilePK:
         for _ in range(substeps):
             p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
             if standard_path:
-                if v_frc > 0.0:
-                    p_art_target = one_minus_shunt * p_alv + shunt_fraction * p_ven
-                    if art_lag > 0.0:
-                        p_art += (p_art_target - p_art) * art_lag
-                    airway_flux = (
-                        alveolar_vent * (fi_agent - p_alv)
-                        + concentrating_inflow * fi_agent
-                        - washout_outflow * p_alv
-                    )
-                    step_blood = lambda_q_dt * (p_alv - p_ven)
-                    blood_uptake_btps_l += step_blood
-                    next_p_alv = clamp01(p_alv + (airway_flux + lambda_q * (p_ven - p_alv)) * inv_frc_dt)
-                    if full_circuit:
-                        net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
-                    else:
-                        net_btps_l += circuit_share_dt * (
-                            alveolar_vent * (branch_fi - p_alv)
-                            + concentrating_inflow * branch_fi
-                            - washout_outflow * p_alv
-                        )
-                    p_alv = next_p_alv
-                elif art_lag > 0.0:
-                    p_art += (p_ven - p_art) * art_lag
+                p_pa = p_ven
             else:
                 p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
                 if ecmo_is_arterial:
@@ -355,27 +334,31 @@ class VolatilePK:
                 else:
                     f_ecmo = clamp01(q_ecmo / q_co) if (ecmo_active and q_co > 1e-6) else 0.0
                     p_pa = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
-                if v_frc > 0.0:
-                    p_lv = one_minus_shunt * p_alv + shunt_fraction * p_pa
-                    airway_flux = (
-                        alveolar_vent * (fi_agent - p_alv)
-                        + concentrating_inflow * fi_agent
+            if v_frc > 0.0:
+                p_lv = one_minus_shunt * p_alv + shunt_fraction * p_pa
+                airway_flux = (
+                    alveolar_vent * (fi_agent - p_alv)
+                    + concentrating_inflow * fi_agent
+                    - washout_outflow * p_alv
+                )
+                step_blood = lambda_q_dt * (p_alv - p_pa)
+                blood_uptake_btps_l += step_blood
+                next_p_alv = clamp01(p_alv + (airway_flux + lambda_q * (p_pa - p_alv)) * inv_frc_dt)
+                if full_circuit:
+                    net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
+                else:
+                    net_btps_l += circuit_share_dt * (
+                        alveolar_vent * (branch_fi - p_alv)
+                        + concentrating_inflow * branch_fi
                         - washout_outflow * p_alv
                     )
-                    step_blood = lambda_q_dt * (p_alv - p_pa)
-                    blood_uptake_btps_l += step_blood
-                    next_p_alv = clamp01(p_alv + (airway_flux + lambda_q * (p_pa - p_alv)) * inv_frc_dt)
-                    if full_circuit:
-                        net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
-                    else:
-                        net_btps_l += circuit_share_dt * (
-                            alveolar_vent * (branch_fi - p_alv)
-                            + concentrating_inflow * branch_fi
-                            - washout_outflow * p_alv
-                        )
-                    p_alv = next_p_alv
-                else:
-                    p_lv = p_pa
+                p_alv = next_p_alv
+            else:
+                p_lv = p_pa
+            if standard_path:
+                if art_lag > 0.0:
+                    p_art += (p_lv - p_art) * art_lag
+            else:
                 if ecmo_is_arterial:
                     if art_lag > 0.0:
                         p_art_target = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
@@ -456,8 +439,10 @@ class VolatilePK:
         ecmo_upper_share: float | None = None,
     ) -> tuple[float, _IntegrationResult | None]:
         """Return (circuit uptake BTPS L/min, integration result) without mutating state."""
-        if dt <= 0.0 or circuit_share <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0 or circuit_share <= 0.0:
             return 0.0, None
+        if dt > 3600.0:
+            raise ValueError("dt must be at most 3600 seconds")
         if (
             fi_agent <= 0.0
             and ecmo_fi_agent <= 0.0
@@ -487,7 +472,9 @@ class VolatilePK:
             ecmo_is_arterial=ecmo_is_arterial,
             ecmo_upper_share=ecmo_upper_share,
         )
-        return result.net_btps_l / (dt / 60.0), result
+        dt_min = dt / 60.0
+        uptake_rate = result.net_btps_l / dt_min if dt_min > 0.0 else 0.0
+        return (uptake_rate if math.isfinite(uptake_rate) else 0.0), result
 
     def commit_integration(self, result: _IntegrationResult, dt: float, temp_c: float = 37.0) -> None:
         """Apply a previously previewed integration result to state."""
@@ -503,7 +490,9 @@ class VolatilePK:
         state.p_art_lower = result.p_art_lower
         self.frc = result.v_frc
         self._temp_c = float(temp_c)
-        self.last_blood_uptake_l_min = result.blood_uptake_btps_l / (dt / 60.0) if dt > 0.0 else 0.0
+        dt_min = dt / 60.0
+        blood_rate = result.blood_uptake_btps_l / dt_min if dt_min > 0.0 else 0.0
+        self.last_blood_uptake_l_min = blood_rate if math.isfinite(blood_rate) else 0.0
         self.last_exhaust_fraction = result.exhaust_fraction
         self._last_p_pa = result.p_pa
         state.mac = (state.p_brain * 100.0) / self.mac_at_temp(temp_c)
@@ -528,6 +517,10 @@ class VolatilePK:
         companion_uptake_l_min (e.g. N2O wash-in) and passive_inflow_l_min
         draw additional inspired gas into FRC.
         """
+        if not math.isfinite(dt) or dt <= 0.0:
+            return
+        if dt > 3600.0:
+            raise ValueError("dt must be at most 3600 seconds")
         state = self.state
         if fi_agent <= 0.0 and ecmo_fi_agent <= 0.0 and self._is_empty():
             if lung_volume_l is not None:

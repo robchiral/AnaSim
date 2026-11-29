@@ -1,4 +1,4 @@
-"""Target-controlled infusion (Shafer and Gregg. J Pharmacokinet Biopharm. 1992)."""
+"""Target-controlled infusion (Shafer and Gregg 1992)."""
 
 import math
 
@@ -12,23 +12,66 @@ PREDICTION_HORIZON_S = 600.0
 PREDICTION_GRID_S = 1.0
 
 
-def _discretize(A: np.ndarray, B: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:
-    """Exact zero-order-hold discretization of dx/dt = A x + B u."""
+def _discretize_augmented(A: np.ndarray, B: np.ndarray, dt: float) -> np.ndarray:
+    """Exact zero-order-hold augmented transition matrix of dx/dt = A x + B u."""
     n = A.shape[0]
     augmented = np.zeros((n + 1, n + 1))
     augmented[:n, :n] = A
     augmented[:n, n:] = B
-    transition = expm(augmented * dt)
+    return expm(augmented * dt)
+
+
+def _discretize(A: np.ndarray, B: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:
+    """Exact zero-order-hold discretization of dx/dt = A x + B u."""
+    n = A.shape[0]
+    transition = _discretize_augmented(A, B, dt)
     return transition[:n, :n], transition[:n, n:]
 
 
+def _mat_pow(mat: np.ndarray, power: int) -> np.ndarray:
+    """Integer matrix power via binary exponentiation for power >= 1."""
+    if power == 1:
+        return mat
+    result: np.ndarray | None = None
+    base = mat
+    exp = power
+    while exp > 0:
+        if exp & 1:
+            result = base if result is None else result @ base
+        exp >>= 1
+        if exp > 0:
+            base = base @ base
+    assert result is not None
+    return result
+
+
+def _observable_indices(A: np.ndarray, seeds: tuple[int, ...]) -> list[int]:
+    """Return sorted state indices that can influence any seed state under dx/dt = A x."""
+    n = A.shape[0]
+    seen = set(seeds)
+    stack = list(seen)
+    while stack:
+        row = stack.pop()
+        for col in range(n):
+            if col not in seen and A[row, col] != 0.0:
+                seen.add(col)
+                stack.append(col)
+    return sorted(seen)
+
+
 def _pk_signature(pk_model) -> tuple[float, ...]:
-    return tuple(
-        float(getattr(pk_model, name))
-        for name in (
-            "v1", "v2", "v3", "elimination_clearance", "cl2", "cl3", "ke0",
-            "basal_input_rate", "circulation", "effect_input_fraction", "temp_dist_scale",
-        )
+    return (
+        float(pk_model.v1),
+        float(pk_model.v2),
+        float(pk_model.v3),
+        float(pk_model.elimination_clearance),
+        float(pk_model.cl2),
+        float(pk_model.cl3),
+        float(pk_model.ke0),
+        float(pk_model.basal_input_rate),
+        float(pk_model.circulation),
+        float(pk_model.effect_input_fraction),
+        float(pk_model.temp_dist_scale),
     )
 
 
@@ -56,6 +99,17 @@ class TCIController:
             sampling_time: Interval between controller ticks (s).
             control_time: Interval between rate updates (s).
         """
+        if not isinstance(target_compartment, str) or target_compartment not in ("plasma", "effect_site"):
+            raise ValueError("target_compartment must be 'plasma' or 'effect_site'")
+        max_rate = finite_number("max_rate", max_rate)
+        if max_rate <= 0.0:
+            raise ValueError("max_rate must be positive")
+        sampling_time = finite_number("sampling_time", sampling_time)
+        control_time = finite_number("control_time", control_time)
+        if sampling_time <= 0.0:
+            raise ValueError("sampling_time must be positive")
+        if control_time <= 0.0:
+            raise ValueError("control_time must be positive")
         if sampling_time > control_time:
             raise ValueError("Sampling time cannot be larger than control time")
         self.target_compartment = target_compartment
@@ -76,45 +130,81 @@ class TCIController:
         """Simulation time (s) of the next scheduled TCI rate update."""
         return self._next_update
 
-    def _load_pk_model(self, pk_model) -> None:
+    def _load_pk_model(self, pk_model, signature: tuple[float, ...] | None = None) -> None:
         A_min, B = pk_model.get_ss_matrices()
         A = A_min / 60.0  # B already maps a per-second input to concentration per second.
         self.n_state = A.shape[0]
         self.target_id = 0 if self.target_compartment == "plasma" else self.n_state - 1
-        A_grid, B_grid = _discretize(A, B, PREDICTION_GRID_S)
+        obs = _observable_indices(A, (0, self.target_id))
+        reduced = len(obs) < self.n_state
+        if reduced:
+            A_sub = A[np.ix_(obs, obs)]
+            B_sub = B[obs, :]
+            sub_c1 = obs.index(0)
+            sub_target = obs.index(self.target_id)
+        else:
+            A_sub = A
+            B_sub = B
+            sub_c1 = 0
+            sub_target = self.target_id
+        m = A_sub.shape[0]
+
+        M_grid = _discretize_augmented(A_sub, B_sub, PREDICTION_GRID_S)
+        A_grid = M_grid[:m, :m]
+        B_grid = M_grid[:m, m:]
         steps = int(PREDICTION_HORIZON_S / PREDICTION_GRID_S)
         pulse_steps = math.floor(self.control_time / PREDICTION_GRID_S)
         partial_time = self.control_time - pulse_steps * PREDICTION_GRID_S
         predictions = steps + int(partial_time > 0.0)
-        self._free_response = np.empty((predictions, self.n_state))
+        self._free_response = np.zeros((predictions, self.n_state)) if reduced else np.empty((predictions, self.n_state))
         self._unit_response = np.zeros(predictions)
         self._basal_response = np.zeros(predictions)
         self.basal_input_rate = pk_model.effective_basal_input_rate
-        response = self._free_response[:steps]
-        fill_response_rows(response, A_grid, self.target_id)
+        response = np.empty((steps, m)) if reduced else self._free_response[:steps]
+        fill_response_rows(response, A_grid, sub_target)
+        if reduced:
+            self._free_response[:steps, obs] = response
 
         # The pump pulse sums the impulse response C A^k B over its active steps.
         impulse = np.empty(steps)
-        impulse[0] = B_grid[self.target_id, 0]
+        impulse[0] = B_grid[sub_target, 0]
         impulse[1:] = response[:-1] @ B_grid[:, 0]
         unit = self._unit_response[:steps]
         if pulse_steps:
-            unit[:] = np.convolve(impulse, np.ones(min(pulse_steps, steps)))[:steps]
-        if partial_time > 0.0 and pulse_steps < steps:
-            _, B_partial = _discretize(A, B, partial_time)
-            partial_input = expm(A * (PREDICTION_GRID_S - partial_time)) @ B_partial
-            unit[pulse_steps] += partial_input[self.target_id, 0]
-            unit[pulse_steps + 1:] += response[:steps - pulse_steps - 1] @ partial_input[:, 0]
+            cs = np.cumsum(impulse)
+            k = min(pulse_steps, steps)
+            unit[:] = cs
+            if k < steps:
+                unit[k:] -= cs[:-k]
+        M_partial: np.ndarray | None = None
+        if partial_time > 0.0:
+            M_partial = _discretize_augmented(A_sub, B_sub, partial_time)
+            if pulse_steps < steps:
+                B_partial = M_partial[:m, m:]
+                partial_input = expm(A_sub * (PREDICTION_GRID_S - partial_time)) @ B_partial
+                unit[pulse_steps] += partial_input[sub_target, 0]
+                unit[pulse_steps + 1:] += response[:steps - pulse_steps - 1] @ partial_input[:, 0]
         if self.basal_input_rate:
             self._basal_response[:steps] = np.cumsum(impulse) * self.basal_input_rate
-        A_stop, B_stop = _discretize(A, B, self.control_time)
+
+        if M_partial is not None:
+            M_stop = M_partial @ _mat_pow(M_grid, pulse_steps) if pulse_steps > 0 else M_partial
+        else:
+            M_stop = _mat_pow(M_grid, pulse_steps)
+        A_stop = M_stop[:m, :m]
+        B_stop = M_stop[:m, m:]
 
         def stop_terms(row: int) -> tuple[np.ndarray, float, float]:
             unit_stop = float(B_stop[row, 0])
-            return A_stop[row], unit_stop, unit_stop * self.basal_input_rate
+            if reduced:
+                full_free = np.zeros(self.n_state)
+                full_free[obs] = A_stop[row]
+            else:
+                full_free = A_stop[row]
+            return full_free, unit_stop, unit_stop * self.basal_input_rate
 
-        self._stop_c1_free, self._stop_c1_unit, self._stop_c1_basal = stop_terms(0)
-        self._stop_target_free, self._stop_target_unit, self._stop_target_basal = stop_terms(self.target_id)
+        self._stop_c1_free, self._stop_c1_unit, self._stop_c1_basal = stop_terms(sub_c1)
+        self._stop_target_free, self._stop_target_unit, self._stop_target_basal = stop_terms(sub_target)
         if partial_time > 0.0:
             # A plasma peak at pump stop can lie between the one-second grid points.
             self._free_response[-1] = self._stop_target_free
@@ -129,18 +219,25 @@ class TCIController:
             post_pulse[:min(sub_pulse_steps, steps)] = False
             if post_pulse.any():
                 self._responsive = post_pulse
-        self._signature = _pk_signature(pk_model)
+        self._resp_free = self._free_response[self._responsive]
+        self._resp_basal = self._basal_response[self._responsive]
+        self._resp_unit = self._unit_response[self._responsive]
+        self._has_responsive = bool(self._resp_unit.size)
+        self._signature = signature if signature is not None else _pk_signature(pk_model)
 
     def sync_from_pk_model(self, pk_model, rel_tol: float = 0.05, abs_tol: float = 1e-3) -> bool:
         """Reseed from live PK; return True if parameter drift required a model rebuild."""
         self.pk_model = pk_model
         signature = _pk_signature(pk_model)
-        rebuilt = any(
-            abs(curr - prev) > max(abs(prev) * rel_tol, abs_tol)
-            for prev, curr in zip(self._signature, signature, strict=True)
-        )
+        if rel_tol == 0.0 and abs_tol == 0.0:
+            rebuilt = signature != self._signature
+        else:
+            rebuilt = any(
+                abs(curr - prev) > max(abs(prev) * rel_tol, abs_tol)
+                for prev, curr in zip(self._signature, signature, strict=True)
+            )
         if rebuilt:
-            self._load_pk_model(pk_model)
+            self._load_pk_model(pk_model, signature)
         self.sync_state_estimate(pk_model)
         return rebuilt
 
@@ -154,12 +251,11 @@ class TCIController:
         self._next_update = self._time
 
     def _control_rate(self) -> float:
-        if self.target <= 0.0 or not self._responsive.any():
+        if self.target <= 0.0 or not self._has_responsive:
             return 0.0
         x = self.x[:, 0]
-        free = self._free_response[self._responsive] @ x + self._basal_response[self._responsive]
-        unit = self._unit_response[self._responsive]
-        u_pulse = max(0.0, float(np.min((self.target - free) / unit)))
+        free = self._resp_free @ x + self._resp_basal
+        u_pulse = max(0.0, float(np.min((self.target - free) / self._resp_unit)))
         if self.target_compartment == "effect_site" and self._stop_c1_unit > 0.0:
             effect_frac = max(1e-6, float(self.pk_model.effect_input_fraction))
             c1_target = self.target / effect_frac

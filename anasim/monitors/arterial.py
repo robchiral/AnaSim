@@ -227,6 +227,22 @@ class ArterialWaveformRenderer:
         """Steady-state (systolic, diastolic) pressures (mmHg) at fixed MAP, SV, and HR."""
         return self.reference_pressures(map_value, stroke_volume_ml, hr)
 
+    def _shape_mean(self, rr_interval_s: float, hr: float) -> float:
+        rr = float(rr_interval_s)
+        ejection_s = clamp(0.413 - 0.0016 * float(hr), 0.18, 0.36)
+        notch_phase = clamp(ejection_s / rr, 0.25, 0.68)
+        peak_phase = clamp(0.38 * notch_phase, 0.09, notch_phase - 0.06)
+        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.78)
+        notch_height = self.config.notch_height
+        dicrotic_height = self.config.dicrotic_peak_height
+        area = (
+            0.5 * peak_phase
+            + 0.5 * (1.0 + notch_height) * (notch_phase - peak_phase)
+            + 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
+            + dicrotic_height * self._diastolic_integral * (1.0 - dicrotic_phase)
+        )
+        return clamp(area, 1e-6, 1.0 - 1e-6)
+
     def _steady_pp_and_shape(
         self,
         mean_pressure: float,
@@ -237,11 +253,11 @@ class ArterialWaveformRenderer:
     ) -> tuple[float, float]:
         """Return (steady pulse pressure, shape mean) matching _update_reference()."""
         hr_f = float(hr)
-        shape = self._build_shape(60.0 / hr_f, hr_f)
+        mean_frac = self._shape_mean(60.0 / hr_f, hr_f)
         compliance = self.compliance_at(max(mean_pressure, floor_p))
         requested_pp = float(stroke_volume_ml) * float(pulse_pressure_factor) / compliance
         pp_budget = max(0.0, mean_pressure - floor_p) + 0.05 * min(mean_pressure, floor_p)
-        return min(requested_pp, pp_budget / shape.mean), shape.mean
+        return min(requested_pp, pp_budget / mean_frac), mean_frac
 
     def reference_pulse_pressure(
         self,
@@ -351,14 +367,41 @@ class ArterialWaveformRenderer:
             phase = (self._beat_rr_s - delay_s + sample.elapsed_s) / self._beat_rr_s
         else:
             phase = ((sample.elapsed_s - delay_s) / self._beat_rr_s) % 1.0
-        phase = min(phase, 1.0 - 1e-9)
-        decay = self._diastolic_decay(phase)
-        return max(
-            0.0,
-            self._foot_pressure
-            + self._pulse_pressure * self._shape_value(phase, decay)
-            + (self._end_pressure - self._foot_pressure) * (1.0 - decay),
+        if phase >= 1.0 - 1e-9:
+            phase = 1.0 - 1e-9
+        shape = self._shape
+        if phase <= shape.dicrotic_phase:
+            if phase <= shape.peak_phase:
+                u = phase / shape.peak_phase
+                s_val = u * u * u * (u * (6.0 * u - 15.0) + 10.0)
+            elif phase <= shape.notch_phase:
+                u = (phase - shape.peak_phase) / (shape.notch_phase - shape.peak_phase)
+                s_val = 1.0 + (shape.notch_height - 1.0) * (u * u * u * (u * (6.0 * u - 15.0) + 10.0))
+            else:
+                u = (phase - shape.notch_phase) / (shape.dicrotic_phase - shape.notch_phase)
+                s_val = shape.notch_height + (shape.dicrotic_height - shape.notch_height) * (
+                    u * u * u * (u * (6.0 * u - 15.0) + 10.0)
+                )
+            p = self._foot_pressure + self._pulse_pressure * s_val
+            return p if p > 0.0 else 0.0
+        u = (phase - shape.dicrotic_phase) / (1.0 - shape.dicrotic_phase)
+        cfg = self.config
+        raw = (
+            cfg.diastolic_fast_weight * math.exp(-cfg.diastolic_fast_rate * u)
+            + (1.0 - cfg.diastolic_fast_weight) * math.exp(-cfg.diastolic_slow_rate * u)
         )
+        end_value = self._diastolic_end
+        decay = (raw - end_value) / (1.0 - end_value)
+        if decay <= 0.0:
+            decay = 0.0
+        elif decay >= 1.0:
+            decay = 1.0
+        p = (
+            self._foot_pressure
+            + self._pulse_pressure * (shape.dicrotic_height * decay)
+            + (self._end_pressure - self._foot_pressure) * (1.0 - decay)
+        )
+        return p if p > 0.0 else 0.0
 
     def seed(
         self,
@@ -509,10 +552,16 @@ class ArterialLineMonitor:
         self._pending_integral = 0.0
         self._pending_duration = 0.0
         self._recent_beats: deque[tuple[float, float, float, float]] = deque()
+        self._beats_duration = 0.0
+        self._beats_sbp_weighted = 0.0
+        self._beats_dbp_weighted = 0.0
+        self._beats_map_integral = 0.0
         self._window_slices: deque[tuple[float, float]] = deque()
         self._window_duration = 0.0
+        self._window_integral = 0.0
         self._slice_integral = 0.0
         self._slice_duration = 0.0
+        self._nonpulsatile_window_s = min(self.numeric_window_s, NONPULSATILE_MAP_WINDOW_S)
         self._since_last_pulse_s = 0.0
         self._pulsatile_rr_s = 0.0
         self._early_pulse_active = False
@@ -562,8 +611,13 @@ class ArterialLineMonitor:
         self._reset_beat(pressure)
         self._clear_pending()
         self._recent_beats.clear()
+        self._beats_duration = 0.0
+        self._beats_sbp_weighted = 0.0
+        self._beats_dbp_weighted = 0.0
+        self._beats_map_integral = 0.0
         self._window_slices.clear()
         self._window_duration = 0.0
+        self._window_integral = 0.0
         self._slice_integral = 0.0
         self._slice_duration = 0.0
         self._pulsatile_rr_s = 0.0
@@ -592,25 +646,29 @@ class ArterialLineMonitor:
         return min(MAX_PULSE_TIMEOUT_S, max(NO_PULSE_TIMEOUT_S, self._pulsatile_rr_s + _PULSE_ALLOWANCE_S))
 
     def _record_slice(self, step_integral: float, dt: float) -> None:
-        window_s = min(self.numeric_window_s, NONPULSATILE_MAP_WINDOW_S)
         self._slice_integral += step_integral
         self._slice_duration += dt
         if self._slice_duration >= _MAP_SLICE_S - 1e-12:
+            window_s = self._nonpulsatile_window_s
             slices = self._window_slices
-            slices.append((self._slice_integral, self._slice_duration))
-            total_dur = self._window_duration + self._slice_duration
+            si = self._slice_integral
+            sd = self._slice_duration
+            slices.append((si, sd))
+            total_dur = self._window_duration + sd
+            total_int = self._window_integral + si
             self._slice_integral = 0.0
             self._slice_duration = 0.0
-            popped = False
             while len(slices) > 1 and total_dur - slices[0][1] >= window_s - 1e-9:
-                total_dur -= slices.popleft()[1]
-                popped = True
-            self._window_duration = sum(s[1] for s in slices) if popped else total_dur
+                old_i, old_d = slices.popleft()
+                total_int -= old_i
+                total_dur -= old_d
+            self._window_duration = total_dur
+            self._window_integral = total_int
 
     def _continuous_map(self, fallback: float) -> float:
-        window_s = min(self.numeric_window_s, NONPULSATILE_MAP_WINDOW_S)
-        total_integral = sum(s[0] for s in self._window_slices) + self._slice_integral
-        total_duration = sum(s[1] for s in self._window_slices) + self._slice_duration
+        window_s = self._nonpulsatile_window_s
+        total_integral = self._window_integral + self._slice_integral
+        total_duration = self._window_duration + self._slice_duration
         if total_duration <= 0.0:
             return fallback
         excess = total_duration - window_s
@@ -651,12 +709,20 @@ class ArterialLineMonitor:
         self._clear_pending()
         beats = self._recent_beats
         beats.append((beat_sbp, beat_dbp, total_integral, total_duration))
-        while len(beats) > 1 and sum(beat[3] for beat in beats) - beats[0][3] >= self.numeric_window_s:
-            beats.popleft()
-        window_duration = sum(beat[3] for beat in beats)
-        sbp_weighted = sum(beat[0] * beat[3] for beat in beats)
-        dbp_weighted = sum(beat[1] * beat[3] for beat in beats)
-        map_integral = sum(beat[2] for beat in beats)
+        self._beats_duration += total_duration
+        self._beats_sbp_weighted += beat_sbp * total_duration
+        self._beats_dbp_weighted += beat_dbp * total_duration
+        self._beats_map_integral += total_integral
+        while len(beats) > 1 and self._beats_duration - beats[0][3] >= self.numeric_window_s:
+            old_sbp, old_dbp, old_int, old_dur = beats.popleft()
+            self._beats_duration -= old_dur
+            self._beats_sbp_weighted -= old_sbp * old_dur
+            self._beats_dbp_weighted -= old_dbp * old_dur
+            self._beats_map_integral -= old_int
+        window_duration = self._beats_duration
+        sbp_weighted = self._beats_sbp_weighted
+        dbp_weighted = self._beats_dbp_weighted
+        map_integral = self._beats_map_integral
         if len(beats) > 1 and window_duration > self.numeric_window_s:
             oldest_sbp, oldest_dbp, oldest_integral, oldest_duration = beats[0]
             excess = min(oldest_duration, window_duration - self.numeric_window_s)
@@ -741,8 +807,17 @@ class ArterialLineMonitor:
                 self._latest_dbp = self._running_min
                 self._latest_map = self._beat_integral / self._beat_duration
 
-        if self._since_last_pulse_s >= self._pulse_timeout(cycle):
+        timeout_s = (
+            min(MAX_PULSE_TIMEOUT_S, max(NO_PULSE_TIMEOUT_S, self._pulsatile_rr_s + _PULSE_ALLOWANCE_S))
+            if (cycle.organized and self._pulsatile_rr_s > 0.0)
+            else NO_PULSE_TIMEOUT_S
+        )
+        if self._since_last_pulse_s >= timeout_s:
             self._recent_beats.clear()
+            self._beats_duration = 0.0
+            self._beats_sbp_weighted = 0.0
+            self._beats_dbp_weighted = 0.0
+            self._beats_map_integral = 0.0
             self._clear_pending()
             self._pulsatile_rr_s = 0.0
             self._early_pulse_active = False

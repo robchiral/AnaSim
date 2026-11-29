@@ -112,7 +112,7 @@ def create_high_spinal() -> Scenario:
             f"<b>high / total spinal</b>. Call for help, {pos_note}apply <b>Facemask</b> with <b>100% O₂</b> "
             "(O₂ ≥ 6 L/min, air and N₂O 0 L/min) in Machine, and give a <b>≥ 500 mL IV fluid bolus</b> "
             "in Circulation.<br><br>"
-            "<i>Use <b>Check block level</b> in Circulation to track ascent. Restoring preload counters "
+            "<i>Use <b>Check block level</b> in Drugs to track ascent. Restoring preload counters "
             "sympathectomy pooling and reflex bradycardia.</i>"
         )
 

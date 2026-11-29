@@ -63,6 +63,8 @@ class CoronaryModel:
 
     def apply_shock(self, energy_j: float = 200.0) -> None:
         """Apply transient contractile stunning from a countershock (Tokano 1998)."""
+        if not math.isfinite(energy_j) or energy_j <= 0.0:
+            return
         scale = clamp(energy_j / 200.0, 0.0, 2.0)
         if scale <= 0.0:
             return
@@ -93,6 +95,7 @@ class CoronaryModel:
     def step(self, dt: float, hr: float, sbp: float, dbp: float, lap: float,
              hb: float, saturation: float, hypoxia: float = 0.0, *,
              fibrillating: bool = False, compressions: bool = False,
+             cpr_weight: float | None = None,
              venous_pressure: float = 13.0,
              intrinsic_sbp: float | None = None,
              nonpulsatile_perfusion: bool = False,
@@ -108,9 +111,13 @@ class CoronaryModel:
         active wall-stress demand follows intrinsic_sbp rather than passive chest recoil.
         During unclamped VA ECMO (nonpulsatile_perfusion=True), retrograde aortic root
         pressure perfuses the coronaries continuously even without native pulses.
+        During ECPR (compressions + nonpulsatile_perfusion with 0 < cpr_weight < 1),
+        back-pressure and diastolic duty fraction blend continuously across the handoff.
         During CPB aortic cross-clamp (aortic_cross_clamp=True), coronary inflow ceases
         while cardioplegia_arrest + hypothermia markedly lower metabolic demand.
         """
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         sbp_val = self._nonneg_pressure(sbp)
         dbp_val = self._nonneg_pressure(dbp)
         active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp)
@@ -131,9 +138,23 @@ class CoronaryModel:
                 activation_hr += clamp01((35.0 - active_sbp) / 15.0) * (1.5 - activation_hr)
             fever_work_scale = 0.75 + 0.25 * max(1.0, temp_q10)
             demand = max(work * fever_work_scale, (0.35 + 0.30 * activation_hr) * temp_q10)
+        ecpr_w = clamp01(cpr_weight) if (compressions and nonpulsatile_perfusion and cpr_weight is not None) else None
         if aortic_cross_clamp:
             pressure = 0.0
             diastolic_fraction = 1.0
+        elif ecpr_w is not None:
+            # Smooth ECPR handoff between chest-compression back-pressure/duty and
+            # continuous nonpulsatile VA-ECMO aortic-root perfusion.
+            cpr_bp = max(lap, venous_pressure + 12.8, 20.0)
+            cpr_df = 1.0 - COMPRESSION_DUTY
+            cpr_p = max(0.0, dbp_val - cpr_bp)
+            np_bp = max(lap, self._zero_flow_pressure(sbp_val, lap))
+            np_df = 0.85 if (hr <= 0.0 or fibrillating) else self._diastolic_fraction(hr)
+            np_p = max(0.0, dbp_val - np_bp)
+            # Blend flow drive (pressure * diastolic_fraction) linearly while keeping
+            # pressure and diastolic_fraction individually well-defined.
+            diastolic_fraction = np_df + ecpr_w * (cpr_df - np_df)
+            pressure = (np_p * np_df + ecpr_w * (cpr_p * cpr_df - np_p * np_df)) / max(1e-6, diastolic_fraction)
         elif compressions:
             # Coronary flow occurs between compressions, against right-atrial/LA
             # back-pressure plus myocardial wall closing margin (~12.8 mmHg above resting CVP).
@@ -153,14 +174,15 @@ class CoronaryModel:
             back_pressure = base_bp + pulseless_blend * max(0.0, dbp_val - base_bp)
             diastolic_fraction = self._diastolic_fraction(hr)
             pressure = max(0.0, dbp_val - back_pressure)
-        if not compressions and not aortic_cross_clamp and self._reserve < 2.5:
+        stenosis_weight = 1.0 - ecpr_w if ecpr_w is not None else (0.0 if compressions else 1.0)
+        if stenosis_weight > 0.0 and not aortic_cross_clamp and self._reserve < 2.5:
             # Fixed epicardial stenosis exhausts distal autoregulatory dilation, so
             # flow falls steeply as aortic diastolic pressure drops below ~58-60 mmHg.
             stenosis = clamp01((2.5 - self._reserve) / 1.5)
             dbp_knee = min(60.0, 0.85 * self._ref_dbp)
             if dbp_val < dbp_knee:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
-                pressure *= 1.0 - 0.55 * stenosis * (dbp_deficit ** 1.3)
+                pressure *= 1.0 - 0.55 * stenosis * stenosis_weight * (dbp_deficit ** 1.3)
         oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05)
         cpg_hypoxia = 0.0
         if aortic_cross_clamp and cardioplegia_infusing:

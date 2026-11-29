@@ -1,4 +1,4 @@
-"""Arterial blood gas samples reported by a point-of-care analyzer."""
+"""Blood gas samples reported by a point-of-care analyzer."""
 
 from dataclasses import dataclass
 
@@ -7,7 +7,7 @@ ANALYSIS_TIME_S = 120.0
 
 @dataclass(frozen=True, slots=True)
 class BloodGasResult:
-    """Arterial values at the time of the draw, reported at 37 °C."""
+    """Blood gas values at the time of the draw (alpha-stat at 37 °C or pH-stat at patient temperature)."""
 
     drawn_at: float
     ph: float

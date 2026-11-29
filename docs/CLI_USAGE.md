@@ -10,11 +10,11 @@ For installation and the browser interface, see the [README](../README.md).
 | `--mode` | Run mode, `ui` or `headless` | `ui` |
 | `--port` | Local UI port, 0 to 65535; `0` chooses a free port | `0` |
 | `--no-browser` | Print the local URL without opening it | `false` |
-| `--duration` | Headless duration in simulated seconds, finite and non-negative | `10.0` |
+| `--duration` | Headless duration in simulated seconds, finite, non-negative, at most 604800 (7 days) | `10.0` |
 | `--config` | Headless JSON configuration path | No file |
 | `--record` | Write CSV in headless mode | `false` |
 | `--record-dir` | CSV directory for headless runs and the local UI | `recordings` |
-| `--record-interval` | Headless CSV interval in simulated seconds; `0` records every step | `1.0` |
+| `--record-interval` | Headless CSV interval in simulated seconds; `0` records every step, otherwise at least `1e-6` | `1.0` |
 
 ## Headless runs
 
@@ -87,12 +87,12 @@ how the models represent these patient conditions.
 | `maint_type` | `"tiva"` | `"tiva"` (propofol-remifentanil) or `"balanced"` (sevoflurane with fentanyl analgesia) maintenance for steady-state initialization |
 | `concomitant_opioids` | `true` | Whether the patient receives opioids, a covariate in the Eleveld propofol PK model; steady-state initialization requires `true` |
 | `tci_enabled` | `false` | Enable target-controlled infusion (TCI) and use it at maintenance startup |
-| `dt` | 0.01 | Engine step in seconds, above 0 and at most 2.0 |
+| `dt` | 0.01 | Engine step in seconds, 1e-6 to 2.0 |
 | `rng_seed` | `null` | Non-negative integer for repeatable runs; `null` for a new random sequence |
 | `patient_variability` | `false` | Sample individual drug kinetics and responses; `rng_seed` fixes the sampled patient |
 | `arterial_line_enabled` | `true` | Display continuous arterial pressure |
 | `fluid_warmer_enabled` | `false` | Warm infused intravenous fluids and packed red cells to 37 °C |
-| `maintenance_fluid_ml_hr` | `null` | Maintenance fluid rate in mL/hr, at least 0; `null` uses 1 mL/kg/hr |
+| `maintenance_fluid_ml_hr` | `null` | Maintenance fluid rate in mL/hr, 0 to 5000; `null` uses 1 mL/kg/hr |
 | `sevoflurane_enabled` | `true` | Enable the sevoflurane vaporizer; `"balanced"` requires `true` |
 | `disturbance_profile` | `null` | `"stim_intubation_pulse"`, `"stim_sustained_surgery"`, or `null` |
 
@@ -100,8 +100,9 @@ how the models represent these patient conditions.
 
 `anasim_log_<timestamp>.csv` contains sampled
 [`SimulationState`](../anasim/core/state.py) values. `time` is the elapsed
-simulation time in seconds. The default interval is 1 second (and must be finite
-and non-negative), and each engine step records at most one row. An interval
+simulation time in seconds. The default interval is 1 second (must be `0` or a
+finite value of at least `1e-6` seconds), and each engine step records at most
+one row. An interval
 shorter than `dt` still produces one row per step, headless runs flush a final
 row before stopping on irreversible arrest, and restarting a recording creates a
 new CSV file.
@@ -160,9 +161,9 @@ waveform samples, spaced 10 ms apart or less at any `dt`.
 | `set_vaporizer(percent)` | Sets the sevoflurane dial as a percentage |
 | `give_drug_bolus(drug_name, amount)` | Gives a bolus in the [registry's units](../anasim/core/drug_registry.py), or `"sugammadex"` in mg |
 | `set_drug_rate(key, rate_user_unit)` | Uses the [registry's units](../anasim/core/drug_registry.py). Weight-based rates (propofol, remifentanil, rocuronium, dobutamine, milrinone, esmolol, ketamine, and lidocaine) use total body weight; other infusion rates are not weight-scaled |
-| `enable_tci(drug, target, mode="effect_site")` | Requires `tci_enabled=True`; a non-positive target stops TCI |
-| `set_drug_target(key, target)` | Preserves the active plasma or effect-site mode; `None` or a non-positive target stops TCI |
-| `give_fluid(volume_ml=500.0)`, `give_plasmalyte(volume_ml=500.0)`, `give_saline(volume_ml=500.0)`, `give_albumin(volume_ml=250.0)` | Queues lactated Ringer's, Plasma-Lyte A / 148, 0.9% saline, or 5% albumin on the fluid channel (see [`engine.py`](../anasim/core/engine.py)) |
+| `enable_tci(drug, target, mode="effect_site")` | Requires `tci_enabled=True`; a target of 0 stops TCI |
+| `set_drug_target(key, target)` | Preserves the active plasma or effect-site mode; `None` or `0` stops TCI |
+| `give_fluid(volume_ml)`, `give_plasmalyte(volume_ml=500.0)`, `give_saline(volume_ml)`, `give_albumin(volume_ml)` | Queues lactated Ringer's, Plasma-Lyte A / 148, 0.9% saline, or 5% albumin on the fluid channel (see [`engine.py`](../anasim/core/engine.py)) |
 | `give_blood(volume_ml=300.0, hematocrit=0.55, *, storage_days=21.0)` | Queues packed red cells at 75 mL/min on the blood channel; donor hematocrit must be 0.01 to 0.70 and storage age 1 to 42 days. Repeated fluid, blood-product, lipid, bolus dextrose, or bicarbonate orders drain sequentially on their own channel rather than multiplying delivery rate |
 | `give_ffp(volume_ml=250.0)`, `give_platelets(volume_ml=250.0)`, `give_cryoprecipitate(volume_ml=100.0)` | Queues citrated plasma blood products on the blood channel to restore clotting factors, platelets, and fibrinogen |
 | `give_d5w(volume_ml=250.0)`, `give_d10w(volume_ml=100.0)`, `give_d50w(volume_ml=50.0)` | Queues 5%, 10%, or 50% intravenous dextrose (D5W on the fluid channel; D10W at 50 mL/min and D50W at 25 mL/min on a separate bolus dextrose channel) |
@@ -178,7 +179,7 @@ waveform samples, spaced 10 ms apart or less at any `dt`.
 | `set_cpr_quality(*, rate=None, depth_cm=None, recoil=None)`, `set_pacing(*, mode=None, route=None, rate_bpm=None, output_ma=None)` | Adjusts chest-compression quality (60 to 160 /min, 2 to 7 cm, 0 to 1 recoil) or configures temporary transcutaneous/epicardial pacing (`"off"`, `"vvi"`, `"voo"`, `"aai"`, `"ddd"`, `"doo"`, 30 to 180 bpm) |
 | `refill_vaporizer(level_ml=250.0)` | Refills the sevoflurane vaporizer liquid reservoir (0 to 250 mL) |
 | `start_vv_ecmo(...)`, `start_va_ecmo(...)`, `start_cpb(...)`, `stop_extracorporeal(*, reinfuse=False, reinfuse_reservoir=False)` | Starts or stops VV ECMO, VA ECMO, or CPB with optional flow, sweep, cannulation, prime, and thermal settings (`reinfuse_reservoir=True` returns CPB reservoir blood while discarding tubing prime; see [`engine.py`](../anasim/core/engine.py)) |
-| `set_ecmo_flow(l_min)`, `set_ecmo_sweep(l_min)`, `set_ecmo_fio2(fio2)`, `set_ecmo_fco2(fco2)`, `set_ecmo_sevo(percent)`, `set_ecmo_cannulas(*, arterial_fr=None, venous_fr=None)`, `add_cpb_reservoir_fluid(volume_ml, kind="crystalloid", hematocrit=0.55)`, `give_cardioplegia(...)`, `stop_cardioplegia()` | Adjusts active circuit flow (0 to 8 L/min), sweep gas (0 to 15 L/min), sweep FiO₂ (0.21 to 1.0), CPB sweep FCO₂ (0 to 0.10), oxygenator sevoflurane (0 to 8%, with minimal transfer across PMP ECMO membranes), cannula sizes (15 to 24 Fr arterial, 20 to 36 Fr venous), CPB reservoir volume (`"crystalloid"`, `"plasmalyte"`, `"saline"`, `"albumin"`, `"blood"`), or antegrade/retrograde Buckberg and del Nido cardioplegia delivery (see [`engine.py`](../anasim/core/engine.py)) |
+| `set_ecmo_flow(l_min)`, `set_ecmo_sweep(l_min)`, `set_ecmo_fio2(fio2)`, `set_ecmo_fco2(fco2)`, `set_ecmo_sevo(percent)`, `set_ecmo_cannulas(*, arterial_fr=None, venous_fr=None)`, `add_cpb_reservoir_fluid(volume_ml, kind="crystalloid", hematocrit=0.55)`, `give_cardioplegia(...)`, `stop_cardioplegia()` | Adjusts active circuit flow (0 to 8 L/min), sweep gas (0 to 15 L/min), sweep FiO₂ (0.21 to 1.0), sweep FCO₂ (0 to 0.10), oxygenator sevoflurane (0 to 8%, with minimal transfer across PMP ECMO membranes), cannula sizes (15 to 24 Fr arterial, 20 to 36 Fr venous), CPB reservoir volume (`"crystalloid"`, `"plasmalyte"`, `"saline"`, `"albumin"`, `"blood"`), or antegrade/retrograde Buckberg and del Nido cardioplegia delivery (see [`engine.py`](../anasim/core/engine.py)) |
 | `draw_blood_gas(site="arterial")`, `measure_act()`, `measure_coag_panel()`, `measure_rotem()`, `measure_glucose()` | Draws a blood gas sample (ready after 120 s; sites `"arterial"`, `"right_radial"`, `"femoral"`, `"pre_oxy"`, `"post_oxy"`), whole-blood ACT (60 s), laboratory coagulation panel (INR, fibrinogen, platelets, factor activity; 120 s), streaming ROTEM panel (`EXTEM`, `INTEM`, `HEPTEM`, `FIBTEM`, `APTEM`; 60 s prep, 45 min live run), or point-of-care blood glucose (10 s, mg/dL) |
 | `set_ards_shunt(fraction)`, `start_protamine_reaction()`, `stop_protamine_reaction()`, `arm_protamine_reaction(armed=True)` | Sets additional right-to-left pulmonary shunt (0 to 0.90) or controls a Type III protamine pulmonary vasoconstriction reaction |
 | `attempt_intubation(technique="dl")`, `attempt_sga()`, `perform_fona()`, `set_oral_airway(placed)`, `set_two_hand_mask(active)`, `call_airway_help()` | Airway escalation (`"dl"`, `"vl"`, `"vl_bougie"`, `"fiberoptic"`), SGA rescue, eFONA, and mask adjuncts; instructor triggers `set_difficult_airway(profile)`, `arm_esophageal_intubation(armed=True)`, and `set_esophageal_intubation(active, ...)` (see [`engine.py`](../anasim/core/engine.py)) |

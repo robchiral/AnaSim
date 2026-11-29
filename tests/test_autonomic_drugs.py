@@ -73,7 +73,7 @@ def test_labetalol_lowers_heart_rate_longer_than_blood_pressure():
 
 
 def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory, advance_time):
-    """Wiest 2012: a 500 mcg/kg load gives 90% of beta block by 5 min, recovery
+    """Wiest and Haney 2012: a 500 mcg/kg load gives 90% of beta block by 5 min, recovery
     takes 18-30 min after stopping, and esmolol controls the AF ventricular rate.
     Sum 1983: steady-state blood level 0.569 mcg/mL at 150 mcg/kg/min.
     """
@@ -115,7 +115,7 @@ def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory, advan
 
 
 def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory, advance_time):
-    """Wiest 2012: esmolol 1-2 mg/kg attenuates the HR response to laryngoscopy.
+    """Wiest and Haney 2012: esmolol 1-2 mg/kg attenuates the HR response to laryngoscopy.
     Competitive beta-1 block shifts the epinephrine chronotropy curve right.
     """
     base_engine = _tiva(engine_factory)
@@ -270,7 +270,7 @@ def test_awake_hfref_milrinone_unloads_svr_and_raises_co(engine_factory, advance
 
 
 def test_atropine_chronotropic_response_declines_with_age(engine_factory, advance_time):
-    """Older adults have smaller peak HR rises after atropine (Jose 1970; Dauchot 1971)."""
+    """Older adults have smaller peak HR rises after atropine (Jose and Collison 1970; Dauchot and Gravenstein 1971)."""
     young = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=25)
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=75)
     for eng in (young, elderly):

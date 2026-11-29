@@ -40,6 +40,7 @@ class PulmonaryEmbolismModel:
         self.pe_target_obstruction: float = 0.0
         self.pe_obstruction: float = 0.0
         self.thrombolysis_active: bool = False
+        self._pending_thrombolysis: bool = False
         self._thrombolysis_bleed_level: float = 0.0
         self._pending_thrombolysis_bleed: float = 0.0
         # VAE state
@@ -110,12 +111,14 @@ class PulmonaryEmbolismModel:
         obs = clamp(finite_number("PE obstruction", obstruction), 0.15, 0.85)
         self.pe_active = True
         self.thrombolysis_active = False
+        self._pending_thrombolysis = False
         self.pe_target_obstruction = obs
 
     def stop_pe(self) -> None:
         """Clear PE event and resolve clot."""
         self.pe_active = False
         self.thrombolysis_active = False
+        self._pending_thrombolysis = False
         self._thrombolysis_bleed_level = 0.0
         self._pending_thrombolysis_bleed = 0.0
         self.pe_target_obstruction = 0.0
@@ -130,8 +133,13 @@ class PulmonaryEmbolismModel:
         else:
             self._pending_thrombolysis_bleed = 1.0
         if self.pe_obstruction > 0.0 or self.pe_active:
-            self.thrombolysis_active = True
-            self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
+            if circ > 0.0 and self.pe_obstruction > 0.0:
+                self.thrombolysis_active = True
+                self._pending_thrombolysis = False
+                self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
+            else:
+                # Defer clot-target reduction until circulation delivers thrombolytic to the PA.
+                self._pending_thrombolysis = True
 
     def start_vae(self, rate_ml_min: float = 55.0, *, initial_bolus_ml: float = 45.0) -> None:
         """Start continuous surgical venous air entrainment with an optional initial bolus."""
@@ -183,14 +191,15 @@ class PulmonaryEmbolismModel:
         act_s: float = 120.0,
         circulation: float = 1.0,
         pulmonary_circulation: float | None = None,
-        pulmonary_ventilation: bool = True,
+        pulmonary_ventilation: bool | float = True,
     ) -> None:
         """Advance PE clot kinetics and VAE entrainment, N2O expansion, and washout."""
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         self._durant_active = position == "left_lateral"
         circ = clamp01(circulation)
         pulm_circ = circ if pulmonary_circulation is None else clamp01(pulmonary_circulation)
+        vent_factor = clamp01(1.0 if pulmonary_ventilation is True else (0.0 if pulmonary_ventilation is False else float(pulmonary_ventilation)))
         if self._vae_aspirate_cooldown_s > 0.0:
             self._vae_aspirate_cooldown_s = max(0.0, self._vae_aspirate_cooldown_s - dt)
         if self._pending_thrombolysis_bleed > 0.0 and circ > 0.0:
@@ -205,6 +214,10 @@ class PulmonaryEmbolismModel:
                 self._thrombolysis_bleed_level = 0.0
 
         # Pulmonary thromboembolism kinetics require pulmonary perfusion to deliver drug and lyse clot.
+        if self._pending_thrombolysis and pulm_circ > 0.0 and self.pe_obstruction >= 0.5 * self.pe_target_obstruction and self.pe_obstruction > 0.01:
+            self.thrombolysis_active = True
+            self._pending_thrombolysis = False
+            self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
         if self.thrombolysis_active:
             if pulm_circ > 0.0:
                 target = clamp(self.pe_target_obstruction, 0.0, PE_RESIDUAL_AFTER_LYSIS)
@@ -216,13 +229,14 @@ class PulmonaryEmbolismModel:
                 if self.pe_obstruction <= done_thresh:
                     self.pe_active = False
                     self.thrombolysis_active = False
+                    self._pending_thrombolysis = False
         elif self.pe_active:
-            therapeutic_hep = heparin_u_ml >= 0.25
-            if therapeutic_hep and pulm_circ > 0.0 and self.pe_target_obstruction > PE_RESIDUAL_AFTER_LYSIS:
+            anticoag_eff = clamp01((heparin_u_ml - 0.10) / 0.20)
+            if anticoag_eff > 0.0 and pulm_circ > 0.0 and self.pe_target_obstruction > PE_RESIDUAL_AFTER_LYSIS:
                 # Therapeutic anticoagulation halts propagation and permits slow endogenous lysis.
                 self.pe_target_obstruction += (
                     (PE_RESIDUAL_AFTER_LYSIS - self.pe_target_obstruction)
-                    * -math.expm1(-dt * pulm_circ / PE_HEPARIN_LYSIS_TAU_S)
+                    * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
                 )
             if self.pe_obstruction < self.pe_target_obstruction and pulm_circ > 0.0:
                 self.pe_obstruction += (
@@ -240,12 +254,14 @@ class PulmonaryEmbolismModel:
 
         # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
         if self.vae_active or self.vae_air_ml > 0.0:
-            inflow_ml_s = (self.vae_entrainment_ml_min / 60.0) if (self.vae_active and circ > 0.0) else 0.0
-            if pulm_circ > 0.0 and pulmonary_ventilation:
+            # Surgical venous entrainment requires active venous return and scales smoothly at low flow.
+            entrainment_scale = clamp01(circ / 0.20)
+            inflow_ml_s = (self.vae_entrainment_ml_min / 60.0) * entrainment_scale if self.vae_active else 0.0
+            if pulm_circ > 0.0 and vent_factor > 0.0:
                 # 100% O2 widens the N2 washout gradient across the alveolar membrane (Mirski 2007);
                 # tau_clear = 330 s on 100% O2 vs 720 s on air (calibrated to canine recovery times).
                 tau_clear = 720.0 - 390.0 * clamp01((alveolar_o2_fraction - 0.21) / 0.79)
-                k_clear = pulm_circ / max(60.0, tau_clear)
+                k_clear = pulm_circ * vent_factor / max(60.0, tau_clear)
                 decay = math.exp(-k_clear * dt)
                 inflow_integral = -math.expm1(-k_clear * dt) / k_clear
                 self.vae_air_ml = clamp(self.vae_air_ml * decay + inflow_ml_s * inflow_integral, 0.0, 600.0)

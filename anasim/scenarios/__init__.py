@@ -1,32 +1,35 @@
 """Typed registry of cases for guided and independent practice."""
 
+import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from .airway import create_esophageal_intubation, create_failed_laryngoscopy
-from .anaphylaxis import create_anaphylaxis_scenario
 from .base import Scenario, ScenarioStep
-from .cardiac_arrest import create_cardiac_arrest
-from .emergence import create_emergence
-from .extracorporeal import (
-    create_cpb_weaning,
-    create_protamine_reversal,
-    create_va_ecmo_harlequin,
-    create_vv_ecmo_ards,
-)
-from .hemorrhage import create_hemorrhage_response
-from .induction import create_induction_balanced, create_induction_tiva
-from .last_crisis import create_last_crisis
-from .malignant_hyperthermia import create_malignant_hyperthermia
-from .neuraxial import create_high_spinal
-from .oxygen_supply import create_oxygen_supply_failure
-from .sepsis import create_sepsis_response
-from .thoracic_embolism import (
-    create_pulmonary_embolism,
-    create_tension_pneumothorax,
-    create_venous_air_embolism,
-)
+
+if TYPE_CHECKING:
+    from .airway import create_esophageal_intubation, create_failed_laryngoscopy
+    from .anaphylaxis import create_anaphylaxis_scenario
+    from .cardiac_arrest import create_cardiac_arrest
+    from .emergence import create_emergence
+    from .extracorporeal import (
+        create_cpb_weaning,
+        create_protamine_reversal,
+        create_va_ecmo_harlequin,
+        create_vv_ecmo_ards,
+    )
+    from .hemorrhage import create_hemorrhage_response
+    from .induction import create_induction_balanced, create_induction_tiva
+    from .last_crisis import create_last_crisis
+    from .malignant_hyperthermia import create_malignant_hyperthermia
+    from .neuraxial import create_high_spinal
+    from .oxygen_supply import create_oxygen_supply_failure
+    from .sepsis import create_sepsis_response
+    from .thoracic_embolism import (
+        create_pulmonary_embolism,
+        create_tension_pneumothorax,
+        create_venous_air_embolism,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,12 +47,46 @@ class ScenarioSpec:
     modules: tuple[str, ...] = ()  # Optional UI modules enabled automatically for this case
 
 
-def _create_emergence_tiva() -> Scenario:
-    return create_emergence("tiva")
+def _lazy_builder(module: str, attr: str, *args: object) -> Callable[[], Scenario]:
+    def _build() -> Scenario:
+        mod = importlib.import_module(f".{module}", __name__)
+        return getattr(mod, attr)(*args)
+
+    return _build
 
 
-def _create_emergence_balanced() -> Scenario:
-    return create_emergence("balanced")
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "create_anaphylaxis_scenario": ("anaphylaxis", "create_anaphylaxis_scenario"),
+    "create_cardiac_arrest": ("cardiac_arrest", "create_cardiac_arrest"),
+    "create_cpb_weaning": ("extracorporeal", "create_cpb_weaning"),
+    "create_emergence": ("emergence", "create_emergence"),
+    "create_esophageal_intubation": ("airway", "create_esophageal_intubation"),
+    "create_failed_laryngoscopy": ("airway", "create_failed_laryngoscopy"),
+    "create_hemorrhage_response": ("hemorrhage", "create_hemorrhage_response"),
+    "create_high_spinal": ("neuraxial", "create_high_spinal"),
+    "create_induction_balanced": ("induction", "create_induction_balanced"),
+    "create_induction_tiva": ("induction", "create_induction_tiva"),
+    "create_last_crisis": ("last_crisis", "create_last_crisis"),
+    "create_malignant_hyperthermia": ("malignant_hyperthermia", "create_malignant_hyperthermia"),
+    "create_oxygen_supply_failure": ("oxygen_supply", "create_oxygen_supply_failure"),
+    "create_protamine_reversal": ("extracorporeal", "create_protamine_reversal"),
+    "create_pulmonary_embolism": ("thoracic_embolism", "create_pulmonary_embolism"),
+    "create_sepsis_response": ("sepsis", "create_sepsis_response"),
+    "create_tension_pneumothorax": ("thoracic_embolism", "create_tension_pneumothorax"),
+    "create_va_ecmo_harlequin": ("extracorporeal", "create_va_ecmo_harlequin"),
+    "create_venous_air_embolism": ("thoracic_embolism", "create_venous_air_embolism"),
+    "create_vv_ecmo_ards": ("extracorporeal", "create_vv_ecmo_ards"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        mod = importlib.import_module(f".{target[0]}", __name__)
+        val = getattr(mod, target[1])
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 SCENARIO_REGISTRY = (
@@ -59,7 +96,7 @@ SCENARIO_REGISTRY = (
         "Preoxygenate, induce with propofol and rocuronium, intubate, and start propofol-remifentanil maintenance.",
         "awake",
         "tiva",
-        create_induction_tiva,
+        _lazy_builder("induction", "create_induction_tiva"),
     ),
     ScenarioSpec(
         "induction_balanced",
@@ -67,7 +104,7 @@ SCENARIO_REGISTRY = (
         "Preoxygenate, induce with fentanyl, propofol, and rocuronium, intubate, and start sevoflurane maintenance.",
         "awake",
         "balanced",
-        create_induction_balanced,
+        _lazy_builder("induction", "create_induction_balanced"),
     ),
     ScenarioSpec(
         "emergence_tiva",
@@ -75,7 +112,7 @@ SCENARIO_REGISTRY = (
         "End of surgery: reverse residual neuromuscular block, wake the patient, and extubate.",
         "steady_state",
         "tiva",
-        _create_emergence_tiva,
+        _lazy_builder("emergence", "create_emergence", "tiva"),
     ),
     ScenarioSpec(
         "emergence_balanced",
@@ -83,7 +120,7 @@ SCENARIO_REGISTRY = (
         "End of surgery: reverse residual neuromuscular block, wash out sevoflurane, and extubate.",
         "steady_state",
         "balanced",
-        _create_emergence_balanced,
+        _lazy_builder("emergence", "create_emergence", "balanced"),
     ),
     ScenarioSpec(
         "oxygen_supply_failure",
@@ -91,7 +128,7 @@ SCENARIO_REGISTRY = (
         "Pipeline oxygen supply fails during surgery.",
         "steady_state",
         "tiva",
-        create_oxygen_supply_failure,
+        _lazy_builder("oxygen_supply", "create_oxygen_supply_failure"),
         surgery=True,
         modules=("gas_supply",),
     ),
@@ -101,7 +138,7 @@ SCENARIO_REGISTRY = (
         "Brisk surgical bleeding causes hypovolemic shock.",
         "steady_state",
         "tiva",
-        create_hemorrhage_response,
+        _lazy_builder("hemorrhage", "create_hemorrhage_response"),
         surgery=True,
         modules=("coag_labs",),
     ),
@@ -111,7 +148,7 @@ SCENARIO_REGISTRY = (
         "Severe anaphylaxis after an intraoperative antibiotic infusion.",
         "steady_state",
         "tiva",
-        create_anaphylaxis_scenario,
+        _lazy_builder("anaphylaxis", "create_anaphylaxis_scenario"),
         surgery=True,
     ),
     ScenarioSpec(
@@ -120,7 +157,7 @@ SCENARIO_REGISTRY = (
         "Intraoperative septic shock from an intra-abdominal infection.",
         "steady_state",
         "tiva",
-        create_sepsis_response,
+        _lazy_builder("sepsis", "create_sepsis_response"),
         surgery=True,
     ),
     ScenarioSpec(
@@ -129,7 +166,7 @@ SCENARIO_REGISTRY = (
         "Rising EtCO₂, tachycardia, and muscle rigidity under sevoflurane.",
         "steady_state",
         "balanced",
-        create_malignant_hyperthermia,
+        _lazy_builder("malignant_hyperthermia", "create_malignant_hyperthermia"),
         surgery=True,
     ),
     ScenarioSpec(
@@ -138,7 +175,7 @@ SCENARIO_REGISTRY = (
         "Sudden ventricular fibrillation during surgery.",
         "steady_state",
         "tiva",
-        create_cardiac_arrest,
+        _lazy_builder("cardiac_arrest", "create_cardiac_arrest"),
         surgery=True,
         modules=("extracorporeal",),
     ),
@@ -148,7 +185,7 @@ SCENARIO_REGISTRY = (
         "Unexpected Grade III anterior airway after induction: call for help, optimize mask oxygenation, and secure via alternate technique.",
         "awake",
         "tiva",
-        create_failed_laryngoscopy,
+        _lazy_builder("airway", "create_failed_laryngoscopy"),
         category="crisis",
     ),
     ScenarioSpec(
@@ -157,7 +194,7 @@ SCENARIO_REGISTRY = (
         "Decaying capnography and low VTe after blind intubation: default to immediate tube removal, reoxygenate, and re-intubate.",
         "awake",
         "tiva",
-        create_esophageal_intubation,
+        _lazy_builder("airway", "create_esophageal_intubation"),
         category="crisis",
     ),
     ScenarioSpec(
@@ -166,7 +203,7 @@ SCENARIO_REGISTRY = (
         "Rising peak and plateau airway pressures with obstructive shock under N₂O: stop N₂O, decompress, and stabilize.",
         "steady_state",
         "balanced",
-        create_tension_pneumothorax,
+        _lazy_builder("thoracic_embolism", "create_tension_pneumothorax"),
         surgery=True,
         modules=("crisis_procedures",),
     ),
@@ -176,7 +213,7 @@ SCENARIO_REGISTRY = (
         "Abrupt EtCO₂ drop and shock during sitting craniotomy: deliver 100% O₂, flood field, aspirate CVC air, and support RV perfusion.",
         "steady_state",
         "balanced",
-        create_venous_air_embolism,
+        _lazy_builder("thoracic_embolism", "create_venous_air_embolism"),
         surgery=True,
         modules=("crisis_procedures",),
     ),
@@ -186,9 +223,9 @@ SCENARIO_REGISTRY = (
         "Sudden dead-space EtCO₂ plunge and RV obstructive shock: deliver 100% O₂, support MAP, anticoagulate, and initiate rescue reperfusion.",
         "steady_state",
         "tiva",
-        create_pulmonary_embolism,
+        _lazy_builder("thoracic_embolism", "create_pulmonary_embolism"),
         surgery=True,
-        modules=("crisis_procedures", "coag_labs"),
+        modules=("crisis_procedures", "coag_labs", "extracorporeal"),
     ),
     ScenarioSpec(
         "high_spinal",
@@ -196,7 +233,7 @@ SCENARIO_REGISTRY = (
         "Accidental intrathecal epidural top-up ascending past T4 and C4: treat hypotension/bradycardia and secure the airway.",
         "awake",
         "tiva",
-        create_high_spinal,
+        _lazy_builder("neuraxial", "create_high_spinal"),
         category="crisis",
         modules=("neuraxial",),
     ),
@@ -206,7 +243,7 @@ SCENARIO_REGISTRY = (
         "Accidental intravascular bupivacaine epidural top-up: treat seizures, ventilate with 100% O₂, and give 20% lipid rescue.",
         "awake",
         "tiva",
-        create_last_crisis,
+        _lazy_builder("last_crisis", "create_last_crisis"),
         category="crisis",
         modules=("neuraxial",),
     ),
@@ -216,7 +253,7 @@ SCENARIO_REGISTRY = (
         "Initiate and titrate venovenous ECMO for refractory ARDS hypoxemia.",
         "steady_state",
         "tiva",
-        create_vv_ecmo_ards,
+        _lazy_builder("extracorporeal", "create_vv_ecmo_ards"),
         modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
@@ -225,7 +262,7 @@ SCENARIO_REGISTRY = (
         "Recognize and treat upper-body (Harlequin) hypoxemia on peripheral femoral VA ECMO.",
         "steady_state",
         "tiva",
-        create_va_ecmo_harlequin,
+        _lazy_builder("extracorporeal", "create_va_ecmo_harlequin"),
         modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
@@ -234,7 +271,7 @@ SCENARIO_REGISTRY = (
         "Rewarm on bypass, release the aortic cross-clamp, resume ventilation, refill the heart, and separate from CPB.",
         "steady_state",
         "tiva",
-        create_cpb_weaning,
+        _lazy_builder("extracorporeal", "create_cpb_weaning"),
         modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
@@ -243,7 +280,7 @@ SCENARIO_REGISTRY = (
         "Measure post-bypass ACT, reverse residual heparin slowly with protamine, and confirm ACT normalization.",
         "steady_state",
         "tiva",
-        create_protamine_reversal,
+        _lazy_builder("extracorporeal", "create_protamine_reversal"),
         modules=("extracorporeal", "coag_labs"),
     ),
 )

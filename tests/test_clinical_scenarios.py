@@ -239,9 +239,12 @@ def test_class_iii_hemorrhage_and_blood_rescue(anesthetized_engine, advance_time
 def test_stepwise_blood_loss_matches_awake_and_anesthetized_responses(engine_factory, advance_time):
     """Johnson 2014: awake men bled 1 L (17%) in 333 mL steps at about 41
     mL/min kept MAP within 2%, with HR +14%, SV -20%, and TPR +8%. Under
-    propofol-remifentanil, 10% steps every 30 min raised HR 26% at 30% loss
-    (Kurita 2011, swine); propofol depresses the cardiac and sympathetic
-    baroreflex limbs about 70% (Ebert 1992; Sellgren 1994).
+    general anesthesia, controlled human blood withdrawal across 0-20% EBV
+    leaves HR nearly flat (Pizov 2012, n=118, isoflurane 0.4% + 50% N2O:
+    73 +/- 12 to 76 +/- 13 bpm SD; Kungys 2009, n=25, sevoflurane: no rise
+    across 0-15% EBV with CO falling 4.9 to 4.5 L/min), while severe loss
+    (30% EBV under propofol-remifentanil) breaks through partial anesthetic
+    suppression (Ebert 1992; Sellgren 1994).
     """
     engine = engine_factory(start=True, age=32, height=185, weight=91, baseline_hr=59, baseline_map=91)
     engine.set_continuous_fluid_rate(0.0)
@@ -262,17 +265,61 @@ def test_stepwise_blood_loss_matches_awake_and_anesthetized_responses(engine_fac
     assert -0.26 < sv_change < -0.14
     assert 0.03 < svr_change < 0.13
 
+    # Pizov 2012: 20% ECBV withdrawal under volatile (~0.4 MAC) + 50% N2O + induction fentanyl.
+    pizov = engine_factory(start=True, age=60, height=172, weight=77, baseline_hr=73, baseline_map=88)
+    pizov.set_continuous_fluid_rate(0.0)
+    pizov.set_airway_mode("ETT")
+    pizov.set_vent_settings(mode="VCV", rr=10.0, vt=0.55, peep=5.0, ie="1:2")
+    pizov.set_vent_power(True)
+    pizov.set_fgf(2.0, 0.0, 2.0)
+    pizov.set_vaporizer(0.8)
+    pizov.give_drug_bolus("fentanyl", 1.5 * 77.0)
+    advance_time(pizov, 900.0, dt=2.0, monitors=False)
+    pizov_hr0, pizov_map0 = pizov.state.hr, pizov.state.map
+    pizov_step = 0.02 * pizov.hemo.blood_volume
+    for _ in range(10):
+        pizov.start_hemorrhage(pizov_step / 3.0)
+        advance_time(pizov, 180.0, dt=2.0, monitors=False)
+        pizov.stop_hemorrhage()
+    assert abs(pizov.state.hr - pizov_hr0) <= 6.0
+    assert pizov.state.map < pizov_map0 - 5.0
+
+    # Kungys 2009: 15% EBV withdrawal under sevoflurane + fentanyl; flat HR and falling CO.
+    kungys = engine_factory(start=True, age=59, height=176, weight=93, baseline_hr=72, baseline_map=88)
+    kungys.set_continuous_fluid_rate(0.0)
+    kungys.set_airway_mode("ETT")
+    kungys.set_vent_settings(mode="VCV", rr=12.0, vt=0.65, peep=5.0, ie="1:2")
+    kungys.set_vent_power(True)
+    kungys.set_fgf(2.0, 2.0, 0.0)
+    kungys.set_vaporizer(2.0)
+    kungys.give_drug_bolus("fentanyl", 150.0)
+    advance_time(kungys, 900.0, dt=2.0, monitors=False)
+    kungys_hr0, kungys_co0 = kungys.state.hr, kungys.state.co
+    kungys_step = 0.05 * kungys.hemo.blood_volume
+    for _ in range(3):
+        kungys.start_hemorrhage(kungys_step / 5.0)
+        advance_time(kungys, 300.0, dt=2.0, monitors=False)
+        kungys.stop_hemorrhage()
+        advance_time(kungys, 300.0, dt=2.0, monitors=False)
+    assert kungys.state.hr - kungys_hr0 <= 3.0
+    assert 0.72 * kungys_co0 < kungys.state.co < 0.94 * kungys_co0
+
+    # Propofol-remifentanil TIVA: HR stays flat through 20% loss, then rises modestly at 30%.
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.set_continuous_fluid_rate(0.0)
     advance_time(engine, 30.0, dt=2.0, monitors=False)
     baseline_hr, baseline_map = engine.state.hr, engine.state.map
     step_ml = 0.1 * engine.hemo.blood_volume
-    for _ in range(3):
+    hr_at_20 = 0.0
+    for step_idx in range(3):
         engine.start_hemorrhage(step_ml / 4.0)
         advance_time(engine, 240.0, dt=2.0, monitors=False)
         engine.stop_hemorrhage()
         advance_time(engine, 1560.0, dt=2.0, monitors=False)
-    assert 1.15 * baseline_hr < engine.state.hr < 1.35 * baseline_hr
+        if step_idx == 1:
+            hr_at_20 = engine.state.hr
+    assert abs(hr_at_20 - baseline_hr) <= 4.0
+    assert 1.04 * baseline_hr < engine.state.hr < 1.25 * baseline_hr
     assert 0.65 * baseline_map < engine.state.map < 0.9 * baseline_map
 
 
@@ -296,7 +343,9 @@ def test_age_blunts_reflex_tachycardia(engine_factory, advance_time):
 
 
 def test_awake_hemorrhage_follows_atls_classes(awake_engine, advance_time):
-    """ATLS: SBP stays normal in class II (15-30% loss) and falls with HR > 100 in class IV (> 40%)."""
+    """ATLS / Guly 2011 / Xiang 2018 / Reisner 2018: SBP stays normal with modest HR
+    (<100 bpm) at 20% blood loss, rises into tachycardic compensation (100-135 bpm)
+    by 35-45% loss, and falls below 90 mmHg in severe hemorrhage."""
     engine = awake_engine
     baseline_map = engine.state.map
     initial_volume = engine.hemo.blood_volume
@@ -307,12 +356,13 @@ def test_awake_hemorrhage_follows_atls_classes(awake_engine, advance_time):
             advance_time(engine, 2.0, dt=2.0, monitors=False)
         return engine.state.sbp, engine.state.map, engine.state.hr
 
-    sbp, map_val, _ = bleed_to(0.20)
+    sbp, map_val, hr_20 = bleed_to(0.20)
     assert sbp >= 100.0
     assert map_val >= 0.85 * baseline_map
+    assert hr_20 < 100.0
     sbp, _, hr = bleed_to(0.45)
     assert sbp < 90.0
-    assert hr > 100.0
+    assert 100.0 < hr < 140.0
 
 
 def test_septic_shock_and_guideline_resuscitation(anesthetized_engine, advance_time):
@@ -589,7 +639,7 @@ def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, adv
 
 @pytest.mark.parametrize("dt", [0.2, 1.0])
 def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time, dt):
-    """ANZAAG/ANZCA 2022 guides epinephrine and rapid crystalloid dosing.
+    """ANZAAG and ANZCA 2022 guides epinephrine and rapid crystalloid dosing.
 
     Brown 2004, p. 151: SBP exceeded 90 mmHg within five minutes in all
     hypotensive sting reactions except one with cannula extravasation.

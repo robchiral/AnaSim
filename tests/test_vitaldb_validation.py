@@ -280,7 +280,7 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert wrm_d60 > unw_d60 + 0.3
 
 
-def test_phase2_vitaldb_validators_screen_and_evaluate_cleanly(tmp_path):
+def test_vitaldb_sevo_bis_laparoscopy_pp_and_labs_validators(tmp_path):
     from validation.vitaldb import (
         vitaldb_labs,
         vitaldb_laparoscopy,

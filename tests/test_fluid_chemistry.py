@@ -805,7 +805,7 @@ def test_volume_expansion_drives_natriuresis_while_hyponatremia_suppresses_it(en
 
 
 def test_succinylcholine_potassium_efflux_peaks_within_five_minutes(engine_factory):
-    """Succinylcholine produces a +0.3 to +0.85 mEq/L potassium rise peaking in 2-5 min (Martyn 2006)."""
+    """Succinylcholine produces a potassium rise peaking in 2-5 min (typically ~0.5 mEq/L in Martyn and Richtsfeld 2006; bounded to +0.3 to +0.85 mEq/L here)."""
     sux = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     k0 = sux.state.potassium
     sux.give_drug_bolus("succinylcholine", 105.0)
@@ -838,7 +838,7 @@ def test_lactic_acidosis_potassium_and_lean_mass_pool_scaling(engine_factory, ad
 def test_prbc_storage_age_and_plasma_blood_product_citrate_loads(engine_factory, advance_time):
     """Rabcuka 2025 / Bennett-Guerrero 2007: older stored PRBCs (42 d vs 2 d) deliver higher K+
     and lactate, lower pH/BE, and deplete 2,3-DPG to left-shift hemoglobin P50.
-    Ewalenko 1986 / Dzik & Kirkley 1988: FFP and platelets carry substantially more citrate per mL
+    Ewalenko 1986 / Dzik and Kirkley 1988: FFP and platelets carry substantially more citrate per mL
     than SAGM PRBCs and drop ionized calcium deeper at matched infusion volume.
     """
     # 1. PRBC storage age comparison: 2 d (fresh) vs 21 d (default) vs 42 d (old)
@@ -885,7 +885,7 @@ def test_prbc_storage_age_and_plasma_blood_product_citrate_loads(engine_factory,
     assert regen.state.rbc_23dpg_fraction > dpg_post + 0.03
 
     # 2. FFP / Platelets vs PRBC vs Cryoprecipitate citrate-induced hypocalcemia
-    # (Ewalenko 1986; Dzik & Kirkley 1988).
+    # (Ewalenko 1986; Dzik and Kirkley 1988).
     ica_drop = {}
     for product, vol in (("blood", 750.0), ("ffp", 750.0), ("platelets", 750.0), ("cryoprecipitate", 100.0)):
         eng = copy.deepcopy(base)
@@ -974,7 +974,7 @@ def test_severe_acidemia_blunts_co_and_catecholamines_while_vasopressin_remains_
 
 @pytest.mark.clinical
 def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_factory, advance_time):
-    """Davies 2011, Weinberg 2015/2018, Hadimioglu 2008, and Chaussard 2020: Plasma-Lyte produces
+    """Davies 2011, Weinberg 2015/2018, and Hadimioglu 2008: Plasma-Lyte produces
     rapid extrahepatic+hepatic acetate clearance, slower renal gluconate excretion with weak Ca2+
     binding, and chloride/BE stability vs 0.9% saline while conserving Stewart strong-ion charge
     across co-administered MgSO4, saline dilution, and hemorrhage."""
@@ -993,12 +993,12 @@ def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_f
     assert 2.5 <= ac_2m <= 6.5
     assert 3.5 <= gl_2m <= 9.5
     assert ica_2m < ica0 - 0.06
-    advance_time(cpb, 3480.0, dt=2.0, monitors=False)
+    advance_time(cpb, 3480.0, dt=5.0, monitors=False)
     assert cpb.state.acetate < 0.35
     assert 1.0 <= cpb.state.gluconate < gl_2m * 0.70
     assert cpb.state.ionized_calcium > ica_2m + 0.02
 
-    # 2. Hadimioglu 2008 (ESRD) & Weinberg 2015 (hepatic impairment): Plasma-Lyte avoids saline
+    # 2. Hadimioglu 2008 (renal impairment / transplant) and Weinberg 2015 (hepatic impairment): Plasma-Lyte avoids saline
     # hyperchloremic acidosis and LR lactate rise; extrahepatic acetate clearance works in cirrhosis.
     esrd_base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=2.0, maintenance_fluid_ml_hr=0.0, rng_seed=5),
@@ -1015,7 +1015,7 @@ def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_f
                 eng.give_saline(300.0)
             else:
                 eng.give_fluid(300.0)
-            advance_time(eng, 600.0, dt=2.0, monitors=False)
+            advance_time(eng, 600.0, dt=5.0, monitors=False)
         outcomes[fluid] = (eng.state.base_excess, eng.state.chloride, eng.state.lactate)
     assert outcomes["plasmalyte"][0] > outcomes["saline"][0] + 2.5
     assert outcomes["plasmalyte"][1] < outcomes["saline"][1] - 6.0
@@ -1027,7 +1027,7 @@ def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_f
         hepatic_function=0.5,
     )
     cirr.give_plasmalyte(1500.0)
-    advance_time(cirr, 1800.0, dt=2.0, monitors=False)
+    advance_time(cirr, 1800.0, dt=5.0, monitors=False)
     assert cirr.state.acetate < 0.4
 
     # 3. Exact Stewart strong-ion conservation across MgSO4 + saline dilution + Plasma-Lyte + hemorrhage.

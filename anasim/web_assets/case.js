@@ -44,6 +44,7 @@ export class CasePanel {
     this.info = info;
     this.actionSignature = "";
     this.reviewRendered = false;
+    this.frozen = false;
     this.disabledControls = new Map();
     this.listeners = new AbortController();
     let restoreTimeline = null;
@@ -74,9 +75,12 @@ export class CasePanel {
     this.listeners.abort();
     $("case-review-dialog").close();
     for (const [control, disabled] of this.disabledControls) control.disabled = disabled;
+    this.frozen = false;
   }
 
   freezeControls() {
+    if (this.frozen) return;
+    this.frozen = true;
     $("clinical-feedback").hidden = true;
     for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #speed, .speed-preset, #record')) {
       if (!this.disabledControls.has(control)) {

@@ -408,8 +408,8 @@ def replay_bis_ares(
 ) -> np.ndarray:
     """Replay AReS BIS on a 1-s grid.
 
-    ``mode='as_shipped'`` uses AReS's public ``Simulator.one_step_simulation`` with ``t_s=5``
-    (its documented default). ``mode='exact_1s'`` evaluates AReS's exact state-space models
+    ``mode='as_shipped'`` reproduces AReS's default ``t_s=5`` stepping using its ``Patient``
+    PK and DoH methods without the uncoupled hemodynamic ODE. ``mode='exact_1s'`` evaluates AReS's exact state-space models
     on the full 1-s vector without the ``t_s-1`` step truncation bug.
     """
     if abs(dt - 1.0) > 1e-6:
@@ -457,11 +457,8 @@ def replay_bis_ares(
         interaction=inter,
         doh_measure=DoHMeasure.BIS,
     )
-    # Bypass heavy hemodynamic ODE when only BIS is needed? No — keep authentic as-shipped step
-    # for strict faithfulness, but note that for BIS-only (no hemo coupling in AReS), we can
-    # avoid solve_ivp ONLY if identical. Verify: AReS BIS has zero feedback from hemodynamics!
-    # We still call Patient's exact PK + DoH methods in 5-s steps to reproduce as-shipped BIS
-    # identically while running ~25x faster on 218 multi-hour cases.
+    # AReS BIS has no feedback from hemodynamics; call Patient's exact PK and DoH
+    # methods on t_step = np.arange(0, t_s, 1) to match one_step_simulation without solve_ivp.
     pat = sim._current_patient
     t_step = np.arange(0, t_s, 1)
     bis_chunks = []

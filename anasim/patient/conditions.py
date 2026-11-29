@@ -14,14 +14,15 @@ class HeartFailureProfile:
 
 
 # Schwartzenberg 2012, Table 2: HFrEF PCWP and Ea/Ees for both profiles.
-# Westermann 2008, Tables 3 and 5: HFpEF EDP, stiffness constant, and rate
-# sensitivity. Output factors, HFrEF stiffness, and rate gains are calibrations.
+# Westermann 2008, Tables 3 and 5, and Reddy 2023 (RAPID-HF): HFpEF EDP,
+# stiffness constant, and moderate rate sensitivity (avoiding severe CO collapse
+# at 100-120 bpm pacing). Output factors, HFrEF stiffness, and rate gains are calibrations.
 HEART_FAILURE_PROFILES = {
     "none": HeartFailureProfile(),
     "hfref": HeartFailureProfile(output_factor=0.70, filling_pressure=25.0,
                                  stiffness_factor=2.0, coupling_ratio=3.3, tachycardia_gain=0.15),
     "hfpef": HeartFailureProfile(output_factor=0.90, filling_pressure=16.1,
-                                 stiffness_factor=0.028 / 0.0098, coupling_ratio=0.58, tachycardia_gain=0.55),
+                                 stiffness_factor=0.028 / 0.0098, coupling_ratio=0.58, tachycardia_gain=0.22),
 }
 POSITIONS = ("supine", "left_lateral")
 COPD_RESISTANCE = 7.5  # cmH2O/(L/s) inspiratory added at severity 1 (Lourens 2000; Jubran 1995)

@@ -426,8 +426,8 @@ def test_room_air_spontaneous_breathing_flushes_tracheal_fio2(engine_factory, ad
 
 def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_gas(engine_factory, advance_time):
     """Pipeline > 45 psig keeps an open backup cylinder idle, N2O stays at 745 psig until liquid
-    exhausts (~400 L), Szpisjak 2008 ventilator drive gas drains the O2 E-cylinder faster than
-    manual bagging or Air drive, and strict O2 drive stalls on O2 loss.
+    exhausts (~400 L), Szpisjak 2008 O2 ventilator drive gas drains the O2 E-cylinder faster than
+    Air drive, and strict O2 drive stalls on O2 loss while manual bagging still ventilates.
     """
     from anasim.machine.gas_supply import (
         N2O_CYLINDER_FULL_PSIG,
@@ -467,7 +467,7 @@ def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_ga
     gs.n2o.cylinder_volume_l = 0.5 * N2O_LIQUID_EXHAUSTION_L
     assert gs.n2o.cylinder_pressure_psig == pytest.approx(0.5 * N2O_CYLINDER_FULL_PSIG)
 
-    # Integrated engine: O2-driven bellows drains E-cylinder much faster than Air-driven or manual bag.
+    # Integrated engine: O2-driven bellows drains the O2 E-cylinder much faster than Air-driven bellows.
     vent_o2 = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     vent_o2.set_fgf(2.0, 0.0, 0.0)
     vent_o2.set_pipeline_connected("o2", False)

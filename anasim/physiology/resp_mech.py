@@ -23,7 +23,8 @@ class RespiratoryMechanics:
     EXPIRATORY_INTERVAL = 0.02  # s; volume-dependent coefficients use a physical clock
 
     def __init__(self, compliance: float = 0.05, resistance: float = 10.0,
-                 aeration: "LungAeration | None" = None):
+                 aeration: "LungAeration | None" = None,
+                 max_inspiratory_pressure: float = RespiratoryFatigue.MAX_PRESSURE):
         """Static compliance in L/cmH2O; airway and tube resistance in cmH2O/(L/s)."""
         self.compliance = compliance
         self.resistance = resistance
@@ -49,7 +50,7 @@ class RespiratoryMechanics:
         self._mandatory_ventilating = False
         self._time_triggered_fraction = 0.0
         self.p2 = 0.0  # cmH2O
-        self.effort = PatientEffort()
+        self.effort = PatientEffort(max_inspiratory_pressure=max_inspiratory_pressure)
 
     def note_volume(self, volume: float) -> None:
         """Record the lowest lung volume reached during the current expiratory phase."""
@@ -430,6 +431,9 @@ class PressureSegment:
     """
 
     __slots__ = (
+        "_half_inv_w",
+        "_smw",
+        "_spw",
         "az1",
         "d0",
         "d1",
@@ -488,7 +492,10 @@ class PressureSegment:
         a21, a22 = -e2 * e / rt, -e2 / rt - 1.0 / tau
         s = self.s = 0.5 * (a11 + a22)
         determinant = e / (rt * tau)
-        self.w = math.sqrt(max(0.0, s * s - determinant))
+        w = self.w = math.sqrt(max(0.0, s * s - determinant))
+        self._spw = s + w
+        self._smw = s - w
+        self._half_inv_w = 0.5 / w if w > 0.0 else 0.0
         # Slow drive changes leave V lagging by (R + R2) / E behind D/E.
         self.slope = self.d1 / e
         self.pv = self.d0 / e - (rt + e2 * tau) * self.d1 / (e * e)
@@ -507,57 +514,88 @@ class PressureSegment:
         self.last_t: float | None = None
         self.last: tuple[float, float, float, float] | None = None
 
-    def _evaluate(self, t: float):
+    def _evaluate(self, t: float) -> tuple[float, float, float, float]:
         """(V, P2, flow, d flow/dt) at t, using exp(At) x = e^{st} (cosh(wt) x + sinh(wt)/w (A - sI) x)."""
         if t == 0.0:
             return self.start
-        if t == self.last_t:
+        if t == self.last_t and self.last is not None:
             return self.last
-        s, w = self.s, self.w
-        wt = w * t
+        wt = self.w * t
         if wt < 1e-4:
-            decay = math.exp(s * t)
-            c, g = decay * (1.0 + 0.5 * wt * wt), decay * t * (1.0 + wt * wt / 6.0)
+            decay = math.exp(self.s * t)
+            wt2 = wt * wt
+            c = decay * (1.0 + 0.5 * wt2)
+            g = decay * t * (1.0 + wt2 / 6.0)
         else:
-            fast, slow = math.exp((s + w) * t), math.exp((s - w) * t)
-            c, g = 0.5 * (fast + slow), 0.5 * (fast - slow) / w
+            fast = math.exp(self._spw * t)
+            slow = math.exp(self._smw * t)
+            c = 0.5 * (fast + slow)
+            g = (fast - slow) * self._half_inv_w
+        res = (
+            c * self.y1 + g * self.gy1 + self.pv + self.slope * t,
+            c * self.y2 + g * self.gy2 + self.pp,
+            c * self.z1 + g * self.gz1 + self.slope,
+            c * self.az1 + g * self.gaz1,
+        )
         self.last_t = t
-        self.last = (c * self.y1 + g * self.gy1 + self.pv + self.slope * t,
-                     c * self.y2 + g * self.gy2 + self.pp,
-                     c * self.z1 + g * self.gz1 + self.slope,
-                     c * self.az1 + g * self.gaz1)
-        return self.last
+        self.last = res
+        return res
 
     def state(self, t: float):
-        return self._evaluate(t)[:2]
+        ev = self.start if t == 0.0 else (self.last if (t == self.last_t and self.last is not None) else self._evaluate(t))
+        return ev[0], ev[1]
 
     def volume(self, t: float) -> float:
+        if t == 0.0:
+            return self.start[0]
+        if t == self.last_t and self.last is not None:
+            return self.last[0]
         return self._evaluate(t)[0]
 
     def flow(self, t: float) -> float:
+        if t == 0.0:
+            return self.start[2]
+        if t == self.last_t and self.last is not None:
+            return self.last[2]
         return self._evaluate(t)[2]
 
     def dflow(self, t: float) -> float:
+        if t == 0.0:
+            return self.start[3]
+        if t == self.last_t and self.last is not None:
+            return self.last[3]
         return self._evaluate(t)[3]
 
     def paw(self, t: float) -> float:
-        return self.p0 + self.p1 * t - self.rs * self.flow(t)
+        if self.rs == 0.0:
+            return self.p0 + self.p1 * t
+        f = self.start[2] if t == 0.0 else (self.last[2] if (t == self.last_t and self.last is not None) else self._evaluate(t)[2])
+        return self.p0 + self.p1 * t - self.rs * f
 
     def sample(self, t: float) -> tuple[float, float, float]:
-        volume, _, flow, _ = self._evaluate(t)
-        return volume, flow, self.p0 + self.p1 * t - self.rs * flow
+        ev = self.start if t == 0.0 else (self.last if (t == self.last_t and self.last is not None) else self._evaluate(t))
+        flow = ev[2]
+        return ev[0], flow, self.p0 + self.p1 * t - self.rs * flow
 
     def dpaw(self, t: float) -> float:
-        return self.p1 - self.rs * self.dflow(t)
+        if self.rs == 0.0:
+            return self.p1
+        df = self.start[3] if t == 0.0 else (self.last[3] if (t == self.last_t and self.last is not None) else self._evaluate(t)[3])
+        return self.p1 - self.rs * df
 
     def area(self, t: float) -> float:
-        return self.p0 * t + 0.5 * self.p1 * t * t - self.rs * (self.volume(t) - self.v0)
+        if self.rs == 0.0:
+            return self.p0 * t + 0.5 * self.p1 * t * t
+        vol = self.start[0] if t == 0.0 else (self.last[0] if (t == self.last_t and self.last is not None) else self._evaluate(t)[0])
+        return self.p0 * t + 0.5 * self.p1 * t * t - self.rs * (vol - self.v0)
 
     def distending_area(self, t: float) -> float:
-        return (self.d0 + self.recoil_offset) * t + 0.5 * self.d1 * t * t - self.rt * (self.volume(t) - self.v0)
+        vol = self.start[0] if t == 0.0 else (self.last[0] if (t == self.last_t and self.last is not None) else self._evaluate(t)[0])
+        return (self.d0 + self.recoil_offset) * t + 0.5 * self.d1 * t * t - self.rt * (vol - self.v0)
 
     def commit(self, t: float) -> None:
-        self.lung.volume, self.lung.p2 = self.state(t)
+        ev = self.start if t == 0.0 else (self.last if (t == self.last_t and self.last is not None) else self._evaluate(t))
+        self.lung.volume, self.lung.p2 = ev[0], ev[1]
 
 
 class ExpiratorySegment(PressureSegment):
@@ -628,8 +666,8 @@ class PatientEffort:
     ONSET_FRACTION = 0.1  # Of VT above the lowest volume since the last breath, holding off the next
     AWAKE_INFLATION_VT = 2.0
 
-    def __init__(self):
-        self.muscle = RespiratoryFatigue()
+    def __init__(self, max_inspiratory_pressure: float = RespiratoryFatigue.MAX_PRESSURE):
+        self.muscle = RespiratoryFatigue(max_pressure=max_inspiratory_pressure)
         self.rr = 0.0
         self.target_vt = 0.0  # L
         self.amplitude = 0.0  # cmH2O

@@ -285,11 +285,10 @@ def _seed_steady_state_subsystems(
             )
         else:
             nom_model = nominal_pk[key]
-            rate_per_min = _seed_linear_history(
-                engine.pk[key], target_ce, profile.history_minutes, None,
-                reference_model=nom_model,
-            )
-            nom_model.set_state_vector(_infusion_history(nom_model, profile.history_minutes) * rate_per_min)
+            ref_history = _infusion_history(nom_model, profile.history_minutes)
+            rate_per_min = target_ce / float(ref_history[-1])
+            nom_model.set_state_vector(ref_history * rate_per_min)
+            engine.pk[key].set_state_vector(_infusion_history(engine.pk[key], profile.history_minutes) * rate_per_min)
             engine.infusion_rates[key] = _maintenance_rate(nom_model, target_ce) if keep_infusion else 0.0
     engine.resp.initialize_drug_effects(
         engine.pk["propofol"].state.ce_resp,
@@ -393,23 +392,6 @@ def _seed_tci_history(engine: SimulationEngine, key: str, target_ce: float, dura
     if pump is not pk_model:
         pk_model.set_state_vector(x_pk)
     return rate
-
-
-def _seed_linear_history(pk_model, target_ce: float, duration_min: float, pump_model=None, *, reference_model=None) -> float:
-    """Seed the state after a constant infusion that reaches target Ce; return the rate per minute.
-
-    If reference_model is given, nominal delivery follows it while pk_model and pump_model receive the same rate.
-    """
-    reference = reference_model if reference_model is not None else pk_model
-    ref_history = _infusion_history(reference, duration_min)
-    rate_per_min = target_ce / float(ref_history[-1])
-    if reference is pk_model:
-        pk_model.set_state_vector(ref_history * rate_per_min)
-    else:
-        pk_model.set_state_vector(_infusion_history(pk_model, duration_min) * rate_per_min)
-    if pump_model is not None:
-        pump_model.set_state_vector(_infusion_history(pump_model, duration_min) * rate_per_min)
-    return rate_per_min
 
 
 def _oxygen_uptake_l_min(engine: SimulationEngine, targets: StartupTargets) -> float:
@@ -547,14 +529,15 @@ def _run_hidden_settle(
             volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
             glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
         )
-        projection_core.seed_arterial_monitors(
-            engine, hemo_state, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
-        )
         if collect_capno:
             engine.state.capno_co2 = float(
                 monitor_core.compute_capno_value(engine, physiology.resp_state, profile.settle_dt_seconds)[-1]
             )
         engine.state.time += profile.settle_dt_seconds
+
+    projection_core.seed_arterial_monitors(
+        engine, engine.hemo.state, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
+    )
 
     engine.hemo.config = saved_hemo_config
     engine.maintenance_fluid_rate_ml_min = saved_maintenance_rate

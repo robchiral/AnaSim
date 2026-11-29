@@ -530,6 +530,13 @@ def test_bronchospasm_hyperoxia_expands_low_vq_and_absorption_shunt(engine_facto
     assert 0.045 <= rr89.aeration.bronch_absorption_shunt - base_shunt <= 0.085
     assert 2.0 <= rr89.state.pa_co2 - ctrl.state.pa_co2 <= 7.0
 
+    # Lowering FiO2 alone behind persistent severe bronchospasm clears absorption shunt
+    # only slowly without airway reopening or recruitment (Rothen 1995; Elliott 2020).
+    shunt_peak = rr89.aeration.bronch_absorption_shunt
+    rr89.set_fgf(2.025, 7.975)
+    advance_time(rr89, 1200.0, dt=1.0, monitors=False)
+    assert rr89.aeration.bronch_absorption_shunt > 0.60 * shunt_peak
+
     # Relieving bronchospasm clears absorption shunt cleanly.
     rr89.set_bronchospasm(0.0)
     advance_time(rr89, 1200.0, dt=1.0, monitors=False)
@@ -539,12 +546,12 @@ def test_bronchospasm_hyperoxia_expands_low_vq_and_absorption_shunt(engine_facto
 def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dense_ct_shunt(
     engine_factory, advance_time,
 ):
-    """Maisch 2008 / Pelosi 1999 / Reinius 2009: PEEP 0->5->10 reopens low-pressure
+    """Maisch 2008 / Pelosi 1999 / Reinius 2009: moderate PEEP (5-10 cmH2O) reopens low-pressure
     small airways and raises respiratory compliance before any high-pressure recruitment
     maneuver without clearing dense CT atelectatic shunt; a 40 cmH2O RM still adds
     post-RM compliance hysteresis and clears dense shunt; step-size invariant.
     """
-    # 1. Pre-RM PEEP 0 -> 5 -> 10 vs post-RM PEEP 5 hysteresis (Maisch 2008)
+    # 1. Pre-RM PEEP 0 -> 5 vs post-RM PEEP 5 hysteresis (Maisch 2008)
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1),
         start=True, age=45, weight=75.0, height=175.0, sex="male",

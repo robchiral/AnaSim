@@ -45,6 +45,7 @@ export class SettingsEditor {
 
   sync(field, value) {
     const text = String(value);
+    if (!this.dirty && !this.pending && this.values.get(field) === text && field.value === text) return;
     this.values.set(field, text);
     if (!this.dirty && !this.pending && field.value !== text) field.value = text;
     this.markField(field);
@@ -54,8 +55,10 @@ export class SettingsEditor {
     const value = this.values.get(field);
     const edited = this.dirty && !field.disabled && value !== undefined && field.value !== value;
     field.classList.toggle("setting-edited", edited);
-    field.title = edited ? `Applied value ${value}` : "";
-    field.ariaDescription = edited ? `Unapplied edit. Applied value ${value}.` : "";
+    const nextTitle = edited ? `Applied value ${value}` : "";
+    const nextDesc = edited ? `Unapplied edit. Applied value ${value}.` : "";
+    if (field.title !== nextTitle) field.title = nextTitle;
+    if (field.ariaDescription !== nextDesc) field.ariaDescription = nextDesc;
   }
 
   refresh() {

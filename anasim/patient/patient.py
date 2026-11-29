@@ -56,7 +56,6 @@ class Patient:
     renal_status: str = field(init=False)
     hepatic_status: str = field(init=False)
 
-    # Baselines
     baseline_hr: float = 70.0
     baseline_map: float = 90.0
     baseline_rr: float = 12.0
@@ -230,6 +229,23 @@ class Patient:
     def airway_resistance(self) -> float:
         """Airway and tube resistance, cmH2O/(L/s); the BMI slope above 32 follows Pelosi 1998."""
         return 10.0 + 0.23 * max(0.0, self.bmi - 32.0) + COPD_RESISTANCE * self.copd_severity
+
+    def max_inspiratory_pressure(self) -> float:
+        """Unfatigued maximal inspiratory pressure from FRC (cmH2O).
+
+        Age and sex scaling is anchored to FRC measurements (García-Río 2007)
+        and RV reference equations converted by the ~16% RV-to-FRC offset
+        (Evans and Whitelaw 2009; Lista-Paz 2023), with steeper decline above
+        age 60 and a conservative HFrEF reduction (Hughes 1999).
+        """
+        age_over_60 = max(0.0, self.age - 60.0)
+        if self.sex == "male":
+            pimax = 112.0 - 0.30 * self.age - 0.45 * age_over_60
+        else:
+            pimax = 93.0 - 0.30 * self.age - 0.35 * age_over_60
+        if self.heart_failure == "hfref":
+            pimax *= 0.85
+        return max(35.0, pimax)
 
     @property
     def cardiac_output_factor(self) -> float:

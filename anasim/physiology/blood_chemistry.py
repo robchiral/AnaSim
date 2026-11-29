@@ -1,4 +1,4 @@
-"""Blood buffering at 37 °C from Rees et al. (2010), Fig. 1 and Table 2.
+"""Blood buffering at 37 °C from Rees 2010, Fig. 1 and Table 2.
 
 Oxygen saturation is supplied independently. Oxygen affinity, gas transport,
 and electrolyte exchange with other body fluids belong to the coupled model.
@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from anasim.patient.domain import bounded_number, finite_number
 
-from .plasma_buffers import PlasmaBuffers
+from .plasma_buffers import PlasmaBuffers, get_hermite_table
 
 _MMHG_PER_KPA = 7.5006168270417
 MOLAR_GAS_VOLUME_STPD_L_MMOL = 0.022414
@@ -294,12 +294,26 @@ class BloodChemistry:
         rbc_ph = 7.19 + 0.77 * (ph - 7.4) + 0.031 * (1.0 - saturation)
         co2_plasma = _PLASMA_CO2_SOLUBILITY * pco2
         co2_rbc = _RBC_CO2_SOLUBILITY * pco2
-        plasma_ratio = 10.0**(ph - 6.1)
-        rbc_ratio = 10.0**(rbc_ph - 6.1)
+        plasma_ratio = math.exp(_LN_10 * (ph - 6.1))
+        rbc_ratio = math.exp(_LN_10 * (rbc_ph - 6.1))
         bicarbonate_plasma = co2_plasma * plasma_ratio
         bicarbonate_rbc = co2_rbc * rbc_ratio
-        if self.plasma_buffers is not None:
-            weak_base, weak_ph = self.plasma_buffers.contents(ph)
+        pb = self.plasma_buffers
+        if pb is not None:
+            if pb.cellular_mmol_l == 0.0 and 5.0 <= ph < 10.0:
+                table = get_hermite_table()
+                scaled = (ph - 5.0) * 250.0
+                idx = int(scaled)
+                t = scaled - idx
+                a0, a1, a2, a3, p0, p1, p2, p3 = table[idx]
+                alb = ((a3 * t + a2) * t + a1) * t + a0
+                alb_ph = ((3.0 * a3 * t + 2.0 * a2) * t + a1) * 250.0
+                pi = ((p3 * t + p2) * t + p1) * t + p0
+                pi_ph = ((3.0 * p3 * t + 2.0 * p2) * t + p1) * 250.0
+                weak_base = pb.albumin_g_l * alb + pb.phosphate_mmol_l * pi
+                weak_ph = pb.albumin_g_l * alb_ph + pb.phosphate_mmol_l * pi_ph
+            else:
+                weak_base, weak_ph = pb.contents(ph)
         else:
             weak_ratio = _PLASMA_BUFFER_RATIO / plasma_ratio
             inv_weak = 1.0 / (1.0 + weak_ratio)

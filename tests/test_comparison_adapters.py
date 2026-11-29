@@ -89,7 +89,7 @@ def test_zero_drug_baseline_stability_and_ares_drift_check():
 
 @requires_external_simulators
 def test_propofol_remifentanil_induction_direction_across_all_simulators():
-    """A ventilated TIVA induction drops MAP and BIS meaningfully in all simulators."""
+    """A ventilated TIVA induction lowers MAP while keeping HR plausible in all simulators."""
     spec = PatientSpec(age=45.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
     u_p = np.zeros(300)
     u_p[:20] = 2.0 * 75.0 / 20.0

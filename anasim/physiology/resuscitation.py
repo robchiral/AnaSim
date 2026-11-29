@@ -4,10 +4,12 @@ Compressions are calibrated to adult CPR targets: forward flow near a fifth of
 resting output, and diastolic pressure near the 25 mmHg CPR target (Meaney 2013),
 providing >=15 mmHg coronary perfusion pressure (Paradis 1990). Variable CPR
 rate, depth, and chest-wall recoil/leaning scale output, right atrial diastolic
-pressure, CPP, and EtCO2 using Feneley 1988, Yannopoulos 2005, Zuercher 2010,
-and Sheak 2015. Selectable biphasic shock energy curves follow Mittal 1999,
+pressure, CPP, and EtCO2 using canine/porcine CPR data (Feneley 1988;
+Yannopoulos 2005; Zuercher 2010) and clinical depth data (Sheak 2015).
+Selectable biphasic shock energy curves follow Mittal 1999,
 Mittal 2000, Stiell 2007, Glover 2008, Koster 2008, Stec 2011, Pierce 2015,
-and Schmidt 2020.
+and Schmidt 2020; upper-limit-of-vulnerability attenuation of R-on-T VF risk
+follows Gallagher 2008.
 """
 
 import math
@@ -37,11 +39,10 @@ COMPRESSION_AFTERLOAD_COUPLING = 0.45
 # adds to arterial pressure without driving flow.
 COMPRESSION_PULSE_MMHG = 45.0
 COMPRESSION_DUTY = 0.5  # Share of each cycle spent compressing
-COMPRESSION_PERIOD_S = 60.0 / COMPRESSION_RATE
 # Effective thoracic pressure drive and sub-FRC / airway-closure respiratory
-# coupling during sternal compressions, calibrated to adult CPR mechanics and
-# capnography studies (Deakin 2007; Cordioli 2016; Duchatelet 2018; Grieco 2019;
-# Neumamm 2021; Orlob 2021; Lesimple 2022).
+# coupling during sternal compressions, calibrated to clinical, cadaver, and
+# bench/manikin CPR mechanics and capnography studies (Deakin 2007; Cordioli 2016;
+# Duchatelet 2018; Grieco 2019; Neumamm 2021; Orlob 2021; Lesimple 2022).
 COMPRESSION_PRESSURE_CMH2O = 31.0  # Effective pleural/thoracic pulse amplitude at 5.5 cm depth
 COMPRESSION_SUB_FRC_COMPLIANCE_FRAC = 0.28  # Stiffened sub-equilibrium compliance fraction
 COMPRESSION_SUB_FRC_KNEE_L = 0.16  # Smooth transition scale below PEEP equilibrium (L)
@@ -65,7 +66,6 @@ _COMPRESSION_VALUES = (
 
 SHOCK_ENERGY_J = 200.0  # Default biphasic energy
 SHOCK_ENERGY_RANGE_J = (20.0, 360.0)
-SHOCK_ENERGY_STEPS_J = (50, 70, 100, 120, 150, 200, 300, 360)
 # The ZOLL R Series charges to 200 J in under 7 s and disarms 60 s after charging.
 CHARGE_TIME_S = 5.0
 CHARGE_HOLD_S = 60.0
@@ -79,7 +79,8 @@ CARDIOVERSION_SUCCESS = {
     RhythmType.SVT: 0.95,
     RhythmType.VTACH: 0.95,
 }
-# VF risk from an unsynchronized shock near the T-wave peak, a teaching calibration.
+# Peak sub-ULV VF risk from an unsynchronized shock near the T-wave peak; tapers
+# sharply above the transthoracic upper limit of vulnerability (Gallagher 2008).
 R_ON_T_PROBABILITY = 0.15
 
 
@@ -91,12 +92,15 @@ def compression_quality_factors(
     """Return (co_multiplier, pulse_multiplier, rap_leaning_add_mmhg) for CPR quality.
 
     Returns exact (1.0, 1.0, 0.0) at guideline defaults (110/min, 5.5 cm, 1.0 recoil).
-    Rate follows Feneley 1988 and Meaney 2013; depth follows Sheak 2015;
-    incomplete recoil / leaning follows Yannopoulos 2005 and Zuercher 2010.
+    Rate follows canine Feneley 1988 and Meaney 2013; depth follows Sheak 2015;
+    incomplete recoil / leaning follows porcine Yannopoulos 2005 and Zuercher 2010.
     """
-    r = clamp(float(rate), *COMPRESSION_RATE_RANGE)
-    d = clamp(float(depth_cm), *COMPRESSION_DEPTH_RANGE_CM)
-    rec = clamp(float(recoil), *COMPRESSION_RECOIL_RANGE)
+    r_raw = float(rate)
+    d_raw = float(depth_cm)
+    rec_raw = float(recoil)
+    r = clamp(r_raw if math.isfinite(r_raw) else COMPRESSION_RATE, *COMPRESSION_RATE_RANGE)
+    d = clamp(d_raw if math.isfinite(d_raw) else COMPRESSION_DEPTH_CM, *COMPRESSION_DEPTH_RANGE_CM)
+    rec = clamp(rec_raw if math.isfinite(rec_raw) else COMPRESSION_RECOIL, *COMPRESSION_RECOIL_RANGE)
     leaning = 1.0 - rec
 
     if r <= COMPRESSION_RATE:
@@ -116,7 +120,7 @@ def compression_quality_factors(
     recoil_co = 0.12 + 0.88 * (rec ** 1.15)
     co_mult = max(0.05, rate_co * depth_co * recoil_co)
     pulse_mult = max(0.25, (d / COMPRESSION_DEPTH_CM) * (1.0 - 0.30 * leaning))
-    # Zuercher 2010: 20% leaning raises diastolic RAP ~4 mmHg (9 -> 13 mmHg), saturating near
+    # Zuercher 2010 (porcine): 20% leaning raises diastolic RAP ~4 mmHg (9 -> 13 mmHg), saturating near
     # residual intrathoracic leaning pressure without inflating DBP above less-leaning CPR.
     rap_leaning_add = 7.5 * (1.0 - math.exp(-3.4 * leaning))
     return co_mult, pulse_mult, rap_leaning_add
@@ -133,7 +137,7 @@ def compression_pressures(
     """Arterial pressure at the compression peak and between compressions (mmHg).
 
     Incomplete chest-wall recoil raises diastolic right-atrial back-pressure (leaning_rap)
-    while reducing aortic relaxation pressure and CPP (Yannopoulos 2005; Zuercher 2010).
+    while reducing aortic relaxation pressure and CPP (porcine Yannopoulos 2005; Zuercher 2010).
     """
     net_perfusion = max(0.0, perfusion_pressure - max(0.0, float(leaning_rap)))
     relaxation = max(0.0, venous_pressure) + net_perfusion
@@ -180,7 +184,7 @@ def compression_pressure_drive(
     slope = (v1 - v0) / (end - start)
     value = v0 + slope * (t - start)
     amp = COMPRESSION_PRESSURE_CMH2O * (clamp(float(depth_cm), *COMPRESSION_DEPTH_RANGE_CM) / COMPRESSION_DEPTH_CM)
-    # Incomplete decompression leaves positive residual intrathoracic pressure (Yannopoulos 2005).
+    # Incomplete decompression leaves positive residual intrathoracic pressure (porcine Yannopoulos 2005).
     leaning_offset = 8.0 * clamp01(1.0 - float(recoil))
     return leaning_offset + amp * value, amp * slope, end - t
 
@@ -285,6 +289,20 @@ def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> f
     return clamp(raw / ref, 0.05, 1.04)
 
 
+def _r_on_t_probability(energy_j: float, bmi: float = 24.0) -> float:
+    """Energy- and impedance-dependent VF risk for an unsynchronized T-wave shock.
+
+    Low cardioversion energies (<100 J biphasic, corresponding to <200 J
+    monophasic in Gallagher 2008) carry the highest R-on-T VF risk, whereas
+    energies above the transthoracic upper limit of vulnerability (>=150-200 J
+    biphasic) markedly reduce VF induction.
+    """
+    e = clamp(float(energy_j), *SHOCK_ENERGY_RANGE_J)
+    eff_e = e / (1.0 + 0.015 * max(0.0, float(bmi) - 25.0))
+    ulv_fall = 1.0 / (1.0 + math.exp((eff_e - 125.0) / 25.0))
+    return R_ON_T_PROBABILITY * (0.08 + 0.92 * ulv_fall)
+
+
 def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: float,
                   electrically_silent: bool, vulnerable: bool, antiarrhythmic: float,
                   rng: np.random.Generator, hypoxia: float = 0.0,
@@ -307,7 +325,13 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
     hypothermia_penalty = clamp01((30.5 - temp_c) / 3.0)
     hyperk_penalty = clamp01((hyperkalemia_block - 0.40) / 0.45)
     reversible_cause_scale = (1.0 - 0.90 * hypothermia_penalty) * (1.0 - 0.85 * hyperk_penalty)
-    if not synchronized and rhythm != RhythmType.VFIB and perfusing and vulnerable and rng.random() < R_ON_T_PROBABILITY:
+    if (
+        not synchronized
+        and rhythm != RhythmType.VFIB
+        and perfusing
+        and vulnerable
+        and rng.random() < _r_on_t_probability(energy_j, bmi)
+    ):
         return RhythmType.VFIB
     if rhythm == RhythmType.VFIB or (rhythm == RhythmType.VTACH and (not perfusing or not synchronized)):
         energy_scale = _biphasic_energy_scale(RhythmType.VFIB, energy_j, bmi)

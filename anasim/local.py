@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from anasim.core.recorder import RecordingError
-from anasim.web import WebSession, catalog
+from anasim.web import WebSession, catalog_data
 
 ASSETS = Path(__file__).with_name("web_assets")
 ASSET_NAMES = frozenset(p.name for p in ASSETS.iterdir() if p.is_file())
@@ -78,10 +78,10 @@ class LocalServer(ThreadingHTTPServer):
             self.finish_recording()
             self.client = client
             self.last_seen = self.last_tick = time.monotonic()
-            messages = [{"type": "ready", "catalog": json.loads(catalog())}]
+            messages = [{"type": "ready", "catalog": catalog_data()}]
             if self.session is not None:
                 self.session.replay_waves()
-                messages.append({"type": "created", "info": json.loads(self.session.info())})
+                messages.append({"type": "created", "info": self.session.info_data()})
                 messages.append({"type": "tick", "snap": self.session.snapshot()})
                 if self.error:
                     messages.append({"type": "error", "message": self.error})
@@ -94,7 +94,10 @@ class LocalServer(ThreadingHTTPServer):
             return []
         if kind == "create":
             try:
-                session = WebSession(message["params"], self.recordings_dir, retain_recordings=True)
+                params = message.get("params")
+                if not isinstance(params, dict):
+                    raise ValueError("Session settings must be a JSON object")
+                session = WebSession(params, self.recordings_dir, retain_recordings=True)
             except Exception as error:  # reported like the browser worker does
                 return [{"type": "create_error", "message": str(error)}]
             self.finish_recording()
@@ -102,7 +105,7 @@ class LocalServer(ThreadingHTTPServer):
             self.error = None
             self.last_tick = time.monotonic()
             return [
-                {"type": "created", "info": json.loads(session.info())},
+                {"type": "created", "info": session.info_data()},
                 {"type": "tick", "snap": session.snapshot()},
             ]
         if kind == "poll":
@@ -141,7 +144,7 @@ class LocalHandler(BaseHTTPRequestHandler):
 
     def reply(self, status, body, content_type="application/json"):
         if isinstance(body, (list, dict)):
-            body = json.dumps(body).encode()
+            body = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))

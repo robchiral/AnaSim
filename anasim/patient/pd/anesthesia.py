@@ -82,7 +82,7 @@ EXTUBATION_INTENSITY = 0.44
 
 # Lidocaine blunts stimulation without a baseline hypnotic or BIS effect
 # (Hans 2010; Altermatt 2012). The 4.2% attenuation per mcg/mL is calibrated
-# from Himes 1977 and intubation-response data.
+# from human N2O / canine halothane data (Himes 1977) and intubation-response data.
 LIDOCAINE_BLOCK_PER_MCG_ML = 0.042
 
 # Nitrous oxide is less than additive with sevoflurane for response to command.
@@ -120,8 +120,8 @@ def hypnotic_equivalent(
 
     Etomidate and midazolam convert at the patient's propofol potency for the
     endpoint (`age_factor`), so they keep only their own age effects (Arden
-    1986; Albrecht 1999). With `ventilation`, etomidate uses its separate
-    respiratory conversion. With `bis`, midazolam reflects its EEG beta ceiling.
+    1986; Albrecht 1999). With `ventilation`, etomidate and midazolam use their
+    separate respiratory conversions. With `bis`, midazolam reflects its EEG beta ceiling.
     """
     loss_of_response = PROPOFOL_LOSS_OF_RESPONSE * age_factor
     if ce_etomidate > 0.0:
@@ -355,6 +355,12 @@ class BISModel:
             self._cortical_history, clock, cortical_function, self.ischemia_delay,
         )
         return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
+
+    def sync_cortical_function(self, cortical_function: float) -> None:
+        """Immediately align cortical-function delay history (e.g., on paused event teardown)."""
+        cf = clamp01(cortical_function)
+        self._cortical_history = deque([(self._clock, cf)])
+        self.cortical_function = cf
 
 
 class ClinicalResponseModel:

@@ -5,6 +5,7 @@ from anasim.patient.patient import Patient
 from anasim.patient.pk_models import ANESTHETIZED_OUTPUT, MammillaryPK
 
 from .action_log import ACTION_INFUSION_RATE, ACTION_TCI_TARGET, ActionLog
+from .constants import MAX_INFUSION_RATE_INTERNAL
 from .drug_registry import (
     DRUG_REGISTRY,
     DrugSpec,
@@ -40,7 +41,8 @@ class DrugControllerMixin:
 
     def prediction_model(self, key: str) -> MammillaryPK:
         """Return the PK model that TCI and decrement times use."""
-        return self.pump_pk.get(key, self.pk[key])
+        spec = get_drug_spec(key)
+        return self.pump_pk.get(spec.key, self.pk[spec.key])
 
     def _recompute_tci(self, key: str, sim_time: float | None = None) -> None:
         t = self.state.time if sim_time is None else sim_time
@@ -62,6 +64,12 @@ class DrugControllerMixin:
         max_rate = _tci_max_rate(spec)
         if not self.config.tci_enabled:
             raise ValueError("TCI is disabled for this session")
+        if spec.fixed_tci_mode is not None:
+            target_compartment = spec.fixed_tci_mode.value
+        else:
+            if not isinstance(mode, str):
+                raise ValueError(f"Unsupported TCI mode: {mode!r}")
+            target_compartment = TCIMode(mode).value
         upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
         target = bounded_number("target", target, 0.0, upper)
         if target == 0.0:
@@ -73,7 +81,6 @@ class DrugControllerMixin:
             self.pump_pk[spec.key].update_hemodynamics(1.0, ANESTHETIZED_OUTPUT)
         pk_model = self.prediction_model(spec.key)
         controller = self.tci.get(spec.key)
-        target_compartment = (spec.fixed_tci_mode or TCIMode(mode)).value
         if controller is None or controller.target_compartment != target_compartment:
             # Waveform-rate controller updates add cost without improving control.
             sampling_time = max(self.config.dt, 0.1)
@@ -108,6 +115,8 @@ class DrugControllerMixin:
         spec = get_drug_spec(drug)
         if not spec.has_tci:
             raise _unavailable(spec, "target-controlled infusion")
+        if not self.config.tci_enabled and spec.key not in self.tci:
+            raise ValueError("TCI is disabled for this session")
         self.tci.pop(spec.key, None)
         self._tci_accumulators.pop(spec.key, None)
         self.infusion_rates[spec.key] = 0.0
@@ -124,18 +133,25 @@ class DrugControllerMixin:
         rate = finite_number("rate", rate_user_unit)
         if rate < 0.0:
             raise ValueError("rate must not be negative")
+        internal_rate = convert_rate(rate, user_unit, model_unit, weight_kg=self.patient.weight)
+        if not (0.0 <= internal_rate <= MAX_INFUSION_RATE_INTERNAL):
+            raise ValueError(f"{spec.generic_name} infusion rate exceeds supported range")
         was_tci = spec.key in self.tci
         if was_tci:
             self.disable_tci(spec.key)
         if rate > 0.0 and spec.key in self.pump_pk:
             self._pump_needs_reset.add(spec.key)
-        self.infusion_rates[spec.key] = convert_rate(rate, user_unit, model_unit, weight_kg=self.patient.weight)
+        self.infusion_rates[spec.key] = internal_rate
         if rate > 0.0 or not was_tci:
             self.actions.record(self.state.time, ACTION_INFUSION_RATE, label=spec.key, amount=rate)
 
     def set_drug_target(self, key: str, target: float | None):
         """Set a TCI target; None or zero disables TCI."""
         spec = get_drug_spec(key)
+        if not spec.has_tci:
+            raise _unavailable(spec, "target-controlled infusion")
+        if not self.config.tci_enabled:
+            raise ValueError("TCI is disabled for this session")
         if target is None:
             self.disable_tci(spec.key)
             return

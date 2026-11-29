@@ -42,8 +42,9 @@ export class NeuromuscularDisplay {
       } else {
         title = label;
         value = `${Math.floor(reading.ratio)}%`;
-        const t1Depressed = reading.t1 !== null && Math.round(reading.t1) < 90;
-        if (t1Depressed) detail = `T1 ${Math.round(reading.t1)}%`;
+        const t1Floor = reading.t1 !== null ? Math.floor(reading.t1) : null;
+        const t1Depressed = t1Floor !== null && t1Floor < 90;
+        if (t1Depressed) detail = `T1 ${t1Floor}%`;
         quality = reading.ratio >= 90 && !t1Depressed ? "recovered" : "";
       }
     }
@@ -55,12 +56,19 @@ export class NeuromuscularDisplay {
     setText($("nmb-status"), nmb.measuring ? stimulation :
       nmb.next !== null ? `Next ${Math.ceil(nmb.next)} s` :
       reading ? `${Math.floor(Math.max(0, time - reading.time))} s ago` : "");
-    $("nmb-result").dataset.quality = quality;
-    $("nmb-mode").value = nmb.mode;
-    $("nmb-mode").disabled = ended || nmb.measuring;
-    $("nmb-repeat").value = String(nmb.repeat);
-    $("nmb-repeat").disabled = ended;
-    $("nmb-measure").disabled = ended || nmb.measuring || nmb.wait > 0;
+    const resultEl = $("nmb-result");
+    if (resultEl.dataset.quality !== quality) resultEl.dataset.quality = quality;
+    const modeEl = $("nmb-mode");
+    if (modeEl.value !== nmb.mode) modeEl.value = nmb.mode;
+    const modeDisabled = ended || nmb.measuring;
+    if (modeEl.disabled !== modeDisabled) modeEl.disabled = modeDisabled;
+    const repeatEl = $("nmb-repeat");
+    const repeatStr = String(nmb.repeat);
+    if (repeatEl.value !== repeatStr) repeatEl.value = repeatStr;
+    if (repeatEl.disabled !== ended) repeatEl.disabled = ended;
+    const measureEl = $("nmb-measure");
+    const measureDisabled = ended || nmb.measuring || nmb.wait > 0;
+    if (measureEl.disabled !== measureDisabled) measureEl.disabled = measureDisabled;
 
     const reference = nmb.baseline ?? 1;
     const barKey = !reading || ptc

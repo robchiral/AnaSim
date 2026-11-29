@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -74,15 +75,21 @@ class NIBPMonitor:
         compressions: bool = False,
     ) -> float:
         """Advance a cuff cycle; current_time is the end of the step."""
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("NIBP monitor dt must be greater than zero")
 
         if not self.is_cycling:
             return self.cuff_pressure
 
+        finite_vals = (
+            math.isfinite(true_map)
+            and math.isfinite(true_sys)
+            and math.isfinite(true_dia)
+        )
         remaining = dt
         if self.is_inflating:
-            target_cuff = max(160.0, min(300.0, true_sys + 30.0))
+            raw_sys = true_sys if math.isfinite(true_sys) else 130.0
+            target_cuff = max(160.0, min(300.0, raw_sys + 30.0))
             self._deflation_rate = max(10.0, (target_cuff - 50.0) / 11.0)
             inflation_time = max(0.0, (target_cuff - self.cuff_pressure) / 400.0)
             elapsed = min(remaining, inflation_time)
@@ -96,18 +103,19 @@ class NIBPMonitor:
         deflation_time = (self.cuff_pressure - 50.0) / self._deflation_rate
         sweep_dt = min(remaining, max(0.0, deflation_time))
         arrest_rhythm = rhythm_type in PULSELESS_RHYTHMS
-        pulseless_pea = (true_sys - true_dia) < ARREST_PULSE_PRESSURE_MMHG
-        step_disrupted = arrest_rhythm or compressions or pulseless_pea or true_map <= 30.0
+        pulseless_pea = (not finite_vals) or (true_sys - true_dia) < ARREST_PULSE_PRESSURE_MMHG
+        step_disrupted = (not finite_vals) or arrest_rhythm or compressions or pulseless_pea or true_map <= 30.0
         if sweep_dt > 0.0:
-            if self._deflation_dt <= 0.0:
-                self._avg_map, self._avg_sys, self._avg_dia = true_map, true_sys, true_dia
-                self._deflation_dt = sweep_dt
-            else:
-                self._deflation_dt += sweep_dt
-                weight = sweep_dt / self._deflation_dt
-                self._avg_map += (true_map - self._avg_map) * weight
-                self._avg_sys += (true_sys - self._avg_sys) * weight
-                self._avg_dia += (true_dia - self._avg_dia) * weight
+            if finite_vals:
+                if self._deflation_dt <= 0.0:
+                    self._avg_map, self._avg_sys, self._avg_dia = true_map, true_sys, true_dia
+                    self._deflation_dt = sweep_dt
+                else:
+                    self._deflation_dt += sweep_dt
+                    weight = sweep_dt / self._deflation_dt
+                    self._avg_map += (true_map - self._avg_map) * weight
+                    self._avg_sys += (true_sys - self._avg_sys) * weight
+                    self._avg_dia += (true_dia - self._avg_dia) * weight
             if step_disrupted:
                 self._disrupted_dt += sweep_dt
             if rhythm_type == RhythmType.AFIB:
@@ -125,7 +133,13 @@ class NIBPMonitor:
             avg_map, avg_sys, avg_dia = self._avg_map, self._avg_sys, self._avg_dia
         else:
             avg_map, avg_sys, avg_dia = true_map, true_sys, true_dia
-        disrupted = self._disrupted_dt > 0.5 or step_disrupted or avg_map <= 30.0
+        avg_finite = math.isfinite(avg_map) and math.isfinite(avg_sys) and math.isfinite(avg_dia)
+        disrupted = (
+            (not avg_finite)
+            or self._disrupted_dt > 0.5
+            or step_disrupted
+            or avg_map <= 30.0
+        )
         saw_afib = self._saw_afib
         self._reset_sweep()
 

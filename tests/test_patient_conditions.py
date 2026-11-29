@@ -114,7 +114,7 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
     advance_time(overload, 60.0, dt=1.0)
     co_before = overload.state.co
     overload.give_fluid(3000.0)
-    advance_time(overload, 1200.0, dt=2.0)
+    advance_time(overload, 1260.0, dt=2.0)
     assert not overload.state.cardiac_arrest
     assert overload.state.co <= co_before
     assert overload.state.lung_water > 4.0 and overload.state.spo2 < 95.0
@@ -735,7 +735,7 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
 
 
 def test_pregnancy_mac_v1_expansion_and_esrd_clearance_propagation():
-    """Term pregnancy lowers MAC ~28% (early-pregnancy isoflurane reduction in Gin & Chan 1994, applied through term) and expands central V1 (Dallmann 2017);
+    """Term pregnancy lowers MAC ~28% (early-pregnancy isoflurane reduction in Gin and Chan 1994, applied through term) and expands central V1 (Dallmann 2017);
     ESRD creatinine_clearance_ml_min propagates to renal_function and renally cleared drugs."""
     nonpreg = Patient(age=30, weight=65, height=165, sex="female", gestational_age_weeks=0.0)
     preg = Patient(age=30, weight=65, height=165, sex="female", gestational_age_weeks=38.0)

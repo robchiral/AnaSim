@@ -26,6 +26,7 @@ export class Trends {
     this.samples = [...(info.trends ?? [])];
     this.time = this.samples.at(-1)?.time ?? 0;
     this.frame = null;
+    this.palette = null;
     this.canvases = [...this.dialog.querySelectorAll("canvas")];
     this.listeners = new AbortController();
     const signal = this.listeners.signal;
@@ -50,7 +51,7 @@ export class Trends {
   update(snap) {
     this.time = snap.time;
     for (const sample of snap.trends) {
-      if (sample.time > this.samples.at(-1).time) this.samples.push(sample);
+      if (!this.samples.length || sample.time > this.samples.at(-1).time) this.samples.push(sample);
     }
     while (this.samples.length > 1 && this.samples[0].time < this.time - WINDOW_S) this.samples.shift();
     if (snap.trends.length) this.requestDraw();
@@ -65,9 +66,15 @@ export class Trends {
   }
 
   draw() {
-    const style = getComputedStyle(document.documentElement);
-    const font = `10px ${getComputedStyle(document.body).fontFamily}`;
-    const color = (name) => style.getPropertyValue(name).trim();
+    if (!this.palette) {
+      const style = getComputedStyle(document.documentElement);
+      const read = (name) => style.getPropertyValue(name).trim();
+      const colors = { "--monitor-rule": read("--monitor-rule"), "--text-dim": read("--text-dim") };
+      for (const series of Object.values(SERIES)) colors[series.color] = read(series.color);
+      this.palette = { font: `10px ${getComputedStyle(document.body).fontFamily}`, colors };
+    }
+    const { font, colors } = this.palette;
+    const color = (name) => colors[name];
     const earliest = this.samples.length ? this.samples[0].time : 0;
     const end = earliest < 0 ? Math.max(0, this.time) : Math.max(1, this.time);
     const start = Math.max(Math.min(0, earliest), end - Number(this.window.value));

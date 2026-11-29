@@ -136,7 +136,7 @@ def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine
 
 
 def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, advance_time):
-    """Bovill 1972 Table 1 and Fig. 1: ketamine 2 mg/kg over 30 s added
+    """Bovill and Dundee 1972 Table 1 and Fig. 1: ketamine 2 mg/kg over 30 s added
     17 ± 2.5 bpm and 27 ± 1.7 mmHg peak (21 mmHg on the minute-mean curve)
     without premedication, and 18 ± 4.7 bpm and 19 ± 2.1 mmHg above
     pre-ketamine (25 ± 2.0 mmHg above rest) after 2 mg IV atropine. Atropine
@@ -199,7 +199,7 @@ def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_a
     """Tweed 1972 Table 3: right atrial pacing at 1.5x resting HR (n=6 vs n=3
     unpaced) lowered SVI 29% and SVR 16% with a 5.5 mmHg pressure rise, and
     ketamine 2 mg/kg over 1 min then raised CI 26-34% and aortic pressure
-    17-24.5 mmHg (SVR +19-32%, NS). Bovill 1972 and Bålfors 1983: beta blockade
+    17-24.5 mmHg (SVR +19-32%, NS). Bovill and Dundee 1972 and Bålfors 1983: beta blockade
     leaves a substantial pressor response, whereas droperidol (modeled here via
     alpha-adrenergic blockade) attenuates it.
     """
@@ -415,7 +415,7 @@ def test_fentanyl_blunts_the_intubation_response_more_than_lidocaine(engine_fact
 
 
 def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory, advance_time):
-    """Valk 2021: 0.3 mg/kg gives 5-10 min of hypnosis with minimal change in
+    """Valk and Struys 2021: 0.3 mg/kg gives 5-10 min of hypnosis with minimal change in
     blood pressure and less ventilatory depression than other hypnotics.
     Arden 1986: a smaller initial volume deepens the effect in the elderly.
     """

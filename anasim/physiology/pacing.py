@@ -1,13 +1,10 @@
 """Temporary cardiac pacing (transcutaneous and epicardial) physiology.
 
-Capture thresholds and conscious transcutaneous tolerance follow Zoll et al.
-(Circulation 1985; 71:937-944). Metabolic acid-base capture-threshold shifts
-follow Hughes et al. (J Thorac Cardiovasc Surg 1975; 69:743-746). Atrial-kick
-stroke-volume loss during VVI/VOO versus AAI/DDD pacing across filling
-pressures follows Greenberg et al. (Am Heart J 1979; 98:742-751). Paced
-cardiac-output flattening and high-rate decline follow Ross et al.
-(Circ Res 1965; 16:332-342), Tweed et al. (Anesthesiology 1972; 37:613-619),
-and Hogue et al. (Anesth Analg 1996; 83:271-278).
+Capture thresholds and conscious transcutaneous tolerance follow Zoll 1985.
+Metabolic acid-base capture-threshold shifts follow canine heart-block data in
+Hughes 1975. Atrial-kick stroke-volume loss during VVI/VOO versus AAI/DDD pacing
+across filling pressures follows Greenberg 1979. Paced cardiac-output
+flattening and high-rate decline follow Ross 1965, Tweed 1972, and Hogue 1996.
 """
 
 from __future__ import annotations
@@ -51,6 +48,7 @@ class PacingStatus:
     inhibited: bool = False
     captured: bool = False
     paced_hr: float = 0.0
+    capture_ratio: int = 1
     av_synchrony: bool = True
     wide_qrs: bool = False
     sv_multiplier: float = 1.0
@@ -118,7 +116,7 @@ class CardiacPacemaker:
         if output_ma is not None:
             new_output = bounded_number("pacing output", output_ma, 0.0, max_ma, unit="mA")
         elif new_route != self.route:
-            # Clamp or set sensible route default when switching routes.
+            # Clamp output current to the new route's upper limit.
             new_output = min(new_output, max_ma)
         self.route = new_route
         self.mode = new_mode
@@ -152,7 +150,7 @@ class CardiacPacemaker:
             base = EPICARDIAL_BASE_THRESHOLD_MA
         else:
             base = TRANSCUTANEOUS_BASE_THRESHOLD_MA + 1.2 * max(0.0, self.bmi - 25.0)
-        # Hughes 1975: metabolic acidosis and alkalosis (BE +-15 mEq/L) both elevate
+        # Hughes 1975 (canine): metabolic acidosis and alkalosis (BE +-15 mEq/L) both elevate
         # ventricular capture threshold symmetrically (~+56% voltage); scaled conservatively
         # so metabolic acidemia does not double-count concurrent hyperkalemia_block.
         metabolic_shift = 0.40 * clamp01((abs(base_excess) - 2.0) / 13.0)
@@ -237,6 +235,10 @@ class CardiacPacemaker:
             electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB)
         ) else max(0.0, float(intrinsic_hr))
 
+        max_1to1 = self.max_one_to_one_rate_bpm(temp_c)
+        capture_div = max(2, math.ceil(self.rate_bpm / max_1to1)) if self.rate_bpm > max_1to1 else 1
+        eff_paced_hr = self.rate_bpm / capture_div
+
         discomfort_blend = (
             clamp01(self._smoothed_discomfort / 0.25) if self.route == "transcutaneous" else 0.0
         )
@@ -257,17 +259,23 @@ class CardiacPacemaker:
             )
         )
         suprathreshold = delivering_spikes and self.output_ma >= threshold
-        # Demand modes use the sensing margin above; asynchronous modes overdrive-capture
-        # when paced rate exceeds intrinsic rate (slower async spikes compete instead).
-        overrides_rate = (not inhibited) if mode in DEMAND_MODES else (self.rate_bpm > eff_intrinsic_hr - 1e-6)
+        # Demand modes compare effective post-ERP capture rate against intrinsic rate so
+        # hypothermic 2:1 exit block never slows a faster native rhythm; asynchronous modes
+        # overdrive-capture only when effective paced rate exceeds intrinsic rate.
+        if mode in DEMAND_MODES:
+            overrides_rate = (not inhibited) and (eff_intrinsic_hr < eff_paced_hr + inhibit_margin)
+        else:
+            overrides_rate = eff_paced_hr > eff_intrinsic_hr - 1e-6
         captured = bool(suprathreshold and can_capture_chamber and overrides_rate)
-        # Dual-chamber DOO overdrive well above intrinsic sinus rate suppresses competing
-        # native beats, whereas VOO, under-driving DOO, or async spikes during SVT/VTACH compete.
+        # Dual-chamber DOO overdrive well above intrinsic sinus rate (at 1:1 capture)
+        # suppresses competing native beats; VOO, under-driving DOO, exit-block DOO,
+        # or async spikes during SVT/VTACH compete and risk R-on-T VF.
         doo_overdrive = (
             mode == "doo"
             and captured
+            and capture_div == 1
             and intrinsic_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
-            and self.rate_bpm >= eff_intrinsic_hr + 10.0
+            and eff_paced_hr >= eff_intrinsic_hr + 10.0
         )
         async_competition = bool(
             mode in ASYNC_MODES
@@ -285,14 +293,7 @@ class CardiacPacemaker:
             and intrinsic_rhythm != RhythmType.AFIB
         )
         wide_qrs = captured and mode != "aai"
-        paced_hr = 0.0
-        if captured:
-            max_1to1 = self.max_one_to_one_rate_bpm(temp_c)
-            if self.rate_bpm > max_1to1:
-                capture_div = max(2, math.ceil(self.rate_bpm / max_1to1))
-                paced_hr = self.rate_bpm / capture_div
-            else:
-                paced_hr = self.rate_bpm
+        paced_hr = eff_paced_hr if captured else 0.0
         sv_mult = 1.0
         if captured:
             if not av_synchrony:
@@ -314,7 +315,7 @@ class CardiacPacemaker:
         if dt is None:
             self._smoothed_discomfort = raw_discomfort
             discomfort = raw_discomfort
-        elif dt > 0.0:
+        elif math.isfinite(dt) and dt > 0.0:
             tau_d = 5.0 if raw_discomfort > self._smoothed_discomfort else 35.0
             self._smoothed_discomfort += (raw_discomfort - self._smoothed_discomfort) * -math.expm1(-dt / tau_d)
             discomfort = self._smoothed_discomfort
@@ -331,6 +332,7 @@ class CardiacPacemaker:
             inhibited=inhibited,
             captured=captured,
             paced_hr=paced_hr,
+            capture_ratio=capture_div if captured else 1,
             av_synchrony=av_synchrony,
             wide_qrs=wide_qrs,
             sv_multiplier=sv_mult,
@@ -341,7 +343,13 @@ class CardiacPacemaker:
 
     def step_unpaced_spike(self, dt: float) -> bool:
         """Advance free-running pacer clock for non-captured spikes on the ECG; returns True on spike."""
-        if not self.status.delivering_spikes or self.status.captured or self.rate_bpm <= 0.0:
+        if (
+            not math.isfinite(dt)
+            or dt <= 0.0
+            or not self.status.delivering_spikes
+            or self.status.captured
+            or self.rate_bpm <= 0.0
+        ):
             self._spike_elapsed_s = 0.0
             return False
         period = 60.0 / self.rate_bpm
@@ -352,18 +360,30 @@ class CardiacPacemaker:
         return False
 
     def spike_offsets_s(self) -> tuple[float, ...]:
-        """Spike timings relative to R-peak (s) when actively capturing beats."""
+        """Spike timings relative to R-peak (s) when actively capturing beats, including intermediate exit-block spikes."""
         if not self.status.captured:
             return ()
+        base: tuple[float, ...]
         if self.mode == "aai":
-            return (-0.210,)
-        if self.mode in DUAL_CHAMBER_MODES and self.status.av_synchrony:
-            return (-0.230, -0.095)
-        return (-0.095,)
+            base = (-0.210,)
+        elif self.mode in DUAL_CHAMBER_MODES and self.status.av_synchrony:
+            base = (-0.230, -0.095)
+        else:
+            base = (-0.095,)
+        ratio = max(1, self.status.capture_ratio)
+        if ratio <= 1 or self.rate_bpm <= 0.0:
+            return base
+        pacer_period = 60.0 / self.rate_bpm
+        offsets: list[float] = list(base)
+        for k in range(1, ratio):
+            shift = k * pacer_period
+            for off in base:
+                offsets.append(off + shift)
+        return tuple(offsets)
 
     def step_competition_vf(self, dt: float, rng) -> bool:
         """Advance dt-invariant R-on-T VF hazard during competing asynchronous pacing."""
-        if not self.status.async_competition or dt <= 0.0:
+        if not self.status.async_competition or not math.isfinite(dt) or dt <= 0.0:
             self._competition_threshold = None
             return False
         if self._competition_threshold is None:
@@ -373,10 +393,3 @@ class CardiacPacemaker:
             self._competition_threshold = None
             return True
         return False
-
-    @staticmethod
-    def competition_vf_probability(dt: float, async_competition: bool) -> float:
-        """Probability of R-on-T VF induction during dt of competing asynchronous pacing."""
-        if not async_competition or dt <= 0.0:
-            return 0.0
-        return -math.expm1(-0.012 * dt)

@@ -103,7 +103,7 @@ class AirwayCrisisModel:
             self.last_view = ""
 
     def step(self, dt: float, *, circulation: float = 1.0) -> None:
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         circ = clamp01(circulation)
         if self.trauma_obstruction > 0.0 and circ > 0.0:
@@ -288,6 +288,8 @@ class AirwayCrisisModel:
         gastric_co2_mmhg: float = ESOPHAGEAL_DEFAULT_CO2_MMHG,
         vent_breath_count: int = 0,
     ) -> None:
+        if not math.isfinite(gastric_co2_mmhg):
+            raise ValueError("gastric_co2_mmhg must be finite")
         self.esophageal_intubation = True
         self.esophageal_co2_mmhg = clamp(float(gastric_co2_mmhg), 0.0, 40.0)
         self._last_vent_breath_count = int(vent_breath_count)

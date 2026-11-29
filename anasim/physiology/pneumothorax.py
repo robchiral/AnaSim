@@ -127,8 +127,9 @@ class PneumothoraxModel:
         circulation: float = 1.0,
     ) -> None:
         """Advance pleural gas volume and blood-borne N2O diffusion over dt seconds."""
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
+        dt = min(dt, 3600.0)
         if self.decompressed:
             decay = math.exp(-dt / DECOMPRESSION_TAU_S)
             self.air_volume_l *= decay
@@ -154,12 +155,13 @@ class PneumothoraxModel:
                 p_now = self.pleural_pressure_mmhg
                 driving = max(0.0, mean_paw_cmh2o + 0.5 * max(0.0, peep_cmh2o))
                 leak_l = 0.0
-                if ppv_active and driving > 1.0 and p_now < ppv_ceiling_mmhg:
+                ppv_gate = clamp01((driving - 0.5) / 1.5)
+                if ppv_active and ppv_gate > 0.0 and p_now < ppv_ceiling_mmhg:
                     if peak_paw_cmh2o is None:
                         pressure_head = max(0.06, 1.0 - p_now / MAX_PLEURAL_PRESSURE_MMHG)
                     else:
                         pressure_head = clamp01((ppv_ceiling_mmhg - p_now) / max(1.0, ppv_ceiling_mmhg))
-                    leak_l = self.severity_scale * 0.011 * (driving / 10.0) * pressure_head * sub_dt
+                    leak_l = self.severity_scale * 0.011 * (driving / 10.0) * ppv_gate * pressure_head * sub_dt
                 if spontaneous_vent_active and p_now < 9.0:
                     # Spontaneous negative-pressure breathing progresses slowly and rarely
                     # reaches lethal tension alone (Roberts 2015).

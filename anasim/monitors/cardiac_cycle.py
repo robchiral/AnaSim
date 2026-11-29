@@ -67,10 +67,7 @@ class CardiacCycleSample(NamedTuple):
     display_hr: float
     organized: bool
     rhythm_type: RhythmType
-
-    @property
-    def elapsed_s(self) -> float:
-        return self.phase * self.rr_interval_s
+    elapsed_s: float = 0.0
 
 
 class CardiacCycle:
@@ -80,6 +77,7 @@ class CardiacCycle:
         self.rng = rng if rng is not None else np.random.default_rng()
         self._initialized = False
         self._organized = False
+        self._rhythm_organized = True
         self._rhythm_type = RhythmType.SINUS
         self._elapsed_s = 0.0
         self._rr_interval_s = 60.0 / 70.0
@@ -97,10 +95,10 @@ class CardiacCycle:
         return 60.0 / float(hr)
 
     def _next_rr(self, hr: float, rhythm_type: RhythmType, *, paced_capture: bool = False) -> float:
-        mean_rr = self._mean_rr(hr)
+        mean_rr = 60.0 / float(hr)
         if paced_capture:
             return mean_rr
-        if rhythm_type == RhythmType.AFIB:
+        if rhythm_type is RhythmType.AFIB:
             spread = _af_spread(mean_rr)
             factor = float(self.rng.uniform(1.0 - spread, 1.0 + spread))
             return mean_rr * factor
@@ -118,7 +116,7 @@ class CardiacCycle:
         """
         if paced_capture or preceding_rr_s == self._mean_rr_s:
             return 1.0
-        if rhythm_type == RhythmType.AFIB:
+        if rhythm_type is RhythmType.AFIB:
             average = _mean_af_filling(self._mean_rr_s)
         else:
             average = _filling(self._mean_rr_s)
@@ -126,17 +124,32 @@ class CardiacCycle:
 
     def _sample(self, *, beat_started: bool) -> CardiacCycleSample:
         organized = self._organized
-        phase = (self._elapsed_s / self._rr_interval_s) % 1.0 if organized else 0.0
+        rr = self._rr_interval_s
+        if organized:
+            phase = (self._elapsed_s / rr) % 1.0
+            return CardiacCycleSample(
+                phase,
+                beat_started,
+                rr,
+                self._mean_rr_s,
+                self._stroke_fraction,
+                self._measured_hr,
+                self._display_hr,
+                True,
+                self._rhythm_type,
+                phase * rr,
+            )
         return CardiacCycleSample(
-            phase=phase,
-            beat_started=beat_started,
-            rr_interval_s=self._rr_interval_s,
-            mean_rr_s=self._mean_rr_s,
-            stroke_fraction=self._stroke_fraction if organized else 0.0,
-            measured_hr=self._measured_hr if organized else 0.0,
-            display_hr=self._display_hr if organized else 0.0,
-            organized=organized,
-            rhythm_type=self._rhythm_type,
+            0.0,
+            beat_started,
+            rr,
+            self._mean_rr_s,
+            0.0,
+            0.0,
+            0.0,
+            False,
+            self._rhythm_type,
+            0.0,
         )
 
     @property
@@ -150,7 +163,8 @@ class CardiacCycle:
         self._initialized = True
         self._rhythm_type = rhythm_type
         self._paced_capture = bool(paced_capture)
-        self._organized = (rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS) and hr > 0.0
+        self._rhythm_organized = rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS
+        self._organized = self._rhythm_organized and hr > 0.0
         self._elapsed_s = 0.0
         self._stroke_fraction = 1.0
         if self._organized:
@@ -223,7 +237,12 @@ class CardiacCycle:
             else AGONAL_RR_SPREAD * clamp01((conduction_failure - AGONAL_FAILURE) / (1.0 - AGONAL_FAILURE))
         )
 
-        organized = (rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS) and hr > 0.0
+        rhythm_org = (
+            self._rhythm_organized
+            if (self._initialized and rhythm_type is self._rhythm_type)
+            else (rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS)
+        )
+        organized = rhythm_org and hr > 0.0
         seeded_beat = False
         if not self._initialized or rhythm_type is not self._rhythm_type or organized != self._organized:
             # An organized rhythm change keeps the monitor's rate history.
@@ -236,7 +255,7 @@ class CardiacCycle:
             return self._sample(beat_started=False)
 
         prev_mean_rr = self._mean_rr_s
-        new_mean_rr = self._mean_rr(hr)
+        new_mean_rr = 60.0 / float(hr)
         self._mean_rr_s = new_mean_rr
         if paced and not self._paced_capture:
             self._rr_interval_s = max(self._elapsed_s + 1e-6, min(self._rr_interval_s, new_mean_rr))
@@ -301,9 +320,9 @@ class CompressionClock:
     def sample(self, rhythm_type: RhythmType) -> CardiacCycleSample:
         """Return the current compression phase without advancing time."""
         return CardiacCycleSample(
-            phase=self._elapsed_s / self.period_s, beat_started=False, rr_interval_s=self.period_s,
-            mean_rr_s=self.period_s, stroke_fraction=1.0, measured_hr=self.rate, display_hr=self.rate,
-            organized=True, rhythm_type=rhythm_type,
+            self._elapsed_s / self.period_s, False, self.period_s,
+            self.period_s, 1.0, self.rate, self.rate,
+            True, rhythm_type, self._elapsed_s,
         )
 
     def step(self, dt: float, rhythm_type: RhythmType, *, rate: float | None = None) -> CardiacCycleSample:
@@ -319,7 +338,7 @@ class CompressionClock:
                 self._elapsed_s %= self.period_s
                 started = True
         return CardiacCycleSample(
-            phase=self._elapsed_s / self.period_s, beat_started=started, rr_interval_s=self.period_s,
-            mean_rr_s=self.period_s, stroke_fraction=1.0, measured_hr=self.rate, display_hr=self.rate,
-            organized=True, rhythm_type=rhythm_type,
+            self._elapsed_s / self.period_s, started, self.period_s,
+            self.period_s, 1.0, self.rate, self.rate,
+            True, rhythm_type, self._elapsed_s,
         )

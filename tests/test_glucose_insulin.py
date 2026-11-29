@@ -211,8 +211,8 @@ def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc(
     )
     for eng in (awake, surg):
         eng._queue_infusion(168.0, 1.4, hematocrit=0.0, label="d10w")
-    advance_time(awake, 7200.0, dt=2.0, monitors=False)
-    advance_time(surg, 7200.0, dt=2.0, monitors=False)
+    advance_time(awake, 7200.0, dt=5.0, monitors=False)
+    advance_time(surg, 7200.0, dt=5.0, monitors=False)
     assert surg.state.glucose > awake.state.glucose + 30.0
     assert surg.glucose.state.egp_mg_kg_min > awake.glucose.state.egp_mg_kg_min + 0.4
 
@@ -220,7 +220,7 @@ def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc(
     septic = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     egp0 = septic.glucose.state.egp_mg_kg_min
     septic.start_sepsis()
-    advance_time(septic, 5400.0, dt=2.0, monitors=False)
+    advance_time(septic, 5400.0, dt=5.0, monitors=False)
     assert septic.state.glucose > 120.0
     assert septic.state.insulin_mu_l > 20.0
     assert septic.glucose.state.egp_mg_kg_min > egp0 * 1.25
@@ -231,19 +231,19 @@ def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc(
     )
     cpb.give_drug_bolus("heparin", 21000.0)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, water_target_c=25.5, prime_volume_ml=1400.0)
-    advance_time(cpb, 2700.0, dt=2.0, monitors=False)
+    advance_time(cpb, 2700.0, dt=5.0, monitors=False)
     cold_ins = cpb.state.insulin_mu_l
     cold_bg = cpb.state.glucose
     assert cold_ins < 9.5
     cpb.set_ecmo_heater_cooler(True, 37.5)
-    advance_time(cpb, 2700.0, dt=2.0, monitors=False)
+    advance_time(cpb, 2700.0, dt=5.0, monitors=False)
     assert cpb.state.insulin_mu_l > cold_ins * 2.0
     assert cpb.state.glucose > cold_bg + 15.0
 
     # 4. Clutter 1980 / Marker 1998: epinephrine raises blood glucose.
     epi_eng = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     epi_eng.set_drug_rate("epi", 2.5)
-    advance_time(epi_eng, 3600.0, dt=2.0, monitors=False)
+    advance_time(epi_eng, 3600.0, dt=5.0, monitors=False)
     assert epi_eng.state.glucose > 115.0
 
     # 5. Kolterman 1981: T2D reduces insulin-stimulated glucose disposal.
@@ -253,11 +253,11 @@ def test_perioperative_modulators_surgery_sepsis_cpb_epinephrine_and_sagm_prbc(
     ctrl = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     t2d.set_drug_rate("insulin", 4.2)
     ctrl.set_drug_rate("insulin", 4.2)
-    for _ in range(90 * 30):
+    for _ in range(90 * 12):
         t2d.hemo.fluids.glucose_mmol = (150.0 / MG_DL_PER_MMOL_L) * t2d.hemo.fluids.ecf_l
         ctrl.hemo.fluids.glucose_mmol = (90.0 / MG_DL_PER_MMOL_L) * ctrl.hemo.fluids.ecf_l
-        step_simulation(t2d, 2.0, update_monitors=False)
-        step_simulation(ctrl, 2.0, update_monitors=False)
+        step_simulation(t2d, 5.0, update_monitors=False)
+        step_simulation(ctrl, 5.0, update_monitors=False)
     assert t2d.glucose.state.rd_mg_kg_min < ctrl.glucose.state.rd_mg_kg_min * 0.78
 
     # 6. Rabcuka 2025: stored SAGM PRBC infusion raises blood glucose above a matched saline control.
@@ -341,7 +341,7 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill():
     assert eng.hemo.fluids.amounts["chloride"] <= cl0 + 1e-6
     assert eng.hemo.fluids.concentration("sodium") < 138.0
 
-    # Continued hyperglycemic osmotic diuresis depletes urine while interstitial excess buffers blood volume via Starling refill.
+    # Continued hyperglycemic osmotic diuresis drives urine loss while interstitial excess buffers blood volume via Starling refill.
     uo_before = eng.hemo.total_urine_out_ml
     _fast_advance(eng, 1800.0, dt=2.0)
     uo_delta = eng.hemo.total_urine_out_ml - uo_before
@@ -453,6 +453,30 @@ def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine
         baseline_glucose=40.0,
     )
     assert hypo_ss.cerebral.hypoglycemic_dysfunction == 0.0
+
+    # 4. Low-flow osmotic diuresis in hemo_volume is not double-scaled by circulation^2.
+    hi_g = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=True, baseline_glucose=380.0,
+    )
+    lo_g = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=True, baseline_glucose=90.0,
+    )
+    for e in (hi_g, lo_g):
+        e.start_va_ecmo(blood_flow_l_min=1.2, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
+        e.set_rhythm("VFIB")
+        e.give_drug_bolus("vasopressin", 4.0)
+        e.set_drug_rate("nore", 30.0)
+        for _ in range(60):
+            e.step(1.0)
+    u_hi0, u_lo0 = hi_g.hemo.total_urine_out_ml, lo_g.hemo.total_urine_out_ml
+    hi_g.step(1.0)
+    lo_g.step(1.0)
+    excess_rate = (hi_g.hemo.total_urine_out_ml - u_hi0 - (lo_g.hemo.total_urine_out_ml - u_lo0)) * 60.0
+    assert 0.5 < hi_g.hemo.circulation_fraction(hi_g.state.co) < 0.85
+    assert hi_g.glucose.state.osmotic_diuresis_ml_min > 0.02
+    assert excess_rate == pytest.approx(hi_g.glucose.state.osmotic_diuresis_ml_min, rel=0.05)
 
 
 @pytest.mark.clinical

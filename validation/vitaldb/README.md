@@ -4,13 +4,14 @@ These scripts compare AnaSim's ventilation, gas exchange, anesthetic PK/PD
 (propofol and sevoflurane BIS and uptake), hemodynamics, laparoscopy, blood
 gases, and core temperature with VitalDB recordings used for model development
 and calibration. Run them from the repository root after completing
-the [contributor setup](../../CONTRIBUTING.md#setup). Uncached tracks download
-into `validation/vitaldb/.vitaldb_cache/`.
+the [contributor setup](../../CONTRIBUTING.md#setup) (figure flags `--figure`
+and `--figures` require Matplotlib from the `validation` dependency group).
+Uncached tracks download into `validation/vitaldb/.vitaldb_cache/`.
 
 ```bash
 python -m validation.vitaldb.vitaldb_ventilation
 python -m validation.vitaldb.vitaldb_peep
-python -m validation.vitaldb.vitaldb_anesthetics --figures
+python -m validation.vitaldb.vitaldb_anesthetics
 python -m validation.vitaldb.vitaldb_sevo_bis
 python -m validation.vitaldb.vitaldb_tiva
 python -m validation.vitaldb.vitaldb_sevo
@@ -25,9 +26,9 @@ python -m validation.vitaldb.vitaldb_temperature
 Each script writes its report to `results/` and screens unique subjects inside
 AnaSim's adult patient domain (general anesthesia, oral single-lumen tube, age
 18 to 85 years, weight 50 to 200 kg, height 150 to 200 cm, BMI 18 to 60 kg/m²).
-The replay and compliance scripts pass preoperative hemoglobin and
-Cockcroft-Gault creatinine clearance into `Patient` when recorded and retain a
-legacy-core subgroup row. Shared data loading, replay, and cross-validation
+All scripts pass preoperative hemoglobin and Cockcroft-Gault creatinine
+clearance into `Patient` when recorded, and the compliance, anesthetic, TIVA,
+and sevoflurane reports retain a legacy-core subgroup row. Shared data loading, replay, and cross-validation
 helpers live in `vitaldb_data.py` and `vitaldb_replay.py`. CPU-bound scripts
 accept `--workers N` (defaulting to the available CPU count).
 

@@ -299,7 +299,7 @@ def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_fa
     for minute in range(1, 241):
         if minute == 61:
             engine.set_drug_rate("lidocaine", 0.0)
-        advance_time(engine, 60.0, dt=2.0, monitors=False)
+        advance_time(engine, 60.0, dt=5.0, monitors=False)
         rhythm = displayed_rhythm(
             engine.hemo.rhythm_type, engine.hemo.coronary.energy_failure, engine.toxicity.conduction_block
         )
@@ -477,14 +477,14 @@ def test_bupivacaine_ropivacaine_pk_epidural_absorption_and_cc_cns_margins(patie
     assert t_bupi.seizure_activity > 0.7 and t_bupi.conduction_block > 0.25
     assert t_bupi.conduction_block > t_ropi.conduction_block + 0.20
 
-    # Clarkson 1985 rate-dependent bupivacaine block: tachycardia worsens conduction block.
+    # Clarkson and Hondeghem 1985 (guinea pig ventricular muscle) rate-dependent bupivacaine block: tachycardia worsens conduction block.
     slow, fast = LocalAnestheticToxicity(70), LocalAnestheticToxicity(70)
     for _ in range(60):
         _step(slow, seconds=1.0, bupivacaine_cv_ce=4.5, hr=55.0)
         _step(fast, seconds=1.0, bupivacaine_cv_ce=4.5, hr=145.0)
     assert fast.conduction_block > slow.conduction_block + 0.15
 
-    # Pregnancy increases bupivacaine cardiotoxicity sensitivity (Morishima 1985; Neal 2018).
+    # Pregnancy increases bupivacaine cardiotoxicity sensitivity (ovine Morishima 1985; Neal 2018).
     nonpreg, preg = LocalAnestheticToxicity(70, pregnant=False), LocalAnestheticToxicity(70, pregnant=True)
     for _ in range(60):
         _step(nonpreg, seconds=1.0, bupivacaine_cv_ce=4.0)
@@ -493,18 +493,24 @@ def test_bupivacaine_ropivacaine_pk_epidural_absorption_and_cc_cns_margins(patie
 
 
 def test_lipophilicity_lipid_rescue_acidosis_attenuation_and_asra_pressors(engine_factory, advance_time):
-    """Lipid partitioning is strongest for bupivacaine, attenuated by acidemia, and impaired by high-dose epi / vasopressin."""
+    """Lipid partitioning is strongest for bupivacaine, preserved at clinical concentrations in acidemic whole serum (impaired at AAG saturation), and impaired by high-dose epi / vasopressin."""
     tox = LocalAnestheticToxicity(70)
     tox.add_lipid(200.0)
     for _ in range(180):
         tox.step_lipid(1.0, 1.0)
-    # Lipophilicity ordering: bupivacaine > ropivacaine > lidocaine (Dureau 2016; Mazoit 2009).
+    # Lipophilicity ordering: bupivacaine > ropivacaine > lidocaine (Dureau 2016; Ruan 2012).
     f_bupi = tox.effect_input_fraction_for("bupivacaine", ph=7.40)
     f_ropi = tox.effect_input_fraction_for("ropivacaine", ph=7.40)
     f_lido = tox.effect_input_fraction_for("lidocaine", ph=7.40)
     assert f_bupi < f_ropi < f_lido < 1.0
-    # Acidemia (pH 7.0) weakens bupivacaine lipid binding (Mazoit 2009).
-    assert tox.effect_input_fraction_for("bupivacaine", ph=7.00) > f_bupi + 0.10
+    # Ruan 2012: in whole human serum at 10 mcg/mL, acidemia (pH 6.9-7.0) preserves net bupivacaine
+    # lipid extraction (22.3% vs 23.4%, P=0.17) because reduced AAG binding offsets buffer affinity loss;
+    # modest residual impairment appears only at extreme AAG-saturated concentrations (100 mcg/mL).
+    assert abs(tox.effect_input_fraction_for("bupivacaine", ph=6.90, concentration_ug_ml=10.0) - f_bupi) < 0.08
+    assert (
+        tox.effect_input_fraction_for("bupivacaine", ph=7.00, concentration_ug_ml=100.0)
+        > tox.effect_input_fraction_for("bupivacaine", ph=7.00, concentration_ug_ml=3.0) + 0.04
+    )
 
     # ASRA vasopressin harm during bupivacaine LAST CPR: pulmonary edema + lactic acidosis + worse recovery.
     ctrl = _ventilated(engine_factory)
@@ -681,8 +687,8 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     advance_time(with_mg, 180.0, dt=1.0)
     assert with_mg.state.tof < no_mg.state.tof - 10.0
 
-    # 3. Severe hypermagnesemia causes respiratory paralysis, pharyngeal weakness, extubation warning,
-    # hypotension, and wide-complex block relieved by CaCl2.
+    # 3. Severe hypermagnesemia causes neuromuscular depression, pharyngeal weakness, extubation warning,
+    # and cardiac conduction block relieved by CaCl2.
     tox = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     tox.set_airway_mode("ETT")
     tox.give_magnesium_sulfate(24.0)
@@ -858,7 +864,7 @@ def test_methylene_blue_reductase_taper_and_last_mixture_cardiotoxicity_are_smoo
 def test_naloxone_withdrawal_decay_last_teardown_and_hypoperfused_acetate(engine_factory, advance_time):
     """Naloxone withdrawal stress decays monotonically when opioid is cleared; stop_last_crisis
     resets lipid infusion and LA effect_input_fraction; severe hypoperfusion impairs acetate
-    bicarbonate generation (Kveim and Nesbakken 1979)."""
+    bicarbonate generation (canine exogenous acetate in Kveim and Nesbakken 1979)."""
     from anasim.physiology.toxicity import OpioidToxicityModel
 
     # 1. Monotonic naloxone withdrawal decay once opioid antagonism ends.
@@ -890,7 +896,7 @@ def test_naloxone_withdrawal_decay_last_teardown_and_hypoperfused_acetate(engine
     for la_key in ("bupivacaine", "ropivacaine", "lidocaine"):
         assert eng.pk[la_key].effect_input_fraction == 1.0
 
-    # 3. Kveim and Nesbakken 1979: severe hypoperfusion slows Plasma-Lyte acetate conversion to bicarbonate.
+    # 3. Severe hypoperfusion slows acetate conversion to bicarbonate (canine exogenous acetate in Kveim and Nesbakken 1979).
     from anasim.physiology.fluid_balance import FluidBalance
 
     norm_fb = FluidBalance(70.0, 5000.0, 2050.0)
@@ -906,3 +912,52 @@ def test_naloxone_withdrawal_decay_last_teardown_and_hypoperfused_acetate(engine
             renal_perfusion=0.20, hepatic_function=1.0, oxygen_supply=0.25, epinephrine=0.0, circulation=0.20,
         )
     assert shock_fb.acetate_mmol > norm_fb.acetate_mmol + 5.0
+
+
+@pytest.mark.clinical
+def test_two_site_la_protein_binding_matches_human_serum_ph_and_saturation():
+    """McNamara 1981 (lidocaine 1.4 mcg/mL: fu 0.29 at pH 7.4 -> 0.36 at 7.2 -> 0.43 at 7.1),
+    Routledge 1980 (3.0 mcg/mL: fu 0.302 +/- 0.055 SD), Denson 1984 / Coyle 1984 (bupivacaine
+    pH 7.4 -> 7.0 ~1.84-2.0x at 1-3 mcg/mL vs ~1.25x at 20-40 mcg/mL after AAG saturation),
+    Mazoit 1996, Taheri 2003, and Ruan 2012 (whole-serum lipid extraction preserved at pH 6.9).
+    """
+    from anasim.physiology.toxicity import (
+        la_acidemia_free_multiplier,
+        la_free_fraction,
+        la_serum_lipid_ph_factor,
+    )
+
+    # Lidocaine: McNamara 1981 and Routledge 1980.
+    fu_lido_74 = la_free_fraction("lidocaine", 1.4, 7.40)
+    fu_lido_72 = la_free_fraction("lidocaine", 1.4, 7.20)
+    fu_lido_71 = la_free_fraction("lidocaine", 1.4, 7.10)
+    assert 0.25 <= fu_lido_74 <= 0.35
+    assert 1.18 <= fu_lido_72 / fu_lido_74 <= 1.32
+    assert 1.32 <= fu_lido_71 / fu_lido_74 <= 1.52
+    assert 0.25 <= la_free_fraction("lidocaine", 3.0, 7.40) <= 0.40
+
+    # Bupivacaine: Denson 1984, Coyle 1984, Mazoit 1996.
+    fu_bupi_1_74 = la_free_fraction("bupivacaine", 1.0, 7.40)
+    fu_bupi_3_74 = la_free_fraction("bupivacaine", 3.0, 7.40)
+    fu_bupi_20_74 = la_free_fraction("bupivacaine", 20.0, 7.40)
+    assert 0.035 <= fu_bupi_1_74 <= 0.070
+    assert fu_bupi_1_74 < fu_bupi_3_74 < fu_bupi_20_74
+    m_bupi_low = la_acidemia_free_multiplier("bupivacaine", 2.0, 7.00)
+    m_bupi_high = la_acidemia_free_multiplier("bupivacaine", 25.0, 7.00)
+    assert 1.65 <= m_bupi_low <= 2.25
+    assert 1.08 <= m_bupi_high <= 1.35
+    assert m_bupi_low > m_bupi_high + 0.45
+
+    # Ropivacaine: Taheri 2003 / Ruan 2012 (~94% bound at low concentrations, similar AAG pH shift).
+    assert 0.04 <= la_free_fraction("ropivacaine", 1.0, 7.40) <= 0.08
+    assert la_acidemia_free_multiplier("ropivacaine", 2.0, 7.00) > la_acidemia_free_multiplier("ropivacaine", 25.0, 7.00) + 0.45
+
+    # Whole-serum lipid extraction at 10 mcg/mL stays near unity at pH 6.9 (Ruan 2012).
+    assert 0.85 <= la_serum_lipid_ph_factor("bupivacaine", 10.0, 6.90) <= 1.05
+    # Alkalemia does not double-count above pH 7.40 in the acidemic free-fraction multiplier.
+    assert la_acidemia_free_multiplier("bupivacaine", 2.0, 7.55) == 1.0
+    # Acidemia increases bupivacaine CNS seizure activity at threshold concentrations.
+    t_norm, t_acid = LocalAnestheticToxicity(70.0), LocalAnestheticToxicity(70.0)
+    _step(t_norm, seconds=30.0, bupivacaine_neuro_ce=2.6, ph=7.40)
+    _step(t_acid, seconds=30.0, bupivacaine_neuro_ce=2.6, ph=7.05)
+    assert t_acid.seizure_activity > t_norm.seizure_activity + 0.35

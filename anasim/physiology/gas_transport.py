@@ -69,6 +69,7 @@ class GasTransport:
         self.co2 = [0.0, 0.0, 0.0]  # mmol/L blood, pulmonary/arterial/venous.
         self.oxygen = [0.0, 0.0, 0.0]  # STPD L/L blood.
         self.base = [0.0, 0.0, 0.0]  # mEq/L blood.
+        self.hb = [0.0, 0.0, 0.0]  # g/dL total hemoglobin per blood pool.
         self.tissue_co2 = [0.0, 0.0]  # mmol.
         self._tissue_ph = [7.36, 7.36]
         self.extracellular_co2 = 0.0  # mmol.
@@ -78,14 +79,22 @@ class GasTransport:
         self.co2_removed_ecmo_l = 0.0
 
     def resize_blood(self, volume: float) -> None:
-        if volume == self._blood_volume:
-            return
         if volume <= 0.0:
             raise ValueError("Blood gas transport requires a positive blood volume")
-        self._blood_volume = volume
         pulmonary = self.capillary_fraction * volume
         arterial = 0.2 * volume
-        self.volumes = (pulmonary, arterial, volume - pulmonary - arterial)
+        target = (pulmonary, arterial, volume - pulmonary - arterial)
+        if volume == self._blood_volume and getattr(self, "volumes", None) == target:
+            return
+        self._blood_volume = volume
+        self.volumes = target
+
+    def set_volumes(self, pulmonary: float, arterial: float, venous: float) -> None:
+        total = pulmonary + arterial + venous
+        if total <= 0.0 or pulmonary < 0.0 or arterial < 0.0 or venous <= 0.0:
+            raise ValueError("Blood gas transport requires positive pool volumes")
+        self._blood_volume = total
+        self.volumes = (pulmonary, arterial, venous)
 
     def blood_amount(self, concentrations: list[float]) -> float:
         """Amount in the three blood pools at the given concentrations per liter."""
@@ -227,6 +236,12 @@ class GasTransport:
         cp = (vp * old_p + pulmonary * (old_v - old_p + base.venous_base)) / (
             vp + pulmonary * (1.0 - base.venous_gain))
         self.base = [cp, *base.blood(cp)]
+        if self.hb[0] > 0.0 or self.hb[1] > 0.0 or self.hb[2] > 0.0:
+            hb_plan = self._plan(self.hb, flow, shunt, 0.0, pulmonary_flow=pulm_half)
+            old_hp, _, old_hv = self.hb
+            hp = (vp * old_hp + pulmonary * (old_hv - old_hp + hb_plan.venous_base)) / (
+                vp + pulmonary * (1.0 - hb_plan.venous_gain))
+            self.hb = [hp, *hb_plan.blood(hp)]
         return carbon, oxygen, pulmonary
 
     def oxygen_blood(

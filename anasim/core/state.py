@@ -6,6 +6,7 @@ from typing import NamedTuple
 from anasim.patient.domain import bounded_number, finite_number
 from anasim.physiology.disturbances import PROFILE_SPECS
 
+from .constants import MIN_DT_S
 from .enums import RhythmType
 
 CONFIG_CHOICES = {
@@ -47,8 +48,8 @@ class SimulationConfig:
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
         self.dt = finite_number("dt", self.dt)
-        if self.dt <= 0 or self.dt > 2.0:
-            raise ValueError("dt must be between 0 (exclusive) and 2.0 seconds")
+        if self.dt < MIN_DT_S or self.dt > 2.0:
+            raise ValueError(f"dt must be between {MIN_DT_S:g} and 2.0 seconds")
         if self.maintenance_fluid_ml_hr is not None:
             self.maintenance_fluid_ml_hr = bounded_number(
                 "maintenance_fluid_ml_hr", self.maintenance_fluid_ml_hr, 0.0, 5000.0, unit="mL/hr",
@@ -149,7 +150,7 @@ class SimulationState:
     ropivacaine_ce: float = 0.0
     methylene_blue_ce: float = 0.0
     amiodarone_ce: float = 0.0
-    dantrolene_ce: float = 0.0  # mcg/mL
+    dantrolene_ce: float = 0.0
     # Combined drug effects: remifentanil-equivalent opioid (ng/mL) and
     # propofol-equivalent hypnotic with etomidate and midazolam (mcg/mL).
     opioid_ce: float = 0.0

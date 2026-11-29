@@ -1,4 +1,4 @@
-"""Head-to-head TIVA hemodynamics on VitalDB (n=511 induction, n=182 untreated surgery).
+"""Head-to-head TIVA hemodynamics on VitalDB (n=511 induction, n=91 untreated open supine surgery).
 
 Explicitly separates two calibration tiers:
 - Uncalibrated literature tier (zero VitalDB tuning):

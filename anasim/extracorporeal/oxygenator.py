@@ -129,6 +129,7 @@ class MembraneOxygenator:
         self._last_out_pco2 = 35.0
         self._last_out_ph = 7.42
         self._last_out_po2 = 400.0
+        self._vv_warm_start: tuple[float, float] | None = None
 
     def _solve_stage(
         self,
@@ -203,9 +204,24 @@ class MembraneOxygenator:
                 pco2_guess * 2.0,
                 (pg_co2_in / max(0.2, pco2_scale)) + 20.0,
             )
+            # Keep [low_p, high_p] strictly inside BloodChemistry's valid pH solver range
+            # (e.g. intense CO2 stripping at high recirculation with elevated base excess).
+            if chemistry.evaluate(9.95, low_p, sat_out).buffer_base < base_in:
+                while high_p < 4000.0 and chemistry.evaluate(9.95, high_p, sat_out).buffer_base < base_in:
+                    high_p = min(4000.0, high_p * 2.0)
+                lo_dom, hi_dom = low_p, high_p
+                for _ in range(28):
+                    mid_dom = 0.5 * (lo_dom + hi_dom)
+                    if chemistry.evaluate(9.95, mid_dom, sat_out).buffer_base < base_in:
+                        lo_dom = mid_dom
+                    else:
+                        hi_dom = mid_dom
+                low_p = hi_dom
             bracketed_hi = False
             p_curr = clamp(pco2_37, low_p, high_p)
             ph_curr = ph_37
+            blood = None
+            converged_co2 = False
             for _ in range(24):
                 blood = chemistry.solve(p_curr, sat_out, base_in, ph_curr)
                 ph_curr = blood.ph
@@ -215,7 +231,8 @@ class MembraneOxygenator:
                 vco2_blood = qb_eff * (co2_in - co2_c) * _CO2_L_PER_MMOL
                 vco2_mem = k_co2 * (p_curr * pco2_scale - pg_co2_in)
                 res = vco2_blood - vco2_mem
-                if abs(res) < 1e-8:
+                if abs(res) < 1e-8 or (high_p - low_p) < 1e-9:
+                    converged_co2 = True
                     break
                 if res > 0.0:
                     low_p = p_curr
@@ -231,8 +248,9 @@ class MembraneOxygenator:
                     p_curr = cand if low_p < cand < high_p else 0.5 * (low_p + high_p)
             pco2_37 = p_curr
             ph_37 = ph_curr
-            blood_co2 = chemistry.solve(pco2_37, sat_out, base_in, ph_37)
-            co2_out = blood_co2.total_co2
+            if not converged_co2 or blood is None:
+                blood = chemistry.solve(pco2_37, sat_out, base_in, ph_37)
+            co2_out = blood.total_co2
             vco2_stage = qb_eff * (co2_in - co2_out) * _CO2_L_PER_MMOL
 
             # 2) Solve O2 transfer for exiting PO2 at updated (pH, PCO2).
@@ -245,6 +263,8 @@ class MembraneOxygenator:
             )
             lo_o2, hi_o2 = 0.0, _ATM_DRY_MMHG
             po2_curr = clamp(po2_out, 1e-3, hi_o2)
+            c_o2 = 0.0
+            converged_o2 = False
             for _ in range(22):
                 c_o2, dc_do2 = oxygen_content(po2_curr, hb, p50, o2_sol)
                 vo2 = qb_eff * (c_o2 - o2_in)
@@ -253,6 +273,7 @@ class MembraneOxygenator:
                 pg_o2 = clamp((sweep_o2_in_stpd - vo2) / gas_out_total * _ATM_DRY_MMHG, 0.0, _ATM_DRY_MMHG)
                 res_o2 = vo2 - d_o2 * (pg_o2 - po2_curr)
                 if abs(res_o2) < 1e-9:
+                    converged_o2 = True
                     break
                 if res_o2 > 0.0:
                     hi_o2 = po2_curr
@@ -269,7 +290,7 @@ class MembraneOxygenator:
                 cand = po2_curr - res_o2 / max(1e-9, dres_do2)
                 po2_curr = cand if lo_o2 < cand < hi_o2 else 0.5 * (lo_o2 + hi_o2)
             po2_out = po2_curr
-            o2_out, _ = oxygen_content(po2_out, hb, p50, o2_sol)
+            o2_out = c_o2 if converged_o2 else oxygen_content(po2_out, hb, p50, o2_sol)[0]
             new_sat = clamp01((o2_out - o2_sol * po2_out) / max(1e-9, 0.0134 * hb)) if hb > 0.0 else 0.0
             if abs(new_sat - sat_out) < 1e-5:
                 sat_out = new_sat
@@ -517,13 +538,25 @@ class MembraneOxygenator:
                 methb_fraction=methb_fraction,
             )
 
-        co2_post = venous_co2_mmol_l
-        o2_post = venous_o2_l_l
         hb_o2_vv = max(0.0, float(hb_g_dl)) * (1.0 - clamp(float(methb_fraction), 0.0, 0.85))
         max_o2 = max(venous_o2_l_l, 0.0134 * hb_o2_vv + 0.00004 * _ATM_DRY_MMHG) + 0.05
+        if self._vv_warm_start is not None:
+            ws_co2, ws_o2 = self._vv_warm_start
+            co2_post = clamp(ws_co2, 0.2, max(venous_co2_mmol_l, ws_co2) + 5.0)
+            o2_post = clamp(ws_o2, 0.0, max_o2)
+        else:
+            co2_post = venous_co2_mmol_l
+            o2_post = venous_o2_l_l
         pass_res: OxygenatorPassResult | None = None
-        for _ in range(25):
-            r1 = _eval_post(co2_post, o2_post)
+        for _ in range(60):
+            try:
+                r1 = _eval_post(co2_post, o2_post)
+            except (ValueError, RuntimeError):
+                if (co2_post, o2_post) != (venous_co2_mmol_l, venous_o2_l_l):
+                    co2_post, o2_post = venous_co2_mmol_l, venous_o2_l_l
+                    r1 = _eval_post(co2_post, o2_post)
+                else:
+                    raise
             c1, o1 = r1.co2_out_mmol_l, r1.o2_out_l_l
             if abs(c1 - co2_post) < 1e-7 and abs(o1 - o2_post) < 1e-8:
                 pass_res = r1
@@ -533,25 +566,57 @@ class MembraneOxygenator:
             if abs(c2 - c1) < 1e-7 and abs(o2 - o1) < 1e-8:
                 pass_res = r2
                 break
-            # Aitken delta-squared acceleration maintains rapid convergence even as R -> 1.
+            # Residual-guarded Aitken delta-squared acceleration keeps iterates inside
+            # the valid BloodChemistry pH domain even as R -> 1 and base excess is high.
             dc1, dc2 = c1 - co2_post, c2 - c1
             denom_c = dc2 - dc1
+            co2_hi = max(venous_co2_mmol_l, c1, c2) + 5.0
+            co2_lo = max(0.2, min(c1, c2) - 4.0 * abs(dc1))
             if abs(denom_c) > 1e-12:
-                co2_next = co2_post - (dc1 * dc1) / denom_c
-                co2_post = clamp(co2_next, 0.2, max(venous_co2_mmol_l, c2) + 5.0)
+                co2_cand = clamp(co2_post - (dc1 * dc1) / denom_c, co2_lo, co2_hi)
             else:
-                co2_post = c2
+                co2_cand = c2
             do1, do2 = o1 - o2_post, o2 - o1
             denom_o = do2 - do1
             if abs(denom_o) > 1e-12:
-                o2_next = o2_post - (do1 * do1) / denom_o
-                o2_post = clamp(o2_next, 0.0, max_o2)
+                o2_cand = clamp(o2_post - (do1 * do1) / denom_o, 0.0, max_o2)
             else:
-                o2_post = o2
-            pass_res = r2
+                o2_cand = o2
+            accepted = False
+            if co2_cand != c2 or o2_cand != o2:
+                res_picard = abs(dc2) + 10.0 * abs(do2)
+                for _damp in range(4):
+                    try:
+                        r_cand = _eval_post(co2_cand, o2_cand)
+                    except (ValueError, RuntimeError):
+                        co2_cand = 0.5 * (c2 + co2_cand)
+                        o2_cand = 0.5 * (o2 + o2_cand)
+                        continue
+                    c_out, o_out = r_cand.co2_out_mmol_l, r_cand.o2_out_l_l
+                    if abs(c_out - co2_cand) < 1e-7 and abs(o_out - o2_cand) < 1e-8:
+                        pass_res = r_cand
+                        accepted = True
+                        break
+                    res_cand = abs(c_out - co2_cand) + 10.0 * abs(o_out - o2_cand)
+                    if res_cand <= res_picard:
+                        co2_post, o2_post = c_out, o_out
+                        pass_res = r_cand
+                        accepted = True
+                        break
+                    co2_cand = 0.5 * (c2 + co2_cand)
+                    o2_cand = 0.5 * (o2 + o2_cand)
+                if accepted and pass_res is not None and (
+                    abs(pass_res.co2_out_mmol_l - co2_cand) < 1e-7
+                    and abs(pass_res.o2_out_l_l - o2_cand) < 1e-8
+                ):
+                    break
+            if not accepted:
+                co2_post, o2_post = c2, o2
+                pass_res = r2
         else:
             pass_res = _eval_post(co2_post, o2_post)
         assert pass_res is not None
+        self._vv_warm_start = (pass_res.co2_out_mmol_l, pass_res.o2_out_l_l)
         q_eff = blood_flow_l_min * (1.0 - recirc)
         return OxygenatorPassResult(
             co2_out_mmol_l=pass_res.co2_out_mmol_l,

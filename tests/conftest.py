@@ -140,6 +140,19 @@ def advance_time():
     return _advance
 
 
+class ShockSucceeds:
+    """Deterministic RNG stub whose random() always succeeds on shock termination."""
+
+    def random(self) -> float:
+        return 0.0
+
+
+@pytest.fixture
+def shock_succeeds() -> ShockSucceeds:
+    """Fixture providing a deterministic shock RNG that always terminates shockable rhythms."""
+    return ShockSucceeds()
+
+
 @pytest.fixture
 def advance_web_session():
     """Advance a WebSession by `seconds` at 50x speed in 10 s simulation chunks."""

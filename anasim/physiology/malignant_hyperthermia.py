@@ -116,7 +116,6 @@ class MalignantHyperthermia:
                 growth = (1.0 / tau_on) * (1.0 - inhibition) * anoxic_gate
         else:
             self._controlled = False
-            exposed = False
             growth, recovery = 0.0, 1.0 / 90.0
         rate = growth + recovery
         if rate > 0.0:

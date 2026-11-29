@@ -159,25 +159,76 @@ const ARREST_RHYTHMS = new Set([
 ]);
 const ROTEM_RUN_DURATION_S = 2700;
 
+function rotemLysisEnvAt(ch, tPost) {
+  if (tPost <= 720) return 1;
+  const ct = ch.ct_s ?? 1200;
+  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
+  const li30Frac = ch.li30_pct != null ? ch.li30_pct / 100 : 0.98;
+  const mlFrac = Math.min(li30Frac, ch.ml_pct != null ? 1 - ch.ml_pct / 100 : 0.97);
+  if (endPost > 1800) {
+    const knotW = Math.min(1, Math.max(0, (endPost - 1800) / 300));
+    const knotFrac = mlFrac + knotW * (li30Frac - mlFrac);
+    if (tPost <= 1800) {
+      const u = (tPost - 720) / 1080;
+      return 1 - (1 - knotFrac) * u * u * (3 - 2 * u);
+    }
+    const u = Math.min(1, Math.max(0, (tPost - 1800) / (endPost - 1800)));
+    return knotFrac - (knotFrac - mlFrac) * u * u * (3 - 2 * u);
+  }
+  const u = Math.min(1, Math.max(0, (tPost - 720) / (endPost - 720)));
+  return 1 - (1 - mlFrac) * u * u * (3 - 2 * u);
+}
+
 function rotemAmplitudeAt(ch, elapsedRunS) {
   if (!ch) return 0;
   const mcf = ch.mcf_mm ?? 0;
   const ct = ch.ct_s ?? 1200;
   if (mcf < 2 || elapsedRunS < ct) return 0;
-  const tPost = Math.min(ROTEM_RUN_DURATION_S, elapsedRunS - ct);
+  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
+  const tPost = Math.min(endPost, elapsedRunS - ct);
   const tau = ch.tau_s ?? 225;
   const aGrow = 2 + (mcf - 2) * (1 - Math.exp(-tPost / tau));
-  const li30Frac = ch.li30_pct != null ? ch.li30_pct / 100 : 0.98;
-  const mlFrac = Math.min(li30Frac, ch.ml_pct != null ? 1 - ch.ml_pct / 100 : 0.97);
-  let lysisEnv = 1;
-  if (tPost > 720 && tPost <= 1800) {
-    const u = (tPost - 720) / 1080;
-    lysisEnv = 1 - (1 - li30Frac) * u * u * (3 - 2 * u);
-  } else if (tPost > 1800) {
-    const u = Math.min(1, (tPost - 1800) / 900);
-    lysisEnv = li30Frac - (li30Frac - mlFrac) * u * u * (3 - 2 * u);
+  return Math.max(0, aGrow * rotemLysisEnvAt(ch, tPost));
+}
+
+function rotemMaxAmplitudeInterval(ch, ct, tLo, tHi) {
+  if (tHi <= tLo) return rotemAmplitudeAt(ch, ct + tLo);
+  const phi = 0.6180339887498949;
+  let lo = tLo;
+  let hi = tHi;
+  let c = hi - phi * (hi - lo);
+  let d = lo + phi * (hi - lo);
+  let fc = rotemAmplitudeAt(ch, ct + c);
+  let fd = rotemAmplitudeAt(ch, ct + d);
+  for (let i = 0; i < 32; i += 1) {
+    if (fc >= fd) {
+      hi = d;
+      d = c;
+      fd = fc;
+      c = hi - phi * (hi - lo);
+      fc = rotemAmplitudeAt(ch, ct + c);
+    } else {
+      lo = c;
+      c = d;
+      fc = fd;
+      d = lo + phi * (hi - lo);
+      fd = rotemAmplitudeAt(ch, ct + d);
+    }
   }
-  return Math.max(0, aGrow * lysisEnv);
+  const bestMid = rotemAmplitudeAt(ch, ct + 0.5 * (lo + hi));
+  return Math.max(bestMid, rotemAmplitudeAt(ch, ct + tLo), rotemAmplitudeAt(ch, ct + tHi));
+}
+
+function rotemMaxAmplitudeUpTo(ch, ct, tPost) {
+  if (tPost <= 720) return rotemAmplitudeAt(ch, ct + tPost);
+  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
+  if (endPost > 1800 && tPost > 1800) {
+    return Math.max(
+      rotemMaxAmplitudeInterval(ch, ct, 720, 1800),
+      rotemMaxAmplitudeInterval(ch, ct, 1800, tPost),
+    );
+  }
+  return rotemMaxAmplitudeInterval(ch, ct, 720, tPost);
 }
 
 function rotemChannelProgress(ch, elapsedRunS) {
@@ -190,7 +241,8 @@ function rotemChannelProgress(ch, elapsedRunS) {
   if (mcf < 2) {
     return { ct, cft: null, alpha: null, a5: 0, a10: 0, mcf: 0, ml: null, flatline: true };
   }
-  const tPost = Math.min(ROTEM_RUN_DURATION_S, elapsedRunS - ct);
+  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
+  const tPost = Math.min(endPost, elapsedRunS - ct);
   const cftVal = ch.cft_s != null && tPost >= ch.cft_s ? ch.cft_s : null;
   const cftSettled = ch.cft_s != null ? tPost >= ch.cft_s : tPost >= 600;
   const alphaVal = (ch.cft_s != null ? tPost >= ch.cft_s : tPost >= 120) ? ch.alpha_deg : null;
@@ -198,23 +250,19 @@ function rotemChannelProgress(ch, elapsedRunS) {
   const a10Val = tPost >= 600 ? (ch.a10_mm ?? rotemAmplitudeAt(ch, ct + 600)) : null;
   let mcfLive = null;
   if (tPost >= 60) {
-    if (tPost <= 720) {
-      mcfLive = rotemAmplitudeAt(ch, ct + tPost);
-    } else {
-      let peak = rotemAmplitudeAt(ch, ct + 720);
-      for (let tScan = 735; tScan < tPost; tScan += 15) {
-        const amp = rotemAmplitudeAt(ch, ct + tScan);
-        if (amp > peak) peak = amp;
-      }
-      mcfLive = Math.max(peak, rotemAmplitudeAt(ch, ct + tPost));
-    }
+    mcfLive = rotemMaxAmplitudeUpTo(ch, ct, tPost);
   }
   let mlLive = null;
-  if (elapsedRunS >= ROTEM_RUN_DURATION_S) {
-    mlLive = ch.ml_pct ?? null;
-  } else if (tPost >= 780 && mcfLive > 0) {
-    const curr = rotemAmplitudeAt(ch, ct + tPost);
-    mlLive = Math.min(100, Math.max(0, 100 * (mcfLive - curr) / mcfLive));
+  if (tPost >= 780 && mcfLive > 0) {
+    const envNow = rotemLysisEnvAt(ch, tPost);
+    const envEnd = rotemLysisEnvAt(ch, endPost);
+    const rawDrop = Math.min(100, Math.max(0, 100 * (1 - envNow)));
+    if (ch.ml_pct != null) {
+      const endDrop = Math.max(0, 100 * (1 - envEnd));
+      mlLive = endDrop > 1e-6 ? Math.min(100, Math.max(0, rawDrop * (ch.ml_pct / endDrop))) : 0;
+    } else {
+      mlLive = rawDrop;
+    }
   }
   return {
     ct,
@@ -373,16 +421,23 @@ export class Controls {
 
   destroy() {
     this.destroyed = true;
-    clearTimeout(this.fluidFeedbackTimer);
-    clearTimeout(this.bloodFeedbackTimer);
-    clearTimeout(this.ecmoFluidFeedbackTimer);
-    clearTimeout(this.shockFeedbackTimer);
-    clearTimeout(this.crisisProcFeedbackTimer);
     for (const timer of this.feedbackTimers.values()) clearTimeout(timer);
+    this.feedbackTimers.clear();
     for (const editor of this.settingEditors) {
       for (const field of editor.fields) editors.delete(field);
       editor.destroy();
     }
+  }
+
+  showTimedFeedback(key, element, text, ms = 6000) {
+    if (!element) return;
+    setText(element, text);
+    element.hidden = false;
+    clearTimeout(this.feedbackTimers.get(key));
+    this.feedbackTimers.set(key, setTimeout(() => {
+      element.hidden = true;
+      this.feedbackTimers.delete(key);
+    }, ms));
   }
 
   async performAction(button, name, args) {
@@ -423,14 +478,7 @@ export class Controls {
 
   showMedicationFeedback(entry) {
     const feedback = this.medicationRows.get(entry.key)?.feedback ?? (entry.key === "neuraxial" ? $("c-neuraxial-readout") : null);
-    if (!feedback) return;
-    setText(feedback, entry.text);
-    feedback.hidden = false;
-    clearTimeout(this.feedbackTimers.get(entry.key));
-    this.feedbackTimers.set(entry.key, setTimeout(() => {
-      feedback.hidden = true;
-      this.feedbackTimers.delete(entry.key);
-    }, 6000));
+    this.showTimedFeedback(entry.key, feedback, entry.text, 6000);
   }
 
   // --- Tabs ---------------------------------------------------------
@@ -468,6 +516,7 @@ export class Controls {
     for (const panel of document.querySelectorAll(".tab-panel")) panel.hidden = panel.dataset.panel !== name;
     this.currentTab = name;
     if (name === "Medications") this.onMedicationsShown?.();
+    if (name === "Labs") this.showRotems();
     this.onViewChanged?.(tabChanged);
   }
 
@@ -706,7 +755,9 @@ export class Controls {
         give: card.querySelector(".bolus .btn"),
         csht: card.querySelector(".csht"),
       };
-      w.bolus.value = String(spec.default_bolus);
+      const hasDefaultBolus = Number(spec.default_bolus) > 0;
+      w.bolus.value = hasDefaultBolus ? String(spec.default_bolus) : "";
+      if (!hasDefaultBolus) w.bolus.placeholder = "0";
       w.bolus.max = String(spec.max_bolus ?? 1000);
       if (spec.key === "dantrolene") {
         const total = document.createElement("span");
@@ -739,9 +790,15 @@ export class Controls {
           card.querySelector(".infusion-actions"), () => this.syncDrugInputs(w));
         if (w.mode) w.mode.setAttribute("aria-label", `${spec.name} infusion mode`);
       }
-      w.bolus.required = true;
+      w.bolus.required = hasDefaultBolus;
       w.bolus.min = "0.001";
       w.give.onclick = () => {
+        if (!String(w.bolus.value ?? "").trim()) {
+          w.bolus.required = true;
+          w.bolus.reportValidity();
+          w.bolus.required = hasDefaultBolus;
+          return;
+        }
         if (!w.bolus.reportValidity()) return;
         return this.performAction(w.give, "drug_bolus", { key, amount: readNumber(w.bolus) });
       };
@@ -1062,15 +1119,7 @@ export class Controls {
         const isBlood = BLOOD_PRODUCT_KINDS.has(kind);
         if (isBlood) this.enableAutoModule("coag_labs");
         const feedback = (isBlood && $("blood-feedback")) ? $("blood-feedback") : $("fluid-feedback");
-        setText(feedback, result.fluid.text);
-        feedback.hidden = false;
-        if (isBlood) {
-          clearTimeout(this.bloodFeedbackTimer);
-          this.bloodFeedbackTimer = setTimeout(() => { feedback.hidden = true; }, 6000);
-        } else {
-          clearTimeout(this.fluidFeedbackTimer);
-          this.fluidFeedbackTimer = setTimeout(() => { feedback.hidden = true; }, 6000);
-        }
+        this.showTimedFeedback(isBlood ? "blood-feedback" : "fluid-feedback", feedback, result.fluid.text, 6000);
       };
     }
     this.editSettings([$("c-maint")], () => this.send("maintenance_fluid", { ml_hr: readNumber($("c-maint")) }));
@@ -1258,11 +1307,7 @@ export class Controls {
   }
 
   showShockReceipt(receipt) {
-    const feedback = $("c-shock-feedback");
-    setText(feedback, `${minutesSeconds(receipt.time)} ${receipt.text}`);
-    feedback.hidden = false;
-    clearTimeout(this.shockFeedbackTimer);
-    this.shockFeedbackTimer = setTimeout(() => { feedback.hidden = true; }, 6000);
+    this.showTimedFeedback("shock-feedback", $("c-shock-feedback"), `${minutesSeconds(receipt.time)} ${receipt.text}`, 6000);
   }
 
   // --- Extracorporeal support ---------------------------------------
@@ -1308,7 +1353,7 @@ export class Controls {
         addNum("c-ecmo-sevo", "sweep_sevo", ec.sevo, 1);
         if (ec.arterial_fr !== undefined) addNum("c-ecmo-art-fr", "arterial_fr", ec.arterial_fr, 0);
         if (ec.venous_fr !== undefined) addNum("c-ecmo-ven-fr", "venous_fr", ec.venous_fr, 0);
-        if (ec.mode === "va_ecmo") addNum("c-ecmo-lv-vent", "lv_vent", ec.lv_vent, 2);
+        if (ec.mode === "va_ecmo" || ec.mode === "cpb") addNum("c-ecmo-lv-vent", "lv_vent", ec.lv_vent, 2);
         if (ec.mode === "cpb") {
           addNum("c-ecmo-venous-clamp", "venous_clamp", ec.venous_clamp, 0);
           if (ec.fco2 !== undefined) addNum("c-ecmo-fco2", "fco2_percent", ec.fco2, 1);
@@ -1351,12 +1396,7 @@ export class Controls {
         });
         if (this.destroyed || result === undefined) return;
         const feedback = $("ecmo-fluid-feedback") ?? $("fluid-feedback");
-        if (feedback && result.fluid?.text) {
-          setText(feedback, result.fluid.text);
-          feedback.hidden = false;
-          clearTimeout(this.ecmoFluidFeedbackTimer);
-          this.ecmoFluidFeedbackTimer = setTimeout(() => { feedback.hidden = true; }, 6000);
-        }
+        if (result.fluid?.text) this.showTimedFeedback("ecmo-fluid-feedback", feedback, result.fluid.text, 6000);
       };
     }
     const cpgStop = $("c-cpg-stop");
@@ -1375,12 +1415,7 @@ export class Controls {
         });
         if (this.destroyed || result === undefined) return;
         const feedback = $("ecmo-fluid-feedback") ?? $("fluid-feedback");
-        if (feedback && result.fluid?.text) {
-          setText(feedback, result.fluid.text);
-          feedback.hidden = false;
-          clearTimeout(this.ecmoFluidFeedbackTimer);
-          this.ecmoFluidFeedbackTimer = setTimeout(() => { feedback.hidden = true; }, 6000);
-        }
+        if (result.fluid?.text) this.showTimedFeedback("ecmo-fluid-feedback", feedback, result.fluid.text, 6000);
       };
     }
     const stop = $("c-ecmo-stop");
@@ -1651,7 +1686,8 @@ export class Controls {
     if (!module) return;
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
-    clearTimeout(this.crisisProcFeedbackTimer);
+    clearTimeout(this.feedbackTimers?.get("crisis-proc-feedback"));
+    this.feedbackTimers?.delete("crisis-proc-feedback");
     for (const id of ["c-chest-decompress", "c-vae-aspirate", "c-pe-thrombolysis"]) {
       const el = $(id);
       if (el) el.disabled = false;
@@ -1668,12 +1704,12 @@ export class Controls {
     }
     const showResult = (result) => {
       if (this.destroyed || !result?.procedure?.text) return;
-      const el = $("crisis-proc-feedback");
-      if (!el) return;
-      setText(el, `${minutesSeconds(result.procedure.time)} ${result.procedure.text}`);
-      el.hidden = false;
-      clearTimeout(this.crisisProcFeedbackTimer);
-      this.crisisProcFeedbackTimer = setTimeout(() => { el.hidden = true; }, 8000);
+      this.showTimedFeedback(
+        "crisis-proc-feedback",
+        $("crisis-proc-feedback"),
+        `${minutesSeconds(result.procedure.time)} ${result.procedure.text}`,
+        8000,
+      );
     };
     const ptxBtn = $("c-chest-decompress");
     if (ptxBtn) ptxBtn.onclick = async () => showResult(await this.performAction(ptxBtn, "chest_decompress"));
@@ -1726,7 +1762,7 @@ export class Controls {
       const input = $(inputId);
       if (input && !this.ecmoEditor?.pending) input.disabled = !visible;
     };
-    setRow("ecmo-lv-vent-row", "c-ecmo-lv-vent", isVA);
+    setRow("ecmo-lv-vent-row", "c-ecmo-lv-vent", isVA || isCPB);
     setRow("ecmo-sevo-row", "c-ecmo-sevo", active);
     setRow("ecmo-venous-row", "c-ecmo-venous-clamp", isCPB);
     setRow("ecmo-fco2-row", "c-ecmo-fco2", isCPB);
@@ -1867,45 +1903,53 @@ export class Controls {
     const hasCoag = (this.coagPanels?.length ?? 0) > 0;
     const hasRotem = (this.rotems?.length ?? 0) > 0;
     const hasGluc = (this.glucoses?.length ?? 0) > 0;
+    const mask = (hasAbg ? 1 : 0) | (hasAct ? 2 : 0) | (hasCoag ? 4 : 0) | (hasRotem ? 8 : 0) | (hasGluc ? 16 : 0);
+    if (mask === this.lastLabsMask) return;
+    this.lastLabsMask = mask;
     if ($("abg-card")) $("abg-card").hidden = !hasAbg;
     if ($("act-card")) $("act-card").hidden = !hasAct;
     if ($("coag-card")) $("coag-card").hidden = !hasCoag;
     if ($("rotem-card")) $("rotem-card").hidden = !hasRotem;
     if ($("glucose-card")) $("glucose-card").hidden = !hasGluc;
-    if ($("labs-empty")) $("labs-empty").hidden = hasAbg || hasAct || hasCoag || hasRotem || hasGluc;
+    if ($("labs-empty")) $("labs-empty").hidden = mask !== 0;
   }
 
-  showCoagPanels() {
+  syncPendingLabStatus(status, items, readyCount, runningLabel = "running") {
+    const pending = items.length - readyCount;
+    status.hidden = pending === 0;
+    if (pending > 0) {
+      const next = minutesSeconds(Math.ceil(items[readyCount].ready_at - this.time));
+      setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples ${runningLabel}; next result in ${next}`);
+    }
+  }
+
+  makeFlaggedCell(text, flag = "", pending = false) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    if (pending) td.className = "rotem-pending-val";
+    if (flag) {
+      td.className = flag === "H" ? "abg-high" : "abg-low";
+      const badge = document.createElement("span");
+      badge.className = "abg-flag";
+      badge.textContent = flag;
+      td.append(badge);
+    }
+    return td;
+  }
+
+  showCoagPanels(syncVisibility = true) {
     if (!this.coagPanels) return;
-    if ($("coag-card")) $("coag-card").hidden = this.coagPanels.length === 0;
-    this.syncLabsVisibility();
+    if (syncVisibility) this.syncLabsVisibility();
     const status = $("coag-pending");
     const container = $("coag-results");
     if (!status || !container) return;
     const ready = this.coagPanels.filter((result) => result.ready_at <= this.time);
-    const pending = this.coagPanels.length - ready.length;
-    status.hidden = pending === 0;
-    if (pending > 0) {
-      const next = minutesSeconds(Math.ceil(this.coagPanels[ready.length].ready_at - this.time));
-      setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples running; next result in ${next}`);
-    }
+    this.syncPendingLabStatus(status, this.coagPanels, ready.length);
     if (ready.length === this.shownCoagPanels) return;
     this.shownCoagPanels = ready.length;
     container.hidden = ready.length === 0;
     const table = container.querySelector?.("table");
     if (!table) return;
-    const addCell = (text, flag) => {
-      const td = document.createElement("td");
-      td.textContent = text;
-      if (flag) {
-        td.className = flag === "H" ? "abg-high" : "abg-low";
-        const badge = document.createElement("span");
-        badge.className = "abg-flag";
-        badge.textContent = flag;
-        td.append(badge);
-      }
-      return td;
-    };
     const newest = [...ready].reverse();
     table.tBodies[0].replaceChildren(...newest.map((result) => {
       const row = document.createElement("tr");
@@ -1917,17 +1961,17 @@ export class Controls {
       const pltText = result.platelets_10e9_l == null ? "—" : String(Math.round(result.platelets_10e9_l));
       row.append(
         timeCell,
-        addCell(inrText, result.inr != null ? (result.inr > 1.2 ? "H" : result.inr < 0.9 ? "L" : "") : ""),
-        addCell(fibText, result.fibrinogen_g_l != null ? (result.fibrinogen_g_l < 2.0 ? "L" : result.fibrinogen_g_l > 4.0 ? "H" : "") : ""),
-        addCell(pltText, result.platelets_10e9_l != null ? (result.platelets_10e9_l < 150 ? "L" : result.platelets_10e9_l > 400 ? "H" : "") : ""),
+        this.makeFlaggedCell(inrText, result.inr != null ? (result.inr > 1.2 ? "H" : result.inr < 0.9 ? "L" : "") : ""),
+        this.makeFlaggedCell(fibText, result.fibrinogen_g_l != null ? (result.fibrinogen_g_l < 2.0 ? "L" : result.fibrinogen_g_l > 4.0 ? "H" : "") : ""),
+        this.makeFlaggedCell(pltText, result.platelets_10e9_l != null ? (result.platelets_10e9_l < 150 ? "L" : result.platelets_10e9_l > 400 ? "H" : "") : ""),
       );
       return row;
     }));
   }
 
-  showRotems() {
+  showRotems(syncVisibility = true) {
     if (!this.rotems) return;
-    this.syncLabsVisibility();
+    if (syncVisibility) this.syncLabsVisibility();
     const status = $("rotem-pending");
     const container = $("rotem-results");
     if (!status || !container) return;
@@ -2083,19 +2127,6 @@ export class Controls {
 
     const table = container.querySelector?.("table");
     if (!table) return;
-    const addCell = (text, flag, pending = false) => {
-      const td = document.createElement("td");
-      td.textContent = text;
-      if (pending) td.className = "rotem-pending-val";
-      if (flag) {
-        td.className = flag === "H" ? "abg-high" : "abg-low";
-        const badge = document.createElement("span");
-        badge.className = "abg-flag";
-        badge.textContent = flag;
-        td.append(badge);
-      }
-      return td;
-    };
     const channels = [
       { key: "EXTEM", p: exProg, ctLow: 35, ctHigh: 80, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72 },
       { key: "INTEM", p: inProg, ctLow: 100, ctHigh: 240, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72 },
@@ -2126,31 +2157,26 @@ export class Controls {
       const cftText = p.cft != null ? String(Math.round(p.cft)) : (p.flatline || p.cftSettled ? "—" : pendingMark);
       row.append(
         nameCell,
-        addCell(ctDisp == null ? pendingMark : (p.ct >= 1200 ? ">1200" : String(ctDisp)), ctFlag, ctDisp == null && isRunning),
-        addCell(cftText, "", p.cft == null && !p.flatline && !p.cftSettled && isRunning),
-        addCell(p.alpha == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.alpha)), "", p.alpha == null && !p.flatline && isRunning),
-        addCell(a5Disp == null ? pendingMark : String(a5Disp), a5Flag, a5Disp == null && isRunning),
-        addCell(a10Disp == null ? pendingMark : String(a10Disp), a10Flag, a10Disp == null && isRunning),
-        addCell(mcfDisp == null ? pendingMark : String(mcfDisp), mcfFlag, mcfDisp == null && isRunning),
-        addCell(mlDisp == null ? (p.flatline ? "—" : pendingMark) : String(mlDisp), mlFlag, mlDisp == null && !p.flatline && isRunning),
+        this.makeFlaggedCell(ctDisp == null ? pendingMark : (p.ct >= 1200 ? ">1200" : String(ctDisp)), ctFlag, ctDisp == null && isRunning),
+        this.makeFlaggedCell(cftText, "", p.cft == null && !p.flatline && !p.cftSettled && isRunning),
+        this.makeFlaggedCell(p.alpha == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.alpha)), "", p.alpha == null && !p.flatline && isRunning),
+        this.makeFlaggedCell(a5Disp == null ? pendingMark : String(a5Disp), a5Flag, a5Disp == null && isRunning),
+        this.makeFlaggedCell(a10Disp == null ? pendingMark : String(a10Disp), a10Flag, a10Disp == null && isRunning),
+        this.makeFlaggedCell(mcfDisp == null ? pendingMark : String(mcfDisp), mcfFlag, mcfDisp == null && isRunning),
+        this.makeFlaggedCell(mlDisp == null ? (p.flatline ? "—" : pendingMark) : String(mlDisp), mlFlag, mlDisp == null && !p.flatline && isRunning),
       );
       return row;
     }));
   }
 
-  showGlucoses() {
+  showGlucoses(syncVisibility = true) {
     if (!this.glucoses) return;
-    this.syncLabsVisibility();
+    if (syncVisibility) this.syncLabsVisibility();
     const status = $("glucose-pending");
     const container = $("glucose-results");
     if (!status || !container) return;
     const ready = this.glucoses.filter((result) => result.ready_at <= this.time);
-    const pending = this.glucoses.length - ready.length;
-    status.hidden = pending === 0;
-    if (pending > 0) {
-      const next = minutesSeconds(Math.ceil(this.glucoses[ready.length].ready_at - this.time));
-      setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples running; next result in ${next}`);
-    }
+    this.syncPendingLabStatus(status, this.glucoses, ready.length);
     if (ready.length === this.shownGlucoses) return;
     this.shownGlucoses = ready.length;
     container.hidden = ready.length === 0;
@@ -2162,39 +2188,26 @@ export class Controls {
       const timeCell = document.createElement("th");
       timeCell.scope = "row";
       timeCell.textContent = minutesSeconds(result.drawn_at);
-      const valCell = document.createElement("td");
+      let valCell;
       if (result.glucose === null || result.glucose === undefined) {
-        valCell.textContent = "—";
+        valCell = this.makeFlaggedCell("—");
       } else {
         const rounded = Math.round(result.glucose);
-        valCell.textContent = String(rounded);
-        const flag = rounded < 70 ? "L" : rounded > 180 ? "H" : "";
-        if (flag) {
-          valCell.className = flag === "H" ? "abg-high" : "abg-low";
-          const badge = document.createElement("span");
-          badge.className = "abg-flag";
-          badge.textContent = flag;
-          valCell.append(badge);
-        }
+        valCell = this.makeFlaggedCell(String(rounded), rounded < 70 ? "L" : rounded > 180 ? "H" : "");
       }
       row.append(timeCell, valCell);
       return row;
     }));
   }
 
-  showActs() {
+  showActs(syncVisibility = true) {
     if (!this.acts) return;
-    this.syncLabsVisibility();
+    if (syncVisibility) this.syncLabsVisibility();
     const status = $("act-pending");
     const container = $("act-results");
     if (!status || !container) return;
     const ready = this.acts.filter((result) => result.ready_at <= this.time);
-    const pending = this.acts.length - ready.length;
-    status.hidden = pending === 0;
-    if (pending > 0) {
-      const next = minutesSeconds(Math.ceil(this.acts[ready.length].ready_at - this.time));
-      setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples running; next result in ${next}`);
-    }
+    this.syncPendingLabStatus(status, this.acts, ready.length);
     if (ready.length === this.shownActs) return;
     this.shownActs = ready.length;
     container.hidden = ready.length === 0;
@@ -2222,16 +2235,10 @@ export class Controls {
   }
 
   // Results post at their ready time on the simulation clock.
-  showBloodGases() {
-    this.syncLabsVisibility();
+  showBloodGases(syncVisibility = true) {
+    if (syncVisibility) this.syncLabsVisibility();
     const ready = this.bloodGases.filter((result) => result.ready_at <= this.time);
-    const pending = this.bloodGases.length - ready.length;
-    const status = $("abg-pending");
-    status.hidden = pending === 0;
-    if (pending > 0) {
-      const next = minutesSeconds(Math.ceil(this.bloodGases[ready.length].ready_at - this.time));
-      setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples in analysis; next result in ${next}`);
-    }
+    this.syncPendingLabStatus($("abg-pending"), this.bloodGases, ready.length, "in analysis");
     if (ready.length === this.shownBloodGases) return;
     this.shownBloodGases = ready.length;
     $("abg-results").hidden = ready.length === 0;
@@ -2521,11 +2528,12 @@ export class Controls {
       }
     }
     this.time = time;
-    this.showBloodGases();
-    this.showActs();
-    this.showCoagPanels();
-    this.showRotems();
-    this.showGlucoses();
+    this.syncLabsVisibility();
+    this.showBloodGases(false);
+    this.showActs(false);
+    this.showCoagPanels(false);
+    if (this.currentTab === "Labs") this.showRotems(false);
+    this.showGlucoses(false);
     this.showClinicalFeedback(c.clinical_feedback);
     this.syncAutoModule("extracorporeal", Boolean(c.extracorporeal?.active || (c.pacemaker && c.pacemaker.mode !== "off")));
     this.syncAutoModule("neuraxial", Boolean(c.neuraxial?.active || c.neuraxial?.epidural_catheter));
@@ -2560,9 +2568,10 @@ export class Controls {
     const o2Scale = c.o2_connected ? (gs?.o2_scale ?? 1) : (gs && gs.o2_available === false ? (gs.o2_scale ?? 0) : 0);
     const airScale = gs?.air_scale ?? (gs?.air_available === false ? 0 : 1);
     const n2oScale = gs?.n2o_scale ?? (gs?.n2o_available === false ? 0 : 1);
-    const deliveredO2 = c.fgf.o2 * o2Scale;
-    const deliveredAir = c.fgf.air * airScale;
-    const deliveredN2o = c.o2_connected ? Math.min(c.fgf.n2o * n2oScale, 3 * deliveredO2) : 0;
+    const deliv = c.fgf_delivered;
+    const deliveredO2 = deliv?.o2 ?? (c.fgf.o2 * o2Scale);
+    const deliveredAir = deliv?.air ?? (c.fgf.air * airScale);
+    const deliveredN2o = deliv?.n2o ?? (c.o2_connected ? Math.min(c.fgf.n2o * n2oScale, 3 * deliveredO2) : 0);
     const totalFgf = deliveredO2 + deliveredAir + deliveredN2o;
     const barO2 = $("fgf-bar-o2");
     if (barO2?.style) barO2.style.setProperty("--fill", `${Math.min(100, (deliveredO2 / 15) * 100).toFixed(0)}%`);

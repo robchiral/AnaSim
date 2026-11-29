@@ -15,13 +15,6 @@ from anasim.physiology.resuscitation import (
 )
 
 
-class _ShockSucceeds:
-    """Stands in for the shock generator so termination is certain."""
-
-    def random(self):
-        return 0.0
-
-
 def _shock_rate(
     rhythm: RhythmType,
     energy_j: float = 200.0,
@@ -95,6 +88,7 @@ def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm):
         outcome = shock_outcome(
             rhythm, synchronized=False, energy_failure=0, electrically_silent=False,
             vulnerable=vulnerable, antiarrhythmic=0, rng=np.random.default_rng(3),
+            energy_j=70.0,
         )
         if vulnerable:
             seen_vulnerable = True
@@ -162,12 +156,12 @@ def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(e
 
 
 def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_state(
-    engine_factory, advance_time
+    engine_factory, advance_time, shock_succeeds
 ):
     """Synchronized shocks across SVT/AFIB/VTACH ignore repeat trigger calls while pending,
     log 'synchronized', and immediately project post-shock HR and MAP on mid-step conversion."""
     engine = engine_factory(start=True)
-    engine._shock_rng = _ShockSucceeds()
+    engine._shock_rng = shock_succeeds
     assert engine.defibrillate() == ShockResult.NOT_READY
     engine.set_rhythm("VFIB")
     engine.charge_defibrillator()
@@ -261,6 +255,25 @@ def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_fa
     vt_perf = _shock_rate(RhythmType.VTACH, 200.0, synced=False, perfusing=True, seed=7)
     vt_nonperf = _shock_rate(RhythmType.VTACH, 200.0, synced=False, perfusing=False, seed=7)
     assert vt_perf == vt_nonperf and vt_perf > 0.80
+
+    # Gallagher 2008: unsynchronized T-wave VF induction is highest at sub-ULV energies
+    # (<100 J biphasic) and drops sharply at >=200 J above the upper limit of vulnerability.
+    def _r_on_t_rate(energy_j: float, n: int = 1000) -> float:
+        rng = np.random.default_rng(11)
+        vf = sum(
+            shock_outcome(
+                RhythmType.AFIB, synchronized=False, energy_failure=0.0, electrically_silent=False,
+                vulnerable=True, antiarrhythmic=0.0, rng=rng, perfusing=True, energy_j=energy_j,
+            ) == RhythmType.VFIB
+            for _ in range(n)
+        )
+        return vf / n
+
+    r_on_t_50 = _r_on_t_rate(50.0)
+    r_on_t_200 = _r_on_t_rate(200.0)
+    r_on_t_360 = _r_on_t_rate(360.0)
+    assert r_on_t_50 > 0.10
+    assert r_on_t_200 < 0.04 and r_on_t_360 <= r_on_t_200 + 0.015
 
     # Higher delivered energy increases post-shock myocardial stunning in the engine.
     low_e = engine_factory(start=True)

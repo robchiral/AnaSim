@@ -1,6 +1,8 @@
+import math
 from dataclasses import dataclass
 
 from anasim.core.utils import clamp
+from anasim.patient.domain import finite_number
 
 
 @dataclass
@@ -19,12 +21,14 @@ class Vaporizer:
         self.state = VaporizerState()
 
     def set_concentration(self, conc: float):
-        self.state.setting = clamp(conc, 0.0, 8.0)  # Sevoflurane dial maximum
+        val = finite_number("concentration", conc)
+        self.state.setting = clamp(val, 0.0, 8.0)  # Sevoflurane dial maximum
         self.state.is_on = self.state.setting > 0 and self.state.level > 0.0
 
     def refill(self, level_ml: float = CAPACITY_ML) -> None:
         """Refill the liquid sevoflurane reservoir up to CAPACITY_ML."""
-        self.state.level = clamp(float(level_ml), 0.0, self.CAPACITY_ML)
+        val = finite_number("level_ml", level_ml)
+        self.state.level = clamp(val, 0.0, self.CAPACITY_ML)
         if self.state.level > 0.0 and self.state.setting > 0.0:
             self.state.is_on = True
         elif self.state.level <= 0.0:
@@ -32,7 +36,13 @@ class Vaporizer:
 
     def step(self, dt: float, fgf_l_min: float) -> float:
         """Consume liquid and return mean delivered vapor concentration (%)."""
-        if not self.state.is_on or fgf_l_min <= 0 or dt <= 0:
+        if (
+            not self.state.is_on
+            or not math.isfinite(fgf_l_min)
+            or fgf_l_min <= 0
+            or not math.isfinite(dt)
+            or dt <= 0
+        ):
             return 0.0
 
         # 1 mL of liquid sevoflurane gives about 170-180 mL of vapor.

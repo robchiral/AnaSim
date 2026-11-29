@@ -23,6 +23,7 @@ from .base import (
     create_observe_step,
     equilibrate_maintenance_fio2,
     format_unmet_int,
+    is_circulating,
     monitor_value,
     patient_stable,
     require_map_at_least,
@@ -38,7 +39,7 @@ def _setup_n2o_balanced(engine) -> None:
     engine.set_fgf(1.5, 0.0, 1.5)
     sevo_st = engine.pk_sevo.state
     scale = 0.62
-    for attr in ("p_alv", "p_art", "p_ven", "p_vrg", "p_brain", "p_mus", "p_fat"):
+    for attr in ("p_alv", "p_art", "p_art_upper", "p_art_lower", "p_ven", "p_vrg", "p_brain", "p_mus", "p_fat"):
         setattr(sevo_st, attr, getattr(sevo_st, attr) * scale)
     sevo_st.mac *= scale
     engine.set_vaporizer(1.1)
@@ -50,7 +51,8 @@ def _setup_n2o_balanced(engine) -> None:
     comp.fin2 = max(0.0, 1.0 - comp.fio2 - comp.fin2o - fi_agent)
     p_n2o = 0.46
     n2o_st = engine.pk_n2o.state
-    n2o_st.p_alv = n2o_st.p_art = n2o_st.p_ven = n2o_st.p_vrg = n2o_st.p_brain = n2o_st.p_mus = n2o_st.p_fat = p_n2o
+    n2o_st.p_alv = n2o_st.p_art = n2o_st.p_art_upper = n2o_st.p_art_lower = p_n2o
+    n2o_st.p_ven = n2o_st.p_vrg = n2o_st.p_brain = n2o_st.p_mus = n2o_st.p_fat = p_n2o
     n2o_st.mac = p_n2o * 100.0 / engine.pk_n2o.mac_at_temp(engine.state.temp_c)
     engine.resp.equilibrate_oxygen(
         comp.fio2,
@@ -88,18 +90,6 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
     if not assisted_positive_pressure(engine):
         return False, "Maintain ventilation"
     return True, ""
-
-
-def _circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
-    s = engine.state
-    if allow_va_ecmo and engine.extracorporeal.is_va and engine.extracorporeal.state.blood_flow_l_min >= 2.0:
-        return True
-    return (
-        not s.cardiac_arrest
-        and not s.chest_compressions
-        and not engine.hemo.compressions
-        and engine.spontaneous_circulation
-    )
 
 
 def _require_monitored_map_ecmo(engine, threshold: float = 65.0) -> tuple[bool, str]:
@@ -298,16 +288,11 @@ def _vae_stopped(engine) -> bool:
 
 
 def create_venous_air_embolism() -> Scenario:
-    baseline_etco2 = 36.0
-    baseline_map = 80.0
     vae_started = False
     vae_visible = False
 
     def prepare(engine) -> None:
-        nonlocal baseline_etco2, baseline_map
         _setup_vae_balanced(engine)
-        baseline_etco2 = float(engine.state.display_etco2)
-        baseline_map = float(engine.state.map)
 
     def start_vae(engine) -> None:
         nonlocal vae_started
@@ -347,7 +332,8 @@ def create_venous_air_embolism() -> Scenario:
             etco2 = monitor_value(engine, "etco2")
             if not math.isfinite(etco2) or etco2 < 26.0:
                 missing.append(f"EtCO₂: {format_unmet_int(etco2, low=26.0)}/26+ mmHg")
-        if not missing and not (_circulating(engine) and engine.state.sao2 >= 92.0 and engine.state.map >= 65.0):
+        sao2_eff = engine.state.upper_sao2 if engine.extracorporeal.is_arterial_support else engine.state.sao2
+        if not missing and not (is_circulating(engine) and sao2_eff >= 92.0 and engine.state.map >= 65.0):
             missing.append("Reassess oxygenation and perfusion")
         return not missing, "; ".join(missing)
 
@@ -477,7 +463,7 @@ def create_venous_air_embolism() -> Scenario:
                     _vae_stopped(e)
                     and e.embolism.vae_obstruction < 0.30
                     and _ventilated_airway(e)[0]
-                    and _circulating(e)
+                    and is_circulating(e)
                     and e.state.map >= 65.0
                     and (e.state.upper_sao2 if e.extracorporeal.is_va else e.state.sao2) >= 92.0
                 ),
@@ -503,16 +489,11 @@ def _pe_reperfused(engine) -> bool:
 
 
 def create_pulmonary_embolism() -> Scenario:
-    baseline_etco2 = 36.0
-    baseline_map = 80.0
     pe_started = False
     pe_visible = False
 
     def prepare(engine) -> None:
-        nonlocal baseline_etco2, baseline_map
         _setup_pe_tiva(engine)
-        baseline_etco2 = float(engine.state.display_etco2)
-        baseline_map = float(engine.state.map)
 
     def start_pe(engine) -> None:
         nonlocal pe_started
@@ -582,7 +563,7 @@ def create_pulmonary_embolism() -> Scenario:
                 if not math.isfinite(etco2) or etco2 < 24.0:
                     missing.append(f"EtCO₂: {format_unmet_int(etco2, low=24.0)}/24+ mmHg")
         eff_sao2 = engine.state.upper_sao2 if engine.extracorporeal.is_va else engine.state.sao2
-        if not missing and not (_circulating(engine, allow_va_ecmo=True) and eff_sao2 >= 92.0 and engine.state.map >= 65.0):
+        if not missing and not (is_circulating(engine, allow_va_ecmo=True) and eff_sao2 >= 92.0 and engine.state.map >= 65.0):
             missing.append("Reassess oxygenation and perfusion")
         return not missing, "; ".join(missing)
 
@@ -698,7 +679,7 @@ def create_pulmonary_embolism() -> Scenario:
                     _pe_reperfused(e)
                     and (e.extracorporeal.is_va or e.embolism.pe_obstruction < 0.35)
                     and _ventilated_airway(e)[0]
-                    and _circulating(e, allow_va_ecmo=True)
+                    and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
                     and (e.state.upper_sao2 if e.extracorporeal.is_va else e.state.sao2) >= 92.0
                 ),

@@ -250,7 +250,7 @@ def test_bicarbonate_clinical_safety_warnings():
 
 
 def test_sodium_bicarbonate_step_size_invariance(engine_factory, advance_time):
-    """Coupled NaHCO3 acid-base, CO2, electrolyte, and SVR dynamics agree across dt=0.2 s and dt=2.0 s."""
+    """Coupled NaHCO3 acid-base, CO2, electrolyte, and MAP dynamics agree across dt=0.2 s and dt=2.0 s."""
     results = []
     for dt in (0.2, 2.0):
         eng = engine_factory(

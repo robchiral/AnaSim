@@ -10,7 +10,9 @@ from anasim.patient.domain import finite_number
 from anasim.physiology.resp_mech import (
     ExpiratorySegment,
     FlowSegment,
+    PressureSegment,
     RespiratoryMechanics,
+    SineSegment,
     find_root,
 )
 from anasim.physiology.resuscitation import (
@@ -257,6 +259,7 @@ class AnesthesiaVentilator:
         deliverable_mv_l_min: float | None = None,
         assisted: bool = False,
         sealed_airway: bool = True,
+        seal_fraction: float | None = None,
     ) -> float:
         """Per-breath alveolar ventilation (L/min) over recent measured breaths."""
         if not self._recent or self.monitors.rr_total <= 0.0:
@@ -271,12 +274,15 @@ class AnesthesiaVentilator:
         unsupp_mv = max(0.0, self.monitors.mv_exp - supp_mv)
         supp_scale = 1.0
         unsupp_scale = 1.0
+        eff_seal = (1.0 if sealed_airway else 0.0) if seal_fraction is None else clamp01(seal_fraction)
         if deliverable_mv_l_min is not None:
             if assisted and supp_mv > deliverable_mv_l_min and supp_mv > 1e-9:
                 supp_scale = max(0.0, deliverable_mv_l_min) / supp_mv
             rem_mv = max(0.0, deliverable_mv_l_min - supp_mv * supp_scale)
-            if sealed_airway and unsupp_mv > rem_mv and unsupp_mv > 1e-9:
-                unsupp_scale = rem_mv / unsupp_mv
+            if eff_seal > 0.0 and unsupp_mv > 1e-9:
+                circuit_unsupp = eff_seal * unsupp_mv
+                if circuit_unsupp > rem_mv:
+                    unsupp_scale = (rem_mv + (1.0 - eff_seal) * unsupp_mv) / unsupp_mv
         keep = 1.0 - clamp01(leak_fraction)
         va_total = 0.0
         for _dur, vte, _b_area, supp_vte, _mand_vte in self._recent:
@@ -664,8 +670,13 @@ class AnesthesiaVentilator:
         if self._source != "vent" or self.settings.rr <= 0.0:
             return None
         if self.settings.mode == "PSV":
-            return "PC" if self._backup else None
-        return MANDATORY.get(self.settings.mode)
+            return "PC" if (self._backup and self.settings.p_insp > 0.0) else None
+        kind = MANDATORY.get(self.settings.mode)
+        if kind in ("VC", "VG") and self.settings.tv <= 0.0:
+            return None
+        if kind == "PC" and self.settings.p_insp <= 0.0:
+            return None
+        return kind
 
     def _set_lung_mandatory_flags(self, lung) -> None:
         has_mandatory = self._mandatory_type() is not None
@@ -850,11 +861,16 @@ class AnesthesiaVentilator:
             return False
         if b.kind == "SPONT":
             supported_vte = 0.0
-        elif not b.mandatory and b.pmus_area > 0.0:
-            total_drive = b.support_area + b.pmus_area
-            supported_vte = vte * (clamp01(b.support_area / total_drive) if total_drive > 1e-9 else 1.0)
+        elif not b.mandatory:
+            if b.support_area <= 1e-9:
+                supported_vte = 0.0
+            elif b.pmus_area > 0.0:
+                total_drive = b.support_area + b.pmus_area
+                supported_vte = vte * (clamp01(b.support_area / total_drive) if total_drive > 1e-9 else 1.0)
+            else:
+                supported_vte = vte
         else:
-            supported_vte = vte
+            supported_vte = vte if (b.support_area > 1e-9 or b.pmus_area <= 1e-9) else 0.0
         mandatory_vte = vte if b.mandatory else 0.0
         if push_recent:
             entry = (b.t, vte, b.area, supported_vte, mandatory_vte)
@@ -990,7 +1006,7 @@ class AnesthesiaVentilator:
         return (cpr_p, cpr_slope), e_tan, p_el_off, r_close, p_el
 
     def _cpr_segment(self, lung: RespiratoryMechanics, pmus):
-        """Build an exact respiratory segment coupled to active 110/min chest compressions."""
+        """Build an exact respiratory segment coupled to active chest compressions."""
         b = self._breath
         rs = self._series_resistance()
         r_insp = self._inspiratory_resistance(lung)
@@ -1132,25 +1148,26 @@ class AnesthesiaVentilator:
             return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
         if b.kind == "MANUAL":
             cap = self._pressure_cap(b.peep)
-            if b.depleted:
-                if b.limited and recoil - pmus[0] > cap:
+            if b.depleted or b.delivered or b.target <= 1e-9 or b.ti <= 1e-12:
+                paw_hold = recoil - pmus[0]
+                if b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and pmus[1] < 0.0)):
                     return self._driven_segment(lung, (cap, 0.0), pmus)
+                b.limited = False
                 return lung.flow_segment(0.0, pmus)
             if b.limited:
                 return self._driven_segment(lung, (cap, 0.0), pmus)
-            if not b.delivered and b.target > 1e-9 and b.ti > 1e-12:
-                return lung.sine_segment(b.target, b.ti, b.t, pmus)
-            return lung.flow_segment(0.0, pmus)
+            return lung.sine_segment(b.target, b.ti, b.t, pmus)
         if b.kind == "VC":
-            if b.depleted:
-                if b.limited and recoil - pmus[0] > self._pressure_cap(b.peep):
-                    return self._driven_segment(lung, (self._pressure_cap(b.peep), 0.0), pmus)
+            cap = self._pressure_cap(b.peep)
+            if b.depleted or b.delivered or b.t >= b.flow_end - 1e-12:
+                paw_hold = recoil - pmus[0]
+                if b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and pmus[1] < 0.0)):
+                    return self._driven_segment(lung, (cap, 0.0), pmus)
+                b.limited = False
                 return lung.flow_segment(0.0, pmus)
             if b.limited:
-                return self._driven_segment(lung, (self._pressure_cap(b.peep), 0.0), pmus)
-            if b.t < b.flow_end - 1e-12 and not b.delivered:
-                return lung.flow_segment(b.target / b.flow_end, pmus)
-            return lung.flow_segment(0.0, pmus)
+                return self._driven_segment(lung, (cap, 0.0), pmus)
+            return lung.flow_segment(b.target / b.flow_end, pmus)
         if b.depleted and b.kind in ("PC", "VG"):
             if recoil - pmus[0] > b.target:
                 return self._driven_segment(lung, (b.target, 0.0), pmus)
@@ -1355,7 +1372,16 @@ class AnesthesiaVentilator:
             if reached is not None and (event is None or reached < t - 1e-12):
                 t, event = reached, name
         seg_area = segment.area(t)
-        self._measure(segment, t, seg_area)
+        peep = self._peep()
+        peep_eff = self._eff_baseline or 0.0
+        aeration = lung.aeration
+        need_alveolar = self._source in ("vent", "bag") or peep_eff > 0.0 or self.manual_breath_active
+        transmission = clamp01(aeration.pressure_transmission) if aeration is not None else 1.0
+        # Compute end-of-segment values while t is cached in segment before _measure probes interior points.
+        raw_distending = segment.distending_area(t) if (need_alveolar or aeration is not None) else 0.0
+        raw_paw_end = peep + segment.paw(t)
+        end_v, end_p2 = segment.state(t) if isinstance(segment, PressureSegment) else (segment.volume(t), segment.p2(t))
+        self._measure(segment, t, seg_area, peep)
         p0, slope = pmus
         pmus_seg_area = p0 * t + 0.5 * slope * t * t
         self.muscle_pressure_area += pmus_seg_area
@@ -1366,11 +1392,6 @@ class AnesthesiaVentilator:
             self._measured.pmus_area += max(0.0, pmus_seg_area)
             if b is not None and b.kind != "SPONT":
                 self._measured.support_area += max(0.0, seg_area)
-        peep_eff = self._eff_baseline or 0.0
-        aeration = lung.aeration
-        need_alveolar = self._source in ("vent", "bag") or peep_eff > 0.0 or self.manual_breath_active
-        transmission = clamp01(aeration.pressure_transmission) if aeration is not None else 1.0
-        raw_distending = segment.distending_area(t) if (need_alveolar or aeration is not None) else 0.0
         if need_alveolar:
             dist_palv = raw_distending * transmission if (self._breath is None or self._breath.kind != "SPONT") else raw_distending
             self.alveolar_pressure_area += max(0.0, peep_eff * t + dist_palv - pmus_seg_area)
@@ -1380,8 +1401,7 @@ class AnesthesiaVentilator:
             and lung._prev_ee_excess_l > 0.5 * lung.compliance
         ):
             self.alveolar_pressure_area += (lung._prev_ee_excess_l / lung.compliance) * t
-        segment.commit(t)
-        raw_paw_end = self._peep() + segment.paw(t)
+        lung.volume, lung.p2 = end_v, end_p2
         self._paw_end = max(MIN_CIRCUIT_PAW, raw_paw_end) if self._source is not None else raw_paw_end
         if effort.clock < effort.ti:
             if b is not None and b.kind != "SPONT":
@@ -1573,7 +1593,7 @@ class AnesthesiaVentilator:
                 pmus = segment.lung.effort.pmus()
                 # Chest-recoil inflow can auto-trigger sensitive flow triggers during CPR
                 # (bench manikin study in Neumamm 2021, extended here to PSV/SIMV) when
-                # recoil exceeds settings.trigger in supported or synchronized modes (excluding apnea and CPAP).
+                # recoil exceeds settings.trigger in supported or synchronized ventilator modes (excluding CPAP).
                 cpr_auto_trigger = (
                     self._cpr_active
                     and self._source == "vent"
@@ -1710,7 +1730,7 @@ class AnesthesiaVentilator:
             if not b.limited and (b.delivered or b.depleted or b.flow_end < b.ti):
                 b.plat = end_paw
             short_cpr = self._cpr_active and b.clipped and b.target > 1e-9 and volume < 0.95 * b.target
-            self.pressure_limited = (b.limited and not b.delivered) or short_cpr
+            self.pressure_limited = (b.clipped and not b.delivered) or short_cpr
             if b.vg_test:
                 goal = self.settings.tv / 1000.0
                 ceiling = self._vg_ceiling(b.peep)
@@ -1724,7 +1744,7 @@ class AnesthesiaVentilator:
                 est_end_paw = max(b.peep, end_paw - cpr_end_p)
                 if not b.depleted and delivered_volume >= 0.9 * goal:
                     self._vg_pressure = min(max(est_end_paw - b.peep, VG_MIN), ceiling)
-                elif not b.depleted and b.limited:
+                elif not b.depleted and (b.limited or b.clipped):
                     self._vg_pressure = ceiling
                 elif not b.depleted and self._volume_delivery < 1.0 - 1e-6 and delivered_volume > 0.0:
                     eff_vol = max(delivered_volume, volume / 1.45)
@@ -1735,7 +1755,7 @@ class AnesthesiaVentilator:
                     self._vg_pressure = min(max(self.settings.p_insp, VG_MIN), ceiling)
         elif b.kind == "MANUAL":
             short_cpr = self._cpr_active and b.clipped and b.target > 1e-9 and volume < 0.95 * b.target
-            self.pressure_limited = (b.limited and not b.delivered) or short_cpr
+            self.pressure_limited = (b.clipped and not b.delivered) or short_cpr
         elif b.kind in ("PC", "VG"):
             # A flat pressure trace still includes airway resistance while
             # gas flows. Only approximate a plateau after flow has settled.
@@ -1773,7 +1793,7 @@ class AnesthesiaVentilator:
 
     # --- Measurement ---------------------------------------------------------
 
-    def _measure(self, segment, t: float, seg_area: float) -> None:
+    def _measure(self, segment, t: float, seg_area: float, peep: float | None = None) -> None:
         b = self._breath
         if t <= 0.0:
             return
@@ -1797,7 +1817,8 @@ class AnesthesiaVentilator:
         segment.lung.note_volume(min_vol)
         segment.lung.effort.note_volume(min_vol)
         measured = self._measured
-        peep = self._peep()
+        if peep is None:
+            peep = self._peep()
         if self._collect_samples:
             connected = self._source is not None
             lung = segment.lung
@@ -1834,18 +1855,23 @@ class AnesthesiaVentilator:
                                          volume + peep_volume + volume_offset if connected else 0.0))
                     previous, previous_volume = u, volume
         if measured is not None:
-            peak_paw = max(segment.paw(0.0), segment.paw(t))
-            d0, d1 = segment.dpaw(0.0), segment.dpaw(t)
-            if d0 > 0.0 > d1:
-                peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, 0.0, t, d0, d1)))
+            if isinstance(segment, PressureSegment) and segment.p1 == 0.0 and segment.rs == 0.0:
+                peak_paw = segment.p0
             else:
-                t_mid = 0.5 * t
-                d_mid = segment.dpaw(t_mid)
-                peak_paw = max(peak_paw, segment.paw(t_mid))
-                if d0 > 0.0 > d_mid:
-                    peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, 0.0, t_mid, d0, d_mid)))
-                elif d_mid > 0.0 > d1:
-                    peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, t_mid, t, d_mid, d1)))
+                peak_paw = max(segment.paw(0.0), segment.paw(t))
+                d0, d1 = segment.dpaw(0.0), segment.dpaw(t)
+                if d0 > 0.0 > d1:
+                    peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, 0.0, t, d0, d1)))
+                elif isinstance(segment, SineSegment) or (
+                    isinstance(segment, PressureSegment) and segment.p1 != 0.0 and segment.rs != 0.0
+                ):
+                    t_mid = 0.5 * t
+                    d_mid = segment.dpaw(t_mid)
+                    peak_paw = max(peak_paw, segment.paw(t_mid))
+                    if d0 > 0.0 > d_mid:
+                        peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, 0.0, t_mid, d0, d_mid)))
+                    elif d_mid > 0.0 > d1:
+                        peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, t_mid, t, d_mid, d1)))
             measured.paw_peak = max(measured.paw_peak, peep + peak_paw)
             measured.area += seg_area + peep * t
             measured.t += t

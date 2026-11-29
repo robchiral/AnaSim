@@ -43,7 +43,7 @@ def pulse_ox_methemoglobin_spo2(
 ) -> float:
     """Two-wavelength (660/940 nm) pulse oximeter optical reading under methemoglobinemia.
 
-    Grounded in Barker et al. 1989 (Anesthesiology 70:112-117): MetHb absorbs
+    Grounded in canine two-wavelength pulse-oximetry data (Barker 1989, Anesthesiology 70:112-117): MetHb absorbs
     strongly at both 660 and 940 nm with an extinction ratio near 1.0, pulling
     SpO2 toward an ~85% plateau at MetHb >= 30-35% despite normal PaO2 and
     progressively flattening sensitivity to true hypoxemia (slope ~0.10-0.12
@@ -98,10 +98,17 @@ class SpO2Monitor:
         self._beat_rr_s: float | None = None
         self._beat_pending = False
         self._has_pulse = False
-        self._transit_key = (-1.0, -1.0)
+        self._transit_dt = -1.0
+        self._transit_tau = -1.0
         self._transit_alpha = 0.0
-        self._resp_key = (-1.0, -1.0)
+        self._resp_dt = -1.0
+        self._resp_tau = -1.0
         self._resp_alpha = 0.0
+
+    def reset_delay(self, saturation: float) -> None:
+        """Seed the circulatory transit pipeline directly to saturation (%)."""
+        target = clamp(float(saturation), 0.0, 100.0)
+        self._transit = [target, target, target, target]
 
     def step(
         self,
@@ -158,21 +165,27 @@ class SpO2Monitor:
         # Advance lung-to-finger arterial O2 transit while forward perfusion exists;
         # delay lengthens with hypothermia and vasoconstriction (MacLeod 2005) as well as low CO.
         if cycle.organized and perf > 0.0 and not cpr_artifact:
-            eff_delay = clamp(self.transport_delay_s * max(0.5, delay_scale), 0.0, 120.0)
+            ds = delay_scale if delay_scale > 0.5 else 0.5
+            eff_delay = self.transport_delay_s * ds
+            if eff_delay > 120.0:
+                eff_delay = 120.0
+            elif eff_delay < 0.0:
+                eff_delay = 0.0
             if eff_delay <= 0.0:
                 self._transit = [target, target, target, target]
             else:
-                stage_tau = eff_delay / 4.0
-                key = (dt, stage_tau)
-                if key != self._transit_key:
-                    self._transit_key = key
+                stage_tau = eff_delay * 0.25
+                if dt != self._transit_dt or stage_tau != self._transit_tau:
+                    self._transit_dt = dt
+                    self._transit_tau = stage_tau
                     self._transit_alpha = -math.expm1(-dt / stage_tau)
                 step_alpha = self._transit_alpha
-                prev = target
                 transit = self._transit
-                for i in range(4):
-                    transit[i] += step_alpha * (prev - transit[i])
-                    prev = transit[i]
+                t0 = transit[0] + step_alpha * (target - transit[0])
+                t1 = transit[1] + step_alpha * (t0 - transit[1])
+                t2 = transit[2] + step_alpha * (t1 - transit[2])
+                t3 = transit[3] + step_alpha * (t2 - transit[3])
+                transit[0], transit[1], transit[2], transit[3] = t0, t1, t2, t3
 
         usable = cycle.organized and perf >= 0.08 and not cpr_artifact
         if not usable:
@@ -194,7 +207,7 @@ class SpO2Monitor:
             else:
                 return pleth_voltage, self.display_saturation
 
-        finger_sat = self._transit[-1]
+        finger_sat = self._transit[3]
         # Re-acquired pulses lock onto current peripheral saturation rapidly;
         # steady tracking trails finger arterial saturation with perfusion-dependent averaging.
         if self._reacquire_s > 0.0:
@@ -202,9 +215,9 @@ class SpO2Monitor:
             self._reacquire_s = max(0.0, self._reacquire_s - dt)
         else:
             tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
-        resp_key = (dt, tau)
-        if resp_key != self._resp_key:
-            self._resp_key = resp_key
+        if dt != self._resp_dt or tau != self._resp_tau:
+            self._resp_dt = dt
+            self._resp_tau = tau
             self._resp_alpha = -math.expm1(-dt / tau)
         self.display_saturation += self._resp_alpha * (finger_sat - self.display_saturation)
         return pleth_voltage, self.display_saturation
