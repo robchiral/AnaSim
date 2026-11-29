@@ -14,10 +14,14 @@ Sources:
   nonpregnant ewes; note Santos 1995 found no pregnancy shift in a blinded design).
 - Slow bupivacaine cardiac Na+-channel recovery and rate-dependent conduction
   block: Clarkson and Hondeghem 1985 (guinea pig ventricular muscle).
-- Lipophilicity-scaled lipid emulsion partitioning, acidosis attenuation, shuttle,
-  and cardiotonic rescue: Mazoit 2009 (in vitro); Zausig 2009 (rat heart);
+- Lipophilicity-scaled lipid emulsion partitioning, whole-serum acidemic
+  extraction, shuttle, and cardiotonic rescue: Mazoit 2009 (in vitro buffer);
+  Ruan 2012 (whole human serum at pH 7.4 vs 6.9); Zausig 2009 (rat heart);
   Litonius 2012, Heinonen 2015, and Dureau 2016 (human volunteers); Kuo and Akpa
   2013 (human PBPK); Fettiplace 2014 (rat bupivacaine); Neal 2018 (ASRA).
+- Human two-site (AAG + HSA) Henderson-Hasselbalch pH-dependent protein binding:
+  Routledge 1980; McNamara 1981; Denson 1984; Coyle 1984; Krauss 1986; Mazoit
+  1996; Taheri 2003.
 - ASRA LAST resuscitation pharmacology: Hiller 2009 (rat high-dose epinephrine
   threshold >= 10 mcg/kg); Di Gregorio 2009 (rat vasopressin ROSC failure,
   acidosis, and pulmonary edema); Zaballos 2019 (porcine NaHCO3 QRS relief).
@@ -48,13 +52,129 @@ FLUMAZENIL_KB_NG_ML = 1.8
 # Lidocaine = 1.0 across all endpoints so lidocaine-only kinetics are unchanged.
 _BUPI_CNS_POTENCY = 2.0          # Seizures ~2.5-4.75 mcg/mL (Knudsen 1997; Feldman 1989; Morishima 1985)
 _BUPI_CONTRACTILITY_POTENCY = 4.2  # 4:1 vs lidocaine (Reiz 1989)
-_BUPI_CONDUCTION_POTENCY = 6.2   # Narrow CC/CNS ~1.4-1.8 with rate-dependent block (Clarkson 1985; Reiz 1989)
+_BUPI_CONDUCTION_POTENCY = 6.2   # Narrow CC/CNS ~1.4-1.8 with rate-dependent block (Clarkson and Hondeghem 1985; Reiz 1989)
 _BUPI_ARRHYTHMIA_POTENCY = 7.0   # High VT/VF incidence (Feldman 1989; Reiz 1989)
 
 _ROPI_CNS_POTENCY = 1.55         # Higher free/total CNS threshold than bupi (Knudsen 1997; Feldman 1989)
 _ROPI_CONTRACTILITY_POTENCY = 3.0  # 3:1 vs lidocaine (Reiz 1989)
 _ROPI_CONDUCTION_POTENCY = 3.2   # ~2x wider electrophysiologic margin vs bupi (Reiz 1989; Knudsen 1997)
 _ROPI_ARRHYTHMIA_POTENCY = 3.4   # Lower malignant arrhythmia propensity vs bupi (Feldman 1989)
+
+# Two-site human serum protein binding (site 1: saturable AAG; site 2: high-capacity HSA)
+# at 37 C, pH 7.40: (mw_g_mol, pka_37c, n1p1_uM, k1_per_uM, n2p2_uM, k2_per_uM, ruan_2pct_extract).
+# - Lidocaine: McNamara 1981 (n1P1 17 uM, K1 0.13 /uM, n2P2*K2 0.442, pKa 7.87); Routledge 1980.
+# - Bupivacaine: Denson 1984 / Coyle 1984 (n1P1 15.6 uM, K1 1.69 /uM, b2 1.56) reconciled with
+#   Mazoit 1996 / Krauss 1986 serum capacity (~20-25 uM); Ruan 2012 (22.3% at 10 mcg/mL + 2% Intralipid).
+# - Ropivacaine: Taheri 2003 (AAG KD 2.78 vs 2.97 uM for bupivacaine); Ruan 2012 (~94% bound, 16.5% at 2% Intralipid).
+_LA_BINDING_PARAMS: dict[str, tuple[float, float, float, float, float, float, float]] = {
+    "lidocaine": (234.34, 7.87, 17.0, 0.130, 6900.0, 6.4e-5, 0.06),
+    "bupivacaine": (288.43, 8.10, 20.0, 1.10, 450.0, 0.0045, 0.223),
+    "ropivacaine": (274.40, 8.07, 20.0, 1.05, 450.0, 0.0033, 0.165),
+}
+# Taheri 2003 Eq. A5: neutral LA binds AAG >=8x tighter than cationic LA, with
+# QX-314 protein-pocket ionization shift chi = 0.58 over +1 pH unit (10^0.237).
+_AAG_CATION_RATIO = 0.02
+_AAG_PROTEIN_PH_SLOPE = 0.22
+# Denson 1984 Table II / Coyle 1984 Fig. 1A: modest pH effect on HSA hydrophobic binding.
+_HSA_CATION_RATIO = 0.20
+# Mazoit 2009: pH 7.4 -> 7.0 raises protein-free emulsion Kd 1.68x (K_lip 0.595x).
+_LIPID_CATION_RATIO = 0.075
+
+
+def _hh_affinity_scale(ph: float, pka: float, cation_ratio: float, prot_slope: float = 0.0) -> float:
+    """Henderson-Hasselbalch affinity multiplier relative to pH 7.40 (Taheri 2003 Eq. A5)."""
+    p = clamp(float(ph), 6.6, 7.8)
+    f0_p = 1.0 / (1.0 + 10.0 ** (pka - p))
+    f0_ref = 1.0 / (1.0 + 10.0 ** (pka - 7.4))
+    num = f0_p + cation_ratio * (1.0 - f0_p)
+    den = f0_ref + cation_ratio * (1.0 - f0_ref)
+    scale = num / den
+    if prot_slope != 0.0:
+        scale *= 10.0 ** (prot_slope * (p - 7.4))
+    return scale
+
+
+def _solve_two_site_free_uM(
+    c_tot_uM: float,
+    n1p1_uM: float,
+    k1_per_uM: float,
+    n2p2_uM: float,
+    k2_per_uM: float,
+    lipid_kv: float = 0.0,
+) -> float:
+    """Solve exact two-site (AAG + HSA) + optional linear lipid sink mass balance for free LA (uM)."""
+    if c_tot_uM <= 0.0:
+        return 0.0
+    b2 = n2p2_uM * k2_per_uM
+    lin = 1.0 + lipid_kv + b2
+    a = lin * k1_per_uM
+    b = lin + n1p1_uM * k1_per_uM - c_tot_uM * k1_per_uM
+    c = -c_tot_uM
+    cf = (-b + math.sqrt(max(0.0, b * b - 4.0 * a * c))) / (2.0 * a)
+    if k2_per_uM > 1e-4:
+        for _ in range(5):
+            d1 = 1.0 + k1_per_uM * cf
+            d2 = 1.0 + k2_per_uM * cf
+            f = cf * (1.0 + lipid_kv) + (n1p1_uM * k1_per_uM * cf) / d1 + (n2p2_uM * k2_per_uM * cf) / d2 - c_tot_uM
+            df = (1.0 + lipid_kv) + (n1p1_uM * k1_per_uM) / (d1 * d1) + (n2p2_uM * k2_per_uM) / (d2 * d2)
+            step = f / df
+            cf = max(0.0, cf - step)
+            if abs(step) <= 1e-11 * max(1.0, cf):
+                break
+    return cf
+
+
+def la_free_fraction(drug: str, conc_ug_ml: float, ph: float = 7.4) -> float:
+    """Human serum unbound fraction fu(C, pH) from two-site (AAG + HSA) Henderson-Hasselbalch binding."""
+    params = _LA_BINDING_PARAMS.get(drug)
+    if params is None:
+        return 1.0
+    mw, pka, n1p1, k1_ref, n2p2, k2_ref, _ = params
+    k1 = k1_ref * _hh_affinity_scale(ph, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
+    k2 = k2_ref * _hh_affinity_scale(ph, pka, _HSA_CATION_RATIO, 0.0)
+    c_uM = max(0.0, float(conc_ug_ml)) * 1000.0 / mw
+    if c_uM <= 1e-9:
+        return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
+    return _solve_two_site_free_uM(c_uM, n1p1, k1, n2p2, k2) / c_uM
+
+
+def la_acidemia_free_multiplier(drug: str, conc_ug_ml: float, ph: float) -> float:
+    """Acidemic free-fraction elevation fu(C, pH) / fu(C, 7.40) for pH < 7.40 (1.0 at pH >= 7.40)."""
+    if ph >= 7.40:
+        return 1.0
+    fu_ref = la_free_fraction(drug, conc_ug_ml, 7.40)
+    fu_now = la_free_fraction(drug, conc_ug_ml, ph)
+    return clamp(fu_now / max(1e-9, fu_ref), 1.0, 2.5)
+
+
+def la_serum_lipid_ph_factor(drug: str, conc_ug_ml: float, ph: float) -> float:
+    """Relative whole-serum lipid extraction efficiency at pH vs pH 7.40 (Ruan 2012; Kuo and Akpa 2013).
+
+    In protein-free buffer, acidemia lowers emulsion affinity (Mazoit 2009: Kd 1.68x at pH 7.0).
+    In whole human serum, concurrent AAG unbinding releases more free drug into the lipid phase,
+    leaving net extraction nearly preserved at clinically relevant concentrations (Ruan 2012:
+    22.3% at pH 7.4 vs 23.4% at pH 6.9, P = 0.17) and showing only modest residual impairment
+    at extreme concentrations where AAG is saturated.
+    """
+    if ph >= 7.40 or drug == "lidocaine" or drug not in _LA_BINDING_PARAMS:
+        return 1.0
+    mw, pka, n1p1, k1_ref, n2p2, k2_ref, ref_ext = _LA_BINDING_PARAMS[drug]
+    # Anchor 2% Intralipid partition capacity K_lip * V_lip at 10 mcg/mL, pH 7.40 (Ruan 2012 Table 2).
+    c_anchor_uM = 10.0 * 1000.0 / mw
+    cf_anchor = _solve_two_site_free_uM(c_anchor_uM, n1p1, k1_ref, n2p2, k2_ref)
+    bf_anchor = (c_anchor_uM - cf_anchor) / max(1e-12, cf_anchor)
+    kv_74 = (ref_ext / (1.0 - ref_ext)) * (1.0 + bf_anchor)
+
+    c_uM = max(0.1, float(conc_ug_ml)) * 1000.0 / mw
+    cf_74_lip = _solve_two_site_free_uM(c_uM, n1p1, k1_ref, n2p2, k2_ref, lipid_kv=kv_74)
+    ext_74 = (cf_74_lip * kv_74) / c_uM
+
+    k1_ph = k1_ref * _hh_affinity_scale(ph, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
+    k2_ph = k2_ref * _hh_affinity_scale(ph, pka, _HSA_CATION_RATIO, 0.0)
+    kv_ph = kv_74 * _hh_affinity_scale(ph, pka, _LIPID_CATION_RATIO, 0.0)
+    cf_ph_lip = _solve_two_site_free_uM(c_uM, n1p1, k1_ph, n2p2, k2_ph, lipid_kv=kv_ph)
+    ext_ph = (cf_ph_lip * kv_ph) / c_uM
+    return clamp(ext_ph / max(1e-9, ext_74), 0.75, 1.05)
 
 
 def _response(concentration: float, onset: float, full: float) -> float:
@@ -63,7 +183,7 @@ def _response(concentration: float, onset: float, full: float) -> float:
 
 
 def _diastolic_block_rate_factor(hr_bpm: float, tau_recovery_s: float) -> float:
-    """Use-dependent cardiac Na+-channel block multiplier vs 60 bpm (Clarkson 1985).
+    """Use-dependent cardiac Na+-channel block multiplier vs 60 bpm (Clarkson and Hondeghem 1985).
 
     Higher heart rates shorten diastolic recovery time T_d relative to channel
     unbinding tau_recovery_s, raising steady-state block for slow-unbinding
@@ -99,11 +219,11 @@ class LocalAnestheticToxicity:
         self.conduction_block = 0.0
         self.contractility_loss = 0.0
         self.cardiac_stress = 0.0
-        # Slow-unbinding myocardial Na+-channel pools (mcg/mL equivalent, Clarkson 1985).
+        # Slow-unbinding myocardial Na+-channel pools (mcg/mL equivalent, Clarkson and Hondeghem 1985).
         self._bupi_channel_ce = 0.0
         self._ropi_channel_ce = 0.0
         # Multi-beat filtered HR for use-dependent Na+-channel equilibration (~5-10 beats,
-        # Clarkson 1985), preventing discrete-step feedback oscillation with bradycardia.
+        # Clarkson and Hondeghem 1985), preventing discrete-step feedback oscillation with bradycardia.
         self._rate_hr: float | None = None
         # ASRA resuscitation pharmacology harm states (Hiller 2009; Di Gregorio 2009; Neal 2018).
         self.epi_last_harm = 0.0
@@ -119,13 +239,14 @@ class LocalAnestheticToxicity:
         self.total_lipid_ml += amount_ml
 
     def step_lipid(self, dt: float, circulation: float) -> None:
-        if self.lipid_ml == 0.0 and self.lipid_effect == 0.0:
+        if not math.isfinite(dt) or dt <= 0.0 or (self.lipid_ml == 0.0 and self.lipid_effect == 0.0):
             return
+        circ = clamp01(circulation)
         # Lipid acts and clears only as blood circulates.
-        self.lipid_ml *= math.exp(-math.log(2.0) * dt * circulation / self.LIPID_HALF_TIME_S)
+        self.lipid_ml *= math.exp(-math.log(2.0) * dt * circ / self.LIPID_HALF_TIME_S)
         target = self.lipid_ml / (self.lipid_ml + 1.5 * self.weight)
         self.lipid_effect += (target - self.lipid_effect) * -math.expm1(
-            -dt * circulation / self.LIPID_DELIVERY_TAU_S,
+            -dt * circ / self.LIPID_DELIVERY_TAU_S,
         )
 
     @property
@@ -133,20 +254,22 @@ class LocalAnestheticToxicity:
         """Lidocaine effect-site input fraction under lipid emulsion (Heinonen 2015)."""
         return self.effect_input_fraction_for("lidocaine")
 
-    def effect_input_fraction_for(self, drug: str, *, ph: float = 7.4) -> float:
-        """Lipophilicity- and pH-scaled effect-site input reduction under 20% lipid emulsion.
+    def effect_input_fraction_for(self, drug: str, *, ph: float = 7.4, concentration_ug_ml: float = 10.0) -> float:
+        """Lipophilicity- and whole-serum pH-scaled effect-site input reduction under 20% lipid emulsion.
 
         - Lidocaine: 0.35 max reduction calibrated to Heinonen 2015 (23% lower 30-min AUC).
-        - Ropivacaine: 0.48 max reduction (Dureau 2016: V_IL 5.71 L, -26% Cmax; Mazoit 2009).
-        - Bupivacaine: 0.68 max reduction (Dureau 2016: V_IL 12.2 L, -30% Cmax; Mazoit 2009
-          Kd 665 vs 936 uM; Litonius 2012 shorter context-sensitive t1/2).
-        Acidemia lowers lipophilic LA lipid binding (Mazoit 2009: 1.68x higher Kd at pH 7.0).
+        - Ropivacaine: 0.48 max reduction (Dureau 2016: V_IL 5.71 L, -26% Cmax; Ruan 2012).
+        - Bupivacaine: 0.68 max reduction (Dureau 2016: V_IL 12.2 L, -30% Cmax; Ruan 2012;
+          Litonius 2012 shorter context-sensitive t1/2).
+        In whole human serum, AAG unbinding in acidemia offsets lower intrinsic emulsion
+        affinity (Mazoit 2009), keeping net extraction nearly preserved at typical LAST
+        concentrations (Ruan 2012; Kuo and Akpa 2013).
         """
         if self.lipid_effect <= 0.0:
             return 1.0
         if drug == "lidocaine":
             return 1.0 - 0.35 * self.lipid_effect
-        acid_keep = 1.0 - 0.42 * clamp01((7.35 - ph) / 0.35)
+        acid_keep = la_serum_lipid_ph_factor(drug, concentration_ug_ml, ph)
         eff_lipid = self.lipid_effect * acid_keep
         if drug == "bupivacaine":
             return 1.0 - 0.68 * eff_lipid
@@ -189,6 +312,8 @@ class LocalAnestheticToxicity:
         flumazenil_ce: float = 0.0,
         circulation: float = 1.0,
     ) -> None:
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         circ = clamp01(circulation)
         eff_dt = dt * circ if dt > 0.0 else 0.0
         lido_neuro = max(0.0, neural_ce)
@@ -225,7 +350,6 @@ class LocalAnestheticToxicity:
             self.dominant_agent = "none"
             return
 
-        acidemia = 1.0 + 0.5 * clamp01((7.35 - ph) / 0.35)
         # Alkalinization and extracellular Na+ loading accelerate Na+-channel
         # recovery and QRS narrowing (porcine bupivacaine in Zaballos 2019,
         # extrapolated conservatively to lidocaine and ropivacaine).
@@ -233,9 +357,6 @@ class LocalAnestheticToxicity:
         sodium_relief = 0.18 * clamp01((sodium - 140.0) / 10.0)
         bicarb_conduction_factor = 1.0 - clamp01(alkalemia_relief + sodium_relief)
 
-        # Mazoit 2009: acidosis (pH 7.0) raises Kd 1.68x, cutting lipophilic LA lipid
-        # binding ~40%; lidocaine-only path preserves exact existing Heinonen calibration.
-        acid_lipid_keep = 1.0 - 0.42 * clamp01((7.35 - ph) / 0.35)
         has_long_acting = (
             bupi_neuro > 0.0
             or bupi_cv > 0.0
@@ -244,17 +365,24 @@ class LocalAnestheticToxicity:
             or self._bupi_channel_ce > 0.0
             or self._ropi_channel_ce > 0.0
         )
+        # Whole-serum acidemic lipid extraction stays nearly preserved at clinical
+        # concentrations because reduced AAG binding offsets buffer emulsion loss
+        # (Ruan 2012; Kuo and Akpa 2013).
+        bupi_ref_c = max(bupi_cv, self._bupi_channel_ce)
+        ropi_ref_c = max(ropi_cv, self._ropi_channel_ce)
+        acid_lipid_bupi = la_serum_lipid_ph_factor("bupivacaine", bupi_ref_c if bupi_ref_c > 0.0 else 10.0, ph)
+        acid_lipid_ropi = la_serum_lipid_ph_factor("ropivacaine", ropi_ref_c if ropi_ref_c > 0.0 else 10.0, ph)
 
         # Slow myocardial Na+-channel unbinding for bupivacaine ("fast-in, slow-out",
-        # Clarkson 1985) and intermediate kinetics for ropivacaine. Lipid shuttle
-        # (Kuo 2013; Neal 2018) and alkalinization/Na+ loading accelerate washout.
+        # Clarkson and Hondeghem 1985) and intermediate kinetics for ropivacaine. Lipid shuttle
+        # (Kuo and Akpa 2013; Neal 2018) and alkalinization/Na+ loading accelerate washout.
         if has_long_acting and eff_dt > 0.0:
             # Preliminary pressor harm from previous step modulates shuttle speed.
             shuttle_keep = max(0.25, 1.0 - 0.55 * self.epi_last_harm) * max(0.20, 1.0 - 0.60 * self.vaso_last_harm)
-            bupi_shuttle = 1.0 + 3.2 * self.lipid_effect * acid_lipid_keep * shuttle_keep + 0.8 * (
+            bupi_shuttle = 1.0 + 3.2 * self.lipid_effect * acid_lipid_bupi * shuttle_keep + 0.8 * (
                 1.0 - bicarb_conduction_factor
             )
-            ropi_shuttle = 1.0 + 1.6 * self.lipid_effect * acid_lipid_keep * shuttle_keep + 0.6 * (
+            ropi_shuttle = 1.0 + 1.6 * self.lipid_effect * acid_lipid_ropi * shuttle_keep + 0.6 * (
                 1.0 - bicarb_conduction_factor
             )
             bupi_tau = 15.0 if bupi_cv >= self._bupi_channel_ce else (220.0 / bupi_shuttle)
@@ -275,29 +403,43 @@ class LocalAnestheticToxicity:
         preg_bupi = 1.22 if self.pregnant else 1.0
         preg_ropi = 1.08 if self.pregnant else 1.0
 
-        # Rate-dependent Na+-channel block (Clarkson 1985: tau_rec = 1.56 s for bupivacaine).
+        # Rate-dependent Na+-channel block (Clarkson and Hondeghem 1985: tau_rec = 1.56 s for bupivacaine).
         rate_hr = self._rate_hr if self._rate_hr is not None else hr
         bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if self._bupi_channel_ce > 0.0 else 1.0
         ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if self._ropi_channel_ce > 0.0 else 1.0
 
-        # Combine agents in lidocaine-equivalent mcg/mL per endpoint.
+        # Combine agents in lidocaine-equivalent mcg/mL per endpoint, scaling each
+        # drug by its two-site (AAG + HSA) acidemic free-fraction elevation.
+        lido_neuro_eff = lido_neuro * la_acidemia_free_multiplier("lidocaine", lido_neuro, ph) if lido_neuro > 0.0 else 0.0
+        bupi_neuro_eff = bupi_neuro * la_acidemia_free_multiplier("bupivacaine", bupi_neuro, ph) if bupi_neuro > 0.0 else 0.0
+        ropi_neuro_eff = ropi_neuro * la_acidemia_free_multiplier("ropivacaine", ropi_neuro, ph) if ropi_neuro > 0.0 else 0.0
         neural_raw = (
-            lido_neuro
-            + _BUPI_CNS_POTENCY * bupi_neuro
-            + _ROPI_CNS_POTENCY * ropi_neuro
+            lido_neuro_eff
+            + _BUPI_CNS_POTENCY * bupi_neuro_eff
+            + _ROPI_CNS_POTENCY * ropi_neuro_eff
         )
         # Flumazenil removes tonic GABA-A restraint and slightly lowers LAST seizure threshold
-        # (Klotz 1988 citing Scollo-Lavizzari 1983), in addition to antagonizing midazolam_ce.
+        # (Klotz and Kanto 1988 citing Scollo-Lavizzari 1983), in addition to antagonizing midazolam_ce.
         flum_proconvulsant = (
             1.0 + 0.18 * hill_function(flumazenil_ce, 5.0, 1.5)
             if flumazenil_ce > 0.0 and neural_raw > 0.0
             else 1.0
         )
-        neural = neural_raw * acidemia * flum_proconvulsant
+        neural = neural_raw * flum_proconvulsant
 
-        lido_cardiac = lido_cv * acidemia
-        bupi_eff_cv = max(bupi_cv, self._bupi_channel_ce) * acidemia * preg_bupi
-        ropi_eff_cv = max(ropi_cv, self._ropi_channel_ce) * acidemia * preg_ropi
+        lido_cardiac = lido_cv * la_acidemia_free_multiplier("lidocaine", lido_cv, ph) if lido_cv > 0.0 else 0.0
+        bupi_cv_base = max(bupi_cv, self._bupi_channel_ce)
+        ropi_cv_base = max(ropi_cv, self._ropi_channel_ce)
+        bupi_eff_cv = (
+            bupi_cv_base * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph) * preg_bupi
+            if bupi_cv_base > 0.0
+            else 0.0
+        )
+        ropi_eff_cv = (
+            ropi_cv_base * la_acidemia_free_multiplier("ropivacaine", ropi_cv_base, ph) * preg_ropi
+            if ropi_cv_base > 0.0
+            else 0.0
+        )
 
         cardiac_contract = (
             lido_cardiac
@@ -381,8 +523,7 @@ class LocalAnestheticToxicity:
         self.svr_increase = 2.4 * self.sympathetic_drive
 
         # Drug-specific lipophilicity-weighted lipid rescue (Mazoit 2009; Zausig 2009;
-        # Kuo 2013; Fettiplace 2014; Neal 2018), preserving exact lidocaine behavior
-        # when bupivacaine and ropivacaine are absent.
+        # Kuo and Akpa 2013; Fettiplace 2014; Neal 2018); lidocaine-only uses fixed weights.
         if not has_long_acting:
             eff_lipid = self.lipid_effect * (1.0 - 0.55 * self.epi_last_harm) * (1.0 - 0.60 * self.vaso_last_harm)
             cond_lipid_gain = 0.22
@@ -395,10 +536,12 @@ class LocalAnestheticToxicity:
             w_ropi = (_ROPI_CONDUCTION_POTENCY * ropi_eff_cv * ropi_rate_mult) / total_c
             w_lido = lido_cardiac / total_c
             w_long = clamp01(w_bupi + w_ropi)
-            # Acidosis impairs lipid binding for lipophilic LAs; high-dose epi and vasopressin
-            # blunt lipid resuscitation efficacy (Hiller 2009; Di Gregorio 2009).
+            # Whole-serum lipid extraction stays nearly preserved in acidemia (Ruan 2012),
+            # whereas high-dose epi and vasopressin blunt rescue (Hiller 2009; Di Gregorio 2009).
             pressors_keep = (1.0 - 0.55 * self.epi_last_harm) * (1.0 - 0.60 * self.vaso_last_harm)
-            eff_lipid = self.lipid_effect * (w_lido + (1.0 - w_lido) * acid_lipid_keep) * pressors_keep
+            eff_lipid = self.lipid_effect * (
+                w_lido + w_bupi * acid_lipid_bupi + w_ropi * acid_lipid_ropi
+            ) * pressors_keep
             # Zausig 2009: lipid markedly improves bupivacaine cardiac recovery but has smaller
             # effect on less lipophilic ropivacaine and lidocaine.
             cond_lipid_gain = 0.22 * w_lido + 0.30 * w_ropi + 0.52 * w_bupi
@@ -483,6 +626,31 @@ class OpioidToxicityModel:
         self.heart_rate_increase = 0.0
         self.svr_increase = 0.0
 
+    def clear_active_effects(
+        self,
+        *,
+        fentanyl_ce: float = 0.0,
+        remi_ce: float = 0.0,
+        opioid_ce_raw: float = 0.0,
+        naloxone_ce: float = 0.0,
+    ) -> None:
+        """Clear active rigidity/withdrawal manifestations while preserving adaptation to onboard opioids."""
+        nal_dr = 1.0 + max(0.0, naloxone_ce) / NALOXONE_KB_NG_ML if naloxone_ce > 0.0 else 1.0
+        eff_fast = (1.4 * max(0.0, fentanyl_ce) + max(0.0, remi_ce)) / nal_dr
+        eff_total = max(0.0, opioid_ce_raw) / nal_dr
+        curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
+        # Keep adaptation at least equal to current fast-opioid exposure so stop_events()
+        # never manufactures new wooden-chest rigidity on steady maintenance opioids.
+        self._adapted_fast_opioid = max(self._adapted_fast_opioid, eff_fast)
+        self._prior_opioid_occ = max(self._prior_opioid_occ, curr_occ)
+        self.central_rigidity = 0.0
+        self.rigidity = 0.0
+        self.glottic_obstruction = 0.0
+        self.chest_wall_stiffness_add = 0.0
+        self.withdrawal_surge = 0.0
+        self.heart_rate_increase = 0.0
+        self.svr_increase = 0.0
+
     def step(
         self,
         dt: float,
@@ -498,8 +666,14 @@ class OpioidToxicityModel:
         surgical_stress: float = 0.0,
         paco2: float = 40.0,
         circulation: float = 1.0,
+        cortical_function: float = 1.0,
+        brainstem_viability: float = 1.0,
     ) -> None:
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         circ = clamp01(circulation)
+        cortical = clamp01(cortical_function)
+        brainstem = clamp01(brainstem_viability)
         eff_dt = dt * circ if dt > 0.0 else 0.0
         nal_dr = 1.0 + max(0.0, naloxone_ce) / NALOXONE_KB_NG_ML if naloxone_ce > 0.0 else 1.0
         eff_fast = (1.4 * max(0.0, fentanyl_ce) + max(0.0, remi_ce)) / nal_dr
@@ -534,7 +708,8 @@ class OpioidToxicityModel:
             1.0
             - 0.30 * hill_function(max(0.0, mac_sevo), 1.0, 2.0)
         )
-        target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation
+        # Supraspinal opioid rigidity requires viable cortical/subcortical motor drive.
+        target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cortical
         if eff_dt > 0.0:
             tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
             self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-eff_dt / tau_rig)
@@ -551,15 +726,16 @@ class OpioidToxicityModel:
         self.chest_wall_stiffness_add = 0.85 * self.rigidity
 
         # Acute naloxone-precipitated sympathetic surge when high opioid occupancy
-        # is abruptly displaced by competitive antagonism.
+        # is abruptly displaced by competitive antagonism (requires viable brainstem).
         curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
         if eff_dt > 0.0:
             surge_target = 0.0
-            if naloxone_ce > 0.25 and self._prior_opioid_occ > curr_occ + 0.05:
+            nal_gate = clamp01((naloxone_ce - 0.15) / 0.25)
+            if nal_gate > 0.0 and self._prior_opioid_occ > curr_occ + 0.05:
                 displaced = clamp01((self._prior_opioid_occ - curr_occ) / 0.55)
                 hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0)
                 stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
-                surge_target = clamp01(displaced * stress_mult)
+                surge_target = clamp01(displaced * stress_mult * nal_gate * brainstem)
             if surge_target > self.withdrawal_surge:
                 self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 12.0)
             elif self.withdrawal_surge > 0.0:

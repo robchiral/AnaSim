@@ -71,7 +71,7 @@ def succinylcholine_phase2_tof_fraction(phase2_exposure: float) -> float:
 
 
 def magnesium_muscle_strength(eff_magnesium_mmol_l: float) -> float:
-    """Direct presynaptic neuromuscular strength (0-1) under hypermagnesemia (Lu 2000).
+    """Direct presynaptic neuromuscular strength (0-1) under hypermagnesemia (Lu and Nightingale 2000).
 
     Patellar reflexes disappear at 3.5-5.0 mmol/L and respiratory paralysis
     develops at 5.0-6.5 mmol/L; normal and therapeutic levels (<= 3.8 mmol/L)
@@ -183,7 +183,8 @@ class TOFModel:
             return 0.0
         if roc.circulation <= 0.0 or max_seconds <= 0:
             return max_seconds / 60.0
-        ke0 = self._effective_ke0(mac_sevo)
+        ke0_out = self._effective_ke0(mac_sevo)
+        ke0_in = ke0_out if mac_sevo <= 0.0 else self._effective_ke0(0.15 * mac_sevo)
         delivery_time = roc.circulation / 60.0
         roc_n = 3 if roc.v3 > 0 else (2 if roc.v2 > 0 else 1)
         t_roc = expm(roc.get_ss_matrices()[0][:roc_n, :roc_n] / 60.0)
@@ -198,7 +199,22 @@ class TOFModel:
             or cplx.state.c2 > 0.0
         )
         if not has_sug:
-            exp_ke0 = math.exp(-ke0 * delivery_time)
+            elapsed = 0
+            # Match step_recovery's asymmetric onset ke0_in while Cp > Ce under sevoflurane,
+            # then switch to the vectorized block path once washout (Cp <= Ce) begins.
+            if ke0_in != ke0_out and float(x_roc[0]) > ce:
+                while elapsed < max_seconds and float(x_roc[0]) > ce:
+                    x_roc = t_roc @ x_roc
+                    cp_s = float(x_roc[0])
+                    ke0_s = ke0_in if cp_s > ce else ke0_out
+                    ce = self._effect_site(ce, cp_s, ke0_s, 0.0, delivery_time)
+                    elapsed += 1
+                    if ce <= target:
+                        return elapsed / 60.0
+                if elapsed >= max_seconds:
+                    return max_seconds / 60.0
+            remaining = max_seconds - elapsed
+            exp_ke0 = math.exp(-ke0_out * delivery_time)
             transition = np.zeros((roc_n + 1, roc_n + 1))
             transition[:roc_n, :roc_n] = t_roc
             transition[-1, :roc_n] = (1.0 - exp_ke0) * t_roc[0]
@@ -206,20 +222,27 @@ class TOFModel:
             x = np.empty(roc_n + 1)
             x[:roc_n] = x_roc
             x[-1] = ce
-            block = min(128, max_seconds)
+            block = min(128, remaining)
             response = np.empty((block, roc_n + 1))
             fill_response_rows(response, transition, -1)
             advance = np.linalg.matrix_power(transition, block)
-            for start in range(0, max_seconds, block):
-                count = min(block, max_seconds - start)
+            for start in range(0, remaining, block):
+                count = min(block, remaining - start)
                 crossed = np.flatnonzero(response[:count] @ x <= target)
                 if crossed.size:
-                    return (start + int(crossed[0]) + 1) / 60.0
+                    return (elapsed + start + int(crossed[0]) + 1) / 60.0
                 x = advance @ x
             return max_seconds / 60.0
 
-        t_sug = expm(sug.get_ss_matrices()[0][:2, :2] / 60.0)
-        t_cplx = expm(cplx.get_ss_matrices()[0][:2, :2] / 60.0)
+        prev_sug_circ, prev_cplx_circ = sug.circulation, cplx.circulation
+        try:
+            sug.circulation = roc.circulation
+            cplx.circulation = roc.circulation
+            t_sug = expm(sug.get_ss_matrices()[0][:2, :2] / 60.0)
+            t_cplx = expm(cplx.get_ss_matrices()[0][:2, :2] / 60.0)
+        finally:
+            sug.circulation = prev_sug_circ
+            cplx.circulation = prev_cplx_circ
         x_sug = np.array([sug.state.c1, sug.state.c2], dtype=float)
         x_cplx = np.array([cplx.state.c1, cplx.state.c2], dtype=float)
         v_roc, v_sug = roc.v1, sug.v1
@@ -240,7 +263,9 @@ class TOFModel:
             ce_peri, back_flux = self._step_peri_and_backflux(
                 ce, ce_peri, roc_c2, sug_c1, delivery_time, sug_given=sug_given, update_peri=roc_n >= 2,
             )
-            ce = self._effect_site(ce, float(x_roc[0]), ke0, removal, delivery_time, back_flux=back_flux, peri_ce=ce_peri)
+            cp_s = float(x_roc[0])
+            ke0_s = ke0_in if cp_s > ce else ke0_out
+            ce = self._effect_site(ce, cp_s, ke0_s, removal, delivery_time, back_flux=back_flux, peri_ce=ce_peri)
             if ce <= target:
                 return second / 60.0
         return max_seconds / 60.0
@@ -292,6 +317,8 @@ class TOFModel:
         """Advance binding and the effect sites after the rocuronium PK step; return TOF %."""
         if neostigmine_ce is not None:
             self.neostigmine_ce = max(0.0, float(neostigmine_ce))
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0:
+            return self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o)
         sugammadex, complex_ = self.sugammadex, self.complex
         cp = roc.state.c1
         sug_active = sugammadex.state.c1 > 0.0 or sugammadex.state.c2 > 0.0
@@ -392,7 +419,7 @@ class TOFModel:
     def potentiation_factor(
         self, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, neostigmine_ce: float | None = None,
     ) -> float:
-        """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, and neostigmine."""
+        """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, and neostigmine."""
         t = self._temp_c
         # Extrapolated from vecuronium (Caldwell 2000, 34.0-38.0 °C): C50 is unchanged
         # in mild hypothermia (prolongation comes from slower clearance and ke0).
@@ -401,7 +428,7 @@ class TOFModel:
         sevo_mac = max(0.0, mac_sevo)
         sevo_eff = sevo_mac if sevo_mac <= 1.0 else 1.0 + 0.55 * (sevo_mac - 1.0) / (1.0 + 0.35 * (sevo_mac - 1.0))
         # Hypermagnesemia inhibits presynaptic acetylcholine release and potentiates
-        # nondepolarizing NMBAs (Lu 2000), reversible by IV calcium.
+        # nondepolarizing NMBAs (Lu and Nightingale 2000), reversible by IV calcium.
         mg_pot = (
             1.0 - 0.45 * clamp01((self.effective_magnesium_mmol_l - 1.2) / 2.8)
             if self.effective_magnesium_mmol_l > 1.2

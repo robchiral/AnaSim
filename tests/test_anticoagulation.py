@@ -1,5 +1,7 @@
 """Tests for heparin and protamine PK/PD, ACT, heparin rebound, and protamine reactions."""
 
+import copy
+
 import pytest
 
 from anasim.core.clinical_actions import (
@@ -98,19 +100,21 @@ def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound(engi
     assert eng_p.state.protamine_ug_ml < 0.08 * c0
 
     # 2. Heparin rebound after initial slow infusion reversal vs prevention with 25 mg/hr infusion
+    base_rev = _steady_engine(engine_factory, dt=2.0)
+    base_rev.give_drug_bolus("heparin", 300.0 * base_rev.patient.weight)
+    # Allow 60 min for peripheral compartment loading (typical CPB duration)
+    advance_time(base_rev, 3600.0, dt=5.0, monitors=False)
+    # Neutralize remaining central heparin slowly (~150 mg over 10 min)
+    base_rev.set_drug_rate("protamine", 15.0)
+    advance_time(base_rev, 600.0, dt=2.0, monitors=False)
+
     def _run_reversal(post_infusion_mg_min: float) -> tuple[float, float]:
-        eng = _steady_engine(engine_factory, dt=2.0)
-        eng.give_drug_bolus("heparin", 300.0 * eng.patient.weight)
-        # Allow 60 min for peripheral compartment loading (typical CPB duration)
-        advance_time(eng, 3600.0, dt=2.0, monitors=False)
-        # Neutralize remaining central heparin slowly (~150 mg over 10 min)
-        eng.set_drug_rate("protamine", 15.0)
-        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        eng = copy.deepcopy(base_rev)
         eng.set_drug_rate("protamine", post_infusion_mg_min)
         advance_time(eng, 180.0, dt=2.0, monitors=False)
         act_post = eng.state.act_s
         # Observe 75 min post-reversal
-        advance_time(eng, 4500.0, dt=2.0, monitors=False)
+        advance_time(eng, 4500.0, dt=5.0, monitors=False)
         return act_post, eng.state.act_s
 
     act_post_bolus, act_rebound = _run_reversal(0.0)
@@ -289,7 +293,7 @@ def test_hiippala_1995_dilutional_coagulopathy_lethal_triad_and_targeted_rescue(
     # 3. Live hemorrhage + targeted rescue + measure_coag_panel turnaround
     live = _steady_engine(engine_factory, dt=1.0)
     live.blood_infusion_rate_ml_min = 300.0
-    # Simulate 1.5 CBV cumulative blood loss via active hemorrhage with PRBC/crystalloid maintenance
+    # Apply 1.5 CBV cumulative dilutional blood loss directly to the coagulation model.
     live.coagulation.record_blood_loss(1.50 * live.hemo.blood_volume_0, live.hemo.blood_volume_0)
     advance_time(live, 1.0, dt=1.0, monitors=False)
     panel_pre = live.measure_coag_panel()
@@ -407,7 +411,7 @@ def test_protamine_rosc_flush_and_heparin_protamine_step_size_invariance(engine_
 
 @pytest.mark.clinical
 def test_rotem_hemostasis_heparin_lysis_continuity_and_progressive_streaming(engine_factory, advance_time):
-    """Schöchl 2010, Haas 2012, Weber 2012, Whiting and DiNardo 2014, and Baksaas-Aasen 2021:
+    """Schöchl 2010, Weber 2012, and Whiting and DiNardo 2014:
     ROTEM EXTEM/INTEM/HEPTEM/FIBTEM/APTEM reflect baseline reference ranges, CPB heparin flatlining
     INTEM vs preserved HEPTEM, dilutional hypofibrinogenemia/thrombocytopenia recovery, PE
     thrombolysis corrected by APTEM, continuous kinetics across MCF=20, and real-time streaming."""
@@ -578,7 +582,7 @@ def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(e
     assert eng.coagulation._pending_bolus_vaso_ug_ml == 0.0
     assert not eng.coagulation.reaction_active
 
-    # 5. Hypervolemic record_hemodilution / record_transfusion / stop_extracorporeal conserve mass.
+    # 5. Hypervolemic record_hemodilution conserves fibrinogen mass.
     cm.reset()
     cm.step(
         0.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
@@ -598,3 +602,63 @@ def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(e
         ionized_calcium_mmol_l=1.18, plasma_volume_ml=5000.0, blood_volume_ml=7000.0,
     )
     assert cm.state.fibrinogen_g_l * 5.0 == pytest.approx(mass_before, rel=1e-4)
+
+    # 6. ROTEM progress_at is continuous across completion (2700 s) and matches ml_pct without snapping.
+    from anasim.physiology.coagulation import ROTEM_RUN_DURATION_S, ROTEMChannelResult
+
+    ch = ROTEMChannelResult(
+        ct_s=55.0, cft_s=76.0, alpha_deg=79.0, a5_mm=48.0, a10_mm=60.0,
+        mcf_mm=64.0, li30_pct=36.0, ml_pct=75.0, tau_s=225.0,
+    )
+    p_pre = ch.progress_at(ROTEM_RUN_DURATION_S - 1.0)
+    p_at = ch.progress_at(ROTEM_RUN_DURATION_S)
+    p_post = ch.progress_at(ROTEM_RUN_DURATION_S + 10.0)
+    assert p_pre["ml_pct"] is not None and p_at["ml_pct"] is not None and p_post["ml_pct"] is not None
+    assert abs(float(p_at["ml_pct"]) - float(p_pre["ml_pct"])) < 0.2
+    assert float(p_at["ml_pct"]) == pytest.approx(75.0, abs=0.05)
+    assert float(p_post["ml_pct"]) == pytest.approx(75.0, abs=0.05)
+
+    # 7. ROTEM amplitude is continuous across ct_s = 900 s and ml_live is monotone on slow clots.
+    ch_lo = ROTEMChannelResult(
+        ct_s=899.0, cft_s=200.0, alpha_deg=55.0, a5_mm=20.0, a10_mm=30.0,
+        mcf_mm=50.0, li30_pct=90.0, ml_pct=35.0, tau_s=225.0,
+    )
+    ch_hi = ROTEMChannelResult(
+        ct_s=901.0, cft_s=200.0, alpha_deg=55.0, a5_mm=20.0, a10_mm=30.0,
+        mcf_mm=50.0, li30_pct=90.0, ml_pct=35.0, tau_s=225.0,
+    )
+    assert abs(ch_lo.amplitude_at(899.0 + 1799.0) - ch_hi.amplitude_at(901.0 + 1799.0)) < 0.5
+    ch_slow = ROTEMChannelResult(
+        ct_s=403.5, cft_s=500.0, alpha_deg=35.0, a5_mm=15.0, a10_mm=24.0,
+        mcf_mm=35.0, li30_pct=98.0, ml_pct=3.0, tau_s=463.8,
+    )
+    prev_ml = 0.0
+    for t_s in range(1200, int(ROTEM_RUN_DURATION_S) + 1, 60):
+        ml_v = ch_slow.progress_at(float(t_s))["ml_pct"]
+        if ml_v is not None:
+            assert prev_ml - 1e-9 <= float(ml_v) <= 3.0 + 1e-6
+            prev_ml = float(ml_v)
+    assert prev_ml == pytest.approx(3.0, abs=1e-4)
+
+    # 8. Transfusion preserves unapplied crystalloid lag and consumes pending bleed without double-drop.
+    cm.reset()
+    cm.set_baseline_volumes(3000.0, 5000.0)
+    fib_init = cm.state.fibrinogen_g_l
+    cm.record_transfusion("cryoprecipitate", 100.0, 4500.0, retained_ml=100.0, blood_volume_ml=6500.0)
+    for _ in range(120):
+        cm.step(
+            1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+            hematocrit=0.30, baseline_hct=0.41, circulation=1.0,
+            ionized_calcium_mmol_l=1.18, plasma_volume_ml=4600.0, blood_volume_ml=6600.0,
+        )
+    expected_fib = (fib_init * 3000.0 + 18.0 * 100.0) / 4600.0
+    assert cm.state.fibrinogen_g_l == pytest.approx(expected_fib, rel=1e-3)
+    cm.record_blood_loss(1000.0, 6600.0, hematocrit=0.30)
+    cm.record_transfusion("ffp", 250.0, 3900.0, retained_ml=250.0, blood_volume_ml=5600.0)
+    fib_post_tx = cm.state.fibrinogen_g_l
+    cm.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.30, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=4150.0, blood_volume_ml=5850.0,
+    )
+    assert cm.state.fibrinogen_g_l == pytest.approx(fib_post_tx, rel=1e-4)

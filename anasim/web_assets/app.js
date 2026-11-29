@@ -521,21 +521,26 @@ function updateBar(snap) {
     [label, variant] = ["Start", "primary"];
   }
   setText(run, label);
-  run.className = `btn ${variant}`;
-  run.disabled = snap.ended;
-  if (document.activeElement !== speed) speed.value = String(snap.speed);
-  speed.disabled = snap.ended;
+  const runClass = `btn ${variant}`;
+  if (run.className !== runClass) run.className = runClass;
+  if (run.disabled !== snap.ended) run.disabled = snap.ended;
+  const speedText = String(snap.speed);
+  if (document.activeElement !== speed && speed.value !== speedText) speed.value = speedText;
+  if (speed.disabled !== snap.ended) speed.disabled = snap.ended;
   for (const preset of speedPresets) {
-    preset.setAttribute("aria-pressed", String(Number(preset.dataset.speed) === snap.speed));
-    preset.disabled = snap.ended;
+    const pressed = String(Number(preset.dataset.speed) === snap.speed);
+    if (preset.getAttribute("aria-pressed") !== pressed) preset.setAttribute("aria-pressed", pressed);
+    if (preset.disabled !== snap.ended) preset.disabled = snap.ended;
   }
   const achieved = snap.achieved_speed >= 10 ? Math.round(snap.achieved_speed) : snap.achieved_speed;
   setText(status, snap.running && snap.lagging ? `Actual ${achieved}×` : "");
 
   const record = $("record");
-  record.setAttribute("aria-pressed", String(snap.recording));
+  const recStr = String(snap.recording);
+  if (record.getAttribute("aria-pressed") !== recStr) record.setAttribute("aria-pressed", recStr);
   setText(record, snap.recording ? "Stop recording" : "Record");
-  $("recording-status").hidden = !snap.recording;
+  const recHidden = !snap.recording;
+  if ($("recording-status").hidden !== recHidden) $("recording-status").hidden = recHidden;
 
   const total = Math.floor(snap.time);
   const pad = (n) => String(n).padStart(2, "0");

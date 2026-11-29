@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 from scipy.linalg import expm
@@ -547,7 +549,7 @@ class TestNeuromuscularEffectSite:
 
 
 def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearances(engine_factory):
-    """Ingrande 2010: Lean-weight scaling prevents 200 kg supraphysiologic clearances and induction failure."""
+    """Lean-weight scaling (Ingrande and Lemmens 2010) prevents 200 kg supraphysiologic clearances and induction failure."""
     p70 = Patient(age=40, weight=70, height=175, sex="male")
     p200 = Patient(age=40, weight=200, height=185, sex="male")
     assert EtomidatePK(p200).cl1 < 2.8
@@ -703,7 +705,7 @@ def test_olofsen_bupivacaine_and_ropivacaine_age_scaling():
 @pytest.mark.clinical
 def test_neostigmine_prolongs_succinylcholine_via_bche_and_junctional_washout(engine_factory, advance_time):
     """Sunew and Hicks 1978, Fleming 1996, and Bishop and Hornbein 1983: neostigmine inhibits BChE
-    and slows junctional Phase I succinylcholine washout without spurious Phase II fade; ESRD extends
+    and slows junctional Phase I succinylcholine washout while preserving TOF near 100%; ESRD extends
     block duration, and unopposed neostigmine TOF fade returns once succinylcholine washes out."""
     import math
 
@@ -724,14 +726,14 @@ def test_neostigmine_prolongs_succinylcholine_via_bche_and_junctional_washout(en
         if neo_mg > 0.0:
             eng.give_drug_bolus("neostigmine", neo_mg)
             if delay_s > 0.0:
-                advance_time(eng, delay_s, dt=0.5, monitors=False)
+                advance_time(eng, delay_s, dt=2.0 if delay_s >= 300.0 else 0.5, monitors=False)
             bche_at_sux = eng.pk["succinylcholine"].bche_activity
         eng.give_drug_bolus("succinylcholine", 70.0)
         t90_min = 60.0
         min_tof = 100.0
         reached_deep = False
         for step_idx in range(1, 7201):
-            eng.step(0.5)
+            advance_time(eng, 0.5, dt=0.5, monitors=False)
             if eng.state.twitch < 10.0:
                 reached_deep = True
             if reached_deep and eng.state.twitch >= 10.0:
@@ -765,17 +767,17 @@ def test_neostigmine_prolongs_succinylcholine_via_bche_and_junctional_washout(en
         start=True,
     )
     wash.give_drug_bolus("succinylcholine", 70.0)
-    advance_time(wash, 1800.0, dt=0.5, monitors=False)
+    advance_time(wash, 1800.0, dt=2.0, monitors=False)
     assert wash.state.succinylcholine_ce < 0.05
     wash.give_drug_bolus("neostigmine", 3.5)
     advance_time(wash, 240.0, dt=0.5, monitors=False)
     assert wash.state.tof < 98.0
 
 
-def test_uremic_bche_phase2_neostigmine_reversal_and_smooth_sux_gate(engine_factory, advance_time):
-    """Ryan 1977 uremic BChE stays near ~80% of normal without false prolonged apnea; Donati and Bevan 1985
-    neostigmine antagonizes established Phase II block after sux washout; unopposed neostigmine
-    fade transitions smoothly across sux Ce without a step discontinuity."""
+def test_uremic_bche_phase2_neostigmine_reversal_and_morphine_nonfinite_guard(engine_factory, advance_time):
+    """Ryan 1977 uremic BChE stays near ~80% of normal without prolonged apnea; Donati and Bevan 1985
+    neostigmine antagonizes established Phase II block after sux washout; MorphinePK.step ignores
+    non-finite dt/input at zero flow without NaN M6G."""
     # 1. Ryan 1977: ESRD renal_function=0.05 yields modest BChE reduction (~80%), not severe apnea.
     norm = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=2), start=True)
     esrd = engine_factory(
@@ -804,3 +806,12 @@ def test_uremic_bche_phase2_neostigmine_reversal_and_smooth_sux_gate(engine_fact
     advance_time(p2_ctrl, 300.0, dt=0.5, monitors=False)
     advance_time(p2_neo, 300.0, dt=0.5, monitors=False)
     assert p2_neo.state.tof > p2_ctrl.state.tof + 5.0
+
+    # MorphinePK.step ignores non-finite dt/input at zero flow without NaN M6G.
+    morph = p2_ctrl.pk["morphine"]
+    morph.state.c1 = 10.0
+    morph.step(60.0, 0.0)
+    morph.update_hemodynamics(1.0, 0.0)
+    morph.step(float("inf"), 0.0)
+    morph.step(60.0, float("nan"))
+    assert math.isfinite(morph._m6g_actual) and math.isfinite(morph._m6g_ce_actual)

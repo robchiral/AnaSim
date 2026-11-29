@@ -5,13 +5,13 @@ from dataclasses import dataclass
 class HemodynamicConfig:
     """Parameters for HemodynamicModel. Sources are in docs/REFERENCES.md."""
 
-    # Su et al. 2023 turnover rate, for the slow tone that MAP feedback,
+    # Su 2023 turnover rate, for the slow tone that MAP feedback,
     # chemoreflex, blood loss, and temperature adjust.
     kout: float = 0.072
 
     cardiac_index: float = 3.0  # L/min/m²
 
-    # Signed RMAP exponent. Su et al. report FB = 0.66 and apply -FB.
+    # Signed RMAP exponent. Su 2023 reports FB = 0.66 and applies -FB.
     fb: float = -0.66
     hr_sv_coupling: float = 0.312
     # Resting ventriculo-arterial coupling ratio Ea/Ees in normal left ventricles
@@ -78,7 +78,7 @@ class HemodynamicConfig:
     amiodarone_vasc_adaptation_s: float = 90.0
     amiodarone_tpr_reduction: float = 0.24
 
-    # Propofol, remifentanil, and their interaction (Su et al. 2023), acting
+    # Propofol, remifentanil, and their interaction (Su 2023), acting
     # through hemodynamic effect sites on the slow tone. Departures from Su's
     # volunteer values follow surgical patients: propofol's resistance effect is
     # below Su's -0.778 (Fregolent 2025), so induction without opioid lowers
@@ -277,7 +277,7 @@ class HemodynamicConfig:
     # Epinephrine: exogenous arterial concentrations in ng/mL. Responses and
     # delays are calibrated to Freyschuss 1986, Stratton 1985, Ensinger 1992a, 1992b,
     # Marker 1998, and Leenen 2005 infusions, Guinard 1995 awake boluses,
-    # and Takahashi 2002 anesthetized boluses (tests/test_epinephrine.py).
+    # and Takahashi 2002 anesthetized boluses (tests/test_catecholamines.py).
     epi_pulse_gain: float = 0.6
     # Venous recruitment uses a separate calibrated potency ratio.
     epi_venous_potency_ratio: float = 0.34
@@ -448,3 +448,6 @@ class HemodynamicConfig:
     ketamine_emax_sv: float = 0.21
     ketamine_emax_svr: float = 0.085
     ketamine_baro_shift: float = 20.0  # mmHg; calibrated
+
+
+DEFAULT_HEMO_CONFIG = HemodynamicConfig()

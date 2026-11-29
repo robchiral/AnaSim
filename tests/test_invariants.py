@@ -438,12 +438,19 @@ def test_asystole_to_rosc_blood_o2_conservation_and_zero_flow_pneumoperitoneum_c
         eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
         eng.set_rhythm(RhythmType.ASYSTOLE)
         advance_time(eng, 10.0, dt=1.0)
+        gt = eng.resp.gas_transport
+        o2_before_inf = gt.oxygen_l
+        hb_before_inf = gt.blood_amount(gt.hb)
         if give_blood:
             eng.hemo.add_volume(1500.0, hematocrit=0.65, label="blood")
         else:
             eng.hemo.add_volume(3000.0, hematocrit=0.0, label="crystalloid")
         advance_time(eng, 10.0, dt=1.0)
-        gt = eng.resp.gas_transport
+        if not give_blood:
+            # Zero-flow O2/Hb-free crystalloid must not fabricate O2, Hb, or buffer base via volume reset.
+            assert gt.oxygen_l == pytest.approx(o2_before_inf, abs=1e-3)
+            assert gt.blood_amount(gt.hb) == pytest.approx(hb_before_inf, abs=1e-2)
+            assert abs(gt.base_meq - eng.hemo.fluids.base_meq) < 0.05
         o2_pre_rosc = sum(c * v for c, v in zip(gt.oxygen, gt.volumes, strict=True))
         eng.set_rhythm(RhythmType.SINUS)
         eng.step(1.0)
@@ -626,8 +633,8 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
     assert eng.hemo.fluids.ionized_calcium(eng.resp.state.ph_37) == pytest.approx(ca0, abs=0.05)
     assert eng.airway_crisis.edema >= edema0 - 1e-4
 
-    # 2. Light-monitor vs full-monitor parity across nonpulsatile CPB, disconnect, esophageal, low perfusion.
-    for case in ("nonpulsatile_cpb", "disconnected", "esophageal"):
+    # 2. Light-monitor vs full-monitor parity across nonpulsatile CPB, disconnect, esophageal, slow RR.
+    for case in ("nonpulsatile_cpb", "disconnected", "esophageal", "slow_rr"):
         full = engine_factory(
             config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=9, arterial_line_enabled=True),
             start=True,
@@ -646,7 +653,10 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
             elif case == "esophageal":
                 e.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
                 e.set_vent_power(False)
-        for _ in range(16):
+            elif case == "slow_rr":
+                e.set_vent_settings(rr=1.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        steps = 76 if case == "slow_rr" else 16
+        for _ in range(steps):
             runtime_core.step_simulation(full, 0.5, update_monitors=True)
             full.state.time = round(full.state.time + 0.5, 9)
             runtime_core.step_simulation(light, 0.5, update_monitors=False)
@@ -661,6 +671,27 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
             assert full.state.et_mac == 0.0 and light.state.et_mac == 0.0
         elif case == "esophageal":
             assert full.state.display_etco2 == 0.0 and light.state.display_etco2 == 0.0
+        elif case == "slow_rr":
+            assert not full.state.etco2_signal_valid and not light.state.etco2_signal_valid
+
+    # Paused mask seal <0.05 clears capno immediately; apneic no-op setter does not resurrect et_sevo.
+    sync_e = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=2),
+        start=True,
+    )
+    sync_e.set_airway_mode("Mask")
+    sync_e.set_mask_seal(1.0)
+    advance_time(sync_e, 15.0, dt=0.5)
+    sync_e.stop()
+    sync_e.set_mask_seal(0.02)
+    assert not sync_e.state.etco2_signal_valid and sync_e.state.et_sevo == 0.0
+    sync_e.set_airway_mode("ETT")
+    sync_e.set_vent_power(False)
+    sync_e.start()
+    advance_time(sync_e, 25.0, dt=0.5)
+    assert sync_e.state.et_sevo == 0.0
+    sync_e.set_bronchospasm(0.0)
+    assert sync_e.state.et_sevo == 0.0 and sync_e.state.et_o2 == 0.0
 
     # 3. Empty bellows with nonzero FGF still collapses delivered PEEP during severe leak/high demand.
     leak = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
@@ -678,7 +709,7 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
     assert leak.circuit.bellows_fraction > 0.20
     assert leak.state.peep >= 9.0
 
-    # 4. Numerical corners: diagonal expm(709.5), overflowing eigendecomp, tiny O2 content solve, PSV(PS=0).
+    # 4. Numerical corners: diagonal expm(709.5), huge non-normal expm(1e9), tiny O2 content solve, PSV(PS=0).
     from anasim.core.numerics import expm
     from anasim.core.projection import ventilator_delivers_positive_pressure
     from anasim.physiology.blood_gas_math import po2_and_sat_from_content

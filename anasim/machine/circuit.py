@@ -53,25 +53,37 @@ class CircleSystem:
 
     def delivered_o2_flow(self) -> float:
         """Return oxygen flow reaching the circuit from the supply."""
+        if self.fgf_o2 <= 0.0:
+            return 0.0
         return self.fgf_o2 * self.gas_supply.o2.delivery_scale
 
     def delivered_air_flow(self) -> float:
         """Return medical air flow reaching the circuit from the supply."""
+        if self.fgf_air <= 0.0:
+            return 0.0
         return self.fgf_air * self.gas_supply.air.delivery_scale
 
     def delivered_o2_flush_flow(self) -> float:
         """Return pure O2 flush flow reaching the circuit (bypasses vaporizer)."""
-        return max(0.0, self.o2_flush_flow) * self.gas_supply.o2.delivery_scale
+        if self.o2_flush_flow <= 0.0:
+            return 0.0
+        return self.o2_flush_flow * self.gas_supply.o2.delivery_scale
 
     def delivered_n2o_flow(self) -> float:
         """Return N2O flow after the oxygen-pressure fail-safe and 25% O2 guard."""
-        if not self.gas_supply.o2.available:
+        if self.fgf_n2o <= 0.0 or not self.gas_supply.o2.available:
             return 0.0
-        return min(max(0.0, self.fgf_n2o), 3.0 * self.delivered_o2_flow()) * self.gas_supply.n2o.delivery_scale
+        return min(self.fgf_n2o, 3.0 * self.delivered_o2_flow()) * self.gas_supply.n2o.delivery_scale
 
     def fgf_total(self) -> float:
         """Return delivered carrier flow before added vapor, L/min."""
-        return self.delivered_o2_flow() + self.delivered_air_flow() + self.delivered_n2o_flow()
+        o2 = self.fgf_o2 * self.gas_supply.o2.delivery_scale if self.fgf_o2 > 0.0 else 0.0
+        air = self.fgf_air * self.gas_supply.air.delivery_scale if self.fgf_air > 0.0 else 0.0
+        if self.fgf_n2o > 0.0 and self.gas_supply.o2.available:
+            n2o = min(self.fgf_n2o, 3.0 * o2) * self.gas_supply.n2o.delivery_scale
+        else:
+            n2o = 0.0
+        return o2 + air + n2o
 
     def vapor_flow(self) -> float:
         """Return vaporizer output flow added to fresh carrier gas, L/min."""
@@ -80,27 +92,29 @@ class CircleSystem:
         fg_agent = self.vaporizer_setting / 100.0
         return max(0.0, self.fgf_total()) * fg_agent / max(1e-6, 1.0 - fg_agent)
 
-    def total_inflow(self, vapor_flow: float | None = None) -> float:
+    def total_inflow(
+        self, vapor_flow: float | None = None, *, fgf: float | None = None,
+    ) -> float:
         """Return total fresh gas inflow including O2 flush and added vapor, L/min."""
-        fgf = max(0.0, self.fgf_total())
+        fgf_eff = max(0.0, self.fgf_total() if fgf is None else fgf)
         if vapor_flow is None:
-            if self.vaporizer_on and self.vaporizer_setting > 0.0 and fgf > 0.0:
+            if self.vaporizer_on and self.vaporizer_setting > 0.0 and fgf_eff > 0.0:
                 fg_agent = self.vaporizer_setting / 100.0
-                vapor_flow = fgf * fg_agent / max(1e-6, 1.0 - fg_agent)
+                vapor_flow = fgf_eff * fg_agent / max(1e-6, 1.0 - fg_agent)
             else:
                 vapor_flow = 0.0
-        return fgf + self.delivered_o2_flush_flow() + vapor_flow
+        return fgf_eff + self.delivered_o2_flush_flow() + vapor_flow
 
-    def deliverable_flow(self, dt: float, vapor_flow: float | None = None) -> float:
+    def deliverable_flow(
+        self, dt: float, vapor_flow: float | None = None, *, inflow: float | None = None,
+    ) -> float:
         """Maximum gas flow (L/min) available from fresh gas plus the reservoir over dt."""
-        if vapor_flow is None:
-            vapor_flow = self.vapor_flow()
         reservoir_rate = (
             self.reservoir_volume * 60.0 / dt
             if dt > 0.0
             else (math.inf if self.reservoir_volume > 0.0 else 0.0)
         )
-        return self.total_inflow(vapor_flow) + reservoir_rate
+        return (self.total_inflow(vapor_flow) if inflow is None else inflow) + reservoir_rate
 
     def equilibrate(self, uptake_o2: float, fi_agent: float = 0.0) -> None:
         """Set steady composition at the supplied agent fraction and zero N2O uptake."""

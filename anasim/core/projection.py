@@ -64,6 +64,7 @@ class StepGasCache:
     sevo_result: _IntegrationResult | None = None
     n2o_result: _IntegrationResult | None = None
     dt: float = 0.0
+    total_inflow_l_min: float | None = None
 
 
 @dataclass(slots=True)
@@ -82,6 +83,7 @@ class PhysiologyStepState:
     paw_mean: float
     peep: float
     compliance_dyn: float
+    opioid_thermo_effect: float | None = None
 
 
 def is_esophageal_intubation(engine: SimulationEngine) -> bool:
@@ -201,16 +203,27 @@ def mask_circuit_share(engine: SimulationEngine) -> float:
         unassisted = max(unsupported, spont_mv - supported) if seal < 1.0 else unsupported
         total_mv = supported + unassisted
         share = (supported + seal * unassisted) / total_mv if total_mv > 0.0 else seal
-    if seal < 0.999 and engine.circuit.bellows_fraction <= 0.05:
+    if seal < 0.15:
+        share *= clamp01(seal / 0.15)
+    if seal < 1.0 and engine.circuit.bellows_fraction <= 0.05:
         avail_stpd = engine.circuit.total_inflow()
         if engine.state.va > 0.0:
             avail_btps = avail_stpd / engine.resp._btps_to_stpd
             demand_btps = max(engine.state.va, spont_mv)
-            share = min(share, avail_btps / max(0.1, demand_btps))
+            circ_in = min(seal * demand_btps, avail_btps)
+            amb_in = (1.0 - seal) * demand_btps
+            denom = circ_in + amb_in
+            share = min(share, circ_in / denom if denom > 1e-9 else 0.0)
         else:
             resp = engine.resp
             apneic_stpd = max(0.0, resp._pulmonary_o2_uptake - resp._pulmonary_co2_delivery)
-            share = min(share, avail_stpd / max(0.05, apneic_stpd)) if apneic_stpd > 1e-6 else 0.0
+            if apneic_stpd > 1e-6:
+                circ_in = min(seal * apneic_stpd, avail_stpd)
+                amb_in = (1.0 - seal) * apneic_stpd
+                denom = circ_in + amb_in
+                share = min(share, circ_in / denom if denom > 1e-9 else 0.0)
+            else:
+                share = 0.0
     return share
 
 
@@ -220,9 +233,11 @@ def mask_leak(engine: SimulationEngine) -> float:
     Leakage applies only to positive-pressure breaths on a facemask or SGA,
     from an imperfect seal or peak pressure above the seal threshold.
     """
+    mode = engine.state.airway_mode
+    if mode != AirwayType.MASK and mode != AirwayType.SGA:
+        return 0.0
     if not assisted_positive_pressure(engine):
         return 0.0
-    mode = engine.state.airway_mode
     if mode == AirwayType.MASK:
         seal = effective_mask_seal(engine)
         if seal <= 0.0:
@@ -241,16 +256,14 @@ def mask_leak(engine: SimulationEngine) -> float:
         )
         kept = seal * (1.0 - overpressure)
         return 1.0 - clamp01(kept)
-    if mode == AirwayType.SGA:
-        delivered_peak = engine.vent.monitors.paw_peak
-        threshold = engine.airway_tuning.sga_seal_pressure
-        overpressure = (
-            engine.airway_tuning.mask_overpressure_leak
-            * max(0.0, delivered_peak - threshold)
-            / max(delivered_peak, 1.0)
-        )
-        return clamp01(overpressure)
-    return 0.0
+    delivered_peak = engine.vent.monitors.paw_peak
+    threshold = engine.airway_tuning.sga_seal_pressure
+    overpressure = (
+        engine.airway_tuning.mask_overpressure_leak
+        * max(0.0, delivered_peak - threshold)
+        / max(delivered_peak, 1.0)
+    )
+    return clamp01(overpressure)
 
 
 def delivered_fraction(engine: SimulationEngine) -> float:
@@ -275,28 +288,27 @@ def delivered_fraction(engine: SimulationEngine) -> float:
     return supported * (1.0 - mask_leak(engine)) + (1.0 - supported) * seal
 
 
-def _circuit_delivery_limits(engine: SimulationEngine, rr: float) -> tuple[float, float, bool]:
-    """Return (leak_fraction, max_deliverable_mv_l_min, sealed_airway) for circuit breaths."""
+def _circuit_delivery_limits(engine: SimulationEngine, rr: float) -> tuple[float, float, float]:
+    """Return (leak_fraction, max_deliverable_mv_l_min, seal_fraction) for circuit breaths."""
     cache = engine._step_gas
     reservoir_vol = (
         cache.reservoir_volume_l
         if cache is not None and cache.reservoir_volume_l is not None
         else engine.circuit.reservoir_volume
     )
-    max_deliverable_mv = (
-        (
-            reservoir_vol * rr
-            + engine.circuit.total_inflow()
-        )
-        / engine.resp._btps_to_stpd
+    inflow = (
+        cache.total_inflow_l_min
+        if cache is not None and cache.total_inflow_l_min is not None
+        else engine.circuit.total_inflow()
     )
-    sealed_airway = engine.state.airway_mode != AirwayType.MASK or effective_mask_seal(engine) >= 0.999
-    return mask_leak(engine), max_deliverable_mv, sealed_airway
+    max_deliverable_mv = (reservoir_vol * rr + inflow) / engine.resp._btps_to_stpd
+    seal_fraction = effective_mask_seal(engine) if engine.state.airway_mode == AirwayType.MASK else 1.0
+    return mask_leak(engine), max_deliverable_mv, seal_fraction
 
 
 def _circuit_ventilation_state(
     engine: SimulationEngine,
-) -> tuple[bool, float, float, float, float, bool] | None:
+) -> tuple[bool, float, float, float, float, float] | None:
     """Shared circuit-breath delivery preamble; None when the patient is apneic with no mandatory source."""
     vent = engine.vent
     resp = engine.resp.state
@@ -312,9 +324,37 @@ def _circuit_ventilation_state(
     assisted = assisted_positive_pressure(engine)
     leak_gap = 1.0 - effective_mask_seal(engine) if engine.state.airway_mode == AirwayType.MASK else 0.0
     if rr <= 0.0:
-        return assisted, rr, leak_gap, 0.0, 0.0, False
-    leak, max_deliverable_mv, sealed_airway = _circuit_delivery_limits(engine, rr)
-    return assisted, rr, leak_gap, leak, max_deliverable_mv, sealed_airway
+        return assisted, rr, leak_gap, 0.0, 0.0, 1.0 - leak_gap
+    leak, max_deliverable_mv, seal_fraction = _circuit_delivery_limits(engine, rr)
+    return assisted, rr, leak_gap, leak, max_deliverable_mv, seal_fraction
+
+
+def _circuit_lung_mv(
+    engine: SimulationEngine,
+    assisted: bool,
+    leak_gap: float,
+    leak: float,
+    max_deliverable_mv: float,
+    seal_fraction: float,
+) -> float:
+    """Minute ventilation (L/min) reaching the lungs from measured circuit breaths."""
+    spirometry = engine.vent.monitors
+    unsupported_mv = max(0.0, spirometry.mv_exp - spirometry.mv_supported)
+    supported_mv = spirometry.mv_supported
+    if assisted:
+        supported_mv = min(supported_mv, max_deliverable_mv)
+    rem_mv = max(0.0, max_deliverable_mv - supported_mv)
+    if seal_fraction > 0.0 and unsupported_mv > 0.0:
+        circuit_unsupp = seal_fraction * unsupported_mv
+        if circuit_unsupp > rem_mv:
+            unsupported_mv = rem_mv + (1.0 - seal_fraction) * unsupported_mv
+    mv_lung = supported_mv * (1.0 - leak) + unsupported_mv
+    resp = engine.resp.state
+    # During assisted PPV with a loose mask, patient effort can entrain room air
+    # around the gap smoothly in proportion to (1 - mask_seal).
+    if assisted and leak_gap > 0.0 and resp.rr > 0.0 and resp.mv > mv_lung:
+        mv_lung += leak_gap * (resp.mv - mv_lung)
+    return mv_lung
 
 
 def _circuit_ventilation_and_va(
@@ -324,32 +364,23 @@ def _circuit_ventilation_and_va(
     info = _circuit_ventilation_state(engine)
     if info is None:
         return 0.0, 0.0, 0.0
-    assisted, rr, leak_gap, leak, max_deliverable_mv, sealed_airway = info
+    assisted, rr, leak_gap, leak, max_deliverable_mv, seal_fraction = info
     resp = engine.resp.state
     if rr <= 0.0:
         if leak_gap > 0.0 and resp.rr > 0.0:
             spont_va = resp.rr * max(0.0, resp.vt / 1000.0 - dead_space_l)
             return resp.rr, leak_gap * resp.mv / resp.rr, leak_gap * spont_va
         return 0.0, 0.0, 0.0
-    spirometry = engine.vent.monitors
-    unsupported_mv = max(0.0, spirometry.mv_exp - spirometry.mv_supported)
-    supported_mv = spirometry.mv_supported
-    if assisted:
-        supported_mv = min(supported_mv, max_deliverable_mv)
-    if sealed_airway:
-        unsupported_mv = min(unsupported_mv, max(0.0, max_deliverable_mv - supported_mv))
-    mv_lung = supported_mv * (1.0 - leak) + unsupported_mv
+    mv_lung = _circuit_lung_mv(engine, assisted, leak_gap, leak, max_deliverable_mv, seal_fraction)
     va = engine.vent.alveolar_ventilation(
         dead_space_l,
         upper_eff=upper_eff,
         leak_fraction=leak,
         deliverable_mv_l_min=max_deliverable_mv,
         assisted=assisted,
-        sealed_airway=sealed_airway,
+        seal_fraction=seal_fraction,
     )
     if assisted and leak_gap > 0.0 and resp.rr > 0.0:
-        if resp.mv > mv_lung:
-            mv_lung += leak_gap * (resp.mv - mv_lung)
         spont_va = resp.rr * max(0.0, resp.vt / 1000.0 - dead_space_l)
         if spont_va > va:
             va += leak_gap * (spont_va - va)
@@ -361,30 +392,12 @@ def circuit_ventilation(engine: SimulationEngine) -> tuple[float, float]:
     info = _circuit_ventilation_state(engine)
     if info is None:
         return 0.0, 0.0
-    assisted, rr, leak_gap, leak, max_deliverable_mv, sealed_airway = info
-    resp = engine.resp.state
+    assisted, rr, leak_gap, leak, max_deliverable_mv, seal_fraction = info
     if rr <= 0.0:
+        resp = engine.resp.state
         return (resp.rr, leak_gap * resp.mv / resp.rr) if leak_gap > 0.0 and resp.rr > 0.0 else (0.0, 0.0)
-    spirometry = engine.vent.monitors
-    unsupported_mv = max(0.0, spirometry.mv_exp - spirometry.mv_supported)
-    supported_mv = spirometry.mv_supported
-    if assisted:
-        supported_mv = min(supported_mv, max_deliverable_mv)
-    if sealed_airway:
-        unsupported_mv = min(unsupported_mv, max(0.0, max_deliverable_mv - supported_mv))
-    mv_lung = supported_mv * (1.0 - leak) + unsupported_mv
-    # During assisted PPV with a loose mask, patient effort can entrain room air
-    # around the gap smoothly in proportion to (1 - mask_seal).
-    if assisted and leak_gap > 0.0 and resp.rr > 0.0 and resp.mv > mv_lung:
-        mv_lung += leak_gap * (resp.mv - mv_lung)
+    mv_lung = _circuit_lung_mv(engine, assisted, leak_gap, leak, max_deliverable_mv, seal_fraction)
     return rr, mv_lung / rr
-
-
-def circuit_alveolar_ventilation(
-    engine: SimulationEngine, dead_space_l: float, upper_eff: float
-) -> float:
-    """Return per-breath alveolar ventilation (L/min) from recent measured circuit breaths."""
-    return _circuit_ventilation_and_va(engine, dead_space_l, upper_eff)[2]
 
 
 def measured_ventilation(
@@ -627,7 +640,7 @@ def succinylcholine_central_ce(engine: SimulationEngine) -> float:
 
 
 def central_muscle_strength(engine: SimulationEngine) -> float:
-    """Remaining central respiratory/airway strength after either muscle blocker."""
+    """Remaining central respiratory/airway strength after neuromuscular blockers and hypermagnesemia."""
     state = engine.state
     ce_central = engine.tof_pd.ce_central
     if ce_central > 0.0:
@@ -831,8 +844,11 @@ def project_arterial(
     if state.co > 0.0 and state.rhythm_type not in PULSELESS_RHYTHMS and not (state.pump_flow > 0.0 and state.sbp == state.dbp):
         if state.map < state.dbp or state.map > state.sbp:
             state.map = float(arterial_sample.mean)
-    elif (not state.chest_compressions or state.pump_flow > 0.0) and state.sbp == state.dbp and (state.co <= 0.0 or state.pump_flow > 0.0):
-        # Non-pulsatile Windkessel runoff or nonpulsatile pump flow: keep SBP == DBP == MAP.
+    elif state.pump_flow > 0.0 and state.sbp == state.dbp:
+        # Non-pulsatile mechanical pump flow: keep SBP == DBP == physiological MAP.
+        state.sbp = state.dbp = state.map
+    elif not state.chest_compressions and state.sbp == state.dbp and state.co <= 0.0:
+        # Non-pulsatile Windkessel runoff during zero-flow arrest: keep SBP == DBP == MAP.
         state.map = float(arterial_sample.mean)
         state.sbp = state.dbp = state.map
     else:
@@ -916,13 +932,19 @@ def project_hemodynamics(engine: SimulationEngine, hemo_state: HemoState) -> Non
     state.pacing_threshold_ma = float(pacer.status.threshold_ma)
     state.blood_volume = float(engine.hemo.blood_volume)
     hct_now = engine.hemo.get_hematocrit()
-    if engine.hemo.fluids._circulation < 0.99:
-        art_hb = float(engine.resp._arterial_hb)
-        mchc = engine.hemo.hb_conc / hct_now if hct_now > 1e-6 else engine.hemo.config.donor_mchc_g_dl
-        state.hb_g_dl = art_hb
-        state.hct = float(clamp(art_hb / max(1.0, mchc), 0.0, 0.85))
+    hemo_hb = float(engine.hemo.hb_conc)
+    art_hb = float(engine.resp._arterial_hb)
+    # At normal perfusion, intravascular blood is well mixed so state.hb_g_dl matches
+    # hemo.hb_conc without a one-step operator-splitting lag against state.blood_volume;
+    # as flow falls toward zero-flow arrest, smoothly reveal the stagnant arterial pool.
+    art_weight = clamp01(1.0 - max(0.0, float(hemo_state.co)) / 0.5)
+    if art_weight > 0.0 and abs(art_hb - hemo_hb) > 1e-6:
+        disp_hb = hemo_hb + art_weight * (art_hb - hemo_hb)
+        mchc = hemo_hb / hct_now if hct_now > 1e-6 else engine.hemo.config.donor_mchc_g_dl
+        state.hb_g_dl = disp_hb
+        state.hct = float(clamp(disp_hb / max(1.0, mchc), 0.0, 0.85))
     else:
-        state.hb_g_dl = float(engine.hemo.hb_conc)
+        state.hb_g_dl = hemo_hb
         state.hct = float(hct_now)
     state.colloid_in_ml = float(total_colloid)
     state.fluid_in_ml = float(fluid_in_ml)
@@ -1064,14 +1086,20 @@ def advance_tracheal_gas(
     # buffer symmetrically across all gas species so circuit, dead space, and lung
     # share one exact mass balance.
     share = (mask_circuit_share(engine) if sealed else 0.0) if circuit_share is None else circuit_share
-    sealed_circuit = sealed and share >= 0.999
-    avail_flow = engine.circuit.deliverable_flow(dt) if sealed_circuit else math.inf
+    if sealed:
+        avail_flow = (
+            engine.circuit.deliverable_flow(dt)
+            if share >= 1.0 - 1e-9
+            else engine.circuit.deliverable_flow(dt) + (1.0 - share) * 10.0
+        )
+    else:
+        avail_flow = math.inf
     if patency <= 0.0 or avail_flow <= 1e-9:
         return old
     if inflow_stpd_l_min is None:
         resp = engine.resp
         terms = resp.passive_exchange_terms(
-            engine.aeration.frc, patency, 0.0, dt, avail_flow if sealed_circuit else None,
+            engine.aeration.frc, patency, 0.0, dt, avail_flow if math.isfinite(avail_flow) else None,
         )
         frc_inflow_l_s = max(0.0, terms.exhaled_vc_btps_l) * resp.btps_to_stpd / dt
         inflow_l_s = min(avail_flow / 60.0, terms.passive_stpd_l_min / 60.0 + frc_inflow_l_s)
@@ -1141,7 +1169,6 @@ def step_respiration(engine: SimulationEngine, dt: float, cardiac_output: float)
         assisted_rr, assisted_vt_l, mech_va_l_min = _circuit_ventilation_and_va(engine, vd_peep, upper_eff)
     else:
         assisted_rr, assisted_vt_l, mech_va_l_min = 0.0, 0.0, None
-    peep_scale = mask_seal_factor(engine)
     cache = engine._step_gas if dt > 0.0 else None
     if dt > 0.0:
         engine._step_gas = None
@@ -1154,12 +1181,19 @@ def step_respiration(engine: SimulationEngine, dt: float, cardiac_output: float)
         tracheal_fio2, inspired_fn2 = avg_gas[0], avg_gas[3]
     if cache is not None and cache.apneic_limit_l_min is not None:
         apneic_limit: float | None = cache.apneic_limit_l_min
+    elif sealed:
+        apneic_limit = (
+            engine.circuit.deliverable_flow_l_min
+            if share >= 1.0 - 1e-9
+            else engine.circuit.deliverable_flow_l_min + (1.0 - share) * 10.0
+        )
     else:
-        apneic_limit = engine.circuit.deliverable_flow_l_min if sealed and share >= 0.999 else None
-    if sealed and share >= 0.999 and dt > 0.0 and engine.circuit.last_uptake_scale < 1.0 - 1e-6:
-        assisted_rr *= engine.circuit.last_uptake_scale
+        apneic_limit = None
+    if sealed and share > 0.0 and dt > 0.0 and engine.circuit.last_uptake_scale < 1.0 - 1e-6:
+        eff_uptake_scale = 1.0 - share * (1.0 - engine.circuit.last_uptake_scale)
+        assisted_rr *= eff_uptake_scale
         if mech_va_l_min is not None:
-            mech_va_l_min *= engine.circuit.last_uptake_scale
+            mech_va_l_min *= eff_uptake_scale
     if cache is not None and share > 0.0:
         agent_uptake = cache.n2o_uptake_l_min + cache.sevo_uptake_l_min
     elif dt > 0.0 and share <= 0.0:
@@ -1257,7 +1291,7 @@ def step_respiration(engine: SimulationEngine, dt: float, cardiac_output: float)
         mech_vt_l=assisted_vt_l,
         measured_breaths=sealed and (
             engine.vent.has_measured_breath
-            or (peep_scale >= 0.999 and engine.circuit.bellows_fraction <= 0.05)
+            or engine.circuit.bellows_fraction <= 0.05
         ),
         airway_patency=airway.patency,
         ventilation_efficiency=airway.ventilation_efficiency,
@@ -1495,11 +1529,11 @@ def step_coronary_from_state(
         coronary_sao2 = ecmo.state.coronary_sao2
         aortic_cross_clamp = ecmo.state.aortic_cross_clamp
         cardioplegia_arrest = ecmo.state.cardioplegia_arrest
-        if not aortic_cross_clamp and hemo_state.pump_flow > 0.0 and hemo_state.cpr_weight <= 0.0:
+        if not aortic_cross_clamp and hemo_state.pump_flow > 0.0:
             nonpulsatile_perfusion = True
-            coronary_sbp = max(coronary_sbp, hemo_state.map)
-            coronary_dbp = max(coronary_dbp, hemo_state.nonpulsatile_map if hemo_state.sv <= 0.0 else coronary_dbp)
-    cpr_driving = hemo_state.cpr_weight > 0.0 and not nonpulsatile_perfusion and not aortic_cross_clamp and not cardioplegia_arrest
+    cpr_driving = hemo_state.cpr_weight > 0.0 and not aortic_cross_clamp and not cardioplegia_arrest
+    np_sbp = max(ref_sbp, hemo_state.map)
+    np_dbp = max(ref_dbp, hemo_state.nonpulsatile_map if hemo_state.sv <= 0.0 else ref_dbp)
     if cpr_driving:
         if hemo_state.cpr_perfusion_map <= 0.0:
             hemo_state = hemo.evaluate_state(include_stim=False)
@@ -1515,23 +1549,39 @@ def step_coronary_from_state(
                 pulse_scale=pulse_mult,
                 leaning_rap=rap_leaning_add,
             )
-        coronary_sbp = max(coronary_sbp, cpr_sbp) if hemo_state.intrinsic_co > 0.0 else cpr_sbp
-        coronary_dbp = max(coronary_dbp, cpr_dbp) if hemo_state.intrinsic_co > 0.0 else cpr_dbp
-    elif not nonpulsatile_perfusion and (hemo_state.rhythm_type in PULSELESS_RHYTHMS or hemo_state.co <= 0.0):
+        cpr_sbp_eff = max(ref_sbp, cpr_sbp) if hemo_state.intrinsic_co > 0.0 else cpr_sbp
+        cpr_dbp_eff = max(ref_dbp, cpr_dbp) if hemo_state.intrinsic_co > 0.0 else cpr_dbp
+        if nonpulsatile_perfusion:
+            cpr_w = clamp01(hemo_state.cpr_weight)
+            coronary_sbp = cpr_w * cpr_sbp_eff + (1.0 - cpr_w) * np_sbp
+            coronary_dbp = cpr_w * cpr_dbp_eff + (1.0 - cpr_w) * np_dbp
+        else:
+            coronary_sbp = cpr_sbp_eff
+            coronary_dbp = cpr_dbp_eff
+    elif nonpulsatile_perfusion:
+        coronary_sbp = np_sbp
+        coronary_dbp = np_dbp
+    elif hemo_state.rhythm_type in PULSELESS_RHYTHMS or hemo_state.co <= 0.0:
         coronary_sbp = coronary_dbp = hemo_state.venous_pressure
-    if hemo_state.intrinsic_co <= 0.05 or hemo_state.rhythm_type in PULSELESS_RHYTHMS:
+    int_gate = (
+        0.0
+        if hemo_state.rhythm_type in PULSELESS_RHYTHMS
+        else clamp01(hemo_state.intrinsic_co / 0.10)
+    )
+    if int_gate <= 0.0:
         intrinsic_sbp = 0.0
     elif cpr_driving:
-        intrinsic_sbp, _ = engine.arterial_waveform.reference_pressures(
+        raw_int_sbp, _ = engine.arterial_waveform.reference_pressures(
             hemo_state.intrinsic_map,
             hemo_state.sv,
             hemo_state.hr,
             pulse_pressure_factor=hemo_state.pulse_pressure_factor,
             static_pressure=hemo_state.venous_pressure,
         )
+        intrinsic_sbp = raw_int_sbp * int_gate
     else:
-        intrinsic_sbp = ref_sbp
-    art_hb = float(hemo.hb_conc if hemo.fluids._circulation >= 0.99 else engine.resp._arterial_hb)
+        intrinsic_sbp = ref_sbp * int_gate
+    art_hb = float(engine.resp._arterial_hb)
     coronary = hemo.coronary
     before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     coronary_temp = (
@@ -1551,6 +1601,7 @@ def step_coronary_from_state(
         venous_pressure=hemo_state.venous_pressure,
         intrinsic_sbp=intrinsic_sbp,
         nonpulsatile_perfusion=nonpulsatile_perfusion,
+        cpr_weight=hemo_state.cpr_weight if cpr_driving else 0.0,
         aortic_cross_clamp=aortic_cross_clamp,
         cardioplegia_arrest=cardioplegia_arrest,
         cardioplegia_protection=cpg_prot,
@@ -1564,7 +1615,6 @@ def step_coronary_from_state(
 
 def sync_monitor_baselines(engine: SimulationEngine) -> None:
     """Derive monitor baselines from the current physiologic snapshot."""
-    from anasim.core.constants import ARREST_CO_L_MIN
     from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG
 
     from . import monitors as monitor_core
@@ -1616,10 +1666,11 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
         ecmo.is_arterial_support and (ecmo.state.aortic_cross_clamp or ecmo.state.cardioplegia_arrest)
     )
     eff_compressions = hemo_state.compressions and not pump_override
+    co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
     spo2_perf = (
         0.0
-        if eff_compressions or hemo_state.intrinsic_co < ARREST_CO_L_MIN or pp_gate <= 0.0
-        else perf_init * pp_gate
+        if eff_compressions or co_gate <= 0.0 or pp_gate <= 0.0
+        else perf_init * pp_gate * co_gate
     )
     spo2_usable = cardiac_sample.organized and spo2_perf >= 0.08 and not eff_compressions
     engine.spo2_mon.signal_valid = spo2_usable
@@ -1629,6 +1680,7 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
         state.spo2 = float(spo2_src)
         state.display_spo2 = float(spo2_src)
         engine.spo2_mon.display_saturation = float(spo2_src)
+        engine.spo2_mon.reset_delay(float(spo2_src))
     else:
         engine.spo2_mon.display_saturation = None
         state.spo2 = state.display_spo2 = 0.0

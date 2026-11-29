@@ -525,7 +525,7 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
         model.set_fgf(6.0, 2.0)
         for _ in range(n_steps):
             err = target_mac - model.state.mac_sevo
-            model.set_vaporizer(max(0.0, target_mac * 1.9 + 10.0 * err))
+            model.set_vaporizer(min(8.0, max(0.0, target_mac * 1.9 + 10.0 * err)))
             model.step(step_dt)
 
     assert sevo_01.state.mv > 0.94 * mv_awake
@@ -1017,7 +1017,7 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
     """Opioid bolus ventilatory depression:
     - Babenco 2000: 0.5 mcg/kg remifentanil cuts hypercapnic CO2 slope >50% and acts mainly on VT.
     - Gelberg 2012: 1 mcg/kg fentanyl ~ 0.5 mcg/kg remifentanil (~0.50 nadir at ~5 vs ~3 min).
-    - Ferguson & Drummond 2006: 0.5 mcg/kg fentanyl under 1.35 MAC sevoflurane slows RR ~42% and raises VT ~12%.
+    - Ferguson and Drummond 2006: 0.5 mcg/kg fentanyl under 1.35 MAC sevoflurane slows RR ~42% and raises VT ~12%.
     - Egan 2004: room-air rapid remifentanil boluses desaturate in 2-4 min with greater depth in older adults.
     """
     from anasim.patient.pk_models import FentanylPK, RemifentanilPKEleveld
@@ -1079,7 +1079,7 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
     assert 0.38 <= min_mv_f / base_mv_f <= 0.64
     assert 240.0 <= t_nadir_f <= 420.0
 
-    # Ferguson & Drummond 2006: 1.35 MAC sevoflurane + 0.5 mcg/kg fentanyl at PaCO2 52.1 mmHg
+    # Ferguson and Drummond 2006: 1.35 MAC sevoflurane + 0.5 mcg/kg fentanyl at PaCO2 52.1 mmHg
     ferg_patient = Patient(age=40, weight=70, height=170, sex="male")
     resp_s = RespiratoryModel(ferg_patient)
     pk_s = FentanylPK(ferg_patient)

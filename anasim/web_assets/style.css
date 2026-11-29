@@ -642,7 +642,6 @@ select.setting-edited { color: #FCE181; }
   font-size: var(--text-sm);
   line-height: 1.4;
 }
-.setup-note { color: var(--text-dim); font-size: var(--text-sm); }
 
 .preset-strip {
   display: grid;
@@ -715,8 +714,6 @@ select.setting-edited { color: #FCE181; }
 
 .choice { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer; font-size: var(--text-base); color: var(--text-secondary); }
 .choice input { accent-color: var(--primary); margin: 0; width: 15px; height: 15px; flex-shrink: 0; }
-.choice-group { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); }
-.choice-group > .choice { flex: 1 1 140px; }
 .choice:has(input:disabled) { color: var(--text-dim); cursor: default; }
 .setup-card .choice { min-height: var(--h-compact); }
 .setup-bottom fieldset { gap: var(--sp-1); }
@@ -1289,7 +1286,6 @@ select.setting-edited { color: #FCE181; }
 .clinical-feedback .btn { flex: none; }
 
 .tab-panel {
-  --section-gap: var(--sp-3);
   --heading-gap: var(--sp-2);
   --control-gap: var(--sp-1);
   flex: 1;

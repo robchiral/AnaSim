@@ -543,9 +543,22 @@ def _prepare_protamine_reversal(engine) -> None:
     engine.config.arterial_line_enabled = True
     engine.set_fgf(1.0, 1.0, 0.0)
     engine.set_vent_power(True)
+    circuit = engine.circuit
+    circuit.equilibrate(engine.resp._pulmonary_o2_uptake, circuit.composition.fi_agent)
+    engine.resp.equilibrate_oxygen(
+        circuit.composition.fio2, 1.0, engine.vent.settings.peep, fin2=circuit.composition.fin2,
+    )
     engine.give_drug_bolus("heparin", 300.0 * engine.patient.weight)
-    # 60 min preroll loads the peripheral heparin compartment and leaves ~195-200 U/kg in plasma.
-    preroll_scenario(engine, 3600.0, dt=15.0, settle_s=10.0, sample_interval_s=30.0)
+    # 58 min of nonlinear heparin clearance + 2 min preroll loads the peripheral heparin
+    # compartment and leaves ~195-200 U/kg in plasma without stepping 7,000 idle lung substeps.
+    heparin_pk = engine.pk["heparin"]
+    for _ in range(232):
+        heparin_pk.update_nonlinear_clearance()
+        heparin_pk.step(15.0, 0.0)
+    hep_u_ml = max(0.0, heparin_pk.state.c1 / 1000.0)
+    engine.coagulation._arterial_hep_u_ml = hep_u_ml
+    engine.coagulation._last_central_hep_u_ml = hep_u_ml
+    preroll_scenario(engine, 120.0, dt=5.0, settle_s=10.0, sample_interval_s=10.0)
 
 
 def _require_initial_act(engine) -> tuple[bool, str]:

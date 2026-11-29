@@ -147,8 +147,10 @@ def compute_anesthetic_factors(
     *,
     adjunct_midaz: float = 0.0,
     adjunct_etom: float = 0.0,
+    brainstem_viability: float = 1.0,
 ) -> tuple[float, float, float]:
     """Compute combined anesthetic multipliers on TPR, SV, and HR (Su 2023)."""
+    vagal_intact = clamp01(brainstem_viability)
     cp = max(0.0, ce_prop)
     cr = max(0.0, ce_opioid)
     if cr > 0.0 and cfg.opioid_cv_saturation > 0.0:
@@ -186,14 +188,14 @@ def compute_anesthetic_factors(
         )
         eff_remi_hr = max(-0.9, min(0.0, slope_hr * cr))
         if eff_remi_hr < 0.0:
-            eff_remi_hr *= 1.0 - vagal
+            eff_remi_hr *= (1.0 - vagal) * vagal_intact
     else:
         eff_remi_tpr = eff_remi_sv = eff_remi_hr = 0.0
 
     drug_tpr = (1.0 + total_eff_tpr) / max(0.05, 1.0 - eff_remi_tpr)
     drug_sv = (1.0 + total_eff_sv) / max(0.05, 1.0 - eff_remi_sv)
     remi_vagal = (
-        cfg.remi_vagal_hr * hill_function(ce_remi_vagal, cfg.remi_vagal_c50, 1.0)
+        cfg.remi_vagal_hr * hill_function(ce_remi_vagal, cfg.remi_vagal_c50, 1.0) * vagal_intact
         if ce_remi_vagal > 0.0
         else 0.0
     )
@@ -229,8 +231,32 @@ def compute_receptor_blockade(
     age_chronotropy: float,
     age_antimuscarinic: float,
     ce_neostigmine: float = 0.0,
+    brainstem_viability: float = 1.0,
 ) -> ReceptorBlockade:
     """Compute competitive antagonist dose ratios, vagal block, and reflex shares."""
+    if (
+        ce_esmolol <= 0.0
+        and ce_labetalol <= 0.0
+        and ce_glyco <= 0.0
+        and ce_atropine <= 0.0
+        and ce_amiodarone <= 0.0
+        and ce_amiodarone_hr <= 0.0
+        and ce_neostigmine <= 0.0
+    ):
+        return ReceptorBlockade(
+            beta1_dr=1.0,
+            beta2_dr=1.0,
+            alpha_dr=1.0,
+            beta_occ=0.0,
+            alpha_occ=0.0,
+            vagal=0.0,
+            vagal_hr=0.0,
+            amiodarone=0.0,
+            amiodarone_hr=0.0,
+            beta_response=1.0,
+            sympathetic_hr_response=age_chronotropy,
+            alpha_response=1.0,
+        )
     if ce_esmolol > 0.0 or ce_labetalol > 0.0:
         labetalol_beta = max(0.0, ce_labetalol) / cfg.labetalol_kb_beta
         beta1_dr = 1.0 + max(0.0, ce_esmolol) / cfg.esmolol_kb + labetalol_beta
@@ -252,6 +278,7 @@ def compute_receptor_blockade(
     # neostigmine:glycopyrrolate balance across clinical reversal doses (2.5-5 mg)
     # while keeping atropine's brief 1-2 min tachycardia followed by mild slowing.
     m2_ach_dr = 1.0 + cfg.neostigmine_m2_shift_max * neo_m2 if neo_m2 > 0.0 else 1.0
+    vagal_tone_keep = clamp01(brainstem_viability)
     if ce_glyco > 0.0 or ce_atropine > 0.0:
         glyco = hill_function(ce_glyco, cfg.glyco_c50 * m2_ach_dr, cfg.glyco_gamma) if ce_glyco > 0.0 else 0.0
         glyco_chrono = (
@@ -262,14 +289,16 @@ def compute_receptor_blockade(
         atropine = hill_function(ce_atropine, cfg.atropine_c50 * m2_ach_dr, cfg.atropine_gamma) if ce_atropine > 0.0 else 0.0
         vagal = 1.0 - (1.0 - glyco) * (1.0 - atropine)
         prop_vagal_scale = 1.0 / (1.0 + max(0.0, ce_prop_cv) / cfg.atropine_propofol_cp50)
-        atropine_hr = cfg.atropine_emax_hr * atropine * prop_vagal_scale * age_antimuscarinic
-        glyco_hr = cfg.glyco_emax_hr * glyco_chrono * prop_vagal_scale * age_antimuscarinic
+        # Resting efferent vagal tone requires intact medullary parasympathetic nuclei
+        # (Vaghadia 1986; Hüttemann 2000: atropine produces 0% HR rise in brain death).
+        atropine_hr = cfg.atropine_emax_hr * atropine * prop_vagal_scale * age_antimuscarinic * vagal_tone_keep
+        glyco_hr = cfg.glyco_emax_hr * glyco_chrono * prop_vagal_scale * age_antimuscarinic * vagal_tone_keep
         vagal_hr = max(glyco_hr, glyco_hr * (1.0 - atropine) + atropine_hr)
     else:
         vagal = vagal_hr = 0.0
 
     if neo_m2 > 0.0:
-        vagal_hr -= cfg.neostigmine_emax_hr * neo_m2 * (1.0 - cfg.neostigmine_vagal_block_fraction * vagal)
+        vagal_hr -= cfg.neostigmine_emax_hr * neo_m2 * (1.0 - cfg.neostigmine_vagal_block_fraction * vagal) * vagal_tone_keep
 
     amiodarone = hill_function(ce_amiodarone, cfg.amiodarone_c50, 1.0) if ce_amiodarone > 0.0 else 0.0
     amiodarone_hr = hill_function(ce_amiodarone_hr, cfg.amiodarone_c50, 1.0) if ce_amiodarone_hr > 0.0 else 0.0

@@ -49,9 +49,13 @@ class LungAeration:
     FLOOD_RATE = 1.0 / 60.0  # /s
     # High-FiO2 absorption shunt behind severely obstructed bronchospastic airways
     # (Ballester 1989: 0.8 -> 2.1% in moderate asthma; Rodríguez-Roisin 1989: 1.5 -> 8.3% in status asthmaticus).
+    # Relieving bronchospasm or applying recruitment clears shunt rapidly, whereas
+    # lowering FiO2 alone behind persistently obstructed airways resolves slowly
+    # (Rothen 1995; Elliott 2020).
     BRONCH_SHUNT_MAX = 0.075
     BRONCH_SHUNT_TAU_ON = 900.0  # s
-    BRONCH_SHUNT_TAU_OFF = 300.0  # s
+    BRONCH_SHUNT_TAU_OFF = 300.0  # s, clearance once bronchospasm resolves
+    BRONCH_SHUNT_PERSIST_TAU_OFF = 3600.0  # s, passive clearance without airway reopening or recruitment
     # Postoperative awake clearance and persistent basal share by surgical site,
     # calibrated to Strandberg 1986, Lindberg 1992, Putensen-Himmer 1992, and
     # Eichenberger 2002.
@@ -144,6 +148,8 @@ class LungAeration:
 
     def advance(self, dt: float, pressure_area: float) -> bool:
         """Accumulate distending pressure; change aeration at fixed physical times."""
+        if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(pressure_area):
+            return False
         self.elapsed += dt
         self.pressure_area += pressure_area
         if self.elapsed < self.INTERVAL - 1e-12:
@@ -178,7 +184,7 @@ class LungAeration:
         s_open_frac = 1.0 / (
             1.0 + math.exp((self.small_airway_open_pressure - pressure) / self.SMALL_AIRWAY_OPEN_WIDTH)
         )
-        s_open = self.SMALL_AIRWAY_OPEN_RATE * s_open_frac if s_open_frac > 0.02 else 0.0
+        s_open = self.SMALL_AIRWAY_OPEN_RATE * max(0.0, s_open_frac - 0.02) / 0.98
         s_awake = 0.015 * (1.0 - self.unconscious) if awake_active else 0.0
         if pressure < self.small_airway_close_pressure and self.unconscious > 0.0:
             s_close = (
@@ -258,6 +264,7 @@ class LungAeration:
             sev = clamp01((self.bronchospasm - 0.25) / 0.75)
             bronch_shunt_target = self.BRONCH_SHUNT_MAX * (sev ** 1.8) * math.exp(-5.0 * self.inert_fraction)
         else:
+            sev = 0.0
             bronch_shunt_target = 0.0
         if bronch_shunt_target != self.bronch_absorption_shunt:
             if bronch_shunt_target > self.bronch_absorption_shunt:
@@ -268,10 +275,16 @@ class LungAeration:
                         * math.exp(-self.elapsed * pulm_circ / self.BRONCH_SHUNT_TAU_ON)
                     )
             else:
+                passive_tau = (
+                    self.BRONCH_SHUNT_TAU_OFF
+                    + (self.BRONCH_SHUNT_PERSIST_TAU_OFF - self.BRONCH_SHUNT_TAU_OFF) * sev
+                )
+                recruit_rate = self.OPENING_RATE * fraction * clamp01((fraction - 0.20) / 0.15)
+                off_rate = 1.0 / passive_tau + recruit_rate
                 self.bronch_absorption_shunt = (
                     bronch_shunt_target
                     + (self.bronch_absorption_shunt - bronch_shunt_target)
-                    * math.exp(-self.elapsed / self.BRONCH_SHUNT_TAU_OFF)
+                    * math.exp(-self.elapsed * off_rate)
                 )
         self.elapsed = self.pressure_area = 0.0
         return True

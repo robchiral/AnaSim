@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from anasim.core import monitors as monitor_core
+from anasim.core import projection as projection_core
 from anasim.core import runtime as runtime_core
 from anasim.core.action_log import (
     ACTION_AIRWAY,
@@ -24,13 +25,13 @@ from anasim.core.enums import RhythmType
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
-    dantrolene_twitch_fraction,
     is_esophageal_intubation,
     seed_arterial_monitors,
     sync_state_from_models,
 )
 from anasim.core.state import AirwayType, WaveformSample
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
+from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 
 if TYPE_CHECKING:
     from anasim.core.engine import SimulationEngine
@@ -697,9 +698,12 @@ def preroll_scenario(
             on_step(engine, elapsed)
         maybe_record(elapsed)
 
-    # Re-seed beat-synchronous and capnography monitors before the short 100 Hz
-    # settle so stale pre-roll slugs do not bias initial EtCO2 or alarms.
+    # Re-seed beat-synchronous, pulse-ox, and capnography monitors before the short 100 Hz
+    # settle so stale pre-roll slugs do not bias initial SpO2, EtCO2, or alarms.
     seed_arterial_monitors(engine, engine.hemo.state)
+    spo2_seed = float(projection_core.pulse_ox_target_spo2(engine))
+    engine.spo2_mon.display_saturation = spo2_seed
+    engine.spo2_mon.reset_delay(spo2_seed)
     engine.capno.reset()
     engine.etco2_readout.reset()
     engine.alarms._violation_s.clear()
@@ -820,16 +824,27 @@ def create_reassess_step(
     )
 
 
-def patient_stable(engine) -> bool:
-    # Model values, so deterioration between cuff readings counts.
+def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
+    """Whether spontaneous circulation (or qualifying VA ECMO flow) is present."""
     state = engine.state
+    if allow_va_ecmo and engine.extracorporeal.is_va and engine.extracorporeal.state.blood_flow_l_min >= 2.0:
+        return True
     return (
         not state.cardiac_arrest
         and not state.chest_compressions
         and not engine.hemo.compressions
         and engine.spontaneous_circulation
-        and math.isfinite(state.sao2)
-        and state.sao2 >= 94
+    )
+
+
+def patient_stable(engine) -> bool:
+    # Model values, so deterioration between cuff readings counts.
+    state = engine.state
+    sao2_eff = state.upper_sao2 if engine.extracorporeal.is_arterial_support else state.sao2
+    return (
+        is_circulating(engine)
+        and math.isfinite(sao2_eff)
+        and sao2_eff >= 94
         and math.isfinite(state.map)
         and state.map >= 65
     )

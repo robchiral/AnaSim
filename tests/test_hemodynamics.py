@@ -685,7 +685,7 @@ class TestSepsis:
         assert model.blood_volume < base_volume - 120.0
 
     def test_sepsis_blunts_norepinephrine_vasoconstriction(self):
-        """Compare SVR rather than MAP, which also includes reflex HR (Bellissant 2000)."""
+        """Compare SVR rather than MAP, which also includes reflex HR (Bellissant and Annane 2000)."""
 
         def svr_response(sepsis_severity: float) -> float:
             model = _model(sepsis_severity)
@@ -1154,3 +1154,102 @@ def test_acute_anemia_compensation_and_volume_dependent_urine_output(
     hyperv.add_volume(1500.0, label="colloid")
     hyperv.step(60.0, 0.0, 0.0, 0.0, pit=-1.4, paco2=40.0, pao2=95.0)
     assert hyperv.total_urine_out_ml > uop_norm * 1.15
+
+
+@pytest.mark.clinical
+def test_dalla_2019_unpreloaded_propofol_remifentanil_ppv_partition(engine_factory, advance_time):
+    """Dalla 2019 (n=21, independent TTE, mean +/- SD): unpreloaded propofol (8.6 mg/kg/h) +
+    remifentanil (0.11 mcg/kg/min) + PPV (PEEP 5 cmH2O, BIS 39 +/- 9) at 10-15 min lowered
+    MAP -29% (91 -> 65 mmHg), CO/CI -22 to -23%, SVI -13%, and HR -8% with flat SVRI (-3% NS).
+    """
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True, age=47, weight=70.0, height=170.0, sex="male",
+        baseline_hr=72.0, baseline_map=91.0,
+    )
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    b_map, b_hr, b_sv, b_co, b_svr = eng.state.map, eng.state.hr, eng.state.sv, eng.state.co, eng.state.svr
+
+    eng.give_drug_bolus("propofol", 120.0)
+    eng.set_drug_rate("propofol", 8.6 * 1000.0 / 60.0)
+    eng.set_drug_rate("remi", 0.11)
+    eng.give_drug_bolus("roc", 42.0)
+    advance_time(eng, 90.0, dt=1.0, monitors=False)
+    eng.set_airway_mode("ETT")
+    eng.set_fgf(0.6, 3.4)
+    eng.set_vent_settings(mode="VCV", rr=13.0, vt=0.422, peep=5.0, ie="1:2")
+    eng.set_vent_power(True)
+    advance_time(eng, 630.0, dt=1.0, monitors=False)  # 12 min total
+
+    map_pct = eng.state.map / b_map - 1.0
+    co_pct = eng.state.co / b_co - 1.0
+    sv_pct = eng.state.sv / b_sv - 1.0
+    hr_pct = eng.state.hr / b_hr - 1.0
+    svr_pct = eng.state.svr / b_svr - 1.0
+    assert 30.0 <= eng.state.bis <= 50.0
+    assert -0.36 <= map_pct <= -0.18
+    assert -0.32 <= co_pct <= -0.15
+    assert -0.24 <= sv_pct <= -0.07
+    assert -0.18 <= hr_pct <= -0.02
+    assert abs(svr_pct) <= 0.10
+
+
+@pytest.mark.clinical
+def test_hfpef_pacing_vasopressin_acidosis_and_brain_death_autonomics(engine_factory, advance_time):
+    """HFpEF atrial pacing (Westermann 2008; Reddy 2023), mild vasopressin SVR attenuation in acidemia
+    (Bauer 2022), brain-death autonomic responses (Vaghadia 1986; Hüttemann 2000; Conci 2001; Wetzel 1985;
+    Pennefather 1993), and cardiac-cycle phase continuity on stop_disturbance()."""
+    # 1. HFpEF atrial pacing from ~70 -> 120 bpm lowers SV ~18-32% while preserving/modestly raising CO.
+    hfpef = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=3),
+        start=True, heart_failure="hfpef", baseline_hr=71.0,
+    )
+    advance_time(hfpef, 30.0, dt=1.0, monitors=False)
+    sv0, co0 = hfpef.state.sv, hfpef.state.co
+    hfpef.set_pacing(mode="aai", route="epicardial", rate_bpm=120.0, output_ma=15.0)
+    advance_time(hfpef, 90.0, dt=1.0, monitors=False)
+    sv_drop = 1.0 - hfpef.state.sv / sv0
+    assert 0.15 <= sv_drop <= 0.38
+    assert hfpef.state.co >= 0.95 * co0
+
+    # 2. Acidemia (pH 7.0 vs 7.4) modestly blunts vasopressin SVR gain (Bauer 2022).
+    m_norm, m_acid = _model(), _model()
+    for m, ph in ((m_norm, 7.40), (m_acid, 7.00)):
+        m.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph, ce_vaso=0.0)
+    v0_norm, v0_acid = m_norm.delta_tpr_vasopressors, m_acid.delta_tpr_vasopressors
+    m_norm.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=7.40, ce_vaso=40.0)
+    m_acid.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=7.00, ce_vaso=40.0)
+    d_norm = m_norm.delta_tpr_vasopressors - v0_norm
+    d_acid = m_acid.delta_tpr_vasopressors - v0_acid
+    assert 0.85 * d_norm <= d_acid < 0.97 * d_norm
+
+    # 3. Brain death (brainstem_injury == 1.0) abolishes atropine HR rise and laryngoscopy reflex
+    #    while preserving an attenuated somatic spinal pressor response to surgical incision.
+    bd = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    bd.cerebral.anoxic_s = 700.0
+    bd.cerebral.cortical_injury = 1.0
+    bd.cerebral.brainstem_injury = 1.0
+    advance_time(bd, 30.0, dt=0.5, monitors=False)
+    hr_pre = bd.state.hr
+    bd.give_drug_bolus("atropine", 2.0)
+    advance_time(bd, 60.0, dt=0.5, monitors=False)
+    assert abs(bd.state.hr - hr_pre) < 0.5
+    bd.start_disturbance("stim_sustained_surgery")
+    advance_time(bd, 20.0, dt=0.5, monitors=False)
+    assert bd.hemo.dist_svr > 0.0
+    bd.stop_disturbance()
+    bd.start_disturbance("stim_intubation_pulse")
+    advance_time(bd, 5.0, dt=0.5, monitors=False)
+    assert bd.hemo.dist_svr == pytest.approx(0.0, abs=1e-6)
+    assert bd.hemo.dist_hr == pytest.approx(0.0, abs=1e-6)
+    # Stopping a disturbance while running preserves cardiac_cycle phase without mid-beat reset.
+    live = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=2, arterial_line_enabled=True),
+        start=True,
+    )
+    live.start_disturbance("stim_sustained_surgery")
+    advance_time(live, 5.3, dt=0.1)
+    phase_before = live.cardiac_cycle.current.phase
+    assert phase_before > 0.05
+    live.stop_disturbance()
+    assert live.cardiac_cycle.current.phase == pytest.approx(phase_before, abs=1e-9)

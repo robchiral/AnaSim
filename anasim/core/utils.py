@@ -11,8 +11,8 @@ from anasim.core.constants import (
 
 
 def clamp(value: float, low: float, high: float) -> float:
-    # Fast path for finite interior values; NaN or inverted bounds evaluate False.
-    if low < value < high:
+    # Fast path for finite interior and boundary values; NaN or inverted bounds evaluate False.
+    if low <= value <= high:
         return value
     if math.isnan(value) or math.isnan(low) or math.isnan(high):
         return float("nan")
@@ -31,16 +31,17 @@ def clamp01(value: float) -> float:
 
 def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) -> None:
     """Fill row k with the target row of transition raised to power k + 1."""
-    if len(rows) == 0:
+    n_rows = len(rows)
+    if n_rows == 0:
         return
     rows[0] = transition[target]
     advance = transition
     filled = 1
-    while filled < len(rows):
-        count = min(filled, len(rows) - filled)
-        rows[filled:filled + count] = rows[:count] @ advance
+    while filled < n_rows:
+        count = min(filled, n_rows - filled)
+        np.matmul(rows[:count], advance, out=rows[filled:filled + count])
         filled += count
-        if filled < len(rows):
+        if filled < n_rows:
             advance = advance @ advance
 
 
@@ -49,14 +50,53 @@ def hill_function(c: float, c50: float, gamma: float) -> float:
 
     Returns 0 for non-positive or non-finite inputs and saturates monotonically without overflow.
     """
-    if not (math.isfinite(c) and math.isfinite(c50) and math.isfinite(gamma)) or c <= 0 or c50 <= 0 or gamma <= 0:
+    if not (c > 0.0 and c50 > 0.0 and gamma > 0.0):
         return 0.0
+    if not (math.isfinite(c) and math.isfinite(c50) and math.isfinite(gamma)):
+        return 0.0
+    if gamma == 1.0:
+        ratio = c / c50
+        if ratio >= 4.311231547115195e15:  # exp(36)
+            return 1.0
+        if ratio > 0.0:
+            return ratio / (1.0 + ratio + HILL_EPSILON)
     gamma = min(gamma, GAMMA_MAX)
-    ratio = c / c50
-    log_rg = gamma * math.log(ratio)
+    # Subtract logs so subnormal c does not underflow c / c50 to 0 before log.
+    log_rg = gamma * (math.log(c) - math.log(c50))
     if log_rg >= 36.0:
         return 1.0
     if log_rg <= -700.0:
         return 0.0
     ratio_g = math.exp(log_rg)
     return ratio_g / (1.0 + ratio_g + HILL_EPSILON)
+
+
+def advance_arterial_lag(
+    arterial: float,
+    central_before: float,
+    central_after: float,
+    dt: float,
+    circulation: float,
+    tau_s: float,
+) -> float:
+    """Advance an arterial-sample concentration continuously across circulation fractions.
+
+    Solves d(lag)/dt = -(1 - circ) * d(central)/dt - (circ / tau_s) * lag exactly
+    over dt for constant central rate and circulation:
+    - At circ == 0, arterial stays frozen.
+    - At circ == 1 with zero pre-existing lag, arterial tracks central_after directly.
+    - Any pre-existing arrest or low-flow lag decays smoothly at rate circ / tau_s
+      across all circ in (0, 1].
+    """
+    circ = clamp01(circulation)
+    if circ <= 0.0 or not math.isfinite(dt) or dt <= 0.0 or tau_s <= 0.0:
+        return arterial
+    dc = central_after - central_before
+    lag_before = arterial - central_before
+    k_dt = (dt * circ) / tau_s
+    decay = math.exp(-k_dt)
+    mean_decay = -math.expm1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt
+    lag_after = lag_before * decay - (1.0 - circ) * dc * mean_decay
+    if abs(lag_after) < 1e-12:
+        lag_after = 0.0
+    return central_after + lag_after

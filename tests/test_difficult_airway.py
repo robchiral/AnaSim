@@ -119,7 +119,7 @@ def test_sga_rescue_and_cico_efona_pathway(engine_factory, advance_time):
 @pytest.mark.clinical
 def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_removal(engine_factory, advance_time):
     """Esophageal intubation shows decaying gastric CO2 after mask ventilation (0 without prior mask;
-    Linko 1983, Chrimes 2022), low returned VTe (Sum-Ping 1989), apneic desaturation, and penalty-free removal."""
+    Linko 1983, Chrimes 2022), low returned VTe (Sum-Ping 1989), progressive PaO2 loss and hypercapnia, and penalty-free removal."""
     engine = _induce_paralyzed_mask(engine_factory, advance_time)
     engine.set_bag_mask_ventilation(False)
     engine.arm_esophageal_intubation(True)
@@ -152,7 +152,7 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     assert 30.0 <= engine.state.vt <= 120.0  # Sum-Ping 1989 low returned VTe
     assert engine.state.va == 0.0
     assert engine.state.pa_co2 > paco2_start + 3.0
-    # Sustained unrecognized esophageal intubation steadily drains alveolar O2 and eventually desaturates.
+    # Sustained unrecognized esophageal intubation steadily drains PaO2 and raises PaCO2.
     advance_time(engine, 240.0, dt=0.5)
     assert engine.state.pao2 < pao2_peak - 200.0
     assert engine.state.pa_co2 > paco2_start + 15.0

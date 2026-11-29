@@ -1,11 +1,11 @@
 """CPB cardioplegia protocols (Buckberg 4:1 blood and del Nido 1:4) and cannula pressure-flow.
 
-Protocol compositions, dosing volumes, and redose windows follow Buckberg (1995),
-Ikonomidis et al. (1994), Matte & del Nido (2012), and Ad et al. (2018).
+Protocol compositions, dosing volumes, and redose windows follow Buckberg 1995,
+Ikonomidis 1994, Matte and del Nido 2012, and Ad 2018.
 Antegrade versus retrograde myocardial distribution, right-ventricular perfusion
-limits, and coronary sinus pressure ceilings follow Partington et al. (1989),
-Ikonomidis et al. (1994), and Allen et al. (1995).
-Cannula pressure-flow M-number scaling follows Sinard et al. (1991).
+limits, and coronary sinus pressure ceilings follow Partington 1989 (canine),
+Ikonomidis 1994, and Allen 1995.
+Cannula pressure-flow M-number scaling follows Sinard 1991.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ VENOUS_CANNULA_M: dict[int, float] = {
 DEFAULT_ARTERIAL_CANNULA_FR = 22
 DEFAULT_VENOUS_CANNULA_FR = 32
 ARTERIAL_LINE_HIGH_MMHG = 300.0
-CORONARY_SINUS_HIGH_MMHG = 40.0  # Ikonomidis 1994 safe ceiling <=40 mmHg (50 mmHg max in Partington 1989)
+CORONARY_SINUS_HIGH_MMHG = 40.0  # Ikonomidis 1994 safe ceiling <=40 mmHg (50 mmHg max in canine Partington 1989)
 _BLOOD_DENSITY_G_ML = 1.055
 _REFERENCE_VISCOSITY_POISE = 0.030  # Whole blood viscosity at Hct ~41%, 37 °C (Sinard 1991)
 
@@ -139,7 +139,7 @@ CARDIOPLEGIA_RECIPES: dict[tuple[str, str], CardioplegiaRecipe] = {
         default_temp_c=37.0,
         protection_window_s=600.0,
     ),
-    # del Nido 1:4 blood:crystalloid (Matte & del Nido 2012; Ad 2018)
+    # del Nido 1:4 blood:crystalloid (Matte and del Nido 2012; Ad 2018)
     ("del_nido", "induction"): CardioplegiaRecipe(
         protocol="del_nido",
         phase="induction",
@@ -192,7 +192,6 @@ class CardioplegiaStepOutput:
     hot_shot_energy_boost: float = 0.0
     delivery_pressure_mmhg: float = 0.0
     coronary_sinus_pressure_mmhg: float = 0.0
-    breakthrough_occurred: bool = False
 
 
 class CardioplegiaController:
@@ -221,11 +220,12 @@ class CardioplegiaController:
         self.myocardial_temp_c: float = 37.0
         self.protection_window_s: float = 1200.0
         self.time_since_dose_s: float = 0.0
-        self.manual_arrest_hold: bool = False  # Preserves legacy set_cpb_cardioplegia(True) behavior
+        self.manual_arrest_hold: bool = False  # Manual arrest-hold toggle via set_cpb_cardioplegia(True)
         self.breakthrough: bool = False
         self.last_delivery_pressure_mmhg: float = 0.0
         self.last_cs_pressure_mmhg: float = 0.0
         self.last_protocol_used: str = ""
+        self._dose_recorded: bool = True
 
     @staticmethod
     def recipe(protocol: str, phase: str) -> CardioplegiaRecipe:
@@ -265,7 +265,6 @@ class CardioplegiaController:
             "cardioplegia temperature", temp_c, 4.0, 38.0, unit="°C",
         )
         self.protocol = rec.protocol
-        self.last_protocol_used = rec.protocol
         self.route = norm_route
         self.phase = rec.phase
         self.remaining_ml = vol
@@ -275,12 +274,7 @@ class CardioplegiaController:
         self.infusion_stalled = False
         self.manual_arrest_hold = False
         self.breakthrough = False
-        self.dose_count += 1
-        self.doses_this_clamp += 1
-        if norm_route == "antegrade":
-            self.had_antegrade_this_clamp = True
-        else:
-            self.had_retrograde_this_clamp = True
+        self._dose_recorded = False
         self.protection_window_s = rec.protection_window_s
         # Preview initial delivery/CS pressures immediately so paused readouts and CS alarms stay in sync.
         eff_visc = 1.0 - 0.35 * rec.crystalloid_fraction
@@ -298,11 +292,12 @@ class CardioplegiaController:
         self.active_infusion = False
         self.infusion_stalled = False
         self.remaining_ml = 0.0
+        self._dose_recorded = True
         self.last_delivery_pressure_mmhg = 0.0
         self.last_cs_pressure_mmhg = 0.0
 
     def set_manual_hold(self, arrested: bool) -> None:
-        """Legacy toggle support: holds arrest protection steady until unclamped or stopped."""
+        """Hold arrest protection steady under manual toggle until unclamped or stopped."""
         if arrested:
             self.manual_arrest_hold = True
             self.protection = 1.0
@@ -331,24 +326,26 @@ class CardioplegiaController:
     ) -> CardioplegiaStepOutput:
         """Advance infusion delivery, cannula/CS pressures, myocardial temperature, and protection."""
         out = CardioplegiaStepOutput(infusate_temp_c=self.temp_c)
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return out
 
         if not cross_clamped:
             self.stop_infusion()
             self.manual_arrest_hold = False
             self.breakthrough = False
-            self._arrest_achieved = False
             self.doses_this_clamp = 0
             self.had_antegrade_this_clamp = False
             self.had_retrograde_this_clamp = False
             # Reperfusion washes out cardioplegic arrest and rewarms myocardium in proportion
-            # to coronary perfusion; at zero flow only slow ambient mediastinal warming occurs.
+            # to coronary perfusion; at zero flow (e.g. DHCA unclamp) arrest/protection persist
+            # until coronary perfusion resumes.
             perf = clamp01(coronary_perfusion)
             if self.protection > 0.0 and perf > 0.0:
                 self.protection *= math.exp(-dt * perf / 15.0)
                 if self.protection < 1e-3:
                     self.protection = 0.0
+            if self.protection < 0.25:
+                self._arrest_achieved = False
             rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
             self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
             return out
@@ -370,6 +367,15 @@ class CardioplegiaController:
             self.infusion_stalled = False
 
         if rec is not None and delivered_ml > 1e-9:
+            if not self._dose_recorded:
+                self._dose_recorded = True
+                self.dose_count += 1
+                self.doses_this_clamp += 1
+                self.last_protocol_used = rec.protocol
+                if self.route == "antegrade":
+                    self.had_antegrade_this_clamp = True
+                else:
+                    self.had_retrograde_this_clamp = True
             self.remaining_ml = max(0.0, self.remaining_ml - delivered_ml)
             if self.remaining_ml <= 1e-6:
                 self.active_infusion = False
@@ -395,14 +401,14 @@ class CardioplegiaController:
                 root_r = (0.31 + 0.14 * cad_severity) * max(0.5, eff_visc)
                 out.delivery_pressure_mmhg = clamp(self.flow_ml_min * root_r, 0.0, 250.0)
                 out.coronary_sinus_pressure_mmhg = 0.0
-                # Partington 1989: antegrade maldistribution behind severe CAD limits full arrest coverage;
+                # Partington 1989 (canine): antegrade maldistribution behind severe CAD limits full arrest coverage;
                 # combined antegrade + retrograde perfusion closes the distribution gap (Allen 1995).
                 base_cov = 1.0 - 0.30 * cad_severity
                 coverage = max(base_cov, 0.98) if self.had_retrograde_this_clamp else base_cov
             else:
-                # Retrograde CS catheter: target <=40 mmHg (Ikonomidis 1994; Partington 1989).
-                # Warm perfusate (37 C) runs lower CS pressure (~18-28 mmHg at 200-300 mL/min)
-                # than cold perfusate (8-10 C), which exceeds 40 mmHg above ~350 mL/min.
+                # Retrograde CS catheter: target <=40 mmHg (Ikonomidis 1994; canine Partington 1989).
+                # Warm perfusate (37 °C) runs lower CS pressure (~16-28 mmHg at 200-300 mL/min)
+                # than cold perfusate (8-10 °C), which exceeds 40 mmHg above ~280-320 mL/min.
                 cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
                 cs_p = self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
                 out.delivery_pressure_mmhg = cs_p
@@ -416,7 +422,7 @@ class CardioplegiaController:
                 if self.had_antegrade_this_clamp:
                     combo_floor = 0.98 - 0.06 * warm_blend
                     base_cov = max(base_cov, combo_floor)
-                # Excess CS pressure (>60 mmHg) increases arteriovenous shunting and edema (Partington 1989).
+                # Excess CS pressure (>60 mmHg) increases arteriovenous shunting and edema (canine Partington 1989).
                 coverage = base_cov * (1.0 - 0.15 * clamp01((cs_p - 60.0) / 30.0))
 
             self.last_delivery_pressure_mmhg = out.delivery_pressure_mmhg
@@ -451,7 +457,6 @@ class CardioplegiaController:
                 self.protection = max(0.0, self.protection * math.exp(-dt * decay_rate))
                 if self._arrest_achieved and self.protection < 0.25:
                     self.breakthrough = True
-                    out.breakthrough_occurred = True
         return out
 
     @property

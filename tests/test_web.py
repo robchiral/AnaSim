@@ -32,7 +32,7 @@ def cmd(session, name, /, **args):
 
 
 def run_seconds(session, seconds, tick_s=1.0):
-    """Advance simulated seconds at 5x in 0.2 s real ticks; return the snapshots."""
+    """Advance simulated seconds in 0.2 s real ticks (tick_s simulated seconds per tick); return the snapshots."""
     cmd(session, "speed", value=tick_s / 0.2)
     return [parse(session.advance(0.2)) for _ in range(round(seconds / tick_s))]
 
@@ -766,7 +766,7 @@ def test_glucose_insulin_dextrose_and_poc_meter_round_trip():
     abg0 = cmd(session, "blood_gas")["blood_gas"]
     assert abg0["glucose"] == pytest.approx(210.0, abs=1.0)
 
-    # Regular insulin bolus and infusion lower glucose without warning when hyperglycemic.
+    # Regular insulin bolus and infusion post receipts without warning when hyperglycemic.
     bolus_res = cmd(session, "drug_bolus", key="insulin", amount=5.0)
     assert bolus_res.get("feedback") is None
     assert "Insulin 5 U given" in bolus_res["medication"]["text"]
@@ -828,15 +828,10 @@ def test_sodium_bicarbonate_receipt_and_safety_warnings():
 # --- Resuscitation, Pacing, and Toxicity -----------------------------------
 
 
-class _ShockSucceeds:
-    def random(self):
-        return 0.0
-
-
-def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion(monkeypatch):
+def test_resuscitation_commands_reach_the_engine_and_warn_on_awake_cardioversion(monkeypatch, shock_succeeds):
     session = WebSession({**PATIENT, "mode": "awake"})
     engine = session.engine
-    monkeypatch.setattr(engine, "_shock_rng", _ShockSucceeds())
+    monkeypatch.setattr(engine, "_shock_rng", shock_succeeds)
     cmd(session, "run", running=True)
     cmd(session, "rhythm", name="Supraventricular tachycardia")
     assert "not charged" in cmd(session, "shock", synchronized=True)["shock"]["text"]
@@ -1311,7 +1306,7 @@ def test_web_strict_bools_conditional_validation_atomicity_and_safety_checks():
     cut = cmd(gas_s, "oxygen_supply", connected=False)
     assert cut["feedback"]["code"] == "ventilation_stopped"
 
-    # 5. Volatile delivery in MH warns on both vaporizer and ECMO sweep; turning off clears banner.
+    # 5. Volatile delivery in MH warns on vaporizer; turning vaporizer off clears feedback.
     mh_s = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
     cmd(mh_s, "malignant_hyperthermia", active=True)
     vap_warn = cmd(mh_s, "vaporizer", percent=2.0)
@@ -1334,3 +1329,36 @@ def test_web_strict_bools_conditional_validation_atomicity_and_safety_checks():
     rm_sga = cmd(sga_s, "airway", mode="Mask")
     assert rm_sga["feedback"]["code"] == "unsafe_airway_removal"
     assert "SGA removed" in rm_sga["feedback"]["message"]
+
+    # 8. Protocol validation hardening, CPB LV vent, epidural stop drug preservation, and disconnected FiO2 blanking.
+    with pytest.raises(ValueError):
+        WebSession("not-a-dict")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        WebSession({"scenario_id": "hemorrhage_response", "mode": "induction"})
+    assert WebSession({"scenario_id": "hemorrhage_response", "mode": "awake"}) is not None
+    with pytest.raises(ValueError):
+        session.apply_command("speed", {"unknown_arg": 1.0})
+    t0 = session.engine.state.time
+    session.step(True)
+    assert session.engine.state.time == t0
+    with pytest.raises(ValueError, match="Conflicting"):
+        cmd(session, "cpr_quality", recoil=0.5, recoil_percent=90.0)
+    cmd(session, "neuraxial_epidural_catheter", placed=True)
+    cmd(session, "neuraxial_epidural_rate", ml_hr=8.0, drug="ropivacaine", concentration_pct=0.2)
+    cmd(session, "neuraxial_epidural_rate", ml_hr=0.0)
+    assert session.engine.neuraxial.epidural_infusion_drug == "ropivacaine"
+    assert session.engine.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.2)
+
+    cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0, lv_vent=1.5)
+    assert session.engine.extracorporeal.state.lv_vent_l_min == pytest.approx(1.5)
+    cmd(session, "extracorporeal_settings", lv_vent=2.5)
+    assert session.engine.extracorporeal.state.lv_vent_l_min == pytest.approx(2.5)
+    with pytest.raises(ValueError, match="Conflicting"):
+        cmd(session, "extracorporeal_settings", sweep_fio2=0.8, fio2_percent=50)
+    with pytest.raises(ValueError, match="cross-clamp"):
+        cmd(session, "extracorporeal_settings", cross_clamp=False, cardioplegia=True)
+    cmd(session, "extracorporeal_stop", reinfuse=False)
+
+    disc = WebSession({**PATIENT, "mode": "awake"})
+    v_disc = parse(disc.advance(0.0))["vitals"]
+    assert v_disc["fio2"] is None and v_disc["fi_n2o"] is None and v_disc["fi_sevo"] is None

@@ -37,6 +37,9 @@ from validation.mover.mover_data import (
     utc_date,
     write_results,
 )
+from validation.mover.mover_data import (
+    sec_from as _sec_from,
+)
 from validation.vitaldb.vitaldb_replay import CUFF_WINDOW_S, STOP, step_headless
 
 _BOLUS_MAP = {
@@ -66,10 +69,6 @@ _BP_NAMES = (
     "BP",
 )
 _HR_NAMES = ("Heart Rate", "Pulse")
-
-
-def _sec_from(ts: datetime, ref: datetime) -> float:
-    return (ts - ref).total_seconds()
 
 
 def _extract_bp_series(
@@ -547,7 +546,7 @@ def run(
             exclusions["ketamine or dexmedetomidine during induction"] += 1
             continue
 
-        # Check earliest vasoactive drug in [-15 min, +10 min].
+        # Check earliest vasoactive drug in [-15 min, +11 min].
         pressor_times = [
             m["t_s"]
             for m in win_meds

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 HR_MIN = 10.0  # bpm
 HR_MAX = 220.0  # bpm
+MIN_DT_S = 1e-6  # Minimum supported positive step or sample interval (s)
+MAX_INFUSION_RATE_INTERNAL = 1e5  # Upper safety cap on model-unit infusion rate (/s)
 CIRCULATION_LIMIT_FRACTION = 0.3  # Below this share of resting CO, drug transport is flow-limited.
 BLOOD_VOLUME_MIN = 500.0  # mL
 
@@ -84,7 +86,7 @@ class AirwayTuning:
     two_hand_seal_pressure: float = 24.0  # cmH2O with two-handed jaw thrust
     # Calibrated second-generation supraglottic airway oropharyngeal leak pressure.
     sga_seal_pressure: float = 28.0  # cmH2O
-    # Added airway resistance of a 6.0 mm cuffed eFONA cricothyrotomy tube (Ahmad 2026).
+    # Calibrated added airway resistance for a 6.0 mm cuffed eFONA tube (tube size: Ahmad 2026).
     fona_resistance_add: float = 3.0  # cmH2O/(L/s)
     mask_overpressure_leak: float = 0.5
 

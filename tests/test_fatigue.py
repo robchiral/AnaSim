@@ -310,3 +310,39 @@ def test_partial_nmba_increases_respiratory_muscle_load(engine_factory, advance_
     nmba.give_drug_bolus("rocuronium", 22.0)
     advance_time(nmba, 120.0, dt=0.5)
     assert nmba.resp_mech.effort.muscle.load > load_before * 1.4
+
+
+@pytest.mark.clinical
+def test_baseline_pimax_scales_with_age_sex_and_hfref_and_limits_endurance(patient_factory, engine_factory):
+    """García-Río 2007 (FRC PImax 94.8 +/- 13.3 cmH2O at 20-40 yr to 70.4 +/- 6.1 at 80-84 yr),
+    Evans and Whitelaw 2009 / Lista-Paz 2023 (sex and age scaling), and Hughes 1999 (HFrEF):
+    older, female, and HFrEF patients have lower baseline PImax and fatigue faster at matched load.
+    """
+    young_m = patient_factory(age=30, sex="male")
+    young_f = patient_factory(age=30, sex="female")
+    elder_m = patient_factory(age=80, sex="male")
+    elder_f = patient_factory(age=80, sex="female")
+    hfref_m = patient_factory(age=65, sex="male", heart_failure="hfref")
+    ctrl_m = patient_factory(age=65, sex="male", heart_failure="none")
+
+    assert young_m.max_inspiratory_pressure() > young_f.max_inspiratory_pressure()
+    assert young_m.max_inspiratory_pressure() > elder_m.max_inspiratory_pressure()
+    assert young_f.max_inspiratory_pressure() > elder_f.max_inspiratory_pressure()
+    assert hfref_m.max_inspiratory_pressure() < ctrl_m.max_inspiratory_pressure()
+    # Mixed male/female averages track García-Río 2007 FRC measurements (94.8 at 20-40 yr, 70.4 at 80-84 yr).
+    mean_30 = 0.5 * (young_m.max_inspiratory_pressure() + young_f.max_inspiratory_pressure())
+    mean_80 = 0.5 * (elder_m.max_inspiratory_pressure() + elder_f.max_inspiratory_pressure())
+    assert 85.0 <= mean_30 <= 105.0
+    assert 62.0 <= mean_80 <= 78.0
+
+    # Engine wires patient PImax into RespiratoryFatigue, so an identical absolute load fatigues
+    # an older female faster than a younger male.
+    eng_young = engine_factory(age=30, sex="male", start=True)
+    eng_elder = engine_factory(age=80, sex="female", start=True)
+    m_young = eng_young.resp_mech.effort.muscle
+    m_elder = eng_elder.resp_mech.effort.muscle
+    assert m_elder.max_pressure == pytest.approx(elder_f.max_inspiratory_pressure())
+    for _ in range(600):
+        m_young.step(1.0, 20.0)
+        m_elder.step(1.0, 20.0)
+    assert m_elder.fatigue > m_young.fatigue + 0.15

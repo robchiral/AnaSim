@@ -163,13 +163,18 @@ def check_oral_airway(engine: SimulationEngine) -> ActionFeedback | None:
 def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
     """Warn if emergency cricothyrotomy is performed without a difficult or failing airway."""
     crisis = engine.airway_crisis
+    sao2_eff = (
+        engine.state.upper_sao2
+        if engine.extracorporeal.is_arterial_support
+        else engine.state.sao2
+    )
     if (
         crisis.difficult_profile == "none"
         and crisis.laryngoscopy_attempts == 0
         and not crisis.esophageal_intubation
         and engine.state.airway_obstruction < 0.40
         and engine.laryngospasm_severity < 0.50
-        and engine.state.sao2 >= 90.0
+        and sao2_eff >= 90.0
     ):
         return ActionFeedback(
             "unnecessary_fona",
@@ -309,7 +314,7 @@ def check_drug_administration(
     if key == "lipid" and engine.extracorporeal.is_active:
         return ActionFeedback(
             "lipid_on_extracorporeal",
-            "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis; prefer a separate IV line and monitor circuit pressures and ACT.",
+            "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
         )
     if key == "insulin":
         if engine.glucose.arterial_glucose_mg_dl < 70.0:

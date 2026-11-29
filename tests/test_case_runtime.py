@@ -566,7 +566,7 @@ def test_compressions_hypotension_accrual_depends_on_spontaneous_circulation(
 
 def test_scenario_hints_early_treatment_lung_rest_modes_zero_attempt_sga_and_nan_safety(advance_web_session):
     """Early treatment unlocks real hints (no permanent 'Watch the monitors' deadlock); VV ECMO lung
-    rest checks all 7 ventilator modes; failed_laryngoscopy credits 0-attempt SGA rescue; NaN monitor
+    rest checks PCV-VG, SIMV-VC, SIMV-PC, and PSV modes; failed_laryngoscopy credits 0-attempt SGA rescue; NaN monitor
     values fail scenario checks cleanly without crashing."""
     import math
 

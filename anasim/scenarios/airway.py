@@ -12,6 +12,7 @@ from .base import (
     Scenario,
     ScenarioStep,
     format_unmet_int,
+    is_circulating,
     monitor_value,
     preroll_scenario,
     require_map_at_least,
@@ -43,16 +44,6 @@ def _setup_failed_laryngoscopy(engine) -> None:
     engine.set_difficult_airway("anterior_dl")
 
 
-def _circulating(engine) -> bool:
-    s = engine.state
-    return (
-        not s.cardiac_arrest
-        and not s.chest_compressions
-        and not engine.hemo.compressions
-        and engine.spontaneous_circulation
-    )
-
-
 def _sugammadex_wakeup_met(engine) -> bool:
     """Valid ASA 2022 alternative: high-dose sugammadex reversal with spontaneous wake-up."""
     s = engine.state
@@ -61,6 +52,7 @@ def _sugammadex_wakeup_met(engine) -> bool:
         sug_given >= 10.0 * engine.patient.weight
         and not engine.resp.state.apnea
         and s.tof >= 90.0
+        and s.twitch >= 90.0
         and s.sao2 >= 92.0
     )
 
@@ -233,7 +225,7 @@ def create_failed_laryngoscopy() -> Scenario:
             CaseOutcome(
                 id="oxygenation",
                 label="Maintained oxygenation and perfusion (SpO₂ ≥ 92%, MAP ≥ 60)",
-                check=lambda e: _circulating(e) and e.state.sao2 >= 92.0 and e.state.map >= 60.0,
+                check=lambda e: is_circulating(e) and e.state.sao2 >= 92.0 and e.state.map >= 60.0,
                 review="Prioritize oxygenation and perfusion throughout difficult airway management.",
             ),
         ),
@@ -400,7 +392,7 @@ def create_esophageal_intubation() -> Scenario:
             CaseOutcome(
                 id="oxygenation_restored",
                 label="Restored oxygenation and circulation (SpO₂ ≥ 94%, MAP ≥ 60)",
-                check=lambda e: _circulating(e) and e.state.sao2 >= 94.0 and e.state.map >= 60.0,
+                check=lambda e: is_circulating(e) and e.state.sao2 >= 94.0 and e.state.map >= 60.0,
                 review="Reoxygenate with 100% O₂ by mask or SGA after tube removal before re-intubating.",
             ),
         ),

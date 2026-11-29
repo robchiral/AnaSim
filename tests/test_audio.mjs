@@ -75,7 +75,7 @@ function setup(t) {
   return { audio, elements, contexts, notes, advance, snap, document, timers };
 }
 
-const pleths = JSON.parse(execFileSync("python3", ["-c", `
+const pleths = JSON.parse(execFileSync("python3", ["-B", "-c", `
 import json
 import numpy as np
 from anasim.core.enums import RhythmType

@@ -1,3 +1,5 @@
+import math
+
 THRESHOLDS = {
     "BIS_min": 20, "BIS_max": 70,
     "MAP_min": 60, "MAP_max": 110,
@@ -47,6 +49,7 @@ class AlarmSystem:
 
     def update(self, values: dict, dt: float) -> dict:
         """Update with values held for dt seconds, e.g. {'HR': 60, 'MAP': 80}; return active alarms."""
+        step_dt = float(dt) if (isinstance(dt, (int, float)) and not isinstance(dt, bool) and math.isfinite(dt) and dt >= 0.0) else 0.0
         alarms = {}
         thresholds = self.thresholds
         violations = self._violation_s
@@ -57,7 +60,7 @@ class AlarmSystem:
                 _KEY_CACHE[name] = keys
             min_key, max_key, low_key, high_key = keys
             value = values.get(name)
-            if value is None:
+            if value is None or (isinstance(value, float) and not math.isfinite(value)):
                 if violations:
                     violations.pop(low_key, None)
                     violations.pop(high_key, None)
@@ -67,7 +70,7 @@ class AlarmSystem:
             low_violated = limit_low is not None and value < limit_low
             high_violated = limit_high is not None and value > limit_high
             if low_violated:
-                low_elapsed = violations.get(low_key, 0.0) + dt
+                low_elapsed = violations.get(low_key, 0.0) + step_dt
                 violations[low_key] = low_elapsed
                 low_active = low_elapsed >= delay_s - 1e-9
             else:
@@ -75,7 +78,7 @@ class AlarmSystem:
                     del violations[low_key]
                 low_active = False
             if high_violated:
-                high_elapsed = violations.get(high_key, 0.0) + dt
+                high_elapsed = violations.get(high_key, 0.0) + step_dt
                 violations[high_key] = high_elapsed
                 high_active = high_elapsed >= delay_s - 1e-9
             else:

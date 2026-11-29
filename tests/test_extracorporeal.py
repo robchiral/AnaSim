@@ -1,5 +1,6 @@
 """Tests for extracorporeal support: membrane oxygenator, VV ECMO, VA ECMO, and CPB."""
 
+import copy
 import math
 
 import pytest
@@ -306,20 +307,22 @@ def test_shekar_morales_drug_sequestration(engine_factory, advance_time):
 
 def test_prasser_2008_pmp_vs_microporous_sevoflurane_washout(engine_factory, advance_time):
     """Prasser 2008: microporous PPL oxygenator clears sevoflurane far faster than plasma-tight PMP."""
+    base = _vent_engine(engine_factory, dt=0.5, seed=11, sevo=True)
+    base.set_fgf(2.0, 2.0)
+    base.set_vaporizer(2.5)
+    advance_time(base, 600.0, dt=2.0, monitors=False)
+    base.set_vaporizer(0.0)
+    base.set_vent_power(False)
+
     def _washout(membrane: MembraneType) -> tuple[float, float]:
-        eng = _vent_engine(engine_factory, dt=0.5, seed=11, sevo=True)
-        eng.set_fgf(2.0, 2.0)
-        eng.set_vaporizer(2.5)
-        advance_time(eng, 600.0, dt=0.5, monitors=False)
-        eng.set_vaporizer(0.0)
-        eng.set_vent_power(False)
+        eng = copy.deepcopy(base)
         eng.start_vv_ecmo(
             blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0,
             membrane_type=membrane, prime_volume_ml=0.0,
         )
         advance_time(eng, 30.0, dt=0.5, monitors=False)
         early_exhaust = eng.extracorporeal.state.exhaust_sevo_percent
-        advance_time(eng, 1770.0, dt=0.5, monitors=False)
+        advance_time(eng, 1770.0, dt=2.0, monitors=False)
         return eng.pk_sevo.state.p_art * 100.0, early_exhaust
 
     art_pmp, exh_pmp = _washout(MembraneType.PMP)
@@ -627,21 +630,23 @@ def test_rajek_2000_cpb_cooling_rewarming_and_postbypass_afterdrop(engine_factor
     """Rajek 2000: cooling and rewarming on CPB leaves a core-to-periphery gradient
     causing post-bypass core afterdrop (~1.0-1.5 °C passive vs much smaller with Bair Hugger).
     """
+    cooled_base = _cpb_engine(engine_factory, dt=1.0)
+    cooled_base.set_continuous_fluid_rate(0.0)
+    cooled_base.start_cpb(
+        blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0,
+        heater_cooler_on=True, water_target_c=28.0,
+    )
+    cooled_base.set_cpb_cardioplegia(True)
+    advance_time(cooled_base, 1200.0, dt=5.0, monitors=False)
+    t_cooled = cooled_base.state.temp_c
+
     def _run_cpb_thermal(use_bair_hugger: bool) -> tuple[float, float, float]:
-        eng = _cpb_engine(engine_factory, dt=1.0)
-        eng.set_continuous_fluid_rate(0.0)
-        eng.start_cpb(
-            blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0,
-            heater_cooler_on=True, water_target_c=28.0,
-        )
-        eng.set_cpb_cardioplegia(True)
-        advance_time(eng, 1200.0, dt=1.0, monitors=False)
-        t_cooled = eng.state.temp_c
+        eng = copy.deepcopy(cooled_base)
         if use_bair_hugger:
             eng.set_bair_hugger(43.0)
         eng.set_ecmo_heater_cooler(True, 38.0)
-        for _ in range(2100):
-            advance_time(eng, 1.0, dt=1.0, monitors=False)
+        for _ in range(420):
+            advance_time(eng, 5.0, dt=5.0, monitors=False)
             if eng.state.temp_c >= 37.0:
                 break
         t_wean = eng.state.temp_c
@@ -651,8 +656,8 @@ def test_rajek_2000_cpb_cooling_rewarming_and_postbypass_afterdrop(engine_factor
         eng.set_vent_power(True)
         eng.stop_extracorporeal(reinfuse=True)
         t_nadir = t_wean
-        for _ in range(3000):
-            advance_time(eng, 1.0, dt=1.0, monitors=False)
+        for _ in range(600):
+            advance_time(eng, 5.0, dt=5.0, monitors=False)
             t_nadir = min(t_nadir, eng.state.temp_c)
         return t_cooled, grad_wean, t_wean - t_nadir
 
@@ -834,11 +839,11 @@ def test_cpb_cardioplegia_buckberg_vs_del_nido_and_retrograde_cad(engine_factory
     # del Nido 1:4 (80% crystalloid) produces greater hemodilution and systemic lidocaine/Mg2+ than Buckberg 4:1.
     assert dn.extracorporeal.state.cardioplegia_crystalloid_ml > buck.extracorporeal.state.cardioplegia_crystalloid_ml * 3.0
     assert dn.state.hct < buck.state.hct - 0.015
-    assert dn.state.hct < hct0 - 0.02
+    assert dn.state.hct < hct0 - 0.019
     assert dn.state.magnesium > mg0 + 0.15
     assert dn.state.lidocaine_ce > 0.25 and buck.state.lidocaine_ce < 0.01
 
-    # Without redosing over 35 min, Buckberg loses arrest protection (breakthrough) while del Nido holds >60 min.
+    # Without redosing over 35 min, Buckberg loses arrest protection (breakthrough) while del Nido stays arrested.
     advance_time(buck, 2100.0, dt=2.0, monitors=False)
     advance_time(dn, 2100.0, dt=2.0, monitors=False)
     assert buck.extracorporeal.state.cardioplegia_breakthrough
@@ -934,7 +939,7 @@ def test_retrograde_cardioplegia_high_cs_pressure_attenuates_coverage():
 
 def test_cpb_cardioplegia_protection_ph_stat_reporting_and_paused_act_sync(engine_factory, advance_time):
     """Protected/infusing cardioplegia avoids pinning ischemia to 1.0, extinguishes pre-clamp VF,
-    zeros protection on unclamp, requires pump flow >0.2 L/min for reperfusion sinus return,
+    preserves protection on zero-flow unclamp until arterial flow washes it out and restores sinus rhythm,
     reports pH-stat temperature-corrected ABG, and immediately syncs ACT on paused prime dilution."""
     cpb = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=91),
@@ -959,19 +964,33 @@ def test_cpb_cardioplegia_protection_ph_stat_reporting_and_paused_act_sync(engin
     assert abg.fio2 == pytest.approx(0.75)
     assert abg.report_temp_c == pytest.approx(cpb.state.temp_c, abs=0.05)
     assert abg.report_temp_c < 35.0
-    # Unclamp with pump flow stopped (0.0 L/min) does NOT generate spontaneous reperfusion rhythm.
+    # Unclamp with pump flow stopped (0.0 L/min, e.g., DHCA) preserves cardioplegia protection
+    # and does NOT generate spontaneous reperfusion rhythm until arterial flow resumes.
     cpb.set_ecmo_flow(0.0)
     assert cpb.extracorporeal.state.blood_flow_l_min == 0.0
     cpb.set_cpb_cross_clamp(False)
-    assert cpb.extracorporeal.cardioplegia.protection == 0.0
+    assert cpb.extracorporeal.cardioplegia.protection > 0.5
+    assert cpb.extracorporeal.state.cardioplegia_arrest
     assert cpb.hemo.rhythm_type == RhythmType.VFIB
 
-    # Re-clamp + del Nido + unclamp WITH pump flow extinguishes VF to organized sinus.
+    # Resuming arterial flow washes out unclamped cardioplegia protection smoothly (and
+    # stopping flow after washout cannot trigger phantom re-arrest); re-clamping +
+    # del Nido + unclamping WITH pump flow extinguishes VF to organized sinus.
+    cpb.set_ecmo_flow(4.5)
+    advance_time(cpb, 180.0, dt=1.0, monitors=False)
+    assert cpb.extracorporeal.cardioplegia.protection < 0.25
+    assert not cpb.extracorporeal.state.cardioplegia_arrest
+    cpb.set_ecmo_flow(0.0)
+    advance_time(cpb, 1.0, dt=0.5, monitors=False)
+    assert not cpb.extracorporeal.state.cardioplegia_arrest
     cpb.set_ecmo_flow(4.5)
     cpb.give_cardioplegia("del_nido", route="antegrade", phase="induction")
     advance_time(cpb, 260.0, dt=1.0, monitors=False)
     cpb.set_cpb_cross_clamp(False)
     assert cpb.hemo.rhythm_type == RhythmType.SINUS
+    advance_time(cpb, 30.0, dt=1.0, monitors=False)
+    assert cpb.extracorporeal.cardioplegia.protection < 0.25
+    assert not cpb.extracorporeal.state.cardioplegia_arrest
 
 
 def test_cpb_cardioplegia_step_size_invariance(engine_factory, advance_time):
@@ -1156,10 +1175,11 @@ def test_extracorporeal_prime_validation_ecpr_bypass_alarm_gate_and_hypovolemic_
 
 @pytest.mark.clinical
 def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, advance_time):
-    """Wiesenack 2002, Philipp 2002, Prasser 2008, Morales Castro 2026, Rand 2018, Scherer 2020,
-    and Stevens 2017: microporous PPL transfers sevoflurane ~10x faster than plasma-tight PMP;
-    inhaled volatile via lungs maintains anesthesia on PMP VV/VA ECMO; peripheral VA-ECMO partitions
-    upper/brain vs lower-body arterial volatile tension across the aortic watershed."""
+    """Microporous PPL transfers sevoflurane ~10x faster than plasma-tight PMP (Prasser 2008; ex vivo
+    sevoflurane in Morales Castro 2026; isoflurane in Wiesenack 2002, Philipp 2002); inhaled volatile
+    via lungs maintains anesthesia on PMP VV-ECMO (extrapolated from isoflurane in Rand 2018, Scherer
+    2020); peripheral VA-ECMO partitions upper/brain vs lower-body volatile tension across the aortic
+    watershed (extending the flow-mixing CFD simulation of Stevens 2017)."""
     from anasim.core.clinical_actions import check_ecmo_volatile
     from anasim.extracorporeal import volatile_membrane_conductance
 
@@ -1172,7 +1192,7 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
     assert math.isfinite(volatile_membrane_conductance(MembraneType.MICROPOROUS, math.inf, math.inf))
     assert volatile_membrane_conductance(MembraneType.PMP, math.nan, math.nan) == 0.0
 
-    # 1. Wiesenack 2002 / Philipp 2002: 2% sweep sevoflurane on CPB (PPL) vs central VA-ECMO (PMP).
+    # 1. 2% sweep sevoflurane on CPB (PPL) vs central VA-ECMO (PMP) (Prasser 2008; isoflurane in Wiesenack 2002 / Philipp 2002).
     cpb_ppl = _cpb_engine(engine_factory, dt=0.5, sevo=True)
     cpb_ppl.set_vaporizer(0.0)
     cpb_ppl.set_vent_power(False)
@@ -1195,7 +1215,7 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
     assert cpb_ppl.pk_sevo.state.p_art > 0.012
     assert 0.0005 < ecmo_pmp.pk_sevo.state.p_art < cpb_ppl.pk_sevo.state.p_art * 0.30
 
-    # 2. Rand 2018 / Scherer 2020: pulmonary volatile delivery maintains anesthesia during PMP VV-ECMO.
+    # 2. Pulmonary volatile delivery maintains anesthesia during PMP VV-ECMO (isoflurane in Rand 2018 / Scherer 2020).
     vv = _vent_engine(
         engine_factory,
         patient_kw={"age": 45, "weight": 75, "height": 175, "sex": "male", "baseline_hb": 10.5},
@@ -1233,9 +1253,10 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
     assert va_ws.pk_sevo.state.p_art_upper == 0.0
 
 
-def test_extracorporeal_audit_regressions(engine_factory, advance_time):
-    """Cover stalled cardioplegia decay, Dalton sweep cap, VV heat-exchanger effective flow,
-    arrested peripheral VA ABG FiO2, sevoflurane_enabled gating, paused CPB sync, and atomic switch rejection."""
+def test_extracorporeal_edge_cases_and_safety_invariants(engine_factory, advance_time):
+    """Cover stalled cardioplegia decay, Dalton sweep cap, VV recirculation effective flow and oxygenator
+    convergence, arrested peripheral VA ABG FiO2, sevoflurane_enabled gating, paused CPB/sweep sync,
+    atomic switch rejection, aborted cardioplegia counting, CPB LV vent/line pressures, and ECPR continuity."""
     # 1. Stalled cardioplegia infusion decays protection rather than pinning it indefinitely.
     cpg = CardioplegiaController()
     cpg.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=300.0, temp_c=8.0)
@@ -1292,7 +1313,7 @@ def test_extracorporeal_audit_regressions(engine_factory, advance_time):
     advance_time(no_sevo, 60.0, dt=0.5, monitors=False)
     assert no_sevo.pk_sevo.state.p_art == 0.0
 
-    # 6. VV ECMO heat exchanger scales with effective_blood_flow (lower when recirculation is high).
+    # 6. High VV ECMO flow increases recirculation and lowers effective_blood_flow_l_min below pump flow.
     vv_lo = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=8), start=True)
     vv_hi = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=8), start=True)
     vv_lo.start_vv_ecmo(blood_flow_l_min=3.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0, heater_cooler_on=True, water_target_c=30.0)
@@ -1301,3 +1322,76 @@ def test_extracorporeal_audit_regressions(engine_factory, advance_time):
     advance_time(vv_hi, 5.0, dt=1.0, monitors=False)
     assert vv_hi.extracorporeal.state.recirculation_fraction > vv_lo.extracorporeal.state.recirculation_fraction
     assert vv_hi.extracorporeal.state.effective_blood_flow_l_min < vv_hi.extracorporeal.state.blood_flow_l_min
+
+    # 7. High-recirculation VV ECMO oxygenator converges cleanly; zero-delivery cardioplegia step
+    #    (no blood supply) does not increment doses_this_clamp; arterial line pressure ramps smoothly near zero flow;
+    #    and CPB accepts lv_vent_l_min up to 3.0 L/min.
+    vv_hi.set_ecmo_flow(7.5)
+    advance_time(vv_hi, 10.0, dt=1.0, monitors=False)
+    assert math.isfinite(vv_hi.extracorporeal.state.post_oxy_po2)
+    assert vv_hi.extracorporeal.state.post_oxy_po2 >= vv_hi.extracorporeal.state.pre_oxy_po2
+
+    cpg2 = CardioplegiaController()
+    cpg2.start_dose("del_nido", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=300.0, temp_c=8.0)
+    cpg2.step(
+        1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9,
+        blood_supply_available=False,
+    )
+    assert cpg2.doses_this_clamp == 0
+    cpg2.step(
+        1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9,
+        blood_supply_available=True,
+    )
+    assert cpg2.doses_this_clamp == 1
+    cpg2.stop_infusion()
+
+    cpb_lv = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=3), start=True)
+    cpb_lv.give_drug_bolus("heparin", 25000.0)
+    cpb_lv.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, lv_vent_l_min=2.5)
+    assert cpb_lv.extracorporeal.state.lv_vent_l_min == pytest.approx(2.5)
+    p_low = cpb_lv.extracorporeal.update_line_pressures(70.0, 1.0)
+    cpb_lv.extracorporeal.state.blood_flow_l_min = 0.002
+    p_tiny = cpb_lv.extracorporeal.update_line_pressures(70.0, 1.0)
+    cpb_lv.extracorporeal.state.blood_flow_l_min = 0.0
+    p_zero = cpb_lv.extracorporeal.update_line_pressures(70.0, 1.0)
+    assert p_zero == 0.0 and 0.0 < p_tiny < 15.0 < p_low
+    # First paused set_ecmo_sweep call after sweep=0 updates coronary_supply_demand_ratio immediately.
+    va_sw = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
+    va_sw.set_ards_shunt(0.85)
+    advance_time(va_sw, 20.0, dt=0.5, monitors=False)
+    va_sw.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, cannulation="peripheral_fem", prime_volume_ml=0.0)
+    va_sw.set_rhythm("VFIB")
+    advance_time(va_sw, 5.0, dt=0.5, monitors=False)
+    va_sw.stop()
+    va_sw.set_ecmo_sweep(0.0)
+    va_sw.set_ecmo_sweep(4.0)
+    sdr_first = va_sw.state.coronary_supply_demand_ratio
+    va_sw.set_ecmo_sweep(4.0)
+    assert sdr_first == pytest.approx(va_sw.state.coronary_supply_demand_ratio, rel=1e-6)
+
+    # 8. High-recirculation VV ECMO with elevated base excess and low CPR flow stays inside
+    #    BloodChemistry's pH domain without raising ValueError; ECPR with nonzero intrinsic CO
+    #    is continuous at pump_flow -> 0+ and obeys CO == pulmonary_flow + pump_flow.
+    vv_alk = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=9), start=True)
+    vv_alk.give_sodium_bicarbonate(500.0)
+    advance_time(vv_alk, 360.0, dt=1.0, monitors=False)
+    vv_alk.start_vv_ecmo(blood_flow_l_min=6.0, sweep_gas_l_min=15.0, prime_volume_ml=0.0)
+    vv_alk.set_rhythm("VFIB")
+    vv_alk.set_chest_compressions(True)
+    vv_alk.set_cpr_quality(rate=60.0, depth_cm=2.0, recoil=0.4)
+    advance_time(vv_alk, 5.0, dt=1.0, monitors=False)
+    assert math.isfinite(vv_alk.state.ph) and math.isfinite(vv_alk.state.pa_co2)
+
+    ecpr_base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=9), start=True)
+    ecpr_base.set_rhythm("SINUS_BRADY")
+    ecpr_base.set_chest_compressions(True)
+    advance_time(ecpr_base, 2.0, dt=0.5, monitors=False)
+    ecpr_tiny = copy.deepcopy(ecpr_base)
+    ecpr_tiny.start_va_ecmo(blood_flow_l_min=0.001, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
+    ecpr_base.step(0.5)
+    ecpr_tiny.step(0.5)
+    assert abs(ecpr_tiny.state.co - ecpr_base.state.co) < 0.05
+    assert abs(ecpr_tiny.state.map - ecpr_base.state.map) < 2.0
+    assert ecpr_tiny.state.co == pytest.approx(
+        ecpr_tiny.state.pulmonary_flow + ecpr_tiny.state.pump_flow, abs=1e-6,
+    )

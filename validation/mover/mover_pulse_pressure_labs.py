@@ -37,11 +37,10 @@ from validation.mover.mover_data import (
     utc_date,
     write_results,
 )
+from validation.mover.mover_data import (
+    sec_from as _sec_from,
+)
 from validation.vitaldb.vitaldb_replay import step_headless
-
-
-def _sec_from(ts: datetime, ref: datetime) -> float:
-    return (ts - ref).total_seconds()
 
 
 def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:

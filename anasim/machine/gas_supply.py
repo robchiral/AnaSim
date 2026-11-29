@@ -52,13 +52,14 @@ class GasSource:
     pipeline_connected: bool = True
     pipeline_pressure_psig: float = PIPELINE_NOMINAL_PSIG
     cylinder_valve_open: bool = False
-    cylinder_volume_l: float = 0.0
+    cylinder_volume_l: float = -1.0
     regulator_psig: float = CYLINDER_REGULATOR_PSIG
     last_flow_l_min: float = 0.0
     last_drive_flow_l_min: float = 0.0
+    last_available_fraction: float = 1.0
 
     def __post_init__(self) -> None:
-        if self.cylinder_volume_l <= 0.0:
+        if self.cylinder_volume_l < 0.0:
             self.cylinder_volume_l = self.cylinder_capacity_l
 
     @property
@@ -79,11 +80,6 @@ class GasSource:
         return self.cylinder_full_psig * (vol / max(1e-6, self.cylinder_capacity_l))
 
     @property
-    def cylinder_fraction(self) -> float:
-        """Remaining fraction of full E-cylinder gas volume, 0-1."""
-        return clamp01(self.cylinder_volume_l / max(1e-6, self.cylinder_capacity_l))
-
-    @property
     def regulated_cylinder_psig(self) -> float:
         """Downstream pressure supplied by the backup cylinder regulator (psig)."""
         if not self.cylinder_valve_open or self.cylinder_volume_l <= 0.0:
@@ -93,13 +89,17 @@ class GasSource:
     @property
     def supply_pressure_psig(self) -> float:
         """Manifold pressure feeding flowmeters and pneumatic subsystems (psig)."""
-        return max(self.effective_pipeline_psig, self.regulated_cylinder_psig)
+        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
+        if not self.cylinder_valve_open or self.cylinder_volume_l <= 0.0:
+            return pipe_p
+        cyl_p = min(self.regulator_psig, self.cylinder_pressure_psig)
+        return pipe_p if pipe_p >= cyl_p else cyl_p
 
     @property
     def active_source(self) -> str:
         """Currently supplying source: 'pipeline', 'cylinder', or 'none'."""
-        pipe_p = self.effective_pipeline_psig
-        cyl_p = self.regulated_cylinder_psig
+        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
+        cyl_p = min(self.regulator_psig, self.cylinder_pressure_psig) if (self.cylinder_valve_open and self.cylinder_volume_l > 0.0) else 0.0
         if pipe_p >= cyl_p and pipe_p > 1e-6:
             return "pipeline"
         if cyl_p > 1e-6:
@@ -152,7 +152,9 @@ class GasSource:
         return usable_l / rate
 
     def set_pipeline(self, connected: bool, pressure_psig: float | None = None) -> None:
-        conn = bool(connected)
+        if not isinstance(connected, bool):
+            raise ValueError(f"{self.gas} pipeline connected must be a boolean")
+        conn = connected
         if pressure_psig is not None:
             p = bounded_number(f"{self.gas} pipeline pressure", pressure_psig, 0.0, 100.0, unit="psig")
         else:
@@ -171,7 +173,9 @@ class GasSource:
         self.pipeline_connected = p > 0.0
 
     def set_cylinder_valve(self, open_: bool) -> None:
-        self.cylinder_valve_open = bool(open_)
+        if not isinstance(open_, bool):
+            raise ValueError(f"{self.gas} cylinder valve open_ must be a boolean")
+        self.cylinder_valve_open = open_
 
     def replace_cylinder(self, fraction: float = 1.0) -> None:
         frac = bounded_number(f"{self.gas} cylinder fraction", fraction, 0.0, 1.0)
@@ -179,20 +183,36 @@ class GasSource:
 
     def consume(self, dt: float, flow_l_min: float, drive_l_min: float = 0.0) -> tuple[float, float]:
         """Withdraw gas over dt seconds; return actually delivered (flow_l_min, drive_l_min)."""
-        flow = max(0.0, float(flow_l_min))
-        drive = max(0.0, float(drive_l_min))
+        flow = float(flow_l_min)
+        flow = flow if (flow > 0.0 and math.isfinite(flow)) else 0.0
+        drive = float(drive_l_min)
+        drive = drive if (drive > 0.0 and math.isfinite(drive)) else 0.0
         total = flow + drive
-        source = self.active_source
-        if source == "none":
+        pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
+        cyl_p = (
+            min(self.regulator_psig, self.cylinder_pressure_psig)
+            if (self.cylinder_valve_open and self.cylinder_volume_l > 0.0)
+            else 0.0
+        )
+        if pipe_p >= cyl_p and pipe_p > 1e-6:
+            source = "pipeline"
+            p = pipe_p
+        elif cyl_p > 1e-6:
+            source = "cylinder"
+            p = cyl_p
+        else:
             self.last_flow_l_min = 0.0
             self.last_drive_flow_l_min = 0.0
+            self.last_available_fraction = 0.0
             return 0.0, 0.0
-        scale = self.delivery_scale
-        if source == "pipeline" or dt <= 0.0 or total <= 1e-12:
+        avail = p >= FAILSAFE_CUTOFF_PSIG
+        scale = 1.0 if avail else math.sqrt(clamp01(p / FAILSAFE_CUTOFF_PSIG))
+        if source == "pipeline" or not math.isfinite(dt) or dt <= 0.0 or total <= 1e-12:
             deliv_flow = flow * scale
             deliv_drive = drive * scale
             self.last_flow_l_min = deliv_flow
             self.last_drive_flow_l_min = deliv_drive
+            self.last_available_fraction = 1.0 if avail else 0.0
             return deliv_flow, deliv_drive
         dt_min = dt / 60.0
         vol0 = self.cylinder_volume_l
@@ -200,6 +220,7 @@ class GasSource:
         v_cutoff = ref_vol * (FAILSAFE_CUTOFF_PSIG / max(1e-6, self.cylinder_full_psig))
         rem_min = dt_min
         vol = vol0
+        t_above = 0.0
         if vol > v_cutoff and rem_min > 0.0:
             t_above = min(rem_min, (vol - v_cutoff) / total)
             vol -= total * t_above
@@ -218,6 +239,7 @@ class GasSource:
         deliv_drive = drive * share
         self.last_flow_l_min = deliv_flow
         self.last_drive_flow_l_min = deliv_drive
+        self.last_available_fraction = clamp01(t_above / dt_min)
         return deliv_flow, deliv_drive
 
 
@@ -331,14 +353,23 @@ class GasSupplySystem:
         drive_demand_l_min: float = 0.0,
     ) -> tuple[float, float, float, float]:
         """Consume supplied gases over dt; return delivered (o2_fgf, o2_flush, air_fgf, n2o_fgf)."""
+        o2_fgf_f = float(o2_fgf)
+        o2_flush_f = float(o2_flush)
+        air_fgf_f = float(air_fgf)
+        n2o_fgf_f = float(n2o_fgf)
+        drive_f = float(drive_demand_l_min)
+        req_o2_fgf = max(0.0, o2_fgf_f) if math.isfinite(o2_fgf_f) else 0.0
+        req_o2_flush = max(0.0, o2_flush_f) if math.isfinite(o2_flush_f) else 0.0
+        req_air_fgf = max(0.0, air_fgf_f) if math.isfinite(air_fgf_f) else 0.0
+        req_n2o_fgf = max(0.0, n2o_fgf_f) if math.isfinite(n2o_fgf_f) else 0.0
+        req_drive = max(0.0, drive_f) if math.isfinite(drive_f) else 0.0
+
         drive_src, drive_ok = self.resolve_drive_gas()
-        drive_req = max(0.0, float(drive_demand_l_min)) if drive_ok and drive_src in ("o2", "air") else 0.0
+        drive_req = req_drive if drive_ok and drive_src in ("o2", "air") else 0.0
         o2_drive_req = drive_req if drive_src == "o2" else 0.0
         air_drive_req = drive_req if drive_src == "air" else 0.0
 
         o2_avail_before = self.o2.available
-        req_o2_fgf = max(0.0, float(o2_fgf))
-        req_o2_flush = max(0.0, float(o2_flush))
         o2_total_flow_req = req_o2_fgf + req_o2_flush
         deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, o2_drive_req)
         if o2_total_flow_req > 1e-12:
@@ -349,12 +380,15 @@ class GasSupplySystem:
             deliv_o2_fgf = 0.0
             deliv_o2_flush = 0.0
 
-        deliv_air_fgf, deliv_air_drive = self.air.consume(dt, max(0.0, float(air_fgf)), air_drive_req)
+        deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, air_drive_req)
 
-        # Oxygen-pressure fail-safe and 25% O2 hypoxic guard limit N2O delivery.
-        req_n2o = min(max(0.0, float(n2o_fgf)), 3.0 * deliv_o2_fgf) if o2_avail_before else 0.0
+        # Oxygen-pressure fail-safe and 25% O2 hypoxic guard limit N2O delivery
+        # over the exact fraction of dt spent above FAILSAFE_CUTOFF_PSIG.
+        o2_avail_frac = self.o2.last_available_fraction if o2_avail_before else 0.0
+        o2_fgf_while_avail = req_o2_fgf if o2_avail_frac > 0.0 else 0.0
+        req_n2o = min(req_n2o_fgf, 3.0 * o2_fgf_while_avail) * o2_avail_frac
         deliv_n2o_fgf, _ = self.n2o.consume(dt, req_n2o, 0.0)
 
-        self.last_drive_gas_source = drive_src if (drive_ok and drive_demand_l_min > 0.0) else "none"
+        self.last_drive_gas_source = drive_src if (drive_ok and req_drive > 0.0) else "none"
         self.last_drive_gas_l_min = deliv_o2_drive + deliv_air_drive
         return deliv_o2_fgf, deliv_o2_flush, deliv_air_fgf, deliv_n2o_fgf

@@ -155,3 +155,20 @@ def test_invalid_or_unsolvable_chemistry_is_rejected():
         model.solve_ph(pco2_mmhg=40.0, oxygen_saturation=0.98, buffer_base_meq_l=0.0)
     severe = model.solve_ph(pco2_mmhg=120.0, oxygen_saturation=0.50, buffer_base_meq_l=5.0)
     assert 5.0 <= severe.ph < 6.0
+
+
+@pytest.mark.clinical
+def test_refsum_1997_extreme_acidemia_bohr_saturation():
+    """Refsum 1997 (human n=4, 37 C): alkaline Bohr shift saturates near pH 6.4
+    (P50 ~70 torr at pH 6.16-6.30) rather than extrapolating unboundedly below pH 6.4."""
+    from anasim.physiology.blood_gas_math import acid_base_p50
+
+    p50_74 = acid_base_p50(7.40, 40.0, 37.0)
+    p50_68 = acid_base_p50(6.80, 40.0, 37.0)
+    p50_63 = acid_base_p50(6.30, 30.0, 37.0)
+    p50_616 = acid_base_p50(6.165, 90.0, 37.0)
+    p50_59 = acid_base_p50(5.90, 90.0, 37.0)
+    assert p50_74 < p50_68 < p50_63
+    assert 50.0 <= p50_63 <= 75.0
+    assert 60.0 <= p50_616 <= 75.0
+    assert p50_59 == pytest.approx(p50_616, abs=1e-9)

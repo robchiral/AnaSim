@@ -26,6 +26,8 @@ class AirwaySensor:
 
     def step(self, dt: float, paw: float, volume: float, volume_change: float) -> tuple[float, float, float]:
         """Filter pressure, interval-mean flow, and a volume ramp with the same gas movement."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            return self.reading
         tau_s = self.tau_s
         key = (dt, tau_s)
         if key != self._last_key:

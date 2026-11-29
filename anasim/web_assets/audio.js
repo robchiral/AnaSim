@@ -218,21 +218,29 @@ export class MonitorAudio {
   }
 
   syncControls(now = performance.now()) {
-    this.toggle.setAttribute("aria-pressed", String(this.enabled));
+    const enabledStr = String(this.enabled);
     const soundLabel = this.enabled ? "Mute sound" : "Enable sound";
-    this.toggle.setAttribute("aria-label", soundLabel);
-    this.toggle.title = this.toggle.disabled ? "Sound is unavailable in this browser." : soundLabel;
+    const toggleTitle = this.toggle.disabled ? "Sound is unavailable in this browser." : soundLabel;
     const remaining = Math.max(0, Math.ceil((this.silencedUntil - now) / 1000));
-    this.silence.hidden = !this.playing(now) || Number(this.sliders.alarm.value) === 0 ||
+    const silenceHidden = !this.playing(now) || Number(this.sliders.alarm.value) === 0 ||
       !Object.keys(this.snapshot.alarms).length;
-    this.silence.setAttribute("aria-pressed", String(remaining > 0));
+    const silencedStr = String(remaining > 0);
     const countdown = minutesSeconds(remaining);
-    this.countdown.hidden = remaining === 0;
-    setText(this.countdown, remaining ? countdown : "");
+    const countdownHidden = remaining === 0;
     const alarmLabel = remaining ? `Resume alarms (${countdown} remaining)` : "Silence alarms for 2 minutes";
+    const uiKey = `${enabledStr}|${toggleTitle}|${silenceHidden}|${silencedStr}|${countdown}|${alarmLabel}`;
+    if (uiKey === this._lastControlsKey) return;
+    this._lastControlsKey = uiKey;
+    this.toggle.setAttribute("aria-pressed", enabledStr);
+    this.toggle.setAttribute("aria-label", soundLabel);
+    this.toggle.title = toggleTitle;
+    this.silence.hidden = silenceHidden;
+    this.silence.setAttribute("aria-pressed", silencedStr);
+    this.countdown.hidden = countdownHidden;
+    setText(this.countdown, remaining ? countdown : "");
     this.silence.setAttribute("aria-label", alarmLabel);
     this.silence.title = alarmLabel;
-    if (this.banner) this.banner.dataset.silenced = remaining > 0 ? "true" : "false";
+    if (this.banner) this.banner.dataset.silenced = silencedStr;
   }
 
   tone(channel, frequency, time, duration) {

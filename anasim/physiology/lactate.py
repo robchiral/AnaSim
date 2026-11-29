@@ -16,7 +16,7 @@ isomer; the fluid balance model handles D-lactate and the other ions.
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import advance_arterial_lag, clamp, clamp01
 
 from .blood_chemistry import MOLAR_GAS_VOLUME_STPD_L_MMOL
 
@@ -85,14 +85,17 @@ class LactateModel:
     @property
     def arterial_concentration(self) -> float:
         """Arterial-sample lactate, mmol/L; frozen during zero-flow arrest and lags tissue/venous accumulation during low flow."""
-        if self._circulation >= 0.99:
-            return self.concentration
         return self._arterial_conc
 
     @property
     def excess_endogenous_mmol_l(self) -> float:
         """Endogenous lactate concentration above resting baseline, mmol/L."""
         return max(0.0, (self.endogenous_mmol - self._resting_pool_mmol) / max(1e-6, self.volume_l))
+
+    @property
+    def total_organic_lactate_meq_l(self) -> float:
+        """Excess endogenous plus un-metabolized infused L-lactate concentration, mEq/L."""
+        return self.excess_endogenous_mmol_l + max(0.0, self.infused_mmol) / max(1e-6, self.volume_l)
 
     def reset(self, *, delivered_mmol: float = 0.0) -> None:
         """Reset lactate pools and cumulative acid load back to resting baseline."""
@@ -109,10 +112,7 @@ class LactateModel:
 
     def sync_circulation(self, circulation: float) -> None:
         """Update circulation state immediately (e.g. arrest or ECMO/CPB transition while paused)."""
-        circ = clamp01(circulation)
-        if self._circulation >= 0.99 and circ < 0.99:
-            self._arterial_conc = self.concentration
-        self._circulation = circ
+        self._circulation = clamp01(circulation)
 
     def sync_volume_and_infusion(
         self, volume_l: float, lost_plasma_l: float, infused_lactate_mmol: float,
@@ -122,11 +122,15 @@ class LactateModel:
         infused = max(0.0, float(infused_lactate_mmol) - self._delivered_mmol)
         self._delivered_mmol = max(self._delivered_mmol, float(infused_lactate_mmol))
         if infused > 0.0:
+            c_before = self.concentration
             self.infused_mmol += infused
-            if self._circulation >= 0.99:
-                self._arterial_conc = self.concentration
+            self._arterial_conc = max(
+                0.0,
+                self._arterial_conc + self._circulation * (self.concentration - c_before),
+            )
 
     def update_fluid_volume(self, volume_l: float, lost_plasma_l: float) -> None:
+        c_before = self.concentration
         remaining = 1.0 - lost_plasma_l / self.volume_l
         self.endogenous_mmol *= remaining
         self.infused_mmol *= remaining
@@ -135,8 +139,10 @@ class LactateModel:
         self.volume_l = volume_l
         self.km_mmol = CLEARANCE_KM_MMOL_L * volume_l
         self.resting_mmol = self._resting_conc * volume_l
-        if self._circulation >= 0.99:
-            self._arterial_conc = self.concentration
+        self._arterial_conc = max(
+            0.0,
+            self._arterial_conc + self._circulation * (self.concentration - c_before),
+        )
 
     @property
     def base_removed_mmol(self) -> float:
@@ -174,19 +180,22 @@ class LactateModel:
             infused_lactate_mmol: Cumulative L-lactate delivered in IV fluids.
             convulsion_intensity: Active skeletal-muscle convulsion intensity, 0-1.
             mh_severity: Active malignant hyperthermia severity, 0-1.
+            extra_rate_mmol_kg_min: Additional non-hypoxic lactate generation rate (mmol/kg/min).
             circulation: Systemic perfusion fraction (0-1) governing arterial wash-in.
-            temp_c: Core temperature (°C) scaling enzymatic hepatic/extrahepatic clearance.
+            temp_c: Core temperature (°C) scaling basal production and enzymatic clearance (Q10 = 2).
         """
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
+            self.last_cleared_infused_mmol = 0.0
+            return 0.0
+        minutes = dt / 60.0
+        if minutes <= 0.0:
             self.last_cleared_infused_mmol = 0.0
             return 0.0
         circ = clamp01(circulation)
-        if self._circulation >= 0.99 and circ < 0.99:
-            self._arterial_conc = self.concentration
         self._circulation = circ
+        c_before = self.concentration
         infused = max(0.0, infused_lactate_mmol - self._delivered_mmol)
         self._delivered_mmol = infused_lactate_mmol
-        minutes = dt / 60.0
         temp_q10 = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
         basal_now = self.basal_mmol_min * temp_q10
         if epinephrine_ng_ml > 0.0:
@@ -223,7 +232,9 @@ class LactateModel:
         )
         supply = clamp01(supply_fraction)
         extrahepatic = (1.0 - HEPATIC_SHARE) * clamp01(supply / 0.15)
-        capacity = self.vmax_mmol_min * temp_q10 * (extrahepatic + HEPATIC_SHARE * self.hepatic_function * supply)
+        # Scale hepatic and extrahepatic clearance symmetrically with systemic perfusion
+        # so low-flow states neither over-clear resting lactate nor create a hidden acid sink.
+        capacity = self.vmax_mmol_min * temp_q10 * (extrahepatic + HEPATIC_SHARE * self.hepatic_function * supply) * circ
         endogenous_source = aerobic + anaerobic / minutes + seizure_rate + mh_rate + extra_rate
         infused_source = infused / minutes
         total = self.endogenous_mmol + self.infused_mmol
@@ -250,6 +261,8 @@ class LactateModel:
         excess_after = max(0.0, self.endogenous_mmol - self._resting_pool_mmol)
         removed = (excess_after - excess_before) - cleared_infused
         self._base_removed_mmol += removed
-        if 0.0 < circ < 0.99:
-            self._arterial_conc += (self.concentration - self._arterial_conc) * -math.expm1(-dt * circ / 20.0)
+        self._arterial_conc = max(
+            0.0,
+            advance_arterial_lag(self._arterial_conc, c_before, self.concentration, dt, circ, 20.0),
+        )
         return removed

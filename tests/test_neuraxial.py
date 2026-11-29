@@ -275,7 +275,7 @@ def test_epidural_csht_repeat_bolus_potency_cap_and_hr_teardown(engine_factory, 
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
     eng.place_epidural(True)
 
-    # 1. Clinical epidural concentration caps reject >0.5% bupi/ropi and >2.0% lido, accept 0.5% and 2.0%.
+    # 1. Clinical epidural concentration caps reject >0.5% bupi/ropi and >2.0% lido and accept 0.5% bupi.
     with pytest.raises(ValueError, match="epidural concentration"):
         eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.75)
     with pytest.raises(ValueError, match="epidural concentration"):
@@ -288,7 +288,7 @@ def test_epidural_csht_repeat_bolus_potency_cap_and_hr_teardown(engine_factory, 
     csht = eng.get_predicted_csht("bupivacaine")
     assert csht > 5.0
 
-    # 2. Repeat bolus with higher concentration produces stronger motor/sensory block than dilute top-up.
+    # 2. Repeat bolus with higher concentration produces stronger motor block than a dilute top-up.
     hi = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
     lo = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
     for e, conc in ((hi, 0.5), (lo, 0.1)):
@@ -309,3 +309,46 @@ def test_epidural_csht_repeat_bolus_potency_cap_and_hr_teardown(engine_factory, 
     hs.stop_neuraxial()
     assert hs.hemo._neuraxial_hr_effect == 0.0
     assert hs.hemo._neuraxial_svr_factor == 1.0
+    # Paused stop_neuraxial syncs BIS cortical history without 20 s snap-back on resume.
+    bis_paused = hs.state.bis
+    hs.start()
+    advance_time(hs, 2.0, dt=0.1, monitors=False)
+    assert hs.state.bis >= bis_paused - 2.0
+
+    # _spinal_weight is continuous at _epidural_level -> 0+ even when 0 < _spinal_level < 0.5.
+    hs.neuraxial._spinal_level = 0.25
+    hs.neuraxial._epidural_level = 0.0
+    w0 = hs.neuraxial._spinal_weight
+    hs.neuraxial._epidural_level = 1e-6
+    assert abs(hs.neuraxial._spinal_weight - w0) < 1e-4
+
+
+@pytest.mark.clinical
+def test_spinal_baricity_covariates_schnider_1996_and_norris_1990(engine_factory, advance_time):
+    """Hyperbaric spinal is height/weight-agnostic (Norris 1990), whereas isobaric/plain spinal
+    spread falls with greater height and rises with greater weight (Schnider 1996)."""
+    short_heavy = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
+        start=True, height=155.0, weight=95.0, sex="female",
+    )
+    tall_light = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
+        start=True, height=195.0, weight=70.0, sex="male",
+    )
+    for e in (short_heavy, tall_light):
+        e.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="isobaric")
+        advance_time(e, 900.0, dt=2.0, monitors=False)
+    assert short_heavy.neuraxial.sensory_level > tall_light.neuraxial.sensory_level + 3.0
+
+    h_short = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
+        start=True, height=155.0, weight=95.0, sex="female",
+    )
+    h_tall = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
+        start=True, height=195.0, weight=70.0, sex="male",
+    )
+    for e in (h_short, h_tall):
+        e.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="hyperbaric")
+        advance_time(e, 900.0, dt=2.0, monitors=False)
+    assert abs(h_short.neuraxial.sensory_level - h_tall.neuraxial.sensory_level) < 0.25

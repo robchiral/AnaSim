@@ -783,6 +783,10 @@ def write_results(
     return md_path, json_path
 
 
+def sec_from(ts: datetime, ref: datetime) -> float:
+    return (ts - ref).total_seconds()
+
+
 def utc_date() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
 

@@ -135,7 +135,7 @@ def test_long_opioid_infusions_follow_separate_respiratory_endpoints(
 
 @pytest.mark.parametrize("propofol", [False, True])
 def test_atropine_dose_response_awake_and_during_propofol(engine_factory, advance_time, propofol):
-    """Horiguchi 2002: atropine 5 mcg/kg every 2 min, HR and mBP read 2 min after each dose.
+    """Horiguchi and Nishikawa 2002: atropine 5 mcg/kg every 2 min, HR and mBP read 2 min after each dose.
 
     At 10 mcg/kg HR rose 28 ± 13 bpm awake and 9 ± 6 bpm with propofol
     10 mg/kg/h and N2O, while mBP stayed near baseline (91 ± 15 to 94 ± 17 mmHg
@@ -236,8 +236,9 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
 
 @pytest.mark.clinical
 def test_ephedrine_raises_pressure_and_preserves_output(engine_factory, advance_time):
-    """Meng 2011 under TIVA, at peak MAP: ephedrine raises MAP 15-30 mmHg and HR 0-10 bpm
-    while preserving CO; phenylephrine 100 mcg raises MAP 15-25 mmHg with reflex bradycardia.
+    """Bolus pressors under TIVA (calibrated to Meng 2011): ephedrine 0.1 mg/kg raises MAP
+    (bounded to 15-30 mmHg here) and HR (0-10 bpm) while preserving CO; phenylephrine 100 mcg
+    raises MAP (15-25 mmHg) with reflex bradycardia.
 
     The 30-min washout checks have no matched single-bolus data.
     """
@@ -373,6 +374,45 @@ def test_ephedrine_preserves_pressure_during_induction(engine_factory, advance_t
     assert arms["phenyl"][2] < arms["ephedrine"][2]
 
 
+@pytest.mark.clinical
+def test_uemura_2023_ephedrine_5min_response_is_age_invariant_under_volatile_ga(engine_factory, advance_time):
+    """Uemura 2023 (n=75 across ages 45-64, 65-74, >=75 yr, desflurane + remifentanil GA,
+    replayed here with matched-MAC sevoflurane + remifentanil): 0.1 mg/kg IV ephedrine
+    produced age-invariant 5-min rises in MAP (+8.34 mmHg, group SD 9-11), CO (+7.43%,
+    SD 8-11%), HR (+3.79 bpm), and SV (+3.49%).
+    """
+    deltas = {}
+    for age in (55, 70, 80):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=620.0),
+            start=True, age=age, weight=62.0, height=162.0, sex="female",
+            baseline_hr=70.0, baseline_map=95.0,
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.45, peep=5.0, ie="1:2")
+        eng.set_vent_power(True)
+        eng.set_fgf(1.5, 2.5)
+        eng.set_vaporizer(1.3)
+        eng.set_drug_rate("remi", 0.21)
+        advance_time(eng, 900.0, dt=1.0, monitors=False)
+        m0, h0, co0, sv0 = eng.state.map, eng.state.hr, eng.state.co, eng.state.sv
+        eng.give_drug_bolus("ephedrine", 0.1 * 62.0)
+        advance_time(eng, 300.0, dt=1.0, monitors=False)
+        deltas[age] = (
+            eng.state.map - m0,
+            eng.state.co / co0 - 1.0,
+            eng.state.hr - h0,
+            eng.state.sv / sv0 - 1.0,
+        )
+    for age, (dmap, dco, dhr, dsv) in deltas.items():
+        assert 4.0 <= dmap <= 18.0, f"age {age} dMAP={dmap}"
+        assert 0.03 <= dco <= 0.18, f"age {age} dCO={dco}"
+        assert 1.5 <= dhr <= 9.0, f"age {age} dHR={dhr}"
+        assert 0.005 <= dsv <= 0.10, f"age {age} dSV={dsv}"
+    assert abs(deltas[80][0] - deltas[55][0]) < 3.0
+    assert abs(deltas[80][1] - deltas[55][1]) < 0.03
+
+
 def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
     """Calibrated IV tolerance, with Persky 2004 tolerance timing, limits repeated doses."""
     final_pressures = []
@@ -405,7 +445,7 @@ def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
 
 
 def test_succinylcholine_paralysis_and_sugammadex_independence(engine_factory, advance_time):
-    """Kopman 2003 / Dhonneur 1999 / Martyn 2006: profound short block without hypnosis.
+    """Kopman 2003 / Dhonneur 1999 / Martyn and Richtsfeld 2006: profound short block without hypnosis.
 
     Phase I block depresses T1 without TOF fade while transiently raising serum
     potassium ~0.4-0.5 mmol/L, and sugammadex leaves recovery unchanged.

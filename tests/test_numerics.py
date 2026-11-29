@@ -57,11 +57,14 @@ def test_expm_matches_scipy_across_scales_and_pk_matrices():
             ref = scipy_expm(mat)
             np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-13)
 
-    # Stiff augmented 3x3 arterial transducer system and singular ZOH PK blocks.
-    omega = 2.0 * math.pi * 20.0
-    art = np.array([[0.0, 1.0, 0.0], [-omega * omega, -0.4 * omega, omega * omega], [0.0, 0.0, 0.0]])
-    for dt in (0.005, 0.05, 1.0):
-        np.testing.assert_allclose(expm(art * dt), scipy_expm(art * dt), rtol=1e-11, atol=1e-11)
+    # Stiff augmented 3x3 arterial transducer systems and poorly scaled oscillators.
+    for freq, zeta in ((20.0, 0.2), (50.0, 0.5)):
+        omega = 2.0 * math.pi * freq
+        art = np.array([[0.0, 1.0, 0.0], [-omega * omega, -2.0 * zeta * omega, omega * omega], [0.0, 0.0, 0.0]])
+        for dt in (0.005, 0.05, 1.0):
+            np.testing.assert_allclose(expm(art * dt), scipy_expm(art * dt), rtol=1e-11, atol=1e-11)
+    poorly_scaled = np.array([[0.0, 1e-4], [-1e8, -20.0]])
+    np.testing.assert_allclose(expm(poorly_scaled), scipy_expm(poorly_scaled), rtol=1e-11, atol=1e-11)
 
     patient = Patient(age=45.0, weight=75.0, height=175.0, sex="male")
     for model in (

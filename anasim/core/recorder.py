@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, TextIO
 
 from anasim.patient.domain import finite_number
 
+from .constants import MIN_DT_S
 from .state import SimulationState
 
 if TYPE_CHECKING:
@@ -33,16 +34,21 @@ class RecordingError(RuntimeError):
 class DataRecorder:
     """Write SimulationState rows to CSV at a fixed sample interval."""
 
-    def __init__(self, output_dir: str = ".", sample_interval_sec: float = 1.0):
-        self.output_dir = output_dir
+    def __init__(self, output_dir: str | os.PathLike[str] = ".", sample_interval_sec: float = 1.0):
+        if not isinstance(output_dir, (str, os.PathLike)):
+            raise ValueError("output_dir must be a path string")
+        output_dir_str = os.fspath(output_dir)
+        if not isinstance(output_dir_str, str):
+            raise ValueError("output_dir must be a path string")
+        interval = finite_number("sample_interval_sec", sample_interval_sec)
+        if interval < 0.0 or (0.0 < interval < MIN_DT_S):
+            raise ValueError(f"sample_interval_sec must be 0 or at least {MIN_DT_S:g} s")
+        self.output_dir = output_dir_str
         self.filename = f"anasim_log_{time.time_ns()}.csv"
-        self.file_path = str(Path(output_dir) / self.filename)
+        self.file_path = str(Path(output_dir_str) / self.filename)
         self.file: TextIO | None = None
         self.writer: Writer | None = None
         self.is_recording = False
-        interval = finite_number("sample_interval_sec", sample_interval_sec)
-        if interval < 0.0:
-            raise ValueError("sample_interval_sec must not be negative")
         self.sample_interval_sec = interval
         self._next_sample_time: float | None = None
         self._last_logged_time: float | None = None
@@ -126,9 +132,13 @@ class DataRecorder:
         else:
             # Keep the original schedule when a step crosses a sample deadline.
             # Skip missed deadlines rather than inventing historical state rows.
-            intervals = math.floor((state.time + tolerance - self._next_sample_time) / self.sample_interval_sec) + 1
-            if intervals > 0:
-                self._next_sample_time += intervals * self.sample_interval_sec
+            ratio = (state.time + tolerance - self._next_sample_time) / self.sample_interval_sec
+            if not math.isfinite(ratio):
+                self._next_sample_time = state.time + self.sample_interval_sec
+            else:
+                intervals = math.floor(ratio) + 1
+                if intervals > 0:
+                    self._next_sample_time += intervals * self.sample_interval_sec
 
     def stop(self):
         file = self.file

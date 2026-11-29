@@ -8,7 +8,7 @@ Grounded in:
   is 1-2 mg/kg IV (maximum cumulative dose 7 mg/kg; excess paradoxically
   oxidizes hemoglobin; transient false SpO2 dip noted in 5 patients), clearing
   MetHb to <= 2% in 0.33-36.2 h vs 15-36 h untreated.
-- Barker et al. 1989 (Anesthesiology 70:112-117; n=5 dogs): two-wavelength
+- Barker 1989 (Anesthesiology 70:112-117; n=5 dogs): two-wavelength
   pulse oximetry optical bias plateauing near 85% (82-86%) at MetHb >= 30-35%
   despite normal PaO2, with linearly falling fractional SaO2 = FSaO2 * (1 - MetHb).
 """
@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import advance_arterial_lag, clamp, clamp01, hill_function
+from anasim.patient.domain import finite_number
 
 METHEMOGLOBIN_AGENTS = ("benzocaine", "prilocaine", "lidocaine")
 
@@ -48,6 +49,7 @@ class MethemoglobinModel:
         self.weight_kg = max(1.0, float(weight_kg))
         self.methb_fraction = 0.0  # 0.0 at rest (zero perturbation unless triggered); up to 0.85
         self._arterial_methb = 0.0
+        self._last_central_methb = 0.0
         self._circulation = 1.0
         self.oxidizer_load = 0.0
         self._depot_tau_s = 1800.0
@@ -64,33 +66,20 @@ class MethemoglobinModel:
     @property
     def arterial_methb_fraction(self) -> float:
         """Arterial-sample MetHb fraction (0-0.85); frozen during zero-flow arrest."""
-        if self._circulation >= 0.99:
-            return self.methb_fraction
         return self._arterial_methb
 
     @property
     def cumulative_mb_mg_kg(self) -> float:
         return self.cumulative_mb_mg / self.weight_kg
 
-    @property
-    def p50_scale(self) -> float:
-        """Leftward ODC shift factor from Fe3+ heme allostery (1.0 at 0% MetHb)."""
-        if self.methb_fraction <= 0.0:
-            return 1.0
-        return 1.0 - 0.55 * clamp(self.methb_fraction, 0.0, 0.70)
-
-    @property
-    def arterial_p50_scale(self) -> float:
-        m = self.arterial_methb_fraction
-        if m <= 0.0:
-            return 1.0
-        return 1.0 - 0.55 * clamp(m, 0.0, 0.70)
-
     def reset(self) -> None:
         self.methb_fraction = 0.0
         self._arterial_methb = 0.0
+        self._last_central_methb = 0.0
         self._circulation = 1.0
         self.oxidizer_load = 0.0
+        self._depot_tau_s = 1800.0
+        self._conv_rate_per_min = 0.090
         self.trigger_agent = "none"
         self.cumulative_mb_mg = 0.0
         self.mb_optical_dip = 0.0
@@ -112,49 +101,64 @@ class MethemoglobinModel:
             raise ValueError(
                 f"Unsupported methemoglobinemia agent {agent!r}; choose benzocaine, prilocaine, or lidocaine"
             )
-        sev = clamp(float(severity), 0.1, 2.5)
+        sev = clamp(finite_number("severity", severity), 0.1, 2.5)
         base_load, tau_s, conv_rate = _AGENT_PARAMS[agent_norm]
         self.trigger_agent = agent_norm
-        self._depot_tau_s = tau_s
-        self._conv_rate_per_min = conv_rate
         if initial_fraction is not None:
-            frac = clamp(float(initial_fraction), 0.0, 0.80)
+            frac = clamp(finite_number("initial_fraction", initial_fraction), 0.0, 0.80)
+            if self.oxidizer_load <= 0.0:
+                self._depot_tau_s = tau_s
+                self._conv_rate_per_min = conv_rate
+            prev_central = self.methb_fraction
             self.methb_fraction = max(self.methb_fraction, frac)
-            if self._circulation >= 0.99:
-                self._arterial_methb = self.methb_fraction
+            delta = self.methb_fraction - prev_central
+            if delta > 0.0:
+                self._arterial_methb = clamp(
+                    self._arterial_methb + delta * self._circulation, 0.0, 0.85,
+                )
+            self._last_central_methb = self.methb_fraction
         else:
-            # Add mucosal/systemic oxidizer depot; onset builds rapidly over 10-25 min.
-            self.oxidizer_load = clamp(self.oxidizer_load + base_load * sev, 0.0, 1.8)
+            # Add mucosal/systemic oxidizer depot; preserve existing load kinetics via load-weighting.
+            added_load = base_load * sev
+            old_load = self.oxidizer_load
+            new_load = clamp(old_load + added_load, 0.0, 1.8)
+            if old_load > 1e-6 and added_load > 0.0:
+                total_w = old_load + added_load
+                self._depot_tau_s = (old_load * self._depot_tau_s + added_load * tau_s) / total_w
+                self._conv_rate_per_min = (old_load * self._conv_rate_per_min + added_load * conv_rate) / total_w
+            else:
+                self._depot_tau_s = tau_s
+                self._conv_rate_per_min = conv_rate
+            self.oxidizer_load = new_load
             # Immediate small mucosal absorption seed for topical benzocaine spray (perfusing only).
             if agent_norm == "benzocaine" and self._circulation > 0.0:
+                prev_central = self.methb_fraction
                 self.methb_fraction = clamp(
                     self.methb_fraction + 0.04 * sev * self._circulation, 0.0, 0.85,
                 )
-                if self._circulation >= 0.99:
-                    self._arterial_methb = self.methb_fraction
+                delta = self.methb_fraction - prev_central
+                self._arterial_methb = clamp(
+                    self._arterial_methb + delta * self._circulation, 0.0, 0.85,
+                )
+                self._last_central_methb = self.methb_fraction
 
     def record_methylene_blue_dose(self, dose_mg: float, *, circulation: float | None = None) -> None:
         """Record IV methylene blue dose for cumulative toxicity tracking and optical dip."""
-        if dose_mg <= 0.0:
+        dose_val = finite_number("methylene blue dose", dose_mg)
+        if dose_val <= 0.0:
             return
-        self.cumulative_mb_mg += dose_mg
+        self.cumulative_mb_mg += dose_val
         # Guay 2009: IV methylene blue dye causes a brief (~2-4 min) false SpO2 dip.
         circ = self._circulation if circulation is None else clamp01(circulation)
-        dose_mg_kg = dose_mg / self.weight_kg
+        dose_mg_kg = dose_val / self.weight_kg
         dip_add = 5.0 * clamp(dose_mg_kg / 1.5, 0.2, 2.0)
-        if circ <= 0.02:
-            self._pending_mb_optical_dip = clamp(self._pending_mb_optical_dip + dip_add, 0.0, 12.0)
-        else:
-            self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 12.0)
-            self._pending_mb_optical_dip = clamp(
-                self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 12.0,
-            )
+        self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 12.0)
+        self._pending_mb_optical_dip = clamp(
+            self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 12.0,
+        )
 
     def sync_circulation(self, circulation: float) -> None:
-        new_circ = clamp01(circulation)
-        if self._circulation >= 0.99 and new_circ < 0.99:
-            self._arterial_methb = self.methb_fraction
-        self._circulation = new_circ
+        self._circulation = clamp01(circulation)
 
     def step(
         self,
@@ -165,19 +169,21 @@ class MethemoglobinModel:
     ) -> None:
         """Advance methemoglobin oxidation, endogenous reduction, and methylene blue rescue."""
         self.sync_circulation(circulation)
+        if not math.isfinite(dt) or dt <= 0.0:
+            return
         if (
-            dt <= 0.0
-            or (
-                self.methb_fraction <= 0.0
-                and self.oxidizer_load <= 0.0
-                and self.mb_optical_dip <= 0.0
-                and self._pending_mb_optical_dip <= 0.0
-                and self.cumulative_mb_mg_kg <= MAX_METHYLENE_BLUE_MG_KG
-            )
+            self.methb_fraction <= 0.0
+            and self._arterial_methb <= 0.0
+            and self.oxidizer_load <= 0.0
+            and self.mb_optical_dip <= 0.0
+            and self._pending_mb_optical_dip <= 0.0
+            and self.cumulative_mb_mg_kg <= MAX_METHYLENE_BLUE_MG_KG
         ):
+            self._last_central_methb = 0.0
             return
         circ = self._circulation
         dt_min = dt / 60.0
+        central_before = self._last_central_methb
         # Optical dye bolus flushes in with circulation and clears from central arterial pass (~90 s tau).
         if self._pending_mb_optical_dip > 0.0 and circ > 0.0:
             flush = self._pending_mb_optical_dip * -math.expm1(-dt * circ / 15.0)
@@ -198,11 +204,12 @@ class MethemoglobinModel:
             self.oxidizer_load *= math.exp(-dt * circ / self._depot_tau_s)
             if self.oxidizer_load < 1e-4:
                 self.oxidizer_load = 0.0
-        # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009).
+        # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009),
+        # ramping smoothly above 0.2 mcg/mL without a step cliff.
         excess_mb_mg_kg = max(0.0, self.cumulative_mb_mg_kg - MAX_METHYLENE_BLUE_MG_KG)
         if excess_mb_mg_kg > 0.0 and methylene_blue_ce > 0.2:
             oxidation_rate += 0.004 * clamp(excess_mb_mg_kg / 3.0, 0.0, 2.0) * hill_function(
-                methylene_blue_ce, 1.0, 1.5,
+                methylene_blue_ce - 0.2, 0.8, 1.5,
             ) * circ
 
         # Smoothly taper NADPH-reductase benefit as cumulative dose exceeds the 7 mg/kg ceiling.
@@ -214,7 +221,7 @@ class MethemoglobinModel:
             if methylene_blue_ce > 0.0 and reductase_keep > 0.0
             else 0.0
         )
-        reduction_rate = _ENDOGENOUS_REDUCTASE_PER_MIN + mb_red * max(0.15, circ)
+        reduction_rate = _ENDOGENOUS_REDUCTASE_PER_MIN + mb_red * circ
 
         # Exact linear step for dm/dt = oxidation_rate * (0.85 - m) - reduction_rate * m.
         max_m = 0.85
@@ -230,9 +237,11 @@ class MethemoglobinModel:
             self.methb_fraction = 0.0
             self.trigger_agent = "none"
 
-        if circ >= 0.99:
-            self._arterial_methb = self.methb_fraction
-        elif circ > 0.0:
-            self._arterial_methb += (self.methb_fraction - self._arterial_methb) * -math.expm1(
-                -dt * circ / 20.0,
-            )
+        self._arterial_methb = clamp(
+            advance_arterial_lag(
+                self._arterial_methb, central_before, self.methb_fraction, dt, circ, 20.0,
+            ),
+            0.0,
+            max_m,
+        )
+        self._last_central_methb = self.methb_fraction

@@ -57,6 +57,54 @@ _PADE13_B = (
 _EPS = 2.220446049250313e-16
 
 
+def _build_eye_cache() -> dict[int, np.ndarray]:
+    cache: dict[int, np.ndarray] = {}
+    for size in range(1, 10):
+        mat = np.eye(size, dtype=float)
+        mat.flags.writeable = False
+        cache[size] = mat
+    return cache
+
+
+_EYE_CACHE = _build_eye_cache()
+
+
+def _norm1(mat: np.ndarray) -> float:
+    return float(np.abs(mat).sum(axis=0).max())
+
+
+def _balance_pow2(arr: np.ndarray, max_sweeps: int = 8) -> tuple[np.ndarray, list[int]]:
+    """Apply exact power-of-2 Osborne diagonal similarity scaling D^-1 A D to reduce ||A||_1."""
+    n = arr.shape[0]
+    b = arr.copy()
+    exps = [0] * n
+    for _ in range(max_sweeps):
+        converged = True
+        for i in range(n):
+            diag_abs = abs(float(b[i, i]))
+            col_sum = float(np.sum(np.abs(b[:, i]))) - diag_abs
+            row_sum = float(np.sum(np.abs(b[i, :]))) - diag_abs
+            if col_sum == 0.0 or row_sum == 0.0:
+                continue
+            k = round(0.5 * math.log2(row_sum / col_sum))
+            if k == 0:
+                continue
+            new_exp = max(-200, min(200, exps[i] + k))
+            k = new_exp - exps[i]
+            if k == 0:
+                continue
+            f = math.ldexp(1.0, k)
+            inv_f = math.ldexp(1.0, -k)
+            if (col_sum * f + row_sum * inv_f) < 0.95 * (col_sum + row_sum):
+                b[i, :] *= inv_f
+                b[:, i] *= f
+                exps[i] = new_exp
+                converged = False
+        if converged:
+            break
+    return b, exps
+
+
 def expm(a: np.ndarray) -> np.ndarray:
     """Compute the matrix exponential of a real square 2D array via scaling and squaring Pade [13/13]."""
     arr = np.asarray(a, dtype=float)
@@ -71,23 +119,37 @@ def expm(a: np.ndarray) -> np.ndarray:
             raise ValueError("expm input contains non-finite values")
         return np.array([[math.inf if val >= 709.782712893384 else math.exp(val)]], dtype=float)
 
-    norm1 = float(np.linalg.norm(arr, 1))
+    norm1 = _norm1(arr)
     if norm1 == 0.0:
         return np.eye(n, dtype=float)
     if not math.isfinite(norm1):
         raise ValueError("expm input contains non-finite values")
 
     diag = np.diagonal(arr)
-    if np.count_nonzero(arr - np.diag(diag)) == 0:
+    if np.count_nonzero(arr) == np.count_nonzero(diag):
         return np.diag(np.where(diag >= 709.782712893384, math.inf, np.exp(np.minimum(diag, 709.782712893383))))
+
+    # Balance poorly scaled high-norm matrices with exact power-of-2 similarity D^-1 A D so
+    # fewer squarings are needed and V - U stays well conditioned without rounding error.
+    bal_exps: list[int] | None = None
+    if norm1 > _PADE13_THETA:
+        bal, exps = _balance_pow2(arr)
+        bal_norm1 = _norm1(bal)
+        if bal_norm1 < 0.5 * norm1 and any(e != 0 for e in exps):
+            arr = bal
+            norm1 = bal_norm1
+            bal_exps = exps
 
     # Trace shift A -> A - mu*I reduces norm and cancellation on dissipative systems (Higham 2005).
     # Skip the shift when |mu| or ||A - mu*I||_1 is large enough that exp(mu) or exp(A - mu*I)
     # could overflow/underflow into 0*inf = NaN on stiff dissipative systems.
-    eye = np.eye(n, dtype=float)
+    eye = _EYE_CACHE.get(n)
+    if eye is None:
+        eye = np.eye(n, dtype=float)
     mu = float(np.trace(arr)) / n
-    shifted = arr - mu * eye
-    shifted_norm1 = float(np.linalg.norm(shifted, 1))
+    shifted = arr.copy()
+    shifted.flat[:: n + 1] -= mu
+    shifted_norm1 = _norm1(shifted)
     if shifted_norm1 < norm1 and abs(mu) <= 300.0 and shifted_norm1 <= 300.0:
         work = shifted
         work_norm1 = shifted_norm1
@@ -97,33 +159,39 @@ def expm(a: np.ndarray) -> np.ndarray:
         work_norm1 = norm1
         scale_factor = 1.0
 
+    def _unbalance(mat: np.ndarray) -> np.ndarray:
+        if bal_exps is None:
+            return mat
+        exp_arr = np.asarray(bal_exps, dtype=np.int64)
+        return mat * np.ldexp(1.0, exp_arr[:, None] - exp_arr[None, :])
+
     if work_norm1 == 0.0:
-        return eye * scale_factor
+        return _unbalance(eye * scale_factor)
 
     for degree, theta, b in _PADE_LOWER:
         if work_norm1 <= theta:
             a2 = work @ work
-            powers = [eye, a2]
-            for _ in range(2, (degree + 1) // 2):
-                powers.append(powers[-1] @ a2)
-            u_inner = np.zeros((n, n), dtype=float)
-            v = np.zeros((n, n), dtype=float)
-            for idx, p in enumerate(powers):
-                v += b[2 * idx] * p
-                u_inner += b[2 * idx + 1] * p
-            u = work @ u_inner
-            return np.linalg.solve(v - u, v + u) * scale_factor
+            if degree == 3:
+                v = b[2] * a2 + b[0] * eye
+                u = work @ (b[3] * a2 + b[1] * eye)
+            elif degree == 5:
+                a4 = a2 @ a2
+                v = b[4] * a4 + b[2] * a2 + b[0] * eye
+                u = work @ (b[5] * a4 + b[3] * a2 + b[1] * eye)
+            elif degree == 7:
+                a4 = a2 @ a2
+                a6 = a4 @ a2
+                v = b[6] * a6 + b[4] * a4 + b[2] * a2 + b[0] * eye
+                u = work @ (b[7] * a6 + b[5] * a4 + b[3] * a2 + b[1] * eye)
+            else:
+                a4 = a2 @ a2
+                a6 = a4 @ a2
+                a8 = a4 @ a4
+                v = b[8] * a8 + b[6] * a6 + b[4] * a4 + b[2] * a2 + b[0] * eye
+                u = work @ (b[9] * a8 + b[7] * a6 + b[5] * a4 + b[3] * a2 + b[1] * eye)
+            return _unbalance(np.linalg.solve(v - u, v + u) * scale_factor)
 
     s = max(0, math.ceil(math.log2(work_norm1 / _PADE13_THETA)))
-    if s > 25:
-        # Very stiff matrices lose precision under deep scaling-and-squaring; use well-conditioned
-        # eigendecomposition when available.
-        eigvals, eigvecs = np.linalg.eig(arr)
-        if np.all(np.isfinite(eigvals)) and np.all(eigvals.real <= 709.78) and float(np.linalg.cond(eigvecs)) < 1e8:
-            exp_eigs = np.exp(np.maximum(eigvals.real, -750.0)) * np.exp(1j * eigvals.imag)
-            res_eig = np.linalg.solve(eigvecs.T, (eigvecs * exp_eigs).T).T
-            if np.all(np.isfinite(res_eig)):
-                return np.asarray(res_eig.real, dtype=float)
     a_s = work * math.ldexp(1.0, -s) if s > 0 else work
     a2 = a_s @ a_s
     a4 = a2 @ a2
@@ -143,12 +211,14 @@ def expm(a: np.ndarray) -> np.ndarray:
         + b[2] * a2
         + b[0] * eye
     )
-    res = np.linalg.solve(v - u, v + u)
+    # Propagate R = exp(A_s) - I = 2 (V - U)^-1 U via (I + R)^2 - I = 2R + R^2
+    # so slow modes do not lose mantissa digits against I during deep squaring.
+    r = np.linalg.solve(v - u, 2.0 * u)
     for _ in range(s):
-        res = res @ res
-        if not np.all(np.isfinite(res)):
+        r = 2.0 * r + r @ r
+        if not np.all(np.isfinite(r)):
             break
-    return res * scale_factor
+    return _unbalance((eye + r) * scale_factor)
 
 
 def brentq(
@@ -165,6 +235,12 @@ def brentq(
     xb = float(b)
     if not (math.isfinite(xa) and math.isfinite(xb)):
         raise ValueError("brentq bracket endpoints must be finite")
+    if isinstance(xtol, bool) or not math.isfinite(xtol) or xtol <= 0.0:
+        raise ValueError("brentq xtol must be positive and finite")
+    if isinstance(rtol, bool) or not math.isfinite(rtol) or rtol < 0.0:
+        raise ValueError("brentq rtol must be non-negative and finite")
+    if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter <= 0:
+        raise ValueError("brentq maxiter must be a positive integer")
     fa = float(f(xa))
     fb = float(f(xb))
     if not (math.isfinite(fa) and math.isfinite(fb)):
@@ -243,15 +319,35 @@ def minimize_bounded(
     maxiter: int = 200,
 ) -> np.ndarray:
     """Minimize a smooth low-dimensional function over box bounds via projected BFGS."""
+    if isinstance(ftol, bool) or not math.isfinite(ftol) or ftol < 0.0:
+        raise ValueError("ftol must be non-negative and finite")
+    if isinstance(gtol, bool) or not math.isfinite(gtol) or gtol < 0.0:
+        raise ValueError("gtol must be non-negative and finite")
+    if isinstance(eps, bool) or not math.isfinite(eps) or eps <= 0.0:
+        raise ValueError("eps must be positive and finite")
+    if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter <= 0:
+        raise ValueError("maxiter must be a positive integer")
+    x0_arr = np.asarray(x0, dtype=float)
+    if x0_arr.ndim != 1:
+        raise ValueError("x0 must be a 1D sequence")
+    if len(bounds) != x0_arr.size:
+        raise ValueError("x0 and bounds must have the same length")
     lo = np.array([float(b[0]) for b in bounds], dtype=float)
     hi = np.array([float(b[1]) for b in bounds], dtype=float)
+    if np.any(np.isnan(x0_arr)) or np.any(np.isnan(lo)) or np.any(np.isnan(hi)):
+        raise ValueError("x0 and bounds must not contain NaN")
     if np.any(lo > hi):
         raise ValueError("Lower bound exceeds upper bound")
-    x = np.clip(np.asarray(x0, dtype=float), lo, hi)
+    if np.any((~np.isfinite(lo)) & (lo == hi)):
+        raise ValueError("Degenerate infinite bounds are not supported")
+    x = np.clip(x0_arr, lo, hi)
+    if not np.all(np.isfinite(x)):
+        raise ValueError("Initial point after clipping must be finite")
     n = x.size
     if n == 0:
         return x
-    span_all = hi - lo
+    with np.errstate(invalid="ignore"):
+        span_all = hi - lo
     finite_span = np.where(np.isfinite(span_all), span_all, 1.0)
     bound_tol = np.where(
         np.isfinite(span_all),

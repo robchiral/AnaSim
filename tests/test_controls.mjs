@@ -315,6 +315,12 @@ function makeInfo(overrides = {}) {
 
 function makeState(overrides = {}) {
   const base = structuredClone(BASE_CONTROLS);
+  if (
+    ("fgf" in overrides || "o2_connected" in overrides || "gas_supply" in overrides)
+    && !("fgf_delivered" in overrides)
+  ) {
+    delete base.fgf_delivered;
+  }
   for (const [k, v] of Object.entries(overrides)) {
     if (v && typeof v === "object" && !Array.isArray(v) && base[k] && typeof base[k] === "object") {
       base[k] = { ...base[k], ...v };
@@ -724,7 +730,7 @@ test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and
   await controls.ecmoEditor.submit();
   assert.deepEqual(sent.at(-1), ["extracorporeal_settings", { lv_vent: 0.8 }]);
 
-  // CPB disables LV vent, enables CPB fields, and syncs active cardioplegia protocol/route.
+  // CPB enables LV vent alongside CPB fields, and syncs active cardioplegia protocol/route.
   const cpbState = {
     ...BASE_CONTROLS.extracorporeal,
     active: true, mode: "cpb", target_flow: 4.0, flow: 4.0, sweep: 3.0, fio2: 80,
@@ -734,7 +740,7 @@ test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and
   };
   controls.state = makeState({ extracorporeal: cpbState });
   controls.syncExtracorporeal(cpbState);
-  assert.equal($("c-ecmo-lv-vent").disabled, true);
+  assert.equal($("c-ecmo-lv-vent").disabled, false);
   assert.equal($("c-ecmo-sevo").disabled, false);
   assert.equal($("c-ecmo-venous-clamp").disabled, false);
   assert.equal($("c-ecmo-bg-strategy").disabled, false);
@@ -1175,7 +1181,7 @@ test("pregnant patient keeps maternal position row visible at baseline", async (
   assert.deepEqual(sent.at(-1), ["position", { position: "left_lateral" }]);
 });
 
-test("audit UI regressions: pmax visibility, PEA resus auto-open, OPA/two-hand disables, epidural conc caps, dismissed modules", async (t) => {
+test("UI guards: pmax visibility, PEA resus auto-open, OPA/two-hand disables, epidural conc caps, flatlined INTEM summary, fgf_delivered precedence, and infusion-only defaults", async (t) => {
   const { controls, $ } = setupControls(t, {
     info: { modules: { neuraxial: true } },
   });
@@ -1208,7 +1214,7 @@ test("audit UI regressions: pmax visibility, PEA resus auto-open, OPA/two-hand d
   assert.equal($("c-opa").disabled, false);
   assert.equal($("c-two-hand").disabled, true);
 
-  // 4. #c-epidural-conc caps at 0.5% for bupivacaine/ropivacaine and allows up to 2% for lidocaine.
+  // 4. #c-epidural-conc caps at 0.5% for bupivacaine and allows up to 2% for lidocaine.
   $("c-epidural-drug").value = "bupivacaine";
   $("c-epidural-drug").onchange();
   const bupiMax = Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value)));
@@ -1233,4 +1239,17 @@ test("audit UI regressions: pmax visibility, PEA resus auto-open, OPA/two-hand d
   controls.time = 3000;
   controls.showRotems();
   assert.match($("rotem-summary").textContent, /0\.14 \(heparin effect\)/);
+
+  // 6. fgf_delivered takes precedence over raw fgf calculation (e.g. O2 flush / brownout).
+  controls.sync(makeState({
+    fgf: { o2: 2, air: 0, n2o: 0 },
+    fgf_delivered: { o2: 12.0, air: 0.0, n2o: 0.0 },
+    o2_connected: true,
+  }), 0);
+  assert.equal($("c-total-fgf").textContent, "12.0 L/min");
+
+  // 7. Infusion-only drugs with default_bolus === 0 start empty and non-required (HTML5-valid).
+  const dobu = controls.drugs.dobu;
+  assert.equal(dobu.bolus.value, "");
+  assert.equal(dobu.bolus.required, false);
 });

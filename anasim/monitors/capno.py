@@ -72,7 +72,7 @@ class Capnograph:
 
         end_tidal is the PCO2 reached by the current breath. Obstruction (0-1)
         steepens phase III; previous breath sizes do not change its endpoint.
-        When cpr_oscillating is True, rapid 110/min bidirectional flow reversals
+        When cpr_oscillating is True, rapid bidirectional CPR flow reversals
         apply Y-piece port mixing and conducting-airway oscillatory dispersion.
         """
         exhaled = -volume_change
@@ -472,7 +472,13 @@ class EtCO2Readout:
             self._peak = 0.0
             self._latched = False
         self._exhaling = exhaling
-        self._expire()
+        eff_timeout = self._effective_timeout_s
+        if not (self._has_sample and self._age_s <= eff_timeout):
+            self.value = 0.0
+            if self._recent_peaks:
+                self._recent_peaks.clear()
+        if not (self._has_gas_sample and self._gas_age_s <= eff_timeout):
+            self.et_gases = (0.0, 0.0, 0.0, 0.0)
 
     def _expire(self) -> None:
         if not self.valid:

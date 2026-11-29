@@ -8,7 +8,7 @@ from anasim.core.state import SimulationConfig
 @pytest.mark.clinical
 def test_tension_pneumothorax_ppv_vs_spontaneous_and_decompression_reverses_pea(engine_factory, advance_time):
     """PPV drives rapid Ppeak+Pplat rise, PCV VT collapse, hypoxemia, and obstructive PEA reversible by
-    decompression (Nelson 2013; Roberts 2015), whereas spontaneous breathing and CPAP PEEP=0 progress slowly."""
+    decompression (porcine Nelson 2013; Roberts 2015), whereas spontaneous breathing and CPAP PEEP=0 progress slowly."""
     ppv = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True,
     )
@@ -70,7 +70,7 @@ def test_tension_pneumothorax_ppv_vs_spontaneous_and_decompression_reverses_pea(
 
 @pytest.mark.clinical
 def test_pneumothorax_n2o_expansion_matches_eger_saidman_1965(engine_factory, advance_time):
-    """Closed intrapleural air under ~73% N2O doubles by ~10 min and approaches 1/(1-F_A_N2O) (Eger and Saidman 1965)."""
+    """Closed intrapleural air under ~73% N2O doubles by ~10 min and approaches 1/(1-F_A_N2O) (canine Eger and Saidman 1965)."""
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True,
     )
@@ -156,7 +156,7 @@ def test_massive_pe_deadspace_etco2_drop_pvr_heparin_and_thrombolysis(engine_fac
 
 @pytest.mark.clinical
 def test_vae_n2o_expansion_o2_clearance_durant_and_cvc_aspiration(engine_factory, advance_time):
-    """VAE expands >2.5x under 74% N2O (Munson and Merrick 1966), clears faster on 100% O2,
+    """VAE expands >2.5x under 74% N2O (rabbit Munson and Merrick 1966), clears faster on 100% O2,
     and responds to Durant positioning and CVC aspiration (Mirski 2007)."""
     o2_eng = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True,
@@ -244,3 +244,11 @@ def test_massive_pe_obeys_lv_inflow_conservation_and_crisis_input_validation(eng
     pe.set_drug_rate("dobu", 10.0)
     advance_time(pe, 120.0, dt=1.0, monitors=False)
     assert pe.state.co <= 1.15 * max(0.2, pe.hemo._last_lv_inflow)
+
+    # Non-heparin ACT prolongation (excess protamine) must not drive therapeutic PE clot lysis.
+    pe_prot = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    pe_prot.start_pulmonary_embolism(0.60)
+    pe_prot.give_drug_bolus("protamine", 300.0)
+    advance_time(pe_prot, 180.0, dt=1.0, monitors=False)
+    assert pe_prot.state.act_s > 155.0 and pe_prot.state.heparin_u_ml == 0.0
+    assert pe_prot.embolism.pe_target_obstruction == pytest.approx(0.60, abs=1e-6)

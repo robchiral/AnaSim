@@ -7,10 +7,13 @@ import time
 from dataclasses import fields
 from pathlib import Path
 
+from anasim.core.constants import MIN_DT_S
 from anasim.core.engine import SimulationConfig, SimulationEngine
 from anasim.core.enums import RhythmType
 from anasim.core.recorder import RecordingError
 from anasim.patient.patient import Patient
+
+MAX_HEADLESS_DURATION_S = 86400.0 * 7.0  # 7 simulated days
 
 PATIENT_CONFIG_FIELDS = {
     model_field.name for model_field in fields(Patient) if model_field.init
@@ -39,6 +42,24 @@ def build_models_from_config(config_data: dict) -> tuple[Patient, SimulationConf
     return Patient(**patient_kwargs), SimulationConfig(**simulation_kwargs)
 
 
+def _format_status_vitals(state, arterial_line_enabled: bool) -> tuple[str, str, str]:
+    """Return formatted (HR, MAP, SpO2) strings for headless CLI output."""
+    hr_text = "--" if state.rhythm_type == RhythmType.VFIB else f"{state.display_hr:.1f}"
+    _, _, map_val = state.monitored_blood_pressure(arterial_line_enabled)
+    map_valid = (
+        math.isfinite(map_val)
+        if arterial_line_enabled
+        else (
+            state.nibp_timestamp is not None
+            and not state.nibp_measurement_failed
+            and math.isfinite(map_val)
+        )
+    )
+    map_text = f"{map_val:.1f}" if map_valid else "--"
+    spo2_text = f"{state.display_spo2:.1f}" if state.spo2_signal_valid else "--"
+    return hr_text, map_text, spo2_text
+
+
 def run_headless(args):
     print(f"Starting headless simulation for {args.duration:g} seconds")
 
@@ -51,7 +72,11 @@ def run_headless(args):
         raise SystemExit(1) from e
 
     start_real = time.perf_counter()
-    steps = int(args.duration / sim_config.dt)
+    raw_steps = args.duration / sim_config.dt
+    if not math.isfinite(raw_steps):
+        print("Error: simulation duration exceeds supported step count", file=sys.stderr)
+        raise SystemExit(1)
+    steps = int(raw_steps)
 
     try:
         try:
@@ -66,21 +91,9 @@ def run_headless(args):
                     break
                 if i % 100 == 0:
                     state = engine.state
-                    hr_text = "--" if state.rhythm_type == RhythmType.VFIB else f"{state.display_hr:.1f}"
-                    _, _, map_val = state.monitored_blood_pressure(
-                        sim_config.arterial_line_enabled
+                    hr_text, map_text, spo2_text = _format_status_vitals(
+                        state, sim_config.arterial_line_enabled,
                     )
-                    map_valid = (
-                        math.isfinite(map_val)
-                        if sim_config.arterial_line_enabled
-                        else (
-                            state.nibp_timestamp is not None
-                            and not state.nibp_measurement_failed
-                            and math.isfinite(map_val)
-                        )
-                    )
-                    map_text = f"{map_val:.1f}" if map_valid else "--"
-                    spo2_text = f"{state.display_spo2:.1f}" if state.spo2_signal_valid else "--"
                     print(f"Time: {state.time:.2f}s | HR: {hr_text} | MAP: {map_text} | SpO2: {spo2_text}")
             else:
                 remainder = args.duration - steps * sim_config.dt
@@ -104,19 +117,9 @@ def run_headless(args):
     if engine.irreversible_arrest:
         print(f"Stopped at {engine.state.time:.1f}s: irreversible cardiac arrest ({engine.state.arrest_reason})")
     state = engine.state
-    _, _, final_map = state.monitored_blood_pressure(sim_config.arterial_line_enabled)
-    final_map_valid = (
-        math.isfinite(final_map)
-        if sim_config.arterial_line_enabled
-        else (
-            state.nibp_timestamp is not None
-            and not state.nibp_measurement_failed
-            and math.isfinite(final_map)
-        )
+    final_hr_text, final_map_text, final_spo2_text = _format_status_vitals(
+        state, sim_config.arterial_line_enabled,
     )
-    final_hr_text = "--" if state.rhythm_type == RhythmType.VFIB else f"{state.display_hr:.1f}"
-    final_map_text = f"{final_map:.1f}" if final_map_valid else "--"
-    final_spo2_text = f"{state.display_spo2:.1f}" if state.spo2_signal_valid else "--"
     final_etco2_text = f"{state.display_etco2:.1f}" if state.etco2_signal_valid else "--"
     print(
         f"Final ({state.time:.2f}s) | HR: {final_hr_text} | MAP: {final_map_text} "
@@ -148,6 +151,10 @@ def main():
     for flag, value in (("--duration", args.duration), ("--record-interval", args.record_interval)):
         if not (math.isfinite(value) and value >= 0):
             parser.error(f"{flag} must be a non-negative finite number")
+    if args.duration > MAX_HEADLESS_DURATION_S:
+        parser.error(f"--duration must be at most {MAX_HEADLESS_DURATION_S:g} seconds")
+    if 0.0 < args.record_interval < MIN_DT_S:
+        parser.error(f"--record-interval must be 0 or at least {MIN_DT_S:g} seconds")
 
     if args.mode == "headless":
         run_headless(args)

@@ -53,8 +53,11 @@ def displayed_rhythm(
     paced_mode: str = "off", paced_capture: bool = False,
 ) -> str:
     """Observed rhythm with ischemic slowing, sodium/magnesium conduction block, pacing, or treated bradycardia."""
-    if paced_capture and paced_mode != "off":
-        return f"Paced ({paced_mode.upper()})"
+    if paced_capture:
+        if not isinstance(paced_mode, str):
+            raise ValueError(f"paced_mode must be a string, got {type(paced_mode).__name__}")
+        if paced_mode != "off":
+            return f"Paced ({paced_mode.upper()})"
     if rhythm in (RhythmType.VTACH, RhythmType.VFIB, RhythmType.ASYSTOLE):
         return rhythm.value
     if sodium_block >= SILENT_BLOCK or magnesium_block >= SILENT_BLOCK:
@@ -143,7 +146,7 @@ def st_analyzable_scale(
 class _DriftingOscillator:
     """Sine whose frequency wanders around a mean, so the trace never repeats."""
 
-    __slots__ = ("freq_hz", "mean_hz", "phase", "sd_hz", "tau_s")
+    __slots__ = ("_a", "_last_dt", "_noise_sd", "_omega_dt", "freq_hz", "mean_hz", "phase", "sd_hz", "tau_s")
 
     def __init__(self, mean_hz: float, sd_hz: float, tau_s: float = 0.5):
         self.mean_hz = mean_hz
@@ -151,11 +154,21 @@ class _DriftingOscillator:
         self.tau_s = tau_s
         self.freq_hz = mean_hz
         self.phase = 0.0
+        self._last_dt = -1.0
+        self._a = 0.0
+        self._noise_sd = 0.0
+        self._omega_dt = 0.0
 
     def step(self, dt: float, rng: np.random.Generator) -> float:
-        a = min(1.0, dt / self.tau_s)
-        self.freq_hz += a * (self.mean_hz - self.freq_hz) + self.sd_hz * math.sqrt(2.0 * a) * rng.standard_normal()
-        self.phase += 2.0 * math.pi * max(0.1, self.freq_hz) * dt
+        if dt != self._last_dt:
+            self._last_dt = dt
+            a = min(1.0, dt / self.tau_s)
+            self._a = a
+            self._noise_sd = self.sd_hz * math.sqrt(2.0 * a)
+            self._omega_dt = 2.0 * math.pi * dt
+        self.freq_hz += self._a * (self.mean_hz - self.freq_hz) + self._noise_sd * rng.standard_normal()
+        f = self.freq_hz
+        self.phase += (f if f > 0.1 else 0.1) * self._omega_dt
         return math.sin(self.phase)
 
 
@@ -178,7 +191,8 @@ class ECGMonitor:
         self._st_scale = 1.0
         self._vulnerable_window: tuple[float, float] | None = None
         self._shock_artifact_s = 0.0
-        self._last_pacing: tuple[bool, tuple[float, ...]] = (False, ())
+        self._last_paced_wide = False
+        self._last_pacing_spikes: tuple[float, ...] = ()
 
     def trigger_shock_artifact(self) -> None:
         """Start a brief defibrillation discharge artifact and amplifier recovery transient."""
@@ -204,7 +218,8 @@ class ECGMonitor:
             * (1.0 - clamp01(hyperk / 0.4))
             * (1.0 - clamp01((mg - 0.55) / 0.40))
         )
-        if paced_wide_qrs and len(pacing_spikes) == 1:
+        has_atrial_spike = any(-0.26 <= off <= -0.18 for off in pacing_spikes)
+        if paced_wide_qrs and not has_atrial_spike:
             # Ventricular-only (VVI/VOO) capture suppresses synchronized P waves.
             p_scale = 0.0
         pr_shift_s = max(0.10 * clamp01(hyperk / 0.4), 0.14 * clamp01(mg / 0.50))
@@ -237,7 +252,10 @@ class ECGMonitor:
             ):
                 center = r_time + offset
                 cutoff = _WAVE_CUTOFF_SIGMAS * width
-                waves.append((center - cutoff, center + cutoff, center, amplitude, -0.5 / (width * width)))
+                low = center - cutoff
+                high = center + cutoff
+                if high > 0.0 and low < rr_to_next:
+                    waves.append((low, high, center, amplitude, -0.5 / (width * width)))
             for spike_offset in pacing_spikes:
                 spike_times.append(r_time + spike_offset)
         self._waves = waves
@@ -296,12 +314,20 @@ class ECGMonitor:
             val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
             return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
 
-        pacing_key = (bool(paced_wide_qrs), tuple(pacing_spikes))
-        if cycle.beat_started or rhythm_type != self._rhythm or pacing_key != self._last_pacing:
-            self._last_pacing = pacing_key
+        paced_wide_flag = bool(paced_wide_qrs)
+        pacing_changed = (
+            paced_wide_flag != self._last_paced_wide
+            or (
+                (bool(pacing_spikes) or bool(self._last_pacing_spikes))
+                and tuple(pacing_spikes) != self._last_pacing_spikes
+            )
+        )
+        if cycle.beat_started or rhythm_type is not self._rhythm or pacing_changed:
+            self._last_paced_wide = paced_wide_flag
+            self._last_pacing_spikes = tuple(pacing_spikes) if pacing_spikes else ()
             self._place_beats(
                 cycle, conduction_failure, sodium_block, potassium, hyperkalemia_block, magnesium_block,
-                paced_wide_qrs=paced_wide_qrs, pacing_spikes=pacing_spikes,
+                paced_wide_qrs=paced_wide_flag, pacing_spikes=self._last_pacing_spikes,
             )
 
         if shock_spike is not None:

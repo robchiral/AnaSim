@@ -23,14 +23,20 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "build" / "web"
 
 
+BROWSER_EXCLUDED_MODULES = frozenset({"anasim/__main__.py", "anasim/cli.py", "anasim/local.py"})
+
+
 def package_zip() -> bytes:
     """Zip Python sources and the license with fixed timestamps for content-based names."""
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in [ROOT / "LICENSE", *sorted((ROOT / "anasim").rglob("*.py"))]:
-            info = zipfile.ZipInfo(path.relative_to(ROOT).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+            rel = path.relative_to(ROOT).as_posix()
+            if rel in BROWSER_EXCLUDED_MODULES:
+                continue
+            info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, path.read_bytes())
+            archive.writestr(info, path.read_bytes(), compresslevel=9)
     return buffer.getvalue()
 
 

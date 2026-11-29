@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,10 +31,9 @@ from validation.mover.mover_data import (
     utc_date,
     write_results,
 )
-
-
-def _sec_from(ts: datetime, ref: datetime) -> float:
-    return (ts - ref).total_seconds()
+from validation.mover.mover_data import (
+    sec_from as _sec_from,
+)
 
 
 def _simulate_thermal(

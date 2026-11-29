@@ -1,6 +1,6 @@
 """Consolidated primary-literature clinical trial benchmarks.
 
-Each benchmark replays a published human study protocol (primary references
+Each benchmark replays a published clinical, animal, or in vitro study protocol (primary references
 cataloged in docs/REFERENCES.md) and checks quantitative direction and magnitude
 bounds so parameter changes cannot silently break clinical trial calibration.
 """
@@ -23,7 +23,7 @@ pytestmark = pytest.mark.clinical
 
 
 def test_drobin_1999_hemorrhage_suppresses_crystalloid_diuresis():
-    """Drobin & Hahn 1999 (n=10 crossover men, 25 mL/kg Ringer's acetate over 30 min after 0/450/900 mL bleed;
+    """Drobin and Hahn 1999 (n=10 crossover men, 25 mL/kg Ringer's acetate over 30 min after 0/450/900 mL bleed;
     modeled with balanced crystalloid): renal elimination k_r fell -59% at 450 mL and -68% at 900 mL despite modest MAP reduction."""
     patient = Patient(age=28.0, weight=76.0, height=178.0, sex="male")
     uops = []
@@ -177,7 +177,7 @@ def test_van_miert_1997_and_lowry_1998_rocuronium_cirrhosis_and_sevoflurane(engi
 
 
 def test_ludbrook_1958_hypothermic_citrate_clearance(engine_factory):
-    """Ludbrook & Wynn 1958 (28-29 °C hypothermia slows citrate metabolism ~42% and raises peak levels ~65%;
+    """Ludbrook and Wynn 1958 (28-29 °C hypothermia slows citrate metabolism ~42% and raises peak levels ~65%;
     AnaSim's Q10 scaling yields ~64% clearance at 28.5 °C)."""
     warm = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True, baseline_temp=37.0)
     cold = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True, baseline_temp=28.5)
@@ -1436,7 +1436,7 @@ def test_favie_2019_hypothermic_morphine_and_m6g_clearance():
 
 def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(engine_factory, advance_time):
     """Knudsen 1997 (human IV bupivacaine vs ropivacaine at 10 mg/min): bupivacaine produces
-    earlier CNS and cardiac conduction toxicity; Zausig 2009 & Dureau 2016: lipid emulsion
+    earlier CNS and cardiac conduction toxicity; Zausig 2009 (isolated rat hearts) and Dureau 2016 (human volunteers): lipid emulsion
     improves bupivacaine conduction recovery more strongly than ropivacaine."""
     from anasim.patient.pk_models import BupivacainePK, RopivacainePK
     from anasim.physiology.toxicity import LocalAnestheticToxicity
@@ -1469,7 +1469,7 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
     assert b_cns_t < r_cns_t
     assert b_tox.conduction_block > r_tox.conduction_block + 0.20
 
-    # Zausig 2009 & Dureau 2016: lipid emulsion improves bupivacaine recovery more strongly than ropivacaine.
+    # Zausig 2009 (isolated rat hearts) and Dureau 2016 (human volunteers): lipid emulsion improves bupivacaine recovery more strongly than ropivacaine.
     def _lipid_gain(drug: str, dose_mg: float) -> float:
         eng_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
         eng_ctrl.set_airway_mode("ETT")
@@ -1491,7 +1491,7 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
 
 def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemostasis(engine_factory, advance_time):
     """Martini 2005 (porcine pH 7.1 +41% BT, 32 C +57% BT, 37 C lab PT unchanged), Meng 2003
-    (in vitro pH 7.0 -55/-70% enzyme activity, Q10 ~2), Ternstrom 2010 (n=57 membrane CPB
+    (in vitro pH 7.0 -55/-70% enzyme activity, Q10 ~2), Ternström 2010 (n=57 membrane CPB
     hemodilution -32% fibrinogen and -9 to -14% Hct-adjusted consumption), and Harker 1980
     (n=31 CPB reversible platelet dysfunction corrected by fresh platelet transfusion)."""
     from anasim.physiology.coagulation import CoagulationModel
@@ -1516,7 +1516,7 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
     assert coag.state.bleeding_multiplier > mult_acid + 0.25
     assert coag.state.inr == pytest.approx(inr_base, abs=1e-9)
 
-    # Ternstrom 2010 & Harker 1980: CPB crystalloid prime hemodilutes fibrinogen/platelets,
+    # Ternström 2010 & Harker 1980: CPB crystalloid prime hemodilutes fibrinogen/platelets,
     # 60 min CPB adds mild consumption + reversible platelet dysfunction, and platelets dilute dysfunction.
     cpb = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=41),
@@ -1550,10 +1550,10 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
 
 
 def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_clearance(engine_factory, advance_time):
-    """Lu & Nightingale 2000: 4 g IV MgSO4 load reaches therapeutic 1.7-2.6 mmol/L without respiratory paralysis;
+    """Lu and Nightingale 2000: 4 g IV MgSO4 load reaches therapeutic 1.7-2.6 mmol/L without respiratory paralysis;
     Brookfield 2016 & Du 2019: 4 g load + 2 g/h MgSO4 achieves lower serum levels in healthy term
     pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35)."""
-    # Lu & Nightingale 2000: 4 g IV loading dose in an awake adult preserves twitch and respiration.
+    # Lu and Nightingale 2000: 4 g IV loading dose in an awake adult preserves twitch and respiration.
     awake_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     awake_eng.give_magnesium_sulfate(4.0)
     advance_time(awake_eng, 300.0, dt=1.0, monitors=False)
@@ -1663,7 +1663,7 @@ def test_allen_1995_ikonomidis_1994_retrograde_cardioplegia_dynamics():
 
 
 def test_schumacker_1987_and_valeri_1971_aged_prbc_23dpg_oxygen_extraction(engine_factory, advance_time):
-    """Schumacker 1987 & Valeri 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
+    """Schumacker 1987 & Valeri and Collins 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
     critical O2ER or producing endogenous hypoxic lactic acidosis."""
     fresh_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     aged_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)

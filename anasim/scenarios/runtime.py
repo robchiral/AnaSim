@@ -63,7 +63,7 @@ SAFETY_REVIEW = {
     "volatile_in_mh": "Stop volatile anesthetics immediately in malignant hyperthermia and switch to non-triggering TIVA.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
-    "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, prefer a separate IV line and monitor circuit pressures and ACT for lipid agglutination or thrombosis.",
+    "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, limit cumulative doses (>10 mL/kg increases circuit-fouling risk), prefer a separate IV line, and monitor circuit pressures, ACT, and triglycerides.",
     "cpb_low_act": "Verify therapeutic heparin anticoagulation (ACT ≥ 400–480 s) before initiating cardiopulmonary bypass.",
     "pmp_volatile_delivery": "Polymethylpentene (PMP) oxygenators strongly limit volatile diffusion; maintain IV sedation to prevent awareness.",
     "insulin_in_hypoglycemia": "Check blood glucose and treat hypoglycemia before giving insulin.",

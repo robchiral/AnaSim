@@ -120,6 +120,8 @@ class ArrhythmiaModel:
              compressions: bool = False, hr: float | None = None,
              beta_block: float = 0.0, toxic_stress: float = 0.0,
              last_block: float = 0.0) -> RhythmType:
+        if not math.isfinite(dt) or dt <= 0.0:
+            return rhythm
         if rhythm != self._rhythm:
             self._rhythm = rhythm
             self._remaining.clear()
@@ -128,6 +130,9 @@ class ArrhythmiaModel:
             if rhythm != RhythmType.ASYSTOLE:
                 self._post_shock_asystole = False
         self._post_shock_s += dt
+        if electrically_silent:
+            self._post_shock_asystole = False
+            return rhythm
         stress = clamp01(max(ischemia, hypoxia))
         if rhythm == RhythmType.SINUS_BRADY and self._recovering_brady:
             self._brady_s += dt
@@ -136,9 +141,6 @@ class ArrhythmiaModel:
                 self._recovering_brady = False
                 rhythm = RhythmType.SINUS
                 self._rhythm = rhythm
-        if electrically_silent:
-            self._post_shock_asystole = False
-            return rhythm
         if rhythm == RhythmType.VFIB or (rhythm == RhythmType.ASYSTOLE and not self._post_shock_asystole):
             return rhythm
 
@@ -147,6 +149,7 @@ class ArrhythmiaModel:
         substrate = clamp01((stress - 0.6) / 0.4) * viable
         hyperk = clamp01(hyperkalemia)
         hypotherm = clamp01(hypothermia)
+        hyperk_conv_keep = clamp01((0.25 - hyperk) / 0.10)
         lido, amio = antiarrhythmic_effects(lidocaine, amiodarone, last_block=last_block)
         events: tuple[tuple[str, float, RhythmType], ...]
         recurrence = (
@@ -166,33 +169,36 @@ class ArrhythmiaModel:
                       ("escape", pacemaker / POST_SHOCK_ASYSTOLE_TAU_S, escape_target))
         elif rhythm == RhythmType.VTACH:
             degeneration = VT_DEGENERATION_RATE * max(substrate, hyperk, hypotherm)
-            # Drugs convert perfusing VT when potassium is not severely elevated; the stronger drug effect applies.
+            # Drugs convert perfusing VT smoothly attenuated as potassium rises; the stronger drug effect applies.
             conversion = (
                 max(lido * LIDOCAINE_VT_CONVERSION_RATE, amio * AMIODARONE_VT_CONVERSION_RATE)
-                if perfusing and hyperk < 0.2 else 0.0
+                * hyperk_conv_keep
+                if perfusing and hyperk_conv_keep > 0.0 else 0.0
             )
             events = (("degeneration", degeneration, RhythmType.VFIB),
                       ("conversion", conversion, RhythmType.SINUS))
         else:
             # Without the heart's own output, as in PEA, ischemia leads to asystole;
             # severe hyperkalemia, deep hypothermia, or ATP-replete local anesthetic toxicity
-            # can still precipitate VT/VF in viable myocardium.
+            # can still precipitate VT/VF in viable myocardium (continuous across perfusion loss).
             toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
+            toxic_onset = (1.0 / 240.0) * toxic_substrate
             electrolyte_thermal_onset = (
                 HYPERK_ONSET_RATE * hyperk**2 + HYPOTHERMIC_ONSET_RATE * hypotherm**2
             ) * (1.0 if perfusing else viable)
             onset = (
-                ISCHEMIC_ONSET_RATE * substrate + electrolyte_thermal_onset
+                max(ISCHEMIC_ONSET_RATE * substrate, toxic_onset) + electrolyte_thermal_onset
             ) if perfusing else (
-                (1.0 / 240.0) * toxic_substrate + electrolyte_thermal_onset
+                toxic_onset + electrolyte_thermal_onset
             )
             af_conversion = (
-                amio * AMIODARONE_AF_CONVERSION_RATE
-                if rhythm == RhythmType.AFIB and perfusing and hyperk < 0.2 else 0.0
+                amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep
+                if rhythm == RhythmType.AFIB and perfusing and hyperk_conv_keep > 0.0 else 0.0
             )
             svt_conversion = (
                 max(clamp01(beta_block) * BETA_BLOCK_SVT_CONVERSION_RATE, amio * AMIODARONE_SVT_CONVERSION_RATE)
-                if rhythm == RhythmType.SVT and perfusing and hyperk < 0.2 else 0.0
+                * hyperk_conv_keep
+                if rhythm == RhythmType.SVT and perfusing and hyperk_conv_keep > 0.0 else 0.0
             )
             events = (
                 ("recurrence", recurrence, RhythmType.VFIB),

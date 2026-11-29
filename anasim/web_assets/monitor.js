@@ -209,19 +209,55 @@ const LOOP_MAX_POINTS = 700; // One sweep of an open breath during apnea
 class Loops {
   constructor(onResize) {
     this.canvases = ["loop-pv", "loop-fv"].map((id) => document.getElementById(id));
+    this.details = document.getElementById("respiratory-loops");
+    this.surfaces = this.canvases.map((canvas) => ({
+      canvas,
+      ctx: canvas?.getContext?.("2d") ?? null,
+      width: 0,
+      height: 0,
+      dpr: 1,
+    }));
     this.previous = null;
     this.current = null;
     this.ranges = null;
     this.newBreath = true;
     this.dirty = true;
+    this.listeners = new AbortController();
     this.observer = new ResizeObserver(() => {
+      this.resize();
       this.dirty = true;
       onResize();
     });
     for (const canvas of this.canvases) this.observer.observe(canvas);
+    if (this.details?.addEventListener) {
+      this.details.addEventListener("toggle", () => {
+        if (this.details.open) {
+          this.resize();
+          this.dirty = true;
+          onResize();
+        }
+      }, { signal: this.listeners.signal });
+    }
+  }
+
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    for (const surface of this.surfaces) {
+      const { canvas } = surface;
+      if (!canvas) continue;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      surface.width = w;
+      surface.height = h;
+      surface.dpr = dpr;
+      if (w && h) {
+        const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+        if (canvas.width !== pw || canvas.height !== ph) [canvas.width, canvas.height] = [pw, ph];
+      }
+    }
   }
 
   destroy() {
+    this.listeners.abort();
     this.observer.disconnect();
   }
 
@@ -250,7 +286,8 @@ class Loops {
   }
 
   draw() {
-    const [pv, fv] = this.canvases;
+    if (this.details?.open === false) return;
+    const [pv, fv] = this.surfaces;
     let minVolume = 0, maxVolume = 250, minPressure = 0, maxPressure = 2, flowExtent = 10;
     for (const loop of [this.previous, this.current]) {
       if (!loop) continue;
@@ -301,15 +338,24 @@ function niceCeil(value, step) {
 const LOOP_PADDING = 0.04;
 const loopColors = {};
 
-function plotLoop(canvas, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
-  const dpr = window.devicePixelRatio || 1;
-  const { clientWidth: w, clientHeight: h } = canvas;
-  if (!w || !h) return;
+function plotLoop(surface, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
+  const { canvas } = surface;
+  if (!canvas) return;
+  let w = surface.width, h = surface.height, dpr = surface.dpr;
+  if (!w || !h) {
+    dpr = window.devicePixelRatio || 1;
+    w = canvas.clientWidth;
+    h = canvas.clientHeight;
+    if (!w || !h) return;
+    surface.width = w;
+    surface.height = h;
+    surface.dpr = dpr;
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) [canvas.width, canvas.height] = [pw, ph];
+  }
   loopColors.label ??= css("--text-dim");
   const traceColor = (loopColors[traceVar] ??= css(traceVar) || "#DCE4EC");
-  const width = Math.round(w * dpr), height = Math.round(h * dpr);
-  if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height];
-  const ctx = canvas.getContext("2d");
+  const ctx = (surface.ctx ??= canvas.getContext("2d"));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const left = 28, right = w - 8, top = 16, bottom = h - 18;
@@ -581,12 +627,19 @@ export class Monitor {
       const highPriority = [];
       const mediumPriority = [];
       if (rhythmAlarm) highPriority.push(rhythmAlarm[1]);
-      if (controls && controls.o2_connected === false) highPriority.push("O₂ SUPPLY DISCONNECTED");
+      const o2Disconnected = controls ? controls.o2_connected === false : false;
+      const o2PipelineConnected = controls?.gas_supply?.o2_pipeline === true;
+      const o2SupplyAlarm = Boolean(alarmSide(active.O2Supply));
+      if (o2Disconnected) {
+        highPriority.push(o2PipelineConnected ? "O₂ SUPPLY LOW" : "O₂ SUPPLY DISCONNECTED");
+      } else if (o2SupplyAlarm) {
+        highPriority.push("O₂ SUPPLY LOW");
+      }
 
       const spo2SignalLost = vitals?.spo2 === null;
       for (const [key, raw] of Object.entries(active)) {
         if (key === "Asystole" || key === "VFIB" || key === "VTACH" || key === "Arrest" || key === "O2Supply") continue;
-        if (key === "O2Pipeline" && controls && controls.o2_connected === false) continue;
+        if (key === "O2Pipeline" && o2Disconnected && !o2PipelineConnected) continue;
         if (key === "HR" && rhythmAlarm) continue;
         const side = alarmSide(raw);
         if (!side) continue;
@@ -616,19 +669,24 @@ export class Monitor {
       }
 
       const allLabels = [...highPriority, ...mediumPriority];
-      this.alarmBanner.title = allLabels.join(" · ");
+      const nextTitle = allLabels.join(" · ");
+      if (this.alarmBanner.title !== nextTitle) this.alarmBanner.title = nextTitle;
+      let nextSeverity;
+      let nextText;
       if (highPriority.length) {
-        this.alarmBanner.dataset.severity = "critical";
+        nextSeverity = "critical";
         const count = mediumPriority.length;
         const extra = count ? ` · +${count} ${count === 1 ? "alarm" : "alarms"}` : "";
-        setText(this.alarmBannerText, `${highPriority.join(" · ")}${extra}`);
+        nextText = `${highPriority.join(" · ")}${extra}`;
       } else if (mediumPriority.length) {
-        this.alarmBanner.dataset.severity = "warning";
-        setText(this.alarmBannerText, mediumPriority.join(" · "));
+        nextSeverity = "warning";
+        nextText = mediumPriority.join(" · ");
       } else {
-        this.alarmBanner.dataset.severity = ended ? "ended" : "normal";
-        setText(this.alarmBannerText, ended ? "Session ended" : "");
+        nextSeverity = ended ? "ended" : "normal";
+        nextText = ended ? "Session ended" : "";
       }
+      if (this.alarmBanner.dataset.severity !== nextSeverity) this.alarmBanner.dataset.severity = nextSeverity;
+      setText(this.alarmBannerText, nextText);
     }
   }
 }

@@ -35,7 +35,8 @@ def add_volume(
     if amount_ml == 0:
         return
     prev_co = model._prev_co
-    model._cached_state = None
+    prev_tde_sv = model.tde_sv
+    prev_hyper_load = model._hyperosmolar_load
     if abs(amount_ml) > 10.0:
         model._prev_co = None
 
@@ -116,9 +117,10 @@ def add_volume(
             reserve = 0.35 if model.patient.heart_failure == "hfpef" else 1.0
             model.tde_sv += retained_ml * gain * reserve
 
-    model.blood_volume = max(BLOOD_VOLUME_MIN + max(0.0, model.extracorporeal_volume_ml), model.blood_volume)
+    model.blood_volume = max(BLOOD_VOLUME_MIN, model.blood_volume)
     model._update_hb_conc()
-    model._cached_state = None
+    if model.tde_sv != prev_tde_sv or model._hyperosmolar_load != prev_hyper_load:
+        model._cached_state = None
 
 
 def step_intravascular_volume(
@@ -154,7 +156,7 @@ def step_intravascular_volume(
         map_prev,
         model.patient.age,
         cryst_elim_scale,
-        model.blood_volume - minimum_blood_volume,
+        max(0.0, model.blood_volume - minimum_blood_volume),
         urinary_elimination=cfg.vol_clearance is None,
         circulation=circulation,
         mcfp_mmHg=model._last_mcfp,
@@ -176,7 +178,9 @@ def step_intravascular_volume(
         vol_excess_r = max(0.0, (model.blood_volume - circ_ext_vol - model.blood_volume_0) / max(1.0, model.blood_volume_0))
         hypervol_diuresis = 1.0 + 1.8 * clamp01((vol_excess_r - 0.12) / 0.25)
         urine_ml_min = cfg.uop_ml_kg_hr * model.fluids.lean_mass_kg / 60.0 * hypervol_diuresis
-    osmotic_ml_min = max(0.0, osmotic_diuresis_ml_min) if cfg.vol_clearance is None else 0.0
+    osmotic_ml_min = (
+        max(0.0, osmotic_diuresis_ml_min) if (cfg.vol_clearance is None and circulation > 0.0) else 0.0
+    )
     urine_out_ml = min(
         (urine_ml_min * renal_factor + osmotic_ml_min) * dt_min,
         max(0.0, model.blood_volume - minimum_blood_volume),
@@ -214,7 +218,8 @@ def step_intravascular_volume(
             blood_volume += refill_ml
 
     vol_deficit_ml = model.blood_volume_0 - (blood_volume - circ_ext_vol)
-    if cfg.vol_clearance is None and leak_rate_per_s <= 0.0 and vol_deficit_ml > 50.0 and circulation > 0.0:
+    inflam_leak_keep = clamp01(1.0 - max(sepsis_sev, anaph_sev) / 0.15)
+    if cfg.vol_clearance is None and inflam_leak_keep > 0.0 and vol_deficit_ml > 50.0 and circulation > 0.0:
         # Falling capillary hydrostatic pressure recruits protein-free interstitial
         # water (Starling transcapillary refill, ~200-270 mL/h peak) while perfusing;
         # expanded interstitium (e.g. during osmotic diuresis) equilibrates across
@@ -231,7 +236,7 @@ def step_intravascular_volume(
         autotransfusion_ml = min(
             interstitial_avail_ml,
             vol_deficit_ml * 0.65,
-            (4.5 * refill_drive + excess_rate_ml_min) * dt_min,
+            (4.5 * refill_drive + excess_rate_ml_min) * inflam_leak_keep * dt_min,
         )
         if autotransfusion_ml > 0.0:
             model.fluids.shift_water(autotransfusion_ml)
@@ -274,5 +279,5 @@ def step_intravascular_volume(
     if filtration_ml > 0.0:
         model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / (blood_volume - model.red_cell_volume_ml))
     blood_volume += lung_clearance_ml - filtration_ml
-    model.blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, blood_volume)
+    model.blood_volume = max(BLOOD_VOLUME_MIN, blood_volume)
     model._update_hb_conc()

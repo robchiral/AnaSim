@@ -29,12 +29,6 @@ anasim
 In Windows Command Prompt, use `python` in place of `python3` and activate with
 `.venv\Scripts\activate.bat`.
 
-`anasim` opens the interface in your browser and works offline after
-installation. Press Ctrl+C in the terminal to stop the server.
-
-Choose an open simulation or a case, then select Open session and Start.
-Use Apply to confirm changes to settings.
-
 ## Features
 
 | Feature | Supported controls and measurements |
@@ -44,8 +38,8 @@ Use Apply to confirm changes to settings.
 | Cardiovascular drugs | Norepinephrine, epinephrine, phenylephrine, ephedrine, vasopressin, dobutamine, milrinone, esmolol, labetalol, atropine, glycopyrrolate, and amiodarone |
 | Anesthesia machine | Central O₂, air, and N₂O pipelines with finite backup E-cylinders and pneumatic/electric ventilator drive gas, facemask with adjustable seal, supraglottic airway (SGA), tracheal tube, difficult-airway escalation tools and emergency front-of-neck access, fresh gas flow, vaporizer, and an adjustable pressure-limiting (APL) valve for bag ventilation and spontaneous breathing |
 | Ventilation | Volume control (VCV), pressure control (PCV), pressure control with volume guarantee (PCV-VG), synchronized intermittent mandatory ventilation (SIMV), pressure support (PSV), and continuous positive airway pressure (CPAP) |
-| Monitoring | ECG, pulse oximetry, arterial and noninvasive blood pressure, capnography, ventilation waveforms and loops, gas concentrations and source pressures, bispectral index (BIS), neuromuscular monitoring (TOF, PTC, and single twitch), temperature, arterial and extracorporeal blood gases, activated clotting time (ACT), coagulation panel (INR, fibrinogen, platelets), point-of-care blood glucose, fluid balance, trends, and alarms |
-| Treatments | Fluids, variable-age packed red cells, FFP, platelets, and cryoprecipitate, dextrose and regular insulin, heparin and protamine, spinal and epidural neuraxial anesthesia with bedside level checks, ECMO and cardiopulmonary bypass with Buckberg and del Nido cardioplegia, variable-quality chest compressions, selectable-energy defibrillation and synchronized cardioversion, temporary pacing, pleural decompression, central venous air aspiration, thrombolysis, lipid emulsion, dantrolene, methylene blue, calcium chloride, magnesium sulfate, sodium bicarbonate, fluid warming, forced-air warming, and surface cooling |
+| Monitoring | ECG, pulse oximetry, arterial and noninvasive blood pressure, capnography, ventilation waveforms and loops, gas concentrations and source pressures, bispectral index (BIS), neuromuscular monitoring (TOF, PTC, and single twitch), temperature, arterial and extracorporeal blood gases, activated clotting time (ACT), coagulation panel (INR, fibrinogen, platelets), ROTEM, point-of-care blood glucose, fluid balance, trends, and alarms |
+| Treatments | Fluids, variable-age packed red cells, FFP, platelets, cryoprecipitate, dextrose and regular insulin, heparin and protamine, spinal and epidural neuraxial anesthesia with bedside level checks, ECMO and cardiopulmonary bypass with Buckberg and del Nido cardioplegia, variable-quality chest compressions, selectable-energy defibrillation and synchronized cardioversion, temporary pacing, pleural decompression, central venous air aspiration, thrombolysis, lipid emulsion, dantrolene, methylene blue, calcium chloride, magnesium sulfate, sodium bicarbonate, fluid warming, forced-air warming, and surface cooling |
 | Events | Surgical stimulation, laparoscopic CO₂ pneumoperitoneum, airway obstruction, difficult airway, esophageal intubation, bronchospasm, laryngospasm, tension pneumothorax, ARDS pulmonary shunt, arrhythmias, hemorrhage, anaphylaxis, sepsis, massive pulmonary embolism, venous air embolism, high spinal, malignant hyperthermia, local anesthetic systemic toxicity, methemoglobinemia, protamine reaction, and oxygen supply failure |
 | Cases | Total intravenous anesthesia (TIVA) and balanced induction, TIVA and inhalational emergence, airway and thoracic crises (failed laryngoscopy, esophageal intubation, oxygen supply failure, and tension pneumothorax), circulatory and metabolic crises (hemorrhage, anaphylaxis, septic shock, venous air embolism, massive pulmonary embolism, high spinal, local anesthetic systemic toxicity, malignant hyperthermia, and cardiac arrest), and extracorporeal cases (VV ECMO, VA ECMO, CPB weaning, and protamine reversal), each in guided or independent mode with a debrief |
 

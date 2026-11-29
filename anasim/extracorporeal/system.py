@@ -67,7 +67,7 @@ def watershed_ecmo_fractions(
         return ecmo_share, ecmo_share, ecmo_share
 
     # Smooth sigmoidal watershed across aortic arch (arch midpoint informed by Stevens 2017):
-    # - Lower body (femoral/renal) is almost completely ECMO-perfused once ecmo_share > 0.35.
+    # - Lower body (femoral/renal) crosses 50% ECMO near ecmo_share ~0.25 and >90% above ~0.45.
     # - Upper body / right radial / carotids cross 50% ECMO near ecmo_share ~0.78.
     # - Coronaries (aortic root) stay LV-perfused until ecmo_share > 0.85-0.90.
     lower = clamp01(1.0 / (1.0 + math.exp(-12.0 * (ecmo_share - 0.25))))
@@ -169,7 +169,7 @@ class ExtracorporealSystem:
         fio2 = bounded_number("sweep FiO2", sweep_fio2, 0.21, 1.0)
         water_c = bounded_number("heater-cooler target", water_target_c, 18.0, 38.5, unit="°C")
         sevo = bounded_number("oxygenator sevoflurane", sweep_sevo_percent, 0.0, 8.0, unit="%")
-        lv_v = bounded_number("LV vent flow", lv_vent_l_min, 0.0, 2.0, unit="L/min")
+        lv_v = bounded_number("LV vent flow", lv_vent_l_min, 0.0, 3.0, unit="L/min")
         fco2 = bounded_number("sweep FCO2", sweep_fco2, 0.0, 0.10)
         v_clamp = bounded_number("venous clamp", venous_clamp_open, 0.0, 1.0)
         return mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, water_c, sevo, lv_v, fco2, v_clamp
@@ -240,6 +240,7 @@ class ExtracorporealSystem:
             self.state.co2_removal_ml_min = 0.0
         if fresh:
             self._last_pass = None
+            self.oxygenator._vv_warm_start = None
             self.sequestration.reset()
             self.cardioplegia.reset()
             self.state.arterial_line_pressure_mmhg = 0.0
@@ -417,6 +418,7 @@ class ExtracorporealSystem:
         blood_gas_strategy: BloodGasManagement | str = BloodGasManagement.ALPHA_STAT,
         heater_cooler_on: bool = True,
         water_target_c: float = 37.0,
+        lv_vent_l_min: float = 0.0,
         venous_clamp_open: float = 1.0,
         bypass_alarm_mode: bool = True,
         arterial_cannula_fr: int | None = None,
@@ -444,6 +446,7 @@ class ExtracorporealSystem:
             arterial_cannula_fr=DEFAULT_ARTERIAL_CANNULA_FR if arterial_cannula_fr is None else arterial_cannula_fr,
             venous_cannula_fr=DEFAULT_VENOUS_CANNULA_FR if venous_cannula_fr is None else venous_cannula_fr,
             sweep_sevo_percent=sweep_sevo_percent,
+            lv_vent_l_min=lv_vent_l_min,
             sweep_fco2=sweep_fco2,
             venous_clamp_open=venous_clamp_open,
         )
@@ -465,6 +468,7 @@ class ExtracorporealSystem:
     def stop(self) -> None:
         """Terminate extracorporeal support and reset flow and gas telemetry."""
         self._last_pass = None
+        self.oxygenator._vv_warm_start = None
         self.sequestration.reset()
         self.cardioplegia.reset()
         self.state = ExtracorporealState(membrane_area_m2=self.config.default_membrane_area_m2)
@@ -505,6 +509,8 @@ class ExtracorporealSystem:
             self.state.o2_transfer_ml_min = 0.0
             self.state.co2_removal_ml_min = 0.0
             self._last_pass = None
+        if self.is_cpb:
+            self._sync_cardioplegia_state()
 
     def apply_closed_circuit_drainage_limit(
         self,
@@ -614,7 +620,7 @@ class ExtracorporealSystem:
     ) -> float:
         """Compute arterial return line pressure from Sinard 1991 cannula M-number and flow."""
         st = self.state
-        if not self.is_active or st.blood_flow_l_min <= 1e-6:
+        if not self.is_active or st.blood_flow_l_min <= 0.0:
             st.arterial_line_pressure_mmhg = 0.0
             st.arterial_line_high_alarm = False
             return 0.0
@@ -622,8 +628,9 @@ class ExtracorporealSystem:
         m_art = cannula_m_number(st.arterial_cannula_fr, ARTERIAL_CANNULA_M)
         dp_cannula = sinard_pressure_drop_mmhg(q_ml_min, m_art, viscosity_ratio=viscosity_ratio)
         back_p = max(0.0, float(arterial_map_mmhg)) if self.is_arterial_support else 10.0
+        flow_ramp = clamp01(st.blood_flow_l_min / 0.05)
         dp_tubing = 7.0 * st.blood_flow_l_min * max(0.5, float(viscosity_ratio))
-        st.arterial_line_pressure_mmhg = back_p + dp_cannula + dp_tubing
+        st.arterial_line_pressure_mmhg = back_p * flow_ramp + dp_cannula + dp_tubing
         st.arterial_line_high_alarm = st.arterial_line_pressure_mmhg > ARTERIAL_LINE_HIGH_MMHG
         return st.arterial_line_pressure_mmhg
 
@@ -647,7 +654,7 @@ class ExtracorporealSystem:
         st.coronary_sinus_pressure_mmhg = cpg.last_cs_pressure_mmhg
         st.coronary_sinus_high_alarm = cpg.last_cs_pressure_mmhg > CORONARY_SINUS_HIGH_MMHG
         st.myocardial_temp_c = cpg.myocardial_temp_c
-        st.cardioplegia_arrest = bool(st.aortic_cross_clamp and cpg.arrest_maintained)
+        st.cardioplegia_arrest = bool(cpg.arrest_maintained)
 
     def set_aortic_cross_clamp(self, clamped: bool) -> None:
         clamped = bool(clamped)
@@ -657,8 +664,6 @@ class ExtracorporealSystem:
         if not clamped:
             self.cardioplegia.stop_infusion()
             self.cardioplegia.manual_arrest_hold = False
-            self.cardioplegia.protection = 0.0
-            self.cardioplegia._arrest_achieved = False
             self.cardioplegia.breakthrough = False
             self.cardioplegia.doses_this_clamp = 0
             self.cardioplegia.had_antegrade_this_clamp = False

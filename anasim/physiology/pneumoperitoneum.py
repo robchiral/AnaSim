@@ -129,6 +129,14 @@ class PneumoperitoneumModel:
             if not self.active and self.iap_mmhg < 1e-3:
                 self.iap_mmhg = 0.0
 
+        if (
+            not self.active
+            and self.iap_mmhg == 0.0
+            and self._humoral_tone == 0.0
+            and self._adaptation == 0.0
+            and self._co2_load_fraction == 0.0
+        ):
+            return
         circ = clamp01(circulation)
         iap_norm = self._iap_norm
         if circ > 0.0:

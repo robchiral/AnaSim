@@ -84,14 +84,17 @@ class MammillaryPK:
         intravascular_clearance: bool = False,
     ):
         self.v1_base = v1
-        self.v1 = v1
+        self._v1 = v1
         self.cl1_base = cl1
+        self._cl1 = cl1
         self.cl1_scale = 1.0
         self.v1_scale = 1.0
         self.cl2_scale = self.cl3_scale = 1.0
         self.basal_input_rate = basal_input_rate  # Model mass units per second.
         self.cl2_base = cl2
         self.cl3_base = cl3
+        self._cl2 = cl2
+        self._cl3 = cl3
         self.v2 = v2
         self.v3 = v3
         self.ke0 = ke0
@@ -129,8 +132,83 @@ class MammillaryPK:
         self._state_values = attrgetter(*self.state_fields)
         self.state = PKState()
         self.circulation = 1.0  # Share of normal transport
-        self.temp_dist_scale = 1.0
-        self.update_hemodynamics(1.0, 1.0)
+        self._temp_dist_scale = 1.0
+        self._pending_hemo: tuple[float, float, float, float | None, float, float | None, float | None] | None = None
+        self._apply_hemodynamics(1.0, 1.0)
+
+    def _has_active_hemo_state(self) -> bool:
+        return self.basal_input_rate > 0.0 or self.has_mass()
+
+    def _flush_hemodynamics(self) -> None:
+        pending = self._pending_hemo
+        if pending is not None:
+            self._pending_hemo = None
+            v_ratio, co_ratio, renal_perfusion, blood_volume_l, temp_c, temp_met, temp_dist = pending
+            self._apply_hemodynamics(
+                v_ratio, co_ratio, renal_perfusion,
+                blood_volume_l=blood_volume_l, temp_c=temp_c,
+                temp_met=temp_met, temp_dist=temp_dist,
+            )
+
+    @property
+    def v1(self) -> float:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        return self._v1
+
+    @v1.setter
+    def v1(self, value: float) -> None:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        self._v1 = value
+
+    @property
+    def cl1(self) -> float:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        return self._cl1
+
+    @cl1.setter
+    def cl1(self, value: float) -> None:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        self._cl1 = value
+
+    @property
+    def cl2(self) -> float:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        return self._cl2
+
+    @cl2.setter
+    def cl2(self, value: float) -> None:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        self._cl2 = value
+
+    @property
+    def cl3(self) -> float:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        return self._cl3
+
+    @cl3.setter
+    def cl3(self, value: float) -> None:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        self._cl3 = value
+
+    @property
+    def temp_dist_scale(self) -> float:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        return self._temp_dist_scale
+
+    @temp_dist_scale.setter
+    def temp_dist_scale(self, value: float) -> None:
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        self._temp_dist_scale = value
 
     def has_mass(self) -> bool:
         """Whether any compartment or effect site holds a nonzero concentration."""
@@ -162,16 +240,8 @@ class MammillaryPK:
         return self.cl2 * self.circulation / self.v1
 
     @property
-    def k21(self) -> float:
-        return self.cl2 * self.circulation / self.v2 if self.v2 > 0 else 0.0
-
-    @property
     def k13(self) -> float:
         return self.cl3 * self.circulation / self.v1
-
-    @property
-    def k31(self) -> float:
-        return self.cl3 * self.circulation / self.v3 if self.v3 > 0 else 0.0
 
     def _blood_loss_keep_fraction(self, volume_l: float, baseline_blood_volume_l: float) -> float:
         vascular_share = min(self.v1_base, baseline_blood_volume_l) / baseline_blood_volume_l
@@ -195,11 +265,28 @@ class MammillaryPK:
         clearances (Leslie 1995; rocuronium override extrapolated from Caldwell 2000
         and Smeulers 1995).
         """
+        if not self._has_active_hemo_state():
+            self._pending_hemo = (
+                v_ratio, co_ratio, renal_perfusion, blood_volume_l, temp_c, temp_met, temp_dist,
+            )
+            return
+        self._pending_hemo = None
+        self._apply_hemodynamics(
+            v_ratio, co_ratio, renal_perfusion,
+            blood_volume_l=blood_volume_l, temp_c=temp_c,
+            temp_met=temp_met, temp_dist=temp_dist,
+        )
+
+    def _apply_hemodynamics(
+        self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
+        blood_volume_l: float | None = None, temp_c: float = 37.0,
+        *, temp_met: float | None = None, temp_dist: float | None = None,
+    ) -> None:
         vascular = self.v1_base if blood_volume_l is None else min(self.v1_base, blood_volume_l)
         new_v1 = (self.v1_base + vascular * (v_ratio - 1.0)) * self.v1_scale
         if self.state.c1:
-            self.state.c1 *= self.v1 / new_v1
-        self.v1 = new_v1
+            self.state.c1 *= self._v1 / new_v1
+        self._v1 = new_v1
         deficit = min(1.0, v_ratio)
         if temp_met is None or temp_dist is None:
             clamped_t = clamp(temp_c, 18.0, 38.5)
@@ -207,19 +294,19 @@ class MammillaryPK:
                 temp_met = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
             if temp_dist is None:
                 temp_dist = 1.6 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
-        self.temp_dist_scale = temp_dist
+        self._temp_dist_scale = temp_dist
         nonrenal = (1.0 - self.renal_fraction) * _pow(co_ratio, self.cl1_co_exponent) * temp_met
-        self.cl1 = self.cl1_base * (nonrenal + self.renal_fraction * renal_perfusion)
+        self._cl1 = self.cl1_base * (nonrenal + self.renal_fraction * renal_perfusion)
         if deficit < 1.0 and self.cl1_deficit_exponent:
-            self.cl1 *= _pow(deficit, self.cl1_deficit_exponent)
+            self._cl1 *= _pow(deficit, self.cl1_deficit_exponent)
         if self.cl2_base or self.cl3_base:
             distribution_scale = _pow(co_ratio, self.distribution_co_exponent) * temp_dist
             if deficit < 1.0 and self.distribution_deficit_exponent:
                 distribution_scale *= _pow(deficit, self.distribution_deficit_exponent)
-            self.cl2 = self.cl2_base * distribution_scale * self.cl2_scale
-            self.cl3 = self.cl3_base * distribution_scale * self.cl3_scale
+            self._cl2 = self.cl2_base * distribution_scale * self.cl2_scale
+            self._cl3 = self.cl3_base * distribution_scale * self.cl3_scale
         else:
-            self.cl2 = self.cl3 = 0.0
+            self._cl2 = self._cl3 = 0.0
 
     def _set_interaction_scales(
         self, *, v1: float = 1.0, cl1: float = 1.0, cl2: float = 1.0, cl3: float = 1.0,
@@ -229,27 +316,33 @@ class MammillaryPK:
         old = (self.v1_scale, self.cl1_scale, self.cl2_scale, self.cl3_scale)
         if scales == old or all(math.isclose(a, b, rel_tol=1e-3) for a, b in zip(scales, old, strict=True)):
             return False
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
         self.state.c1 *= self.v1_scale / v1
-        self.v1 *= v1 / self.v1_scale
-        self.cl2 *= cl2 / self.cl2_scale
-        self.cl3 *= cl3 / self.cl3_scale
+        self._v1 *= v1 / self.v1_scale
+        self._cl2 *= cl2 / self.cl2_scale
+        self._cl3 *= cl3 / self.cl3_scale
         self.v1_scale, self.cl1_scale, self.cl2_scale, self.cl3_scale = scales
         return True
 
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         """Advance with conserved midpoint steps across central, peripheral, and effect compartments."""
+        s = self.state
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return s
         if self.basal_input_rate > 0.0:
             input_rate_per_sec += self.effective_basal_input_rate
-        s = self.state
         if not (input_rate_per_sec or self.has_mass()):
             return s  # Skip drugs with no input or residual concentration.
-        v1, v2, v3 = self.v1, self.v2, self.v3
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        v1, v2, v3 = self._v1, self.v2, self.v3
         inv_v1, inv_v2, inv_v3 = 1.0 / v1, self._inv_v2, self._inv_v3
         circulation = self.circulation
-        effect_transport = circulation * self.temp_dist_scale
-        cl2 = self.cl2 * circulation if v2 > 0 else 0.0
-        cl3 = self.cl3 * circulation if v3 > 0 else 0.0
-        elimination_cl = self.elimination_clearance
+        effect_transport = circulation * self._temp_dist_scale
+        cl2 = self._cl2 * circulation if v2 > 0 else 0.0
+        cl3 = self._cl3 * circulation if v3 > 0 else 0.0
+        elimination_cl = self._cl1 * self.cl1_scale * (1.0 if self.intravascular_clearance else circulation)
         fastest_rate = max((elimination_cl + cl2 + cl3) * inv_v1,
                            cl2 * inv_v2, cl3 * inv_v3,
                            self._max_effect_rate * effect_transport)
@@ -283,6 +376,66 @@ class MammillaryPK:
                 if v3 > 0:
                     c3 = c3 + flux3_mid * inv_v3 * dt_min
             s.ce = ce
+        elif not self._has_transit and len(self._site_names) == 3:
+            n0, n1, n2 = self._site_names
+            r0, r1, r2 = self._site_rates
+            ce0, ce1, ce2 = getattr(s, n0), getattr(s, n1), getattr(s, n2)
+            et_half = effect_transport * half_dt_min
+            et_full = effect_transport * dt_min
+            rc0_h, rc1_h, rc2_h = r0 * et_half, r1 * et_half, r2 * et_half
+            rc0_f, rc1_f, rc2_f = r0 * et_full, r1 * et_full, r2 * et_full
+            for _ in range(substeps):
+                flux2_0 = cl2 * (c1 - c2)
+                flux3_0 = cl3 * (c1 - c3)
+                elim_0 = elimination_cl * c1
+                c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1 * half_dt_min
+                c2_mid = c2 + flux2_0 * inv_v2 * half_dt_min if v2 > 0 else 0.0
+                c3_mid = c3 + flux3_0 * inv_v3 * half_dt_min if v3 > 0 else 0.0
+                c1_eff_0 = c1 * effect_frac
+                c1_eff_mid = c1_mid * effect_frac
+                ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                ce2 = ce2 + rc2_f * (c1_eff_mid - (ce2 + rc2_h * (c1_eff_0 - ce2)))
+                flux2_mid = cl2 * (c1_mid - c2_mid)
+                flux3_mid = cl3 * (c1_mid - c3_mid)
+                elim_mid = elimination_cl * c1_mid
+                c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1 * dt_min
+                if v2 > 0:
+                    c2 = c2 + flux2_mid * inv_v2 * dt_min
+                if v3 > 0:
+                    c3 = c3 + flux3_mid * inv_v3 * dt_min
+            setattr(s, n0, ce0)
+            setattr(s, n1, ce1)
+            setattr(s, n2, ce2)
+        elif not self._has_transit and len(self._site_names) == 2:
+            n0, n1 = self._site_names
+            r0, r1 = self._site_rates
+            ce0, ce1 = getattr(s, n0), getattr(s, n1)
+            et_half = effect_transport * half_dt_min
+            et_full = effect_transport * dt_min
+            rc0_h, rc1_h = r0 * et_half, r1 * et_half
+            rc0_f, rc1_f = r0 * et_full, r1 * et_full
+            for _ in range(substeps):
+                flux2_0 = cl2 * (c1 - c2)
+                flux3_0 = cl3 * (c1 - c3)
+                elim_0 = elimination_cl * c1
+                c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1 * half_dt_min
+                c2_mid = c2 + flux2_0 * inv_v2 * half_dt_min if v2 > 0 else 0.0
+                c3_mid = c3 + flux3_0 * inv_v3 * half_dt_min if v3 > 0 else 0.0
+                c1_eff_0 = c1 * effect_frac
+                c1_eff_mid = c1_mid * effect_frac
+                ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                flux2_mid = cl2 * (c1_mid - c2_mid)
+                flux3_mid = cl3 * (c1_mid - c3_mid)
+                elim_mid = elimination_cl * c1_mid
+                c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1 * dt_min
+                if v2 > 0:
+                    c2 = c2 + flux2_mid * inv_v2 * dt_min
+                if v3 > 0:
+                    c3 = c3 + flux3_mid * inv_v3 * dt_min
+            setattr(s, n0, ce0)
+            setattr(s, n1, ce1)
         else:
             site_names = self._site_names
             site_vals = [getattr(s, name) for name in site_names]
@@ -362,18 +515,19 @@ class MammillaryPK:
 
     def reset(self) -> None:
         self.state = PKState()
-        self.v1 = self.v1_base
-        self.cl1 = self.cl1_base
-        self.cl2 = self.cl2_base
-        self.cl3 = self.cl3_base
+        self._pending_hemo = None
+        self._v1 = self.v1_base
+        self._cl1 = self.cl1_base
+        self._cl2 = self.cl2_base
+        self._cl3 = self.cl3_base
         self.v1_scale = 1.0
         self.cl1_scale = 1.0
         self.cl2_scale = 1.0
         self.cl3_scale = 1.0
         self.effect_input_fraction = 1.0
         self.circulation = 1.0
-        self.temp_dist_scale = 1.0
-        self.update_hemodynamics(1.0, 1.0)
+        self._temp_dist_scale = 1.0
+        self._apply_hemodynamics(1.0, 1.0)
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
         """Return minutes for Ce to fall to `target_fraction` with no further input."""
@@ -556,8 +710,8 @@ class PropofolPKEleveld(MammillaryPK):
         # design); respiratory equilibration half-time is 2.6 min (Bouillon 2004b).
         # Eleveld's anesthetized cohort already reflects propofol's fall in cardiac
         # output (around 0.75-0.82 of awake baseline), so update_hemodynamics
-        # scales downward only below 0.75 while keeping Johnson 2003/2004
-        # hemorrhagic deficit scaling intact.
+        # scales downward only below 0.75 while keeping swine hemorrhagic deficit
+        # scaling (Johnson 2003, 2004) intact.
         super().__init__(
             ke0=0.14636965112551278 * (w / 70.0) ** -0.25 * eta.ke0,
             additional_effect_sites=(("ce_response", 0.456), ("ce_resp", math.log(2.0) / 2.6)),
@@ -568,7 +722,7 @@ class PropofolPKEleveld(MammillaryPK):
             **params,
         )
 
-    def update_hemodynamics(
+    def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
@@ -577,7 +731,7 @@ class PropofolPKEleveld(MammillaryPK):
         # CO ~0.75-0.82); scale downward for normovolemic low-CO states (HFrEF,
         # cardiogenic shock) without shifting normodynamic TIVA clearance.
         low_co_ratio = min(1.0, co_ratio / 0.75)
-        super().update_hemodynamics(
+        super()._apply_hemodynamics(
             v_ratio, low_co_ratio, renal_perfusion, blood_volume_l=blood_volume_l,
             temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
         )
@@ -642,7 +796,7 @@ def _fentanyl_pk_mass(weight_kg: float) -> float:
 
 
 class FentanylPK(MammillaryPK):
-    """Bae et al. 2020 allometric three-compartment model (ng/mL).
+    """Bae 2020 allometric three-compartment model (ng/mL).
 
     Volumes scale with (weight/70)^1.23 up to 70 kg and Shibutani 2004
     pharmacokinetic mass above 70 kg; clearances scale with (weight/70)^0.313
@@ -772,21 +926,30 @@ class MorphinePK(MammillaryPK):
         self._m6g_ce_actual = 0.0
         self._m6g_ce_normal = 0.0
 
-    def update_hemodynamics(
+    def _has_active_hemo_state(self) -> bool:
+        return (
+            self.has_mass()
+            or self._m6g_actual > 0.0
+            or self._m6g_normal > 0.0
+            or self._m6g_ce_actual > 0.0
+            or self._m6g_ce_normal > 0.0
+        )
+
+    def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
     ) -> None:
-        old_v1 = self.v1
+        old_v1 = self._v1
         self._renal_perfusion = max(0.0, renal_perfusion)
         self._temp_c = temp_c
-        super().update_hemodynamics(
+        super()._apply_hemodynamics(
             v_ratio, co_ratio, renal_perfusion,
             blood_volume_l=blood_volume_l, temp_c=temp_c,
             temp_met=temp_met, temp_dist=temp_dist,
         )
-        if self.v1 != old_v1 and self.v1 > 0.0 and (self._m6g_actual > 0.0 or self._m6g_normal > 0.0):
-            scale = old_v1 / self.v1
+        if self._v1 != old_v1 and self._v1 > 0.0 and (self._m6g_actual > 0.0 or self._m6g_normal > 0.0):
+            scale = old_v1 / self._v1
             self._m6g_actual *= scale
             self._m6g_normal *= scale
 
@@ -798,6 +961,8 @@ class MorphinePK(MammillaryPK):
 
     def _m6g_step_factors(self, dt_min: float) -> tuple[float, float, float, float, float, float]:
         """Return (k_form, k_elim_norm, k_elim_act, decay_norm, decay_act, alpha_ce) for dt_min."""
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
         circ = self.circulation
         clamped_t = clamp(self._temp_c, 18.0, 38.5)
         # Favié 2019 (human neonatal HIE hypothermia, extrapolated to adults): parent morphine
@@ -839,6 +1004,8 @@ class MorphinePK(MammillaryPK):
         return m6g_n, m6g_a, m6g_ce_n, m6g_ce_a
 
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return self.state
         state = super().step(dt_sec, input_rate_per_sec)
         if dt_sec > 0.0 and (state.c1 > 0.0 or self._m6g_actual > 0.0 or self._m6g_normal > 0.0
                              or self._m6g_ce_actual > 0.0 or self._m6g_ce_normal > 0.0):
@@ -853,6 +1020,8 @@ class MorphinePK(MammillaryPK):
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
         """Return minutes for total active morphine + excess M6G effect-site concentration to decay."""
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
         if (
             self._m6g_actual <= 1e-12
             and self._m6g_normal <= 1e-12
@@ -955,8 +1124,9 @@ class SuccinylcholinePK(MammillaryPK):
     """Roy 2002 plasma PK with effect-site timing calibrated to Kopman 2003.
 
     Transit and effect-site rates (1/min) fit Table 2 twitch time courses at
-    0.4-1 mg/kg. Concentrations are mcg/mL; baseline hydrolysis has no organ/flow
-    covariate. Neostigmine inhibits plasma butyrylcholinesterase (BChE) and
+    0.4-1 mg/kg. Concentrations are mcg/mL; baseline hydrolysis has no hepatic or
+    flow covariate, with mild uremic BChE reduction in renal impairment (Ryan 1977).
+    Neostigmine inhibits plasma butyrylcholinesterase (BChE) and
     slows junctional Phase I washout (Sunew and Hicks 1978; Fleming 1996;
     Bishop and Hornbein 1983). A faster central/laryngeal site (`ce_central`,
     Dhonneur 1999; Chung and Rowbottom 1993) mediates rapid glottic/diaphragmatic
@@ -1097,11 +1267,13 @@ class SuccinylcholinePK(MammillaryPK):
         return s
 
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return self.state
         if self._ce_washout_scale >= 1.0 - 1e-9:
             state = super().step(dt_sec, input_rate_per_sec)
         else:
             state = self._step_asymmetric_washout(dt_sec, input_rate_per_sec)
-        if dt_sec > 0.0 and self.circulation > 0.0 and (state.ce > 0.0 or self.phase2_exposure > 0.0):
+        if self.circulation > 0.0 and (state.ce > 0.0 or self.phase2_exposure > 0.0):
             dt_eff_min = (dt_sec / 60.0) * self.circulation
             decay = math.exp(-math.log(2.0) * dt_eff_min / 30.0)
             p2_scale = math.sqrt(self.cl1_scale) * self._ce_washout_scale
@@ -1128,7 +1300,7 @@ class SuccinylcholinePK(MammillaryPK):
 
 
 class MidazolamPK(MammillaryPK):
-    """Albrecht et al. 1999 three-compartment model (ng/mL).
+    """Albrecht 1999 three-compartment model (ng/mL).
 
     Young volunteers (24-28 y, 66-89 kg) gave Vc 7.9 L and CL 399 mL/min;
     k12 fell from 0.19 to 0.10 min^-1 by 71 years, and ke0 from 0.11 to 0.08
@@ -1178,7 +1350,7 @@ class MidazolamPK(MammillaryPK):
 
 
 class EtomidatePK(MammillaryPK):
-    """Arden et al. 1986 three-compartment whole-blood model (mcg/mL).
+    """Arden 1986 three-compartment whole-blood model (mcg/mL).
 
     At age 57: V1 0.090 L/kg, CL 20.3, Q2 25.5, and Q3 18.8 mL/kg/min. V1
     falls 42% from 22 to 80 years and CL about 2 mL/kg/min per decade.
@@ -1207,7 +1379,7 @@ class EtomidatePK(MammillaryPK):
 
 
 class KetaminePK(MammillaryPK):
-    """Kamp et al. 2020 meta-analytical three-compartment model (mcg/mL).
+    """Kamp 2020 meta-analytical three-compartment model (mcg/mL).
 
     CL 84, Q2 161, and Q3 79 L/h and V1 25, V2 56, and V3 157 L at 70 kg;
     clearance is hepatic. Central volume and clearances scale with lean weight,
@@ -1334,8 +1506,10 @@ class _EpiduralAbsorptionPK(MammillaryPK):
         self.clear_epidural_depot()
 
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return self.state
         absorbed_rate = 0.0
-        if dt_sec > 0.0 and self.circulation > 0.0 and (
+        if self.circulation > 0.0 and (
             self._epi_fast_mg > 0.0 or self._epi_fast_epi_mg > 0.0 or self._epi_slow_mg > 0.0
         ):
             dt_eff_min = (dt_sec / 60.0) * self.circulation
@@ -1383,7 +1557,7 @@ class _EpiduralAbsorptionPK(MammillaryPK):
 
 
 class LidocainePK(_EpiduralAbsorptionPK):
-    """Foong et al. 2025 three-compartment model from surgical patients (mcg/mL).
+    """Foong 2025 three-compartment model from surgical patients (mcg/mL).
 
     CL 45.9, Q2 142, and Q3 5.81 L/h and V1 25.2, V2 44.4, and V3 29.3 L for
     70 kg total and 56.1 kg fat-free mass (Table IV). Fat-free mass scales V1
@@ -1427,7 +1601,7 @@ class LidocainePK(_EpiduralAbsorptionPK):
 
 
 class BupivacainePK(_EpiduralAbsorptionPK):
-    """Olofsen et al. 2008 arterial three-compartment bupivacaine PK (mcg/mL, input mg).
+    """Olofsen 2008 arterial three-compartment bupivacaine PK (mcg/mL, input mg).
 
     Anchored to the Olofsen 2008 arterial levobupivacaine/ropivacaine joint model
     at age 50 (V1 6.85 L, CL 0.358 L/min, V2 11.8 L, Q2 1.04 L/min, V3 48.6 L,
@@ -1471,7 +1645,7 @@ class BupivacainePK(_EpiduralAbsorptionPK):
 
 
 class RopivacainePK(_EpiduralAbsorptionPK):
-    """Olofsen et al. 2008 arterial three-compartment ropivacaine PK (mcg/mL, input mg).
+    """Olofsen 2008 arterial three-compartment ropivacaine PK (mcg/mL, input mg).
 
     Uses the Olofsen 2008 arterial joint model at age 50 (V1 6.85 L, CL 0.358 L/min,
     V2 11.8 L, Q2 1.04 L/min, V3 26.0 L, Q3 0.356 L/min, Vdss 44.6 L), matching
@@ -1513,7 +1687,7 @@ class RopivacainePK(_EpiduralAbsorptionPK):
 
 
 class NaloxonePK(MammillaryPK):
-    """Yassen et al. 2007b arterial two-compartment naloxone PK (ng/mL, input mcg).
+    """Yassen 2007b arterial two-compartment naloxone PK (ng/mL, input mcg).
 
     From 44 healthy volunteers (Table III): V1 12.1 L, V2 102 L (Vdss 114.1 L),
     CL 3.45 L/min, Q2 4.74 L/min (elimination t1/2 ~33 min), and biophase ke0
@@ -1536,7 +1710,7 @@ class NaloxonePK(MammillaryPK):
 
 
 class FlumazenilPK(MammillaryPK):
-    """Two-compartment IV flumazenil PK grounded in Roncari 1986 and Klotz 1988 (ng/mL, input mcg).
+    """Two-compartment IV flumazenil PK grounded in Roncari 1986 and Klotz and Kanto 1988 (ng/mL, input mcg).
 
     Matches Roncari 1986 pooled IV estimates in healthy men (CLp 15.5 mL/min/kg =
     1.085 L/min at 70 kg, Vss 1.06 L/kg = 74 L, t1/2,z 53 min, <0.1% unchanged
@@ -1631,7 +1805,7 @@ class RocuroniumPK(MammillaryPK):
             ke0=0.134 * size**-0.25, renal_fraction=renal_fraction, **_NO_CO_COVARIATE, **params,
         )
 
-    def update_hemodynamics(
+    def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
@@ -1640,7 +1814,7 @@ class RocuroniumPK(MammillaryPK):
         # during hypothermia (Q10 ~3.0), steeper than general hepatic Q10 = 2.0.
         clamped_t = clamp(temp_c, 18.0, 38.5)
         nmba_temp_met = 3.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
-        super().update_hemodynamics(
+        super()._apply_hemodynamics(
             v_ratio, co_ratio, renal_perfusion,
             blood_volume_l=blood_volume_l, temp_c=temp_c,
             temp_met=nmba_temp_met, temp_dist=temp_dist,
@@ -1655,7 +1829,7 @@ class NorepinephrinePK(MammillaryPK):
     The clinical effect-site rate includes circulation and response timing.
     """
 
-    # Li et al. 2024: clearance multiplier exp(theta * Cp / 100), about 12% lower at 3.5 µg/mL.
+    # Li 2024: clearance multiplier exp(theta * Cp / 100), about 12% lower at 3.5 µg/mL.
     PROPOFOL_CL_THETA = -3.57
 
     def __init__(self, patient: Patient):
@@ -1689,19 +1863,19 @@ class NorepinephrinePK(MammillaryPK):
         self.basal_input_rate = self.endogenous_ug_min / 60.0
         self.equilibrate_endogenous()
 
-    def update_hemodynamics(
+    def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
     ) -> None:
-        super().update_hemodynamics(
+        super()._apply_hemodynamics(
             v_ratio, co_ratio, renal_perfusion,
             blood_volume_l=blood_volume_l, temp_c=temp_c,
             temp_met=temp_met, temp_dist=temp_dist,
         )
         # Keep resting endogenous NE invariant to hypothermic/hemodynamic clearance
         # scaling while preserving Li 2024 propofol clearance attenuation (cl1_scale).
-        cl_ratio = self.cl1 / self.cl1_base if self.cl1_base > 0.0 else 1.0
+        cl_ratio = self._cl1 / self.cl1_base if self.cl1_base > 0.0 else 1.0
         self.basal_input_rate = (self.endogenous_ug_min / 60.0) * cl_ratio
 
     def update_propofol(self, propofol_conc_ug_ml: float) -> None:
@@ -1795,7 +1969,7 @@ class MilrinonePK(MammillaryPK):
 # Adrenergic and muscarinic antagonists ----------------------------------------
 
 class EsmololPK(MammillaryPK):
-    """Sum et al. 1983 at 400 mcg/kg/min (concentrations in mcg/mL).
+    """Sum 1983 at 400 mcg/kg/min (concentrations in mcg/mL).
 
     Vc 0.867 L/kg, distribution and elimination t1/2 2.03 and 9.19 min, and
     k21/k12 2.66 give CL 258 mL/min/kg and Varea 3.42 L/kg. Blood esterases
@@ -1832,7 +2006,7 @@ class LabetalolPK(MammillaryPK):
 
 
 class GlycopyrrolatePK(MammillaryPK):
-    """Du et al. 2025 three-compartment model at 61.3 kg (concentrations in ng/mL).
+    """Du 2025 three-compartment model at 61.3 kg (concentrations in ng/mL).
 
     About 70% of a dose is excreted unchanged in urine (Ali-Melkkilä 1993).
     The published ke0 had 98.5% shrinkage; AnaSim uses 0.14 min^-1 so the HR
@@ -1928,12 +2102,12 @@ class HeparinPK(MammillaryPK):
         self._deficit_scale = 1.0
         self.update_nonlinear_clearance()
 
-    def update_hemodynamics(
+    def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
     ) -> None:
-        super().update_hemodynamics(
+        super()._apply_hemodynamics(
             v_ratio, co_ratio, renal_perfusion,
             blood_volume_l=blood_volume_l, temp_c=temp_c,
             temp_met=temp_met, temp_dist=temp_dist,
@@ -1953,11 +2127,14 @@ class HeparinPK(MammillaryPK):
     def update_nonlinear_clearance(self) -> None:
         """Apply saturable endothelial/RES clearance (Bjornsson 1982; Cohen 1977)
         separately from linear predominantly renal elimination."""
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+            return
         c1 = max(0.0, self.state.c1)
         sat_cl = (self._vmax_sat_u_min / (self.KM_SAT_U_L + c1)) * self._co_scale * self._temp_met
         lin_nonrenal = (1.0 - self._lin_renal_frac) * self._co_scale * self._temp_met
         lin_cl = self._cl_linear_base * (lin_nonrenal + self._lin_renal_frac * self._renal_perf)
-        self.cl1 = (sat_cl + lin_cl) * self._deficit_scale
+        self._cl1 = (sat_cl + lin_cl) * self._deficit_scale
         self.cl1_scale = 1.0
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:

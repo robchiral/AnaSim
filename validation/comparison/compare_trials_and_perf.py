@@ -3,7 +3,7 @@
 Compares AnaSim (calibrated default & uncalibrated Su 2023 ablation), PAS 2.0 (Su & VitalDB),
 and AReS (as shipped & baseline/dt-corrected) on:
 1. Published controlled propofol-only and TIVA induction trials with invasive/serial BP:
-   Claeys 1988, Morley 2010, Sjoen 2023, Sjoen 2024, and Poterman 2017.
+   Claeys 1988, Morley 2010, Sjøen 2023, Sjøen 2024, and Poterman 2017.
 2. Rocuronium 0.6 mg/kg onset and clinical duration (T1 >= 25%) against primary TIVA trials.
 3. Standardized 60-minute TIVA wall-clock execution speed and real-time factor.
 """
@@ -90,7 +90,7 @@ def _run_tiva_trial_arm(
         h_ref = float(np.mean(res["hr"][baseline_slice])) if baseline_slice is not None else spec.baseline_hr
         m_seg = res["map"][eval_slice]
         h_seg = res["hr"][eval_slice]
-        # 10-s smoothed minimum for Sjoen-style nadir metrics
+        # 10-s smoothed minimum for Sjøen-style nadir metrics
         if len(m_seg) >= 10:
             kernel = np.ones(10) / 10.0
             m_smooth = np.convolve(m_seg, kernel, mode="valid")
@@ -137,7 +137,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
     """Replay verified primary-literature propofol and TIVA trials across all simulators."""
     trials: list[dict[str, Any]] = []
 
-    # 1. Claeys et al. 1988 (propofol-only 2 mg/kg over 30 s + 6 mg/kg/h for 30 min, age 62.4)
+    # 1. Claeys 1988 (propofol-only 2 mg/kg over 30 s + 6 mg/kg/h for 30 min, age 62.4)
     # Table II: awake SAP 136 / DAP 66 (MAP 89.3) -> 30 min SAP 93 / DAP 48 (MAP 63.0, -29.5%).
     spec_claeys = PatientSpec(
         age=62.4, height_cm=168.5, weight_kg=72.1, sex="male",
@@ -157,7 +157,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
         "results": _run_tiva_trial_arm(spec_claeys, u_p, u_r, eval_slice=slice(120, 1800), concomitant_opioids=False),
     })
 
-    # 2. Morley et al. 2010 (propofol-only 40 mg/kg/h x 3 min -> 8 mg/kg/h, age 38, baseline MAP 97)
+    # 2. Morley 2010 (propofol-only 40 mg/kg/h x 3 min -> 8 mg/kg/h, age 38, baseline MAP 97)
     # Observed max 1-min MAP fall over 15 min: -25.6% (SD 7.3).
     spec_morley = PatientSpec(age=38.0, height_cm=165.0, weight_kg=72.0, sex="female", baseline_map=97.0, baseline_hr=75.0)
     u_p = np.zeros(900)
@@ -174,7 +174,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
         "results": _run_tiva_trial_arm(spec_morley, u_p, u_r, eval_slice=slice(60, 900), concomitant_opioids=False),
     })
 
-    # 3. Sjoen et al. 2023 (high-dose arm: propofol 2.74 mg/kg + remifentanil ~2.0 mcg/kg)
+    # 3. Sjøen 2023 (high-dose arm: propofol 2.74 mg/kg + remifentanil ~2.0 mcg/kg)
     # Observed SAP nadir change -36% (baseline 95-145 s pre-bolus to 150-450 s min).
     arm23 = SJOEN_2023_ARMS[1]
     switch23 = next(float(s) for s in range(5, 300) if sjoen_delivery(arm23, s, 1.0)[:, 0].sum() / arm23.weight >= arm23.propofol_mg_kg)
@@ -195,7 +195,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
         ),
     })
 
-    # 4. Sjoen et al. 2024 (middle arm: propofol 1.8 mg/kg + remifentanil Ce 4 ng/mL)
+    # 4. Sjøen 2024 (middle arm: propofol 1.8 mg/kg + remifentanil Ce 4 ng/mL)
     # Observed SAP nadir change -32%.
     arm24 = SJOEN_ARMS[1]
     switch24 = next(float(s) for s in range(5, 300) if sjoen_delivery(arm24, s, 1.0)[:, 0].sum() / arm24.weight >= arm24.propofol_mg_kg)
@@ -216,7 +216,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
         ),
     })
 
-    # 5. Poterman et al. 2017 (saline arm: propofol Ce 2.5 + remifentanil Ce 8, intubation at 4 min)
+    # 5. Poterman 2017 (saline arm: propofol Ce 2.5 + remifentanil Ce 8, intubation at 4 min)
     # Table 2: MAP change at 10 min = -37 mmHg (IQR -41 to -31) from baseline 112 mmHg.
     arm_pot = POTERMAN_ARMS["saline"]
     u_p_pot, u_r_pot = _poterman_tci_rates(arm_pot)

@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import advance_arterial_lag, clamp, clamp01, hill_function
 
 MG_PER_MMOL = 180.16
 MG_DL_PER_MMOL_L = MG_PER_MMOL / 10.0  # 18.016 mg/dL per mmol/L
@@ -59,7 +59,7 @@ class GlucoseState:
     remote_insulin_mu_l: float = 10.0  # Remote interstitial insulin pool, mU/L
     glucagon_drive: float = 0.0  # Counterregulatory glucagon response above basal (0-1)
     hypoglycemic_epi_ng_ml: float = 0.0  # Endogenous hypoglycemic epinephrine surge (ng/mL)
-    insulin_k_uptake: float = 0.0  # Dimensionless additive K+ uptake drive for FluidBalance
+    insulin_k_uptake: float = 0.0  # Insulin-mediated plasma K+ equilibrium shift (mmol/L) for FluidBalance
     glycosuria_mg_min: float = 0.0  # Urinary glucose excretion (mg/min)
     osmotic_diuresis_ml_min: float = 0.0  # Excess urine flow from glycosuria (mL/min)
     egp_mg_kg_min: float = 0.0  # Endogenous glucose production (mg/kg lean/min)
@@ -185,12 +185,14 @@ class GlucoseModel:
         self._remote_insulin = self._init_insulin_mu_l
         self._k_insulin = self._init_insulin_mu_l
         self._arterial_insulin_mu_l = self._init_insulin_mu_l
+        self._last_central_insulin_mu_l = self._init_insulin_mu_l
         self._glucagon_drive = 0.0
         self._hypo_epi_ng_ml = 0.0
         self._epi_glycogen_adapt = 0.0
         self._surg_stress = 0.0
         self._circulation = 1.0
         self._arterial_glucose_mg_dl = self.baseline_glucose_mg_dl
+        self._last_central_glucose_mg_dl = self.baseline_glucose_mg_dl
 
         init_uge = self._compute_glycosuria_mg_min(self.baseline_glucose_mg_dl, renal_perfusion=1.0)
         init_egp = self._compute_egp_mg_kg_min(
@@ -246,12 +248,14 @@ class GlucoseModel:
         self._remote_insulin = self._init_insulin_mu_l
         self._k_insulin = self._init_insulin_mu_l
         self._arterial_insulin_mu_l = self._init_insulin_mu_l
+        self._last_central_insulin_mu_l = self._init_insulin_mu_l
         self._glucagon_drive = 0.0
         self._hypo_epi_ng_ml = 0.0
         self._epi_glycogen_adapt = 0.0
         self._surg_stress = 0.0
         self._circulation = 1.0
         self._arterial_glucose_mg_dl = self.baseline_glucose_mg_dl
+        self._last_central_glucose_mg_dl = self.baseline_glucose_mg_dl
         init_uge = self._compute_glycosuria_mg_min(self.baseline_glucose_mg_dl, renal_perfusion=1.0)
         st = self.state
         st.glucose_mg_dl = self.baseline_glucose_mg_dl
@@ -287,10 +291,13 @@ class GlucoseModel:
     def sync_exogenous_insulin(self, exo_insulin_cp: float, *, circulation: float | None = None) -> None:
         """Reflect an immediate exogenous insulin bolus without overwriting metabolic flux state."""
         circ = self._circulation if circulation is None else clamp01(circulation)
-        if circ >= 0.99:
-            total_ins = self._endo_insulin_c1 + max(0.0, float(exo_insulin_cp))
-            self._arterial_insulin_mu_l = total_ins
-            self.state.insulin_mu_l = total_ins
+        total_ins = self._endo_insulin_c1 + max(0.0, float(exo_insulin_cp))
+        self._arterial_insulin_mu_l = max(
+            0.0,
+            self._arterial_insulin_mu_l + circ * (total_ins - self._last_central_insulin_mu_l),
+        )
+        self._last_central_insulin_mu_l = total_ins
+        self.state.insulin_mu_l = self._arterial_insulin_mu_l
 
     @property
     def live_glucose_mg_dl(self) -> float:
@@ -301,10 +308,12 @@ class GlucoseModel:
 
     @property
     def arterial_glucose_mg_dl(self) -> float:
-        """Arterial/POC blood glucose (mg/dL); reads live ECF when perfusing and freezes in arrest."""
-        if self._circulation >= 0.99:
-            return self.live_glucose_mg_dl
-        return self._arterial_glucose_mg_dl
+        """Arterial/POC blood glucose (mg/dL); tracks ECF smoothly when perfusing and freezes in arrest."""
+        return max(
+            0.0,
+            self._arterial_glucose_mg_dl
+            + self._circulation * (self.live_glucose_mg_dl - self._last_central_glucose_mg_dl),
+        )
 
     def _hepatic_insulin_suppression(self, hepatic_insulin_mu_l: float) -> float:
         ins = max(0.0, hepatic_insulin_mu_l)
@@ -430,19 +439,22 @@ class GlucoseModel:
         return (basal_egp + (glucagon_egp + epi_egp) * counterreg_scale + sepsis_egp + surg_egp + shock_egp) * temp_q10 * oxy_gate
 
     def sync_circulation(self, circulation: float, fluids=None) -> None:
-        """Snapshot arterial glucose and insulin when perfusion drops before peripheral infusions drain."""
+        """Commit unstepped central glucose changes under the prior circulation before updating."""
         circ = clamp01(circulation)
         if fluids is not None:
             self._fluids = fluids
         active_fluids = fluids if fluids is not None else self._fluids
-        if self._circulation >= 0.99 and circ < 0.99:
-            ecf_l = max(1.0, active_fluids.ecf_l if active_fluids is not None else self._standalone_ecf_l)
-            glucose_mmol = max(
-                0.0,
-                active_fluids.glucose_mmol if active_fluids is not None else self._standalone_glucose_mmol,
-            )
-            self._arterial_glucose_mg_dl = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
-            self._arterial_insulin_mu_l = self.state.insulin_mu_l
+        ecf_l = max(1.0, active_fluids.ecf_l if active_fluids is not None else self._standalone_ecf_l)
+        glucose_mmol = max(
+            0.0,
+            active_fluids.glucose_mmol if active_fluids is not None else self._standalone_glucose_mmol,
+        )
+        live_g = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
+        self._arterial_glucose_mg_dl = max(
+            0.0,
+            self._arterial_glucose_mg_dl + self._circulation * (live_g - self._last_central_glucose_mg_dl),
+        )
+        self._last_central_glucose_mg_dl = live_g
         self._circulation = circ
 
     def step(
@@ -463,20 +475,33 @@ class GlucoseModel:
         oxygen_supply: float = 1.0,
         circulation: float = 1.0,
         shock_stress: float = 0.0,
+        brainstem_viability: float = 1.0,
     ) -> GlucoseState:
         """Advance coupled glucose, endogenous insulin, counterregulation, and glycosuria."""
+        if not math.isfinite(dt) or dt < 0.0:
+            return self.state
         circ = clamp01(circulation)
+        exo_ins = max(0.0, float(exo_insulin_cp))
+        prev_circ = self._circulation
         self.sync_circulation(circ, fluids)
+        total_ins_pre = self._endo_insulin_c1 + exo_ins
+        self._arterial_insulin_mu_l = max(
+            0.0,
+            self._arterial_insulin_mu_l + prev_circ * (total_ins_pre - self._last_central_insulin_mu_l),
+        )
+        self._last_central_insulin_mu_l = total_ins_pre
         active_fluids = fluids if fluids is not None else self._fluids
         ecf_l = max(1.0, active_fluids.ecf_l if active_fluids is not None else self._standalone_ecf_l)
         glucose_mmol = max(
             0.0,
             active_fluids.glucose_mmol if active_fluids is not None else self._standalone_glucose_mmol,
         )
-        g_now = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
+        g_before = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
+        g_now = g_before
 
-        if dt <= 0.0:
-            self.sync_exogenous_insulin(exo_insulin_cp, circulation=circ)
+        if dt == 0.0:
+            self.state.insulin_mu_l = self._arterial_insulin_mu_l
+            self.state.arterial_glucose_mg_dl = self.arterial_glucose_mg_dl
             return self.state
 
         # Substep large dt (> 2 s) so fast bolus/glucose excursions stay step-size invariant.
@@ -486,12 +511,12 @@ class GlucoseModel:
         clamped_t = clamp(temp_c, 18.0, 42.0)
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         beta2_dr = max(1.0, float(beta2_dose_ratio))
-        exo_ins = max(0.0, float(exo_insulin_cp))
         exo_epi = max(0.0, float(exo_epinephrine_ng_ml))
         sepsis = clamp01(sepsis_severity)
         shock = clamp01(shock_stress)
         non_septic_shock = shock * (1.0 - 0.75 * sepsis)
-        stress_target = clamp01(max(surgical_stimulation, 1.0 if cpb_active else 0.0))
+        viability = clamp01(brainstem_viability)
+        stress_target = clamp01(max(surgical_stimulation * viability, 1.0 if cpb_active else 0.0))
         cpb_stress_boost = 0.95 if cpb_active else 0.0
 
         # Volatile suppression of glucose-stimulated insulin secretion (Tanaka 2005:
@@ -512,7 +537,9 @@ class GlucoseModel:
         # Endogenous insulin clearance scales with organ function, perfusion, and temperature.
         nonrenal_share = 1.0 - (0.27 * self.renal_function / self._organ_cl_scale)
         renal_share = 1.0 - nonrenal_share
-        cl_flow = nonrenal_share * (max(0.1, co_ratio) ** 0.5) * temp_q10 + renal_share * clamp(renal_perfusion, 0.0, 2.0)
+        co_flow = max(0.1, co_ratio) ** 0.5
+        pancreatic_flow = min(1.0, co_flow)
+        cl_flow = nonrenal_share * co_flow * temp_q10 + renal_share * clamp(renal_perfusion, 0.0, 2.0)
         mcr_now = self._insulin_mcr_base_l_min * cl_flow * circ
 
         egp_rate = 0.0
@@ -530,9 +557,10 @@ class GlucoseModel:
                     self._surg_stress += (stress_target - self._surg_stress) * -math.expm1(-h_min * circ / tau_s)
 
                 # Hypoglycemic counterregulation below 68 mg/dL (Mitrakou 1991; Rizza 1979).
+                # Adrenal epinephrine surge requires intact hypothalamic-brainstem sympathetic outflow.
                 if g_now < _COUNTERREG_THRESHOLD_MG_DL:
                     glucagon_target = clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 22.0)
-                    hypo_epi_target = 0.95 * (clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 25.0) ** 1.3)
+                    hypo_epi_target = 0.95 * (clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 25.0) ** 1.3) * viability
                 else:
                     glucagon_target = 0.0
                     hypo_epi_target = 0.0
@@ -589,6 +617,7 @@ class GlucoseModel:
                 * (hypo_shutoff * sepsis_sec * basal_supp + stim_factor)
                 * temp_q10
                 * hypo_beta_scale
+                * pancreatic_flow
                 * circ
             )
             if circ > 0.0 and mcr_now > 1e-9:
@@ -645,13 +674,16 @@ class GlucoseModel:
 
         g_final = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
         total_ins_final = self._endo_insulin_c1 + exo_ins
-        if circ >= 0.99:
-            self._arterial_glucose_mg_dl = g_final
-            self._arterial_insulin_mu_l = total_ins_final
-        elif circ > 0.0:
-            alpha = -math.expm1(-dt * circ / 20.0)
-            self._arterial_glucose_mg_dl += (g_final - self._arterial_glucose_mg_dl) * alpha
-            self._arterial_insulin_mu_l += (total_ins_final - self._arterial_insulin_mu_l) * alpha
+        self._arterial_glucose_mg_dl = max(
+            0.0,
+            advance_arterial_lag(self._arterial_glucose_mg_dl, g_before, g_final, dt, circ, 20.0),
+        )
+        self._last_central_glucose_mg_dl = g_final
+        self._arterial_insulin_mu_l = max(
+            0.0,
+            advance_arterial_lag(self._arterial_insulin_mu_l, total_ins_pre, total_ins_final, dt, circ, 20.0),
+        )
+        self._last_central_insulin_mu_l = total_ins_final
 
         # Insulin-mediated transcellular potassium uptake (mmol/L equilibrium shift;
         # DeFronzo 1980; Alvestrand 1984; Allon and Copkney 1990; Chothia 2014).
@@ -677,6 +709,6 @@ class GlucoseModel:
         st.insulin_k_uptake = insulin_k_uptake
         st.glycosuria_mg_min = uge_mg_min
         st.osmotic_diuresis_ml_min = osmotic_diuresis
-        st.egp_mg_kg_min = egp_rate
-        st.rd_mg_kg_min = rd_rate
+        st.egp_mg_kg_min = egp_rate * circ
+        st.rd_mg_kg_min = rd_rate * circ
         return st

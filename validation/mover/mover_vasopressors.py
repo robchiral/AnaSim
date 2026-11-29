@@ -37,16 +37,15 @@ from validation.mover.mover_data import (
     utc_date,
     write_results,
 )
+from validation.mover.mover_data import (
+    sec_from as _sec_from,
+)
 from validation.vitaldb.vitaldb_replay import step_headless
 
 _COMPETING_DRUGS = VASOACTIVE_DRUGS | frozenset(
     {"propofol", "etomidate", "ketamine", "neostigmine", "remifentanil", "fentanyl"}
 )
 _INFUSION_PRESSORS = frozenset({"phenylephrine", "norepinephrine", "epinephrine", "vasopressin"})
-
-
-def _sec_from(ts: datetime, ref: datetime) -> float:
-    return (ts - ref).total_seconds()
 
 
 def _settle_anesthetized_engine(

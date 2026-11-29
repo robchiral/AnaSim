@@ -347,7 +347,7 @@ def test_brief_normothermic_ecmo_disengagement_zero_drift_and_dhca_18c_cooling(e
     dhca.start_cpb(blood_flow_l_min=4.5, water_target_c=18.0)
     advance_time(dhca, 3600.0, dt=5.0, monitors=False)
     assert dhca.state.temp_c < 22.0
-    # Lactate, glucose, and fluid buffer models remain finite and slower at 18 C than 28 C.
+    # Lactate clearance remains finite and slower at 18 C than 28 C.
     dhca.lactate.endogenous_mmol = 4.0 * dhca.lactate.volume_l
     dhca.lactate._arterial_conc = 4.0
     c_28 = copy.deepcopy(dhca.lactate)

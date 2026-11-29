@@ -259,7 +259,7 @@ def test_cpr_cerebral_perfusion_does_not_wake_vfib_patient_and_limits_anoxia(
 
 def test_cerebral_cmro2_neuroprotection_and_chronic_htn_autoregulation(engine_factory, advance_time):
     """Hypothermia reduces anoxic exposure via CMRO2 Q10 while keeping hypothermic CPR
-    apneic and isoelectric (CPR flow fraction from Michael 1984); chronic hypertension
+    apneic and isoelectric (canine CPR flow fraction from Michael 1984); chronic hypertension
     shifts autoregulation right."""
     normo = CerebralModel(13.5)
     hypo = CerebralModel(13.5)

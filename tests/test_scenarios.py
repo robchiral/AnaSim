@@ -354,6 +354,12 @@ def _early_extubation(engine):
     engine.state.spo2_signal_valid = True
     engine.set_vent_power(False)
     engine.set_airway_mode("Mask")
+    engine.vent.monitors.rr_total = 12.0
+    engine.vent.monitors.tv_exp = 500.0
+    engine.vent.monitors.mv_exp = 6.0
+    engine.state.rr = 12.0
+    engine.state.vt = 500.0
+    engine.state.mv = 6.0
     engine.nmb.reading = TwitchReading(
         engine.state.time, "tof", (1.0, 1.0, 1.0, 1.0), 4, 100.0, 100.0, False,
     )
@@ -951,7 +957,7 @@ def test_safety_review_covers_all_feedback_codes():
 
 
 def test_scenarios_use_drugs_tab_label_and_avoid_unmeasured_leaks(engine_factory):
-    """No scenario prose refers to the old 'Medications' tab label or inline academic citations,
+    """No scenario prose refers to the 'Medications' tab label or inline academic citations,
     and guided steps never leak unmeasured plasma heparin, live ACT, live PaCO2, unmonitored CO, or unmeasured TOF.
     """
     citation_re = re.compile(r"\([^()]*\b(?:19|20)\d{2}\b[^()]*\)")

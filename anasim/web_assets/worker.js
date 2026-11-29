@@ -19,13 +19,13 @@ function describe(error) {
 async function load() {
   post({ type: "load_progress", stage: 1, label: "Loading runtime" });
   const build = await (await fetch("build.json", { cache: "no-cache" })).json();
+  const archivePromise = fetch(build.package).then((response) => response.arrayBuffer());
   const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);
   pyodide = await loadPyodide({ indexURL: build.pyodide });
   post({ type: "load_progress", stage: 2, label: "Loading libraries" });
   await pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
   post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
-  const archive = await (await fetch(build.package)).arrayBuffer();
-  await pyodide.unpackArchive(archive, "zip");
+  await pyodide.unpackArchive(await archivePromise, "zip");
   webModule = pyodide.pyimport("anasim.web");
   post({ type: "ready", catalog: JSON.parse(webModule.catalog()) });
 }

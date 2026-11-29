@@ -19,7 +19,7 @@ from anasim.physiology.blood_gas_math import temperature_pco2_scale
 
 class CerebralModel:
     # Time without supply after which coma persists, a teaching threshold.
-    # Supply of 10-20% counts partially.
+    # Supply of 10-42% counts partially (severe below 20%, slower penumbral injury 20-42%).
     COMA_EXPOSURE_S = 300.0
     CORTICAL_INJURY_ONSET_S = 245.0
     CORTICAL_INJURY_SPAN_S = 55.0
@@ -48,6 +48,7 @@ class CerebralModel:
         self._inv_ref_o2 = 1.0 / (reference_hb * 98.0)
         self.csf_paco2 = max(15.0, baseline_paco2)
         self.tissue_oxygen = 1.0  # Share of normal
+        self._electrical_oxygen = 1.0  # Lagged cortical electrical O2 (cannot drop faster than zero-flow arrest)
         self.dysfunction = 0.0
         self.anoxic_s = 0.0
         self.cortical_injury = 0.0
@@ -76,7 +77,7 @@ class CerebralModel:
         ph_stat: bool = False,
         glucose_mg_dl: float = 90.0,
     ) -> None:
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         # Normal supply is maintained above CPP 40 mmHg (MAP 50 at ICP 10 mmHg),
         # shifted rightward in chronic hypertension. Elevated venous outflow
@@ -141,12 +142,18 @@ class CerebralModel:
             self.last_cbf_ratio = min(self.last_cbf_ratio, cpr_cap)
 
         supply_ratio = min(1.0, supply / cmro2) if supply > 0.0 else 0.0
+        o2_tau = self.TISSUE_OXYGEN_TAU_S / max(0.16, temp_q10)
+        o2_alpha = -math.expm1(-dt / o2_tau)
         if supply_ratio != self.tissue_oxygen:
-            o2_tau = self.TISSUE_OXYGEN_TAU_S / max(0.16, temp_q10)
-            self.tissue_oxygen += (supply_ratio - self.tissue_oxygen) * -math.expm1(-dt / o2_tau)
+            self.tissue_oxygen += (supply_ratio - self.tissue_oxygen) * o2_alpha
         # During passive CPR, hypothermia/anesthesia reduce CMRO2 and protect against
         # anoxic injury without restoring cortical wakefulness or spontaneous tidal breathing.
-        electrical_o2 = min(self.tissue_oxygen, cpr_cap * oxygen) if cpr_cap is not None else self.tissue_oxygen
+        # Lag the electrical ceiling with the same tissue O2 store tau so immediate CPR never
+        # collapses cortical function, LOC, or BIS faster than untreated zero-flow arrest.
+        elec_target = min(supply_ratio, cpr_cap * oxygen) if cpr_cap is not None else supply_ratio
+        if elec_target != self._electrical_oxygen:
+            self._electrical_oxygen += (elec_target - self._electrical_oxygen) * o2_alpha
+        electrical_o2 = min(self.tissue_oxygen, self._electrical_oxygen)
         target = clamp01((0.6 - electrical_o2) / 0.25)
         if self.tissue_oxygen < 0.42:
             severe_anoxia = clamp01(2.0 - self.tissue_oxygen / 0.10)
@@ -246,6 +253,15 @@ class CerebralModel:
             * (1.0 - self.co2_respiratory_depression)
             * (1.0 - 0.35 * (self.hypoglycemic_dysfunction ** 4))
         )
+
+    @property
+    def brainstem_viability(self) -> float:
+        """Caudal medullary autonomic viability (1 = intact, 0 = brain death).
+
+        Medullary vasomotor and cardioinhibitory nuclei resist moderate hypoxic
+        injury and fail steeply as caudal brainstem destruction approaches completion.
+        """
+        return clamp01(1.0 - self.brainstem_injury ** 4)
 
     @property
     def unresponsiveness(self) -> float:

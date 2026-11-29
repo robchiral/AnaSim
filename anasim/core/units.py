@@ -5,8 +5,9 @@ esmolol, and protamine, mU/sec for vasopressin and insulin, U/sec for heparin,
 and ug/sec for the other drugs.
 """
 
-import math
 from functools import lru_cache
+
+from anasim.patient.domain import finite_number
 
 _RATE_UNIT_ALIASES: dict[str, str] = {
     "mg/s": "mg/sec",
@@ -72,8 +73,7 @@ _RATE_TO_CANONICAL: dict[str, tuple[str, float]] = {
 
 
 @lru_cache(maxsize=64)
-def normalize_rate_unit(unit: str) -> str:
-    """Normalize a rate unit string, e.g. "mcg/min" to "ug/min"."""
+def _normalize_rate_unit_cached(unit: str) -> str:
     if not unit:
         return ""
     u = unit.strip().lower()
@@ -90,6 +90,13 @@ def normalize_rate_unit(unit: str) -> str:
     return _RATE_UNIT_ALIASES.get(u, u)
 
 
+def normalize_rate_unit(unit: str) -> str:
+    """Normalize a rate unit string, e.g. "mcg/min" to "ug/min"."""
+    if not isinstance(unit, str):
+        raise ValueError("Rate unit must be a string")
+    return _normalize_rate_unit_cached(unit)
+
+
 def _is_known_rate_unit(unit: str) -> bool:
     base = unit.replace("/kg/", "/") if "/kg/" in unit else unit
     return base in _RATE_TO_CANONICAL
@@ -99,31 +106,38 @@ def convert_rate(
     value: float, from_unit: str, to_unit: str, *, weight_kg: float | None = None,
 ) -> float:
     """Convert rate units using patient weight for per-kg rates."""
+    val = finite_number("value", value)
     from_norm = normalize_rate_unit(from_unit)
     to_norm = normalize_rate_unit(to_unit)
     if not _is_known_rate_unit(from_norm) or not _is_known_rate_unit(to_norm):
         raise ValueError(f"Unsupported rate conversion: '{from_unit}' -> '{to_unit}'")
+    if weight_kg is not None:
+        weight = finite_number("weight_kg", weight_kg)
+        if weight <= 0.0:
+            raise ValueError("Weight-based rate conversion requires a positive finite weight_kg")
+    else:
+        weight = None
     if from_norm == to_norm:
-        return value
+        return val
     if "/kg/" in from_norm or "/kg/" in to_norm:
-        if weight_kg is None or not math.isfinite(weight_kg) or weight_kg <= 0:
+        if weight is None:
             raise ValueError("Weight-based rate conversion requires a positive finite weight_kg")
         if "/kg/" in from_norm:
-            value *= weight_kg
+            val *= weight
             from_norm = from_norm.replace("/kg/", "/")
         if "/kg/" in to_norm:
-            value /= weight_kg
+            val /= weight
             to_norm = to_norm.replace("/kg/", "/")
         if from_norm == to_norm:
-            return value
+            return val
     key = (from_norm, to_norm)
     if key in _RATE_CONVERSIONS:
-        return value * _RATE_CONVERSIONS[key]
+        return val * _RATE_CONVERSIONS[key]
     reverse = (to_norm, from_norm)
     if reverse in _RATE_CONVERSIONS:
-        return value / _RATE_CONVERSIONS[reverse]
+        return val / _RATE_CONVERSIONS[reverse]
     src = _RATE_TO_CANONICAL.get(from_norm)
     dst = _RATE_TO_CANONICAL.get(to_norm)
     if src is not None and dst is not None and src[0] == dst[0]:
-        return value * (src[1] / dst[1])
+        return val * (src[1] / dst[1])
     raise ValueError(f"Unsupported rate conversion: {from_unit} -> {to_unit}")
