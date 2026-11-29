@@ -251,8 +251,11 @@ whereas heart rate (HR) and mean arterial pressure (MAP) responses use
 separate, stronger stimulus intensities (Albertin 2005). Laryngoscopy or
 extubation under light anesthesia can trigger laryngospasm whenever brainstem
 respiratory drive is intact. Laryngospasm does not happen during cardiac arrest
-or anoxic brainstem failure, and it resolves slowly while the patient stays
-lightly anesthetized without positive airway pressure.
+or anoxic brainstem failure, resolves slowly while the patient stays lightly
+anesthetized without positive airway pressure, and can be broken rapidly with
+succinylcholine, positive airway pressure, or an intravenous propofol bolus
+acting at the fast clinical-response site (pediatric series in Afshan 2002;
+three-patient report in Nawfal and Baraka 2002).
 
 Propofol lowers baseline blood pressure without blunting the cardiovascular
 response to laryngoscopy, whereas opioids blunt that response (Kazama 1997).
@@ -347,7 +350,11 @@ central muscle weakness (Lee 1975). Recent neostigmine inhibits plasma
 butyrylcholinesterase and slows junctional Phase I washout, extending
 succinylcholine duration two- to threefold without premature Phase II fade
 (Sunew and Hicks 1978; Fleming 1996), with longer prolongation when severe
-renal impairment retains neostigmine (Bishop and Hornbein 1983).
+renal impairment retains neostigmine (Bishop and Hornbein 1983) alongside a
+mild chronic uremic reduction in baseline butyrylcholinesterase activity (Ryan
+1977). Once Phase I block clears into established Phase II fade after high
+cumulative succinylcholine exposure, neostigmine antagonizes the Phase II block
+(Donati and Bevan 1985).
 
 ## Hemodynamics
 
@@ -811,7 +818,8 @@ cardiac filling and compression depth. Slow or excessively rapid rates reduce
 output (Feneley 1988; Meaney 2013), shallow depth lowers output and EtCO₂
 (Sheak 2015), and incomplete chest-wall recoil (leaning) leaves residual
 intrathoracic pressure, elevates right atrial diastolic pressure, and reduces
-coronary perfusion pressure and forward flow (Yannopoulos 2005; Zuercher 2010).
+forward flow, arterial pressures, and coronary perfusion pressure monotonically
+(Yannopoulos 2005; Zuercher 2010).
 
 Coronary perfusion happens between compressions against venous, left atrial,
 and myocardial closing pressures. Myocardial energy recovers when arterial
@@ -882,10 +890,14 @@ from 30 to 180 bpm (Zoll 1985; Hogue 1996). Electrical capture requires current
 above a threshold that rises with BMI for transcutaneous pads and with
 myocardial ischemia, hypoxia, hyperkalemia, local anesthetic sodium-channel
 block, hypermagnesemia, hypothermia, and metabolic acid-base shifts (Hughes
-1975); pacing does not capture VF, VT, or
-energy-depleted arrest, and asynchronous spikes during an organized intrinsic
-rhythm carry R-on-T VF risk (except dual-chamber `DOO` overdrive well above the
-native sinus rate). Ventricular-only modes (`VVI`, `VOO`) sacrifice atrial kick
+1975); core hypothermia also lengthens myocardial effective refractory period
+and lowers maximal 1:1 pacing capture rate (extrapolated from porcine
+ventricular ERP in Kudlicka 2015 and isolated rabbit heart action-potential
+duration in Dietrichs 2020). Pacing does not capture VF, VT, or
+energy-depleted arrest, epicardial `AAI` pacing respects severe
+atrioventricular conduction block, and asynchronous spikes (`VOO`, `DOO`)
+during any organized intrinsic rhythm carry R-on-T VF risk (except dual-chamber
+`DOO` overdrive well above a native sinus or sinus-bradycardia rate). Ventricular-only modes (`VVI`, `VOO`) sacrifice atrial kick
 and lower stroke volume relative to atrioventricular-synchronous modes (`AAI`,
 `DDD`, `DOO`), especially at normal or low filling pressures (Greenberg 1979),
 without double-counting atrial-kick loss during atrial fibrillation. Fixed-rate
@@ -963,9 +975,10 @@ depression.
 
 [Methemoglobinemia](../anasim/physiology/methemoglobin.py) models oxidative
 ferric-heme formation from benzocaine, prilocaine, or lidocaine (clinical series
-in Guay 2009). Oxidized hemoglobin reduces functional oxygen-carrying capacity
-and shifts the remaining oxyhemoglobin dissociation curve leftward, impairing
-tissue oxygen unloading while leaving PaO₂ normal on supplemental oxygen.
+in Guay 2009). Oxidized hemoglobin reduces functional oxygen-carrying capacity at constant
+dissolved PO₂ rather than releasing dissolved oxygen into plasma and shifts the
+remaining oxyhemoglobin dissociation curve leftward, impairing tissue oxygen
+unloading while leaving PaO₂ normal on supplemental oxygen.
 Two-wavelength pulse oximetry applies optical bias calibrated to canine
 benzocaine/prilocaine data (Barker 1989) so SpO₂ plateaus near 85% at high
 MetHb while fractional SaO₂ on arterial blood gas falls linearly. Intravenous
@@ -1045,10 +1058,13 @@ hyperchloremic metabolic acidosis, whereas balanced crystalloids do not
 contains 140 mmol/L Na⁺, 5 mmol/L K⁺, 1.5 mmol/L Mg²⁺, 98 mmol/L Cl⁻,
 27 mmol/L acetate, and 23 mmol/L gluconate without calcium (Chowdhury 2012).
 Acetate oxidizes rapidly through hepatic and extrahepatic pathways so
-alkalinization is largely preserved in liver disease, whereas gluconate clears
-slowly (predominantly by unchanged urinary excretion without generating base,
-plus minor slow metabolism) and binds ionized calcium weakly (Davies 2011;
-Weinberg 2015; Weinberg 2018; Chaussard 2020; Hadimioglu 2008). Stored packed red cells support selectable storage ages
+alkalinization is largely preserved in liver disease, while severe systemic
+hypoperfusion slows extrahepatic acetate clearance (informed by canine
+hemorrhagic shock data in Kveim and Nesbakken 1979). Gluconate clears slowly
+(predominantly by unchanged urinary excretion within physiologic urine
+osmolarity limits without generating base, plus minor slow metabolism) and
+binds ionized calcium weakly (Davies 2011; Weinberg 2015; Weinberg 2018;
+Chaussard 2020; Hadimioglu 2008). Stored packed red cells support selectable storage ages
 from 1 to 42 days (default 21 days), interpolating supernatant potassium,
 lactate, glucose, pH, and PCO₂ across the SAGM storage trajectory (Rabcuka 2025)
 while depleting red-cell 2,3-DPG over storage (Bennett-Guerrero 2007) to
@@ -1638,11 +1654,16 @@ Alarm silence lasts 2 minutes of real time and ends early if a new alarm sounds
 or an active alarm flips between low and high limits. Lethal rhythm and arrest
 alarms (Asystole, VFIB, VTACH, and Arrest) highlight the HR tile red and show
 the rhythm name in the monitor alarm banner (leaving numeric HR blank during
-ventricular fibrillation). Along with oxygen supply failure (`O2Supply`, `O2Pipeline`), lost ventilator
-drive gas (`VentDrive`), CPB low reservoir (`ReservoirLow`), and high bypass
-line pressures (`ArtLinePressure`, `CSPressure`), they break prior silence,
-re-break silence if they recur after clearing, and sound a faster,
-higher-pitched cadence. Core temperature alarms outside 35.5 to
+ventricular fibrillation). Pulse-oximetry alarms follow IEC 60601-1-8 and ISO
+80601-2-61 priority tiers: valid-signal readings below the low limit (default
+90%) and signal loss (`SpO₂ NO SIGNAL`) trigger yellow medium-priority alarms,
+while severe valid-signal desaturation below `min(85%, SpO2_min)` (`SpO2Desat`)
+escalates to a red high-priority alarm and tile highlight. Along with `SpO2Desat`,
+low inspired oxygen (`FiO2`), oxygen supply failure (`O2Supply`, `O2Pipeline`),
+lost ventilator drive gas (`VentDrive`), CPB low reservoir (`ReservoirLow`),
+and high bypass line pressures (`ArtLinePressure`, `CSPressure`), lethal rhythm
+and arrest alarms break prior silence, re-break silence if they recur after
+clearing, and sound a faster, higher-pitched cadence. Core temperature alarms outside 35.5 to
 38.0 °C. Peak airway pressure alarms above 40 cmH₂O, when a pressure-limited
 ventilator breath hits `min(40, Pmax)` before delivering target volume, or when
 continuous manual bagging is pressure-limited at or above 40 cmH₂O.
@@ -1913,8 +1934,10 @@ from roughly 30 minutes at 25 U/kg to 120 to 150 minutes at 300 U/kg
 (extrapolated from 25 to 75 U/kg volunteer data in Bjornsson 1982). Activated
 clotting time (ACT) rises from a 120-second baseline to roughly 250 to 300
 seconds at 100 U/kg and above 480 seconds at 300 U/kg, with mild calibrated
-hemodilution and hypothermia shifts (Bull 1975) and a 60-second Labs analysis
-delay.
+hemodilution and hypothermia shifts (Bull 1975), prolongation during severe
+clotting-factor or fibrinogen depletion (informed by on-CPB heparinase ACT in
+Baugh 1992 and in vitro heparinized hemodilution in Huyzen 1996), and a
+60-second Labs analysis delay.
 
 Protamine (`ProtaminePK`) neutralizes plasma heparin at 1 mg per 100 U and
 clears rapidly (about 4.5-minute half-life after CPB in Butterworth 2002), so
@@ -1930,7 +1953,10 @@ Major blood loss replaced with crystalloid, colloid, or packed red cells also
 washes out plasma fibrinogen, clotting factors, and platelets along first-order
 depletion curves anchored to Hiippala 1995 (critical fibrinogen below 1.0 g/L
 near 142% blood-volume loss, preceding clotting-factor and platelet depletion
-above 200% loss). Extracorporeal circuit primes, reservoir crystalloid, and
+above 200% loss). Non-bleeding hypervolemic crystalloid or colloid loading
+reversibly dilutes fibrinogen, factors, and platelets in proportion to
+plasma-volume expansion without double-diluting hemorrhage washout (Ruttmann
+2002; Mittermayr 2007). Extracorporeal circuit primes, reservoir crystalloid, and
 crystalloid cardioplegia hemodilute fibrinogen, factors, and platelets by mass,
 while active CPB adds mild ongoing consumption and transient reversible
 platelet dysfunction that recovers over hours after weaning or dilutes
@@ -1940,7 +1966,9 @@ activity, and derived INR can be sampled through a 2-minute laboratory
 coagulation panel in the Labs tab. Rotational thromboelastometry (ROTEM:
 EXTEM, INTEM, HEPTEM, FIBTEM, and APTEM) is also available in the Labs tab,
 streaming live after a 60-second preparation delay across a 45-minute run so
-CT, CFT, alpha angle, A5, A10, live MCF, and lysis indices (LI30 and ML) appear
+CT, CFT, alpha angle, A5, A10, monotonic live MCF, and lysis indices (LI30 and
+ML, evaluated against the running maximum so slow non-lytic clots never report
+false hyperfibrinolysis) appear
 progressively as each milestone elapses. Clot firmness derives from additive
 fibrin and platelet shear elasticity in a 37 °C recalcified cuvette (Whiting
 and DiNardo 2014; Schöchl 2010; pediatric correlation data in Haas 2012;
@@ -1997,7 +2025,9 @@ penalty.
 
 [`pneumothorax.py`](../anasim/physiology/pneumothorax.py) models a unilateral
 one-way pleural air leak that expands far faster during positive-pressure
-ventilation than during spontaneous breathing (Roberts 2015). Rising pleural
+ventilation than during spontaneous breathing (Roberts 2015), bounded so
+passive air accumulation cannot pressurize the pleural space above peak driving
+airway pressure. Rising pleural
 volume collapses the ipsilateral lung, increases calibrated right-to-left shunt,
 stiffens the effective chest wall so peak and plateau pressures climb together
 in VCV and tidal volume collapses in PCV, and transmits mediastinal pressure to
@@ -2063,7 +2093,9 @@ concentrations), and accidental intrathecal high or total spinal block.
 Hyperbaric and isobaric bupivacaine, ropivacaine, or lidocaine advance on a continuous dermatome scale (S5 through C2 and brainstem), with
 higher cephalad spread in older adults (hyperbaric bupivacaine data in Veering
 1988) plus calibrated slower regression with age, higher pregnancy spread, and
-bedside cold/pinprick plus modified Bromage checks. Epidural boluses deposit
+bedside cold/pinprick plus modified Bromage checks. Epidural boluses are capped at clinical
+concentrations (0.5% for bupivacaine and ropivacaine, 2.0% for lidocaine),
+weight repeat top-ups by potency, and deposit
 local anesthetic into biphasic systemic absorption pools (Burm 1987; Emanuelsson
 1997; Olofsen 2008), while accidental intravascular epidural injection routes
 the bolus directly into central plasma (producing an immediate tachycardia when
@@ -2164,15 +2196,19 @@ raises a warning without blocking the action when:
   perfusion
 - a neuromuscular blocker is given to a responsive patient with systemic
   perfusion and without an induction dose in plasma
-- succinylcholine is given during active or susceptible malignant hyperthermia,
-  or during significant hyperkalemia
-- the tracheal tube is removed during apnea, reactive Stage II anesthesia, or
-  incomplete neuromuscular recovery (excluding non-fading dantrolene weakness)
-- assisted ventilation is stopped during apnea without active extracorporeal
+- succinylcholine or volatile sevoflurane (via vaporizer or oxygenator sweep) is
+  given during active or susceptible malignant hyperthermia, or succinylcholine
+  is given during significant hyperkalemia
+- a tracheal tube or supraglottic airway is removed during apnea, reactive
+  Stage II anesthesia, or incomplete neuromuscular recovery (excluding
+  non-fading dantrolene weakness)
+- assisted ventilation is stopped during apnea (including via gas-supply or
+  ventilator drive-gas loss) without active extracorporeal
   gas exchange (blood flow at least 1.5 L/min and positive sweep gas)
 - a defibrillator shock is delivered to a responsive patient with systemic
   perfusion, or an unsynchronized shock is delivered during an organized
-  perfusing rhythm (`SINUS`, `AFIB`, or `SVT`)
+  perfusing rhythm (`SINUS`, `SINUS_BRADY`, `AFIB`, `SVT`, perfusing `VTACH`, or
+  paced-captured `ASYSTOLE`)
 - protamine is administered during active ECMO or cardiopulmonary bypass
 - cardiopulmonary bypass is started with an activated clotting time below 400
   seconds

@@ -187,10 +187,10 @@ def step_intravascular_volume(
         plasma_volume = model.blood_volume - model.red_cell_volume_ml
         model.crystalloid.central_ml *= max(0.0, 1.0 - urine_out_ml / plasma_volume)
         model.total_urine_out_ml += urine_out_ml
-    if leak_rate_per_s > 0.0:
-        # Capillary leak occurs across patient microvasculature, not circuit tubing/reservoir.
+    if leak_rate_per_s > 0.0 and circulation > 0.0:
+        # Capillary leak occurs across perfused patient microvasculature, not circuit tubing/reservoir.
         patient_bv = max(0.0, blood_volume - ext_vol)
-        leak_ml = patient_bv * -math.expm1(-leak_rate_per_s * sub_dt)
+        leak_ml = patient_bv * -math.expm1(-leak_rate_per_s * circulation * sub_dt)
         available = max(0.0, blood_volume - minimum_blood_volume)
         actual_leak = min(leak_ml, available)
         if actual_leak > 0:
@@ -199,12 +199,12 @@ def step_intravascular_volume(
             blood_volume -= actual_leak
             model.total_third_space_ml += actual_leak
             model._protein_third_space_ml += actual_leak
-    if model.total_third_space_ml > 0 and cfg.third_space_refill_tau_hr > 0:
+    if model.total_third_space_ml > 0 and cfg.third_space_refill_tau_hr > 0 and circulation > 0.0:
         intravascular_excess = (blood_volume - circ_ext_vol) - model.blood_volume_0
         shortfall = cfg.interstitial_refill_fraction * (
             intravascular_excess + model.total_third_space_ml
         ) - intravascular_excess
-        frac = -math.expm1(-sub_dt / (cfg.third_space_refill_tau_hr * 3600.0))
+        frac = -math.expm1(-sub_dt * circulation / (cfg.third_space_refill_tau_hr * 3600.0))
         refill_ml = min(model.total_third_space_ml, shortfall * frac)
         if refill_ml > 0:
             prot_frac = clamp01(model._protein_third_space_ml / model.total_third_space_ml)
@@ -265,8 +265,8 @@ def step_intravascular_volume(
         max(0.0, max_lung_water_ml - model.lung_water_ml),
     )
     lung_clearance_ml = (
-        model.lung_water_ml * -math.expm1(-sub_dt / (cfg.lung_water_clearance_tau_hr * 3600.0))
-        if model.lung_water_ml > 0.0
+        model.lung_water_ml * -math.expm1(-sub_dt * circulation / (cfg.lung_water_clearance_tau_hr * 3600.0))
+        if model.lung_water_ml > 0.0 and circulation > 0.0
         else 0.0
     )
     model.lung_water_ml += filtration_ml - lung_clearance_ml

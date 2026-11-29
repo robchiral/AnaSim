@@ -102,11 +102,12 @@ class AirwayCrisisModel:
             self.laryngoscopy_attempts = 0
             self.last_view = ""
 
-    def step(self, dt: float) -> None:
+    def step(self, dt: float, *, circulation: float = 1.0) -> None:
         if dt <= 0.0:
             return
-        if self.trauma_obstruction > 0.0:
-            self.trauma_obstruction *= math.exp(-dt / TRAUMA_DECAY_TAU_S)
+        circ = clamp01(circulation)
+        if self.trauma_obstruction > 0.0 and circ > 0.0:
+            self.trauma_obstruction *= math.exp(-dt * circ / TRAUMA_DECAY_TAU_S)
             if self.trauma_obstruction < 1e-4:
                 self.trauma_obstruction = 0.0
 
@@ -298,9 +299,11 @@ class AirwayCrisisModel:
     def clear_esophageal(self) -> None:
         self.esophageal_intubation = False
         self.esophageal_co2_mmhg = 0.0
-        self.esophageal_mech.volume = 0.0
-        self.esophageal_mech.p2 = 0.0
-        self.esophageal_mech.peep = 0.0
+        self.esophageal_mech = RespiratoryMechanics(
+            compliance=ESOPHAGEAL_COMPLIANCE_L_CMH2O,
+            resistance=ESOPHAGEAL_RESISTANCE_CMH2O_L_S,
+            aeration=None,
+        )
 
     def sync_esophageal_breaths(self, vent_breath_count: int) -> None:
         """Advance esophageal CO2 washout on completed ventilator or bag breaths."""

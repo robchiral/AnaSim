@@ -19,7 +19,7 @@ from typing import TypedDict
 import numpy as np
 
 from anasim.core.numerics import expm
-from anasim.core.utils import clamp, fill_response_rows
+from anasim.core.utils import clamp, clamp01, fill_response_rows
 
 from .patient import Patient
 
@@ -972,19 +972,22 @@ class SuccinylcholinePK(MammillaryPK):
     def __init__(self, patient: Patient):
         params = _from_rate_constants(0.009 * patient.weight, 5.0, 2.9, 1.6, 0.0, 0.0)
         params["v1"] = _pregnancy_v1(patient, params["v1"])
+        # Mild uremic reduction in plasma BChE activity (Ryan 1977: ~77-84% of normal in CKD/ESRD).
+        self._base_bche = 0.82 + 0.18 * clamp01(patient.renal_function)
+        params["cl1"] *= self._base_bche
         super().__init__(
             **params, ke0=0.4, effect_site_transit_rate=1.3,
             additional_effect_sites=(("ce_central", 0.50),),
             intravascular_clearance=True, **_NO_CO_COVARIATE,
         )
         self.phase2_exposure = 0.0  # Cumulative mcg*min/mL exposure driving Phase II fade
-        self.bche_activity = 1.0  # Fractional plasma BChE activity (0.05-1.0)
+        self.bche_activity = self._base_bche  # Fractional plasma BChE activity (0.05-1.0)
         self._ce_washout_scale = 1.0  # Junctional Phase I efflux multiplier under AChE inhibition
 
     def reset(self) -> None:
         super().reset()
         self.phase2_exposure = 0.0
-        self.bche_activity = 1.0
+        self.bche_activity = self._base_bche
         self._ce_washout_scale = 1.0
 
     def has_mass(self) -> bool:
@@ -999,16 +1002,17 @@ class SuccinylcholinePK(MammillaryPK):
         if (
             cp == 0.0
             and ce_nmj == 0.0
-            and self.bche_activity == 1.0
+            and self.bche_activity == self._base_bche
             and self._ce_washout_scale == 1.0
             and self.cl1_scale == 1.0
         ):
             return False
-        bche = (
+        neo_bche = (
             1.0 - (self.NEOSTIGMINE_BCHE_IMAX * cp) / (self.NEOSTIGMINE_BCHE_IC50_NG_ML + cp)
             if cp > 0.0
             else 1.0
         )
+        bche = self._base_bche * neo_bche
         occ_nmj = ce_nmj / (self.NEOSTIGMINE_WASHOUT_C50_NG_ML + ce_nmj) if ce_nmj > 0.0 else 0.0
         washout = 1.0 - self.NEOSTIGMINE_WASHOUT_MAX_REDUCTION * occ_nmj
         changed = (
@@ -1022,7 +1026,7 @@ class SuccinylcholinePK(MammillaryPK):
                 self.cl1_scale = 1.0
                 changed = True
         else:
-            changed = self._set_interaction_scales(cl1=bche) or changed
+            changed = self._set_interaction_scales(cl1=neo_bche) or changed
         return changed
 
     def _step_asymmetric_washout(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
@@ -1097,11 +1101,11 @@ class SuccinylcholinePK(MammillaryPK):
             state = super().step(dt_sec, input_rate_per_sec)
         else:
             state = self._step_asymmetric_washout(dt_sec, input_rate_per_sec)
-        if dt_sec > 0.0 and (state.ce > 0.0 or self.phase2_exposure > 0.0):
-            dt_min = dt_sec / 60.0
-            decay = math.exp(-math.log(2.0) * dt_min / 30.0)
+        if dt_sec > 0.0 and self.circulation > 0.0 and (state.ce > 0.0 or self.phase2_exposure > 0.0):
+            dt_eff_min = (dt_sec / 60.0) * self.circulation
+            decay = math.exp(-math.log(2.0) * dt_eff_min / 30.0)
             p2_scale = math.sqrt(self.cl1_scale) * self._ce_washout_scale
-            self.phase2_exposure = self.phase2_exposure * decay + state.ce * p2_scale * dt_min
+            self.phase2_exposure = self.phase2_exposure * decay + state.ce * p2_scale * dt_eff_min
         return state
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
@@ -1358,6 +1362,24 @@ class _EpiduralAbsorptionPK(MammillaryPK):
                 absorbed_mg += ds
             absorbed_rate = absorbed_mg / dt_sec
         return super().step(dt_sec, input_rate_per_sec + absorbed_rate)
+
+    def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
+        """Return minutes for Ce to fall to `target_fraction`, accounting for epidural depot absorption."""
+        if self.epidural_depot_mg <= 1e-12:
+            return super().simulate_decay(target_fraction=target_fraction, max_seconds=max_seconds)
+        import copy
+
+        ce_target = self.state.ce * target_fraction
+        if ce_target <= 0.0:
+            return 0.0
+        if self.circulation == 0.0 or max_seconds <= 0:
+            return max_seconds / 60.0
+        clone = copy.deepcopy(self)
+        for second in range(1, max_seconds + 1):
+            clone.step(1.0, 0.0)
+            if clone.state.ce <= ce_target:
+                return second / 60.0
+        return max_seconds / 60.0
 
 
 class LidocainePK(_EpiduralAbsorptionPK):

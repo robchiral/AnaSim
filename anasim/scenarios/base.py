@@ -23,11 +23,11 @@ from anasim.core.action_log import (
 from anasim.core.enums import RhythmType
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
+    assisted_positive_pressure,
     dantrolene_twitch_fraction,
     is_esophageal_intubation,
     seed_arterial_monitors,
     sync_state_from_models,
-    ventilator_active,
 )
 from anasim.core.state import AirwayType, WaveformSample
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
@@ -199,8 +199,9 @@ def require_preoxygenation(engine) -> tuple[bool, str]:
         return False, message
     if engine.state.airway_mode != AirwayType.MASK:
         return False, "Apply the facemask"
-    ready = engine.state.etco2_signal_valid and engine.state.et_o2 >= 85.0
-    shown_eto2 = format_unmet_int(engine.state.et_o2, low=85.0)
+    et_o2 = engine.state.et_o2
+    ready = engine.state.etco2_signal_valid and math.isfinite(et_o2) and et_o2 >= 85.0
+    shown_eto2 = format_unmet_int(et_o2, low=85.0)
     return ready, "" if ready else f"Continue preoxygenation (EtO₂ {shown_eto2}%/85%+)"
 
 
@@ -223,8 +224,10 @@ def format_unmet_int(
     *,
     low: float | None = None,
     high: float | None = None,
-) -> int:
+) -> int | str:
     """Format an unmet monitor value as an integer that stays outside passing bounds."""
+    if not math.isfinite(value):
+        return "--"
     shown = int(display_int(value))
     if low is not None and (high is None or value <= low):
         shown = min(shown, int(display_int(low)) - 1)
@@ -448,10 +451,10 @@ def require_map_at_least(threshold: float = 65) -> Requirement:
         ):
             return False, _STALE_BP_MESSAGE
         map_val = monitor_value(engine, "map")
-        if map_val < threshold:
+        if not math.isfinite(map_val) or map_val < threshold:
             shown_map = format_unmet_int(map_val, low=threshold)
             return False, f"MAP: {shown_map}/{threshold:.0f}+"
-        if state.map < threshold:
+        if not math.isfinite(state.map) or state.map < threshold:
             return False, "Reassess blood pressure and perfusion"
         return True, ""
     return check
@@ -460,15 +463,15 @@ def require_map_at_least(threshold: float = 65) -> Requirement:
 def require_bis_below(threshold: float) -> Requirement:
     def check(engine) -> tuple[bool, str]:
         bis = monitor_value(engine, "bis")
-        met = bis < threshold
-        shown_bis = max(int(display_int(bis)), round(threshold))
+        met = math.isfinite(bis) and bis < threshold
+        shown_bis: int | str = "--" if not math.isfinite(bis) else max(int(display_int(bis)), round(threshold))
         return met, "" if met else f"BIS: {shown_bis}/<{threshold:.0f}"
     return check
 
 
 def require_maintenance_depth(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
-    met = 40 <= bis <= 60
+    met = math.isfinite(bis) and 40 <= bis <= 60
     shown_bis = format_unmet_int(bis, low=40, high=60)
     return met, "" if met else f"BIS: {shown_bis}/40-60"
 
@@ -478,7 +481,7 @@ def require_oxygenation(min_spo2: float = 94.0) -> Requirement:
         if not engine.state.spo2_signal_valid:
             return False, "Awaiting valid SpO₂"
         spo2 = monitor_value(engine, "spo2")
-        met = spo2 >= min_spo2
+        met = math.isfinite(spo2) and spo2 >= min_spo2
         shown_spo2 = format_unmet_int(spo2, low=min_spo2)
         return met, "" if met else f"SpO₂: {shown_spo2}%/{min_spo2:.0f}%+"
     return check
@@ -486,7 +489,7 @@ def require_oxygenation(min_spo2: float = 94.0) -> Requirement:
 
 def require_bag_mask_started(engine) -> tuple[bool, str]:
     """Require bag-mask ventilation to be started during this case."""
-    if engine.apl_cmh2o == 0.0:
+    if engine.apl_cmh2o <= 0.0:
         return False, "Set the APL valve above 0"
     started = action_taken_in_case(engine, ACTION_BAG_MASK, "on")
     met = started and engine.bag_mask_active
@@ -515,8 +518,8 @@ def require_tof_count_at_most(threshold: int) -> Requirement:
 def require_etco2_above(threshold: float = 20) -> Requirement:
     def check(engine) -> tuple[bool, str]:
         etco2 = monitor_value(engine, "etco2")
-        met = engine.state.etco2_signal_valid and etco2 > threshold
-        shown_etco2 = min(int(display_int(etco2)), round(threshold))
+        met = engine.state.etco2_signal_valid and math.isfinite(etco2) and etco2 > threshold
+        shown_etco2: int | str = "--" if not math.isfinite(etco2) else min(int(display_int(etco2)), round(threshold))
         return met, "" if met else f"EtCO₂: {shown_etco2}/>{threshold:.0f} mmHg"
     return check
 
@@ -525,7 +528,7 @@ def require_tracheal_ventilation(engine) -> tuple[bool, str]:
     """Require active positive-pressure ventilation through a tracheal tube."""
     if engine.state.airway_mode != AirwayType.ETT or is_esophageal_intubation(engine):
         return False, "Select Tracheal tube"
-    active = ventilator_active(engine) or (engine.bag_mask_active and engine.apl_cmh2o > 0.0)
+    active = assisted_positive_pressure(engine)
     return active, "" if active else "Start the ventilator"
 
 
@@ -570,6 +573,8 @@ def check_etco2_range(engine, low: int, high: int) -> tuple[bool, str]:
     if not engine.state.etco2_signal_valid:
         return False, "Awaiting exhaled CO₂"
     etco2 = monitor_value(engine, "etco2")
+    if not math.isfinite(etco2):
+        return False, f"EtCO₂: --/{low}-{high} mmHg"
     rounded = int(display_int(etco2))
     met = low <= rounded <= high
     shown_etco2 = format_unmet_int(etco2, low=low, high=high)
@@ -766,6 +771,8 @@ def preroll_scenario(
         state.paw, state.flow, state.volume, 0,
     ))
     engine.actions = ActionLog()
+    engine.vaporizer.refill(engine.vaporizer.CAPACITY_ML)
+    engine.thermal._pending_fluid_heat_j = 0.0
     engine.running = was_running
     if record_trends:
         engine._preroll_trends = trends
@@ -821,18 +828,22 @@ def patient_stable(engine) -> bool:
         and not state.chest_compressions
         and not engine.hemo.compressions
         and engine.spontaneous_circulation
+        and math.isfinite(state.sao2)
         and state.sao2 >= 94
+        and math.isfinite(state.map)
         and state.map >= 65
     )
 
 
 def tracheal_ventilation_confirmed(engine) -> bool:
+    etco2 = monitor_value(engine, "etco2")
     return (
         engine.state.airway_mode in (AirwayType.ETT, AirwayType.FONA)
         and not engine.airway_crisis.esophageal_intubation
-        and (engine.vent.is_on or engine.bag_mask_active)
+        and assisted_positive_pressure(engine)
         and engine.state.etco2_signal_valid
-        and monitor_value(engine, "etco2") > 20
+        and math.isfinite(etco2)
+        and etco2 > 20
     )
 
 

@@ -1263,3 +1263,74 @@ def test_neuraxial_commands_round_trip():
     assert parse(awake.advance(0.0))["controls"]["neuraxial"]["epidural_rate"] == pytest.approx(8.0)
     cmd(awake, "high_spinal", active=True)
     assert parse(awake.advance(0.0))["controls"]["neuraxial"]["mode"] == "high_spinal"
+
+
+def test_web_strict_bools_conditional_validation_atomicity_and_safety_checks():
+    """Reject non-bool flags, unknown scenario_id, inactive-flag invalid params, non-atomic partial
+    updates, and cover gas-supply withdrawal, MH volatile, SGA removal, and dual CPB+PMP warnings."""
+    with pytest.raises(ValueError, match="Unknown scenario"):
+        WebSession({**PATIENT, "scenario_id": "nonexistent_case"})
+
+    session = WebSession({**PATIENT, "mode": "steady_state"})
+    # 1. Strict boolean coercion rejects strings like "false" and integers like 1.
+    for cmd_name, kwargs in (
+        ("run", {"running": "false"}),
+        ("vent_power", {"on": 1}),
+        ("oxygen_supply", {"connected": "true"}),
+        ("hemorrhage", {"active": "false"}),
+        ("neuraxial_epidural_catheter", {"placed": 0}),
+    ):
+        with pytest.raises(ValueError, match="boolean"):
+            cmd(session, cmd_name, **kwargs)
+
+    # 2. Conditional/inactive parameter validation cannot be bypassed when active=False.
+    with pytest.raises(ValueError):
+        cmd(session, "hemorrhage", active=False, rate_ml_min=-50.0)
+    with pytest.raises(ValueError):
+        cmd(session, "pneumothorax", active=False, severity=99.0)
+    with pytest.raises(ValueError):
+        cmd(session, "pulmonary_embolism", active=False, obstruction=2.0)
+    with pytest.raises(ValueError):
+        cmd(session, "venous_air_embolism", active=False, rate_ml_min=999.0)
+    with pytest.raises(ValueError):
+        cmd(session, "pneumoperitoneum", active=False, iap_mmhg=99.0)
+    with pytest.raises(ValueError):
+        cmd(session, "gas_pipeline", gas="o2", connected=False, pressure_psig=500.0)
+
+    # 3. Atomic extracorporeal_settings rejects bad second field without applying first field.
+    cmd(session, "drug_bolus", key="heparin", amount=25000)
+    cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
+    with pytest.raises(ValueError):
+        cmd(session, "extracorporeal_settings", blood_flow=2.5, sweep_gas=99.0)
+    assert session.engine.extracorporeal.state.target_blood_flow_l_min == pytest.approx(4.5)
+    cmd(session, "extracorporeal_stop", reinfuse=False)
+
+    # 4. Gas-supply cut during apneic ventilator support emits ventilation_stopped.
+    gas_s = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(gas_s, "vent_drive", mode="o2_only")
+    cut = cmd(gas_s, "oxygen_supply", connected=False)
+    assert cut["feedback"]["code"] == "ventilation_stopped"
+
+    # 5. Volatile delivery in MH warns on both vaporizer and ECMO sweep; turning off clears banner.
+    mh_s = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
+    cmd(mh_s, "malignant_hyperthermia", active=True)
+    vap_warn = cmd(mh_s, "vaporizer", percent=2.0)
+    assert vap_warn["feedback"]["code"] == "volatile_in_mh"
+    cleared = cmd(mh_s, "vaporizer", percent=0.0)
+    assert cleared == {"feedback": None}
+
+    # 6. Starting CPB with low ACT AND PMP sweep sevo surfaces both warnings instead of dropping one.
+    dual = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
+    dual_res = cmd(
+        dual, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0,
+        membrane_type="pmp", sweep_sevo=2.0,
+    )
+    assert dual_res["feedback"]["code"] == "cpb_low_act"
+    assert "PMP" in dual_res["feedback"]["message"]
+
+    # 7. Removing SGA while apneic/paralyzed emits unsafe_airway_removal.
+    sga_s = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(sga_s, "airway", mode="SGA")
+    rm_sga = cmd(sga_s, "airway", mode="Mask")
+    assert rm_sga["feedback"]["code"] == "unsafe_airway_removal"
+    assert "SGA removed" in rm_sga["feedback"]["message"]

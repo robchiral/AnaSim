@@ -199,8 +199,8 @@ class LocalAnestheticToxicity:
         ropi_cv = max(0.0, ropivacaine_cv_ce)
         if self._rate_hr is None or dt <= 0.0:
             self._rate_hr = hr
-        else:
-            self._rate_hr += (hr - self._rate_hr) * -math.expm1(-dt / 8.0)
+        elif eff_dt > 0.0:
+            self._rate_hr += (hr - self._rate_hr) * -math.expm1(-eff_dt / 8.0)
         if (
             lido_neuro <= 0.0
             and lido_cv <= 0.0
@@ -330,9 +330,12 @@ class LocalAnestheticToxicity:
 
         # ASRA resuscitation pharmacology: high-dose epinephrine (>= 10 mcg/kg -> epi_ce > 15 ng/mL,
         # Hiller 2009) and vasopressin (Di Gregorio 2009; Neal 2018) impair LAST resuscitation.
-        cardiac_toxic_present = cardiac_cond > 10.0 or cardiac_contract > 13.0
-        epi_harm_target = _response(max(0.0, epi_ce), 15.0, 60.0) if cardiac_toxic_present else 0.0
-        vaso_harm_target = _response(max(0.0, vaso_ce), 10.0, 45.0) if cardiac_toxic_present else 0.0
+        cardiac_toxic_weight = max(
+            clamp01((cardiac_cond - 8.5) / 3.0),
+            clamp01((cardiac_contract - 11.5) / 3.0),
+        )
+        epi_harm_target = _response(max(0.0, epi_ce), 15.0, 60.0) * cardiac_toxic_weight
+        vaso_harm_target = _response(max(0.0, vaso_ce), 10.0, 45.0) * cardiac_toxic_weight
         if eff_dt > 0.0:
             self.epi_last_harm += (epi_harm_target - self.epi_last_harm) * -math.expm1(
                 -eff_dt / (20.0 if epi_harm_target > self.epi_last_harm else 90.0),
@@ -551,16 +554,17 @@ class OpioidToxicityModel:
         # is abruptly displaced by competitive antagonism.
         curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
         if eff_dt > 0.0:
+            surge_target = 0.0
             if naloxone_ce > 0.25 and self._prior_opioid_occ > curr_occ + 0.05:
                 displaced = clamp01((self._prior_opioid_occ - curr_occ) / 0.55)
                 hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0)
                 stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
                 surge_target = clamp01(displaced * stress_mult)
-                if surge_target > self.withdrawal_surge:
-                    self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 12.0)
+            if surge_target > self.withdrawal_surge:
+                self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 12.0)
             elif self.withdrawal_surge > 0.0:
-                self.withdrawal_surge *= math.exp(-eff_dt / 180.0)
-                if self.withdrawal_surge < 1e-4:
+                self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 180.0)
+                if self.withdrawal_surge < 1e-4 and surge_target == 0.0:
                     self.withdrawal_surge = 0.0
             occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
             self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_dt / occ_tau)

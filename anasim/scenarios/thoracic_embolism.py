@@ -1,5 +1,7 @@
 """Tension pneumothorax, venous air embolism (VAE), and massive PE scenarios."""
 
+import math
+
 from anasim.core.action_log import (
     ACTION_CHEST_DECOMPRESS,
     ACTION_DRUG_BOLUS,
@@ -8,6 +10,7 @@ from anasim.core.action_log import (
     ACTION_INFUSION_RATE,
     ACTION_TCI_TARGET,
 )
+from anasim.core.projection import assisted_positive_pressure
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -82,7 +85,7 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
     s = engine.state
     if s.airway_mode not in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA) or s.esophageal_intubation:
         return False, "Maintain a patent airway (ETT, SGA, or eFONA)"
-    if not (engine.vent.is_on or engine.bag_mask_active):
+    if not assisted_positive_pressure(engine):
         return False, "Maintain ventilation"
     return True, ""
 
@@ -107,15 +110,15 @@ def _require_monitored_map_ecmo(engine, threshold: float = 65.0) -> tuple[bool, 
     if not engine.config.arterial_line_enabled:
         if nonpulsatile_va and s.nibp_measurement_failed:
             # Oscillometric NIBP cannot detect nonpulsatile VA ECMO flow; fall back to arterial perfusion MAP.
-            if s.map < threshold:
+            if not math.isfinite(s.map) or s.map < threshold:
                 return False, f"MAP: {format_unmet_int(s.map, low=threshold)}/{threshold:.0f}+"
             return True, ""
         if s.nibp_measurement_failed or s.nibp_timestamp is None or s.time - s.nibp_timestamp > 60.0:
             return False, "Measure blood pressure again"
     map_val = monitor_value(engine, "map")
-    if map_val < threshold:
+    if not math.isfinite(map_val) or map_val < threshold:
         return False, f"MAP: {format_unmet_int(map_val, low=threshold)}/{threshold:.0f}+"
-    if s.map < threshold:
+    if not math.isfinite(s.map) or s.map < threshold:
         return False, "Reassess blood pressure and perfusion"
     return True, ""
 
@@ -342,7 +345,7 @@ def create_venous_air_embolism() -> Scenario:
             missing.append("Awaiting exhaled CO₂")
         else:
             etco2 = monitor_value(engine, "etco2")
-            if etco2 < 26.0:
+            if not math.isfinite(etco2) or etco2 < 26.0:
                 missing.append(f"EtCO₂: {format_unmet_int(etco2, low=26.0)}/26+ mmHg")
         if not missing and not (_circulating(engine) and engine.state.sao2 >= 92.0 and engine.state.map >= 65.0):
             missing.append("Reassess oxygenation and perfusion")
@@ -565,7 +568,7 @@ def create_pulmonary_embolism() -> Scenario:
             ]
             if not ready_abgs:
                 missing.append("Confirm upper-body oxygenation with an arterial / right-radial ABG")
-            elif ready_abgs[-1].sao2 < 92.0:
+            elif not math.isfinite(ready_abgs[-1].sao2) or ready_abgs[-1].sao2 < 92.0:
                 missing.append(f"ABG SaO₂: {format_unmet_int(ready_abgs[-1].sao2, low=92.0)}/92%+")
         else:
             spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
@@ -576,7 +579,7 @@ def create_pulmonary_embolism() -> Scenario:
                 missing.append("Awaiting exhaled CO₂")
             else:
                 etco2 = monitor_value(engine, "etco2")
-                if etco2 < 24.0:
+                if not math.isfinite(etco2) or etco2 < 24.0:
                     missing.append(f"EtCO₂: {format_unmet_int(etco2, low=24.0)}/24+ mmHg")
         eff_sao2 = engine.state.upper_sao2 if engine.extracorporeal.is_va else engine.state.sao2
         if not missing and not (_circulating(engine, allow_va_ecmo=True) and eff_sao2 >= 92.0 and engine.state.map >= 65.0):

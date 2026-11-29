@@ -23,8 +23,8 @@ export class Trends {
     this.arterial = info.arterial_line;
     this.thresholds = info.alarm_thresholds ?? {};
     document.getElementById("trend-map-label").textContent = this.arterial ? "ART MAP" : "NIBP MAP";
-    this.samples = [...info.trends];
-    this.time = this.samples.at(-1).time;
+    this.samples = [...(info.trends ?? [])];
+    this.time = this.samples.at(-1)?.time ?? 0;
     this.frame = null;
     this.canvases = [...this.dialog.querySelectorAll("canvas")];
     this.listeners = new AbortController();

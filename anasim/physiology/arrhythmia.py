@@ -175,14 +175,16 @@ class ArrhythmiaModel:
                       ("conversion", conversion, RhythmType.SINUS))
         else:
             # Without the heart's own output, as in PEA, ischemia leads to asystole;
-            # severe ATP-replete local anesthetic toxicity can still trigger VT/VF.
+            # severe hyperkalemia, deep hypothermia, or ATP-replete local anesthetic toxicity
+            # can still precipitate VT/VF in viable myocardium.
             toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
+            electrolyte_thermal_onset = (
+                HYPERK_ONSET_RATE * hyperk**2 + HYPOTHERMIC_ONSET_RATE * hypotherm**2
+            ) * (1.0 if perfusing else viable)
             onset = (
-                ISCHEMIC_ONSET_RATE * substrate
-                + HYPERK_ONSET_RATE * hyperk**2
-                + HYPOTHERMIC_ONSET_RATE * hypotherm**2
+                ISCHEMIC_ONSET_RATE * substrate + electrolyte_thermal_onset
             ) if perfusing else (
-                (1.0 / 240.0) * toxic_substrate
+                (1.0 / 240.0) * toxic_substrate + electrolyte_thermal_onset
             )
             af_conversion = (
                 amio * AMIODARONE_AF_CONVERSION_RATE

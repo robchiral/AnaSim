@@ -1,5 +1,6 @@
 """Emergence scenarios after balanced anesthesia or TIVA."""
 
+import math
 from typing import Literal
 
 from anasim.core.action_log import (
@@ -127,9 +128,9 @@ def _require_awakening(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
     rr = engine.resp.state.rr
     msgs = []
-    if not bis > 70:
+    if not (math.isfinite(bis) and bis > 70):
         msgs.append(f"BIS: {format_unmet_int(bis, low=70)}/70+")
-    if not (rr > 6 and not engine.resp.state.apnea):
+    if not (math.isfinite(rr) and rr > 6 and not engine.resp.state.apnea):
         msgs.append(f"Spontaneous RR: {format_unmet_int(rr, low=6)}/6+")
     return not msgs, join_messages(msgs)
 
@@ -184,23 +185,24 @@ def _require_extubation_readiness(engine) -> tuple[bool, str]:
     """Check wakefulness, measured breathing, oxygenation, and block recovery."""
     resp = engine.resp.state
     rr = engine.state.rr
-    breathing = rr > 8 and resp.rr > 8 and not resp.apnea
+    breathing = math.isfinite(rr) and math.isfinite(resp.rr) and rr > 8 and resp.rr > 8 and not resp.apnea
     minimum_vt = 5.0 * engine.patient.predicted_body_weight()
-    volume_ok = engine.state.vt > minimum_vt
+    volume_ok = math.isfinite(engine.state.vt) and engine.state.vt > minimum_vt
     block_recovered, block_message = _require_confirmed_block_recovery(engine)
     spo2 = monitor_value(engine, "spo2")
-    oxygenated = engine.state.spo2_signal_valid and spo2 >= 94.0
+    oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
     bis = monitor_value(engine, "bis")
-    awake = bis > 80 and engine.state.loc < 0.20
+    awake = math.isfinite(bis) and bis > 80 and engine.state.loc < 0.20
     msgs = []
     if not awake:
         msgs.append(
             f"BIS: {format_unmet_int(bis, low=80)}/80+"
-            if bis <= 80
+            if (not math.isfinite(bis) or bis <= 80)
             else "Continue anesthetic washout (Stage II risk)"
         )
     if not breathing:
-        msgs.append(f"Spontaneous RR: {format_unmet_int(min(rr, resp.rr), low=8)}/8+")
+        shown_rr = min(rr, resp.rr) if (math.isfinite(rr) and math.isfinite(resp.rr)) else math.nan
+        msgs.append(f"Spontaneous RR: {format_unmet_int(shown_rr, low=8)}/8+")
     if not volume_ok:
         shown_min_vt = int(display_int(minimum_vt))
         msgs.append(f"Exhaled VT: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
@@ -228,11 +230,13 @@ def _require_tube_removed(engine) -> tuple[bool, str]:
 
 
 def _extubated_and_breathing(engine) -> bool:
+    bis = monitor_value(engine, "bis")
     return (
         engine.state.airway_mode != AirwayType.ETT
         and not engine.resp.state.apnea
         and not (assisted_positive_pressure(engine) or engine.bag_mask_active)
-        and monitor_value(engine, "bis") > 80
+        and math.isfinite(bis)
+        and bis > 80
         and engine.state.loc < 0.20
     )
 

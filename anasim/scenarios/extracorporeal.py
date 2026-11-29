@@ -1,11 +1,14 @@
 """Extracorporeal support scenarios: VV ECMO, VA ECMO Harlequin, CPB weaning, and protamine reversal."""
 
+import math
+
 from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_EXTRACORPOREAL,
     ACTION_INFUSION_RATE,
 )
 from anasim.core.monitors import display_int
+from anasim.core.projection import ventilator_delivers_positive_pressure
 
 from .base import (
     CaseOutcome,
@@ -43,10 +46,10 @@ def _ecmo_perfused_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
     ec = engine.extracorporeal
     if ec.is_arterial_support and ec.state.blood_flow_l_min >= 1.0:
         map_val = monitor_value(engine, "map")
-        if map_val < threshold:
+        if not math.isfinite(map_val) or map_val < threshold:
             shown = format_unmet_int(map_val, low=threshold)
             return False, f"MAP: {shown}/{threshold:.0f}+"
-        if engine.state.map < threshold:
+        if not math.isfinite(engine.state.map) or engine.state.map < threshold:
             return False, "Reassess blood pressure and perfusion"
         return True, ""
     return require_map_at_least(threshold)(engine)
@@ -91,10 +94,12 @@ def _require_lung_rest(engine) -> tuple[bool, str]:
     msgs = []
     if settings.rr > 12.0:
         msgs.append(f"Ventilator RR: {settings.rr:g}/≤12/min (lung rest)")
-    if settings.mode == "VCV" and settings.tv > 320.0:
+    if settings.mode in ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG") and settings.tv > 320.0:
         msgs.append(f"Ventilator VT: {settings.tv:.0f}/≤320 mL (lung rest)")
-    elif settings.mode == "PCV" and settings.p_insp > 15.0:
+    if settings.mode in ("PCV", "SIMV-PC", "PSV") and settings.p_insp > 15.0:
         msgs.append(f"Inspiratory pressure: {settings.p_insp:g}/≤15 cmH₂O (lung rest)")
+    if settings.mode in ("SIMV-VC", "SIMV-VG", "SIMV-PC", "PSV") and settings.p_support > 15.0:
+        msgs.append(f"Pressure support: {settings.p_support:g}/≤15 cmH₂O (lung rest)")
     return not msgs, join_messages(msgs)
 
 
@@ -344,7 +349,7 @@ def create_va_ecmo_harlequin() -> Scenario:
             CaseOutcome(
                 "lung_optimized",
                 "Native lung oxygenation optimized",
-                lambda engine: engine.circuit.composition.fio2 >= 0.80 and engine.vent.is_on,
+                lambda engine: engine.circuit.composition.fio2 >= 0.80 and ventilator_delivers_positive_pressure(engine),
                 "Increase ventilator FiO₂ and PEEP so native LV ejection carries oxygenated blood to the arch.",
             ),
             CaseOutcome(
@@ -405,7 +410,7 @@ def _require_rewarm_unclamp(engine) -> tuple[bool, str]:
 
 def _require_ventilate_and_fill(engine) -> tuple[bool, str]:
     msgs = []
-    if not engine.vent.is_on:
+    if not ventilator_delivers_positive_pressure(engine):
         msgs.append("Restart mechanical ventilation")
     if engine.circuit.composition.fio2 < 0.70:
         msgs.append(f"Circuit FiO₂: {format_unmet_int(engine.circuit.composition.fio2 * 100.0, low=70)}%/70%+")
@@ -415,8 +420,9 @@ def _require_ventilate_and_fill(engine) -> tuple[bool, str]:
             msgs.append("Clamp the CPB venous line (≤25% open) to fill the heart")
         if st.blood_flow_l_min > 2.5:
             msgs.append(f"Reduce CPB flow: {st.blood_flow_l_min:.1f}/≤2.5 L/min")
-    pulse_pressure = max(0.0, engine.state.art_sbp - engine.state.art_dbp)
-    if pulse_pressure < 25.0:
+    raw_pp = engine.state.art_sbp - engine.state.art_dbp
+    pulse_pressure = max(0.0, raw_pp) if math.isfinite(raw_pp) else math.nan
+    if not math.isfinite(pulse_pressure) or pulse_pressure < 25.0:
         shown_pp = format_unmet_int(pulse_pressure, low=25.0)
         msgs.append(f"ART pulse pressure: {shown_pp}/25+ mmHg (fill the heart)")
     etco2_ok, etco2_msg = require_etco2_above(20.0)(engine)

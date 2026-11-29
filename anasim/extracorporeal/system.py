@@ -65,10 +65,6 @@ def watershed_ecmo_fractions(
     ecmo_share = clamp01(q_pump / q_tot)
     if cannulation == CannulationType.CENTRAL:
         return ecmo_share, ecmo_share, ecmo_share
-    if q_lv <= 0.05:
-        return 1.0, 1.0, 1.0
-    if q_pump <= 0.05:
-        return 0.0, 0.0, 0.0
 
     # Smooth sigmoidal watershed across aortic arch (arch midpoint informed by Stevens 2017):
     # - Lower body (femoral/renal) is almost completely ECMO-perfused once ecmo_share > 0.35.
@@ -77,11 +73,15 @@ def watershed_ecmo_fractions(
     lower = clamp01(1.0 / (1.0 + math.exp(-12.0 * (ecmo_share - 0.25))))
     upper = clamp01(1.0 / (1.0 + math.exp(-14.0 * (ecmo_share - 0.78))))
     coronary = clamp01(1.0 / (1.0 + math.exp(-18.0 * (ecmo_share - 0.88))))
-    # Enforce exact endpoints when LV flow vanishes or pump stops.
-    lv_zero_blend = clamp01((0.20 - q_lv) / 0.15)
-    upper = upper + lv_zero_blend * (1.0 - upper)
-    coronary = coronary + lv_zero_blend * (1.0 - coronary)
-    lower = max(lower, upper)
+    # Smoothly enforce exact endpoints as pump flow or native LV flow approaches zero.
+    pump_presence = clamp01(q_pump / 0.05)
+    pump_gate = clamp01(ecmo_share / 0.10) * pump_presence
+    lv_gate = clamp01((1.0 - ecmo_share) / 0.08) * clamp01(q_lv / 0.15)
+    upper_base = upper * pump_gate
+    coronary_base = coronary * pump_gate
+    upper = upper_base + (1.0 - lv_gate) * (1.0 - upper_base) * pump_presence
+    coronary = coronary_base + (1.0 - lv_gate) * (1.0 - coronary_base) * pump_presence
+    lower = max(lower * pump_gate, upper)
     return upper, coronary, lower
 
 
@@ -136,6 +136,44 @@ class ExtracorporealSystem:
             return 0.0
         return max(0.0, self.state.primed_volume_ml + self.state.reservoir_volume_ml)
 
+    def _validate_session_params(
+        self,
+        *,
+        membrane_type: MembraneType | str,
+        membrane_area_m2: float | None,
+        prime_volume_ml: float | None,
+        default_prime_ml: float,
+        max_prime_ml: float,
+        blood_flow_l_min: float,
+        sweep_gas_l_min: float,
+        sweep_fio2: float,
+        water_target_c: float,
+        arterial_cannula_fr: int,
+        venous_cannula_fr: int,
+        sweep_sevo_percent: float = 0.0,
+        lv_vent_l_min: float = 0.0,
+        sweep_fco2: float = 0.0,
+        venous_clamp_open: float = 1.0,
+    ) -> tuple[MembraneType, float, float, int, int, float, float, float, float, float, float, float, float]:
+        mem = self._parse_membrane(membrane_type)
+        area = self.config.default_membrane_area_m2 if membrane_area_m2 is None else bounded_number(
+            "membrane area", membrane_area_m2, 0.2, 3.0, unit="m^2",
+        )
+        prime = default_prime_ml if prime_volume_ml is None else bounded_number(
+            "prime volume", prime_volume_ml, 0.0, max_prime_ml, unit="mL",
+        )
+        art_fr = round(bounded_number("arterial cannula size", arterial_cannula_fr, 15, 24, unit="Fr"))
+        ven_fr = round(bounded_number("venous cannula size", venous_cannula_fr, 20, 36, unit="Fr"))
+        q_flow = bounded_number("extracorporeal blood flow", blood_flow_l_min, 0.0, 8.0, unit="L/min")
+        sweep = bounded_number("sweep gas flow", sweep_gas_l_min, 0.0, 15.0, unit="L/min")
+        fio2 = bounded_number("sweep FiO2", sweep_fio2, 0.21, 1.0)
+        water_c = bounded_number("heater-cooler target", water_target_c, 18.0, 38.5, unit="°C")
+        sevo = bounded_number("oxygenator sevoflurane", sweep_sevo_percent, 0.0, 8.0, unit="%")
+        lv_v = bounded_number("LV vent flow", lv_vent_l_min, 0.0, 2.0, unit="L/min")
+        fco2 = bounded_number("sweep FCO2", sweep_fco2, 0.0, 0.10)
+        v_clamp = bounded_number("venous clamp", venous_clamp_open, 0.0, 1.0)
+        return mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, water_c, sevo, lv_v, fco2, v_clamp
+
     def _begin_session(
         self,
         mode: ExtracorporealMode,
@@ -153,16 +191,30 @@ class ExtracorporealSystem:
         water_target_c: float,
         arterial_cannula_fr: int,
         venous_cannula_fr: int,
+        sweep_sevo_percent: float = 0.0,
+        lv_vent_l_min: float = 0.0,
+        sweep_fco2: float = 0.0,
+        venous_clamp_open: float = 1.0,
     ) -> tuple[bool, float]:
-        mem = self._parse_membrane(membrane_type)
-        area = self.config.default_membrane_area_m2 if membrane_area_m2 is None else bounded_number(
-            "membrane area", membrane_area_m2, 0.2, 3.0, unit="m^2",
+        (
+            mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, water_c, sevo, lv_v, fco2, v_clamp,
+        ) = self._validate_session_params(
+            membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml,
+            default_prime_ml=default_prime_ml,
+            max_prime_ml=max_prime_ml,
+            blood_flow_l_min=blood_flow_l_min,
+            sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2,
+            water_target_c=water_target_c,
+            arterial_cannula_fr=arterial_cannula_fr,
+            venous_cannula_fr=venous_cannula_fr,
+            sweep_sevo_percent=sweep_sevo_percent,
+            lv_vent_l_min=lv_vent_l_min,
+            sweep_fco2=sweep_fco2,
+            venous_clamp_open=venous_clamp_open,
         )
-        prime = default_prime_ml if prime_volume_ml is None else bounded_number(
-            "prime volume", prime_volume_ml, 0.0, max_prime_ml, unit="mL",
-        )
-        art_fr = round(bounded_number("arterial cannula size", arterial_cannula_fr, 15, 24, unit="Fr"))
-        ven_fr = round(bounded_number("venous cannula size", venous_cannula_fr, 20, 36, unit="Fr"))
         fresh = self.state.mode is not mode or not self.state.active
         self.state.mode = mode
         self.state.active = True
@@ -172,12 +224,20 @@ class ExtracorporealSystem:
         self.state.arterial_cannula_fr = art_fr
         self.state.venous_cannula_fr = ven_fr
         self.oxygenator.area_m2 = area
-        self.set_blood_flow(blood_flow_l_min)
-        self.state.blood_flow_l_min = self.state.target_blood_flow_l_min
-        self.state.effective_blood_flow_l_min = self.state.blood_flow_l_min
-        self.set_sweep_gas(sweep_gas_l_min)
-        self.set_sweep_fio2(sweep_fio2)
-        self.set_heater_cooler(heater_cooler_on, water_target_c)
+        self.state.target_blood_flow_l_min = q_flow
+        self.state.blood_flow_l_min = q_flow
+        self.state.effective_blood_flow_l_min = q_flow
+        self.state.sweep_gas_l_min = sweep
+        self.state.sweep_fio2 = fio2
+        self.state.heater_cooler_on = bool(heater_cooler_on)
+        self.state.water_target_c = water_c
+        self.state.sweep_sevo_percent = sevo
+        self.state.lv_vent_l_min = lv_v
+        self.state.sweep_fco2 = fco2
+        self.state.venous_clamp_open = v_clamp
+        if q_flow <= 1e-6 or sweep <= 1e-6:
+            self.state.o2_transfer_ml_min = 0.0
+            self.state.co2_removal_ml_min = 0.0
         if fresh:
             self._last_pass = None
             self.sequestration.reset()
@@ -186,6 +246,67 @@ class ExtracorporealSystem:
             self.state.arterial_line_high_alarm = False
             self._sync_cardioplegia_state()
         return fresh, prime
+
+    def validate_start(
+        self,
+        mode: str,
+        *,
+        blood_flow_l_min: float = 4.0,
+        sweep_gas_l_min: float = 4.0,
+        sweep_fio2: float = 1.0,
+        sweep_fco2: float = 0.0,
+        sweep_sevo_percent: float = 0.0,
+        cannulation: CannulationType | str | None = None,
+        membrane_type: MembraneType | str = MembraneType.PMP,
+        membrane_area_m2: float | None = None,
+        prime_volume_ml: float | None = None,
+        initial_reservoir_ml: float = 800.0,
+        blood_gas_strategy: BloodGasManagement | str = BloodGasManagement.ALPHA_STAT,
+        water_target_c: float = 37.0,
+        lv_vent_l_min: float = 0.0,
+        venous_clamp_open: float = 1.0,
+        arterial_cannula_fr: int | None = None,
+        venous_cannula_fr: int | None = None,
+    ) -> None:
+        """Validate session start parameters atomically before stopping or mutating an active circuit."""
+        if mode == "vv_ecmo":
+            self._parse_cannulation(
+                CannulationType.FEM_JUG if cannulation is None else cannulation,
+                allowed=(CannulationType.FEM_JUG, CannulationType.FEM_FEM, CannulationType.DUAL_LUMEN),
+            )
+            def_prime, max_prime, def_art, def_ven = self.config.ecmo_prime_volume_ml, 2500.0, 19, 24
+        elif mode == "va_ecmo":
+            cann = self._parse_cannulation(
+                CannulationType.PERIPHERAL_FEM if cannulation is None else cannulation,
+                allowed=(CannulationType.PERIPHERAL_FEM, CannulationType.CENTRAL),
+            )
+            def_prime, max_prime = self.config.ecmo_prime_volume_ml, 2500.0
+            def_art = DEFAULT_ARTERIAL_CANNULA_FR if cann is CannulationType.CENTRAL else 19
+            def_ven = 28 if cann is CannulationType.CENTRAL else 24
+        elif mode == "cpb":
+            self._parse_bg_strategy(blood_gas_strategy)
+            bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, self.config.cpb_reservoir_max_ml, unit="mL")
+            def_prime, max_prime = self.config.cpb_prime_volume_ml, 3000.0
+            def_art, def_ven = DEFAULT_ARTERIAL_CANNULA_FR, DEFAULT_VENOUS_CANNULA_FR
+        else:
+            raise ValueError(f"Unknown extracorporeal mode: {mode!r}")
+        self._validate_session_params(
+            membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml,
+            default_prime_ml=def_prime,
+            max_prime_ml=max_prime,
+            blood_flow_l_min=blood_flow_l_min,
+            sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2,
+            water_target_c=water_target_c,
+            arterial_cannula_fr=def_art if arterial_cannula_fr is None else arterial_cannula_fr,
+            venous_cannula_fr=def_ven if venous_cannula_fr is None else venous_cannula_fr,
+            sweep_sevo_percent=sweep_sevo_percent,
+            lv_vent_l_min=lv_vent_l_min,
+            sweep_fco2=sweep_fco2,
+            venous_clamp_open=venous_clamp_open,
+        )
 
     def start_vv_ecmo(
         self,
@@ -222,11 +343,10 @@ class ExtracorporealSystem:
             water_target_c=water_target_c,
             arterial_cannula_fr=19 if arterial_cannula_fr is None else arterial_cannula_fr,
             venous_cannula_fr=24 if venous_cannula_fr is None else venous_cannula_fr,
+            sweep_sevo_percent=sweep_sevo_percent,
         )
         st = self.state
-        st.sweep_fco2 = st.lv_vent_l_min = st.reservoir_volume_ml = 0.0
-        self.set_sweep_sevo(sweep_sevo_percent)
-        st.venous_clamp_open = 1.0
+        st.reservoir_volume_ml = 0.0
         st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
         if fresh:
             st.primed_volume_ml = prime
@@ -271,12 +391,11 @@ class ExtracorporealSystem:
             water_target_c=water_target_c,
             arterial_cannula_fr=def_art if arterial_cannula_fr is None else arterial_cannula_fr,
             venous_cannula_fr=def_ven if venous_cannula_fr is None else venous_cannula_fr,
+            sweep_sevo_percent=sweep_sevo_percent,
+            lv_vent_l_min=lv_vent_l_min,
         )
-        self.set_lv_vent(lv_vent_l_min)
         st = self.state
-        st.sweep_fco2 = st.reservoir_volume_ml = 0.0
-        self.set_sweep_sevo(sweep_sevo_percent)
-        st.venous_clamp_open = 1.0
+        st.reservoir_volume_ml = 0.0
         st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
         if fresh:
             st.primed_volume_ml = prime
@@ -324,23 +443,24 @@ class ExtracorporealSystem:
             water_target_c=water_target_c,
             arterial_cannula_fr=DEFAULT_ARTERIAL_CANNULA_FR if arterial_cannula_fr is None else arterial_cannula_fr,
             venous_cannula_fr=DEFAULT_VENOUS_CANNULA_FR if venous_cannula_fr is None else venous_cannula_fr,
+            sweep_sevo_percent=sweep_sevo_percent,
+            sweep_fco2=sweep_fco2,
+            venous_clamp_open=venous_clamp_open,
         )
         st = self.state
         st.blood_gas_strategy = strategy
-        self.set_sweep_fco2(sweep_fco2)
-        self.set_sweep_sevo(sweep_sevo_percent)
-        self.set_venous_clamp(venous_clamp_open)
         st.bypass_alarm_mode = bool(bypass_alarm_mode)
         if fresh:
-            st.lv_vent_l_min = 0.0
             st.aortic_cross_clamp = st.cardioplegia_arrest = False
             # Total prime enters the shared blood+reservoir pool; res_init sits in
             # the hard-shell reservoir while (prime - res_init) fills tubing/patient.
             st.reservoir_volume_ml = min(prime, res_init)
             st.primed_volume_ml = max(0.0, prime - st.reservoir_volume_ml)
-            st.reservoir_low_alarm = st.reservoir_volume_ml < self.config.cpb_reservoir_low_ml
-            return prime
-        return 0.0
+        st.reservoir_low_alarm = st.reservoir_volume_ml < self.config.cpb_reservoir_low_ml
+        gate = clamp01(st.reservoir_volume_ml / 100.0)
+        st.blood_flow_l_min = st.target_blood_flow_l_min * gate
+        st.effective_blood_flow_l_min = st.blood_flow_l_min
+        return prime if fresh else 0.0
 
     def stop(self) -> None:
         """Terminate extracorporeal support and reset flow and gas telemetry."""
@@ -381,6 +501,10 @@ class ExtracorporealSystem:
         else:
             self.state.blood_flow_l_min = self.state.target_blood_flow_l_min
             self.state.effective_blood_flow_l_min = self.state.blood_flow_l_min * (1.0 - self.state.recirculation_fraction)
+        if self.state.blood_flow_l_min <= 1e-6:
+            self.state.o2_transfer_ml_min = 0.0
+            self.state.co2_removal_ml_min = 0.0
+            self._last_pass = None
 
     def apply_closed_circuit_drainage_limit(
         self,
@@ -410,7 +534,10 @@ class ExtracorporealSystem:
     def set_sweep_gas(self, l_min: float) -> None:
         if not self.is_active:
             raise ValueError("Sweep gas flow can only be adjusted during active support")
-        self.state.sweep_gas_l_min = bounded_number("sweep gas flow", l_min, 0.0, 16.0, unit="L/min")
+        self.state.sweep_gas_l_min = bounded_number("sweep gas flow", l_min, 0.0, 15.0, unit="L/min")
+        if self.state.sweep_gas_l_min <= 1e-6:
+            self.state.o2_transfer_ml_min = 0.0
+            self.state.co2_removal_ml_min = 0.0
 
     def set_sweep_fio2(self, fio2: float) -> None:
         if not self.is_active:
@@ -442,9 +569,14 @@ class ExtracorporealSystem:
     def set_heater_cooler(self, on: bool, target_c: float | None = None) -> None:
         if not self.is_active:
             raise ValueError("Heater-cooler can only be adjusted during active support")
+        validated_target = (
+            bounded_number("heater-cooler target", target_c, 18.0, 38.5, unit="°C")
+            if target_c is not None
+            else None
+        )
         self.state.heater_cooler_on = bool(on)
-        if target_c is not None:
-            self.state.water_target_c = bounded_number("heater-cooler target", target_c, 18.0, 38.5, unit="°C")
+        if validated_target is not None:
+            self.state.water_target_c = validated_target
 
     def set_venous_clamp(self, open_fraction: float) -> None:
         if not self.is_cpb:
@@ -460,14 +592,20 @@ class ExtracorporealSystem:
         """Update arterial return and/or venous drainage cannula French sizes."""
         if not self.is_active:
             raise ValueError("Cannula sizes can only be adjusted during active support")
-        if arterial_fr is not None:
-            self.state.arterial_cannula_fr = round(bounded_number(
-                "arterial cannula size", arterial_fr, 15, 24, unit="Fr",
-            ))
-        if venous_fr is not None:
-            self.state.venous_cannula_fr = round(bounded_number(
-                "venous cannula size", venous_fr, 20, 36, unit="Fr",
-            ))
+        art = (
+            round(bounded_number("arterial cannula size", arterial_fr, 15, 24, unit="Fr"))
+            if arterial_fr is not None
+            else None
+        )
+        ven = (
+            round(bounded_number("venous cannula size", venous_fr, 20, 36, unit="Fr"))
+            if venous_fr is not None
+            else None
+        )
+        if art is not None:
+            self.state.arterial_cannula_fr = art
+        if ven is not None:
+            self.state.venous_cannula_fr = ven
 
     def update_line_pressures(
         self,
@@ -495,9 +633,10 @@ class ExtracorporealSystem:
         st.cardioplegia_protocol = cpg.protocol
         st.cardioplegia_route = cpg.route
         st.cardioplegia_phase = cpg.phase
-        st.cardioplegia_active_infusion = cpg.active_infusion
+        actually_infusing = cpg.active_infusion and not cpg.infusion_stalled
+        st.cardioplegia_active_infusion = actually_infusing
         st.cardioplegia_remaining_ml = cpg.remaining_ml
-        st.cardioplegia_flow_ml_min = cpg.flow_ml_min if cpg.active_infusion else 0.0
+        st.cardioplegia_flow_ml_min = cpg.flow_ml_min if actually_infusing else 0.0
         st.cardioplegia_total_ml = cpg.total_volume_ml
         st.cardioplegia_crystalloid_ml = cpg.total_crystalloid_ml
         st.cardioplegia_dose_count = cpg.dose_count
@@ -519,6 +658,7 @@ class ExtracorporealSystem:
             self.cardioplegia.stop_infusion()
             self.cardioplegia.manual_arrest_hold = False
             self.cardioplegia.protection = 0.0
+            self.cardioplegia._arrest_achieved = False
             self.cardioplegia.breakthrough = False
             self.cardioplegia.doses_this_clamp = 0
             self.cardioplegia.had_antegrade_this_clamp = False
@@ -547,8 +687,6 @@ class ExtracorporealSystem:
         """Start an antegrade or retrograde Buckberg or del Nido cardioplegia dose."""
         if not self.is_cpb:
             raise ValueError("Cardioplegia can only be delivered during active CPB")
-        if not self.state.aortic_cross_clamp:
-            self.state.aortic_cross_clamp = True
         rec = self.cardioplegia.start_dose(
             protocol,
             route=route,
@@ -557,6 +695,8 @@ class ExtracorporealSystem:
             flow_ml_min=flow_ml_min,
             temp_c=temp_c,
         )
+        if not self.state.aortic_cross_clamp:
+            self.state.aortic_cross_clamp = True
         self._sync_cardioplegia_state()
         return rec
 
@@ -576,6 +716,7 @@ class ExtracorporealSystem:
         viscosity_ratio: float = 1.0,
         max_crystalloid_ml: float | None = None,
         blood_supply_available: bool = True,
+        coronary_perfusion: float = 1.0,
     ) -> CardioplegiaStepOutput:
         """Advance CPB cardioplegia delivery, pressures, and redose protection."""
         out = self.cardioplegia.step(
@@ -588,6 +729,7 @@ class ExtracorporealSystem:
             viscosity_ratio=viscosity_ratio,
             max_crystalloid_ml=max_crystalloid_ml,
             blood_supply_available=blood_supply_available,
+            coronary_perfusion=coronary_perfusion,
         )
         self._sync_cardioplegia_state()
         return out
@@ -612,14 +754,16 @@ class ExtracorporealSystem:
     def compute_heat_exchanger_watts(self, core_temp_c: float) -> float:
         """Sensible heat rate (W) delivered to blood by the circuit heater-cooler.
 
-        Applies a <=10 °C water-to-blood clinical perfusion safety ceiling.
+        Applies a <=10 °C water-to-blood clinical perfusion safety ceiling. On VV ECMO,
+        only effective non-recirculated blood flow exchanges heat with systemic circulation.
         """
         st = self.state
-        if not self.is_active or not st.heater_cooler_on or st.blood_flow_l_min <= 1e-6:
+        eff_flow = st.effective_blood_flow_l_min if self.is_vv else st.blood_flow_l_min
+        if not self.is_active or not st.heater_cooler_on or eff_flow <= 1e-6:
             return 0.0
         # Water bath approaches target within safe gradient of core blood temperature.
         delta_t = clamp(st.water_target_c - core_temp_c, -self.config.hx_max_gradient_c, self.config.hx_max_gradient_c)
-        return (st.blood_flow_l_min / 60.0) * _BLOOD_HEAT_CAP_J_PER_L_C * self.config.hx_effectiveness * delta_t
+        return (eff_flow / 60.0) * _BLOOD_HEAT_CAP_J_PER_L_C * self.config.hx_effectiveness * delta_t
 
     def compute_cpb_reservoir_step(
         self,
@@ -666,9 +810,17 @@ class ExtracorporealSystem:
             drain_l_min = min(drain_l_min, max_drain_l_min, 8.0)
 
             # Pump flow cannot draw reservoir below 0 mL; smooth low-level ramp below 100 mL prevents air entrainment.
+            # Evaluate the low-level gate at midpoint reservoir volume rather than res_ml + drain * sub_dt
+            # so empty-reservoir flow throttling stays independent of sub_dt.
             avail_res_ml = res_ml + drain_l_min * 1000.0 * (sub_dt / 60.0)
             max_pump_l_min = max(0.0, avail_res_ml / 1000.0 * (60.0 / sub_dt))
-            low_level_gate = clamp01(avail_res_ml / 100.0)
+            pump_guess = min(st.target_blood_flow_l_min * clamp01(res_ml / 100.0), max_pump_l_min)
+            res_mid = clamp(
+                res_ml + 0.5 * (drain_l_min - pump_guess) * 1000.0 * (sub_dt / 60.0),
+                0.0,
+                cfg.cpb_reservoir_max_ml,
+            )
+            low_level_gate = clamp01(res_mid / 100.0)
             actual_pump = min(st.target_blood_flow_l_min * low_level_gate, max_pump_l_min)
 
             net_to_res_ml = (drain_l_min - actual_pump) * 1000.0 * (sub_dt / 60.0)

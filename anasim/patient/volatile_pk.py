@@ -29,6 +29,7 @@ class _IntegrationResult(NamedTuple):
     exhaust_fraction: float = 0.0
     p_art_upper: float = 0.0
     p_art_lower: float = 0.0
+    p_pa: float | None = None
 
 
 @dataclass(slots=True)
@@ -99,6 +100,7 @@ class VolatilePK:
         self._temp_c = float(patient.baseline_temp)
         self.last_blood_uptake_l_min = 0.0
         self.last_exhaust_fraction = 0.0
+        self._last_p_pa: float | None = None
 
     def flow_fractions(self, cardiac_output_l: float) -> tuple[float, float, float]:
         """Organ CO shares; low CO shifts flow from muscle and fat toward VRG."""
@@ -124,6 +126,18 @@ class VolatilePK:
             return self.lambda_b_g
         return self.lambda_b_g * math.exp(-self._lambda_temp_slope * (temp_c - 37.0))
 
+    @staticmethod
+    def _art_equilibration_rate_min(flow_l_min: float) -> float:
+        """Smooth arterial-pool equilibration rate (1/min) across trickle to normal flows.
+
+        Equals 0 at zero flow, matches Q / 0.5 L at low CPR/trickle flows, and ramps
+        smoothly to fast equilibration (~0.1 s) by 0.5 L/min without a step at 0.25 L/min.
+        """
+        if flow_l_min <= 0.0:
+            return 0.0
+        ramp = clamp01((flow_l_min - 0.10) / 0.40)
+        return flow_l_min / 0.5 + 600.0 * (ramp * ramp * ramp)
+
     def alveolar_uptake_l_min(
         self,
         cardiac_output_l: float,
@@ -131,11 +145,15 @@ class VolatilePK:
         temp_c: float = 37.0,
         *,
         pulmonary_flow_l: float | None = None,
+        p_pa: float | None = None,
     ) -> float:
         """Instantaneous pulmonary capillary uptake from alveoli (positive into blood, L/min)."""
         q_pulm = cardiac_output_l if pulmonary_flow_l is None else pulmonary_flow_l
         lambda_q = max(0.0, q_pulm) * (1.0 - shunt_fraction) * self.lambda_b_g_at_temp(temp_c)
-        return lambda_q * (self.state.p_alv - self.state.p_ven)
+        p_in = p_pa if p_pa is not None else (
+            self._last_p_pa if self._last_p_pa is not None else self.state.p_ven
+        )
+        return lambda_q * (self.state.p_alv - p_in)
 
     def _integrate(
         self,
@@ -283,7 +301,15 @@ class VolatilePK:
             if v_frc > 0.0
             else 0.0
         )
-        fastest_rate = max(alveolar_rate, k_vrg, k_brain, k_mus, k_fat)
+        standard_path = not ecmo_active and pulmonary_flow_l is None
+        art_flow = (
+            (q_pulm if v_frc > 0.0 else q_co)
+            if standard_path
+            else (q_co if ecmo_is_arterial else q_pulm)
+        )
+        k_art = self._art_equilibration_rate_min(art_flow)
+        art_rate_cap = min(k_art, 20.0) if (0.0 < art_flow < 0.50) else 0.0
+        fastest_rate = max(alveolar_rate, k_vrg, k_brain, k_mus, k_fat, art_rate_cap)
         substeps = max(1, math.ceil(dt_min * fastest_rate / 0.05))
         interval = dt_min / substeps
         k_vrg_dt = k_vrg * interval
@@ -294,17 +320,15 @@ class VolatilePK:
         inv_frc_dt = interval / v_frc if v_frc > 0.0 else 0.0
         full_circuit = circuit_share >= 1.0 - 1e-9
         circuit_share_dt = circuit_share * interval
-        standard_path = not ecmo_active and pulmonary_flow_l is None
+        art_lag = -math.expm1(-interval * k_art) if k_art > 0.0 else 0.0
         exhaust_frac = 0.0
         for _ in range(substeps):
             p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
             if standard_path:
                 if v_frc > 0.0:
                     p_art_target = one_minus_shunt * p_alv + shunt_fraction * p_ven
-                    if q_pulm >= 0.25:
-                        p_art = p_art_target
-                    elif q_pulm > 0.0:
-                        p_art += (p_art_target - p_art) * -math.expm1(-interval * q_pulm / 0.5)
+                    if art_lag > 0.0:
+                        p_art += (p_art_target - p_art) * art_lag
                     airway_flux = (
                         alveolar_vent * (fi_agent - p_alv)
                         + concentrating_inflow * fi_agent
@@ -322,10 +346,8 @@ class VolatilePK:
                             - washout_outflow * p_alv
                         )
                     p_alv = next_p_alv
-                elif q_co >= 0.25:
-                    p_art = p_ven
-                elif q_co > 0.0:
-                    p_art += (p_ven - p_art) * -math.expm1(-interval * q_co / 0.5)
+                elif art_lag > 0.0:
+                    p_art += (p_ven - p_art) * art_lag
             else:
                 p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
                 if ecmo_is_arterial:
@@ -355,30 +377,21 @@ class VolatilePK:
                 else:
                     p_lv = p_pa
                 if ecmo_is_arterial:
-                    if q_co >= 0.25:
-                        p_art = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
-                        if regional_va:
-                            p_art_upper = (1.0 - w_up) * p_lv + w_up * p_post_oxy
-                            p_art_lower = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
-                        else:
-                            p_art_upper = p_art_lower = p_art
-                    elif q_co > 0.0:
-                        lag = -math.expm1(-interval * q_co / 0.5)
+                    if art_lag > 0.0:
                         p_art_target = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
-                        p_art += (p_art_target - p_art) * lag
+                        p_art += (p_art_target - p_art) * art_lag
                         if regional_va:
                             p_up_target = (1.0 - w_up) * p_lv + w_up * p_post_oxy
                             p_lo_target = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
-                            p_art_upper += (p_up_target - p_art_upper) * lag
-                            p_art_lower += (p_lo_target - p_art_lower) * lag
+                            p_art_upper += (p_up_target - p_art_upper) * art_lag
+                            p_art_lower += (p_lo_target - p_art_lower) * art_lag
                         else:
                             p_art_upper = p_art_lower = p_art
                 else:
-                    if q_pulm >= 0.25:
-                        p_art = p_lv
-                    elif q_pulm > 0.0:
-                        p_art += (p_lv - p_art) * -math.expm1(-interval * q_pulm / 0.5)
-                    p_art_upper = p_art_lower = p_art
+                    if art_lag > 0.0:
+                        p_art += (p_lv - p_art) * art_lag
+                    if art_flow > 0.0:
+                        p_art_upper = p_art_lower = p_art
             if regional_va:
                 p_art_vrg = _UPPER_VRG_SHARE * p_art_upper + (1.0 - _UPPER_VRG_SHARE) * p_art_lower
                 p_art_mus = _UPPER_MUS_SHARE * p_art_upper + (1.0 - _UPPER_MUS_SHARE) * p_art_lower
@@ -393,31 +406,19 @@ class VolatilePK:
                 p_mus += k_mus_dt * (p_art - p_mus)
                 p_fat += k_fat_dt * (p_art - p_fat)
         p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
+        p_pa_out: float | None = None
         if standard_path:
-            if q_pulm >= 0.25:
-                p_art = (one_minus_shunt * p_alv + shunt_fraction * p_ven) if v_frc > 0.0 else p_ven
-            if q_pulm > 0.0:
+            if art_flow > 0.0:
                 p_art_upper = p_art_lower = p_art
         else:
             p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
             exhaust_frac = clamp01(ecmo_fi_agent + exhaust_gain * (p_ven - ecmo_fi_agent)) if ecmo_active else 0.0
-            if ecmo_is_arterial:
-                if q_co >= 0.25:
-                    p_lv = (one_minus_shunt * p_alv + shunt_fraction * p_ven) if v_frc > 0.0 else p_ven
-                    p_art = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
-                    if regional_va:
-                        p_art_upper = (1.0 - w_up) * p_lv + w_up * p_post_oxy
-                        p_art_lower = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
-                    else:
-                        p_art_upper = p_art_lower = p_art
-            elif q_pulm >= 0.25:
-                f_ecmo = clamp01(q_ecmo / q_co) if (ecmo_active and q_co > 1e-6) else 0.0
-                p_pa = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
-                p_art = (one_minus_shunt * p_alv + shunt_fraction * p_pa) if v_frc > 0.0 else p_pa
-                p_art_upper = p_art_lower = p_art
+            if not ecmo_is_arterial and ecmo_active:
+                f_ecmo = clamp01(q_ecmo / q_co) if q_co > 1e-6 else 0.0
+                p_pa_out = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
         return _IntegrationResult(
             p_alv, p_vrg, p_brain, p_mus, p_fat, p_ven, p_art, v_frc, net_btps_l, blood_uptake_btps_l,
-            exhaust_frac, p_art_upper, p_art_lower,
+            exhaust_frac, p_art_upper, p_art_lower, p_pa_out,
         )
 
     def _is_empty(self) -> bool:
@@ -504,6 +505,7 @@ class VolatilePK:
         self._temp_c = float(temp_c)
         self.last_blood_uptake_l_min = result.blood_uptake_btps_l / (dt / 60.0) if dt > 0.0 else 0.0
         self.last_exhaust_fraction = result.exhaust_fraction
+        self._last_p_pa = result.p_pa
         state.mac = (state.p_brain * 100.0) / self.mac_at_temp(temp_c)
 
     def step(self, dt: float, fi_agent: float, alveolar_vent_l: float, cardiac_output_l: float,
@@ -533,6 +535,7 @@ class VolatilePK:
             state.p_ven = state.p_art = state.p_art_upper = state.p_art_lower = state.mac = 0.0
             self.last_blood_uptake_l_min = 0.0
             self.last_exhaust_fraction = 0.0
+            self._last_p_pa = None
             return
         result = self._integrate(
             dt,

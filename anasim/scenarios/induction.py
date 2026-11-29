@@ -1,5 +1,7 @@
 """Adult general anesthesia inductions with volatile or TIVA maintenance."""
 
+import math
+
 from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_TCI_TARGET
 from anasim.core.monitors import display_int
 from anasim.core.projection import loss_of_response
@@ -37,7 +39,7 @@ def _require_balanced_handover_depth(engine) -> tuple[bool, str]:
     """Allow BIS 30-60 while the induction propofol bolus overlaps early sevoflurane wash-in."""
     bis = monitor_value(engine, "bis")
     low = 30.0 if engine.state.propofol_ce > 0.3 else 40.0
-    met = low <= bis <= 60.0
+    met = math.isfinite(bis) and low <= bis <= 60.0
     shown_bis = format_unmet_int(bis, low=low, high=60.0)
     return met, "" if met else f"BIS: {shown_bis}/{int(low)}-60"
 
@@ -53,7 +55,7 @@ def _require_tiva_handover_depth(engine) -> tuple[bool, str]:
     recent_bolus = bool(boluses) and (engine.state.time - boluses[-1].time <= 600.0)
     recent_tci = bool(tci_starts) and (engine.state.time - tci_starts[0].time <= 600.0)
     low = 30.0 if (recent_bolus or recent_tci) else 40.0
-    met = low <= bis <= 60.0
+    met = math.isfinite(bis) and low <= bis <= 60.0
     shown_bis = format_unmet_int(bis, low=low, high=60.0)
     return met, "" if met else f"BIS: {shown_bis}/{int(low)}-60"
 
@@ -121,9 +123,9 @@ def _preoxygenate() -> ScenarioStep:
 
 def _require_loc(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
-    if bis < 65.0 or loss_of_response(engine) >= 0.85:
+    if (math.isfinite(bis) and bis < 65.0) or loss_of_response(engine) >= 0.85:
         return True, ""
-    shown_bis = max(int(display_int(bis)), 65)
+    shown_bis: int | str = "--" if not math.isfinite(bis) else max(int(display_int(bis)), 65)
     return False, f"BIS: {shown_bis}/<65 (awaiting loss of consciousness)"
 
 

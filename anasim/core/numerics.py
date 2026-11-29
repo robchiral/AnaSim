@@ -67,6 +67,8 @@ def expm(a: np.ndarray) -> np.ndarray:
         return np.empty((0, 0), dtype=float)
     if n == 1:
         val = float(arr[0, 0])
+        if not math.isfinite(val):
+            raise ValueError("expm input contains non-finite values")
         return np.array([[math.inf if val >= 709.782712893384 else math.exp(val)]], dtype=float)
 
     norm1 = float(np.linalg.norm(arr, 1))
@@ -74,6 +76,10 @@ def expm(a: np.ndarray) -> np.ndarray:
         return np.eye(n, dtype=float)
     if not math.isfinite(norm1):
         raise ValueError("expm input contains non-finite values")
+
+    diag = np.diagonal(arr)
+    if np.count_nonzero(arr - np.diag(diag)) == 0:
+        return np.diag(np.where(diag >= 709.782712893384, math.inf, np.exp(np.minimum(diag, 709.782712893383))))
 
     # Trace shift A -> A - mu*I reduces norm and cancellation on dissipative systems (Higham 2005).
     # Skip the shift when |mu| or ||A - mu*I||_1 is large enough that exp(mu) or exp(A - mu*I)
@@ -109,6 +115,15 @@ def expm(a: np.ndarray) -> np.ndarray:
             return np.linalg.solve(v - u, v + u) * scale_factor
 
     s = max(0, math.ceil(math.log2(work_norm1 / _PADE13_THETA)))
+    if s > 25:
+        # Very stiff matrices lose precision under deep scaling-and-squaring; use well-conditioned
+        # eigendecomposition when available.
+        eigvals, eigvecs = np.linalg.eig(arr)
+        if np.all(np.isfinite(eigvals)) and np.all(eigvals.real <= 709.78) and float(np.linalg.cond(eigvecs)) < 1e8:
+            exp_eigs = np.exp(np.maximum(eigvals.real, -750.0)) * np.exp(1j * eigvals.imag)
+            res_eig = np.linalg.solve(eigvecs.T, (eigvecs * exp_eigs).T).T
+            if np.all(np.isfinite(res_eig)):
+                return np.asarray(res_eig.real, dtype=float)
     a_s = work * math.ldexp(1.0, -s) if s > 0 else work
     a2 = a_s @ a_s
     a4 = a2 @ a2
@@ -131,6 +146,8 @@ def expm(a: np.ndarray) -> np.ndarray:
     res = np.linalg.solve(v - u, v + u)
     for _ in range(s):
         res = res @ res
+        if not np.all(np.isfinite(res)):
+            break
     return res * scale_factor
 
 
@@ -146,6 +163,8 @@ def brentq(
     """Find a root of scalar f in [a, b] using Brent's bracketed method (Brent 1973)."""
     xa = float(a)
     xb = float(b)
+    if not (math.isfinite(xa) and math.isfinite(xb)):
+        raise ValueError("brentq bracket endpoints must be finite")
     fa = float(f(xa))
     fb = float(f(xb))
     if not (math.isfinite(fa) and math.isfinite(fb)):
@@ -232,7 +251,13 @@ def minimize_bounded(
     n = x.size
     if n == 0:
         return x
-    bound_tol = np.minimum(1e-12 * np.maximum(1.0, hi - lo), 0.1 * (hi - lo))
+    span_all = hi - lo
+    finite_span = np.where(np.isfinite(span_all), span_all, 1.0)
+    bound_tol = np.where(
+        np.isfinite(span_all),
+        np.minimum(1e-12 * np.maximum(1.0, finite_span), 0.1 * finite_span),
+        1e-12,
+    )
 
     def _grad(pt: np.ndarray, f_pt: float) -> np.ndarray:
         g = np.zeros(n, dtype=float)
@@ -240,7 +265,7 @@ def minimize_bounded(
             span = hi[i] - lo[i]
             if span <= 0.0:
                 continue
-            step = min(eps * max(1.0, abs(float(pt[i]))), 0.5 * span)
+            step = min(eps * max(1.0, abs(float(pt[i]))), 0.5 * span) if math.isfinite(span) else eps * max(1.0, abs(float(pt[i])))
             if pt[i] + step <= hi[i]:
                 trial = pt.copy()
                 trial[i] = pt[i] + step
@@ -252,8 +277,8 @@ def minimize_bounded(
         return g
 
     def _projected_grad(pt: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        at_lo = (pt <= lo + bound_tol) & (g > 0.0)
-        at_hi = (pt >= hi - bound_tol) & (g < 0.0)
+        at_lo = np.isfinite(lo) & (pt <= lo + bound_tol) & (g > 0.0)
+        at_hi = np.isfinite(hi) & (pt >= hi - bound_tol) & (g < 0.0)
         free = (hi > lo) & ~(at_lo | at_hi)
         pg = np.where(free, g, 0.0)
         return pg, free

@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import NamedTuple
 
-from anasim.patient.domain import finite_number
+from anasim.patient.domain import bounded_number, finite_number
+from anasim.physiology.disturbances import PROFILE_SPECS
 
 from .enums import RhythmType
 
@@ -49,9 +50,16 @@ class SimulationConfig:
         if self.dt <= 0 or self.dt > 2.0:
             raise ValueError("dt must be between 0 (exclusive) and 2.0 seconds")
         if self.maintenance_fluid_ml_hr is not None:
-            self.maintenance_fluid_ml_hr = finite_number("maintenance_fluid_ml_hr", self.maintenance_fluid_ml_hr)
-            if self.maintenance_fluid_ml_hr < 0.0:
-                raise ValueError("maintenance_fluid_ml_hr must not be negative")
+            self.maintenance_fluid_ml_hr = bounded_number(
+                "maintenance_fluid_ml_hr", self.maintenance_fluid_ml_hr, 0.0, 5000.0, unit="mL/hr",
+            )
+        if self.rng_seed is not None:
+            if isinstance(self.rng_seed, bool) or not isinstance(self.rng_seed, int) or self.rng_seed < 0:
+                raise ValueError("rng_seed must be a non-negative integer or None")
+        if self.disturbance_profile is not None:
+            if not isinstance(self.disturbance_profile, str) or self.disturbance_profile not in PROFILE_SPECS:
+                choices = ", ".join(PROFILE_SPECS)
+                raise ValueError(f"dist_profile must be one of {choices} or None")
         for field_name, supported in CONFIG_CHOICES.items():
             value = getattr(self, field_name)
             if not isinstance(value, str) or value not in supported:

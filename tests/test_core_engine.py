@@ -328,3 +328,67 @@ def test_stop_events_clears_all_crises(engine_factory, advance_time):
     assert eng.aeration.extra_shunt == 0.0
     assert eng.thermal.extra_heat_w == 0.0
     assert eng.bronchospasm_manual == 0.0
+
+
+def test_engine_domain_bounds_coercion_and_cli_arrest_csv_flush(engine_factory, tmp_path, monkeypatch):
+    """Verify Patient/SimulationConfig/step/CSHT/monitor/units validation bounds and CLI arrest CSV flush."""
+    import argparse
+
+    import anasim.cli as cli_mod
+    from anasim.core.units import convert_rate
+    from anasim.monitors.arterial import ArterialLineMonitor
+    from anasim.monitors.neuromuscular import NeuromuscularMonitor
+    from anasim.patient.patient import Patient
+
+    # 1. Patient and SimulationConfig bounds reject non-physical extremes and bools.
+    with pytest.raises(ValueError):
+        Patient(age=40, weight=70, height=170, sex="male", baseline_hr=900)
+    with pytest.raises(ValueError):
+        Patient(age=40, weight=70, height=170, sex="male", baseline_map=500)
+    with pytest.raises(ValueError):
+        Patient(age=40, weight=70, height=170, sex="male", baseline_rr=200)
+    with pytest.raises(ValueError):
+        Patient(age=40, weight=70, height=170, sex="male", baseline_vt=9000)
+    with pytest.raises(ValueError):
+        SimulationConfig(rng_seed=True)
+    with pytest.raises(ValueError):
+        SimulationConfig(disturbance_profile="nonexistent_profile")
+    with pytest.raises(ValueError):
+        SimulationConfig(maintenance_fluid_ml_hr=99999.0)
+
+    # 2. Engine step(dt), CSHT, FGF, bolus, hemorrhage, arterial/NMB/unit guards.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    with pytest.raises(ValueError):
+        eng.step(1000.0)
+    with pytest.raises(ValueError):
+        eng.get_predicted_csht("propofol", max_seconds=True)
+    with pytest.raises(ValueError):
+        eng.set_fgf(100.0, 0.0, 0.0)
+    with pytest.raises(ValueError):
+        eng.give_drug_bolus("propofol", 1e30)
+    with pytest.raises(ValueError):
+        eng.start_hemorrhage(99999.0)
+    with pytest.raises(ValueError):
+        ArterialLineMonitor(natural_frequency_hz=float("nan"))
+    with pytest.raises(ValueError):
+        NeuromuscularMonitor().set_repeat(True, 0.0)
+    with pytest.raises(ValueError):
+        convert_rate(1.0, "bogus_unit", "bogus_unit", weight_kg=70.0)
+
+    # 3. CLI run_headless flushes final CSV row when irreversible arrest occurs on a remainder step.
+    eng_cli = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=False)
+    eng_cli.set_rhythm("ASYSTOLE")
+    eng_cli.hemo.coronary.injury = 1.0
+    eng_cli.state.cardiac_arrest = True
+    eng_cli.state.arrest_reason = "Asystole"
+    monkeypatch.setattr(cli_mod, "SimulationEngine", lambda _p, _c: eng_cli)
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text('{"dt": 0.5}')
+    args = argparse.Namespace(
+        duration=0.3, config=str(cfg_path), record=True, record_dir=str(tmp_path), record_interval=10.0,
+    )
+    cli_mod.run_headless(args)
+    csvs = list(tmp_path.glob("*.csv"))
+    assert len(csvs) == 1
+    lines = csvs[0].read_text().strip().splitlines()
+    assert len(lines) >= 2

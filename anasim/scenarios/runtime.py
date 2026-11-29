@@ -60,6 +60,7 @@ SAFETY_REVIEW = {
     "unsync_shock_perfusing": "Use synchronized cardioversion rather than an unsynchronized shock on a perfusing organized rhythm.",
     "stacked_shocks": "Resume chest compressions for a 2-minute CPR cycle between defibrillation shocks instead of stacking shocks.",
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
+    "volatile_in_mh": "Stop volatile anesthetics immediately in malignant hyperthermia and switch to non-triggering TIVA.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, prefer a separate IV line and monitor circuit pressures and ACT for lipid agglutination or thrombosis.",
@@ -193,7 +194,22 @@ class CaseRun:
         if self.report is not None:
             return self.hint or ""
         self.observe(force=True)
-        if any(event.cue for event in self.scenario.events) and not self.observations:
+        cue_events = [event for event in self.scenario.events if event.cue]
+        silent_events = [event for event in self.scenario.events if not event.cue]
+        if silent_events:
+            awaiting_onset = bool(cue_events) and not self.observations and not self.fired
+        else:
+            awaiting_onset = (
+                bool(cue_events)
+                and not self.observations
+                and any(
+                    event.id not in self.fired
+                    and self.elapsed < event.at
+                    and (event.when is None or event.when(self.engine))
+                    for event in cue_events
+                )
+            )
+        if awaiting_onset:
             text = "Watch the monitors as the case progresses."
         else:
             pending = next((o for o in self.scenario.outcomes if self._needs_hint(o)), None)

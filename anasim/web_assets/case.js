@@ -79,7 +79,9 @@ export class CasePanel {
   freezeControls() {
     $("clinical-feedback").hidden = true;
     for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #speed, .speed-preset, #record')) {
-      if (!this.disabledControls.has(control)) this.disabledControls.set(control, control.disabled);
+      if (!this.disabledControls.has(control)) {
+        this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
+      }
       control.disabled = true;
     }
   }

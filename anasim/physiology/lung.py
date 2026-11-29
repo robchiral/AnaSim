@@ -108,6 +108,7 @@ class LungAeration:
         self.pleural_collapse = 0.0  # Unilateral lung collapse from pneumothorax, 0-0.50
         self.chest_wall_stiffness = 1.0
         self.pressure_transmission = 1.0
+        self.pulmonary_circulation = 1.0  # Pulmonary perfusion fraction (0-1) governing gas absorption
         self.elapsed = 0.0
         self.pressure_area = 0.0
 
@@ -205,9 +206,11 @@ class LungAeration:
         awake_reopening = self.awake_clearance_rate * (1.0 - self.unconscious) if awake_active else 0.0
         persistent_rate = self.persistent_clearance_rate * (1.0 - self.unconscious) if awake_active else 0.0
         closed_max = self.max_atelectatic * self.unconscious
-        if pressure < self.closing_pressure and closed_max > 0.0:
+        pulm_circ = clamp01(self.pulmonary_circulation)
+        if pressure < self.closing_pressure and closed_max > 0.0 and pulm_circ > 0.0:
             raw_absorption = (
                 self.ABSORPTION_RATE
+                * pulm_circ
                 * math.exp(-self.INERT_GAS_PROTECTION * self.inert_fraction)
                 * (self.closing_pressure - pressure) / self.closing_pressure
             )
@@ -257,11 +260,19 @@ class LungAeration:
         else:
             bronch_shunt_target = 0.0
         if bronch_shunt_target != self.bronch_absorption_shunt:
-            tau = self.BRONCH_SHUNT_TAU_ON if bronch_shunt_target > self.bronch_absorption_shunt else self.BRONCH_SHUNT_TAU_OFF
-            self.bronch_absorption_shunt = (
-                bronch_shunt_target
-                + (self.bronch_absorption_shunt - bronch_shunt_target) * math.exp(-self.elapsed / tau)
-            )
+            if bronch_shunt_target > self.bronch_absorption_shunt:
+                if pulm_circ > 0.0:
+                    self.bronch_absorption_shunt = (
+                        bronch_shunt_target
+                        + (self.bronch_absorption_shunt - bronch_shunt_target)
+                        * math.exp(-self.elapsed * pulm_circ / self.BRONCH_SHUNT_TAU_ON)
+                    )
+            else:
+                self.bronch_absorption_shunt = (
+                    bronch_shunt_target
+                    + (self.bronch_absorption_shunt - bronch_shunt_target)
+                    * math.exp(-self.elapsed / self.BRONCH_SHUNT_TAU_OFF)
+                )
         self.elapsed = self.pressure_area = 0.0
         return True
 

@@ -117,15 +117,18 @@ def po2_and_sat_from_content(
     bound_capacity = O2_PER_HB * hb
     if bound_capacity <= 0.0:
         return content / solubility, 0.0
-    lower, upper = 0.0, max(760.0, content / solubility)
-    pressure = max(1e-6, min(upper, previous))
-    for _ in range(24):
+    lower, upper = 0.0, content / solubility
+    min_guess = min(1e-6, 0.5 * upper)
+    pressure = max(min_guess, min(upper, previous))
+    abs_tol = min(1e-12, 1e-9 * content)
+    near_tol = min(1e-7, 1e-6 * content)
+    for _ in range(32):
         correction = 1.20 * 10.0 ** (-pressure / 29.25)
         exponent = 2.82 - correction
         saturation = 1.0 / (1.0 + (p50 / pressure) ** exponent)
         value = bound_capacity * saturation + solubility * pressure
         residual = value - content
-        if abs(residual) < 1e-12:
+        if abs(residual) < abs_tol:
             return pressure, saturation
         saturation_derivative = saturation * (1.0 - saturation) * (
             exponent / pressure + O2_EXP_DECAY * correction * math.log(pressure / p50)
@@ -137,7 +140,7 @@ def po2_and_sat_from_content(
             lower = pressure
         step = residual / derivative
         candidate = pressure - step
-        if abs(residual) < 1e-7 and lower < candidate < upper:
+        if abs(residual) < near_tol and lower < candidate < upper:
             return candidate, clamp01(saturation - saturation_derivative * step)
         pressure = candidate if lower < candidate < upper else (lower + upper) / 2.0
     raise RuntimeError("Blood O2 content solve did not converge")

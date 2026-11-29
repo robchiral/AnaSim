@@ -83,6 +83,10 @@ def initialize_engine_state(engine: SimulationEngine) -> None:
         _initialize_steady_state(engine)
     else:
         _initialize_awake(engine)
+    engine.coagulation.set_baseline_volumes(
+        engine.hemo.fluids.plasma_l * 1000.0,
+        engine.hemo.blood_volume,
+    )
 
 
 def _initialize_awake(engine: SimulationEngine) -> None:
@@ -131,6 +135,7 @@ def _initialize_awake(engine: SimulationEngine) -> None:
         transport.produced_l = 0.0
         transport.exhaled_l = 0.0
         transport.oxygen_from_air_l = 0.0
+        engine.resp.oxygen_deficit_l = 0.0
     runtime_core.update_pk_covariates(engine, engine.hemo.state.co)
 
 
@@ -559,6 +564,7 @@ def _run_hidden_settle(
     transport.produced_l = 0.0
     transport.exhaled_l = 0.0
     transport.oxygen_from_air_l = 0.0
+    engine.resp.oxygen_deficit_l = 0.0
     engine.state.temp_c = engine.patient.baseline_temp
     # Redistribution belongs to the maintenance history, not the visible start.
     engine.thermal.settle_at_depth()

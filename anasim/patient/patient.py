@@ -86,11 +86,11 @@ class Patient:
         if self.sex not in ("male", "female"):
             raise ValueError("sex must be 'male' or 'female'")
 
-        self.baseline_hr = bounded_number("baseline_hr", self.baseline_hr, 10.0)
-        self.baseline_map = bounded_number("baseline_map", self.baseline_map, 20.0)
-        self.baseline_rr = bounded_number("baseline_rr", self.baseline_rr, 0.0)
+        self.baseline_hr = bounded_number("baseline_hr", self.baseline_hr, 10.0, 220.0, unit="bpm")
+        self.baseline_map = bounded_number("baseline_map", self.baseline_map, 20.0, 200.0, unit="mmHg")
+        self.baseline_rr = bounded_number("baseline_rr", self.baseline_rr, 0.0, 60.0, unit="breaths/min")
         if self.baseline_vt is not None:
-            self.baseline_vt = bounded_number("baseline_vt", self.baseline_vt, 50.0)
+            self.baseline_vt = bounded_number("baseline_vt", self.baseline_vt, 50.0, 2000.0, unit="mL")
         self.baseline_temp = bounded_number(
             "baseline_temp", self.baseline_temp, 25.0, 42.0, unit="°C"
         )
@@ -135,7 +135,7 @@ class Patient:
                 "creatinine_clearance_ml_min", self.creatinine_clearance_ml_min,
                 *CREATININE_CLEARANCE_RANGE_ML_MIN, unit="mL/min",
             )
-            normal_crcl = max(1.0, (183.0 - 1.34 * self.age) * self.pregnancy.filtration)
+            normal_crcl = max(1.0, min(120.0, 183.0 - 1.34 * self.age) * self.pregnancy.filtration)
             lo, hi = RENAL_FUNCTION_RANGE
             inferred = min(hi, max(lo, self.creatinine_clearance_ml_min / normal_crcl))
             if self.renal_function == 1.0:

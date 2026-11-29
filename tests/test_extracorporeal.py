@@ -1232,3 +1232,72 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
     va_ws.pk_sevo.step(1.0, 0.0, 0.0, 0.0)
     assert va_ws.pk_sevo.state.p_art_upper == 0.0
 
+
+def test_extracorporeal_audit_regressions(engine_factory, advance_time):
+    """Cover stalled cardioplegia decay, Dalton sweep cap, VV heat-exchanger effective flow,
+    arrested peripheral VA ABG FiO2, sevoflurane_enabled gating, paused CPB sync, and atomic switch rejection."""
+    # 1. Stalled cardioplegia infusion decays protection rather than pinning it indefinitely.
+    cpg = CardioplegiaController()
+    cpg.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=300.0, temp_c=8.0)
+    for _ in range(120):
+        cpg.step(1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9)
+    prot_peak = cpg.protection
+    cpg.flow_ml_min = 0.0
+    for _ in range(1800):
+        cpg.step(1.0, cross_clamped=True, core_temp_c=36.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9)
+    assert cpg.protection < prot_peak - 0.15
+
+    # 2. Dalton's Law cap on sweep FiO2 + FCO2 <= 1.0 and arrested peripheral VA ABG FiO2.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=19), start=True)
+    eng.give_drug_bolus("heparin", 25000.0)
+    eng.set_vent_power(False)
+    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, sweep_fco2=0.05, prime_volume_ml=0.0)
+    abg_cpb = eng.draw_blood_gas("arterial")
+    assert abg_cpb.fio2 <= 0.95 + 1e-6
+
+    # Paused CPB start with empty reservoir gates flow to 0 and cardioplegia previews pressure immediately.
+    eng.stop()
+    eng.start_cpb(
+        blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0, initial_reservoir_ml=0.0,
+    )
+    assert eng.extracorporeal.state.blood_flow_l_min == 0.0
+    eng.give_cardioplegia("buckberg", route="retrograde", phase="induction", flow_ml_min=300.0)
+    assert eng.extracorporeal.cardioplegia.last_cs_pressure_mmhg > 0.0
+    eng.stop_extracorporeal(reinfuse=False)
+
+    # 3. Arrested peripheral VA ECMO ABG reports sweep FiO2 (not circuit FiO2) when pulmonary flow == 0.
+    eng.start()
+    eng.set_fgf(0.5, 4.5, 0.0)
+    eng.start_va_ecmo(
+        blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=0.85, cannulation="peripheral_fem", prime_volume_ml=0.0,
+    )
+    eng.set_rhythm("ASYSTOLE")
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
+    assert eng.draw_blood_gas("arterial").fio2 == pytest.approx(0.85, abs=0.01)
+
+    # 4. Atomic mode-switch rejection preserves active VA ECMO blood/state on invalid CPB parameters.
+    bv_before = eng.hemo.blood_volume
+    with pytest.raises(ValueError):
+        eng.start_cpb(blood_flow_l_min=99.0)
+    assert eng.extracorporeal.is_va
+    assert eng.hemo.blood_volume == pytest.approx(bv_before, abs=1e-6)
+
+    # 5. sevoflurane_enabled=False prevents oxygenator volatile transfer.
+    no_sevo = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2, sevoflurane_enabled=False),
+        start=True,
+    )
+    no_sevo.give_drug_bolus("heparin", 25000.0)
+    no_sevo.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, prime_volume_ml=0.0, sweep_sevo_percent=4.0)
+    advance_time(no_sevo, 60.0, dt=0.5, monitors=False)
+    assert no_sevo.pk_sevo.state.p_art == 0.0
+
+    # 6. VV ECMO heat exchanger scales with effective_blood_flow (lower when recirculation is high).
+    vv_lo = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=8), start=True)
+    vv_hi = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=8), start=True)
+    vv_lo.start_vv_ecmo(blood_flow_l_min=3.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0, heater_cooler_on=True, water_target_c=30.0)
+    vv_hi.start_vv_ecmo(blood_flow_l_min=6.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0, heater_cooler_on=True, water_target_c=30.0)
+    advance_time(vv_lo, 5.0, dt=1.0, monitors=False)
+    advance_time(vv_hi, 5.0, dt=1.0, monitors=False)
+    assert vv_hi.extracorporeal.state.recirculation_fraction > vv_lo.extracorporeal.state.recirculation_fraction
+    assert vv_hi.extracorporeal.state.effective_blood_flow_l_min < vv_hi.extracorporeal.state.blood_flow_l_min

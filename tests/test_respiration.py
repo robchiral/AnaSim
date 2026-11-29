@@ -981,8 +981,9 @@ def test_metabolic_alkalosis_raises_paco2_via_lower_tidal_volume(patient):
     assert resp.state.vt < resp.vt_0 - 30.0
 
 
-def test_methemoglobin_oxidation_and_reduction_conserve_oxygen(engine_factory, advance_time):
-    """MetHb oxidation and reduction conserve total alveolar plus blood oxygen."""
+def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_factory, advance_time):
+    """MetHb oxidation lowers O2 binding capacity without dumping bound O2 into dissolved PaO2,
+    and full reduction restores bound O2 capacity cleanly without crashing PaO2."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     advance_time(eng, 10.0, dt=1.0)
 
@@ -991,13 +992,25 @@ def test_methemoglobin_oxidation_and_reduction_conserve_oxygen(engine_factory, a
         return r.gas_transport.oxygen_l + r.gas_volume_l * r._gas_capacity_per_l * r.state.p_alveolar_o2
 
     o2_pre = _total_o2_l()
-    for methb in (0.30, 0.0):
-        eng.resp.step(
-            0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, cardiac_output=eng.state.co,
-            hb_g_dl=eng.hemo.hb_conc, hematocrit=eng.hemo.get_hematocrit(),
-            blood_volume_ml=eng.hemo.blood_volume, temp_c=eng.state.temp_c, methb_fraction=methb,
-        )
-        assert _total_o2_l() == pytest.approx(o2_pre, rel=1e-6)
+    pao2_pre = eng.resp.state.p_arterial_o2
+    pao2_alv = eng.resp.state.p_alveolar_o2
+    eng.resp.step(
+        0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, cardiac_output=eng.state.co,
+        hb_g_dl=eng.hemo.hb_conc, hematocrit=eng.hemo.get_hematocrit(),
+        blood_volume_ml=eng.hemo.blood_volume, temp_c=eng.state.temp_c, methb_fraction=0.30,
+    )
+    assert eng.resp.state.p_arterial_o2 == pytest.approx(pao2_pre, rel=1e-4)
+    assert eng.resp.state.p_arterial_o2 <= pao2_alv + 1.0
+    assert eng.resp.state.sao2 + 30.0 <= 100.1
+    assert _total_o2_l() < o2_pre - 0.10
+
+    eng.resp.step(
+        0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, cardiac_output=eng.state.co,
+        hb_g_dl=eng.hemo.hb_conc, hematocrit=eng.hemo.get_hematocrit(),
+        blood_volume_ml=eng.hemo.blood_volume, temp_c=eng.state.temp_c, methb_fraction=0.0,
+    )
+    assert eng.resp.state.p_arterial_o2 == pytest.approx(pao2_pre, rel=1e-4)
+    assert _total_o2_l() == pytest.approx(o2_pre, rel=1e-4)
 
 
 def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(engine_factory):

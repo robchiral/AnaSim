@@ -306,8 +306,10 @@ class TOFModel:
             sug_active = sug_active or sugammadex.state.c1 > 0.0
             cplx_active = cplx_active or complex_.state.c1 > 0.0
         if sug_active:
+            sugammadex.circulation = roc.circulation
             sugammadex.step(dt_sec, 0.0)
         if cplx_active:
+            complex_.circulation = roc.circulation
             complex_.step(dt_sec, 0.0)
 
         ke0_out = self._effective_ke0(mac_sevo)
@@ -431,7 +433,13 @@ class TOFModel:
         return 1.0 / (1.0 + (ratio / 0.35) ** 4.0)
 
     def compute_tof_from_ce(
-        self, ce: float, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, neostigmine_ce: float | None = None,
+        self,
+        ce: float,
+        mac_sevo: float = 0.0,
+        mac_n2o: float = 0.0,
+        *,
+        neostigmine_ce: float | None = None,
+        sux_ce: float = 0.0,
     ) -> float:
         """TOF ratio (%) at the adductor pollicis."""
         neo_occ = self._neostigmine_occupancy(neostigmine_ce)
@@ -441,19 +449,31 @@ class TOFModel:
             roc_tof = 1.0 / (1.0 + (ce / self._ec50(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)) ** ROCURONIUM_TOF_HILL)
         if neo_occ > 0.0:
             # Excess ACh without residual competitive NMBA occupancy produces mild
-            # desensitizing weakness (Herbstreit 2010; Eikermann 2003).
-            unopposed = self._unopposed_fraction(ce, mac_sevo, mac_n2o)
+            # desensitizing weakness (Herbstreit 2010; Eikermann 2003); smoothly attenuate
+            # while active Phase I succinylcholine occupies the junction.
+            sux_mask = 1.0 - clamp01((max(0.0, float(sux_ce)) - 0.01) / 0.09)
+            unopposed = self._unopposed_fraction(ce, mac_sevo, mac_n2o) * sux_mask
             roc_tof *= 1.0 - 0.06 * neo_occ * unopposed
         return 100.0 * roc_tof
 
     def twitch_block(
-        self, ce: float, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, neostigmine_ce: float | None = None,
+        self,
+        ce: float,
+        mac_sevo: float = 0.0,
+        mac_n2o: float = 0.0,
+        *,
+        neostigmine_ce: float | None = None,
+        sux_ce: float = 0.0,
     ) -> float:
         """Fractional T1 depression at the adductor pollicis."""
-        tof = self.compute_tof_from_ce(ce, mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce) / 100.0
+        tof = self.compute_tof_from_ce(
+            ce, mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, sux_ce=sux_ce,
+        ) / 100.0
         return 1.0 - tof ** (1.0 / TOF_FADE_EXPONENT)
 
-    def pharyngeal_tone_fraction(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> float:
+    def pharyngeal_tone_fraction(
+        self, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, sux_ce: float = 0.0,
+    ) -> float:
         """Closing-pressure reserve (Herbstreit 2009), using normalized TOF.
 
         Reserve loss was 54%, 37%, and 16% at normalized TOF 0.48, 0.79,
@@ -462,7 +482,7 @@ class TOFModel:
         Unopposed neostigmine after full recovery further reduces upper-airway
         dilator reserve (Herbstreit 2010).
         """
-        tof = self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o) / 100.0
+        tof = self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o, sux_ce=sux_ce) / 100.0
         if tof >= 0.98:
             reduction = 0.16 * (1.0 - tof) / 0.02
         elif tof >= 0.79:
@@ -472,7 +492,8 @@ class TOFModel:
         tone = 1.0 - reduction
         neo_occ = self._neostigmine_occupancy()
         if neo_occ > 0.0:
-            unopposed = self._unopposed_fraction(self.ce, mac_sevo, mac_n2o)
+            sux_mask = 1.0 - clamp01((max(0.0, float(sux_ce)) - 0.01) / 0.09)
+            unopposed = self._unopposed_fraction(self.ce, mac_sevo, mac_n2o) * sux_mask
             tone *= 1.0 - 0.20 * neo_occ * unopposed
         mg_strength = magnesium_muscle_strength(self.effective_magnesium_mmol_l)
         if mg_strength < 1.0:

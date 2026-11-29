@@ -772,3 +772,35 @@ def test_neostigmine_prolongs_succinylcholine_via_bche_and_junctional_washout(en
     assert wash.state.tof < 98.0
 
 
+def test_uremic_bche_phase2_neostigmine_reversal_and_smooth_sux_gate(engine_factory, advance_time):
+    """Ryan 1977 uremic BChE stays near ~80% of normal without false prolonged apnea; Donati and Bevan 1985
+    neostigmine antagonizes established Phase II block after sux washout; unopposed neostigmine
+    fade transitions smoothly across sux Ce without a step discontinuity."""
+    # 1. Ryan 1977: ESRD renal_function=0.05 yields modest BChE reduction (~80%), not severe apnea.
+    norm = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=2), start=True)
+    esrd = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=2),
+        start=True, renal_function=0.05,
+    )
+    assert 0.72 <= esrd.pk["succinylcholine"].bche_activity <= 0.88
+    norm.give_drug_bolus("succinylcholine", 70.0)
+    esrd.give_drug_bolus("succinylcholine", 70.0)
+    advance_time(norm, 720.0, dt=0.5, monitors=False)
+    advance_time(esrd, 720.0, dt=0.5, monitors=False)
+    assert norm.state.twitch >= 90.0 and esrd.state.twitch >= 80.0
+
+    # 2. Donati and Bevan 1985: after high-dose sux + washout into established Phase II fade, neostigmine restores TOF.
+    p2_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=3), start=True)
+    p2_neo = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=3), start=True)
+    for eng in (p2_ctrl, p2_neo):
+        eng.pk["roc"].reset()
+        eng.tof_pd.ce = 0.0
+        for _ in range(4):
+            eng.give_drug_bolus("succinylcholine", 140.0)
+            advance_time(eng, 180.0, dt=0.5, monitors=False)
+        advance_time(eng, 600.0, dt=0.5, monitors=False)
+    assert p2_ctrl.state.tof < 85.0
+    p2_neo.give_drug_bolus("neostigmine", 1.5)
+    advance_time(p2_ctrl, 300.0, dt=0.5, monitors=False)
+    advance_time(p2_neo, 300.0, dt=0.5, monitors=False)
+    assert p2_neo.state.tof > p2_ctrl.state.tof + 5.0

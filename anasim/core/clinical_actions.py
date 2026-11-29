@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from anasim.core.action_log import ACTION_SHOCK
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.runtime import is_perfusing
+from anasim.core.state import AirwayType
 from anasim.patient.pd import hypnotic_equivalent
 from anasim.patient.pd.anesthesia import (
     PROPOFOL_LOC_TRANSFER,
@@ -195,9 +196,10 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     if unconscious >= 0.20 and extub_tol < 0.65:
         reasons.append("airway reflexes are reactive (Stage II)")
     if reasons:
+        device = "SGA" if engine.state.airway_mode == AirwayType.SGA else "Tube"
         return ActionFeedback(
             "unsafe_airway_removal",
-            f"Tube removed while {' and '.join(reasons)}. "
+            f"{device} removed while {' and '.join(reasons)}. "
             "Support ventilation.",
         )
     return None
@@ -222,7 +224,7 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
         if not synchronized and engine.hemo.rhythm_type in (RhythmType.VFIB, RhythmType.VTACH):
             shocks = [
                 r for r in engine.actions.since_case(ACTION_SHOCK, labels=("unsynchronized",))
-                if engine._last_rosc_time <= r.time <= engine.state.time
+                if engine._last_rosc_time < r.time <= engine.state.time
             ]
             if shocks and (engine.state.time - shocks[-1].time) < 60.0:
                 return ActionFeedback(
@@ -236,7 +238,12 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
             "shock_while_responsive",
             "Shock delivered to a responsive patient.",
         )
-    if not synchronized and engine.hemo.rhythm_type in (RhythmType.SINUS, RhythmType.AFIB, RhythmType.SVT):
+    hemo_rhythm = engine.hemo.state.rhythm_type
+    organized_perfusing = (
+        hemo_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.AFIB, RhythmType.SVT)
+        or (hemo_rhythm == RhythmType.VTACH and is_perfusing(engine))
+    )
+    if not synchronized and organized_perfusing:
         return ActionFeedback(
             "unsync_shock_perfusing",
             "Use synchronized cardioversion rather than an unsynchronized shock on a perfusing organized rhythm to avoid R-on-T ventricular fibrillation.",
@@ -247,7 +254,7 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
 def check_drug_administration(
     engine: SimulationEngine, key: str, *, amount: float | None = None,
 ) -> ActionFeedback | None:
-    if engine.toxicity.active:
+    if engine.event_active("last_crisis"):
         if key == "vaso":
             return ActionFeedback(
                 "vasopressin_in_last",
@@ -364,12 +371,30 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
     return None
 
 
+def check_volatile_in_mh(engine: SimulationEngine, percent: float) -> ActionFeedback | None:
+    """Warn if volatile anesthetic is delivered to an MH-susceptible or active MH patient."""
+    if (
+        engine.config.sevoflurane_enabled
+        and percent > 0.0
+        and (engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible)
+    ):
+        return ActionFeedback(
+            "volatile_in_mh",
+            "Volatile anesthetics trigger malignant hyperthermia; turn off volatile delivery and use non-triggering TIVA.",
+        )
+    return None
+
+
 def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> ActionFeedback | None:
-    """Warn when delivering volatile anesthetic across a plasma-tight PMP oxygenator."""
+    """Warn when delivering volatile anesthetic during MH or across a plasma-tight PMP oxygenator."""
     from anasim.extracorporeal.types import MembraneType
 
+    mh_fb = check_volatile_in_mh(engine, sweep_sevo_percent)
+    if mh_fb is not None:
+        return mh_fb
     if (
-        sweep_sevo_percent > 0.0
+        engine.config.sevoflurane_enabled
+        and sweep_sevo_percent > 0.0
         and engine.extracorporeal.is_active
         and engine.extracorporeal.state.membrane_type is MembraneType.PMP
     ):

@@ -116,8 +116,9 @@ def compression_quality_factors(
     recoil_co = 0.12 + 0.88 * (rec ** 1.15)
     co_mult = max(0.05, rate_co * depth_co * recoil_co)
     pulse_mult = max(0.25, (d / COMPRESSION_DEPTH_CM) * (1.0 - 0.30 * leaning))
-    # Zuercher 2010: 20% leaning raises diastolic RAP ~4 mmHg (9 -> 13 mmHg), cutting CPP and MBF.
-    rap_leaning_add = 16.0 * leaning
+    # Zuercher 2010: 20% leaning raises diastolic RAP ~4 mmHg (9 -> 13 mmHg), saturating near
+    # residual intrathoracic leaning pressure without inflating DBP above less-leaning CPR.
+    rap_leaning_add = 7.5 * (1.0 - math.exp(-3.4 * leaning))
     return co_mult, pulse_mult, rap_leaning_add
 
 

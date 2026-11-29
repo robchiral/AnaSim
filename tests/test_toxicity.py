@@ -853,3 +853,56 @@ def test_methylene_blue_reductase_taper_and_last_mixture_cardiotoxicity_are_smoo
             mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0, bupivacaine_cv_ce=0.1,
         )
     assert abs(t_lido.conduction_block - t_mix.conduction_block) < 0.08
+
+
+def test_naloxone_withdrawal_decay_last_teardown_and_hypoperfused_acetate(engine_factory, advance_time):
+    """Naloxone withdrawal stress decays monotonically when opioid is cleared; stop_last_crisis
+    resets lipid infusion and LA effect_input_fraction; severe hypoperfusion impairs acetate
+    bicarbonate generation (Kveim and Nesbakken 1979)."""
+    from anasim.physiology.toxicity import OpioidToxicityModel
+
+    # 1. Monotonic naloxone withdrawal decay once opioid antagonism ends.
+    op = OpioidToxicityModel()
+    for _ in range(60):
+        op.step(1.0, fentanyl_ce=12.0, remi_ce=0.0, opioid_ce_raw=12.0, naloxone_ce=0.0, muscle_strength=1.0)
+    for _ in range(30):
+        op.step(1.0, fentanyl_ce=12.0, remi_ce=0.0, opioid_ce_raw=12.0, naloxone_ce=25.0, muscle_strength=1.0, surgical_stress=0.8)
+    peak_w = op.withdrawal_surge
+    assert peak_w > 0.1
+    prev = peak_w
+    for _ in range(180):
+        op.step(1.0, fentanyl_ce=0.0, remi_ce=0.0, opioid_ce_raw=0.0, naloxone_ce=0.0, muscle_strength=1.0, surgical_stress=0.8)
+        assert op.withdrawal_surge <= prev + 1e-9
+        prev = op.withdrawal_surge
+    assert prev < peak_w * 0.6
+
+    # 2. stop_last_crisis clears lipid infusion/boluses and restores LA effect_input_fraction=1.0.
+    eng = _ventilated(engine_factory)
+    eng.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(eng, 15.0, dt=1.0, monitors=False)
+    eng.give_lipid_emulsion(100.0)
+    eng.set_lipid_infusion(15.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    assert eng.pk["bupivacaine"].effect_input_fraction < 1.0
+    eng.stop_last_crisis()
+    assert eng.lipid_infusion_ml_min == 0.0
+    assert not any(inf.label == "lipid" for inf in eng.pending_infusions)
+    for la_key in ("bupivacaine", "ropivacaine", "lidocaine"):
+        assert eng.pk[la_key].effect_input_fraction == 1.0
+
+    # 3. Kveim and Nesbakken 1979: severe hypoperfusion slows Plasma-Lyte acetate conversion to bicarbonate.
+    from anasim.physiology.fluid_balance import FluidBalance
+
+    norm_fb = FluidBalance(70.0, 5000.0, 2050.0)
+    shock_fb = FluidBalance(70.0, 5000.0, 2050.0)
+    norm_fb.acetate_mmol = shock_fb.acetate_mmol = 27.0
+    for _ in range(300):
+        norm_fb.step(
+            1.0, ph=7.40, paco2=40.0, resting_paco2=40.0, renal_function=1.0,
+            renal_perfusion=1.0, hepatic_function=1.0, oxygen_supply=1.0, epinephrine=0.0, circulation=1.0,
+        )
+        shock_fb.step(
+            1.0, ph=7.30, paco2=40.0, resting_paco2=40.0, renal_function=1.0,
+            renal_perfusion=0.20, hepatic_function=1.0, oxygen_supply=0.25, epinephrine=0.0, circulation=0.20,
+        )
+    assert shock_fb.acetate_mmol > norm_fb.acetate_mmol + 5.0

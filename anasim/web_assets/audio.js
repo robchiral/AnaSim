@@ -5,7 +5,7 @@ const PULSE_GAP_S = 0.25;
 const ALARM_REPEAT_S = 5;
 const HIGH_PRIORITY_REPEAT_S = 3.5;
 const HIGH_PRIORITY_ALARMS = new Set([
-  "Asystole", "VFIB", "VTACH", "Arrest", "O2Supply", "O2Pipeline", "VentDrive",
+  "Asystole", "VFIB", "VTACH", "Arrest", "SpO2Desat", "O2Supply", "O2Pipeline", "VentDrive",
   "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure",
 ]);
 const SILENCE_MS = 120_000;

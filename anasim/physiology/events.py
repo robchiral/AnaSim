@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from anasim.core.utils import clamp01
+
 
 @dataclass(slots=True)
 class SeverityRamp:
@@ -15,9 +17,10 @@ class SeverityRamp:
     active: bool = False
     severity: float = 0.0
 
-    def step(self, dt: float) -> float:
+    def step(self, dt: float, *, circulation: float = 1.0) -> float:
+        eff_dt = max(0.0, dt) * clamp01(circulation)
         if self.active:
-            self.severity = min(1.0, self.severity + self.onset_rate * dt)
+            self.severity = min(1.0, self.severity + self.onset_rate * eff_dt)
         else:
-            self.severity = max(0.0, self.severity - self.decay_rate * dt)
+            self.severity = max(0.0, self.severity - self.decay_rate * eff_dt)
         return self.severity

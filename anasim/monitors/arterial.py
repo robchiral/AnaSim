@@ -9,6 +9,7 @@ import numpy as np
 
 from anasim.core.numerics import expm
 from anasim.core.utils import clamp
+from anasim.patient.domain import finite_number
 from anasim.physiology.resuscitation import (
     compression_mean_pressure,
     compression_waveform_pressure,
@@ -478,10 +479,10 @@ class ArterialLineMonitor:
         damping_ratio: float = 0.65,
         numeric_window_s: float = 5.0,
     ):
-        self.natural_frequency_hz = float(natural_frequency_hz)
-        self.damping_ratio = float(damping_ratio)
+        self.natural_frequency_hz = finite_number("natural_frequency_hz", natural_frequency_hz)
+        self.damping_ratio = finite_number("damping_ratio", damping_ratio)
         # Bedside monitors average pressure numerics over several seconds of beats.
-        self.numeric_window_s = float(numeric_window_s)
+        self.numeric_window_s = finite_number("numeric_window_s", numeric_window_s)
         if self.natural_frequency_hz <= 0.0:
             raise ValueError("natural_frequency_hz must be greater than zero")
         if self.damping_ratio < 0.0:

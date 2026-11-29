@@ -209,6 +209,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Inomata et al. (1999). *Br J Anaesth*. [End-tidal sevoflurane concentration for smooth tracheal extubation](https://pubmed.ncbi.nlm.nih.gov/10562778/).
 - Kimura et al. (1994). *Anesth Analg*. [End-tidal sevoflurane concentration for tracheal intubation](https://pubmed.ncbi.nlm.nih.gov/7639383/).
 - Lee et al. (2009). *Br J Anaesth*. [Remifentanil effect-site concentration for smooth emergence with propofol](https://pubmed.ncbi.nlm.nih.gov/19411668/).
+- Afshan et al. (2002). *Paediatr Anaesth*. [Small-dose propofol for laryngeal spasm in children](https://pubmed.ncbi.nlm.nih.gov/12358660/).
+- Nawfal and Baraka (2002). *Anaesthesia*. [Small-dose propofol for extubation laryngospasm](https://pubmed.ncbi.nlm.nih.gov/12358973/).
 - Ebert et al. (1995). *Anesthesiology*. [Sympathetic and hemodynamic responses to sevoflurane and intubation](https://pubmed.ncbi.nlm.nih.gov/7605024/).
 - Bullington et al. (1989). *Anesth Analg*. [Age and the sympathetic response to intubation](https://pubmed.ncbi.nlm.nih.gov/2541638/).
 - Billard et al. (1994). *Anesthesiology*. [Hemodynamic response to induction and intubation with propofol and fentanyl](https://pubmed.ncbi.nlm.nih.gov/7992907/).
@@ -243,6 +245,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Sunew and Hicks (1978). *Anesthesiology*. [Neostigmine and pyridostigmine effects on succinylcholine duration and pseudocholinesterase activity](https://pubmed.ncbi.nlm.nih.gov/686441/).
 - Bishop and Hornbein (1983). *Anesthesiology*. [Prolonged succinylcholine effect after neostigmine and pyridostigmine in renal failure](https://pubmed.ncbi.nlm.nih.gov/6340560/).
 - Fleming et al. (1996). *Br J Anaesth*. [Succinylcholine duration after vecuronium reversal by edrophonium, pyridostigmine, or neostigmine](https://pubmed.ncbi.nlm.nih.gov/8942334/).
+- Ryan (1977). *Br J Anaesth*. [Serum cholinesterase and succinylcholine in chronic renal failure](https://pubmed.ncbi.nlm.nih.gov/911595/).
+- Donati and Bevan (1985). *Anesth Analg*. [Neostigmine antagonism of Phase II succinylcholine block](https://pubmed.ncbi.nlm.nih.gov/4014742/).
 - Kirkegaard et al. (2002). *Anesthesiology*. [Neostigmine reversal time from tactile train-of-four counts](https://pubmed.ncbi.nlm.nih.gov/11753000/).
 - Jones et al. (2008). *Anesthesiology*. [Sugammadex versus neostigmine for reversal of profound rocuronium block](https://pubmed.ncbi.nlm.nih.gov/18946293/).
 - Blobner et al. (2010). *Eur J Anaesthesiol*. [Sugammadex versus neostigmine for reversal of moderate rocuronium block](https://pubmed.ncbi.nlm.nih.gov/20683334/).
@@ -427,6 +431,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Zoll et al. (1985). *Circulation*. [External noninvasive temporary cardiac pacing clinical trials](https://pubmed.ncbi.nlm.nih.gov/3886190/).
 - Hughes et al. (1975). *J Thorac Cardiovasc Surg*. [Metabolic acidosis and alkalosis effects on myocardial pacing threshold](https://pubmed.ncbi.nlm.nih.gov/1127972/).
 - Greenberg et al. (1979). *Am Heart J*. [Role of atrial systole in left ventricular stroke volume across filling pressures](https://pubmed.ncbi.nlm.nih.gov/495426/).
+- Kudlicka et al. (2015). *J Transl Med*. [Ventricular effective refractory period during mild hypothermia in swine](https://pubmed.ncbi.nlm.nih.gov/25886318/).
+- Dietrichs et al. (2020). *Cardiovasc Res*. [Hypothermia effects on action potential duration and electrophysiology in rabbit hearts](https://pubmed.ncbi.nlm.nih.gov/32031595/).
 - Mittal et al. (1999). *J Am Coll Cardiol*. [Rectilinear biphasic versus monophasic waveform defibrillation of ventricular fibrillation](https://pubmed.ncbi.nlm.nih.gov/10551711/).
 - Mittal et al. (2000). *Circulation*. [Rectilinear biphasic versus monophasic cardioversion of atrial fibrillation](https://pubmed.ncbi.nlm.nih.gov/10725288/).
 - Glover et al. (2008). *Heart*. [Biphasic escalating shock energy for atrial fibrillation cardioversion](https://pubmed.ncbi.nlm.nih.gov/17591649/).
@@ -475,6 +481,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Weinberg et al. (2015). *Minerva Anestesiol*. [Plasma-Lyte 148 versus Hartmann's solution during major liver resection](https://pubmed.ncbi.nlm.nih.gov/25407026/).
 - Weinberg et al. (2018). *Perfusion*. [Plasma-Lyte 148 versus Hartmann's solution for cardiopulmonary bypass pump prime](https://pubmed.ncbi.nlm.nih.gov/29144182/).
 - Chaussard et al. (2020). *J Appl Physiol (1985)*. [Ringer's lactate versus Plasma-Lyte resuscitation in critically ill burn patients](https://pubmed.ncbi.nlm.nih.gov/32027547/).
+- Kveim and Nesbakken (1979). *Scand J Clin Lab Invest*. [Exogenous acetate utilization during canine hemorrhagic shock](https://pubmed.ncbi.nlm.nih.gov/43582/).
 - Kahn et al. (1979). *Anesth Analg*. [Ionized calcium, citrate, and pH during massive transfusion](https://pubmed.ncbi.nlm.nih.gov/36816/).
 - Kramer et al. (2003). *Crit Care Med*. [Citrate PK in critically ill patients](https://pubmed.ncbi.nlm.nih.gov/14530750/).
 - Ludbrook and Wynn (1958). *Br Med J*. [Citrate intoxication during hypothermia](https://pubmed.ncbi.nlm.nih.gov/13572825/).
@@ -747,6 +754,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ### Heparin, protamine, and hemostasis
 
 - Bull et al. (1975). *J Thorac Cardiovasc Surg*. [Individualized heparin and protamine dose-response curve using ACT](https://pubmed.ncbi.nlm.nih.gov/1127967/).
+- Baugh et al. (1992). *Anesth Analg*. [Heparinase ACT monitoring of heparin-independent coagulopathy during CPB](https://pubmed.ncbi.nlm.nih.gov/1731538/).
+- Huyzen et al. (1996). *Ann Thorac Surg*. [In vitro hemodilution effects on celite ACT during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/8694618/).
 - Delavenne et al. (2017). *Br J Anaesth*. [Unfractionated heparin PK/PD model during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/28510738/).
 - Bjornsson et al. (1982). *Clin Pharmacol Ther*. [Dose-dependent heparin pharmacokinetics by three assay methods](https://pubmed.ncbi.nlm.nih.gov/7053298/).
 - Cohen et al. (1977). *Anesth Analg*. [Plasma heparin activity during hypothermic cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/560145/).
@@ -756,6 +765,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Horrow (1985). *Anesth Analg*. [Review of protamine toxicity and hemodynamic reactions](https://pubmed.ncbi.nlm.nih.gov/3883848/).
 - Lowenstein et al. (1983). *Anesthesiology*. [Catastrophic pulmonary vasoconstriction during protamine reversal](https://pubmed.ncbi.nlm.nih.gov/6638558/).
 - Hiippala et al. (1995). *Anesth Analg*. [Hemostatic factors and replacement of major blood loss with plasma-poor red cell concentrates](https://pubmed.ncbi.nlm.nih.gov/7542432/).
+- Ruttmann et al. (2002). *Br J Anaesth*. [Crystalloid and colloid hemodilution effects on coagulation in vascular surgery](https://pubmed.ncbi.nlm.nih.gov/12378657/).
+- Mittermayr et al. (2007). *Anesth Analg*. [Hemostatic changes after crystalloid or colloid loading in spine surgery](https://pubmed.ncbi.nlm.nih.gov/17898365/).
 - Martini et al. (2005). *J Trauma*. [Independent and combined effects of acidosis and hypothermia on coagulation and bleeding in swine](https://pubmed.ncbi.nlm.nih.gov/15920416/).
 - Meng et al. (2003). *J Trauma*. [Effects of temperature and pH on coagulation factor activity and thrombin generation](https://pubmed.ncbi.nlm.nih.gov/14608161/).
 - Ternström et al. (2010). *Thromb Res*. [Plasma coagulation factors and platelet counts during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/20580414/).

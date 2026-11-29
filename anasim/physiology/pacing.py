@@ -16,7 +16,7 @@ import math
 from dataclasses import dataclass
 
 from anasim.core.enums import RhythmType
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp, clamp01
 from anasim.patient.domain import bounded_number
 from anasim.physiology.toxicity import SILENT_BLOCK
 
@@ -165,9 +165,22 @@ class CardiacPacemaker:
             + 1.50 * clamp01(sodium_block)
             + 0.80 * clamp01(magnesium_block)
             + 0.60 * clamp01((34.0 - temp_c) / 6.0)
+            + 0.50 * clamp01((28.0 - temp_c) / 10.0)
             + metabolic_shift
         )
         return base * mult
+
+    @staticmethod
+    def max_one_to_one_rate_bpm(temp_c: float) -> float:
+        """Maximal 1:1 ventricular capture rate limited by hypothermic ERP prolongation.
+
+        Anchored to ~260 ms human ventricular ERP at 37 °C and scaled with cooling using
+        porcine ventricular ERP (+47% from 38.7 to 32 °C; Kudlicka 2015) and isolated rabbit
+        APD90 (136% at 31 °C, 242% at 17 °C; Dietrichs 2020) as animal extrapolations.
+        """
+        t = clamp(float(temp_c), 15.0, 37.0)
+        erp_ms = 260.0 * (1.0 + 0.075 * max(0.0, 37.0 - t))
+        return 60000.0 / erp_ms
 
     def evaluate(
         self,
@@ -185,7 +198,7 @@ class CardiacPacemaker:
         base_excess: float = 0.0,
         cardioplegia_arrest: bool = False,
         stimulus_tolerance: float = 1.0,
-        dt: float = 0.0,
+        dt: float | None = None,
     ) -> PacingStatus:
         """Evaluate sensing, capture, AV synchrony SV modifier, and transcutaneous discomfort."""
         threshold = self.capture_threshold_ma(
@@ -224,18 +237,24 @@ class CardiacPacemaker:
             electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB)
         ) else max(0.0, float(intrinsic_hr))
 
-        tc_discomfort = self.route == "transcutaneous" and self._smoothed_discomfort > 0.05
+        discomfort_blend = (
+            clamp01(self._smoothed_discomfort / 0.25) if self.route == "transcutaneous" else 0.0
+        )
         if self.status.captured:
-            inhibit_margin = 5.0 if tc_discomfort else 2.0
+            inhibit_margin = 2.0 + 3.0 * discomfort_blend
         else:
-            inhibit_margin = -3.0 if tc_discomfort else -1e-6
+            inhibit_margin = -1e-6 - 3.0 * discomfort_blend
         inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 
+        av_conduction_block = max(hyperkalemia_block, sodium_block, magnesium_block) >= 0.40
         can_capture_chamber = (
             not electrically_silent
             and intrinsic_rhythm not in (RhythmType.VFIB, RhythmType.VTACH, RhythmType.SVT)
-            and not (mode == "aai" and intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE))
+            and not (
+                mode == "aai"
+                and (intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE) or av_conduction_block)
+            )
         )
         suprathreshold = delivering_spikes and self.output_ma >= threshold
         # Demand modes use the sensing margin above; asynchronous modes overdrive-capture
@@ -243,17 +262,17 @@ class CardiacPacemaker:
         overrides_rate = (not inhibited) if mode in DEMAND_MODES else (self.rate_bpm > eff_intrinsic_hr - 1e-6)
         captured = bool(suprathreshold and can_capture_chamber and overrides_rate)
         # Dual-chamber DOO overdrive well above intrinsic sinus rate suppresses competing
-        # native beats, whereas VOO or under-driving DOO can deliver spikes during native T waves.
+        # native beats, whereas VOO, under-driving DOO, or async spikes during SVT/VTACH compete.
         doo_overdrive = (
             mode == "doo"
             and captured
-            and intrinsic_rhythm == RhythmType.SINUS
+            and intrinsic_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
             and self.rate_bpm >= eff_intrinsic_hr + 10.0
         )
         async_competition = bool(
             mode in ASYNC_MODES
             and suprathreshold
-            and can_capture_chamber
+            and not electrically_silent
             and eff_intrinsic_hr > 0.0
             and intrinsic_rhythm not in (RhythmType.ASYSTOLE, RhythmType.VFIB)
             and not doo_overdrive
@@ -266,6 +285,14 @@ class CardiacPacemaker:
             and intrinsic_rhythm != RhythmType.AFIB
         )
         wide_qrs = captured and mode != "aai"
+        paced_hr = 0.0
+        if captured:
+            max_1to1 = self.max_one_to_one_rate_bpm(temp_c)
+            if self.rate_bpm > max_1to1:
+                capture_div = max(2, math.ceil(self.rate_bpm / max_1to1))
+                paced_hr = self.rate_bpm / capture_div
+            else:
+                paced_hr = self.rate_bpm
         sv_mult = 1.0
         if captured:
             if not av_synchrony:
@@ -273,8 +300,8 @@ class CardiacPacemaker:
                 sv_mult *= 1.0 - kick_loss
             # Ross 1965: rapid atrial/dual-chamber pacing flattens CI across 80-120 bpm
             # and reduces CI ~12-15% (SVI -53%) by ~148 bpm.
-            if self.rate_bpm > 105.0:
-                excess = (self.rate_bpm - 105.0) / 45.0
+            if paced_hr > 105.0:
+                excess = (paced_hr - 105.0) / 45.0
                 sv_mult /= 1.0 + 0.55 * (excess ** 1.7)
 
         # Zoll 1985: conscious transcutaneous pacing produces skeletal-muscle discomfort
@@ -284,12 +311,15 @@ class CardiacPacemaker:
         if self.route == "transcutaneous" and delivering_spikes and self.output_ma >= 20.0:
             intensity = clamp01((self.output_ma - 20.0) / 70.0)
             raw_discomfort = intensity * clamp01(1.0 - stimulus_tolerance)
-        if dt > 0.0:
+        if dt is None:
+            self._smoothed_discomfort = raw_discomfort
+            discomfort = raw_discomfort
+        elif dt > 0.0:
             tau_d = 5.0 if raw_discomfort > self._smoothed_discomfort else 35.0
             self._smoothed_discomfort += (raw_discomfort - self._smoothed_discomfort) * -math.expm1(-dt / tau_d)
             discomfort = self._smoothed_discomfort
         else:
-            discomfort = raw_discomfort
+            discomfort = self._smoothed_discomfort
 
         self.status = PacingStatus(
             mode=mode,
@@ -300,7 +330,7 @@ class CardiacPacemaker:
             delivering_spikes=delivering_spikes,
             inhibited=inhibited,
             captured=captured,
-            paced_hr=self.rate_bpm if captured else 0.0,
+            paced_hr=paced_hr,
             av_synchrony=av_synchrony,
             wide_qrs=wide_qrs,
             sv_multiplier=sv_mult,

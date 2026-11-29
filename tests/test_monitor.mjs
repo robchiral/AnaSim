@@ -371,8 +371,16 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
   assert.equal(bannerText.textContent, "O₂ SUPPLY DISCONNECTED · +1 alarm");
 
   monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: null });
-  assert.equal(banner.dataset.severity, "critical");
+  assert.equal(banner.dataset.severity, "warning");
   assert.equal(bannerText.textContent, "SpO₂ NO SIGNAL");
+
+  monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: 88 });
+  assert.equal(banner.dataset.severity, "warning");
+  assert.equal(bannerText.textContent, "SpO₂ LOW");
+
+  monitor.updateAlarms({ SpO2: "low", SpO2Desat: "low" }, { o2_connected: true }, false, { spo2: 82 });
+  assert.equal(banner.dataset.severity, "critical");
+  assert.equal(bannerText.textContent, "SpO₂ DESAT");
 
   monitor.updateAlarms(
     { Asystole: "high", HR: "low", SpO2: "low", MAP: "low", EtCO2: "low" },
@@ -441,4 +449,37 @@ test("trends render negative pre-case history at session start", (t) => {
   assert.equal(labels.includes("0:00"), true);
   assert.equal(labels.includes("No readings"), false);
   trends.destroy();
+});
+
+test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero on net fluid", (t) => {
+  const { elements } = setupPage(t);
+  const makeTile = (alarm) => {
+    const classes = new Set();
+    return {
+      classes,
+      el: {
+        dataset: { alarm },
+        classList: { toggle(name, force) { force ? classes.add(name) : classes.delete(name); } },
+      },
+    };
+  };
+  const spo2Tile = makeTile("SpO2");
+  const fio2Tile = makeTile("FiO2");
+  globalThis.document.querySelectorAll = (selector) => {
+    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
+    if (selector === ".monitor [data-alarm]") return [spo2Tile.el, fio2Tile.el];
+    return [];
+  };
+  const monitor = new Monitor(BASE_INFO);
+  monitor.updateAlarms({ SpO2: "low", SpO2Desat: "low", FiO2: "low" }, { o2_connected: true }, false, { spo2: 81 });
+  assert.equal(spo2Tile.classes.has("alarm-critical"), true);
+  assert.equal(fio2Tile.classes.has("alarm-critical"), true);
+  monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: 88 });
+  assert.equal(spo2Tile.classes.has("alarm-critical"), false);
+  assert.equal(spo2Tile.classes.has("alarm-low"), true);
+
+  // Near-zero negative net fluid formats as "+0 mL" rather than "-0 mL".
+  monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2 }).vitals);
+  assert.equal(elements.get("v-net").textContent, "+0 mL");
+  monitor.destroy();
 });

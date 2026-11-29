@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass
 
 from anasim.core.utils import clamp, clamp01
+from anasim.patient.domain import finite_number
 
 NEURAXIAL_DRUGS = ("bupivacaine", "ropivacaine", "lidocaine")
 SPINAL_BARICITIES = ("hyperbaric", "isobaric")
@@ -272,7 +273,7 @@ class NeuraxialModel:
     def shiver_muscle_keep(self) -> float:
         """Unblocked shivering muscle fraction; lower-body paralysis removes leg heat
         production (~43% of body mass, Matsukawa 1995b; Ozaki 1994)."""
-        return 1.0 - 0.43 * clamp01(self.bromage_score / 3.0)
+        return 1.0 - 0.43 * clamp01((self.motor_level - 0.5) / 5.5)
 
     def surgical_analgesia(self, surgical_site: str = "other") -> float:
         """Fraction of surgical nociception blocked by the neuraxial sensory level (0-0.95)."""
@@ -300,7 +301,7 @@ class NeuraxialModel:
         bar_norm = str(baricity).strip().lower()
         if bar_norm not in SPINAL_BARICITIES:
             raise ValueError(f"Unsupported baricity {baricity!r}; choose hyperbaric or isobaric")
-        dose = clamp(float(dose_mg), 1.0, 150.0)
+        dose = clamp(finite_number("spinal dose", dose_mg), 1.0, 150.0)
         # Convert dose to bupivacaine-equivalent mass (~0.75:1 ropivacaine, ~4.5:1 lidocaine).
         bupi_eq = dose * _NEURAXIAL_SPINAL_EQUIV[drug_norm]
         age_shift = 0.06 * (self.age - 40.0)  # Veering 1988: ~2.4 segments higher at 73 vs 33 yr
@@ -360,8 +361,9 @@ class NeuraxialModel:
             raise ValueError(
                 f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
             )
-        vol = clamp(float(volume_ml), 1.0, 30.0)
-        conc = clamp(float(concentration_pct), 0.05, 2.0)
+        vol = clamp(finite_number("epidural bolus volume", volume_ml), 1.0, 30.0)
+        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
+        conc = clamp(finite_number("epidural concentration", concentration_pct), 0.05, max_conc)
         self.epidural_catheter = True
         dose_mg = vol * conc * 10.0  # 1% = 10 mg/mL
         if accidental_intravascular:
@@ -371,14 +373,16 @@ class NeuraxialModel:
             return
         if accidental_intrathecal:
             bupi_eq = dose_mg * _NEURAXIAL_SPINAL_EQUIV[drug_norm]
-            is_high = bupi_eq >= 15.0
+            # Smoothly transition accidental intrathecal epidural doses into high/total spinal
+            # across 12-20 mg bupivacaine-equivalent without a step cliff at 15 mg.
+            high_ramp = clamp01((bupi_eq - 12.0) / 8.0)
+            eq_scale = _NEURAXIAL_SPINAL_EQUIV[drug_norm]
+            eff_dose = dose_mg + (25.0 / eq_scale) * high_ramp
             self.give_spinal(
                 drug=drug_norm,
-                dose_mg=max(dose_mg, 40.0) if is_high else dose_mg,
-                high_spinal=is_high,
+                dose_mg=eff_dose,
+                high_spinal=False,
             )
-            if is_high:
-                self.last_mode = "high_spinal"
             return
         age_shift = 0.05 * (self.age - 40.0)
         preg_shift = 2.5 if self.pregnant else 0.0
@@ -394,9 +398,9 @@ class NeuraxialModel:
             self._epidural_depot = target
             self._epidural_density = density
         else:
-            # Repeated epidural boluses accumulate volume and blend concentration density.
+            # Repeated epidural boluses accumulate volume scaled by concentration and blend density.
             old_depot = self._epidural_depot
-            increment = 0.55 * vol * 1.20
+            increment = 0.55 * vol * conc_scale * bolus_ramp * 1.20
             new_depot = min(27.5, max(target, old_depot + increment))
             added_weight = max(increment, new_depot - old_depot)
             self._epidural_density = (
@@ -429,7 +433,9 @@ class NeuraxialModel:
             raise ValueError(
                 f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
             )
-        rate = clamp(float(ml_hr), 0.0, 25.0)
+        rate = clamp(finite_number("epidural infusion rate", ml_hr), 0.0, 25.0)
+        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
+        conc = clamp(finite_number("epidural concentration", concentration_pct), 0.05, max_conc)
         if rate > 0.0:
             self.epidural_catheter = True
             self._epidural_tau_on = (
@@ -440,11 +446,11 @@ class NeuraxialModel:
             )
         self.epidural_infusion_ml_hr = rate
         self.epidural_infusion_drug = drug_norm
-        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
-        self.epidural_infusion_conc_pct = clamp(float(concentration_pct), 0.05, max_conc)
-        if rate > 0.0 and self.last_mode == "none":
-            self.last_mode = "epidural"
+        self.epidural_infusion_conc_pct = conc
+        if rate > 0.0:
             self.last_drug = drug_norm
+            if self.last_mode == "none":
+                self.last_mode = "epidural"
 
     def check_level(self, sim_time: float) -> NeuraxialLevelCheck:
         """Perform a bedside cold/pinprick dermatome & Bromage motor assessment."""
@@ -491,20 +497,23 @@ class NeuraxialModel:
         self.absorbed_epi_ng_ml = 0.0
         self.last_mode = "none"
         self.last_drug = ""
+        self.last_check = None
 
     def step(self, dt: float, *, circulation: float = 1.0) -> None:
         """Advance spinal/epidural onset, regression, infusion maintenance, and epi absorption."""
         if dt <= 0.0:
             return
+        circ = clamp01(circulation)
         # Spinal compartment: first-order onset toward decaying subarachnoid depot.
         if self._spinal_depot > 0.0 or self._spinal_level > 0.0:
             if self._spinal_depot > self._spinal_level:
                 self._spinal_level += (self._spinal_depot - self._spinal_level) * (
                     -math.expm1(-dt / max(10.0, self._spinal_tau_on))
                 )
-            # Slow CSF washout / regression once established
-            decay_off = math.exp(-dt / max(300.0, self._spinal_tau_off))
-            self._spinal_depot *= decay_off
+            # Slow CSF/vascular washout requires systemic circulation.
+            if circ > 0.0:
+                decay_off = math.exp(-dt * circ / max(300.0, self._spinal_tau_off))
+                self._spinal_depot *= decay_off
             if self._spinal_level >= self._spinal_depot:
                 self._spinal_level = self._spinal_depot
             if self._spinal_level < 0.05 and self._spinal_depot < 0.05:
@@ -546,11 +555,12 @@ class NeuraxialModel:
                 self._epidural_level += (self._epidural_depot - self._epidural_level) * (
                     -math.expm1(-dt / max(20.0, self._epidural_tau_on))
                 )
-            decay_e = math.exp(-dt / max(300.0, self._epidural_tau_off))
-            if self._epidural_depot > inf_target:
-                self._epidural_depot = inf_target + (self._epidural_depot - inf_target) * decay_e
-            if inf_density > 0.0 and self._epidural_density != inf_density:
-                self._epidural_density = inf_density + (self._epidural_density - inf_density) * decay_e
+            if circ > 0.0:
+                decay_e = math.exp(-dt * circ / max(300.0, self._epidural_tau_off))
+                if self._epidural_depot > inf_target:
+                    self._epidural_depot = inf_target + (self._epidural_depot - inf_target) * decay_e
+                if inf_density > 0.0 and self._epidural_density != inf_density:
+                    self._epidural_density = inf_density + (self._epidural_density - inf_density) * decay_e
             if self._epidural_level >= self._epidural_depot:
                 self._epidural_level = self._epidural_depot
             if self.epidural_infusion_ml_hr <= 0.0 and self._epidural_level < 0.05 and self._epidural_depot < 0.05:
@@ -558,7 +568,6 @@ class NeuraxialModel:
                 self._epidural_density = 0.0
 
         # Systemic absorption of epidural epinephrine (1:200,000; Ward 1965); requires perfusion.
-        circ = clamp01(circulation)
         if circ > 0.0 and (self._epi_depot_ng_ml > 0.0 or self.absorbed_epi_ng_ml > 0.0):
             alpha_in = -math.expm1(-dt * circ / 220.0)
             self.absorbed_epi_ng_ml += (self._epi_depot_ng_ml - self.absorbed_epi_ng_ml) * alpha_in

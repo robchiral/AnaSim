@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp, clamp01
-from anasim.patient.domain import finite_number
+from anasim.core.utils import clamp01
+from anasim.patient.domain import bounded_number
 
 GAS_NAMES = ("o2", "air", "n2o")
 DRIVE_GAS_MODES = ("o2", "o2_only", "air", "electric")
@@ -113,11 +113,13 @@ class GasSource:
 
     @property
     def delivery_scale(self) -> float:
-        """Fractional flowmeter delivery at current manifold pressure, 0-1."""
+        """Fractional flowmeter delivery at current manifold pressure, 0-1 (orifice square-root drop below cutoff)."""
         p = self.supply_pressure_psig
         if p >= FAILSAFE_CUTOFF_PSIG:
             return 1.0
-        return clamp01(p / FAILSAFE_CUTOFF_PSIG)
+        if p <= 0.0:
+            return 0.0
+        return math.sqrt(clamp01(p / FAILSAFE_CUTOFF_PSIG))
 
     @property
     def pipeline_low(self) -> bool:
@@ -150,17 +152,21 @@ class GasSource:
         return usable_l / rate
 
     def set_pipeline(self, connected: bool, pressure_psig: float | None = None) -> None:
-        self.pipeline_connected = bool(connected)
-        if not self.pipeline_connected:
+        conn = bool(connected)
+        if pressure_psig is not None:
+            p = bounded_number(f"{self.gas} pipeline pressure", pressure_psig, 0.0, 100.0, unit="psig")
+        else:
+            p = None
+        self.pipeline_connected = conn
+        if not conn:
             self.pipeline_pressure_psig = 0.0
-        elif pressure_psig is not None:
-            p = finite_number(f"{self.gas} pipeline pressure", pressure_psig)
-            self.pipeline_pressure_psig = clamp(p, 0.0, 100.0)
+        elif p is not None:
+            self.pipeline_pressure_psig = p
         elif self.pipeline_pressure_psig < FAILSAFE_CUTOFF_PSIG:
             self.pipeline_pressure_psig = PIPELINE_NOMINAL_PSIG
 
     def set_pipeline_pressure(self, pressure_psig: float) -> None:
-        p = clamp(finite_number(f"{self.gas} pipeline pressure", pressure_psig), 0.0, 100.0)
+        p = bounded_number(f"{self.gas} pipeline pressure", pressure_psig, 0.0, 100.0, unit="psig")
         self.pipeline_pressure_psig = p
         self.pipeline_connected = p > 0.0
 
@@ -168,7 +174,7 @@ class GasSource:
         self.cylinder_valve_open = bool(open_)
 
     def replace_cylinder(self, fraction: float = 1.0) -> None:
-        frac = clamp01(finite_number(f"{self.gas} cylinder fraction", fraction))
+        frac = bounded_number(f"{self.gas} cylinder fraction", fraction, 0.0, 1.0)
         self.cylinder_volume_l = frac * self.cylinder_capacity_l
 
     def consume(self, dt: float, flow_l_min: float, drive_l_min: float = 0.0) -> tuple[float, float]:
@@ -189,11 +195,27 @@ class GasSource:
             self.last_drive_flow_l_min = deliv_drive
             return deliv_flow, deliv_drive
         dt_min = dt / 60.0
-        max_rate = self.cylinder_volume_l / dt_min
-        actual_scale = min(scale, max_rate / total)
-        deliv_flow = flow * actual_scale
-        deliv_drive = drive * actual_scale
-        self.cylinder_volume_l = max(0.0, self.cylinder_volume_l - (deliv_flow + deliv_drive) * dt_min)
+        vol0 = self.cylinder_volume_l
+        ref_vol = self.liquid_exhaustion_l if self.liquid_exhaustion_l > 0.0 else self.cylinder_capacity_l
+        v_cutoff = ref_vol * (FAILSAFE_CUTOFF_PSIG / max(1e-6, self.cylinder_full_psig))
+        rem_min = dt_min
+        vol = vol0
+        if vol > v_cutoff and rem_min > 0.0:
+            t_above = min(rem_min, (vol - v_cutoff) / total)
+            vol -= total * t_above
+            rem_min -= t_above
+        if rem_min > 0.0 and vol > 0.0:
+            # Exact orifice discharge dV/dt = -total * sqrt(V / v_cutoff) empties in finite time.
+            sqrt_next = max(0.0, math.sqrt(vol) - 0.5 * total * rem_min / math.sqrt(max(1e-9, v_cutoff)))
+            vol = sqrt_next * sqrt_next
+            if vol < 1e-9:
+                vol = 0.0
+        consumed = max(0.0, vol0 - vol)
+        self.cylinder_volume_l = vol
+        avg_total = consumed / dt_min
+        share = avg_total / total
+        deliv_flow = flow * share
+        deliv_drive = drive * share
         self.last_flow_l_min = deliv_flow
         self.last_drive_flow_l_min = deliv_drive
         return deliv_flow, deliv_drive

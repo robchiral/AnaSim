@@ -56,7 +56,7 @@ class MalignantHyperthermia:
         self._susceptible = self._active
         self._controlled = False
         self._suppression_dwell_s = 0.0
-        if not self._active:
+        if not self._active and self.severity <= 0.0:
             self._anoxic_reserve = 1.0
 
     @property
@@ -79,8 +79,9 @@ class MalignantHyperthermia:
                 self._anoxic_reserve *= math.exp(-dt * max(0.2, self.severity) * anoxic_frac / 180.0)
                 if self._anoxic_reserve < 1e-4:
                     self._anoxic_reserve = 0.0
-            elif self._anoxic_reserve < 1.0:
-                self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt / 120.0)
+            elif oxy > 0.15 and self._anoxic_reserve < 1.0:
+                recover_frac = clamp01((oxy - 0.15) / 0.15)
+                self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
         if self._active:
             # Active volatile anesthetic (>0.25 MAC) and succinylcholine
             # competitively oppose dantrolene at RyR1, preventing crisis control
@@ -109,7 +110,8 @@ class MalignantHyperthermia:
                 growth = 0.0
                 recovery = max(recovery, 1.0 / 180.0)
             else:
-                tau_on = 180.0 if exposed else 600.0
+                trigger_drive = clamp01(max(sevo_mac / 0.05, succinylcholine_cp / 0.05))
+                tau_on = 600.0 - 420.0 * trigger_drive
                 anoxic_gate = self._anoxic_reserve + (1.0 - self._anoxic_reserve) * clamp01((oxy - 0.15) / 0.15)
                 growth = (1.0 / tau_on) * (1.0 - inhibition) * anoxic_gate
         else:

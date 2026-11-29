@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_EVENT_START
 from anasim.core.monitors import display_int
+from anasim.core.projection import ventilator_delivers_positive_pressure
 from anasim.machine.ventilator import VentSettings
 from anasim.physiology.malignant_hyperthermia import dantrolene_inhibition
 
@@ -127,15 +128,17 @@ def create_malignant_hyperthermia() -> Scenario:
         increased = before is not None and (
             settings.rr > before.rr or settings.tv > before.tv or settings.p_insp > before.p_insp
         )
-        if not (engine.vent.is_on and increased):
+        if not (ventilator_delivers_positive_pressure(engine) and increased):
             return False, "Increase the ventilator rate or tidal volume"
         cap = 13.0 if (engine.patient.copd_severity >= 0.5 or engine.patient.bmi >= 38.0) else 15.0
         target = min(2.0 * onset_mv, min(15.0, max(cap, onset_mv + 2.0)))
         mv = engine.state.mv
-        met = mv >= target
+        met = math.isfinite(mv) and mv >= target
         if met:
             return True, ""
         shown_target = round(target, 1)
+        if not math.isfinite(mv):
+            return False, f"Minute ventilation: --/{shown_target:.1f}+ L/min"
         shown_mv = min(math.floor(mv * 10.0) / 10.0, max(0.0, round(shown_target - 0.1, 1)))
         return False, f"Minute ventilation: {shown_mv:.1f}/{shown_target:.1f}+ L/min"
 
