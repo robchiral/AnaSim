@@ -295,10 +295,10 @@ test("lethal rhythm alarms break active bradycardia silence and play high-priori
   assert.equal(audio.countdown.hidden, true, "recurrent VFIB after resolution must break active silence");
   assert.equal(notes("alarm").length, afterSilence + 5, "recurrent VFIB plays 5-tone high-priority cadence");
 
-  // CPB ReservoirLow and hypoxic FiO2 use the 5-tone high-priority cadence and break silence.
+  // CPB ReservoirLow, hypoxic FiO2, and severe SpO2Desat use the 5-tone high-priority cadence and break silence.
   const activeAlarms = { VFIB: "high" };
   let simTime = 3.2;
-  for (const key of ["ReservoirLow", "FiO2"]) {
+  for (const key of ["ReservoirLow", "FiO2", "SpO2Desat"]) {
     audio.silence.onclick();
     const before = notes("alarm").length;
     advance(500);

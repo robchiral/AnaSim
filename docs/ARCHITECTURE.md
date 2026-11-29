@@ -137,7 +137,7 @@ accepts only same-origin requests. Each successful command returns an updated
 snapshot, and the browser polls every 50 ms while running and every 5 seconds
 while paused.
 
-The hosted app runs Python, NumPy, and SciPy inside a Pyodide web worker, and
+The hosted app runs Python and NumPy inside a Pyodide web worker, and
 stopping a recording triggers a CSV download.
 [`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
 [pages.yml](../.github/workflows/pages.yml) publishes it.

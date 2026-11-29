@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import math
 
+from anasim.core.constants import CMH2O_TO_MMHG
 from anasim.core.utils import clamp, clamp01
+from anasim.patient.domain import finite_number
 
 # Eger and Saidman 1965 (canine pleural cavity, 68-78% N2O): 50% end-tidal N2O
 # reached in ~5 min, volume doubled at 10 min, tripled at 45 min, ~4x at 2 h.
@@ -80,17 +82,20 @@ class PneumothoraxModel:
 
     def start(self, *, severity: float = 1.0, initial_volume_l: float = 0.25) -> None:
         """Start an active one-way pleural air leak."""
+        sev = clamp(finite_number("pneumothorax severity", severity), 0.2, 3.0)
+        init_vol = clamp(finite_number("initial pneumothorax volume", initial_volume_l), 0.0, MAX_PLEURAL_VOLUME_L)
         self.active = True
         self.decompressed = False
-        self.severity_scale = clamp(float(severity), 0.2, 3.0)
-        if self.air_volume_l < initial_volume_l:
-            self.air_volume_l = clamp(float(initial_volume_l), 0.0, MAX_PLEURAL_VOLUME_L)
+        self.severity_scale = sev
+        if self.air_volume_l < init_vol:
+            self.air_volume_l = init_vol
 
     def set_closed_volume(self, air_volume_l: float) -> None:
         """Seed a closed (non-leaking) pneumothorax volume (e.g., to test N2O expansion)."""
+        vol = clamp(finite_number("closed pneumothorax volume", air_volume_l), 0.0, MAX_PLEURAL_VOLUME_L)
         self.active = False
         self.decompressed = False
-        self.air_volume_l = clamp(float(air_volume_l), 0.0, MAX_PLEURAL_VOLUME_L)
+        self.air_volume_l = vol
         self.n2o_volume_l = 0.0
 
     def stop(self) -> None:
@@ -117,6 +122,7 @@ class PneumothoraxModel:
         spontaneous_vent_active: bool = True,
         mean_paw_cmh2o: float = 0.0,
         peep_cmh2o: float = 0.0,
+        peak_paw_cmh2o: float | None = None,
         p_alv_n2o: float = 0.0,
         circulation: float = 1.0,
     ) -> None:
@@ -137,18 +143,28 @@ class PneumothoraxModel:
         if self.active:
             substeps = max(1, math.ceil(dt / 0.5))
             sub_dt = dt / substeps
+            # Passive positive-pressure entry cannot pressurize the pleural space above
+            # peak airway pressure (converted to mmHg).
+            ppv_ceiling_mmhg = (
+                MAX_PLEURAL_PRESSURE_MMHG
+                if peak_paw_cmh2o is None
+                else min(MAX_PLEURAL_PRESSURE_MMHG, max(0.0, float(peak_paw_cmh2o)) * CMH2O_TO_MMHG)
+            )
             for _ in range(substeps):
                 p_now = self.pleural_pressure_mmhg
                 driving = max(0.0, mean_paw_cmh2o + 0.5 * max(0.0, peep_cmh2o))
-                if ppv_active and driving > 1.0:
-                    pressure_head = max(0.06, 1.0 - p_now / MAX_PLEURAL_PRESSURE_MMHG)
+                leak_l = 0.0
+                if ppv_active and driving > 1.0 and p_now < ppv_ceiling_mmhg:
+                    if peak_paw_cmh2o is None:
+                        pressure_head = max(0.06, 1.0 - p_now / MAX_PLEURAL_PRESSURE_MMHG)
+                    else:
+                        pressure_head = clamp01((ppv_ceiling_mmhg - p_now) / max(1.0, ppv_ceiling_mmhg))
                     leak_l = self.severity_scale * 0.011 * (driving / 10.0) * pressure_head * sub_dt
-                elif spontaneous_vent_active:
-                    # Spontaneous breathing progresses slowly and rarely reaches lethal tension alone (Roberts 2015).
-                    pressure_head = max(0.0, 1.0 - p_now / 9.0)
-                    leak_l = self.severity_scale * 0.0012 * pressure_head * sub_dt
-                else:
-                    leak_l = 0.0
+                if spontaneous_vent_active and p_now < 9.0:
+                    # Spontaneous negative-pressure breathing progresses slowly and rarely
+                    # reaches lethal tension alone (Roberts 2015).
+                    spont_head = max(0.0, 1.0 - p_now / 9.0)
+                    leak_l = max(leak_l, self.severity_scale * 0.0012 * spont_head * sub_dt)
                 if leak_l > 0.0:
                     headroom = max(0.0, MAX_PLEURAL_VOLUME_L - (self.air_volume_l + self.n2o_volume_l))
                     added = min(leak_l, headroom)

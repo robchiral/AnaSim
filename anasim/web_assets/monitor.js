@@ -540,7 +540,8 @@ export class Monitor {
     this.set("v-temp", fixed(v.temp, 1));
 
     const net = v.net_fluid ?? 0;
-    this.set("v-net", `${net >= 0 ? "+" : "−"}${Math.abs(net).toFixed(0)} mL`);
+    const roundedNet = Math.round(net);
+    this.set("v-net", `${roundedNet >= 0 ? "+" : "−"}${Math.abs(roundedNet)} mL`);
     this.set("v-io",
       `IV\u00a0${fixed(v.fluid_in, 0)} · PRBC\u00a0${fixed(v.blood_in, 0)} · Urine\u00a0${fixed(v.urine_out, 0)} · Loss\u00a0${fixed(v.blood_out, 0)}\u00a0mL`);
 
@@ -563,10 +564,13 @@ export class Monitor {
   updateAlarms(alarms, controls = null, ended = false, vitals = null) {
     const active = alarms ?? {};
     const rhythmAlarm = RHYTHM_ALARMS.find(([key]) => active[key]);
+    const spo2Desat = Boolean(active.SpO2Desat);
     for (const box of this.alarmBoxes) {
       const name = box.dataset.alarm;
-      const critical = name === "HR" && Boolean(rhythmAlarm);
       const side = name ? alarmSide(active[name]) : "";
+      const critical = (name === "HR" && Boolean(rhythmAlarm))
+        || (name === "SpO2" && spo2Desat)
+        || (name === "FiO2" && side === "low");
       const level = critical ? "high" : side;
       box.classList?.toggle("alarm-low", !critical && level === "low");
       box.classList?.toggle("alarm-high", level === "high");
@@ -586,16 +590,19 @@ export class Monitor {
         if (key === "HR" && rhythmAlarm) continue;
         const side = alarmSide(raw);
         if (!side) continue;
-        if (key === "SpO2" && side === "low" && spo2SignalLost) {
-          if (rhythmAlarm) mediumPriority.push("SpO₂ NO SIGNAL");
-          else highPriority.push("SpO₂ NO SIGNAL");
+        if (key === "SpO2Desat") {
+          highPriority.push("SpO₂ DESAT");
+          continue;
+        }
+        if (key === "SpO2" && side === "low") {
+          if (spo2Desat) continue;
+          mediumPriority.push(spo2SignalLost ? "SpO₂ NO SIGNAL" : "SpO₂ LOW");
           continue;
         }
         const label = ALARM_LABELS[key] ?? key;
         const text = `${label} ${side.toUpperCase()}`;
         if (
-          (key === "SpO2" && side === "low")
-          || (key === "FiO2" && side === "low")
+          (key === "FiO2" && side === "low")
           || key === "O2Pipeline"
           || key === "VentDrive"
           || key === "ReservoirLow"

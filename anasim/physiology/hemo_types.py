@@ -38,6 +38,9 @@ class HemoState:
     intrinsic_map: float = 80.0
     perfusion_map: float = 80.0
     cpr_perfusion_map: float = 0.0
+    cpr_weight: float = 0.0
+    cpr_sbp: float = 0.0
+    cpr_dbp: float = 0.0
     # Right atrial pressure, or mean systemic filling pressure without flow.
     venous_pressure: float = 0.0
     # Separated flows for parallel extracorporeal support (VA ECMO, CPB):

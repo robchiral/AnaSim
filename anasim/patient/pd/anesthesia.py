@@ -389,10 +389,19 @@ class ClinicalResponseModel:
     ) -> float:
         if hypnotic_units <= 0.0:
             return 0.0
-        opioid_denom = 1.0 + (ce_remi / (self.c50_remi * intensity)) ** self.gamma_remi if ce_remi > 0.0 else 1.0
-        ket_denom = 1.0 + 0.25 * (ce_ketamine / 0.65) ** 1.1 if ce_ketamine > 0.0 else 1.0
+        if ce_remi > 0.0:
+            r_remi = min(ce_remi / (self.c50_remi * intensity), 1e100)
+            opioid_denom = 1.0 + r_remi ** self.gamma_remi
+        else:
+            opioid_denom = 1.0
+        if ce_ketamine > 0.0:
+            r_ket = min(ce_ketamine / 0.65, 1e100)
+            ket_denom = 1.0 + 0.25 * (r_ket ** 1.1)
+        else:
+            ket_denom = 1.0
         post_opioid = intensity / (opioid_denom * ket_denom)
-        return (hypnotic_units / post_opioid) ** self.gamma_prop
+        ratio = min(hypnotic_units / max(1e-300, post_opioid), 1e35)
+        return ratio ** self.gamma_prop
 
     def _probability(
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
@@ -473,20 +482,29 @@ class ClinicalResponseModel:
             if effective_fent_mac_bar > 0.0 and sevo_mac > 0.0
             else 1.0
         )
-        opioid_boost = 1.0 + (ce_remi / (self.c50_remi * intensity)) ** self.gamma_remi if ce_remi > 0.0 else 1.0
+        opioid_boost = (
+            1.0 + min(ce_remi / (self.c50_remi * intensity), 1e100) ** self.gamma_remi
+            if ce_remi > 0.0
+            else 1.0
+        )
         inhaled_units = self._noxious_units(0.0, mac_sevo * inhaled_shift, mac_n2o, 0.0)
-        ket_analgesia = 1.0 + 0.25 * (ce_ket_pos / 0.65) ** 1.1 if ce_ket_pos > 0.0 else 1.0
+        ket_analgesia = (
+            1.0 + 0.25 * (min(ce_ket_pos / 0.65, 1e100) ** 1.1)
+            if ce_ket_pos > 0.0
+            else 1.0
+        )
         additive_scaled = (ket_units * opioid_boost + inhaled_units) * ket_analgesia / intensity
         slope_boost = opioid_boost * ket_analgesia
-        prop_scaled = prop_units / intensity
+        prop_scaled = min(prop_units / intensity, 1e35)
         if additive_scaled > 0.0 and prop_scaled > 0.0:
             gm1 = self.gamma_prop - 1.0
 
             def _ratio_slope(x: float) -> float:
-                xg1 = x**gm1
-                ux = slope_boost * x + additive_scaled
+                xc = min(x, 1e35)
+                xg1 = xc**gm1
+                ux = min(slope_boost * xc + additive_scaled, 1e35)
                 ug1 = ux**gm1
-                return xg1 / (1.0 + xg1 * x) - slope_boost * ug1 / (1.0 + ug1 * ux)
+                return xg1 / (1.0 + xg1 * xc) - slope_boost * ug1 / (1.0 + ug1 * ux)
 
             if _ratio_slope(prop_scaled) > 0.0:
                 lo, hi = 0.0, prop_scaled
@@ -503,28 +521,44 @@ class ClinicalResponseModel:
         baseline = self._effect(prop_units, 0.0, intensity)
         one_minus_lido = 1.0 - min(1.0, LIDOCAINE_BLOCK_PER_MCG_ML * max(0.0, ce_lidocaine))
         # Ratio of survival probabilities, evaluated without subtracting near-one values.
-        remaining = (1.0 + baseline) / (1.0 + effect) * one_minus_lido
+        if prop_units > 0.0 and (prop_units / intensity > 1e25 or units * ket_analgesia / intensity > 1e25):
+            unit_ratio = min(prop_units / max(1e-300, units * ket_analgesia), 1.0)
+            remaining = (unit_ratio ** self.gamma_prop) * one_minus_lido
+        else:
+            remaining = (1.0 + baseline) / (1.0 + effect) * one_minus_lido
         # Kazama 1997 fentanyl fits were calibrated at intubation intensity (1.64);
         # milder stimuli (e.g. incision 1.25) require proportionally less fentanyl.
         intensity_scale = clamp(intensity / 1.64, 0.5, 1.5)
         fent_p_c50 = FENTANYL_PRESSURE_C50 * intensity_scale
         fent_hr_c50 = FENTANYL_HR_C50 * intensity_scale
-        fent_exposure = (ce_fentanyl / fent_p_c50) ** FENTANYL_PRESSURE_GAMMA if ce_fentanyl > 0.0 else 0.0
+        fent_exposure = (
+            min(ce_fentanyl / fent_p_c50, 1e60) ** FENTANYL_PRESSURE_GAMMA
+            if ce_fentanyl > 0.0
+            else 0.0
+        )
         prop_ket_scale = ce_prop_pos / 3.4 + 1.2 * ce_ket_pos / KETAMINE_MAC_EQUIVALENT
         p_main = (
-            remaining * math.exp(-_LN2 * fent_exposure * prop_ket_scale)
+            remaining * math.exp(-min(700.0, _LN2 * fent_exposure * prop_ket_scale))
             if fent_exposure > 0.0 and prop_ket_scale > 0.0
             else remaining
         )
         # Monotonic direct-opioid ceilings so lone opioids blunt stimulation
         # without distorting the calibrated propofol-remifentanil or
         # sevoflurane MAC-BAR surfaces (Kazama 1997; Katoh 1999; Albertin 2005).
-        lone_remi = 1.0 / (1.0 + (ce_remi / (12.0 * intensity_scale)) ** 3.0) if ce_remi > 0.0 else 1.0
-        direct_fent_p = math.exp(-_LN2 * fent_exposure * 0.65) if fent_exposure > 0.0 else 1.0
+        lone_remi = (
+            1.0 / (1.0 + min(ce_remi / (12.0 * intensity_scale), 1e60) ** 3.0)
+            if ce_remi > 0.0
+            else 1.0
+        )
+        direct_fent_p = math.exp(-min(700.0, _LN2 * fent_exposure * 0.65)) if fent_exposure > 0.0 else 1.0
         pressure = min(p_main, direct_fent_p * lone_remi * one_minus_lido)
         sevo_hr_weight = clamp01(sevo_mac / 0.25) if sevo_mac > 0.0 else 0.0
         hr_fent = ce_fentanyl + sevo_hr_weight * remi_as_fent
-        hr_denom = 1.0 + (hr_fent / fent_hr_c50) ** FENTANYL_HR_GAMMA if hr_fent > 0.0 else 1.0
+        hr_denom = (
+            1.0 + min(hr_fent / fent_hr_c50, 1e60) ** FENTANYL_HR_GAMMA
+            if hr_fent > 0.0
+            else 1.0
+        )
         hr = min(remaining / hr_denom, one_minus_lido / hr_denom * lone_remi)
         return pressure, hr
 

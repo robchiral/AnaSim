@@ -1190,3 +1190,50 @@ def test_transcutaneous_vvi_pacing_and_competition_vf_step_size_invariance(engin
                     break
         vf_counts.append(hits)
     assert abs(vf_counts[0] - vf_counts[1]) <= 8
+
+
+def test_cpr_hemodynamics_hypothermic_erp_pacing_and_paused_sync(engine_factory):
+    """Verify CPR perfusion-vs-lumen MAP, leaning RAP clamp, hypothermic pacing ERP ceiling
+    (Dietrichs 2020 / Kudlicka 2015), DOO/VOO competition and AAI AV-block guard, paused
+    cardiac sync, and stop_disturbance clearing dist_* fields."""
+    # 1. CPR perfusion MAP and leaning RAP stay physically bounded (no negative CPP artifact).
+    cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=12), start=True)
+    cpr.set_rhythm("VFIB")
+    cpr.set_chest_compressions(True, rate=110.0, depth_cm=5.5, recoil=0.0)
+    _run(cpr, 10.0, dt=0.5)
+    assert cpr.hemo.state.venous_pressure <= cpr.state.dbp + 2.0
+    assert cpr.state.map >= 5.0
+
+    # 2. Hypothermia lowers maximum paced capture rate (ventricular ERP prolongation).
+    pm = CardiacPacemaker()
+    pm.configure(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
+    normo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=37.0)
+    hypo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=28.0)
+    assert normo.captured and hypo.captured
+    assert hypo.paced_hr < normo.paced_hr - 15.0
+
+    # 3. DOO asynchronous overdrive still exposes competition VF risk, and AAI fails in severe AV block.
+    pm.configure(mode="doo", route="epicardial", rate_bpm=60.0, output_ma=15.0)
+    doo_st = pm.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, ischemia=0.8)
+    assert doo_st.async_competition is True
+    pm.configure(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0)
+    assert not pm.evaluate(intrinsic_rhythm=RhythmType.SINUS_BRADY, intrinsic_hr=40.0, hyperkalemia_block=0.85).captured
+
+    # 4. Paused set_rhythm/set_pacing syncs HR, arrest state, and SpO2 immediately without stepping.
+    paused = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=False)
+    paused.set_rhythm("VFIB")
+    assert paused.state.display_hr == 0.0
+    assert not paused.state.spo2_signal_valid
+    assert "VFIB" in paused.state.alarms
+    paused.set_rhythm("SINUS")
+    assert paused.state.display_hr > 30.0
+    assert "VFIB" not in paused.state.alarms
+
+    # 5. stop_disturbance clears dist_* telemetry immediately while paused.
+    paused.start_disturbance("stim_sustained_surgery")
+    paused.start()
+    _run(paused, 10.0, dt=0.5)
+    paused.stop()
+    assert paused.hemo.dist_hr > 0.0 or paused.hemo.dist_svr > 0.0
+    paused.stop_disturbance()
+    assert paused.hemo.dist_hr == 0.0 and paused.hemo.dist_svr == 0.0 and paused.hemo.dist_sv == 0.0

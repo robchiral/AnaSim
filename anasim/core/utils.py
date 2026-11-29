@@ -5,7 +5,6 @@ import math
 import numpy as np
 
 from anasim.core.constants import (
-    CONCENTRATION_RATIO_SATURATION,
     GAMMA_MAX,
     HILL_EPSILON,
 )
@@ -15,9 +14,8 @@ def clamp(value: float, low: float, high: float) -> float:
     # Fast path for finite interior values; NaN or inverted bounds evaluate False.
     if low < value < high:
         return value
-    # Ordered comparisons retain min/max behavior for equal or non-finite bounds.
-    if math.isnan(value):
-        return value
+    if math.isnan(value) or math.isnan(low) or math.isnan(high):
+        return float("nan")
     if low > high:
         low, high = high, low
     if value < high:
@@ -47,15 +45,18 @@ def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) ->
 
 
 def hill_function(c: float, c50: float, gamma: float) -> float:
-    """Fractional effect (c/c50)^gamma / (1 + (c/c50)^gamma), in [0, 1).
+    """Fractional effect (c/c50)^gamma / (1 + (c/c50)^gamma), in [0, 1].
 
-    Returns 0 for non-positive or non-finite inputs and caps gamma and c/c50 to avoid overflow.
+    Returns 0 for non-positive or non-finite inputs and saturates monotonically without overflow.
     """
     if not (math.isfinite(c) and math.isfinite(c50) and math.isfinite(gamma)) or c <= 0 or c50 <= 0 or gamma <= 0:
         return 0.0
     gamma = min(gamma, GAMMA_MAX)
     ratio = c / c50
-    if ratio > CONCENTRATION_RATIO_SATURATION:
-        return 1.0 - 1e-6
-    ratio_g = ratio ** gamma
+    log_rg = gamma * math.log(ratio)
+    if log_rg >= 36.0:
+        return 1.0
+    if log_rg <= -700.0:
+        return 0.0
+    ratio_g = math.exp(log_rg)
     return ratio_g / (1.0 + ratio_g + HILL_EPSILON)

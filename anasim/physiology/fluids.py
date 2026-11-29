@@ -57,7 +57,7 @@ class CrystalloidKinetics:
         # osmotic equilibration as glucose clears (Sjöstrand 2001; Sjöstrand and Hahn 2004); hypotonic
         # free water adds ADH-suppressed water diuresis above balanced crystalloid.
         dex = self.dextrose_fraction
-        k12 = 0.0956 * (eff_map / 81.3)**2.34 + k12_venous
+        k12 = 0.0956 * (eff_map / 81.3)**2.34 * flow_scale + k12_venous
         k21 = 0.0506 * flow_scale
         kb = 0.0052 * flow_scale
         raw_k10 = (

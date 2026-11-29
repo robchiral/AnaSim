@@ -506,4 +506,95 @@ def test_rotem_hemostasis_heparin_lysis_continuity_and_progressive_streaming(eng
     assert prev_mcf == 0.0
 
 
+def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(engine_factory, advance_time):
+    """Non-lytic coagulopathic/heparinized clots stay monotone without false hyperfibrinolysis;
+    crystalloid loading reversibly hemodilutes factors/platelets without double-diluting hemorrhage;
+    unheparinized factor/fibrinogen depletion prolongs ACT; stop_events clears protamine accumulators."""
+    # 1. Streaming ROTEM on low-fibrinogen/heparinized non-lytic clots never reports false lysis.
+    cm = CoagulationModel()
+    for fib, plt, fac, hep in ((0.8, 70.0, 45.0, 0.0), (1.5, 110.0, 60.0, 1.4)):
+        cm.reset()
+        cm.state.fibrinogen_g_l = fib
+        cm.state.platelets_10e9_l = plt
+        cm.state.factor_activity_pct = fac
+        cm._arterial_hep_u_ml = hep
+        r = cm.compute_rotem(drawn_at=0.0)
+        for ch_name in ("extem", "intem", "fibtem", "heptem", "aptem"):
+            ch = getattr(r, ch_name)
+            assert ch.li30_pct >= 98.0
+            prev_mcf = 0.0
+            for t in (r.started_at + 180.0, r.started_at + 600.0, r.started_at + 1500.0, r.complete_at):
+                snap = r.progress_at(t)[ch_name]
+                assert isinstance(snap, dict)
+                if snap["mcf_mm"] is not None:
+                    assert snap["mcf_mm"] >= prev_mcf - 1e-6
+                    prev_mcf = snap["mcf_mm"]
+                if snap["ml_pct"] is not None:
+                    assert snap["ml_pct"] <= 3.0
 
+    # 2. Reversible hypervolemic hemodilution (Mittermayr 2007 / Ruttmann 2002) & unheparinized ACT (Baugh 1992).
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    fib0 = eng.state.fibrinogen_g_l
+    plt0 = eng.state.platelets_10e9_l
+    act0 = eng.state.act_s
+    eng.give_fluid(1500.0)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
+    assert eng.state.fibrinogen_g_l < fib0 * 0.94
+    assert eng.state.platelets_10e9_l < plt0 * 0.94
+    assert eng.state.act_s > act0 + 1.0
+
+    # 3. Severe unheparinized factor/fibrinogen depletion prolongs celite ACT (Huyzen 1996 / Baugh 1992).
+    cm.reset()
+    cm.state.factor_activity_pct = 35.0
+    cm.state.fibrinogen_g_l = 0.7
+    cm.state.platelets_10e9_l = 60.0
+    cm.step(
+        0.0,
+        eng.pk["heparin"],
+        eng.pk["protamine"],
+        temp_c=37.0,
+        ph=7.40,
+        hematocrit=0.28,
+        baseline_hct=0.41,
+        circulation=1.0,
+        ionized_calcium_mmol_l=1.18,
+        plasma_volume_ml=3000.0,
+        blood_volume_ml=5000.0,
+    )
+    assert cm.state.act_s > 150.0
+
+    # 4. stop_events clears protamine bolus-rate reaction accumulators cleanly.
+    eng.give_drug_bolus("heparin", 15000.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.give_drug_bolus("protamine", 150.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.start_protamine_reaction()
+    eng.stop_events()
+    assert eng.coagulation.state.protamine_svr_factor == 1.0
+    assert eng.coagulation.state.protamine_pvr_factor == 1.0
+    assert eng.coagulation._pending_bolus_vaso_ug_ml == 0.0
+    assert not eng.coagulation.reaction_active
+
+    # 5. Hypervolemic record_hemodilution / record_transfusion / stop_extracorporeal conserve mass.
+    cm.reset()
+    cm.step(
+        0.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.41, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
+    )
+    cm.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.35, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=4000.0, blood_volume_ml=6000.0,
+    )
+    mass_before = cm.state.fibrinogen_g_l * 4.0
+    cm.record_hemodilution(4000.0, 5000.0, 6000.0, 7000.0)
+    cm.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.30, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=5000.0, blood_volume_ml=7000.0,
+    )
+    assert cm.state.fibrinogen_g_l * 5.0 == pytest.approx(mass_before, rel=1e-4)

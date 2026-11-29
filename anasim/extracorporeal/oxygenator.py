@@ -178,9 +178,11 @@ class MembraneOxygenator:
         d_o2 = _D_O2_PER_M2 * area_stage * flow_boundary
         gas_cap = qs_stage * _SWEEP_GAS_CAP_PER_L_MMHG
         k_co2 = (d_co2 * gas_cap) / (d_co2 + gas_cap)
-        pg_co2_in = clamp01(sweep_fco2) * _ATM_DRY_MMHG
+        fco2 = clamp01(sweep_fco2)
+        fio2 = min(clamp01(sweep_fio2), max(0.0, 1.0 - fco2))
+        pg_co2_in = fco2 * _ATM_DRY_MMHG
         sweep_total_stpd = qs_stage * _SWEEP_STPD_PER_L
-        sweep_o2_in_stpd = sweep_total_stpd * clamp01(sweep_fio2)
+        sweep_o2_in_stpd = sweep_total_stpd * fio2
 
         pco2_37 = max(1.0, pco2_guess)
         ph_37 = clamp(ph_guess, 6.2, 8.2)

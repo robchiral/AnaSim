@@ -425,12 +425,14 @@ class RespiratoryModel:
         *,
         circulation: float = 1.0,
         pulmonary_flow: float | None = None,
+        dt: float | None = None,
     ) -> None:
         """Apply fluid charge and carbon transfers before gas exchange."""
         fluids = self.fluids
         if fluids is None:
             return
-        venous_only = circulation <= 0.02
+        circ = clamp01(circulation)
+        venous_only = circ <= 0.0
         no_pulm_flow = not venous_only and pulmonary_flow is not None and pulmonary_flow <= 0.0
         transport = self.gas_transport
         old_volumes = transport.volumes
@@ -556,10 +558,16 @@ class RespiratoryModel:
             transport.oxygen = [amt / v for amt, v in zip(old_o2_amounts, transport.volumes, strict=True)]
         prev_oxygen_hb = self._oxygen_hb
         hb_o2 = hb * (1.0 - self._methb_fraction)
-        hb_art_o2 = hb * (1.0 - self._arterial_methb_fraction)
         self._oxygen_hb = hb_o2
         if not venous_only:
-            if abs(prev_oxygen_hb - self._arterial_hb_o2) > 1e-6 and v2 > 0.0:
+            art_mix = (
+                1.0
+                if (circ >= 0.99 or dt is None)
+                else (0.0 if dt <= 0.0 else -math.expm1(-dt * circ / 20.0))
+            )
+            next_art_hb = self._arterial_hb + (hb - self._arterial_hb) * art_mix
+            hb_art_o2 = next_art_hb * (1.0 - self._arterial_methb_fraction)
+            if abs(hb_art_o2 - self._arterial_hb_o2) > 1e-6 and v2 > 0.0:
                 eff_art_hb = self._arterial_hb_o2 * art_o2_scale * (old_volumes[1] / v1) if v1 > 0.0 else self._arterial_hb_o2
                 po2_1, sat_1 = self._po2_and_sat_from_content(
                     transport.oxygen[1], eff_art_hb, self._blood_p50[1],
@@ -589,7 +597,7 @@ class RespiratoryModel:
                 if v0 > 0.0:
                     transport.oxygen[0] -= shift_0 / v0
                 transport.oxygen[2] += shift_0 / v2
-            self._arterial_hb = hb
+            self._arterial_hb = next_art_hb
             self._arterial_hb_o2 = hb_art_o2
             if not no_pulm_flow:
                 self._pulm_hb = hb_o2
@@ -664,6 +672,30 @@ class RespiratoryModel:
                 break
         self._rebalance_base_above_floor(venous_only=venous_only, exclude_pulmonary=no_pulm_flow)
         fluids.blood_base_meq_l = transport.blood_amount(transport.base) / transport.blood_volume
+
+    def sync_fluid_balance_now(
+        self,
+        hb: float,
+        hct: float,
+        blood_volume_ml: float,
+        *,
+        circulation: float = 1.0,
+        pulmonary_flow: float | None = None,
+    ) -> None:
+        """Apply immediate fluid-balance acid-base/Hb dilution and publish blood gases without stepping lung gas."""
+        self.update_fluid_balance(
+            hb,
+            hct,
+            blood_volume_ml,
+            circulation=circulation,
+            pulmonary_flow=pulmonary_flow,
+            dt=0.0,
+        )
+        circ = clamp01(circulation)
+        if circ > 0.0:
+            self._resolve_blood_pool(1, self._arterial_hb_o2)
+        self._resolve_blood_pool(2, self._oxygen_hb)
+        self._publish_blood_gases()
 
     @staticmethod
     def _composition(hb: float, hct: float, plasma: PlasmaBuffers, interstitial: PlasmaBuffers) -> tuple[float, ...]:
@@ -1428,7 +1460,13 @@ class RespiratoryModel:
         if lung_volume_l is None or dt <= 0.0:
             return 0.0, remaining
         patency = clamp01(airway_patency)
-        patency_gate = 1.0 if patency >= 0.05 else -math.expm1(-dt * (patency / 0.05))
+        if patency >= 0.10:
+            patency_gate = 1.0
+        elif patency <= 0.0:
+            patency_gate = 0.0
+        else:
+            tau_patency = 0.10 * (0.10 / patency - 1.0)
+            patency_gate = -math.expm1(-dt / tau_patency)
         exch = self._exchangeable_frc_fraction
         base_frc = self.frc if frc_l is None else frc_l
         volume_change = (lung_volume_l - base_frc) * patency_gate
@@ -1570,7 +1608,7 @@ class RespiratoryModel:
             else:
                 sub_target_vol = (
                     start_frc + (lung_volume_l - start_frc) * (i + 1) / count
-                    if lung_volume_l is not None and patency >= 0.05
+                    if lung_volume_l is not None and patency >= 0.10
                     else lung_volume_l
                 )
                 terms = self.passive_exchange_terms(
@@ -1594,6 +1632,69 @@ class RespiratoryModel:
                 sub_dt,
             )
         return (sim_lung_n2 - initial_n2_l) * 60.0 / dt
+
+    def _reconcile_functional_hb_pool(
+        self,
+        idx: int,
+        pool_hb_o2: float,
+        pool_methb: float,
+        solubility: float,
+    ) -> None:
+        """Update pool O2 content at fixed dissolved PO2 when functional Hb changes (MetHb or Hb rescale).
+
+        Oxidizing ferrous HbO2 to ferric MetHb destroys O2-binding capacity without releasing
+        dissolved O2 gas into plasma; conversely, reducing MetHb restores binding capacity
+        without stripping dissolved arterial PO2 into hypoxic collapse.
+        """
+        if self.fluids is not None:
+            pool_dpg = (
+                self.fluids.arterial_rbc_23dpg_fraction if idx == 1 else self.fluids.rbc_23dpg_fraction
+            )
+        else:
+            pool_dpg = 1.0
+        p50 = self._acid_base_p50(
+            self._blood_ph[idx],
+            self._blood_pressures[idx],
+            methb_fraction=pool_methb,
+            dpg_fraction=pool_dpg,
+        )
+        po2 = self._blood_po2[idx]
+        sat = _blood_saturation_at_p50(po2, p50)
+        self._blood_p50[idx] = p50
+        self._blood_saturations[idx] = sat
+        self.gas_transport.oxygen[idx] = _O2_PER_HB * pool_hb_o2 * sat + solubility * po2
+
+    def sync_methemoglobin(
+        self,
+        methb_fraction: float,
+        arterial_methb_fraction: float | None = None,
+        *,
+        hb_g_dl: float | None = None,
+        cardiac_output: float = 5.0,
+        pulmonary_flow: float | None = None,
+        force_all_pools: bool = False,
+    ) -> None:
+        """Synchronize methemoglobin fraction and functional blood O2 content immediately (including paused)."""
+        methb = clamp(float(methb_fraction), 0.0, 0.85)
+        art_methb = methb if arterial_methb_fraction is None else clamp(float(arterial_methb_fraction), 0.0, 0.85)
+        self._methb_fraction = methb
+        self._arterial_methb_fraction = art_methb
+        hb = self.baseline_hb if hb_g_dl is None else float(hb_g_dl)
+        pulm_co = cardiac_output if pulmonary_flow is None else max(0.0, pulmonary_flow)
+        hb_o2 = hb * (1.0 - methb)
+        art_hb = hb if (force_all_pools or cardiac_output > 0.0) else self._arterial_hb
+        hb_art_o2 = art_hb * (1.0 - art_methb)
+        sol = self._o2_solubility_now
+        if force_all_pools or (cardiac_output > 0.0 and pulm_co > 0.0):
+            self._reconcile_functional_hb_pool(0, hb_o2, methb, sol)
+            self._pulm_hb = hb_o2
+        if force_all_pools or cardiac_output > 0.0:
+            self._reconcile_functional_hb_pool(1, hb_art_o2, art_methb, sol)
+            self._arterial_hb = art_hb
+            self._arterial_hb_o2 = hb_art_o2
+        self._reconcile_functional_hb_pool(2, hb_o2, methb, sol)
+        self._oxygen_hb = hb_o2
+        self._publish_blood_gases()
 
     def step(self, dt: float, ce_prop: float, ce_remi: float, mech_vent_mv: float = 0.0,
              fio2: float = 0.21, ce_roc: float = 0.0, mac_sevo: float = 0.0,
@@ -1706,58 +1807,30 @@ class RespiratoryModel:
         self._methb_fraction = methb
         self._arterial_methb_fraction = art_methb
         hb_o2 = hb * (1.0 - methb)
-        hb_art_o2 = hb * (1.0 - art_methb)
+        art_hb = hb if self.fluids is None else self._arterial_hb
+        hb_art_o2 = art_hb * (1.0 - art_methb)
         old_o2_solubility = self._o2_solubility_now
         new_solubility = self._temperature_o2_solubility(temp_c)
         old_hb, old_hct = self._chemistry_composition
         standalone_hb_changed = self.fluids is None and abs(hb - old_hb) > 1e-6 * old_hb
         if cardiac_output > 0.0:
-            if standalone_hb_changed:
-                # Standalone callers changing total Hb rescale pool O2 content at fixed PO2/sat.
-                transport.oxygen = [
-                    _O2_PER_HB * (hb_art_o2 if idx == 1 else hb_o2) * saturation + old_o2_solubility * po2
-                    for idx, (po2, saturation) in enumerate(zip(self._blood_po2, self._blood_saturations, strict=True))
-                ]
+            if standalone_hb_changed or abs(hb_o2 - self._oxygen_hb) > 1e-12 or abs(hb_art_o2 - self._arterial_hb_o2) > 1e-12:
+                if standalone_hb_changed or pulm_co > 0.0:
+                    self._reconcile_functional_hb_pool(0, hb_o2, methb, old_o2_solubility)
+                    self._pulm_hb = hb_o2
+                self._reconcile_functional_hb_pool(1, hb_art_o2, art_methb, old_o2_solubility)
+                self._reconcile_functional_hb_pool(2, hb_o2, methb, old_o2_solubility)
                 self._oxygen_hb = hb_o2
-                self._pulm_hb = hb_o2
-                self._arterial_hb = hb
+                self._arterial_hb = art_hb
                 self._arterial_hb_o2 = hb_art_o2
-            elif hb_o2 != self._oxygen_hb or hb_art_o2 != self._arterial_hb_o2:
-                # MetHb oxidation/reduction changes functional O2-binding capacity without
-                # fabricating or destroying total blood O2 molecules; conserve transport.oxygen
-                # and re-solve PO2/saturation against the updated functional hemoglobin.
-                self._oxygen_hb = hb_o2
-                self._pulm_hb = hb_o2
+            elif self.fluids is None:
                 self._arterial_hb = hb
-                self._arterial_hb_o2 = hb_art_o2
-                for idx in range(3):
-                    pool_hb_o2 = hb_art_o2 if idx == 1 else hb_o2
-                    self._blood_po2[idx], self._blood_saturations[idx] = self._po2_and_sat_from_content(
-                        transport.oxygen[idx],
-                        pool_hb_o2,
-                        self._blood_p50[idx],
-                        self._blood_po2[idx],
-                        old_o2_solubility,
-                    )
-            else:
-                self._arterial_hb = hb
-        elif hb_o2 != self._oxygen_hb:
+        elif standalone_hb_changed or abs(hb_o2 - self._oxygen_hb) > 1e-12:
             if standalone_hb_changed:
-                for idx in (0, 2):
-                    transport.oxygen[idx] = (
-                        _O2_PER_HB * hb_o2 * self._blood_saturations[idx] + old_o2_solubility * self._blood_po2[idx]
-                    )
-            else:
-                for idx in (0, 2):
-                    self._blood_po2[idx], self._blood_saturations[idx] = self._po2_and_sat_from_content(
-                        transport.oxygen[idx],
-                        hb_o2,
-                        self._blood_p50[idx],
-                        self._blood_po2[idx],
-                        old_o2_solubility,
-                    )
+                self._reconcile_functional_hb_pool(0, hb_o2, methb, old_o2_solubility)
+                self._pulm_hb = hb_o2
+            self._reconcile_functional_hb_pool(2, hb_o2, methb, old_o2_solubility)
             self._oxygen_hb = hb_o2
-            self._pulm_hb = hb_o2
         # Fluid kinetics move Hb slightly every step; rebuild buffering for measurable changes.
         if abs(hb - old_hb) > 1e-6 * old_hb or abs(hct - old_hct) > 1e-6 * old_hct:
             if self.fluids is None:
@@ -1794,7 +1867,7 @@ class RespiratoryModel:
         for substep_idx in range(count):
             sub_lung_vol = (
                 start_frc + (lung_volume_l - start_frc) * (substep_idx + 1) / count
-                if count > 1 and lung_volume_l is not None and airway_patency >= 0.05
+                if count > 1 and lung_volume_l is not None and airway_patency >= 0.10
                 else lung_volume_l
             )
             step_old_pco2_scale = old_pco2_scale if substep_idx == 0 else pco2_scale
@@ -2166,10 +2239,11 @@ class RespiratoryModel:
                 if pulmonary_flow is None
                 else min(max(0.0, cardiac_output), pulm_co) * sub_dt / 120.0
             )
+            pulm_hb_o2 = self._pulm_hb if pulm_co <= 0.0 else hb_o2
             capillary_co2, capillary_o2 = self._equilibrate_lung(
                 carbon - ventilation * old_co2_in_vivo / 2.0 - n2o_co2_loss_l,
                 max(0.0, oxygen + inspired_o2_l - explicit_washout_o2),
-                hb_o2, gas_capacity + ventilation / 2.0, self.aa_grad_base,
+                pulm_hb_o2, gas_capacity + ventilation / 2.0, self.aa_grad_base,
                 carbon_plan, oxygen_plan, max(0.0, cardiac_output) * sub_dt / 120.0,
                 co2_gas_capacity=(gas_capacity + ventilation / 2.0) * pco2_scale,
                 pulmonary_flow=pulm_half_arg,
@@ -2191,7 +2265,7 @@ class RespiratoryModel:
                 art_o2_delta=art_o2_delta,
             )
             if cardiac_output > 0.0:
-                self._resolve_blood_pool(1, hb_art_o2)
+                self._resolve_blood_pool(1, self._arterial_hb_o2)
             else:
                 # Arterial blood stays isolated during zero-flow arrest; only update
                 # its in-vivo O2 dissociation if temperature shifted anaerobically.

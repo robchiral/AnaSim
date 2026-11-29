@@ -44,7 +44,10 @@ class DisturbanceProfileSpec:
 
     def tonic_svr(self, elapsed_s: float, tpr_wood: float) -> float:
         """Unblocked vasoconstriction (Wood units) `elapsed_s` into the profile."""
-        progress = -math.expm1(-elapsed_s / self.tonic_onset_s) if self.tonic_onset_s > 0.0 else 1.0
+        elapsed = max(0.0, float(elapsed_s))
+        if elapsed <= 0.0 and self.tonic_onset_s > 0.0:
+            return 0.0
+        progress = -math.expm1(-elapsed / self.tonic_onset_s) if self.tonic_onset_s > 0.0 else 1.0
         return self.tonic_svr_fraction * tpr_wood * progress
 
 

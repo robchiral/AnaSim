@@ -25,9 +25,9 @@ METHEMOGLOBIN_AGENTS = ("benzocaine", "prilocaine", "lidocaine")
 # Calibrated so severity=1.0 produces ~34% peak MetHb in ~15-20 min for benzocaine
 # and ~26% peak MetHb over ~30-40 min for prilocaine (Guay 2009).
 _AGENT_PARAMS: dict[str, tuple[float, float, float]] = {
-    "benzocaine": (0.46, 1800.0, 0.090),
-    "prilocaine": (0.34, 3600.0, 0.045),
-    "lidocaine": (0.14, 2400.0, 0.040),
+    "benzocaine": (0.40, 720.0, 0.115),
+    "prilocaine": (0.30, 1500.0, 0.055),
+    "lidocaine": (0.14, 1800.0, 0.040),
 }
 
 # Endogenous NADH-cytochrome b5 reductase reduction rate (t1/2 ~9.5 h -> resolves
@@ -102,8 +102,11 @@ class MethemoglobinModel:
         *,
         severity: float = 1.0,
         initial_fraction: float | None = None,
+        circulation: float | None = None,
     ) -> None:
         """Expose patient to a methemoglobinemia-inducing local anesthetic."""
+        if circulation is not None:
+            self.sync_circulation(circulation)
         agent_norm = str(agent).strip().lower()
         if agent_norm not in _AGENT_PARAMS:
             raise ValueError(
@@ -122,9 +125,11 @@ class MethemoglobinModel:
         else:
             # Add mucosal/systemic oxidizer depot; onset builds rapidly over 10-25 min.
             self.oxidizer_load = clamp(self.oxidizer_load + base_load * sev, 0.0, 1.8)
-            # Immediate small mucosal absorption seed for topical benzocaine spray.
-            if agent_norm == "benzocaine":
-                self.methb_fraction = clamp(self.methb_fraction + 0.04 * sev, 0.0, 0.85)
+            # Immediate small mucosal absorption seed for topical benzocaine spray (perfusing only).
+            if agent_norm == "benzocaine" and self._circulation > 0.0:
+                self.methb_fraction = clamp(
+                    self.methb_fraction + 0.04 * sev * self._circulation, 0.0, 0.85,
+                )
                 if self._circulation >= 0.99:
                     self._arterial_methb = self.methb_fraction
 

@@ -90,12 +90,19 @@ def normalize_rate_unit(unit: str) -> str:
     return _RATE_UNIT_ALIASES.get(u, u)
 
 
+def _is_known_rate_unit(unit: str) -> bool:
+    base = unit.replace("/kg/", "/") if "/kg/" in unit else unit
+    return base in _RATE_TO_CANONICAL
+
+
 def convert_rate(
     value: float, from_unit: str, to_unit: str, *, weight_kg: float | None = None,
 ) -> float:
     """Convert rate units using patient weight for per-kg rates."""
     from_norm = normalize_rate_unit(from_unit)
     to_norm = normalize_rate_unit(to_unit)
+    if not _is_known_rate_unit(from_norm) or not _is_known_rate_unit(to_norm):
+        raise ValueError(f"Unsupported rate conversion: '{from_unit}' -> '{to_unit}'")
     if from_norm == to_norm:
         return value
     if "/kg/" in from_norm or "/kg/" in to_norm:

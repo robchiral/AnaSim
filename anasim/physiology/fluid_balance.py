@@ -892,8 +892,11 @@ class FluidBalance:
                 self.acetate_unmixed_mmol = 0.0
         if self.acetate_mmol > 0.0 and self.ecf_l > 0.0:
             # Davies 2011; Weinberg 2018: rapid aerobic acetate clearance (~300 mmol/h healthy
-            # capacity, 60% extrahepatic/muscle preserved in hepatic impairment and moderate shock).
-            extrahepatic_oxy = clamp01(oxy / 0.15)
+            # capacity, 60% extrahepatic/muscle preserved in hepatic impairment). In profound
+            # canine hemorrhagic shock (MAP 30 mmHg; Kveim and Nesbakken 1979), steady-state
+            # plasma acetate rises markedly under constant loading, indicating reduced effective
+            # clearance capacity at very low O2 delivery while net oxidation still outpaces lactate.
+            extrahepatic_oxy = oxy ** 0.55 if oxy > 0.0 else 0.0
             acet_vmax = (
                 5.0 * (self.lean_mass_kg / 70.0)
                 * (0.60 * extrahepatic_oxy + 0.40 * max(0.0, hepatic_function) * oxy)
@@ -969,17 +972,27 @@ class FluidBalance:
             potassium = min(self.amounts["potassium"], urine * 25.0 * (conc_k / 4.0) ** 2)
             # Exogenous MgSO4 clears electroneutrally with SO4^2- in _step_magnesium;
             # keep urine SID balance anchored to resting Mg so MgSO4 does not shift base_meq.
+            # If Mg-free dilution brings total [Mg2+] below resting while exogenous MgSO4 remains,
+            # clear its proportional share electroneutrally rather than trapping _mgso4_ecf_mmol.
             magnesium = min(self.amounts["magnesium"], urine * min(conc_mg, _MAGNESIUM_RESTING))
+            if self._mgso4_ecf_mmol > 0.0 and self.amounts["magnesium"] > 0.0:
+                so4_urine_mg = min(
+                    self._mgso4_ecf_mmol,
+                    magnesium * clamp01(self._mgso4_ecf_mmol / self.amounts["magnesium"]),
+                )
+            else:
+                so4_urine_mg = 0.0
             calcium = min(self.amounts["calcium"], urine * 0.5)
             phosphate = min(self.amounts["phosphate"], urine * conc_pi)
         else:
-            conc_na = conc_cl = max_na = potassium = magnesium = calcium = phosphate = 0.0
-        non_na_cations = potassium + 2.0 * (calcium + magnesium)
+            conc_na = conc_cl = max_na = potassium = magnesium = so4_urine_mg = calcium = phosphate = 0.0
+        non_na_cations = potassium + 2.0 * (calcium + max(0.0, magnesium - so4_urine_mg))
         net_acid = max(-max_na - non_na_cations, net_acid)
         compensation = net_acid - basal * capacity * minutes
         self.renal_base_meq += compensation
         self.net_acid_excretion_mmol += net_acid
         self.fixed_acid_mmol += basal * minutes
+        hypo_conserve = clamp01((138.0 - conc_na) / 6.0) if urine > 0.0 else 0.0
         gluconate_urine = 0.0
         if self.gluconate_mmol > 0.0 and urine > 0.0 and ecf_before > 0.0 and minutes > 0.0:
             gluc_rf = renal_function if renal_clearance_factor is None else max(0.0, renal_clearance_factor)
@@ -990,7 +1003,12 @@ class FluidBalance:
             )
             if cl_gluc_ren > 0.0:
                 prev_gluc = self.gluconate_mmol
-                gluconate_urine = prev_gluc * -math.expm1(-(cl_gluc_ren / ecf_before) * minutes)
+                raw_gluc_urine = prev_gluc * -math.expm1(-(cl_gluc_ren / ecf_before) * minutes)
+                # Respect renal medullary concentrating limit (~1200 mOsm/L total urine osmolarity)
+                # and ADH-suppressed dilute urine during hyponatremia so obligate gluconate does
+                # not force supraphysiologic urine osmolarity or waste sodium.
+                max_gluc_conc = 350.0 * (1.0 - 0.70 * hypo_conserve)
+                gluconate_urine = min(raw_gluc_urine, urine * max_gluc_conc)
                 self.gluconate_mmol = max(0.0, prev_gluc - gluconate_urine)
                 if self.gluconate_mmol < 1e-9:
                     self.gluconate_mmol = 0.0
@@ -1006,7 +1024,6 @@ class FluidBalance:
         # excretes dilute electrolyte-free water instead of wasting sodium.
         # Unmetabolized gluconate leaves as an obligate strong anion in urine,
         # displacing urinary Cl- first so renal gluconate loss adds zero base.
-        hypo_conserve = clamp01((138.0 - conc_na) / 6.0) if urine > 0.0 else 0.0
         salt_scale = 1.0 - 0.85 * hypo_conserve
         natriuresis_share = (
             clamp01((ecf_before - self.initial_ecf_l) / 1.5) * (1.0 - hypo_conserve)
@@ -1037,6 +1054,8 @@ class FluidBalance:
                             ("calcium", calcium), ("magnesium", magnesium),
                             ("phosphate", phosphate)):
             self.amounts[ion] -= amount
+        if so4_urine_mg > 0.0:
+            self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol - so4_urine_mg)
         if self._lysed_k_mmol > 0.0 and potassium > 0.0:
             basal_k_urine = urine * 25.0
             self._lysed_k_mmol = max(0.0, self._lysed_k_mmol - max(0.0, potassium - basal_k_urine))
@@ -1064,7 +1083,8 @@ class FluidBalance:
         self._lysed_k_mmol = min(self._lysed_k_mmol, 0.5 * self.cell_k_mmol)
 
         total = self.cell_k_mmol + self.amounts["potassium"]
-        beta = 0.20 * epinephrine**2 / (epinephrine**2 + 0.6**2) if epinephrine > 0.0 else 0.0
+        atp_gate = clamp01(oxygen_supply / 0.25)
+        beta = (0.20 * epinephrine**2 / (epinephrine**2 + 0.6**2) if epinephrine > 0.0 else 0.0) * atp_gate
         sux_ce = max(0.0, succinylcholine_ce)
         if sux_ce > 0.0 or self._sux_k_efflux_mmol > 0.0:
             # Martyn and Richtsfeld 2006: depolarizing nicotinic K+ efflux rises +0.5 mEq/L, peaking at 2-5 min
@@ -1098,6 +1118,10 @@ class FluidBalance:
             organic_meq_l = max(0.0, lactate_acid_meq_l)
             if self.ecf_l > 0.0 and (self.acetate_mmol > 0.0 or self.gluconate_mmol > 0.0):
                 organic_meq_l += (self.acetate_mmol + self.gluconate_mmol) / self.ecf_l
+            if self.d_lactate_mmol > 0.0 and self.lactate_volume_l > 0.0:
+                organic_meq_l += self.d_lactate_mmol / self.lactate_volume_l
+            if self.citrate_mmol > 0.0 and self.citrate_volume_l > 0.0:
+                organic_meq_l += 3.0 * self.citrate_mmol / self.citrate_volume_l
             non_lac_hco3 = curr_hco3 + organic_meq_l
             non_lac_ph = plasma_ph(max(1e-6, non_lac_hco3), eff_paco2)
             organic_drop = clamp(non_lac_ph - ph, 0.0, metab_drop)
@@ -1123,8 +1147,8 @@ class FluidBalance:
         )
         # Insulin-mediated Na+/K+-ATPase shift (DeFronzo 1980; Alvestrand 1984;
         # Allon and Copkney 1990; Chothia 2014): plasma ΔK (mmol/L) is largely
-        # independent of baseline K+ and preserved in uremia.
-        ins_shift_mmol = max(0.0, insulin_k_uptake) * self.ecf_l
+        # independent of baseline K+ and preserved in uremia, but requires aerobic ATP.
+        ins_shift_mmol = max(0.0, insulin_k_uptake) * self.ecf_l * atp_gate
         target_k = max(min(base_target_k, 1.8 * self.ecf_l), base_target_k - ins_shift_mmol)
         moved = (self.amounts["potassium"] - target_k) * -math.expm1(-minutes / 5.0)
         if moved > 0.0:
@@ -1189,17 +1213,23 @@ class FluidBalance:
     def give_calcium_chloride(
         self, mmol: float, circulation: float | None = None, *, bolus_push_s: float = 0.0,
     ) -> None:
+        if mmol <= 0.0:
+            return
         circ = self._circulation if circulation is None else clamp01(circulation)
-        if circ >= 1.0 and bolus_push_s <= 0.0:
+        push_s = max(0.0, float(bolus_push_s))
+        if circ >= 1.0 and push_s <= 0.0:
             self._deliver_calcium(mmol)
             return
-        # Deliver an initial central pass smoothly scaled by circulation squared
-        # (zero at arrest, 40% at full flow) and push the remainder over bolus_push_s.
-        immediate = 0.40 * (circ * circ) * mmol
+        # Smooth immediate central pass (100% when push_s == 0, tapering continuously
+        # toward 40% for slower pushes) scaled by circulation squared (zero in arrest).
+        push_frac = 0.40 + 0.60 * math.exp(-push_s / 5.0)
+        immediate = push_frac * (circ * circ) * mmol
         if immediate > 0.0:
             self._deliver_calcium(immediate)
         added = mmol - immediate
-        tau = max(5.0, bolus_push_s)
+        if added <= 1e-12:
+            return
+        tau = max(5.0, push_s)
         prev = self.pending_calcium_mmol
         if prev + added > 0.0:
             self._ca_push_tau_s = (prev * self._ca_push_tau_s + added * tau) / (prev + added)
@@ -1231,25 +1261,24 @@ class FluidBalance:
         excess_ecf = max(0.0, self.amounts["magnesium"] - resting_amount)
         if excess_ecf <= 0.0 and self.magnesium_peripheral_mmol <= 0.0:
             return
-        # 2-compartment equilibration between ECF and peripheral tissue/bone store
-        # (Vdss ~0.37-0.44 L/kg; Lu and Nightingale 2000; Du 2019).
+        # 2-compartment equilibration of exogenous MgSO4 between ECF and peripheral tissue/bone
+        # store (Vdss ~0.37-0.44 L/kg; Lu and Nightingale 2000; Du 2019). Restricting peripheral
+        # sequestration to electroneutral MgSO4 preserves exact ECF Stewart charge balance for
+        # non-SO4 crystalloid Mg2+ (e.g. Plasma-Lyte), which clears renally paired with 2 Cl-.
         peri_vol = 0.85 * self.ecf_l
-        if peri_vol > 0.0 and self.ecf_l > 0.0:
-            total_excess = excess_ecf + self.magnesium_peripheral_mmol
-            target_ecf = total_excess * self.ecf_l / (self.ecf_l + peri_vol)
-            transfer = (excess_ecf - target_ecf) * -math.expm1(-_MAGNESIUM_PERI_EXCHANGE_PER_MIN * minutes)
-            transfer = clamp(transfer, -self.magnesium_peripheral_mmol, excess_ecf)
-            if transfer > 0.0 and excess_ecf > 0.0:
-                so4_transfer = min(self._mgso4_ecf_mmol, transfer * clamp01(self._mgso4_ecf_mmol / excess_ecf))
-                self._mgso4_ecf_mmol -= so4_transfer
-                self._mgso4_peri_mmol += so4_transfer
-            elif transfer < 0.0 and self.magnesium_peripheral_mmol > 0.0:
-                so4_return = min(
-                    self._mgso4_peri_mmol,
-                    (-transfer) * clamp01(self._mgso4_peri_mmol / self.magnesium_peripheral_mmol),
-                )
-                self._mgso4_peri_mmol -= so4_return
-                self._mgso4_ecf_mmol += so4_return
+        so4_excess_ecf = min(excess_ecf, max(0.0, self._mgso4_ecf_mmol))
+        if peri_vol > 0.0 and self.ecf_l > 0.0 and (so4_excess_ecf > 0.0 or self.magnesium_peripheral_mmol > 0.0):
+            total_so4_excess = so4_excess_ecf + self.magnesium_peripheral_mmol
+            target_ecf = total_so4_excess * self.ecf_l / (self.ecf_l + peri_vol)
+            transfer = (so4_excess_ecf - target_ecf) * -math.expm1(-_MAGNESIUM_PERI_EXCHANGE_PER_MIN * minutes)
+            transfer = clamp(transfer, -self.magnesium_peripheral_mmol, so4_excess_ecf)
+            if transfer > 0.0:
+                self._mgso4_ecf_mmol = max(0.0, self._mgso4_ecf_mmol - transfer)
+                self._mgso4_peri_mmol += transfer
+            elif transfer < 0.0:
+                ret = min(self._mgso4_peri_mmol, -transfer)
+                self._mgso4_peri_mmol = max(0.0, self._mgso4_peri_mmol - ret)
+                self._mgso4_ecf_mmol += ret
             self.amounts["magnesium"] -= transfer
             self.magnesium_peripheral_mmol += transfer
             excess_ecf = max(0.0, self.amounts["magnesium"] - resting_amount)
@@ -1281,14 +1310,18 @@ class FluidBalance:
         if mmol <= 0.0:
             return
         circ = self._circulation if circulation is None else clamp01(circulation)
-        if circ >= 1.0 and bolus_push_s <= 0.0:
+        push_s = max(0.0, float(bolus_push_s))
+        if circ >= 1.0 and push_s <= 0.0:
             self._deliver_magnesium(mmol)
             return
-        immediate = 0.25 * (circ * circ) * mmol if bolus_push_s <= 10.0 else 0.0
+        push_frac = math.exp(-push_s / 6.0)
+        immediate = push_frac * (circ * circ) * mmol
         if immediate > 0.0:
             self._deliver_magnesium(immediate)
         added = mmol - immediate
-        tau = max(5.0, bolus_push_s)
+        if added <= 1e-12:
+            return
+        tau = max(5.0, push_s)
         prev = self.pending_magnesium_mmol
         if prev + added > 0.0:
             self._mg_push_tau_s = (prev * self._mg_push_tau_s + added * tau) / (prev + added)

@@ -298,6 +298,14 @@ class CompressionClock:
     def stop(self) -> None:
         self.active = False
 
+    def sample(self, rhythm_type: RhythmType) -> CardiacCycleSample:
+        """Return the current compression phase without advancing time."""
+        return CardiacCycleSample(
+            phase=self._elapsed_s / self.period_s, beat_started=False, rr_interval_s=self.period_s,
+            mean_rr_s=self.period_s, stroke_fraction=1.0, measured_hr=self.rate, display_hr=self.rate,
+            organized=True, rhythm_type=rhythm_type,
+        )
+
     def step(self, dt: float, rhythm_type: RhythmType, *, rate: float | None = None) -> CardiacCycleSample:
         if rate is not None:
             self.set_rate(rate)

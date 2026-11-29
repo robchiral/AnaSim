@@ -20,8 +20,9 @@ export class SettingsEditor {
     for (const field of fields) {
       if (field.type === "number") {
         field.required = true;
-        // Model-derived settings need not lie on the spinner's original step grid.
-        field.step = "any";
+        // Model-derived settings need not lie on the spinner's original step grid,
+        // unless the field explicitly enforces integer steps (e.g. French cannula size).
+        if (field.dataset?.integerStep !== "true") field.step = "any";
       }
       field.addEventListener("input", () => {
         this.dirty = true;

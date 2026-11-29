@@ -10,7 +10,7 @@ from anasim.core.action_log import (
     ACTION_TCI_TARGET,
 )
 from anasim.core.monitors import display_int
-from anasim.core.state import AirwayType
+from anasim.core.projection import assisted_positive_pressure, circuit_connected
 
 from .base import (
     CaseEvent,
@@ -82,10 +82,9 @@ def _lipid_infusion_started(engine) -> bool:
 
 
 def _airway_supported(engine) -> bool:
-    s = engine.state
-    if s.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA) and not s.esophageal_intubation:
-        return engine.vent.is_on or engine.bag_mask_active
-    return s.airway_mode == AirwayType.MASK and (engine.bag_mask_active or engine.vent.is_on)
+    if engine.state.esophageal_intubation:
+        return False
+    return circuit_connected(engine) and assisted_positive_pressure(engine)
 
 
 def _contraindicated_drugs_avoided(engine) -> bool:
@@ -118,7 +117,7 @@ def create_last_crisis() -> Scenario:
         missing = []
         if not _benzodiazepine_given(engine):
             missing.append("Give midazolam IV to treat LAST seizures")
-        if engine.state.airway_mode == AirwayType.NONE:
+        if not circuit_connected(engine):
             missing.append("Connect Facemask or airway")
         o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
         if not o2_ok:
@@ -168,7 +167,7 @@ def create_last_crisis() -> Scenario:
         bolus_ml = int(display_int(_lipid_bolus_target_ml(engine)))
         rate_ml_min = _lipid_infusion_target_ml_min(engine)
         return (
-            f"Under Drugs (Rescue and antidotes), give a <b>20% lipid emulsion {bolus_ml} mL bolus</b> "
+            f"Under Drugs (Reversal and rescue antidotes), give a <b>20% lipid emulsion {bolus_ml} mL bolus</b> "
             f"and start an infusion near <b>{rate_ml_min:g} mL/min</b> "
             "(≥ 70 kg: 100 mL bolus then 200-250 mL over 15-20 min; < 70 kg: 1.5 mL/kg then 0.25 mL/kg/min).<br><br>"
             "<i>Avoid vasopressin, calcium channel blockers, beta-blockers, local anesthetics (lidocaine), "

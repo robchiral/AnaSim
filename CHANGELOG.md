@@ -6,8 +6,8 @@
   with progressive temograms and milestone readouts.
 - Added Plasma-Lyte A / 148 balanced crystalloid with acetate and gluconate
   kinetics for intravenous and CPB use.
-- Added neostigmine butyrylcholinesterase inhibition and Phase I
-  succinylcholine prolongation, including renal retention effects.
+- Added neostigmine-succinylcholine interactions, including Phase I
+  prolongation, uremic cholinesterase scaling, and Phase II antagonism.
 - Updated extracorporeal volatile transfer for microporous versus PMP
   oxygenators and peripheral VA-ECMO aortic watershed partitioning.
 - Removed the runtime `scipy` dependency by replacing its matrix exponential,
@@ -111,19 +111,23 @@
 - Added CPB sweep CO₂ control and temperature-corrected pH-stat blood gas
   reporting during hypothermic bypass.
 - Added dedicated arrest and lethal-rhythm alarms (`Asystole`, `VFIB`, `VTACH`,
-  `Arrest`) and core temperature alarms.
+  `Arrest`), core temperature alarms, and IEC 60601-1-8 tiered SpO₂ alarms.
 - Improved monitors with perfusion-scaled SpO₂ lag, arterial pulse-pressure
   behavior in shock, deflation-averaged NIBP, Phase III capnography, and updated
   TOF and PTC behavior.
-- Improved clinical cases and action warnings for airway management, ventilation
-  withdrawal, defibrillation, LAST contraindications, succinylcholine safety,
-  and sepsis.
-- Enforced non-negative validation on maintenance fluid rates and recording
-  intervals, global `Pmax` pressure limits across ventilator modes, and a final
-  CSV row on headless irreversible arrest.
+- Improved clinical cases, early-treatment hints, and safety warnings across
+  airway management, ventilation withdrawal, defibrillation, LAST,
+  succinylcholine, malignant hyperthermia, and sepsis.
+- Enforced finite bounds, strict type validation, epidural concentration caps,
+  atomic commands, global ventilator `Pmax` limits, and a final CSV row on
+  headless irreversible arrest.
+- Fixed conservation, zero-flow arrest isolation, step-size stability,
+  hypothermic pacing, non-bleeding hemodilution, and propofol laryngospasm
+  rescue across coupled models.
 - Fixed browser controls, including ECMO setting submission, preserving
-  neuraxial infusion inputs, CPB reservoir reinfusion on stop, paused-command
-  alarm updates, post-lock Trends viewing, and defibrillator sync reset.
+  neuraxial infusion inputs, CPB reservoir reinfusion on stop, PEA arrest drawer
+  reveal, paused-command alarm updates, streaming ROTEM stability, post-lock
+  Trends viewing, and defibrillator sync reset.
 - Added frozen-parameter external validation against MOVER (`validation/mover/`),
   including flowsheet subsetting from raw EPIC files (`prepare_flowsheets.py`).
 - Expanded VitalDB comparisons (`validation/vitaldb/`) across the full adult

@@ -351,3 +351,65 @@ def test_unsync_shock_perfusing_stacked_shocks_rosc_reset_and_mask_seal_zero_war
     s.apply_command("vent_power", {"on": True})
     res = s.apply_command("mask_seal", {"percent": 0})
     assert res is not None and res["feedback"]["code"] == "ventilation_stopped"
+
+
+def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv(engine_factory, advance_time):
+    """Cover unsync_shock_perfusing on SINUS_BRADY/perfusing VT/paced ASYSTOLE, brief-ROSC stacked_shocks
+    reset before 15 s arrest confirmation, LAST warnings while pending, and zero-delivery PPV gating."""
+    from anasim.core.projection import (
+        assisted_positive_pressure,
+        ventilator_delivers_positive_pressure,
+    )
+
+    # 1. SINUS_BRADY, perfusing VT, and paced-captured ASYSTOLE warn on unsynchronized shock.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
+    eng.set_rhythm(RhythmType.SINUS_BRADY)
+    fb_brady = check_shock(eng, synchronized=False)
+    assert fb_brady is not None and fb_brady.code == "unsync_shock_perfusing"
+
+    eng.set_rhythm(RhythmType.ASYSTOLE)
+    eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=75.0, output_ma=10.0)
+    assert eng.hemo.state.rhythm_type == RhythmType.SINUS
+    fb_paced = check_shock(eng, synchronized=False)
+    assert fb_paced is not None and fb_paced.code == "unsync_shock_perfusing"
+    eng.set_pacing(mode="off")
+
+    eng.set_rhythm(RhythmType.VTACH)
+    eng.hemo.state.intrinsic_co = max(eng.hemo.state.intrinsic_co, 3.0)
+    if eng.spontaneous_circulation:
+        fb_vt = check_shock(eng, synchronized=False)
+        assert fb_vt is not None and fb_vt.code == "unsync_shock_perfusing"
+
+    # 2. Brief ROSC (<15 s arrest, before state.cardiac_arrest latches) still updates _last_rosc_time.
+    rosc = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
+    rosc.set_rhythm(RhythmType.VFIB)
+    advance_time(rosc, 4.0, dt=0.5, monitors=False)
+    assert not rosc.state.cardiac_arrest and rosc._pulseless_s > 0.0
+    rosc.actions.record(rosc.state.time, "shock", label="unsynchronized", amount=200.0)
+    rosc.set_rhythm(RhythmType.SINUS)
+    advance_time(rosc, 2.0, dt=0.5, monitors=False)
+    assert rosc._last_rosc_time > 0.0
+    rosc.set_rhythm(RhythmType.VFIB)
+    advance_time(rosc, 20.0, dt=0.5, monitors=False)
+    assert check_shock(rosc, synchronized=False) is None
+
+    # 3. LAST contraindication checks fire immediately while _last_crisis_pending is True (paused).
+    last_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=False)
+    last_eng.trigger_last_crisis("bupivacaine", 75.0)
+    assert last_eng._last_crisis_pending and not last_eng.toxicity.active
+    fb_last = check_drug_administration(last_eng, "vaso", amount=2.0)
+    assert fb_last is not None and fb_last.code == "vasopressin_in_last"
+
+    # 4. Zero-delivery ventilator settings (VCV rr=0 / tv=0 / PCV p_insp=0) do not count as PPV or drive PTX.
+    v_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    v_eng.set_vent_settings(rr=0.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    assert not ventilator_delivers_positive_pressure(v_eng)
+    assert not assisted_positive_pressure(v_eng)
+    v_eng.set_vent_settings(rr=12.0, vt=0.0, peep=0.0, ie="1:2", mode="VCV")
+    assert not ventilator_delivers_positive_pressure(v_eng)
+    v_eng.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="PCV", p_insp=0.0)
+    assert not ventilator_delivers_positive_pressure(v_eng)
+    v_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
+    vol0 = v_eng.pneumothorax.total_volume_l
+    advance_time(v_eng, 10.0, dt=0.5, monitors=False)
+    assert v_eng.pneumothorax.total_volume_l <= vol0 + 0.01

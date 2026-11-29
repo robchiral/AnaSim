@@ -363,7 +363,7 @@ class GlucoseModel:
             return 0.0
         tmg = (420.0 if self.type2_diabetes else 317.0) * size * self.renal_clearance_factor
         filtered = gfr_dl_min * g
-        f_th = gfr_dl_min * thresh_onset
+        f_th = min(gfr_dl_min * thresh_onset, tmg)
         if filtered <= f_th:
             return 0.0
         if tmg <= f_th + 1e-6:
@@ -523,33 +523,34 @@ class GlucoseModel:
         for _ in range(substeps):
             g_now = max(_MIN_GLUCOSE_MG_DL, (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L)
 
-            # Stress-hormone dynamics (cortisol/catecholamine surgical/CPB stress, Schricker 2004).
-            if stress_target != self._surg_stress:
-                tau_s = 20.0 if stress_target > self._surg_stress else 45.0
-                self._surg_stress += (stress_target - self._surg_stress) * -math.expm1(-h_min / tau_s)
+            # Stress-hormone and counterregulatory endocrine transport halt during zero-flow arrest.
+            if circ > 0.0:
+                if stress_target != self._surg_stress:
+                    tau_s = 20.0 if stress_target > self._surg_stress else 45.0
+                    self._surg_stress += (stress_target - self._surg_stress) * -math.expm1(-h_min * circ / tau_s)
 
-            # Hypoglycemic counterregulation below 68 mg/dL (Mitrakou 1991; Rizza 1979).
-            if g_now < _COUNTERREG_THRESHOLD_MG_DL:
-                glucagon_target = clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 22.0)
-                hypo_epi_target = 0.95 * (clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 25.0) ** 1.3)
-            else:
-                glucagon_target = 0.0
-                hypo_epi_target = 0.0
+                # Hypoglycemic counterregulation below 68 mg/dL (Mitrakou 1991; Rizza 1979).
+                if g_now < _COUNTERREG_THRESHOLD_MG_DL:
+                    glucagon_target = clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 22.0)
+                    hypo_epi_target = 0.95 * (clamp01((_COUNTERREG_THRESHOLD_MG_DL - g_now) / 25.0) ** 1.3)
+                else:
+                    glucagon_target = 0.0
+                    hypo_epi_target = 0.0
 
-            if glucagon_target != self._glucagon_drive:
-                # Rizza 1979 Fig. 1: glucagon rises briskly and remains elevated during 40-90 min recovery.
-                tau_g = 5.0 if glucagon_target > self._glucagon_drive else 24.0
-                self._glucagon_drive += (glucagon_target - self._glucagon_drive) * -math.expm1(-h_min / tau_g)
-            if hypo_epi_target != self._hypo_epi_ng_ml:
-                tau_e = 4.5 if hypo_epi_target > self._hypo_epi_ng_ml else 10.0
-                self._hypo_epi_ng_ml += (hypo_epi_target - self._hypo_epi_ng_ml) * -math.expm1(-h_min / tau_e)
+                if glucagon_target != self._glucagon_drive:
+                    # Rizza 1979 Fig. 1: glucagon rises briskly and remains elevated during 40-90 min recovery.
+                    tau_g = 5.0 if glucagon_target > self._glucagon_drive else 24.0
+                    self._glucagon_drive += (glucagon_target - self._glucagon_drive) * -math.expm1(-h_min * circ / tau_g)
+                if hypo_epi_target != self._hypo_epi_ng_ml:
+                    tau_e = 4.5 if hypo_epi_target > self._hypo_epi_ng_ml else 10.0
+                    self._hypo_epi_ng_ml += (hypo_epi_target - self._hypo_epi_ng_ml) * -math.expm1(-h_min * circ / tau_e)
 
             # Effective metabolic epinephrine (exogenous + endogenous surge, beta-2 gated).
             total_epi = exo_epi + self._hypo_epi_ng_ml
             epi_met = total_epi / beta2_dr
             # Slow glycogenolytic tachyphylaxis during sustained exogenous epinephrine (Clutter 1980).
-            if epi_met != self._epi_glycogen_adapt:
-                self._epi_glycogen_adapt += (epi_met - self._epi_glycogen_adapt) * -math.expm1(-h_min / 38.0)
+            if circ > 0.0 and epi_met != self._epi_glycogen_adapt:
+                self._epi_glycogen_adapt += (epi_met - self._epi_glycogen_adapt) * -math.expm1(-h_min * circ / 38.0)
             epi_transient = max(0.0, epi_met - 0.55 * self._epi_glycogen_adapt) + 0.25 * self._hypo_epi_ng_ml / beta2_dr
 
             # Calibrated progressive endogenous beta-cell shutoff below ~82 mg/dL.
@@ -629,9 +630,9 @@ class GlucoseModel:
             )
             uge_mg_min = self._compute_glycosuria_mg_min(g_now, renal_perfusion=renal_perfusion) * circ
 
-            # During circulatory arrest, tissue/hepatic flux slows sharply with perfusion;
+            # Hepatic/peripheral circulatory glucose exchange scales to zero during circulatory arrest;
             # uge_mg_min is already scaled by circ above so it is not attenuated twice.
-            flux_scale = 0.15 + 0.85 * circ
+            flux_scale = circ
             net_mg_min = (egp_rate - rd_rate) * self.lean_mass_kg * flux_scale - uge_mg_min
             delta_mmol = (net_mg_min / MG_PER_MMOL) * h_min
             min_mmol = (_MIN_GLUCOSE_MG_DL / MG_DL_PER_MMOL_L) * ecf_l

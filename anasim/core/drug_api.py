@@ -1,6 +1,6 @@
 """Drug infusion and TCI controls for SimulationEngine."""
 
-from anasim.patient.domain import finite_number
+from anasim.patient.domain import bounded_number, finite_number
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import ANESTHETIZED_OUTPUT, MammillaryPK
 
@@ -59,11 +59,12 @@ class DrugControllerMixin:
         no drug on board. After a stop, it resumes its program.
         """
         spec = get_drug_spec(drug)
-        target = finite_number("target", target)
         max_rate = _tci_max_rate(spec)
         if not self.config.tci_enabled:
             raise ValueError("TCI is disabled for this session")
-        if target <= 0.0:
+        upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
+        target = bounded_number("target", target, 0.0, upper)
+        if target == 0.0:
             self.disable_tci(spec.key)
             return
         if spec.key in self._pump_needs_reset:
@@ -120,7 +121,9 @@ class DrugControllerMixin:
         """Switch to manual infusion at the rate in the registry's user unit."""
         spec = get_drug_spec(key)
         user_unit, model_unit = _rate_units(spec)
-        rate = max(0.0, finite_number("rate", rate_user_unit))
+        rate = finite_number("rate", rate_user_unit)
+        if rate < 0.0:
+            raise ValueError("rate must not be negative")
         was_tci = spec.key in self.tci
         if was_tci:
             self.disable_tci(spec.key)
@@ -131,14 +134,20 @@ class DrugControllerMixin:
             self.actions.record(self.state.time, ACTION_INFUSION_RATE, label=spec.key, amount=rate)
 
     def set_drug_target(self, key: str, target: float | None):
-        """Set a TCI target; None or a non-positive target disables TCI."""
+        """Set a TCI target; None or zero disables TCI."""
         spec = get_drug_spec(key)
-        if target is None or finite_number("target", target) <= 0:
+        if target is None:
+            self.disable_tci(spec.key)
+            return
+        val = finite_number("target", target)
+        if val < 0.0:
+            raise ValueError("target must not be negative")
+        if val == 0.0:
             self.disable_tci(spec.key)
         else:
             controller = self.tci.get(spec.key)
             mode = controller.target_compartment if controller is not None else TCIMode.EFFECT_SITE.value
-            self.enable_tci(spec.key, target, mode=mode)
+            self.enable_tci(spec.key, val, mode=mode)
 
     def _drug_state_for_spec(self, spec: DrugSpec) -> dict:
         controller = self.tci.get(spec.key)

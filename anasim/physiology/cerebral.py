@@ -87,7 +87,7 @@ class CerebralModel:
         outflow_pressure = max(10.0, venous_pressure)
         cpp = map_mmhg - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
-        cpr_cap = clamp01(flow_ceiling) if flow_ceiling is not None else None
+        cpr_cap = clamp(flow_ceiling, 0.0, 2.0) if flow_ceiling is not None else None
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
         # CMRO2 scales with temperature Q10 = 2.3 down to deep hypothermic circulatory arrest
         # at 15 °C (McCullough 1999: human cerebral Q10 2.3, 95% CI 2.08-2.53; ~16% CMRO2
@@ -126,11 +126,13 @@ class CerebralModel:
             pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
             luxury_drive = hypo_blend * pco2_excess
             if luxury_drive > 0.0:
+                base_supply = supply
                 dilated_cbf = cbf * (1.0 + 1.15 * luxury_drive)
-                passive_pressure = clamp((cpp - 5.0) / 70.0, 0.0, 1.5)
+                passive_pressure = clamp(cpp / 65.0, 0.0, 1.5)
                 eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
-                cbf_actual = eff_pressure * dilated_cbf
-                supply = min(cbf_actual * oxygen, 2.5)
+                cbf_actual = max(cbf_actual, eff_pressure * dilated_cbf)
+                luxury_supply = min(cbf_actual * oxygen, 2.5)
+                supply = base_supply + luxury_drive * (luxury_supply - base_supply)
         self.last_cbf_ratio = cbf_actual
         if cpr_cap is not None:
             # Passive CPR flow ceiling is referenced to normothermic awake resting CBF

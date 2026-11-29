@@ -58,6 +58,10 @@ validation/vitaldb/.vitaldb_cache/
 validation/vitaldb/results/*.png
 validation/mover/.mover_cache/
 validation/mover/results/*.png
+validation/comparison/.external/
+validation/comparison/.venv/
+validation/comparison/results/*.png
 recordings/
 .claude/
 /private/
+/manuscript/

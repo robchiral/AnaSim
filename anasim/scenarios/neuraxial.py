@@ -1,5 +1,7 @@
 """High / total spinal anesthesia crisis scenario."""
 
+import math
+
 from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
@@ -7,7 +9,11 @@ from anasim.core.action_log import (
     ACTION_INFUSION_RATE,
     ACTION_TCI_TARGET,
 )
-from anasim.core.projection import loss_of_response
+from anasim.core.projection import (
+    assisted_positive_pressure,
+    circuit_connected,
+    loss_of_response,
+)
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -84,7 +90,7 @@ def _airway_supported(engine) -> bool:
     return (
         s.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
         and not s.esophageal_intubation
-        and (engine.vent.is_on or engine.bag_mask_active)
+        and assisted_positive_pressure(engine)
     )
 
 
@@ -134,7 +140,7 @@ def create_high_spinal() -> Scenario:
         if _airway_supported(engine):
             return True, ""
         missing = []
-        if not (engine.bag_mask_active or engine.vent.is_on):
+        if not (circuit_connected(engine) and assisted_positive_pressure(engine)):
             missing.append("Start 100% O₂ bag-mask ventilation")
         if engine.neuraxial.unconsciousness < 0.8 and loss_of_response(engine, include_non_drug=False) < 0.5:
             missing.append("Support ventilation and give cardiostable amnesia/induction for early intubation, or bridge until loss of consciousness")
@@ -152,9 +158,9 @@ def create_high_spinal() -> Scenario:
         if not map_ok:
             missing.append(map_msg)
         hr_val = monitor_value(engine, "hr")
-        if hr_val < 55.0:
+        if not math.isfinite(hr_val) or hr_val < 55.0:
             missing.append(f"HR: {format_unmet_int(hr_val, low=55.0)}/55+ bpm")
-        elif engine.state.hr < 55.0:
+        elif not math.isfinite(engine.state.hr) or engine.state.hr < 55.0:
             missing.append("Reassess heart rate")
         spo2_ok, spo2_msg = require_oxygenation(94.0)(engine)
         if not spo2_ok:

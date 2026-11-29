@@ -535,3 +535,31 @@ def test_asystole_cannot_trigger_laryngospasm(engine_factory, advance_time):
     arrest.start_disturbance("stim_intubation_pulse")
     advance_time(arrest, 10.0, dt=0.2)
     assert arrest.laryngospasm_severity < 0.05
+
+
+def test_propofol_rescue_breaks_laryngospasm_and_esophageal_reset(engine_factory, advance_time):
+    """Afshan 2002 / Nawfal and Baraka 2002: propofol 0.8 mg/kg relieves active laryngospasm;
+    clear_esophageal resets esophageal mechanics so gastric CO2/distension does not leak across cycles."""
+    # 1. Propofol 0.8 mg/kg breaks Stage II laryngospasm markedly faster than untreated control.
+    ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=7), start=True)
+    prop = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=7), start=True)
+    for eng in (ctrl, prop):
+        eng.set_airway_mode("Mask")
+        eng.pk["propofol"].state.ce = eng.pk["propofol"].state.ce_response = 2.2
+        eng.pk["propofol"].state.c1 = 2.2
+        eng.set_drug_rate("propofol", 80.0)
+        eng.laryngospasm_severity = 0.85
+    prop.give_drug_bolus("propofol", round(0.8 * prop.patient.weight))
+    advance_time(ctrl, 35.0, dt=0.5, monitors=False)
+    advance_time(prop, 35.0, dt=0.5, monitors=False)
+    assert prop.laryngospasm_severity < ctrl.laryngospasm_severity - 0.15
+    assert prop.laryngospasm_severity < 0.25
+
+    # 2. clear_esophageal recreates clean esophageal mechanics across repeated activations.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
+    eng.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    eng.set_esophageal_intubation(False)
+    assert eng.airway_crisis.esophageal_mech.volume == 0.0
+    assert eng.airway_crisis.esophageal_mech.peep == 0.0
+    assert eng.airway_crisis.esophageal_co2_mmhg == 0.0

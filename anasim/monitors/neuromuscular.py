@@ -80,7 +80,7 @@ class NeuromuscularMonitor:
         self._next_start = max(time, self._last_start + self._min_repeat_s())
 
     def set_repeat(self, seconds: float, time: float) -> None:
-        if seconds not in (0, 10, 20, 30, 60):
+        if isinstance(seconds, bool) or seconds not in (0, 10, 20, 30, 60):
             raise ValueError("Repeat must be off, 10, 20, 30, or 60 seconds")
         self.automatic = seconds != 0
         if self.automatic:

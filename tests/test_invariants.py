@@ -577,3 +577,118 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
     # NumPy scalars spread through coupled models and slow every later step.
     internals = (engine.pk["propofol"].state.c1, engine.hemo.blood_volume, engine.resp.state.p_alveolar_co2)
     assert all(type(value) is float for value in internals)
+
+
+@pytest.mark.invariant
+def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, advance_time):
+    """Zero-flow arrest halts perfusion-dependent clearance and arterial mixing across domains,
+    light monitor updates match full monitor updates on critical states, and empty bellows
+    collapses PEEP even when FGF is nonzero."""
+    from anasim.core import runtime as runtime_core
+
+    # 1. Zero-flow arrest isolation: electrolytes, glucose, lactate, MetHb, neuraxial, airway edema, coag.
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    eng.give_drug_bolus("heparin", 10000.0)
+    eng.give_drug_bolus("insulin", 10.0)
+    eng.give_calcium_chloride(1000.0)
+    eng.give_magnesium_sulfate(2.0)
+    eng.trigger_methemoglobinemia(agent="benzocaine", severity=1.0, initial_fraction=0.20)
+    eng.give_spinal(drug="bupivacaine", dose_mg=12.5)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
+
+    eng.set_rhythm("ASYSTOLE")
+    eng.set_chest_compressions(False)
+    advance_time(eng, 2.0, dt=0.5, monitors=False)
+    assert eng.hemo.circulation_fraction() == 0.0
+
+    # Injections/trauma during zero-flow arrest must not artificially clear or perfuse arterial pool.
+    art_methb0 = eng.methemoglobin.arterial_methb_fraction
+    art_glu0 = eng.glucose.arterial_glucose_mg_dl
+    art_lac0 = eng.state.lactate
+    art_hep0 = eng.coagulation._arterial_hep_u_ml
+    k0 = eng.state.potassium
+    mg0 = eng.state.magnesium
+    ca0 = eng.hemo.fluids.ionized_calcium(eng.resp.state.ph_37)
+    eng.give_drug_bolus("methylene_blue", 100.0)
+    eng.give_drug_bolus("protamine", 100.0)
+    eng.airway_crisis.edema = 0.4
+    edema0 = eng.airway_crisis.edema
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    assert eng.methemoglobin.arterial_methb_fraction == pytest.approx(art_methb0, abs=1e-4)
+    assert eng.glucose.arterial_glucose_mg_dl == pytest.approx(art_glu0, abs=0.5)
+    assert eng.state.lactate == pytest.approx(art_lac0, abs=0.2)
+    assert eng.coagulation._arterial_hep_u_ml == pytest.approx(art_hep0, abs=1e-4)
+    assert eng.state.potassium == pytest.approx(k0, abs=0.1)
+    assert eng.state.magnesium == pytest.approx(mg0, abs=0.05)
+    assert eng.hemo.fluids.ionized_calcium(eng.resp.state.ph_37) == pytest.approx(ca0, abs=0.05)
+    assert eng.airway_crisis.edema >= edema0 - 1e-4
+
+    # 2. Light-monitor vs full-monitor parity across nonpulsatile CPB, disconnect, esophageal, low perfusion.
+    for case in ("nonpulsatile_cpb", "disconnected", "esophageal"):
+        full = engine_factory(
+            config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=9, arterial_line_enabled=True),
+            start=True,
+        )
+        light = engine_factory(
+            config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=9, arterial_line_enabled=True),
+            start=True,
+        )
+        for e in (full, light):
+            if case == "nonpulsatile_cpb":
+                e.give_drug_bolus("heparin", 25000.0)
+                e.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+                e.set_cpb_cardioplegia(True)
+            elif case == "disconnected":
+                e.set_airway_mode("None")
+            elif case == "esophageal":
+                e.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
+                e.set_vent_power(False)
+        for _ in range(16):
+            runtime_core.step_simulation(full, 0.5, update_monitors=True)
+            full.state.time = round(full.state.time + 0.5, 9)
+            runtime_core.step_simulation(light, 0.5, update_monitors=False)
+            light.state.time = round(light.state.time + 0.5, 9)
+        if case == "nonpulsatile_cpb":
+            assert math.isnan(full.state.art_sbp) and math.isnan(light.state.art_sbp)
+            assert math.isnan(full.state.art_dbp) and math.isnan(light.state.art_dbp)
+            assert not full.state.spo2_signal_valid and not light.state.spo2_signal_valid
+        elif case == "disconnected":
+            assert full.state.et_o2 == 0.0 and light.state.et_o2 == 0.0
+            assert full.state.et_sevo == 0.0 and light.state.et_sevo == 0.0
+            assert full.state.et_mac == 0.0 and light.state.et_mac == 0.0
+        elif case == "esophageal":
+            assert full.state.display_etco2 == 0.0 and light.state.display_etco2 == 0.0
+
+    # 3. Empty bellows with nonzero FGF still collapses delivered PEEP during severe leak/high demand.
+    leak = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
+    leak.set_airway_mode("Mask")
+    leak.set_mask_seal(0.15)
+    leak.set_fgf(0.4, 0.0, 0.0)
+    leak.set_vent_settings(rr=18.0, vt=0.70, peep=10.0, ie="1:2", mode="VCV")
+    leak.set_vent_power(True)
+    advance_time(leak, 40.0, dt=0.5, monitors=False)
+    assert leak.circuit.bellows_fraction <= 0.05
+    assert leak.state.peep < 5.0
+    leak.set_mask_seal(1.0)
+    leak.set_fgf(10.0, 0.0, 0.0)
+    advance_time(leak, 20.0, dt=0.5, monitors=False)
+    assert leak.circuit.bellows_fraction > 0.20
+    assert leak.state.peep >= 9.0
+
+    # 4. Numerical corners: diagonal expm(709.5), overflowing eigendecomp, tiny O2 content solve, PSV(PS=0).
+    from anasim.core.numerics import expm
+    from anasim.core.projection import ventilator_delivers_positive_pressure
+    from anasim.physiology.blood_gas_math import po2_and_sat_from_content
+
+    assert expm(np.diag([709.5, 0.0]))[0, 0] == pytest.approx(math.exp(709.5), rel=1e-12)
+    assert math.isinf(expm(np.array([[1e9, 1.0], [0.0, 0.0]]))[0, 0])
+    po2_tiny, sat_tiny = po2_and_sat_from_content(1e-80, 14.0, 27.0, 40.0, 0.00003)
+    assert math.isfinite(po2_tiny) and po2_tiny > 0.0 and 0.0 <= sat_tiny <= 1.0
+    spont = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    spont.set_airway_mode("ETT")
+    spont.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=15.0, p_support=0.0)
+    spont.set_vent_power(True)
+    assert not ventilator_delivers_positive_pressure(spont)

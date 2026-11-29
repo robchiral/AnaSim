@@ -194,17 +194,18 @@ class LactateModel:
             epi_term = EPINEPHRINE_EMAX * epi_sq / (EPINEPHRINE_EC50_NG_ML ** 2 + epi_sq)
         else:
             epi_term = 0.0
-        aerobic = basal_now * (1.0 + epi_term + SEPSIS_PRODUCTION * sepsis_severity)
+        aerobic = basal_now * (1.0 + epi_term + SEPSIS_PRODUCTION * sepsis_severity) * circ
         anaerobic = ANAEROBIC_PER_O2 * max(0.0, oxygen_deficit_l) / O2_L_PER_MMOL
         convulsion = clamp01(convulsion_intensity)
         excess_conc = max(0.0, self.concentration - self._resting_conc)
         seizure_rate = 0.0
-        if convulsion > 0.0:
+        if convulsion > 0.0 and circ > 0.0:
             seizure_rate = (
                 SEIZURE_LACTATE_MMOL_KG_MIN
                 * self._lean_mass_kg
                 * (convulsion * convulsion)
                 / (1.0 + excess_conc / 6.0)
+                * circ
             )
         mh = clamp01(mh_severity)
         mh_rate = (
@@ -215,7 +216,11 @@ class LactateModel:
             if mh > 0.0
             else 0.0
         )
-        extra_rate = max(0.0, extra_rate_mmol_kg_min) * self._lean_mass_kg if extra_rate_mmol_kg_min > 0.0 else 0.0
+        extra_rate = (
+            max(0.0, extra_rate_mmol_kg_min) * self._lean_mass_kg * circ
+            if extra_rate_mmol_kg_min > 0.0 and circ > 0.0
+            else 0.0
+        )
         supply = clamp01(supply_fraction)
         extrahepatic = (1.0 - HEPATIC_SHARE) * clamp01(supply / 0.15)
         capacity = self.vmax_mmol_min * temp_q10 * (extrahepatic + HEPATIC_SHARE * self.hepatic_function * supply)

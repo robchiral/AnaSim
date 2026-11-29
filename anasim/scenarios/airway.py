@@ -1,6 +1,9 @@
 """Difficult laryngoscopy (ASA 2022 US OR pathway) and esophageal intubation scenarios."""
 
+import math
+
 from anasim.core.action_log import ACTION_AIRWAY_TOOL, ACTION_DRUG_BOLUS
+from anasim.core.projection import assisted_positive_pressure, circuit_connected
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -66,12 +69,12 @@ def _secured_with_capno(engine, min_etco2: float = 20.0) -> tuple[bool, str]:
     s = engine.state
     if s.airway_mode not in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA) or s.esophageal_intubation:
         return False, "Secure the trachea or SGA"
-    if not (engine.vent.is_on or engine.bag_mask_active):
+    if not assisted_positive_pressure(engine):
         return False, "Start ventilator or bag ventilation"
     if not s.etco2_signal_valid:
         return False, "Awaiting exhaled CO₂"
     etco2 = monitor_value(engine, "etco2")
-    if etco2 < min_etco2:
+    if not math.isfinite(etco2) or etco2 < min_etco2:
         shown = format_unmet_int(etco2, low=min_etco2)
         return False, f"EtCO₂: {shown}/{min_etco2:.0f}+ mmHg"
     return True, ""
@@ -218,7 +221,7 @@ def create_failed_laryngoscopy() -> Scenario:
             CaseOutcome(
                 id="limit_attempts",
                 label="Limited laryngoscopy attempts (≤ 3)",
-                check=lambda e: 1 <= e.airway_crisis.laryngoscopy_attempts <= 3,
+                check=lambda e: e.airway_crisis.laryngoscopy_attempts <= 3,
                 review="Limit laryngoscopic attempts to ≤ 3 and change technique early to avoid hypoxemia and airway trauma.",
             ),
             CaseOutcome(
@@ -277,15 +280,17 @@ def _check_esoph_reox(engine) -> tuple[bool, str]:
     if engine.airway_crisis.esophageal_intubation:
         return False, "Remove the esophageal tube first"
     missing = []
-    if s.airway_mode == AirwayType.NONE:
+    if not circuit_connected(engine):
         missing.append("Connect Facemask or SGA")
     o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
     if not o2_ok:
         missing.append(o2_msg)
-    if not (engine.bag_mask_active or engine.vent.is_on):
+    if not assisted_positive_pressure(engine):
         missing.append("Start bag or mechanical ventilation")
-    elif not s.etco2_signal_valid or monitor_value(engine, "etco2") < 15.0:
-        missing.append("Deliver mask or SGA breaths to confirm exhaled CO₂")
+    else:
+        etco2 = monitor_value(engine, "etco2")
+        if not s.etco2_signal_valid or not math.isfinite(etco2) or etco2 < 15.0:
+            missing.append("Deliver mask or SGA breaths to confirm exhaled CO₂")
     return not missing, "; ".join(missing)
 
 
@@ -294,7 +299,7 @@ def _check_esoph_reintubated(engine) -> tuple[bool, str]:
     met = (
         s.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
         and not s.esophageal_intubation
-        and (engine.vent.is_on or engine.bag_mask_active)
+        and assisted_positive_pressure(engine)
     )
     return met, "" if met else "Place tracheal tube (VL / VL + bougie) or rescue SGA and start ventilation"
 

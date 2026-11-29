@@ -1174,3 +1174,63 @@ test("pregnant patient keeps maternal position row visible at baseline", async (
   await $("c-position").onchange();
   assert.deepEqual(sent.at(-1), ["position", { position: "left_lateral" }]);
 });
+
+test("audit UI regressions: pmax visibility, PEA resus auto-open, OPA/two-hand disables, epidural conc caps, dismissed modules", async (t) => {
+  const { controls, $ } = setupControls(t, {
+    info: { modules: { neuraxial: true } },
+  });
+
+  // 1. #c-pmax stays visible in PCV, SIMV-PC, and PSV modes (not only VCV/PCV-VG).
+  for (const mode of ["PCV", "SIMV-PC", "PSV"]) {
+    controls.sync(makeState({ vent: { mode } }), 0);
+    assert.equal($("c-pmax").parentElement.hidden, false, `#c-pmax should be visible in ${mode}`);
+  }
+
+  // 2. PEA / Arrest alarm auto-opens #resus-module even without VFIB/ASYSTOLE rhythm text.
+  $("resus-module").open = false;
+  controls.sync(
+    makeState({ rhythm: "Sinus rhythm" }),
+    0,
+    false,
+    { Arrest: "high" },
+    "Pulseless electrical activity",
+  );
+  assert.equal($("resus-module").open, true);
+
+  // 3. #c-opa disables on ETT/SGA/FONA; #c-two-hand disables on any non-Mask airway.
+  controls.sync(makeState({ airway: "Mask" }), 0);
+  assert.equal($("c-opa").disabled, false);
+  assert.equal($("c-two-hand").disabled, false);
+  controls.sync(makeState({ airway: "ETT" }), 0);
+  assert.equal($("c-opa").disabled, true);
+  assert.equal($("c-two-hand").disabled, true);
+  controls.sync(makeState({ airway: "None" }), 0);
+  assert.equal($("c-opa").disabled, false);
+  assert.equal($("c-two-hand").disabled, true);
+
+  // 4. #c-epidural-conc caps at 0.5% for bupivacaine/ropivacaine and allows up to 2% for lidocaine.
+  $("c-epidural-drug").value = "bupivacaine";
+  $("c-epidural-drug").onchange();
+  const bupiMax = Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value)));
+  assert.equal(bupiMax, 0.5);
+  $("c-epidural-drug").value = "lidocaine";
+  $("c-epidural-drug").onchange();
+  const lidoMax = Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value)));
+  assert.equal(lidoMax, 2.0);
+
+  // 5. Completed full-CPB heparinized ROTEM with flatlined INTEM retains heparin-effect summary flag.
+  controls.rotems = [{
+    drawn_at: 0,
+    started_at: 60,
+    complete_at: 2760,
+    extem: { ct_s: 65, cft_s: 95, alpha_deg: 71, a5_mm: 46, a10_mm: 55, mcf_mm: 62, ml_pct: 2, tau_s: 160 },
+    intem: { ct_s: 1200, cft_s: null, alpha_deg: 0, a5_mm: 0, a10_mm: 0, mcf_mm: 0, ml_pct: 0, tau_s: 300 },
+    heptem: { ct_s: 165, cft_s: 90, alpha_deg: 72, a5_mm: 47, a10_mm: 56, mcf_mm: 63, ml_pct: 2, tau_s: 155 },
+    fibtem: { ct_s: 68, cft_s: null, alpha_deg: 65, a5_mm: 13, a10_mm: 15, mcf_mm: 17, ml_pct: 1, tau_s: 170 },
+    aptem: { ct_s: 65, cft_s: 95, alpha_deg: 71, a5_mm: 46, a10_mm: 55, mcf_mm: 62, ml_pct: 2, tau_s: 160 },
+  }];
+  controls.rotemRenderKey = null;
+  controls.time = 3000;
+  controls.showRotems();
+  assert.match($("rotem-summary").textContent, /0\.14 \(heparin effect\)/);
+});

@@ -61,13 +61,13 @@ class CircleSystem:
 
     def delivered_o2_flush_flow(self) -> float:
         """Return pure O2 flush flow reaching the circuit (bypasses vaporizer)."""
-        return max(0.0, self.o2_flush_flow) if self.gas_supply.o2.available else 0.0
+        return max(0.0, self.o2_flush_flow) * self.gas_supply.o2.delivery_scale
 
     def delivered_n2o_flow(self) -> float:
         """Return N2O flow after the oxygen-pressure fail-safe and 25% O2 guard."""
         if not self.gas_supply.o2.available:
             return 0.0
-        return min(self.fgf_n2o * self.gas_supply.n2o.delivery_scale, 3.0 * self.delivered_o2_flow())
+        return min(max(0.0, self.fgf_n2o), 3.0 * self.delivered_o2_flow()) * self.gas_supply.n2o.delivery_scale
 
     def fgf_total(self) -> float:
         """Return delivered carrier flow before added vapor, L/min."""

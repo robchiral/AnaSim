@@ -100,12 +100,12 @@ const shortRate = (value) => (value >= 10 ? Math.round(value) : Number(value.toP
 // PSV uses RR, Pinsp, and Tinsp for apnea backup breaths.
 const ventFields = {
   "VCV": ["rr", "tv", "ie", "pause", "p_max"],
-  "PCV": ["rr", "p_insp", "ie"],
+  "PCV": ["rr", "p_insp", "ie", "p_max"],
   "PCV-VG": ["rr", "tv", "ie", "p_max"],
   "SIMV-VC": ["rr", "tv", "t_insp", "pause", "p_max", "p_support", "trigger"],
-  "SIMV-PC": ["rr", "p_insp", "t_insp", "p_support", "trigger"],
+  "SIMV-PC": ["rr", "p_insp", "t_insp", "p_max", "p_support", "trigger"],
   "SIMV-VG": ["rr", "tv", "t_insp", "p_max", "p_support", "trigger"],
-  "PSV": ["p_support", "trigger", "rr", "p_insp", "t_insp"],
+  "PSV": ["p_support", "trigger", "rr", "p_insp", "t_insp", "p_max"],
   "CPAP": [],
 };
 const ventInputs = {
@@ -201,12 +201,12 @@ function rotemChannelProgress(ch, elapsedRunS) {
     if (tPost <= 720) {
       mcfLive = rotemAmplitudeAt(ch, ct + tPost);
     } else {
-      mcfLive = Math.max(
-        rotemAmplitudeAt(ch, ct + 720),
-        rotemAmplitudeAt(ch, ct + Math.min(tPost, 1200)),
-        rotemAmplitudeAt(ch, ct + tPost),
-      );
-      if (tPost >= 1200 && (ch.ml_pct ?? 0) <= 15) mcfLive = mcf;
+      let peak = rotemAmplitudeAt(ch, ct + 720);
+      for (let tScan = 735; tScan < tPost; tScan += 15) {
+        const amp = rotemAmplitudeAt(ch, ct + tScan);
+        if (amp > peak) peak = amp;
+      }
+      mcfLive = Math.max(peak, rotemAmplitudeAt(ch, ct + tPost));
     }
   }
   let mlLive = null;
@@ -277,6 +277,7 @@ export class Controls {
       gas_supply: false,
       crisis_procedures: false,
     };
+    this.dismissedAutoModules = new Set();
     this.lastVentOn = null;
     $("clinical-feedback-dismiss").onclick = () => this.send("dismiss_feedback");
     this.bindTabs();
@@ -308,7 +309,12 @@ export class Controls {
       input.checked = Boolean(this.modules[key] || this.autoModules[key]);
       input.onchange = () => {
         this.modules[key] = input.checked;
-        if (!input.checked) this.autoModules[key] = false;
+        if (input.checked) {
+          this.dismissedAutoModules.delete(key);
+        } else {
+          this.autoModules[key] = false;
+          this.dismissedAutoModules.add(key);
+        }
         this.applyModules();
       };
     }
@@ -319,9 +325,17 @@ export class Controls {
   }
 
   enableAutoModule(key) {
-    if (this.autoModules[key]) return;
+    if (this.autoModules[key] || this.dismissedAutoModules.has(key)) return;
     this.autoModules[key] = true;
     this.applyModules();
+  }
+
+  syncAutoModule(key, triggered) {
+    if (!triggered) {
+      this.dismissedAutoModules.delete(key);
+      return;
+    }
+    this.enableAutoModule(key);
   }
 
   applyModules() {
@@ -374,10 +388,14 @@ export class Controls {
   async performAction(button, name, args) {
     if (button.disabled) return;
     button.disabled = true;
+    if (button.dataset) button.dataset.actionBusy = "true";
     try {
       return await this.send(name, args);
     } finally {
-      if (!this.ended) {
+      if (button.dataset) delete button.dataset.actionBusy;
+      if (this.destroyed) {
+        button.disabled = false;
+      } else if (!this.ended) {
         button.disabled = false;
         if (this.state?.defibrillator && (button.id === "c-shock" || button.id === "c-charge")) {
           this.syncDefibrillator(this.state.defibrillator);
@@ -1182,7 +1200,8 @@ export class Controls {
             ? "Sensing intrinsic rhythm (inhibited)"
             : "Failure to capture";
         const extra = pm.async_competition ? " · Async R-on-T competition" : "";
-        setText(readout, `${stateText} · Threshold ~${pm.threshold_ma.toFixed(0)} mA${extra}`);
+        const threshText = isEpicardial ? pm.threshold_ma.toFixed(1) : pm.threshold_ma.toFixed(0);
+        setText(readout, `${stateText} · Threshold ~${threshText} mA${extra}`);
       }
     }
   }
@@ -1413,8 +1432,16 @@ export class Controls {
     this.lastAirwayAttempts = ac.attempts ?? 0;
     const tech = $("c-airway-technique");
     if (tech && ac.technique) setValue(tech, ac.technique);
-    if ($("c-opa")) setPressed($("c-opa"), Boolean(ac.oral_airway));
-    if ($("c-two-hand")) setPressed($("c-two-hand"), Boolean(ac.two_hand_mask));
+    const opa = $("c-opa");
+    if (opa) {
+      setPressed(opa, Boolean(ac.oral_airway));
+      opa.disabled = Boolean(this.ended || airwayMode === "ETT" || airwayMode === "SGA" || airwayMode === "FONA");
+    }
+    const twoHand = $("c-two-hand");
+    if (twoHand) {
+      setPressed(twoHand, Boolean(ac.two_hand_mask));
+      twoHand.disabled = Boolean(this.ended || airwayMode !== "Mask");
+    }
     if ($("c-airway-help")) {
       setPressed($("c-airway-help"), Boolean(ac.help_called), ac.help_called ? "Airway help called" : "Call for airway help");
     }
@@ -1501,6 +1528,17 @@ export class Controls {
       const syncEpiDrugConc = () => {
         const isLido = epiDrug.value === "lidocaine";
         const isRopi = epiDrug.value === "ropivacaine";
+        const opts = isLido
+          ? [["2", "2%"], ["1.5", "1.5%"], ["1", "1%"], ["0.5", "0.5%"]]
+          : [["0.5", "0.5%"], ["0.25", "0.25%"], ["0.2", "0.2%"], ["0.125", "0.125%"]];
+        if (epiConc.replaceChildren) {
+          epiConc.replaceChildren(...opts.map(([val, label]) => {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = label;
+            return opt;
+          }));
+        }
         epiConc.value = isLido ? "2" : "0.5";
         const rateLabel = $("c-epidural-rate-label");
         if (rateLabel) setText(rateLabel, `Epidural infusion (${isLido ? "0.5" : isRopi ? "0.2" : "0.125"}%)`);
@@ -1936,10 +1974,11 @@ export class Controls {
     const apProg = rotemChannelProgress(latest.aptem, elapsedRunS);
 
     const summary = $("rotem-summary");
+    const exLysis = exProg.ml != null && Math.round(exProg.ml) > 15;
     if (summary) {
       const hasRatio = hepProg.ct != null && !hepProg.flatline && inProg.ct != null && inProg.ct > 0;
       const ratio = hasRatio ? hepProg.ct / inProg.ct : null;
-      const ratioText = ratio == null ? "…" : ratio.toFixed(2);
+      const ratioText = ratio == null ? (isRunning && !hepProg.flatline && !inProg.flatline ? "…" : "—") : ratio.toFixed(2);
       const pendingHepEffect = (
         hepProg.ct != null && !hepProg.flatline && inProg.ct == null
         && elapsedRunS > Math.max(240, hepProg.ct / 0.8)
@@ -1949,7 +1988,7 @@ export class Controls {
           ? " (heparin effect)"
           : ""
       );
-      const lysisFlag = (exProg.ml ?? 0) > 15 ? " · hyperfibrinolysis" : "";
+      const lysisFlag = exLysis ? " · hyperfibrinolysis" : "";
       const phase = isRunning ? `Running ${minutesSeconds(Math.floor(elapsedRunS))}` : "Complete";
       setText(summary, `Drawn ${minutesSeconds(latest.drawn_at)} · ${phase} · HEPTEM/INTEM CT ${ratioText}${hepFlag}${lysisFlag}`);
     }
@@ -2063,7 +2102,7 @@ export class Controls {
       { key: "HEPTEM", p: hepProg, ctLow: 100, ctHigh: 240, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72 },
       { key: "FIBTEM", p: fibProg, ctLow: null, ctHigh: null, a5Low: 6, a5High: 21, a10Low: 7, a10High: 23, mcfLow: 9, mcfHigh: 25 },
     ];
-    if (latest.aptem && (exProg.ml ?? 0) > 15) {
+    if (latest.aptem && exLysis) {
       channels.push({
         key: "APTEM", p: apProg, ctLow: 35, ctHigh: 80, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72,
       });
@@ -2074,21 +2113,26 @@ export class Controls {
       nameCell.scope = "row";
       nameCell.textContent = key;
       const pendingMark = isRunning ? "…" : "—";
-      const ctFlag = (p.ct != null && ctHigh != null) ? (p.ct > ctHigh ? "H" : p.ct < ctLow ? "L" : "") : "";
-      const a5Flag = p.a5 != null ? (p.a5 < a5Low ? "L" : p.a5 > a5High ? "H" : "") : "";
-      const a10Flag = p.a10 != null ? (p.a10 < a10Low ? "L" : p.a10 > a10High ? "H" : "") : "";
-      const mcfFlag = p.mcf != null ? (p.mcf < mcfLow ? "L" : p.mcf > mcfHigh ? "H" : "") : "";
-      const mlFlag = p.ml != null && p.ml > 15 ? "H" : "";
+      const ctDisp = p.ct != null ? Math.round(p.ct) : null;
+      const a5Disp = p.a5 != null ? Math.round(p.a5) : null;
+      const a10Disp = p.a10 != null ? Math.round(p.a10) : null;
+      const mcfDisp = p.mcf != null ? Math.round(p.mcf) : null;
+      const mlDisp = p.ml != null ? Math.round(p.ml) : null;
+      const ctFlag = (ctDisp != null && ctHigh != null) ? (ctDisp > ctHigh ? "H" : ctDisp < ctLow ? "L" : "") : "";
+      const a5Flag = a5Disp != null ? (a5Disp < a5Low ? "L" : a5Disp > a5High ? "H" : "") : "";
+      const a10Flag = a10Disp != null ? (a10Disp < a10Low ? "L" : a10Disp > a10High ? "H" : "") : "";
+      const mcfFlag = mcfDisp != null ? (mcfDisp < mcfLow ? "L" : mcfDisp > mcfHigh ? "H" : "") : "";
+      const mlFlag = mlDisp != null && mlDisp > 15 ? "H" : "";
       const cftText = p.cft != null ? String(Math.round(p.cft)) : (p.flatline || p.cftSettled ? "—" : pendingMark);
       row.append(
         nameCell,
-        addCell(p.ct == null ? pendingMark : (p.ct >= 1200 ? ">1200" : String(Math.round(p.ct))), ctFlag, p.ct == null && isRunning),
+        addCell(ctDisp == null ? pendingMark : (p.ct >= 1200 ? ">1200" : String(ctDisp)), ctFlag, ctDisp == null && isRunning),
         addCell(cftText, "", p.cft == null && !p.flatline && !p.cftSettled && isRunning),
         addCell(p.alpha == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.alpha)), "", p.alpha == null && !p.flatline && isRunning),
-        addCell(p.a5 == null ? pendingMark : String(Math.round(p.a5)), a5Flag, p.a5 == null && isRunning),
-        addCell(p.a10 == null ? pendingMark : String(Math.round(p.a10)), a10Flag, p.a10 == null && isRunning),
-        addCell(p.mcf == null ? pendingMark : String(Math.round(p.mcf)), mcfFlag, p.mcf == null && isRunning),
-        addCell(p.ml == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.ml)), mlFlag, p.ml == null && !p.flatline && isRunning),
+        addCell(a5Disp == null ? pendingMark : String(a5Disp), a5Flag, a5Disp == null && isRunning),
+        addCell(a10Disp == null ? pendingMark : String(a10Disp), a10Flag, a10Disp == null && isRunning),
+        addCell(mcfDisp == null ? pendingMark : String(mcfDisp), mcfFlag, mcfDisp == null && isRunning),
+        addCell(mlDisp == null ? (p.flatline ? "—" : pendingMark) : String(mlDisp), mlFlag, mlDisp == null && !p.flatline && isRunning),
       );
       return row;
     }));
@@ -2450,7 +2494,7 @@ export class Controls {
     setText($("clinical-feedback-text"), feedback?.message ?? "");
   }
 
-  sync(c, time, ended = false) {
+  sync(c, time, ended = false, alarms = null, arrestReason = null) {
     this.state = c;
     this.ended = Boolean(ended);
     const observations = [];
@@ -2483,20 +2527,14 @@ export class Controls {
     this.showRotems();
     this.showGlucoses();
     this.showClinicalFeedback(c.clinical_feedback);
-    if (c.extracorporeal?.active || (c.pacemaker && c.pacemaker.mode !== "off")) {
-      this.enableAutoModule("extracorporeal");
-    }
-    if (c.neuraxial?.active || c.neuraxial?.epidural_catheter) {
-      this.enableAutoModule("neuraxial");
-    }
-    if (
+    this.syncAutoModule("extracorporeal", Boolean(c.extracorporeal?.active || (c.pacemaker && c.pacemaker.mode !== "off")));
+    this.syncAutoModule("neuraxial", Boolean(c.neuraxial?.active || c.neuraxial?.epidural_catheter));
+    this.syncAutoModule("coag_labs", Boolean(
       c.hemorrhage?.active || c.protamine_reaction || c.extracorporeal?.active
       || c.embolism?.thrombolysis || (c.drugs?.heparin?.rate ?? 0) > 0
-      || (this.acts?.length ?? 0) > 0 || (this.coagPanels?.length ?? 0) > 0 || (this.rotems?.length ?? 0) > 0
-    ) {
-      this.enableAutoModule("coag_labs");
-    }
-    if (
+      || (this.acts?.length ?? 0) > 0 || (this.coagPanels?.length ?? 0) > 0 || (this.rotems?.length ?? 0) > 0,
+    ));
+    this.syncAutoModule("gas_supply", Boolean(
       c.gas_supply && (
         !c.o2_connected
         || !c.gas_supply.o2_pipeline || (c.gas_supply.o2_pipeline_psig ?? 50) < 35
@@ -2504,13 +2542,9 @@ export class Controls {
         || !c.gas_supply.n2o_pipeline || (c.gas_supply.n2o_pipeline_psig ?? 50) < 35
         || c.gas_supply.o2_cylinder_open || c.gas_supply.air_cylinder_open || c.gas_supply.n2o_cylinder_open
         || c.gas_supply.vent_drive_available === false
-      )
-    ) {
-      this.enableAutoModule("gas_supply");
-    }
-    if (c.pneumothorax?.active || c.embolism?.pe_active || c.embolism?.vae_active) {
-      this.enableAutoModule("crisis_procedures");
-    }
+      ),
+    ));
+    this.syncAutoModule("crisis_procedures", Boolean(c.pneumothorax?.active || c.embolism?.pe_active || c.embolism?.vae_active));
     if (c.gas_supply) this.syncGasSupply(c.gas_supply);
 
     for (const button of (this.airwayButtons ??= [...$("c-airway").querySelectorAll("button")])) {
@@ -2584,7 +2618,12 @@ export class Controls {
       const urgent = Boolean(
         compressions.active
         || defibStatus !== "idle"
-        || ARREST_RHYTHMS.has(c.ecg_rhythm),
+        || ARREST_RHYTHMS.has(c.ecg_rhythm)
+        || alarms?.Arrest
+        || alarms?.Asystole
+        || alarms?.VFIB
+        || alarms?.VTACH
+        || arrestReason,
       );
       if (urgent && !this.resusWasUrgent) resusMod.open = true;
       this.resusWasUrgent = urgent;

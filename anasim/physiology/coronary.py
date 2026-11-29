@@ -162,10 +162,14 @@ class CoronaryModel:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
                 pressure *= 1.0 - 0.55 * stenosis * (dbp_deficit ** 1.3)
         oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05)
+        cpg_hypoxia = 0.0
         if aortic_cross_clamp and cardioplegia_infusing:
-            # Active oxygenated blood cardioplegia / warm hot-shot perfuses the coronary bed.
-            self.supply_demand_ratio = max(1.2, self._supply_scale * 60.0 * oxygen / max(0.05, demand))
-            target = 0.0
+            # Active blood cardioplegia perfuses the arrested coronary bed in proportion to
+            # extractable blood O2; profoundly hypoxic or acellular perfusate cannot deliver O2.
+            extractable_o2 = hb * clamp((saturation - 20.0) / 78.0, 0.0, 1.05)
+            cpg_hypoxia = clamp01((55.0 - saturation) / 35.0)
+            self.supply_demand_ratio = (extractable_o2 / 13.5) / max(0.05, demand)
+            target = clamp01(1.0 - self.supply_demand_ratio)
         elif aortic_cross_clamp and cardioplegia_arrest:
             # Cold diastolic cardioplegic arrest suppresses metabolic demand; ischemia stays
             # low while protection holds and climbs as protection decays or ATP depletes.
@@ -196,7 +200,7 @@ class CoronaryModel:
         # no flow, as in the electrical phase of arrest (Weisfeldt and Becker 2002).
         # Excitation then fails and injury accumulates. The timing is a teaching calibration.
         if aortic_cross_clamp and cardioplegia_infusing:
-            severity = 0.0
+            severity = clamp01((max(target, cpg_hypoxia) - 0.5) / 0.5)
         elif aortic_cross_clamp and cardioplegia_arrest:
             severity = 1.0
         else:

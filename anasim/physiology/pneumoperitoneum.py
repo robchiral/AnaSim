@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 
 from anasim.core.utils import clamp, clamp01
+from anasim.patient.domain import finite_number
 
 DEFAULT_IAP_MMHG = 14.0
 MIN_IAP_MMHG = 4.0
@@ -99,8 +100,9 @@ class PneumoperitoneumModel:
 
     def start(self, iap_mmhg: float = DEFAULT_IAP_MMHG) -> None:
         """Begin or update laparoscopic CO2 insufflation at the target IAP (mmHg)."""
+        iap = clamp(finite_number("pneumoperitoneum IAP", iap_mmhg), MIN_IAP_MMHG, MAX_IAP_MMHG)
         self.active = True
-        self.target_iap_mmhg = clamp(float(iap_mmhg), MIN_IAP_MMHG, MAX_IAP_MMHG)
+        self.target_iap_mmhg = iap
 
     def stop(self) -> None:
         """Desufflate the abdomen (target IAP -> 0; humoral tone and tissue CO2 wash out)."""

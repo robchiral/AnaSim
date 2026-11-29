@@ -308,23 +308,27 @@ class ThermalModel:
         else:
             fluid_heat_j = 0.0
 
+        # Reference normothermic vasodilated core-to-periphery conductance fixes the
+        # physical skin-to-air conductance so vasoconstriction or arrest lowers series loss.
+        k_cp_ref = (24.0 + 28.0 * redist_depth) * self._bsa_scale
+        periph_cond_eff = 0.80 * conductance * exposed_fraction
+        periph_cond_fixed = (
+            (periph_cond_eff * k_cp_ref) / (k_cp_ref - periph_cond_eff)
+            if k_cp_ref > periph_cond_eff + 0.5
+            else periph_cond_eff
+        )
+
         def _two_cpt_periph_eq(k_cp_val: float) -> float:
-            p_cond_eff = 0.80 * conductance * exposed_fraction
-            p_cond = (
-                (p_cond_eff * k_cp_val) / (k_cp_val - p_cond_eff)
-                if k_cp_val > p_cond_eff + 0.5
-                else p_cond_eff
-            )
             p_warm_gain = (
                 1.45 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale
                 if warmer_active
                 else 0.0
             )
-            denom = max(1.0, k_cp_val + p_warm_gain + p_cond)
+            denom = max(1.0, k_cp_val + p_warm_gain + periph_cond_fixed)
             num = (
                 k_cp_val * temp_c
                 + p_warm_gain * warmer_target_c
-                + p_cond * tuning.ambient_temp_c
+                + periph_cond_fixed * tuning.ambient_temp_c
                 - 0.70 * cooling
             )
             return float(clamp(num / denom, 15.0, tuning.temp_max_c))
@@ -377,14 +381,7 @@ class ThermalModel:
             k_cp = (24.0 + 28.0 * redist_depth * (1.0 - 0.65 * eff_vc)) * self._bsa_scale
         else:
             k_cp = 10.0 * self._bsa_scale
-        # Impedance-match peripheral environmental conductance so steady-state series heat loss
-        # matches 1-compartment normothermic equilibrium without sweating drift.
-        periph_cond_eff = 0.80 * conductance * exposed_fraction
-        periph_cond = (
-            (periph_cond_eff * k_cp) / (k_cp - periph_cond_eff)
-            if k_cp > periph_cond_eff + 0.5
-            else periph_cond_eff
-        )
+        periph_cond = periph_cond_fixed
         min_temp = 18.0
         t_core = float(temp_c)
         t_periph = float(self.peripheral_temp_c)

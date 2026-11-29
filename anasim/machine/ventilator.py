@@ -20,7 +20,6 @@ from anasim.physiology.resuscitation import (
     COMPRESSION_CLOSURE_OFFSET_CMH2O,
     COMPRESSION_CLOSURE_WIDTH_CMH2O,
     COMPRESSION_DEPTH_CM,
-    COMPRESSION_PERIOD_S,
     COMPRESSION_RATE,
     COMPRESSION_RECOIL,
     COMPRESSION_SUB_FRC_COMPLIANCE_FRAC,
@@ -364,7 +363,7 @@ class AnesthesiaVentilator:
 
     def _configured_peep(self) -> float:
         if self._source == "vent":
-            if self._peep_collapsed or (self._bellows_fraction <= 0.05 and self._fresh_flow_l_s <= 1e-6):
+            if self._peep_collapsed or (self._bellows_fraction <= 0.05 and self._available_volume < 1.5):
                 return 0.0
             return self.settings.peep
         if self._source in ("spontaneous", "bag"):
@@ -544,10 +543,10 @@ class AnesthesiaVentilator:
             self._mask_leak_gap = new_gap
             self._current = None
         if source == "vent":
-            if new_fresh >= 0.006 or avail_vol >= 1.5:
-                self._peep_collapsed = False
-            elif new_bellows <= 0.05:
+            if new_bellows <= 0.05 and avail_vol < 1.5:
                 self._peep_collapsed = True
+            elif new_bellows > 0.10 and new_fresh >= 0.006:
+                self._peep_collapsed = False
         if source != self._source:
             self._switch(source, lung)
         elif source == "spontaneous" and not self.manual_breath_active and (
@@ -619,7 +618,11 @@ class AnesthesiaVentilator:
         self._mode = self.settings.mode if source == "vent" else None
         self._vg_pressure = None
         self._backup = False
-        self._peep_collapsed = False
+        self._peep_collapsed = (
+            source == "vent"
+            and self._bellows_fraction <= 0.05
+            and self._available_volume < 1.5
+        )
         self._breath = None
         self._measured = None
         self._since_measured = 0.0
@@ -1416,7 +1419,8 @@ class AnesthesiaVentilator:
         self._since_exhalation += t
         self._mandatory_peak_age_s += t
         if self._cpr_active:
-            self._cpr_clock = (self._cpr_clock + t) % COMPRESSION_PERIOD_S
+            cpr_period_s = 60.0 / max(1.0, self._cpr_rate)
+            self._cpr_clock = (self._cpr_clock + t) % cpr_period_s
             self._cpr_elapsed += t
         if b is not None:
             b.t += t
@@ -1758,10 +1762,12 @@ class AnesthesiaVentilator:
         pressure = self._vg_pressure if self._vg_pressure is not None else b.target
         if volume > 0.0:
             pressure += min(max(pressure * (goal / volume - 1.0), -VG_STEP), VG_STEP)
+        elif goal > 0.0:
+            pressure += VG_STEP
         ceiling = self._vg_ceiling(b.peep)
         self._vg_pressure = min(max(pressure, VG_MIN), ceiling)
         self.pressure_limited = (
-            (self._vg_pressure >= ceiling or actual_delivered < volume - 1e-6)
+            (self._vg_pressure >= ceiling or actual_delivered < volume - 1e-6 or (volume <= 0.0 and goal > 0.0))
             and actual_delivered < 0.9 * goal
         )
 
@@ -1832,6 +1838,14 @@ class AnesthesiaVentilator:
             d0, d1 = segment.dpaw(0.0), segment.dpaw(t)
             if d0 > 0.0 > d1:
                 peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, 0.0, t, d0, d1)))
+            else:
+                t_mid = 0.5 * t
+                d_mid = segment.dpaw(t_mid)
+                peak_paw = max(peak_paw, segment.paw(t_mid))
+                if d0 > 0.0 > d_mid:
+                    peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, 0.0, t_mid, d0, d_mid)))
+                elif d_mid > 0.0 > d1:
+                    peak_paw = max(peak_paw, segment.paw(find_root(segment.dpaw, t_mid, t, d_mid, d1)))
             measured.paw_peak = max(measured.paw_peak, peep + peak_paw)
             measured.area += seg_area + peep * t
             measured.t += t
