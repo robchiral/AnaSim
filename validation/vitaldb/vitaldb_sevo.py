@@ -51,6 +51,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     hemo_subgroup_rows,
     hemo_summary_table_lines,
     induction_only_mode,
+    induction_ventilation_profile,
     mean_ci,
     pre_induction,
     procedure,
@@ -74,8 +75,8 @@ HR_WINDOWS = ((0.0, 300.0), (300.0, 600.0), (600.0, np.inf))  # Seconds after pr
 # In TIVA cases with exact pump timing, model BIS falls below 60 a median 34 s after recorded BIS
 # (22 s with the fastest loading), so propofol starts this much after the model latency implies.
 BIS_LAG_S = 30.0
-# The ventilator tidal volume setting first appears a median 200 s after propofol.
-INTUBATION_S = 150.0
+# Primus mechanical ventilation (SET_INTER_PEEP / SET_TV_L) begins a median ~202-206 s after propofol.
+INTUBATION_S = 210.0
 
 
 def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
@@ -183,8 +184,13 @@ def _evaluate_maintenance_no_bis(
         propofol_mg_s = np.where((grid[:-1] >= onset) & (grid[:-1] < onset + 20.0), propofol_rate, 0.0)
         ebl = amount(case, "intraop_ebl")
         bleed = ebl / max(1.0, (opend - incision) / 60.0)
+        vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
+        vent_prof = induction_ventilation_profile(
+            tracks, onset, incision,
+            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
+        )
         events = [
-            (onset + INTUBATION_S, lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
             (incision, lambda e: e.start_disturbance("stim_sustained_surgery")),
             (opend, lambda e: e.stop_disturbance()),
         ]
@@ -195,6 +201,7 @@ def _evaluate_maintenance_no_bis(
         predicted = run_hemodynamic_replay(
             case, patient, grid, onset=onset, events=events,
             propofol_mg_s=propofol_mg_s, remi_ug_s=remi_ug_s, inspired_sevo=inspired,
+            vent_schedule=vent_prof,
         )
         maint = window_medians(tracks, grid, predicted, incision + 900.0, end, track_loader=load)
         if not maint:
@@ -262,6 +269,11 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
         times, cuff_map, cuff_sbp, cuff_hr = readings(tracks, onset, incision, track_loader=load)
         if not len(times):
             raise Excluded("no cuff reading between induction and incision")
+        vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
+        vent_prof = induction_ventilation_profile(
+            tracks, onset, incision,
+            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
+        )
         ebl = amount(case, "intraop_ebl")
         bleed = ebl / max(1.0, (opend - incision) / 60.0)
         events = [
@@ -270,12 +282,13 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
         ]
         if amount(case, "intraop_ftn"):
             events.append((onset - 120.0, lambda e: e.give_drug_bolus("fentanyl", amount(case, "intraop_ftn"))))
-        events.append((onset + INTUBATION_S, lambda e: e.start_disturbance("stim_intubation_pulse")))
+        events.append((vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")))
         if ebl:
             events += [(incision, lambda e: e.start_hemorrhage(bleed)), (opend, lambda e: e.stop_hemorrhage())]
         predicted = run_hemodynamic_replay(
             case, patient, grid, onset=onset, events=events,
             propofol_mg_s=propofol_mg_s, remi_ug_s=remi_ug_s, inspired_sevo=inspired,
+            vent_schedule=vent_prof,
         )
     except Excluded as error:
         out: dict[str, Any] = {**row, "exclusion": str(error)}
@@ -288,7 +301,15 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
     summary = score_cuff_summary(
         row, patient, case, times=times, cuff_map=cuff_map, cuff_sbp=cuff_sbp, cuff_hr=cuff_hr,
         grid=grid, predicted_map=predicted[:, 0], onset=onset, incision=incision, baseline_map=baseline_map,
-        extra={"fentanyl": amount(case, "intraop_ftn") > 0, "remifentanil": remi_name is not None},
+        extra={
+            "fentanyl": amount(case, "intraop_ftn") > 0,
+            "remifentanil": remi_name is not None,
+            "bag_s_rel": float(vent_prof["bag_s"] - onset) if vent_prof["bag_s"] is not None else None,
+            "ett_s_rel": float(vent_prof["ett_s"] - onset),
+            "ett_source": vent_prof["ett_source"],
+            "vent_tracks_used": vent_prof["vent_tracks_used"],
+            "initial_peep": float(vent_prof["initial_peep"]),
+        },
     )
     expired = load(tracks["Primus/EXP_SEVO"]) if "Primus/EXP_SEVO" in tracks else None
     summary["end_tidal"] = {}
@@ -338,12 +359,25 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     override = [f"Model override: `{json.dumps(settings['override'])}`.", ""] if settings.get("override") else []
     n_hb = sum(1 for r in rows if r.get("has_preop_hb"))
     n_cr = sum(1 for r in rows if r.get("has_preop_cr"))
+    bag_vals = [r["bag_s_rel"] for r in rows if r.get("bag_s_rel") is not None]
+    ett_vals = [r["ett_s_rel"] for r in rows if r.get("ett_s_rel") is not None]
+    peep_vals = [r["initial_peep"] for r in rows if r.get("initial_peep") is not None]
+    n_primus_ett = sum(1 for r in rows if r.get("ett_source") in ("primus_set", "primus_tv"))
+    vent_note = (
+        f"Pre-intubation bag-mask ventilation starts from Primus airway pressure/TV (median {np.median(bag_vals):.0f} s, "
+        f"n={len(bag_vals)}/{len(rows)}), pausing for laryngoscopy/intubation stimulation 30 s before ETT mechanical "
+        f"ventilation with recorded VT, RR, and PEEP (median PEEP {np.median(peep_vals):.0f} cmH2O) starts at Primus "
+        f"ventilator onset (median {np.median(ett_vals):.0f} s, Primus-detected in {n_primus_ett}/{len(rows)}; "
+        f"fallback {INTUBATION_S:.0f} s)."
+        if ett_vals and bag_vals and peep_vals
+        else f"Intubation stimulation and ETT mechanical ventilation start {INTUBATION_S / 60:.1f} minutes after propofol."
+    )
     lines = report_header("VitalDB bolus induction with sevoflurane", settings) + override + [
         "## Methods", "",
         f"Propofol runs over 20 s, starting {BIS_LAG_S:.0f} s after the time at which model BIS would first fall below",
         "60 when recorded BIS does. Fentanyl is given 2 minutes earlier. Recorded inspired sevoflurane and remifentanil",
-        f"pumps are replayed, with intubation stimulation {INTUBATION_S / 60:.1f} minutes after propofol and surgery",
-        "from incision. Eligibility covers all unique-subject oral single-lumen general anesthetics inside AnaSim's",
+        f"pumps are replayed, with sustained surgical stimulation from incision. {vent_note}",
+        "Eligibility covers all unique-subject oral single-lumen general anesthetics inside AnaSim's",
         f"patient domain (ASA 1-3, normotensive and hypertensive), wiring recorded preop hemoglobin ({n_hb}/{len(rows)})",
         f"and Cockcroft-Gault CrCl ({n_cr}/{len(rows)}).", "",
         f"From propofol to incision, each cuff reading is compared with model MAP averaged over the {CUFF_WINDOW_S:.0f} s",
@@ -357,7 +391,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     if rows:
         lines += hemo_period_line(rows, rng)
         lines += cv_stability_lines(data.get("cv_stability"))
-        lines += course_table(rows)
+        lines += course_table(rows, rng=rng)
         for name in ("before incision", "surgery"):
             pairs = np.array([r["end_tidal"][name] for r in rows if name in r["end_tidal"]])
             if len(pairs):

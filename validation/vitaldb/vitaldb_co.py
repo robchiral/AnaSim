@@ -32,23 +32,17 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
     REMI_RATES,
-    REMI_UG_PER_ML,
     VASOACTIVE,
     Excluded,
     amount,
-    covered,
-    delivered_volume,
     domain_cases,
     held,
     numeric_track,
-    patient_from_case,
-    time_grid,
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     SAMPLE_SECONDS,
-    delivery,
     mean_ci,
-    pre_induction,
+    prepare_anesthetic_replay,
     procedure,
     report_footer,
     report_header,
@@ -58,7 +52,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
 )
 
 INTUBATION_TIVA_S = 240.0
-INTUBATION_SEVO_S = 150.0
+INTUBATION_SEVO_S = 210.0
 
 
 def _co_sv_tracks(tracks: dict[str, str]) -> tuple[str, str, str | None] | None:
@@ -178,74 +172,25 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         opstart, opend = float(case["opstart"]), float(case["opend"])
         if opend - (opstart + 900.0) < 600.0:
             raise Excluded("short surgery window")
-        if is_tiva:
-            rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=load)
-            full_end = min(opend, stop, end)
-            if opstart - onset < 300.0 or full_end - (opstart + 900.0) < 600.0:
-                raise Excluded("insufficient induction or surgery duration")
-            baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
-            patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-            grid = time_grid(max(start, onset - 60.0), full_end, dt)
-            propofol_mg = delivered_volume(rate, grid) * 20.0
-            measured = np.interp(grid[-1], *volume) - np.interp(grid[0], *volume)
-            if abs(propofol_mg[-1] - propofol_mg[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
-                raise Excluded("infusion rate and volume disagree")
-            remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
-            step_dt = np.diff(grid)
-            propofol_mg_s = np.diff(propofol_mg) / step_dt
-            remi_ug_s = np.diff(remi_ug) / step_dt
-            inspired = None
-            events: list[tuple[float, Any]] = [
-                (onset + INTUBATION_TIVA_S, lambda e: e.start_disturbance("stim_intubation_pulse")),
-                (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
-                (opend, lambda e: e.stop_disturbance()),
-            ]
-        else:
-            gases = {name: load(tracks[name]) for name in ("Primus/INSP_SEVO", "Primus/FIN2O")}
-            if np.max(gases["Primus/FIN2O"][1]) > 1:
-                raise Excluded("nitrous oxide exposure")
-            sevo_t, sevo_v = gases["Primus/INSP_SEVO"]
-            pos = sevo_t[sevo_v > 0.5]
-            if not len(pos) or np.any((sevo_v < 0) | (sevo_v > 8)):
-                raise Excluded("insufficient or invalid sevoflurane")
-            first_sevo = float(pos[0])
-            onset = min(first_sevo - 60.0, opstart - 300.0)
-            full_end = min(opend, float(sevo_t[-1]))
-            if opstart - onset < 300.0 or full_end - (opstart + 900.0) < 600.0:
-                raise Excluded("insufficient induction or surgery duration")
-            covered(gases["Primus/INSP_SEVO"], first_sevo, full_end, 30.0)
-            baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
-            patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-            grid = time_grid(onset - 180.0, full_end, dt)
-            step_dt = np.diff(grid)
-            remi_name = next((name for name in REMI_RATES if name in tracks), None)
-            if remi_name:
-                remi = load(tracks[remi_name])
-                if np.any((remi[1] < 0) | (remi[1] > 1500)):
-                    raise Excluded("invalid remifentanil delivery")
-                remi_ml_h = np.nan_to_num(held(remi, grid[:-1], 60.0), nan=0.0)
-                remi_ug_s = remi_ml_h * REMI_UG_PER_ML[remi_name] / 3600.0
-            else:
-                remi_ug_s = np.zeros(len(step_dt), dtype=float)
-            inspired = np.nan_to_num(held(gases["Primus/INSP_SEVO"], grid, 30.0))
-            propofol_rate = amount(case, "intraop_ppf") / 20.0
-            propofol_mg_s = np.where((grid[:-1] >= onset) & (grid[:-1] < onset + 20.0), propofol_rate, 0.0)
-            events = [
-                (onset + INTUBATION_SEVO_S, lambda e: e.start_disturbance("stim_intubation_pulse")),
-                (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
-                (opend, lambda e: e.stop_disturbance()),
-            ]
-            if amount(case, "intraop_ftn"):
-                events.append((onset - 120.0, lambda e: e.give_drug_bolus("fentanyl", amount(case, "intraop_ftn"))))
-
-        ebl = amount(case, "intraop_ebl")
-        if ebl:
-            bleed = ebl / max(1.0, (opend - opstart) / 60.0)
-            events += [(opstart, lambda e: e.start_hemorrhage(bleed)), (opend, lambda e: e.stop_hemorrhage())]
+        setup = prepare_anesthetic_replay(
+            case, tracks, is_tiva=is_tiva, dt=dt, load=load,
+            intubation_tiva_s=INTUBATION_TIVA_S,
+            intubation_sevo_s=INTUBATION_SEVO_S,
+            min_post_opstart_s=600.0,
+            require_post_opstart_offset_s=900.0,
+        )
+        patient = setup["patient"]
+        grid = setup["grid"]
+        onset = setup["onset"]
+        full_end = setup["full_end"]
+        vent_prof = setup["vent_prof"]
+        row["ett_source"] = vent_prof["ett_source"]
+        row["vent_tracks_used"] = vent_prof["vent_tracks_used"]
         predicted = run_hemodynamic_replay(
-            case, patient, grid, onset=onset, events=events,
-            propofol_mg_s=propofol_mg_s, remi_ug_s=remi_ug_s,
-            inspired_sevo=inspired, extra_outputs=True,
+            case, patient, grid, onset=onset, events=setup["events"],
+            propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
+            inspired_sevo=setup["inspired"], extra_outputs=True,
+            vent_schedule=vent_prof,
         )
         pre_inc = _window_co_medians(
             tracks, co_name, sv_name, svr_name, grid, predicted,

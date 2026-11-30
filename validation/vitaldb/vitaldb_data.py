@@ -85,6 +85,12 @@ def fetch(name: str, url: str, *, cache: Path | None = None) -> str:
     return raw.decode("utf-8-sig")
 
 
+def is_track_cached(tid: str, *, cache: Path | None = None) -> bool:
+    """Return True if a VitalDB track CSV is already present in the local cache."""
+    cache_dir = CACHE if cache is None else cache
+    return (cache_dir / f"{tid}.csv").exists()
+
+
 def prefetch_tracks(tids: Iterable[str], *, workers: int = 16, cache: Path | None = None) -> int:
     """Download any missing VitalDB track CSVs in parallel; returns count fetched."""
     cache_dir = CACHE if cache is None else cache

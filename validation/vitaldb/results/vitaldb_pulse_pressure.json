@@ -1,6 +1,6 @@
 {
   "settings": {
-    "generated": "2026-11-27",
+    "generated": "2026-11-30",
     "seed": 20261127
   },
   "eligible": 642,
@@ -65,8 +65,8 @@
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 71.0,
       "awake_sbp_mod": 140.59662323104214,
-      "awake_dbp_mod": 75.51937309044246,
-      "awake_pp_mod": 65.07725014059969,
+      "awake_dbp_mod": 75.51937309044247,
+      "awake_pp_mod": 65.07725014059967,
       "intraop": null
     },
     {
@@ -80,9 +80,9 @@
       "awake_sbp_obs": 122.0,
       "awake_dbp_obs": 64.0,
       "awake_pp_obs": 58.0,
-      "awake_sbp_mod": 116.30616674126111,
-      "awake_dbp_mod": 66.29221623737646,
-      "awake_pp_mod": 50.013950503884644,
+      "awake_sbp_mod": 116.30616674126108,
+      "awake_dbp_mod": 66.29221623737645,
+      "awake_pp_mod": 50.01395050388463,
       "intraop": null
     },
     {
@@ -112,9 +112,9 @@
       "awake_sbp_obs": 119.0,
       "awake_dbp_obs": 64.0,
       "awake_pp_obs": 55.0,
-      "awake_sbp_mod": 118.77050715856737,
+      "awake_sbp_mod": 118.77050715856736,
       "awake_dbp_mod": 56.04614461694017,
-      "awake_pp_mod": 62.7243625416272,
+      "awake_pp_mod": 62.72436254162719,
       "intraop": null
     },
     {
@@ -176,9 +176,9 @@
       "awake_sbp_obs": 145.0,
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 74.0,
-      "awake_sbp_mod": 138.58462752860103,
-      "awake_dbp_mod": 72.84605067172143,
-      "awake_pp_mod": 65.7385768568796,
+      "awake_sbp_mod": 138.58462752860095,
+      "awake_dbp_mod": 72.84605067172139,
+      "awake_pp_mod": 65.73857685687956,
       "intraop": null
     },
     {
@@ -240,9 +240,9 @@
       "awake_sbp_obs": 197.0,
       "awake_dbp_obs": 84.0,
       "awake_pp_obs": 113.0,
-      "awake_sbp_mod": 176.3531479504607,
-      "awake_dbp_mod": 94.85352250046078,
-      "awake_pp_mod": 81.49962544999993,
+      "awake_sbp_mod": 176.35314795046068,
+      "awake_dbp_mod": 94.85352250046077,
+      "awake_pp_mod": 81.49962544999991,
       "intraop": null
     },
     {
@@ -336,8 +336,8 @@
       "awake_sbp_obs": 157.0,
       "awake_dbp_obs": 69.0,
       "awake_pp_obs": 88.0,
-      "awake_sbp_mod": 119.95146591633026,
-      "awake_dbp_mod": 79.80201578111344,
+      "awake_sbp_mod": 119.9514659163303,
+      "awake_dbp_mod": 79.80201578111348,
       "awake_pp_mod": 40.149450135216824,
       "intraop": null
     },
@@ -416,9 +416,9 @@
       "awake_sbp_obs": 152.0,
       "awake_dbp_obs": 82.0,
       "awake_pp_obs": 70.0,
-      "awake_sbp_mod": 189.5765044624665,
-      "awake_dbp_mod": 84.73167124075026,
-      "awake_pp_mod": 104.84483322171623,
+      "awake_sbp_mod": 189.57650446246646,
+      "awake_dbp_mod": 84.73167124075025,
+      "awake_pp_mod": 104.84483322171621,
       "intraop": null
     },
     {
@@ -504,9 +504,9 @@
         "obs_sbp": 121.0,
         "obs_dbp": 69.0,
         "obs_pp": 52.0,
-        "mod_sbp": 122.30676082626141,
-        "mod_dbp": 72.20275176390504,
-        "mod_pp": 50.10400906235637,
+        "mod_sbp": 121.88913398434957,
+        "mod_dbp": 72.39505656718124,
+        "mod_pp": 49.49407741716833,
         "cvp": null
       }
     },
@@ -521,9 +521,9 @@
       "awake_sbp_obs": 144.0,
       "awake_dbp_obs": 58.0,
       "awake_pp_obs": 86.0,
-      "awake_sbp_mod": 143.7270770501306,
-      "awake_dbp_mod": 58.610387694653845,
-      "awake_pp_mod": 85.11668935547675,
+      "awake_sbp_mod": 143.72707705013048,
+      "awake_dbp_mod": 58.610387694653774,
+      "awake_pp_mod": 85.1166893554767,
       "intraop": null
     },
     {
@@ -553,9 +553,9 @@
       "awake_sbp_obs": 176.0,
       "awake_dbp_obs": 84.0,
       "awake_pp_obs": 92.0,
-      "awake_sbp_mod": 163.8019691650763,
+      "awake_sbp_mod": 163.80196916507623,
       "awake_dbp_mod": 93.11070330421815,
-      "awake_pp_mod": 70.69126586085814,
+      "awake_pp_mod": 70.69126586085808,
       "intraop": null
     },
     {
@@ -617,9 +617,9 @@
       "awake_sbp_obs": 131.0,
       "awake_dbp_obs": 67.0,
       "awake_pp_obs": 64.0,
-      "awake_sbp_mod": 129.20208144456842,
-      "awake_dbp_mod": 65.82964867779381,
-      "awake_pp_mod": 63.37243276677461,
+      "awake_sbp_mod": 129.2020814445684,
+      "awake_dbp_mod": 65.8296486777938,
+      "awake_pp_mod": 63.372432766774594,
       "intraop": null
     },
     {
@@ -665,9 +665,9 @@
       "awake_sbp_obs": 204.0,
       "awake_dbp_obs": 88.0,
       "awake_pp_obs": 116.0,
-      "awake_sbp_mod": 139.07440936996855,
-      "awake_dbp_mod": 96.12785982810313,
-      "awake_pp_mod": 42.94654954186542,
+      "awake_sbp_mod": 139.07440936996846,
+      "awake_dbp_mod": 96.12785982810306,
+      "awake_pp_mod": 42.94654954186541,
       "intraop": null
     },
     {
@@ -745,9 +745,9 @@
       "awake_sbp_obs": 133.0,
       "awake_dbp_obs": 73.0,
       "awake_pp_obs": 60.0,
-      "awake_sbp_mod": 123.6949002389291,
-      "awake_dbp_mod": 70.26411706957086,
-      "awake_pp_mod": 53.430783169358236,
+      "awake_sbp_mod": 123.69490023892914,
+      "awake_dbp_mod": 70.26411706957089,
+      "awake_pp_mod": 53.43078316935825,
       "intraop": null
     },
     {
@@ -825,9 +825,9 @@
       "awake_sbp_obs": 130.0,
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 59.0,
-      "awake_sbp_mod": 116.61842456030134,
-      "awake_dbp_mod": 71.8120259316583,
-      "awake_pp_mod": 44.80639862864304,
+      "awake_sbp_mod": 116.61842456030129,
+      "awake_dbp_mod": 71.81202593165827,
+      "awake_pp_mod": 44.806398628643024,
       "intraop": null
     },
     {
@@ -889,9 +889,9 @@
       "awake_sbp_obs": 144.0,
       "awake_dbp_obs": 74.0,
       "awake_pp_obs": 70.0,
-      "awake_sbp_mod": 136.6819926632483,
-      "awake_dbp_mod": 72.40053686198989,
-      "awake_pp_mod": 64.28145580125842,
+      "awake_sbp_mod": 136.68199266324825,
+      "awake_dbp_mod": 72.40053686198988,
+      "awake_pp_mod": 64.28145580125837,
       "intraop": null
     },
     {
@@ -969,9 +969,9 @@
       "awake_sbp_obs": 115.0,
       "awake_dbp_obs": 65.0,
       "awake_pp_obs": 50.0,
-      "awake_sbp_mod": 122.79710624619626,
-      "awake_dbp_mod": 66.80569592102594,
-      "awake_pp_mod": 55.99141032517032,
+      "awake_sbp_mod": 122.79710624619617,
+      "awake_dbp_mod": 66.80569592102587,
+      "awake_pp_mod": 55.99141032517029,
       "intraop": null
     },
     {
@@ -1017,9 +1017,9 @@
       "awake_sbp_obs": 126.0,
       "awake_dbp_obs": 58.0,
       "awake_pp_obs": 68.0,
-      "awake_sbp_mod": 113.7138328792822,
-      "awake_dbp_mod": 59.580485619690535,
-      "awake_pp_mod": 54.13334725959166,
+      "awake_sbp_mod": 113.71383287928214,
+      "awake_dbp_mod": 59.580485619690506,
+      "awake_pp_mod": 54.13334725959163,
       "intraop": null
     },
     {
@@ -1049,9 +1049,9 @@
       "awake_sbp_obs": 141.0,
       "awake_dbp_obs": 61.0,
       "awake_pp_obs": 80.0,
-      "awake_sbp_mod": 148.383446765669,
-      "awake_dbp_mod": 68.19683103914551,
-      "awake_pp_mod": 80.18661572652348,
+      "awake_sbp_mod": 148.38344676566888,
+      "awake_dbp_mod": 68.19683103914545,
+      "awake_pp_mod": 80.18661572652343,
       "intraop": null
     },
     {
@@ -1113,17 +1113,17 @@
       "awake_sbp_obs": 194.0,
       "awake_dbp_obs": 89.0,
       "awake_pp_obs": 105.0,
-      "awake_sbp_mod": 163.0417703576275,
-      "awake_dbp_mod": 116.98561617743917,
-      "awake_pp_mod": 46.056154180188344,
+      "awake_sbp_mod": 163.04177035762734,
+      "awake_dbp_mod": 116.98561617743904,
+      "awake_pp_mod": 46.0561541801883,
       "intraop": {
         "obs_map": 100.0,
         "obs_sbp": 153.0,
         "obs_dbp": 72.0,
         "obs_pp": 81.0,
-        "mod_sbp": 122.28056193612149,
-        "mod_dbp": 89.42860119447917,
-        "mod_pp": 32.851960741642316,
+        "mod_sbp": 122.27841298275874,
+        "mod_dbp": 89.42962080265052,
+        "mod_pp": 32.84879218010822,
         "cvp": null
       }
     },
@@ -1138,9 +1138,9 @@
       "awake_sbp_obs": 153.0,
       "awake_dbp_obs": 92.0,
       "awake_pp_obs": 61.0,
-      "awake_sbp_mod": 150.5323091445004,
-      "awake_dbp_mod": 97.07267510722042,
-      "awake_pp_mod": 53.45963403727998,
+      "awake_sbp_mod": 150.53230914450035,
+      "awake_dbp_mod": 97.0726751072204,
+      "awake_pp_mod": 53.45963403727994,
       "intraop": null
     },
     {
@@ -1162,9 +1162,9 @@
         "obs_sbp": 125.0,
         "obs_dbp": 68.0,
         "obs_pp": 58.0,
-        "mod_sbp": 106.58845516587499,
-        "mod_dbp": 74.75698324809403,
-        "mod_pp": 31.83147191778096,
+        "mod_sbp": 106.5977410103929,
+        "mod_dbp": 74.75257741820849,
+        "mod_pp": 31.845163592184406,
         "cvp": null
       }
     },
@@ -1347,9 +1347,9 @@
         "obs_sbp": 118.0,
         "obs_dbp": 67.0,
         "obs_pp": 52.0,
-        "mod_sbp": 110.55363302956107,
-        "mod_dbp": 75.28926196255384,
-        "mod_pp": 35.26437106700723,
+        "mod_sbp": 110.58047348977175,
+        "mod_dbp": 75.27591703194643,
+        "mod_pp": 35.30455645782531,
         "cvp": null
       }
     },
@@ -1476,9 +1476,9 @@
       "awake_sbp_obs": 109.0,
       "awake_dbp_obs": 62.0,
       "awake_pp_obs": 47.0,
-      "awake_sbp_mod": 121.35981267867236,
-      "awake_dbp_mod": 57.227393926635855,
-      "awake_pp_mod": 64.1324187520365,
+      "awake_sbp_mod": 121.35981267867227,
+      "awake_dbp_mod": 57.2273939266358,
+      "awake_pp_mod": 64.13241875203647,
       "intraop": null
     },
     {
@@ -1492,9 +1492,9 @@
       "awake_sbp_obs": 135.0,
       "awake_dbp_obs": 82.0,
       "awake_pp_obs": 53.0,
-      "awake_sbp_mod": 140.64355887759362,
-      "awake_dbp_mod": 73.34362233845131,
-      "awake_pp_mod": 67.29993653914231,
+      "awake_sbp_mod": 140.6435588775935,
+      "awake_dbp_mod": 73.34362233845125,
+      "awake_pp_mod": 67.29993653914225,
       "intraop": null
     },
     {
@@ -1524,9 +1524,9 @@
       "awake_sbp_obs": 196.0,
       "awake_dbp_obs": 97.0,
       "awake_pp_obs": 99.0,
-      "awake_sbp_mod": 179.88152680982745,
-      "awake_dbp_mod": 125.8764961316744,
-      "awake_pp_mod": 54.00503067815305,
+      "awake_sbp_mod": 179.88152680982734,
+      "awake_dbp_mod": 125.87649613167433,
+      "awake_pp_mod": 54.005030678153005,
       "intraop": null
     },
     {
@@ -1572,9 +1572,9 @@
       "awake_sbp_obs": 155.0,
       "awake_dbp_obs": 76.0,
       "awake_pp_obs": 79.0,
-      "awake_sbp_mod": 143.8674721522842,
+      "awake_sbp_mod": 143.86747215228417,
       "awake_dbp_mod": 78.55823652592906,
-      "awake_pp_mod": 65.30923562635513,
+      "awake_pp_mod": 65.3092356263551,
       "intraop": null
     },
     {
@@ -1636,9 +1636,9 @@
       "awake_sbp_obs": 122.0,
       "awake_dbp_obs": 72.0,
       "awake_pp_obs": 50.0,
-      "awake_sbp_mod": 121.68143753009961,
-      "awake_dbp_mod": 68.82114150274444,
-      "awake_pp_mod": 52.860296027355176,
+      "awake_sbp_mod": 121.68143753009953,
+      "awake_dbp_mod": 68.82114150274438,
+      "awake_pp_mod": 52.86029602735515,
       "intraop": null
     },
     {
@@ -1668,9 +1668,9 @@
       "awake_sbp_obs": 174.0,
       "awake_dbp_obs": 75.0,
       "awake_pp_obs": 99.0,
-      "awake_sbp_mod": 121.28299158053868,
-      "awake_dbp_mod": 87.78616300398798,
-      "awake_pp_mod": 33.4968285765507,
+      "awake_sbp_mod": 121.28299158053855,
+      "awake_dbp_mod": 87.7861630039879,
+      "awake_pp_mod": 33.496828576550655,
       "intraop": null
     },
     {
@@ -1748,9 +1748,9 @@
       "awake_sbp_obs": 168.0,
       "awake_dbp_obs": 70.0,
       "awake_pp_obs": 98.0,
-      "awake_sbp_mod": 153.8049779997803,
-      "awake_dbp_mod": 83.42876756465942,
-      "awake_pp_mod": 70.37621043512088,
+      "awake_sbp_mod": 153.80497799978025,
+      "awake_dbp_mod": 83.42876756465938,
+      "awake_pp_mod": 70.37621043512087,
       "intraop": null
     },
     {
@@ -1764,8 +1764,8 @@
       "awake_sbp_obs": 189.0,
       "awake_dbp_obs": 94.0,
       "awake_pp_obs": 95.0,
-      "awake_sbp_mod": 179.60804158383465,
-      "awake_dbp_mod": 121.88083383595534,
+      "awake_sbp_mod": 179.60804158383462,
+      "awake_dbp_mod": 121.88083383595531,
       "awake_pp_mod": 57.727207747879305,
       "intraop": null
     },
@@ -1788,12 +1788,12 @@
         "obs_sbp": 115.0,
         "obs_dbp": 69.0,
         "obs_pp": 46.0,
-        "mod_sbp": 128.17482032977685,
-        "mod_dbp": 62.386151064099316,
-        "mod_pp": 65.78866926567753,
+        "mod_sbp": 128.20012555579268,
+        "mod_dbp": 62.37198256783177,
+        "mod_pp": 65.82814298796092,
         "cvp": {
           "observed": 7.0,
-          "predicted": 3.700247206685235
+          "predicted": 3.6992275282091054
         }
       }
     },
@@ -1888,9 +1888,9 @@
       "awake_sbp_obs": 145.0,
       "awake_dbp_obs": 90.0,
       "awake_pp_obs": 55.0,
-      "awake_sbp_mod": 169.40081540638425,
-      "awake_dbp_mod": 90.41699966155072,
-      "awake_pp_mod": 78.98381574483354,
+      "awake_sbp_mod": 169.40081540638414,
+      "awake_dbp_mod": 90.41699966155065,
+      "awake_pp_mod": 78.98381574483349,
       "intraop": null
     },
     {
@@ -1904,9 +1904,9 @@
       "awake_sbp_obs": 116.0,
       "awake_dbp_obs": 81.0,
       "awake_pp_obs": 35.0,
-      "awake_sbp_mod": 134.39950679060314,
-      "awake_dbp_mod": 79.26243203323111,
-      "awake_pp_mod": 55.137074757372034,
+      "awake_sbp_mod": 134.3995067906031,
+      "awake_dbp_mod": 79.2624320332311,
+      "awake_pp_mod": 55.13707475737202,
       "intraop": null
     },
     {
@@ -1944,9 +1944,9 @@
         "obs_sbp": 113.0,
         "obs_dbp": 68.0,
         "obs_pp": 45.0,
-        "mod_sbp": 114.26056175385341,
-        "mod_dbp": 68.16788462822215,
-        "mod_pp": 46.092677125631255,
+        "mod_sbp": 114.27862455413894,
+        "mod_dbp": 68.15931441953936,
+        "mod_pp": 46.11931013459959,
         "cvp": null
       }
     },
@@ -1961,9 +1961,9 @@
       "awake_sbp_obs": 177.0,
       "awake_dbp_obs": 76.0,
       "awake_pp_obs": 101.0,
-      "awake_sbp_mod": 139.44316745260767,
-      "awake_dbp_mod": 79.69563062435012,
-      "awake_pp_mod": 59.74753682825755,
+      "awake_sbp_mod": 139.4431674526076,
+      "awake_dbp_mod": 79.69563062435009,
+      "awake_pp_mod": 59.74753682825752,
       "intraop": null
     },
     {
@@ -2009,9 +2009,9 @@
       "awake_sbp_obs": 207.0,
       "awake_dbp_obs": 90.0,
       "awake_pp_obs": 117.0,
-      "awake_sbp_mod": 170.7596133051399,
-      "awake_dbp_mod": 91.69292517887365,
-      "awake_pp_mod": 79.06668812626626,
+      "awake_sbp_mod": 170.75961330513985,
+      "awake_dbp_mod": 91.69292517887364,
+      "awake_pp_mod": 79.06668812626621,
       "intraop": null
     },
     {
@@ -2033,9 +2033,9 @@
         "obs_sbp": 142.0,
         "obs_dbp": 76.0,
         "obs_pp": 65.0,
-        "mod_sbp": 137.9168811783843,
-        "mod_dbp": 81.3503878888285,
-        "mod_pp": 56.56649328955581,
+        "mod_sbp": 137.03373606367185,
+        "mod_dbp": 81.7187539325614,
+        "mod_pp": 55.314982131110455,
         "cvp": null
       }
     },
@@ -2050,8 +2050,8 @@
       "awake_sbp_obs": 155.0,
       "awake_dbp_obs": 101.0,
       "awake_pp_obs": 54.0,
-      "awake_sbp_mod": 149.5654318827849,
-      "awake_dbp_mod": 101.09548919025946,
+      "awake_sbp_mod": 149.56543188278496,
+      "awake_dbp_mod": 101.09548919025951,
       "awake_pp_mod": 48.46994269252545,
       "intraop": null
     },
@@ -2114,9 +2114,9 @@
       "awake_sbp_obs": 123.0,
       "awake_dbp_obs": 75.0,
       "awake_pp_obs": 48.0,
-      "awake_sbp_mod": 138.04709249381688,
-      "awake_dbp_mod": 77.73394295506994,
-      "awake_pp_mod": 60.31314953874694,
+      "awake_sbp_mod": 138.04709249381685,
+      "awake_dbp_mod": 77.73394295506992,
+      "awake_pp_mod": 60.31314953874693,
       "intraop": null
     },
     {
@@ -2138,9 +2138,9 @@
         "obs_sbp": 123.0,
         "obs_dbp": 73.0,
         "obs_pp": 50.0,
-        "mod_sbp": 119.75275100638947,
-        "mod_dbp": 83.56907256096287,
-        "mod_pp": 36.18367844542661,
+        "mod_sbp": 119.77129599256772,
+        "mod_dbp": 83.55936710084677,
+        "mod_pp": 36.211928891720945,
         "cvp": null
       }
     },
@@ -2219,9 +2219,9 @@
       "awake_sbp_obs": 105.0,
       "awake_dbp_obs": 57.0,
       "awake_pp_obs": 48.0,
-      "awake_sbp_mod": 123.01844721973679,
-      "awake_dbp_mod": 51.557451718367474,
-      "awake_pp_mod": 71.46099550136931,
+      "awake_sbp_mod": 123.01844721973676,
+      "awake_dbp_mod": 51.55745171836746,
+      "awake_pp_mod": 71.4609955013693,
       "intraop": null
     },
     {
@@ -2379,9 +2379,9 @@
       "awake_sbp_obs": 134.0,
       "awake_dbp_obs": 81.0,
       "awake_pp_obs": 53.0,
-      "awake_sbp_mod": 132.10042833190712,
+      "awake_sbp_mod": 132.1004283319071,
       "awake_dbp_mod": 86.97294389876163,
-      "awake_pp_mod": 45.1274844331455,
+      "awake_pp_mod": 45.12748443314547,
       "intraop": null
     },
     {
@@ -2411,9 +2411,9 @@
       "awake_sbp_obs": 130.0,
       "awake_dbp_obs": 85.0,
       "awake_pp_obs": 45.0,
-      "awake_sbp_mod": 143.1337202799509,
-      "awake_dbp_mod": 79.86394153307987,
-      "awake_pp_mod": 63.269778746871026,
+      "awake_sbp_mod": 143.13372027995086,
+      "awake_dbp_mod": 79.86394153307985,
+      "awake_pp_mod": 63.26977874687101,
       "intraop": null
     },
     {
@@ -2443,9 +2443,9 @@
       "awake_sbp_obs": 172.0,
       "awake_dbp_obs": 77.0,
       "awake_pp_obs": 95.0,
-      "awake_sbp_mod": 143.28463452934042,
-      "awake_dbp_mod": 79.32451449772448,
-      "awake_pp_mod": 63.96012003161594,
+      "awake_sbp_mod": 143.28463452934037,
+      "awake_dbp_mod": 79.32451449772444,
+      "awake_pp_mod": 63.96012003161593,
       "intraop": null
     },
     {
@@ -2523,9 +2523,9 @@
       "awake_sbp_obs": 129.0,
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 58.0,
-      "awake_sbp_mod": 130.68950289474634,
-      "awake_dbp_mod": 63.32182340316237,
-      "awake_pp_mod": 67.36767949158397,
+      "awake_sbp_mod": 130.68950289474625,
+      "awake_dbp_mod": 63.32182340316234,
+      "awake_pp_mod": 67.36767949158391,
       "intraop": null
     },
     {
@@ -2643,9 +2643,9 @@
         "obs_sbp": 115.0,
         "obs_dbp": 63.0,
         "obs_pp": 51.0,
-        "mod_sbp": 102.90897235054342,
-        "mod_dbp": 64.75431895424148,
-        "mod_pp": 38.15465339630194,
+        "mod_sbp": 102.93800879909648,
+        "mod_dbp": 64.73887843221499,
+        "mod_pp": 38.19913036688149,
         "cvp": null
       }
     },
@@ -2684,9 +2684,9 @@
         "obs_sbp": 107.0,
         "obs_dbp": 55.0,
         "obs_pp": 52.0,
-        "mod_sbp": 100.3534987714078,
-        "mod_dbp": 62.05872284369053,
-        "mod_pp": 38.29477592771727,
+        "mod_sbp": 100.26330447759851,
+        "mod_dbp": 62.104761040021046,
+        "mod_pp": 38.158543437577464,
         "cvp": null
       }
     },
@@ -2725,9 +2725,9 @@
         "obs_sbp": 126.0,
         "obs_dbp": 77.0,
         "obs_pp": 47.0,
-        "mod_sbp": 127.69083064528408,
-        "mod_dbp": 84.6093575201814,
-        "mod_pp": 43.081473125102676,
+        "mod_sbp": 127.71465017855101,
+        "mod_dbp": 84.59861484821563,
+        "mod_pp": 43.11603533033538,
         "cvp": null
       }
     },
@@ -2743,8 +2743,8 @@
       "awake_dbp_obs": 82.0,
       "awake_pp_obs": 60.0,
       "awake_sbp_mod": 149.71962406814328,
-      "awake_dbp_mod": 85.66319733002896,
-      "awake_pp_mod": 64.05642673811431,
+      "awake_dbp_mod": 85.66319733002898,
+      "awake_pp_mod": 64.0564267381143,
       "intraop": null
     },
     {
@@ -2806,8 +2806,8 @@
       "awake_sbp_obs": 175.0,
       "awake_dbp_obs": 85.0,
       "awake_pp_obs": 90.0,
-      "awake_sbp_mod": 160.57855744960654,
-      "awake_dbp_mod": 100.54970092087643,
+      "awake_sbp_mod": 160.5785574496066,
+      "awake_dbp_mod": 100.54970092087649,
       "awake_pp_mod": 60.0288565287301,
       "intraop": null
     },
@@ -2838,9 +2838,9 @@
       "awake_sbp_obs": 152.0,
       "awake_dbp_obs": 62.0,
       "awake_pp_obs": 90.0,
-      "awake_sbp_mod": 113.67984525541026,
+      "awake_sbp_mod": 113.67984525541024,
       "awake_dbp_mod": 72.27852950751202,
-      "awake_pp_mod": 41.40131574789824,
+      "awake_pp_mod": 41.401315747898224,
       "intraop": null
     },
     {
@@ -2910,12 +2910,12 @@
         "obs_sbp": 104.0,
         "obs_dbp": 56.0,
         "obs_pp": 47.0,
-        "mod_sbp": 100.65588678200626,
-        "mod_dbp": 60.98662807613508,
-        "mod_pp": 39.66925870587119,
+        "mod_sbp": 100.66450937424142,
+        "mod_dbp": 60.98241853695818,
+        "mod_pp": 39.68209083728324,
         "cvp": {
           "observed": 4.0,
-          "predicted": 3.994370801419615
+          "predicted": 3.9929524846789066
         }
       }
     },
@@ -2930,17 +2930,17 @@
       "awake_sbp_obs": 153.0,
       "awake_dbp_obs": 85.0,
       "awake_pp_obs": 68.0,
-      "awake_sbp_mod": 138.72973587771784,
-      "awake_dbp_mod": 93.93897598020395,
-      "awake_pp_mod": 44.790759897513894,
+      "awake_sbp_mod": 138.72973587771781,
+      "awake_dbp_mod": 93.93897598020394,
+      "awake_pp_mod": 44.79075989751388,
       "intraop": {
         "obs_map": 72.0,
         "obs_sbp": 98.0,
         "obs_dbp": 58.0,
         "obs_pp": 41.0,
-        "mod_sbp": 91.5106889989945,
-        "mod_dbp": 61.07588795743346,
-        "mod_pp": 30.434801041561037,
+        "mod_sbp": 91.50277067092952,
+        "mod_dbp": 61.08032146067755,
+        "mod_pp": 30.42244921025197,
         "cvp": null
       }
     },
@@ -3035,9 +3035,9 @@
       "awake_sbp_obs": 144.0,
       "awake_dbp_obs": 74.0,
       "awake_pp_obs": 70.0,
-      "awake_sbp_mod": 150.68715531744175,
-      "awake_dbp_mod": 79.29020614473013,
-      "awake_pp_mod": 71.39694917271162,
+      "awake_sbp_mod": 150.68715531744178,
+      "awake_dbp_mod": 79.29020614473015,
+      "awake_pp_mod": 71.39694917271163,
       "intraop": null
     },
     {
@@ -3051,9 +3051,9 @@
       "awake_sbp_obs": 167.0,
       "awake_dbp_obs": 83.0,
       "awake_pp_obs": 84.0,
-      "awake_sbp_mod": 168.00869456277064,
+      "awake_sbp_mod": 168.00869456277061,
       "awake_dbp_mod": 95.28630861564328,
-      "awake_pp_mod": 72.72238594712736,
+      "awake_pp_mod": 72.72238594712734,
       "intraop": null
     },
     {
@@ -3139,9 +3139,9 @@
         "obs_sbp": 126.0,
         "obs_dbp": 58.0,
         "obs_pp": 68.0,
-        "mod_sbp": 116.14594776912247,
-        "mod_dbp": 70.74447309110279,
-        "mod_pp": 45.40147467801968,
+        "mod_sbp": 116.20997712873016,
+        "mod_dbp": 70.71207067251123,
+        "mod_pp": 45.49790645621893,
         "cvp": null
       }
     },
@@ -3188,9 +3188,9 @@
       "awake_sbp_obs": 118.0,
       "awake_dbp_obs": 63.0,
       "awake_pp_obs": 55.0,
-      "awake_sbp_mod": 120.71722896686613,
-      "awake_dbp_mod": 66.40969030270577,
-      "awake_pp_mod": 54.30753866416036,
+      "awake_sbp_mod": 120.71722896686606,
+      "awake_dbp_mod": 66.40969030270573,
+      "awake_pp_mod": 54.30753866416033,
       "intraop": null
     },
     {
@@ -3260,9 +3260,9 @@
         "obs_sbp": 145.5,
         "obs_dbp": 79.0,
         "obs_pp": 66.0,
-        "mod_sbp": 136.29884056234647,
-        "mod_dbp": 92.19131483823867,
-        "mod_pp": 44.1075257241078,
+        "mod_sbp": 136.3143428153325,
+        "mod_dbp": 92.18424969228559,
+        "mod_pp": 44.13009312304692,
         "cvp": null
       }
     },
@@ -3429,9 +3429,9 @@
         "obs_sbp": 127.0,
         "obs_dbp": 72.0,
         "obs_pp": 55.0,
-        "mod_sbp": 122.45962178941083,
-        "mod_dbp": 78.40799632620741,
-        "mod_pp": 44.05162546320342,
+        "mod_sbp": 121.76110675095393,
+        "mod_dbp": 78.71969484415177,
+        "mod_pp": 43.04141190680215,
         "cvp": null
       }
     },
@@ -3462,9 +3462,9 @@
       "awake_sbp_obs": 210.0,
       "awake_dbp_obs": 81.0,
       "awake_pp_obs": 129.0,
-      "awake_sbp_mod": 145.67696269243305,
-      "awake_dbp_mod": 104.59724369352969,
-      "awake_pp_mod": 41.07971899890336,
+      "awake_sbp_mod": 145.67696269243294,
+      "awake_dbp_mod": 104.5972436935296,
+      "awake_pp_mod": 41.07971899890333,
       "intraop": null
     },
     {
@@ -3526,9 +3526,9 @@
       "awake_sbp_obs": 176.0,
       "awake_dbp_obs": 92.0,
       "awake_pp_obs": 84.0,
-      "awake_sbp_mod": 177.75209781129132,
-      "awake_dbp_mod": 90.39575314370894,
-      "awake_pp_mod": 87.35634466758238,
+      "awake_sbp_mod": 177.7520978112913,
+      "awake_dbp_mod": 90.39575314370893,
+      "awake_pp_mod": 87.35634466758236,
       "intraop": null
     },
     {
@@ -3558,9 +3558,9 @@
       "awake_sbp_obs": 154.0,
       "awake_dbp_obs": 83.0,
       "awake_pp_obs": 71.0,
-      "awake_sbp_mod": 139.30629874284,
-      "awake_dbp_mod": 96.69730100126006,
-      "awake_pp_mod": 42.60899774157994,
+      "awake_sbp_mod": 139.30629874283994,
+      "awake_dbp_mod": 96.69730100126003,
+      "awake_pp_mod": 42.60899774157991,
       "intraop": null
     },
     {
@@ -3590,9 +3590,9 @@
       "awake_sbp_obs": 105.0,
       "awake_dbp_obs": 52.0,
       "awake_pp_obs": 53.0,
-      "awake_sbp_mod": 107.01497174265468,
-      "awake_dbp_mod": 57.292587326365876,
-      "awake_pp_mod": 49.722384416288804,
+      "awake_sbp_mod": 107.01497174265464,
+      "awake_dbp_mod": 57.292587326365854,
+      "awake_pp_mod": 49.72238441628878,
       "intraop": null
     },
     {
@@ -3646,9 +3646,9 @@
         "obs_sbp": 125.0,
         "obs_dbp": 62.0,
         "obs_pp": 61.0,
-        "mod_sbp": 119.77832255798857,
-        "mod_dbp": 68.49882204041312,
-        "mod_pp": 51.27950051757546,
+        "mod_sbp": 118.81943429547738,
+        "mod_dbp": 68.95378319722779,
+        "mod_pp": 49.865651098249586,
         "cvp": null
       }
     },
@@ -3735,9 +3735,9 @@
         "obs_sbp": 132.0,
         "obs_dbp": 70.0,
         "obs_pp": 62.0,
-        "mod_sbp": 121.7970086235959,
-        "mod_dbp": 80.17947873234613,
-        "mod_pp": 41.617529891249774,
+        "mod_sbp": 120.94015584706995,
+        "mod_dbp": 80.605501265259,
+        "mod_pp": 40.33465458181095,
         "cvp": null
       }
     },
@@ -3784,20 +3784,20 @@
       "awake_sbp_obs": 136.0,
       "awake_dbp_obs": 80.0,
       "awake_pp_obs": 56.0,
-      "awake_sbp_mod": 148.5201012995977,
-      "awake_dbp_mod": 78.56327276651314,
-      "awake_pp_mod": 69.95682853308458,
+      "awake_sbp_mod": 148.5201012995976,
+      "awake_dbp_mod": 78.56327276651307,
+      "awake_pp_mod": 69.95682853308453,
       "intraop": {
         "obs_map": 76.0,
         "obs_sbp": 103.0,
         "obs_dbp": 57.0,
         "obs_pp": 45.0,
-        "mod_sbp": 109.7095556691204,
-        "mod_dbp": 57.934660254580606,
-        "mod_pp": 51.7748954145398,
+        "mod_sbp": 109.10341320461437,
+        "mod_dbp": 58.25949899356934,
+        "mod_pp": 50.84391421104503,
         "cvp": {
           "observed": 4.0,
-          "predicted": 3.678555570600474
+          "predicted": 4.693490623388987
         }
       }
     },
@@ -3844,9 +3844,9 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 82.0,
       "awake_pp_obs": 58.0,
-      "awake_sbp_mod": 133.64180863025635,
-      "awake_dbp_mod": 85.15942084743526,
-      "awake_pp_mod": 48.48238778282109,
+      "awake_sbp_mod": 133.6418086302563,
+      "awake_dbp_mod": 85.15942084743521,
+      "awake_pp_mod": 48.48238778282108,
       "intraop": null
     },
     {
@@ -3876,9 +3876,9 @@
       "awake_sbp_obs": 118.0,
       "awake_dbp_obs": 54.0,
       "awake_pp_obs": 64.0,
-      "awake_sbp_mod": 105.0597308173199,
-      "awake_dbp_mod": 59.525992275320654,
-      "awake_pp_mod": 45.53373854199925,
+      "awake_sbp_mod": 105.05973081731995,
+      "awake_dbp_mod": 59.52599227532068,
+      "awake_pp_mod": 45.53373854199926,
       "intraop": null
     },
     {
@@ -3916,9 +3916,9 @@
         "obs_sbp": 129.0,
         "obs_dbp": 67.0,
         "obs_pp": 62.0,
-        "mod_sbp": 109.42131616953631,
-        "mod_dbp": 75.88741091090223,
-        "mod_pp": 33.53390525863408,
+        "mod_sbp": 109.44905146489106,
+        "mod_dbp": 75.87543568102373,
+        "mod_pp": 33.573615783867325,
         "cvp": null
       }
     },
@@ -3973,9 +3973,9 @@
         "obs_sbp": 111.0,
         "obs_dbp": 62.0,
         "obs_pp": 49.0,
-        "mod_sbp": 109.27191315191905,
-        "mod_dbp": 64.91859062520038,
-        "mod_pp": 44.35332252671867,
+        "mod_sbp": 109.28895389837083,
+        "mod_dbp": 64.91066388051016,
+        "mod_pp": 44.37829001786068,
         "cvp": null
       }
     },
@@ -3990,9 +3990,9 @@
       "awake_sbp_obs": 174.0,
       "awake_dbp_obs": 79.0,
       "awake_pp_obs": 95.0,
-      "awake_sbp_mod": 170.92755404567083,
-      "awake_dbp_mod": 92.95093974467481,
-      "awake_pp_mod": 77.97661430099602,
+      "awake_sbp_mod": 170.9275540456709,
+      "awake_dbp_mod": 92.95093974467486,
+      "awake_pp_mod": 77.97661430099603,
       "intraop": null
     },
     {
@@ -4006,17 +4006,17 @@
       "awake_sbp_obs": 178.0,
       "awake_dbp_obs": 90.0,
       "awake_pp_obs": 88.0,
-      "awake_sbp_mod": 201.62857656082357,
-      "awake_dbp_mod": 110.75925362602408,
+      "awake_sbp_mod": 201.6285765608235,
+      "awake_dbp_mod": 110.75925362602399,
       "awake_pp_mod": 90.8693229347995,
       "intraop": {
         "obs_map": 75.0,
         "obs_sbp": 119.0,
         "obs_dbp": 59.0,
         "obs_pp": 60.0,
-        "mod_sbp": 110.36901418905572,
-        "mod_dbp": 56.34019450423301,
-        "mod_pp": 54.02881968482271,
+        "mod_sbp": 109.13452193141075,
+        "mod_dbp": 56.99148168149375,
+        "mod_pp": 52.14304024991699,
         "cvp": null
       }
     },
@@ -4047,9 +4047,9 @@
       "awake_sbp_obs": 135.0,
       "awake_dbp_obs": 59.0,
       "awake_pp_obs": 76.0,
-      "awake_sbp_mod": 104.19715191181214,
-      "awake_dbp_mod": 72.62210594972571,
-      "awake_pp_mod": 31.575045962086435,
+      "awake_sbp_mod": 104.19715191181203,
+      "awake_dbp_mod": 72.62210594972562,
+      "awake_pp_mod": 31.575045962086406,
       "intraop": null
     },
     {
@@ -4111,9 +4111,9 @@
       "awake_sbp_obs": 200.0,
       "awake_dbp_obs": 91.0,
       "awake_pp_obs": 109.0,
-      "awake_sbp_mod": 165.72065108680152,
-      "awake_dbp_mod": 98.75432368506883,
-      "awake_pp_mod": 66.9663274017327,
+      "awake_sbp_mod": 165.7206510868015,
+      "awake_dbp_mod": 98.75432368506881,
+      "awake_pp_mod": 66.96632740173268,
       "intraop": null
     },
     {
@@ -4127,8 +4127,8 @@
       "awake_sbp_obs": 122.0,
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 51.0,
-      "awake_sbp_mod": 134.40932832984083,
-      "awake_dbp_mod": 68.82674475146739,
+      "awake_sbp_mod": 134.4093283298408,
+      "awake_dbp_mod": 68.82674475146736,
       "awake_pp_mod": 65.58258357837344,
       "intraop": null
     },
@@ -4143,17 +4143,17 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 97.0,
       "awake_pp_obs": 43.0,
-      "awake_sbp_mod": 150.46425400059664,
-      "awake_dbp_mod": 106.54815847401949,
-      "awake_pp_mod": 43.91609552657715,
+      "awake_sbp_mod": 150.4642540005965,
+      "awake_dbp_mod": 106.54815847401937,
+      "awake_pp_mod": 43.916095526577124,
       "intraop": {
         "obs_map": 103.0,
         "obs_sbp": 131.0,
         "obs_dbp": 84.0,
         "obs_pp": 47.0,
-        "mod_sbp": 123.02528130191885,
-        "mod_dbp": 90.1841840171117,
-        "mod_pp": 32.84109728480715,
+        "mod_sbp": 123.02230406513573,
+        "mod_dbp": 90.1860893945281,
+        "mod_pp": 32.83621467060763,
         "cvp": null
       }
     },
@@ -4184,8 +4184,8 @@
       "awake_sbp_obs": 134.0,
       "awake_dbp_obs": 54.0,
       "awake_pp_obs": 80.0,
-      "awake_sbp_mod": 134.12282444062467,
-      "awake_dbp_mod": 57.029253295907424,
+      "awake_sbp_mod": 134.12282444062464,
+      "awake_dbp_mod": 57.029253295907395,
       "awake_pp_mod": 77.09357114471725,
       "intraop": null
     },
@@ -4232,9 +4232,9 @@
       "awake_sbp_obs": 152.0,
       "awake_dbp_obs": 77.0,
       "awake_pp_obs": 75.0,
-      "awake_sbp_mod": 166.10882201393426,
+      "awake_sbp_mod": 166.10882201393423,
       "awake_dbp_mod": 78.41186923697957,
-      "awake_pp_mod": 87.69695277695469,
+      "awake_pp_mod": 87.69695277695466,
       "intraop": null
     },
     {
@@ -4376,9 +4376,9 @@
       "awake_sbp_obs": 156.0,
       "awake_dbp_obs": 93.0,
       "awake_pp_obs": 63.0,
-      "awake_sbp_mod": 179.02976163782915,
-      "awake_dbp_mod": 100.59476227835879,
-      "awake_pp_mod": 78.43499935947037,
+      "awake_sbp_mod": 179.029761637829,
+      "awake_dbp_mod": 100.59476227835867,
+      "awake_pp_mod": 78.43499935947034,
       "intraop": null
     },
     {
@@ -4432,12 +4432,12 @@
         "obs_sbp": 115.0,
         "obs_dbp": 68.0,
         "obs_pp": 48.0,
-        "mod_sbp": 117.00889754317043,
-        "mod_dbp": 71.042365144662,
-        "mod_pp": 45.966532398508434,
+        "mod_sbp": 117.00641181221607,
+        "mod_dbp": 71.04368696552734,
+        "mod_pp": 45.96272484668873,
         "cvp": {
           "observed": 5.0,
-          "predicted": 3.458255853473144
+          "predicted": 3.4570647468315636
         }
       }
     },
@@ -4452,9 +4452,9 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 79.0,
       "awake_pp_obs": 61.0,
-      "awake_sbp_mod": 128.60265127482913,
+      "awake_sbp_mod": 128.6026512748291,
       "awake_dbp_mod": 85.39844846223482,
-      "awake_pp_mod": 43.2042028125943,
+      "awake_pp_mod": 43.204202812594275,
       "intraop": null
     },
     {
@@ -4476,12 +4476,12 @@
         "obs_sbp": 126.0,
         "obs_dbp": 58.0,
         "obs_pp": 69.0,
-        "mod_sbp": 103.77535169724351,
-        "mod_dbp": 62.44010664854805,
-        "mod_pp": 41.335245048695455,
+        "mod_sbp": 103.78014459909201,
+        "mod_dbp": 62.43776675961998,
+        "mod_pp": 41.34237783947203,
         "cvp": {
           "observed": 7.0,
-          "predicted": 3.832375304406603
+          "predicted": 3.8303782515145803
         }
       }
     },
@@ -4496,17 +4496,17 @@
       "awake_sbp_obs": 165.0,
       "awake_dbp_obs": 90.0,
       "awake_pp_obs": 75.0,
-      "awake_sbp_mod": 155.9284829384184,
+      "awake_sbp_mod": 155.92848293841837,
       "awake_dbp_mod": 100.78925327985566,
-      "awake_pp_mod": 55.13922965856274,
+      "awake_pp_mod": 55.13922965856271,
       "intraop": {
         "obs_map": 111.0,
         "obs_sbp": 149.0,
         "obs_dbp": 88.5,
         "obs_pp": 61.0,
-        "mod_sbp": 140.88067511425248,
-        "mod_dbp": 97.24083326804156,
-        "mod_pp": 43.63984184621093,
+        "mod_sbp": 140.86936068361078,
+        "mod_dbp": 97.24604322856223,
+        "mod_pp": 43.62331745504855,
         "cvp": null
       }
     },
@@ -4522,16 +4522,16 @@
       "awake_dbp_obs": 77.0,
       "awake_pp_obs": 44.0,
       "awake_sbp_mod": 127.43166586530822,
-      "awake_dbp_mod": 76.47222932393723,
-      "awake_pp_mod": 50.95943654137099,
+      "awake_dbp_mod": 76.47222932393724,
+      "awake_pp_mod": 50.95943654137098,
       "intraop": {
         "obs_map": 98.0,
         "obs_sbp": 130.0,
         "obs_dbp": 77.0,
         "obs_pp": 54.0,
-        "mod_sbp": 126.44048721370962,
-        "mod_dbp": 82.18663120084388,
-        "mod_pp": 44.25385601286574,
+        "mod_sbp": 126.4383934353422,
+        "mod_dbp": 82.1877953753272,
+        "mod_pp": 44.25059806001501,
         "cvp": null
       }
     },
@@ -4586,12 +4586,12 @@
         "obs_sbp": 125.0,
         "obs_dbp": 66.0,
         "obs_pp": 58.0,
-        "mod_sbp": 137.7529787765471,
-        "mod_dbp": 65.58147456493225,
-        "mod_pp": 72.17150421161486,
+        "mod_sbp": 136.29784409500306,
+        "mod_dbp": 66.19556343103251,
+        "mod_pp": 70.10228066397055,
         "cvp": {
           "observed": 5.0,
-          "predicted": 3.961971187891109
+          "predicted": 4.664626866753819
         }
       }
     },
@@ -4687,8 +4687,8 @@
       "awake_dbp_obs": 84.0,
       "awake_pp_obs": 84.0,
       "awake_sbp_mod": 145.11341072176648,
-      "awake_dbp_mod": 82.85407695664323,
-      "awake_pp_mod": 62.25933376512326,
+      "awake_dbp_mod": 82.85407695664324,
+      "awake_pp_mod": 62.259333765123245,
       "intraop": null
     },
     {
@@ -4702,8 +4702,8 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 76.0,
       "awake_pp_obs": 64.0,
-      "awake_sbp_mod": 136.17804969890034,
-      "awake_dbp_mod": 76.77238967867619,
+      "awake_sbp_mod": 136.1780496989003,
+      "awake_dbp_mod": 76.77238967867616,
       "awake_pp_mod": 59.40566002022415,
       "intraop": null
     },
@@ -4718,8 +4718,8 @@
       "awake_sbp_obs": 173.0,
       "awake_dbp_obs": 70.0,
       "awake_pp_obs": 103.0,
-      "awake_sbp_mod": 149.11189832061063,
-      "awake_dbp_mod": 75.43751039121936,
+      "awake_sbp_mod": 149.1118983206106,
+      "awake_dbp_mod": 75.43751039121933,
       "awake_pp_mod": 73.67438792939127,
       "intraop": null
     },
@@ -4734,8 +4734,8 @@
       "awake_sbp_obs": 134.0,
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 63.0,
-      "awake_sbp_mod": 129.62488069123884,
-      "awake_dbp_mod": 78.24121113702208,
+      "awake_sbp_mod": 129.62488069123881,
+      "awake_dbp_mod": 78.24121113702205,
       "awake_pp_mod": 51.383669554216766,
       "intraop": null
     },
@@ -4918,9 +4918,9 @@
         "obs_sbp": 116.0,
         "obs_dbp": 66.0,
         "obs_pp": 50.0,
-        "mod_sbp": 104.89230391752128,
-        "mod_dbp": 69.82670951547946,
-        "mod_pp": 35.06559440204181,
+        "mod_sbp": 104.02328747111271,
+        "mod_dbp": 70.28882069817527,
+        "mod_pp": 33.73446677293744,
         "cvp": null
       }
     },
@@ -4936,8 +4936,8 @@
       "awake_dbp_obs": 75.0,
       "awake_pp_obs": 58.0,
       "awake_sbp_mod": 128.689716171332,
-      "awake_dbp_mod": 84.78001579007656,
-      "awake_pp_mod": 43.90970038125545,
+      "awake_dbp_mod": 84.78001579007658,
+      "awake_pp_mod": 43.90970038125543,
       "intraop": null
     },
     {
@@ -4951,17 +4951,17 @@
       "awake_sbp_obs": 134.0,
       "awake_dbp_obs": 75.0,
       "awake_pp_obs": 59.0,
-      "awake_sbp_mod": 128.15029747312903,
-      "awake_dbp_mod": 77.75342167940265,
-      "awake_pp_mod": 50.39687579372638,
+      "awake_sbp_mod": 128.1502974731291,
+      "awake_dbp_mod": 77.75342167940269,
+      "awake_pp_mod": 50.396875793726394,
       "intraop": {
         "obs_map": 81.0,
         "obs_sbp": 116.0,
         "obs_dbp": 61.0,
         "obs_pp": 55.0,
-        "mod_sbp": 106.4499030291854,
-        "mod_dbp": 66.75049849968892,
-        "mod_pp": 39.69940452949649,
+        "mod_sbp": 106.47892608573231,
+        "mod_dbp": 66.73424837538258,
+        "mod_pp": 39.744677710349734,
         "cvp": null
       }
     },
@@ -4992,9 +4992,9 @@
       "awake_sbp_obs": 148.0,
       "awake_dbp_obs": 75.0,
       "awake_pp_obs": 73.0,
-      "awake_sbp_mod": 159.678877680224,
-      "awake_dbp_mod": 81.53587173752109,
-      "awake_pp_mod": 78.1430059427029,
+      "awake_sbp_mod": 159.67887768022405,
+      "awake_dbp_mod": 81.53587173752113,
+      "awake_pp_mod": 78.14300594270291,
       "intraop": null
     },
     {
@@ -5056,8 +5056,8 @@
       "awake_sbp_obs": 153.0,
       "awake_dbp_obs": 81.0,
       "awake_pp_obs": 72.0,
-      "awake_sbp_mod": 177.66396756484022,
-      "awake_dbp_mod": 96.13462583485284,
+      "awake_sbp_mod": 177.6639675648402,
+      "awake_dbp_mod": 96.13462583485281,
       "awake_pp_mod": 81.52934172998738,
       "intraop": null
     },
@@ -5096,9 +5096,9 @@
         "obs_sbp": 132.0,
         "obs_dbp": 74.0,
         "obs_pp": 58.0,
-        "mod_sbp": 129.4509899624651,
-        "mod_dbp": 85.1219728065043,
-        "mod_pp": 44.329017155960784,
+        "mod_sbp": 129.4962671584916,
+        "mod_dbp": 85.1013377414875,
+        "mod_pp": 44.39492941700411,
         "cvp": null
       }
     },
@@ -5145,9 +5145,9 @@
       "awake_sbp_obs": 198.0,
       "awake_dbp_obs": 97.0,
       "awake_pp_obs": 101.0,
-      "awake_sbp_mod": 185.42920663368406,
-      "awake_dbp_mod": 110.1313803665431,
-      "awake_pp_mod": 75.29782626714096,
+      "awake_sbp_mod": 185.42920663368403,
+      "awake_dbp_mod": 110.13138036654308,
+      "awake_pp_mod": 75.29782626714095,
       "intraop": null
     },
     {
@@ -5209,9 +5209,9 @@
       "awake_sbp_obs": 127.0,
       "awake_dbp_obs": 66.0,
       "awake_pp_obs": 61.0,
-      "awake_sbp_mod": 128.75639903528372,
-      "awake_dbp_mod": 70.76591021160074,
-      "awake_pp_mod": 57.99048882368298,
+      "awake_sbp_mod": 128.75639903528366,
+      "awake_dbp_mod": 70.76591021160071,
+      "awake_pp_mod": 57.99048882368295,
       "intraop": null
     },
     {
@@ -5449,17 +5449,17 @@
       "awake_sbp_obs": 185.0,
       "awake_dbp_obs": 97.0,
       "awake_pp_obs": 88.0,
-      "awake_sbp_mod": 161.90868191171228,
-      "awake_dbp_mod": 109.5014638555725,
-      "awake_pp_mod": 52.40721805613978,
+      "awake_sbp_mod": 161.90868191171216,
+      "awake_dbp_mod": 109.50146385557241,
+      "awake_pp_mod": 52.407218056139754,
       "intraop": {
         "obs_map": 73.0,
         "obs_sbp": 132.0,
         "obs_dbp": 53.0,
         "obs_pp": 80.0,
-        "mod_sbp": 93.06886298078904,
-        "mod_dbp": 61.17400165400912,
-        "mod_pp": 31.894861326779917,
+        "mod_sbp": 92.38276073176789,
+        "mod_dbp": 61.57830179148436,
+        "mod_pp": 30.80445894028353,
         "cvp": null
       }
     },
@@ -5538,9 +5538,9 @@
       "awake_sbp_obs": 190.0,
       "awake_dbp_obs": 100.0,
       "awake_pp_obs": 90.0,
-      "awake_sbp_mod": 185.96968581909601,
-      "awake_dbp_mod": 117.27512075669516,
-      "awake_pp_mod": 68.69456506240086,
+      "awake_sbp_mod": 185.96968581909596,
+      "awake_dbp_mod": 117.27512075669515,
+      "awake_pp_mod": 68.69456506240081,
       "intraop": null
     },
     {
@@ -5570,9 +5570,9 @@
       "awake_sbp_obs": 114.0,
       "awake_dbp_obs": 72.0,
       "awake_pp_obs": 42.0,
-      "awake_sbp_mod": 141.14858751946917,
+      "awake_sbp_mod": 141.14858751946915,
       "awake_dbp_mod": 65.31073038112378,
-      "awake_pp_mod": 75.8378571383454,
+      "awake_pp_mod": 75.83785713834537,
       "intraop": null
     },
     {
@@ -5714,9 +5714,9 @@
       "awake_sbp_obs": 151.0,
       "awake_dbp_obs": 65.0,
       "awake_pp_obs": 86.0,
-      "awake_sbp_mod": 170.83445510686772,
+      "awake_sbp_mod": 170.83445510686767,
       "awake_dbp_mod": 65.84845230748512,
-      "awake_pp_mod": 104.9860027993826,
+      "awake_pp_mod": 104.98600279938255,
       "intraop": null
     },
     {
@@ -5762,9 +5762,9 @@
       "awake_sbp_obs": 147.0,
       "awake_dbp_obs": 71.0,
       "awake_pp_obs": 76.0,
-      "awake_sbp_mod": 129.15872654932505,
+      "awake_sbp_mod": 129.15872654932502,
       "awake_dbp_mod": 78.62815585191825,
-      "awake_pp_mod": 50.5305706974068,
+      "awake_pp_mod": 50.53057069740677,
       "intraop": null
     },
     {
@@ -5786,9 +5786,9 @@
         "obs_sbp": 126.0,
         "obs_dbp": 67.0,
         "obs_pp": 59.0,
-        "mod_sbp": 125.33403804033873,
-        "mod_dbp": 73.77659246313046,
-        "mod_pp": 51.55744557720827,
+        "mod_sbp": 125.3673386249288,
+        "mod_dbp": 73.75988747961128,
+        "mod_pp": 51.607451145317526,
         "cvp": null
       }
     },
@@ -5803,9 +5803,9 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 80.0,
       "awake_pp_obs": 60.0,
-      "awake_sbp_mod": 136.15005518787427,
+      "awake_sbp_mod": 136.15005518787424,
       "awake_dbp_mod": 73.04322216663606,
-      "awake_pp_mod": 63.10683302123822,
+      "awake_pp_mod": 63.10683302123819,
       "intraop": null
     },
     {
@@ -5891,9 +5891,9 @@
         "obs_sbp": 134.0,
         "obs_dbp": 55.0,
         "obs_pp": 79.0,
-        "mod_sbp": 98.53902377608966,
-        "mod_dbp": 64.69347114013524,
-        "mod_pp": 33.84555263595442,
+        "mod_sbp": 98.5614209991233,
+        "mod_dbp": 64.68223574453309,
+        "mod_pp": 33.87918525459021,
         "cvp": null
       }
     },
@@ -5924,9 +5924,9 @@
       "awake_sbp_obs": 154.0,
       "awake_dbp_obs": 78.0,
       "awake_pp_obs": 76.0,
-      "awake_sbp_mod": 156.96528383543557,
-      "awake_dbp_mod": 86.02102742706154,
-      "awake_pp_mod": 70.94425640837403,
+      "awake_sbp_mod": 156.96528383543546,
+      "awake_dbp_mod": 86.02102742706145,
+      "awake_pp_mod": 70.944256408374,
       "intraop": null
     },
     {
@@ -5940,8 +5940,8 @@
       "awake_sbp_obs": 183.0,
       "awake_dbp_obs": 104.0,
       "awake_pp_obs": 79.0,
-      "awake_sbp_mod": 160.55372668184143,
-      "awake_dbp_mod": 117.78042014485973,
+      "awake_sbp_mod": 160.5537266818414,
+      "awake_dbp_mod": 117.7804201448597,
       "awake_pp_mod": 42.77330653698169,
       "intraop": null
     },
@@ -5972,9 +5972,9 @@
       "awake_sbp_obs": 177.0,
       "awake_dbp_obs": 78.0,
       "awake_pp_obs": 99.0,
-      "awake_sbp_mod": 168.28636011604624,
+      "awake_sbp_mod": 168.28636011604618,
       "awake_dbp_mod": 92.55230381953349,
-      "awake_pp_mod": 75.73405629651275,
+      "awake_pp_mod": 75.73405629651269,
       "intraop": null
     },
     {
@@ -6020,9 +6020,9 @@
       "awake_sbp_obs": 136.0,
       "awake_dbp_obs": 90.0,
       "awake_pp_obs": 46.0,
-      "awake_sbp_mod": 149.59651984462084,
-      "awake_dbp_mod": 82.62849697121098,
-      "awake_pp_mod": 66.96802287340986,
+      "awake_sbp_mod": 149.59651984462081,
+      "awake_dbp_mod": 82.62849697121096,
+      "awake_pp_mod": 66.96802287340985,
       "intraop": null
     },
     {
@@ -6068,9 +6068,9 @@
       "awake_sbp_obs": 135.0,
       "awake_dbp_obs": 90.0,
       "awake_pp_obs": 45.0,
-      "awake_sbp_mod": 141.73532080728944,
-      "awake_dbp_mod": 83.35294189200903,
-      "awake_pp_mod": 58.38237891528041,
+      "awake_sbp_mod": 141.73532080728938,
+      "awake_dbp_mod": 83.352941892009,
+      "awake_pp_mod": 58.382378915280384,
       "intraop": null
     },
     {
@@ -6180,8 +6180,8 @@
       "awake_sbp_obs": 159.0,
       "awake_dbp_obs": 67.0,
       "awake_pp_obs": 92.0,
-      "awake_sbp_mod": 115.50294397288236,
-      "awake_dbp_mod": 71.51378595835838,
+      "awake_sbp_mod": 115.50294397288235,
+      "awake_dbp_mod": 71.51378595835837,
       "awake_pp_mod": 43.98915801452398,
       "intraop": null
     },
@@ -6196,9 +6196,9 @@
       "awake_sbp_obs": 114.0,
       "awake_dbp_obs": 68.0,
       "awake_pp_obs": 46.0,
-      "awake_sbp_mod": 157.51890537554112,
-      "awake_dbp_mod": 65.45671224951789,
-      "awake_pp_mod": 92.06219312602323,
+      "awake_sbp_mod": 157.51890537554107,
+      "awake_dbp_mod": 65.45671224951788,
+      "awake_pp_mod": 92.06219312602319,
       "intraop": null
     },
     {
@@ -6260,8 +6260,8 @@
       "awake_sbp_obs": 119.0,
       "awake_dbp_obs": 72.0,
       "awake_pp_obs": 47.0,
-      "awake_sbp_mod": 122.17834664049549,
-      "awake_dbp_mod": 74.0106640838161,
+      "awake_sbp_mod": 122.17834664049548,
+      "awake_dbp_mod": 74.01066408381608,
       "awake_pp_mod": 48.167682556679395,
       "intraop": null
     },
@@ -6420,9 +6420,9 @@
       "awake_sbp_obs": 160.0,
       "awake_dbp_obs": 63.0,
       "awake_pp_obs": 97.0,
-      "awake_sbp_mod": 122.05843103150765,
-      "awake_dbp_mod": 74.10163376684586,
-      "awake_pp_mod": 47.95679726466179,
+      "awake_sbp_mod": 122.05843103150755,
+      "awake_dbp_mod": 74.10163376684581,
+      "awake_pp_mod": 47.956797264661745,
       "intraop": null
     },
     {
@@ -6612,17 +6612,17 @@
       "awake_sbp_obs": 157.0,
       "awake_dbp_obs": 84.0,
       "awake_pp_obs": 73.0,
-      "awake_sbp_mod": 138.93256543279347,
-      "awake_dbp_mod": 102.3203763825823,
-      "awake_pp_mod": 36.61218905021117,
+      "awake_sbp_mod": 138.93256543279344,
+      "awake_dbp_mod": 102.32037638258225,
+      "awake_pp_mod": 36.612189050211185,
       "intraop": {
         "obs_map": 86.0,
         "obs_sbp": 122.0,
         "obs_dbp": 68.0,
         "obs_pp": 56.0,
-        "mod_sbp": 102.84878151966534,
-        "mod_dbp": 76.43764332625051,
-        "mod_pp": 26.41113819341483,
+        "mod_sbp": 102.84592996959694,
+        "mod_dbp": 76.43926169484264,
+        "mod_pp": 26.406668274754296,
         "cvp": null
       }
     },
@@ -6661,9 +6661,9 @@
         "obs_sbp": 126.0,
         "obs_dbp": 77.0,
         "obs_pp": 50.0,
-        "mod_sbp": 128.6212082765093,
-        "mod_dbp": 78.5509706805012,
-        "mod_pp": 50.0702375960081,
+        "mod_sbp": 128.65154720607848,
+        "mod_dbp": 78.53743253334314,
+        "mod_pp": 50.11411467273534,
         "cvp": null
       }
     },
@@ -6678,9 +6678,9 @@
       "awake_sbp_obs": 159.0,
       "awake_dbp_obs": 88.0,
       "awake_pp_obs": 71.0,
-      "awake_sbp_mod": 152.51215881967101,
-      "awake_dbp_mod": 86.19727390757934,
-      "awake_pp_mod": 66.31488491209167,
+      "awake_sbp_mod": 152.51215881967107,
+      "awake_dbp_mod": 86.19727390757937,
+      "awake_pp_mod": 66.3148849120917,
       "intraop": null
     },
     {
@@ -6822,8 +6822,8 @@
       "awake_sbp_obs": 135.0,
       "awake_dbp_obs": 84.0,
       "awake_pp_obs": 51.0,
-      "awake_sbp_mod": 145.01680462977342,
-      "awake_dbp_mod": 94.70923391896176,
+      "awake_sbp_mod": 145.01680462977345,
+      "awake_dbp_mod": 94.70923391896179,
       "awake_pp_mod": 50.30757071081166,
       "intraop": null
     },
@@ -6862,12 +6862,12 @@
         "obs_sbp": 140.0,
         "obs_dbp": 53.0,
         "obs_pp": 89.0,
-        "mod_sbp": 111.36254441258035,
-        "mod_dbp": 61.39208776625854,
-        "mod_pp": 49.97045664632181,
+        "mod_sbp": 111.22404779539583,
+        "mod_dbp": 61.46744142970866,
+        "mod_pp": 49.756606365687176,
         "cvp": {
           "observed": 2.0,
-          "predicted": 3.534911919668575
+          "predicted": 4.4265913357260205
         }
       }
     },
@@ -6994,8 +6994,8 @@
       "awake_sbp_obs": 131.0,
       "awake_dbp_obs": 68.0,
       "awake_pp_obs": 63.0,
-      "awake_sbp_mod": 121.37792317143732,
-      "awake_dbp_mod": 78.25812847745554,
+      "awake_sbp_mod": 121.37792317143735,
+      "awake_dbp_mod": 78.25812847745557,
       "awake_pp_mod": 43.119794693981774,
       "intraop": null
     },
@@ -7138,17 +7138,17 @@
       "awake_sbp_obs": 200.0,
       "awake_dbp_obs": 99.0,
       "awake_pp_obs": 101.0,
-      "awake_sbp_mod": 194.83833563707375,
-      "awake_dbp_mod": 106.22452836909986,
-      "awake_pp_mod": 88.6138072679739,
+      "awake_sbp_mod": 194.83833563707367,
+      "awake_dbp_mod": 106.22452836909981,
+      "awake_pp_mod": 88.61380726797385,
       "intraop": {
         "obs_map": 77.0,
         "obs_sbp": 129.0,
         "obs_dbp": 53.0,
         "obs_pp": 76.0,
-        "mod_sbp": 114.91089984869919,
-        "mod_dbp": 61.001026299349114,
-        "mod_pp": 53.909873549350074,
+        "mod_sbp": 114.89057305739104,
+        "mod_dbp": 61.00960451302528,
+        "mod_pp": 53.88096854436576,
         "cvp": null
       }
     },
@@ -7163,9 +7163,9 @@
       "awake_sbp_obs": 138.0,
       "awake_dbp_obs": 88.0,
       "awake_pp_obs": 50.0,
-      "awake_sbp_mod": 146.24130562095388,
-      "awake_dbp_mod": 82.07338176071673,
-      "awake_pp_mod": 64.16792386023715,
+      "awake_sbp_mod": 146.241305620954,
+      "awake_dbp_mod": 82.07338176071679,
+      "awake_pp_mod": 64.16792386023721,
       "intraop": null
     },
     {
@@ -7203,9 +7203,9 @@
         "obs_sbp": 104.0,
         "obs_dbp": 57.0,
         "obs_pp": 47.0,
-        "mod_sbp": 93.43887812525551,
-        "mod_dbp": 57.4034799692448,
-        "mod_pp": 36.035398156010714,
+        "mod_sbp": 93.45412480440206,
+        "mod_dbp": 57.39424146020433,
+        "mod_pp": 36.05988334419773,
         "cvp": null
       }
     },
@@ -7228,9 +7228,9 @@
         "obs_sbp": 98.0,
         "obs_dbp": 59.0,
         "obs_pp": 40.0,
-        "mod_sbp": 98.69401579786746,
-        "mod_dbp": 57.05892363033168,
-        "mod_pp": 41.63509216753579,
+        "mod_sbp": 98.73568992314804,
+        "mod_dbp": 57.04012849054733,
+        "mod_pp": 41.69556143260071,
         "cvp": null
       }
     },
@@ -7285,9 +7285,9 @@
         "obs_sbp": 140.0,
         "obs_dbp": 71.0,
         "obs_pp": 70.0,
-        "mod_sbp": 134.64192777074425,
-        "mod_dbp": 81.11453658843706,
-        "mod_pp": 53.527391182307184,
+        "mod_sbp": 134.2641212334456,
+        "mod_dbp": 81.27397666710307,
+        "mod_pp": 52.99014456634252,
         "cvp": null
       }
     },
@@ -7366,9 +7366,9 @@
       "awake_sbp_obs": 154.0,
       "awake_dbp_obs": 85.0,
       "awake_pp_obs": 69.0,
-      "awake_sbp_mod": 165.4830353261215,
-      "awake_dbp_mod": 82.07500032915597,
-      "awake_pp_mod": 83.40803499696553,
+      "awake_sbp_mod": 165.48303532612147,
+      "awake_dbp_mod": 82.07500032915596,
+      "awake_pp_mod": 83.40803499696551,
       "intraop": null
     },
     {
@@ -7494,9 +7494,9 @@
       "awake_sbp_obs": 178.0,
       "awake_dbp_obs": 88.0,
       "awake_pp_obs": 90.0,
-      "awake_sbp_mod": 186.52532010170842,
-      "awake_dbp_mod": 95.52475185993401,
-      "awake_pp_mod": 91.0005682417744,
+      "awake_sbp_mod": 186.52532010170827,
+      "awake_dbp_mod": 95.52475185993393,
+      "awake_pp_mod": 91.00056824177435,
       "intraop": null
     },
     {
@@ -7518,9 +7518,9 @@
         "obs_sbp": 114.0,
         "obs_dbp": 62.0,
         "obs_pp": 53.0,
-        "mod_sbp": 134.38099425082908,
-        "mod_dbp": 59.26155278437564,
-        "mod_pp": 75.11944146645344,
+        "mod_sbp": 134.44525387978092,
+        "mod_dbp": 59.23538420936744,
+        "mod_pp": 75.20986967041348,
         "cvp": null
       }
     },
@@ -7567,9 +7567,9 @@
       "awake_sbp_obs": 115.0,
       "awake_dbp_obs": 52.0,
       "awake_pp_obs": 63.0,
-      "awake_sbp_mod": 135.65847075614434,
-      "awake_dbp_mod": 56.08942256252711,
-      "awake_pp_mod": 79.56904819361722,
+      "awake_sbp_mod": 135.6584707561443,
+      "awake_dbp_mod": 56.089422562527105,
+      "awake_pp_mod": 79.5690481936172,
       "intraop": null
     },
     {
@@ -7631,9 +7631,9 @@
       "awake_sbp_obs": 90.0,
       "awake_dbp_obs": 50.0,
       "awake_pp_obs": 40.0,
-      "awake_sbp_mod": 105.5820640574123,
-      "awake_dbp_mod": 50.1685382879522,
-      "awake_pp_mod": 55.413525769460094,
+      "awake_sbp_mod": 105.58206405741223,
+      "awake_dbp_mod": 50.16853828795217,
+      "awake_pp_mod": 55.41352576946006,
       "intraop": null
     },
     {
@@ -7647,8 +7647,8 @@
       "awake_sbp_obs": 204.0,
       "awake_dbp_obs": 76.0,
       "awake_pp_obs": 128.0,
-      "awake_sbp_mod": 153.15701611962368,
-      "awake_dbp_mod": 90.98974613483824,
+      "awake_sbp_mod": 153.15701611962362,
+      "awake_dbp_mod": 90.98974613483819,
       "awake_pp_mod": 62.167269984785435,
       "intraop": null
     },
@@ -7743,9 +7743,9 @@
       "awake_sbp_obs": 123.0,
       "awake_dbp_obs": 73.0,
       "awake_pp_obs": 50.0,
-      "awake_sbp_mod": 105.41660548076392,
+      "awake_sbp_mod": 105.4166054807639,
       "awake_dbp_mod": 62.66786585122357,
-      "awake_pp_mod": 42.74873962954035,
+      "awake_pp_mod": 42.74873962954034,
       "intraop": null
     },
     {
@@ -7775,9 +7775,9 @@
       "awake_sbp_obs": 133.0,
       "awake_dbp_obs": 72.0,
       "awake_pp_obs": 61.0,
-      "awake_sbp_mod": 114.44471806097275,
-      "awake_dbp_mod": 70.64018220728835,
-      "awake_pp_mod": 43.8045358536844,
+      "awake_sbp_mod": 114.44471806097272,
+      "awake_dbp_mod": 70.64018220728833,
+      "awake_pp_mod": 43.804535853684385,
       "intraop": null
     },
     {
@@ -7863,9 +7863,9 @@
         "obs_sbp": 146.0,
         "obs_dbp": 60.0,
         "obs_pp": 85.0,
-        "mod_sbp": 120.00538426718587,
-        "mod_dbp": 75.94388422987545,
-        "mod_pp": 44.061500037310424,
+        "mod_sbp": 119.80594516397653,
+        "mod_dbp": 76.04740908579011,
+        "mod_pp": 43.758536078186424,
         "cvp": null
       }
     },
@@ -7912,17 +7912,17 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 78.0,
       "awake_pp_obs": 62.0,
-      "awake_sbp_mod": 142.6588231912916,
-      "awake_dbp_mod": 83.04475199210347,
-      "awake_pp_mod": 59.61407119918812,
+      "awake_sbp_mod": 142.65882319129156,
+      "awake_dbp_mod": 83.04475199210346,
+      "awake_pp_mod": 59.6140711991881,
       "intraop": {
         "obs_map": 100.0,
         "obs_sbp": 149.0,
         "obs_dbp": 74.0,
         "obs_pp": 74.0,
-        "mod_sbp": 134.8921560468305,
-        "mod_dbp": 85.6181839624235,
-        "mod_pp": 49.273972084407006,
+        "mod_sbp": 134.90276430001316,
+        "mod_dbp": 85.61381146261155,
+        "mod_pp": 49.28895283740161,
         "cvp": null
       }
     },
@@ -7953,9 +7953,9 @@
       "awake_sbp_obs": 140.0,
       "awake_dbp_obs": 87.0,
       "awake_pp_obs": 53.0,
-      "awake_sbp_mod": 131.49671035475794,
-      "awake_dbp_mod": 89.50167534290654,
-      "awake_pp_mod": 41.9950350118514,
+      "awake_sbp_mod": 131.49671035475782,
+      "awake_dbp_mod": 89.50167534290645,
+      "awake_pp_mod": 41.99503501185137,
       "intraop": null
     },
     {
@@ -7969,9 +7969,9 @@
       "awake_sbp_obs": 146.0,
       "awake_dbp_obs": 73.0,
       "awake_pp_obs": 73.0,
-      "awake_sbp_mod": 151.83559242473626,
-      "awake_dbp_mod": 76.78041735230778,
-      "awake_pp_mod": 75.05517507242848,
+      "awake_sbp_mod": 151.83559242473623,
+      "awake_dbp_mod": 76.78041735230777,
+      "awake_pp_mod": 75.05517507242847,
       "intraop": null
     },
     {
@@ -8009,9 +8009,9 @@
         "obs_sbp": 131.0,
         "obs_dbp": 69.0,
         "obs_pp": 61.0,
-        "mod_sbp": 120.23909494516829,
-        "mod_dbp": 73.91995458024708,
-        "mod_pp": 46.31914036492121,
+        "mod_sbp": 120.25183568001,
+        "mod_dbp": 73.91317952314608,
+        "mod_pp": 46.33865615686392,
         "cvp": null
       }
     },
@@ -8058,8 +8058,8 @@
       "awake_sbp_obs": 171.0,
       "awake_dbp_obs": 97.0,
       "awake_pp_obs": 74.0,
-      "awake_sbp_mod": 207.3467256900447,
-      "awake_dbp_mod": 104.11499549027536,
+      "awake_sbp_mod": 207.34672569004476,
+      "awake_dbp_mod": 104.11499549027542,
       "awake_pp_mod": 103.23173019976934,
       "intraop": null
     },
@@ -8075,8 +8075,8 @@
       "awake_dbp_obs": 64.0,
       "awake_pp_obs": 51.0,
       "awake_sbp_mod": 113.40283726372834,
-      "awake_dbp_mod": 60.240437508740854,
-      "awake_pp_mod": 53.16239975498749,
+      "awake_dbp_mod": 60.24043750874087,
+      "awake_pp_mod": 53.162399754987476,
       "intraop": null
     },
     {
@@ -8122,9 +8122,9 @@
       "awake_sbp_obs": 123.0,
       "awake_dbp_obs": 56.0,
       "awake_pp_obs": 67.0,
-      "awake_sbp_mod": 98.29228987837698,
+      "awake_sbp_mod": 98.29228987837696,
       "awake_dbp_mod": 71.03100836582644,
-      "awake_pp_mod": 27.26128151255054,
+      "awake_pp_mod": 27.261281512550525,
       "intraop": null
     },
     {
@@ -8250,9 +8250,9 @@
       "awake_sbp_obs": 143.0,
       "awake_dbp_obs": 82.0,
       "awake_pp_obs": 61.0,
-      "awake_sbp_mod": 153.48590031502744,
-      "awake_dbp_mod": 70.19928551026116,
-      "awake_pp_mod": 83.28661480476627,
+      "awake_sbp_mod": 153.48590031502735,
+      "awake_dbp_mod": 70.19928551026112,
+      "awake_pp_mod": 83.28661480476623,
       "intraop": null
     },
     {
@@ -8330,8 +8330,8 @@
       "awake_sbp_obs": 149.0,
       "awake_dbp_obs": 83.0,
       "awake_pp_obs": 66.0,
-      "awake_sbp_mod": 129.08529868276804,
-      "awake_dbp_mod": 87.24695479783406,
+      "awake_sbp_mod": 129.08529868276798,
+      "awake_dbp_mod": 87.24695479783401,
       "awake_pp_mod": 41.83834388493398,
       "intraop": null
     },
@@ -8346,9 +8346,9 @@
       "awake_sbp_obs": 153.0,
       "awake_dbp_obs": 69.0,
       "awake_pp_obs": 84.0,
-      "awake_sbp_mod": 162.88587361004008,
-      "awake_dbp_mod": 81.73074971258967,
-      "awake_pp_mod": 81.15512389745041,
+      "awake_sbp_mod": 162.88587361003997,
+      "awake_dbp_mod": 81.73074971258961,
+      "awake_pp_mod": 81.15512389745035,
       "intraop": null
     },
     {
@@ -8378,9 +8378,9 @@
       "awake_sbp_obs": 189.0,
       "awake_dbp_obs": 105.0,
       "awake_pp_obs": 84.0,
-      "awake_sbp_mod": 150.01762323208288,
-      "awake_dbp_mod": 106.54351552369997,
-      "awake_pp_mod": 43.47410770838292,
+      "awake_sbp_mod": 150.01762323208285,
+      "awake_dbp_mod": 106.54351552369995,
+      "awake_pp_mod": 43.4741077083829,
       "intraop": null
     },
     {
@@ -8474,9 +8474,9 @@
       "awake_sbp_obs": 144.0,
       "awake_dbp_obs": 65.0,
       "awake_pp_obs": 79.0,
-      "awake_sbp_mod": 115.91967115417191,
-      "awake_dbp_mod": 77.92895777301158,
-      "awake_pp_mod": 37.99071338116033,
+      "awake_sbp_mod": 115.91967115417185,
+      "awake_dbp_mod": 77.92895777301153,
+      "awake_pp_mod": 37.99071338116032,
       "intraop": null
     },
     {

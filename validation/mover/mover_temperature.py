@@ -22,10 +22,14 @@ from validation.mover.mover_data import (
     DEFAULT_WORKERS,
     RESULTS_DIR,
     SOURCE,
+    TEMP_SOURCE_NAMES,
+    WARMING_DISPLAY_NAMES,
+    classify_warming_and_temp_site,
     f_to_c,
     fmt_mean_ci,
     load_cohort,
     load_flowsheet_subset,
+    load_flowsheet_values_all_splits,
     mean_ci,
     patient_from_mover,
     utc_date,
@@ -43,6 +47,7 @@ def _simulate_thermal(
     elapsed_since_ind_s: float,
     fluid_ml_hr: float,
     active_warming: bool,
+    fluid_temp_c: float = 22.0,
 ) -> tuple[float, float, float]:
     """Return modeled `(d30, d60, d120)` °C change from equilibrated starting temperature `t0`."""
     patient.baseline_temp = t0
@@ -53,7 +58,7 @@ def _simulate_thermal(
     for _ in range(max(0, round(elapsed_since_ind_s / dt))):
         model.update_depth(temp, prop_ce=0.0, mac=1.0)
         if fluid_ml_hr > 0.0:
-            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, 22.0, temp)
+            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, fluid_temp_c, temp)
         temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
 
     # Re-anchor at recorded equilibrated temperature while retaining redistribution state.
@@ -62,7 +67,7 @@ def _simulate_thermal(
     for step in range(1, 721):  # 720 * 10 s = 120 min
         model.update_depth(temp, prop_ce=0.0, mac=1.0)
         if fluid_ml_hr > 0.0:
-            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, 22.0, temp)
+            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, fluid_temp_c, temp)
         temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
         if step == 180:
             d30 = temp - t0
@@ -78,6 +83,9 @@ def _evaluate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     t_s = np.asarray(payload["t_s"], dtype=float)
     temp_c = np.asarray(payload["temp_c"], dtype=float)
     fluid_ml_hr = float(payload["fluid_ml_hr"])
+    has_forced_air = bool(payload.get("has_forced_air", False))
+    has_fluid_warmer = bool(payload.get("has_fluid_warmer", False))
+    temp_site_group = str(payload.get("temp_site_group", "Uncharted"))
 
     ok = np.flatnonzero(temp_c >= 35.5)
     if len(ok) == 0:
@@ -97,19 +105,37 @@ def _evaluate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     obs_d60 = float(np.median(w60)) - t0
     obs_d120 = float(np.median(w120)) - t0 if len(w120) >= 3 else float("nan")
     elapsed_ind = float(np.clip(t_eq, 300.0, 2400.0))
+    infusate_c = 37.0 if has_fluid_warmer else 22.0
 
     patient = patient_from_mover(row, baseline_temp=t0, use_preop_labs=False)
     unw_d30, unw_d60, unw_d120 = _simulate_thermal(
-        patient, t0=t0, elapsed_since_ind_s=elapsed_ind, fluid_ml_hr=fluid_ml_hr, active_warming=False
+        patient, t0=t0, elapsed_since_ind_s=elapsed_ind, fluid_ml_hr=fluid_ml_hr, active_warming=False, fluid_temp_c=22.0
     )
     wrm_d30, wrm_d60, wrm_d120 = _simulate_thermal(
-        patient, t0=t0, elapsed_since_ind_s=elapsed_ind, fluid_ml_hr=fluid_ml_hr, active_warming=True
+        patient, t0=t0, elapsed_since_ind_s=elapsed_ind, fluid_ml_hr=fluid_ml_hr, active_warming=True, fluid_temp_c=22.0
     )
+    if has_fluid_warmer:
+        mat_d30, mat_d60, mat_d120 = _simulate_thermal(
+            patient,
+            t0=t0,
+            elapsed_since_ind_s=elapsed_ind,
+            fluid_ml_hr=fluid_ml_hr,
+            active_warming=has_forced_air,
+            fluid_temp_c=infusate_c,
+        )
+    elif has_forced_air:
+        mat_d30, mat_d60, mat_d120 = wrm_d30, wrm_d60, wrm_d120
+    else:
+        mat_d30, mat_d60, mat_d120 = unw_d30, unw_d60, unw_d120
+
     return {
         "log_id": row["log_id"],
         "age": float(row["age"]),
         "bmi": float(row["bmi"]),
         "approach": str(row["approach"]),
+        "temp_site_group": temp_site_group,
+        "has_forced_air": has_forced_air,
+        "has_fluid_warmer": has_fluid_warmer,
         "t0": round(t0, 2),
         "obs_d30": obs_d30,
         "obs_d60": obs_d60,
@@ -120,6 +146,9 @@ def _evaluate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "wrm_d30": wrm_d30,
         "wrm_d60": wrm_d60,
         "wrm_d120": wrm_d120,
+        "mat_d30": mat_d30,
+        "mat_d60": mat_d60,
+        "mat_d120": mat_d120,
     }
 
 
@@ -146,6 +175,8 @@ def run(
 
     temp_rows = load_flowsheet_subset("Temp", ids, ("Temp",), mover_dir=mover_dir)
     vol_rows = load_flowsheet_subset("Volume", ids, ("Volume",), mover_dir=mover_dir)
+    tsrc_rows = load_flowsheet_values_all_splits("Extra", ids, TEMP_SOURCE_NAMES, mover_dir=mover_dir)
+    warm_rows = load_flowsheet_values_all_splits("Extra", ids, WARMING_DISPLAY_NAMES, mover_dir=mover_dir)
 
     tasks: list[dict[str, Any]] = []
     exclusions: Counter[str] = Counter()
@@ -187,7 +218,18 @@ def run(
                 vol_sum += v
         dur_h = max(1.0, _sec_from(row["t_an_stop"], t_ind) / 3600.0)
         fluid_ml_hr = float(np.clip(vol_sum / dur_h, 0.0, 2000.0)) if vol_sum > 0 else 400.0
-        tasks.append({"row": row, "t_s": t_arr.tolist(), "temp_c": c_arr.tolist(), "fluid_ml_hr": fluid_ml_hr})
+        warm_meta = classify_warming_and_temp_site(warm_rows.get(lid, []), tsrc_rows.get(lid, []))
+        tasks.append(
+            {
+                "row": row,
+                "t_s": t_arr.tolist(),
+                "temp_c": c_arr.tolist(),
+                "fluid_ml_hr": fluid_ml_hr,
+                "has_forced_air": warm_meta["has_forced_air"],
+                "has_fluid_warmer": warm_meta["has_fluid_warmer"],
+                "temp_site_group": warm_meta["temp_site_group"],
+            }
+        )
 
     results: list[dict[str, Any]] = []
     if workers > 1 and len(tasks) > 1:
@@ -201,6 +243,9 @@ def run(
             if res is not None:
                 results.append(res)
 
+    n_core = sum(1 for r in results if r["temp_site_group"] == "Core")
+    n_fa = sum(1 for r in results if r["has_forced_air"])
+    n_fw = sum(1 for r in results if r["has_fluid_warmer"])
     lines = [
         "# MOVER external validation: intraoperative core temperature",
         "",
@@ -210,20 +255,29 @@ def run(
         "",
         "Compares recorded `Temp` (converted from °F to °C) changes 30, 60, and 120 minutes after",
         "probe equilibration (5 min after first reading >= 35.5 °C) across unique-MRN non-CPB",
-        "General Anesthesia cases against AnaSim's `ThermalModel` both without and with active",
-        "forced-air warming (38 °C).",
+        "General Anesthesia cases against AnaSim's `ThermalModel`. Uses documented `Active warming device`",
+        "and `Fluid Warmer` status (`Extra` across all splits) plus `Temp Source` probe-site stratification",
+        "(Core: Esophageal, Nasal, Bladder, Core, Rectal; Peripheral: Temporal Artery, Axillary, Oral, Tympanic).",
         "",
-        f"Screened long-case candidates: {len(sampled)}. Retained with >= 60 min curve: {len(results)}.",
+        f"Screened long-case candidates: {len(sampled)}. Retained with >= 60 min curve: {len(results)} "
+        f"(verified core probe: {n_core}; forced-air warming: {n_fa}; fluid warmer: {n_fw}).",
         "",
         "## 60-minute post-equilibration core temperature change (°C)",
         "",
-        "| Subgroup | n | Recorded d60 (95% CI) | Unwarmed model d60 | Forced-air model d60 | Recorded d30 | Recorded d120 (n) |",
-        "|---|---:|---|---|---|---|---|",
+        "| Subgroup | n | Recorded d60 (95% CI) | Matched-warming model d60 | Matched bias (95% CI) | Unwarmed / Forced-air d60 | Recorded d30 | Recorded d120 (n) |",
+        "|---|---:|---|---|---|---|---|---|",
     ]
 
     summary_groups: dict[str, Any] = {}
     groups = [
         ("All cases", results),
+        ("Core probe (all)", [r for r in results if r["temp_site_group"] == "Core"]),
+        ("Core probe + forced-air warming", [r for r in results if r["temp_site_group"] == "Core" and r["has_forced_air"]]),
+        ("Core probe + no active warming", [r for r in results if r["temp_site_group"] == "Core" and not r["has_forced_air"]]),
+        ("Peripheral probe", [r for r in results if r["temp_site_group"] == "Peripheral"]),
+        ("Forced-air warming (all)", [r for r in results if r["has_forced_air"]]),
+        ("No active warming (all)", [r for r in results if not r["has_forced_air"]]),
+        ("Fluid warmer documented", [r for r in results if r["has_fluid_warmer"]]),
         ("BMI under 22", [r for r in results if r["bmi"] < 22.0]),
         ("BMI 22-26.9", [r for r in results if 22.0 <= r["bmi"] < 27.0]),
         ("BMI 27-31.9", [r for r in results if 27.0 <= r["bmi"] < 32.0]),
@@ -239,6 +293,9 @@ def run(
         if len(sub) < 5:
             continue
         ci60 = mean_ci([r["obs_d60"] for r in sub], seed=seed)
+        mat60 = float(np.mean([r["mat_d60"] for r in sub]))
+        mat_bias_ci = mean_ci([r["mat_d60"] - r["obs_d60"] for r in sub], seed=seed)
+        mat_mae = float(np.mean([abs(r["mat_d60"] - r["obs_d60"]) for r in sub]))
         unw60 = float(np.mean([r["unw_d60"] for r in sub]))
         wrm60 = float(np.mean([r["wrm_d60"] for r in sub]))
         obs30 = float(np.mean([r["obs_d30"] for r in sub]))
@@ -246,11 +303,14 @@ def run(
         d120_cell = f"{np.mean(d120_vals):+.2f} ({len(d120_vals)})" if len(d120_vals) >= 5 else "-"
         lines.append(
             f"| {label} | {len(sub)} | {fmt_mean_ci(ci60, digits=2)} | "
-            f"{unw60:+.2f} | {wrm60:+.2f} | {obs30:+.2f} | {d120_cell} |"
+            f"{mat60:+.2f} | {fmt_mean_ci(mat_bias_ci, digits=2)} | {unw60:+.2f} / {wrm60:+.2f} | {obs30:+.2f} | {d120_cell} |"
         )
         summary_groups[label] = {
             "n": len(sub),
             "obs_d60_ci": ci60,
+            "matched_d60": mat60,
+            "matched_bias_ci": mat_bias_ci,
+            "matched_mae": mat_mae,
             "unwarmed_d60": unw60,
             "warmed_d60": wrm60,
             "obs_d30": obs30,

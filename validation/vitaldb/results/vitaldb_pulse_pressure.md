@@ -1,6 +1,6 @@
 # VitalDB pulse pressure, SBP/DBP, and CVP
 
-Generated 2026-11-27.
+Generated 2026-11-30.
 
 ## Methods
 
@@ -27,15 +27,15 @@ Candidate retained cases: 642. With valid pre-induction SBP/DBP: 512.
 
 | Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error, mmHg (95% CI) |
 |---|---:|---:|---:|---|
-| All untreated arterial | 45 | 56.0 | 44.1 | -14.1 (-18.8 to -9.7) |
-| Age under 60 | 24 | 52.0 | 39.0 | -14.9 (-20.4 to -9.8) |
-| Age 60 and over | 21 | 61.0 | 49.3 | -13.3 (-21.0 to -5.3) |
-| MAP under 75 mmHg | 5 | 47.0 | 36.0 | -15.1 (-32.4 to -2.6) |
-| MAP 75 mmHg and over | 40 | 58.0 | 44.3 | -14.0 (-19.0 to -9.3) |
+| All untreated arterial | 45 | 56.0 | 43.8 | -14.4 (-19.1 to -9.9) |
+| Age under 60 | 24 | 52.0 | 39.0 | -15.0 (-20.6 to -10.0) |
+| Age 60 and over | 21 | 61.0 | 49.3 | -13.8 (-21.5 to -5.9) |
+| MAP under 75 mmHg | 5 | 47.0 | 36.1 | -15.3 (-33.1 to -2.6) |
+| MAP 75 mmHg and over | 40 | 58.0 | 44.3 | -14.3 (-19.1 to -9.6) |
 
 ## Intraoperative CVP (untreated surgery)
 
-n=7: median recorded 5.0 vs model RAP 3.7 mmHg (error -1.1 (-2.2 to 0.1) mmHg).
+n=7: median recorded 5.0 vs model RAP 4.0 mmHg (error -0.7 (-2.1 to 0.7) mmHg).
 
 Exclusions:
 

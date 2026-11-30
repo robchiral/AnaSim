@@ -80,7 +80,18 @@ __all__ = [
     "replay_propofol",
     "replay_sevo",
     "time_grid",
+    "tiva_eligible",
 ]
+
+
+def tiva_eligible(case: dict[str, Any], tracks: dict[str, str]) -> bool:
+    """Domain TIVA cases with propofol/remifentanil pumps, BIS/gas tracks, and no adjunct boluses."""
+    return (
+        all(name in tracks for name in TIVA_TRACKS)
+        and any(name in tracks for name in REMI_RATES)
+        and all(amount(case, key) == 0 for key in ("intraop_ppf", "intraop_mdz", "intraop_ftn"))
+        and not any(f"Orchestra/{drug}_RATE" in tracks for drug in ("DEX2", "DEX4"))
+    )
 
 
 def patient_for(case: dict[str, Any]):
@@ -280,12 +291,7 @@ def cohort(kind: str, requested: int, seed: int, workers: int, dt: float) -> dic
     candidates = domain_cases(TIVA_TRACKS if kind == "tiva" else SEVO_TRACKS, open_supine_only=False)
     initial = len(candidates)
     if kind == "tiva":
-        candidates = [
-            (c, t) for c, t in candidates
-            if any(n in t for n in REMI_RATES)
-            and all(amount(c, n) == 0 for n in ("intraop_ppf", "intraop_mdz", "intraop_ftn"))
-            and not any(n in t for n in ("Orchestra/DEX2_RATE", "Orchestra/DEX4_RATE"))
-        ]
+        candidates = [(c, t) for c, t in candidates if tiva_eligible(c, t)]
     random.Random(seed).shuffle(candidates)
     selected: list[dict[str, Any]] = []
     exclusions: list[dict[str, Any]] = []

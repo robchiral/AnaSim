@@ -23,6 +23,7 @@ from validation.mover.mover_data import (
     DEFAULT_WORKERS,
     RESULTS_DIR,
     SOURCE,
+    extract_vent_series,
     fmt_mean_ci,
     load_cohort,
     load_flowsheet_subset,
@@ -36,6 +37,63 @@ from validation.mover.mover_data import (
 )
 
 _GAS_NAMES = ("SEV In", "SEV ET", "ISO In", "DES In", "ETN2O", "FIN20 (%)")
+_SEVO_VENT_NAMES = ("SET TV", "Exhaled TV (ml)", "Set Resp Rate", "Expired Min Volume (MV)")
+
+
+def _build_va_grid(
+    vent: dict[str, list[float]] | None,
+    grid: np.ndarray,
+    *,
+    default_vt_l: float,
+    vd_deadspace: float,
+    alveolar_eff: float = 1.0,
+) -> tuple[np.ndarray, bool, float, float]:
+    """Build per-step alveolar ventilation (L/min) from 1-min recorded TV/MV/RR on `grid`."""
+    default_va = max(0.5, 12.0 * max(0.15, default_vt_l - vd_deadspace) * alveolar_eff)
+    if not vent or not vent.get("t_s"):
+        return np.full(len(grid), default_va, dtype=float), False, default_vt_l, 12.0
+
+    t_v = np.asarray(vent["t_s"], dtype=float)
+    exh_tv = np.asarray(vent["exh_tv_l"], dtype=float)
+    set_tv = np.asarray(vent["set_tv_l"], dtype=float)
+    set_rr = np.asarray(vent["set_rr"], dtype=float)
+    mv = np.asarray(vent["mv_l_min"], dtype=float)
+
+    t_pts: list[float] = []
+    vt_pts: list[float] = []
+    rr_pts: list[float] = []
+    cur_vt = default_vt_l
+    cur_rr = 12.0
+    for i in range(len(t_v)):
+        got_any = False
+        if np.isfinite(exh_tv[i]) and 0.15 <= exh_tv[i] <= 1.2:
+            cur_vt = float(exh_tv[i])
+            got_any = True
+        elif np.isfinite(set_tv[i]) and 0.15 <= set_tv[i] <= 1.2:
+            cur_vt = float(set_tv[i])
+            got_any = True
+        if np.isfinite(mv[i]) and mv[i] >= 1.0 and np.isfinite(exh_tv[i]) and 0.15 <= exh_tv[i] <= 1.2:
+            cur_rr = float(np.clip(mv[i] / exh_tv[i], 4.0, 30.0))
+            got_any = True
+        elif np.isfinite(set_rr[i]) and 4.0 <= set_rr[i] <= 30.0:
+            cur_rr = float(set_rr[i])
+            got_any = True
+        if got_any:
+            t_pts.append(float(t_v[i]))
+            vt_pts.append(cur_vt)
+            rr_pts.append(cur_rr)
+
+    if len(t_pts) < 3:
+        return np.full(len(grid), default_va, dtype=float), False, default_vt_l, 12.0
+
+    t_arr = np.asarray(t_pts, dtype=float)
+    vt_arr = np.asarray(vt_pts, dtype=float)
+    rr_arr = np.asarray(rr_pts, dtype=float)
+    idx = np.clip(np.searchsorted(t_arr, grid, side="right") - 1, 0, len(t_arr) - 1)
+    vt_g = vt_arr[idx]
+    rr_g = rr_arr[idx]
+    va_g = np.maximum(0.5, rr_g * np.maximum(0.05, vt_g - vd_deadspace) * alveolar_eff)
+    return va_g, True, float(np.median(vt_arr)), float(np.median(rr_arr))
 
 
 def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -60,15 +118,20 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     patient = patient_from_mover(row, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)
     engine = SimulationEngine(patient, SimulationConfig(mode="awake"))
     pk = engine.pk_sevo
-    # Standard intraoperative mechanical ventilation (VT = 8 mL/kg PBW, RR = 12) and
-    # anesthetized cardiac index (~2.6 L/min/m²), since TV/RR are absent from MOVER Subset.
-    vt_l = min(0.60, 0.008 * patient.predicted_body_weight())
-    va_l_min = 12.0 * max(0.15, vt_l - engine.resp.vd_deadspace)
+    default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
+    alv_eff = (1.0 - engine.resp.copd_alveolar_deadspace) * (1.0 - engine.resp.ppv_alveolar_deadspace)
+    va_grid, has_rec_vent, med_vt_l, med_rr = _build_va_grid(
+        payload.get("vent"),
+        grid,
+        default_vt_l=default_vt,
+        vd_deadspace=engine.resp.vd_deadspace,
+        alveolar_eff=alv_eff,
+    )
     co_l_min = max(2.5, 2.6 * patient.bsa)
 
     pred_grid = np.zeros(len(grid), dtype=float)
     for i, dt in enumerate(np.diff(grid), start=1):
-        pk.step(float(dt), float(fi_grid[i - 1] / 100.0), va_l_min, co_l_min)
+        pk.step(float(dt), float(fi_grid[i - 1] / 100.0), float(va_grid[i - 1]), co_l_min)
         pred_grid[i] = 100.0 * pk.state.p_alv
 
     # Score at recorded 1-min timestamps from onset onward.
@@ -94,6 +157,9 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "age": float(row["age"]),
         "bmi": float(row["bmi"]),
         "sex": str(row["sex"]),
+        "has_rec_vent": has_rec_vent,
+        "med_vt_ml": med_vt_l * 1000.0,
+        "med_rr": med_rr,
         "all_bias": float(diff[obs_v >= 0.1].mean()),
         "all_mae": float(np.abs(diff[obs_v >= 0.1]).mean()),
         "uptake_bias": float(diff[uptake].mean()) if uptake.sum() >= 3 else float("nan"),
@@ -142,7 +208,9 @@ def run(
         perm = rng.permutation(len(arr))
         sampled.extend(arr[int(i)] for i in perm[:per_bucket])
 
-    gas_rows = load_flowsheet_subset("Gas", [r["log_id"] for r in sampled], _GAS_NAMES, mover_dir=mover_dir)
+    sampled_ids = [r["log_id"] for r in sampled]
+    gas_rows = load_flowsheet_subset("Gas", sampled_ids, _GAS_NAMES, mover_dir=mover_dir)
+    extra_rows = load_flowsheet_subset("Extra", sampled_ids, _SEVO_VENT_NAMES, mover_dir=mover_dir)
 
     tasks: list[dict[str, Any]] = []
     exclusions: Counter[str] = Counter()
@@ -190,7 +258,10 @@ def run(
         if float(fi_arr.max()) < 0.6 or float(et_arr.max()) < 0.4:
             exclusions["insufficient sevoflurane administration"] += 1
             continue
-        tasks.append({"row": row, "t_s": t_arr.tolist(), "fi_pct": fi_arr.tolist(), "et_pct": et_arr.tolist()})
+        vent = extract_vent_series(extra_rows.get(lid, []), (), t_ref, t_min_s=-300.0, t_max_s=14400.0)
+        tasks.append(
+            {"row": row, "t_s": t_arr.tolist(), "fi_pct": fi_arr.tolist(), "et_pct": et_arr.tolist(), "vent": vent}
+        )
 
     results: list[dict[str, Any]] = []
     if workers > 1 and len(tasks) > 1:
@@ -204,6 +275,9 @@ def run(
             if res is not None:
                 results.append(res)
 
+    n_rec_vent = sum(1 for r in results if r.get("has_rec_vent"))
+    med_vt = float(np.median([r["med_vt_ml"] for r in results])) if results else 0.0
+    med_rr = float(np.median([r["med_rr"] for r in results])) if results else 0.0
     lines = [
         "# MOVER external validation: sevoflurane uptake and washout",
         "",
@@ -213,10 +287,12 @@ def run(
         "",
         "Replays 1-minute recorded inspired sevoflurane (`SEV In`) through AnaSim's `VolatilePK`",
         "model against recorded end-tidal sevoflurane (`SEV ET`) across BMI-stratified unique-MRN",
-        "ASA 1-3 General Anesthesia cases without isoflurane, desflurane, or N₂O. Because tidal",
-        "volume and respiratory rate are absent from the MOVER flowsheet subset, alveolar ventilation",
-        "uses standard intraoperative settings (VT = 8 mL/kg PBW, RR = 12/min, PBW-scaled dead space)",
-        "and anesthetized cardiac index 2.6 L/min/m². Errors are predicted minus recorded (% atm).",
+        "ASA 1-3 General Anesthesia cases without isoflurane, desflurane, or N₂O. Alveolar",
+        "ventilation uses time-varying recorded `Exhaled TV (ml)`, `Expired Min Volume (MV)`,",
+        f"`SET TV`, and `Set Resp Rate` from `Extra` ({n_rec_vent}/{len(results)} cases; median",
+        f"VT {med_vt:.0f} mL, RR {med_rr:.1f}/min, PBW-scaled anatomic and age/COPD alveolar dead",
+        "space; PBW fallback when unrecorded) with anesthetized cardiac index 2.6 L/min/m². Errors",
+        "are predicted minus recorded (% atm).",
         "",
         f"Screened candidates: {len(sampled)}. Retained: {len(results)}.",
         "",

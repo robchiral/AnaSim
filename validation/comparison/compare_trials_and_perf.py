@@ -97,7 +97,7 @@ def _run_tiva_trial_arm(
             min_map = float(np.min(m_smooth))
         else:
             min_map = float(np.min(m_seg))
-        out[name] = {
+        row_out = {
             "min_map": min_map,
             "end_map": float(m_seg[-1]),
             "delta_map_end": float(m_seg[-1] - m_ref),
@@ -106,6 +106,16 @@ def _run_tiva_trial_arm(
             "delta_hr_end": float(h_seg[-1] - h_ref),
             "pct_hr_min": float(100.0 * (float(np.min(h_seg)) - h_ref) / h_ref),
         }
+        if "sbp" in res:
+            s_arr = res["sbp"]
+            s_ref = float(np.mean(s_arr[baseline_slice])) if baseline_slice is not None else float(s_arr[0])
+            s_seg = s_arr[eval_slice]
+            if len(s_seg) >= 10:
+                min_sbp = float(np.min(np.convolve(s_seg, np.ones(10) / 10.0, mode="valid")))
+            else:
+                min_sbp = float(np.min(s_seg))
+            row_out["sap_pct_fall_min"] = float(100.0 * (min_sbp - s_ref) / s_ref)
+        out[name] = row_out
     return out
 
 
@@ -419,7 +429,10 @@ def _render_report(
         cells = []
         for m in model_order:
             v = tr["results"][m][mk]
-            if unit == "%":
+            sap = tr["results"][m].get("sap_pct_fall_min")
+            if unit == "%" and "(SAP)" in tr["observed"] and sap is not None:
+                cells.append(f"{sap:+.1f}% SAP ({v:+.1f}% MAP)")
+            elif unit == "%":
                 cells.append(f"{v:+.1f}%")
             elif mk.startswith("delta_"):
                 cells.append(f"{v:+.1f} mmHg")

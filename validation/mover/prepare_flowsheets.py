@@ -1,10 +1,11 @@
-"""Regenerate per-category MOVER flowsheet subsets from raw UCI EPIC `flowsheet_part*.csv` files.
+"""Regenerate per-category MOVER flowsheet Parquet subsets from raw UCI EPIC `flowsheet_part*.csv` files.
 
 Raw MOVER EPIC downloads provide patient measurements across 19 large `flowsheet_part*.csv`
 files alongside `EMR/patient_information.csv`. This script builds `patient_timings.csv`
 (`START_TIME = min(IN_OR_DTTM, AN_START_DATETIME)`, `END_TIME = max(OUT_OR_DTTM, AN_STOP_DATETIME)`)
-and splits the required measurement categories into `Flowsheets/Subset/<Category>/intraop.csv`
-(and optionally `preop.csv`, `postop.csv`, and `unknown.csv`) using DuckDB.
+and splits the required measurement categories into sorted ZSTD Parquet files under
+`Flowsheets/Subset/<Category>/intraop.parquet` (and optionally `preop.parquet`,
+`postop.parquet`, and `unknown.parquet`) using DuckDB.
 """
 
 from __future__ import annotations
@@ -51,9 +52,45 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
     "Rhythm": ("Cardiac Rhythm",),
     "HRSource": ("Heart Rate Source",),
     "RR": ("Resp",),
+    "Extra": (
+        "Set PEEP",
+        "SET TV",
+        "Exhaled TV (ml)",
+        "Set Resp Rate",
+        "Expired Min Volume (MV)",
+        "PIP Observed",
+        "ETCO2 (mmHg)",
+        "ETCO2",
+        "ETCO2RR",
+        "FICO2",
+        "ETO2",
+        "Air",
+        "Active warming device",
+        "Fluid Warmer",
+        "Warming Device",
+        "Temp source",
+        "Temp Source",
+        "Temp src",
+        "BIS",
+        "TOF (x / 4)",
+        "CI (l/min/m2)",
+        "CO (l/min) - thermodilution",
+        "SV (ml)",
+        "SI",
+        "SVR (dyne*sec)/cm5",
+        "SVRI (dyne*sec)/cm5",
+        "PAWP",
+        "Flo trac monitor",
+        "Ease of Ventilation",
+        "Laryngoscopy Technique",
+        "Laryngoscopy View Grade",
+        "Patient Position",
+        "Table Position",
+        "POC Glucose (mg/dL)",
+    ),
 }
 
-VALIDATION_CATEGORIES: tuple[str, ...] = ("BP", "HR", "Gas", "O2", "Temp", "Blood", "Volume")
+VALIDATION_CATEGORIES: tuple[str, ...] = ("BP", "HR", "Gas", "O2", "Temp", "Blood", "Volume", "Extra")
 
 
 def _find_patient_info(mover_dir: Path) -> Path:
@@ -129,7 +166,7 @@ def extract_flowsheet_subsets(
     glob_pattern: str = "flowsheet_part*.csv",
     all_splits: bool = False,
 ) -> dict[str, dict[str, int]]:
-    """Extract category CSVs into `Flowsheets/Subset/<Category>/<split>.csv` from raw flowsheet parts."""
+    """Extract category Parquet files into `Flowsheets/Subset/<Category>/<split>.parquet` from raw flowsheet parts."""
     for cat in categories:
         if cat not in CATEGORIES:
             raise ValueError(f"Unknown category {cat!r}; choose from {sorted(CATEGORIES)}")
@@ -192,22 +229,23 @@ def extract_flowsheet_subsets(
         cat_names_sql = ",".join("'" + n.replace("'", "''") + "'" for n in CATEGORIES[cat])
         counts[cat] = {}
         for split in splits:
-            out_csv = cat_dir / f"{split}.csv"
-            out_sql = str(out_csv).replace("'", "''")
+            out_pq = cat_dir / f"{split}.parquet"
+            out_sql = str(out_pq).replace("'", "''")
             query = (
                 f"SELECT LOG_ID, MRN, FLO_NAME, FLO_DISPLAY_NAME, RECORD_TYPE, RECORDED_TIME, MEAS_VALUE, UNITS "
                 f"FROM filtered_flows "
-                f"WHERE FLO_DISPLAY_NAME IN ({cat_names_sql}) AND split_name = '{split}'"
+                f"WHERE FLO_DISPLAY_NAME IN ({cat_names_sql}) AND split_name = '{split}' "
+                f"ORDER BY LOG_ID, FLO_DISPLAY_NAME, RECORDED_TIME"
             )
             n = int(con.execute(f"SELECT COUNT(*) FROM ({query})").fetchone()[0])
-            con.execute(f"COPY ({query}) TO '{out_sql}' (HEADER, DELIMITER ',')")
+            con.execute(f"COPY ({query}) TO '{out_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)")
             counts[cat][split] = n
     return counts
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Regenerate Flowsheets/Subset category CSVs from raw MOVER flowsheet_part*.csv files."
+        description="Regenerate Flowsheets/Subset category Parquet files from raw MOVER flowsheet_part*.csv files."
     )
     parser.add_argument("--mover-dir", type=Path, default=DEFAULT_MOVER_DIR)
     parser.add_argument(
@@ -230,7 +268,7 @@ def main() -> None:
     parser.add_argument(
         "--all-splits",
         action="store_true",
-        help="Also write preop.csv, postop.csv, and unknown.csv (default writes intraop.csv only).",
+        help="Also write preop.parquet, postop.parquet, and unknown.parquet (default writes intraop.parquet only).",
     )
     args = parser.parse_args()
     cats = list(CATEGORIES) if args.categories == ["all"] else args.categories

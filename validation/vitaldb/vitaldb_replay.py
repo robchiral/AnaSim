@@ -32,11 +32,24 @@ from validation.vitaldb.vitaldb_data import (
     Excluded,
     amount,
     covered,
+    delivered_volume,
     domain_cases,
     held,
+    is_track_cached,
     kfold_splits,
     numeric_track,
     optional_float,
+    patient_from_case,
+    time_grid,
+)
+
+INDUCTION_VENT_TRACKS: tuple[str, ...] = (
+    "Primus/SET_TV_L",
+    "Primus/SET_INTER_PEEP",
+    "Primus/TV",
+    "Primus/PPLAT_MBAR",
+    "Primus/PEEP_MBAR",
+    "Primus/RR_CO2",
 )
 
 SAMPLE_SECONDS = 5.0
@@ -45,12 +58,18 @@ STOP = (65.0, 90.0, 45.0)  # MAP, SBP, and HR below which treatment could follow
 SENSITIVITY = (70.0, 100.0, 45.0)
 PERIODS = ((0.0, 600.0), (600.0, np.inf))  # Seconds after propofol onset
 BOOTSTRAP = 500
-COURSE = (("1-2 min", 60.0, 120.0), ("2-5 min", 120.0, 300.0))
+COURSE = (
+    ("1-2 min", 60.0, 120.0),
+    ("2-5 min", 120.0, 300.0),
+    ("5-10 min", 300.0, 600.0),
+    ("6-10 min", 360.0, 600.0),
+)
 
 __all__ = [
     "BOOTSTRAP",
     "COURSE",
     "CUFF_WINDOW_S",
+    "INDUCTION_VENT_TRACKS",
     "PERIODS",
     "REMI_RATES",
     "REMI_UG_PER_ML",
@@ -76,8 +95,11 @@ __all__ = [
     "hemo_subgroup_rows",
     "hemo_summary_table_lines",
     "hemo_worker_init",
+    "induction_only_mode",
+    "induction_ventilation_profile",
     "mean_ci",
     "pre_induction",
+    "prepare_anesthetic_replay",
     "procedure",
     "readings",
     "report_footer",
@@ -87,6 +109,8 @@ __all__ = [
     "run_hemo_pool",
     "run_hemodynamic_replay",
     "score_cuff_summary",
+    "step_headless",
+    "surgery_subgroup_table_lines",
     "treated",
     "window_medians",
 ]
@@ -221,18 +245,62 @@ def course(seconds, cuff_map, model_map, baseline_map, incision_s):
     return out
 
 
-def course_table(rows, group=""):
+def window_errors(errors, seconds, cuff_map, cuff_sbp, cuff_hr, limits):
+    """Per-patient mean MAP errors (mmHg) in each COURSE window, unstopped and stop-rule censored."""
+    trigger = np.flatnonzero((cuff_map < limits[0]) | (cuff_sbp < limits[1]) | (cuff_hr < limits[2]))
+    end = int(trigger[0]) + 1 if len(trigger) else len(errors)
+    unstopped: dict[str, float] = {}
+    stopped: dict[str, float] = {}
+    for name, low, high in COURSE:
+        sel = (seconds >= low) & (seconds < high)
+        if sel.any():
+            unstopped[name] = float(errors[sel].mean())
+        sel_s = (seconds[:end] >= low) & (seconds[:end] < high)
+        if sel_s.any():
+            stopped[name] = float(errors[:end][sel_s].mean())
+    return unstopped, stopped
+
+
+def course_table(rows, group="", rng: np.random.Generator | None = None):
+    has_win_err = any("window_err" in r for r in rows)
     lines = [
         "",
         f"Change in MAP from pre-induction, all readings without stopping{group}, median (IQR):",
         "",
-        "| Measure | Patients | Recorded | Model |",
-        "|---|---:|---|---|",
     ]
-    for name in ("1-2 min", "2-5 min", "lowest in 10 min", "10 min before incision"):
+    if has_win_err:
+        lines += [
+            "| Measure | Patients | Recorded | Model | Mean err, unstopped (mmHg) | Mean err, stop-rule (mmHg) |",
+            "|---|---:|---|---|---|---|",
+        ]
+    else:
+        lines += [
+            "| Measure | Patients | Recorded | Model |",
+            "|---|---:|---|---|",
+        ]
+    names = tuple(name for name, _, _ in COURSE) + ("lowest in 10 min", "10 min before incision")
+    for name in names:
         pairs = np.array([r["course"][name] for r in rows if name in r["course"]])
-        if len(pairs):
-            cells = [f"{np.median(x):.0f}% ({np.percentile(x, 25):.0f} to {np.percentile(x, 75):.0f})" for x in pairs.T]
+        if not len(pairs):
+            continue
+        cells = [f"{np.median(x):.0f}% ({np.percentile(x, 25):.0f} to {np.percentile(x, 75):.0f})" for x in pairs.T]
+        if has_win_err:
+            u_vals = [r["window_err"][name] for r in rows if name in r.get("window_err", {})]
+            s_vals = [r["window_err_stopped"][name] for r in rows if name in r.get("window_err_stopped", {})]
+            if u_vals and rng is not None:
+                u_cell = mean_ci(u_vals, rng, include_n=False)
+            elif u_vals:
+                u_cell = f"{np.mean(u_vals):.1f}"
+            else:
+                u_cell = "-"
+            if s_vals and rng is not None:
+                s_cell = mean_ci(s_vals, rng, include_n=False)
+            elif s_vals:
+                s_cell = f"{np.mean(s_vals):.1f}"
+            else:
+                s_cell = "-"
+            lines.append(f"| {name} | {len(pairs)} | {cells[0]} | {cells[1]} | {u_cell} | {s_cell} |")
+        else:
             lines.append(f"| {name} | {len(pairs)} | {cells[0]} | {cells[1]} |")
     return lines
 
@@ -277,6 +345,334 @@ def induction_only_mode() -> bool:
     return _INDUCTION_ONLY
 
 
+def _load_optional_track(
+    tracks: dict[str, str],
+    name: str,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]],
+    *,
+    cached_only: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Load a declared optional numeric track (only skipping uncached tracks if cached_only=True)."""
+    if name not in tracks:
+        return None
+    tid = tracks[name]
+    is_default_loader = (
+        track_loader is numeric_track
+        or getattr(track_loader, "__wrapped__", None) is numeric_track
+    )
+    if cached_only and is_default_loader and not is_track_cached(tid):
+        return None
+    try:
+        return track_loader(tid)
+    except Excluded:
+        return None
+
+
+def _first_vent_set_onset(
+    series: tuple[np.ndarray, np.ndarray] | None,
+    onset: float,
+    hi_ett: float,
+    min_val: float,
+) -> float | None:
+    """First time in [onset + 60, hi_ett) that a Primus ventilator setting turns on."""
+    if series is None:
+        return None
+    t, v = series
+    valid = np.isfinite(v) & (v >= min_val)
+    if not valid.any():
+        return None
+    tv = t[valid]
+    if tv[0] >= onset + 30.0:
+        in_win = tv[(tv >= onset + 60.0) & (tv < hi_ett)]
+        return float(in_win[0]) if len(in_win) else None
+    # Track already had packets before induction (e.g., pre-case checkout); require a >= 20 s gap.
+    gaps = np.flatnonzero(np.diff(tv) >= 20.0) + 1
+    cands = tv[gaps]
+    in_win = cands[(cands >= onset + 60.0) & (cands < hi_ett)]
+    return float(in_win[0]) if len(in_win) else None
+
+
+def _causal_track_on_grid(
+    series: tuple[np.ndarray, np.ndarray] | None,
+    grid: np.ndarray,
+    start_t: float,
+    lo: float,
+    hi: float,
+    *,
+    scale: float = 1.0,
+    fallback: float,
+) -> tuple[np.ndarray, bool]:
+    """Strictly causal zero-order hold of valid track readings from start_t onward."""
+    if series is None:
+        return np.full(len(grid), fallback, dtype=float), False
+    t, v = series
+    scaled = v * scale
+    valid = (t >= start_t - 5.0) & np.isfinite(scaled) & (scaled >= lo) & (scaled <= hi)
+    if not valid.any():
+        return np.full(len(grid), fallback, dtype=float), False
+    tf, vf = t[valid], scaled[valid]
+    idx = np.searchsorted(tf, grid, side="right") - 1
+    clipped = np.maximum(idx, 0)
+    out = np.where(idx >= 0, vf[clipped], fallback)
+    return out.astype(float), True
+
+
+def _causal_peep_on_grid(
+    set_peep: tuple[np.ndarray, np.ndarray] | None,
+    peep_meas: tuple[np.ndarray, np.ndarray] | None,
+    grid: np.ndarray,
+    start_t: float,
+    *,
+    fallback: float,
+) -> np.ndarray:
+    """Strictly causal zero-order hold of PEEP on grid using set PEEP, else measured PEEP, else fallback."""
+    out = np.full(len(grid), fallback, dtype=float)
+    meas_vals, has_meas = _causal_track_on_grid(
+        peep_meas, grid, start_t, 0.0, 15.0, fallback=float("nan"),
+    )
+    if has_meas:
+        valid_meas = np.isfinite(meas_vals)
+        out[valid_meas] = meas_vals[valid_meas]
+    set_vals, has_set = _causal_track_on_grid(
+        set_peep, grid, start_t, 0.0, 15.0, fallback=float("nan"),
+    )
+    if has_set:
+        valid_set = np.isfinite(set_vals)
+        out[valid_set] = set_vals[valid_set]
+    return out
+
+
+def induction_ventilation_profile(
+    tracks: dict[str, str],
+    onset: float,
+    incision: float,
+    *,
+    default_vt_l: float,
+    default_intubation_s: float,
+    grid: np.ndarray | None = None,
+    default_peep: float = 5.0,
+    default_rr: float = 12.0,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
+    cached_only: bool = False,
+) -> dict[str, Any]:
+    """Infer pre-intubation bag-mask onset, ETT/ventilator onset, and causal ventilator settings from Primus tracks."""
+    hi_ett = min(onset + 480.0, incision)
+    loaded = {
+        name: _load_optional_track(tracks, name, track_loader, cached_only=cached_only)
+        for name in INDUCTION_VENT_TRACKS
+    }
+    vent_tracks_used = [name for name in INDUCTION_VENT_TRACKS if loaded[name] is not None]
+    set_tv = loaded["Primus/SET_TV_L"]
+    set_peep = loaded["Primus/SET_INTER_PEEP"]
+    tv = loaded["Primus/TV"]
+    pplat = loaded["Primus/PPLAT_MBAR"]
+    peep_meas = loaded["Primus/PEEP_MBAR"]
+    rr = loaded["Primus/RR_CO2"]
+
+    # 1. Mechanical ventilation / ETT onset.
+    set_cands = [
+        t_cand
+        for t_cand in (
+            _first_vent_set_onset(set_tv, onset, hi_ett, 0.2),
+            _first_vent_set_onset(set_peep, onset, hi_ett, 0.0),
+        )
+        if t_cand is not None
+    ]
+    ett_s: float | None = None
+    ett_source = "default"
+    if set_cands:
+        ett_s = min(set_cands)
+        ett_source = "primus_set"
+    elif tv is not None and pplat is not None and hi_ett > onset + 90.0:
+        sample = np.arange(onset + 60.0, hi_ett, SAMPLE_SECONDS)
+        if len(sample) >= 6:
+            g_tv = held(tv, sample, 15.0)
+            g_pp = held(pplat, sample, 15.0)
+            for idx in range(len(sample) - 5):
+                w_tv = g_tv[idx:idx + 6]
+                w_pp = g_pp[idx:idx + 6]
+                if (
+                    np.all(np.isfinite(w_tv))
+                    and np.all(np.isfinite(w_pp))
+                    and np.all(w_tv >= 300.0)
+                    and np.all(w_pp >= 8.0)
+                    and float(np.max(w_tv) - np.min(w_tv)) <= 45.0
+                ):
+                    ett_s = float(sample[idx])
+                    ett_source = "primus_tv"
+                    break
+    if ett_s is None:
+        ett_s = min(onset + default_intubation_s, max(onset + 60.0, incision - 10.0))
+
+    # 2. Pre-intubation positive-pressure bag-mask ventilation in [onset + 30, ett_s).
+    bag_s: float | None = None
+    bag_vt = float(np.clip(default_vt_l * 0.8, 0.25, 0.60))
+    bag_rr = 10.0
+    if pplat is not None and tv is not None:
+        if ett_s > onset + 35.0:
+            bag_grid = np.arange(onset + 30.0, ett_s, SAMPLE_SECONDS)
+            if len(bag_grid):
+                g_pp = held(pplat, bag_grid, 15.0)
+                g_tv = held(tv, bag_grid, 15.0)
+                active = np.isfinite(g_pp) & (g_pp >= 8.0) & np.isfinite(g_tv) & (g_tv >= 150.0)
+                if active.any():
+                    bag_s = float(bag_grid[int(np.flatnonzero(active)[0])])
+                    bag_vt = float(np.clip(np.median(g_tv[active]) / 1000.0, 0.25, 0.70))
+                    if rr is not None:
+                        g_rr = held(rr, bag_grid[active], 15.0)
+                        valid_rr = g_rr[np.isfinite(g_rr) & (g_rr >= 6.0) & (g_rr <= 20.0)]
+                        if len(valid_rr):
+                            bag_rr = float(np.clip(np.median(valid_rr), 6.0, 18.0))
+    elif ett_s > onset + 90.0:
+        bag_s = onset + 90.0
+
+    # 3. Causal post-ETT ventilator settings (VT, RR, PEEP) on grid.
+    vent_vt: np.ndarray | None = None
+    vent_rr: np.ndarray | None = None
+    vent_peep: np.ndarray | None = None
+    initial_peep = float(default_peep)
+    if grid is not None:
+        vent_vt, _ = _causal_track_on_grid(
+            tv, grid, ett_s, 0.25, 0.80, scale=1.0 / 1000.0, fallback=default_vt_l,
+        )
+        vent_rr, _ = _causal_track_on_grid(
+            rr, grid, ett_s, 6.0, 24.0, fallback=default_rr,
+        )
+        vent_peep = _causal_peep_on_grid(
+            set_peep, peep_meas, grid, ett_s, fallback=default_peep,
+        )
+        post_idx = np.flatnonzero(grid >= ett_s)
+        if len(post_idx):
+            initial_peep = float(vent_peep[int(post_idx[0])])
+
+    # Laryngoscopy/intubation precedes Primus mechanical ventilator switch-on by ~30 s.
+    intub_s = max(onset + 30.0, ett_s - 30.0) if ett_source in ("primus_set", "primus_tv") else ett_s
+
+    return {
+        "bag_s": bag_s,
+        "bag_vt": bag_vt,
+        "bag_rr": bag_rr,
+        "intub_s": intub_s,
+        "ett_s": ett_s,
+        "ett_source": ett_source,
+        "vent_tracks_used": vent_tracks_used,
+        "initial_peep": initial_peep,
+        "vent_vt": vent_vt,
+        "vent_rr": vent_rr,
+        "vent_peep": vent_peep,
+    }
+
+
+def prepare_anesthetic_replay(
+    case: dict[str, str],
+    tracks: dict[str, str],
+    *,
+    is_tiva: bool,
+    dt: float,
+    load: Callable[[str], tuple[np.ndarray, np.ndarray]],
+    intubation_tiva_s: float = 240.0,
+    intubation_sevo_s: float = 210.0,
+    min_post_opstart_s: float = 600.0,
+    require_post_opstart_offset_s: float = 0.0,
+    extra_end_s: float | None = None,
+) -> dict[str, Any]:
+    """Build shared TIVA or sevoflurane inputs, grid, ventilation schedule, and events for VitalDB replays."""
+    opstart, opend = float(case["opstart"]), float(case["opend"])
+    if is_tiva:
+        rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=load)
+        end_candidates = [opend, stop, end]
+        if extra_end_s is not None:
+            end_candidates.append(extra_end_s)
+        full_end = min(end_candidates)
+        if opstart - onset < 300.0 or full_end - (opstart + require_post_opstart_offset_s) < min_post_opstart_s:
+            raise Excluded("insufficient induction or surgery duration")
+        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
+        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
+        grid = time_grid(max(start, onset - 60.0), full_end, dt)
+        propofol_mg = delivered_volume(rate, grid) * 20.0
+        measured = np.interp(grid[-1], *volume) - np.interp(grid[0], *volume)
+        if abs(propofol_mg[-1] - propofol_mg[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
+            raise Excluded("infusion rate and volume disagree")
+        remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
+        step_dt = np.diff(grid)
+        propofol_mg_s = np.diff(propofol_mg) / step_dt
+        remi_ug_s = np.diff(remi_ug) / step_dt
+        inspired: np.ndarray | None = None
+        vent_prof = induction_ventilation_profile(
+            tracks, onset, opstart,
+            default_vt_l=min(0.6, 0.008 * patient.predicted_body_weight()),
+            default_intubation_s=intubation_tiva_s, grid=grid, track_loader=load,
+        )
+        events: list[tuple[float, Any]] = [
+            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
+            (opend, lambda e: e.stop_disturbance()),
+        ]
+    else:
+        gases = {name: load(tracks[name]) for name in ("Primus/INSP_SEVO", "Primus/FIN2O")}
+        if np.max(gases["Primus/FIN2O"][1]) > 1:
+            raise Excluded("nitrous oxide exposure")
+        sevo_t, sevo_v = gases["Primus/INSP_SEVO"]
+        pos = sevo_t[sevo_v > 0.5]
+        if not len(pos) or np.any((sevo_v < 0) | (sevo_v > 8)):
+            raise Excluded("insufficient or invalid sevoflurane")
+        first_sevo = float(pos[0])
+        onset = min(first_sevo - 60.0, opstart - 300.0)
+        end_candidates = [opend, float(sevo_t[-1])]
+        if extra_end_s is not None:
+            end_candidates.append(extra_end_s)
+        full_end = min(end_candidates)
+        if opstart - onset < 300.0 or full_end - (opstart + require_post_opstart_offset_s) < min_post_opstart_s:
+            raise Excluded("insufficient induction or surgery duration")
+        covered(gases["Primus/INSP_SEVO"], first_sevo, full_end, 30.0)
+        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
+        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
+        grid = time_grid(onset - 180.0, full_end, dt)
+        step_dt = np.diff(grid)
+        remi_name = next((name for name in REMI_RATES if name in tracks), None)
+        if remi_name:
+            remi = load(tracks[remi_name])
+            if np.any((remi[1] < 0) | (remi[1] > 1500)):
+                raise Excluded("invalid remifentanil delivery")
+            remi_ml_h = np.nan_to_num(held(remi, grid[:-1], 60.0), nan=0.0)
+            remi_ug_s = remi_ml_h * REMI_UG_PER_ML[remi_name] / 3600.0
+        else:
+            remi_ug_s = np.zeros(len(step_dt), dtype=float)
+        inspired = np.nan_to_num(held(gases["Primus/INSP_SEVO"], grid, 30.0))
+        propofol_rate = amount(case, "intraop_ppf") / 20.0
+        propofol_mg_s = np.where((grid[:-1] >= onset) & (grid[:-1] < onset + 20.0), propofol_rate, 0.0)
+        vent_prof = induction_ventilation_profile(
+            tracks, onset, opstart,
+            default_vt_l=min(0.6, 0.008 * patient.predicted_body_weight()),
+            default_intubation_s=intubation_sevo_s, grid=grid, track_loader=load,
+        )
+        events = [
+            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
+            (opend, lambda e: e.stop_disturbance()),
+        ]
+        if amount(case, "intraop_ftn"):
+            events.append((onset - 120.0, lambda e: e.give_drug_bolus("fentanyl", amount(case, "intraop_ftn"))))
+
+    ebl = amount(case, "intraop_ebl")
+    if ebl:
+        bleed = ebl / max(1.0, (opend - opstart) / 60.0)
+        events += [(opstart, lambda e: e.start_hemorrhage(bleed)), (opend, lambda e: e.stop_hemorrhage())]
+
+    return {
+        "patient": patient,
+        "grid": grid,
+        "step_dt": step_dt,
+        "onset": onset,
+        "full_end": full_end,
+        "propofol_mg_s": propofol_mg_s,
+        "remi_ug_s": remi_ug_s,
+        "inspired": inspired,
+        "vent_prof": vent_prof,
+        "events": events,
+    }
+
+
 def run_hemodynamic_replay(
     case: dict[str, Any],
     patient: Patient,
@@ -290,6 +686,11 @@ def run_hemodynamic_replay(
     vasopressor_ug_s: dict[str, np.ndarray] | None = None,
     extra_outputs: bool = False,
     forced_air_warming: bool = False,
+    bag_mask_time: float | None = None,
+    ett_time: float | None = None,
+    vent_schedule: dict[str, Any] | None = None,
+    patient_variability: bool = False,
+    rng_seed: int = 1,
 ) -> np.ndarray:
     """Drive the full AnaSim engine with recorded anesthetic delivery, fluids, blood loss, and surgery.
 
@@ -303,7 +704,8 @@ def run_hemodynamic_replay(
         SimulationConfig(
             mode="awake",
             concomitant_opioids=True,
-            rng_seed=1,
+            patient_variability=patient_variability,
+            rng_seed=rng_seed,
             maintenance_fluid_ml_hr=amount(case, "intraop_crystalloid") / duration_h,
         ),
     )
@@ -330,9 +732,39 @@ def run_hemodynamic_replay(
         engine.pk_sevo.step = sevo_step  # type: ignore[assignment,method-assign]
 
     colloid_ml_min = amount(case, "intraop_colloid") / duration_h / 60.0
-    vt = min(0.6, 0.008 * patient.predicted_body_weight())
+    vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
     pending = sorted(events, key=lambda event: event[0])
-    ventilated, next_colloid = False, onset
+    if vent_schedule is not None:
+        bag_s = vent_schedule.get("bag_s")
+        bag_vt = float(vent_schedule.get("bag_vt", min(0.5, 0.8 * vt_default)))
+        bag_rr = float(vent_schedule.get("bag_rr", 10.0))
+        ett_s = float(vent_schedule["ett_s"])
+        bag_stop_s = float(vent_schedule.get("intub_s", ett_s))
+        sched_vt = vent_schedule.get("vent_vt")
+        sched_rr = vent_schedule.get("vent_rr")
+        sched_peep = vent_schedule.get("vent_peep")
+    elif ett_time is not None:
+        ett_s = float(ett_time)
+        bag_stop_s = ett_s
+        bag_s = (
+            float(bag_mask_time)
+            if bag_mask_time is not None
+            else (onset + 90.0 if ett_s > onset + 90.0 else None)
+        )
+        bag_vt = min(0.5, 0.8 * vt_default)
+        bag_rr = 10.0
+        sched_vt = sched_rr = sched_peep = None
+    else:
+        bag_s = None
+        bag_vt = min(0.5, 0.8 * vt_default)
+        bag_rr = 10.0
+        ett_s = onset + 90.0
+        bag_stop_s = ett_s
+        sched_vt = sched_rr = sched_peep = None
+
+    bagged, ventilated, next_colloid = False, False, onset
+    vent_key: tuple[float, float, float] | None = None
+    next_vent_check = ett_s
     ncols = 7 if extra_outputs else 3
     out = np.empty((len(grid), ncols), dtype=float)
     if extra_outputs:
@@ -346,12 +778,33 @@ def run_hemodynamic_replay(
         now = grid[i - 1]
         while pending and pending[0][0] <= now:
             pending.pop(0)[1](engine)
-        if not ventilated and now >= onset + 90.0:
-            engine.set_airway_mode("ETT")
-            engine.set_vent_settings(rr=12, vt=vt, peep=5.0, ie="1:2", mode="VCV")
-            engine.set_vent_power(True)
-            engine.set_fgf(1.0, 1.0)
-            ventilated = True
+        if not ventilated:
+            if not bagged and bag_s is not None and now >= bag_s and now < bag_stop_s:
+                engine.set_bag_mask_ventilation(True, rr=bag_rr, vt=bag_vt, p_max=20.0)
+                bagged = True
+            elif bagged and now >= bag_stop_s and now < ett_s:
+                engine.set_bag_mask_ventilation(False)
+                bagged = False
+            if now >= ett_s:
+                cur_vt = float(sched_vt[i - 1]) if sched_vt is not None else vt_default
+                cur_rr = float(sched_rr[i - 1]) if sched_rr is not None else 12.0
+                cur_peep = float(sched_peep[i - 1]) if sched_peep is not None else 5.0
+                engine.set_airway_mode("ETT")
+                engine.set_vent_settings(rr=cur_rr, vt=cur_vt, peep=cur_peep, ie="1:2", mode="VCV")
+                engine.set_vent_power(True)
+                engine.set_fgf(1.0, 1.0)
+                ventilated = True
+                vent_key = (round(cur_vt * 40.0) / 40.0, round(cur_rr), round(cur_peep * 2.0) / 2.0)
+                next_vent_check = now + 30.0
+        elif sched_vt is not None and now >= next_vent_check:
+            cur_vt = float(sched_vt[i - 1])
+            cur_rr = float(sched_rr[i - 1]) if sched_rr is not None else 12.0
+            cur_peep = float(sched_peep[i - 1]) if sched_peep is not None else 5.0
+            new_key = (round(cur_vt * 40.0) / 40.0, round(cur_rr), round(cur_peep * 2.0) / 2.0)
+            if new_key != vent_key:
+                engine.set_vent_settings(rr=cur_rr, vt=cur_vt, peep=cur_peep, ie="1:2", mode="VCV")
+                vent_key = new_key
+            next_vent_check = now + 30.0
         if colloid_ml_min and now >= next_colloid:
             engine.give_albumin(colloid_ml_min * 5.0)
             next_colloid += 300.0
@@ -461,6 +914,15 @@ def cv_hemodynamic_stability(rows: list[dict[str, Any]], *, n_folds: int = 5, se
     }
 
 
+def _cv_period_score(raw_stats: np.ndarray) -> tuple[float, float, list[float]]:
+    """Return `(objective, pooled_mean, period_means)` preventing early-vs-late bias cancellation."""
+    pooled = float(fit(raw_stats.sum(axis=1, keepdims=True))[0][0])
+    if raw_stats.shape[1] >= 2 and bool(np.all(raw_stats[..., 0].sum(axis=0) >= 5)):
+        per_means = [float(m) for m in fit(raw_stats)[0]]
+        return float(sum(abs(m) for m in per_means)), pooled, per_means
+    return abs(pooled), pooled, [pooled]
+
+
 def cv_hemodynamic_grid(
     candidate_results: list[tuple[dict[str, Any], list[dict[str, Any]]]],
     *,
@@ -468,7 +930,7 @@ def cv_hemodynamic_grid(
     seed: int = 20261024,
     rule: str = "primary",
 ) -> dict[str, Any]:
-    """Select the lowest-|bias| hemodynamic override inside each training fold and score out-of-fold."""
+    """Select the lowest period-balanced |bias| hemodynamic override inside each training fold and score out-of-fold."""
     if not candidate_results:
         raise ValueError("candidate_results must be non-empty")
     common_ids = sorted(set.intersection(*(set(r["caseid"] for r in rows) for _, rows in candidate_results)))
@@ -494,10 +956,10 @@ def cv_hemodynamic_grid(
         best_map: dict[int, dict[str, Any]] = {}
         best_train_mean = 0.0
         for override, row_map in indexed:
-            tr_stats = np.array([row_map[cid][rule]["stats"] for cid in train_ids]).sum(axis=1, keepdims=True)
-            tr_mean = float(fit(tr_stats)[0][0])
-            if abs(tr_mean) < best_score:
-                best_score = abs(tr_mean)
+            tr_raw = np.array([row_map[cid][rule]["stats"] for cid in train_ids])
+            score, tr_mean, _ = _cv_period_score(tr_raw)
+            if score < best_score:
+                best_score = score
                 best_override = override
                 best_map = row_map
                 best_train_mean = tr_mean
@@ -509,17 +971,22 @@ def cv_hemodynamic_grid(
         )
     rng = np.random.default_rng(seed)
     [(oof_mean, oof_lo, oof_hi)], oof_between, oof_within, oof_readings = estimate(oof_rows, rule, False, rng)
+    oof_raw = np.array([r[rule]["stats"] for r in oof_rows])
+    _, _, oof_period_means = _cv_period_score(oof_raw)
     full_scores: list[dict[str, Any]] = []
     for override, row_map in indexed:
-        all_stats = np.array([row_map[cid][rule]["stats"] for cid in common_ids]).sum(axis=1, keepdims=True)
-        mean_err = float(fit(all_stats)[0][0])
-        full_scores.append(dict(override=override, mean_error=mean_err))
-    best_full = min(full_scores, key=lambda s: abs(float(s["mean_error"])))
+        all_raw = np.array([row_map[cid][rule]["stats"] for cid in common_ids])
+        obj, mean_err, per_means = _cv_period_score(all_raw)
+        full_scores.append(
+            dict(override=override, mean_error=mean_err, period_means=per_means, objective=obj)
+        )
+    best_full = min(full_scores, key=lambda s: float(s["objective"]))
     return {
         "n_folds": n_folds,
         "n_cases": len(common_ids),
         "oof_mean": float(oof_mean),
         "oof_ci": [float(oof_lo), float(oof_hi)],
+        "oof_period_means": oof_period_means,
         "oof_patient_sd": oof_between,
         "oof_reading_sd": oof_within,
         "oof_readings": oof_readings,
@@ -647,6 +1114,9 @@ def score_cuff_summary(
         np.interp(times, grid, predicted_map) - cuff_map, seconds, cuff_map, cuff_sbp, cuff_hr, STOP,
     )
     summary["course"] = course(seconds, cuff_map, model_map, baseline_map, incision - onset)
+    win_u, win_s = window_errors(errors, seconds, cuff_map, cuff_sbp, cuff_hr, STOP)
+    summary["window_err"] = win_u
+    summary["window_err_stopped"] = win_s
     return summary
 
 

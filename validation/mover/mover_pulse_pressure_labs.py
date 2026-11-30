@@ -27,6 +27,7 @@ from validation.mover.mover_data import (
     DEFAULT_WORKERS,
     RESULTS_DIR,
     SOURCE,
+    VENT_DISPLAY_NAMES,
     _duckdb,
     fmt_mean_ci,
     load_cohort,
@@ -34,6 +35,7 @@ from validation.mover.mover_data import (
     mean_ci,
     parse_bp_pair,
     patient_from_mover,
+    summarize_steady_vent,
     utc_date,
     write_results,
 )
@@ -63,8 +65,11 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         ),
     )
     eng.start()
-    vt = min(0.60, 0.008 * patient.predicted_body_weight())
-    eng.set_vent_settings(rr=12, vt=vt, peep=5.0, ie="1:2", mode="VCV")
+    default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
+    vt = float(payload.get("vt_l", default_vt))
+    rr = float(payload.get("rr", 12.0))
+    peep = float(payload.get("peep", 5.0))
+    eng.set_vent_settings(rr=rr, vt=vt, peep=peep, ie="1:2", mode="VCV")
     # High FGF so circuit inspired O2 matches recorded FiO2 (%) without circle dilution.
     f_o2 = float(np.clip(fio2 / 100.0, 0.21, 1.0))
     air_l = 12.0 * max(0.0, (1.0 - f_o2) / 0.79)
@@ -82,6 +87,7 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     pre_glu = row.get("preop_glucose")
     obs_hb = obs.get("hb")
     obs_glu = obs.get("glu")
+    obs_etco2 = payload.get("obs_etco2")
 
     return {
         "log_id": row["log_id"],
@@ -89,11 +95,17 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "bmi": float(row["bmi"]),
         "approach": str(row["approach"]),
         "fio2": fio2,
+        "has_rec_vent": bool(payload.get("has_rec_vent", False)),
+        "vt_l": vt,
+        "rr": rr,
+        "peep": peep,
         "obs_po2": float(obs["po2"]),
         "mod_po2": float(st.pao2),
         "po2_err": float(st.pao2) - float(obs["po2"]),
         "obs_pco2": float(obs["pco2"]),
         "mod_pco2": float(st.pa_co2),
+        "obs_etco2": float(obs_etco2) if obs_etco2 is not None else float("nan"),
+        "mod_etco2": float(st.etco2),
         "obs_ph": float(obs["ph"]),
         "mod_ph": float(st.ph),
         "obs_hco3": float(obs["hco3"]) if "hco3" in obs else float("nan"),
@@ -345,6 +357,7 @@ def run(
     o2_rows = load_flowsheet_subset("O2", abg_ids, ("FiO2 (%)",), mover_dir=mover_dir)
     blood_rows = load_flowsheet_subset("Blood", abg_ids, ("QBL", "PRBC"), mover_dir=mover_dir)
     vol_rows = load_flowsheet_subset("Volume", abg_ids, ("Volume",), mover_dir=mover_dir)
+    extra_rows = load_flowsheet_subset("Extra", abg_ids, VENT_DISPLAY_NAMES, mover_dir=mover_dir)
 
     abg_tasks: list[dict[str, Any]] = []
     exclusions: Counter[str] = Counter()
@@ -396,6 +409,14 @@ def run(
                     pass
         elapsed_s = _sec_from(t_abg, row["t_induction"])
         cryst_rate = float(np.clip(vol_before / max(0.5, elapsed_s / 3600.0), 0.0, 2000.0)) if vol_before > 0 else 400.0
+        default_vt = min(0.60, 0.008 * patient_from_mover(row, use_preop_labs=False).predicted_body_weight())
+        vt_l, rr, peep, obs_etco2, has_rec_vent = summarize_steady_vent(
+            extra_rows.get(lid, []),
+            t_abg,
+            t_min_s=-900.0,
+            t_max_s=60.0,
+            default_vt_l=default_vt,
+        )
 
         abg_tasks.append(
             {
@@ -405,6 +426,11 @@ def run(
                 "elapsed_s": elapsed_s,
                 "cryst_rate": cryst_rate,
                 "qbl_ml": qbl,
+                "vt_l": vt_l,
+                "rr": rr,
+                "peep": peep,
+                "obs_etco2": obs_etco2,
+                "has_rec_vent": has_rec_vent,
             }
         )
 
@@ -480,13 +506,18 @@ def run(
         lines.append(f"| {label} | {len(sub)} | {rec_pp:.1f} | {mod_pp:.1f} | {fmt_mean_ci(pp_ci)} |")
         aline_groups[label] = {"n": len(sub), "rec_pp": rec_pp, "mod_pp": mod_pp, "pp_err_ci": pp_ci}
 
+    n_rec_vent = sum(1 for r in abg_res if r.get("has_rec_vent"))
+    med_vt_ml = float(np.median([r["vt_l"] * 1000.0 for r in abg_res])) if abg_res else 0.0
+    med_rr = float(np.median([r["rr"] for r in abg_res])) if abg_res else 0.0
+    med_peep = float(np.median([r["peep"] for r in abg_res])) if abg_res else 0.0
     lines.extend(
         [
             "",
             "## Intraoperative arterial oxygenation (PaO2, mmHg; model minus recorded)",
             "",
-            "Standard ventilator settings assumed (VT = 8 mL/kg PBW, RR = 12/min, PEEP = 5 cmH2O)",
-            "because PEEP and TV are absent from the MOVER flowsheet subset; FiO2 (%) is recorded.",
+            f"Driven by recorded FiO2 (%) and pre-ABG ventilator settings from `Extra` "
+            f"({n_rec_vent}/{len(abg_res)} cases; median VT {med_vt_ml:.0f} mL, RR {med_rr:.1f}/min, PEEP {med_peep:.1f} cmH2O; "
+            f"PBW fallback when unrecorded).",
             "",
             "| Subgroup | n | Median FiO2 (%) | Recorded PaO2 | Model PaO2 | Mean error (95% CI) |",
             "|---|---:|---:|---:|---:|---|",
@@ -519,6 +550,7 @@ def run(
     if abg_res:
         for key, label, obs_k, mod_k, unit, digits in (
             ("pco2", "PaCO2", "obs_pco2", "mod_pco2", " mmHg", 1),
+            ("etco2", "EtCO2", "obs_etco2", "mod_etco2", " mmHg", 1),
             ("ph", "pH", "obs_ph", "mod_ph", "", 3),
             ("hco3", "HCO3-", "obs_hco3", "mod_hco3", " mmol/L", 1),
             ("ica", "Ionized Ca2+", "obs_ica", "mod_ica", " mmol/L", 2),

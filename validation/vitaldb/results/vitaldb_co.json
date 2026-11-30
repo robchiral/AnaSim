@@ -1,6 +1,6 @@
 {
   "settings": {
-    "generated": "2026-11-27",
+    "generated": "2026-11-30",
     "dt": 1.0,
     "seed": 20261024,
     "override": {}
@@ -16,51 +16,60 @@
       "procedure": "Open, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 52.0,
       "bmi": 21.16,
       "bsa": 1.646,
       "before_incision": {
         "map": {
           "observed": 73.0,
-          "predicted": 63.55901466510147
+          "predicted": 63.36084807129485
         },
         "hr": {
           "observed": 63.0,
-          "predicted": 62.52853403630363
+          "predicted": 62.23170114701236
         },
         "co": {
           "observed": 4.1,
-          "predicted": 3.4880519897869453
+          "predicted": 3.4391270158631144
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 55.768156323407055
+          "predicted": 55.24617475594108
         },
         "svr_wood": {
           "observed": 17.804878048780488,
-          "predicted": 18.262274940016354
+          "predicted": 18.500878323821645
         }
       },
       "surgery": {
         "map": {
           "observed": 81.0,
-          "predicted": 71.88288624141985
+          "predicted": 72.1527479367026
         },
         "hr": {
           "observed": 85.0,
-          "predicted": 56.37125017501176
+          "predicted": 55.689551108165475
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.517698650597156
+          "predicted": 3.4161845145537524
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 63.88549737895583
+          "predicted": 62.15022417424023
         },
         "svr_wood": {
           "observed": 14.074074074074073,
-          "predicted": 20.34538118459606
+          "predicted": 21.35321184457052
         }
       }
     },
@@ -73,51 +82,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 74.0,
       "bmi": 23.05,
       "bsa": 1.461,
       "before_incision": {
         "map": {
           "observed": 68.0,
-          "predicted": 75.48882425512568
+          "predicted": 79.50800417278812
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 62.884966345488
+          "predicted": 64.23966420622001
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.058820774131246
+          "predicted": 3.1513839484479296
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 48.569553726790005
+          "predicted": 49.11226646842414
         },
         "svr_wood": {
           "observed": 21.93548387096774,
-          "predicted": 24.67952497425992
+          "predicted": 25.208047999931317
         }
       },
       "surgery": {
         "map": {
           "observed": 118.0,
-          "predicted": 86.11650679671067
+          "predicted": 87.43065087374444
         },
         "hr": {
           "observed": 74.0,
-          "predicted": 58.23115448264407
+          "predicted": 58.240017700776626
         },
         "co": {
           "observed": 3.7,
-          "predicted": 2.914352989564651
+          "predicted": 2.969105698584107
         },
         "sv": {
           "observed": 50.0,
-          "predicted": 50.04799150131221
+          "predicted": 50.97898577281414
         },
         "svr_wood": {
           "observed": 32.16216216216216,
-          "predicted": 29.518680334342136
+          "predicted": 29.52072101374997
         }
       }
     },
@@ -130,6 +148,15 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 52.0,
       "bmi": 24.09,
       "bsa": 1.695,
@@ -137,23 +164,23 @@
       "surgery": {
         "map": {
           "observed": 85.0,
-          "predicted": 83.30397420387929
+          "predicted": 83.08742872070965
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 87.84798371353189
+          "predicted": 88.27519754603424
         },
         "co": {
           "observed": 6.9,
-          "predicted": 3.8548617276905404
+          "predicted": 3.89724489627849
         },
         "sv": {
           "observed": 86.0,
-          "predicted": 43.882595273148674
+          "predicted": 44.11526420524194
         },
         "svr_wood": {
           "observed": 12.686567164179104,
-          "predicted": 21.610106947671756
+          "predicted": 21.335741287605863
         }
       }
     },
@@ -166,51 +193,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 65.0,
       "bmi": 22.86,
       "bsa": 1.624,
       "before_incision": {
         "map": {
           "observed": 64.0,
-          "predicted": 74.70674108483546
+          "predicted": 79.47506074216686
         },
         "hr": {
           "observed": 78.0,
-          "predicted": 70.28225129665347
+          "predicted": 71.17389568896294
         },
         "co": {
           "observed": 5.0,
-          "predicted": 3.4860860028936393
+          "predicted": 3.6446306101730896
         },
         "sv": {
           "observed": 62.0,
-          "predicted": 49.61350361069956
+          "predicted": 51.17271506118404
         },
         "svr_wood": {
           "observed": 12.97872340425532,
-          "predicted": 21.42785783598097
+          "predicted": 21.839846001689327
         }
       },
       "surgery": {
         "map": {
           "observed": 76.0,
-          "predicted": 83.87326848123902
+          "predicted": 87.49247163595173
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 63.10751685132037
+          "predicted": 62.65345778498353
         },
         "co": {
           "observed": 5.4,
-          "predicted": 3.3508887454974947
+          "predicted": 3.481466318284123
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 53.4054039654715
+          "predicted": 55.47964846548639
         },
         "svr_wood": {
           "observed": 13.852901484480432,
-          "predicted": 24.82523675633243
+          "predicted": 24.993512618316405
         }
       }
     },
@@ -223,51 +259,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 61.0,
       "bmi": 22.78,
       "bsa": 1.622,
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 82.89673387786966
+          "predicted": 88.1666831408814
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 61.383229314322286
+          "predicted": 63.44840636073827
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.479454072538064
+          "predicted": 3.6081189144804835
         },
         "sv": {
           "observed": 57.0,
-          "predicted": 56.40574608987638
+          "predicted": 56.80011286362425
         },
         "svr_wood": {
           "observed": 17.87878787878788,
-          "predicted": 23.8434475231382
+          "predicted": 24.44422333754195
         }
       },
       "surgery": {
         "map": {
           "observed": 89.0,
-          "predicted": 88.75171941413043
+          "predicted": 95.6261510454733
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 54.542666772096595
+          "predicted": 57.24831283626137
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.178715634166486
+          "predicted": 3.2993074935251636
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 58.279355066332585
+          "predicted": 57.66874188564086
         },
         "svr_wood": {
           "observed": 30.511508951406654,
-          "predicted": 27.57481580739188
+          "predicted": 28.604880914745735
         }
       }
     },
@@ -280,51 +325,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 78.0,
       "bmi": 25.27,
       "bsa": 1.72,
       "before_incision": {
         "map": {
           "observed": 63.5,
-          "predicted": 71.80432144796688
+          "predicted": 78.02159251169488
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 64.21270363643961
+          "predicted": 65.6233862136082
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.642418394228626
+          "predicted": 3.8945143080970235
         },
         "sv": {
           "observed": 50.0,
-          "predicted": 56.70846022766148
+          "predicted": 59.358019332248425
         },
         "svr_wood": {
           "observed": 16.666666666666668,
-          "predicted": 19.720691544914267
+          "predicted": 20.103143575956665
         }
       },
       "surgery": {
         "map": {
           "observed": 70.0,
-          "predicted": 81.52384490867428
+          "predicted": 87.78233712894574
         },
         "hr": {
           "observed": 83.0,
-          "predicted": 60.93164779411624
+          "predicted": 62.19776349062715
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.5783769274889776
+          "predicted": 3.757274212026906
         },
         "sv": {
           "observed": 48.0,
-          "predicted": 58.7277144094779
+          "predicted": 60.21918553676028
         },
         "svr_wood": {
           "observed": 17.25,
-          "predicted": 22.782352605408327
+          "predicted": 23.395477058047515
         }
       }
     },
@@ -337,6 +391,15 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 64.0,
       "bmi": 23.02,
       "bsa": 1.618,
@@ -344,23 +407,23 @@
       "surgery": {
         "map": {
           "observed": 93.0,
-          "predicted": 84.57283621493396
+          "predicted": 90.89801854841176
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 80.14491296476677
+          "predicted": 81.25463106516649
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.2506936907879296
+          "predicted": 3.3949298996525563
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 40.62740397016513
+          "predicted": 42.40895786168343
         },
         "svr_wood": {
           "observed": 20.217391304347828,
-          "predicted": 26.018402739179148
+          "predicted": 26.805149762430517
         }
       }
     },
@@ -373,51 +436,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 56.0,
       "bmi": 19.5,
       "bsa": 1.504,
       "before_incision": {
         "map": {
           "observed": 74.0,
-          "predicted": 83.87883842985524
+          "predicted": 86.26334198131967
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 92.94094779736255
+          "predicted": 92.41623036430083
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.2351554630623953
+          "predicted": 3.297213986740418
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 34.81434219783238
+          "predicted": 35.68294372385835
         },
         "svr_wood": {
           "observed": 20.555555555555554,
-          "predicted": 25.927297586637646
+          "predicted": 26.07843925169407
         }
       },
       "surgery": {
         "map": {
           "observed": 99.0,
-          "predicted": 94.82699227016026
+          "predicted": 98.12777445931557
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 86.24921370807205
+          "predicted": 85.85207869988976
         },
         "co": {
           "observed": 3.9,
-          "predicted": 3.162155794604048
+          "predicted": 3.243021069876533
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 36.68958878012511
+          "predicted": 37.64998542941261
         },
         "svr_wood": {
           "observed": 24.75,
-          "predicted": 29.995842616047067
+          "predicted": 30.29837502922495
         }
       }
     },
@@ -430,51 +502,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 68.0,
       "bmi": 25.0,
       "bsa": 1.667,
       "before_incision": {
         "map": {
           "observed": 74.0,
-          "predicted": 77.83385961847233
+          "predicted": 83.26090455280183
         },
         "hr": {
           "observed": 53.0,
-          "predicted": 67.43659035217533
+          "predicted": 68.40426092586986
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.5653188832350837
+          "predicted": 3.743978783196586
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 52.86917642868663
+          "predicted": 54.834685341808175
         },
         "svr_wood": {
           "observed": 22.35294117647059,
-          "predicted": 21.83082699799074
+          "predicted": 22.272410622577468
         }
       },
       "surgery": {
         "map": {
           "observed": 91.5,
-          "predicted": 88.30522254549149
+          "predicted": 94.06811042183077
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 61.404825745091784
+          "predicted": 62.010888349614426
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.3158622094022046
+          "predicted": 3.4558004723941975
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 53.99999642504797
+          "predicted": 55.53922122670267
         },
         "svr_wood": {
           "observed": 27.575757575757578,
-          "predicted": 26.63781992959437
+          "predicted": 26.968212738972092
         }
       }
     },
@@ -487,6 +568,15 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 62.0,
       "bmi": 25.52,
       "bsa": 1.6,
@@ -494,23 +584,23 @@
       "surgery": {
         "map": {
           "observed": 81.0,
-          "predicted": 86.00808141819095
+          "predicted": 90.1501391703419
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 47.978743541104244
+          "predicted": 50.01245229704306
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.358318873125743
+          "predicted": 3.420782747026852
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 69.51888536263547
+          "predicted": 68.06898661364403
         },
         "svr_wood": {
           "observed": 24.242424242424242,
-          "predicted": 25.84138886701424
+          "predicted": 26.5304056186666
         }
       }
     },
@@ -523,51 +613,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 61.0,
       "bmi": 21.2,
       "bsa": 1.744,
       "before_incision": {
         "map": {
           "observed": 81.0,
-          "predicted": 85.07730902210469
+          "predicted": 86.0151273776462
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 59.740474142269605
+          "predicted": 59.3086164387872
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.5650245748604488
+          "predicted": 3.577760048343871
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 59.65345560475207
+          "predicted": 60.14823435928951
         },
         "svr_wood": {
           "observed": 21.08108108108108,
-          "predicted": 23.798287988590225
+          "predicted": 24.010447626136347
         }
       },
       "surgery": {
         "map": {
           "observed": 92.0,
-          "predicted": 94.83001271280932
+          "predicted": 96.41460168667349
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 52.63752048031484
+          "predicted": 52.25834877989868
         },
         "co": {
           "observed": 5.3,
-          "predicted": 3.749893715842439
+          "predicted": 3.63183827022246
         },
         "sv": {
           "observed": 81.0,
-          "predicted": 71.89439683286618
+          "predicted": 70.66559021126766
         },
         "svr_wood": {
           "observed": 17.758620689655174,
-          "predicted": 25.35293384004679
+          "predicted": 26.677696660211083
         }
       }
     },
@@ -580,51 +679,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 45.0,
       "bmi": 24.45,
       "bsa": 1.9,
       "before_incision": {
         "map": {
           "observed": 88.0,
-          "predicted": 80.91725055856621
+          "predicted": 81.79140838847013
         },
         "hr": {
           "observed": 74.0,
-          "predicted": 89.31988682838076
+          "predicted": 89.08664269168762
         },
         "co": {
           "observed": 6.5,
-          "predicted": 4.34821928561786
+          "predicted": 4.3902830020469805
         },
         "sv": {
           "observed": 87.0,
-          "predicted": 48.691784974450464
+          "predicted": 49.40945163312965
         },
         "svr_wood": {
           "observed": 13.636363636363637,
-          "predicted": 18.606377599097563
+          "predicted": 18.62581321031513
         }
       },
       "surgery": {
         "map": {
           "observed": 84.0,
-          "predicted": 84.83485469047892
+          "predicted": 85.14034395296557
         },
         "hr": {
           "observed": 94.0,
-          "predicted": 75.68093744616414
+          "predicted": 75.78865461856589
         },
         "co": {
           "observed": 5.8,
-          "predicted": 4.170389357200335
+          "predicted": 4.139247705714645
         },
         "sv": {
           "observed": 62.0,
-          "predicted": 55.17542750012219
+          "predicted": 54.82819505285322
         },
         "svr_wood": {
           "observed": 14.0,
-          "predicted": 20.554477581486623
+          "predicted": 20.610534194207535
         }
       }
     },
@@ -637,51 +745,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 62.0,
       "bmi": 24.95,
       "bsa": 1.879,
       "before_incision": {
         "map": {
           "observed": 65.0,
-          "predicted": 65.63457844942421
+          "predicted": 65.81165299868135
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 69.96393506342324
+          "predicted": 69.74358921737115
         },
         "co": {
           "observed": 4.6,
-          "predicted": 3.903558052273741
+          "predicted": 3.889104730975408
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 55.99058677412755
+          "predicted": 56.00718543203862
         },
         "svr_wood": {
           "observed": 14.130434782608697,
-          "predicted": 16.760659061055144
+          "predicted": 16.903428300484393
         }
       },
       "surgery": {
         "map": {
           "observed": 86.0,
-          "predicted": 73.23799910783985
+          "predicted": 72.4375831050119
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 65.5345428665399
+          "predicted": 65.42541585969803
         },
         "co": {
           "observed": 4.2,
-          "predicted": 4.114557113973999
+          "predicted": 4.03485075863203
         },
         "sv": {
           "observed": 57.0,
-          "predicted": 63.11794868647374
+          "predicted": 61.738230409053045
         },
         "svr_wood": {
           "observed": 20.952380952380953,
-          "predicted": 17.741838715967834
+          "predicted": 17.939006136031928
         }
       }
     },
@@ -694,51 +811,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 64.0,
       "bmi": 20.67,
       "bsa": 1.657,
       "before_incision": {
         "map": {
           "observed": 66.0,
-          "predicted": 62.77202121486151
+          "predicted": 68.8198553515953
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 65.96667886015501
+          "predicted": 67.95422822083421
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.394951451391177
+          "predicted": 3.647339470483992
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 51.44154457277705
+          "predicted": 53.67479522960219
         },
         "svr_wood": {
           "observed": 17.22222222222222,
-          "predicted": 18.49810886023976
+          "predicted": 18.93367804953682
         }
       },
       "surgery": {
         "map": {
           "observed": 71.0,
-          "predicted": 69.32267526529452
+          "predicted": 78.15260317075024
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 62.58353564418345
+          "predicted": 64.71659558296669
         },
         "co": {
           "observed": 7.3,
-          "predicted": 3.31219204423746
+          "predicted": 3.4862375258133187
         },
         "sv": {
           "observed": 124.0,
-          "predicted": 52.921223581483865
+          "predicted": 54.00555580402815
         },
         "svr_wood": {
           "observed": 9.857142857142858,
-          "predicted": 20.955512559204948
+          "predicted": 22.370201371747495
         }
       }
     },
@@ -751,51 +877,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "3",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 78.0,
       "bmi": 21.14,
       "bsa": 1.617,
       "before_incision": {
         "map": {
           "observed": 67.0,
-          "predicted": 54.37747922902201
+          "predicted": 58.85485044939911
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 55.445868952175175
+          "predicted": 56.50135118245514
         },
         "co": {
           "observed": 6.6,
-          "predicted": 3.2342353734835263
+          "predicted": 3.432770073826279
         },
         "sv": {
           "observed": 110.5,
-          "predicted": 58.33138336540718
+          "predicted": 60.76513426469172
         },
         "svr_wood": {
           "observed": 10.151515151515152,
-          "predicted": 16.813086625694595
+          "predicted": 17.162708747579092
         }
       },
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 63.03792548563021
+          "predicted": 68.00159565941586
         },
         "hr": {
           "observed": 91.0,
-          "predicted": 54.970284509006405
+          "predicted": 55.263663435955486
         },
         "co": {
           "observed": 5.6,
-          "predicted": 3.213841868379064
+          "predicted": 3.350358593483891
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 58.45490717895153
+          "predicted": 60.36912129607498
         },
         "svr_wood": {
           "observed": 13.225806451612902,
-          "predicted": 19.631722935801108
+          "predicted": 20.290771671627432
         }
       }
     },
@@ -808,51 +943,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 78.0,
       "bmi": 23.76,
       "bsa": 1.582,
       "before_incision": {
         "map": {
           "observed": 63.0,
-          "predicted": 62.19421958091753
+          "predicted": 63.656559292948955
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 81.19247398598405
+          "predicted": 82.11316730752009
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.2517659084832866
+          "predicted": 3.272055907349136
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 40.04835067785018
+          "predicted": 39.83549706283064
         },
         "svr_wood": {
           "observed": 18.529411764705884,
-          "predicted": 19.05551928179686
+          "predicted": 19.477699478037724
         }
       },
       "surgery": {
         "map": {
           "observed": 84.0,
-          "predicted": 71.08192172203344
+          "predicted": 70.25389199568235
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 68.59635549862053
+          "predicted": 66.50423669247994
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.4326643976127955
+          "predicted": 3.227551956340885
         },
         "sv": {
           "observed": 48.0,
-          "predicted": 49.79818028064786
+          "predicted": 48.42298463239375
         },
         "svr_wood": {
           "observed": 24.411764705882355,
-          "predicted": 21.01576485837649
+          "predicted": 21.843807363583466
         }
       }
     },
@@ -865,51 +1009,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 59.0,
       "bmi": 19.09,
       "bsa": 1.58,
       "before_incision": {
         "map": {
           "observed": 70.0,
-          "predicted": 64.6994391008439
+          "predicted": 66.7736262043079
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 53.480779204448716
+          "predicted": 53.01450490587757
         },
         "co": {
           "observed": 4.3,
-          "predicted": 3.2433383609421362
+          "predicted": 3.2417422526083755
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 60.64492019517875
+          "predicted": 61.13337804562026
         },
         "svr_wood": {
           "observed": 16.046511627906977,
-          "predicted": 19.904491480973547
+          "predicted": 20.57811580957672
         }
       },
       "surgery": {
         "map": {
           "observed": 83.0,
-          "predicted": 74.35883868321238
+          "predicted": 73.35026499933562
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 49.21065753097163
+          "predicted": 49.004945727157676
         },
         "co": {
           "observed": 5.5,
-          "predicted": 3.3569196772106915
+          "predicted": 3.2936760821487825
         },
         "sv": {
           "observed": 71.0,
-          "predicted": 68.6528510075558
+          "predicted": 67.50529580557611
         },
         "svr_wood": {
           "observed": 14.999999999999998,
-          "predicted": 22.058988194436324
+          "predicted": 22.38694760364359
         }
       }
     },
@@ -922,6 +1075,15 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 82.0,
       "bmi": 25.8,
       "bsa": 1.73,
@@ -929,23 +1091,23 @@
       "surgery": {
         "map": {
           "observed": 84.0,
-          "predicted": 55.335515970490604
+          "predicted": 57.459925744977916
         },
         "hr": {
           "observed": 104.0,
-          "predicted": 55.01180691764241
+          "predicted": 55.61125318541826
         },
         "co": {
           "observed": 5.6,
-          "predicted": 3.426672371271484
+          "predicted": 3.4168286411722524
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 62.52739901970235
+          "predicted": 61.459860217376956
         },
         "svr_wood": {
           "observed": 15.245901639344263,
-          "predicted": 16.431289149285067
+          "predicted": 16.961325135559047
         }
       }
     },
@@ -958,6 +1120,15 @@
       "procedure": "Other positions",
       "asa": "3",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 40.0,
       "bmi": 21.97,
       "bsa": 1.612,
@@ -965,23 +1136,23 @@
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 84.71682488404198
+          "predicted": 89.40549525042792
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 58.60572792072976
+          "predicted": 60.27431460793481
         },
         "co": {
           "observed": 4.2,
-          "predicted": 3.4107125707705412
+          "predicted": 3.5340541945765054
         },
         "sv": {
           "observed": 56.0,
-          "predicted": 58.17914479671957
+          "predicted": 58.77727539508959
         },
         "svr_wood": {
           "observed": 19.428571428571427,
-          "predicted": 24.81338059822739
+          "predicted": 25.24493898256022
         }
       }
     },
@@ -994,51 +1165,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 42.0,
       "bmi": 19.58,
       "bsa": 1.778,
       "before_incision": {
         "map": {
           "observed": 85.5,
-          "predicted": 76.44737572882858
+          "predicted": 82.39431095292595
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 66.16915103790487
+          "predicted": 67.15150811705865
         },
         "co": {
           "observed": 7.1,
-          "predicted": 3.869952048209583
+          "predicted": 4.1010589246415154
         },
         "sv": {
           "observed": 118.0,
-          "predicted": 58.357536113276275
+          "predicted": 61.20975706337751
         },
         "svr_wood": {
           "observed": 12.0,
-          "predicted": 19.761558299241933
+          "predicted": 20.04552467982397
         }
       },
       "surgery": {
         "map": {
           "observed": 96.0,
-          "predicted": 84.65111120333047
+          "predicted": 92.99130085551543
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 62.96404482172971
+          "predicted": 63.295671104830944
         },
         "co": {
           "observed": 6.5,
-          "predicted": 3.7276555184744935
+          "predicted": 3.8942588728743397
         },
         "sv": {
           "observed": 112.0,
-          "predicted": 59.07666768589907
+          "predicted": 61.656536810945205
         },
         "svr_wood": {
           "observed": 14.776119402985074,
-          "predicted": 22.688327146567033
+          "predicted": 23.89374058404115
         }
       }
     },
@@ -1051,51 +1231,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 83.0,
       "bmi": 20.84,
       "bsa": 1.569,
       "before_incision": {
         "map": {
           "observed": 72.0,
-          "predicted": 65.40681270768113
+          "predicted": 66.67695378800128
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 48.64164652347169
+          "predicted": 47.98703307541056
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.2756181220587552
+          "predicted": 3.316512947516139
         },
         "sv": {
           "observed": 87.0,
-          "predicted": 67.30334660277624
+          "predicted": 68.772916432615
         },
         "svr_wood": {
           "observed": 16.0,
-          "predicted": 19.918481971201867
+          "predicted": 20.104091830020185
         }
       },
       "surgery": {
         "map": {
           "observed": 77.0,
-          "predicted": 71.3497324129795
+          "predicted": 74.73221119819496
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 45.87993410198303
+          "predicted": 45.538030491371764
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.049843110918327
+          "predicted": 3.192638466795029
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 66.46739402640108
+          "predicted": 70.12084316240328
         },
         "svr_wood": {
           "observed": 21.38888888888889,
-          "predicted": 23.378240337698493
+          "predicted": 23.415094139768264
         }
       }
     },
@@ -1108,6 +1297,15 @@
       "procedure": "Other positions",
       "asa": "3",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 56.0,
       "bmi": 22.14,
       "bsa": 1.673,
@@ -1115,23 +1313,23 @@
       "surgery": {
         "map": {
           "observed": 92.0,
-          "predicted": 73.18336024431575
+          "predicted": 76.40570730589826
         },
         "hr": {
           "observed": 82.0,
-          "predicted": 76.23208761667952
+          "predicted": 76.04319950694695
         },
         "co": {
           "observed": 6.4,
-          "predicted": 3.4588093835495193
+          "predicted": 3.5120935827783524
         },
         "sv": {
           "observed": 78.0,
-          "predicted": 45.34567386407854
+          "predicted": 46.13583625347905
         },
         "svr_wood": {
           "observed": 13.880597014925373,
-          "predicted": 21.049588328878777
+          "predicted": 21.697499177471286
         }
       }
     },
@@ -1144,51 +1342,60 @@
       "procedure": "Other positions",
       "asa": "3",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 67.0,
       "bmi": 20.39,
       "bsa": 1.684,
       "before_incision": {
         "map": {
           "observed": 65.0,
-          "predicted": 83.70826798207388
+          "predicted": 90.17412434403076
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 78.95816940119789
+          "predicted": 81.00921215228894
         },
         "co": {
           "observed": 5.7,
-          "predicted": 3.591671795032357
+          "predicted": 3.676770184604539
         },
         "sv": {
           "observed": 83.0,
-          "predicted": 45.48828480358594
+          "predicted": 45.38731719845194
         },
         "svr_wood": {
           "observed": 11.454545454545455,
-          "predicted": 23.30210970390447
+          "predicted": 24.51958552145819
         }
       },
       "surgery": {
         "map": {
           "observed": 77.0,
-          "predicted": 99.17463965121198
+          "predicted": 107.22488945870461
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 74.94117034633268
+          "predicted": 75.69739041566517
         },
         "co": {
           "observed": 5.6,
-          "predicted": 3.8459227900596558
+          "predicted": 3.8788241191270956
         },
         "sv": {
           "observed": 85.0,
-          "predicted": 51.30893017001425
+          "predicted": 51.33289063645799
         },
         "svr_wood": {
           "observed": 13.666666666666666,
-          "predicted": 25.678891616884677
+          "predicted": 27.764882074031505
         }
       }
     },
@@ -1201,51 +1408,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 74.0,
       "bmi": 28.31,
       "bsa": 1.6,
       "before_incision": {
         "map": {
           "observed": 73.0,
-          "predicted": 80.71700063300068
+          "predicted": 82.5131285722598
         },
         "hr": {
           "observed": 67.0,
-          "predicted": 74.7747543063544
+          "predicted": 75.56191480455382
         },
         "co": {
           "observed": 4.1,
-          "predicted": 3.277700098832306
+          "predicted": 3.279658318242533
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 43.83427785981125
+          "predicted": 43.3564206237411
         },
         "svr_wood": {
           "observed": 17.902439024390244,
-          "predicted": 24.62610929864006
+          "predicted": 25.18092815390313
         }
       },
       "surgery": {
         "map": {
           "observed": 86.0,
-          "predicted": 89.14218986406883
+          "predicted": 91.77782005511483
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 69.77198492097747
+          "predicted": 71.75418116353651
         },
         "co": {
           "observed": 4.6,
-          "predicted": 3.1497394804187087
+          "predicted": 3.113703266217094
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 45.218849866617475
+          "predicted": 43.60443997679704
         },
         "svr_wood": {
           "observed": 18.91304347826087,
-          "predicted": 28.288273325067337
+          "predicted": 29.463738948609766
         }
       }
     },
@@ -1258,6 +1474,15 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 47.0,
       "bmi": 21.5,
       "bsa": 1.836,
@@ -1265,23 +1490,23 @@
       "surgery": {
         "map": {
           "observed": 101.0,
-          "predicted": 84.07848074598446
+          "predicted": 90.44480449772439
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 68.93800046837286
+          "predicted": 70.05840092252075
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.9703938084071115
+          "predicted": 4.0363866415210214
         },
         "sv": {
           "observed": 94.0,
-          "predicted": 57.593625702942255
+          "predicted": 57.66524199327409
         },
         "svr_wood": {
           "observed": 17.413793103448278,
-          "predicted": 21.177692360796378
+          "predicted": 22.391610451000652
         }
       }
     },
@@ -1294,51 +1519,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 47.0,
       "bmi": 24.97,
       "bsa": 1.84,
       "before_incision": {
         "map": {
           "observed": 70.0,
-          "predicted": 68.82799764496215
+          "predicted": 69.38722079954492
         },
         "hr": {
           "observed": 53.0,
-          "predicted": 63.39628170784277
+          "predicted": 63.28164193810455
         },
         "co": {
           "observed": 7.2,
-          "predicted": 4.154215823452238
+          "predicted": 4.163113440548512
         },
         "sv": {
           "observed": 135.0,
-          "predicted": 65.71387967402897
+          "predicted": 65.97468899085638
         },
         "svr_wood": {
           "observed": 9.714285714285714,
-          "predicted": 16.544671027296154
+          "predicted": 16.6444484753221
         }
       },
       "surgery": {
         "map": {
           "observed": 81.0,
-          "predicted": 70.78837179315826
+          "predicted": 71.02038241278962
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 57.04284406918503
+          "predicted": 56.70975726415694
         },
         "co": {
           "observed": 7.8,
-          "predicted": 3.973007253278403
+          "predicted": 3.9158894784749188
         },
         "sv": {
           "observed": 113.0,
-          "predicted": 69.91987049752714
+          "predicted": 69.440375203932
         },
         "svr_wood": {
           "observed": 10.491803278688526,
-          "predicted": 17.777969018072383
+          "predicted": 18.014332078955768
         }
       }
     },
@@ -1351,51 +1585,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 63.0,
       "bmi": 25.59,
       "bsa": 1.641,
       "before_incision": {
         "map": {
           "observed": 75.0,
-          "predicted": 76.49535077158346
+          "predicted": 77.64945461257389
         },
         "hr": {
           "observed": 53.0,
-          "predicted": 67.6168010350024
+          "predicted": 67.33107964894695
         },
         "co": {
           "observed": 4.4,
-          "predicted": 3.3904760524171147
+          "predicted": 3.4217332334131987
         },
         "sv": {
           "observed": 83.0,
-          "predicted": 50.142472695634986
+          "predicted": 50.81952962128481
         },
         "svr_wood": {
           "observed": 17.27272727272727,
-          "predicted": 22.561831904711116
+          "predicted": 22.693018220803296
         }
       },
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 83.94119519628943
+          "predicted": 82.80703828536879
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 58.56771785245508
+          "predicted": 58.16082103992807
         },
         "co": {
           "observed": 4.2,
-          "predicted": 3.333459087752497
+          "predicted": 3.2441800577369104
         },
         "sv": {
           "observed": 69.0,
-          "predicted": 57.12325537936008
+          "predicted": 55.985978554629845
         },
         "svr_wood": {
           "observed": 18.409090909090907,
-          "predicted": 25.26891949855358
+          "predicted": 25.517339023468633
         }
       }
     },
@@ -1408,6 +1651,15 @@
       "procedure": "Open, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 40.0,
       "bmi": 26.18,
       "bsa": 1.897,
@@ -1415,23 +1667,23 @@
       "surgery": {
         "map": {
           "observed": 67.0,
-          "predicted": 81.83696119716647
+          "predicted": 84.63982731787351
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 73.74694301956937
+          "predicted": 72.7541946088622
         },
         "co": {
           "observed": 5.0,
-          "predicted": 4.0434040814231516
+          "predicted": 4.1721554635286395
         },
         "sv": {
           "observed": 69.0,
-          "predicted": 54.789726428378046
+          "predicted": 57.29490648904235
         },
         "svr_wood": {
           "observed": 13.2,
-          "predicted": 20.319827434210936
+          "predicted": 20.31930246466645
         }
       }
     },
@@ -1444,51 +1696,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 27.0,
       "bmi": 24.22,
       "bsa": 1.765,
       "before_incision": {
         "map": {
           "observed": 86.0,
-          "predicted": 105.31002507543482
+          "predicted": 106.19815465583288
         },
         "hr": {
           "observed": 81.0,
-          "predicted": 112.20343484709154
+          "predicted": 112.74232232115858
         },
         "co": {
           "observed": 3.7,
-          "predicted": 3.963437960738069
+          "predicted": 3.92592909536794
         },
         "sv": {
           "observed": 45.0,
-          "predicted": 35.323682633937935
+          "predicted": 34.83328954170629
         },
         "svr_wood": {
           "observed": 23.333333333333332,
-          "predicted": 26.570373039138037
+          "predicted": 27.055939984044343
         }
       },
       "surgery": {
         "map": {
           "observed": 101.0,
-          "predicted": 119.3027349767691
+          "predicted": 119.67577109164591
         },
         "hr": {
           "observed": 83.0,
-          "predicted": 102.76633664113905
+          "predicted": 102.73039421973095
         },
         "co": {
           "observed": 4.3,
-          "predicted": 3.998838843127072
+          "predicted": 3.9240294009018086
         },
         "sv": {
           "observed": 52.0,
-          "predicted": 38.755871642649396
+          "predicted": 38.029109539157986
         },
         "svr_wood": {
           "observed": 22.727272727272727,
-          "predicted": 29.81166372594666
+          "predicted": 30.46859623927972
         }
       }
     },
@@ -1501,51 +1762,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "3",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 51.0,
       "bmi": 20.67,
       "bsa": 1.715,
       "before_incision": {
         "map": {
           "observed": 73.0,
-          "predicted": 63.57745382831301
+          "predicted": 64.23374743962194
         },
         "hr": {
           "observed": 70.0,
-          "predicted": 71.59881546598372
+          "predicted": 71.22753665994895
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.6374846666331555
+          "predicted": 3.651655449957096
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 50.83333491864798
+          "predicted": 51.45264437634459
         },
         "svr_wood": {
           "observed": 20.555555555555554,
-          "predicted": 17.478411499988564
+          "predicted": 17.622936215132054
         }
       },
       "surgery": {
         "map": {
           "observed": 97.0,
-          "predicted": 65.97348389681622
+          "predicted": 64.03516384962569
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 60.13248913014702
+          "predicted": 59.862182328205776
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.6050584616055956
+          "predicted": 3.543433426635504
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 60.326215345279955
+          "predicted": 59.816163172043815
         },
         "svr_wood": {
           "observed": 29.375,
-          "predicted": 18.34116234693088
+          "predicted": 17.9086086908628
         }
       }
     },
@@ -1558,59 +1828,68 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 79.0,
       "bmi": 23.06,
       "bsa": 1.644,
       "before_incision": {
         "map": {
           "observed": 67.0,
-          "predicted": 69.45816701865405
+          "predicted": 73.80074072658238
         },
         "hr": {
           "observed": 43.0,
-          "predicted": 66.42754172826567
+          "predicted": 67.85103573653743
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.4321836175728695
+          "predicted": 3.5597759999953946
         },
         "sv": {
           "observed": 76.0,
-          "predicted": 51.630330591503665
+          "predicted": 52.425901175634515
         },
         "svr_wood": {
           "observed": 20.0,
-          "predicted": 20.28945796998945
+          "predicted": 20.754763379940385
         },
         "ev1000_svr_dyn": {
           "observed": 1411.0,
-          "predicted": 1623.1564818203838
+          "predicted": 1660.3810189449332
         }
       },
       "surgery": {
         "map": {
           "observed": 91.5,
-          "predicted": 94.02256017438995
+          "predicted": 99.42356304575065
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 70.24307290032988
+          "predicted": 71.74955205850162
         },
         "co": {
           "observed": 3.9,
-          "predicted": 3.6805152483769827
+          "predicted": 3.790972052494597
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 52.316222643082554
+          "predicted": 52.868000334246396
         },
         "svr_wood": {
           "observed": 23.25,
-          "predicted": 25.371203257992292
+          "predicted": 25.989030123904307
         },
         "ev1000_svr_dyn": {
           "observed": 1541.0,
-          "predicted": 2028.6898128328376
+          "predicted": 2079.990949149097
         }
       }
     },
@@ -1623,51 +1902,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "3",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 83.0,
       "bmi": 29.14,
       "bsa": 1.675,
       "before_incision": {
         "map": {
           "observed": 61.0,
-          "predicted": 64.26185035881393
+          "predicted": 67.80437445170635
         },
         "hr": {
           "observed": 81.0,
-          "predicted": 71.5668617171986
+          "predicted": 73.40139325215733
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.3200848115042083
+          "predicted": 3.462884578454409
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 46.38250415715349
+          "predicted": 47.32156787288044
         },
         "svr_wood": {
           "observed": 15.789473684210527,
-          "predicted": 19.347453491578804
+          "predicted": 19.582530240397553
         }
       },
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 91.11576436228258
+          "predicted": 98.4264095585436
         },
         "hr": {
           "observed": 82.0,
-          "predicted": 76.02320290955299
+          "predicted": 79.34856427486838
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.76327049447327
+          "predicted": 3.9010851550307466
         },
         "sv": {
           "observed": 36.0,
-          "predicted": 49.5015914864387
+          "predicted": 49.1644772875348
         },
         "svr_wood": {
           "observed": 24.0,
-          "predicted": 24.2118562819481
+          "predicted": 25.24468714562206
         }
       }
     },
@@ -1680,51 +1968,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 67.0,
       "bmi": 26.68,
       "bsa": 1.615,
       "before_incision": {
         "map": {
           "observed": 84.0,
-          "predicted": 90.82919689323187
+          "predicted": 93.57007791684612
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 78.4914093622205
+          "predicted": 78.26463047259007
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.3765720859515396
+          "predicted": 3.4897935029122342
         },
         "sv": {
           "observed": 49.0,
-          "predicted": 43.018352456136796
+          "predicted": 44.500554993844936
         },
         "svr_wood": {
           "observed": 25.142857142857142,
-          "predicted": 26.89982458506465
+          "predicted": 26.8757109351164
         }
       },
       "surgery": {
         "map": {
           "observed": 95.0,
-          "predicted": 101.0029514951027
+          "predicted": 104.14912468293053
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 75.76915364495898
+          "predicted": 76.37469050609081
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.2120298116053476
+          "predicted": 3.2842073560780234
         },
         "sv": {
           "observed": 49.0,
-          "predicted": 42.49377021159586
+          "predicted": 43.65143015006055
         },
         "svr_wood": {
           "observed": 28.640552995391705,
-          "predicted": 31.304456046243473
+          "predicted": 31.574464239233194
         }
       }
     },
@@ -1737,6 +2034,15 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 56.0,
       "bmi": 23.96,
       "bsa": 1.62,
@@ -1744,23 +2050,23 @@
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 81.25994934319348
+          "predicted": 82.61445434988714
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 49.1314878699917
+          "predicted": 49.56668283705425
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.418980819370981
+          "predicted": 3.415056076088464
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 69.43615398396479
+          "predicted": 68.76979348232862
         },
         "svr_wood": {
           "observed": 18.0,
-          "predicted": 23.76906311055685
+          "predicted": 24.201961902028707
         }
       }
     },
@@ -1773,51 +2079,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 55.0,
       "bmi": 22.39,
       "bsa": 1.741,
       "before_incision": {
         "map": {
           "observed": 71.0,
-          "predicted": 71.47712335376374
+          "predicted": 73.70950068523835
         },
         "hr": {
           "observed": 63.0,
-          "predicted": 63.388129525977654
+          "predicted": 63.51230068636875
         },
         "co": {
           "observed": 4.6,
-          "predicted": 3.9319527731322235
+          "predicted": 4.035968403655849
         },
         "sv": {
           "observed": 72.0,
-          "predicted": 62.04510222385156
+          "predicted": 63.61267611618583
         },
         "svr_wood": {
           "observed": 14.782608695652176,
-          "predicted": 18.180874756593443
+          "predicted": 18.261982675374203
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 79.85150785083994
+          "predicted": 85.77825323845369
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 56.70680743079608
+          "predicted": 59.500640193781294
         },
         "co": {
           "observed": 6.3,
-          "predicted": 3.765855056899305
+          "predicted": 3.799773943713221
         },
         "sv": {
           "observed": 94.0,
-          "predicted": 66.31560664255994
+          "predicted": 64.3788916827533
         },
         "svr_wood": {
           "observed": 14.193548387096774,
-          "predicted": 21.2066058934424
+          "predicted": 22.28254446461121
         }
       }
     },
@@ -1830,51 +2145,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 80.0,
       "bmi": 24.4,
       "bsa": 1.717,
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 71.67486203915759
+          "predicted": 76.06208988760574
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 49.23653356630918
+          "predicted": 50.15048142221669
         },
         "co": {
           "observed": 3.1,
-          "predicted": 3.1898850541787347
+          "predicted": 3.337611540275679
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 64.7937350154058
+          "predicted": 67.0212646409446
         },
         "svr_wood": {
           "observed": 19.285714285714285,
-          "predicted": 22.464232539044275
+          "predicted": 22.809908566540244
         }
       },
       "surgery": {
         "map": {
           "observed": 76.0,
-          "predicted": 84.68818700468974
+          "predicted": 85.07804459499869
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 42.982084837037654
+          "predicted": 42.60174842705685
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.511391284099614
+          "predicted": 3.4818996105734503
         },
         "sv": {
           "observed": 66.0,
-          "predicted": 82.38820846070438
+          "predicted": 82.10789553134705
         },
         "svr_wood": {
           "observed": 20.285714285714285,
-          "predicted": 24.08383251594118
+          "predicted": 24.585940009771953
         }
       }
     },
@@ -1887,51 +2211,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 32.0,
       "bmi": 22.17,
       "bsa": 1.609,
       "before_incision": {
         "map": {
           "observed": 79.0,
-          "predicted": 64.38722199852394
+          "predicted": 68.61673707112033
         },
         "hr": {
           "observed": 57.0,
-          "predicted": 78.60092385427042
+          "predicted": 80.17384323699378
         },
         "co": {
           "observed": 3.45,
-          "predicted": 3.680539111484178
+          "predicted": 3.880937352770209
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 46.82363930809901
+          "predicted": 48.44042763797985
         },
         "svr_wood": {
           "observed": 22.899159663865547,
-          "predicted": 17.49470598337801
+          "predicted": 17.680494899309185
         }
       },
       "surgery": {
         "map": {
           "observed": 87.0,
-          "predicted": 75.04588247190178
+          "predicted": 79.71904409344037
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 77.7344845464871
+          "predicted": 79.41968693204811
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.6880010937695724
+          "predicted": 3.865301882826796
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 47.44622713811124
+          "predicted": 48.71557068839773
         },
         "svr_wood": {
           "observed": 27.272727272727273,
-          "predicted": 20.348660572010324
+          "predicted": 20.672999515483987
         }
       }
     },
@@ -1944,6 +2277,15 @@
       "procedure": "Open, supine",
       "asa": "3",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 56.0,
       "bmi": 21.19,
       "bsa": 1.667,
@@ -1951,23 +2293,23 @@
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 84.71469094661293
+          "predicted": 91.03462612059849
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 61.518484425336744
+          "predicted": 63.63238424835464
         },
         "co": {
           "observed": 3.9,
-          "predicted": 3.534743012389193
+          "predicted": 3.6911499371092815
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 57.4417555463761
+          "predicted": 58.03305341955809
         },
         "svr_wood": {
           "observed": 20.263157894736842,
-          "predicted": 23.972402859649137
+          "predicted": 24.700311578883635
         }
       }
     },
@@ -1980,51 +2322,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 67.0,
       "bmi": 25.78,
       "bsa": 1.896,
       "before_incision": {
         "map": {
           "observed": 85.0,
-          "predicted": 85.85180686229751
+          "predicted": 93.78276437703553
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 56.40439781905544
+          "predicted": 58.99584071006153
         },
         "co": {
           "observed": 6.6,
-          "predicted": 4.04813391865804
+          "predicted": 4.282638619364532
         },
         "sv": {
           "observed": 130.0,
-          "predicted": 71.75185238926016
+          "predicted": 72.64754657414514
         },
         "svr_wood": {
           "observed": 12.878787878787879,
-          "predicted": 21.20629046517121
+          "predicted": 21.891483627778186
         }
       },
       "surgery": {
         "map": {
           "observed": 73.0,
-          "predicted": 94.28668604609632
+          "predicted": 100.38433825818612
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 52.491333996757554
+          "predicted": 55.69941882370694
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.81693438002172
+          "predicted": 3.8322472467766673
         },
         "sv": {
           "observed": 77.0,
-          "predicted": 72.72004589638026
+          "predicted": 68.86906040069256
         },
         "svr_wood": {
           "observed": 13.333333333333332,
-          "predicted": 24.70220251613542
+          "predicted": 26.105297350691632
         }
       }
     },
@@ -2037,51 +2388,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 56.0,
       "bmi": 26.3,
       "bsa": 1.995,
       "before_incision": {
         "map": {
           "observed": 80.0,
-          "predicted": 72.39316755905529
+          "predicted": 79.51070721240671
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 56.24318057272089
+          "predicted": 60.61952150786411
         },
         "co": {
           "observed": 5.9,
-          "predicted": 4.301367082808367
+          "predicted": 4.53151288519516
         },
         "sv": {
           "observed": 89.0,
-          "predicted": 76.5616216944976
+          "predicted": 74.47070222635719
         },
         "svr_wood": {
           "observed": 13.161893629456458,
-          "predicted": 16.829390394150497
+          "predicted": 17.58779076756631
         }
       },
       "surgery": {
         "map": {
           "observed": 74.0,
-          "predicted": 91.2449343516051
+          "predicted": 99.71690866651463
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 58.810313939418506
+          "predicted": 63.31711010006327
         },
         "co": {
           "observed": 5.5,
-          "predicted": 4.593525718471035
+          "predicted": 4.676000642274545
         },
         "sv": {
           "observed": 78.0,
-          "predicted": 78.1086630719269
+          "predicted": 73.46497578075962
         },
         "svr_wood": {
           "observed": 13.606557377049182,
-          "predicted": 19.85709023783056
+          "predicted": 21.309026282253765
         }
       }
     },
@@ -2094,51 +2454,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 44.0,
       "bmi": 21.77,
       "bsa": 1.473,
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 70.5502078859127
+          "predicted": 77.35036326292901
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 56.97743148674732
+          "predicted": 60.82884072442259
         },
         "co": {
           "observed": 4.2,
-          "predicted": 3.433816406473565
+          "predicted": 3.6487174210101534
         },
         "sv": {
           "observed": 73.0,
-          "predicted": 60.266240375277455
+          "predicted": 59.989214910373434
         },
         "svr_wood": {
           "observed": 14.047619047619047,
-          "predicted": 20.545713437942894
+          "predicted": 21.185735706910616
         }
       },
       "surgery": {
         "map": {
           "observed": 73.0,
-          "predicted": 90.84040612831689
+          "predicted": 88.41676151600979
         },
         "hr": {
           "observed": 70.0,
-          "predicted": 55.689235279552
+          "predicted": 54.902717215607495
         },
         "co": {
           "observed": 5.2,
-          "predicted": 3.5339035721927594
+          "predicted": 3.5374815110544158
         },
         "sv": {
           "observed": 75.0,
-          "predicted": 63.58302152488981
+          "predicted": 64.67377265693136
         },
         "svr_wood": {
           "observed": 13.541666666666668,
-          "predicted": 25.729227348234676
+          "predicted": 24.94921860702081
         }
       }
     },
@@ -2151,51 +2520,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 60.0,
       "bmi": 21.45,
       "bsa": 1.46,
       "before_incision": {
         "map": {
           "observed": 72.0,
-          "predicted": 67.50784947028613
+          "predicted": 68.29913345057608
         },
         "hr": {
           "observed": 84.0,
-          "predicted": 71.95938900050524
+          "predicted": 71.70882342682387
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.1214472110708056
+          "predicted": 3.157560766974945
         },
         "sv": {
           "observed": 37.0,
-          "predicted": 43.417346608198436
+          "predicted": 43.97646551327149
         },
         "svr_wood": {
           "observed": 22.8125,
-          "predicted": 21.63081494326731
+          "predicted": 21.675452553735788
         }
       },
       "surgery": {
         "map": {
           "observed": 98.0,
-          "predicted": 81.5802731517161
+          "predicted": 82.91140299840013
         },
         "hr": {
           "observed": 81.0,
-          "predicted": 69.2156074022652
+          "predicted": 69.00912956321396
         },
         "co": {
           "observed": 3.7,
-          "predicted": 3.15373992486858
+          "predicted": 3.2014773428776593
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 45.552744940582855
+          "predicted": 46.44522436704685
         },
         "svr_wood": {
           "observed": 27.5,
-          "predicted": 25.89119472809348
+          "predicted": 25.83952362960778
         }
       }
     },
@@ -2208,55 +2586,64 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 65.0,
       "bmi": 24.08,
       "bsa": 1.654,
       "before_incision": {
         "map": {
           "observed": 70.0,
-          "predicted": 65.86837406597297
+          "predicted": 69.67983915212022
         },
         "hr": {
           "observed": 48.0,
-          "predicted": 44.26564699044019
+          "predicted": 44.68936419451457
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.537412518444997
+          "predicted": 3.7089818216679546
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 79.9039422580367
+          "predicted": 82.85999957399892
         },
         "svr_wood": {
           "observed": 21.38888888888889,
-          "predicted": 18.622646237624764
+          "predicted": 18.80437420637341
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 72.75636896639796
+          "predicted": 76.17631060775057
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 41.06331886261968
+          "predicted": 40.524254543495815
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.2227192923853316
+          "predicted": 3.3831116086770896
         },
         "sv": {
           "observed": 75.0,
-          "predicted": 78.70788489194842
+          "predicted": 83.08924660657806
         },
         "svr_wood": {
           "observed": 23.4375,
-          "predicted": 22.540310604626796
+          "predicted": 22.49403629936054
         },
         "ev1000_svr_dyn": {
           "observed": 1698.0,
-          "predicted": 1803.224783082499
+          "predicted": 1799.5228782663307
         }
       }
     },
@@ -2269,51 +2656,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 69.0,
       "bmi": 20.1,
       "bsa": 1.598,
       "before_incision": {
         "map": {
           "observed": 56.0,
-          "predicted": 64.02062331200626
+          "predicted": 66.66703071470357
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 69.66600605493693
+          "predicted": 69.19896364724022
         },
         "co": {
           "observed": 4.35,
-          "predicted": 3.283177116787618
+          "predicted": 3.415806669624625
         },
         "sv": {
           "observed": 70.0,
-          "predicted": 47.12737768424125
+          "predicted": 49.361425111533165
         },
         "svr_wood": {
           "observed": 12.758985200845666,
-          "predicted": 19.499594744771958
+          "predicted": 19.517214304956923
         }
       },
       "surgery": {
         "map": {
           "observed": 103.0,
-          "predicted": 71.38823102037954
+          "predicted": 75.6033340143617
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 67.88171041172984
+          "predicted": 66.86466544406552
         },
         "co": {
           "observed": 6.1,
-          "predicted": 3.0709041434497184
+          "predicted": 3.202672196766239
         },
         "sv": {
           "observed": 78.0,
-          "predicted": 45.19652351058692
+          "predicted": 47.86953327674732
         },
         "svr_wood": {
           "observed": 16.885245901639344,
-          "predicted": 23.196799324184155
+          "predicted": 23.60776511340749
         }
       }
     },
@@ -2326,51 +2722,60 @@
       "procedure": "Other positions",
       "asa": "3",
       "hypertensive": true,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 77.0,
       "bmi": 19.54,
       "bsa": 1.543,
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 92.04202354074033
+          "predicted": 96.4446292360698
         },
         "hr": {
           "observed": 48.0,
-          "predicted": 69.93807536340904
+          "predicted": 70.2172997592056
         },
         "co": {
           "observed": 4.5,
-          "predicted": 2.9144965199805766
+          "predicted": 3.029464482129039
         },
         "sv": {
           "observed": 93.0,
-          "predicted": 41.6681676998072
+          "predicted": 43.136430104820846
         },
         "svr_wood": {
           "observed": 13.333333333333334,
-          "predicted": 31.580877729739377
+          "predicted": 31.8116476978194
         }
       },
       "surgery": {
         "map": {
           "observed": 80.0,
-          "predicted": 104.61682750318398
+          "predicted": 111.1493264351295
         },
         "hr": {
           "observed": 49.0,
-          "predicted": 65.96047839534404
+          "predicted": 65.70698991308726
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.0333645181225846
+          "predicted": 3.05502803625229
         },
         "sv": {
           "observed": 117.0,
-          "predicted": 46.51165956889214
+          "predicted": 46.90486427449782
         },
         "svr_wood": {
           "observed": 13.931498829039814,
-          "predicted": 34.67226396981539
+          "predicted": 36.42956409383881
         }
       }
     },
@@ -2383,51 +2788,60 @@
       "procedure": "Open, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 59.0,
       "bmi": 26.09,
       "bsa": 1.621,
       "before_incision": {
         "map": {
           "observed": 79.5,
-          "predicted": 75.07039701025417
+          "predicted": 76.28259937657893
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 59.62192878924158
+          "predicted": 59.140286994882004
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.5116770317442616
+          "predicted": 3.5665794425243487
         },
         "sv": {
           "observed": 59.0,
-          "predicted": 58.855695922278485
+          "predicted": 60.26857737967164
         },
         "svr_wood": {
           "observed": 24.558441558441558,
-          "predicted": 21.377896295875452
+          "predicted": 21.39499742475955
         }
       },
       "surgery": {
         "map": {
           "observed": 98.0,
-          "predicted": 83.80122704489966
+          "predicted": 84.81171975619768
         },
         "hr": {
           "observed": 55.0,
-          "predicted": 54.55344402584963
+          "predicted": 53.66462326073625
         },
         "co": {
           "observed": 3.7,
-          "predicted": 3.244304184186304
+          "predicted": 3.317469618877217
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 59.56147717464255
+          "predicted": 61.6215061319641
         },
         "svr_wood": {
           "observed": 25.348837209302328,
-          "predicted": 25.717573623081023
+          "predicted": 25.50794566442816
         }
       }
     },
@@ -2440,51 +2854,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 73.0,
       "bmi": 20.96,
       "bsa": 1.707,
       "before_incision": {
         "map": {
           "observed": 84.0,
-          "predicted": 60.36540893453441
+          "predicted": 61.642824361516645
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 60.99479699264671
+          "predicted": 61.08097877688353
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.162638749000755
+          "predicted": 3.1932705419696736
         },
         "sv": {
           "observed": 42.5,
-          "predicted": 52.02397204254662
+          "predicted": 52.484962375150474
         },
         "svr_wood": {
           "observed": 25.26388888888889,
-          "predicted": 19.018899923832073
+          "predicted": 19.249276481440262
         }
       },
       "surgery": {
         "map": {
           "observed": 87.0,
-          "predicted": 68.24700539289199
+          "predicted": 66.92024461570094
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 56.27659134491761
+          "predicted": 56.093109152409795
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.3619971461344598
+          "predicted": 3.3107742472299253
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 61.2318784952769
+          "predicted": 60.296355334152956
         },
         "svr_wood": {
           "observed": 23.529411764705884,
-          "predicted": 20.402646171892787
+          "predicted": 20.322246048698076
         }
       }
     },
@@ -2497,51 +2920,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 63.0,
       "bmi": 24.9,
       "bsa": 1.791,
       "before_incision": {
         "map": {
           "observed": 63.0,
-          "predicted": 76.55655715679796
+          "predicted": 79.15603096135608
         },
         "hr": {
           "observed": 43.0,
-          "predicted": 59.60420958724831
+          "predicted": 59.7711461215755
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.6856160621950487
+          "predicted": 3.798606153867436
         },
         "sv": {
           "observed": 80.0,
-          "predicted": 61.83478096596632
+          "predicted": 63.387415127674
         },
         "svr_wood": {
           "observed": 17.941176470588236,
-          "predicted": 20.74599054967439
+          "predicted": 20.831999469921854
         }
       },
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 88.93876451356948
+          "predicted": 90.79030986006285
         },
         "hr": {
           "observed": 49.0,
-          "predicted": 56.20588272336756
+          "predicted": 55.828640561655064
         },
         "co": {
           "observed": 6.5,
-          "predicted": 3.9193212522914163
+          "predicted": 3.8917626973368455
         },
         "sv": {
           "observed": 126.0,
-          "predicted": 70.66513888970529
+          "predicted": 70.4984802562599
         },
         "svr_wood": {
           "observed": 11.029411764705882,
-          "predicted": 22.784002022553626
+          "predicted": 23.330947780528312
         }
       }
     },
@@ -2554,6 +2986,15 @@
       "procedure": "Open, supine",
       "asa": "3",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 64.0,
       "bmi": 29.06,
       "bsa": 1.644,
@@ -2561,23 +3002,23 @@
       "surgery": {
         "map": {
           "observed": 85.0,
-          "predicted": 109.9869562634457
+          "predicted": 115.36230041776147
         },
         "hr": {
           "observed": 100.0,
-          "predicted": 105.82867345713959
+          "predicted": 110.01214512555806
         },
         "co": {
           "observed": 4.3,
-          "predicted": 3.503609998948305
+          "predicted": 3.468532164390754
         },
         "sv": {
           "observed": 42.0,
-          "predicted": 33.0264169896164
+          "predicted": 31.528215406713468
         },
         "svr_wood": {
           "observed": 19.743589743589745,
-          "predicted": 31.40852584989632
+          "predicted": 33.280328702495346
         }
       }
     },
@@ -2590,51 +3031,60 @@
       "procedure": "Open, supine",
       "asa": "3",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 75.0,
       "bmi": 23.68,
       "bsa": 1.658,
       "before_incision": {
         "map": {
           "observed": 62.0,
-          "predicted": 70.61143942280135
+          "predicted": 72.15120141824552
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 65.53990536355356
+          "predicted": 65.29076056681097
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.3634743330839325
+          "predicted": 3.44409247678866
         },
         "sv": {
           "observed": 70.0,
-          "predicted": 51.31946129270892
+          "predicted": 52.757804935289876
         },
         "svr_wood": {
           "observed": 15.897435897435898,
-          "predicted": 21.000263854658133
+          "predicted": 20.95093471741626
         }
       },
       "surgery": {
         "map": {
           "observed": 75.0,
-          "predicted": 76.1239958133408
+          "predicted": 79.9640079667528
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 62.85928653216816
+          "predicted": 62.77330391444511
         },
         "co": {
           "observed": 3.6500000000000004,
-          "predicted": 3.184955278558274
+          "predicted": 3.278371042743088
         },
         "sv": {
           "observed": 69.0,
-          "predicted": 50.798645618591266
+          "predicted": 52.26248166743345
         },
         "svr_wood": {
           "observed": 20.27027027027027,
-          "predicted": 23.922517089260502
+          "predicted": 24.40524576977861
         }
       }
     },
@@ -2647,51 +3097,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 53.0,
       "bmi": 23.7,
       "bsa": 1.727,
       "before_incision": {
         "map": {
           "observed": 83.0,
-          "predicted": 67.88091613620088
+          "predicted": 68.48837888348156
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 59.47337670654564
+          "predicted": 59.07709024061937
         },
         "co": {
           "observed": 5.25,
-          "predicted": 3.8913072335547394
+          "predicted": 3.9400567940362152
         },
         "sv": {
           "observed": 100.5,
-          "predicted": 65.42940801306288
+          "predicted": 66.65399130204406
         },
         "svr_wood": {
           "observed": 15.754985754985753,
-          "predicted": 17.444244841389548
+          "predicted": 17.38345268142389
         }
       },
       "surgery": {
         "map": {
           "observed": 94.0,
-          "predicted": 77.33405289757088
+          "predicted": 77.57399771783435
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 58.526937942026606
+          "predicted": 58.06525429517264
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.8502163769382243
+          "predicted": 3.8696024398037285
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 66.4605166316839
+          "predicted": 67.25647034748546
         },
         "svr_wood": {
           "observed": 26.969696969696972,
-          "predicted": 20.16939714348037
+          "predicted": 20.137887032435543
         }
       }
     },
@@ -2704,59 +3163,68 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 67.0,
       "bmi": 23.87,
       "bsa": 1.82,
       "before_incision": {
         "map": {
           "observed": 63.0,
-          "predicted": 80.92336452283821
+          "predicted": 90.8819895639584
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 70.77435814333529
+          "predicted": 75.40857899985309
         },
         "co": {
           "observed": 5.6,
-          "predicted": 3.9107918926055962
+          "predicted": 4.167764484172396
         },
         "sv": {
           "observed": 85.0,
-          "predicted": 55.26305742938556
+          "predicted": 55.28699525210595
         },
         "svr_wood": {
           "observed": 11.50997150997151,
-          "predicted": 20.698192560723186
+          "predicted": 21.770285726826373
         },
         "ev1000_svr_dyn": {
           "observed": 1012.0,
-          "predicted": 1654.272182259933
+          "predicted": 1742.2299898684087
         }
       },
       "surgery": {
         "map": {
           "observed": 68.0,
-          "predicted": 89.80874861357157
+          "predicted": 102.37915863979234
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 69.05731429061623
+          "predicted": 74.49433532648942
         },
         "co": {
           "observed": 6.1,
-          "predicted": 3.8013866314759834
+          "predicted": 3.9787936145936698
         },
         "sv": {
           "observed": 82.0,
-          "predicted": 55.10962762485396
+          "predicted": 53.71477128073995
         },
         "svr_wood": {
           "observed": 11.416040100250626,
-          "predicted": 23.82496920631338
+          "predicted": 26.007808124739988
         },
         "ev1000_svr_dyn": {
           "observed": 906.0,
-          "predicted": 1905.997689868554
+          "predicted": 2080.6246787904447
         }
       }
     },
@@ -2769,51 +3237,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 25.0,
       "bmi": 20.06,
       "bsa": 1.55,
       "before_incision": {
         "map": {
           "observed": 65.0,
-          "predicted": 64.63741198452742
+          "predicted": 65.44159817600868
         },
         "hr": {
           "observed": 91.0,
-          "predicted": 101.53430859898646
+          "predicted": 100.87801614190487
         },
         "co": {
           "observed": 5.4,
-          "predicted": 3.6231839237509598
+          "predicted": 3.6485404183988144
         },
         "sv": {
           "observed": 59.0,
-          "predicted": 35.721172260730775
+          "predicted": 36.330916365538464
         },
         "svr_wood": {
           "observed": 12.018518518518519,
-          "predicted": 17.835516457535938
+          "predicted": 17.935319261021554
         }
       },
       "surgery": {
         "map": {
           "observed": 75.0,
-          "predicted": 69.31182242648836
+          "predicted": 69.03929904935393
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 83.89699121507968
+          "predicted": 83.54325943364665
         },
         "co": {
           "observed": 4.7,
-          "predicted": 3.4186888686125636
+          "predicted": 3.3834658633349233
         },
         "sv": {
           "observed": 62.0,
-          "predicted": 41.29219689440097
+          "predicted": 40.97095526006898
         },
         "svr_wood": {
           "observed": 15.74468085106383,
-          "predicted": 20.302290734761634
+          "predicted": 20.432953080274913
         }
       }
     },
@@ -2826,51 +3303,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 49.0,
       "bmi": 21.65,
       "bsa": 1.613,
       "before_incision": {
         "map": {
           "observed": 88.0,
-          "predicted": 75.25706798060723
+          "predicted": 81.54764466255085
         },
         "hr": {
           "observed": 74.0,
-          "predicted": 72.03273517047882
+          "predicted": 73.52038294432083
         },
         "co": {
           "observed": 5.05,
-          "predicted": 3.5596899835288873
+          "predicted": 3.7659207966375754
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 49.417651790018624
+          "predicted": 51.16351403384441
         },
         "svr_wood": {
           "observed": 17.42549019607843,
-          "predicted": 21.14146693577937
+          "predicted": 21.658238524816046
         }
       },
       "surgery": {
         "map": {
           "observed": 102.0,
-          "predicted": 84.93543760373828
+          "predicted": 89.71653960978279
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 67.08994158281767
+          "predicted": 66.76388939590109
         },
         "co": {
           "observed": 5.3,
-          "predicted": 3.4123087698376455
+          "predicted": 3.559540797978542
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 50.86168457549142
+          "predicted": 53.245537829532694
         },
         "svr_wood": {
           "observed": 18.96551724137931,
-          "predicted": 24.854954687809112
+          "predicted": 25.17834301757741
         }
       }
     },
@@ -2883,51 +3369,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 76.0,
       "bmi": 25.89,
       "bsa": 1.626,
       "before_incision": {
         "map": {
           "observed": 77.0,
-          "predicted": 82.77265135554053
+          "predicted": 89.3419717890703
         },
         "hr": {
           "observed": 57.0,
-          "predicted": 63.05897880971988
+          "predicted": 66.87036424508119
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.271412262642529
+          "predicted": 3.365765816721946
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 51.861224565485266
+          "predicted": 50.27167481856529
         },
         "svr_wood": {
           "observed": 21.97222222222222,
-          "predicted": 25.283755048275303
+          "predicted": 26.573603655644696
         }
       },
       "surgery": {
         "map": {
           "observed": 76.0,
-          "predicted": 95.3534689290943
+          "predicted": 106.54015724695024
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 61.526588978470826
+          "predicted": 67.41157288061703
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.2013205381275287
+          "predicted": 3.2579725633652448
         },
         "sv": {
           "observed": 76.0,
-          "predicted": 52.09533122093479
+          "predicted": 48.33800539303141
         },
         "svr_wood": {
           "observed": 12.615384615384615,
-          "predicted": 30.27388176145203
+          "predicted": 33.511301351825495
         }
       }
     },
@@ -2940,51 +3435,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 68.0,
       "bmi": 21.19,
       "bsa": 1.631,
       "before_incision": {
         "map": {
           "observed": 69.0,
-          "predicted": 74.17142871247147
+          "predicted": 78.73497067568499
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 59.40942690653436
+          "predicted": 59.85829898836457
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.6271280206621324
+          "predicted": 3.784960830518945
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 61.05303208763015
+          "predicted": 63.148304275963646
         },
         "svr_wood": {
           "observed": 18.157894736842106,
-          "predicted": 20.439031356033254
+          "predicted": 20.790813257941362
         }
       },
       "surgery": {
         "map": {
           "observed": 95.5,
-          "predicted": 85.1735812427375
+          "predicted": 87.57326546809914
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 52.03350326984087
+          "predicted": 51.44173079747165
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.325234094346011
+          "predicted": 3.431398871549181
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 63.671340349861964
+          "predicted": 66.58436987499402
         },
         "svr_wood": {
           "observed": 27.17948717948718,
-          "predicted": 25.646577984753133
+          "predicted": 25.51989658573831
         }
       }
     },
@@ -2997,51 +3501,60 @@
       "procedure": "Other positions",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 58.0,
       "bmi": 24.72,
       "bsa": 1.561,
       "before_incision": {
         "map": {
           "observed": 80.0,
-          "predicted": 57.622027765264896
+          "predicted": 57.02060932264912
         },
         "hr": {
           "observed": 82.0,
-          "predicted": 74.0909734929451
+          "predicted": 73.58757482085915
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.167287108823971
+          "predicted": 3.130986951296299
         },
         "sv": {
           "observed": 46.5,
-          "predicted": 43.12401758818518
+          "predicted": 42.90368863298859
         },
         "svr_wood": {
           "observed": 21.38888888888889,
-          "predicted": 18.19349386185064
+          "predicted": 18.24663645738289
         }
       },
       "surgery": {
         "map": {
           "observed": 86.0,
-          "predicted": 65.80079379521949
+          "predicted": 66.5152050525974
         },
         "hr": {
           "observed": 89.0,
-          "predicted": 66.47488690587485
+          "predicted": 66.15936152288329
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.3563413725747275
+          "predicted": 3.3082486434418685
         },
         "sv": {
           "observed": 50.0,
-          "predicted": 50.68735472838435
+          "predicted": 50.200777231523396
         },
         "svr_wood": {
           "observed": 19.183673469387752,
-          "predicted": 19.655652407487818
+          "predicted": 19.93499658196104
         }
       }
     },
@@ -3054,51 +3567,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 74.0,
       "bmi": 24.58,
       "bsa": 1.565,
       "before_incision": {
         "map": {
           "observed": 66.0,
-          "predicted": 82.31489355321685
+          "predicted": 84.7131346117225
         },
         "hr": {
           "observed": 55.0,
-          "predicted": 53.63033099800168
+          "predicted": 53.976454606923866
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.3366990387924154
+          "predicted": 3.425755127976087
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 62.21311590299541
+          "predicted": 63.50093612100821
         },
         "svr_wood": {
           "observed": 20.9375,
-          "predicted": 24.66955859626048
+          "predicted": 24.737588099583732
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 84.55713608493797
+          "predicted": 85.49829854672134
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 48.77084460979152
+          "predicted": 48.533718293969045
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.1756761158261555
+          "predicted": 3.2121839319268513
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 65.11423177062176
+          "predicted": 66.26325378654383
         },
         "svr_wood": {
           "observed": 25.365853658536587,
-          "predicted": 26.890485158440256
+          "predicted": 26.80613849698377
         }
       }
     },
@@ -3111,51 +3633,60 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 72.0,
       "bmi": 23.26,
       "bsa": 1.705,
       "before_incision": {
         "map": {
           "observed": 76.0,
-          "predicted": 71.75301790290709
+          "predicted": 77.47282004317813
         },
         "hr": {
           "observed": 90.0,
-          "predicted": 76.12659606726731
+          "predicted": 78.26768191957417
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.6184210300812842
+          "predicted": 3.7672418375052477
         },
         "sv": {
           "observed": 33.0,
-          "predicted": 47.48815565874628
+          "predicted": 48.164035799926225
         },
         "svr_wood": {
           "observed": 25.0,
-          "predicted": 19.831998207299854
+          "predicted": 20.586209267535043
         }
       },
       "surgery": {
         "map": {
           "observed": 90.0,
-          "predicted": 84.94715774200606
+          "predicted": 94.66745991398732
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 72.71903739987091
+          "predicted": 76.21925569021477
         },
         "co": {
           "observed": 2.95,
-          "predicted": 3.5593649360527877
+          "predicted": 3.743444887778697
         },
         "sv": {
           "observed": 39.0,
-          "predicted": 48.85233983486272
+          "predicted": 48.818734869576296
         },
         "svr_wood": {
           "observed": 30.151515151515156,
-          "predicted": 23.901275639536998
+          "predicted": 25.26593120869246
         }
       }
     },
@@ -3168,51 +3699,60 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 63.0,
       "bmi": 22.3,
       "bsa": 1.54,
       "before_incision": {
         "map": {
           "observed": 69.0,
-          "predicted": 58.55418161254983
+          "predicted": 58.76693024180951
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 70.42430901284914
+          "predicted": 70.27679470537772
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.327070698830302
+          "predicted": 3.3208065828258584
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 47.24321327450153
+          "predicted": 47.22068529472865
         },
         "svr_wood": {
           "observed": 19.6969696969697,
-          "predicted": 17.58786584191636
+          "predicted": 17.673954418385296
         }
       },
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 60.972114644950665
+          "predicted": 60.778873192688906
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 59.20722972425641
+          "predicted": 58.84382278163116
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.287746181170883
+          "predicted": 3.2460692504817543
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 55.963279336171254
+          "predicted": 55.385654297672254
         },
         "svr_wood": {
           "observed": 25.517241379310345,
-          "predicted": 18.581570281271837
+          "predicted": 18.752230874369328
         }
       }
     },
@@ -3225,51 +3765,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 63.0,
       "bmi": 25.0,
       "bsa": 1.522,
       "before_incision": {
         "map": {
           "observed": 79.0,
-          "predicted": 78.22697054298806
+          "predicted": 83.01055682553138
         },
         "hr": {
           "observed": 46.0,
-          "predicted": 47.6535276294438
+          "predicted": 48.58851608424071
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.285613039665701
+          "predicted": 3.4670580987769264
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 68.84637320228573
+          "predicted": 71.24136699851039
         },
         "svr_wood": {
           "observed": 26.064516129032256,
-          "predicted": 23.807570123067578
+          "predicted": 23.966502758076622
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 83.38700460848807
+          "predicted": 88.4360362383962
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 46.23895008190624
+          "predicted": 46.766246148198164
         },
         "co": {
           "observed": 2.4,
-          "predicted": 3.0661488254330376
+          "predicted": 3.216311949070416
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 66.23862907323452
+          "predicted": 68.85045874570798
         },
         "svr_wood": {
           "observed": 37.083333333333336,
-          "predicted": 27.414773766746606
+          "predicted": 27.617225847915584
         }
       }
     },
@@ -3282,51 +3831,60 @@
       "procedure": "Open, supine",
       "asa": "3",
       "hypertensive": true,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 73.0,
       "bmi": 23.84,
       "bsa": 1.65,
       "before_incision": {
         "map": {
           "observed": 72.0,
-          "predicted": 73.62073556014619
+          "predicted": 78.83647806566225
         },
         "hr": {
           "observed": 61.0,
-          "predicted": 65.85534545250084
+          "predicted": 67.84445107919399
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.159436300167614
+          "predicted": 3.2919356953763494
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 47.97302627175802
+          "predicted": 48.48282373325685
         },
         "svr_wood": {
           "observed": 20.40915915915916,
-          "predicted": 23.301857801318345
+          "predicted": 23.960891504576608
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 89.24327151822322
+          "predicted": 94.46103608928087
         },
         "hr": {
           "observed": 67.0,
-          "predicted": 63.387563518224795
+          "predicted": 64.56464342496747
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.365250200945759
+          "predicted": 3.470560188830837
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 53.34973516212351
+          "predicted": 54.083092439377424
         },
         "svr_wood": {
           "observed": 21.578947368421055,
-          "predicted": 26.503948660652547
+          "predicted": 27.12814646839096
         }
       }
     },
@@ -3339,59 +3897,68 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 55.0,
       "bmi": 25.55,
       "bsa": 1.533,
       "before_incision": {
         "map": {
           "observed": 87.0,
-          "predicted": 79.88073573585865
+          "predicted": 82.16594449148681
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 60.21629393005813
+          "predicted": 60.71595038215959
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.3763977973708057
+          "predicted": 3.4419685686273187
         },
         "sv": {
           "observed": 56.0,
-          "predicted": 56.111109232651174
+          "predicted": 56.680672104810235
         },
         "svr_wood": {
           "observed": 30.0,
-          "predicted": 23.663849968688293
+          "predicted": 23.84099080619279
         },
         "ev1000_svr_dyn": {
           "observed": 1939.0,
-          "predicted": 1893.10829671483
+          "predicted": 1907.2785453458562
         }
       },
       "surgery": {
         "map": {
           "observed": 106.0,
-          "predicted": 89.04325289548851
+          "predicted": 92.94659277174028
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 55.22782481364714
+          "predicted": 57.37056469383822
         },
         "co": {
           "observed": 3.1,
-          "predicted": 3.0724096630544393
+          "predicted": 3.157610634510519
         },
         "sv": {
           "observed": 48.0,
-          "predicted": 55.386881086936675
+          "predicted": 55.08932828633755
         },
         "svr_wood": {
           "observed": 34.0,
-          "predicted": 29.107093003986854
+          "predicted": 29.72521795567454
         },
         "ev1000_svr_dyn": {
           "observed": 2413.0,
-          "predicted": 2325.4628225654747
+          "predicted": 2377.178904710001
         }
       }
     },
@@ -3404,51 +3971,60 @@
       "procedure": "Laparoscopic or robotic, supine",
       "asa": "1",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 61.0,
       "bmi": 25.34,
       "bsa": 1.848,
       "before_incision": {
         "map": {
           "observed": 72.5,
-          "predicted": 71.32707438305675
+          "predicted": 69.95880339787793
         },
         "hr": {
           "observed": 67.5,
-          "predicted": 49.44578154949245
+          "predicted": 49.22186275849624
         },
         "co": {
           "observed": 4.6,
-          "predicted": 3.6977571882466673
+          "predicted": 3.6170154614760524
         },
         "sv": {
           "observed": 67.0,
-          "predicted": 74.64223540539847
+          "predicted": 73.56363532802146
         },
         "svr_wood": {
           "observed": 15.625,
-          "predicted": 19.3259371105813
+          "predicted": 19.423142265177184
         }
       },
       "surgery": {
         "map": {
           "observed": 80.0,
-          "predicted": 86.0728885190894
+          "predicted": 83.85431956428852
         },
         "hr": {
           "observed": 63.0,
-          "predicted": 45.447436467661895
+          "predicted": 45.218347906139
         },
         "co": {
           "observed": 4.4,
-          "predicted": 3.8311123410568
+          "predicted": 3.7979909618774075
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 84.23533502059199
+          "predicted": 83.6667406079734
         },
         "svr_wood": {
           "observed": 18.444444444444443,
-          "predicted": 22.611321371578022
+          "predicted": 22.062928371184842
         }
       }
     },
@@ -3461,51 +4037,60 @@
       "procedure": "Open, supine",
       "asa": "3",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 59.0,
       "bmi": 22.83,
       "bsa": 1.577,
       "before_incision": {
         "map": {
           "observed": 103.0,
-          "predicted": 70.69588395480754
+          "predicted": 78.15790261006889
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 50.5593326178667
+          "predicted": 54.0356333267314
         },
         "co": {
           "observed": 6.0,
-          "predicted": 3.4824575083448908
+          "predicted": 3.7206643239036015
         },
         "sv": {
           "observed": 102.0,
-          "predicted": 68.80016727988509
+          "predicted": 68.98709809074069
         },
         "svr_wood": {
           "observed": 17.833333333333332,
-          "predicted": 20.31102182012489
+          "predicted": 21.09323402787569
         }
       },
       "surgery": {
         "map": {
           "observed": 70.0,
-          "predicted": 80.74146569829728
+          "predicted": 92.9905290759663
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 47.15949519948015
+          "predicted": 53.356767629330406
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.4790315891196797
+          "predicted": 3.7118321296958987
         },
         "sv": {
           "observed": 73.0,
-          "predicted": 73.64939373324057
+          "predicted": 69.39690288837396
         },
         "svr_wood": {
           "observed": 12.181818181818182,
-          "predicted": 23.153993680895375
+          "predicted": 25.081331686742182
         }
       }
     },
@@ -3518,6 +4103,15 @@
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": true,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 68.0,
       "bmi": 33.53,
       "bsa": 1.902,
@@ -3525,23 +4119,23 @@
       "surgery": {
         "map": {
           "observed": 82.0,
-          "predicted": 120.16037370054379
+          "predicted": 118.52716136234822
         },
         "hr": {
           "observed": 94.0,
-          "predicted": 71.15100758999523
+          "predicted": 71.11049639371343
         },
         "co": {
           "observed": 3.9,
-          "predicted": 5.982630448669077
+          "predicted": 5.952280708031309
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 83.07431075532807
+          "predicted": 82.42087836243839
         },
         "svr_wood": {
           "observed": 21.315789473684212,
-          "predicted": 20.23376490097711
+          "predicted": 19.99426187749269
         }
       }
     }
@@ -4667,6 +5261,15 @@
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "exclusion": "insufficient valid surgery CO/SV readings"
     },
     {
