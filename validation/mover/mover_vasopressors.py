@@ -9,6 +9,7 @@ plus isolated norepinephrine infusion starts.
 from __future__ import annotations
 
 import argparse
+import math
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
@@ -19,6 +20,7 @@ import numpy as np
 
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
+from anasim.patient.pk_models import EphedrinePK
 from validation.mover.mover_data import (
     CACHE_DIR,
     DEFAULT_MOVER_DIR,
@@ -26,6 +28,7 @@ from validation.mover.mover_data import (
     RESULTS_DIR,
     SOURCE,
     VASOACTIVE_DRUGS,
+    VENT_DISPLAY_NAMES,
     fmt_mean_ci,
     fmt_med_iqr,
     load_cohort,
@@ -34,6 +37,7 @@ from validation.mover.mover_data import (
     mean_ci,
     median_iqr,
     patient_from_mover,
+    summarize_steady_vent,
     utc_date,
     write_results,
 )
@@ -48,12 +52,46 @@ _COMPETING_DRUGS = VASOACTIVE_DRUGS | frozenset(
 _INFUSION_PRESSORS = frozenset({"phenylephrine", "norepinephrine", "epinephrine", "vasopressin"})
 
 
+def _replay_prior_ephedrine(
+    patient: Any,
+    prior_boluses: list[tuple[float, float]],
+    half_min: float,
+    *,
+    stop_before_s: float = 0.0,
+) -> tuple[float, float, float, float, float]:
+    """Replay prior ephedrine MAR boluses `(seconds_before_t0, dose_mg)` to `stop_before_s` before t=0."""
+    pk = EphedrinePK(patient)
+    tol_ce = 0.0
+    if not prior_boluses:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+    events = sorted(prior_boluses, key=lambda x: -x[0])  # oldest first
+    t_now = events[0][0]
+    idx = 0
+    dt = 2.0
+    while t_now > stop_before_s + 1e-9:
+        while idx < len(events) and events[idx][0] >= t_now - 1e-6:
+            pk.state.c1 += (events[idx][1] * 1000.0) / pk.v1
+            idx += 1
+        step = min(dt, t_now - stop_before_s)
+        ce = pk.step(step, 0.0).ce
+        tol_ce += (ce - tol_ce) * (-math.expm1(-math.log(2.0) * (step / 60.0) / half_min))
+        t_now -= step
+    while idx < len(events) and events[idx][0] >= stop_before_s - 1e-6:
+        pk.state.c1 += (events[idx][1] * 1000.0) / pk.v1
+        idx += 1
+    return pk.state.c1, pk.state.c2, pk.state.c3, pk.state.ce, tol_ce
+
+
 def _settle_anesthetized_engine(
     row: dict[str, Any],
     *,
     target_map: float,
     target_hr: float,
     et_sevo_pct: float,
+    vt_l: float | None = None,
+    rr: float = 12.0,
+    peep: float = 5.0,
+    prior_ephedrine: list[tuple[float, float]] | None = None,
 ) -> SimulationEngine:
     """Create a sevoflurane-anesthetized engine settled at `(target_map, target_hr)` without unrecorded remifentanil."""
     mac_est = max(0.2, min(1.5, et_sevo_pct / 2.0))
@@ -78,13 +116,32 @@ def _settle_anesthetized_engine(
         remi_pk = engine.pk["remi"]
         remi_pk.state.c1 = remi_pk.state.c2 = remi_pk.state.c3 = remi_pk.state.ce = 0.0
         engine.set_airway_mode("ETT")
-        vt = min(0.6, 0.008 * patient.predicted_body_weight())
-        engine.set_vent_settings(rr=12, vt=vt, peep=5.0, ie="1:2", mode="VCV")
+        vt = vt_l if vt_l is not None else min(0.6, 0.008 * patient.predicted_body_weight())
+        engine.set_vent_settings(rr=rr, vt=vt, peep=peep, ie="1:2", mode="VCV")
         engine.set_vent_power(True)
         engine.set_fgf(2.0, 2.0)
         engine.set_vaporizer(max(0.3, min(3.5, et_sevo_pct * 1.15)))
         for _ in range(72):
             step_headless(engine, 5.0)
+        if prior_ephedrine:
+            lead_s = min(30.0, min(b[0] for b in prior_ephedrine))
+            c1, c2, c3, ce, tol_ce = _replay_prior_ephedrine(
+                patient,
+                prior_ephedrine,
+                engine.hemo.config.ephedrine_tolerance_half_min,
+                stop_before_s=lead_s,
+            )
+            eph_pk = engine.pk["ephedrine"]
+            eph_pk.state.c1, eph_pk.state.c2, eph_pk.state.c3, eph_pk.state.ce = c1, c2, c3, ce
+            engine.hemo._ephedrine_tolerance_ce = tol_ce
+            if lead_s > 0.0:
+                n_steps = max(1, round(lead_s))
+                dt_lead = lead_s / n_steps
+                for _ in range(n_steps):
+                    step_headless(engine, dt_lead)
+            else:
+                for _ in range(5):
+                    step_headless(engine, 1.0)
         return engine
 
     eng = build_and_settle(awake_map, awake_hr)
@@ -111,6 +168,10 @@ def _simulate_bolus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
         target_map=base_map,
         target_hr=base_hr,
         et_sevo_pct=et_sevo,
+        vt_l=payload.get("vt_l"),
+        rr=float(payload.get("rr", 12.0)),
+        peep=float(payload.get("peep", 5.0)),
+        prior_ephedrine=payload.get("prior_ephedrine"),
     )
     m0 = float(engine.state.map)
     h0 = float(engine.state.hr)
@@ -318,6 +379,14 @@ def run(
                         break
                 elif d == "ephedrine" and len(cands_by_arm["ephedrine"]) < arm_overfetch:
                     if v in (5.0, 10.0) and not _has_active_pressor_infusion(meds, t0) and isolated(t0, {"ephedrine"}):
+                        prior_eph_boluses = [
+                            (_sec_from(t0, pm["ts"]), float(pm["val"]))
+                            for pm in meds
+                            if pm["drug"] == "ephedrine"
+                            and pm["kind"] == "bolus"
+                            and 60.0 < _sec_from(t0, pm["ts"]) <= 10800.0
+                            and float(pm["val"]) > 0.0
+                        ]
                         prior_eph = any(
                             pm["drug"] == "ephedrine" and pm["kind"] == "bolus" and pm["ts"] < t0
                             for pm in meds
@@ -331,6 +400,7 @@ def run(
                                 "dose_val": v,
                                 "dose_label": f"{int(v)} mg",
                                 "is_first_dose": not prior_eph,
+                                "prior_ephedrine": prior_eph_boluses,
                                 "require_aline": True,
                             }
                         )
@@ -474,6 +544,7 @@ def run(
     )
     hr_rows = load_flowsheet_subset("HR", cand_ids, ("Heart Rate", "Pulse"), mover_dir=mover_dir)
     gas_rows = load_flowsheet_subset("Gas", cand_ids, ("SEV ET",), mover_dir=mover_dir)
+    extra_rows = load_flowsheet_subset("Extra", cand_ids, VENT_DISPLAY_NAMES, mover_dir=mover_dir)
 
     tasks: list[dict[str, Any]] = []
     arm_counts: Counter[str] = Counter()
@@ -531,6 +602,14 @@ def run(
                 continue
         if et_sevo < 0.2:
             et_sevo = 1.2
+        default_vt = min(0.6, 0.008 * patient_from_mover(row_by_id[lid], use_preop_labs=False).predicted_body_weight())
+        vt_l, rr, peep, _etco2, _has_v = summarize_steady_vent(
+            extra_rows.get(lid, []),
+            t0,
+            t_min_s=-600.0,
+            t_max_s=60.0,
+            default_vt_l=default_vt,
+        )
 
         tasks.append(
             {
@@ -541,9 +620,13 @@ def run(
                 "dose_val": c["dose_val"],
                 "dose_label": c["dose_label"],
                 "is_first_dose": c.get("is_first_dose", True),
+                "prior_ephedrine": c.get("prior_ephedrine", []),
                 "base_map": base_map,
                 "base_hr": base_hr,
                 "et_sevo": et_sevo,
+                "vt_l": vt_l,
+                "rr": rr,
+                "peep": peep,
                 "rec_dmap": [v - base_map if np.isfinite(v) else float("nan") for v in post_map],
                 "rec_dhr": [v - base_hr if np.isfinite(v) else float("nan") for v in post_hr],
             }

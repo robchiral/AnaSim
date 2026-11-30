@@ -118,3 +118,49 @@ def test_mover_patient_construction_and_domain():
     assert p.baseline_hb == pytest.approx(12.8)
     assert p.baseline_glucose == pytest.approx(165.0)
     assert p.creatinine_clearance_ml_min is not None and math.isfinite(p.creatinine_clearance_ml_min)
+
+
+def test_mover_causal_sevo_hold_and_vent_schedule():
+    import numpy as np
+
+    from validation.mover.mover_data import (
+        build_induction_vent_schedule,
+        causal_hold,
+        infer_telemetry_intubation_s,
+    )
+
+    # Causal SEV In hold stays 0 before the first sample and steps without pre-sample ramping.
+    grid = np.arange(0.0, 301.0, 1.0)
+    held_sevo = causal_hold(np.array([120.0, 180.0]), np.array([2.0, 4.0]), grid, default=0.0)
+    assert held_sevo[60] == 0.0
+    assert held_sevo[119] == 0.0
+    assert held_sevo[120] == pytest.approx(2.0)
+    assert held_sevo[179] == pytest.approx(2.0)
+    assert held_sevo[180] == pytest.approx(4.0)
+
+    # Post-intubation schedule must be strictly causal: future Set PEEP must not alter earlier PEEP.
+    vent_no_peep = {
+        "t_s": [180.0, 240.0, 300.0],
+        "exh_tv_l": [float("nan"), float("nan"), 0.52],
+        "set_tv_l": [float("nan"), float("nan"), 0.50],
+        "set_rr": [float("nan"), float("nan"), 12.0],
+        "mv_l_min": [float("nan"), float("nan"), 6.2],
+        "peep": [float("nan"), float("nan"), float("nan")],
+        "pip": [3.0, 4.0, 18.0],
+        "etco2": [float("nan"), float("nan"), 36.0],
+        "o2_fgf": [6.0, 6.0, 1.0],
+        "air_fgf": [0.0, 0.0, 1.0],
+    }
+    vent_future_peep = {**vent_no_peep, "peep": [float("nan"), float("nan"), 0.0]}
+    sched_no = build_induction_vent_schedule(vent_no_peep, grid, t_intub_s=180.0, default_vt_l=0.45)
+    sched_fut = build_induction_vent_schedule(vent_future_peep, grid, t_intub_s=180.0, default_vt_l=0.45)
+    assert sched_no["vent_peep"][210] == pytest.approx(5.0)
+    assert sched_fut["vent_peep"][210] == pytest.approx(sched_no["vent_peep"][210])
+    assert sched_fut["vent_vt"][210] == pytest.approx(0.45)
+    assert sched_fut["vent_peep"][300] == pytest.approx(0.0)
+    assert sched_fut["vent_vt"][300] == pytest.approx(0.52)
+    assert infer_telemetry_intubation_s(vent_future_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
+
+    # Idle pre-intubation Set PEEP=5 with low PIP=3 must not trigger mechanical ventilation onset.
+    vent_idle_peep = {**vent_no_peep, "peep": [5.0, 5.0, 5.0]}
+    assert infer_telemetry_intubation_s(vent_idle_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)

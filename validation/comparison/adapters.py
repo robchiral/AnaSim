@@ -531,11 +531,13 @@ def replay_hemo_anasim(
     surg_stopped = False
 
     out_map = np.empty(n, dtype=float)
+    out_sbp = np.empty(n, dtype=float)
     out_hr = np.empty(n, dtype=float)
     out_co = np.empty(n, dtype=float)
     out_sv = np.empty(n, dtype=float)
     out_bis = np.empty(n, dtype=float)
     out_map[0] = eng.state.map
+    out_sbp[0] = eng.state.sbp
     out_hr[0] = eng.state.hr
     out_co[0] = eng.state.co
     out_sv[0] = eng.state.sv
@@ -578,12 +580,13 @@ def replay_hemo_anasim(
             eng.infusion_rates["nore"] = float(u_nore_ug_s[i - 1])
         step_headless(eng, dt)
         out_map[i] = eng.state.map
+        out_sbp[i] = eng.state.sbp
         out_hr[i] = eng.state.hr
         out_co[i] = eng.state.co
         out_sv[i] = eng.state.sv
         out_bis[i] = eng.state.bis
 
-    return {"map": out_map, "hr": out_hr, "co": out_co, "sv": out_sv, "bis": out_bis}
+    return {"map": out_map, "sbp": out_sbp, "hr": out_hr, "co": out_co, "sv": out_sv, "bis": out_bis}
 
 
 def replay_hemo_pas(

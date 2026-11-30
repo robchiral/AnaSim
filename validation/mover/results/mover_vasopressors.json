@@ -1,215 +1,215 @@
 {
-  "generated": "2026-11-27",
+  "generated": "2026-11-30",
   "arms": {
     "phenylephrine": {
       "n": 180,
       "median_dose": 100.0,
       "rec_peak_dmap_med": 13.0,
-      "mod_peak_dmap_med": 16.203502633109952,
+      "mod_peak_dmap_med": 17.54780747398688,
       "dmap_err_ci": [
-        2.017685199944983,
-        -0.03342481514415563,
-        3.923755017527466
+        3.1924737665196834,
+        1.0583281636505955,
+        5.115196517680721
       ],
       "rec_peak_dhr_med": -4.5,
-      "mod_peak_dhr_med": -2.89463108126429,
+      "mod_peak_dhr_med": -3.413840775676917,
       "rec_late_dhr_med": -1.2999999999999998,
-      "mod_late_dhr_med": -0.2252856385995649
+      "mod_late_dhr_med": -1.1637397442885034
     },
     "phenylephrine_50": {
       "n": 24,
       "median_dose": 50.0,
       "rec_peak_dmap_med": 12.0,
-      "mod_peak_dmap_med": 9.443490861451206,
+      "mod_peak_dmap_med": 10.449924877912153,
       "dmap_err_ci": [
-        -2.334007121388641,
-        -6.5868551350403255,
-        1.3736959308810004
+        -1.665007425889594,
+        -5.992326236211126,
+        2.0242101627806464
       ],
       "rec_peak_dhr_med": -5.0,
-      "mod_peak_dhr_med": -1.4049837684348887,
+      "mod_peak_dhr_med": -1.8130475185493893,
       "rec_late_dhr_med": -2.3,
-      "mod_late_dhr_med": 0.49556597325193796
+      "mod_late_dhr_med": -0.4843658148911629
     },
     "phenylephrine_100": {
       "n": 133,
       "median_dose": 100.0,
       "rec_peak_dmap_med": 12.0,
-      "mod_peak_dmap_med": 16.16016466788861,
+      "mod_peak_dmap_med": 17.550641987512492,
       "dmap_err_ci": [
-        2.781117279605274,
-        0.5231529631752639,
-        4.966314257451449
+        3.9840628523367565,
+        1.645879674818335,
+        6.254379013792222
       ],
       "rec_peak_dhr_med": -4.0,
-      "mod_peak_dhr_med": -2.957195562436482,
+      "mod_peak_dhr_med": -3.4318401982937132,
       "rec_late_dhr_med": -1.2,
-      "mod_late_dhr_med": -0.2267465604255264
+      "mod_late_dhr_med": -1.1708958746205582
     },
     "phenylephrine_200": {
       "n": 23,
       "median_dose": 200.0,
       "rec_peak_dmap_med": 15.0,
-      "mod_peak_dmap_med": 21.777309061975032,
+      "mod_peak_dmap_med": 22.543959898318704,
       "dmap_err_ci": [
-        2.143952552866214,
-        -5.907015202829797,
-        9.086956638634511
+        3.683699862352376,
+        -4.086403070702388,
+        10.628885977777648
       ],
       "rec_peak_dhr_med": -5.0,
-      "mod_peak_dhr_med": -4.17643218342176,
+      "mod_peak_dhr_med": -4.7760208254094465,
       "rec_late_dhr_med": -2.4,
-      "mod_late_dhr_med": -1.6307000920490111
+      "mod_late_dhr_med": -2.4746851834633845
     },
     "ephedrine": {
       "n": 180,
       "median_dose": 5.0,
       "rec_peak_dmap_med": 12.0,
-      "mod_peak_dmap_med": 12.311599032591836,
+      "mod_peak_dmap_med": 10.703499282224026,
       "dmap_err_ci": [
-        -0.06927285098306678,
-        -2.4078578019837007,
-        2.18763551368815
+        -2.495956788352776,
+        -4.795074617306434,
+        -0.1408929665556827
       ],
       "rec_peak_dhr_med": 5.0,
-      "mod_peak_dhr_med": 5.028623809300154,
+      "mod_peak_dhr_med": 3.8086009913808354,
       "rec_late_dhr_med": 3.0,
-      "mod_late_dhr_med": 4.990459786510206
+      "mod_late_dhr_med": 3.60169322094702
     },
     "ephedrine_5_first": {
       "n": 55,
       "median_dose": 5.0,
       "rec_peak_dmap_med": 10.0,
-      "mod_peak_dmap_med": 11.24068574943746,
+      "mod_peak_dmap_med": 10.95046599667333,
       "dmap_err_ci": [
-        -1.1103059063716754,
-        -4.573991164002656,
-        2.0954632082728044
+        -1.0138793809686546,
+        -4.700470039182697,
+        2.1935048882216908
       ],
       "rec_peak_dhr_med": 5.0,
-      "mod_peak_dhr_med": 4.287079223633334,
+      "mod_peak_dhr_med": 3.5064896091865805,
       "rec_late_dhr_med": 5.8,
-      "mod_late_dhr_med": 4.266237520097997
+      "mod_late_dhr_med": 3.427768973185452
     },
     "ephedrine_5_repeat": {
       "n": 67,
       "median_dose": 5.0,
       "rec_peak_dmap_med": 12.0,
-      "mod_peak_dmap_med": 10.909763844671247,
+      "mod_peak_dmap_med": 7.941851611153737,
       "dmap_err_ci": [
-        -3.8590709496326845,
-        -8.537262257210333,
-        0.09369276239046262
+        -7.759383721928282,
+        -12.10940375630435,
+        -3.874371023463269
       ],
       "rec_peak_dhr_med": 4.0,
-      "mod_peak_dhr_med": 4.468534122605661,
+      "mod_peak_dhr_med": 2.8256131086701615,
       "rec_late_dhr_med": 2.0,
-      "mod_late_dhr_med": 4.495938326296093
+      "mod_late_dhr_med": 2.503121675911811
     },
     "ephedrine_10_first": {
       "n": 39,
       "median_dose": 10.0,
       "rec_peak_dmap_med": 19.0,
-      "mod_peak_dmap_med": 19.667752673617073,
+      "mod_peak_dmap_med": 20.06594933608325,
       "dmap_err_ci": [
-        3.127262806535024,
-        -2.6590084633780475,
-        9.256822562441922
+        3.1101318961472932,
+        -2.571135220038458,
+        9.424701208729926
       ],
       "rec_peak_dhr_med": 6.0,
-      "mod_peak_dhr_med": 7.230390987960739,
+      "mod_peak_dhr_med": 6.5298416637994166,
       "rec_late_dhr_med": 4.8,
-      "mod_late_dhr_med": 7.086847157992574
+      "mod_late_dhr_med": 6.400096792539699
     },
     "ephedrine_10_repeat": {
       "n": 19,
       "median_dose": 10.0,
       "rec_peak_dmap_med": 10.0,
-      "mod_peak_dmap_med": 19.82135257793957,
+      "mod_peak_dmap_med": 11.41002721397571,
       "dmap_err_ci": [
-        9.746958728632322,
-        4.838900219842247,
-        14.09840668960718
+        0.2670899720645645,
+        -3.7058209532226094,
+        3.9171076051174647
       ],
       "rec_peak_dhr_med": 4.0,
-      "mod_peak_dhr_med": 7.226426344496005,
+      "mod_peak_dhr_med": 4.678300218328779,
       "rec_late_dhr_med": 1.6,
-      "mod_late_dhr_med": 7.214321813445295
+      "mod_late_dhr_med": 3.731987212135914
     },
     "norepi_inf": {
       "n": 22,
       "median_dose": 3.0,
       "rec_peak_dmap_med": 5.5,
-      "mod_peak_dmap_med": 10.48351979536018,
+      "mod_peak_dmap_med": 10.745954932833172,
       "dmap_err_ci": [
-        5.166357453360532,
-        1.5253814758722044,
-        8.993641013620834
+        5.7208729560223,
+        1.7588125207759804,
+        9.5658219471041
       ],
       "rec_peak_dhr_med": 0.0,
-      "mod_peak_dhr_med": -0.17528219520047728,
+      "mod_peak_dhr_med": -1.1246370835875652,
       "rec_late_dhr_med": 0.4,
-      "mod_late_dhr_med": -0.03415839776926717
+      "mod_late_dhr_med": -1.0290927647784216
     },
     "esmolol": {
       "n": 32,
       "median_dose": 17.5,
       "rec_peak_dmap_med": -5.0,
-      "mod_peak_dmap_med": -3.5725843596153197,
+      "mod_peak_dmap_med": -7.418782422992727,
       "dmap_err_ci": [
-        3.829137999679842,
-        -0.8854358013848477,
-        7.8043996683278944
+        -0.22592109986226516,
+        -4.535478298282236,
+        3.381309446707538
       ],
       "rec_peak_dhr_med": -15.0,
-      "mod_peak_dhr_med": -3.1981035793870163,
+      "mod_peak_dhr_med": -8.835350651201033,
       "rec_late_dhr_med": -11.8,
-      "mod_late_dhr_med": -1.8086607984546177
+      "mod_late_dhr_med": -4.259860242722544
     },
     "labetalol": {
       "n": 22,
       "median_dose": 5.0,
       "rec_peak_dmap_med": -6.0,
-      "mod_peak_dmap_med": -13.278253799801973,
+      "mod_peak_dmap_med": -10.885011610957243,
       "dmap_err_ci": [
-        -3.4131484970669757,
-        -7.905973826834197,
-        1.6466762641226944
+        -0.06553687654732182,
+        -4.8115109858205924,
+        5.3119735849606275
       ],
       "rec_peak_dhr_med": -4.5,
-      "mod_peak_dhr_med": -6.967128423829422,
+      "mod_peak_dhr_med": -6.432033570051708,
       "rec_late_dhr_med": -1.7000000000000002,
-      "mod_late_dhr_med": -6.651578127075295
+      "mod_late_dhr_med": -6.334053978834383
     },
     "neo_glyco": {
       "n": 180,
       "median_dose": 3.35,
       "rec_peak_dmap_med": 3.0,
-      "mod_peak_dmap_med": -3.198092728121763,
+      "mod_peak_dmap_med": 0.9094134183429645,
       "dmap_err_ci": [
-        -6.639708609828057,
-        -7.881995744406797,
-        -5.511013908692573
+        -2.2979639548323716,
+        -3.432765071873221,
+        -1.1797577834684125
       ],
       "rec_peak_dhr_med": 5.0,
-      "mod_peak_dhr_med": -5.492931549558065,
+      "mod_peak_dhr_med": 3.2649384837559863,
       "rec_late_dhr_med": 5.1,
-      "mod_late_dhr_med": -4.5305519338470805
+      "mod_late_dhr_med": 0.09720271058404678
     },
     "glyco_alone": {
       "n": 180,
       "median_dose": 0.2,
-      "rec_peak_dmap_med": 1.2,
-      "mod_peak_dmap_med": 1.2278009420708025,
+      "rec_peak_dmap_med": 2.15,
+      "mod_peak_dmap_med": 3.070004140404824,
       "dmap_err_ci": [
-        -2.1600099838241467,
-        -3.6112274360978818,
-        -0.6375903131509095
+        -0.10469736950268223,
+        -1.6036017748177824,
+        1.4103726899360192
       ],
       "rec_peak_dhr_med": 1.6666666666666667,
-      "mod_peak_dhr_med": 2.6793370500827054,
+      "mod_peak_dhr_med": 5.688480347000616,
       "rec_late_dhr_med": 8.8,
-      "mod_late_dhr_med": 5.347799652486469
+      "mod_late_dhr_med": 6.678856022175934
     }
   },
   "exclusions": {

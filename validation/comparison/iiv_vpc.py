@@ -1,0 +1,362 @@
+"""Monte Carlo Inter-Patient Variability (IIV) Visual Predictive Check (VPC) on VitalDB and MOVER TIVA.
+
+Compares observed population percentiles (5th, 25th, 50th, 75th, 95th) and inter-patient SD
+of induction MAP change (%) against AnaSim population-typical (eta=0) and Monte Carlo IIV
+(``patient_variability=True``) predictions across VitalDB TIVA and MOVER TIVA.
+"""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import sys
+import zlib
+from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from anasim.core.engine import SimulationEngine  # noqa: E402
+from anasim.core.state import SimulationConfig  # noqa: E402
+from anasim.patient.patient import Patient  # noqa: E402
+from validation.mover.mover_data import CACHE_DIR as MOVER_CACHE_DIR  # noqa: E402
+from validation.mover.mover_data import DEFAULT_MOVER_DIR, patient_from_mover  # noqa: E402
+from validation.mover.mover_induction import (  # noqa: E402
+    build_tiva_pulse_rates,
+    collect_induction_tasks,
+    parse_induction_meds,
+    sample_mover_bp,
+)
+from validation.vitaldb.vitaldb_data import (  # noqa: E402
+    CACHE as VITALDB_CACHE,
+)
+from validation.vitaldb.vitaldb_data import (  # noqa: E402
+    DEFAULT_WORKERS,
+    Excluded,
+    domain_cases,
+    numeric_track,
+    patient_from_case,
+)
+from validation.vitaldb.vitaldb_replay import (  # noqa: E402
+    cuff_model,
+    induction_ventilation_profile,
+    run_hemodynamic_replay,
+    step_headless,
+)
+from validation.vitaldb.vitaldb_tiva import (  # noqa: E402
+    INTUBATION_S,
+    REQUIRED,
+    eligible,
+    prepare_tiva_case,
+)
+
+DEFAULT_OUTPUT = REPO_ROOT / "validation" / "comparison" / "results" / "iiv_vpc.json"
+
+
+def _replay_induction_map(
+    patient: Patient,
+    grid: np.ndarray,
+    u_prop: np.ndarray,
+    u_remi: np.ndarray,
+    *,
+    vent_s: float,
+    intub_s: float,
+    fluid_ml_hr: float,
+    variability: bool,
+    seed: int,
+) -> np.ndarray:
+    eng = SimulationEngine(
+        patient,
+        SimulationConfig(
+            mode="awake",
+            concomitant_opioids=True,
+            dt=1.0,
+            patient_variability=variability,
+            rng_seed=seed,
+            maintenance_fluid_ml_hr=fluid_ml_hr,
+        ),
+    )
+    eng.start()
+    eng.set_airway_mode("Mask")
+    eng.set_fgf(6.0, 0.0)
+    vt = min(0.6, 0.008 * patient.predicted_body_weight())
+    vent_on = False
+    intub_done = False
+    out_map = np.empty(len(grid), dtype=float)
+    out_map[0] = eng.state.map
+    for i, dt in enumerate(np.diff(grid), start=1):
+        now = float(grid[i - 1])
+        if not vent_on and now >= vent_s:
+            eng.set_airway_mode("ETT")
+            eng.set_vent_settings(rr=12, vt=vt, peep=5.0, ie="1:2", mode="VCV")
+            eng.set_vent_power(True)
+            eng.set_fgf(1.0, 1.0)
+            vent_on = True
+        if not intub_done and now >= intub_s:
+            eng.start_disturbance("stim_intubation_pulse")
+            intub_done = True
+        eng.infusion_rates["propofol"] = float(u_prop[i - 1])
+        eng.infusion_rates["remi"] = float(u_remi[i - 1])
+        step_headless(eng, float(dt))
+        out_map[i] = eng.state.map
+    return out_map
+
+
+def _vitaldb_windows(seconds: np.ndarray, pct_vals: np.ndarray, incision_rel: float) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for label, lo, hi in (("1-2 min", 60.0, 120.0), ("2-5 min", 120.0, 300.0)):
+        sel = (seconds >= lo) & (seconds < hi)
+        if sel.any():
+            out[label] = float(pct_vals[sel].mean())
+    early = seconds < 600.0
+    if early.any():
+        out["lowest in 10 min"] = float(pct_vals[early].min())
+    late = seconds >= max(300.0, incision_rel - 600.0)
+    if late.any():
+        out["10 min before incision"] = float(pct_vals[late].mean())
+    return out
+
+
+def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], int]) -> dict[str, Any] | None:
+    (case, tracks), n_reps = args
+    load = functools.cache(numeric_track)
+    try:
+        prep = prepare_tiva_case(case, tracks, dt=1.0, induction_only=True, track_loader=load)
+        onset = prep["onset"]
+        incision = prep["incision"]
+        times, cuff_map = prep["times"], prep["cuff_map"]
+        baseline_map, baseline_hr = prep["baseline_map"], prep["baseline_hr"]
+        patient = prep["patient"]
+        grid = prep["grid"]
+        u_prop, u_remi = prep["propofol_mg_s"], prep["remi_ug_s"]
+        vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
+        vent_prof = induction_ventilation_profile(
+            tracks, onset, incision,
+            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
+        )
+        events = [(vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse"))]
+    except Excluded:
+        return None
+
+    seconds = times - onset
+    incision_rel = incision - onset
+    obs_pct = 100.0 * (cuff_map / baseline_map - 1.0)
+    obs_win = _vitaldb_windows(seconds, obs_pct, incision_rel)
+
+    typ_map = run_hemodynamic_replay(
+        case, patient, grid, onset=onset, events=events,
+        propofol_mg_s=u_prop, remi_ug_s=u_remi, vent_schedule=vent_prof,
+        patient_variability=False, rng_seed=1,
+    )[:, 0]
+    typ_cuff = cuff_model(times, grid, typ_map)
+    typ_win = _vitaldb_windows(seconds, 100.0 * (typ_cuff / baseline_map - 1.0), incision_rel)
+
+    cid = int(case["caseid"])
+    rep_wins: list[dict[str, float]] = []
+    for rep in range(n_reps):
+        pat_rep = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
+        rep_map = run_hemodynamic_replay(
+            case, pat_rep, grid, onset=onset, events=events,
+            propofol_mg_s=u_prop, remi_ug_s=u_remi, vent_schedule=vent_prof,
+            patient_variability=True, rng_seed=1000 * cid + rep + 1,
+        )[:, 0]
+        rep_cuff = cuff_model(times, grid, rep_map)
+        rep_wins.append(_vitaldb_windows(seconds, 100.0 * (rep_cuff / baseline_map - 1.0), incision_rel))
+
+    return {"caseid": cid, "obs": obs_win, "typ": typ_win, "reps": rep_wins}
+
+
+def _eval_mover_vpc_case(args: tuple[dict[str, Any], int]) -> dict[str, Any] | None:
+    payload, n_reps = args
+    row = payload["row"]
+    meds = payload["meds"]
+    bp_t = np.asarray(payload["bp_t"], dtype=float)
+    bp_map = np.asarray(payload["bp_map"], dtype=float)
+    is_aline = bool(payload["is_aline"])
+    t_intub_s = float(payload["t_intub_s"])
+    t_eval_end = float(payload["t_eval_end"])
+    first_pressor_s = payload["first_pressor_s"]
+    baseline_map = float(payload["baseline_map"])
+    baseline_hr = float(payload["baseline_hr"])
+    weight_kg = float(row["weight_kg"])
+
+    parsed = parse_induction_meds(meds, weight_kg, t_eval_end)
+    if parsed is None:
+        return None
+    med_boluses, prop_inf_ev, remi_inf_ev, _ = parsed
+
+    eval_mask = (bp_t >= 60.0) & (bp_t <= t_eval_end)
+    if first_pressor_s is not None:
+        eval_mask &= bp_t <= float(first_pressor_s)
+    if eval_mask.sum() < 1:
+        return None
+
+    t_start = -120.0
+    t_stop = float(np.ceil(t_eval_end / 5.0) * 5.0 + 10.0)
+    grid = np.arange(t_start, t_stop + 1.0, 1.0)
+    u_prop, u_remi = build_tiva_pulse_rates(grid[:-1], med_boluses, prop_inf_ev, remi_inf_ev, t_start=t_start)
+
+    t_eval = bp_t[eval_mask]
+    rec_map = bp_map[eval_mask]
+
+    def _cuff_sample(m_arr: np.ndarray) -> np.ndarray:
+        return sample_mover_bp(t_eval, grid, m_arr, is_aline=is_aline)
+
+    def _mover_wins(m_eval: np.ndarray) -> dict[str, float]:
+        pct = 100.0 * (m_eval / baseline_map - 1.0)
+        out: dict[str, float] = {}
+        for label, lo, hi, inclusive_hi in (("1-2 min", 60.0, 120.0, False), ("2-5 min", 120.0, 300.0, False), ("5-10 min", 300.0, 600.0, True)):
+            sel = (t_eval >= lo) & (t_eval <= hi if inclusive_hi else t_eval < hi)
+            if sel.any():
+                out[label] = float(pct[sel].mean())
+        out["lowest in 10 min"] = float(pct.min())
+        return out
+
+    obs_win = _mover_wins(rec_map)
+    pat0 = patient_from_mover(row, baseline_map=baseline_map, baseline_hr=baseline_hr, use_preop_labs=True)
+    typ_map = _replay_induction_map(
+        pat0, grid, u_prop, u_remi,
+        vent_s=t_intub_s, intub_s=t_intub_s, fluid_ml_hr=150.0,
+        variability=False, seed=1,
+    )
+    typ_win = _mover_wins(_cuff_sample(typ_map))
+
+    lid_hash = zlib.crc32(str(row["log_id"]).encode("utf-8")) % 100_000
+    rep_wins: list[dict[str, float]] = []
+    for rep in range(n_reps):
+        pat_r = patient_from_mover(row, baseline_map=baseline_map, baseline_hr=baseline_hr, use_preop_labs=True)
+        r_map = _replay_induction_map(
+            pat_r, grid, u_prop, u_remi,
+            vent_s=t_intub_s, intub_s=t_intub_s, fluid_ml_hr=150.0,
+            variability=True, seed=1000 * lid_hash + rep + 1,
+        )
+        rep_wins.append(_mover_wins(_cuff_sample(r_map)))
+    return {"log_id": row["log_id"], "obs": obs_win, "typ": typ_win, "reps": rep_wins}
+
+
+def _summarize_vpc(rows: list[dict[str, Any]], windows: tuple[str, ...]) -> dict[str, Any]:
+    out: dict[str, Any] = {"n_patients": len(rows), "windows": {}}
+    for w in windows:
+        obs_vals = np.array([r["obs"][w] for r in rows if w in r["obs"]], dtype=float)
+        typ_vals = np.array([r["typ"][w] for r in rows if w in r["typ"]], dtype=float)
+        iiv_pool = np.array([rep[w] for r in rows for rep in r["reps"] if w in rep], dtype=float)
+        if not len(obs_vals):
+            continue
+        # Patient-level empirical coverage inside each patient's simulated IIV 5-95% and 25-75% range
+        in_90 = 0
+        in_50 = 0
+        n_cov = 0
+        for r in rows:
+            if w not in r["obs"]:
+                continue
+            r_vals = np.array([rep[w] for rep in r["reps"] if w in rep], dtype=float)
+            if len(r_vals) < 5:
+                continue
+            n_cov += 1
+            o = r["obs"][w]
+            if np.percentile(r_vals, 5) <= o <= np.percentile(r_vals, 95):
+                in_90 += 1
+            if np.percentile(r_vals, 25) <= o <= np.percentile(r_vals, 75):
+                in_50 += 1
+
+        def _pcts(arr: np.ndarray) -> dict[str, float]:
+            q = np.percentile(arr, [5, 25, 50, 75, 95])
+            return {
+                "p05": float(q[0]),
+                "p25": float(q[1]),
+                "p50": float(q[2]),
+                "p75": float(q[3]),
+                "p95": float(q[4]),
+                "mean": float(np.mean(arr)),
+                "sd": float(np.std(arr, ddof=1)),
+            }
+
+        out["windows"][w] = {
+            "n": len(obs_vals),
+            "observed": _pcts(obs_vals),
+            "typical": _pcts(typ_vals),
+            "iiv_pooled": _pcts(iiv_pool),
+            "patient_50pi_coverage_pct": float(100.0 * in_50 / n_cov) if n_cov else float("nan"),
+            "patient_90pi_coverage_pct": float(100.0 * in_90 / n_cov) if n_cov else float("nan"),
+        }
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--vitaldb-reps", type=int, default=10)
+    parser.add_argument("--mover-reps", type=int, default=20)
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    parser.add_argument("--cohort", choices=("both", "vitaldb", "mover"), default="both")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+
+    out_path: Path = args.output
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
+    result["generated"] = datetime.now(UTC).strftime("%Y-%m-%d")
+
+    if args.cohort in ("both", "vitaldb"):
+        result["vitaldb_reps"] = args.vitaldb_reps
+        v_cands = [
+            (case, tracks)
+            for case, tracks in domain_cases(REQUIRED, open_supine_only=False, cache=VITALDB_CACHE)
+            if eligible(case, tracks)
+        ]
+        with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            v_rows = [
+                r
+                for r in pool.map(_eval_vitaldb_vpc_case, [(c, args.vitaldb_reps) for c in v_cands], chunksize=4)
+                if r is not None
+            ]
+        result["vitaldb_tiva"] = _summarize_vpc(
+            v_rows, ("1-2 min", "2-5 min", "lowest in 10 min", "10 min before incision"),
+        )
+
+    if args.cohort in ("both", "mover"):
+        result["mover_reps"] = args.mover_reps
+        m_tasks, _, _, _ = collect_induction_tasks(
+            mover_dir=DEFAULT_MOVER_DIR,
+            cache_dir=MOVER_CACHE_DIR,
+            tiva_cases=0,
+            include_sevo_aline=False,
+            arms=("tiva",),
+            load_vent=False,
+        )
+        with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            m_rows = [
+                r
+                for r in pool.map(_eval_mover_vpc_case, [(t, args.mover_reps) for t in m_tasks], chunksize=1)
+                if r is not None
+            ]
+        result["mover_tiva"] = _summarize_vpc(
+            m_rows, ("1-2 min", "2-5 min", "5-10 min", "lowest in 10 min"),
+        )
+
+    out_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"Wrote {out_path}")
+    for cohort_name in ("vitaldb_tiva", "mover_tiva"):
+        if cohort_name not in result:
+            continue
+        c = result[cohort_name]
+        print(f"\n=== {cohort_name} (n={c['n_patients']}) ===")
+        for w, s in c["windows"].items():
+            o, t, v = s["observed"], s["typical"], s["iiv_pooled"]
+            print(
+                f"  {w:22s} (n={s['n']:3d}): "
+                f"Obs p50={o['p50']:+.1f}% [p05..p95={o['p05']:+.1f}..{o['p95']:+.1f}, SD={o['sd']:.1f}] | "
+                f"Typ SD={t['sd']:.1f} | "
+                f"IIV p50={v['p50']:+.1f}% [p05..p95={v['p05']:+.1f}..{v['p95']:+.1f}, SD={v['sd']:.1f}] | "
+                f"Cov50={s['patient_50pi_coverage_pct']:.1f}% Cov90={s['patient_90pi_coverage_pct']:.1f}%"
+            )
+
+
+if __name__ == "__main__":
+    main()

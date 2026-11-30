@@ -2,8 +2,8 @@
 
 None of AnaSim (TIVA induction / norepinephrine), PAS 2.0 (Su / VitalDB / Beloeil / Li),
 or AReS (Su / Joachim) was calibrated on MOVER. Evaluates both shared clinical endpoints:
-1. MOVER TIVA induction (propofol + remifentanil, n=37): MAP and HR errors across 1-10 min.
-2. MOVER isolated norepinephrine infusion starts (1-min invasive A-line, n=22): peak and late
+1. MOVER TIVA induction (propofol + remifentanil): MAP and HR errors across 1-10 min.
+2. MOVER isolated norepinephrine infusion starts (1-min invasive A-line): peak and late
    dMAP and dHR responses.
 """
 
@@ -38,30 +38,24 @@ from validation.mover.mover_data import (  # noqa: E402
     DEFAULT_MOVER_DIR,
     DEFAULT_WORKERS,
     SOURCE,
-    VASOACTIVE_DRUGS,
     load_cohort,
     load_flowsheet_subset,
     load_meds_for_logs,
     patient_from_mover,
 )
 from validation.mover.mover_induction import (  # noqa: E402
-    _BOLUS_MAP,
-    _BP_NAMES,
-    _EXCLUDED_NON_VASO,
-    _HR_NAMES,
-    _SEVO_NAMES,
-    _extract_bp_series,
-    _extract_gas_series,
-    _extract_hr_series,
-    _piecewise_rate,
     _sec_from,
+    build_tiva_pulse_rates,
+    collect_induction_tasks,
+    parse_induction_meds,
+    sample_mover_bp,
 )
 from validation.mover.mover_vasopressors import (  # noqa: E402
     _COMPETING_DRUGS,
     _extract_minute_series,
     _settle_anesthetized_engine,
 )
-from validation.vitaldb.vitaldb_replay import CUFF_WINDOW_S, STOP, step_headless  # noqa: E402
+from validation.vitaldb.vitaldb_replay import STOP, step_headless  # noqa: E402
 
 TIVA_MODELS: list[tuple[str, str]] = [
     ("anasim_default", "AnaSim (default, VitalDB-cal)"),
@@ -96,88 +90,19 @@ def _spec_from_mover_row(row: dict[str, Any], baseline_map: float, baseline_hr: 
 
 
 # ---------------------------------------------------------------------------
-# Part 1: MOVER TIVA Induction (n=37)
+# Part 1: MOVER TIVA Induction
 # ---------------------------------------------------------------------------
 
 def _collect_mover_tiva_tasks(mover_dir: Path, cache_dir: Path, seed: int = 42) -> list[dict[str, Any]]:
-    cohort = load_cohort(
-        mover_dir,
-        cache_dir,
-        where="has_cpb = 0 AND has_olv = 0 AND has_lma = 0 AND t_induction IS NOT NULL AND t_intubation IS NOT NULL",
+    tasks, _, _, _ = collect_induction_tasks(
+        mover_dir=mover_dir,
+        cache_dir=cache_dir,
+        tiva_cases=0,
+        seed=seed,
+        include_sevo_aline=False,
+        arms=("tiva",),
+        load_vent=False,
     )
-    eligible = [r for r in cohort if 0.0 <= _sec_from(r["t_intubation"], r["t_induction"]) <= 600.0]
-    meds_by_log = load_meds_for_logs([r["log_id"] for r in eligible], mover_dir, cache_dir)
-    rng = np.random.default_rng(seed)
-    order = rng.permutation(len(eligible))
-
-    tiva_cands = []
-    for idx in order:
-        row = eligible[int(idx)]
-        t_ind = row["t_induction"]
-        rel_meds = [{**m, "t_s": _sec_from(m["ts"], t_ind)} for m in meds_by_log.get(row["log_id"], [])]
-        win_meds = [m for m in rel_meds if -900.0 <= m["t_s"] <= 660.0]
-        if any(m["drug"] in _EXCLUDED_NON_VASO for m in win_meds):
-            continue
-        pressor_times = [
-            m["t_s"] for m in win_meds if m["drug"] in VASOACTIVE_DRUGS and (m["kind"] == "bolus" or m["val"] > 0)
-        ]
-        if any(t < 60.0 for t in pressor_times):
-            continue
-        first_pressor = min(pressor_times) if pressor_times else None
-        has_prop_inf = any(
-            m["drug"] == "propofol" and m["kind"] == "infusion" and m["val"] > 0 and -120.0 <= m["t_s"] <= 300.0
-            for m in rel_meds
-        )
-        has_remi_inf = any(
-            m["drug"] == "remifentanil" and m["kind"] == "infusion" and m["val"] > 0 and -120.0 <= m["t_s"] <= 300.0
-            for m in rel_meds
-        )
-        if row["asa"] <= 3 and has_prop_inf and has_remi_inf:
-            tiva_cands.append((row, rel_meds, first_pressor))
-
-    cand_ids = [r["log_id"] for r, _, _ in tiva_cands]
-    bp_rows = load_flowsheet_subset("BP", cand_ids, _BP_NAMES, mover_dir=mover_dir)
-    hr_rows = load_flowsheet_subset("HR", cand_ids, _HR_NAMES, mover_dir=mover_dir)
-    gas_rows = load_flowsheet_subset("Gas", cand_ids, _SEVO_NAMES, mover_dir=mover_dir)
-
-    tasks: list[dict[str, Any]] = []
-    for row, rel_meds, first_pressor in tiva_cands:
-        lid = row["log_id"]
-        t_ind = row["t_induction"]
-        _sev_t, sev_in, max_other, max_n2o = _extract_gas_series(gas_rows.get(lid, []), t_ind)
-        if max_other >= 0.2 or max_n2o >= 5.0 or (len(sev_in) and float(sev_in.max()) >= 0.2):
-            continue
-        bp_t, bp_map, bp_sbp, is_aline = _extract_bp_series(bp_rows.get(lid, []), t_ind)
-        pre_bp = (bp_t >= -900.0) & (bp_t < 0.0) & (bp_map >= 50.0) & (bp_map <= 150.0)
-        if not pre_bp.any():
-            continue
-        baseline_map = float(bp_map[pre_bp][-1])
-        t_pre_bp_s = float(bp_t[pre_bp][-1])
-        hr_t, hr_v = _extract_hr_series(hr_rows.get(lid, []), t_ind)
-        pre_hr = (hr_t >= -300.0) & (hr_t < 0.0) & (hr_v >= 40.0) & (hr_v <= 140.0)
-        if not pre_hr.any():
-            continue
-        baseline_hr = float(np.median(hr_v[pre_hr]))
-        t_intub_s = _sec_from(row["t_intubation"], t_ind)
-        t_ready_s = _sec_from(row["t_ready"], t_ind) if row.get("t_ready") is not None else 600.0
-        t_eval_end = min(600.0, max(t_intub_s + 180.0, min(600.0, t_ready_s + 180.0)))
-        tasks.append({
-            "row": row,
-            "meds": rel_meds,
-            "bp_t": bp_t.tolist(),
-            "bp_map": bp_map.tolist(),
-            "bp_sbp": bp_sbp.tolist(),
-            "is_aline": is_aline,
-            "hr_t": hr_t.tolist(),
-            "hr_v": hr_v.tolist(),
-            "t_intub_s": t_intub_s,
-            "t_ready_s": t_ready_s,
-            "t_eval_end": t_eval_end,
-            "first_pressor_s": first_pressor,
-            "baseline_map": baseline_map,
-            "baseline_hr": baseline_hr,
-            "t_pre_bp_s": t_pre_bp_s,
-        })
     return tasks
 
 
@@ -197,39 +122,15 @@ def _eval_mover_tiva_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     baseline_hr = float(payload["baseline_hr"])
     weight_kg = float(row["weight_kg"])
 
-    med_boluses: list[tuple[float, str, float]] = []
-    prop_inf_ev: list[tuple[float, float]] = []
-    remi_inf_ev: list[tuple[float, float]] = []
-
-    for m in meds:
-        t_s = float(m["t_s"])
-        if t_s > t_eval_end + 30.0 or t_s < -3600.0:
-            continue
-        drug, kind, val = m["drug"], m["kind"], float(m["val"])
-        if kind == "bolus" and drug in _BOLUS_MAP:
-            if drug == "propofol" and val > 500.0:
-                return None
-            if drug == "fentanyl" and val > 1000.0:
-                return None
-            if drug == "midazolam" and val > 15.0:
-                return None
-            med_boluses.append((t_s, _BOLUS_MAP[drug], val))
-        elif kind == "infusion":
-            if drug == "propofol":
-                rate_mg_s = val * weight_kg / 60000.0 if m["unit"] == "mcg/kg/min" else (val / 60000.0 if m["unit"] == "mcg/min" else 0.0)
-                if rate_mg_s > 2.5:
-                    return None
-                prop_inf_ev.append((t_s, rate_mg_s))
-            elif drug == "remifentanil":
-                rate_ug_s = val * weight_kg / 60.0 if m["unit"] == "mcg/kg/min" else (val / 60.0 if m["unit"] == "mcg/min" else 0.0)
-                if rate_ug_s > 5.0:
-                    return None
-                remi_inf_ev.append((t_s, rate_ug_s))
+    parsed = parse_induction_meds(meds, weight_kg, t_eval_end)
+    if parsed is None:
+        return None
+    med_boluses, prop_inf_ev, remi_inf_ev, _ = parsed
 
     eval_mask = (bp_t >= 60.0) & (bp_t <= t_eval_end)
     if first_pressor_s is not None:
-        eval_mask &= bp_t < float(first_pressor_s)
-    if eval_mask.sum() < 2:
+        eval_mask &= bp_t <= float(first_pressor_s)
+    if eval_mask.sum() < 1:
         return None
 
     # Uniform 1-s grid over [-120, t_stop]; convert propofol and remifentanil boluses to 20-s pulses
@@ -237,18 +138,7 @@ def _eval_mover_tiva_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     t_start = -120.0
     t_stop = float(np.ceil(t_eval_end / 5.0) * 5.0 + 10.0)
     grid = np.arange(t_start, t_stop + 1.0, 1.0)
-    u_prop = _piecewise_rate(prop_inf_ev, grid)
-    u_remi = _piecewise_rate(remi_inf_ev, grid)
-    bolus_dur_s = 20.0
-    for t_b, gname, dose in med_boluses:
-        if gname == "Propofol" and t_b >= t_start:
-            mask = (grid >= t_b) & (grid < t_b + bolus_dur_s)
-            if mask.any():
-                u_prop[mask] += dose / float(mask.sum())
-        elif gname == "Remifentanil" and t_b >= t_start:
-            mask = (grid >= t_b) & (grid < t_b + bolus_dur_s)
-            if mask.any():
-                u_remi[mask] += dose / float(mask.sum())
+    u_prop, u_remi = build_tiva_pulse_rates(grid, med_boluses, prop_inf_ev, remi_inf_ev, t_start=t_start)
 
     intub_rel = t_intub_s - t_start
     spec = _spec_from_mover_row(row, baseline_map, baseline_hr)
@@ -288,23 +178,20 @@ def _eval_mover_tiva_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     stop_end = int(trigger[0]) + 1 if len(trigger) else len(t_eval)
     hr_mask = (hr_t >= 60.0) & (hr_t <= t_eval_end)
     if first_pressor_s is not None:
-        hr_mask &= hr_t < float(first_pressor_s)
+        hr_mask &= hr_t <= float(first_pressor_s)
 
     out_models: dict[str, Any] = {}
     for key, tr in traces.items():
-        if is_aline:
-            pred_map = np.interp(t_eval[:, None] + np.linspace(-10.0, 0.0, 5), grid, tr["map"]).mean(axis=1)
-        else:
-            pred_map = np.interp(t_eval[:, None] + np.linspace(-CUFF_WINDOW_S, 0.0, 9), grid, tr["map"]).mean(axis=1)
+        pred_map = sample_mover_bp(t_eval, grid, tr["map"], is_aline=is_aline)
         err_all = pred_map - rec_map
         err_stop = err_all[:stop_end]
         p_s, m_s = pred_map[:stop_end], rec_map[:stop_end]
         pe = 100.0 * (m_s - p_s) / np.maximum(p_s, 1e-3)
-        err_hr = np.interp(hr_t[hr_mask], grid, tr["hr"]) - hr_v[hr_mask] if hr_mask.sum() >= 2 else np.array([])
+        err_hr = np.interp(hr_t[hr_mask], grid, tr["hr"]) - hr_v[hr_mask] if hr_mask.sum() >= 1 else np.array([])
 
         win_err: dict[str, float] = {}
-        for label, lo, hi in (("1-2 min", 60.0, 120.0), ("2-5 min", 120.0, 300.0), ("5-10 min", 300.0, 600.0)):
-            m = (t_eval >= lo) & (t_eval <= hi)
+        for label, lo, hi, inclusive_hi in (("1-2 min", 60.0, 120.0, False), ("2-5 min", 120.0, 300.0, False), ("5-10 min", 300.0, 600.0, True)):
+            m = (t_eval >= lo) & (t_eval <= hi if inclusive_hi else t_eval < hi)
             if m.any():
                 win_err[label] = float(err_all[m].mean())
         rec_pct = 100.0 * (rec_map / baseline_map - 1.0)
@@ -331,7 +218,7 @@ def _eval_mover_tiva_case(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# Part 2: MOVER Isolated Norepinephrine Infusion Starts (n=22, 1-min A-line)
+# Part 2: MOVER Isolated Norepinephrine Infusion Starts (1-min A-line)
 # ---------------------------------------------------------------------------
 
 def _collect_mover_nore_tasks(mover_dir: Path, cache_dir: Path, seed: int = 42) -> list[dict[str, Any]]:

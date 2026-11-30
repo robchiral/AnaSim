@@ -448,3 +448,79 @@ def test_sevo_replay_washin_washout_and_missing_ventilation(comparison, case, mo
     series["Primus/TV"] = time[keep], np.full(keep.sum(), 500.0)
     with pytest.raises(comparison.Excluded, match="incomplete input history"):
         comparison.evaluate_sevo(case, tracks, 1.0)
+
+
+def test_induction_ventilation_profile_and_two_stage_replay():
+    from validation.vitaldb.vitaldb_data import patient_from_case
+    from validation.vitaldb.vitaldb_replay import (
+        induction_ventilation_profile,
+        run_hemodynamic_replay,
+    )
+
+    grid = np.arange(0.0, 361.0, 1.0)
+    t5 = np.arange(0.0, 361.0, 5.0)
+    synthetic = {
+        "Primus/PPLAT_MBAR": (t5, np.where(t5 >= 100.0, 14.0, 2.0)),
+        "Primus/TV": (t5, np.where(t5 >= 210.0, 480.0, np.where(t5 >= 100.0, 300.0, 50.0))),
+        "Primus/RR_CO2": (t5, np.where(t5 >= 210.0, 12.0, 10.0)),
+        # Pre-induction checkout packet at t=5 s followed by ventilator start at t=210 s (PEEP 0 -> 5 at 300 s).
+        "Primus/SET_INTER_PEEP": (
+            np.array([5.0, 210.0, 240.0, 300.0, 330.0]),
+            np.array([5.0, 0.0, 0.0, 5.0, 5.0]),
+        ),
+    }
+    tracks = {name: name for name in synthetic}
+    prof = induction_ventilation_profile(
+        tracks, onset=0.0, incision=600.0,
+        default_vt_l=0.5, default_intubation_s=210.0, grid=grid,
+        track_loader=synthetic.__getitem__, cached_only=False,
+    )
+    assert prof["ett_source"] == "primus_set"
+    assert set(prof["vent_tracks_used"]) == set(synthetic)
+    assert prof["ett_s"] == pytest.approx(210.0)
+    assert prof["intub_s"] == pytest.approx(180.0)
+    assert prof["bag_s"] == pytest.approx(100.0)
+    assert prof["initial_peep"] == pytest.approx(0.0)
+    # Causal PEEP: 0 at 240 s (no lookahead from 300 s) and 5 at 320 s.
+    assert prof["vent_peep"][240] == pytest.approx(0.0)
+    assert prof["vent_peep"][320] == pytest.approx(5.0)
+
+    # Adding a late PEEP sample at 240 s must not alter PEEP at intubation (210 s).
+    no_peep = {k: v for k, v in synthetic.items() if k != "Primus/SET_INTER_PEEP"}
+    late_peep = {**no_peep, "Primus/SET_INTER_PEEP": (np.array([240.0]), np.array([0.0]))}
+    p_none = induction_ventilation_profile(
+        {k: k for k in no_peep}, onset=0.0, incision=600.0,
+        default_vt_l=0.5, default_intubation_s=210.0, grid=grid,
+        track_loader=no_peep.__getitem__, cached_only=False,
+    )
+    p_late = induction_ventilation_profile(
+        {k: k for k in late_peep}, onset=0.0, incision=600.0,
+        default_vt_l=0.5, default_intubation_s=210.0, grid=grid,
+        track_loader=late_peep.__getitem__, cached_only=False,
+    )
+    assert p_late["vent_peep"][210] == pytest.approx(p_none["vent_peep"][210])
+    assert p_late["vent_peep"][240] == pytest.approx(0.0)
+
+    # Two-stage bag-mask -> ETT replay stays normocapnic and tracks recorded PEEP.
+    case = dict(
+        age="55", weight="70", height="170", sex="M",
+        anestart="0", aneend="3600", intraop_crystalloid="0", intraop_colloid="0",
+    )
+    patient = patient_from_case(case)
+    prop = np.where(grid[:-1] < 20.0, 7.0, 0.0)
+    remi = np.zeros(len(grid) - 1)
+    inspired = np.where(grid >= 100.0, 2.5, 0.0)
+    out_zeep = run_hemodynamic_replay(
+        case, patient, grid, onset=0.0, events=[],
+        propofol_mg_s=prop, remi_ug_s=remi, inspired_sevo=inspired, vent_schedule=prof,
+    )
+    prof_peep5 = {**prof, "vent_peep": np.full(len(grid), 5.0)}
+    out_peep5 = run_hemodynamic_replay(
+        case, patient, grid, onset=0.0, events=[],
+        propofol_mg_s=prop, remi_ug_s=remi, inspired_sevo=inspired, vent_schedule=prof_peep5,
+    )
+    # Bag-mask ventilation delivers inspired sevoflurane before laryngoscopy pause at 180 s.
+    assert out_zeep[175, 2] > 0.5
+    # Before ETT (at 175 s), both share PEEP-0 bag-mask; after ETT (at 270 s), ZEEP maintains higher MAP than PEEP 5.
+    assert out_zeep[175, 0] == pytest.approx(out_peep5[175, 0], abs=1e-9)
+    assert out_zeep[270, 0] > out_peep5[270, 0] + 0.5

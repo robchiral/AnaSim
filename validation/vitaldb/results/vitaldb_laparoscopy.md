@@ -1,12 +1,12 @@
 # VitalDB supine open versus laparoscopic pneumoperitoneum
 
-Generated 2026-11-27.
+Generated 2026-11-30.
 
 ## Methods
 
 Compares paired pre-incision (10 min before opstart) to mid-surgery (20-60 min after opstart)
-changes in Primus dynamic/static compliance, EtCO2, minute ventilation, alveolar CO2 elimination
-proxy (VA * EtCO2 / 0.863), MAP, and HR between supine Open and supine Videoscopic/Robotic cases.
+changes in Primus compliance, EtCO2, minute ventilation, alveolar CO2 elimination
+proxy (VA * EtCO2 / 0.863), and untreated MAP between supine Open and supine Videoscopic/Robotic cases.
 
 Supine retained candidates: 463. Paired complete: 399 (Open: 277, Laparoscopic/Robotic: 122).
 

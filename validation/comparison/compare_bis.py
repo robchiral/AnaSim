@@ -1,4 +1,4 @@
-"""Head-to-head BIS comparison on VitalDB TIVA (n=218; untouched by calibration for all models).
+"""Head-to-head BIS comparison on VitalDB TIVA (untouched by calibration for all models).
 
 Evaluates AnaSim (Eleveld 2018 + 15 s display filter), PAS 2.0 (Eleveld PK/PD and Eleveld PK +
 Bouillon BIS), and AReS (Eleveld PK/PD, Surface & No-interaction, both as shipped at t_s=5 s and
@@ -38,15 +38,14 @@ from validation.vitaldb.vitaldb_anesthetics import (  # noqa: E402
     SAMPLE_SECONDS,
     SQI_MIN,
     TIVA_TRACKS,
+    tiva_eligible,
 )
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
-    REMI_RATES,
     REMI_UG_PER_ML,
     SOURCE,
     Excluded,
-    amount,
     delivered_volume,
     domain_cases,
     held,
@@ -66,18 +65,6 @@ MODEL_SPECS: list[tuple[str, str]] = [
     ("ares_exact_nointer", "AReS (exact 1 s diag, No interaction)"),
     ("const_40", "Constant BIS = 40 comparator"),
 ]
-
-
-def _eligible(case: dict[str, Any], tracks: dict[str, str]) -> bool:
-    return (
-        all(t in tracks for t in TIVA_TRACKS)
-        and any(n in tracks for n in REMI_RATES)
-        and all(
-            amount(case, key) == 0
-            for key in ("intraop_ppf", "intraop_mdz", "intraop_ftn")
-        )
-        and not any(f"Orchestra/{d}_RATE" in tracks for d in ("DEX2", "DEX4"))
-    )
 
 
 def _phase_metrics_all(
@@ -314,7 +301,7 @@ def main() -> None:
     candidates = [
         (case, tracks)
         for case, tracks in domain_cases(TIVA_TRACKS, open_supine_only=False, cache=CACHE)
-        if _eligible(case, tracks)
+        if tiva_eligible(case, tracks)
     ]
     rows: list[dict[str, Any]] = []
     exclusions: Counter[str] = Counter()

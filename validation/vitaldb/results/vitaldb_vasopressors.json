@@ -1,6 +1,6 @@
 {
   "settings": {
-    "generated": "2026-11-27",
+    "generated": "2026-11-30",
     "dt": 1.0,
     "seed": 20261024,
     "override": {}
@@ -17,23 +17,32 @@
       "hypertensive": true,
       "bolus_phe": 60.0,
       "bolus_eph": 15.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 58.0,
       "weight": 57.3,
       "active_min": 48.2,
       "median_rate_ug_kg_min": 0.4363,
       "obs_map": 82.0,
       "obs_hr": 63.0,
-      "with_map": 83.53699208968536,
-      "with_hr": 62.58040539531214,
-      "without_map": 76.3176469878651,
-      "without_hr": 63.31940974337691,
+      "with_map": 86.42457266507574,
+      "with_hr": 63.64448895890123,
+      "without_map": 78.65213835460933,
+      "without_hr": 64.36919196114916,
       "steps": [
         {
           "delta_ug_kg_min": 0.4363,
           "obs_dmap": -3.0,
-          "mod_dmap": 10.712989076216473,
+          "mod_dmap": 10.865622847495573,
           "obs_dhr": 5.0,
-          "mod_dhr": 0.1857229002402505
+          "mod_dhr": 0.1060247402015051
         }
       ]
     },
@@ -47,23 +56,32 @@
       "hypertensive": true,
       "bolus_phe": 180.0,
       "bolus_eph": 10.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 62.0,
       "weight": 83.5,
       "active_min": 106.2,
       "median_rate_ug_kg_min": 0.2994,
       "obs_map": 69.0,
       "obs_hr": 80.0,
-      "with_map": 98.15514705802343,
-      "with_hr": 75.73260170435722,
-      "without_map": 86.55341243123732,
-      "without_hr": 76.21254599416667,
+      "with_map": 97.33838399523216,
+      "with_hr": 75.77780090025948,
+      "without_map": 85.44000340041201,
+      "without_hr": 76.24532688492243,
       "steps": [
         {
           "delta_ug_kg_min": 0.2994,
           "obs_dmap": 6.0,
-          "mod_dmap": 7.543341949538757,
+          "mod_dmap": 7.5601315187286815,
           "obs_dhr": -1.5,
-          "mod_dhr": -1.3495294699512925
+          "mod_dhr": -1.3518832898429451
         }
       ]
     },
@@ -77,23 +95,32 @@
       "hypertensive": true,
       "bolus_phe": 0.0,
       "bolus_eph": 20.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 83.0,
       "weight": 56.7,
       "active_min": 120.8,
       "median_rate_ug_kg_min": 0.2939,
       "obs_map": 93.0,
       "obs_hr": 76.0,
-      "with_map": 95.94002741429449,
-      "with_hr": 50.505851766696665,
-      "without_map": 85.33270766729261,
-      "without_hr": 50.76085750861976,
+      "with_map": 97.91722705360768,
+      "with_hr": 51.4762795418933,
+      "without_map": 86.3966231839201,
+      "without_hr": 51.13089831054162,
       "steps": [
         {
           "delta_ug_kg_min": 0.2939,
           "obs_dmap": 34.0,
-          "mod_dmap": 6.981536854299179,
+          "mod_dmap": 6.494050935023324,
           "obs_dhr": 75.5,
-          "mod_dhr": -1.9750455770977666
+          "mod_dhr": -2.0264759337893565
         }
       ]
     },
@@ -107,16 +134,25 @@
       "hypertensive": true,
       "bolus_phe": 530.0,
       "bolus_eph": 15.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 63.0,
       "weight": 66.3,
       "active_min": 73.6,
       "median_rate_ug_kg_min": 0.0407,
       "obs_map": 91.0,
       "obs_hr": 103.0,
-      "with_map": 83.45505277255273,
-      "with_hr": 107.77059362704985,
-      "without_map": 71.38545720751526,
-      "without_hr": 107.72509184006857,
+      "with_map": 85.64281135184324,
+      "with_hr": 108.26174336317716,
+      "without_map": 73.54604241138408,
+      "without_hr": 109.54812469345842,
       "steps": []
     },
     {
@@ -129,23 +165,32 @@
       "hypertensive": true,
       "bolus_phe": 110.0,
       "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 70.0,
       "weight": 70.3,
       "active_min": 50.1,
       "median_rate_ug_kg_min": 0.2371,
       "obs_map": 79.0,
       "obs_hr": 124.0,
-      "with_map": 93.38950262153024,
-      "with_hr": 115.45307988377905,
-      "without_map": 84.24751107086561,
-      "without_hr": 116.21094146975598,
+      "with_map": 97.30991076469263,
+      "with_hr": 117.67845491703477,
+      "without_map": 88.97654925085016,
+      "without_hr": 118.65154290217394,
       "steps": [
         {
           "delta_ug_kg_min": 0.4742,
           "obs_dmap": 8.0,
-          "mod_dmap": 11.550661322975756,
+          "mod_dmap": 9.84130400306185,
           "obs_dhr": -1.0,
-          "mod_dhr": -1.5283868376642715
+          "mod_dhr": -2.0966843382223317
         }
       ]
     },
@@ -159,37 +204,46 @@
       "hypertensive": true,
       "bolus_phe": 110.0,
       "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 61.0,
       "weight": 70.25,
       "active_min": 117.3,
       "median_rate_ug_kg_min": 0.2372,
       "obs_map": 78.0,
       "obs_hr": 99.0,
-      "with_map": 110.29267014494769,
-      "with_hr": 92.49643425923884,
-      "without_map": 101.40933713634993,
-      "without_hr": 92.55364409423069,
+      "with_map": 109.76203643741749,
+      "with_hr": 92.43439114161518,
+      "without_map": 101.55372686381756,
+      "without_hr": 92.50000013736947,
       "steps": [
         {
           "delta_ug_kg_min": 0.2372,
           "obs_dmap": 6.5,
-          "mod_dmap": 4.997771931460562,
+          "mod_dmap": 4.161335636947356,
           "obs_dhr": 4.5,
-          "mod_dhr": -0.7964468524530872
+          "mod_dhr": -0.9563607922678301
         },
         {
           "delta_ug_kg_min": 0.3321,
           "obs_dmap": -15.0,
-          "mod_dmap": 7.027530171053826,
+          "mod_dmap": 7.414595414822344,
           "obs_dhr": 5.5,
-          "mod_dhr": 0.7299232967459233
+          "mod_dhr": 1.0424125141872196
         },
         {
           "delta_ug_kg_min": 0.1186,
           "obs_dmap": 0.0,
-          "mod_dmap": 1.146924025425676,
+          "mod_dmap": 1.7285663453585869,
           "obs_dhr": 2.0,
-          "mod_dhr": 0.6682567902793579
+          "mod_dhr": 0.9329465978823634
         }
       ]
     },
@@ -203,23 +257,32 @@
       "hypertensive": true,
       "bolus_phe": 240.0,
       "bolus_eph": 10.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 74.0,
       "weight": 60.8,
       "active_min": 126.8,
       "median_rate_ug_kg_min": 0.2741,
       "obs_map": 74.0,
       "obs_hr": 79.0,
-      "with_map": 119.95358789576136,
-      "with_hr": 58.45060447892375,
-      "without_map": 103.33156058600521,
-      "without_hr": 58.76307978025138,
+      "with_map": 124.50075845965395,
+      "with_hr": 58.69907726415916,
+      "without_map": 108.33615888084232,
+      "without_hr": 58.7081015912714,
       "steps": [
         {
           "delta_ug_kg_min": 0.2741,
           "obs_dmap": 2.0,
-          "mod_dmap": 10.57612011112694,
+          "mod_dmap": 10.890131731838423,
           "obs_dhr": -7.0,
-          "mod_dhr": -2.344461916693028
+          "mod_dhr": -2.428747395967463
         }
       ]
     },
@@ -233,23 +296,32 @@
       "hypertensive": false,
       "bolus_phe": 0.0,
       "bolus_eph": 10.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 60.0,
       "weight": 75.2,
       "active_min": 26.8,
       "median_rate_ug_kg_min": 0.3347,
       "obs_map": 62.0,
       "obs_hr": 74.0,
-      "with_map": 120.91754667419974,
-      "with_hr": 65.4926946795576,
-      "without_map": 93.84709402582315,
-      "without_hr": 68.66639895645919,
+      "with_map": 127.90196001913355,
+      "with_hr": 68.21925520318085,
+      "without_map": 99.2693519191614,
+      "without_hr": 72.22244236102406,
       "steps": [
         {
           "delta_ug_kg_min": 0.2238,
           "obs_dmap": 10.5,
-          "mod_dmap": 17.099926122598035,
+          "mod_dmap": 17.791958309867596,
           "obs_dhr": 9.5,
-          "mod_dhr": 0.2223637058056056
+          "mod_dhr": 0.08874725598452926
         }
       ]
     },
@@ -263,23 +335,32 @@
       "hypertensive": false,
       "bolus_phe": 150.0,
       "bolus_eph": 10.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 79.0,
       "weight": 54.1,
       "active_min": 109.2,
       "median_rate_ug_kg_min": 0.0308,
       "obs_map": 62.0,
       "obs_hr": 57.0,
-      "with_map": 76.02916928902634,
-      "with_hr": 49.982361993063336,
-      "without_map": 71.25453488772402,
-      "without_hr": 49.86257380673582,
+      "with_map": 79.67171179304596,
+      "with_hr": 50.127304638275284,
+      "without_map": 74.13822487717984,
+      "without_hr": 49.979002870384356,
       "steps": [
         {
           "delta_ug_kg_min": 0.154,
           "obs_dmap": -5.0,
-          "mod_dmap": 3.892847741563571,
+          "mod_dmap": 4.162078654803977,
           "obs_dhr": 3.0,
-          "mod_dhr": -0.9334789237201093
+          "mod_dhr": -1.0134192196853178
         }
       ]
     },
@@ -293,37 +374,46 @@
       "hypertensive": false,
       "bolus_phe": 400.0,
       "bolus_eph": 40.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 75.0,
       "weight": 64.9,
       "active_min": 215.8,
       "median_rate_ug_kg_min": 0.1823,
       "obs_map": 80.0,
       "obs_hr": 61.0,
-      "with_map": 123.4733618375504,
-      "with_hr": 68.02350727610332,
-      "without_map": 114.17270225242119,
-      "without_hr": 68.35462740660678,
+      "with_map": 130.32118005732988,
+      "with_hr": 67.11444727202733,
+      "without_map": 118.88177148646423,
+      "without_hr": 66.89384407117821,
       "steps": [
         {
           "delta_ug_kg_min": 0.1284,
           "obs_dmap": 1.0,
-          "mod_dmap": -0.7286896522329585,
+          "mod_dmap": -2.6875053965122646,
           "obs_dhr": -10.0,
-          "mod_dhr": -2.894800761501344
+          "mod_dhr": -3.680152864733472
         },
         {
           "delta_ug_kg_min": 0.1284,
           "obs_dmap": -17.0,
-          "mod_dmap": 3.9204099016703537,
+          "mod_dmap": 5.00176698490003,
           "obs_dhr": 0.5,
-          "mod_dhr": 0.11688087366124478
+          "mod_dhr": 0.4039283707165424
         },
         {
           "delta_ug_kg_min": 0.1284,
           "obs_dmap": -14.5,
-          "mod_dmap": 0.7793693367380854,
+          "mod_dmap": 1.389968394501608,
           "obs_dhr": -2.0,
-          "mod_dhr": 0.5320607109114235
+          "mod_dhr": 0.5384161656730271
         }
       ]
     },
@@ -337,16 +427,25 @@
       "hypertensive": true,
       "bolus_phe": 0.0,
       "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "age": 44.0,
       "weight": 97.45,
       "active_min": 9.0,
       "median_rate_ug_kg_min": 0.0308,
       "obs_map": 60.0,
       "obs_hr": 59.0,
-      "with_map": 82.71755476951768,
-      "with_hr": 59.0316943555091,
-      "without_map": 75.1819049480609,
-      "without_hr": 59.745731111300636,
+      "with_map": 83.29985334057882,
+      "with_hr": 58.82915065193198,
+      "without_map": 75.88253905913393,
+      "without_hr": 59.60322505053575,
       "steps": []
     }
   ],
@@ -409,7 +508,7 @@
       "hypertensive": false,
       "bolus_phe": 1550.0,
       "bolus_eph": 20.0,
-      "exclusion": "propofol rate and volume disagree"
+      "exclusion": "infusion rate and volume disagree"
     },
     {
       "caseid": 1367,
@@ -421,7 +520,7 @@
       "hypertensive": true,
       "bolus_phe": 1200.0,
       "bolus_eph": 0.0,
-      "exclusion": "propofol rate and volume disagree"
+      "exclusion": "infusion rate and volume disagree"
     },
     {
       "caseid": 1936,
@@ -445,7 +544,7 @@
       "hypertensive": false,
       "bolus_phe": 0.0,
       "bolus_eph": 20.0,
-      "exclusion": "propofol rate and volume disagree"
+      "exclusion": "infusion rate and volume disagree"
     },
     {
       "caseid": 2765,
@@ -457,6 +556,15 @@
       "hypertensive": false,
       "bolus_phe": 30.0,
       "bolus_eph": 20.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "exclusion": "pressor rate and volume disagree"
     },
     {
@@ -517,7 +625,7 @@
       "hypertensive": true,
       "bolus_phe": 700.0,
       "bolus_eph": 15.0,
-      "exclusion": "propofol rate and volume disagree"
+      "exclusion": "infusion rate and volume disagree"
     },
     {
       "caseid": 5760,
@@ -565,6 +673,15 @@
       "hypertensive": false,
       "bolus_phe": 0.0,
       "bolus_eph": 20.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
       "exclusion": "pressor rate and volume disagree"
     }
   ]

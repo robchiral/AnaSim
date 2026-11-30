@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     hemo_subgroup_rows,
     hemo_summary_table_lines,
     induction_only_mode,
+    induction_ventilation_profile,
     mean_ci,
     pre_induction,
     procedure,
@@ -88,6 +90,63 @@ def peak(series: np.ndarray, samples: int = 15) -> float:
     return float(np.median(np.lib.stride_tricks.sliding_window_view(series, samples), axis=1).max())
 
 
+def prepare_tiva_case(
+    case: dict[str, Any],
+    tracks: dict[str, str],
+    *,
+    dt: float = 1.0,
+    induction_only: bool = False,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
+) -> dict[str, Any]:
+    """Validate and prepare TIVA delivery, cuff readings, baseline, and drug rate arrays."""
+    rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=track_loader)
+    opstart, opend = float(case["opstart"]), float(case["opend"])
+    incision = min(opstart, stop, end)
+    if incision - onset < 300:
+        raise Excluded("less than five minutes from induction to incision")
+    times, cuff_map, cuff_sbp, cuff_hr = readings(tracks, onset, incision, track_loader=track_loader)
+    if not len(times):
+        raise Excluded("no cuff reading between induction and incision")
+    baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=track_loader)
+    patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
+    maintenance = (opstart + 900.0, min(opend, stop, end))
+    has_maintenance = incision == opstart and maintenance[1] - maintenance[0] >= 600
+    full_end = maintenance[1] if has_maintenance else incision
+    check_grid = time_grid(max(start, onset - 60.0), full_end, dt)
+    propofol_mg_full = delivered_volume(rate, check_grid) * 20.0
+    measured = np.interp(check_grid[-1], *volume) - np.interp(check_grid[0], *volume)
+    if abs(propofol_mg_full[-1] - propofol_mg_full[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
+        raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
+    if induction_only and has_maintenance:
+        has_maintenance = False
+        grid = time_grid(max(start, onset - 60.0), incision, dt)
+        propofol_mg = delivered_volume(rate, grid) * 20.0
+    else:
+        grid = check_grid
+        propofol_mg = propofol_mg_full
+    remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
+    step_dt = np.diff(grid)
+    return {
+        "onset": onset,
+        "opstart": opstart,
+        "opend": opend,
+        "incision": incision,
+        "full_end": full_end,
+        "times": times,
+        "cuff_map": cuff_map,
+        "cuff_sbp": cuff_sbp,
+        "cuff_hr": cuff_hr,
+        "baseline_map": baseline_map,
+        "baseline_hr": baseline_hr,
+        "patient": patient,
+        "maintenance": maintenance,
+        "has_maintenance": has_maintenance,
+        "grid": grid,
+        "propofol_mg_s": np.diff(propofol_mg) / step_dt,
+        "remi_ug_s": np.diff(remi_ug) / step_dt,
+    }
+
+
 def evaluate(candidate, dt: float) -> dict[str, Any]:
     case, tracks = candidate
     row: dict[str, Any] = dict(
@@ -102,39 +161,26 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
     )
     load = functools.cache(numeric_track)
     try:
-        rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=load)
-        opstart, opend = float(case["opstart"]), float(case["opend"])
-        incision = min(opstart, stop, end)
-        if incision - onset < 300:
-            raise Excluded("less than five minutes from induction to incision")
-        times, cuff_map, cuff_sbp, cuff_hr = readings(tracks, onset, incision, track_loader=load)
-        if not len(times):
-            raise Excluded("no cuff reading between induction and incision")
-        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
-        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-        maintenance = (opstart + 900.0, min(opend, stop, end))
-        has_maintenance = incision == opstart and maintenance[1] - maintenance[0] >= 600
-        full_end = maintenance[1] if has_maintenance else incision
-        check_grid = time_grid(max(start, onset - 60.0), full_end, dt)
-        propofol_mg_full = delivered_volume(rate, check_grid) * 20.0
-        measured = np.interp(check_grid[-1], *volume) - np.interp(check_grid[0], *volume)
-        if abs(propofol_mg_full[-1] - propofol_mg_full[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
-            raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
-        if induction_only_mode() and has_maintenance:
-            has_maintenance = False
-            grid = time_grid(max(start, onset - 60.0), incision, dt)
-            propofol_mg = delivered_volume(rate, grid) * 20.0
-        else:
-            grid = check_grid
-            propofol_mg = propofol_mg_full
-        remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
-        step_dt = np.diff(grid)
-        propofol_mg_s = np.diff(propofol_mg) / step_dt
-        remi_ug_s = np.diff(remi_ug) / step_dt
+        prep = prepare_tiva_case(case, tracks, dt=dt, induction_only=induction_only_mode(), track_loader=load)
+        onset = prep["onset"]
+        opstart, opend = prep["opstart"], prep["opend"]
+        incision = prep["incision"]
+        times, cuff_map, cuff_sbp, cuff_hr = prep["times"], prep["cuff_map"], prep["cuff_sbp"], prep["cuff_hr"]
+        baseline_map = prep["baseline_map"]
+        patient = prep["patient"]
+        maintenance = prep["maintenance"]
+        has_maintenance = prep["has_maintenance"]
+        grid = prep["grid"]
+        propofol_mg_s, remi_ug_s = prep["propofol_mg_s"], prep["remi_ug_s"]
+        vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
+        vent_prof = induction_ventilation_profile(
+            tracks, onset, incision,
+            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
+        )
         ebl = amount(case, "intraop_ebl")
         bleed_rate = ebl / max(1.0, (opend - opstart) / 60.0)
         events = [
-            (onset + INTUBATION_S, lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
             (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
             (opend, lambda e: e.stop_disturbance()),
         ]
@@ -142,6 +188,7 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
             events += [(opstart, lambda e: e.start_hemorrhage(bleed_rate)), (opend, lambda e: e.stop_hemorrhage())]
         predicted = run_hemodynamic_replay(
             case, patient, grid, onset=onset, events=events, propofol_mg_s=propofol_mg_s, remi_ug_s=remi_ug_s,
+            vent_schedule=vent_prof,
         )
     except Excluded as error:
         return {**row, "exclusion": str(error)}
@@ -149,6 +196,13 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
     summary = score_cuff_summary(
         row, patient, case, times=times, cuff_map=cuff_map, cuff_sbp=cuff_sbp, cuff_hr=cuff_hr,
         grid=grid, predicted_map=predicted[:, 0], onset=onset, incision=incision, baseline_map=baseline_map,
+        extra={
+            "bag_s_rel": float(vent_prof["bag_s"] - onset) if vent_prof["bag_s"] is not None else None,
+            "ett_s_rel": float(vent_prof["ett_s"] - onset),
+            "ett_source": vent_prof["ett_source"],
+            "vent_tracks_used": vent_prof["vent_tracks_used"],
+            "initial_peep": float(vent_prof["initial_peep"]),
+        },
     )
     hr_time, hr_value = load(tracks["Solar8000/HR"])
     window = (hr_time >= onset + 180.0) & (hr_time < min(onset + 600.0, incision)) & (hr_value >= 40) & (hr_value <= 160)
@@ -172,14 +226,26 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     override = [f"Model override: `{json.dumps(settings['override'])}`.", ""] if settings.get("override") else []
     n_hb = sum(1 for r in rows if r.get("has_preop_hb"))
     n_cr = sum(1 for r in rows if r.get("has_preop_cr"))
+    bag_vals = [r["bag_s_rel"] for r in rows if r.get("bag_s_rel") is not None]
+    ett_vals = [r["ett_s_rel"] for r in rows if r.get("ett_s_rel") is not None]
+    peep_vals = [r["initial_peep"] for r in rows if r.get("initial_peep") is not None]
+    n_primus_ett = sum(1 for r in rows if r.get("ett_source") in ("primus_set", "primus_tv"))
+    vent_note = (
+        f"Pre-intubation bag-mask ventilation starts from Primus airway pressure/TV (median {np.median(bag_vals):.0f} s, "
+        f"n={len(bag_vals)}/{len(rows)}), pausing for laryngoscopy/intubation stimulation 30 s before ETT mechanical "
+        f"ventilation with recorded VT, RR, and PEEP (median PEEP {np.median(peep_vals):.0f} cmH2O) starts at Primus "
+        f"ventilator onset (median {np.median(ett_vals):.0f} s, Primus-detected in {n_primus_ett}/{len(rows)}; "
+        f"fallback {INTUBATION_S:.0f} s)."
+        if ett_vals and bag_vals and peep_vals
+        else f"Intubation stimulation and ETT mechanical ventilation start {INTUBATION_S / 60:.1f} minutes after propofol."
+    )
     lines = report_header("VitalDB TIVA hemodynamics", settings) + override + [
         "## Methods", "",
         "Recorded propofol and remifentanil pump delivery drives the full engine across all eligible unique-subject",
         "oral single-lumen general anesthetics inside AnaSim's patient domain (ASA 1-3, normotensive and hypertensive).",
         "Each patient starts from their last cuff MAP within 15 minutes before propofol, preceding 2-minute median HR,",
         f"and recorded preoperative hemoglobin ({n_hb}/{len(rows)}) and Cockcroft-Gault CrCl ({n_cr}/{len(rows)}).",
-        "Controlled ventilation (VT 8 mL/kg PBW up to 600 mL, RR 12, PEEP 5) starts 90 s after propofol, and",
-        "intubation stimulation occurs at 4 minutes. Recorded crystalloid, colloid, and blood loss run over surgery",
+        f"{vent_note} Recorded crystalloid, colloid, and blood loss run over surgery",
         "with sustained stimulation; positioning and pneumoperitoneum are not modeled.", "",
         f"From propofol to incision, each cuff reading is compared with model MAP averaged over the {CUFF_WINDOW_S:.0f} s",
         "before the reading appears. A patient's readings stop at the first one with MAP below 65 mmHg, SBP below 90, or",
@@ -197,8 +263,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         [(mean, low, high)], _, _, _ = estimate(rows, "posting", False, rng)
         lines += ["", f"Compared with model MAP when each reading appears, all patients: {mean:.1f} ({low:.1f} to {high:.1f}) mmHg."]
         lines += cv_stability_lines(data.get("cv_stability"))
-        lines += course_table(rows)
-        lines += course_table([r for r in rows if r["age"] >= 70], ", patients aged 70 and over")
+        lines += course_table(rows, rng=rng)
+        lines += course_table([r for r in rows if r["age"] >= 70], ", patients aged 70 and over", rng=rng)
     hr = [r["hr"] for r in untreated if "hr" in r]
     if hr:
         lines += [

@@ -1,4 +1,4 @@
-"""Head-to-head TIVA hemodynamics on VitalDB (n=511 induction, n=91 untreated open supine surgery).
+"""Head-to-head TIVA hemodynamics on VitalDB (induction and untreated open supine surgery).
 
 Explicitly separates two calibration tiers:
 - Uncalibrated literature tier (zero VitalDB tuning):
@@ -45,31 +45,30 @@ from validation.comparison.adapters import (  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
-    REMI_UG_PER_ML,
     SOURCE,
     Excluded,
     amount,
-    delivered_volume,
     domain_cases,
     is_legacy_hemo_core,
     numeric_track,
     optional_float,
-    patient_from_case,
-    time_grid,
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     STOP,
     cuff_model,
-    delivery,
     estimate,
-    pre_induction,
     procedure,
-    readings,
     score_cuff_summary,
     treated,
     window_medians,
 )
-from validation.vitaldb.vitaldb_tiva import INTUBATION_S, REQUIRED, eligible, peak  # noqa: E402
+from validation.vitaldb.vitaldb_tiva import (  # noqa: E402
+    INTUBATION_S,
+    REQUIRED,
+    eligible,
+    peak,
+    prepare_tiva_case,
+)
 
 MODEL_SPECS: list[tuple[str, str, str]] = [
     ("anasim_default", "AnaSim (default, calibrated)", "VitalDB-calibrated"),
@@ -159,30 +158,19 @@ def _evaluate_case(args: tuple[tuple[dict[str, Any], dict[str, str]], bool]) -> 
     )
     load = functools.cache(numeric_track)
     try:
-        rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=load)
-        opstart, opend = float(case["opstart"]), float(case["opend"])
-        incision = min(opstart, stop, end)
-        if incision - onset < 300:
-            raise Excluded("less than five minutes from induction to incision")
-        times, cuff_map, cuff_sbp, cuff_hr = readings(tracks, onset, incision, track_loader=load)
-        if not len(times):
-            raise Excluded("no cuff reading between induction and incision")
-        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
-        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-        maintenance = (opstart + 900.0, min(opend, stop, end))
-        has_maintenance = incision == opstart and maintenance[1] - maintenance[0] >= 600
-        full_end = maintenance[1] if has_maintenance else incision
-        grid = time_grid(max(start, onset - 60.0), full_end, 1.0)
-        propofol_mg = delivered_volume(rate, grid) * 20.0
-        measured = np.interp(grid[-1], *volume) - np.interp(grid[0], *volume)
-        if abs(propofol_mg[-1] - propofol_mg[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
-            raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
-        remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
-        step_dt = np.diff(grid)
+        prep = prepare_tiva_case(case, tracks, dt=1.0, induction_only=False, track_loader=load)
+        onset = prep["onset"]
+        opstart, opend = prep["opstart"], prep["opend"]
+        incision, full_end = prep["incision"], prep["full_end"]
+        times, cuff_map, cuff_sbp, cuff_hr = prep["times"], prep["cuff_map"], prep["cuff_sbp"], prep["cuff_hr"]
+        baseline_map, baseline_hr = prep["baseline_map"], prep["baseline_hr"]
+        patient = prep["patient"]
+        maintenance, has_maintenance = prep["maintenance"], prep["has_maintenance"]
+        grid = prep["grid"]
         u_prop = np.zeros(len(grid), dtype=float)
-        u_prop[:-1] = np.diff(propofol_mg) / step_dt
+        u_prop[:-1] = prep["propofol_mg_s"]
         u_remi = np.zeros(len(grid), dtype=float)
-        u_remi[:-1] = np.diff(remi_ug) / step_dt
+        u_remi[:-1] = prep["remi_ug_s"]
 
         t0 = float(grid[0])
         intub_rel = onset + INTUBATION_S - t0

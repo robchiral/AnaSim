@@ -29,7 +29,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from anasim.core.engine import SimulationEngine  # noqa: E402
-from anasim.core.runtime import step_simulation  # noqa: E402
 from anasim.core.state import SimulationConfig  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
@@ -48,6 +47,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     report_footer,
     report_header,
     run_hemo_pool,
+    step_headless,
 )
 
 
@@ -178,8 +178,7 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         for _ in range(steps):
             if colloid_rate_min > 0.0:
                 eng.hemo.add_volume(colloid_rate_min * (2.0 / 60.0), label="colloid")
-            step_simulation(eng, 2.0, update_monitors=False)
-            eng.state.time += 2.0
+            step_headless(eng, 2.0)
 
         mod_po2 = float(eng.state.pao2)
         mod_pco2 = float(eng.state.pa_co2)
