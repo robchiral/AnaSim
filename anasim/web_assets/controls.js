@@ -21,6 +21,25 @@ function setPressed(button, pressed, text) {
   if (text !== undefined) setText(button, text);
 }
 
+function setFill(el, pct) {
+  if (!el?.style) return;
+  const val = `${pct}%`;
+  if (el._lastFill !== val) {
+    el._lastFill = val;
+    el.style.setProperty("--fill", val);
+  }
+}
+
+function setFault(el, fault) {
+  if (!el?.dataset) return;
+  const val = String(fault);
+  if (el.dataset.fault !== val) el.dataset.fault = val;
+}
+
+function setClass(el, cls) {
+  if (el && el.className !== cls) el.className = cls;
+}
+
 function readNumber(input) {
   return Number(input.value);
 }
@@ -457,7 +476,11 @@ export class Controls {
         } else if (this.state && button.id === "c-bag-breath") {
           button.disabled = this.state.airway === "None" || this.state.vent.on || this.state.bag_mask;
         } else if (this.state && button.id === "c-o2-flush") {
-          button.disabled = !this.state.o2_connected;
+          const gs = this.state.gas_supply;
+          const o2Scale = this.state.o2_connected
+            ? (gs?.o2_scale ?? 1)
+            : (gs && gs.o2_available === false ? (gs.o2_scale ?? 0) : 0);
+          button.disabled = o2Scale <= 0;
         }
       }
     }
@@ -633,16 +656,23 @@ export class Controls {
     const o2Avail = gs.o2_available ?? (gs.o2_pipeline || gs.o2_source === "cylinder");
     const airAvail = gs.air_available ?? (gs.air_pipeline || gs.air_source === "cylinder");
     const n2oAvail = gs.n2o_available ?? (gs.n2o_pipeline || gs.n2o_source === "cylinder");
+    const o2Flowing = gs.o2_scale !== undefined ? gs.o2_scale > 0 : o2Avail;
+    const airFlowing = gs.air_scale !== undefined ? gs.air_scale > 0 : airAvail;
+    const n2oFlowing = gs.n2o_scale !== undefined ? gs.n2o_scale > 0 : n2oAvail;
     const o2PipeOk = gs.o2_pipeline && (gs.o2_pipeline_psig ?? 50) >= 35;
+    const airPipeOk = gs.air_pipeline && (gs.air_pipeline_psig ?? 50) >= 35;
+    const n2oPipeOk = gs.n2o_pipeline && (gs.n2o_pipeline_psig ?? 50) >= 35;
     const summary = $("gas-supply-summary");
     if (summary) {
       const tags = [];
-      if (!o2PipeOk) tags.push(gs.o2_source === "cylinder" && o2Avail ? "O₂ cyl" : "O₂ lost");
-      if (!gs.air_pipeline || (gs.air_pipeline_psig ?? 50) < 35) {
-        tags.push(gs.air_source === "cylinder" && airAvail ? "Air cyl" : "Air lost");
+      if (!o2PipeOk) {
+        tags.push(gs.o2_source === "cylinder" && o2Avail ? "O₂ cyl" : o2Flowing ? "O₂ low" : "O₂ lost");
       }
-      if (!gs.n2o_pipeline || (gs.n2o_pipeline_psig ?? 50) < 35) {
-        tags.push(gs.n2o_source === "cylinder" && n2oAvail ? "N₂O cyl" : "N₂O lost");
+      if (!airPipeOk) {
+        tags.push(gs.air_source === "cylinder" && airAvail ? "Air cyl" : airFlowing ? "Air low" : "Air lost");
+      }
+      if (!n2oPipeOk) {
+        tags.push(gs.n2o_source === "cylinder" && n2oAvail ? "N₂O cyl" : n2oFlowing ? "N₂O low" : "N₂O lost");
       }
       if (!gs.vent_drive_available) tags.push("Drive lost");
       summary.hidden = tags.length === 0;
@@ -660,7 +690,8 @@ export class Controls {
       ];
       if ((gs.vent_drive_l_min ?? 0) > 0) parts.push(`Drive ${gs.vent_drive_l_min.toFixed(1)} L/min`);
       setText(readout, parts.join(" · "));
-      readout.className = "ecmo-readout" + ((!o2PipeOk || !o2Avail || !gs.vent_drive_available) ? " bad" : "");
+      const anyFault = !o2PipeOk || !o2Avail || !airPipeOk || !airAvail || !n2oPipeOk || !n2oAvail || !gs.vent_drive_available;
+      readout.className = "ecmo-readout" + (anyFault ? " bad" : "");
     }
     const drive = $("c-vent-drive");
     if (drive && gs.vent_drive_mode) setValue(drive, gs.vent_drive_mode);
@@ -2319,10 +2350,12 @@ export class Controls {
     for (const gas of ["o2", "air", "n2o"]) {
       const pipeBtn = $(`c-${gas}-pipeline`);
       if (pipeBtn) {
-        pipeBtn.onclick = () => this.send("gas_pipeline", {
-          gas,
-          connected: !this.state?.gas_supply?.[`${gas}_pipeline`],
-        });
+        pipeBtn.onclick = () => {
+          const gs = this.state?.gas_supply;
+          const psig = gs?.[`${gas}_pipeline_psig`];
+          const pipeOk = Boolean(gs?.[`${gas}_pipeline`]) && (psig === undefined || psig >= 35);
+          return this.send("gas_pipeline", { gas, connected: !pipeOk });
+        };
       }
     }
 
@@ -2574,33 +2607,41 @@ export class Controls {
     const deliveredN2o = deliv?.n2o ?? (c.o2_connected ? Math.min(c.fgf.n2o * n2oScale, 3 * deliveredO2) : 0);
     const totalFgf = deliveredO2 + deliveredAir + deliveredN2o;
     const barO2 = $("fgf-bar-o2");
-    if (barO2?.style) barO2.style.setProperty("--fill", `${Math.min(100, (deliveredO2 / 15) * 100).toFixed(0)}%`);
-    if (barO2?.dataset) barO2.dataset.fault = String(!c.o2_connected);
+    setFill(barO2, Math.min(100, (deliveredO2 / 15) * 100).toFixed(0));
+    setFault(barO2, !c.o2_connected);
     const barAir = $("fgf-bar-air");
-    if (barAir?.style) barAir.style.setProperty("--fill", `${Math.min(100, (deliveredAir / 15) * 100).toFixed(0)}%`);
-    if (barAir?.dataset && c.gas_supply && c.gas_supply.air_available !== undefined) {
-      barAir.dataset.fault = String(!c.gas_supply.air_available);
+    setFill(barAir, Math.min(100, (deliveredAir / 15) * 100).toFixed(0));
+    if (c.gas_supply && c.gas_supply.air_available !== undefined) {
+      setFault(barAir, !c.gas_supply.air_available);
     }
     const barN2o = $("fgf-bar-n2o");
-    if (barN2o?.style) barN2o.style.setProperty("--fill", `${Math.min(100, (deliveredN2o / 15) * 100).toFixed(0)}%`);
-    if (barN2o?.dataset && c.gas_supply && c.gas_supply.n2o_available !== undefined) {
-      barN2o.dataset.fault = String(!c.o2_connected || !c.gas_supply.n2o_available);
+    setFill(barN2o, Math.min(100, (deliveredN2o / 15) * 100).toFixed(0));
+    if (c.gas_supply && c.gas_supply.n2o_available !== undefined) {
+      setFault(barN2o, !c.o2_connected || !c.gas_supply.n2o_available);
     }
     const totalFgfEl = $("c-total-fgf");
     if (totalFgfEl) setText(totalFgfEl, `${totalFgf.toFixed(1)} L/min`);
+    const o2Available = o2Scale > 0;
+    const o2LowPressure = !c.o2_connected && o2Available;
     const o2Alert = $("c-o2-supply-alert");
-    if (o2Alert) o2Alert.hidden = c.o2_connected;
+    if (o2Alert) {
+      o2Alert.hidden = c.o2_connected;
+      setText(o2Alert, o2LowPressure ? "O₂ supply low" : "O₂ supply lost");
+    }
     const fio2 = $("c-fio2");
     setText(fio2, `${Math.round(c.circuit_fio2 * 100)}%`);
-    fio2.className = "fio2" + (!c.o2_connected || c.circuit_fio2 < 0.21 ? " bad" : c.circuit_fio2 < 0.3 ? " warn" : "");
-    setPressed($("c-o2-supply"), !c.o2_connected, c.o2_connected ? "Disconnect O₂ supply" : "Connect backup O₂");
+    setClass(fio2, "fio2" + (!c.o2_connected || c.circuit_fio2 < 0.21 ? " bad" : c.circuit_fio2 < 0.3 ? " warn" : ""));
+    setPressed(
+      $("c-o2-supply"),
+      !c.o2_connected,
+      c.o2_connected ? "Disconnect O₂ supply" : o2LowPressure ? "Restore O₂ supply" : "Connect backup O₂",
+    );
     setValue($("c-vap"), round(c.vaporizer));
-    const vapBar = $("vap-bar");
-    if (vapBar?.style) vapBar.style.setProperty("--fill", `${Math.min(100, Math.max(0, (c.vaporizer / 8) * 100)).toFixed(0)}%`);
+    setFill($("vap-bar"), Math.min(100, Math.max(0, (c.vaporizer / 8) * 100)).toFixed(0));
     const vapLevel = $("c-vap-level");
     if (vapLevel && c.vaporizer_level !== undefined) {
       setText(vapLevel, c.vaporizer_level <= 0 ? "Empty" : `${Math.round(c.vaporizer_level)} mL`);
-      vapLevel.className = c.vaporizer_level <= 0 ? "bad" : c.vaporizer_level < 50 ? "warn" : "";
+      setClass(vapLevel, c.vaporizer_level <= 0 ? "bad" : c.vaporizer_level < 50 ? "warn" : "");
     }
     const vapRefill = $("c-vap-refill");
     if (vapRefill && c.vaporizer_level !== undefined) {
@@ -2706,7 +2747,7 @@ export class Controls {
     const o2Flush = $("c-o2-flush");
     if (o2Flush) {
       setPressed(o2Flush, Boolean(c.o2_flush), c.o2_flush ? "O₂ flushing…" : "O₂ flush");
-      o2Flush.disabled = this.ended || !c.o2_connected;
+      o2Flush.disabled = this.ended || !o2Available;
     }
     $("c-bag-settings").hidden = !c.bag_mask;
     setValue($("c-bag-rr"), c.bag.rr);
@@ -2886,13 +2927,20 @@ export class Controls {
     if (c.pneumoperitoneum?.active) stim.push(`IAP ${round(c.pneumoperitoneum.iap, 0)} mmHg`);
     this.syncEventSection("stimulation", stim, Boolean(c.pneumoperitoneum?.active));
     const equip = [];
-    if (!c.o2_connected) equip.push("O₂ supply disconnected");
+    if (!o2Available) equip.push("O₂ supply disconnected");
+    else if (!c.o2_connected) equip.push("O₂ supply low");
     if (c.gas_supply) {
       for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
         const pipeBtn = $(`c-${gas}-pipeline`);
-        const ok = Boolean(c.gas_supply[`${gas}_pipeline`]);
-        if (pipeBtn) setPressed(pipeBtn, !ok, ok ? `Cut ${label} pipeline` : `Restore ${label} pipeline`);
-        if (!ok && !(gas === "o2" && !c.o2_connected)) equip.push(`${label} pipeline cut`);
+        const pipeConnected = Boolean(c.gas_supply[`${gas}_pipeline`]);
+        const psig = c.gas_supply[`${gas}_pipeline_psig`];
+        const pipeOk = pipeConnected && (psig === undefined || psig >= 35);
+        if (pipeBtn) setPressed(pipeBtn, !pipeOk, pipeOk ? `Cut ${label} pipeline` : `Restore ${label} pipeline`);
+        if (!pipeConnected) {
+          if (!(gas === "o2" && !o2Available)) equip.push(`${label} pipeline cut`);
+        } else if (psig !== undefined && psig < 35) {
+          if (!(gas === "o2" && !c.o2_connected)) equip.push(`${label} pipeline low (${Math.round(psig)} psig)`);
+        }
       }
     }
     this.syncEventSection("equipment", equip);

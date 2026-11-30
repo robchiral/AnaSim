@@ -1400,12 +1400,14 @@ select.setting-edited { color: #FCE181; }
   transition: width 120ms ease;
 }
 .flow-o2 .tube-well > i { background: var(--gas-o2); }
-.flow-o2 .tube-well > i[data-fault="true"] {
+.flow-air .tube-well > i { background: var(--gas-air); }
+.flow-n2o .tube-well > i { background: var(--gas-n2o); }
+.flow-o2 .tube-well > i[data-fault="true"],
+.flow-air .tube-well > i[data-fault="true"],
+.flow-n2o .tube-well > i[data-fault="true"] {
   width: 100%;
   background: repeating-linear-gradient(-45deg, rgba(220, 38, 38, 0.55), rgba(220, 38, 38, 0.55) 3px, transparent 3px, transparent 6px);
 }
-.flow-air .tube-well > i { background: var(--gas-air); }
-.flow-n2o .tube-well > i { background: var(--gas-n2o); }
 .flow-sevo .tube-well > i { background: var(--gas-sevo); }
 
 .gas-delivery-footer {

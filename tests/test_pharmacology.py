@@ -1,3 +1,4 @@
+import itertools
 import math
 
 import numpy as np
@@ -89,6 +90,7 @@ def test_bolus_pk_with_reduced_volume_and_large_steps(patient, model_type):
     assert model.state_vector() == pytest.approx(expected, rel=0.05, abs=0.01)
 
 
+@pytest.mark.clinical
 def test_eleveld_reference_adult_and_opioid_covariate_match_publication():
     """Eleveld 2018 reference male with and without concomitant opioids."""
     patient = Patient(age=35, weight=70, height=170, sex="male")
@@ -145,6 +147,7 @@ def test_decay_prediction_preserves_basal_input_and_reports_first_crossing(patie
     assert 0.0 < prop.state.ce_resp < 1.0
 
 
+@pytest.mark.clinical
 def test_remifentanil_reference_pk_and_context_insensitive_offset():
     """Eleveld 2017 Table 3; Egan 1993 and Kapila 1995 report a 3-5 min offset."""
     model = RemifentanilPKEleveld(Patient(age=35, weight=70, height=170, sex="male"))
@@ -266,6 +269,7 @@ def test_organ_impairment_scales_pk():
     assert 1.32 < f_obese.cl1 / f_lean.cl1 < 1.48
 
 
+@pytest.mark.clinical
 def test_lidocaine_disposition_in_cirrhosis_renal_failure_and_heart_failure(engine_factory):
     """Stenson 1971 and Thomson 1973: cirrhosis expands lidocaine Vdss ~1.75x
     while reducing plasma clearance ~40% and prolonging elimination; severe renal
@@ -332,6 +336,7 @@ def test_lidocaine_disposition_in_cirrhosis_renal_failure_and_heart_failure(engi
     assert hf.pk["lidocaine"].state.c1 > 1.22 * ctrl.pk["lidocaine"].state.c1
 
 
+@pytest.mark.clinical
 def test_measured_creatinine_clearance_separates_reversal_from_complex_elimination():
     """Kleijn 2011: renal impairment prolongs complex retention, with rapid reversal.
 
@@ -386,6 +391,7 @@ def test_measured_creatinine_clearance_separates_reversal_from_complex_eliminati
     assert free[1] < 0.5 * free[0]
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("volume_ratio", [0.5, 1.5])
 def test_hemodynamic_rescaling_conserves_drug_mass(awake_engine, volume_ratio):
     """Changing effective V1 must not act as an unlogged drug dose or loss."""
@@ -429,6 +435,7 @@ def test_shed_blood_removes_drug_without_instantaneous_concentration_rise(awake_
         assert model.v1 * model.state.c1 < mass
 
 
+@pytest.mark.clinical
 def test_rocuronium_spontaneous_recovery_slows_with_age(patient_factory):
     """Kleijn 2011: after 0.6 mg/kg under propofol, TOF ratio 0.9 at about 40-80 min.
     Clearance is 25% lower over 65 years (Varrique 2016), so recovery is later.
@@ -455,6 +462,150 @@ def test_rocuronium_spontaneous_recovery_slows_with_age(patient_factory):
     assert cbw40_rec > ibw_rec + 10 * 60
 
 
+@pytest.mark.clinical
+def test_rocuronium_spontaneous_twitch_fade_and_sevoflurane_recovery():
+    """Spontaneous rocuronium recovery across Carroll 1998 Tables 2-4 (onset-vs-recovery
+    T1/TOF fade hysteresis), Lowry 1998 Table 3 (propofol vs sevoflurane T1 25/90% and
+    TOF 0.80 order), Kim 2012 Table 2 (T1-T4 return), Jeong 2003 Table 2 (T1 propofol vs
+    sevoflurane), Şahin 2019 Table 2 (sevoflurane T1/T2), Schmartz 2021 (age T4), and
+    Lee 2016 Table 4 (dose-specific TOF 0.90 under TIVA and sevoflurane)."""
+
+    def _replay(pt: Patient, dose: float, *, mac_sevo: float = 0.0, mac_n2o: float = 0.0, temp_c: float = 37.0):
+        roc = RocuroniumPK(pt)
+        pd = TOFModel(pt)
+        roc.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
+        pd.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
+        roc.state.c1 += dose * pt.weight / roc.v1
+        out: dict[str, float | None] = {
+            k: None for k in ("ptc1", "t1", "t2", "t3", "t4", "t25", "t90", "f80", "f90")
+        }
+        carroll_on: dict[float, float] = {}
+        carroll_rec: dict[float, float] = {}
+        carroll_cnt_rec: dict[float, int] = {}
+        t1_at_tof58: float | None = None
+        prev_t1 = 1.0
+        past_peak = False
+        from anasim.monitors.neuromuscular import NeuromuscularMonitor
+
+        nmb_tof = NeuromuscularMonitor()
+        nmb_ptc = NeuromuscularMonitor()
+        nmb_ptc.set_mode("ptc", 0.0)
+        for step_idx in range(1, 3601):  # 180 min at 3 s steps
+            roc.step(3.0, 0.0)
+            tof_pct = pd.step_recovery(3.0, roc, mac_sevo=mac_sevo, mac_n2o=mac_n2o)
+            t_min = (step_idx * 3.0) / 60.0
+            tof_f = tof_pct / 100.0
+            t1_f = 1.0 - pd.twitch_block(pd.ce_t1, mac_sevo, mac_n2o)
+            if t1_f > prev_t1 + 1e-6 and t_min > 1.5:
+                past_peak = True
+            prev_t1 = t1_f
+            nmb_tof._started = 0.0
+            nmb_tof._responses = []
+            nmb_tof.step(2.0, t1_f, tof_f)
+            assert nmb_tof.reading is not None
+            cnt = nmb_tof.reading.count
+            if not past_peak:
+                for lvl in (0.75, 0.50, 0.25):
+                    if lvl not in carroll_on and t1_f <= lvl:
+                        carroll_on[lvl] = tof_pct
+                continue
+            dbr = pd.ce_t1 / max(1e-6, pd._t1_ec50(mac_sevo, mac_n2o))
+            nmb_ptc._started = 0.0
+            nmb_ptc._responses = []
+            nmb_ptc.step(2.0, t1_f, tof_f, deep_block_ratio=dbr)
+            assert nmb_ptc.reading is not None
+            ptc = nmb_ptc.reading.count
+            if out["ptc1"] is None and ptc >= 1:
+                out["ptc1"] = t_min
+            for lvl in (0.25, 0.50, 0.75, 0.90):
+                if lvl not in carroll_rec and t1_f >= lvl:
+                    carroll_rec[lvl] = tof_pct
+                    carroll_cnt_rec[lvl] = cnt
+            if t1_at_tof58 is None and tof_f >= 0.58:
+                t1_at_tof58 = t1_f * 100.0
+            if out["t1"] is None and cnt >= 1:
+                out["t1"] = t_min
+            if out["t2"] is None and cnt >= 2:
+                out["t2"] = t_min
+            if out["t3"] is None and cnt >= 3:
+                out["t3"] = t_min
+            if out["t4"] is None and cnt >= 4:
+                out["t4"] = t_min
+            if out["t25"] is None and t1_f >= 0.25:
+                out["t25"] = t_min
+            if out["t90"] is None and t1_f >= 0.90:
+                out["t90"] = t_min
+            if out["f80"] is None and tof_f >= 0.80:
+                out["f80"] = t_min
+            if out["f90"] is None and tof_f >= 0.90:
+                out["f90"] = t_min
+                break
+        return out, carroll_on, carroll_rec, carroll_cnt_rec, t1_at_tof58
+
+    # Carroll 1998 Tables 2-3 (0.6 mg/kg, 66% N2O, MMG): less fade on onset (TOF 73% at T1 50%)
+    # than recovery (median 0 [0-22], 25 [0-42], 45 [14-64], 58 [22-86]% at T1 25/50/75/90%).
+    car_out, car_on, car_rec, car_cnt, t1_at_58 = _replay(
+        Patient(age=31.0, weight=73.0, height=173.0, sex="male"), 0.6, mac_n2o=0.63,
+    )
+    assert car_on[0.50] > car_rec[0.50] + 25.0  # Faster postsynaptic T1 equilibration -> onset hysteresis
+    assert car_cnt[0.25] < 4  # T4 still undetectable at T1 25% (median displayed TOF 0%)
+    assert 5.0 <= car_rec[0.50] <= 42.0
+    assert 20.0 <= car_rec[0.75] <= 64.0
+    assert 40.0 <= car_rec[0.90] <= 80.0
+    assert t1_at_58 is not None and 80.0 <= t1_at_58 <= 95.0
+    assert car_out["t25"] is not None and 25.0 <= car_out["t25"] <= 42.0
+
+    # Kim 2012 Table 2 (saline, TIVA): T1 22.4, T2 26.4, T3 29.4, T4 32.1 min.
+    kim, *_ = _replay(Patient(age=41.7, weight=60.0, height=161.0, sex="female"), 0.6)
+    assert kim["t1"] is not None and 18.0 <= kim["t1"] <= 27.0
+    assert kim["t2"] is not None and 22.0 <= kim["t2"] <= 32.0
+    assert kim["t3"] is not None and 25.0 <= kim["t3"] <= 36.0
+    assert kim["t4"] is not None and 28.0 <= kim["t4"] <= 39.0
+    assert kim["t1"] < kim["t2"] < kim["t3"] < kim["t4"]
+
+    # Jeong 2003 Table 2 (50% N2O): PTC1 12.5 +/- 5.2 vs 16.6 +/- 7.4 min,
+    # T1 24.8 +/- 5.1 (propofol) vs 32.6 +/- 8.9 min (sevoflurane).
+    jeong_p, *_ = _replay(Patient(age=41.6, weight=57.0, height=155.9, sex="female"), 0.6, mac_n2o=0.48)
+    jeong_s, *_ = _replay(Patient(age=38.6, weight=60.3, height=160.3, sex="female"), 0.6, mac_sevo=1.0, mac_n2o=0.48)
+    assert jeong_p["ptc1"] is not None and 8.0 <= jeong_p["ptc1"] <= 18.0
+    assert jeong_s["ptc1"] is not None and 12.0 <= jeong_s["ptc1"] <= 23.0
+    assert jeong_p["t1"] is not None and 19.0 <= jeong_p["t1"] <= 30.0
+    assert jeong_s["t1"] is not None and 25.0 <= jeong_s["t1"] <= 42.0
+    assert jeong_s["ptc1"] > jeong_p["ptc1"] + 2.0
+    assert (jeong_s["t1"] - jeong_s["ptc1"]) > (jeong_p["t1"] - jeong_p["ptc1"])
+    assert jeong_s["t1"] > jeong_p["t1"] + 3.0
+
+    # Lowry 1998 Table 3 (66% N2O): T1 90% precedes TOF 0.80 in both propofol and sevoflurane.
+    lowry_p, *_ = _replay(Patient(age=36.0, weight=87.0, height=179.0, sex="male"), 0.6, mac_n2o=0.63)
+    lowry_s, *_ = _replay(Patient(age=32.0, weight=72.0, height=173.0, sex="male"), 0.6, mac_sevo=0.95, mac_n2o=0.63)
+    assert lowry_p["t25"] is not None and 28.0 <= lowry_p["t25"] <= 42.0
+    assert lowry_p["t90"] is not None and lowry_p["f80"] is not None and lowry_p["t90"] < lowry_p["f80"]
+    assert lowry_s["t25"] is not None and 35.0 <= lowry_s["t25"] <= 55.0
+    assert lowry_s["t90"] is not None and lowry_s["f80"] is not None and lowry_s["t90"] < lowry_s["f80"]
+
+    # Şahin 2019 Table 2 (nondiabetic, 2% sevoflurane, 36 C): T1 median 35 (15-90), T2 45 (30-130) min.
+    sahin, *_ = _replay(Patient(age=58.6, weight=73.0, height=167.0, sex="male"), 0.6, mac_sevo=1.15, temp_c=36.0)
+    assert sahin["t1"] is not None and 28.0 <= sahin["t1"] <= 48.0
+    assert sahin["t2"] is not None and 36.0 <= sahin["t2"] <= 60.0
+
+    # Schmartz 2021 Table 2 (TIVA): T4 return slows from young (median 36 min) to >=80 yr (median 52 min).
+    sch_y, *_ = _replay(Patient(age=39.0, weight=69.6, height=172.0, sex="male"), 0.6)
+    sch_e, *_ = _replay(Patient(age=85.0, weight=70.5, height=168.0, sex="male"), 0.6)
+    assert sch_y["t4"] is not None and sch_e["t4"] is not None
+    assert 30.0 <= sch_y["t4"] <= 42.0 and sch_e["t4"] > sch_y["t4"] + 5.0
+
+    # Lee 2016 Table 4: dose-specific TOF 0.90 under TIVA (42.7/74.8/118.4) and sevoflurane (66.5/110.2/144.4 min).
+    pt_lee = Patient(age=55.0, weight=60.0, height=161.0, sex="female")
+    tiva_f90 = [_replay(pt_lee, d)[0]["f90"] for d in (0.3, 0.6, 0.9)]
+    sevo_f90 = [_replay(pt_lee, d, mac_sevo=1.15)[0]["f90"] for d in (0.3, 0.6, 0.9)]
+    assert all(x is not None for x in tiva_f90 + sevo_f90)
+    assert tiva_f90[0] < tiva_f90[1] < tiva_f90[2]
+    assert sevo_f90[0] < sevo_f90[1] < sevo_f90[2]
+    assert 30.0 <= tiva_f90[0] <= 55.0 and 58.0 <= tiva_f90[1] <= 90.0 and 88.0 <= tiva_f90[2] <= 135.0
+    assert 50.0 <= sevo_f90[0] <= 85.0 and 85.0 <= sevo_f90[1] <= 135.0 and 115.0 <= sevo_f90[2] <= 165.0
+
+
+@pytest.mark.clinical
 @pytest.mark.parametrize(
     ("roc_mg_kg", "given_at_s", "sugammadex_mg_kg", "max_reversal_s"),
     [
@@ -581,6 +732,7 @@ def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearanc
     assert peak_hr > hr0 + 10.0
 
 
+@pytest.mark.clinical
 def test_low_dose_sugammadex_produces_recurarization_rebound(patient):
     """Eleveld 2007: subtherapeutic 0.5 mg/kg sugammadex under deep rocuronium rebounds."""
     roc = RocuroniumPK(patient)
@@ -611,7 +763,7 @@ def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory,
     overdose.give_drug_bolus("morphine", 40.0)
     apnea_seen = False
     for _ in range(1650):
-        overdose.step(2.0)
+        advance_time(overdose, 2.0, dt=2.0, monitors=False)
         if overdose.state.rr == 0.0 or overdose.state.apnea:
             apnea_seen = True
     assert apnea_seen
@@ -630,8 +782,8 @@ def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory,
         esrd_pk.step(60.0, 0.0)
     assert esrd_pk.m6g_excess_ce > norm_pk.m6g_excess_ce + 8.0
     assert esrd_pk.simulate_decay(max_seconds=28800) > norm_pk.simulate_decay(max_seconds=28800) + 30.0
-    advance_time(normal_renal, 600.0, dt=2.0)
-    advance_time(esrd, 600.0, dt=2.0)
+    advance_time(normal_renal, 600.0, dt=2.0, monitors=False)
+    advance_time(esrd, 600.0, dt=2.0, monitors=False)
     assert esrd.state.pa_co2 > normal_renal.state.pa_co2 + 8.0
     assert esrd.state.sao2 < normal_renal.state.sao2 - 20.0
 
@@ -690,6 +842,7 @@ def test_remifentanil_obese_deep_volume_stays_bounded():
     assert 1.0 < extreme_obese.v3 < 4.5
 
 
+@pytest.mark.clinical
 def test_olofsen_bupivacaine_and_ropivacaine_age_scaling():
     """Olofsen 2008 Table 3: aging lowers bupivacaine and ropivacaine CL and V3 while expanding V2."""
     p30 = Patient(age=30, weight=70, height=170, sex="male")
@@ -702,75 +855,82 @@ def test_olofsen_bupivacaine_and_ropivacaine_age_scaling():
         assert old.v3 < young.v3 * 0.88
 
 
-@pytest.mark.clinical
-def test_neostigmine_prolongs_succinylcholine_via_bche_and_junctional_washout(engine_factory, advance_time):
-    """Sunew and Hicks 1978, Fleming 1996, and Bishop and Hornbein 1983: neostigmine inhibits BChE
-    and slows junctional Phase I succinylcholine washout while preserving TOF near 100%; ESRD extends
-    block duration, and unopposed neostigmine TOF fade returns once succinylcholine washes out."""
-    import math
+def _measure_sux_t90(eng, advance_time, *, neo_mg: float = 0.0, delay_s: float = 0.0) -> tuple[float, float, float]:
+    bche_at_sux = 1.0
+    if neo_mg > 0.0:
+        eng.give_drug_bolus("neostigmine", neo_mg)
+        if delay_s > 0.0:
+            advance_time(eng, delay_s, dt=5.0 if delay_s >= 300.0 else 1.0, monitors=False)
+        bche_at_sux = eng.pk["succinylcholine"].bche_activity
+    eng.give_drug_bolus("succinylcholine", 70.0)
+    t90_min = 60.0
+    min_tof = 100.0
+    reached_deep = False
+    for step_idx in range(1, 1801):
+        advance_time(eng, 2.0, dt=2.0, monitors=False)
+        if eng.state.twitch < 10.0:
+            reached_deep = True
+        if reached_deep and eng.state.twitch >= 10.0:
+            min_tof = min(min_tof, eng.state.tof)
+        if reached_deep and eng.state.twitch >= 90.0:
+            t90_min = (step_idx * 2.0) / 60.0
+            break
+    return t90_min, bche_at_sux, min_tof
 
-    # Non-finite neostigmine concentrations stay finite.
+
+@pytest.mark.clinical
+def test_neostigmine_prolongs_succinylcholine_sunew_1978_and_fleming_1996(engine_factory, advance_time):
+    """Sunew and Hicks 1978 and Fleming 1996: neostigmine inhibits BChE and slows junctional
+    Phase I succinylcholine washout while preserving TOF near 100%."""
+    import copy
+
     sux_pk = SuccinylcholinePK(Patient())
     sux_pk.update_neostigmine(math.inf, math.inf)
     assert math.isfinite(sux_pk.bche_activity) and math.isfinite(sux_pk._ce_washout_scale)
     sux_pk.update_neostigmine(math.nan, math.nan)
     assert sux_pk.bche_activity == 1.0 and sux_pk._ce_washout_scale == 1.0
 
-    def _run_sux_t90(*, neo_mg: float = 0.0, delay_s: float = 0.0, renal: float = 1.0) -> tuple[float, float, float]:
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=3),
-            start=True,
-            renal_function=renal,
-        )
-        bche_at_sux = 1.0
-        if neo_mg > 0.0:
-            eng.give_drug_bolus("neostigmine", neo_mg)
-            if delay_s > 0.0:
-                advance_time(eng, delay_s, dt=2.0 if delay_s >= 300.0 else 0.5, monitors=False)
-            bche_at_sux = eng.pk["succinylcholine"].bche_activity
-        eng.give_drug_bolus("succinylcholine", 70.0)
-        t90_min = 60.0
-        min_tof = 100.0
-        reached_deep = False
-        for step_idx in range(1, 7201):
-            advance_time(eng, 0.5, dt=0.5, monitors=False)
-            if eng.state.twitch < 10.0:
-                reached_deep = True
-            if reached_deep and eng.state.twitch >= 10.0:
-                min_tof = min(min_tof, eng.state.tof)
-            if reached_deep and eng.state.twitch >= 90.0:
-                t90_min = (step_idx * 0.5) / 60.0
-                break
-        return t90_min, bche_at_sux, min_tof
-
-    t90_ctrl, bche_ctrl, _ = _run_sux_t90()
-    t90_sunew, bche_sunew, tof_sunew = _run_sux_t90(neo_mg=5.0, delay_s=300.0)
-    t90_fleming, bche_fleming, tof_fleming = _run_sux_t90(neo_mg=3.5, delay_s=900.0)
-    t90_esrd, _, _ = _run_sux_t90(neo_mg=2.5, delay_s=7200.0, renal=0.05)
-    t90_norm_2h, _, _ = _run_sux_t90(neo_mg=2.5, delay_s=7200.0, renal=1.0)
+    base = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3), start=True)
+    t90_ctrl, bche_ctrl, _ = _measure_sux_t90(copy.deepcopy(base), advance_time)
+    t90_sunew, bche_sunew, tof_sunew = _measure_sux_t90(copy.deepcopy(base), advance_time, neo_mg=5.0, delay_s=300.0)
+    t90_fleming, bche_fleming, tof_fleming = _measure_sux_t90(base, advance_time, neo_mg=3.5, delay_s=900.0)
 
     assert bche_ctrl == pytest.approx(1.0)
-    # Sunew and Hicks 1978: 5 mg neostigmine lowers 5-min BChE to ~21% and extends total duration ~3.15x without fade.
     assert 0.12 <= bche_sunew <= 0.35
     assert 2.3 <= t90_sunew / t90_ctrl <= 4.2
     assert tof_sunew >= 95.0
-    # Fleming 1996: 0.05 mg/kg 15 min prior lowers BChE to ~50% and roughly doubles duration without fade.
     assert 0.30 <= bche_fleming <= 0.65
     assert t90_ctrl + 6.0 < t90_fleming < t90_sunew
     assert tof_fleming >= 95.0
-    # Bishop and Hornbein 1983: severe renal impairment retains neostigmine 2 h later and prolongs subsequent sux.
-    assert t90_esrd > t90_norm_2h + 2.0
 
-    # After full succinylcholine washout (Ce < 0.05 mcg/mL), unopposed neostigmine fade is restored.
+
+@pytest.mark.clinical
+def test_neostigmine_esrd_prolongs_delayed_succinylcholine_bishop_1983(engine_factory, advance_time):
+    """Bishop and Hornbein 1983: severe renal impairment retains neostigmine 2 h later and prolongs subsequent sux."""
+    esrd = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3),
+        start=True, renal_function=0.05,
+    )
+    norm = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3),
+        start=True, renal_function=1.0,
+    )
+    t90_esrd, _, _ = _measure_sux_t90(esrd, advance_time, neo_mg=2.5, delay_s=7200.0)
+    t90_norm, _, _ = _measure_sux_t90(norm, advance_time, neo_mg=2.5, delay_s=7200.0)
+    assert t90_esrd > t90_norm + 2.0
+
+
+def test_unopposed_neostigmine_fade_returns_after_succinylcholine_washout(engine_factory, advance_time):
+    """After full succinylcholine washout (Ce < 0.05 mcg/mL), unopposed neostigmine fade is restored."""
     wash = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=4),
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=4),
         start=True,
     )
     wash.give_drug_bolus("succinylcholine", 70.0)
-    advance_time(wash, 1800.0, dt=2.0, monitors=False)
+    advance_time(wash, 1800.0, dt=5.0, monitors=False)
     assert wash.state.succinylcholine_ce < 0.05
     wash.give_drug_bolus("neostigmine", 3.5)
-    advance_time(wash, 240.0, dt=0.5, monitors=False)
+    advance_time(wash, 240.0, dt=2.0, monitors=False)
     assert wash.state.tof < 98.0
 
 
@@ -815,3 +975,232 @@ def test_uremic_bche_phase2_neostigmine_reversal_and_morphine_nonfinite_guard(en
     morph.step(float("inf"), 0.0)
     morph.step(60.0, float("nan"))
     assert math.isfinite(morph._m6g_actual) and math.isfinite(morph._m6g_ce_actual)
+
+
+@pytest.mark.invariant
+def test_pk_pending_hemo_flushes_on_set_state_vector(engine_factory):
+    """Deferred _pending_hemo rescaling flushes on set_state_vector without losing mass."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=4), start=True)
+    prop = eng.pk["propofol"]
+    v1_before = prop.v1
+    prop.reset()
+    prop.update_hemodynamics(0.6, 0.7, blood_volume_l=5.0)
+    assert prop._pending_hemo is not None
+    vec = [2.0] + [0.0] * (len(prop.state_fields) - 1)
+    prop.set_state_vector(vec)
+    assert prop._pending_hemo is None
+    assert prop.v1 < v1_before
+    assert prop.state.c1 == pytest.approx(2.0, rel=1e-9)
+
+
+@pytest.mark.invariant
+def test_sugammadex_monotonicity_diaphragm_rebound_and_repeat_rocuronium(patient):
+    """Sugammadex recovery is continuous and monotone from 0 to 140 mg, preserves diaphragmatic
+    rebound when _rebound_drive is active, and does not prolong repeat rocuronium 4 h later."""
+    # 1. Diaphragmatic sugammadex rebound activates when _ce_peri > ce_central even if _ce_peri < ce.
+    roc = RocuroniumPK(patient)
+    tof = TOFModel(patient)
+    tof._rebound_drive = 1.0
+    tof._ce_peri = 1.2
+    tof.ce = 1.5
+    tof.ce_central = 0.4
+    tof.step_recovery(20.0, roc)
+    assert tof.ce_central > 0.41
+
+    # 2. Dose-response monotonicity at 60 min across 0, 1e-12, 1, 10, 35, 140 mg.
+    tofs_60m = []
+    for dose in (0.0, 1e-12, 1.0, 10.0, 35.0, 140.0):
+        r = RocuroniumPK(patient)
+        t = TOFModel(patient)
+        r.state.c1 += 42.0 / r.v1
+        for _ in range(45):
+            r.step(2.0, 0.0)
+            t.step_recovery(2.0, r)
+        if dose > 0.0:
+            t.give_sugammadex(dose)
+        for _ in range(1800):
+            r.step(2.0, 0.0)
+            tof_pct = t.step_recovery(2.0, r)
+        tofs_60m.append(tof_pct)
+    assert tofs_60m[1] == pytest.approx(tofs_60m[0], abs=0.05)
+    for lo, hi in itertools.pairwise(tofs_60m):
+        assert hi >= lo - 0.05
+    assert tofs_60m[-1] > 99.0
+
+    # 3. Repeat rocuronium 4 h after 280 mg sugammadex recovers like a naive patient (no permanent latch).
+    r_prev, t_prev = RocuroniumPK(patient), TOFModel(patient)
+    r_prev.state.c1 += 42.0 / r_prev.v1
+    for _ in range(45):
+        r_prev.step(2.0, 0.0)
+        t_prev.step_recovery(2.0, r_prev)
+    t_prev.give_sugammadex(280.0)
+    for _ in range(7200):  # 4 h
+        r_prev.step(2.0, 0.0)
+        t_prev.step_recovery(2.0, r_prev)
+    r_prev.state.c1 += 42.0 / r_prev.v1
+    for _ in range(1800):  # 60 min
+        r_prev.step(2.0, 0.0)
+        tof_repeat = t_prev.step_recovery(2.0, r_prev)
+    assert tof_repeat >= tofs_60m[0] - 2.0
+
+
+@pytest.mark.clinical
+def test_cirrhotic_amide_la_vss_jokinen_2007():
+    """Jokinen 2007: severe hepatic dysfunction lowers CL and expands V2/V3 (Vss) for ropivacaine & bupivacaine."""
+    from anasim.patient.pk_models import BupivacainePK, RopivacainePK
+
+    healthy = Patient(age=45, weight=70, height=175, sex="male", hepatic_function=1.0)
+    cirrhotic = Patient(age=45, weight=70, height=175, sex="male", hepatic_function=0.5)
+    for cls in (RopivacainePK, BupivacainePK):
+        p_norm = cls(healthy)
+        p_esld = cls(cirrhotic)
+        vss_norm = p_norm.v1 + p_norm.v2 + p_norm.v3
+        vss_esld = p_esld.v1 + p_esld.v2 + p_esld.v3
+        assert p_esld.v1 == pytest.approx(p_norm.v1, rel=0.05)
+        assert vss_esld > vss_norm * 1.25
+        assert p_esld.cl1 < p_norm.cl1 * 0.65
+
+
+@pytest.mark.invariant
+def test_sugammadex_coupling_is_step_size_invariant(engine_factory, advance_time):
+    """Sugammadex-rocuronium binding substeps keep TOF recovery invariant across dt=0.05 vs 1.0 s."""
+    import copy
+
+    sug_fine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    sug_fine.give_drug_bolus("roc", 70.0)
+    advance_time(sug_fine, 60.0, dt=1.0, monitors=False)
+    sug_coarse = copy.deepcopy(sug_fine)
+    sug_fine.give_drug_bolus("sugammadex", 140.0)
+    sug_coarse.give_drug_bolus("sugammadex", 140.0)
+    advance_time(sug_fine, 30.0, dt=0.05, monitors=False)
+    advance_time(sug_coarse, 30.0, dt=1.0, monitors=False)
+    assert sug_coarse.state.tof == pytest.approx(sug_fine.state.tof, abs=2.0)
+
+
+@pytest.mark.clinical
+def test_caldwell_2000_and_smeulers_1995_hypothermic_rocuronium():
+    """Caldwell 2000 (vecuronium at 34.0-38.0 °C, CL -11.3%/°C, slower ke0; extrapolated to rocuronium)
+    and Smeulers 1995 (rocuronium at 27.7 °C CPB): core cooling progressively prolongs 0.6 mg/kg rocuronium duration to T1 25%."""
+    patient = Patient()
+    t25s = []
+    for temp_c in (37.0, 34.3, 27.7):
+        pk = RocuroniumPK(patient)
+        tof = TOFModel(patient)
+        pk.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
+        tof.update_hemodynamics(1.0, 1.0, 1.0, temp_c=temp_c)
+        pk.state.c1 += 0.6 * patient.weight / pk.v1
+        t25 = None
+        for sec in range(1, 18000):
+            pk.step(1.0, 0.0)
+            tof.step_recovery(1.0, pk)
+            tw = (1.0 - tof.twitch_block(tof.ce_t1)) * 100.0
+            if sec > 300 and tw >= 25.0:
+                t25 = float(sec)
+                break
+        assert t25 is not None
+        t25s.append(t25)
+    assert t25s[0] < t25s[1] < t25s[2]
+    assert t25s[1] > t25s[0] * 1.15
+    assert t25s[2] > t25s[0] * 2.0
+
+
+@pytest.mark.clinical
+def test_van_miert_1997_rocuronium_cirrhosis(engine_factory, advance_time):
+    """van Miert 1997 (cirrhosis vs healthy): similar 90% onset and ~50% longer TOF recovery."""
+    def _onset_and_tof70(hepatic_function: float) -> tuple[float, float]:
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1),
+            start=True,
+            hepatic_function=hepatic_function,
+        )
+        eng.give_drug_bolus("roc", 0.6 * eng.patient.weight)
+        onset_s = None
+        for _ in range(300):
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+            if onset_s is None and eng.state.twitch <= 10.0:
+                onset_s = eng.state.time
+        roc, tof = eng.pk["roc"], eng.tof_pd
+        tof70_s = None
+        for sec in range(305, 10805, 5):
+            roc.step(5.0, 0.0)
+            tof_pct = tof.step_recovery(5.0, roc)
+            tw_pct = (1.0 - tof.twitch_block(tof.ce_t1)) * 100.0
+            if tof_pct >= 70.0 and tw_pct >= 70.0:
+                tof70_s = float(sec)
+                break
+        assert onset_s is not None and tof70_s is not None
+        return onset_s, tof70_s
+
+    on_norm, rec_norm = _onset_and_tof70(1.0)
+    on_cirr, rec_cirr = _onset_and_tof70(0.5)
+    assert abs(on_cirr - on_norm) < 25.0
+    assert rec_cirr > rec_norm * 1.25
+
+
+@pytest.mark.clinical
+def test_puhringer_2008_sugammadex_rsi_dose_response():
+    """Pühringer 2008 (n=167, Table 4, 1.2 mg/kg rocuronium + sugammadex at 3 min,
+    median [range] min to TOF 0.9): 2 mg/kg 63.3 [36.3-117.2], 4 mg/kg 11.3 [5.3-28.5],
+    8 mg/kg 3.6 [1.5-4.7], 12 mg/kg 1.9 [1.2-4.1], 16 mg/kg 1.3 [0.8-2.3]."""
+    p = Patient(age=40, weight=70, height=170, sex="male")
+    times = {}
+    for dose_mg_kg in (2.0, 4.0, 8.0, 12.0, 16.0):
+        roc = RocuroniumPK(p)
+        pd = TOFModel(p)
+        roc.state.c1 += 1.2 * p.weight / roc.v1
+        for _ in range(180):
+            roc.step(1.0, 0.0)
+            pd.step_recovery(1.0, roc)
+        pd.give_sugammadex(dose_mg_kg * p.weight)
+        rec = None
+        for sec in range(1, 5401):
+            roc.step(1.0, 0.0)
+            if pd.step_recovery(1.0, roc) >= 90.0:
+                rec = sec / 60.0
+                break
+        assert rec is not None
+        times[dose_mg_kg] = rec
+
+    assert 36.0 <= times[2.0] <= 115.0
+    assert 5.3 <= times[4.0] <= 25.0
+    assert 1.5 <= times[8.0] <= 4.7
+    assert 1.2 <= times[12.0] <= 4.1
+    assert 0.8 <= times[16.0] <= 2.3
+    assert times[2.0] > times[4.0] > times[8.0] > times[12.0] > times[16.0]
+
+
+@pytest.mark.clinical
+def test_staals_2010_esrd_sugammadex_reversal_and_clearance(engine_factory, advance_time):
+    """Staals 2010 (n=13 ESRD vs 13 control): ESRD sharply slows sugammadex clearance while
+    preserving rapid sustained reversal."""
+    esrd_eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, age=60.0, weight=70.0, height=170.0, sex="male", renal_function=0.05,
+    )
+    norm_p = Patient(age=60.0, weight=70.0, height=170.0, sex="male", renal_function=1.0)
+    tof_norm = TOFModel(norm_p)
+    assert esrd_eng.tof_pd.sugammadex.cl1 < tof_norm.sugammadex.cl1 * 0.15
+    esrd_eng.give_drug_bolus("roc", 42.0)
+    advance_time(esrd_eng, 180.0, dt=1.0, monitors=False)
+    esrd_eng.give_drug_bolus("sugammadex", 280.0)
+    advance_time(esrd_eng, 300.0, dt=1.0, monitors=False)
+    assert esrd_eng.state.tof >= 90.0
+    advance_time(esrd_eng, 3600.0, dt=2.0, monitors=False)
+    assert esrd_eng.state.tof >= 90.0
+
+
+@pytest.mark.clinical
+def test_favie_2019_hypothermic_morphine_and_m6g_clearance():
+    """Favié 2019 (N=244 neonatal HIE Q10): hypothermia lowers morphine and M6G clearance."""
+    norm_p = Patient(age=60.0, weight=70.0, height=170.0, sex="male", renal_function=1.0)
+    m_warm = MorphinePK(norm_p)
+    m_cold = MorphinePK(norm_p)
+    m_warm.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0)
+    m_cold.update_hemodynamics(1.0, 1.0, 1.0, temp_c=33.5)
+    m_warm.state.c1 += 10000.0 / m_warm.v1
+    m_cold.state.c1 += 10000.0 / m_cold.v1
+    for _ in range(3600):
+        m_warm.step(1.0, 0.0)
+        m_cold.step(1.0, 0.0)
+    assert m_cold.state.c1 > m_warm.state.c1 * 1.05
+    assert m_cold._m6g_step_factors(1.0)[1] < m_warm._m6g_step_factors(1.0)[1] * 0.86

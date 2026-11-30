@@ -46,21 +46,56 @@ def test_severe_supply_failure_suppresses_responsiveness_bis_and_breathing_until
     assert feedback is not None and feedback.blocked
 
 
-def test_persistent_coma_suppresses_postanoxic_bis_while_preserving_partial_brainstem_drive(awake_engine):
-    """Calibrated to postanoxic EEG and brainstem recovery (Hofmeijer 2015;
-    Jørgensen and Malchow-Møller 1981): 5 min normothermic anoxia causes
-    sustained cortical EEG suppression (low BIS) and unresponsiveness while more
-    ischemia-resistant brainstem respiratory drive can still return; prolonged
-    anoxia (11 min total) suppresses both."""
+def test_postanoxic_recovery_beyond_five_minutes_separates_cortex_brainstem_and_cpr_delay(awake_engine):
+    """Postanoxic cortical impairment stays graded beyond 5 min rather than locking
+    permanent coma (O'Keefe 2025; Astrup 1981; Hofmeijer 2015; Jørgensen and
+    Malchow-Møller 1981): >5 min zero-flow produces acute post-ROSC cortical
+    suppression while brainstem drive returns earlier, gradual cortical recovery
+    remains possible with restored perfusion, earlier effective CPR reduces
+    impairment, and prolonged (~11 min) anoxia suppresses both."""
     brain = awake_engine.cerebral
-    brain.step(CerebralModel.COMA_EXPOSURE_S, 0, 13.5, 98, 40, 7.4)
-    brain.step(600, 90, 13.5, 98, 40, 7.4)
-    _run(awake_engine, 30)
-    assert awake_engine.state.bis < 35 and awake_engine.state.loc > 0.95
-    assert awake_engine.resp.state.effort_rr > 5
+    # 330 s zero-flow at 1 s steps exceeds 300 equivalent anoxic seconds.
+    for _ in range(330):
+        brain.step(1.0, 0, 13.5, 98, 40, 7.4)
+    assert brain.anoxic_s > 300.0
+    assert 0.0 < brain.cortical_injury < 0.85
 
-    brain.step(360.0, 0, 13.5, 98, 40, 7.4)
-    brain.step(600.0, 90, 13.5, 98, 40, 7.4)
+    # Immediately after reperfusion (2 min), cortex stays acutely suppressed while
+    # brainstem respiratory drive recovers ahead of cortical function.
+    for _ in range(120):
+        brain.step(1.0, 90, 13.5, 98, 40, 7.4)
+    early_cortical = brain.cortical_function
+    early_drive = brain.respiratory_drive
+    _run(awake_engine, 30)
+    assert awake_engine.state.bis < 35 and awake_engine.state.loc > 0.75
+    assert awake_engine.resp.state.effort_rr > 5
+    assert early_drive > early_cortical + 0.35
+
+    # Continued perfusion allows further cortical recovery after >5 min arrest.
+    for _ in range(3600):
+        brain.step(1.0, 90, 13.5, 98, 40, 7.4)
+    assert brain.cortical_function > early_cortical + 0.30
+    assert brain.unresponsiveness < 0.60
+    _run(awake_engine, 30)
+    assert awake_engine.state.bis > 50 and awake_engine.state.loc < 0.50
+
+    # Earlier effective CPR reduces anoxic exposure and cortical/brainstem impairment.
+    early_cpr, late_cpr = CerebralModel(13.5), CerebralModel(13.5)
+    for _ in range(180):
+        early_cpr.step(1.0, 0, 13.5, 98, 40, 7.4)
+    for _ in range(240):
+        early_cpr.step(1.0, 45, 13.5, 98, 40, 7.4, flow_ceiling=0.35)
+    for _ in range(420):
+        late_cpr.step(1.0, 0, 13.5, 98, 40, 7.4)
+    assert early_cpr.anoxic_s < late_cpr.anoxic_s
+    assert early_cpr.cortical_injury < late_cpr.cortical_injury - 0.30
+    assert early_cpr.brainstem_injury < late_cpr.brainstem_injury
+
+    # Prolonged (~11 min total) anoxia abolishes both cortical and brainstem function.
+    for _ in range(360):
+        brain.step(1.0, 0, 13.5, 98, 40, 7.4)
+    for _ in range(600):
+        brain.step(1.0, 90, 13.5, 98, 40, 7.4)
     assert brain.cortical_function == 0.0 and brain.respiratory_drive == 0.0
 
 
@@ -311,9 +346,31 @@ def test_non_drug_coma_raises_stimulus_and_extubation_tolerance(engine_factory):
     assert extubation_tolerance(coma) >= 0.94
 
 
-def test_sync_monitor_baselines_seeds_bis_from_cerebral_ischemia(engine_factory):
-    """sync_monitor_baselines initializes BIS cortical function from cerebral ischemia."""
+def test_sync_monitor_baselines_seeds_bis_from_cerebral_dysfunction(engine_factory):
+    """sync_monitor_baselines initializes BIS cortical function from cerebral dysfunction."""
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), age=25)
-    eng.cerebral.ischemia = 0.8
+    eng.cerebral.dysfunction = 0.8
     sync_monitor_baselines(eng)
+    assert eng.cerebral.cortical_function < 0.3
     assert eng.bis.cortical_function == pytest.approx(eng.cerebral.cortical_function, rel=1e-9)
+
+
+def test_late_brief_hypotension_does_not_inherit_resolved_arrest_stunning():
+    """Decaying ischemic_stunning_s prevents a late brief hypotensive dip from triggering prolonged coma."""
+    recovered = CerebralModel(baseline_hb=13.5, baseline_paco2=40.0)
+    naive = CerebralModel(baseline_hb=13.5, baseline_paco2=40.0)
+    # Prior 5-min arrest followed by 60 min of normotensive recovery.
+    for _ in range(300):
+        recovered.step(1.0, 10.0, 13.5, 98.0, 40.0, 7.4)
+    for _ in range(1800):
+        recovered.step(2.0, 85.0, 13.5, 98.0, 40.0, 7.4)
+    assert recovered.dysfunction < 0.05
+    assert recovered.ischemic_stunning_s < 50.0
+    # Brief 20 s hypotensive dip followed by 5 min recovery.
+    for model in (recovered, naive):
+        for _ in range(20):
+            model.step(1.0, 15.0, 13.5, 98.0, 40.0, 7.4)
+        for _ in range(300):
+            model.step(1.0, 85.0, 13.5, 98.0, 40.0, 7.4)
+    assert recovered.dysfunction < 0.02
+    assert recovered.dysfunction == pytest.approx(naive.dysfunction, abs=0.02)

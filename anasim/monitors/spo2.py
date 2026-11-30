@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp
 
 from .cardiac_cycle import CardiacCycleSample
 
@@ -121,37 +121,43 @@ class SpO2Monitor:
         delay_scale: float = 1.0,
     ) -> tuple[float, float]:
         """Return (pleth voltage, displayed saturation %)."""
-        if dt <= 0.0:
-            raise ValueError("SpO2 monitor dt must be greater than zero")
+        if dt <= 0.0 or not math.isfinite(dt):
+            raise ValueError("SpO2 monitor dt must be finite and greater than zero")
 
-        perf = clamp01(perfusion)
-        target = clamp(saturation, 0.0, 100.0)
+        perf = (1.0 if perfusion >= 1.0 else perfusion) if perfusion > 0.0 else 0.0
+        target = 0.0 if saturation <= 0.0 else (100.0 if saturation >= 100.0 else saturation)
         if self._transit is None:
             self._transit = [target, target, target, target]
         if self.display_saturation is None:
             self.display_saturation = target
 
-        if cycle.organized and not cpr_artifact:
+        organized = cycle.organized
+        if organized and not cpr_artifact:
             # Each pulse starts at its upstroke with the beat's stroke volume, and the
             # previous pulse keeps its own timing until then. On the first beat after
             # loss of pulse, wait until peripheral_delay_s before rendering the upstroke.
             delay_s = self.peripheral_delay_s
-            self._beat_pending |= cycle.beat_started
-            if self._beat_rr_s is None or (self._beat_pending and cycle.elapsed_s >= delay_s):
+            elapsed = cycle.elapsed_s
+            if cycle.beat_started:
+                self._beat_pending = True
+            if self._beat_rr_s is None or (self._beat_pending and elapsed >= delay_s):
                 self._beat_amplitude = cycle.stroke_fraction
                 self._beat_perf = perf
                 self._beat_rr_s = cycle.rr_interval_s
                 self._beat_pending = False
-            if not self._has_pulse and cycle.elapsed_s >= delay_s:
+            if not self._has_pulse and elapsed >= delay_s:
                 self._has_pulse = True
 
             if perf <= 0.0 or not self._has_pulse:
                 pleth_voltage = 0.0
             else:
+                beat_rr = self._beat_rr_s
                 if self._beat_pending:
-                    phase = min((self._beat_rr_s - delay_s + cycle.elapsed_s) / self._beat_rr_s, 1.0)
+                    phase = (beat_rr - delay_s + elapsed) / beat_rr
+                    if phase > 1.0:
+                        phase = 1.0
                 else:
-                    phase = ((cycle.elapsed_s - delay_s) / self._beat_rr_s) % 1.0
+                    phase = ((elapsed - delay_s) / beat_rr) % 1.0
                 idx = int(phase * self._template_max_index)
                 pleth_voltage = self._template[idx] * self._beat_perf * self._beat_amplitude
         else:
@@ -164,7 +170,7 @@ class SpO2Monitor:
 
         # Advance lung-to-finger arterial O2 transit while forward perfusion exists;
         # delay lengthens with hypothermia and vasoconstriction (MacLeod 2005) as well as low CO.
-        if cycle.organized and perf > 0.0 and not cpr_artifact:
+        if organized and perf > 0.0 and not cpr_artifact:
             ds = delay_scale if delay_scale > 0.5 else 0.5
             eff_delay = self.transport_delay_s * ds
             if eff_delay > 120.0:

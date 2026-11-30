@@ -81,23 +81,37 @@ def _balance_pow2(arr: np.ndarray, max_sweeps: int = 8) -> tuple[np.ndarray, lis
     for _ in range(max_sweeps):
         converged = True
         for i in range(n):
-            diag_abs = abs(float(b[i, i]))
-            col_sum = float(np.sum(np.abs(b[:, i]))) - diag_abs
-            row_sum = float(np.sum(np.abs(b[i, :]))) - diag_abs
-            if col_sum == 0.0 or row_sum == 0.0:
+            col_sum = float(np.sum(np.abs(b[:i, i])) + np.sum(np.abs(b[i + 1 :, i])))
+            row_sum = float(np.sum(np.abs(b[i, :i])) + np.sum(np.abs(b[i, i + 1 :])))
+            if col_sum == 0.0 or row_sum == 0.0 or not (math.isfinite(col_sum) and math.isfinite(row_sum)):
                 continue
-            k = round(0.5 * math.log2(row_sum / col_sum))
+            k = round(0.5 * (math.log2(row_sum) - math.log2(col_sum)))
             if k == 0:
                 continue
-            new_exp = max(-200, min(200, exps[i] + k))
+            new_exp = max(-510, min(510, exps[i] + k))
             k = new_exp - exps[i]
             if k == 0:
                 continue
             f = math.ldexp(1.0, k)
             inv_f = math.ldexp(1.0, -k)
-            if (col_sum * f + row_sum * inv_f) < 0.95 * (col_sum + row_sum):
-                b[i, :] *= inv_f
-                b[:, i] *= f
+            scaled_sum = col_sum * f + row_sum * inv_f
+            if not math.isfinite(scaled_sum):
+                continue
+            max_col = max(
+                float(np.max(np.abs(b[:i, i]))) if i > 0 else 0.0,
+                float(np.max(np.abs(b[i + 1 :, i]))) if i + 1 < n else 0.0,
+            )
+            max_row = max(
+                float(np.max(np.abs(b[i, :i]))) if i > 0 else 0.0,
+                float(np.max(np.abs(b[i, i + 1 :]))) if i + 1 < n else 0.0,
+            )
+            if not (math.isfinite(max_col * f) and math.isfinite(max_row * inv_f)):
+                continue
+            if scaled_sum < 0.95 * (col_sum + row_sum):
+                b[i, :i] *= inv_f
+                b[i, i + 1 :] *= inv_f
+                b[:i, i] *= f
+                b[i + 1 :, i] *= f
                 exps[i] = new_exp
                 converged = False
         if converged:
@@ -163,7 +177,7 @@ def expm(a: np.ndarray) -> np.ndarray:
         if bal_exps is None:
             return mat
         exp_arr = np.asarray(bal_exps, dtype=np.int64)
-        return mat * np.ldexp(1.0, exp_arr[:, None] - exp_arr[None, :])
+        return np.ldexp(mat, exp_arr[:, None] - exp_arr[None, :])
 
     if work_norm1 == 0.0:
         return _unbalance(eye * scale_factor)

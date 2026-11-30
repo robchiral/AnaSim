@@ -27,6 +27,7 @@ _DEOXY_AMINO_RATIO = 10.0**(7.32 - 6.1)
 _OXY_CARBAMINO_RATIO = 10.0**(6.1 - 5.46)
 _DEOXY_CARBAMINO_RATIO = 10.0**(6.1 - 4.80)
 _RBC_PH_GRADIENT = 0.77 * _LN_10  # d(rbc pH)/d(plasma pH) times ln 10 (Rees Eq. 24r).
+_HERMITE_TABLE = get_hermite_table()
 
 
 def plasma_bicarbonate(ph: float, pco2: float) -> float:
@@ -301,11 +302,10 @@ class BloodChemistry:
         pb = self.plasma_buffers
         if pb is not None:
             if pb.cellular_mmol_l == 0.0 and 5.0 <= ph < 10.0:
-                table = get_hermite_table()
                 scaled = (ph - 5.0) * 250.0
                 idx = int(scaled)
                 t = scaled - idx
-                a0, a1, a2, a3, p0, p1, p2, p3 = table[idx]
+                a0, a1, a2, a3, p0, p1, p2, p3 = _HERMITE_TABLE[idx]
                 alb = ((a3 * t + a2) * t + a1) * t + a0
                 alb_ph = ((3.0 * a3 * t + 2.0 * a2) * t + a1) * 250.0
                 pi = ((p3 * t + p2) * t + p1) * t + p0

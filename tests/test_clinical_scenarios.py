@@ -772,7 +772,7 @@ def test_propofol_remifentanil_respiratory_depression_and_bag_mask_rescue(awake_
 @pytest.mark.clinical
 def test_ongoing_surgery_keeps_tiva_pressure_raised(engine_factory, advance_time):
     """VitalDB TIVA (validation/vitaldb/results/vitaldb_tiva.md): in untreated
-    patients, MAP rose 11.0 mmHg (95% CI 9.4-12.8, n=182) from the 10 minutes
+    patients, MAP rose 11.0 mmHg (95% CI 9.5 to 12.7, n=182) from the 10 minutes
     before incision to surgery and stayed raised. Typical values: age 55,
     pre-induction MAP 101 and HR 74, propofol and remifentanil near 4.
     """

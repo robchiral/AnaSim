@@ -1,14 +1,16 @@
-"""Cerebral oxygen failure, persistent coma, and reversible CO2 narcosis.
+"""Cerebral oxygen failure, postanoxic impairment, and reversible CO2 narcosis.
 
 Pressure below the autoregulatory range and low arterial oxygen content reduce
 supply. Electrical function ramps down from 60% to complete failure at 35% of
 normal supply. Severe injury accumulates below 20% supply (primate focal-ischemia
 thresholds in Astrup 1981; slower when more supply remains in Jones 1981), with
-slow penumbral injury modeled between 20% and 42%. Oxygen stores delay failure: after circulatory
-arrest, it starts at about 4 s and the EEG is flat at about 11 s (de Vries
-1998, 11 +/- 2 s to isoelectric EEG). Brief arrest allows electrical recovery,
-whereas prolonged anoxia causes graded permanent cortical and brainstem injury
-alongside permanent coma after 5 equivalent anoxic minutes.
+slow penumbral injury modeled between 20% and 42%. Oxygen stores delay failure:
+after circulatory arrest, it starts at about 4 s and the EEG is flat at about
+11 s (de Vries 1998, 11 +/- 2 s to isoelectric EEG). Brief arrest allows rapid
+electrical recovery, whereas prolonged anoxia causes graded postanoxic cortical
+and brainstem impairment across 4-10 equivalent anoxic minutes with slowed acute
+post-ROSC cortical recovery while partial recovery remains possible beyond 5 min
+(Astrup 1981; Jørgensen and Malchow-Møller 1981; Hofmeijer 2015; O'Keefe 2025).
 """
 
 import math
@@ -18,13 +20,23 @@ from anasim.physiology.blood_gas_math import temperature_pco2_scale
 
 
 class CerebralModel:
-    # Time without supply after which coma persists, a teaching threshold.
-    # Supply of 10-42% counts partially (severe below 20%, slower penumbral injury 20-42%).
-    COMA_EXPOSURE_S = 300.0
+    # Graded postanoxic cortical and caudal brainstem impairment thresholds
+    # (equivalent normothermic anoxic seconds). Supply of 10-42% counts partially
+    # (severe below 20%, slower penumbral accumulation 20-42%). Cortical injury
+    # rises across 4-10 equivalent anoxic minutes (Astrup 1981; Hofmeijer 2015)
+    # so partial recovery remains possible beyond 5 min (O'Keefe 2025).
     CORTICAL_INJURY_ONSET_S = 245.0
-    CORTICAL_INJURY_SPAN_S = 55.0
+    CORTICAL_INJURY_SPAN_S = 355.0  # Reaches saturation at 600 equivalent anoxic s (~10 min)
+    CORTICAL_INJURY_CURVE = 1.6  # Concave onset so cortex impairs faster than brainstem early
     BRAINSTEM_INJURY_ONSET_S = 300.0
     BRAINSTEM_INJURY_SPAN_S = 300.0
+    # Acute post-ischemic stunning recovery time constants (simulator calibration):
+    # brief arrest recovers over ~30 s, whereas >4 min anoxia slows early cortical
+    # awakening over minutes to ~30 min while brainstem drive returns earlier
+    # (Jørgensen and Malchow-Møller 1981; Hofmeijer 2015).
+    DYSFUNCTION_RECOVERY_BASE_TAU_S = 30.0
+    DYSFUNCTION_RECOVERY_MAX_TAU_S = 1800.0
+    DYSFUNCTION_STUNNING_SPAN_S = 150.0
     TISSUE_OXYGEN_TAU_S = 6.0
     # CSF bicarbonate adapts over 4-12 h of sustained PaCO2 change (Brian 1998);
     # tau = 6 h is a model time constant.
@@ -51,6 +63,7 @@ class CerebralModel:
         self._electrical_oxygen = 1.0  # Lagged cortical electrical O2 (cannot drop faster than zero-flow arrest)
         self.dysfunction = 0.0
         self.anoxic_s = 0.0
+        self.ischemic_stunning_s = 0.0
         self.cortical_injury = 0.0
         self.brainstem_injury = 0.0
         self.co2_narcosis = 0.0
@@ -74,7 +87,6 @@ class CerebralModel:
         anesthetic_depth: float = 0.0,
         metabolic_stress: float = 0.0,
         volatile_luxury: float = 0.0,
-        ph_stat: bool = False,
         glucose_mg_dl: float = 90.0,
     ) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
@@ -160,21 +172,46 @@ class CerebralModel:
             # Prolonged low-flow CPR (20-42% supply) slowly accumulates penumbral injury
             # while still permitting short resuscitation without permanent deficit.
             penumbra_anoxia = 0.18 * (clamp01((0.42 - self.tissue_oxygen) / 0.22) ** 1.5)
-            self.anoxic_s += dt * ischemic_rate * max(severe_anoxia, penumbra_anoxia)
+            anoxic_inc = dt * ischemic_rate * max(severe_anoxia, penumbra_anoxia)
+            self.anoxic_s += anoxic_inc
+            self.ischemic_stunning_s = min(
+                self.CORTICAL_INJURY_ONSET_S + self.DYSFUNCTION_STUNNING_SPAN_S,
+                self.ischemic_stunning_s + anoxic_inc,
+            )
             # Beyond ~4 min of global anoxia (the electrical-to-circulatory boundary in
-            # Weisfeldt and Becker 2002), cortical suppression (Hofmeijer 2015;
-            # Jørgensen and Malchow-Møller 1981) precedes caudal brainstem failure.
+            # Weisfeldt and Becker 2002), cortical impairment rises across 4-10 min
+            # (Astrup 1981; Hofmeijer 2015; Jørgensen and Malchow-Møller 1981) ahead of
+            # caudal brainstem failure, leaving partial recovery possible beyond 5 min
+            # (O'Keefe 2025).
+            cort_frac = clamp01((self.anoxic_s - self.CORTICAL_INJURY_ONSET_S) / self.CORTICAL_INJURY_SPAN_S)
             self.cortical_injury = max(
                 self.cortical_injury,
-                clamp01((self.anoxic_s - self.CORTICAL_INJURY_ONSET_S) / self.CORTICAL_INJURY_SPAN_S),
+                1.0 - (1.0 - cort_frac) ** self.CORTICAL_INJURY_CURVE,
             )
             self.brainstem_injury = max(
                 self.brainstem_injury,
                 clamp01((self.anoxic_s - self.BRAINSTEM_INJURY_ONSET_S) / self.BRAINSTEM_INJURY_SPAN_S),
             )
         if target != self.dysfunction:
-            tau = 3.0 if target > self.dysfunction else 30.0
+            if target > self.dysfunction:
+                tau = 3.0
+            else:
+                stunning = clamp01(
+                    (self.ischemic_stunning_s - self.CORTICAL_INJURY_ONSET_S) / self.DYSFUNCTION_STUNNING_SPAN_S
+                )
+                tau = (
+                    self.DYSFUNCTION_RECOVERY_BASE_TAU_S
+                    + (self.DYSFUNCTION_RECOVERY_MAX_TAU_S - self.DYSFUNCTION_RECOVERY_BASE_TAU_S) * stunning
+                )
             self.dysfunction += (target - self.dysfunction) * -math.expm1(-dt / tau)
+        if self.tissue_oxygen >= 0.42 and target < 0.5 and self.ischemic_stunning_s > 0.0:
+            # Decay acute post-ischemic stunning once cortical electrical function recovers
+            # so a brief later hypotensive dip does not inherit an old arrest's coma lag.
+            decay_weight = (1.0 - self.dysfunction) ** 2
+            if decay_weight > 0.0:
+                self.ischemic_stunning_s *= math.exp(-dt * decay_weight / 900.0)
+                if self.ischemic_stunning_s < 1e-6:
+                    self.ischemic_stunning_s = 0.0
         # Acute hypercapnia impairs response more with acidemia; compensated
         # retention does so only above 100 mmHg. Gating pH by PaCO2 keeps
         # metabolic acidosis from causing narcosis. Evaluate on in-vivo PaCO2/pH
@@ -265,9 +302,7 @@ class CerebralModel:
 
     @property
     def unresponsiveness(self) -> float:
-        """Loss of response from oxygen failure, postanoxic injury, CO2 narcosis, or severe hypoglycemia."""
-        if self.anoxic_s >= self.COMA_EXPOSURE_S:
-            return 1.0
+        """Loss of response from oxygen failure, postanoxic impairment, CO2 narcosis, or severe hypoglycemia."""
         return 1.0 - (
             (1.0 - self.dysfunction)
             * (1.0 - self.cortical_injury)

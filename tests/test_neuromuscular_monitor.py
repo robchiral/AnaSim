@@ -129,7 +129,7 @@ def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
     nmb.measure(70.0)
 
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    engine.give_drug_bolus("rocuronium", 45.0)
+    engine.give_drug_bolus("rocuronium", 35.0)
     advance_time(engine, 120.0, dt=2.0)
     engine.nmb.set_mode("ptc", engine.state.time)
     advance_time(engine, 65.0, dt=1.0)

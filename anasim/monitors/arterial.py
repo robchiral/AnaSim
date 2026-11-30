@@ -184,39 +184,6 @@ class ArterialWaveformRenderer:
             mean=clamp(area, 1e-6, 1.0 - 1e-6),
         )
 
-    def _shape_value(self, phase: float, diastolic_decay: float) -> float:
-        shape = self._shape
-        phase = phase % 1.0
-        if phase <= shape.peak_phase:
-            u = phase / shape.peak_phase
-            return _quintic_smoothstep(u)
-        if phase <= shape.notch_phase:
-            u = (phase - shape.peak_phase) / (shape.notch_phase - shape.peak_phase)
-            return 1.0 + (shape.notch_height - 1.0) * _quintic_smoothstep(u)
-        if phase <= shape.dicrotic_phase:
-            u = (phase - shape.notch_phase) / (shape.dicrotic_phase - shape.notch_phase)
-            return shape.notch_height + (
-                shape.dicrotic_height - shape.notch_height
-            ) * _quintic_smoothstep(u)
-
-        return shape.dicrotic_height * diastolic_decay
-
-    def _diastolic_decay(self, phase: float) -> float:
-        """Diastolic pressure above the beat's end value, from 1 at the dicrotic peak to 0."""
-        shape = self._shape
-        phase = phase % 1.0
-        if phase <= shape.dicrotic_phase:
-            return 1.0
-        u = (phase - shape.dicrotic_phase) / (1.0 - shape.dicrotic_phase)
-        cfg = self.config
-        raw = (
-            cfg.diastolic_fast_weight * math.exp(-cfg.diastolic_fast_rate * u)
-            + (1.0 - cfg.diastolic_fast_weight) * math.exp(-cfg.diastolic_slow_rate * u)
-        )
-        end_value = self._diastolic_end
-        normalized = (raw - end_value) / (1.0 - end_value)
-        return clamp(normalized, 0.0, 1.0)
-
     def compliance_at(self, mean_pressure: float) -> float:
         """Arterial compliance (mL/mmHg) at a mean pressure."""
         cfg = self.config
@@ -486,12 +453,7 @@ class ArterialWaveformRenderer:
             pressure = self._waveform_pressure(sample)
 
         self._pressure = pressure
-        return ArterialPressureSample(
-            pressure=pressure,
-            systolic=self._systolic,
-            diastolic=self._diastolic,
-            mean=self._mean_pressure,
-        )
+        return ArterialPressureSample(pressure, self._systolic, self._diastolic, self._mean_pressure)
 
     def step_compressions(self, sample: CardiacCycleSample, systolic: float, diastolic: float) -> ArterialPressureSample:
         """Render a compression pulse over the relaxation pressure between compressions."""
@@ -640,30 +602,22 @@ class ArterialLineMonitor:
         self._initialized = True
         return self.reading
 
-    def _pulse_timeout(self, cycle: CardiacCycleSample) -> float:
-        if not cycle.organized or self._pulsatile_rr_s <= 0.0:
-            return NO_PULSE_TIMEOUT_S
-        return min(MAX_PULSE_TIMEOUT_S, max(NO_PULSE_TIMEOUT_S, self._pulsatile_rr_s + _PULSE_ALLOWANCE_S))
-
-    def _record_slice(self, step_integral: float, dt: float) -> None:
-        self._slice_integral += step_integral
-        self._slice_duration += dt
-        if self._slice_duration >= _MAP_SLICE_S - 1e-12:
-            window_s = self._nonpulsatile_window_s
-            slices = self._window_slices
-            si = self._slice_integral
-            sd = self._slice_duration
-            slices.append((si, sd))
-            total_dur = self._window_duration + sd
-            total_int = self._window_integral + si
-            self._slice_integral = 0.0
-            self._slice_duration = 0.0
-            while len(slices) > 1 and total_dur - slices[0][1] >= window_s - 1e-9:
-                old_i, old_d = slices.popleft()
-                total_int -= old_i
-                total_dur -= old_d
-            self._window_duration = total_dur
-            self._window_integral = total_int
+    def _flush_slice(self) -> None:
+        window_s = self._nonpulsatile_window_s
+        slices = self._window_slices
+        si = self._slice_integral
+        sd = self._slice_duration
+        slices.append((si, sd))
+        total_dur = self._window_duration + sd
+        total_int = self._window_integral + si
+        self._slice_integral = 0.0
+        self._slice_duration = 0.0
+        while len(slices) > 1 and total_dur - slices[0][1] >= window_s - 1e-9:
+            old_i, old_d = slices.popleft()
+            total_int -= old_i
+            total_dur -= old_d
+        self._window_duration = total_dur
+        self._window_integral = total_int
 
     def _continuous_map(self, fallback: float) -> float:
         window_s = self._nonpulsatile_window_s
@@ -759,19 +713,32 @@ class ArterialLineMonitor:
         sample: ArterialPressureSample,
     ) -> None:
         """Advance the filter and beat numerics without building a reading."""
-        if dt <= 0.0:
-            raise ValueError("arterial line dt must be greater than zero")
+        if dt <= 0.0 or not math.isfinite(dt):
+            raise ValueError("arterial line dt must be finite and greater than zero")
         if not self._initialized:
             raise RuntimeError("arterial line must be seeded before stepping")
 
-        a00, a01, b0, a10, a11, b1 = self._coefficients(dt)
+        if (
+            dt == self._last_dt
+            and self.natural_frequency_hz == self._last_freq
+            and self.damping_ratio == self._last_damp
+        ):
+            a00, a01, b0, a10, a11, b1 = self._last_coeffs
+        else:
+            a00, a01, b0, a10, a11, b1 = self._coefficients(dt)
         previous, velocity = self._pressure, self._velocity
-        self._pressure = a00 * previous + a01 * velocity + b0 * sample.pressure
-        self._velocity = a10 * previous + a11 * velocity + b1 * sample.pressure
-        pressure = max(0.0, self._pressure)
+        sp = sample.pressure
+        p_raw = a00 * previous + a01 * velocity + b0 * sp
+        self._pressure = p_raw
+        self._velocity = a10 * previous + a11 * velocity + b1 * sp
+        pressure = p_raw if p_raw > 0.0 else 0.0
 
-        step_integral = 0.5 * (self._previous_pressure + pressure) * dt
-        self._record_slice(step_integral, dt)
+        prev_p = self._previous_pressure
+        step_integral = 0.5 * (prev_p + pressure) * dt
+        self._slice_integral += step_integral
+        self._slice_duration += dt
+        if self._slice_duration >= _MAP_SLICE_S - 1e-12:
+            self._flush_slice()
         self._since_last_pulse_s += dt
 
         if not cycle.organized:
@@ -781,7 +748,7 @@ class ArterialLineMonitor:
         else:
             if cycle.beat_started:
                 self._complete_beat(cycle.rr_interval_s)
-                self._reset_beat(self._previous_pressure)
+                self._reset_beat(prev_p)
             self._beat_integral += step_integral
             self._beat_duration += dt
             if pressure < self._running_min:
@@ -796,7 +763,7 @@ class ArterialLineMonitor:
                     self._since_last_pulse_s = 0.0
                     self._pulsatile_rr_s = cycle.rr_interval_s
             elif (
-                math.isnan(self._latest_sbp)
+                self._latest_sbp != self._latest_sbp
                 and self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG
                 and pressure <= self._upstroke_sbp - min(MIN_PULSE_PRESSURE_MMHG, 0.25 * self._best_upstroke)
             ):
@@ -807,11 +774,17 @@ class ArterialLineMonitor:
                 self._latest_dbp = self._running_min
                 self._latest_map = self._beat_integral / self._beat_duration
 
-        timeout_s = (
-            min(MAX_PULSE_TIMEOUT_S, max(NO_PULSE_TIMEOUT_S, self._pulsatile_rr_s + _PULSE_ALLOWANCE_S))
-            if (cycle.organized and self._pulsatile_rr_s > 0.0)
-            else NO_PULSE_TIMEOUT_S
-        )
+        pulsatile_rr = self._pulsatile_rr_s
+        if cycle.organized and pulsatile_rr > 0.0:
+            t_cand = pulsatile_rr + _PULSE_ALLOWANCE_S
+            if t_cand < NO_PULSE_TIMEOUT_S:
+                timeout_s = NO_PULSE_TIMEOUT_S
+            elif t_cand > MAX_PULSE_TIMEOUT_S:
+                timeout_s = MAX_PULSE_TIMEOUT_S
+            else:
+                timeout_s = t_cand
+        else:
+            timeout_s = NO_PULSE_TIMEOUT_S
         if self._since_last_pulse_s >= timeout_s:
             self._recent_beats.clear()
             self._beats_duration = 0.0
@@ -824,7 +797,7 @@ class ArterialLineMonitor:
             self._latest_sbp = math.nan
             self._latest_dbp = math.nan
 
-        if math.isnan(self._latest_sbp):
+        if self._latest_sbp != self._latest_sbp:
             self._latest_map = self._continuous_map(pressure)
 
         self._previous_pressure = pressure

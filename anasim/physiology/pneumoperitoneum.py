@@ -2,10 +2,12 @@
 
 Calibrated to invasive human laparoscopy hemodynamics (Joris 1993, 14 mmHg CO2
 pneumoperitoneum: MAP +35%, SVR +65%, PVR +90%, CI -20%, RAP +6 mmHg, plateau
-Paw +6-7 cmH2O), respiratory mechanics (Fahy 1995), intraperitoneal CO2
-absorption kinetics (Tan 1992; Mullett 1993: ~30% VCO2 rise plateauing over
-15-20 min with gradual washout after desufflation), and paired VitalDB
-laparoscopic vs open supine cohorts.
+Paw +6-7 cmH2O), additive chest-wall elastance mechanics (Fahy 1995; Sprung
+2002; Loring 2014: +9.2 cmH2O/L chest-wall elastance at 15 mmHg IAP and PEEP 7
+without changing lung elastance), intraperitoneal CO2 absorption kinetics (Tan
+1992; Mullett 1993: ~30% VCO2 rise plateauing over 15-20 min with gradual
+washout after desufflation), and paired VitalDB laparoscopic vs open supine
+cohorts.
 """
 
 from __future__ import annotations
@@ -84,8 +86,20 @@ class PneumoperitoneumModel:
 
     @property
     def chest_wall_stiffness_add(self) -> float:
-        """Additional chest-wall/diaphragmatic elastance ratio from abdominal pressurization."""
+        """Equivalent chest-wall elastance ratio for a reference lean adult (PBW 60 kg, BMI 23)."""
         return 0.42 * self._iap_norm
+
+    @property
+    def chest_wall_elastance_add_cmh2o_l(self) -> float:
+        """Additive diaphragmatic/chest-wall elastance (cmH2O/L at 60 kg PBW; Loring 2014).
+
+        Loring 2014 (Table 1, PEEP 7 cmH2O) measured +9.2 cmH2O/L Ecw at 15 mmHg IAP
+        with unchanged lung elastance, avoiding multiplicative inflation in obesity
+        (Fahy 1995; Sprung 2002).
+        """
+        if self.iap_mmhg <= 1e-6:
+            return 0.0
+        return 9.2 * (self.iap_mmhg / 15.0)
 
     @property
     def alveolar_deadspace(self) -> float:
@@ -118,9 +132,9 @@ class PneumoperitoneumModel:
         self._adaptation = 0.0
         self._co2_load_fraction = 0.0
 
-    def step(self, dt: float, *, circulation: float = 1.0) -> None:
+    def step(self, dt: float, *, circulation: float = 1.0, brainstem_viability: float = 1.0) -> None:
         """Advance insufflation pressure, humoral SVR surge, and peritoneal CO2 absorption."""
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         target = self.target_iap_mmhg if self.active else 0.0
         if target != self.iap_mmhg:
@@ -138,11 +152,16 @@ class PneumoperitoneumModel:
         ):
             return
         circ = clamp01(circulation)
+        viability = clamp01(brainstem_viability)
         iap_norm = self._iap_norm
+        # Neurohumoral AVP and catecholamine release during pneumoperitoneum requires
+        # intact hypothalamic/brainstem visceral-afferent pathways (Joris 1998; Melville 1985),
+        # while mechanical abdominal compression persists independently.
+        humoral_target = iap_norm * viability
         if circ > 0.0:
-            h_tau = HUMORAL_ON_TAU_S if iap_norm > self._humoral_tone else HUMORAL_OFF_TAU_S
-            self._humoral_tone += (iap_norm - self._humoral_tone) * -math.expm1(-dt * circ / h_tau)
-            if iap_norm == 0.0 and self._humoral_tone < 1e-4:
+            h_tau = HUMORAL_ON_TAU_S if humoral_target > self._humoral_tone else HUMORAL_OFF_TAU_S
+            self._humoral_tone += (humoral_target - self._humoral_tone) * -math.expm1(-dt * circ / h_tau)
+            if humoral_target == 0.0 and self._humoral_tone < 1e-4:
                 self._humoral_tone = 0.0
 
             adapt_target = clamp01(iap_norm)

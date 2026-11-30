@@ -29,6 +29,7 @@ from anasim.core.monitors import display_tenths, refresh_instant_alarms
 from anasim.core.projection import (
     assisted_positive_pressure,
     circuit_connected,
+    displayed_rr,
     ventilator_active,
 )
 from anasim.core.recorder import RecordingError
@@ -532,24 +533,28 @@ class WebSession:
         return base
 
     def _next_step_dt(self, base: float, cap: float) -> float:
-        """Choose a step that is a multiple of base without crossing trend or case-event boundaries."""
+        """Choose a step that is a multiple of base without crossing trend, event, or recording boundaries."""
         if cap <= base + 1e-12:
             return base
         limit = min(cap, self._accumulator + 1e-12)
         engine = self.engine
         now = engine.state.time
         to_trend = self._next_trend_time - now
-        if to_trend > base - 1e-12:
-            limit = min(limit, to_trend + 1e-12)
+        if to_trend > 1e-12:
+            limit = min(limit, max(base, to_trend) + 1e-12)
         if self.case_run is not None:
             for event in self.case_run.scenario.events:
                 if event.id not in self.case_run.fired:
                     to_event = (self.case_run.started_at + event.at) - now
-                    if to_event > base - 1e-12:
-                        limit = min(limit, to_event + 1e-12)
+                    if to_event > 1e-12:
+                        limit = min(limit, max(base, to_event) + 1e-12)
         recorder = engine.recorder
-        if recorder is not None and recorder.is_recording and recorder.sample_interval_sec >= base:
-            limit = min(limit, recorder.sample_interval_sec + 1e-12)
+        if recorder is not None and recorder.is_recording:
+            next_sample = recorder._next_sample_time
+            if next_sample is not None:
+                limit = min(limit, max(base, next_sample - now) + 1e-12)
+            else:
+                limit = min(limit, base + 1e-12)
         steps = max(1, math.floor(limit / base))
         return round(steps * base, 12)
 
@@ -719,9 +724,9 @@ class WebSession:
             "nibp_age": None if nibp_ts is None else _num(max(0.0, s.time - nibp_ts), 0),
             "nibp_failed": s.nibp_measurement_failed,
             "etco2": _num(s.display_etco2, 1) if s.etco2_signal_valid else None,
-            "rr": _num(s.rr, 1),
-            # Without an airway, respiratory rate comes from chest impedance.
-            "rr_source": "co2" if connected else "impedance",
+            # Without valid airway capnography, respiratory rate comes from thoracic impedance.
+            "rr": _num(displayed_rr(engine), 1),
+            "rr_source": "co2" if s.etco2_signal_valid else "impedance",
             "bis": _num(s.display_bis, 1),
             "temp": _num(display_tenths(s.temp_c), 1),
             "fluid_in": _num(s.fluid_in_ml, 1),
@@ -771,34 +776,13 @@ class WebSession:
         self._collect_loop(samples)
         isfinite = math.isfinite
         rnd = round
-        ecg: list[float | None] = []
-        pleth: list[float | None] = []
-        co2: list[float | None] = []
-        art: list[float | None] = []
-        paw: list[float | None] = []
-        flow: list[float | None] = []
-        a_ecg, a_pleth, a_co2 = ecg.append, pleth.append, co2.append
-        a_art, a_paw, a_flow = art.append, paw.append, flow.append
-        for s in samples:
-            v = s.ecg_voltage
-            a_ecg(rnd(v, 4) if isfinite(v) else None)
-            v = s.pleth_voltage
-            a_pleth(rnd(v, 4) if isfinite(v) else None)
-            v = s.capno_co2
-            a_co2(rnd(v, 2) if isfinite(v) else None)
-            v = s.art_pressure
-            a_art(rnd(v, 2) if isfinite(v) else None)
-            v = s.paw
-            a_paw(rnd(v, 2) if isfinite(v) else None)
-            v = s.flow
-            a_flow(rnd(v, 1) if isfinite(v) else None)
         return {
-            "ecg": ecg,
-            "pleth": pleth,
-            "co2": co2,
-            "art": art,
-            "paw": paw,
-            "flow": flow,
+            "ecg": [rnd(v, 4) if isfinite(v) else None for v in (s.ecg_voltage for s in samples)],
+            "pleth": [rnd(v, 4) if isfinite(v) else None for v in (s.pleth_voltage for s in samples)],
+            "co2": [rnd(v, 2) if isfinite(v) else None for v in (s.capno_co2 for s in samples)],
+            "art": [rnd(v, 2) if isfinite(v) else None for v in (s.art_pressure for s in samples)],
+            "paw": [rnd(v, 2) if isfinite(v) else None for v in (s.paw for s in samples)],
+            "flow": [rnd(v, 1) if isfinite(v) else None for v in (s.flow for s in samples)],
         }
 
     def _reset_loop(self) -> None:
@@ -1548,6 +1532,8 @@ class WebSession:
         if active and self.engine.vent.is_on:
             self.engine.set_vent_power(False)
         self.engine.set_bag_mask_ventilation(active)
+        if not active:
+            self._reset_loop()
         return self._assistance_result(assisted)
 
     def _cmd_bag_settings(self, rr: float, tv: float, p_max: float | None = None):
@@ -1572,11 +1558,13 @@ class WebSession:
         if on and self.engine.bag_mask_active:
             self.engine.set_bag_mask_ventilation(False)
         self.engine.set_vent_power(on)
+        if not on:
+            self._reset_loop()
         return self._assistance_result(assisted)
 
     def _assistance_result(self, was_assisted: bool):
         """Check apnea when the last source of assisted ventilation stops."""
-        if self.engine.airway_crisis.esophageal_intubation:
+        if not circuit_connected(self.engine) or self.engine.airway_crisis.esophageal_intubation:
             return self._clinical_result(None)
         stopped = was_assisted and not assisted_positive_pressure(self.engine)
         return self._clinical_result(check_ventilation_withdrawal(self.engine) if stopped else None)
@@ -2108,6 +2096,8 @@ class WebSession:
         active = _require_bool("active", active)
         rate = domain.bounded_number("hemorrhage rate", rate_ml_min, 0.0, 5000.0, unit="mL/min")
         if active:
+            if rate <= 0.0:
+                raise ValueError("hemorrhage rate must be greater than 0 mL/min when active")
             self.engine.start_hemorrhage(rate)
         else:
             self.engine.stop_hemorrhage()
@@ -2137,6 +2127,7 @@ class WebSession:
             self.engine.arm_esophageal_intubation(_require_bool("armed", armed))
         else:
             self.engine.set_esophageal_intubation(active)
+            self._reset_loop()
 
     def _cmd_pneumothorax(self, active: bool, severity: float = 1.0):
         active = _require_bool("active", active)

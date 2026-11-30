@@ -29,6 +29,7 @@ def test_figge_albumin_phosphate_charge_and_analytic_derivatives():
     assert PlasmaBuffers(42.0, 1.0).contents(7.4)[0] == pytest.approx(13.55, abs=0.1)
 
 
+@pytest.mark.clinical
 def test_saline_and_ringers_follow_scheingraber_loading_protocol(engine_factory, advance_time):
     """Scheingraber 1999, with ventilation adjusted to keep PaCO2 near 40.
 
@@ -215,6 +216,7 @@ def test_calcium_binding_follows_ph_and_citrate_and_deficits_persist():
     assert fluids.ionized_calcium(7.4) < baseline
 
 
+@pytest.mark.clinical
 def test_calcium_chloride_peaks_and_halves_as_in_parturients():
     """Ansari 2025: 1 g CaCl2 over 10 min after cesarean delivery raised ionized
     calcium by 0.39 mmol/L (0.38-0.42) at the end of infusion. Half the rise
@@ -264,6 +266,7 @@ def test_same_packed_cell_unit_carries_same_base_into_different_recipients(engin
     assert gains[0] == pytest.approx(gains[1], abs=1e-10)
 
 
+@pytest.mark.invariant
 def test_saline_loading_and_bleeding_preserve_carbon_and_charge(engine_factory):
     engine = engine_factory()
     model = engine.resp
@@ -304,17 +307,17 @@ def test_calcium_inotropy_citrate_hypotension_hyperkalemia_and_starling_refill(e
     hyperk = copy.deepcopy(ca)
     co0, sv0, svr0 = ca.state.co, ca.state.sv, ca.state.svr
     ca.give_calcium_chloride(500.0)
-    advance_time(ca, 60.0, dt=1.0)
+    advance_time(ca, 60.0, dt=1.0, monitors=False)
     assert ca.state.co > 1.09 * co0 and ca.state.sv > 1.12 * sv0
     assert ca.state.svr <= 1.02 * svr0
 
     base_map = citrate.state.map
     citrate.hemo.fluids.citrate_mmol = 3.5 * citrate.hemo.fluids.citrate_volume_l
-    advance_time(citrate, 60.0, dt=1.0)
+    advance_time(citrate, 60.0, dt=1.0, monitors=False)
     hypoca_map = citrate.state.map
     assert citrate.state.ionized_calcium < 0.75 and hypoca_map < 0.75 * base_map
     citrate.give_calcium_chloride(1500.0)
-    advance_time(citrate, 60.0, dt=1.0)
+    advance_time(citrate, 60.0, dt=1.0, monitors=False)
     assert citrate.state.ionized_calcium > 1.10 and citrate.state.map > hypoca_map + 20.0
 
     hyperk.hemo.fluids.amounts["potassium"] = 7.4 * hyperk.hemo.fluids.ecf_l
@@ -322,7 +325,7 @@ def test_calcium_inotropy_citrate_hypotension_hyperkalemia_and_starling_refill(e
     slowed_hr = hyperk.state.hr
     assert hyperk.hemo.hyperkalemia_block > 0.25
     hyperk.give_calcium_chloride(2000.0)
-    advance_time(hyperk, 30.0, dt=1.0)
+    advance_time(hyperk, 30.0, dt=1.0, monitors=False)
     assert hyperk.hemo.hyperkalemia_block < 0.05 and hyperk.state.hr > slowed_hr + 8.0
 
     bleed = HemodynamicModel(ca.patient, replace(ca.hemo.config, uop_ml_kg_hr=0.0))
@@ -374,15 +377,16 @@ def test_rapid_saline_resuscitation_lowers_ph_monotonically(engine_factory, adva
     saline.hemo.add_volume(2000.0, label="saline")
     saline.step(1.0)
     ph_step1 = saline.state.ph
-    advance_time(saline, 60.0, dt=1.0)
+    advance_time(saline, 60.0, dt=1.0, monitors=False)
     assert saline.state.ph <= ph_step1 <= ph_0
 
     bleed.hemo.add_volume(-2200.0)
     bleed.hemo.add_volume(2500.0, label="saline")
-    advance_time(bleed, 60.0, dt=1.0)
+    advance_time(bleed, 60.0, dt=1.0, monitors=False)
     assert math.isfinite(bleed.state.ph) and 7.05 < bleed.state.ph < ph_0
 
 
+@pytest.mark.invariant
 def test_lipid_partition_donor_prbc_oxygen_and_zero_flow_crystalloid_kinetics(
     engine_factory, advance_time
 ):
@@ -398,7 +402,7 @@ def test_lipid_partition_donor_prbc_oxygen_and_zero_flow_crystalloid_kinetics(
     na_0 = lipid.state.sodium
     lipid.give_lipid_emulsion(105.0)
     lipid.set_lipid_infusion(17.5)
-    advance_time(lipid, 180.0, dt=2.0)
+    advance_time(lipid, 180.0, dt=2.0, monitors=False)
     assert lipid.state.sodium == pytest.approx(na_0, abs=0.7)
     assert lipid.hemo.total_third_space_ml < 30.0
 
@@ -425,6 +429,7 @@ def test_lipid_partition_donor_prbc_oxygen_and_zero_flow_crystalloid_kinetics(
     assert ck.central_ml == 0.0 and ck.interstitial_ml == pytest.approx(500.0)
 
 
+@pytest.mark.clinical
 def test_citrate_clearance_and_massive_transfusion_calcium_and_acid_base_rebound(engine_factory, advance_time):
     """Kramer 2003 & Kahn 1979: hepatic impairment slows citrate clearance (~48% of control),
     and during normovolemic massive transfusion ionized calcium reaches its nadir at peak
@@ -482,6 +487,7 @@ def test_citrate_clearance_and_massive_transfusion_calcium_and_acid_base_rebound
     assert engine.state.base_excess > peak_be + 0.6
 
 
+@pytest.mark.clinical
 def test_intraoperative_crystalloid_loading_matches_ewaldsson_hahn_dilution_and_urine():
     """Ewaldsson and Hahn 2005: 25 mL/kg acetated Ringer's over 30 min under isoflurane or propofol
     (replayed with balanced crystalloid and sevoflurane/propofol) expands plasma ~30% at 30 min
@@ -737,16 +743,16 @@ def test_labetalol_blunts_epinephrine_hypokalemia_and_lactate(engine_factory, ad
     blocked = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
 
     blocked.give_drug_bolus("labetalol", 40.0)
-    advance_time(ctrl, 60.0, dt=1.0)
-    advance_time(blocked, 60.0, dt=1.0)
+    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(blocked, 60.0, dt=1.0, monitors=False)
 
     k0_ctrl, lac0_ctrl = ctrl.state.potassium, ctrl.state.lactate
     k0_blk, lac0_blk = blocked.state.potassium, blocked.state.lactate
 
     ctrl.set_drug_rate("epi", 10.0)
     blocked.set_drug_rate("epi", 10.0)
-    advance_time(ctrl, 600.0, dt=2.0)
-    advance_time(blocked, 600.0, dt=2.0)
+    advance_time(ctrl, 600.0, dt=2.0, monitors=False)
+    advance_time(blocked, 600.0, dt=2.0, monitors=False)
 
     ctrl_k_drop = k0_ctrl - ctrl.state.potassium
     blk_k_drop = k0_blk - blocked.state.potassium
@@ -762,9 +768,8 @@ def test_labetalol_blunts_epinephrine_hypokalemia_and_lactate(engine_factory, ad
 def test_lactated_ringers_oxidation_preserves_paco2_vs_saline(engine_factory, advance_time):
     """Exogenous lactate oxidation adds metabolic CO2 rather than scavenging endogenous CO2."""
     lr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    ns = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    for eng in (lr, ns):
-        eng.fluid_infusion_rate_ml_min = 40.0
+    lr.fluid_infusion_rate_ml_min = 40.0
+    ns = copy.deepcopy(lr)
     lr.give_fluid(3000.0)
     ns.give_saline(3000.0)
     advance_time(lr, 5400.0, dt=5.0, monitors=False)
@@ -772,20 +777,19 @@ def test_lactated_ringers_oxidation_preserves_paco2_vs_saline(engine_factory, ad
     assert lr.state.pa_co2 > ns.state.pa_co2 + 0.3
 
 
+@pytest.mark.clinical
 def test_volume_expansion_drives_natriuresis_while_hyponatremia_suppresses_it(engine_factory, advance_time):
     """Crystalloid volume expansion increases urinary sodium excretion (Reid 2003; Chowdhury 2012),
     while hyponatremia (Na < 138 mEq/L) suppresses natriuresis to excrete dilute free water."""
     rest = engine_factory(
         config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
     )
-    expanded = engine_factory(
-        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True,
-    )
+    expanded = copy.deepcopy(rest)
     na0_rest = rest.hemo.fluids.amounts["sodium"]
     na0_exp = expanded.hemo.fluids.amounts["sodium"]
     expanded.give_fluid(2000.0)
-    advance_time(rest, 10800.0, dt=5.0, monitors=False)
-    advance_time(expanded, 10800.0, dt=5.0, monitors=False)
+    advance_time(rest, 10800.0, dt=10.0, monitors=False)
+    advance_time(expanded, 10800.0, dt=10.0, monitors=False)
     na_excr_rest = na0_rest - rest.hemo.fluids.amounts["sodium"]
     na_excr_exp = na0_exp + 2.0 * 130.0 - expanded.hemo.fluids.amounts["sodium"]
     assert na_excr_exp > na_excr_rest + 35.0
@@ -804,14 +808,15 @@ def test_volume_expansion_drives_natriuresis_while_hyponatremia_suppresses_it(en
     assert na_lost / 0.5 < 45.0  # Dilute free-water urine (< 45 mEq/L Na)
 
 
-def test_succinylcholine_potassium_efflux_peaks_within_five_minutes(engine_factory):
+@pytest.mark.clinical
+def test_succinylcholine_potassium_efflux_peaks_within_five_minutes(engine_factory, advance_time):
     """Succinylcholine produces a potassium rise peaking in 2-5 min (typically ~0.5 mEq/L in Martyn and Richtsfeld 2006; bounded to +0.3 to +0.85 mEq/L here)."""
     sux = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     k0 = sux.state.potassium
     sux.give_drug_bolus("succinylcholine", 105.0)
     peak_k, peak_t = k0, 0.0
     for _ in range(210):
-        sux.step(2.0)
+        advance_time(sux, 2.0, dt=2.0, monitors=False)
         if sux.state.potassium > peak_k:
             peak_k, peak_t = sux.state.potassium, sux.state.time
     assert 0.30 < peak_k - k0 < 0.85
@@ -835,6 +840,7 @@ def test_lactic_acidosis_potassium_and_lean_mass_pool_scaling(engine_factory, ad
     assert obese.hemo.fluids.citrate_volume_l < lean.hemo.fluids.citrate_volume_l * 2.3
 
 
+@pytest.mark.clinical
 def test_prbc_storage_age_and_plasma_blood_product_citrate_loads(engine_factory, advance_time):
     """Rabcuka 2025 / Bennett-Guerrero 2007: older stored PRBCs (42 d vs 2 d) deliver higher K+
     and lactate, lower pH/BE, and deplete 2,3-DPG to left-shift hemoglobin P50.
@@ -973,13 +979,9 @@ def test_severe_acidemia_blunts_co_and_catecholamines_while_vasopressin_remains_
 
 
 @pytest.mark.clinical
-def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_factory, advance_time):
-    """Davies 2011, Weinberg 2015/2018, and Hadimioglu 2008: Plasma-Lyte produces
-    rapid extrahepatic+hepatic acetate clearance, slower renal gluconate excretion with weak Ca2+
-    binding, and chloride/BE stability vs 0.9% saline while conserving Stewart strong-ion charge
-    across co-administered MgSO4, saline dilution, and hemorrhage."""
-    # 1. Davies 2011 / Weinberg 2018: 2 L Plasma-Lyte CPB prime -> acetate clears rapidly by 60 min,
-    # gluconate persists (t1/2 ~2 h), and ionized Ca2+ dips mildly before recovering.
+def test_plasmalyte_cpb_prime_acetate_gluconate_davies_2011(engine_factory, advance_time):
+    """Davies 2011 / Weinberg 2018: 2 L Plasma-Lyte CPB prime clears acetate rapidly by 60 min
+    while gluconate persists (t1/2 ~2 h) with a mild reversible ionized Ca2+ dip."""
     cpb = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=2),
         start=True,
@@ -998,8 +1000,11 @@ def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_f
     assert 1.0 <= cpb.state.gluconate < gl_2m * 0.70
     assert cpb.state.ionized_calcium > ica_2m + 0.02
 
-    # 2. Hadimioglu 2008 (renal impairment / transplant) and Weinberg 2015 (hepatic impairment): Plasma-Lyte avoids saline
-    # hyperchloremic acidosis and LR lactate rise; extrahepatic acetate clearance works in cirrhosis.
+
+@pytest.mark.clinical
+def test_plasmalyte_vs_saline_and_lr_hadimioglu_2008_weinberg_2015(engine_factory, advance_time):
+    """Hadimioglu 2008 and Weinberg 2015: Plasma-Lyte avoids saline hyperchloremic acidosis and
+    LR lactate rise in renal impairment, and extrahepatic acetate clearance works in cirrhosis."""
     esrd_base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=2.0, maintenance_fluid_ml_hr=0.0, rng_seed=5),
         start=True,
@@ -1030,7 +1035,10 @@ def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_f
     advance_time(cirr, 1800.0, dt=5.0, monitors=False)
     assert cirr.state.acetate < 0.4
 
-    # 3. Exact Stewart strong-ion conservation across MgSO4 + saline dilution + Plasma-Lyte + hemorrhage.
+
+@pytest.mark.invariant
+def test_stewart_strong_ion_charge_conservation_across_mgso4_and_fluids():
+    """Exact Stewart strong-ion conservation across MgSO4, saline dilution, Plasma-Lyte, and hemorrhage."""
     def _charge_residual(fb: FluidBalance) -> float:
         mg_net = fb.amounts["magnesium"] + fb.magnesium_peripheral_mmol - fb._mgso4_ecf_mmol - fb._mgso4_peri_mmol
         return (
@@ -1074,3 +1082,32 @@ def test_plasmalyte_acetate_gluconate_kinetics_and_stewart_conservation(engine_f
         )
     assert fb_bleed.amounts["chloride"] == pytest.approx(cl_before, abs=1e-6)
 
+
+@pytest.mark.invariant
+def test_transfusion_o2_conservation_and_storage_age_rbc_base_deficit(engine_factory, advance_time):
+    """Saline dilution preserves total vascular O2 mass, PRBC infusion adds only stored-blood O2,
+    and donor RBC base deficit scales with storage age."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=2),
+        start=True, baseline_hb=10.0,
+    )
+    t = eng.resp.gas_transport
+    # 1. Pure crystalloid dilution conserves total blood O2 (volumes * oxygen concentration) exactly.
+    o2_total_0 = t.blood_amount(t.oxygen)
+    eng.hemo.add_volume(1000.0, hematocrit=0.0, label="saline")
+    eng.resp.update_fluid_balance(
+        eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume, circulation=1.0,
+    )
+    assert t.blood_amount(t.oxygen) == pytest.approx(o2_total_0, abs=1e-6)
+    # 2. PRBC infusion adds donor stored-blood O2 (~60% SO2 at Hct 55% -> ~0.148 L/L PRBC).
+    o2_total_1 = t.blood_amount(t.oxygen)
+    eng.hemo.add_volume(1000.0, hematocrit=0.55, label="blood", storage_days=21.0)
+    eng.resp.update_fluid_balance(
+        eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume, circulation=1.0,
+    )
+    added_o2 = t.blood_amount(t.oxygen) - o2_total_1
+    assert added_o2 == pytest.approx(0.148, abs=0.015)
+
+    _, base_fresh = eng.hemo.fluids._donor_rbc_state_for(7.15, 45.0, 5.0)
+    _, base_old = eng.hemo.fluids._donor_rbc_state_for(6.55, 110.0, 40.0)
+    assert base_old < base_fresh - 5.0

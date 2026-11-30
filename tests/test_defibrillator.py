@@ -133,10 +133,10 @@ def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, monkeypatch
     assert engine.defibrillator.status(engine.state.time) == "idle"
 
 
-def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(engine_factory):
+def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(engine_factory, advance_time):
     engine = engine_factory(start=True)
     engine.charge_defibrillator()
-    engine.step(CHARGE_TIME_S - 0.5)
+    advance_time(engine, CHARGE_TIME_S - 0.5, dt=0.5)
     assert engine.defibrillate() == ShockResult.NOT_READY
     assert not engine.actions.since_case(ACTION_SHOCK)
     engine.step(0.5)
@@ -145,7 +145,7 @@ def test_pending_sync_can_be_cancelled_and_does_not_fire_on_vf_or_compressions(e
     engine.step(1)
     assert not engine.actions.since_case(ACTION_SHOCK)
     engine.charge_defibrillator()
-    engine.step(CHARGE_TIME_S)
+    advance_time(engine, CHARGE_TIME_S, dt=0.5)
     assert engine.defibrillate(synchronized=True) == ShockResult.PENDING
     engine.set_rhythm("VFIB")
     engine.set_chest_compressions(True)

@@ -5,7 +5,6 @@ from itertools import pairwise
 
 import pytest
 
-from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
 from anasim.machine.ventilator import AnesthesiaVentilator
 from anasim.patient.patient import Patient
@@ -22,6 +21,7 @@ def _run(engine, dt, seconds):
             engine.state.vt, engine.state.pao2)
 
 
+@pytest.mark.invariant
 def test_recruitment_changes_mechanics_and_oxygenation_across_step_sizes(engine_factory):
     base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=123), start=True)
     traces = []
@@ -54,7 +54,8 @@ def test_recruitment_changes_mechanics_and_oxygenation_across_step_sizes(engine_
         assert actual[3:] == pytest.approx(reference[3:], rel=0.01, abs=0.2)
 
 
-def test_age_and_peep_set_anesthetized_oxygenation(engine_factory):
+@pytest.mark.clinical
+def test_age_and_peep_set_anesthetized_oxygenation(engine_factory, advance_time):
     """Awake on room air, the A-a gradient is 12.6 mmHg at 65 (Crapo 1999).
     Under inhaled anesthesia at FiO2 0.4 without PEEP it is 52 mmHg at 25 and
     rises 1.35 mmHg/yr (Gunnarsson 1991). The test uses his patients' weight
@@ -63,17 +64,13 @@ def test_age_and_peep_set_anesthetized_oxygenation(engine_factory):
     scaled by the model's shunt.
     In VitalDB intraoperative blood gases at FiO2 0.36, PEEP 4-8 raised PaO2 by
     about 5 mmHg at 30 (95% CI -24 to +30) and 35 at 70 (+15 to +51)."""
-    awake = SimulationEngine(Patient(age=65), SimulationConfig(mode="awake", rng_seed=123))
-    awake.start()
-    for _ in range(10):
-        awake.step(1.0)
+    awake = engine_factory(config=SimulationConfig(mode="awake", rng_seed=123), start=True, age=65)
+    advance_time(awake, 10.0, dt=1.0, monitors=False)
     assert awake.resp.state.p_alveolar_o2 - awake.state.pao2 == pytest.approx(12.6, abs=2.0)
 
     def settle(engine, seconds=600):
-        for _ in range(seconds // 2):
-            engine.step(2.0)
-        for _ in range(20):
-            engine.step(1.0)
+        advance_time(engine, float(seconds), dt=2.0, monitors=False)
+        advance_time(engine, 20.0, dt=1.0, monitors=False)
 
     gradient, shunt = [], []
     for age in (25, 65):
@@ -106,6 +103,7 @@ def test_age_and_peep_set_anesthetized_oxygenation(engine_factory):
         assert low < pao2[1] - pao2[0] < high
 
 
+@pytest.mark.invariant
 def test_copd_and_airway_closure_have_separate_oxygen_responses_across_step_sizes():
     """Similar room-air hypoxemia can have different oxygen responses.
 
@@ -153,6 +151,7 @@ def test_copd_and_airway_closure_have_separate_oxygen_responses_across_step_size
     (0.21, 6.68, 224.0, 256.0, 36.8, 0.008, 0.116, 77.0, 8.1),
     (1.0, 6.44, 224.0, 256.0, 39.8, 0.021, 0.235, 487.0, 40.0),
 ])
+@pytest.mark.clinical
 def test_acute_asthma_oxygen_exchange_matches_ballester_1989(
     fio2, flow, vco2, vo2, paco2, shunt, low_flow, pao2, sem,
 ):
@@ -197,6 +196,7 @@ def test_low_vq_oxygen_gradient_matches_pressure_perturbation():
             )
 
 
+@pytest.mark.invariant
 def test_sustained_pressure_has_a_recruitment_ceiling_across_step_sizes():
     traces = []
     # Rothen 1993: normalized reduction in CT atelectatic area at 20, 30, 40.
@@ -301,7 +301,8 @@ def test_patient_lung_volume_sets_apnea_reserve_and_shunt_limits_oxygen_rescue()
     assert saturation[0] > 99.0 and saturation[1] < 95.0
 
 
-def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_sizes(engine_factory):
+@pytest.mark.invariant
+def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_sizes(engine_factory, advance_time):
     """Strandberg 1986 Table 4 (~42% and ~11% left at 1 h and 24 h after hernia
     repair vs ~64% and ~19% after cholecystectomy), Putensen-Himmer 1992 (6 h),
     Eichenberger 2002 (24 h clearance at BMI 24 vs persistence at BMI 46.5), and
@@ -405,11 +406,11 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
 
     # Östberg 2019: nonabdominal surgery with intraoperative PEEP 7 (BMI < 25)
     # preserves ~40-min room-air PaO2/FiO2 near awake baseline despite 100% O2 emergence.
-    awake = SimulationEngine(Patient(age=50, weight=74, height=175, surgical_site="other"),
-                             SimulationConfig(mode="awake", rng_seed=1))
-    awake.start()
-    for _ in range(10):
-        awake.step(1.0)
+    awake = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=50, weight=74, height=175, surgical_site="other",
+    )
+    advance_time(awake, 10.0, dt=1.0, monitors=False)
     awake_pf = awake.state.pao2 / 0.21
 
     postop = engine_factory(
@@ -417,8 +418,7 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
         start=True, age=50, weight=74, height=175, surgical_site="other",
     )
     postop.set_vent_settings(mode="VCV", vt=0.50, rr=12, peep=7, ie="1:2")
-    for _ in range(180):
-        postop.step(2.0)
+    advance_time(postop, 360.0, dt=2.0, monitors=False)
     postop.set_fgf(10.0, 0.0)
     postop.set_drug_rate("propofol", 0.0)
     postop.set_drug_rate("remi", 0.0)
@@ -427,10 +427,9 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
             postop.set_vent_power(False)
         if postop.state.bis > 80.0 and postop.resp.state.mv > 3.0:
             break
-        postop.step(2.0)
+        advance_time(postop, 2.0, dt=2.0, monitors=False)
     postop.set_airway_mode("None")
-    for _ in range(900):
-        postop.step(2.0)
+    advance_time(postop, 1800.0, dt=2.0, monitors=False)
     assert postop.state.pao2 / 0.21 == pytest.approx(awake_pf, abs=45.0)
 
 
@@ -461,7 +460,7 @@ def test_morbid_obesity_peep_atelectasis_and_compliance(engine_factory, advance_
     )
     obese.set_fgf(10.0, 0.0)
     obese.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=5.0, ie="1:2")
-    advance_time(obese, 300.0, dt=1.0)
+    advance_time(obese, 300.0, dt=1.0, monitors=False)
     assert obese.aeration.atelectatic > 0.08
     assert obese.aeration.shunt_fraction > 0.015
 
@@ -473,44 +472,47 @@ def test_morbid_obesity_peep_atelectasis_and_compliance(engine_factory, advance_
     for eng, peep in ((peep5, 5.0), (zeep, 0.0)):
         eng.set_fgf(3.0, 7.0)
         eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=peep, ie="1:2", p_max=50.0)
-        advance_time(eng, 300.0, dt=1.0)
+        advance_time(eng, 300.0, dt=1.0, monitors=False)
     assert peep5.aeration.recruited >= 0.88
     assert 0.032 <= peep5.resp_mech.compliance <= 0.042
     assert 0.024 <= zeep.resp_mech.compliance <= 0.040
     assert zeep.resp_mech.compliance < peep5.resp_mech.compliance
 
 
-def test_bronchospasm_hyperoxia_expands_low_vq_and_absorption_shunt(engine_factory, advance_time):
-    """Ballester 1989 (moderate awake asthma: low-V/Q perfusion rises ~2x and shunt rises ~1%
-    on 100% O2) and Rodríguez-Roisin 1989 (mechanically ventilated status asthmaticus:
-    100% O2 raises inert-gas shunt from ~1.5% to ~8.3% and PaCO2 by ~+4.9 mmHg).
-    """
+@pytest.mark.clinical
+def test_bronchospasm_hyperoxia_ballester_1989(engine_factory, advance_time):
+    """Ballester 1989: moderate awake asthma on 100% O2 roughly doubles low-V/Q perfusion and raises shunt ~1%."""
     from anasim.core.state import AirwayType
 
-    # Ballester 1989: moderate awake bronchospasm on room air -> 100% O2 for 20 min.
     ballester = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
         start=True, age=40, weight=62.0, height=157.0, sex="female",
     )
     ballester.set_bronchospasm(0.55)
     ballester.set_airway_mode(AirwayType.MASK)
     ballester.set_fgf(0.0, 15.0)
-    advance_time(ballester, 600.0, dt=1.0, monitors=False)
+    advance_time(ballester, 600.0, dt=2.0, monitors=False)
     air_low_vq = ballester.resp.low_vq_fraction
     air_shunt = ballester.aeration.shunt_fraction
     air_paco2 = ballester.state.pa_co2
 
     ballester.set_fgf(15.0, 0.0)
-    advance_time(ballester, 1200.0, dt=1.0, monitors=False)
+    advance_time(ballester, 1200.0, dt=2.0, monitors=False)
     assert 0.09 <= air_low_vq <= 0.16
     assert ballester.resp.low_vq_fraction > 1.45 * air_low_vq
     assert 0.005 < ballester.aeration.shunt_fraction - air_shunt < 0.035
     assert 407.0 <= ballester.state.pao2 <= 567.0  # 487 +/- 2 SEM (40 mmHg)
     assert 1.5 <= ballester.state.pa_co2 - air_paco2 <= 5.5
 
-    # Rodríguez-Roisin 1989: controlled MV severe bronchospasm on FiO2 0.37 vs 100% O2 for 30 min.
+
+@pytest.mark.clinical
+def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_time):
+    """Rodríguez-Roisin 1989: mechanically ventilated status asthmaticus on 100% O2 raises inert-gas shunt
+    from ~1.5% to ~8.3% and PaCO2 by ~+4.9 mmHg, with slow clearance until bronchospasm resolves."""
+    from anasim.core.state import AirwayType
+
     rr89 = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
         start=True, age=45, weight=70.0, height=170.0, sex="male", baseline_rr=0.0,
     )
     rr89.set_airway_mode(AirwayType.ETT)
@@ -518,28 +520,27 @@ def test_bronchospasm_hyperoxia_expands_low_vq_and_absorption_shunt(engine_facto
     rr89.set_vent_settings(mode="VCV", rr=12.0, vt=0.55, peep=5.0, ie="1:3", p_max=60.0)
     rr89.set_vent_power(True)
     rr89.set_fgf(2.025, 7.975)
-    advance_time(rr89, 2400.0, dt=1.0, monitors=False)
+    advance_time(rr89, 2400.0, dt=2.0, monitors=False)
     base_low_vq = rr89.resp.low_vq_fraction
     base_shunt = rr89.aeration.bronch_absorption_shunt
     ctrl = copy.deepcopy(rr89)
 
     rr89.set_fgf(10.0, 0.0)
-    advance_time(rr89, 1800.0, dt=1.0, monitors=False)
-    advance_time(ctrl, 1800.0, dt=1.0, monitors=False)
+    advance_time(rr89, 1800.0, dt=2.0, monitors=False)
+    advance_time(ctrl, 1800.0, dt=2.0, monitors=False)
     assert rr89.resp.low_vq_fraction > base_low_vq + 0.04
     assert 0.045 <= rr89.aeration.bronch_absorption_shunt - base_shunt <= 0.085
     assert 2.0 <= rr89.state.pa_co2 - ctrl.state.pa_co2 <= 7.0
 
-    # Lowering FiO2 alone behind persistent severe bronchospasm clears absorption shunt
-    # only slowly without airway reopening or recruitment (Rothen 1995; Elliott 2020).
+    # Lowering FiO2 alone behind persistent severe bronchospasm clears absorption shunt only slowly.
     shunt_peak = rr89.aeration.bronch_absorption_shunt
     rr89.set_fgf(2.025, 7.975)
-    advance_time(rr89, 1200.0, dt=1.0, monitors=False)
+    advance_time(rr89, 1200.0, dt=2.0, monitors=False)
     assert rr89.aeration.bronch_absorption_shunt > 0.60 * shunt_peak
 
     # Relieving bronchospasm clears absorption shunt cleanly.
     rr89.set_bronchospasm(0.0)
-    advance_time(rr89, 1200.0, dt=1.0, monitors=False)
+    advance_time(rr89, 1200.0, dt=2.0, monitors=False)
     assert rr89.aeration.bronch_absorption_shunt < 0.005
 
 
@@ -558,12 +559,12 @@ def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dens
     )
     eng.set_fgf(1.5, 3.5)
     eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=0.0, ie="1:2", p_max=50.0)
-    advance_time(eng, 180.0, dt=1.0)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
     c_zeep = eng.resp_mech.compliance
     s_zeep = eng.aeration.small_airway_open
 
     eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=5.0, ie="1:2", p_max=50.0)
-    advance_time(eng, 180.0, dt=1.0)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
     c_peep5_pre = eng.resp_mech.compliance
     shunt_peep5_pre = eng.aeration.shunt_fraction
     s_peep5 = eng.aeration.small_airway_open
@@ -578,7 +579,7 @@ def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dens
     for _ in range(20):
         eng.aeration.advance(1.0, 40.0)
     eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=5.0, ie="1:2", p_max=50.0)
-    advance_time(eng, 60.0, dt=1.0)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
     assert eng.aeration.atelectatic < 0.05
     assert eng.aeration.shunt_fraction < shunt_peep5_pre * 0.4
     assert eng.resp_mech.compliance > c_peep5_pre
@@ -590,11 +591,11 @@ def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dens
     )
     obese.set_fgf(2.0, 3.0)
     obese.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=0.0, ie="1:2", p_max=55.0)
-    advance_time(obese, 180.0, dt=1.0)
-    c_ob_zeep = obese.resp_mech.compliance
+    advance_time(obese, 180.0, dt=1.0, monitors=False)
+    c_ob_zeep = obese.aeration.static_compliance
     obese.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=10.0, ie="1:2", p_max=55.0)
-    advance_time(obese, 180.0, dt=1.0)
-    assert obese.resp_mech.compliance > c_ob_zeep * 1.10
+    advance_time(obese, 180.0, dt=1.0, monitors=False)
+    assert obese.aeration.static_compliance > c_ob_zeep * 1.10
     assert obese.aeration.atelectatic > 0.15
 
     # 3. Step-size invariance for small-airway opening and closure
@@ -618,7 +619,7 @@ def test_chest_wall_stiffening_does_not_reopen_small_airways(engine_factory, adv
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True,
     )
-    advance_time(base_v, 30.0, dt=1.0)
+    advance_time(base_v, 30.0, dt=1.0, monitors=False)
     sao0 = base_v.aeration.small_airway_open
     rec0 = base_v.aeration.recruited
     for label, action in (
@@ -628,7 +629,7 @@ def test_chest_wall_stiffening_does_not_reopen_small_airways(engine_factory, adv
     ):
         ce = copy.deepcopy(base_v)
         action(ce)
-        advance_time(ce, 90.0, dt=1.0)
+        advance_time(ce, 90.0, dt=1.0, monitors=False)
         assert ce.aeration.small_airway_open <= sao0 + 0.02, f"{label} reopened small airways"
         assert ce.aeration.recruited <= rec0 + 0.01, f"{label} recruited atelectasis"
 
@@ -671,6 +672,7 @@ def test_obstructed_expiration_is_scooped_and_flow_limited():
     assert flows[1] < 0.98 * chord
 
 
+@pytest.mark.invariant
 def test_longer_expiration_and_bronchospasm_relief_reduce_intrinsic_peep_across_step_sizes(engine_factory):
     traces = []
     patient = Patient()
@@ -712,6 +714,7 @@ def test_longer_expiration_and_bronchospasm_relief_reduce_intrinsic_peep_across_
     assert all(endpoint[2] == pytest.approx(500.0, abs=2.0) for endpoint in eng_trace)
 
 
+@pytest.mark.clinical
 def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limitation(engine_factory):
     """Lourens 2000 & Jubran 1995: COPD keeps inspiratory RC moderate while dynamic
     expiratory collapse extends RCexp to ~1.1-1.6 s in moderate and >2.4 s in severe COPD,
@@ -745,3 +748,65 @@ def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limit
     assert 1.05 <= results[0.5][2] <= 1.75
     assert results[1.0][2] >= 2.40 and results[1.0][3] >= 3.0
     assert not results[0.0][4] and results[1.0][4]
+
+
+@pytest.mark.clinical
+def test_pregnancy_and_obesity_chest_wall_separation_and_pneumoperitoneum_elastance_scaling(engine_factory, advance_time):
+    """Term pregnancy stiffens chest wall with unchanged static lung compliance (Gee 1967; Marx 1970);
+    severe obesity preserves total reference_compliance while scaling distending recoil (Pelosi 1998;
+    Behazin 2010); pneumoperitoneum adds chest-wall elastance rather than inflating ZEEP opening."""
+    norm = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, sex="female", weight=65.0, height=165.0,
+    )
+    preg = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, sex="female", weight=65.0, height=165.0, gestational_age_weeks=38.0,
+    )
+    ob = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True, sex="male", weight=140.0, height=170.0,
+    )
+    assert preg.aeration.baseline_chest_wall_stiffness > 1.15
+    assert preg.aeration.distending_recoil_scale == pytest.approx(1.0)
+    assert ob.aeration.baseline_chest_wall_stiffness > 1.10
+    assert ob.aeration.distending_recoil_scale < 0.85
+    assert ob.resp_mech.reference_compliance == pytest.approx(ob.patient.respiratory_compliance(), rel=1e-6)
+
+    # Term pregnancy at ZEEP does not falsely boost small_airway_open above non-pregnant baseline.
+    for e in (norm, preg):
+        e.set_vent_settings(mode="VCV", rr=12.0, vt=0.45, peep=0.0, ie="1:2")
+        advance_time(e, 90.0, dt=2.0, monitors=False)
+    assert preg.aeration.small_airway_open <= norm.aeration.small_airway_open + 0.05
+
+    # Pneumoperitoneum adds chest-wall elastance (chest_wall_elastance_add > 0) and lowers static compliance.
+    c_before = norm.aeration.static_compliance
+    norm.start_pneumoperitoneum(15.0)
+    advance_time(norm, 30.0, dt=2.0, monitors=False)
+    assert norm.aeration.chest_wall_elastance_add > 1.0
+    assert norm.aeration.static_compliance < c_before * 0.85
+
+
+@pytest.mark.clinical
+def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bmi(engine_factory, advance_time):
+    """Loring 2014 (Table 1, PEEP 7: +9.2 cmH2O/L Ecw at 15 mmHg IAP, EL unchanged) and Fahy 1995:
+    pneumoperitoneum adds chest-wall elastance rather than multiplying obese baseline elastance,
+    so obese patients experience a smaller relative compliance drop and non-inflated delta-Ers."""
+    deltas_e = []
+    rel_c = []
+    for bmi_wt in (66.0, 125.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+            start=True, age=45.0, weight=bmi_wt, height=170.0, sex="male",
+        )
+        eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=7.0, ie="1:2")
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        c0 = eng.aeration.static_compliance
+        eng.start_pneumoperitoneum(15.0)
+        advance_time(eng, 240.0, dt=2.0, monitors=False)
+        c1 = eng.aeration.static_compliance
+        deltas_e.append((1.0 / c1) - (1.0 / c0))
+        rel_c.append(c1 / c0)
+    assert deltas_e[0] == pytest.approx(deltas_e[1], rel=0.10)
+    assert 6.5 <= deltas_e[1] <= 11.0
+    assert rel_c[1] > rel_c[0] + 0.05

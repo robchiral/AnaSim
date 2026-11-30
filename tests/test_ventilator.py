@@ -678,6 +678,7 @@ def test_plateau_compliance_scales_with_lung_size_and_bmi(engine_factory):
     assert plateau_compliance(height=170, weight=90) < typical < plateau_compliance(height=190, weight=80)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["VCV", "PCV", "PSV", "CPAP"])
 def test_peep_changes_preserve_gas_volume_and_breath_timing_across_step_sizes(mode):
     endpoints = []
@@ -791,6 +792,7 @@ def test_sensitive_trigger_catches_first_effort_within_the_same_step(mode):
         assert endpoint == pytest.approx(endpoints[0], abs=1e-10)
 
 
+@pytest.mark.invariant
 def test_bag_pressure_limit_caps_manual_breaths_across_step_sizes():
     endpoints = []
     for dt in (0.01, 0.1, 1.0):
@@ -1192,6 +1194,7 @@ def test_manual_bag_squeeze_caps_ti_and_synchronizes_with_spontaneous_breathing(
     assert 350.0 < spont.state.vt < 650.0
 
 
+@pytest.mark.invariant
 def test_manual_single_breath_timing_and_step_size_invariance(engine_factory, advance_time):
     """deliver_manual_breath delivers one pressurized breath without repeating, and repeated
     10 s manual breaths yield RR ~6.0 and dt-invariant MV across dt=0.2 vs 1.0 s."""
@@ -1384,3 +1387,92 @@ def test_simv_vc_low_rate_transitions_smoothly_without_peepi_cliff(engine_factor
             ptp_total += simv.vent.muscle_pressure_area
         ptps[rr] = ptp_total
     assert abs(ptps[0.1] - ptps[0.0]) / max(1.0, ptps[0.0]) < 0.08
+
+
+def test_peep_recovery_midbreath_cpap_clear_partial_seal_apl_dt_and_vent_bounds(engine_factory, advance_time):
+    """Low-flow FGF recovers _peep_collapsed; mid-breath VCV->CPAP clears stale mandatory monitors;
+    partial-seal APL CPAP is dt-invariant; VentSettings rejects fio2 < 0.21 and lowercase p_max bypass."""
+    # 1. Closed-circuit low-flow FGF (0.25 L/min) recovers _peep_collapsed once reservoir refills >= 1.5 L.
+    low_fgf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    low_fgf.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2")
+    low_fgf.set_fgf(0.0, 0.0, 0.0)
+    low_fgf.circuit.reservoir_volume = 0.0
+    advance_time(low_fgf, 15.0, dt=0.5, monitors=False)
+    assert low_fgf.vent._peep_collapsed is True
+    low_fgf.set_fgf(0.25, 0.0, 0.0)
+    low_fgf.circuit.reservoir_volume = 2.4
+    advance_time(low_fgf, 6.0, dt=0.5, monitors=False)
+    assert low_fgf.vent._peep_collapsed is False
+    assert low_fgf.state.peep > 4.0
+
+    # 2. Mid-breath VCV -> CPAP does not permanently latch stale paw_plat / compliance_dyn.
+    sw = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=2), start=True)
+    sw.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2", pause=10.0)
+    advance_time(sw, 6.2, dt=0.05, monitors=False)
+    assert math.isfinite(sw.state.paw_plat)
+    assert math.isfinite(sw.state.compliance_dyn)
+    sw.set_vent_settings(mode="CPAP", rr=12, vt=0.5, peep=5.0, ie="1:2")
+    advance_time(sw, 5.0, dt=0.05, monitors=False)
+    assert math.isnan(sw.state.paw_plat)
+    assert math.isnan(sw.state.compliance_dyn)
+
+    # 3. Partial-seal APL CPAP stays consistent across dt=0.2 vs 2.0 s.
+    apl_by_dt = {}
+    for dt in (0.2, 2.0):
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=3), start=True)
+        eng.give_drug_bolus("roc", 70.0)
+        eng.set_vent_power(False)
+        eng.set_airway_mode("Mask")
+        eng.set_mask_seal(0.6)
+        eng.set_apl_valve(20.0)
+        eng.set_fgf(6.0, 0.0, 0.0)
+        advance_time(eng, 30.0, dt=dt, monitors=False)
+        apl_by_dt[dt] = eng._apl_pressure
+    assert abs(apl_by_dt[0.2] - apl_by_dt[2.0]) < 1.5
+
+    # 4. VentSettings enforces fio2 >= 0.21 and normalizes lowercase mode before p_max > peep check.
+    with pytest.raises(ValueError, match=r"0\.21"):
+        VentSettings(fio2=0.10)
+    v = AnesthesiaVentilator()
+    with pytest.raises(ValueError):
+        v.update_settings(mode="vcv", peep=25.0, p_max=20.0)
+
+    # 5. First mandatory breath starts on step 1 and mid-inspiration VCV -> PCV clears pressure_limited.
+    imm = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=4), start=True)
+    imm.step(0.05)
+    assert imm.vent.inspiring and imm.vent.breath_count >= 1
+    imm.set_vent_settings(mode="VCV", rr=12, vt=1.0, peep=5.0, ie="1:2", p_max=14.0)
+    advance_time(imm, 5.25, dt=0.05, monitors=False)
+    assert imm.vent.inspiring and imm.vent.pressure_limited
+    imm.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=15.0, peep=5.0, ie="1:2")
+    imm.step(0.05)
+    assert not imm.vent.pressure_limited
+
+
+@pytest.mark.invariant
+def test_pressure_control_gas_exchange_does_not_depend_on_step_size(engine_factory, advance_time):
+    outputs = []
+    for dt in (0.1, 1.0):
+        engine = engine_factory(start=True)
+        engine.set_airway_mode("ETT")
+        engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="PCV", p_insp=15.0)
+        engine.set_vent_power(True)
+        engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
+        advance_time(engine, 180.0, dt=dt, monitors=False)
+        outputs.append(engine.state)
+    fine, coarse = outputs
+    assert coarse.vt == pytest.approx(fine.vt, abs=1e-6)
+    assert coarse.va == pytest.approx(fine.va, abs=1e-8)
+    assert coarse.pa_co2 == pytest.approx(fine.pa_co2, abs=0.1)
+    assert coarse.pao2 == pytest.approx(fine.pao2, abs=1.0)
+
+
+def test_psv_zero_pressure_support_does_not_count_as_positive_pressure(engine_factory):
+    """PSV with p_support=0 does not report ventilator positive-pressure delivery."""
+    from anasim.core.projection import ventilator_delivers_positive_pressure
+
+    spont = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    spont.set_airway_mode("ETT")
+    spont.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=15.0, p_support=0.0)
+    spont.set_vent_power(True)
+    assert not ventilator_delivers_positive_pressure(spont)

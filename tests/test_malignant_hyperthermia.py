@@ -220,22 +220,22 @@ def test_delayed_post_succinylcholine_mh_trigger_and_continuous_sevo_resistance(
     """Succinylcholine allows delayed MH onset beyond 10 min; continuous sevoflurane opposes dantrolene."""
     mh = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     mh.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(mh, 600.0, dt=2.0)
+    advance_time(mh, 600.0, dt=2.0, monitors=False)
     assert mh.pk["succinylcholine"].state.c1 < 0.01
     mh.start_malignant_hyperthermia()
     assert mh.malignant_hyperthermia.active is True
 
     sevo_on = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
     sevo_on.start_malignant_hyperthermia()
-    advance_time(sevo_on, 180.0, dt=2.0)
+    advance_time(sevo_on, 180.0, dt=2.0, monitors=False)
     sevo_off = copy.deepcopy(sevo_on)
 
     sevo_on.give_drug_bolus("dantrolene", 2.5 * sevo_on.patient.weight)
     sevo_off.set_vaporizer(0.0)
     sevo_off.set_fgf(10.0, 0.0)
     sevo_off.give_drug_bolus("dantrolene", 2.5 * sevo_off.patient.weight)
-    advance_time(sevo_on, 900.0, dt=2.0)
-    advance_time(sevo_off, 900.0, dt=2.0)
+    advance_time(sevo_on, 900.0, dt=2.0, monitors=False)
+    advance_time(sevo_off, 900.0, dt=2.0, monitors=False)
     assert sevo_on.malignant_hyperthermia.severity > 0.30
     assert sevo_off.malignant_hyperthermia.severity < 0.05
 
@@ -254,3 +254,18 @@ def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
     outcomes = {o["id"]: o["achieved"] for o in report["outcomes"]}
     assert outcomes["triggers"] is False
     assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])
+
+
+def test_mh_heart_rate_increase_gates_on_anoxic_reserve(engine_factory):
+    """Malignant hyperthermia tachycardia collapses when oxygen supply depletes anoxic_reserve."""
+    from anasim.physiology.malignant_hyperthermia import MalignantHyperthermia
+
+    mh = MalignantHyperthermia()
+    mh.active = True
+    for _ in range(180):
+        mh.step(1.0, sevo_mac=1.0, succinylcholine_cp=0.0, dantrolene_ce=0.0, oxygen_supply=1.0)
+    hr_norm = mh.heart_rate_increase
+    assert hr_norm > 20.0
+    for _ in range(900):
+        mh.step(1.0, sevo_mac=1.0, succinylcholine_cp=0.0, dantrolene_ce=0.0, oxygen_supply=0.0)
+    assert mh.heart_rate_increase < 0.25 * hr_norm

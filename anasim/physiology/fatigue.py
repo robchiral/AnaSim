@@ -45,7 +45,12 @@ class RespiratoryFatigue:
 
     def step(self, dt: float, pressure_area: float, *, load_scale: float = 1.0) -> None:
         """Integrate actual positive muscle pressure, including isometric effort."""
-        if dt <= 0.0:  # Mechanics also advances zero-duration boundary events.
+        if (
+            not math.isfinite(dt)
+            or dt <= 0.0
+            or not math.isfinite(pressure_area)
+            or not math.isfinite(load_scale)
+        ):  # Mechanics also advances zero-duration boundary events.
             return
         if (
             pressure_area <= 0.0
@@ -60,14 +65,20 @@ class RespiratoryFatigue:
             if reference > 0.0
             else 0.0
         )
-        self.load += (load - self.load) * -math.expm1(-dt / self.LOAD_TAU_S)
         oxygen = clamp01(self.oxygen_fraction)
         sustainable = self.SUSTAINABLE_LOAD * oxygen
-        excess = max(0.0, self.load - sustainable) / self.SUSTAINABLE_LOAD
-        loss = excess ** self.EXCESS_EXPONENT / self.LOSS_TIME_S if excess > 0.0 else 0.0
-        rest = clamp01(1.0 - self.load / self.SUSTAINABLE_LOAD)
-        self.fast_fatigue = self._advance(self.fast_fatigue, dt, loss, oxygen * rest / self.FAST_RECOVERY_S)
-        self.slow_fatigue = self._advance(self.slow_fatigue, dt, loss, oxygen * rest / self.SLOW_RECOVERY_S)
+        n_sub = max(1, math.ceil(dt / 1.0)) if (dt > 1.0 and abs(load - self.load) > 1e-6) else 1
+        sub_dt = dt / n_sub
+        alpha_load = -math.expm1(-sub_dt / self.LOAD_TAU_S)
+        for _ in range(n_sub):
+            prev_load = self.load
+            self.load = prev_load + (load - prev_load) * alpha_load
+            load_mid = 0.5 * (prev_load + self.load)
+            excess = max(0.0, load_mid - sustainable) / self.SUSTAINABLE_LOAD
+            loss = excess ** self.EXCESS_EXPONENT / self.LOSS_TIME_S if excess > 0.0 else 0.0
+            rest = clamp01(1.0 - load_mid / self.SUSTAINABLE_LOAD)
+            self.fast_fatigue = self._advance(self.fast_fatigue, sub_dt, loss, oxygen * rest / self.FAST_RECOVERY_S)
+            self.slow_fatigue = self._advance(self.slow_fatigue, sub_dt, loss, oxygen * rest / self.SLOW_RECOVERY_S)
 
     @staticmethod
     def _advance(fatigue: float, dt: float, loss: float, recovery: float) -> float:

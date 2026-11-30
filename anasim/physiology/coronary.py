@@ -185,6 +185,7 @@ class CoronaryModel:
                 pressure *= 1.0 - 0.55 * stenosis * stenosis_weight * (dbp_deficit ** 1.3)
         oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05)
         cpg_hypoxia = 0.0
+        cpg_unclamped_blend = 0.0
         if aortic_cross_clamp and cardioplegia_infusing:
             # Active blood cardioplegia perfuses the arrested coronary bed in proportion to
             # extractable blood O2; profoundly hypoxic or acellular perfusate cannot deliver O2.
@@ -192,13 +193,21 @@ class CoronaryModel:
             cpg_hypoxia = clamp01((55.0 - saturation) / 35.0)
             self.supply_demand_ratio = (extractable_o2 / 13.5) / max(0.05, demand)
             target = clamp01(1.0 - self.supply_demand_ratio)
-        elif aortic_cross_clamp and cardioplegia_arrest:
-            # Cold diastolic cardioplegic arrest suppresses metabolic demand; ischemia stays
-            # low while protection holds and climbs as protection decays or ATP depletes.
-            self.supply_demand_ratio = 0.0
+        elif cardioplegia_arrest:
+            # Cold diastolic cardioplegic arrest suppresses metabolic demand (including
+            # unclamped zero-flow DHCA); ischemia stays low while protection holds and
+            # blends smoothly into perfused recovery as unclamped coronary supply returns.
             unprotected = 1.0 - clamp01(cardioplegia_protection)
             exhaustion = clamp01((0.75 - self.energy_reserve) / 0.75)
-            target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
+            arrest_target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
+            if aortic_cross_clamp:
+                self.supply_demand_ratio = 0.0
+                target = arrest_target
+            else:
+                self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
+                cpg_unclamped_blend = clamp01(self.supply_demand_ratio / 0.15)
+                perf_target = clamp01(1.0 - self.supply_demand_ratio)
+                target = arrest_target + cpg_unclamped_blend * (perf_target - arrest_target)
         else:
             self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
             target = clamp01(1.0 - self.supply_demand_ratio)
@@ -223,8 +232,9 @@ class CoronaryModel:
         # Excitation then fails and injury accumulates. The timing is a teaching calibration.
         if aortic_cross_clamp and cardioplegia_infusing:
             severity = clamp01((max(target, cpg_hypoxia) - 0.5) / 0.5)
-        elif aortic_cross_clamp and cardioplegia_arrest:
-            severity = 1.0
+        elif cardioplegia_arrest:
+            perf_severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
+            severity = 1.0 if aortic_cross_clamp else (1.0 - cpg_unclamped_blend * (1.0 - perf_severity))
         else:
             severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
         # Cold cardioplegic protection sustains ~90-120 min cross-clamp tolerance at 28 °C

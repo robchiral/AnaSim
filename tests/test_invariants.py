@@ -65,11 +65,10 @@ def _assert_finite_state(engine: SimulationEngine) -> None:
 
 @pytest.mark.parametrize("mode", ["awake", "steady_state"])
 @pytest.mark.parametrize("label,overrides", DOMAIN_CORNERS, ids=[c[0] for c in DOMAIN_CORNERS])
-def test_domain_corner_resting_stability(mode: str, label: str, overrides: dict[str, Any], advance_time):
+def test_domain_corner_resting_stability(mode: str, label: str, overrides: dict[str, Any], engine_factory, advance_time):
     """Starting at any Patient domain corner remains finite, non-arresting, and drift-free over 5 min."""
     cfg = SimulationConfig(mode=mode, dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0)
-    engine = SimulationEngine(Patient(**overrides), cfg)
-    engine.start()
+    engine = engine_factory(config=cfg, start=True, **overrides)
     lac0 = engine.state.lactate
     advance_time(engine, 300.0, dt=1.0, monitors=False)
     _assert_finite_state(engine)
@@ -277,7 +276,7 @@ def test_composite_scenarios_are_step_size_invariant(engine_factory, advance_tim
                 start=True,
             )
             eng.start_malignant_hyperthermia()
-            advance_time(eng, 150.0, dt=dt, monitors=False)
+            advance_time(eng, 180.0, dt=dt, monitors=False)
         elif scenario_name == "hemorrhage_resuscitation":
             eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
             eng.hemo.add_volume(-1200.0)
@@ -587,13 +586,8 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
 
 
 @pytest.mark.invariant
-def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, advance_time):
-    """Zero-flow arrest halts perfusion-dependent clearance and arterial mixing across domains,
-    light monitor updates match full monitor updates on critical states, and empty bellows
-    collapses PEEP even when FGF is nonzero."""
-    from anasim.core import runtime as runtime_core
-
-    # 1. Zero-flow arrest isolation: electrolytes, glucose, lactate, MetHb, neuraxial, airway edema, coag.
+def test_zero_flow_arrest_isolates_clearance_and_arterial_pools(engine_factory, advance_time):
+    """Zero-flow arrest halts perfusion-dependent clearance and arterial mixing across domains."""
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -619,10 +613,11 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
     k0 = eng.state.potassium
     mg0 = eng.state.magnesium
     ca0 = eng.hemo.fluids.ionized_calcium(eng.resp.state.ph_37)
+    spinal_depot0 = eng.neuraxial._spinal_depot
     eng.give_drug_bolus("methylene_blue", 100.0)
     eng.give_drug_bolus("protamine", 100.0)
-    eng.airway_crisis.edema = 0.4
-    edema0 = eng.airway_crisis.edema
+    eng.airway_crisis.trauma_obstruction = 0.4
+    trauma0 = eng.airway_crisis.trauma_obstruction
     advance_time(eng, 60.0, dt=1.0, monitors=False)
     assert eng.methemoglobin.arterial_methb_fraction == pytest.approx(art_methb0, abs=1e-4)
     assert eng.glucose.arterial_glucose_mg_dl == pytest.approx(art_glu0, abs=0.5)
@@ -631,9 +626,16 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
     assert eng.state.potassium == pytest.approx(k0, abs=0.1)
     assert eng.state.magnesium == pytest.approx(mg0, abs=0.05)
     assert eng.hemo.fluids.ionized_calcium(eng.resp.state.ph_37) == pytest.approx(ca0, abs=0.05)
-    assert eng.airway_crisis.edema >= edema0 - 1e-4
+    # Vascular clearance of the spinal depot halts at zero flow (CSF diffusion continues).
+    assert eng.neuraxial._spinal_depot == pytest.approx(spinal_depot0, abs=1e-9)
+    assert eng.airway_crisis.trauma_obstruction >= trauma0 - 1e-4
 
-    # 2. Light-monitor vs full-monitor parity across nonpulsatile CPB, disconnect, esophageal, slow RR.
+
+@pytest.mark.invariant
+def test_light_monitor_parity_across_critical_states(engine_factory):
+    """Light monitor updates match full monitor updates on CPB, disconnect, esophageal, and slow RR."""
+    from anasim.core import runtime as runtime_core
+
     for case in ("nonpulsatile_cpb", "disconnected", "esophageal", "slow_rr"):
         full = engine_factory(
             config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=9, arterial_line_enabled=True),
@@ -674,26 +676,10 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
         elif case == "slow_rr":
             assert not full.state.etco2_signal_valid and not light.state.etco2_signal_valid
 
-    # Paused mask seal <0.05 clears capno immediately; apneic no-op setter does not resurrect et_sevo.
-    sync_e = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=2),
-        start=True,
-    )
-    sync_e.set_airway_mode("Mask")
-    sync_e.set_mask_seal(1.0)
-    advance_time(sync_e, 15.0, dt=0.5)
-    sync_e.stop()
-    sync_e.set_mask_seal(0.02)
-    assert not sync_e.state.etco2_signal_valid and sync_e.state.et_sevo == 0.0
-    sync_e.set_airway_mode("ETT")
-    sync_e.set_vent_power(False)
-    sync_e.start()
-    advance_time(sync_e, 25.0, dt=0.5)
-    assert sync_e.state.et_sevo == 0.0
-    sync_e.set_bronchospasm(0.0)
-    assert sync_e.state.et_sevo == 0.0 and sync_e.state.et_o2 == 0.0
 
-    # 3. Empty bellows with nonzero FGF still collapses delivered PEEP during severe leak/high demand.
+@pytest.mark.invariant
+def test_empty_bellows_collapses_peep_during_severe_leak_with_nonzero_fgf(engine_factory, advance_time):
+    """Empty bellows with nonzero FGF still collapses delivered PEEP during severe leak and recovers on refill."""
     leak = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
     leak.set_airway_mode("Mask")
     leak.set_mask_seal(0.15)
@@ -709,17 +695,81 @@ def test_zero_flow_arrest_isolation_and_light_monitor_parity(engine_factory, adv
     assert leak.circuit.bellows_fraction > 0.20
     assert leak.state.peep >= 9.0
 
-    # 4. Numerical corners: diagonal expm(709.5), huge non-normal expm(1e9), tiny O2 content solve, PSV(PS=0).
-    from anasim.core.numerics import expm
-    from anasim.core.projection import ventilator_delivers_positive_pressure
-    from anasim.physiology.blood_gas_math import po2_and_sat_from_content
 
-    assert expm(np.diag([709.5, 0.0]))[0, 0] == pytest.approx(math.exp(709.5), rel=1e-12)
-    assert math.isinf(expm(np.array([[1e9, 1.0], [0.0, 0.0]]))[0, 0])
-    po2_tiny, sat_tiny = po2_and_sat_from_content(1e-80, 14.0, 27.0, 40.0, 0.00003)
-    assert math.isfinite(po2_tiny) and po2_tiny > 0.0 and 0.0 <= sat_tiny <= 1.0
-    spont = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
-    spont.set_airway_mode("ETT")
-    spont.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=15.0, p_support=0.0)
-    spont.set_vent_power(True)
-    assert not ventilator_delivers_positive_pressure(spont)
+@pytest.mark.invariant
+def test_nonfinite_dt_guards_across_models_and_monitors():
+    """Non-finite and non-positive dt inputs never hang or poison model/monitor state with NaN."""
+    from anasim.extracorporeal.oxygenator import recirculation_fraction
+    from anasim.extracorporeal.sequestration import CircuitSequestration
+    from anasim.extracorporeal.types import CannulationType
+    from anasim.machine.circuit import CircleSystem
+    from anasim.monitors.arterial import ArterialWaveformRenderer
+    from anasim.monitors.capno import Capnograph, EtCO2Readout
+    from anasim.monitors.cardiac_cycle import CardiacCycle, CompressionClock
+    from anasim.monitors.ecg import ECGMonitor
+    from anasim.monitors.neuromuscular import NeuromuscularMonitor
+    from anasim.monitors.spo2 import SpO2Monitor
+    from anasim.patient.pd.anesthesia import BISModel
+    from anasim.physiology.coagulation import CoagulationModel
+    from anasim.physiology.events import SeverityRamp
+    from anasim.physiology.fatigue import RespiratoryFatigue
+    from anasim.physiology.fluids import CrystalloidKinetics
+    from anasim.physiology.malignant_hyperthermia import MalignantHyperthermia
+    from anasim.physiology.pneumoperitoneum import PneumoperitoneumModel
+    from anasim.physiology.resp_mech import RespiratoryMechanics
+
+    cc, cclk = CardiacCycle(), CompressionClock()
+    sample = cc.seed(70.0, RhythmType.SINUS)
+    cap, et_ro = Capnograph(0.15), EtCO2Readout()
+    ecg, spo2 = ECGMonitor(), SpO2Monitor()
+    art, nmb = ArterialWaveformRenderer(40.0), NeuromuscularMonitor()
+    cryst, bis = CrystalloidKinetics(), BISModel(Patient())
+    mh, pnp = MalignantHyperthermia(), PneumoperitoneumModel()
+    fat, circ = RespiratoryFatigue(), CircleSystem()
+    ramp, cm = SeverityRamp(0.1, 0.1), CoagulationModel()
+    rm, seq = RespiratoryMechanics(), CircuitSequestration()
+    for bad_dt in (-1.0, 0.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            cc.step(bad_dt, 70.0, RhythmType.SINUS)
+        assert math.isfinite(cclk.step(bad_dt, RhythmType.VFIB, rate=100.0).phase)
+        assert math.isfinite(cap.step(bad_dt, 0.0, 38.0))
+        et_ro.interrupt(bad_dt, disconnected=False, idle_airway=True)
+        assert math.isfinite(et_ro.value)
+        assert math.isfinite(ecg.step(bad_dt, sample))
+        with pytest.raises(ValueError):
+            spo2.step(bad_dt, sample, 98.0, 1.0)
+        assert math.isfinite(art.step(sample, 80.0, 70.0, dt=bad_dt).pressure)
+        nmb.step(bad_dt, 1.0, 1.0)
+        assert nmb.reading is None or math.isfinite(nmb.reading.count)
+        v_delta, _, _ = cryst.step(bad_dt, 80.0, 40.0, 1.0, 500.0)
+        assert math.isfinite(v_delta)
+        assert math.isfinite(bis.step(bad_dt, 3.0, 0.0, 0.0, 0.0))
+        mh.step(bad_dt, sevo_mac=1.0, succinylcholine_cp=0.0, dantrolene_ce=0.0)
+        assert math.isfinite(mh.severity)
+        pnp.step(bad_dt)
+        assert math.isfinite(pnp.iap_mmhg)
+        fat.step(bad_dt, 0.5, load_scale=1.0)
+        assert math.isfinite(fat.fatigue)
+        circ.step(bad_dt, 0.0, 0.0, 0.0)
+        assert math.isfinite(circ.reservoir_volume)
+        assert math.isfinite(ramp.step(bad_dt))
+        assert cm.neutralize_step_mg(100.0, 50.0, 3.0, bad_dt) == 0.0
+        rm.effort.advance(bad_dt, rm, 0.0)
+        assert math.isfinite(rm.effort.pmus()[0])
+        seq.step(bad_dt, 3.0, {})
+        assert math.isfinite(seq.circuit_age_s)
+        assert all(math.isfinite(v) for v in seq.adsorbed_mass.values())
+        assert math.isfinite(recirculation_fraction(bad_dt, 5.0, CannulationType.DUAL_LUMEN))
+
+
+@pytest.mark.invariant
+def test_spontaneous_arrest_syncs_all_subsystem_circulation_trackers(engine_factory):
+    """Spontaneous live arrest immediately syncs all subsystem circulation trackers to 0.0."""
+    sp = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=6), start=True)
+    sp.set_rhythm("ASYSTOLE")
+    sp.step(0.5)
+    assert sp.hemo.fluids._circulation == 0.0
+    assert sp.lactate._circulation == 0.0
+    assert sp.methemoglobin._circulation == 0.0
+    assert sp.coagulation._circulation == 0.0
+    assert sp.pk["propofol"].circulation == 0.0

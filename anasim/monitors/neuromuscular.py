@@ -109,6 +109,8 @@ class NeuromuscularMonitor:
         deep_block_ratio: float = 0.0,
         ptc_scale: float = 1.0,
     ) -> None:
+        if not math.isfinite(time):
+            return
         time_eps = 1e-9 * max(1.0, abs(time))
         if self._started is None:
             if not self.automatic or time + time_eps < self._next_start:

@@ -564,38 +564,42 @@ def test_compressions_hypotension_accrual_depends_on_spontaneous_circulation(
         assert session.case_run.hypotension_s == 0.0
 
 
-def test_scenario_hints_early_treatment_lung_rest_modes_zero_attempt_sga_and_nan_safety(advance_web_session):
-    """Early treatment unlocks real hints (no permanent 'Watch the monitors' deadlock); VV ECMO lung
-    rest checks PCV-VG, SIMV-VC, SIMV-PC, and PSV modes; failed_laryngoscopy credits 0-attempt SGA rescue; NaN monitor
-    values fail scenario checks cleanly without crashing."""
-    import math
-
-    from anasim.scenarios.base import (
-        format_unmet_int,
-        patient_stable,
-        require_bis_below,
-        require_etco2_above,
-        require_maintenance_depth,
-        require_oxygenation,
-    )
-    from anasim.scenarios.extracorporeal import _require_lung_rest
-
-    # 1. Early tube removal in esophageal_intubation immediately unlocks actionable hints.
+def test_independent_hints_unlock_on_early_treatment_and_never_spoil_silent_onset(advance_web_session):
+    """Early treatment unlocks real hints, while silent-onset scenarios withhold diagnosis before onset."""
     esoph = WebSession({"scenario_id": "esophageal_intubation", "practice_mode": "independent"})
     command(esoph, "airway", mode="Mask")
-    hint_after_pull = command(esoph, "case_hint")["hint"]
-    assert "watch the monitors" not in hint_after_pull.lower()
+    assert "watch the monitors" not in command(esoph, "case_hint")["hint"].lower()
 
-    # Early decompression in tension_pneumothorax after silent onset unlocks actionable hints.
     ptx = WebSession({"scenario_id": "tension_pneumothorax", "practice_mode": "independent"})
     ptx.engine.config.dt = 0.5
     assert "watch the monitors" in command(ptx, "case_hint")["hint"].lower()
     advance_web_session(ptx, 11.0)
     command(ptx, "chest_decompress")
-    hint_after_ptx = command(ptx, "case_hint")["hint"]
-    assert "watch the monitors" not in hint_after_ptx.lower()
+    assert "watch the monitors" not in command(ptx, "case_hint")["hint"].lower()
 
-    # 2. VV ECMO lung rest enforces VT/Pinsp/PS limits across PCV-VG, SIMV-*, and PSV modes.
+    for scen_id in (
+        "anaphylaxis_response",
+        "high_spinal",
+        "last_crisis",
+        "venous_air_embolism",
+        "pulmonary_embolism",
+        "tension_pneumothorax",
+    ):
+        sess = WebSession({"scenario_id": scen_id, "practice_mode": "independent"})
+        assert sess.case_run is not None
+        onset = min(ev.at for ev in sess.case_run.scenario.events)
+        sess.engine.config.dt = 1.0
+        for _ in range(int(onset) + 1):
+            sess.engine.step(1.0)
+            sess.case_run.observe(force=True)
+        assert sess.case_run.request_hint() == "Watch the monitors as the case progresses."
+
+
+def test_vv_ecmo_lung_rest_modes_and_zero_attempt_sga_rescue():
+    """VV ECMO lung rest enforces VT/Pinsp/PS limits across PCV-VG, SIMV-*, and PSV, and
+    failed_laryngoscopy credits limit_attempts when rescued via SGA with 0 laryngoscopy attempts."""
+    from anasim.scenarios.extracorporeal import _require_lung_rest
+
     vv = WebSession({"scenario_id": "vv_ecmo_ards"})
     eng = vv.engine
     eng.set_vent_settings(rr=10.0, vt=0.50, peep=10.0, ie="1:2", mode="PCV-VG")
@@ -611,14 +615,26 @@ def test_scenario_hints_early_treatment_lung_rest_modes_zero_attempt_sga_and_nan
     eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PSV", p_insp=12.0, p_support=12.0)
     assert _require_lung_rest(eng)[0]
 
-    # 3. Failed laryngoscopy credits limit_attempts when rescued via SGA with 0 laryngoscopy attempts.
     fl = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     command(fl, "airway", mode="SGA")
-    debrief = command(fl, "case_finish")["debrief"]
-    outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
+    outcomes = {o["id"]: o["achieved"] for o in command(fl, "case_finish")["debrief"]["outcomes"]}
     assert outcomes["limit_attempts"] is True
 
-    # 4. Non-finite (NaN) monitor values fail scenario checks cleanly and format as '--'.
+
+def test_scenario_requirement_helpers_handle_nan_monitor_values_cleanly():
+    """Non-finite (NaN) monitor values fail scenario checks cleanly and format as '--'."""
+    import math
+
+    from anasim.scenarios.base import (
+        format_unmet_int,
+        patient_stable,
+        require_bis_below,
+        require_etco2_above,
+        require_mac_above,
+        require_maintenance_depth,
+        require_oxygenation,
+    )
+
     nan_eng = WebSession({"mode": "steady_state"}).engine
     assert format_unmet_int(math.nan, low=65.0) == "--"
     nan_eng.state.art_map = math.nan
@@ -627,6 +643,7 @@ def test_scenario_hints_early_treatment_lung_rest_modes_zero_attempt_sga_and_nan
     nan_eng.state.display_etco2 = math.nan
     nan_eng.state.map = math.nan
     nan_eng.state.sao2 = math.nan
+    nan_eng.state.et_mac = math.nan
     ok_map, msg_map = require_map_at_least(65.0)(nan_eng)
     assert not ok_map and "--" in msg_map
     assert not require_bis_below(60.0)(nan_eng)[0]
@@ -634,3 +651,5 @@ def test_scenario_hints_early_treatment_lung_rest_modes_zero_attempt_sga_and_nan
     assert not require_oxygenation(94.0)(nan_eng)[0]
     assert not require_etco2_above(20.0)(nan_eng)[0]
     assert not patient_stable(nan_eng)
+    ok_mac, msg_mac = require_mac_above(0.7)(nan_eng)
+    assert not ok_mac and "nan" not in msg_mac.lower() and "--" in msg_mac

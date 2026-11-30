@@ -375,7 +375,17 @@ class CoagulationModel:
         circulation: float = 1.0,
     ) -> float:
         """Exact second-order heparin-protamine mass neutralized (mg protamine eq) over dt_min."""
-        if m_hep_mg_eq <= 0.0 or m_prot_mg <= 0.0 or dt_min <= 0.0 or circulation <= 0.0:
+        if (
+            not math.isfinite(m_hep_mg_eq)
+            or not math.isfinite(m_prot_mg)
+            or not math.isfinite(v_mix_l)
+            or not math.isfinite(dt_min)
+            or not math.isfinite(circulation)
+            or m_hep_mg_eq <= 0.0
+            or m_prot_mg <= 0.0
+            or dt_min <= 0.0
+            or circulation <= 0.0
+        ):
             return 0.0
         rate = cls.BINDING_RATE_L_MG_MIN * clamp01(circulation) / max(0.5, v_mix_l)
         x = min(m_hep_mg_eq, m_prot_mg)
@@ -466,6 +476,19 @@ class CoagulationModel:
         )
         return pv_mix, bv_mix
 
+    def sync_circulation(
+        self,
+        circulation: float,
+        heparin_pk: HeparinPK | None = None,
+        protamine_pk: ProtaminePK | None = None,
+    ) -> None:
+        """Synchronize circulation fraction and central heparin/protamine baselines across rhythm transitions."""
+        self._circulation = clamp01(circulation)
+        if heparin_pk is not None:
+            self._last_central_hep_u_ml = max(0.0, heparin_pk.state.c1 / 1000.0)
+        if protamine_pk is not None:
+            self._last_central_prot_ug_ml = max(0.0, protamine_pk.state.c1)
+
     def record_hemodilution(
         self,
         pv_pre_ml: float,
@@ -484,42 +507,20 @@ class CoagulationModel:
         if self._bv_ref_ml is None and bv_pre_ml > 0.0:
             self._bv_base_ml = self._bv_ref_ml = max(1000.0, float(bv_pre_ml))
 
-        circ = clamp01(circulation)
-        if circ <= 0.0:
-            # Queue full circuit-prime dilution until circulation resumes, and expand
-            # the combined patient+circuit reference volume so step() neither double-dilutes
-            # nor falsely reconcentrates prime during CPB fluid shifts.
-            if pv_pre_ml > 0.0 and pv_post_ml > pv_pre_ml:
-                dv_pv = pv_post_ml - pv_pre_ml
-                self._pending_p_dil_log += math.log(pv_post_ml / pv_pre_ml)
-                if self._pv_ref_ml is not None:
-                    old_ref = self._pv_ref_ml
-                    self._pv_ref_ml = old_ref + dv_pv
-                    self._pv_expand = max(1.0, (old_ref * self._pv_expand + dv_pv) / self._pv_ref_ml)
-                    self._last_target_pv_expand = max(
-                        1.0, (old_ref * self._last_target_pv_expand + dv_pv) / self._pv_ref_ml,
-                    )
-            if bv_pre_ml > 0.0 and bv_post_ml > bv_pre_ml:
-                dv_bv = bv_post_ml - bv_pre_ml
-                self._pending_b_dil_log += math.log(bv_post_ml / bv_pre_ml)
-                if self._bv_ref_ml is not None:
-                    old_ref = self._bv_ref_ml
-                    self._bv_ref_ml = old_ref + dv_bv
-                    self._bv_expand = max(1.0, (old_ref * self._bv_expand + dv_bv) / self._bv_ref_ml)
-                    self._last_target_bv_expand = max(
-                        1.0, (old_ref * self._last_target_bv_expand + dv_bv) / self._bv_ref_ml,
-                    )
-            return
-
         self._consume_pending_bleed()
+        circ = clamp01(circulation)
         st = self.state
         pv_mix_pre, bv_mix_pre = self._reflected_volumes(max(500.0, pv_pre_ml), max(1000.0, bv_pre_ml))
         if pv_pre_ml > 0.0 and pv_post_ml > pv_pre_ml:
             dv_pv = pv_post_ml - pv_pre_ml
             pv_mix_post = pv_mix_pre + dv_pv
-            p_ratio = pv_mix_pre / pv_mix_post
-            st.fibrinogen_g_l = max(0.2, st.fibrinogen_g_l * p_ratio)
-            st.factor_activity_pct = max(8.0, st.factor_activity_pct * p_ratio)
+            total_p_log = math.log(pv_mix_post / pv_mix_pre)
+            if circ > 0.0:
+                p_ratio = math.exp(-circ * total_p_log)
+                st.fibrinogen_g_l = max(0.2, st.fibrinogen_g_l * p_ratio)
+                st.factor_activity_pct = max(8.0, st.factor_activity_pct * p_ratio)
+            if circ < 1.0:
+                self._pending_p_dil_log += (1.0 - circ) * total_p_log
             if self._pv_ref_ml is not None:
                 old_ref = self._pv_ref_ml
                 self._pv_ref_ml = old_ref + dv_pv
@@ -530,8 +531,12 @@ class CoagulationModel:
         if bv_pre_ml > 0.0 and bv_post_ml > bv_pre_ml:
             dv_bv = bv_post_ml - bv_pre_ml
             bv_mix_post = bv_mix_pre + dv_bv
-            b_ratio = bv_mix_pre / bv_mix_post
-            st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * b_ratio)
+            total_b_log = math.log(bv_mix_post / bv_mix_pre)
+            if circ > 0.0:
+                b_ratio = math.exp(-circ * total_b_log)
+                st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * b_ratio)
+            if circ < 1.0:
+                self._pending_b_dil_log += (1.0 - circ) * total_b_log
             if self._bv_ref_ml is not None:
                 old_ref = self._bv_ref_ml
                 self._bv_ref_ml = old_ref + dv_bv
@@ -539,9 +544,10 @@ class CoagulationModel:
                 self._last_target_bv_expand = max(
                     1.0, (old_ref * self._last_target_bv_expand + dv_bv) / self._bv_ref_ml,
                 )
-        self.sync_hemostasis(
-            temp_c=temp_c, ph=ph, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
-        )
+        if circ > 0.0:
+            self.sync_hemostasis(
+                temp_c=temp_c, ph=ph, ionized_calcium_mmol_l=ionized_calcium_mmol_l,
+            )
 
     def record_blood_loss(
         self, loss_ml: float, cbv_ml: float, *, hematocrit: float | None = None,
@@ -586,10 +592,19 @@ class CoagulationModel:
         if volume_ml <= 0.0 or label not in ("ffp", "platelets", "cryoprecipitate"):
             return
         eff_ret = max(0.0, volume_ml if retained_ml is None else retained_ml)
-        if circulation <= 0.0:
+        circ = clamp01(circulation)
+        if circ <= 0.0:
             prev_v, prev_r = self._pending_transfusions.get(label, (0.0, 0.0))
             self._pending_transfusions[label] = (prev_v + volume_ml, prev_r + eff_ret)
             return
+        if circ < 1.0:
+            rem_v = volume_ml * (1.0 - circ)
+            rem_r = eff_ret * (1.0 - circ)
+            if rem_v > 0.0:
+                prev_v, prev_r = self._pending_transfusions.get(label, (0.0, 0.0))
+                self._pending_transfusions[label] = (prev_v + rem_v, prev_r + rem_r)
+            volume_ml *= circ
+            eff_ret *= circ
         self._consume_pending_bleed()
         pv_pre = max(500.0, plasma_volume_ml)
         bv_pre = max(1000.0, (pv_pre / 0.58) if blood_volume_ml is None else blood_volume_ml)
@@ -660,6 +675,27 @@ class CoagulationModel:
             self._last_target_bv_expand = max(
                 1.0, (old_ref * self._last_target_bv_expand - dv_bv) / new_ref,
             )
+
+    def record_circuit_reinfusion(self) -> None:
+        """Re-anchor reference volumes to patient baseline when extracorporeal support stops.
+
+        Converts any retained prime volume above baseline into reversible hypervolemic
+        expansion without shifting current concentrations so post-bypass diuresis and
+        Starling extravasation reconcentrate fibrinogen, factors, and platelets.
+        """
+        self._consume_pending_bleed()
+        if self._pv_ref_ml is not None and self._pv_base_ml is not None and self._pv_ref_ml > self._pv_base_ml:
+            old_ref = self._pv_ref_ml
+            new_ref = self._pv_base_ml
+            self._pv_ref_ml = new_ref
+            self._pv_expand = max(1.0, (old_ref * self._pv_expand) / new_ref)
+            self._last_target_pv_expand = max(1.0, (old_ref * self._last_target_pv_expand) / new_ref)
+        if self._bv_ref_ml is not None and self._bv_base_ml is not None and self._bv_ref_ml > self._bv_base_ml:
+            old_ref = self._bv_ref_ml
+            new_ref = self._bv_base_ml
+            self._bv_ref_ml = new_ref
+            self._bv_expand = max(1.0, (old_ref * self._bv_expand) / new_ref)
+            self._last_target_bv_expand = max(1.0, (old_ref * self._last_target_bv_expand) / new_ref)
 
     def sync_hemostasis(
         self,

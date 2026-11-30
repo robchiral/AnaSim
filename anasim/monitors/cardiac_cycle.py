@@ -228,8 +228,8 @@ class CardiacCycle:
         paced_capture: bool = False,
     ) -> CardiacCycleSample:
         """Advance the beat clock and report any beat boundaries crossed."""
-        if dt <= 0.0:
-            raise ValueError("cardiac cycle dt must be greater than zero")
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError("cardiac cycle dt must be finite and greater than zero")
         paced = bool(paced_capture)
         self._agonal_spread = (
             0.0
@@ -259,13 +259,13 @@ class CardiacCycle:
         self._mean_rr_s = new_mean_rr
         if paced and not self._paced_capture:
             self._rr_interval_s = max(self._elapsed_s + 1e-6, min(self._rr_interval_s, new_mean_rr))
-        self._paced_capture = paced
-        if prev_mean_rr > 0.0 and new_mean_rr < prev_mean_rr:
+        elif prev_mean_rr > 0.0 and new_mean_rr < prev_mean_rr:
             # Rescale remaining wait proportionally when HR accelerates so recovery
             # from agonal bradycardia does not stall behind a stale long R-R interval.
             remaining = self._rr_interval_s - self._elapsed_s
             if remaining > 0.0:
                 self._rr_interval_s = self._elapsed_s + remaining * (new_mean_rr / prev_mean_rr)
+        self._paced_capture = paced
         self._elapsed_s += dt
         beat_started = False
         while self._elapsed_s >= self._rr_interval_s:
@@ -326,8 +326,10 @@ class CompressionClock:
         )
 
     def step(self, dt: float, rhythm_type: RhythmType, *, rate: float | None = None) -> CardiacCycleSample:
-        if rate is not None:
+        if rate is not None and math.isfinite(rate):
             self.set_rate(rate)
+        if not math.isfinite(dt) or dt <= 0.0:
+            return self.sample(rhythm_type)
         started = not self.active
         if started:
             self.active = True

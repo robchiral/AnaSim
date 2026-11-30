@@ -165,6 +165,9 @@ class HemodynamicModel:
         )
         self._inv_base_rmap_denom = 1.0 / (self.base_hr * self.base_sv * self.base_tpr)
         self._inv_base_co_l_min = 1.0 / max(0.1, self.base_co_l_min)
+        self._inv_circ_denom = 1.0 / (
+            CIRCULATION_LIMIT_FRACTION * max(0.1, self.base_co_l_min / self.failure.output_factor)
+        )
         self._sinus_ceil = min(HR_MAX, max(168.0, 208.0 - 0.7 * patient.age))
         self._sinus_knee = self._sinus_ceil - 22.0
         self._tpr_scale = self.base_tpr / _REFERENCE_BASE_TPR
@@ -314,6 +317,8 @@ class HemodynamicModel:
         self._last_rv_co = self.base_co_l_min
         self._last_lv_inflow = self.base_co_l_min
         self._last_intrinsic_co = self.base_co_l_min
+        self._last_pulmonary_flow = self.base_co_l_min
+        self._brainstem_viability = 1.0
         self._last_venous_preload = self._position_preload
         self._last_preload_factor = self._position_preload
         self._last_preload_sv_factor = self._frank_starling(self._position_preload)
@@ -413,7 +418,7 @@ class HemodynamicModel:
     def circulation_fraction(self, co: float | None = None) -> float:
         """Transport scaling fraction (0-1) relative to the 30% low-flow threshold."""
         current_co = self.state.co if co is None else co
-        return clamp01(current_co / (CIRCULATION_LIMIT_FRACTION * max(0.1, self.normal_base_co_l_min)))
+        return clamp01(current_co * self._inv_circ_denom)
 
     def calibrate_coronary(self, sbp_mmhg: float, dbp_mmhg: float) -> None:
         """Calibrate resting coronary reserve against steady-state arterial SBP and DBP."""
@@ -935,17 +940,37 @@ class HemodynamicModel:
         self._hct_viscosity_tpr = self._compute_blood_viscosity_tpr(self.get_hematocrit(), temp_c)
         self.invalidate_state_cache()
 
+    def _cpr_active_weight(self, eff_tpr: float | None = None) -> float:
+        """Return fresh effective CPR contribution weight (0-1), excluding overridden full-flow pump or clamp."""
+        if not self._compressions or self._aortic_cross_clamp or self._cardioplegia_arrest:
+            return 0.0
+        pump_flow = self._ecmo_arterial_flow_l_min
+        if pump_flow <= 0.0:
+            return 1.0
+        if eff_tpr is None and self._cached_state is not None:
+            return self._cached_state.cpr_weight
+        tpr_ref = self.tpr_tone if eff_tpr is None else eff_tpr
+        load = max(0.2, tpr_ref / self.base_tpr)
+        afterload = (1.0 + COMPRESSION_AFTERLOAD_COUPLING) / (1.0 + COMPRESSION_AFTERLOAD_COUPLING * load)
+        co_mult, _, _ = compression_quality_factors(self.cpr_rate, self.cpr_depth_cm, self.cpr_recoil)
+        cpr_co = COMPRESSION_OUTPUT_FRACTION * self.base_co_l_min * self._last_cpr_filling * afterload * co_mult
+        if cpr_co <= 0.0:
+            return 0.0
+        cpr_cut_flow = max(0.1, 1.8 * cpr_co)
+        return clamp01(1.0 - pump_flow / cpr_cut_flow)
+
     def sync_unstim_rate(self) -> None:
         """Recompute unstimulated tachycardia fraction immediately (e.g., on paused pacing change)."""
         rhythm = self._rhythm_type
+        cpr_w = self._cpr_active_weight()
         if (
             rhythm is RhythmType.AFIB
             or ((rhythm is not RhythmType.SINUS and rhythm in RHYTHM_SV_FACTOR) and not self._pacing_captured)
-            or self._compressions
+            or cpr_w >= 1.0
         ):
             self._unstim_rate = 0.0
         else:
-            sinus_est = clamp(self._calc_hr(), HR_MIN, HR_MAX)
+            sinus_est = clamp(self._calc_hr() + self.crisis_hr + self.dist_hr, HR_MIN, HR_MAX)
             rhythm_hr = (
                 clamp(self._pacing_rate_bpm, HR_MIN, HR_MAX)
                 if (self._pacing_captured and self._pacing_rate_bpm > 0.0)
@@ -955,7 +980,7 @@ class HemodynamicModel:
             beating_hr = rhythm_hr if self._pacing_captured else self._effective_beating_hr(rhythm_hr)
             actual_tachy = max(0.0, beating_hr - self.base_hr)
             vagal_hr = max(0.0, self._last_vagal_hr)
-            self._unstim_rate = min(max(0.0, vagal_hr + paced_excess), actual_tachy) / self.base_hr
+            self._unstim_rate = (min(max(0.0, vagal_hr + paced_excess), actual_tachy) / self.base_hr) * (1.0 - cpr_w)
         self.invalidate_state_cache()
 
     def sync_pulmonary_pressures(
@@ -1045,8 +1070,17 @@ class HemodynamicModel:
         )
         filling_gate = clamp01((self._last_venous_preload - 0.45) / 0.20)
         congestion_cap = 600.0 * (pump_deficit * pump_deficit) * filling_gate * flow_activity
-        ecmo_art = self._ecmo_arterial_flow_l_min > 0.0 or self._aortic_cross_clamp or self._cardioplegia_arrest
-        va_closed = ecmo_art and not self._aortic_cross_clamp and not self._cpb_open_drainage
+        ecmo_art = (
+            self._ecmo_arterial_flow_l_min > 0.0
+            or self._aortic_cross_clamp
+            or self._cardioplegia_arrest
+            or self._cpb_open_drainage
+        )
+        va_closed = (
+            self._ecmo_arterial_flow_l_min > 0.0
+            and not self._aortic_cross_clamp
+            and not self._cpb_open_drainage
+        )
         va_support_activity = clamp01(self._ecmo_arterial_flow_l_min / ARREST_CO_L_MIN) if va_closed else 0.0
         stressed_vol = self._calc_stressed_volume(sepsis_sev)
         mcfp = stressed_vol / self.cv if self.cv > 0 else self.mcfp_0
@@ -1514,12 +1548,13 @@ class HemodynamicModel:
             and not self._cardioplegia_arrest
             and rhythm is not RhythmType.VFIB
         )
+        cpr_w = self._cpr_active_weight()
         if pacing_active:
             current_hr = clamp(self._pacing_rate_bpm, HR_MIN, HR_MAX)
             reflex_tpr_factor = 1.0
             if (
                 not electrically_silent
-                and not self._compressions
+                and cpr_w < 1.0
                 and self.smoothed_baro_hr > 0.0
             ):
                 reflex_hr = self.smoothed_baro_hr
@@ -1527,7 +1562,7 @@ class HemodynamicModel:
                 anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - self.coronary.energy_failure)
                 distributive_intact = (1.0 - sepsis_sev) * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
                 reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
-                reflex_tpr_factor = 1.0 + (reflex_hr / reflex_hr_base) * reflex_tpr_gain
+                reflex_tpr_factor = 1.0 + (reflex_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
         else:
             current_hr = self._rhythm_rate(sinus_hr)
             reflex_tpr_factor = 1.0
@@ -1535,7 +1570,7 @@ class HemodynamicModel:
                 rhythm is not RhythmType.SINUS
                 and rhythm not in PULSELESS_RHYTHMS
                 and not electrically_silent
-                and not self._compressions
+                and cpr_w < 1.0
                 and self.smoothed_baro_hr > 0.0
             ):
                 # When the rhythm holds rate low during hypotension, vasoconstriction compensates.
@@ -1546,7 +1581,7 @@ class HemodynamicModel:
                 anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - self.coronary.energy_failure)
                 distributive_intact = (1.0 - sepsis_sev) * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
                 reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
-                reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain
+                reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
             current_hr = self._effective_beating_hr(current_hr)
 
         term = self._hr_sv_factor(current_hr)
@@ -1809,8 +1844,9 @@ class HemodynamicModel:
                     current_hr, current_sv, eff_tpr, intrinsic_co, intrinsic_map, venous_pressure, pump_flow,
                 )
             pump_total_co = intrinsic_co + pump_flow
-            if pump_total_co < ARREST_CO_L_MIN:
-                arrest_share = 1.0 - clamp01(pump_total_co / ARREST_CO_L_MIN)
+            arrest_co_span = max(ARREST_CO_L_MIN, 0.25 * self.base_co_l_min)
+            if pump_total_co < arrest_co_span:
+                arrest_share = 1.0 - clamp01(pump_total_co / arrest_co_span)
                 guyton_vp = max(
                     self._last_rap,
                     clamp(self._last_mcfp - pump_total_co * self.venous_return_resistance, 0.0, self._last_mcfp),
@@ -1819,8 +1855,18 @@ class HemodynamicModel:
             else:
                 pump_vp = venous_pressure
             pump_perf_map = clamp(pump_total_co * 1000.0 * eff_tpr, 0.0, 300.0)
-            nonpulsatile_map = clamp(max(pump_flow * 1000.0 * eff_tpr, pump_vp), 0.0, 300.0)
-            pump_lumen_map = self.lumen_map(pump_perf_map, pump_vp)
+            pump_only_perf = clamp(pump_flow * 1000.0 * eff_tpr, 0.0, 300.0)
+            pump_flow_gate = clamp01(pump_flow / 0.15)
+            nonpulsatile_map = clamp(
+                pump_only_perf + pump_vp * pump_flow_gate * math.exp(-pump_only_perf / 25.0),
+                0.0,
+                300.0,
+            )
+            pump_lumen_map = clamp(
+                pump_perf_map + pump_vp * math.exp(-pump_perf_map / 25.0),
+                pump_vp,
+                300.0,
+            )
             co = pump_total_co
             pulmonary_flow = intrinsic_co
             venous_pressure = rap_val = pump_vp
@@ -1859,11 +1905,23 @@ class HemodynamicModel:
                         leaning_rap=eff_leaning,
                     )
                     venous_pressure = pump_vp + cpr_weight * (cpr_vp - pump_vp)
-                    total_np_map = self.lumen_map(perfusion_map, venous_pressure)
-                    nonpulsatile_map = clamp(max(perfusion_map, venous_pressure), 0.0, 300.0)
-                    base_p = max(pump_lumen_map, total_np_map)
-                    cpr_dbp = base_p + cpr_weight * (raw_dbp - base_p)
-                    cpr_sbp = base_p + cpr_weight * (raw_sbp - base_p)
+                    total_np_map = clamp(
+                        perfusion_map + venous_pressure * math.exp(-perfusion_map / 25.0),
+                        venous_pressure,
+                        300.0,
+                    )
+                    nonpulsatile_map = clamp(
+                        pump_only_perf + venous_pressure * pump_flow_gate * math.exp(-pump_only_perf / 25.0),
+                        0.0,
+                        300.0,
+                    )
+                    cpr_base_p = clamp(
+                        cpr_driven_perf + venous_pressure * math.exp(-cpr_driven_perf / 25.0),
+                        venous_pressure,
+                        300.0,
+                    )
+                    cpr_dbp = cpr_base_p + cpr_weight * (raw_dbp - cpr_base_p)
+                    cpr_sbp = cpr_base_p + cpr_weight * (raw_sbp - cpr_base_p)
                     cpr_art_map = clamp(compression_mean_pressure(cpr_sbp, cpr_dbp), 0.0, 300.0)
                     cpr_perfusion_map = cpr_driven_perf
                     map_val = max(pump_lumen_map, total_np_map, cpr_art_map)
@@ -1920,11 +1978,11 @@ class HemodynamicModel:
                 clamp(self._last_mcfp - co * self.venous_return_resistance, 0.0, self._last_mcfp),
             )
             venous_pressure = rap_val = self._last_rap + arrest_share * (guyton_vp - self._last_rap)
-            map_val = self.lumen_map(intrinsic_map, venous_pressure)
+            map_val = self.lumen_map(intrinsic_map, max(venous_pressure, self._last_mcfp))
             rv_co_val = self._last_rv_co + arrest_share * (co - self._last_rv_co)
             lv_inflow_val = self._last_lv_inflow + arrest_share * (co - self._last_lv_inflow)
         else:
-            map_val = self.lumen_map(intrinsic_map, venous_pressure)
+            map_val = self.lumen_map(intrinsic_map, max(venous_pressure, self._last_mcfp))
 
         rhythm = self._rhythm_type
         paced_capture = (
@@ -1978,6 +2036,7 @@ class HemodynamicModel:
         if _cache:
             self._cached_state = result
             self._prev_co = result.co
+            self._last_pulmonary_flow = result.pulmonary_flow
         return result
 
     def set_cpr_quality(
@@ -2067,7 +2126,12 @@ class HemodynamicModel:
             )
             return min(HR_MAX, max(sinus_hr, rvr_drive * av_keep))
         if rhythm is RhythmType.SINUS_BRADY:
-            return min(sinus_hr, 50.0 + self.config.glyco_brady_relief * self._vagal_block + self._adrenergic_chrono)
+            return min(
+                sinus_hr,
+                50.0
+                + self.config.glyco_brady_relief * self._vagal_block * self._brainstem_viability
+                + self._adrenergic_chrono,
+            )
         return sinus_hr
 
     @property
@@ -2184,6 +2248,7 @@ class HemodynamicModel:
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
         viability = clamp01(brainstem_viability)
+        self._brainstem_viability = viability
         if pit_series is not None and len(pit_series) > 1:
             count = len(pit_series)
         else:
@@ -2319,6 +2384,9 @@ class HemodynamicModel:
             vaso_delta_hr, _, vaso_svr_raw = self._calc_hr_sv_svr_effects(
                 ce_vaso, cfg.vaso_c50, cfg.vaso_gamma, cfg.vaso_emax_hr, 0.0, cfg.vaso_emax_svr
             )
+            # Vasopressin bradycardia requires intact central vagal/baroreflex tone
+            # (Ebert 1986; absent in brain-dead donors in Pennefather 1995).
+            vaso_delta_hr *= viability * (1.0 - vagal)
             vaso_svr_factor = 1.0 + (vaso_svr_raw - 1.0) * vaso_acid_keep
         else:
             vaso_delta_hr, vaso_svr_factor = 0.0, 1.0
@@ -2447,10 +2515,21 @@ class HemodynamicModel:
                     or (coronary.supply_demand_ratio >= 0.75 and coronary.energy_reserve >= 0.40)
                 )
                 support_ok = vasopressor_support or (self._toxic_asystole and coronary.energy_reserve >= 0.30)
-                has_perfusion_support = self._compressions or (
-                    self._ecmo_arterial_flow_l_min > ARREST_CO_L_MIN
+                pacing_perfusion = (
+                    self._pacing_captured
+                    and self._pacing_rate_bpm > 0.0
+                    and co_prev > ARREST_CO_L_MIN
                     and not self._aortic_cross_clamp
                     and not self._cardioplegia_arrest
+                )
+                has_perfusion_support = (
+                    self._compressions
+                    or pacing_perfusion
+                    or (
+                        self._ecmo_arterial_flow_l_min > ARREST_CO_L_MIN
+                        and not self._aortic_cross_clamp
+                        and not self._cardioplegia_arrest
+                    )
                 )
                 can_restart = (
                     has_perfusion_support
@@ -2486,7 +2565,8 @@ class HemodynamicModel:
                 0.0
                 if (self._aortic_cross_clamp or self._cpb_open_drainage)
                 else (
-                    max(self._last_intrinsic_co, self._last_rv_co) + 0.05 * self._ecmo_arterial_flow_l_min
+                    max(self._last_intrinsic_co, self._last_rv_co, self._last_pulmonary_flow)
+                    + 0.05 * self._ecmo_arterial_flow_l_min
                     if self._ecmo_arterial_flow_l_min > 0.0
                     else None
                 )
@@ -2551,10 +2631,11 @@ class HemodynamicModel:
                 )
                 # High-alpha kinetics build slowly (180 s) so brief boluses avoid
                 # severe MAP overshoot, while perfusing circulation accelerates clearance.
+                cpr_share = self._cpr_active_weight()
                 high_tau = (
                     cfg.epi_tau_alpha_high_s
-                    if self._compressions or epi_target >= self._epi_high_pressor_ce
-                    else cfg.epi_tau_alpha_high_s * (1.0 - 0.65 * circulation)
+                    if epi_target >= self._epi_high_pressor_ce
+                    else cfg.epi_tau_alpha_high_s * (1.0 - 0.65 * circulation * (1.0 - cpr_share))
                 )
                 self._epi_high_pressor_ce += (epi_target - self._epi_high_pressor_ce) * (
                     -math.expm1(-eff_sub_dt / max(15.0, high_tau))
@@ -2628,7 +2709,10 @@ class HemodynamicModel:
                 sensed_error = max(0.0, sensed_error - cfg.ketamine_baro_shift * ketamine_hr)
                 reflex_intact = 1.0 - cfg.baro_anesthetic_depression * reflex_depth
                 baro_gain = cfg.baro_gain_brady * (1.0 - vagal) * self._age_vagal_baroreflex * reflex_intact
-                if (rhythm is RhythmType.SINUS or rhythm not in PULSELESS_RHYTHMS or self._pacing_captured) and not self._compressions:
+                cpr_w_baro = self._cpr_active_weight()
+                if (
+                    rhythm is RhythmType.SINUS or rhythm not in PULSELESS_RHYTHMS or self._pacing_captured
+                ) and cpr_w_baro < 1.0:
                     if self._pacing_captured:
                         rhythm_slowing_blocked = 1.0
                     else:
@@ -2645,7 +2729,9 @@ class HemodynamicModel:
                     max_drop = cfg.baro_vasc_max * resting_tone * vasc_reflex_intact
                     if blocked_share > 0.0 and max_drop > 1e-6 and cfg.baro_gain_vasc > 0.0 and sensed_error > 0.0:
                         vasc_gain = cfg.baro_gain_vasc * reflex_intact
-                        baro_vasc = max_drop * math.tanh(vasc_gain * sensed_error / max_drop) * blocked_share
+                        baro_vasc = (
+                            max_drop * math.tanh(vasc_gain * sensed_error / max_drop) * blocked_share * (1.0 - cpr_w_baro)
+                        )
             else:
                 # Severe hypotension (<50 mmHg) breaks through partial anesthetic
                 # suppression of reflex tachycardia until terminal shock (<22 mmHg),
@@ -2763,11 +2849,14 @@ class HemodynamicModel:
             phenyl_afterload = 0.90 * math.tanh(max(0.0, phenyl_svr_factor - 1.0) * catechol_gain / 0.90)
             combined_sv_factor = (
                 agonist_sv
-                * (1.0 - cfg.beta_block_sv * beta_occ * resting_tone)
+                * (1.0 - cfg.beta_block_sv * beta_occ * resting_tone * viability)
                 * ket_sv
                 * ket_loss
                 / (1.0 + self._phenyl_afterload_gain * phenyl_afterload)
             )
+            # Elevated anesthetized sinus rate (>75 bpm) reflects active cardiac
+            # sympathetic tone rather than anesthetic sympatholysis (Gold 1989).
+            hr_resting_tone = (resting_tone + (1.0 - resting_tone) * clamp01((self.hr_star - 75.0) / 25.0)) * viability
             combined_delta_hr = (
                 catechol_chrono + vaso_delta_hr + mil_delta_hr
                 + (
@@ -2780,7 +2869,7 @@ class HemodynamicModel:
                     )
                 ) * sympathetic_hr_response
                 + shiver_hr
-                - cfg.beta_block_hr * beta_occ * resting_tone * self.hr_star
+                - cfg.beta_block_hr * beta_occ * hr_resting_tone * self.hr_star
                 + vagal_hr
             )
             self.vasopressor_sv_factor = combined_sv_factor
@@ -2791,13 +2880,15 @@ class HemodynamicModel:
             afterload_unload = clamp(1.0 / max(0.65, mil_svr_factor * dobu_svr_factor), 1.0, 1.35)
             self._last_lv_emptying = clamp(max(1.0, self._non_phenyl_sv_factor) * afterload_unload, 1.0, 1.8)
             self.delta_tpr_vasopressors = self.base_tpr * (
-                combined_svr_factor - 1.0 - cfg.alpha_block_tpr * alpha_occ * resting_tone
+                combined_svr_factor - 1.0 - cfg.alpha_block_tpr * alpha_occ * resting_tone * viability
             )
 
+            self._last_vagal_hr = max(0.0, vagal_hr)
+            cpr_w_unstim = self._cpr_active_weight()
             if (
                 rhythm is RhythmType.AFIB
                 or ((rhythm is not RhythmType.SINUS and rhythm in RHYTHM_SV_FACTOR) and not self._pacing_captured)
-                or self._compressions
+                or cpr_w_unstim >= 1.0
             ):
                 self._unstim_rate = 0.0
             else:
@@ -2809,8 +2900,9 @@ class HemodynamicModel:
                 paced_excess = max(0.0, rhythm_hr - sinus_est)
                 beating_hr = rhythm_hr if self._pacing_captured else self._effective_beating_hr(rhythm_hr)
                 actual_tachy = max(0.0, beating_hr - self.base_hr)
-                self._last_vagal_hr = max(0.0, vagal_hr)
-                self._unstim_rate = min(max(0.0, vagal_hr + paced_excess), actual_tachy) / self.base_hr
+                self._unstim_rate = (
+                    min(max(0.0, vagal_hr + paced_excess), actual_tachy) / self.base_hr
+                ) * (1.0 - cpr_w_unstim)
             if cfg.unstim_sv_tau_s > 0.0 and sub_dt > 0.0:
                 if self._unstim_rate != self._unstim_rate_unloaded:
                     unload_tau = (
@@ -2846,12 +2938,15 @@ class HemodynamicModel:
                     )
                 sensed_co = fb_co_post + self._ecmo_arterial_flow_l_min
                 sensed_map = clamp(sensed_co * 1000.0 * fb_tpr, 0.0, 300.0)
-                if sensed_co >= ARREST_CO_L_MIN:
-                    rmap = clamp((sensed_map - self._stim_map) * self._inv_base_rmap_denom, 0.1, 5.0)
-                    self._rmap_fb = rmap ** cfg.fb
-            elif fb_co >= ARREST_CO_L_MIN:
-                rmap = clamp((fb_map - self._stim_map) * self._inv_base_rmap_denom, 0.1, 5.0)
-                self._rmap_fb = rmap ** cfg.fb
+            else:
+                sensed_co = fb_co
+                sensed_map = fb_map
+            flow_gate = clamp01((sensed_co - 0.22) / (0.45 - 0.22))
+            if flow_gate > 0.0:
+                rmap = clamp((sensed_map - self._stim_map) * self._inv_base_rmap_denom, 0.1, 5.0)
+                rmap_target = rmap ** cfg.fb
+                alpha_fb = -math.expm1(-sub_dt * flow_gate / 5.0) if sub_dt > 0.0 else flow_gate
+                self._rmap_fb += (rmap_target - self._rmap_fb) * alpha_fb
             rmap_fb = self._rmap_fb
 
             # Thermoregulatory vasoconstriction threshold: uses unified ThermalModel threshold
@@ -2915,19 +3010,21 @@ class HemodynamicModel:
                 slow_hem_hr = eff_hemorrhage_hr
             d_hr_tone = self.kin_hr * hr_feedback * slow_hem_hr - cfg.kout * self.hr_tone
 
+            neural_dt = max(eff_sub_dt, sub_dt * (1.0 - viability))
             alpha_fast_circ = -math.expm1(-eff_sub_dt / cfg.tau_hr_fast) if eff_sub_dt > 0.0 else 0.0
-            alpha_hem_circ = -math.expm1(-eff_sub_dt / 25.0) if eff_sub_dt > 0.0 else 0.0
-            self.smoothed_chemo_hr += (chemo_hr_boost - self.smoothed_chemo_hr) * alpha_fast_circ
-            self.smoothed_baro_hr += (baro_hr - self.smoothed_baro_hr) * alpha_fast_circ
-            self.smoothed_baro_vasc += (baro_vasc - self.smoothed_baro_vasc) * alpha_fast_circ
+            alpha_fast_neural = -math.expm1(-neural_dt / cfg.tau_hr_fast) if neural_dt > 0.0 else 0.0
+            alpha_hem_neural = -math.expm1(-neural_dt / 25.0) if neural_dt > 0.0 else 0.0
+            self.smoothed_chemo_hr += (chemo_hr_boost - self.smoothed_chemo_hr) * alpha_fast_neural
+            self.smoothed_baro_hr += (baro_hr - self.smoothed_baro_hr) * alpha_fast_neural
+            self.smoothed_baro_vasc += (baro_vasc - self.smoothed_baro_vasc) * alpha_fast_neural
             self.smoothed_epi_hr += (combined_delta_hr - self.smoothed_epi_hr) * alpha_fast_circ
-            self._hemorrhage_fast_hr += (fast_hem_hr_target - self._hemorrhage_fast_hr) * alpha_hem_circ
-            self._anemia_hr_boost += (anemia_hr_target - self._anemia_hr_boost) * alpha_hem_circ
+            self._hemorrhage_fast_hr += (fast_hem_hr_target - self._hemorrhage_fast_hr) * alpha_hem_neural
+            self._anemia_hr_boost += (anemia_hr_target - self._anemia_hr_boost) * alpha_hem_neural
             if self._neuraxial_cardioaccel_block > 0.0 or self._neuraxial_vasomotor_frac > 0.0:
                 # High-spinal cardioaccelerator loss + preload-sensitive Bezold-Jarisch
                 # vagal bradycardia (Pollard 2001); reversible by atropine and preload.
                 preload_drop = clamp01((0.72 - self._last_venous_preload) / 0.35)
-                cardio_drop = -10.0 * self._neuraxial_cardioaccel_block * resting_tone
+                cardio_drop = -10.0 * self._neuraxial_cardioaccel_block * resting_tone * viability
                 vagal_brady = -(
                     34.0 * self._neuraxial_cardioaccel_block * (0.15 + 0.85 * preload_drop)
                     + 24.0 * self._neuraxial_vasomotor_frac * (preload_drop ** 1.5)
@@ -2935,15 +3032,11 @@ class HemodynamicModel:
                 neuraxial_hr_target = cardio_drop + vagal_brady
             else:
                 neuraxial_hr_target = 0.0
-            self._neuraxial_hr_effect += (neuraxial_hr_target - self._neuraxial_hr_effect) * alpha_fast_circ
+            self._neuraxial_hr_effect += (neuraxial_hr_target - self._neuraxial_hr_effect) * alpha_fast_neural
 
             # Cap maximal sympathetic tones to physiological shock limits and halt
-            # slow tone windup during sustained unresuscitated zero-flow arrest.
-            tone_gate = (
-                1.0
-                if (max(fb_co, co_prev, self._ecmo_arterial_flow_l_min) > 0.05 or self._compressions)
-                else 0.0
-            )
+            # slow tone windup during sustained unresuscitated arrest or agonal PEA.
+            tone_gate = max(flow_gate, self._cpr_active_weight())
             self.tpr_tone = min(self.tpr_tone + d_tpr_tone * dt_min * tone_gate, 2.3 * self.base_tpr)
             self.sv_tone = min(self.sv_tone + d_sv_tone * dt_min * tone_gate, 2.1 * self.base_sv)
             self.hr_tone = min(self.hr_tone + d_hr_tone * dt_min * tone_gate, 1.85 * self.base_hr)

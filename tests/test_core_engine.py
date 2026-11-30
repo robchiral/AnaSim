@@ -1,4 +1,7 @@
-"""Core engine lifecycle, action logging, state projection, disturbances, and crisis teardown."""
+"""Core engine lifecycle, action logging, domain bounds, drug registry, state projection, and teardown."""
+
+import math
+from typing import Any
 
 import pytest
 
@@ -11,11 +14,25 @@ from anasim.core.action_log import (
     ACTION_INFUSION_RATE,
     ACTION_TCI_TARGET,
 )
+from anasim.core.drug_registry import DRUG_REGISTRY
 from anasim.core.engine import SimulationEngine
 from anasim.core.monitors import waveform_substeps
 from anasim.core.projection import stimulus_tolerance, sync_state_from_models
 from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
+from anasim.core.units import convert_rate
+from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.patient.domain import (
+    AGE_RANGE_YEARS,
+    CREATININE_CLEARANCE_RANGE_ML_MIN,
+    HEIGHT_RANGE_CM,
+    HEMATOCRIT_RANGE,
+    HEMOGLOBIN_RANGE_G_DL,
+    HEPATIC_FUNCTION_RANGE,
+    RENAL_FUNCTION_RANGE,
+    WEIGHT_RANGE_KG,
+)
+from anasim.patient.patient import Patient
 from anasim.physiology.disturbances import Disturbances
 
 
@@ -356,8 +373,10 @@ def test_engine_domain_bounds_coercion_and_cli_arrest_csv_flush(engine_factory, 
     with pytest.raises(ValueError):
         SimulationConfig(maintenance_fluid_ml_hr=99999.0)
 
-    # 2. Engine step(dt), CSHT, FGF, bolus, hemorrhage, arterial/NMB/unit guards.
+    # 2. Engine step(dt), CSHT, FGF, bolus, hemorrhage, gas-pipeline, arterial/NMB/unit guards.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    with pytest.raises(ValueError):
+        eng.step(2.1)
     with pytest.raises(ValueError):
         eng.step(1000.0)
     with pytest.raises(ValueError):
@@ -367,7 +386,13 @@ def test_engine_domain_bounds_coercion_and_cli_arrest_csv_flush(engine_factory, 
     with pytest.raises(ValueError):
         eng.give_drug_bolus("propofol", 1e30)
     with pytest.raises(ValueError):
+        eng.start_hemorrhage(0.0)
+    with pytest.raises(ValueError):
         eng.start_hemorrhage(99999.0)
+    eng.set_pipeline_connected("o2", True, pressure_psig=0.0)
+    assert eng.circuit.gas_supply.o2.pipeline_connected is False
+    assert eng.circuit.gas_supply.o2.delivery_scale == 0.0
+    assert eng.actions.records[-1].label == "pipeline_disconnected"
     with pytest.raises(ValueError):
         ArterialLineMonitor(natural_frequency_hz=float("nan"))
     with pytest.raises(ValueError):
@@ -392,3 +417,288 @@ def test_engine_domain_bounds_coercion_and_cli_arrest_csv_flush(engine_factory, 
     assert len(csvs) == 1
     lines = csvs[0].read_text().strip().splitlines()
     assert len(lines) >= 2
+
+
+def test_stop_events_teardown_restores_pipelines_antidotes_and_compliance(engine_factory, advance_time):
+    """stop_events reconnects disconnected pipelines, clears naloxone/MB PK, and resyncs resp_mech compliance."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
+    c0 = eng.resp_mech.compliance
+    eng.set_pipeline_connected("o2", False)
+    eng.set_pipeline_connected("air", False)
+    eng.set_pipeline_connected("n2o", False)
+    eng.start_pneumothorax(1.0, initial_volume_l=1.2)
+    eng.start_pneumoperitoneum(15.0)
+    eng.give_drug_bolus("naloxone", 0.4)
+    eng.give_drug_bolus("methylene_blue", 100.0)
+    advance_time(eng, 20.0, dt=0.5, monitors=False)
+    eng.stop_events()
+    assert eng.circuit.gas_supply.o2.pipeline_connected
+    assert eng.circuit.gas_supply.air.pipeline_connected
+    assert eng.circuit.gas_supply.n2o.pipeline_connected
+    assert eng.circuit.gas_supply.vent_drive_available
+    assert eng.state.naloxone_ce == 0.0
+    assert eng.pk["methylene_blue"].state.c1 == 0.0
+    assert eng.resp_mech.compliance == pytest.approx(c0, rel=0.10)
+
+
+def test_disturbance_switch_action_log_generators_and_paused_methb_sync(engine_factory, advance_time):
+    """Switching disturbance resets start time, ActionLog reuses generator labels, and paused MetHb syncs DO2."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
+    eng.start_disturbance("stim_sustained_surgery")
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
+    eng.set_disturbance_profile("stim_intubation_pulse")
+    assert eng.disturbance_start_time == pytest.approx(eng.state.time, abs=1e-6)
+    eng.set_disturbance_profile(None)
+    assert not eng.disturbance_active
+
+    eng.actions.record(10.0, "drug_bolus", label="epi", amount=10.0)
+    eng.actions.record(12.0, "drug_bolus", label="epi", amount=20.0)
+    matched = eng.actions.since_case("drug_bolus", labels=(k for k in ("epi",)))
+    assert len(matched) >= 2
+
+    eng.stop()
+    do2_pre = eng.state.oxygen_delivery_ratio
+    eng.trigger_methemoglobinemia(initial_fraction=0.45)
+    assert eng.state.oxygen_delivery_ratio < do2_pre * 0.75
+    eng.stop_methemoglobinemia()
+    assert eng.state.oxygen_delivery_ratio == pytest.approx(do2_pre, rel=0.05)
+
+    # TOFModel.reset keeps cached engine PK references; M6G washout zeroes morphine_ce/opioid_ce;
+    # arterial_static_pressure stays continuous at intrinsic_co 0 vs 1e-12 for low pump flow.
+    from anasim.core.projection import arterial_static_pressure, sync_pk_state
+    from anasim.physiology.hemodynamics import HemoState
+
+    eng.tof_pd.reset()
+    assert eng.tof_pd.sugammadex in eng._pk_all_models
+    assert eng.tof_pd.complex in eng._pk_all_models
+
+    morph = eng.pk["morphine"]
+    morph.reset()
+    morph._m6g_ce_actual = 25.0
+    sync_pk_state(eng)
+    assert eng.state.morphine_ce > 0.0
+    morph.reset()
+    sync_pk_state(eng)
+    assert eng.state.morphine_ce == 0.0
+
+    hs0 = HemoState(
+        pump_flow=0.08, intrinsic_co=0.0, cpr_weight=0.0, svr=25.0, venous_pressure=12.0,
+        map=13.08, nonpulsatile_map=12.0,
+    )
+    hs1 = HemoState(
+        pump_flow=0.08, intrinsic_co=1e-12, cpr_weight=0.0, svr=25.0, venous_pressure=12.0,
+        map=13.08, nonpulsatile_map=12.0,
+    )
+    assert arterial_static_pressure(hs0) == pytest.approx(arterial_static_pressure(hs1), abs=1e-9)
+
+
+_BOUNDARY_PATIENTS: tuple[dict[str, Any], ...] = (
+    {
+        "age": AGE_RANGE_YEARS[0],
+        "weight": WEIGHT_RANGE_KG[0],
+        "height": HEIGHT_RANGE_CM[0],
+        "sex": "female",
+        "baseline_hb": HEMOGLOBIN_RANGE_G_DL[0],
+        "baseline_hct": HEMATOCRIT_RANGE[0],
+        "renal_function": RENAL_FUNCTION_RANGE[0],
+        "creatinine_clearance_ml_min": CREATININE_CLEARANCE_RANGE_ML_MIN[0],
+        "hepatic_function": HEPATIC_FUNCTION_RANGE[0],
+    },
+    {
+        "age": AGE_RANGE_YEARS[1],
+        "weight": WEIGHT_RANGE_KG[1],
+        "height": HEIGHT_RANGE_CM[1],
+        "sex": "male",
+        "baseline_hb": HEMOGLOBIN_RANGE_G_DL[1],
+        "baseline_hct": HEMATOCRIT_RANGE[1],
+        "renal_function": RENAL_FUNCTION_RANGE[1],
+        "creatinine_clearance_ml_min": CREATININE_CLEARANCE_RANGE_ML_MIN[1],
+        "hepatic_function": HEPATIC_FUNCTION_RANGE[1],
+    },
+    {"age": 40, "weight": 72.0, "height": HEIGHT_RANGE_CM[1], "sex": "male"},
+    {"age": 40, "weight": 72.0, "height": HEIGHT_RANGE_CM[0], "sex": "female"},
+    # BMI 60 as entered; floating-point division gives 60.00000000000001.
+    {"age": 40, "weight": 173.4, "height": 170.0, "sex": "male"},
+)
+
+
+def test_supported_patient_boundaries_run_through_integrated_model(engine_factory, advance_time):
+    for patient_kwargs in _BOUNDARY_PATIENTS:
+        engine = engine_factory(
+            config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1),
+            start=True,
+            **patient_kwargs,
+        )
+        baseline = engine.get_latest_state()
+        engine.give_drug_bolus("Propofol", 1.5 * engine.patient.weight)
+        # The Eleveld BIS processing delay reaches 96 s at age 85.
+        advance_time(engine, 120.0, dt=0.5, monitors=False)
+        assert 20.0 <= engine.state.hr <= 220.0
+        assert 10.0 <= engine.state.map <= 220.0
+        assert 0.0 < engine.state.co <= 20.0
+        assert 0.0 <= engine.state.bis <= 100.0
+        assert 0.0 <= engine.state.loc <= 1.0
+        assert 0.0 <= engine.state.spo2 <= 100.0
+        assert 0.0 < engine.state.hb_g_dl <= 25.0
+        assert 0.0 < engine.state.hct <= 0.70
+        assert engine.state.propofol_cp >= 0.0
+        assert engine.state.propofol_ce > 0.0
+        assert engine.state.bis < baseline.bis
+
+
+def test_opioid_regimen_changes_propofol_exposure(engine_factory):
+    no_opioids = engine_factory(config=SimulationConfig(mode="awake", concomitant_opioids=False, rng_seed=1))
+    with_opioids = engine_factory(config=SimulationConfig(mode="awake", concomitant_opioids=True, rng_seed=1))
+    assert with_opioids.pk["propofol"].v3 < no_opioids.pk["propofol"].v3
+    assert with_opioids.pk["propofol"].cl1 < no_opioids.pk["propofol"].cl1
+
+
+def test_invalid_patient_values_are_rejected():
+    invalid_values: tuple[tuple[dict[str, Any], str], ...] = (
+        ({"age": float("nan")}, "age"),
+        ({"age": 17.0}, "age"),
+        ({"age": 85.1}, "age"),
+        ({"weight": 49.9}, "weight"),
+        ({"height": "unknown"}, "height"),
+        ({"height": 200.1}, "height"),
+        ({"sex": "other"}, "sex"),
+        ({"baseline_hb": 5.9}, "baseline_hb"),
+        ({"baseline_hct": 0.61}, "baseline_hct"),
+        ({"baseline_hb": 8.0, "baseline_hct": 0.42}, "grossly inconsistent"),
+        ({"renal_function": 0.04}, "renal_function"),
+        ({"creatinine_clearance_ml_min": float("nan")}, "creatinine_clearance_ml_min"),
+        ({"creatinine_clearance_ml_min": True}, "creatinine_clearance_ml_min"),
+        ({"creatinine_clearance_ml_min": 4.2}, "creatinine_clearance_ml_min"),
+        ({"creatinine_clearance_ml_min": 221.1}, "creatinine_clearance_ml_min"),
+        ({"hepatic_function": 1.01}, "hepatic_function"),
+        ({"weight": 50.0, "height": 200.0}, "bmi"),
+        ({"weight": 200.0, "height": 150.0}, "bmi"),
+        ({"coronary_flow_reserve": float("nan")}, "coronary_flow_reserve"),
+        ({"coronary_flow_reserve": 0.9}, "coronary_flow_reserve"),
+        ({"heart_failure": "unknown"}, "heart_failure"),
+        ({"heart_failure": []}, "heart_failure"),
+        ({"copd_severity": 1.1}, "copd_severity"),
+        ({"surgical_site": "thoracic"}, "surgical_site"),
+        ({"gestational_age_weeks": 36.0}, "gestational_age_weeks"),
+        ({"sex": "female", "gestational_age_weeks": 2.0}, "gestational_age_weeks"),
+        ({"sex": "female", "gestational_age_weeks": 41.0}, "gestational_age_weeks"),
+        ({"position": "upright"}, "position"),
+    )
+    for patient_kwargs, field_name in invalid_values:
+        with pytest.raises(ValueError, match=field_name):
+            Patient(**patient_kwargs)
+
+
+def test_invalid_simulation_config_is_rejected(engine_factory):
+    invalid_values: tuple[tuple[dict[str, Any], str], ...] = (
+        ({"dt": float("nan")}, "dt"),
+        ({"dt": 2.5}, "dt"),
+        ({"concomitant_opioids": "false"}, "concomitant_opioids"),
+        ({"sevoflurane_enabled": "false"}, "sevoflurane_enabled"),
+        ({"arterial_line_enabled": "no"}, "arterial_line_enabled"),
+        ({"maint_type": "balanced", "sevoflurane_enabled": False}, "sevoflurane_enabled"),
+        ({"maintenance_fluid_ml_hr": -10.0}, "maintenance_fluid_ml_hr"),
+    )
+    for config_kwargs, field_name in invalid_values:
+        with pytest.raises(ValueError, match=field_name):
+            SimulationConfig(**config_kwargs)
+
+    engine = engine_factory(start=True)
+    with pytest.raises(ValueError):
+        engine.set_continuous_fluid_rate(-5.0)
+
+
+def test_infusion_rates_convert_the_prescribed_units(engine_factory):
+    engine = engine_factory(config=SimulationConfig(mode="awake", dt=0.5))
+    rate_cases = (
+        ("propofol", 60000.0 / engine.patient.weight),
+        ("remi", 60.0 / engine.patient.weight),
+        ("fentanyl", 3600.0),
+        ("midazolam", 3.6),
+        ("morphine", 3.6),
+        ("hydromorphone", 3.6),
+        ("ketamine", 3600.0 / engine.patient.weight),
+        ("lidocaine", 3600.0 / engine.patient.weight),
+        ("amiodarone", 60.0),
+        ("nore", 60.0),
+        ("vaso", 0.06),
+        ("phenyl", 60.0),
+        ("epi", 60.0),
+        ("dobu", 60.0 / engine.patient.weight),
+        ("milri", 60.0 / engine.patient.weight),
+        ("esmolol", 60000.0 / engine.patient.weight),
+        ("roc", 60000.0 / engine.patient.weight),
+        ("heparin", 3600.0),
+        ("protamine", 60.0),
+        ("insulin", 3.6),
+        ("naloxone", 3.6),
+        ("flumazenil", 3.6),
+    )
+    # Each user rate is one model unit per second.
+    assert {drug for drug, _ in rate_cases} == set(engine.infusion_rates)
+    for drug, user_rate in rate_cases:
+        engine.set_drug_rate(drug, user_rate)
+        assert engine.infusion_rates[drug] == pytest.approx(1.0)
+        assert engine.get_drug_state(drug)["rate"] == pytest.approx(user_rate)
+
+
+def test_boluses_deliver_the_prescribed_mass_to_each_pk_model(engine_factory):
+    engine = engine_factory(config=SimulationConfig(mode="awake", dt=0.5))
+    # Prescribed mg or units become mcg or milliunits in these models.
+    model_scales = dict.fromkeys(
+        (
+            "midazolam",
+            "vaso",
+            "labetalol",
+            "glyco",
+            "morphine",
+            "hydromorphone",
+            "atropine",
+            "ephedrine",
+            "insulin",
+            "neostigmine",
+            "naloxone",
+            "flumazenil",
+        ),
+        1000.0,
+    )
+    for spec in DRUG_REGISTRY:
+        model = engine.pk[spec.key]
+        initial_c1 = model.state.c1
+
+        engine.give_drug_bolus(spec.generic_name, 2.0)
+
+        assert model.state.c1 == pytest.approx(
+            initial_c1 + 2.0 * model_scales.get(spec.key, 1.0) / model.v1
+        )
+
+
+def test_controls_a_drug_lacks_or_invalid_inputs_fail_explicitly(engine_factory):
+    engine = engine_factory(config=SimulationConfig(mode="awake", dt=0.5))
+    assert engine.get_drug_state("glyco") == {"rate": 0.0, "target": 0.0, "is_tci": False}
+    with pytest.raises(ValueError, match="Glycopyrrolate has no infusion"):
+        engine.set_drug_rate("glyco", 1.0)
+    with pytest.raises(ValueError, match="Esmolol has no target-controlled infusion"):
+        engine.set_drug_target("esmolol", 1.0)
+
+    tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5), age=45)
+    for bad in (math.nan, math.inf):
+        with pytest.raises(ValueError):
+            tci_eng.set_drug_rate("propofol", bad)
+        with pytest.raises(ValueError):
+            tci_eng.enable_tci("propofol", bad)
+        with pytest.raises(ValueError):
+            tci_eng.set_drug_target("propofol", bad)
+
+
+def test_rate_converter_and_math_utilities():
+    """Rate conversion handles /kg/ and hr aliases; scalar utilities handle NaN safely."""
+    assert convert_rate(60.0, "mg/kg/hr", "mg/sec", weight_kg=70.0) == pytest.approx(70.0 / 60.0)
+    assert convert_rate(70.0 / 60.0, "mg/sec", "mg/kg/h", weight_kg=70.0) == pytest.approx(60.0)
+    assert convert_rate(3.6, "mg/hr", "ug/sec") == pytest.approx(1.0)
+    assert convert_rate(60.0, "mg/hr", "mg/min", weight_kg=70.0) == pytest.approx(1.0)
+    assert convert_rate(1.0, "mcg/kg/min", "mg/hr", weight_kg=70.0) == pytest.approx(4.2)
+
+    assert math.isnan(clamp(math.nan, 0.0, 1.0))
+    assert clamp01(math.nan) == 0.0
+    assert hill_function(float("nan"), 1.0, 2.0) == 0.0

@@ -144,6 +144,7 @@ def _stepwise_tables(model, controller):
     return [np.array(column) for column in zip(*rows, strict=True)]
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("drug_key", ["epi", "nore", "roc", "propofol"])
 def test_prediction_tables_match_stepwise_propagation(patient_factory, drug_key):
     spec = get_drug_spec(drug_key)
@@ -424,16 +425,31 @@ def test_manual_csht_uses_live_pk_without_polluting_pump_pk(engine_factory, adva
     manual.set_vent_power(True)
     manual.give_drug_bolus("propofol", 150.0)
     manual.give_drug_bolus("fentanyl", 200.0)
-    advance_time(manual, 120.0, dt=1.0)
+    advance_time(manual, 120.0, dt=1.0, monitors=False)
     assert manual.get_predicted_csht("propofol") > 1.0
     assert manual.get_predicted_csht("fentanyl") > 5.0
 
     manual.set_drug_rate("propofol", 10.0)
-    advance_time(manual, 480.0, dt=2.0)
+    advance_time(manual, 480.0, dt=2.0, monitors=False)
     assert 2.0 < manual.get_predicted_csht("propofol") < 30.0
 
     tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True)
     tci_eng.set_drug_rate("propofol", 150.0)
-    advance_time(tci_eng, 180.0, dt=1.0)
+    advance_time(tci_eng, 180.0, dt=1.0, monitors=False)
     assert tci_eng.pump_pk["propofol"].state.ce == 0.0
     assert tci_eng.get_predicted_csht("propofol") > 1.0
+
+
+@pytest.mark.invariant
+def test_tci_maintenance_concentrations_match_across_step_sizes(engine_factory, advance_time):
+    """Effect-site TCI maintenance holds identical concentrations across dt=0.05, 0.1, and 1.0 s."""
+    traces = []
+    for dt in (0.05, 0.1, 1.0):
+        engine = engine_factory(
+            config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=dt, rng_seed=1),
+            start=True,
+        )
+        advance_time(engine, 120.0, dt=dt, monitors=False)
+        traces.append((engine.state.propofol_ce, engine.state.remi_ce))
+    for trace in traces[1:]:
+        assert trace == pytest.approx(traces[0], rel=0.01)

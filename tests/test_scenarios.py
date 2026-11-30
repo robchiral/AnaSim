@@ -1169,3 +1169,67 @@ def test_high_spinal_credits_colloid_and_tci_vasopressors(engine_factory):
     assert _fluid_given(sc)
     sc.set_drug_target("nore", 2.0)
     assert _vasoactive_given(sc)
+
+
+def test_failed_laryngoscopy_rejects_wakeup_credit_while_anesthetized(advance_time):
+    """Failed laryngoscopy wake-up credit requires stopping hypnotics plus awake spontaneous ventilation."""
+    from anasim.scenarios.airway import _sugammadex_wakeup_met
+
+    for tci in (False, True):
+        s = WebSession({"scenario_id": "failed_laryngoscopy", "tci_enabled": tci})
+        eng = s.engine
+        s.command("sugammadex", json.dumps({"mg_per_kg": 16.0}))
+        if tci:
+            eng.set_drug_target("propofol", 3.1)
+        else:
+            eng.set_drug_rate("propofol", 75.0)
+        eng.set_bag_mask_ventilation(False)
+        advance_time(eng, 360.0, dt=2.0, monitors=False)
+        assert not _sugammadex_wakeup_met(eng)
+
+    # Awake + reversed patient with inadequate tidal volume (120 mL << 5 mL/kg PBW) still fails; adequate VT passes.
+    awake_s = WebSession({"scenario_id": "failed_laryngoscopy", "tci_enabled": False})
+    awake_eng = awake_s.engine
+    awake_s.command("sugammadex", json.dumps({"mg_per_kg": 16.0}))
+    awake_eng.set_drug_rate("propofol", 0.0)
+    awake_eng.set_drug_rate("remi", 0.0)
+    awake_eng.set_bag_mask_ventilation(False)
+    awake_eng.set_vent_power(False)
+    awake_eng.state.display_bis = 90.0
+    awake_eng.state.loc = 0.05
+    awake_eng.state.tof = 95.0
+    awake_eng.state.twitch = 95.0
+    awake_eng.state.sao2 = 98.0
+    awake_eng.resp.state.apnea = False
+    awake_eng.resp.state.rr = 14.0
+    awake_eng.resp.state.vt = 120.0
+    assert not _sugammadex_wakeup_met(awake_eng)
+    awake_eng.resp.state.vt = 500.0
+    assert _sugammadex_wakeup_met(awake_eng)
+
+
+def test_emergence_scenarios_require_100_percent_o2_and_label_accurate_sugammadex_guidance():
+    """Both balanced and TIVA emergence require 100% O2 >= 6 L/min on STOP_AGENTS, and ASSESS_BLOCK
+    gives US-label sugammadex dosing (2 mg/kg TOF >= 2, 4 mg/kg 1-2 PTC, 16 mg/kg only after 1.2 mg/kg)."""
+    bal = WebSession({"scenario_id": "emergence_balanced"})
+    bal_stop = _step(bal.scenario, "STOP_AGENTS")
+    bal.engine.set_vaporizer(0.0)
+    bal.engine.set_fgf(6.0, 9.0, 0.0)
+    assert not bal_stop.check_requirements(bal.engine)[0]
+    bal.engine.set_fgf(6.0, 0.0, 0.0)
+    assert bal_stop.check_requirements(bal.engine)[0]
+
+    tiva = WebSession({"scenario_id": "emergence_tiva"})
+    tiva_stop = _step(tiva.scenario, "STOP_AGENTS")
+    tiva.engine.set_drug_rate("propofol", 0.0)
+    tiva.engine.set_drug_rate("remi", 0.0)
+    tiva.engine.set_fgf(1.0, 1.0, 0.0)
+    assert not tiva_stop.check_requirements(tiva.engine)[0]
+    tiva.engine.set_fgf(6.0, 0.0, 0.0)
+    assert tiva_stop.check_requirements(tiva.engine)[0]
+
+    assess = _step(bal.scenario, "ASSESS_BLOCK")
+    instr = assess.instruction_for(bal.engine)
+    assert "2 mg/kg" in instr and "4 mg/kg" in instr
+    assert "1.2 mg/kg" in instr
+    assert "immediate reversal at PTC 0" not in instr

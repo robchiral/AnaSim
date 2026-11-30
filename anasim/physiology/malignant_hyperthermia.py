@@ -65,6 +65,8 @@ class MalignantHyperthermia:
 
     def step(self, dt: float, *, sevo_mac: float, succinylcholine_cp: float,
              dantrolene_ce: float, oxygen_supply: float = 1.0) -> None:
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         if not self._active and not self._susceptible and self.severity == 0.0:
             self._controlled = False
             return
@@ -150,7 +152,7 @@ class MalignantHyperthermia:
 
     @property
     def heart_rate_increase(self) -> float:
-        return 55.0 * self.severity
+        return 55.0 * self.severity * self._anoxic_reserve
 
     @property
     def rigidity(self) -> bool:

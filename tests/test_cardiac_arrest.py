@@ -1196,11 +1196,8 @@ def test_transcutaneous_vvi_pacing_and_competition_vf_step_size_invariance(engin
     assert abs(vf_counts[0] - vf_counts[1]) <= 8
 
 
-def test_cpr_hemodynamics_hypothermic_erp_pacing_and_paused_sync(engine_factory):
-    """Verify CPR perfusion-vs-lumen MAP, leaning RAP clamp, hypothermic pacing ERP ceiling
-    (Dietrichs 2020 / Kudlicka 2015), DOO/VOO competition and AAI AV-block guard, paused
-    cardiac sync, and stop_disturbance clearing dist_* fields."""
-    # 1. CPR perfusion MAP and leaning RAP stay physically bounded (no negative CPP artifact).
+def test_cpr_leaning_rap_clamp_and_paused_rhythm_disturbance_sync(engine_factory):
+    """CPR leaning RAP stays bounded, paused set_rhythm syncs HR/SpO2/alarms, and stop_disturbance clears dist_*."""
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=12), start=True)
     cpr.set_rhythm("VFIB")
     cpr.set_chest_compressions(True, rate=110.0, depth_cm=5.5, recoil=0.0)
@@ -1208,22 +1205,6 @@ def test_cpr_hemodynamics_hypothermic_erp_pacing_and_paused_sync(engine_factory)
     assert cpr.hemo.state.venous_pressure <= cpr.state.dbp + 2.0
     assert cpr.state.map >= 5.0
 
-    # 2. Hypothermia lowers maximum paced capture rate (ventricular ERP prolongation).
-    pm = CardiacPacemaker()
-    pm.configure(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
-    normo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=37.0)
-    hypo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=28.0)
-    assert normo.captured and hypo.captured
-    assert hypo.paced_hr < normo.paced_hr - 15.0
-
-    # 3. DOO asynchronous overdrive still exposes competition VF risk, and AAI fails in severe AV block.
-    pm.configure(mode="doo", route="epicardial", rate_bpm=60.0, output_ma=15.0)
-    doo_st = pm.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, ischemia=0.8)
-    assert doo_st.async_competition is True
-    pm.configure(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0)
-    assert not pm.evaluate(intrinsic_rhythm=RhythmType.SINUS_BRADY, intrinsic_hr=40.0, hyperkalemia_block=0.85).captured
-
-    # 4. Paused set_rhythm syncs HR, SpO2 signal validity, and rhythm alarms immediately without stepping.
     paused = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=False)
     paused.set_rhythm("VFIB")
     assert paused.state.display_hr == 0.0
@@ -1233,7 +1214,6 @@ def test_cpr_hemodynamics_hypothermic_erp_pacing_and_paused_sync(engine_factory)
     assert paused.state.display_hr > 30.0
     assert "VFIB" not in paused.state.alarms
 
-    # 5. stop_disturbance clears dist_* telemetry immediately while paused.
     paused.start_disturbance("stim_sustained_surgery")
     paused.start()
     _run(paused, 10.0, dt=0.5)
@@ -1242,22 +1222,78 @@ def test_cpr_hemodynamics_hypothermic_erp_pacing_and_paused_sync(engine_factory)
     paused.stop_disturbance()
     assert paused.hemo.dist_hr == 0.0 and paused.hemo.dist_svr == 0.0 and paused.hemo.dist_sv == 0.0
 
-    # 6. 2:1 exit-block pacing emits intermediate non-captured spike offset alongside captured spike.
+
+def test_pacemaker_hypothermic_erp_competition_exit_block_and_asystole_recovery(engine_factory):
+    """Hypothermia lowers max capture rate (Dietrichs 2020 / Kudlicka 2015), DOO exposes competition
+    risk, AAI fails in AV block, 2:1 exit block emits extra spike, and pacing recovers primary asystole."""
+    pm = CardiacPacemaker()
+    pm.configure(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
+    normo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=37.0)
+    hypo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=28.0)
+    assert normo.captured and hypo.captured
+    assert hypo.paced_hr < normo.paced_hr - 15.0
+
+    pm.configure(mode="doo", route="epicardial", rate_bpm=60.0, output_ma=15.0)
+    assert pm.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, ischemia=0.8).async_competition is True
+    pm.configure(mode="aai", route="epicardial", rate_bpm=80.0, output_ma=15.0)
+    assert not pm.evaluate(intrinsic_rhythm=RhythmType.SINUS_BRADY, intrinsic_hr=40.0, hyperkalemia_block=0.85).captured
+
     pm_eb = CardiacPacemaker()
     pm_eb.configure(mode="vvi", route="epicardial", rate_bpm=180.0, output_ma=15.0)
     eb_st = pm_eb.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=26.0)
     assert eb_st.captured and eb_st.capture_ratio >= 2
     assert len(pm_eb.spike_offsets_s()) == eb_st.capture_ratio
 
-    # 7. ECPR MAP increases smoothly without a cliff as VA-ECMO flow crosses cpr_co.
-    ecpr_maps = []
-    for flow in (0.5, 1.0, 1.5, 2.0, 2.5, 3.5):
+    paced_asy = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
+    paced_asy.set_rhythm("ASYSTOLE")
+    _run(paced_asy, 16.0, dt=0.5)
+    paced_asy.set_pacing(mode="vvi", route="epicardial", rate_bpm=75.0, output_ma=15.0)
+    paced_asy.give_drug_bolus("epi", 1000.0)
+    _run(paced_asy, 90.0, dt=0.5)
+    assert paced_asy.hemo.rhythm_type == RhythmType.SINUS
+    assert paced_asy.state.intrinsic_co > 2.0
+
+    pm_lat = CardiacPacemaker()
+    pm_lat.configure(mode="vvi", route="epicardial", rate_bpm=70.0, output_ma=15.0)
+    assert pm_lat.evaluate(
+        intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, cardioplegia_arrest=True,
+    ).delivering_spikes
+    st_rec = pm_lat.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=80.0, cardioplegia_arrest=False)
+    assert not st_rec.delivering_spikes and st_rec.inhibited
+
+
+@pytest.mark.invariant
+def test_ecpr_perfusion_pressure_and_co_rise_smoothly_across_va_ecmo_flow(engine_factory):
+    """ECPR perfusion pressure and total CO rise smoothly without a cliff as VA-ECMO flow crosses cpr_co."""
+    from itertools import pairwise
+
+    ecpr_rows = []
+    for flow in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.5):
         e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=5), start=True)
         e.set_rhythm("VFIB")
         e.set_chest_compressions(True)
-        e.start_va_ecmo(blood_flow_l_min=flow, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+        if flow > 0.0:
+            e.start_va_ecmo(blood_flow_l_min=flow, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
         _run(e, 5.0, dt=0.5)
-        ecpr_maps.append(e.state.map)
-    from itertools import pairwise
-    for prev_m, next_m in pairwise(ecpr_maps):
-        assert next_m >= prev_m - 1.5
+        hs = e.hemo.state
+        perf_map = hs.cpr_perfusion_map if hs.cpr_weight > 0.0 else e.state.map
+        ecpr_rows.append((e.state.co, perf_map, e.state.map))
+    for (co0, p0, m0), (co1, p1, m1) in pairwise(ecpr_rows):
+        assert co1 >= co0 - 0.05
+        assert p1 >= p0 - 0.5
+        assert m1 >= m0 - 2.5
+    assert ecpr_rows[-1][0] > ecpr_rows[0][0] + 1.5
+    assert ecpr_rows[-1][1] > ecpr_rows[0][1] + 5.0
+    assert ecpr_rows[-1][2] > ecpr_rows[0][2] + 5.0
+
+
+@pytest.mark.clinical
+def test_hughes_1975_metabolic_acid_base_pacing_threshold():
+    """Canine data in Hughes 1975: metabolic acidosis and alkalosis (BE +-15 mEq/L) raise pacing threshold symmetrically."""
+    pacer = CardiacPacemaker(bmi=24.0)
+    pacer.configure(mode="vvi", route="epicardial", rate_bpm=70.0, output_ma=10.0)
+    th_0 = pacer.capture_threshold_ma(base_excess=0.0)
+    th_acid = pacer.capture_threshold_ma(base_excess=-15.0)
+    th_alk = pacer.capture_threshold_ma(base_excess=+15.0)
+    assert th_acid == pytest.approx(th_alk, rel=1e-6)
+    assert th_acid == pytest.approx(th_0 * 1.40, rel=0.02)

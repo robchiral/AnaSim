@@ -200,7 +200,7 @@ class CardioplegiaController:
     def __init__(self) -> None:
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, *, core_temp_c: float = 37.0) -> None:
         self.protocol: str = "buckberg"
         self.route: str = "antegrade"
         self.phase: str = "induction"
@@ -217,7 +217,7 @@ class CardioplegiaController:
         self.had_retrograde_this_clamp: bool = False
         self.protection: float = 0.0  # 0-1 myocardial cardioplegic arrest & metabolic protection
         self._arrest_achieved: bool = False
-        self.myocardial_temp_c: float = 37.0
+        self.myocardial_temp_c: float = clamp(float(core_temp_c), 4.0, 42.0) if math.isfinite(core_temp_c) else 37.0
         self.protection_window_s: float = 1200.0
         self.time_since_dose_s: float = 0.0
         self.manual_arrest_hold: bool = False  # Manual arrest-hold toggle via set_cpb_cardioplegia(True)
@@ -248,6 +248,8 @@ class CardioplegiaController:
         volume_ml: float | None = None,
         flow_ml_min: float | None = None,
         temp_c: float | None = None,
+        viscosity_ratio: float = 1.0,
+        coronary_flow_reserve: float = 3.5,
     ) -> CardioplegiaRecipe:
         """Start an antegrade or retrograde Buckberg or del Nido cardioplegia dose."""
         rec = self.recipe(protocol, phase)
@@ -276,10 +278,12 @@ class CardioplegiaController:
         self.breakthrough = False
         self._dose_recorded = False
         self.protection_window_s = rec.protection_window_s
-        # Preview initial delivery/CS pressures immediately so paused readouts and CS alarms stay in sync.
-        eff_visc = 1.0 - 0.35 * rec.crystalloid_fraction
+        # Preview initial delivery/CS pressures with patient viscosity and CAD so paused readouts match step 1.
+        cad_severity = clamp01((2.5 - coronary_flow_reserve) / 1.5)
+        eff_visc = viscosity_ratio * (1.0 - 0.35 * rec.crystalloid_fraction)
         if norm_route == "antegrade":
-            self.last_delivery_pressure_mmhg = clamp(flow * 0.31 * max(0.5, eff_visc), 0.0, 250.0)
+            root_r = (0.31 + 0.14 * cad_severity) * max(0.5, eff_visc)
+            self.last_delivery_pressure_mmhg = clamp(flow * root_r, 0.0, 250.0)
             self.last_cs_pressure_mmhg = 0.0
         else:
             cold_cs_scale = 1.0 - 0.35 * clamp01((temp - 10.0) / 27.0)
@@ -301,6 +305,7 @@ class CardioplegiaController:
         if arrested:
             self.manual_arrest_hold = True
             self.protection = 1.0
+            self.time_since_dose_s = 0.0
             self._arrest_achieved = True
             self.breakthrough = False
         else:
@@ -333,21 +338,29 @@ class CardioplegiaController:
             self.stop_infusion()
             self.manual_arrest_hold = False
             self.breakthrough = False
-            self.doses_this_clamp = 0
-            self.had_antegrade_this_clamp = False
-            self.had_retrograde_this_clamp = False
             # Reperfusion washes out cardioplegic arrest and rewarms myocardium in proportion
-            # to coronary perfusion; at zero flow (e.g. DHCA unclamp) arrest/protection persist
-            # until coronary perfusion resumes.
+            # to coronary perfusion; during unclamped zero-flow circulatory arrest (DHCA),
+            # cardioplegia protection decays along the same metabolic window until washed out.
             perf = clamp01(coronary_perfusion)
-            if self.protection > 0.0 and perf > 0.0:
-                self.protection *= math.exp(-dt * perf / 15.0)
+            rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
+            self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
+            if self.protection > 0.0:
+                self.time_since_dose_s += dt * (1.0 - perf)
+                warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
+                window = max(300.0, self.protection_window_s / warm_rate)
+                overdue_blend = clamp01((self.time_since_dose_s - 0.95 * window) / (0.10 * window))
+                intrinsic_decay = (1.0 - overdue_blend) / (window * 2.4) + overdue_blend / 180.0
+                washout_rate = perf / 15.0 + (1.0 - perf) * intrinsic_decay
+                self.protection = max(0.0, self.protection * math.exp(-dt * washout_rate))
                 if self.protection < 1e-3:
                     self.protection = 0.0
             if self.protection < 0.25:
                 self._arrest_achieved = False
-            rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
-            self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
+            if self.protection < 0.05:
+                self.time_since_dose_s = 0.0
+                self.doses_this_clamp = 0
+                self.had_antegrade_this_clamp = False
+                self.had_retrograde_this_clamp = False
             return out
 
         cad_severity = clamp01((2.5 - coronary_flow_reserve) / 1.5)
@@ -444,10 +457,10 @@ class CardioplegiaController:
         else:
             self.last_delivery_pressure_mmhg = 0.0
             self.last_cs_pressure_mmhg = 0.0
+            # Passive ambient/mediastinal equilibration continues under cross-clamp regardless of hold/protection.
+            self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt / 1800.0)
             if not self.manual_arrest_hold and self.protection > 0.0:
                 self.time_since_dose_s += dt
-                # Passive ambient/mediastinal rewarming of arrested myocardium with topical cooling.
-                self.myocardial_temp_c += (core_temp_c - self.myocardial_temp_c) * -math.expm1(-dt / 1800.0)
                 # Warmer myocardium (>24 °C) consumes arrest protection faster (Buckberg 1995; Ad 2018).
                 warm_rate = 1.0 + 0.50 * clamp01((self.myocardial_temp_c - 24.0) / 13.0)
                 # Protection falls slowly during the safe window and drops sharply once overdue.

@@ -107,8 +107,8 @@ class VentSettings:
             raise ValueError("inspiratory pressure must be between 0 and 80")
         if not 0.05 <= self.ie_ratio <= 10.0:
             raise ValueError("I:E ratio must be between 0.05 and 10")
-        if not 0.0 <= self.fio2 <= 1.0:
-            raise ValueError("FiO2 must be between 0 and 1")
+        if not 0.21 <= self.fio2 <= 1.0:
+            raise ValueError("FiO2 must be between 0.21 and 1")
         limits = {"t_insp": (0.2, 5.0), "trigger": (0.2, 20.0), "p_support": (0.0, 60.0), "pause": (0.0, 60.0)}
         for name, (low, high) in limits.items():
             if not low <= getattr(self, name) <= high:
@@ -342,7 +342,8 @@ class AnesthesiaVentilator:
                 values["ie_ratio"] = i / e
             else:
                 values["ie_ratio"] = ie
-        target_mode = values.get("mode", self.settings.mode)
+        raw_target_mode = values.get("mode", self.settings.mode)
+        target_mode = raw_target_mode.upper() if isinstance(raw_target_mode, str) else raw_target_mode
         new_peep = values.get("peep", self.settings.peep)
         if (
             "p_max" not in values
@@ -486,7 +487,7 @@ class AnesthesiaVentilator:
             bag_p_max = finite_number("bag_p_max", bag_p_max)
             if bag_p_max < 0.0:
                 raise ValueError("bag_p_max must be nonnegative")
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         self.samples.clear()
         self.muscle_pressure_area = 0.0
@@ -551,7 +552,7 @@ class AnesthesiaVentilator:
         if source == "vent":
             if new_bellows <= 0.05 and avail_vol < 1.5:
                 self._peep_collapsed = True
-            elif new_bellows > 0.10 and new_fresh >= 0.006:
+            elif avail_vol >= 1.5 or (new_bellows > 0.10 and new_fresh >= 0.006):
                 self._peep_collapsed = False
         if source != self._source:
             self._switch(source, lung)
@@ -851,10 +852,12 @@ class AnesthesiaVentilator:
         )
         if vte >= MIN_EXPIRATION_L or full_failed_mandatory:
             m.tv_exp = vte * 1000.0
-            if b.kind != "SPONT":
+            in_cpap = self._source == "vent" and self.settings.mode == "CPAP"
+            allows_mandatory = self._source != "vent" or MANDATORY.get(self.settings.mode) is not None
+            if b.kind != "SPONT" and not in_cpap:
                 driving = b.paw_peak - peep_end
                 m.compliance_dyn = m.tv_exp / driving if driving > 0.5 and vte >= MIN_EXPIRATION_L else math.nan
-            if b.mandatory:
+            if b.mandatory and allows_mandatory:
                 m.tv_exp_mandatory = m.tv_exp
                 m.paw_plat = b.plat if vte >= MIN_EXPIRATION_L else math.nan
         if vte < MIN_EXPIRATION_L:
@@ -1116,6 +1119,19 @@ class AnesthesiaVentilator:
             return _cpr_driven((b.p_start + slope * b.t, slope), starvation)
         return _cpr_driven((b.target, 0.0), starvation)
 
+    @staticmethod
+    def _expiratory_knot(since_exhalation: float, base: float) -> tuple[int, float]:
+        """Adaptive dt-invariant knot index and next boundary time for obstructed expiration."""
+        t = since_exhalation + 1e-12
+        if t < 0.40:
+            k = math.floor(t / base)
+            return k, min(0.40, (k + 1) * base)
+        if t < 1.20:
+            k2 = math.floor((t - 0.40) / 0.05)
+            return 20 + k2, min(1.20, 0.40 + (k2 + 1) * 0.05)
+        k3 = math.floor((t - 1.20) / 0.10)
+        return 36 + k3, 1.20 + (k3 + 1) * 0.10
+
     def _segment(self, lung, pmus):
         if self._cpr_active:
             return self._cpr_segment(lung, pmus)
@@ -1134,7 +1150,7 @@ class AnesthesiaVentilator:
             ):
                 return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
             if lung.expiratory_obstruction > 0.0:
-                knot = math.floor((self._since_exhalation + 1e-12) / lung.EXPIRATORY_INTERVAL)
+                knot, _ = self._expiratory_knot(self._since_exhalation, lung.EXPIRATORY_INTERVAL)
                 if self._expiration is None or self._expiration[0] != knot:
                     self._valve = None
                     offset, valve = self._valve_tangent(lung, pmus[0])
@@ -1182,7 +1198,7 @@ class AnesthesiaVentilator:
             return lung.pressure_segment(pressure, pmus, series_resistance)
         # A relaxing patient can exhale during a mandatory pressure plateau.
         # Airway mechanics follow gas direction, including before triggering.
-        knot = ("drive", math.floor((self._since_exhalation + 1e-12) / lung.EXPIRATORY_INTERVAL))
+        knot = ("drive", self._expiratory_knot(self._since_exhalation, lung.EXPIRATORY_INTERVAL)[0])
         if self._expiration is None or self._expiration[0] != knot:
             parameters = lung.expiration_parameters(pressure, pmus, series_resistance)
             self._expiration = (knot, 0.0, 0.0, parameters)
@@ -1286,9 +1302,8 @@ class AnesthesiaVentilator:
             h = min(h, lung.aeration.INTERVAL - lung.aeration.elapsed)
         if lung.expiratory_obstruction > 0.0 and (b is None or b.kind in ("PC", "VG", "PS", "SPONT")
                                       or (b.kind in ("VC", "MANUAL") and b.limited)):
-            interval = lung.EXPIRATORY_INTERVAL
-            knot = math.floor((self._since_exhalation + 1e-12) / interval)
-            h = min(h, (knot + 1) * interval - self._since_exhalation)
+            _, next_knot_t = self._expiratory_knot(self._since_exhalation, lung.EXPIRATORY_INTERVAL)
+            h = min(h, next_knot_t - self._since_exhalation)
         pmus = effort.pmus()
         # A fresh spontaneous effort discards any already-exhaled sub-threshold
         # unassisted breath so obstructed shallow efforts never merge into one VTe.
@@ -1462,7 +1477,11 @@ class AnesthesiaVentilator:
             # Scale tidal respiratory-system recoil back to lung-equivalent
             # transpulmonary distending pressure when chest-wall stiffness rises.
             peep_area = peep_eff * t
-            distending = raw_distending / max(1.0, aeration.chest_wall_stiffness)
+            distending = (
+                raw_distending
+                * aeration.distending_recoil_scale
+                / max(1.0, aeration.effective_chest_wall_stiffness)
+            )
             if (
                 self._source in ("vent", "bag")
                 or (self._breath is not None and self._breath.kind == "MANUAL")
@@ -1730,7 +1749,10 @@ class AnesthesiaVentilator:
             if not b.limited and (b.delivered or b.depleted or b.flow_end < b.ti):
                 b.plat = end_paw
             short_cpr = self._cpr_active and b.clipped and b.target > 1e-9 and volume < 0.95 * b.target
-            self.pressure_limited = (b.clipped and not b.delivered) or short_cpr
+            if self._source != "vent" or self.settings.mode in VOLUME_TARGETED:
+                self.pressure_limited = (b.clipped and not b.delivered) or short_cpr
+            else:
+                self.pressure_limited = False
             if b.vg_test:
                 goal = self.settings.tv / 1000.0
                 ceiling = self._vg_ceiling(b.peep)
@@ -1776,8 +1798,9 @@ class AnesthesiaVentilator:
         """Move Pinsp toward the set VT by at most VG_STEP, retaining the Pmax margin."""
         goal = self.settings.tv / 1000.0
         actual_delivered = volume if delivered_volume is None else delivered_volume
+        in_vt_mode = self._source != "vent" or self.settings.mode in VOLUME_TARGETED
         if b.depleted:
-            self.pressure_limited = actual_delivered < 0.9 * goal
+            self.pressure_limited = in_vt_mode and actual_delivered < 0.9 * goal
             return
         pressure = self._vg_pressure if self._vg_pressure is not None else b.target
         if volume > 0.0:
@@ -1787,7 +1810,8 @@ class AnesthesiaVentilator:
         ceiling = self._vg_ceiling(b.peep)
         self._vg_pressure = min(max(pressure, VG_MIN), ceiling)
         self.pressure_limited = (
-            (self._vg_pressure >= ceiling or actual_delivered < volume - 1e-6 or (volume <= 0.0 and goal > 0.0))
+            in_vt_mode
+            and (self._vg_pressure >= ceiling or actual_delivered < volume - 1e-6 or (volume <= 0.0 and goal > 0.0))
             and actual_delivered < 0.9 * goal
         )
 

@@ -74,8 +74,8 @@ def test_pulse_oximeter_requires_perfusion_and_an_organized_pulse():
     spo2 = SpO2Monitor()
     spo2.step(0.1, sample, 98.0, 1.0)
 
-    # Without a usable signal, the pleth is flat and saturation holds its last reading.
-    for rhythm, perfusion in ((RhythmType.SINUS, 0.0), (RhythmType.VFIB, 1.0)):
+    # Without a usable signal (including NaN perfusion), the pleth is flat and saturation holds its last reading.
+    for rhythm, perfusion in ((RhythmType.SINUS, 0.0), (RhythmType.SINUS, float("nan")), (RhythmType.VFIB, 1.0)):
         sample = cycle.seed(60.0, rhythm)
         pleth, saturation = spo2.step(10.0, sample, 50.0, perfusion)
         assert not spo2.signal_valid
@@ -340,3 +340,19 @@ def test_hyperkalemia_ecg_keeps_upright_t_prolongs_pr_and_improves_with_calcium(
     eng.give_calcium_chloride(1000.0)
     advance_time(eng, 90.0, dt=1.0)
     assert eng.hemo.effective_potassium < eff_before - 0.5
+
+
+def test_cardiac_cycle_pacing_capture_onset_does_not_double_scale_hr():
+    """Onset of pacing capture from severe bradycardia (15 -> 70 bpm) does not spike display_hr > 100 bpm."""
+    cycle = CardiacCycle(np.random.default_rng(7))
+    cycle.seed(15.0, RhythmType.SINUS_BRADY)
+    for _ in range(150):
+        cycle.step(0.01, 15.0, RhythmType.SINUS_BRADY)
+    max_hr = 0.0
+    last_hr = 0.0
+    for _ in range(300):
+        s = cycle.step(0.01, 70.0, RhythmType.SINUS_BRADY, paced_capture=True)
+        last_hr = s.display_hr
+        max_hr = max(max_hr, last_hr)
+    assert 50.0 < last_hr < 95.0
+    assert 50.0 < max_hr < 95.0

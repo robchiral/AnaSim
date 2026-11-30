@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from anasim.core.engine import SimulationEngine
+from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pd import ClinicalResponseModel
@@ -21,18 +22,18 @@ from anasim.web import WebSession
 ADULT: dict[str, Any] = dict(age=45, weight=75, height=172, sex="male", baseline_map=95, baseline_hr=75)
 
 
-def _bolus_induction(seed):
+def _bolus_induction(seed, engine_factory, advance_time):
     """Seconds from propofol 2 mg/kg (after fentanyl 1.5 mcg/kg) to BIS < 60, and the MAP nadir (% fall) in 3.5 min after propofol."""
-    engine = SimulationEngine(Patient(**ADULT), SimulationConfig(patient_variability=seed is not None, rng_seed=seed))
-    engine.start()
+    engine = engine_factory(
+        config=SimulationConfig(patient_variability=seed is not None, rng_seed=seed),
+        start=True, **ADULT,
+    )
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
-    for _ in range(5):
-        engine.step(2.0)
+    advance_time(engine, 10.0, dt=2.0, monitors=False)
     awake = engine.state.map
     engine.give_drug_bolus("fentanyl", 1.5 * ADULT["weight"])
-    for _ in range(60):
-        engine.step(2.0)
+    advance_time(engine, 120.0, dt=2.0, monitors=False)
     engine.give_drug_bolus("propofol", 2.0 * ADULT["weight"])
     engine.give_drug_bolus("roc", 0.6 * ADULT["weight"])
     onset, lowest = None, awake
@@ -41,7 +42,8 @@ def _bolus_induction(seed):
             engine.set_airway_mode("ETT")
             engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
-        engine.step(2.0)
+        step_simulation(engine, 2.0, update_monitors=False)
+        engine.state.time = round(engine.state.time + 2.0, 9)
         if onset is None and engine.state.bis < 60.0:
             onset = second
         lowest = min(lowest, engine.state.map)
@@ -62,21 +64,23 @@ def test_a_seed_fixes_the_patient_and_the_typical_patient_is_the_default():
     assert WebSession({"patient_variability": True}).engine.patient.variability != TYPICAL
 
 
-def test_tci_pumps_predict_with_the_typical_patient():
+def test_tci_pumps_predict_with_the_typical_patient(engine_factory, advance_time):
     """Pumps use population PK. After 10 min at an effect-site target of
     4 mcg/mL, sampled patients' propofol differs from the target and the typical
     patient's matches it."""
     concentrations = []
     for seed in (None, *range(1, 7)):
-        engine = SimulationEngine(Patient(**ADULT), SimulationConfig(
-            mode="awake", tci_enabled=True, patient_variability=seed is not None, rng_seed=seed))
-        engine.start()
+        engine = engine_factory(
+            config=SimulationConfig(
+                mode="awake", tci_enabled=True, patient_variability=seed is not None, rng_seed=seed,
+            ),
+            start=True, **ADULT,
+        )
         engine.set_airway_mode("ETT")
         engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
         engine.set_vent_power(True)
         engine.enable_tci("propofol", 4.0)
-        for _ in range(300):
-            engine.step(2.0)
+        advance_time(engine, 600.0, dt=2.0, monitors=False)
         assert engine.prediction_model("propofol").state.ce == pytest.approx(4.0, rel=0.01)
         concentrations.append(engine.pk["propofol"].state.ce)
     typical, *sampled = concentrations
@@ -86,21 +90,20 @@ def test_tci_pumps_predict_with_the_typical_patient():
 
 
 @pytest.mark.parametrize(("drug", "c25"), [("morphine", 7.7 / 0.518), ("hydromorphone", 7.7 * 0.518)])
-def test_sampled_opioid_c25_reduces_engine_rate_by_one_quarter(drug, c25):
-    engine = SimulationEngine(Patient(**ADULT), SimulationConfig(patient_variability=True, rng_seed=3))
-    engine.start()
+def test_sampled_opioid_c25_reduces_engine_rate_by_one_quarter(engine_factory, drug, c25):
+    engine = engine_factory(config=SimulationConfig(patient_variability=True, rng_seed=3), start=True, **ADULT)
     engine.pk[drug].state.ce_rr = c25 * engine.patient.variability.opioid_rate.c25
     engine.step(0.1)
     assert engine.state.rr == pytest.approx(0.75 * engine.patient.baseline_rr, abs=0.02)
 
 
-def test_sampled_bolus_inductions_vary_within_clinical_limits():
+def test_sampled_bolus_inductions_vary_within_clinical_limits(engine_factory, advance_time):
     """Propofol 2 mg/kg after fentanyl in 20 sampled adults. A few slow responders
     need more propofol. Pressure falls stay within routine practice (VitalDB TIVA
     lowest reading in 10 min, 1st-99th percentile 6-54% in legacy core and 7-59%
     overall), and the typical patient sits mid-population."""
-    typical_onset, typical_fall = _bolus_induction(None)
-    results = [_bolus_induction(seed) for seed in range(1, 21)]
+    typical_onset, typical_fall = _bolus_induction(None, engine_factory, advance_time)
+    results = [_bolus_induction(seed, engine_factory, advance_time) for seed in range(1, 21)]
     onsets = np.array([onset for onset, _ in results if onset is not None and onset <= 180])
     falls = np.array([fall for _, fall in results])
     assert len(onsets) >= 16

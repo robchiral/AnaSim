@@ -38,6 +38,7 @@ def test_volatile_washin_and_washout_compartment_ordering(patient_factory):
     assert washout.state.p_fat / fat_start > washout.state.p_vrg / vrg_start
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("shunt", [0.0, 0.3])
 def test_apnea_redistributes_volatile_without_losing_agent(patient_factory, shunt):
     pk = _sevo(patient_factory)
@@ -69,6 +70,7 @@ def test_gas_monitor_mac_follows_end_tidal_during_washin(engine_factory):
     assert engine.state.et_mac > engine.state.mac > 0.0
 
 
+@pytest.mark.invariant
 def test_high_ventilation_and_flow_substepping_preserves_volatile_uptake(patient):
     """VolatilePK substeps large dt under high VA and CO to match fine integration."""
     fine = VolatilePK(patient, name="N2O", lambda_b_g=0.47, mac_40=104.0)
@@ -120,6 +122,7 @@ def test_low_cardiac_output_accelerates_brain_volatile_equilibration(engine_fact
     assert shocked.state.mac_sevo > healthy.state.mac_sevo
 
 
+@pytest.mark.invariant
 def test_fat_partition_temperature_cycle_conserves_volatile_mass():
     """Cooling lowers tissue partial pressure while cooling and rewarming in a closed system conserve dissolved volatile mass."""
     vpk = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65, mac_40=1.80)
@@ -162,7 +165,8 @@ def test_vv_ecmo_volatile_exchange_keeps_pressures_bounded():
             0.5, 0.02, 4.0, 1.0,
             ecmo_blood_flow_l=4.0, ecmo_sweep_l=3.0, ecmo_permeability=1.0, ecmo_is_arterial=False,
         )
-    assert 0.0 <= vpk.state.p_alv <= 0.03 and 0.0 <= vpk.state.p_vrg <= 0.03
+    assert 0.015 < vpk.state.p_alv < 0.03
+    assert 0.010 < vpk.state.p_vrg < 0.03
 
 
 def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, advance_time):
@@ -192,6 +196,7 @@ def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, adv
     assert tof_sevo < tof_n2o < tof_ctrl
 
 
+@pytest.mark.clinical
 def test_n2o_and_sevoflurane_interaction_by_endpoint():
     """Katoh 1997: 45% N2O halves sevoflurane MAC-awake, less than additively.
     For noxious stimulation, MAC fractions of the two agents add.

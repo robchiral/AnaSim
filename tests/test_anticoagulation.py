@@ -24,6 +24,7 @@ def _steady_engine(engine_factory, *, dt: float = 0.5, seed: int = 11):
     )
 
 
+@pytest.mark.clinical
 def test_bull_1975_heparin_act_dose_response_and_cpb_hemodilution(engine_factory, advance_time):
     """Bull 1975: baseline ACT ~120 s, 100 U/kg -> ~250-300 s, 300 U/kg -> >=480 s."""
     eng = _steady_engine(engine_factory)
@@ -56,6 +57,7 @@ def test_bull_1975_heparin_act_dose_response_and_cpb_hemodilution(engine_factory
     assert eng.state.heparin_u_ml < hep_pre_cpb * 0.85
 
 
+@pytest.mark.clinical
 def test_bjornsson_1982_nonlinear_heparin_half_life(engine_factory, advance_time):
     """Bjornsson 1982 (25-75 U/kg, extrapolated to 100/300 U/kg): heparin half-life lengthens markedly with dose."""
     def _time_to_half_c1(dose_u_kg: float) -> float:
@@ -84,6 +86,7 @@ def test_bjornsson_1982_nonlinear_heparin_half_life(engine_factory, advance_time
     assert hep_high.simulate_decay(0.5, 14400) > hep_low.simulate_decay(0.5, 14400) * 3.0
 
 
+@pytest.mark.clinical
 def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound(engine_factory, advance_time):
     """Butterworth 2002: rapid protamine disappearance (t1/2 ~4.5 min post-CPB);
     Teoh 2004: peripheral heparin redistribution produces heparin rebound after initial slow infusion reversal,
@@ -126,6 +129,7 @@ def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound(engi
     assert act_no_rebound <= 135.0
 
 
+@pytest.mark.clinical
 def test_mochizuki_1998_excess_protamine_prolongs_act(engine_factory, advance_time):
     """Mochizuki 1998 (in vitro): excess free protamine (>1.3:1) paradoxically prolongs ACT."""
     eng = _steady_engine(engine_factory, dt=0.5)
@@ -149,6 +153,7 @@ def test_mochizuki_1998_excess_protamine_prolongs_act(engine_factory, advance_ti
     assert eng.state.act_s > act_neutralized + 30.0
 
 
+@pytest.mark.clinical
 def test_horrow_1985_rate_dependent_type1_hypotension_vs_slow_infusion(engine_factory, advance_time):
     """Horrow 1985: slow protamine infusion preserves MAP,
     whereas a rapid IV bolus causes acute Type I vasodilation and hypotension.
@@ -187,6 +192,7 @@ def test_horrow_1985_rate_dependent_type1_hypotension_vs_slow_infusion(engine_fa
     assert fast.state.map > min_map_fast + 8.0
 
 
+@pytest.mark.clinical
 def test_lowenstein_1983_type3_catastrophic_pulmonary_vasoconstriction(engine_factory, advance_time):
     """Lowenstein 1983: Type III protamine reaction triggers severe PVR surge,
     acute RV failure (high RAP, low CO, low EtCO2), and hypotension.
@@ -257,6 +263,7 @@ def test_anticoagulation_hemorrhage_and_clinical_safety_warnings(engine_factory,
     assert hep.state.blood_out_ml > ctrl.state.blood_out_ml * 1.25
 
 
+@pytest.mark.clinical
 def test_hiippala_1995_dilutional_coagulopathy_lethal_triad_and_targeted_rescue(engine_factory, advance_time):
     """Hiippala 1995: during massive blood loss replaced with red cells and plasma-poor fluids,
     fibrinogen falls below 1.0 g/L first (~142% CBV), clotting factors / INR worsen next, and
@@ -385,6 +392,7 @@ def test_coag_platelet_bv_mixing_arrest_telescoping_pea_smoothness_and_protamine
     assert eng.state.act_s < act_before - 150.0
 
 
+@pytest.mark.invariant
 def test_protamine_rosc_flush_and_heparin_protamine_step_size_invariance(engine_factory, advance_time):
     """Arrest-queued protamine ROSC flush and coupled heparin+protamine ACT dynamics are dt-invariant."""
     exposures = []
@@ -510,11 +518,11 @@ def test_rotem_hemostasis_heparin_lysis_continuity_and_progressive_streaming(eng
     assert prev_mcf == 0.0
 
 
-def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(engine_factory, advance_time):
-    """Non-lytic coagulopathic/heparinized clots stay monotone without false hyperfibrinolysis;
-    crystalloid loading reversibly hemodilutes factors/platelets without double-diluting hemorrhage;
-    unheparinized factor/fibrinogen depletion prolongs ACT; stop_events clears protamine accumulators."""
-    # 1. Streaming ROTEM on low-fibrinogen/heparinized non-lytic clots never reports false lysis.
+def test_rotem_non_lytic_streaming_and_completion_continuity():
+    """Non-lytic coagulopathic/heparinized clots stay monotone without false hyperfibrinolysis,
+    and ROTEM progress_at / amplitude_at stay continuous across completion and ct_s = 900 s."""
+    from anasim.physiology.coagulation import ROTEM_RUN_DURATION_S, ROTEMChannelResult
+
     cm = CoagulationModel()
     for fib, plt, fac, hep in ((0.8, 70.0, 45.0, 0.0), (1.5, 110.0, 60.0, 1.4)):
         cm.reset()
@@ -536,76 +544,6 @@ def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(e
                 if snap["ml_pct"] is not None:
                     assert snap["ml_pct"] <= 3.0
 
-    # 2. Reversible hypervolemic hemodilution (Mittermayr 2007 / Ruttmann 2002) & unheparinized ACT (Baugh 1992).
-    eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11, maintenance_fluid_ml_hr=0.0),
-        start=True,
-    )
-    fib0 = eng.state.fibrinogen_g_l
-    plt0 = eng.state.platelets_10e9_l
-    act0 = eng.state.act_s
-    eng.give_fluid(1500.0)
-    advance_time(eng, 180.0, dt=1.0, monitors=False)
-    assert eng.state.fibrinogen_g_l < fib0 * 0.94
-    assert eng.state.platelets_10e9_l < plt0 * 0.94
-    assert eng.state.act_s > act0 + 1.0
-
-    # 3. Severe unheparinized factor/fibrinogen depletion prolongs celite ACT (Huyzen 1996 / Baugh 1992).
-    cm.reset()
-    cm.state.factor_activity_pct = 35.0
-    cm.state.fibrinogen_g_l = 0.7
-    cm.state.platelets_10e9_l = 60.0
-    cm.step(
-        0.0,
-        eng.pk["heparin"],
-        eng.pk["protamine"],
-        temp_c=37.0,
-        ph=7.40,
-        hematocrit=0.28,
-        baseline_hct=0.41,
-        circulation=1.0,
-        ionized_calcium_mmol_l=1.18,
-        plasma_volume_ml=3000.0,
-        blood_volume_ml=5000.0,
-    )
-    assert cm.state.act_s > 150.0
-
-    # 4. stop_events clears protamine bolus-rate reaction accumulators cleanly.
-    eng.give_drug_bolus("heparin", 15000.0)
-    advance_time(eng, 10.0, dt=1.0, monitors=False)
-    eng.give_drug_bolus("protamine", 150.0)
-    advance_time(eng, 10.0, dt=1.0, monitors=False)
-    eng.start_protamine_reaction()
-    eng.stop_events()
-    assert eng.coagulation.state.protamine_svr_factor == 1.0
-    assert eng.coagulation.state.protamine_pvr_factor == 1.0
-    assert eng.coagulation._pending_bolus_vaso_ug_ml == 0.0
-    assert not eng.coagulation.reaction_active
-
-    # 5. Hypervolemic record_hemodilution conserves fibrinogen mass.
-    cm.reset()
-    cm.step(
-        0.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
-        hematocrit=0.41, baseline_hct=0.41, circulation=1.0,
-        ionized_calcium_mmol_l=1.18, plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
-    )
-    cm.step(
-        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
-        hematocrit=0.35, baseline_hct=0.41, circulation=1.0,
-        ionized_calcium_mmol_l=1.18, plasma_volume_ml=4000.0, blood_volume_ml=6000.0,
-    )
-    mass_before = cm.state.fibrinogen_g_l * 4.0
-    cm.record_hemodilution(4000.0, 5000.0, 6000.0, 7000.0)
-    cm.step(
-        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
-        hematocrit=0.30, baseline_hct=0.41, circulation=1.0,
-        ionized_calcium_mmol_l=1.18, plasma_volume_ml=5000.0, blood_volume_ml=7000.0,
-    )
-    assert cm.state.fibrinogen_g_l * 5.0 == pytest.approx(mass_before, rel=1e-4)
-
-    # 6. ROTEM progress_at is continuous across completion (2700 s) and matches ml_pct without snapping.
-    from anasim.physiology.coagulation import ROTEM_RUN_DURATION_S, ROTEMChannelResult
-
     ch = ROTEMChannelResult(
         ct_s=55.0, cft_s=76.0, alpha_deg=79.0, a5_mm=48.0, a10_mm=60.0,
         mcf_mm=64.0, li30_pct=36.0, ml_pct=75.0, tau_s=225.0,
@@ -618,7 +556,6 @@ def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(e
     assert float(p_at["ml_pct"]) == pytest.approx(75.0, abs=0.05)
     assert float(p_post["ml_pct"]) == pytest.approx(75.0, abs=0.05)
 
-    # 7. ROTEM amplitude is continuous across ct_s = 900 s and ml_live is monotone on slow clots.
     ch_lo = ROTEMChannelResult(
         ct_s=899.0, cft_s=200.0, alpha_deg=55.0, a5_mm=20.0, a10_mm=30.0,
         mcf_mm=50.0, li30_pct=90.0, ml_pct=35.0, tau_s=225.0,
@@ -640,7 +577,82 @@ def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(e
             prev_ml = float(ml_v)
     assert prev_ml == pytest.approx(3.0, abs=1e-4)
 
-    # 8. Transfusion preserves unapplied crystalloid lag and consumes pending bleed without double-drop.
+
+@pytest.mark.clinical
+def test_hypervolemic_hemodilution_unheparinized_act_and_protamine_teardown(engine_factory, advance_time):
+    """Crystalloid loading hemodilutes factors/platelets (Mittermayr 2007 / Ruttmann 2002), severe
+    unheparinized factor/fibrinogen depletion prolongs celite ACT (Huyzen 1996 / Baugh 1992), and
+    stop_events clears protamine bolus-rate reaction accumulators."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    fib0 = eng.state.fibrinogen_g_l
+    plt0 = eng.state.platelets_10e9_l
+    act0 = eng.state.act_s
+    eng.give_fluid(1500.0)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
+    assert eng.state.fibrinogen_g_l < fib0 * 0.94
+    assert eng.state.platelets_10e9_l < plt0 * 0.94
+    assert eng.state.act_s > act0 + 1.0
+
+    cm = CoagulationModel()
+    cm.state.factor_activity_pct = 35.0
+    cm.state.fibrinogen_g_l = 0.7
+    cm.state.platelets_10e9_l = 60.0
+    cm.step(
+        0.0,
+        eng.pk["heparin"],
+        eng.pk["protamine"],
+        temp_c=37.0,
+        ph=7.40,
+        hematocrit=0.28,
+        baseline_hct=0.41,
+        circulation=1.0,
+        ionized_calcium_mmol_l=1.18,
+        plasma_volume_ml=3000.0,
+        blood_volume_ml=5000.0,
+    )
+    assert cm.state.act_s > 150.0
+
+    eng.give_drug_bolus("heparin", 15000.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.give_drug_bolus("protamine", 150.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.start_protamine_reaction()
+    eng.stop_events()
+    assert eng.coagulation.state.protamine_svr_factor == 1.0
+    assert eng.coagulation.state.protamine_pvr_factor == 1.0
+    assert eng.coagulation._pending_bolus_vaso_ug_ml == 0.0
+    assert not eng.coagulation.reaction_active
+
+
+@pytest.mark.invariant
+def test_coagulation_mass_conservation_across_hemodilution_transfusion_bleed_and_reinfusion(engine_factory):
+    """CoagulationModel conserves fibrinogen and platelet mass across hypervolemic hemodilution,
+    cryoprecipitate/FFP transfusion, hemorrhage at varying Hct, circuit reinfusion, and zero flow."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=11))
+    cm = CoagulationModel()
+    cm.step(
+        0.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.41, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=3000.0, blood_volume_ml=5000.0,
+    )
+    cm.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.35, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=4000.0, blood_volume_ml=6000.0,
+    )
+    mass_before = cm.state.fibrinogen_g_l * 4.0
+    cm.record_hemodilution(4000.0, 5000.0, 6000.0, 7000.0)
+    cm.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.30, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=5000.0, blood_volume_ml=7000.0,
+    )
+    assert cm.state.fibrinogen_g_l * 5.0 == pytest.approx(mass_before, rel=1e-4)
+
+    # Transfusion preserves unapplied crystalloid lag and consumes pending bleed without double-drop.
     cm.reset()
     cm.set_baseline_volumes(3000.0, 5000.0)
     fib_init = cm.state.fibrinogen_g_l
@@ -662,3 +674,35 @@ def test_rotem_non_lytic_streaming_hypervolemic_dilution_and_unheparinized_act(e
         ionized_calcium_mmol_l=1.18, plasma_volume_ml=4150.0, blood_volume_ml=5850.0,
     )
     assert cm.state.fibrinogen_g_l == pytest.approx(fib_post_tx, rel=1e-4)
+
+    # Hemorrhage respects actual hematocrit, circuit reinfusion conserves mass, and sync_circulation updates.
+    cm.reset()
+    cm.set_baseline_volumes(3000.0, 5000.0)
+    fib0 = cm.state.fibrinogen_g_l
+    plt0 = cm.state.platelets_10e9_l
+    cm.record_hemodilution(3000.0, 4400.0, 5000.0, 6400.0)
+    assert cm.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-4)
+    assert cm.state.platelets_10e9_l * 6.4 == pytest.approx(plt0 * 5.0, rel=1e-4)
+    cm.record_circuit_reinfusion()
+    cm.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.31, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=4400.0, blood_volume_ml=6400.0,
+    )
+    assert cm.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-3)
+    for hct in (0.20, 0.50):
+        c_mod = CoagulationModel()
+        pv0 = 5000.0 * (1.0 - hct)
+        c_mod.set_baseline_volumes(pv0, 5000.0)
+        c_mod.record_blood_loss(1000.0, 5000.0, hematocrit=hct)
+        fib_post = c_mod.state.fibrinogen_g_l
+        c_mod.step(
+            1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+            hematocrit=hct, baseline_hct=0.41, circulation=1.0,
+            ionized_calcium_mmol_l=1.18,
+            plasma_volume_ml=pv0 - 1000.0 * (1.0 - hct),
+            blood_volume_ml=4000.0,
+        )
+        assert c_mod.state.fibrinogen_g_l == pytest.approx(fib_post, rel=1e-3)
+    cm.sync_circulation(0.0, heparin_pk=eng.pk["heparin"], protamine_pk=eng.pk["protamine"])
+    assert cm._circulation == 0.0

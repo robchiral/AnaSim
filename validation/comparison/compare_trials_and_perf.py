@@ -182,7 +182,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
     spec_s23 = PatientSpec(age=arm23.age, height_cm=arm23.height, weight_kg=arm23.weight, sex="female",
                            baseline_map=(130.0 + 2.0 * 75.0) / 3.0, baseline_hr=68.0)
     trials.append({
-        "name": "Sjoen 2023 high-dose (propofol 2.7 mg/kg + remifentanil)",
+        "name": "Sjøen 2023 high-dose (propofol 2.7 mg/kg + remifentanil)",
         "endpoint": "Nadir MAP fall (%), pre-intub",
         "observed": "-36% (SAP)",
         "observed_val": -36.0,
@@ -203,7 +203,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
     spec_s24 = PatientSpec(age=arm24.age, height_cm=arm24.height, weight_kg=arm24.weight, sex="female",
                            baseline_map=(130.0 + 2.0 * 75.0) / 3.0, baseline_hr=68.0)
     trials.append({
-        "name": "Sjoen 2024 (propofol 1.8 mg/kg + remifentanil Ce 4 ng/mL)",
+        "name": "Sjøen 2024 (propofol 1.8 mg/kg + remifentanil Ce 4 ng/mL)",
         "endpoint": "Nadir MAP fall (%), pre-intub",
         "observed": "-32% (SAP)",
         "observed_val": -32.0,

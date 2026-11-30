@@ -541,12 +541,16 @@ class FluidBalance:
         self.blood_base_meq_l = blood_base_meq_l
         self._running_blood_base_meq = None
 
-    def _donor_rbc_co2_for(self, storage_ph: float, storage_pco2: float, storage_days: float) -> float:
+    def _donor_rbc_state_for(
+        self, storage_ph: float, storage_pco2: float, storage_days: float,
+    ) -> tuple[float, float]:
+        """Return (rbc_co2_mmol_l, rbc_base_meq_l) for donor red cells at the given storage state."""
         if self._donor_chem is None or abs(storage_days - DEFAULT_PRBC_STORAGE_DAYS) <= 1e-6:
-            return self._donor_rbc_co2_default
+            return self._donor_rbc_co2_default, self.donor_rbc_base_meq_l
         donor = self._donor_chem.evaluate(storage_ph, storage_pco2, STORED_BLOOD_SO2)
         plasma_carbon = donor.plasma_bicarbonate * (1.0 + 10.0 ** (6.1 - storage_ph))
-        return max(0.0, (donor.total_co2 - 0.45 * plasma_carbon) / 0.55)
+        rbc_co2 = max(0.0, (donor.total_co2 - 0.45 * plasma_carbon) / 0.55)
+        return rbc_co2, float(donor.rbc_base)
 
     def consume_blood_sync(self) -> PendingBloodSync:
         """Return and reset accumulated vascular transfers for respiratory synchronization."""
@@ -598,17 +602,15 @@ class FluidBalance:
         sync.transfused_cells_l += cells
         sync.retained_cells_l += cells
         if cells > 0.0:
-            rbc_co2_mmol = cells * self._donor_rbc_co2_for(storage_ph, storage_pco2, storage_days)
+            rbc_co2_per_l, eff_donor_rbc_base = self._donor_rbc_state_for(storage_ph, storage_pco2, storage_days)
+            rbc_co2_mmol = cells * rbc_co2_per_l
             sync.transfused_rbc_co2_mmol += rbc_co2_mmol
             sync.retained_rbc_co2_mmol += rbc_co2_mmol
+            rbc_deficit_l = max(0.0, self.donor_rbc_normal_base_meq_l - eff_donor_rbc_base)
+        else:
+            eff_donor_rbc_base = self.donor_rbc_base_meq_l
+            rbc_deficit_l = 0.0
         sync.carbon_mmol += water * fluid.carbon
-        age_acid_scale = (
-            clamp((7.4 - storage_ph) / (7.4 - STORED_BLOOD_PH), 0.2, 1.5)
-            if cells > 0.0 and abs(storage_days - DEFAULT_PRBC_STORAGE_DAYS) > 1e-6
-            else 1.0
-        )
-        rbc_deficit_l = max(0.0, self.donor_rbc_normal_base_meq_l - self.donor_rbc_base_meq_l) * age_acid_scale
-        eff_donor_rbc_base = self.donor_rbc_normal_base_meq_l - rbc_deficit_l if cells > 0.0 else self.donor_rbc_base_meq_l
         total_base_in = water * fluid.sid + cells * eff_donor_rbc_base
         self.base_meq += total_base_in
         sync.infuse_base_meq += total_base_in
@@ -1064,8 +1066,12 @@ class FluidBalance:
         # states; the 24 and 12 h adaptation times are teaching values.
         tau = 1440.0 if delta >= 0.0 else 720.0
         extra = (target_be - current_be) * self.ecf_l / tau
-        capacity = min(renal_function * renal_perfusion,
-                       self.urine_pending_l / (0.5 * self.lean_mass_kg / 1000.0 / 60.0 * minutes))
+        capacity = clamp01(
+            min(
+                clamp01(renal_function) * clamp01(renal_perfusion),
+                self.urine_pending_l / (0.5 * self.lean_mass_kg / 1000.0 / 60.0 * minutes),
+            )
+        )
         net_acid = max(-10.0 * basal_max, min(4.0 * basal_max, basal + extra)) * capacity * minutes
         urine = self.urine_pending_l
         ecf_before = self.ecf_l + urine

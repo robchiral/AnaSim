@@ -81,7 +81,7 @@ class CircuitSequestration:
         active: bool = True,
     ) -> None:
         """Remove adsorbed drug from central PK compartments while conserving circuit mass."""
-        if not active or dt <= 0.0 or blood_flow_l_min <= 1e-6:
+        if not active or not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(blood_flow_l_min) or blood_flow_l_min <= 1e-6:
             return
         self.circuit_age_s += dt
         area_scale = clamp01(membrane_area_m2 / 1.8) if membrane_area_m2 < 1.8 else (membrane_area_m2 / 1.8) ** 0.7

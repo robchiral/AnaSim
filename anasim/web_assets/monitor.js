@@ -628,10 +628,13 @@ export class Monitor {
       const mediumPriority = [];
       if (rhythmAlarm) highPriority.push(rhythmAlarm[1]);
       const o2Disconnected = controls ? controls.o2_connected === false : false;
-      const o2PipelineConnected = controls?.gas_supply?.o2_pipeline === true;
+      const gs = controls?.gas_supply;
+      const o2Flowing = !o2Disconnected
+        ? (gs?.o2_scale ?? 1) > 0
+        : Boolean(gs && (gs.o2_available === false ? (gs.o2_scale ?? 0) > 0 : gs.o2_scale === undefined && gs.o2_pipeline));
       const o2SupplyAlarm = Boolean(alarmSide(active.O2Supply));
       if (o2Disconnected) {
-        highPriority.push(o2PipelineConnected ? "O₂ SUPPLY LOW" : "O₂ SUPPLY DISCONNECTED");
+        highPriority.push(o2Flowing ? "O₂ SUPPLY LOW" : "O₂ SUPPLY DISCONNECTED");
       } else if (o2SupplyAlarm) {
         highPriority.push("O₂ SUPPLY LOW");
       }
@@ -639,7 +642,7 @@ export class Monitor {
       const spo2SignalLost = vitals?.spo2 === null;
       for (const [key, raw] of Object.entries(active)) {
         if (key === "Asystole" || key === "VFIB" || key === "VTACH" || key === "Arrest" || key === "O2Supply") continue;
-        if (key === "O2Pipeline" && o2Disconnected && !o2PipelineConnected) continue;
+        if (key === "O2Pipeline" && o2Disconnected && !o2Flowing) continue;
         if (key === "HR" && rhythmAlarm) continue;
         const side = alarmSide(raw);
         if (!side) continue;

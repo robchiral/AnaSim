@@ -319,6 +319,33 @@ class BISModel:
         age-independent monitor processing delay (Pilge 2006). The delayed
         cortical function is kept in self.cortical_function.
         """
+        if not math.isfinite(dt) or dt < 0.0:
+            p_hist = self._prop_history
+            p_target = self._clock - self.delay
+            p0 = p_hist[0]
+            if p_target <= p0[0] or len(p_hist) == 1:
+                d_prop = p0[1]
+            else:
+                p1 = p_hist[1]
+                pw = (p_target - p0[0]) / (p1[0] - p0[0]) if p1[0] > p0[0] else 0.0
+                d_prop = p0[1] + (p1[1] - p0[1]) * pw
+            hist = self._monitor_history
+            m_target = self._clock - self.monitor_delay
+            r0 = hist[0]
+            if m_target <= r0[0] or len(hist) == 1:
+                _, d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = r0
+            else:
+                r1 = hist[1]
+                mw = (m_target - r0[0]) / (r1[0] - r0[0]) if r1[0] > r0[0] else 0.0
+                d_adjunct = r0[1] + (r1[1] - r0[1]) * mw
+                d_sevo = r0[2] + (r1[2] - r0[2]) * mw
+                d_ket = r0[3] + (r1[3] - r0[3]) * mw
+                d_opioid = r0[4] + (r1[4] - r0[4]) * mw
+                d_temp = r0[5] + (r1[5] - r0[5]) * mw
+                d_arousal = r0[6] + (r1[6] - r0[6]) * mw
+                d_init_offset = r0[7] + (r1[7] - r0[7]) * mw
+            bis = self.compute_bis(d_prop + d_adjunct, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
+            return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
         clock = self._clock + dt
         self._clock = clock
         d_prop = self._advance_delay_queue(self._prop_history, clock, max(0.0, ce_prop), self.delay)

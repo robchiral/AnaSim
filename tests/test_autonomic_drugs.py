@@ -75,7 +75,8 @@ def test_labetalol_lowers_heart_rate_longer_than_blood_pressure():
 def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory, advance_time):
     """Wiest and Haney 2012: a 500 mcg/kg load gives 90% of beta block by 5 min, recovery
     takes 18-30 min after stopping, and esmolol controls the AF ventricular rate.
-    Sum 1983: steady-state blood level 0.569 mcg/mL at 150 mcg/kg/min.
+    Flaherty 1989 Table II (Wiest 1995 Table I): steady-state blood level ~0.9-1.1 mcg/mL
+    at 150 mcg/kg/min (CL 163 mL/kg/min).
     """
     patient = Patient()
     hemo = HemodynamicModel(patient)
@@ -96,7 +97,7 @@ def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory, advan
     steady_fall = steady.hr - base_hr
     assert steady_fall < -6.0
     assert fall_at_5_min < 0.8 * steady_fall
-    assert pk.state.c1 == pytest.approx(0.569, rel=0.1)
+    assert pk.state.c1 == pytest.approx(0.90, rel=0.15)
 
     state_18m = run_esmolol(18 * 60, 0.0, dt=5.0)
     assert state_18m.hr - base_hr > 0.35 * steady_fall
@@ -105,12 +106,12 @@ def test_esmolol_onset_offset_and_atrial_fibrillation_rate(engine_factory, advan
 
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=3), start=True)
     engine.set_rhythm("AFIB")
-    advance_time(engine, 120, dt=2.0)
+    advance_time(engine, 120, dt=2.0, monitors=False)
     assert engine.state.hr == pytest.approx(110.0, abs=2.0)
     engine.set_drug_rate("esmolol", 500.0)
-    advance_time(engine, 60, dt=2.0)
+    advance_time(engine, 60, dt=2.0, monitors=False)
     engine.set_drug_rate("esmolol", 150.0)
-    advance_time(engine, 240, dt=2.0)
+    advance_time(engine, 240, dt=2.0, monitors=False)
     assert engine.state.hr < 95.0
 
 
@@ -121,17 +122,17 @@ def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory, 
     base_engine = _tiva(engine_factory)
     # Let remifentanil wash out once, then branch for control vs esmolol.
     base_engine.set_drug_rate("remi", 0.0)
-    advance_time(base_engine, 900, dt=2.0)
+    advance_time(base_engine, 900, dt=2.0, monitors=False)
 
     responses = {}
     for esmolol_mg in (0.0, 70.0):
         engine = copy.deepcopy(base_engine) if esmolol_mg == 0.0 else base_engine
         engine.give_drug_bolus("esmolol", esmolol_mg)
-        advance_time(engine, 120, dt=2.0)
+        advance_time(engine, 120, dt=2.0, monitors=False)
         base_hr = engine.state.hr
         engine.start_disturbance("stim_intubation_pulse")
         stimulation = _extreme_hr(engine, 60, max, dt=0.5) - base_hr
-        advance_time(engine, 60, dt=2.0)
+        advance_time(engine, 60, dt=2.0, monitors=False)
         base_hr = engine.state.hr
         engine.give_drug_bolus("epi", 10.0)
         responses[esmolol_mg] = stimulation, _extreme_hr(engine, 120, max, dt=0.5) - base_hr
@@ -150,13 +151,13 @@ def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory,
     base_hr = engine.state.hr
     engine.give_drug_bolus("phenyl", 100.0)
     reflex_before = _extreme_hr(engine, 180, min) - base_hr
-    advance_time(engine, 300)
+    advance_time(engine, 300, monitors=False)
 
     base_hr = engine.state.hr
     engine.give_drug_bolus("glyco", 0.004 * engine.patient.weight)
-    advance_time(engine, 60)
+    advance_time(engine, 60, monitors=False)
     assert engine.state.hr - base_hr > 3.0
-    advance_time(engine, 240)
+    advance_time(engine, 240, monitors=False)
     assert engine.pk["glyco"].state.c1 == pytest.approx(11.8, rel=0.25)
     # Mirakhur 1981: glycopyrrolate peaks around 3.7 min; Poterman 2017: under
     # remifentanil-propofol, methylatropine HR rose from mean 80 +/- 14 bpm to a
@@ -170,14 +171,14 @@ def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory,
     assert reflex_after > 0.5 * reflex_before
 
     engine.set_rhythm("SINUS_BRADY")
-    advance_time(engine, 120)
+    advance_time(engine, 120, monitors=False)
     assert engine.state.hr > 60.0
 
     engine.set_rhythm("SINUS")
-    advance_time(engine, 30)
+    advance_time(engine, 30, monitors=False)
     hr_after_glyco = engine.state.hr
     engine.give_drug_bolus("atropine", 0.5)
-    advance_time(engine, 60)
+    advance_time(engine, 60, monitors=False)
     assert engine.state.hr >= hr_after_glyco - 0.5
 
 
@@ -213,15 +214,15 @@ def test_atropine_exceeds_glycopyrrolate_under_propofol(engine_factory, advance_
     tiva_g = copy.deepcopy(tiva_a)
     tiva_a.give_drug_bolus("atropine", 1.0)
     tiva_g.give_drug_bolus("glyco", 0.4)
-    advance_time(tiva_a, 300.0, dt=1.0)
-    advance_time(tiva_g, 300.0, dt=1.0)
+    advance_time(tiva_a, 300.0, dt=1.0, monitors=False)
+    advance_time(tiva_g, 300.0, dt=1.0, monitors=False)
     assert tiva_a.state.hr > tiva_g.state.hr
 
 
 def test_ephedrine_retains_pressor_effect_at_one_hour(engine_factory, advance_time):
     """A repeat ephedrine bolus 1 h after the initial dose retains >55% of its pressor effect."""
     eph = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=4), start=True)
-    advance_time(eph, 30.0, dt=1.0)
+    advance_time(eph, 30.0, dt=1.0, monitors=False)
     m0 = eph.state.map
     eph.give_drug_bolus("ephedrine", 10.0)
     peak1 = m0
@@ -250,9 +251,9 @@ def test_awake_hfref_milrinone_unloads_svr_and_raises_co(engine_factory, advance
 
     # milri rate unit is mcg/kg/min: 5.0 mcg/kg/min for 10 min = 50 mcg/kg load.
     engine.set_drug_rate("milri", 5.0)
-    advance_time(engine, 600.0, dt=2.0)
+    advance_time(engine, 600.0, dt=2.0, monitors=False)
     engine.set_drug_rate("milri", 0.5)
-    advance_time(engine, 600.0, dt=2.0)
+    advance_time(engine, 600.0, dt=2.0, monitors=False)
 
     assert engine.state.co > base_co * 1.25
     assert engine.state.svr < base_svr * 0.80
@@ -265,7 +266,7 @@ def test_awake_hfref_milrinone_unloads_svr_and_raises_co(engine_factory, advance
     )
     norm_map0 = normal.state.map
     normal.give_drug_bolus("milri", 50.0 * 75.0)
-    advance_time(normal, 300.0, dt=2.0)
+    advance_time(normal, 300.0, dt=2.0, monitors=False)
     assert normal.state.map < norm_map0 - 8.0
 
 
@@ -275,7 +276,7 @@ def test_atropine_chronotropic_response_declines_with_age(engine_factory, advanc
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=75)
     for eng in (young, elderly):
         eng.give_drug_bolus("atropine", 1.0)
-        advance_time(eng, 120.0, dt=1.0)
+        advance_time(eng, 120.0, dt=1.0, monitors=False)
     young_rise = young.state.hr - young.patient.baseline_hr
     assert young_rise > 25.0
     assert (elderly.state.hr - elderly.patient.baseline_hr) < 0.78 * young_rise
@@ -292,7 +293,7 @@ def test_beta_blockers_do_not_spike_map_under_induction_drugs(engine_factory, ad
         ctrl.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
         ctrl.set_vent_power(True)
         ctrl.give_drug_bolus(hypnotic, h_dose)
-        advance_time(ctrl, 60.0, dt=2.0)
+        advance_time(ctrl, 60.0, dt=2.0, monitors=False)
 
         treated = []
         for blocker, b_dose in blockers:
@@ -307,3 +308,82 @@ def test_beta_blockers_do_not_spike_map_under_induction_drugs(engine_factory, ad
                 arm.step(2.0)
                 max_excess[idx] = max(max_excess[idx], arm.state.map - ctrl.state.map)
         assert all(excess <= 0.5 for excess in max_excess)
+
+
+@pytest.mark.clinical
+def test_labetalol_pk_matches_mcneil_1984_and_daneshmend_1982():
+    """McNeil and Louis 1984 / Daneshmend and Roberts 1982: IV labetalol central volume (~1.5 L/kg lean)
+    matches 100 mg (0/15/30/60 min) and 35 mg plasma profiles."""
+    from anasim.patient.patient import Patient
+    from anasim.patient.pk_models import LabetalolPK
+
+    p_mc = Patient(age=50.0, weight=75.0, height=172.0, sex="male")
+    pk_lab = LabetalolPK(p_mc)
+    pk_lab.state.c1 += 100_000.0 / pk_lab.v1
+    c0 = pk_lab.state.c1
+    pts = {}
+    for m in range(1, 61):
+        for _ in range(12):
+            pk_lab.step(5.0, 0.0)
+        if m in (15, 30, 60):
+            pts[m] = pk_lab.state.c1
+    assert 700.0 < c0 < 1200.0
+    assert 260.0 < pts[15] < 450.0
+    assert 150.0 < pts[30] < 280.0
+    assert 110.0 < pts[60] < 210.0
+
+    p_dan = Patient(age=22.0, weight=70.0, height=175.0, sex="male")
+    pk_dan = LabetalolPK(p_dan)
+    pk_dan.state.c1 += 35_000.0 / pk_dan.v1
+    pts_dan = {}
+    for m in range(1, 61):
+        for _ in range(12):
+            pk_dan.step(5.0, 0.0)
+        if m in (15, 30, 60):
+            pts_dan[m] = pk_dan.state.c1
+    assert 95.0 < pts_dan[15] < 170.0
+    assert 55.0 < pts_dan[30] < 110.0
+    assert 40.0 < pts_dan[60] < 85.0
+
+
+@pytest.mark.clinical
+def test_esmolol_rapidly_slows_anesthetized_tachycardia_gold_1989(engine_factory, advance_time):
+    """Gold 1989: esmolol 80 mg + 12 mg/min rapidly slows anesthetized sinus tachycardia by ~20%."""
+    gold_eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=55.0, weight=75.0, height=172.0, sex="male", baseline_map=125.0, baseline_hr=112.0,
+    )
+    gold_eng.infusion_rates["remi"] = 0.0
+    gold_eng.pk["remi"].state.c1 = gold_eng.pk["remi"].state.c2 = gold_eng.pk["remi"].state.c3 = gold_eng.pk["remi"].state.ce = 0.0
+    advance_time(gold_eng, 180.0, dt=1.0, monitors=False)
+    hr0 = gold_eng.state.hr
+    gold_eng.give_drug_bolus("esmolol", 80.0)
+    gold_eng.set_drug_rate("esmolol", 12000.0 / 75.0)
+    advance_time(gold_eng, 75.0, dt=1.0, monitors=False)
+    drop_75s = hr0 - gold_eng.state.hr
+    advance_time(gold_eng, 165.0, dt=1.0, monitors=False)
+    drop_4m = hr0 - gold_eng.state.hr
+    assert drop_75s > 12.0
+    assert 16.0 < drop_4m < 32.0
+
+
+@pytest.mark.clinical
+def test_neostigmine_glycopyrrolate_early_hr_rise_ostheimer_1977(engine_factory, advance_time):
+    """Ostheimer 1977 Group III / Cozanitis 1980: co-administered neostigmine + glycopyrrolate
+    produces a brief early HR rise peaking near 1-2 min before settling."""
+    ost_eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=45.0, weight=70.0, height=170.0, sex="male", baseline_hr=80.5,
+    )
+    ost_eng.infusion_rates["remi"] = 0.0
+    ost_eng.pk["remi"].state.c1 = ost_eng.pk["remi"].state.c2 = ost_eng.pk["remi"].state.c3 = ost_eng.pk["remi"].state.ce = 0.0
+    advance_time(ost_eng, 120.0, dt=1.0, monitors=False)
+    h0 = ost_eng.state.hr
+    ost_eng.give_drug_bolus("neostigmine", 2.5)
+    ost_eng.give_drug_bolus("glyco", 0.5)
+    deltas = []
+    for _ in range(6):
+        advance_time(ost_eng, 60.0, dt=1.0, monitors=False)
+        deltas.append(ost_eng.state.hr - h0)
+    assert max(deltas[:2]) > 2.5
+    assert deltas[5] < max(deltas[:2])

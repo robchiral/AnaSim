@@ -71,6 +71,7 @@ def test_lipid_needs_circulation_and_does_not_directly_switch_off_seizures():
     assert tox.total_lipid_ml == 100
 
 
+@pytest.mark.invariant
 def test_lipid_effect_preserves_drug_mass_and_matches_the_pk_matrix(patient):
     model = LidocainePK(patient)
     model.state.c1 = 20
@@ -87,6 +88,7 @@ def test_lipid_effect_preserves_drug_mass_and_matches_the_pk_matrix(patient):
     assert model.state.ce_cv < untreated.state.ce_cv
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("sex", ["male", "female"])
 def test_lidocaine_dose_exposure_scales_with_published_fat_free_mass(patient_factory, sex):
     """Foong 2025: V1 and clearances scale with FFM, so excess fat does not dilute a bolus proportionally."""
@@ -213,6 +215,7 @@ def test_lipid_rescue_gradually_reduces_cardiac_toxicity_during_supported_ventil
     assert outcomes[1][3] < outcomes[0][3] - 0.15
 
 
+@pytest.mark.clinical
 def test_lidocaine_post_distribution_kinetics_and_subconvulsive_infusions(patient_factory):
     """Tucker and Boas 1971 (3 mg/kg over 3 min [n=5] or 19 min [n=1]) and Rowland 1971 (110 mg bolus + 0.75 mg/min)."""
     patient = patient_factory(age=30, weight=69, height=175, sex="male")
@@ -251,6 +254,7 @@ def test_lidocaine_post_distribution_kinetics_and_subconvulsive_infusions(patien
             assert 2.8 < peak_c1 < 4.0
 
 
+@pytest.mark.clinical
 def test_awake_convulsive_infusion_raises_rate_and_pressure_then_recovers(engine_factory):
     """Foldes 1960 (0.5 mg/kg/min for 12.8 min) and Jorfeldt 1968: HR and pressure rise before
     convulsions, sustained convulsions raise lactate, and symptoms recover after stopping."""
@@ -280,6 +284,7 @@ def test_awake_convulsive_infusion_raises_rate_and_pressure_then_recovers(engine
     assert not engine.state.convulsions and engine.state.loc < 0.05
 
 
+@pytest.mark.clinical
 def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_factory, advance_time):
     """Armstrong 1988: 2 g over 1 h causes hypotension and coma in sinus rhythm.
 
@@ -321,6 +326,7 @@ def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_fa
     assert engine.state.loc < 0.05 and engine.toxicity.respiratory_drive > 0.95
 
 
+@pytest.mark.clinical
 def test_volunteer_lipid_protocol_reduces_effective_lidocaine_auc(patient_factory):
     """Heinonen 2015: lipid reduces 30-min unentrapped lidocaine AUC by 23%
     (from larger tissue distribution plus ~6% plasma entrapment), modeled here
@@ -515,7 +521,7 @@ def test_lipophilicity_lipid_rescue_acidosis_attenuation_and_asra_pressors(engin
     # ASRA vasopressin harm during bupivacaine LAST CPR: pulmonary edema + lactic acidosis + worse recovery.
     ctrl = _ventilated(engine_factory)
     ctrl.trigger_last_crisis("bupivacaine", 75.0)
-    advance_time(ctrl, 30.0, dt=1.0)
+    advance_time(ctrl, 30.0, dt=1.0, monitors=False)
     vaso = copy.deepcopy(ctrl)
     epi_hi = copy.deepcopy(ctrl)
     for eng in (ctrl, vaso, epi_hi):
@@ -526,7 +532,7 @@ def test_lipophilicity_lipid_rescue_acidosis_attenuation_and_asra_pressors(engin
     vaso.give_drug_bolus("vaso", 40.0)
     epi_hi.give_drug_bolus("epi", 1000.0)
     for eng in (ctrl, vaso, epi_hi):
-        advance_time(eng, 180.0, dt=1.0)
+        advance_time(eng, 180.0, dt=1.0, monitors=False)
     assert vaso.toxicity.vaso_last_harm > 0.3
     assert vaso.state.lung_water > ctrl.state.lung_water + 0.4
     assert vaso.state.lactate > ctrl.state.lactate + 0.5
@@ -559,7 +565,7 @@ def test_epidural_intravascular_injection_and_epinephrine_test_dose(engine_facto
         drug="bupivacaine", volume_ml=3.0, concentration_pct=0.5,
         with_epinephrine=True, accidental_intravascular=True,
     )
-    advance_time(eng, 45.0, dt=1.0)
+    advance_time(eng, 45.0, dt=1.0, monitors=False)
     assert eng.state.hr > hr0 + 12.0  # 15 mcg IV epi positive test dose
     assert eng.neuraxial.sensory_level == 0.0  # No neuraxial block from IV injection
     assert eng.state.bupivacaine_ce > 0.5
@@ -574,14 +580,14 @@ def test_naloxone_reversal_renarcotization_and_opioid_rigidity(engine_factory, a
     eng.set_airway_mode("Mask")
     eng.set_fgf(10.0, 0.0, 0.0)
     eng.give_drug_bolus("morphine", 40.0)
-    advance_time(eng, 900.0, dt=1.0)
+    advance_time(eng, 900.0, dt=1.0, monitors=False)
     rr_depressed = eng.state.rr
     paco2_depressed = eng.state.pa_co2
     assert rr_depressed < 6.0 and paco2_depressed > 52.0
 
     hr_pre = eng.state.hr
     eng.give_drug_bolus("naloxone", 0.4)
-    advance_time(eng, 180.0, dt=1.0)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
     assert eng.state.rr > rr_depressed + 4.0
     assert eng.state.hr > hr_pre + 5.0  # Acute sympathetic reversal surge
     rr_reversed = eng.state.rr
@@ -596,7 +602,7 @@ def test_naloxone_reversal_renarcotization_and_opioid_rigidity(engine_factory, a
     rig.set_airway_mode("Mask")
     rig.set_fgf(10.0, 0.0, 0.0)
     rig.give_drug_bolus("fentanyl", 750.0)
-    advance_time(rig, 120.0, dt=1.0)
+    advance_time(rig, 120.0, dt=1.0, monitors=False)
     assert rig.state.opioid_rigidity > 0.55
     assert rig.state.muscle_rigidity is True
     assert rig.opioid_toxicity.glottic_obstruction > 0.50
@@ -605,12 +611,12 @@ def test_naloxone_reversal_renarcotization_and_opioid_rigidity(engine_factory, a
 
     rig_nal = copy.deepcopy(rig)
     rig.give_drug_bolus("roc", 70.0)
-    advance_time(rig, 90.0, dt=1.0)
+    advance_time(rig, 90.0, dt=1.0, monitors=False)
     assert rig.state.opioid_rigidity < 0.15
     assert rig.opioid_toxicity.glottic_obstruction < 0.15
 
     rig_nal.give_drug_bolus("naloxone", 0.8)
-    advance_time(rig_nal, 120.0, dt=1.0)
+    advance_time(rig_nal, 120.0, dt=1.0, monitors=False)
     assert rig_nal.state.opioid_rigidity < 0.15
 
 
@@ -630,7 +636,7 @@ def test_flumazenil_reverses_midazolam_resedates_and_unmasks_last_seizures(engin
     assert loc_sedated > 0.65 and bis_sedated < 75.0
 
     eng.give_drug_bolus("flumazenil", 0.2)
-    advance_time(eng, 120.0, dt=1.0)
+    advance_time(eng, 120.0, dt=1.0, monitors=False)
     loc_reversed = eng.state.loc
     bis_reversed = eng.state.bis
     assert loc_reversed < 0.25 and bis_reversed > bis_sedated + 12.0
@@ -644,13 +650,13 @@ def test_flumazenil_reverses_midazolam_resedates_and_unmasks_last_seizures(engin
     # Flumazenil unmasks midazolam-suppressed LAST convulsions.
     last_eng = _ventilated(engine_factory)
     last_eng.give_drug_bolus("lidocaine", 300.0)
-    advance_time(last_eng, 45.0, dt=1.0)
+    advance_time(last_eng, 45.0, dt=1.0, monitors=False)
     assert last_eng.state.convulsions
     last_eng.give_drug_bolus("midazolam", 8.0)
-    advance_time(last_eng, 60.0, dt=1.0)
+    advance_time(last_eng, 60.0, dt=1.0, monitors=False)
     assert not last_eng.state.convulsions
     last_eng.give_drug_bolus("flumazenil", 1.0)
-    advance_time(last_eng, 45.0, dt=1.0)
+    advance_time(last_eng, 45.0, dt=1.0, monitors=False)
     assert last_eng.state.convulsions and last_eng.state.seizure_activity > 0.5
 
 
@@ -678,13 +684,13 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     no_mg = _ventilated(engine_factory)
     with_mg = _ventilated(engine_factory)
     with_mg.give_magnesium_sulfate(4.0)
-    advance_time(with_mg, 180.0, dt=1.0)
-    advance_time(no_mg, 180.0, dt=1.0)
+    advance_time(with_mg, 180.0, dt=1.0, monitors=False)
+    advance_time(no_mg, 180.0, dt=1.0, monitors=False)
     assert with_mg.state.magnesium > 1.5
     no_mg.give_drug_bolus("roc", 20.0)
     with_mg.give_drug_bolus("roc", 20.0)
-    advance_time(no_mg, 180.0, dt=1.0)
-    advance_time(with_mg, 180.0, dt=1.0)
+    advance_time(no_mg, 180.0, dt=1.0, monitors=False)
+    advance_time(with_mg, 180.0, dt=1.0, monitors=False)
     assert with_mg.state.tof < no_mg.state.tof - 10.0
 
     # 3. Severe hypermagnesemia causes neuromuscular depression, pharyngeal weakness, extubation warning,
@@ -692,7 +698,7 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     tox = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     tox.set_airway_mode("ETT")
     tox.give_magnesium_sulfate(24.0)
-    advance_time(tox, 240.0, dt=1.0)
+    advance_time(tox, 240.0, dt=1.0, monitors=False)
     assert tox.state.magnesium > 6.5
     assert tox.state.twitch < 40.0
     assert tox.tof_pd.pharyngeal_tone_fraction() < 0.85
@@ -705,7 +711,7 @@ def test_hypermagnesemia_nmba_potentiation_paralysis_ecg_calcium_and_renal_accum
     block_pre = tox.hemo.magnesium_block
     twitch_pre = tox.state.twitch
     tox.give_calcium_chloride(2000.0)
-    advance_time(tox, 90.0, dt=1.0)
+    advance_time(tox, 90.0, dt=1.0, monitors=False)
     assert tox.hemo.magnesium_block < block_pre
     assert tox.state.twitch > twitch_pre
 
@@ -760,6 +766,7 @@ def test_vasopressin_does_not_latch_last_harm_after_resolution():
     assert tox.vaso_last_harm < harm_before_vaso and tox.vaso_lactate_mmol_kg_min < 1e-4
 
 
+@pytest.mark.invariant
 def test_zero_flow_arrest_pauses_last_and_opioid_rigidity_progression():
     """Zero-flow circulation pauses LAST channel/pressor-harm progression and opioid rigidity onset."""
     from anasim.physiology.toxicity import OpioidToxicityModel
@@ -788,7 +795,7 @@ def test_local_anesthetic_safety_checks_and_stop_last_crisis(engine_factory, adv
 
     eng = _ventilated(engine_factory)
     eng.trigger_last_crisis("bupivacaine", 75.0)
-    advance_time(eng, 20.0, dt=1.0)
+    advance_time(eng, 20.0, dt=1.0, monitors=False)
     for la_key in ("lidocaine", "bupivacaine", "ropivacaine"):
         fb = check_drug_administration(eng, la_key, amount=50.0)
         assert fb is not None and fb.code == "lidocaine_in_last"
@@ -816,12 +823,12 @@ def test_last_magnesium_and_methb_step_size_invariance(engine_factory, advance_t
         eng.trigger_last_crisis("bupivacaine", 80.0)
         eng.give_magnesium_sulfate(4.0)
         eng.trigger_methemoglobinemia("benzocaine", severity=0.8)
-        advance_time(eng, 60.0, dt=dt)
+        advance_time(eng, 60.0, dt=dt, monitors=False)
         eng.give_drug_bolus("midazolam", 5.0)
         eng.give_lipid_emulsion(100.0)
         eng.set_lipid_infusion(15.0)
         eng.give_drug_bolus("methylene_blue", 105.0)
-        advance_time(eng, 180.0, dt=dt)
+        advance_time(eng, 180.0, dt=dt, monitors=False)
         results.append(eng)
 
     fine, coarse = results
@@ -961,3 +968,69 @@ def test_two_site_la_protein_binding_matches_human_serum_ph_and_saturation():
     _step(t_norm, seconds=30.0, bupivacaine_neuro_ce=2.6, ph=7.40)
     _step(t_acid, seconds=30.0, bupivacaine_neuro_ce=2.6, ph=7.05)
     assert t_acid.seizure_activity > t_norm.seizure_activity + 0.35
+
+
+def test_last_crisis_flumazenil_pending_window_and_teardown(engine_factory, advance_time):
+    """Flumazenil alone during active LAST neither suppresses seizures nor deepens coma;
+    _last_crisis_pending stays active without a dead window; stop_last_crisis clears dual-LA, epidural,
+    and thermal metabolism."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
+    base.trigger_last_crisis("bupivacaine", 60.0)
+    advance_time(base, 25.0, dt=0.5, monitors=False)
+    flum = copy.deepcopy(base)
+    flum.give_drug_bolus("flumazenil", 1.0)
+    advance_time(base, 30.0, dt=0.5, monitors=False)
+    advance_time(flum, 30.0, dt=0.5, monitors=False)
+    assert flum.state.flumazenil_ce > 5.0
+    assert base.toxicity.seizure_activity > 0.15
+    assert flum.toxicity.seizure_activity >= base.toxicity.seizure_activity - 0.02
+    assert flum.toxicity.neural_depression <= base.toxicity.neural_depression + 0.05
+
+    ob = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=4),
+        start=True, weight=130.0, height=170.0,
+    )
+    ob.trigger_last_crisis("bupivacaine", 75.0)
+    for _ in range(30):
+        ob.step(1.0)
+        assert ob.event_active("last_crisis")
+
+    dual = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=5), start=True)
+    dual.place_epidural(True)
+    dual.set_epidural_infusion(12.0, drug="bupivacaine")
+    dual.trigger_last_crisis("bupivacaine", 60.0)
+    dual.give_drug_bolus("lidocaine", 400.0)
+    advance_time(dual, 30.0, dt=1.0, monitors=False)
+    dual.stop_last_crisis()
+    assert dual.neuraxial.epidural_infusion_ml_hr == 0.0
+    assert dual.thermal.metabolic_factor < 1.3
+    advance_time(dual, 10.0, dt=1.0, monitors=False)
+    assert dual.toxicity.seizure_activity < 0.05
+
+
+@pytest.mark.invariant
+def test_brain_death_clears_opioid_rigidity(engine_factory, advance_time):
+    """Opioid rigidity clears during brain-dead zero-flow asystole rather than freezing permanently."""
+    op = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=6), start=True)
+    op.give_drug_bolus("fentanyl", 750.0)
+    advance_time(op, 90.0, dt=1.0, monitors=False)
+    assert op.state.opioid_rigidity > 0.4
+    op.set_rhythm("ASYSTOLE")
+    op.cerebral.anoxic_s = 700.0
+    op.cerebral.cortical_injury = 1.0
+    op.cerebral.brainstem_injury = 1.0
+    advance_time(op, 60.0, dt=1.0, monitors=False)
+    assert op.state.opioid_rigidity < 0.05
+
+
+@pytest.mark.invariant
+def test_methylene_blue_optical_spo2_dip_is_continuous_at_zero_dose(engine_factory, advance_time):
+    """Infinitesimal methylene blue boluses produce negligible optical SpO2 dip (no step cliff at 0+)."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=7), start=True)
+    advance_time(eng, 5.0, dt=1.0)
+    spo2_before = eng.state.spo2
+    for _ in range(5):
+        eng.give_drug_bolus("methylene_blue", 1e-12)
+    advance_time(eng, 5.0, dt=1.0)
+    assert eng.methemoglobin.mb_optical_dip < 1e-6
+    assert abs(eng.state.spo2 - spo2_before) < 0.05

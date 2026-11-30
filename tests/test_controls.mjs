@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Controls } from "../anasim/web_assets/controls.js";
+import { MockElement, parseFragment } from "./dom_harness.mjs";
 
 const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
 
@@ -28,281 +29,6 @@ save()
 print(json.dumps({"info": info, "controls": base_controls, "defibStates": defib_states}))
 `], { cwd: new URL("..", import.meta.url), encoding: "utf8" }),
 );
-
-const VOID_TAGS = new Set([
-  "area", "base", "br", "col", "embed", "hr", "img", "input",
-  "link", "meta", "param", "source", "track", "wbr",
-]);
-
-const toDataAttr = (prop) => `data-${prop.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
-
-function matchesSimpleSelector(el, sel) {
-  const m = /^([a-z0-9-]+)?((?:#[\w-]+|\.[\w-]+|\[[\w-]+(?:=["']?[^"'\]]*["']?)?\])*)$/i.exec(sel);
-  if (!m) return false;
-  if (m[1] && el.tag !== m[1].toLowerCase()) return false;
-  const rest = m[2];
-  for (const part of rest.matchAll(/#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]/g)) {
-    if (part[1] && el.id !== part[1]) return false;
-    if (part[2] && !el.classList.contains(part[2])) return false;
-    if (part[3]) {
-      if (!(part[3] in el.attrs)) return false;
-      if (part[4] !== undefined && el.attrs[part[3]] !== part[4]) return false;
-    }
-  }
-  return true;
-}
-
-function matchesSelector(el, selector) {
-  return selector.split(",").some((group) => {
-    const parts = group.trim().split(/\s+/);
-    if (!matchesSimpleSelector(el, parts.at(-1))) return false;
-    let cur = el.parentElement;
-    for (let i = parts.length - 2; i >= 0; i--) {
-      while (cur && !matchesSimpleSelector(cur, parts[i])) cur = cur.parentElement;
-      if (!cur) return false;
-      cur = cur.parentElement;
-    }
-    return true;
-  });
-}
-
-class MockElement extends EventTarget {
-  constructor(tag = "div") {
-    super();
-    this.tag = tag.toLowerCase();
-    this.id = "";
-    this.className = "";
-    this.attrs = {};
-    this.children = [];
-    this.parentElement = null;
-    this.textContent = "";
-    this.type = this.tag === "input" ? "text" : "";
-    this.disabled = false;
-    this.hidden = false;
-    this.open = false;
-    this.checked = false;
-    this.selected = false;
-    this.required = false;
-    this.min = "";
-    this.max = "";
-    this.step = "";
-    this.title = "";
-    this.scope = "";
-    this.tabIndex = 0;
-    this._value = undefined;
-    this._styles = {};
-    this.style = {
-      setProperty: (k, v) => { this._styles[k] = String(v); },
-      getPropertyValue: (k) => this._styles[k] ?? "",
-    };
-    this.classList = {
-      contains: (cls) => this.className.split(/\s+/).includes(cls),
-      add: (cls) => {
-        if (!this.classList.contains(cls)) {
-          this.className = this.className ? `${this.className} ${cls}` : cls;
-        }
-      },
-      remove: (cls) => {
-        this.className = this.className.split(/\s+/).filter((c) => c && c !== cls).join(" ");
-      },
-      toggle: (cls, force) => {
-        const shouldAdd = force ?? !this.classList.contains(cls);
-        if (shouldAdd) this.classList.add(cls);
-        else this.classList.remove(cls);
-      },
-    };
-    this.dataset = new Proxy({}, {
-      get: (_, prop) => (typeof prop === "string" ? this.attrs[toDataAttr(prop)] : undefined),
-      set: (_, prop, val) => { this.attrs[toDataAttr(prop)] = String(val); return true; },
-      deleteProperty: (_, prop) => { delete this.attrs[toDataAttr(prop)]; return true; },
-      has: (_, prop) => typeof prop === "string" && toDataAttr(prop) in this.attrs,
-    });
-  }
-
-  get value() {
-    if (this.tag === "select") {
-      if (this._value !== undefined) return this._value;
-      const opts = this.options;
-      const sel = opts.find((o) => o.selected) ?? opts[0];
-      return sel ? sel.value : "";
-    }
-    if (this.tag === "option") {
-      return this._value !== undefined ? this._value : this.textContent;
-    }
-    return this._value ?? "";
-  }
-
-  set value(v) {
-    this._value = String(v);
-  }
-
-  get text() { return this.textContent; }
-  set text(v) { this.textContent = String(v); }
-
-  get options() {
-    return this.children.filter((c) => c.tag === "option");
-  }
-
-  get selectedOptions() {
-    if (this.tag !== "select") return [];
-    const cur = this.value;
-    const match = this.options.find((o) => o.value === cur) ?? this.options[0];
-    return match ? [match] : [];
-  }
-
-  get tHead() {
-    return this.children.find((c) => c.tag === "thead") ?? null;
-  }
-
-  get tBodies() {
-    return this.children.filter((c) => c.tag === "tbody");
-  }
-
-  set innerHTML(markup) {
-    this.replaceChildren(...parseFragment(markup));
-  }
-
-  getAttribute(name) {
-    return name in this.attrs ? this.attrs[name] : null;
-  }
-
-  setAttribute(name, value) {
-    const str = String(value);
-    this.attrs[name] = str;
-    if (name === "id") this.id = str;
-    else if (name === "class") this.className = str;
-    else if (name === "type") this.type = str;
-    else if (name === "value") this._value = str;
-    else if (name === "min") this.min = str;
-    else if (name === "max") this.max = str;
-    else if (name === "step") this.step = str;
-    else if (name === "title") this.title = str;
-    else if (name === "hidden") this.hidden = true;
-    else if (name === "disabled") this.disabled = true;
-    else if (name === "open") this.open = true;
-    else if (name === "checked") this.checked = true;
-    else if (name === "selected") this.selected = true;
-    else if (name === "required") this.required = true;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node instanceof MockElement) {
-        if (node.parentElement) node.remove();
-        node.parentElement = this;
-        this.children.push(node);
-      }
-    }
-  }
-
-  prepend(...nodes) {
-    const els = [];
-    for (const node of nodes) {
-      if (node instanceof MockElement) {
-        if (node.parentElement) node.remove();
-        node.parentElement = this;
-        els.push(node);
-      }
-    }
-    this.children.unshift(...els);
-  }
-
-  replaceChildren(...nodes) {
-    for (const child of this.children) child.parentElement = null;
-    this.children = [];
-    if (this.tag === "select") this._value = undefined;
-    this.append(...nodes);
-  }
-
-  add(option) {
-    this.append(option);
-  }
-
-  remove() {
-    if (!this.parentElement) return;
-    const idx = this.parentElement.children.indexOf(this);
-    if (idx >= 0) this.parentElement.children.splice(idx, 1);
-    this.parentElement = null;
-  }
-
-  contains(node) {
-    let cur = node;
-    while (cur) {
-      if (cur === this) return true;
-      cur = cur.parentElement;
-    }
-    return false;
-  }
-
-  closest(selector) {
-    let cur = this;
-    while (cur) {
-      if (matchesSelector(cur, selector)) return cur;
-      cur = cur.parentElement;
-    }
-    return null;
-  }
-
-  querySelectorAll(selector) {
-    const out = [];
-    const walk = (node) => {
-      for (const child of node.children) {
-        if (matchesSelector(child, selector)) out.push(child);
-        walk(child);
-      }
-    };
-    walk(this);
-    return out;
-  }
-
-  querySelector(selector) {
-    return this.querySelectorAll(selector)[0] ?? null;
-  }
-
-  focus() {
-    if (globalThis.document) globalThis.document.activeElement = this;
-  }
-
-  reportValidity() {
-    return true;
-  }
-
-  edit(val) {
-    this.value = val;
-    this.dispatchEvent(new Event("input"));
-  }
-}
-
-function parseFragment(markup) {
-  const root = new MockElement("#fragment");
-  const stack = [root];
-  const tokenRe = /<!--[\s\S]*?-->|<!doctype[^>]*>|<\/([a-z0-9-]+)\s*>|<([a-z0-9-]+)((?:\s+[^<>]*?)?)\s*(\/?)>|([^<]+)/gi;
-  for (const m of markup.matchAll(tokenRe)) {
-    const [, closeTag, openTag, attrText, slash, text] = m;
-    if (closeTag) {
-      const target = closeTag.toLowerCase();
-      for (let i = stack.length - 1; i > 0; i--) {
-        if (stack[i].tag === target) {
-          stack.length = i;
-          break;
-        }
-      }
-    } else if (openTag) {
-      const el = new MockElement(openTag);
-      if (attrText) {
-        for (const a of attrText.matchAll(/([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-          el.setAttribute(a[1], a[2] ?? a[3] ?? a[4] ?? "");
-        }
-      }
-      stack.at(-1).append(el);
-      if (!slash && !VOID_TAGS.has(el.tag)) stack.push(el);
-    } else if (text && text.trim()) {
-      const cur = stack.at(-1);
-      cur.textContent = cur.textContent ? `${cur.textContent}${text.trim()}` : text.trim();
-    }
-  }
-  return [...root.children];
-}
 
 function makeInfo(overrides = {}) {
   const base = structuredClone(BASE_INFO);
@@ -1027,7 +753,7 @@ test("gas supply and temporary pacemaker bind, enforce route limits, and sync pa
   assert.match($("gas-supply-summary").textContent, /O₂ cyl/);
   assert.match($("c-gas-supply-readout").textContent, /Cyl 1800 psig/);
 
-  // Partial O2 pipeline drop (<35 psig) flags O2 loss and displays open Air/N2O cylinder pressures.
+  // Degraded O2 supply with zero flow (o2_available: false, no o2_scale) flags O2 lost and displays open Air/N2O cylinder pressures.
   controls.syncGasSupply({
     o2_pipeline: true, o2_pipeline_psig: 30, o2_cylinder_open: false, o2_cylinder_psig: 1900,
     o2_cylinder_l: 620, o2_source: "none", o2_available: false,
@@ -1181,29 +907,21 @@ test("pregnant patient keeps maternal position row visible at baseline", async (
   assert.deepEqual(sent.at(-1), ["position", { position: "left_lateral" }]);
 });
 
-test("UI guards: pmax visibility, PEA resus auto-open, OPA/two-hand disables, epidural conc caps, flatlined INTEM summary, fgf_delivered precedence, and infusion-only defaults", async (t) => {
-  const { controls, $ } = setupControls(t, {
-    info: { modules: { neuraxial: true } },
-  });
+test("ventilator pmax visibility, PEA resus auto-open, airway disables, and epidural conc caps", (t) => {
+  const { controls, $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
 
-  // 1. #c-pmax stays visible in PCV, SIMV-PC, and PSV modes (not only VCV/PCV-VG).
+  // #c-pmax stays visible in PCV, SIMV-PC, and PSV modes (not only VCV/PCV-VG).
   for (const mode of ["PCV", "SIMV-PC", "PSV"]) {
     controls.sync(makeState({ vent: { mode } }), 0);
     assert.equal($("c-pmax").parentElement.hidden, false, `#c-pmax should be visible in ${mode}`);
   }
 
-  // 2. PEA / Arrest alarm auto-opens #resus-module even without VFIB/ASYSTOLE rhythm text.
+  // PEA / Arrest alarm auto-opens #resus-module even without VFIB/ASYSTOLE rhythm text.
   $("resus-module").open = false;
-  controls.sync(
-    makeState({ rhythm: "Sinus rhythm" }),
-    0,
-    false,
-    { Arrest: "high" },
-    "Pulseless electrical activity",
-  );
+  controls.sync(makeState({ rhythm: "Sinus rhythm" }), 0, false, { Arrest: "high" }, "Pulseless electrical activity");
   assert.equal($("resus-module").open, true);
 
-  // 3. #c-opa disables on ETT/SGA/FONA; #c-two-hand disables on any non-Mask airway.
+  // #c-opa disables on ETT/SGA/FONA; #c-two-hand disables on any non-Mask airway.
   controls.sync(makeState({ airway: "Mask" }), 0);
   assert.equal($("c-opa").disabled, false);
   assert.equal($("c-two-hand").disabled, false);
@@ -1214,17 +932,17 @@ test("UI guards: pmax visibility, PEA resus auto-open, OPA/two-hand disables, ep
   assert.equal($("c-opa").disabled, false);
   assert.equal($("c-two-hand").disabled, true);
 
-  // 4. #c-epidural-conc caps at 0.5% for bupivacaine and allows up to 2% for lidocaine.
+  // #c-epidural-conc caps at 0.5% for bupivacaine and allows up to 2% for lidocaine.
   $("c-epidural-drug").value = "bupivacaine";
   $("c-epidural-drug").onchange();
-  const bupiMax = Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value)));
-  assert.equal(bupiMax, 0.5);
+  assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 0.5);
   $("c-epidural-drug").value = "lidocaine";
   $("c-epidural-drug").onchange();
-  const lidoMax = Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value)));
-  assert.equal(lidoMax, 2.0);
+  assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 2.0);
+});
 
-  // 5. Completed full-CPB heparinized ROTEM with flatlined INTEM retains heparin-effect summary flag.
+test("completed heparinized ROTEM with flatlined INTEM retains heparin-effect summary", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.rotems = [{
     drawn_at: 0,
     started_at: 60,
@@ -1239,8 +957,10 @@ test("UI guards: pmax visibility, PEA resus auto-open, OPA/two-hand disables, ep
   controls.time = 3000;
   controls.showRotems();
   assert.match($("rotem-summary").textContent, /0\.14 \(heparin effect\)/);
+});
 
-  // 6. fgf_delivered takes precedence over raw fgf calculation (e.g. O2 flush / brownout).
+test("fgf_delivered takes precedence over nominal FGF and infusion-only drugs start non-required", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.sync(makeState({
     fgf: { o2: 2, air: 0, n2o: 0 },
     fgf_delivered: { o2: 12.0, air: 0.0, n2o: 0.0 },
@@ -1248,8 +968,74 @@ test("UI guards: pmax visibility, PEA resus auto-open, OPA/two-hand disables, ep
   }), 0);
   assert.equal($("c-total-fgf").textContent, "12.0 L/min");
 
-  // 7. Infusion-only drugs with default_bolus === 0 start empty and non-required (HTML5-valid).
   const dobu = controls.drugs.dobu;
   assert.equal(dobu.bolus.value, "");
   assert.equal(dobu.bolus.required, false);
+});
+
+test("gas supply UI distinguishes flowing low pressure (pipeline or backup cylinder) vs zero-flow loss", (t) => {
+  const { controls, $ } = setupControls(t);
+  const baseGas = {
+    air_pipeline: true, air_pipeline_psig: 50, air_cylinder_open: false, air_cylinder_psig: 1900,
+    air_source: "pipeline", air_available: true, air_scale: 1.0,
+    n2o_pipeline: true, n2o_pipeline_psig: 50, n2o_cylinder_open: false, n2o_cylinder_psig: 745,
+    n2o_source: "pipeline", n2o_available: true, n2o_scale: 1.0,
+    vent_drive_mode: "o2_only", vent_drive_available: false, vent_drive_l_min: 0,
+  };
+
+  // Connected low pipeline pressure (30 psig) with lost Air/N2O faults Air/N2O bars.
+  controls.sync(makeState({
+    o2_connected: true,
+    gas_supply: {
+      ...baseGas,
+      o2_pipeline: true, o2_pipeline_psig: 30, o2_cylinder_open: false, o2_cylinder_psig: 1900,
+      o2_source: "pipeline", o2_available: true, o2_scale: 1.0,
+      air_pipeline: false, air_pipeline_psig: 0, air_source: "none", air_available: false, air_scale: 0.0,
+      n2o_pipeline: false, n2o_pipeline_psig: 0, n2o_source: "none", n2o_available: false, n2o_scale: 0.0,
+      vent_drive_available: true, vent_drive_l_min: 6,
+    },
+  }), 0);
+  assert.match($("gas-supply-summary").textContent, /O₂ low/);
+  assert.equal($("fgf-bar-air").dataset.fault, "true");
+  assert.equal($("fgf-bar-n2o").dataset.fault, "true");
+
+  // Pipeline brownout (20 psig, o2_scale > 0) keeps O2 flush live and labels "O₂ low".
+  controls.sync(makeState({
+    o2_connected: false,
+    gas_supply: {
+      ...baseGas,
+      o2_pipeline: true, o2_pipeline_psig: 20, o2_cylinder_open: false, o2_cylinder_psig: 1900,
+      o2_source: "pipeline", o2_available: false, o2_scale: 0.894,
+    },
+  }), 0);
+  assert.equal($("c-o2-flush").disabled, false);
+  assert.equal($("c-o2-supply").textContent, "Restore O₂ supply");
+  assert.equal($("c-o2-supply-alert").textContent, "O₂ supply low");
+  assert.match($("gas-supply-summary").textContent, /O₂ low/);
+
+  // Low backup O2 cylinder (15 psig, pipeline off, o2_scale > 0) also keeps O2 flush live and shows "O₂ low".
+  controls.sync(makeState({
+    o2_connected: false,
+    gas_supply: {
+      ...baseGas,
+      o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: true, o2_cylinder_psig: 15,
+      o2_source: "cylinder", o2_available: false, o2_scale: 0.774,
+    },
+  }), 0);
+  assert.equal($("c-o2-flush").disabled, false);
+  assert.equal($("c-o2-supply-alert").textContent, "O₂ supply low");
+  assert.match($("gas-supply-summary").textContent, /O₂ low/);
+
+  // Zero-pressure O2 loss (o2_scale === 0) disables O2 flush and reports "O₂ lost".
+  controls.sync(makeState({
+    o2_connected: false,
+    gas_supply: {
+      ...baseGas,
+      o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: false, o2_cylinder_psig: 0,
+      o2_source: "none", o2_available: false, o2_scale: 0.0,
+    },
+  }), 0);
+  assert.equal($("c-o2-flush").disabled, true);
+  assert.equal($("c-o2-supply-alert").textContent, "O₂ supply lost");
+  assert.match($("gas-supply-summary").textContent, /O₂ lost/);
 });

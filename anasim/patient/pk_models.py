@@ -510,6 +510,7 @@ class MammillaryPK:
         return np.array(self._state_values(self.state))
 
     def set_state_vector(self, values) -> None:
+        self._flush_hemodynamics()
         for name, value in zip(self.state_fields, values, strict=True):
             setattr(self.state, name, max(0.0, float(value)))
 
@@ -1626,11 +1627,15 @@ class BupivacainePK(_EpiduralAbsorptionPK):
         v1_age = age_ratio ** -0.193
         k12_age = age_ratio ** 0.579
         v1_ref = 6.85 * lean_size * v1_age
+        # Cirrhosis expands peripheral distribution volume (Jokinen 2007 ropivacaine ESLD:
+        # central Vc unchanged, peripheral Vt +55%, Vdss +59%; extended to structurally
+        # homologous bupivacaine per Jokinen 2007 Discussion).
+        peripheral_vd = hepatic_vd_multiplier(patient, 1.55)
         cl1 = 0.358 * v1_age * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
         q2 = 6.85 * 0.152 * v1_age * k12_age * (lean_size ** 0.75)
-        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size
+        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size * peripheral_vd
         q3 = 6.85 * 0.0519 * v1_age * (lean_size ** 0.75)
-        v3 = (6.85 * 0.0519 / 0.00732) * v1_age * size
+        v3 = (6.85 * 0.0519 / 0.00732) * v1_age * size * peripheral_vd
         super().__init__(
             v1=_pregnancy_v1(patient, v1_ref),
             cl1=cl1,
@@ -1668,11 +1673,13 @@ class RopivacainePK(_EpiduralAbsorptionPK):
         v1_age = age_ratio ** -0.193
         k12_age = age_ratio ** 0.579
         v1_ref = 6.85 * lean_size * v1_age
+        # Jokinen 2007 (n=13 ESLD vs n=8 healthy): central Vc unchanged, peripheral Vt +55%, Vdss +59%.
+        peripheral_vd = hepatic_vd_multiplier(patient, 1.55)
         cl1 = 0.358 * v1_age * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
         q2 = 6.85 * 0.152 * v1_age * k12_age * (lean_size ** 0.75)
-        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size
+        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size * peripheral_vd
         q3 = 6.85 * 0.0519 * v1_age * (lean_size ** 0.75)
-        v3 = (6.85 * 0.0519 / 0.0137) * v1_age * size
+        v3 = (6.85 * 0.0519 / 0.0137) * v1_age * size * peripheral_vd
         super().__init__(
             v1=_pregnancy_v1(patient, v1_ref),
             cl1=cl1,
@@ -1969,19 +1976,29 @@ class MilrinonePK(MammillaryPK):
 # Adrenergic and muscarinic antagonists ----------------------------------------
 
 class EsmololPK(MammillaryPK):
-    """Sum 1983 at 400 mcg/kg/min (concentrations in mcg/mL).
+    """Central-compartment esmolol PK (concentrations in mcg/mL).
 
-    Vc 0.867 L/kg, distribution and elimination t1/2 2.03 and 9.19 min, and
-    k21/k12 2.66 give CL 258 mL/min/kg and Varea 3.42 L/kg. Blood esterases
-    clear esmolol, so clearance is independent of cardiac output and organ
-    function, scaling with lean body mass in obesity.
+    Anesthetized central volume and distribution half-life (Vc 0.413 L/kg,
+    t1/2_alpha 1.34 min; de Bruijn 1987) combined with steady-state clearance
+    and terminal elimination (CL 163 mL/min/kg, t1/2_beta 7.2 min; Flaherty
+    1989 Table II in Wiest 1995 Table I; Css ~0.9-1.1 mcg/mL at 150 mcg/kg/min). Fast
+    effect-site equilibration (ke0 0.7 min^-1) matches 45-75 s intraoperative
+    tachycardia onset (Gold 1989). Blood esterases clear esmolol independently
+    of cardiac output and organ function, scaling with lean body mass in obesity.
     """
 
     def __init__(self, patient: Patient):
         lean_w = _lean_weight_kg(patient)
-        params = _from_rate_constants(0.867 * lean_w, 0.2977, 0.0325, 0.0865, 0.0, 0.0)
+        vc = 0.413
+        cl = 0.163
+        alpha = math.log(2.0) / 1.34
+        beta = math.log(2.0) / 7.2
+        k10 = cl / vc
+        k21 = alpha * beta / k10
+        k12 = alpha + beta - k10 - k21
+        params = _from_rate_constants(vc * lean_w, k10, k12, k21, 0.0, 0.0)
         params["v1"] = _pregnancy_v1(patient, params["v1"])
-        super().__init__(ke0=0.5, cl1_co_exponent=0.0, intravascular_clearance=True, **params)
+        super().__init__(ke0=0.7, cl1_co_exponent=0.0, intravascular_clearance=True, **params)
 
 
 class LabetalolPK(MammillaryPK):
@@ -1989,9 +2006,13 @@ class LabetalolPK(MammillaryPK):
 
     Clearance declines with age (19.4 mL/min/kg at age 32 to 13.9 at 67;
     Abernethy 1987) and is mainly hepatic glucuronidation (organ-impairment
-    kinetics informed by Hafsa 2022). Calibrated two-compartment distribution
-    (t1/2 ~2 min, terminal t1/2 ~3 h at age 32) yields ~130 ng/mL 10 min after
-    0.5 mg/kg IV, matching the clinical profiles modeled in Hafsa 2022.
+    kinetics informed by Hafsa 2022). Central distribution (V1 1.5 L/kg lean,
+    V2 4.5 L/kg, CL2 7.0 L/min scaled allometrically) matches IV bolus and
+    short-infusion plasma profiles across McNeil and Louis 1984 Fig. 3 (100 mg
+    IV: ~890 -> 345 -> 210 -> 160 ng/mL at 0/15/30/60 min), Daneshmend and
+    Roberts 1982 Fig. 1 (0.5 mg/kg IV: ~125-145 -> 75-90 -> 56-65 ng/mL at
+    15/30/60 min), and Abernethy 1987 Fig. 4 (50 mg over 10 min: ~270 -> 110
+    -> 67 ng/mL at 10/30/60 min).
     """
 
     def __init__(self, patient: Patient):
@@ -2001,7 +2022,7 @@ class LabetalolPK(MammillaryPK):
         cl_ml_min_kg = max(8.0, 19.4 - 0.157 * (patient.age - 32.0))
         cl1 = cl_ml_min_kg / 1000.0 * 70.0 * lean_flow * organ_clearance_scaler(patient, hepatic_fraction=0.9)
         super().__init__(
-            v1=_pregnancy_v1(patient, 0.4 * lean_w), cl1=cl1, v2=4.0 * w, cl2=0.1 * 70.0 * lean_flow, ke0=0.3,
+            v1=_pregnancy_v1(patient, 1.5 * lean_w), cl1=cl1, v2=4.5 * w, cl2=0.1 * 70.0 * lean_flow, ke0=0.3,
         )
 
 
@@ -2009,8 +2030,10 @@ class GlycopyrrolatePK(MammillaryPK):
     """Du 2025 three-compartment model at 61.3 kg (concentrations in ng/mL).
 
     About 70% of a dose is excreted unchanged in urine (Ali-Melkkilä 1993).
-    The published ke0 had 98.5% shrinkage; AnaSim uses 0.14 min^-1 so the HR
-    peak trails atropine's onset while reaching therapeutic effect within minutes.
+    The published ke0 had 98.5% shrinkage; AnaSim uses 0.48 min^-1 so direct
+    cardioacceleration reaches ~50% of peak by 1-2 min and peaks near 4-5 min
+    (Ostheimer 1977 Group I; Mirakhur 1981 3.7 min peak), trailing atropine
+    while preceding neostigmine's indirect muscarinic slowing.
     """
 
     def __init__(self, patient: Patient):
@@ -2024,7 +2047,7 @@ class GlycopyrrolatePK(MammillaryPK):
             cl2=6.54 / 60.0 * lean_size**0.75,
             v3=11.0 * lean_size,
             cl3=31.62 / 60.0 * lean_size**0.75,
-            ke0=0.14,
+            ke0=0.48,
         )
 
 
@@ -2034,9 +2057,11 @@ class NeostigminePK(MammillaryPK):
     Normal-renal Table 1 means: V1 0.37 L/kg, Vdss 1.40 L/kg (V2 1.03 L/kg),
     CL 16.7 mL/kg/min, t1/2_alpha 3.5 min, t1/2_beta 79.8 min. Anephric CL
     fell to 7.8 mL/kg/min (53% renal elimination; t1/2_beta 181 min).
-    Cardiac muscarinic ke0 0.16 min^-1 aligns onset (~7 min) with glycopyrrolate
-    (Mirakhur 1977), while slower ce_nmj 0.085 min^-1 governs neuromuscular reversal
-    (Kirkegaard 2002).
+    Indirect cardiac muscarinic slowing (ke0 0.125 min^-1) lags direct M2
+    blockade by glycopyrrolate, producing the brief 1-3 min HR rise followed
+    by return toward baseline during 5:1 co-administration (Ostheimer 1977;
+    Cozanitis 1980; Mirakhur 1977), while slower ce_nmj 0.085 min^-1 governs
+    neuromuscular reversal (Kirkegaard 2002).
     """
 
     def __init__(self, patient: Patient):
@@ -2049,7 +2074,7 @@ class NeostigminePK(MammillaryPK):
             renal_fraction=renal_fraction,
             v2=1.03 * lean_w,
             cl2=0.03924 * 70.0 * lean_flow,
-            ke0=0.16,
+            ke0=0.125,
             additional_effect_sites=(("ce_nmj", 0.085),),
             **_NO_CO_COVARIATE,
         )

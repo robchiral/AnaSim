@@ -42,7 +42,7 @@ from .base import (
 # Rocuronium 0.6 mg/kg at induction leaves a TOF count of 2 at the start.
 # Sevoflurane potentiates rocuronium and slows recovery (Kleijn 2011; Lowry 1998).
 ROCURONIUM_DOSE_MG_KG = 0.6
-ROCURONIUM_MINUTES = {"balanced": 55, "tiva": 35}
+ROCURONIUM_MINUTES = {"balanced": 38, "tiva": 30}
 
 
 def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
@@ -102,23 +102,23 @@ def _require_normocapnia(engine) -> tuple[bool, str]:
 
 def _require_agents_stopped_balanced() -> Requirement:
     """Check that the volatile agent is stopped and fresh gas flow is high 100% O₂."""
+    o2_check = require_oxygen_flow(6.0)
+
     def check(engine) -> tuple[bool, str]:
         gas_off = not engine.circuit.vaporizer_on or engine.circuit.vaporizer_setting < 0.1
-        high_o2_flow = (
-            engine.circuit.fgf_total() > 6.0
-            and engine.circuit.delivered_o2_flow() >= 6.0
-            and engine.circuit.fgf_n2o <= 0.1
-        )
+        o2_ok, o2_msg = o2_check(engine)
         vaporizer_records = engine.actions.since_case(ACTION_VAPORIZER)
         vaporizer_stopped = any(record.amount < 0.1 for record in vaporizer_records)
         flow_changed = action_taken_in_case(engine, ACTION_FGF)
-        if gas_off and high_o2_flow and vaporizer_stopped and flow_changed:
+        if gas_off and o2_ok and vaporizer_stopped and flow_changed:
             return True, ""
         msgs = []
         if not gas_off or not vaporizer_stopped:
             msgs.append("Turn off sevoflurane")
-        if not high_o2_flow or not flow_changed:
-            msgs.append("Set high O₂ flow (> 6 L/min, N₂O off)")
+        if not o2_ok:
+            msgs.append(o2_msg)
+        elif not flow_changed:
+            msgs.append("Set high 100% O₂ flow (≥ 6 L/min, air and N₂O 0 L/min)")
         return False, join_messages(msgs)
     return check
 
@@ -274,11 +274,14 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
     else:
         stop_agents_instruction = (
             "Stop the <b>propofol and remifentanil</b> infusions in Drugs, and switch to "
-            "<b>100% O₂</b> in Machine to preoxygenate before extubation.<br><br>"
+            "<b>100% O₂</b> (≥ 6 L/min, air and N₂O 0 L/min) in Machine to preoxygenate before extubation.<br><br>"
             "<i>Watch for spontaneous breathing as drug levels fall.</i>"
         )
-        stop_agents_check = require_infusions_stopped(
-            "propofol", "remi", fail_message="Stop propofol and remifentanil",
+        stop_agents_check = require_all(
+            require_infusions_stopped(
+                "propofol", "remi", fail_message="Stop propofol and remifentanil",
+            ),
+            require_oxygen_flow(6.0),
         )
         stop_agents_tab = "Medications"
 
@@ -298,8 +301,9 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
                 f"Rocuronium {ROCURONIUM_DOSE_MG_KG:g} mg/kg was given {rocuronium_minutes} minutes ago. "
                 "Check <b>TOF</b> and confirm a <b>TOF ratio ≥ 90%</b> before stopping anesthesia: give "
                 "<b>sugammadex 2 mg/kg</b> actual body weight for moderate block (TOF ≥ 2), or <b>4 mg/kg</b> "
-                "for deep block (TOF 0-1 with PTC ≥ 1-2; 16 mg/kg for immediate reversal at PTC 0).<br><br>"
-                "<i>Keep anesthesia and ventilation running until recovery is confirmed.</i>"
+                "for deep block (TOF 0 with 1-2 PTC).<br><br>"
+                "<i>Keep anesthesia and ventilation running until recovery is confirmed. "
+                "(16 mg/kg is reserved for urgent reversal ~3 min after a 1.2 mg/kg dose.)</i>"
             ),
             check_requirements=_require_block_recovery,
             target_tab="Medications",

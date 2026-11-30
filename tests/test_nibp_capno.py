@@ -450,3 +450,49 @@ class TestCapnography:
             for _ in range(10):
                 ro.update(0.1, False, 0.0, inhaled_l=0.08, dead_space_l=0.15, breath_index=0)
         assert ro.valid and ro.value == pytest.approx(18.0)
+
+        # Repeated interrupt(..., idle_airway=True) ages out and expires latched EtCO2/gas validity.
+        for _ in range(300):
+            ro.interrupt(0.1, disconnected=False, idle_airway=True)
+        assert not ro.valid and not ro.gas_valid
+
+
+@pytest.mark.invariant
+def test_paused_poor_mask_seal_clears_capno_and_apneic_setter_preserves_zero_et_gas(engine_factory, advance_time):
+    """Paused mask seal <0.05 clears capno immediately; apneic no-op setter does not resurrect et_sevo."""
+    sync_e = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=2),
+        start=True,
+    )
+    sync_e.set_airway_mode("Mask")
+    sync_e.set_mask_seal(1.0)
+    advance_time(sync_e, 15.0, dt=0.5)
+    sync_e.stop()
+    sync_e.set_mask_seal(0.02)
+    assert not sync_e.state.etco2_signal_valid and sync_e.state.et_sevo == 0.0
+    sync_e.set_airway_mode("ETT")
+    sync_e.set_vent_power(False)
+    sync_e.start()
+    advance_time(sync_e, 25.0, dt=0.5)
+    assert sync_e.state.et_sevo == 0.0
+    sync_e.set_bronchospasm(0.0)
+    assert sync_e.state.et_sevo == 0.0 and sync_e.state.et_o2 == 0.0
+
+
+@pytest.mark.clinical
+def test_yaron_1996_and_blanch_1999_obstructive_capnogram_slope():
+    """Time-based Phase III steepening calibrated to Yaron 1996 (acute asthma ~2.0x control)
+    and bounded above using Blanch 1999 (volumetric capnography in severe ALI/ARDS, ~3-4x)."""
+    def _slope(obstruction: float) -> float:
+        cap = Capnograph(0.15)
+        for _ in range(100):
+            cap.step(0.01, 0.005, 40.0)
+        vals = [cap.step(0.01, -0.003, 40.0, obstruction=obstruction) for _ in range(180)]
+        return (vals[175] - vals[120]) / 0.55
+
+    normal = _slope(0.0)
+    moderate = _slope(0.5)
+    severe = _slope(1.0)
+    assert 2.0 < normal < 10.0
+    assert 1.8 <= moderate / normal <= 3.5
+    assert 3.0 <= severe / normal <= 5.5

@@ -97,7 +97,7 @@ def run_headless(args):
                     print(f"Time: {state.time:.2f}s | HR: {hr_text} | MAP: {map_text} | SpO2: {spo2_text}")
             else:
                 remainder = args.duration - steps * sim_config.dt
-                if remainder > 1e-12:
+                if remainder >= MIN_DT_S:
                     engine.step(remainder)
                     if engine.irreversible_arrest and engine.recorder and engine.recorder.is_recording:
                         engine.recorder.log(engine.state, force=True)
@@ -153,6 +153,8 @@ def main():
             parser.error(f"{flag} must be a non-negative finite number")
     if args.duration > MAX_HEADLESS_DURATION_S:
         parser.error(f"--duration must be at most {MAX_HEADLESS_DURATION_S:g} seconds")
+    if 0.0 < args.duration < MIN_DT_S:
+        parser.error(f"--duration must be 0 or at least {MIN_DT_S:g} seconds")
     if 0.0 < args.record_interval < MIN_DT_S:
         parser.error(f"--record-interval must be 0 or at least {MIN_DT_S:g} seconds")
 

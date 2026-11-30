@@ -513,9 +513,9 @@ class GlucoseModel:
         beta2_dr = max(1.0, float(beta2_dose_ratio))
         exo_epi = max(0.0, float(exo_epinephrine_ng_ml))
         sepsis = clamp01(sepsis_severity)
-        shock = clamp01(shock_stress)
-        non_septic_shock = shock * (1.0 - 0.75 * sepsis)
         viability = clamp01(brainstem_viability)
+        shock = clamp01(shock_stress) * viability
+        non_septic_shock = shock * (1.0 - 0.75 * sepsis)
         stress_target = clamp01(max(surgical_stimulation * viability, 1.0 if cpb_active else 0.0))
         cpb_stress_boost = 0.95 if cpb_active else 0.0
 

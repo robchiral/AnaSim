@@ -98,6 +98,7 @@ def test_urine_output_tapers_with_pressure_and_preserves_fluid_balance(renal_fun
     assert rates[3] == rates[4] == pytest.approx(0.5 * renal_function)
 
 
+@pytest.mark.invariant
 def test_crystalloid_distribution_pressure_age_and_component_conservation():
     """Hahn 2017: Ringer's distributes over time; low MAP and age slow urine.
     Hahn 2021: low MAP also slows distribution, so more stays intravascular.
@@ -483,6 +484,7 @@ def test_ebert_sevoflurane_induction_and_steady_state():
     assert falls[1920] < falls[3000] < falls[4080]
 
 
+@pytest.mark.invariant
 def test_sevo_effect_site_kinetics_do_not_depend_on_step_size(patient):
     results: dict[float, tuple[float, float]] = {}
     for dt in (1.0, 300.0):
@@ -1004,6 +1006,7 @@ def test_startup_equilibration_across_baseline_states(engine_factory, advance_ti
     assert hfref.state.map == pytest.approx(map_0, abs=2.5)
 
 
+@pytest.mark.invariant
 def test_respiratory_hemodynamic_coupling_and_step_size_invariance(engine_factory, advance_time):
     """Spontaneous high-drive MAP is step-size invariant, and positive-pressure inspiration
     augments LV stroke volume."""
@@ -1253,3 +1256,110 @@ def test_hfpef_pacing_vasopressin_acidosis_and_brain_death_autonomics(engine_fac
     assert phase_before > 0.05
     live.stop_disturbance()
     assert live.cardiac_cycle.current.phase == pytest.approx(phase_before, abs=1e-9)
+
+
+@pytest.mark.clinical
+def test_brain_death_abolishes_vasopressin_reflex_and_atropine_tone(engine_factory, advance_time):
+    """Brain death abolishes vasopressin reflex bradycardia (Ebert 1986; Pennefather 1995),
+    SINUS_BRADY atropine rise, and resting beta/alpha blocker tone while decaying reflex smoothers."""
+    bd = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
+    bd.cerebral.anoxic_s = 700.0
+    bd.cerebral.cortical_injury = 1.0
+    bd.cerebral.brainstem_injury = 1.0
+    advance_time(bd, 20.0, dt=0.5, monitors=False)
+    hr_pre_vaso, map_pre_vaso = bd.state.hr, bd.state.map
+    bd.give_drug_bolus("vaso", 2.0)
+    advance_time(bd, 60.0, dt=0.5, monitors=False)
+    assert bd.state.map > map_pre_vaso + 5.0
+    assert abs(bd.state.hr - hr_pre_vaso) < 0.8
+
+    bd.set_rhythm("SINUS_BRADY")
+    advance_time(bd, 10.0, dt=0.5, monitors=False)
+    hr_sb = bd.state.hr
+    bd.give_drug_bolus("atropine", 2.0)
+    advance_time(bd, 45.0, dt=0.5, monitors=False)
+    assert abs(bd.state.hr - hr_sb) < 0.8
+
+    bd.hemo.smoothed_baro_hr = 20.0
+    bd.hemo.smoothed_baro_vasc = -0.3
+    bd.set_rhythm("VFIB")
+    advance_time(bd, 60.0, dt=1.0, monitors=False)
+    assert abs(bd.hemo.smoothed_baro_hr) < 2.0
+    assert abs(bd.hemo.smoothed_baro_vasc) < 0.05
+
+    bd_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=8), start=True)
+    bd_ctrl.cerebral.cortical_injury = 1.0
+    bd_ctrl.cerebral.dysfunction = 1.0
+    bd_ctrl.cerebral.brainstem_injury = 1.0
+    advance_time(bd_ctrl, 20.0, dt=1.0, monitors=False)
+    bd_bb = copy.deepcopy(bd_ctrl)
+    bd_bb.give_drug_bolus("esmolol", 100.0)
+    bd_bb.give_drug_bolus("labetalol", 40.0)
+    advance_time(bd_ctrl, 120.0, dt=1.0, monitors=False)
+    advance_time(bd_bb, 120.0, dt=1.0, monitors=False)
+    assert bd_bb.state.hr == pytest.approx(bd_ctrl.state.hr, abs=0.2)
+    assert bd_bb.state.map == pytest.approx(bd_ctrl.state.map, abs=0.5)
+
+
+def test_last_pea_halts_tone_windup_and_sync_unstim_rate_includes_disturbances(engine_factory, advance_time):
+    """LAST PEA without CPR halts slow tone windup (no +50 mmHg overshoot after ROSC),
+    and paused sync_unstim_rate accounts for crisis_hr and dist_hr."""
+    pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
+    advance_time(pea, 10.0, dt=0.5, monitors=False)
+    base_map = pea.state.map
+    pea.trigger_last_crisis("bupivacaine", 120.0)
+    advance_time(pea, 60.0, dt=0.5, monitors=False)
+    tpr_60 = pea.hemo.tpr_tone
+    advance_time(pea, 60.0, dt=0.5, monitors=False)
+    assert pea.hemo.tpr_tone == pytest.approx(tpr_60, rel=0.02)
+    pea.stop_last_crisis()
+    pea.set_rhythm("SINUS")
+    peak_map = 0.0
+    for _ in range(120):
+        advance_time(pea, 0.5, dt=0.5, monitors=False)
+        peak_map = max(peak_map, pea.state.map)
+    assert peak_map > base_map - 20.0
+    assert peak_map < base_map + 25.0
+
+    m = _model()
+    m.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    m.dist_hr = 25.0
+    m._pacing_captured = True
+    m._pacing_rate_bpm = 95.0
+    m.sync_unstim_rate()
+    assert m._unstim_rate < 0.15
+
+
+@pytest.mark.invariant
+def test_hemodynamic_substepping_preserves_ph37_ionized_calcium(engine_factory, advance_time):
+    """HemodynamicModel.step() forwards ph_37 during dt > 1.0 substepping."""
+    results = []
+    for dt in (0.5, 2.0):
+        engine = engine_factory(
+            config=SimulationConfig(mode="awake", dt=dt, rng_seed=1),
+            start=True,
+            baseline_temp=30.0,
+        )
+        advance_time(engine, 60.0, dt=dt, monitors=False)
+        results.append((engine.state.map, engine.hemo._ca_sv_factor))
+    assert results[1][0] == pytest.approx(results[0][0], abs=0.15)
+    assert results[1][1] == pytest.approx(results[0][1], abs=1e-4)
+
+
+@pytest.mark.clinical
+def test_su_2023_propofol_remifentanil_steady_map():
+    """Su 2023 (n=36 volunteers): stepped propofol 0 -> 1.5 -> 3.5 -> 6.0 mcg/mL monotonically
+    lowers MAP, remifentanil deepens the drop at 1.5-3.5 mcg/mL, and age 60 drops more than 22 yr."""
+    def _steady_map(age: float, prop: float, remi: float) -> float:
+        hemo = HemodynamicModel(
+            Patient(age=age, weight=72.0, height=174.0, sex="male", baseline_map=82.0, baseline_hr=65.0),
+        )
+        for _ in range(360):
+            hemo.step(5.0, prop, remi, 0.0, -2.0, 40.0, 98.0)
+        return hemo.state.map
+
+    m_alone = [_steady_map(35.0, c, 0.0) for c in (0.0, 1.5, 3.5, 6.0)]
+    assert m_alone[0] > m_alone[1] > m_alone[2] > m_alone[3]
+    assert _steady_map(35.0, 1.5, 4.0) < m_alone[1] - 3.0
+    assert _steady_map(35.0, 3.5, 4.0) < m_alone[2] - 2.0
+    assert _steady_map(60.0, 3.5, 2.0) < _steady_map(22.0, 3.5, 2.0)

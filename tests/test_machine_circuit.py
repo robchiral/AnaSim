@@ -8,6 +8,7 @@ from anasim.machine.circuit import CircleSystem
 from anasim.machine.volatile import Vaporizer
 
 
+@pytest.mark.invariant
 def test_low_flow_mixture_balances_uptake_spill_and_vaporizer_consumption():
     """Every supplied gas leaves through patient uptake or the spill valve."""
     circuit = CircleSystem()
@@ -230,6 +231,7 @@ def test_fio2_blender_with_n2o(engine_factory):
     assert engine.circuit.fgf_o2 >= engine.circuit.fgf_n2o / 3.0 - 1e-9
 
 
+@pytest.mark.invariant
 def test_n2o_hypoxic_guard_step_invariance_and_low_flow_nitrogen(engine_factory, advance_time):
     """Circle enforces >=25% O2 with N2O, conserves O2 across dt, accumulates exhaled N2
     at metabolic flow, and preserves vaporizer_on across zero FGF.
@@ -264,6 +266,7 @@ def test_n2o_hypoxic_guard_step_invariance_and_low_flow_nitrogen(engine_factory,
     assert low_flow.circuit.composition.fin2 > 0.15
 
 
+@pytest.mark.invariant
 def test_shrinking_reservoir_o2_conservation_and_stpd_inert_exchange(engine_factory):
     """Shrinking half-full reservoir conserves O2 mass without phantom spill, and
     circle volatile/N2O uptake converts BTPS to STPD consistently with N2.
@@ -299,6 +302,7 @@ def test_shrinking_reservoir_o2_conservation_and_stpd_inert_exchange(engine_fact
     assert inert_1 == pytest.approx(inert_0, abs=0.02)
 
 
+@pytest.mark.invariant
 def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
     engine_factory, advance_time
 ):
@@ -344,6 +348,7 @@ def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
     assert endpoints[1] == pytest.approx(endpoints[0], abs=0.004)
 
 
+@pytest.mark.invariant
 def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_factory, advance_time):
     """Circuit, dead space, and lung share one gas balance during mixed-gas apneic FRC expansion,
     and severe COPD uses the same exchangeable FRC change for inhaled agents and respiratory gases."""
@@ -555,3 +560,13 @@ def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_driv
     advance_time(simv, 20.0, dt=0.5)
     assert simv.circuit.gas_supply.last_drive_gas_l_min > 1.5
 
+    # Below 25 psig drive-gas pressure, pneumatic ventilator drive cuts off and paused set_fgf updates drive demand.
+    gs_low = GasSupplySystem()
+    gs_low.o2.set_pipeline_pressure(20.0)
+    gs_low.set_drive_gas_mode("o2_only")
+    assert gs_low.vent_drive_available is False
+    paused_fgf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=False)
+    paused_fgf.set_fgf(2.0, 0.0, 0.0)
+    d_hi = paused_fgf.state.vent_drive_gas_l_min
+    paused_fgf.set_fgf(0.0, 0.0, 0.0)
+    assert paused_fgf.state.vent_drive_gas_l_min > d_hi + 0.5
