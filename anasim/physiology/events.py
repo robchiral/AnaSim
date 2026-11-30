@@ -1,5 +1,6 @@
 """Clinical events whose severity develops and resolves over minutes."""
 
+import math
 from dataclasses import dataclass
 
 from anasim.core.utils import clamp01
@@ -18,7 +19,9 @@ class SeverityRamp:
     severity: float = 0.0
 
     def step(self, dt: float, *, circulation: float = 1.0) -> float:
-        eff_dt = max(0.0, dt) * clamp01(circulation)
+        if not math.isfinite(dt) or dt <= 0.0:
+            return self.severity
+        eff_dt = dt * clamp01(circulation)
         if self.active:
             self.severity = min(1.0, self.severity + self.onset_rate * eff_dt)
         else:

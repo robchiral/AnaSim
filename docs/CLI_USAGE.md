@@ -10,7 +10,7 @@ For installation and the browser interface, see the [README](../README.md).
 | `--mode` | Run mode, `ui` or `headless` | `ui` |
 | `--port` | Local UI port, 0 to 65535; `0` chooses a free port | `0` |
 | `--no-browser` | Print the local URL without opening it | `false` |
-| `--duration` | Headless duration in simulated seconds, finite, non-negative, at most 604800 (7 days) | `10.0` |
+| `--duration` | Headless duration in simulated seconds; `0` or at least `1e-6`, at most `604800` (7 days) | `10.0` |
 | `--config` | Headless JSON configuration path | No file |
 | `--record` | Write CSV in headless mode | `false` |
 | `--record-dir` | CSV directory for headless runs and the local UI | `recordings` |

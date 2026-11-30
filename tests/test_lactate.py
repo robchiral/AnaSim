@@ -87,6 +87,7 @@ def test_resting_turnover_is_at_equilibrium(hepatic_function):
         assert initial > LactateModel(70.0, 1.0).concentration
 
 
+@pytest.mark.invariant
 def test_epinephrine_without_circulation_does_not_drive_tissue_lactate_production(engine_factory):
     control = engine_factory(config=SimulationConfig(rng_seed=7), start=True)
     control.set_rhythm("VFIB")
@@ -182,6 +183,7 @@ def test_oxygen_deficit_and_buffer_base_balance_in_engine(engine_factory, dt):
     assert engine.resp.oxygen_deficit_l == 0.0
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("cardiac_output", [0.0, 0.5, 5.0])
 def test_oxygen_supply_caps_consumption_and_conserves_gas(patient, cardiac_output):
     model = RespiratoryModel(patient)
@@ -202,6 +204,7 @@ def test_oxygen_supply_caps_consumption_and_conserves_gas(patient, cardiac_outpu
         assert model.oxygen_supply_fraction < 1.0
 
 
+@pytest.mark.invariant
 def test_lactate_replays_do_not_depend_on_step_size():
     for replay in (_replay_ringers, _replay_epinephrine):
         reference = replay(dt=0.1)
@@ -233,6 +236,7 @@ def test_mixed_lactate_sources_match_an_independent_ode_solution():
     assert base_removed == pytest.approx(model.base_removed_mmol, abs=1e-9)
 
 
+@pytest.mark.invariant
 def test_transport_and_lactate_conserve_buffer_base_during_shock_and_recovery(awake_engine):
     engine = awake_engine
     model = engine.resp
@@ -263,6 +267,7 @@ def test_sepsis_raises_lactate_and_lowers_base_excess_within_twenty_minutes(engi
     assert engine.state.lactate > 1.3 and engine.state.base_excess < -0.5
 
 
+@pytest.mark.clinical
 def test_compensated_blood_loss_preserves_lactate_and_base_excess(engine_factory):
     """Ward 2010: progressive central hypovolemia lowered O2 delivery without
     changing O2 uptake, lactate, or base excess."""

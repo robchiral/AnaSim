@@ -65,6 +65,13 @@ def test_expm_matches_scipy_across_scales_and_pk_matrices():
             np.testing.assert_allclose(expm(art * dt), scipy_expm(art * dt), rtol=1e-11, atol=1e-11)
     poorly_scaled = np.array([[0.0, 1e-4], [-1e8, -20.0]])
     np.testing.assert_allclose(expm(poorly_scaled), scipy_expm(poorly_scaled), rtol=1e-11, atol=1e-11)
+    extreme_offdiag = np.array([[0.0, 1e-320], [1e300, 0.0]])
+    got_extreme = expm(extreme_offdiag)
+    assert np.all(np.isfinite(got_extreme))
+    assert got_extreme[0, 0] == pytest.approx(1.0, abs=1e-12)
+    assert got_extreme[1, 1] == pytest.approx(1.0, abs=1e-12)
+    assert expm(np.diag([709.5, 0.0]))[0, 0] == pytest.approx(math.exp(709.5), rel=1e-12)
+    assert math.isinf(expm(np.array([[1e9, 1.0], [0.0, 0.0]]))[0, 0])
 
     patient = Patient(age=45.0, weight=75.0, height=175.0, sex="male")
     for model in (
@@ -140,3 +147,11 @@ def test_expm_large_trace_and_minimize_bounded_edge_cases():
     # Large-coordinate objective uses scaled finite-difference steps.
     x_hi = minimize_bounded(lambda x: float(((x[0] - 1.25e5) / 1e3) ** 2), [1.0e5], [(0.5e5, 2.0e5)])
     assert x_hi[0] == pytest.approx(1.25e5, rel=1e-5)
+
+
+def test_expm_extreme_offdiagonal_scaling_matches_reference():
+    """_balance_pow2 accurately balances extreme 1e12 off-diagonal scaling without diagonal drift."""
+    a_ext = np.array([[-1.0, 1e12, 0.0], [1e-12, -2.0, 1e8], [0.0, 1e-8, -3.0]])
+    got = expm(a_ext)
+    ref = scipy_expm(a_ext)
+    np.testing.assert_allclose(got, ref, rtol=1e-7, atol=1e-12)

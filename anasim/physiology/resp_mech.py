@@ -694,6 +694,8 @@ class PatientEffort:
 
     def note_assistance(self, dt: float, pressure_area: float) -> None:
         """Accumulate delivered airway pressure above PEEP during contraction."""
+        if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(pressure_area):
+            return
         self._assistance_area += pressure_area
         self._assistance_time += dt
 
@@ -721,6 +723,8 @@ class PatientEffort:
     def advance(
         self, dt: float, lung: RespiratoryMechanics, series_resistance: float, pmus_area: float | None = None,
     ) -> None:
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         if pmus_area is None:
             pressure, slope = self.pmus()
             pmus_area = pressure * dt + 0.5 * slope * dt * dt

@@ -21,6 +21,7 @@ from anasim.core.action_log import (
     ACTION_VAPORIZER,
     ActionLog,
 )
+from anasim.core.constants import MIN_DT_S
 from anasim.core.enums import RhythmType
 from anasim.core.monitors import display_int
 from anasim.core.projection import (
@@ -536,7 +537,10 @@ def require_tracheal_ventilation(engine) -> tuple[bool, str]:
 def require_mac_above(threshold: float = 0.5) -> Requirement:
     """Check end-tidal MAC as the gas monitor shows it, to one decimal."""
     def check(engine) -> tuple[bool, str]:
-        mac = round(engine.state.et_mac, 1)
+        raw = engine.state.et_mac
+        if not math.isfinite(raw):
+            return False, f"MAC: --/{threshold}+"
+        mac = round(raw, 1)
         met = mac >= threshold
         return met, "" if met else f"MAC: {mac:.1f}/{threshold}+"
     return check
@@ -710,7 +714,10 @@ def preroll_scenario(
     engine.state.alarms = {}
 
     while elapsed < duration_s - 1e-9:
-        step_dt = min(1.0, duration_s - elapsed)
+        rem = duration_s - elapsed
+        if rem < MIN_DT_S:
+            break
+        step_dt = min(1.0, rem)
         engine.step(step_dt)
         elapsed += step_dt
         if on_step is not None:

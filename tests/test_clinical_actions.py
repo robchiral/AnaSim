@@ -413,3 +413,12 @@ def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv
     vol0 = v_eng.pneumothorax.total_volume_l
     advance_time(v_eng, 10.0, dt=0.5, monitors=False)
     assert v_eng.pneumothorax.total_volume_l <= vol0 + 0.01
+
+    # 5. Flumazenil-reversed midazolam restores awake_neuromuscular_block warning.
+    flum_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=True)
+    flum_eng.give_drug_bolus("midazolam", 10.0)
+    advance_time(flum_eng, 90.0, dt=0.5, monitors=False)
+    flum_eng.give_drug_bolus("flumazenil", 1.0)
+    advance_time(flum_eng, 60.0, dt=0.5, monitors=False)
+    fb_nmb = check_drug_administration(flum_eng, "roc", amount=50.0)
+    assert fb_nmb is not None and fb_nmb.code == "awake_neuromuscular_block"

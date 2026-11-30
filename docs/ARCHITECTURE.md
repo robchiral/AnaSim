@@ -45,9 +45,10 @@ Each call to `SimulationEngine.step()` runs these stages in order:
    advance toxicity, malignant hyperthermia, pneumothorax, embolism, and
    pneumoperitoneum, and apply their effects on metabolism, heat, chest-wall
    stiffness, lung collapse, and shunt.
-6. Advance respiratory mechanics, lung and oxygenator gas exchange, glucose and
-   lactate metabolism, CPB reservoir drainage, hemodynamics and fluid balance,
-   cardiac rhythm, and regional arterial ECMO/CPB gas mixing.
+6. Advance CPB reservoir drainage, respiratory mechanics, lung and oxygenator
+   gas exchange, glucose and lactate metabolism, cardioplegia, coronary
+   perfusion, hemodynamics and fluid balance, cardiac rhythm, and regional
+   arterial ECMO/CPB gas mixing.
 7. Copy physiology outputs into `SimulationState`, then update cerebral
    oxygenation and function, monitor measurements, and alarms.
 8. Update core temperature, check for cardiac arrest, and clear any completed

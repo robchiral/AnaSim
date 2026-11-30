@@ -90,9 +90,10 @@ class ActionLog:
 
     def since_case(self, *actions: str, labels: Iterable[str] | None = None) -> tuple[ActionRecord, ...]:
         """Return matching actions since the case began; no actions means all."""
+        allowed = None if labels is None else set(labels)
         return tuple(
             record for record in self._records[self._case_start_index:]
-            if (not actions or record.action in actions) and (labels is None or record.label in labels)
+            if (not actions or record.action in actions) and (allowed is None or record.label in allowed)
         )
 
     def since_event(
@@ -102,11 +103,12 @@ class ActionLog:
         labels: Iterable[str] | None = None,
     ) -> tuple[ActionRecord, ...]:
         """Return actions after the latest crisis start in this case."""
+        allowed = None if labels is None else set(labels)
         for index in range(len(self._records) - 1, self._case_start_index - 1, -1):
             record = self._records[index]
             if record.action == ACTION_EVENT_START and record.label == event_name:
                 return tuple(
                     item for item in self._records[index + 1:]
-                    if (not actions or item.action in actions) and (labels is None or item.label in labels)
+                    if (not actions or item.action in actions) and (allowed is None or item.label in allowed)
                 )
         return ()

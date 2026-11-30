@@ -124,21 +124,24 @@ class PulmonaryEmbolismModel:
         self.pe_target_obstruction = 0.0
         self.pe_obstruction = 0.0
 
-    def give_thrombolysis(self, *, circulation: float = 1.0) -> None:
+    def give_thrombolysis(
+        self, *, circulation: float = 1.0, pulmonary_circulation: float | None = None,
+    ) -> None:
         """Administer systemic thrombolysis (e.g. alteplase), accelerating PE clot lysis."""
         circ = clamp01(circulation)
+        pulm_circ = circ if pulmonary_circulation is None else clamp01(pulmonary_circulation)
         if circ > 0.0:
             self._thrombolysis_bleed_level = max(self._thrombolysis_bleed_level, circ)
             self._pending_thrombolysis_bleed = max(self._pending_thrombolysis_bleed, 1.0 - circ)
         else:
             self._pending_thrombolysis_bleed = 1.0
         if self.pe_obstruction > 0.0 or self.pe_active:
-            if circ > 0.0 and self.pe_obstruction > 0.0:
+            if pulm_circ > 0.0 and self.pe_obstruction > 0.0:
                 self.thrombolysis_active = True
                 self._pending_thrombolysis = False
                 self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
             else:
-                # Defer clot-target reduction until circulation delivers thrombolytic to the PA.
+                # Defer clot-target reduction until pulmonary flow delivers thrombolytic and clot establishes.
                 self._pending_thrombolysis = True
 
     def start_vae(self, rate_ml_min: float = 55.0, *, initial_bolus_ml: float = 45.0) -> None:
@@ -188,7 +191,6 @@ class PulmonaryEmbolismModel:
         alveolar_o2_fraction: float = 0.21,
         position: str = "supine",
         heparin_u_ml: float = 0.0,
-        act_s: float = 120.0,
         circulation: float = 1.0,
         pulmonary_circulation: float | None = None,
         pulmonary_ventilation: bool | float = True,
@@ -242,10 +244,10 @@ class PulmonaryEmbolismModel:
                 self.pe_obstruction += (
                     (self.pe_target_obstruction - self.pe_obstruction) * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
                 )
-            elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0:
+            elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0 and anticoag_eff > 0.0:
                 self.pe_obstruction += (
                     (self.pe_target_obstruction - self.pe_obstruction)
-                    * -math.expm1(-dt * pulm_circ / PE_HEPARIN_LYSIS_TAU_S)
+                    * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
                 )
         elif self.pe_obstruction > 0.0 and pulm_circ > 0.0:
             self.pe_obstruction *= math.exp(-dt * pulm_circ / 600.0)

@@ -22,20 +22,27 @@ MW_SUGAMMADEX = 2178.0
 SUGAMMADEX_KD_UM = 0.0559
 SUGAMMADEX_K2_PER_MIN = math.exp(-3.38)
 SUGAMMADEX_K1_PER_UM_MIN = SUGAMMADEX_K2_PER_MIN / SUGAMMADEX_KD_UM
-# Adductor pollicis TOF ratio: EC50 1.62 umol/L, Hill 7.52, effect site linked to plasma.
-ROCURONIUM_TOF_EC50 = 1.62 * MW_ROCURONIUM / 1000.0  # mg/L
-ROCURONIUM_TOF_HILL = 7.52
-# T1 twitch height follows TOF = T1^1.5; its EC50 sets the central muscle potency.
+# Adductor pollicis TOF ratio and T1 twitch height (mg/L).
+# Prejunctional TOF fade uses Kleijn 2011 equilibration (ke0 0.134/min), while
+# postjunctional T1 twitch height equilibrates faster (ke0 0.22/min), reproducing
+# onset-vs-recovery fade hysteresis and spontaneous recovery across Carroll 1998
+# Tables 2-4, Lowry 1998 Table 3, Kim 2012 Table 2, Jeong 2003 Table 2, Şahin
+# 2019 Table 2, Schmartz 2021, and Lee 2016 Table 4.
+ROCURONIUM_TOF_EC50 = 0.93  # mg/L
+ROCURONIUM_TOF_HILL = 6.6
+ROCURONIUM_T1_EC50 = 1.08  # mg/L
+ROCURONIUM_T1_HILL = 5.8
+# Phase II succinylcholine fade-to-twitch coupling exponent.
 TOF_FADE_EXPONENT = 1.5
-ROCURONIUM_T1_EC50 = ROCURONIUM_TOF_EC50 * (0.5**-TOF_FADE_EXPONENT - 1.0) ** (1.0 / ROCURONIUM_TOF_HILL)
 
 # Competitive anticholinesterase reversal (neostigmine, ng/mL; Kirkegaard 2002;
-# Cronnelly 1979; Herbstreit 2010): saturable rightward shift of rocuronium EC50
-# creates a pharmacological ceiling at deep block, while unopposed neostigmine
-# after full recovery mildly impairs genioglossus/pharyngeal dilator tone.
+# Cronnelly 1979; Kaufhold 2016; Schaller 2010; Herbstreit 2010): saturable
+# rightward shift of rocuronium EC50 creates a pharmacological ceiling at deep
+# block, while unopposed neostigmine after full recovery mildly impairs
+# genioglossus/pharyngeal dilator tone.
 NEOSTIGMINE_REVERSAL_C50 = 26.0  # ng/mL at NMJ effect site
 NEOSTIGMINE_REVERSAL_GAMMA = 1.6
-NEOSTIGMINE_EC50_MAX_SHIFT = 0.68  # Up to 1.68x rightward shift of rocuronium EC50
+NEOSTIGMINE_EC50_MAX_SHIFT = 0.85  # Up to 1.85x rightward shift of rocuronium EC50
 
 
 def succinylcholine_twitch_fraction(ce: float, *, central: bool = False) -> float:
@@ -120,28 +127,48 @@ class TOFModel:
         size = rocuronium_adjusted_weight(patient) / 70.0
         self.ke0 = 0.134 * size**-0.25  # /min
         self.ks = math.exp(-3.43) * size**-0.25  # /min per umol/L free sugammadex
-        # Kleijn's sevoflurane covariate, applied in proportion to brain MAC.
-        self.sevo_ke0_reduction = 0.567
+        # Sevoflurane potentiates TOF fade more strongly (Kleijn 2011: -39.5% EC50)
+        # than T1 twitch height (Lowry 1998 Table 2: -22.4% ED50 at ~0.85-0.95 MAC;
+        # prolonged T1/PTC recovery in Jeong 2003 and Şahin 2019), while keeping
+        # bolus onset and effect-site equilibration rate unchanged (Lowry 1998; Lee 2016).
         self.sevo_ec50_reduction = 0.395
+        self.sevo_t1_ec50_reduction = 0.26
         # Calibrated nitrous oxide EC50 multiplier at 1 MAC (70% N2O = 0.67 MAC
         # lowered vecuronium ED50 13% in Fiset 1991).
         self.f_n2o = 0.81
+        # Postjunctional T1 twitch receptors equilibrate faster (ke0 0.22/min)
+        # than prejunctional TOF-fade receptors (Kleijn 2011: 0.134/min), producing
+        # less fade during bolus onset than during recovery (Carroll 1998 Tables 2-3).
+        self.t1_ke0_ratio = 0.22 / 0.134
         # Central muscle equilibration (applied to diaphragm and larynx) uses
         # Plaud 1995 laryngeal adductor vs adductor pollicis t1/2 ke0 (2.7 vs 4.4 min).
         self.central_ke0_ratio = 4.4 / 2.7
         self.patient = patient
-        self.reset()
-
-    def reset(self) -> None:
         self.sugammadex = _sugammadex_pk(self.patient)
         self.complex = _sugammadex_pk(self.patient)
-        # Rocuronium (mg/L) at the adductor pollicis and central effect sites,
-        # plus perijunctional buffer for sub-therapeutic sugammadex rebound (Eleveld 2007).
-        self.ce = self.ce_central = 0.0
+        self.reset()
+
+    @property
+    def ce(self) -> float:
+        return self._ce
+
+    @ce.setter
+    def ce(self, value: float) -> None:
+        val = float(value)
+        self._ce = val
+        self.ce_t1 = val
+
+    def reset(self) -> None:
+        self.sugammadex.reset()
+        self.complex.reset()
+        # Rocuronium (mg/L) at adductor pollicis prejunctional (TOF), postjunctional
+        # (T1), and central effect sites, plus perijunctional buffer and continuous
+        # rebound activation for sub-therapeutic sugammadex rebound (Eleveld 2007).
+        self._ce = self.ce_t1 = self.ce_central = 0.0
         self._ce_peri = 0.0
+        self._rebound_drive = 0.0
         self.neostigmine_ce = 0.0
         self.effective_magnesium_mmol_l = 0.8
-        self._sugammadex_given = False
         self._temp_c = self.patient.baseline_temp
 
     def update_hemodynamics(
@@ -155,8 +182,8 @@ class TOFModel:
             )
 
     def give_sugammadex(self, dose_mg: float) -> None:
-        if dose_mg > 0.0:
-            self._sugammadex_given = True
+        if dose_mg <= 0.0:
+            return
         self.sugammadex.state.c1 += dose_mg / MW_SUGAMMADEX * 1000.0 / self.sugammadex.v1
 
     def bound_rocuronium(self, roc_v1: float) -> float:
@@ -164,27 +191,25 @@ class TOFModel:
         volume_scale = 1.0 if roc_v1 <= 0.0 else self.complex.v1 / roc_v1
         return self.complex.state.c1 * volume_scale * MW_ROCURONIUM / 1000.0
 
-    def _effective_ke0(self, mac_sevo: float) -> float:
+    def _effective_ke0(self) -> float:
         # Extrapolated from vecuronium in Caldwell 2000 (34.0-38.0 °C): ke0 slows
         # ~10%/°C with core cooling (Q10 2.6) while neuromuscular C50 is unchanged.
         temp_ke0 = 2.6 ** ((clamp(self._temp_c, 18.0, 37.0) - 37.0) / 10.0) if self._temp_c < 37.0 else 1.0
-        return self.ke0 * (1.0 - self.sevo_ke0_reduction * clamp01(mac_sevo)) * temp_ke0
+        return self.ke0 * temp_ke0
 
     def simulate_decay(
         self, roc: MammillaryPK, *, max_seconds: int = 7200,
-        mac_sevo: float = 0.0,
     ) -> float:
         """Minutes for adductor pollicis rocuronium to halve with infusions stopped.
 
-        Hemodynamic covariates and inhaled MAC are held at their current values.
+        Hemodynamic covariates are held at their current values.
         """
         target = self.ce * 0.5
         if target <= 0.0:
             return 0.0
         if roc.circulation <= 0.0 or max_seconds <= 0:
             return max_seconds / 60.0
-        ke0_out = self._effective_ke0(mac_sevo)
-        ke0_in = ke0_out if mac_sevo <= 0.0 else self._effective_ke0(0.15 * mac_sevo)
+        ke0 = self._effective_ke0()
         delivery_time = roc.circulation / 60.0
         roc_n = 3 if roc.v3 > 0 else (2 if roc.v2 > 0 else 1)
         t_roc = expm(roc.get_ss_matrices()[0][:roc_n, :roc_n] / 60.0)
@@ -197,24 +222,10 @@ class TOFModel:
             or sug.state.c2 > 0.0
             or cplx.state.c1 > 0.0
             or cplx.state.c2 > 0.0
+            or self._rebound_drive > 1e-6
         )
         if not has_sug:
-            elapsed = 0
-            # Match step_recovery's asymmetric onset ke0_in while Cp > Ce under sevoflurane,
-            # then switch to the vectorized block path once washout (Cp <= Ce) begins.
-            if ke0_in != ke0_out and float(x_roc[0]) > ce:
-                while elapsed < max_seconds and float(x_roc[0]) > ce:
-                    x_roc = t_roc @ x_roc
-                    cp_s = float(x_roc[0])
-                    ke0_s = ke0_in if cp_s > ce else ke0_out
-                    ce = self._effect_site(ce, cp_s, ke0_s, 0.0, delivery_time)
-                    elapsed += 1
-                    if ce <= target:
-                        return elapsed / 60.0
-                if elapsed >= max_seconds:
-                    return max_seconds / 60.0
-            remaining = max_seconds - elapsed
-            exp_ke0 = math.exp(-ke0_out * delivery_time)
+            exp_ke0 = math.exp(-ke0 * delivery_time)
             transition = np.zeros((roc_n + 1, roc_n + 1))
             transition[:roc_n, :roc_n] = t_roc
             transition[-1, :roc_n] = (1.0 - exp_ke0) * t_roc[0]
@@ -222,15 +233,15 @@ class TOFModel:
             x = np.empty(roc_n + 1)
             x[:roc_n] = x_roc
             x[-1] = ce
-            block = min(128, remaining)
+            block = min(128, max_seconds)
             response = np.empty((block, roc_n + 1))
             fill_response_rows(response, transition, -1)
             advance = np.linalg.matrix_power(transition, block)
-            for start in range(0, remaining, block):
-                count = min(block, remaining - start)
+            for start in range(0, max_seconds, block):
+                count = min(block, max_seconds - start)
                 crossed = np.flatnonzero(response[:count] @ x <= target)
                 if crossed.size:
-                    return (elapsed + start + int(crossed[0]) + 1) / 60.0
+                    return (start + int(crossed[0]) + 1) / 60.0
                 x = advance @ x
             return max_seconds / 60.0
 
@@ -243,29 +254,65 @@ class TOFModel:
         finally:
             sug.circulation = prev_sug_circ
             cplx.circulation = prev_cplx_circ
-        x_sug = np.array([sug.state.c1, sug.state.c2], dtype=float)
-        x_cplx = np.array([cplx.state.c1, cplx.state.c2], dtype=float)
+
+        # Unpack small 2x2 / 3x3 transition matrices to scalar floats to avoid
+        # per-second NumPy array allocations inside the binding loop.
+        r1 = float(x_roc[0])
+        r2 = float(x_roc[1]) if roc_n >= 2 else 0.0
+        r3 = float(x_roc[2]) if roc_n == 3 else 0.0
+        r00 = float(t_roc[0, 0])
+        r01 = float(t_roc[0, 1]) if roc_n >= 2 else 0.0
+        r02 = float(t_roc[0, 2]) if roc_n == 3 else 0.0
+        r10 = float(t_roc[1, 0]) if roc_n >= 2 else 0.0
+        r11 = float(t_roc[1, 1]) if roc_n >= 2 else 0.0
+        r12 = float(t_roc[1, 2]) if roc_n == 3 else 0.0
+        r20 = float(t_roc[2, 0]) if roc_n == 3 else 0.0
+        r21 = float(t_roc[2, 1]) if roc_n == 3 else 0.0
+        r22 = float(t_roc[2, 2]) if roc_n == 3 else 0.0
+
+        s1, s2 = float(sug.state.c1), float(sug.state.c2)
+        s00, s01 = float(t_sug[0, 0]), float(t_sug[0, 1])
+        s10, s11 = float(t_sug[1, 0]), float(t_sug[1, 1])
+
+        c1, c2 = float(cplx.state.c1), float(cplx.state.c2)
+        c00, c01 = float(t_cplx[0, 0]), float(t_cplx[0, 1])
+        c10, c11 = float(t_cplx[1, 0]), float(t_cplx[1, 1])
+
         v_roc, v_sug = roc.v1, sug.v1
         ce_peri = self._ce_peri
-        sug_given = self._sugammadex_given
+        rebound_drive = self._rebound_drive
+        update_peri = roc_n >= 2
         for second in range(1, max_seconds + 1):
-            x_roc = t_roc @ x_roc
-            r_c1, s_c1, c_c1 = float(x_roc[0]), float(x_sug[0]), float(x_cplx[0])
-            if delivery_time > 0.0 and (s_c1 > 0.0 or c_c1 > 0.0):
-                x_roc[0], x_sug[0], x_cplx[0] = self._step_plasma_binding(
-                    r_c1, s_c1, c_c1, v_roc, v_sug, delivery_time,
+            if roc_n == 3:
+                nr1 = r00 * r1 + r01 * r2 + r02 * r3
+                nr2 = r10 * r1 + r11 * r2 + r12 * r3
+                nr3 = r20 * r1 + r21 * r2 + r22 * r3
+                r1, r2, r3 = nr1, nr2, nr3
+            elif roc_n == 2:
+                nr1 = r00 * r1 + r01 * r2
+                nr2 = r10 * r1 + r11 * r2
+                r1, r2 = nr1, nr2
+            else:
+                r1 = r00 * r1
+            cp_before = r1
+            if delivery_time > 0.0 and (s1 > 0.0 or c1 > 0.0):
+                r1, s1, c1 = self._step_plasma_binding(
+                    r1, s1, c1, v_roc, v_sug, delivery_time,
                 )
-            x_sug = t_sug @ x_sug
-            x_cplx = t_cplx @ x_cplx
-            sug_c1 = float(x_sug[0])
-            removal = self._sugammadex_removal(sug_c1)
-            roc_c2 = float(x_roc[1]) if roc_n >= 2 else 0.0
-            ce_peri, back_flux = self._step_peri_and_backflux(
-                ce, ce_peri, roc_c2, sug_c1, delivery_time, sug_given=sug_given, update_peri=roc_n >= 2,
+            cp_after = r1
+            if s1 > 0.0 or s2 > 0.0:
+                s1, s2 = s00 * s1 + s01 * s2, s10 * s1 + s11 * s2
+            if c1 > 0.0 or c2 > 0.0:
+                c1, c2 = c00 * c1 + c01 * c2, c10 * c1 + c11 * c2
+            removal = self._sugammadex_removal(s1)
+            rebound_drive = self._step_rebound_drive(
+                rebound_drive, cp_before, cp_after, removal, delivery_time,
             )
-            cp_s = float(x_roc[0])
-            ke0_s = ke0_in if cp_s > ce else ke0_out
-            ce = self._effect_site(ce, cp_s, ke0_s, removal, delivery_time, back_flux=back_flux, peri_ce=ce_peri)
+            ce_peri, back_flux, _ = self._step_peri_and_backflux(
+                ce, ce_peri, r2, s1, delivery_time,
+                rebound_drive=rebound_drive, update_peri=update_peri,
+            )
+            ce = self._effect_site(ce, r1, ke0, removal, delivery_time, back_flux=back_flux, peri_ce=ce_peri)
             if ce <= target:
                 return second / 60.0
         return max_seconds / 60.0
@@ -280,7 +327,31 @@ class TOFModel:
         if s_c1 <= 0.0:
             return 0.0
         s2 = s_c1 * s_c1
-        return 0.60 * self.ks * s_c1 * (s2 / (s2 + 13.0 * 13.0)) + 0.10 * s_c1 / (s_c1 + 0.35)
+        return 0.65 * self.ks * s_c1 * (s2 / (s2 + 13.0 * 13.0)) + 0.10 * s_c1 / (s_c1 + 0.35)
+
+    @staticmethod
+    def _rebound_gate(s_c1: float) -> float:
+        return 1.0 / (1.0 + (s_c1 / 0.25) ** 2) if s_c1 > 0.0 else 1.0
+
+    @staticmethod
+    def _unopposed_sux_mask(sux_ce: float) -> float:
+        return 1.0 - clamp01((max(0.0, float(sux_ce)) - 0.01) / 0.09)
+
+    @staticmethod
+    def _step_rebound_drive(
+        rebound_drive: float,
+        cp_before: float,
+        cp_after: float,
+        removal: float,
+        delivery_time: float,
+    ) -> float:
+        """Continuous sugammadex-clearance rebound activation (0-1); zero without active binding."""
+        if delivery_time <= 0.0:
+            return rebound_drive
+        bind_imp = math.log(max(0.5, cp_before) / max(0.5, cp_after)) if cp_before > cp_after else 0.0
+        clear_impulse = bind_imp + removal * delivery_time
+        drive = min(1.0, rebound_drive * math.exp(-delivery_time / 12.0) + 1.5 * clear_impulse)
+        return 0.0 if drive < 1e-9 else drive
 
     def _step_peri_and_backflux(
         self,
@@ -290,20 +361,23 @@ class TOFModel:
         s_c1: float,
         delivery_time: float,
         *,
-        sug_given: bool,
+        rebound_drive: float,
         update_peri: bool = True,
-    ) -> tuple[float, float]:
-        """Advance the perijunctional rocuronium buffer and return (new_ce_peri, back_flux)."""
-        k_peri_in = 0.12
-        peri_rate = k_peri_in + 0.25 * self.ks * s_c1
-        if update_peri and delivery_time > 0.0 and peri_rate > 0.0:
-            peri_target = k_peri_in * roc_c2 / peri_rate
-            ce_peri = peri_target + (ce_peri - peri_target) * math.exp(-peri_rate * delivery_time)
-        back_flux = 0.0
-        if sug_given and ce_peri > ce:
-            rebound_gate = 1.0 / (1.0 + (s_c1 / 0.20) ** 2) if s_c1 > 0.0 else 1.0
-            back_flux = 0.14 * rebound_gate
-        return ce_peri, back_flux
+    ) -> tuple[float, float, float]:
+        """Advance the perijunctional rocuronium buffer and return (new_ce_peri, back_flux, gate)."""
+        if update_peri and delivery_time > 0.0:
+            if ce >= ce_peri:
+                rate = 0.12 + 0.25 * self.ks * s_c1
+                target = (0.12 * ce) / rate if rate > 0.0 else 0.0
+                ce_peri = target + (ce_peri - target) * math.exp(-rate * delivery_time)
+            else:
+                spont_track = 0.10 * (1.0 - rebound_drive)
+                decay_rate = 0.025 + spont_track + 0.25 * self.ks * s_c1
+                target = (0.025 * min(ce, roc_c2) + spont_track * ce) / decay_rate
+                ce_peri = target + (ce_peri - target) * math.exp(-decay_rate * delivery_time)
+        gate = self._rebound_gate(s_c1)
+        back_flux = 0.22 * rebound_drive * gate if (rebound_drive > 0.0 and ce_peri > ce) else 0.0
+        return ce_peri, back_flux, gate
 
     def step_recovery(
         self,
@@ -323,15 +397,25 @@ class TOFModel:
         cp = roc.state.c1
         sug_active = sugammadex.state.c1 > 0.0 or sugammadex.state.c2 > 0.0
         cplx_active = complex_.state.c1 > 0.0 or complex_.state.c2 > 0.0
-        if cp == 0.0 and self.ce == 0.0 and self.ce_central == 0.0 and not sug_active and not cplx_active:
+        if (
+            cp == 0.0
+            and self._ce == 0.0
+            and self.ce_t1 == 0.0
+            and self.ce_central == 0.0
+            and self._rebound_drive == 0.0
+            and not sug_active
+            and not cplx_active
+        ):
             return self.compute_tof_from_ce(0.0, mac_sevo, mac_n2o)
         dt_min = dt_sec / 60.0
         delivery_time = dt_min * roc.circulation
+        cp_before = cp
         if delivery_time > 0.0 and (sugammadex.state.c1 > 0.0 or complex_.state.c1 > 0.0):
             self._bind_in_plasma(delivery_time, roc)
             cp = roc.state.c1
             sug_active = sug_active or sugammadex.state.c1 > 0.0
             cplx_active = cplx_active or complex_.state.c1 > 0.0
+        cp_after = cp
         if sug_active:
             sugammadex.circulation = roc.circulation
             sugammadex.step(dt_sec, 0.0)
@@ -339,38 +423,37 @@ class TOFModel:
             complex_.circulation = roc.circulation
             complex_.step(dt_sec, 0.0)
 
-        ke0_out = self._effective_ke0(mac_sevo)
-        # Lowry 1998: sevoflurane lowers EC50 and prolongs recovery (Kleijn 2011)
-        # while leaving 0.6 mg/kg bolus onset time essentially unchanged (0.96 vs 1.02 min).
-        ke0_in = ke0_out if mac_sevo <= 0.0 else self._effective_ke0(0.15 * mac_sevo)
+        ke0 = self._effective_ke0()
         s_c1 = sugammadex.state.c1
         # Rapid saturable junctional encapsulation plus sigmoidally gated Kleijn efflux
         # reproduces rapid partial reversal and redistribution rebound after
         # sub-therapeutic sugammadex doses (Eleveld 2007) while preserving
-        # Kleijn 2011 2/4/16 mg/kg reversal times.
+        # Kleijn 2011 2/4/16 mg/kg reversal times and dose-response monotonicity.
         removal = self._sugammadex_removal(s_c1)
-        self._ce_peri, back_flux = self._step_peri_and_backflux(
-            self.ce, self._ce_peri, roc.state.c2, s_c1, delivery_time,
-            sug_given=self._sugammadex_given,
+        self._rebound_drive = self._step_rebound_drive(
+            self._rebound_drive, cp_before, cp_after, removal, delivery_time,
         )
-        ke0_peri = ke0_in if cp > self.ce else ke0_out
-        self.ce = self._effect_site(self.ce, cp, ke0_peri, removal, delivery_time, back_flux=back_flux, peri_ce=self._ce_peri)
+        self._ce_peri, back_flux, gate = self._step_peri_and_backflux(
+            self._ce, self._ce_peri, roc.state.c2, s_c1, delivery_time,
+            rebound_drive=self._rebound_drive,
+        )
+        self._ce = self._effect_site(
+            self._ce, cp, ke0, removal, delivery_time, back_flux=back_flux, peri_ce=self._ce_peri,
+        )
+        t1_ratio = self.t1_ke0_ratio
+        base_rebound = 0.22 * self._rebound_drive * gate
+        t1_back = base_rebound * t1_ratio if (base_rebound > 0.0 and self._ce_peri > self.ce_t1) else 0.0
+        self.ce_t1 = self._effect_site(
+            self.ce_t1, cp, ke0 * t1_ratio, removal * t1_ratio, delivery_time,
+            back_flux=t1_back, peri_ce=self._ce_peri,
+        )
         ratio = self.central_ke0_ratio
-        central_back = back_flux * ratio if self._sugammadex_given and self._ce_peri > self.ce_central else 0.0
-        ke0_cent = ke0_in if cp > self.ce_central else ke0_out
+        central_back = base_rebound * ratio if (base_rebound > 0.0 and self._ce_peri > self.ce_central) else 0.0
         self.ce_central = self._effect_site(
-            self.ce_central, cp, ke0_cent * ratio, removal * ratio, delivery_time,
+            self.ce_central, cp, ke0 * ratio, removal * ratio, delivery_time,
             back_flux=central_back, peri_ce=self._ce_peri,
         )
-        # Clear prior sugammadex rebound flag once drug, complex, and perijunctional
-        # rocuronium have washed out so much later doses are unaffected.
-        if (
-            self._sugammadex_given
-            and max(s_c1, sugammadex.state.c2, complex_.state.c1, complex_.state.c2) < 1e-3
-            and max(cp, self.ce, self.ce_central, self._ce_peri) < 0.05
-        ):
-            self._sugammadex_given = False
-        return self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o)
+        return self.compute_tof_from_ce(self._ce, mac_sevo, mac_n2o)
 
     @staticmethod
     def _effect_site(
@@ -406,6 +489,9 @@ class TOFModel:
 
     def _bind_in_plasma(self, dt_min: float, roc: MammillaryPK) -> None:
         sugammadex, complex_ = self.sugammadex, self.complex
+        roc._flush_hemodynamics()
+        sugammadex._flush_hemodynamics()
+        complex_._flush_hemodynamics()
         roc.state.c1, sugammadex.state.c1, complex_.state.c1 = self._step_plasma_binding(
             roc.state.c1, sugammadex.state.c1, complex_.state.c1, roc.v1, sugammadex.v1, dt_min,
         )
@@ -417,7 +503,12 @@ class TOFModel:
         return hill_function(ce, NEOSTIGMINE_REVERSAL_C50, NEOSTIGMINE_REVERSAL_GAMMA)
 
     def potentiation_factor(
-        self, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, neostigmine_ce: float | None = None,
+        self,
+        mac_sevo: float = 0.0,
+        mac_n2o: float = 0.0,
+        *,
+        neostigmine_ce: float | None = None,
+        twitch: bool = False,
     ) -> float:
         """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, and neostigmine."""
         t = self._temp_c
@@ -434,8 +525,9 @@ class TOFModel:
             if self.effective_magnesium_mmol_l > 1.2
             else 1.0
         )
+        sevo_red = self.sevo_t1_ec50_reduction if twitch else self.sevo_ec50_reduction
         factor = (
-            max(0.25, 1.0 - self.sevo_ec50_reduction * sevo_eff)
+            max(0.25, 1.0 - sevo_red * sevo_eff)
             * (1.0 - (1.0 - self.f_n2o) * clamp01(mac_n2o))
             * temp_ec50
             * mg_pot
@@ -449,14 +541,22 @@ class TOFModel:
     def _ec50(self, mac_sevo: float, mac_n2o: float, *, neostigmine_ce: float | None = None) -> float:
         return ROCURONIUM_TOF_EC50 * self.potentiation_factor(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)
 
-    def _base_ec50(self, mac_sevo: float, mac_n2o: float) -> float:
-        return ROCURONIUM_TOF_EC50 * self.potentiation_factor(mac_sevo, mac_n2o, neostigmine_ce=0.0)
+    def _t1_ec50(self, mac_sevo: float, mac_n2o: float, *, neostigmine_ce: float | None = None) -> float:
+        return ROCURONIUM_T1_EC50 * self.potentiation_factor(
+            mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, twitch=True,
+        )
 
-    def _unopposed_fraction(self, ce: float, mac_sevo: float, mac_n2o: float) -> float:
+    def _base_ec50(self, mac_sevo: float, mac_n2o: float, *, twitch: bool = False) -> float:
+        ec50 = ROCURONIUM_T1_EC50 if twitch else ROCURONIUM_TOF_EC50
+        return ec50 * self.potentiation_factor(mac_sevo, mac_n2o, neostigmine_ce=0.0, twitch=twitch)
+
+    def _unopposed_fraction(
+        self, ce: float, mac_sevo: float, mac_n2o: float, *, twitch: bool = False,
+    ) -> float:
         """Fraction of postsynaptic nAChRs free of rocuronium (vulnerable to excess ACh)."""
         if ce <= 1e-9:
             return 1.0
-        ratio = ce / max(1e-9, self._base_ec50(mac_sevo, mac_n2o))
+        ratio = ce / max(1e-9, self._base_ec50(mac_sevo, mac_n2o, twitch=twitch))
         return 1.0 / (1.0 + (ratio / 0.35) ** 4.0)
 
     def compute_tof_from_ce(
@@ -478,7 +578,7 @@ class TOFModel:
             # Excess ACh without residual competitive NMBA occupancy produces mild
             # desensitizing weakness (Herbstreit 2010; Eikermann 2003); smoothly attenuate
             # while active Phase I succinylcholine occupies the junction.
-            sux_mask = 1.0 - clamp01((max(0.0, float(sux_ce)) - 0.01) / 0.09)
+            sux_mask = self._unopposed_sux_mask(sux_ce)
             unopposed = self._unopposed_fraction(ce, mac_sevo, mac_n2o) * sux_mask
             roc_tof *= 1.0 - 0.06 * neo_occ * unopposed
         return 100.0 * roc_tof
@@ -493,10 +593,18 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """Fractional T1 depression at the adductor pollicis."""
-        tof = self.compute_tof_from_ce(
-            ce, mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce, sux_ce=sux_ce,
-        ) / 100.0
-        return 1.0 - tof ** (1.0 / TOF_FADE_EXPONENT)
+        neo_occ = self._neostigmine_occupancy(neostigmine_ce)
+        if ce <= 1e-9:
+            roc_t1 = 1.0
+        else:
+            roc_t1 = 1.0 / (
+                1.0 + (ce / self._t1_ec50(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)) ** ROCURONIUM_T1_HILL
+            )
+        if neo_occ > 0.0:
+            sux_mask = self._unopposed_sux_mask(sux_ce)
+            unopposed = self._unopposed_fraction(ce, mac_sevo, mac_n2o, twitch=True) * sux_mask
+            roc_t1 *= 1.0 - 0.04 * neo_occ * unopposed
+        return 1.0 - roc_t1
 
     def pharyngeal_tone_fraction(
         self, mac_sevo: float = 0.0, mac_n2o: float = 0.0, *, sux_ce: float = 0.0,
@@ -519,7 +627,7 @@ class TOFModel:
         tone = 1.0 - reduction
         neo_occ = self._neostigmine_occupancy()
         if neo_occ > 0.0:
-            sux_mask = 1.0 - clamp01((max(0.0, float(sux_ce)) - 0.01) / 0.09)
+            sux_mask = self._unopposed_sux_mask(sux_ce)
             unopposed = self._unopposed_fraction(self.ce, mac_sevo, mac_n2o) * sux_mask
             tone *= 1.0 - 0.20 * neo_occ * unopposed
         mg_strength = magnesium_muscle_strength(self.effective_magnesium_mmol_l)

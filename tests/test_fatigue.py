@@ -57,6 +57,7 @@ def test_subthreshold_load_and_paralysis_do_not_fatigue():
     assert paralyzed.fatigue == 0.0 and paralyzed.available_pressure == 0.0
 
 
+@pytest.mark.clinical
 def test_endurance_time_tracks_bellemare_tension_time_scaling():
     """Bellemare and Grassino 1982: endurance above the threshold falls steeply
     with TTdi = (Pdi / Pdi,max) * (Ti / Ttot); their regression is
@@ -73,6 +74,7 @@ def test_endurance_time_tracks_bellemare_tension_time_scaling():
     assert 1.3 < _endurance_minutes(0.75, 0.60) < 2.5    # Regression 1.8 min (Fig. 2B trace 1.1 min)
 
 
+@pytest.mark.invariant
 def test_endurance_and_recovery_are_step_size_invariant():
     """Endurance time, loading fatigue, and 1-h recovery agree across step sizes."""
     outcomes = {}
@@ -99,6 +101,7 @@ def test_endurance_and_recovery_are_step_size_invariant():
         assert recovered == pytest.approx(ref_recovered, abs=0.001)
 
 
+@pytest.mark.clinical
 def test_recovery_has_fast_and_persistent_phases():
     """Aubier 1981, Laghi 1995, and Travaline 1997: high-frequency fatigue resolves
     within 10-15 min, leaving about 20-25% Pdi,max loss at 30 min, 13-17% at 3 h
@@ -137,6 +140,7 @@ def test_recovery_has_fast_and_persistent_phases():
     assert 0.03 < muscle.fatigue < 0.08
 
 
+@pytest.mark.clinical
 def test_fifteen_minute_rest_restores_repeat_endurance():
     """Rohrbach 2003: after a run to failure at about 67% MIP (duty 0.5, 18 breaths/min),
     15 min of rest leaves persistent twitch depression yet restores nearly full repeat
@@ -186,6 +190,7 @@ def test_measured_muscle_pressure_drives_fatigue_and_assistance_unloads_it():
     assert fatigues[0] > 0.2 and fatigues[1] < 0.85 * fatigues[0]
 
 
+@pytest.mark.clinical
 def test_ventilator_modes_unload_effort_in_leung_order(engine_factory):
     """Leung 1997: PSV progressively unloads PTP/min; SIMV unloads less than matched PSV
     unless combined with pressure support, and controlled ventilation unloads >75%.
@@ -221,6 +226,7 @@ def test_ventilator_modes_unload_effort_in_leung_order(engine_factory):
     assert ptp_per_min["vcv"] < 0.25 * ptp_per_min["cpap"]
 
 
+@pytest.mark.clinical
 def test_intrinsic_peep_limits_psv_unloading_like_jubran_1995(engine_factory):
     """Jubran 1995 (COPD PS 5 -> 20 cmH2O: PTP/min falls ~59%) and Brochard 1989:
     non-unloadable intrinsic PEEP threshold load prevents complete PTP abolition at high PSV.

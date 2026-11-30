@@ -350,12 +350,15 @@ class HemodynamicConfig:
     # overcome the block. Milrinone and vasopressin act on other receptors.
     # Occupancy (1 - 1 / dose ratio) reduces resting sympathetic tone and the
     # reflex, hemorrhage, and stimulation responses.
-    # Esmolol (mcg/mL) blocks isoproterenol tachycardia about 50% at 0.3 and
-    # 80% at 1 mcg/mL (Sum 1983).
-    esmolol_kb: float = 0.3
+    # Esmolol (mcg/mL): central-compartment competitive beta-1 potency paired
+    # with de Bruijn 1987 Vc/t1/2_alpha and Flaherty 1989 CL/t1/2_beta (Wiest
+    # 1995 Table I), preserving 90% 5-min onset, 18-30 min offset (Wiest and Haney 2012),
+    # AFib rate/CO control, and competitive epinephrine attenuation while raising
+    # bolus peak effect.
+    esmolol_kb: float = 0.42
     # Labetalol (ng/mL) is about 7 times more potent at beta than alpha
-    # receptors after IV dosing (Richards 1977). 50 mg lowered HR for 3 h but
-    # BP for under 30 min (Abernethy 1987).
+    # receptors after IV dosing (Richards 1977: DR_beta 26.2, DR_alpha 3.8).
+    # 50 mg lowered HR for 3 h but BP for under 30 min (Abernethy 1987).
     labetalol_kb_beta: float = 40.0
     labetalol_kb_alpha: float = 276.0
     # Fractions removed at full block, calibrated for AnaSim. Anesthesia lowers
@@ -378,7 +381,7 @@ class HemodynamicConfig:
     # bradycardia, and raises the sinus bradycardia rate.
     glyco_c50: float = 2.5
     glyco_gamma: float = 2.0
-    glyco_hr_c50: float = 16.5
+    glyco_hr_c50: float = 18.0
     glyco_hr_gamma: float = 1.45
     glyco_emax_hr: float = 29.0
     glyco_brady_relief: float = 30.0  # bpm added to the 50 bpm sinus bradycardia rate

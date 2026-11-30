@@ -3,7 +3,7 @@
 Pipeline pressures, secondary cylinder regulator switchover, liquefied N2O
 vapor-pressure plateau, and oxygen-pressure fail-safe follow NFPA 99 / ISO
 7396-1 anesthesia workstation architecture. Pneumatic bellows ventilator
-drive-gas consumption follows Szpisjak et al. (Anesth Analg 2008; 107:1907-14).
+drive-gas consumption follows Szpisjak 2008.
 """
 
 from __future__ import annotations
@@ -80,13 +80,6 @@ class GasSource:
         return self.cylinder_full_psig * (vol / max(1e-6, self.cylinder_capacity_l))
 
     @property
-    def regulated_cylinder_psig(self) -> float:
-        """Downstream pressure supplied by the backup cylinder regulator (psig)."""
-        if not self.cylinder_valve_open or self.cylinder_volume_l <= 0.0:
-            return 0.0
-        return min(self.regulator_psig, self.cylinder_pressure_psig)
-
-    @property
     def supply_pressure_psig(self) -> float:
         """Manifold pressure feeding flowmeters and pneumatic subsystems (psig)."""
         pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
@@ -159,12 +152,12 @@ class GasSource:
             p = bounded_number(f"{self.gas} pipeline pressure", pressure_psig, 0.0, 100.0, unit="psig")
         else:
             p = None
-        self.pipeline_connected = conn
-        if not conn:
+        self.pipeline_connected = conn and (p is None or p > 0.0)
+        if not self.pipeline_connected:
             self.pipeline_pressure_psig = 0.0
         elif p is not None:
             self.pipeline_pressure_psig = p
-        elif self.pipeline_pressure_psig < FAILSAFE_CUTOFF_PSIG:
+        elif self.pipeline_pressure_psig < PIPELINE_LOW_PSIG:
             self.pipeline_pressure_psig = PIPELINE_NOMINAL_PSIG
 
     def set_pipeline_pressure(self, pressure_psig: float) -> None:
@@ -209,7 +202,8 @@ class GasSource:
         scale = 1.0 if avail else math.sqrt(clamp01(p / FAILSAFE_CUTOFF_PSIG))
         if source == "pipeline" or not math.isfinite(dt) or dt <= 0.0 or total <= 1e-12:
             deliv_flow = flow * scale
-            deliv_drive = drive * scale
+            # Pneumatic ventilator drive shuts off below FAILSAFE_CUTOFF_PSIG (25 psig).
+            deliv_drive = drive if avail else 0.0
             self.last_flow_l_min = deliv_flow
             self.last_drive_flow_l_min = deliv_drive
             self.last_available_fraction = 1.0 if avail else 0.0
@@ -225,18 +219,18 @@ class GasSource:
             t_above = min(rem_min, (vol - v_cutoff) / total)
             vol -= total * t_above
             rem_min -= t_above
-        if rem_min > 0.0 and vol > 0.0:
-            # Exact orifice discharge dV/dt = -total * sqrt(V / v_cutoff) empties in finite time.
-            sqrt_next = max(0.0, math.sqrt(vol) - 0.5 * total * rem_min / math.sqrt(max(1e-9, v_cutoff)))
+        vol_after_above = vol
+        if rem_min > 0.0 and vol > 0.0 and flow > 0.0:
+            # Below FAILSAFE_CUTOFF_PSIG only flowmeter gas discharges (drive valve is closed):
+            # exact orifice discharge dV/dt = -flow * sqrt(V / v_cutoff) empties in finite time.
+            sqrt_next = max(0.0, math.sqrt(vol) - 0.5 * flow * rem_min / math.sqrt(max(1e-9, v_cutoff)))
             vol = sqrt_next * sqrt_next
             if vol < 1e-9:
                 vol = 0.0
-        consumed = max(0.0, vol0 - vol)
+        consumed_below = max(0.0, vol_after_above - vol)
         self.cylinder_volume_l = vol
-        avg_total = consumed / dt_min
-        share = avg_total / total
-        deliv_flow = flow * share
-        deliv_drive = drive * share
+        deliv_flow = (flow * t_above + consumed_below) / dt_min
+        deliv_drive = (drive * t_above) / dt_min
         self.last_flow_l_min = deliv_flow
         self.last_drive_flow_l_min = deliv_drive
         self.last_available_fraction = clamp01(t_above / dt_min)
@@ -269,7 +263,6 @@ class GasSupplySystem:
         self._sources = {"o2": self.o2, "air": self.air, "n2o": self.n2o}
         self.drive_gas_mode: str = "o2"
         self.set_drive_gas_mode(drive_gas_mode)
-        self.last_drive_gas_source: str = "none"
         self.last_drive_gas_l_min: float = 0.0
 
     def source(self, gas: str) -> GasSource:
@@ -389,6 +382,5 @@ class GasSupplySystem:
         req_n2o = min(req_n2o_fgf, 3.0 * o2_fgf_while_avail) * o2_avail_frac
         deliv_n2o_fgf, _ = self.n2o.consume(dt, req_n2o, 0.0)
 
-        self.last_drive_gas_source = drive_src if (drive_ok and req_drive > 0.0) else "none"
         self.last_drive_gas_l_min = deliv_o2_drive + deliv_air_drive
         return deliv_o2_fgf, deliv_o2_flush, deliv_air_fgf, deliv_n2o_fgf

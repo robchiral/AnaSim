@@ -154,10 +154,14 @@ class ThermalModel:
         neuraxial_shiver_shift_c: float = 0.0,
         neuraxial_muscle_keep: float = 1.0,
         brainstem_viability: float = 1.0,
+        circulation: float | None = None,
     ) -> float:
         """Equilibrium shivering intensity (0-1) from cold, emergence, opioids, muscle strength, and perfusion."""
         viability = clamp01(brainstem_viability)
-        if not perfusing or temp_c <= 31.0 or viability <= 0.0:
+        if not perfusing:
+            return 0.0
+        perf_scale = 1.0 if circulation is None else clamp01(circulation)
+        if perf_scale <= 0.0 or temp_c <= 31.0 or viability <= 0.0:
             return 0.0
         threshold = self.shivering_threshold(opioid_effect, neuraxial_shiver_shift_c)
         temp_deficit = max(0.0, threshold - temp_c)
@@ -171,7 +175,9 @@ class ThermalModel:
         # Anesthetics lower the shivering threshold above and attenuate gain rather than
         # imposing a hard zero gate when core temperature falls below the anesthetized threshold.
         anesthetic_gain = 0.35 + 0.65 * emergence
-        return clamp01(cold_drive * anesthetic_gain * muscle_factor * clamp01(neuraxial_muscle_keep) * viability)
+        return clamp01(
+            cold_drive * anesthetic_gain * muscle_factor * clamp01(neuraxial_muscle_keep) * viability * perf_scale
+        )
 
     def depth_and_metabolism(
         self, temp_c: float, prop_ce: float, mac: float, shiver_level: float = 0.0,
@@ -209,11 +215,13 @@ class ThermalModel:
         neuraxial_shiver_shift_c: float = 0.0,
         neuraxial_muscle_keep: float = 1.0,
         brainstem_viability: float = 1.0,
+        circulation: float | None = None,
     ) -> float:
         """Advance shivering intensity (0-1) from cold, emergence, opioid effect, and muscle strength."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.shiver_level
-        if not perfusing:
+        circ_eff = 0.0 if not perfusing else (1.0 if circulation is None else clamp01(circulation))
+        if circ_eff <= 0.0:
             self.shiver_level = 0.0
             return 0.0
         if dt == 0.0:
@@ -223,10 +231,18 @@ class ThermalModel:
             neuraxial_shiver_shift_c=neuraxial_shiver_shift_c,
             neuraxial_muscle_keep=neuraxial_muscle_keep,
             brainstem_viability=brainstem_viability,
+            circulation=circulation,
         )
         if target != self.shiver_level:
-            tau = SHIVER_TAU_ON if target > self.shiver_level else SHIVER_TAU_OFF
-            self.shiver_level = clamp01(self.shiver_level + (target - self.shiver_level) * -math.expm1(-dt / tau))
+            if target > self.shiver_level:
+                tau = SHIVER_TAU_ON
+            else:
+                tau = SHIVER_TAU_OFF * clamp01(circ_eff / 0.25)
+            self.shiver_level = clamp01(
+                target if tau <= 1e-6 else self.shiver_level + (target - self.shiver_level) * -math.expm1(-dt / tau)
+            )
+            if target == 0.0 and self.shiver_level < 1e-4:
+                self.shiver_level = 0.0
         return self.shiver_level
 
     def step_temperature(self, dt: float, temp_c: float, warmer_target_c: float,
@@ -261,20 +277,20 @@ class ThermalModel:
             self.heat_production_basal * max(0.25, self.metabolic_factor) * aerobic_gate
             + self.extra_heat_w
         )
+        circ = (1.0 if perfusing else 0.0) if circulation is None else clamp01(circulation)
+        active_thermo = perfusing and circ > 0.0 and viability > 0.0
         # Phase-3 thermoregulatory vasoconstriction (Sessler 2000; opioid shift in
         # Kurz 1995c; age shift in Ozaki 1997; neuraxial shift in Kurz 1993): below
         # the vasoconstriction threshold, cutaneous constriction limits passive heat
-        # loss to establish a thermal plateau. In zero-flow arrest, cutaneous blood
-        # convection ceases and heat transfer is bounded by conductive tissue loss.
+        # loss to establish a thermal plateau. Scaling convective transfer smoothly
+        # with circulation avoids low-flow cliffs and bounds zero-flow heat loss to conduction.
         vasoconst = 0.0
-        if perfusing:
-            conductance = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
-            vasoconst_threshold = self.vasoconstriction_threshold(opioid_effect, neuraxial_vc_shift_c)
-            if temp_c < vasoconst_threshold and viability > 0.0:
-                vasoconst = clamp01(vasoconst_threshold - temp_c) * cold_vasoparesis(temp_c) * viability
-                conductance += (self._plateau_conductance - conductance) * vasoconst
-        else:
-            conductance = self._plateau_conductance
+        cond_perf = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
+        vasoconst_threshold = self.vasoconstriction_threshold(opioid_effect, neuraxial_vc_shift_c)
+        if active_thermo and temp_c < vasoconst_threshold:
+            vasoconst = clamp01(vasoconst_threshold - temp_c) * cold_vasoparesis(temp_c) * viability
+            cond_perf += (self._plateau_conductance - cond_perf) * vasoconst
+        conductance = self._plateau_conductance + circ * (cond_perf - self._plateau_conductance)
         # Forced-air warming is modeled to shield 60% of BSA from room air while
         # delivering convective heat (calibrated to full-body transfer in Giesbrecht 1994).
         warmer_active = warmer_target_c > 0.0
@@ -285,7 +301,7 @@ class ThermalModel:
         # threshold (setpoint raised by sepsis; threshold raised by GA, Sessler 2000,
         # and slightly by neuraxial block, Ozaki 1994). Requires intact hypothalamic control.
         sweating_w = 0.0
-        if perfusing and viability > 0.0:
+        if active_thermo:
             febrile_setpoint = self._base_ref_temp + 1.8 * clamp01(sepsis_severity)
             sweat_threshold = febrile_setpoint + 0.25 + 1.2 * ga_depth + max(0.0, neuraxial_sweat_shift_c)
             if temp_c > sweat_threshold:
@@ -295,16 +311,17 @@ class ThermalModel:
                     * (1.0 - 0.45 * ga_depth)
                     * (temp_c - sweat_threshold)
                     * viability
+                    * circ
                 )
 
         # Anesthetic vasodilation moves core heat to the periphery over the first
         # hour (Matsukawa 1995a; epidural redistribution in Matsukawa 1995b).
         # Vasoconstriction on lightening traps it peripherally until normothermic awake recovery,
-        # and zero-flow arrest halts convective redistribution.
-        if perfusing:
+        # and convective redistribution scales smoothly to zero during arrest.
+        if circ > 0.0:
             deficit_gap = self.redistribution_target_j(redist_depth) - self.redistributed_heat_j
             if deficit_gap > 0.0:
-                redistribution_w = deficit_gap / tuning.redistribution_tau_s
+                redistribution_w = (deficit_gap / tuning.redistribution_tau_s) * circ
                 self.redistributed_heat_j += redistribution_w * dt
             else:
                 redistribution_w = 0.0
@@ -312,6 +329,7 @@ class ThermalModel:
                     recover_gate = (
                         clamp01((0.15 - redist_depth) / 0.15)
                         * clamp01((temp_c - (self.baseline_temp - 0.8)) / 0.6)
+                        * circ
                     )
                     if recover_gate > 0.0:
                         self.redistributed_heat_j *= math.exp(-dt * recover_gate / (2.0 * tuning.redistribution_tau_s))
@@ -330,7 +348,6 @@ class ThermalModel:
             if surface_cooling
             else 0.0
         )
-        circ = (1.0 if perfusing else 0.0) if circulation is None else clamp01(circulation)
         if circ > 0.0 and self._pending_fluid_heat_j != 0.0:
             # Continuous circulation-scaled thermal wash-in (tau ~15 s at normal CO,
             # ~45-60 s during CPR informed by canine Emerman 1988) avoids single-step ROSC cliffs.
@@ -345,7 +362,7 @@ class ThermalModel:
 
         # Reference core-to-periphery conductance fixes skin-to-air conductance so
         # vasoconstriction or arrest lowers series environmental heat loss.
-        k_cp_ref = (24.0 + 28.0 * (redist_depth if perfusing else 0.0)) * self._bsa_scale
+        k_cp_ref = (24.0 + 28.0 * redist_depth * circ) * self._bsa_scale
         periph_cond_eff = 0.80 * conductance * exposed_fraction
         periph_cond_fixed = (
             (periph_cond_eff * k_cp_ref) / (k_cp_ref - periph_cond_eff)
@@ -356,15 +373,14 @@ class ThermalModel:
         # Core-to-periphery conductance (W/°C): cold peripheral vasoconstriction limits
         # heat transfer during hypothermic CPB rewarming, while warm post-bypass
         # anesthetic vasodilation drives convective core-to-periphery afterdrop.
-        if perfusing:
-            periph_cold_vc = clamp01((35.5 - self.peripheral_temp_c) / 4.5)
-            eff_vc = max(
-                vasoconst,
-                0.75 * periph_cold_vc if extracorporeal_active else 0.20 * periph_cold_vc,
-            )
-            k_cp = (24.0 + 28.0 * redist_depth * (1.0 - 0.65 * eff_vc)) * self._bsa_scale
-        else:
-            k_cp = 10.0 * self._bsa_scale
+        periph_cold_vc = clamp01((35.5 - self.peripheral_temp_c) / 4.5)
+        eff_vc = max(
+            vasoconst,
+            0.75 * periph_cold_vc if extracorporeal_active else 0.20 * periph_cold_vc,
+        )
+        k_cp_perf = (24.0 + 28.0 * redist_depth * (1.0 - 0.65 * eff_vc)) * self._bsa_scale
+        k_cp_arrest = 10.0 * self._bsa_scale
+        k_cp = k_cp_arrest + circ * (k_cp_perf - k_cp_arrest)
         periph_cond = periph_cond_fixed
         c_core = 0.56 * self.heat_capacity
         c_periph = 0.44 * self.heat_capacity
@@ -392,7 +408,17 @@ class ThermalModel:
                 self._extracorporeal_thermal_engaged = False
 
         if not self._extracorporeal_thermal_engaged:
-            net_heat_w = production + warming - heat_loss - sweating_w - redistribution_w - cooling
+            # Cutaneous-to-core forced-air warming and surface cooling rely on convective
+            # blood return; at zero flow only weak conductive coupling (~10%) reaches the core.
+            skin_core_gain = 0.10 + 0.90 * circ
+            net_heat_w = (
+                production
+                + warming * skin_core_gain
+                - heat_loss
+                - sweating_w
+                - redistribution_w
+                - cooling * skin_core_gain
+            )
             new_temp = clamp(
                 temp_c + (net_heat_w * dt + fluid_heat_j) * self._inv_heat_capacity,
                 tuning.temp_min_c,

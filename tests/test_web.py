@@ -117,7 +117,22 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("maintenance_fluid", {"ml_hr": None}, None),
     ("maintenance_fluid", {"ml_hr": 6000}, None),
     ("speed", {"value": float("nan")}, None),
+    ("speed", {"unknown_arg": 1.0}, None),
+    ("hemorrhage", {"active": True, "rate_ml_min": 0.0}, None),
     ("hemorrhage", {"active": True, "rate_ml_min": 6000}, None),
+    # Strict booleans and inactive-flag parameter bounds
+    ("run", {"running": "false"}, "boolean"),
+    ("vent_power", {"on": 1}, "boolean"),
+    ("oxygen_supply", {"connected": "true"}, "boolean"),
+    ("hemorrhage", {"active": "false"}, "boolean"),
+    ("neuraxial_epidural_catheter", {"placed": 0}, "boolean"),
+    ("hemorrhage", {"active": False, "rate_ml_min": -50.0}, None),
+    ("pneumothorax", {"active": False, "severity": 99.0}, None),
+    ("pulmonary_embolism", {"active": False, "obstruction": 2.0}, None),
+    ("venous_air_embolism", {"active": False, "rate_ml_min": 999.0}, None),
+    ("pneumoperitoneum", {"active": False, "iap_mmhg": 99.0}, None),
+    ("gas_pipeline", {"gas": "o2", "connected": False, "pressure_psig": 500.0}, None),
+    ("cpr_quality", {"recoil": 0.5, "recoil_percent": 90.0}, "Conflicting"),
     # Medication, electrolyte, lipid, and fluid bounds
     ("drug_bolus", {"key": "missing", "amount": 50}, None),
     ("drug_bolus", {"key": "Propofol 10 mg/mL", "amount": 50}, None),
@@ -1108,7 +1123,7 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     assert cpb_res["feedback"]["code"] == "cpb_low_act"
     vv_res = cmd(unheparinized, "extracorporeal_start", mode="vv_ecmo", blood_flow=4.0, sweep_gas=4.0)
     assert vv_res == {"feedback": None}
-    assert parse(unheparinized.advance(0.0)).get("feedback") is None
+    assert parse(unheparinized.advance(0.0))["controls"]["clinical_feedback"] is None
 
     # Full heparinization -> ACT >= 480 s -> CPB start clears warning.
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
@@ -1260,94 +1275,30 @@ def test_neuraxial_commands_round_trip():
     assert parse(awake.advance(0.0))["controls"]["neuraxial"]["mode"] == "high_spinal"
 
 
-def test_web_strict_bools_conditional_validation_atomicity_and_safety_checks():
-    """Reject non-bool flags, unknown scenario_id, inactive-flag invalid params, non-atomic partial
-    updates, and cover gas-supply withdrawal, MH volatile, SGA removal, and dual CPB+PMP warnings."""
+def test_web_session_init_validation_and_bool_step_guard():
+    """WebSession validates init options and ignores non-numeric boolean step inputs."""
     with pytest.raises(ValueError, match="Unknown scenario"):
         WebSession({**PATIENT, "scenario_id": "nonexistent_case"})
+    with pytest.raises(ValueError):
+        WebSession("not-a-dict")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        WebSession({"scenario_id": "hemorrhage_response", "mode": "induction"})
+    session = WebSession({"scenario_id": "hemorrhage_response", "mode": "awake"})
+    t0 = session.engine.state.time
+    session.step(True)
+    assert session.engine.state.time == t0
 
+
+def test_web_extracorporeal_atomicity_lv_vent_and_epidural_stop_preservation():
+    """Extracorporeal commands stay atomic on multi-field validation errors, expose lv_vent,
+    and stopping epidural infusion preserves selected drug and concentration."""
     session = WebSession({**PATIENT, "mode": "steady_state"})
-    # 1. Strict boolean coercion rejects strings like "false" and integers like 1.
-    for cmd_name, kwargs in (
-        ("run", {"running": "false"}),
-        ("vent_power", {"on": 1}),
-        ("oxygen_supply", {"connected": "true"}),
-        ("hemorrhage", {"active": "false"}),
-        ("neuraxial_epidural_catheter", {"placed": 0}),
-    ):
-        with pytest.raises(ValueError, match="boolean"):
-            cmd(session, cmd_name, **kwargs)
-
-    # 2. Conditional/inactive parameter validation cannot be bypassed when active=False.
-    with pytest.raises(ValueError):
-        cmd(session, "hemorrhage", active=False, rate_ml_min=-50.0)
-    with pytest.raises(ValueError):
-        cmd(session, "pneumothorax", active=False, severity=99.0)
-    with pytest.raises(ValueError):
-        cmd(session, "pulmonary_embolism", active=False, obstruction=2.0)
-    with pytest.raises(ValueError):
-        cmd(session, "venous_air_embolism", active=False, rate_ml_min=999.0)
-    with pytest.raises(ValueError):
-        cmd(session, "pneumoperitoneum", active=False, iap_mmhg=99.0)
-    with pytest.raises(ValueError):
-        cmd(session, "gas_pipeline", gas="o2", connected=False, pressure_psig=500.0)
-
-    # 3. Atomic extracorporeal_settings rejects bad second field without applying first field.
     cmd(session, "drug_bolus", key="heparin", amount=25000)
     cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
     with pytest.raises(ValueError):
         cmd(session, "extracorporeal_settings", blood_flow=2.5, sweep_gas=99.0)
     assert session.engine.extracorporeal.state.target_blood_flow_l_min == pytest.approx(4.5)
     cmd(session, "extracorporeal_stop", reinfuse=False)
-
-    # 4. Gas-supply cut during apneic ventilator support emits ventilation_stopped.
-    gas_s = WebSession({**PATIENT, "mode": "steady_state"})
-    cmd(gas_s, "vent_drive", mode="o2_only")
-    cut = cmd(gas_s, "oxygen_supply", connected=False)
-    assert cut["feedback"]["code"] == "ventilation_stopped"
-
-    # 5. Volatile delivery in MH warns on vaporizer; turning vaporizer off clears feedback.
-    mh_s = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
-    cmd(mh_s, "malignant_hyperthermia", active=True)
-    vap_warn = cmd(mh_s, "vaporizer", percent=2.0)
-    assert vap_warn["feedback"]["code"] == "volatile_in_mh"
-    cleared = cmd(mh_s, "vaporizer", percent=0.0)
-    assert cleared == {"feedback": None}
-
-    # 6. Starting CPB with low ACT AND PMP sweep sevo surfaces both warnings instead of dropping one.
-    dual = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
-    dual_res = cmd(
-        dual, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0,
-        membrane_type="pmp", sweep_sevo=2.0,
-    )
-    assert dual_res["feedback"]["code"] == "cpb_low_act"
-    assert "PMP" in dual_res["feedback"]["message"]
-
-    # 7. Removing SGA while apneic/paralyzed emits unsafe_airway_removal.
-    sga_s = WebSession({**PATIENT, "mode": "steady_state"})
-    cmd(sga_s, "airway", mode="SGA")
-    rm_sga = cmd(sga_s, "airway", mode="Mask")
-    assert rm_sga["feedback"]["code"] == "unsafe_airway_removal"
-    assert "SGA removed" in rm_sga["feedback"]["message"]
-
-    # 8. Protocol validation hardening, CPB LV vent, epidural stop drug preservation, and disconnected FiO2 blanking.
-    with pytest.raises(ValueError):
-        WebSession("not-a-dict")  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        WebSession({"scenario_id": "hemorrhage_response", "mode": "induction"})
-    assert WebSession({"scenario_id": "hemorrhage_response", "mode": "awake"}) is not None
-    with pytest.raises(ValueError):
-        session.apply_command("speed", {"unknown_arg": 1.0})
-    t0 = session.engine.state.time
-    session.step(True)
-    assert session.engine.state.time == t0
-    with pytest.raises(ValueError, match="Conflicting"):
-        cmd(session, "cpr_quality", recoil=0.5, recoil_percent=90.0)
-    cmd(session, "neuraxial_epidural_catheter", placed=True)
-    cmd(session, "neuraxial_epidural_rate", ml_hr=8.0, drug="ropivacaine", concentration_pct=0.2)
-    cmd(session, "neuraxial_epidural_rate", ml_hr=0.0)
-    assert session.engine.neuraxial.epidural_infusion_drug == "ropivacaine"
-    assert session.engine.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.2)
 
     cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0, lv_vent=1.5)
     assert session.engine.extracorporeal.state.lv_vent_l_min == pytest.approx(1.5)
@@ -1359,6 +1310,110 @@ def test_web_strict_bools_conditional_validation_atomicity_and_safety_checks():
         cmd(session, "extracorporeal_settings", cross_clamp=False, cardioplegia=True)
     cmd(session, "extracorporeal_stop", reinfuse=False)
 
+    cmd(session, "neuraxial_epidural_catheter", placed=True)
+    cmd(session, "neuraxial_epidural_rate", ml_hr=8.0, drug="ropivacaine", concentration_pct=0.2)
+    cmd(session, "neuraxial_epidural_rate", ml_hr=0.0)
+    assert session.engine.neuraxial.epidural_infusion_drug == "ropivacaine"
+    assert session.engine.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.2)
+
+
+def test_web_clinical_safety_feedback_and_disconnected_gas_blanking():
+    """Clinical safety warnings surface for O2 cut, MH volatile, dual CPB+PMP, and SGA removal,
+    while disconnected airways blank FiO2/EtCO2 cleanly without false ventilation_stopped warnings."""
+    gas_s = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(gas_s, "vent_drive", mode="o2_only")
+    assert cmd(gas_s, "oxygen_supply", connected=False)["feedback"]["code"] == "ventilation_stopped"
+
+    mh_s = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
+    cmd(mh_s, "malignant_hyperthermia", active=True)
+    assert cmd(mh_s, "vaporizer", percent=2.0)["feedback"]["code"] == "volatile_in_mh"
+    assert cmd(mh_s, "vaporizer", percent=0.0) == {"feedback": None}
+
+    dual = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
+    dual_res = cmd(
+        dual, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0,
+        membrane_type="pmp", sweep_sevo=2.0,
+    )
+    assert dual_res["feedback"]["code"] == "cpb_low_act"
+    assert "PMP" in dual_res["feedback"]["message"]
+
+    sga_s = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(sga_s, "airway", mode="SGA")
+    rm_sga = cmd(sga_s, "airway", mode="Mask")
+    assert rm_sga["feedback"]["code"] == "unsafe_airway_removal"
+    assert "SGA removed" in rm_sga["feedback"]["message"]
+
     disc = WebSession({**PATIENT, "mode": "awake"})
     v_disc = parse(disc.advance(0.0))["vitals"]
     assert v_disc["fio2"] is None and v_disc["fi_n2o"] is None and v_disc["fi_sevo"] is None
+
+    ap_disc = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(ap_disc, "airway", mode="None")
+    assert cmd(ap_disc, "vent_power", on=False).get("feedback") is None
+
+    m3 = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(m3, "airway", mode="Mask")
+    cmd(m3, "mask_seal", percent=3)
+    snap3 = m3.snapshot()["vitals"]
+    assert snap3["etco2"] is None
+    assert snap3["rr_source"] != "co2"
+
+
+def test_impedance_rr_and_alarm_consistency_across_obstruction_and_arrest_ppv():
+    """Displayed impedance RR matches RR alarm evaluation during airway obstruction and preserves
+    mechanical chest-wall RR during paralyzed tracheal PPV when capnography washes out."""
+    # Complete airway obstruction with active spontaneous respiratory effort: no contradictory RR LOW alarm.
+    obs = WebSession({**PATIENT, "mode": "awake"})
+    cmd(obs, "run", running=True)
+    cmd(obs, "obstruction", percent=100)
+    for _ in range(80):
+        obs.step(0.25)
+    snap_obs = obs.snapshot()
+    assert snap_obs["vitals"]["rr_source"] == "impedance"
+    assert snap_obs["vitals"]["rr"] > 8.0
+    assert "RR" not in snap_obs["alarms"]
+
+    # Paralyzed VFIB tracheal PPV with washed-out EtCO2 still senses mechanical chest-wall excursion.
+    arr = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(arr, "run", running=True)
+    cmd(arr, "speed", value=20)
+    arr.engine.set_rhythm("VFIB")
+    for _ in range(45):
+        arr.advance(0.25)
+    snap_arr = arr.snapshot()
+    assert snap_arr["vitals"]["rr_source"] == "impedance"
+    assert snap_arr["vitals"]["rr"] >= 10.0
+    assert "RR" not in snap_arr["alarms"]
+
+
+def test_accelerated_playback_preserves_exact_csv_sample_intervals():
+    """Switching to 50x playback keeps CSV recording timestamps spaced at the exact 1.0 s interval,
+    and non-aligned sample intervals never overshoot by a full accelerated step."""
+    from itertools import pairwise
+
+    s = WebSession({**PATIENT, "mode": "awake"})
+    cmd(s, "run", running=True)
+    cmd(s, "record", active=True)
+    s.advance(0.05)
+    cmd(s, "speed", value=50)
+    for _ in range(12):
+        s.advance(0.05)
+    csv_text = cmd(s, "record", active=False)["csv"]
+    times = [float(line.split(",")[0]) for line in csv_text.strip().splitlines()[1:]]
+    assert len(times) >= 6
+    for t0, t1 in pairwise(times):
+        assert t1 - t0 == pytest.approx(1.0, abs=1e-6)
+
+    # Non-aligned 0.52 s interval at 30x logs first sample at base_step (0.05 s) and never overshoots > base_step.
+    s2 = WebSession({**PATIENT, "mode": "awake"})
+    cmd(s2, "run", running=True)
+    cmd(s2, "speed", value=30)
+    s2.engine.start_recording(sample_interval_sec=0.52)
+    for _ in range(10):
+        s2.advance(0.05)
+    csv2 = cmd(s2, "record", active=False)["csv"]
+    times2 = [float(line.split(",")[0]) for line in csv2.strip().splitlines()[1:]]
+    assert times2[0] == pytest.approx(0.05, abs=1e-6)
+    assert len(times2) >= 6
+    for t0, t1 in pairwise(times2):
+        assert 0.50 <= t1 - t0 <= 0.60

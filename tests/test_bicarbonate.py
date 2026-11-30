@@ -7,13 +7,12 @@ import pytest
 
 from anasim.core.action_log import ACTION_DRUG_BOLUS, ActionRecord
 from anasim.core.clinical_actions import check_drug_administration
-from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
-from anasim.patient.patient import Patient
 from anasim.physiology.toxicity import LocalAnestheticToxicity
 from anasim.scenarios.runtime import _describe
 
 
+@pytest.mark.invariant
 def test_bicarbonate_stoichiometry_conservation_channel_and_validation(engine_factory):
     """8.4% NaHCO3 adds exact Na+, strong-ion base, and CO2 carbon on its own IV channel."""
     eng = engine_factory(
@@ -234,9 +233,33 @@ def test_bicarbonate_reverses_local_anesthetic_conduction_block():
     assert tox_bicarb.contractility_loss == pytest.approx(tox_base.contractility_loss)
 
 
-def test_bicarbonate_clinical_safety_warnings():
+@pytest.mark.clinical
+def test_zaballos_2019_bicarbonate_rapidly_reduces_last_conduction_block(engine_factory, advance_time):
+    """Zaballos 2019 (porcine bupivacaine cardiotoxicity, 2 mEq/kg NaHCO3 over 1-2 min;
+    extrapolated conservatively to lidocaine): NaHCO3 rapidly reduces Na+-channel conduction block."""
+    import copy
+
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    base.set_vent_settings(rr=14.0, vt=0.55, peep=5.0, ie="1:2", mode="VCV")
+    lido = base.pk["lidocaine"]
+    lido.state.c1 = lido.state.c2 = lido.state.c3 = lido.state.ce_cv = 32.0
+    advance_time(base, 20.0, dt=1.0, monitors=False)
+    ctrl = copy.deepcopy(base)
+    base.give_sodium_bicarbonate(140.0)
+    advance_time(base, 180.0, dt=1.0, monitors=False)
+    advance_time(ctrl, 180.0, dt=1.0, monitors=False)
+    assert ctrl.toxicity.conduction_block > 0.25
+    assert base.toxicity.conduction_block < ctrl.toxicity.conduction_block * 0.70
+    assert base.state.sodium > ctrl.state.sodium + 2.0
+    assert base.state.ph > ctrl.state.ph + 0.06
+
+
+def test_bicarbonate_clinical_safety_warnings(engine_factory):
     """Non-blocking warnings fire when giving NaHCO3 during alkalemia or severe hypernatremia."""
-    eng = SimulationEngine(Patient(), SimulationConfig(mode="awake", rng_seed=1))
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
     assert check_drug_administration(eng, "sodium_bicarbonate") is None
 
     eng.state.ph = 7.55
@@ -249,6 +272,7 @@ def test_bicarbonate_clinical_safety_warnings():
     assert fb_na is not None and fb_na.code == "bicarbonate_in_hypernatremia" and not fb_na.blocked
 
 
+@pytest.mark.invariant
 def test_sodium_bicarbonate_step_size_invariance(engine_factory, advance_time):
     """Coupled NaHCO3 acid-base, CO2, electrolyte, and MAP dynamics agree across dt=0.2 s and dt=2.0 s."""
     results = []

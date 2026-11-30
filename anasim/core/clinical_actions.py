@@ -17,10 +17,13 @@ from anasim.patient.pd.anesthesia import (
 from anasim.patient.pd.nmba import magnesium_muscle_strength
 
 from .projection import (
+    FLUMAZENIL_KB_NG_ML,
+    NALOXONE_KB_NG_ML,
     cardiovascular_hypnotic_ce,
     central_muscle_strength,
     extubation_tolerance,
     loss_of_response,
+    naloxone_dose_ratio,
     nmba_twitch_fraction,
     stimulus_tolerance,
     sync_inhaled_agents,
@@ -415,15 +418,23 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
 
     Used only to delay the awake-block warning; intubation checks ignore it.
     """
+    midaz_c1 = max(0.0, engine.pk["midazolam"].state.c1)
+    flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk["flumazenil"].state.c1)
+    if midaz_c1 > 0.0 and flum_eff > 0.0:
+        midaz_c1 /= 1.0 + flum_eff / FLUMAZENIL_KB_NG_ML
+    opioid_eff = engine.state.opioid_ce
+    nal_eff = max(0.0, engine.state.naloxone_ce, engine.pk["naloxone"].state.c1)
+    if opioid_eff > 0.0 and nal_eff > engine.state.naloxone_ce:
+        opioid_eff *= naloxone_dose_ratio(engine) / (1.0 + nal_eff / NALOXONE_KB_NG_ML)
     hypnotic = hypnotic_equivalent(
         PROPOFOL_LOC_TRANSFER * engine.pk["propofol"].state.c1,
         engine.pk["etomidate"].state.c1,
-        engine.pk["midazolam"].state.c1,
+        midaz_c1,
         engine.midazolam_c50,
         engine.response.age_factor,
     )
     return engine.response.loss_of_response(
-        hypnotic, engine.state.opioid_ce,
+        hypnotic, opioid_eff,
         mac_sevo=engine.state.mac_sevo, mac_n2o=engine.state.mac_n2o,
         ce_ketamine=engine.pk["ketamine"].state.c1,
     ) > 0.9

@@ -498,7 +498,8 @@ class LocalAnestheticToxicity:
         self.vaso_lactate_mmol_kg_min = 0.06 * self.vaso_last_harm
 
         # CNS toxicity: excitation/seizures -> depression/coma.
-        self.neural_depression = _response(neural, 10.5, 20.0)
+        # Flumazenil's GABA-A antagonism lowers seizure threshold without deepening CNS coma.
+        self.neural_depression = _response(neural_raw, 10.5, 20.0)
         excitation = _response(neural, 5.0, 9.5) * (1.0 - self.neural_depression)
         inhaled_mac = max(0.0, mac_sevo) + 0.5 * max(0.0, mac_n2o)
         remaining_excitation = (
@@ -514,7 +515,7 @@ class LocalAnestheticToxicity:
         # Early CNS excitation raises HR and pressure until depression sets in.
         sympathetic_target = (
             _response(neural, 4.2, 9.0)
-            * (1.0 - _response(neural, 9.5, 13.5))
+            * (1.0 - _response(neural_raw, 9.5, 13.5))
             * remaining_excitation
             * cortical
         )
@@ -708,11 +709,13 @@ class OpioidToxicityModel:
             1.0
             - 0.30 * hill_function(max(0.0, mac_sevo), 1.0, 2.0)
         )
-        # Supraspinal opioid rigidity requires viable cortical/subcortical motor drive.
+        # Supraspinal opioid rigidity requires viable cortical/subcortical motor drive;
+        # loss of cortical viability decays rigidity on real time even during zero-flow arrest.
         target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cortical
-        if eff_dt > 0.0:
+        rig_dt = max(eff_dt, dt * (1.0 - cortical)) if target_rigidity < self.central_rigidity else eff_dt
+        if rig_dt > 0.0:
             tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
-            self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-eff_dt / tau_rig)
+            self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-rig_dt / tau_rig)
             if self.central_rigidity < 1e-4 and target_rigidity == 0.0:
                 self.central_rigidity = 0.0
         elif dt <= 0.0:
@@ -728,7 +731,7 @@ class OpioidToxicityModel:
         # Acute naloxone-precipitated sympathetic surge when high opioid occupancy
         # is abruptly displaced by competitive antagonism (requires viable brainstem).
         curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
-        if eff_dt > 0.0:
+        if dt > 0.0:
             surge_target = 0.0
             nal_gate = clamp01((naloxone_ce - 0.15) / 0.25)
             if nal_gate > 0.0 and self._prior_opioid_occ > curr_occ + 0.05:
@@ -736,14 +739,17 @@ class OpioidToxicityModel:
                 hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0)
                 stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
                 surge_target = clamp01(displaced * stress_mult * nal_gate * brainstem)
-            if surge_target > self.withdrawal_surge:
+            if surge_target > self.withdrawal_surge and eff_dt > 0.0:
                 self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 12.0)
-            elif self.withdrawal_surge > 0.0:
-                self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 180.0)
-                if self.withdrawal_surge < 1e-4 and surge_target == 0.0:
-                    self.withdrawal_surge = 0.0
-            occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
-            self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_dt / occ_tau)
+            elif self.withdrawal_surge > surge_target:
+                wd_dt = max(eff_dt, dt * (1.0 - brainstem))
+                if wd_dt > 0.0:
+                    self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-wd_dt / 180.0)
+                    if self.withdrawal_surge < 1e-4 and surge_target == 0.0:
+                        self.withdrawal_surge = 0.0
+            if eff_dt > 0.0:
+                occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
+                self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_dt / occ_tau)
         elif dt <= 0.0:
             self._prior_opioid_occ = curr_occ
         self.heart_rate_increase = 28.0 * self.withdrawal_surge

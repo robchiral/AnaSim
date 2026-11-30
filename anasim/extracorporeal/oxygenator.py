@@ -63,12 +63,12 @@ def recirculation_fraction(
     native venous return so mass conservation holds even when pump flow exceeds CO,
     and reaches 1.0 when native cardiac output stops (no net systemic delivery).
     """
-    qb = max(0.0, blood_flow_l_min)
-    if qb <= 1e-6:
+    if not math.isfinite(blood_flow_l_min) or blood_flow_l_min <= 1e-6:
         return 0.0
-    if native_co_l_min <= 1e-6:
+    if not math.isfinite(native_co_l_min) or native_co_l_min <= 1e-6:
         return 1.0
-    ratio = qb / native_co_l_min
+    qb = blood_flow_l_min
+    ratio = min(qb / native_co_l_min, 1e6)
     k = _RECIRC_GEOM.get(cannulation, 0.28)
     raw = 1.0 - 1.0 / (1.0 + k * (ratio ** 1.30) + 0.12 * (ratio ** 3.0))
     # Physical ceiling: non-recirculated flow cannot exceed native venous return.

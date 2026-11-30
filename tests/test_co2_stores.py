@@ -14,6 +14,7 @@ def _carbon_l(model):
     return gas + model.gas_transport.co2_l
 
 
+@pytest.mark.invariant
 def test_apnea_and_ventilation_conserve_carbon_and_change_buffering(patient):
     model = RespiratoryModel(patient)
     model.step(0.0, ce_prop=0.0, ce_remi=0.0, airway_patency=0.0)
@@ -132,6 +133,7 @@ def test_low_flow_separates_venous_and_arterial_acid_base_status(patient):
     assert model.state.base_excess == pytest.approx(initial_base_excess, abs=1e-7)
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("target", [20.0, 80.0])
 def test_whole_body_respiratory_buffering_matches_human_significance_bands(patient, target):
     """Brackett 1965 and Arbus 1969 report H+ bands about 7 and 6 nmol/L wide.
@@ -195,6 +197,7 @@ def test_preceding_hypocapnia_and_prolonged_apnea_depend_on_stored_co2(patient):
     assert first_minutes[2] < first_minutes[0] - 0.5
 
 
+@pytest.mark.clinical
 def test_taskar_and_henneberg_co2_store_equilibration_benchmarks(patient_factory):
     """Taskar 1995 (+/-10% VT, including slower asymmetric 20-min vs 5-min tau) and
     Henneberg 1987 (+15% VT, -14% cooling, 6-min apnea): verify normalized VCO2 and
@@ -302,6 +305,7 @@ def test_taskar_and_henneberg_co2_store_equilibration_benchmarks(patient_factory
     assert 68.0 <= apneic.state.pa_co2 <= 75.0
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.1, 1.0])
 def test_stagnant_blood_cannot_equilibrate_the_extravascular_pool(patient, dt):
     model = RespiratoryModel(patient)
@@ -322,6 +326,7 @@ def test_stagnant_blood_cannot_equilibrate_the_extravascular_pool(patient, dt):
     assert abs(transport.extracellular_co2 - carbon) > 0.05
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("shunt", [0.0, 0.95])
 @pytest.mark.parametrize("copd", [0.0, 1.0])
 def test_fast_blood_turnover_preserves_nonnegative_stores_and_gas_balance(patient_factory, shunt, copd):
@@ -346,6 +351,7 @@ def test_fast_blood_turnover_preserves_nonnegative_stores_and_gas_balance(patien
     )
 
 
+@pytest.mark.clinical
 def test_apneic_rise_matches_lyons_short_term_data(patient):
     """Lyons 2024 no-oxygen arm: 1.39 +/- 0.39 kPa, then 0.34 +/- 0.08 kPa/min.
 
@@ -367,6 +373,7 @@ def test_apneic_rise_matches_lyons_short_term_data(patient):
     assert (model.state.pa_co2 - first_minute) / 3.0 == pytest.approx(0.34 * 7.5006, abs=0.08 * 7.5006)
 
 
+@pytest.mark.invariant
 def test_in_vivo_alveolar_co2_mass_balance_across_temperature(patient_factory):
     """Alveolar CO2 equilibrates at in-vivo PACO2 = 0.863 * VCO2 / VA across 30-41 C."""
     for temp_c in (30.0, 41.0):

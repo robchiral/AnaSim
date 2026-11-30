@@ -16,7 +16,7 @@ import math
 from dataclasses import dataclass
 
 from anasim.core.utils import clamp, clamp01
-from anasim.patient.domain import finite_number
+from anasim.patient.domain import bounded_number, finite_number
 
 NEURAXIAL_DRUGS = ("bupivacaine", "ropivacaine", "lidocaine")
 SPINAL_BARICITIES = ("hyperbaric", "isobaric")
@@ -326,6 +326,8 @@ class NeuraxialModel:
         if bar_norm not in SPINAL_BARICITIES:
             raise ValueError(f"Unsupported baricity {baricity!r}; choose hyperbaric or isobaric")
         raw_dose = finite_number("spinal dose", dose_mg)
+        if raw_dose <= 0.0:
+            raise ValueError("spinal dose must be positive")
         eq_scale = _NEURAXIAL_SPINAL_EQUIV[drug_norm]
         # Convert to bupivacaine-equivalent mass (~0.75:1 ropivacaine, ~4.5:1 lidocaine)
         # before applying the upper overdose ceiling so accidental intrathecal lidocaine
@@ -406,9 +408,15 @@ class NeuraxialModel:
             raise ValueError(
                 f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
             )
-        vol = clamp(finite_number("epidural bolus volume", volume_ml), 1.0, 30.0)
+        raw_vol = finite_number("epidural bolus volume", volume_ml)
+        if raw_vol <= 0.0:
+            raise ValueError("epidural bolus volume must be positive")
+        vol = clamp(raw_vol, 1.0, 30.0)
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
-        conc = clamp(finite_number("epidural concentration", concentration_pct), 0.05, max_conc)
+        raw_conc = finite_number("epidural concentration", concentration_pct)
+        if raw_conc <= 0.0:
+            raise ValueError("epidural concentration must be positive")
+        conc = clamp(raw_conc, 0.05, max_conc)
         self.epidural_catheter = True
         dose_mg = vol * conc * 10.0  # 1% = 10 mg/mL
         if accidental_intravascular:
@@ -478,9 +486,9 @@ class NeuraxialModel:
             raise ValueError(
                 f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
             )
-        rate = clamp(finite_number("epidural infusion rate", ml_hr), 0.0, 25.0)
+        rate = bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
-        conc = clamp(finite_number("epidural concentration", concentration_pct), 0.05, max_conc)
+        conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         if rate > 0.0:
             self.epidural_catheter = True
             self._epidural_tau_on = (

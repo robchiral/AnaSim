@@ -24,10 +24,12 @@ from anasim.physiology.resuscitation import (
 )
 
 from .projection import (
+    arterial_static_pressure,
     bis_hypnotic_components,
     central_muscle_strength,
     circuit_connected,
     delivered_fraction,
+    displayed_rr,
     effective_mask_seal,
     is_esophageal_intubation,
     loss_of_response,
@@ -68,6 +70,8 @@ def display_tenths(value: float) -> float:
 
 def waveform_substeps(dt: float) -> int:
     """Waveform samples in a step of dt; beat-synchronous monitors advance once per sample."""
+    if not math.isfinite(dt) or dt <= 0.0:
+        return 1
     return max(1, math.ceil(dt / WAVEFORM_MAX_INTERVAL_S - 1e-12))
 
 
@@ -209,17 +213,52 @@ def compute_capno_value(
             else (60.0 / resp_state.rr if resp_state.rr > 0.0 else None)
         )
         samples = engine.vent.samples or [(dt, 0.0, 0.0, 0.0, 0.0)]
+        capno_step = capno.step
+        readout_update = readout.update
+        waves_append = waves.append
         next_t = substep_dt - 1e-9
         max_hold = substeps - 1
-        for duration, change, _, _, _ in samples:
-            value = capno.step(
+        # Coalesce consecutive same-sign vent sub-samples within a 10 ms output bin
+        # (never crossing zero-flow reversals or CPR oscillation steps).
+        if len(samples) > 1 and not cpr_oscillating:
+            merged: list[tuple[float, float]] = []
+            acc_d = 0.0
+            acc_c = 0.0
+            acc_sign = 2
+            bin_end = substep_dt
+            tot_t = 0.0
+            for duration, change, _, _, _ in samples:
+                sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
+                if (
+                    acc_d > 0.0
+                    and (sign != acc_sign or tot_t + duration > bin_end + 1e-9)
+                ):
+                    merged.append((acc_d, acc_c))
+                    acc_d = duration
+                    acc_c = change
+                    acc_sign = sign
+                    while bin_end <= tot_t + 1e-9:
+                        bin_end += substep_dt
+                else:
+                    acc_d += duration
+                    acc_c += change
+                    if acc_sign == 2:
+                        acc_sign = sign
+                tot_t += duration
+            if acc_d > 0.0:
+                merged.append((acc_d, acc_c))
+            iter_samples: list[tuple[float, float]] = merged
+        else:
+            iter_samples = [(d, c) for d, c, _, _, _ in samples]
+        for duration, change in iter_samples:
+            value = capno_step(
                 duration,
                 change * port_share,
                 end_tidal,
                 obstruction=obstruction,
                 cpr_oscillating=cpr_oscillating,
             )
-            readout.update(
+            readout_update(
                 duration,
                 capno.exhaling,
                 value,
@@ -234,7 +273,7 @@ def compute_capno_value(
             elapsed += duration
             if max_hold > 0 and elapsed >= next_t:
                 while len(waves) < max_hold and elapsed >= next_t:
-                    waves.append(value)
+                    waves_append(value)
                     next_t = (len(waves) + 1) * substep_dt - 1e-9
         waves.extend([capno.co2] * (substeps - len(waves)))
     state.display_etco2 = float(readout.value)
@@ -292,11 +331,11 @@ def step_cardiac_monitors(
     sao2: float,
 ) -> tuple[CardiacCycleSample, list[tuple[float, float, float]]]:
     """Advance beat-synchronous monitors; return the last beat sample and (ECG, pleth, ART) per waveform sample."""
-    if dt <= 0.0:
+    if not math.isfinite(dt) or dt <= 0.0:
         raise ValueError("cardiac monitor dt must be greater than zero")
     substeps = waveform_substeps(dt)
     substep_dt = dt / substeps
-    waves = []
+    waves: list[tuple[float, float, float]] = []
     rhythm = hemo_state.rhythm_type
     base_co = engine.hemo.base_co_l_min
     base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
@@ -354,45 +393,58 @@ def step_cardiac_monitors(
         pacemaker._spike_elapsed_s = 0.0
     co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
     perfusion_co = 0.0 if (compressions or co_gate <= 0.0) else perfusion * co_gate
-    arterial_static = (
-        max(hemo_state.nonpulsatile_map, hemo_state.venous_pressure)
-        if hemo_state.pump_flow > 0.0
-        else hemo_state.venous_pressure
-    )
+    arterial_static = arterial_static_pressure(hemo_state)
     last_sbp = math.nan
     last_dbp = math.nan
     spo2_perfusion = 0.0
 
+    cycle_step = cardiac_cycle.step
+    art_step = art_waveform.step
+    line_advance = art_line.advance
+    ecg_step = ecg_mon.step
+    spo2_step = spo2_mon.step
+    waves_append = waves.append
+    isfinite = math.isfinite
+    hemo_hr = hemo_state.hr
+    hemo_map = hemo_state.map
+    hemo_sv = hemo_state.sv
+    hemo_pp_factor = hemo_state.pulse_pressure_factor
+    hemo_paced_capture = hemo_state.paced_capture
+
     for index in range(substeps):
-        cardiac_sample = cardiac_cycle.step(
+        cardiac_sample = cycle_step(
             substep_dt,
-            hemo_state.hr,
+            hemo_hr,
             rhythm,
             conduction_failure,
-            paced_capture=hemo_state.paced_capture,
+            paced_capture=hemo_paced_capture,
         )
         if defib.waiting_for_r and engine.step_defibrillator(start_time + (index + 1) * substep_dt, cardiac_sample):
             # A shock can change the rhythm partway through a step; physiology follows on the next step.
             hemo_state = engine.hemo.state
             project_hemodynamics(engine, hemo_state)
+            hemo_hr = hemo_state.hr
+            hemo_map = hemo_state.map
+            hemo_sv = hemo_state.sv
+            hemo_pp_factor = hemo_state.pulse_pressure_factor
+            hemo_paced_capture = hemo_state.paced_capture
             new_rhythm = hemo_state.rhythm_type
+            compressions = hemo_state.cpr_weight > 0.0
+            if not compressions:
+                engine.compression_clock.stop()
             perfusion, spo2_delay_scale = _peripheral_perfusion(
                 hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
             )
-            paced_wide = hemo_state.paced_capture and pacemaker.status.wide_qrs
-            pacing_spikes = pacemaker.spike_offsets_s() if hemo_state.paced_capture else ()
+            paced_wide = hemo_paced_capture and pacemaker.status.wide_qrs
+            pacing_spikes = pacemaker.spike_offsets_s() if hemo_paced_capture else ()
             co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
             perfusion_co = 0.0 if (compressions or co_gate <= 0.0) else perfusion * co_gate
-            arterial_static = (
-                max(hemo_state.nonpulsatile_map, hemo_state.venous_pressure)
-                if hemo_state.pump_flow > 0.0
-                else hemo_state.venous_pressure
-            )
+            arterial_static = arterial_static_pressure(hemo_state)
             last_sbp = math.nan
             if new_rhythm != rhythm:
                 rhythm = new_rhythm
                 cardiac_sample = cardiac_cycle.seed(
-                    hemo_state.hr, rhythm, paced_capture=hemo_state.paced_capture,
+                    hemo_hr, rhythm, paced_capture=hemo_paced_capture,
                 )
             if compressions:
                 if hemo_state.cpr_sbp > 0.0 or hemo_state.cpr_dbp > 0.0:
@@ -409,32 +461,44 @@ def step_cardiac_monitors(
         if compressions:
             comp_sample = engine.compression_clock.step(substep_dt, rhythm, rate=cpr_rate)
             if hemo_state.intrinsic_co > 0.0:
-                intrinsic_art = art_waveform.step(
+                beat_map = (
+                    clamp(
+                        max(
+                            (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
+                            hemo_state.nonpulsatile_map,
+                        ),
+                        0.0,
+                        300.0,
+                    )
+                    if hemo_state.pump_flow > 0.0
+                    else hemo_state.intrinsic_map
+                )
+                intrinsic_art = art_step(
                     cardiac_sample,
-                    hemo_state.intrinsic_map,
-                    hemo_state.sv,
+                    beat_map,
+                    hemo_sv,
                     dt=substep_dt,
-                    static_pressure=hemo_state.venous_pressure,
-                    pulse_pressure_factor=hemo_state.pulse_pressure_factor,
+                    static_pressure=arterial_static,
+                    pulse_pressure_factor=hemo_pp_factor,
                 )
                 comp_p = compression_waveform_pressure(comp_sample.phase, compression_sbp, compression_dbp)
                 if compression_mean > intrinsic_art.mean:
                     art_waveform.note_compression_baseline(compression_dbp)
                 art_sbp = (
                     compression_sbp
-                    if not math.isfinite(intrinsic_art.systolic)
+                    if not isfinite(intrinsic_art.systolic)
                     else max(intrinsic_art.systolic, compression_sbp)
                 )
                 art_dbp = (
                     compression_dbp
-                    if not math.isfinite(intrinsic_art.diastolic)
+                    if not isfinite(intrinsic_art.diastolic)
                     else max(intrinsic_art.diastolic, compression_dbp)
                 )
                 arterial_sample = ArterialPressureSample(
-                    pressure=float(max(intrinsic_art.pressure, comp_p)),
-                    systolic=float(art_sbp),
-                    diastolic=float(art_dbp),
-                    mean=float(max(intrinsic_art.mean, compression_mean)),
+                    float(max(intrinsic_art.pressure, comp_p)),
+                    float(art_sbp),
+                    float(art_dbp),
+                    float(max(intrinsic_art.mean, compression_mean)),
                 )
                 pulse_sample = cardiac_sample if intrinsic_art.mean >= compression_mean else comp_sample
             else:
@@ -444,30 +508,30 @@ def step_cardiac_monitors(
                 )
         else:
             pulse_sample = cardiac_sample
-            arterial_sample = art_waveform.step(
+            arterial_sample = art_step(
                 cardiac_sample,
-                hemo_state.map,
-                hemo_state.sv,
+                hemo_map,
+                hemo_sv,
                 dt=substep_dt,
                 static_pressure=arterial_static,
-                pulse_pressure_factor=hemo_state.pulse_pressure_factor,
+                pulse_pressure_factor=hemo_pp_factor,
             )
-        art_line.advance(
+        line_advance(
             substep_dt,
             pulse_sample,
             arterial_sample,
         )
         unpaced_spike = pacemaker.step_unpaced_spike(substep_dt) if check_unpaced_spike else False
-        ecg_voltage = ecg_mon.step(substep_dt, cardiac_sample, st_depression,
-                                   conduction_failure=conduction_failure,
-                                   sodium_block=sodium_block,
-                                   potassium=potassium,
-                                   hyperkalemia_block=hyperk_block,
-                                   magnesium_block=magnesium_block,
-                                   compression_phase=comp_sample.phase if compressions else None,
-                                   paced_wide_qrs=paced_wide,
-                                   pacing_spikes=pacing_spikes,
-                                   unpaced_spike=unpaced_spike)
+        ecg_voltage = ecg_step(substep_dt, cardiac_sample, st_depression,
+                               conduction_failure=conduction_failure,
+                               sodium_block=sodium_block,
+                               potassium=potassium,
+                               hyperkalemia_block=hyperk_block,
+                               magnesium_block=magnesium_block,
+                               compression_phase=comp_sample.phase if compressions else None,
+                               paced_wide_qrs=paced_wide,
+                               pacing_spikes=pacing_spikes,
+                               unpaced_spike=unpaced_spike)
         if perfusion_co > 0.0:
             s_sbp = arterial_sample.systolic
             s_dbp = arterial_sample.diastolic
@@ -477,21 +541,21 @@ def step_cardiac_monitors(
                 pulse_pressure = s_sbp - s_dbp
                 pp_gate = (
                     clamp01((pulse_pressure - MIN_PULSE_PRESSURE_MMHG) / 4.0)
-                    if math.isfinite(pulse_pressure)
+                    if isfinite(pulse_pressure)
                     else 0.0
                 )
                 spo2_perfusion = perfusion_co * pp_gate
         else:
             spo2_perfusion = 0.0
-        pleth, spo2_val = spo2_mon.step(
+        pleth, spo2_val = spo2_step(
             substep_dt,
             pulse_sample,
-            saturation=sao2,
-            perfusion=spo2_perfusion,
+            sao2,
+            spo2_perfusion,
             cpr_artifact=compressions,
             delay_scale=spo2_delay_scale,
         )
-        waves.append((ecg_voltage, pleth, art_line._previous_pressure))
+        waves_append((ecg_voltage, pleth, art_line._previous_pressure))
 
     state = engine.state
     state.spo2_signal_valid = spo2_mon.signal_valid
@@ -546,9 +610,10 @@ def step_monitors(
         sux_t1 = succinylcholine_twitch_fraction(state.succinylcholine_ce) if state.succinylcholine_ce > 0.0 else 1.0
         dant_t1 = dantrolene_twitch_fraction(state.dantrolene_ce) if state.dantrolene_ce > 0.0 else 1.0
         mg_t1 = magnesium_muscle_strength(engine.hemo.effective_magnesium)
+        ce_t1 = engine.tof_pd.ce_t1
         deep_block_ratio = (
-            state.roc_ce / max(1e-6, engine.tof_pd._ec50(state.mac_sevo, state.mac_n2o))
-            if state.roc_ce > 0.0
+            ce_t1 / max(1e-6, engine.tof_pd._t1_ec50(state.mac_sevo, state.mac_n2o))
+            if ce_t1 > 0.0
             else 0.0
         )
         ptc_scale = clamp01(sux_t1 * dant_t1 * mg_t1)
@@ -711,6 +776,7 @@ def _compute_alarm_values(
     vent_pressure_alarm = (
         sealed
         and vent.is_on
+        and vent.settings.mode in VOLUME_TARGETED
         and vent.pressure_limited
         and display_int(vent.monitors.paw_peak) >= min(ppeak_limit, display_int(vent.settings.p_max))
     )
@@ -727,7 +793,7 @@ def _compute_alarm_values(
         "MAP": map_alarm,
         "HR": None if bypass_silence else display_int(state.display_hr),
         "EtCO2": None if bypass_silence else etco2_alarm,
-        "RR": None if bypass_silence else (display_int(state.rr) if not vent.is_on else None),
+        "RR": None if bypass_silence else (display_int(displayed_rr(engine)) if not vent.is_on else None),
         "Temp": display_tenths(state.temp_c),
         "SpO2": None if bypass_silence else (display_int(state.display_spo2) if state.spo2_signal_valid else 0.0),
         "Ppeak": None if bypass_silence else ppeak_alarm,

@@ -197,7 +197,16 @@ class CaseRun:
         cue_events = [event for event in self.scenario.events if event.cue]
         silent_events = [event for event in self.scenario.events if not event.cue]
         if silent_events:
-            awaiting_onset = bool(cue_events) and not self.observations and not self.fired
+            silent_onset = min(event.at for event in silent_events)
+            early_treatment = bool(self.used_actions) or any(
+                o.milestone and o.id in self.achieved_at and self.achieved_at[o.id] >= silent_onset
+                for o in self.scenario.outcomes
+            )
+            awaiting_onset = (
+                bool(cue_events)
+                and not self.observations
+                and (not self.fired or not early_treatment)
+            )
         else:
             awaiting_onset = (
                 bool(cue_events)

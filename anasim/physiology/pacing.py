@@ -226,11 +226,11 @@ class CardiacPacemaker:
         max_block = max(energy_failure, hyperkalemia_block, sodium_block, magnesium_block)
         # Hysteresis prevents step-rate capture chatter near the SILENT_BLOCK threshold
         # when rate-dependent Na+-channel block (e.g., severe bupivacaine LAST) shifts with HR.
-        if cardioplegia_arrest or max_block >= SILENT_BLOCK:
+        if max_block >= SILENT_BLOCK:
             self._silent_latched = True
         elif max_block < SILENT_BLOCK - 0.04:
             self._silent_latched = False
-        electrically_silent = self._silent_latched
+        electrically_silent = cardioplegia_arrest or self._silent_latched
         eff_intrinsic_hr = 0.0 if (
             electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB)
         ) else max(0.0, float(intrinsic_hr))

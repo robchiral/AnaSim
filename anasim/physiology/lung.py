@@ -3,7 +3,7 @@
 import math
 from typing import ClassVar
 
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp, clamp01
 from anasim.patient.patient import Patient
 
 
@@ -86,7 +86,27 @@ class LungAeration:
         self.persistent_clearance_rate = self._obesity_clearance / self.PERSISTENT_CLEARANCE_TAU_S
         self.reference_volume = patient.functional_residual_capacity()
         self.frc = self.reference_volume * recruited
+        # Term pregnancy lowers total respiratory compliance ~16% via chest-wall stiffening
+        # with unchanged static lung compliance (Gee 1967; Marx 1970); obesity adds modest
+        # chest-wall elastance (~1.14-1.18x at BMI 48; Pelosi 1998; Behazin 2010) alongside
+        # low-FRC mass loading. Separating chest-wall elastance and obesity recoil prevents
+        # lower baseline compliance from falsely boosting transpulmonary airway opening at ZEEP.
+        preg_cw_stiff = 1.0 / max(0.5, patient.pregnancy.compliance)
+        bmi_cw_stiff = 1.0 + 0.008 * max(0.0, patient.bmi - 25.0)
+        self.baseline_chest_wall_stiffness = preg_cw_stiff * bmi_cw_stiff
         self.reference_compliance = patient.respiratory_compliance()
+        if patient.bmi > 25.0:
+            bmi_cap = min(patient.bmi, 32.0)
+            bmi_comp_ratio = math.exp(-0.0230 * (bmi_cap - 25.0))
+            if patient.bmi > 32.0:
+                bmi_comp_ratio *= (
+                    (233.3 * math.exp(-0.086 * patient.bmi) + 40.0)
+                    / (233.3 * math.exp(-0.086 * 32.0) + 40.0)
+                )
+            self.distending_recoil_scale = clamp(bmi_comp_ratio * bmi_cw_stiff, 0.35, 1.0)
+        else:
+            self.distending_recoil_scale = 1.0
+        self._lean_elastance_scale = (60.0 / max(25.0, patient.predicted_body_weight())) ** 0.69
         self.opening_midpoint = 31.0 + 0.35 * (patient.bmi - 24.0)
         # Dependent airway closing pressure for gas absorption rises steeply with BMI
         # (Hedenstierna and Edmark 2015), while bulk compliance recruitment uses a
@@ -111,6 +131,7 @@ class LungAeration:
         self.crisis_shunt = 0.0  # Acute crisis shunt (pneumothorax / embolism), 0-0.80
         self.pleural_collapse = 0.0  # Unilateral lung collapse from pneumothorax, 0-0.50
         self.chest_wall_stiffness = 1.0
+        self.chest_wall_elastance_add = 0.0  # Additive Ecw (cmH2O/L at 60 kg PBW), e.g. pneumoperitoneum
         self.pressure_transmission = 1.0
         self.pulmonary_circulation = 1.0  # Pulmonary perfusion fraction (0-1) governing gas absorption
         self.elapsed = 0.0
@@ -290,14 +311,33 @@ class LungAeration:
         return True
 
     @property
-    def static_compliance(self) -> float:
-        """Low-inflation compliance at the current aeration, L/cmH2O."""
+    def _open_compliance(self) -> float:
+        """Baseline respiratory-system compliance before external chest-wall stiffening, L/cmH2O."""
         non_dense = (1.0 - self.flooded) * (1.0 - clamp01(self.pleural_collapse))
         if non_dense <= 0.0:
             return 0.0
         dense_scale = ((self.recruited / self.REFERENCE_RECRUITED) ** 0.45) * non_dense
         low_p_scale = 1.0 - self.small_airway_compliance_weight * (1.0 - self.small_airway_open)
-        return self.reference_compliance * dense_scale * low_p_scale / max(0.2, self.chest_wall_stiffness)
+        return self.reference_compliance * self.baseline_chest_wall_stiffness * dense_scale * low_p_scale
+
+    @property
+    def effective_chest_wall_stiffness(self) -> float:
+        """Total elastance ratio combining baseline, multiplicative, and additive chest-wall elastance."""
+        base_stiff = max(0.2, self.chest_wall_stiffness) * self.baseline_chest_wall_stiffness
+        if self.chest_wall_elastance_add <= 0.0:
+            return base_stiff
+        c_open = self._open_compliance
+        if c_open <= 0.0:
+            return base_stiff
+        return base_stiff + c_open * self.chest_wall_elastance_add * self._lean_elastance_scale
+
+    @property
+    def static_compliance(self) -> float:
+        """Low-inflation compliance at the current aeration, L/cmH2O."""
+        c_open = self._open_compliance
+        if c_open <= 0.0:
+            return 0.0
+        return c_open / self.effective_chest_wall_stiffness
 
     def static_mechanics(self, volume: float) -> tuple[float, float]:
         """Static recoil and tangent compliance at an absolute gas volume (L)."""

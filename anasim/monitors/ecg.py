@@ -160,6 +160,8 @@ class _DriftingOscillator:
         self._omega_dt = 0.0
 
     def step(self, dt: float, rng: np.random.Generator) -> float:
+        if not math.isfinite(dt) or dt <= 0.0:
+            return math.sin(self.phase)
         if dt != self._last_dt:
             self._last_dt = dt
             a = min(1.0, dt / self.tau_s)
@@ -288,41 +290,43 @@ class ECGMonitor:
 
         compression_phase, 0-1 through each chest compression, adds compression artifact.
         """
+        if dt < 0.0 or not math.isfinite(dt):
+            return 0.0
         artifact = 0.0
         shock_spike: float | None = None
-        if self._shock_artifact_s > 0.0:
-            elapsed_shock = 0.25 - self._shock_artifact_s
-            self._shock_artifact_s = max(0.0, self._shock_artifact_s - dt)
-            if elapsed_shock < 0.03:
-                shock_spike = 2.5 if elapsed_shock < 0.015 else -1.8
-            else:
-                artifact += -0.8 * math.exp(-(elapsed_shock - 0.03) / 0.06)
-        if compression_phase is not None:
-            angle = 2.0 * math.pi * compression_phase
-            artifact += _COMPRESSION_ARTIFACT_MV * (math.sin(angle) + 0.3 * math.sin(2.0 * angle + 0.5))
-        if unpaced_spike:
-            artifact += 1.45
+        if self._shock_artifact_s > 0.0 or compression_phase is not None or unpaced_spike:
+            if self._shock_artifact_s > 0.0:
+                elapsed_shock = 0.25 - self._shock_artifact_s
+                self._shock_artifact_s = max(0.0, self._shock_artifact_s - dt)
+                if elapsed_shock < 0.03:
+                    shock_spike = 2.5 if elapsed_shock < 0.015 else -1.8
+                else:
+                    artifact += -0.8 * math.exp(-(elapsed_shock - 0.03) / 0.06)
+            if compression_phase is not None:
+                angle = 2.0 * math.pi * compression_phase
+                artifact += _COMPRESSION_ARTIFACT_MV * (math.sin(angle) + 0.3 * math.sin(2.0 * angle + 0.5))
+            if unpaced_spike:
+                artifact += 1.45
         rhythm_type = cycle.rhythm_type
-        if rhythm_type == RhythmType.ASYSTOLE or (rhythm_type != RhythmType.VFIB and not cycle.organized):
+        if rhythm_type is RhythmType.ASYSTOLE or (rhythm_type is not RhythmType.VFIB and not cycle.organized):
             self._rhythm = None
             return shock_spike if shock_spike is not None else self.rng.random() * 0.02 - 0.01 + artifact
 
-        if rhythm_type == RhythmType.VFIB:
+        if rhythm_type is RhythmType.VFIB:
             self._rhythm = None
             # Coarse VF becomes fine as the myocardium exhausts its energy.
             amplitude = 0.3 * (1.0 - 0.85 * conduction_failure) * (1.0 + 0.35 * self._vf_envelope.step(dt, self.rng))
             val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
             return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
 
-        paced_wide_flag = bool(paced_wide_qrs)
-        pacing_changed = (
-            paced_wide_flag != self._last_paced_wide
+        if cycle.beat_started or rhythm_type is not self._rhythm or (
+            bool(paced_wide_qrs) != self._last_paced_wide
             or (
                 (bool(pacing_spikes) or bool(self._last_pacing_spikes))
                 and tuple(pacing_spikes) != self._last_pacing_spikes
             )
-        )
-        if cycle.beat_started or rhythm_type is not self._rhythm or pacing_changed:
+        ):
+            paced_wide_flag = bool(paced_wide_qrs)
             self._last_paced_wide = paced_wide_flag
             self._last_pacing_spikes = tuple(pacing_spikes) if pacing_spikes else ()
             self._place_beats(
@@ -335,12 +339,13 @@ class ECGMonitor:
 
         val = 0.0
         t = cycle.elapsed_s
+        _exp = math.exp
         for low, high, center, amplitude, neg_half_inv_var in self._waves:
             if low < t < high:
                 offset = t - center
-                val += amplitude * math.exp(neg_half_inv_var * offset * offset)
+                val += amplitude * _exp(neg_half_inv_var * offset * offset)
         if self._spike_times:
-            half_dt = 0.5 * max(dt, 1e-4)
+            half_dt = 0.5 * (dt if dt > 1e-4 else 1e-4)
             t_low = t - half_dt
             t_high = t + half_dt
             for s_center in self._spike_times:
@@ -349,7 +354,7 @@ class ECGMonitor:
         if st_depression_mv > 0.0:
             val -= st_depression_mv * self._st_scale * self._st_profile(t)
 
-        if rhythm_type == RhythmType.AFIB:
+        if rhythm_type is RhythmType.AFIB:
             f_amplitude = 0.05 * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
             val += f_amplitude * self._f_wave.step(dt, self.rng)
 

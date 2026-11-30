@@ -235,7 +235,7 @@ def _configure_controlled_ventilation(engine: SimulationEngine, targets: Startup
     target_va = (
         resp.co2_constant * resp.vco2 * metabolic_factor
         / max(10.0, target_paco2)
-        / (1.0 - resp.copd_alveolar_deadspace)
+        / ((1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace))
     )
     # Body mass raises CO2 production without enlarging the lungs, so VT stops
     # at 8 mL/kg predicted body weight (tapering to 6 mL/kg PBW in severe obesity
@@ -338,6 +338,7 @@ def _seed_steady_state_subsystems(
         1.0,
         engine.vent.settings.peep,
         fin2=engine.circuit.composition.fin2,
+        shunt_fraction=engine.aeration.shunt_fraction,
     )
     # Tissue CO2 belongs to the same maintenance history as the seeded drugs.
     engine.resp.equilibrate_blood_gases(
@@ -434,6 +435,7 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
         settings.rr
         * max(0.0, settings.tv / 1000.0 - engine.resp.vd_deadspace)
         * (1.0 - engine.resp.copd_alveolar_deadspace)
+        * (1.0 - engine.resp.ppv_alveolar_deadspace)
         * engine.airway_status.ventilation_efficiency
     )
     pk._temp_c = float(engine.patient.baseline_temp)
@@ -469,18 +471,31 @@ def _run_hidden_settle(
         p = engine.patient
         nominal_patient = Patient(age=p.age, weight=p.weight, height=p.height, sex=p.sex)
     nominal_bv_l = nominal_patient.estimate_blood_volume() / 1000.0
-    steps = max(1, int(profile.settle_seconds / profile.settle_dt_seconds))
     # Capnograph and EtCO2 readout latch within ~2-3 breaths (~15 s), so only
-    # collect 100 Hz airway samples during the final settle window.
-    capno_start = max(0, steps - math.ceil(15.0 / profile.settle_dt_seconds))
-    for step_idx in range(steps):
-        collect_capno = step_idx >= capno_start
-        runtime_core.update_shivering(engine, profile.settle_dt_seconds)
+    # collect 100 Hz airway samples during the final settle window (at profile.settle_dt_seconds).
+    # Earlier quiet settle seconds can use 2 s outer steps to cut per-step overhead.
+    total_s = max(profile.settle_dt_seconds, profile.settle_seconds)
+    capno_window_s = min(total_s, 15.0)
+    pre_s = max(0.0, total_s - capno_window_s)
+    step_plan: list[tuple[float, bool]] = []
+    coarse_dt = max(profile.settle_dt_seconds, 2.0)
+    rem = pre_s
+    while rem > 1e-9:
+        dt_step = min(coarse_dt, rem)
+        step_plan.append((dt_step, False))
+        rem -= dt_step
+    capno_steps = max(1, round(capno_window_s / profile.settle_dt_seconds))
+    capno_dt = capno_window_s / capno_steps
+    for _ in range(capno_steps):
+        step_plan.append((capno_dt, True))
+    for step_dt, collect_capno in step_plan:
+        runtime_core.update_shivering(engine, step_dt)
         thermal = engine.thermal
         thermal.depth_index, thermal.metabolic_factor = thermal.depth_and_metabolism(
             engine.patient.baseline_temp,
             projection_core.thermal_hypnotic_ce(engine),
             projection_core.thermal_mac(engine),
+            shiver_level=thermal.shiver_level,
         )
         runtime_core.update_pk_covariates(engine, engine.state.co)
         if nom_pk:
@@ -493,7 +508,7 @@ def _run_hidden_settle(
                     blood_volume_l=nominal_bv_l,
                 )
         if engine.config.tci_enabled:
-            runtime_core.step_tci(engine, profile.settle_dt_seconds)
+            runtime_core.step_tci(engine, step_dt)
         else:
             for key, target_ce in (("propofol", targets.prop_ce), ("remi", targets.remi_ce)):
                 if target_ce > 0.0:
@@ -501,23 +516,23 @@ def _run_hidden_settle(
                     rate = _maintenance_rate(ref_model, target_ce)
                     engine.infusion_rates[key] = rate
                     if ref_model is not engine.pk[key]:
-                        ref_model.step(profile.settle_dt_seconds, rate)
-        fi_sevo, fi_n2o = runtime_core.step_machine(engine, profile.settle_dt_seconds)
-        runtime_core.step_pk(engine, profile.settle_dt_seconds, fi_sevo, fi_n2o, engine.state.co)
+                        ref_model.step(step_dt, rate)
+        fi_sevo, fi_n2o = runtime_core.step_machine(engine, step_dt)
+        runtime_core.step_pk(engine, step_dt, fi_sevo, fi_n2o, engine.state.co)
         engine._tol_current = projection_core.stimulus_tolerance(engine)
         spec = engine.disturbances.spec
         stimulus = (
             DisturbanceEffects()
             if spec is None or spec.finite
-            else runtime_core.stimulus_effects(engine, profile.settle_dt_seconds)
+            else runtime_core.stimulus_effects(engine, step_dt)
         )
         physiology = runtime_core.step_physiology(
-            engine, profile.settle_dt_seconds, stimulus, collect_samples=collect_capno,
+            engine, step_dt, stimulus, collect_samples=collect_capno,
         )
         projection_core.project_runtime_physiology(engine, physiology)
         hemo_state = physiology.hemo_state
         engine.cerebral.step(
-            profile.settle_dt_seconds,
+            step_dt,
             hemo_state.perfusion_map,
             engine.state.hb_g_dl,
             engine.state.sao2,
@@ -531,9 +546,9 @@ def _run_hidden_settle(
         )
         if collect_capno:
             engine.state.capno_co2 = float(
-                monitor_core.compute_capno_value(engine, physiology.resp_state, profile.settle_dt_seconds)[-1]
+                monitor_core.compute_capno_value(engine, physiology.resp_state, step_dt)[-1]
             )
-        engine.state.time += profile.settle_dt_seconds
+        engine.state.time += step_dt
 
     projection_core.seed_arterial_monitors(
         engine, engine.hemo.state, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
@@ -551,6 +566,9 @@ def _run_hidden_settle(
     engine.state.temp_c = engine.patient.baseline_temp
     # Redistribution belongs to the maintenance history, not the visible start.
     engine.thermal.settle_at_depth()
+    engine.state.shivering = float(engine.thermal.shiver_level)
+    engine.hemo._shiver_level = float(engine.thermal.shiver_level)
+    engine.hemo.invalidate_state_cache()
     engine.glucose.reset_to_baseline(engine.hemo.fluids)
     engine.lactate.reset(delivered_mmol=engine.hemo.fluids.infused_l_lactate_mmol)
     engine.state.glucose = float(engine.glucose.arterial_glucose_mg_dl)

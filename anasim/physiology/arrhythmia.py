@@ -119,7 +119,8 @@ class ArrhythmiaModel:
              hypothermia: float = 0.0, energy_reserve: float = 1.0,
              compressions: bool = False, hr: float | None = None,
              beta_block: float = 0.0, toxic_stress: float = 0.0,
-             last_block: float = 0.0) -> RhythmType:
+             last_block: float = 0.0,
+             coronary_perfusion: float | None = None) -> RhythmType:
         if not math.isfinite(dt) or dt <= 0.0:
             return rhythm
         if rhythm != self._rhythm:
@@ -158,6 +159,7 @@ class ArrhythmiaModel:
             if self._post_shock_stress > 0.0 and stress > 0.0 and viable > 0.0
             else 0.0
         )
+        drug_delivery = clamp01(coronary_perfusion) if coronary_perfusion is not None else (1.0 if perfusing else 0.0)
         if rhythm == RhythmType.ASYSTOLE:
             pacemaker = clamp01(1.0 - 1.15 * energy_failure) * (1.0 - 0.90 * hypotherm) * (1.0 - 0.90 * hyperk)
             if energy_reserve <= 0.0 and not compressions:
@@ -169,36 +171,34 @@ class ArrhythmiaModel:
                       ("escape", pacemaker / POST_SHOCK_ASYSTOLE_TAU_S, escape_target))
         elif rhythm == RhythmType.VTACH:
             degeneration = VT_DEGENERATION_RATE * max(substrate, hyperk, hypotherm)
-            # Drugs convert perfusing VT smoothly attenuated as potassium rises; the stronger drug effect applies.
+            # Drugs convert VT proportionally to coronary drug delivery, attenuated as potassium rises.
             conversion = (
                 max(lido * LIDOCAINE_VT_CONVERSION_RATE, amio * AMIODARONE_VT_CONVERSION_RATE)
                 * hyperk_conv_keep
-                if perfusing and hyperk_conv_keep > 0.0 else 0.0
+                * drug_delivery
+                if drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0
             )
             events = (("degeneration", degeneration, RhythmType.VFIB),
                       ("conversion", conversion, RhythmType.SINUS))
         else:
-            # Without the heart's own output, as in PEA, ischemia leads to asystole;
-            # severe hyperkalemia, deep hypothermia, or ATP-replete local anesthetic toxicity
-            # can still precipitate VT/VF in viable myocardium (continuous across perfusion loss).
+            # Without coronary perfusion (PEA, arrest, or aortic cross-clamp), ischemia
+            # progresses toward silence while severe hyperkalemia, hypothermia, or ATP-replete
+            # local anesthetic toxicity can still precipitate VT/VF in viable myocardium.
             toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
             toxic_onset = (1.0 / 240.0) * toxic_substrate
             electrolyte_thermal_onset = (
                 HYPERK_ONSET_RATE * hyperk**2 + HYPOTHERMIC_ONSET_RATE * hypotherm**2
-            ) * (1.0 if perfusing else viable)
-            onset = (
-                max(ISCHEMIC_ONSET_RATE * substrate, toxic_onset) + electrolyte_thermal_onset
-            ) if perfusing else (
-                toxic_onset + electrolyte_thermal_onset
-            )
+            ) * (drug_delivery + (1.0 - drug_delivery) * viable)
+            onset = max(ISCHEMIC_ONSET_RATE * substrate * drug_delivery, toxic_onset) + electrolyte_thermal_onset
             af_conversion = (
-                amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep
-                if rhythm == RhythmType.AFIB and perfusing and hyperk_conv_keep > 0.0 else 0.0
+                amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep * drug_delivery
+                if rhythm == RhythmType.AFIB and drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0
             )
             svt_conversion = (
                 max(clamp01(beta_block) * BETA_BLOCK_SVT_CONVERSION_RATE, amio * AMIODARONE_SVT_CONVERSION_RATE)
                 * hyperk_conv_keep
-                if rhythm == RhythmType.SVT and perfusing and hyperk_conv_keep > 0.0 else 0.0
+                * drug_delivery
+                if rhythm == RhythmType.SVT and drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0
             )
             events = (
                 ("recurrence", recurrence, RhythmType.VFIB),

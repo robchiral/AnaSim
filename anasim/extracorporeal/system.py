@@ -195,6 +195,7 @@ class ExtracorporealSystem:
         lv_vent_l_min: float = 0.0,
         sweep_fco2: float = 0.0,
         venous_clamp_open: float = 1.0,
+        core_temp_c: float = 37.0,
     ) -> tuple[bool, float]:
         (
             mem, area, prime, art_fr, ven_fr, q_flow, sweep, fio2, water_c, sevo, lv_v, fco2, v_clamp,
@@ -242,7 +243,7 @@ class ExtracorporealSystem:
             self._last_pass = None
             self.oxygenator._vv_warm_start = None
             self.sequestration.reset()
-            self.cardioplegia.reset()
+            self.cardioplegia.reset(core_temp_c=core_temp_c)
             self.state.arterial_line_pressure_mmhg = 0.0
             self.state.arterial_line_high_alarm = False
             self._sync_cardioplegia_state()
@@ -286,8 +287,9 @@ class ExtracorporealSystem:
             def_ven = 28 if cann is CannulationType.CENTRAL else 24
         elif mode == "cpb":
             self._parse_bg_strategy(blood_gas_strategy)
-            bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, self.config.cpb_reservoir_max_ml, unit="mL")
-            def_prime, max_prime = self.config.cpb_prime_volume_ml, 3000.0
+            max_cpb_vol = min(3000.0, self.config.cpb_reservoir_max_ml)
+            bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, max_cpb_vol, unit="mL")
+            def_prime, max_prime = self.config.cpb_prime_volume_ml, max_cpb_vol
             def_art, def_ven = DEFAULT_ARTERIAL_CANNULA_FR, DEFAULT_VENOUS_CANNULA_FR
         else:
             raise ValueError(f"Unknown extracorporeal mode: {mode!r}")
@@ -423,13 +425,15 @@ class ExtracorporealSystem:
         bypass_alarm_mode: bool = True,
         arterial_cannula_fr: int | None = None,
         venous_cannula_fr: int | None = None,
+        core_temp_c: float = 37.0,
     ) -> float:
         """Initiate cardiopulmonary bypass with open venous reservoir.
 
         Returns the prime volume (mL) mixed into the patient+circuit pool on initiation.
         """
         strategy = self._parse_bg_strategy(blood_gas_strategy)
-        res_init = bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, self.config.cpb_reservoir_max_ml, unit="mL")
+        max_cpb_vol = min(3000.0, self.config.cpb_reservoir_max_ml)
+        res_init = bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, max_cpb_vol, unit="mL")
         fresh, prime = self._begin_session(
             ExtracorporealMode.CPB,
             cannulation=CannulationType.CENTRAL,
@@ -437,7 +441,7 @@ class ExtracorporealSystem:
             membrane_area_m2=membrane_area_m2,
             prime_volume_ml=prime_volume_ml,
             default_prime_ml=self.config.cpb_prime_volume_ml,
-            max_prime_ml=3000.0,
+            max_prime_ml=max_cpb_vol,
             blood_flow_l_min=blood_flow_l_min,
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
@@ -449,6 +453,7 @@ class ExtracorporealSystem:
             lv_vent_l_min=lv_vent_l_min,
             sweep_fco2=sweep_fco2,
             venous_clamp_open=venous_clamp_open,
+            core_temp_c=core_temp_c,
         )
         st = self.state
         st.blood_gas_strategy = strategy
@@ -639,18 +644,13 @@ class ExtracorporealSystem:
         st = self.state
         st.cardioplegia_protocol = cpg.protocol
         st.cardioplegia_route = cpg.route
-        st.cardioplegia_phase = cpg.phase
         actually_infusing = cpg.active_infusion and not cpg.infusion_stalled
         st.cardioplegia_active_infusion = actually_infusing
         st.cardioplegia_remaining_ml = cpg.remaining_ml
-        st.cardioplegia_flow_ml_min = cpg.flow_ml_min if actually_infusing else 0.0
-        st.cardioplegia_total_ml = cpg.total_volume_ml
         st.cardioplegia_crystalloid_ml = cpg.total_crystalloid_ml
-        st.cardioplegia_dose_count = cpg.dose_count
         st.cardioplegia_protection = cpg.protection
         st.cardioplegia_redose_due_s = cpg.redose_due_s
         st.cardioplegia_breakthrough = cpg.breakthrough
-        st.cardioplegia_delivery_pressure_mmhg = cpg.last_delivery_pressure_mmhg
         st.coronary_sinus_pressure_mmhg = cpg.last_cs_pressure_mmhg
         st.coronary_sinus_high_alarm = cpg.last_cs_pressure_mmhg > CORONARY_SINUS_HIGH_MMHG
         st.myocardial_temp_c = cpg.myocardial_temp_c
@@ -665,9 +665,10 @@ class ExtracorporealSystem:
             self.cardioplegia.stop_infusion()
             self.cardioplegia.manual_arrest_hold = False
             self.cardioplegia.breakthrough = False
-            self.cardioplegia.doses_this_clamp = 0
-            self.cardioplegia.had_antegrade_this_clamp = False
-            self.cardioplegia.had_retrograde_this_clamp = False
+            if self.cardioplegia.protection < 0.05:
+                self.cardioplegia.doses_this_clamp = 0
+                self.cardioplegia.had_antegrade_this_clamp = False
+                self.cardioplegia.had_retrograde_this_clamp = False
             self._sync_cardioplegia_state()
 
     def set_cardioplegia_arrest(self, arrested: bool) -> None:
@@ -688,6 +689,8 @@ class ExtracorporealSystem:
         volume_ml: float | None = None,
         flow_ml_min: float | None = None,
         temp_c: float | None = None,
+        viscosity_ratio: float = 1.0,
+        coronary_flow_reserve: float = 3.5,
     ):
         """Start an antegrade or retrograde Buckberg or del Nido cardioplegia dose."""
         if not self.is_cpb:
@@ -699,6 +702,8 @@ class ExtracorporealSystem:
             volume_ml=volume_ml,
             flow_ml_min=flow_ml_min,
             temp_c=temp_c,
+            viscosity_ratio=viscosity_ratio,
+            coronary_flow_reserve=coronary_flow_reserve,
         )
         if not self.state.aortic_cross_clamp:
             self.state.aortic_cross_clamp = True
@@ -756,19 +761,51 @@ class ExtracorporealSystem:
             raise ValueError("Bypass alarm mode requires active VA ECMO or CPB")
         self.state.bypass_alarm_mode = enabled
 
-    def compute_heat_exchanger_watts(self, core_temp_c: float) -> float:
+    def compute_heat_exchanger_watts(
+        self,
+        core_temp_c: float,
+        *,
+        blood_flow_override_l_min: float | None = None,
+    ) -> float:
         """Sensible heat rate (W) delivered to blood by the circuit heater-cooler.
 
         Applies a <=10 °C water-to-blood clinical perfusion safety ceiling. On VV ECMO,
         only effective non-recirculated blood flow exchanges heat with systemic circulation.
         """
         st = self.state
-        eff_flow = st.effective_blood_flow_l_min if self.is_vv else st.blood_flow_l_min
+        if blood_flow_override_l_min is not None:
+            eff_flow = max(0.0, float(blood_flow_override_l_min))
+        else:
+            eff_flow = st.effective_blood_flow_l_min if self.is_vv else st.blood_flow_l_min
         if not self.is_active or not st.heater_cooler_on or eff_flow <= 1e-6:
             return 0.0
         # Water bath approaches target within safe gradient of core blood temperature.
         delta_t = clamp(st.water_target_c - core_temp_c, -self.config.hx_max_gradient_c, self.config.hx_max_gradient_c)
         return (eff_flow / 60.0) * _BLOOD_HEAT_CAP_J_PER_L_C * self.config.hx_effectiveness * delta_t
+
+    def estimate_cpb_venous_drainage(
+        self,
+        patient_stressed_vol_ml: float,
+        patient_mcfp_mmhg: float,
+        patient_blood_volume_ml: float,
+        min_patient_blood_volume_ml: float,
+    ) -> float:
+        """Instantaneous passive CPB gravity/VAVD venous drainage rate (L/min) for paused sync."""
+        st = self.state
+        cfg = self.config
+        if not self.is_cpb:
+            return 0.0
+        avail_patient_ml = max(0.0, patient_blood_volume_ml - min_patient_blood_volume_ml)
+        if avail_patient_ml <= 1e-6 or st.venous_clamp_open <= 0.0:
+            return 0.0
+        stressed = max(0.0, patient_stressed_vol_ml)
+        fill_gate = clamp01(stressed / 250.0)
+        driving_head = max(0.0, max(0.0, patient_mcfp_mmhg) + cfg.cpb_drain_siphon_mmhg * fill_gate)
+        drain_cond = cfg.cpb_drain_conductance_l_min_mmhg * venous_drainage_cannula_scale(st.venous_cannula_fr)
+        drain_l_min = min(drain_cond * st.venous_clamp_open * driving_head * fill_gate, 8.0)
+        if st.reservoir_volume_ml >= cfg.cpb_reservoir_max_ml - 1e-6:
+            return min(drain_l_min, max(0.0, st.blood_flow_l_min))
+        return drain_l_min
 
     def compute_cpb_reservoir_step(
         self,
@@ -788,7 +825,7 @@ class ExtracorporealSystem:
         """
         st = self.state
         cfg = self.config
-        if not self.is_cpb or dt <= 0.0:
+        if not self.is_cpb or not math.isfinite(dt) or dt <= 0.0:
             return 0.0, st.blood_flow_l_min if self.is_active else 0.0
 
         n_sub = max(1, math.ceil(dt / 0.25))
@@ -831,11 +868,12 @@ class ExtracorporealSystem:
             net_to_res_ml = (drain_l_min - actual_pump) * 1000.0 * (sub_dt / 60.0)
             next_res = clamp(res_ml + net_to_res_ml, 0.0, cfg.cpb_reservoir_max_ml)
             delta_res = next_res - res_ml
+            realized_drain_l_min = max(0.0, actual_pump + delta_res / 1000.0 * (60.0 / sub_dt))
             res_ml = next_res
             pat_bv -= delta_res
             stressed = max(0.0, stressed - delta_res)
             pump_sum += actual_pump
-            drain_last = drain_l_min
+            drain_last = realized_drain_l_min
             pump_last = actual_pump
 
         st.reservoir_volume_ml = res_ml
@@ -860,15 +898,17 @@ class ExtracorporealSystem:
         po2_v_guess: float = 40.0,
         dpg_fraction: float = 1.0,
         methb_fraction: float = 0.0,
+        blood_flow_override_l_min: float | None = None,
     ) -> OxygenatorPassResult | None:
         """Advance oxygenator gas transfer and update telemetry."""
         st = self.state
         if not self.is_active:
             self._last_pass = None
             return None
+        q_flow = st.blood_flow_l_min if blood_flow_override_l_min is None else max(0.0, float(blood_flow_override_l_min))
         if self.is_vv:
             result, recirc = self.oxygenator.solve_vv_exchange(
-                st.blood_flow_l_min,
+                q_flow,
                 native_co_l_min,
                 st.sweep_gas_l_min,
                 st.sweep_fio2,
@@ -891,7 +931,7 @@ class ExtracorporealSystem:
             st.effective_blood_flow_l_min = st.blood_flow_l_min * (1.0 - recirc)
         else:
             result = self.oxygenator.solve_pass(
-                st.blood_flow_l_min,
+                q_flow,
                 st.sweep_gas_l_min,
                 st.sweep_fio2,
                 venous_co2_mmol_l,

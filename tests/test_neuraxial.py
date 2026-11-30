@@ -1,5 +1,7 @@
 """Quantitative physiology tests for general neuraxial anesthesia and high/total spinal block."""
 
+import copy
+
 import pytest
 
 from anasim.core.runtime import stimulus_effects
@@ -19,9 +21,9 @@ def test_spinal_age_spread_and_hemodynamics_veering_1988_rooke_1997(engine_facto
     young.give_spinal("bupivacaine", 15.0, "hyperbaric")
     old.give_spinal("bupivacaine", 15.0, "hyperbaric")
     very_old.give_spinal("bupivacaine", 15.0, "hyperbaric")
-    advance_time(young, 720.0, dt=1.0)
-    advance_time(old, 720.0, dt=1.0)
-    advance_time(very_old, 720.0, dt=1.0)
+    advance_time(young, 720.0, dt=2.0, monitors=False)
+    advance_time(old, 720.0, dt=2.0, monitors=False)
+    advance_time(very_old, 720.0, dt=2.0, monitors=False)
 
     # Elderly spread ~2+ segments higher (Veering 1988) and drop SVR/MAP more steeply than young (Rooke 1997).
     assert old.neuraxial.sensory_level > young.neuraxial.sensory_level + 1.5
@@ -54,16 +56,16 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     adding 1:200,000 epinephrine raises CO and HR while lowering SVR (Ward 1965); bolus and continuous
     infusion block surgical nociception and reflect bupivacaine vs lidocaine infusion potency."""
     spinal = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=33)
-    plain = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=33)
-    epi = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=33)
+    plain = copy.deepcopy(spinal)
+    epi = copy.deepcopy(spinal)
     co0, svr0, hr0 = epi.state.co, epi.state.svr, epi.state.hr
 
     spinal.give_spinal("bupivacaine", 15.0, "hyperbaric")
     plain.give_epidural_bolus("bupivacaine", 15.0, 0.5, with_epinephrine=False)
     epi.give_epidural_bolus("bupivacaine", 15.0, 0.5, with_epinephrine=True)
-    advance_time(spinal, 840.0, dt=1.0)
-    advance_time(plain, 840.0, dt=1.0)
-    advance_time(epi, 840.0, dt=1.0)
+    advance_time(spinal, 840.0, dt=2.0, monitors=False)
+    advance_time(plain, 840.0, dt=2.0, monitors=False)
+    advance_time(epi, 840.0, dt=2.0, monitors=False)
 
     assert plain.neuraxial.sensory_level - plain.neuraxial.motor_level == pytest.approx(4.6, abs=0.2)
     assert plain.state.map > spinal.state.map + 3.0  # Gentler plain epidural hypotension than spinal (Ward 1965)
@@ -77,27 +79,25 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     unblocked = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, age=40, surgical_site="lower_abdominal",
     )
-    blocked = engine_factory(
-        config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, age=40, surgical_site="lower_abdominal",
-    )
+    blocked = copy.deepcopy(unblocked)
     blocked.give_epidural_bolus("bupivacaine", 15.0, 0.5)
     blocked.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
-    advance_time(unblocked, 600.0, dt=1.0)
-    advance_time(blocked, 600.0, dt=1.0)
+    advance_time(unblocked, 600.0, dt=2.0, monitors=False)
+    advance_time(blocked, 600.0, dt=2.0, monitors=False)
     m_u0, m_b0 = unblocked.state.map, blocked.state.map
     unblocked.start_disturbance("stim_sustained_surgery")
     blocked.start_disturbance("stim_sustained_surgery")
-    advance_time(unblocked, 90.0, dt=1.0)
-    advance_time(blocked, 90.0, dt=1.0)
+    advance_time(unblocked, 90.0, dt=1.0, monitors=False)
+    advance_time(blocked, 90.0, dt=1.0, monitors=False)
     assert (blocked.state.map - m_b0) < (unblocked.state.map - m_u0) - 5.0
 
     # Lidocaine epidural infusion is less potent than bupivacaine at matched concentration.
     bupi_inf = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40)
-    lido_inf = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40)
+    lido_inf = copy.deepcopy(bupi_inf)
     bupi_inf.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
     lido_inf.set_epidural_infusion(10.0, drug="lidocaine", concentration_pct=0.125)
-    advance_time(bupi_inf, 1200.0, dt=2.0)
-    advance_time(lido_inf, 1200.0, dt=2.0)
+    advance_time(bupi_inf, 1200.0, dt=2.0, monitors=False)
+    advance_time(lido_inf, 1200.0, dt=2.0, monitors=False)
     assert bupi_inf.neuraxial.sensory_level > lido_inf.neuraxial.sensory_level + 2.0
 
 
@@ -109,7 +109,7 @@ def test_high_and_total_spinal_apnea_loc_bezold_jarisch_and_resuscitation(engine
     # High thoracic spinal spares the diaphragm (Freund 1967: no apnea).
     thoracic = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40)
     thoracic.give_spinal("bupivacaine", 18.0)
-    advance_time(thoracic, 600.0, dt=1.0)
+    advance_time(thoracic, 600.0, dt=2.0, monitors=False)
     assert thoracic.neuraxial.sensory_level >= 18.5
     assert not thoracic.state.apnea and thoracic.state.vt > 250.0
 
@@ -119,7 +119,7 @@ def test_high_and_total_spinal_apnea_loc_bezold_jarisch_and_resuscitation(engine
         age=31, weight=78, height=166, sex="female", gestational_age_weeks=39.0,
     )
     hs.trigger_high_spinal()
-    advance_time(hs, 220.0, dt=0.5)
+    advance_time(hs, 220.0, dt=1.0, monitors=False)
     assert hs.neuraxial.sensory_level >= 28.0
     assert hs.state.apnea is True
     assert hs.state.loc >= 0.85
@@ -140,7 +140,7 @@ def test_high_and_total_spinal_apnea_loc_bezold_jarisch_and_resuscitation(engine
     hs.give_drug_bolus("atropine", 1.0)
     hs.give_drug_bolus("ephedrine", 25.0)
     hs.set_drug_rate("nore", 10.0)
-    advance_time(hs, 120.0, dt=0.5)
+    advance_time(hs, 120.0, dt=1.0, monitors=False)
     assert hs.state.hr > hr_nadir + 15.0
     assert hs.state.map > map_nadir + 25.0 and hs.state.map >= 65.0
     assert hs.state.sao2 >= 96.0
@@ -157,7 +157,7 @@ def test_neuraxial_step_size_invariance(engine_factory, advance_time):
                 e.trigger_high_spinal()
             else:
                 e.give_spinal("bupivacaine", 15.0)
-            advance_time(e, 180.0, dt=dt)
+            advance_time(e, 180.0, dt=dt, monitors=False)
             if high:
                 assert e.event_active("high_spinal")
                 assert e.neuraxial.last_mode == "high_spinal"
@@ -183,17 +183,17 @@ def test_epidural_infusion_ramps_smoothly_and_densifies_block(engine_factory, ad
     inf.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
     inf.step(1.0)
     assert inf.neuraxial.sensory_level < 0.02
-    advance_time(inf, 1200.0, dt=2.0)
+    advance_time(inf, 1200.0, dt=2.0, monitors=False)
     assert inf.neuraxial.sensory_level > 4.0
 
     up = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=35)
     up.place_epidural(True)
     up.give_epidural_bolus("bupivacaine", 15.0, 0.1)
-    advance_time(up, 300.0, dt=1.0)
+    advance_time(up, 300.0, dt=2.0, monitors=False)
     d_dilute = up.neuraxial.density
     bromage_dilute = up.state.neuraxial_bromage
     up.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.5)
-    advance_time(up, 1800.0, dt=2.0)
+    advance_time(up, 1800.0, dt=2.0, monitors=False)
     assert up.neuraxial.density > d_dilute + 0.05
     assert up.state.neuraxial_bromage >= bromage_dilute
 
@@ -202,26 +202,26 @@ def test_repeated_neuraxial_boluses_accumulate_and_microdose_ramps_smoothly(engi
     """Repeated spinal and epidural boluses accumulate rather than saturating at max(), and
     a sub-clinical spinal micro-dose ramps smoothly below 6 dermatomes."""
     sp_one = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40)
-    sp_two = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40)
+    sp_two = copy.deepcopy(sp_one)
     sp_one.give_spinal("bupivacaine", 12.5)
     sp_two.give_spinal("bupivacaine", 12.5)
     sp_two.give_spinal("bupivacaine", 12.5)
-    advance_time(sp_one, 300.0, dt=1.0)
-    advance_time(sp_two, 300.0, dt=1.0)
+    advance_time(sp_one, 300.0, dt=2.0, monitors=False)
+    advance_time(sp_two, 300.0, dt=2.0, monitors=False)
     assert sp_two.neuraxial.sensory_level > sp_one.neuraxial.sensory_level + 2.0
 
     ep_one = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40)
-    ep_two = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40)
+    ep_two = copy.deepcopy(ep_one)
     ep_one.give_epidural_bolus("bupivacaine", 10.0, 0.5)
     ep_two.give_epidural_bolus("bupivacaine", 10.0, 0.5)
     ep_two.give_epidural_bolus("bupivacaine", 10.0, 0.5)
-    advance_time(ep_one, 400.0, dt=1.0)
-    advance_time(ep_two, 400.0, dt=1.0)
+    advance_time(ep_one, 400.0, dt=2.0, monitors=False)
+    advance_time(ep_two, 400.0, dt=2.0, monitors=False)
     assert ep_two.neuraxial.sensory_level > ep_one.neuraxial.sensory_level + 2.0
 
     micro = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     micro.give_spinal(drug="bupivacaine", dose_mg=1.0, baricity="isobaric")
-    advance_time(micro, 300.0, dt=1.0)
+    advance_time(micro, 300.0, dt=2.0, monitors=False)
     assert 0.0 < micro.neuraxial.sensory_level < 6.0
 
 
@@ -230,7 +230,7 @@ def test_unflagged_spinal_overdose_and_small_accidental_intrathecal_threshold(en
     whereas small accidental intrathecal doses (<15 mg bupi equivalent) do not flag high_spinal."""
     od = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40)
     od.give_spinal("bupivacaine", 50.0)
-    advance_time(od, 240.0, dt=1.0)
+    advance_time(od, 240.0, dt=2.0, monitors=False)
     assert od.state.apnea is True
     assert od.neuraxial.unconsciousness >= 0.85
 
@@ -250,7 +250,7 @@ def test_neuraxial_block_spares_laryngoscopy_stimulus_and_stop_clears_depots(eng
     air.state.time += 40.0
     eff_unblocked = stimulus_effects(air, 0.5)
     air.give_spinal("bupivacaine", 15.0)
-    advance_time(air, 400.0, dt=1.0)
+    advance_time(air, 400.0, dt=2.0, monitors=False)
     air.start_disturbance("stim_intubation_pulse")
     air.state.time += 40.0
     eff_blocked = stimulus_effects(air, 0.5)
@@ -262,7 +262,7 @@ def test_neuraxial_block_spares_laryngoscopy_stimulus_and_stop_clears_depots(eng
     eng.give_epidural_bolus(drug="ropivacaine", volume_ml=10.0, concentration_pct=0.5)
     eng.give_epidural_bolus(drug="lidocaine", volume_ml=10.0, concentration_pct=2.0)
     eng.stop_neuraxial()
-    advance_time(eng, 300.0, dt=2.0)
+    advance_time(eng, 300.0, dt=2.0, monitors=False)
     assert not eng.neuraxial.active
     assert eng.state.bupivacaine_ce == 0.0
     assert eng.state.ropivacaine_ce == 0.0

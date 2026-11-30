@@ -15,6 +15,12 @@ PREDICTION_GRID_S = 1.0
 def _discretize_augmented(A: np.ndarray, B: np.ndarray, dt: float) -> np.ndarray:
     """Exact zero-order-hold augmented transition matrix of dx/dt = A x + B u."""
     n = A.shape[0]
+    if n == 1:
+        a = float(A[0, 0]) * dt
+        b = float(B[0, 0])
+        ea = math.exp(a)
+        b_term = (math.expm1(a) / a * dt if abs(a) > 1e-12 else dt) * b
+        return np.array([[ea, b_term], [0.0, 1.0]], dtype=float)
     augmented = np.zeros((n + 1, n + 1))
     augmented[:n, :n] = A
     augmented[:n, n:] = B
@@ -47,13 +53,14 @@ def _mat_pow(mat: np.ndarray, power: int) -> np.ndarray:
 
 def _observable_indices(A: np.ndarray, seeds: tuple[int, ...]) -> list[int]:
     """Return sorted state indices that can influence any seed state under dx/dt = A x."""
-    n = A.shape[0]
+    rows = A.tolist()
+    n = len(rows)
     seen = set(seeds)
     stack = list(seen)
     while stack:
-        row = stack.pop()
+        row_vals = rows[stack.pop()]
         for col in range(n):
-            if col not in seen and A[row, col] != 0.0:
+            if col not in seen and row_vals[col] != 0.0:
                 seen.add(col)
                 stack.append(col)
     return sorted(seen)
@@ -136,8 +143,15 @@ class TCIController:
         self.n_state = A.shape[0]
         self.target_id = 0 if self.target_compartment == "plasma" else self.n_state - 1
         obs = _observable_indices(A, (0, self.target_id))
-        reduced = len(obs) < self.n_state
-        if reduced:
+        m = len(obs)
+        reduced = m < self.n_state
+        contiguous = reduced and obs == list(range(m))
+        if contiguous:
+            A_sub = A[:m, :m]
+            B_sub = B[:m, :]
+            sub_c1 = 0
+            sub_target = self.target_id
+        elif reduced:
             A_sub = A[np.ix_(obs, obs)]
             B_sub = B[obs, :]
             sub_c1 = obs.index(0)
@@ -147,7 +161,6 @@ class TCIController:
             B_sub = B
             sub_c1 = 0
             sub_target = self.target_id
-        m = A_sub.shape[0]
 
         M_grid = _discretize_augmented(A_sub, B_sub, PREDICTION_GRID_S)
         A_grid = M_grid[:m, :m]
@@ -161,15 +174,22 @@ class TCIController:
         self._basal_response = np.zeros(predictions)
         self.basal_input_rate = pk_model.effective_basal_input_rate
         response = np.empty((steps, m)) if reduced else self._free_response[:steps]
-        fill_response_rows(response, A_grid, sub_target)
-        if reduced:
+        if m == 1:
+            response[:, 0] = float(A_grid[0, 0]) ** np.arange(1, steps + 1, dtype=float)
+        else:
+            fill_response_rows(response, A_grid, sub_target)
+        if contiguous:
+            self._free_response[:steps, :m] = response
+        elif reduced:
             self._free_response[:steps, obs] = response
 
         # The pump pulse sums the impulse response C A^k B over its active steps.
         impulse = np.empty(steps)
         impulse[0] = B_grid[sub_target, 0]
-        impulse[1:] = response[:-1] @ B_grid[:, 0]
+        if steps > 1:
+            impulse[1:] = response[:-1] @ B_grid[:, 0]
         unit = self._unit_response[:steps]
+        cs: np.ndarray | None = None
         if pulse_steps:
             cs = np.cumsum(impulse)
             k = min(pulse_steps, steps)
@@ -183,9 +203,12 @@ class TCIController:
                 B_partial = M_partial[:m, m:]
                 partial_input = expm(A_sub * (PREDICTION_GRID_S - partial_time)) @ B_partial
                 unit[pulse_steps] += partial_input[sub_target, 0]
-                unit[pulse_steps + 1:] += response[:steps - pulse_steps - 1] @ partial_input[:, 0]
+                if pulse_steps + 1 < steps:
+                    unit[pulse_steps + 1:] += response[:steps - pulse_steps - 1] @ partial_input[:, 0]
         if self.basal_input_rate:
-            self._basal_response[:steps] = np.cumsum(impulse) * self.basal_input_rate
+            if cs is None:
+                cs = np.cumsum(impulse)
+            self._basal_response[:steps] = cs * self.basal_input_rate
 
         if M_partial is not None:
             M_stop = M_partial @ _mat_pow(M_grid, pulse_steps) if pulse_steps > 0 else M_partial
@@ -269,6 +292,8 @@ class TCIController:
 
     def recompute(self, sim_time: float) -> float:
         """Force an immediate control-rate update at sim_time."""
+        if not math.isfinite(sim_time):
+            return self.infusion_rate
         self._time = sim_time
         self._next_update = sim_time
         return self.step(sim_time=sim_time)
@@ -276,6 +301,8 @@ class TCIController:
     def step(self, target: float | None = None, sim_time: float | None = None) -> float:
         """Advance one sampling interval and return the infusion rate (model units/s)."""
         if sim_time is not None:
+            if not math.isfinite(sim_time):
+                return self.infusion_rate
             self._time = sim_time
         if target is not None and target != self.target:
             self.set_target(target)

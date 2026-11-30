@@ -79,6 +79,7 @@ def test_opioid_two_hour_infusion_matches_source_odes(
     assert model.state.ce_resp > model.state.c1
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("drug,pk_cls,dose,peak_hours,rate_fraction,nadir_hours", [
     ("morphine", MorphinePK, 0.2, (2.7, 8.3), 0.740, (2.3, 2.8)),
     ("hydromorphone", HydromorphonePK, 0.05, (1.5, 4.5), 0.696, (2.0, 2.5)),
@@ -133,6 +134,7 @@ def test_long_opioid_infusions_follow_separate_respiratory_endpoints(
     assert peak_hours[0] < peak_hour < peak_hours[1]
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("propofol", [False, True])
 def test_atropine_dose_response_awake_and_during_propofol(engine_factory, advance_time, propofol):
     """Horiguchi and Nishikawa 2002: atropine 5 mcg/kg every 2 min, HR and mBP read 2 min after each dose.
@@ -152,14 +154,14 @@ def test_atropine_dose_response_awake_and_during_propofol(engine_factory, advanc
         e.give_drug_bolus("propofol", 2.5 * weight)
         e.set_drug_rate("propofol", 10.0 * 1000 / 60)
         e.give_drug_bolus("roc", 0.6 * weight)
-        advance_time(e, 25 * 60, dt=2.0)
+        advance_time(e, 25 * 60, dt=2.0, monitors=False)
     baseline = e.state.hr
     baseline_map = e.state.map
     rises = []
     map_rises = []
     for _ in range(4):
         e.give_drug_bolus("atropine", 0.005 * weight)
-        advance_time(e, 120, dt=1.0)
+        advance_time(e, 120, dt=1.0, monitors=False)
         rises.append(e.state.hr - baseline)
         map_rises.append(e.state.map - baseline_map)
     if propofol:
@@ -174,10 +176,11 @@ def test_atropine_dose_response_awake_and_during_propofol(engine_factory, advanc
         assert abs(map_rises[3]) < 12.0
     assert e.pk["atropine"].state.ce == pytest.approx(e.pk["atropine"].state.c2)
     e.set_rhythm("Asystole")
-    advance_time(e, 10, dt=2.0)
+    advance_time(e, 10, dt=2.0, monitors=False)
     assert e.state.hr == 0.0
 
 
+@pytest.mark.clinical
 def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     engine_factory, advance_time,
 ):
@@ -196,12 +199,12 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     )
     supine.set_airway_mode("Mask")
     supine.set_fgf(8.0, 0.0)
-    advance_time(supine, 60)
+    advance_time(supine, 60, monitors=False)
     sv0, co0, map0, svr0 = supine.state.sv, supine.state.co, supine.state.map, supine.state.svr
     for _ in range(60):
         supine.give_drug_bolus("atropine", 2.0 / 60.0)
         supine.step(1.0)
-    advance_time(supine, 90)
+    advance_time(supine, 90, monitors=False)
     sv_early, co_early, map_early, svr_early = (
         supine.state.sv, supine.state.co, supine.state.map, supine.state.svr,
     )
@@ -209,7 +212,7 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     assert 0.62 * svr0 < svr_early < 0.78 * svr0
     assert 2.0 < map_early - map0 < 12.0
 
-    advance_time(supine, 330)
+    advance_time(supine, 330, monitors=False)
     assert 0.65 * sv0 < supine.state.sv < 0.80 * sv0
     assert supine.state.sv < 0.88 * sv_early
     assert 1.20 * co0 < supine.state.co < 1.42 * co0
@@ -223,12 +226,12 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     depleted.set_airway_mode("Mask")
     depleted.set_fgf(8.0, 0.0)
     depleted.hemo.add_volume(-850.0)
-    advance_time(depleted, 180)
+    advance_time(depleted, 180, monitors=False)
     sv_dep0, co_dep0, map_dep0 = depleted.state.sv, depleted.state.co, depleted.state.map
     for _ in range(60):
         depleted.give_drug_bolus("atropine", 2.0 / 60.0)
         depleted.step(1.0)
-    advance_time(depleted, 90)
+    advance_time(depleted, 90, monitors=False)
     assert depleted.state.sv < 0.68 * sv_dep0
     assert depleted.state.co < 1.20 * co_dep0
     assert abs(depleted.state.map - map_dep0) < 6.0
@@ -243,7 +246,7 @@ def test_ephedrine_raises_pressure_and_preserves_output(engine_factory, advance_
     The 30-min washout checks have no matched single-bolus data.
     """
     template = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=4), start=True)
-    advance_time(template, 30, dt=2.0)
+    advance_time(template, 30, dt=2.0, monitors=False)
 
     phenyl = copy.deepcopy(template)
     pe_base_map, pe_base_hr = phenyl.state.map, phenyl.state.hr
@@ -444,6 +447,7 @@ def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
     assert final_pressures[0] - final_pressures[1] > 15.0
 
 
+@pytest.mark.clinical
 def test_succinylcholine_paralysis_and_sugammadex_independence(engine_factory, advance_time):
     """Kopman 2003 / Dhonneur 1999 / Martyn and Richtsfeld 2006: profound short block without hypnosis.
 
@@ -479,11 +483,12 @@ def test_succinylcholine_paralysis_and_sugammadex_independence(engine_factory, a
         assert peak_k >= baseline_k + 0.35
         assert ratios and min(ratios) == pytest.approx(100.0) and max(ratios) == pytest.approx(100.0)
         assert e.resp.state.effort_rr > 0.0
-        advance_time(e, 300, dt=2.0)
+        advance_time(e, 300, dt=2.0, monitors=False)
         assert e.state.twitch > 95.0
     assert traces[0] == pytest.approx(traces[1], abs=0.01)
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("dose,nadir,onset,recovery", [
     (0.4, 6.8, 105, (4.4, 5.0, 6.6)),
     (0.6, 0.0, 81, (5.5, 6.1, 7.6)),
@@ -522,8 +527,8 @@ def test_succinylcholine_phase2_fade_and_neostigmine_interaction(engine_factory,
     sux_eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     for _ in range(8):
         sux_eng.give_drug_bolus("succinylcholine", 100.0)
-        advance_time(sux_eng, 45.0, dt=1.0)
-    advance_time(sux_eng, 600.0, dt=2.0)
+        advance_time(sux_eng, 45.0, dt=1.0, monitors=False)
+    advance_time(sux_eng, 600.0, dt=2.0, monitors=False)
     assert sux_eng.state.tof < 70.0
     assert sux_eng.resp.state.muscle_factor < 0.90
 
@@ -539,8 +544,8 @@ def test_succinylcholine_phase2_fade_and_neostigmine_interaction(engine_factory,
     sux.pk["roc"].reset()
     sux.tof_pd.ce = 0.0
     sux.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(sux, 60.0, dt=1.0)
+    advance_time(sux, 60.0, dt=1.0, monitors=False)
     tof_pre = sux.state.tof
     sux.give_drug_bolus("neostigmine", 2.5)
-    advance_time(sux, 60.0, dt=1.0)
+    advance_time(sux, 60.0, dt=1.0, monitors=False)
     assert sux.state.tof >= tof_pre - 1.0

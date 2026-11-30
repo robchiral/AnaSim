@@ -150,6 +150,8 @@ class CircleSystem:
         except exhaled N2 vented directly at the expiratory APL valve before
         rebreathing.
         """
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         delivered_o2, delivered_flush, delivered_air, delivered_n2o = self.gas_supply.step(
             dt,
             o2_fgf=self.fgf_o2,

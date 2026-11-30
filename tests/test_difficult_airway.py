@@ -201,22 +201,32 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup():
     session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     session.engine.config.dt = 0.5
     session.command("run", '{"running": true}')
-    session.command("speed", '{"value": 10}')
+    session.command("speed", '{"value": 20}')
     session.command("airway", json.dumps({"mode": "ETT", "technique": "dl"}))
     session.command("call_airway_help", "{}")
     session.command("oral_airway", '{"placed": true}')
     session.command("two_hand_mask", '{"active": true}')
     session.command("drug_rate", '{"key": "propofol", "rate": 0}')
     session.command("sugammadex", '{"mg_per_kg": 16}')
-    # Ventilate while propofol washes out, then allow CO2 to trigger spontaneous breathing.
+    # Ventilate while propofol washes out, then allow unassisted awake spontaneous breathing.
     for _ in range(180):
-        session.advance(0.2)
-        if session.engine.state.tof >= 95.0 and session.engine.state.propofol_ce < 2.2:
+        session.advance(0.25)
+        if session.engine.state.tof >= 95.0 and session.engine.state.display_bis > 72.0:
             break
     session.command("bag_mask", '{"active": false}')
-    for _ in range(150):
-        session.advance(0.2)
-        if not session.engine.resp.state.apnea and session.engine.state.tof >= 95.0:
+    min_vt_ml = 5.0 * session.engine.patient.predicted_body_weight()
+    for _ in range(120):
+        session.advance(0.25)
+        s = session.engine.state
+        resp = session.engine.resp.state
+        if (
+            s.display_bis > 80.0
+            and s.loc < 0.20
+            and not resp.apnea
+            and resp.rr > 8.0
+            and resp.vt >= min_vt_ml
+            and s.tof >= 95.0
+        ):
             break
     debrief = json.loads(session.command("case_finish"))["debrief"]
     unmet = [o["id"] for o in debrief["outcomes"] if not o["achieved"]]

@@ -119,9 +119,14 @@ class Patient:
         minimum, maximum = BMI_RANGE_KG_M2
         # Accept boundary entries that round, such as 173.4 kg at 170 cm.
         if not minimum - 1e-10 <= self.bmi <= maximum + 1e-10:
+            bmi_text = (
+                f"{self.bmi:.3f}"
+                if (abs(self.bmi - minimum) < 0.05 or abs(self.bmi - maximum) < 0.05)
+                else f"{self.bmi:.1f}"
+            )
             raise ValueError(
                 f"bmi derived from weight and height must be between {minimum:g} "
-                f"and {maximum:g} kg/m²; got {self.bmi:.1f}"
+                f"and {maximum:g} kg/m²; got {bmi_text}"
             )
 
     def _validate_organ_function(self):

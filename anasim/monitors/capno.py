@@ -75,6 +75,8 @@ class Capnograph:
         When cpr_oscillating is True, rapid bidirectional CPR flow reversals
         apply Y-piece port mixing and conducting-airway oscillatory dispersion.
         """
+        if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(volume_change):
+            return self.co2
         exhaled = -volume_change
         passive_creep = (
             0.0 < exhaled <= self.PASSIVE_CREEP_L_S * dt
@@ -314,6 +316,8 @@ class EtCO2Readout:
 
     def interrupt(self, dt: float, disconnected: bool, *, idle_airway: bool = False) -> None:
         """Advance without exhaled gas at the sampling port."""
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         self._clock += dt
         self._peak = 0.0
         self._exhaling = False
@@ -323,14 +327,17 @@ class EtCO2Readout:
         if disconnected:
             self._has_sample = False
             self._has_gas_sample = False
-        if idle_airway:
-            self._age_s = 0.0
-            self._gas_age_s = 0.0
-            self._ever_sampled = False
+            if idle_airway:
+                self._age_s = 0.0
+                self._gas_age_s = 0.0
+                self._ever_sampled = False
+            else:
+                self._age_s += dt
+                self._gas_age_s += dt
         else:
             self._age_s += dt
             self._gas_age_s += dt
-        if disconnected or idle_airway:
+        if disconnected or (idle_airway and not self._has_sample):
             self._recent_peaks.clear()
             self._last_interval_s = 0.0
             self._effective_timeout_s = self.timeout_s
@@ -404,6 +411,8 @@ class EtCO2Readout:
         accept_decaying: bool = False,
     ) -> None:
         """Advance with one capnograph sample, latching completed and shallow breaths."""
+        if not math.isfinite(dt) or dt < 0.0:
+            return
         self._clock += dt
         self._age_s += dt
         self._gas_age_s += dt

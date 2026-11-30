@@ -17,6 +17,7 @@ def _step(model, dt, rhythm, **changes):
     return model.step(dt, rhythm, **inputs)
 
 
+@pytest.mark.invariant
 def test_severe_ischemia_can_initiate_a_ventricular_rhythm_independent_of_step_size():
     results: list[tuple[float, RhythmType]] = []
     for dt in (0.01, 0.1, 1.0):
@@ -67,6 +68,7 @@ def _effect_site_trace(pk, rate, site: str, duration_s: int, every_s: int = 5) -
     return trace
 
 
+@pytest.mark.clinical
 def test_vt_conversion_matches_somberg_and_scheinman_protocols(patient_factory):
     """Somberg 2002: immediate VT termination was 78% on amiodarone vs 27% on
     lidocaine (67% vs 9% alive and VT-free at 1 h). Scheinman 1995: median
@@ -194,6 +196,7 @@ def test_cardiac_drug_exposure_waits_for_flow_then_increases_with_cpr(patient, m
     assert getattr(model.state, site) > 0.5 and model.state.c1 < initial
 
 
+@pytest.mark.clinical
 def test_post_shock_vf_recurrence_incidence_and_timing():
     """Koster 2008 and van Alem 2003: about half of shockable arrests refibrillate
     within 2 min of a shock, with biphasic recurrence median 36 s (IQR 17-77 s).
@@ -221,6 +224,7 @@ def test_post_shock_vf_recurrence_incidence_and_timing():
     assert 55.0 <= q75 <= 85.0
 
 
+@pytest.mark.clinical
 def test_post_shock_asystole_incidence_duration_and_competing_refibrillation():
     """Stiell 2007 and Koster 2008: first 200 J biphasic shocks terminate ~90%
     of VF. Pierce 2015: post-shock asystole occurs in about half of OHCA shocks

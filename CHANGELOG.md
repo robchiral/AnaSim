@@ -2,107 +2,46 @@
 
 ## Unreleased
 
-- Removed the runtime `scipy` dependency using pure Python and NumPy solvers.
-- Added central O₂, air, and N₂O pipelines, backup E-cylinders, ventilator
-  drive-gas consumption, and source-pressure alarms.
-- Added temporary transcutaneous and epicardial cardiac pacing with metabolic
-  acid-base threshold shifts and HFpEF stroke-volume responses.
-- Added selectable 20 to 360 J biphasic defibrillation energy and adjustable
-  CPR rate, depth, and recoil.
-- Added Buckberg and del Nido CPB cardioplegia protocols, left-ventricular
-  venting, and cannula pressure-flow mechanics with line-pressure alarms.
-- Added venovenous ECMO, venoarterial ECMO, and cardiopulmonary bypass with
-  membrane gas and volatile exchange, sweep CO₂ control, pH-stat blood gases,
-  an ARDS shunt event, and extracorporeal cases.
-- Added unfractionated heparin, protamine, point-of-care ACT, protamine
-  reactions, and a protamine reversal case.
-- Added live-streaming rotational thromboelastometry (ROTEM) in the Labs tab
-  with progressive temograms and milestone readouts.
-- Added variable-age PRBCs, FFP, platelets, cryoprecipitate, hemostasis
-  tracking, and a laboratory coagulation panel.
-- Added Plasma-Lyte A / 148 balanced crystalloid with acetate and gluconate
-  kinetics for intravenous and CPB use.
-- Added difficult-airway escalation tools, eFONA, accidental esophageal
-  intubation, and failed-airway cases.
-- Added tension pneumothorax, massive pulmonary embolism, and venous air
-  embolism with crisis treatments and guided or independent cases.
-- Added spinal and epidural neuraxial anesthesia with baricity-specific spinal
-  covariates and a high-spinal case.
-- Extended local anesthetic systemic toxicity and two-site serum lipid rescue
-  to bupivacaine and ropivacaine with a LAST crisis case.
-- Added intravenous naloxone and flumazenil reversal and rapid-bolus opioid
-  rigidity.
-- Added intravenous magnesium sulfate with renal kinetics, neuromuscular and
-  cardiac effects, and blood-gas reporting.
-- Added local-anesthetic methemoglobinemia with pulse-oximetry bias near 85%,
-  blood-gas reporting, and intravenous methylene blue therapy.
-- Added laparoscopic CO₂ pneumoperitoneum with respiratory, hemodynamic, and
-  CO₂ absorption effects.
-- Added neostigmine neuromuscular reversal, antimuscarinic competition, and
-  succinylcholine interactions.
-- Added glucose homeostasis, intravenous regular insulin and dextrose, type 2
-  diabetes settings, and point-of-care glucose monitoring.
-- Added 8.4% intravenous sodium bicarbonate with acid-base, electrolyte, and
-  local-anesthetic rescue effects.
-- Added an optional 37 °C IV fluid and blood warmer.
-- Added vaporizer fill-level tracking and refill controls.
-- Unified the APL valve (0 to 70 cmH₂O) across manual and spontaneous breathing.
-- Extended `renal_function` down to 0.05 and derived it from
-  `creatinine_clearance_ml_min` when left at 1.0.
-- Updated pregnancy, obesity, and liver-disease physiological and PK scaling.
-- Expanded hypothermia and thermoregulation down to 18 °C on CPB across
-  pharmacology, physiology, and resuscitation.
-- Added resting sympathetic-tone and preoperative functional blood-volume
-  variability to `patient_variability`.
-- Added graded postanoxic cortical and brainstem injury, including brainstem
-  autonomic failure in anoxic brain death.
-- Updated cerebral perfusion for venous pressure, hypertension, metabolic
-  demand, and CPR flow limits.
-- Updated norepinephrine and phenylephrine with separate alpha-1 and beta-1
-  potency, preload-reserve scaling, and saturating afterload.
-- Recalibrated ephedrine, labetalol, dobutamine, milrinone, antimuscarinics,
-  and acidemic epinephrine and vasopressin responses.
-- Updated shock and heart-failure hemodynamics for RV overdistension, pulmonary
-  hypertension, and HFrEF catecholamine blunting.
-- Attenuated heart-rate compensation during mild-to-moderate blood loss under
-  general anesthesia.
-- Recalibrated anesthetic and surgical hemodynamics across opioids, elderly
-  propofol potency, sevoflurane, and tonic vasoconstriction.
-- Improved cardiac arrest and resuscitation physiology, including
-  filling-dependent CPR pulses and zero-flow organ isolation.
-- Separated low-pressure small-airway PEEP reopening from dense atelectatic
-  shunt.
-- Scaled baseline maximal inspiratory pressure for respiratory fatigue by age,
-  sex, and reduced-ejection-fraction heart failure.
-- Updated respiratory drug control across opioid bolus depression, fentanyl
-  transfer, and volatile breathing-rate antagonism.
-- Updated respiratory mechanics and gas exchange across obesity, COPD,
-  bronchospasm, hyperoxic shunt, extreme-acidemia Bohr saturation, and
-  intrinsic PEEP.
-- Updated neuromuscular recovery for sevoflurane washout and renal or high-dose
-  sugammadex clearance.
-- Updated fluid and acid-base physiology across natriuresis, hypovolemic
-  retention, dextrose water shifts, and organic-anion CO₂ production.
-- Added dedicated arrest and lethal-rhythm alarms (`Asystole`, `VFIB`, `VTACH`,
-  `Arrest`), core temperature alarms, and IEC 60601-1-8 tiered SpO₂ alarms.
-- Improved SpO₂ lag, shock arterial pulse pressure, NIBP averaging, Phase III
-  capnography, and neuromuscular monitors.
-- Improved clinical cases, early-treatment hints, and safety warnings across
-  airway and crisis scenarios.
-- Enforced finite bounds, strict type validation, and atomic command handling.
-- Enforced global ventilator `Pmax` limits and flushed a final CSV row on
-  headless irreversible arrest.
-- Fixed conservation, zero-flow arrest isolation, step-size stability, and
-  boundary-continuity defects across coupled models.
-- Fixed browser control submission, paused-command alarm updates, post-lock
-  Trends viewing, and defibrillator sync reset.
-- Added frozen-parameter external validation against MOVER (`validation/mover/`),
-  including EPIC flowsheet subsetting (`prepare_flowsheets.py`).
-- Expanded VitalDB comparisons (`validation/vitaldb/`) across the full adult
-  domain and additional cardiorespiratory, lab, and thermal endpoints.
-- Sped up high-speed web playback, maintenance and scenario startup, and
-  per-step execution across the engine, TCI, monitors, and browser.
+- Removed the runtime `scipy` dependency in favor of pure Python and NumPy
+  solvers.
 - Raised the minimum Python version to 3.12.
+- Added venovenous ECMO, venoarterial ECMO, cardiopulmonary bypass with
+  cardioplegia, and extracorporeal cases.
+- Added unfractionated heparin, protamine, point-of-care ACT, coagulation
+  panels, and live-streaming ROTEM.
+- Added variable-age PRBCs, plasma blood products, Plasma-Lyte A / 148, and an
+  optional 37 °C IV fluid warmer.
+- Added central medical-gas pipelines, backup E-cylinders, ventilator drive-gas
+  consumption, and supply alarms.
+- Added temporary cardiac pacing, selectable 20 to 360 J biphasic
+  defibrillation, and adjustable CPR quality.
+- Added difficult-airway escalation tools, eFONA, esophageal intubation, and
+  failed-airway cases.
+- Added tension pneumothorax, massive pulmonary embolism, venous air embolism,
+  and CO₂ pneumoperitoneum with cases.
+- Added spinal and epidural neuraxial anesthesia and a high-spinal case.
+- Extended local anesthetic toxicity and lipid rescue to bupivacaine and
+  ropivacaine with a LAST case.
+- Added naloxone, flumazenil, neostigmine, intravenous magnesium sulfate,
+  sodium bicarbonate, and methemoglobinemia with methylene blue.
+- Added glucose homeostasis, intravenous insulin and dextrose, type 2 diabetes
+  settings, and glucose monitoring.
+- Added vaporizer fill-level tracking and unified the APL valve across manual
+  and spontaneous breathing.
+- Expanded renal impairment, pregnancy, obesity, liver disease, hypothermia
+  down to 18 °C, and patient variability.
+- Updated hemodynamic, cerebral, respiratory, neuromuscular, fluid, and
+  resuscitation physiology across anesthesia and crisis states.
+- Added dedicated arrest, lethal-rhythm, temperature, and tiered SpO₂ alarms,
+  and improved monitor dynamics.
+- Improved guided and independent cases, clinical warnings, and emergence and
+  failed-airway completion rules.
+- Enforced strict input bounds, a 2-second simulation step limit, global
+  ventilator `Pmax`, and atomic commands.
+- Fixed conservation, zero-flow isolation, boundary-continuity, CSV recording
+  timing, and browser UI synchronization bugs.
+- Sped up high-speed playback, maintenance startup, and per-step execution
+  across the engine, TCI, monitors, and UI.
 
 ## 1.9 - 2026-11-19
 

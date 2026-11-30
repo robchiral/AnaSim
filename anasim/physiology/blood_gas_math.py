@@ -227,7 +227,7 @@ def resolve_blood_contents(
         ph, pco2 = iterate.ph, iterate.pco2
         hco3 = iterate.blood.plasma_bicarbonate
         if iterate.converged:
-            if d_ph > 0.0 or d_pco2 > 0.0:
+            if d_ph > 1e-12 or d_pco2 > 1e-10:
                 p50 = acid_base_p50(
                     ph, pco2, temp_c,
                     temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,

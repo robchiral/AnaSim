@@ -42,10 +42,10 @@ def test_limited_coronary_reserve_causes_reversible_ischemia_during_normoxic_tac
     ]
     for engine in engines:
         _ventilate(engine)
-        advance_time(engine, 30)
+        advance_time(engine, 30, monitors=False)
         assert engine.state.myocardial_ischemia < 0.01
         engine.set_rhythm(RhythmType.SVT.value)
-        advance_time(engine, 90)
+        advance_time(engine, 90, monitors=False)
         assert engine.state.sao2 > 98
     normal, coronary = engines
     peak = coronary.state.myocardial_ischemia
@@ -55,7 +55,7 @@ def test_limited_coronary_reserve_causes_reversible_ischemia_during_normoxic_tac
     assert coronary.state.st_depression_mv > 0.075
     assert coronary.state.co < 0.90 * normal.state.co
     coronary.set_rhythm(RhythmType.SINUS.value)
-    advance_time(coronary, 180)
+    advance_time(coronary, 180, monitors=False)
     assert coronary.state.myocardial_ischemia < 0.15 * peak
     assert coronary.state.co > 0.9 * coronary.hemo.base_co_l_min
 
@@ -67,7 +67,7 @@ def test_limited_coronary_reserve_causes_reversible_ischemia_during_normoxic_tac
         baseline_rr=0,
     )
     _ventilate(anemic)
-    advance_time(anemic, 90)
+    advance_time(anemic, 90, monitors=False)
     assert anemic.state.sao2 > 98
     assert anemic.state.myocardial_ischemia > 0.15
 
@@ -149,7 +149,7 @@ def test_chronic_low_output_changes_flow_sensitive_drug_exposure(engine_factory,
     for engine in (normal, failure):
         _ventilate(engine)
         engine.give_drug_bolus("Fentanyl", 100)
-        advance_time(engine, 120)
+        advance_time(engine, 120, monitors=False)
         assert engine.state.sao2 > 98
     assert failure.state.fentanyl_cp > 1.15 * normal.state.fentanyl_cp
 
@@ -208,6 +208,7 @@ def test_copd_has_persistent_obstruction_gas_trapping_and_wasted_ventilation(
     assert apnea_times[1] < apnea_times[0]
 
 
+@pytest.mark.clinical
 def test_copd_controlled_and_high_flow_oxygen_responses(engine_factory, advance_time):
     """Wagner 1977, DeGaute 1981, and Robinson 2000 COPD oxygen responses.
 
@@ -310,6 +311,7 @@ def _postoperative_gradient_kpa(engine_factory, advance_time, site):
     return _gradient_kpa(engine.state)
 
 
+@pytest.mark.clinical
 def test_abdominal_surgery_keeps_airway_closure_after_emergence(engine_factory, advance_time):
     """Lindberg 1992, colon surgery at age 68 (n = 13): the A-a gradient was
     1.8 +/- 1.7 kPa awake and 3.7 +/- 1.9 kPa 2 h after surgery. The gradient
@@ -326,7 +328,7 @@ def test_abdominal_surgery_keeps_airway_closure_after_emergence(engine_factory, 
             age=68,
             surgical_site=site,
         )
-        advance_time(engine, 30, dt=2.0)
+        advance_time(engine, 30, dt=2.0, monitors=False)
         awake.append(_gradient_kpa(engine.state))
     assert awake[0] == awake[1] == pytest.approx(1.8, abs=2 * 1.7 / math.sqrt(13))
     gradients = {
@@ -395,7 +397,7 @@ def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_positio
         position="left_lateral",
     )
     for engine in (control, pregnant, lateral):
-        advance_time(engine, 60)
+        advance_time(engine, 60, monitors=False)
     assert 30 < pregnant.state.pa_co2 < 34
     assert 7.42 < pregnant.state.ph < 7.46
     assert 19 < pregnant.state.hco3 < 24
@@ -410,7 +412,7 @@ def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_positio
     assert pregnant.state.hb_g_dl == pytest.approx(control.state.hb_g_dl, abs=0.05)
     before = pregnant.state.co
     pregnant.set_position("left_lateral")
-    advance_time(pregnant, 60)
+    advance_time(pregnant, 60, monitors=False)
     assert pregnant.state.co > 1.1 * before
     assert pregnant.state.co == pytest.approx(lateral.state.co, rel=0.04)
 
@@ -427,7 +429,7 @@ def test_severe_obesity_reduces_respiratory_reserve_at_the_same_height(engine_fa
     )
     assert obese.patient.predicted_body_weight() == normal.patient.predicted_body_weight()
     for engine in (normal, obese):
-        advance_time(engine, 45)
+        advance_time(engine, 45, monitors=False)
     assert obese.resp.frc < 0.5 * normal.resp.frc
     assert obese.resp_mech.reference_compliance < 0.75 * normal.resp_mech.reference_compliance
     assert obese.state.sao2 < normal.state.sao2 - 15
@@ -448,7 +450,7 @@ def test_combined_conditions_start_and_run_with_finite_drug_and_physiology_outpu
         start=True,
     )
     patient = engine.patient
-    advance_time(engine, 30)
+    advance_time(engine, 30, monitors=False)
     state = engine.state
     assert engine.vent.settings.tv <= 8.0 * patient.predicted_body_weight()
     assert engine.vent.settings.rr <= 18.0
@@ -464,6 +466,7 @@ def test_combined_conditions_start_and_run_with_finite_drug_and_physiology_outpu
     assert 30 < state.bis < 65 and state.sao2 > 94
 
 
+@pytest.mark.clinical
 def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawano_2013(
     engine_factory, advance_time,
 ):
@@ -488,15 +491,15 @@ def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawan
         prefix.set_airway_mode("Mask")
         prefix.set_fgf(10.0, 0.0)
         prefix.enable_tci("propofol", 4.0, mode="plasma")
-        advance_time(prefix, 60.0, dt=1.0)
+        advance_time(prefix, 60.0, dt=1.0, monitors=False)
         prefix.give_drug_bolus("roc", 0.9 * 57.0)
         prefix.set_bag_mask_ventilation(True, rr=12, vt=0.45, p_max=20.0)
-        advance_time(prefix, 60.0, dt=1.0)
+        advance_time(prefix, 60.0, dt=1.0, monitors=False)
         for fent_ug_kg in (0.0, 2.0, 4.0):
             engine = copy.deepcopy(prefix)
             if fent_ug_kg > 0.0:
                 engine.give_drug_bolus("fentanyl", fent_ug_kg * 57.0)
-            advance_time(engine, 120.0, dt=1.0)
+            advance_time(engine, 120.0, dt=1.0, monitors=False)
             pre_intub_drop = base_map - engine.state.map
 
             engine.set_bag_mask_ventilation(False)
@@ -520,6 +523,7 @@ def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawan
     assert results[("htn", 4.0)][1] < 115.0
 
 
+@pytest.mark.clinical
 def test_ketamine_induction_in_atherosclerotic_disease_and_labetalol_blunting(
     engine_factory, advance_time,
 ):
@@ -544,11 +548,11 @@ def test_ketamine_induction_in_atherosclerotic_disease_and_labetalol_blunting(
     blocked = copy.deepcopy(control)
     blocked.give_drug_bolus("labetalol", 40.0)
     for eng in (control, blocked):
-        advance_time(eng, 120.0, dt=2.0)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
         eng.set_drug_rate("ketamine", 2.0 * 60.0)
-        advance_time(eng, 60.0, dt=2.0)
+        advance_time(eng, 60.0, dt=2.0, monitors=False)
         eng.set_drug_rate("ketamine", 0.0)
-        advance_time(eng, 150.0, dt=2.0)
+        advance_time(eng, 150.0, dt=2.0, monitors=False)
 
     assert control.state.map == pytest.approx(146.0, abs=2.0 * 25.5)
     assert control.state.map > 120.0
@@ -560,6 +564,7 @@ def test_ketamine_induction_in_atherosclerotic_disease_and_labetalol_blunting(
     assert blocked.state.hr < control.state.hr - 8.0
 
 
+@pytest.mark.clinical
 def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
     engine_factory, advance_time,
 ):
@@ -583,7 +588,7 @@ def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
         )
         engine.set_airway_mode("Mask")
         engine.set_fgf(10.0, 0.0)
-        advance_time(engine, 30.0, dt=1.0)
+        advance_time(engine, 30.0, dt=1.0, monitors=False)
         bsa = engine.patient.bsa
         base = (engine.state.map, engine.state.co / bsa, engine.state.sv)
 
@@ -596,13 +601,13 @@ def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
 
         engine.set_drug_rate("propofol", 4000.0 / 60.0)
         engine.set_bag_mask_ventilation(True, rr=12, vt=0.50, p_max=20.0)
-        advance_time(engine, 180.0, dt=1.0)
+        advance_time(engine, 180.0, dt=1.0, monitors=False)
         t2 = (engine.state.map, engine.state.co / bsa, engine.state.sv)
 
         engine.give_drug_bolus("fentanyl", 7.5 * 75.0)
-        advance_time(engine, 60.0, dt=1.0)
+        advance_time(engine, 60.0, dt=1.0, monitors=False)
         engine.give_drug_bolus("fentanyl", 7.5 * 75.0)
-        advance_time(engine, 120.0, dt=1.0)
+        advance_time(engine, 120.0, dt=1.0, monitors=False)
         t3 = (engine.state.map, engine.state.co / bsa, engine.state.sv)
         outcomes[condition] = (
             t2[0] / base[0] - 1.0,
@@ -623,6 +628,7 @@ def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
     assert low[4] > norm[4] + 0.03
 
 
+@pytest.mark.clinical
 def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
     engine_factory, advance_time,
 ):
@@ -697,7 +703,7 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
     )
     base_co = anaph.state.co
     anaph.start_anaphylaxis()
-    advance_time(anaph, 180.0, dt=1.0)
+    advance_time(anaph, 180.0, dt=1.0, monitors=False)
     assert anaph.state.co < 1.45 * base_co
 
     hf_ctrl = engine_factory(
@@ -706,13 +712,13 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
         heart_failure="hfref",
     )
     hf_ctrl.give_fluid(1000.0)
-    advance_time(hf_ctrl, 120.0, dt=1.0)
+    advance_time(hf_ctrl, 120.0, dt=1.0, monitors=False)
     hf = copy.deepcopy(hf_ctrl)
     hf.give_drug_bolus("milri", 3500.0)
     hf.set_drug_rate("milri", 0.5)
     hf.set_drug_rate("dobu", 5.0)
-    advance_time(hf_ctrl, 240.0, dt=1.0)
-    advance_time(hf, 240.0, dt=1.0)
+    advance_time(hf_ctrl, 240.0, dt=1.0, monitors=False)
+    advance_time(hf, 240.0, dt=1.0, monitors=False)
     assert hf.state.lap < hf_ctrl.state.lap - 4.0
     assert hf.state.co > hf_ctrl.state.co + 0.5
 
@@ -728,8 +734,8 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
         eng.set_vent_power(True)
         eng.set_fgf(4.0, 0.0)
         eng.set_drug_rate("propofol", 100.0)
-    advance_time(norm, 1200.0, dt=2.0)
-    advance_time(hfref, 1200.0, dt=2.0)
+    advance_time(norm, 1200.0, dt=2.0, monitors=False)
+    advance_time(hfref, 1200.0, dt=2.0, monitors=False)
     assert hfref.state.propofol_cp > norm.state.propofol_cp * 1.06
     assert hfref.state.bis < norm.state.bis - 1.5
 
@@ -754,3 +760,12 @@ def test_pregnancy_mac_v1_expansion_and_esrd_clearance_propagation():
     assert MilrinonePK(esrd).cl1 < 0.25 * MilrinonePK(normal).cl1
     assert GlycopyrrolatePK(esrd).cl1 < 0.45 * GlycopyrrolatePK(normal).cl1
     assert MorphinePK(esrd).cl1 < 0.75 * MorphinePK(normal).cl1
+
+
+def test_cirrhosis_hfref_manual_tiva_startup_bis(engine_factory):
+    """Manual TIVA startup uses nominal PK at current cardiac output in cirrhosis plus HFrEF."""
+    cirr = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
+        start=True, age=55, weight=70, height=172, sex="male", hepatic_function=0.5, heart_failure="hfref",
+    )
+    assert 40.0 <= cirr.state.bis <= 58.0

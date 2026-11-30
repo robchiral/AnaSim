@@ -151,7 +151,7 @@ class MethemoglobinModel:
         # Guay 2009: IV methylene blue dye causes a brief (~2-4 min) false SpO2 dip.
         circ = self._circulation if circulation is None else clamp01(circulation)
         dose_mg_kg = dose_val / self.weight_kg
-        dip_add = 5.0 * clamp(dose_mg_kg / 1.5, 0.2, 2.0)
+        dip_add = 5.0 * clamp(dose_mg_kg / 1.5, 0.0, 2.0)
         self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 12.0)
         self._pending_mb_optical_dip = clamp(
             self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 12.0,

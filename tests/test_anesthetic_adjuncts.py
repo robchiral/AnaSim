@@ -44,6 +44,7 @@ def _measure_intubation_peak(engine):
     return peak_hr - base_hr, peak_map - base_map, tolerance
 
 
+@pytest.mark.clinical
 def test_ketamine_induction_keeps_breathing_and_raises_pressure(engine_factory, advance_time):
     """Tweed 1972: without atropine, 2 mg/kg raised HR 33%, cardiac index 29%,
     and aortic pressure 28%, with SVR unchanged. Idvall 1979: patients woke at
@@ -55,9 +56,9 @@ def test_ketamine_induction_keeps_breathing_and_raises_pressure(engine_factory, 
     base_mv = engine.state.mv
 
     engine.give_drug_bolus("ketamine", 2.0 * engine.patient.weight)
-    advance_time(engine, 60)
+    advance_time(engine, 60, monitors=False)
     assert engine.state.loc > 0.9
-    advance_time(engine, 120)
+    advance_time(engine, 120, monitors=False)
     assert 1.15 * base_map < engine.state.map < 1.4 * base_map
     assert 1.2 * base_hr < engine.state.hr < 1.45 * base_hr
     assert 1.15 * base_co < engine.state.co < 1.45 * base_co
@@ -67,13 +68,14 @@ def test_ketamine_induction_keeps_breathing_and_raises_pressure(engine_factory, 
     assert engine.state.bis > 90.0
     assert engine.state.tol >= 0.45
 
-    for _ in range(30 * 60):
-        engine.step(1.0)
+    for _ in range(15 * 60):
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
         if engine.state.loc < 0.5:
             break
     assert 0.5 < engine.state.ketamine_ce < 0.8
 
 
+@pytest.mark.clinical
 def test_ketamine_nitrous_maintenance_settles_to_baseline(engine_factory, advance_time):
     """Idvall 1979, simplified: pressure rises with 65% N2O and settles as the
     infusion falls. The study's titrated infusions and premedication are not replayed.
@@ -87,18 +89,19 @@ def test_ketamine_nitrous_maintenance_settles_to_baseline(engine_factory, advanc
     engine.set_fgf(1.0, 0.0, n2o_l_min=2.0)
     engine.set_drug_rate("ketamine", 0.058 * 60.0)  # 58 mcg/kg/min
     peak_map = 0.0
-    for _ in range(600):
-        engine.step(1.0)
+    for _ in range(300):
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
         peak_map = max(peak_map, engine.state.map)
     assert peak_map > 1.12 * base_map
 
     engine.set_drug_rate("ketamine", 0.030 * 60.0)
-    advance_time(engine, 50 * 60, dt=2.0)
+    advance_time(engine, 50 * 60, dt=5.0, monitors=False)
     assert abs(engine.state.map / base_map - 1.0) < 0.10
     assert abs(engine.state.hr / base_hr - 1.0) < 0.10
     assert engine.state.co < 1.03 * base_co
 
 
+@pytest.mark.clinical
 def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine_factory, advance_time):
     """Idvall 1979: after atropine 0.5 mg IM, ketamine 2 mg/kg over 1 min and
     65% N2O, HR peaked 19% above the postpremedication baseline within 10 min,
@@ -116,7 +119,7 @@ def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine
     engine.give_drug_bolus("atropine", 0.5)
     for _ in range(28):
         engine.pk["atropine"].step(60.0, 0.0)
-    advance_time(engine, 120, dt=2.0)
+    advance_time(engine, 120, dt=2.0, monitors=False)
     premedicated_hr = engine.state.hr
     assert premedicated_hr > unpremedicated_hr + 10.0
 
@@ -135,6 +138,7 @@ def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine
     assert engine.state.mac_n2o > 0.4  # N2O has reached the alveoli.
 
 
+@pytest.mark.clinical
 def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, advance_time):
     """Bovill and Dundee 1972 Table 1 and Fig. 1: ketamine 2 mg/kg over 30 s added
     17 ± 2.5 bpm and 27 ± 1.7 mmHg peak (21 mmHg on the minute-mean curve)
@@ -156,13 +160,13 @@ def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, adva
         )
         engine.set_airway_mode("Mask")
         engine.set_fgf(8.0, 0.0)
-        advance_time(engine, 60, dt)
+        advance_time(engine, 60, dt, monitors=False)
         resting_hr, resting_map = engine.state.hr, engine.state.map
         # Supplement over 5 min, then 2 min before ketamine.
         for _ in range(round(300 / dt)):
             engine.give_drug_bolus("atropine", atropine * dt / 300.0)
             engine.step(dt)
-        advance_time(engine, 120, dt)
+        advance_time(engine, 120, dt, monitors=False)
         before_hr, before_map = engine.state.hr, engine.state.map
         if atropine:
             assert 45.0 < before_hr - resting_hr < 70.0
@@ -193,6 +197,7 @@ def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, adva
     assert map_rises[1] < map_rises[0]
 
 
+@pytest.mark.clinical
 def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_alpha_blocked(
     engine_factory, advance_time, monkeypatch,
 ):
@@ -211,7 +216,7 @@ def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_a
     # Fixed-rate right atrial pacing at 1.5x resting HR (110 bpm).
     monkeypatch.setattr(paced.hemo, "_rhythm_rate", lambda _: 110.0)
     paced.hemo.invalidate_state_cache()
-    advance_time(paced, 240, dt=2.0)
+    advance_time(paced, 240, dt=2.0, monitors=False)
     ctrl_co, ctrl_svr, ctrl_map = paced.state.co, paced.state.svr, paced.state.map
     assert 0.65 * unpaced_sv < paced.state.sv < 0.88 * unpaced_sv
     assert 0.75 * unpaced_svr < ctrl_svr < 0.90 * unpaced_svr
@@ -271,13 +276,14 @@ def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_a
     assert early_map_rises["labetalol"] < 0.45 * early_map_rises["none"]
 
 
+@pytest.mark.clinical
 def test_midazolam_sedates_more_with_age_and_potentiates_propofol(engine_factory, advance_time):
     """Albrecht 1999: elderly volunteers needed half the young EC50. Short 1992:
     midazolam lowered the propofol ED50 for anesthesia by 52%.
     """
     engine = _awake(engine_factory, advance_time)
     engine.give_drug_bolus("midazolam", 2.0)
-    advance_time(engine, 180, dt=2.0)
+    advance_time(engine, 180, dt=2.0, monitors=False)
     assert engine.state.loc < 0.05
     assert engine.state.bis > 85.0
 
@@ -341,14 +347,14 @@ def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_ti
     base_paco2 = engine.state.pa_co2
     base_rr = engine.resp.state.rr
     engine.give_drug_bolus("fentanyl", 100.0)
-    advance_time(engine, 300)
+    advance_time(engine, 300, monitors=False)
     # Tissue uptake buffers the CO2 rise; the RR bound tests drug depression.
     assert engine.state.pa_co2 > base_paco2
     assert engine.resp.state.rr < 0.85 * base_rr
 
     engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=3), start=True)
     engine.enable_tci("fentanyl", 2.0)
-    advance_time(engine, 15 * 60, dt=2.0)
+    advance_time(engine, 15 * 60, dt=2.0, monitors=False)
     assert engine.prediction_model("fentanyl").state.ce == pytest.approx(2.0, rel=0.03)
     short_half_time = engine.get_predicted_csht("fentanyl")
 
@@ -365,6 +371,7 @@ def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_ti
     assert long_half_time > 60.0
 
 
+@pytest.mark.clinical
 def test_fentanyl_blunts_the_intubation_response_more_than_lidocaine(engine_factory, advance_time):
     """Ebert 1992: without opioid, intubation after propofol raised HR 36 bpm and
     MAP 35 mmHg. Qin 2025 (18 trials): lidocaine 1-2 mg/kg lowered the MAP rise at
@@ -375,23 +382,23 @@ def test_fentanyl_blunts_the_intubation_response_more_than_lidocaine(engine_fact
     base = _awake(engine_factory, advance_time)
     fent = copy.deepcopy(base)
     fent.give_drug_bolus("fentanyl", 140.0)
-    advance_time(base, 90, dt=2.0)
-    advance_time(fent, 90, dt=2.0)
+    advance_time(base, 90, dt=2.0, monitors=False)
+    advance_time(fent, 90, dt=2.0, monitors=False)
 
     lido = copy.deepcopy(base)
     lido.give_drug_bolus("lidocaine", 105.0)
     for eng in (base, fent, lido):
         eng.give_drug_bolus("propofol", 140.0)
-        advance_time(eng, 90, dt=1.0)
+        advance_time(eng, 90, dt=1.0, monitors=False)
         eng.give_drug_bolus("roc", 0.6 * eng.patient.weight)
-        advance_time(eng, 90, dt=1.0)
+        advance_time(eng, 90, dt=1.0, monitors=False)
         eng.set_airway_mode("ETT")
         eng.set_vent_power(True)
 
     rushed = copy.deepcopy(base)
     rushed.give_drug_bolus("lidocaine", 105.0)
     for eng in (base, fent, lido, rushed):
-        advance_time(eng, 30, dt=1.0)
+        advance_time(eng, 30, dt=1.0, monitors=False)
 
     hr_alone, map_alone, tol_alone = _measure_intubation_peak(base)
     assert 28.0 < hr_alone < 45.0
@@ -414,6 +421,7 @@ def test_fentanyl_blunts_the_intubation_response_more_than_lidocaine(engine_fact
     )
 
 
+@pytest.mark.clinical
 def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory, advance_time):
     """Valk and Struys 2021: 0.3 mg/kg gives 5-10 min of hypnosis with minimal change in
     blood pressure and less ventilatory depression than other hypnotics.
@@ -467,18 +475,19 @@ def test_ketamine_raises_ga_bis_and_depresses_catecholamine_depleted_shock(engin
     shock_ctrl = copy.deepcopy(ga)
     bis_before = ga.state.bis
     ga.give_drug_bolus("ketamine", 140.0)
-    advance_time(ga, 90)
+    advance_time(ga, 90, monitors=False)
     assert ga.state.bis > bis_before + 4.0
 
     shock_ctrl.hemo.add_volume(-1850.0)
-    advance_time(shock_ctrl, 60)
+    advance_time(shock_ctrl, 60, monitors=False)
     shock_ket = copy.deepcopy(shock_ctrl)
     shock_ket.give_drug_bolus("ketamine", 140.0)
     for model in (shock_ctrl, shock_ket):
-        advance_time(model, 90)
+        advance_time(model, 90, monitors=False)
     assert shock_ket.state.map < 0.90 * shock_ctrl.state.map
 
 
+@pytest.mark.clinical
 def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_opioid(engine_factory, advance_time):
     """0.3 mg/kg midazolam preserves spontaneous breathing with moderate PaCO2 rise
     (Marty 1986, with nasal O2) and causes little core cooling (Kurz 1995b), while
@@ -492,18 +501,18 @@ def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_
     map_0 = midaz.state.map
     for _ in range(15):
         midaz.give_drug_bolus("midazolam", 0.3 * 72.0 / 15.0)
-        midaz.step(4.0)
-    advance_time(midaz, 540, dt=4.0)
+        advance_time(midaz, 4.0, dt=2.0, monitors=False)
+    advance_time(midaz, 540, dt=2.0, monitors=False)
     assert midaz.state.bis > 65.0
     assert midaz.state.rr > 8.0 and not midaz.state.apnea
     assert 42.0 < midaz.state.pa_co2 < 49.0 and midaz.state.spo2 > 90.0
 
-    advance_time(midaz, 1200, dt=4.0)
+    advance_time(midaz, 1200, dt=2.0, monitors=False)
     assert 37.0 - midaz.state.temp_c < 0.45
 
     midaz.set_airway_mode("ETT")
     midaz.set_vent_power(True)
     midaz.set_fgf(6.0, 0.0)
     midaz.give_drug_bolus("fentanyl", 250.0)
-    advance_time(midaz, 420, dt=2.0)
+    advance_time(midaz, 420, dt=2.0, monitors=False)
     assert midaz.state.map < map_0 - 10.0

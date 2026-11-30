@@ -28,6 +28,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Robinson et al. (2000). *Am J Respir Crit Care Med*. [Hypoventilation and V/Q redistribution in oxygen-induced hypercapnia in COPD](https://pubmed.ncbi.nlm.nih.gov/10806149/).
 - Dallmann et al. (2017). *Clin Pharmacokinet*. [Gestation-specific anatomical and physiological parameter regressions](https://pubmed.ncbi.nlm.nih.gov/28401479/).
 - Contreras et al. (1991). *Am Rev Respir Dis*. [Ventilatory drive, lung volumes, and respiratory muscles during pregnancy](https://pubmed.ncbi.nlm.nih.gov/1928958/).
+- Gee et al. (1967). *J Clin Invest*. [Pulmonary mechanics during pregnancy](https://pubmed.ncbi.nlm.nih.gov/6026099/).
 - Marx et al. (1970). *Br J Anaesth*. [Static compliance before and after vaginal delivery](https://pubmed.ncbi.nlm.nih.gov/5504452/).
 - Humphries et al. (2019). *J Matern Fetal Neonatal Med*. [Supine positioning and maternal hemodynamics in late pregnancy](https://pubmed.ncbi.nlm.nih.gov/29772936/).
 - Gin and Chan (1994). *Anesthesiology*. [Decreased isoflurane MAC in pregnant humans](https://pubmed.ncbi.nlm.nih.gov/7943833/).
@@ -118,6 +119,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Burm et al. (1994). *Br J Clin Pharmacol*. [Enantiomer PK after intravenous racemic bupivacaine](https://pubmed.ncbi.nlm.nih.gov/7981012/).
 - Lee et al. (1989). *Anesth Analg*. [Disposition kinetics of intravenous ropivacaine in humans](https://pubmed.ncbi.nlm.nih.gov/2589653/).
 - Emanuelsson et al. (1997). *Anesthesiology*. [Arterial and venous absorption and disposition of epidural ropivacaine](https://pubmed.ncbi.nlm.nih.gov/9416714/).
+- Jokinen et al. (2007). *Anesthesiology*. [Ropivacaine pharmacokinetics in chronic end-stage liver disease](https://pubmed.ncbi.nlm.nih.gov/17197844/).
 - Foldes et al. (1960). *JAMA*. [Intravenous local anesthetic toxicity in man](https://pubmed.ncbi.nlm.nih.gov/13823696/).
 - Jorfeldt et al. (1968). *Acta Anaesthesiol Scand*. [Central circulation and respiration during local anesthetic infusion](https://pubmed.ncbi.nlm.nih.gov/4896937/).
 - Armstrong et al. (1988). *Ther Drug Monit*. [Clinical response and plasma concentrations after lidocaine overdose](https://pubmed.ncbi.nlm.nih.gov/3201537/).
@@ -218,7 +220,13 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 - Kleijn et al. (2011). *Br J Clin Pharmacol*. [Sugammadex PK/PD](https://pubmed.ncbi.nlm.nih.gov/21535448/).
 - Pühringer et al. (2008). *Anesthesiology*. [Sugammadex dose finding for immediate reversal of high-dose rocuronium](https://pubmed.ncbi.nlm.nih.gov/18648227/).
+- Carroll et al. (1998). *Anaesthesia*. [Train-of-four fade during onset and recovery of rocuronium and other nondepolarizing relaxants](https://pubmed.ncbi.nlm.nih.gov/10193219/).
 - Lowry et al. (1998). *Anesth Analg*. [Rocuronium onset and recovery under sevoflurane, isoflurane, and propofol](https://pubmed.ncbi.nlm.nih.gov/9768798/).
+- Jeong et al. (2003). *Korean J Anesthesiol*. [First-twitch and post-tetanic recovery from rocuronium under sevoflurane versus propofol](https://doi.org/10.4097/kjae.2003.45.4.442).
+- Kim et al. (2012). *Korean J Anesthesiol*. [Rocuronium twitch-return times under total intravenous anesthesia](https://pubmed.ncbi.nlm.nih.gov/22474550/).
+- Lee et al. (2016). *BMC Anesthesiol*. [Dose-specific rocuronium recovery to train-of-four ratio 0.90 under sevoflurane versus propofol](https://pubmed.ncbi.nlm.nih.gov/27549387/).
+- Şahin et al. (2019). *Acta Medica*. [Rocuronium twitch return under sevoflurane in nondiabetic and diabetic surgical patients](https://doi.org/10.32552/2019.ActaMedica.343).
+- Schmartz et al. (2021). *BMC Anesthesiol*. [Rocuronium onset and recovery in patients aged 80 years and older](https://pubmed.ncbi.nlm.nih.gov/34517841/).
 - Eleveld et al. (2007). *Anesth Analg*. [Temporary rebound of neuromuscular block after low-dose sugammadex](https://pubmed.ncbi.nlm.nih.gov/17312212/).
 - Staals et al. (2010). *Br J Anaesth*. [Rocuronium and sugammadex PK in severe to end-stage renal failure](https://pubmed.ncbi.nlm.nih.gov/20007792/).
 - Khuenl-Brady and Sparr (1996). *Clin Pharmacokinet*. [Rocuronium clinical PK review](https://pubmed.ncbi.nlm.nih.gov/8877248/).
@@ -362,6 +370,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 
 - DailyMed (2025). [Vasopressin injection prescribing information](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=971f9b1c-6094-4f80-920b-cb5d7e62950a).
 - Bauer et al. (2022). *Crit Care Explor*. [Arterial pH and hemodynamic response to vasopressin in septic shock](https://pubmed.ncbi.nlm.nih.gov/35156051/).
+- Ebert et al. (1986). *J Clin Invest*. [Vasopressin cardiac and cardiopulmonary baroreflex responses in humans](https://pubmed.ncbi.nlm.nih.gov/3514673/).
 - Kates and Leier (1978). *Clin Pharmacol Ther*. [Dobutamine PK in heart failure](https://pubmed.ncbi.nlm.nih.gov/699477/).
 - Daly et al. (1997). *Am J Cardiol*. [Dobutamine dose-concentration relationship](https://pubmed.ncbi.nlm.nih.gov/9165162/).
 - Magnani et al. (1977). *J Int Med Res*. [Dobutamine dose response](https://pubmed.ncbi.nlm.nih.gov/838109/).
@@ -370,7 +379,13 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Feneck (1992). *J Cardiothorac Vasc Anesth*. [Intravenous milrinone hemodynamics and pulmonary vascular resistance after cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/1421066/).
 - DailyMed (2026). [Milrinone injection prescribing information](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=88f78780-399f-4780-be19-205739db1682).
 - Sum et al. (1983). *Clin Pharmacol Ther*. [Esmolol PK and beta blockade](https://pubmed.ncbi.nlm.nih.gov/6617063/).
+- de Bruijn et al. (1987). *Anesthesiology*. [Esmolol pharmacokinetics in anesthetized surgical patients](https://pubmed.ncbi.nlm.nih.gov/2881504/).
+- Flaherty et al. (1989). *Clin Pharmacol Ther*. [Esmolol clearance and half-life in healthy subjects and renal failure](https://pubmed.ncbi.nlm.nih.gov/2563962/).
+- Gold et al. (1989). *Anesth Analg*. [Esmolol for intraoperative sinus tachycardia](https://pubmed.ncbi.nlm.nih.gov/2563314/).
+- Wiest (1995). *Clin Pharmacokinet*. [Esmolol pharmacokinetics and sampling-site effects](https://pubmed.ncbi.nlm.nih.gov/7758250/).
 - Wiest and Haney (2012). *Clin Pharmacokinet*. [Esmolol pharmacology review](https://pubmed.ncbi.nlm.nih.gov/22515557/).
+- Daneshmend and Roberts (1982). *Br J Clin Pharmacol*. [Oral and intravenous labetalol pharmacokinetics and supine hemodynamic effects](https://pubmed.ncbi.nlm.nih.gov/7104169/).
+- McNeil and Louis (1984). *Clin Pharmacokinet*. [Clinical pharmacokinetics and concentration-response of labetalol](https://pubmed.ncbi.nlm.nih.gov/6370541/).
 - Abernethy et al. (1987). *Am J Cardiol*. [Labetalol PK/PD and age](https://pubmed.ncbi.nlm.nih.gov/3661438/).
 - Richards et al. (1977). *Br Heart J*. [Antihypertensive pharmacology of IV labetalol](https://pubmed.ncbi.nlm.nih.gov/12778/).
 - Hafsa et al. (2022). *Pharmaceutics*. [Labetalol physiologically based PK](https://pubmed.ncbi.nlm.nih.gov/36365181/).
@@ -388,6 +403,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Dauchot and Gravenstein (1971). *Clin Pharmacol Ther*. [Age dependence of ECG and HR responses to atropine](https://pubmed.ncbi.nlm.nih.gov/5554942/).
 - Du et al. (2025). *J Drug Deliv Sci Technol*. [Glycopyrrolate population PK](https://doi.org/10.1016/j.jddst.2025.106692).
 - Mirakhur et al. (1977). *Br J Anaesth*. [Heart-rate effects of glycopyrrolate and atropine with neostigmine](https://pubmed.ncbi.nlm.nih.gov/329848/).
+- Ostheimer (1977). *Anesth Analg*. [Heart-rate time course of glycopyrrolate and atropine with neostigmine](https://pubmed.ncbi.nlm.nih.gov/322545/).
+- Cozanitis et al. (1980). *Br J Anaesth*. [Cardiovascular effects of glycopyrrolate and neostigmine in 641 surgical patients](https://pubmed.ncbi.nlm.nih.gov/6990948/).
 - Mirakhur et al. (1981). *Anaesthesia*. [Dose-response heart-rate effects of intravenous glycopyrrolate and atropine](https://pubmed.ncbi.nlm.nih.gov/7224118/).
 
 ## Heart and brain oxygen supply
@@ -403,11 +420,13 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Jones et al. (1981). *J Neurosurg*. [Thresholds of focal cerebral ischemia in awake monkeys](https://pubmed.ncbi.nlm.nih.gov/7241187/).
 - Jørgensen and Malchow-Møller (1981). *Resuscitation*. [Postanoxic EEG and neurological recovery (Part I)](https://pubmed.ncbi.nlm.nih.gov/6454948/) and [persistent postanoxic coma (Part II)](https://pubmed.ncbi.nlm.nih.gov/7255953/).
 - Hofmeijer et al. (2015). *Neurology*. [Early EEG and outcome prediction in postanoxic coma](https://pubmed.ncbi.nlm.nih.gov/26070341/).
+- O'Keefe et al. (2025). *Resuscitation*. [Time to bystander CPR and neurological survival in witnessed out-of-hospital cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/40015622/).
 - Vaghadia (1986). *Anesthesiology*. [Atropine resistance in brain-dead organ donors](https://pubmed.ncbi.nlm.nih.gov/3789457/).
 - Hüttemann et al. (2000). *Intensive Care Med*. [Negative atropine test and posterior-fossa circulatory arrest in brain death](https://pubmed.ncbi.nlm.nih.gov/10872134/).
 - Conci et al. (2001). *J Neurol Neurosurg Psychiatry*. [Loss of baroreflex sensitivity and blood pressure variability after brain death](https://pubmed.ncbi.nlm.nih.gov/11606674/).
 - Wetzel et al. (1985). *Anesth Analg*. [Hemodynamic responses to surgical incision in brain-dead organ donors](https://pubmed.ncbi.nlm.nih.gov/3882020/).
 - Pennefather et al. (1993). *Anaesthesia*. [Hemodynamic and catecholamine responses during organ retrieval in brain-dead donors](https://pubmed.ncbi.nlm.nih.gov/8285321/).
+- Pennefather et al. (1995). *Transplantation*. [Low-dose arginine vasopressin hemodynamics in brain-dead organ donors](https://pubmed.ncbi.nlm.nih.gov/7839429/).
 - de Vries et al. (1998). *Anesth Analg*. [Cerebral oxygen uptake and EEG during defibrillation threshold testing](https://pubmed.ncbi.nlm.nih.gov/9661538/).
 - Brian (1998). *Anesthesiology*. [CO₂ and the cerebral circulation](https://pubmed.ncbi.nlm.nih.gov/9605698/).
 - Battisti-Charbonney et al. (2011). *J Physiol*. [Cerebrovascular response to CO₂ in humans](https://pubmed.ncbi.nlm.nih.gov/21521758/).
@@ -609,6 +628,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Brackett et al. (1965). *N Engl J Med*. [Whole-body acute hypercapnic buffering](https://pubmed.ncbi.nlm.nih.gov/14219220/).
 - Arbus et al. (1969). *N Engl J Med*. [Human acute respiratory alkalosis ranges](https://pubmed.ncbi.nlm.nih.gov/5782512/).
 - Crapo et al. (1999). *Am J Respir Crit Care Med*. [Arterial blood gas and A-a gradient reference values](https://pubmed.ncbi.nlm.nih.gov/10556115/).
+- Nunn and Hill (1960). *J Appl Physiol*. [Respiratory dead space and arterial-to-end-tidal CO₂ difference during anesthesia](https://pubmed.ncbi.nlm.nih.gov/14427915/).
+- Fletcher and Jonson (1984). *Br J Anaesth*. [Alveolar dead space and age dependence during controlled ventilation](https://pubmed.ncbi.nlm.nih.gov/6419753/).
+- Askrog (1966). *J Appl Physiol*. [Arterial-to-alveolar CO₂ difference and pulmonary artery pressure in anesthetized humans](https://pubmed.ncbi.nlm.nih.gov/5916666/).
+- Robinson et al. (1983). *J Appl Physiol*. [Ventilation-perfusion relationships after canine hemorrhage and resuscitation](https://pubmed.ncbi.nlm.nih.gov/6303995/).
 - Magor-Elliott et al. (2021). *J Appl Physiol*. [Tissue gas storage and circulation delays](https://pubmed.ncbi.nlm.nih.gov/33475459/).
 - Lyons et al. (2024). *Anaesthesia*. [Arterial CO₂ accumulation during apnea with and without high-flow oxygen](https://pubmed.ncbi.nlm.nih.gov/38100148/).
 - Gentz et al. (1998). *J Clin Anesth*. [Apneic CO₂ accumulation after brief hypocapnia](https://pubmed.ncbi.nlm.nih.gov/9603587/).
@@ -630,7 +653,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Tokics et al. (1996). *J Appl Physiol*. [Atelectasis and shunt during anesthesia](https://pubmed.ncbi.nlm.nih.gov/8904605/).
 - Ballester et al. (1989). *Thorax*. [V/Q distributions and oxygen response in acute severe asthma](https://pubmed.ncbi.nlm.nih.gov/2763227/).
 - Rodríguez-Roisin et al. (1989). *Am Rev Respir Dis*. [Gas exchange and hyperoxic absorption shunt in mechanically ventilated status asthmaticus](https://pubmed.ncbi.nlm.nih.gov/2923373/).
-- Elliott et al. (2020). *Physiol Rep*. [Ventilation-perfusion heterogeneity and persistent absorption shunt after 100% oxygen in COPD](https://pubmed.ncbi.nlm.nih.gov/32638530/).
+- Elliott et al. (2020). *Physiol Rep*. [Ventilation-perfusion heterogeneity and oxygen-induced shunt response in COPD](https://pubmed.ncbi.nlm.nih.gov/32638530/).
 - Edmark et al. (2003). *Anesthesiology*. [Inspired O₂ during induction, atelectasis, and apnea time](https://pubmed.ncbi.nlm.nih.gov/12502975/).
 - Rothen et al. (1993). *Br J Anaesth*. [Inflation pressure and CT atelectasis](https://pubmed.ncbi.nlm.nih.gov/8280539/).
 - Rothen et al. (1995). *Anesthesiology*. [Oxygen concentration and recurrent atelectasis](https://pubmed.ncbi.nlm.nih.gov/7717553/).
@@ -739,6 +762,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Ad et al. (2018). *J Thorac Cardiovasc Surg*. [Randomized trial of del Nido versus whole-blood cardioplegia in adults](https://pubmed.ncbi.nlm.nih.gov/29246552/).
 - Murkin et al. (1987). *Anesth Analg*. [Cerebral autoregulation and flow-metabolism coupling during CPB](https://pubmed.ncbi.nlm.nih.gov/3113288/).
 - Hiraoka et al. (2004). *Clin Pharmacol Ther*. [Unbound propofol concentrations during CPB hemodilution](https://pubmed.ncbi.nlm.nih.gov/15060510/).
+- Dawson et al. (1997). *J Cardiothorac Vasc Anesth*. [Total and unbound propofol and midazolam concentrations during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/9263084/).
 - Michelsen et al. (2001). *Anesth Analg*. [Remifentanil pharmacokinetics during hypothermic CPB](https://pubmed.ncbi.nlm.nih.gov/11682375/).
 - Mathew et al. (2001). *J Clin Anesth*. [Hypothermia and BIS during CPB](https://pubmed.ncbi.nlm.nih.gov/11435056/).
 - Wiesenack et al. (2002). *Anesthesiology*. [In vivo isoflurane uptake and elimination across membrane oxygenators during CPB](https://pubmed.ncbi.nlm.nih.gov/12131114/).
@@ -749,6 +773,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Scherer et al. (2020). *Crit Care Explor*. [Isoflurane sedation during venoarterial ECMO for cardiogenic shock](https://pubmed.ncbi.nlm.nih.gov/32259109/).
 - Morales Castro et al. (2026). *Eur J Drug Metab Pharmacokinet*. [Ex vivo sevoflurane kinetics across extracorporeal membrane oxygenators](https://pubmed.ncbi.nlm.nih.gov/42096041/).
 - Shekar et al. (2012). *Crit Care*. [Drug sequestration in whole-blood ECMO circuits](https://pubmed.ncbi.nlm.nih.gov/23068416/).
+- Khurana et al. (2023). *J Extra Corpor Technol*. [Saturable propofol adsorption during direct and continuous dosing in ex vivo ECMO circuits](https://pubmed.ncbi.nlm.nih.gov/38099634/).
 - Morales Castro et al. (2025). *Ann Am Thorac Soc*. [Propofol and fentanyl PK/PD during venovenous ECMO](https://pubmed.ncbi.nlm.nih.gov/39383576/).
 - Lee et al. (2015). *Clin Toxicol (Phila)*. [Lipid emulsion agglutination and circuit thrombosis during extracorporeal life support](https://pubmed.ncbi.nlm.nih.gov/25634667/).
 - Badulak et al. (2020). *J Extra Corpor Technol*. [ECMO membrane lung failure from hypertriglyceridemia after lipid emulsion](https://pubmed.ncbi.nlm.nih.gov/32981962/).
@@ -800,7 +825,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ## Laparoscopic pneumoperitoneum
 
 - Joris et al. (1993). *Anesth Analg*. [Hemodynamic changes during laparoscopic cholecystectomy](https://pubmed.ncbi.nlm.nih.gov/8484509/).
+- Joris et al. (1998). *J Am Coll Cardiol*. [Laparoscopic hemodynamic and endocrine responses and effects of clonidine](https://pubmed.ncbi.nlm.nih.gov/9809953/).
+- Melville et al. (1985). *Br J Surg*. [Peritoneal and visceral stimuli for vasopressin release during intra-abdominal surgery](https://pubmed.ncbi.nlm.nih.gov/4084755/).
 - Fahy et al. (1995). *Anesth Analg*. [Respiratory mechanics during laparoscopic CO₂ pneumoperitoneum](https://pubmed.ncbi.nlm.nih.gov/7574004/).
+- Sprung et al. (2002). *Anesth Analg*. [Respiratory mechanics during pneumoperitoneum in normal-weight and morbidly obese patients](https://pubmed.ncbi.nlm.nih.gov/11973218/).
+- Loring et al. (2014). *J Appl Physiol*. [Chest-wall versus lung elastance during pneumoperitoneum in obese adults](https://pubmed.ncbi.nlm.nih.gov/25213641/).
 - Tan et al. (1992). *Can J Anaesth*. [CO₂ absorption and gas exchange during pelvic laparoscopy](https://pubmed.ncbi.nlm.nih.gov/1394755/).
 - Mullett et al. (1993). *Anesth Analg*. [Pulmonary CO₂ elimination during intraperitoneal and extraperitoneal insufflation](https://pubmed.ncbi.nlm.nih.gov/8452278/).
 

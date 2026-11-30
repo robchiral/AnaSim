@@ -645,5 +645,5 @@ def test_epinephrine_respects_elderly_hr_ceiling(engine_factory, advance_time):
     elderly = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=80)
     elderly.give_drug_bolus("atropine", 2.0)
     elderly.set_drug_rate("epi", 25.0)
-    advance_time(elderly, 240.0, dt=1.0)
-    assert elderly.state.hr < 190.0
+    advance_time(elderly, 240.0, dt=1.0, monitors=False)
+    assert 120.0 < elderly.state.hr < 190.0

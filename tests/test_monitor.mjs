@@ -5,6 +5,7 @@ import test from "node:test";
 import { Monitor } from "../anasim/web_assets/monitor.js";
 import { NeuromuscularDisplay } from "../anasim/web_assets/neuromuscular.js";
 import { Trends } from "../anasim/web_assets/trends.js";
+import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
 
 const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
 
@@ -57,11 +58,11 @@ const BASE_INFO = {
 function makeSnapshot(vitals = {}) {
   return {
     time: 1.0, ended: false, loop: [], alarms: {}, nmb_trend: [],
-    waves: { ecg: [], pleth: [], capno: [], art: [], paw: [], flow: [], volume: [] },
+    waves: { ecg: [], pleth: [], art: [], co2: [], paw: [], flow: [] },
     nmb: { mode: "tof", reading: null, measuring: false, next: null, baseline: 1, repeat: 0, wait: 0 },
     vitals: {
       hr: 70, st_depression_mv: 0, spo2: 98, art: [120, 80, 93], nibp: [120, 80, 93],
-      nibp_age: 0, nibp_cycling: false, nibp_failed: false, nibp_cuff: null,
+      nibp_age: 0, nibp_failed: false, nibp_cuff: null,
       etco2: 38, rr: 12, rr_source: "airway", bis: 45, temp: 37.0,
       net_fluid: 0, fluid_in: 0, blood_in: 0, urine_out: 0, blood_out: 0,
       ppeak: 18, pplat: 14, peep: 5, pmean: 8, vte: 500, mv: 6.0, cdyn: 50,
@@ -85,22 +86,31 @@ function restoreGlobals(t, overrides) {
   });
 }
 
+function makeCanvasContext() {
+  return {
+    setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    rect() {}, clip() {}, arc() {}, fill() {}, stroke() {}, fillRect() {}, fillText() {},
+    save() {}, restore() {}, setLineDash() {}, measureText: () => ({ width: 0 }),
+  };
+}
+
 function setupPage(t) {
-  const elements = new Map([...INDEX_HTML.matchAll(/<([\w-]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)].map(
-    ([, tag, id]) => [id, {
-      id, tag, textContent: "", dataset: {}, style: { setProperty() {} }, attributes: {},
-      setAttribute(name, value) { this.attributes[name] = value; },
-    }],
-  ));
+  const root = new MockElement("#document");
+  root.replaceChildren(...parseFragment(INDEX_HTML));
+  const elements = collectElementsById(root);
+  for (const canvas of root.querySelectorAll("canvas")) {
+    canvas.clientWidth = 200;
+    canvas.clientHeight = 60;
+    canvas.getContext = () => makeCanvasContext();
+  }
   const frames = new Map();
   let nextFrame = 0;
   restoreGlobals(t, {
     document: {
+      documentElement: root,
       getElementById: (id) => elements.get(id) ?? null,
-      querySelector: (selector) => (selector === ".monitor-body" ? { style: { setProperty() {} } }
-        : elements.get(selector.slice(1))),
-      querySelectorAll: (selector) => (selector === ".monitor output"
-        ? [...elements.values()].filter((el) => el.tag === "output") : []),
+      querySelector: (selector) => root.querySelector(selector),
+      querySelectorAll: (selector) => root.querySelectorAll(selector),
     },
     window: { devicePixelRatio: 1 },
     ResizeObserver: class {
@@ -114,7 +124,7 @@ function setupPage(t) {
       return id;
     },
     cancelAnimationFrame: (id) => frames.delete(id),
-    getComputedStyle: globalThis.getComputedStyle,
+    getComputedStyle: globalThis.getComputedStyle ?? (() => ({ getPropertyValue: () => "" })),
   });
   return {
     elements,
@@ -160,16 +170,6 @@ test("monitor renders sampled TOF counts, qualified ratios, and selected single 
 
 test("monitor blanks arterial systolic and diastolic numerics while retaining static MAP in arrest", (t) => {
   const { elements } = setupPage(t);
-  const alarmClasses = new Set();
-  elements.get("n-art").classList = {
-    toggle(name, force) { force ? alarmClasses.add(name) : alarmClasses.delete(name); },
-  };
-  globalThis.document.querySelectorAll = (selector) => {
-    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
-    if (selector === ".monitor [data-alarm]") return [elements.get("n-art")];
-    return [];
-  };
-
   const { info, cpr, stopped } = PY_FIXTURES;
   const monitor = new Monitor(info);
   monitor.update(cpr);
@@ -180,7 +180,7 @@ test("monitor blanks arterial systolic and diastolic numerics while retaining st
   assert.deepEqual(stopped.vitals.art.slice(0, 2), [null, null]);
   assert.equal(elements.get("v-art").textContent, "--/--");
   assert.match(elements.get("v-art-map").textContent, /^\d+$/);
-  assert.equal(alarmClasses.has("alarm-low"), true);
+  assert.equal(elements.get("n-art").classList.contains("alarm-low"), true);
   monitor.destroy();
 });
 
@@ -196,10 +196,10 @@ test("monitor coalesces updates and redraws resized loops while paused without a
   monitor.sweeps.ecg = {
     write() {}, draw() { draws++; }, observer: { disconnect() {} }, ctx: { clearRect() {} },
   };
-  const snap = { waves: { ecg: [] }, loop: [], vitals: { nibp_cuff: null }, ended: false };
+  const snap = makeSnapshot();
   monitor.update(snap);
   assert.equal(frames.size, 0, "unchanged snapshots must leave the renderer idle");
-  for (let i = 0; i < 2; i++) monitor.update({ ...snap, waves: { ecg: [0.1] } });
+  for (let i = 0; i < 2; i++) monitor.update({ ...snap, waves: { ...snap.waves, ecg: [0.1] } });
   drawFrame();
   assert.equal(draws, 1, "updates before the next frame share one redraw");
   assert.equal(frames.size, 0);
@@ -219,7 +219,7 @@ test("monitor coalesces updates and redraws resized loops while paused without a
   assert.equal(monitor.loops.dirty, true);
   drawFrame();
 
-  monitor.update({ ...snap, waves: { ecg: [0.2] } });
+  monitor.update({ ...snap, waves: { ...snap.waves, ecg: [0.2] } });
   monitor.destroy();
   assert.equal(frames.size, 0, "replaced sessions must cancel their pending redraw");
 });
@@ -487,7 +487,7 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
   monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2 }).vitals);
   assert.equal(elements.get("v-net").textContent, "+0 mL");
 
-  // O2Supply banner shows even when controls are null or on connected-pipeline brownout.
+  // O2Supply banner distinguishes flowing low pressure (pipeline or backup cylinder) vs zero-flow disconnect.
   monitor.updateAlarms({ O2Supply: "low" }, null, false, { spo2: 98 });
   assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
   monitor.updateAlarms(
@@ -498,6 +498,32 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
   );
   assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
   assert.match(elements.get("alarm-banner-text").textContent, /O₂ pipeline LOW/);
+  monitor.updateAlarms(
+    { O2Supply: "low" },
+    {
+      o2_connected: false,
+      gas_supply: {
+        o2_pipeline: false, o2_cylinder_open: true, o2_cylinder_psig: 15,
+        o2_source: "cylinder", o2_available: false, o2_scale: 0.774,
+      },
+    },
+    false,
+    { spo2: 98 },
+  );
+  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
+  monitor.updateAlarms(
+    { O2Supply: "low" },
+    {
+      o2_connected: false,
+      gas_supply: {
+        o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: false,
+        o2_source: "none", o2_available: false, o2_scale: 0.0,
+      },
+    },
+    false,
+    { spo2: 98 },
+  );
+  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY DISCONNECTED/);
 
   // T1 89.6% floors to 89% (matching scenario readiness gate).
   const nmb = new NeuromuscularDisplay([], () => {});

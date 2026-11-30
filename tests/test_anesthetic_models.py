@@ -115,9 +115,9 @@ def test_deeper_iv_hypnosis_preserves_cardiovascular_stimulation(engine_factory)
     assert opioid.svr < 0.1 * deeper.svr
 
     engine.pk["remi"].state.ce = engine.state.opioid_ce = 0.0
-    engine.state.mac_sevo = 1.5
+    engine.hemo.ce_sevo = engine.state.mac_sevo = 1.5
     volatile = step_disturbances(engine, 0.1)
-    engine.state.mac_sevo = 0.0
+    engine.hemo.ce_sevo = engine.state.mac_sevo = 0.0
     engine.state.lidocaine_ce = 4.0
     lidocaine = step_disturbances(engine, 0.1)
     assert 0.0 < volatile.svr < deeper.svr
@@ -217,3 +217,129 @@ def test_induction_uses_separate_clinical_and_bis_sites(awake_engine):
     assert clinical_onset is not None and bis_onset is not None
     assert clinical_onset < bis_onset
     assert engine.state.loc < 0.5
+
+
+@pytest.mark.invariant
+def test_bis_processing_delay_runs_on_simulation_time(patient):
+    outputs = []
+    for dt in (0.01, 0.1):
+        bis = BISModel(patient)
+        bis.initialize(93.0)
+        trace = []
+        for seconds in (10.0, 35.0, 75.0):
+            for _ in range(round(seconds / dt)):
+                output = bis.step(dt, 6.0)
+            trace.append(output)
+        outputs.append(trace)
+    # The initial reading is delayed, then responds to sustained hypnosis.
+    assert outputs[0][0] == outputs[1][0] == pytest.approx(93.0)
+    assert 20.0 < outputs[0][-1] < 40.0
+    assert outputs[1] == pytest.approx(outputs[0], abs=0.3)
+
+
+@pytest.mark.invariant
+def test_bis_display_noise_variance_is_step_size_invariant(engine_factory):
+    """OU BIS display noise keeps stationary jitter SD consistent across dt=0.05 vs 1.0 s."""
+    sds = []
+    for dt in (0.05, 1.0):
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=42), start=True)
+        diffs = []
+        for _ in range(round(300.0 / dt)):
+            eng.step(dt)
+            if eng.state.time > 60.0:
+                diffs.append(eng.smooth_bis - eng.state.bis)
+        sds.append(float(np.std(diffs)))
+    assert 0.5 < sds[0] / sds[1] < 2.0
+
+
+@pytest.mark.clinical
+def test_albertin_2004_and_manyam_2006_sevoflurane_remifentanil_synergy():
+    """Manyam 2006 (n=16 volunteers, no N2O): remifentanil 0 -> 1.25 -> 5.0 -> 7.5 ng/mL lowers
+    sevoflurane EC95 for OAA/S <= 1 (1.30 -> 0.78 -> 0.33 -> 0.23%) and tetany (6.48 -> 2.63 -> 0.90 -> 0.61%).
+    Albertin 2004 (n=74 ASA I, 60% N2O): remifentanil 0 -> 1 -> 3 ng/mL lowers sevoflurane MAC-BAR
+    from 2.8% [2.5-3.0] to 1.1% [0.9-1.3] and 0.2% [0.1-0.3]."""
+    from anasim.patient.volatile_pk import VolatilePK
+    from anasim.physiology.disturbances import PROFILE_SPECS
+
+    young = Patient(age=24.0, weight=70.0, height=175.0, sex="male")
+    mac_young = VolatilePK(young, "Sevoflurane", 0.65, 1.7, 2.05).mac_age
+    pd_young = ClinicalResponseModel(young.age)
+
+    def _find_sevo_ec_pct(fn, target: float, remi: float) -> float:
+        lo, hi = 0.0, 12.0
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            if fn(0.0, remi, mid / mac_young, 0.0) >= target:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    loc95 = [_find_sevo_ec_pct(pd_young.loss_of_response, 0.95, r) for r in (0.0, 1.25, 5.0, 7.5)]
+    tol95 = [_find_sevo_ec_pct(pd_young.tolerance, 0.95, r) for r in (0.0, 1.25, 5.0, 7.5)]
+    assert loc95[0] > loc95[1] > loc95[2] > loc95[3]
+    assert tol95[0] > tol95[1] > tol95[2] > tol95[3]
+    assert 1.0 <= loc95[0] <= 2.2
+    assert 0.10 <= loc95[3] <= 0.45
+    assert tol95[0] > 2.5 and tol95[3] < 1.2
+
+    adult = Patient(age=37.0, weight=61.0, height=167.0, sex="female")
+    mac_adult = VolatilePK(adult, "Sevoflurane", 0.65, 1.7, 2.05).mac_age
+    pd_adult = ClinicalResponseModel(adult.age)
+    inc_intensity = PROFILE_SPECS["stim_sustained_surgery"].sympathetic_intensity
+    mac_n2o = 60.0 / 104.0
+    fracs_fixed = [
+        pd_adult.cardiovascular_response_fractions(
+            0.0, remi_ce, 1.1 / mac_adult, mac_n2o, intensity=inc_intensity,
+        )[0]
+        for remi_ce in (0.0, 1.0, 3.0)
+    ]
+    assert fracs_fixed[0] > fracs_fixed[1] > fracs_fixed[2]
+    assert fracs_fixed[2] < 0.20
+    for sevo_pct, remi_ce in ((2.8, 0.0), (1.1, 1.0)):
+        map_frac, hr_frac = pd_adult.cardiovascular_response_fractions(
+            0.0, remi_ce, sevo_pct / mac_adult, mac_n2o, intensity=inc_intensity,
+        )
+        assert map_frac < 0.70 and hr_frac < 0.70
+
+
+@pytest.mark.clinical
+def test_mertens_2003_propofol_remifentanil_synergy():
+    """Mertens 2003 (n=29 ASA I-II women, age 37): remifentanil 0 -> 7 -> 10 ng/mL lowers awakening
+    C50,prop from 3.49 +/- 0.64 (SE) to 0.6 and 0.4 mcg/mL; propofol 2 -> 7.3 mcg/mL lowers
+    laryngoscopy C50,rem from 3.8 to 0 ng/mL."""
+    pd = ClinicalResponseModel(37.0)
+
+    def _c50_prop(remi: float) -> float:
+        lo, hi = 0.0, 12.0
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            if pd.loss_of_response(mid, remi, 0.0, 0.0) >= 0.5:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    def _c50_remi(prop: float) -> float:
+        if pd.tolerance(prop, 0.0, 0.0, 0.0) >= 0.5:
+            return 0.0
+        lo, hi = 0.0, 20.0
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            if pd.tolerance(prop, mid, 0.0, 0.0) >= 0.5:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    c50p = [_c50_prop(r) for r in (0.0, 7.0, 10.0)]
+    assert 2.2 <= c50p[0] <= 4.2
+    assert c50p[0] > c50p[1] > c50p[2]
+    assert c50p[1] < 1.0 and c50p[2] < 0.6
+
+    c50r_2 = _c50_remi(2.0)
+    c50r_4 = _c50_remi(4.0)
+    c50r_73 = _c50_remi(7.3)
+    assert 1.2 <= c50r_2 <= 6.5
+    assert c50r_2 > c50r_4 > c50r_73
+    assert c50r_73 < 0.5

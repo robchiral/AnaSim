@@ -40,7 +40,7 @@ class CrystalloidKinetics:
         circulation: float = 1.0, mcfp_mmHg: float = 0.0,
     ) -> tuple[float, float, float]:
         """Advance exact kinetics; return vascular change, urine, and sequestration (mL)."""
-        if dt_s <= 0.0 or self.central_ml + self.interstitial_ml == 0.0:
+        if not math.isfinite(dt_s) or dt_s <= 0.0 or self.central_ml + self.interstitial_ml == 0.0:
             return 0.0, 0.0, 0.0
         # Distribution slows with arterial pressure, as at anesthesia induction
         # (Hahn 2021: exponent 2.34), around Hahn 2017's reference pressure.

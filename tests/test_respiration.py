@@ -163,6 +163,7 @@ def test_low_dose_propofol_promotes_transient_remifentanil_apnea(patient):
     assert 10 < apnea[1.0] < 300
 
 
+@pytest.mark.clinical
 def test_hypoxic_response_declines_with_sustained_exposure_and_propofol():
     """Nieuwenhuijs 2000: fractional responses to pulsed and sustained hypoxia."""
     def run_challenge(propofol: float, dt: float = 1.0):
@@ -210,6 +211,7 @@ def test_hypoxic_response_declines_with_sustained_exposure_and_propofol():
     assert pulses[-1] == pytest.approx(pulses[0], rel=0.01)
 
 
+@pytest.mark.clinical
 def test_age_separates_hypoxic_and_hypercapnic_ventilatory_responses():
     """Calibrated age curves follow García-Río 2007 and Poulin 1993:
     acute hypoxic gain holds through age 60 and declines to 40% from 75 onward,
@@ -254,6 +256,7 @@ def test_age_separates_hypoxic_and_hypercapnic_ventilatory_responses():
     assert 0.50 < ratio_60 < 0.70
 
 
+@pytest.mark.clinical
 def test_surgical_anesthesia_abolishes_hypoxic_drive_while_preserving_co2_response():
     """0.1 MAC sevoflurane (Sarton 1996) and low-dose propofol (Blouin 1993) partially
     preserve acute hypoxic drive, whereas >=1.1 MAC volatile or surgical propofol
@@ -438,7 +441,7 @@ def test_low_flow_shallow_breaths_and_high_peep_widen_paco2_etco2_gap(
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     base_grad = engine.state.pa_co2 - engine.state.etco2
     engine.vent.update_settings(peep=20.0)
-    advance_time(engine, 120.0, dt=2.0)
+    advance_time(engine, 120.0, dt=2.0, monitors=False)
     assert engine.state.pa_co2 - engine.state.etco2 > base_grad + 2.0
 
 
@@ -512,6 +515,7 @@ def test_hyperventilation_stops_breathing_under_anesthesia_until_co2_recovers(pa
     assert 3.75 <= resting - model.state.pa_co2 <= 5.0
 
 
+@pytest.mark.clinical
 def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_factory, advance_time):
     """Sevoflurane preserves MV at 0.1 MAC (Pandit 1999), causes rapid shallow
     breathing with PaCO2 ~55 mmHg at 1.4 MAC (Doi and Ikeda 1987), potentiates
@@ -535,15 +539,15 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
 
     high_mac = copy.deepcopy(sevo_14)
     sevo_14.give_drug_bolus("roc", 35.0)
-    advance_time(sevo_14, 180.0, dt=1.0)
+    advance_time(sevo_14, 180.0, dt=1.0, monitors=False)
     assert sevo_14.state.tof < 5.0 and sevo_14.state.apnea is True
 
     high_mac.set_vent_power(True)
     high_mac.set_fgf(8.0, 0.0)
     high_mac.set_vaporizer(8.0)
-    advance_time(high_mac, 180.0, dt=2.0)
+    advance_time(high_mac, 180.0, dt=2.0, monitors=False)
     high_mac.set_vent_power(False)
-    advance_time(high_mac, 30.0, dt=1.0)
+    advance_time(high_mac, 30.0, dt=1.0, monitors=False)
     assert high_mac.state.mac_sevo > 2.0 and high_mac.state.apnea is True
 
 
@@ -573,6 +577,7 @@ class TestOxygenStores:
         engine.give_drug_bolus("propofol", 2.0 * engine.patient.weight)
         engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
 
+    @pytest.mark.clinical
     @pytest.mark.parametrize(("fio2", "air_l_min", "eto2", "seconds"), [
         (1.0, 0.0, 93.0, (327.0, 495.0)),
         (0.8, 1.52, 75.0, (244.0, 362.0)),
@@ -614,6 +619,7 @@ class TestOxygenStores:
             engine.step(1.0)
         assert seconds[0] < engine.state.time - start < seconds[1]
 
+    @pytest.mark.clinical
     def test_clamped_tube_after_oxygen_matches_stock_blood_gases(self, engine_factory):
         """Stock 1989 Table 1: after 10 min of O2 ventilation the tracheal tube was clamped.
 
@@ -640,6 +646,7 @@ class TestOxygenStores:
             assert 39.0 + pa_co2[time] - pa_co2[0] == pytest.approx(mean, abs=2.0 * sd / n**0.5)
         assert 412.0 + pa_o2[300] - pa_o2[0] == pytest.approx(314.0, abs=2.0 * 87.0 / 7**0.5)
 
+    @pytest.mark.clinical
     def test_room_air_frc_breath_hold_matches_sasse_1996_blood_gases(self):
         """Sasse 1996 Table 1 (n = 8 supine adults, 35-s FRC breath-hold on room air):
         from PaCO2 37.0 mmHg after mouthpiece breathing, 35 s of apnea raises PaCO2
@@ -687,6 +694,7 @@ class TestOxygenStores:
             endpoints.append((pao2_35, paco2_35, ph_35))
         assert endpoints[0] == pytest.approx(endpoints[1], rel=0.01)
 
+    @pytest.mark.clinical
     def test_severe_apneic_desaturation_to_fifty_percent_follows_hardman_2000(self):
         """Hardman 2000: closed-airway apnea reaches SaO2 50% faster than an airway
         open to air, and anemia accelerates the steep 90-to-50% fall much more than
@@ -827,7 +835,7 @@ def test_airway_rescue_reoxygenates_during_ongoing_apnea(patient):
     assert state.p_arterial_o2 == pytest.approx(model.state.p_arterial_o2, rel=0.01)
 
 
-def test_ventilation_requirement_scales_with_body_size(engine_factory):
+def test_ventilation_requirement_scales_with_body_size(engine_factory, advance_time):
     """Resting breathing matches CO2 production; fixed ventilator settings do not.
 
     VO2 scales with weight^0.75 and dead space with predicted body weight, so
@@ -841,18 +849,19 @@ def test_ventilation_requirement_scales_with_body_size(engine_factory):
     ventilated_co2 = []
     for size in sizes:
         engine = engine_factory(start=True, **size)
-        for _ in range(60):
-            engine.step(2.0)
+        advance_time(engine, 120.0, dt=2.0, monitors=False)
         assert engine.state.sao2 > 95.0
         assert engine.state.pa_co2 == pytest.approx(40.0, abs=1.5)
 
         engine = engine_factory(config=SimulationConfig(mode="steady_state"), start=True, **size)
         engine.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
-        for _ in range(600):
-            engine.step(2.0)
+        advance_time(engine, 1200.0, dt=2.0, monitors=False)
         ventilated_co2.append(engine.state.pa_co2)
     small, typical, large = ventilated_co2
-    assert small < 32.0 < typical < 40.0 < 42.0 < large
+    # Under anesthetized IPPV parallel alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984),
+    # fixed VCV 500 mL x 12 (6.0 L/min) holds a 70 kg adult near normocapnia (Sprung 2002)
+    # while overventilating a 50 kg adult and underventilating a 100 kg adult.
+    assert small < 36.0 < 38.0 < typical < 44.0 < 45.0 < large
 
 
 def test_oxygen_exchange_preview_anoxic_floor_and_haldane_equilibration(patient):
@@ -982,10 +991,10 @@ def test_metabolic_alkalosis_raises_paco2_via_lower_tidal_volume(patient):
 
 
 def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_factory, advance_time):
-    """MetHb oxidation lowers O2 binding capacity without dumping bound O2 into dissolved PaO2,
-    and full reduction restores bound O2 capacity cleanly without crashing PaO2."""
+    """MetHb oxidation lowers O2 binding capacity without dumping bound O2 into hyperbaric PaO2,
+    and reduction to deoxy-Hb conserves total blood O2 until ventilated lungs re-oxygenate it."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    advance_time(eng, 10.0, dt=1.0)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
 
     def _total_o2_l() -> float:
         r = eng.resp
@@ -1002,17 +1011,23 @@ def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_fac
     assert eng.resp.state.p_arterial_o2 == pytest.approx(pao2_pre, rel=1e-4)
     assert eng.resp.state.p_arterial_o2 <= pao2_alv + 1.0
     assert eng.resp.state.sao2 + 30.0 <= 100.1
-    assert _total_o2_l() < o2_pre - 0.10
+    o2_ox = _total_o2_l()
+    assert o2_ox < o2_pre - 0.10
 
     eng.resp.step(
         0.0, ce_prop=0.0, ce_remi=0.0, ce_roc=10.0, cardiac_output=eng.state.co,
         hb_g_dl=eng.hemo.hb_conc, hematocrit=eng.hemo.get_hematocrit(),
         blood_volume_ml=eng.hemo.blood_volume, temp_c=eng.state.temp_c, methb_fraction=0.0,
     )
-    assert eng.resp.state.p_arterial_o2 == pytest.approx(pao2_pre, rel=1e-4)
-    assert _total_o2_l() == pytest.approx(o2_pre, rel=1e-4)
+    # Reducing ferric MetHb yields deoxy-Hb without synthesizing new O2 molecules.
+    assert _total_o2_l() == pytest.approx(o2_ox, rel=1e-4)
+    assert eng.resp.state.p_arterial_o2 < pao2_pre
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
+    assert eng.resp.state.p_arterial_o2 > 250.0
+    assert eng.resp.state.sao2 > 99.0
 
 
+@pytest.mark.clinical
 def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(engine_factory):
     """Opioid bolus ventilatory depression:
     - Babenco 2000: 0.5 mcg/kg remifentanil cuts hypercapnic CO2 slope >50% and acts mainly on VT.
@@ -1119,3 +1134,83 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
         nadirs[age], times[age] = min_sao2, t_min
     assert 120.0 <= times[28] <= 240.0 and 120.0 <= times[67] <= 240.0
     assert nadirs[67] < nadirs[28] - 10.0
+
+
+@pytest.mark.invariant
+def test_methb_zero_flow_o2_conservation_pool0_dt_invariance_and_low_co_ppv_deadspace(
+    patient, engine_factory,
+):
+    """MetHb shifts preserve O2 mass at zero flow; Pool-0 low-V/Q matches across dt;
+    and falling CO under IPPV reduces effective VA and EtCO2 while widening PaCO2-EtCO2 (Askrog 1966)."""
+    # 1. Zero-flow MetHb oxidation isolates arterial O2 and zero-flow MetHb reduction conserves venous O2.
+    m = RespiratoryModel(patient)
+    m.step(1.0, ce_prop=0.0, ce_remi=0.0, fio2=1.0, cardiac_output=5.0, methb_fraction=0.40, arterial_methb_fraction=0.40)
+    t = m.gas_transport
+    o2_art_before = t.oxygen[1]
+    o2_ven_before = t.oxygen[2]
+    m.step(
+        1.0, ce_prop=0.0, ce_remi=0.0, fio2=1.0, cardiac_output=0.0,
+        metabolic_factor=0.0, methb_fraction=0.05, arterial_methb_fraction=0.40,
+    )
+    assert t.oxygen[1] == pytest.approx(o2_art_before, abs=1e-9)
+    assert t.oxygen[2] == pytest.approx(o2_ven_before, abs=1e-9)
+
+    # 2. Pool-0 low-V/Q alveolar equilibration is dt-invariant across dt=0.05 vs 1.0 s.
+    po2_by_dt = {}
+    for dt in (0.05, 1.0):
+        eng = RespiratoryModel(patient)
+        for _ in range(round(20.0 / dt)):
+            st = eng.step(
+                dt, ce_prop=4.0, ce_remi=0.0, ce_roc=10.0, fio2=0.5,
+                cardiac_output=5.0, vq_mismatch=0.45,
+                mech_rr=12.0, mech_vt_l=0.50, measured_breaths=True,
+            )
+        po2_by_dt[dt] = st.p_arterial_o2
+    assert abs(po2_by_dt[0.05] - po2_by_dt[1.0]) < 1.5
+
+    # 3. Low-perfusion IPPV expands Zone 1 dead space (Askrog 1966) at both PEEP 0 and PEEP 5.
+    for peep in (0.0, 5.0):
+        vas, etco2s, gaps = [], [], []
+        for co in (5.0, 3.0, 1.5):
+            r = RespiratoryModel(Patient(age=60, weight=70, height=170, sex="male"))
+            st = r.step(
+                0.0, ce_prop=4.0, ce_remi=0.0, ce_roc=10.0, fio2=0.5,
+                cardiac_output=co, airway_pressure=peep,
+                mech_rr=12.0, mech_vt_l=0.50, measured_breaths=True,
+                ppv_alveolar_deadspace=r.ppv_alveolar_deadspace,
+            )
+            vas.append(st.va * r._last_va_ratio)
+            etco2s.append(st.etco2)
+            gaps.append(st.pa_co2 - st.etco2)
+        assert vas[0] > vas[1] > vas[2]
+        assert etco2s[0] > etco2s[1] > etco2s[2]
+        assert gaps[0] < gaps[1] < gaps[2]
+
+
+@pytest.mark.invariant
+def test_po2_and_sat_from_content_handles_tiny_positive_content():
+    """Blood gas O2 content inversion stays finite and positive for subnormal O2 content."""
+    from anasim.physiology.blood_gas_math import po2_and_sat_from_content
+
+    po2_tiny, sat_tiny = po2_and_sat_from_content(1e-80, 14.0, 27.0, 40.0, 0.00003)
+    assert math.isfinite(po2_tiny) and po2_tiny > 0.0 and 0.0 <= sat_tiny <= 1.0
+
+
+@pytest.mark.clinical
+def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_age(engine_factory, advance_time):
+    """Nunn and Hill 1960 / Fletcher and Jonson 1984 (Table VI) / Maisch 2008: anesthetized IPPV
+    introduces age-dependent parallel alveolar dead space, raising PaCO2 and widening PaCO2-EtCO2
+    in older patients under identical controlled ventilation."""
+    paco2s, grads = [], []
+    for age in (30.0, 72.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+            start=True, age=age, weight=72.0, height=172.0, sex="male",
+        )
+        eng.set_vent_settings(mode="VCV", vt=0.50, rr=12.0, peep=5.0, ie="1:2")
+        advance_time(eng, 1800.0, dt=2.0, monitors=False)
+        paco2s.append(eng.state.pa_co2)
+        grads.append(eng.state.pa_co2 - eng.state.etco2)
+    assert 36.0 <= paco2s[0] <= 42.0
+    assert paco2s[1] > paco2s[0] + 2.0
+    assert grads[1] > grads[0] + 0.5

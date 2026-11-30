@@ -12,6 +12,7 @@ from .base import (
     Scenario,
     ScenarioStep,
     format_unmet_int,
+    infusion_running,
     is_circulating,
     monitor_value,
     preroll_scenario,
@@ -45,12 +46,32 @@ def _setup_failed_laryngoscopy(engine) -> None:
 
 
 def _sugammadex_wakeup_met(engine) -> bool:
-    """Valid ASA 2022 alternative: high-dose sugammadex reversal with spontaneous wake-up."""
+    """Valid ASA 2022 alternative: stop hypnotics, reverse with sugammadex, and confirm awake spontaneous breathing."""
     s = engine.state
+    resp = engine.resp.state
     sug_given = sum(r.amount for r in engine.actions.since_case(ACTION_DRUG_BOLUS, labels=("sugammadex",)))
+    anesthetics_stopped = (
+        not infusion_running(engine, "propofol")
+        and not infusion_running(engine, "remi")
+        and (not engine.circuit.vaporizer_on or engine.circuit.vaporizer_setting < 0.1)
+    )
+    bis = monitor_value(engine, "bis")
+    awake = math.isfinite(bis) and bis > 80.0 and s.loc < 0.20
+    min_vt_ml = 5.0 * engine.patient.predicted_body_weight()
+    breathing = (
+        not assisted_positive_pressure(engine)
+        and not engine.bag_mask_active
+        and not resp.apnea
+        and math.isfinite(resp.rr)
+        and resp.rr > 8.0
+        and math.isfinite(resp.vt)
+        and resp.vt >= min_vt_ml
+    )
     return (
         sug_given >= 10.0 * engine.patient.weight
-        and not engine.resp.state.apnea
+        and anesthetics_stopped
+        and awake
+        and breathing
         and s.tof >= 90.0
         and s.twitch >= 90.0
         and s.sao2 >= 92.0
