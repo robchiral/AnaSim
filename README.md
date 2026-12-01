@@ -7,7 +7,7 @@ patient monitor and anesthesia machine.
 [![CI](https://github.com/robchiral/AnaSim/actions/workflows/ci.yml/badge.svg)](https://github.com/robchiral/AnaSim/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/anasim-simulator.svg)](https://pypi.org/project/anasim-simulator/)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
-[![License: Noncommercial](https://img.shields.io/badge/license-noncommercial-blue.svg)](https://github.com/robchiral/AnaSim/blob/main/LICENSE)
+[![License: AGPLv3](https://img.shields.io/badge/license-AGPLv3-blue.svg)](https://github.com/robchiral/AnaSim/blob/main/LICENSE)
 
 [![Run AnaSim in your browser](https://raw.githubusercontent.com/robchiral/AnaSim/main/docs/images/run_anasim.svg)](https://robche.com/AnaSim/)
 
@@ -77,14 +77,7 @@ anasim --mode headless --duration 60 --record
 
 To cite AnaSim, use [`CITATION.cff`](https://github.com/robchiral/AnaSim/blob/main/CITATION.cff).
 
-AnaSim 1.6 and later use the proprietary, source-available
-[AnaSim noncommercial license](https://github.com/robchiral/AnaSim/blob/main/LICENSE).
-
-| Use | Terms |
-|-----|-------|
-| Individual use | Free |
-| Noncommercial use at nonprofit or government institutions | Free |
-| Commercial or other institutional use | Paid license |
-
-Contact [Robert Chen](mailto:rob@robche.com) for paid licenses or written fee
-waivers. The license terms allow you to share copies.
+Copyright © 2026 Robert Chen. Starting with version 26.12, AnaSim is licensed
+under the [GNU Affero General Public License version 3](https://www.gnu.org/licenses/agpl-3.0.html).
+You may use, modify, and redistribute AnaSim under the license terms.
+AnaSim comes without warranty.

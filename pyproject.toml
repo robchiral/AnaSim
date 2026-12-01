@@ -7,7 +7,7 @@ name = "anasim-simulator"
 dynamic = ["version"]
 description = "Real-time anesthesia and physiology simulator for medical education"
 readme = "README.md"
-license = "LicenseRef-AnaSim-Noncommercial-1.0"
+license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [
   { name = "Robert Chen", email = "rob@robche.com" },

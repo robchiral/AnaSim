@@ -10,6 +10,7 @@ load from the Pyodide CDN.
 import argparse
 import functools
 import hashlib
+import html
 import http.server
 import io
 import json
@@ -67,11 +68,17 @@ def fingerprint_assets(out: Path) -> None:
         path.rename(out / names[path.name])
 
 
-def build(out: Path) -> None:
+def build(out: Path, source_url: str | None = None) -> None:
     check_output_dir(out)
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "anasim" / "web_assets", out)
+    if source_url is not None:
+        index = out / "index.html"
+        index.write_text(index.read_text().replace(
+            'href="https://github.com/robchiral/AnaSim#citation-and-license"',
+            f'href="{html.escape(source_url)}#citation-and-license"',
+        ))
     fingerprint_assets(out)
     shutil.copyfile(ROOT / "LICENSE", out / "LICENSE")
     data = package_zip()
@@ -103,12 +110,13 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output directory")
     parser.add_argument("--serve", action="store_true", help="serve the build after writing it")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--source-url", help="URL of the source revision used for the hosted build")
     parser.add_argument("--pyodide-version", action="store_true", help="print the Pyodide version and exit")
     args = parser.parse_args()
     if args.pyodide_version:
         print(PYODIDE_VERSION)
         return
-    build(args.out.resolve())
+    build(args.out.resolve(), source_url=args.source_url)
     if args.serve:
         serve(args.out.resolve(), args.port)
 
