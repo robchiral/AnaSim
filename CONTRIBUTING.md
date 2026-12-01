@@ -105,7 +105,11 @@ Keep each kind of information in one place:
 
 ## License
 
-Under Section 5 of the [license](LICENSE), you retain ownership of your original
-contributions and grant Robert Chen permission to use, modify, and sublicense
-them, including under paid licenses. Submit only work that you have the
-authority to license, and identify any third-party material and its license.
+Submit only work you have the authority to license. Identify any third-party
+material and its license.
+
+When you submit original work for inclusion in AnaSim, you retain its copyright
+and license it under [AGPLv3](LICENSE). You also grant Robert Chen a worldwide,
+perpetual, irrevocable, nonexclusive, royalty-free license to use, reproduce,
+modify, prepare derivative works, publicly display, publicly perform, distribute,
+and sublicense that work under other terms, including commercial licenses.

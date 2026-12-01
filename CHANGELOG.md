@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 26.12 - 2026-12-01
+
+*Starting with 26.12, AnaSim releases will follow a monthly schedule, use
+`YY.MM` version numbers, and use a GNU Affero General Public License version 3 license.*
 
 - Removed the runtime `scipy` dependency in favor of pure Python and NumPy
   solvers.
