@@ -172,6 +172,8 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("extracorporeal_settings", {"unknown_field": 1}, "Unknown extracorporeal"),
     ("extracorporeal_settings", {"blood_flow": 3.0}, None),
     ("extracorporeal_start", {"mode": "impella"}, "Unknown extracorporeal mode"),
+    ("extracorporeal_start", {"mode": "va_ecmo", "arterial_fr": 18.5}, "integer"),
+    ("extracorporeal_start", {"mode": "vv_ecmo", "sweep_fco2": 0.02}, "Unknown VV ECMO"),
 ]
 
 
@@ -222,8 +224,21 @@ def test_page_reads_only_snapshot_fields_and_commands_the_session_provides():
     commands |= set(re.findall(r'\bperformAction\([^,]+,\s*"([a-z_]+)"', "".join(script.values())))
     assert len(commands) > 20
     assert {name for name in commands if not hasattr(session, f"_cmd_{name}")} == set()
-    page = (assets / "index.html").read_text()
-    tabs = set(re.findall(r'data-tab="([^"]+)"', page))
+    from html.parser import HTMLParser
+
+    class _TabParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tabs: set[str] = set()
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            for key, val in attrs:
+                if key == "data-tab" and val:
+                    self.tabs.add(val)
+
+    parser = _TabParser()
+    parser.feed((assets / "index.html").read_text())
+    tabs = parser.tabs
     for spec in SCENARIO_REGISTRY:
         for step in spec.builder():
             assert step.target_tab is None or step.target_tab in tabs
@@ -360,7 +375,9 @@ def test_session_continues_through_arrest_until_circulation_cannot_return(monkey
     assert not any(tmp_path.iterdir())
     # The final state is the one at the endpoint, even at 50x.
     assert not steps_after_end
-    cmd(session, "run", running=True)
+    cmd(session, "run", running=False)
+    with pytest.raises(ValueError, match="ended"):
+        cmd(session, "run", running=True)
     assert not parse(session.advance(0.2))["running"]
     with pytest.raises(ValueError, match="ended"):
         cmd(session, "drug_bolus", key="epi", amount=100)
@@ -1145,7 +1162,7 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     cmd(session, "protamine_reaction", active=False)
     assert parse(session.advance(0.0))["controls"]["protamine_reaction"] is False
 
-    # Plasma-Lyte IV & CPB reservoir, PMP volatile warning, and progressive ROTEM round-trip.
+    # Plasma-Lyte IV and CPB reservoir, PMP volatile warning, and progressive ROTEM round-trip.
     pl_receipt = cmd(session, "fluid", kind="plasmalyte", volume_ml=500)
     assert "Plasma-Lyte" in pl_receipt["fluid"]["text"]
     rotem_res = cmd(session, "rotem")["rotem"]
@@ -1284,9 +1301,12 @@ def test_web_session_init_validation_and_bool_step_guard():
     with pytest.raises(ValueError):
         WebSession({"scenario_id": "hemorrhage_response", "mode": "induction"})
     session = WebSession({"scenario_id": "hemorrhage_response", "mode": "awake"})
+    cmd(session, "run", running=True)
     t0 = session.engine.state.time
     session.step(True)
     assert session.engine.state.time == t0
+    session.step(0.05)
+    assert session.engine.state.time > t0
 
 
 def test_web_extracorporeal_atomicity_lv_vent_and_epidural_stop_preservation():
@@ -1366,8 +1386,8 @@ def test_impedance_rr_and_alarm_consistency_across_obstruction_and_arrest_ppv():
     obs = WebSession({**PATIENT, "mode": "awake"})
     cmd(obs, "run", running=True)
     cmd(obs, "obstruction", percent=100)
-    for _ in range(80):
-        obs.step(0.25)
+    for _ in range(100):
+        obs.step(0.20)
     snap_obs = obs.snapshot()
     assert snap_obs["vitals"]["rr_source"] == "impedance"
     assert snap_obs["vitals"]["rr"] > 8.0
@@ -1379,19 +1399,19 @@ def test_impedance_rr_and_alarm_consistency_across_obstruction_and_arrest_ppv():
     cmd(arr, "speed", value=20)
     arr.engine.set_rhythm("VFIB")
     for _ in range(45):
-        arr.advance(0.25)
+        arr.advance(0.20)
     snap_arr = arr.snapshot()
     assert snap_arr["vitals"]["rr_source"] == "impedance"
     assert snap_arr["vitals"]["rr"] >= 10.0
     assert "RR" not in snap_arr["alarms"]
 
 
-def test_accelerated_playback_preserves_exact_csv_sample_intervals():
+def test_accelerated_playback_preserves_exact_csv_sample_intervals(tmp_path):
     """Switching to 50x playback keeps CSV recording timestamps spaced at the exact 1.0 s interval,
     and non-aligned sample intervals never overshoot by a full accelerated step."""
     from itertools import pairwise
 
-    s = WebSession({**PATIENT, "mode": "awake"})
+    s = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
     cmd(s, "run", running=True)
     cmd(s, "record", active=True)
     s.advance(0.05)
@@ -1405,10 +1425,10 @@ def test_accelerated_playback_preserves_exact_csv_sample_intervals():
         assert t1 - t0 == pytest.approx(1.0, abs=1e-6)
 
     # Non-aligned 0.52 s interval at 30x logs first sample at base_step (0.05 s) and never overshoots > base_step.
-    s2 = WebSession({**PATIENT, "mode": "awake"})
+    s2 = WebSession({**PATIENT, "mode": "awake"}, recordings_dir=str(tmp_path))
     cmd(s2, "run", running=True)
     cmd(s2, "speed", value=30)
-    s2.engine.start_recording(sample_interval_sec=0.52)
+    s2.engine.start_recording(output_dir=str(tmp_path), sample_interval_sec=0.52)
     for _ in range(10):
         s2.advance(0.05)
     csv2 = cmd(s2, "record", active=False)["csv"]
@@ -1417,3 +1437,52 @@ def test_accelerated_playback_preserves_exact_csv_sample_intervals():
     assert len(times2) >= 6
     for t0, t1 in pairwise(times2):
         assert 0.50 <= t1 - t0 <= 0.60
+
+
+def test_safety_checks_vaporizer_refill_in_mh_and_last_drug_routes():
+    """Safety checks fire on empty-vaporizer refill in MH, high-dose epinephrine infusion/TCI
+    and TCI-to-manual vasopressin switch in LAST, without penalizing epidural down-titration."""
+    mh = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
+    mh.engine.start_malignant_hyperthermia()
+    mh.engine.vaporizer.state.level = 0.0
+    mh.engine.vaporizer.state.setting = 2.0
+    res_refill = cmd(mh, "refill_vaporizer", level_ml=150.0)
+    assert res_refill["feedback"]["code"] == "volatile_in_mh"
+
+    last = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
+    last.engine.start()
+    last.engine.trigger_last_crisis("bupivacaine", 90.0)
+    last.engine.step(0.5)
+    assert cmd(last, "drug_target", key="epi", target=2.0).get("feedback") is None
+    assert cmd(last, "drug_target", key="epi", target=12.0)["feedback"]["code"] == "high_dose_epi_in_last"
+    cmd(last, "drug_target", key="epi", target=None)
+    assert cmd(last, "drug_rate", key="epi", rate=25.0)["feedback"]["code"] == "high_dose_epi_in_last"
+
+    last.engine.place_epidural(True)
+    last.engine.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
+    assert cmd(last, "neuraxial_epidural_rate", ml_hr=5.0).get("feedback") is None
+    assert cmd(last, "neuraxial_epidural_rate", ml_hr=12.0)["feedback"]["code"] == "lidocaine_in_last"
+
+    # TCI->manual switch to a lower manual rate still runs check_drug_administration (vasopressin in LAST).
+    cmd(last, "drug_target", key="vaso", target=10.0)
+    assert cmd(last, "drug_rate", key="vaso", rate=0.02)["feedback"]["code"] == "vasopressin_in_last"
+
+
+def test_safety_checks_apneic_ecmo_sweep_zero_and_stop():
+    """Zeroing sweep gas or stopping ECMO in an apneic unventilated patient warns ventilation_stopped."""
+    ec = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(ec, "extracorporeal_start", mode="vv_ecmo", blood_flow=4.0, sweep_gas=3.0)
+    cmd(ec, "vent_power", on=False)
+    res_sweep = cmd(ec, "extracorporeal_settings", sweep_gas=0.0)
+    assert res_sweep["feedback"]["code"] == "ventilation_stopped"
+    cmd(ec, "extracorporeal_settings", sweep_gas=3.0)
+    res_stop = cmd(ec, "extracorporeal_stop")
+    assert res_stop["feedback"]["code"] == "ventilation_stopped"
+
+
+def test_extracorporeal_settings_rejects_fractional_cannula_size():
+    """Active ECMO command validation rejects fractional French cannula sizes."""
+    ec = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(ec, "extracorporeal_start", mode="vv_ecmo", blood_flow=4.0, sweep_gas=3.0)
+    with pytest.raises(ValueError, match="integer"):
+        cmd(ec, "extracorporeal_settings", arterial_fr=18.5)

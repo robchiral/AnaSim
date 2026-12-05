@@ -225,6 +225,7 @@ def test_sustained_pressure_has_a_recruitment_ceiling_across_step_sizes():
         assert trace == pytest.approx(traces[0], abs=1e-10)
 
 
+@pytest.mark.clinical
 def test_inert_gas_slows_recollapse_without_changing_bulk_compliance():
     """Rothen 1995: nitrogen delays CT collapse recurrence after recruitment."""
     traces = []
@@ -301,6 +302,7 @@ def test_patient_lung_volume_sets_apnea_reserve_and_shunt_limits_oxygen_rescue()
     assert saturation[0] > 99.0 and saturation[1] < 95.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_sizes(engine_factory, advance_time):
     """Strandberg 1986 Table 4 (~42% and ~11% left at 1 h and 24 h after hernia
@@ -449,6 +451,7 @@ def test_disconnected_spontaneous_effort_transmits_distending_pressure_to_aerati
     assert recruited[0] > recruited[1] + 0.02
 
 
+@pytest.mark.clinical
 def test_morbid_obesity_peep_atelectasis_and_compliance(engine_factory, advance_time):
     """Morbid obesity raises closing pressure so PEEP 5 on FiO2 1.0 still forms atelectasis,
     while preserving PEEP 5 reference compliance without double-applying collapse and staying
@@ -544,6 +547,7 @@ def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_ti
     assert rr89.aeration.bronch_absorption_shunt < 0.005
 
 
+@pytest.mark.clinical
 def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dense_ct_shunt(
     engine_factory, advance_time,
 ):
@@ -619,9 +623,11 @@ def test_chest_wall_stiffening_does_not_reopen_small_airways(engine_factory, adv
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True,
     )
-    advance_time(base_v, 30.0, dt=1.0, monitors=False)
+    base_v.set_vent_settings(rr=12, vt=0.45, peep=0.0, ie="1:2", mode="VCV")
+    advance_time(base_v, 180.0, dt=1.0, monitors=False)
     sao0 = base_v.aeration.small_airway_open
     rec0 = base_v.aeration.recruited
+    assert sao0 < 0.80 and rec0 < 0.95
     for label, action in (
         ("pneumo", lambda e: e.start_pneumoperitoneum(15.0)),
         ("mh", lambda e: e.start_malignant_hyperthermia()),
@@ -715,8 +721,8 @@ def test_longer_expiration_and_bronchospasm_relief_reduce_intrinsic_peep_across_
 
 
 @pytest.mark.clinical
-def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limitation(engine_factory):
-    """Lourens 2000 & Jubran 1995: COPD keeps inspiratory RC moderate while dynamic
+def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limitation(engine_factory, advance_time):
+    """Lourens 2000 and Jubran 1995: COPD keeps inspiratory RC moderate while dynamic
     expiratory collapse extends RCexp to ~1.1-1.6 s in moderate and >2.4 s in severe COPD,
     producing passive ZEEP expiratory flow limitation in severe disease.
     """
@@ -728,8 +734,7 @@ def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limit
         )
         eng.give_drug_bolus("roc", 70.0)
         eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=0.0, ie="1:2", p_max=60.0)
-        for _ in range(120):
-            eng.step(1.0)
+        advance_time(eng, 120.0, dt=1.0, monitors=False)
         lung = eng.resp_mech
         lung.volume = 0.5
         _, _, limited_high = lung.expiration_parameters((0.0, 0.0), (0.0, 0.0), 1.0)
@@ -810,3 +815,103 @@ def test_loring_2014_and_fahy_1995_additive_pneumoperitoneum_elastance_across_bm
     assert deltas_e[0] == pytest.approx(deltas_e[1], rel=0.10)
     assert 6.5 <= deltas_e[1] <= 11.0
     assert rel_c[1] > rel_c[0] + 0.05
+
+
+@pytest.mark.clinical
+def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_factory, advance_time):
+    """Hedenstierna 2020 (n=243 CT): atelectasis rises with BMI across 18-30 then plateaus,
+    and peaks near middle age (~47-50 yr) before tapering in older adults whose small airways
+    close early and retain nitrogen. Bergman and Tien 1983 / Hedenstierna and Edmark 2015: airway
+    opening pressure rises with BMI above 25. Weingarten 2010 / Tusman 1999: elderly ZEEP PPV
+    retains realistic oxygenation while still improving on PEEP 5."""
+    lean_mid = LungAeration(Patient(age=47, weight=58.0, height=170.0, sex="male"))
+    norm_mid = LungAeration(Patient(age=47, weight=72.0, height=170.0, sex="male"))
+    obese_35 = LungAeration(Patient(age=47, weight=101.0, height=170.0, sex="male"))
+    obese_42 = LungAeration(Patient(age=47, weight=121.0, height=170.0, sex="male"))
+    elderly = LungAeration(Patient(age=75, weight=72.0, height=170.0, sex="male"))
+
+    assert lean_mid.atelectasis_shunt < norm_mid.atelectasis_shunt < obese_35.atelectasis_shunt
+    # Above BMI 30 the CT slope flattens sharply compared with BMI 20 -> 25.
+    slope_low = (norm_mid.atelectasis_shunt - lean_mid.atelectasis_shunt) / 5.0
+    slope_high = (obese_42.atelectasis_shunt - obese_35.atelectasis_shunt) / 7.0
+    assert slope_high < 0.35 * slope_low
+    assert elderly.atelectasis_shunt < norm_mid.atelectasis_shunt
+
+    resp_norm = RespiratoryModel(Patient(age=50, weight=70.0, height=170.0, sex="male"))
+    resp_obese = RespiratoryModel(Patient(age=50, weight=101.0, height=170.0, sex="male"))
+    assert 6.0 <= resp_norm.airway_opening_pressure <= 8.0
+    assert resp_obese.airway_opening_pressure > resp_norm.airway_opening_pressure + 3.0
+
+    # Elderly ZEEP PPV at FiO2 0.5 preserves realistic P/F while responding to PEEP 5.
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=123),
+        start=True, age=75, weight=65.0, height=165.0, sex="male",
+    )
+    pao2_by_peep = []
+    for peep in (0.0, 5.0):
+        eng = copy.deepcopy(base) if peep == 0.0 else base
+        eng.set_fgf(3.7, 6.3)
+        eng.set_vent_settings(mode="VCV", vt=0.48, rr=12, peep=peep, ie="1:2")
+        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        pao2_by_peep.append((eng.state.pao2, eng.state.fio2))
+    pf_zeep = pao2_by_peep[0][0] / pao2_by_peep[0][1]
+    pf_peep5 = pao2_by_peep[1][0] / pao2_by_peep[1][1]
+    assert pf_zeep > 250.0
+    assert pf_peep5 > pf_zeep + 30.0
+
+
+@pytest.mark.invariant
+def test_trapped_collapse_static_recoil_stays_bounded():
+    """Severe trapped volume above collapsed compliance produces finite, bounded static lung recoil."""
+    import math
+
+    aeration = LungAeration(Patient())
+    # Collapse effective compliance via extreme chest-wall stiffness while large volume is trapped
+    # above or below relaxed FRC.
+    aeration.chest_wall_stiffness = 1e6
+    recoil_hi, _ = aeration.static_mechanics(aeration.relaxed_volume + 1.8)
+    recoil_lo, _ = aeration.static_mechanics(aeration.relaxed_volume - 0.5)
+    assert math.isfinite(recoil_hi) and 20.0 < recoil_hi <= 66.0
+    assert math.isfinite(recoil_lo) and -36.0 <= recoil_lo < -15.0
+
+
+@pytest.mark.clinical
+def test_loring_2014_transpulmonary_overdistension_and_smooth_ceiling():
+    """Loring 2014: chest-wall stiffening raises static recoil linearly without adding
+    parenchymal cubic overdistension, and tangent compliance stays continuous across
+    the high-recoil ceiling."""
+    aeration = LungAeration(Patient(age=45, weight=70.0, height=170.0, sex="male"))
+    dv = 0.65
+    v_test = aeration.relaxed_volume + dv
+    aeration.chest_wall_stiffness = 1.0
+    c_open = aeration.static_compliance
+    r1, _ = aeration.static_mechanics(v_test)
+    aeration.chest_wall_stiffness = 2.0
+    c_stiff = aeration.static_compliance
+    r2, _ = aeration.static_mechanics(v_test)
+    expected_linear_delta = dv / c_stiff - dv / c_open
+    assert (r2 - r1) == pytest.approx(expected_linear_delta, abs=0.25)
+
+    # Tangent compliance stays continuous across raw_recoil == r20 even when compliance < c_open.
+    r20 = 36.0 + (20.0 ** 3) / 1400.0
+    v_cross = aeration.relaxed_volume + r20 * c_stiff
+    r_lo, t_lo = aeration.static_mechanics(v_cross - 1e-4)
+    r_hi, t_hi = aeration.static_mechanics(v_cross + 1e-4)
+    assert abs(r_hi - r_lo) < 0.05
+    assert t_hi == pytest.approx(t_lo, rel=0.02)
+
+
+@pytest.mark.clinical
+def test_pelosi_1999_peep_relieves_obesity_airway_resistance(engine_factory, advance_time):
+    """Pelosi 1999 Table 4: moderate PEEP lowers excess small-airway resistance in severe obesity."""
+    obese = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True, age=45, weight=140.0, height=170.0, sex="male",
+    )
+    obese.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=0.0, ie="1:2", p_max=60.0)
+    advance_time(obese, 180.0, dt=1.0, monitors=False)
+    r_zeep = obese.resp_mech.resistance
+    obese.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=10.0, ie="1:2", p_max=60.0)
+    advance_time(obese, 180.0, dt=1.0, monitors=False)
+    r_peep10 = obese.resp_mech.resistance
+    assert r_zeep - r_peep10 >= 1.5

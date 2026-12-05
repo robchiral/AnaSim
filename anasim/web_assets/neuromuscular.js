@@ -8,6 +8,7 @@ export class NeuromuscularDisplay {
     this.trendMode = null;
     this.trendTime = null;
     this.lastBarKey = null;
+    this.lastPtcMode = null;
   }
 
   update(nmb, rows, time, ended) {
@@ -66,6 +67,14 @@ export class NeuromuscularDisplay {
     const repeatStr = String(nmb.repeat);
     if (repeatEl.value !== repeatStr) repeatEl.value = repeatStr;
     if (repeatEl.disabled !== ended) repeatEl.disabled = ended;
+    if (this.lastPtcMode !== ptc) {
+      this.lastPtcMode = ptc;
+      for (const opt of repeatEl.options ?? []) {
+        const interval = Number(opt.value);
+        const optDisabled = ptc && interval > 0 && interval < 60;
+        if (opt.disabled !== optDisabled) opt.disabled = optDisabled;
+      }
+    }
     const measureEl = $("nmb-measure");
     const measureDisabled = ended || nmb.measuring || nmb.wait > 0;
     if (measureEl.disabled !== measureDisabled) measureEl.disabled = measureDisabled;
@@ -116,7 +125,7 @@ export class NeuromuscularDisplay {
       $("nmb-trend-body").hidden = points.length === 0;
       $("nmb-trend-empty").hidden = points.length > 0;
     }
-    if (this.trendTime !== time) {
+    if (this.trendTime !== time && this.history.length > 0) {
       // Keep each reading's path and move the time window as a group.
       $("nmb-trend-points").setAttribute("transform", `translate(${-cutoff / TREND_S * 180} 0)`);
       this.trendTime = time;

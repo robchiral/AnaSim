@@ -496,3 +496,45 @@ def test_yaron_1996_and_blanch_1999_obstructive_capnogram_slope():
     assert 2.0 < normal < 10.0
     assert 1.8 <= moderate / normal <= 3.5
     assert 3.0 <= severe / normal <= 5.5
+
+
+def test_capnography_handles_slow_rr_and_abrupt_co2_drop():
+    """Slow breathing (RR 2-5/min) stays valid during active exhalation without false blanking,
+    while full-volume abrupt EtCO2 drops update immediately and isolated shallow breaths are filtered."""
+    ro = EtCO2Readout()
+    ro.seed(38.0)
+    # 1. Slow breathing at RR = 3/min (period 20 s): valid throughout the breath cycle.
+    for cycle_i in range(3):
+        for _ in range(150):  # 15 s inspiration / pause
+            ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.5, dead_space_l=0.15, expected_period_s=20.0)
+        for step_i in range(50):  # 5 s exhalation rising to 38 mmHg
+            co2 = 38.0 * min(1.0, (step_i + 1) / 25.0)
+            ro.update(0.1, exhaling=True, co2=co2, inhaled_l=0.5, dead_space_l=0.15, expected_period_s=20.0)
+        assert ro.valid, f"Signal blanked at slow RR cycle {cycle_i}"
+        assert ro.value == pytest.approx(38.0, abs=1.0)
+
+    # 2. Isolated shallow breath is filtered, whereas a full-VT abrupt CO2 drop updates immediately.
+    ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.08, dead_space_l=0.15, expected_period_s=5.0)
+    for _ in range(5):
+        ro.update(0.1, exhaling=True, co2=10.0, inhaled_l=0.08, dead_space_l=0.15, expected_period_s=5.0)
+    ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.08, dead_space_l=0.15, expected_period_s=5.0)
+    assert ro.value > 30.0  # Shallow artifact rejected.
+
+    ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.50, dead_space_l=0.15, expected_period_s=5.0)
+    for _ in range(25):
+        ro.update(0.1, exhaling=True, co2=14.0, inhaled_l=0.50, dead_space_l=0.15, expected_period_s=5.0)
+    ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.50, dead_space_l=0.15, expected_period_s=5.0)
+    assert ro.value == pytest.approx(14.0, abs=1.0)
+
+    # 3. Multiple rapid shallow interposed breaths (< dead space) do not overwrite a recent full-breath EtCO2 peak.
+    ro.seed(52.0)
+    for _ in range(10):
+        ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.50, dead_space_l=0.15, expected_period_s=10.0)
+    for _ in range(25):
+        ro.update(0.1, exhaling=True, co2=52.0, inhaled_l=0.50, dead_space_l=0.15, expected_period_s=10.0)
+    for _ in range(3):
+        for _ in range(5):
+            ro.update(0.1, exhaling=False, co2=0.0, inhaled_l=0.09, dead_space_l=0.15, expected_period_s=10.0)
+        for _ in range(5):
+            ro.update(0.1, exhaling=True, co2=11.0, inhaled_l=0.09, dead_space_l=0.15, expected_period_s=10.0)
+    assert ro.valid and ro.value == pytest.approx(52.0, abs=1.0)

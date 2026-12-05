@@ -73,15 +73,15 @@ def watershed_ecmo_fractions(
     lower = clamp01(1.0 / (1.0 + math.exp(-12.0 * (ecmo_share - 0.25))))
     upper = clamp01(1.0 / (1.0 + math.exp(-14.0 * (ecmo_share - 0.78))))
     coronary = clamp01(1.0 / (1.0 + math.exp(-18.0 * (ecmo_share - 0.88))))
-    # Smoothly enforce exact endpoints as pump flow or native LV flow approaches zero.
-    pump_presence = clamp01(q_pump / 0.05)
-    pump_gate = clamp01(ecmo_share / 0.10) * pump_presence
-    lv_gate = clamp01((1.0 - ecmo_share) / 0.08) * clamp01(q_lv / 0.15)
-    upper_base = upper * pump_gate
-    coronary_base = coronary * pump_gate
-    upper = upper_base + (1.0 - lv_gate) * (1.0 - upper_base) * pump_presence
-    coronary = coronary_base + (1.0 - lv_gate) * (1.0 - coronary_base) * pump_presence
-    lower = max(lower * pump_gate, upper)
+    # Smoothly enforce exact 0 and 1 endpoints from flow share alone (low-flow transit
+    # delay is governed by arterial advection Q_tot / V_art in RespiratoryModel).
+    share_gate = clamp01(ecmo_share / 0.10)
+    lv_gate = clamp01((1.0 - ecmo_share) / 0.08)
+    upper_base = upper * share_gate
+    coronary_base = coronary * share_gate
+    upper = upper_base + (1.0 - lv_gate) * (1.0 - upper_base) * share_gate
+    coronary = coronary_base + (1.0 - lv_gate) * (1.0 - coronary_base) * share_gate
+    lower = max(lower * share_gate, upper)
     return upper, coronary, lower
 
 
@@ -98,24 +98,29 @@ class ExtracorporealSystem:
 
     @property
     def is_active(self) -> bool:
-        return self.state.active and self.state.mode is not ExtracorporealMode.NONE
+        st = self.state
+        return st.active and st.mode is not ExtracorporealMode.NONE
 
     @property
     def is_vv(self) -> bool:
-        return self.is_active and self.state.mode is ExtracorporealMode.VV_ECMO
+        st = self.state
+        return st.active and st.mode is ExtracorporealMode.VV_ECMO
 
     @property
     def is_va(self) -> bool:
-        return self.is_active and self.state.mode is ExtracorporealMode.VA_ECMO
+        st = self.state
+        return st.active and st.mode is ExtracorporealMode.VA_ECMO
 
     @property
     def is_cpb(self) -> bool:
-        return self.is_active and self.state.mode is ExtracorporealMode.CPB
+        st = self.state
+        return st.active and st.mode is ExtracorporealMode.CPB
 
     @property
     def is_arterial_support(self) -> bool:
         """True when extracorporeal blood returns to the systemic arterial tree (VA ECMO or CPB)."""
-        return self.is_va or self.is_cpb
+        st = self.state
+        return st.active and (st.mode is ExtracorporealMode.VA_ECMO or st.mode is ExtracorporealMode.CPB)
 
     @property
     def volatile_permeability(self) -> float:
@@ -162,8 +167,8 @@ class ExtracorporealSystem:
         prime = default_prime_ml if prime_volume_ml is None else bounded_number(
             "prime volume", prime_volume_ml, 0.0, max_prime_ml, unit="mL",
         )
-        art_fr = round(bounded_number("arterial cannula size", arterial_cannula_fr, 15, 24, unit="Fr"))
-        ven_fr = round(bounded_number("venous cannula size", venous_cannula_fr, 20, 36, unit="Fr"))
+        art_fr = self._validate_cannula_fr("arterial cannula size", arterial_cannula_fr, 15, 24)
+        ven_fr = self._validate_cannula_fr("venous cannula size", venous_cannula_fr, 20, 36)
         q_flow = bounded_number("extracorporeal blood flow", blood_flow_l_min, 0.0, 8.0, unit="L/min")
         sweep = bounded_number("sweep gas flow", sweep_gas_l_min, 0.0, 15.0, unit="L/min")
         fio2 = bounded_number("sweep FiO2", sweep_fio2, 0.21, 1.0)
@@ -513,6 +518,7 @@ class ExtracorporealSystem:
         if self.state.blood_flow_l_min <= 1e-6:
             self.state.o2_transfer_ml_min = 0.0
             self.state.co2_removal_ml_min = 0.0
+            self.state.exhaust_sevo_percent = 0.0
             self._last_pass = None
         if self.is_cpb:
             self._sync_cardioplegia_state()
@@ -540,6 +546,8 @@ class ExtracorporealSystem:
         st.venous_drainage_l_min = st.blood_flow_l_min
         if self.is_va:
             st.effective_blood_flow_l_min = st.blood_flow_l_min
+        else:
+            st.effective_blood_flow_l_min = st.blood_flow_l_min * (1.0 - st.recirculation_fraction)
         return st.blood_flow_l_min
 
     def set_sweep_gas(self, l_min: float) -> None:
@@ -549,6 +557,7 @@ class ExtracorporealSystem:
         if self.state.sweep_gas_l_min <= 1e-6:
             self.state.o2_transfer_ml_min = 0.0
             self.state.co2_removal_ml_min = 0.0
+            self.state.exhaust_sevo_percent = 0.0
 
     def set_sweep_fio2(self, fio2: float) -> None:
         if not self.is_active:
@@ -556,8 +565,8 @@ class ExtracorporealSystem:
         self.state.sweep_fio2 = bounded_number("sweep FiO2", fio2, 0.21, 1.0)
 
     def set_sweep_fco2(self, fco2: float) -> None:
-        if not self.is_active:
-            raise ValueError("Sweep FCO2 can only be adjusted during active support")
+        if not self.is_cpb:
+            raise ValueError("Sweep CO2 addition is only available during CPB")
         self.state.sweep_fco2 = bounded_number("sweep FCO2", fco2, 0.0, 0.10)
 
     def set_sweep_sevo(self, percent: float) -> None:
@@ -594,6 +603,14 @@ class ExtracorporealSystem:
             raise ValueError("Venous line clamp can only be adjusted during active CPB")
         self.state.venous_clamp_open = bounded_number("venous clamp", open_fraction, 0.0, 1.0)
 
+    @staticmethod
+    def _validate_cannula_fr(label: str, value: int | float, low: int, high: int) -> int:
+        val = bounded_number(label, value, low, high, unit="Fr")
+        rounded = round(val)
+        if abs(val - rounded) > 1e-9:
+            raise ValueError(f"{label} must be an integer French size between {low} and {high} Fr")
+        return int(rounded)
+
     def set_cannula_sizes(
         self,
         *,
@@ -604,12 +621,12 @@ class ExtracorporealSystem:
         if not self.is_active:
             raise ValueError("Cannula sizes can only be adjusted during active support")
         art = (
-            round(bounded_number("arterial cannula size", arterial_fr, 15, 24, unit="Fr"))
+            self._validate_cannula_fr("arterial cannula size", arterial_fr, 15, 24)
             if arterial_fr is not None
             else None
         )
         ven = (
-            round(bounded_number("venous cannula size", venous_fr, 20, 36, unit="Fr"))
+            self._validate_cannula_fr("venous cannula size", venous_fr, 20, 36)
             if venous_fr is not None
             else None
         )
@@ -665,10 +682,12 @@ class ExtracorporealSystem:
             self.cardioplegia.stop_infusion()
             self.cardioplegia.manual_arrest_hold = False
             self.cardioplegia.breakthrough = False
-            if self.cardioplegia.protection < 0.05:
+            if self.cardioplegia.protection < 0.25:
                 self.cardioplegia.doses_this_clamp = 0
                 self.cardioplegia.had_antegrade_this_clamp = False
                 self.cardioplegia.had_retrograde_this_clamp = False
+            if self.cardioplegia.protection <= 0.0:
+                self.cardioplegia.time_since_dose_s = 0.0
             self._sync_cardioplegia_state()
 
     def set_cardioplegia_arrest(self, arrested: bool) -> None:
@@ -690,11 +709,22 @@ class ExtracorporealSystem:
         flow_ml_min: float | None = None,
         temp_c: float | None = None,
         viscosity_ratio: float = 1.0,
-        coronary_flow_reserve: float = 3.5,
     ):
         """Start an antegrade or retrograde Buckberg or del Nido cardioplegia dose."""
         if not self.is_cpb:
             raise ValueError("Cardioplegia can only be delivered during active CPB")
+        rec_preview = self.cardioplegia.recipe(protocol, phase)
+        blood_frac = 1.0 - rec_preview.crystalloid_fraction
+        headroom_ml = max(0.0, self.config.cpb_reservoir_max_ml - self.state.reservoir_volume_ml)
+        blood_avail = (
+            self.state.reservoir_volume_ml > 5.0
+            or self.state.blood_flow_l_min > 0.05
+            or (self.state.venous_clamp_open > 0.0 and self.state.venous_drainage_l_min > 0.05)
+        )
+        can_infuse = not (
+            (blood_frac > 0.0 and not blood_avail)
+            or (rec_preview.crystalloid_fraction > 0.0 and headroom_ml <= 1e-6)
+        )
         rec = self.cardioplegia.start_dose(
             protocol,
             route=route,
@@ -703,7 +733,7 @@ class ExtracorporealSystem:
             flow_ml_min=flow_ml_min,
             temp_c=temp_c,
             viscosity_ratio=viscosity_ratio,
-            coronary_flow_reserve=coronary_flow_reserve,
+            can_infuse=can_infuse,
         )
         if not self.state.aortic_cross_clamp:
             self.state.aortic_cross_clamp = True

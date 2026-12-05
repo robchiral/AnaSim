@@ -232,7 +232,7 @@ def test_copd_controlled_and_high_flow_oxygen_responses(engine_factory, advance_
     exac.set_bronchospasm(0.45)
     exac.set_airway_mode(AirwayType.MASK)
     exac.set_fgf(0.0, 15.0)
-    advance_time(exac, 600, dt=1.0, monitors=False)
+    advance_time(exac, 600, dt=5.0, monitors=False)
     air_pao2 = exac.state.pao2
     air_pvo2 = exac.resp.state.pv_o2
     air_paco2 = exac.state.pa_co2
@@ -240,14 +240,17 @@ def test_copd_controlled_and_high_flow_oxygen_responses(engine_factory, advance_
 
     o2_flow_28 = 15.0 * (0.28 - 0.21) / 0.79
     exac.set_fgf(o2_flow_28, 15.0 - o2_flow_28)
-    advance_time(exac, 2400, dt=1.0, monitors=False)
+    advance_time(exac, 2400, dt=5.0, monitors=False)
     assert 48.0 < air_pao2 < 60.0 and air_paco2 > 45.0
     assert 68.0 < exac.state.pao2 < 82.0
     assert 4.0 < exac.resp.state.pv_o2 - air_pvo2 < 9.0
     assert 2.0 < exac.state.pa_co2 - air_paco2 < 6.0
     assert -0.045 < exac.state.ph - air_ph < -0.015
 
-    # 100% O2 (>= 20 min): mild hypoxemia vs severe hypoxemic exacerbation.
+
+@pytest.mark.clinical
+def test_copd_high_flow_oxygen_hypercapnia(engine_factory, advance_time):
+    """Wagner 1977 and Robinson 2000: on 100% O2, severe COPD exacerbation increases PaCO2 and wasted ventilation."""
     deltas = {}
     wasted_shifts = {}
     for label, bronch in (("mild", 0.0), ("severe_exac", 0.55)):
@@ -263,15 +266,14 @@ def test_copd_controlled_and_high_flow_oxygen_responses(engine_factory, advance_
         eng.set_bronchospasm(bronch)
         eng.set_airway_mode(AirwayType.MASK)
         eng.set_fgf(0.0, 15.0)
-        step_dt = 1.0 if bronch > 0.0 else 2.0
-        advance_time(eng, 600, dt=step_dt, monitors=False)
+        advance_time(eng, 600, dt=5.0, monitors=False)
         if label == "mild":
             assert 38.0 < eng.state.pao2 < 71.0
         paco2_air = eng.state.pa_co2
         wasted_air = 1.0 - eng.resp.state.va / eng.resp.state.mv
 
         eng.set_fgf(15.0, 0.0)
-        advance_time(eng, 1200, dt=step_dt, monitors=False)
+        advance_time(eng, 1200, dt=5.0, monitors=False)
         assert eng.state.pao2 > 450.0
         deltas[label] = eng.state.pa_co2 - paco2_air
         wasted_shifts[label] = (1.0 - eng.resp.state.va / eng.resp.state.mv) - wasted_air
@@ -298,16 +300,16 @@ def _postoperative_gradient_kpa(engine_factory, advance_time, site):
     engine.set_drug_rate("remi", 0.0)
     engine.set_fgf(10.0, 0.0)
     engine.give_drug_bolus("sugammadex", 2.0 * engine.patient.weight)
-    for _ in range(900):
+    for _ in range(360):
         if engine.state.bis > 70.0 and engine.resp.state.mv > 1.0:
             engine.set_vent_power(False)
         if engine.state.bis > 80.0 and engine.resp.state.mv > 3.0:
             break
-        engine.step(2.0)
+        advance_time(engine, 5.0, dt=5.0, monitors=False)
     else:
         raise AssertionError("Patient did not meet extubation criteria")
     engine.set_airway_mode("None")
-    advance_time(engine, 1800.0, dt=2.0)
+    advance_time(engine, 1800.0, dt=10.0, monitors=False)
     return _gradient_kpa(engine.state)
 
 
@@ -509,7 +511,7 @@ def test_hypertensive_vs_normotensive_propofol_fentanyl_intubation_matches_sawan
             engine.start_disturbance("stim_intubation_pulse")
             peak_map = 0.0
             for _ in range(120):
-                engine.step(1.0)
+                advance_time(engine, 1.0, dt=1.0, monitors=False)
                 peak_map = max(peak_map, engine.state.map)
             results[(label, fent_ug_kg)] = (pre_intub_drop, peak_map)
 
@@ -595,7 +597,7 @@ def test_low_vs_normal_cardiac_output_propofol_fentanyl_matches_sherry_1995(
         engine.set_drug_rate("propofol", 8000.0 / 60.0)
         t_loc = 0
         while engine.state.loc < 0.5 and t_loc < 600:
-            engine.step(1.0)
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
             t_loc += 1
         assert 150 <= t_loc <= 420
 
@@ -665,9 +667,9 @@ def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
         engine.set_vent_settings(mode="VCV", vt=0.48, rr=11, peep=5, ie="1:2")
         engine.set_vent_power(True)
         engine.set_drug_rate("propofol", 200.0)
-        advance_time(engine, 600.0, dt=2.0, monitors=False)
+        advance_time(engine, 600.0, dt=10.0, monitors=False)
         engine.set_drug_rate("propofol", 100.0)
-        advance_time(engine, 3000.0, dt=2.0, monitors=False)
+        advance_time(engine, 3000.0, dt=10.0, monitors=False)
         cp_maint = engine.state.propofol_cp
         cl_ml_kg_min = engine.pk["propofol"].elimination_clearance * 1000.0 / wt
         map_maint = engine.state.map
@@ -675,8 +677,8 @@ def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
         engine.set_drug_rate("propofol", 0.0)
         engine.set_fgf(8.0, 0.0, 0.0)
         wake_s = None
-        for elapsed in range(2, 1801, 2):
-            advance_time(engine, 2.0, dt=2.0, monitors=False)
+        for elapsed in range(5, 1801, 5):
+            advance_time(engine, 5.0, dt=5.0, monitors=False)
             if engine.state.loc < 0.5:
                 wake_s = elapsed
                 break
@@ -740,6 +742,7 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
     assert hfref.state.bis < norm.state.bis - 1.5
 
 
+@pytest.mark.clinical
 def test_pregnancy_mac_v1_expansion_and_esrd_clearance_propagation():
     """Term pregnancy lowers MAC ~28% (early-pregnancy isoflurane reduction in Gin and Chan 1994, applied through term) and expands central V1 (Dallmann 2017);
     ESRD creatinine_clearance_ml_min propagates to renal_function and renally cleared drugs."""

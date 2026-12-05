@@ -287,3 +287,29 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
     times_on = [float(r["time"]) for r in rows_on]
     assert len(times_on) == len(set(times_on))
     assert rows_on[-1]["cardiac_arrest"] in ("True", "1")
+
+
+def test_cli_headless_flushes_csv_row_on_remainder_step_arrest(engine_factory, tmp_path, monkeypatch):
+    """CLI run_headless flushes the final CSV row when irreversible arrest confirms on a remainder step."""
+    import anasim.cli as cli_mod
+
+    eng_cli = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=False)
+    eng_cli.set_rhythm("ASYSTOLE")
+    eng_cli.hemo.coronary.injury = 1.0
+    # 0.6 s shy of the 15 s arrest confirmation threshold: step 1 (0.5 s) stays unconfirmed,
+    # while the 0.3 s remainder step (t = 0.8 s) confirms irreversible arrest and must flush CSV.
+    eng_cli._pulseless_s = 14.4
+    monkeypatch.setattr(cli_mod, "SimulationEngine", lambda _p, _c: eng_cli)
+    cfg_path = tmp_path / "rem.json"
+    cfg_path.write_text('{"dt": 0.5}')
+    run_headless(SimpleNamespace(
+        duration=0.8, config=str(cfg_path), record=True, record_dir=str(tmp_path), record_interval=10.0,
+    ))
+    csvs = list(tmp_path.glob("*.csv"))
+    assert len(csvs) == 1
+    with open(csvs[0], newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    assert float(rows[0]["time"]) == pytest.approx(0.5, abs=1e-6)
+    assert float(rows[-1]["time"]) == pytest.approx(0.8, abs=1e-6)
+    assert rows[-1]["cardiac_arrest"] in ("True", "1")

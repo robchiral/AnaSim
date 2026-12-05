@@ -339,3 +339,31 @@ def test_post_shock_escape_preserves_positive_remaining_recurrence_hazard():
         amiodarone=0.0, energy_reserve=0.4,
     )
     assert "recurrence" in model._remaining and model._remaining["recurrence"] > 0.0
+
+
+@pytest.mark.invariant
+def test_exhausted_hyperkalemia_suppresses_vf_and_spontaneous_rhythm_syncs_pacemaker(engine_factory):
+    """Severely energy-exhausted myocardium does not initiate hyperkalemic VT/VF, and a spontaneous
+    arrhythmia transition updates pacemaker capture/status on the same step."""
+    model = ArrhythmiaModel(np.random.default_rng(7))
+    for _ in range(300):
+        r = model.step(
+            1.0, RhythmType.ASYSTOLE, ischemia=1.0, hypoxia=1.0,
+            energy_failure=1.0, electrically_silent=False, perfusing=False,
+            lidocaine=0.0, amiodarone=0.0, hyperkalemia=1.0, energy_reserve=0.0,
+        )
+        assert r == RhythmType.ASYSTOLE
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=2), start=True)
+    eng.set_pacing(mode="voo", route="epicardial", rate_bpm=90.0, output_ma=15.0)
+    eng.step(0.1)
+    assert eng.state.pacing_capture is True
+    eng.hemo.coronary.ischemia = 1.0
+    eng.arrhythmias._rhythm = RhythmType.SINUS
+    eng.arrhythmias._remaining["onset"] = 0.0
+    eng.step(0.01)
+    assert eng.hemo.rhythm_type in (RhythmType.VFIB, RhythmType.VTACH)
+    if eng.hemo.rhythm_type == RhythmType.VFIB:
+        assert not eng.state.pacing_capture
+    else:
+        assert eng.pacemaker.status.async_competition or not eng.state.pacing_capture

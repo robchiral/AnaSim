@@ -12,58 +12,165 @@ from collections import deque
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 from anasim import __version__
-from anasim.core.action_log import ACTION_DRUG_BOLUS
-from anasim.core.clinical_actions import (
-    ActionFeedback,
-    check_airway_removal,
-    check_drug_administration,
-    check_ecmo_volatile,
-    check_extracorporeal_start,
-    check_ventilation_withdrawal,
-    check_volatile_in_mh,
-)
-from anasim.core.drug_registry import get_drug_spec
-from anasim.core.engine import SimulationEngine
-from anasim.core.enums import RhythmType
-from anasim.core.monitors import display_tenths, refresh_instant_alarms
-from anasim.core.projection import (
-    assisted_positive_pressure,
-    circuit_connected,
-    displayed_rr,
-    ventilator_active,
-)
-from anasim.core.recorder import RecordingError
-from anasim.core.state import (
-    CONFIG_CHOICES,
-    AirwayType,
-    SimulationConfig,
-    WaveformSample,
-)
-from anasim.core.utils import clamp01
-from anasim.extracorporeal import BloodGasManagement
-from anasim.monitors.blood_gas import BloodGasResult
-from anasim.monitors.ecg import displayed_rhythm, st_analyzable_scale
+from anasim.core.constants import RecordingError
 from anasim.patient import domain
-from anasim.patient.patient import Patient
-from anasim.physiology.airway_crisis import INTUBATION_TECHNIQUES
-from anasim.physiology.coagulation import (
-    ACTResult,
-    CoagPanelResult,
-    ROTEMChannelResult,
-    ROTEMResult,
-)
-from anasim.physiology.disturbances import list_disturbance_profiles
-from anasim.physiology.fluid_balance import PRBC_STORAGE_DAYS_RANGE
-from anasim.physiology.glucose import GlucoseResult
-from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
-from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
-from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
 from anasim.scenarios import SCENARIO_REGISTRY
-from anasim.scenarios.base import Scenario
-from anasim.scenarios.runtime import CaseRun
 
 if TYPE_CHECKING:
     import inspect
+
+    import numpy as np
+
+    from anasim.core.action_log import ACTION_DRUG_BOLUS
+    from anasim.core.clinical_actions import (
+        ActionFeedback,
+        check_airway_removal,
+        check_drug_administration,
+        check_ecmo_volatile,
+        check_extracorporeal_start,
+        check_ventilation_withdrawal,
+        check_volatile_in_mh,
+    )
+    from anasim.core.drug_registry import get_drug_spec
+    from anasim.core.engine import SimulationEngine
+    from anasim.core.enums import RhythmType
+    from anasim.core.monitors import display_tenths, refresh_instant_alarms
+    from anasim.core.projection import (
+        assisted_positive_pressure,
+        circuit_connected,
+        displayed_rr,
+        ventilator_active,
+    )
+    from anasim.core.state import (
+        CONFIG_CHOICES,
+        AirwayType,
+        SimulationConfig,
+        WaveformSample,
+    )
+    from anasim.core.utils import clamp01
+    from anasim.extracorporeal import BloodGasManagement
+    from anasim.monitors.blood_gas import BloodGasResult
+    from anasim.monitors.ecg import displayed_rhythm, st_analyzable_scale
+    from anasim.patient.patient import Patient
+    from anasim.physiology.coagulation import (
+        ACTResult,
+        CoagPanelResult,
+        ROTEMChannelResult,
+        ROTEMResult,
+    )
+    from anasim.physiology.disturbances import list_disturbance_profiles
+    from anasim.physiology.fluid_balance import PRBC_STORAGE_DAYS_RANGE
+    from anasim.physiology.glucose import GlucoseResult
+    from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
+    from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
+    from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
+    from anasim.scenarios.base import Scenario
+    from anasim.scenarios.runtime import CaseRun
+
+_RUNTIME_LOADED = False
+_INTUBATION_TECHNIQUE_SET: frozenset[str] = frozenset()
+
+
+def preload_runtime() -> None:
+    """Import simulation engine and physiology modules on first session creation."""
+    global _RUNTIME_LOADED, _INTUBATION_TECHNIQUE_SET
+    if _RUNTIME_LOADED:
+        return
+    import numpy as np_mod
+
+    from anasim.core import action_log as _action_log
+    from anasim.core import clinical_actions as _clinical_actions
+    from anasim.core import drug_registry as _drug_registry
+    from anasim.core import engine as _engine
+    from anasim.core import enums as _enums
+    from anasim.core import monitors as _monitors
+    from anasim.core import projection as _projection
+    from anasim.core import state as _state
+    from anasim.core import utils as _utils
+    from anasim.extracorporeal import BloodGasManagement as _BloodGasManagement
+    from anasim.monitors import blood_gas as _blood_gas_mod
+    from anasim.monitors import ecg as _ecg_mod
+    from anasim.patient import patient as _patient_mod
+    from anasim.physiology import airway_crisis as _airway_crisis
+    from anasim.physiology import coagulation as _coagulation
+    from anasim.physiology import disturbances as _disturbances
+    from anasim.physiology import fluid_balance as _fluid_balance
+    from anasim.physiology import glucose as _glucose_mod
+    from anasim.physiology import methemoglobin as _methemoglobin
+    from anasim.physiology import pneumoperitoneum as _pneumoperitoneum
+    from anasim.physiology import resuscitation as _resuscitation
+    from anasim.scenarios import base as _scenarios_base
+    from anasim.scenarios import runtime as _scenarios_runtime
+
+    g = globals()
+    runtime_exports = {
+        "np": np_mod,
+        "ACTION_DRUG_BOLUS": _action_log.ACTION_DRUG_BOLUS,
+        "ActionFeedback": _clinical_actions.ActionFeedback,
+        "check_airway_removal": _clinical_actions.check_airway_removal,
+        "check_drug_administration": _clinical_actions.check_drug_administration,
+        "check_ecmo_volatile": _clinical_actions.check_ecmo_volatile,
+        "check_extracorporeal_start": _clinical_actions.check_extracorporeal_start,
+        "check_ventilation_withdrawal": _clinical_actions.check_ventilation_withdrawal,
+        "check_volatile_in_mh": _clinical_actions.check_volatile_in_mh,
+        "get_drug_spec": _drug_registry.get_drug_spec,
+        "SimulationEngine": _engine.SimulationEngine,
+        "RhythmType": _enums.RhythmType,
+        "display_tenths": _monitors.display_tenths,
+        "refresh_instant_alarms": _monitors.refresh_instant_alarms,
+        "assisted_positive_pressure": _projection.assisted_positive_pressure,
+        "circuit_connected": _projection.circuit_connected,
+        "displayed_rr": _projection.displayed_rr,
+        "ventilator_active": _projection.ventilator_active,
+        "CONFIG_CHOICES": _state.CONFIG_CHOICES,
+        "AirwayType": _state.AirwayType,
+        "SimulationConfig": _state.SimulationConfig,
+        "WaveformSample": _state.WaveformSample,
+        "clamp01": _utils.clamp01,
+        "BloodGasManagement": _BloodGasManagement,
+        "BloodGasResult": _blood_gas_mod.BloodGasResult,
+        "displayed_rhythm": _ecg_mod.displayed_rhythm,
+        "st_analyzable_scale": _ecg_mod.st_analyzable_scale,
+        "Patient": _patient_mod.Patient,
+        "ACTResult": _coagulation.ACTResult,
+        "CoagPanelResult": _coagulation.CoagPanelResult,
+        "ROTEMChannelResult": _coagulation.ROTEMChannelResult,
+        "ROTEMResult": _coagulation.ROTEMResult,
+        "list_disturbance_profiles": _disturbances.list_disturbance_profiles,
+        "PRBC_STORAGE_DAYS_RANGE": _fluid_balance.PRBC_STORAGE_DAYS_RANGE,
+        "GlucoseResult": _glucose_mod.GlucoseResult,
+        "METHEMOGLOBIN_AGENTS": _methemoglobin.METHEMOGLOBIN_AGENTS,
+        "MAX_IAP_MMHG": _pneumoperitoneum.MAX_IAP_MMHG,
+        "MIN_IAP_MMHG": _pneumoperitoneum.MIN_IAP_MMHG,
+        "SHOCK_ENERGY_J": _resuscitation.SHOCK_ENERGY_J,
+        "ShockResult": _resuscitation.ShockResult,
+        "Scenario": _scenarios_base.Scenario,
+        "CaseRun": _scenarios_runtime.CaseRun,
+    }
+    for name, value in runtime_exports.items():
+        g.setdefault(name, value)
+    _INTUBATION_TECHNIQUE_SET = frozenset(_airway_crisis.INTUBATION_TECHNIQUES)
+    _RUNTIME_LOADED = True
+
+
+_LAZY_RUNTIME_NAMES = frozenset({
+    "SimulationEngine",
+    "Patient",
+    "SimulationConfig",
+    "RhythmType",
+    "AirwayType",
+    "WaveformSample",
+    "CONFIG_CHOICES",
+    "CaseRun",
+    "Scenario",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_RUNTIME_NAMES:
+        preload_runtime()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 PATIENT_FIELDS = (
     "age",
@@ -133,7 +240,6 @@ _CPB_RESERVOIR_LABELS = {
     "colloid": FLUIDS["albumin"][1],
     "blood": FLUIDS["blood"][1],
 }
-_INTUBATION_TECHNIQUE_SET = frozenset(INTUBATION_TECHNIQUES)
 _JSON_SEPARATORS = (",", ":")
 
 SCENARIOS = {spec.id: spec for spec in SCENARIO_REGISTRY}
@@ -326,6 +432,7 @@ class WebSession:
     _CMD_SIGNATURES: ClassVar[dict[object, inspect.Signature]] = {}
 
     def __init__(self, params: dict, recordings_dir: str | None = None, *, retain_recordings: bool = False):
+        preload_runtime()
         if not isinstance(params, dict):
             raise ValueError("Session settings must be a dict")
         params = dict(params)
@@ -397,6 +504,7 @@ class WebSession:
         self._download: dict[str, str] | None = None
         self._accumulator = 0.0
         self._last_wave_time = -math.inf
+        self._last_wave_buffer: np.ndarray | None = None
         self._last_nmb_time = -math.inf
         # Loops trace the breath in progress over the last completed one.
         self._loop_sample: WaveformSample | None = None
@@ -518,6 +626,17 @@ class WebSession:
         self.step(real_dt)
         return json.dumps(self.snapshot(), separators=_JSON_SEPARATORS)
 
+    def advance_packed(self, real_dt: float) -> str:
+        """Step and return JSON metadata while staging waveform channels as a contiguous float32 array."""
+        self.step(real_dt)
+        return json.dumps(self.snapshot(binary_waves=True), separators=_JSON_SEPARATORS)
+
+    def take_wave_buffer(self) -> np.ndarray | None:
+        """Return and clear the float32 (6, N) waveform buffer staged by advance_packed()."""
+        buf = self._last_wave_buffer
+        self._last_wave_buffer = None
+        return buf
+
     def _step_cap(self) -> float:
         """Maximum outer engine step (s) for the current speed; waveforms remain 100 Hz."""
         base = self.engine.config.dt
@@ -630,7 +749,7 @@ class WebSession:
         self.achieved_speed = self.speed
         self.lagging = False
 
-    def snapshot(self) -> dict:
+    def snapshot(self, *, binary_waves: bool = False) -> dict:
         """Return monitor values, new waveform samples, and control state."""
         self._update_scenario()
         notice, self.notice = self.notice, None
@@ -641,6 +760,11 @@ class WebSession:
         nmb_trend = self.engine.nmb.trend_history(after=self._last_nmb_time)
         if nmb_trend:
             self._last_nmb_time = nmb_trend[-1][0]
+        if binary_waves:
+            self._stage_waves_binary()
+            waves: dict | None = None
+        else:
+            waves = self._new_waves()
         return {
             "time": _num(state.time, 3),
             "running": self.engine.running,
@@ -661,7 +785,7 @@ class WebSession:
                 for name, flags in state.alarms.items()
                 if flags.get("low") or flags.get("high")
             },
-            "waves": self._new_waves(),
+            "waves": waves,
             "loop": self._take_loop(),
             "controls": self._controls(),
             "scenario": self._scenario_state(),
@@ -755,8 +879,7 @@ class WebSession:
         self._last_wave_time = -math.inf
         self._loop_replay = True
 
-    def _new_waves(self) -> dict:
-        """Return samples newer than the last snapshot, at most one sweep."""
+    def _collect_new_samples(self) -> list[WaveformSample]:
         buffer = self.engine.output_buffer
         limit = round(WAVE_WINDOW_S / self.engine.waveform_interval)
         last_t = self._last_wave_time
@@ -770,20 +893,63 @@ class WebSession:
                 break
         if not samples:
             self._collect_loop(samples)
-            return {"ecg": [], "pleth": [], "co2": [], "art": [], "paw": [], "flow": []}
+            return samples
         self._last_wave_time = samples[0].time
         samples.reverse()
         self._collect_loop(samples)
+        return samples
+
+    def _stage_waves_binary(self) -> None:
+        samples = self._collect_new_samples()
+        if not samples:
+            self._last_wave_buffer = None
+            return
+        _, v1, v2, v3, v4, v5, v6, _, _ = zip(*samples, strict=True)
+        arr = np.asarray((v1, v2, v3, v4, v5, v6), dtype=np.float32)
+        if not np.isfinite(arr).all():
+            arr = np.where(np.isfinite(arr), arr, np.float32(np.nan))
+        self._last_wave_buffer = np.ascontiguousarray(arr, dtype=np.float32)
+
+    def _new_waves(self) -> dict:
+        """Return samples newer than the last snapshot, at most one sweep."""
+        samples = self._collect_new_samples()
+        n = len(samples)
+        if not n:
+            return {"ecg": [], "pleth": [], "co2": [], "art": [], "paw": [], "flow": []}
+        if n >= 32:
+            _, v1, v2, v3, v4, v5, v6, _, _ = zip(*samples, strict=True)
+            arr = np.asarray((v1, v2, v3, v4, v5, v6), dtype=np.float64)
+            if np.isfinite(arr).all():
+                return {
+                    "ecg": np.round(arr[0], 4).tolist(),
+                    "pleth": np.round(arr[1], 4).tolist(),
+                    "co2": np.round(arr[2], 2).tolist(),
+                    "art": np.round(arr[3], 2).tolist(),
+                    "paw": np.round(arr[4], 2).tolist(),
+                    "flow": np.round(arr[5], 1).tolist(),
+                }
+        ecg: list[float | None] = [None] * n
+        pleth: list[float | None] = [None] * n
+        co2: list[float | None] = [None] * n
+        art: list[float | None] = [None] * n
+        paw: list[float | None] = [None] * n
+        flow: list[float | None] = [None] * n
         isfinite = math.isfinite
         rnd = round
-        return {
-            "ecg": [rnd(v, 4) if isfinite(v) else None for v in (s.ecg_voltage for s in samples)],
-            "pleth": [rnd(v, 4) if isfinite(v) else None for v in (s.pleth_voltage for s in samples)],
-            "co2": [rnd(v, 2) if isfinite(v) else None for v in (s.capno_co2 for s in samples)],
-            "art": [rnd(v, 2) if isfinite(v) else None for v in (s.art_pressure for s in samples)],
-            "paw": [rnd(v, 2) if isfinite(v) else None for v in (s.paw for s in samples)],
-            "flow": [rnd(v, 1) if isfinite(v) else None for v in (s.flow for s in samples)],
-        }
+        for i, (_, e_v, p_v, c_v, a_v, w_v, f_v, _, _) in enumerate(samples):
+            if isfinite(e_v):
+                ecg[i] = rnd(e_v, 4)
+            if isfinite(p_v):
+                pleth[i] = rnd(p_v, 4)
+            if isfinite(c_v):
+                co2[i] = rnd(c_v, 2)
+            if isfinite(a_v):
+                art[i] = rnd(a_v, 2)
+            if isfinite(w_v):
+                paw[i] = rnd(w_v, 2)
+            if isfinite(f_v):
+                flow[i] = rnd(f_v, 1)
+        return {"ecg": ecg, "pleth": pleth, "co2": co2, "art": art, "paw": paw, "flow": flow}
 
     def _reset_loop(self) -> None:
         """Clear retained spirometry loops on airway disconnect."""
@@ -1243,7 +1409,9 @@ class WebSession:
             if name in EVENT_COMMANDS:
                 raise ValueError("Case events are controlled by the case. Use the available case actions.")
         elif self.ended:
-            stopping = name == "run" or (name == "record" and args.get("active") is False)
+            stopping = (name == "run" and args.get("running") is False) or (
+                name == "record" and args.get("active") is False
+            )
             if not (name in ENDED_CASE_COMMANDS or stopping):
                 raise ValueError("The session has ended. Start a new session to continue.")
         handler = getattr(self, f"_cmd_{name}", None)
@@ -1406,15 +1574,24 @@ class WebSession:
         self, ml_hr: float, drug: str | None = None, concentration_pct: float | None = None,
     ):
         rate = domain.bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
-        eff_drug = self.engine.neuraxial.epidural_infusion_drug if drug is None else drug
+        prev_rate = self.engine.neuraxial.epidural_infusion_ml_hr
+        prev_drug = self.engine.neuraxial.epidural_infusion_drug
+        prev_conc = self.engine.neuraxial.epidural_infusion_conc_pct
+        eff_drug = prev_drug if drug is None else drug
         if not isinstance(eff_drug, str):
             raise ValueError(f"Unknown neuraxial drug: {eff_drug!r}")
-        eff_conc = self.engine.neuraxial.epidural_infusion_conc_pct if concentration_pct is None else concentration_pct
-        max_conc = 2.0 if eff_drug.strip().lower() == "lidocaine" else 0.5
+        eff_conc = prev_conc if concentration_pct is None else concentration_pct
+        eff_drug_norm = eff_drug.strip().lower()
+        max_conc = 2.0 if eff_drug_norm == "lidocaine" else 0.5
         conc = domain.bounded_number("epidural concentration", eff_conc, 0.05, max_conc, unit="%")
+        escalating = (
+            rate > prev_rate
+            or conc > prev_conc
+            or (prev_rate > 0.0 and eff_drug_norm != prev_drug.strip().lower())
+        )
         feedback = (
-            check_drug_administration(self.engine, eff_drug.strip().lower(), amount=rate * conc * 10.0)
-            if rate > 0.0
+            check_drug_administration(self.engine, eff_drug_norm, amount=rate * conc * 10.0)
+            if rate > 0.0 and escalating
             else None
         )
         self.engine.set_epidural_infusion(rate, drug=eff_drug, concentration_pct=conc)
@@ -1450,13 +1627,20 @@ class WebSession:
             return None
         return self._clinical_result(None)
 
-    def _clinical_result(self, feedback: ActionFeedback | None, receipt: dict | None = None):
+    def _clinical_result(
+        self,
+        feedback: ActionFeedback | None,
+        receipt: dict | None = None,
+        *,
+        record_safety: bool = True,
+    ):
         """Record feedback for the debrief and return what the browser shows now."""
         informational = feedback is not None and feedback.code in {
             "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
         }
         if feedback is not None and self.case_run is not None and not informational:
-            self.case_run.record_safety(feedback)
+            if record_safety:
+                self.case_run.record_safety(feedback)
             if self.case_run.mode == "independent" and not feedback.blocked:
                 feedback = None
         if feedback is None:
@@ -1523,7 +1707,11 @@ class WebSession:
         return self._clinical_result(check_volatile_in_mh(self.engine, val))
 
     def _cmd_refill_vaporizer(self, level_ml: float = 250.0):
+        was_empty = self.engine.vaporizer.state.level <= 0.0
         self.engine.refill_vaporizer(level_ml)
+        if was_empty and self.engine.vaporizer.state.setting > 0.0 and self.engine.vaporizer.state.level > 0.0:
+            return self._clinical_result(check_volatile_in_mh(self.engine, self.engine.vaporizer.state.setting))
+        return None
 
     # Bag-mask and the ventilator are mutually exclusive.
     def _cmd_bag_mask(self, active: bool):
@@ -1583,10 +1771,16 @@ class WebSession:
     def _cmd_drug_rate(self, key: str, rate: float):
         spec = get_drug_spec(key)
         rate = domain.bounded_number("infusion rate", rate, 0.0, _max_display_rate(spec))
+        was_tci = spec.key in self.engine.tci
         previous = self.engine.get_drug_state(key)["rate"]
         self.engine.set_drug_rate(key, rate)
         applied = self.engine.get_drug_state(key)["rate"]
-        feedback = check_drug_administration(self.engine, spec.key) if applied > previous else None
+        rate_per_s = self.engine.infusion_rates.get(spec.key, 0.0)
+        feedback = (
+            check_drug_administration(self.engine, spec.key, rate_per_s=rate_per_s)
+            if (applied > previous or (was_tci and applied > 0.0))
+            else None
+        )
         text = f"{spec.generic_name} infusion {applied:g} {spec.rate_unit}" if applied else f"{spec.generic_name} infusion stopped"
         return self._clinical_result(feedback, self._medication_receipt(spec.key, text))
 
@@ -1600,7 +1794,11 @@ class WebSession:
         previous = self.engine.get_drug_state(key)["target"]
         self.engine.set_drug_target(key, target)
         applied = self.engine.get_drug_state(key)
-        feedback = check_drug_administration(self.engine, spec.key) if applied["target"] > previous else None
+        feedback = (
+            check_drug_administration(self.engine, spec.key, target=applied["target"])
+            if applied["target"] > previous
+            else None
+        )
         text = (
             f"{spec.generic_name} {_target_label(spec).lower()} {applied['target']:g} {spec.tci_unit}"
             if applied["is_tci"] else f"{spec.generic_name} TCI stopped"
@@ -1888,14 +2086,26 @@ class WebSession:
         )
         if low_act_fb is not None and vol_fb is not None:
             if self.case_run is not None:
+                self.case_run.record_safety(low_act_fb)
                 self.case_run.record_safety(vol_fb)
             feedback: ActionFeedback | None = ActionFeedback(
                 low_act_fb.code,
                 f"{low_act_fb.message} {vol_fb.message}",
             )
-        else:
-            feedback = low_act_fb or vol_fb
+            return self._clinical_result(feedback, record_safety=False)
+        feedback = low_act_fb or vol_fb
         return self._clinical_result(feedback)
+
+    def _ecmo_gas_supported(self) -> bool:
+        ec = self.engine.extracorporeal
+        return ec.is_active and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.05
+
+    def _lung_assisted(self) -> bool:
+        return (
+            circuit_connected(self.engine)
+            and not self.engine.airway_crisis.esophageal_intubation
+            and assisted_positive_pressure(self.engine)
+        )
 
     def _cmd_extracorporeal_stop(self, reinfuse: bool = False, reinfuse_reservoir: bool | None = None):
         reinfuse_flag = _require_bool("reinfuse", reinfuse)
@@ -1903,8 +2113,14 @@ class WebSession:
             reinfuse_res = (not reinfuse_flag) and self.engine.extracorporeal.is_cpb
         else:
             reinfuse_res = _require_bool("reinfuse_reservoir", reinfuse_reservoir)
+        was_ecmo_gas = self._ecmo_gas_supported()
         self.engine.stop_extracorporeal(reinfuse=reinfuse_flag, reinfuse_reservoir=reinfuse_res)
-        return self._clinical_result(None)
+        feedback = (
+            check_ventilation_withdrawal(self.engine)
+            if was_ecmo_gas and not self._lung_assisted()
+            else None
+        )
+        return self._clinical_result(feedback)
 
     def _cmd_extracorporeal_settings(self, **fields):
         allowed = {
@@ -1922,12 +2138,12 @@ class WebSession:
             if not ecmo.is_active:
                 raise ValueError("Cannula sizes can only be adjusted during active support")
             if fields.get("arterial_fr") is not None:
-                validated["arterial_fr"] = round(
-                    domain.bounded_number("arterial cannula size", fields["arterial_fr"], 15, 24, unit="Fr")
+                validated["arterial_fr"] = ecmo._validate_cannula_fr(
+                    "arterial cannula size", fields["arterial_fr"], 15, 24,
                 )
             if fields.get("venous_fr") is not None:
-                validated["venous_fr"] = round(
-                    domain.bounded_number("venous cannula size", fields["venous_fr"], 20, 36, unit="Fr")
+                validated["venous_fr"] = ecmo._validate_cannula_fr(
+                    "venous cannula size", fields["venous_fr"], 20, 36,
                 )
         if "blood_flow" in fields:
             if not ecmo.is_active:
@@ -2013,6 +2229,7 @@ class WebSession:
                 raise ValueError("Bypass alarm mode requires VA ECMO or CPB")
             validated["bypass_alarm_mode"] = bam
 
+        was_ecmo_gas = self._ecmo_gas_supported()
         if "arterial_fr" in validated or "venous_fr" in validated:
             self.engine.set_ecmo_cannulas(
                 arterial_fr=validated.get("arterial_fr"),
@@ -2049,9 +2266,22 @@ class WebSession:
             self.engine.set_cpb_blood_gas_strategy(validated["blood_gas_strategy"])
         if "bypass_alarm_mode" in validated:
             self.engine.set_bypass_alarm_mode(validated["bypass_alarm_mode"])
-        if "sweep_sevo" in validated:
+        vent_fb = (
+            check_ventilation_withdrawal(self.engine)
+            if was_ecmo_gas and not self._ecmo_gas_supported() and not self._lung_assisted()
+            else None
+        )
+        if feedback is not None and vent_fb is not None:
+            if self.case_run is not None:
+                self.case_run.record_safety(feedback)
+                self.case_run.record_safety(vent_fb)
+            combined = ActionFeedback(feedback.code, f"{feedback.message} {vent_fb.message}")
+            return self._clinical_result(combined, record_safety=False)
+        if vent_fb is not None:
+            feedback = vent_fb
+        if "sweep_sevo" in validated or vent_fb is not None:
             return self._clinical_result(feedback)
-        return self._clinical_result(feedback) if feedback is not None else None
+        return None
 
     def _cmd_cardioplegia_dose(
         self,
@@ -2203,6 +2433,7 @@ class WebSession:
 
     def _cmd_stop_events(self):
         self.engine.stop_events()
+        self._reset_loop()
 
     def _cmd_rhythm(self, name: str):
         self.engine.set_rhythm(name)

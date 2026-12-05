@@ -62,7 +62,12 @@ def _require_tiva_handover_depth(engine) -> tuple[bool, str]:
 
 def _maintained(engine) -> bool:
     hypnotic_running = infusion_running(engine, "propofol", "etomidate", "ketamine", "midazolam")
-    return (hypnotic_running or engine.circuit.vaporizer_on) and loss_of_response(engine) > 0.9
+    volatile_delivering = (
+        engine.circuit.vaporizer_on
+        and engine.circuit.vaporizer_setting > 0.0
+        and engine.circuit.fgf_total() > 0.0
+    )
+    return (hypnotic_running or volatile_delivering) and loss_of_response(engine) > 0.9
 
 
 OUTCOMES = (
@@ -73,7 +78,14 @@ OUTCOMES = (
                 "Confirm tube placement with sustained capnography and adequate ventilation."),
     CaseOutcome("anesthesia", "Anesthesia maintained", _maintained,
                 "Maintain hypnosis after securing the airway."),
-    stability_outcome("Reassess oxygenation and blood pressure after induction."),
+    stability_outcome(
+        "Reassess oxygenation and blood pressure after induction.",
+        when=lambda engine: (
+            tracheal_ventilation_confirmed(engine)
+            or _maintained(engine)
+            or loss_of_response(engine) >= 0.5
+        ),
+    ),
 )
 
 
@@ -155,6 +167,12 @@ def _require_propofol_induction(engine) -> tuple[bool, str]:
     return _PROPOFOL_BOLUS(engine)
 
 
+def _require_bag_mask_or_tracheal_ventilation(engine) -> tuple[bool, str]:
+    if require_tracheal_ventilation(engine)[0]:
+        return True, ""
+    return require_bag_mask_started(engine)
+
+
 def _mask_ventilate() -> ScenarioStep:
     return ScenarioStep(
         id="MASK_VENTILATE",
@@ -165,7 +183,7 @@ def _mask_ventilate() -> ScenarioStep:
             "<i>Verify chest rise and mask seal at the bedside.</i>"
         ),
         check_requirements=require_all(
-            require_bag_mask_started,
+            _require_bag_mask_or_tracheal_ventilation,
             require_etco2_above(20),
             require_oxygenation(),
         ),

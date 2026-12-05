@@ -41,6 +41,7 @@ class PulmonaryEmbolismModel:
         self.pe_obstruction: float = 0.0
         self.thrombolysis_active: bool = False
         self._pending_thrombolysis: bool = False
+        self._pe_reducing_to_target: bool = False
         self._thrombolysis_bleed_level: float = 0.0
         self._pending_thrombolysis_bleed: float = 0.0
         # VAE state
@@ -112,6 +113,7 @@ class PulmonaryEmbolismModel:
         self.pe_active = True
         self.thrombolysis_active = False
         self._pending_thrombolysis = False
+        self._pe_reducing_to_target = obs < self.pe_obstruction
         self.pe_target_obstruction = obs
 
     def stop_pe(self) -> None:
@@ -119,6 +121,7 @@ class PulmonaryEmbolismModel:
         self.pe_active = False
         self.thrombolysis_active = False
         self._pending_thrombolysis = False
+        self._pe_reducing_to_target = False
         self._thrombolysis_bleed_level = 0.0
         self._pending_thrombolysis_bleed = 0.0
         self.pe_target_obstruction = 0.0
@@ -136,7 +139,8 @@ class PulmonaryEmbolismModel:
         else:
             self._pending_thrombolysis_bleed = 1.0
         if self.pe_obstruction > 0.0 or self.pe_active:
-            if pulm_circ > 0.0 and self.pe_obstruction > 0.0:
+            est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction))
+            if pulm_circ > 0.0 and self.pe_obstruction >= est_thresh:
                 self.thrombolysis_active = True
                 self._pending_thrombolysis = False
                 self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
@@ -199,6 +203,19 @@ class PulmonaryEmbolismModel:
         if not math.isfinite(dt) or dt <= 0.0:
             return
         self._durant_active = position == "left_lateral"
+        if (
+            self._vae_aspirate_cooldown_s <= 0.0
+            and self._pending_thrombolysis_bleed <= 0.0
+            and self._thrombolysis_bleed_level <= 0.0
+            and not self._pending_thrombolysis
+            and not self.thrombolysis_active
+            and not self.pe_active
+            and self.pe_obstruction <= 0.0
+            and not self.vae_active
+            and self.vae_air_ml <= 0.0
+        ):
+            self.vae_n2o_factor = 1.0
+            return
         circ = clamp01(circulation)
         pulm_circ = circ if pulmonary_circulation is None else clamp01(pulmonary_circulation)
         vent_factor = clamp01(1.0 if pulmonary_ventilation is True else (0.0 if pulmonary_ventilation is False else float(pulmonary_ventilation)))
@@ -212,11 +229,12 @@ class PulmonaryEmbolismModel:
                 self._pending_thrombolysis_bleed = 0.0
         if self._thrombolysis_bleed_level > 0.0 and circ > 0.0:
             self._thrombolysis_bleed_level *= math.exp(-dt * circ / 1800.0)
-            if self._thrombolysis_bleed_level < 1e-4:
+            if self._thrombolysis_bleed_level < 1e-4 and self._pending_thrombolysis_bleed <= 0.0:
                 self._thrombolysis_bleed_level = 0.0
 
         # Pulmonary thromboembolism kinetics require pulmonary perfusion to deliver drug and lyse clot.
-        if self._pending_thrombolysis and pulm_circ > 0.0 and self.pe_obstruction >= 0.5 * self.pe_target_obstruction and self.pe_obstruction > 0.01:
+        est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction))
+        if self._pending_thrombolysis and pulm_circ > 0.0 and self.pe_obstruction >= est_thresh:
             self.thrombolysis_active = True
             self._pending_thrombolysis = False
             self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
@@ -241,14 +259,23 @@ class PulmonaryEmbolismModel:
                     * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
                 )
             if self.pe_obstruction < self.pe_target_obstruction and pulm_circ > 0.0:
+                self._pe_reducing_to_target = False
                 self.pe_obstruction += (
                     (self.pe_target_obstruction - self.pe_obstruction) * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
                 )
-            elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0 and anticoag_eff > 0.0:
-                self.pe_obstruction += (
-                    (self.pe_target_obstruction - self.pe_obstruction)
-                    * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
-                )
+            elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0:
+                if getattr(self, "_pe_reducing_to_target", False):
+                    self.pe_obstruction += (
+                        (self.pe_target_obstruction - self.pe_obstruction)
+                        * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
+                    )
+                    if self.pe_obstruction <= self.pe_target_obstruction + 1e-4:
+                        self._pe_reducing_to_target = False
+                elif anticoag_eff > 0.0:
+                    self.pe_obstruction += (
+                        (self.pe_target_obstruction - self.pe_obstruction)
+                        * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
+                    )
         elif self.pe_obstruction > 0.0 and pulm_circ > 0.0:
             self.pe_obstruction *= math.exp(-dt * pulm_circ / 600.0)
             if self.pe_obstruction < 1e-4:
@@ -256,8 +283,8 @@ class PulmonaryEmbolismModel:
 
         # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
         if self.vae_active or self.vae_air_ml > 0.0:
-            # Surgical venous entrainment requires active venous return and scales smoothly at low flow.
-            entrainment_scale = clamp01(circ / 0.20)
+            # Surgical venous entrainment into the RV/PA requires active right-heart/pulmonary venous return.
+            entrainment_scale = clamp01(pulm_circ / 0.20)
             inflow_ml_s = (self.vae_entrainment_ml_min / 60.0) * entrainment_scale if self.vae_active else 0.0
             if pulm_circ > 0.0 and vent_factor > 0.0:
                 # 100% O2 widens the N2 washout gradient across the alveolar membrane (Mirski 2007);

@@ -130,8 +130,10 @@ class LactateModel:
             )
 
     def update_fluid_volume(self, volume_l: float, lost_plasma_l: float) -> None:
+        if not math.isfinite(volume_l) or not math.isfinite(lost_plasma_l) or volume_l <= 0.0:
+            return
         c_before = self.concentration
-        remaining = 1.0 - lost_plasma_l / self.volume_l
+        remaining = clamp01(1.0 - max(0.0, lost_plasma_l) / self.volume_l)
         self.endogenous_mmol *= remaining
         self.infused_mmol *= remaining
         self._resting_pool_mmol *= remaining
@@ -194,17 +196,22 @@ class LactateModel:
         circ = clamp01(circulation)
         self._circulation = circ
         c_before = self.concentration
-        infused = max(0.0, infused_lactate_mmol - self._delivered_mmol)
-        self._delivered_mmol = infused_lactate_mmol
-        temp_q10 = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+        inf_in = float(infused_lactate_mmol) if math.isfinite(infused_lactate_mmol) else self._delivered_mmol
+        infused = max(0.0, inf_in - self._delivered_mmol)
+        self._delivered_mmol = max(self._delivered_mmol, inf_in)
+        clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
+        temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         basal_now = self.basal_mmol_min * temp_q10
-        if epinephrine_ng_ml > 0.0:
-            epi_sq = epinephrine_ng_ml * epinephrine_ng_ml
+        epi_safe = clamp(epinephrine_ng_ml, 0.0, 1e6) if math.isfinite(epinephrine_ng_ml) else 0.0
+        if epi_safe > 0.0:
+            epi_sq = epi_safe * epi_safe
             epi_term = EPINEPHRINE_EMAX * epi_sq / (EPINEPHRINE_EC50_NG_ML ** 2 + epi_sq)
         else:
             epi_term = 0.0
-        aerobic = basal_now * (1.0 + epi_term + SEPSIS_PRODUCTION * sepsis_severity) * circ
-        anaerobic = ANAEROBIC_PER_O2 * max(0.0, oxygen_deficit_l) / O2_L_PER_MMOL
+        sepsis = clamp01(sepsis_severity)
+        aerobic = basal_now * (1.0 + epi_term + SEPSIS_PRODUCTION * sepsis) * circ
+        o2_def = clamp(oxygen_deficit_l, 0.0, 1e4) if math.isfinite(oxygen_deficit_l) else 0.0
+        anaerobic = ANAEROBIC_PER_O2 * o2_def / O2_L_PER_MMOL
         convulsion = clamp01(convulsion_intensity)
         excess_conc = max(0.0, self.concentration - self._resting_conc)
         seizure_rate = 0.0
@@ -225,9 +232,10 @@ class LactateModel:
             if mh > 0.0
             else 0.0
         )
+        extra_safe = clamp(extra_rate_mmol_kg_min, 0.0, 1e3) if math.isfinite(extra_rate_mmol_kg_min) else 0.0
         extra_rate = (
-            max(0.0, extra_rate_mmol_kg_min) * self._lean_mass_kg * circ
-            if extra_rate_mmol_kg_min > 0.0 and circ > 0.0
+            extra_safe * self._lean_mass_kg * circ
+            if extra_safe > 0.0 and circ > 0.0
             else 0.0
         )
         supply = clamp01(supply_fraction)

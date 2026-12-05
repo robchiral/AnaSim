@@ -50,6 +50,7 @@ class PregnancyFactors:
     supine_output_loss: float = 0.0
     mac_factor: float = 1.0
     insulin_clearance: float = 1.0
+    insulin_sensitivity: float = 1.0
 
 
 def pregnancy_factors(gestational_age_weeks: float) -> PregnancyFactors:
@@ -97,4 +98,7 @@ def pregnancy_factors(gestational_age_weeks: float) -> PregnancyFactors:
         mac_factor=1.0 - 0.28 * early,
         # Catalano 1998: insulin MCR rises +22% by 12-14 wk and +24% by 34-36 wk.
         insulin_clearance=1.0 + 0.22 * early + 0.02 * late,
+        # Catalano 1991/1992: clamp GIR/FFM falls 22% by 12-14 wk and 56% by 34-36 wk
+        # with >90% clamp EGP suppression; applied across late gestation to -55% at term.
+        insulin_sensitivity=1.0 - 0.55 * late,
     )

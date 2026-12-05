@@ -79,12 +79,12 @@ class SpO2Monitor:
         self.response_tau_s = response_tau_s
         self.peripheral_delay_s = peripheral_delay_s
         self.transport_delay_s = transport_delay_s
-        if self.response_tau_s <= 0.0:
-            raise ValueError("response_tau_s must be greater than zero")
-        if self.peripheral_delay_s < 0.0:
-            raise ValueError("peripheral_delay_s cannot be negative")
-        if self.transport_delay_s < 0.0:
-            raise ValueError("transport_delay_s cannot be negative")
+        if not math.isfinite(self.response_tau_s) or self.response_tau_s <= 0.0:
+            raise ValueError("response_tau_s must be finite and greater than zero")
+        if not math.isfinite(self.peripheral_delay_s) or self.peripheral_delay_s < 0.0:
+            raise ValueError("peripheral_delay_s must be finite and non-negative")
+        if not math.isfinite(self.transport_delay_s) or self.transport_delay_s < 0.0:
+            raise ValueError("transport_delay_s must be finite and non-negative")
         self.display_saturation: float | None = None
         self.signal_valid = True
         self._reacquire_s = 0.0
@@ -107,58 +107,59 @@ class SpO2Monitor:
 
     def reset_delay(self, saturation: float) -> None:
         """Seed the circulatory transit pipeline directly to saturation (%)."""
-        target = clamp(float(saturation), 0.0, 100.0)
+        sat_val = float(saturation)
+        if not math.isfinite(sat_val):
+            return
+        target = clamp(sat_val, 0.0, 100.0)
         self._transit = [target, target, target, target]
 
-    def step(
+    def step_raw(
         self,
         dt: float,
-        cycle: CardiacCycleSample,
-        saturation: float,
-        perfusion: float = 1.0,
+        organized: bool,
+        beat_started: bool,
+        elapsed_s: float,
+        rr_interval_s: float,
+        stroke_fraction: float,
+        target: float,
+        perf: float,
+        delay_scale: float,
         *,
         cpr_artifact: bool = False,
-        delay_scale: float = 1.0,
     ) -> tuple[float, float]:
-        """Return (pleth voltage, displayed saturation %)."""
-        if dt <= 0.0 or not math.isfinite(dt):
-            raise ValueError("SpO2 monitor dt must be finite and greater than zero")
-
-        perf = (1.0 if perfusion >= 1.0 else perfusion) if perfusion > 0.0 else 0.0
-        target = 0.0 if saturation <= 0.0 else (100.0 if saturation >= 100.0 else saturation)
+        """Fast scalar path with pre-validated inputs; returns (pleth voltage, displayed saturation %)."""
         if self._transit is None:
             self._transit = [target, target, target, target]
         if self.display_saturation is None:
             self.display_saturation = target
 
-        organized = cycle.organized
         if organized and not cpr_artifact:
-            # Each pulse starts at its upstroke with the beat's stroke volume, and the
-            # previous pulse keeps its own timing until then. On the first beat after
-            # loss of pulse, wait until peripheral_delay_s before rendering the upstroke.
-            delay_s = self.peripheral_delay_s
-            elapsed = cycle.elapsed_s
-            if cycle.beat_started:
+            # Cap effective peripheral delay at half the R-R interval so extreme
+            # tachyarrhythmias (>333 bpm) still latch pulses within every beat.
+            delay_s = min(self.peripheral_delay_s, 0.5 * rr_interval_s) if rr_interval_s > 0.0 else self.peripheral_delay_s
+            if beat_started:
                 self._beat_pending = True
-            if self._beat_rr_s is None or (self._beat_pending and elapsed >= delay_s):
-                self._beat_amplitude = cycle.stroke_fraction
+            if self._beat_rr_s is None or (self._beat_pending and elapsed_s >= delay_s):
+                self._beat_amplitude = stroke_fraction
                 self._beat_perf = perf
-                self._beat_rr_s = cycle.rr_interval_s
+                self._beat_rr_s = rr_interval_s
                 self._beat_pending = False
-            if not self._has_pulse and elapsed >= delay_s:
+            if not self._has_pulse and elapsed_s >= delay_s:
                 self._has_pulse = True
 
-            if perf <= 0.0 or not self._has_pulse:
+            if perf <= 0.0 or not self._has_pulse or not (self._beat_rr_s > 0.0):
                 pleth_voltage = 0.0
             else:
                 beat_rr = self._beat_rr_s
                 if self._beat_pending:
-                    phase = (beat_rr - delay_s + elapsed) / beat_rr
+                    phase = (beat_rr - delay_s + elapsed_s) / beat_rr
                     if phase > 1.0:
                         phase = 1.0
+                    elif phase < 0.0:
+                        phase = 0.0
                 else:
-                    phase = ((elapsed - delay_s) / beat_rr) % 1.0
-                idx = int(phase * self._template_max_index)
+                    phase = ((elapsed_s - delay_s) / beat_rr) % 1.0
+                idx = min(self._template_max_index, max(0, int(phase * self._template_max_index)))
                 pleth_voltage = self._template[idx] * self._beat_perf * self._beat_amplitude
         else:
             self._beat_amplitude = 1.0
@@ -168,8 +169,6 @@ class SpO2Monitor:
             self._has_pulse = False
             pleth_voltage = 0.0
 
-        # Advance lung-to-finger arterial O2 transit while forward perfusion exists;
-        # delay lengthens with hypothermia and vasoconstriction (MacLeod 2005) as well as low CO.
         if organized and perf > 0.0 and not cpr_artifact:
             ds = delay_scale if delay_scale > 0.5 else 0.5
             eff_delay = self.transport_delay_s * ds
@@ -193,8 +192,7 @@ class SpO2Monitor:
                 t3 = transit[3] + step_alpha * (t2 - transit[3])
                 transit[0], transit[1], transit[2], transit[3] = t0, t1, t2, t3
 
-        usable = cycle.organized and perf >= 0.08 and not cpr_artifact
-        if not usable:
+        if not (organized and perf >= 0.08 and not cpr_artifact):
             self.signal_valid = False
             self._valid_beats = 0
             self._valid_s = 0.0
@@ -203,19 +201,15 @@ class SpO2Monitor:
 
         if not self.signal_valid:
             self._valid_s += dt
-            if cycle.beat_started:
+            if beat_started:
                 self._valid_beats += 1
             if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
                 self.signal_valid = True
-                # Stagnant peripheral blood during pulse loss does not hold stale
-                # pre-arrest saturation above current arterial saturation on return.
                 self._transit = [min(val, target) for val in self._transit]
             else:
                 return pleth_voltage, self.display_saturation
 
         finger_sat = self._transit[3]
-        # Re-acquired pulses lock onto current peripheral saturation rapidly;
-        # steady tracking trails finger arterial saturation with perfusion-dependent averaging.
         if self._reacquire_s > 0.0:
             tau = _REACQUIRE_TAU_S
             self._reacquire_s = max(0.0, self._reacquire_s - dt)
@@ -227,3 +221,28 @@ class SpO2Monitor:
             self._resp_alpha = -math.expm1(-dt / tau)
         self.display_saturation += self._resp_alpha * (finger_sat - self.display_saturation)
         return pleth_voltage, self.display_saturation
+
+    def step(
+        self,
+        dt: float,
+        cycle: CardiacCycleSample,
+        saturation: float,
+        perfusion: float = 1.0,
+        *,
+        cpr_artifact: bool = False,
+        delay_scale: float = 1.0,
+    ) -> tuple[float, float]:
+        """Return (pleth voltage, displayed saturation %)."""
+        if dt <= 0.0 or not math.isfinite(dt):
+            raise ValueError("SpO2 monitor dt must be finite and greater than zero")
+
+        perf = clamp(float(perfusion), 0.0, 1.0) if math.isfinite(perfusion) else 0.0
+        fallback_sat = self.display_saturation if self.display_saturation is not None else 0.0
+        target = clamp(float(saturation), 0.0, 100.0) if math.isfinite(saturation) else fallback_sat
+        if not math.isfinite(delay_scale) or delay_scale <= 0.0:
+            delay_scale = 1.0
+        return self.step_raw(
+            dt, cycle.organized, cycle.beat_started, cycle.elapsed_s,
+            cycle.rr_interval_s, cycle.stroke_fraction, target, perf, delay_scale,
+            cpr_artifact=cpr_artifact,
+        )

@@ -62,21 +62,20 @@ def test_bicarbonate_stoichiometry_conservation_channel_and_validation(engine_fa
     assert bic_eng.hemo.state.sv == pytest.approx(bic_eng.hemo.evaluate_state().sv, rel=1e-6)
 
 
-def test_bicarbonate_acute_etco2_spike_and_apneic_co2_retention(engine_factory):
+def test_bicarbonate_acute_etco2_spike_and_apneic_co2_retention(engine_factory, advance_time):
     """Fixed-ventilation 50 mEq push spikes EtCO2 promptly; apnea traps generated CO2."""
     vented = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
     )
-    for _ in range(120):
-        vented.step(1.0)
+    advance_time(vented, 120.0, dt=1.0, monitors=False)
     ctrl = copy.deepcopy(vented)
     vented.give_sodium_bicarbonate(50.0)
     peak_delta_etco2 = 0.0
     peak_t = 0
     for sec in range(1, 181):
-        vented.step(1.0)
-        ctrl.step(1.0)
+        advance_time(vented, 1.0, dt=1.0, monitors=False)
+        advance_time(ctrl, 1.0, dt=1.0, monitors=False)
         delta = vented.state.etco2 - ctrl.state.etco2
         if delta > peak_delta_etco2:
             peak_delta_etco2 = delta
@@ -91,18 +90,17 @@ def test_bicarbonate_acute_etco2_spike_and_apneic_co2_retention(engine_factory):
     )
     apnea_ctrl.set_vent_power(False)
     apnea_ctrl.give_drug_bolus("roc", 50.0)
-    for _ in range(30):
-        apnea_ctrl.step(1.0)
+    advance_time(apnea_ctrl, 30.0, dt=1.0, monitors=False)
     apnea_bicarb = copy.deepcopy(apnea_ctrl)
     apnea_bicarb.give_sodium_bicarbonate(100.0)
-    for _ in range(180):
-        apnea_ctrl.step(1.0)
-        apnea_bicarb.step(1.0)
+    advance_time(apnea_ctrl, 180.0, dt=1.0, monitors=False)
+    advance_time(apnea_bicarb, 180.0, dt=1.0, monitors=False)
     assert apnea_bicarb.state.pa_co2 > apnea_ctrl.state.pa_co2 + 4.0
     assert apnea_bicarb.resp._blood_pressures[2] > apnea_ctrl.resp._blood_pressures[2] + 4.0
 
 
-def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engine_factory):
+@pytest.mark.clinical
+def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engine_factory, advance_time):
     """Rapid hypertonic bolus briefly dips SVR and MAP (canine data in Huseby and Gumprecht 1981)
     while slow infusion is mild; calibrated alkalemia above pH 7.50 reduces SVR (anchored to
     halothane-volunteer data in Kaplan 1975)."""
@@ -110,8 +108,7 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
     )
-    for _ in range(120):
-        base.step(1.0)
+    advance_time(base, 120.0, dt=1.0, monitors=False)
     rapid = copy.deepcopy(base)
     slow = copy.deepcopy(base)
 
@@ -124,8 +121,8 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
             rapid.hemo.add_volume(70.0 / 5.0, label="bicarbonate")
         if sec < 60:
             slow.hemo.add_volume(70.0 / 60.0, label="bicarbonate")
-        rapid.step(1.0)
-        slow.step(1.0)
+        advance_time(rapid, 1.0, dt=1.0, monitors=False)
+        advance_time(slow, 1.0, dt=1.0, monitors=False)
         if sec < 30:
             rapid_min_svr = min(rapid_min_svr, rapid.state.svr)
             rapid_min_map = min(rapid_min_map, rapid.state.map)
@@ -143,8 +140,9 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
     assert s_alk.svr < s_norm.svr * 0.88
 
 
-def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_reset(engine_factory):
-    """Edge-case safety checks: zero pulmonary flow on VA-ECMO/CPB isolates pool 0,
+@pytest.mark.invariant
+def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_reset(engine_factory, advance_time):
+    """Edge-case safety checks: zero pulmonary flow on VA-ECMO isolates pool 0,
     direct NaHCO3 bolus during floor-clamped acidosis stays inside pH bounds, immediate VFIB
     isolates arterial Na on step 1 without post-ROSC shock, and reset clears pending queues."""
     from anasim.core.enums import RhythmType
@@ -160,8 +158,7 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     ecmo.set_vent_settings(rr=30.0, vt=0.60, peep=5.0, ie="1:2", mode="VCV")
     base0_before = ecmo.resp.gas_transport.base[0]
     ecmo.give_sodium_bicarbonate(500.0)
-    for _ in range(180):
-        ecmo.step(1.0)
+    advance_time(ecmo, 180.0, dt=1.0, monitors=False)
     assert ecmo.resp.gas_transport.base[0] == pytest.approx(base0_before, abs=0.05)
     assert 6.8 < ecmo.state.ph < 8.0 and ecmo.resp._blood_ph[0] < 9.5
 
@@ -172,10 +169,10 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     )
     for _ in range(25):
         acid.resp.remove_buffer_base(40.0)
-        acid.step(1.0)
+        advance_time(acid, 1.0, dt=1.0, monitors=False)
     assert acid.resp._unbuffered_acid_meq > 20.0
     acid.hemo.add_volume(50.0, label="bicarbonate")
-    acid.step(1.0)
+    advance_time(acid, 1.0, dt=1.0, monitors=False)
     assert math.isfinite(acid.state.ph) and 5.0 <= acid.state.ph <= 7.8
 
     # 3. Immediate VFIB + NaHCO3 has zero first-step arterial Na leak and no post-ROSC shock.
@@ -186,12 +183,11 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     abg0 = arrest.draw_blood_gas()
     arrest.set_rhythm(RhythmType.VFIB)
     arrest.give_sodium_bicarbonate(100.0)
-    for _ in range(30):
-        arrest.step(2.0)
+    advance_time(arrest, 60.0, dt=2.0, monitors=False)
     abg1 = arrest.draw_blood_gas()
     assert abg1.sodium == pytest.approx(abg0.sodium, abs=1e-6)
     arrest.set_rhythm(RhythmType.SINUS)
-    arrest.step(1.0)
+    advance_time(arrest, 1.0, dt=1.0, monitors=False)
     assert arrest.hemo._hyperosmolar_svr_factor > 0.88
 
     # 4. initialize_state() and preroll_scenario(..., reset_fluid_totals=True) clear pending infusions.
@@ -237,8 +233,6 @@ def test_bicarbonate_reverses_local_anesthetic_conduction_block():
 def test_zaballos_2019_bicarbonate_rapidly_reduces_last_conduction_block(engine_factory, advance_time):
     """Zaballos 2019 (porcine bupivacaine cardiotoxicity, 2 mEq/kg NaHCO3 over 1-2 min;
     extrapolated conservatively to lidocaine): NaHCO3 rapidly reduces Na+-channel conduction block."""
-    import copy
-
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -296,3 +290,18 @@ def test_sodium_bicarbonate_step_size_invariance(engine_factory, advance_time):
     assert abs(coarse.state.sodium - fine.state.sodium) < 0.2
     assert abs(coarse.state.ionized_calcium - fine.state.ionized_calcium) < 0.02
     assert abs(coarse.state.map - fine.state.map) < 1.5
+
+
+def test_bicarbonate_lowers_potassium_in_mineral_acidemia(engine_factory, advance_time):
+    """In mineral metabolic acidemia, restoring pH toward 7.40 lowers K+ substantially."""
+    acid = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    acid.resp.remove_buffer_base(220.0)
+    advance_time(acid, 600.0, dt=10.0, monitors=False)
+    acid_ctrl = copy.deepcopy(acid)
+    acid.give_sodium_bicarbonate(150.0)
+    advance_time(acid, 1200.0, dt=10.0, monitors=False)
+    advance_time(acid_ctrl, 1200.0, dt=10.0, monitors=False)
+    assert acid_ctrl.state.potassium - acid.state.potassium > 0.45

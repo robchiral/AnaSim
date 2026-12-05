@@ -29,6 +29,7 @@ class RespiratoryMechanics:
         self.compliance = compliance
         self.resistance = resistance
         self.reference_resistance = resistance  # Before acute airway obstruction.
+        self.collapse_resistance = 0.0  # Passive inspiratory pharyngeal Starling collapse
         self.bronchospasm = 0.0
         self.bronch_resistance = 0.0
         self.chronic_obstruction = 0.0  # COPD severity
@@ -216,6 +217,15 @@ class RespiratoryMechanics:
         cpr_pressure: tuple[float, float] = (0.0, 0.0),
     ) -> "PressureSegment":
         """Pressure p0 + p1 t applied through series_resistance, such as a circuit limb."""
+        if airway_resistance is None and self.collapse_resistance > 0.0:
+            recoil = self.elastic_pressure + self.p2
+            if pressure[0] + pmus[0] - cpr_pressure[0] < recoil:
+                # Positive intrapharyngeal expiratory pressure splints passive soft-tissue
+                # pharyngeal collapse open (Starling resistor; Eastwood 2005; Hillman 2009).
+                airway_resistance = max(
+                    self.reference_resistance,
+                    self.resistance - 0.85 * self.collapse_resistance,
+                )
         return PressureSegment(
             self, pressure, pmus, series_resistance,
             elastance=elastance, airway_resistance=airway_resistance,
@@ -248,7 +258,8 @@ class RespiratoryMechanics:
         if self.aeration is not None:
             inflation += self.volume_offset + self.aeration.reference_volume - self.aeration.relaxed_volume
         scale = 10.0 * self.reference_compliance
-        resistance = (self.resistance + extra_resistance
+        exp_base_r = max(self.reference_resistance, self.resistance - 0.85 * self.collapse_resistance)
+        resistance = (exp_base_r + extra_resistance
                       + 2.0 * (self.bronch_resistance + self.chronic_resistance)
                       / (1.0 + max(0.0, inflation) / scale) ** 2)
         ceiling_resistance = resistance * (1.0 + 0.75 * self.expiratory_obstruction ** 2)
@@ -483,7 +494,7 @@ class PressureSegment:
         self.d1 = self.p1 + pmus[1] - cpr_pressure[1]
         self.rs = series_resistance
         base_elastance = 1.0 / lung.compliance
-        e = self.elastance = base_elastance if elastance is None else elastance
+        e = base_elastance if elastance is None else elastance
         tau = lung.viscoelastic_tau
         e2 = lung.viscoelastic_ratio * base_elastance
         r_aw = lung.resistance if airway_resistance is None else airway_resistance
@@ -836,7 +847,13 @@ class PatientEffort:
         trigger_load = (1.0 - time_trig) * 0.45 * max(0.0, lung.elastic_pressure)
         elastic_unloading = recoil / (recoil + self.support_pressure)
         unloading = (trigger_load + recoil * elastic_unloading) / max(1e-6, trigger_load + recoil)
-        self.ti = min(self.TI_FRACTION * self.period, self.TI_MAX) * math.sqrt(unloading)
+        # Upper-airway inspiratory resistive loads prolong inspiratory duty cycle
+        # (Ti/Ttot) to defend tidal volume (Im Hof 1986; Hillman 2009);
+        # distal expiratory bronchospasm does not prolong inspiration.
+        upper_r = max(0.0, lung.resistance - lung.reference_resistance - lung.bronch_resistance)
+        load_ti_frac = self.TI_FRACTION + 0.15 * upper_r / (upper_r + 20.0)
+        load_ti_max = self.TI_MAX * (load_ti_frac / self.TI_FRACTION)
+        self.ti = min(load_ti_frac * self.period, load_ti_max) * math.sqrt(unloading)
         self.release = self.RELEASE_FRACTION * self.ti
         n = self.PROFILE_POINTS
         rising = [self._sine_flow_pressure(lung, series_resistance, self.ti * i / n) for i in range(n + 1)]
@@ -886,9 +903,12 @@ class PatientEffort:
 
     @staticmethod
     def _effective_effort_resistance(lung: RespiratoryMechanics) -> float:
-        """Load-compensated resistance under severe acute airway obstruction."""
+        """Intrinsic force-velocity and partial reflex load compensation for acute resistance."""
         acute_added = max(0.0, lung.resistance - lung.reference_resistance)
-        return lung.reference_resistance + min(30.0, 0.45 * max(0.0, acute_added - 66.0))
+        upper_added = max(0.0, acute_added - lung.bronch_resistance)
+        upper_comp = 30.0 * math.tanh(0.75 * upper_added / 30.0)
+        total_comp = min(30.0, 0.45 * max(0.0, acute_added - 66.0))
+        return lung.reference_resistance + max(upper_comp, total_comp)
 
     def _sine_flow_pressure(self, lung: RespiratoryMechanics, series_resistance: float, t: float) -> float:
         """Muscle pressure that draws a unit volume as half-sine flow over Ti, starting at rest."""

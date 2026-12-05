@@ -14,6 +14,10 @@ from anasim.core.utils import clamp, clamp01
 O2_PER_HB = 0.0134  # STPD L O2 per L blood per g/dL Hb (1.34 mL/g).
 O2_SOLUBILITY = 0.000031  # STPD L O2 per L blood per mmHg at 37 °C.
 O2_EXP_DECAY = math.log(10.0) / 29.25
+_INV_P50_STD_SQ = 1.0 / (26.8 * 26.8)
+_INF = math.inf
+_EXP = math.exp
+_LOG = math.log
 
 
 def temperature_pco2_scale(temp_c: float) -> float:
@@ -70,54 +74,54 @@ def acid_base_p50(
         ph = ph_37 + 0.0147 * (37.0 - temp_c)
         pco2 = pco2_37 * scale
         t_p50 = temperature_p50(temp_c) if temp_p50 is None else temp_p50
-    ph_eff = clamp(ph, 6.4, 7.8)
-    pco2_eff = clamp(pco2, 10.0, 100.0)
+    ph_eff = 6.4 if ph < 6.4 else (7.8 if ph > 7.8 else ph)
+    pco2_eff = 10.0 if pco2 < 10.0 else (100.0 if pco2 > 100.0 else pco2)
     delta_ph = 0.795 * (ph_eff - 7.4)
     delta_co2 = pco2_eff - 40.0
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
-    p50 = t_p50 * ph_factor * co2_factor / 26.8**2
+    p50 = t_p50 * ph_factor * co2_factor * _INV_P50_STD_SQ
     if dpg_fraction < 1.0:
         p50 *= 1.0 - 0.28 * (1.0 - clamp01(dpg_fraction))
     if methb_fraction > 0.0:
         p50 *= 1.0 - 0.55 * clamp(methb_fraction, 0.0, 0.70)
-    return max(0.5, p50)
+    return p50 if p50 > 0.5 else 0.5
 
 
 def saturation_at_p50(pao2: float, p50: float) -> float:
     """Dash 2016 Eqs. 6 and 11, including low-saturation cooperativity."""
-    if not math.isfinite(p50) or p50 <= 0.0:
+    if not (0.0 < p50 < _INF):
         raise ValueError("p50 must be positive and finite")
-    if not math.isfinite(pao2) or pao2 <= 0.0:
+    if not (0.0 < pao2 < _INF):
         return 0.0
-    exponent = 2.82 - 1.20 * math.exp(-pao2 * O2_EXP_DECAY)
-    log_ratio = exponent * (math.log(p50) - math.log(pao2))
+    exponent = 2.82 - 1.20 * _EXP(-pao2 * O2_EXP_DECAY)
+    log_ratio = exponent * (_LOG(p50) - _LOG(pao2))
     if log_ratio >= 700.0:
         return 0.0
     if log_ratio <= -700.0:
         return 1.0
-    return 1.0 / (1.0 + math.exp(log_ratio))
+    return 1.0 / (1.0 + _EXP(log_ratio))
 
 
 def saturation_gradient(pao2: float, p50: float) -> tuple[float, float]:
     """S and dS/dPO2 share the pressure-dependent Hill exponent."""
-    if not math.isfinite(p50) or p50 <= 0.0:
+    if not (0.0 < p50 < _INF):
         raise ValueError("p50 must be positive and finite")
-    if not math.isfinite(pao2) or pao2 <= 0.0:
+    if not (0.0 < pao2 < _INF):
         return 0.0, 0.0
-    correction = 1.20 * math.exp(-pao2 * O2_EXP_DECAY)
+    correction = 1.20 * _EXP(-pao2 * O2_EXP_DECAY)
     exponent = 2.82 - correction
     exponent_derivative = O2_EXP_DECAY * correction
-    log_p_over_p50 = math.log(pao2) - math.log(p50)
+    log_p_over_p50 = _LOG(pao2) - _LOG(p50)
     log_ratio = -exponent * log_p_over_p50
     if log_ratio >= 700.0:
         return 0.0, 0.0
     if log_ratio <= -700.0:
         return 1.0, 0.0
-    sat = 1.0 / (1.0 + math.exp(log_ratio))
+    sat = 1.0 / (1.0 + _EXP(log_ratio))
     raw_slope = exponent / pao2 + exponent_derivative * log_p_over_p50
-    derivative = max(0.0, sat * (1.0 - sat) * raw_slope)
-    return sat, derivative
+    deriv = sat * (1.0 - sat) * raw_slope
+    return sat, (deriv if deriv > 0.0 else 0.0)
 
 
 def oxygen_content(
@@ -139,27 +143,35 @@ def po2_and_sat_from_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """Invert total blood O2 content (STPD L/L) to (PO2 mmHg, saturation fraction)."""
-    if not math.isfinite(p50) or p50 <= 0.0:
+    if not (0.0 < p50 < _INF):
         raise ValueError("p50 must be positive and finite")
-    if not math.isfinite(solubility) or solubility <= 0.0:
+    if not (0.0 < solubility < _INF):
         raise ValueError("solubility must be positive and finite")
-    if not math.isfinite(content) or content <= 0.0:
+    if not math.isfinite(hb):
+        raise ValueError("hb must be finite")
+    if not (0.0 < content < _INF):
         return 0.0, 0.0
-    bound_capacity = O2_PER_HB * max(0.0, hb)
+    bound_capacity = O2_PER_HB * hb if hb > 0.0 else 0.0
+    upper = content / solubility
+    if not math.isfinite(upper):
+        raise ValueError("O2 content exceeds finite PO2 range")
     if bound_capacity <= 0.0:
-        return content / solubility, 0.0
-    lower, upper = 0.0, content / solubility
+        return upper, 0.0
+    lower = 0.0
     if upper <= 0.0:
         return 0.0, 0.0
-    min_guess = min(1e-6, 0.5 * upper)
-    prev = previous if math.isfinite(previous) else min_guess
-    pressure = max(min_guess, min(upper, prev))
+    min_guess = min(1e-6, 0.5 * upper, 0.5 * p50)
+    prev = previous if math.isfinite(previous) else min(p50, 0.5 * upper)
+    pressure = min_guess if prev < min_guess else (upper if prev > upper else prev)
     abs_tol = min(1e-12, 1e-9 * content)
-    log_p50 = math.log(p50)
-    for _ in range(48):
-        correction = 1.20 * math.exp(-pressure * O2_EXP_DECAY)
+    exp_fn = _EXP
+    log_fn = _LOG
+    decay = O2_EXP_DECAY
+    log_p50 = log_fn(p50)
+    for _ in range(96):
+        correction = 1.20 * exp_fn(-pressure * decay)
         exponent = 2.82 - correction
-        log_p_over_p50 = math.log(pressure) - log_p50
+        log_p_over_p50 = log_fn(pressure) - log_p50
         log_ratio = -exponent * log_p_over_p50
         if log_ratio >= 700.0:
             saturation = 0.0
@@ -168,9 +180,10 @@ def po2_and_sat_from_content(
             saturation = 1.0
             saturation_derivative = 0.0
         else:
-            saturation = 1.0 / (1.0 + math.exp(log_ratio))
-            raw_slope = exponent / pressure + O2_EXP_DECAY * correction * log_p_over_p50
-            saturation_derivative = max(0.0, saturation * (1.0 - saturation) * raw_slope)
+            saturation = 1.0 / (1.0 + exp_fn(log_ratio))
+            raw_slope = exponent / pressure + decay * correction * log_p_over_p50
+            d_sat = saturation * (1.0 - saturation) * raw_slope
+            saturation_derivative = d_sat if d_sat > 0.0 else 0.0
         value = bound_capacity * saturation + solubility * pressure
         residual = value - content
         if abs(residual) <= abs_tol or (upper - lower) <= 1e-12 * max(1.0, upper):
@@ -182,7 +195,19 @@ def po2_and_sat_from_content(
             lower = pressure
         step = residual / derivative
         candidate = pressure - step
-        next_pressure = candidate if lower < candidate < upper else 0.5 * (lower + upper)
+        if lower < candidate < upper:
+            if abs(step) <= 1e-6 * max(1e-3, pressure):
+                sat_next = saturation - saturation_derivative * step
+                if sat_next <= 0.0:
+                    sat_next = 0.0
+                elif sat_next >= 1.0:
+                    sat_next = 1.0
+                return candidate, sat_next
+            next_pressure = candidate
+        elif lower == 0.0 and p50 < 0.25 * upper and pressure > p50:
+            next_pressure = p50
+        else:
+            next_pressure = 0.5 * (lower + upper)
         if next_pressure == pressure:
             return pressure, saturation
         pressure = next_pressure
@@ -228,18 +253,26 @@ def resolve_blood_contents(
         hco3 = iterate.blood.plasma_bicarbonate
         if iterate.converged:
             if d_ph > 1e-12 or d_pco2 > 1e-10:
-                p50 = acid_base_p50(
+                new_p50 = acid_base_p50(
                     ph, pco2, temp_c,
                     temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
                 )
-                po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+                if abs(new_p50 - p50) > 1e-11 * p50:
+                    p50 = new_p50
+                    po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+                else:
+                    p50 = new_p50
             break
         if d_ph > 0.0 or d_pco2 > 0.0:
-            p50 = acid_base_p50(
+            new_p50 = acid_base_p50(
                 ph, pco2, temp_c,
                 temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
             )
-            po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+            if abs(new_p50 - p50) > 1e-11 * p50:
+                p50 = new_p50
+                po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+            else:
+                p50 = new_p50
     else:
         raise RuntimeError("Blood O2/CO2 equilibrium did not converge")
     return pco2, ph, po2, sat, p50, hco3

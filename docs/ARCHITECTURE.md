@@ -39,16 +39,16 @@ Each call to `SimulationEngine.step()` runs these stages in order:
 3. Update pharmacokinetic (PK) covariates for blood volume, cardiac output,
    renal perfusion, core temperature, and drug interactions, then step
    target-controlled infusion (TCI) controllers.
-4. Update airway complications, the vaporizer, and the breathing circuit.
+4. Update airway complications, extracorporeal and CPB reservoir drainage, the
+   vaporizer, and the breathing circuit.
 5. Advance lipid emulsion, inhaled anesthetic uptake, intravenous drugs,
    neuromuscular block, anticoagulation, and circuit drug sequestration. Then
-   advance toxicity, malignant hyperthermia, pneumothorax, embolism, and
-   pneumoperitoneum, and apply their effects on metabolism, heat, chest-wall
-   stiffness, lung collapse, and shunt.
-6. Advance CPB reservoir drainage, respiratory mechanics, lung and oxygenator
-   gas exchange, glucose and lactate metabolism, cardioplegia, coronary
-   perfusion, hemodynamics and fluid balance, cardiac rhythm, and regional
-   arterial ECMO/CPB gas mixing.
+   advance toxicity, methemoglobinemia, malignant hyperthermia, pneumothorax,
+   embolism, and pneumoperitoneum, and apply their effects on metabolism, heat,
+   chest-wall stiffness, lung collapse, and shunt.
+6. Advance respiratory mechanics, lung and oxygenator gas exchange, glucose and
+   lactate metabolism, cardioplegia, coronary perfusion, hemodynamics and fluid
+   balance, cardiac rhythm, and regional arterial ECMO/CPB gas mixing.
 7. Copy physiology outputs into `SimulationState`, then update cerebral
    oxygenation and function, monitor measurements, and alarms.
 8. Update core temperature, check for cardiac arrest, and clear any completed
@@ -138,8 +138,12 @@ accepts only same-origin requests. Each successful command returns an updated
 snapshot, and the browser polls every 50 ms while running and every 5 seconds
 while paused.
 
-The hosted app runs Python and NumPy inside a Pyodide web worker, and
-stopping a recording triggers a CSV download.
+The hosted app runs Python and NumPy inside a Pyodide web worker, and stopping
+a recording triggers a CSV download. On load, `worker.js` imports `anasim.web`
+and posts the setup catalog immediately while NumPy and `preload_runtime()`
+finish loading in the background before session creation. During playback, the
+worker calls `advance_packed()` and `take_wave_buffer()` to transfer the six
+waveform channels as a contiguous `float32` `ArrayBuffer` instead of JSON lists.
 [`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
 [pages.yml](../.github/workflows/pages.yml) publishes it.
 

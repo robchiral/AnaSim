@@ -194,7 +194,7 @@ class MethemoglobinModel:
             self.mb_optical_dip = clamp(self.mb_optical_dip + flush, 0.0, 12.0)
         if self.mb_optical_dip > 0.0 and circ > 0.0:
             self.mb_optical_dip *= math.exp(-dt * circ / 90.0)
-            if self.mb_optical_dip < 0.02:
+            if self.mb_optical_dip < 0.02 and self._pending_mb_optical_dip <= 0.0:
                 self.mb_optical_dip = 0.0
 
         # Oxidizer depot absorption/conversion requires systemic perfusion.
@@ -206,19 +206,20 @@ class MethemoglobinModel:
                 self.oxidizer_load = 0.0
         # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009),
         # ramping smoothly above 0.2 mcg/mL without a step cliff.
+        mb_ce = methylene_blue_ce if math.isfinite(methylene_blue_ce) else 0.0
         excess_mb_mg_kg = max(0.0, self.cumulative_mb_mg_kg - MAX_METHYLENE_BLUE_MG_KG)
-        if excess_mb_mg_kg > 0.0 and methylene_blue_ce > 0.2:
+        if excess_mb_mg_kg > 0.0 and mb_ce > 0.2:
             oxidation_rate += 0.004 * clamp(excess_mb_mg_kg / 3.0, 0.0, 2.0) * hill_function(
-                methylene_blue_ce - 0.2, 0.8, 1.5,
+                mb_ce - 0.2, 0.8, 1.5,
             ) * circ
 
         # Smoothly taper NADPH-reductase benefit as cumulative dose exceeds the 7 mg/kg ceiling.
         reductase_keep = 1.0 - clamp01(excess_mb_mg_kg / 3.0)
         mb_red = (
             _MB_REDUCTASE_MAX_PER_MIN
-            * hill_function(max(0.0, methylene_blue_ce), _MB_EC50_UG_ML, 1.4)
+            * hill_function(max(0.0, mb_ce), _MB_EC50_UG_ML, 1.4)
             * reductase_keep
-            if methylene_blue_ce > 0.0 and reductase_keep > 0.0
+            if mb_ce > 0.0 and reductase_keep > 0.0
             else 0.0
         )
         reduction_rate = _ENDOGENOUS_REDUCTASE_PER_MIN + mb_red * circ
@@ -233,7 +234,7 @@ class MethemoglobinModel:
                 0.0,
                 max_m,
             )
-        if self.methb_fraction < 1e-5 and self.oxidizer_load <= 0.0:
+        if self.methb_fraction < 1e-5 and self.oxidizer_load <= 0.0 and oxidation_rate <= 0.0:
             self.methb_fraction = 0.0
             self.trigger_agent = "none"
 

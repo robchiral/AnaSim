@@ -72,6 +72,7 @@ class GasTransport:
         self.hb = [0.0, 0.0, 0.0]  # g/dL total hemoglobin per blood pool.
         self.tissue_co2 = [0.0, 0.0]  # mmol.
         self._tissue_ph = [7.36, 7.36]
+        self._tissue_warm: list[tuple[float, float, float, float, float] | None] = [None, None]
         self.extracellular_co2 = 0.0  # mmol.
         self.extracellular_base = 0.0  # mEq.
         self.produced_l = self.exhaled_l = self.consumed_o2_l = self.oxygen_from_air_l = 0.0
@@ -79,7 +80,7 @@ class GasTransport:
         self.co2_removed_ecmo_l = 0.0
 
     def resize_blood(self, volume: float) -> None:
-        if volume <= 0.0:
+        if not math.isfinite(volume) or volume <= 0.0:
             raise ValueError("Blood gas transport requires a positive blood volume")
         pulmonary = self.capillary_fraction * volume
         arterial = 0.2 * volume
@@ -90,6 +91,8 @@ class GasTransport:
         self.volumes = target
 
     def set_volumes(self, pulmonary: float, arterial: float, venous: float) -> None:
+        if not (math.isfinite(pulmonary) and math.isfinite(arterial) and math.isfinite(venous)):
+            raise ValueError("Blood gas transport requires positive pool volumes")
         total = pulmonary + arterial + venous
         if total <= 0.0 or pulmonary < 0.0 or arterial < 0.0 or venous <= 0.0:
             raise ValueError("Blood gas transport requires positive pool volumes")
@@ -133,6 +136,14 @@ class GasTransport:
             )
             self.tissue_co2[index] = capacity * fluid.pco2
             self._tissue_ph[index] = fluid.blood.ph
+            inv_bph = 1.0 / fluid.blood.base_ph
+            self._tissue_warm[index] = (
+                fluid.blood.ph,
+                fluid.pco2,
+                self.base[2],
+                -fluid.blood.base_co2 * inv_bph,
+                inv_bph,
+            )
 
     def _plan(
         self,
@@ -163,24 +174,26 @@ class GasTransport:
             aa = (rhs_a + bypass * av) / denominator
             ba = pulmonary / denominator
             return TransportPlan(aa, ba, av + bv * aa, bv * ba)
-        bases, gains = [], []
-        partitions, offsets = [], []
-        outgoing = venous_base = venous_gain = 0.0
-        for amount, capacity, (content, slope), fraction, metabolism in zip(
-            self.tissue_co2, self.capacities, relations, self.PERFUSION, self.METABOLISM, strict=True,
-        ):
-            volume = capacity / slope
-            offset = content - slope * amount / capacity
-            exchange = flow * fraction
-            base = (amount + volume * offset + exchange * (ca - content) + source * metabolism) / (volume + exchange)
-            gain = exchange / (volume + exchange)
-            partitions.append(volume)
-            offsets.append(offset)
-            bases.append(base)
-            gains.append(gain)
-            outgoing += fraction * content
-            venous_base += fraction * base
-            venous_gain += fraction * gain
+        amount0, amount1 = self.tissue_co2
+        cap0, cap1 = self.capacities
+        (content0, slope0), (content1, slope1) = relations
+        frac0, frac1 = self.PERFUSION
+        met0, met1 = self.METABOLISM
+        vol0 = cap0 / slope0
+        off0 = content0 - slope0 * amount0 / cap0
+        ex0 = flow * frac0
+        inv_den0 = 1.0 / (vol0 + ex0)
+        base0 = (amount0 + vol0 * off0 + ex0 * (ca - content0) + source * met0) * inv_den0
+        gain0 = ex0 * inv_den0
+        vol1 = cap1 / slope1
+        off1 = content1 - slope1 * amount1 / cap1
+        ex1 = flow * frac1
+        inv_den1 = 1.0 / (vol1 + ex1)
+        base1 = (amount1 + vol1 * off1 + ex1 * (ca - content1) + source * met1) * inv_den1
+        gain1 = ex1 * inv_den1
+        outgoing = frac0 * content0 + frac1 * content1
+        venous_base = frac0 * base0 + frac1 * base1
+        venous_gain = frac0 * gain0 + frac1 * gain1
         rhs_v = vv * cv + flow * (outgoing - cv)
         denom_v = vv + flow
         av = (rhs_v + flow * venous_base) / denom_v
@@ -188,7 +201,10 @@ class GasTransport:
         denominator = va + flow - bypass * bv
         aa = (rhs_a + bypass * av) / denominator
         ba = pulmonary / denominator
-        return TransportPlan(aa, ba, av + bv * aa, bv * ba, tuple(bases), tuple(gains), tuple(partitions), tuple(offsets))
+        return TransportPlan(
+            aa, ba, av + bv * aa, bv * ba,
+            (base0, base1), (gain0, gain1), (vol0, vol1), (off0, off1),
+        )
 
     def prepare(
         self,
@@ -206,46 +222,98 @@ class GasTransport:
     ) -> tuple[TransportPlan, TransportPlan, float]:
         """Crank-Nicolson advection, coupled to the pulmonary gas equilibrium."""
         minutes = seconds / 60.0
-        flow = max(0.0, cardiac_output) * minutes / 2.0
-        pulm_half = None if pulmonary_co is None else min(flow, max(0.0, pulmonary_co) * minutes / 2.0)
-        relations = []
-        for index, (amount, capacity) in enumerate(zip(self.tissue_co2, self.capacities, strict=True)):
-            pco2 = amount / capacity
-            blood = chemistry.evaluate(self._tissue_ph[index], pco2, saturation)
-            ph_change = (self.base[2] - blood.buffer_base) / blood.base_ph
-            # A Newton step this small from the last pH leaves a quadratic error below the solver tolerance.
-            if abs(ph_change) > 1e-5:
-                next_ph = min(10.0, max(5.0, blood.ph + ph_change))
-                blood = chemistry.evaluate(next_ph, pco2, saturation)
-                ph_change = (self.base[2] - blood.buffer_base) / blood.base_ph
-                if abs(ph_change) > 1e-5:
-                    next_ph = min(10.0, max(5.0, blood.ph + ph_change))
-                    blood = chemistry.solve(pco2, saturation, self.base[2], next_ph)
-                    ph_change = 0.0
-            self._tissue_ph[index] = blood.ph + ph_change
-            relations.append((blood.total_co2 + blood.content_ph * ph_change, blood.co2_capacity))
+        flow = (cardiac_output if cardiac_output > 0.0 else 0.0) * minutes * 0.5
+        pulm_half = None if pulmonary_co is None else min(flow, max(0.0, pulmonary_co) * minutes * 0.5)
+        base_v = self.base[2]
+        t_co2 = self.tissue_co2
+        caps = self.capacities
+        t_ph = self._tissue_ph
+        t_warm = self._tissue_warm
+        eval_fn = chemistry.evaluate
+
+        pco2_0 = t_co2[0] / caps[0]
+        ph_g0 = t_ph[0]
+        w0 = t_warm[0]
+        if w0 is not None and w0[0] == ph_g0:
+            ph_pred = ph_g0 + w0[3] * (pco2_0 - w0[1]) + w0[4] * (base_v - w0[2])
+            ph_g0 = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
+        blood0 = eval_fn(ph_g0, pco2_0, saturation)
+        ph_ch0 = (base_v - blood0.buffer_base) / blood0.base_ph
+        if abs(ph_ch0) > 1e-5:
+            next_ph = min(10.0, max(5.0, blood0.ph + ph_ch0))
+            blood0 = eval_fn(next_ph, pco2_0, saturation)
+            ph_ch0 = (base_v - blood0.buffer_base) / blood0.base_ph
+            if abs(ph_ch0) > 1e-5:
+                next_ph = min(10.0, max(5.0, blood0.ph + ph_ch0))
+                blood0 = chemistry.solve(pco2_0, saturation, base_v, next_ph)
+                ph_ch0 = 0.0
+        new_ph0 = blood0.ph + ph_ch0
+        t_ph[0] = new_ph0
+        inv_bph0 = 1.0 / blood0.base_ph
+        t_warm[0] = (new_ph0, pco2_0, base_v, -blood0.base_co2 * inv_bph0, inv_bph0)
+        rel0 = (blood0.total_co2 + blood0.content_ph * ph_ch0, blood0.content_co2 - blood0.content_ph * blood0.base_co2 * inv_bph0)
+
+        pco2_1 = t_co2[1] / caps[1]
+        ph_g1 = t_ph[1]
+        w1 = t_warm[1]
+        if w1 is not None and w1[0] == ph_g1:
+            ph_pred = ph_g1 + w1[3] * (pco2_1 - w1[1]) + w1[4] * (base_v - w1[2])
+            ph_g1 = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
+        blood1 = eval_fn(ph_g1, pco2_1, saturation)
+        ph_ch1 = (base_v - blood1.buffer_base) / blood1.base_ph
+        if abs(ph_ch1) > 1e-5:
+            next_ph = min(10.0, max(5.0, blood1.ph + ph_ch1))
+            blood1 = eval_fn(next_ph, pco2_1, saturation)
+            ph_ch1 = (base_v - blood1.buffer_base) / blood1.base_ph
+            if abs(ph_ch1) > 1e-5:
+                next_ph = min(10.0, max(5.0, blood1.ph + ph_ch1))
+                blood1 = chemistry.solve(pco2_1, saturation, base_v, next_ph)
+                ph_ch1 = 0.0
+        new_ph1 = blood1.ph + ph_ch1
+        t_ph[1] = new_ph1
+        inv_bph1 = 1.0 / blood1.base_ph
+        t_warm[1] = (new_ph1, pco2_1, base_v, -blood1.base_co2 * inv_bph1, inv_bph1)
+        rel1 = (blood1.total_co2 + blood1.content_ph * ph_ch1, blood1.content_co2 - blood1.content_ph * blood1.base_co2 * inv_bph1)
+
         carbon = self._plan(
-            self.co2, flow, shunt, production_l_min * minutes / CO2_L_PER_MMOL, tuple(relations),
+            self.co2, flow, shunt, production_l_min * minutes / CO2_L_PER_MMOL, (rel0, rel1),
             pulmonary_flow=pulm_half, arterial_source=art_co2_delta,
         )
-        oxygen = self._plan(
-            self.oxygen, flow, shunt, -consumption_l_min * minutes,
-            pulmonary_flow=pulm_half, arterial_source=art_o2_delta,
-        )
-        base = self._plan(self.base, flow, shunt, 0.0, pulmonary_flow=pulm_half)
-        vp = self.volumes[0]
+        vp, va, vv = self.volumes
         pulm_total = flow if pulm_half is None else pulm_half
         pulmonary = pulm_total * (1.0 - shunt)
-        old_p, _, old_v = self.base
-        cp = (vp * old_p + pulmonary * (old_v - old_p + base.venous_base)) / (
-            vp + pulmonary * (1.0 - base.venous_gain))
-        self.base = [cp, *base.blood(cp)]
-        if self.hb[0] > 0.0 or self.hb[1] > 0.0 or self.hb[2] > 0.0:
-            hb_plan = self._plan(self.hb, flow, shunt, 0.0, pulmonary_flow=pulm_half)
-            old_hp, _, old_hv = self.hb
-            hp = (vp * old_hp + pulmonary * (old_hv - old_hp + hb_plan.venous_base)) / (
-                vp + pulmonary * (1.0 - hb_plan.venous_gain))
-            self.hb = [hp, *hb_plan.blood(hp)]
+        bypass = flow - pulmonary
+        o2_source = -consumption_l_min * minutes
+        op, oa, ov = self.oxygen
+        if flow == 0.0 and o2_source == 0.0 and art_o2_delta == 0.0:
+            oxygen = TransportPlan(oa, 0.0, ov, 0.0)
+        else:
+            inv_denom_v = 1.0 / (vv + flow)
+            bv = flow * inv_denom_v
+            inv_denom = 1.0 / (va + flow - bypass * bv)
+            ba = pulmonary * inv_denom
+            venous_gain = bv * ba
+            rhs_oa = va * oa + pulmonary * (op - oa) + bypass * (ov - oa) + art_o2_delta
+            av_o = (vv * ov + flow * (oa - ov) + o2_source) * inv_denom_v
+            aa_o = (rhs_oa + bypass * av_o) * inv_denom
+            oxygen = TransportPlan(aa_o, ba, av_o + bv * aa_o, venous_gain)
+            if flow > 0.0:
+                inv_cp_denom = 1.0 / (vp + pulmonary * (1.0 - venous_gain))
+                bp, ba0, bv0 = self.base
+                rhs_ba = va * ba0 + pulmonary * (bp - ba0) + bypass * (bv0 - ba0)
+                av_b = (vv * bv0 + flow * (ba0 - bv0)) * inv_denom_v
+                aa_b = (rhs_ba + bypass * av_b) * inv_denom
+                vb_b = av_b + bv * aa_b
+                cp = (vp * bp + pulmonary * (bv0 - bp + vb_b)) * inv_cp_denom
+                self.base = [cp, aa_b + ba * cp, vb_b + venous_gain * cp]
+                hp0, ha0, hv0 = self.hb
+                if hp0 > 0.0 or ha0 > 0.0 or hv0 > 0.0:
+                    rhs_ha = va * ha0 + pulmonary * (hp0 - ha0) + bypass * (hv0 - ha0)
+                    av_h = (vv * hv0 + flow * (ha0 - hv0)) * inv_denom_v
+                    aa_h = (rhs_ha + bypass * av_h) * inv_denom
+                    vb_h = av_h + bv * aa_h
+                    hp = (vp * hp0 + pulmonary * (hv0 - hp0 + vb_h)) * inv_cp_denom
+                    self.hb = [hp, aa_h + ba * hp, vb_h + venous_gain * hp]
         return carbon, oxygen, pulmonary
 
     def oxygen_blood(
@@ -321,8 +389,14 @@ class GasTransport:
         )
         self.co2 = [pulmonary_co2, arterial_co2, venous_co2]
         self.oxygen = [pulmonary_o2, arterial_o2, venous_o2]
-        self.tissue_co2 = [v * (a + b * arterial_co2 - offset) for v, a, b, offset in zip(
-            carbon.partition_volumes, carbon.tissue_bases, carbon.tissue_gains, carbon.tissue_offsets, strict=True)]
+        pv0, pv1 = carbon.partition_volumes
+        tb0, tb1 = carbon.tissue_bases
+        tg0, tg1 = carbon.tissue_gains
+        to0, to1 = carbon.tissue_offsets
+        self.tissue_co2 = [
+            pv0 * (tb0 + tg0 * arterial_co2 - to0),
+            pv1 * (tb1 + tg1 * arterial_co2 - to1),
+        ]
         self.produced_l += production_l_min * minutes
         self.consumed_o2_l += max(0.0, used_o2)
         self.oxygen_from_ecmo_l += ecmo_o2_total

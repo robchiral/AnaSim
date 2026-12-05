@@ -53,8 +53,9 @@ def test_spinal_age_spread_and_hemodynamics_veering_1988_rooke_1997(engine_facto
 @pytest.mark.clinical
 def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_stimulus(engine_factory, advance_time):
     """Plain epidural produces gentler MAP drop than spinal and wider sensory-motor gap (Freund 1967);
-    adding 1:200,000 epinephrine raises CO and HR while lowering SVR (Ward 1965); bolus and continuous
-    infusion block surgical nociception and reflect bupivacaine vs lidocaine infusion potency."""
+    adding 1:200,000 epinephrine raises CO and HR while lowering SVR (lidocaine in Ward 1965;
+    tested here with bupivacaine); bolus and continuous infusion block surgical nociception and
+    reflect bupivacaine vs lidocaine infusion potency."""
     spinal = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=33)
     plain = copy.deepcopy(spinal)
     epi = copy.deepcopy(spinal)
@@ -148,7 +149,8 @@ def test_high_and_total_spinal_apnea_loc_bezold_jarisch_and_resuscitation(engine
 
 @pytest.mark.invariant
 def test_neuraxial_step_size_invariance(engine_factory, advance_time):
-    """Spinal and high-spinal trajectories and event_active state match across dt=0.05..2.0 s."""
+    """Spinal and high-spinal trajectories match across dt=0.1 and 0.5 s, and high-spinal
+    event_active state survives step 1 at dt=0.05 and 2.0 s."""
     for high in (False, True):
         res = []
         for dt in (0.1, 0.5):
@@ -195,7 +197,7 @@ def test_epidural_infusion_ramps_smoothly_and_densifies_block(engine_factory, ad
     up.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.5)
     advance_time(up, 1800.0, dt=2.0, monitors=False)
     assert up.neuraxial.density > d_dilute + 0.05
-    assert up.state.neuraxial_bromage >= bromage_dilute
+    assert up.state.neuraxial_bromage > bromage_dilute
 
 
 def test_repeated_neuraxial_boluses_accumulate_and_microdose_ramps_smoothly(engine_factory, advance_time):
@@ -237,7 +239,7 @@ def test_unflagged_spinal_overdose_and_small_accidental_intrathecal_threshold(en
     small_it = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     small_it.place_epidural(True)
     small_it.give_epidural_bolus(drug="bupivacaine", volume_ml=2.0, concentration_pct=0.25, accidental_intrathecal=True)
-    assert small_it.neuraxial.last_mode != "high_spinal"
+    assert small_it.neuraxial.active and small_it.neuraxial.last_mode == "spinal"
 
 
 def test_neuraxial_block_spares_laryngoscopy_stimulus_and_stop_clears_depots(engine_factory, advance_time):
@@ -269,13 +271,11 @@ def test_neuraxial_block_spares_laryngoscopy_stimulus_and_stop_clears_depots(eng
     assert eng.state.lidocaine_ce == 0.0
 
 
-def test_epidural_csht_repeat_bolus_potency_cap_and_hr_teardown(engine_factory, advance_time):
-    """Verify _EpiduralAbsorptionPK.simulate_decay CSHT, repeat-bolus concentration potency scaling,
-    clinical 0.5%/2.0% epidural concentration caps, and stop_neuraxial clearing _neuraxial_hr_effect."""
+def test_epidural_concentration_caps_and_csht(engine_factory, advance_time):
+    """Clinical 0.5%/2.0% epidural concentration caps are enforced and CSHT includes epidural depot absorption."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
     eng.place_epidural(True)
 
-    # 1. Clinical epidural concentration caps reject >0.5% bupi/ropi and >2.0% lido and accept 0.5% bupi.
     with pytest.raises(ValueError, match="epidural concentration"):
         eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.75)
     with pytest.raises(ValueError, match="epidural concentration"):
@@ -283,34 +283,44 @@ def test_epidural_csht_repeat_bolus_potency_cap_and_hr_teardown(engine_factory, 
     with pytest.raises(ValueError, match="epidural concentration"):
         eng.give_epidural_bolus(drug="lidocaine", volume_ml=10.0, concentration_pct=2.5)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
-    advance_time(eng, 120.0, dt=1.0, monitors=False)
-    # _EpiduralAbsorptionPK.simulate_decay includes epidural depot absorption in CSHT.
-    csht = eng.get_predicted_csht("bupivacaine")
-    assert csht > 5.0
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
+    assert eng.get_predicted_csht("bupivacaine") > 5.0
 
-    # 2. Repeat bolus with higher concentration produces stronger motor block than a dilute top-up.
+
+def test_epidural_repeat_bolus_concentration_potency_scaling(engine_factory, advance_time):
+    """Repeat epidural top-up at higher concentration produces stronger motor block than a dilute top-up."""
     hi = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
-    lo = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
-    for e, conc in ((hi, 0.5), (lo, 0.1)):
-        e.place_epidural(True)
-        e.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.25)
-        advance_time(e, 300.0, dt=1.0, monitors=False)
-        e.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=conc)
-        advance_time(e, 600.0, dt=1.0, monitors=False)
+    hi.place_epidural(True)
+    hi.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.25)
+    advance_time(hi, 300.0, dt=2.0, monitors=False)
+    lo = copy.deepcopy(hi)
+    hi.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
+    lo.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.1)
+    advance_time(hi, 600.0, dt=2.0, monitors=False)
+    advance_time(lo, 600.0, dt=2.0, monitors=False)
     assert hi.neuraxial.motor_level > lo.neuraxial.motor_level + 0.5
 
-    # 3. stop_neuraxial immediately clears _neuraxial_hr_effect and sympathetic block while paused.
+
+def test_paused_stop_neuraxial_clears_hemodynamic_and_bis_state(engine_factory, advance_time):
+    """Paused stop_neuraxial clears sympathetic/HR block, disturbance suppression, and BIS cortical depression."""
     hs = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=5), start=True)
+    hs.start_disturbance("stim_sustained_surgery")
     hs.place_epidural(True)
     hs.trigger_high_spinal()
-    advance_time(hs, 90.0, dt=1.0, monitors=False)
+    advance_time(hs, 150.0, dt=2.0, monitors=False)
     assert hs.hemo._neuraxial_hr_effect < 0.0
+    assert hs.hemo._neuraxial_symp_vasc_block > 0.3
+    assert hs.state.bis < 60.0
+    dist_svr_blocked = hs.hemo.dist_svr
     hs.stop()
     hs.stop_neuraxial()
     assert hs.hemo._neuraxial_hr_effect == 0.0
     assert hs.hemo._neuraxial_svr_factor == 1.0
-    # Paused stop_neuraxial syncs BIS cortical history without 20 s snap-back on resume.
+    assert hs.hemo._neuraxial_symp_vasc_block == 0.0
+    assert hs.state.neuraxial_sensory_level == 0.0
+    assert hs.hemo.dist_svr > dist_svr_blocked
     bis_paused = hs.state.bis
+    assert bis_paused > 85.0
     hs.start()
     advance_time(hs, 2.0, dt=0.1, monitors=False)
     assert hs.state.bis >= bis_paused - 2.0

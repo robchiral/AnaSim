@@ -32,7 +32,6 @@ _CO2_L_PER_MMOL = MOLAR_GAS_VOLUME_STPD_L_MMOL
 _ATM_DRY_MMHG = 713.0  # 760 - 47 mmHg water vapor at 37 °C
 # Dry room-temperature (20 °C) sweep flowmeter L/min converted to STPD L/min.
 _SWEEP_STPD_PER_L = 273.15 / 293.15
-_SWEEP_GAS_CAP_PER_L_MMHG = _SWEEP_STPD_PER_L / _ATM_DRY_MMHG
 # Hollow-fiber diffusing conductances per m^2 membrane surface area (STPD L/min/mmHg/m^2):
 # Calibrated so 0.4 m^2 caps CO2 removal near ~72 mL/min and >=0.8-1.3 m^2 reaches ~150 mL/min
 # at 1 L/min blood flow in severe hypercapnia (porcine data in Karagiannidis 2017), while adult
@@ -129,6 +128,9 @@ class MembraneOxygenator:
         self._last_out_pco2 = 35.0
         self._last_out_ph = 7.42
         self._last_out_po2 = 400.0
+        self._stage_warm: list[tuple[float, float, float, float, float]] = [
+            (35.0, 7.42, 400.0, 0.98, 0.0) for _ in range(self.STAGES)
+        ]
         self._vv_warm_start: tuple[float, float] | None = None
 
     def _solve_stage(
@@ -153,8 +155,10 @@ class MembraneOxygenator:
         pre_pco2_37: float = 0.0,
         dpg_fraction: float = 1.0,
         methb_fraction: float = 0.0,
-    ) -> tuple[float, float, float, float, float, float]:
-        """Advance blood through one crossflow stage; return (co2, o2, pco2_37, ph_37, po2, sat)."""
+        sat_guess: float = 0.98,
+        vo2_guess: float = 0.0,
+    ) -> tuple[float, float, float, float, float, float, float]:
+        """Advance blood through one crossflow stage; return (co2, o2, pco2_37, ph_37, po2, sat, vo2)."""
         if qb_eff <= 1e-9 or qs_stage <= 1e-9:
             pco2, ph, po2, sat, _, _ = resolve_blood_contents(
                 chemistry,
@@ -172,31 +176,36 @@ class MembraneOxygenator:
                 dpg_fraction=dpg_fraction,
                 methb_fraction=methb_fraction,
             )
-            return co2_in, o2_in, pco2, ph, po2, sat
+            return co2_in, o2_in, pco2, ph, po2, sat, 0.0
 
         flow_boundary = (max(0.25, qb_eff) / 2.5) ** 0.10
         d_co2 = _D_CO2_PER_M2 * area_stage * flow_boundary
         d_o2 = _D_O2_PER_M2 * area_stage * flow_boundary
-        gas_cap = qs_stage * _SWEEP_GAS_CAP_PER_L_MMHG
-        k_co2 = (d_co2 * gas_cap) / (d_co2 + gas_cap)
+        d_co2_atm = d_co2 * _ATM_DRY_MMHG
         fco2 = clamp01(sweep_fco2)
         fio2 = min(clamp01(sweep_fio2), max(0.0, 1.0 - fco2))
         pg_co2_in = fco2 * _ATM_DRY_MMHG
         sweep_total_stpd = qs_stage * _SWEEP_STPD_PER_L
         sweep_o2_in_stpd = sweep_total_stpd * fio2
+        sweep_co2_in_stpd = sweep_total_stpd * fco2
 
         pco2_37 = max(1.0, pco2_guess)
         ph_37 = clamp(ph_guess, 6.2, 8.2)
         po2_out = max(1.0, po2_guess)
-        sat_out = 0.98
+        sat_out = clamp01(sat_guess)
         co2_out = co2_in
         o2_out = o2_in
+        vo2_stage = clamp(vo2_guess, 0.0, max(0.0, sweep_total_stpd - sweep_co2_in_stpd - 1e-6))
 
-        # Coupled outer fixed-point iterations (Bohr/Haldane coupling converges in 2-3 steps).
-        for _ in range(4):
-            # 1) Solve CO2 transfer for exiting PCO2_37 at current O2 saturation.
-            # f(P37) = qb_eff * (co2_in - C(P37)) * CO2_L_PER_MMOL - k_co2 * (P37 * pco2_scale - pg_co2_in) = 0
-            # Note: C(P37) increases monotonically with P37, so f(P37) decreases monotonically.
+        # Coupled outer fixed-point iterations (Bohr/Haldane and sweep-gas volume contraction).
+        for _ in range(8):
+            # 1) Solve CO2 transfer for exiting PCO2_37 at current O2 saturation and O2 uptake.
+            # Exhaust CO2 fraction x = Pg_CO2_out / ATM_DRY satisfies both passive diffusion
+            # vco2 = D * (x_b - x) and contracted exhaust mass balance
+            # vco2 = (g0 * x - c_in) / (1 - x), where g0 = sweep_total_stpd - vo2_stage.
+            # This quadratic has a unique physical root in [0, 1) with d(vco2_mem)/dP > 0
+            # and strictly guarantees Pg_CO2_out <= max(P_blood_CO2, Pg_CO2_in).
+            g0 = max(sweep_co2_in_stpd + 1e-9, sweep_total_stpd - vo2_stage)
             low_p = 0.05
             high_p = max(
                 150.0,
@@ -229,7 +238,12 @@ class MembraneOxygenator:
                 # dC/dP37 at fixed buffer base = co2_capacity (mmol/L/mmHg)
                 dc_dp = max(1e-6, blood.co2_capacity)
                 vco2_blood = qb_eff * (co2_in - co2_c) * _CO2_L_PER_MMOL
-                vco2_mem = k_co2 * (p_curr * pco2_scale - pg_co2_in)
+                x_b = min(0.999, (p_curr * pco2_scale) / _ATM_DRY_MMHG)
+                b_q = d_co2_atm * (1.0 + x_b) + g0
+                c_q = d_co2_atm * x_b + sweep_co2_in_stpd
+                sqrt_disc = math.sqrt(max(0.0, b_q * b_q - 4.0 * d_co2_atm * c_q))
+                x_g = (2.0 * c_q) / max(1e-12, b_q + sqrt_disc)
+                vco2_mem = d_co2_atm * (x_b - x_g)
                 res = vco2_blood - vco2_mem
                 if abs(res) < 1e-8 or (high_p - low_p) < 1e-9:
                     converged_co2 = True
@@ -239,7 +253,12 @@ class MembraneOxygenator:
                 else:
                     high_p = p_curr
                     bracketed_hi = True
-                dres_dp = -(qb_eff * dc_dp * _CO2_L_PER_MMOL + k_co2 * pco2_scale)
+                dvco2_mem_dp = (
+                    d_co2 * pco2_scale * max(0.0, 1.0 - d_co2_atm * (1.0 - x_g) / max(1e-12, sqrt_disc))
+                    if p_curr * pco2_scale < 0.999 * _ATM_DRY_MMHG
+                    else 0.0
+                )
+                dres_dp = -(qb_eff * dc_dp * _CO2_L_PER_MMOL + dvco2_mem_dp)
                 cand = p_curr - res / dres_dp
                 if res > 0.0 and not bracketed_hi and cand >= high_p and high_p < 4000.0:
                     high_p = min(4000.0, max(high_p * 2.0, cand * 1.25))
@@ -291,13 +310,17 @@ class MembraneOxygenator:
                 po2_curr = cand if lo_o2 < cand < hi_o2 else 0.5 * (lo_o2 + hi_o2)
             po2_out = po2_curr
             o2_out = c_o2 if converged_o2 else oxygen_content(po2_out, hb, p50, o2_sol)[0]
+            new_vo2 = qb_eff * (o2_out - o2_in)
             new_sat = clamp01((o2_out - o2_sol * po2_out) / max(1e-9, 0.0134 * hb)) if hb > 0.0 else 0.0
-            if abs(new_sat - sat_out) < 1e-5:
+            vo2_tol = 1e-5 * max(1e-3, sweep_total_stpd)
+            if abs(new_sat - sat_out) < 1e-5 and abs(new_vo2 - vo2_stage) < vo2_tol:
                 sat_out = new_sat
+                vo2_stage = new_vo2
                 break
             sat_out = new_sat
+            vo2_stage = new_vo2
 
-        return co2_out, o2_out, pco2_37, ph_37, po2_out, sat_out
+        return co2_out, o2_out, pco2_37, ph_37, po2_out, sat_out, vo2_stage
 
     def solve_pass(
         self,
@@ -318,17 +341,26 @@ class MembraneOxygenator:
         po2_in_guess: float = 40.0,
         dpg_fraction: float = 1.0,
         methb_fraction: float = 0.0,
+        _temp_p50: float | None = None,
+        _pco2_scale: float | None = None,
+        _o2_sol: float | None = None,
     ) -> OxygenatorPassResult:
         """Compute exiting blood composition and O2/CO2 transfer across the membrane lung."""
-        qb = max(0.0, float(blood_flow_l_min))
-        qs = max(0.0, float(sweep_gas_l_min))
-        area = self.area_m2 if area_m2 is None else max(0.2, float(area_m2))
-        methb = clamp(float(methb_fraction), 0.0, 0.85)
+        qb = max(0.0, float(blood_flow_l_min)) if math.isfinite(blood_flow_l_min) else 0.0
+        qs = max(0.0, float(sweep_gas_l_min)) if math.isfinite(sweep_gas_l_min) else 0.0
+        area = (
+            self.area_m2
+            if area_m2 is None or not math.isfinite(area_m2)
+            else max(0.2, float(area_m2))
+        )
+        methb = clamp(float(methb_fraction), 0.0, 0.85) if math.isfinite(methb_fraction) else 0.0
         frac_scale = 1.0 - methb
-        hb_o2 = max(0.0, float(hb_g_dl)) * frac_scale
-        temp_p50_now = temperature_p50(temp_c)
-        pco2_scale = temperature_pco2_scale(temp_c)
-        o2_sol = temperature_o2_solubility(temp_c)
+        hb_o2 = (max(0.0, float(hb_g_dl)) if math.isfinite(hb_g_dl) else 0.0) * frac_scale
+        temp_c = clamp(float(temp_c), 10.0, 45.0) if math.isfinite(temp_c) else 37.0
+        dpg_fraction = clamp(float(dpg_fraction), 0.2, 2.5) if math.isfinite(dpg_fraction) else 1.0
+        temp_p50_now = temperature_p50(temp_c) if _temp_p50 is None else _temp_p50
+        pco2_scale = temperature_pco2_scale(temp_c) if _pco2_scale is None else _pco2_scale
+        o2_sol = temperature_o2_solubility(temp_c) if _o2_sol is None else _o2_sol
 
         pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = resolve_blood_contents(
             chemistry,
@@ -352,8 +384,6 @@ class MembraneOxygenator:
                 o2_out_l_l=o2_in_l_l,
                 pco2_out_37=pre_pco2_37,
                 ph_out_37=pre_ph_37,
-                po2_out=pre_po2,
-                so2_out=pre_sat,
                 o2_transfer_l_min=0.0,
                 co2_removal_l_min=0.0,
                 pre_po2=pre_po2,
@@ -378,8 +408,10 @@ class MembraneOxygenator:
         area_stage = area / self.STAGES
         qs_stage = qs / self.STAGES
         stage_in_pco2 = pre_pco2_37
-        for _ in range(self.STAGES):
-            co2_s, o2_s, pco2_g, ph_g, po2_g, _ = self._solve_stage(
+        stage_warm = self._stage_warm
+        for stage_idx in range(self.STAGES):
+            w_pco2, w_ph, w_po2, w_sat, w_vo2 = stage_warm[stage_idx]
+            co2_s, o2_s, pco2_g, ph_g, po2_g, sat_s, vo2_s = self._solve_stage(
                 qb_eff,
                 qs_stage,
                 area_stage,
@@ -391,16 +423,19 @@ class MembraneOxygenator:
                 hb_o2,
                 temp_c,
                 chemistry,
-                pco2_g,
-                ph_g,
-                po2_g,
+                w_pco2,
+                w_ph,
+                w_po2,
                 temp_p50_now,
                 pco2_scale,
                 o2_sol,
                 stage_in_pco2,
                 dpg_fraction,
                 methb,
+                w_sat,
+                w_vo2,
             )
+            stage_warm[stage_idx] = (pco2_g, ph_g, po2_g, sat_s, vo2_s)
             stage_in_pco2 = pco2_g
 
         # Recombine non-shunted and shunted blood streams by exact content conservation.
@@ -433,8 +468,6 @@ class MembraneOxygenator:
             o2_out_l_l=o2_out,
             pco2_out_37=pco2_out_37,
             ph_out_37=ph_out_37,
-            po2_out=po2_out,
-            so2_out=sat_out,
             o2_transfer_l_min=o2_transfer_l_min,
             co2_removal_l_min=co2_removal_l_min,
             pre_po2=pre_po2,
@@ -495,7 +528,14 @@ class MembraneOxygenator:
                 methb_fraction=methb_fraction,
             )
             return result, 1.0
-        if recirc <= 1e-6 or blood_flow_l_min <= 1e-6 or sweep_gas_l_min <= 1e-6:
+        temp_c = clamp(float(temp_c), 10.0, 45.0) if math.isfinite(temp_c) else 37.0
+        if (
+            recirc <= 1e-6
+            or not math.isfinite(blood_flow_l_min)
+            or blood_flow_l_min <= 1e-6
+            or not math.isfinite(sweep_gas_l_min)
+            or sweep_gas_l_min <= 1e-6
+        ):
             result = self.solve_pass(
                 blood_flow_l_min,
                 sweep_gas_l_min,
@@ -515,6 +555,10 @@ class MembraneOxygenator:
                 methb_fraction=methb_fraction,
             )
             return result, recirc
+
+        temp_p50_vv = temperature_p50(temp_c)
+        pco2_scale_vv = temperature_pco2_scale(temp_c)
+        o2_sol_vv = temperature_o2_solubility(temp_c)
 
         def _eval_post(co2_p: float, o2_p: float) -> OxygenatorPassResult:
             co2_pre = (1.0 - recirc) * venous_co2_mmol_l + recirc * co2_p
@@ -536,14 +580,23 @@ class MembraneOxygenator:
                 po2_in_guess=po2_v_guess,
                 dpg_fraction=dpg_fraction,
                 methb_fraction=methb_fraction,
+                _temp_p50=temp_p50_vv,
+                _pco2_scale=pco2_scale_vv,
+                _o2_sol=o2_sol_vv,
             )
 
-        hb_o2_vv = max(0.0, float(hb_g_dl)) * (1.0 - clamp(float(methb_fraction), 0.0, 0.85))
+        methb_vv = clamp(float(methb_fraction), 0.0, 0.85) if math.isfinite(methb_fraction) else 0.0
+        hb_o2_vv = (max(0.0, float(hb_g_dl)) if math.isfinite(hb_g_dl) else 0.0) * (1.0 - methb_vv)
         max_o2 = max(venous_o2_l_l, 0.0134 * hb_o2_vv + 0.00004 * _ATM_DRY_MMHG) + 0.05
         if self._vv_warm_start is not None:
             ws_co2, ws_o2 = self._vv_warm_start
-            co2_post = clamp(ws_co2, 0.2, max(venous_co2_mmol_l, ws_co2) + 5.0)
-            o2_post = clamp(ws_o2, 0.0, max_o2)
+            if math.isfinite(ws_co2) and math.isfinite(ws_o2):
+                co2_post = clamp(ws_co2, 0.2, max(venous_co2_mmol_l, ws_co2) + 5.0)
+                o2_post = clamp(ws_o2, 0.0, max_o2)
+            else:
+                self._vv_warm_start = None
+                co2_post = venous_co2_mmol_l
+                o2_post = venous_o2_l_l
         else:
             co2_post = venous_co2_mmol_l
             o2_post = venous_o2_l_l
@@ -623,8 +676,6 @@ class MembraneOxygenator:
             o2_out_l_l=pass_res.o2_out_l_l,
             pco2_out_37=pass_res.pco2_out_37,
             ph_out_37=pass_res.ph_out_37,
-            po2_out=pass_res.po2_out,
-            so2_out=pass_res.so2_out,
             o2_transfer_l_min=q_eff * (pass_res.o2_out_l_l - venous_o2_l_l),
             co2_removal_l_min=q_eff * (venous_co2_mmol_l - pass_res.co2_out_mmol_l) * _CO2_L_PER_MMOL,
             pre_po2=pass_res.pre_po2,

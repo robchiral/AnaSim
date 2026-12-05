@@ -43,7 +43,8 @@ def _stretch(wide: float) -> float:
 def _t_wave(preceding_rr_s: float, wide: float) -> tuple[float, float]:
     """T-wave peak after the R peak and its width, s."""
     # Fridericia QT; the T peak sits about 60% of the way through it, after the QRS.
-    qt = _QTC_S * preceding_rr_s ** (1.0 / 3.0)
+    rr = max(0.12, min(10.0, preceding_rr_s)) if math.isfinite(preceding_rr_s) else 0.8
+    qt = _QTC_S * rr ** (1.0 / 3.0)
     return 0.62 * qt + (_stretch(wide) - 1.0) * _J_POINT_S, 0.12 * qt * (1.0 + 0.5 * wide)
 
 
@@ -200,21 +201,22 @@ class ECGMonitor:
         """Start a brief defibrillation discharge artifact and amplifier recovery transient."""
         self._shock_artifact_s = 0.25
 
-    def _place_beats(
-        self, cycle: CardiacCycleSample, conduction_failure: float, sodium_block: float,
+    def _place_beats_raw(
+        self, beat_started: bool, rr_interval_s: float, rhythm_type: RhythmType,
+        conduction_failure: float, sodium_block: float,
         potassium: float = 4.0, hyperkalemia_block: float = 0.0, magnesium_block: float = 0.0,
         *, paced_wide_qrs: bool = False, pacing_spikes: tuple[float, ...] = (),
     ) -> None:
         """Lay out the previous, current and next beat around the current R peak."""
-        if cycle.beat_started and self._rhythm is not None:
-            self._rr_s = (self._rr_s[1], self._rr_s[2], cycle.rr_interval_s)
+        if beat_started and self._rhythm is not None:
+            self._rr_s = (self._rr_s[1], self._rr_s[2], rr_interval_s)
         else:
-            self._rr_s = (cycle.rr_interval_s,) * 3
-        self._rhythm = cycle.rhythm_type
+            self._rr_s = (rr_interval_s,) * 3
+        self._rhythm = rhythm_type
 
-        morphology = _MORPHOLOGIES[cycle.rhythm_type]
-        hyperk = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(hyperkalemia_block)
-        mg = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(magnesium_block)
+        morphology = _MORPHOLOGIES[rhythm_type]
+        hyperk = 0.0 if rhythm_type == RhythmType.VTACH else clamp01(hyperkalemia_block)
+        mg = 0.0 if rhythm_type == RhythmType.VTACH else clamp01(magnesium_block)
         p_scale = (
             (1.0 - _ramp(conduction_failure, _P_FADE))
             * (1.0 - clamp01(hyperk / 0.4))
@@ -243,7 +245,7 @@ class ECGMonitor:
             self._st_window = (_J_POINT_S * _stretch(qrs_wide), peak - 2.0 * width, peak + 2.5 * width)
             # The vulnerable period's width is a teaching calibration.
             self._vulnerable_window = (peak - width, peak + width)
-        elif cycle.rhythm_type == RhythmType.VTACH:
+        elif rhythm_type == RhythmType.VTACH:
             self._vulnerable_window = (0.075, 0.185)
         beats = ((-rr_into_current, rr_into_prev), (0.0, rr_into_current), (rr_to_next, rr_to_next))
         waves: list[tuple[float, float, float, float, float]] = []
@@ -278,6 +280,87 @@ class ECGMonitor:
             return 0.0
         return _ramp(t, (j_point - 0.01, j_point + 0.01)) * (1.0 - _ramp(t, (t_onset, t_end)))
 
+    def step_raw(
+        self,
+        dt: float,
+        organized: bool,
+        beat_started: bool,
+        elapsed_s: float,
+        rr_interval_s: float,
+        rhythm_type: RhythmType,
+        st_depression_mv: float,
+        conduction_failure: float,
+        sodium_block: float,
+        potassium: float,
+        hyperkalemia_block: float,
+        magnesium_block: float,
+        paced_wide_qrs: bool,
+        pacing_spikes: tuple[float, ...],
+        noise_u: float | None = None,
+        extra_artifact: float = 0.0,
+    ) -> float:
+        """Fast scalar path for batched and single-sample monitor steps."""
+        artifact = extra_artifact
+        shock_spike: float | None = None
+        if self._shock_artifact_s > 0.0:
+            elapsed_shock = 0.25 - self._shock_artifact_s
+            self._shock_artifact_s = max(0.0, self._shock_artifact_s - dt)
+            if elapsed_shock < 0.03:
+                shock_spike = 2.5 if elapsed_shock < 0.015 else -1.8
+            else:
+                artifact += -0.8 * math.exp(-(elapsed_shock - 0.03) / 0.06)
+        if rhythm_type is RhythmType.ASYSTOLE or (rhythm_type is not RhythmType.VFIB and not organized):
+            self._rhythm = None
+            if shock_spike is not None:
+                return shock_spike
+            u = self.rng.random() if noise_u is None else noise_u
+            return u * 0.02 - 0.01 + artifact
+
+        if rhythm_type is RhythmType.VFIB:
+            self._rhythm = None
+            # Coarse VF becomes fine as the myocardium exhausts its energy.
+            amplitude = 0.3 * (1.0 - 0.85 * conduction_failure) * (1.0 + 0.35 * self._vf_envelope.step(dt, self.rng))
+            val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
+            return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
+
+        if beat_started or rhythm_type is not self._rhythm or (
+            paced_wide_qrs != self._last_paced_wide
+            or ((bool(pacing_spikes) or bool(self._last_pacing_spikes)) and pacing_spikes != self._last_pacing_spikes)
+        ):
+            self._last_paced_wide = paced_wide_qrs
+            self._last_pacing_spikes = pacing_spikes
+            self._place_beats_raw(
+                beat_started, rr_interval_s, rhythm_type,
+                conduction_failure, sodium_block, potassium, hyperkalemia_block, magnesium_block,
+                paced_wide_qrs=paced_wide_qrs, pacing_spikes=pacing_spikes,
+            )
+
+        if shock_spike is not None:
+            return shock_spike
+
+        val = 0.0
+        _exp = math.exp
+        for low, high, center, amplitude, neg_half_inv_var in self._waves:
+            if low < elapsed_s < high:
+                offset = elapsed_s - center
+                val += amplitude * _exp(neg_half_inv_var * offset * offset)
+        if self._spike_times:
+            half_dt = 0.5 * (dt if dt > 1e-4 else 1e-4)
+            t_low = elapsed_s - half_dt
+            t_high = elapsed_s + half_dt
+            for s_center in self._spike_times:
+                if t_low <= s_center < t_high:
+                    val += 1.45
+        if st_depression_mv > 0.0:
+            val -= st_depression_mv * self._st_scale * self._st_profile(elapsed_s)
+
+        if rhythm_type is RhythmType.AFIB:
+            f_amplitude = 0.05 * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
+            val += f_amplitude * self._f_wave.step(dt, self.rng)
+
+        u = self.rng.random() if noise_u is None else noise_u
+        return val + u * 0.03 - 0.015 + artifact
+
     def step(self, dt: float, cycle: CardiacCycleSample, st_depression_mv: float = 0.0,
              *, conduction_failure: float = 0.0, sodium_block: float = 0.0,
              potassium: float = 4.0, hyperkalemia_block: float = 0.0,
@@ -292,70 +375,26 @@ class ECGMonitor:
         """
         if dt < 0.0 or not math.isfinite(dt):
             return 0.0
-        artifact = 0.0
-        shock_spike: float | None = None
-        if self._shock_artifact_s > 0.0 or compression_phase is not None or unpaced_spike:
-            if self._shock_artifact_s > 0.0:
-                elapsed_shock = 0.25 - self._shock_artifact_s
-                self._shock_artifact_s = max(0.0, self._shock_artifact_s - dt)
-                if elapsed_shock < 0.03:
-                    shock_spike = 2.5 if elapsed_shock < 0.015 else -1.8
-                else:
-                    artifact += -0.8 * math.exp(-(elapsed_shock - 0.03) / 0.06)
-            if compression_phase is not None:
-                angle = 2.0 * math.pi * compression_phase
-                artifact += _COMPRESSION_ARTIFACT_MV * (math.sin(angle) + 0.3 * math.sin(2.0 * angle + 0.5))
-            if unpaced_spike:
-                artifact += 1.45
-        rhythm_type = cycle.rhythm_type
-        if rhythm_type is RhythmType.ASYSTOLE or (rhythm_type is not RhythmType.VFIB and not cycle.organized):
-            self._rhythm = None
-            return shock_spike if shock_spike is not None else self.rng.random() * 0.02 - 0.01 + artifact
-
-        if rhythm_type is RhythmType.VFIB:
-            self._rhythm = None
-            # Coarse VF becomes fine as the myocardium exhausts its energy.
-            amplitude = 0.3 * (1.0 - 0.85 * conduction_failure) * (1.0 + 0.35 * self._vf_envelope.step(dt, self.rng))
-            val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
-            return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
-
-        if cycle.beat_started or rhythm_type is not self._rhythm or (
-            bool(paced_wide_qrs) != self._last_paced_wide
-            or (
-                (bool(pacing_spikes) or bool(self._last_pacing_spikes))
-                and tuple(pacing_spikes) != self._last_pacing_spikes
-            )
-        ):
-            paced_wide_flag = bool(paced_wide_qrs)
-            self._last_paced_wide = paced_wide_flag
-            self._last_pacing_spikes = tuple(pacing_spikes) if pacing_spikes else ()
-            self._place_beats(
-                cycle, conduction_failure, sodium_block, potassium, hyperkalemia_block, magnesium_block,
-                paced_wide_qrs=paced_wide_flag, pacing_spikes=self._last_pacing_spikes,
-            )
-
-        if shock_spike is not None:
-            return shock_spike
-
-        val = 0.0
-        t = cycle.elapsed_s
-        _exp = math.exp
-        for low, high, center, amplitude, neg_half_inv_var in self._waves:
-            if low < t < high:
-                offset = t - center
-                val += amplitude * _exp(neg_half_inv_var * offset * offset)
-        if self._spike_times:
-            half_dt = 0.5 * (dt if dt > 1e-4 else 1e-4)
-            t_low = t - half_dt
-            t_high = t + half_dt
-            for s_center in self._spike_times:
-                if t_low <= s_center < t_high:
-                    val += 1.45
-        if st_depression_mv > 0.0:
-            val -= st_depression_mv * self._st_scale * self._st_profile(t)
-
-        if rhythm_type is RhythmType.AFIB:
-            f_amplitude = 0.05 * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
-            val += f_amplitude * self._f_wave.step(dt, self.rng)
-
-        return val + self.rng.random() * 0.03 - 0.015 + artifact
+        extra_artifact = 0.0
+        if compression_phase is not None:
+            angle = 2.0 * math.pi * compression_phase
+            extra_artifact += _COMPRESSION_ARTIFACT_MV * (math.sin(angle) + 0.3 * math.sin(2.0 * angle + 0.5))
+        if unpaced_spike:
+            extra_artifact += 1.45
+        return self.step_raw(
+            dt,
+            cycle.organized,
+            cycle.beat_started,
+            cycle.elapsed_s,
+            cycle.rr_interval_s,
+            cycle.rhythm_type,
+            st_depression_mv,
+            conduction_failure,
+            sodium_block,
+            potassium,
+            hyperkalemia_block,
+            magnesium_block,
+            bool(paced_wide_qrs),
+            tuple(pacing_spikes) if pacing_spikes else (),
+            extra_artifact=extra_artifact,
+        )

@@ -28,6 +28,7 @@ export class Trends {
     this.frame = null;
     this.palette = null;
     this.canvases = [...this.dialog.querySelectorAll("canvas")];
+    this.sizes = new Map();
     this.listeners = new AbortController();
     const signal = this.listeners.signal;
     const trigger = document.getElementById("show-trends");
@@ -37,7 +38,13 @@ export class Trends {
       this.requestDraw();
     }, { signal });
     this.window.addEventListener("change", () => this.requestDraw(), { signal });
-    this.observer = new ResizeObserver(() => this.requestDraw());
+    this.observer = new ResizeObserver((entries) => {
+      for (const entry of entries ?? []) {
+        const { width, height } = entry.contentRect ?? {};
+        if (entry.target && width && height) this.sizes.set(entry.target, [width, height]);
+      }
+      this.requestDraw();
+    });
     for (const canvas of this.canvases) this.observer.observe(canvas);
   }
 
@@ -53,7 +60,10 @@ export class Trends {
     for (const sample of snap.trends) {
       if (!this.samples.length || sample.time > this.samples.at(-1).time) this.samples.push(sample);
     }
-    while (this.samples.length > 1 && this.samples[0].time < this.time - WINDOW_S) this.samples.shift();
+    const cutoff = this.time - WINDOW_S;
+    let drop = 0;
+    while (this.samples.length - drop > 1 && this.samples[drop].time < cutoff) drop++;
+    if (drop) this.samples.splice(0, drop);
     if (snap.trends.length) this.requestDraw();
   }
 
@@ -78,12 +88,15 @@ export class Trends {
     const earliest = this.samples.length ? this.samples[0].time : 0;
     const end = earliest < 0 ? Math.max(0, this.time) : Math.max(1, this.time);
     const start = Math.max(Math.min(0, earliest), end - Number(this.window.value));
-    const samples = this.samples.filter((sample) => sample.time >= start);
+    let startIdx = 0;
+    while (startIdx < this.samples.length && this.samples[startIdx].time < start) startIdx++;
+    const samples = startIdx ? this.samples.slice(startIdx) : this.samples;
     for (const canvas of this.canvases) {
       const key = canvas.dataset.trend;
       const series = SERIES[key];
-      const width = canvas.clientWidth;
-      const height = canvas.clientHeight;
+      const cached = this.sizes.get(canvas);
+      const width = cached?.[0] || canvas.clientWidth;
+      const height = cached?.[1] || canvas.clientHeight;
       if (!width || !height) continue;
       const dpr = window.devicePixelRatio || 1;
       const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);

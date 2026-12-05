@@ -10,6 +10,7 @@ from anasim.patient.patient import Patient
 from anasim.patient.pd import BISModel, ClinicalResponseModel
 from anasim.patient.pd.anesthesia import (
     FENTANYL_REMI_POTENCY,
+    SEVO_BIS_AGE_REF,
     hypothermia_narcosis_fraction,
 )
 from anasim.physiology.disturbances import DisturbanceEffects
@@ -65,7 +66,7 @@ TIVA_PROFILE = StartupProfile(
 )
 
 BALANCED_PROFILE = StartupProfile(
-    bis_target=45.0,
+    bis_target=42.5,
     tol_target=0.9,
     primary_hypnotic="volatile",
     primary_bounds=(0.8, 1.2),
@@ -110,25 +111,37 @@ def _initialize_awake(engine: SimulationEngine) -> None:
         0.0, 0.0, engine.pk_nore.state.ce,
         pit=engine.hemo.config.pit_0,
         shivering=engine.thermal.shiver_level,
+        temp_c=base_temp,
+        vasoconstriction_threshold_c=engine.thermal.vasoconstriction_threshold(),
     )
+    if awake_unconscious > 0.0:
+        engine.state.loc = float(projection_core.loss_of_response(engine))
+        runtime_core.update_airway_complications(engine, 0.0)
+    met_factor = max(0.12, engine.thermal.metabolic_factor)
     if base_temp != 37.0 or engine.thermal.shiver_level > 0.0:
         engine.resp.equilibrate_blood_gases(
             engine.hemo.state.co,
-            engine.resp.vco2 * max(0.25, engine.thermal.metabolic_factor) / 1000.0,
+            engine.resp.vco2 * met_factor / 1000.0,
         )
-    if engine.thermal.shiver_level > 0.0:
-        # Equilibrate chemoreflex ventilation to elevated shivering CO2 production.
-        met_factor = max(0.25, engine.thermal.metabolic_factor)
+    if engine.thermal.shiver_level > 0.0 or awake_unconscious > 0.0:
+        # Equilibrate chemoreflex ventilation to shivering CO2 load or hypothermic
+        # narcosis airway collapse so awake starts do not jump on step 1.
         co = engine.hemo.state.co
         hb = engine.hemo.hb_conc
         hct = engine.hemo.get_hematocrit()
         bv = engine.hemo.blood_volume
+        patency = engine.airway_status.patency
+        vent_eff = engine.airway_status.ventilation_efficiency
+        vq_mis = engine.airway_status.vq_mismatch
         for _ in range(180):
             engine.resp.step(
                 2.0, 0.0, 0.0, fio2=0.21, cardiac_output=co,
                 metabolic_factor=met_factor, temp_c=base_temp,
                 hb_g_dl=hb, hematocrit=hct, blood_volume_ml=bv,
                 unconscious=awake_unconscious,
+                airway_patency=patency,
+                ventilation_efficiency=vent_eff,
+                vq_mismatch=vq_mis,
             )
         transport = engine.resp.gas_transport
         transport.consumed_o2_l = 0.0
@@ -136,7 +149,41 @@ def _initialize_awake(engine: SimulationEngine) -> None:
         transport.exhaled_l = 0.0
         transport.oxygen_from_air_l = 0.0
         engine.resp.oxygen_deficit_l = 0.0
-    runtime_core.update_pk_covariates(engine, engine.hemo.state.co)
+    else:
+        # Project baseline arterial oxygenation (e.g. COPD/shunt) before checking HPV.
+        projection_core.step_respiration(engine, 0.0, engine.hemo.state.co)
+    if (
+        engine.thermal.shiver_level > 0.0
+        or awake_unconscious > 0.0
+        or engine.resp.state.p_arterial_o2 < engine.hemo.config.pvr_o2_threshold
+        or abs(engine.resp.state.ph_37 - engine.patient.pregnancy.ph) > 0.005
+    ):
+        # Re-solve hemodynamic equilibrium against equilibrated PaCO2, PaO2 (HPV),
+        # and pH-linked ionized calcium so awake starts stay smooth on step 1.
+        engine.hemo.initialize_steady_state(
+            0.0, 0.0, engine.pk_nore.state.ce,
+            pit=engine.hemo.config.pit_0,
+            shivering=engine.thermal.shiver_level,
+            paco2=engine.resp.state.pa_co2_37,
+            pao2=engine.resp.state.p_arterial_o2,
+            ph=engine.resp.state.ph_37,
+            temp_c=base_temp,
+            vasoconstriction_threshold_c=engine.thermal.vasoconstriction_threshold(),
+        )
+    hs_awake = engine.hemo.state
+    rs_awake = engine.resp.state
+    engine.cerebral.seed_steady_state(
+        hs_awake.perfusion_map,
+        engine.hemo.hb_conc,
+        rs_awake.sao2,
+        rs_awake.pa_co2_37,
+        rs_awake.ph_37,
+        venous_pressure=hs_awake.venous_pressure,
+        temp_c=base_temp,
+        anesthetic_depth=clamp01(engine.thermal.depth_index),
+        glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
+    )
+    runtime_core.update_pk_covariates(engine, hs_awake.co)
 
 
 def _initialize_steady_state(engine: SimulationEngine) -> None:
@@ -181,7 +228,14 @@ def _solve_startup_targets(
     if nominal_patient is None:
         p = engine.patient
         nominal_patient = Patient(age=p.age, weight=p.weight, height=p.height, sex=p.sex)
-    bis_model = BISModel(nominal_patient)
+    # Volatile startup solves age-adjusted MAC at reference age rather than
+    # chasing raw BIS in older adults (Purdon 2015; Ni 2019; Kreuzer 2020).
+    bis_patient = (
+        Patient(age=SEVO_BIS_AGE_REF, weight=nominal_patient.weight, height=nominal_patient.height, sex=nominal_patient.sex)
+        if profile.primary_hypnotic == "volatile"
+        else nominal_patient
+    )
+    bis_model = BISModel(bis_patient)
     response_model = ClinicalResponseModel(nominal_patient.age)
 
     def objective(x):
@@ -294,9 +348,18 @@ def _seed_steady_state_subsystems(
         engine.pk["propofol"].state.ce_resp,
         engine.pk["remi"].state.ce_resp,
         engine.pk["fentanyl"].state.ce,
+        unconscious=1.0,
+    )
+    remi_ce_init = engine.pk["remi"].state.ce
+    fent_ce_init = engine.pk["fentanyl"].state.ce
+    engine.opioid_toxicity.seed_steady_state(
+        fentanyl_ce=fent_ce_init,
+        remi_ce=remi_ce_init,
+        opioid_ce_raw=remi_ce_init + fent_ce_init * FENTANYL_REMI_POTENCY,
     )
     prop_cp = engine.pk["propofol"].state.c1
     remi_cp = engine.pk["remi"].state.c1
+    slow_opioid_ce = engine.pk["fentanyl"].state.ce * FENTANYL_REMI_POTENCY
     engine.pk_nore.update_propofol(prop_cp)
     engine.pk_nore.equilibrate_endogenous()
     initial_mac_sevo = (
@@ -312,6 +375,7 @@ def _seed_steady_state_subsystems(
         engine.pk_nore.state.ce,
         mac_sevo=initial_mac_sevo,
         remifentanil_cp=remi_cp,
+        ce_slow_opioid=slow_opioid_ce,
         pit=pit_init,
         peep_cmH2O=peep_init,
     )
@@ -327,10 +391,14 @@ def _seed_steady_state_subsystems(
             engine.pk_nore.state.ce,
             mac_sevo=mac_sevo_art,
             remifentanil_cp=remi_cp,
+            ce_slow_opioid=slow_opioid_ce,
             pit=pit_init,
             peep_cmH2O=peep_init,
         )
         fi_agent = _seed_volatile_history(engine, targets.mac, profile.history_minutes)
+        engine.tof_pd.seed_volatile_equilibration(
+            engine.pk_sevo.state.mac, engine.pk_n2o.state.mac,
+        )
     o2_uptake = _oxygen_uptake_l_min(engine, targets)
     engine.circuit.equilibrate(o2_uptake, fi_agent)
     engine.resp.equilibrate_oxygen(
@@ -415,17 +483,30 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
     q_co = max(engine.hemo.state.co, 0.1)
     shunt = clamp(engine.aeration.shunt_fraction, 0.0, 0.9)
     f_vrg, f_mus, f_fat = pk.flow_fractions(q_co)
-    flows = {
-        "p_vrg": (q_co * f_vrg, pk.v_vrg, pk.lambda_t_b_vrg),
-        "p_mus": (q_co * f_mus, pk.v_mus, pk.lambda_t_b_mus),
-        "p_fat": (q_co * f_fat, pk.v_fat, pk.lambda_t_b_fat),
-    }
-    for name, (flow, volume, partition) in flows.items():
-        setattr(state, name, p_art * -math.expm1(-flow / volume / partition * duration_min))
-    state.p_brain = state.p_vrg
-    state.p_ven = sum(flow * getattr(state, name) for name, (flow, _, _) in flows.items()) / q_co
+    temp_c = float(engine.patient.baseline_temp)
+    lambda_bg_now = pk.lambda_b_g_at_temp(temp_c)
+    fat_tb_scale = math.sqrt(pk.lambda_b_g / lambda_bg_now) if lambda_bg_now > 0.0 else 1.0
+    q_vrg = q_co * f_vrg
+    if pk._hepatic_clearance_int > 0.0 and q_vrg > 0.0:
+        q_hep = 0.36 * q_vrg
+        temp_met = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+        cl_int = pk._hepatic_clearance_int * temp_met
+        cl_hep = (q_hep * cl_int) / (q_hep + cl_int)
+        k_met = cl_hep / (pk.v_vrg * pk.lambda_t_b_vrg)
+    else:
+        k_met = 0.0
+    k_vrg = (q_vrg / pk.v_vrg) / pk.lambda_t_b_vrg
+    k_vrg_tot = k_vrg + k_met
+    vrg_eq = (k_vrg / k_vrg_tot) if k_vrg_tot > 0.0 else 1.0
+    state.p_vrg = p_art * vrg_eq * -math.expm1(-k_vrg_tot * duration_min)
+    state.p_mus = p_art * -math.expm1(-(q_co * f_mus / pk.v_mus / pk.lambda_t_b_mus) * duration_min)
+    state.p_fat = p_art * -math.expm1(-(q_co * f_fat / pk.v_fat / (pk.lambda_t_b_fat * fat_tb_scale)) * duration_min)
+    state.p_brain = p_art * -math.expm1(-k_vrg * duration_min)
+    state.p_ven = f_vrg * state.p_vrg + f_mus * state.p_mus + f_fat * state.p_fat
     state.p_alv = clamp01((p_art - shunt * state.p_ven) / max(0.1, 1.0 - shunt))
     state.p_art = (1.0 - shunt) * state.p_alv + shunt * state.p_ven
+    state.p_art_upper = state.p_art
+    state.p_art_lower = state.p_art
     state.mac = state.p_brain * 100.0 / corrected_mac
 
     # Lung balance VA (Fi - FA) = (1 - s) Q λ (FA - Fv), then STPD circle balance
@@ -441,6 +522,13 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
     pk._temp_c = float(engine.patient.baseline_temp)
     uptake_btps = q_co * (1.0 - shunt) * pk.lambda_b_g_at_temp(engine.patient.baseline_temp) * (state.p_alv - state.p_ven)
     fi_agent = clamp01(state.p_alv + uptake_btps / max(va, 0.1))
+    alv_ds = clamp(
+        1.0 - (1.0 - engine.resp.copd_alveolar_deadspace) * (1.0 - engine.resp.ppv_alveolar_deadspace),
+        0.0,
+        0.95,
+    )
+    state.p_ds = fi_agent
+    state.p_et = clamp01((1.0 - alv_ds) * state.p_alv + alv_ds * state.p_ds)
     uptake_stpd = uptake_btps * engine.resp._btps_to_stpd
     fgf = max(engine.circuit.fgf_total(), 0.1)
     o2_up = _oxygen_uptake_l_min(engine, StartupTargets(mac=target_mac))

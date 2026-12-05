@@ -66,7 +66,7 @@ python scripts/build_web.py --serve
 ```
 
 The hosted preview runs at `http://localhost:8000/` and requires internet access
-to load Pyodide. Re-run `build_web.py` after Python changes. In both versions,
+to load Pyodide. Re-run `build_web.py` after Python or `web_assets/` changes. In both versions,
 check the changed controls, settings edits, CSV recordings, and starting a new
 session.
 
@@ -82,6 +82,7 @@ python scripts/capture_demo.py
 
 ```bash
 python scripts/run_benchmarks.py --bench engine,tci,monitor --repeat 3
+node scripts/pyodide_bench.mjs
 ```
 
 Add a workload that exercises the change if none exists. Compare timings,

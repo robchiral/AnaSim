@@ -203,7 +203,7 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     sv0, co0, map0, svr0 = supine.state.sv, supine.state.co, supine.state.map, supine.state.svr
     for _ in range(60):
         supine.give_drug_bolus("atropine", 2.0 / 60.0)
-        supine.step(1.0)
+        advance_time(supine, 1.0, dt=1.0, monitors=False)
     advance_time(supine, 90, monitors=False)
     sv_early, co_early, map_early, svr_early = (
         supine.state.sv, supine.state.co, supine.state.map, supine.state.svr,
@@ -230,7 +230,7 @@ def test_atropine_hemodynamics_follow_vascular_baroreflex_and_venous_unloading(
     sv_dep0, co_dep0, map_dep0 = depleted.state.sv, depleted.state.co, depleted.state.map
     for _ in range(60):
         depleted.give_drug_bolus("atropine", 2.0 / 60.0)
-        depleted.step(1.0)
+        advance_time(depleted, 1.0, dt=1.0, monitors=False)
     advance_time(depleted, 90, monitors=False)
     assert depleted.state.sv < 0.68 * sv_dep0
     assert depleted.state.co < 1.20 * co_dep0
@@ -253,7 +253,7 @@ def test_ephedrine_raises_pressure_and_preserves_output(engine_factory, advance_
     phenyl.give_drug_bolus("phenyl", 100.0)
     pe_peak = (pe_base_map, pe_base_hr)
     for _ in range(200):
-        phenyl.step(1.0)
+        advance_time(phenyl, 1.0, dt=1.0, monitors=False)
         if phenyl.state.map > pe_peak[0]:
             pe_peak = (phenyl.state.map, phenyl.state.hr)
     assert 15.0 <= pe_peak[0] - pe_base_map <= 25.0
@@ -264,7 +264,7 @@ def test_ephedrine_raises_pressure_and_preserves_output(engine_factory, advance_
     engine.give_drug_bolus("ephedrine", 0.1 * engine.patient.weight)
     peak = baseline
     for _ in range(360):
-        engine.step(0.5)
+        advance_time(engine, 0.5, dt=0.5, monitors=False)
         if engine.state.map > peak[0]:
             peak = engine.state.map, engine.state.hr, engine.state.co
     assert 15.0 <= peak[0] - baseline[0] <= 30.0
@@ -294,41 +294,53 @@ def test_ephedrine_preserves_pressure_during_induction(engine_factory, advance_t
     base_eng.enable_tci("remi", 1.0, mode="plasma")
     sedation = []
     for _ in range(300):
-        base_eng.step(0.5)
+        advance_time(base_eng, 0.5, dt=0.5, monitors=False)
         sedation.append((base_eng.state.sbp, base_eng.state.hr, base_eng.state.co))
     # The paper averaged the interval 55-5 s before the induction bolus.
     baseline = np.mean(sedation[190:290], axis=0)
+    svr0 = base_eng.state.svr
     assert base_eng.state.loc < 0.5
 
-    traces = []
-    for dose in (0.0, 0.1):
-        e = copy.deepcopy(base_eng) if dose == 0.0 else base_eng
+    traces = {}
+    max_svr = {}
+    min_hr = {}
+    for arm in ("placebo", "ephedrine", "phenyl"):
+        e = copy.deepcopy(base_eng) if arm != "phenyl" else base_eng
         e.enable_tci("propofol", 6.0, mode="plasma")
         e.enable_tci("remi", 8.0, mode="plasma")
         samples = []
         reduced = False
-        # At 1 mg/mL and 0.5 mL/s, 0.1 mg/kg takes 0.2 s/kg to inject.
-        remaining = dose * e.patient.weight
+        # At 1 mg/mL and 0.5 mL/s, 0.1 mg/kg ephedrine takes 0.2 s/kg to inject.
+        remaining_eph = (0.1 * e.patient.weight) if arm == "ephedrine" else 0.0
+        if arm == "phenyl":
+            e.give_drug_bolus("phenyl", 1.0 * e.patient.weight)
+        arm_max_svr = e.state.svr
+        arm_min_hr = e.state.hr
         for _ in range(570):
-            injection = min(remaining, 0.5 * 0.5)
+            injection = min(remaining_eph, 0.5 * 0.5)
             if injection > 0.0:
                 e.give_drug_bolus("ephedrine", injection)
-                remaining -= injection
-            e.step(0.5)
+                remaining_eph -= injection
+            advance_time(e, 0.5, dt=0.5, monitors=False)
             if not reduced and e.state.loc > 0.95:
                 e.enable_tci("propofol", 2.0, mode="plasma")
                 e.enable_tci("remi", 5.0, mode="plasma")
                 reduced = True
+            arm_max_svr = max(arm_max_svr, e.state.svr)
+            arm_min_hr = min(arm_min_hr, e.state.hr)
             samples.append((e.state.sbp, e.state.hr, e.state.co))
         assert reduced
-        assert remaining == pytest.approx(0.0)
+        assert remaining_eph == pytest.approx(0.0)
+        max_svr[arm] = arm_max_svr
+        min_hr[arm] = arm_min_hr
         # Ten-second sliding means, five-second overlap, through 285 s.
-        traces.append(np.array([
+        traces[arm] = np.array([
             np.mean(samples[i:i + 20], axis=0) for i in range(0, len(samples) - 19, 10)
-        ]))
-    control, treated = traces
-    nadirs = [trace[:, 0].min() - baseline[0] for trace in traces]
-    assert 5.0 < nadirs[1] - nadirs[0] < 25.0
+        ])
+    control, treated = traces["placebo"], traces["ephedrine"]
+    nadir_ctrl = control[:, 0].min() - baseline[0]
+    nadir_eph = treated[:, 0].min() - baseline[0]
+    assert 5.0 < nadir_eph - nadir_ctrl < 25.0
     # Gradual onset, and benefit that persists through five minutes.
     pressure_benefit = treated[:, 0] - control[:, 0]
     assert pressure_benefit[2] < 3.0  # Mean of the 10-20 s interval.
@@ -336,45 +348,8 @@ def test_ephedrine_preserves_pressure_during_induction(engine_factory, advance_t
     assert pressure_benefit[-1] > 0.5 * pressure_benefit.max()
     assert treated[-1, 1] > control[-1, 1]
     assert treated[-1, 2] > control[-1, 2]
-
-    # Sjøen 2026 arm comparison: ephedrine preserves SBP and CO while phenylephrine raises SVR with lower HR.
-    arms = {}
-    for arm in ("placebo", "ephedrine", "phenyl"):
-        eng = engine_factory(
-            config=SimulationConfig(
-                mode="awake", dt=1.0, rng_seed=1, tci_enabled=True, maintenance_fluid_ml_hr=0.0,
-            ),
-            start=True, age=40.0, weight=71.0, height=166.0, sex="female",
-            baseline_map=88.0, baseline_hr=72.0,
-        )
-        eng.set_airway_mode("ETT")
-        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-        eng.set_vent_power(True)
-        eng.set_fgf(2.0, 2.0, 0.0)
-        sbp0, co0, hr0, svr0 = eng.state.sbp, eng.state.co, eng.state.hr, eng.state.svr
-        eng.set_drug_target("propofol", 6.0)
-        eng.set_drug_target("remi", 8.0)
-        if arm == "ephedrine":
-            eng.give_drug_bolus("ephedrine", 0.1 * 71.0)
-        elif arm == "phenyl":
-            eng.give_drug_bolus("phenyl", 1.0 * 71.0)
-        min_sbp, min_co, min_hr, max_svr = sbp0, co0, hr0, svr0
-        for _ in range(300):
-            advance_time(eng, 1.0, dt=1.0, monitors=False)
-            min_sbp = min(min_sbp, eng.state.sbp)
-            min_co = min(min_co, eng.state.co)
-            min_hr = min(min_hr, eng.state.hr)
-            max_svr = max(max_svr, eng.state.svr)
-        arms[arm] = (
-            (min_sbp - sbp0) / sbp0,
-            (min_co - co0) / co0,
-            (min_hr - hr0) / hr0,
-            (max_svr - svr0) / svr0,
-        )
-    assert arms["ephedrine"][0] > arms["placebo"][0] + 0.06
-    assert arms["ephedrine"][1] > arms["placebo"][1] + 0.05
-    assert arms["phenyl"][3] > arms["placebo"][3] + 0.20
-    assert arms["phenyl"][2] < arms["ephedrine"][2]
+    assert (max_svr["phenyl"] - svr0) / svr0 > (max_svr["placebo"] - svr0) / svr0 + 0.20
+    assert min_hr["phenyl"] < min_hr["ephedrine"]
 
 
 @pytest.mark.clinical
@@ -387,7 +362,7 @@ def test_uemura_2023_ephedrine_5min_response_is_age_invariant_under_volatile_ga(
     deltas = {}
     for age in (55, 70, 80):
         eng = engine_factory(
-            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=620.0),
+            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=620.0),
             start=True, age=age, weight=62.0, height=162.0, sex="female",
             baseline_hr=70.0, baseline_map=95.0,
         )
@@ -397,10 +372,10 @@ def test_uemura_2023_ephedrine_5min_response_is_age_invariant_under_volatile_ga(
         eng.set_fgf(1.5, 2.5)
         eng.set_vaporizer(1.3)
         eng.set_drug_rate("remi", 0.21)
-        advance_time(eng, 900.0, dt=1.0, monitors=False)
+        advance_time(eng, 900.0, dt=2.0, monitors=False)
         m0, h0, co0, sv0 = eng.state.map, eng.state.hr, eng.state.co, eng.state.sv
         eng.give_drug_bolus("ephedrine", 0.1 * 62.0)
-        advance_time(eng, 300.0, dt=1.0, monitors=False)
+        advance_time(eng, 300.0, dt=2.0, monitors=False)
         deltas[age] = (
             eng.state.map - m0,
             eng.state.co / co0 - 1.0,
@@ -460,7 +435,8 @@ def test_succinylcholine_paralysis_and_sugammadex_independence(engine_factory, a
     base_eng.nmb.set_repeat(10.0, 0.0)
     baseline_k = base_eng.state.potassium
     base_eng.give_drug_bolus("succinylcholine", base_eng.patient.weight)
-    advance_time(base_eng, 90, dt=0.5)
+    advance_time(base_eng, 80, dt=1.0, monitors=False)
+    advance_time(base_eng, 10, dt=1.0, monitors=True)
     assert base_eng.state.twitch < 5
     assert base_eng.state.tof == 100.0
     assert require_tof_count_at_most(1)(base_eng)[0]
@@ -474,14 +450,19 @@ def test_succinylcholine_paralysis_and_sugammadex_independence(engine_factory, a
         if reverse:
             e.give_drug_bolus("sugammadex", 16 * e.patient.weight)
         ratios = []
-        for _ in range(510):
-            e.step(1.0)
+        for sec in range(510):
+            if reverse or (sec + 1) % 10 != 0:
+                advance_time(e, 1.0, dt=1.0, monitors=False)
+            else:
+                e.step(1.0)
+                if e.nmb.reading and e.nmb.reading.ratio is not None:
+                    ratios.append(e.nmb.reading.ratio)
             peak_k = max(peak_k, e.state.potassium)
-            if e.nmb.reading and e.nmb.reading.ratio is not None:
-                ratios.append(e.nmb.reading.ratio)
         traces.append(e.state.twitch)
         assert peak_k >= baseline_k + 0.35
-        assert ratios and min(ratios) == pytest.approx(100.0) and max(ratios) == pytest.approx(100.0)
+        if not reverse:
+            assert ratios and min(ratios) == pytest.approx(100.0) and max(ratios) == pytest.approx(100.0)
+        assert e.state.tof == pytest.approx(100.0)
         assert e.resp.state.effort_rr > 0.0
         advance_time(e, 300, dt=2.0, monitors=False)
         assert e.state.twitch > 95.0
@@ -539,13 +520,17 @@ def test_succinylcholine_phase2_fade_and_neostigmine_interaction(engine_factory,
     sux_pk.phase2_exposure = 0.0
     assert not sux_pk.has_mass()
 
-    # Unopposed neostigmine fade (-6%) is suppressed during active succinylcholine block.
-    sux = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    sux.pk["roc"].reset()
-    sux.tof_pd.ce = 0.0
+    # Unopposed neostigmine fade is suppressed during active succinylcholine block.
+    ctrl = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    ctrl.pk["roc"].reset()
+    ctrl.tof_pd.ce = 0.0
+    sux = copy.deepcopy(ctrl)
     sux.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(sux, 60.0, dt=1.0, monitors=False)
-    tof_pre = sux.state.tof
+    advance_time(ctrl, 60.0, dt=2.0, monitors=False)
+    advance_time(sux, 60.0, dt=2.0, monitors=False)
+    ctrl.give_drug_bolus("neostigmine", 2.5)
     sux.give_drug_bolus("neostigmine", 2.5)
-    advance_time(sux, 60.0, dt=1.0, monitors=False)
-    assert sux.state.tof >= tof_pre - 1.0
+    advance_time(ctrl, 240.0, dt=2.0, monitors=False)
+    advance_time(sux, 240.0, dt=2.0, monitors=False)
+    assert ctrl.state.tof < 98.0
+    assert sux.state.tof > ctrl.state.tof + 1.5

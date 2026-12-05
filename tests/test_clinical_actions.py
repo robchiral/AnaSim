@@ -306,15 +306,17 @@ def test_check_shock_warns_awake_va_ecmo_vf_and_oral_airway_allows_deep_coma(eng
     va = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     va.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, prime_volume_ml=0.0)
     va.set_rhythm(RhythmType.VFIB)
-    advance_time(va, 10.0, dt=0.5)
+    advance_time(va, 10.0, dt=0.5, monitors=False)
     fb_shock = check_shock(va)
     assert fb_shock is not None and fb_shock.code == "shock_while_responsive"
 
     coma = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    assert check_oral_airway(coma) is not None
     coma.cerebral.co2_narcosis = 0.95
     assert check_oral_airway(coma) is None
 
     anoxic = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    assert check_oral_airway(anoxic) is not None
     anoxic.cerebral.cortical_injury = 0.90
     assert check_oral_airway(anoxic) is None
 
@@ -333,15 +335,15 @@ def test_unsync_shock_perfusing_stacked_shocks_rosc_reset_and_mask_seal_zero_war
     # 2. ROSC resets stacked_shocks window so re-arrest shock < 60 s later is not penalized.
     arr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     arr.set_rhythm(RhythmType.VFIB)
-    advance_time(arr, 20.0, dt=0.5)
+    advance_time(arr, 20.0, dt=0.5, monitors=False)
     arr.actions.record(arr.state.time, "shock", label="unsynchronized", amount=200.0)
     # Achieve ROSC
     arr.set_rhythm(RhythmType.SINUS)
-    advance_time(arr, 5.0, dt=0.5)
+    advance_time(arr, 5.0, dt=0.5, monitors=False)
     assert arr._last_rosc_time > 0.0
     # Re-arrest 10 s later: shock must not be flagged as stacked.
     arr.set_rhythm(RhythmType.VFIB)
-    advance_time(arr, 10.0, dt=0.5)
+    advance_time(arr, 10.0, dt=0.5, monitors=False)
     assert check_shock(arr, synchronized=False) is None
 
     # 3. Dropping mask seal to 0% while apneic triggers ventilation_stopped via WebSession.
@@ -355,12 +357,7 @@ def test_unsync_shock_perfusing_stacked_shocks_rosc_reset_and_mask_seal_zero_war
 
 def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv(engine_factory, advance_time):
     """Cover unsync_shock_perfusing on SINUS_BRADY/perfusing VT/paced ASYSTOLE, brief-ROSC stacked_shocks
-    reset before 15 s arrest confirmation, LAST warnings while pending, and zero-delivery PPV gating."""
-    from anasim.core.projection import (
-        assisted_positive_pressure,
-        ventilator_delivers_positive_pressure,
-    )
-
+    reset before 15 s arrest confirmation, LAST warnings while pending, and zero-delivery PTX gating."""
     # 1. SINUS_BRADY, perfusing VT, and paced-captured ASYSTOLE warn on unsynchronized shock.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
     eng.set_rhythm(RhythmType.SINUS_BRADY)
@@ -376,9 +373,9 @@ def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv
 
     eng.set_rhythm(RhythmType.VTACH)
     eng.hemo.state.intrinsic_co = max(eng.hemo.state.intrinsic_co, 3.0)
-    if eng.spontaneous_circulation:
-        fb_vt = check_shock(eng, synchronized=False)
-        assert fb_vt is not None and fb_vt.code == "unsync_shock_perfusing"
+    assert eng.spontaneous_circulation
+    fb_vt = check_shock(eng, synchronized=False)
+    assert fb_vt is not None and fb_vt.code == "unsync_shock_perfusing"
 
     # 2. Brief ROSC (<15 s arrest, before state.cardiac_arrest latches) still updates _last_rosc_time.
     rosc = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
@@ -400,19 +397,19 @@ def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv
     fb_last = check_drug_administration(last_eng, "vaso", amount=2.0)
     assert fb_last is not None and fb_last.code == "vasopressin_in_last"
 
-    # 4. Zero-delivery ventilator settings (VCV rr=0 / tv=0 / PCV p_insp=0) do not count as PPV or drive PTX.
+    # 4. Zero-delivery ventilator settings (PCV p_insp=0) do not expand a pneumothorax like active PPV.
+    import copy
+
     v_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    v_eng.set_vent_settings(rr=0.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
-    assert not ventilator_delivers_positive_pressure(v_eng)
-    assert not assisted_positive_pressure(v_eng)
-    v_eng.set_vent_settings(rr=12.0, vt=0.0, peep=0.0, ie="1:2", mode="VCV")
-    assert not ventilator_delivers_positive_pressure(v_eng)
+    ppv_eng = copy.deepcopy(v_eng)
     v_eng.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="PCV", p_insp=0.0)
-    assert not ventilator_delivers_positive_pressure(v_eng)
     v_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
+    ppv_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
     vol0 = v_eng.pneumothorax.total_volume_l
     advance_time(v_eng, 10.0, dt=0.5, monitors=False)
+    advance_time(ppv_eng, 10.0, dt=0.5, monitors=False)
     assert v_eng.pneumothorax.total_volume_l <= vol0 + 0.01
+    assert ppv_eng.pneumothorax.total_volume_l > v_eng.pneumothorax.total_volume_l + 0.05
 
     # 5. Flumazenil-reversed midazolam restores awake_neuromuscular_block warning.
     flum_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=True)

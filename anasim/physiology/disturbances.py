@@ -28,6 +28,7 @@ class DisturbanceProfileSpec:
     points: np.ndarray
     sympathetic_intensity: float
     tonic_svr_fraction: float = 0.0  # Plateau rise in resistance that anesthetics do not block
+    tonic_hr_fraction: float = 0.0  # Plateau rise in HR that anesthetics do not block
     tonic_onset_s: float = 0.0  # Time constant of that rise
     finite: bool = False
     airway_stimulus_s: float = 0.0  # Instrumentation that can provoke laryngospasm
@@ -42,19 +43,33 @@ class DisturbanceProfileSpec:
         """Elapsed time after which a sustained profile has reached its plateau."""
         return max(float(self.points[-1, 0]), 5.0 * self.tonic_onset_s)
 
-    def tonic_svr(self, elapsed_s: float, tpr_wood: float) -> float:
-        """Unblocked vasoconstriction (Wood units) `elapsed_s` into the profile."""
+    def _tonic_progress(self, elapsed_s: float) -> float:
         elapsed = max(0.0, float(elapsed_s))
         if elapsed <= 0.0 and self.tonic_onset_s > 0.0:
             return 0.0
-        progress = -math.expm1(-elapsed / self.tonic_onset_s) if self.tonic_onset_s > 0.0 else 1.0
-        return self.tonic_svr_fraction * tpr_wood * progress
+        return -math.expm1(-elapsed / self.tonic_onset_s) if self.tonic_onset_s > 0.0 else 1.0
 
+    def tonic_svr(self, elapsed_s: float, tpr_wood: float) -> float:
+        """Unblocked vasoconstriction (Wood units) `elapsed_s` into the profile."""
+        if self.tonic_svr_fraction == 0.0:
+            return 0.0
+        return self.tonic_svr_fraction * tpr_wood * self._tonic_progress(elapsed_s)
+
+    def tonic_hr(self, elapsed_s: float, hr_base: float) -> float:
+        """Unblocked chronotropic drive (bpm) `elapsed_s` into the profile."""
+        if self.tonic_hr_fraction == 0.0:
+            return 0.0
+        return self.tonic_hr_fraction * hr_base * self._tonic_progress(elapsed_s)
+
+
+CLINICAL_STRETCH = 3.0
+CLINICAL_INTENSITY = 1.64
 
 # Without opioid, intubation after propofol or at 1 MAC sevoflurane raised HR
-# 36-38 bpm and MAP 35-40 mmHg (Ebert 1992; Ebert 1995). HR recovers within
-# 3 min and pressure within 5; HR recovery and the SV/SVR split are calibrated
-# to Billard 1994 and Sawano 2013.
+# 36-38 bpm and MAP 35-40 mmHg (Ebert 1992; Ebert 1995), with HR peaking
+# around 35-44 s ahead of the arterial pressure peak near 45-55 s
+# (Takahashi 2002b). HR recovers within 3 min and pressure within 5; recovery
+# and the SV/SVR split are calibrated to Billard 1994 and Sawano 2013.
 PROFILE_SPECS = {
     "stim_intubation_pulse": DisturbanceProfileSpec(
         label="Intubation or brief stimulus",
@@ -64,31 +79,54 @@ PROFILE_SPECS = {
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],
-            [15.0, 7.2, 36.0, 0.28, 8.8],
-            [40.0, 12.0, 24.0, 0.46, 14.7],
+            [15.0, 7.2, 14.0, 0.18, 5.8],
+            [35.0, 11.5, 36.0, 0.25, 8.0],
+            [45.0, 12.0, 24.0, 0.46, 14.7],
             [90.0, 7.2, 10.0, 0.28, 8.8],
             [180.0, 3.0, 0.0, 0.115, 3.7],
             [300.0, 0.0, 0.0, 0.0, 0.0],
         ]),
     ),
-    # Surgery also adds vasoconstriction that anesthetics do not block. In open
-    # supine VitalDB TIVA cases, MAP rose 10.1 mmHg from before incision to
-    # surgery while remifentanil was increased (validation/vitaldb/vitaldb_tiva.py);
-    # laparoscopic/robotic cases rose further (+16.9 mmHg) due to pneumoperitoneum.
-    # It develops over minutes, so MAP rises about 15% within 5 minutes of
-    # incision at the sevoflurane-fentanyl MAC-BAR concentrations (Katoh 1999).
+    # Routine clinical intubation keeps HR and MAP above the isolated pulse for several minutes (tube
+    # tolerance, airway care, and line placement). In 795 VitalDB TIVA and propofol-sevoflurane
+    # inductions, the same peak and literature blunting intensity (1.64) with a 3-fold slower decay
+    # after 45 s was unanimously selected across all 5 subject-grouped CV folds for cuff MAP and
+    # ECG HR over the 7 min after intubation while still returning to baseline within 5 min after
+    # etomidate and fentanyl. Clinical replays
+    # use it; the isolated pulse above stays for learner intubation and the literature calibrations.
+    "stim_intubation_clinical": DisturbanceProfileSpec(
+        label="Intubation with routine airway care",
+        sympathetic_intensity=CLINICAL_INTENSITY,
+        finite=True,
+        airway_stimulus_s=40.0,
+        points=np.array([
+            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [15.0, 7.2, 14.0, 0.18, 5.8],
+            [35.0, 11.5, 36.0, 0.25, 8.0],
+            [45.0, 12.0, 24.0, 0.46, 14.7],
+            [45.0 + 45.0 * CLINICAL_STRETCH, 7.2, 10.0, 0.28, 8.8],
+            [45.0 + 135.0 * CLINICAL_STRETCH, 3.0, 0.0, 0.115, 3.7],
+            [45.0 + 255.0 * CLINICAL_STRETCH, 0.0, 0.0, 0.0, 0.0],
+        ]),
+    ),
+    # Surgery adds opioid-attenuated sympathetic activation (HR, SV/CI, and SVR;
+    # Inada 1997; Jung 2012; Katoh 1999a; Albertin 2005) and a slower
+    # unblocked vasoconstrictor plateau (Jung 2012 showed opioids block sustained HR
+    # rise while SVR/MAP stay raised; VitalDB TIVA open supine +10.1 mmHg).
     "stim_sustained_surgery": DisturbanceProfileSpec(
         label="Sustained surgical stimulation",
         sympathetic_intensity=1.25,
-        tonic_svr_fraction=0.16,
+        tonic_svr_fraction=0.155,
+        tonic_hr_fraction=0.0,
         tonic_onset_s=300.0,
         points=np.array(
             [
                 # time, BIS delta, HR delta, SVR delta, SV delta
                 [0.0, 0.0, 0.0, 0.0, 0.0],
-                [10.0, 4.0, 4.0, 0.8, 0.5],
-                [60.0, 8.0, 6.0, 1.6, 1.0],
-                [600.0, 8.0, 6.0, 1.6, 1.0],
+                [10.0, 4.0, 4.0, 0.85, 0.8],
+                [60.0, 8.0, 7.2, 1.60, 1.5],
+                [600.0, 8.0, 7.2, 1.60, 1.5],
             ]
         ),
     ),
@@ -128,6 +166,8 @@ class Disturbances:
     def _interp_row(self, time: float) -> tuple[float, float, float, float]:
         times = self._times
         rows = self._rows
+        if not math.isfinite(time):
+            return rows[0] if (math.isnan(time) or time < 0.0) else rows[-1]
         if time <= times[0]:
             return rows[0]
         if time >= times[-1]:
@@ -155,16 +195,30 @@ class Disturbances:
 
     def compute_dist(self, time: float) -> DisturbanceEffects:
         """Return the BIS, HR, SVR, and SV deltas `time` seconds into the profile."""
-        if self.spec is None or time >= self._times[-1]:
+        if self.spec is None:
             return self._plateau
+        if math.isnan(time):
+            return DisturbanceEffects()
+        if time >= self._times[-1]:
+            return self._plateau
+        if time <= self._times[0]:
+            return self._effects(self._rows[0])
         return self._effects(self._interp_row(time))
 
     def compute_average(self, start_s: float, end_s: float) -> DisturbanceEffects:
         """Return the time-weighted average effect over one simulation step."""
-        if self.spec is None or start_s >= self._times[-1]:
+        if self.spec is None:
+            return self._plateau
+        if math.isnan(start_s) or math.isnan(end_s):
+            return DisturbanceEffects()
+        if start_s >= self._times[-1]:
             return self._plateau
         if end_s <= start_s:
             return self.compute_dist(start_s)
+        if math.isinf(end_s):
+            return self._plateau
+        if math.isinf(start_s):
+            return self._effects(self._rows[0])
 
         times = self._times
         first = bisect_right(times, start_s)

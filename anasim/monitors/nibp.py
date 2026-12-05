@@ -18,8 +18,8 @@ class NIBPMonitor:
     """Simulate an oscillometric NIBP cuff."""
 
     def __init__(self, interval_min: float = 5.0, rng=None):
-        if interval_min <= 0.0:
-            raise ValueError("interval_min must be greater than zero")
+        if not math.isfinite(interval_min) or interval_min <= 0.0:
+            raise ValueError("interval_min must be finite and greater than zero")
         self.interval = interval_min * 60.0
         self.is_cycling = False
         self.is_inflating = False

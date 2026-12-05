@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, TextIO
 
 from anasim.patient.domain import finite_number
 
-from .constants import MIN_DT_S
+from .constants import MIN_DT_S, RecordingError
 from .state import SimulationState
 
 if TYPE_CHECKING:
@@ -25,10 +25,6 @@ def _format_csv_value(value):
     if isinstance(value, dict):
         return json.dumps(value, separators=(",", ":"))
     return value
-
-
-class RecordingError(RuntimeError):
-    """A recording could not be started, written, flushed, or closed."""
 
 
 class DataRecorder:

@@ -63,7 +63,7 @@ function makeSnapshot(vitals = {}) {
     vitals: {
       hr: 70, st_depression_mv: 0, spo2: 98, art: [120, 80, 93], nibp: [120, 80, 93],
       nibp_age: 0, nibp_failed: false, nibp_cuff: null,
-      etco2: 38, rr: 12, rr_source: "airway", bis: 45, temp: 37.0,
+      etco2: 38, rr: 12, rr_source: "co2", bis: 45, temp: 37.0,
       net_fluid: 0, fluid_in: 0, blood_in: 0, urine_out: 0, blood_out: 0,
       ppeak: 18, pplat: 14, peep: 5, pmean: 8, vte: 500, mv: 6.0, cdyn: 50,
       fio2: 40, eto2: 36, fi_n2o: 0, et_n2o: 0, fi_sevo: 2.0, et_sevo: 1.9, et_mac: 1.0,
@@ -165,6 +165,13 @@ test("monitor renders sampled TOF counts, qualified ratios, and selected single 
   monitor.update(snapshots[4]);
   assert.equal(elements.get("nmb-value").textContent, "--");
   assert.equal(elements.get("nmb-detail").textContent, "Baseline unavailable");
+
+  // PTC mode disables repeat intervals shorter than 60 s while keeping Manual (0) and 60 s enabled.
+  const ptcSnap = makeSnapshot();
+  ptcSnap.nmb = { ...ptcSnap.nmb, mode: "ptc", repeat: 60 };
+  monitor.update(ptcSnap);
+  const repeatOpts = Object.fromEntries(elements.get("nmb-repeat").options.map((o) => [o.value, o.disabled]));
+  assert.deepEqual(repeatOpts, { "0": false, "10": true, "20": true, "30": true, "60": false });
   monitor.destroy();
 });
 
@@ -526,7 +533,7 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
   assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY DISCONNECTED/);
 
   // T1 89.6% floors to 89% (matching scenario readiness gate).
-  const nmb = new NeuromuscularDisplay([], () => {});
+  const nmb = new NeuromuscularDisplay([]);
   nmb.update({
     mode: "tof", repeat: 0, measuring: false, pulses: 0, next: null, wait: 0, baseline: 1.0,
     reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },

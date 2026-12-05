@@ -27,7 +27,9 @@ class Capnograph:
     STREAM_FRESH_FRAC = 0.25
 
     def __init__(self, dead_space_l: float):
-        self.dead_space = dead_space_l
+        if not math.isfinite(dead_space_l) or dead_space_l <= 0.0:
+            raise ValueError("Capnograph dead_space_l must be finite and greater than zero")
+        self.dead_space = float(dead_space_l)
         self._col_len = max(1e-3, self.dead_space - 0.5 * self.PHASE_II_VOLUME)
         self._last_dt = -1.0
         self._last_z = 0.0
@@ -75,7 +77,7 @@ class Capnograph:
         When cpr_oscillating is True, rapid bidirectional CPR flow reversals
         apply Y-piece port mixing and conducting-airway oscillatory dispersion.
         """
-        if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(volume_change):
+        if not (0.0 < dt < math.inf) or not (-math.inf < volume_change < math.inf):
             return self.co2
         exhaled = -volume_change
         passive_creep = (
@@ -250,8 +252,12 @@ class EtCO2Readout:
     """
 
     def __init__(self, timeout_s: float = 15.0, peak_window_s: float = 11.0):
-        self.timeout_s = timeout_s
-        self.peak_window_s = peak_window_s
+        if not math.isfinite(timeout_s) or timeout_s <= 0.0:
+            raise ValueError("EtCO2Readout timeout_s must be finite and greater than zero")
+        if not math.isfinite(peak_window_s) or peak_window_s <= 0.0:
+            raise ValueError("EtCO2Readout peak_window_s must be finite and greater than zero")
+        self.timeout_s = float(timeout_s)
+        self.peak_window_s = float(peak_window_s)
         self.value = 0.0  # mmHg
         self.et_gases: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._peak = 0.0
@@ -272,6 +278,8 @@ class EtCO2Readout:
         self._had_exhalation_peak = False
         self._last_breath_index = 0
         self._latched_breath_index: int | None = None
+        self._last_full_breath_clock: float | None = None
+        self._consecutive_low_peaks = 0
 
     @property
     def valid(self) -> bool:
@@ -300,6 +308,8 @@ class EtCO2Readout:
         self._latched = False
         self._had_exhalation_peak = False
         self._latched_breath_index = None
+        self._last_full_breath_clock = 0.0 if self._has_sample else None
+        self._consecutive_low_peaks = 0
         self.et_gases = et_gases if self._has_sample else (0.0, 0.0, 0.0, 0.0)
         self._peak_gases = self.et_gases
         self._exhale_gases = self.et_gases
@@ -342,6 +352,7 @@ class EtCO2Readout:
             self._last_interval_s = 0.0
             self._effective_timeout_s = self.timeout_s
             self._latched_breath_index = None
+            self._last_full_breath_clock = None
         self._expire()
 
     def _latch_gas_only(self) -> None:
@@ -378,13 +389,28 @@ class EtCO2Readout:
         while len(self._recent_peaks) > 1 and self._clock - self._recent_peaks[0][0] > self.peak_window_s:
             self._recent_peaks.popleft()
         best = max(self._recent_peaks, key=lambda entry: entry[1])
-        # Track the newest valid breath unless it is a shallow interposed breath
-        # (<70% of both the rolling window maximum and the currently displayed value).
-        # Never step upward when an incoming breath is lower than the current display.
-        if accept_decaying or self._peak >= 0.70 * best[1] or (self._has_sample and self._peak >= 0.70 * self.value):
+        if not shallow:
+            self._last_full_breath_clock = self._clock
+        has_recent_full = (
+            self._last_full_breath_clock is not None
+            and (self._clock - self._last_full_breath_clock) <= self.peak_window_s
+        )
+        # Track the newest valid breath immediately on full-VT breaths (> dead space)
+        # so abrupt CO2 drops (e.g., cardioplegia arrest, PE) are not masked for 15 s.
+        # Filter shallow interposed breaths (<70% of the rolling peak) while full breaths
+        # continue within peak_window_s, accepting sustained shallow breaths once no
+        # recent full breath is present.
+        is_low_vs_best = self._peak < 0.70 * best[1] and (not self._has_sample or self._peak < 0.70 * self.value)
+        if not shallow or accept_decaying or not is_low_vs_best:
+            self._consecutive_low_peaks = 0
             best = self._recent_peaks[-1]
-        elif self._has_sample and self.value < best[1]:
-            best = (self._clock, self.value, self.et_gases)
+        else:
+            self._consecutive_low_peaks += 1
+            if not has_recent_full and self._consecutive_low_peaks >= 2:
+                self._consecutive_low_peaks = 0
+                best = self._recent_peaks[-1]
+            elif self._has_sample and self.value < best[1]:
+                best = (self._clock, self.value, self.et_gases)
         self.value = best[1]
         self.et_gases = best[2]
         if not same_breath:
@@ -411,26 +437,43 @@ class EtCO2Readout:
         accept_decaying: bool = False,
     ) -> None:
         """Advance with one capnograph sample, latching completed and shallow breaths."""
-        if not math.isfinite(dt) or dt < 0.0:
+        if not (0.0 <= dt < math.inf):
             return
         self._clock += dt
         self._age_s += dt
         self._gas_age_s += dt
-        period_hint = (
-            min(25.0, expected_period_s)
-            if expected_period_s is not None and math.isfinite(expected_period_s) and expected_period_s > 0.0
-            else self._last_interval_s
-        )
-        self._effective_timeout_s = (
-            max(self.timeout_s, min(32.0, 1.25 * period_hint))
-            if period_hint > 0.0
-            else self.timeout_s
-        )
+        if expected_period_s is not None and 0.0 < expected_period_s < math.inf:
+            period_hint = 30.0 if expected_period_s > 30.0 else expected_period_s
+        else:
+            period_hint = self._last_interval_s
+        if period_hint > 0.0:
+            eff_t = 1.25 * period_hint
+            if eff_t > 32.0:
+                eff_t = 32.0
+            self._effective_timeout_s = eff_t if eff_t > self.timeout_s else self.timeout_s
+        else:
+            self._effective_timeout_s = self.timeout_s
+        # While actively exhaling rising/plateau alveolar CO2 during slow breaths
+        # (e.g., RR 2-5/min), hold expiration age just below timeout until exhalation ends.
+        if (
+            exhaling
+            and co2 > 1.0
+            and co2 >= self._peak - 0.5
+            and self._has_sample
+            and (expected_period_s is None or expected_period_s <= 32.0)
+        ):
+            cap_age = max(0.0, self._effective_timeout_s - 1e-6)
+            if self._age_s > cap_age:
+                self._age_s = cap_age
+            if self._has_gas_sample and self._gas_age_s > cap_age:
+                self._gas_age_s = cap_age
         if breath_index is not None and breath_index != self._last_breath_index:
             if self._peak > 1.0 and not self._latched:
                 self._latch_peak(self._last_breath_index, accept_decaying=accept_decaying)
             elif accept_decaying and not self._latched and not self._had_exhalation_peak:
                 self._recent_peaks.clear()
+                self._last_full_breath_clock = None
+                self._consecutive_low_peaks = 0
                 self.value = 0.0
                 self._has_sample = False
                 self._latch_gas_only()
@@ -470,6 +513,8 @@ class EtCO2Readout:
                 self._latched = True
             elif accept_decaying and not self._had_exhalation_peak and (end_pause or new_inspiration):
                 self._recent_peaks.clear()
+                self._last_full_breath_clock = None
+                self._consecutive_low_peaks = 0
                 self.value = 0.0
                 self._has_sample = False
                 self._latch_gas_only()
@@ -481,17 +526,15 @@ class EtCO2Readout:
             self._peak = 0.0
             self._latched = False
         self._exhaling = exhaling
+        self._expire()
+
+    def _expire(self) -> None:
         eff_timeout = self._effective_timeout_s
         if not (self._has_sample and self._age_s <= eff_timeout):
             self.value = 0.0
             if self._recent_peaks:
                 self._recent_peaks.clear()
+            self._last_full_breath_clock = None
+            self._consecutive_low_peaks = 0
         if not (self._has_gas_sample and self._gas_age_s <= eff_timeout):
-            self.et_gases = (0.0, 0.0, 0.0, 0.0)
-
-    def _expire(self) -> None:
-        if not self.valid:
-            self.value = 0.0
-            self._recent_peaks.clear()
-        if not self.gas_valid:
             self.et_gases = (0.0, 0.0, 0.0, 0.0)

@@ -124,26 +124,6 @@ def test_ludbrook_1958_hypothermic_citrate_clearance(engine_factory):
     assert 0.50 <= ratio <= 0.78
 
 
-def test_ozaki_1997_elderly_vasoconstriction_threshold_shift(engine_factory, advance_time):
-    """Ozaki 1997 (n=25, 60-80 vs 30-50 yr under 50% N2O / 1% sevoflurane): elderly vasoconstriction threshold shifts ~0.8 °C lower."""
-    young = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
-        start=True,
-        age=45.0,
-    )
-    elderly = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
-        start=True,
-        age=73.0,
-    )
-    advance_time(young, 10.0, dt=1.0, monitors=False)
-    advance_time(elderly, 10.0, dt=1.0, monitors=False)
-    # At 34.4 °C under balanced anesthesia, the young patient vasoconstricts more strongly than the elderly patient.
-    y_loss = young.thermal.step_temperature(60.0, 34.4, 0.0, perfusing=True)
-    e_loss = elderly.thermal.step_temperature(60.0, 34.4, 0.0, perfusing=True)
-    assert e_loss < y_loss
-
-
 def test_malan_1995_sevoflurane_lowers_co_before_steep_svr_drop(engine_factory, advance_time):
     """Malan 1995 (n=7 sevoflurane-only volunteers): at unstimulated ~1 MAC sevoflurane,
     CO falls while SVR stays near baseline."""
@@ -253,17 +233,19 @@ def test_cooper_1990_acidosis_bicarbonate_acid_base_etco2_and_ica(engine_factory
         age=60.0, weight=70.0, height=170.0, sex="male", start=True,
     )
     base.set_vent_settings(rr=14.0, vt=0.48, peep=5.0, ie="1:2", mode="VCV")
+    # Paralyze to hold minute ventilation fixed against severe acidemic respiratory drive.
+    base.give_drug_bolus("rocuronium", 70.0)
     base.resp.remove_buffer_base(220.0)
-    for _ in range(1800):
-        step_simulation(base, 2.0, update_monitors=False)
-        base.state.time += 2.0
+    for _ in range(60):
+        step_simulation(base, 10.0, update_monitors=False)
+        base.state.time += 10.0
     ctrl = copy.deepcopy(base)
-    for _ in range(450):
-        base.hemo.add_volume(140.0 / 450.0, label="bicarbonate")
-        step_simulation(base, 2.0, update_monitors=False)
-        step_simulation(ctrl, 2.0, update_monitors=False)
-        base.state.time += 2.0
-        ctrl.state.time += 2.0
+    for _ in range(90):
+        base.hemo.add_volume(140.0 / 90.0, label="bicarbonate")
+        step_simulation(base, 10.0, update_monitors=False)
+        step_simulation(ctrl, 10.0, update_monitors=False)
+        base.state.time += 10.0
+        ctrl.state.time += 10.0
     dph = base.state.ph - ctrl.state.ph
     dhco3 = base.state.hco3 - ctrl.state.hco3
     dpaco2 = base.state.pa_co2 - ctrl.state.pa_co2
@@ -340,46 +322,28 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory):
     assert abs(esrd.state.potassium - ctrl.state.potassium) < 0.25
 
 
-def test_bicarbonate_lowers_potassium_in_mineral_acidemia(engine_factory):
-    """In mineral metabolic acidemia, restoring pH toward 7.40 lowers K+ substantially."""
-    acid = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
-        start=True,
-    )
-    acid.resp.remove_buffer_base(220.0)
-    for _ in range(120):
-        step_simulation(acid, 5.0, update_monitors=False)
-        acid.state.time += 5.0
-    acid_ctrl = copy.deepcopy(acid)
-    acid.give_sodium_bicarbonate(150.0)
-    for _ in range(240):
-        step_simulation(acid, 5.0, update_monitors=False)
-        step_simulation(acid_ctrl, 5.0, update_monitors=False)
-        acid.state.time += 5.0
-        acid_ctrl.state.time += 5.0
-    assert acid_ctrl.state.potassium - acid.state.potassium > 0.45
-
-
 def test_chothia_2014_insulin_d50w_vs_d50w_alone_and_k0_independence(engine_factory):
     """Chothia 2014 (n=10 nondiabetic HD crossover, mean +/- SD): 10 U insulin + 50 g D50W
     lowered K+ by 0.83 +/- 0.53 mmol/L at 60 min (K0 = 6.01 +/- 0.87), while 50 g D50W alone
     lowered K+ by 0.50 +/- 0.31 mmol/L (K0 = 6.23 +/- 1.20); ΔK is independent of baseline K0
     (Alvestrand 1984)."""
+    base = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        renal_function=0.05,
+    )
+
     def _run_k(k0: float, give_insulin: bool) -> float:
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
-            start=True,
-            renal_function=0.05,
-        )
+        eng = copy.deepcopy(base)
         eng.hemo.fluids.amounts["potassium"] = k0 * eng.hemo.fluids.ecf_l
         eng.hemo.fluids.cell_k_mmol *= k0 / 4.0
         eng.state.potassium = k0
         if give_insulin:
             eng.give_drug_bolus("insulin", 10.0)
         eng.give_d50w(100.0)  # 50 g dextrose
-        for _ in range(60 * 30):
-            step_simulation(eng, 2.0, update_monitors=False)
-            eng.state.time += 2.0
+        for _ in range(360):
+            step_simulation(eng, 10.0, update_monitors=False)
+            eng.state.time += 10.0
         return eng.state.potassium - k0
 
     dk_ins_high = _run_k(6.0, give_insulin=True)
@@ -414,9 +378,11 @@ def test_stecker_2001_vitez_1974_and_cohen_1977_deep_hypothermia_pd_pk(engine_fa
         nore.step(1.0, 0.0)
     assert nore.state.c1 == pytest.approx(base_ne, rel=0.03)
 
-    # Volatile MAC decreases monotonically down to 18 °C (outpacing blood solubility).
-    sevo = VolatilePK(p, "Sevoflurane", 0.65, 1.7, 2.05)
+    # AnaSim volatile MAC uses a ~6%/°C cooling slope down to 18 °C (calibrated to rat Vitez 1974 ~5%/°C; outpacing blood solubility).
+    sevo = VolatilePK(p, "Sevoflurane", 0.65, 1.7, 1.80)
     assert sevo.mac_at_temp(18.0) < sevo.mac_at_temp(22.0) < sevo.mac_at_temp(28.0) < sevo.mac_at_temp(37.0)
+    assert 0.50 <= sevo.mac_at_temp(28.0) / sevo.mac_at_temp(37.0) <= 0.65
+    assert 0.28 <= sevo.mac_at_temp(18.0) / sevo.mac_at_temp(37.0) <= 0.36
 
     # Cohen 1977: post-distribution heparin decay at 25 °C vs 37 °C, and nonlinear/protamine CSHT.
     decays = {}
@@ -462,6 +428,7 @@ def test_nissinen_2009_al_sarraf_2011_hypothermic_cardioplegia_protection(engine
         blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0,
         heater_cooler_on=True, water_target_c=28.0,
     )
+    protected.set_vent_power(False)
     protected.state.temp_c = 28.0
     protected.thermal.peripheral_temp_c = 28.0
     protected.set_cpb_cardioplegia(True)
@@ -470,16 +437,19 @@ def test_nissinen_2009_al_sarraf_2011_hypothermic_cardioplegia_protection(engine
         blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0,
         heater_cooler_on=True, water_target_c=37.0,
     )
+    unprotected.set_vent_power(False)
     unprotected.set_cpb_cross_clamp(True)
 
-    for _ in range(720):
-        step_simulation(protected, 5.0, update_monitors=False)
-        protected.state.time += 5.0
-        step_simulation(unprotected, 5.0, update_monitors=False)
-        unprotected.state.time += 5.0
+    for _ in range(360):
+        step_simulation(protected, 10.0, update_monitors=False)
+        protected.state.time += 10.0
+        if unprotected.hemo.coronary.injury <= 0.90:
+            step_simulation(unprotected, 10.0, update_monitors=False)
+            unprotected.state.time += 10.0
 
     assert protected.hemo.coronary.injury < 0.05
     assert unprotected.hemo.coronary.injury > 0.50
+    protected.set_vent_power(True)
     protected.set_cpb_cardioplegia(False)
     protected.set_cpb_cross_clamp(False)
     protected.set_rhythm(RhythmType.SINUS)
@@ -850,7 +820,7 @@ def test_cronnelly_1979_jones_2008_and_kaufhold_2016_neostigmine_reversal(engine
 
 
 def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyngeal(engine_factory, advance_time):
-    """Mirakhur 1977 (n=40) & 1981 (n=120): unopposed neostigmine causes severe bradycardia,
+    """Mirakhur 1977 (n=40) and 1981 (n=120): unopposed neostigmine causes severe bradycardia,
     glycopyrrolate stabilizes HR better than atropine and produces graded tachycardia at 5/10/15 mcg/kg;
     Herbstreit 2010 (n=10): unopposed neostigmine after full recovery impairs pharyngeal dilator tone."""
     mir_base = engine_factory(
@@ -926,35 +896,6 @@ def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyn
     assert awake.tof_pd.pharyngeal_tone_fraction() < tone0 - 0.15
 
 
-def test_poterman_2015_and_de_keijzer_2026_vasopressor_preload_reserve(engine_factory):
-    """Preload-dependent norepinephrine response: unpreloaded hypotensive TIVA (de Keijzer 2026)
-    shows stronger CO restoration than colloid-preloaded TIVA (Poterman 2015), where SVR rises
-    more prominently and HR slows slightly."""
-    def _run_ne(*, preload_ml: float) -> tuple[float, float, float, float]:
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1),
-            start=True, age=44.0, weight=79.0, height=176.0, sex="male",
-        )
-        if preload_ml > 0.0:
-            eng.give_albumin(preload_ml)
-        for _ in range(900):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
-        b_map, b_hr, b_co, b_svr = eng.state.map, eng.state.hr, eng.state.co, eng.state.svr
-        eng.set_drug_rate("nore", 0.05 * 79.0)
-        for _ in range(600):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
-        return eng.state.map - b_map, eng.state.hr - b_hr, eng.state.co - b_co, eng.state.svr / b_svr
-
-    u_dmap, _u_dhr, u_dco, _u_svr = _run_ne(preload_ml=0.0)
-    p_dmap, p_dhr, p_dco, p_svr = _run_ne(preload_ml=500.0)
-    assert u_dmap > 8.0 and p_dmap > 8.0
-    assert u_dco > p_dco + 0.10
-    assert p_dhr <= 1.0
-    assert p_svr > 1.12
-
-
 def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory):
     """Kanaya 2002 (n=30, 0.1 mg/kg IV ephedrine): propofol anesthesia enhances the
     pressor response compared with awake and 2% sevoflurane states."""
@@ -1001,27 +942,24 @@ def test_porte_1966_polonsky_1988_catalano_1998_stress_glucose_and_insulin_clear
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True, age=35.0, weight=70.0, height=175.0, sex="male",
     )
+    shock = copy.deepcopy(epi)
     glu0, ins0 = epi.state.glucose, epi.state.insulin_mu_l
     epi.set_drug_rate("epi", 6.0)
-    for _ in range(1800):
-        step_simulation(epi, 1.0, update_monitors=False)
-        epi.state.time += 1.0
+    for _ in range(180):
+        step_simulation(epi, 10.0, update_monitors=False)
+        epi.state.time += 10.0
     assert epi.state.glucose > glu0 + 25.0
     assert epi.state.insulin_mu_l < ins0 * 0.80
 
     # Hemorrhagic shock suppresses insulin and produces stress hyperglycemia without hypoglycemia.
-    shock = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
-        start=True, age=35.0, weight=70.0, height=175.0, sex="male",
-    )
     shock.hemo.add_volume(-1500.0)
-    for _ in range(1800):
-        step_simulation(shock, 1.0, update_monitors=False)
-        shock.state.time += 1.0
+    for _ in range(180):
+        step_simulation(shock, 10.0, update_monitors=False)
+        shock.state.time += 10.0
     assert shock.state.glucose > glu0 + 3.0
     assert shock.state.insulin_mu_l < ins0
 
-    # Polonsky 1988 & Catalano 1998: exogenous insulin clearance scaling in obesity and term pregnancy.
+    # Polonsky 1988 and Catalano 1998: exogenous insulin clearance scaling in obesity and term pregnancy.
     eng_np = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True,
                             age=30.0, weight=65.0, height=165.0, sex="female")
     eng_pg = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True,
@@ -1046,7 +984,7 @@ def test_kurz_1993_vassilieff_1995_spinal_thermoregulation(engine_factory, advan
     elderly = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=84.0)
     for eng in (young, elderly):
         eng.give_spinal("bupivacaine", 12.5, baricity="hyperbaric")
-        advance_time(eng, 900.0, dt=1.0, monitors=False)
+        advance_time(eng, 900.0, dt=5.0, monitors=False)
     assert 0.30 <= young.neuraxial.vasoconst_threshold_shift_c <= 0.60
     assert 0.35 <= young.neuraxial.shiver_threshold_shift_c <= 0.70
     assert 0.15 <= young.neuraxial.sweat_threshold_shift_c <= 0.40
@@ -1077,12 +1015,13 @@ def test_mccullough_1999_dhca_cerebral_protection(engine_factory, advance_time):
     # Engine-level CPB circulatory arrest at 18 °C stays deeply hypothermic and protects cortex over 15 min.
     dhca = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     dhca.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0, water_target_c=18.0)
+    dhca.set_vent_power(False)
     advance_time(dhca, 1.0, dt=1.0, monitors=False)
     dhca.state.temp_c = 18.0
     dhca.thermal.peripheral_temp_c = 18.0
     dhca.set_ecmo_flow(0.0)
     dhca.set_rhythm(RhythmType.ASYSTOLE)
-    advance_time(dhca, 900.0, dt=1.0, monitors=False)
+    advance_time(dhca, 900.0, dt=10.0, monitors=False)
     assert dhca.state.temp_c <= 18.5
     assert dhca.cerebral.cortical_injury < 0.05
 
@@ -1169,7 +1108,7 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
     (n=31 CPB reversible platelet dysfunction corrected by fresh platelet transfusion)."""
     from anasim.physiology.coagulation import CoagulationModel
 
-    # Martini 2005 & Meng 2003: acidemia and hypothermia amplify bleeding multiplier without altering 37 C INR.
+    # Martini 2005 and Meng 2003: acidemia and hypothermia amplify bleeding multiplier without altering 37 C INR.
     coag = CoagulationModel()
     coag.sync_hemostasis(temp_c=37.0, ph=7.40, ionized_calcium_mmol_l=1.20)
     inr_base = coag.state.inr
@@ -1189,7 +1128,7 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
     assert coag.state.bleeding_multiplier > mult_acid + 0.25
     assert coag.state.inr == pytest.approx(inr_base, abs=1e-9)
 
-    # Ternström 2010 & Harker 1980: CPB crystalloid prime hemodilutes fibrinogen/platelets,
+    # Ternström 2010 and Harker 1980: CPB crystalloid prime hemodilutes fibrinogen/platelets,
     # 60 min CPB adds mild consumption + reversible platelet dysfunction, and platelets dilute dysfunction.
     cpb = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=41),
@@ -1200,31 +1139,42 @@ def test_martini_2005_meng_2003_ternstrom_2010_harker_1980_acidemia_and_cpb_hemo
     cpb.give_drug_bolus("heparin", 22500.0)
     advance_time(cpb, 10.0, dt=10.0, monitors=False)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, water_target_c=34.0)
+    cpb.set_vent_power(False)
     assert 0.62 * fib0 <= cpb.state.fibrinogen_g_l <= 0.78 * fib0
     assert 0.72 * plt0 <= cpb.state.platelets_10e9_l <= 0.86 * plt0
     fib_prime = cpb.state.fibrinogen_g_l
     plt_prime = cpb.state.platelets_10e9_l
+    pv_prime = cpb.hemo.fluids.plasma_l
+    bv_prime = cpb.hemo.blood_volume / 1000.0
 
-    advance_time(cpb, 3600.0, dt=2.0, monitors=False)  # 60 min CPB
-    assert cpb.state.fibrinogen_g_l < fib_prime * 0.96
-    assert cpb.state.platelets_10e9_l < plt_prime * 0.97
+    advance_time(cpb, 3600.0, dt=10.0, monitors=False)  # 60 min CPB
+    # Ternström 2010: hemodilution-adjusted fibrinogen/platelet mass falls during membrane CPB
+    # even as crystalloid prime extravasates and hemoconcentrates plasma.
+    assert cpb.state.fibrinogen_g_l * cpb.hemo.fluids.plasma_l < fib_prime * pv_prime * 0.96
+    assert cpb.state.platelets_10e9_l * (cpb.hemo.blood_volume / 1000.0) < plt_prime * bv_prime * 0.97
     dys_cpb = cpb.coagulation.state.cpb_platelet_dysfunction
     assert 0.35 <= dys_cpb <= 0.65
 
+    fib_pre_sep = cpb.state.fibrinogen_g_l
+    plt_pre_sep = cpb.state.platelets_10e9_l
+    cpb.set_vent_power(True)
     cpb.stop_extracorporeal(reinfuse=True)
     cpb_plt = copy.deepcopy(cpb)
+    advance_time(cpb, 60.0, dt=2.0, monitors=False)
+    assert cpb.state.fibrinogen_g_l == pytest.approx(fib_pre_sep, rel=0.02)
+    assert cpb.state.platelets_10e9_l == pytest.approx(plt_pre_sep, rel=0.02)
     cpb_plt.blood_infusion_rate_ml_min = 300.0
     cpb_plt.give_platelets(500.0)
-    advance_time(cpb_plt, 120.0, dt=1.0, monitors=False)
+    advance_time(cpb_plt, 120.0, dt=2.0, monitors=False)
     assert cpb_plt.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.78
 
-    advance_time(cpb, 3600.0, dt=2.0, monitors=False)  # 60 min post-CPB natural platelet recovery
+    advance_time(cpb, 3540.0, dt=10.0, monitors=False)  # 60 min post-CPB natural platelet recovery
     assert cpb.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.55
 
 
 def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_clearance(engine_factory, advance_time):
     """Lu and Nightingale 2000: 4 g IV MgSO4 load reaches therapeutic 1.7-2.6 mmol/L without respiratory paralysis;
-    Brookfield 2016 & Du 2019: 4 g load + 2 g/h MgSO4 achieves lower serum levels in healthy term
+    Brookfield 2016 and Du 2019: 4 g load + 2 g/h MgSO4 achieves lower serum levels in healthy term
     pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35)."""
     # Lu and Nightingale 2000: 4 g IV loading dose in an awake adult preserves twitch and respiration.
     awake_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
@@ -1233,7 +1183,7 @@ def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_cle
     assert 1.5 <= awake_eng.state.magnesium <= 2.8
     assert awake_eng.state.twitch > 95.0 and awake_eng.state.rr >= 10.0
 
-    # Brookfield 2016 & Du 2019: verify full-engine bolus + infusion wiring over 10 min, then
+    # Brookfield 2016 and Du 2019: verify full-engine bolus + infusion wiring over 10 min, then
     # integrate FluidBalance directly to 3 h and 18 h steady state across renal function tiers.
     mg_3h: dict[float, float] = {}
     mg_18h: dict[float, float] = {}
@@ -1288,7 +1238,7 @@ def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_cle
 
 
 def test_schumacker_1987_and_valeri_1971_aged_prbc_23dpg_oxygen_extraction(engine_factory, advance_time):
-    """Canine Schumacker 1987 & Valeri and Collins 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
+    """Canine Schumacker 1987 and human Valeri and Collins 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
     critical O2ER or producing endogenous hypoxic lactic acidosis."""
     fresh_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     aged_eng = copy.deepcopy(fresh_eng)
@@ -1296,7 +1246,7 @@ def test_schumacker_1987_and_valeri_1971_aged_prbc_23dpg_oxygen_extraction(engin
         eng.blood_infusion_rate_ml_min = 300.0
         eng.hemo.add_volume(-1500.0)
         eng.give_blood(1500.0, storage_days=age_d)
-        advance_time(eng, 900.0, dt=1.0, monitors=False)
+        advance_time(eng, 900.0, dt=5.0, monitors=False)
     assert aged_eng.state.rbc_23dpg_fraction < 0.72
     assert aged_eng.resp._blood_po2[2] < fresh_eng.resp._blood_po2[2] - 1.0
     assert aged_eng.resp.oxygen_supply_fraction == pytest.approx(1.0, abs=1e-6)

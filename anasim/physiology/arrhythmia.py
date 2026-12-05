@@ -144,6 +144,15 @@ class ArrhythmiaModel:
                 self._rhythm = rhythm
         if rhythm == RhythmType.VFIB or (rhythm == RhythmType.ASYSTOLE and not self._post_shock_asystole):
             return rhythm
+        if (
+            rhythm == RhythmType.SINUS
+            and stress <= 0.6
+            and hyperkalemia <= 0.0
+            and hypothermia <= 0.0
+            and toxic_stress <= 0.75
+            and self._post_shock_stress <= 0.0
+        ):
+            return rhythm
 
         # A nearly exhausted myocardium slows to asystole instead.
         viable = clamp01((0.8 - energy_failure) / 0.3)
@@ -170,7 +179,7 @@ class ArrhythmiaModel:
             events = (("recurrence", recurrence, RhythmType.VFIB),
                       ("escape", pacemaker / POST_SHOCK_ASYSTOLE_TAU_S, escape_target))
         elif rhythm == RhythmType.VTACH:
-            degeneration = VT_DEGENERATION_RATE * max(substrate, hyperk, hypotherm)
+            degeneration = VT_DEGENERATION_RATE * max(substrate, hyperk * viable, hypotherm * viable)
             # Drugs convert VT proportionally to coronary drug delivery, attenuated as potassium rises.
             conversion = (
                 max(lido * LIDOCAINE_VT_CONVERSION_RATE, amio * AMIODARONE_VT_CONVERSION_RATE)
@@ -188,7 +197,7 @@ class ArrhythmiaModel:
             toxic_onset = (1.0 / 240.0) * toxic_substrate
             electrolyte_thermal_onset = (
                 HYPERK_ONSET_RATE * hyperk**2 + HYPOTHERMIC_ONSET_RATE * hypotherm**2
-            ) * (drug_delivery + (1.0 - drug_delivery) * viable)
+            ) * viable
             onset = max(ISCHEMIC_ONSET_RATE * substrate * drug_delivery, toxic_onset) + electrolyte_thermal_onset
             af_conversion = (
                 amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep * drug_delivery

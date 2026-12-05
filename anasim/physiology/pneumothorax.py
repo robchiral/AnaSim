@@ -123,11 +123,15 @@ class PneumothoraxModel:
         mean_paw_cmh2o: float = 0.0,
         peep_cmh2o: float = 0.0,
         peak_paw_cmh2o: float | None = None,
+        airway_patency: float = 1.0,
         p_alv_n2o: float = 0.0,
+        p_art_n2o: float | None = None,
         circulation: float = 1.0,
     ) -> None:
         """Advance pleural gas volume and blood-borne N2O diffusion over dt seconds."""
         if not math.isfinite(dt) or dt <= 0.0:
+            return
+        if not self.decompressed and not self.active and self.air_volume_l <= 1e-5 and self.n2o_volume_l <= 1e-5:
             return
         dt = min(dt, 3600.0)
         if self.decompressed:
@@ -140,49 +144,60 @@ class PneumothoraxModel:
                 self.n2o_volume_l = 0.0
             return
 
-        f_n2o = clamp(p_alv_n2o, 0.0, 0.85)
+        mean_paw = mean_paw_cmh2o if math.isfinite(mean_paw_cmh2o) else 0.0
+        peep = peep_cmh2o if math.isfinite(peep_cmh2o) else 0.0
+        peak_paw = (
+            None
+            if peak_paw_cmh2o is None
+            else (float(peak_paw_cmh2o) if math.isfinite(peak_paw_cmh2o) else 0.0)
+        )
+        patency = clamp01(airway_patency) if math.isfinite(airway_patency) else 0.0
+        pat_gate = clamp01(patency / 0.15)
+        f_n2o_alv = clamp(p_alv_n2o if math.isfinite(p_alv_n2o) else 0.0, 0.0, 0.85)
+        raw_blood_n2o = p_alv_n2o if p_art_n2o is None else p_art_n2o
+        f_n2o_blood = clamp(raw_blood_n2o if math.isfinite(raw_blood_n2o) else 0.0, 0.0, 0.85)
         if self.active:
             substeps = max(1, math.ceil(dt / 0.5))
             sub_dt = dt / substeps
             # Passive positive-pressure entry cannot pressurize the pleural space above
-            # peak airway pressure (converted to mmHg).
+            # alveolar/peak airway pressure (converted to mmHg) and halts behind occluded airways.
             ppv_ceiling_mmhg = (
                 MAX_PLEURAL_PRESSURE_MMHG
-                if peak_paw_cmh2o is None
-                else min(MAX_PLEURAL_PRESSURE_MMHG, max(0.0, float(peak_paw_cmh2o)) * CMH2O_TO_MMHG)
+                if peak_paw is None
+                else min(MAX_PLEURAL_PRESSURE_MMHG, max(0.0, peak_paw) * CMH2O_TO_MMHG)
             )
             for _ in range(substeps):
                 p_now = self.pleural_pressure_mmhg
-                driving = max(0.0, mean_paw_cmh2o + 0.5 * max(0.0, peep_cmh2o))
+                driving = max(0.0, mean_paw + 0.5 * max(0.0, peep))
                 leak_l = 0.0
-                ppv_gate = clamp01((driving - 0.5) / 1.5)
+                ppv_gate = clamp01((driving - 0.5) / 1.5) * pat_gate
                 if ppv_active and ppv_gate > 0.0 and p_now < ppv_ceiling_mmhg:
-                    if peak_paw_cmh2o is None:
+                    if peak_paw is None:
                         pressure_head = max(0.06, 1.0 - p_now / MAX_PLEURAL_PRESSURE_MMHG)
                     else:
                         pressure_head = clamp01((ppv_ceiling_mmhg - p_now) / max(1.0, ppv_ceiling_mmhg))
                     leak_l = self.severity_scale * 0.011 * (driving / 10.0) * ppv_gate * pressure_head * sub_dt
-                if spontaneous_vent_active and p_now < 9.0:
+                if spontaneous_vent_active and pat_gate > 0.0 and p_now < 9.0:
                     # Spontaneous negative-pressure breathing progresses slowly and rarely
                     # reaches lethal tension alone (Roberts 2015).
                     spont_head = max(0.0, 1.0 - p_now / 9.0)
-                    leak_l = max(leak_l, self.severity_scale * 0.0012 * spont_head * sub_dt)
+                    leak_l = max(leak_l, self.severity_scale * 0.0012 * pat_gate * spont_head * sub_dt)
                 if leak_l > 0.0:
                     headroom = max(0.0, MAX_PLEURAL_VOLUME_L - (self.air_volume_l + self.n2o_volume_l))
                     added = min(leak_l, headroom)
-                    self.air_volume_l += added * (1.0 - f_n2o)
-                    self.n2o_volume_l += added * f_n2o
+                    self.air_volume_l += added * (1.0 - f_n2o_alv)
+                    self.n2o_volume_l += added * f_n2o_alv
 
         # Blood-borne N2O diffuses into or out of closed pleural spaces toward Dalton equilibrium
-        # V_n2o_eq = V_air * F_A_N2O / (1 - F_A_N2O) (Eger and Saidman 1965); halts at zero circulation.
-        circ = clamp01(circulation)
+        # V_n2o_eq = V_air * F_art_N2O / (1 - F_art_N2O) (Eger and Saidman 1965); halts at zero circulation.
+        circ = clamp01(circulation) if math.isfinite(circulation) else 0.0
         if circ > 0.0 and (self.air_volume_l > 1e-5 or self.n2o_volume_l > 1e-5):
-            target_n2o = self.air_volume_l * f_n2o / max(0.15, 1.0 - f_n2o)
+            target_n2o = self.air_volume_l * f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
             alpha = -math.expm1(-dt * circ / N2O_PLEURAL_TAU_S)
             self.n2o_volume_l = clamp(
                 self.n2o_volume_l + (target_n2o - self.n2o_volume_l) * alpha,
                 0.0,
                 max(0.0, MAX_PLEURAL_VOLUME_L - self.air_volume_l),
             )
-            if self.n2o_volume_l < 1e-5 and f_n2o <= 1e-4:
+            if self.n2o_volume_l < 1e-5 and f_n2o_blood <= 1e-4:
                 self.n2o_volume_l = 0.0

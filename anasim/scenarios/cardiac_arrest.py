@@ -34,7 +34,9 @@ def _prepare_cardiac_arrest(engine) -> None:
     equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
 
 EVENT = "ventricular_fibrillation"
-_ANESTHETIC_INFUSIONS = ("propofol", "remi", "fentanyl", "midazolam", "ketamine", "etomidate")
+_ANESTHETIC_INFUSIONS = (
+    "propofol", "remi", "fentanyl", "morphine", "hydromorphone", "midazolam", "ketamine", "etomidate",
+)
 
 
 class _RefractoryShockRNG:
@@ -64,7 +66,8 @@ def _start(engine) -> None:
 def _anesthetics_stopped(engine) -> tuple[bool, str]:
     running_iv = infusion_running(engine, *_ANESTHETIC_INFUSIONS)
     volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > 0.0
-    if not running_iv and not volatile_on:
+    ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent > 0.0
+    if not running_iv and not volatile_on and not ecmo_volatile:
         return True, ""
     return False, "Stop all anesthetic infusions and volatile agents"
 
@@ -168,19 +171,12 @@ def _continue_cycles_instruction(engine) -> str:
 
 
 def _epinephrine_outcome(engine) -> bool:
-    onset = _onset(engine)
-    if onset is None:
+    if _onset(engine) is None:
         return False
-    doses = [
-        r for r in engine.actions.since_case(ACTION_DRUG_BOLUS, labels=("epi",))
-        if r.time >= onset
-    ]
+    doses = engine.actions.since_event(EVENT, ACTION_DRUG_BOLUS, labels=("epi",))
     if sum(r.amount for r in doses) >= 1000.0:
         return True
-    shocks = [
-        r for r in engine.actions.since_case(ACTION_SHOCK, labels=("unsynchronized",))
-        if r.time >= onset
-    ]
+    shocks = engine.actions.since_event(EVENT, ACTION_SHOCK, labels=("unsynchronized",))
     return _circulation_restored(engine) and len(shocks) < 2
 
 
@@ -255,8 +251,12 @@ def create_cardiac_arrest() -> Scenario:
                         milestone=True),
             CaseOutcome("rosc", "Circulation restored", _circulation_restored,
                         "Shockable rhythms respond best to early defibrillation with good compressions."),
-            CaseOutcome("ventilation", "Tracheal ventilation maintained", tracheal_ventilation_confirmed,
+            CaseOutcome("ventilation", "Tracheal ventilation maintained",
+                        lambda engine: _onset(engine) is not None and tracheal_ventilation_confirmed(engine),
                         "Keep ventilating with oxygen throughout the arrest."),
-            stability_outcome("Support pressure and oxygenation after circulation returns."),
+            stability_outcome(
+                "Support pressure and oxygenation after circulation returns.",
+                when=_circulation_restored,
+            ),
         ),
     )

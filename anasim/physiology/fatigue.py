@@ -76,7 +76,7 @@ class RespiratoryFatigue:
             load_mid = 0.5 * (prev_load + self.load)
             excess = max(0.0, load_mid - sustainable) / self.SUSTAINABLE_LOAD
             loss = excess ** self.EXCESS_EXPONENT / self.LOSS_TIME_S if excess > 0.0 else 0.0
-            rest = clamp01(1.0 - load_mid / self.SUSTAINABLE_LOAD)
+            rest = clamp01(1.0 - load_mid / sustainable) if sustainable > 0.0 else 0.0
             self.fast_fatigue = self._advance(self.fast_fatigue, sub_dt, loss, oxygen * rest / self.FAST_RECOVERY_S)
             self.slow_fatigue = self._advance(self.slow_fatigue, sub_dt, loss, oxygen * rest / self.SLOW_RECOVERY_S)
 

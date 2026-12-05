@@ -74,6 +74,7 @@ function setupControls(t, { info = {}, send } = {}) {
     querySelector: (sel) => root.querySelector(sel),
     querySelectorAll: (sel) => root.querySelectorAll(sel),
     createElement: (tag) => new MockElement(tag),
+    createElementNS: (_ns, tag) => new MockElement(tag),
   };
   class MockOption extends MockElement {
     constructor(text = "", value = text) {
@@ -268,8 +269,11 @@ test("machine sync gates APL, reservoir bag, O2 flush, and FGF O2 fail-safe / 25
 
   controls.sync(makeState({ airway: "Mask", bag_mask: false, apl: 0, vent: { on: false } }), 0);
   assert.equal($("c-apl-state").textContent, "Open");
-  assert.equal($("c-bag-breath").disabled, false);
+  assert.equal($("c-bag-breath").disabled, true);
   assert.equal($("c-bag-state").textContent, "Normal");
+
+  controls.sync(makeState({ airway: "Mask", bag_mask: false, apl: 20, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, false);
 
   controls.sync(makeState({ airway: "Mask", bag_mask: false, vent: { on: true } }), 0);
   assert.equal($("c-apl-state").textContent, "Standby");
@@ -910,15 +914,25 @@ test("pregnant patient keeps maternal position row visible at baseline", async (
 test("ventilator pmax visibility, PEA resus auto-open, airway disables, and epidural conc caps", (t) => {
   const { controls, $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
 
-  // #c-pmax stays visible in PCV, SIMV-PC, and PSV modes (not only VCV/PCV-VG).
+  // #c-pmax stays visible in PCV, SIMV-PC, and PSV modes, tracks PEEP+1 min,
+  // CPAP keeps PEEP max at 50 (matching ventilator auto-raised Pmax), and integer-serialized dials enforce step="1".
   for (const mode of ["PCV", "SIMV-PC", "PSV"]) {
-    controls.sync(makeState({ vent: { mode } }), 0);
+    controls.sync(makeState({ vent: { mode, peep: 12, p_max: 40 } }), 0);
     assert.equal($("c-pmax").parentElement.hidden, false, `#c-pmax should be visible in ${mode}`);
+    assert.equal($("c-pmax").min, "13");
   }
+  controls.sync(makeState({ vent: { mode: "CPAP", peep: 10, p_max: 35 } }), 0);
+  assert.equal($("c-peep").max, "50");
+  assert.equal($("c-tv").step, "1");
+  assert.equal($("c-ecmo-fio2").step, "1");
 
   // PEA / Arrest alarm auto-opens #resus-module even without VFIB/ASYSTOLE rhythm text.
   $("resus-module").open = false;
-  controls.sync(makeState({ rhythm: "Sinus rhythm" }), 0, false, { Arrest: "high" }, "Pulseless electrical activity");
+  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, { Arrest: "high" }, null);
+  assert.equal($("resus-module").open, true);
+  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, {}, null);
+  $("resus-module").open = false;
+  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, {}, "Pulseless electrical activity");
   assert.equal($("resus-module").open, true);
 
   // #c-opa disables on ETT/SGA/FONA; #c-two-hand disables on any non-Mask airway.
@@ -1038,4 +1052,72 @@ test("gas supply UI distinguishes flowing low pressure (pipeline or backup cylin
   assert.equal($("c-o2-flush").disabled, true);
   assert.equal($("c-o2-supply-alert").textContent, "O₂ supply lost");
   assert.match($("gas-supply-summary").textContent, /O₂ lost/);
+});
+
+test("ended cases keep controls disabled across state sync", (t) => {
+  const { controls, $ } = setupControls(t);
+  const ids = [
+    "c-o2-flush", "c-vent-power", "c-pace-mode", "c-ecmo-flow",
+    "c-cpb-cross-clamp", "c-cpb-cardioplegia", "c-ecmo-stop", "c-disturb", "c-shock",
+  ];
+  for (const id of ids) {
+    const el = $(id);
+    assert.ok(el, `expected DOM control #${id}`);
+    el.disabled = true;
+  }
+  controls.sync(makeState({
+    o2_connected: true,
+    ecmo_mode: "cpb",
+    pump_flow: 4.5,
+    pacemaker: { mode: "vvi", route: "epicardial", rate_bpm: 75, output_ma: 10 },
+    extracorporeal: { active: true, mode: "cpb", blood_flow: 4.5, sweep_gas: 3.0, sweep_fio2: 0.8 },
+  }), 120, true);
+  for (const id of ids) {
+    const el = $(id);
+    assert.ok(el, `expected DOM control #${id}`);
+    assert.equal(el.disabled, true, `${id} should stay disabled after case end`);
+  }
+});
+
+test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while preserving APTEM", (t) => {
+  const { controls, $ } = setupControls(t);
+  controls.ended = false;
+  controls.rotems = [{
+    drawn_at: 0,
+    started_at: 60,
+    complete_at: 3660,
+    extem: { ct_s: 55, cft_s: 76, alpha_deg: 79, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
+    intem: { ct_s: 160, cft_s: 75, alpha_deg: 75, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
+    fibtem: { ct_s: 55, cft_s: null, alpha_deg: 75, a5_mm: 15, a10_mm: 17, mcf_mm: 18, li30_pct: 36, ml_pct: 75, tau_s: 225 },
+    heptem: { ct_s: 160, cft_s: 75, alpha_deg: 75, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
+    aptem: { ct_s: 55, cft_s: 76, alpha_deg: 79, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 99, ml_pct: 2, tau_s: 225 },
+  }];
+  controls.time = 3660;
+  controls.showRotems();
+  assert.match($("rotem-summary").textContent, /hyperfibrinolysis|ML 75%/i);
+
+  const polys = $("rotem-traces").querySelectorAll("polygon");
+  assert.equal(polys.length, 4);
+  const polyHeights = (poly) => {
+    const pts = poly.getAttribute("points").split(" ").map((p) => p.split(",").map(Number));
+    const n = pts.length / 2;
+    let peak = 0;
+    for (let i = 0; i < n; i += 1) {
+      peak = Math.max(peak, (pts[pts.length - 1 - i][1] - pts[i][1]) / 2);
+    }
+    const end = (pts[n][1] - pts[n - 1][1]) / 2;
+    return { peak, end };
+  };
+  // EXTEM (index 0, MCF 64 mm, ML 75%) peaks near 16 px half-height and narrows to ~4 px at 60 min.
+  const extem = polyHeights(polys[0]);
+  assert.ok(extem.peak > 14.0, `expected EXTEM peak half-height > 14 px, got ${extem.peak}`);
+  assert.ok(extem.end < 6.0 && extem.end > 2.0, `expected EXTEM end half-height near 4 px, got ${extem.end}`);
+
+  // With negligible lysis (ML 2%), EXTEM stays wide at 60 min.
+  controls.rotems[0].extem.li30_pct = 99;
+  controls.rotems[0].extem.ml_pct = 2;
+  controls.rotemRenderKey = null;
+  controls.showRotems();
+  const wideExtem = polyHeights($("rotem-traces").querySelectorAll("polygon")[0]);
+  assert.ok(wideExtem.end > 14.0, `expected non-lytic EXTEM end half-height > 14 px, got ${wideExtem.end}`);
 });

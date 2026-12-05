@@ -216,7 +216,10 @@ class Patient:
         bmi = min(self.bmi, 32.0)
         apparent = 0.0484 * (self.predicted_body_weight() / 60.0) ** 0.69 * math.exp(-0.0230 * (bmi - 23.0))
         if self.bmi > 32.0:
-            apparent *= (233.3 * math.exp(-0.086 * self.bmi) + 40.0) / (233.3 * math.exp(-0.086 * 32.0) + 40.0)
+            # Pelosi 1998's ZEEP curve saturates more gently at PEEP 5 because moderate PEEP
+            # reopens obese dependent airways (Pelosi 1999 Table 2); LungAeration adds the
+            # remaining ZEEP small-airway closure drop below PEEP 5.
+            apparent *= (233.3 * math.exp(-0.086 * self.bmi) + 75.0) / (233.3 * math.exp(-0.086 * 32.0) + 75.0)
         return 1.09 * apparent * (1.0 + 0.15 * self.copd_severity) * self.pregnancy.compliance
 
     def functional_residual_capacity(self) -> float:

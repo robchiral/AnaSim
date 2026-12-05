@@ -98,15 +98,24 @@ def _vf_engine(engine_factory, shock_rng):
     return engine
 
 
-def _run(engine, seconds, dt=1.0):
+def _run(engine, seconds, dt=1.0, *, monitors: bool = True):
     steps = int(seconds / dt)
     for _ in range(steps):
-        engine.step(dt)
+        if monitors:
+            engine.step(dt)
+        elif dt > 0 and engine.running:
+            runtime_core.step_simulation(engine, dt, update_monitors=False)
+            engine.state.time = round(engine.state.time + dt, 9)
     rem = seconds - steps * dt
     if rem > 1e-9:
-        engine.step(rem)
+        if monitors:
+            engine.step(rem)
+        elif engine.running:
+            runtime_core.step_simulation(engine, rem, update_monitors=False)
+            engine.state.time = round(engine.state.time + rem, 9)
 
 
+@pytest.mark.clinical
 def test_shock_alone_recovers_circulation_and_consciousness_only_early(engine_factory, shock_succeeds):
     """Weisfeldt and Becker 2002: in the first ~4 minutes of VF, defibrillation alone usually restores circulation."""
     prefix = _vf_engine(engine_factory, shock_succeeds)
@@ -463,6 +472,7 @@ def test_cpr_epinephrine_raises_perfusion_pressure_and_lowers_etco2(engine_facto
     assert low_pre_etco2 - low_flow.state.etco2 < etco2_drop
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("heart_failure", ["none", "hfref"])
 def test_brief_vf_defibrillation_recovery_tracks_vf_duration(engine_factory, heart_failure, shock_succeeds):
     """Park 1994: brief VF converts directly to sinus rhythm, and SBP recovery slows with VF duration."""
@@ -502,6 +512,7 @@ def test_brief_vf_defibrillation_recovery_tracks_vf_duration(engine_factory, hea
     assert recovery_rates[0] > recovery_rates[1] > recovery_rates[2]
 
 
+@pytest.mark.clinical
 def test_countershock_stunning_resolves_within_minutes(engine_factory, shock_succeeds):
     """Tokano 1998: acute defibrillation countershock stunning resolves over minutes."""
     engine = _settled_engine(engine_factory, shock_succeeds, age=55, weight=78, height=172, sex="male", heart_failure="hfref")
@@ -567,17 +578,17 @@ def test_post_rosc_epinephrine_coupling_and_pulseless_vt_cpr(engine_factory, adv
     rosc = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
     rosc._shock_rng = shock_succeeds
     rosc.set_rhythm("VFIB")
-    _run(rosc, 60)
+    _run(rosc, 60, monitors=False)
     rosc.set_chest_compressions(True)
     rosc.give_drug_bolus("epi", 1000.0)
-    _run(rosc, 45)
+    _run(rosc, 45, monitors=False)
     rosc.charge_defibrillator()
-    _run(rosc, CHARGE_TIME_S)
+    _run(rosc, CHARGE_TIME_S, monitors=False)
     assert rosc.defibrillate() == ShockResult.DELIVERED
     rosc.set_chest_compressions(False)
     peak_map = peak_co = 0.0
     for _ in range(90):
-        rosc.step(1.0)
+        advance_time(rosc, 1.0, dt=1.0, monitors=False)
         peak_map = max(peak_map, rosc.state.map)
         peak_co = max(peak_co, rosc.state.co)
     assert 130.0 < peak_map < 215.0 and peak_co < 9.0
@@ -585,18 +596,18 @@ def test_post_rosc_epinephrine_coupling_and_pulseless_vt_cpr(engine_factory, adv
     vt_cpr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     vt_cpr.give_drug_bolus("lidocaine", 1600.0)
     vt_cpr.set_rhythm("VTACH")
-    advance_time(vt_cpr, 24.0, dt=1.0)
+    advance_time(vt_cpr, 24.0, dt=1.0, monitors=False)
     assert vt_cpr.hemo.coronary.supply_demand_ratio == 0.0
     vt_nocpr = copy.deepcopy(vt_cpr)
 
     vt_cpr.set_chest_compressions(True)
-    vt_cpr.step(1.0)
+    advance_time(vt_cpr, 1.0, dt=1.0, monitors=False)
     assert vt_cpr.hemo.coronary.supply_demand_ratio > 0.30
-    advance_time(vt_cpr, 19.0, dt=1.0)
-    advance_time(vt_nocpr, 10.0, dt=1.0)
+    advance_time(vt_cpr, 19.0, dt=1.0, monitors=False)
+    advance_time(vt_nocpr, 12.0, dt=1.0, monitors=False)
     assert vt_nocpr.state.cardiac_arrest
     assert vt_nocpr.state.arrest_reason == "Pulseless ventricular tachycardia"
-    advance_time(vt_nocpr, 10.0, dt=1.0)
+    advance_time(vt_nocpr, 8.0, dt=1.0, monitors=False)
     assert vt_cpr.hemo.coronary.ischemia < vt_nocpr.hemo.coronary.ischemia - 0.15
 
 
@@ -617,6 +628,7 @@ def test_pulmonary_congestion_and_low_pressure_coronary_ramp(engine_factory, adv
     assert max(b - a for a, b in pairwise(ratios)) < 0.08
 
 
+@pytest.mark.clinical
 def test_post_shock_asystole_requires_cpr_after_prolonged_vf(
     engine_factory, advance_time
 ):
@@ -813,9 +825,10 @@ def test_perfusing_vtach_arrest_tone_freeze_windkessel_and_hfref_cpr_lap(engine_
     assert hf.hemo.coronary.supply_demand_ratio > 0.65
 
 
+@pytest.mark.clinical
 def test_variable_cpr_quality_scales_output_rap_cpp_and_etco2(engine_factory, shock_succeeds):
-    """Shallow depth cuts EtCO2/CO (Sheak 2015), leaning raises RAP and cuts CPP (Yannopoulos 2005;
-    Zuercher 2010), and slow/overly rapid rates degrade output (canine Feneley 1988; Meaney 2013).
+    """Shallow depth cuts EtCO2/CO (Sheak 2015), leaning raises RAP and cuts CPP (porcine
+    Yannopoulos 2005; Zuercher 2010), and slow/overly rapid rates degrade output (canine Feneley 1988; Meaney 2013).
     """
     base = _vf_engine(engine_factory, shock_succeeds)
     _run(base, 15.0)
@@ -844,7 +857,7 @@ def test_variable_cpr_quality_scales_output_rap_cpp_and_etco2(engine_factory, sh
     assert shallow["sbp"] - shallow["dbp"] < (guideline["sbp"] - guideline["dbp"]) * 0.70
     assert shallow["etco2"] < guideline["etco2"] - 3.0
 
-    # 25% leaning (75% recoil): RAP rises ~4 mmHg and CPP falls ~25-40% (Yannopoulos 2005; Zuercher 2010).
+    # 25% leaning (75% recoil): RAP rises ~4 mmHg and CPP falls ~25-40% (porcine Yannopoulos 2005; Zuercher 2010).
     assert leaning["rap"] > guideline["rap"] + 3.0
     assert leaning["co"] < guideline["co"] * 0.85
     assert leaning["cpp"] < guideline["cpp"] * 0.80
@@ -870,9 +883,10 @@ def test_cpr_leaning_monotonicity_across_recoil():
         prev_co, prev_cpp = co_f, cpp
 
 
+@pytest.mark.clinical
 def test_cpr_ventilation_vcv_and_pcv_mechanics(engine_factory, advance_time):
     """Coupled CPR mechanics reproduce mode-specific Ppeak/VT responses under PCV and VCV
-    (Neumamm 2021; Orlob 2021)."""
+    (bench manikin Neumamm 2021; human cadaver Orlob 2021)."""
     base_pcv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=7), start=True)
     base_pcv.set_rhythm("ASYSTOLE")
     base_pcv.set_vent_settings(mode="PCV", rr=10, vt=0.60, peep=0.0, ie="1:5", p_insp=16.0, p_max=100.0)
@@ -896,6 +910,7 @@ def test_cpr_ventilation_vcv_and_pcv_mechanics(engine_factory, advance_time):
     assert 450.0 < vcv.state.vt < 560.0
 
 
+@pytest.mark.clinical
 def test_cpr_peep_airway_closure_obesity_and_thoracic_distension(engine_factory, advance_time):
     """PEEP-dependent airway closure, obesity closing pressure, and thoracic distension
     recoil timing during CPR (Grieco 2019; Lesimple 2022)."""
@@ -990,9 +1005,10 @@ def test_cpr_ventilation_step_size_invariance(engine_factory, advance_time):
         assert a == pytest.approx(b, abs=0.5)
 
 
+@pytest.mark.clinical
 def test_cardiac_pacing_capture_threshold_atrial_kick_high_rate_plateau_and_cad_ischemia(engine_factory):
     """Temporary pacing models capture thresholds (Zoll 1985), demand inhibition, VVI atrial-kick
-    loss across filling pressures (Greenberg 1979), bradycardia rescue + CAD ischemia (Hogue 1996),
+    loss at normal filling pressure (Greenberg 1979), bradycardia rescue + CAD ischemia (Hogue 1996),
     and rapid-pacing CO plateau/decline (Ross 1965; Tweed 1972).
     """
     asys = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
@@ -1200,10 +1216,14 @@ def test_cpr_leaning_rap_clamp_and_paused_rhythm_disturbance_sync(engine_factory
     """CPR leaning RAP stays bounded, paused set_rhythm syncs HR/SpO2/alarms, and stop_disturbance clears dist_*."""
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=12), start=True)
     cpr.set_rhythm("VFIB")
+    cpr_good = copy.deepcopy(cpr)
     cpr.set_chest_compressions(True, rate=110.0, depth_cm=5.5, recoil=0.0)
+    cpr_good.set_chest_compressions(True, rate=110.0, depth_cm=5.5, recoil=1.0)
     _run(cpr, 10.0, dt=0.5)
+    _run(cpr_good, 10.0, dt=0.5)
     assert cpr.hemo.state.venous_pressure <= cpr.state.dbp + 2.0
     assert cpr.state.map >= 5.0
+    assert cpr.cerebral.last_cbf_ratio < cpr_good.cerebral.last_cbf_ratio * 0.55
 
     paused = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=False)
     paused.set_rhythm("VFIB")
@@ -1223,9 +1243,10 @@ def test_cpr_leaning_rap_clamp_and_paused_rhythm_disturbance_sync(engine_factory
     assert paused.hemo.dist_hr == 0.0 and paused.hemo.dist_svr == 0.0 and paused.hemo.dist_sv == 0.0
 
 
+@pytest.mark.clinical
 def test_pacemaker_hypothermic_erp_competition_exit_block_and_asystole_recovery(engine_factory):
-    """Hypothermia lowers max capture rate (Dietrichs 2020 / Kudlicka 2015), DOO exposes competition
-    risk, AAI fails in AV block, 2:1 exit block emits extra spike, and pacing recovers primary asystole."""
+    """Hypothermia lowers max capture rate (isolated rabbit hearts Dietrichs 2020; porcine Kudlicka 2015),
+    DOO exposes competition risk, AAI fails in AV block, 2:1 exit block emits extra spike, and pacing recovers primary asystole."""
     pm = CardiacPacemaker()
     pm.configure(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
     normo = pm.evaluate(intrinsic_rhythm=RhythmType.ASYSTOLE, intrinsic_hr=0.0, temp_c=37.0)
@@ -1297,3 +1318,68 @@ def test_hughes_1975_metabolic_acid_base_pacing_threshold():
     th_alk = pacer.capture_threshold_ma(base_excess=+15.0)
     assert th_acid == pytest.approx(th_alk, rel=1e-6)
     assert th_acid == pytest.approx(th_0 * 1.40, rel=0.02)
+
+
+@pytest.mark.clinical
+def test_cpr_hyperventilation_lowers_cpp_aufderheide_2004_and_tan_2017(engine_factory):
+    """Porcine Aufderheide 2004 (hyperventilation raises intrathoracic/RA pressure and cuts CPP)
+    and porcine Tan 2017 (auto-triggering raises airway pressure and lowers AoP/CPP): excessive
+    PPV during chest compressions raises RAP and reduces CPP."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=9), start=True)
+    base.set_rhythm("VFIB")
+    base.set_chest_compressions(True, rate=110.0, depth_cm=5.5, recoil=1.0)
+
+    low_rr = copy.deepcopy(base)
+    low_rr.set_vent_settings(rr=10.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    low_rr.set_vent_power(True)
+
+    high_rr = copy.deepcopy(base)
+    high_rr.set_vent_settings(rr=30.0, vt=0.65, peep=10.0, ie="1:1", mode="VCV")
+    high_rr.set_vent_power(True)
+
+    _run(low_rr, 60.0, dt=0.5, monitors=False)
+    _run(high_rr, 60.0, dt=0.5, monitors=False)
+    assert high_rr.hemo.state.venous_pressure > low_rr.hemo.state.venous_pressure + 2.0
+    cpp_low = low_rr.state.dbp - low_rr.hemo.state.venous_pressure
+    cpp_high = high_rr.state.dbp - high_rr.hemo.state.venous_pressure
+    assert cpp_high < cpp_low - 3.0
+    assert high_rr.hemo.coronary.supply_demand_ratio < low_rr.hemo.coronary.supply_demand_ratio
+
+
+def test_transcutaneous_vvi_pacing_captures_without_discomfort_oscillation(engine_factory, advance_time):
+    """Transcutaneous VVI pacing captures reliably near the set rate without oscillating
+    beat-to-beat against the awake discomfort surge."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=41), start=True)
+    eng.set_rhythm("SINUS_BRADY")
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
+    eng.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=75.0, output_ma=80.0)
+    hrs = []
+    for _ in range(20):
+        advance_time(eng, 0.5, dt=0.5, monitors=False)
+        hrs.append(eng.state.hr)
+    assert eng.state.pacing_capture and hrs[-1] >= 70.0
+    assert max(abs(b - a) for a, b in pairwise(hrs[4:])) < 15.0
+
+
+def test_stopping_cpr_decays_intrathoracic_pressure_smoothly(engine_factory, advance_time):
+    """Stopping chest compressions decays CPR intrathoracic pressure smoothly rather than
+    snapping instantaneously to baseline on the first off-compression step."""
+    cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=42), start=True)
+    cpr.set_vent_settings(rr=24.0, vt=0.60, peep=10.0, ie="1:1", mode="VCV")
+    cpr.set_rhythm("VFIB")
+    cpr.set_chest_compressions(True)
+    advance_time(cpr, 30.0, dt=0.5, monitors=False)
+    rap_on = cpr.hemo.state.venous_pressure
+
+    # Compare resuming CPR after a brief 0.5 s pause vs a 30 s pause (at zero vent PEEP so
+    # residual CPR ITP memory is isolated): brief pause retains most of the elevated CPR RAP,
+    # whereas 30 s off decays it substantially toward baseline.
+    cpr_brief = copy.deepcopy(cpr)
+    cpr_long = copy.deepcopy(cpr)
+    for eng, pause_s in ((cpr_brief, 0.5), (cpr_long, 30.0)):
+        eng.set_vent_power(False)
+        eng.set_chest_compressions(False)
+        advance_time(eng, pause_s, dt=0.5, monitors=False)
+        eng.set_chest_compressions(True)
+        advance_time(eng, 0.2, dt=0.2, monitors=False)
+    assert cpr_long.hemo.state.venous_pressure + 1.5 < cpr_brief.hemo.state.venous_pressure < rap_on

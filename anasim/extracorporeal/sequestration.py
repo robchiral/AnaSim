@@ -81,9 +81,15 @@ class CircuitSequestration:
         active: bool = True,
     ) -> None:
         """Remove adsorbed drug from central PK compartments while conserving circuit mass."""
-        if not active or not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(blood_flow_l_min) or blood_flow_l_min <= 1e-6:
+        if (
+            not active
+            or not math.isfinite(dt)
+            or dt <= 0.0
+            or not math.isfinite(blood_flow_l_min)
+            or blood_flow_l_min <= 0.0
+        ):
             return
-        self.circuit_age_s += dt
+        self.circuit_age_s += dt * clamp01(blood_flow_l_min / 0.25)
         area_scale = clamp01(membrane_area_m2 / 1.8) if membrane_area_m2 < 1.8 else (membrane_area_m2 / 1.8) ** 0.7
         flow_scale = (min(blood_flow_l_min, 7.0) / 4.0) ** 0.35
         dt_min = dt / 60.0
@@ -92,7 +98,10 @@ class CircuitSequestration:
             if model is None:
                 continue
             c1 = model.state.c1
-            if c1 <= 0.0 or model.v1 <= 0.0:
+            if c1 <= 0.0:
+                continue
+            v1 = model.v1
+            if v1 <= 0.0:
                 continue
             bound = self.adsorbed_mass.get(key, 0.0)
             cap = spec.capacity_mass * max(0.3, area_scale)
@@ -100,13 +109,17 @@ class CircuitSequestration:
             if headroom <= 1e-6:
                 continue
             passivation = math.exp(-self.circuit_age_s / spec.coat_tau_s)
-            eff_cl = spec.adsorption_cl_l_min * area_scale * flow_scale * headroom * passivation
+            # Single-pass adsorption clearance cannot exceed circuit blood flow (<=100% extraction).
+            eff_cl = min(
+                blood_flow_l_min,
+                spec.adsorption_cl_l_min * area_scale * flow_scale * headroom * passivation,
+            )
             if eff_cl <= 1e-9:
                 continue
             # Exact exponential step on C1 so sequestration is step-size invariant and never negative.
-            removed_frac = -math.expm1(-eff_cl * dt_min / model.v1)
-            mass_c1 = c1 * model.v1
+            removed_frac = -math.expm1(-eff_cl * dt_min / v1)
+            mass_c1 = c1 * v1
             removed_mass = min(mass_c1 * removed_frac, cap - bound)
             if removed_mass > 0.0:
-                model.state.c1 = max(0.0, c1 - removed_mass / model.v1)
+                model.state.c1 = max(0.0, c1 - removed_mass / v1)
                 self.adsorbed_mass[key] = bound + removed_mass

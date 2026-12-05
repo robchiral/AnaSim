@@ -41,6 +41,7 @@ def _prepare_septic_patient(engine) -> None:
     engine.hemo.blood_volume -= leak_ml
     engine.hemo.total_third_space_ml += leak_ml
     engine.hemo._protein_third_space_ml += leak_ml
+    engine.hemo.capillary_protein_leak_ml += leak_ml
     engine.hemo.fluids.shift_water(-leak_ml, protein_fraction=1.0)
     engine.hemo.invalidate_state_cache()
     lactate_mmol = _PRE_LACTATE_ADD_MMOL_L * engine.lactate.volume_l
@@ -223,8 +224,12 @@ def create_sepsis_response() -> Scenario:
                         milestone=True),
             CaseOutcome("source", "Cause addressed", _source_control_requested,
                         "Request surgical source control alongside resuscitation."),
-            CaseOutcome("ventilation", "Tracheal ventilation maintained", tracheal_ventilation_confirmed,
+            CaseOutcome("ventilation", "Tracheal ventilation maintained",
+                        lambda engine: decompensation_started and tracheal_ventilation_confirmed(engine),
                         "Maintain ventilation and assess the airway during circulatory deterioration."),
-            stability_outcome("Continue vasopressor and fluid support to maintain MAP ≥ 65 mmHg."),
+            stability_outcome(
+                "Continue vasopressor and fluid support to maintain MAP ≥ 65 mmHg.",
+                when=lambda _engine: decompensation_started,
+            ),
         ),
     )

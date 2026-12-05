@@ -31,6 +31,13 @@ def _prepare_oxygen_supply_failure(engine) -> None:
     equilibrate_maintenance_fio2(engine, target_fio2=0.35, min_air_l_min=0.75, air_vo2_factor=3.5)
 
 
+def _o2_failure_occurred(engine) -> bool:
+    return any(
+        record.label in ("disconnected", "pipeline_disconnected")
+        for record in engine.actions.since_case(ACTION_OXYGEN_SUPPLY)
+    )
+
+
 def _backup_oxygen_reconnected(engine) -> bool:
     """Return whether backup oxygen was connected after a supply failure in this case."""
     if not engine.circuit.oxygen_supply_connected:
@@ -96,9 +103,13 @@ def create_oxygen_supply_failure() -> Scenario:
                         _oxygen_outcome_recovered,
                         "Verify delivered oxygen at the circuit analyzer after changing the supply.",
                         milestone=True),
-            CaseOutcome("ventilation", "Tracheal ventilation maintained", tracheal_ventilation_confirmed,
+            CaseOutcome("ventilation", "Tracheal ventilation maintained",
+                        lambda engine: _o2_failure_occurred(engine) and tracheal_ventilation_confirmed(engine),
                         "Maintain ventilation while restoring the oxygen supply."),
-            stability_outcome("Confirm both oxygen supply restoration and patient recovery."),
+            stability_outcome(
+                "Confirm both oxygen supply restoration and patient recovery.",
+                when=_backup_oxygen_reconnected,
+            ),
         ),
         steps=[
             create_observe_step(

@@ -8,9 +8,23 @@ from anasim.core.utils import clamp, clamp01, hill_function
 from anasim.patient.patient import Patient
 from anasim.patient.variability import TYPICAL, OpioidRateVariability
 
-# Sevoflurane potency on the BIS response surface is anchored to BIS ~41 at
-# 1 MAC (Kanazawa 2017; Ryu 2018), which gives BIS ~30 at 1.5 MAC (Paraskeva 2005).
-SEVO_BIS_AT_1_MAC = 41.0
+# Sevoflurane BIS follows an inhibitory sigmoid-Emax curve to an oscillatory
+# surgical plateau around 0.75-1.3 MAC before deep burst suppression
+# (Olofsen and Dahan 1999 Table 2 and Fig. 5: IC50 1.14% ~= 0.56 MAC at age 42,
+# BIS ~47 at 0.75 MAC, ~40-41 at 1 MAC [Kanazawa 2017; Ryu 2018], ~30-35 at
+# 1.5 MAC [Paraskeva 2005]). Older adults display higher processed BIS values
+# at equal age-adjusted MAC (~+0.9 to +1.6 BIS/decade) because EEG power falls
+# and the 1/f spectral slope flattens with age (Purdon 2015; Ni 2019; Kreuzer 2020).
+SEVO_BIS_IC50_MAC = 0.54
+SEVO_BIS_GAMMA = 3.8
+SEVO_BIS_PLATEAU_REF = 36.0  # Oscillatory surgical plateau at reference age 45 yr
+SEVO_BIS_AGE_REF = 45.0
+SEVO_BIS_AGE_SLOPE = 0.13  # BIS per year of age at equal age-adjusted MAC
+SEVO_BIS_BS_C50 = 2.4  # Age-adjusted MAC for 50% deep burst-suppression roll-off
+SEVO_BIS_BS_GAMMA = 4.0
+# Extra cortical-EEG equilibration lag beyond cerebral perfusion (VolatilePK t1/2 ~2.2 min)
+# so end-tidal sevoflurane to BIS t1/2 ke0 matches Olofsen and Dahan 1999 Table 2 (3.5 +/- 2.0 min).
+SEVO_BIS_EEG_TAU_S = 90.0
 OPIOID_NARCOSIS_THRESHOLD = 4.0  # ng/mL remifentanil-equivalent above analgesic range
 
 # Fentanyl counts as remifentanil at 1.37/1.67 of its concentration: a 50%
@@ -26,14 +40,19 @@ FENTANYL_PRESSURE_C50 = 6.7
 FENTANYL_PRESSURE_GAMMA = 1.9
 
 # Fentanyl attenuation of the HR response, fitted to Kazama 1997 Table 3
-# intubation HR rises relative to the no-fentanyl rises at the motor Cp50 and
-# Cp95. A propofol interaction did not improve the fit.
+# (propofol 7.9-32.6 mcg/mL) with saturating propofol-depth scaling so routine
+# clinical bolus inductions (2-4 mcg/mL propofol; Billard 1994; Sawano 2013;
+# VitalDB) retain realistic intubation tachycardia while deep propofol reproduces
+# Kazama's curve and pure sevoflurane matches Katoh 1999b and equipotent opioids.
 FENTANYL_HR_C50 = 1.15  # ng/mL
 FENTANYL_HR_GAMMA = 1.32
+FENTANYL_HR_PROP_C50 = 3.8  # mcg/mL
+FENTANYL_HR_PROP_GAMMA = 3.0
+FENTANYL_HR_LONE_FLOOR = 0.56
 
 # Fentanyl lowers the sevoflurane concentration that blocks HR and MAP rises
 # to incision (MAC-BAR) by 50, 57, 83, and 92% at 0.78, 1, 3, and 6 ng/mL
-# (Katoh 1999), which 1 / (1 + (C / 0.78)**1.14) reproduces.
+# (Katoh 1999a), which 1 / (1 + (C / 0.78)**1.14) reproduces.
 FENTANYL_MAC_BAR_C50 = 0.78  # ng/mL
 FENTANYL_MAC_BAR_GAMMA = 1.14
 
@@ -48,7 +67,7 @@ PROPOFOL_LOC_TRANSFER = 1.3
 PROPOFOL_LOSS_OF_RESPONSE = 6.68 * 0.48
 MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT = 2.0 * PROPOFOL_LOSS_OF_RESPONSE
 MIDAZOLAM_BIS_MAX_PROPOFOL_EQUIVALENT = 0.85 * PROPOFOL_LOSS_OF_RESPONSE
-# Marty 1986: 0.3 mg/kg IV midazolam with low-flow nasal O2 raised PaCO2 from
+# Marty 1986a: 0.3 mg/kg IV midazolam with low-flow nasal O2 raised PaCO2 from
 # 38 to 45-46 mmHg while preserving spontaneous breathing; the ceiling is a calibration.
 MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.25
 # Short 1992: midazolam with propofol needs 37% less than additive doses for
@@ -216,8 +235,15 @@ class BISModel:
         self.delay = 15.0 + math.exp(0.0517399 * patient.age)
         self.monitor_delay = min(self.delay, 18.0)
         self.ischemia_delay = min(self.delay, 20.0)
-        sevo_units = (self.baseline / SEVO_BIS_AT_1_MAC - 1.0) ** (1.0 / self.gamma_above)
-        self.mac50 = 1.0 / sevo_units
+        self.mac50 = SEVO_BIS_IC50_MAC
+        sevo_sens = patient.variability.propofol.ce50
+        self._sevo_mac50 = self.mac50 * sevo_sens
+        self._sevo_bs_c50 = SEVO_BIS_BS_C50 * sevo_sens
+        self._sevo_plateau = clamp(
+            SEVO_BIS_PLATEAU_REF + SEVO_BIS_AGE_SLOPE * (patient.age - SEVO_BIS_AGE_REF),
+            25.0,
+            45.0,
+        )
         self.initialize(self.baseline)
 
     def initialize(
@@ -239,6 +265,7 @@ class BISModel:
         ket = max(0.0, ce_ketamine)
         opioid = max(0.0, ce_opioid)
         self._prop_history: deque[tuple[float, float]] = deque([(0.0, prop)])
+        self._sevo_eeg_mac = sevo
         init_base = self.compute_bis(prop + adj, sevo, ket, opioid, temp_c=temp_c)
         # Shared queue for all signals delayed by monitor_delay:
         # (clock, ce_adjunct, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset).
@@ -249,6 +276,59 @@ class BISModel:
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
         self.cortical_function = cortical
 
+    def _propofol_bis(self, ce_prop: float) -> float:
+        """Exact Eleveld 2018 BIS for propofol-equivalent Ce (mcg/mL)."""
+        if ce_prop <= 0.0 or self.c50 <= 0.0:
+            return self.baseline
+        # NONMEM's smooth slope transition is on the concentration scale.
+        switch = 1.0 / (1.0 + math.exp(-30.0 * max(-20.0, min(20.0, ce_prop - self.c50))))
+        gamma = switch * self.gamma_above + (1.0 - switch) * self.gamma_below
+        ratio = ce_prop / self.c50
+        return (
+            0.0
+            if ratio > CONCENTRATION_RATIO_SATURATION * 1e6
+            else self.baseline / (1.0 + ratio**gamma)
+        )
+
+    def _sevoflurane_bis(self, mac_sevo: float) -> float:
+        """Sevoflurane BIS with Olofsen and Dahan 1999 plateau, age shift, and deep burst suppression."""
+        if mac_sevo <= 0.0 or self._sevo_mac50 <= 0.0:
+            return self.baseline
+        ratio = mac_sevo / self._sevo_mac50
+        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+            return 0.0
+        osc_bis = self._sevo_plateau + (self.baseline - self._sevo_plateau) / (
+            1.0 + ratio**SEVO_BIS_GAMMA
+        )
+        bs_ratio = mac_sevo / self._sevo_bs_c50
+        bs_keep = (
+            0.0
+            if bs_ratio > CONCENTRATION_RATIO_SATURATION * 1e6
+            else 1.0 / (1.0 + bs_ratio**SEVO_BIS_BS_GAMMA)
+        )
+        return osc_bis * bs_keep
+
+    def _propofol_ce_for_bis(self, target_bis: float) -> float:
+        """Invert _propofol_bis(ce) = target_bis for ce >= 0."""
+        if target_bis >= self.baseline:
+            return 0.0
+        if target_bis <= 0.0 or self.c50 <= 0.0:
+            return self.c50 * CONCENTRATION_RATIO_SATURATION * 1e6
+        odds = self.baseline / target_bis - 1.0
+        gamma0 = self.gamma_above if target_bis < 0.5 * self.baseline else self.gamma_below
+        ce = self.c50 * (odds ** (1.0 / gamma0))
+        if abs(ce - self.c50) < 0.35:
+            lo = max(0.0, self.c50 - 0.35)
+            hi = self.c50 + 0.35
+            for _ in range(28):
+                mid = 0.5 * (lo + hi)
+                if self._propofol_bis(mid) > target_bis:
+                    lo = mid
+                else:
+                    hi = mid
+            ce = 0.5 * (lo + hi)
+        return ce
+
     def compute_bis(
         self,
         ce_prop: float,
@@ -257,19 +337,17 @@ class BISModel:
         ce_opioid: float = 0.0,
         temp_c: float = 37.0,
     ) -> float:
-        ce_equivalent = max(0.0, ce_prop) + self.c50_typical * max(0.0, mac_sevo) / self.mac50
-        if ce_equivalent <= 0.0 or self.c50 <= 0.0:
+        prop = max(0.0, ce_prop)
+        sevo = max(0.0, mac_sevo)
+        if prop <= 0.0 and sevo <= 0.0:
             drug_bis = self.baseline
+        elif sevo <= 0.0:
+            drug_bis = self._propofol_bis(prop)
+        elif prop <= 0.0:
+            drug_bis = self._sevoflurane_bis(sevo)
         else:
-            # NONMEM's smooth slope transition is on the concentration scale.
-            switch = 1.0 / (1.0 + math.exp(-30.0 * max(-20.0, min(20.0, ce_equivalent - self.c50))))
-            gamma = switch * self.gamma_above + (1.0 - switch) * self.gamma_below
-            ratio = ce_equivalent / self.c50
-            drug_bis = (
-                0.0
-                if ratio > CONCENTRATION_RATIO_SATURATION * 1e6
-                else self.baseline / (1.0 + ratio**gamma)
-            )
+            sevo_bis = self._sevoflurane_bis(sevo)
+            drug_bis = self._propofol_bis(prop + self._propofol_ce_for_bis(sevo_bis))
         # Pure high-dose opioid EEG slowing above normal analgesic exposure.
         opioid_excess = ce_opioid - OPIOID_NARCOSIS_THRESHOLD
         if opioid_excess > 0.0:
@@ -296,7 +374,10 @@ class BISModel:
     def _advance_delay_queue(
         history: deque[tuple[float, float]], clock: float, value: float, delay: float,
     ) -> float:
-        history.append((clock, value))
+        if history and history[-1][0] == clock:
+            history[-1] = (clock, value)
+        else:
+            history.append((clock, value))
         target = clock - delay
         while len(history) > 1 and history[1][0] <= target:
             history.popleft()
@@ -306,6 +387,24 @@ class BISModel:
         t1, y1 = history[1]
         weight = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return y0 + (y1 - y0) * weight
+
+    def _read_monitor_history(self, target: float) -> tuple[float, float, float, float, float, float, float]:
+        hist = self._monitor_history
+        r0 = hist[0]
+        if target <= r0[0] or len(hist) == 1:
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7]
+        r1 = hist[1]
+        t0, t1 = r0[0], r1[0]
+        w = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
+        return (
+            r0[1] + (r1[1] - r0[1]) * w,
+            r0[2] + (r1[2] - r0[2]) * w,
+            r0[3] + (r1[3] - r0[3]) * w,
+            r0[4] + (r1[4] - r0[4]) * w,
+            r0[5] + (r1[5] - r0[5]) * w,
+            r0[6] + (r1[6] - r0[6]) * w,
+            r0[7] + (r1[7] - r0[7]) * w,
+        )
 
     def step(
         self, dt: float, ce_prop: float, mac_sevo: float = 0.0, cortical_function: float = 1.0,
@@ -329,59 +428,67 @@ class BISModel:
                 p1 = p_hist[1]
                 pw = (p_target - p0[0]) / (p1[0] - p0[0]) if p1[0] > p0[0] else 0.0
                 d_prop = p0[1] + (p1[1] - p0[1]) * pw
-            hist = self._monitor_history
-            m_target = self._clock - self.monitor_delay
-            r0 = hist[0]
-            if m_target <= r0[0] or len(hist) == 1:
-                _, d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = r0
-            else:
-                r1 = hist[1]
-                mw = (m_target - r0[0]) / (r1[0] - r0[0]) if r1[0] > r0[0] else 0.0
-                d_adjunct = r0[1] + (r1[1] - r0[1]) * mw
-                d_sevo = r0[2] + (r1[2] - r0[2]) * mw
-                d_ket = r0[3] + (r1[3] - r0[3]) * mw
-                d_opioid = r0[4] + (r1[4] - r0[4]) * mw
-                d_temp = r0[5] + (r1[5] - r0[5]) * mw
-                d_arousal = r0[6] + (r1[6] - r0[6]) * mw
-                d_init_offset = r0[7] + (r1[7] - r0[7]) * mw
+            d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = self._read_monitor_history(
+                self._clock - self.monitor_delay
+            )
             bis = self.compute_bis(d_prop + d_adjunct, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
             return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
         clock = self._clock + dt
         self._clock = clock
-        d_prop = self._advance_delay_queue(self._prop_history, clock, max(0.0, ce_prop), self.delay)
+        if math.isfinite(
+            ce_prop + mac_sevo + ce_adjunct + ce_ketamine + ce_opioid + temp_c + disturbance_bis + cortical_function
+        ):
+            prop_in = ce_prop if ce_prop > 0.0 else 0.0
+            sevo_in = mac_sevo if mac_sevo > 0.0 else 0.0
+            adj_in = ce_adjunct if ce_adjunct > 0.0 else 0.0
+            ket_in = ce_ketamine if ce_ketamine > 0.0 else 0.0
+            opioid_in = ce_opioid if ce_opioid > 0.0 else 0.0
+            temp_in = float(temp_c)
+            dist_in = float(disturbance_bis)
+            cort_in = clamp01(cortical_function)
+        else:
+            prop_in = max(0.0, ce_prop) if math.isfinite(ce_prop) else 0.0
+            sevo_in = max(0.0, mac_sevo) if math.isfinite(mac_sevo) else self._sevo_eeg_mac
+            adj_in = max(0.0, ce_adjunct) if math.isfinite(ce_adjunct) else 0.0
+            ket_in = max(0.0, ce_ketamine) if math.isfinite(ce_ketamine) else 0.0
+            opioid_in = max(0.0, ce_opioid) if math.isfinite(ce_opioid) else 0.0
+            temp_in = float(temp_c) if math.isfinite(temp_c) else 37.0
+            dist_in = float(disturbance_bis) if math.isfinite(disturbance_bis) else 0.0
+            cort_in = clamp01(cortical_function) if math.isfinite(cortical_function) else self.cortical_function
+        d_prop = self._advance_delay_queue(self._prop_history, clock, prop_in, self.delay)
+        if dt > 0.0 and sevo_in != self._sevo_eeg_mac:
+            self._sevo_eeg_mac += -math.expm1(-dt / SEVO_BIS_EEG_TAU_S) * (sevo_in - self._sevo_eeg_mac)
         hist = self._monitor_history
-        hist.append((
+        entry = (
             clock,
-            max(0.0, ce_adjunct),
-            max(0.0, mac_sevo),
-            max(0.0, ce_ketamine),
-            max(0.0, ce_opioid),
-            float(temp_c),
-            float(disturbance_bis),
+            adj_in,
+            self._sevo_eeg_mac,
+            ket_in,
+            opioid_in,
+            temp_in,
+            dist_in,
             0.0,
-        ))
+        )
+        if hist and hist[-1][0] == clock:
+            hist[-1] = (*entry[:-1], hist[-1][7])
+        else:
+            hist.append(entry)
         target = clock - self.monitor_delay
         while len(hist) > 1 and hist[1][0] <= target:
             hist.popleft()
-        r0 = hist[0]
-        if target <= r0[0] or len(hist) == 1:
-            _, d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = r0
-        else:
-            r1 = hist[1]
-            t0, t1 = r0[0], r1[0]
-            w = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
-            d_adjunct = r0[1] + (r1[1] - r0[1]) * w
-            d_sevo = r0[2] + (r1[2] - r0[2]) * w
-            d_ket = r0[3] + (r1[3] - r0[3]) * w
-            d_opioid = r0[4] + (r1[4] - r0[4]) * w
-            d_temp = r0[5] + (r1[5] - r0[5]) * w
-            d_arousal = r0[6] + (r1[6] - r0[6]) * w
-            d_init_offset = r0[7] + (r1[7] - r0[7]) * w
+        d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = self._read_monitor_history(target)
         bis = self.compute_bis(d_prop + d_adjunct, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
         self.cortical_function = self._advance_delay_queue(
-            self._cortical_history, clock, cortical_function, self.ischemia_delay,
+            self._cortical_history, clock, cort_in, self.ischemia_delay,
         )
         return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
+
+    def clear_disturbance_history(self) -> None:
+        """Zero buffered arousal disturbance offsets across the monitor delay queue."""
+        self._monitor_history = deque(
+            (row[0], row[1], row[2], row[3], row[4], row[5], 0.0, row[7])
+            for row in self._monitor_history
+        )
 
     def sync_cortical_function(self, cortical_function: float) -> None:
         """Immediately align cortical-function delay history (e.g., on paused event teardown)."""
@@ -420,8 +527,10 @@ class ClinicalResponseModel:
     def _effect(
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
     ) -> float:
-        if hypnotic_units <= 0.0:
+        if hypnotic_units <= 0.0 or not math.isfinite(intensity):
             return 0.0
+        if intensity <= 0.0:
+            return 1e35 ** self.gamma_prop
         if ce_remi > 0.0:
             r_remi = min(ce_remi / (self.c50_remi * intensity), 1e100)
             opioid_denom = 1.0 + r_remi ** self.gamma_remi
@@ -439,6 +548,10 @@ class ClinicalResponseModel:
     def _probability(
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
     ) -> float:
+        if not math.isfinite(intensity):
+            return 0.0
+        if intensity <= 0.0:
+            return 1.0
         effect = self._effect(hypnotic_units, ce_remi, intensity, ce_ketamine=ce_ketamine)
         # Increasing nonresponse matches the paper's surfaces. Its printed
         # equation 4 appears to reverse the probability with a complement.
@@ -503,15 +616,21 @@ class ClinicalResponseModel:
         ce_remi = max(0.0, ce_remi)
         ce_prop_pos = max(0.0, ce_prop)
         ce_ket_pos = max(0.0, ce_ketamine)
+        if not math.isfinite(intensity) or intensity <= 0.0:
+            return 1.0, 1.0
         sevo_mac = max(0.0, mac_sevo) / self.sevoflurane_mac
         prop_units = ce_prop_pos / self.c50_prop
         ket_units = LARYNGOSCOPY_INTENSITY * ce_ket_pos / KETAMINE_MAC_EQUIVALENT * self.mac_reference / 2.59
         # Daniel 1998: Katoh's volatile MAC-BAR opioid shift applies to volatile
         # agents while N2O adds linearly (~0.55 MAC) without multiplying by shift.
+        # Katoh 1999a calibrated FENTANYL_MAC_BAR_C50 at skin incision (1.25);
+        # stronger stimuli like intubation (1.64) require much higher opioid
+        # concentrations to blunt volatile MAC-BAR (Albertin 2005; Takaki 2024).
         remi_as_fent = ce_remi / FENTANYL_REMI_POTENCY
         effective_fent_mac_bar = ce_fentanyl + (remi_as_fent if sevo_mac > 0.0 else 0.0)
+        mac_bar_c50 = FENTANYL_MAC_BAR_C50 * (max(0.5, intensity / 1.25) ** 5.0)
         inhaled_shift = (
-            1.0 + (min(effective_fent_mac_bar, 8.0) / FENTANYL_MAC_BAR_C50) ** FENTANYL_MAC_BAR_GAMMA
+            1.0 + (min(effective_fent_mac_bar, 8.0) / mac_bar_c50) ** FENTANYL_MAC_BAR_GAMMA
             if effective_fent_mac_bar > 0.0 and sevo_mac > 0.0
             else 1.0
         )
@@ -577,7 +696,7 @@ class ClinicalResponseModel:
         )
         # Monotonic direct-opioid ceilings so lone opioids blunt stimulation
         # without distorting the calibrated propofol-remifentanil or
-        # sevoflurane MAC-BAR surfaces (Kazama 1997; Katoh 1999; Albertin 2005).
+        # sevoflurane MAC-BAR surfaces (Kazama 1997; Katoh 1999a; Albertin 2005).
         lone_remi = (
             1.0 / (1.0 + min(ce_remi / (12.0 * intensity_scale), 1e60) ** 3.0)
             if ce_remi > 0.0
@@ -585,14 +704,29 @@ class ClinicalResponseModel:
         )
         direct_fent_p = math.exp(-min(700.0, _LN2 * fent_exposure * 0.65)) if fent_exposure > 0.0 else 1.0
         pressure = min(p_main, direct_fent_p * lone_remi * one_minus_lido)
-        sevo_hr_weight = clamp01(sevo_mac / 0.25) if sevo_mac > 0.0 else 0.0
-        hr_fent = ce_fentanyl + sevo_hr_weight * remi_as_fent
-        hr_denom = (
-            1.0 + min(hr_fent / fent_hr_c50, 1e60) ** FENTANYL_HR_GAMMA
-            if hr_fent > 0.0
-            else 1.0
+        # Kazama's fentanyl HR denominator applies alongside IV hypnotics and
+        # lone opioids; under volatile anesthesia, equipotent remifentanil (and
+        # morphine/hydromorphone mapped to remi) shares the same HR attenuation
+        # ceiling (Katoh 1999a/b; Albertin 2004). Taking min(remaining, ...)
+        # keeps attenuation strictly monotonic across all seven drugs, avoids
+        # double-counting at incision, and matches equipotent opioids across
+        # incision and intubation under pure sevoflurane.
+        prop_hr_depth = (
+            hill_function(ce_prop_pos, FENTANYL_HR_PROP_C50, FENTANYL_HR_PROP_GAMMA)
+            if ce_prop_pos > 0.0
+            else 0.0
         )
-        hr = min(remaining / hr_denom, one_minus_lido / hr_denom * lone_remi)
+        sevo_hr_weight = clamp01((sevo_mac - 0.10) / 0.30) if sevo_mac > 0.10 else 0.0
+        hr_opioid_sevo = ce_fentanyl + sevo_hr_weight * remi_as_fent
+        hr_denom = (
+            1.0
+            + FENTANYL_HR_LONE_FLOOR
+            * (min(hr_opioid_sevo / fent_hr_c50, 1e60) ** FENTANYL_HR_GAMMA if hr_opioid_sevo > 0.0 else 0.0)
+            + (1.0 - FENTANYL_HR_LONE_FLOOR)
+            * prop_hr_depth
+            * (min(ce_fentanyl / fent_hr_c50, 1e60) ** FENTANYL_HR_GAMMA if ce_fentanyl > 0.0 else 0.0)
+        )
+        hr = min(remaining, one_minus_lido / hr_denom * lone_remi)
         return pressure, hr
 
 

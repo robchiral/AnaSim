@@ -5,6 +5,7 @@ import copy
 import pytest
 
 from anasim.core.projection import PROPOFOL_LOC_TRANSFER, hypnotic_equivalent
+from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.core.tci import TCIController
 from anasim.patient.patient import Patient
@@ -22,6 +23,7 @@ from anasim.patient.pk_models import (
     MidazolamPK,
     PropofolPKEleveld,
 )
+from anasim.physiology.hemo_config import HemodynamicConfig
 from anasim.physiology.hemodynamics import HemodynamicModel
 
 
@@ -29,7 +31,7 @@ def _awake(engine_factory, advance_time, **patient):
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=3), start=True, **patient)
     engine.set_airway_mode("Mask")
     engine.set_fgf(8.0, 0.0)
-    advance_time(engine, 30)
+    advance_time(engine, 30, monitors=False)
     return engine
 
 
@@ -38,7 +40,8 @@ def _measure_intubation_peak(engine):
     engine.start_disturbance("stim_intubation_pulse")
     peak_hr, peak_map = base_hr, base_map
     for _ in range(120):
-        engine.step(0.5)
+        step_simulation(engine, 0.5, update_monitors=False)
+        engine.state.time += 0.5
         peak_hr = max(peak_hr, engine.state.hr)
         peak_map = max(peak_map, engine.state.map)
     return peak_hr - base_hr, peak_map - base_map, tolerance
@@ -129,7 +132,8 @@ def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine
         if second == 60:
             engine.set_drug_rate("ketamine", 0.058 * 60.0)
             engine.set_fgf(2.1, 0.0, n2o_l_min=3.9)
-        engine.step(1.0)
+        step_simulation(engine, 1.0, update_monitors=False)
+        engine.state.time += 1.0
         trace.append(engine.state.hr)
     peak_hr = max(trace)
     peak_time = trace.index(peak_hr) + 1
@@ -165,7 +169,8 @@ def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, adva
         # Supplement over 5 min, then 2 min before ketamine.
         for _ in range(round(300 / dt)):
             engine.give_drug_bolus("atropine", atropine * dt / 300.0)
-            engine.step(dt)
+            step_simulation(engine, dt, update_monitors=False)
+            engine.state.time += dt
         advance_time(engine, 120, dt, monitors=False)
         before_hr, before_map = engine.state.hr, engine.state.map
         if atropine:
@@ -176,7 +181,8 @@ def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, adva
         for index in range(round(420 / dt)):
             if index == round(30 / dt):
                 engine.set_drug_rate("ketamine", 0.0)
-            engine.step(dt)
+            step_simulation(engine, dt, update_monitors=False)
+            engine.state.time += dt
             if (index + 1) % round(60 / dt) == 0:
                 readings.append((engine.state.hr, engine.state.map))
         peak_hr = max(hr for hr, _ in readings)
@@ -224,10 +230,12 @@ def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_a
 
     for _ in range(60):
         paced.give_drug_bolus("ketamine", 2.0 * paced.patient.weight / 60.0)
-        paced.step(1.0)
+        step_simulation(paced, 1.0, update_monitors=False)
+        paced.state.time += 1.0
     traces = []
     for _ in range(300):
-        paced.step(1.0)
+        step_simulation(paced, 1.0, update_monitors=False)
+        paced.state.time += 1.0
         traces.append((paced.state.co, paced.state.svr, paced.state.map))
     assert max(co for co, _, _ in traces) > 1.10 * ctrl_co
     assert max(svr for _, svr, _ in traces) > 1.10 * ctrl_svr
@@ -435,7 +443,8 @@ def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory,
     etom.give_drug_bolus("etomidate", 0.3 * etom.patient.weight)
     trace = []
     for _ in range(450):
-        etom.step(2.0)
+        step_simulation(etom, 2.0, update_monitors=False)
+        etom.state.time += 2.0
         trace.append((etom.state.loc, etom.state.map, etom.state.mv))
     assert trace[59][0] > 0.85
     awake_at = 2 * next(idx for idx, (loc, _, _) in enumerate(trace) if idx > 30 and loc < 0.5)
@@ -446,7 +455,8 @@ def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory,
     prop.give_drug_bolus("propofol", 2.0 * prop.patient.weight)
     propofol_trace = []
     for _ in range(240):
-        prop.step(1.0)
+        step_simulation(prop, 1.0, update_monitors=False)
+        prop.state.time += 1.0
         propofol_trace.append((prop.state.loc, prop.state.map, prop.state.mv))
     assert min(map_ for _, map_, _ in propofol_trace) / prop_base < min(map_ for _, map_, _ in trace) / etom_base_map
     assert min(mv for _, _, mv in trace) > min(mv for _, _, mv in propofol_trace)
@@ -490,7 +500,7 @@ def test_ketamine_raises_ga_bis_and_depresses_catecholamine_depleted_shock(engin
 @pytest.mark.clinical
 def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_opioid(engine_factory, advance_time):
     """0.3 mg/kg midazolam preserves spontaneous breathing with moderate PaCO2 rise
-    (Marty 1986, with nasal O2) and causes little core cooling (Kurz 1995b), while
+    (Marty 1986a, with nasal O2) and causes little core cooling (Kurz 1995b), while
     AnaSim caps midazolam-only BIS above 65 and lowers MAP further when combined
     with an opioid (consistent with midazolam-fentanyl hypotension in Heikkilä 1984).
     """
@@ -516,3 +526,160 @@ def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_
     midaz.give_drug_bolus("fentanyl", 250.0)
     advance_time(midaz, 420, dt=2.0, monitors=False)
     assert midaz.state.map < map_0 - 10.0
+
+
+@pytest.mark.clinical
+def test_midazolam_cardiovascular_dose_response_propofol_overlap_and_high_opioid_synergy(
+    engine_factory, advance_time,
+):
+    """Frölich 2011: low premedication (10-80 ng/mL) leaves MAP nearly flat.
+    Forster 1980, Lebowitz 1982, and Marty 1986b: 0.15-0.25 mg/kg alone lowers MAP
+    modestly (10-17%). Tzabar 1996 (propofol TCI alone) and Koh 2017 (propofol +
+    remifentanil) found small extra hypotension with midazolam co-induction, which
+    AnaSim reproduces with propofol + fentanyl via overlapping arterial sympatholysis.
+    Heikkilä 1984: adding midazolam to high-dose fentanyl drops MAP sharply.
+    """
+    premed = _awake(engine_factory, advance_time, age=35, weight=70.0, height=172.0, sex="male")
+    premed_base = premed.state.map
+    premed.give_drug_bolus("midazolam", 2.0)
+    advance_time(premed, 300, dt=2.0, monitors=False)
+    assert -6.0 < 100.0 * (premed.state.map / premed_base - 1.0) < 2.0
+
+    ind = _awake(engine_factory, advance_time, age=43, weight=72.0, height=175.0, sex="male")
+    ind_base = ind.state.map
+    ind.give_drug_bolus("midazolam", 0.20 * 72.0)
+    ind_nadir = ind_base
+    for _ in range(150):
+        advance_time(ind, 2.0, dt=2.0, monitors=False)
+        ind_nadir = min(ind_nadir, ind.state.map)
+    ind_drop_pct = 100.0 * (ind_nadir / ind_base - 1.0)
+    assert -21.0 < ind_drop_pct < -6.0
+
+    # Propofol 2 mg/kg + fentanyl 2 mcg/kg +/- midazolam 2 mg: overlap avoids ~8 pp overshoot.
+    coind_base = _awake(engine_factory, advance_time, age=45, weight=70.0, height=170.0, sex="male")
+    coind_base.set_airway_mode("ETT")
+    coind_base.set_vent_power(True)
+    coind_maps = {}
+    for midaz_mg in (0.0, 2.0):
+        eng = copy.deepcopy(coind_base) if midaz_mg == 0.0 else coind_base
+        m0 = eng.state.map
+        if midaz_mg > 0.0:
+            eng.give_drug_bolus("midazolam", midaz_mg)
+        eng.give_drug_bolus("fentanyl", 140.0)
+        advance_time(eng, 120, dt=2.0, monitors=False)
+        eng.give_drug_bolus("propofol", 140.0)
+        nadir = m0
+        for _ in range(180):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+            nadir = min(nadir, eng.state.map)
+        coind_maps[midaz_mg] = 100.0 * (nadir / m0 - 1.0)
+    assert 0.5 < coind_maps[0.0] - coind_maps[2.0] < 4.0
+
+    # High-dose fentanyl (30 mcg/kg) +/- midazolam 0.15 mg/kg (Heikkilä 1984).
+    fent_base = _awake(engine_factory, advance_time, age=55, weight=75.0, height=172.0, sex="male")
+    fent_base.set_airway_mode("ETT")
+    fent_base.set_vent_power(True)
+    fent_m0 = fent_base.state.map
+    fent_base.give_drug_bolus("fentanyl", 30.0 * 75.0)
+    advance_time(fent_base, 240, dt=2.0, monitors=False)
+    high_opioid_maps = {}
+    for midaz_mg_kg in (0.0, 0.15):
+        eng = copy.deepcopy(fent_base) if midaz_mg_kg == 0.0 else fent_base
+        if midaz_mg_kg > 0.0:
+            eng.give_drug_bolus("midazolam", midaz_mg_kg * 75.0)
+        advance_time(eng, 300, dt=2.0, monitors=False)
+        high_opioid_maps[midaz_mg_kg] = 100.0 * (eng.state.map / fent_m0 - 1.0)
+    assert high_opioid_maps[0.15] < high_opioid_maps[0.0] - 12.0
+
+    # Route scale fields in HemodynamicConfig independently toggle each midazolam route.
+    pt = Patient(age=45, weight=70.0, height=170.0, sex="male")
+    full = HemodynamicModel(pt, HemodynamicConfig())
+    no_vasc = HemodynamicModel(pt, HemodynamicConfig(midazolam_vascular_scale=0.0))
+    no_ven = HemodynamicModel(pt, HemodynamicConfig(midazolam_venous_scale=0.0))
+    for _ in range(180):
+        s_full = full.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=250.0)
+        s_nv = no_vasc.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=250.0)
+        s_np = no_ven.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=250.0)
+    assert s_nv.svr > s_full.svr and s_np.sv > s_full.sv
+
+
+def test_fentanyl_single_lag_hemodynamic_onset_and_steady_state_init(engine_factory, advance_time):
+    """Fentanyl enters hemodynamics from its own effect site without a second
+    1.5-min remifentanil CV plasma lag, and balanced steady state initializes it at equilibrium.
+    """
+    eng = _awake(engine_factory, advance_time)
+    eng.set_airway_mode("ETT")
+    eng.set_vent_power(True)
+    hr0 = eng.state.hr
+    eng.give_drug_bolus("fentanyl", 210.0)
+    advance_time(eng, 60, dt=1.0, monitors=False)
+    # Single-lag fentanyl CV drive tracks its own effect site promptly without a second CV filter delay.
+    assert eng.state.fentanyl_ce > 1.0
+    assert eng.hemo.ce_opioid_cv > 0.7 * eng.state.fentanyl_ce
+    assert eng.state.hr < hr0 - 1.0
+
+    bal = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
+        start=True,
+    )
+    cv_init = bal.hemo.ce_opioid_cv
+    assert cv_init > 0.5
+    advance_time(bal, 10.0, dt=1.0, monitors=False)
+    assert abs(bal.hemo.ce_opioid_cv - cv_init) < 0.25
+
+
+@pytest.mark.clinical
+def test_etomidate_preserves_baroreflex_and_shows_age_and_opioid_dependent_hypotension(
+    engine_factory, advance_time,
+):
+    """Ebert 1992: etomidate preserves baroreflex control unlike propofol.
+    Gooding and Corssen 1977, Lindeburg 1982, Stockham 1988, Kaneda 2011, and
+    Möller Petrun and Kamenik 2013: etomidate alone changes MAP minimally in young
+    adults, whereas adding fentanyl in older patients produces a slower-developing,
+    moderate fall that stays gentler than propofol.
+    """
+    pt_young = Patient(age=30, weight=75.0, height=175.0, sex="male")
+    etom_h, prop_h = HemodynamicModel(pt_young), HemodynamicModel(pt_young)
+    for _ in range(180):
+        etom_h.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_etomidate=0.5)
+        prop_h.step(1.0, 3.0, 0.0, 0.0, -2.0, 40.0, 98.0)
+    # Hypotensive blood loss still recruits reflex tachycardia under etomidate, unlike propofol.
+    hr_e0, map_e0 = etom_h.state.hr, etom_h.state.map
+    hr_p0, map_p0 = prop_h.state.hr, prop_h.state.map
+    etom_h.add_volume(-900.0)
+    prop_h.add_volume(-900.0)
+    for _ in range(120):
+        etom_h.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_etomidate=0.5)
+        prop_h.step(1.0, 3.0, 0.0, 0.0, -2.0, 40.0, 98.0)
+    etom_dhr = etom_h.state.hr - hr_e0
+    prop_dhr = prop_h.state.hr - hr_p0
+    assert etom_dhr > prop_dhr + 4.0
+    assert etom_dhr / max(1.0, map_e0 - etom_h.state.map) > 1.5 * prop_dhr / max(1.0, map_p0 - prop_h.state.map)
+
+    # Young standalone 0.3 mg/kg vs older (68 yr) + fentanyl 3 mcg/kg vs propofol 2 mg/kg + fentanyl.
+    def _nadir_after_bolus(eng, m0: float, drug: str, dose_mg_kg: float) -> float:
+        eng.give_drug_bolus(drug, dose_mg_kg * 75.0)
+        nadir = m0
+        for _ in range(210):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+            nadir = min(nadir, eng.state.map)
+        return 100.0 * (nadir / m0 - 1.0)
+
+    young_eng = _awake(engine_factory, advance_time, age=30.0, weight=75.0, height=172.0, sex="male")
+    young_eng.set_airway_mode("ETT")
+    young_eng.set_vent_power(True)
+    advance_time(young_eng, 60, dt=2.0, monitors=False)
+    young_etom = _nadir_after_bolus(young_eng, young_eng.state.map, "etomidate", 0.3)
+
+    older_base = _awake(engine_factory, advance_time, age=68.0, weight=75.0, height=172.0, sex="male")
+    older_base.set_airway_mode("ETT")
+    older_base.set_vent_power(True)
+    advance_time(older_base, 60, dt=2.0, monitors=False)
+    older_m0 = older_base.state.map
+    older_base.give_drug_bolus("fentanyl", 3.0 * 75.0)
+    advance_time(older_base, 120, dt=2.0, monitors=False)
+    older_etom_fent = _nadir_after_bolus(copy.deepcopy(older_base), older_m0, "etomidate", 0.3)
+    older_prop_fent = _nadir_after_bolus(older_base, older_m0, "propofol", 2.0)
+    assert young_etom > -6.5
+    assert -27.0 < older_etom_fent < young_etom - 6.0
+    assert older_prop_fent < older_etom_fent - 4.0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -216,7 +217,7 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
 def check_ventilation_withdrawal(engine: SimulationEngine) -> ActionFeedback | None:
     # Extracorporeal gas exchange supports apnea intentionally during CPB or ECMO lung rest.
     ec = engine.extracorporeal
-    if ec.is_active and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min > 0.0:
+    if ec.is_active and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.05:
         return None
     # The ventilator can display normal RR/VT during complete apnea.
     if engine.resp.state.apnea:
@@ -260,8 +261,19 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
 
 
 def check_drug_administration(
-    engine: SimulationEngine, key: str, *, amount: float | None = None,
+    engine: SimulationEngine,
+    key: str,
+    *,
+    amount: float | None = None,
+    rate_per_s: float | None = None,
+    target: float | None = None,
 ) -> ActionFeedback | None:
+    if (
+        (amount is not None and (not math.isfinite(amount) or amount <= 0.0))
+        or (rate_per_s is not None and (not math.isfinite(rate_per_s) or rate_per_s <= 0.0))
+        or (target is not None and (not math.isfinite(target) or target <= 0.0))
+    ):
+        return None
     if engine.event_active("last_crisis"):
         if key == "vaso":
             return ActionFeedback(
@@ -283,7 +295,11 @@ def check_drug_administration(
                 "flumazenil_in_last",
                 "Flumazenil reverses benzodiazepine seizure protection and lowers the seizure threshold during LAST.",
             )
-        if key == "epi" and amount is not None and amount > max(100.0, 1.5 * engine.patient.weight):
+        if key == "epi" and (
+            (amount is not None and amount > max(100.0, 1.5 * engine.patient.weight))
+            or (rate_per_s is not None and rate_per_s * 60.0 > max(15.0, 0.25 * engine.patient.weight))
+            or (target is not None and target > 5.0)
+        ):
             return ActionFeedback(
                 "high_dose_epi_in_last",
                 "Use reduced epinephrine doses (≤ 1 mcg/kg) in LAST; high doses impair lipid rescue.",
@@ -291,7 +307,12 @@ def check_drug_administration(
         if (
             key == "propofol"
             and (engine.toxicity.conduction_block >= 0.15 or engine.toxicity.contractility_loss >= 0.15)
-            and (amount is None or amount >= 50.0)
+            and (
+                (amount is not None and amount >= 50.0)
+                or (rate_per_s is not None and rate_per_s * 60.0 >= 0.075 * engine.patient.weight)
+                or (target is not None and target >= 2.0)
+                or (amount is None and rate_per_s is None and target is None)
+            )
         ):
             return ActionFeedback(
                 "propofol_in_last_cv",

@@ -19,6 +19,17 @@ from anasim.physiology.disturbances import PROFILE_SPECS
 
 DEFAULT_PATIENT: dict[str, Any] = dict(age=40, weight=70, height=170, sex="male")
 _STEADY_STATE_CACHE: dict[tuple[Any, ...], SimulationEngine] = {}
+_SCENARIO_PREPARE_CACHE: dict[tuple[Any, ...], SimulationEngine] = {}
+
+
+def _reseed_engine_rngs(clone: SimulationEngine) -> None:
+    clone.rng = np.random.default_rng(None)
+    clone._ecg_rng = clone.ecg.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
+    clone._nibp_rng = clone.nibp.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
+    clone._cardiac_rng = clone.cardiac_cycle.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
+    clone._shock_rng = np.random.default_rng(None)
+    clone.arrhythmias.rng = np.random.default_rng(None)
+    clone.arrhythmias._remaining.clear()
 
 
 def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngine:
@@ -48,21 +59,52 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
     clone.config = copy.deepcopy(config)
     clone.set_continuous_fluid_rate(config.maintenance_fluid_ml_hr)
     if config.rng_seed is None:
-        clone.rng = np.random.default_rng(None)
-        clone._ecg_rng = clone.ecg.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
-        clone._nibp_rng = clone.nibp.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
-        clone._cardiac_rng = clone.cardiac_cycle.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
-        clone._shock_rng = np.random.default_rng(None)
-        clone.arrhythmias.rng = np.random.default_rng(None)
-        clone.arrhythmias._remaining.clear()
+        _reseed_engine_rngs(clone)
     return clone
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _cache_web_steady_state_engines():
-    """Reuse cached steady-state engines across WebSession tests."""
+    """Reuse cached steady-state and prepared scenario engines across tests."""
+    from anasim.scenarios.base import Scenario
+
+    orig_prepare = Scenario.prepare
+
+    def _cached_prepare(self, engine: SimulationEngine) -> None:
+        if (
+            self.setup_engine is None
+            or engine.running
+            or engine.state.time != 0.0
+            or engine.actions.records
+            or engine.config.patient_variability
+            or (engine.patient.baseline_temp < 29.5 and engine.config.rng_seed is None)
+        ):
+            orig_prepare(self, engine)
+            return
+        key = (
+            self.name,
+            getattr(self.setup_engine, "__qualname__", ""),
+            astuple(engine.patient),
+            repr(astuple(engine.config)),
+            repr(PROFILE_SPECS.get(engine.config.disturbance_profile))
+            if engine.config.disturbance_profile
+            else None,
+            repr(PROFILE_SPECS["stim_intubation_pulse"]),
+        )
+        template = _SCENARIO_PREPARE_CACHE.get(key)
+        if template is None:
+            orig_prepare(self, engine)
+            _SCENARIO_PREPARE_CACHE[key] = copy.deepcopy(engine)
+            return
+        clone = copy.deepcopy(template)
+        if engine.config.rng_seed is None:
+            _reseed_engine_rngs(clone)
+        engine.__dict__.clear()
+        engine.__dict__.update(clone.__dict__)
+
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(anasim_web, "SimulationEngine", _build_engine)
+        mp.setattr(Scenario, "prepare", _cached_prepare)
         yield
 
 

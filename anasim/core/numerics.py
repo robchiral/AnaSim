@@ -226,13 +226,25 @@ def expm(a: np.ndarray) -> np.ndarray:
         + b[0] * eye
     )
     # Propagate R = exp(A_s) - I = 2 (V - U)^-1 U via (I + R)^2 - I = 2R + R^2
-    # so slow modes do not lose mantissa digits against I during deep squaring.
+    # while diagonal entries stay well above -1 so slow modes keep full precision;
+    # switch to direct X = X^2 once any diagonal drops below -0.5 to prevent
+    # catastrophic cancellation of exp(lam) - 1 rounding to -1.0 on stiff negative modes.
     r = np.linalg.solve(v - u, 2.0 * u)
+    x: np.ndarray | None = None
     for _ in range(s):
-        r = 2.0 * r + r @ r
-        if not np.all(np.isfinite(r)):
+        if x is None:
+            if float(np.min(np.diagonal(r))) < -0.5:
+                x = eye + r
+            else:
+                r = 2.0 * r + r @ r
+                if not np.all(np.isfinite(r)):
+                    break
+                continue
+        x = x @ x
+        if not np.all(np.isfinite(x)):
             break
-    return _unbalance((eye + r) * scale_factor)
+    out = x if x is not None else (eye + r)
+    return _unbalance(out * scale_factor)
 
 
 def brentq(
@@ -393,8 +405,14 @@ def minimize_bounded(
         pg = np.where(free, g, 0.0)
         return pg, free
 
+    if not np.all(np.isfinite(x)):
+        return x
     fx = float(f(x))
+    if not math.isfinite(fx):
+        return x
     g = _grad(x, fx)
+    if not np.all(np.isfinite(g)):
+        return x
     eye = np.eye(n, dtype=float)
     inv_h = eye.copy()
 

@@ -160,16 +160,17 @@ class CardiacCycle:
     def _restart(
         self, hr: float, rhythm_type: RhythmType, *, paced_capture: bool = False,
     ) -> CardiacCycleSample:
+        safe_hr = min(400.0, float(hr)) if math.isfinite(hr) else 0.0
         self._initialized = True
         self._rhythm_type = rhythm_type
         self._paced_capture = bool(paced_capture)
         self._rhythm_organized = rhythm_type is RhythmType.SINUS or rhythm_type in ORGANIZED_RHYTHMS
-        self._organized = self._rhythm_organized and hr > 0.0
+        self._organized = self._rhythm_organized and safe_hr > 0.0
         self._elapsed_s = 0.0
         self._stroke_fraction = 1.0
         if self._organized:
-            self._mean_rr_s = self._mean_rr(hr)
-            self._rr_interval_s = self._next_rr(hr, rhythm_type, paced_capture=self._paced_capture)
+            self._mean_rr_s = self._mean_rr(safe_hr)
+            self._rr_interval_s = self._next_rr(safe_hr, rhythm_type, paced_capture=self._paced_capture)
             self._measured_hr = 60.0 / self._rr_interval_s
         else:
             self._measured_hr = 0.0
@@ -218,25 +219,20 @@ class CardiacCycle:
         self._recent_rr_total = 0.0
         return self._restart(hr, rhythm_type, paced_capture=paced_capture)
 
-    def step(
+    def _step_internal(
         self,
         dt: float,
         hr: float,
         rhythm_type: RhythmType,
-        conduction_failure: float = 0.0,
-        *,
-        paced_capture: bool = False,
-    ) -> CardiacCycleSample:
-        """Advance the beat clock and report any beat boundaries crossed."""
-        if not math.isfinite(dt) or dt <= 0.0:
-            raise ValueError("cardiac cycle dt must be finite and greater than zero")
-        paced = bool(paced_capture)
+        conduction_failure: float,
+        paced: bool,
+    ) -> bool:
+        """Advance beat clock with pre-validated inputs; return beat_started."""
         self._agonal_spread = (
             0.0
             if paced or conduction_failure <= AGONAL_FAILURE
             else AGONAL_RR_SPREAD * clamp01((conduction_failure - AGONAL_FAILURE) / (1.0 - AGONAL_FAILURE))
         )
-
         rhythm_org = (
             self._rhythm_organized
             if (self._initialized and rhythm_type is self._rhythm_type)
@@ -246,16 +242,16 @@ class CardiacCycle:
         seeded_beat = False
         if not self._initialized or rhythm_type is not self._rhythm_type or organized != self._organized:
             # An organized rhythm change keeps the monitor's rate history.
-            sample = self._restart(hr, rhythm_type, paced_capture=paced)
-            if not sample.organized:
-                return sample
-            seeded_beat = sample.beat_started
+            self._restart(hr, rhythm_type, paced_capture=paced)
+            if not self._organized:
+                return False
+            seeded_beat = True
 
         if not organized:
-            return self._sample(beat_started=False)
+            return False
 
         prev_mean_rr = self._mean_rr_s
-        new_mean_rr = 60.0 / float(hr)
+        new_mean_rr = 60.0 / hr
         self._mean_rr_s = new_mean_rr
         if paced and not self._paced_capture:
             self._rr_interval_s = max(self._elapsed_s + 1e-6, min(self._rr_interval_s, new_mean_rr))
@@ -294,20 +290,41 @@ class CardiacCycle:
             else self._elapsed_s > max(1.5 * self._mean_rr_s, 1.0)
         ):
             self._update_display_hr()
-        return self._sample(beat_started=seeded_beat or beat_started)
+        return seeded_beat or beat_started
+
+    def step(
+        self,
+        dt: float,
+        hr: float,
+        rhythm_type: RhythmType,
+        conduction_failure: float = 0.0,
+        *,
+        paced_capture: bool = False,
+    ) -> CardiacCycleSample:
+        """Advance the beat clock and report any beat boundaries crossed."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError("cardiac cycle dt must be finite and greater than zero")
+        hr = min(400.0, float(hr)) if math.isfinite(hr) else 0.0
+        conduction_failure = conduction_failure if math.isfinite(conduction_failure) else 0.0
+        beat_started = self._step_internal(dt, hr, rhythm_type, conduction_failure, bool(paced_capture))
+        return self._sample(beat_started=beat_started)
 
 
 class CompressionClock:
     """Chest compression timing for arterial pressure pulses and ECG compression artifact."""
 
     def __init__(self, rate: float = COMPRESSION_RATE):
-        self.rate = rate
-        self.period_s = 60.0 / rate
+        if not math.isfinite(rate) or rate <= 0.0:
+            raise ValueError("CompressionClock rate must be finite and greater than zero")
+        self.rate = max(30.0, min(300.0, float(rate)))
+        self.period_s = 60.0 / self.rate
         self._elapsed_s = 0.0
         self.active = False
 
     def set_rate(self, rate: float) -> None:
-        new_rate = max(30.0, float(rate))
+        if not math.isfinite(rate) or rate <= 0.0:
+            return
+        new_rate = max(30.0, min(300.0, float(rate)))
         if new_rate != self.rate:
             phase = self._elapsed_s / self.period_s if self.period_s > 0.0 else 0.0
             self.rate = new_rate

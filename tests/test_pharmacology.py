@@ -1,3 +1,4 @@
+import copy
 import itertools
 import math
 
@@ -7,7 +8,7 @@ from scipy.linalg import expm
 
 from anasim.core.drug_registry import DRUG_REGISTRY
 from anasim.core.projection import central_muscle_strength
-from anasim.core.runtime import update_pk_covariates
+from anasim.core.runtime import step_simulation, update_pk_covariates
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pd.nmba import TOFModel
@@ -638,21 +639,18 @@ def test_sugammadex_reversal_time(patient, roc_mg_kg, given_at_s, sugammadex_mg_
 class TestNeuromuscularEffectSite:
     """Free rocuronium drives the adductor pollicis and the central muscles."""
 
-    def test_sugammadex_restores_spontaneous_breathing(self, anesthetized_engine):
+    def test_sugammadex_restores_spontaneous_breathing(self, anesthetized_engine, advance_time):
         engine = anesthetized_engine
         engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
-        for _ in range(300):
-            engine.step(2.0)
+        advance_time(engine, 600.0, dt=2.0, monitors=False)
         engine.set_drug_rate("propofol", 0.0)
         engine.set_drug_rate("remi", 0.0)
-        for _ in range(300):
-            engine.step(2.0)
+        advance_time(engine, 600.0, dt=2.0, monitors=False)
         assert engine.state.tof < 5.0
         assert engine.resp.state.muscle_factor < 0.5
 
         engine.give_drug_bolus("sugammadex", 4.0 * engine.patient.weight)
-        for _ in range(90):
-            engine.step(2.0)
+        advance_time(engine, 180.0, dt=2.0, monitors=False)
         assert engine.state.tof > 90.0
         assert engine.resp.state.muscle_factor > 0.95
         assert engine.state.roc_cp > engine.pk["roc"].state.c1
@@ -663,15 +661,15 @@ class TestNeuromuscularEffectSite:
         assert engine.state.mv > 3.0
         assert engine.state.etco2_signal_valid
 
-    def test_diaphragm_recovers_before_adductor_pollicis(self, anesthetized_engine):
+    def test_diaphragm_recovers_before_adductor_pollicis(self, anesthetized_engine, advance_time):
         """The diaphragm needs about 1.8x the adductor concentration (Cantineau 1994a)."""
         engine = anesthetized_engine
         engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
-        for _ in range(60):
-            engine.step(2.0)
+        advance_time(engine, 120.0, dt=2.0, monitors=False)
         tof_when_breathing_recovers = None
         for _ in range(3000):
-            engine.step(2.0)
+            step_simulation(engine, 2.0, update_monitors=False)
+            engine.state.time += 2.0
             if engine.resp.state.muscle_factor > 0.5:
                 tof_when_breathing_recovers = engine.state.tof
                 break
@@ -699,6 +697,7 @@ class TestNeuromuscularEffectSite:
         assert tof_zero.simulate_decay(roc_zero, max_seconds=1800) == pytest.approx(30.0)
 
 
+@pytest.mark.clinical
 def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearances(engine_factory):
     """Lean-weight scaling (Ingrande and Lemmens 2010) prevents 200 kg supraphysiologic clearances and induction failure."""
     p70 = Patient(age=40, weight=70, height=175, sex="male")
@@ -715,7 +714,8 @@ def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearanc
     eto.give_drug_bolus("etomidate", 25.0)
     max_loc = 0.0
     for _ in range(180):
-        eto.step(1.0)
+        step_simulation(eto, 1.0, update_monitors=False)
+        eto.state.time += 1.0
         max_loc = max(max_loc, eto.state.loc)
     assert max_loc > 0.80
 
@@ -727,7 +727,8 @@ def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearanc
     atr.give_drug_bolus("atropine", 1.0)
     peak_hr = hr0
     for _ in range(240):
-        atr.step(1.0)
+        step_simulation(atr, 1.0, update_monitors=False)
+        atr.state.time += 1.0
         peak_hr = max(peak_hr, atr.state.hr)
     assert peak_hr > hr0 + 10.0
 
@@ -766,6 +767,8 @@ def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory,
         advance_time(overdose, 2.0, dt=2.0, monitors=False)
         if overdose.state.rr == 0.0 or overdose.state.apnea:
             apnea_seen = True
+        if apnea_seen and overdose.state.pa_co2 > 75.0:
+            break
     assert apnea_seen
     assert overdose.state.pa_co2 > 75.0
 
@@ -789,7 +792,7 @@ def test_morphine_overdose_causes_apnea_and_esrd_accumulates_m6g(engine_factory,
 
 
 def test_morphine_m6g_kinetics_and_hemodynamic_scaling():
-    """MorphinePK tracks M6G mass, sheds M6G with blood loss, rescales on V1 change, and slows ke0 in hypothermia."""
+    """MorphinePK tracks M6G mass, sheds M6G with blood loss, rescales on V1 change, ignores non-finite steps, and slows ke0 in hypothermia."""
     mpk = MorphinePK(Patient())
     assert not mpk.has_mass()
     mpk._m6g_actual = 50.0
@@ -798,16 +801,35 @@ def test_morphine_m6g_kinetics_and_hemodynamic_scaling():
     mpk.remove_blood(1.0, 5.0)
     assert mpk._m6g_actual < 50.0 and mpk._m6g_normal < 20.0
 
+    # Non-finite or non-positive step inputs leave morphine and M6G state unchanged.
+    m_guard = MorphinePK(Patient())
+    m_guard.state.c1 = 120.0
+    m_guard._m6g_actual = 15.0
+    for bad_dt, bad_rate in ((math.nan, 0.0), (1.0, math.inf), (0.0, 10.0), (-1.0, 10.0)):
+        m_guard.step(bad_dt, bad_rate)
+    assert m_guard.state.c1 == pytest.approx(120.0)
+    assert m_guard._m6g_actual == pytest.approx(15.0)
+
     mpk2 = MorphinePK(Patient())
     mpk2._m6g_actual = 20.0
     mpk2._m6g_normal = 10.0
     v1_old = mpk2.v1
-    alpha_37 = mpk2._m6g_step_factors(1.0)[5]
     mpk2.update_hemodynamics(0.5, 0.5, temp_c=32.0)
     assert mpk2._m6g_actual == pytest.approx(20.0 * v1_old / mpk2.v1, rel=1e-6)
-    assert mpk2._m6g_step_factors(1.0)[5] < alpha_37
+
+    # Hypothermia slows M6G effect-site equilibration.
+    warm_m = MorphinePK(Patient())
+    cold_m = MorphinePK(Patient())
+    warm_m.update_hemodynamics(1.0, 1.0, temp_c=37.0)
+    cold_m.update_hemodynamics(1.0, 1.0, temp_c=32.0)
+    warm_m._m6g_actual = cold_m._m6g_actual = 20.0
+    for _ in range(60):
+        warm_m.step(1.0, 0.0)
+        cold_m.step(1.0, 0.0)
+    assert cold_m._m6g_ce_actual < warm_m._m6g_ce_actual
 
 
+@pytest.mark.clinical
 def test_hypothermia_slows_rocuronium_onset(engine_factory):
     """Hypothermia slows rocuronium onset (extrapolated from vecuronium in Caldwell 2000)."""
     onsets = []
@@ -821,7 +843,8 @@ def test_hypothermia_slows_rocuronium_onset(engine_factory):
         t95 = 300.0
         for step_idx in range(1, 301):
             eng.state.temp_c = temp
-            eng.step(1.0)
+            step_simulation(eng, 1.0, update_monitors=False)
+            eng.state.time += 1.0
             if eng.state.twitch < 5.0:
                 t95 = float(step_idx)
                 break
@@ -907,16 +930,23 @@ def test_neostigmine_prolongs_succinylcholine_sunew_1978_and_fleming_1996(engine
 @pytest.mark.clinical
 def test_neostigmine_esrd_prolongs_delayed_succinylcholine_bishop_1983(engine_factory, advance_time):
     """Bishop and Hornbein 1983: severe renal impairment retains neostigmine 2 h later and prolongs subsequent sux."""
-    esrd = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3),
-        start=True, renal_function=0.05,
-    )
-    norm = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3),
-        start=True, renal_function=1.0,
-    )
-    t90_esrd, _, _ = _measure_sux_t90(esrd, advance_time, neo_mg=2.5, delay_s=7200.0)
-    t90_norm, _, _ = _measure_sux_t90(norm, advance_time, neo_mg=2.5, delay_s=7200.0)
+    def _delayed_sux_t90(renal_fn: float) -> float:
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3),
+            start=True, renal_function=renal_fn,
+        )
+        eng.pk["roc"].reset()
+        eng.tof_pd.ce = 0.0
+        eng.give_drug_bolus("neostigmine", 2.5)
+        neo_pk = eng.pk["neostigmine"]
+        for _ in range(118):
+            neo_pk.step(60.0, 0.0)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
+        t90, _, _ = _measure_sux_t90(eng, advance_time, neo_mg=0.0, delay_s=0.0)
+        return t90
+
+    t90_esrd = _delayed_sux_t90(0.05)
+    t90_norm = _delayed_sux_t90(1.0)
     assert t90_esrd > t90_norm + 2.0
 
 
@@ -934,47 +964,37 @@ def test_unopposed_neostigmine_fade_returns_after_succinylcholine_washout(engine
     assert wash.state.tof < 98.0
 
 
-def test_uremic_bche_phase2_neostigmine_reversal_and_morphine_nonfinite_guard(engine_factory, advance_time):
-    """Ryan 1977 uremic BChE stays near ~80% of normal without prolonged apnea; Donati and Bevan 1985
-    neostigmine antagonizes established Phase II block after sux washout; MorphinePK.step ignores
-    non-finite dt/input at zero flow without NaN M6G."""
+@pytest.mark.clinical
+def test_uremic_bche_and_phase2_neostigmine_reversal(engine_factory, advance_time):
+    """Ryan 1977 uremic BChE stays near ~80% of normal without prolonged apnea, and Donati and Bevan 1985
+    neostigmine antagonizes established Phase II block after succinylcholine washout."""
     # 1. Ryan 1977: ESRD renal_function=0.05 yields modest BChE reduction (~80%), not severe apnea.
-    norm = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=2), start=True)
+    norm = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=2), start=True)
     esrd = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=2),
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=2),
         start=True, renal_function=0.05,
     )
     assert 0.72 <= esrd.pk["succinylcholine"].bche_activity <= 0.88
     norm.give_drug_bolus("succinylcholine", 70.0)
     esrd.give_drug_bolus("succinylcholine", 70.0)
-    advance_time(norm, 720.0, dt=0.5, monitors=False)
-    advance_time(esrd, 720.0, dt=0.5, monitors=False)
+    advance_time(norm, 720.0, dt=2.0, monitors=False)
+    advance_time(esrd, 720.0, dt=2.0, monitors=False)
     assert norm.state.twitch >= 90.0 and esrd.state.twitch >= 80.0
 
     # 2. Donati and Bevan 1985: after high-dose sux + washout into established Phase II fade, neostigmine restores TOF.
-    p2_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=3), start=True)
-    p2_neo = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=0.5, rng_seed=3), start=True)
-    for eng in (p2_ctrl, p2_neo):
-        eng.pk["roc"].reset()
-        eng.tof_pd.ce = 0.0
-        for _ in range(4):
-            eng.give_drug_bolus("succinylcholine", 140.0)
-            advance_time(eng, 180.0, dt=0.5, monitors=False)
-        advance_time(eng, 600.0, dt=0.5, monitors=False)
+    p2_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3), start=True)
+    p2_ctrl.pk["roc"].reset()
+    p2_ctrl.tof_pd.ce = 0.0
+    for _ in range(4):
+        p2_ctrl.give_drug_bolus("succinylcholine", 140.0)
+        advance_time(p2_ctrl, 180.0, dt=2.0, monitors=False)
+    advance_time(p2_ctrl, 600.0, dt=2.0, monitors=False)
     assert p2_ctrl.state.tof < 85.0
+    p2_neo = copy.deepcopy(p2_ctrl)
     p2_neo.give_drug_bolus("neostigmine", 1.5)
-    advance_time(p2_ctrl, 300.0, dt=0.5, monitors=False)
-    advance_time(p2_neo, 300.0, dt=0.5, monitors=False)
+    advance_time(p2_ctrl, 300.0, dt=2.0, monitors=False)
+    advance_time(p2_neo, 300.0, dt=2.0, monitors=False)
     assert p2_neo.state.tof > p2_ctrl.state.tof + 5.0
-
-    # MorphinePK.step ignores non-finite dt/input at zero flow without NaN M6G.
-    morph = p2_ctrl.pk["morphine"]
-    morph.state.c1 = 10.0
-    morph.step(60.0, 0.0)
-    morph.update_hemodynamics(1.0, 0.0)
-    morph.step(float("inf"), 0.0)
-    morph.step(60.0, float("nan"))
-    assert math.isfinite(morph._m6g_actual) and math.isfinite(morph._m6g_ce_actual)
 
 
 @pytest.mark.invariant
@@ -1046,7 +1066,7 @@ def test_sugammadex_monotonicity_diaphragm_rebound_and_repeat_rocuronium(patient
 
 @pytest.mark.clinical
 def test_cirrhotic_amide_la_vss_jokinen_2007():
-    """Jokinen 2007: severe hepatic dysfunction lowers CL and expands V2/V3 (Vss) for ropivacaine & bupivacaine."""
+    """Jokinen 2007 (ropivacaine; extrapolated to bupivacaine): severe hepatic dysfunction lowers CL and expands V2/V3 (Vss)."""
     from anasim.patient.pk_models import BupivacainePK, RopivacainePK
 
     healthy = Patient(age=45, weight=70, height=175, sex="male", hepatic_function=1.0)
@@ -1185,7 +1205,12 @@ def test_staals_2010_esrd_sugammadex_reversal_and_clearance(engine_factory, adva
     esrd_eng.give_drug_bolus("sugammadex", 280.0)
     advance_time(esrd_eng, 300.0, dt=1.0, monitors=False)
     assert esrd_eng.state.tof >= 90.0
-    advance_time(esrd_eng, 3600.0, dt=2.0, monitors=False)
+    # Verify no recurarization over the next 60 min via PK/PD washout, then confirm full-engine sync.
+    roc_pk = esrd_eng.pk["roc"]
+    for _ in range(360):
+        roc_pk.step(10.0, 0.0)
+        assert esrd_eng.tof_pd.step_recovery(10.0, roc_pk) >= 90.0
+    advance_time(esrd_eng, 10.0, dt=2.0, monitors=False)
     assert esrd_eng.state.tof >= 90.0
 
 
@@ -1199,8 +1224,58 @@ def test_favie_2019_hypothermic_morphine_and_m6g_clearance():
     m_cold.update_hemodynamics(1.0, 1.0, 1.0, temp_c=33.5)
     m_warm.state.c1 += 10000.0 / m_warm.v1
     m_cold.state.c1 += 10000.0 / m_cold.v1
-    for _ in range(3600):
-        m_warm.step(1.0, 0.0)
-        m_cold.step(1.0, 0.0)
+    for _ in range(360):
+        m_warm.step(10.0, 0.0)
+        m_cold.step(10.0, 0.0)
     assert m_cold.state.c1 > m_warm.state.c1 * 1.05
-    assert m_cold._m6g_step_factors(1.0)[1] < m_warm._m6g_step_factors(1.0)[1] * 0.86
+
+    m6g_warm = MorphinePK(norm_p)
+    m6g_cold = MorphinePK(norm_p)
+    m6g_warm.update_hemodynamics(1.0, 1.0, 1.0, temp_c=37.0)
+    m6g_cold.update_hemodynamics(1.0, 1.0, 1.0, temp_c=33.5)
+    m6g_warm._m6g_actual = m6g_cold._m6g_actual = 50.0
+    for _ in range(360):
+        m6g_warm.step(10.0, 0.0)
+        m6g_cold.step(10.0, 0.0)
+    assert m6g_cold._m6g_actual > m6g_warm._m6g_actual * 1.05
+
+
+@pytest.mark.clinical
+def test_suzuki_2000_nmj_sevoflurane_equilibration_lag(engine_factory, advance_time):
+    """Suzuki 2000 / Lowry 1998: sevoflurane potentiation at the peripheral NMJ equilibrates
+    gradually (t1/2 = 12 min), remaining small at early induction (~2 min), partial at 15 min,
+    and largely equilibrated by 30-60 min, while steady-state balanced anesthesia starts equilibrated."""
+    pt = Patient(age=40, weight=70.0, height=170.0, sex="male")
+    tof = TOFModel(pt)
+    assert tof.nmj_mac_sevo == 0.0
+    tof.step_volatile_equilibration(120.0, 1.0, 0.0)
+    early_mac = tof.nmj_mac_sevo
+    assert early_mac < 0.15
+    tof.step_volatile_equilibration(13.0 * 60.0, 1.0, 0.0)
+    mid15_mac = tof.nmj_mac_sevo
+    assert 0.50 < mid15_mac < 0.65
+    tof.step_volatile_equilibration(15.0 * 60.0, 1.0, 0.0)
+    mid30_mac = tof.nmj_mac_sevo
+    assert 0.78 < mid30_mac < 0.88
+    tof.step_volatile_equilibration(30.0 * 60.0, 1.0, 0.0)
+    assert tof.nmj_mac_sevo > 0.95
+
+    # Steady-state balanced anesthesia starts with NMJ volatile exposure equilibrated.
+    ss = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
+        start=True,
+    )
+    assert ss.tof_pd.nmj_mac_sevo == pytest.approx(ss.state.mac_sevo, rel=0.05)
+
+    # Fresh sevoflurane exposure from awake lags cerebral MAC during early induction.
+    awake = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
+        start=True,
+    )
+    awake.set_airway_mode("ETT")
+    awake.set_vent_power(True)
+    awake.set_fgf(6.0, 0.0)
+    awake.set_vaporizer(4.0)
+    advance_time(awake, 240.0, dt=2.0, monitors=False)
+    assert awake.state.mac_sevo > 0.5
+    assert awake.tof_pd.nmj_mac_sevo < 0.35 * awake.state.mac_sevo

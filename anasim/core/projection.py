@@ -4,6 +4,11 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from anasim.machine.ventilator import (
+    MIN_DELIVERABLE_PRESSURE_CMH2O,
+    MIN_DELIVERABLE_RR,
+    MIN_DELIVERABLE_TV_ML,
+)
 from anasim.monitors.ecg import st_analyzable_scale
 from anasim.monitors.spo2 import pulse_ox_methemoglobin_spo2
 from anasim.patient.pd import hypnotic_equivalent, opioid_equivalent
@@ -41,7 +46,7 @@ from .utils import clamp, clamp01
 if TYPE_CHECKING:
     from anasim.machine.circuit import GasComposition
     from anasim.monitors.arterial import ArterialPressureSample
-    from anasim.patient.volatile_pk import _IntegrationResult
+    from anasim.patient.volatile_pk import VolatilePK, _IntegrationResult
     from anasim.physiology.hemo_types import HemoState
     from anasim.physiology.respiration import PassiveExchangeTerms, RespState
 
@@ -137,26 +142,34 @@ def ventilator_delivers_positive_pressure(engine: SimulationEngine) -> bool:
     if mode == "CPAP":
         return False
     if mode in ("VCV", "PCV-VG"):
-        return settings.rr > 0.0 and settings.tv > 0.0
+        return settings.rr >= MIN_DELIVERABLE_RR and settings.tv >= MIN_DELIVERABLE_TV_ML
     if mode == "PCV":
-        return settings.rr > 0.0 and settings.p_insp > 0.0
-    spont_supported = settings.p_support > 0.0 and not engine.resp.state.apnea
+        return settings.rr >= MIN_DELIVERABLE_RR and settings.p_insp >= MIN_DELIVERABLE_PRESSURE_CMH2O
+    spont_supported = settings.p_support >= MIN_DELIVERABLE_PRESSURE_CMH2O and not engine.resp.state.apnea
     if mode in ("SIMV-VC", "SIMV-VG"):
-        return (settings.rr > 0.0 and settings.tv > 0.0) or spont_supported
+        return (settings.rr >= MIN_DELIVERABLE_RR and settings.tv >= MIN_DELIVERABLE_TV_ML) or spont_supported
     if mode == "SIMV-PC":
-        return (settings.rr > 0.0 and settings.p_insp > 0.0) or spont_supported
+        return (settings.rr >= MIN_DELIVERABLE_RR and settings.p_insp >= MIN_DELIVERABLE_PRESSURE_CMH2O) or spont_supported
     if mode == "PSV":
         backup_needed = engine.resp.state.apnea or engine.vent._backup
-        return (backup_needed and settings.rr > 0.0 and settings.p_insp > 0.0) or spont_supported
+        return (
+            backup_needed
+            and settings.rr >= MIN_DELIVERABLE_RR
+            and settings.p_insp >= MIN_DELIVERABLE_PRESSURE_CMH2O
+        ) or spont_supported
     return False
 
 
 def assisted_positive_pressure(engine: SimulationEngine) -> bool:
     """Whether positive-pressure tidal or support breaths are active."""
     return ventilator_delivers_positive_pressure(engine) or (
-        engine.apl_cmh2o > 0.0
+        engine.apl_cmh2o >= MIN_DELIVERABLE_PRESSURE_CMH2O
         and (
-            (engine.bag_mask_active and engine.bag_mask_rr > 0.0 and engine.bag_mask_vt > 0.0)
+            (
+                engine.bag_mask_active
+                and engine.bag_mask_rr >= MIN_DELIVERABLE_RR
+                and engine.bag_mask_vt * 1000.0 >= MIN_DELIVERABLE_TV_ML
+            )
             or engine.vent.manual_breath_active
         )
     )
@@ -623,12 +636,97 @@ def _effective_phase2_fade(engine: SimulationEngine) -> float:
     return succinylcholine_phase2_tof_fraction(exposure) if exposure > 32.0 else 1.0
 
 
+def is_cpb_isolated(engine: SimulationEngine, flow_override: float | None = None) -> bool:
+    """Whether CPB is clamped off with zero pump flow and zero venous drainage."""
+    ecmo = engine.extracorporeal
+    if not ecmo.is_cpb:
+        return False
+    flow = ecmo.state.blood_flow_l_min if flow_override is None else flow_override
+    return (
+        ecmo.state.venous_clamp_open <= 0.0
+        and flow <= 1e-6
+        and ecmo.state.venous_drainage_l_min <= 1e-6
+    )
+
+
+def isolated_cpb_volume_ml(engine: SimulationEngine, flow_override: float | None = None) -> float:
+    """Extracorporeal blood volume parked outside the patient during isolated clamped CPB (mL)."""
+    if not is_cpb_isolated(engine, flow_override):
+        return 0.0
+    return max(0.0, engine.hemo.blood_volume - engine.hemo.patient_blood_volume)
+
+
+def effective_mixing_blood_volume_ml(engine: SimulationEngine, flow_override: float | None = None) -> float:
+    """Circulating blood volume participating in patient gas and PK mixing (mL)."""
+    return engine.hemo.patient_blood_volume if is_cpb_isolated(engine, flow_override) else engine.hemo.blood_volume
+
+
+def cpb_open_drainage_state(
+    engine: SimulationEngine,
+    art_flow_l_min: float,
+    ven_drain_l_min: float | None,
+) -> tuple[bool, float]:
+    """Return (cpb_open_drainage, cpb_reservoir_ml) consistently across runtime and engine syncs."""
+    ecmo = engine.extracorporeal
+    if not ecmo.is_cpb:
+        return False, 0.0
+    open_drainage = (
+        ecmo.state.venous_clamp_open > 0.0
+        or art_flow_l_min > 0.0
+        or (ven_drain_l_min or 0.0) > 0.0
+    )
+    reservoir_ml = max(0.0, float(ecmo.state.reservoir_volume_ml)) if open_drainage else 0.0
+    return open_drainage, reservoir_ml
+
+
+def has_active_cardiac_crisis(engine: SimulationEngine) -> bool:
+    """Whether an active physiological crisis is currently stressing cardiac rhythm."""
+    hemo = engine.hemo
+    return (
+        engine.toxicity.cardiac_stress > 0.05
+        or engine.toxicity.conduction_block > 0.05
+        or engine.malignant_hyperthermia.severity > 0.05
+        or engine.sepsis.severity > 0.10
+        or engine.anaphylaxis.severity > 0.10
+        or engine.pneumothorax.pleural_pressure_mmhg > 5.0
+        or engine.embolism.pe_obstruction > 0.10
+        or engine.embolism.vae_air_ml > 5.0
+        or engine.coagulation.reaction_severity > 0.10
+        or engine.neuraxial.sensory_level >= 22.0
+        or hemo.hyperkalemia_arrhythmia > 0.10
+        or hemo.hyperkalemia_block > 0.10
+        or hemo.magnesium_block > 0.10
+    )
+
+
+def _skeletal_muscle_volatile_mac(v_pk: VolatilePK, default_mac: float, temp_c: float) -> float:
+    """Skeletal-muscle volatile MAC, accounting for VA-ECMO regional blood (13% upper / 87% lower)."""
+    st = v_pk.state
+    if abs(st.p_art_upper - st.p_art_lower) <= 1e-9:
+        return default_mac
+    p_art_mus = 0.13 * st.p_art_upper + 0.87 * st.p_art_lower
+    return (p_art_mus * 100.0) / v_pk.mac_at_temp(temp_c)
+
+
+def skeletal_muscle_sevo_mac(engine: SimulationEngine, *, include_brain_max: bool = False) -> float:
+    """Skeletal-muscle sevoflurane exposure (age/temp MAC), accounting for VA-ECMO regional blood."""
+    mac_mus = _skeletal_muscle_volatile_mac(engine.pk_sevo, engine.state.mac_sevo, engine.state.temp_c)
+    return max(engine.state.mac_sevo, mac_mus) if include_brain_max else mac_mus
+
+
+def skeletal_muscle_n2o_mac(engine: SimulationEngine) -> float:
+    """Skeletal-muscle N2O exposure (age/temp MAC), accounting for VA-ECMO regional blood."""
+    return _skeletal_muscle_volatile_mac(engine.pk_n2o, engine.state.mac_n2o, engine.state.temp_c)
+
+
 def nmba_twitch_fraction(engine: SimulationEngine) -> float:
     """Remaining peripheral T1 twitch fraction from neuromuscular blockers alone."""
     s = engine.state
     ce_t1 = engine.tof_pd.ce_t1
+    mus_sevo = engine.tof_pd.nmj_mac_sevo
+    mus_n2o = engine.tof_pd.nmj_mac_n2o
     roc_t1 = (
-        1.0 - engine.tof_pd.twitch_block(ce_t1, s.mac_sevo, s.mac_n2o, sux_ce=s.succinylcholine_ce)
+        1.0 - engine.tof_pd.twitch_block(ce_t1, mus_sevo, mus_n2o, sux_ce=s.succinylcholine_ce)
         if (ce_t1 > 1e-9 or engine.tof_pd.neostigmine_ce > 1e-9)
         else 1.0
     )
@@ -732,7 +830,13 @@ def sync_pk_state(engine: SimulationEngine) -> None:
             synced.discard(idx)
     engine.tof_pd.neostigmine_ce = float(engine.pk["neostigmine"].state.ce_nmj)
     state.roc_ce = float(engine.tof_pd.ce)
-    state.roc_cp = float(engine.pk["roc"].state.c1 + engine.tof_pd.bound_rocuronium(engine.pk["roc"].v1))
+    roc_pk = engine.pk["roc"]
+    roc_c1 = roc_pk.state.c1
+    state.roc_cp = (
+        float(roc_c1 + engine.tof_pd.bound_rocuronium(roc_pk.v1))
+        if engine.tof_pd.complex.state.c1 > 0.0
+        else float(roc_c1)
+    )
     coag_state = engine.coagulation.state
     state.heparin_u_ml = float(coag_state.heparin_u_ml)
     state.protamine_ug_ml = float(coag_state.protamine_ug_ml)
@@ -785,9 +889,11 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
     s = engine.state
     engine.tof_pd.effective_magnesium_mmol_l = float(engine.hemo.effective_magnesium)
     phase2_fade = _effective_phase2_fade(engine)
+    muscle_sevo = engine.tof_pd.nmj_mac_sevo
+    muscle_n2o = engine.tof_pd.nmj_mac_n2o
     roc_tof = (
         engine.tof_pd.compute_tof_from_ce(
-            s.roc_ce, s.mac_sevo, s.mac_n2o, sux_ce=s.succinylcholine_ce,
+            s.roc_ce, muscle_sevo, muscle_n2o, sux_ce=s.succinylcholine_ce,
         )
         if (s.roc_ce > 1e-9 or engine.tof_pd.neostigmine_ce > 1e-9)
         else 100.0
@@ -796,7 +902,7 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
     ce_t1 = engine.tof_pd.ce_t1
     roc_t1 = (
         1.0 - engine.tof_pd.twitch_block(
-            ce_t1, s.mac_sevo, s.mac_n2o, sux_ce=s.succinylcholine_ce,
+            ce_t1, muscle_sevo, muscle_n2o, sux_ce=s.succinylcholine_ce,
         )
         if (ce_t1 > 1e-9 or engine.tof_pd.neostigmine_ce > 1e-9)
         else 1.0
@@ -851,12 +957,17 @@ def sync_inhaled_agents(engine: SimulationEngine) -> None:
     state.mac_sevo = float(sevo.mac)
     state.mac_n2o = float(n2o.mac)
     state.mac = float(sevo.mac + n2o.mac)
+    alv_ds = clamp(engine.resp.alveolar_deadspace_fraction, 0.0, 0.95)
+    et_sevo_frac = clamp01((1.0 - alv_ds) * sevo.p_alv + alv_ds * sevo.p_ds)
+    et_n2o_frac = clamp01((1.0 - alv_ds) * n2o.p_alv + alv_ds * n2o.p_ds)
+    sevo.p_et = et_sevo_frac
+    n2o.p_et = et_n2o_frac
     if capno_sampling_connected(engine) and not is_esophageal_intubation(engine):
-        state.et_sevo = float(sevo.p_alv * 100.0)
-        state.et_n2o = float(n2o.p_alv * 100.0)
+        state.et_sevo = float(et_sevo_frac * 100.0)
+        state.et_n2o = float(et_n2o_frac * 100.0)
         state.et_mac = float(
-            sevo.p_alv * 100.0 / engine.pk_sevo.mac_age_monitor
-            + n2o.p_alv * 100.0 / engine.pk_n2o.mac_age_monitor
+            state.et_sevo / engine.pk_sevo.mac_age_monitor
+            + state.et_n2o / engine.pk_n2o.mac_age_monitor
         )
     else:
         state.et_sevo = state.et_n2o = state.et_mac = 0.0
@@ -892,8 +1003,10 @@ def project_arterial(
     state.sbp = float(arterial_sample.systolic)
     state.dbp = float(arterial_sample.diastolic)
     if state.co > 0.0 and state.rhythm_type not in PULSELESS_RHYTHMS and not (state.pump_flow > 0.0 and state.sbp == state.dbp):
-        if state.map < state.dbp or state.map > state.sbp:
-            state.map = float(arterial_sample.mean)
+        # Preserve live hemodynamic MAP during rapid hypotensive bradycardia
+        # rather than overwriting it upward with a stale previous-beat mean.
+        state.sbp = max(state.sbp, state.map)
+        state.dbp = min(state.dbp, state.map)
     elif not state.chest_compressions and state.sbp == state.dbp and (state.pump_flow > 0.0 or state.co <= 0.0):
         # Blend zero/near-zero Windkessel runoff smoothly into mechanical pump MAP.
         pump_weight = clamp01(state.pump_flow / 0.15) if state.pump_flow > 0.0 else 0.0
@@ -941,7 +1054,7 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
     state.cpb_cardioplegia_redose_due_s = float(st.cardioplegia_redose_due_s) if ecmo.is_cpb else 0.0
     state.cpb_cs_pressure = float(st.coronary_sinus_pressure_mmhg) if ecmo.is_cpb else 0.0
     state.cpb_myocardial_temp_c = float(st.myocardial_temp_c) if ecmo.is_cpb else float(state.temp_c)
-    if ecmo.is_active:
+    if ecmo.is_arterial_support:
         state.upper_sao2 = float(st.upper_body_sao2)
         state.lower_sao2 = float(st.lower_body_sao2)
     else:
@@ -1046,7 +1159,7 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
         if not sealed or not capno_sampling_connected(engine):
             et_scale = 0.0
         elif state.airway_mode == AirwayType.MASK:
-            et_scale = clamp01(effective_mask_seal(engine) / 0.15)
+            et_scale = clamp01((effective_mask_seal(engine) - 0.05) / 0.10)
         else:
             et_scale = 1.0
         state.etco2 = float(resp_state.etco2 * et_scale)
@@ -1201,12 +1314,15 @@ def step_respiration(
     state = engine.state
     hct = engine.hemo.get_hematocrit()
     pulm_flow = engine.hemo.state.pulmonary_flow if engine.extracorporeal.is_active else None
+    iso_cpb_ml = isolated_cpb_volume_ml(engine, extracorporeal_flow_l_min)
+    mix_bv_ml = effective_mixing_blood_volume_ml(engine, extracorporeal_flow_l_min)
     engine.resp.update_fluid_balance(
         engine.hemo.hb_conc,
         hct,
         engine.hemo.blood_volume,
         circulation=engine.hemo.circulation_fraction(cardiac_output),
         pulmonary_flow=pulm_flow,
+        isolated_volume_ml=iso_cpb_ml,
     )
     esophageal = is_esophageal_intubation(engine)
     sealed = circuit_connected(engine) and not esophageal
@@ -1355,17 +1471,22 @@ def step_respiration(
         vq_mismatch=airway.vq_mismatch,
         hb_g_dl=engine.hemo.hb_conc,
         hematocrit=hct,
-        blood_volume_ml=engine.hemo.blood_volume,
+        blood_volume_ml=mix_bv_ml,
         cardiac_output=cardiac_output,
-        metabolic_factor=max(0.25, engine.thermal.metabolic_factor),
+        metabolic_factor=max(0.12, engine.thermal.metabolic_factor),
         unconscious=state.loc,
         lung_volume_l=lung_volume_l,
         shunt_fraction=engine.aeration.shunt_fraction,
         temp_c=state.temp_c,
-        airway_pressure=engine.resp_mech.peep,
+        # Positive-pressure ventilation at ZEEP still produces ~1.0-2.5 cmH2O of
+        # intrinsic end-expiratory/tidal distension (Weingarten 2010), tapering off by PEEP 5.
+        airway_pressure=(
+            engine.resp_mech.peep
+            + 1.0 * supported_share * clamp01((5.0 - engine.resp_mech.peep) / 5.0)
+        ),
         # Brainstem drive persists until cerebral failure is nearly complete or CO2 narcosis is extreme.
         central_drive_fraction=engine.cerebral.respiratory_drive * engine.toxicity.respiratory_drive,
-        ketamine_cp=engine.pk["ketamine"].state.c1,
+        ketamine_cp=engine.pk["ketamine"].state.c1 * engine.hemo.circulation_fraction(cardiac_output),
         ketamine_ce=state.ketamine_ce,
         mac_n2o=state.mac_n2o,
         n2o_uptake_l_min=agent_uptake,
@@ -1385,6 +1506,7 @@ def step_respiration(
         methb_fraction=engine.methemoglobin.methb_fraction,
         arterial_methb_fraction=engine.methemoglobin.arterial_methb_fraction,
         extracorporeal_flow_l_min=extracorporeal_flow_l_min,
+        naloxone_dr=nal_dr,
     )
     if dt > 0.0:
         gas_vol = engine.resp.gas_volume_l
@@ -1392,7 +1514,9 @@ def step_respiration(
             changed = False
             for model in (engine.pk_sevo, engine.pk_n2o):
                 if model.frc != gas_vol:
-                    model.state.p_alv = clamp01(model.state.p_alv * model.frc / gas_vol)
+                    scale = model.frc / gas_vol
+                    model.state.p_alv = clamp01(model.state.p_alv * scale)
+                    model.state.p_ds = clamp01(model.state.p_ds * scale)
                     model.frc = gas_vol
                     changed = True
             if changed:
@@ -1675,10 +1799,14 @@ def step_coronary_from_state(
     before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     coronary_temp = (
         ecmo.state.myocardial_temp_c
-        if ecmo.is_cpb and (
-            ecmo.state.aortic_cross_clamp
-            or ecmo.state.cardioplegia_arrest
-            or ecmo.cardioplegia.protection > 0.01
+        if (
+            ecmo.is_cpb
+            and (
+                ecmo.state.aortic_cross_clamp
+                or ecmo.state.cardioplegia_arrest
+                or ecmo.cardioplegia.dose_count > 0
+                or abs(ecmo.state.myocardial_temp_c - state.temp_c) > 0.05
+            )
         )
         else state.temp_c
     )

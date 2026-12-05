@@ -21,7 +21,9 @@ from .cardiac_cycle import CardiacCycleSample
 NO_FLOW_TAU_S = 2.0
 # Pulse detection and numeric hold times.
 MIN_PULSE_PRESSURE_MMHG = 3.0
-MIN_BEAT_DURATION_S = 0.20
+# CardiacCycle permits rates up to 400 bpm (RR = 0.15 s); keep the refractory
+# floor just below that while still rejecting sub-140 ms dicrotic/artifact peaks.
+MIN_BEAT_DURATION_S = 0.14
 NO_PULSE_TIMEOUT_S = 3.5
 MAX_PULSE_TIMEOUT_S = 12.0
 NONPULSATILE_MAP_WINDOW_S = 2.0
@@ -33,11 +35,14 @@ _MAP_SLICE_S = 0.1
 class ArterialWaveformConfig:
     """Parameters for the arterial pulse renderer."""
 
-    compliance_ref_ml_mmhg: float = 1.5
-    # Compliance falls 0.8% per year after 40, matching normotensive pulse
-    # pressure in Franklin 1997: flat until about 45, then 35-40% higher by 70-74.
+    # Peripheral brachial/radial reference compliance (1.46 mL/mmHg vs central ~1.5)
+    # reflects young-adult peripheral systolic amplification (McEniery 2005).
+    compliance_ref_ml_mmhg: float = 1.46
+    # Peripheral compliance falls 0.72%/yr after 40 as central stiffening offsets
+    # waning young-adult peripheral systolic amplification (Franklin 1997; McEniery 2005):
+    # flat until 40, then ~28% higher pulse pressure by 70.
     compliance_age_ref: float = 40.0
-    compliance_age_slope: float = 0.008
+    compliance_age_slope: float = 0.0072
     compliance_age_min_factor: float = 0.5
     compliance_age_max_factor: float = 1.0
     # Arterial compliance rises as distending pressure falls (Langewouters 1984),
@@ -47,9 +52,19 @@ class ArterialWaveformConfig:
     # gives roughly twice as much; steeper exponents break epinephrine bolus SBP fits).
     compliance_pressure_ref_mmhg: float = 93.0
     compliance_pressure_exponent: float = 0.5
+    # Zebekakis 2005 (n=1,306): cross-sectional arterial compliance does not expand
+    # with excess BMI because wall stiffening offsets lumen dilation; cap Du Bois BSA
+    # weight at BMI 25 kg/m² while cardiac output and SV still scale with total BSA.
+    compliance_bmi_ref_kg_m2: float = 25.0
+    # Reference Values for Arterial Stiffness' Collaboration 2010 (n=11,092, Tables 5-6):
+    # chronic hypertension above normal BP (130/85, MAP 100 mmHg) adds structural
+    # large-artery stiffening beyond acute distending pressure, persisting under anesthesia.
+    compliance_htn_map_ref_mmhg: float = 100.0
+    compliance_htn_exponent: float = 0.46
+    compliance_htn_min_factor: float = 0.70
     electromechanical_delay_s: float = 0.04
-    notch_height: float = 0.46
-    dicrotic_peak_height: float = 0.52
+    notch_height: float = 0.44
+    dicrotic_peak_height: float = 0.50
     diastolic_fast_weight: float = 0.55
     diastolic_fast_rate: float = 5.0
     diastolic_slow_rate: float = 1.5
@@ -72,37 +87,61 @@ class _PulseShape:
     mean: float
 
 
-def _quintic_smoothstep(value: float) -> float:
-    value = clamp(value, 0.0, 1.0)
-    return value * value * value * (value * (value * 6.0 - 15.0) + 10.0)
-
-
 class ArterialWaveformRenderer:
     """Render an arterial pulse after Mahdi 2017, constrained by Su's MAP and stroke volume."""
 
     def __init__(
-        self, age: float, config: ArterialWaveformConfig | None = None, *, bsa: float = 1.8,
+        self,
+        age: float,
+        config: ArterialWaveformConfig | None = None,
+        *,
+        bsa: float = 1.8,
+        bmi: float | None = None,
+        baseline_map: float | None = None,
     ):
         self.config = ArterialWaveformConfig() if config is None else config
-        if self.config.compliance_ref_ml_mmhg <= 0.0:
+        if not (math.isfinite(self.config.compliance_ref_ml_mmhg) and self.config.compliance_ref_ml_mmhg > 0.0):
             raise ValueError("compliance_ref_ml_mmhg must be greater than zero")
         if not (
-            0.0
+            math.isfinite(self.config.compliance_age_min_factor)
+            and math.isfinite(self.config.compliance_age_max_factor)
+            and 0.0
             < self.config.compliance_age_min_factor
             <= self.config.compliance_age_max_factor
         ):
             raise ValueError("arterial compliance age factors are invalid")
-        if self.config.electromechanical_delay_s < 0.0:
+        if not (math.isfinite(self.config.compliance_bmi_ref_kg_m2) and self.config.compliance_bmi_ref_kg_m2 > 0.0):
+            raise ValueError("compliance_bmi_ref_kg_m2 must be greater than zero")
+        if not (
+            math.isfinite(self.config.compliance_htn_map_ref_mmhg)
+            and self.config.compliance_htn_map_ref_mmhg > 0.0
+        ):
+            raise ValueError("compliance_htn_map_ref_mmhg must be greater than zero")
+        if not (math.isfinite(self.config.compliance_htn_exponent) and self.config.compliance_htn_exponent >= 0.0):
+            raise ValueError("compliance_htn_exponent cannot be negative")
+        if not (
+            math.isfinite(self.config.compliance_htn_min_factor)
+            and 0.0 < self.config.compliance_htn_min_factor <= 1.0
+        ):
+            raise ValueError("compliance_htn_min_factor must be in (0, 1]")
+        if not (math.isfinite(self.config.electromechanical_delay_s) and self.config.electromechanical_delay_s >= 0.0):
             raise ValueError("electromechanical_delay_s cannot be negative")
-        if not 0.0 <= self.config.diastolic_fast_weight <= 1.0:
+        if not (
+            math.isfinite(self.config.diastolic_fast_weight)
+            and 0.0 <= self.config.diastolic_fast_weight <= 1.0
+        ):
             raise ValueError("diastolic_fast_weight must be between zero and one")
-        if (
-            self.config.diastolic_fast_rate <= 0.0
-            or self.config.diastolic_slow_rate <= 0.0
+        if not (
+            math.isfinite(self.config.diastolic_fast_rate)
+            and math.isfinite(self.config.diastolic_slow_rate)
+            and self.config.diastolic_fast_rate > 0.0
+            and self.config.diastolic_slow_rate > 0.0
         ):
             raise ValueError("diastolic decay rates must be greater than zero")
         if not (
-            0.0
+            math.isfinite(self.config.notch_height)
+            and math.isfinite(self.config.dicrotic_peak_height)
+            and 0.0
             <= self.config.notch_height
             <= self.config.dicrotic_peak_height
             <= 1.0
@@ -116,8 +155,34 @@ class ArterialWaveformRenderer:
             self.config.compliance_age_min_factor,
             self.config.compliance_age_max_factor,
         )
-        size_factor = max(0.5, float(bsa)) / 1.8
-        self.arterial_compliance = self.config.compliance_ref_ml_mmhg * age_factor * size_factor
+        effective_bsa = max(0.5, float(bsa))
+        if (
+            bmi is not None
+            and math.isfinite(bmi)
+            and float(bmi) > self.config.compliance_bmi_ref_kg_m2
+        ):
+            effective_bsa *= (self.config.compliance_bmi_ref_kg_m2 / float(bmi)) ** 0.425
+        size_factor = max(0.5, effective_bsa) / 1.8
+        # Structural arterial elastance (1 / C) adds chronic hypertensive collagen
+        # stiffening in parallel with age-related stiffening (Reference Values for
+        # Arterial Stiffness' Collaboration 2010, Tables 5-6: fractional BP stiffening tapers with age).
+        htn_elastance = 0.0
+        if (
+            baseline_map is not None
+            and math.isfinite(baseline_map)
+            and float(baseline_map) > self.config.compliance_htn_map_ref_mmhg
+        ):
+            max_htn_elastance = (1.0 / self.config.compliance_htn_min_factor) - 1.0
+            htn_elastance = min(
+                max_htn_elastance,
+                (float(baseline_map) / self.config.compliance_htn_map_ref_mmhg)
+                ** self.config.compliance_htn_exponent
+                - 1.0,
+            )
+        structural_factor = 1.0 / ((1.0 / age_factor) + htn_elastance)
+        self.arterial_compliance = (
+            self.config.compliance_ref_ml_mmhg * structural_factor * size_factor
+        )
         cfg = self.config
         # Unnormalized decay at the end of diastole.
         self._diastolic_end = (
@@ -195,20 +260,7 @@ class ArterialWaveformRenderer:
         return self.reference_pressures(map_value, stroke_volume_ml, hr)
 
     def _shape_mean(self, rr_interval_s: float, hr: float) -> float:
-        rr = float(rr_interval_s)
-        ejection_s = clamp(0.413 - 0.0016 * float(hr), 0.18, 0.36)
-        notch_phase = clamp(ejection_s / rr, 0.25, 0.68)
-        peak_phase = clamp(0.38 * notch_phase, 0.09, notch_phase - 0.06)
-        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.78)
-        notch_height = self.config.notch_height
-        dicrotic_height = self.config.dicrotic_peak_height
-        area = (
-            0.5 * peak_phase
-            + 0.5 * (1.0 + notch_height) * (notch_phase - peak_phase)
-            + 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
-            + dicrotic_height * self._diastolic_integral * (1.0 - dicrotic_phase)
-        )
-        return clamp(area, 1e-6, 1.0 - 1e-6)
+        return self._build_shape(rr_interval_s, hr).mean
 
     def _steady_pp_and_shape(
         self,
@@ -236,11 +288,15 @@ class ArterialWaveformRenderer:
         static_pressure: float = 0.0,
     ) -> float:
         """Expected steady pulse pressure (mmHg) matching _update_reference()."""
+        if not (math.isfinite(map_value) and math.isfinite(stroke_volume_ml) and math.isfinite(hr)):
+            return 0.0
         mean_pressure = max(0.0, float(map_value))
         if mean_pressure <= 0.0 or stroke_volume_ml <= 0.0 or hr <= 0.0:
             return 0.0
+        floor_p = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
+        ppf = max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
         pp, _ = self._steady_pp_and_shape(
-            mean_pressure, max(0.0, float(static_pressure)), stroke_volume_ml, hr, pulse_pressure_factor,
+            mean_pressure, floor_p, stroke_volume_ml, hr, ppf,
         )
         return pp
 
@@ -254,15 +310,48 @@ class ArterialWaveformRenderer:
         static_pressure: float = 0.0,
     ) -> tuple[float, float]:
         """Expected steady (systolic, diastolic) pressures (mmHg) matching _update_reference()."""
+        floor_p = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
+        if not (math.isfinite(map_value) and math.isfinite(stroke_volume_ml) and math.isfinite(hr)):
+            return floor_p, floor_p
         mean_pressure = max(0.0, float(map_value))
-        floor_p = max(0.0, float(static_pressure))
         if mean_pressure <= 0.0 or stroke_volume_ml <= 0.0 or hr <= 0.0:
             return floor_p, floor_p
+        ppf = max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
         pp, shape_mean = self._steady_pp_and_shape(
-            mean_pressure, floor_p, stroke_volume_ml, hr, pulse_pressure_factor,
+            mean_pressure, floor_p, stroke_volume_ml, hr, ppf,
         )
         diastolic = max(floor_p, mean_pressure - pp * shape_mean)
         return diastolic + pp, diastolic
+
+    def _update_reference_raw(
+        self,
+        mean_pressure: float,
+        stroke_volume_ml: float,
+        organized: bool,
+        rr_interval_s: float,
+        mean_rr_s: float,
+        measured_hr: float,
+        pulse_pressure_factor: float,
+        floor_p: float,
+    ) -> None:
+        if not organized or mean_pressure <= 0.0 or stroke_volume_ml <= 0.0:
+            self._mean_pressure = self._systolic = self._diastolic = self._reference_pp = 0.0
+            return
+
+        shape = self._build_shape(rr_interval_s, measured_hr)
+        compliance = self.compliance_at(max(mean_pressure, floor_p))
+        requested_pp = stroke_volume_ml * pulse_pressure_factor / compliance
+        pp_budget = max(0.0, mean_pressure - floor_p) + 0.05 * min(mean_pressure, floor_p)
+        self._reference_pp = min(requested_pp, pp_budget / shape.mean)
+        self._diastolic = max(floor_p, mean_pressure - self._reference_pp * shape.mean)
+        self._mean_pressure = self._diastolic + self._reference_pp * shape.mean
+        self._systolic = self._diastolic + self._reference_pp
+        self._next_shape = shape
+        self._reference_mean_rr_s = mean_rr_s
+        flow_ml_s = stroke_volume_ml / mean_rr_s
+        driving_p = max(0.0, mean_pressure - floor_p)
+        raw_tau = driving_p / flow_ml_s * compliance if flow_ml_s > 1e-6 and driving_p > 0.5 else NO_FLOW_TAU_S
+        self._runoff_tau_s = clamp(raw_tau, 0.25, 6.0)
 
     def _update_reference(
         self,
@@ -272,37 +361,26 @@ class ArterialWaveformRenderer:
         pulse_pressure_factor: float,
         static_pressure: float = 0.0,
     ) -> None:
-        mean_pressure = max(0.0, float(map_value))
-        if not sample.organized or mean_pressure <= 0.0 or stroke_volume_ml <= 0.0:
-            self._mean_pressure = self._systolic = self._diastolic = self._reference_pp = 0.0
-            return
+        self._update_reference_raw(
+            max(0.0, float(map_value)),
+            float(stroke_volume_ml),
+            sample.organized,
+            sample.rr_interval_s,
+            sample.mean_rr_s,
+            sample.measured_hr,
+            pulse_pressure_factor,
+            max(0.0, float(static_pressure)),
+        )
 
-        floor_p = max(0.0, float(static_pressure))
-        shape = self._build_shape(sample.rr_interval_s, sample.measured_hr)
-        compliance = self.compliance_at(max(mean_pressure, floor_p))
-        requested_pp = float(stroke_volume_ml) * pulse_pressure_factor / compliance
-        pp_budget = max(0.0, mean_pressure - floor_p) + 0.05 * min(mean_pressure, floor_p)
-        self._reference_pp = min(requested_pp, pp_budget / shape.mean)
-        self._diastolic = max(floor_p, mean_pressure - self._reference_pp * shape.mean)
-        self._mean_pressure = self._diastolic + self._reference_pp * shape.mean
-        self._systolic = self._diastolic + self._reference_pp
-        self._next_shape = shape
-        self._reference_mean_rr_s = sample.mean_rr_s
-        flow_ml_s = float(stroke_volume_ml) / sample.mean_rr_s
-        driving_p = max(0.0, mean_pressure - floor_p)
-        raw_tau = driving_p / flow_ml_s * compliance if flow_ml_s > 1e-6 and driving_p > 0.5 else NO_FLOW_TAU_S
-        self._runoff_tau_s = clamp(raw_tau, 0.25, 6.0)
-
-    def _start_beat(self, sample: CardiacCycleSample, static_pressure: float = 0.0) -> None:
+    def _start_beat_raw(self, rr_interval_s: float, stroke_fraction: float, floor_p: float) -> None:
         """Rise from the previous beat's end pressure by this beat's stroke volume,
         then run off for this beat's R-R with the Windkessel time constant."""
         self._shape = self._next_shape
-        self._beat_rr_s = sample.rr_interval_s
+        self._beat_rr_s = rr_interval_s
         if self._mean_pressure <= 0.0:
             self._pulse_pressure = self._foot_pressure = self._end_pressure = self._windkessel_offset = 0.0
             return
-        floor_p = max(0.0, float(static_pressure))
-        self._pulse_pressure = self._reference_pp * sample.stroke_fraction
+        self._pulse_pressure = self._reference_pp * stroke_fraction
         if self._recovering_from_no_flow:
             self._recovering_from_no_flow = False
             self._foot_pressure = self._pressure
@@ -312,12 +390,12 @@ class ArterialWaveformRenderer:
         else:
             self._foot_pressure = self._diastolic
             self._windkessel_offset = 0.0
-        self._windkessel_offset *= math.exp(-sample.rr_interval_s / self._runoff_tau_s)
+        self._windkessel_offset *= math.exp(-rr_interval_s / self._runoff_tau_s)
         if abs(self._windkessel_offset) < 1e-3:
             self._windkessel_offset = 0.0
         above_floor = max(0.0, self._diastolic - floor_p)
         runoff_exponent = clamp(
-            -(sample.rr_interval_s - self._reference_mean_rr_s) / self._runoff_tau_s,
+            -(rr_interval_s - self._reference_mean_rr_s) / self._runoff_tau_s,
             -20.0,
             1.5,
         )
@@ -328,12 +406,15 @@ class ArterialWaveformRenderer:
             + self._windkessel_offset,
         )
 
-    def _waveform_pressure(self, sample: CardiacCycleSample) -> float:
+    def _start_beat(self, sample: CardiacCycleSample, static_pressure: float = 0.0) -> None:
+        self._start_beat_raw(sample.rr_interval_s, sample.stroke_fraction, max(0.0, float(static_pressure)))
+
+    def _waveform_pressure_at(self, elapsed_s: float) -> float:
         delay_s = self.config.electromechanical_delay_s
         if self._beat_pending:
-            phase = (self._beat_rr_s - delay_s + sample.elapsed_s) / self._beat_rr_s
+            phase = (self._beat_rr_s - delay_s + elapsed_s) / self._beat_rr_s
         else:
-            phase = ((sample.elapsed_s - delay_s) / self._beat_rr_s) % 1.0
+            phase = ((elapsed_s - delay_s) / self._beat_rr_s) % 1.0
         if phase >= 1.0 - 1e-9:
             phase = 1.0 - 1e-9
         shape = self._shape
@@ -369,6 +450,9 @@ class ArterialWaveformRenderer:
             + (self._end_pressure - self._foot_pressure) * (1.0 - decay)
         )
         return p if p > 0.0 else 0.0
+
+    def _waveform_pressure(self, sample: CardiacCycleSample) -> float:
+        return self._waveform_pressure_at(sample.elapsed_s)
 
     def seed(
         self,
@@ -410,6 +494,65 @@ class ArterialWaveformRenderer:
             mean=float(self._mean_pressure),
         )
 
+    def step_raw(
+        self,
+        organized: bool,
+        beat_started: bool,
+        elapsed_s: float,
+        rr_interval_s: float,
+        mean_rr_s: float,
+        measured_hr: float,
+        stroke_fraction: float,
+        map_value: float,
+        stroke_volume_ml: float,
+        dt: float,
+        static_pressure: float,
+        pulse_pressure_factor: float,
+    ) -> tuple[float, float, float, float]:
+        """Fast scalar path with pre-validated inputs; returns (pressure, systolic, diastolic, mean)."""
+        if not organized or map_value <= 0.0 or stroke_volume_ml <= 0.0:
+            self._mean_pressure = self._systolic = self._diastolic = self._reference_pp = 0.0
+            self._pulse_pressure = self._foot_pressure = self._end_pressure = self._windkessel_offset = 0.0
+            self._beat_pending = False
+            self._recovering_from_no_flow = True
+            was_initialized = self._initialized
+            self._initialized = True
+            if not was_initialized and dt <= 0.0:
+                pressure = static_pressure
+            else:
+                decay = math.exp(-dt / NO_FLOW_TAU_S) if dt > 0.0 else 1.0
+                pressure = static_pressure + (self._pressure - static_pressure) * decay
+            if pressure < 0.0:
+                pressure = 0.0
+            self._pressure = pressure
+            return pressure, pressure, pressure, pressure
+
+        delay_s = self.config.electromechanical_delay_s
+        if not self._initialized or beat_started:
+            self._update_reference_raw(
+                map_value, stroke_volume_ml, True, rr_interval_s, mean_rr_s, measured_hr,
+                pulse_pressure_factor, static_pressure,
+            )
+            self._beat_pending = True
+        if self._beat_pending and (elapsed_s >= delay_s or not self._initialized):
+            self._start_beat_raw(rr_interval_s, stroke_fraction, static_pressure)
+            self._beat_pending = False
+        self._initialized = True
+
+        if self._recovering_from_no_flow:
+            decay = math.exp(-dt / NO_FLOW_TAU_S) if dt > 0.0 else 1.0
+            pressure = static_pressure + (self._pressure - static_pressure) * decay
+            if pressure < 0.0:
+                pressure = 0.0
+            if self._mean_pressure <= 0.0:
+                self._pressure = pressure
+                return pressure, pressure, pressure, pressure
+        else:
+            pressure = self._waveform_pressure_at(elapsed_s)
+
+        self._pressure = pressure
+        return pressure, self._systolic, self._diastolic, self._mean_pressure
+
     def step(
         self,
         sample: CardiacCycleSample,
@@ -421,39 +564,20 @@ class ArterialWaveformRenderer:
         pulse_pressure_factor: float = 1.0,
     ) -> ArterialPressureSample:
         """Render the beat; without pulsatile flow, pressure runs off to static_pressure over dt."""
-        if not sample.organized or map_value <= 0.0 or stroke_volume_ml <= 0.0:
-            self._update_reference(0.0, 0.0, sample, 1.0, static_pressure=static_pressure)
-            self._pulse_pressure = self._foot_pressure = self._end_pressure = self._windkessel_offset = 0.0
-            self._beat_pending = False
-            self._recovering_from_no_flow = True
-            self._initialized = True
-            decay = math.exp(-dt / NO_FLOW_TAU_S) if dt > 0.0 else 0.0
-            self._pressure = pressure = max(0.0, float(static_pressure + (self._pressure - static_pressure) * decay))
-            return ArterialPressureSample(pressure, pressure, pressure, pressure)
-
-        delay_s = self.config.electromechanical_delay_s
-        if not self._initialized or sample.beat_started:
-            self._update_reference(
-                map_value, stroke_volume_ml, sample, pulse_pressure_factor, static_pressure=static_pressure
-            )
-            self._beat_pending = True
-        # The drawn beat changes at its upstroke, after the electromechanical delay.
-        if self._beat_pending and (sample.elapsed_s >= delay_s or not self._initialized):
-            self._start_beat(sample, static_pressure=static_pressure)
-            self._beat_pending = False
-        self._initialized = True
-
-        if self._recovering_from_no_flow:
-            decay = math.exp(-dt / NO_FLOW_TAU_S) if dt > 0.0 else 1.0
-            pressure = max(0.0, static_pressure + (self._pressure - static_pressure) * decay)
-            if self._mean_pressure <= 0.0:
-                self._pressure = pressure = float(pressure)
-                return ArterialPressureSample(pressure, pressure, pressure, pressure)
-        else:
-            pressure = self._waveform_pressure(sample)
-
-        self._pressure = pressure
-        return ArterialPressureSample(pressure, self._systolic, self._diastolic, self._mean_pressure)
+        if not math.isfinite(dt) or dt < 0.0:
+            return ArterialPressureSample(self._pressure, self._systolic, self._diastolic, self._mean_pressure)
+        static_pressure = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
+        map_value = max(0.0, float(map_value)) if math.isfinite(map_value) else 0.0
+        stroke_volume_ml = max(0.0, float(stroke_volume_ml)) if math.isfinite(stroke_volume_ml) else 0.0
+        pulse_pressure_factor = (
+            max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
+        )
+        p, sbp, dbp, mean_p = self.step_raw(
+            sample.organized, sample.beat_started, sample.elapsed_s,
+            sample.rr_interval_s, sample.mean_rr_s, sample.measured_hr, sample.stroke_fraction,
+            map_value, stroke_volume_ml, dt, static_pressure, pulse_pressure_factor,
+        )
+        return ArterialPressureSample(p, sbp, dbp, mean_p)
 
     def step_compressions(self, sample: CardiacCycleSample, systolic: float, diastolic: float) -> ArterialPressureSample:
         """Render a compression pulse over the relaxation pressure between compressions."""
@@ -565,7 +689,8 @@ class ArterialLineMonitor:
         return coefficients
 
     def seed(self, sample: ArterialPressureSample) -> ArterialPressureSample:
-        raw_pressure = float(sample.pressure)
+        raw_p = float(sample.pressure)
+        raw_pressure = raw_p if math.isfinite(raw_p) else 0.0
         pressure = max(0.0, raw_pressure)
         self._pressure = raw_pressure
         self._velocity = 0.0
@@ -588,7 +713,8 @@ class ArterialLineMonitor:
             and math.isfinite(sample.diastolic)
             and sample.systolic - sample.diastolic >= MIN_PULSE_PRESSURE_MMHG
         )
-        mean = float(sample.mean)
+        raw_mean = float(sample.mean)
+        mean = raw_mean if math.isfinite(raw_mean) else pressure
         if pulsatile:
             self._latest_sbp = max(0.0, float(sample.systolic))
             self._latest_dbp = max(0.0, float(sample.diastolic))
@@ -706,28 +832,19 @@ class ArterialLineMonitor:
         self.advance(dt, cycle, sample)
         return self.reading
 
-    def advance(
+    def advance_raw(
         self,
         dt: float,
-        cycle: CardiacCycleSample,
-        sample: ArterialPressureSample,
-    ) -> None:
-        """Advance the filter and beat numerics without building a reading."""
-        if dt <= 0.0 or not math.isfinite(dt):
-            raise ValueError("arterial line dt must be finite and greater than zero")
-        if not self._initialized:
-            raise RuntimeError("arterial line must be seeded before stepping")
-
-        if (
-            dt == self._last_dt
-            and self.natural_frequency_hz == self._last_freq
-            and self.damping_ratio == self._last_damp
-        ):
-            a00, a01, b0, a10, a11, b1 = self._last_coeffs
-        else:
-            a00, a01, b0, a10, a11, b1 = self._coefficients(dt)
+        organized: bool,
+        beat_started: bool,
+        rr_interval_s: float,
+        sample_pressure: float,
+        coeffs: tuple[float, ...],
+    ) -> float:
+        """Advance filter and beat numerics using pre-fetched coefficients; return filtered pressure."""
+        a00, a01, b0, a10, a11, b1 = coeffs
         previous, velocity = self._pressure, self._velocity
-        sp = sample.pressure
+        sp = sample_pressure if math.isfinite(sample_pressure) else previous
         p_raw = a00 * previous + a01 * velocity + b0 * sp
         self._pressure = p_raw
         self._velocity = a10 * previous + a11 * velocity + b1 * sp
@@ -741,13 +858,13 @@ class ArterialLineMonitor:
             self._flush_slice()
         self._since_last_pulse_s += dt
 
-        if not cycle.organized:
+        if not organized:
             self._reset_beat(pressure)
             self._clear_pending()
             self._pulsatile_rr_s = 0.0
         else:
-            if cycle.beat_started:
-                self._complete_beat(cycle.rr_interval_s)
+            if beat_started:
+                self._complete_beat(rr_interval_s)
                 self._reset_beat(prev_p)
             self._beat_integral += step_integral
             self._beat_duration += dt
@@ -761,7 +878,7 @@ class ArterialLineMonitor:
                 self._upstroke_sbp = pressure
                 if upstroke >= MIN_PULSE_PRESSURE_MMHG:
                     self._since_last_pulse_s = 0.0
-                    self._pulsatile_rr_s = cycle.rr_interval_s
+                    self._pulsatile_rr_s = rr_interval_s
             elif (
                 self._latest_sbp != self._latest_sbp
                 and self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG
@@ -775,7 +892,7 @@ class ArterialLineMonitor:
                 self._latest_map = self._beat_integral / self._beat_duration
 
         pulsatile_rr = self._pulsatile_rr_s
-        if cycle.organized and pulsatile_rr > 0.0:
+        if organized and pulsatile_rr > 0.0:
             t_cand = pulsatile_rr + _PULSE_ALLOWANCE_S
             if t_cand < NO_PULSE_TIMEOUT_S:
                 timeout_s = NO_PULSE_TIMEOUT_S
@@ -801,6 +918,29 @@ class ArterialLineMonitor:
             self._latest_map = self._continuous_map(pressure)
 
         self._previous_pressure = pressure
+        return pressure
+
+    def advance(
+        self,
+        dt: float,
+        cycle: CardiacCycleSample,
+        sample: ArterialPressureSample,
+    ) -> None:
+        """Advance the filter and beat numerics without building a reading."""
+        if dt <= 0.0 or not math.isfinite(dt):
+            raise ValueError("arterial line dt must be finite and greater than zero")
+        if not self._initialized:
+            raise RuntimeError("arterial line must be seeded before stepping")
+
+        if (
+            dt == self._last_dt
+            and self.natural_frequency_hz == self._last_freq
+            and self.damping_ratio == self._last_damp
+        ):
+            coeffs = self._last_coeffs
+        else:
+            coeffs = self._coefficients(dt)
+        self.advance_raw(dt, cycle.organized, cycle.beat_started, cycle.rr_interval_s, sample.pressure, coeffs)
 
     @property
     def pressure(self) -> float:

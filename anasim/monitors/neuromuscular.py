@@ -62,10 +62,12 @@ class NeuromuscularMonitor:
 
     def establish_baseline(self, t1: float) -> None:
         """Record the reference response only before appreciable block."""
-        if t1 >= 0.95:
-            self.baseline = t1
+        if math.isfinite(t1) and 0.95 <= t1 <= 1.2:
+            self.baseline = float(t1)
 
     def set_mode(self, mode: str, time: float) -> None:
+        if not math.isfinite(time):
+            raise ValueError("time must be finite")
         if not isinstance(mode, str):
             raise ValueError("Choose TOF, single twitch, or PTC")
         mode = mode.strip().lower()
@@ -81,6 +83,8 @@ class NeuromuscularMonitor:
         self._next_start = max(time, self._last_start + self._min_repeat_s())
 
     def set_repeat(self, seconds: float, time: float) -> None:
+        if not math.isfinite(time):
+            raise ValueError("time must be finite")
         if isinstance(seconds, bool) or seconds not in (0, 10, 20, 30, 60):
             raise ValueError("Repeat must be off, 10, 20, 30, or 60 seconds")
         self.automatic = seconds != 0
@@ -89,6 +93,8 @@ class NeuromuscularMonitor:
             self._next_start = max(time, self._last_start + max(self.interval, self._min_repeat_s()))
 
     def measure(self, time: float) -> None:
+        if not math.isfinite(time):
+            raise ValueError("time must be finite")
         min_gap = self._min_repeat_s()
         if self._started is not None or time < self._last_start + min_gap:
             raise ValueError(f"Wait at least {min_gap:.0f} seconds between stimulations")

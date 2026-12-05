@@ -33,6 +33,7 @@ jobs:
         run: >-
           python scripts/build_web.py
           --source-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}"
+          --ga-measurement-id G-4K1309HJN0
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

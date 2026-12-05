@@ -77,10 +77,13 @@ def test_apnea_triggers_low_rr_alarm_after_delay(engine_factory, advance_time):
     apneic = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     apneic.give_drug_bolus("propofol", 200.0)
     apneic.give_drug_bolus("remi", 150.0)
+    while apneic.state.rr >= 5.0 and apneic.state.time < 60.0:
+        advance_time(apneic, 0.5, dt=0.5)
+    assert apneic.state.rr < 5.0 and "RR" not in apneic.state.alarms
     advance_time(apneic, 10.0, dt=0.5)
-    assert apneic.state.rr == 0.0 and "RR" not in apneic.state.alarms
-    advance_time(apneic, 12.0, dt=0.5)
-    assert apneic.state.alarms["RR"]["low"] is True
+    assert "RR" not in apneic.state.alarms
+    advance_time(apneic, 10.0, dt=0.5)
+    assert apneic.state.rr == 0.0 and apneic.state.alarms["RR"]["low"] is True
 
 
 @pytest.mark.parametrize(
@@ -124,7 +127,7 @@ def test_ppeak_alarm_cases(engine_factory, advance_time, case, expect_alarm):
         advance_time(engine, 15.0, dt=0.5)
 
     if expect_alarm:
-        assert engine.state.alarms.get("Ppeak", {}).get("high") is True
+        assert engine.state.alarms["Ppeak"]["high"] is True
     else:
         assert "Ppeak" not in engine.state.alarms
 
@@ -140,21 +143,21 @@ def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advanc
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.state.temp_c = 39.2
     engine.step(0.5)
-    assert engine.state.alarms.get("Temp", {}).get("high") is True
+    assert engine.state.alarms["Temp"]["high"] is True
 
     engine.state.temp_c = 34.5
     engine.step(0.5)
-    assert engine.state.alarms.get("Temp", {}).get("low") is True
+    assert engine.state.alarms["Temp"]["low"] is True
 
     engine.set_rhythm("VFIB")
     advance_time(engine, 60.0, dt=1.0)
-    assert engine.state.alarms.get("VFIB", {}).get("high") is True
+    assert engine.state.alarms["VFIB"]["high"] is True
     assert engine.state.st_depression_mv == 0.0
     assert engine.hemo.coronary.st_depression_mv > 0.1
 
     engine.set_rhythm("ASYSTOLE")
     engine.step(1.0)
-    assert engine.state.alarms.get("Asystole", {}).get("high") is True
+    assert engine.state.alarms["Asystole"]["high"] is True
     assert engine.state.st_depression_mv == 0.0
 
     # PEA Arrest alarm toggles on the exact step cardiac_arrest changes (no 1-step lag).
@@ -166,7 +169,7 @@ def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advanc
         assert ("Arrest" in pea.state.alarms) == pea.state.cardiac_arrest
         if pea.state.cardiac_arrest:
             break
-    assert pea.state.cardiac_arrest is True and pea.state.alarms.get("Arrest", {}).get("high") is True
+    assert pea.state.cardiac_arrest is True and pea.state.alarms["Arrest"]["high"] is True
 
 
 def test_vte_disconnect_room_air_fio2_and_mode_switch_alarms(engine_factory, advance_time):
@@ -174,10 +177,10 @@ def test_vte_disconnect_room_air_fio2_and_mode_switch_alarms(engine_factory, adv
     disc = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     disc.set_airway_mode("None")
     advance_time(disc, 1.0, dt=0.5)
-    assert not disc.state.alarms.get("FiO2", {}).get("low")
+    assert "FiO2" not in disc.state.alarms
     advance_time(disc, 11.0, dt=0.5)
-    assert disc.state.alarms.get("VTe", {}).get("low") is True
-    assert not disc.state.alarms.get("FiO2", {}).get("low")
+    assert disc.state.alarms["VTe"]["low"] is True
+    assert "FiO2" not in disc.state.alarms
 
     switched = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     switched.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=14.0, peep=5.0, ie="1:2")
@@ -198,29 +201,29 @@ def test_separate_pipeline_and_cylinder_supply_alarms(engine_factory):
     # Wall O2 failure with backup E-cylinder open clears O2Supply while keeping O2Pipeline active.
     engine.set_pipeline_connected("o2", False)
     engine.step(0.5)
-    assert engine.state.alarms.get("O2Supply", {}).get("low") is True
-    assert engine.state.alarms.get("O2Pipeline", {}).get("low") is True
+    assert engine.state.alarms["O2Supply"]["low"] is True
+    assert engine.state.alarms["O2Pipeline"]["low"] is True
     assert "O2Cylinder" not in engine.state.alarms
 
     engine.set_cylinder_valve("o2", True)
     engine.step(0.5)
     assert "O2Supply" not in engine.state.alarms
-    assert engine.state.alarms.get("O2Pipeline", {}).get("low") is True
+    assert engine.state.alarms["O2Pipeline"]["low"] is True
     assert "O2Cylinder" not in engine.state.alarms
 
     # Low open backup cylinder (< 500 psig) raises O2Cylinder without yet triggering O2Supply.
     engine.replace_cylinder("o2", 0.20)
     engine.step(0.5)
     assert engine.state.o2_cylinder_psig < 500.0
-    assert engine.state.alarms.get("O2Cylinder", {}).get("low") is True
+    assert engine.state.alarms["O2Cylinder"]["low"] is True
     assert "O2Supply" not in engine.state.alarms
 
     # Disconnecting Air and N2O pipelines raises their respective pipeline alarms.
     engine.set_pipeline_connected("air", False)
     engine.set_pipeline_connected("n2o", False)
     engine.step(0.5)
-    assert engine.state.alarms.get("AirPipeline", {}).get("low") is True
-    assert engine.state.alarms.get("N2OPipeline", {}).get("low") is True
+    assert engine.state.alarms["AirPipeline"]["low"] is True
+    assert engine.state.alarms["N2OPipeline"]["low"] is True
 
     # Reconnecting wall O2 clears O2Pipeline and O2Supply even after closing the backup cylinder.
     engine.set_cylinder_valve("o2", False)
@@ -230,9 +233,9 @@ def test_separate_pipeline_and_cylinder_supply_alarms(engine_factory):
     assert "O2Supply" not in engine.state.alarms
 
 
-def test_display_tenths_and_nibp_afib_bypass_silence(engine_factory):
+def test_display_tenths_and_nibp_afib_bypass_silence(engine_factory, advance_time):
     """display_tenths matches JS toFixed(1), and normotensive AFib or bypass_silence NIBP
-    failures avoid false MAP LOW alarms."""
+    failures avoid false MAP LOW alarms while hypotensive NIBP failures do alarm."""
     assert display_tenths(35.95) == 36.0
     assert display_tenths(36.05) == 36.1
     assert display_tenths(35.94) == 35.9
@@ -240,13 +243,56 @@ def test_display_tenths_and_nibp_afib_bypass_silence(engine_factory):
     # Normotensive AFib cuff retry failure does not raise false MAP LOW alarm.
     eng = engine_factory(config=SimulationConfig(mode="awake", arterial_line_enabled=False, rng_seed=1), start=True)
     eng.set_rhythm(RhythmType.AFIB)
-    eng.state.nibp_measurement_failed = True
-    eng.step(0.5)
+    eng.nibp.reset()
+    eng.nibp.measurement_failed = True
+    eng.nibp.failed_timestamp = eng.state.time
+    advance_time(eng, 15.0, dt=0.5)
+    assert eng.state.nibp_measurement_failed is True
     assert "MAP" not in eng.state.alarms
+
+    # Positive control: hypotensive NIBP failure without arterial line raises MAP LOW.
+    hypo = engine_factory(config=SimulationConfig(mode="awake", arterial_line_enabled=False, rng_seed=1), start=True)
+    hypo.hemo.add_volume(-2200.0)
+    hypo.nibp.reset()
+    hypo.nibp.measurement_failed = True
+    hypo.nibp.failed_timestamp = hypo.state.time
+    advance_time(hypo, 15.0, dt=0.5)
+    assert hypo.state.nibp_measurement_failed is True
+    assert hypo.state.alarms["MAP"]["low"] is True
 
     # Non-pulsatile CPB with bypass_alarm_mode=True and no arterial line does not false-alarm MAP LOW.
     cpb = engine_factory(config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, rng_seed=1), start=True)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, bypass_alarm_mode=True)
-    cpb.state.nibp_measurement_failed = True
-    cpb.step(0.5)
+    cpb.nibp.reset()
+    cpb.nibp.measurement_failed = True
+    cpb.nibp.failed_timestamp = cpb.state.time
+    advance_time(cpb, 15.0, dt=0.5)
+    assert cpb.state.nibp_measurement_failed is True
     assert "MAP" not in cpb.state.alarms
+
+
+def test_cpap_and_psv_zero_backup_keep_rr_alarm_active(engine_factory, advance_time):
+    """Apnea in CPAP or PSV with backup RR = 0 triggers the RR low alarm."""
+    for mode, rr, ps in (("CPAP", 12.0, 5.0), ("PSV", 0.0, 8.0)):
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
+        eng.give_drug_bolus("roc", 70.0)
+        eng.set_vent_settings(mode=mode, rr=rr, vt=0.5, peep=5.0, ie="1:2", p_support=ps)
+        advance_time(eng, 25.0, dt=0.5, monitors=True)
+        assert eng.state.alarms["RR"]["low"] is True
+
+
+def test_alarm_system_in_place_delay_mutation_takes_effect_immediately():
+    """Mutating AlarmSystem.delays in place invalidates cached rule delays immediately."""
+    from anasim.monitors.alarms import AlarmSystem
+
+    alarms = AlarmSystem(delays={"MAP": 30.0})
+    assert "MAP" not in alarms.update({"MAP": 50.0}, dt=5.0)
+    alarms.delays["MAP"] = 0.0
+    assert alarms.update({"MAP": 50.0}, dt=0.5)["MAP"]["low"] is True
+
+
+def test_zero_delay_startup_alarm_fires_at_t0(engine_factory):
+    """A patient starting hypotensive immediately activates the 0-delay MAP low alarm at t=0."""
+    cfg = SimulationConfig(mode="awake", dt=0.5, rng_seed=39)
+    hypo_init = engine_factory(config=cfg, start=False, baseline_map=50.0)
+    assert hypo_init.state.alarms["MAP"]["low"] is True

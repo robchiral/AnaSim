@@ -13,7 +13,11 @@ from anasim.core.action_log import (
     ACTION_VAPORIZER,
 )
 from anasim.core.monitors import display_int
-from anasim.core.projection import assisted_positive_pressure, sync_pk_state
+from anasim.core.projection import (
+    assisted_positive_pressure,
+    effective_mask_seal,
+    sync_pk_state,
+)
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -71,7 +75,8 @@ def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
         roc.state.c1 += ROCURONIUM_DOSE_MG_KG * engine.patient.weight / roc.v1
         for _ in range(minutes * 60):
             roc.step(1.0, 0.0)
-            tof.step_recovery(1.0, roc, mac_sevo, mac_n2o)
+            tof.step_volatile_equilibration(1.0, mac_sevo, mac_n2o)
+            tof.step_recovery(1.0, roc, tof.nmj_mac_sevo, tof.nmj_mac_n2o)
         sync_pk_state(engine)
     return prepare
 
@@ -144,6 +149,7 @@ def _nmb_valid_since(engine) -> float:
         elif (
             record.action in (ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, ACTION_TCI_TARGET)
             and record.label in ("roc", "succinylcholine")
+            and record.amount > 0.0
         ):
             valid_since = max(valid_since, record.time)
     if infusion_running(engine, "roc"):
@@ -252,7 +258,10 @@ OUTCOMES = (
                 on_action="extubation"),
     CaseOutcome("extubation", "Tube removed with spontaneous ventilation", _extubated_and_breathing,
                 "Establish adequate spontaneous breathing and wakefulness before completing emergence."),
-    stability_outcome("Continue respiratory and circulatory support during recovery."),
+    stability_outcome(
+        "Continue respiratory and circulatory support during recovery.",
+        when=lambda engine: engine.state.airway_mode != AirwayType.ETT,
+    ),
 )
 
 
@@ -338,7 +347,7 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
             ),
             check_requirements=require_all(
                 lambda engine: (
-                    engine.state.airway_mode == AirwayType.ETT,
+                    engine.state.airway_mode == AirwayType.ETT or _require_tube_removed(engine)[0],
                     "Keep the tracheal tube in place while assessing readiness",
                 ),
                 _require_extubation_readiness,
@@ -370,8 +379,10 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
                 require_map_at_least(),
                 require_oxygen_flow(5.0),
                 lambda engine: (
-                    engine.state.airway_mode == AirwayType.MASK,
-                    "Select Facemask for supplemental oxygen",
+                    engine.state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) > 0.1,
+                    "Improve facemask seal for supplemental oxygen"
+                    if engine.state.airway_mode == AirwayType.MASK
+                    else "Select Facemask for supplemental oxygen",
                 ),
             ),
             target_tab="Machine",

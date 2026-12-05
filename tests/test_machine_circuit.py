@@ -499,9 +499,10 @@ def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_ga
     assert strict.state.mv > 4.0
 
 
-def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_drive_gas(engine_factory, advance_time):
+@pytest.mark.invariant
+def test_gas_supply_failsafe_cutoff_pipeline_restore_and_switchover_dt_invariance():
     """cylinder_minutes_remaining hits 0 at failsafe cutoff, set_pipeline(True) restores 50 psig,
-    PSV/SIMV spontaneous breaths consume drive gas, and zero-VT obstructed VCV draws compression gas."""
+    O2 flush degrades smoothly below 25 psig, and pipeline-to-cylinder switchover is dt-invariant."""
     from anasim.machine.gas_supply import (
         FAILSAFE_CUTOFF_PSIG,
         O2_CYLINDER_CAPACITY_L,
@@ -532,7 +533,39 @@ def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_driv
     _, deliv_flush, _, _ = gs_flush.step(0.5, o2_fgf=0.0, o2_flush=45.0, air_fgf=0.0, n2o_fgf=0.0)
     assert 5.0 < deliv_flush < 45.0
 
-    # Zero-VT obstructed VCV uses compression-only drive gas rather than falling back to set VT.
+    # Below 25 psig drive-gas pressure, pneumatic ventilator drive cuts off.
+    gs_low = GasSupplySystem()
+    gs_low.o2.set_pipeline_pressure(20.0)
+    gs_low.set_drive_gas_mode("o2_only")
+    assert gs_low.vent_drive_available is False
+
+    # Cylinder sitting at failsafe cutoff still bleeds under ventilator drive demand (no perpetual latch),
+    # and pipeline-to-cylinder switchover is dt-invariant across dt = 0.5 s vs 20.0 s.
+    gs_cut = GasSupplySystem()
+    gs_cut.o2.set_pipeline(False)
+    gs_cut.o2.set_cylinder_valve(True)
+    gs_cut.o2.cylinder_volume_l = O2_CYLINDER_CAPACITY_L * (FAILSAFE_CUTOFF_PSIG / O2_CYLINDER_FULL_PSIG) + 1e-4
+    gs_cut.step(1.0, o2_fgf=0.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
+    assert gs_cut.o2.cylinder_pressure_psig < FAILSAFE_CUTOFF_PSIG
+
+    vols = []
+    for dt in (0.5, 20.0):
+        g = GasSupplySystem()
+        g.o2.set_pipeline(True, pressure_psig=42.0)
+        g.o2.set_cylinder_valve(True)
+        g.o2.cylinder_volume_l = O2_CYLINDER_CAPACITY_L * (44.0 / O2_CYLINDER_FULL_PSIG)
+        for _ in range(round(20.0 / dt)):
+            g.step(dt, o2_fgf=6.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0)
+        vols.append(g.o2.cylinder_volume_l)
+    assert vols[0] == pytest.approx(vols[1], abs=1e-3)
+
+
+def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(engine_factory, advance_time):
+    """Zero-VT obstructed VCV draws compression-only drive gas, PSV/SIMV spontaneous breaths consume
+    drive gas, and paused set_fgf updates projected drive demand immediately."""
+    from anasim.machine.gas_supply import GasSupplySystem
+
+    gs = GasSupplySystem()
     dg_zero = gs.ventilator_drive_gas_demand_l_min(
         vent_is_on=True, mode="VCV", rr=12.0, vt_l=0.5, ie_ratio=0.5, t_insp=1.0,
         pip_cmh2o=40.0, fgf_l_min=1.0, mv_supported_l_min=0.0,
@@ -543,13 +576,12 @@ def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_driv
     )
     assert 0.2 < dg_zero < dg_full * 0.45
 
-    # PSV (set RR = 0) and SIMV draw ventilator drive gas during spontaneous breaths.
     psv = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     psv.set_airway_mode("ETT")
     psv.set_ventilator_drive_gas("o2")
     psv.set_vent_settings(rr=0, vt=0.5, peep=5.0, ie="1:2", mode="PSV")
     psv.set_vent_power(True)
-    advance_time(psv, 20.0, dt=0.5)
+    advance_time(psv, 20.0, dt=0.5, monitors=False)
     assert psv.circuit.gas_supply.last_drive_gas_l_min > 1.0
 
     simv = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
@@ -557,14 +589,9 @@ def test_gas_supply_cutoff_minutes_pipeline_restore_and_psv_simv_obstructed_driv
     simv.set_ventilator_drive_gas("o2")
     simv.set_vent_settings(rr=6, vt=0.5, peep=5.0, ie="1:2", mode="SIMV-VC")
     simv.set_vent_power(True)
-    advance_time(simv, 20.0, dt=0.5)
+    advance_time(simv, 20.0, dt=0.5, monitors=False)
     assert simv.circuit.gas_supply.last_drive_gas_l_min > 1.5
 
-    # Below 25 psig drive-gas pressure, pneumatic ventilator drive cuts off and paused set_fgf updates drive demand.
-    gs_low = GasSupplySystem()
-    gs_low.o2.set_pipeline_pressure(20.0)
-    gs_low.set_drive_gas_mode("o2_only")
-    assert gs_low.vent_drive_available is False
     paused_fgf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=False)
     paused_fgf.set_fgf(2.0, 0.0, 0.0)
     d_hi = paused_fgf.state.vent_drive_gas_l_min

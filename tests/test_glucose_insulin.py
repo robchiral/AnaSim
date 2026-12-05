@@ -92,53 +92,84 @@ def test_resting_glucose_and_electrolytes_stay_drift_free(engine_factory, kwargs
 
 
 @pytest.mark.clinical
-def test_insulin_potassium_shift_preserved_in_uremia_and_additive_with_epinephrine(engine_factory):
+def test_insulin_potassium_shift_preserved_in_uremia_and_additive_with_epinephrine():
     """Alvestrand 1984 / Allon and Copkney 1990: insulin lowers K+ equally in uremia despite
     blunted glucose uptake, and is additive with beta-2 adrenergic stimulation (modeled here with IV epinephrine)."""
-    healthy = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0))
-    esrd = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), renal_function=0.05)
-    combo = copy.deepcopy(esrd)
+    from anasim.patient.pk_models import EpinephrinePK
+    from anasim.physiology.fluid_balance import FluidBalance
+    from anasim.physiology.glucose import GlucoseModel
 
-    # Clamp at 1 mU/kg/min (4.2 U/hr) for 90 min while holding euglycemia.
-    for eng in (healthy, esrd, combo):
-        eng.set_drug_rate("insulin", 4.2)
-    combo.set_drug_rate("epi", 3.0)
+    def _run_clamp(renal_fn: float, *, epi_ug_min: float = 0.0) -> tuple[float, float]:
+        p = Patient(weight=70.0, height=170.0, sex="male", renal_function=renal_fn)
+        fb = FluidBalance(p.weight, 4900.0, 1984.5)
+        ins_pk = InsulinPK(p)
+        epi_pk = EpinephrinePK(p)
+        gm = GlucoseModel(
+            lean_mass_kg=fb.lean_mass_kg,
+            ecf_l=fb.ecf_l,
+            fluids=fb,
+            renal_function=p.renal_function,
+            renal_clearance_factor=p.renal_clearance_factor,
+            hepatic_function=p.hepatic_function,
+            insulin_v1_l=ins_pk.v1_base,
+        )
+        ins_rate_mu_s = 4.2 * 1000.0 / 3600.0
+        epi_rate_ug_s = epi_ug_min / 60.0
+        for _ in range(90 * 6):
+            fb.glucose_mmol = (90.0 / MG_DL_PER_MMOL_L) * fb.ecf_l
+            ins_pk.step(10.0, ins_rate_mu_s)
+            if epi_rate_ug_s > 0.0:
+                epi_pk.step(10.0, epi_rate_ug_s)
+            gs = gm.step(
+                10.0,
+                fluids=fb,
+                exo_insulin_cp=ins_pk.state.c1,
+                exo_epinephrine_ng_ml=epi_pk.state.ce,
+            )
+            fb.step(
+                10.0,
+                ph=7.40,
+                paco2=40.0,
+                resting_paco2=40.0,
+                renal_function=p.renal_function,
+                renal_clearance_factor=p.renal_clearance_factor,
+                renal_perfusion=1.0,
+                hepatic_function=p.hepatic_function,
+                oxygen_supply=1.0,
+                epinephrine=epi_pk.state.ce,
+                insulin_k_uptake=gs.insulin_k_uptake,
+            )
+        return fb.arterial_potassium - 4.0, gm.state.rd_mg_kg_min
 
-    for _ in range(90 * 30):
-        for eng in (healthy, esrd, combo):
-            eng.hemo.fluids.glucose_mmol = (90.0 / MG_DL_PER_MMOL_L) * eng.hemo.fluids.ecf_l
-            step_simulation(eng, 2.0, update_monitors=False)
-            eng.state.time += 2.0
-
-    dk_healthy = healthy.state.potassium - 4.0
-    dk_esrd = esrd.state.potassium - 4.0
-    dk_combo = combo.state.potassium - 4.0
+    dk_healthy, rd_healthy = _run_clamp(1.0)
+    dk_esrd, rd_esrd = _run_clamp(0.05)
+    dk_combo, _ = _run_clamp(0.05, epi_ug_min=3.0)
     # Potassium uptake is preserved in uremia despite impaired glucose disposal (Alvestrand 1984).
     assert dk_healthy <= -0.75
     assert dk_esrd <= -0.75
     assert abs(dk_esrd - dk_healthy) < 0.30
-    assert esrd.glucose.state.rd_mg_kg_min < healthy.glucose.state.rd_mg_kg_min * 0.78
+    assert rd_esrd < rd_healthy * 0.78
     # Beta-2 agonist adds to insulin K+ lowering (albuterol in Allon and Copkney 1990; IV epinephrine here).
     assert dk_combo < dk_esrd - 0.15
 
 
 @pytest.mark.clinical
-def test_dextrose_fluids_osmotic_sodium_shift_and_d5w_free_water_redistribution(engine_factory):
-    """Hillier 1999 osmotic Na+ shift and Sjöstrand 2001 D5W ICF shift & diuresis vs balanced crystalloid (LR)."""
-    d5w = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0))
+def test_dextrose_fluids_osmotic_sodium_shift_and_d5w_free_water_redistribution(engine_factory, advance_time):
+    """Hillier 1999 osmotic Na+ shift and Sjöstrand 2001 D5W ICF shift and diuresis vs balanced crystalloid (LR)."""
+    d5w = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True)
     lr = copy.deepcopy(d5w)
     icf_d5w_0 = d5w.hemo.fluids.icf_l
     icf_lr_0 = lr.hemo.fluids.icf_l
     d5w._queue_infusion(1000.0, 1000.0 / 45.0, hematocrit=0.0, label="d5w")
     lr._queue_infusion(1000.0, 1000.0 / 45.0, hematocrit=0.0, label="crystalloid")
 
-    _fast_advance(d5w, 45.0 * 60.0, dt=2.0)
-    _fast_advance(lr, 45.0 * 60.0, dt=2.0)
+    advance_time(d5w, 45.0 * 60.0, dt=10.0, monitors=False)
+    advance_time(lr, 45.0 * 60.0, dt=10.0, monitors=False)
     assert d5w.state.glucose > 220.0
     assert d5w.state.sodium < lr.state.sodium - 4.0
 
-    _fast_advance(d5w, 75.0 * 60.0, dt=2.0)
-    _fast_advance(lr, 75.0 * 60.0, dt=2.0)
+    advance_time(d5w, 75.0 * 60.0, dt=10.0, monitors=False)
+    advance_time(lr, 75.0 * 60.0, dt=10.0, monitors=False)
     # Glucose enters cells, pulling free water into ICF and yielding more urine than LR.
     assert (d5w.hemo.fluids.icf_l - icf_d5w_0) > (lr.hemo.fluids.icf_l - icf_lr_0) + 0.35
     assert d5w.state.urine_out_ml > lr.state.urine_out_ml * 1.3
@@ -214,8 +245,8 @@ def test_surgery_impairs_egp_suppression_schricker_2004(engine_factory, advance_
     )
     for eng in (awake, surg):
         eng._queue_infusion(168.0, 1.4, hematocrit=0.0, label="d10w")
-    advance_time(awake, 7200.0, dt=5.0, monitors=False)
-    advance_time(surg, 7200.0, dt=5.0, monitors=False)
+    advance_time(awake, 7200.0, dt=10.0, monitors=False)
+    advance_time(surg, 7200.0, dt=10.0, monitors=False)
     assert surg.state.glucose > awake.state.glucose + 30.0
     assert surg.glucose.state.egp_mg_kg_min > awake.glucose.state.egp_mg_kg_min + 0.4
 
@@ -226,7 +257,7 @@ def test_sepsis_causes_stress_hyperglycemia_revelly_2005(engine_factory, advance
     septic = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     egp0 = septic.glucose.state.egp_mg_kg_min
     septic.start_sepsis()
-    advance_time(septic, 5400.0, dt=5.0, monitors=False)
+    advance_time(septic, 5400.0, dt=10.0, monitors=False)
     assert septic.state.glucose > 120.0
     assert septic.state.insulin_mu_l > 20.0
     assert septic.glucose.state.egp_mg_kg_min > egp0 * 1.25
@@ -240,12 +271,13 @@ def test_hypothermic_cpb_suppresses_and_rewarming_rebounds_insulin_lehot_1992(en
     )
     cpb.give_drug_bolus("heparin", 21000.0)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, water_target_c=25.5, prime_volume_ml=1400.0)
-    advance_time(cpb, 2700.0, dt=5.0, monitors=False)
+    cpb.set_vent_power(False)
+    advance_time(cpb, 2700.0, dt=10.0, monitors=False)
     cold_ins = cpb.state.insulin_mu_l
     cold_bg = cpb.state.glucose
     assert cold_ins < 9.5
     cpb.set_ecmo_heater_cooler(True, 37.5)
-    advance_time(cpb, 2700.0, dt=5.0, monitors=False)
+    advance_time(cpb, 2700.0, dt=10.0, monitors=False)
     assert cpb.state.insulin_mu_l > cold_ins * 2.0
     assert cpb.state.glucose > cold_bg + 15.0
 
@@ -255,12 +287,12 @@ def test_epinephrine_raises_blood_glucose_clutter_1980(engine_factory, advance_t
     """Clutter 1980 / Marker 1998: epinephrine infusion raises blood glucose."""
     epi_eng = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     epi_eng.set_drug_rate("epi", 2.5)
-    advance_time(epi_eng, 3600.0, dt=5.0, monitors=False)
+    advance_time(epi_eng, 3600.0, dt=10.0, monitors=False)
     assert epi_eng.state.glucose > 115.0
 
 
 @pytest.mark.clinical
-def test_t2d_impairs_insulin_glucose_disposal_kolterman_1981(engine_factory):
+def test_t2d_impairs_insulin_glucose_disposal_kolterman_1981(engine_factory, advance_time):
     """Kolterman 1981: T2D reduces insulin-stimulated glucose disposal."""
     t2d = engine_factory(
         config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True, type2_diabetes=True
@@ -268,11 +300,11 @@ def test_t2d_impairs_insulin_glucose_disposal_kolterman_1981(engine_factory):
     ctrl = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     t2d.set_drug_rate("insulin", 4.2)
     ctrl.set_drug_rate("insulin", 4.2)
-    for _ in range(90 * 12):
+    for _ in range(90 * 6):
         t2d.hemo.fluids.glucose_mmol = (150.0 / MG_DL_PER_MMOL_L) * t2d.hemo.fluids.ecf_l
         ctrl.hemo.fluids.glucose_mmol = (90.0 / MG_DL_PER_MMOL_L) * ctrl.hemo.fluids.ecf_l
-        step_simulation(t2d, 5.0, update_monitors=False)
-        step_simulation(ctrl, 5.0, update_monitors=False)
+        advance_time(t2d, 10.0, dt=10.0, monitors=False)
+        advance_time(ctrl, 10.0, dt=10.0, monitors=False)
     assert t2d.glucose.state.rd_mg_kg_min < ctrl.glucose.state.rd_mg_kg_min * 0.78
 
 
@@ -522,3 +554,36 @@ def test_glucose_shock_stress_gates_on_brainstem_viability(engine_factory):
         e.hemo.add_volume(-1600.0)
         _fast_advance(e, 180.0, dt=1.0)
     assert intact.glucose.state.egp_mg_kg_min > bd.glucose.state.egp_mg_kg_min + 0.5
+
+
+@pytest.mark.clinical
+def test_late_pregnancy_insulin_resistance(engine_factory):
+    """Catalano 1991/1992: late gestation reduces insulin-mediated glucose disposal
+    (-56% GIR/FFM at 34-36 wk, modeled as -55% at term)."""
+    nonpreg = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=40, maintenance_fluid_ml_hr=0.0),
+        start=True, sex="female", age=30, weight=65.0, height=165.0, baseline_glucose=180.0,
+    )
+    preg = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=40, maintenance_fluid_ml_hr=0.0),
+        start=True, sex="female", age=30, weight=65.0, height=165.0,
+        gestational_age_weeks=38.0, baseline_glucose=180.0,
+    )
+    for eng in (nonpreg, preg):
+        eng.set_drug_rate("insulin", 6.0)
+        _fast_advance(eng, 1800.0, dt=10.0)
+    assert preg.state.glucose > nonpreg.state.glucose + 10.0
+
+
+def test_dextrose_fluid_label_specificity(engine_factory):
+    """Dextrose fluids (D5W) add substantial exogenous glucose mass while saline adds none."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=40, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    g_before = eng.hemo.fluids.glucose_mmol
+    eng.hemo.add_volume(500.0, label="d5w")
+    g_after_d5w = eng.hemo.fluids.glucose_mmol
+    assert g_after_d5w > g_before + 100.0
+    eng.hemo.add_volume(500.0, label="saline")
+    assert eng.hemo.fluids.glucose_mmol == pytest.approx(g_after_d5w, abs=1e-9)

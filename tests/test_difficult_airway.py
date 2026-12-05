@@ -33,7 +33,7 @@ def _induce_paralyzed_mask(engine_factory, advance_time, **patient_overrides):
 
 @pytest.mark.clinical
 def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation(engine_factory, advance_time):
-    """Anterior difficult DL fails direct laryngoscopy, improves mask seal with OPA/2-hand (Joffe 2010),
+    """Anterior difficult DL fails direct laryngoscopy, improves mask ventilation with OPA/2-hand (patency in Joffe 2010; seal gain calibrated in AnaSim),
     succeeds with VL+bougie, and escalates airway edema on repeated failed attempts (ASA 2022; calibrated from Mort 2004b)."""
     engine = _induce_paralyzed_mask(engine_factory, advance_time)
     engine.set_mask_seal(0.65)

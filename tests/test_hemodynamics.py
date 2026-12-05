@@ -11,7 +11,12 @@ from anasim.core.state import SimulationConfig
 from anasim.monitors.arterial import ArterialWaveformRenderer
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.patient.patient import Patient
-from anasim.patient.pk_models import AmiodaronePK, NorepinephrinePK, PropofolPKEleveld
+from anasim.patient.pk_models import (
+    AmiodaronePK,
+    NorepinephrinePK,
+    PhenylephrinePK,
+    PropofolPKEleveld,
+)
 from anasim.physiology.disturbances import Disturbances
 from anasim.physiology.hemo_config import HemodynamicConfig
 from anasim.physiology.hemodynamics import HemodynamicModel
@@ -57,6 +62,7 @@ def _intubation_peaks(age: float, propofol: float = 3.4, sevo: float = 0.0) -> t
     return hr_rise, map_rise
 
 
+@pytest.mark.clinical
 def test_age_blunts_intubation_tachycardia_with_a_retained_pressor_response():
     """Bullington 1989: less tachycardia with age, with a retained BP response.
 
@@ -67,6 +73,7 @@ def test_age_blunts_intubation_tachycardia_with_a_retained_pressor_response():
     assert younger[1] > 0.0 and older[1] > 0.0
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("age,propofol,sevo,hr_peak,map_peak", [
     (39, 3.4, 0.0, 36.0, 35.0),
     (28, 0.0, 1.0, 38.0, 40.0),
@@ -98,6 +105,7 @@ def test_urine_output_tapers_with_pressure_and_preserves_fluid_balance(renal_fun
     assert rates[3] == rates[4] == pytest.approx(0.5 * renal_function)
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_crystalloid_distribution_pressure_age_and_component_conservation():
     """Hahn 2017: Ringer's distributes over time; low MAP and age slow urine.
@@ -170,13 +178,18 @@ def test_transfusion_preserves_donor_cells_and_hemoglobin(
 def test_sjoen_remifentanil_doses_give_the_same_induction_fall():
     """Sjøen 2024: remifentanil doses giving peak effect-site concentrations of 2,
     4, and 8 ng/mL with propofol 1.8 mg/kg lowered invasive SAP 30-32% (SD 6-7%),
-    with no dose effect. These research inductions fall further than routine
-    practice (test_clinical_scenarios.py), so they bound the model within 2 SD.
+    with no dose effect and no paradoxical SVR elevation across opioid doses.
+    These research inductions fall further than routine practice
+    (test_clinical_scenarios.py), so they bound the model within 2 SD.
     """
-    falls = [replay_sjoen(arm, dt=1.0)["sap"] for arm in SJOEN_ARMS]
+    results = [replay_sjoen(arm, dt=1.0) for arm in SJOEN_ARMS]
+    falls = [res["sap"] for res in results]
+    svr_falls = [res["svr"] for res in results]
     for fall, arm in zip(falls, SJOEN_ARMS, strict=True):
         assert fall == pytest.approx(arm.sap_change, abs=2 * 6.6)
     assert abs(falls[2] - falls[0]) < 6.0
+    assert all(svr_fall < -2.0 for svr_fall in svr_falls)
+    assert abs(svr_falls[2] - svr_falls[0]) < 2.0
 
 
 @pytest.mark.clinical
@@ -384,6 +397,7 @@ def test_pressors_raise_svr_without_beta_effects():
     assert vaso.hr <= base.hr + 5.0
 
 
+@pytest.mark.clinical
 def test_propofol_changes_venous_pressure_and_resistance_without_losing_blood():
     """de Wit 2016, Table 1: relative MSFP and Rvr at Cp 3 and 6.5 mcg/mL."""
     observations = []
@@ -401,18 +415,27 @@ def test_propofol_changes_venous_pressure_and_resistance_without_losing_blood():
     assert high[1] / low[1] == pytest.approx(2.6 / 3.7, rel=0.01)
 
 
+@pytest.mark.clinical
 def test_phenylephrine_output_response_depends_on_preload():
-    """Rebet 2016: CO falls at normal preload and is preserved at low preload."""
+    """Rebet 2016: 1.4 mcg/kg (99 mcg) phenylephrine lowers CO at normal preload
+    and preserves it at low preload."""
     responses = []
     for deficit in (0.0, 0.15):
-        model = HemodynamicModel(Patient(age=64), replace(HemodynamicConfig(), vol_clearance=0.0))
+        patient = Patient(age=64, weight=71, height=170, sex="male")
+        model = HemodynamicModel(patient, replace(HemodynamicConfig(), vol_clearance=0.0))
         model.initialize_steady_state(3.5, 3.6, 0.0)
         model.add_volume(-deficit * model.blood_volume)
         volume, hemoglobin = model.blood_volume, model.hb_mass
         for _ in range(600):
             before = model.step(1.0, 3.5, 3.6, 0.0, -2.0, 40.0, 95.0)
-        for _ in range(60):
-            after = model.step(1.0, 3.5, 3.6, 0.0, -2.0, 40.0, 95.0, ce_phenyl=4.0)
+        pk = PhenylephrinePK(patient)
+        pk.state.c1 += 99.0 / pk.v1
+        after = before
+        for _ in range(120):
+            pk.step(1.0, 0.0)
+            st = model.step(1.0, 3.5, 3.6, 0.0, -2.0, 40.0, 95.0, ce_phenyl=pk.state.ce)
+            if st.map > after.map:
+                after = st
         assert after.map > before.map + 10.0
         assert after.mcfp > before.mcfp
         assert after.hr < before.hr
@@ -524,6 +547,7 @@ def test_thoracic_pressure_tracks_breathing_effort_and_applied_cpap(awake_engine
     assert engine.state.pit > engine.hemo.config.pit_0 + 1.8
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize(("drug", "min_co_ratio"), [("ce_dobu", 1.1), ("ce_mil", 1.05)])
 def test_inodilators_raise_output_and_lower_svr(drug, min_co_ratio):
     """Magnani 1977 (dobutamine); Baim 1983 (milrinone)."""
@@ -543,6 +567,7 @@ def test_dobutamine_inotropy_raises_sv_without_altering_sv_star():
     assert state.sv_star == pytest.approx(base.sv_star, rel=0.001)
 
 
+@pytest.mark.clinical
 def test_hypoxia_and_peep_raise_pvr():
     """Carlsson 1985 (hypoxic vasoconstriction); Koganov 1997 (PEEP)."""
     for pao2, peep in ((50, 5.0), (95, 15.0)):
@@ -568,6 +593,7 @@ def test_pulmonary_transit_delays_lv_inflow(patient):
         assert state.lv_inflow == pytest.approx(expected)
 
 
+@pytest.mark.clinical
 def test_acute_amiodarone_hemodynamics_follow_rate_and_lv_function(patient_factory):
     """Munoz 1988 and Kosinski 1984: rapid IV boluses briefly lower pressure
     with reflex HR support and maintained output, HR and output fall modestly by
@@ -686,6 +712,7 @@ class TestSepsis:
             model.step(10.0, 0, 0, 0, -2, 40, 95)
         assert model.blood_volume < base_volume - 120.0
 
+    @pytest.mark.clinical
     def test_sepsis_blunts_norepinephrine_vasoconstriction(self):
         """Compare SVR rather than MAP, which also includes reflex HR (Bellissant and Annane 2000)."""
 
@@ -777,37 +804,38 @@ class TestReflexesAndHypoxia:
     def test_arrhythmia_bradycardia_and_arrest_baroreflex_bounds(self, engine_factory, advance_time):
         """Ectopic tachyarrhythmias, sinus bradycardia, VFIB arrest, and hypothermia keep
         baroreflex vascular/rate channels bounded without ectopic inversion."""
+        base_awake = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+        base_awake.set_airway_mode("Mask")
+        base_awake.set_fgf(8.0, 0.0)
+        advance_time(base_awake, 30, monitors=False)
+        sinus_co = base_awake.state.co
         for rhythm in ("AFIB", "SVT", "VTACH"):
-            e = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-            e.set_airway_mode("Mask")
-            e.set_fgf(8.0, 0.0)
-            advance_time(e, 30)
-            sinus_co = e.state.co
+            e = copy.deepcopy(base_awake)
             e.set_rhythm(rhythm)
-            advance_time(e, 5)
+            advance_time(e, 5, monitors=False)
             assert e.state.co < sinus_co
             assert e.hemo._unstim_rate == 0.0 and e.hemo._unstim_rate_unloaded == 0.0
 
         brady = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
         brady.set_rhythm("SINUS_BRADY")
-        advance_time(brady, 60)
+        advance_time(brady, 60, monitors=False)
         brady.give_drug_bolus("phenyl", 100.0)
         for _ in range(60):
-            brady.step(1.0)
+            advance_time(brady, 1.0, dt=1.0, monitors=False)
             assert brady.hemo.smoothed_baro_vasc == 0.0
         brady.give_drug_bolus("atropine", 0.5)
-        advance_time(brady, 180)
+        advance_time(brady, 180, monitors=False)
         assert brady.state.hr < brady.hemo.base_hr
         assert brady.hemo._unstim_rate == 0.0 and brady.hemo._unstim_rate_unloaded == 0.0
 
         arrest = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
         arrest.set_rhythm("VFIB")
-        advance_time(arrest, 120)
+        advance_time(arrest, 120, monitors=False)
         arrest.set_chest_compressions(True)
         arrest.give_drug_bolus("atropine", 1.0)
         arrest.give_drug_bolus("epi", 2000.0)
         for _ in range(120):
-            arrest.step(1.0)
+            advance_time(arrest, 1.0, dt=1.0, monitors=False)
             assert arrest.hemo.smoothed_baro_vasc == 0.0
             assert arrest.hemo._unstim_rate == 0.0 and arrest.hemo._unstim_rate_unloaded == 0.0
 
@@ -815,7 +843,7 @@ class TestReflexesAndHypoxia:
         afib_shock = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
         afib_shock.set_rhythm("AFIB")
         afib_shock.hemo.add_volume(-1500.0)
-        advance_time(afib_shock, 60.0, dt=1.0)
+        advance_time(afib_shock, 60.0, dt=1.0, monitors=False)
         assert afib_shock.hemo.smoothed_baro_vasc >= 0.0
 
         # Hypertensive AFib above the 110 bpm RVR floor does not engage ectopic baro_vasc.
@@ -823,7 +851,8 @@ class TestReflexesAndHypoxia:
         afib_htn.rhythm_type = RhythmType.AFIB
         afib_htn.smoothed_epi_hr = 35.0
         for _ in range(5):
-            afib_htn.step(1.0, 0, 0, 0, -2, 40, 95, ce_epi=3.0, ce_phenyl=60.0)
+            afib_htn.step(1.0, 0, 0, 0, -2, 40, 95, ce_epi=3.0, ce_phenyl=25.0)
+        assert afib_htn.state.map > 105.0
         assert afib_htn.state.hr > 115.0
         assert afib_htn.smoothed_baro_vasc == 0.0
 
@@ -912,10 +941,9 @@ def test_beta_blockade_suppresses_shock_contractility_compensation(engine_factor
     blocked = copy.deepcopy(unblocked)
     blocked.give_drug_bolus("esmolol", 150.0)
     blocked.set_drug_rate("esmolol", 300.0)
-    blocked.hemo.myocardial_hypoxia = 0.9
     for model in (unblocked, blocked):
         model.hemo.add_volume(-1500.0)
-        advance_time(model, 180.0, dt=1.0)
+        advance_time(model, 180.0, dt=1.0, monitors=False)
     assert blocked.hemo.sv_tone < unblocked.hemo.sv_tone
 
 
@@ -1303,7 +1331,7 @@ def test_brain_death_abolishes_vasopressin_reflex_and_atropine_tone(engine_facto
 
 def test_last_pea_halts_tone_windup_and_sync_unstim_rate_includes_disturbances(engine_factory, advance_time):
     """LAST PEA without CPR halts slow tone windup (no +50 mmHg overshoot after ROSC),
-    and paused sync_unstim_rate accounts for crisis_hr and dist_hr."""
+    and paused sync_unstim_rate accounts for dist_hr."""
     pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
     advance_time(pea, 10.0, dt=0.5, monitors=False)
     base_map = pea.state.map
@@ -1363,3 +1391,337 @@ def test_su_2023_propofol_remifentanil_steady_map():
     assert _steady_map(35.0, 1.5, 4.0) < m_alone[1] - 3.0
     assert _steady_map(35.0, 3.5, 4.0) < m_alone[2] - 2.0
     assert _steady_map(60.0, 3.5, 2.0) < _steady_map(22.0, 3.5, 2.0)
+
+
+@pytest.mark.clinical
+def test_bolliger_2011_lone_remifentanil_preserves_map_and_hr(engine_factory, advance_time):
+    """Bolliger 2011: lone remifentanil Ce 2.0 ng/mL leaves MAP and HR near awake baseline."""
+    bol = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1),
+        start=True, age=30, weight=70.0, height=175.0, sex="male", baseline_map=79.0, baseline_hr=60.0,
+    )
+    bol.set_airway_mode("ETT")
+    bol.set_vent_power(True)
+    m0, h0 = bol.state.map, bol.state.hr
+    bol.enable_tci("remi", 2.0)
+    advance_time(bol, 600.0, dt=5.0, monitors=False)
+    assert abs(bol.state.map / m0 - 1.0) < 0.08
+    assert abs(bol.state.hr / h0 - 1.0) < 0.10
+
+
+@pytest.mark.clinical
+def test_lepage_1991_propofol_bolus_lowers_map_and_sv(engine_factory, advance_time):
+    """Lepage 1991: propofol 2.0 mg/kg alone lowers MAP 15-18% and SV ~21%."""
+    lep = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=50, weight=70.0, height=170.0, sex="male", baseline_map=92.0, baseline_hr=72.0,
+    )
+    lep.set_airway_mode("ETT")
+    lep.set_vent_power(True)
+    lm0, lsv0 = lep.state.map, lep.state.sv
+    lep.give_drug_bolus("propofol", 2.0 * 70.0)
+    advance_time(lep, 240.0, dt=5.0, monitors=False)
+    assert -32.0 < 100.0 * (lep.state.map / lm0 - 1.0) < -12.0
+    assert -32.0 < 100.0 * (lep.state.sv / lsv0 - 1.0) < -10.0
+
+
+@pytest.mark.clinical
+def test_robinson_1997_propofol_infusion_dose_response(engine_factory, advance_time):
+    """Robinson 1997: steady propofol infusions (125 vs 200 mcg/kg/min) in young adults
+    lower MAP monotonically with near-constant HR."""
+    rob = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=24, weight=72.0, height=176.0, sex="male", baseline_map=86.0, baseline_hr=63.0,
+    )
+    rob.set_airway_mode("ETT")
+    rob.set_vent_power(True)
+    rm0, rh0 = rob.state.map, rob.state.hr
+    rob.set_drug_rate("propofol", 125.0)
+    advance_time(rob, 900.0, dt=5.0, monitors=False)
+    m_low, h_low = rob.state.map, rob.state.hr
+    rob.set_drug_rate("propofol", 200.0)
+    advance_time(rob, 900.0, dt=5.0, monitors=False)
+    m_high, h_high = rob.state.map, rob.state.hr
+    assert rm0 - 25.0 < m_high < m_low < rm0 - 8.0
+    assert abs(h_low - rh0) < 10.0 and abs(h_high - rh0) < 10.0
+
+
+@pytest.mark.clinical
+def test_hypercapnia_hemodynamics_cullen_1974_and_ebert_muzi_1994():
+    """Cullen and Eger 1974: awake +10 mmHg PaCO2 raises MAP, HR, SV, and CO while lowering TPR.
+    Ebert and Muzi 1994: under propofol 200 mcg/kg/min, hypercarbia (EtCO2 50-55 mmHg;
+    tested here at PaCO2 40.2 -> 52.5 mmHg) lowers MAP an additional ~6 +/- 2 mmHg with minimal HR change.
+    """
+    awake_p = Patient(age=24, weight=70.4, height=174, sex="male", baseline_map=88.2, baseline_hr=62.0)
+    awake = HemodynamicModel(awake_p)
+    for _ in range(600):
+        st0 = awake.step(1.0, 0.0, 0.0, 0.0, -2.0, 38.7, 100.0, ph=7.40)
+    for _ in range(600):
+        st1 = awake.step(1.0, 0.0, 0.0, 0.0, -2.0, 48.7, 100.0, ph=7.32)
+    assert 0.05 < st1.map / st0.map - 1.0 < 0.16
+    assert 10.0 < st1.hr - st0.hr < 22.0
+    assert st1.sv > st0.sv * 1.03
+    assert 0.20 < st1.co / st0.co - 1.0 < 0.45
+    assert -0.22 < st1.svr / st0.svr - 1.0 < -0.08
+
+    prop_p = Patient(age=22, weight=75.0, height=178.0, sex="male", baseline_map=89.6, baseline_hr=59.0)
+    prop_h = HemodynamicModel(prop_p)
+    pk = PropofolPKEleveld(prop_p, concomitant_opioids=False)
+    for sec in range(25 * 60):
+        rate = (2.5 * 75.0 / 20.0 if sec < 20 else 0.0) + 0.2 * 75.0 / 60.0
+        cp = pk.step(1.0, rate).c1
+        st_norm = prop_h.step(1.0, cp, 0.0, 0.0, -2.0, 40.2, 130.0, ph=7.39)
+    for _ in range(10 * 60):
+        cp = pk.step(1.0, 0.2 * 75.0 / 60.0).c1
+        st_hyp = prop_h.step(1.0, cp, 0.0, 0.0, -2.0, 52.5, 130.0, ph=7.30)
+    assert -9.0 < st_hyp.map - st_norm.map < -2.5
+    assert -2.0 < st_hyp.hr - st_norm.hr < 6.0
+
+    # Cullen and Eger 1974 Table 3: 1 MAC volatile anesthesia preserves a substantial
+    # fraction of awake hypercapnic cardiac-output drive (vs deep propofol), avoiding
+    # deep hypotension during mild routine hypercapnia (PaCO2 40 -> 50 mmHg).
+    sevo_h = HemodynamicModel(awake_p)
+    for _ in range(600):
+        ss0 = sevo_h.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 100.0, mac_sevo=1.0, ph=7.40)
+    for _ in range(600):
+        ss1 = sevo_h.step(1.0, 0.0, 0.0, 0.0, -2.0, 50.0, 100.0, mac_sevo=1.0, ph=7.32)
+    assert ss1.co / ss0.co - 1.0 > 0.08
+    assert ss1.map - ss0.map > -3.0
+
+    # Unconscious etomidate blunts the awake hypercapnic sympathetic surge.
+    etom_h = HemodynamicModel(awake_p)
+    for _ in range(600):
+        se0 = etom_h.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 100.0, ce_etomidate=0.8, ph=7.40)
+    for _ in range(600):
+        se1 = etom_h.step(1.0, 0.0, 0.0, 0.0, -2.0, 50.0, 100.0, ce_etomidate=0.8, ph=7.32)
+    assert se1.hr - se0.hr < st1.hr - st0.hr - 3.0
+    assert se1.map - se0.map < st1.map - st0.map - 2.0
+
+
+@pytest.mark.clinical
+def test_ebert_2005_propofol_sedation_map_drops(engine_factory, advance_time):
+    """Ebert 2005: spontaneous propofol sedation lowers MAP ~9% at moderate sedation (BIS ~70)
+    and ~18% at deep sedation (BIS ~54)."""
+    sed = engine_factory(
+        config=SimulationConfig(
+            mode="awake", tci_enabled=True, concomitant_opioids=False,
+            maintenance_fluid_ml_hr=0.0, rng_seed=1,
+        ),
+        start=True, age=25, weight=73.0, height=175.0, sex="male", baseline_map=91.0, baseline_hr=56.0,
+    )
+    sed.set_airway_mode("SGA")
+    sed.set_fgf(4.0, 0.0)
+    advance_time(sed, 120.0, dt=5.0, monitors=False)
+    b_map = sed.state.map
+    sed.enable_tci("propofol", 2.0)
+    advance_time(sed, 600.0, dt=2.0, monitors=False)
+    mod_drop = 100.0 * (sed.state.map / b_map - 1.0)
+    sed.enable_tci("propofol", 3.0)
+    advance_time(sed, 600.0, dt=2.0, monitors=False)
+    deep_drop = 100.0 * (sed.state.map / b_map - 1.0)
+    assert -18.0 < mod_drop < -6.0
+    assert -26.0 < deep_drop < mod_drop - 3.0
+
+
+@pytest.mark.clinical
+def test_grounds_1985_propofol_bolus_autonomic_response(engine_factory, advance_time):
+    """Grounds 1985: propofol 2.5 mg/kg lowers MAP and SVR without post-bolus reflex tachycardia."""
+    bol = engine_factory(
+        config=SimulationConfig(mode="awake", concomitant_opioids=False, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=55.3, weight=61.9, height=171.0, sex="male", baseline_map=100.6, baseline_hr=76.5,
+    )
+    bol.set_airway_mode("ETT")
+    bol.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    bol.set_vent_power(True)
+    advance_time(bol, 60.0, dt=5.0, monitors=False)
+    bm0, bh0, br0 = bol.state.map, bol.state.hr, bol.state.svr
+    bol.infusion_rates["propofol"] = 2.5 * 61.9 / 30.0
+    advance_time(bol, 30.0, dt=2.0, monitors=False)
+    bol.infusion_rates["propofol"] = 0.0
+    advance_time(bol, 210.0, dt=5.0, monitors=False)
+    assert -36.0 < 100.0 * (bol.state.map / bm0 - 1.0) < -15.0
+    assert bol.state.svr < br0 * 0.92
+    assert abs(bol.state.hr - bh0) < 6.0
+
+
+@pytest.mark.clinical
+def test_sevoflurane_vs_propofol_hemodynamic_partition_and_rooke_baseline_map():
+    """Head-to-head sevoflurane vs propofol partition (Xu 2014; Beck 2001; van Limmen 2020)
+    and milder baseline-MAP sensitivity under sevoflurane (Rooke 1996)."""
+    def _steady(prop: float, sevo: float, remi: float = 0.0, baseline_map: float = 92.0):
+        model = HemodynamicModel(
+            Patient(age=60, weight=70.0, height=170.0, sex="male", baseline_map=baseline_map, baseline_hr=72.0)
+        )
+        for _ in range(360):
+            st = model.step(5.0, prop, remi, 0.0, -2.0, 40.0, 98.0, mac_sevo=sevo)
+        return st
+
+    # Equipotent maintenance (~1 MAC sevoflurane vs ~4 mcg/mL propofol, both with remi 3 ng/mL):
+    # sevoflurane lowers SVR more while preserving higher CO and SV.
+    st_prop = _steady(4.0, 0.0, remi=3.0)
+    st_sevo = _steady(0.0, 1.0, remi=3.0)
+    assert st_sevo.svr < st_prop.svr
+    assert st_sevo.co > st_prop.co
+    assert st_sevo.sv > st_prop.sv
+
+    # Rooke 1996: hypertensive vs normotensive MAP drop ratio rises less under sevoflurane than propofol.
+    p_norm, p_htn = _steady(4.0, 0.0, baseline_map=85.0), _steady(4.0, 0.0, baseline_map=115.0)
+    s_norm, s_htn = _steady(0.0, 1.0, baseline_map=85.0), _steady(0.0, 1.0, baseline_map=115.0)
+    prop_ratio = (1.0 - p_htn.map / 115.0) / (1.0 - p_norm.map / 85.0)
+    sevo_ratio = (1.0 - s_htn.map / 115.0) / (1.0 - s_norm.map / 85.0)
+    assert sevo_ratio < prop_ratio
+
+
+@pytest.mark.clinical
+def test_propofol_sevoflurane_subadditive_handoff_and_asymmetric_co2_washout():
+    """Propofol-sevoflurane handoff is strictly sub-additive, and arteriolar CO2 washout
+    recovers faster on normocapnic return than hypercapnic onset develops."""
+    from anasim.physiology.hemo_drugs import compute_anesthetic_factors
+
+    cfg = HemodynamicConfig()
+    f_prop = compute_anesthetic_factors(cfg, 3.0, 0.0, 0.0, 0.0, 1.0, -0.15)
+    f_sevo = compute_anesthetic_factors(cfg, 0.0, 0.0, 1.0, 0.0, 1.0, -0.15)
+    f_both = compute_anesthetic_factors(cfg, 3.0, 0.0, 1.0, 0.0, 1.0, -0.15)
+    assert f_prop[0] * f_sevo[0] < f_both[0] < min(f_prop[0], f_sevo[0])
+    assert f_prop[1] * f_sevo[1] < f_both[1] < min(f_prop[1], f_sevo[1])
+
+    co2_m = _model()
+    for _ in range(180):
+        co2_m.step(2.0, 3.5, 0.0, 0.0, -2.0, 40.0, 98.0)
+    base_co2_tpr = co2_m._co2_tpr_factor
+    for _ in range(60):
+        co2_m.step(1.0, 3.5, 0.0, 0.0, -2.0, 55.0, 98.0)
+    onset_60 = abs(co2_m._co2_tpr_factor - base_co2_tpr)
+    for _ in range(600):
+        co2_m.step(1.0, 3.5, 0.0, 0.0, -2.0, 55.0, 98.0)
+    peak_co2_tpr = co2_m._co2_tpr_factor
+    for _ in range(60):
+        co2_m.step(1.0, 3.5, 0.0, 0.0, -2.0, 40.0, 98.0)
+    washout_frac = abs(peak_co2_tpr - co2_m._co2_tpr_factor) / max(1e-6, abs(peak_co2_tpr - base_co2_tpr))
+    onset_frac = onset_60 / max(1e-6, abs(peak_co2_tpr - base_co2_tpr))
+    assert washout_frac > onset_frac + 0.35
+
+
+@pytest.mark.clinical
+def test_hyperthermia_tachycardia_and_heat_vasodilation_karjalainen_1986_and_rowell_1969():
+    """Karjalainen and Viitasalo 1986: fever raises HR ~8.5 bpm/°C across 37.2-39.4 °C.
+    Rowell 1969 and Crandall and González-Alonso 2010: passive heat stress lowers
+    TPR and raises CO while preserving MAP, without stacking additively with sepsis."""
+    def _steady_temp(temp_c: float, sepsis: float = 0.0):
+        model = HemodynamicModel(Patient(age=25, weight=72.0, height=176.0, sex="male", baseline_hr=68.0, baseline_map=92.0))
+        model.sepsis_severity = sepsis
+        for _ in range(240):
+            st = model.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, temp_c=temp_c)
+        return st
+
+    st_37 = _steady_temp(37.0)
+    st_395 = _steady_temp(39.5)
+    hr_slope = (st_395.hr - st_37.hr) / 2.5
+    assert 5.5 < hr_slope < 11.5
+    assert st_395.svr < st_37.svr * 0.90
+    assert st_395.co > st_37.co * 1.15
+    assert abs(st_395.map - st_37.map) < 8.0
+
+    # Non-additive with sepsis: febrile tachycardia + vasodilation do not double-count septic shock.
+    st_sep_37 = _steady_temp(37.0, sepsis=0.8)
+    st_sep_395 = _steady_temp(39.5, sepsis=0.8)
+    assert st_sep_395.hr - st_sep_37.hr < (st_395.hr - st_37.hr) * 0.75
+    assert st_sep_395.svr >= st_sep_37.svr * 0.85
+
+
+@pytest.mark.invariant
+def test_midazolam_propofol_opioid_venous_pooling_floor():
+    """Combined midazolam + propofol + opioid lowers MAP and CO from awake baseline while
+    staying above the non-additive venous pooling floor."""
+    htn = HemodynamicModel(Patient(age=65, weight=80.0, height=175.0, sex="male", baseline_map=112.0, baseline_hr=74.0))
+    st_awake = htn.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0)
+    for _ in range(180):
+        st_combo = htn.step(
+            2.0, 4.5, 4.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=300.0,
+        )
+    assert 2.2 < st_combo.co < st_awake.co - 0.5
+    assert 55.0 < st_combo.map < st_awake.map - 15.0
+
+
+@pytest.mark.clinical
+def test_propofol_induction_blunts_phenylephrine_reflex_bradycardia(engine_factory, advance_time):
+    """Rapid baroreflex transit blunts reflex bradycardia shortly after propofol induction."""
+    awake = engine_factory(
+        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=3),
+        start=True,
+    )
+    prop = copy.deepcopy(awake)
+    prop.give_drug_bolus("propofol", 140.0)
+    advance_time(awake, 20.0, dt=0.5, monitors=False)
+    advance_time(prop, 20.0, dt=0.5, monitors=False)
+    hr_a0, hr_p0 = awake.state.hr, prop.state.hr
+    awake.give_drug_bolus("phenyl", 100.0)
+    prop.give_drug_bolus("phenyl", 100.0)
+    min_a, min_p = hr_a0, hr_p0
+    for _ in range(80):
+        advance_time(awake, 0.5, dt=0.5, monitors=False)
+        advance_time(prop, 0.5, dt=0.5, monitors=False)
+        min_a = min(min_a, awake.state.hr)
+        min_p = min(min_p, prop.state.hr)
+    assert (hr_p0 - min_p) < (hr_a0 - min_a)
+
+
+@pytest.mark.invariant
+def test_hfref_steady_state_startup_near_equilibrium(engine_factory, advance_time):
+    """HFrEF steady_state startup stays close to its settled MAP and CO without initial step jump."""
+    hf = engine_factory(
+        config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=4),
+        start=True, heart_failure="hfref",
+    )
+    m0, c0 = hf.state.map, hf.state.co
+    advance_time(hf, 120.0, dt=2.0, monitors=False)
+    assert abs(hf.state.map - m0) < 4.5
+    assert abs(hf.state.co - c0) < 0.45
+
+
+@pytest.mark.invariant
+def test_steady_state_initialization_equilibrates_hypothermia_and_high_pvr(engine_factory):
+    """Cold awake startups and high-PVR patients settle near equilibrium without large step-1 jumps."""
+    for temp_c in (34.0, 26.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=0.5, rng_seed=34, maintenance_fluid_ml_hr=0.0),
+            start=True, baseline_temp=temp_c,
+        )
+        m0, vt0, cbf0 = eng.state.map, eng.state.vt, eng.cerebral.last_cbf_ratio
+        eng.step(0.5)
+        assert abs(eng.state.map - m0) < 1.0
+        assert abs(eng.state.vt - vt0) < 20.0
+        assert abs(eng.cerebral.last_cbf_ratio - cbf0) < 0.05
+
+    # High-PVR steady state (severe COPD + hypoxemia + high PEEP) accounts for RV afterload flow cap.
+    pvr_model = HemodynamicModel(Patient(age=65, weight=75, height=175, sex="male", copd_severity=1.0))
+    pvr_model.initialize_steady_state(0.0, 0.0, 0.0, pao2=45.0, paco2=50.0, ph=7.32, peep_cmH2O=15.0, temp_c=37.0)
+    co0, map0 = pvr_model.state.co, pvr_model.state.map
+    st1 = pvr_model.step(1.0, 0.0, 0.0, 0.0, -2.0, 50.0, 45.0, ph=7.32, peep_cmH2O=15.0, temp_c=37.0)
+    assert abs(st1.co - co0) < 0.35
+    assert abs(st1.map - map0) < 3.0
+
+
+@pytest.mark.clinical
+def test_anesthesia_blunts_mild_hypoxic_tachycardia_while_preserving_severe_hypoxemic_breakthrough():
+    """Extending anesthetic carotid-body HVR blunting (Knill and Gelb 1978; Blouin 1993),
+    propofol attenuates mild hypoxic tachycardia (PaO2 62 mmHg) while preserving calibrated
+    breakthrough tachycardia at severe hypoxemia (PaO2 42 mmHg)."""
+    pt = Patient(age=40, weight=70.0, height=170.0, sex="male", baseline_map=90.0, baseline_hr=72.0)
+    awake_norm = HemodynamicModel(pt)
+    awake_mild = HemodynamicModel(pt)
+    prop_norm = HemodynamicModel(pt)
+    prop_mild = HemodynamicModel(pt)
+    prop_sev = HemodynamicModel(pt)
+    for _ in range(180):
+        st_an = awake_norm.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        st_am = awake_mild.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 62.0)
+        st_pn = prop_norm.step(1.0, 2.5, 0.0, 0.0, -2.0, 40.0, 95.0)
+        st_pm = prop_mild.step(1.0, 2.5, 0.0, 0.0, -2.0, 40.0, 62.0)
+        st_ps = prop_sev.step(1.0, 2.5, 0.0, 0.0, -2.0, 40.0, 42.0)
+    awake_mild_rise = st_am.hr - st_an.hr
+    prop_mild_rise = st_pm.hr - st_pn.hr
+    prop_sev_rise = st_ps.hr - st_pn.hr
+    assert awake_mild_rise > 1.5
+    assert prop_mild_rise < 0.6 * awake_mild_rise
+    assert prop_sev_rise > prop_mild_rise + 4.0

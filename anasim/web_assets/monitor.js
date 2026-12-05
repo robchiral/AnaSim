@@ -91,12 +91,33 @@ class Sweep {
     const { channel, data, range } = this;
     if (!channel.autoScale || !samples) return;
     let lo = Infinity, hi = -Infinity;
-    const source = channel.autoScale === "expand" ? values : data;
-    for (let i = 0; i < source.length; i++) {
-      const value = source[i];
+    for (let i = 0; i < samples; i++) {
+      const value = values[i];
       if (value !== null && Number.isFinite(value)) {
         if (value < lo) lo = value;
         if (value > hi) hi = value;
+      }
+    }
+    if (channel.autoScale !== "expand") {
+      // Skip scanning the full ring buffer when the display is already at its floor
+      // and new samples fit inside the current bounds.
+      const atMinSpan = (
+        (channel.autoScale === "flow" && range[0] >= -20 && range[1] <= 20)
+        || (channel.autoScale === "pressure" && range[0] >= -2 && range[1] <= 5)
+        || (channel.autoScale === "ecg" && range[0] >= channel.range[0] && range[1] <= channel.range[1])
+      );
+      if (atMinSpan && lo >= range[0] && hi <= range[1]) {
+        this.shrinkSamples = 0;
+        return;
+      }
+      lo = Infinity;
+      hi = -Infinity;
+      for (let i = 0; i < data.length; i++) {
+        const value = data[i];
+        if (Number.isFinite(value)) {
+          if (value < lo) lo = value;
+          if (value > hi) hi = value;
+        }
       }
     }
     if (lo === Infinity) {
@@ -140,8 +161,10 @@ class Sweep {
     const [lo, hi] = this.range;
     const pad = (hi - lo) * 0.03;
     const top = 22;
+    const bottom = height - 2;
     const plotH = height - top - 6;
-    const y = (val) => top + plotH * (1 - (val - (lo - pad)) / (hi - lo + 2 * pad));
+    const yScale = -plotH / (hi - lo + 2 * pad);
+    const yOffset = top + plotH - (lo - pad) * yScale;
 
     if (channel.autoScale && channel !== CHANNELS.ecg) {
       const ticks = lo < 0 ? [lo, 0, hi] : channel === CHANNELS.art ? [lo, (lo + hi) / 2, hi] : [lo, hi];
@@ -150,7 +173,7 @@ class Sweep {
       ctx.textBaseline = "middle";
       let lastLabelY = -Infinity;
       for (const t of ticks) {
-        const ty = Math.round(y(t)) + 0.5;
+        const ty = Math.round(yOffset + t * yScale) + 0.5;
         const isZeroLine = channel === CHANNELS.flow && t === 0;
         ctx.strokeStyle = isZeroLine ? "rgba(215, 220, 226, 0.24)" : "rgba(200, 206, 214, 0.09)";
         ctx.lineWidth = 1;
@@ -181,7 +204,9 @@ class Sweep {
         continue;
       }
       const px = AXIS_WIDTH + i * step;
-      const py = Math.min(Math.max(y(val), top), height - 2);
+      let py = yOffset + val * yScale;
+      if (py < top) py = top;
+      else if (py > bottom) py = bottom;
       if (pen) ctx.lineTo(px, py);
       else ctx.moveTo(px, py);
       pen = true;
@@ -193,7 +218,9 @@ class Sweep {
     const headVal = data[headIndex];
     if (ctx.arc && ctx.fill && !Number.isNaN(headVal)) {
       const hx = AXIS_WIDTH + headIndex * step;
-      const hy = Math.min(Math.max(y(headVal), top), height - 2);
+      let hy = yOffset + headVal * yScale;
+      if (hy < top) hy = top;
+      else if (hy > bottom) hy = bottom;
       ctx.fillStyle = this.color;
       ctx.beginPath();
       ctx.arc(hx, hy, 1.9, 0, Math.PI * 2);
@@ -360,8 +387,10 @@ function plotLoop(surface, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
   ctx.clearRect(0, 0, w, h);
   const left = 28, right = w - 8, top = 16, bottom = h - 18;
   const xPad = LOOP_PADDING * (x1 - x0), yPad = LOOP_PADDING * (y1 - y0);
-  const px = (x) => left + (right - left) * (x - x0 + xPad) / (x1 - x0 + 2 * xPad);
-  const py = (y) => bottom - (bottom - top) * (y - y0 + yPad) / (y1 - y0 + 2 * yPad);
+  const xScale = (right - left) / (x1 - x0 + 2 * xPad);
+  const xOffset = left + (xPad - x0) * xScale;
+  const yScale = -(bottom - top) / (y1 - y0 + 2 * yPad);
+  const yOffset = bottom + (yPad - y0) * yScale;
 
   // Subtle calibrated reference frame.
   ctx.globalAlpha = 1;
@@ -378,10 +407,10 @@ function plotLoop(surface, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
   // Prominent zero axes.
   ctx.strokeStyle = "rgba(215, 220, 226, 0.24)";
   ctx.beginPath();
-  ctx.moveTo(Math.round(px(0)) + 0.5, top);
-  ctx.lineTo(Math.round(px(0)) + 0.5, bottom);
-  ctx.moveTo(left, Math.round(py(0)) + 0.5);
-  ctx.lineTo(right, Math.round(py(0)) + 0.5);
+  ctx.moveTo(Math.round(xOffset) + 0.5, top);
+  ctx.lineTo(Math.round(xOffset) + 0.5, bottom);
+  ctx.moveTo(left, Math.round(yOffset) + 0.5);
+  ctx.lineTo(right, Math.round(yOffset) + 0.5);
   ctx.stroke();
 
   ctx.fillStyle = loopColors.label;
@@ -406,11 +435,29 @@ function plotLoop(surface, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
     if (xs.length < 2) continue;
     ctx.globalAlpha = alpha;
     ctx.beginPath();
-    xs.forEach((x, i) => (i ? ctx.lineTo(px(x), py(ys[i])) : ctx.moveTo(px(x), py(ys[i]))));
+    let inSegment = false;
+    let lastValid = -1;
+    for (let i = 0; i < xs.length; i++) {
+      const x = xs[i];
+      const y = ys[i];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        inSegment = false;
+        continue;
+      }
+      const px = xOffset + x * xScale;
+      const py = yOffset + y * yScale;
+      if (!inSegment) {
+        ctx.moveTo(px, py);
+        inSegment = true;
+      } else {
+        ctx.lineTo(px, py);
+      }
+      lastValid = i;
+    }
     ctx.stroke();
-    if (head) {
+    if (head && lastValid >= 0) {
       ctx.beginPath();
-      ctx.arc(px(xs.at(-1)), py(ys.at(-1)), 2.5, 0, 2 * Math.PI);
+      ctx.arc(xOffset + xs[lastValid] * xScale, yOffset + ys[lastValid] * yScale, 2.5, 0, 2 * Math.PI);
       ctx.fill();
     }
   }
@@ -609,6 +656,20 @@ export class Monitor {
 
   updateAlarms(alarms, controls = null, ended = false, vitals = null) {
     const active = alarms ?? {};
+    const o2Disconnected = controls ? controls.o2_connected === false : false;
+    const gs = controls?.gas_supply;
+    const o2Flowing = !o2Disconnected
+      ? (gs?.o2_scale ?? 1) > 0
+      : Boolean(gs && (gs.o2_available === false ? (gs.o2_scale ?? 0) > 0 : gs.o2_scale === undefined && gs.o2_pipeline));
+    const spo2SignalLost = vitals?.spo2 === null;
+    let alarmKey = `${ended ? 1 : 0}|${o2Disconnected ? 1 : 0}|${o2Flowing ? 1 : 0}|${spo2SignalLost ? 1 : 0}`;
+    for (const [k, v] of Object.entries(active)) {
+      const side = alarmSide(v);
+      if (side) alarmKey += `|${k}:${side}`;
+    }
+    if (alarmKey === this._lastAlarmKey) return;
+    this._lastAlarmKey = alarmKey;
+
     const rhythmAlarm = RHYTHM_ALARMS.find(([key]) => active[key]);
     const spo2Desat = Boolean(active.SpO2Desat);
     for (const box of this.alarmBoxes) {
@@ -627,19 +688,12 @@ export class Monitor {
       const highPriority = [];
       const mediumPriority = [];
       if (rhythmAlarm) highPriority.push(rhythmAlarm[1]);
-      const o2Disconnected = controls ? controls.o2_connected === false : false;
-      const gs = controls?.gas_supply;
-      const o2Flowing = !o2Disconnected
-        ? (gs?.o2_scale ?? 1) > 0
-        : Boolean(gs && (gs.o2_available === false ? (gs.o2_scale ?? 0) > 0 : gs.o2_scale === undefined && gs.o2_pipeline));
       const o2SupplyAlarm = Boolean(alarmSide(active.O2Supply));
       if (o2Disconnected) {
         highPriority.push(o2Flowing ? "O₂ SUPPLY LOW" : "O₂ SUPPLY DISCONNECTED");
       } else if (o2SupplyAlarm) {
         highPriority.push("O₂ SUPPLY LOW");
       }
-
-      const spo2SignalLost = vitals?.spo2 === null;
       for (const [key, raw] of Object.entries(active)) {
         if (key === "Asystole" || key === "VFIB" || key === "VTACH" || key === "Arrest" || key === "O2Supply") continue;
         if (key === "O2Pipeline" && o2Disconnected && !o2Flowing) continue;

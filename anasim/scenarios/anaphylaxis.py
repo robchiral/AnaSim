@@ -1,5 +1,7 @@
 """Anaphylaxis response scenario."""
 
+from anasim.core.action_log import ACTION_EVENT_START
+
 from .base import (
     CRISIS_BRIEFING,
     CaseAction,
@@ -8,6 +10,7 @@ from .base import (
     Requirement,
     Scenario,
     ScenarioStep,
+    action_taken_in_case,
     bolus_given_in_case,
     create_observe_step,
     crisis_outcomes,
@@ -180,14 +183,20 @@ def create_anaphylaxis_scenario() -> Scenario:
         actions=(CaseAction(
             "stop_trigger", "Stop suspected trigger",
             stop_trigger,
-            lambda engine: engine.anaphylaxis.active and (crisis_visible or crisis_apparent(engine)),
+            lambda engine: engine.anaphylaxis.active and (
+                crisis_visible or crisis_apparent(engine) or epinephrine(engine)[0]
+            ),
             completed_label="Suspected trigger stopped",
         ),),
         outcomes=(
             CaseOutcome("epinephrine", "Epinephrine started", lambda engine: epinephrine(engine)[0],
                         "Give epinephrine promptly for severe perioperative anaphylaxis.", milestone=True),
             CaseOutcome("bronchospasm", "Bronchospasm improved",
-                        lambda engine: _require_bronchospasm_improved(engine)[0],
+                        lambda engine: (
+                            action_taken_in_case(engine, ACTION_EVENT_START, "anaphylaxis")
+                            and (crisis_visible or crisis_apparent(engine) or not engine.anaphylaxis.active)
+                            and _require_bronchospasm_improved(engine)[0]
+                        ),
                         "Reassess airway pressure and ventilation after treating bronchospasm."),
             *crisis_outcomes("anaphylaxis", fluids),
         ),

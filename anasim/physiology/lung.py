@@ -92,7 +92,7 @@ class LungAeration:
         # low-FRC mass loading. Separating chest-wall elastance and obesity recoil prevents
         # lower baseline compliance from falsely boosting transpulmonary airway opening at ZEEP.
         preg_cw_stiff = 1.0 / max(0.5, patient.pregnancy.compliance)
-        bmi_cw_stiff = 1.0 + 0.008 * max(0.0, patient.bmi - 25.0)
+        bmi_cw_stiff = 1.0 + 0.006 * max(0.0, patient.bmi - 25.0)
         self.baseline_chest_wall_stiffness = preg_cw_stiff * bmi_cw_stiff
         self.reference_compliance = patient.respiratory_compliance()
         if patient.bmi > 25.0:
@@ -100,8 +100,8 @@ class LungAeration:
             bmi_comp_ratio = math.exp(-0.0230 * (bmi_cap - 25.0))
             if patient.bmi > 32.0:
                 bmi_comp_ratio *= (
-                    (233.3 * math.exp(-0.086 * patient.bmi) + 40.0)
-                    / (233.3 * math.exp(-0.086 * 32.0) + 40.0)
+                    (233.3 * math.exp(-0.086 * patient.bmi) + 75.0)
+                    / (233.3 * math.exp(-0.086 * 32.0) + 75.0)
                 )
             self.distending_recoil_scale = clamp(bmi_comp_ratio * bmi_cw_stiff, 0.35, 1.0)
         else:
@@ -121,7 +121,22 @@ class LungAeration:
         self.small_airway_compliance_weight = self.SMALL_AIRWAY_COMPLIANCE_WEIGHT + 0.08 * bmi_factor
         self.min_recruited = self.MIN_RECRUITED
         self.max_atelectatic = (1.0 - self.MIN_RECRUITED) + 0.22 * bmi_factor
-        self.atelectasis_shunt = self.ATELECTASIS_SHUNT + 0.10 * bmi_factor
+        # Hedenstierna 2020 (n=243 CT): atelectasis rises with BMI across 18-30 then
+        # plateaus above 30, and peaks near age 47-50 before declining in older adults
+        # whose small airways close early and retain nitrogen. A Rothen 1998 floor keeps
+        # shunt realistic across age extremes while matching morbid obesity.
+        ct_bmi = 10.0 ** (
+            0.0235 * (min(patient.bmi, 30.0) - 23.0)
+            + 0.0029 * max(0.0, patient.bmi - 30.0)
+        )
+        ct_age = 10.0 ** (
+            0.0006 * (patient.age - 47.0)
+            - 0.0005 * ((patient.age - 47.0) ** 2)
+        )
+        age_shunt_scale = clamp(0.55 + 0.45 * ct_age, 0.60, 1.05)
+        self.atelectasis_shunt = clamp(
+            self.ATELECTASIS_SHUNT * ct_bmi * age_shunt_scale, 0.08, 0.32
+        )
         self.collapse_deficit = 0.0
         self.bronchospasm = 0.0
         self.bronch_absorption_shunt = 0.0
@@ -341,9 +356,33 @@ class LungAeration:
 
     def static_mechanics(self, volume: float) -> tuple[float, float]:
         """Static recoil and tangent compliance at an absolute gas volume (L)."""
-        compliance = self.static_compliance
-        inflation = (volume - self.relaxed_volume) / compliance
-        excess = max(0.0, inflation - 16.0)
-        recoil = inflation + excess ** 3 / 1400.0
-        tangent = compliance / (1.0 + 3.0 * excess * excess / 1400.0)
-        return recoil, tangent
+        compliance = max(1e-4, self.static_compliance)
+        c_open = max(compliance, self._open_compliance)
+        vol = volume if math.isfinite(volume) else self.relaxed_volume
+        dv = vol - self.relaxed_volume
+        inflation = dv / compliance
+        if inflation < -15.0:
+            neg_headroom = 20.0
+            recoil = -15.0 - neg_headroom * math.tanh((-15.0 - inflation) / neg_headroom)
+            return recoil, compliance
+        # Alveolar overdistension stiffening depends on transpulmonary/lung inflation
+        # rather than chest-wall or pneumoperitoneum elastance (Loring 2014).
+        lung_inflation = dv / c_open
+        excess = max(0.0, lung_inflation - 16.0)
+        eff_excess = min(excess, 20.0)
+        cubic = (eff_excess ** 3) / 1400.0
+        cubic_slope = (3.0 * eff_excess * eff_excess / 1400.0) / c_open
+        if excess > 20.0:
+            cubic += (3.0 * 20.0 * 20.0 / 1400.0) * (excess - 20.0)
+        raw_recoil = inflation + cubic
+        raw_elastance = (1.0 / compliance) + cubic_slope
+        r20 = 36.0 + (20.0 ** 3) / 1400.0
+        if raw_recoil <= r20:
+            return raw_recoil, max(1e-4, 1.0 / raw_elastance)
+        # Bound trapped-gas recoil smoothly under severe collapse/flooding so static
+        # recoil cannot diverge while maintaining stiff tangent compliance.
+        headroom = 65.0 - r20
+        recoil = r20 + headroom * math.tanh((raw_recoil - r20) / headroom)
+        cap_excess = min(excess, 40.0)
+        elastance = (1.0 / compliance) + (3.0 * cap_excess * cap_excess / 1400.0) / c_open
+        return recoil, max(1e-4, 1.0 / elastance)

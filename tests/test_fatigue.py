@@ -53,7 +53,8 @@ def test_subthreshold_load_and_paralysis_do_not_fatigue():
 
     paralyzed = RespiratoryFatigue()
     paralyzed.muscle_strength = 0.0
-    _rest(paralyzed, 600)
+    for _ in range(600):
+        paralyzed.step(1.0, 20.0)
     assert paralyzed.fatigue == 0.0 and paralyzed.available_pressure == 0.0
 
 
@@ -352,3 +353,19 @@ def test_baseline_pimax_scales_with_age_sex_and_hfref_and_limits_endurance(patie
         m_young.step(1.0, 20.0)
         m_elder.step(1.0, 20.0)
     assert m_elder.fatigue > m_young.fatigue + 0.15
+
+
+@pytest.mark.invariant
+def test_hypoxic_fatigue_does_not_recover_above_hypoxic_sustainable_load():
+    """Severe hypoxemia prevents fatigue recovery whenever inspiratory load exceeds hypoxic sustainable capacity."""
+    from anasim.physiology.fatigue import RespiratoryFatigue
+
+    m = RespiratoryFatigue(max_pressure=80.0)
+    m.fast_fatigue = 0.45
+    m.slow_fatigue = 0.30
+    m.oxygen_fraction = 0.25
+    f0 = m.fatigue
+    # Load 28 cmH2O (ratio 0.35): below normoxic sustainable (0.40) but above hypoxic sustainable (~0.22).
+    for _ in range(120):
+        m.step(1.0, 28.0)
+    assert m.fatigue >= f0 - 1e-6

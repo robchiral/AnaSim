@@ -85,11 +85,6 @@ class PneumoperitoneumModel:
         return 1.0 + 0.08 * self._iap_norm + 0.42 * (high_iap ** 1.5)
 
     @property
-    def chest_wall_stiffness_add(self) -> float:
-        """Equivalent chest-wall elastance ratio for a reference lean adult (PBW 60 kg, BMI 23)."""
-        return 0.42 * self._iap_norm
-
-    @property
     def chest_wall_elastance_add_cmh2o_l(self) -> float:
         """Additive diaphragmatic/chest-wall elastance (cmH2O/L at 60 kg PBW; Loring 2014).
 

@@ -141,6 +141,7 @@ def test_propofol_induction_causes_transient_hypoventilation_with_patent_airway(
     assert engine.resp.state.va > 0.8 * baseline_va
 
 
+@pytest.mark.clinical
 def test_low_dose_propofol_promotes_transient_remifentanil_apnea(patient):
     """Olofsen 2010: low-dose propofol promotes apnea; accumulating CO2
     restores ventilation even while remifentanil remains present.
@@ -367,6 +368,7 @@ def test_anemia_and_low_cardiac_output_do_not_lower_pao2(patient):
             assert state.sao2 > reference.sao2
 
 
+@pytest.mark.clinical
 def test_blood_temperature_shifts_oxygen_affinity_without_creating_oxygen(patient, engine_factory):
     """Dash 2016: cooling increases affinity, with O2 supplied by existing stores."""
     model = RespiratoryModel(patient)
@@ -445,6 +447,7 @@ def test_low_flow_shallow_breaths_and_high_peep_widen_paco2_etco2_gap(
     assert engine.state.pa_co2 - engine.state.etco2 > base_grad + 2.0
 
 
+@pytest.mark.clinical
 def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory):
     """ZEEP atelectasis shunts 1-12% of cardiac output (Tokics 1996). Blood loss
     lowers mixed venous O2, so the same shunt lowers PaO2 further."""
@@ -468,6 +471,7 @@ def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory):
     assert bled[2] > 95.0
 
 
+@pytest.mark.clinical
 def test_co2_drives_breathing_and_opioids_blunt_it(patient):
     """Babenco 2000: opioids shift the CO2 response right and flatten it."""
     baseline = _breath(patient, paco2=40.0)
@@ -490,6 +494,7 @@ def test_co2_drives_breathing_and_opioids_blunt_it(patient):
     assert moderate.mv < _breath(patient, paco2=70.0).mv
 
 
+@pytest.mark.clinical
 def test_hyperventilation_stops_breathing_under_anesthesia_until_co2_recovers(patient):
     """Hickey 1971: under anesthesia, breathing stops 4-5 mmHg below the
     resting PaCO2, whatever the agent and depth. Hold drug concentrations and
@@ -788,6 +793,7 @@ class TestOxygenStores:
         assert empty_bag.state.spo2 < 85.0
 
 
+@pytest.mark.clinical
 def test_airway_rescue_reoxygenates_during_ongoing_apnea(patient):
     """Laviola 2020: opening an obstructed airway causes oxygen-dependent passive refill.
 
@@ -976,6 +982,7 @@ def test_light_propofol_room_air_bolus_survives_via_hypoxic_rescue(engine_factor
     assert engine.state.spo2 > min_spo2 + 2.0
 
 
+@pytest.mark.clinical
 def test_metabolic_alkalosis_raises_paco2_via_lower_tidal_volume(patient):
     """Metabolic alkalosis elevates PaCO2 through lower VT at steady RR (Javaheri 1982)."""
     resp = RespiratoryModel(patient)
@@ -1214,3 +1221,138 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
     assert 36.0 <= paco2s[0] <= 42.0
     assert paco2s[1] > paco2s[0] + 2.0
     assert grads[1] > grads[0] + 0.5
+
+
+@pytest.mark.clinical
+def test_propofol_and_fentanyl_induction_apnea_timing(engine_factory, advance_time):
+    """Propofol induction preserves early minute-1 breathing before transient apnea
+    (Rolly and Versichelen 1985: 37 ± 5 s after 2 mg/kg; Taylor 1986: minute-1 VE ~67% and ~50 s apnea
+    after 2.5 mg/kg), and fentanyl 2 mcg/kg + propofol 2 mg/kg recovers spontaneous
+    effort within Naguib 2005 (2.7 ± 1.2 min from LOC)."""
+    def _run_induction(prop_mg_kg: float, dur_s: float, fent_ug_kg: float = 0.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", rng_seed=1, concomitant_opioids=(fent_ug_kg > 0.0)),
+            start=True, age=40, weight=70.0, height=170.0, sex="male",
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_fgf(10.0, 0.0)
+        for sec in range(-180, 0):
+            if fent_ug_kg > 0.0 and sec == -120:
+                eng.give_drug_bolus("Fentanyl", fent_ug_kg * eng.patient.weight)
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+        base_mv = eng.resp.state.mv
+        apnea_s: list[int] = []
+        loc_s: int | None = None
+        m1_mvs: list[float] = []
+        for sec in range(360):
+            eng.infusion_rates["propofol"] = (prop_mg_kg * eng.patient.weight / dur_s) if sec < dur_s else 0.0
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+            if loc_s is None and eng.state.loc >= 0.5:
+                loc_s = sec + 1
+            if eng.resp.state.apnea:
+                apnea_s.append(sec + 1)
+            if sec < 60:
+                m1_mvs.append(eng.resp.state.mv)
+        assert loc_s is not None and apnea_s
+        return loc_s, apnea_s[0], apnea_s[-1], len(apnea_s), sum(m1_mvs) / len(m1_mvs) / base_mv
+
+    _, a0_rolly, _, dur_rolly, m1_rolly = _run_induction(2.0, 20.0)
+    assert a0_rolly >= 45
+    assert 20 <= dur_rolly <= 65
+    assert m1_rolly >= 0.45
+
+    loc_nag, a0_nag, a1_nag, dur_nag, _ = _run_induction(2.0, 20.0, fent_ug_kg=2.0)
+    assert a0_nag >= 30  # Does not cut off before the 20-s propofol bolus finishes.
+    assert 90 <= (a1_nag - loc_nag) <= 234  # Naguib 2005: 162 ± 72 s from LOC.
+    assert dur_nag > dur_rolly + 30
+
+
+@pytest.mark.invariant
+def test_respiration_va_continuity_zero_dt_idempotence_and_extreme_inputs():
+    """Alveolar gas conservation is continuous across effective_va = 1e-4, dt == 0 is idempotent,
+    and extreme direct-API blood_volume_ml or non-finite cardiac output remain finite."""
+    # 1. Continuity across effective_va = 1e-4 under open-airway apnea/near-apnea.
+    pao2s = []
+    for va in (5e-5, 1.5e-4):
+        rm = RespiratoryModel(Patient())
+        rm.equilibrate_oxygen(0.95, 1.0, 5.0, fin2=0.05)
+        for _ in range(30):
+            st = rm.step(
+                1.0, 0.0, 0.0, 0.0, fio2=0.95, fin2=0.05,
+                cardiac_output=5.0, mech_rr=0.0, mech_vt_l=0.0, mech_va_l_min=va,
+            )
+        pao2s.append((st.p_arterial_o2, st.pa_co2, st.p_alveolar_o2 + st.p_alveolar_co2 + rm.alveolar_fn2 * 713.0))
+    assert abs(pao2s[0][0] - pao2s[1][0]) < 1.5
+    assert abs(pao2s[0][1] - pao2s[1][1]) < 0.2
+    assert pao2s[0][2] == pytest.approx(713.0, abs=1.0)
+    assert pao2s[1][2] == pytest.approx(713.0, abs=1.0)
+
+    # 2. dt == 0.0 preserves internal pulmonary MetHb and apneic flags idempotently.
+    rm0 = RespiratoryModel(Patient())
+    rm0.step(1.0, 0.0, 0.0, 0.0, methb_fraction=0.25)
+    mh_before = rm0._pulm_methb_fraction
+    rm0.step(0.0, 0.0, 0.0, 0.0, methb_fraction=0.0)
+    assert rm0._pulm_methb_fraction == pytest.approx(mh_before)
+
+    # 3. Direct-API tiny blood_volume_ml or non-finite CO stays finite without overflow/ZeroDivisionError.
+    rm_ext = RespiratoryModel(Patient())
+    st_ext = rm_ext.step(1.0, 0.0, 0.0, 0.0, cardiac_output=float("inf"), blood_volume_ml=1e-16)
+    assert math.isfinite(st_ext.p_arterial_o2) and math.isfinite(st_ext.pa_co2) and math.isfinite(st_ext.sao2)
+
+
+@pytest.mark.clinical
+def test_hypoxic_ventilatory_decline_recovers_faster_under_hyperoxia():
+    """Easton 1988: hyperoxia accelerates recovery of hypoxic ventilatory decline
+    compared with room air, restoring stronger ventilation on hypoxic re-challenge
+    without erasing sustained exposure during brief normoxic blips."""
+    pt = Patient()
+    rm_air = RespiratoryModel(pt)
+    rm_air.equilibrate_oxygen(0.21)
+    for _ in range(900):
+        rm_air.step(1.0, 0.0, 0.0, 0.0, fio2=0.11, fin2=0.89, cardiac_output=5.0)
+    assert rm_air.state.p_arterial_o2 < 60.0
+    assert rm_air._hypoxic_decline > 0.20
+
+    # Brief 5 s normoxic blip decays the exposure timer smoothly rather than resetting it to zero.
+    rm_blip = copy.deepcopy(rm_air)
+    for _ in range(5):
+        rm_blip.step(1.0, 0.0, 0.0, 0.0, fio2=0.50, fin2=0.50, cardiac_output=5.0)
+    assert rm_blip._hypoxic_exposure_s > 100.0
+
+    # Recover for 8 min once both arms exceed PaO2 >= 60 mmHg (Easton 1988 ~7-min hyperoxic recovery).
+    rm_o2 = copy.deepcopy(rm_air)
+    for _ in range(480):
+        rm_air.step(1.0, 0.0, 0.0, 0.0, fio2=0.21, fin2=0.79, cardiac_output=5.0)
+        rm_o2.step(1.0, 0.0, 0.0, 0.0, fio2=1.0, fin2=0.0, cardiac_output=5.0)
+    assert rm_air.state.p_arterial_o2 >= 60.0 and rm_o2.state.p_arterial_o2 > 300.0
+    assert rm_o2._hypoxic_decline < rm_air._hypoxic_decline * 0.5
+
+    # Re-equilibrate both arms to room air so hypoxic re-challenge starts from matched alveolar O2,
+    # confirming the behavioral HVR recovery advantage after hyperoxia.
+    rm_air.equilibrate_oxygen(0.21, fin2=0.79)
+    rm_o2.equilibrate_oxygen(0.21, fin2=0.79)
+    for _ in range(90):
+        rm_air.step(1.0, 0.0, 0.0, 0.0, fio2=0.11, fin2=0.89, cardiac_output=5.0)
+        rm_o2.step(1.0, 0.0, 0.0, 0.0, fio2=0.11, fin2=0.89, cardiac_output=5.0)
+    assert rm_o2.state.mv > rm_air.state.mv + 0.3
+
+
+@pytest.mark.clinical
+def test_propofol_sedation_preserves_respiratory_rate_while_lowering_tidal_volume():
+    """Goodman 1987 / Blouin 1991: sedative propofol depresses tidal volume and blunts
+    the hypercapnic rate slope while preserving resting respiratory rate before deep-bolus slowing."""
+    pt = Patient(age=55.0, weight=75.0, height=170.0, sex="male", baseline_rr=15.0)
+    base = _breath(pt, ce_prop=0.0)
+    for ce in (1.0, 1.5, 2.0, 2.5):
+        rm = RespiratoryModel(pt)
+        rm.initialize_drug_effects(ce, 0.0)
+        for _ in range(300):
+            st = rm.step(1.0, ce_prop=ce, ce_remi=0.0, fio2=0.35, unconscious=min(1.0, max(0.0, (ce - 1.8) / 1.5)))
+        assert abs(st.rr - base.rr) <= 1.2
+        assert st.vt < base.vt
+    # At Ce = 2.5 mcg/mL, tidal volume falls substantially while rate remains near baseline.
+    assert st.vt / base.vt < 0.72
+    assert st.rr / base.rr > 0.95
+    # Deep propofol still reduces rate as medullary suppression approaches apnea.
+    deep = _breath(pt, ce_prop=6.0)
+    assert deep.rr < base.rr * 0.80

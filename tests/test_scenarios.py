@@ -1047,6 +1047,9 @@ def test_va_ecmo_harlequin_completes_on_hfref_nonpulsatile_flow(advance_web_sess
     session.command("vent", json.dumps({"rr": 14, "tv": 460, "peep": 12}))
     session.command("extracorporeal_settings", json.dumps({"blood_flow": 5.0}))
     advance_web_session(session, 90.0)
+    # Nonpulsatile HFrEF VA ECMO flattens pleth so SpO2 is unavailable until confirmatory ABG results.
+    assert not session.engine.state.spo2_signal_valid
+    assert session.snapshot()["scenario"]["met"] is False
     # Draw confirmatory right-radial ABG and wait 120 s for analyzer result.
     session.command("blood_gas", json.dumps({"site": "right_radial"}))
     advance_web_session(session, 125.0)
@@ -1146,6 +1149,7 @@ def test_manual_ett_bagging_satisfies_tracheal_ventilation_check():
     """Manual ETT bagging satisfies require_tracheal_ventilation even with dead ventilator drive; esophageal does not."""
     o2 = WebSession({"scenario_id": "oxygen_supply_failure"})
     e = o2.engine
+    e.start()
     e.set_ventilator_drive_gas("o2_only")
     e.set_oxygen_supply_connected(False)
     for _ in range(10):
@@ -1178,6 +1182,7 @@ def test_failed_laryngoscopy_rejects_wakeup_credit_while_anesthetized(advance_ti
     for tci in (False, True):
         s = WebSession({"scenario_id": "failed_laryngoscopy", "tci_enabled": tci})
         eng = s.engine
+        eng.start()
         s.command("sugammadex", json.dumps({"mg_per_kg": 16.0}))
         if tci:
             eng.set_drug_target("propofol", 3.1)
@@ -1185,6 +1190,7 @@ def test_failed_laryngoscopy_rejects_wakeup_credit_while_anesthetized(advance_ti
             eng.set_drug_rate("propofol", 75.0)
         eng.set_bag_mask_ventilation(False)
         advance_time(eng, 360.0, dt=2.0, monitors=False)
+        assert eng.state.tof >= 90.0
         assert not _sugammadex_wakeup_met(eng)
 
     # Awake + reversed patient with inadequate tidal volume (120 mL << 5 mL/kg PBW) still fails; adequate VT passes.
@@ -1233,3 +1239,113 @@ def test_emergence_scenarios_require_100_percent_o2_and_label_accurate_sugammade
     assert "2 mg/kg" in instr and "4 mg/kg" in instr
     assert "1.2 mg/kg" in instr
     assert "immediate reversal at PTC 0" not in instr
+
+
+def test_vv_ecmo_lung_rest_modes_and_zero_attempt_sga_rescue():
+    """VV ECMO lung rest enforces VT/Pinsp/PS limits across PCV-VG, SIMV-*, and PSV, and
+    failed_laryngoscopy credits limit_attempts when rescued via SGA with 0 laryngoscopy attempts."""
+    from anasim.scenarios.extracorporeal import _require_lung_rest
+
+    vv = WebSession({"scenario_id": "vv_ecmo_ards"})
+    eng = vv.engine
+    eng.set_vent_settings(rr=10.0, vt=0.50, peep=10.0, ie="1:2", mode="PCV-VG")
+    assert not _require_lung_rest(eng)[0]
+    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PCV-VG")
+    assert _require_lung_rest(eng)[0]
+    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="SIMV-VC", p_support=22.0)
+    assert not _require_lung_rest(eng)[0]
+    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="SIMV-PC", p_insp=22.0, p_support=10.0)
+    assert not _require_lung_rest(eng)[0]
+    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PSV", p_insp=12.0, p_support=20.0)
+    assert not _require_lung_rest(eng)[0]
+    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PSV", p_insp=12.0, p_support=12.0)
+    assert _require_lung_rest(eng)[0]
+
+
+def test_scenario_requirement_helpers_handle_nan_monitor_values_cleanly():
+    """Non-finite (NaN) monitor values fail scenario checks cleanly and format as '--'."""
+    import math
+
+    from anasim.scenarios.base import (
+        format_unmet_int,
+        patient_stable,
+        require_bis_below,
+        require_etco2_above,
+        require_mac_above,
+        require_maintenance_depth,
+        require_map_at_least,
+        require_oxygenation,
+    )
+
+    nan_eng = WebSession({"mode": "steady_state"}).engine
+    assert format_unmet_int(math.nan, low=65.0) == "--"
+    nan_eng.state.art_map = math.nan
+    nan_eng.state.display_bis = math.nan
+    nan_eng.state.display_spo2 = math.nan
+    nan_eng.state.display_etco2 = math.nan
+    nan_eng.state.map = math.nan
+    nan_eng.state.sao2 = math.nan
+    nan_eng.state.et_mac = math.nan
+    ok_map, msg_map = require_map_at_least(65.0)(nan_eng)
+    assert not ok_map and "--" in msg_map
+    assert not require_bis_below(60.0)(nan_eng)[0]
+    assert not require_maintenance_depth(nan_eng)[0]
+    assert not require_oxygenation(94.0)(nan_eng)[0]
+    assert not require_etco2_above(20.0)(nan_eng)[0]
+    assert not patient_stable(nan_eng)
+    ok_mac, msg_mac = require_mac_above(0.7)(nan_eng)
+    assert not ok_mac and "nan" not in msg_mac.lower() and "--" in msg_mac
+
+
+def test_scenario_observe_steps_latch_after_early_resuscitation(advance_web_session):
+    """LAST and high-spinal OBSERVE steps latch once met, and pre-onset LAST cannot bypass STABILIZE_LAST."""
+    lc = WebSession({"scenario_id": "last_crisis"})
+    lc.engine.config.dt = 0.5
+    stab = _step(lc.scenario, "STABILIZE_LAST")
+    assert not stab.check_requirements(lc.engine)[0]
+    advance_web_session(lc, 30.0)
+    obs_lc = _step(lc.scenario, "OBSERVE")
+    assert obs_lc.check_requirements(lc.engine)[0]
+    lc.engine.state.convulsions = False
+    lc.engine.toxicity.conduction_block = 0.0
+    lc.engine.state.map = 85.0
+    assert obs_lc.check_requirements(lc.engine)[0]
+
+    hs = WebSession({"scenario_id": "high_spinal"})
+    hs.engine.config.dt = 0.5
+    advance_web_session(hs, 60.0)
+    obs_hs = _step(hs.scenario, "OBSERVE")
+    assert obs_hs.check_requirements(hs.engine)[0]
+    hs.engine.stop_neuraxial()
+    hs.engine.state.map = 85.0
+    hs.engine.state.hr = 75.0
+    assert obs_hs.check_requirements(hs.engine)[0]
+
+
+def test_scenario_airway_and_emergence_bypass_guards_and_proactive_ett():
+    """Zero-seal facemask and disconnected airways cannot bypass recovery or oxygenation steps,
+    while proactive ETT ventilation satisfies induction MASK_VENTILATE once gas targets are met."""
+    em = WebSession({"scenario_id": "emergence_tiva"})
+    em.engine.set_airway_mode("Mask")
+    em.engine.set_mask_seal(0.0)
+    em.engine.set_fgf(6.0, 0.0, 0.0)
+    ok_rec, msg_rec = _step(em.scenario, "RECOVERY").check_requirements(em.engine)
+    assert not ok_rec and "seal" in msg_rec.lower()
+
+    fl = WebSession({"scenario_id": "failed_laryngoscopy"})
+    fl.engine.set_airway_mode("None")
+    fl.engine.call_airway_help()
+    fl.engine.set_oral_airway(True)
+    fl.engine.set_fgf(10.0, 0.0, 0.0)
+    ok_help, msg_help = _step(fl.scenario, "CALL_HELP_OXYGENATE").check_requirements(fl.engine)
+    assert not ok_help and "facemask" in msg_help.lower()
+
+    ind = WebSession({"scenario_id": "induction_tiva"})
+    ind.engine.set_airway_mode("ETT")
+    ind.engine.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    ind.engine.set_vent_power(True)
+    ind.engine.state.etco2_signal_valid = True
+    ind.engine.state.display_etco2 = 35.0
+    ind.engine.state.spo2_signal_valid = True
+    ind.engine.state.display_spo2 = 99.0
+    assert _step(ind.scenario, "MASK_VENTILATE").check_requirements(ind.engine)[0]

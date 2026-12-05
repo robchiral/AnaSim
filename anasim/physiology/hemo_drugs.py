@@ -43,11 +43,15 @@ def calc_hr_sv_svr_effects(
     return emax_hr * hill, 1.0 + emax_sv * hill, max(0.5, 1.0 + emax_svr * hill)
 
 
-def calc_phenyl_effects(cfg: HemodynamicConfig, ce_phenyl: float) -> float:
-    """Phenylephrine SVR effect (pure alpha-1)."""
+def calc_phenyl_effects(
+    cfg: HemodynamicConfig, ce_phenyl: float, anesthetic_depth: float = 0.0,
+) -> float:
+    """Phenylephrine SVR effect (pure alpha-1), enhanced when GA removes sympathetic tone."""
     if ce_phenyl <= 0:
         return 1.0
-    return 1.0 + cfg.phenyl_emax_svr * hill_function(ce_phenyl, cfg.phenyl_c50, cfg.phenyl_gamma)
+    eff_c50 = cfg.phenyl_c50 / (1.0 + cfg.phenyl_anesthetic_c50_shift * anesthetic_depth)
+    alpha_gain = 1.0 + cfg.phenyl_anesthetic_alpha_gain * anesthetic_depth
+    return 1.0 + cfg.phenyl_emax_svr * alpha_gain * hill_function(ce_phenyl, eff_c50, cfg.phenyl_gamma)
 
 
 def calc_nore_effects(
@@ -63,39 +67,56 @@ def calc_nore_effects(
     hf_beta_hr: float = 1.0,
     hf_beta_sv: float = 1.0,
     preload_reserve: float = 1.0,
+    basal_preload_reserve: float | None = None,
 ) -> tuple[float, float, float]:
     """Return direct chronotropy, stroke-volume factor, and vascular-resistance factor.
 
-    Reflex bradycardia comes from the baroreflex. Anesthetic SV restoration scales
-    with pre-pressor preload reserve (strong in unpreloaded venodilated states as
-    in de Keijzer 2026 / Maas 2013, attenuated on the flat Starling plateau as in
-    volume-preloaded Poterman 2015).
+    Reflex bradycardia comes from the baroreflex. Resting endogenous NE unmasked
+    during anesthesia (up to 1.35x resting basal to absorb Li 2024 propofol
+    clearance reduction) follows the baseline sympathetic response, while
+    exogenous NE above that threshold uses the steep alpha-1 curve (Joachim 2024)
+    and preload-reserve gating (de Keijzer 2026 / Maas 2013 vs volume-preloaded
+    Poterman 2015 / Vallée 2017 / Kindermans 2023).
     """
-    eff_ce = max(0.0, ce_nore - basal_nore_ce * (1.0 - anesthetic_depth)) * nore_scale
-    if eff_ce <= 0:
+    exo_threshold = 1.35 * basal_nore_ce
+    basal_eff = max(0.0, min(ce_nore, exo_threshold) - basal_nore_ce * (1.0 - anesthetic_depth)) * nore_scale
+    exo_eff = max(0.0, ce_nore - exo_threshold) * nore_scale
+    if basal_eff <= 0.0 and exo_eff <= 0.0:
         return 0.0, 1.0, 1.0
-    beta_hill = hill_function(eff_ce / beta1_dr, cfg.nore_c50, 1.0)
-    # Apply HFrEF beta-1 receptor downregulation to exogenous NE above resting
-    # endogenous tone, preserving baseline sympathetic support and venous-return coupling.
-    exo_share = clamp01((ce_nore - basal_nore_ce) / max(1e-6, eff_ce / max(1e-6, nore_scale)))
-    eff_hf_hr = 1.0 - exo_share * (1.0 - hf_beta_hr)
-    eff_hf_sv = 1.0 - exo_share * 0.5 * (1.0 - hf_beta_sv)
-    delta_hr = cfg.nore_emax_hr * eff_hf_hr * beta_hill * age_chronotropy
-    # Anesthetic SV restoration saturates at high doses to avoid supraphysiologic SV.
-    anest_hill = (
-        beta_hill
-        if beta_hill <= 0.42
-        else 0.42 + 0.18 * math.tanh((beta_hill - 0.42) / 0.18)
-    )
-    sv_factor = (
-        1.0
-        + cfg.nore_emax_sv * eff_hf_sv * beta_hill
-        + cfg.nore_anesthetic_sv_gain * preload_reserve * anesthetic_depth * anest_hill
-    )
-    alpha_hill = hill_function(eff_ce / alpha_dr, cfg.nore_c50_alpha, 1.0)
-    alpha_gain = 1.0 + cfg.nore_anesthetic_alpha_gain * anesthetic_depth
-    svr_factor = 1.0 + cfg.nore_emax_svr * alpha_gain * alpha_hill
-    return delta_hr, sv_factor, svr_factor
+
+    basal_pr = preload_reserve if basal_preload_reserve is None else basal_preload_reserve
+    if basal_eff > 0.0:
+        basal_beta = hill_function(basal_eff / beta1_dr, 25.0, 1.0)
+        basal_hr = 22.0 * basal_beta * age_chronotropy
+        basal_sv = 0.95 * basal_beta + 2.0 * basal_pr * anesthetic_depth * basal_beta
+        basal_svr = 1.40 * (1.0 + 0.45 * anesthetic_depth) * hill_function(basal_eff / alpha_dr, 15.5, 1.0)
+    else:
+        basal_hr = basal_sv = basal_svr = 0.0
+
+    if exo_eff > 0.0:
+        exo_beta = hill_function(exo_eff / beta1_dr, cfg.nore_c50, 1.0)
+        # Apply HFrEF beta-1 receptor downregulation to exogenous NE above resting
+        # endogenous tone, preserving baseline sympathetic support and venous-return
+        # coupling (Hamzaoui 2010 Table 4: NE raises SVI +13% and CI +10% even at LVEF <= 45%).
+        eff_hf_sv = 1.0 - 0.15 * (1.0 - hf_beta_sv)
+        exo_hr = cfg.nore_emax_hr * hf_beta_hr * exo_beta * age_chronotropy
+        # Anesthetic SV restoration saturates at high doses to avoid supraphysiologic SV.
+        anest_hill = (
+            exo_beta
+            if exo_beta <= 0.42
+            else 0.42 + 0.18 * math.tanh((exo_beta - 0.42) / 0.18)
+        )
+        exo_sv = (
+            cfg.nore_emax_sv * eff_hf_sv * exo_beta
+            + cfg.nore_anesthetic_sv_gain * preload_reserve * anesthetic_depth * anest_hill
+        )
+        alpha_hill = hill_function(exo_eff / alpha_dr, cfg.nore_c50_alpha, cfg.nore_gamma_alpha)
+        alpha_gain = 1.0 + cfg.nore_anesthetic_alpha_gain * anesthetic_depth
+        exo_svr = cfg.nore_emax_svr * alpha_gain * alpha_hill
+    else:
+        exo_hr = exo_sv = exo_svr = 0.0
+
+    return basal_hr + exo_hr, 1.0 + basal_sv + exo_sv, 1.0 + basal_svr + exo_svr
 
 
 def calc_epi_effects(
@@ -135,6 +156,19 @@ def calc_epi_effects(
     return delta_hr, sv_factor, max(0.2, svr_factor)
 
 
+def _combine_negative_effects(eff_a: float, eff_b: float, exponent: float) -> float:
+    """Sub-additive combination of two fractional drops preserving single-drug exactness."""
+    if eff_a == 0.0:
+        return max(-0.95, eff_b)
+    if eff_b == 0.0:
+        return max(-0.95, eff_a)
+    if eff_a < 0.0 and eff_b < 0.0 and exponent > 1.0:
+        la = -math.log(max(0.05, 1.0 + eff_a))
+        lb = -math.log(max(0.05, 1.0 + eff_b))
+        return max(-0.95, math.exp(-((la ** exponent + lb ** exponent) ** (1.0 / exponent))) - 1.0)
+    return max(-0.95, (1.0 + eff_a) * (1.0 + eff_b) - 1.0)
+
+
 def compute_anesthetic_factors(
     cfg: HemodynamicConfig,
     ce_prop: float,
@@ -156,8 +190,8 @@ def compute_anesthetic_factors(
     if cr > 0.0 and cfg.opioid_cv_saturation > 0.0:
         cr = cfg.opioid_cv_saturation * math.tanh(cr / cfg.opioid_cv_saturation)
 
+    remi_int_term = cfg.int_tpr * hill_function(cr, cfg.ec50_remi_tpr, 1.0) if cr > 0.0 else 0.0
     if cp > 0.0:
-        remi_int_term = cfg.int_tpr * hill_function(cr, cfg.ec50_remi_tpr, 1.0) if cr > 0.0 else 0.0
         eff_prop_tpr = (cfg.emax_prop_tpr * sympathetic_gain + remi_int_term) * hill_function(
             cp, cfg.ec50_prop_tpr, cfg.gamma_prop
         )
@@ -166,19 +200,27 @@ def compute_anesthetic_factors(
         eff_prop_tpr = eff_prop_sv = 0.0
 
     if ce_sevo > 0.0:
-        eff_sevo_tpr = cfg.sevo_emax_tpr * hill_function(ce_sevo, cfg.sevo_ec50_tpr, cfg.sevo_gamma_tpr)
+        # Sevoflurane combines direct vascular smooth-muscle dilation with central
+        # sympatholysis, giving milder baseline-MAP dependence than propofol (Rooke 1996)
+        # and partial arterial sympatholysis overlap with opioids.
+        sevo_symp_scale = 0.70 + 0.30 * sympathetic_gain
+        eff_sevo_tpr = (
+            (cfg.sevo_emax_tpr * sevo_symp_scale + cfg.sevo_opioid_tpr_overlap * remi_int_term)
+            * hill_function(ce_sevo, cfg.sevo_ec50_tpr, cfg.sevo_gamma_tpr)
+        )
         eff_sevo_sv = cfg.sevo_emax_sv * hill_function(ce_sevo, cfg.sevo_ec50_sv, 1.0)
         total_eff_hr = cfg.sevo_emax_hr * hill_function(ce_sevo, cfg.sevo_ec50_hr, 1.0)
     else:
         eff_sevo_tpr = eff_sevo_sv = total_eff_hr = 0.0
 
-    total_eff_tpr = max(-0.95, (1.0 + eff_prop_tpr) * (1.0 + eff_sevo_tpr) - 1.0)
-    total_eff_sv = max(-0.95, (1.0 + eff_prop_sv) * (1.0 + eff_sevo_sv) - 1.0)
+    total_eff_tpr = _combine_negative_effects(eff_prop_tpr, eff_sevo_tpr, cfg.prop_sevo_overlap_p)
+    total_eff_sv = _combine_negative_effects(eff_prop_sv, eff_sevo_sv, cfg.prop_sevo_overlap_p)
 
     if cr > 0.0:
         eff_remi_tpr = cfg.emax_remi_tpr * hill_function(cr, cfg.ec50_remi_tpr, cfg.gamma_remi_tpr)
-        hypnotic_sv_cp = cp + 1.5 * adjunct_midaz + 0.3 * adjunct_etom
-        hypnotic_hr_cp = cp + 1.5 * adjunct_midaz + 0.8 * adjunct_etom
+        age_sv_ratio = emax_prop_sv_age / cfg.emax_prop_sv_typ if cfg.emax_prop_sv_typ != 0.0 else 1.0
+        hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * age_sv_ratio * adjunct_etom)
+        hypnotic_hr_cp = max(cp, 0.45 * adjunct_midaz, adjunct_etom)
         slope_sv = cfg.sl_remi_sv + (
             cfg.int_sv * hill_function(hypnotic_sv_cp, cfg.ec50_int_sv, 1.0) if hypnotic_sv_cp > 0.0 else 0.0
         )

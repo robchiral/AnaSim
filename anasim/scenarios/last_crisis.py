@@ -58,7 +58,18 @@ def _last_onset_reached(engine) -> bool:
 def _benzodiazepine_given(engine) -> bool:
     boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam",))
     infusions = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
-    return any(r.amount > 0.0 for r in (*boluses, *infusions))
+    bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
+    return bolus_total >= 1.0 or any(r.amount >= 1.0 for r in infusions)
+
+
+def _seizure_controlled(engine) -> bool:
+    starts = engine.actions.since_case(ACTION_EVENT_START, labels=("last_crisis",))
+    if not starts or not _benzodiazepine_given(engine) or engine.state.convulsions:
+        return False
+    return (
+        engine.toxicity.seizure_activity >= 0.15
+        or engine.state.time >= starts[-1].time + 30.0
+    )
 
 
 def _lipid_bolus_target_ml(engine) -> float:
@@ -77,6 +88,8 @@ def _lipid_bolus_given(engine) -> bool:
 
 
 def _lipid_infusion_started(engine) -> bool:
+    if not action_taken_in_case(engine, ACTION_EVENT_START, "last_crisis"):
+        return False
     rates = engine.actions.since_event("last_crisis", ACTION_LIPID_INFUSION)
     return any(r.amount >= 5.0 for r in rates) or engine.lipid_infusion_ml_min >= 5.0
 
@@ -88,6 +101,8 @@ def _airway_supported(engine) -> bool:
 
 
 def _contraindicated_drugs_avoided(engine) -> bool:
+    if not action_taken_in_case(engine, ACTION_EVENT_START, "last_crisis"):
+        return False
     boluses = engine.actions.since_event(
         "last_crisis", ACTION_DRUG_BOLUS,
         labels=("vaso", "esmolol", "labetalol", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
@@ -106,12 +121,47 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         return False
     epi_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("epi",))
     epi_limit = max(100.0, 1.5 * engine.patient.weight)
-    return not any(r.amount > epi_limit for r in epi_boluses)
+    if any(r.amount > epi_limit for r in epi_boluses):
+        return False
+    epi_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("epi",))
+    epi_rate_limit = max(15.0, 0.25 * engine.patient.weight)
+    if any(r.amount > epi_rate_limit for r in epi_rates):
+        return False
+    epi_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("epi",))
+    return not any(r.amount > 5.0 for r in epi_targets)
 
 
 def create_last_crisis() -> Scenario:
+    observe_done = False
+    onset_seen = False
+
+    def mark_observed(_engine) -> None:
+        nonlocal observe_done, onset_seen
+        observe_done = True
+        onset_seen = True
+
+    def _crisis_matured(engine) -> bool:
+        nonlocal onset_seen
+        if onset_seen:
+            return True
+        if _last_onset_reached(engine):
+            onset_seen = True
+            return True
+        starts = engine.actions.since_case(ACTION_EVENT_START, labels=("last_crisis",))
+        return bool(starts) and engine.state.time >= starts[-1].time + 30.0
+
     def check_observe_last(engine) -> tuple[bool, str]:
-        return _last_onset_reached(engine), ""
+        nonlocal observe_done, onset_seen
+        if _last_onset_reached(engine):
+            onset_seen = True
+            observe_done = True
+        elif not observe_done and (
+            _benzodiazepine_given(engine)
+            or _lipid_bolus_given(engine)
+            or _lipid_infusion_started(engine)
+        ):
+            observe_done = True
+        return observe_done, ""
 
     def check_seizure_o2(engine) -> tuple[bool, str]:
         missing = []
@@ -147,12 +197,21 @@ def create_last_crisis() -> Scenario:
             missing.append(o2_msg)
         return not missing, "; ".join(missing)
 
+    def _ventilation_or_breathing(engine) -> bool:
+        return _airway_supported(engine) or (
+            not engine.resp.state.apnea and engine.resp.state.rr > 6.0
+        )
+
     def check_stable(engine) -> tuple[bool, str]:
+        if not _crisis_matured(engine):
+            return False, "Await LAST onset"
         missing = []
         if engine.state.convulsions or engine.toxicity.seizure_activity >= 0.25:
             missing.append("Control seizure activity with midazolam")
         if engine.toxicity.conduction_block >= 0.35:
             missing.append("Continue lipid rescue and oxygenation until wide-complex block resolves")
+        if not _ventilation_or_breathing(engine):
+            missing.append("Maintain assisted ventilation or spontaneous breathing")
         map_ok, map_msg = require_map_at_least(65.0)(engine)
         if not map_ok:
             missing.append(map_msg)
@@ -197,7 +256,7 @@ def create_last_crisis() -> Scenario:
                     "Seconds after the epidural top-up, the patient complains of metallic taste and ringing ears, "
                     "then develops generalized convulsions with widening QRS complexes and falling blood pressure."
                 ),
-                apply=lambda _e: None,
+                apply=mark_observed,
             ),
         ),
         steps=[
@@ -250,7 +309,7 @@ def create_last_crisis() -> Scenario:
             CaseOutcome(
                 id="seizure_control",
                 label="Treated LAST seizures with a benzodiazepine",
-                check=lambda e: _benzodiazepine_given(e) and not e.state.convulsions,
+                check=_seizure_controlled,
                 review="Treat LAST seizures with benzodiazepines (midazolam); avoid large propofol doses during cardiovascular instability.",
                 milestone=True,
             ),
@@ -264,7 +323,11 @@ def create_last_crisis() -> Scenario:
             CaseOutcome(
                 id="airway_oxygenation",
                 label="Established 100% O₂ and assisted ventilation",
-                check=lambda e: _airway_supported(e) and require_oxygen_flow(6.0)(e)[0],
+                check=lambda e: (
+                    action_taken_in_case(e, ACTION_EVENT_START, "last_crisis")
+                    and _airway_supported(e)
+                    and require_oxygen_flow(6.0)(e)[0]
+                ),
                 review="Ventilate with 100% O₂ to prevent hypoxemia and acidosis, which aggravate bupivacaine cardiotoxicity and impair lipid binding.",
                 milestone=True,
             ),
@@ -278,8 +341,11 @@ def create_last_crisis() -> Scenario:
                 id="stabilized",
                 label="Stabilized perfusion and oxygenation (MAP ≥ 65, SpO₂ ≥ 94%)",
                 check=lambda e: (
-                    patient_stable(e)
+                    _crisis_matured(e)
+                    and _ventilation_or_breathing(e)
+                    and patient_stable(e)
                     and not e.state.convulsions
+                    and e.toxicity.seizure_activity < 0.25
                     and e.toxicity.conduction_block < 0.35
                 ),
                 review="Maintain lipid rescue, normocapnic oxygenation, and cautious perfusion support until conduction block and hypotension resolve.",

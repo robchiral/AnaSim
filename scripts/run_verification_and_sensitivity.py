@@ -352,7 +352,7 @@ def run_oat_sensitivity() -> dict[str, Any]:
         )
     hemo_rows.sort(key=lambda r: r["abs_span_nadir_pct"], reverse=True)
 
-    # 2. Settled intraoperative oxygenation sensitivity (PaO2 at FiO2 0.45, PEEP 5, 10 min VCV)
+    # 2. Settled intraoperative oxygenation sensitivity (PaO2 at FiO2 0.45, PEEP 5, 5 min VCV)
     def _settled_pao2(
         *,
         age: float = 50.0,
@@ -424,7 +424,7 @@ def main() -> None:
         "--output",
         type=Path,
         default=None,
-        help="Optional JSON output path (e.g., manuscript/data/verification_and_sensitivity.json).",
+        help="Optional JSON output path (e.g., verification_and_sensitivity.json).",
     )
     args = parser.parse_args()
     result = {

@@ -156,17 +156,19 @@ def test_fat_partition_temperature_cycle_conserves_volatile_mass():
 
 
 def test_vv_ecmo_volatile_exchange_keeps_pressures_bounded():
-    """High-flow VV ECMO sweep exchange keeps alveolar and brain partial pressures bounded."""
+    """High-flow VV ECMO sweep exchange clears volatile relative to no-ECMO control and stays bounded."""
     vpk = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65)
-    vpk.state.p_alv = 0.015
-    vpk.state.p_vrg = 0.010
+    ctrl = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65)
+    vpk.state.p_alv = ctrl.state.p_alv = 0.015
+    vpk.state.p_vrg = ctrl.state.p_vrg = 0.010
     for _ in range(20):
         vpk.step(
             0.5, 0.02, 4.0, 1.0,
             ecmo_blood_flow_l=4.0, ecmo_sweep_l=3.0, ecmo_permeability=1.0, ecmo_is_arterial=False,
         )
-    assert 0.015 < vpk.state.p_alv < 0.03
-    assert 0.010 < vpk.state.p_vrg < 0.03
+        ctrl.step(0.5, 0.02, 4.0, 1.0)
+    assert 0.0 < vpk.state.p_alv < ctrl.state.p_alv <= 0.02
+    assert 0.0 < vpk.state.p_vrg < ctrl.state.p_vrg <= 0.02
 
 
 def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, advance_time):
@@ -177,10 +179,10 @@ def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, adv
         engine.set_airway_mode("Mask")
         engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
         engine.set_vent_power(True)
-        advance_time(engine, 30.0, dt=0.5)
+        advance_time(engine, 30.0, dt=1.0, monitors=False)
         engine.give_drug_bolus("roc", 0.15 * engine.patient.weight)
         engine.set_fgf(2.0, 0.0, n2o_l_min=n2o_flow)
-        advance_time(engine, 300.0, dt=0.5)
+        advance_time(engine, 300.0, dt=1.0, monitors=False)
         endpoints.append((engine.state.mac_n2o, engine.state.loc, engine.state.tof))
 
     control, with_n2o = endpoints
@@ -273,3 +275,127 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
         advance_time(model, 120.0, dt=1.0)
     assert wash_air.state.pao2 < ctrl_air.state.pao2 - 3.0 and wash_air.state.pao2 < 90.0
     assert wash_o2.state.pao2 > 220.0
+
+
+@pytest.mark.clinical
+def test_sevoflurane_uptake_and_hepatic_biotransformation_match_yasuda_and_shiraishi():
+    """Strum and Eger 1987, Yasuda 1989/1991, and Shiraishi and Ikeda 1990: human adult sevoflurane
+    blood/tissue partition coefficients (0.686; 1.70, 3.13, 47.5) and ~3.3% hepatic
+    biotransformation reproduce clinical 30-60 min uptake, washout, and mass conservation."""
+    # Exact mass balance including cumulative hepatic metabolism under closed apnea.
+    closed = VolatilePK(
+        Patient(), "Sevoflurane", lambda_b_g=0.686, lambda_t_b_vrg=1.70,
+        mac_40=1.80, lambda_t_b_mus=3.13, lambda_t_b_fat=47.5, hepatic_clearance_l_min=0.055,
+    )
+    closed.state.p_alv = closed.state.p_art = 0.02
+    initial_mass = closed.frc * closed.state.p_alv
+    for _ in range(10):
+        closed.step(60.0, fi_agent=0.0, alveolar_vent_l=0.0, cardiac_output_l=5.0)
+    s = closed.state
+    body_mass = closed.frc * s.p_alv + closed.lambda_b_g * (
+        closed.v_vrg * closed.lambda_t_b_vrg * s.p_vrg
+        + closed.v_mus * closed.lambda_t_b_mus * s.p_mus
+        + closed.v_fat * closed.lambda_t_b_fat * s.p_fat
+    )
+    assert closed.cumulative_metabolized_l > 0.0
+    assert body_mass + closed.cumulative_metabolized_l == pytest.approx(initial_mass, abs=1e-12)
+    # Zero cardiac output halts hepatic metabolism.
+    closed.step(60.0, fi_agent=0.0, alveolar_vent_l=0.0, cardiac_output_l=0.0)
+    assert closed.last_metabolism_l_min == 0.0
+
+    # Shiraishi and Ikeda 1990 (n=8 ASA I, 35.4 yr, 56.4 kg, 159.5 cm, Fi=1.88% for 60 min):
+    # 1-h uptake 702.9 ± 130.1 mL, FA/FI 84.5 ± 3.0%, 1-h washout elim 40.2 ± 12.8%, degradation 3.3 ± 1.7%.
+    p_s90 = Patient(age=35.4, weight=56.4, height=159.5, sex="female")
+    pk = VolatilePK(
+        p_s90, "Sevoflurane", lambda_b_g=0.686, lambda_t_b_vrg=1.70,
+        mac_40=1.80, lambda_t_b_mus=3.13, lambda_t_b_fat=47.5, hepatic_clearance_l_min=0.055,
+    )
+    uptake_l = 0.0
+    for _ in range(3600):
+        pk.step(1.0, 0.0188, alveolar_vent_l=3.6, cardiac_output_l=4.13)
+        uptake_l += pk.last_blood_uptake_l_min / 60.0
+    fafi_60 = pk.state.p_alv / 0.0188
+    met_pct = 100.0 * pk.cumulative_metabolized_l / uptake_l
+    elim_l = 0.0
+    for _ in range(3600):
+        pk.step(1.0, 0.0, alveolar_vent_l=3.6, cardiac_output_l=4.13)
+        elim_l += -pk.last_blood_uptake_l_min / 60.0
+    assert 0.785 <= fafi_60 <= 0.905  # 84.5 ± 3.0% (within 2 SD)
+    assert 570.0 <= uptake_l * 1000.0 <= 835.0  # 702.9 ± 130.1 mL (within 1 SD)
+    assert 27.4 <= 100.0 * elim_l / uptake_l <= 53.0  # 40.2 ± 12.8% (within 1 SD)
+    assert 2.0 <= met_pct <= 4.8  # 3.3 ± 1.7% (within 1 SD)
+
+    # Reduced hepatic function lowers hepatic clearance proportionally.
+    p_cirr = Patient(age=35.4, weight=56.4, height=159.5, sex="female", hepatic_function=0.5)
+    pk_cirr = VolatilePK(
+        p_cirr, "Sevoflurane", lambda_b_g=0.686, lambda_t_b_vrg=1.70,
+        mac_40=1.80, lambda_t_b_mus=3.13, lambda_t_b_fat=47.5, hepatic_clearance_l_min=0.055,
+    )
+    for _ in range(3600):
+        pk_cirr.step(1.0, 0.0188, alveolar_vent_l=3.6, cardiac_output_l=4.13)
+    assert pk_cirr.cumulative_metabolized_l < 0.60 * pk.cumulative_metabolized_l
+
+    # Yasuda 1991 (n=7 males, 23 yr, 72 kg, 182 cm, Fi=1.0% for 30 min): uptake 235 ± 45 mL.
+    p_y91 = Patient(age=23.0, weight=72.0, height=182.0, sex="male")
+    pk_y = VolatilePK(
+        p_y91, "Sevoflurane", lambda_b_g=0.686, lambda_t_b_vrg=1.70,
+        mac_40=1.80, lambda_t_b_mus=3.13, lambda_t_b_fat=47.5, hepatic_clearance_l_min=0.055,
+    )
+    up_y = 0.0
+    for _ in range(1800):
+        pk_y.step(1.0, 0.01, alveolar_vent_l=3.6, cardiac_output_l=5.5)
+        up_y += pk_y.last_blood_uptake_l_min / 60.0
+    fa0 = pk_y.state.p_alv
+    assert 190.0 <= up_y * 1000.0 <= 280.0
+    for _ in range(300):
+        pk_y.step(1.0, 0.0, alveolar_vent_l=3.6, cardiac_output_l=5.5)
+    assert pk_y.state.p_alv / fa0 < 0.25
+
+
+def test_alveolar_deadspace_mixes_end_tidal_volatile_without_altering_uptake(engine_factory, advance_time):
+    """Unperfused alveolar dead space pulls EtSevo toward FiSevo during wash-in and toward zero
+    during washout without altering perfused alveolar/arterial uptake, stays invariant across dt,
+    and does not leak during complete airway obstruction."""
+    p = Patient(age=65.0, weight=70.0, height=170.0, sex="male")
+    pk_0 = VolatilePK(p, "Sevoflurane", lambda_b_g=0.686, mac_40=1.80)
+    pk_ds = VolatilePK(p, "Sevoflurane", lambda_b_g=0.686, mac_40=1.80)
+    pk_fine = VolatilePK(p, "Sevoflurane", lambda_b_g=0.686, mac_40=1.80)
+    for _ in range(180):
+        pk_0.step(1.0, 0.04, alveolar_vent_l=3.8, cardiac_output_l=5.0, alveolar_deadspace=0.0)
+        pk_ds.step(1.0, 0.04, alveolar_vent_l=3.8, cardiac_output_l=5.0, alveolar_deadspace=0.16)
+    for _ in range(900):
+        pk_fine.step(0.2, 0.04, alveolar_vent_l=3.8, cardiac_output_l=5.0, alveolar_deadspace=0.16)
+    assert pk_0.state.p_et == pytest.approx(pk_0.state.p_alv, abs=1e-12)
+    assert pk_ds.state.p_alv == pytest.approx(pk_0.state.p_alv, abs=1e-12)
+    assert pk_ds.state.p_art == pytest.approx(pk_0.state.p_art, abs=1e-12)
+    assert pk_ds.state.mac == pytest.approx(pk_0.state.mac, abs=1e-12)
+    assert pk_ds.state.p_et > pk_ds.state.p_alv + 0.0020
+    assert pk_ds.state.p_et == pytest.approx(pk_fine.state.p_et, abs=1e-4)
+
+    for _ in range(120):
+        pk_ds.step(1.0, 0.0, alveolar_vent_l=3.8, cardiac_output_l=5.0, alveolar_deadspace=0.16)
+    assert pk_ds.state.p_et < pk_ds.state.p_alv
+
+    # Complete obstruction (VA = 0) does not leak inspired gas into dead-space p_ds.
+    pk_obs = VolatilePK(p, "Sevoflurane", lambda_b_g=0.686, mac_40=1.80)
+    for _ in range(30):
+        pk_obs.step(1.0, 0.06, alveolar_vent_l=0.0, cardiac_output_l=5.0, alveolar_deadspace=0.20)
+    assert pk_obs.state.p_ds == 0.0 and pk_obs.state.p_et == 0.0
+
+    # In the full engine under PPV, wash-in EtSevo exceeds perfused p_alv, and PE widens the gap.
+    ctrl = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=65.0)
+    pe = copy.deepcopy(ctrl)
+    pe.start_pulmonary_embolism(0.65)
+    for eng in (ctrl, pe):
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
+        eng.set_fgf(6.0, 0.0)
+        eng.set_vaporizer(4.0)
+        eng.give_drug_bolus("propofol", 140.0)
+    advance_time(ctrl, 120.0, dt=1.0)
+    advance_time(pe, 120.0, dt=1.0)
+    ctrl_gap = ctrl.state.et_sevo - ctrl.pk_sevo.state.p_alv * 100.0
+    pe_gap = pe.state.et_sevo - pe.pk_sevo.state.p_alv * 100.0
+    assert ctrl_gap > 0.10
+    assert pe_gap > ctrl_gap + 0.15

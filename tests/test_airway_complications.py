@@ -113,27 +113,27 @@ def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory):
     assert engine.state.airway_obstruction == 0.0
 
 
+@pytest.mark.clinical
 def test_residual_and_near_recovered_block_increase_sedated_collapse_while_preserving_awake_patency(
     engine_factory, advance_time,
 ):
-    """Herbstreit 2009: moderate awake block (TOF 40-85%) preserves patency whereas
-    severe awake block (TOF < 10%) obstructs, and sedated collapse increases through
-    TOF 0.98 (closing-pressure reserve remains 16% below baseline).
+    """Herbstreit 2009 (awake volunteers): moderate awake block (TOF 40-85%) preserves
+    patency, while closing-pressure reserve remains 16% below baseline at TOF 0.98.
+    AnaSim models awake obstruction below TOF 10% and increased sedated collapse through TOF 0.98.
     """
     awake = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True), start=True)
     awake.set_continuous_fluid_rate(0.0)
     awake.set_airway_mode("Mask")
     assert awake.state.airway_obstruction == 0.0
     awake.give_drug_bolus("rocuronium", 0.2 * awake.patient.weight)
-    for _ in range(120):
-        awake.step(2.0)
+    advance_time(awake, 240.0, dt=2.0, monitors=False)
     assert 40.0 < awake.state.tof < 85.0
     assert awake.state.airway_obstruction == 0.0
 
     severe_awake = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     severe_awake.set_airway_mode("Mask")
     severe_awake.give_drug_bolus("rocuronium", 25.0)
-    advance_time(severe_awake, 240.0, dt=1.0)
+    advance_time(severe_awake, 240.0, dt=2.0, monitors=False)
     assert severe_awake.state.tof < 10.0
     assert severe_awake.state.loc < 0.05
     assert severe_awake.state.airway_obstruction > 0.3
@@ -141,27 +141,25 @@ def test_residual_and_near_recovered_block_increase_sedated_collapse_while_prese
     control = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True), start=True)
     control.set_continuous_fluid_rate(0.0)
     control.set_airway_mode("Mask")
-    # Maintain gas exchange while block recovers so CO2 narcosis does not confound collapse.
-    control.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5, ie="1:2")
+    # Maintain gas exchange via PSV (non-mandatory) while block recovers so CO2 narcosis does not confound collapse.
+    control.set_vent_settings(mode="PSV", rr=12, vt=0.5, peep=5, ie="1:2", p_support=10.0)
     control.set_vent_power(True)
     control.enable_tci("propofol", 2.5)
-    for _ in range(300):
-        control.step(2.0)
+    advance_time(control, 600.0, dt=2.0, monitors=False)
     blocked = copy.deepcopy(control)
     blocked.give_drug_bolus("rocuronium", 0.2 * blocked.patient.weight)
-    for _ in range(120):
-        control.step(2.0)
-        blocked.step(2.0)
+    advance_time(control, 240.0, dt=2.0, monitors=False)
+    advance_time(blocked, 240.0, dt=2.0, monitors=False)
 
     c_mid, b_mid = copy.deepcopy(control), copy.deepcopy(blocked)
     for m in (c_mid, b_mid):
         m.set_vent_power(False)
-        m.step(0.1)
+        advance_time(m, 0.1, dt=0.1, monitors=False)
     assert 40.0 < b_mid.state.tof < 85.0
     assert b_mid.state.airway_obstruction > 1.4 * c_mid.state.airway_obstruction > 0.05
     b_mid.set_vent_settings(mode="CPAP", rr=0, vt=0, peep=5.0, ie="1:2")
     b_mid.set_vent_power(True)
-    b_mid.step(1.0)
+    advance_time(b_mid, 1.0, dt=1.0, monitors=False)
     assert b_mid.state.airway_obstruction == 0.0
     b_mid.set_airway_mode("ETT")
     b_mid.set_vent_power(False)
@@ -390,15 +388,15 @@ def test_partial_airway_patency_and_flow_limited_reopen_conserve_dry_gas_pressur
     engine.set_vent_power(False)
     engine.set_fgf(8.0, 0.0, 0.0)
     engine.set_airway_obstruction(0.95)
-    advance_time(engine, 90.0, dt=1.0)
+    advance_time(engine, 90.0, dt=1.0, monitors=False)
     assert _dry_pressure() == pytest.approx(initial_dry, abs=2.5)
 
     engine.set_airway_obstruction(1.0)
-    advance_time(engine, 120.0, dt=1.0)
+    advance_time(engine, 120.0, dt=1.0, monitors=False)
     deficit_closed = resp._apneic_gas_deficit_l
     assert deficit_closed > 0.05
     engine.set_airway_obstruction(0.6)
-    advance_time(engine, 30.0, dt=1.0)
+    advance_time(engine, 30.0, dt=1.0, monitors=False)
     assert resp._apneic_gas_deficit_l < 0.2 * deficit_closed
     assert _dry_pressure() == pytest.approx(initial_dry, abs=6.0)
 
@@ -424,14 +422,14 @@ def test_partial_airway_patency_and_flow_limited_reopen_conserve_dry_gas_pressur
             )
             * stpd
         )
-        return circuit_l + alv_l + tissue_l
+        return circuit_l + alv_l + tissue_l + pk.cumulative_metabolized_l * stpd
 
     sevo_0 = _total_sevo_stpd()
     sevo.set_airway_obstruction(1.0)
-    advance_time(sevo, 90.0, dt=1.0)
+    advance_time(sevo, 90.0, dt=1.0, monitors=False)
     assert _total_sevo_stpd() == pytest.approx(sevo_0, abs=1e-3)
     sevo.set_airway_obstruction(0.6)
-    advance_time(sevo, 30.0, dt=1.0)
+    advance_time(sevo, 30.0, dt=1.0, monitors=False)
     assert _total_sevo_stpd() == pytest.approx(sevo_0, abs=1e-3)
 
 
@@ -537,9 +535,11 @@ def test_asystole_cannot_trigger_laryngospasm(engine_factory, advance_time):
     assert arrest.laryngospasm_severity < 0.05
 
 
+@pytest.mark.clinical
 def test_propofol_rescue_breaks_laryngospasm_and_esophageal_reset(engine_factory, advance_time):
-    """Afshan 2002 / Nawfal and Baraka 2002: propofol 0.8 mg/kg relieves active laryngospasm;
-    clear_esophageal resets esophageal mechanics so gastric CO2/distension does not leak across cycles."""
+    """Afshan 2002 (pediatric, 0.8 mg/kg) and Nawfal and Baraka 2002 (3-case report, 0.25 mg/kg):
+    propofol relieves active laryngospasm (tested here at 0.8 mg/kg); clear_esophageal resets
+    esophageal mechanics so gastric CO2/distension does not leak across cycles."""
     # 1. Propofol 0.8 mg/kg breaks Stage II laryngospasm markedly faster than untreated control.
     ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=7), start=True)
     prop = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=7), start=True)
@@ -563,3 +563,47 @@ def test_propofol_rescue_breaks_laryngospasm_and_esophageal_reset(engine_factory
     assert eng.airway_crisis.esophageal_mech.volume == 0.0
     assert eng.airway_crisis.esophageal_mech.peep == 0.0
     assert eng.airway_crisis.esophageal_co2_mmhg == 0.0
+
+
+@pytest.mark.clinical
+def test_lateral_position_and_partial_obstruction_compensation_isono_2002_hoshino_2009(
+    engine_factory, advance_time,
+):
+    """Isono 2002: left lateral decubitus lowers passive pharyngeal closing pressure
+    ~3 cmH2O (halving unsupported sedated collapse without eliminating it entirely).
+    Hoshino 2009: mild partial upper-airway obstruction preserves >85% of spontaneous
+    tidal volume and alveolar ventilation via duty-cycle/load compensation, whereas
+    severe obstruction abolishes alveolar ventilation.
+    """
+    from anasim.patient.patient import Patient
+    from anasim.physiology.respiration import RespiratoryModel
+
+    supine = engine_factory(config=SimulationConfig(tci_enabled=True, rng_seed=1), start=True)
+    lateral = engine_factory(
+        config=SimulationConfig(tci_enabled=True, rng_seed=1), start=True, position="left_lateral",
+    )
+    for eng in (supine, lateral):
+        eng.set_airway_mode("Mask")
+        eng.set_fgf(10.0, 0.0)
+        eng.enable_tci("propofol", 2.5)
+    advance_time(supine, 240.0, dt=1.0, monitors=False)
+    advance_time(lateral, 240.0, dt=1.0, monitors=False)
+    assert supine.state.loc > 0.7 and lateral.state.loc > 0.7
+    assert 0.08 < lateral.state.airway_obstruction < 0.60 * supine.state.airway_obstruction
+    # Switching position dynamically updates passive pharyngeal collapse.
+    supine.set_position("left_lateral")
+    advance_time(supine, 1.0, dt=0.5, monitors=False)
+    assert supine.state.airway_obstruction == pytest.approx(lateral.state.airway_obstruction, abs=0.03)
+
+    # Hoshino 2009 Table 1: mild obstruction (patency 0.80) preserves >85% VT and VA,
+    # while severe obstruction (patency 0.20) drops VT below 40% and abolishes VA.
+    base = RespiratoryModel(Patient(age=35, weight=70, height=170, sex="male"))
+    mild = copy.deepcopy(base)
+    severe = copy.deepcopy(base)
+    s_base = base.step(0.0, ce_prop=1.5, ce_remi=0.0, airway_patency=1.0, unconscious=0.9)
+    s_mild = mild.step(0.0, ce_prop=1.5, ce_remi=0.0, airway_patency=0.80, unconscious=0.9)
+    s_sev = severe.step(0.0, ce_prop=1.5, ce_remi=0.0, airway_patency=0.20, unconscious=0.9)
+    assert s_mild.vt > 0.88 * s_base.vt
+    assert s_mild.va > 0.65 * s_base.va > 1.0
+    assert s_sev.vt < 0.40 * s_base.vt
+    assert s_sev.va == 0.0

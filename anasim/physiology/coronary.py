@@ -71,7 +71,8 @@ class CoronaryModel:
         tau = SHOCK_STUN_BASE_TAU_S + (SHOCK_STUN_ISCHEMIC_TAU_S - SHOCK_STUN_BASE_TAU_S) * self.ischemia
         prev = self.shock_stunning
         new_stun = min(SHOCK_STUN_MAX, 1.0 - (1.0 - prev) * (1.0 - SHOCK_STUN_PER_200J * scale))
-        self._shock_stun_tau_s = (prev * self._shock_stun_tau_s + (new_stun - prev) * tau) / new_stun
+        if new_stun > 0.0:
+            self._shock_stun_tau_s = (prev * self._shock_stun_tau_s + (new_stun - prev) * tau) / new_stun
         self.shock_stunning = new_stun
 
     @staticmethod
@@ -118,10 +119,17 @@ class CoronaryModel:
         """
         if not math.isfinite(dt) or dt < 0.0:
             return
+        hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 0.0
+        lap = clamp(lap, 0.0, 100.0) if math.isfinite(lap) else 8.0
+        hb = clamp(hb, 0.0, 30.0) if math.isfinite(hb) else 14.0
+        saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else 98.0
+        hypoxia = clamp01(hypoxia)
+        venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else 13.0
+        temp_c = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
         sbp_val = self._nonneg_pressure(sbp)
         dbp_val = self._nonneg_pressure(dbp)
         active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp)
-        temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - clamp(temp_c, 18.0, 42.0)), 0.20, 1.50)
+        temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.20, 1.50)
         if cardioplegia_arrest:
             # Cold diastolic cardioplegic arrest lowers basal myocardial VO2 >85-90%
             # and extends safe cross-clamp tolerance well past 60-90 min (Nissinen 2009; Al-Sarraf 2011).

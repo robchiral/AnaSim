@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Literal
 
 from anasim.core.action_log import (
@@ -98,9 +99,10 @@ class CaseRun:
         self.safety: list[dict] = []
         self.hints: list[dict] = []
         self.hint: str | None = None
-        self.lowest_map = float(engine.state.map)
+        init_map = float(engine.state.map)
+        self.lowest_map = init_map if math.isfinite(init_map) else 0.0
         init_sao2 = engine.state.upper_sao2 if engine.extracorporeal.is_arterial_support else engine.state.sao2
-        self.lowest_spo2 = float(init_sao2)
+        self.lowest_spo2 = float(init_sao2) if math.isfinite(init_sao2) else 0.0
         self.hypotension_s = self.hypoxemia_s = 0.0
         self._next_check = self.started_at
         self.report: dict | None = None
@@ -130,15 +132,18 @@ class CaseRun:
             return
         state = self.engine.state
         ec = self.engine.extracorporeal
-        eff_sao2 = state.upper_sao2 if ec.is_arterial_support else state.sao2
-        self.lowest_map = min(self.lowest_map, float(state.map))
-        self.lowest_spo2 = min(self.lowest_spo2, float(eff_sao2))
+        eff_sao2 = float(state.upper_sao2 if ec.is_arterial_support else state.sao2)
+        cur_map = float(state.map)
+        if math.isfinite(cur_map):
+            self.lowest_map = min(self.lowest_map, cur_map)
+        if math.isfinite(eff_sao2):
+            self.lowest_spo2 = min(self.lowest_spo2, eff_sao2)
         unperfused = (
-            state.map < 65.0
+            (not math.isfinite(cur_map) or cur_map < 65.0)
             or not (self.engine.spontaneous_circulation or ((ec.is_va or ec.is_cpb) and ec.state.blood_flow_l_min >= 1.0))
         )
         self.hypotension_s += dt if unperfused else 0.0
-        self.hypoxemia_s += dt if eff_sao2 < 90.0 else 0.0
+        self.hypoxemia_s += dt if (not math.isfinite(eff_sao2) or eff_sao2 < 90.0) else 0.0
         if not force and state.time < self._next_check:
             return
         self._next_check = state.time + 0.5
@@ -213,7 +218,7 @@ class CaseRun:
                 and not self.observations
                 and any(
                     event.id not in self.fired
-                    and self.elapsed < event.at
+                    and self.elapsed <= event.at + 1e-9
                     and (event.when is None or event.when(self.engine))
                     for event in cue_events
                 )
@@ -221,8 +226,16 @@ class CaseRun:
         if awaiting_onset:
             text = "Watch the monitors as the case progresses."
         else:
-            pending = next((o for o in self.scenario.outcomes if self._needs_hint(o)), None)
-            text = pending.review if pending is not None else "Reassess the patient, then end the case when ready."
+            override = (
+                self.scenario.hint_override(self.engine)
+                if self.scenario.hint_override is not None
+                else None
+            )
+            if override is not None:
+                text = override
+            else:
+                pending = next((o for o in self.scenario.outcomes if self._needs_hint(o)), None)
+                text = pending.review if pending is not None else "Reassess the patient, then end the case when ready."
         self.hint = text
         self.hints.append({"time": self.elapsed, "text": text})
         return text

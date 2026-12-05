@@ -3,13 +3,14 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from anasim.core.constants import ARREST_CO_L_MIN
+from anasim.core.constants import ARREST_CO_L_MIN, ARREST_PULSE_PRESSURE_MMHG
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.machine.ventilator import VOLUME_TARGETED
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
 from anasim.monitors.nibp import NIBPReading
 from anasim.patient.pd.nmba import (
+    TOF_FADE_EXPONENT,
     magnesium_muscle_strength,
     succinylcholine_twitch_fraction,
 )
@@ -24,6 +25,7 @@ from anasim.physiology.resuscitation import (
 )
 
 from .projection import (
+    _effective_phase2_fade,
     arterial_static_pressure,
     bis_hypnotic_components,
     central_muscle_strength,
@@ -87,7 +89,7 @@ def is_nibp_pulsatile(engine: SimulationEngine) -> bool:
         and hemo_state.hr > 0.0
         and hemo_state.intrinsic_co > 0.0
         and math.isfinite(pp)
-        and pp >= 8.0
+        and pp >= ARREST_PULSE_PRESSURE_MMHG
         and state.map > 30.0
     )
 
@@ -156,8 +158,8 @@ def update_nibp(engine: SimulationEngine, dt: float, hemo_state) -> None:
         state.nibp_timestamp = float(latest.timestamp)
 
 
-def _capno_sampling_possible(engine: SimulationEngine) -> bool:
-    if is_esophageal_intubation(engine):
+def _capno_sampling_possible(engine: SimulationEngine, *, esophageal: bool | None = None) -> bool:
+    if is_esophageal_intubation(engine) if esophageal is None else esophageal:
         return True
     state = engine.state
     return (
@@ -181,7 +183,7 @@ def compute_capno_value(
     readout = engine.etco2_readout
     esophageal = is_esophageal_intubation(engine)
     et_gases = None if esophageal else (state.et_o2, state.et_sevo, state.et_n2o, state.et_mac)
-    if not _capno_sampling_possible(engine):
+    if not _capno_sampling_possible(engine, esophageal=esophageal):
         engine.capno.reset()
         sealed_y = circuit_connected(engine)
         mask_off = state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.05
@@ -203,57 +205,24 @@ def compute_capno_value(
             port_share = 1.0
         elif port_share is None:
             port_share = delivered_fraction(engine)
-        waves = []
-        elapsed = 0.0
-        substep_dt = dt / substeps
         mandatory_period = engine.vent.mandatory_period_s
         expected_period_s: float | None = (
             mandatory_period
             if mandatory_period is not None
             else (60.0 / resp_state.rr if resp_state.rr > 0.0 else None)
         )
-        samples = engine.vent.samples or [(dt, 0.0, 0.0, 0.0, 0.0)]
+        samples = engine.vent.samples
         capno_step = capno.step
         readout_update = readout.update
-        waves_append = waves.append
-        next_t = substep_dt - 1e-9
-        max_hold = substeps - 1
-        # Coalesce consecutive same-sign vent sub-samples within a 10 ms output bin
-        # (never crossing zero-flow reversals or CPR oscillation steps).
-        if len(samples) > 1 and not cpr_oscillating:
-            merged: list[tuple[float, float]] = []
-            acc_d = 0.0
-            acc_c = 0.0
-            acc_sign = 2
-            bin_end = substep_dt
-            tot_t = 0.0
-            for duration, change, _, _, _ in samples:
-                sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
-                if (
-                    acc_d > 0.0
-                    and (sign != acc_sign or tot_t + duration > bin_end + 1e-9)
-                ):
-                    merged.append((acc_d, acc_c))
-                    acc_d = duration
-                    acc_c = change
-                    acc_sign = sign
-                    while bin_end <= tot_t + 1e-9:
-                        bin_end += substep_dt
-                else:
-                    acc_d += duration
-                    acc_c += change
-                    if acc_sign == 2:
-                        acc_sign = sign
-                tot_t += duration
-            if acc_d > 0.0:
-                merged.append((acc_d, acc_c))
-            iter_samples: list[tuple[float, float]] = merged
-        else:
-            iter_samples = [(d, c) for d, c, _, _, _ in samples]
-        for duration, change in iter_samples:
+        if len(samples) <= 1:
+            if not samples:
+                duration, vol_change = dt, 0.0
+            else:
+                duration, raw_change, _, _, _ = samples[0]
+                vol_change = raw_change * port_share
             value = capno_step(
                 duration,
-                change * port_share,
+                vol_change,
                 end_tidal,
                 obstruction=obstruction,
                 cpr_oscillating=cpr_oscillating,
@@ -270,12 +239,72 @@ def compute_capno_value(
                 cpr_oscillating=cpr_oscillating,
                 accept_decaying=esophageal,
             )
-            elapsed += duration
-            if max_hold > 0 and elapsed >= next_t:
-                while len(waves) < max_hold and elapsed >= next_t:
-                    waves_append(value)
-                    next_t = (len(waves) + 1) * substep_dt - 1e-9
-        waves.extend([capno.co2] * (substeps - len(waves)))
+            waves = [capno.co2] * substeps
+        else:
+            waves = []
+            elapsed = 0.0
+            substep_dt = dt / substeps
+            waves_append = waves.append
+            next_t = substep_dt - 1e-9
+            max_hold = substeps - 1
+            # Coalesce consecutive same-sign vent sub-samples within a 10 ms output bin
+            # (never crossing zero-flow reversals or CPR oscillation steps).
+            if not cpr_oscillating:
+                merged: list[tuple[float, float]] = []
+                acc_d = 0.0
+                acc_c = 0.0
+                acc_sign = 2
+                bin_end = substep_dt
+                tot_t = 0.0
+                for duration, change, _, _, _ in samples:
+                    sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
+                    if (
+                        acc_d > 0.0
+                        and (sign != acc_sign or tot_t + duration > bin_end + 1e-9)
+                    ):
+                        merged.append((acc_d, acc_c))
+                        acc_d = duration
+                        acc_c = change
+                        acc_sign = sign
+                        while bin_end <= tot_t + 1e-9:
+                            bin_end += substep_dt
+                    else:
+                        acc_d += duration
+                        acc_c += change
+                        if acc_sign == 2:
+                            acc_sign = sign
+                    tot_t += duration
+                if acc_d > 0.0:
+                    merged.append((acc_d, acc_c))
+                iter_samples: list[tuple[float, float]] = merged
+            else:
+                iter_samples = [(d, c) for d, c, _, _, _ in samples]
+            for duration, change in iter_samples:
+                value = capno_step(
+                    duration,
+                    change * port_share,
+                    end_tidal,
+                    obstruction=obstruction,
+                    cpr_oscillating=cpr_oscillating,
+                )
+                readout_update(
+                    duration,
+                    capno.exhaling,
+                    value,
+                    inhaled_l=capno._inhaled,
+                    dead_space_l=capno.dead_space,
+                    breath_index=capno.breath_index,
+                    et_gases=et_gases,
+                    expected_period_s=expected_period_s,
+                    cpr_oscillating=cpr_oscillating,
+                    accept_decaying=esophageal,
+                )
+                elapsed += duration
+                if max_hold > 0 and elapsed >= next_t:
+                    while len(waves) < max_hold and elapsed >= next_t:
+                        waves_append(value)
+                        next_t = (len(waves) + 1) * substep_dt - 1e-9
+            waves.extend([capno.co2] * (substeps - len(waves)))
     state.display_etco2 = float(readout.value)
     state.etco2_signal_valid = readout.valid
     state.et_o2, state.et_sevo, state.et_n2o, state.et_mac = (
@@ -303,25 +332,36 @@ def _peripheral_perfusion(
     return perfusion, delay_scale
 
 
-def spo2_perfusion_for_state(
+def spo2_perfusion_and_delay_for_state(
     engine: SimulationEngine, hemo_state, pulse_pressure: float,
-) -> float:
-    """Compute effective finger pulse-ox perfusion including pulse-pressure and CPR gates."""
+) -> tuple[float, float]:
+    """Compute effective finger pulse-ox perfusion and circulatory transit delay scale."""
+    base_co = engine.hemo.base_co_l_min
+    base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
+    temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - engine.state.temp_c), 0.12, 1.0)
+    cold_delay_factor = clamp(1.0 - 0.08 * max(0.0, 36.0 - engine.state.temp_c), 0.50, 1.0)
+    perfusion, delay_scale = _peripheral_perfusion(
+        hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
+    )
     co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
     if hemo_state.cpr_weight > 0.0 or co_gate <= 0.0:
-        return 0.0
+        return 0.0, delay_scale
     pp_gate = (
         clamp01((pulse_pressure - MIN_PULSE_PRESSURE_MMHG) / 4.0)
         if math.isfinite(pulse_pressure)
         else 0.0
     )
     if pp_gate <= 0.0:
-        return 0.0
-    base_co = engine.hemo.base_co_l_min
-    base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
-    temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - engine.state.temp_c), 0.12, 1.0)
-    perfusion, _ = _peripheral_perfusion(hemo_state, base_co, base_svr, temp_factor)
-    return perfusion * pp_gate * co_gate
+        return 0.0, delay_scale
+    return perfusion * pp_gate * co_gate, delay_scale
+
+
+def spo2_perfusion_for_state(
+    engine: SimulationEngine, hemo_state, pulse_pressure: float,
+) -> float:
+    """Compute effective finger pulse-ox perfusion including pulse-pressure and CPR gates."""
+    perf, _ = spo2_perfusion_and_delay_for_state(engine, hemo_state, pulse_pressure)
+    return perf
 
 
 def step_cardiac_monitors(
@@ -398,11 +438,6 @@ def step_cardiac_monitors(
     last_dbp = math.nan
     spo2_perfusion = 0.0
 
-    cycle_step = cardiac_cycle.step
-    art_step = art_waveform.step
-    line_advance = art_line.advance
-    ecg_step = ecg_mon.step
-    spo2_step = spo2_mon.step
     waves_append = waves.append
     isfinite = math.isfinite
     hemo_hr = hemo_state.hr
@@ -411,6 +446,94 @@ def step_cardiac_monitors(
     hemo_pp_factor = hemo_state.pulse_pressure_factor
     hemo_paced_capture = hemo_state.paced_capture
 
+    if substeps > 1 and not defib.waiting_for_r and not compressions and not check_unpaced_spike:
+        if not art_line._initialized:
+            raise RuntimeError("arterial line must be seeded before stepping")
+        safe_hr = min(400.0, float(hemo_hr)) if isfinite(hemo_hr) else 0.0
+        safe_cond = conduction_failure if isfinite(conduction_failure) else 0.0
+        paced_flag = bool(hemo_paced_capture)
+        safe_map = max(0.0, float(hemo_map)) if isfinite(hemo_map) else 0.0
+        safe_sv = max(0.0, float(hemo_sv)) if isfinite(hemo_sv) else 0.0
+        safe_pp_factor = max(0.0, float(hemo_pp_factor)) if isfinite(hemo_pp_factor) else 1.0
+        safe_static = max(0.0, float(arterial_static)) if isfinite(arterial_static) else 0.0
+        fallback_sat = spo2_mon.display_saturation if spo2_mon.display_saturation is not None else 0.0
+        safe_sao2 = clamp(float(sao2), 0.0, 100.0) if isfinite(sao2) else fallback_sat
+        safe_delay = spo2_delay_scale if (isfinite(spo2_delay_scale) and spo2_delay_scale > 0.0) else 1.0
+        art_coeffs = art_line._coefficients(substep_dt)
+        batch_ecg_noise: list[float] | None = (
+            ecg_mon.rng.random(substeps).tolist()
+            if (
+                rhythm is not RhythmType.VFIB
+                and rhythm is not RhythmType.AFIB
+                and ecg_mon._shock_artifact_s <= 0.0
+            )
+            else None
+        )
+        cc_step_int = cardiac_cycle._step_internal
+        art_step_raw = art_waveform.step_raw
+        line_adv_raw = art_line.advance_raw
+        ecg_step_raw = ecg_mon.step_raw
+        spo2_step_raw = spo2_mon.step_raw
+        paced_wide_flag = bool(paced_wide)
+        spikes_tuple = tuple(pacing_spikes) if pacing_spikes else ()
+        beat_started = False
+        art_p = art_sbp = art_dbp = art_mean = 0.0
+        spo2_val = fallback_sat
+        for index in range(substeps):
+            beat_started = cc_step_int(substep_dt, safe_hr, rhythm, safe_cond, paced_flag)
+            cc_org = cardiac_cycle._organized
+            cc_rr = cardiac_cycle._rr_interval_s
+            if cc_org:
+                cc_elapsed = ((cardiac_cycle._elapsed_s / cc_rr) % 1.0) * cc_rr
+                cc_stroke = cardiac_cycle._stroke_fraction
+                cc_meas_hr = cardiac_cycle._measured_hr
+            else:
+                cc_elapsed = 0.0
+                cc_stroke = 0.0
+                cc_meas_hr = 0.0
+            art_p, art_sbp, art_dbp, art_mean = art_step_raw(
+                cc_org, beat_started, cc_elapsed, cc_rr, cardiac_cycle._mean_rr_s, cc_meas_hr, cc_stroke,
+                safe_map, safe_sv, substep_dt, safe_static, safe_pp_factor,
+            )
+            filt_p = line_adv_raw(substep_dt, cc_org, beat_started, cc_rr, art_p, art_coeffs)
+            ecg_voltage = ecg_step_raw(
+                substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cardiac_cycle._rhythm_type,
+                st_depression, safe_cond, sodium_block, potassium, hyperk_block, magnesium_block,
+                paced_wide_flag, spikes_tuple,
+                None if batch_ecg_noise is None else batch_ecg_noise[index],
+            )
+            if perfusion_co > 0.0:
+                if art_sbp != last_sbp or art_dbp != last_dbp:
+                    last_sbp = art_sbp
+                    last_dbp = art_dbp
+                    pulse_pressure = art_sbp - art_dbp
+                    pp_gate = (
+                        clamp01((pulse_pressure - MIN_PULSE_PRESSURE_MMHG) / 4.0)
+                        if isfinite(pulse_pressure)
+                        else 0.0
+                    )
+                    spo2_perfusion = perfusion_co * pp_gate
+            else:
+                spo2_perfusion = 0.0
+            pleth, spo2_val = spo2_step_raw(
+                substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cc_stroke,
+                safe_sao2, spo2_perfusion, safe_delay,
+            )
+            waves_append((ecg_voltage, pleth, filt_p))
+        cardiac_sample = cardiac_cycle._sample(beat_started=beat_started)
+        arterial_sample = ArterialPressureSample(art_p, art_sbp, art_dbp, art_mean)
+        state = engine.state
+        state.spo2_signal_valid = spo2_mon.signal_valid
+        state.ecg_voltage, state.pleth_voltage, _ = waves[-1]
+        project_arterial(state, arterial_sample, art_line.reading)
+        state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
+        return cardiac_sample, waves
+
+    cycle_step = cardiac_cycle.step
+    art_step = art_waveform.step
+    line_advance = art_line.advance
+    ecg_step = ecg_mon.step
+    spo2_step = spo2_mon.step
     for index in range(substeps):
         cardiac_sample = cycle_step(
             substep_dt,
@@ -565,6 +688,51 @@ def step_cardiac_monitors(
     return cardiac_sample, waves
 
 
+def _step_nmb_monitor(engine: SimulationEngine, dt: float) -> None:
+    """Advance the neuromuscular monitor, including Phase II block and skeletal-muscle volatile MAC."""
+    state = engine.state
+    nmb = engine.nmb
+    if nmb.mode == "ptc":
+        sux_t1 = succinylcholine_twitch_fraction(state.succinylcholine_ce) if state.succinylcholine_ce > 0.0 else 1.0
+        phase2_fade = _effective_phase2_fade(engine)
+        phase2_t1 = phase2_fade ** (1.0 / TOF_FADE_EXPONENT) if phase2_fade < 1.0 else 1.0
+        dant_t1 = dantrolene_twitch_fraction(state.dantrolene_ce) if state.dantrolene_ce > 0.0 else 1.0
+        mg_t1 = magnesium_muscle_strength(engine.hemo.effective_magnesium)
+        ce_t1 = engine.tof_pd.ce_t1
+        muscle_sevo = engine.tof_pd.nmj_mac_sevo
+        muscle_n2o = engine.tof_pd.nmj_mac_n2o
+        deep_block_ratio = (
+            ce_t1 / max(1e-6, engine.tof_pd._t1_ec50(muscle_sevo, muscle_n2o))
+            if ce_t1 > 0.0
+            else 0.0
+        )
+        ptc_scale = clamp01(sux_t1 * phase2_t1 * dant_t1 * mg_t1)
+    else:
+        deep_block_ratio = 0.0
+        ptc_scale = 1.0
+    nmb.step(
+        state.time + dt, state.twitch / 100.0, state.tof / 100.0,
+        deep_block_ratio=deep_block_ratio,
+        ptc_scale=ptc_scale,
+    )
+
+
+def _step_bis_display(engine: SimulationEngine, dt: float, bis_val: float) -> None:
+    """Advance smoothed BIS display and noise state consistently across monitor modes."""
+    state = engine.state
+    bis_display_source = clamp(bis_val, 0.0, 100.0)
+    state.bis = float(bis_display_source)
+    decay_bis = math.exp(-dt / BIS_DISPLAY_TAU_S) if dt > 0.0 else 1.0
+    bis_signal = engine.smooth_bis - engine._bis_noise
+    bis_signal = decay_bis * bis_signal + (1.0 - decay_bis) * state.bis
+    engine._bis_noise = (
+        decay_bis * engine._bis_noise
+        + float(engine.rng.normal(0.0, BIS_NOISE_SD)) * math.sqrt(max(0.0, 1.0 - decay_bis * decay_bis))
+    )
+    engine.smooth_bis = float(bis_signal + engine._bis_noise)
+    state.display_bis = float(clamp(engine.smooth_bis, 0.0, 100.0))
+
+
 def step_monitors(
     engine: SimulationEngine,
     dt: float,
@@ -605,63 +773,22 @@ def step_monitors(
     )
 
     update_nibp(engine, dt, engine.hemo.state)
-    nmb = engine.nmb
-    if nmb.mode == "ptc":
-        sux_t1 = succinylcholine_twitch_fraction(state.succinylcholine_ce) if state.succinylcholine_ce > 0.0 else 1.0
-        dant_t1 = dantrolene_twitch_fraction(state.dantrolene_ce) if state.dantrolene_ce > 0.0 else 1.0
-        mg_t1 = magnesium_muscle_strength(engine.hemo.effective_magnesium)
-        ce_t1 = engine.tof_pd.ce_t1
-        deep_block_ratio = (
-            ce_t1 / max(1e-6, engine.tof_pd._t1_ec50(state.mac_sevo, state.mac_n2o))
-            if ce_t1 > 0.0
-            else 0.0
-        )
-        ptc_scale = clamp01(sux_t1 * dant_t1 * mg_t1)
-    else:
-        deep_block_ratio = 0.0
-        ptc_scale = 1.0
-    nmb.step(
-        state.time + dt, state.twitch / 100.0, state.tof / 100.0,
-        deep_block_ratio=deep_block_ratio,
-        ptc_scale=ptc_scale,
-    )
+    _step_nmb_monitor(engine, dt)
 
-    airway_wave = engine.airway_sensor.reading
-    airway_waves: list[tuple[float, float, float]] = []
-    elapsed = 0.0
-    next_t = substep_dt - 1e-9
-    max_hold = substeps - 1
-    for duration, change, sample_paw, _, sample_volume in engine.vent.samples:
-        airway_wave = engine.airway_sensor.step(
-            duration,
-            sample_paw * seal_scale if sealed else 0.0,
-            sample_volume * kept,
-            change * kept,
-        )
-        elapsed += duration
-        if max_hold > 0 and elapsed >= next_t:
-            while len(airway_waves) < max_hold and elapsed >= next_t:
-                airway_waves.append(airway_wave)
-                next_t = (len(airway_waves) + 1) * substep_dt - 1e-9
-    airway_waves.extend([airway_wave] * (substeps - len(airway_waves)))
+    airway_wave, airway_waves = engine.airway_sensor.step_batch(
+        engine.vent.samples,
+        sealed=sealed,
+        seal_scale=seal_scale,
+        kept=kept,
+        substeps=substeps,
+        substep_dt=substep_dt,
+    )
     paw_w, flow_w, vol_w = airway_wave
     state.paw, state.flow, state.volume = float(paw_w), float(flow_w), float(vol_w)
-    bis_display_source = clamp(bis_val, 0.0, 100.0)
-    state.bis = float(bis_display_source)
-
-    decay_bis = math.exp(-dt / BIS_DISPLAY_TAU_S)
-    bis_signal = engine.smooth_bis - engine._bis_noise
-    bis_signal = decay_bis * bis_signal + (1.0 - decay_bis) * state.bis
-    engine._bis_noise = (
-        decay_bis * engine._bis_noise
-        + float(engine.rng.normal(0.0, BIS_NOISE_SD)) * math.sqrt(max(0.0, 1.0 - decay_bis * decay_bis))
-    )
-    engine.smooth_bis = float(bis_signal + engine._bis_noise)
+    _step_bis_display(engine, dt, bis_val)
 
     display_hr = max(0.0, cardiac_sample.display_hr)
-    display_bis = clamp(engine.smooth_bis, 0.0, 100.0)
     state.display_hr = float(display_hr)
-    state.display_bis = float(display_bis)
     state.capno_co2 = float(capno_waves[-1])
     state.loc = float(loc_val)
     state.tol = float(engine._tol_current)
@@ -679,16 +806,24 @@ def step_monitors(
     state.alarms = engine.alarms.update(alarm_values, dt=dt)
     _apply_instant_alarms(engine, bypass_silence)
     start, breath = state.time, vent.breath_count
+    ws_new = tuple.__new__
     if substeps == 1:
         ecg, pleth, art = cardiac_waves[0]
         paw, flow, volume = airway_waves[0]
-        engine.output_buffer.append(WaveformSample(
-            start + dt, ecg, pleth, float(capno_waves[0]), art, float(paw), float(flow), float(volume), breath,
+        engine.output_buffer.append(ws_new(
+            WaveformSample,
+            (start + dt, ecg, pleth, float(capno_waves[0]), art, float(paw), float(flow), float(volume), breath),
         ))
     else:
+        last_idx = substeps - 1
         engine.output_buffer.extend(
-            WaveformSample(start + dt if index == substeps - 1 else start + (index + 1) * substep_dt,
-                           ecg, pleth, float(co2), art, float(paw), float(flow), float(volume), breath)
+            ws_new(
+                WaveformSample,
+                (
+                    start + dt if index == last_idx else start + (index + 1) * substep_dt,
+                    ecg, pleth, float(co2), art, float(paw), float(flow), float(volume), breath,
+                ),
+            )
             for index, ((ecg, pleth, art), co2, (paw, flow, volume)) in enumerate(
                 zip(cardiac_waves, capno_waves, airway_waves, strict=True))
         )
@@ -714,7 +849,7 @@ def _compute_alarm_values(
         else:
             scale = ESOPHAGEAL_RETURN_FRACTION if is_esophageal_intubation(engine) else (1.0 - mask_leak(engine))
             delivered = vent.monitors.tv_exp_mandatory * scale
-            vte_percent = None if math.isnan(delivered) else 100.0 * delivered / vent.settings.tv
+            vte_percent = None if math.isnan(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
     if update_bis_latch:
         if state.display_bis < 65.0:
             engine._bis_anesthetized = True
@@ -793,7 +928,15 @@ def _compute_alarm_values(
         "MAP": map_alarm,
         "HR": None if bypass_silence else display_int(state.display_hr),
         "EtCO2": None if bypass_silence else etco2_alarm,
-        "RR": None if bypass_silence else (display_int(displayed_rr(engine)) if not vent.is_on else None),
+        "RR": None if bypass_silence else (
+            display_int(displayed_rr(engine))
+            if (
+                not vent.is_on
+                or vent.settings.mode == "CPAP"
+                or (vent.settings.mode == "PSV" and vent.settings.rr <= 0.0)
+            )
+            else None
+        ),
         "Temp": display_tenths(state.temp_c),
         "SpO2": None if bypass_silence else (display_int(state.display_spo2) if state.spo2_signal_valid else 0.0),
         "Ppeak": None if bypass_silence else ppeak_alarm,

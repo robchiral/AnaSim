@@ -212,3 +212,107 @@ def test_opioids_without_propofol_cause_bradycardia_and_fentanyl_blunts_ketamine
         0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=6.7,
     )
     assert p_kf < 0.65 * p_ket
+
+
+@pytest.mark.clinical
+def test_lone_fentanyl_vagal_bradycardia_and_propofol_synergy_vettorello_stanley_van_aken(
+    engine_factory, advance_time,
+):
+    """Vettorello 2008 and Stanley and Webster 1978: lone fentanyl slows HR dose-dependently
+    via antimuscarinic-reversible central vagal tone with modest-to-moderate MAP fall.
+    Van Aken 1988: adding fentanyl 3 mcg/kg to propofol 2.4 mg/kg deepens MAP, HR, and CO
+    falls relative to propofol alone without raising SVR.
+    """
+    # Lone fentanyl dose-response (1 -> 4 mcg/kg) and atropine reversibility.
+    base_fent = engine_factory(
+        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=42, weight=70.0, height=172.0, sex="male", baseline_map=89.0, baseline_hr=72.0,
+    )
+    base_fent.set_airway_mode("ETT")
+    base_fent.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    base_fent.set_vent_power(True)
+    advance_time(base_fent, 60.0, dt=2.0, monitors=False)
+    hr_drops = {}
+    for dose in (1.0, 4.0):
+        eng = copy.deepcopy(base_fent)
+        h0, m0 = eng.state.hr, eng.state.map
+        eng.give_drug_bolus("fentanyl", dose * 70.0)
+        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        hr_drops[dose] = eng.state.hr - h0
+        assert -12.0 < eng.state.map - m0 < 1.0
+        if dose == 4.0:
+            hr_pre_atr = eng.state.hr
+            eng.give_drug_bolus("atropine", 0.6)
+            advance_time(eng, 120.0, dt=2.0, monitors=False)
+            assert eng.state.hr > hr_pre_atr + 5.0
+    assert hr_drops[4.0] < hr_drops[1.0] < -0.8
+
+    # Van Aken 1988: propofol 2.4 mg/kg alone vs fentanyl 3 mcg/kg + propofol 2.4 mg/kg at 3 min.
+    arms = {}
+    for fent_dose in (0.0, 3.0):
+        eng = engine_factory(
+            config=SimulationConfig(
+                mode="awake", concomitant_opioids=fent_dose > 0.0,
+                maintenance_fluid_ml_hr=700.0, rng_seed=1,
+            ),
+            start=True, age=58, weight=70.0, height=170.0, sex="male", baseline_map=102.0, baseline_hr=82.0,
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12.0, vt=0.55, peep=0.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
+        advance_time(eng, 60.0, dt=1.0, monitors=False)
+        bh, bc, br = eng.state.hr, eng.state.co, eng.state.svr
+        if fent_dose > 0.0:
+            eng.give_drug_bolus("fentanyl", fent_dose * 70.0)
+        eng.set_fgf(1.8, 0.0, n2o_l_min=4.2)
+        eng.infusion_rates["propofol"] = 2.4 * 70.0 / 60.0
+        advance_time(eng, 60.0, dt=1.0, monitors=False)
+        eng.infusion_rates["propofol"] = 0.0
+        advance_time(eng, 120.0, dt=1.0, monitors=False)
+        arms[fent_dose] = (
+            eng.state.map, eng.state.hr - bh,
+            100.0 * (eng.state.co / bc - 1.0), 100.0 * (eng.state.svr / br - 1.0),
+        )
+    assert arms[3.0][0] < arms[0.0][0] - 5.0
+    assert arms[3.0][1] < arms[0.0][1] - 8.0
+    assert arms[3.0][2] < arms[0.0][2] - 6.0
+    assert arms[3.0][3] < 0.0
+
+
+@pytest.mark.clinical
+def test_fentanyl_hr_propofol_depth_scaling_and_surgical_stimulation_partition(engine_factory):
+    """Fentanyl HR attenuation scales monotonically with propofol depth (routine bolus vs
+    Kazama 1997 deep propofol). Sustained surgery raises HR and SVR under light anesthesia
+    (Inada 1997), while strong opioids block the sustained HR surge (Jung 2012) while
+    leaving the tonic vasoconstrictor plateau."""
+    eng = engine_factory(start=True)
+    resp = eng.response
+
+    # Routine propofol (2.5 mcg/mL) retains more fentanyl intubation HR fraction than deep (10 mcg/mL).
+    _, hr_light = resp.cardiovascular_response_fractions(2.5, 0.0, ce_fentanyl=2.0, intensity=1.64)
+    _, hr_deep = resp.cardiovascular_response_fractions(10.0, 0.0, ce_fentanyl=2.0, intensity=1.64)
+    _, hr_deep_hi = resp.cardiovascular_response_fractions(10.0, 0.0, ce_fentanyl=5.0, intensity=1.64)
+    assert hr_light > hr_deep > hr_deep_hi > 0.0
+
+    # Sustained surgery: light sevoflurane (1.0 MAC, no opioid) retains HR and SVR surges,
+    # whereas high remifentanil (6 ng/mL) suppresses surgical HR while keeping tonic SVR.
+    eng.start_disturbance("stim_sustained_surgery")
+    eng.state.time += 1200.0
+    eng.hemo.ce_sevo = 1.0
+    eng.pk_sevo.state.mac = 1.0
+    eng.state.mac_sevo = 1.0
+    eng.pk["remi"].state.ce = 0.0
+    eng.state.opioid_ce = 0.0
+    eng.state.fentanyl_ce = 0.0
+    eng._tol_current = stimulus_tolerance(eng)
+    light_surg = step_disturbances(eng, 0.1)
+
+    eng.pk["remi"].state.ce = 6.0
+    eng.state.opioid_ce = 6.0
+    eng._tol_current = stimulus_tolerance(eng)
+    opioid_surg = step_disturbances(eng, 0.1)
+
+    assert light_surg.hr > 2.5
+    assert opioid_surg.hr < 0.5
+    assert opioid_surg.svr > 1.5
+    assert light_surg.svr > opioid_surg.svr

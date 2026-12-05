@@ -28,11 +28,13 @@ def _tiva(engine_factory):
     )
 
 
+@pytest.mark.clinical
 def test_labetalol_lowers_heart_rate_longer_than_blood_pressure():
     """Abernethy 1987, 50 mg over 10 min in young hypertensive adults (32 y, 95 kg):
     HR fell up to 17 bpm and SBP up to 25 mmHg; BP recovered within 30 min, and
-    HR stayed low for 3 h. In AnaSim a smaller BP fall lasts as long as the beta
-    block, because in sinus rhythm the baroreflex adjusts HR only.
+    HR stayed low for 3 h. In AnaSim the ~23 mmHg SBP fall recovers more than
+    halfway by 60 min (slower than Abernethy's 30 min) while HR depression
+    persists at 3 h.
     """
     patient = Patient(age=32, weight=95, height=180)
     hemo = HemodynamicModel(patient)
@@ -302,12 +304,15 @@ def test_beta_blockers_do_not_spike_map_under_induction_drugs(engine_factory, ad
             treated.append(arm)
 
         max_excess = [-1e9] * len(treated)
+        min_hr_diff = [1e9] * len(treated)
         for _ in range(90):
-            ctrl.step(2.0)
+            advance_time(ctrl, 2.0, dt=2.0, monitors=False)
             for idx, arm in enumerate(treated):
-                arm.step(2.0)
+                advance_time(arm, 2.0, dt=2.0, monitors=False)
                 max_excess[idx] = max(max_excess[idx], arm.state.map - ctrl.state.map)
+                min_hr_diff[idx] = min(min_hr_diff[idx], arm.state.hr - ctrl.state.hr)
         assert all(excess <= 0.5 for excess in max_excess)
+        assert all(hr_diff < -3.0 for hr_diff in min_hr_diff)
 
 
 @pytest.mark.clinical
@@ -387,3 +392,24 @@ def test_neostigmine_glycopyrrolate_early_hr_rise_ostheimer_1977(engine_factory,
         deltas.append(ost_eng.state.hr - h0)
     assert max(deltas[:2]) > 2.5
     assert deltas[5] < max(deltas[:2])
+
+
+def test_labetalol_promptly_attenuates_active_phenylephrine_and_epinephrine(engine_factory, advance_time):
+    """Labetalol promptly reverses both active phenylephrine pressor drive and epinephrine tachycardia."""
+    pe_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=32), start=True)
+    pe_ctrl.set_drug_rate("phenyl", 100.0)
+    advance_time(pe_ctrl, 120.0, dt=1.0, monitors=False)
+    pe_lab = copy.deepcopy(pe_ctrl)
+    pe_lab.give_drug_bolus("labetalol", 40.0)
+    advance_time(pe_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(pe_lab, 60.0, dt=1.0, monitors=False)
+    assert pe_lab.state.map < pe_ctrl.state.map - 8.0
+
+    epi_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=34), start=True)
+    epi_ctrl.set_drug_rate("epi", 10.0)
+    advance_time(epi_ctrl, 120.0, dt=1.0, monitors=False)
+    epi_lab = copy.deepcopy(epi_ctrl)
+    epi_lab.give_drug_bolus("labetalol", 40.0)
+    advance_time(epi_ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(epi_lab, 60.0, dt=1.0, monitors=False)
+    assert epi_lab.state.hr < epi_ctrl.state.hr - 8.0

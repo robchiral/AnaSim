@@ -72,6 +72,7 @@ def test_co2_capacity_matches_solved_buffering():
         assert states[1].co2_capacity == pytest.approx(derivative, rel=1e-6)
 
 
+@pytest.mark.clinical
 def test_haldane_effect_matches_independent_blood_transport_reference():
     """O'Neill and Robbins 2017 Table 3: 6.28 mL CO2/dL (Visser 1960) and 6.34 model output at PCO2 40.
 

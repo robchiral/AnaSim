@@ -12,6 +12,8 @@ from anasim.core.action_log import (
 from anasim.core.projection import (
     assisted_positive_pressure,
     circuit_connected,
+    effective_mask_seal,
+    is_esophageal_intubation,
     loss_of_response,
 )
 from anasim.core.state import AirwayType
@@ -101,6 +103,12 @@ def _preload_supported(engine) -> bool:
 
 
 def create_high_spinal() -> Scenario:
+    observe_done = False
+
+    def mark_observed(_engine) -> None:
+        nonlocal observe_done
+        observe_done = True
+
     def _resus_instruction(engine) -> str:
         pos_note = (
             "set <b>Position to Left lateral</b> in Machine, "
@@ -122,15 +130,26 @@ def create_high_spinal() -> Scenario:
             missing.append("Set Position to Left lateral in Machine")
         if not _fluid_given(engine):
             missing.append("Give ≥ 500 mL resuscitation fluid bolus in Circulation")
-        if engine.state.airway_mode == AirwayType.NONE:
-            missing.append("Connect Facemask or airway in Machine")
+        if (
+            not circuit_connected(engine)
+            or is_esophageal_intubation(engine)
+            or (engine.state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) <= 0.1)
+        ):
+            missing.append("Connect sealed Facemask or tracheal airway in Machine")
         o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
         if not o2_ok:
             missing.append(o2_msg)
         return not missing, "; ".join(missing)
 
     def check_observe_high_spinal(engine) -> tuple[bool, str]:
-        return _high_spinal_onset_reached(engine), ""
+        nonlocal observe_done
+        if not observe_done and (
+            _high_spinal_onset_reached(engine)
+            or _vasoactive_given(engine)
+            or _fluid_given(engine)
+        ):
+            observe_done = True
+        return observe_done, ""
 
     def check_vasoactive(engine) -> tuple[bool, str]:
         met = _vasoactive_given(engine)
@@ -140,7 +159,7 @@ def create_high_spinal() -> Scenario:
         if _airway_supported(engine):
             return True, ""
         missing = []
-        if not (circuit_connected(engine) and assisted_positive_pressure(engine)):
+        if is_esophageal_intubation(engine) or not (circuit_connected(engine) and assisted_positive_pressure(engine)):
             missing.append("Start 100% O₂ bag-mask ventilation")
         if engine.neuraxial.unconsciousness < 0.8 and loss_of_response(engine, include_non_drug=False) < 0.5:
             missing.append("Support ventilation and give cardiostable amnesia/induction for early intubation, or bridge until loss of consciousness")
@@ -194,7 +213,7 @@ def create_high_spinal() -> Scenario:
                     "Shortly after the epidural top-up, the block climbs past T4: the patient reports hand tingling, "
                     "difficulty taking a deep breath, and dizziness as blood pressure and heart rate fall."
                 ),
-                apply=lambda _e: None,
+                apply=mark_observed,
             ),
             CaseEvent(
                 id="apnea_loc_cue",

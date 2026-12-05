@@ -1,15 +1,16 @@
 """Typed registry of cases for guided and independent practice."""
 
+from __future__ import annotations
+
 import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from .base import Scenario, ScenarioStep
-
 if TYPE_CHECKING:
     from .airway import create_esophageal_intubation, create_failed_laryngoscopy
     from .anaphylaxis import create_anaphylaxis_scenario
+    from .base import Scenario, ScenarioStep
     from .cardiac_arrest import create_cardiac_arrest
     from .emergence import create_emergence
     from .extracorporeal import (
@@ -56,6 +57,8 @@ def _lazy_builder(module: str, attr: str, *args: object) -> Callable[[], Scenari
 
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "Scenario": ("base", "Scenario"),
+    "ScenarioStep": ("base", "ScenarioStep"),
     "create_anaphylaxis_scenario": ("anaphylaxis", "create_anaphylaxis_scenario"),
     "create_cardiac_arrest": ("cardiac_arrest", "create_cardiac_arrest"),
     "create_cpb_weaning": ("extracorporeal", "create_cpb_weaning"),

@@ -1,14 +1,18 @@
 // Runs Pyodide and one anasim.web.WebSession in a module worker.
 
 const TICK_MS = 50;
+const WAVE_CHANNELS = ["ecg", "pleth", "co2", "art", "paw", "flow"];
+const EMPTY_WAVES = { ecg: [], pleth: [], co2: [], art: [], paw: [], flow: [] };
 
 let pyodide = null;
 let webModule = null;
+let runtimeReady = null;
 let session = null;
 let timer = null;
 let lastTick = 0;
+let messageQueue = Promise.resolve();
 
-const post = (message) => self.postMessage(message);
+const post = (message, transfer) => self.postMessage(message, transfer);
 
 // Keep the last line of a Python traceback, without the exception type.
 function describe(error) {
@@ -23,11 +27,16 @@ async function load() {
   const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);
   pyodide = await loadPyodide({ indexURL: build.pyodide });
   post({ type: "load_progress", stage: 2, label: "Loading libraries" });
-  await pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
-  post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
+  const numpyPromise = pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
   await pyodide.unpackArchive(await archivePromise, "zip");
+  post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
   webModule = pyodide.pyimport("anasim.web");
   post({ type: "ready", catalog: JSON.parse(webModule.catalog()) });
+  // Finish loading numpy and warming the engine runtime while the user is on Setup.
+  runtimeReady = numpyPromise.then(() => {
+    webModule.preload_runtime();
+  });
+  runtimeReady.catch(() => {});
 }
 
 function closeSession() {
@@ -46,8 +55,32 @@ function closeSession() {
 // Post a snapshot; only running sessions need another timer tick.
 function snapshot(realDt) {
   try {
-    const snap = JSON.parse(session.advance(realDt));
-    post({ type: "tick", snap });
+    const snap = JSON.parse(session.advance_packed(realDt));
+    const waveProxy = session.take_wave_buffer();
+    if (waveProxy) {
+      let flat;
+      let n;
+      try {
+        const view = waveProxy.getBuffer("f32");
+        try {
+          flat = new Float32Array(view.data);
+          n = flat.length / WAVE_CHANNELS.length;
+        } finally {
+          view.release();
+        }
+      } finally {
+        waveProxy.destroy();
+      }
+      const waves = {};
+      for (let i = 0; i < WAVE_CHANNELS.length; i++) {
+        waves[WAVE_CHANNELS[i]] = flat.subarray(i * n, (i + 1) * n);
+      }
+      snap.waves = waves;
+      post({ type: "tick", snap }, [flat.buffer]);
+    } else {
+      snap.waves = EMPTY_WAVES;
+      post({ type: "tick", snap });
+    }
     return snap.running;
   } catch (error) {
     closeSession();
@@ -64,7 +97,8 @@ function tick() {
   if (snapshot(realDt)) timer = setTimeout(tick, TICK_MS);
 }
 
-function create(params) {
+async function create(params) {
+  if (runtimeReady) await runtimeReady;
   const pyParams = pyodide.toPy(params);
   let next;
   let info;
@@ -84,10 +118,10 @@ function create(params) {
   tick();
 }
 
-self.onmessage = ({ data }) => {
+async function handleMessage(data) {
   if (data.type === "create") {
     try {
-      create(data.params);
+      await create(data.params);
     } catch (error) {
       post({ type: "create_error", message: describe(error) });
     }
@@ -112,6 +146,10 @@ self.onmessage = ({ data }) => {
       timer = setTimeout(tick, TICK_MS);
     }
   }
+}
+
+self.onmessage = ({ data }) => {
+  messageQueue = messageQueue.then(() => handleMessage(data));
 };
 
 load().catch((error) => post({ type: "load_error", message: describe(error) }));

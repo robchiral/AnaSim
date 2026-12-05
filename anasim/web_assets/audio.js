@@ -144,6 +144,12 @@ export class MonitorAudio {
       if (previousTime === undefined || time <= this.lastSampleTime + 1e-6 ||
           time < snap.time - STALE_MS / 1000 * snap.speed) continue;
       const value = values[i];
+      if (!Number.isFinite(value)) {
+        this.previous = null;
+        this.rising = false;
+        this.lastSampleTime = time;
+        continue;
+      }
       if (time - this.lastSampleTime > this.sampleInterval * 1.5) this.previous = null;
       // The trough must be below the dicrotic notch before another upstroke counts.
       if (this.previous !== null && value > this.previous && !this.rising && this.previous < this.peak * 0.35) {

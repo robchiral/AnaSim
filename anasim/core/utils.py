@@ -23,6 +23,17 @@ def clamp(value: float, low: float, high: float) -> float:
     return high if high > low else low
 
 
+def clamp_finite(value: float, low: float, high: float, default: float) -> float:
+    """Clamp finite values into [low, high], falling back to default for NaN/inf."""
+    if not math.isfinite(value):
+        return default
+    if low <= value <= high:
+        return value
+    if low > high:
+        low, high = high, low
+    return low if value < low else high
+
+
 def clamp01(value: float) -> float:
     if value > 0.0:
         return value if value < 1.0 else 1.0
@@ -45,14 +56,18 @@ def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) ->
             advance = advance @ advance
 
 
+_INF = math.inf
+_EXP = math.exp
+_EXPM1 = math.expm1
+_LOG = math.log
+
+
 def hill_function(c: float, c50: float, gamma: float) -> float:
     """Fractional effect (c/c50)^gamma / (1 + (c/c50)^gamma), in [0, 1].
 
     Returns 0 for non-positive or non-finite inputs and saturates monotonically without overflow.
     """
-    if not (c > 0.0 and c50 > 0.0 and gamma > 0.0):
-        return 0.0
-    if not (math.isfinite(c) and math.isfinite(c50) and math.isfinite(gamma)):
+    if not (0.0 < c < _INF and 0.0 < c50 < _INF and 0.0 < gamma < _INF):
         return 0.0
     if gamma == 1.0:
         ratio = c / c50
@@ -60,14 +75,23 @@ def hill_function(c: float, c50: float, gamma: float) -> float:
             return 1.0
         if ratio > 0.0:
             return ratio / (1.0 + ratio + HILL_EPSILON)
-    gamma = min(gamma, GAMMA_MAX)
+    if gamma == 2.0:
+        ratio = c / c50
+        if ratio >= 6.565996913733051e7:  # exp(18)
+            return 1.0
+        if ratio > 0.0:
+            ratio_sq = ratio * ratio
+            if ratio_sq > 0.0:
+                return ratio_sq / (1.0 + ratio_sq + HILL_EPSILON)
+    if gamma > GAMMA_MAX:
+        gamma = GAMMA_MAX
     # Subtract logs so subnormal c does not underflow c / c50 to 0 before log.
-    log_rg = gamma * (math.log(c) - math.log(c50))
+    log_rg = gamma * (_LOG(c) - _LOG(c50))
     if log_rg >= 36.0:
         return 1.0
     if log_rg <= -700.0:
         return 0.0
-    ratio_g = math.exp(log_rg)
+    ratio_g = _EXP(log_rg)
     return ratio_g / (1.0 + ratio_g + HILL_EPSILON)
 
 
@@ -88,15 +112,24 @@ def advance_arterial_lag(
     - Any pre-existing arrest or low-flow lag decays smoothly at rate circ / tau_s
       across all circ in (0, 1].
     """
+    if not math.isfinite(arterial):
+        return central_after if math.isfinite(central_after) else 0.0
+    if not (math.isfinite(central_before) and math.isfinite(central_after)):
+        return arterial
+    if circulation >= 1.0 and arterial == central_before and 0.0 < dt < _INF and 0.0 < tau_s < _INF:
+        return central_after
     circ = clamp01(circulation)
-    if circ <= 0.0 or not math.isfinite(dt) or dt <= 0.0 or tau_s <= 0.0:
+    if circ <= 0.0 or not (0.0 < dt < _INF and 0.0 < tau_s < _INF):
         return arterial
     dc = central_after - central_before
     lag_before = arterial - central_before
     k_dt = (dt * circ) / tau_s
-    decay = math.exp(-k_dt)
-    mean_decay = -math.expm1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt
-    lag_after = lag_before * decay - (1.0 - circ) * dc * mean_decay
+    decay = _EXP(-k_dt)
+    if circ == 1.0:
+        lag_after = lag_before * decay
+    else:
+        mean_decay = -_EXPM1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt
+        lag_after = lag_before * decay - (1.0 - circ) * dc * mean_decay
     if abs(lag_after) < 1e-12:
         lag_after = 0.0
     return central_after + lag_after

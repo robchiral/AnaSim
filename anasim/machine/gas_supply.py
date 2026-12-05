@@ -211,26 +211,72 @@ class GasSource:
         dt_min = dt / 60.0
         vol0 = self.cylinder_volume_l
         ref_vol = self.liquid_exhaustion_l if self.liquid_exhaustion_l > 0.0 else self.cylinder_capacity_l
-        v_cutoff = ref_vol * (FAILSAFE_CUTOFF_PSIG / max(1e-6, self.cylinder_full_psig))
+        full_psig = max(1e-6, self.cylinder_full_psig)
+        v_cutoff = ref_vol * (FAILSAFE_CUTOFF_PSIG / full_psig)
+        v_pipe = ref_vol * (pipe_p / full_psig) if pipe_p > 1e-6 else 0.0
         rem_min = dt_min
         vol = vol0
         t_above = 0.0
-        if vol > v_cutoff and rem_min > 0.0:
-            t_above = min(rem_min, (vol - v_cutoff) / total)
-            vol -= total * t_above
-            rem_min -= t_above
-        vol_after_above = vol
-        if rem_min > 0.0 and vol > 0.0 and flow > 0.0:
-            # Below FAILSAFE_CUTOFF_PSIG only flowmeter gas discharges (drive valve is closed):
-            # exact orifice discharge dV/dt = -flow * sqrt(V / v_cutoff) empties in finite time.
-            sqrt_next = max(0.0, math.sqrt(vol) - 0.5 * flow * rem_min / math.sqrt(max(1e-9, v_cutoff)))
-            vol = sqrt_next * sqrt_next
+        delivered_flow_l = 0.0
+        delivered_drive_l = 0.0
+
+        # Phase 1: cylinder supplies full flow + drive while above both failsafe cutoff and pipeline switchover.
+        v_phase1_floor = max(v_cutoff, v_pipe)
+        if vol > v_phase1_floor and rem_min > 0.0:
+            t_to_floor = (vol - v_phase1_floor) / total
+            if t_to_floor <= rem_min:
+                t_p1 = t_to_floor
+                vol = v_phase1_floor
+            else:
+                t_p1 = rem_min
+                vol -= total * t_p1
+            rem_min -= t_p1
+            t_above += t_p1
+            delivered_flow_l += flow * t_p1
+            delivered_drive_l += drive * t_p1
+
+        # If a degraded pipeline sits at or above FAILSAFE_CUTOFF_PSIG, it takes over cleanly at v_pipe.
+        if rem_min > 0.0 and pipe_p >= FAILSAFE_CUTOFF_PSIG and vol <= v_pipe + 1e-12:
+            t_above += rem_min
+            delivered_flow_l += flow * rem_min
+            delivered_drive_l += drive * rem_min
+            rem_min = 0.0
+
+        # Phase 2: cylinder below FAILSAFE_CUTOFF_PSIG (drive valve closed) down to v_pipe (or 0).
+        if rem_min > 0.0 and vol > v_pipe and flow > 0.0:
+            # Exact orifice discharge dV/dt = -flow * sqrt(V / v_cutoff) down to max(0, v_pipe).
+            sqrt_vol = math.sqrt(vol)
+            sqrt_floor = math.sqrt(max(0.0, v_pipe))
+            sqrt_cutoff = math.sqrt(max(1e-9, v_cutoff))
+            t_to_floor = 2.0 * max(0.0, sqrt_vol - sqrt_floor) * sqrt_cutoff / flow
+            if rem_min <= t_to_floor:
+                sqrt_next = max(sqrt_floor, sqrt_vol - 0.5 * flow * rem_min / sqrt_cutoff)
+                vol_next = sqrt_next * sqrt_next
+                if v_pipe <= 0.0 and vol_next < 1e-9:
+                    vol_next = 0.0
+                delivered_flow_l += max(0.0, vol - vol_next)
+                vol = vol_next
+                rem_min = 0.0
+            else:
+                delivered_flow_l += max(0.0, vol - v_pipe)
+                vol = v_pipe
+                rem_min -= t_to_floor
+
+        # Prevent exact-cutoff deadlock when pneumatic drive draws with zero flowmeter draw.
+        if rem_min > 0.0 and drive > 0.0 and pipe_p < FAILSAFE_CUTOFF_PSIG and vol <= v_cutoff + 1e-12:
+            vol = min(vol, v_cutoff * (1.0 - 1e-6))
             if vol < 1e-9:
                 vol = 0.0
-        consumed_below = max(0.0, vol_after_above - vol)
+
+        # Phase 3: degraded pipeline below FAILSAFE_CUTOFF_PSIG supplies scaled flowmeter gas only.
+        if rem_min > 0.0 and pipe_p > 1e-6 and vol <= v_pipe + 1e-12:
+            pipe_scale = math.sqrt(clamp01(pipe_p / FAILSAFE_CUTOFF_PSIG))
+            delivered_flow_l += flow * pipe_scale * rem_min
+            rem_min = 0.0
+
         self.cylinder_volume_l = vol
-        deliv_flow = (flow * t_above + consumed_below) / dt_min
-        deliv_drive = (drive * t_above) / dt_min
+        deliv_flow = delivered_flow_l / dt_min
+        deliv_drive = delivered_drive_l / dt_min
         self.last_flow_l_min = deliv_flow
         self.last_drive_flow_l_min = deliv_drive
         self.last_available_fraction = clamp01(t_above / dt_min)

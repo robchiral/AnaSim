@@ -144,6 +144,7 @@ def test_ringers_first_step_and_zero_duration_preserve_the_dose():
     assert acid == pytest.approx(model.base_removed_mmol, abs=1e-9)
 
 
+@pytest.mark.clinical
 def test_septic_plateau_matches_reported_lactate_and_clearance():
     """Septic shock raised lactate production 2.4-fold, with lactate
     3.2 +/- 2.6 mmol/L (Revelly 2005). Hyperlactatemic septic patients cleared lactate at

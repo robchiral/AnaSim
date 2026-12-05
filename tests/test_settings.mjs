@@ -20,13 +20,20 @@ class Field extends EventTarget {
   }
 }
 
-// Only the toolbar requires DOM construction; input events use native EventTarget.
-globalThis.document = {
-  createElement: () => ({ children: [{}, {}], remove() {} }),
-};
-const container = { append() {} };
+function setupDom(t) {
+  const saved = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ children: [{}, {}], remove() {} }),
+  };
+  t.after(() => {
+    if (saved === undefined) delete globalThis.document;
+    else globalThis.document = saved;
+  });
+  return { append() {} };
+}
 
-test("drafts survive snapshots and blur; Escape restores the latest accepted settings", async () => {
+test("drafts survive snapshots and blur; Escape restores the latest accepted settings", async (t) => {
+  const container = setupDom(t);
   const rate = new Field();
   const peep = new Field();
   let commands = 0;
@@ -59,7 +66,8 @@ test("drafts survive snapshots and blur; Escape restores the latest accepted set
   assert.equal(commands, 1, "replaced sessions must not retain input listeners");
 });
 
-test("pending Apply is single-flight and a rejected command retains the draft", async () => {
+test("pending Apply is single-flight and a rejected command retains the draft", async (t) => {
+  const container = setupDom(t);
   const target = new Field();
   let resolve;
   let commands = 0;

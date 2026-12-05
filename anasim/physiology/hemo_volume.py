@@ -99,7 +99,7 @@ def add_volume(
                 model.crystalloid.infuse(
                     retained_ml,
                     saline=label in ("saline", "bicarbonate"),
-                    dextrose=label in ("d5w", "d10w"),
+                    dextrose=label == "d5w",
                 )
 
         model.blood_volume += retained_ml
@@ -162,10 +162,14 @@ def step_intravascular_volume(
         mcfp_mmHg=model._last_mcfp,
     )
     model.blood_volume += fluid_change
-    model.fluids.shift_water(fluid_change + fluid_urine)
-    model.fluids.lose_urine(fluid_urine)
-    model.total_urine_out_ml += fluid_urine
-    model.total_third_space_ml += fluid_sequestration
+    fluid_shift = fluid_change + fluid_urine
+    if fluid_shift != 0.0:
+        model.fluids.shift_water(fluid_shift)
+    if fluid_urine > 0.0:
+        model.fluids.lose_urine(fluid_urine)
+        model.total_urine_out_ml += fluid_urine
+    if fluid_sequestration != 0.0:
+        model.total_third_space_ml += fluid_sequestration
     # On open-reservoir CPB, drained blood in the venous reservoir remains part of
     # the active systemic pool rather than hemorrhagic loss, while fixed circuit
     # tubing prime sits outside patient circulating volume.
@@ -203,6 +207,7 @@ def step_intravascular_volume(
             blood_volume -= actual_leak
             model.total_third_space_ml += actual_leak
             model._protein_third_space_ml += actual_leak
+            model.capillary_protein_leak_ml += actual_leak
     if model.total_third_space_ml > 0 and cfg.third_space_refill_tau_hr > 0 and circulation > 0.0:
         intravascular_excess = (blood_volume - circ_ext_vol) - model.blood_volume_0
         shortfall = cfg.interstitial_refill_fraction * (
@@ -249,35 +254,39 @@ def step_intravascular_volume(
     plasma_alb_g_l = (
         model.fluids.plasma_albumin_g / model.fluids.plasma_l if model.fluids.plasma_l > 0.0 else 42.0
     )
-    oncotic_drop = min(8.0, 0.28 * max(0.0, 34.0 - plasma_alb_g_l))
+    oncotic_drop = min(8.0, 0.28 * max(0.0, 34.0 - plasma_alb_g_l)) if plasma_alb_g_l < 34.0 else 0.0
     inflam = max(sepsis_sev, 0.7 * anaph_sev)
     eff_threshold = max(8.0, model._lung_water_threshold - oncotic_drop - 5.0 * inflam)
-    lap_excess = max(0.0, eff_lap - eff_threshold)
-    eff_lap_excess = lap_excess + 0.14 * max(0.0, lap_excess - 6.0) ** 2
-    pulm_flow = co_prev if pulmonary_flow_prev is None else pulmonary_flow_prev
-    pulm_flow_gate = clamp01(pulm_flow / max(0.3, 0.20 * base_co))
-    perm_filtration_rate = 0.004 * model._pbw * inflam * max(0.0, eff_lap - 8.0) * pulm_flow_gate
-    toxic_filtration_rate = max(0.0, toxic_lung_water_ml_min) * pulm_flow_gate
-    max_lung_water_ml = 28.0 * model._pbw
-    filtration_ml = min(
-        (
-            cfg.lung_water_filtration * model._pbw * eff_lap_excess * pulm_flow_gate
-            + perm_filtration_rate
-            + toxic_filtration_rate
+    if eff_lap > eff_threshold or inflam > 0.0 or toxic_lung_water_ml_min > 0.0:
+        lap_excess = max(0.0, eff_lap - eff_threshold)
+        eff_lap_excess = lap_excess + 0.14 * max(0.0, lap_excess - 6.0) ** 2
+        pulm_flow = co_prev if pulmonary_flow_prev is None else pulmonary_flow_prev
+        pulm_flow_gate = clamp01(pulm_flow / max(0.3, 0.20 * base_co))
+        perm_filtration_rate = 0.004 * model._pbw * inflam * max(0.0, eff_lap - 8.0) * pulm_flow_gate
+        toxic_filtration_rate = max(0.0, toxic_lung_water_ml_min) * pulm_flow_gate
+        max_lung_water_ml = 28.0 * model._pbw
+        filtration_ml = min(
+            (
+                cfg.lung_water_filtration * model._pbw * eff_lap_excess * pulm_flow_gate
+                + perm_filtration_rate
+                + toxic_filtration_rate
+            )
+            * dt_min,
+            max(0.0, blood_volume - minimum_blood_volume),
+            max(0.0, max_lung_water_ml - model.lung_water_ml),
         )
-        * dt_min,
-        max(0.0, blood_volume - minimum_blood_volume),
-        max(0.0, max_lung_water_ml - model.lung_water_ml),
-    )
+    else:
+        filtration_ml = 0.0
     lung_clearance_ml = (
         model.lung_water_ml * -math.expm1(-sub_dt * circulation / (cfg.lung_water_clearance_tau_hr * 3600.0))
         if model.lung_water_ml > 0.0 and circulation > 0.0
         else 0.0
     )
-    model.lung_water_ml += filtration_ml - lung_clearance_ml
-    model.fluids.shift_water(lung_clearance_ml - filtration_ml)
-    if filtration_ml > 0.0:
-        model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / (blood_volume - model.red_cell_volume_ml))
-    blood_volume += lung_clearance_ml - filtration_ml
+    if filtration_ml > 0.0 or lung_clearance_ml > 0.0:
+        model.lung_water_ml += filtration_ml - lung_clearance_ml
+        model.fluids.shift_water(lung_clearance_ml - filtration_ml)
+        if filtration_ml > 0.0:
+            model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / (blood_volume - model.red_cell_volume_ml))
+        blood_volume += lung_clearance_ml - filtration_ml
     model.blood_volume = max(BLOOD_VOLUME_MIN, blood_volume)
     model._update_hb_conc()

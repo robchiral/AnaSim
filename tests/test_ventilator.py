@@ -241,6 +241,7 @@ def test_peep_valve_slows_early_exhalation_as_a_quadratic_drop(compliance, resis
     assert paws[peep] > paws[0.0] + 1.0
 
 
+@pytest.mark.clinical
 def test_short_inspiratory_pause_overestimates_static_recoil():
     """Tissue stress relaxes during an end-inspiratory hold, so a longer pause
     measures a lower plateau, approaching static recoil (Jonson 1993)."""
@@ -660,20 +661,20 @@ def test_engine_uses_measured_tidal_volume_for_gas_exchange(awake_engine, mode):
     assert engine.state.va == pytest.approx(max(0.0, measured_vt_l - engine.resp.vd_deadspace) * 12.0)
 
 
-def test_plateau_compliance_scales_with_lung_size_and_bmi(engine_factory):
+@pytest.mark.clinical
+def test_plateau_compliance_scales_with_lung_size_and_bmi(engine_factory, advance_time):
     """VT/(Pplat - PEEP) at PEEP 5 for a 170 cm, 70 kg man lies in the interquartile
-    range of Dräger Primus recordings at PEEP 4-6 (VitalDB initial 181-adult snapshot:
-    40.5-53.9 mL/cmH2O; expanded n=1013 cohort: 40.6-55.3). It rises with lung size and falls with BMI (Pelosi 1998)."""
+    range of Dräger Primus recordings at PEEP 4-6 (VitalDB n=1013 cohort: 40.6-55.3 mL/cmH2O).
+    It rises with lung size and falls with BMI (Pelosi 1998)."""
 
     def plateau_compliance(**patient):
         engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, **patient)
-        for _ in range(300):
-            engine.step(0.1)
+        advance_time(engine, 30.0, dt=0.1, monitors=False)
         s = engine.state
         return s.vt / (s.paw_plat - s.peep)
 
     typical = plateau_compliance()
-    assert 40.5 < typical < 53.9
+    assert 40.6 < typical < 55.3
     assert plateau_compliance(sex="female", height=160, weight=56) < typical
     assert plateau_compliance(height=170, weight=90) < typical < plateau_compliance(height=190, weight=80)
 
@@ -1044,15 +1045,18 @@ def test_reservoir_depletion_caps_delivery_holds_vg_pressure_and_clamps_vacuum(e
         vg_vent.step(0.1, vg_lung, "vent", reservoir_volume=0.0)
     assert vg_vent._vg_pressure == pytest.approx(vg_before)
 
-    # Empty circuit reservoir under zero fresh gas flow clamps airway pressure via relief valve.
-    starved = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    # Empty circuit reservoir under zero fresh gas flow clamps negative spontaneous airway pressure via relief valve.
+    starved = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    starved.set_airway_mode("ETT")
+    starved.set_vent_settings(rr=0, vt=0.0, peep=0.0, ie="1:2", mode="CPAP")
+    starved.set_vent_power(True)
     starved.set_fgf(0.0, 0.0, 0.0)
     starved.circuit.reservoir_volume = 0.0
     min_paw = 0.0
     for _ in range(60):
         starved.step(0.5)
         min_paw = min(min_paw, starved.state.paw)
-    assert min_paw >= -10.5
+    assert -10.5 <= min_paw < -1.0
 
     # High fresh flow sustains VCV with an empty reservoir, and switching to CPAP clears stale spirometry.
     lung = RespiratoryMechanics()
@@ -1389,16 +1393,19 @@ def test_simv_vc_low_rate_transitions_smoothly_without_peepi_cliff(engine_factor
     assert abs(ptps[0.1] - ptps[0.0]) / max(1.0, ptps[0.0]) < 0.08
 
 
+@pytest.mark.invariant
 def test_peep_recovery_midbreath_cpap_clear_partial_seal_apl_dt_and_vent_bounds(engine_factory, advance_time):
-    """Low-flow FGF recovers _peep_collapsed; mid-breath VCV->CPAP clears stale mandatory monitors;
-    partial-seal APL CPAP is dt-invariant; VentSettings rejects fio2 < 0.21 and lowercase p_max bypass."""
-    # 1. Closed-circuit low-flow FGF (0.25 L/min) recovers _peep_collapsed once reservoir refills >= 1.5 L.
+    """Low-flow FGF recovers _peep_collapsed once the reservoir refills; mid-breath VCV->CPAP clears
+    stale mandatory monitors; partial-seal APL CPAP is dt-invariant; VentSettings rejects fio2 < 0.21
+    and lowercase p_max bypass."""
+    # 1. Closed-circuit low-flow FGF (0.25 L/min) recovers _peep_collapsed once reservoir refills.
     low_fgf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     low_fgf.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2")
     low_fgf.set_fgf(0.0, 0.0, 0.0)
     low_fgf.circuit.reservoir_volume = 0.0
     advance_time(low_fgf, 15.0, dt=0.5, monitors=False)
     assert low_fgf.vent._peep_collapsed is True
+    assert low_fgf.vent.pressure_limited is False
     low_fgf.set_fgf(0.25, 0.0, 0.0)
     low_fgf.circuit.reservoir_volume = 2.4
     advance_time(low_fgf, 6.0, dt=0.5, monitors=False)
@@ -1476,3 +1483,55 @@ def test_psv_zero_pressure_support_does_not_count_as_positive_pressure(engine_fa
     spont.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=15.0, p_support=0.0)
     spont.set_vent_power(True)
     assert not ventilator_delivers_positive_pressure(spont)
+
+    # Sub-threshold mandatory rate, volume, and inspiratory pressure do not count as positive pressure.
+    spont.set_vent_settings(rr=0.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    assert not ventilator_delivers_positive_pressure(spont)
+    spont.set_vent_settings(rr=12.0, vt=0.0, peep=5.0, ie="1:2", mode="VCV")
+    assert not ventilator_delivers_positive_pressure(spont)
+    spont.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PCV", p_insp=0.0)
+    assert not ventilator_delivers_positive_pressure(spont)
+
+
+@pytest.mark.parametrize("mode", ["PCV-VG", "SIMV-VG"])
+def test_volume_guarantee_adapts_within_narrow_pressure_ceiling(mode):
+    """PCV-VG and SIMV-VG stay bounded within narrow p_max - peep headroom without latching."""
+    lung = RespiratoryMechanics(compliance=0.025)
+    vent = AnesthesiaVentilator()
+    vent.update_settings(mode=mode, rr=12, tv=500, peep=12, p_max=16)
+    for _ in range(200):
+        vent.step(0.1, lung, "vent")
+    assert vent.monitors.paw_peak <= 16.0 + 1e-6
+    assert vent.monitors.tv_exp > 0.0
+    # Widening p_max lets VG pressure adapt upward smoothly toward target volume.
+    vent.update_settings(p_max=40)
+    for _ in range(600):
+        vent.step(0.1, lung, "vent")
+    assert vent.monitors.tv_exp > 450.0
+
+
+def test_psv_backup_respects_o2_drive_loss_and_open_circuit_disconnect(engine_factory, advance_time):
+    """PSV apnea backup delivers mandatory breaths once apnea confirms, halts when O2-only
+    ventilator drive gas is lost, and drains the bellows on open circuit disconnect."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=35), start=True)
+    eng.give_drug_bolus("roc", 70.0)
+    eng.set_vent_settings(mode="PSV", rr=12.0, vt=0.5, peep=5.0, ie="1:2", p_support=8.0)
+    eng.set_ventilator_drive_gas("o2_only")
+    # Positive control: PSV apnea backup engages and delivers backup breaths when O2 drive is intact.
+    advance_time(eng, 40.0, dt=0.5, monitors=False)
+    assert eng.state.vt > 300.0 and eng.state.mv > 3.0
+
+    # Cutting O2-only drive gas immediately stops backup delivery.
+    eng.set_oxygen_supply_connected(False)
+    advance_time(eng, 20.0, dt=0.5, monitors=False)
+    assert eng.state.vt == 0.0 and eng.state.mv == 0.0
+
+    # Open circuit disconnect drains bellows during PSV backup instead of sustaining normal VTe.
+    eng.set_oxygen_supply_connected(True)
+    eng.set_fgf(1.0, 0.0, 0.0)
+    eng.circuit.reservoir_volume = 2.0
+    res_before = eng.circuit.reservoir_volume
+    eng.set_airway_mode("None")
+    advance_time(eng, 35.0, dt=0.5, monitors=False)
+    assert eng.state.vt == 0.0
+    assert eng.circuit.reservoir_volume < res_before - 0.5

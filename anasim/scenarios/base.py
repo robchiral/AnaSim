@@ -112,6 +112,7 @@ class Scenario:
     outcomes: tuple[CaseOutcome, ...] = ()
     events: tuple[CaseEvent, ...] = ()
     actions: tuple[CaseAction, ...] = ()
+    hint_override: Callable[["SimulationEngine"], str | None] | None = None
 
     def __len__(self) -> int:
         return len(self.steps)
@@ -202,7 +203,9 @@ def require_preoxygenation(engine) -> tuple[bool, str]:
     if engine.state.airway_mode != AirwayType.MASK:
         return False, "Apply the facemask"
     et_o2 = engine.state.et_o2
-    ready = engine.state.etco2_signal_valid and math.isfinite(et_o2) and et_o2 >= 85.0
+    if not engine.state.etco2_signal_valid or not math.isfinite(et_o2):
+        return False, "Continue preoxygenation (awaiting gas monitor sample)"
+    ready = et_o2 >= 85.0
     shown_eto2 = format_unmet_int(et_o2, low=85.0)
     return ready, "" if ready else f"Continue preoxygenation (EtO₂ {shown_eto2}%/85%+)"
 
@@ -520,15 +523,16 @@ def require_tof_count_at_most(threshold: int) -> Requirement:
 def require_etco2_above(threshold: float = 20) -> Requirement:
     def check(engine) -> tuple[bool, str]:
         etco2 = monitor_value(engine, "etco2")
-        met = engine.state.etco2_signal_valid and math.isfinite(etco2) and etco2 > threshold
-        shown_etco2: int | str = "--" if not math.isfinite(etco2) else min(int(display_int(etco2)), round(threshold))
+        signal_ok = engine.state.etco2_signal_valid and math.isfinite(etco2)
+        met = signal_ok and etco2 > threshold
+        shown_etco2: int | str = "--" if not signal_ok else min(int(display_int(etco2)), round(threshold))
         return met, "" if met else f"EtCO₂: {shown_etco2}/>{threshold:.0f} mmHg"
     return check
 
 
 def require_tracheal_ventilation(engine) -> tuple[bool, str]:
-    """Require active positive-pressure ventilation through a tracheal tube."""
-    if engine.state.airway_mode != AirwayType.ETT or is_esophageal_intubation(engine):
+    """Require active positive-pressure ventilation through a tracheal tube or surgical airway."""
+    if engine.state.airway_mode not in (AirwayType.ETT, AirwayType.FONA) or is_esophageal_intubation(engine):
         return False, "Select Tracheal tube"
     active = assisted_positive_pressure(engine)
     return active, "" if active else "Start the ventilator"
@@ -726,7 +730,10 @@ def preroll_scenario(
 
     # Reset visible clock, ephemeral monitor buffers, and setup actions back to t = 0.
     state = engine.state
+    preroll_end_time = float(state.time)
     state.time = 0.0
+    if engine.defibrillator.ready_at is not None:
+        engine.defibrillator.ready_at = max(0.0, engine.defibrillator.ready_at - preroll_end_time)
     engine._next_nibp_time = 0.0
     engine.nibp.reset()
     monitor_core.seed_nibp_reading(engine)
@@ -745,6 +752,7 @@ def preroll_scenario(
     engine.compressions_started_at = None
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0
+    engine.airway_crisis._last_vent_breath_count = 0
     engine.blood_gases.clear()
     engine.acts.clear()
     engine.coag_panels.clear()
@@ -776,6 +784,8 @@ def preroll_scenario(
     transport.produced_l = 0.0
     transport.exhaled_l = 0.0
     transport.oxygen_from_air_l = 0.0
+    transport.oxygen_from_ecmo_l = 0.0
+    transport.co2_removed_ecmo_l = 0.0
     engine.output_buffer.clear()
     engine.output_buffer.append(WaveformSample(
         0.0, state.ecg_voltage, state.pleth_voltage, state.capno_co2, state.art_pressure,
@@ -869,8 +879,9 @@ def tracheal_ventilation_confirmed(engine) -> bool:
     )
 
 
-def stability_outcome(review: str) -> CaseOutcome:
-    return CaseOutcome("stability", "Oxygenation and circulation stable", patient_stable, review)
+def stability_outcome(review: str, *, when: Condition | None = None) -> CaseOutcome:
+    check = patient_stable if when is None else (lambda engine: when(engine) and patient_stable(engine))
+    return CaseOutcome("stability", "Oxygenation and circulation stable", check, review)
 
 
 CRISIS_BRIEFING = (
@@ -882,12 +893,17 @@ CRISIS_ONSET_S = 30.0
 
 def crisis_outcomes(event_name: str, volume: Requirement) -> tuple[CaseOutcome, ...]:
     stopped = require_crisis_stopped(event_name, "")
+
+    def started(engine) -> bool:
+        return action_taken_in_case(engine, ACTION_EVENT_START, event_name)
+
     return (
         CaseOutcome("volume", "Volume replacement started", lambda engine: volume(engine)[0],
                     "Replace circulating volume while treating the cause of shock.", milestone=True),
         CaseOutcome("source", "Cause addressed", lambda engine: stopped(engine)[0],
                     "Address the cause of deterioration alongside resuscitation."),
-        CaseOutcome("ventilation", "Tracheal ventilation maintained", tracheal_ventilation_confirmed,
+        CaseOutcome("ventilation", "Tracheal ventilation maintained",
+                    lambda engine: started(engine) and tracheal_ventilation_confirmed(engine),
                     "Maintain ventilation and assess the airway during circulatory deterioration."),
-        stability_outcome("Reassess the response to treatment and continue support until stable."),
+        stability_outcome("Reassess the response to treatment and continue support until stable.", when=started),
     )

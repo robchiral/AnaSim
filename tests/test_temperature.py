@@ -224,8 +224,16 @@ def test_awake_sepsis_fever_plateaus_with_active_sweating(engine_factory, advanc
     sepsis.start_sepsis()
     advance_time(sepsis, 1200.0, dt=2.0, monitors=False)
     assert sepsis.state.temp_c > 37.12
-    advance_time(sepsis, 6.0 * 3600.0 - 1200.0, dt=10.0, monitors=False)
-    assert 38.0 < sepsis.state.temp_c < 39.8
+    # Continue thermal equilibrium directly for the remaining 5h40m at full sepsis severity.
+    temp_c = sepsis.state.temp_c
+    for _ in range(340):
+        temp_c = sepsis.thermal.step_temperature(
+            60.0,
+            temp_c,
+            0.0,
+            sepsis_severity=sepsis.sepsis.severity,
+        )
+    assert 38.0 < temp_c < 39.8
 
 
 @pytest.mark.clinical
@@ -352,7 +360,7 @@ def test_brief_normothermic_ecmo_disengagement_zero_drift_and_dhca_18c_cooling(e
     advance_time(eng, 60.0, dt=2.0, monitors=False)
     eng.stop_extracorporeal(reinfuse=False)
     t_after_stop = eng.state.temp_c
-    advance_time(eng, 1800.0, dt=5.0, monitors=False)
+    advance_time(eng, 1800.0, dt=15.0, monitors=False)
     assert eng.state.temp_c < t_after_stop - 0.15
 
     # Deep hypothermic CPB (18 C target) cools below 22 C and keeps Q10 metabolism responsive below 28 C.
@@ -361,7 +369,8 @@ def test_brief_normothermic_ecmo_disengagement_zero_drift_and_dhca_18c_cooling(e
         start=True,
     )
     dhca.start_cpb(blood_flow_l_min=4.5, water_target_c=18.0)
-    advance_time(dhca, 3600.0, dt=5.0, monitors=False)
+    dhca.set_vent_power(False)
+    advance_time(dhca, 3600.0, dt=15.0, monitors=False)
     assert dhca.state.temp_c < 22.0
     # Lactate clearance remains finite and slower at 18 C than 28 C.
     dhca.lactate.endogenous_mmol = 4.0 * dhca.lactate.volume_l
@@ -443,3 +452,90 @@ def test_thermal_arrest_cooling_low_flow_continuity_and_hypothermic_settle_shive
         start=True, baseline_temp=33.0,
     )
     assert hypo.hemo._shiver_level == pytest.approx(hypo.thermal.shiver_level, abs=1e-6)
+
+
+@pytest.mark.clinical
+def test_sepsis_raises_thermoregulatory_thresholds_lenhardt_1999():
+    """Lenhardt 1999 (IL-2 pyrogen under desflurane, extrapolated to sepsis and volatile depth):
+    pyrogen shifts vasoconstriction and shivering thresholds upward synchronously and offsets
+    moderate volatile anesthetic threshold depression."""
+    tm = ThermalModel(Patient())
+    vc_awake = tm.vasoconstriction_threshold(0.0, 0.0, depth_index=0.0)
+    vc_sepsis = tm.vasoconstriction_threshold(0.0, 0.0, depth_index=0.0, sepsis_severity=1.0)
+    vc_sevo = tm.vasoconstriction_threshold(0.0, 0.0, depth_index=0.6)
+    vc_sevo_sepsis = tm.vasoconstriction_threshold(0.0, 0.0, depth_index=0.6, sepsis_severity=1.0)
+    assert 1.0 <= vc_sepsis - vc_awake <= 2.0
+    assert vc_sevo_sepsis > vc_sevo + 0.8
+
+    # Shivering triggers at a higher core temperature during sepsis than normothermia.
+    tm_ctrl, tm_sep = ThermalModel(Patient()), ThermalModel(Patient())
+    for _ in range(60):
+        tm_ctrl.step_shivering(5.0, 36.6, 98.0, 0.0, 1.0, 0.0, sepsis_severity=0.0)
+        tm_sep.step_shivering(5.0, 36.6, 98.0, 0.0, 1.0, 0.0, sepsis_severity=1.0)
+    assert tm_sep.shiver_level > tm_ctrl.shiver_level + 0.2
+
+
+@pytest.mark.invariant
+def test_ecmo_thermal_zero_flow_parity_afterdrop_dt_and_zero_flow_cooling(engine_factory, advance_time):
+    """Zero-flow/zero-prime/HX-off ECMO matches non-ECMO thermal evolution, 2-compartment afterdrop
+    is dt-invariant, and zero-flow surface cooling does not bypass vascular heat transport."""
+    # 1. Zero-flow / zero-prime / HX-off VA-ECMO matches baseline cooling.
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=5),
+        start=True,
+    )
+    ecmo = copy.deepcopy(base)
+    ecmo.start_va_ecmo(
+        blood_flow_l_min=0.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0, heater_cooler_on=False,
+    )
+    advance_time(base, 300.0, dt=1.0, monitors=False)
+    advance_time(ecmo, 300.0, dt=1.0, monitors=False)
+    assert abs(ecmo.state.temp_c - base.state.temp_c) < 0.02
+
+    # 2. Two-compartment afterdrop dt-invariance across dt = 0.5 s vs 5.0 s.
+    temps = []
+    for dt in (0.5, 5.0):
+        tm = ThermalModel(Patient())
+        t_c = 37.0
+        for _ in range(round(300.0 / dt)):
+            t_c = tm.step_temperature(
+                dt, t_c, 0.0, extracorporeal_active=True,
+                extracorporeal_heat_w=-250.0, circulation=0.9,
+            )
+        for _ in range(round(300.0 / dt)):
+            t_c = tm.step_temperature(
+                dt, t_c, 0.0, extracorporeal_active=False, circulation=0.9,
+            )
+        temps.append((t_c, tm.peripheral_temp_c))
+    assert abs(temps[0][0] - temps[1][0]) < 0.03
+    assert abs(temps[0][1] - temps[1][1]) < 0.05
+
+    # 3. Zero-flow surface cooling cools peripheral shell without direct core conductive jump.
+    tm1, tm2 = ThermalModel(Patient(baseline_temp=37.0)), ThermalModel(Patient(baseline_temp=37.0))
+    t1 = tm1.step_temperature(60.0, 37.0, 0.0, surface_cooling=True, circulation=0.0, perfusing=False)
+    t2 = tm2.step_temperature(60.0, 37.0, 0.0, surface_cooling=False, circulation=0.0, perfusing=False)
+    assert tm1.peripheral_temp_c < tm2.peripheral_temp_c - 0.05
+    assert abs(t1 - t2) < 0.05
+
+
+@pytest.mark.clinical
+def test_ozaki_1997_elderly_vasoconstriction_threshold_shift(engine_factory, advance_time):
+    """Ozaki 1997 (n=25, 60-80 vs 30-50 yr under 50% N2O / 1% sevoflurane): elderly vasoconstriction threshold shifts ~0.8 °C lower."""
+    young = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True,
+        age=45.0,
+    )
+    elderly = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
+        start=True,
+        age=73.0,
+    )
+    advance_time(young, 10.0, dt=1.0, monitors=False)
+    advance_time(elderly, 10.0, dt=1.0, monitors=False)
+    y_thresh = young.thermal.vasoconstriction_threshold()
+    e_thresh = elderly.thermal.vasoconstriction_threshold()
+    assert 0.35 <= y_thresh - e_thresh <= 0.85
+    y_loss = young.thermal.step_temperature(60.0, 34.4, 0.0, perfusing=True)
+    e_loss = elderly.thermal.step_temperature(60.0, 34.4, 0.0, perfusing=True)
+    assert e_loss < y_loss

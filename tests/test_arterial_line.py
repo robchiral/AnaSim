@@ -62,6 +62,7 @@ def test_waveform_mean_and_pulse_pressure_match_su_targets():
     assert float(np.ptp(values)) == pytest.approx(70.0 / renderer.compliance_at(90.0), abs=0.02)
 
 
+@pytest.mark.clinical
 def test_pulse_pressure_rises_with_age_after_45():
     """Franklin 1997, normotensive groups: pulse pressure is flat from 30 to 45
     and 27-42% higher at 65-74 than at 40-44."""
@@ -69,6 +70,50 @@ def test_pulse_pressure_rises_with_age_after_45():
 
     assert pulse[25] == pytest.approx(pulse[40])
     assert 1.27 < pulse[70] / pulse[40] < 1.42
+
+
+@pytest.mark.clinical
+def test_obesity_and_chronic_hypertension_arterial_compliance(engine_factory):
+    """Zebekakis 2005 (n=1,306): cross-sectional arterial compliance does not expand
+    with excess adiposity above BMI 25, so higher obese SV widens pulse pressure.
+    Reference Values for Arterial Stiffness' Collaboration 2010 (n=11,092): chronic
+    hypertension above normal MAP (100 mmHg) adds structural stiffening that persists
+    when acute MAP falls."""
+    eng_lean = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+        age=45, weight=72.25, height=170, sex="male", baseline_map=90.0,
+    )
+    eng_obese = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+        age=45, weight=110, height=170, sex="male", baseline_map=90.0,
+    )
+
+    # Compliance plateaus at BMI 25 (BMI 25 vs BMI 38 share compliance) while obese SV widens pulse pressure.
+    assert eng_obese.arterial_waveform.arterial_compliance == pytest.approx(
+        eng_lean.arterial_waveform.arterial_compliance, rel=1e-4,
+    )
+    pp_lean = eng_lean.state.sbp - eng_lean.state.dbp
+    pp_obese = eng_obese.state.sbp - eng_obese.state.dbp
+    assert pp_obese > pp_lean + 5.0
+
+    # Normotensive patients (baseline_map <= 100) get no structural hypertension penalty.
+    r_90 = ArterialWaveformRenderer(age=55, bsa=1.8, bmi=24.0, baseline_map=90.0)
+    r_100 = ArterialWaveformRenderer(age=55, bsa=1.8, bmi=24.0, baseline_map=100.0)
+    r_115 = ArterialWaveformRenderer(age=55, bsa=1.8, bmi=24.0, baseline_map=115.0)
+    r_130 = ArterialWaveformRenderer(age=55, bsa=1.8, bmi=24.0, baseline_map=130.0)
+    assert r_90.arterial_compliance == pytest.approx(r_100.arterial_compliance)
+    assert r_130.arterial_compliance < r_115.arterial_compliance < r_100.arterial_compliance
+    # Structural stiffening persists at matched anesthetized MAP (75 mmHg).
+    assert r_115.compliance_at(75.0) < r_90.compliance_at(75.0)
+    assert r_115.reference_pulse_pressure(75.0, 60.0, 70.0) > r_90.reference_pulse_pressure(75.0, 60.0, 70.0) + 2.0
+    # Additive elastance: fractional chronic BP stiffening is smaller at age 75 than age 45 (Table 5-6).
+    r45_n = ArterialWaveformRenderer(age=45, bsa=1.8, bmi=24.0, baseline_map=90.0)
+    r45_h = ArterialWaveformRenderer(age=45, bsa=1.8, bmi=24.0, baseline_map=120.0)
+    r75_n = ArterialWaveformRenderer(age=75, bsa=1.8, bmi=24.0, baseline_map=90.0)
+    r75_h = ArterialWaveformRenderer(age=75, bsa=1.8, bmi=24.0, baseline_map=120.0)
+    assert (r75_h.arterial_compliance / r75_n.arterial_compliance) > (
+        r45_h.arterial_compliance / r45_n.arterial_compliance
+    )
 
 
 def test_nonnegative_constraint_preserves_map_in_extreme_state():
@@ -90,6 +135,7 @@ def test_nonnegative_constraint_preserves_map_in_extreme_state():
     assert float(np.mean(multi)) == pytest.approx(5.0, abs=0.05)
 
 
+@pytest.mark.clinical
 def test_af_pulse_pressure_follows_filling_time():
     """AF stroke volume rises with the preceding R-R (Hardman 1998), and its beat-to-beat
     variability grows with ventricular rate (Kerr 1998). Mean pressure stays at MAP."""
@@ -362,6 +408,20 @@ def test_low_flow_pressure_falls_continuously_to_venous_pressure(static_pressure
     assert pressures[1] - pressures[3] <= 0.02 + 1e-9
     assert pressures[-1] == pytest.approx(static_pressure)
 
+    # arterial_static_pressure stays continuous across intrinsic_co = 0 vs 1e-12 at low pump flow.
+    from anasim.core.projection import arterial_static_pressure
+    from anasim.physiology.hemodynamics import HemoState
+
+    hs0 = HemoState(
+        pump_flow=0.08, intrinsic_co=0.0, cpr_weight=0.0, svr=25.0, venous_pressure=12.0,
+        map=13.08, nonpulsatile_map=12.0,
+    )
+    hs1 = HemoState(
+        pump_flow=0.08, intrinsic_co=1e-12, cpr_weight=0.0, svr=25.0, venous_pressure=12.0,
+        map=13.08, nonpulsatile_map=12.0,
+    )
+    assert arterial_static_pressure(hs0) == pytest.approx(arterial_static_pressure(hs1), abs=1e-9)
+
 
 def test_surgical_steady_state_seeds_arterial_renderer_without_first_beat_overshoot(engine_factory):
     """The first live beats stay near the seeded surgical baseline."""
@@ -377,3 +437,37 @@ def test_surgical_steady_state_seeds_arterial_renderer_without_first_beat_oversh
         engine.step(0.05)
         peaks.append(engine.state.art_sbp)
     assert max(peaks) - sbp_0 < 8.0
+
+
+def test_arterial_projection_preserves_hypotensive_bradycardia_map_and_high_hr(engine_factory):
+    """project_arterial keeps live state.map clamped within [dbp, sbp] during hypotensive bradycardia,
+    and arterial/SpO2 monitors stay finite at extreme tachycardia (350 bpm)."""
+    from anasim.core.projection import project_arterial
+    from anasim.monitors.spo2 import SpO2Monitor
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=43), start=True)
+    cycle0 = CardiacCycle(np.random.default_rng(7))
+    renderer0 = ArterialWaveformRenderer(age=40)
+    mon0 = ArterialLineMonitor()
+    beat0 = cycle0.seed(32.0, RhythmType.SINUS_BRADY)
+    # Seed waveform at a stale normotensive 90 mmHg while live hemodynamic state has dropped to 42 mmHg.
+    art0 = renderer0.seed(beat0, 90.0, 65.0, static_pressure=10.0)
+    read0 = mon0.seed(art0)
+    eng.state.map = 42.0
+    eng.state.hr = 32.0
+    eng.state.sv = 35.0
+    project_arterial(eng.state, art0, read0)
+    assert eng.state.dbp <= eng.state.map <= eng.state.sbp
+    assert eng.state.map == pytest.approx(42.0, abs=1e-6)
+
+    # Extreme tachycardia (350 bpm) stays finite across CardiacCycle, ArterialWaveformRenderer, and SpO2Monitor.
+    cycle = CardiacCycle(np.random.default_rng(7))
+    renderer = ArterialWaveformRenderer(age=40)
+    spo2 = SpO2Monitor()
+    beat = cycle.seed(350.0, RhythmType.VTACH)
+    for _ in range(40):
+        beat = cycle.step(0.02, 350.0, RhythmType.VTACH)
+        art_s = renderer.step(beat, 65.0, 25.0, dt=0.02)
+        pleth_v, spo2_v = spo2.step(0.02, beat, 96.0, 0.8)
+        assert math.isfinite(art_s.pressure) and math.isfinite(art_s.mean)
+        assert math.isfinite(pleth_v) and math.isfinite(spo2_v)

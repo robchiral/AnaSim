@@ -2,6 +2,11 @@
 
 from dataclasses import dataclass
 
+
+class RecordingError(RuntimeError):
+    """A recording could not be started, written, flushed, or closed."""
+
+
 HR_MIN = 10.0  # bpm
 HR_MAX = 220.0  # bpm
 MIN_DT_S = 1e-6  # Minimum supported positive step or sample interval (s)
@@ -77,6 +82,10 @@ class AirwayTuning:
     # there (Hillman 2009); partial because closing pressure reaches only about
     # +1.4 cmH2O at deep propofol (Eastwood 2005).
     unsupported_collapse_max: float = 0.4
+    # Lateral decubitus lowers passive pharyngeal closing pressure by ~3 cmH2O
+    # at both retropalatal and retroglossal sites (Isono 2002 Table 2), roughly
+    # halving unsupported collapse relative to supine.
+    lateral_collapse_multiplier: float = 0.45
     # Airway pressure that fully relieves this collapse (calibrated).
     collapse_relief_pressure: float = 5.0  # cmH2O
     # Bouvet 2014: gastric insufflation rises near 15-20 cmH2O during facemask

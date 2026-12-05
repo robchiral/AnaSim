@@ -254,20 +254,34 @@ def test_massive_pe_obeys_lv_inflow_conservation_and_crisis_input_validation(eng
 
 
 @pytest.mark.invariant
-def test_instant_pneumothorax_rebase_and_thrombolysis_flow_gate(engine_factory, advance_time):
+def test_pneumothorax_rebase_and_airway_obstruction_gate(engine_factory, advance_time):
     """Instantaneous large pneumothorax rebases resp_mech without an unphysical paw_peak spike,
-    and thrombolysis produces zero PE lysis at zero pulmonary circulation."""
-    # Instantaneous 2.0 L pneumothorax elevates peak pressure without compliance-collapse spike (>80 cmH2O).
+    and complete airway obstruction prevents ventilator Paw from inflating a tension pneumothorax."""
     ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=True)
     advance_time(ptx, 10.0, dt=0.1, monitors=False)
     base_paw = ptx.state.paw_peak
     ptx.start_pneumothorax(1.0, initial_volume_l=2.0)
-    ptx.step(0.1)
+    advance_time(ptx, 0.1, dt=0.1, monitors=False)
     assert ptx.state.paw_peak < 80.0
     advance_time(ptx, 5.0, dt=0.1, monitors=False)
     assert base_paw + 2.0 < ptx.state.paw_peak < 80.0
 
-    # Thrombolysis produces zero PE lysis at zero pulmonary circulation (VFIB arrest).
+    ptx_obs = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
+    ptx_open = copy.deepcopy(ptx_obs)
+    ptx_obs.set_airway_obstruction(1.0)
+    ptx_obs.start_pneumothorax(1.0, initial_volume_l=0.4)
+    ptx_open.start_pneumothorax(1.0, initial_volume_l=0.4)
+    advance_time(ptx_obs, 30.0, dt=0.5, monitors=False)
+    advance_time(ptx_open, 30.0, dt=0.5, monitors=False)
+    assert ptx_obs.pneumothorax.total_volume_l < ptx_open.pneumothorax.total_volume_l - 0.10
+
+
+@pytest.mark.invariant
+def test_thrombolysis_pulmonary_flow_gate_and_small_dt_progress(engine_factory, advance_time):
+    """Thrombolysis produces zero PE lysis at zero pulmonary circulation and makes normal
+    progress without stalling under fine step sizes (dt = 0.01 s)."""
+    from anasim.physiology.embolism import PulmonaryEmbolismModel
+
     pe0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
     pe0.start_pulmonary_embolism(0.65)
     advance_time(pe0, 30.0, dt=1.0, monitors=False)
@@ -277,10 +291,37 @@ def test_instant_pneumothorax_rebase_and_thrombolysis_flow_gate(engine_factory, 
     advance_time(pe0, 30.0, dt=1.0, monitors=False)
     assert pe0.embolism.pe_obstruction >= obs_before - 0.01
 
+    pe_fine = PulmonaryEmbolismModel()
+    pe_fine.start_pe(0.60)
+    for _ in range(1000):
+        pe_fine.step(0.01)
+    obs0 = pe_fine.pe_obstruction
+    pe_fine.give_thrombolysis()
+    for _ in range(12000):
+        pe_fine.step(0.01)
+    assert pe_fine.pe_obstruction < obs0 - 0.05
+
+
+@pytest.mark.invariant
+def test_vae_air_entrainment_requires_pulmonary_blood_flow(engine_factory, advance_time):
+    """Venous air embolism entrains air under normal perfusion but stalls during asystole."""
+    vae_perf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
+    vae_arrest = copy.deepcopy(vae_perf)
+
+    vae_perf.start_venous_air_embolism(25.0, initial_bolus_ml=0.0)
+    advance_time(vae_perf, 15.0, dt=0.5, monitors=False)
+    assert vae_perf.embolism.vae_air_ml > 4.0
+
+    vae_arrest.set_rhythm("ASYSTOLE")
+    advance_time(vae_arrest, 5.0, dt=0.5, monitors=False)
+    vae_arrest.start_venous_air_embolism(25.0, initial_bolus_ml=0.0)
+    advance_time(vae_arrest, 15.0, dt=0.5, monitors=False)
+    assert vae_arrest.embolism.vae_air_ml < 1.0
+
 
 @pytest.mark.clinical
 def test_pneumoperitoneum_humoral_svr_surge_gates_on_brainstem_viability(engine_factory, advance_time):
-    """Pneumoperitoneum humoral SVR surge gates on brainstem viability (Joris 1998; Melville 1985)."""
+    """Pneumoperitoneum humoral SVR surge (Joris 1998; Melville 1985) gates on brainstem viability in AnaSim."""
     intact = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=3), start=True)
     bd = copy.deepcopy(intact)
     bd.cerebral.anoxic_s = 700.0

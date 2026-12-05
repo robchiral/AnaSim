@@ -125,11 +125,15 @@ def create_malignant_hyperthermia() -> Scenario:
 
     def ventilation(engine) -> tuple[bool, str]:
         settings, before = engine.vent.settings, onset_vent
+        mode = settings.mode
         increased = before is not None and (
-            settings.rr > before.rr or settings.tv > before.tv or settings.p_insp > before.p_insp
+            (mode != "CPAP" and settings.rr > before.rr)
+            or (mode in ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG") and settings.tv > before.tv)
+            or (mode in ("PCV", "SIMV-PC") and settings.p_insp > before.p_insp)
+            or (mode in ("PSV", "SIMV-VC", "SIMV-PC", "SIMV-VG") and settings.p_support > before.p_support)
         )
         if not (ventilator_delivers_positive_pressure(engine) and increased):
-            return False, "Increase the ventilator rate or tidal volume"
+            return False, "Increase the ventilator rate, tidal volume, or support pressure"
         cap = 13.0 if (engine.patient.copd_severity >= 0.5 or engine.patient.bmi >= 38.0) else 15.0
         target = min(2.0 * onset_mv, min(15.0, max(cap, onset_mv + 2.0)))
         mv = engine.state.mv
@@ -231,6 +235,11 @@ def create_malignant_hyperthermia() -> Scenario:
                         "Give dantrolene 2.5 mg/kg IV promptly and repeat until signs improve.", milestone=True),
             CaseOutcome("controlled", "Hypermetabolism controlled", lambda engine: controlled(engine)[0],
                         "Repeat dantrolene until EtCO₂, HR, and rigidity improve."),
-            stability_outcome("Reassess oxygenation and blood pressure while treating the crisis."),
+            stability_outcome(
+                "Reassess oxygenation and blood pressure while treating the crisis.",
+                when=lambda engine: (
+                    _triggers_avoided(engine) or _require_dantrolene(engine)[0] or controlled(engine)[0]
+                ),
+            ),
         ),
     )

@@ -46,7 +46,9 @@ def _ecmo_perfused_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
     ec = engine.extracorporeal
     if ec.is_arterial_support and ec.state.blood_flow_l_min >= 1.0:
         map_val = monitor_value(engine, "map")
-        if not math.isfinite(map_val) or map_val < threshold:
+        if not math.isfinite(map_val):
+            return False, "Reassess blood pressure (NIBP unavailable)"
+        if map_val < threshold:
             shown = format_unmet_int(map_val, low=threshold)
             return False, f"MAP: {shown}/{threshold:.0f}+"
         if not math.isfinite(engine.state.map) or engine.state.map < threshold:
@@ -90,16 +92,31 @@ def _require_vv_active(engine) -> tuple[bool, str]:
 
 def _require_lung_rest(engine) -> tuple[bool, str]:
     """Require ultra-protective lung-rest ventilator settings once VV ECMO is established."""
+    if not require_tracheal_ventilation(engine)[0] or not engine.vent.is_on:
+        return False, "Maintain mechanical ventilation through a tracheal tube on lung-rest settings"
     settings = engine.vent.settings
+    if settings.mode == "CPAP":
+        return False, "Use a lung-rest positive-pressure ventilation mode (not CPAP)"
     msgs = []
-    if settings.rr > 12.0:
+    if settings.mode in ("VCV", "PCV", "PCV-VG", "SIMV-VC", "SIMV-PC", "SIMV-VG") and settings.rr <= 0.0:
+        msgs.append("Set a positive ventilator respiratory rate (4-12/min)")
+    elif settings.rr > 12.0:
         msgs.append(f"Ventilator RR: {settings.rr:g}/≤12/min (lung rest)")
-    if settings.mode in ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG") and settings.tv > 320.0:
-        msgs.append(f"Ventilator VT: {settings.tv:.0f}/≤320 mL (lung rest)")
-    if settings.mode in ("PCV", "SIMV-PC", "PSV") and settings.p_insp > 15.0:
-        msgs.append(f"Inspiratory pressure: {settings.p_insp:g}/≤15 cmH₂O (lung rest)")
-    if settings.mode in ("SIMV-VC", "SIMV-VG", "SIMV-PC", "PSV") and settings.p_support > 15.0:
-        msgs.append(f"Pressure support: {settings.p_support:g}/≤15 cmH₂O (lung rest)")
+    if settings.mode in ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG"):
+        if settings.tv <= 0.0:
+            msgs.append("Set a positive tidal volume (≤320 mL)")
+        elif settings.tv > 320.0:
+            msgs.append(f"Ventilator VT: {settings.tv:.0f}/≤320 mL (lung rest)")
+    if settings.mode in ("PCV", "SIMV-PC") or (settings.mode == "PSV" and settings.rr > 0.0):
+        if settings.p_insp <= 0.0:
+            msgs.append("Set a positive inspiratory pressure (≤15 cmH₂O)")
+        elif settings.p_insp > 15.0:
+            msgs.append(f"Inspiratory pressure: {settings.p_insp:g}/≤15 cmH₂O (lung rest)")
+    if settings.mode in ("SIMV-VC", "SIMV-VG", "SIMV-PC", "PSV"):
+        if settings.mode == "PSV" and settings.p_support <= 0.0:
+            msgs.append("Set positive pressure support (≤15 cmH₂O)")
+        elif settings.p_support > 15.0:
+            msgs.append(f"Pressure support: {settings.p_support:g}/≤15 cmH₂O (lung rest)")
     return not msgs, join_messages(msgs)
 
 
@@ -210,7 +227,11 @@ def create_vv_ecmo_ards() -> Scenario:
             CaseOutcome(
                 "decarboxylation",
                 "CO₂ clearance confirmed by ABG",
-                lambda engine: _require_vv_abg_confirmed(engine)[0] and engine.state.pa_co2 <= 50.0,
+                lambda engine: (
+                    bool(engine.actions.since_case(ACTION_EXTRACORPOREAL, labels=("start_vv_ecmo",)))
+                    and _require_vv_abg_confirmed(engine)[0]
+                    and engine.state.pa_co2 <= 50.0
+                ),
                 "Verify PaCO₂ ≤ 50 mmHg on an arterial blood gas and titrate sweep gas gradually to avoid rapid PaCO₂ shifts.",
             ),
             CaseOutcome(
@@ -349,7 +370,11 @@ def create_va_ecmo_harlequin() -> Scenario:
             CaseOutcome(
                 "lung_optimized",
                 "Native lung oxygenation optimized",
-                lambda engine: engine.circuit.composition.fio2 >= 0.80 and ventilator_delivers_positive_pressure(engine),
+                lambda engine: (
+                    require_tracheal_ventilation(engine)[0]
+                    and engine.circuit.composition.fio2 >= 0.80
+                    and ventilator_delivers_positive_pressure(engine)
+                ),
                 "Increase ventilator FiO₂ and PEEP so native LV ejection carries oxygenated blood to the arch.",
             ),
             CaseOutcome(
@@ -508,7 +533,7 @@ def create_cpb_weaning() -> Scenario:
                 "Aortic cross-clamp released",
                 lambda engine: (
                     bool(engine.actions.since_case(ACTION_EXTRACORPOREAL, labels=("cross_clamp_off",)))
-                    or not engine.extracorporeal.state.aortic_cross_clamp
+                    or (engine.extracorporeal.is_cpb and not engine.extracorporeal.state.aortic_cross_clamp)
                 ),
                 "Release the aortic cross-clamp and confirm organized cardiac rhythm before weaning.",
                 milestone=True,
@@ -561,6 +586,17 @@ def _prepare_protamine_reversal(engine) -> None:
     preroll_scenario(engine, 120.0, dt=5.0, settle_s=10.0, sample_interval_s=10.0)
 
 
+def _baseline_act_before_protamine(engine) -> bool:
+    prot_doses = [
+        r
+        for r in engine.actions.since_case(ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, labels=("protamine",))
+        if r.amount > 0.0
+    ]
+    first_prot_time = prot_doses[0].time if prot_doses else float("inf")
+    baseline_acts = [sample for sample in engine.acts if sample.drawn_at <= first_prot_time + 1e-6]
+    return any(sample.ready_at <= engine.state.time + 1e-6 for sample in baseline_acts)
+
+
 def _require_initial_act(engine) -> tuple[bool, str]:
     if not engine.acts:
         return False, "Measure baseline ACT in the Labs tab"
@@ -597,12 +633,21 @@ def _require_protamine_delivered(engine) -> tuple[bool, str]:
 def _require_post_protamine_act(engine) -> tuple[bool, str]:
     if infusion_running(engine, "protamine"):
         return False, "Stop the protamine infusion in Drugs before confirming ACT"
-    prot_actions = engine.actions.since_case(
-        ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, labels=("protamine",),
-    )
-    if not prot_actions:
+    all_prot = engine.actions.since_case(ACTION_DRUG_BOLUS, ACTION_INFUSION_RATE, labels=("protamine",))
+    last_prot_time: float | None = None
+    infusion_active = False
+    for r in all_prot:
+        if r.action == ACTION_DRUG_BOLUS:
+            if r.amount > 0.0:
+                last_prot_time = r.time
+        elif r.amount > 0.0:
+            infusion_active = True
+            last_prot_time = r.time
+        elif infusion_active:
+            infusion_active = False
+            last_prot_time = r.time
+    if last_prot_time is None:
         return False, "Administer protamine in Drugs before checking confirmatory ACT"
-    last_prot_time = prot_actions[-1].time
     post_acts = [sample for sample in engine.acts if sample.drawn_at >= last_prot_time - 1e-6]
     if not post_acts:
         return False, "Measure a confirmatory ACT in the Labs tab"
@@ -672,7 +717,7 @@ def create_protamine_reversal() -> Scenario:
             CaseOutcome(
                 "baseline_act",
                 "Post-CPB ACT measured",
-                lambda engine: _require_initial_act(engine)[0],
+                _baseline_act_before_protamine,
                 "Measure baseline ACT in Labs before administering protamine.",
                 milestone=True,
             ),
@@ -688,6 +733,12 @@ def create_protamine_reversal() -> Scenario:
                 lambda engine: _require_post_protamine_act(engine)[0],
                 "Stop protamine and confirm a repeat Lab ACT ≤ 150 s.",
             ),
-            stability_outcome("Maintain blood pressure and oxygenation during protamine reversal."),
+            stability_outcome(
+                "Maintain blood pressure and oxygenation during protamine reversal.",
+                when=lambda engine: (
+                    engine.coagulation.cumulative_protamine_mg > 0.0
+                    or engine.state.heparin_u_ml <= 0.25
+                ),
+            ),
         ),
     )

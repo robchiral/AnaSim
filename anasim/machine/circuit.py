@@ -1,7 +1,7 @@
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp, clamp01
 from anasim.machine.gas_supply import GasSupplySystem
 
 
@@ -116,20 +116,31 @@ class CircleSystem:
         )
         return (self.total_inflow(vapor_flow) if inflow is None else inflow) + reservoir_rate
 
-    def equilibrate(self, uptake_o2: float, fi_agent: float = 0.0) -> None:
-        """Set steady composition at the supplied agent fraction and zero N2O uptake."""
+    def equilibrate(self, uptake_o2: float, fi_agent: float | None = None) -> None:
+        """Set steady composition at the supplied agent fraction (or vaporizer steady state) and zero N2O uptake."""
+        if not math.isfinite(uptake_o2):
+            raise ValueError("uptake_o2 must be finite")
         total_fgf = self.fgf_total()
         net_o2 = self.delivered_o2_flow() + 0.21 * self.delivered_air_flow() - uptake_o2
         if total_fgf <= uptake_o2 or net_o2 < 0.0:
             raise ValueError("Circuit equilibrium requires enough oxygen flow and positive spill")
-        # Carrier gases occupy 1-Fi_agent of the spill flow. Agent uptake is
-        # implicit in the requested Fi_agent, which may differ from the dial.
-        spill = (total_fgf - uptake_o2) / (1.0 - fi_agent)
+        if fi_agent is None:
+            fg_agent = self.vaporizer_setting / 100.0 if self.vaporizer_on else 0.0
+            vapor_flow = total_fgf * fg_agent / (1.0 - fg_agent) if fg_agent > 0.0 else 0.0
+            spill = total_fgf + vapor_flow - uptake_o2
+            resolved_fi_agent = vapor_flow / spill if spill > 0.0 else 0.0
+        else:
+            if not math.isfinite(fi_agent) or not (0.0 <= fi_agent < 1.0):
+                raise ValueError("fi_agent must be finite and in [0, 1)")
+            resolved_fi_agent = float(fi_agent)
+            # Carrier gases occupy 1-Fi_agent of the spill flow. Agent uptake is
+            # implicit in the requested Fi_agent, which may differ from the dial.
+            spill = (total_fgf - uptake_o2) / (1.0 - resolved_fi_agent)
         composition = self.composition
-        composition.fi_agent = fi_agent
+        composition.fi_agent = resolved_fi_agent
         composition.fin2o = self.delivered_n2o_flow() / spill
         composition.fio2 = net_o2 / spill
-        composition.fin2 = max(0.0, 1.0 - fi_agent - composition.fin2o - composition.fio2)
+        composition.fin2 = max(0.0, 1.0 - resolved_fi_agent - composition.fin2o - composition.fio2)
 
     def step(
         self,
@@ -152,6 +163,12 @@ class CircleSystem:
         """
         if not math.isfinite(dt) or dt < 0.0:
             return
+        uptake_o2 = clamp(uptake_o2, -1e4, 1e4) if math.isfinite(uptake_o2) else 0.0
+        uptake_agent = clamp(uptake_agent, -1e4, 1e4) if math.isfinite(uptake_agent) else 0.0
+        uptake_n2o = clamp(uptake_n2o, -1e4, 1e4) if math.isfinite(uptake_n2o) else 0.0
+        uptake_n2 = clamp(uptake_n2, -1e4, 1e4) if math.isfinite(uptake_n2) else 0.0
+        leak_l_min = clamp(leak_l_min, 0.0, 1e4) if math.isfinite(leak_l_min) else 0.0
+        drive_gas_l_min = clamp(drive_gas_l_min, 0.0, 1e4) if math.isfinite(drive_gas_l_min) else 0.0
         delivered_o2, delivered_flush, delivered_air, delivered_n2o = self.gas_supply.step(
             dt,
             o2_fgf=self.fgf_o2,
@@ -161,7 +178,6 @@ class CircleSystem:
             drive_demand_l_min=drive_gas_l_min,
         )
         total_fgf = max(0.0, delivered_o2 + delivered_air + delivered_n2o)
-        leak_l_min = max(0.0, leak_l_min)
         rebreathed_share = clamp01(rebreathed_share)
 
         # The dial specifies vapor as a fraction of carrier plus added vapor.

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from anasim.core.projection import stimulus_tolerance
-from anasim.core.runtime import step_disturbances
+from anasim.core.runtime import step_disturbances, step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pd.anesthesia import (
@@ -34,15 +34,6 @@ def test_published_response_thresholds_and_bis_delay():
     assert bis.step(20.0, bis.c50) == bis.baseline
     assert bis.step(30.0, bis.c50) == pytest.approx(bis.baseline / 2.0)
 
-    fent_p, fent_hr = response.cardiovascular_response_fractions(
-        0.0, 0.0, mac_sevo=1.0, intensity=1.0, ce_fentanyl=3.0
-    )
-    remi_p, remi_hr = response.cardiovascular_response_fractions(
-        0.0, 3.0 * FENTANYL_REMI_POTENCY, mac_sevo=1.0, intensity=1.0, ce_fentanyl=0.0
-    )
-    assert remi_p == pytest.approx(fent_p, rel=0.02)
-    assert remi_hr == pytest.approx(fent_hr, rel=0.02)
-
     bis_85 = BISModel(Patient(age=85, weight=70, height=170, sex="male"))
     assert bis_85.delay > 90.0 and bis_85.monitor_delay <= 18.0 and bis_85.ischemia_delay == pytest.approx(20.0)
     for _ in range(250):
@@ -61,6 +52,7 @@ def test_sevoflurane_deepens_bis_continuously(patient):
     assert all(later <= earlier for earlier, later in pairwise(values))
 
 
+@pytest.mark.invariant
 def test_cardiovascular_response_fractions_monotonic_across_all_seven_drugs():
     """Increasing any single drug never increases residual cardiovascular stimulation."""
     crm = ClinicalResponseModel(age=40.0)
@@ -138,14 +130,16 @@ def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factor
         if remi_target:
             engine.enable_tci("remi", remi_target)
         for _ in range(240):
-            engine.step(2.0)
+            step_simulation(engine, 2.0, update_monitors=False)
+            engine.state.time += 2.0
         baseline = engine.state.bis
         loc, tolerance = engine.state.loc, engine.state.tol
         breathing = engine.resp.state.mv
         engine.start_disturbance("stim_intubation_pulse")
         peak = baseline
         for _ in range(100):
-            engine.step(0.5)
+            step_simulation(engine, 0.5, update_monitors=False)
+            engine.state.time += 0.5
             peak = max(peak, engine.state.bis)
         outcomes.append((baseline, loc, tolerance, breathing, peak - baseline))
     alone, combined = outcomes
@@ -156,6 +150,7 @@ def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factor
     assert combined[4] < 0.2 * alone[4]
 
 
+@pytest.mark.clinical
 def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(engine_factory):
     """Lysakowski 2009: with 0.5 mcg/mL Ce steps held 5 min, patients aged 78
     lost responsiveness to mild prodding/shaking at median BIS 70 (IQR 65-79),
@@ -177,14 +172,16 @@ def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(eng
         for target in np.arange(start_target, 4.6, 0.5):
             engine.enable_tci("propofol", target)
             for _ in range(450):
-                engine.step(2.0)
+                step_simulation(engine, 2.0, update_monitors=False)
+                engine.state.time += 2.0
                 if abs(engine.state.propofol_cp - engine.state.propofol_ce) < 0.05:
                     break
             else:
                 pytest.fail("propofol Cp/Ce did not equilibrate before the 5-min hold")
             readings = []
             for step_idx in range(150):
-                engine.step(2.0)
+                step_simulation(engine, 2.0, update_monitors=False)
+                engine.state.time += 2.0
                 if step_idx >= 135:
                     readings.append((engine.state.loc, engine.state.propofol_ce, engine.state.bis))
             steps.append(np.mean(readings, axis=0))
@@ -206,9 +203,12 @@ def test_induction_uses_separate_clinical_and_bis_sites(awake_engine):
     engine.give_drug_bolus("propofol", 2.0 * engine.patient.weight)
     clinical_onset = bis_onset = None
     for second in range(720):
-        engine.step(1.0)
         if second < 120:
+            engine.step(1.0)
             assert not engine.state.alarms.get("BIS", {}).get("high")
+        else:
+            step_simulation(engine, 1.0, update_monitors=False)
+            engine.state.time += 1.0
         if clinical_onset is None and engine.state.loc > 0.95:
             clinical_onset = second
             assert engine.pk["propofol"].state.ce_response > engine.pk["propofol"].state.ce
@@ -262,7 +262,7 @@ def test_albertin_2004_and_manyam_2006_sevoflurane_remifentanil_synergy():
     from anasim.physiology.disturbances import PROFILE_SPECS
 
     young = Patient(age=24.0, weight=70.0, height=175.0, sex="male")
-    mac_young = VolatilePK(young, "Sevoflurane", 0.65, 1.7, 2.05).mac_age
+    mac_young = VolatilePK(young, "Sevoflurane", 0.65, 1.7, 1.80).mac_age
     pd_young = ClinicalResponseModel(young.age)
 
     def _find_sevo_ec_pct(fn, target: float, remi: float) -> float:
@@ -284,7 +284,7 @@ def test_albertin_2004_and_manyam_2006_sevoflurane_remifentanil_synergy():
     assert tol95[0] > 2.5 and tol95[3] < 1.2
 
     adult = Patient(age=37.0, weight=61.0, height=167.0, sex="female")
-    mac_adult = VolatilePK(adult, "Sevoflurane", 0.65, 1.7, 2.05).mac_age
+    mac_adult = VolatilePK(adult, "Sevoflurane", 0.65, 1.7, 1.80).mac_age
     pd_adult = ClinicalResponseModel(adult.age)
     inc_intensity = PROFILE_SPECS["stim_sustained_surgery"].sympathetic_intensity
     mac_n2o = 60.0 / 104.0
@@ -300,7 +300,7 @@ def test_albertin_2004_and_manyam_2006_sevoflurane_remifentanil_synergy():
         map_frac, hr_frac = pd_adult.cardiovascular_response_fractions(
             0.0, remi_ce, sevo_pct / mac_adult, mac_n2o, intensity=inc_intensity,
         )
-        assert map_frac < 0.70 and hr_frac < 0.70
+        assert 0.20 <= map_frac <= 0.65 and 0.20 <= hr_frac <= 0.65
 
 
 @pytest.mark.clinical
@@ -343,3 +343,113 @@ def test_mertens_2003_propofol_remifentanil_synergy():
     assert 1.2 <= c50r_2 <= 6.5
     assert c50r_2 > c50r_4 > c50r_73
     assert c50r_73 < 0.5
+
+
+@pytest.mark.clinical
+def test_sevoflurane_opioid_intubation_avoids_overblunting_and_matches_equipotent_opioids():
+    """Katoh 1999a and Albertin 2004 calibrated sevoflurane MAC-BAR opioid potency at skin
+    incision (intensity 1.25). At stronger intubation stimulation (intensity 1.64; Albertin
+    2005; Takaki 2024), moderate sevoflurane plus remifentanil or fentanyl retains a clear
+    hemodynamic response rather than collapsing to zero, and equipotent opioids match under
+    pure sevoflurane without double-counting Kazama's HR denominator.
+    """
+    crm = ClinicalResponseModel(age=45.0)
+    p_intub, h_intub = crm.cardiovascular_response_fractions(
+        0.0, 4.0, mac_sevo=0.6, intensity=1.64,
+    )
+    assert p_intub > 0.15 and h_intub > 0.15
+    pf_intub, hf_intub = crm.cardiovascular_response_fractions(
+        0.0, 0.0, mac_sevo=0.6, intensity=1.64, ce_fentanyl=2.0,
+    )
+    assert pf_intub > 0.15 and hf_intub > 0.15
+
+    p_inc, h_inc = crm.cardiovascular_response_fractions(
+        0.0, 0.0, mac_sevo=1.0, intensity=1.25, ce_fentanyl=3.0,
+    )
+    assert p_inc < 0.05 and h_inc < 0.05
+
+    pf, hf = crm.cardiovascular_response_fractions(
+        0.0, 0.0, mac_sevo=0.8, intensity=1.25, ce_fentanyl=2.0,
+    )
+    pr, hr = crm.cardiovascular_response_fractions(
+        0.0, 2.0 * FENTANYL_REMI_POTENCY, mac_sevo=0.8, intensity=1.25,
+    )
+    assert pr == pytest.approx(pf, rel=0.02)
+    assert hr == pytest.approx(hf, rel=0.02)
+
+    # Higher sevoflurane MAC deepens heart-rate stimulus attenuation.
+    _, h_sevo_high = crm.cardiovascular_response_fractions(0.0, 0.0, mac_sevo=1.0, intensity=1.25)
+    _, h_sevo_low = crm.cardiovascular_response_fractions(0.0, 0.0, mac_sevo=0.2, intensity=1.25)
+    assert h_sevo_high < h_sevo_low
+
+
+@pytest.mark.clinical
+def test_sevoflurane_bis_plateau_and_age_paradox_olofsen_1999_ni_2019_kreuzer_2020():
+    """Olofsen and Dahan 1999 (age 42 +/- 11): sevoflurane BIS drops steeply across
+    0.4-0.75 MAC toward a surgical plateau (~47 at 0.75 MAC, ~40 at 1.0 MAC, ~35 at
+    1.25-1.5 MAC before burst suppression). Ni 2019 (n=4699) and Kreuzer 2020 (n=168):
+    older adults show ~+0.9 to +1.6 higher BIS per decade at equal age-adjusted MAC.
+    """
+    bis_42 = BISModel(Patient(age=42, weight=70, height=170, sex="male"))
+    assert 86.0 <= bis_42.compute_bis(0.0, mac_sevo=0.25) <= 92.5
+    assert 62.0 <= bis_42.compute_bis(0.0, mac_sevo=0.50) <= 74.0
+    assert 43.0 <= bis_42.compute_bis(0.0, mac_sevo=0.75) <= 52.0
+    assert 38.0 <= bis_42.compute_bis(0.0, mac_sevo=1.00) <= 43.0
+    assert 33.0 <= bis_42.compute_bis(0.0, mac_sevo=1.25) <= 39.0
+    assert 28.0 <= bis_42.compute_bis(0.0, mac_sevo=1.50) <= 36.0
+    assert bis_42.compute_bis(0.0, mac_sevo=2.50) < 20.0
+
+    bis_35 = BISModel(Patient(age=35, weight=70, height=170, sex="male"))
+    bis_75 = BISModel(Patient(age=75, weight=70, height=170, sex="male"))
+    assert bis_75.compute_bis(0.0, mac_sevo=0.0) == pytest.approx(bis_35.compute_bis(0.0, mac_sevo=0.0))
+    diff_1mac = bis_75.compute_bis(0.0, mac_sevo=1.0) - bis_35.compute_bis(0.0, mac_sevo=1.0)
+    assert 3.0 <= diff_1mac <= 6.5
+
+    # Mixed propofol + sevoflurane stays continuous at both boundaries and strictly decreasing.
+    s_only = bis_42.compute_bis(0.0, mac_sevo=0.8)
+    s_tiny_p = bis_42.compute_bis(1e-4, mac_sevo=0.8)
+    assert s_tiny_p == pytest.approx(s_only, abs=0.05)
+    assert s_tiny_p <= s_only
+    mix = [bis_42.compute_bis(p, mac_sevo=0.8) for p in (0.0, 0.5, 1.5, 3.0, 5.0)]
+    assert all(b <= a for a, b in pairwise(mix))
+
+    # Olofsen and Dahan 1999 Table 2: sevoflurane BIS equilibrates slower than cerebral
+    # perfusion (t1/2 ke0 = 3.5 +/- 2.0 min vs brain ~2.2 min), so sudden washout lags.
+    bis_42.initialize(bis_42.compute_bis(0.0, mac_sevo=1.0), mac_sevo=1.0)
+    for _ in range(30):
+        mid_bis = bis_42.step(2.0, 0.0, mac_sevo=0.0)
+    assert mid_bis < 65.0
+    for _ in range(270):
+        late_bis = bis_42.step(2.0, 0.0, mac_sevo=0.0)
+    assert late_bis > 90.0
+
+
+@pytest.mark.clinical
+def test_doufas_2004_propofol_clinical_response_site_scaling():
+    """Calibrated propofol clinical-response equilibration (informed by Doufas 2004 and
+    Struys 2007) peaks near 2.2 min after bolus and keeps a fixed ratio to Eleveld's
+    BIS ke0 across body weights and interindividual variability."""
+    from anasim.patient.pk_models import PropofolPKEleveld
+    from anasim.patient.variability import PatientVariability, PropofolVariability
+
+    pk_ref = PropofolPKEleveld(Patient(age=35, weight=70.0, height=170.0, sex="male"), concomitant_opioids=False)
+    ref_rates = dict(pk_ref.effect_sites)
+    ref_ratio = ref_rates["ce_response"] / ref_rates["ce"]
+    assert ref_rates["ce_response"] > ref_rates["ce"]
+
+    for weight, eta_ke0 in ((55.0, 1.0), (130.0, 1.0), (70.0, 1.8)):
+        pt = Patient(age=35, weight=weight, height=170, sex="male")
+        pt.variability = PatientVariability(propofol=PropofolVariability(ke0=eta_ke0))
+        pk = PropofolPKEleveld(pt, concomitant_opioids=False)
+        rates = dict(pk.effect_sites)
+        assert rates["ce_response"] > rates["ce"]
+        assert rates["ce_response"] / rates["ce"] == pytest.approx(ref_ratio, rel=1e-6)
+
+    pk_ref.state.c1 = 140.0 / pk_ref.v1
+    peak_s, peak_ce = 0, 0.0
+    for s in range(1, 301):
+        pk_ref.step(1.0, 0.0)
+        if pk_ref.state.ce_response > peak_ce:
+            peak_ce = pk_ref.state.ce_response
+            peak_s = s
+    assert 115 <= peak_s <= 150

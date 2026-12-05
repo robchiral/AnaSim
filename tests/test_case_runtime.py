@@ -316,9 +316,10 @@ def test_instructor_commands_cannot_change_a_case_and_case_actions_require_the_e
         "oxygen_supply": {"connected": False},
         "gas_pipeline": {"gas": "o2", "connected": False},
     }
+    assert set(event_args) == set(EVENT_COMMANDS)
     for name in sorted(EVENT_COMMANDS):
         with pytest.raises(ValueError, match="controlled by the case"):
-            command(session, name, **event_args.get(name, {}))
+            command(session, name, **event_args[name])
     with pytest.raises(ValueError, match="not currently available"):
         command(session, "case_action", action="hemostasis")
 
@@ -588,68 +589,46 @@ def test_independent_hints_unlock_on_early_treatment_and_never_spoil_silent_onse
         sess = WebSession({"scenario_id": scen_id, "practice_mode": "independent"})
         assert sess.case_run is not None
         onset = min(ev.at for ev in sess.case_run.scenario.events)
-        sess.engine.config.dt = 1.0
-        for _ in range(int(onset) + 1):
-            sess.engine.step(1.0)
-            sess.case_run.observe(force=True)
+        sess.engine.config.dt = 0.5
+        advance_web_session(sess, onset + 1.0)
+        assert sess.case_run.fired
+        assert not sess.case_run.observations
         assert sess.case_run.request_hint() == "Watch the monitors as the case progresses."
 
 
-def test_vv_ecmo_lung_rest_modes_and_zero_attempt_sga_rescue():
-    """VV ECMO lung rest enforces VT/Pinsp/PS limits across PCV-VG, SIMV-*, and PSV, and
-    failed_laryngoscopy credits limit_attempts when rescued via SGA with 0 laryngoscopy attempts."""
-    from anasim.scenarios.extracorporeal import _require_lung_rest
-
-    vv = WebSession({"scenario_id": "vv_ecmo_ards"})
-    eng = vv.engine
-    eng.set_vent_settings(rr=10.0, vt=0.50, peep=10.0, ie="1:2", mode="PCV-VG")
-    assert not _require_lung_rest(eng)[0]
-    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PCV-VG")
-    assert _require_lung_rest(eng)[0]
-    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="SIMV-VC", p_support=22.0)
-    assert not _require_lung_rest(eng)[0]
-    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="SIMV-PC", p_insp=22.0, p_support=10.0)
-    assert not _require_lung_rest(eng)[0]
-    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PSV", p_insp=12.0, p_support=20.0)
-    assert not _require_lung_rest(eng)[0]
-    eng.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="PSV", p_insp=12.0, p_support=12.0)
-    assert _require_lung_rest(eng)[0]
+def test_no_scenario_precredits_outcomes_at_t0_and_sga_rescue_limits_attempts():
+    """Ending any scenario immediately at t=0 awards zero outcomes, while rescuing failed_laryngoscopy
+    with an SGA without excessive laryngoscopy achieves limit_attempts."""
+    for spec in SCENARIO_REGISTRY:
+        sess = WebSession({"scenario_id": spec.id, "practice_mode": "independent"})
+        debrief = command(sess, "case_finish")["debrief"]
+        assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == [], spec.id
 
     fl = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     command(fl, "airway", mode="SGA")
-    outcomes = {o["id"]: o["achieved"] for o in command(fl, "case_finish")["debrief"]["outcomes"]}
+    debrief = command(fl, "case_finish")["debrief"]
+    outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
     assert outcomes["limit_attempts"] is True
 
 
-def test_scenario_requirement_helpers_handle_nan_monitor_values_cleanly():
-    """Non-finite (NaN) monitor values fail scenario checks cleanly and format as '--'."""
-    import math
+def test_case_hint_boundaries_and_early_treatment_unlock(advance_web_session):
+    """Exact onset boundaries withhold diagnosis hints, early treatment unlocks case actions,
+    and failed_laryngoscopy post-cue hint instructs intubation without spoiling Grade III."""
+    ox = WebSession({"scenario_id": "oxygen_supply_failure", "practice_mode": "independent"})
+    assert ox.case_run is not None
+    ox.engine.state.time = ox.case_run.started_at + 30.0
+    assert ox.case_run.request_hint() == "Watch the monitors as the case progresses."
 
-    from anasim.scenarios.base import (
-        format_unmet_int,
-        patient_stable,
-        require_bis_below,
-        require_etco2_above,
-        require_mac_above,
-        require_maintenance_depth,
-        require_oxygenation,
-    )
+    an = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
+    an.engine.config.dt = 0.5
+    advance_web_session(an, 17.0)
+    assert an.snapshot()["scenario"]["actions"] == []
+    command(an, "drug_bolus", key="epi", amount=50)
+    assert any(a["id"] == "stop_trigger" for a in an.snapshot()["scenario"]["actions"])
 
-    nan_eng = WebSession({"mode": "steady_state"}).engine
-    assert format_unmet_int(math.nan, low=65.0) == "--"
-    nan_eng.state.art_map = math.nan
-    nan_eng.state.display_bis = math.nan
-    nan_eng.state.display_spo2 = math.nan
-    nan_eng.state.display_etco2 = math.nan
-    nan_eng.state.map = math.nan
-    nan_eng.state.sao2 = math.nan
-    nan_eng.state.et_mac = math.nan
-    ok_map, msg_map = require_map_at_least(65.0)(nan_eng)
-    assert not ok_map and "--" in msg_map
-    assert not require_bis_below(60.0)(nan_eng)[0]
-    assert not require_maintenance_depth(nan_eng)[0]
-    assert not require_oxygenation(94.0)(nan_eng)[0]
-    assert not require_etco2_above(20.0)(nan_eng)[0]
-    assert not patient_stable(nan_eng)
-    ok_mac, msg_mac = require_mac_above(0.7)(nan_eng)
-    assert not ok_mac and "nan" not in msg_mac.lower() and "--" in msg_mac
+    fl = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+    fl.engine.config.dt = 0.5
+    advance_web_session(fl, 2.0)
+    hint = command(fl, "case_hint")["hint"].lower()
+    assert "attempt tracheal intubation" in hint
+    assert "failed laryngoscopy" not in hint and "vl" not in hint

@@ -34,6 +34,12 @@ ROCURONIUM_T1_EC50 = 1.08  # mg/L
 ROCURONIUM_T1_HILL = 5.8
 # Phase II succinylcholine fade-to-twitch coupling exponent.
 TOF_FADE_EXPONENT = 1.5
+# Neuromuscular-junction volatile equilibration half-times (min):
+# Suzuki 2000 showed 30 min of 1.7% end-tidal sevoflurane is required for stable
+# potentiation (~82% equilibrated at t1/2 = 12 min; Lowry 1998; Lee 2016),
+# whereas low-solubility N2O equilibrates rapidly (~0.5 min).
+NMJ_SEVO_EQUIL_HALF_TIME_MIN = 12.0
+NMJ_N2O_EQUIL_HALF_TIME_MIN = 0.5
 
 # Competitive anticholinesterase reversal (neostigmine, ng/mL; Kirkegaard 2002;
 # Cronnelly 1979; Kaufhold 2016; Schaller 2010; Herbstreit 2010): saturable
@@ -170,6 +176,37 @@ class TOFModel:
         self.neostigmine_ce = 0.0
         self.effective_magnesium_mmol_l = 0.8
         self._temp_c = self.patient.baseline_temp
+        self.nmj_mac_sevo = 0.0
+        self.nmj_mac_n2o = 0.0
+
+    def seed_volatile_equilibration(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> None:
+        """Initialize equilibrated NMJ volatile exposure (e.g., steady-state anesthesia)."""
+        self.nmj_mac_sevo = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
+        self.nmj_mac_n2o = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
+
+    def step_volatile_equilibration(
+        self,
+        dt_sec: float,
+        mac_sevo: float = 0.0,
+        mac_n2o: float = 0.0,
+        *,
+        circulation: float = 1.0,
+    ) -> None:
+        """Advance first-order blood-to-NMJ volatile equilibration (Suzuki 2000; Lowry 1998)."""
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0:
+            return
+        circ = max(0.0, float(circulation)) if math.isfinite(circulation) else 0.0
+        if circ <= 0.0:
+            return
+        dt_min = (dt_sec / 60.0) * circ
+        sevo_in = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
+        n2o_in = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
+        if sevo_in != self.nmj_mac_sevo:
+            k_sevo = math.log(2.0) / NMJ_SEVO_EQUIL_HALF_TIME_MIN
+            self.nmj_mac_sevo = sevo_in + (self.nmj_mac_sevo - sevo_in) * math.exp(-k_sevo * dt_min)
+        if n2o_in != self.nmj_mac_n2o:
+            k_n2o = math.log(2.0) / NMJ_N2O_EQUIL_HALF_TIME_MIN
+            self.nmj_mac_n2o = n2o_in + (self.nmj_mac_n2o - n2o_in) * math.exp(-k_n2o * dt_min)
 
     def update_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float,
@@ -182,14 +219,17 @@ class TOFModel:
             )
 
     def give_sugammadex(self, dose_mg: float) -> None:
-        if dose_mg <= 0.0:
+        if not math.isfinite(dose_mg) or dose_mg <= 0.0:
             return
         self.sugammadex.state.c1 += dose_mg / MW_SUGAMMADEX * 1000.0 / self.sugammadex.v1
 
     def bound_rocuronium(self, roc_v1: float) -> float:
         """Plasma rocuronium held in the complex, mg/L on the rocuronium V1 basis."""
+        c1 = self.complex.state.c1
+        if c1 <= 0.0:
+            return 0.0
         volume_scale = 1.0 if roc_v1 <= 0.0 else self.complex.v1 / roc_v1
-        return self.complex.state.c1 * volume_scale * MW_ROCURONIUM / 1000.0
+        return c1 * volume_scale * MW_ROCURONIUM / 1000.0
 
     def _effective_ke0(self) -> float:
         # Extrapolated from vecuronium in Caldwell 2000 (34.0-38.0 °C): ke0 slows
@@ -390,7 +430,9 @@ class TOFModel:
     ) -> float:
         """Advance binding and the effect sites after the rocuronium PK step; return TOF %."""
         if neostigmine_ce is not None:
-            self.neostigmine_ce = max(0.0, float(neostigmine_ce))
+            neo_val = float(neostigmine_ce)
+            if math.isfinite(neo_val):
+                self.neostigmine_ce = max(0.0, min(neo_val, 1e6))
         if not math.isfinite(dt_sec) or dt_sec <= 0.0:
             return self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o)
         sugammadex, complex_ = self.sugammadex, self.complex
@@ -637,6 +679,8 @@ class TOFModel:
 
 
 __all__ = [
+    "NMJ_N2O_EQUIL_HALF_TIME_MIN",
+    "NMJ_SEVO_EQUIL_HALF_TIME_MIN",
     "ROCURONIUM_T1_EC50",
     "TOFModel",
     "magnesium_muscle_strength",

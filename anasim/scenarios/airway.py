@@ -3,7 +3,11 @@
 import math
 
 from anasim.core.action_log import ACTION_AIRWAY_TOOL, ACTION_DRUG_BOLUS
-from anasim.core.projection import assisted_positive_pressure, circuit_connected
+from anasim.core.projection import (
+    assisted_positive_pressure,
+    circuit_connected,
+    effective_mask_seal,
+)
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -97,6 +101,20 @@ def _failed_dl_airway_secured(engine) -> bool:
     return _secured_with_capno(engine, 20.0)[0] or _sugammadex_wakeup_met(engine)
 
 
+def _failed_dl_managed(engine) -> bool:
+    return (
+        engine.airway_crisis.laryngoscopy_attempts >= 1
+        or engine.state.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
+        or _sugammadex_wakeup_met(engine)
+    )
+
+
+def _failed_dl_hint_override(engine) -> str | None:
+    if not _failed_dl_managed(engine):
+        return "Attempt tracheal intubation with direct laryngoscopy."
+    return None
+
+
 def _check_attempt_dl(engine) -> tuple[bool, str]:
     s = engine.state
     met = (
@@ -112,8 +130,15 @@ def _check_help_and_mask(engine) -> tuple[bool, str]:
     missing = []
     if not engine.airway_crisis.help_called:
         missing.append("Call for airway help")
-    if not secured and not (engine.airway_crisis.oral_airway or engine.airway_crisis.two_hand_mask):
-        missing.append("Enable OPA or two-hand jaw thrust")
+    if not secured:
+        if (
+            not circuit_connected(engine)
+            or s.esophageal_intubation
+            or (s.airway_mode == AirwayType.MASK and effective_mask_seal(engine) <= 0.1)
+        ):
+            missing.append("Connect sealed Facemask")
+        if not (engine.airway_crisis.oral_airway or engine.airway_crisis.two_hand_mask):
+            missing.append("Enable OPA or two-hand jaw thrust")
     o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
     if not o2_ok:
         missing.append(o2_msg)
@@ -154,6 +179,7 @@ def create_failed_laryngoscopy() -> Scenario:
             "ready for tracheal intubation."
         ),
         setup_engine=_setup_failed_laryngoscopy,
+        hint_override=_failed_dl_hint_override,
         events=(
             CaseEvent(
                 id="anterior_ready",
@@ -234,7 +260,7 @@ def create_failed_laryngoscopy() -> Scenario:
             CaseOutcome(
                 id="limit_attempts",
                 label="Limited laryngoscopy attempts (≤ 3)",
-                check=lambda e: e.airway_crisis.laryngoscopy_attempts <= 3,
+                check=lambda e: _failed_dl_managed(e) and e.airway_crisis.laryngoscopy_attempts <= 3,
                 review="Limit laryngoscopic attempts to ≤ 3 and change technique early to avoid hypoxemia and airway trauma.",
             ),
             CaseOutcome(
@@ -246,7 +272,7 @@ def create_failed_laryngoscopy() -> Scenario:
             CaseOutcome(
                 id="oxygenation",
                 label="Maintained oxygenation and perfusion (SpO₂ ≥ 92%, MAP ≥ 60)",
-                check=lambda e: is_circulating(e) and e.state.sao2 >= 92.0 and e.state.map >= 60.0,
+                check=lambda e: _failed_dl_managed(e) and is_circulating(e) and e.state.sao2 >= 92.0 and e.state.map >= 60.0,
                 review="Prioritize oxygenation and perfusion throughout difficult airway management.",
             ),
         ),
@@ -413,7 +439,12 @@ def create_esophageal_intubation() -> Scenario:
             CaseOutcome(
                 id="oxygenation_restored",
                 label="Restored oxygenation and circulation (SpO₂ ≥ 94%, MAP ≥ 60)",
-                check=lambda e: is_circulating(e) and e.state.sao2 >= 94.0 and e.state.map >= 60.0,
+                check=lambda e: (
+                    not e.airway_crisis.esophageal_intubation
+                    and is_circulating(e)
+                    and e.state.sao2 >= 94.0
+                    and e.state.map >= 60.0
+                ),
                 review="Reoxygenate with 100% O₂ by mask or SGA after tube removal before re-intubating.",
             ),
         ),

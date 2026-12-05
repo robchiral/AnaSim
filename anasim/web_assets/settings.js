@@ -21,8 +21,8 @@ export class SettingsEditor {
       if (field.type === "number") {
         field.required = true;
         // Model-derived settings need not lie on the spinner's original step grid,
-        // unless the field explicitly enforces integer steps (e.g. French cannula size).
-        if (field.dataset?.integerStep !== "true") field.step = "any";
+        // unless the field explicitly enforces integer steps.
+        field.step = field.dataset?.integerStep === "true" ? "1" : "any";
       }
       field.addEventListener("input", () => {
         this.dirty = true;
@@ -71,7 +71,7 @@ export class SettingsEditor {
   }
 
   cancel() {
-    if (this.pending) return;
+    if (this.pending || !this.dirty) return;
     this.dirty = false;
     for (const [field, value] of this.values) field.value = value;
     this.refresh();

@@ -71,7 +71,8 @@ def test_expm_matches_scipy_across_scales_and_pk_matrices():
     assert got_extreme[0, 0] == pytest.approx(1.0, abs=1e-12)
     assert got_extreme[1, 1] == pytest.approx(1.0, abs=1e-12)
     assert expm(np.diag([709.5, 0.0]))[0, 0] == pytest.approx(math.exp(709.5), rel=1e-12)
-    assert math.isinf(expm(np.array([[1e9, 1.0], [0.0, 0.0]]))[0, 0])
+    with np.errstate(over="ignore"):
+        assert math.isinf(expm(np.array([[1e9, 1.0], [0.0, 0.0]]))[0, 0])
 
     patient = Patient(age=45.0, weight=75.0, height=175.0, sex="male")
     for model in (
@@ -155,3 +156,9 @@ def test_expm_extreme_offdiagonal_scaling_matches_reference():
     got = expm(a_ext)
     ref = scipy_expm(a_ext)
     np.testing.assert_allclose(got, ref, rtol=1e-7, atol=1e-12)
+
+    # Large off-diagonal nilpotent-shifted Jordan block does not underflow/overflow during squaring.
+    a_jordan = np.array([[-100.0, 1e6], [0.0, -100.0]])
+    got_j = expm(a_jordan)
+    ref_j = scipy_expm(a_jordan)
+    np.testing.assert_allclose(got_j, ref_j, rtol=1e-7, atol=1e-12)

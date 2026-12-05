@@ -169,8 +169,11 @@ def compression_pressure_drive(
     Piecewise-linearized half-sine pulse across COMPRESSION_DUTY of the cycle so
     exact respiratory segments stay dt-invariant and phase-locked to compressions.
     """
-    period_s = 60.0 / clamp(float(rate), *COMPRESSION_RATE_RANGE)
-    t = elapsed_s % period_s
+    rate_safe = float(rate) if math.isfinite(rate) else COMPRESSION_RATE
+    depth_safe = float(depth_cm) if math.isfinite(depth_cm) else COMPRESSION_DEPTH_CM
+    recoil_safe = float(recoil) if math.isfinite(recoil) else COMPRESSION_RECOIL
+    period_s = 60.0 / clamp(rate_safe, *COMPRESSION_RATE_RANGE)
+    t = (elapsed_s % period_s) if math.isfinite(elapsed_s) else 0.0
     if t >= period_s - 1e-12:
         t = 0.0
     phase = t / period_s
@@ -183,9 +186,9 @@ def compression_pressure_drive(
     v0, v1 = _COMPRESSION_VALUES[i], _COMPRESSION_VALUES[i + 1]
     slope = (v1 - v0) / (end - start)
     value = v0 + slope * (t - start)
-    amp = COMPRESSION_PRESSURE_CMH2O * (clamp(float(depth_cm), *COMPRESSION_DEPTH_RANGE_CM) / COMPRESSION_DEPTH_CM)
+    amp = COMPRESSION_PRESSURE_CMH2O * (clamp(depth_safe, *COMPRESSION_DEPTH_RANGE_CM) / COMPRESSION_DEPTH_CM)
     # Incomplete decompression leaves positive residual intrathoracic pressure (porcine Yannopoulos 2005).
-    leaning_offset = 8.0 * clamp01(1.0 - float(recoil))
+    leaning_offset = 8.0 * clamp01(1.0 - recoil_safe)
     return leaning_offset + amp * value, amp * slope, end - t
 
 
@@ -252,8 +255,12 @@ class Defibrillator:
 
 def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> float:
     """Energy- and impedance-dependent conversion efficacy relative to 200 J at BMI <= 25."""
-    e = clamp(float(energy_j), *SHOCK_ENERGY_RANGE_J)
-    excess_bmi = max(0.0, float(bmi) - 25.0)
+    e_raw = float(energy_j)
+    if not math.isfinite(e_raw) or e_raw <= 0.0:
+        return 0.0
+    e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
+    bmi_f = float(bmi)
+    excess_bmi = max(0.0, clamp(bmi_f, 10.0, 80.0) - 25.0) if math.isfinite(bmi_f) else 0.0
     if rhythm == RhythmType.VFIB:
         # Mittal 1999: rectilinear biphasic high efficacy from 120-200 J, minimal BMI penalty above 120 J;
         # sub-100 J energies drop sharply. Normalized to 1.0 at (200 J, BMI <= 25).
@@ -297,8 +304,13 @@ def _r_on_t_probability(energy_j: float, bmi: float = 24.0) -> float:
     energies above the transthoracic upper limit of vulnerability (>=150-200 J
     biphasic) markedly reduce VF induction.
     """
-    e = clamp(float(energy_j), *SHOCK_ENERGY_RANGE_J)
-    eff_e = e / (1.0 + 0.015 * max(0.0, float(bmi) - 25.0))
+    e_raw = float(energy_j)
+    if not math.isfinite(e_raw) or e_raw <= 0.0:
+        return 0.0
+    e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
+    bmi_f = float(bmi)
+    excess_bmi = max(0.0, clamp(bmi_f, 10.0, 80.0) - 25.0) if math.isfinite(bmi_f) else 0.0
+    eff_e = e / (1.0 + 0.015 * excess_bmi)
     ulv_fall = 1.0 / (1.0 + math.exp((eff_e - 125.0) / 25.0))
     return R_ON_T_PROBABILITY * (0.08 + 0.92 * ulv_fall)
 
@@ -321,9 +333,13 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
         return RhythmType.ASYSTOLE
     if rhythm == RhythmType.ASYSTOLE:
         return rhythm
-    depletion = max(energy_failure, 0.8 * clamp01(hypoxia))
-    hypothermia_penalty = clamp01((30.5 - temp_c) / 3.0)
-    hyperk_penalty = clamp01((hyperkalemia_block - 0.40) / 0.45)
+    ef = clamp01(energy_failure)
+    hypox = clamp01(hypoxia)
+    e_res = clamp01(energy_reserve) if math.isfinite(energy_reserve) else 1.0
+    t_c = temp_c if math.isfinite(temp_c) else 37.0
+    depletion = max(ef, 0.8 * hypox)
+    hypothermia_penalty = clamp01((30.5 - t_c) / 3.0)
+    hyperk_penalty = clamp01((clamp01(hyperkalemia_block) - 0.40) / 0.45)
     reversible_cause_scale = (1.0 - 0.90 * hypothermia_penalty) * (1.0 - 0.85 * hyperk_penalty)
     if (
         not synchronized
@@ -335,21 +351,23 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
         return RhythmType.VFIB
     if rhythm == RhythmType.VFIB or (rhythm == RhythmType.VTACH and (not perfusing or not synchronized)):
         energy_scale = _biphasic_energy_scale(RhythmType.VFIB, energy_j, bmi)
+        if energy_scale <= 0.0:
+            return rhythm
         base_success = min(0.98, DEFIBRILLATION_SUCCESS * energy_scale)
         success = base_success * (1.0 - FINE_VF_SUCCESS_LOSS * depletion)
         # Either drug reduced the shocks needed (Kudenchuk 2016), gated by shock energy efficacy.
         success += 0.5 * (1.0 - success) * clamp01(antiarrhythmic) * clamp01(energy_scale)
         success *= reversible_cause_scale
         u = rng.random()
-        if u >= success:
+        if not (math.isfinite(success) and u < success):
             return rhythm
         if rhythm == RhythmType.VFIB or not perfusing:
-            arrest_depth = clamp01((max(1.0 - energy_reserve, energy_failure, clamp01(hypoxia)) - 0.25) / 0.75)
-            asystole_share = min(0.78, 0.60 * arrest_depth + 0.25 * energy_failure)
+            arrest_depth = clamp01((max(1.0 - e_res, ef, hypox) - 0.25) / 0.75)
+            asystole_share = min(0.78, 0.60 * arrest_depth + 0.25 * ef)
             if u >= success * (1.0 - asystole_share):
                 return RhythmType.ASYSTOLE
         return RhythmType.SINUS
     base_cv = CARDIOVERSION_SUCCESS.get(rhythm, 0.0)
     energy_scale = _biphasic_energy_scale(rhythm, energy_j, bmi) if base_cv > 0.0 else 0.0
     success = min(0.98, base_cv * energy_scale) * (1.0 - 0.5 * depletion) * reversible_cause_scale
-    return RhythmType.SINUS if success and rng.random() < success else rhythm
+    return RhythmType.SINUS if math.isfinite(success) and success > 0.0 and rng.random() < success else rhythm

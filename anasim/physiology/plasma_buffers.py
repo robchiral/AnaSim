@@ -111,6 +111,8 @@ def get_hermite_table() -> tuple[tuple[float, float, float, float, float, float,
 
 def buffer_coefficients(ph: float) -> tuple[float, float, float, float]:
     """Albumin charge per g and phosphate charge per mmol, with pH derivatives."""
+    if not math.isfinite(ph):
+        raise ValueError("ph must be finite")
     if ph < _TABLE_MIN_PH or ph >= _TABLE_MAX_PH:
         return _exact_buffer_coefficients(ph)
     table = _HERMITE_TABLE

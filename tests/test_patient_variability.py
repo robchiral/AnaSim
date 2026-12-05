@@ -135,17 +135,19 @@ def _incision_rise(seed, sevo):
         t_rel = step_idx * 2.0
         stim = disturbance.compute_average(t_rel, t_rel + 2.0)
         svr_dist = stim.svr * p_frac + disturbance.spec.tonic_svr(t_rel + 1.0, 1000.0 * hemo.tpr)
+        hr_dist = stim.hr * hr_frac + disturbance.spec.tonic_hr(t_rel + 1.0, hemo.base_hr)
         state = hemo.step(
             2.0, 0.0, 0.0, nore.state.ce, -1.4, 40.0, 450.0, mac_sevo=mac, peep_cmH2O=5.0,
-            dist_svr=svr_dist, dist_sv=stim.sv * p_frac, dist_hr=stim.hr * hr_frac,
+            dist_svr=svr_dist, dist_sv=stim.sv * p_frac, dist_hr=hr_dist,
         )
         rise = max(rise, state.hr / hr - 1.0, state.map / pressure - 1.0)
     return rise
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize(("sevo", "fewest", "most"), [(4.15, 6, 14), (6.26, 0, 3)])
 def test_sampled_patients_split_at_sevoflurane_mac_bar(sevo, fewest, most):
-    """Katoh 1999: in patients aged 20-50, end-tidal sevoflurane blocked a >15%
+    """Katoh 1999a: in patients aged 20-50, end-tidal sevoflurane blocked a >15%
     HR or MAP rise within 5 minutes of incision in half at 4.15% (MAC-BAR) and
     in 95% at 6.26%. Bounds are the 95% binomial range for 20 patients."""
     responders = sum(_incision_rise(seed, sevo) > 0.15 for seed in range(1, 21))

@@ -104,7 +104,7 @@ class AirwayType(Enum):
     FONA = "FONA"
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False, eq=False)
 class SimulationState:
     """Public snapshot of the simulation at one time. See docs/ARCHITECTURE.md."""
 
@@ -387,5 +387,5 @@ class SimulationState:
         if arterial_line_enabled:
             return self.art_sbp, self.art_dbp, self.art_map
         if self.nibp_measurement_failed or self.nibp_timestamp is None:
-            return math.nan, math.nan, 0.0
+            return math.nan, math.nan, math.nan
         return self.nibp_sys, self.nibp_dia, self.nibp_map

@@ -120,6 +120,7 @@ def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patie
         assert hemodiluted.state.etco2 < 2.0
 
 
+@pytest.mark.clinical
 def test_low_flow_separates_venous_and_arterial_acid_base_status(patient):
     """Weil 1986: during CPR, mixed venous blood is more hypercarbic and acidotic than arterial blood."""
     model, settings = _controlled(patient, cardiac_output=5.0)
@@ -173,6 +174,7 @@ def test_base_excess_keeps_patient_reference_through_hemodilution(patient_factor
     assert model.state.base_excess == pytest.approx(baseline, abs=1e-7)
 
 
+@pytest.mark.clinical
 def test_preceding_hypocapnia_and_prolonged_apnea_depend_on_stored_co2(patient):
     """Gentz 1998 and Eger and Severinghaus 1961 used brief and sustained preceding hyperventilation."""
     first_minutes = []

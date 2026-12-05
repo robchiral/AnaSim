@@ -36,26 +36,6 @@ _RATE_UNIT_ALIASES: dict[str, str] = {
     "mu/hour": "mu/hr",
 }
 
-_RATE_CONVERSIONS: dict[tuple[str, str], float] = {
-    ("mg/hr", "mg/sec"): 1.0 / 3600.0,
-    ("mg/min", "mg/sec"): 1.0 / 60.0,
-    ("mg/hr", "ug/sec"): 1000.0 / 3600.0,
-    ("mg/min", "ug/sec"): 1000.0 / 60.0,
-    ("mg/sec", "ug/sec"): 1000.0,
-    ("ug/hr", "ug/sec"): 1.0 / 3600.0,
-    ("ug/min", "ug/sec"): 1.0 / 60.0,
-    ("ug/hr", "mg/sec"): 1.0 / 3600000.0,
-    ("ug/min", "mg/sec"): 1.0 / 60000.0,
-    ("u/hr", "mu/sec"): 1000.0 / 3600.0,
-    ("u/min", "mu/sec"): 1000.0 / 60.0,
-    ("u/sec", "mu/sec"): 1000.0,
-    ("u/hr", "u/sec"): 1.0 / 3600.0,
-    ("u/min", "u/sec"): 1.0 / 60.0,
-    ("mu/hr", "mu/sec"): 1.0 / 3600.0,
-    ("mu/min", "mu/sec"): 1.0 / 60.0,
-}
-
-
 _RATE_TO_CANONICAL: dict[str, tuple[str, float]] = {
     "mg/sec": ("mass", 1000.0),
     "mg/min": ("mass", 1000.0 / 60.0),
@@ -130,12 +110,6 @@ def convert_rate(
             to_norm = to_norm.replace("/kg/", "/")
         if from_norm == to_norm:
             return val
-    key = (from_norm, to_norm)
-    if key in _RATE_CONVERSIONS:
-        return val * _RATE_CONVERSIONS[key]
-    reverse = (to_norm, from_norm)
-    if reverse in _RATE_CONVERSIONS:
-        return val / _RATE_CONVERSIONS[reverse]
     src = _RATE_TO_CANONICAL.get(from_norm)
     dst = _RATE_TO_CANONICAL.get(to_norm)
     if src is not None and dst is not None and src[0] == dst[0]:

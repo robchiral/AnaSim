@@ -216,7 +216,7 @@ def test_class_iii_hemorrhage_and_blood_rescue(anesthetized_engine, advance_time
     assert initial_v1 - engine.pk["propofol"].v1 == pytest.approx(
         (initial_volume - engine.hemo.blood_volume) / 1000.0, rel=0.05
     )
-    # Lower clearance raises exposure (Johnson 2003); shed blood also removes drug.
+    # Lower clearance raises exposure (porcine Johnson 2003); shed blood also removes drug.
     assert engine.state.propofol_cp > initial_cp
 
     engine.give_blood(600.0)
@@ -236,25 +236,18 @@ def test_class_iii_hemorrhage_and_blood_rescue(anesthetized_engine, advance_time
 
 
 @pytest.mark.clinical
-def test_stepwise_blood_loss_matches_awake_and_anesthetized_responses(engine_factory, advance_time):
-    """Johnson 2014: awake men bled 1 L (17%) in 333 mL steps at about 41
-    mL/min kept MAP within 2%, with HR +14%, SV -20%, and TPR +8%. Under
-    general anesthesia, controlled human blood withdrawal across 0-20% EBV
-    leaves HR nearly flat (Pizov 2012, n=118, isoflurane 0.4% + 50% N2O:
-    73 +/- 12 to 76 +/- 13 bpm SD; Kungys 2009, n=25, sevoflurane: no rise
-    across 0-15% EBV with CO falling 4.9 to 4.5 L/min), while severe loss
-    (30% EBV under propofol-remifentanil) breaks through partial anesthetic
-    suppression (Ebert 1992; Sellgren 1994).
-    """
+def test_stepwise_blood_loss_matches_awake_response_johnson_2014(engine_factory, advance_time):
+    """Johnson 2014: awake men bled 1 L (17%) in 333 mL steps at ~41 mL/min keep MAP within 2%
+    with HR +14%, SV -20%, and TPR +8%."""
     engine = engine_factory(start=True, age=32, height=185, weight=91, baseline_hr=59, baseline_map=91)
     engine.set_continuous_fluid_rate(0.0)
-    advance_time(engine, 60.0, dt=2.0, monitors=False)
+    advance_time(engine, 60.0, dt=5.0, monitors=False)
     before = engine.state.map, engine.state.hr, engine.state.sv, engine.state.svr
     for _ in range(3):
         engine.start_hemorrhage(41.0)
-        advance_time(engine, 333.0 / 41.0 * 60.0, dt=2.0, monitors=False)
+        advance_time(engine, 333.0 / 41.0 * 60.0, dt=5.0, monitors=False)
         engine.stop_hemorrhage()
-        advance_time(engine, 300.0, dt=2.0, monitors=False)
+        advance_time(engine, 300.0, dt=5.0, monitors=False)
     map_change, hr_change, sv_change, svr_change = (
         now / then - 1.0 for now, then in zip(
             (engine.state.map, engine.state.hr, engine.state.sv, engine.state.svr), before, strict=True,
@@ -265,7 +258,10 @@ def test_stepwise_blood_loss_matches_awake_and_anesthetized_responses(engine_fac
     assert -0.26 < sv_change < -0.14
     assert 0.03 < svr_change < 0.13
 
-    # Pizov 2012: 20% ECBV withdrawal under volatile (~0.4 MAC) + 50% N2O + induction fentanyl.
+
+@pytest.mark.clinical
+def test_stepwise_blood_loss_under_volatile_n2o_pizov_2012(engine_factory, advance_time):
+    """Pizov 2012 (n=118): 20% ECBV withdrawal under volatile (~0.4 MAC) + 50% N2O leaves HR nearly flat."""
     pizov = engine_factory(start=True, age=60, height=172, weight=77, baseline_hr=73, baseline_map=88)
     pizov.set_continuous_fluid_rate(0.0)
     pizov.set_airway_mode("ETT")
@@ -274,17 +270,20 @@ def test_stepwise_blood_loss_matches_awake_and_anesthetized_responses(engine_fac
     pizov.set_fgf(2.0, 0.0, 2.0)
     pizov.set_vaporizer(0.8)
     pizov.give_drug_bolus("fentanyl", 1.5 * 77.0)
-    advance_time(pizov, 900.0, dt=2.0, monitors=False)
+    advance_time(pizov, 900.0, dt=10.0, monitors=False)
     pizov_hr0, pizov_map0 = pizov.state.hr, pizov.state.map
     pizov_step = 0.02 * pizov.hemo.blood_volume
     for _ in range(10):
         pizov.start_hemorrhage(pizov_step / 3.0)
-        advance_time(pizov, 180.0, dt=2.0, monitors=False)
+        advance_time(pizov, 180.0, dt=10.0, monitors=False)
         pizov.stop_hemorrhage()
     assert abs(pizov.state.hr - pizov_hr0) <= 6.0
     assert pizov.state.map < pizov_map0 - 5.0
 
-    # Kungys 2009: 15% EBV withdrawal under sevoflurane + fentanyl; flat HR and falling CO.
+
+@pytest.mark.clinical
+def test_stepwise_blood_loss_under_sevoflurane_kungys_2009(engine_factory, advance_time):
+    """Kungys 2009 (n=25): 15% EBV withdrawal under sevoflurane + fentanyl keeps HR flat while CO falls."""
     kungys = engine_factory(start=True, age=59, height=176, weight=93, baseline_hr=72, baseline_map=88)
     kungys.set_continuous_fluid_rate(0.0)
     kungys.set_airway_mode("ETT")
@@ -293,29 +292,33 @@ def test_stepwise_blood_loss_matches_awake_and_anesthetized_responses(engine_fac
     kungys.set_fgf(2.0, 2.0, 0.0)
     kungys.set_vaporizer(2.0)
     kungys.give_drug_bolus("fentanyl", 150.0)
-    advance_time(kungys, 900.0, dt=2.0, monitors=False)
+    advance_time(kungys, 900.0, dt=10.0, monitors=False)
     kungys_hr0, kungys_co0 = kungys.state.hr, kungys.state.co
     kungys_step = 0.05 * kungys.hemo.blood_volume
     for _ in range(3):
         kungys.start_hemorrhage(kungys_step / 5.0)
-        advance_time(kungys, 300.0, dt=2.0, monitors=False)
+        advance_time(kungys, 300.0, dt=10.0, monitors=False)
         kungys.stop_hemorrhage()
-        advance_time(kungys, 300.0, dt=2.0, monitors=False)
+        advance_time(kungys, 300.0, dt=10.0, monitors=False)
     assert kungys.state.hr - kungys_hr0 <= 3.0
     assert 0.72 * kungys_co0 < kungys.state.co < 0.94 * kungys_co0
 
-    # Propofol-remifentanil TIVA: HR stays flat through 20% loss, then rises modestly at 30%.
+
+@pytest.mark.clinical
+def test_stepwise_blood_loss_under_tiva_ebert_1992_sellgren_1994(engine_factory, advance_time):
+    """Propofol baroreflex blunting (Ebert 1992; Sellgren 1994) applied to propofol-remifentanil
+    TIVA hemorrhage: HR stays flat through 20% EBV loss and rises modestly at 30% EBV loss."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.set_continuous_fluid_rate(0.0)
-    advance_time(engine, 30.0, dt=2.0, monitors=False)
+    advance_time(engine, 30.0, dt=5.0, monitors=False)
     baseline_hr, baseline_map = engine.state.hr, engine.state.map
     step_ml = 0.1 * engine.hemo.blood_volume
     hr_at_20 = 0.0
     for step_idx in range(3):
         engine.start_hemorrhage(step_ml / 4.0)
-        advance_time(engine, 240.0, dt=2.0, monitors=False)
+        advance_time(engine, 240.0, dt=10.0, monitors=False)
         engine.stop_hemorrhage()
-        advance_time(engine, 1560.0, dt=2.0, monitors=False)
+        advance_time(engine, 1560.0, dt=10.0, monitors=False)
         if step_idx == 1:
             hr_at_20 = engine.state.hr
     assert abs(hr_at_20 - baseline_hr) <= 4.0
@@ -524,7 +527,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
 def test_septic_shock_preserves_partial_catecholamine_chronotropy(engine_factory, advance_time):
     """Hernández 2013 (n = 20): dobutamine 5 mcg/kg/min still increases HR and
     CI in septic shock despite beta-adrenoceptor hyporesponsiveness. Also verifies
-    that epinephrine relieves sinus bradycardia during full sepsis.
+    that epinephrine relieves sinus bradycardia during developing sepsis.
     """
     dobu = engine_factory(
         config=SimulationConfig(
@@ -630,7 +633,7 @@ def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, adv
     assert edema_pao2 / engine.state.fio2 < 0.75 * well_filled_pf
     assert engine.state.paw_plat > base_plat + 0.5  # Flooded alveoli stiffen the lung.
 
-    # Malo 1984: PEEP re-aerates flooded alveoli without removing lung water.
+    # Canine oleic-acid edema (Malo 1984): PEEP re-aerates flooded alveoli without removing lung water.
     engine.vent.update_settings(peep=13.0)
     advance_time(engine, 300.0, dt=2.0, monitors=False)
     assert engine.state.pao2 > 1.2 * edema_pao2
@@ -842,7 +845,7 @@ def test_remifentanil_blunts_the_pressor_response(engine_factory, advance_time, 
     (6.26, 0.0, None, 15.0),  # MAC-BAR95
 ])
 def test_sevoflurane_fentanyl_incision_response(engine_factory, advance_time, sevo, fentanyl, low, high):
-    """Katoh 1999: in patients aged 20-50, end-tidal sevoflurane blocked a
+    """Katoh 1999a: in patients aged 20-50, end-tidal sevoflurane blocked a
     >15% HR or MAP rise within 5 minutes of incision in half of patients at
     4.15%, 1.78% with fentanyl 1 ng/mL, and 0.71% with 3 ng/mL, and in 95%
     at 6.26% alone.
@@ -919,13 +922,13 @@ def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory):
 
 @pytest.mark.clinical
 def test_propofol_fentanyl_sevoflurane_induction_intubation_and_incision(engine_factory, advance_time):
-    """The typical VitalDB bolus induction with sevoflurane (initial 83-case snapshot;
-    expanded to n=136 in validation/vitaldb/results/vitaldb_sevo.md):
-    age 55, 63 kg, fentanyl 1.4 mcg/kg, then propofol 1.8 mg/kg, end-tidal
-    sevoflurane about 1.6% before incision and 1.9% during surgery, incision at
-    24 min. Ranges are the recorded interquartile ranges: MAP -19% at 1-2 min,
-    -12% at 2-5 min, lowest reading -28% in the first 10 min, -27% before
-    incision, -19% during surgery; HR 65 before incision and 70 during surgery.
+    """The typical VitalDB bolus induction with sevoflurane (n=136 in
+    validation/vitaldb/results/vitaldb_sevo.md): age 55, 63 kg, fentanyl
+    1.4 mcg/kg, then propofol 1.8 mg/kg, end-tidal sevoflurane about 1.6%
+    before incision and 1.9% during surgery, incision at 24 min. Recorded
+    medians (IQR): MAP -17% (-25 to -6) at 1-2 min, -15% (-25 to -5) at
+    2-5 min, lowest reading -29% (-36 to -20) in the first 10 min, -27%
+    (-32 to -18) before incision; assertion bounds stay within those IQRs.
     In untreated cases, the highest reading in the 10 min after incision was
     9.5 mmHg above the mean before it (IQR 7 to 27).
     """
@@ -975,10 +978,10 @@ def test_older_patient_falls_further(engine_factory, advance_time):
 @pytest.mark.clinical
 def test_tiva_induction_intubation_and_maintenance(engine_factory, advance_time):
     """Remifentanil effect-site 3 ng/mL, then propofol effect-site 4 mcg/mL;
-    intubation 3 min and incision 15 min after propofol starts. Initial VitalDB
-    TIVA snapshot medians: -16% at 1-2 min, -21% at 2-5 min, lowest reading -31%
-    in the first 10 min, -27% over the 10 min before incision (expanded n=511
-    cohort: -18%, -22%, -33%, -29%). Remifentanil 3 ng/mL leaves most of
+    intubation 3 min and incision 15 min after propofol starts. Recorded VitalDB
+    TIVA medians (n=511 in validation/vitaldb/results/vitaldb_tiva.md): -18%
+    at 1-2 min, -22% at 2-5 min, lowest reading -33% in the first 10 min,
+    -29% over the 10 min before incision. Remifentanil 3 ng/mL leaves most of
     the intubation response (Albertin 2005: 5 ng/mL blocked a 15% rise in half
     of patients at propofol 3.4 mcg/mL).
     """
@@ -1007,14 +1010,15 @@ def test_tiva_induction_intubation_and_maintenance(engine_factory, advance_time)
 
 @pytest.mark.clinical
 def test_tiva_induction_in_an_older_patient(engine_factory, advance_time):
-    """Initial VitalDB TIVA cohort aged 70-84 (n=33; median 75 years, 60 kg, MAP 106;
-    expanded to n=85 aged 70+ in validation/vitaldb/results/vitaldb_tiva.md)
-    received the same weight-based delivery as younger patients: remifentanil
-    1.1 mcg/kg over 3 min, then propofol 1.3 mg/kg, 240 mcg/kg/min from 2 to 5
-    min, and 150 after. Ranges are their recorded interquartile ranges of cuff
-    MAP change: -19% at 1-2 min, -27% at 2-5 min, lowest reading -39% in the
-    first 10 min, -33% before incision at 15 min. Each window starts 40 s before
-    its readings appear, as a cuff measurement takes about that long.
+    """VitalDB TIVA patients aged 70 and over (n=85 in
+    validation/vitaldb/results/vitaldb_tiva.md) received the same weight-based
+    delivery as younger patients: remifentanil 1.1 mcg/kg over 3 min, then
+    propofol 1.3 mg/kg, 240 mcg/kg/min from 2 to 5 min, and 150 after. Recorded
+    medians (IQR) of cuff MAP change: -17% (-24 to -6) at 1-2 min, -26% (-32 to
+    -16) at 2-5 min, lowest reading -37% (-45 to -26) in the first 10 min, -32%
+    (-39 to -24) before incision at 15 min. The 1-2 min and 2-5 min slices lead
+    by 20 s, while the lowest-reading rolling window and pre-incision window use
+    a 40 s cuff lead.
     """
     weight = ELDERLY["weight"]
     awake, trace = _run(

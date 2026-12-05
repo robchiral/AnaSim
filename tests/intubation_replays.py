@@ -285,10 +285,11 @@ def replay_billard(case: BillardCase, dt: float = 0.2) -> tuple[Reading, Reading
             prop.ce_response, 0.0, intensity=intensity, ce_fentanyl=fent.ce,
         )
         circulation = hemo.step(
-            dt, prop.c1, opioid_equivalent(0.0, fent.ce), 0.0, -2.0, 40.0, 95.0,
+            dt, prop.c1, 0.0, 0.0, -2.0, 40.0, 95.0,
             dist_hr=effects.hr * hr_fraction,
             dist_svr=effects.svr * pressure_fraction, dist_sv=effects.sv * pressure_fraction,
             remifentanil_cp=0.0,
+            ce_slow_opioid=opioid_equivalent(0.0, fent.ce),
         )
         pressure = renderer.step(
             cycle.step(dt, circulation.hr, circulation.rhythm_type), circulation.map, circulation.sv,

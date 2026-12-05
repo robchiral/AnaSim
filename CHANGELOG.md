@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Added a clinical laryngoscopy and intubation response profile (`stim_intubation_clinical`).
+- Recalibrated anesthetic, vasopressor, and induction-apnea hemodynamics and ventilation across
+  primary clinical studies.
+- Improved neuromuscular-junction sevoflurane equilibration, peripheral pulse amplification, and
+  obese or laparoscopic airway mechanics.
+- Added hyperthermia cardiovascular and febrile thermoregulatory responses.
+- Added positive-pressure and hyperventilation hemodynamic penalties during CPR.
+- Improved extracorporeal gas exchange, hemodynamic ceilings, and circuit drug kinetics.
+- Improved ESRD potassium handling and pneumothorax airway-patency gating.
+- Added late-pregnancy insulin resistance.
+- Improved hypoxic ventilatory recovery under hyperoxia and naloxone respiratory reversal.
+- Sped up simulation stepping, monitor rendering, and hosted web startup.
+
 ## 26.12 - 2026-12-01
 
 *Starting with 26.12, AnaSim releases will follow a monthly schedule, use

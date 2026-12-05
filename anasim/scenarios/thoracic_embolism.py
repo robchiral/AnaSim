@@ -7,6 +7,7 @@ from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_EMBOLISM_TREAT,
     ACTION_EVENT_START,
+    ACTION_FGF,
     ACTION_INFUSION_RATE,
     ACTION_TCI_TARGET,
 )
@@ -39,7 +40,7 @@ def _setup_n2o_balanced(engine) -> None:
     engine.set_fgf(1.5, 0.0, 1.5)
     sevo_st = engine.pk_sevo.state
     scale = 0.62
-    for attr in ("p_alv", "p_art", "p_art_upper", "p_art_lower", "p_ven", "p_vrg", "p_brain", "p_mus", "p_fat"):
+    for attr in ("p_alv", "p_ds", "p_et", "p_art", "p_art_upper", "p_art_lower", "p_ven", "p_vrg", "p_brain", "p_mus", "p_fat"):
         setattr(sevo_st, attr, getattr(sevo_st, attr) * scale)
     sevo_st.mac *= scale
     engine.set_vaporizer(1.1)
@@ -52,6 +53,8 @@ def _setup_n2o_balanced(engine) -> None:
     p_n2o = 0.46
     n2o_st = engine.pk_n2o.state
     n2o_st.p_alv = n2o_st.p_art = n2o_st.p_art_upper = n2o_st.p_art_lower = p_n2o
+    n2o_st.p_ds = comp.fin2o
+    n2o_st.p_et = p_n2o
     n2o_st.p_ven = n2o_st.p_vrg = n2o_st.p_brain = n2o_st.p_mus = n2o_st.p_fat = p_n2o
     n2o_st.mac = p_n2o * 100.0 / engine.pk_n2o.mac_at_temp(engine.state.temp_c)
     engine.resp.equilibrate_oxygen(
@@ -253,7 +256,10 @@ def create_tension_pneumothorax() -> Scenario:
             CaseOutcome(
                 id="stopped_n2o",
                 label="Discontinued N₂O and delivered 100% O₂",
-                check=lambda e: require_oxygen_flow(6.0)(e)[0],
+                check=lambda e: (
+                    action_taken_in_case(e, ACTION_EVENT_START, "pneumothorax")
+                    and require_oxygen_flow(6.0)(e)[0]
+                ),
                 review="Stop N₂O immediately when pneumothorax is suspected because N₂O rapidly expands closed gas spaces.",
                 milestone=True,
             ),
@@ -337,6 +343,13 @@ def create_venous_air_embolism() -> Scenario:
             missing.append("Reassess oxygenation and perfusion")
         return not missing, "; ".join(missing)
 
+    def _vae_o2_after_onset(engine) -> bool:
+        return (
+            action_taken_in_case(engine, ACTION_EVENT_START, "venous_air_embolism")
+            and bool(engine.actions.since_event("venous_air_embolism", ACTION_FGF))
+            and require_oxygen_flow(8.0)(engine)[0]
+        )
+
     return Scenario(
         id="venous_air_embolism",
         name="Venous air embolism (VAE)",
@@ -368,7 +381,9 @@ def create_venous_air_embolism() -> Scenario:
                 id="flood_field_lower_head",
                 label="Alert surgeon: flood field & lower head",
                 completed_label="Surgeon flooded field & lowered head",
-                available=lambda e: e.embolism.vae_active and (vae_visible or vae_apparent(e)),
+                available=lambda e: e.embolism.vae_active and (
+                    vae_visible or vae_apparent(e) or _vae_aspirated(e) or _vae_o2_after_onset(e)
+                ),
                 apply=lambda e: e.stop_venous_air_embolism(),
             ),
         ),
@@ -428,7 +443,11 @@ def create_venous_air_embolism() -> Scenario:
             CaseOutcome(
                 id="o2_100",
                 label="Delivered 100% O₂ (with air and N₂O off)",
-                check=lambda e: require_oxygen_flow(8.0)(e)[0],
+                check=lambda e: (
+                    action_taken_in_case(e, ACTION_EVENT_START, "venous_air_embolism")
+                    and (vae_visible or vae_apparent(e) or _vae_o2_after_onset(e))
+                    and require_oxygen_flow(8.0)(e)[0]
+                ),
                 review="Deliver 100% O₂ (with air and N₂O off) immediately to accelerate nitrogen washout and prevent bubble expansion.",
                 milestone=True,
             ),
@@ -647,7 +666,10 @@ def create_pulmonary_embolism() -> Scenario:
             CaseOutcome(
                 id="fio2_100",
                 label="Delivered 100% O₂",
-                check=lambda e: require_oxygen_flow(6.0)(e)[0],
+                check=lambda e: (
+                    action_taken_in_case(e, ACTION_EVENT_START, "pulmonary_embolism")
+                    and require_oxygen_flow(6.0)(e)[0]
+                ),
                 review="Deliver 100% O₂ immediately to improve arterial oxygenation and blunt hypoxic pulmonary vasoconstriction.",
                 milestone=True,
             ),

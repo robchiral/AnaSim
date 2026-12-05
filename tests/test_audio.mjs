@@ -6,10 +6,10 @@ import { MonitorAudio } from "../anasim/web_assets/audio.js";
 function setup(t) {
   let milliseconds = 0;
   const timers = new Map();
-  const elements = new Map(["sound-toggle", "alarm-silence", "alarm-countdown", "sound-status", "pulse-volume",
-    "alarm-volume", "pulse-volume-value", "alarm-volume-value"].map(id => [id, {
+  const elements = new Map(["sound-toggle", "alarm-silence", "alarm-countdown", "sound-status", "alarm-banner",
+    "pulse-volume", "alarm-volume", "pulse-volume-value", "alarm-volume-value"].map(id => [id, {
     textContent: "", hidden: false, value: id === "pulse-volume" ? "35" : "45",
-    attributes: {}, setAttribute(name, value) { this.attributes[name] = value; },
+    dataset: {}, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; },
   }]));
   const document = Object.assign(new EventTarget(), { hidden: false, getElementById: id => elements.get(id) });
   const contexts = [];
@@ -213,6 +213,16 @@ test("the compact alarm control appears only for running alarms and retains sile
   audio.update(snap(undefined, { alarms: { SpO2: "low", MV: "low" } }));
   assert.equal(audio.countdown.hidden, true);
   assert.equal(notes("alarm").length, silencedCount + 3);
+
+  // Muting while silenced still clears an expired silence countdown instead of leaving stale UI state.
+  audio.silence.onclick();
+  assert.equal(audio.countdown.hidden, false);
+  await audio.setEnabled(false);
+  advance(125_000);
+  audio.update(alarm());
+  assert.equal(audio.countdown.hidden, true);
+  assert.equal(audio.silencedAlarms.size, 0);
+  assert.equal(audio.banner.dataset.silenced, "false");
 });
 
 test("pause, end, hidden pages, stale data, errors, and new sessions stop scheduled audio", async t => {

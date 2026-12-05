@@ -159,6 +159,7 @@ def test_elderly_arrest_bis_delay_and_anemic_hypotension_dysfunction(engine_fact
     assert anemic.dysfunction > normal_hb.dysfunction + 0.15
 
 
+@pytest.mark.clinical
 def test_cerebrovascular_co2_reactivity_hypoxia_protection_and_csf_adaptation():
     """Brian 1998, Battisti-Charbonney 2011, and Willie 2015: hypercapnia augments
     hypoxic cerebral vasodilation up to ~2x baseline CBF to preserve O2 delivery
@@ -211,10 +212,11 @@ def test_pressure_recovery_during_hypocapnia_preserves_cerebral_function(hb, sat
         assert higher[1] <= lower[1] + 1e-12
 
 
+@pytest.mark.clinical
 def test_extreme_hypercapnia_depresses_medullary_drive_and_prolonged_coma_lags_recovery(
-    engine_factory, monkeypatch
+    engine_factory, advance_time, monkeypatch
 ):
-    """Westlake 1955 & Sieker and Hickam 1956: medullary respiratory depression sets in
+    """Westlake 1955 and Sieker and Hickam 1956: medullary respiratory depression sets in
     at deeper hypercapnic coma than drowsiness, and coma >1 h lags blood-gas normalization.
     """
     moderate, metabolic, compensated, alkali_extreme = (CerebralModel(13.5) for _ in range(4))
@@ -260,14 +262,12 @@ def test_extreme_hypercapnia_depresses_medullary_drive_and_prolonged_coma_lags_r
     monkeypatch.setattr(
         engine.cerebral, "step", lambda dt, *_, **__: step(engine.cerebral, dt, 90.0, 13.5, 99.0, 90.0, 7.22)
     )
-    for _ in range(180):
-        engine.step(1.0)
+    advance_time(engine, 180.0, dt=1.0, monitors=False)
     stim_mv, stim_paco2 = engine.resp.state.mv, engine.state.pa_co2
     monkeypatch.setattr(
         engine.cerebral, "step", lambda dt, *_, **__: step(engine.cerebral, dt, 90.0, 13.5, 99.0, 140.0, 7.04)
     )
-    for _ in range(240):
-        engine.step(1.0)
+    advance_time(engine, 240.0, dt=1.0, monitors=False)
     assert engine.state.loc > 0.95 and engine.state.bis > 80.0
     assert engine.resp.state.mv < 0.3 * stim_mv
     assert engine.state.pa_co2 > stim_paco2 + 12.0
@@ -292,6 +292,7 @@ def test_cpr_cerebral_perfusion_does_not_wake_vfib_patient_and_limits_anoxia(
     assert engine.cerebral.anoxic_s < 40.0
 
 
+@pytest.mark.clinical
 def test_cerebral_cmro2_neuroprotection_and_chronic_htn_autoregulation(engine_factory, advance_time):
     """Hypothermia reduces anoxic exposure via CMRO2 Q10 while keeping hypothermic CPR
     apneic and isoelectric (canine CPR flow fraction from Michael 1984); chronic hypertension

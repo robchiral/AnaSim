@@ -125,7 +125,10 @@ class NeuraxialModel:
 
     @property
     def sensory_level(self) -> float:
-        return clamp(max(self._spinal_level, self._epidural_level), 0.0, 30.0)
+        s = self._spinal_level if self._spinal_level >= self._epidural_level else self._epidural_level
+        if s <= 0.0:
+            return 0.0
+        return 30.0 if s > 30.0 else s
 
     @property
     def _spinal_weight(self) -> float:
@@ -162,7 +165,7 @@ class NeuraxialModel:
     def motor_level(self) -> float:
         """Motor block lags sensory by 2.8 segments for spinal and 4.6 for dense
         surgical epidural (Freund 1967), widening for dilute labor-analgesia
-        epidurals (COMET 2001)."""
+        epidurals (COMET Study Group UK 2001)."""
         s = self.sensory_level
         if s <= 0.0:
             return 0.0
@@ -218,11 +221,18 @@ class NeuraxialModel:
     @property
     def venous_pool_fraction(self) -> float:
         """Blood volume fraction pooled into unstressed capacitance (Ward 1965; Pollard 2001)."""
-        return 0.115 * self.vasomotor_symp_fraction * self.density
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
+        vaso = self.vasomotor_symp_fraction
+        if vaso <= 0.0:
+            return 0.0
+        return 0.115 * vaso * self.density
 
     @property
     def svr_factor(self) -> float:
         """Direct arteriolar resistance multiplier from sympathectomy (Ward 1965; Rooke 1997)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 1.0
         vaso = self.vasomotor_symp_fraction
         if vaso <= 0.0:
             return 1.0
@@ -237,11 +247,18 @@ class NeuraxialModel:
     @property
     def symp_vasc_block(self) -> float:
         """Attenuation of endogenous reflex vasoconstriction (0-0.80); exogenous pressors preserved."""
-        return clamp(0.80 * self.vasomotor_symp_fraction * self.density, 0.0, 0.85)
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
+        vaso = self.vasomotor_symp_fraction
+        if vaso <= 0.0:
+            return 0.0
+        return clamp(0.80 * vaso * self.density, 0.0, 0.85)
 
     @property
     def respiratory_muscle_strength(self) -> float:
         """Inspiratory muscle strength fraction (1.0 normal; >=0.86 at T1; 0.0 by C5-C4 phrenic block)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 1.0
         m = self.motor_level
         if m <= 11.0:
             return 1.0
@@ -266,7 +283,12 @@ class NeuraxialModel:
     def thermal_redistribution_depth(self) -> float:
         """Effective lower-body vasodilation depth for core-to-peripheral heat
         redistribution (Matsukawa 1995b: ~0.8 °C 1-h core drop at T10 epidural)."""
-        return clamp01(0.95 * self.vasomotor_symp_fraction * (0.45 + 0.55 * self.density))
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
+        vaso = self.vasomotor_symp_fraction
+        if vaso <= 0.0:
+            return 0.0
+        return clamp01(0.95 * vaso * (0.45 + 0.55 * self.density))
 
     @property
     def _afferent_thermal_scale(self) -> float:
@@ -297,6 +319,8 @@ class NeuraxialModel:
     def shiver_muscle_keep(self) -> float:
         """Unblocked shivering muscle fraction; lower-body paralysis removes leg heat
         production (~43% of body mass, Matsukawa 1995b; Ozaki 1994)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 1.0
         return 1.0 - 0.43 * clamp01((self.motor_level - 0.5) / 5.5)
 
     def surgical_analgesia(self, surgical_site: str = "other") -> float:
@@ -332,7 +356,7 @@ class NeuraxialModel:
         # Convert to bupivacaine-equivalent mass (~0.75:1 ropivacaine, ~4.5:1 lidocaine)
         # before applying the upper overdose ceiling so accidental intrathecal lidocaine
         # (e.g. 300-600 mg) reaches full high/total spinal levels.
-        bupi_eq = clamp(raw_dose * eq_scale, eq_scale, 150.0)
+        bupi_eq = clamp(raw_dose * eq_scale, 0.0, 150.0)
         age_shift = 0.06 * (self.age - 40.0)  # Veering 1988: ~2.4 segments higher at 73 vs 33 yr
         preg_shift = 3.0 if self.pregnant else 0.0
         bar_shift = 0.0 if bar_norm == "hyperbaric" else -1.5
@@ -385,7 +409,15 @@ class NeuraxialModel:
         self._spinal_tau_off = tau_off
         self._spinal_drug = drug_norm
         self.last_drug = drug_norm
-        self.last_mode = "high_spinal" if (high_spinal or self._spinal_depot >= 26.0) else "spinal"
+        self.last_mode = (
+            "high_spinal"
+            if (
+                high_spinal
+                or self._spinal_depot >= 26.0
+                or (self.last_mode == "high_spinal" and self.sensory_level >= 15.0)
+            )
+            else "spinal"
+        )
 
     def place_epidural(self, placed: bool = True) -> None:
         self.epidural_catheter = bool(placed)
@@ -411,12 +443,12 @@ class NeuraxialModel:
         raw_vol = finite_number("epidural bolus volume", volume_ml)
         if raw_vol <= 0.0:
             raise ValueError("epidural bolus volume must be positive")
-        vol = clamp(raw_vol, 1.0, 30.0)
+        vol = clamp(raw_vol, 0.0, 30.0)
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
         raw_conc = finite_number("epidural concentration", concentration_pct)
         if raw_conc <= 0.0:
             raise ValueError("epidural concentration must be positive")
-        conc = clamp(raw_conc, 0.05, max_conc)
+        conc = clamp(raw_conc, 0.0, max_conc)
         self.epidural_catheter = True
         dose_mg = vol * conc * 10.0  # 1% = 10 mg/mL
         if accidental_intravascular:
@@ -440,7 +472,7 @@ class NeuraxialModel:
         preg_shift = 2.5 if self.pregnant else 0.0
         bupi_conc_eq = conc * _NEURAXIAL_EPIDURAL_EQUIV[drug_norm]
         # Calibrated volume-spread curve (0.5% surgical: 10 mL -> ~T8, 15 mL -> ~T5, 20 mL -> ~T3;
-        # dilute 0.1% labor boluses produce narrower analgesia around T10-T8, COMET 2001).
+        # dilute 0.1% labor boluses produce narrower analgesia around T10-T8, COMET Study Group UK 2001).
         conc_scale = clamp(0.65 + 0.70 * bupi_conc_eq, 0.70, 1.0)
         bolus_ramp = clamp01((vol * bupi_conc_eq) / 0.5)
         raw_target = clamp((10.0 + 0.55 * vol + age_shift + preg_shift) * conc_scale, 8.0, 23.0) * bolus_ramp
@@ -467,7 +499,7 @@ class NeuraxialModel:
         )
         self._epidural_drug = drug_norm
         self.last_drug = drug_norm
-        if self.last_mode != "high_spinal":
+        if self.last_mode != "high_spinal" or self.sensory_level < 15.0:
             self.last_mode = "epidural"
         if with_epinephrine:
             # 1:200,000 = 5 mcg/mL -> systemic beta-2/beta-1 absorption (Ward 1965).

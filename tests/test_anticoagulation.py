@@ -58,17 +58,22 @@ def test_bull_1975_heparin_act_dose_response_and_cpb_hemodilution(engine_factory
 
 
 @pytest.mark.clinical
-def test_bjornsson_1982_nonlinear_heparin_half_life(engine_factory, advance_time):
+def test_bjornsson_1982_nonlinear_heparin_half_life():
     """Bjornsson 1982 (25-75 U/kg, extrapolated to 100/300 U/kg): heparin half-life lengthens markedly with dose."""
+    patient = Patient(age=40, weight=70, height=170, sex="male")
+
     def _time_to_half_c1(dose_u_kg: float) -> float:
-        eng = _steady_engine(engine_factory, dt=2.0)
-        eng.give_drug_bolus("heparin", dose_u_kg * eng.patient.weight)
-        # Wait 10 min for initial central mixing, then measure apparent decay t1/2
-        advance_time(eng, 600.0, dt=2.0, monitors=False)
-        c0 = eng.state.heparin_u_ml
+        hep = HeparinPK(patient)
+        coag = CoagulationModel()
+        prot = ProtaminePK(patient)
+        hep.state.c1 += (dose_u_kg * patient.weight) / hep.v1
+        # Wait 10 min for initial central mixing, then measure apparent decay t1/2.
+        for _ in range(300):
+            coag.step(2.0, hep, prot)
+        c0 = coag.state.heparin_u_ml
         elapsed_s = 0.0
-        while elapsed_s < 18000.0 and eng.state.heparin_u_ml > 0.5 * c0:
-            advance_time(eng, 2.0, dt=2.0, monitors=False)
+        while elapsed_s < 18000.0 and coag.state.heparin_u_ml > 0.5 * c0:
+            coag.step(2.0, hep, prot)
             elapsed_s += 2.0
         return elapsed_s / 60.0
 
@@ -80,45 +85,53 @@ def test_bjornsson_1982_nonlinear_heparin_half_life(engine_factory, advance_time
     assert t_300 > t_100 + 30.0
     assert t_300 >= 95.0
 
-    hep_low, hep_high = HeparinPK(Patient()), HeparinPK(Patient())
+    hep_low, hep_high = HeparinPK(patient), HeparinPK(patient)
     hep_low.state.c1 = hep_low.state.ce = 100.0
     hep_high.state.c1 = hep_high.state.ce = 5000.0
     assert hep_high.simulate_decay(0.5, 14400) > hep_low.simulate_decay(0.5, 14400) * 3.0
 
 
 @pytest.mark.clinical
-def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound(engine_factory, advance_time):
+def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound():
     """Butterworth 2002: rapid protamine disappearance (t1/2 ~4.5 min post-CPB);
     Teoh 2004: peripheral heparin redistribution produces heparin rebound after initial slow infusion reversal,
     abolished by low-dose continuous protamine infusion (25 mg/hr).
     """
+    patient = Patient(age=40, weight=70, height=170, sex="male")
+
     # 1. Rapid protamine clearance alone
-    eng_p = _steady_engine(engine_factory, dt=1.0)
-    eng_p.give_drug_bolus("protamine", 50.0)
-    c0 = eng_p.state.protamine_ug_ml
+    hep_p, prot_p, coag_p = HeparinPK(patient), ProtaminePK(patient), CoagulationModel()
+    prot_p.state.c1 += 50.0 / prot_p.v1
+    coag_p.record_protamine_bolus(50.0, prot_p.v1, circulation=1.0)
+    coag_p.step(0.01, hep_p, prot_p)
+    c0 = coag_p.state.protamine_ug_ml
     assert c0 > 7.0
-    advance_time(eng_p, 270.0, dt=1.0, monitors=False)  # 4.5 min ~= 1 half-life
-    assert 0.35 * c0 <= eng_p.state.protamine_ug_ml <= 0.65 * c0
-    advance_time(eng_p, 930.0, dt=1.0, monitors=False)  # 20 min total -> nearly cleared
-    assert eng_p.state.protamine_ug_ml < 0.08 * c0
+    for _ in range(270):
+        coag_p.step(1.0, hep_p, prot_p)  # 4.5 min ~= 1 half-life
+    assert 0.35 * c0 <= coag_p.state.protamine_ug_ml <= 0.65 * c0
+    for _ in range(930):
+        coag_p.step(1.0, hep_p, prot_p)  # 20 min total -> nearly cleared
+    assert coag_p.state.protamine_ug_ml < 0.08 * c0
 
     # 2. Heparin rebound after initial slow infusion reversal vs prevention with 25 mg/hr infusion
-    base_rev = _steady_engine(engine_factory, dt=2.0)
-    base_rev.give_drug_bolus("heparin", 300.0 * base_rev.patient.weight)
-    # Allow 60 min for peripheral compartment loading (typical CPB duration)
-    advance_time(base_rev, 3600.0, dt=5.0, monitors=False)
-    # Neutralize remaining central heparin slowly (~150 mg over 10 min)
-    base_rev.set_drug_rate("protamine", 15.0)
-    advance_time(base_rev, 600.0, dt=2.0, monitors=False)
+    base_hep, base_prot, base_coag = HeparinPK(patient), ProtaminePK(patient), CoagulationModel()
+    base_hep.state.c1 += (300.0 * patient.weight) / base_hep.v1
+    # Allow 60 min for peripheral compartment loading (typical CPB duration).
+    for _ in range(720):
+        base_coag.step(5.0, base_hep, base_prot)
+    # Neutralize remaining central heparin slowly (~150 mg over 10 min = 0.25 mg/s).
+    for _ in range(300):
+        base_coag.step(2.0, base_hep, base_prot, protamine_rate_mg_s=15.0 / 60.0)
 
     def _run_reversal(post_infusion_mg_min: float) -> tuple[float, float]:
-        eng = copy.deepcopy(base_rev)
-        eng.set_drug_rate("protamine", post_infusion_mg_min)
-        advance_time(eng, 180.0, dt=2.0, monitors=False)
-        act_post = eng.state.act_s
-        # Observe 75 min post-reversal
-        advance_time(eng, 4500.0, dt=5.0, monitors=False)
-        return act_post, eng.state.act_s
+        hep, prot, coag = copy.deepcopy((base_hep, base_prot, base_coag))
+        rate_mg_s = post_infusion_mg_min / 60.0
+        for _ in range(90):
+            coag.step(2.0, hep, prot, protamine_rate_mg_s=rate_mg_s)
+        act_post = coag.state.act_s
+        for _ in range(900):
+            coag.step(5.0, hep, prot, protamine_rate_mg_s=rate_mg_s)
+        return act_post, coag.state.act_s
 
     act_post_bolus, act_rebound = _run_reversal(0.0)
     act_post_inf, act_no_rebound = _run_reversal(25.0 / 60.0)  # 25 mg/hr (Teoh 2004)
@@ -353,12 +366,10 @@ def test_platelet_dilution_mixing_and_ffp_cooling(engine_factory, advance_time):
     assert cold_ffp.state.temp_c < warm_ffp.state.temp_c - 0.08
 
 
-def test_coag_platelet_bv_mixing_arrest_telescoping_pea_smoothness_and_protamine_cuvette(
-    engine_factory, advance_time
-):
-    """Platelet transfusion mixes in whole-blood volume; arrest-to-ROSC pending transfusions conserve
-    mass; low-flow arterial lag removes PEA discontinuity; excess protamine has no t=0 upward ACT spike."""
-    # 1. Arrest-to-ROSC pending transfusion telescopes cleanly across sequential units.
+@pytest.mark.invariant
+def test_coag_arrest_transfusion_telescoping_and_pea_lag_smoothness():
+    """Arrest-to-ROSC pending transfusions conserve mass across sequential units, and
+    low-flow arterial lag removes PEA discontinuity."""
     c_live = CoagulationModel()
     c_pend = CoagulationModel()
     c_live.state.fibrinogen_g_l = c_pend.state.fibrinogen_g_l = 1.0
@@ -373,7 +384,6 @@ def test_coag_platelet_bv_mixing_arrest_telescoping_pea_smoothness_and_protamine
     assert c_pend.state.fibrinogen_g_l == pytest.approx(c_live.state.fibrinogen_g_l, rel=0.03)
     assert c_pend.state.platelets_10e9_l == pytest.approx(c_live.state.platelets_10e9_l, rel=0.03)
 
-    # 2. Smooth arterial heparin/protamine lag removes circ=0.0 vs circ=0.001 PEA discontinuity.
     c0, c1 = CoagulationModel(), CoagulationModel()
     h0, p0 = HeparinPK(Patient()), ProtaminePK(Patient())
     h1, p1 = HeparinPK(Patient()), ProtaminePK(Patient())
@@ -382,7 +392,10 @@ def test_coag_platelet_bv_mixing_arrest_telescoping_pea_smoothness_and_protamine
         c.step(1.0, h, p, circulation=circ)
     assert abs(c0.state.act_s - c1.state.act_s) < 5.0
 
-    # 3. Excess protamine bolus neutralizes heparin stoichiometrically in the ACT cuvette at t=0 (no upward spike).
+
+@pytest.mark.invariant
+def test_excess_protamine_bolus_neutralizes_heparin_without_t0_act_spike(engine_factory, advance_time):
+    """Excess protamine bolus neutralizes heparin stoichiometrically in the ACT cuvette at t=0."""
     eng = _steady_engine(engine_factory, dt=1.0)
     eng.give_drug_bolus("heparin", 20000.0)
     advance_time(eng, 15.0, dt=1.0, monitors=False)
@@ -577,12 +590,29 @@ def test_rotem_non_lytic_streaming_and_completion_continuity():
             prev_ml = float(ml_v)
     assert prev_ml == pytest.approx(3.0, abs=1e-4)
 
+    # Post-peak ROTEM curve amplitude agrees directly with reported numeric ML across lysis severities.
+    for ml_target, li30 in ((18.0, 88.0), (55.0, 52.0), (75.0, 36.0)):
+        ch_lyse = ROTEMChannelResult(
+            ct_s=60.0, cft_s=80.0, alpha_deg=76.0, a5_mm=45.0, a10_mm=58.0,
+            mcf_mm=62.0, li30_pct=li30, ml_pct=ml_target, tau_s=225.0,
+        )
+        t_end = ROTEM_RUN_DURATION_S
+        prog = ch_lyse.progress_at(t_end)
+        amp_end = ch_lyse.amplitude_at(t_end)
+        mcf_live = prog["mcf_mm"]
+        ml_live = prog["ml_pct"]
+        assert isinstance(mcf_live, (int, float)) and not isinstance(mcf_live, bool)
+        assert isinstance(ml_live, (int, float)) and not isinstance(ml_live, bool)
+        expected_ml = 100.0 * (1.0 - amp_end / mcf_live)
+        assert ml_live == pytest.approx(expected_ml, abs=0.1)
+        assert ml_live == pytest.approx(ml_target, abs=0.1)
+
 
 @pytest.mark.clinical
 def test_hypervolemic_hemodilution_unheparinized_act_and_protamine_teardown(engine_factory, advance_time):
     """Crystalloid loading hemodilutes factors/platelets (Mittermayr 2007 / Ruttmann 2002), severe
-    unheparinized factor/fibrinogen depletion prolongs celite ACT (Huyzen 1996 / Baugh 1992), and
-    stop_events clears protamine bolus-rate reaction accumulators."""
+    unheparinized factor/fibrinogen depletion prolongs celite ACT (in vitro Huyzen 1996;
+    on-CPB heparinase ACT Baugh 1992), and stop_events clears protamine bolus-rate accumulators."""
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -665,7 +695,7 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_bleed_and
         )
     expected_fib = (fib_init * 3000.0 + 18.0 * 100.0) / 4600.0
     assert cm.state.fibrinogen_g_l == pytest.approx(expected_fib, rel=1e-3)
-    cm.record_blood_loss(1000.0, 6600.0, hematocrit=0.30)
+    cm.record_blood_loss(1000.0, 6600.0, hematocrit=0.30, isovolemic=False)
     cm.record_transfusion("ffp", 250.0, 3900.0, retained_ml=250.0, blood_volume_ml=5600.0)
     fib_post_tx = cm.state.fibrinogen_g_l
     cm.step(
@@ -690,11 +720,22 @@ def test_coagulation_mass_conservation_across_hemodilution_transfusion_bleed_and
         ionized_calcium_mmol_l=1.18, plasma_volume_ml=4400.0, blood_volume_ml=6400.0,
     )
     assert cm.state.fibrinogen_g_l * 4.4 == pytest.approx(fib0 * 3.0, rel=1e-3)
+    # Capillary protein leak removes plasma and coagulation proteins proportionally without inflating concentration.
+    cm_leak = CoagulationModel()
+    cm_leak.set_baseline_volumes(3000.0, 5000.0)
+    fib0_leak = cm_leak.state.fibrinogen_g_l
+    cm_leak.step(
+        1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,
+        hematocrit=0.44, baseline_hct=0.41, circulation=1.0,
+        ionized_calcium_mmol_l=1.18, plasma_volume_ml=2700.0, blood_volume_ml=4700.0,
+        capillary_leak_ml=300.0,
+    )
+    assert cm_leak.state.fibrinogen_g_l == pytest.approx(fib0_leak, rel=0.02)
     for hct in (0.20, 0.50):
         c_mod = CoagulationModel()
         pv0 = 5000.0 * (1.0 - hct)
         c_mod.set_baseline_volumes(pv0, 5000.0)
-        c_mod.record_blood_loss(1000.0, 5000.0, hematocrit=hct)
+        c_mod.record_blood_loss(1000.0, 5000.0, hematocrit=hct, isovolemic=False)
         fib_post = c_mod.state.fibrinogen_g_l
         c_mod.step(
             1.0, eng.pk["heparin"], eng.pk["protamine"], temp_c=37.0, ph=7.40,

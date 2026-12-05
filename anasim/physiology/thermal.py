@@ -104,7 +104,12 @@ class ThermalModel:
         self, volume_ml: float, infusate_temp_c: float, core_temp_c: float, *, is_blood: bool = False,
     ) -> None:
         """Accumulate sensible heat transfer (J) from infused fluids or blood products."""
-        if volume_ml <= 0.0:
+        if (
+            not math.isfinite(volume_ml)
+            or not math.isfinite(infusate_temp_c)
+            or not math.isfinite(core_temp_c)
+            or volume_ml <= 0.0
+        ):
             return
         specific_heat_j_per_ml_c = 3.85 if is_blood else 4.186
         self._pending_fluid_heat_j += volume_ml * specific_heat_j_per_ml_c * (infusate_temp_c - core_temp_c)
@@ -115,18 +120,23 @@ class ThermalModel:
         neuraxial_vc_shift_c: float = 0.0,
         *,
         depth_index: float | None = None,
+        sepsis_severity: float = 0.0,
     ) -> float:
         """Central thermoregulatory vasoconstriction threshold (°C).
 
         General anesthesia shifts the threshold steeply (Sessler 2000; Ozaki 1997;
-        Kurz 1995c), whereas neuraxial block produces a modest ~0.4-0.5 °C shift
-        (Kurz 1993) that preserves the constriction-to-shivering interval.
+        Kurz 1995c), neuraxial block adds a modest ~0.4-0.5 °C shift (Kurz 1993),
+        and pyrogenic fever shifts the setpoint upward while partially offsetting
+        volatile vasoconstriction suppression (Lenhardt 1999).
         """
         ga_depth = clamp01(self.depth_index if depth_index is None else depth_index)
+        sepsis = clamp01(sepsis_severity)
+        ga_drop = (2.4 + self._age_vc_shift) * ga_depth * (1.0 - 0.35 * sepsis)
         return (
             self._base_ref_temp
+            + 1.6 * sepsis
             - 0.3
-            - (2.4 + self._age_vc_shift) * ga_depth
+            - ga_drop
             - SHIVER_REMI_DROP_MAX * clamp01(opioid_effect)
             - max(0.0, neuraxial_vc_shift_c)
         )
@@ -137,11 +147,16 @@ class ThermalModel:
         neuraxial_shiver_shift_c: float = 0.0,
         *,
         depth_index: float | None = None,
+        sepsis_severity: float = 0.0,
     ) -> float:
-        """Central shivering threshold (°C; Kurz 1993, Ozaki 1994, Vassilieff 1995)."""
+        """Central shivering threshold (°C; Kurz 1993, Ozaki 1994, Vassilieff 1995;
+        fever shift extrapolated from sweating/vasoconstriction in Lenhardt 1999)."""
         ga_depth = clamp01(self.depth_index if depth_index is None else depth_index)
+        sepsis = clamp01(sepsis_severity)
+        base_shiver = self._base_ref_temp - (37.0 - SHIVER_BASE_THRESHOLD)
         return (
-            SHIVER_BASE_THRESHOLD
+            base_shiver
+            + 1.6 * sepsis
             - SHIVER_DEPTH_DROP_MAX * ga_depth
             - SHIVER_REMI_DROP_MAX * clamp01(opioid_effect)
             - max(0.0, neuraxial_shiver_shift_c)
@@ -155,6 +170,7 @@ class ThermalModel:
         neuraxial_muscle_keep: float = 1.0,
         brainstem_viability: float = 1.0,
         circulation: float | None = None,
+        sepsis_severity: float = 0.0,
     ) -> float:
         """Equilibrium shivering intensity (0-1) from cold, emergence, opioids, muscle strength, and perfusion."""
         viability = clamp01(brainstem_viability)
@@ -163,7 +179,9 @@ class ThermalModel:
         perf_scale = 1.0 if circulation is None else clamp01(circulation)
         if perf_scale <= 0.0 or temp_c <= 31.0 or viability <= 0.0:
             return 0.0
-        threshold = self.shivering_threshold(opioid_effect, neuraxial_shiver_shift_c)
+        threshold = self.shivering_threshold(
+            opioid_effect, neuraxial_shiver_shift_c, sepsis_severity=sepsis_severity,
+        )
         temp_deficit = max(0.0, threshold - temp_c)
         cold_drive = clamp01(temp_deficit / SHIVER_DELTA_FULL)
         if temp_c < 33.0:
@@ -184,10 +202,17 @@ class ThermalModel:
     ) -> tuple[float, float]:
         """Return the anesthetic depth index and metabolic rate relative to baseline."""
         tuning = self.tuning
-        depth_index = mac + prop_ce / tuning.depth_propofol_scale
-        metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c) if temp_c != 37.0 else 1.0
+        safe_temp = clamp(temp_c, 10.0, 45.0) if math.isfinite(temp_c) else 37.0
+        safe_prop = max(0.0, prop_ce) if math.isfinite(prop_ce) else 0.0
+        safe_mac = max(0.0, mac) if math.isfinite(mac) else 0.0
+        safe_shiver = clamp01(shiver_level)
+        depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
+        metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(depth_index)
-        metabolic_factor = max(0.25, metabolic_factor) * (1.0 + SHIVER_MAX_MULTIPLIER * shiver_level)
+        # Whole-body VO2 falls along Q10 ~2.4 to deep hypothermic CPB (Fox 1982:
+        # 20 °C human CPB asymptote 35 mL/min/m^2 vs 160 mL/min/m^2 normothermic
+        # animal composite, ~22%); 0.12 floor preserves DHCA curve to 15-18 °C.
+        metabolic_factor = max(0.12, metabolic_factor) * (1.0 + SHIVER_MAX_MULTIPLIER * safe_shiver)
         return depth_index, metabolic_factor
 
     def update_depth(self, temp_c: float, prop_ce: float, mac: float) -> None:
@@ -216,30 +241,28 @@ class ThermalModel:
         neuraxial_muscle_keep: float = 1.0,
         brainstem_viability: float = 1.0,
         circulation: float | None = None,
+        sepsis_severity: float = 0.0,
     ) -> float:
         """Advance shivering intensity (0-1) from cold, emergence, opioid effect, and muscle strength."""
-        if not math.isfinite(dt) or dt < 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return self.shiver_level
         circ_eff = 0.0 if not perfusing else (1.0 if circulation is None else clamp01(circulation))
-        if circ_eff <= 0.0:
-            self.shiver_level = 0.0
-            return 0.0
-        if dt == 0.0:
-            return self.shiver_level
         target = self.target_shivering(
             temp_c, bis, opioid_effect, muscle_factor, unconscious=unconscious, perfusing=perfusing,
             neuraxial_shiver_shift_c=neuraxial_shiver_shift_c,
             neuraxial_muscle_keep=neuraxial_muscle_keep,
             brainstem_viability=brainstem_viability,
             circulation=circulation,
+            sepsis_severity=sepsis_severity,
         )
         if target != self.shiver_level:
             if target > self.shiver_level:
                 tau = SHIVER_TAU_ON
             else:
-                tau = SHIVER_TAU_OFF * clamp01(circ_eff / 0.25)
+                # Smoothly accelerate shivering decay at low flow without a zero-flow cliff.
+                tau = SHIVER_TAU_OFF * max(0.06, clamp01(circ_eff / 0.25))
             self.shiver_level = clamp01(
-                target if tau <= 1e-6 else self.shiver_level + (target - self.shiver_level) * -math.expm1(-dt / tau)
+                self.shiver_level + (target - self.shiver_level) * -math.expm1(-dt / tau)
             )
             if target == 0.0 and self.shiver_level < 1e-4:
                 self.shiver_level = 0.0
@@ -266,7 +289,14 @@ class ThermalModel:
         post-bypass core afterdrop (Rajek 1998; Rajek 2000) emerge naturally.
         """
         if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(temp_c):
-            return float(temp_c)
+            return float(temp_c) if math.isfinite(temp_c) else self.baseline_temp
+        warmer_target_c = clamp(warmer_target_c, 0.0, 45.0) if math.isfinite(warmer_target_c) else 0.0
+        extracorporeal_heat_w = clamp(extracorporeal_heat_w, -5000.0, 5000.0) if math.isfinite(extracorporeal_heat_w) else 0.0
+        opioid_effect = clamp01(opioid_effect)
+        sepsis_severity = clamp01(sepsis_severity)
+        neuraxial_redistribution_depth = clamp01(neuraxial_redistribution_depth)
+        neuraxial_vc_shift_c = clamp(neuraxial_vc_shift_c, -5.0, 5.0) if math.isfinite(neuraxial_vc_shift_c) else 0.0
+        neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, -5.0, 5.0) if math.isfinite(neuraxial_sweat_shift_c) else 0.0
         tuning = self.tuning
         ga_depth = clamp01(self.depth_index)
         redist_depth = clamp01(max(self.depth_index, neuraxial_redistribution_depth))
@@ -274,7 +304,7 @@ class ThermalModel:
 
         aerobic_gate = clamp01(oxygen_supply_fraction)
         production = (
-            self.heat_production_basal * max(0.25, self.metabolic_factor) * aerobic_gate
+            self.heat_production_basal * max(0.12, self.metabolic_factor) * aerobic_gate
             + self.extra_heat_w
         )
         circ = (1.0 if perfusing else 0.0) if circulation is None else clamp01(circulation)
@@ -286,7 +316,9 @@ class ThermalModel:
         # with circulation avoids low-flow cliffs and bounds zero-flow heat loss to conduction.
         vasoconst = 0.0
         cond_perf = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
-        vasoconst_threshold = self.vasoconstriction_threshold(opioid_effect, neuraxial_vc_shift_c)
+        vasoconst_threshold = self.vasoconstriction_threshold(
+            opioid_effect, neuraxial_vc_shift_c, sepsis_severity=sepsis_severity,
+        )
         if active_thermo and temp_c < vasoconst_threshold:
             vasoconst = clamp01(vasoconst_threshold - temp_c) * cold_vasoparesis(temp_c) * viability
             cond_perf += (self._plateau_conductance - cond_perf) * vasoconst
@@ -392,15 +424,18 @@ class ThermalModel:
         if extracorporeal_active and not self._extracorporeal_thermal_engaged:
             self._extracorporeal_thermal_engaged = True
         elif not extracorporeal_active and self._extracorporeal_thermal_engaged:
+            # Evaluate resting peripheral equilibrium at normoperfused k_cp_perf and require
+            # near-normal circulation so transient post-CPB low flow never disengages afterdrop.
             t_periph_passive = float(
                 clamp(
-                    (k_cp * temp_c + periph_cond * tuning.ambient_temp_c) / max(1.0, k_cp + periph_cond),
+                    (k_cp_perf * temp_c + periph_cond * tuning.ambient_temp_c) / max(1.0, k_cp_perf + periph_cond),
                     15.0,
                     tuning.temp_max_c,
                 )
             )
             if (
-                not warmer_active
+                circ >= 0.8
+                and not warmer_active
                 and not surface_cooling
                 and temp_c >= tuning.temp_min_c + 1.0
                 and abs(self.peripheral_temp_c - t_periph_passive) <= 0.25
@@ -450,6 +485,10 @@ class ThermalModel:
         n_sub = max(1, math.ceil(dt / 2.0))
         sub_dt = dt / n_sub
         fluid_w = fluid_heat_j / dt
+        # Core convective share of surface cooling scales with circulation (matching 1-cpt
+        # conductive-only 10% core coupling during zero-flow arrest).
+        core_cool_frac = 0.056 + 0.244 * circ
+        periph_cool_frac = 1.0 - core_cool_frac
         for _ in range(n_sub):
             q_cp = k_cp * (t_core - t_periph)
             core_env_loss = 0.20 * conductance * exposed_fraction * (t_core - tuning.ambient_temp_c)
@@ -468,9 +507,9 @@ class ThermalModel:
                 - core_env_loss
                 - sweating_w
                 - q_cp
-                - 0.30 * cooling
+                - core_cool_frac * cooling
             )
-            periph_w = q_cp + periph_warming - periph_env_loss - 0.70 * cooling
+            periph_w = q_cp + periph_warming - periph_env_loss - periph_cool_frac * cooling
             t_core = clamp(t_core + (core_w * sub_dt) / c_core, min_temp, tuning.temp_max_c)
             t_periph = clamp(t_periph + (periph_w * sub_dt) / c_periph, 15.0, tuning.temp_max_c)
         self.peripheral_temp_c = t_periph

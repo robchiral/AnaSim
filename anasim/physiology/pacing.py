@@ -123,7 +123,6 @@ class CardiacPacemaker:
         self.rate_bpm = new_rate
         self.output_ma = new_output
         if self.mode == "off":
-            self._smoothed_discomfort = 0.0
             self._competition_threshold = None
             self.status = PacingStatus(
                 mode="off",
@@ -131,6 +130,7 @@ class CardiacPacemaker:
                 rate_bpm=self.rate_bpm,
                 output_ma=self.output_ma,
                 threshold_ma=self.capture_threshold_ma(),
+                discomfort_stress=self._smoothed_discomfort,
             )
 
     def capture_threshold_ma(
@@ -150,6 +150,17 @@ class CardiacPacemaker:
             base = EPICARDIAL_BASE_THRESHOLD_MA
         else:
             base = TRANSCUTANEOUS_BASE_THRESHOLD_MA + 1.2 * max(0.0, self.bmi - 25.0)
+        if (
+            ischemia <= 0.0
+            and hypoxia <= 0.0
+            and energy_failure <= 0.0
+            and hyperkalemia_block <= 0.0
+            and sodium_block <= 0.0
+            and magnesium_block <= 0.0
+            and temp_c >= 34.0
+            and -2.0 <= base_excess <= 2.0
+        ):
+            return base
         # Hughes 1975 (canine): metabolic acidosis and alkalosis (BE +-15 mEq/L) both elevate
         # ventricular capture threshold symmetrically (~+56% voltage); scaled conservatively
         # so metabolic acidemia does not double-count concurrent hyperkalemia_block.
@@ -211,14 +222,31 @@ class CardiacPacemaker:
         )
         if self.mode == "off":
             self._silent_latched = False
-            self._smoothed_discomfort = 0.0
             self._competition_threshold = None
+            if dt is None:
+                self._smoothed_discomfort = 0.0
+            elif math.isfinite(dt) and dt > 0.0 and self._smoothed_discomfort > 0.0:
+                self._smoothed_discomfort *= math.exp(-dt / 35.0)
+                if self._smoothed_discomfort < 1e-6:
+                    self._smoothed_discomfort = 0.0
+            discomfort = self._smoothed_discomfort
+            st = self.status
+            if (
+                st.mode == "off"
+                and st.route == self.route
+                and st.rate_bpm == self.rate_bpm
+                and st.output_ma == self.output_ma
+                and st.threshold_ma == threshold
+                and st.discomfort_stress == discomfort
+            ):
+                return st
             self.status = PacingStatus(
                 mode="off",
                 route=self.route,
                 rate_bpm=self.rate_bpm,
                 output_ma=self.output_ma,
                 threshold_ma=threshold,
+                discomfort_stress=discomfort,
             )
             return self.status
 
@@ -245,7 +273,7 @@ class CardiacPacemaker:
         if self.status.captured:
             inhibit_margin = 2.0 + 3.0 * discomfort_blend
         else:
-            inhibit_margin = -1e-6 - 3.0 * discomfort_blend
+            inhibit_margin = -1e-6
         inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 
@@ -285,6 +313,8 @@ class CardiacPacemaker:
             and intrinsic_rhythm not in (RhythmType.ASYSTOLE, RhythmType.VFIB)
             and not doo_overdrive
         )
+        if not async_competition:
+            self._competition_threshold = None
 
         # Greenberg 1979: losing atrial kick in VVI/VOO (or AFib) drops SV ~24% at normal
         # PCWP (<20 mmHg) and ~10% at high PCWP (>=20 mmHg); AAI and DDD/DOO preserve AV synchrony.

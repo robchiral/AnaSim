@@ -28,6 +28,8 @@ class CrystalloidKinetics:
     dextrose_fraction: float = 0.0
 
     def infuse(self, volume_ml: float, saline: bool, *, dextrose: bool = False) -> None:
+        if not math.isfinite(volume_ml) or volume_ml <= 0.0:
+            return
         total = self.central_ml + self.interstitial_ml + volume_ml
         if total > 0.0:
             self.saline_fraction += (float(saline) - self.saline_fraction) * volume_ml / total
@@ -47,10 +49,14 @@ class CrystalloidKinetics:
         # During low-flow/arrest states with elevated venous filling pressure (MCFP),
         # venous/capillary hydrostatic filtration continues to extravasate crystalloid.
         flow_scale = clamp01(circulation)
-        eff_map = clamp(map_mmHg, 0.0, _HAHN_MAP_MAX_MMHG)
+        eff_map = clamp(map_mmHg, 0.0, _HAHN_MAP_MAX_MMHG) if math.isfinite(map_mmHg) else 0.0
+        safe_mcfp = clamp(mcfp_mmHg, 0.0, 100.0) if math.isfinite(mcfp_mmHg) else 0.0
+        safe_age = clamp(age, 1.0, 120.0) if math.isfinite(age) else 40.0
+        safe_elim = clamp(elimination_scale, 0.0, 20.0) if math.isfinite(elimination_scale) else 1.0
+        safe_avail = clamp(available_ml, 0.0, 1e6) if math.isfinite(available_ml) else 0.0
         k12_venous = (
-            0.018 * clamp01((mcfp_mmHg - 8.0) / 10.0) * clamp01((60.0 - eff_map) / 40.0)
-            if mcfp_mmHg > 8.0 and eff_map < 60.0
+            0.018 * clamp01((safe_mcfp - 8.0) / 10.0) * clamp01((60.0 - eff_map) / 40.0)
+            if safe_mcfp > 8.0 and eff_map < 60.0
             else 0.0
         )
         # Dextrose free-water ICF shift is handled thermodynamically by FluidBalance
@@ -61,12 +67,12 @@ class CrystalloidKinetics:
         k21 = 0.0506 * flow_scale
         kb = 0.0052 * flow_scale
         raw_k10 = (
-            0.0065 * (eff_map / 81.3)**5.2 * (age / 40.0)**-1.5 * elimination_scale * flow_scale
+            0.0065 * (eff_map / 81.3)**5.2 * (safe_age / 40.0)**-1.5 * safe_elim * flow_scale
             * (1.0 - (1.0 - SALINE_ELIMINATION) * self.saline_fraction)
             * (1.0 + 0.55 * dex)
         ) if urinary_elimination else 0.0
         k10 = min(raw_k10, _MAX_CRYSTALLOID_K10_PER_MIN)
-        central = min(self.central_ml, max(0.0, available_ml))
+        central = min(self.central_ml, safe_avail)
         # Preserve the minimum blood volume and remaining red cells.
         protected = self.central_ml - central
         peripheral = self.interstitial_ml

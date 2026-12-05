@@ -28,16 +28,18 @@ class HemodynamicConfig:
     age_vagal_baroreflex: float = -0.026  # ln gain per year
 
     # Fast baroreflex gains around a slowly resetting MAP set point. Propofol
-    # depresses both limbs 65-73% (Sato 2005; Ebert and Muzi 1994 found mainly the
-    # tachycardic limb) and sevoflurane depresses cardiovagal gain (Umehara
-    # 2006); one shared depression applies to both. When muscarinic block or a
-    # fixed rhythm prevents sinus slowing, arterial sympathoinhibition lowers
-    # endogenous resistance up to baro_vasc_max (Weissler 1957; Tweed 1972).
+    # depresses pressor bradycardia 65-73% (Sato 2005) and depresses the
+    # hypotensive tachycardic limb even more strongly (Ebert and Muzi 1994),
+    # while sevoflurane depresses cardiovagal gain (Umehara 2006). When
+    # muscarinic block or a fixed rhythm prevents sinus slowing, arterial
+    # sympathoinhibition lowers endogenous resistance up to baro_vasc_max
+    # (Weissler 1957; Tweed 1972).
     baro_gain_brady: float = 0.8
     baro_gain_tachy: float = 0.5
     baro_gain_vasc: float = 0.05  # Fractional TPR withdrawal per mmHg
     baro_vasc_max: float = 0.38
     baro_anesthetic_depression: float = 0.7
+    baro_tachy_anesthetic_depression: float = 0.80
     # Opioids also suppress reflex tachycardia, but not reflex slowing: HR fell
     # 20% as SAP fell 30% after propofol-remifentanil induction (Sjøen 2024).
     # Remifentanil-equivalent effect-site concentration (ng/mL) giving full
@@ -84,83 +86,106 @@ class HemodynamicConfig:
     # below Su's -0.778 (Fregolent 2025), so induction without opioid lowers
     # pressure less than with it (Billard 1994).
     ec50_prop_tpr: float = 3.21
-    emax_prop_tpr: float = -0.5
+    emax_prop_tpr: float = -0.50
     gamma_prop: float = 1.83
-    ec50_prop_sv: float = 0.44
+    ec50_prop_sv: float = 0.56
     emax_prop_sv_typ: float = -0.15
     # Kazama 1999 found similar propofol SBP sensitivity from 20 to 69 years
     # after equilibration; Su's 0.033 overstates the older SV effect.
     age_emax_sv: float = 0.015
     ec50_remi_tpr: float = 4.59
-    # Garraza-Obaldia 2024 found minimal direct remifentanil effect on MAP;
-    # modeled here as mild direct vasodilation.
-    emax_remi_tpr: float = -0.12
+    # Garraza-Obaldia 2024 and Sjøen 2024 found modest direct opioid vasodilation
+    # without paradoxical SVR elevation when combined with propofol.
+    emax_remi_tpr: float = -0.10
     # Propofol pressure equilibration half-times (min) by age-group midpoint.
     # Young volunteers took 10-13 min (Jeleazcov 2015), longer than Kazama 1999's
     # estimates below 60; these values fit inductions without opioid (Ebert 1992
     # and 1995; Billard 1994) and Kazama's 60-69 group. At 70-85, Kazama's
     # patients equilibrated 1.8 times as slowly as at 20-39 and fell further (SBP
     # IC50 2.09 vs 3.96-4.61 mcg/mL); the potency multiplier is fitted to VitalDB
-    # TIVA patients over 70 and Oh 2025. Opioids equilibrate at remifentanil's
-    # rate and level off above the saturation concentration, since Sjøen 2024
-    # found equal falls in SAP and HR at peak Ce of 2, 4, and 8 ng/mL.
-    prop_cv_half_time_by_age: tuple[tuple[float, float], ...] = ((30.0, 11.0), (50.0, 10.5), (65.0, 9.5), (77.5, 19.8))
-    prop_cv_potency_by_age: tuple[tuple[float, float], ...] = ((65.0, 1.0), (77.5, 1.35))
+    # TIVA patients over 70 and Oh 2025. Propofol central autonomic/baroreflex
+    # suppression equilibrates faster (calibrated 2.8 min half-time, faster than
+    # arterial pressure equilibration) and depresses sympathetic outflow sharply
+    # by 1-2 mcg/mL (Ebert 2005; Win 2005; Sato 2005).
+    # Opioids equilibrate at remifentanil's rate and level off above the saturation
+    # concentration, since Sjøen 2024 and Billard 1994 found equal falls at
+    # 2-8 ng/mL remifentanil and 2-4 mcg/kg fentanyl.
+    prop_cv_half_time_by_age: tuple[tuple[float, float], ...] = ((30.0, 11.0), (50.0, 10.5), (65.0, 10.5), (77.5, 19.8))
+    prop_cv_potency_by_age: tuple[tuple[float, float], ...] = ((65.0, 1.0), (77.5, 1.44))
+    prop_autonomic_half_time: float = 2.8
+    prop_tachy_c50: float = 1.55  # mcg/mL cardiac baroreflex (Sato 2005: ~25% at 1.3, 65-73% at 5.0; Ebert and Muzi 1994: 42% at ~2.6, 63% at ~4.4)
+    prop_tachy_gamma: float = 2.15
+    prop_symp_c50: float = 0.55  # mcg/mL sympathetic MSNA / CO2 chemoreflex (Ebert 2005: -65% at ~1, -92% at ~2)
+    prop_symp_gamma: float = 2.0
     opioid_cv_half_time: float = 1.5
-    # Remifentanil's antimuscarinic-reversible vagal bradycardia (Poterman 2017),
-    # not applied to fentanyl here. Share of HR at saturation, which Sjøen 2024's
-    # equal falls at 2-8 ng/mL place below clinical doses. 4% matches VitalDB TIVA
-    # inductions; younger trial patients fell further (Sjøen 2023, 2024; Poterman 2017).
-    remi_vagal_hr: float = 0.04
-    remi_vagal_c50: float = 0.5  # ng/mL
+    # Antimuscarinic-reversible central vagal/sympatholytic bradycardia: stronger
+    # for remifentanil than equianalgesic fentanyl (Komatsu 2007; Vettorello 2008;
+    # Billard 1994; Kazama 1997; Stanley and Webster 1978; Poterman 2017; Sjøen 2024).
+    remi_vagal_hr: float = 0.075
+    remi_vagal_c50: float = 2.0  # ng/mL remifentanil-equivalent
+    slow_opioid_vagal_share: float = 0.45
     opioid_cv_saturation: float = 2.5  # ng/mL remifentanil equivalent
     gamma_remi_tpr: float = 1.0
     # Direct opioid effects without propofol: no stroke-volume rise and
-    # modest central vagal bradycardia across awake/balanced/etomidate states.
-    sl_remi_hr: float = -0.017
+    # modest non-saturating HR component alongside central vagal bradycardia.
+    sl_remi_hr: float = -0.015
     sl_remi_sv: float = 0.0
-    # Opioid interactions on resistance, HR, and stroke volume. Fitted so routine
-    # propofol-remifentanil induction tracks VitalDB recordings, with research
-    # inductions at higher doses (Sjøen 2023 and 2024, Poterman 2017, Sawano 2013)
-    # within 2 SD of their reported falls.
-    int_tpr: float = 0.65
-    int_hr: float = -0.066
-    ec50_int_hr: float = 0.65
-    int_sv: float = -0.068
+    # Opioid interactions on resistance, HR, and stroke volume. Sjøen 2024 showed
+    # adding remifentanil (2-8 ng/mL) to propofol does not raise SVR; shared
+    # sympatholysis ceiling (int_tpr = 0.52) preserves post-ROSC vasomotor tone while
+    # keeping induction SVR monotonically flat-to-lower across remifentanil doses.
+    int_tpr: float = 0.52
+    int_hr: float = -0.088
+    ec50_int_hr: float = 2.0
+    int_sv: float = -0.062
     # Su shares the direct SV EC50 (0.44); a higher EC50 makes the stroke-volume
     # interaction grow with propofol dose, as the higher-dose trials fall further.
     ec50_int_sv: float = 4.0
 
-    # Calibrated with Li PK in the Su circulation to de Keijzer 2026 infusion,
-    # Joachim 2024 bolus, and Poterman 2015 / Sjøen 2026 comparisons, with venous
-    # recruitment from Persichini 2012, Hamzaoui 2010, and Carelli 2026.
-    nore_c50: float = 25.0  # Beta-1 C50 (ng/mL)
-    nore_c50_alpha: float = 15.5  # Higher alpha-1 arterial affinity than beta-1
-    nore_emax_svr: float = 1.40
-    nore_emax_hr: float = 22.0
-    nore_emax_sv: float = 0.95
-    nore_anesthetic_alpha_gain: float = 0.45
-    nore_anesthetic_sv_gain: float = 2.0
-    nore_venous_recruitment_fraction: float = 0.65
-    nore_venous_potency_ratio: float = 0.50
+    # Calibrated with Li 2024 PK in the Su circulation to de Keijzer 2026
+    # infusion, Joachim 2024 and Kindermans 2023 boluses, Poterman 2015 /
+    # Vallée 2017 / Maas 2013 / Sjøen 2026 comparisons, and VitalDB infusions,
+    # with venous recruitment from Persichini 2012, Hamzaoui 2010, and Carelli
+    # 2026. Steep alpha-1 Hill slope follows Joachim 2024 (gamma ~1.46).
+    nore_c50: float = 24.0  # Beta-1 C50 (ng/mL)
+    nore_c50_alpha: float = 6.2  # Higher alpha-1 arterial affinity than beta-1
+    nore_gamma_alpha: float = 1.40
+    nore_emax_svr: float = 0.88
+    nore_emax_hr: float = 36.0
+    nore_emax_sv: float = 1.00
+    nore_anesthetic_alpha_gain: float = 0.55
+    nore_anesthetic_sv_gain: float = 2.15
+    nore_venous_recruitment_fraction: float = 0.70
+    nore_venous_potency_ratio: float = 0.45
+    # Preload-reserve window on unrecruited MCFP / base MCFP separating
+    # preload-dependent (de Keijzer 2026, Maas 2013 A) from fluid-replete
+    # (Poterman 2015, Vallée 2017, Kindermans 2023, Maas 2013 B) responses.
+    nore_preload_reserve_hi: float = 0.80
+    nore_preload_reserve_span: float = 0.20
+    # Afterload SV opposition in non-HF hearts when preload reserve is exhausted
+    # (Poterman 2015, Vallée 2017, Kindermans 2023), attenuated awake by intact
+    # homeometric reserve, plus moderate alpha-1 arterial stiffening (Vallée 2017).
+    nore_afterload_gain: float = 0.45
+    nore_awake_afterload_share: float = 0.05
+    nore_pulse_stiffening_gain: float = 0.48
 
-    # Sevoflurane, fitted to routine VitalDB bolus inductions: MAP a median 27%
-    # below baseline before incision at end-tidal 1.6% and 19% during surgery,
-    # regardless of opioid, with HR about 10 bpm lower. Ebert 1995's rested
-    # volunteers fell further (MAP -24, -29, and -40% at 1, 2, and 3%; HR
-    # unchanged) and bound the model within 2 SD; their gradual fall over 10
-    # minutes of mask sevoflurane after propofol (Fig. 1) sets the 14-min
-    # half-time. Most of the fall comes from stroke volume: in unstimulated
-    # volunteers on controlled ventilation, cardiac index fell 29% at 1 and 1.5
-    # MAC while SVR fell 3% and 15% (non-significant until 2 MAC; Malan 1995).
-    ke0_sevo: float = 0.05
-    sevo_emax_tpr: float = -0.4
-    sevo_ec50_tpr: float = 1.12
-    sevo_gamma_tpr: float = 2.5
-    sevo_emax_sv: float = -0.5
-    sevo_ec50_sv: float = 0.6
-    sevo_emax_hr: float = -0.10
+    # Sevoflurane hemodynamic partition calibrated to volunteer studies (Malan 1995;
+    # Ebert 1995; Thwaites 1997; Kirkbride 2001), head-to-head sevoflurane vs
+    # propofol RCTs (Xu 2014; Beck 2001; van Limmen 2020), chronic hypertension
+    # parity (Rooke 1996), and VitalDB CO/Sevo replays: stronger arteriolar
+    # vasodilation and better SV/CO preservation than propofol, mild direct HR
+    # slowing, and sub-additive central sympatholysis overlap during
+    # propofol-to-sevoflurane induction handoff.
+    ke0_sevo: float = 0.061
+    sevo_emax_tpr: float = -0.56
+    sevo_ec50_tpr: float = 0.95
+    sevo_gamma_tpr: float = 2.10
+    sevo_emax_sv: float = -0.45
+    sevo_ec50_sv: float = 0.62
+    sevo_emax_hr: float = -0.115
     sevo_ec50_hr: float = 0.5
+    prop_sevo_overlap_p: float = 1.65
+    sevo_opioid_tpr_overlap: float = 0.35
 
     # Blood volume, preload, and fluid balance.
     unstressed_volume_fraction: float = 0.70
@@ -189,6 +214,41 @@ class HemodynamicConfig:
     propofol_sympathetic_pooling: float = 0.3
     propofol_sympathetic_half_time: float = 5.0
     propofol_sympathetic_cp: float = 3.0  # Plasma mcg/mL for full depth
+    # Scales on midazolam's three cardiovascular routes (venous pooling added to propofol's,
+    # resting sympathetic depression, and arterial vascular sympatholysis).
+    midazolam_venous_scale: float = 1.0
+    midazolam_symp_scale: float = 1.0
+    midazolam_vascular_scale: float = 1.0
+    # Midazolam cardiovascular PD: flat at low premedication (10-80 ng/mL, Frölich 2011),
+    # saturating by 250-600 ng/mL (Sunzel 1988; Lebowitz 1982; Marty 1986a,b). Arterial
+    # sympatholysis overlaps with propofol/sevoflurane; opioid-potentiated collapse
+    # emerges at high cardiac-anesthesia opioid concentrations (Heikkilä 1984; Samuelson 1981).
+    midazolam_cv_c50: float = 115.0  # ng/mL
+    midazolam_cv_gamma: float = 1.5
+    midazolam_symp_tpr: float = 0.20
+    midazolam_direct_tpr: float = 0.02
+    midazolam_venous_gain: float = 0.55
+    midazolam_high_opioid_c50: float = 14.0  # ng/mL remifentanil equivalent
+    midazolam_high_opioid_tpr: float = 0.14
+    midazolam_high_opioid_pooling: float = 0.45
+    midazolam_baro_brady_depth: float = 0.60
+    midazolam_baro_tachy_depth: float = 0.45
+    # Etomidate cardiovascular PD: preserves baroreflex (Ebert 1992) and minimal
+    # fall alone at 0.3 mg/kg (Gooding and Corssen 1977), with rapid direct arterial
+    # relaxation on hypothermic CPB (Boer 1991) and slower-equilibrating MAP lag
+    # (Kaneda 2011 Fig. 5, 6-7 min nadir) plus age- and opioid-dependent vasodilation
+    # and CO reduction (Lindeburg 1982; Larsen 1988; Stockham 1988; Weiss-Bloom and
+    # Reich 1992; Möller Petrun and Kamenik 2013; Hannam 2019).
+    etomidate_cv_half_time: float = 3.5  # min (slower than EEG t1/2 1.6 min; Kaneda 2011)
+    etomidate_cv_c50: float = 0.40  # mcg/mL whole blood
+    etomidate_cv_gamma: float = 1.6
+    etomidate_direct_tpr: float = 0.045
+    etomidate_opioid_c50: float = 2.8  # ng/mL remifentanil equivalent
+    etomidate_opioid_tpr: float = 0.14
+    etomidate_opioid_venous: float = 0.30
+    etomidate_opioid_sv_equiv: float = 2.2  # propofol-equivalent Ce weight for opioid SV interaction
+    etomidate_high_dose_sv: float = 0.14
+    etomidate_age_sensitivity: float = 0.020  # fractional sensitivity gain per year above 45
     # Propofol's resistance effect and venous pooling scale with pre-induction
     # MAP around the reference (fractional gain per mmHg), since higher pressure
     # reflects more sympathetic tone. The maximum MAP fall rose 0.44 points per
@@ -204,7 +264,7 @@ class HemodynamicConfig:
     uop_ml_kg_hr: float = 0.5
     # Hahn 2017 kinetics scaled to Reid 2003's 6 h urine after 2 L of Hartmann's;
     # gives ~8% 150-min intraoperative excretion (Ewaldsson and Hahn 2005: 7-11%).
-    crystalloid_renal_scale: float = 0.28
+    crystalloid_renal_scale: float = 0.29
     colloid_retention_fraction: float = 0.80
     blood_retention_fraction: float = 1.0
     donor_mchc_g_dl: float = 100.0 / 3.0  # Normal donor red cells; Hb = Hct / 0.03.
@@ -244,12 +304,37 @@ class HemodynamicConfig:
     pvr_flow_exponent: float = 0.7  # RV output sensitivity to PVR
     pvr_max_factor: float = 3.0
 
-    # Chemoreflex set points (mmHg) and gains.
+    # Chemoreflex set points (mmHg) and gains (Cullen and Eger 1974; Ebert and
+    # Muzi 1994). Awake hypercapnia activates sympathoadrenal drive (HR, SV,
+    # alpha constriction, and beta-2 skeletal-muscle dilation) alongside direct
+    # arteriolar CO2 dilation (net MAP +9-10%, CO +32-39%, TPR -14 to -17% per
+    # +10 mmHg PaCO2). Extending halothane 0.8% (36% of conscious sympathetic CO
+    # response; isoflurane 1.2-1.8% kept 79-51% in Cullen and Eger 1974 Table 3)
+    # to sevoflurane preserves ~35% of CO2 sympathetic drive at 1 MAC, whereas
+    # deep propofol (200 mcg/kg/min, ~4.4 mcg/mL estimated) suppresses it further
+    # so sustained hypercarbia (EtCO2 50-55 mmHg) lowers MAP an extra 6 +/- 2 mmHg
+    # (Ebert and Muzi 1994).
     paco2_set: float = 40.0
     pao2_set: float = 85.0
-    g_hr_co2: float = 15.0
+    g_hr_co2: float = 42.0  # Max awake hypercapnic HR drive (bpm)
     g_hr_o2: float = 15.0
-    k_tpr_co2: float = 0.3
+    k_tpr_co2: float = 0.34  # Max direct peripheral CO2 vasodilation load
+    k_tpr_co2_symp: float = 0.10  # Max awake chemoreflex alpha vasoconstriction
+    k_tpr_co2_beta2: float = 0.22  # Max awake sympathoadrenal beta-2/metabolic dilation
+    k_sv_co2: float = 0.27  # Max awake sympathetic CO2 inotropy gain
+    paco2_symp_c50: float = 10.0  # mmHg PaCO2 above setpoint
+    paco2_symp_gamma: float = 2.5
+    paco2_beta2_c50: float = 10.5  # mmHg PaCO2 above setpoint for awake beta-2 CO2 dilation
+    paco2_beta2_gamma: float = 3.0
+    paco2_vaso_c50: float = 14.5  # mmHg PaCO2 above setpoint (EtCO2 50-55 -> PaCO2 ~56-58)
+    paco2_vaso_gamma: float = 3.2
+    co2_tpr_tau_s: float = 240.0  # Interstitial/vascular smooth muscle pH equilibration onset (s)
+    co2_tpr_tau_off_s: float = 30.0  # Faster arteriolar washout when alveolar ventilation resumes (s)
+    co2_sevo_depression: float = 0.65  # 1 MAC sevoflurane keeps 35% CO2 sympathetic drive (from halothane in Cullen and Eger 1974 Table 3)
+    co2_prop_max_depression: float = 0.99  # Calibrated to hypercarbic MAP drop and flat HR under propofol (Ebert and Muzi 1994; Ebert 2005)
+    co2_opioid_depression: float = 0.60  # Partial opioid chemoreflex blunting
+    co2_etom_depression: float = 0.85  # Unconscious etomidate blunts central hypercapnic drive
+    chemo_co2_anesthetic_depression: float = 0.98
 
     # Sepsis at full severity.
     # Inflammatory chronotropy follows severity directly, outside the slow
@@ -277,7 +362,7 @@ class HemodynamicConfig:
     # Epinephrine: exogenous arterial concentrations in ng/mL. Responses and
     # delays are calibrated to Freyschuss 1986, Stratton 1985, Ensinger 1992a, 1992b,
     # Marker 1998, and Leenen 2005 infusions, Guinard 1995 awake boluses,
-    # and Takahashi 2002 anesthetized boluses (tests/test_catecholamines.py).
+    # and Takahashi 2002a anesthetized boluses (tests/test_catecholamines.py).
     epi_pulse_gain: float = 0.6
     # Venous recruitment uses a separate calibrated potency ratio.
     epi_venous_potency_ratio: float = 0.34
@@ -307,16 +392,30 @@ class HemodynamicConfig:
     # Volatiles also blunt direct chronotropy; propofol does not.
     epi_volatile_hr_depression: float = 0.4
 
-    # Phenylephrine fitted to 100-200 mcg boluses under propofol-remifentanil
-    # (MAP +29.5 mmHg, HR -17 bpm; Meng 2011), with septic pressor resistance
-    # from Bellissant and Annane 2000.
-    phenyl_c50: float = 4.0
-    phenyl_gamma: float = 1.5
-    phenyl_emax_svr: float = 1.2
-    # Recruitment and saturating afterload calibrated to Rebet 2016, Meng 2011,
-    # Kalmar 2018, and Poterman 2015 under propofol-remifentanil.
-    phenyl_venous_recruitment_fraction: float = 0.6  # Share of baseline stressed volume
-    phenyl_afterload_gain: float = 0.48  # Saturating acute SV loss per relative arterial resistance gain
+    # Phenylephrine calibrated across awake graded infusions (Martinsson 1986),
+    # anesthetized infusions (Ko 2020, Poterman 2015, Højlund 2024, VitalDB),
+    # and boluses (Meng 2011, Rebet 2016, Vallée 2017, Kalmar 2018, Sjøen 2026),
+    # with septic pressor resistance from Bellissant and Annane 2000. General
+    # anesthesia removes competing baroreflex sympathetic withdrawal (Martinsson
+    # 1986), increasing apparent arterial alpha-1 gain.
+    phenyl_c50: float = 34.5
+    phenyl_gamma: float = 1.34
+    phenyl_emax_svr: float = 1.92
+    phenyl_anesthetic_alpha_gain: float = 0.45
+    phenyl_anesthetic_c50_shift: float = 0.65
+    # Venous recruitment acts at lower concentrations than arterial resistance
+    # and equilibrates/relaxes more slowly as splanchnic capacitance mobilizes
+    # and refills (Rebet 2016; Kalmar 2018; Højlund 2024); arterial afterload
+    # opposition and alpha-1 compliance loss (Vallée 2017; Martinsson 1986)
+    # widen pulse pressure.
+    phenyl_venous_recruitment_fraction: float = 0.78  # Share of baseline stressed volume
+    phenyl_venous_potency_ratio: float = 0.34
+    phenyl_tau_art_off_s: float = 200.0
+    phenyl_tau_ven_on_s: float = 55.0
+    phenyl_tau_ven_off_s: float = 600.0
+    phenyl_afterload_gain: float = 0.65  # Saturating acute SV loss per relative arterial resistance gain
+    phenyl_awake_afterload_share: float = 0.30
+    phenyl_pulse_stiffening_gain: float = 0.82
 
     # Vasopressin (mU/L), from 0.01-0.07 U/min dosing and label PK.
     vaso_c50: float = 18.0
@@ -350,7 +449,7 @@ class HemodynamicConfig:
     # overcome the block. Milrinone and vasopressin act on other receptors.
     # Occupancy (1 - 1 / dose ratio) reduces resting sympathetic tone and the
     # reflex, hemorrhage, and stimulation responses.
-    # Esmolol (mcg/mL): central-compartment competitive beta-1 potency paired
+    # Esmolol (mcg/mL): effect-site competitive beta-1 potency paired
     # with de Bruijn 1987 Vc/t1/2_alpha and Flaherty 1989 CL/t1/2_beta (Wiest
     # 1995 Table I), preserving 90% 5-min onset, 18-30 min offset (Wiest and Haney 2012),
     # AFib rate/CO control, and competitive epinephrine attenuation while raising
@@ -381,7 +480,7 @@ class HemodynamicConfig:
     # bradycardia, and raises the sinus bradycardia rate.
     glyco_c50: float = 2.5
     glyco_gamma: float = 2.0
-    glyco_hr_c50: float = 18.0
+    glyco_hr_c50: float = 21.5
     glyco_hr_gamma: float = 1.45
     glyco_emax_hr: float = 29.0
     glyco_brady_relief: float = 30.0  # bpm added to the 50 bpm sinus bradycardia rate

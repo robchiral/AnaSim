@@ -72,6 +72,75 @@ class CerebralModel:
         self.hypoglycemic_dysfunction = 0.0
         self.last_cbf_ratio = 1.0
 
+    def seed_steady_state(
+        self,
+        map_mmhg: float,
+        hb: float,
+        saturation: float,
+        pa_co2: float,
+        ph: float,
+        *,
+        venous_pressure: float = 10.0,
+        temp_c: float = 37.0,
+        anesthetic_depth: float = 0.0,
+        volatile_luxury: float = 0.0,
+        glucose_mg_dl: float = 90.0,
+    ) -> None:
+        """Seed baseline CBF ratio and adapted CSF PaCO2 without advancing anoxic timers."""
+        pa_co2 = clamp(pa_co2, 15.0, 200.0) if math.isfinite(pa_co2) else self.csf_paco2
+        map_mmhg = float(map_mmhg) if math.isfinite(map_mmhg) else self.baseline_map
+        venous_pressure = float(venous_pressure) if math.isfinite(venous_pressure) else 10.0
+        hb = max(0.0, float(hb)) if math.isfinite(hb) else self.baseline_hb
+        saturation = max(0.0, float(saturation)) if math.isfinite(saturation) else 98.0
+        ph = float(ph) if math.isfinite(ph) else 7.4
+        temp_c = float(temp_c) if math.isfinite(temp_c) else 37.0
+        glucose_mg_dl = float(glucose_mg_dl) if math.isfinite(glucose_mg_dl) else 90.0
+
+        self.csf_paco2 = pa_co2
+        outflow_pressure = max(10.0, venous_pressure)
+        cpp = map_mmhg - outflow_pressure
+        pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
+        oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
+        temp_q10 = 2.3 ** ((clamp(temp_c, 15.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+        cmro2 = max(0.15, max(0.15, temp_q10) * (1.0 - 0.35 * clamp01(anesthetic_depth)))
+        resting_cbf = min(2.0, cmro2 * (1.0 + 0.18 * clamp01(volatile_luxury)))
+        hypoxic_cbf = min(2.0, resting_cbf * min(1.5, 1.0 + 1.5 * max(0.0, 1.0 - oxygen)))
+        base_cbf = max(resting_cbf, hypoxic_cbf)
+        cbf = min(2.0, base_cbf)
+        cbf_actual = pressure * cbf
+        if temp_c < 36.0:
+            hypo_blend = clamp01((36.0 - temp_c) / 6.0)
+            pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
+            luxury_drive = hypo_blend * pco2_excess
+            if luxury_drive > 0.0:
+                dilated_cbf = cbf * (1.0 + 1.15 * luxury_drive)
+                passive_pressure = clamp(cpp / 65.0, 0.0, 1.5)
+                eff_pressure = pressure + luxury_drive * (passive_pressure - pressure)
+                cbf_actual = max(cbf_actual, eff_pressure * dilated_cbf)
+        self.last_cbf_ratio = cbf_actual
+
+        if temp_c < 37.0:
+            narcosis_paco2 = pa_co2 * temperature_pco2_scale(temp_c)
+            narcosis_ph = ph + 0.0147 * (37.0 - temp_c)
+        else:
+            narcosis_paco2 = pa_co2
+            narcosis_ph = ph
+        if narcosis_paco2 > 60.0:
+            hypercapnia = clamp01((narcosis_paco2 - 60.0) / 40.0)
+            acidemia = clamp01((7.3 - narcosis_ph) / 0.2)
+            self.co2_narcosis = max(clamp01((narcosis_paco2 - 100.0) / 40.0), hypercapnia * acidemia)
+        else:
+            self.co2_narcosis = 0.0
+        if narcosis_paco2 > 90.0:
+            medullary_co2 = max(
+                clamp01((narcosis_paco2 - 110.0) / 35.0),
+                clamp01((narcosis_paco2 - 90.0) / 40.0) * clamp01((7.22 - narcosis_ph) / 0.14),
+            )
+            self.co2_respiratory_depression = 0.95 * medullary_co2 * medullary_co2
+        else:
+            self.co2_respiratory_depression = 0.0
+        self.hypoglycemic_dysfunction = clamp01((42.0 - glucose_mg_dl) / 22.0) if glucose_mg_dl < 42.0 else 0.0
+
     def step(
         self,
         dt: float,
@@ -91,16 +160,36 @@ class CerebralModel:
     ) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
             return
+        if not math.isfinite(pa_co2):
+            pa_co2 = self.csf_paco2
+        if not math.isfinite(map_mmhg):
+            map_mmhg = 0.0
+        if not math.isfinite(venous_pressure):
+            venous_pressure = 10.0
+        if not math.isfinite(hb):
+            hb = 0.0
+        if not math.isfinite(saturation):
+            saturation = 0.0
+        if not math.isfinite(ph):
+            ph = 7.4
+        if not math.isfinite(temp_c):
+            temp_c = 37.0
+        if not math.isfinite(glucose_mg_dl):
+            glucose_mg_dl = 90.0
         # Normal supply is maintained above CPP 40 mmHg (MAP 50 at ICP 10 mmHg),
         # shifted rightward in chronic hypertension. Elevated venous outflow
         # pressure reduces CPP without adding phantom gain.
-        target_csf = max(15.0, pa_co2)
+        target_csf = clamp(pa_co2, 15.0, 200.0)
         if target_csf != self.csf_paco2:
             self.csf_paco2 += (target_csf - self.csf_paco2) * -math.expm1(-dt / self.CSF_ADAPTATION_TAU_S)
         outflow_pressure = max(10.0, venous_pressure)
         cpp = map_mmhg - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
-        cpr_cap = clamp(flow_ceiling, 0.0, 2.0) if flow_ceiling is not None else None
+        cpr_cap = (
+            clamp(flow_ceiling, 0.0, 2.0)
+            if (flow_ceiling is not None and math.isfinite(flow_ceiling))
+            else None
+        )
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
         # CMRO2 scales with temperature Q10 = 2.3 down to deep hypothermic circulatory arrest
         # at 15 °C (McCullough 1999: human cerebral Q10 2.3, 95% CI 2.08-2.53; ~16% CMRO2
@@ -155,63 +244,79 @@ class CerebralModel:
 
         supply_ratio = min(1.0, supply / cmro2) if supply > 0.0 else 0.0
         o2_tau = self.TISSUE_OXYGEN_TAU_S / max(0.16, temp_q10)
-        o2_alpha = -math.expm1(-dt / o2_tau)
-        if supply_ratio != self.tissue_oxygen:
-            self.tissue_oxygen += (supply_ratio - self.tissue_oxygen) * o2_alpha
         # During passive CPR, hypothermia/anesthesia reduce CMRO2 and protect against
         # anoxic injury without restoring cortical wakefulness or spontaneous tidal breathing.
         # Lag the electrical ceiling with the same tissue O2 store tau so immediate CPR never
         # collapses cortical function, LOC, or BIS faster than untreated zero-flow arrest.
         elec_target = min(supply_ratio, cpr_cap * oxygen) if cpr_cap is not None else supply_ratio
-        if elec_target != self._electrical_oxygen:
-            self._electrical_oxygen += (elec_target - self._electrical_oxygen) * o2_alpha
-        electrical_o2 = min(self.tissue_oxygen, self._electrical_oxygen)
-        target = clamp01((0.6 - electrical_o2) / 0.25)
-        if self.tissue_oxygen < 0.42:
-            severe_anoxia = clamp01(2.0 - self.tissue_oxygen / 0.10)
-            # Prolonged low-flow CPR (20-42% supply) slowly accumulates penumbral injury
-            # while still permitting short resuscitation without permanent deficit.
-            penumbra_anoxia = 0.18 * (clamp01((0.42 - self.tissue_oxygen) / 0.22) ** 1.5)
-            anoxic_inc = dt * ischemic_rate * max(severe_anoxia, penumbra_anoxia)
-            self.anoxic_s += anoxic_inc
-            self.ischemic_stunning_s = min(
-                self.CORTICAL_INJURY_ONSET_S + self.DYSFUNCTION_STUNNING_SPAN_S,
-                self.ischemic_stunning_s + anoxic_inc,
-            )
-            # Beyond ~4 min of global anoxia (the electrical-to-circulatory boundary in
-            # Weisfeldt and Becker 2002), cortical impairment rises across 4-10 min
-            # (Astrup 1981; Hofmeijer 2015; Jørgensen and Malchow-Møller 1981) ahead of
-            # caudal brainstem failure, leaving partial recovery possible beyond 5 min
-            # (O'Keefe 2025).
-            cort_frac = clamp01((self.anoxic_s - self.CORTICAL_INJURY_ONSET_S) / self.CORTICAL_INJURY_SPAN_S)
-            self.cortical_injury = max(
-                self.cortical_injury,
-                1.0 - (1.0 - cort_frac) ** self.CORTICAL_INJURY_CURVE,
-            )
-            self.brainstem_injury = max(
-                self.brainstem_injury,
-                clamp01((self.anoxic_s - self.BRAINSTEM_INJURY_ONSET_S) / self.BRAINSTEM_INJURY_SPAN_S),
-            )
-        if target != self.dysfunction:
-            if target > self.dysfunction:
-                tau = 3.0
-            else:
-                stunning = clamp01(
-                    (self.ischemic_stunning_s - self.CORTICAL_INJURY_ONSET_S) / self.DYSFUNCTION_STUNNING_SPAN_S
+        n_sub = (
+            max(1, math.ceil(dt / 1.0))
+            if (
+                dt > 1.0
+                and (
+                    supply_ratio < 0.42
+                    or self.tissue_oxygen < 0.42
+                    or elec_target < 0.60
+                    or self._electrical_oxygen < 0.60
+                    or abs(supply_ratio - self.tissue_oxygen) > 0.05
                 )
-                tau = (
-                    self.DYSFUNCTION_RECOVERY_BASE_TAU_S
-                    + (self.DYSFUNCTION_RECOVERY_MAX_TAU_S - self.DYSFUNCTION_RECOVERY_BASE_TAU_S) * stunning
+            )
+            else 1
+        )
+        sub_dt = dt / n_sub
+        o2_alpha = -math.expm1(-sub_dt / o2_tau)
+        for _ in range(n_sub):
+            if supply_ratio != self.tissue_oxygen:
+                self.tissue_oxygen += (supply_ratio - self.tissue_oxygen) * o2_alpha
+            if elec_target != self._electrical_oxygen:
+                self._electrical_oxygen += (elec_target - self._electrical_oxygen) * o2_alpha
+            electrical_o2 = min(self.tissue_oxygen, self._electrical_oxygen)
+            target = clamp01((0.6 - electrical_o2) / 0.25)
+            if self.tissue_oxygen < 0.42:
+                severe_anoxia = clamp01(2.0 - self.tissue_oxygen / 0.10)
+                # Prolonged low-flow CPR (20-42% supply) slowly accumulates penumbral injury
+                # while still permitting short resuscitation without permanent deficit.
+                penumbra_anoxia = 0.18 * (clamp01((0.42 - self.tissue_oxygen) / 0.22) ** 1.5)
+                anoxic_inc = sub_dt * ischemic_rate * max(severe_anoxia, penumbra_anoxia)
+                self.anoxic_s += anoxic_inc
+                self.ischemic_stunning_s = min(
+                    self.CORTICAL_INJURY_ONSET_S + self.DYSFUNCTION_STUNNING_SPAN_S,
+                    self.ischemic_stunning_s + anoxic_inc,
                 )
-            self.dysfunction += (target - self.dysfunction) * -math.expm1(-dt / tau)
-        if self.tissue_oxygen >= 0.42 and target < 0.5 and self.ischemic_stunning_s > 0.0:
-            # Decay acute post-ischemic stunning once cortical electrical function recovers
-            # so a brief later hypotensive dip does not inherit an old arrest's coma lag.
-            decay_weight = (1.0 - self.dysfunction) ** 2
-            if decay_weight > 0.0:
-                self.ischemic_stunning_s *= math.exp(-dt * decay_weight / 900.0)
-                if self.ischemic_stunning_s < 1e-6:
-                    self.ischemic_stunning_s = 0.0
+                # Beyond ~4 min of global anoxia (the electrical-to-circulatory boundary in
+                # Weisfeldt and Becker 2002), cortical impairment rises across 4-10 min
+                # (Astrup 1981; Hofmeijer 2015; Jørgensen and Malchow-Møller 1981) ahead of
+                # caudal brainstem failure, leaving partial recovery possible beyond 5 min
+                # (O'Keefe 2025).
+                cort_frac = clamp01((self.anoxic_s - self.CORTICAL_INJURY_ONSET_S) / self.CORTICAL_INJURY_SPAN_S)
+                self.cortical_injury = max(
+                    self.cortical_injury,
+                    1.0 - (1.0 - cort_frac) ** self.CORTICAL_INJURY_CURVE,
+                )
+                self.brainstem_injury = max(
+                    self.brainstem_injury,
+                    clamp01((self.anoxic_s - self.BRAINSTEM_INJURY_ONSET_S) / self.BRAINSTEM_INJURY_SPAN_S),
+                )
+            if target != self.dysfunction:
+                if target > self.dysfunction:
+                    tau = 3.0
+                else:
+                    stunning = clamp01(
+                        (self.ischemic_stunning_s - self.CORTICAL_INJURY_ONSET_S) / self.DYSFUNCTION_STUNNING_SPAN_S
+                    )
+                    tau = (
+                        self.DYSFUNCTION_RECOVERY_BASE_TAU_S
+                        + (self.DYSFUNCTION_RECOVERY_MAX_TAU_S - self.DYSFUNCTION_RECOVERY_BASE_TAU_S) * stunning
+                    )
+                self.dysfunction += (target - self.dysfunction) * -math.expm1(-sub_dt / tau)
+            if self.tissue_oxygen >= 0.42 and target < 0.5 and self.ischemic_stunning_s > 0.0:
+                # Decay acute post-ischemic stunning once cortical electrical function recovers
+                # so a brief later hypotensive dip does not inherit an old arrest's coma lag.
+                decay_weight = (1.0 - self.dysfunction) ** 2
+                if decay_weight > 0.0:
+                    self.ischemic_stunning_s *= math.exp(-sub_dt * decay_weight / 900.0)
+                    if self.ischemic_stunning_s < 1e-6:
+                        self.ischemic_stunning_s = 0.0
         # Acute hypercapnia impairs response more with acidemia; compensated
         # retention does so only above 100 mmHg. Gating pH by PaCO2 keeps
         # metabolic acidosis from causing narcosis. Evaluate on in-vivo PaCO2/pH
