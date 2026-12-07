@@ -113,15 +113,16 @@ def replay_propofol(patient, grid: np.ndarray, volume: np.ndarray) -> np.ndarray
 
 
 def replay_sevo(patient, grid: np.ndarray, inspired: np.ndarray, tidal_volume: np.ndarray, rr: np.ndarray, cardiac_output: float) -> np.ndarray:
-    """Use production uptake parameters, patient FRC, and PBW-based dead space."""
+    """Use production uptake parameters, patient FRC, and PBW-based plus PPV alveolar dead space."""
     engine = SimulationEngine(patient, SimulationConfig(mode="awake"))
     pk = engine.pk_sevo
     dead_space = 1000.0 * engine.resp.vd_deadspace  # mL.
-    va = rr * np.maximum(0.0, tidal_volume - dead_space) / 1000.0
+    alv_ds = 1.0 - (1.0 - engine.resp.copd_alveolar_deadspace) * (1.0 - engine.resp.ppv_alveolar_deadspace)
+    va = rr * np.maximum(0.0, tidal_volume - dead_space) / 1000.0 * (1.0 - alv_ds)
     predicted = np.zeros(len(grid))
     for i, dt in enumerate(np.diff(grid), start=1):
-        pk.step(float(dt), float(inspired[i - 1] / 100.0), float(va[i - 1]), cardiac_output)
-        predicted[i] = 100.0 * pk.state.p_alv
+        pk.step(float(dt), float(inspired[i - 1] / 100.0), float(va[i - 1]), cardiac_output, alveolar_deadspace=alv_ds)
+        predicted[i] = 100.0 * pk.state.p_et
     return predicted
 
 

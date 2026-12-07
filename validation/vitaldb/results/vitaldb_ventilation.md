@@ -1,6 +1,6 @@
 # VitalDB ventilation comparisons
 
-Generated 2026-11-30.
+Generated 2026-12-07.
 
 These comparisons use 60 volume-control windows recorded on the Dräger Primus, from 1637 eligible
 unique-subject cases inside AnaSim's patient domain (general anesthesia, oral single-lumen tube, open surgery,
@@ -85,16 +85,16 @@ d = 0.072 (0.068 to 0.074) per cmH₂O. C at PBW 60 kg, BMI 23, PEEP 5:
 
 5-fold out-of-fold cases at PEEP 4-6 (n = 1013), mean absolute error in mL/cmH₂O:
 constant 8.68, body-size fit 7.45,
-AnaSim 7.58 (median bias -1.91).
+AnaSim 7.57 (median bias -1.84).
 AnaSim's default patient: static 54.8, plateau 48.8 mL/cmH₂O.
 
 | Compliance subgroup (PEEP 4-6) | n | Recorded (mL/cmH₂O) | AnaSim MAE | AnaSim median bias |
 |---|---:|---|---:|---:|
 | Legacy core (open supine, age ≤ 70, BMI ≤ 32) | 397 | 46.3 (39.8–53.9) | 7.64 | -1.07 |
 | BMI under 30 | 956 | 48.3 (41.3–55.9) | 7.73 | -2.00 |
-| BMI 30 and over | 57 | 36.2 (32.1–42.6) | 4.98 | -1.21 |
-| PFT Normal | 838 | 47.8 (40.8–55.4) | 7.37 | -2.48 |
-| PFT Obstructive | 126 | 48.7 (42.1–57.7) | 8.76 | -0.99 |
+| BMI 30 and over | 57 | 36.2 (32.1–42.6) | 4.90 | -0.67 |
+| PFT Normal | 838 | 47.8 (40.8–55.4) | 7.36 | -2.41 |
+| PFT Obstructive | 126 | 48.7 (42.1–57.7) | 8.75 | -0.99 |
 
 ### Settled `LungAeration` compliance and driving pressure across PEEP
 
@@ -103,11 +103,11 @@ Each supine case is settled for 5 min at its recorded pre-incision PEEP and tida
 
 | Subgroup | n | Recorded C (mL/cmH₂O) | AnaSim C (mL/cmH₂O) | C MAE | C bias | Recorded ΔP (cmH₂O) | AnaSim ΔP (cmH₂O) | ΔP bias |
 |---|---:|---|---|---:|---:|---|---|---:|
-| PEEP 0-2 cmH₂O (all) | 1533 | 32.8 (28–37.8) | 32.8 (29.5–35.7) | 4.04 | -0.20 | 11.2 (10.2–13.3) | 11.5 (10.6–12.5) | +0.12 |
-| PEEP 4-6 cmH₂O (all) | 1013 | 47.7 (40.6–55.3) | 45.8 (41.3–49.7) | 7.51 | -2.09 | 10.2 (8.16–11.2) | 10.2 (9.3–11.3) | +0.49 |
-| PEEP 0-2, BMI >= 30 | 66 | 25.2 (22–29.1) | 25.7 (23.4–28.1) | 3.07 | +0.81 | 15.3 (13.3–16.3) | 14.6 (12.9–16) | -0.41 |
-| PEEP 4-6, BMI >= 30 | 57 | 36.2 (32.1–42.6) | 34.4 (33.2–38) | 4.90 | -1.87 | 13.3 (11.2–15.3) | 13.9 (12.2–15.7) | +0.70 |
-| PEEP 4-6, PFT Normal | 838 | 47.8 (40.8–55.4) | 45 (40.5–49.3) | 7.31 | -2.59 | 10.2 (8.16–11.2) | 10.3 (9.38–11.5) | +0.57 |
+| PEEP 0-2 cmH₂O (all) | 1533 | 32.8 (28–37.8) | 32.8 (29.5–35.7) | 4.04 | -0.19 | 11.2 (10.2–13.3) | 11.5 (10.6–12.5) | +0.12 |
+| PEEP 4-6 cmH₂O (all) | 1013 | 47.7 (40.6–55.3) | 45.8 (41.3–49.7) | 7.50 | -1.90 | 10.2 (8.16–11.2) | 10.2 (9.3–11.3) | +0.48 |
+| PEEP 0-2, BMI >= 30 | 66 | 25.2 (22–29.1) | 25.8 (23.6–28.4) | 3.12 | +1.23 | 15.3 (13.3–16.3) | 14.3 (12.9–15.9) | -0.67 |
+| PEEP 4-6, BMI >= 30 | 57 | 36.2 (32.1–42.6) | 35.2 (33.4–38.6) | 4.77 | -1.25 | 13.3 (11.2–15.3) | 13.8 (12.2–15.1) | +0.51 |
+| PEEP 4-6, PFT Normal | 838 | 47.8 (40.8–55.4) | 45 (40.5–49.3) | 7.30 | -2.53 | 10.2 (8.16–11.2) | 10.3 (9.38–11.5) | +0.57 |
 | PEEP 4-6, PFT Obstructive | 126 | 48.7 (42.1–57.7) | 48.6 (45.6–51.8) | 8.58 | -1.31 | 9.18 (8.16–11.2) | 9.72 (8.84–10.6) | +0.23 |
 
 ## Airway resistance by patient (VCV waveform cohort)
@@ -127,7 +127,7 @@ Recorded inspiratory resistance from the waveform end-of-flow drop versus `Patie
 | | Recordings | AnaSim |
 |---|---|---|
 | FiO₂ (%) | 35 (34–36) | 37.4 (36–38.1) |
-| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.59 (5.16–6.62) |
+| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.59 (5.17–6.62) |
 
-Paired difference, AnaSim minus recorded: 0.115 (-0.536–1.02); mean absolute 0.88
+Paired difference, AnaSim minus recorded: 0.121 (-0.531–1.03); mean absolute 0.88
 percentage points (the Primus reports whole percent).

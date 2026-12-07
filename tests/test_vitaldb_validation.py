@@ -161,8 +161,7 @@ def test_sevo_and_tiva_expanded_eligibility():
     assert vitaldb_tiva.eligible(tiva_case, {"Orchestra/RFTN20_RATE": "1"})
 
 
-def test_hemodynamic_replay_injects_inspired_sevoflurane():
-    from anasim.core.engine import SimulationEngine
+def test_hemodynamic_replay_injects_inspired_sevoflurane(engine_factory):
     from anasim.core.state import SimulationConfig
     from validation.vitaldb.vitaldb_data import patient_from_case
     from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay, step_headless
@@ -183,10 +182,11 @@ def test_hemodynamic_replay_injects_inspired_sevoflurane():
     assert out[-1, 2] > 1.2  # et_sevo (%) rises cleanly under injected FiSevo 2.5%
 
     # Headless stepping matches full-monitor engine.step bit-for-bit on MAP, HR, EtSevo, and BIS.
-    eng_full = SimulationEngine(patient, SimulationConfig(mode="awake", rng_seed=1))
-    eng_fast = SimulationEngine(patient, SimulationConfig(mode="awake", rng_seed=1))
+    eng_full = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+                              age=patient.age, weight=patient.weight, height=patient.height, sex=patient.sex)
+    eng_fast = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+                              age=patient.age, weight=patient.weight, height=patient.height, sex=patient.sex)
     for eng in (eng_full, eng_fast):
-        eng.start()
         eng.set_airway_mode("Mask")
         eng.set_fgf(6.0, 0.0)
         eng.give_drug_bolus("propofol", 120.0)
@@ -267,7 +267,13 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
         "Solar8000/NIBP_MBP": "4", "Primus/INSP_SEVO": "5", "Primus/FIN2O": "6",
     }
     assert vitaldb_vasopressors.eligible(sevo_case, vaso_tracks)
+    assert vitaldb_vasopressors.eligible({**sevo_case, "intraop_ppf": "0"}, vaso_tracks)
     assert not vitaldb_vasopressors.eligible(sevo_case, {**vaso_tracks, "Orchestra/NEPI_RATE": "7"})
+    # Syringe-swap unwrapping accumulates genuine resets to zero while ignoring 16-bit rollover glitches.
+    unwrapped_swap = vitaldb_vasopressors._unwrap_zero_resets(np.array([0.0, 25.0, 50.0, 0.0, 10.0]))
+    assert unwrapped_swap[-1] == pytest.approx(60.0)
+    unwrapped_glitch = vitaldb_vasopressors._unwrap_zero_resets(np.array([64.0, 65.28, 17.92, 65.54]))
+    assert unwrapped_glitch[-1] == pytest.approx(65.54)
 
     # Thermal curve helper cools less under active forced-air warming than unwarmed.
     unw_d30, unw_d60 = vitaldb_temperature._simulate_thermal_curve(
@@ -524,3 +530,25 @@ def test_induction_ventilation_profile_and_two_stage_replay():
     # Before ETT (at 175 s), both share PEEP-0 bag-mask; after ETT (at 270 s), ZEEP maintains higher MAP than PEEP 5.
     assert out_zeep[175, 0] == pytest.approx(out_peep5[175, 0], abs=1e-9)
     assert out_zeep[270, 0] > out_peep5[270, 0] + 0.5
+
+    # Per-step pre-intubation bag schedule reflects recorded pauses without stuck-APL Valsalva.
+    paused = {
+        **synthetic,
+        "Primus/PPLAT_MBAR": (t5, np.where((t5 >= 100.0) & (t5 < 170.0), 14.0, np.where(t5 >= 210.0, 14.0, 2.0))),
+        "Primus/TV": (t5, np.where(t5 >= 210.0, 480.0, np.where((t5 >= 100.0) & (t5 < 170.0), 360.0, 50.0))),
+        "Primus/RR_CO2": (t5, np.where(t5 >= 210.0, 12.0, np.where(t5 >= 130.0, 18.0, 10.0))),
+    }
+    prof_pause = induction_ventilation_profile(
+        {k: k for k in paused}, onset=0.0, incision=600.0,
+        default_vt_l=0.5, default_intubation_s=210.0, grid=grid,
+        track_loader=paused.__getitem__, cached_only=False,
+    )
+    assert prof_pause["bag_active"][110] and prof_pause["bag_rr_grid"][110] == pytest.approx(10.0)
+    assert prof_pause["bag_active"][150] and prof_pause["bag_rr_grid"][150] == pytest.approx(18.0)
+    assert not prof_pause["bag_active"][185]
+    # During an open-APL laryngoscopy pause (170-210 s), MAP must not suffer an inadvertent 20 cmH2O Valsalva drop.
+    out_pause = run_hemodynamic_replay(
+        case, patient, grid, onset=0.0, events=[],
+        propofol_mg_s=prop, remi_ug_s=remi, inspired_sevo=inspired, vent_schedule=prof_pause,
+    )
+    assert out_pause[200, 0] > out_zeep[200, 0] - 5.0

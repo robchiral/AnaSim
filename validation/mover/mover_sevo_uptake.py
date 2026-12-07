@@ -120,6 +120,7 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     pk = engine.pk_sevo
     default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
     alv_eff = (1.0 - engine.resp.copd_alveolar_deadspace) * (1.0 - engine.resp.ppv_alveolar_deadspace)
+    alv_ds = 1.0 - alv_eff
     va_grid, has_rec_vent, med_vt_l, med_rr = _build_va_grid(
         payload.get("vent"),
         grid,
@@ -131,8 +132,8 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
 
     pred_grid = np.zeros(len(grid), dtype=float)
     for i, dt in enumerate(np.diff(grid), start=1):
-        pk.step(float(dt), float(fi_grid[i - 1] / 100.0), float(va_grid[i - 1]), co_l_min)
-        pred_grid[i] = 100.0 * pk.state.p_alv
+        pk.step(float(dt), float(fi_grid[i - 1] / 100.0), float(va_grid[i - 1]), co_l_min, alveolar_deadspace=alv_ds)
+        pred_grid[i] = 100.0 * pk.state.p_et
 
     # Score at recorded 1-min timestamps from onset onward.
     valid = (t_s >= t_on) & np.isfinite(et_pct) & (et_pct >= 0.0) & (et_pct <= 8.0)

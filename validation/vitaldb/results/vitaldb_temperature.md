@@ -1,6 +1,6 @@
 # VitalDB intraoperative core temperature
 
-Generated 2026-11-30.
+Generated 2026-12-07.
 
 ## Methods
 

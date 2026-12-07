@@ -18,14 +18,14 @@
   "summary": {
     "mean_log_gain_per_cmh2o": 0.028880335195469294,
     "median_log_gain_per_cmh2o": 0.03190892218578194,
-    "anasim_mean_log_gain_per_cmh2o": 0.02215512505379058,
+    "anasim_mean_log_gain_per_cmh2o": 0.022347236217033564,
     "anasim_median_log_gain_per_cmh2o": 0.027619386890429042,
     "up_n": 12,
     "up_recorded_median": 0.03206889017328101,
     "up_anasim_median": 0.026062463365150165,
     "down_n": 3,
     "down_recorded_median": 0.027169264993049013,
-    "down_anasim_median": 0.032268507065694355,
+    "down_anasim_median": 0.032268507065694244,
     "ci_95": [
       0.02083550534762228,
       0.03761549536178963
@@ -2257,9 +2257,9 @@
       },
       "log_gain_per_cmh2o": 0.010185388215292978,
       "anasim": {
-        "before_compliance": 26.918291906638924,
-        "after_compliance": 26.790854620693104,
-        "log_gain_per_cmh2o": -0.0015818227538152568
+        "before_compliance": 28.373447370722552,
+        "after_compliance": 28.44762911279022,
+        "log_gain_per_cmh2o": 0.0008703552602200038
       }
     },
     {
@@ -2361,9 +2361,9 @@
       },
       "log_gain_per_cmh2o": 0.001459855051667423,
       "anasim": {
-        "before_compliance": 34.13770068341292,
-        "after_compliance": 34.22213612125231,
-        "log_gain_per_cmh2o": 0.0012351621174814403
+        "before_compliance": 34.13770068341287,
+        "after_compliance": 34.22213816531825,
+        "log_gain_per_cmh2o": 0.0012351919821562286
       }
     },
     {
@@ -2466,8 +2466,8 @@
       "log_gain_per_cmh2o": 0.03421203530428309,
       "anasim": {
         "before_compliance": 36.489126467291165,
-        "after_compliance": 42.805781823531426,
-        "log_gain_per_cmh2o": 0.03193177431972832
+        "after_compliance": 42.80578182353135,
+        "log_gain_per_cmh2o": 0.03193177431972795
       }
     },
     {
@@ -2517,9 +2517,9 @@
       },
       "log_gain_per_cmh2o": 0.03190892218578194,
       "anasim": {
-        "before_compliance": 32.627307103374775,
-        "after_compliance": 35.02320589173565,
-        "log_gain_per_cmh2o": 0.014172257661684878
+        "before_compliance": 32.62732227756173,
+        "after_compliance": 35.04374562287409,
+        "log_gain_per_cmh2o": 0.014289422390836009
       }
     },
     {
@@ -2569,9 +2569,9 @@
       },
       "log_gain_per_cmh2o": 0.03378209177953933,
       "anasim": {
-        "before_compliance": 29.625511868279034,
-        "after_compliance": 33.93768750575297,
-        "log_gain_per_cmh2o": 0.03397256128752846
+        "before_compliance": 29.625511868279048,
+        "after_compliance": 33.93768750575295,
+        "log_gain_per_cmh2o": 0.033972561287528166
       }
     },
     {
@@ -2621,9 +2621,9 @@
       },
       "log_gain_per_cmh2o": 0.03222885816078008,
       "anasim": {
-        "before_compliance": 41.999448629989416,
-        "after_compliance": 41.93366257503549,
-        "log_gain_per_cmh2o": -0.0007837916107346602
+        "before_compliance": 42.001716882640125,
+        "after_compliance": 41.96177013795706,
+        "log_gain_per_cmh2o": -0.00047576332420848436
       }
     },
     {
@@ -2674,8 +2674,8 @@
       "log_gain_per_cmh2o": 0.027169264993049013,
       "anasim": {
         "before_compliance": 44.26018390539553,
-        "after_compliance": 37.66543967075407,
-        "log_gain_per_cmh2o": 0.032268507065694355
+        "after_compliance": 37.66543967075409,
+        "log_gain_per_cmh2o": 0.032268507065694244
       }
     },
     {
@@ -2726,8 +2726,8 @@
       "log_gain_per_cmh2o": 0.029323537503942627,
       "anasim": {
         "before_compliance": 36.04144327658821,
-        "after_compliance": 39.55652792535244,
-        "log_gain_per_cmh2o": 0.018612251427534497
+        "after_compliance": 39.55652792535242,
+        "log_gain_per_cmh2o": 0.018612251427534376
       }
     },
     {
@@ -2829,9 +2829,9 @@
       },
       "log_gain_per_cmh2o": 0.07275021820409328,
       "anasim": {
-        "before_compliance": 36.88828583564651,
-        "after_compliance": 30.830329198839625,
-        "log_gain_per_cmh2o": 0.03587902478064876
+        "before_compliance": 36.888285835646506,
+        "after_compliance": 30.83032919883963,
+        "log_gain_per_cmh2o": 0.03587902478064868
       }
     },
     {
@@ -2882,8 +2882,8 @@
       "log_gain_per_cmh2o": 0.01659582269233827,
       "anasim": {
         "before_compliance": 38.46028664209575,
-        "after_compliance": 44.706135470278255,
-        "log_gain_per_cmh2o": 0.030096911583566893
+        "after_compliance": 44.70613547027833,
+        "log_gain_per_cmh2o": 0.030096911583567237
       }
     },
     {
@@ -2933,9 +2933,9 @@
       },
       "log_gain_per_cmh2o": 0.03327992075667384,
       "anasim": {
-        "before_compliance": 32.1388116381873,
-        "after_compliance": 37.88604146254777,
-        "log_gain_per_cmh2o": 0.03290367200512102
+        "before_compliance": 32.13881163818729,
+        "after_compliance": 37.886041462547695,
+        "log_gain_per_cmh2o": 0.032903672005120635
       }
     },
     {
@@ -2985,9 +2985,9 @@
       },
       "log_gain_per_cmh2o": 0.01121864807282261,
       "anasim": {
-        "before_compliance": 34.62270931293395,
-        "after_compliance": 28.697307557561206,
-        "log_gain_per_cmh2o": 0.018770650025241496
+        "before_compliance": 34.62418479317428,
+        "after_compliance": 28.69730610881963,
+        "log_gain_per_cmh2o": 0.018774916579499902
       }
     }
   ]

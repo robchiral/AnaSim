@@ -1,11 +1,11 @@
 {
   "settings": {
-    "generated": "2026-11-30",
+    "generated": "2026-12-07",
     "dt": 1.0,
     "seed": 20261024,
     "override": {}
   },
-  "eligible": 29,
+  "eligible": 49,
   "rows": [
     {
       "caseid": 61,
@@ -32,19 +32,50 @@
       "median_rate_ug_kg_min": 0.4363,
       "obs_map": 82.0,
       "obs_hr": 63.0,
-      "with_map": 86.42457266507574,
-      "with_hr": 63.64448895890123,
-      "without_map": 78.65213835460933,
-      "without_hr": 64.36919196114916,
+      "with_map": 87.96257162505589,
+      "with_hr": 72.3188782482216,
+      "without_map": 82.6663088429214,
+      "without_hr": 73.07926205902604,
       "steps": [
         {
           "delta_ug_kg_min": 0.4363,
           "obs_dmap": -3.0,
-          "mod_dmap": 10.865622847495573,
+          "mod_dmap": 7.8026277320844315,
           "obs_dhr": 5.0,
-          "mod_dhr": 0.1060247402015051
+          "mod_dhr": 0.9782579812549557
         }
       ]
+    },
+    {
+      "caseid": 387,
+      "subjectid": 6034,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "1",
+      "hypertensive": true,
+      "bolus_phe": 1700.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 80.0,
+      "weight": 66.4,
+      "active_min": 80.5,
+      "median_rate_ug_kg_min": 0.1009,
+      "obs_map": 69.0,
+      "obs_hr": 116.0,
+      "with_map": 110.48776085632392,
+      "with_hr": 98.18269497629626,
+      "without_map": 97.58247243694133,
+      "without_hr": 99.4086320217329,
+      "steps": []
     },
     {
       "caseid": 451,
@@ -71,17 +102,126 @@
       "median_rate_ug_kg_min": 0.2994,
       "obs_map": 69.0,
       "obs_hr": 80.0,
-      "with_map": 97.33838399523216,
-      "with_hr": 75.77780090025948,
-      "without_map": 85.44000340041201,
-      "without_hr": 76.24532688492243,
+      "with_map": 94.22913514657078,
+      "with_hr": 80.94673924282861,
+      "without_map": 84.3556400487548,
+      "without_hr": 81.66796272816487,
       "steps": [
         {
           "delta_ug_kg_min": 0.2994,
           "obs_dmap": 6.0,
-          "mod_dmap": 7.5601315187286815,
+          "mod_dmap": 4.56289512136226,
           "obs_dhr": -1.5,
-          "mod_dhr": -1.3518832898429451
+          "mod_dhr": -0.741407062049916
+        }
+      ]
+    },
+    {
+      "caseid": 521,
+      "subjectid": 3667,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "3",
+      "hypertensive": false,
+      "bolus_phe": 200.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 82.0,
+      "weight": 51.5,
+      "active_min": 58.6,
+      "median_rate_ug_kg_min": 0.0194,
+      "obs_map": 78.0,
+      "obs_hr": 101.0,
+      "with_map": 94.62113081316724,
+      "with_hr": 87.68037956099167,
+      "without_map": 92.5926427171638,
+      "without_hr": 87.09043293271927,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.0194,
+          "obs_dmap": 2.5,
+          "mod_dmap": 3.7968799402821247,
+          "obs_dhr": -3.5,
+          "mod_dhr": 1.340116625988955
+        }
+      ]
+    },
+    {
+      "caseid": 536,
+      "subjectid": 2939,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 30.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 50.0,
+      "weight": 51.65,
+      "active_min": 80.0,
+      "median_rate_ug_kg_min": 0.0207,
+      "obs_map": 86.5,
+      "obs_hr": 88.0,
+      "with_map": 101.86863838227205,
+      "with_hr": 90.18285267451915,
+      "without_map": 97.08789220841754,
+      "without_hr": 89.13315098719502,
+      "steps": []
+    },
+    {
+      "caseid": 703,
+      "subjectid": 4551,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "3",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_tv",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 33.0,
+      "weight": 50.25,
+      "active_min": 134.8,
+      "median_rate_ug_kg_min": 0.0199,
+      "obs_map": 72.0,
+      "obs_hr": 125.0,
+      "with_map": 93.8880567901566,
+      "with_hr": 129.2537732406416,
+      "without_map": 89.50706038577637,
+      "without_hr": 127.4748990120735,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.0199,
+          "obs_dmap": -8.0,
+          "mod_dmap": 3.285397099262738,
+          "obs_dhr": 0.0,
+          "mod_dhr": -0.3021507284131104
         }
       ]
     },
@@ -110,17 +250,56 @@
       "median_rate_ug_kg_min": 0.2939,
       "obs_map": 93.0,
       "obs_hr": 76.0,
-      "with_map": 97.91722705360768,
-      "with_hr": 51.4762795418933,
-      "without_map": 86.3966231839201,
-      "without_hr": 51.13089831054162,
+      "with_map": 92.56364508373923,
+      "with_hr": 55.92429550204244,
+      "without_map": 85.42903282730762,
+      "without_hr": 55.77231876050943,
       "steps": [
         {
           "delta_ug_kg_min": 0.2939,
           "obs_dmap": 34.0,
-          "mod_dmap": 6.494050935023324,
+          "mod_dmap": 3.0855365846667553,
           "obs_dhr": 75.5,
-          "mod_dhr": -2.0264759337893565
+          "mod_dhr": -1.9571912555295228
+        }
+      ]
+    },
+    {
+      "caseid": 1160,
+      "subjectid": 685,
+      "drug": "nore",
+      "modality": "TIVA",
+      "procedure": "Open, supine",
+      "asa": "1",
+      "hypertensive": false,
+      "bolus_phe": 1550.0,
+      "bolus_eph": 20.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 74.0,
+      "weight": 67.1,
+      "active_min": 77.8,
+      "median_rate_ug_kg_min": 0.0204,
+      "obs_map": 66.0,
+      "obs_hr": 73.0,
+      "with_map": 85.94556994422328,
+      "with_hr": 57.32529815032652,
+      "without_map": 78.8341593364025,
+      "without_hr": 56.744673058454076,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.0204,
+          "obs_dmap": 0.0,
+          "mod_dmap": 5.691842642885021,
+          "obs_dhr": -1.0,
+          "mod_dhr": -0.1466297109764625
         }
       ]
     },
@@ -149,10 +328,10 @@
       "median_rate_ug_kg_min": 0.0407,
       "obs_map": 91.0,
       "obs_hr": 103.0,
-      "with_map": 85.64281135184324,
-      "with_hr": 108.26174336317716,
-      "without_map": 73.54604241138408,
-      "without_hr": 109.54812469345842,
+      "with_map": 78.81295182802907,
+      "with_hr": 109.02291238389815,
+      "without_map": 70.78478859323599,
+      "without_hr": 107.32456351140414,
       "steps": []
     },
     {
@@ -180,19 +359,128 @@
       "median_rate_ug_kg_min": 0.2371,
       "obs_map": 79.0,
       "obs_hr": 124.0,
-      "with_map": 97.30991076469263,
-      "with_hr": 117.67845491703477,
-      "without_map": 88.97654925085016,
-      "without_hr": 118.65154290217394,
+      "with_map": 92.75470620995672,
+      "with_hr": 127.63976280264045,
+      "without_map": 89.13229064641568,
+      "without_hr": 128.1406228709557,
       "steps": [
         {
           "delta_ug_kg_min": 0.4742,
           "obs_dmap": 8.0,
-          "mod_dmap": 9.84130400306185,
+          "mod_dmap": 6.056291014719633,
           "obs_dhr": -1.0,
-          "mod_dhr": -2.0966843382223317
+          "mod_dhr": -2.1599641817980455
         }
       ]
+    },
+    {
+      "caseid": 1367,
+      "subjectid": 647,
+      "drug": "phenyl",
+      "modality": "TIVA",
+      "procedure": "Other positions",
+      "asa": "2",
+      "hypertensive": true,
+      "bolus_phe": 1200.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 75.0,
+      "weight": 70.6,
+      "active_min": 134.4,
+      "median_rate_ug_kg_min": 0.7082,
+      "obs_map": 75.0,
+      "obs_hr": 136.0,
+      "with_map": 101.8672806662421,
+      "with_hr": 98.23931344910453,
+      "without_map": 78.17948847761228,
+      "without_hr": 99.15638922236927,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.3541,
+          "obs_dmap": -5.0,
+          "mod_dmap": 14.011462077819857,
+          "obs_dhr": 1.0,
+          "mod_dhr": -1.2049615286761366
+        }
+      ]
+    },
+    {
+      "caseid": 1537,
+      "subjectid": 3858,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Other positions",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 35.0,
+      "weight": 64.7,
+      "active_min": 36.2,
+      "median_rate_ug_kg_min": 0.0515,
+      "obs_map": 79.0,
+      "obs_hr": 66.0,
+      "with_map": 89.76537698421622,
+      "with_hr": 60.82987891191936,
+      "without_map": 81.4114451720047,
+      "without_hr": 59.142134957337525,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.0515,
+          "obs_dmap": -44.0,
+          "mod_dmap": 8.422347234121276,
+          "obs_dhr": 17.0,
+          "mod_dhr": 2.2278938541939652
+        }
+      ]
+    },
+    {
+      "caseid": 2134,
+      "subjectid": 6090,
+      "drug": "phenyl",
+      "modality": "TIVA",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 20.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 79.0,
+      "weight": 63.5,
+      "active_min": 20.3,
+      "median_rate_ug_kg_min": 0.0289,
+      "obs_map": 81.0,
+      "obs_hr": 52.0,
+      "with_map": 77.16518933937527,
+      "with_hr": 48.02613876655094,
+      "without_map": 75.2052347394052,
+      "without_hr": 48.10107892887197,
+      "steps": []
     },
     {
       "caseid": 2693,
@@ -219,44 +507,44 @@
       "median_rate_ug_kg_min": 0.2372,
       "obs_map": 78.0,
       "obs_hr": 99.0,
-      "with_map": 109.76203643741749,
-      "with_hr": 92.43439114161518,
-      "without_map": 101.55372686381756,
-      "without_hr": 92.50000013736947,
+      "with_map": 102.3571232490273,
+      "with_hr": 101.95553257177025,
+      "without_map": 97.91381335618254,
+      "without_hr": 102.24586748524771,
       "steps": [
         {
           "delta_ug_kg_min": 0.2372,
           "obs_dmap": 6.5,
-          "mod_dmap": 4.161335636947356,
+          "mod_dmap": 3.6377144815954097,
           "obs_dhr": 4.5,
-          "mod_dhr": -0.9563607922678301
+          "mod_dhr": -0.1596024243438876
         },
         {
           "delta_ug_kg_min": 0.3321,
           "obs_dmap": -15.0,
-          "mod_dmap": 7.414595414822344,
+          "mod_dmap": 12.484536073523543,
           "obs_dhr": 5.5,
-          "mod_dhr": 1.0424125141872196
+          "mod_dhr": 3.324517185864437
         },
         {
           "delta_ug_kg_min": 0.1186,
           "obs_dmap": 0.0,
-          "mod_dmap": 1.7285663453585869,
+          "mod_dmap": 5.907263091327323,
           "obs_dhr": 2.0,
-          "mod_dhr": 0.9329465978823634
+          "mod_dhr": 2.7548899003106726
         }
       ]
     },
     {
-      "caseid": 3277,
-      "subjectid": 2040,
+      "caseid": 2765,
+      "subjectid": 606,
       "drug": "phenyl",
       "modality": "Sevoflurane",
-      "procedure": "Open, supine",
-      "asa": "2",
-      "hypertensive": true,
-      "bolus_phe": 240.0,
-      "bolus_eph": 10.0,
+      "procedure": "Laparoscopic or robotic, supine",
+      "asa": "1",
+      "hypertensive": false,
+      "bolus_phe": 30.0,
+      "bolus_eph": 20.0,
       "ett_source": "primus_set",
       "vent_tracks_used": [
         "Primus/SET_TV_L",
@@ -266,23 +554,115 @@
         "Primus/PEEP_MBAR",
         "Primus/RR_CO2"
       ],
-      "age": 74.0,
-      "weight": 60.8,
-      "active_min": 126.8,
-      "median_rate_ug_kg_min": 0.2741,
-      "obs_map": 74.0,
-      "obs_hr": 79.0,
-      "with_map": 124.50075845965395,
-      "with_hr": 58.69907726415916,
-      "without_map": 108.33615888084232,
-      "without_hr": 58.7081015912714,
+      "age": 63.0,
+      "weight": 58.6,
+      "active_min": 33.3,
+      "median_rate_ug_kg_min": 0.2873,
+      "obs_map": 85.0,
+      "obs_hr": 57.0,
+      "with_map": 116.69935560504614,
+      "with_hr": 79.95164217426154,
+      "without_map": 107.98172009292341,
+      "without_hr": 80.77751785667878,
       "steps": [
         {
-          "delta_ug_kg_min": 0.2741,
-          "obs_dmap": 2.0,
-          "mod_dmap": 10.890131731838423,
-          "obs_dhr": -7.0,
-          "mod_dhr": -2.428747395967463
+          "delta_ug_kg_min": 0.2873,
+          "obs_dmap": -0.5,
+          "mod_dmap": 8.020955095763838,
+          "obs_dhr": 4.0,
+          "mod_dhr": -0.9547095279130389
+        },
+        {
+          "delta_ug_kg_min": 0.2844,
+          "obs_dmap": -17.0,
+          "mod_dmap": 6.921772183370024,
+          "obs_dhr": -2.0,
+          "mod_dhr": -0.5792495963262496
+        }
+      ]
+    },
+    {
+      "caseid": 2891,
+      "subjectid": 5020,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Laparoscopic or robotic, supine",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 61.0,
+      "weight": 82.55,
+      "active_min": 47.9,
+      "median_rate_ug_kg_min": 0.0085,
+      "obs_map": 74.0,
+      "obs_hr": 76.0,
+      "with_map": 74.23171785949943,
+      "with_hr": 77.62924512486528,
+      "without_map": 73.53083974195222,
+      "without_hr": 77.14089074868505,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.0121,
+          "obs_dmap": -12.0,
+          "mod_dmap": 1.0618922045807153,
+          "obs_dhr": -11.0,
+          "mod_dhr": 0.18428875291411373
+        }
+      ]
+    },
+    {
+      "caseid": 3492,
+      "subjectid": 5105,
+      "drug": "nore",
+      "modality": "TIVA",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": true,
+      "bolus_phe": 0.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 61.0,
+      "weight": 68.6,
+      "active_min": 125.2,
+      "median_rate_ug_kg_min": 0.0224,
+      "obs_map": 79.0,
+      "obs_hr": 75.0,
+      "with_map": 106.43699698155501,
+      "with_hr": 95.29892939197114,
+      "without_map": 94.87298194097403,
+      "without_hr": 94.12640009828914,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.0112,
+          "obs_dmap": -5.0,
+          "mod_dmap": 8.518613687089697,
+          "obs_dhr": -6.0,
+          "mod_dhr": -0.31262629343564186
+        },
+        {
+          "delta_ug_kg_min": 0.0112,
+          "obs_dmap": -1.0,
+          "mod_dmap": 8.106754638208088,
+          "obs_dhr": -6.0,
+          "mod_dhr": -0.41787603976925425
         }
       ]
     },
@@ -311,19 +691,81 @@
       "median_rate_ug_kg_min": 0.3347,
       "obs_map": 62.0,
       "obs_hr": 74.0,
-      "with_map": 127.90196001913355,
-      "with_hr": 68.21925520318085,
-      "without_map": 99.2693519191614,
-      "without_hr": 72.22244236102406,
+      "with_map": 110.40339968505793,
+      "with_hr": 68.4079784383828,
+      "without_map": 93.12138834996392,
+      "without_hr": 69.89133606020538,
       "steps": [
         {
           "delta_ug_kg_min": 0.2238,
           "obs_dmap": 10.5,
-          "mod_dmap": 17.791958309867596,
+          "mod_dmap": 14.699858519249076,
           "obs_dhr": 9.5,
-          "mod_dhr": 0.08874725598452926
+          "mod_dhr": 1.7883234868255755
         }
       ]
+    },
+    {
+      "caseid": 4337,
+      "subjectid": 4603,
+      "drug": "phenyl",
+      "modality": "TIVA",
+      "procedure": "Other positions",
+      "asa": "3",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 18.0,
+      "weight": 62.6,
+      "active_min": 74.2,
+      "median_rate_ug_kg_min": 0.5325,
+      "obs_map": 72.0,
+      "obs_hr": 78.0,
+      "with_map": 75.55089582179161,
+      "with_hr": 98.62196100224321,
+      "without_map": 67.25513975292736,
+      "without_hr": 100.89482677422575,
+      "steps": []
+    },
+    {
+      "caseid": 5005,
+      "subjectid": 2165,
+      "drug": "nore",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "1",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 0.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 46.0,
+      "weight": 63.9,
+      "active_min": 31.1,
+      "median_rate_ug_kg_min": 0.0094,
+      "obs_map": 67.0,
+      "obs_hr": 97.0,
+      "with_map": 87.28448992920598,
+      "with_hr": 111.00097558188861,
+      "without_map": 86.69449809900524,
+      "without_hr": 110.68781100127727,
+      "steps": []
     },
     {
       "caseid": 5142,
@@ -350,17 +792,17 @@
       "median_rate_ug_kg_min": 0.0308,
       "obs_map": 62.0,
       "obs_hr": 57.0,
-      "with_map": 79.67171179304596,
-      "with_hr": 50.127304638275284,
-      "without_map": 74.13822487717984,
-      "without_hr": 49.979002870384356,
+      "with_map": 77.07280141060147,
+      "with_hr": 54.29523790994839,
+      "without_map": 75.01663809468198,
+      "without_hr": 54.32946037385065,
       "steps": [
         {
           "delta_ug_kg_min": 0.154,
           "obs_dmap": -5.0,
-          "mod_dmap": 4.162078654803977,
+          "mod_dmap": 3.107994516992619,
           "obs_dhr": 3.0,
-          "mod_dhr": -1.0134192196853178
+          "mod_dhr": -0.5388366109440597
         }
       ]
     },
@@ -389,31 +831,109 @@
       "median_rate_ug_kg_min": 0.1823,
       "obs_map": 80.0,
       "obs_hr": 61.0,
-      "with_map": 130.32118005732988,
-      "with_hr": 67.11444727202733,
-      "without_map": 118.88177148646423,
-      "without_hr": 66.89384407117821,
+      "with_map": 119.35611404295986,
+      "with_hr": 77.32500563828208,
+      "without_map": 114.92814064966191,
+      "without_hr": 77.51479400073616,
       "steps": [
         {
           "delta_ug_kg_min": 0.1284,
           "obs_dmap": 1.0,
-          "mod_dmap": -2.6875053965122646,
+          "mod_dmap": -2.667312854155753,
           "obs_dhr": -10.0,
-          "mod_dhr": -3.680152864733472
+          "mod_dhr": -3.5316570362976165
         },
         {
           "delta_ug_kg_min": 0.1284,
           "obs_dmap": -17.0,
-          "mod_dmap": 5.00176698490003,
+          "mod_dmap": 5.788887158852518,
           "obs_dhr": 0.5,
-          "mod_dhr": 0.4039283707165424
+          "mod_dhr": 1.009963201794406
         },
         {
           "delta_ug_kg_min": 0.1284,
           "obs_dmap": -14.5,
-          "mod_dmap": 1.389968394501608,
+          "mod_dmap": 3.2482258140337876,
           "obs_dhr": -2.0,
-          "mod_dhr": 0.5384161656730271
+          "mod_dhr": 1.4335055983590763
+        }
+      ]
+    },
+    {
+      "caseid": 5593,
+      "subjectid": 194,
+      "drug": "phenyl",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "3",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 25.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 64.0,
+      "weight": 66.9,
+      "active_min": 91.9,
+      "median_rate_ug_kg_min": 0.0498,
+      "obs_map": 83.0,
+      "obs_hr": 79.0,
+      "with_map": 81.60038211016976,
+      "with_hr": 71.81492507199117,
+      "without_map": 81.21372663903253,
+      "without_hr": 71.81759786977263,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.2491,
+          "obs_dmap": -3.5,
+          "mod_dmap": -3.8176788847574983,
+          "obs_dhr": -13.0,
+          "mod_dhr": -7.1993915420204075
+        }
+      ]
+    },
+    {
+      "caseid": 5670,
+      "subjectid": 2991,
+      "drug": "phenyl",
+      "modality": "TIVA",
+      "procedure": "Other positions",
+      "asa": "2",
+      "hypertensive": true,
+      "bolus_phe": 700.0,
+      "bolus_eph": 15.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 43.0,
+      "weight": 139.7,
+      "active_min": 53.2,
+      "median_rate_ug_kg_min": 0.1193,
+      "obs_map": 68.0,
+      "obs_hr": 76.0,
+      "with_map": 86.35926454335862,
+      "with_hr": 77.20474688580437,
+      "without_map": 75.30630221118732,
+      "without_hr": 78.41228989217007,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.1193,
+          "obs_dmap": -8.0,
+          "mod_dmap": 6.742170156854343,
+          "obs_dhr": 1.0,
+          "mod_dhr": -1.1808862022671747
         }
       ]
     },
@@ -442,11 +962,57 @@
       "median_rate_ug_kg_min": 0.0308,
       "obs_map": 60.0,
       "obs_hr": 59.0,
-      "with_map": 83.29985334057882,
-      "with_hr": 58.82915065193198,
-      "without_map": 75.88253905913393,
-      "without_hr": 59.60322505053575,
+      "with_map": 81.1365240495428,
+      "with_hr": 62.067131766453805,
+      "without_map": 76.68538699701665,
+      "without_hr": 61.83894658838568,
       "steps": []
+    },
+    {
+      "caseid": 6388,
+      "subjectid": 1306,
+      "drug": "phenyl",
+      "modality": "Sevoflurane",
+      "procedure": "Other positions",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 0.0,
+      "bolus_eph": 20.0,
+      "ett_source": "primus_set",
+      "vent_tracks_used": [
+        "Primus/SET_TV_L",
+        "Primus/SET_INTER_PEEP",
+        "Primus/TV",
+        "Primus/PPLAT_MBAR",
+        "Primus/PEEP_MBAR",
+        "Primus/RR_CO2"
+      ],
+      "age": 47.0,
+      "weight": 51.5,
+      "active_min": 51.2,
+      "median_rate_ug_kg_min": 0.4854,
+      "obs_map": 90.0,
+      "obs_hr": 70.0,
+      "with_map": 126.85174509151571,
+      "with_hr": 67.11712768312512,
+      "without_map": 117.00415863630676,
+      "without_hr": 69.0830714285195,
+      "steps": [
+        {
+          "delta_ug_kg_min": 0.4854,
+          "obs_dmap": 3.0,
+          "mod_dmap": 8.247202041809274,
+          "obs_dhr": 3.0,
+          "mod_dhr": -0.83285487793313
+        },
+        {
+          "delta_ug_kg_min": 0.4854,
+          "obs_dmap": -10.0,
+          "mod_dmap": 1.2111914115639877,
+          "obs_dhr": -3.0,
+          "mod_dhr": 1.1346910434915998
+        }
+      ]
     }
   ],
   "exclusions": [
@@ -484,7 +1050,7 @@
       "hypertensive": false,
       "bolus_phe": 200.0,
       "bolus_eph": 0.0,
-      "exclusion": "recorded volatile or nitrous oxide exposure"
+      "exclusion": "desflurane exposure"
     },
     {
       "caseid": 769,
@@ -499,28 +1065,28 @@
       "exclusion": "nitrous oxide exposure"
     },
     {
-      "caseid": 1160,
-      "subjectid": 685,
-      "drug": "nore",
-      "modality": "TIVA",
-      "procedure": "Open, supine",
-      "asa": "1",
-      "hypertensive": false,
-      "bolus_phe": 1550.0,
-      "bolus_eph": 20.0,
-      "exclusion": "infusion rate and volume disagree"
-    },
-    {
-      "caseid": 1367,
-      "subjectid": 647,
+      "caseid": 853,
+      "subjectid": 944,
       "drug": "phenyl",
       "modality": "TIVA",
-      "procedure": "Other positions",
+      "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": true,
-      "bolus_phe": 1200.0,
+      "bolus_phe": 200.0,
       "bolus_eph": 0.0,
-      "exclusion": "infusion rate and volume disagree"
+      "exclusion": "incomplete input history"
+    },
+    {
+      "caseid": 1745,
+      "subjectid": 1999,
+      "drug": "phenyl",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": true,
+      "bolus_phe": 250.0,
+      "bolus_eph": 25.0,
+      "exclusion": "desflurane exposure"
     },
     {
       "caseid": 1936,
@@ -535,37 +1101,64 @@
       "exclusion": "recorded volatile or nitrous oxide exposure"
     },
     {
-      "caseid": 2134,
-      "subjectid": 6090,
+      "caseid": 1941,
+      "subjectid": 5719,
       "drug": "phenyl",
-      "modality": "TIVA",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": true,
+      "bolus_phe": 800.0,
+      "bolus_eph": 10.0,
+      "exclusion": "no cuff MAP within 15 minutes before induction"
+    },
+    {
+      "caseid": 3107,
+      "subjectid": 4987,
+      "drug": "phenyl",
+      "modality": "Sevoflurane",
       "procedure": "Open, supine",
       "asa": "2",
       "hypertensive": false,
-      "bolus_phe": 0.0,
-      "bolus_eph": 20.0,
-      "exclusion": "infusion rate and volume disagree"
+      "bolus_phe": 180.0,
+      "bolus_eph": 25.0,
+      "exclusion": "no cuff MAP within 15 minutes before induction"
     },
     {
-      "caseid": 2765,
-      "subjectid": 606,
+      "caseid": 3277,
+      "subjectid": 2040,
       "drug": "phenyl",
       "modality": "Sevoflurane",
-      "procedure": "Laparoscopic or robotic, supine",
-      "asa": "1",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": true,
+      "bolus_phe": 240.0,
+      "bolus_eph": 10.0,
+      "exclusion": "desflurane exposure"
+    },
+    {
+      "caseid": 3736,
+      "subjectid": 856,
+      "drug": "phenyl",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "2",
       "hypertensive": false,
-      "bolus_phe": 30.0,
-      "bolus_eph": 20.0,
-      "ett_source": "primus_set",
-      "vent_tracks_used": [
-        "Primus/SET_TV_L",
-        "Primus/SET_INTER_PEEP",
-        "Primus/TV",
-        "Primus/PPLAT_MBAR",
-        "Primus/PEEP_MBAR",
-        "Primus/RR_CO2"
-      ],
-      "exclusion": "pressor rate and volume disagree"
+      "bolus_phe": 100.0,
+      "bolus_eph": 0.0,
+      "exclusion": "desflurane exposure"
+    },
+    {
+      "caseid": 3777,
+      "subjectid": 3384,
+      "drug": "nore",
+      "modality": "TIVA",
+      "procedure": "Open, supine",
+      "asa": "3",
+      "hypertensive": true,
+      "bolus_phe": 100.0,
+      "bolus_eph": 0.0,
+      "exclusion": "desflurane exposure"
     },
     {
       "caseid": 3843,
@@ -589,7 +1182,7 @@
       "hypertensive": false,
       "bolus_phe": 90.0,
       "bolus_eph": 25.0,
-      "exclusion": "recorded volatile or nitrous oxide exposure"
+      "exclusion": "desflurane exposure"
     },
     {
       "caseid": 4388,
@@ -601,7 +1194,31 @@
       "hypertensive": true,
       "bolus_phe": 100.0,
       "bolus_eph": 20.0,
-      "exclusion": "recorded volatile or nitrous oxide exposure"
+      "exclusion": "desflurane exposure"
+    },
+    {
+      "caseid": 4871,
+      "subjectid": 2003,
+      "drug": "phenyl",
+      "modality": "TIVA",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 780.0,
+      "bolus_eph": 20.0,
+      "exclusion": "propofol delivery began before recording"
+    },
+    {
+      "caseid": 5043,
+      "subjectid": 3092,
+      "drug": "phenyl",
+      "modality": "Sevoflurane",
+      "procedure": "Open, supine",
+      "asa": "3",
+      "hypertensive": true,
+      "bolus_phe": 400.0,
+      "bolus_eph": 20.0,
+      "exclusion": "desflurane exposure"
     },
     {
       "caseid": 5626,
@@ -616,18 +1233,6 @@
       "exclusion": "incomplete input history"
     },
     {
-      "caseid": 5670,
-      "subjectid": 2991,
-      "drug": "phenyl",
-      "modality": "TIVA",
-      "procedure": "Other positions",
-      "asa": "2",
-      "hypertensive": true,
-      "bolus_phe": 700.0,
-      "bolus_eph": 15.0,
-      "exclusion": "infusion rate and volume disagree"
-    },
-    {
       "caseid": 5760,
       "subjectid": 1217,
       "drug": "phenyl",
@@ -640,6 +1245,18 @@
       "exclusion": "incomplete input history"
     },
     {
+      "caseid": 5787,
+      "subjectid": 3630,
+      "drug": "phenyl",
+      "modality": "TIVA",
+      "procedure": "Open, supine",
+      "asa": "2",
+      "hypertensive": false,
+      "bolus_phe": 640.0,
+      "bolus_eph": 50.0,
+      "exclusion": "recorded volatile or nitrous oxide exposure"
+    },
+    {
       "caseid": 5826,
       "subjectid": 1673,
       "drug": "phenyl",
@@ -649,7 +1266,7 @@
       "hypertensive": false,
       "bolus_phe": 70.0,
       "bolus_eph": 30.0,
-      "exclusion": "inactive or implausible pressor rate"
+      "exclusion": "desflurane exposure"
     },
     {
       "caseid": 5875,
@@ -664,25 +1281,16 @@
       "exclusion": "insufficient HR before induction"
     },
     {
-      "caseid": 6388,
-      "subjectid": 1306,
+      "caseid": 6160,
+      "subjectid": 2155,
       "drug": "phenyl",
-      "modality": "Sevoflurane",
+      "modality": "TIVA",
       "procedure": "Other positions",
       "asa": "2",
       "hypertensive": false,
-      "bolus_phe": 0.0,
-      "bolus_eph": 20.0,
-      "ett_source": "primus_set",
-      "vent_tracks_used": [
-        "Primus/SET_TV_L",
-        "Primus/SET_INTER_PEEP",
-        "Primus/TV",
-        "Primus/PPLAT_MBAR",
-        "Primus/PEEP_MBAR",
-        "Primus/RR_CO2"
-      ],
-      "exclusion": "pressor rate and volume disagree"
+      "bolus_phe": 590.0,
+      "bolus_eph": 5.0,
+      "exclusion": "recorded volatile or nitrous oxide exposure"
     }
   ]
 }

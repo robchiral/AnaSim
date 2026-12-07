@@ -21,6 +21,7 @@ import numpy as np
 
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
+from anasim.physiology.pneumoperitoneum import DEFAULT_IAP_MMHG
 from validation.mover.mover_data import (
     CACHE_DIR,
     DEFAULT_MOVER_DIR,
@@ -65,22 +66,29 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         ),
     )
     eng.start()
+    eng.set_bair_hugger(38.0)
+    if row.get("approach") == "Laparoscopic or robotic":
+        eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
     default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
     vt = float(payload.get("vt_l", default_vt))
     rr = float(payload.get("rr", 12.0))
     peep = float(payload.get("peep", 5.0))
     eng.set_vent_settings(rr=rr, vt=vt, peep=peep, ie="1:2", mode="VCV")
-    # High FGF so circuit inspired O2 matches recorded FiO2 (%) without circle dilution.
+    # Trim high-FGF (12 L/min) fresh-gas O2 so Y-piece inspired FiO2 matches
+    # recorded FiO2 (%) after vaporizer and circle O2-uptake dilution.
     f_o2 = float(np.clip(fio2 / 100.0, 0.21, 1.0))
-    air_l = 12.0 * max(0.0, (1.0 - f_o2) / 0.79)
-    o2_l = max(0.2, 12.0 - air_l)
-    eng.set_fgf(o2_l, air_l, 0.0)
+    fgf_o2 = f_o2
+    air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
+    eng.set_fgf(max(0.2, 12.0 - air_l), air_l, 0.0)
     if qbl_ml > 0.0:
         eng.start_hemorrhage(qbl_ml / max(10.0, elapsed_s / 60.0))
 
     steps = max(1, round(min(7200.0, max(600.0, elapsed_s)) / 2.0))
     for _ in range(steps):
         step_headless(eng, 2.0)
+        fgf_o2 = float(np.clip(fgf_o2 + 0.10 * (f_o2 - eng.state.fio2), 0.21, 1.0))
+        air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
+        eng.set_fgf(max(0.2, 12.0 - air_l), air_l, 0.0)
 
     st = eng.state
     pre_hb = row.get("preop_hb")
@@ -209,8 +217,24 @@ def _evaluate_pulse_pressure(
         lid = row["log_id"]
         t_ind = row["t_induction"]
         sbps, dbps, maps = [], [], []
+        pre_maps: list[tuple[float, float]] = []
         for ts, name, val in bp_rows.get(lid, []):
             dt_s = _sec_from(ts, t_ind)
+            if -900.0 <= dt_s < 0.0:
+                if name in ("NIBP", "BP", "BP-ART A-line"):
+                    p = parse_bp_pair(val)
+                    if p is not None:
+                        m0 = (p[0] + 2.0 * p[1]) / 3.0
+                        if 55.0 <= m0 <= 150.0:
+                            pre_maps.append((dt_s, m0))
+                elif name in ("NIBP - MAP", "MAP (mmHg)", "MAP-ART A-line"):
+                    try:
+                        v = float(val)
+                        if 55.0 <= v <= 150.0:
+                            pre_maps.append((dt_s, v))
+                    except ValueError:
+                        pass
+                continue
             if not (1200.0 <= dt_s <= 3600.0):
                 continue
             if name == "BP-ART A-line":
@@ -233,14 +257,36 @@ def _evaluate_pulse_pressure(
         obs_pp = obs_sbp - obs_dbp
         if obs_pp < 15.0:
             continue
-        # Compare against anesthetized steady-state arterial pulse pressure at matched MAP.
-        awake_est = float(np.clip(obs_map / 0.80, 70.0, 150.0))
-        patient = patient_from_mover(row, baseline_map=awake_est, baseline_hr=68.0, use_preop_labs=False)
+        pre_hrs, intra_hrs = [], []
+        for ts, _name, val in hr_rows.get(lid, []):
+            dt_s = _sec_from(ts, t_ind)
+            try:
+                v = float(val)
+            except ValueError:
+                continue
+            if not (35.0 <= v <= 150.0):
+                continue
+            if -300.0 <= dt_s < 0.0:
+                pre_hrs.append(v)
+            elif 1200.0 <= dt_s <= 3600.0:
+                intra_hrs.append(v)
+        pre_maps.sort()
+        base_map = pre_maps[-1][1] if pre_maps else float(np.clip(obs_map / 0.80, 70.0, 150.0))
+        base_hr = float(np.median(pre_hrs)) if pre_hrs else 72.0
+        obs_hr = float(np.median(intra_hrs)) if intra_hrs else base_hr
+        # Mirror vitaldb_pulse_pressure.py: evaluate AnaSim's arterial compliance model at
+        # recorded intraoperative MAP/HR and anesthetized steady-state SV.
+        patient = patient_from_mover(row, baseline_map=base_map, baseline_hr=base_hr, use_preop_labs=False)
         eng = SimulationEngine(patient, SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
         eng.start()
-        # Scale model PP proportionally if settled MAP differs slightly from recorded MAP.
-        st = eng.state
-        mod_pp = float((st.sbp - st.dbp) * (obs_map / max(40.0, st.map)))
+        mod_sbp, mod_dbp = eng.arterial_waveform.reference_pressures(
+            obs_map,
+            eng.hemo.state.sv,
+            obs_hr,
+            pulse_pressure_factor=eng.hemo.state.pulse_pressure_factor,
+            static_pressure=eng.hemo.state.venous_pressure,
+        )
+        mod_pp = float(mod_sbp - mod_dbp)
         aline_res.append(
             {
                 "age": float(row["age"]),
@@ -340,9 +386,10 @@ def run(
             continue
         panels_by_log[lid][ts][key] = float(val)
 
-    # Pick first complete arterial panel per unique patient.
+    # Pick first complete arterial panel per unique patient in deterministic log order.
     first_panels: list[tuple[str, datetime, dict[str, float]]] = []
-    for lid, by_ts in panels_by_log.items():
+    for lid in sorted(panels_by_log):
+        by_ts = panels_by_log[lid]
         for ts in sorted(by_ts):
             p = by_ts[ts]
             if "po2" in p and "pco2" in p and "ph" in p:
@@ -535,6 +582,8 @@ def run(
         ("BMI 35 and over", [r for r in abg_res if r["bmi"] >= 35]),
         ("Open", [r for r in abg_res if r["approach"] == "Open"]),
         ("Laparoscopic or robotic", [r for r in abg_res if r["approach"] == "Laparoscopic or robotic"]),
+        ("FiO2 <= 50% (routine)", [r for r in abg_res if r["fio2"] <= 50.0]),
+        ("FiO2 > 50% (elevated)", [r for r in abg_res if r["fio2"] > 50.0]),
     ):
         if len(sub) < 5:
             continue

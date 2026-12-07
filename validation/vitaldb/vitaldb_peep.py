@@ -7,7 +7,7 @@ tracks are read; pass ``--fetch`` for two-stage downloading (screening tiny
 ``SET_INTER_PEEP`` tracks first and fetching remaining tracks only for cases
 with a candidate pre-incision PEEP step).
 
-Data: VitalDB, Lee et al. 2022, CC BY-NC-SA 4.0.
+Data: VitalDB, Lee 2022, CC BY-NC-SA 4.0.
 """
 
 from __future__ import annotations

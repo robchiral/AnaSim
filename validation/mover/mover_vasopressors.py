@@ -36,6 +36,7 @@ from validation.mover.mover_data import (
     load_meds_for_logs,
     mean_ci,
     median_iqr,
+    nonpulsatile_arterial_times,
     patient_from_mover,
     summarize_steady_vent,
     utc_date,
@@ -539,7 +540,7 @@ def run(
     bp_rows = load_flowsheet_subset(
         "BP",
         cand_ids,
-        ("MAP-ART A-line", "Arterial Line MAP (ART)", "NIBP - MAP"),
+        ("MAP-ART A-line", "Arterial Line MAP (ART)", "BP-ART A-line", "Arterial Line BP (ART)", "NIBP - MAP"),
         mover_dir=mover_dir,
     )
     hr_rows = load_flowsheet_subset("HR", cand_ids, ("Heart Rate", "Pulse"), mover_dir=mover_dir)
@@ -568,8 +569,10 @@ def run(
         base_hr = float(np.median(pre_hr_vals))
 
         if c["require_aline"]:
+            art_rows = [r for r in bp_rows.get(lid, []) if "ART" in r[1] or "A-line" in r[1]]
+            flat_art = nonpulsatile_arterial_times(art_rows)
             bp_min = _extract_minute_series(
-                [r for r in bp_rows.get(lid, []) if "ART" in r[1] or "A-line" in r[1]],
+                [r for r in art_rows if r[0] not in flat_art],
                 t0,
                 lo=35.0,
                 hi=170.0,

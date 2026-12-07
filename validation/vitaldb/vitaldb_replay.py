@@ -53,6 +53,8 @@ INDUCTION_VENT_TRACKS: tuple[str, ...] = (
 )
 
 SAMPLE_SECONDS = 5.0
+# Clinical replays use the VitalDB-fitted intubation response.
+INTUBATION_PROFILE = "stim_intubation_clinical"
 CUFF_WINDOW_S = 40.0  # An oscillometric reading posts at the end of cuff deflation
 STOP = (65.0, 90.0, 45.0)  # MAP, SBP, and HR below which treatment could follow
 SENSITIVITY = (70.0, 100.0, 45.0)
@@ -70,6 +72,7 @@ __all__ = [
     "COURSE",
     "CUFF_WINDOW_S",
     "INDUCTION_VENT_TRACKS",
+    "INTUBATION_PROFILE",
     "PERIODS",
     "REMI_RATES",
     "REMI_UG_PER_ML",
@@ -131,6 +134,7 @@ def delivery(
     *,
     max_gap_s: float = 30.0,
     require_gas_before_onset: bool = False,
+    unwrap_zero_resets_only: bool = False,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ):
     """Validated propofol and remifentanil pump histories.
@@ -143,7 +147,8 @@ def delivery(
         raise Excluded("propofol delivery began before recording")
     raw, total, offset = volume[1], volume[1].copy(), 0.0
     for index in range(1, len(raw)):
-        if raw[index] < raw[index - 1] - 0.25:
+        dropped = raw[index] < raw[index - 1] - 0.25
+        if dropped and (not unwrap_zero_resets_only or raw[index] <= 0.25):
             offset += raw[index - 1]
         total[index] = raw[index] + offset
     volume = (volume[0], total)
@@ -182,17 +187,35 @@ def pre_induction(
     tracks: dict[str, str],
     onset: float,
     *,
+    allow_art_baseline: bool = False,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ) -> tuple[float, float]:
-    """Last cuff MAP within 15 min before propofol, and median HR in the preceding 2 min."""
-    nibp, hr = track_loader(tracks["Solar8000/NIBP_MBP"]), track_loader(tracks["Solar8000/HR"])
-    sel = (nibp[0] >= onset - 900) & (nibp[0] < onset) & (nibp[1] >= 50) & (nibp[1] <= 150)
-    if not sel.any():
+    """Last cuff MAP within 15 min before propofol (or awake arterial MAP if enabled), and median HR in the preceding 2 min."""
+    baseline_map: float | None = None
+    if "Solar8000/NIBP_MBP" in tracks:
+        try:
+            nibp = track_loader(tracks["Solar8000/NIBP_MBP"])
+            sel = (nibp[0] >= onset - 900) & (nibp[0] < onset) & (nibp[1] >= 50) & (nibp[1] <= 150)
+            if sel.any():
+                baseline_map = float(nibp[1][sel][-1])
+        except Excluded:
+            if not allow_art_baseline:
+                raise
+    if baseline_map is None and allow_art_baseline and "Solar8000/ART_MBP" in tracks:
+        art = track_loader(tracks["Solar8000/ART_MBP"])
+        sel_recent = (art[0] >= onset - 120) & (art[0] < onset) & (art[1] >= 50) & (art[1] <= 150)
+        sel_any = (art[0] >= onset - 900) & (art[0] < onset) & (art[1] >= 50) & (art[1] <= 150)
+        if sel_recent.sum() >= 5:
+            baseline_map = float(np.median(art[1][sel_recent]))
+        elif sel_any.sum() >= 5:
+            baseline_map = float(np.median(art[1][sel_any][-30:]))
+    if baseline_map is None:
         raise Excluded("no cuff MAP within 15 minutes before induction")
+    hr = track_loader(tracks["Solar8000/HR"])
     rates = hr[1][(hr[0] >= onset - 120) & (hr[0] < onset) & (hr[1] >= 40) & (hr[1] <= 140)]
     if len(rates) < 5:
         raise Excluded("insufficient HR before induction")
-    return float(nibp[1][sel][-1]), float(np.median(rates))
+    return baseline_map, float(np.median(rates))
 
 
 def readings(
@@ -508,6 +531,9 @@ def induction_ventilation_profile(
     bag_s: float | None = None
     bag_vt = float(np.clip(default_vt_l * 0.8, 0.25, 0.60))
     bag_rr = 10.0
+    bag_active: np.ndarray | None = None
+    bag_vt_grid: np.ndarray | None = None
+    bag_rr_grid: np.ndarray | None = None
     if pplat is not None and tv is not None:
         if ett_s > onset + 35.0:
             bag_grid = np.arange(onset + 30.0, ett_s, SAMPLE_SECONDS)
@@ -520,18 +546,52 @@ def induction_ventilation_profile(
                     bag_vt = float(np.clip(np.median(g_tv[active]) / 1000.0, 0.25, 0.70))
                     if rr is not None:
                         g_rr = held(rr, bag_grid[active], 15.0)
-                        valid_rr = g_rr[np.isfinite(g_rr) & (g_rr >= 6.0) & (g_rr <= 20.0)]
+                        valid_rr = g_rr[np.isfinite(g_rr) & (g_rr >= 6.0) & (g_rr <= 24.0)]
                         if len(valid_rr):
-                            bag_rr = float(np.clip(np.median(valid_rr), 6.0, 18.0))
+                            bag_rr = float(np.clip(np.median(valid_rr), 6.0, 24.0))
     elif ett_s > onset + 90.0:
         bag_s = onset + 90.0
 
-    # 3. Causal post-ETT ventilator settings (VT, RR, PEEP) on grid.
+    # 3. Causal pre-ETT mask ventilation and post-ETT ventilator settings (VT, RR, PEEP) on grid.
     vent_vt: np.ndarray | None = None
     vent_rr: np.ndarray | None = None
     vent_peep: np.ndarray | None = None
     initial_peep = float(default_peep)
+    # Laryngoscopy/intubation precedes Primus mechanical ventilator switch-on by ~30 s.
+    intub_s = max(onset + 30.0, ett_s - 30.0) if ett_source in ("primus_set", "primus_tv") else ett_s
+
     if grid is not None:
+        bag_active = np.zeros(len(grid), dtype=bool)
+        bag_vt_grid = np.full(len(grid), float(np.clip(default_vt_l * 0.8, 0.25, 0.60)), dtype=float)
+        bag_rr_grid = np.full(len(grid), 12.0, dtype=float)
+        if pplat is not None and tv is not None:
+            if bag_s is not None and intub_s > bag_s:
+                pre_mask = (grid >= bag_s) & (grid < intub_s)
+                if pre_mask.any():
+                    pre_t = grid[pre_mask]
+                    g_pp = held(pplat, pre_t, 25.0)
+                    g_tv = held(tv, pre_t, 25.0)
+                    active_g = (
+                        (np.isfinite(g_pp) & (g_pp >= 8.0))
+                        | (np.isfinite(g_tv) & (g_tv >= 150.0))
+                    )
+                    bag_active[pre_mask] = active_g
+                    if active_g.any():
+                        vt_pre, _ = _causal_track_on_grid(
+                            tv, pre_t, onset + 30.0, 0.25, 0.70, scale=1.0 / 1000.0,
+                            fallback=float(np.clip(default_vt_l * 0.8, 0.25, 0.60)),
+                        )
+                        rr_pre, _ = _causal_track_on_grid(
+                            rr, pre_t, onset + 30.0, 6.0, 24.0, fallback=12.0,
+                        )
+                        bag_vt_grid[pre_mask] = vt_pre
+                        bag_rr_grid[pre_mask] = rr_pre
+        elif bag_s is not None and intub_s > bag_s:
+            fallback_mask = (grid >= bag_s) & (grid < intub_s)
+            bag_active[fallback_mask] = True
+            bag_vt_grid[fallback_mask] = bag_vt
+            bag_rr_grid[fallback_mask] = bag_rr
+
         vent_vt, _ = _causal_track_on_grid(
             tv, grid, ett_s, 0.25, 0.80, scale=1.0 / 1000.0, fallback=default_vt_l,
         )
@@ -545,13 +605,13 @@ def induction_ventilation_profile(
         if len(post_idx):
             initial_peep = float(vent_peep[int(post_idx[0])])
 
-    # Laryngoscopy/intubation precedes Primus mechanical ventilator switch-on by ~30 s.
-    intub_s = max(onset + 30.0, ett_s - 30.0) if ett_source in ("primus_set", "primus_tv") else ett_s
-
     return {
         "bag_s": bag_s,
         "bag_vt": bag_vt,
         "bag_rr": bag_rr,
+        "bag_active": bag_active,
+        "bag_vt_grid": bag_vt_grid,
+        "bag_rr_grid": bag_rr_grid,
         "intub_s": intub_s,
         "ett_s": ett_s,
         "ett_source": ett_source,
@@ -575,18 +635,24 @@ def prepare_anesthetic_replay(
     min_post_opstart_s: float = 600.0,
     require_post_opstart_offset_s: float = 0.0,
     extra_end_s: float | None = None,
+    allow_art_baseline: bool = False,
+    unwrap_zero_resets_only: bool = False,
 ) -> dict[str, Any]:
     """Build shared TIVA or sevoflurane inputs, grid, ventilation schedule, and events for VitalDB replays."""
     opstart, opend = float(case["opstart"]), float(case["opend"])
     if is_tiva:
-        rate, volume, remi, remi_name, start, end, onset, stop = delivery(tracks, track_loader=load)
+        rate, volume, remi, remi_name, start, end, onset, stop = delivery(
+            tracks, unwrap_zero_resets_only=unwrap_zero_resets_only, track_loader=load,
+        )
         end_candidates = [opend, stop, end]
         if extra_end_s is not None:
             end_candidates.append(extra_end_s)
         full_end = min(end_candidates)
         if opstart - onset < 300.0 or full_end - (opstart + require_post_opstart_offset_s) < min_post_opstart_s:
             raise Excluded("insufficient induction or surgery duration")
-        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
+        baseline_map, baseline_hr = pre_induction(
+            tracks, onset, allow_art_baseline=allow_art_baseline, track_loader=load,
+        )
         patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
         grid = time_grid(max(start, onset - 60.0), full_end, dt)
         propofol_mg = delivered_volume(rate, grid) * 20.0
@@ -604,7 +670,7 @@ def prepare_anesthetic_replay(
             default_intubation_s=intubation_tiva_s, grid=grid, track_loader=load,
         )
         events: list[tuple[float, Any]] = [
-            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE)),
             (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
             (opend, lambda e: e.stop_disturbance()),
         ]
@@ -625,7 +691,9 @@ def prepare_anesthetic_replay(
         if opstart - onset < 300.0 or full_end - (opstart + require_post_opstart_offset_s) < min_post_opstart_s:
             raise Excluded("insufficient induction or surgery duration")
         covered(gases["Primus/INSP_SEVO"], first_sevo, full_end, 30.0)
-        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
+        baseline_map, baseline_hr = pre_induction(
+            tracks, onset, allow_art_baseline=allow_art_baseline, track_loader=load,
+        )
         patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
         grid = time_grid(onset - 180.0, full_end, dt)
         step_dt = np.diff(grid)
@@ -647,7 +715,7 @@ def prepare_anesthetic_replay(
             default_intubation_s=intubation_sevo_s, grid=grid, track_loader=load,
         )
         events = [
-            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE)),
             (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
             (opend, lambda e: e.stop_disturbance()),
         ]
@@ -685,7 +753,7 @@ def run_hemodynamic_replay(
     inspired_sevo: np.ndarray | None = None,
     vasopressor_ug_s: dict[str, np.ndarray] | None = None,
     extra_outputs: bool = False,
-    forced_air_warming: bool = False,
+    forced_air_warming: bool = True,
     bag_mask_time: float | None = None,
     ett_time: float | None = None,
     vent_schedule: dict[str, Any] | None = None,
@@ -734,12 +802,16 @@ def run_hemodynamic_replay(
     colloid_ml_min = amount(case, "intraop_colloid") / duration_h / 60.0
     vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
     pending = sorted(events, key=lambda event: event[0])
+    sched_bag_active = sched_bag_vt = sched_bag_rr = None
     if vent_schedule is not None:
         bag_s = vent_schedule.get("bag_s")
         bag_vt = float(vent_schedule.get("bag_vt", min(0.5, 0.8 * vt_default)))
         bag_rr = float(vent_schedule.get("bag_rr", 10.0))
         ett_s = float(vent_schedule["ett_s"])
-        bag_stop_s = float(vent_schedule.get("intub_s", ett_s))
+        bag_stop_s = float(vent_schedule.get("bag_stop_s", vent_schedule.get("intub_s", ett_s)))
+        sched_bag_active = vent_schedule.get("bag_active")
+        sched_bag_vt = vent_schedule.get("bag_vt_grid")
+        sched_bag_rr = vent_schedule.get("bag_rr_grid")
         sched_vt = vent_schedule.get("vent_vt")
         sched_rr = vent_schedule.get("vent_rr")
         sched_peep = vent_schedule.get("vent_peep")
@@ -762,7 +834,9 @@ def run_hemodynamic_replay(
         bag_stop_s = ett_s
         sched_vt = sched_rr = sched_peep = None
 
+    use_bag_grid = sched_bag_active is not None and len(sched_bag_active) == len(grid)
     bagged, ventilated, next_colloid = False, False, onset
+    bag_key: tuple[bool, float, float] = (False, 0.0, 0.0)
     vent_key: tuple[float, float, float] | None = None
     next_vent_check = ett_s
     ncols = 7 if extra_outputs else 3
@@ -779,12 +853,30 @@ def run_hemodynamic_replay(
         while pending and pending[0][0] <= now:
             pending.pop(0)[1](engine)
         if not ventilated:
-            if not bagged and bag_s is not None and now >= bag_s and now < bag_stop_s:
-                engine.set_bag_mask_ventilation(True, rr=bag_rr, vt=bag_vt, p_max=20.0)
-                bagged = True
-            elif bagged and now >= bag_stop_s and now < ett_s:
-                engine.set_bag_mask_ventilation(False)
-                bagged = False
+            if now < ett_s:
+                if use_bag_grid and sched_bag_active is not None:
+                    b_on = bool(sched_bag_active[i - 1]) and now < bag_stop_s
+                    b_vt = float(sched_bag_vt[i - 1]) if sched_bag_vt is not None else bag_vt
+                    b_rr = float(sched_bag_rr[i - 1]) if sched_bag_rr is not None else bag_rr
+                    new_bag_key = (True, round(b_vt * 40.0) / 40.0, round(b_rr)) if b_on else (False, 0.0, 0.0)
+                    if new_bag_key != bag_key:
+                        if b_on:
+                            engine.set_two_hand_mask(True)
+                            engine.set_bag_mask_ventilation(True, rr=b_rr, vt=b_vt, p_max=20.0)
+                        else:
+                            engine.set_two_hand_mask(False)
+                            engine.set_bag_mask_ventilation(False, p_max=0.0)
+                        bag_key = new_bag_key
+                        bagged = b_on
+                else:
+                    if not bagged and bag_s is not None and now >= bag_s and now < bag_stop_s:
+                        engine.set_two_hand_mask(True)
+                        engine.set_bag_mask_ventilation(True, rr=bag_rr, vt=bag_vt, p_max=20.0)
+                        bagged = True
+                    elif bagged and now >= bag_stop_s:
+                        engine.set_two_hand_mask(False)
+                        engine.set_bag_mask_ventilation(False, p_max=0.0)
+                        bagged = False
             if now >= ett_s:
                 cur_vt = float(sched_vt[i - 1]) if sched_vt is not None else vt_default
                 cur_rr = float(sched_rr[i - 1]) if sched_rr is not None else 12.0
@@ -794,6 +886,8 @@ def run_hemodynamic_replay(
                 engine.set_vent_power(True)
                 engine.set_fgf(1.0, 1.0)
                 ventilated = True
+                bagged = False
+                bag_key = (False, 0.0, 0.0)
                 vent_key = (round(cur_vt * 40.0) / 40.0, round(cur_rr), round(cur_peep * 2.0) / 2.0)
                 next_vent_check = now + 30.0
         elif sched_vt is not None and now >= next_vent_check:

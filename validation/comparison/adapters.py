@@ -42,7 +42,11 @@ from anasim.core.engine import SimulationEngine
 from anasim.core.monitors import BIS_DISPLAY_TAU_S
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient as AnaPatient
-from validation.vitaldb.vitaldb_replay import apply_hemo_override, step_headless
+from validation.vitaldb.vitaldb_replay import (
+    INTUBATION_PROFILE,
+    apply_hemo_override,
+    step_headless,
+)
 
 COMP_DIR = Path(__file__).resolve().parent
 EXTERNAL_DIR = COMP_DIR / ".external"
@@ -50,13 +54,13 @@ PAS_SRC = EXTERNAL_DIR / "PAS" / "src"
 ARES_SRC = EXTERNAL_DIR / "AReS" / "python"
 RESULTS_DIR = COMP_DIR / "results"
 
-# Default Su et al. (2023) baseline apparent SV used when CO/SV is unmeasured: 82.2 * (1 + 0.0899) = 89.59 mL.
+# Default Su 2023 baseline apparent SV used when CO/SV is unmeasured: 82.2 * (1 + 0.0899) = 89.59 mL.
 SU_DEFAULT_APPARENT_SV_ML = 82.2 * (1.0 + 0.0899)
 
-# Su et al. (2023) turnover equilibration half-time: ln(2) / kout = ln(2) / 0.072 = 9.627 min.
+# Su 2023 turnover equilibration half-time: ln(2) / kout = ln(2) / 0.072 = 9.627 min.
 SU_2023_TURNOVER_HALF_TIME_MIN = math.log(2.0) / 0.072
 
-# AnaSim hemodynamic overrides restoring uncalibrated Su et al. (2023) propofol-remifentanil parameters
+# AnaSim hemodynamic overrides restoring uncalibrated Su 2023 propofol-remifentanil parameters
 # (removing all VitalDB-calibrated hemodynamic adjustments while preserving Su's kout=0.072/min
 # equilibration timescale inside AnaSim's engine).
 SU_2023_HEMO_OVERRIDES: dict[str, Any] = {
@@ -194,7 +198,7 @@ def varvel_case_metrics(
     predicted: np.ndarray,
     measured: np.ndarray,
 ) -> dict[str, float]:
-    """Compute Varvel (1992) metrics plus Bias, MAE, RMSE for a single patient trace.
+    """Compute Varvel 1992 metrics plus Bias, MAE, RMSE for a single patient trace.
 
     PE_i = 100 * (measured_i - predicted_i) / predicted_i  (standard Varvel sign convention)
     Error_i = predicted_i - measured_i                     (AnaSim validation convention)
@@ -561,7 +565,7 @@ def replay_hemo_anasim(
                 eng.set_vent_power(True)
                 eng.set_fgf(1.0, 1.0)
                 vent_on = True
-            eng.start_disturbance("stim_intubation_pulse")
+            eng.start_disturbance(INTUBATION_PROFILE)
             intub_done = True
         if not surg_started and surgery_start_s is not None and now >= surgery_start_s:
             eng.start_disturbance("stim_sustained_surgery")

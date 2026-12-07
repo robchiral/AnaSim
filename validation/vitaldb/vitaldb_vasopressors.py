@@ -49,7 +49,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     run_hemodynamic_replay,
 )
 
-# VitalDB Orchestra standard syringe concentrations (Lee et al., Scientific Data, 2022).
+# VitalDB Orchestra standard syringe concentrations (Lee 2022).
 PRESSOR_SPECS = {
     "nore": ("Orchestra/NEPI_RATE", "Orchestra/NEPI_VOL", 20.0),    # mcg/mL
     "phenyl": ("Orchestra/PHEN_RATE", "Orchestra/PHEN_VOL", 100.0),  # mcg/mL
@@ -65,10 +65,21 @@ def _active_pressor(tracks: dict[str, str]) -> str | None:
     return "nore" if has_ne else "phenyl"
 
 
+def _unwrap_zero_resets(values: np.ndarray) -> np.ndarray:
+    """Unwrap cumulative syringe-pump volume across genuine syringe resets to zero."""
+    total = values.copy()
+    offset = 0.0
+    for index in range(1, len(values)):
+        if values[index] < values[index - 1] - 0.25 and values[index] <= 0.25:
+            offset += values[index - 1]
+        total[index] = values[index] + offset
+    return total
+
+
 def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
     if _active_pressor(tracks) is None:
         return False
-    if "Solar8000/ART_MBP" not in tracks or "Solar8000/HR" not in tracks or "Solar8000/NIBP_MBP" not in tracks:
+    if "Solar8000/ART_MBP" not in tracks or "Solar8000/HR" not in tracks:
         return False
     if any(f"Orchestra/{drug}_RATE" in tracks for drug in OTHER_VASO):
         return False
@@ -88,7 +99,7 @@ def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
         "Primus/INSP_SEVO" in tracks
         and "Primus/FIN2O" in tracks
         and "Orchestra/PPF20_RATE" not in tracks
-        and 0.0 < amount(case, "intraop_ppf") <= 3.0 * float(case["weight"])
+        and 0.0 <= amount(case, "intraop_ppf") <= 3.0 * float(case["weight"])
         and amount(case, "intraop_ftn") <= 3.0 * float(case["weight"])
         and all(amount(case, k) == 0 for k in ("intraop_mdz", "intraop_epi"))
     )
@@ -149,6 +160,13 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         opstart, opend = float(case["opstart"]), float(case["opend"])
         if opend - opstart < 900.0:
             raise Excluded("short surgery")
+        if "Primus/INSP_DES" in tracks:
+            try:
+                if float(np.max(load(tracks["Primus/INSP_DES"])[1])) > 0.5:
+                    raise Excluded("desflurane exposure")
+            except Excluded as err:
+                if str(err) == "desflurane exposure":
+                    raise
         p_rate_track = load(tracks[rate_tname])
         if np.max(p_rate_track[1]) < 1.0 or np.any((p_rate_track[1] < 0) | (p_rate_track[1] > 200)):
             raise Excluded("inactive or implausible pressor rate")
@@ -158,6 +176,8 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
             intubation_sevo_s=210.0,
             min_post_opstart_s=600.0,
             extra_end_s=float(p_rate_track[0][-1]),
+            allow_art_baseline=True,
+            unwrap_zero_resets_only=True,
         )
         patient = setup["patient"]
         grid = setup["grid"]
@@ -173,9 +193,10 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         p_rate_ml_h = np.clip(p_rate_ml_h, 0.0, 200.0)
         p_ug_s = p_rate_ml_h * ug_per_ml / 3600.0
         if vol_tname in tracks:
-            vol_track = load(tracks[vol_tname])
+            vol_t, vol_v = load(tracks[vol_tname])
+            vol_unwrapped = _unwrap_zero_resets(vol_v)
             int_vol = float(np.sum(p_rate_ml_h * step_dt) / 3600.0)
-            rec_vol = float(np.interp(grid[-1], *vol_track) - np.interp(grid[0], *vol_track))
+            rec_vol = float(np.interp(grid[-1], vol_t, vol_unwrapped) - np.interp(grid[0], vol_t, vol_unwrapped))
             if rec_vol > 1.0 and abs(int_vol - rec_vol) > max(1.0, 0.15 * rec_vol):
                 raise Excluded("pressor rate and volume disagree")
 
@@ -334,11 +355,17 @@ def main() -> None:
     vitaldb_data.CACHE = args.cache
     override = json.loads(args.override)
 
-    pool = [
-        (case, trk)
-        for case, trk in domain_cases([], open_supine_only=False, cache=args.cache)
-        if eligible(case, trk)
-    ]
+    pool: list[tuple[dict[str, str], dict[str, str]]] = []
+    seen_subjects: set[str] = set()
+    for case, trk in domain_cases([], open_supine_only=False, deduplicate_subjects=False, cache=args.cache):
+        if not eligible(case, trk):
+            continue
+        subj = case.get("subjectid", "")
+        if subj and subj in seen_subjects:
+            continue
+        if subj:
+            seen_subjects.add(subj)
+        pool.append((case, trk))
     results = run_hemo_pool(evaluate, pool, args.dt, args.workers, override, args.cache)
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]

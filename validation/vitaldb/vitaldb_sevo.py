@@ -43,6 +43,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     BOOTSTRAP,
     CUFF_WINDOW_S,
+    INTUBATION_PROFILE,
     SAMPLE_SECONDS,
     course_table,
     cv_grid_lines,
@@ -190,7 +191,7 @@ def _evaluate_maintenance_no_bis(
             default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
         )
         events = [
-            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE)),
             (incision, lambda e: e.start_disturbance("stim_sustained_surgery")),
             (opend, lambda e: e.stop_disturbance()),
         ]
@@ -282,7 +283,7 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
         ]
         if amount(case, "intraop_ftn"):
             events.append((onset - 120.0, lambda e: e.give_drug_bolus("fentanyl", amount(case, "intraop_ftn"))))
-        events.append((vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")))
+        events.append((vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE)))
         if ebl:
             events += [(incision, lambda e: e.start_hemorrhage(bleed)), (opend, lambda e: e.stop_hemorrhage())]
         predicted = run_hemodynamic_replay(

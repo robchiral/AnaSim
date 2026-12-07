@@ -159,7 +159,7 @@ also be run directly with `python -m tests.intubation_replays` (pass
 External-dataset scripts live under `validation/`:
 [VitalDB comparisons](../validation/vitaldb/README.md) evaluate the development
 cohorts across anesthetic, respiratory, hemodynamic, laboratory, and thermal
-endpoints, [MOVER external validation](../validation/mover/README.md) evaluates
-frozen parameters out of sample, and
-[simulator comparisons](../validation/comparison/README.md) benchmark AnaSim
-against PAS 2.0 and AReS.
+endpoints, [MOVER](../validation/mover/README.md) and
+[DOSE-I](../validation/dose_i/README.md) evaluate frozen parameters out of
+sample, and [simulator comparisons](../validation/comparison/README.md)
+benchmark AnaSim against PAS 2.0 and AReS.

@@ -1,6 +1,6 @@
 # MOVER external validation: intraoperative core temperature
 
-Generated 2026-11-30. Frozen AnaSim parameters (no refitting on MOVER).
+Generated 2026-12-07. Frozen AnaSim parameters (no refitting on MOVER).
 
 ## Methods
 

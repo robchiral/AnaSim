@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-30",
+  "generated": "2026-12-07",
   "prospective_trials": [
     {
       "name": "Claeys 1988 (propofol-only 2 mg/kg + 6 mg/kg/h, age 62)",
@@ -10,24 +10,24 @@
       "unit": "mmHg",
       "results": {
         "AnaSim (default)": {
-          "min_map": 67.77328573927996,
-          "end_map": 72.50193183567627,
-          "delta_map_end": -16.831401497657055,
-          "pct_fall_min": -24.13438163513437,
-          "pct_fall_end": -18.841121079466852,
-          "delta_hr_end": 4.239837264267564,
-          "pct_hr_min": 3.6518985151147376,
-          "sap_pct_fall_min": -26.85794195119719
+          "min_map": 67.84501374019929,
+          "end_map": 72.48716465462175,
+          "delta_map_end": -16.846168678711578,
+          "pct_fall_min": -24.054089096791834,
+          "pct_fall_end": -18.857651506020424,
+          "delta_hr_end": 2.9680549480417397,
+          "pct_hr_min": 2.9651553835464988,
+          "sap_pct_fall_min": -26.461504106432788
         },
         "AnaSim (Su 2023)": {
-          "min_map": 56.83940302741595,
-          "end_map": 67.09216201189685,
-          "delta_map_end": -22.241171321436482,
-          "pct_fall_min": -36.3738025812508,
-          "pct_fall_end": -24.896833568772184,
-          "delta_hr_end": 13.791123574693131,
-          "pct_hr_min": 7.735284302223643,
-          "sap_pct_fall_min": -39.3104150452935
+          "min_map": 57.263859138348,
+          "end_map": 67.48193331300573,
+          "delta_map_end": -21.851400020327603,
+          "pct_fall_min": -35.89866514364029,
+          "pct_fall_end": -24.46052241081448,
+          "delta_hr_end": 13.103299057876384,
+          "pct_hr_min": 6.4428619415564095,
+          "sap_pct_fall_min": -38.5548795129855
         },
         "PAS (Su)": {
           "min_map": 64.0303404201336,
@@ -76,24 +76,24 @@
       "unit": "%",
       "results": {
         "AnaSim (default)": {
-          "min_map": 77.24249385584432,
-          "end_map": 77.92538394157414,
-          "delta_map_end": -19.07461605842586,
-          "pct_fall_min": -20.368563035212045,
-          "pct_fall_end": -19.664552637552433,
-          "delta_hr_end": 5.418181712433437,
-          "pct_hr_min": 0.6151442190647458,
-          "sap_pct_fall_min": -22.64030696120681
+          "min_map": 76.43507189555474,
+          "end_map": 77.37685834568026,
+          "delta_map_end": -19.62314165431974,
+          "pct_fall_min": -21.20095680870645,
+          "pct_fall_end": -20.230042942597667,
+          "delta_hr_end": 3.789788001529317,
+          "pct_hr_min": 0.5093532593034146,
+          "sap_pct_fall_min": -23.15319033879312
         },
         "AnaSim (Su 2023)": {
-          "min_map": 76.31672728209122,
-          "end_map": 78.87528694761016,
-          "delta_map_end": -18.124713052389836,
-          "pct_fall_min": -21.32296156485441,
-          "pct_fall_end": -18.685271188030757,
-          "delta_hr_end": 10.979799290097958,
-          "pct_hr_min": 0.7948567507978623,
-          "sap_pct_fall_min": -22.52930931069091
+          "min_map": 75.55694804851925,
+          "end_map": 78.55667902641055,
+          "delta_map_end": -18.44332097358945,
+          "pct_fall_min": -22.10623912523789,
+          "pct_fall_end": -19.01373296246335,
+          "delta_hr_end": 9.856640505852909,
+          "pct_hr_min": 0.8825643242186819,
+          "sap_pct_fall_min": -22.910195078163685
         },
         "PAS (Su)": {
           "min_map": 74.63176603680171,
@@ -134,6 +134,336 @@
       }
     },
     {
+      "name": "Fairfield 1991 (propofol-only bolus 2.5 mg/kg, age 23)",
+      "endpoint": "MAP at 5 min (mmHg)",
+      "observed": "67.0 mmHg (-23.9%, 95% CI 63-71)",
+      "observed_val": 67.0,
+      "metric_key": "end_map",
+      "unit": "mmHg",
+      "results": {
+        "AnaSim (default)": {
+          "min_map": 71.863228697949,
+          "end_map": 72.22251626389203,
+          "delta_map_end": -15.777483736107968,
+          "pct_fall_min": -18.33724011596705,
+          "pct_fall_end": -17.928958791031782,
+          "delta_hr_end": 2.8169503723911333,
+          "pct_hr_min": 1.9244247031128532,
+          "sap_pct_fall_min": -19.943673963274538
+        },
+        "AnaSim (Su 2023)": {
+          "min_map": 68.73673741700706,
+          "end_map": 69.82482302383468,
+          "delta_map_end": -18.175176976165318,
+          "pct_fall_min": -21.890071117037426,
+          "pct_fall_end": -20.65361020018786,
+          "delta_hr_end": 6.318756809700531,
+          "pct_hr_min": 2.7522648340709925,
+          "sap_pct_fall_min": -21.938327174335257
+        },
+        "PAS (Su)": {
+          "min_map": 74.37396687019815,
+          "end_map": 74.51216397776379,
+          "delta_map_end": -13.487836022236209,
+          "pct_fall_min": -15.484128556593015,
+          "pct_fall_end": -15.327086388904782,
+          "delta_hr_end": -0.5359223390321262,
+          "pct_hr_min": -0.8855798210465788
+        },
+        "PAS (VitalDB)": {
+          "min_map": 82.71939246101644,
+          "end_map": 82.67739917766227,
+          "delta_map_end": -5.3226008223377335,
+          "pct_fall_min": -6.000690385208591,
+          "pct_fall_end": -6.048410025383788,
+          "delta_hr_end": -1.8049505105023087,
+          "pct_hr_min": -2.5421838176088856
+        },
+        "AReS (shipped)": {
+          "min_map": 78.4177090909556,
+          "end_map": 78.77239673594335,
+          "delta_map_end": -9.227603264056654,
+          "pct_fall_min": -10.888966942095912,
+          "pct_fall_end": -10.48591280006438,
+          "delta_hr_end": -0.8011306076461722,
+          "pct_hr_min": -1.1283529685157354
+        },
+        "AReS (corrected)": {
+          "min_map": 76.83824429571592,
+          "end_map": 77.28521629686037,
+          "delta_map_end": -10.71478370313963,
+          "pct_fall_min": -12.683813300322813,
+          "pct_fall_end": -12.17589057174958,
+          "delta_hr_end": 1.3366358951957409,
+          "pct_hr_min": 0.11314415920837442
+        }
+      }
+    },
+    {
+      "name": "Robinson 1997 (propofol-only 125 mcg/kg/min, age 22)",
+      "endpoint": "MAP at 20 min (mmHg)",
+      "observed": "69.0 mmHg (-18.8%, SEM 5)",
+      "observed_val": 69.0,
+      "metric_key": "end_map",
+      "unit": "mmHg",
+      "results": {
+        "AnaSim (default)": {
+          "min_map": 69.06707355594854,
+          "end_map": 70.77541392011943,
+          "delta_map_end": -14.224586079880567,
+          "pct_fall_min": -18.744619345942894,
+          "pct_fall_end": -16.734807152800666,
+          "delta_hr_end": 2.930369858045225,
+          "pct_hr_min": 1.8865954989727651,
+          "sap_pct_fall_min": -20.45652955454639
+        },
+        "AnaSim (Su 2023)": {
+          "min_map": 64.62352671281734,
+          "end_map": 69.93754109418516,
+          "delta_map_end": -15.062458905814836,
+          "pct_fall_min": -23.972321514332542,
+          "pct_fall_end": -17.720539889193923,
+          "delta_hr_end": 10.34864866852999,
+          "pct_hr_min": 2.8038317717238304,
+          "sap_pct_fall_min": -23.53012774024837
+        },
+        "PAS (Su)": {
+          "min_map": 66.31094531661032,
+          "end_map": 66.30547651278764,
+          "delta_map_end": -18.694523487212365,
+          "pct_fall_min": -21.98712315692904,
+          "pct_fall_end": -21.99355704377925,
+          "delta_hr_end": 1.9013605119712054,
+          "pct_hr_min": -0.8826843381556149
+        },
+        "PAS (VitalDB)": {
+          "min_map": 76.21219354071494,
+          "end_map": 76.20775919156745,
+          "delta_map_end": -8.792240808432553,
+          "pct_fall_min": -10.338595834453017,
+          "pct_fall_end": -10.343812715803002,
+          "delta_hr_end": -3.113626238192097,
+          "pct_hr_min": -4.865040997175152
+        },
+        "AReS (shipped)": {
+          "min_map": 75.35887067734943,
+          "end_map": 76.26477502256144,
+          "delta_map_end": -8.735224977438563,
+          "pct_fall_min": -11.34250508547126,
+          "pct_fall_end": -10.27673526757478,
+          "delta_hr_end": 4.244112725082118,
+          "pct_hr_min": 0.21552723146158748
+        },
+        "AReS (corrected)": {
+          "min_map": 69.99917846452115,
+          "end_map": 69.9941585052362,
+          "delta_map_end": -15.0058414947638,
+          "pct_fall_min": -17.64802533585747,
+          "pct_fall_end": -17.65393117031035,
+          "delta_hr_end": 5.4883473931520825,
+          "pct_hr_min": 0.10774234668469163
+        }
+      }
+    },
+    {
+      "name": "Robinson 1997 (propofol-only 200 mcg/kg/min, age 22)",
+      "endpoint": "MAP at 20 min (mmHg)",
+      "observed": "66.0 mmHg (-22.4%, SEM 4)",
+      "observed_val": 66.0,
+      "metric_key": "end_map",
+      "unit": "mmHg",
+      "results": {
+        "AnaSim (default)": {
+          "min_map": 68.22210803788637,
+          "end_map": 68.50660307209465,
+          "delta_map_end": -16.49339692790535,
+          "pct_fall_min": -19.738696426016034,
+          "pct_fall_end": -19.403996385771002,
+          "delta_hr_end": 2.4859829045723387,
+          "pct_hr_min": 1.8903888310615846,
+          "sap_pct_fall_min": -20.925829616165075
+        },
+        "AnaSim (Su 2023)": {
+          "min_map": 63.24291911056437,
+          "end_map": 64.9673250106091,
+          "delta_map_end": -20.032674989390898,
+          "pct_fall_min": -25.59656575227721,
+          "pct_fall_end": -23.567852928695174,
+          "delta_hr_end": 12.861771033603262,
+          "pct_hr_min": 2.8137639262072467,
+          "sap_pct_fall_min": -24.87010747103427
+        },
+        "PAS (Su)": {
+          "min_map": 61.27127091957863,
+          "end_map": 61.258494362943836,
+          "delta_map_end": -23.741505637056164,
+          "pct_fall_min": -27.916151859319257,
+          "pct_fall_end": -27.93118310241902,
+          "delta_hr_end": 3.776626647857654,
+          "pct_hr_min": -0.87886494567605
+        },
+        "PAS (VitalDB)": {
+          "min_map": 75.92957376107532,
+          "end_map": 75.9247951315074,
+          "delta_map_end": -9.075204868492605,
+          "pct_fall_min": -10.671089692852567,
+          "pct_fall_end": -10.676711609991301,
+          "delta_hr_end": -3.0540074951718097,
+          "pct_hr_min": -4.771886711205953
+        },
+        "AReS (shipped)": {
+          "min_map": 70.68714908836971,
+          "end_map": 70.6738234267575,
+          "delta_map_end": -14.326176573242506,
+          "pct_fall_min": -16.838648131329755,
+          "pct_fall_end": -16.8543253802853,
+          "delta_hr_end": 5.662561437823257,
+          "pct_hr_min": 0.2155385309147384
+        },
+        "AReS (corrected)": {
+          "min_map": 64.57040971621257,
+          "end_map": 64.55694696438916,
+          "delta_map_end": -20.443053035610845,
+          "pct_fall_min": -24.03481209857345,
+          "pct_fall_end": -24.050650630130406,
+          "delta_hr_end": 7.323871090130353,
+          "pct_hr_min": 0.10775748574338717
+        }
+      }
+    },
+    {
+      "name": "Sitsen 2021 (propofol-only Marsh TCI 1->6 mcg/mL, age 45)",
+      "endpoint": "Nadir MAP fall (%), 0-30 min",
+      "observed": "-41.0% (59 +/- 10.1 mmHg)",
+      "observed_val": -41.0,
+      "metric_key": "pct_fall_min",
+      "unit": "%",
+      "results": {
+        "AnaSim (default)": {
+          "min_map": 70.06051098402052,
+          "end_map": 75.3076032583276,
+          "delta_map_end": -24.692396741672397,
+          "pct_fall_min": -29.939489015979476,
+          "pct_fall_end": -24.692396741672397,
+          "delta_hr_end": 3.3307004826294815,
+          "pct_hr_min": 0.7554073430843492,
+          "sap_pct_fall_min": -30.829472477500822
+        },
+        "AnaSim (Su 2023)": {
+          "min_map": 67.06898741530797,
+          "end_map": 74.64043102522434,
+          "delta_map_end": -25.359568974775655,
+          "pct_fall_min": -32.93101258469203,
+          "pct_fall_end": -25.359568974775655,
+          "delta_hr_end": 15.053610179710418,
+          "pct_hr_min": 1.2669593210152439,
+          "sap_pct_fall_min": -32.28829057943232
+        },
+        "PAS (Su)": {
+          "min_map": 65.45235205384894,
+          "end_map": 75.54808520130774,
+          "delta_map_end": -24.451914798692258,
+          "pct_fall_min": -34.54764794615106,
+          "pct_fall_end": -24.45191479869226,
+          "delta_hr_end": 6.509647489237892,
+          "pct_hr_min": -1.987978147796566
+        },
+        "PAS (VitalDB)": {
+          "min_map": 84.55479177422781,
+          "end_map": 85.21068441268804,
+          "delta_map_end": -14.789315587311961,
+          "pct_fall_min": -15.445208225772191,
+          "pct_fall_end": -14.789315587311963,
+          "delta_hr_end": -2.301008653010527,
+          "pct_hr_min": -3.6651198103488776
+        },
+        "AReS (shipped)": {
+          "min_map": 65.41017104934214,
+          "end_map": 72.56436280399714,
+          "delta_map_end": -27.435637196002858,
+          "pct_fall_min": -34.58982895065786,
+          "pct_fall_end": -27.435637196002858,
+          "delta_hr_end": 1.7978788472869098,
+          "pct_hr_min": -3.7439221404413763
+        },
+        "AReS (corrected)": {
+          "min_map": 69.15641730711928,
+          "end_map": 79.73324890250008,
+          "delta_map_end": -20.26675109749992,
+          "pct_fall_min": -30.84358269288072,
+          "pct_fall_end": -20.26675109749992,
+          "delta_hr_end": 10.712370190671507,
+          "pct_hr_min": 0.05414299154913189
+        }
+      }
+    },
+    {
+      "name": "Bolliger 2011 (remifentanil-only Minto Ce 2.0 ng/mL, age 26)",
+      "endpoint": "dMAP at steady state (mmHg)",
+      "observed": "+3.0 mmHg (79->82, NS)",
+      "observed_val": 3.0,
+      "metric_key": "delta_map_end",
+      "unit": "mmHg",
+      "results": {
+        "AnaSim (default)": {
+          "min_map": 77.28254864822914,
+          "end_map": 81.59969117833924,
+          "delta_map_end": 2.599691178339242,
+          "pct_fall_min": -2.1739890528745085,
+          "pct_fall_end": 3.290748327011699,
+          "delta_hr_end": 3.348534967752869,
+          "pct_hr_min": -2.237944637331933,
+          "sap_pct_fall_min": -1.329913478388608
+        },
+        "AnaSim (Su 2023)": {
+          "min_map": 76.33523821638074,
+          "end_map": 77.81748617671268,
+          "delta_map_end": -1.182513823287323,
+          "pct_fall_min": -3.3731161817965254,
+          "pct_fall_end": -1.496852940870029,
+          "delta_hr_end": 12.046293483551636,
+          "pct_hr_min": 0.6096131222258213,
+          "sap_pct_fall_min": -3.053897398803
+        },
+        "PAS (Su)": {
+          "min_map": 75.37310096252732,
+          "end_map": 75.38628306143642,
+          "delta_map_end": -3.6137169385635843,
+          "pct_fall_min": -4.591011439838839,
+          "pct_fall_end": -4.574325238688082,
+          "delta_hr_end": 3.308445255672815,
+          "pct_hr_min": 0.21108096552339362
+        },
+        "PAS (VitalDB)": {
+          "min_map": 74.82475666831667,
+          "end_map": 74.82474960328437,
+          "delta_map_end": -4.175250396715626,
+          "pct_fall_min": -5.285118141371308,
+          "pct_fall_end": -5.285127084450159,
+          "delta_hr_end": 3.145410389708225,
+          "pct_hr_min": 0.20760105323340383
+        },
+        "AReS (shipped)": {
+          "min_map": 80.62001373924893,
+          "end_map": 87.07096777761761,
+          "delta_map_end": 8.07096777761761,
+          "pct_fall_min": 2.05065030284675,
+          "pct_fall_end": 10.216414908376724,
+          "delta_hr_end": 5.914146904769169,
+          "pct_hr_min": 0.8982777439743472
+        },
+        "AReS (corrected)": {
+          "min_map": 75.16332540618218,
+          "end_map": 75.16418254262238,
+          "delta_map_end": -3.8358174573776154,
+          "pct_fall_min": -4.856550118756732,
+          "pct_fall_end": -4.855465135921032,
+          "delta_hr_end": 3.659374633382704,
+          "pct_hr_min": 0.17677392819991886
+        }
+      }
+    },
+    {
       "name": "Sj\u00f8en 2023 high-dose (propofol 2.7 mg/kg + remifentanil)",
       "endpoint": "Nadir MAP fall (%), pre-intub",
       "observed": "-36% (SAP)",
@@ -142,24 +472,24 @@
       "unit": "%",
       "results": {
         "AnaSim (default)": {
-          "min_map": 67.81057286407264,
-          "end_map": 68.97042937880762,
-          "delta_map_end": -20.77175741696297,
-          "pct_fall_min": -24.438466138125747,
-          "pct_fall_end": -23.146034388747378,
-          "delta_hr_end": -8.906365142199405,
-          "pct_hr_min": -12.781787463783461,
-          "sap_pct_fall_min": -23.467286860877522
+          "min_map": 66.15343751136707,
+          "end_map": 67.31503042478211,
+          "delta_map_end": -21.714114542405,
+          "pct_fall_min": -25.694627825810507,
+          "pct_fall_end": -24.38989451196912,
+          "delta_hr_end": -9.596996566310608,
+          "pct_hr_min": -13.996733006482083,
+          "sap_pct_fall_min": -24.176754848771328
         },
         "AnaSim (Su 2023)": {
-          "min_map": 57.48655692995139,
-          "end_map": 57.71772325419291,
-          "delta_map_end": -32.19865002813605,
-          "pct_fall_min": -36.06664189018277,
-          "pct_fall_end": -35.80955153410749,
-          "delta_hr_end": 0.47281291125516134,
-          "pct_hr_min": 0.6130619136813694,
-          "sap_pct_fall_min": -35.344039655313786
+          "min_map": 56.40565692347575,
+          "end_map": 56.6380513338296,
+          "delta_map_end": -32.32159858465527,
+          "pct_fall_min": -36.594110953492795,
+          "pct_fall_end": -36.3328752015909,
+          "delta_hr_end": 0.15087482187884405,
+          "pct_hr_min": -0.8141865252100855,
+          "sap_pct_fall_min": -35.68667165365494
         },
         "PAS (Su)": {
           "min_map": 58.28979671513146,
@@ -208,24 +538,24 @@
       "unit": "%",
       "results": {
         "AnaSim (default)": {
-          "min_map": 69.70439706898085,
-          "end_map": 70.36108730603947,
-          "delta_map_end": -19.01087602511103,
-          "pct_fall_min": -22.00641625080484,
-          "pct_fall_end": -21.271632978084988,
-          "delta_hr_end": -6.450913005134609,
-          "pct_hr_min": -9.473001285272428,
-          "sap_pct_fall_min": -21.817742395113108
+          "min_map": 68.73801281012233,
+          "end_map": 69.38635020826234,
+          "delta_map_end": -20.087304350697167,
+          "pct_fall_min": -23.17513669364342,
+          "pct_fall_end": -22.450524067350404,
+          "delta_hr_end": -7.221558917604426,
+          "pct_hr_min": -10.666139763630522,
+          "sap_pct_fall_min": -22.537735640300234
         },
         "AnaSim (Su 2023)": {
-          "min_map": 63.39452059410227,
-          "end_map": 63.68874921891707,
-          "delta_map_end": -26.179434487697492,
-          "pct_fall_min": -29.458326651998146,
-          "pct_fall_end": -29.130926439064783,
-          "delta_hr_end": 4.2320013229648765,
-          "pct_hr_min": 0.5388921636837571,
-          "sap_pct_fall_min": -29.962309373168164
+          "min_map": 61.124050585983454,
+          "end_map": 61.38276907105605,
+          "delta_map_end": -28.05120996356269,
+          "pct_fall_min": -31.65455540972507,
+          "pct_fall_end": -31.365271081927855,
+          "delta_hr_end": 0.8074737918074959,
+          "pct_hr_min": -0.46876613202955675,
+          "sap_pct_fall_min": -31.31549732861282
         },
         "PAS (Su)": {
           "min_map": 63.789882215392225,
@@ -274,24 +604,24 @@
       "unit": "mmHg",
       "results": {
         "AnaSim (default)": {
-          "min_map": 78.2056800099365,
-          "end_map": 79.40043718464312,
-          "delta_map_end": -32.599562815356876,
-          "pct_fall_min": -30.173499991128125,
-          "pct_fall_end": -29.106752513711495,
-          "delta_hr_end": -9.899176983032433,
-          "pct_hr_min": -12.751977278553502,
-          "sap_pct_fall_min": -30.292766788651818
+          "min_map": 77.57084421353044,
+          "end_map": 84.41524224112777,
+          "delta_map_end": -27.58475775887223,
+          "pct_fall_min": -30.740317666490682,
+          "pct_fall_end": -24.629247998993062,
+          "delta_hr_end": -9.419214518658038,
+          "pct_hr_min": -12.658038183045415,
+          "sap_pct_fall_min": -30.306353550141043
         },
         "AnaSim (Su 2023)": {
-          "min_map": 57.43913549404245,
-          "end_map": 57.67079552212024,
-          "delta_map_end": -54.32920447787976,
-          "pct_fall_min": -48.71505759460495,
-          "pct_fall_end": -48.50821828382122,
-          "delta_hr_end": -0.09980824104523833,
-          "pct_hr_min": -0.15951295958161202,
-          "sap_pct_fall_min": -49.9964498319007
+          "min_map": 58.34869214197839,
+          "end_map": 62.44798233505087,
+          "delta_map_end": -49.55201766494913,
+          "pct_fall_min": -47.90295344466215,
+          "pct_fall_end": -44.242872915133155,
+          "delta_hr_end": 0.059734757117453796,
+          "pct_hr_min": -1.8111036177734228,
+          "sap_pct_fall_min": -48.41356715200678
         },
         "PAS (Su)": {
           "min_map": 57.86048186734596,
@@ -330,11 +660,77 @@
           "pct_hr_min": -8.53261511991269
         }
       }
+    },
+    {
+      "name": "Oh 2025 (Schnider propofol Ce 3.5 + Minto remi Ce 2->3, age 73)",
+      "endpoint": "Pre-intub MAP change (%), 6.2 min",
+      "observed": "-25.8% (SD 10.1, n=209)",
+      "observed_val": -25.8,
+      "metric_key": "pct_fall_end",
+      "unit": "%",
+      "results": {
+        "AnaSim (default)": {
+          "min_map": 67.0058737105533,
+          "end_map": 67.44418935485307,
+          "delta_map_end": -24.555810645146934,
+          "pct_fall_min": -27.16752857548554,
+          "pct_fall_end": -26.691098527333626,
+          "delta_hr_end": -7.75957150785095,
+          "pct_hr_min": -10.777182649792985,
+          "sap_pct_fall_min": -28.045470605023837
+        },
+        "AnaSim (Su 2023)": {
+          "min_map": 49.494988025658536,
+          "end_map": 49.71582117654528,
+          "delta_map_end": -42.28417882345472,
+          "pct_fall_min": -46.201099972110285,
+          "pct_fall_end": -45.961063938537734,
+          "delta_hr_end": 3.8595487281617977,
+          "pct_hr_min": 3.713508249880072,
+          "sap_pct_fall_min": -49.84518103846057
+        },
+        "PAS (Su)": {
+          "min_map": 56.94872684269765,
+          "end_map": 56.774760157406014,
+          "delta_map_end": -35.225239842593986,
+          "pct_fall_min": -38.09920995358951,
+          "pct_fall_end": -38.288304176732595,
+          "delta_hr_end": -2.8942715309208182,
+          "pct_hr_min": -4.5704566471865995
+        },
+        "PAS (VitalDB)": {
+          "min_map": 64.11916944511866,
+          "end_map": 63.945843100094045,
+          "delta_map_end": -28.054156899905955,
+          "pct_fall_min": -30.305250603131892,
+          "pct_fall_end": -30.493648804245606,
+          "delta_hr_end": -3.9407954925140984,
+          "pct_hr_min": -5.4733270729362475
+        },
+        "AReS (shipped)": {
+          "min_map": 65.23177108873466,
+          "end_map": 65.06451632573777,
+          "delta_map_end": -26.93548367426223,
+          "pct_fall_min": -29.095900990505807,
+          "pct_fall_end": -29.277699645937208,
+          "delta_hr_end": -3.535993573193764,
+          "pct_hr_min": -4.911102184991339
+        },
+        "AReS (corrected)": {
+          "min_map": 61.313240321465905,
+          "end_map": 61.153666437379876,
+          "delta_map_end": -30.846333562620124,
+          "pct_fall_min": -33.355173563624014,
+          "pct_fall_end": -33.52862343763057,
+          "delta_hr_end": -0.08976594198273347,
+          "pct_hr_min": -1.3337174213666043
+        }
+      }
     }
   ],
   "rocuronium_nmb": [
     {
-      "model": "AnaSim (Wierda/Masui, TIVA)",
+      "model": "AnaSim (Kleijn, TIVA)",
       "output_type": "Continuous T1 & TOF (%)",
       "max_ce_ug_ml": 3.65,
       "onset_s": 58,
@@ -361,7 +757,7 @@
       "tof90_min": 49.9
     },
     {
-      "model": "AReS (Da Haes / Couto)",
+      "model": "AReS (De Haes / Couto)",
       "output_type": "Categorical P(m0..m3)",
       "max_ce_ug_ml": 3.58,
       "onset_s": 64,
@@ -374,23 +770,23 @@
   "performance": [
     {
       "simulator": "AnaSim (full multi-system engine, headless, dt=1 s)",
-      "wall_s": 3.795329082990065,
-      "rtf": 948.5343487431716
+      "wall_s": 3.6383267500004877,
+      "rtf": 989.4658306870094
     },
     {
       "simulator": "AnaSim (full engine + 100 Hz monitor waveforms, dt=1 s)",
-      "wall_s": 6.66083833319135,
-      "rtf": 540.4725081017186
+      "wall_s": 5.7179851250002685,
+      "rtf": 629.5924038451973
     },
     {
       "simulator": "PAS 2.0 (PK + Su hemo full_sim, dt=1 s)",
-      "wall_s": 1.310201457934454,
-      "rtf": 2747.669053639611
+      "wall_s": 1.2489905420006835,
+      "rtf": 2882.327670979297
     },
     {
       "simulator": "AReS (as shipped Simulator, t_s=5 s)",
-      "wall_s": 0.8001360420603305,
-      "rtf": 4499.234893518968
+      "wall_s": 0.7471935829998984,
+      "rtf": 4818.028529563121
     }
   ]
 }

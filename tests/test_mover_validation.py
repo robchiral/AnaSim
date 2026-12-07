@@ -164,3 +164,31 @@ def test_mover_causal_sevo_hold_and_vent_schedule():
     # Idle pre-intubation Set PEEP=5 with low PIP=3 must not trigger mechanical ventilation onset.
     vent_idle_peep = {**vent_no_peep, "peep": [5.0, 5.0, 5.0]}
     assert infer_telemetry_intubation_s(vent_idle_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
+
+
+def test_mover_bag_mask_pause_opens_apl_valve(engine_factory):
+    """Stopping manual bag-mask ventilation before intubation opens the APL valve."""
+    import numpy as np
+
+    from anasim.core.state import SimulationConfig
+    from validation.mover.mover_induction import apply_induction_vent_step
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    eng.set_airway_mode("Mask")
+    eng.set_fgf(6.0, 0.0)
+    sched = {
+        "bag_active": np.array([True, False]),
+        "bag_vt": np.array([0.45, 0.45]),
+        "bag_rr": np.array([12.0, 12.0]),
+        "vent_vt": np.array([0.45, 0.45]),
+        "vent_rr": np.array([12.0, 12.0]),
+        "vent_peep": np.array([5.0, 5.0]),
+        "fgf_o2": np.array([1.0, 1.0]),
+        "fgf_air": np.array([1.0, 1.0]),
+    }
+    state = {"intubated": False, "bag_key": (False, 0.0, 0.0), "vent_key": None, "fgf_key": None}
+    apply_induction_vent_step(eng, sched, 0, 60.0, 180.0, state)
+    assert eng.bag_mask_active and eng.apl_cmh2o == pytest.approx(20.0)
+    apply_induction_vent_step(eng, sched, 1, 120.0, 180.0, state)
+    assert not eng.bag_mask_active
+    assert eng.apl_cmh2o == pytest.approx(0.0)

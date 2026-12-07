@@ -189,11 +189,12 @@ def _eval_mover_tiva_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         pe = 100.0 * (m_s - p_s) / np.maximum(p_s, 1e-3)
         err_hr = np.interp(hr_t[hr_mask], grid, tr["hr"]) - hr_v[hr_mask] if hr_mask.sum() >= 1 else np.array([])
 
+        t_stop_eval = t_eval[:stop_end]
         win_err: dict[str, float] = {}
         for label, lo, hi, inclusive_hi in (("1-2 min", 60.0, 120.0, False), ("2-5 min", 120.0, 300.0, False), ("5-10 min", 300.0, 600.0, True)):
-            m = (t_eval >= lo) & (t_eval <= hi if inclusive_hi else t_eval < hi)
+            m = (t_stop_eval >= lo) & (t_stop_eval <= hi if inclusive_hi else t_stop_eval < hi)
             if m.any():
-                win_err[label] = float(err_all[m].mean())
+                win_err[label] = float(err_stop[m].mean())
         rec_pct = 100.0 * (rec_map / baseline_map - 1.0)
         mod_pct = 100.0 * (pred_map / baseline_map - 1.0)
 
@@ -385,6 +386,14 @@ def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, An
         "tiva": {},
         "tiva_no_midaz": {},
         "nore": {},
+        # Anonymous per-patient errors allow paired comparisons between simulators.
+        "tiva_per_patient": [
+            {
+                k: {"map_err_stop": r["models"][k]["map_err_stop"], "mae_stop": r["models"][k]["mae_stop"]}
+                for k, _ in TIVA_MODELS
+            }
+            for r in tiva_rows
+        ],
     }
     lines = [
         "# External out-of-sample head-to-head comparison on MOVER (UCI Health)",
@@ -511,7 +520,10 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     md, summary = _render_report(tiva_rows, nore_rows)
     (args.output / "compare_mover.md").write_text(md, encoding="utf-8")
-    (args.output / "compare_mover.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (args.output / "compare_mover.json").write_text(
+        json.dumps(summary, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     print(md)
 
 

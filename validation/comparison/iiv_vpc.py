@@ -45,6 +45,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     patient_from_case,
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
+    INTUBATION_PROFILE,
     cuff_model,
     induction_ventilation_profile,
     run_hemodynamic_replay,
@@ -58,6 +59,17 @@ from validation.vitaldb.vitaldb_tiva import (  # noqa: E402
 )
 
 DEFAULT_OUTPUT = REPO_ROOT / "validation" / "comparison" / "results" / "iiv_vpc.json"
+# Reading-level residual error (mmHg) added to each simulated cuff reading in IIV replicates. Zero reproduces the IIV-only intervals.
+RESIDUAL_SD = 0.0
+
+
+def _set_residual_sd(sd: float) -> None:
+    global RESIDUAL_SD
+    RESIDUAL_SD = sd
+
+
+def _with_residual(values: np.ndarray, seed: int) -> np.ndarray:
+    return values + np.random.default_rng(seed).normal(0.0, RESIDUAL_SD, len(values)) if RESIDUAL_SD > 0.0 else values
 
 
 def _replay_induction_map(
@@ -100,7 +112,7 @@ def _replay_induction_map(
             eng.set_fgf(1.0, 1.0)
             vent_on = True
         if not intub_done and now >= intub_s:
-            eng.start_disturbance("stim_intubation_pulse")
+            eng.start_disturbance(INTUBATION_PROFILE)
             intub_done = True
         eng.infusion_rates["propofol"] = float(u_prop[i - 1])
         eng.infusion_rates["remi"] = float(u_remi[i - 1])
@@ -141,7 +153,7 @@ def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], in
             tracks, onset, incision,
             default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
         )
-        events = [(vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse"))]
+        events = [(vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE))]
     except Excluded:
         return None
 
@@ -167,7 +179,7 @@ def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], in
             propofol_mg_s=u_prop, remi_ug_s=u_remi, vent_schedule=vent_prof,
             patient_variability=True, rng_seed=1000 * cid + rep + 1,
         )[:, 0]
-        rep_cuff = cuff_model(times, grid, rep_map)
+        rep_cuff = _with_residual(cuff_model(times, grid, rep_map), 7919 * cid + rep)
         rep_wins.append(_vitaldb_windows(seconds, 100.0 * (rep_cuff / baseline_map - 1.0), incision_rel))
 
     return {"caseid": cid, "obs": obs_win, "typ": typ_win, "reps": rep_wins}
@@ -237,7 +249,7 @@ def _eval_mover_vpc_case(args: tuple[dict[str, Any], int]) -> dict[str, Any] | N
             vent_s=t_intub_s, intub_s=t_intub_s, fluid_ml_hr=150.0,
             variability=True, seed=1000 * lid_hash + rep + 1,
         )
-        rep_wins.append(_mover_wins(_cuff_sample(r_map)))
+        rep_wins.append(_mover_wins(_with_residual(_cuff_sample(r_map), 7919 * lid_hash + rep)))
     return {"log_id": row["log_id"], "obs": obs_win, "typ": typ_win, "reps": rep_wins}
 
 
@@ -296,12 +308,14 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--cohort", choices=("both", "vitaldb", "mover"), default="both")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--residual-sd", type=float, default=0.0, help="Per-reading residual error SD (mmHg)")
     args = parser.parse_args()
 
     out_path: Path = args.output
     out_path.parent.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
     result["generated"] = datetime.now(UTC).strftime("%Y-%m-%d")
+    result["residual_sd"] = args.residual_sd
 
     if args.cohort in ("both", "vitaldb"):
         result["vitaldb_reps"] = args.vitaldb_reps
@@ -310,10 +324,16 @@ def main() -> None:
             for case, tracks in domain_cases(REQUIRED, open_supine_only=False, cache=VITALDB_CACHE)
             if eligible(case, tracks)
         ]
-        with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        # Longest inductions first, one case per task, so no worker finishes last with a long case.
+        v_cands.sort(key=lambda ct: float(ct[0]["opstart"]) - float(ct[0]["anestart"]), reverse=True)
+        with ProcessPoolExecutor(
+            max_workers=max(1, args.workers),
+            initializer=_set_residual_sd,
+            initargs=(args.residual_sd,),
+        ) as pool:
             v_rows = [
                 r
-                for r in pool.map(_eval_vitaldb_vpc_case, [(c, args.vitaldb_reps) for c in v_cands], chunksize=4)
+                for r in pool.map(_eval_vitaldb_vpc_case, [(c, args.vitaldb_reps) for c in v_cands], chunksize=1)
                 if r is not None
             ]
         result["vitaldb_tiva"] = _summarize_vpc(
@@ -330,7 +350,11 @@ def main() -> None:
             arms=("tiva",),
             load_vent=False,
         )
-        with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        with ProcessPoolExecutor(
+            max_workers=max(1, args.workers),
+            initializer=_set_residual_sd,
+            initargs=(args.residual_sd,),
+        ) as pool:
             m_rows = [
                 r
                 for r in pool.map(_eval_mover_vpc_case, [(t, args.mover_reps) for t in m_tasks], chunksize=1)

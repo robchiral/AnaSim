@@ -69,7 +69,7 @@ anasim --mode headless --duration 60 --record
 | Understand model behavior and assumptions | [Models](https://github.com/robchiral/AnaSim/blob/main/docs/MODELS.md) |
 | Understand the code structure and step order | [Architecture](https://github.com/robchiral/AnaSim/blob/main/docs/ARCHITECTURE.md) |
 | Find the source studies | [Model references](https://github.com/robchiral/AnaSim/blob/main/docs/REFERENCES.md) |
-| Compare model outputs with clinical recordings | [VitalDB](https://github.com/robchiral/AnaSim/blob/main/validation/vitaldb/README.md), [MOVER](https://github.com/robchiral/AnaSim/blob/main/validation/mover/README.md), and [simulator comparison](https://github.com/robchiral/AnaSim/blob/main/validation/comparison/README.md) |
+| Compare model outputs with clinical recordings | [VitalDB](https://github.com/robchiral/AnaSim/blob/main/validation/vitaldb/README.md), [MOVER](https://github.com/robchiral/AnaSim/blob/main/validation/mover/README.md), [DOSE-I](https://github.com/robchiral/AnaSim/blob/main/validation/dose_i/README.md), and [simulator comparison](https://github.com/robchiral/AnaSim/blob/main/validation/comparison/README.md) |
 | Change the code and choose which checks to run | [Contributing](https://github.com/robchiral/AnaSim/blob/main/CONTRIBUTING.md) |
 | Review release changes | [Changelog](https://github.com/robchiral/AnaSim/blob/main/CHANGELOG.md) |
 

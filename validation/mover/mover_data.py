@@ -23,11 +23,10 @@ from anasim.patient.domain import (
 from anasim.patient.patient import Patient
 from validation.vitaldb.vitaldb_data import cockcroft_gault_crcl
 
-DEFAULT_MOVER_DIR = Path(
-    os.environ.get("MOVER_DATA_DIR", "/Users/robertchen/Documents/GitHub/Outcomes/Raw/MOVER")
-)
-CACHE_DIR = Path(__file__).resolve().parent / ".mover_cache"
-RESULTS_DIR = Path(__file__).resolve().parent / "results"
+PACKAGE_DIR = Path(__file__).resolve().parent
+DEFAULT_MOVER_DIR = Path(os.environ.get("MOVER_DATA_DIR", str(PACKAGE_DIR.parent / "MOVER")))
+CACHE_DIR = PACKAGE_DIR / ".mover_cache"
+RESULTS_DIR = PACKAGE_DIR / "results"
 DEFAULT_WORKERS = max(1, os.cpu_count() or 1)
 SOURCE = (
     "Source: [Samad et al., JAMIA Open, 2023](https://pubmed.ncbi.nlm.nih.gov/37860605/) "
@@ -168,6 +167,21 @@ def parse_bp_pair(text: str | None) -> tuple[float, float] | None:
     if not (40.0 <= sbp <= 260.0 and 20.0 <= dbp <= 160.0 and sbp >= dbp + 5.0):
         return None
     return sbp, dbp
+
+
+# Flat or overdamped transducer traces (e.g., "51/51" for minutes) are not arterial pressure readings.
+ARTERIAL_MIN_PULSE_PRESSURE = 12.0
+
+
+def nonpulsatile_arterial_times(rows: Sequence[tuple[datetime, str, str]]) -> set[datetime]:
+    """Timestamps whose arterial-line SBP/DBP pair is unparsable or has pulse pressure below the minimum."""
+    out: set[datetime] = set()
+    for ts, name, val in rows:
+        if ("ART" in name or "A-line" in name) and "MAP" not in name:
+            pair = parse_bp_pair(val)
+            if pair is None or pair[0] - pair[1] < ARTERIAL_MIN_PULSE_PRESSURE:
+                out.add(ts)
+    return out
 
 
 def classify_approach(proc_name: str | None) -> str:
@@ -1231,6 +1245,18 @@ def fmt_med_iqr(triple: tuple[float, float, float], digits: int = 1, suffix: str
     return f"{m:.{digits}f}{suffix} ({q25:.{digits}f} to {q75:.{digits}f})"
 
 
+def _sanitize_json(obj: Any) -> Any:
+    """Replace non-finite floats with None so emitted JSON is strict RFC 8259."""
+    if isinstance(obj, float | np.floating):
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, list | tuple):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def write_results(
     stem: str,
     lines: Iterable[str],
@@ -1243,7 +1269,10 @@ def write_results(
     md_path = output_dir / f"{stem}.md"
     json_path = output_dir / f"{stem}.json"
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    json_path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    json_path.write_text(
+        json.dumps(_sanitize_json(payload), indent=2, default=str, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return md_path, json_path
 
 

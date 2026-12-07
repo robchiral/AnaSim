@@ -13,7 +13,7 @@ Calibration parameters are evaluated with patient-grouped k-fold cross-validatio
 (reporting out-of-fold metrics and per-fold stability) and fitted on 100% of
 collected VitalDB windows.
 
-Data: VitalDB (Lee et al., Sci Data 2022; CC BY-NC-SA 4.0 with a data use
+Data: VitalDB (Lee 2022; CC BY-NC-SA 4.0 with a data use
 agreement). Tracks download on first use into validation/vitaldb/.vitaldb_cache.
 
     python -m validation.vitaldb.vitaldb_ventilation [--cases 60] [--compliance-cases 0] [--folds 5]

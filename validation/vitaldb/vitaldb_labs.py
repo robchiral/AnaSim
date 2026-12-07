@@ -164,12 +164,12 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         )
         eng.start()
         eng.set_vent_settings(rr=rr, vt=tv / 1000.0, peep=peep, ie="1:2", mode="VCV")
-        # Use high FGF (12 L/min) so circuit inspired FiO2 matches recorded Primus/FIO2
-        # without circle O2-uptake dilution confounding the PaO2 comparison.
-        f_o2 = np.clip(fio2 / 100.0, 0.21, 1.0)
-        air_l = 12.0 * max(0.0, (1.0 - f_o2) / 0.79)
-        o2_l = max(0.2, 12.0 - air_l)
-        eng.set_fgf(o2_l, air_l, 0.0)
+        # Trim high-FGF (12 L/min) fresh-gas O2 so Y-piece inspired FiO2 matches
+        # recorded Primus/FIO2 after vaporizer and circle O2-uptake dilution.
+        f_o2 = float(np.clip(fio2 / 100.0, 0.21, 1.0))
+        fgf_o2 = f_o2
+        air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
+        eng.set_fgf(12.0 - air_l, air_l, 0.0)
         if bleed_rate > 0.0:
             eng.start_hemorrhage(bleed_rate)
 
@@ -179,6 +179,9 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
             if colloid_rate_min > 0.0:
                 eng.hemo.add_volume(colloid_rate_min * (2.0 / 60.0), label="colloid")
             step_headless(eng, 2.0)
+            fgf_o2 = float(np.clip(fgf_o2 + 0.10 * (f_o2 - eng.state.fio2), 0.21, 1.0))
+            air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)
+            eng.set_fgf(12.0 - air_l, air_l, 0.0)
 
         mod_po2 = float(eng.state.pao2)
         mod_pco2 = float(eng.state.pa_co2)
@@ -242,6 +245,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         ("BMI 25 and over", [r for r in rows if r["bmi"] >= 25]),
         ("PEEP <= 2 cmH2O", [r for r in rows if r["peep"] <= 2.0]),
         ("PEEP >= 4 cmH2O", [r for r in rows if r["peep"] >= 4.0]),
+        ("FiO2 <= 50% (routine)", [r for r in rows if r["fio2"] <= 50.0]),
+        ("FiO2 > 50% (elevated)", [r for r in rows if r["fio2"] > 50.0]),
     ]:
         if len(g) < 3:
             continue

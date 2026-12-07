@@ -100,6 +100,7 @@ def _other_nmba_log_ids(mover_dir: Path, log_ids: list[str]) -> set[str]:
 
 def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
     r = payload["row"]
+    vent_mode = str(payload.get("vent_mode", "VCV"))
     patient = patient_from_mover(r, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=False)
     eng = SimulationEngine(
         patient,
@@ -111,7 +112,7 @@ def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
         vt=payload["vt_ml"] / 1000.0,
         peep=payload["peep"],
         ie="1:2",
-        mode="VCV",
+        mode=vent_mode,
     )
     for _ in range(60):
         step_headless(eng, 2.0)
@@ -125,6 +126,33 @@ def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
             step_headless(eng, 2.0)
         pip_pneumo = float(eng.state.paw_peak)
 
+    # Decelerating-flow (PCV-VG) sensitivity for unrecorded-mode cases.
+    if vent_mode == "PCV-VG":
+        pip_open_pcvvg = pip_open
+        pip_pneumo_pcvvg = pip_pneumo
+    else:
+        eng_pc = SimulationEngine(
+            patient,
+            SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
+        )
+        eng_pc.start()
+        eng_pc.set_vent_settings(
+            rr=payload["rr"],
+            vt=payload["vt_ml"] / 1000.0,
+            peep=payload["peep"],
+            ie="1:2",
+            mode="PCV-VG",
+        )
+        for _ in range(60):
+            step_headless(eng_pc, 2.0)
+        pip_open_pcvvg = float(eng_pc.state.paw_peak)
+        pip_pneumo_pcvvg = pip_open_pcvvg
+        if payload["is_lap"]:
+            eng_pc.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
+            for _ in range(120):
+                step_headless(eng_pc, 2.0)
+            pip_pneumo_pcvvg = float(eng_pc.state.paw_peak)
+
     bmi = float(r["weight_kg"]) / ((float(r["height_cm"]) / 100.0) ** 2)
     return {
         "log_id": payload["log_id"],
@@ -132,10 +160,14 @@ def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
         "vt_ml": payload["vt_ml"],
         "rr": payload["rr"],
         "peep": payload["peep"],
+        "vent_mode": vent_mode,
+        "rec_vent_mode": payload.get("rec_vent_mode", ""),
         "pip_obs": payload["pip_obs"],
         "pip_open": pip_open,
         "pplat_open": pplat_open,
         "pip_pneumo": pip_pneumo,
+        "pip_open_pcvvg": pip_open_pcvvg,
+        "pip_pneumo_pcvvg": pip_pneumo_pcvvg,
         "is_lap": payload["is_lap"],
         "is_supine": payload["is_supine"],
     }
@@ -173,6 +205,7 @@ def _run_pip_validation(
         "Expired Min Volume (MV)",
     ]
     v_map = load_flowsheet_subset("Extra", cand_ids, vent_names, mover_dir=mover_dir)
+    mode_map = load_flowsheet_subset("Vent", cand_ids, ["Vent Mode"], mover_dir=mover_dir)
 
     open_jobs: list[dict[str, Any]] = []
     lap_jobs: list[dict[str, Any]] = []
@@ -207,6 +240,16 @@ def _run_pip_validation(
         if dur_s < 2400.0:
             continue
         lo_s, hi_s = 0.25 * dur_s, 0.75 * dur_s
+
+        mid_modes = [
+            val.strip()
+            for ts, _, val in mode_map.get(lid, [])
+            if val and lo_s <= sec_from(ts, t_ind) <= hi_s
+        ]
+        rec_vent_mode = max(sorted(set(mid_modes)), key=mid_modes.count) if mid_modes else ""
+        if rec_vent_mode in ("Spont", "PSP"):
+            continue
+        vent_mode = "PCV-VG" if rec_vent_mode == "PC" else "VCV"
 
         buckets: dict[str, list[float]] = {
             k: [] for k in ("Exhaled TV (ml)", "SET TV", "Set Resp Rate", "Set PEEP", "PIP Observed", "Expired Min Volume (MV)")
@@ -249,6 +292,8 @@ def _run_pip_validation(
             "rr": rr,
             "peep": float(np.median(buckets["Set PEEP"])),
             "pip_obs": float(np.median(buckets["PIP Observed"])),
+            "vent_mode": vent_mode,
+            "rec_vent_mode": rec_vent_mode,
             "is_lap": is_lap,
             "is_supine": is_supine,
         }
@@ -306,7 +351,10 @@ def _run_pip_validation(
     open_res = [x for x in res if not x["is_lap"]]
     lap_res = [x for x in res if x["is_lap"]]
 
-    open_groups: dict[str, Any] = {"All open supine": _summarize_group(open_res, "pip_open")}
+    open_groups: dict[str, Any] = {
+        "All open supine": _summarize_group(open_res, "pip_open"),
+        "All open supine (PCV-VG sensitivity)": _summarize_group(open_res, "pip_open_pcvvg"),
+    }
     for lbl, lo, hi in bmi_strata:
         sub = [x for x in open_res if lo <= x["bmi"] < hi]
         if len(sub) >= 5:
@@ -314,6 +362,7 @@ def _run_pip_validation(
 
     lap_groups: dict[str, Any] = {
         "All laparoscopic (with pneumo 14 mmHg)": _summarize_group(lap_res, "pip_pneumo"),
+        "All laparoscopic (PCV-VG sensitivity)": _summarize_group(lap_res, "pip_pneumo_pcvvg"),
         "All laparoscopic (open baseline, no pneumo)": _summarize_group(lap_res, "pip_open"),
     }
     for lbl, lo, hi in bmi_strata:
@@ -387,12 +436,20 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
 
     records: list[dict[str, Any]] = []
     cur_t = 0.0
+    if g_sec.size > 0 and g_sec[0] < 0.0:
+        pre_t = max(-1800.0, float(g_sec[0]))
+        while pre_t < -1e-6:
+            step = min(-pre_t, 15.0)
+            tof_pd.step_volatile_equilibration(step, sevo_mac_at(pre_t + 0.5 * step))
+            pre_t += step
     for target_t, _, kind, val in timeline:
         dt_rem = target_t - cur_t
         while dt_rem > 1e-6:
             has_sug = tof_pd.sugammadex.state.c1 > 0.0 or tof_pd.complex.state.c1 > 0.0
             step = min(dt_rem, 1.0 if has_sug else 15.0)
             mac_s = sevo_mac_at(cur_t + 0.5 * step)
+            tof_pd.step_volatile_equilibration(step, mac_s)
+            nmj_s = tof_pd.nmj_mac_sevo
             neo_pk.step(step, 0.0)
             neo_ce = neo_pk.state.ce_nmj
             neo0.step(step, 0.0)
@@ -402,12 +459,12 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
                 h = step / n_sub
                 for _ in range(n_sub):
                     roc_pk.step(h, 0.0)
-                    tof_pd.step_recovery(h, roc_pk, mac_sevo=mac_s, neostigmine_ce=neo_ce)
+                    tof_pd.step_recovery(h, roc_pk, mac_sevo=nmj_s, neostigmine_ce=neo_ce)
                     roc0.step(h, 0.0)
                     tof0.step_recovery(h, roc0, mac_sevo=0.0, neostigmine_ce=neo0_ce)
             else:
                 roc_pk.step(step, 0.0)
-                tof_pd.step_recovery(step, roc_pk, mac_sevo=mac_s, neostigmine_ce=neo_ce)
+                tof_pd.step_recovery(step, roc_pk, mac_sevo=nmj_s, neostigmine_ce=neo_ce)
                 roc0.step(step, 0.0)
                 tof0.step_recovery(step, roc0, mac_sevo=0.0, neostigmine_ce=neo0_ce)
             cur_t += step
@@ -417,7 +474,7 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
             eng.give_drug_bolus(kind, float(val))
             eng0.give_drug_bolus(kind, float(val))
         elif kind == "obs":
-            mac_now = sevo_mac_at(cur_t)
+            mac_now = tof_pd.nmj_mac_sevo
             pred_c, _ = _model_tof_count(tof_pd, mac_now, neo_pk.state.ce_nmj)
             pred0_c, _ = _model_tof_count(tof0, 0.0, neo0.state.ce_nmj)
             n_roc_given = sum(1 for rs in roc_secs if rs <= cur_t + 1e-6)

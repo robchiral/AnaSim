@@ -58,6 +58,8 @@ validation/vitaldb/.vitaldb_cache/
 validation/vitaldb/results/*.png
 validation/mover/.mover_cache/
 validation/mover/results/*.png
+validation/dose_i/.dose_i_cache/
+validation/dose_i/results/*.png
 validation/comparison/.external/
 validation/comparison/.venv/
 validation/comparison/results/*.png

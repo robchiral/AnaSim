@@ -90,7 +90,7 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-VALIDATION_CATEGORIES: tuple[str, ...] = ("BP", "HR", "Gas", "O2", "Temp", "Blood", "Volume", "Extra")
+VALIDATION_CATEGORIES: tuple[str, ...] = ("BP", "HR", "Gas", "O2", "Temp", "Blood", "Volume", "Vent", "Extra")
 
 
 def _find_patient_info(mover_dir: Path) -> Path:

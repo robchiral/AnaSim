@@ -1,6 +1,6 @@
 # VitalDB cardiac output, stroke volume, and SVR
 
-Generated 2026-11-30.
+Generated 2026-12-07.
 
 ## Methods
 
@@ -16,27 +16,27 @@ Eligible candidates: 286. Retained: 66 (TIVA: 42, Sevoflurane: 24; untreated: 27
 
 | Subgroup | n | dMAP rec / mod (%) | dHR rec / mod (%) | dCO rec / mod (%) | dSV rec / mod (%) | dSVR rec / mod (%) |
 |---|---:|---|---|---|---|---|
-| All paired untreated | 22 | +16.9% / +12.3% | +6.3% / -7.6% | +4.6% / -3.3% | +0.5% / +5.1% | +15.1% / +16.3% |
-| TIVA, all | 14 | +18.5% / +13.6% | +6.4% / -4.9% | +3.8% / -4.7% | -0.2% / +0.4% | +18.0% / +19.3% |
-| TIVA, Open supine | 7 | +29.6% / +14.2% | +1.0% / -6.8% | +6.1% / -4.8% | +7.5% / +2.0% | +22.6% / +19.8% |
-| TIVA, Other positions | 7 | +7.3% / +13.0% | +11.8% / -2.9% | +1.6% / -4.6% | -7.9% / -1.2% | +13.4% / +18.8% |
-| Sevoflurane, all | 8 | +14.2% / +10.0% | +6.0% / -12.3% | +6.1% / -1.0% | +1.7% / +13.4% | +10.0% / +10.9% |
+| All paired untreated | 22 | +16.9% / +11.6% | +6.3% / -3.8% | +4.6% / +0.6% | +0.5% / +4.5% | +15.1% / +11.3% |
+| TIVA, all | 14 | +18.5% / +14.3% | +6.4% / -3.5% | +3.8% / -1.3% | -0.2% / +2.3% | +18.0% / +15.9% |
+| TIVA, Open supine | 7 | +29.6% / +14.4% | +1.0% / -3.8% | +6.1% / -0.9% | +7.5% / +2.8% | +22.6% / +15.5% |
+| TIVA, Other positions | 7 | +7.3% / +14.1% | +11.8% / -3.2% | +1.6% / -1.6% | -7.9% / +1.7% | +13.4% / +16.2% |
+| Sevoflurane, all | 8 | +14.2% / +6.9% | +6.0% / -4.4% | +6.1% / +3.8% | +1.7% / +8.4% | +10.0% / +3.3% |
 
-Open supine TIVA MAP % change error (model minus recorded): -15.4 (-24.3 to -7.2), n=7 percentage points.
-Open supine TIVA CO % change error (model minus recorded): -10.9 (-19.6 to -3.4), n=7 percentage points.
-Open supine TIVA SV % change error (model minus recorded): -5.5 (-13.3 to 2.2), n=7 percentage points.
-Open supine TIVA SVR (MAP/CO) % change error (model minus recorded): -2.8 (-22.7 to 10.0), n=7 percentage points.
+Open supine TIVA MAP % change error (model minus recorded): -15.2 (-23.4 to -8.4), n=7 percentage points.
+Open supine TIVA CO % change error (model minus recorded): -7.0 (-16.9 to 1.5), n=7 percentage points.
+Open supine TIVA SV % change error (model minus recorded): -4.7 (-12.8 to 3.5), n=7 percentage points.
+Open supine TIVA SVR (MAP/CO) % change error (model minus recorded): -7.1 (-26.6 to 6.1), n=7 percentage points.
 
 ## Steady-state surgery medians (untreated; uncalibrated pulse-contour absolute values)
 
 | Subgroup | n | CO rec / mod (L/min) | SV rec / mod (mL) | MAP/CO rec / mod (Wood) | MAP err (mmHg) |
 |---|---:|---|---|---|---|
-| All untreated | 27 | 4.20 / 3.42 | 63 / 57 | 19.2 / 25.2 | 1.1 (-4.6 to 7.1) |
-| TIVA, Open supine | 9 | 3.70 / 3.32 | 63 / 57 | 25.3 / 25.5 | -1.5 (-9.0 to 5.8) |
-| TIVA, Other positions | 10 | 4.40 / 3.68 | 64 / 58 | 18.5 / 24.7 | 5.7 (-2.2 to 15.1) |
-| Sevoflurane, all | 8 | 4.60 / 3.46 | 65 / 55 | 18.1 / 21.3 | -1.8 (-13.8 to 10.3) |
+| All untreated | 27 | 4.20 / 3.80 | 63 / 61 | 19.2 / 22.6 | -1.1 (-6.2 to 4.3) |
+| TIVA, Open supine | 9 | 3.70 / 3.52 | 63 / 59 | 25.3 / 24.8 | -4.1 (-10.9 to 2.4) |
+| TIVA, Other positions | 10 | 4.40 / 3.88 | 64 / 61 | 18.5 / 23.0 | 1.9 (-4.7 to 9.4) |
+| Sevoflurane, all | 8 | 4.60 / 3.96 | 65 / 60 | 18.1 / 18.7 | -1.6 (-13.1 to 9.9) |
 
-EV1000 direct SVR during surgery (untreated, n=2): median recorded 2056 vs model 2088 dyn*s/cm^5.
+EV1000 direct SVR during surgery (untreated, n=2): median recorded 2056 vs model 1898 dyn*s/cm^5.
 
 Exclusions:
 

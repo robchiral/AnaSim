@@ -39,6 +39,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     BOOTSTRAP,
     CUFF_WINDOW_S,
+    INTUBATION_PROFILE,
     course_table,
     cv_grid_lines,
     cv_stability_lines,
@@ -180,7 +181,7 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
         ebl = amount(case, "intraop_ebl")
         bleed_rate = ebl / max(1.0, (opend - opstart) / 60.0)
         events = [
-            (vent_prof["intub_s"], lambda e: e.start_disturbance("stim_intubation_pulse")),
+            (vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE)),
             (opstart, lambda e: e.start_disturbance("stim_sustained_surgery")),
             (opend, lambda e: e.stop_disturbance()),
         ]

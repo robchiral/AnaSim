@@ -8,6 +8,7 @@ encounters with exact MAR bolus/infusion timestamps, Induction/Intubation events
 from __future__ import annotations
 
 import argparse
+import re
 from collections import Counter
 from collections.abc import Collection
 from concurrent.futures import ProcessPoolExecutor
@@ -38,6 +39,7 @@ from validation.mover.mover_data import (
     load_meds_for_logs,
     mean_ci,
     median_iqr,
+    nonpulsatile_arterial_times,
     parse_bp_pair,
     patient_from_mover,
     utc_date,
@@ -49,7 +51,12 @@ from validation.mover.mover_data import (
 from validation.mover.mover_data import (
     sec_from as _sec_from,
 )
-from validation.vitaldb.vitaldb_replay import CUFF_WINDOW_S, STOP, step_headless
+from validation.vitaldb.vitaldb_replay import (
+    CUFF_WINDOW_S,
+    INTUBATION_PROFILE,
+    STOP,
+    step_headless,
+)
 
 _BOLUS_MAP = {
     "propofol": "Propofol",
@@ -66,7 +73,20 @@ _BOLUS_MAP = {
 }
 
 _EXCLUDED_NON_VASO = frozenset({"ketamine", "dexmedetomidine"})
+DEFAULT_ARMS: tuple[str, ...] = ("sevo", "sevo_aline", "tiva", "etomidate")
+ALL_ARMS: tuple[str, ...] = ("sevo", "sevo_aline", "tiva", "tiva_fentanyl", "etomidate")
+_TIVA_ARMS = frozenset({"tiva", "tiva_fentanyl"})
+_OB_PROCEDURE_RE = re.compile(
+    r"DILATION AND EVACUATION|DILATION AND CURETTAGE|PREGNAN|CESAREAN|OBSTET|CERCLAGE|"
+    r"ECTOPIC|MISSED ABORT|INCOMPLETE ABORT",
+    re.IGNORECASE,
+)
 _SEVO_NAMES = ("SEV In", "SEV ET", "ISO In", "DES In", "ETN2O", "FIN20 (%)")
+
+
+def is_ob_procedure(proc_name: str | None) -> bool:
+    """Return whether a MOVER primary procedure name represents an OB/uterine evacuation procedure."""
+    return bool(_OB_PROCEDURE_RE.search(proc_name or ""))
 _ALINE_BP_NAMES = (
     "MAP-ART A-line",
     "BP-ART A-line",
@@ -92,12 +112,15 @@ def _extract_bp_series(
     aline_sbp: dict[float, float] = {}
     nibp_map: dict[float, float] = {}
     nibp_sbp: dict[float, float] = {}
+    flat_art = nonpulsatile_arterial_times(rows)
 
     for ts, name, val in rows:
         t_s = _sec_from(ts, t_ind)
         if not (-1200.0 <= t_s <= 1200.0):
             continue
         is_art = "ART" in name or "A-line" in name
+        if is_art and ts in flat_art:
+            continue
         target_map = aline_map if is_art else nibp_map
         target_sbp = aline_sbp if is_art else nibp_sbp
         if "MAP" in name:
@@ -336,7 +359,7 @@ def apply_induction_vent_step(
             eng.set_vent_settings(rr=rr, vt=vt, peep=peep, ie="1:2", mode="VCV")
             eng.set_vent_power(True)
             eng.set_fgf(o2, air)
-            eng.start_disturbance("stim_intubation_pulse")
+            eng.start_disturbance(INTUBATION_PROFILE)
             state["intubated"] = True
             state["bag_key"] = (False, 0.0, 0.0)
             state["vent_key"] = (round(vt, 3), round(rr, 1), round(peep, 1))
@@ -350,7 +373,9 @@ def apply_induction_vent_step(
                 if b_on:
                     eng.set_bag_mask_ventilation(True, rr=b_rr, vt=b_vt, p_max=20.0)
                 else:
-                    eng.set_bag_mask_ventilation(False)
+                    # Open the APL valve when bagging pauses so FGF does not build
+                    # inadvertent 20 cmH2O CPAP/Valsalva pressure against the mask.
+                    eng.set_bag_mask_ventilation(False, p_max=0.0)
                 state["bag_key"] = key
     else:
         vt = float(sched["vent_vt"][idx])
@@ -407,7 +432,7 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     remi_rate = _piecewise_rate(remi_inf_ev, grid)
 
     # Causal zero-order hold of 1-min SEV In onto grid (0 before first recorded sample).
-    if len(sev_t) >= 1 and arm != "tiva":
+    if len(sev_t) >= 1 and arm not in _TIVA_ARMS:
         fi_sevo_pct = _causal_hold(sev_t, sev_in, grid, default=0.0)
     else:
         fi_sevo_pct = np.zeros_like(grid)
@@ -443,7 +468,7 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         eng.set_fgf(6.0, 0.0)
 
         fi_state = {"now": 0.0}
-        if arm != "tiva":
+        if arm not in _TIVA_ARMS:
             pk_preview = eng.pk_sevo.preview_exchange
             pk_step = eng.pk_sevo.step
 
@@ -472,7 +497,7 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         m_arr[0] = eng.state.map
         h_arr[0] = eng.state.hr
         c_arr[0] = eng.state.etco2
-        et_arr[0] = eng.pk_sevo.state.p_alv * 100.0
+        et_arr[0] = eng.pk_sevo.state.p_et * 100.0
 
         for i, dt in enumerate(np.diff(grid), start=1):
             now = float(grid[i - 1])
@@ -487,7 +512,7 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
             m_arr[i] = eng.state.map
             h_arr[i] = eng.state.hr
             c_arr[i] = eng.state.etco2
-            et_arr[i] = eng.pk_sevo.state.p_alv * 100.0
+            et_arr[i] = eng.pk_sevo.state.p_et * 100.0
             if stop_at_s is not None and grid[i] >= stop_at_s:
                 m_arr[i + 1 :] = m_arr[i]
                 h_arr[i + 1 :] = h_arr[i]
@@ -635,6 +660,8 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "asa": int(row["asa"]),
         "htn": int(row["htn"]),
         "is_aline": is_aline,
+        "is_ob": bool(payload.get("is_ob", False)),
+        "has_gas_track": bool(payload.get("has_gas_track", len(sev_t) > 0)),
         "baseline_map": baseline_map,
         "baseline_hr": baseline_hr,
         "t_intub_s": t_intub_s,
@@ -698,6 +725,11 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
     add_row("With pre-op midazolam", [r for r in results if r["has_midaz"]])
     add_row("Invasive A-line", [r for r in results if r["is_aline"]])
     add_row("Non-invasive NIBP", [r for r in results if not r["is_aline"]])
+    if results[0].get("arm") == "tiva_fentanyl":
+        add_row("Non-OB / non-uterine procedures", [r for r in results if not r.get("is_ob")])
+        add_row("OB / uterine (D&E, D&C)", [r for r in results if r.get("is_ob")])
+        add_row("Gas track recorded (0% volatile)", [r for r in results if r.get("has_gas_track")])
+        add_row("No gas track recorded", [r for r in results if not r.get("has_gas_track")])
 
     telem_shifted = [
         r for r in results
@@ -773,13 +805,18 @@ def collect_induction_tasks(
     cache_dir: Path = CACHE_DIR,
     sevo_cases: int = 600,
     tiva_cases: int = 300,
+    tiva_fentanyl_cases: int = 0,
     seed: int = 42,
     include_sevo_aline: bool = True,
     arms: Collection[str] | None = None,
+    exclude_ob: bool = False,
     load_vent: bool = True,
 ) -> tuple[list[dict[str, Any]], int, int, Counter[str]]:
     """Screen and assemble standardized MOVER induction replay payloads across selected arms."""
-    want_arms = set(arms) if arms is not None else {"sevo", "sevo_aline", "tiva", "etomidate"}
+    want_arms = set(arms) if arms is not None else set(DEFAULT_ARMS)
+    unknown = want_arms - set(ALL_ARMS)
+    if unknown:
+        raise ValueError(f"Unsupported MOVER induction arm(s): {sorted(unknown)}; choose from {ALL_ARMS}")
     want_sevo_aline = include_sevo_aline and "sevo_aline" in want_arms
     cohort = load_cohort(
         mover_dir,
@@ -801,6 +838,7 @@ def collect_induction_tasks(
     order = rng.permutation(len(eligible))
     sevo_all_eligible: list[tuple[dict[str, Any], list[dict[str, Any]], float | None]] = []
     tiva_cands: list[tuple[dict[str, Any], list[dict[str, Any]], float | None]] = []
+    tiva_fent_cands: list[tuple[dict[str, Any], list[dict[str, Any]], float | None]] = []
     etom_cands: list[tuple[dict[str, Any], list[dict[str, Any]], float | None]] = []
 
     for idx in order:
@@ -839,12 +877,28 @@ def collect_induction_tasks(
             m["drug"] == "remifentanil" and m["kind"] == "infusion" and m["val"] > 0 and -120.0 <= m["t_s"] <= 300.0
             for m in rel_meds
         )
+        has_remi_any = any(
+            m["drug"] == "remifentanil" and -900.0 <= m["t_s"] <= 660.0
+            for m in rel_meds
+        )
+        t_ready_cand = _sec_from(row["t_ready"], t_ind) if row["t_ready"] is not None else 600.0
+        t_eval_cand = min(600.0, max(120.0, t_ready_cand))
+        has_fent_bolus = any(
+            m["drug"] == "fentanyl" and m["kind"] == "bolus" and m["val"] > 0 and -900.0 <= m["t_s"] <= t_eval_cand
+            for m in rel_meds
+        )
         wt = float(row["weight_kg"])
 
         if etom_bolus > 0 and prop_bolus == 0 and 0.1 * wt <= etom_bolus <= 0.6 * wt and not has_prop_inf:
             etom_cands.append((row, rel_meds, first_pressor))
         elif row["asa"] <= 3 and has_prop_inf and has_remi_inf:
             tiva_cands.append((row, rel_meds, first_pressor))
+        elif row["asa"] <= 3 and has_prop_inf and not has_remi_any and has_fent_bolus:
+            if exclude_ob and is_ob_procedure(row.get("procedure_name")):
+                if "tiva_fentanyl" in want_arms:
+                    exclusions["OB/uterine procedure excluded from propofol-fentanyl TIVA"] += 1
+            else:
+                tiva_fent_cands.append((row, rel_meds, first_pressor))
         elif row["asa"] <= 3 and 0.5 * wt <= prop_bolus <= 4.0 * wt and not has_prop_inf and not has_remi_inf:
             sevo_all_eligible.append((row, rel_meds, first_pressor))
 
@@ -866,11 +920,17 @@ def collect_induction_tasks(
         ]
 
     tiva_sel = (tiva_cands[: tiva_cases * 2] if tiva_cases > 0 else tiva_cands) if "tiva" in want_arms else []
+    tiva_fent_sel = (
+        (tiva_fent_cands[: tiva_fentanyl_cases * 2] if tiva_fentanyl_cases > 0 else tiva_fent_cands)
+        if "tiva_fentanyl" in want_arms
+        else []
+    )
     etom_sel = etom_cands if "etomidate" in want_arms else []
     all_cands: list[tuple[str, dict[str, Any], list[dict[str, Any]], float | None]] = (
         [("sevo", r, m, p) for r, m, p in sevo_cands]
         + [("sevo_aline", r, m, p) for r, m, p in sevo_aline_extra]
         + [("tiva", r, m, p) for r, m, p in tiva_sel]
+        + [("tiva_fentanyl", r, m, p) for r, m, p in tiva_fent_sel]
         + [("etomidate", r, m, p) for r, m, p in etom_sel]
     )
     cand_ids = [r["log_id"] for _, r, _, _ in all_cands]
@@ -894,6 +954,7 @@ def collect_induction_tasks(
         "sevo": sevo_cases,
         "sevo_aline": 1000,
         "tiva": tiva_cases if tiva_cases > 0 else len(tiva_sel),
+        "tiva_fentanyl": tiva_fentanyl_cases if tiva_fentanyl_cases > 0 else len(tiva_fent_sel),
         "etomidate": 1000,
     }
     arm_counts: Counter[str] = Counter()
@@ -916,7 +977,7 @@ def collect_induction_tasks(
         if max_other >= 0.2 or max_n2o >= 5.0:
             exclusions["isoflurane, desflurane, or nitrous oxide exposure"] += 1
             continue
-        if arm == "tiva" and len(sev_in) and float(sev_in.max()) >= 0.2:
+        if arm in _TIVA_ARMS and len(sev_in) and float(sev_in.max()) >= 0.2:
             exclusions["volatile exposure in TIVA candidate"] += 1
             continue
         if arm in ("sevo", "sevo_aline") and (len(sev_in) < 3 or float(sev_in.max()) < 0.4):
@@ -955,6 +1016,8 @@ def collect_induction_tasks(
                 "bp_map": bp_map.tolist(),
                 "bp_sbp": bp_sbp.tolist(),
                 "is_aline": is_aline,
+                "is_ob": is_ob_procedure(row.get("procedure_name")),
+                "has_gas_track": len(sev_t) > 0,
                 "hr_t": hr_t.tolist(),
                 "hr_v": hr_v.tolist(),
                 "sev_t": sev_t.tolist(),
@@ -976,6 +1039,103 @@ def collect_induction_tasks(
     return tasks, len(eligible), len(sevo_all_eligible), exclusions
 
 
+def _task_evaluable_without_sim(payload: dict[str, Any]) -> tuple[bool, str | None, int]:
+    """Validate dosing caps and eval-window BP coverage without instantiating AnaSim."""
+    row = payload["row"]
+    t_eval_end = float(payload["t_eval_end"])
+    if parse_induction_meds(payload["meds"], float(row["weight_kg"]), t_eval_end) is None:
+        return False, "dosing outlier cap exceeded", 0
+    bp_t = np.asarray(payload["bp_t"], dtype=float)
+    eval_mask = (bp_t >= 60.0) & (bp_t <= t_eval_end)
+    if payload["first_pressor_s"] is not None:
+        eval_mask &= bp_t <= float(payload["first_pressor_s"])
+    n_bp = int(eval_mask.sum())
+    if n_bp < 1:
+        return False, "no post-induction eval BP before Anesthesia Ready/first pressor", 0
+    return True, None, n_bp
+
+
+def format_dry_run_summary(
+    tasks: list[dict[str, Any]],
+    n_eligible: int,
+    n_sevo_eligible: int,
+    exclusions: Counter[str],
+    arms: Collection[str],
+) -> tuple[str, dict[str, int]]:
+    """Format MOVER cohort screening, demographics, dosing, and monitoring summary (no simulation)."""
+    lines = [
+        "=== MOVER External Induction Validation — DRY RUN (NO SIMULATION EXECUTED) ===",
+        f"Selected arms: {list(arms)} | Screened unique-MRN GA with Induction+Intubation: {n_eligible} "
+        f"(Sevo pool: {n_sevo_eligible})",
+        f"Pre-eval screening exclusions: {dict(sorted(exclusions.items()))}",
+        "",
+    ]
+    eval_counts: dict[str, int] = {}
+    post_excl: Counter[str] = Counter()
+
+    for arm in arms:
+        raw_sub = [t for t in tasks if t["arm"] == arm]
+        evaluable: list[tuple[dict[str, Any], int]] = []
+        for t in raw_sub:
+            ok, reason, n_bp = _task_evaluable_without_sim(t)
+            if ok:
+                evaluable.append((t, n_bp))
+            elif reason:
+                post_excl[f"{arm}: {reason}"] += 1
+        eval_counts[arm] = len(evaluable)
+        lines.append(f"Arm `{arm}`: {len(evaluable)} evaluable (from {len(raw_sub)} pre-eval payloads)")
+        if not evaluable:
+            continue
+        sub = [t for t, _ in evaluable]
+        n_bps = [n_bp for _, n_bp in evaluable]
+        ages = [float(t["row"]["age"]) for t in sub]
+        bmis = [float(t["row"]["bmi"]) for t in sub]
+        wts = [float(t["row"]["weight_kg"]) for t in sub]
+        sexes = Counter(str(t["row"]["sex"]) for t in sub)
+        asas = Counter(int(t["row"]["asa"]) for t in sub)
+        n_htn = sum(1 for t in sub if t["row"]["htn"])
+        n_aline = sum(1 for t in sub if t["is_aline"])
+        n_free = sum(1 for t in sub if t["first_pressor_s"] is None)
+        n_ob = sum(1 for t in sub if t.get("is_ob"))
+        n_gas = sum(1 for t in sub if t.get("has_gas_track"))
+        n_vent = sum(1 for t in sub if t.get("vent") and t["vent"].get("t_s"))
+        fent_doses = [
+            sum(m["val"] for m in t["meds"] if m["drug"] == "fentanyl" and m["kind"] == "bolus" and -900.0 <= m["t_s"] <= t["t_eval_end"])
+            for t in sub
+        ]
+        fent_pos = [v for v in fent_doses if v > 0]
+        prop_bol = [
+            sum(m["val"] for m in t["meds"] if m["drug"] == "propofol" and m["kind"] == "bolus" and -120.0 <= m["t_s"] <= 120.0)
+            for t in sub
+        ]
+        prop_bol_pos = [v for v in prop_bol if v > 0]
+        prop_rates = [
+            m["val"]
+            for t in sub
+            for m in t["meds"]
+            if m["drug"] == "propofol" and m["kind"] == "infusion" and m["val"] > 0 and m["unit"] == "mcg/kg/min" and -120.0 <= m["t_s"] <= t["t_eval_end"]
+        ]
+        lines.extend(
+            [
+                f"  Age: {fmt_med_iqr(median_iqr(ages), 1, ' y')} | Weight: {fmt_med_iqr(median_iqr(wts), 1, ' kg')} | BMI: {fmt_med_iqr(median_iqr(bmis), 1, ' kg/m²')}",
+                f"  Sex: {dict(sexes)} | ASA: {dict(sorted(asas.items()))} | HTN={n_htn} | A-line={n_aline} | Pressor-free={n_free}",
+                f"  OB/uterine (D&E/D&C)={n_ob} (Non-OB={len(sub) - n_ob}) | Gas track recorded={n_gas}/{len(sub)} | Vent Extra={n_vent}/{len(sub)}",
+                f"  Baseline MAP: {fmt_med_iqr(median_iqr([t['baseline_map'] for t in sub]), 1, ' mmHg')} | "
+                f"HR: {fmt_med_iqr(median_iqr([t['baseline_hr'] for t in sub]), 1, ' bpm')} | "
+                f"Eval BP readings/case: {fmt_med_iqr(median_iqr(n_bps), 0)}",
+                f"  t_intub: {fmt_med_iqr(median_iqr([t['t_intub_s'] for t in sub]), 0, ' s')} | "
+                f"t_eval_end: {fmt_med_iqr(median_iqr([t['t_eval_end'] for t in sub]), 0, ' s')}",
+                f"  Dosing: propofol bolus n={len(prop_bol_pos)} ({fmt_med_iqr(median_iqr(prop_bol_pos), 0, ' mg')}), "
+                f"fentanyl n={len(fent_pos)} ({fmt_med_iqr(median_iqr(fent_pos), 0, ' mcg')})"
+                + (f", propofol inf rates ({fmt_med_iqr(median_iqr(prop_rates), 0, ' mcg/kg/min')})" if prop_rates else ""),
+            ]
+        )
+    if post_excl:
+        lines.append(f"\nEval-window / dosing-cap exclusions: {dict(sorted(post_excl.items()))}")
+    lines.append("\nDry-run complete: zero AnaSim simulations were run.")
+    return "\n".join(lines), eval_counts
+
+
 def run(
     *,
     mover_dir: Path = DEFAULT_MOVER_DIR,
@@ -983,17 +1143,37 @@ def run(
     output_dir: Path = RESULTS_DIR,
     sevo_cases: int = 600,
     tiva_cases: int = 300,
+    tiva_fentanyl_cases: int = 0,
+    arms: Collection[str] | None = None,
+    exclude_ob: bool = False,
     workers: int = DEFAULT_WORKERS,
     seed: int = 42,
+    stem: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
+    selected_arms = tuple(arms) if arms is not None else DEFAULT_ARMS
     tasks, n_eligible, n_sevo_eligible, exclusions = collect_induction_tasks(
         mover_dir=mover_dir,
         cache_dir=cache_dir,
         sevo_cases=sevo_cases,
         tiva_cases=tiva_cases,
+        tiva_fentanyl_cases=tiva_fentanyl_cases,
         seed=seed,
-        include_sevo_aline=True,
+        include_sevo_aline="sevo_aline" in selected_arms,
+        arms=selected_arms,
+        exclude_ob=exclude_ob,
     )
+    if dry_run:
+        summary_text, eval_counts = format_dry_run_summary(
+            tasks, n_eligible, n_sevo_eligible, exclusions, selected_arms
+        )
+        print(summary_text)
+        return {
+            "dry_run": True,
+            "arms": list(selected_arms),
+            "counts": eval_counts,
+            "exclusions": dict(exclusions),
+        }
 
     results: list[dict[str, Any]] = []
     if workers > 1 and len(tasks) > 1:
@@ -1014,10 +1194,23 @@ def run(
             sevo_aline_map.setdefault(r["log_id"], r)
     sevo_aline_all = list(sevo_aline_map.values())
     tiva_res = [r for r in results if r["arm"] == "tiva"]
+    tiva_fent_res = [r for r in results if r["arm"] == "tiva_fentanyl"]
     etom_res = [r for r in results if r["arm"] == "etomidate"]
 
     n_sevo_free = sum(1 for r in sevo_main if r["pressor_free"])
     n_sevo_treated = len(sevo_main) - n_sevo_free
+    eval_bits: list[str] = []
+    if "sevo" in selected_arms:
+        eval_bits.append(f"Sevoflurane random cohort {len(sevo_main)} ({n_sevo_free} pressor-free, {n_sevo_treated} pressor-censored)")
+    if "sevo_aline" in selected_arms:
+        eval_bits.append(f"Sevoflurane all pre-induction A-line {len(sevo_aline_all)}")
+    if "tiva" in selected_arms:
+        eval_bits.append(f"TIVA {len(tiva_res)}")
+    if "tiva_fentanyl" in selected_arms:
+        eval_bits.append(f"Propofol-Fentanyl TIVA {len(tiva_fent_res)}")
+    if "etomidate" in selected_arms:
+        eval_bits.append(f"Etomidate {len(etom_res)}")
+
     lines = [
         "# MOVER external validation: induction hemodynamics",
         "",
@@ -1041,39 +1234,29 @@ def run(
         "",
         f"Screened unique-MRN GA encounters with Induction + Intubation: {n_eligible} "
         f"(eligible Sevoflurane pool: {n_sevo_eligible}). "
-        f"Evaluated: Sevoflurane random cohort {len(sevo_main)} ({n_sevo_free} pressor-free, "
-        f"{n_sevo_treated} pressor-censored), Sevoflurane all pre-induction A-line {len(sevo_aline_all)}, "
-        f"TIVA {len(tiva_res)}, Etomidate {len(etom_res)}.",
+        f"Evaluated: {', '.join(eval_bits)}.",
         "",
     ]
-    lines.extend(
-        _arm_summary_lines(
-            "Propofol + Sevoflurane induction (unbiased cohort, censored at first pressor)",
-            sevo_main,
-        )
-    )
-    lines.extend(
-        _arm_summary_lines(
-            "Propofol + Sevoflurane induction (all eligible pre-induction A-line cases)",
-            sevo_aline_all,
-        )
-    )
-    lines.extend(_arm_summary_lines("TIVA (Propofol + Remifentanil infusion) induction", tiva_res))
-    lines.extend(_arm_summary_lines("Etomidate bolus induction (ASA 1-4)", etom_res))
+    arm_specs: list[tuple[str, str, list[dict[str, Any]]]] = [
+        ("sevo", "Propofol + Sevoflurane induction (unbiased cohort, censored at first pressor)", sevo_main),
+        ("sevo_aline", "Propofol + Sevoflurane induction (all eligible pre-induction A-line cases)", sevo_aline_all),
+        ("tiva", "TIVA (Propofol + Remifentanil infusion) induction", tiva_res),
+        ("tiva_fentanyl", "TIVA (Propofol infusion + Fentanyl bolus, no Remifentanil) induction", tiva_fent_res),
+        ("etomidate", "Etomidate bolus induction (ASA 1-4)", etom_res),
+    ]
+    active_groups = [(name, sub) for name, _, sub in arm_specs if name in selected_arms]
+    for name, title, sub in arm_specs:
+        if name in selected_arms:
+            lines.extend(_arm_summary_lines(title, sub))
+
     lines.extend(["## Exclusions during candidate screening", ""])
     for reason, cnt in sorted(exclusions.items()):
         lines.append(f"- {reason}: {cnt}")
     lines.extend(["", SOURCE])
 
-    arm_groups = (
-        ("sevo", sevo_main),
-        ("sevo_aline", sevo_aline_all),
-        ("tiva", tiva_res),
-        ("etomidate", etom_res),
-    )
     summary_payload = {
         "generated": utc_date(),
-        "counts": {name: len(sub) for name, sub in arm_groups},
+        "counts": {name: len(sub) for name, sub in active_groups},
         "arms": {
             name: {
                 "n": len(sub),
@@ -1100,13 +1283,27 @@ def run(
                     if any(k in r.get("window_err_stopped", {}) for r in sub)
                 },
             }
-            for name, sub in arm_groups
+            for name, sub in active_groups
             if sub
         },
         "exclusions": dict(exclusions),
     }
-    write_results("mover_induction", lines, summary_payload, output_dir=output_dir)
+    out_stem = stem or ("mover_tiva_fentanyl" if selected_arms == ("tiva_fentanyl",) else "mover_induction")
+    write_results(out_stem, lines, summary_payload, output_dir=output_dir)
     return summary_payload
+
+
+def _parse_arms_arg(raw: str | None, include_tiva_fentanyl: bool) -> tuple[str, ...]:
+    if raw is None:
+        return ALL_ARMS if include_tiva_fentanyl else DEFAULT_ARMS
+    cleaned = raw.strip().lower()
+    if cleaned == "all":
+        return ALL_ARMS
+    parsed = tuple(tok.strip() for tok in cleaned.split(",") if tok.strip())
+    unknown = set(parsed) - set(ALL_ARMS)
+    if unknown:
+        raise ValueError(f"Unsupported --arms value(s): {sorted(unknown)}; choose from {ALL_ARMS} or 'all'")
+    return parsed
 
 
 def main() -> None:
@@ -1116,19 +1313,50 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=RESULTS_DIR)
     parser.add_argument("--sevo-cases", type=int, default=600)
     parser.add_argument("--tiva-cases", type=int, default=300)
+    parser.add_argument("--tiva-fentanyl-cases", type=int, default=0, help="Cap for propofol-fentanyl TIVA arm (0 = all eligible).")
+    parser.add_argument(
+        "--arms",
+        type=str,
+        default=None,
+        help="Comma-separated arms from sevo,sevo_aline,tiva,tiva_fentanyl,etomidate (or 'all'). Default keeps the original 4 arms.",
+    )
+    parser.add_argument(
+        "--include-tiva-fentanyl",
+        action="store_true",
+        help="Include the non-remifentanil propofol-fentanyl TIVA arm alongside the default 4 arms.",
+    )
+    parser.add_argument(
+        "--exclude-ob",
+        action="store_true",
+        help="Exclude OB/uterine evacuation procedures (D&E, D&C) from the propofol-fentanyl TIVA arm.",
+    )
+    parser.add_argument("--stem", type=str, default=None, help="Output report filename stem (without extension).")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run cohort selection and input parsing only; print summary without executing any AnaSim simulations.",
+    )
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    arms = _parse_arms_arg(args.arms, args.include_tiva_fentanyl)
     out = run(
         mover_dir=args.mover_dir,
         cache_dir=args.cache,
         output_dir=args.output,
         sevo_cases=args.sevo_cases,
         tiva_cases=args.tiva_cases,
+        tiva_fentanyl_cases=args.tiva_fentanyl_cases,
+        arms=arms,
+        exclude_ob=args.exclude_ob,
         workers=args.workers,
         seed=args.seed,
+        stem=args.stem,
+        dry_run=args.dry_run,
     )
-    print(f"Wrote mover_induction report: counts={out['counts']}")
+    if not args.dry_run:
+        out_stem = args.stem or ("mover_tiva_fentanyl" if arms == ("tiva_fentanyl",) else "mover_induction")
+        print(f"Wrote {out_stem} report: counts={out['counts']}")
 
 
 if __name__ == "__main__":
