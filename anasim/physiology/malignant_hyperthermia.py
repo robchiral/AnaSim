@@ -6,7 +6,7 @@ are calibrated to a teaching course.
 
 import math
 
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function
 
 
 def dantrolene_twitch_fraction(concentration: float) -> float:
@@ -25,14 +25,19 @@ SUCCINYLCHOLINE_TRIGGER_WINDOW_S = 3600.0
 def triggering_exposure(
     sevo_mac: float, succinylcholine_cp: float, *, recent_succinylcholine: bool = False,
 ) -> bool:
-    return sevo_mac > 0.001 or succinylcholine_cp > 0.01 or recent_succinylcholine
+    sevo = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
+    sux = clamp_finite(succinylcholine_cp, 0.0, 1e6, 0.0)
+    return sevo > 0.001 or sux > 0.01 or recent_succinylcholine
 
 
 def dantrolene_inhibition(sevo_mac: float, succinylcholine_cp: float, dantrolene_ce: float) -> float:
     """Fractional RyR1 suppression by dantrolene under competitive volatile/succinylcholine opposition."""
-    active_sevo = max(0.0, sevo_mac - 0.25)
-    trigger_drive = clamp(active_sevo / 0.55, 0.0, 2.5) + clamp(succinylcholine_cp / 0.4, 0.0, 2.0)
-    return hill_function(dantrolene_ce, 1.5 * (1.0 + 4.5 * trigger_drive), 3.0)
+    sevo = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
+    sux = clamp_finite(succinylcholine_cp, 0.0, 1e6, 0.0)
+    dant = clamp_finite(dantrolene_ce, 0.0, 1e6, 0.0)
+    active_sevo = max(0.0, sevo - 0.25)
+    trigger_drive = clamp(active_sevo / 0.55, 0.0, 2.5) + clamp(sux / 0.4, 0.0, 2.0)
+    return hill_function(dant, 1.5 * (1.0 + 4.5 * trigger_drive), 3.0)
 
 
 class MalignantHyperthermia:
@@ -67,6 +72,9 @@ class MalignantHyperthermia:
              dantrolene_ce: float, oxygen_supply: float = 1.0) -> None:
         if not math.isfinite(dt) or dt < 0.0:
             return
+        sevo_mac = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
+        succinylcholine_cp = clamp_finite(succinylcholine_cp, 0.0, 1e6, 0.0)
+        dantrolene_ce = clamp_finite(dantrolene_ce, 0.0, 1e6, 0.0)
         if not self._active and not self._susceptible and self.severity == 0.0:
             self._controlled = False
             return

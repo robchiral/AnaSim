@@ -296,3 +296,49 @@ def test_zero_delay_startup_alarm_fires_at_t0(engine_factory):
     cfg = SimulationConfig(mode="awake", dt=0.5, rng_seed=39)
     hypo_init = engine_factory(config=cfg, start=False, baseline_map=50.0)
     assert hypo_init.state.alarms["MAP"]["low"] is True
+
+
+def test_alarm_zero_dt_timer_empty_vaporizer_bis_subthreshold_rr_and_airway_decay(
+    engine_factory, advance_time,
+):
+    """Zero-dt alarm evaluation preserves accumulated violation timers, an empty dialed vaporizer
+    keeps the BIS high awareness alarm active, sub-threshold VCV/PCV enables the RR low alarm,
+    and AirwaySensor.step_batch([]) decays smoothly toward zero."""
+    from anasim.monitors.airway import AirwaySensor
+    from anasim.monitors.alarms import AlarmSystem
+
+    alarms = AlarmSystem(delays={"HR": 10.0})
+    assert "HR" not in alarms.update({"HR": 35.0}, dt=6.0)
+    assert "HR" not in alarms.update({"HR": 35.0}, dt=0.0)
+    assert alarms.update({"HR": 35.0}, dt=4.5)["HR"]["low"] is True
+
+    # Empty vaporizer with setting > 0 still maintains the BIS high alarm when the patient lightens.
+    vap = engine_factory(
+        config=SimulationConfig(mode="awake", sevoflurane_enabled=True, dt=0.5, rng_seed=40),
+        start=True,
+    )
+    vap.set_airway_mode("ETT")
+    vap.set_vaporizer(2.0)
+    vap.vaporizer.state.level = 0.0
+    vap._bis_anesthetized = True
+    vap.alarms.update({"BIS": 90.0}, dt=15.0)
+    vap.step(0.5)
+    assert vap.state.alarms.get("BIS", {}).get("high") is True
+
+    # Sub-threshold PCV (p_insp=0) during apnea keeps the RR low alarm active.
+    rr_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=41), start=True)
+    rr_eng.give_drug_bolus("roc", 70.0)
+    rr_eng.set_vent_settings(mode="PCV", rr=12.0, vt=0.5, p_insp=0.0, peep=5.0, ie="1:2")
+    advance_time(rr_eng, 25.0, dt=0.5, monitors=True)
+    assert rr_eng.state.alarms["RR"]["low"] is True
+
+    # Empty AirwaySensor batch decays smoothly toward zero rather than freezing.
+    sensor = AirwaySensor()
+    for _ in range(20):
+        sensor.step(0.01, 20.0, 0.5, 0.005)
+    paw0, flow0, vol0 = sensor.reading
+    (paw1, flow1, vol1), waves = sensor.step_batch(
+        [], sealed=True, seal_scale=1.0, kept=1.0, substeps=10, substep_dt=0.01,
+    )
+    assert len(waves) == 10
+    assert 0.0 <= paw1 < paw0 and 0.0 <= flow1 < flow0 and 0.0 <= vol1 < vol0

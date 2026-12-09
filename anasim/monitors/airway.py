@@ -93,6 +93,30 @@ class AirwaySensor:
         elapsed = 0.0
         next_t = substep_dt - 1e-9
         max_hold = max(0, substeps - 1)
+        if not samples and substeps > 0:
+            if substep_dt != last_dt or tau_s != last_tau:
+                last_dt = substep_dt
+                last_tau = tau_s
+                z = substep_dt / tau_s
+                decay = _exp(-z)
+            for _ in range(substeps):
+                f0 = s1_0
+                s1_0 = f0 * decay
+                s2_0 = (s2_0 + z * f0) * decay
+                f1 = s1_1
+                s1_1 = f1 * decay
+                s2_1 = (s2_1 + z * f1) * decay
+                f2 = s1_2
+                s1_2 = f2 * decay
+                s2_2 = (s2_2 + z * f2) * decay
+                airway_wave = (s2_0, s2_1, s2_2)
+                waves_append(airway_wave)
+            self._stage1[0], self._stage1[1], self._stage1[2] = s1_0, s1_1, s1_2
+            self._stage2[0], self._stage2[1], self._stage2[2] = s2_0, s2_1, s2_2
+            self._last_key = (last_dt, last_tau)
+            self._last_z = z
+            self._last_decay = decay
+            return airway_wave, waves
         for duration, change, sample_paw, _, sample_volume in samples:
             paw = sample_paw * seal_scale if sealed else 0.0
             volume = sample_volume * kept

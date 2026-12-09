@@ -5,7 +5,12 @@ from typing import TYPE_CHECKING
 
 from anasim.core.constants import ARREST_CO_L_MIN, ARREST_PULSE_PRESSURE_MMHG
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
-from anasim.machine.ventilator import VOLUME_TARGETED
+from anasim.machine.ventilator import (
+    MIN_DELIVERABLE_PRESSURE_CMH2O,
+    MIN_DELIVERABLE_RR,
+    MIN_DELIVERABLE_TV_ML,
+    VOLUME_TARGETED,
+)
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
 from anasim.monitors.nibp import NIBPReading
@@ -332,6 +337,21 @@ def _peripheral_perfusion(
     return perfusion, delay_scale
 
 
+def _cold_delay_factor(temp_c: float) -> float:
+    """Calibrated cold vasoconstriction delay on finger SpO2 transit (MacLeod 2005)."""
+    return max(0.10, 1.0 / (1.0 + 0.85 * max(0.0, 36.5 - temp_c) ** 1.35))
+
+
+def _has_deliverable_mandatory_backup(vent) -> bool:
+    """Whether the ventilator can deliver mandatory or PSV apnea-backup breaths."""
+    mode = vent.settings.mode
+    if not vent.is_on or mode == "CPAP" or vent.settings.rr < MIN_DELIVERABLE_RR:
+        return False
+    if mode in ("PCV", "SIMV-PC", "PSV"):
+        return vent.settings.p_insp >= MIN_DELIVERABLE_PRESSURE_CMH2O
+    return vent.settings.tv >= MIN_DELIVERABLE_TV_ML
+
+
 def spo2_perfusion_and_delay_for_state(
     engine: SimulationEngine, hemo_state, pulse_pressure: float,
 ) -> tuple[float, float]:
@@ -339,7 +359,7 @@ def spo2_perfusion_and_delay_for_state(
     base_co = engine.hemo.base_co_l_min
     base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
     temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - engine.state.temp_c), 0.12, 1.0)
-    cold_delay_factor = clamp(1.0 - 0.08 * max(0.0, 36.0 - engine.state.temp_c), 0.50, 1.0)
+    cold_delay_factor = _cold_delay_factor(engine.state.temp_c)
     perfusion, delay_scale = _peripheral_perfusion(
         hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
     )
@@ -380,9 +400,7 @@ def step_cardiac_monitors(
     base_co = engine.hemo.base_co_l_min
     base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
     temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - engine.state.temp_c), 0.12, 1.0)
-    # Calibrated cold vasoconstriction delay on finger SpO2 transit (~2.5x transit
-    # scale, ~2.1x total lag at 35 °C; delayed finger response in MacLeod 2005).
-    cold_delay_factor = max(0.10, 1.0 / (1.0 + 0.85 * max(0.0, 36.5 - engine.state.temp_c) ** 1.35))
+    cold_delay_factor = _cold_delay_factor(engine.state.temp_c)
     perfusion, spo2_delay_scale = _peripheral_perfusion(
         hemo_state, base_co, base_svr, temp_factor, cold_delay_factor=cold_delay_factor,
     )
@@ -421,6 +439,12 @@ def step_cardiac_monitors(
     potassium = engine.hemo.effective_potassium
     hyperk_block = engine.hemo.hyperkalemia_block
     magnesium_block = engine.hemo.magnesium_block
+    coronary_ph = (
+        engine.extracorporeal.state.coronary_ph_37
+        if engine.extracorporeal.is_arterial_support
+        else engine.resp.state.ph_37
+    )
+    ionized_calcium = engine.hemo.fluids.arterial_ionized_calcium(coronary_ph)
     start_time = engine.state.time
     paced_wide = hemo_state.paced_capture and pacemaker.status.wide_qrs
     pacing_spikes = pacemaker.spike_offsets_s() if hemo_state.paced_capture else ()
@@ -501,6 +525,7 @@ def step_cardiac_monitors(
                 st_depression, safe_cond, sodium_block, potassium, hyperk_block, magnesium_block,
                 paced_wide_flag, spikes_tuple,
                 None if batch_ecg_noise is None else batch_ecg_noise[index],
+                ionized_calcium=ionized_calcium,
             )
             if perfusion_co > 0.0:
                 if art_sbp != last_sbp or art_dbp != last_dbp:
@@ -651,6 +676,7 @@ def step_cardiac_monitors(
                                potassium=potassium,
                                hyperkalemia_block=hyperk_block,
                                magnesium_block=magnesium_block,
+                               ionized_calcium=ionized_calcium,
                                compression_phase=comp_sample.phase if compressions else None,
                                paced_wide_qrs=paced_wide,
                                pacing_spikes=pacing_spikes,
@@ -843,13 +869,18 @@ def _compute_alarm_values(
     vent = engine.vent
     vte_percent = None
     # Volume-targeted breaths alarm when they deliver less than the set VT.
-    if vent.is_on and vent.settings.mode in VOLUME_TARGETED and vent.settings.tv > 0.0:
+    if (
+        vent.is_on
+        and vent.settings.mode in VOLUME_TARGETED
+        and vent.settings.tv >= MIN_DELIVERABLE_TV_ML
+        and vent.settings.rr >= MIN_DELIVERABLE_RR
+    ):
         if not sealed:
             vte_percent = 0.0
         else:
             scale = ESOPHAGEAL_RETURN_FRACTION if is_esophageal_intubation(engine) else (1.0 - mask_leak(engine))
             delivered = vent.monitors.tv_exp_mandatory * scale
-            vte_percent = None if math.isnan(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
+            vte_percent = None if not math.isfinite(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
     if update_bis_latch:
         if state.display_bis < 65.0:
             engine._bis_anesthetized = True
@@ -861,15 +892,17 @@ def _compute_alarm_values(
     else:
         maintaining = engine._bis_anesthetized and (
             engine.disturbance_active
-            or (engine.vaporizer.state.is_on and engine.circuit.fgf_total() > 0.0)
+            or engine.vaporizer.state.setting > 0.0
             or (
                 engine.config.sevoflurane_enabled
                 and engine.extracorporeal.is_active
                 and engine.extracorporeal.state.sweep_sevo_percent > 0.0
+                and engine.extracorporeal.state.blood_flow_l_min > 1e-6
+                and engine.extracorporeal.state.sweep_gas_l_min > 1e-6
             )
             or engine.circuit.fgf_n2o > 0.0
             or any(
-                engine.infusion_rates.get(k, 0.0) > 0.0 or (k in engine.tci and engine.tci[k].target > 0.0)
+                engine.infusion_rates.get(k, 0.0) > 1e-6 or (k in engine.tci and engine.tci[k].target > 1e-6)
                 for k in ("propofol", "midazolam", "ketamine")
             )
         )
@@ -930,11 +963,7 @@ def _compute_alarm_values(
         "EtCO2": None if bypass_silence else etco2_alarm,
         "RR": None if bypass_silence else (
             display_int(displayed_rr(engine))
-            if (
-                not vent.is_on
-                or vent.settings.mode == "CPAP"
-                or (vent.settings.mode == "PSV" and vent.settings.rr <= 0.0)
-            )
+            if not _has_deliverable_mandatory_backup(vent)
             else None
         ),
         "Temp": display_tenths(state.temp_c),

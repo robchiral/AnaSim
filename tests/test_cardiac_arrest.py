@@ -1383,3 +1383,28 @@ def test_stopping_cpr_decays_intrathoracic_pressure_smoothly(engine_factory, adv
         eng.set_chest_compressions(True)
         advance_time(eng, 0.2, dt=0.2, monitors=False)
     assert cpr_long.hemo.state.venous_pressure + 1.5 < cpr_brief.hemo.state.venous_pressure < rap_on
+
+
+@pytest.mark.clinical
+def test_cpr_rap_monotonic_with_peep_and_deep_hypothermic_coronary_floor(engine_factory, advance_time):
+    """High PEEP raises CPR right-atrial pressure monotonically, and deep hypothermia (15 C)
+    preserves myocardial energy reserve down to the 17% metabolic floor (canine Chitwood 1979)."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=43), start=True)
+    base.set_rhythm("VFIB")
+    base.set_chest_compressions(True, rate=110.0, depth_cm=5.5, recoil=0.75)
+    raps = []
+    for peep in (0.0, 8.0, 16.0):
+        eng = copy.deepcopy(base)
+        eng.set_vent_settings(mode="VCV", rr=10.0, vt=0.50, peep=peep, ie="1:2")
+        advance_time(eng, 25.0, dt=0.5, monitors=False)
+        raps.append(eng.hemo.state.venous_pressure)
+    assert raps[0] < raps[1] < raps[2]
+
+    cor_norm = CoronaryModel(3.5, 70.0, 90.0, 8.0)
+    cor_cold = CoronaryModel(3.5, 70.0, 90.0, 8.0)
+    cor_deep = CoronaryModel(3.5, 70.0, 90.0, 8.0)
+    for _ in range(180):
+        cor_norm.step(1.0, 0.0, 10.0, 10.0, 10.0, 13.5, 98.0, temp_c=37.0, cardioplegia_arrest=True, aortic_cross_clamp=True)
+        cor_cold.step(1.0, 0.0, 10.0, 10.0, 10.0, 13.5, 98.0, temp_c=24.0, cardioplegia_arrest=True, aortic_cross_clamp=True)
+        cor_deep.step(1.0, 0.0, 10.0, 10.0, 10.0, 13.5, 98.0, temp_c=15.0, cardioplegia_arrest=True, aortic_cross_clamp=True)
+    assert cor_deep.energy_reserve > cor_cold.energy_reserve > cor_norm.energy_reserve

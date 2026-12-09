@@ -362,3 +362,29 @@ def test_spinal_baricity_covariates_schnider_1996_and_norris_1990(engine_factory
         e.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="hyperbaric")
         advance_time(e, 900.0, dt=2.0, monitors=False)
     assert abs(h_short.neuraxial.sensory_level - h_tall.neuraxial.sensory_level) < 0.25
+
+
+@pytest.mark.clinical
+def test_multi_drug_epidural_independent_pools_preserve_mixed_kinetics(engine_factory, advance_time):
+    """Sequential epidural lidocaine + bupivacaine keeps independent drug pools, combining rapid
+    lidocaine onset with longer duration than lidocaine alone (Seow 1982)."""
+    lido_only = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=9), start=True)
+    lido_only.place_epidural(True)
+    bupi_only = copy.deepcopy(lido_only)
+    mixed = copy.deepcopy(lido_only)
+
+    lido_only.give_epidural_bolus(drug="lidocaine", volume_ml=12.0, concentration_pct=2.0)
+    bupi_only.give_epidural_bolus(drug="bupivacaine", volume_ml=12.0, concentration_pct=0.5)
+    mixed.give_epidural_bolus(drug="lidocaine", volume_ml=8.0, concentration_pct=2.0)
+    mixed.give_epidural_bolus(drug="bupivacaine", volume_ml=8.0, concentration_pct=0.5)
+
+    advance_time(lido_only, 360.0, dt=2.0, monitors=False)
+    advance_time(bupi_only, 360.0, dt=2.0, monitors=False)
+    advance_time(mixed, 360.0, dt=2.0, monitors=False)
+    # Fast onset from lidocaine component outpaces bupivacaine alone early.
+    assert mixed.neuraxial.sensory_level > bupi_only.neuraxial.sensory_level + 0.5
+
+    advance_time(lido_only, 7200.0, dt=10.0, monitors=False)
+    advance_time(mixed, 7200.0, dt=10.0, monitors=False)
+    # Prolonged duration from bupivacaine pool outlasts lidocaine alone.
+    assert mixed.neuraxial.sensory_level > lido_only.neuraxial.sensory_level + 0.75

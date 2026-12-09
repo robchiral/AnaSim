@@ -5,7 +5,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import advance_arterial_lag, clamp, clamp01, hill_function
+from anasim.core.utils import (
+    advance_arterial_lag,
+    clamp,
+    clamp01,
+    clamp_finite,
+    commit_arterial_step,
+    hill_function,
+)
 from anasim.patient.pk_models import HeparinPK, ProtaminePK
 
 # Stoichiometry: 1 mg protamine neutralizes ~100 U unfractionated heparin in plasma.
@@ -138,23 +145,83 @@ class ROTEMChannelResult:
             return (t1, v1) if v1 >= v2 else (t2, v2)
         return self._max_amplitude_interval(720.0, t_post)
 
+    def _peak_scale_at(self, t_post: float, t_peak_end: float, mcf_peak_raw: float) -> float:
+        """Smoothly normalize post-A10 peak amplitude so the temogram peak reaches mcf_mm."""
+        if t_post <= 600.0 or mcf_peak_raw <= 0.0 or self.mcf_mm <= mcf_peak_raw:
+            return 1.0
+        peak_scale = self.mcf_mm / mcf_peak_raw
+        if t_post >= t_peak_end:
+            return peak_scale
+        u = clamp01((t_post - 600.0) / max(1.0, t_peak_end - 600.0))
+        return 1.0 + (peak_scale - 1.0) * (u * u * (3.0 - 2.0 * u))
+
+    def _scaled_raw_amplitude_at_post(self, t_post: float, t_peak_end: float, mcf_peak_raw: float) -> float:
+        return self._raw_amplitude_at_post(t_post) * self._peak_scale_at(t_post, t_peak_end, mcf_peak_raw)
+
+    def _max_scaled_interval(
+        self, t_lo: float, t_hi: float, t_peak_end: float, mcf_peak_raw: float,
+    ) -> tuple[float, float]:
+        if t_hi <= t_lo:
+            return t_lo, self._scaled_raw_amplitude_at_post(t_lo, t_peak_end, mcf_peak_raw)
+        phi = 0.6180339887498949
+        lo, hi = t_lo, t_hi
+        c = hi - phi * (hi - lo)
+        d = lo + phi * (hi - lo)
+        fc = self._scaled_raw_amplitude_at_post(c, t_peak_end, mcf_peak_raw)
+        fd = self._scaled_raw_amplitude_at_post(d, t_peak_end, mcf_peak_raw)
+        for _ in range(32):
+            if fc >= fd:
+                hi = d
+                d, fd = c, fc
+                c = hi - phi * (hi - lo)
+                fc = self._scaled_raw_amplitude_at_post(c, t_peak_end, mcf_peak_raw)
+            else:
+                lo = c
+                c, fc = d, fd
+                d = lo + phi * (hi - lo)
+                fd = self._scaled_raw_amplitude_at_post(d, t_peak_end, mcf_peak_raw)
+        t_best = 0.5 * (lo + hi)
+        best = self._scaled_raw_amplitude_at_post(t_best, t_peak_end, mcf_peak_raw)
+        f_lo = self._scaled_raw_amplitude_at_post(t_lo, t_peak_end, mcf_peak_raw)
+        f_hi = self._scaled_raw_amplitude_at_post(t_hi, t_peak_end, mcf_peak_raw)
+        if f_lo > best:
+            t_best, best = t_lo, f_lo
+        if f_hi > best:
+            t_best, best = t_hi, f_hi
+        return t_best, best
+
+    def _max_scaled_up_to(self, t_post: float) -> tuple[float, float]:
+        end_post = max(780.0, ROTEM_RUN_DURATION_S - self.ct_s)
+        t_peak_end, mcf_peak_raw = self._max_amplitude_up_to(end_post)
+        if t_post <= 720.0:
+            return t_post, self._scaled_raw_amplitude_at_post(t_post, t_peak_end, mcf_peak_raw)
+        if t_post >= t_peak_end:
+            return t_peak_end, self._scaled_raw_amplitude_at_post(t_peak_end, t_peak_end, mcf_peak_raw)
+        if end_post > 1800.0 and t_post > 1800.0:
+            t1, v1 = self._max_scaled_interval(720.0, 1800.0, t_peak_end, mcf_peak_raw)
+            t2, v2 = self._max_scaled_interval(1800.0, t_post, t_peak_end, mcf_peak_raw)
+            return (t1, v1) if v1 >= v2 else (t2, v2)
+        return self._max_scaled_interval(720.0, t_post, t_peak_end, mcf_peak_raw)
+
     def amplitude_at(self, elapsed_run_s: float) -> float:
         """Continuous temogram amplitude (mm) at elapsed_run_s seconds after assay start."""
         if self.mcf_mm < 2.0 or self.tau_s is None or elapsed_run_s < self.ct_s:
             return 0.0
         end_post = max(780.0, ROTEM_RUN_DURATION_S - self.ct_s)
         t_post = min(end_post, elapsed_run_s - self.ct_s)
-        if t_post <= 720.0 or self.ml_pct is None:
+        if t_post <= 600.0:
             return self._raw_amplitude_at_post(t_post)
-        t_peak_end, mcf_peak = self._max_amplitude_up_to(end_post)
-        if t_post <= t_peak_end:
-            return self._raw_amplitude_at_post(t_post)
+        t_peak_end, mcf_peak_raw = self._max_amplitude_up_to(end_post)
+        if t_post <= t_peak_end or self.ml_pct is None:
+            return self._scaled_raw_amplitude_at_post(t_post, t_peak_end, mcf_peak_raw)
+        mcf_peak = self._scaled_raw_amplitude_at_post(t_peak_end, t_peak_end, mcf_peak_raw)
         env_peak = self._lysis_env_at(t_peak_end)
         env_now = self._lysis_env_at(t_post)
         env_end = self._lysis_env_at(end_post)
         drop_span = max(0.0, env_peak - env_end)
         frac = clamp01((env_peak - env_now) / drop_span) if drop_span > 1e-9 else 0.0
-        return max(0.0, mcf_peak * (1.0 - clamp(self.ml_pct, 0.0, 100.0) * 0.01 * frac))
+        ml_pct = clamp_finite(self.ml_pct, 0.0, 100.0, 0.0)
+        return max(0.0, mcf_peak * (1.0 - ml_pct * 0.01 * frac))
 
     def progress_at(self, elapsed_run_s: float) -> dict[str, float | bool | None]:
         """Time-gated channel metrics available at elapsed_run_s seconds after assay start."""
@@ -183,10 +250,10 @@ class ROTEMChannelResult:
         elif t_post <= 720.0:
             mcf_live = self.amplitude_at(self.ct_s + t_post)
         else:
-            _, mcf_live = self._max_amplitude_up_to(t_post)
+            _, mcf_live = self._max_scaled_up_to(t_post)
         if t_post >= 780.0 and mcf_live and mcf_live > 0.0:
             amp_now = self.amplitude_at(self.ct_s + t_post)
-            ml_cap = self.ml_pct if self.ml_pct is not None else 100.0
+            ml_cap = clamp_finite(self.ml_pct, 0.0, 100.0, 0.0) if self.ml_pct is not None else 100.0
             ml_live: float | None = clamp(100.0 * (1.0 - amp_now / mcf_live), 0.0, ml_cap)
         else:
             ml_live = None
@@ -519,13 +586,13 @@ class CoagulationModel:
         last_pv = self._pv_mix_ml if self._last_target_pv_ml is None else self._last_target_pv_ml
         last_bv = self._bv_mix_ml if self._last_target_bv_ml is None else self._last_target_bv_ml
         if commit_circ > 0.0:
-            next_pv = max(500.0, self._pv_mix_ml + commit_circ * (pv_eff - last_pv))
+            next_pv = max(500.0, commit_arterial_step(self._pv_mix_ml, last_pv, pv_eff, commit_circ))
             if abs(next_pv - self._pv_mix_ml) > 1e-6:
                 p_scale = self._pv_mix_ml / next_pv
                 self.state.fibrinogen_g_l = clamp(self.state.fibrinogen_g_l * p_scale, 0.2, 8.0)
                 self.state.factor_activity_pct = clamp(self.state.factor_activity_pct * p_scale, 8.0, 130.0)
                 self._pv_mix_ml = next_pv
-            next_bv = max(1000.0, self._bv_mix_ml + commit_circ * (bv_eff - last_bv))
+            next_bv = max(1000.0, commit_arterial_step(self._bv_mix_ml, last_bv, bv_eff, commit_circ))
             if abs(next_bv - self._bv_mix_ml) > 1e-6:
                 b_scale = self._bv_mix_ml / next_bv
                 self.state.platelets_10e9_l = clamp(self.state.platelets_10e9_l * b_scale, 10.0, 600.0)
@@ -549,11 +616,23 @@ class CoagulationModel:
             self._commit_volume_targets(
                 plasma_volume_ml, blood_volume_ml, prev_circ, capillary_leak_ml=capillary_leak_ml,
             )
-        self._circulation = clamp01(circulation) if math.isfinite(circulation) else self._circulation
         if heparin_pk is not None:
-            self._last_central_hep_u_ml = max(0.0, heparin_pk.state.c1 / 1000.0)
+            hep_now = max(0.0, heparin_pk.state.c1 / 1000.0)
+            if prev_circ > 0.0:
+                self._arterial_hep_u_ml = max(
+                    0.0,
+                    commit_arterial_step(self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_now, prev_circ),
+                )
+            self._last_central_hep_u_ml = hep_now
         if protamine_pk is not None:
-            self._last_central_prot_ug_ml = max(0.0, protamine_pk.state.c1)
+            prot_now = max(0.0, protamine_pk.state.c1)
+            if prev_circ > 0.0:
+                self._arterial_prot_ug_ml = max(
+                    0.0,
+                    commit_arterial_step(self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_now, prev_circ),
+                )
+            self._last_central_prot_ug_ml = prot_now
+        self._circulation = clamp01(circulation) if math.isfinite(circulation) else self._circulation
 
     def record_hemodilution(
         self,
@@ -800,8 +879,11 @@ class CoagulationModel:
         baseline_hct: float = 0.42,
     ) -> float:
         """Compute activated clotting time (s) from heparin, excess protamine, dilution, and temp."""
-        hep = max(0.0, heparin_u_ml)
-        prot = max(0.0, free_protamine_ug_ml)
+        hep = clamp_finite(heparin_u_ml, 0.0, 1e6, 0.0)
+        prot = clamp_finite(free_protamine_ug_ml, 0.0, 1e6, 0.0)
+        temp_c = clamp_finite(temp_c, 15.0, 44.0, 37.0)
+        hematocrit = clamp_finite(hematocrit, 0.05, 0.75, 0.42)
+        baseline_hct = clamp_finite(baseline_hct, 0.05, 0.75, 0.42)
 
         # In the whole-blood ACT cuvette, co-existing free heparin and protamine neutralize
         # stoichiometrically (100 U heparin per mg protamine = 0.1 U/mL per mcg/mL).
@@ -970,7 +1052,7 @@ class CoagulationModel:
             cft_val: float | None = None
             if mcf_mm > 20.0:
                 cft_raw = -tau_s * math.log(1.0 - 18.0 / (mcf_mm - 2.0))
-                if cft_raw <= 720.0:
+                if cft_raw <= 600.0:
                     cft_val = cft_raw
                 else:
                     probe = ROTEMChannelResult(
@@ -985,9 +1067,9 @@ class CoagulationModel:
                         tau_s=tau_s,
                     )
                     search_hi = min(1800.0, max(780.0, ROTEM_RUN_DURATION_S - eff_ct))
-                    t_peak, peak_amp = probe._max_amplitude_up_to(search_hi)
-                    if peak_amp >= 20.0 and t_peak > 720.0:
-                        lo, hi = 720.0, t_peak
+                    t_peak, peak_amp = probe._max_scaled_up_to(search_hi)
+                    if peak_amp >= 20.0 and t_peak > 600.0:
+                        lo, hi = 600.0, t_peak
                         for _ in range(40):
                             mid = 0.5 * (lo + hi)
                             if probe.amplitude_at(eff_ct + mid) >= 20.0:
@@ -1099,11 +1181,11 @@ class CoagulationModel:
         if prev_circ > 0.0:
             self._arterial_hep_u_ml = max(
                 0.0,
-                self._arterial_hep_u_ml + prev_circ * (hep_pre - self._last_central_hep_u_ml),
+                commit_arterial_step(self._arterial_hep_u_ml, self._last_central_hep_u_ml, hep_pre, prev_circ),
             )
             self._arterial_prot_ug_ml = max(
                 0.0,
-                self._arterial_prot_ug_ml + prev_circ * (prot_pre - self._last_central_prot_ug_ml),
+                commit_arterial_step(self._arterial_prot_ug_ml, self._last_central_prot_ug_ml, prot_pre, prev_circ),
             )
         self._last_central_hep_u_ml = hep_pre
         self._last_central_prot_ug_ml = prot_pre

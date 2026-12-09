@@ -238,7 +238,7 @@ def _require_tube_removed(engine) -> tuple[bool, str]:
 def _extubated_and_breathing(engine) -> bool:
     bis = monitor_value(engine, "bis")
     return (
-        engine.state.airway_mode != AirwayType.ETT
+        engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE)
         and not engine.resp.state.apnea
         and not (assisted_positive_pressure(engine) or engine.bag_mask_active)
         and math.isfinite(bis)
@@ -260,7 +260,7 @@ OUTCOMES = (
                 "Establish adequate spontaneous breathing and wakefulness before completing emergence."),
     stability_outcome(
         "Continue respiratory and circulatory support during recovery.",
-        when=lambda engine: engine.state.airway_mode != AirwayType.ETT,
+        when=lambda engine: engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE),
     ),
 )
 

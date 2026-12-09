@@ -5,6 +5,7 @@ latest crisis onset. Record positions define both scopes because paused
 actions share a timestamp.
 """
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -73,8 +74,13 @@ class ActionLog:
         label: str = "",
         amount: float = 0.0,
     ) -> None:
+        t_val = float(time)
+        if not math.isfinite(t_val):
+            t_val = 0.0
         amt = float(amount)
-        self._records.append(ActionRecord(float(time), action, label, amt))
+        if not math.isfinite(amt):
+            amt = 0.0
+        self._records.append(ActionRecord(t_val, action, label, amt))
         if amt != 0.0:
             key = (action, label)
             self._totals[key] = self._totals.get(key, 0.0) + amt

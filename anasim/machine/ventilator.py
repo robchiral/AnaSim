@@ -5,7 +5,7 @@ from bisect import bisect_right
 from collections import deque
 from dataclasses import dataclass, fields, replace
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import finite_number
 from anasim.physiology.resp_mech import (
     ExpiratorySegment,
@@ -38,11 +38,10 @@ MANDATORY = {"VCV": "VC", "PCV": "PC", "PCV-VG": "VG", "SIMV-VC": "VC", "SIMV-PC
 TRIGGERED = ("SIMV-VC", "SIMV-PC", "SIMV-VG", "PSV", "CPAP")
 VOLUME_TARGETED = ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG")
 # Minimum deliverable settings below which mandatory/support breaths are inactive,
-# preventing epsilon-gated phantom ventilation or uncapped apnea timeouts.
+# preventing epsilon-gated phantom ventilation.
 MIN_DELIVERABLE_RR = 0.5  # breaths/min
 MIN_DELIVERABLE_TV_ML = 20.0  # mL (matches MIN_EXPIRATION_L = 0.020 L)
 MIN_DELIVERABLE_PRESSURE_CMH2O = 0.5  # cmH2O
-MAX_APNEA_TIMEOUT_S = 30.0  # s cap on spirometry apnea/peak clearing
 
 # Circle-system limb resistance between the Y-piece and the bag or expiratory
 # valve (cmH2O/(L/s)), fitted with the PEEP valve to Primus recordings. See
@@ -363,6 +362,17 @@ class AnesthesiaVentilator:
         prev_mode = self.settings.mode
         self.settings = replace(self.settings, **values)
         if self.settings.mode != prev_mode:
+            if self._source == "vent":
+                if MANDATORY.get(self.settings.mode) is None:
+                    self.monitors.paw_plat = math.nan
+                    self.monitors.tv_exp_mandatory = math.nan
+                    self._mandatory_paw_peak = 0.0
+                    self._mandatory_peak_age_s = math.inf
+                elif self.settings.mode in VOLUME_TARGETED and prev_mode not in VOLUME_TARGETED:
+                    self.monitors.tv_exp_mandatory = math.nan
+                if self.settings.mode == "CPAP":
+                    self.monitors.compliance_dyn = math.nan
+                self.pressure_limited = False
             self._backup = False
             self._since_breath = 0.0
             period = self._mandatory_period()
@@ -507,12 +517,12 @@ class AnesthesiaVentilator:
         self.muscle_pressure_area = 0.0
         self.capped_muscle_pressure_area = 0.0
         self.alveolar_pressure_area = 0.0
-        self._effort_cap = max(0.0, float(effort_cap))
+        self._effort_cap = max(0.0, float(effort_cap)) if math.isfinite(effort_cap) else 20.0
         self._collect_samples = collect_samples
         new_cpr = bool(cpr_active)
-        new_cpr_rate = float(cpr_rate)
-        new_cpr_depth = float(cpr_depth_cm)
-        new_cpr_recoil = float(cpr_recoil)
+        new_cpr_rate = clamp_finite(cpr_rate, 0.0, 300.0, COMPRESSION_RATE)
+        new_cpr_depth = clamp_finite(cpr_depth_cm, 0.0, 12.0, COMPRESSION_DEPTH_CM)
+        new_cpr_recoil = clamp_finite(cpr_recoil, 0.0, 1.0, COMPRESSION_RECOIL)
         cpr_params_changed = (
             new_cpr_rate != self._cpr_rate
             or new_cpr_depth != self._cpr_depth_cm
@@ -527,7 +537,9 @@ class AnesthesiaVentilator:
             self._cpr_depth_cm = new_cpr_depth
             self._cpr_recoil = new_cpr_recoil
             self._current = self._valve = self._expiration = None
-        self._bag = bag
+        bag_rr = clamp_finite(bag[0], 0.0, 120.0, 0.0)
+        bag_vt = clamp_finite(bag[1], 0.0, 3.0, 0.0)
+        self._bag = (bag_rr, bag_vt)
         prev_bag_p_max = self._bag_p_max
         if source in ("bag", "spontaneous") and bag_p_max != prev_bag_p_max:
             self._current = None
@@ -543,16 +555,19 @@ class AnesthesiaVentilator:
             if bag_p_max < MIN_DELIVERABLE_PRESSURE_CMH2O:
                 self.pressure_limited = False
         self._bag_p_max = bag_p_max
-        self._spontaneous_peep = max(0.0, float(spontaneous_peep))
-        self._volume_delivery = clamp01(float(volume_delivery))
-        new_fresh = max(0.0, float(fresh_flow_l_s))
-        new_gap = clamp01(float(mask_leak_gap))
-        new_bellows = clamp01(float(bellows_fraction))
-        avail_vol = (
-            max(0.0, float(reservoir_volume))
-            if reservoir_volume is not None
-            else (math.inf if new_bellows >= 1.0 - 1e-9 else 0.5 * new_bellows)
-        )
+        self._spontaneous_peep = clamp_finite(spontaneous_peep, 0.0, 100.0, 0.0)
+        self._volume_delivery = clamp_finite(volume_delivery, 0.0, 1.0, 1.0)
+        new_fresh = max(0.0, float(fresh_flow_l_s)) if math.isfinite(fresh_flow_l_s) else 0.0
+        new_gap = clamp_finite(mask_leak_gap, 0.0, 1.0, 0.0)
+        new_bellows = clamp_finite(bellows_fraction, 0.0, 1.0, 1.0)
+        if reservoir_volume is not None:
+            avail_vol = (
+                math.inf
+                if reservoir_volume == math.inf
+                else (max(0.0, float(reservoir_volume)) if math.isfinite(reservoir_volume) else 0.0)
+            )
+        else:
+            avail_vol = math.inf if new_bellows >= 1.0 - 1e-9 else 0.5 * new_bellows
         avail_changed = (
             math.isfinite(avail_vol) != math.isfinite(self._available_volume)
             or (math.isfinite(avail_vol) and abs(avail_vol - self._available_volume) > 1e-9)
@@ -674,6 +689,7 @@ class AnesthesiaVentilator:
         lung._exp_trough_vol = None
         self._rebase(lung, peep_cfg)
         self.paw = peep_cfg if source is not None else 0.0
+        self._paw_end = self.paw
         self.flow = 0.0
         self.volume = (
             lung.volume + lung.compliance * (self._eff_baseline or 0.0) + lung.volume_offset
@@ -761,6 +777,8 @@ class AnesthesiaVentilator:
         lung.peep = eff_peep
         if self._source is not None and (prev_baseline is None or abs(peep - prev_baseline) > 1e-9):
             self.monitors.peep = peep
+            if not self.inspiring:
+                self._paw_end = peep
 
     def _sync_expiratory_baseline(self, lung: RespiratoryMechanics) -> None:
         self._rebase(lung, self._configured_peep())
@@ -878,7 +896,7 @@ class AnesthesiaVentilator:
         elif (
             period is not None
             and math.isfinite(period)
-            and self._mandatory_peak_age_s <= min(MAX_APNEA_TIMEOUT_S, max(APNEA_S, 1.25 * period))
+            and self._mandatory_peak_age_s <= max(APNEA_S, 1.25 * period)
         ):
             # Interposed spontaneous breaths must not overwrite a recent mandatory
             # peak below the latched plateau pressure or drop active Ppeak alarms.
@@ -989,22 +1007,33 @@ class AnesthesiaVentilator:
             self.monitors.paw_mean_recent = window_area / window_t
         period = self.mandatory_period_s
         if period is not None and math.isfinite(period):
-            apnea_timeout = min(MAX_APNEA_TIMEOUT_S, max(APNEA_S, 1.25 * period))
+            apnea_timeout = max(APNEA_S, 1.25 * period)
         elif self._recent:
-            recent_period = min(25.0, self._recent[-1][0])
-            apnea_timeout = min(MAX_APNEA_TIMEOUT_S, max(APNEA_S, 1.25 * recent_period))
+            recent_period = min(48.0, self._recent[-1][0])
+            apnea_timeout = max(APNEA_S, 1.25 * recent_period)
         else:
             apnea_timeout = APNEA_S
         if not self._recent or self._since_measured >= apnea_timeout:
             self.monitors.rr_total = self.monitors.rr_supported = 0.0
             self.monitors.tv_exp = self.monitors.mv_exp = self.monitors.mv_supported = 0.0
             if self._since_measured >= apnea_timeout:
+                had_recent = bool(self._recent)
                 self._recent.clear()
                 self._recent_totals = (0.0, 0.0, 0.0, 0.0, 0.0)
+                if (
+                    self._measured is not None
+                    and not self.inspiring
+                    and not self._measured.inspiring
+                    and (
+                        had_recent
+                        or self._manual_settled
+                        or self._cpr_active
+                        or self._measured.t >= 48.0
+                    )
+                ):
+                    self._measured = None
                 self._manual_settled = False
                 self._recent_provisional = False
-                if self._measured is not None and not self.inspiring and not self._measured.inspiring:
-                    self._measured = None
                 baseline_paw = 0.0 if (self._bellows_fraction <= 0.05 or self._peep_collapsed) else self._configured_peep()
                 self.monitors.paw_mean_recent = baseline_paw
                 self.monitors.paw_mean = baseline_paw
@@ -1829,14 +1858,15 @@ class AnesthesiaVentilator:
                     if self._cpr_active
                     else 0.0
                 )
-                est_end_paw = max(b.peep, end_paw - cpr_end_p)
+                peep_step_offset = max(0.0, -b.v_start / max(1e-6, segment.lung.compliance))
+                est_dp = max(0.0, (end_paw - cpr_end_p - b.peep) + peep_step_offset)
                 if not b.depleted and vg_delivered >= 0.9 * goal:
-                    self._vg_pressure = min(max(est_end_paw - b.peep, VG_MIN), ceiling)
+                    self._vg_pressure = min(max(est_dp, VG_MIN), ceiling)
                 elif not b.depleted and (b.limited or b.clipped):
                     self._vg_pressure = ceiling
                 elif not b.depleted and self._volume_delivery < 1.0 - 1e-6 and vg_delivered > 0.0:
                     eff_vol = max(vg_delivered, vg_volume / 1.45)
-                    base_p = max(est_end_paw - b.peep, VG_MIN)
+                    base_p = max(est_dp, VG_MIN)
                     step_up = clamp(base_p * (goal / eff_vol - 1.0), -VG_STEP, VG_STEP)
                     self._vg_pressure = min(max(base_p + step_up, VG_MIN), ceiling)
                 elif self._vg_pressure is None:

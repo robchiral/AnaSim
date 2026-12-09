@@ -72,7 +72,7 @@ class AlarmSystem:
         for name, delay_s, min_key, max_key, low_key, high_key in self._rules:
             value = values.get(name)
             if value is None or not (-_INF < value < _INF):
-                if violations:
+                if step_dt > 0.0 and violations:
                     violations.pop(low_key, None)
                     violations.pop(high_key, None)
                 continue
@@ -80,18 +80,20 @@ class AlarmSystem:
             limit_high = thresholds.get(max_key)
             if limit_low is not None and value < limit_low:
                 low_elapsed = violations.get(low_key, 0.0) + step_dt
-                violations[low_key] = low_elapsed
+                if step_dt > 0.0:
+                    violations[low_key] = low_elapsed
                 low_active = low_elapsed >= delay_s - 1e-9
             else:
-                if violations and low_key in violations:
+                if step_dt > 0.0 and violations and low_key in violations:
                     del violations[low_key]
                 low_active = False
             if limit_high is not None and value > limit_high:
                 high_elapsed = violations.get(high_key, 0.0) + step_dt
-                violations[high_key] = high_elapsed
+                if step_dt > 0.0:
+                    violations[high_key] = high_elapsed
                 high_active = high_elapsed >= delay_s - 1e-9
             else:
-                if violations and high_key in violations:
+                if step_dt > 0.0 and violations and high_key in violations:
                     del violations[high_key]
                 high_active = False
             if low_active or high_active:

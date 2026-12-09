@@ -127,6 +127,8 @@ def step_fraction(ph: float, ph_change: float, pco2: float, pressure_change: flo
 def extracellular_contents(ph: float, pco2: float,
                            buffers: PlasmaBuffers | None = None) -> tuple[float, float, float, float]:
     """CO2, buffer base, and base derivatives with respect to pH and PCO2."""
+    if not (math.isfinite(ph) and math.isfinite(pco2) and pco2 > 0.0):
+        raise ValueError("ph must be finite and pco2 must be positive and finite")
     dissolved = _PLASMA_CO2_SOLUBILITY * pco2
     bicarbonate = dissolved * 10.0**(ph - 6.1)
     if buffers is None:

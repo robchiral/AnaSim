@@ -7,6 +7,8 @@ export class SettingsEditor {
     this.values = new Map();
     this.dirty = false;
     this.pending = false;
+    this._pendingDisabled = null;
+    this.destroyed = false;
     this.listeners = new AbortController();
     this.toolbar = document.createElement("div");
     this.toolbar.className = "setting-actions";
@@ -39,6 +41,14 @@ export class SettingsEditor {
   }
 
   destroy() {
+    this.destroyed = true;
+    if (this.pending && this._pendingDisabled) {
+      this.fields.forEach((field, index) => {
+        if (field.dataset) delete field.dataset.actionBusy;
+        if (field.dataset?.caseFrozen !== "true") field.disabled = this._pendingDisabled[index];
+      });
+      this._pendingDisabled = null;
+    }
     this.listeners.abort();
     this.toolbar.remove();
   }
@@ -78,20 +88,30 @@ export class SettingsEditor {
   }
 
   async submit() {
-    if (!this.dirty || this.pending) return;
+    if (!this.dirty || this.pending || this.destroyed) return;
     for (const field of this.fields) {
       if (!field.disabled && !field.reportValidity()) return;
     }
     this.pending = true;
     const disabled = this.fields.map((field) => field.disabled);
-    for (const field of this.fields) field.disabled = true;
+    this._pendingDisabled = disabled;
+    this.fields.forEach((field, index) => {
+      if (!disabled[index] && field.dataset) field.dataset.actionBusy = "true";
+      field.disabled = true;
+    });
     this.refresh();
     try {
-      if (await this.apply()) this.dirty = false;
+      if (await this.apply() && !this.destroyed) this.dirty = false;
     } finally {
       this.pending = false;
-      this.fields.forEach((field, index) => { field.disabled = disabled[index]; });
-      this.refresh();
+      this._pendingDisabled = null;
+      if (!this.destroyed) {
+        this.fields.forEach((field, index) => {
+          if (field.dataset) delete field.dataset.actionBusy;
+          if (field.dataset?.caseFrozen !== "true") field.disabled = disabled[index];
+        });
+        this.refresh();
+      }
     }
   }
 }

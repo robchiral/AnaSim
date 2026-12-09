@@ -842,9 +842,13 @@ def create_reassess_step(
 
 
 def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
-    """Whether spontaneous circulation (or qualifying VA ECMO flow) is present."""
+    """Whether spontaneous circulation (or qualifying VA ECMO / CPB flow) is present."""
     state = engine.state
-    if allow_va_ecmo and engine.extracorporeal.is_va and engine.extracorporeal.state.blood_flow_l_min >= 2.0:
+    if (
+        allow_va_ecmo
+        and engine.extracorporeal.is_arterial_support
+        and engine.extracorporeal.state.blood_flow_l_min >= 2.0
+    ):
         return True
     return (
         not state.cardiac_arrest
@@ -854,16 +858,22 @@ def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
     )
 
 
-def patient_stable(engine) -> bool:
+def patient_stable(
+    engine,
+    *,
+    min_sao2: float = 94.0,
+    min_map: float = 65.0,
+    allow_va_ecmo: bool = False,
+) -> bool:
     # Model values, so deterioration between cuff readings counts.
     state = engine.state
     sao2_eff = state.upper_sao2 if engine.extracorporeal.is_arterial_support else state.sao2
     return (
-        is_circulating(engine)
+        is_circulating(engine, allow_va_ecmo=allow_va_ecmo)
         and math.isfinite(sao2_eff)
-        and sao2_eff >= 94
+        and sao2_eff >= min_sao2
         and math.isfinite(state.map)
-        and state.map >= 65
+        and state.map >= min_map
     )
 
 
@@ -879,8 +889,18 @@ def tracheal_ventilation_confirmed(engine) -> bool:
     )
 
 
-def stability_outcome(review: str, *, when: Condition | None = None) -> CaseOutcome:
-    check = patient_stable if when is None else (lambda engine: when(engine) and patient_stable(engine))
+def stability_outcome(
+    review: str,
+    *,
+    when: Condition | None = None,
+    min_sao2: float = 94.0,
+    min_map: float = 65.0,
+    allow_va_ecmo: bool = False,
+) -> CaseOutcome:
+    def _check_stable(engine) -> bool:
+        return patient_stable(engine, min_sao2=min_sao2, min_map=min_map, allow_va_ecmo=allow_va_ecmo)
+
+    check = _check_stable if when is None else (lambda engine: when(engine) and _check_stable(engine))
     return CaseOutcome("stability", "Oxygenation and circulation stable", check, review)
 
 

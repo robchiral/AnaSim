@@ -244,6 +244,7 @@ class ExtracorporealSystem:
         if q_flow <= 1e-6 or sweep <= 1e-6:
             self.state.o2_transfer_ml_min = 0.0
             self.state.co2_removal_ml_min = 0.0
+            self.state.exhaust_sevo_percent = 0.0
         if fresh:
             self._last_pass = None
             self.oxygenator._vv_warm_start = None
@@ -713,6 +714,8 @@ class ExtracorporealSystem:
         """Start an antegrade or retrograde Buckberg or del Nido cardioplegia dose."""
         if not self.is_cpb:
             raise ValueError("Cardioplegia can only be delivered during active CPB")
+        if self.state.blood_flow_l_min <= 1e-6 and self.state.venous_clamp_open <= 0.0:
+            raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
         rec_preview = self.cardioplegia.recipe(protocol, phase)
         blood_frac = 1.0 - rec_preview.crystalloid_fraction
         headroom_ml = max(0.0, self.config.cpb_reservoir_max_ml - self.state.reservoir_volume_ml)
@@ -723,7 +726,7 @@ class ExtracorporealSystem:
         )
         can_infuse = not (
             (blood_frac > 0.0 and not blood_avail)
-            or (rec_preview.crystalloid_fraction > 0.0 and headroom_ml <= 1e-6)
+            or (rec_preview.crystalloid_fraction > 0.0 and self.state.venous_clamp_open > 0.0 and headroom_ml <= 1e-6)
         )
         rec = self.cardioplegia.start_dose(
             protocol,
@@ -757,6 +760,7 @@ class ExtracorporealSystem:
         max_crystalloid_ml: float | None = None,
         blood_supply_available: bool = True,
         coronary_perfusion: float = 1.0,
+        oxygen_availability: float = 1.0,
     ) -> CardioplegiaStepOutput:
         """Advance CPB cardioplegia delivery, pressures, and redose protection."""
         out = self.cardioplegia.step(
@@ -770,6 +774,7 @@ class ExtracorporealSystem:
             max_crystalloid_ml=max_crystalloid_ml,
             blood_supply_available=blood_supply_available,
             coronary_perfusion=coronary_perfusion,
+            oxygen_availability=oxygen_availability,
         )
         self._sync_cardioplegia_state()
         return out

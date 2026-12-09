@@ -9,10 +9,16 @@
   obese or laparoscopic airway mechanics.
 - Added hyperthermia cardiovascular and febrile thermoregulatory responses.
 - Added positive-pressure and hyperventilation hemodynamic penalties during CPR.
-- Improved extracorporeal gas exchange, hemodynamic ceilings, and circuit drug kinetics.
+- Improved extracorporeal gas exchange, hemodynamic ceilings, cardioplegia
+  protection, circuit drug kinetics, and cardiac-arrest eCPR support.
 - Improved ESRD potassium handling and pneumothorax airway-patency gating.
 - Added late-pregnancy insulin resistance.
 - Improved hypoxic ventilatory recovery under hyperoxia and naloxone respiratory reversal.
+- Added hypokalemia and hypocalcemia ECG waveform morphology.
+- Added transient pulse-oximetry desaturation after intravenous methylene blue.
+- Improved PEEP pleural-pressure transmission into intracavitary left atrial pressure.
+- Improved multi-drug spinal and epidural neuraxial block kinetics.
+- Fixed mass-balance, ventilator-apnea, capnography, scenario, and browser-control edge cases.
 - Sped up simulation stepping, monitor rendering, and hosted web startup.
 
 ## 26.12 - 2026-12-01

@@ -100,7 +100,7 @@ class SpO2Monitor:
         self._has_pulse = False
         self._transit_dt = -1.0
         self._transit_tau = -1.0
-        self._transit_alpha = 0.0
+        self._transit_coeffs = (1.0, 0.0, 0.0, 0.0)
         self._resp_dt = -1.0
         self._resp_tau = -1.0
         self._resp_alpha = 0.0
@@ -183,14 +183,22 @@ class SpO2Monitor:
                 if dt != self._transit_dt or stage_tau != self._transit_tau:
                     self._transit_dt = dt
                     self._transit_tau = stage_tau
-                    self._transit_alpha = -math.expm1(-dt / stage_tau)
-                step_alpha = self._transit_alpha
+                    z = dt / stage_tau
+                    decay = math.exp(-z)
+                    c1 = decay * z
+                    c2 = 0.5 * c1 * z
+                    c3 = c2 * z / 3.0
+                    self._transit_coeffs = (decay, c1, c2, c3)
+                c0, c1, c2, c3 = self._transit_coeffs
                 transit = self._transit
-                t0 = transit[0] + step_alpha * (target - transit[0])
-                t1 = transit[1] + step_alpha * (t0 - transit[1])
-                t2 = transit[2] + step_alpha * (t1 - transit[2])
-                t3 = transit[3] + step_alpha * (t2 - transit[3])
-                transit[0], transit[1], transit[2], transit[3] = t0, t1, t2, t3
+                u0 = transit[0] - target
+                u1 = transit[1] - target
+                u2 = transit[2] - target
+                u3 = transit[3] - target
+                transit[0] = target + c0 * u0
+                transit[1] = target + c0 * u1 + c1 * u0
+                transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
+                transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
 
         if not (organized and perf >= 0.08 and not cpr_artifact):
             self.signal_valid = False

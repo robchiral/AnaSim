@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp01, clamp_finite
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +90,8 @@ class CircuitSequestration:
         ):
             return
         self.circuit_age_s += dt * clamp01(blood_flow_l_min / 0.25)
-        area_scale = clamp01(membrane_area_m2 / 1.8) if membrane_area_m2 < 1.8 else (membrane_area_m2 / 1.8) ** 0.7
+        area_m2 = clamp_finite(float(membrane_area_m2), 0.0, 20.0, 1.8)
+        area_scale = clamp01(area_m2 / 1.8) if area_m2 < 1.8 else (area_m2 / 1.8) ** 0.7
         flow_scale = (min(blood_flow_l_min, 7.0) / 4.0) ** 0.35
         dt_min = dt / 60.0
         for key, spec in SEQUESTRATION_SPECS.items():

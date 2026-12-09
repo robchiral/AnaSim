@@ -74,7 +74,11 @@ export class CasePanel {
   destroy() {
     this.listeners.abort();
     $("case-review-dialog").close();
-    for (const [control, disabled] of this.disabledControls) control.disabled = disabled;
+    for (const [control, disabled] of this.disabledControls) {
+      if (control.dataset) delete control.dataset.caseFrozen;
+      control.disabled = disabled;
+    }
+    this.disabledControls.clear();
     this.frozen = false;
   }
 
@@ -82,10 +86,11 @@ export class CasePanel {
     if (this.frozen) return;
     this.frozen = true;
     $("clinical-feedback").hidden = true;
-    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #speed, .speed-preset, #record')) {
+    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #speed, .speed-preset, #record')) {
       if (!this.disabledControls.has(control)) {
         this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
       }
+      if (control.dataset) control.dataset.caseFrozen = "true";
       control.disabled = true;
     }
   }
@@ -112,10 +117,13 @@ export class CasePanel {
       $("case-actions").replaceChildren(...state.actions.map((action) => {
         const button = node("button", action.label, "btn outlined small");
         button.type = "button";
-        button.disabled = !action.enabled;
+        button.disabled = this.frozen || !action.enabled;
         button.onclick = async () => {
+          if (this.frozen || button.disabled) return;
           button.disabled = true;
-          if (await this.send("case_action", { action: action.id }) === undefined) button.disabled = false;
+          if (await this.send("case_action", { action: action.id }) === undefined && !this.frozen) {
+            button.disabled = false;
+          }
         };
         return button;
       }));

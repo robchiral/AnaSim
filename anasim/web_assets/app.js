@@ -113,6 +113,7 @@ function onMessage({ data }) {
       for (const request of pending.values()) request.reject(data.message);
       pending.clear();
       clearInterval(cshtTimer);
+      if (controls) controls.ended = true;
       if (last) {
         last = { ...last, running: false, ended: true, recording: false };
         updateBar(last);
@@ -594,7 +595,9 @@ $("nmb-mode").onchange = () => command("nmb_mode", { mode: $("nmb-mode").value }
 $("nmb-repeat").onchange = () => command("nmb_repeat", { seconds: Number($("nmb-repeat").value) });
 $("nmb-measure").onclick = () => command("nmb_measure");
 speed.onchange = () => {
-  const value = Math.min(Math.max(Number(speed.value) || 1, Number(speed.min)), Number(speed.max));
+  const raw = Number(speed.value);
+  const candidate = speed.value.trim() !== "" && Number.isFinite(raw) ? raw : 1;
+  const value = Math.min(Math.max(candidate, Number(speed.min)), Number(speed.max));
   speed.value = String(value);
   command("speed", { value });
 };

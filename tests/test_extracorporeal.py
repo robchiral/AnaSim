@@ -1944,3 +1944,44 @@ def test_paused_extracorporeal_start_avoids_first_step_pressure_spike(engine_fac
         eng.start()
         eng.step(0.5)
         assert abs(eng.state.map - map_paused) < 6.0
+
+
+@pytest.mark.invariant
+def test_cpb_discard_removes_circuit_drug_mass_and_small_cardioplegia_dose_registers(
+    engine_factory, advance_time,
+):
+    """Stopping CPB without reinfusion discards drug mass in the circuit rather than keeping it
+    in plasma, and brief (>= 1 mL) cardioplegia delivery registers protection cleanly."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=26), start=True)
+    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, initial_reservoir_ml=800.0)
+    eng.give_drug_bolus("heparin", 25000.0)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    eng_reinf = copy.deepcopy(eng)
+    hep_before = eng.pk["heparin"].state.c1
+    mass_before = hep_before * eng.pk["heparin"].v1
+
+    eng.stop_extracorporeal(reinfuse=False)
+    eng_reinf.stop_extracorporeal(reinfuse=True)
+    # Discarding circuit blood preserves plasma concentration while removing circuit drug mass.
+    assert eng.pk["heparin"].state.c1 == pytest.approx(hep_before, rel=0.02)
+    mass_discard = eng.pk["heparin"].state.c1 * eng.pk["heparin"].v1
+    mass_reinf = eng_reinf.pk["heparin"].state.c1 * eng_reinf.pk["heparin"].v1
+    assert mass_discard < mass_reinf * 0.85
+    assert mass_discard < mass_before * 0.85
+    assert eng.hemo.blood_volume < eng_reinf.hemo.blood_volume - 500.0
+
+    # Brief 1 s cardioplegia delivery (5 mL at 300 mL/min) registers dose and protection cleanly.
+    cpg = CardioplegiaController()
+    cpg.start_dose("del_nido", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=300.0, temp_c=8.0)
+    out = cpg.step(1.0, cross_clamped=True, core_temp_c=32.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.9)
+    assert out.delivered_total_ml >= 4.5
+    assert cpg.dose_count == 1
+    assert cpg.protection > 0.0
+
+    # Isolated CPB prime stopped with reinfuse_reservoir=True does not flush unmixed prime or bleed patient blood.
+    iso = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=27), start=False)
+    bv0, hb0 = iso.hemo.blood_volume, iso.hemo.hb_conc
+    iso.start_cpb(blood_flow_l_min=0.0, venous_clamp_open=0.0, prime_volume_ml=1500.0, initial_reservoir_ml=800.0)
+    iso.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
+    assert iso.hemo.blood_volume == pytest.approx(bv0, abs=1e-6)
+    assert iso.hemo.hb_conc == pytest.approx(hb0, abs=1e-6)

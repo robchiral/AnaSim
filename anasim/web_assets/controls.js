@@ -262,6 +262,75 @@ function rotemMaxAmplitudeUpTo(ch, ct, tPost) {
   return rotemMaxAmplitudeInterval(ch, 720, tPost);
 }
 
+function rotemPeakScaleAt(ch, tPost, tPeakEnd, mcfPeakRaw) {
+  const mcf = ch.mcf_mm ?? 0;
+  if (tPost <= 600 || mcfPeakRaw <= 0 || mcf <= mcfPeakRaw) return 1;
+  const peakScale = mcf / mcfPeakRaw;
+  if (tPost >= tPeakEnd) return peakScale;
+  const u = Math.min(1, Math.max(0, (tPost - 600) / Math.max(1, tPeakEnd - 600)));
+  return 1 + (peakScale - 1) * (u * u * (3 - 2 * u));
+}
+
+function rotemScaledRawAmplitudeAtPost(ch, tPost, tPeakEnd, mcfPeakRaw) {
+  return rotemRawAmplitudeAtPost(ch, tPost) * rotemPeakScaleAt(ch, tPost, tPeakEnd, mcfPeakRaw);
+}
+
+function rotemMaxScaledInterval(ch, tLo, tHi, tPeakEnd, mcfPeakRaw) {
+  if (tHi <= tLo) return { t: tLo, amp: rotemScaledRawAmplitudeAtPost(ch, tLo, tPeakEnd, mcfPeakRaw) };
+  const phi = 0.6180339887498949;
+  let lo = tLo;
+  let hi = tHi;
+  let c = hi - phi * (hi - lo);
+  let d = lo + phi * (hi - lo);
+  let fc = rotemScaledRawAmplitudeAtPost(ch, c, tPeakEnd, mcfPeakRaw);
+  let fd = rotemScaledRawAmplitudeAtPost(ch, d, tPeakEnd, mcfPeakRaw);
+  for (let i = 0; i < 32; i += 1) {
+    if (fc >= fd) {
+      hi = d;
+      d = c;
+      fd = fc;
+      c = hi - phi * (hi - lo);
+      fc = rotemScaledRawAmplitudeAtPost(ch, c, tPeakEnd, mcfPeakRaw);
+    } else {
+      lo = c;
+      c = d;
+      fc = fd;
+      d = lo + phi * (hi - lo);
+      fd = rotemScaledRawAmplitudeAtPost(ch, d, tPeakEnd, mcfPeakRaw);
+    }
+  }
+  let tBest = 0.5 * (lo + hi);
+  let best = rotemScaledRawAmplitudeAtPost(ch, tBest, tPeakEnd, mcfPeakRaw);
+  const fLo = rotemScaledRawAmplitudeAtPost(ch, tLo, tPeakEnd, mcfPeakRaw);
+  const fHi = rotemScaledRawAmplitudeAtPost(ch, tHi, tPeakEnd, mcfPeakRaw);
+  if (fLo > best) {
+    tBest = tLo;
+    best = fLo;
+  }
+  if (fHi > best) {
+    tBest = tHi;
+    best = fHi;
+  }
+  return { t: tBest, amp: best };
+}
+
+function rotemMaxScaledUpTo(ch, ct, tPost) {
+  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
+  const peakEnd = (ch._peakEnd ??= rotemMaxAmplitudeUpTo(ch, ct, endPost));
+  if (tPost <= 720) {
+    return { t: tPost, amp: rotemScaledRawAmplitudeAtPost(ch, tPost, peakEnd.t, peakEnd.amp) };
+  }
+  if (tPost >= peakEnd.t) {
+    return { t: peakEnd.t, amp: rotemScaledRawAmplitudeAtPost(ch, peakEnd.t, peakEnd.t, peakEnd.amp) };
+  }
+  if (endPost > 1800 && tPost > 1800) {
+    const midPeak = (ch._scaledMax720_1800 ??= rotemMaxScaledInterval(ch, 720, 1800, peakEnd.t, peakEnd.amp));
+    const latePeak = rotemMaxScaledInterval(ch, 1800, tPost, peakEnd.t, peakEnd.amp);
+    return midPeak.amp >= latePeak.amp ? midPeak : latePeak;
+  }
+  return rotemMaxScaledInterval(ch, 720, tPost, peakEnd.t, peakEnd.amp);
+}
+
 function rotemAmplitudeAt(ch, elapsedRunS) {
   if (!ch) return 0;
   const mcf = ch.mcf_mm ?? 0;
@@ -269,16 +338,19 @@ function rotemAmplitudeAt(ch, elapsedRunS) {
   if (mcf < 2 || elapsedRunS < ct) return 0;
   const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
   const tPost = Math.min(endPost, elapsedRunS - ct);
-  if (tPost <= 720 || ch.ml_pct == null) return rotemRawAmplitudeAtPost(ch, tPost);
+  if (tPost <= 600) return rotemRawAmplitudeAtPost(ch, tPost);
   const peakEnd = (ch._peakEnd ??= rotemMaxAmplitudeUpTo(ch, ct, endPost));
-  if (tPost <= peakEnd.t) return rotemRawAmplitudeAtPost(ch, tPost);
+  if (tPost <= peakEnd.t || ch.ml_pct == null) {
+    return rotemScaledRawAmplitudeAtPost(ch, tPost, peakEnd.t, peakEnd.amp);
+  }
+  const mcfPeak = rotemScaledRawAmplitudeAtPost(ch, peakEnd.t, peakEnd.t, peakEnd.amp);
   const envPeak = rotemLysisEnvAt(ch, peakEnd.t);
   const envNow = rotemLysisEnvAt(ch, tPost);
   const envEnd = rotemLysisEnvAt(ch, endPost);
   const dropSpan = Math.max(0, envPeak - envEnd);
   const frac = dropSpan > 1e-9 ? Math.min(1, Math.max(0, (envPeak - envNow) / dropSpan)) : 0;
   const targetMl = Math.min(100, Math.max(0, ch.ml_pct));
-  return Math.max(0, peakEnd.amp * (1 - targetMl * 0.01 * frac));
+  return Math.max(0, mcfPeak * (1 - targetMl * 0.01 * frac));
 }
 
 function rotemChannelProgress(ch, elapsedRunS) {
@@ -300,7 +372,7 @@ function rotemChannelProgress(ch, elapsedRunS) {
   const a10Val = tPost >= 600 ? (ch.a10_mm ?? rotemAmplitudeAt(ch, ct + 600)) : null;
   let mcfLive = null;
   if (tPost >= 60) {
-    mcfLive = rotemMaxAmplitudeUpTo(ch, ct, tPost).amp;
+    mcfLive = rotemMaxScaledUpTo(ch, ct, tPost).amp;
   }
   let mlLive = null;
   if (tPost >= 780 && mcfLive > 0) {
@@ -471,6 +543,10 @@ export class Controls {
       for (const field of editor.fields) editors.delete(field);
       editor.destroy();
     }
+    for (const el of document.querySelectorAll?.('[data-action-busy="true"]') ?? []) {
+      delete el.dataset.actionBusy;
+      if (el.dataset?.caseFrozen !== "true") el.disabled = false;
+    }
   }
 
   showTimedFeedback(key, element, text, ms = 6000) {
@@ -485,16 +561,15 @@ export class Controls {
   }
 
   async performAction(button, name, args) {
-    if (button.disabled) return;
+    if (button.disabled || this.destroyed || this.ended) return;
     button.disabled = true;
     if (button.dataset) button.dataset.actionBusy = "true";
     try {
       return await this.send(name, args);
     } finally {
+      if (this.destroyed) return;
       if (button.dataset) delete button.dataset.actionBusy;
-      if (this.destroyed) {
-        button.disabled = false;
-      } else if (!this.ended) {
+      if (!this.ended && button.dataset?.caseFrozen !== "true") {
         button.disabled = false;
         if (this.state?.defibrillator && (button.id === "c-shock" || button.id === "c-charge")) {
           this.syncDefibrillator(this.state.defibrillator);
@@ -1367,7 +1442,10 @@ export class Controls {
       ? `Charging, ${Math.ceil(Math.max(0, defibrillator.charge_remaining - 1e-6))} s remaining`
       : { idle: "Not charged", ready: `Ready, ${energy} J`, waiting_for_r: "Waiting for an R wave" }[status]);
     setText($("c-charge"), status === "idle" ? "Charge" : "Disarm");
-    $("c-shock").disabled = Boolean(this.ended) || status !== "ready";
+    const shockBtn = $("c-shock");
+    if (shockBtn.dataset?.actionBusy !== "true") {
+      shockBtn.disabled = Boolean(this.ended) || status !== "ready";
+    }
     for (const button of syncButtons) {
       button.disabled = Boolean(this.ended) || status === "waiting_for_r";
     }
@@ -1455,6 +1533,7 @@ export class Controls {
       });
     }
     const cpgGive = $("c-cpg-give");
+    this.cpgSynced = false;
     if ($("c-cpg-protocol")) $("c-cpg-protocol").value = "buckberg";
     if ($("c-cpg-route")) $("c-cpg-route").value = "antegrade";
     if ($("c-cpg-phase")) $("c-cpg-phase").value = "induction";
@@ -1624,11 +1703,17 @@ export class Controls {
       summary.hidden = true;
       setText(summary, "");
     }
+    this.lastSyncedEpidural = null;
     if (spinalDrug && spinalDose) {
-      spinalDrug.onchange = () => {
-        spinalDose.value = spinalDrug.value === "lidocaine" ? "50"
-          : spinalDrug.value === "ropivacaine" ? "15" : "12.5";
+      const syncSpinalDrug = (updateValue = true) => {
+        const drug = spinalDrug.value;
+        spinalDose.max = drug === "lidocaine" ? "675" : drug === "ropivacaine" ? "200" : "150";
+        if (updateValue) {
+          spinalDose.value = drug === "lidocaine" ? "50" : drug === "ropivacaine" ? "15" : "12.5";
+        }
       };
+      spinalDrug.onchange = () => syncSpinalDrug(true);
+      syncSpinalDrug(false);
     }
     if (epiDrug && epiConc) {
       const syncEpiDrugConc = () => {
@@ -1718,8 +1803,12 @@ export class Controls {
     if (summary) {
       const parts = [];
       if (nx.active) parts.push(`Sensory ${nx.sensory_label}`);
-      if (nx.epidural_rate > 0) parts.push(`${nx.epidural_rate} mL/hr`);
-      else if (!nx.active && nx.epidural_catheter) parts.push("Catheter in place");
+      if (nx.epidural_rate > 0) {
+        const drugStr = nx.epidural_drug
+          ? ` (${nx.epidural_conc != null ? `${nx.epidural_conc}% ` : ""}${nx.epidural_drug})`
+          : "";
+        parts.push(`${nx.epidural_rate} mL/hr${drugStr}`);
+      } else if (!nx.active && nx.epidural_catheter) parts.push("Catheter in place");
       summary.hidden = parts.length === 0;
       setText(summary, parts.join(" · "));
     }
@@ -1729,7 +1818,28 @@ export class Controls {
     }
     this.hadNeuraxial = hasNeuraxial;
     const epiRate = $("c-epidural-rate");
-    if (epiRate && !this.epiduralRateDraft) setValue(epiRate, round(nx.epidural_rate ?? 0, 1));
+    if (epiRate && !this.epiduralRateDraft) {
+      setValue(epiRate, round(nx.epidural_rate ?? 0, 1));
+      const epiKey = nx.epidural_rate > 0 ? `${nx.epidural_drug ?? ""}:${nx.epidural_conc ?? ""}` : "";
+      if (epiKey !== this.lastSyncedEpidural) {
+        this.lastSyncedEpidural = epiKey;
+        const epiDrug = $("c-epidural-drug");
+        const rateLabel = $("c-epidural-rate-label");
+        if (epiKey && nx.epidural_drug) {
+          if (epiDrug && document.activeElement !== epiDrug && epiDrug.value !== nx.epidural_drug) {
+            epiDrug.value = nx.epidural_drug;
+            epiDrug.onchange?.();
+          }
+          if (rateLabel && nx.epidural_conc != null) {
+            setText(rateLabel, `Epidural infusion (${nx.epidural_conc}%)`);
+          }
+        } else if (rateLabel && epiDrug) {
+          const isLido = epiDrug.value === "lidocaine";
+          const isRopi = epiDrug.value === "ropivacaine";
+          setText(rateLabel, `Epidural infusion (${isLido ? "0.5" : isRopi ? "0.2" : "0.125"}%)`);
+        }
+      }
+    }
     if ($("c-epidural-stop")) $("c-epidural-stop").hidden = !(nx.epidural_rate > 0);
     if (nx.last_check && nx.last_check.time !== this.lastNeuraxialCheckTime) {
       this.lastNeuraxialCheckTime = nx.last_check.time;
@@ -1871,9 +1981,10 @@ export class Controls {
           ec.cardioplegia ? "Stop cardioplegia" : "Start cardioplegia");
       }
       if ($("c-cpg-stop")) $("c-cpg-stop").hidden = !ec.cardioplegia_active;
-      if (ec.cardioplegia_active) {
+      if (ec.cardioplegia_active || !this.cpgSynced) {
         if ($("c-cpg-protocol") && ec.cardioplegia_protocol) setValue($("c-cpg-protocol"), ec.cardioplegia_protocol);
         if ($("c-cpg-route") && ec.cardioplegia_route) setValue($("c-cpg-route"), ec.cardioplegia_route);
+        this.cpgSynced = true;
       }
       const cpgReadout = $("c-cpg-readout");
       if (cpgReadout) {
@@ -2691,7 +2802,7 @@ export class Controls {
     const vapRefill = $("c-vap-refill");
     if (vapRefill && c.vaporizer_level !== undefined) {
       vapRefill.hidden = c.vaporizer_level >= 200;
-      vapRefill.disabled = this.ended;
+      if (vapRefill.dataset?.actionBusy !== "true") vapRefill.disabled = this.ended;
     }
 
     const compressions = c.compressions;
@@ -2786,13 +2897,15 @@ export class Controls {
     setClass(bagState, bagClass);
     const bagBreath = $("c-bag-breath");
     if (bagBreath) {
-      bagBreath.disabled = this.ended || aplStandby || c.bag_mask || c.apl <= 0;
+      if (bagBreath.dataset?.actionBusy !== "true") {
+        bagBreath.disabled = this.ended || aplStandby || c.bag_mask || c.apl <= 0;
+      }
       setText(bagBreath, `Give breath (${c.bag.tv} mL)`);
     }
     const o2Flush = $("c-o2-flush");
     if (o2Flush) {
       setPressed(o2Flush, Boolean(c.o2_flush), c.o2_flush ? "O₂ flushing…" : "O₂ flush");
-      o2Flush.disabled = this.ended || !o2Available;
+      if (o2Flush.dataset?.actionBusy !== "true") o2Flush.disabled = this.ended || !o2Available;
     }
     $("c-bag-settings").hidden = !c.bag_mask;
     setValue($("c-bag-rr"), c.bag.rr);

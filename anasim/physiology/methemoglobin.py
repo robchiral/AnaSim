@@ -17,7 +17,13 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import advance_arterial_lag, clamp, clamp01, hill_function
+from anasim.core.utils import (
+    advance_arterial_lag,
+    clamp,
+    clamp01,
+    commit_arterial_step,
+    hill_function,
+)
 from anasim.patient.domain import finite_number
 
 METHEMOGLOBIN_AGENTS = ("benzocaine", "prilocaine", "lidocaine")
@@ -114,7 +120,9 @@ class MethemoglobinModel:
             delta = self.methb_fraction - prev_central
             if delta > 0.0:
                 self._arterial_methb = clamp(
-                    self._arterial_methb + delta * self._circulation, 0.0, 0.85,
+                    commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, self._circulation),
+                    0.0,
+                    0.85,
                 )
             self._last_central_methb = self.methb_fraction
         else:
@@ -136,9 +144,10 @@ class MethemoglobinModel:
                 self.methb_fraction = clamp(
                     self.methb_fraction + 0.04 * sev * self._circulation, 0.0, 0.85,
                 )
-                delta = self.methb_fraction - prev_central
                 self._arterial_methb = clamp(
-                    self._arterial_methb + delta * self._circulation, 0.0, 0.85,
+                    commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, self._circulation),
+                    0.0,
+                    0.85,
                 )
                 self._last_central_methb = self.methb_fraction
 
@@ -148,13 +157,15 @@ class MethemoglobinModel:
         if dose_val <= 0.0:
             return
         self.cumulative_mb_mg += dose_val
-        # Guay 2009: IV methylene blue dye causes a brief (~2-4 min) false SpO2 dip.
+        # IV methylene blue causes a large transient optical SpO2 dip lasting ~4-5 min
+        # (Kessler 1986: 99% -> 65% after 100 mg IV in 91 kg, 5 min recovery; Rong 2019:
+        # n=103, 100 mg IV, median nadir 51%, median 49% relative drop [IQR 37-81%], duration 285 s).
         circ = self._circulation if circulation is None else clamp01(circulation)
         dose_mg_kg = dose_val / self.weight_kg
-        dip_add = 5.0 * clamp(dose_mg_kg / 1.5, 0.0, 2.0)
-        self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 12.0)
+        dip_add = 60.0 * (dose_mg_kg / (dose_mg_kg + 0.75))
+        self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 65.0)
         self._pending_mb_optical_dip = clamp(
-            self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 12.0,
+            self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 65.0,
         )
 
     def sync_circulation(self, circulation: float) -> None:
@@ -184,16 +195,16 @@ class MethemoglobinModel:
         circ = self._circulation
         dt_min = dt / 60.0
         central_before = self._last_central_methb
-        # Optical dye bolus flushes in with circulation and clears from central arterial pass (~90 s tau).
+        # Optical dye bolus flushes in with circulation and clears from central arterial pass (~100 s tau).
         if self._pending_mb_optical_dip > 0.0 and circ > 0.0:
             flush = self._pending_mb_optical_dip * -math.expm1(-dt * circ / 15.0)
             self._pending_mb_optical_dip = max(0.0, self._pending_mb_optical_dip - flush)
             if self._pending_mb_optical_dip < 0.02:
                 flush += self._pending_mb_optical_dip
                 self._pending_mb_optical_dip = 0.0
-            self.mb_optical_dip = clamp(self.mb_optical_dip + flush, 0.0, 12.0)
+            self.mb_optical_dip = clamp(self.mb_optical_dip + flush, 0.0, 65.0)
         if self.mb_optical_dip > 0.0 and circ > 0.0:
-            self.mb_optical_dip *= math.exp(-dt * circ / 90.0)
+            self.mb_optical_dip *= math.exp(-dt * circ / 100.0)
             if self.mb_optical_dip < 0.02 and self._pending_mb_optical_dip <= 0.0:
                 self.mb_optical_dip = 0.0
 

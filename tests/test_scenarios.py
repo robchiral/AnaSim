@@ -1349,3 +1349,58 @@ def test_scenario_airway_and_emergence_bypass_guards_and_proactive_ett():
     ind.engine.state.spo2_signal_valid = True
     ind.engine.state.display_spo2 = 99.0
     assert _step(ind.scenario, "MASK_VENTILATE").check_requirements(ind.engine)[0]
+
+
+def test_last_propofol_emergence_sga_and_cardiac_arrest_ecpr_outcomes(advance_web_session):
+    """LAST checks require >= 5 mg/hr midazolam infusion and flag large-dose propofol;
+    emergence does not credit ETT->SGA as extubation; cardiac arrest credits qualifying VA-ECMO eCPR
+    (Richardson 2021: >= 3 L/min, MAP >= 60, upper SaO2 >= 92%) across POST_ARREST and outcomes."""
+    lc = WebSession({"scenario_id": "last_crisis"})
+    assert lc.scenario is not None
+    lc.engine.config.dt = 0.5
+    advance_web_session(lc, 30.0)
+    outcomes_lc = {o.id: o for o in lc.scenario.outcomes}
+    lc.engine.state.convulsions = False
+    lc.engine.set_drug_rate("midazolam", 2.0)
+    assert outcomes_lc["seizure_control"].check(lc.engine) is False
+    lc.engine.set_drug_rate("midazolam", 5.0)
+    assert outcomes_lc["seizure_control"].check(lc.engine) is True
+    assert outcomes_lc["avoided_contraindicated"].check(lc.engine) is True
+    lc.engine.give_drug_bolus("propofol", 80.0)
+    assert outcomes_lc["avoided_contraindicated"].check(lc.engine) is False
+
+    from anasim.scenarios.emergence import _require_tube_removed
+
+    em = WebSession({"scenario_id": "emergence_balanced"})
+    assert em.scenario is not None
+    em.engine.set_vent_power(False)
+    outcomes_em = {o.id: o for o in em.scenario.outcomes}
+    em.engine.set_airway_mode("SGA")
+    em.engine.resp.state.apnea = False
+    em.engine.state.display_bis = 92.0
+    em.engine.state.loc = 0.0
+    assert outcomes_em["extubation"].check(em.engine) is False
+    assert _require_tube_removed(em.engine)[0] is False
+    em.engine.set_airway_mode("Mask")
+    em.engine.resp.state.apnea = False
+    em.engine.state.display_bis = 92.0
+    em.engine.state.loc = 0.0
+    assert outcomes_em["extubation"].check(em.engine) is True
+    assert _require_tube_removed(em.engine)[0] is True
+
+    ca = WebSession({"scenario_id": "cardiac_arrest"})
+    assert ca.scenario is not None
+    ca.engine.config.dt = 0.5
+    advance_web_session(ca, 32.0)
+    ca.engine.start_va_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=4.0, prime_volume_ml=0.0)
+    ca.engine.set_chest_compressions(False)
+    ca.engine.set_airway_mode("ETT")
+    ca.engine.set_vent_power(True)
+    ca.engine.state.map = 62.0
+    ca.engine.state.upper_sao2 = 95.0
+    ca.engine.state.display_etco2 = 12.0  # Low native pulmonary blood flow on VA-ECMO
+    outcomes_ca = {o.id: o for o in ca.scenario.outcomes}
+    assert _step(ca.scenario, "POST_ARREST").check_requirements(ca.engine)[0] is True
+    assert outcomes_ca["rosc"].check(ca.engine) is True
+    assert outcomes_ca["ventilation"].check(ca.engine) is True
+    assert outcomes_ca["stability"].check(ca.engine) is True

@@ -1535,3 +1535,41 @@ def test_psv_backup_respects_o2_drive_loss_and_open_circuit_disconnect(engine_fa
     advance_time(eng, 35.0, dt=0.5, monitors=False)
     assert eng.state.vt == 0.0
     assert eng.circuit.reservoir_volume < res_before - 0.5
+
+
+@pytest.mark.invariant
+def test_slow_rr_retention_pcv_vg_peep_step_and_paused_peep_sync(engine_factory, advance_time):
+    """Very slow mandatory/spontaneous RR (2.5/min) retains delivered VTe/MV without premature
+    30 s apnea wipeout, PCV-VG handles upward PEEP steps cleanly, and paused mode switches / PEEP
+    updates stay synchronized without snap-back."""
+    lung = RespiratoryMechanics()
+    vent = AnesthesiaVentilator()
+    vent.update_settings(mode="VCV", rr=2.5, tv=600, peep=5, ie="1:2")
+    for _ in range(90):
+        vent.step(1.0, lung, "vent")
+    assert vent.monitors.tv_exp > 500.0
+    assert vent.monitors.rr_total == pytest.approx(2.5, abs=0.4)
+
+    # Switching VCV (PEEP 5) -> PCV-VG (PEEP 15) compensates the upward PEEP step during vg_test
+    # instead of under-estimating compliance and collapsing the first VG breath.
+    vg_lung = RespiratoryMechanics(compliance=0.05)
+    vg_vent = AnesthesiaVentilator()
+    vg_vent.update_settings(mode="VCV", rr=12, tv=500, peep=5, p_max=40)
+    for _ in range(100):
+        vg_vent.step(0.1, vg_lung, "vent")
+    vg_vent.update_settings(mode="PCV-VG", rr=12, tv=500, peep=15, p_max=40)
+    for _ in range(50):
+        vg_vent.step(0.1, vg_lung, "vent")
+    assert vg_vent._vg_pressure is not None and vg_vent._vg_pressure >= 9.0
+    for _ in range(100):
+        vg_vent.step(0.1, vg_lung, "vent")
+    assert 440.0 <= vg_vent.monitors.tv_exp <= 560.0
+
+    # Paused mode switch to CPAP clears stale Pplat/Cdyn immediately; paused PEEP change holds.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=36), start=True)
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
+    eng.stop()
+    eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=12.0, ie="1:2")
+    assert eng.state.peep == pytest.approx(12.0, abs=0.5)
+    eng.set_vent_settings(mode="CPAP", rr=0.0, vt=0.0, peep=12.0, ie="1:2")
+    assert math.isnan(eng.vent.monitors.paw_plat) and math.isnan(eng.vent.monitors.compliance_dyn)

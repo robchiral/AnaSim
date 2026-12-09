@@ -367,18 +367,23 @@ class GasSupplySystem:
         Per breath: DG = max(0, VT - FGF * t_I) + C_circuit_vent * PIP,
         with C_circuit_vent = 5 mL/cmH2O.
         """
-        if not vent_is_on or mode == "CPAP" or rr <= 0.0:
+        if not vent_is_on or mode == "CPAP" or not math.isfinite(rr) or rr <= 0.0:
             return 0.0
         period = 60.0 / rr
         if mode.startswith("SIMV") or mode == "PSV":
-            t_i = min(t_insp, 0.8 * period)
+            t_insp_safe = max(0.0, float(t_insp)) if math.isfinite(t_insp) else 1.0
+            t_i = min(t_insp_safe, 0.8 * period)
         else:
-            t_i = period * ie_ratio / (1.0 + ie_ratio)
-        eff_vt_l = max(0.0, vt_l)
+            ie_safe = max(0.05, float(ie_ratio)) if math.isfinite(ie_ratio) else 0.5
+            t_i = period * ie_safe / (1.0 + ie_safe)
+        eff_vt_l = max(0.0, float(vt_l)) if math.isfinite(vt_l) else 0.0
         if mv_supported_l_min is not None:
-            eff_vt_l = max(0.0, mv_supported_l_min) / rr
-        fgf_insp_l = max(0.0, fgf_l_min) * (t_i / 60.0)
-        dg_breath_l = max(0.0, eff_vt_l - fgf_insp_l) + CIRCUIT_VENT_COMPLIANCE_L_CMH2O * max(0.0, pip_cmh2o)
+            mv_safe = max(0.0, float(mv_supported_l_min)) if math.isfinite(mv_supported_l_min) else 0.0
+            eff_vt_l = mv_safe / rr
+        fgf_safe = max(0.0, float(fgf_l_min)) if math.isfinite(fgf_l_min) else 0.0
+        pip_safe = max(0.0, float(pip_cmh2o)) if math.isfinite(pip_cmh2o) else 0.0
+        fgf_insp_l = fgf_safe * (t_i / 60.0)
+        dg_breath_l = max(0.0, eff_vt_l - fgf_insp_l) + CIRCUIT_VENT_COMPLIANCE_L_CMH2O * pip_safe
         return max(0.0, dg_breath_l * rr)
 
     def step(
@@ -405,12 +410,60 @@ class GasSupplySystem:
 
         drive_src, drive_ok = self.resolve_drive_gas()
         drive_req = req_drive if drive_ok and drive_src in ("o2", "air") else 0.0
-        o2_drive_req = drive_req if drive_src == "o2" else 0.0
-        air_drive_req = drive_req if drive_src == "air" else 0.0
-
         o2_avail_before = self.o2.available
         o2_total_flow_req = req_o2_fgf + req_o2_flush
-        deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, o2_drive_req)
+
+        def _consume_with_failover(
+            source: GasSource, flow_req: float, failover_frac: float, failover_drive: float,
+        ) -> tuple[float, float]:
+            if failover_frac <= 1e-12 or not math.isfinite(dt) or dt <= 0.0:
+                return source.consume(dt, flow_req, 0.0)
+            if failover_frac >= 1.0 - 1e-12:
+                return source.consume(dt, flow_req, failover_drive)
+            t1 = dt * (1.0 - failover_frac)
+            t2 = dt * failover_frac
+            f1, d1 = source.consume(t1, flow_req, 0.0)
+            a1 = source.last_available_fraction
+            f2, d2 = source.consume(t2, flow_req, failover_drive)
+            a2 = source.last_available_fraction
+            w1 = 1.0 - failover_frac
+            w2 = failover_frac
+            deliv_f = f1 * w1 + f2 * w2
+            deliv_d = d1 * w1 + d2 * w2
+            source.last_flow_l_min = deliv_f
+            source.last_drive_flow_l_min = deliv_d
+            source.last_available_fraction = clamp01(a1 * w1 + a2 * w2)
+            return deliv_f, deliv_d
+
+        if drive_src == "air":
+            deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, drive_req)
+            if (
+                drive_req > 0.0
+                and self.drive_gas_mode == "air"
+                and self.air.last_available_fraction < 1.0 - 1e-9
+                and self.o2.available
+            ):
+                deliv_o2_total, deliv_o2_drive = _consume_with_failover(
+                    self.o2, o2_total_flow_req, 1.0 - self.air.last_available_fraction, drive_req,
+                )
+            else:
+                deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, 0.0)
+        else:
+            o2_drive_req = drive_req if drive_src == "o2" else 0.0
+            deliv_o2_total, deliv_o2_drive = self.o2.consume(dt, o2_total_flow_req, o2_drive_req)
+            if (
+                drive_req > 0.0
+                and drive_src == "o2"
+                and self.drive_gas_mode == "o2"
+                and self.o2.last_available_fraction < 1.0 - 1e-9
+                and self.air.available
+            ):
+                deliv_air_fgf, deliv_air_drive = _consume_with_failover(
+                    self.air, req_air_fgf, 1.0 - self.o2.last_available_fraction, drive_req,
+                )
+            else:
+                deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, 0.0)
+
         if o2_total_flow_req > 1e-12:
             o2_ratio = deliv_o2_total / o2_total_flow_req
             deliv_o2_fgf = req_o2_fgf * o2_ratio
@@ -418,8 +471,6 @@ class GasSupplySystem:
         else:
             deliv_o2_fgf = 0.0
             deliv_o2_flush = 0.0
-
-        deliv_air_fgf, deliv_air_drive = self.air.consume(dt, req_air_fgf, air_drive_req)
 
         # Oxygen-pressure fail-safe and 25% O2 hypoxic guard limit N2O delivery
         # over the exact fraction of dt spent above FAILSAFE_CUTOFF_PSIG.

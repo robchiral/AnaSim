@@ -265,6 +265,7 @@ def brentq(
         raise ValueError("brentq xtol must be positive and finite")
     if isinstance(rtol, bool) or not math.isfinite(rtol) or rtol < 0.0:
         raise ValueError("brentq rtol must be non-negative and finite")
+    eff_rtol = max(float(rtol), 4.0 * _EPS)
     if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter <= 0:
         raise ValueError("brentq maxiter must be a positive integer")
     fa = float(f(xa))
@@ -292,7 +293,7 @@ def brentq(
             xa, xb, xc = xb, xc, xb
             fa, fb, fc = fb, fc, fb
 
-        tol = 0.5 * xtol + rtol * abs(xb)
+        tol = 0.5 * xtol + eff_rtol * abs(xb)
         xm = 0.5 * (xc - xb)
         if abs(xm) <= tol or fb == 0.0:
             return xb
@@ -391,11 +392,22 @@ def minimize_bounded(
             if pt[i] + step <= hi[i]:
                 trial = pt.copy()
                 trial[i] = pt[i] + step
-                g[i] = (float(f(trial)) - f_pt) / step
+                f_fwd = float(f(trial))
+                if math.isfinite(f_fwd):
+                    g[i] = (f_fwd - f_pt) / step
+                elif pt[i] - step >= lo[i]:
+                    trial[i] = pt[i] - step
+                    g[i] = (f_pt - float(f(trial))) / step
+                else:
+                    g[i] = math.nan
             else:
                 trial = pt.copy()
                 trial[i] = pt[i] - step
-                g[i] = (f_pt - float(f(trial))) / step
+                f_bwd = float(f(trial))
+                if math.isfinite(f_bwd):
+                    g[i] = (f_pt - f_bwd) / step
+                else:
+                    g[i] = math.nan
         return g
 
     def _projected_grad(pt: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -442,6 +454,9 @@ def minimize_bounded(
                 f_new = float(f(x_new))
                 if math.isfinite(f_new) and f_new <= fx + 1e-4 * slope:
                     g_new = _grad(x_new, f_new)
+                    if not np.all(np.isfinite(g_new)):
+                        alpha *= 0.5
+                        continue
                     y_vec = g_new - g
                     sy = float(step_vec @ y_vec)
                     if sy > 1e-14 * float(np.linalg.norm(step_vec) * np.linalg.norm(y_vec)):
@@ -453,7 +468,7 @@ def minimize_bounded(
                     f_drop = abs(fx - f_new)
                     x, fx, g = x_new, f_new, g_new
                     improved = True
-                    if f_drop <= ftol * max(1.0, abs(fx)) and float(np.max(np.abs(_projected_grad(x, g)[0]))) <= 1e-7:
+                    if f_drop <= ftol * max(1.0, abs(fx)) and float(np.max(np.abs(_projected_grad(x, g)[0]))) <= max(gtol, 1e-15):
                         return x
                     break
                 alpha *= 0.5

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -279,8 +279,8 @@ def _solve_startup_targets(
 
 def _configure_controlled_ventilation(engine: SimulationEngine, targets: StartupTargets) -> None:
     resp = engine.resp
-    # COPD keeps a lower rate to leave time for exhalation.
-    rate_limit = 18.0 if engine.patient.copd_severity > 0.0 else 30.0
+    # COPD keeps a lower rate to leave time for exhalation, tapering smoothly from 0 to 0.25.
+    rate_limit = 30.0 - 12.0 * clamp01(engine.patient.copd_severity / 0.25)
     baseline_rr = clamp(resp.rr_0, 1.0, rate_limit)
     _depth_index, metabolic_factor = engine.thermal.depth_and_metabolism(
         engine.patient.baseline_temp, targets.prop_ce, targets.mac,
@@ -538,6 +538,16 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
     return fi_agent
 
 
+class _SilentSettleRng:
+    """Suppress stochastic arrhythmia triggers during hidden steady-state equilibration."""
+
+    def exponential(self) -> float:
+        return math.inf
+
+    def random(self) -> float:
+        return 1.0
+
+
 def _run_hidden_settle(
     engine: SimulationEngine,
     profile: StartupProfile,
@@ -551,6 +561,8 @@ def _run_hidden_settle(
     saved_maintenance_rate = engine.maintenance_fluid_rate_ml_min
     saved_time = engine.state.time
     saved_vaporizer_level = engine.vaporizer.state.level
+    saved_arr_rng = engine.arrhythmias.rng
+    engine.arrhythmias.rng = cast(Any, _SilentSettleRng())
     engine.hemo.config = replace(saved_hemo_config, vol_clearance=0.0)
     engine.maintenance_fluid_rate_ml_min = 0.0
 
@@ -642,6 +654,8 @@ def _run_hidden_settle(
         engine, engine.hemo.state, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
     )
 
+    engine.arrhythmias.rng = saved_arr_rng
+    engine.arrhythmias.reset()
     engine.hemo.config = saved_hemo_config
     engine.maintenance_fluid_rate_ml_min = saved_maintenance_rate
     engine.vaporizer.state.level = saved_vaporizer_level
@@ -656,11 +670,36 @@ def _run_hidden_settle(
     engine.thermal.settle_at_depth()
     engine.state.shivering = float(engine.thermal.shiver_level)
     engine.hemo._shiver_level = float(engine.thermal.shiver_level)
+    # Clear hidden-settle drift from acute organ/edema/hypoglycemic-epi/lactate accumulators.
+    engine.hemo._pulmonary_congestion_ml = 0.0
+    engine.hemo.lung_water_ml = 0.0
+    engine.hemo.coronary.ischemia = 0.0
+    engine.hemo.coronary.shock_stunning = 0.0
+    engine.hemo.coronary.injury = 0.0
+    engine.hemo.coronary.energy_reserve = 1.0
+    engine.hemo.coronary.energy_failure = 0.0
+    engine.hemo._epi_pressor_ce = 0.0
+    engine.hemo._epi_high_pressor_ce = 0.0
+    engine.hemo._epi_chrono_effect = 0.0
+    engine.hemo.smoothed_epi_hr = 0.0
+    engine.hemo._epi_beta2_effect = 0.0
+    engine.hemo._epi_venous_alpha = 0.0
+    engine.hemo._epi_pulse_factor = 1.0
     engine.hemo.invalidate_state_cache()
     engine.glucose.reset_to_baseline(engine.hemo.fluids)
+    lac_base = engine.lactate.base_removed_mmol
+    if lac_base != 0.0:
+        engine.resp.remove_buffer_base(-lac_base, venous_only=False)
     engine.lactate.reset(delivered_mmol=engine.hemo.fluids.infused_l_lactate_mmol)
+    engine.coagulation.reset()
     engine.state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
     engine.state.lactate = float(engine.lactate.arterial_concentration)
+    engine.state.ph = float(engine.resp.state.ph)
+    engine.state.hco3 = float(engine.resp.state.hco3)
+    engine.state.base_excess = float(engine.resp.state.base_excess)
+    engine.cerebral.anoxic_s = 0.0
+    engine.cerebral.cortical_injury = 0.0
+    engine.cerebral.brainstem_injury = 0.0
     engine.cerebral.hypoglycemic_dysfunction = 0.0
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0

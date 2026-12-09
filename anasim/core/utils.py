@@ -25,7 +25,7 @@ def clamp(value: float, low: float, high: float) -> float:
 
 def clamp_finite(value: float, low: float, high: float, default: float) -> float:
     """Clamp finite values into [low, high], falling back to default for NaN/inf."""
-    if not math.isfinite(value):
+    if not (math.isfinite(value) and math.isfinite(low) and math.isfinite(high)):
         return default
     if low <= value <= high:
         return value
@@ -95,6 +95,37 @@ def hill_function(c: float, c50: float, gamma: float) -> float:
     return ratio_g / (1.0 + ratio_g + HILL_EPSILON)
 
 
+def commit_arterial_step(
+    arterial: float,
+    central_before: float,
+    central_after: float,
+    circulation: float,
+) -> float:
+    """Commit an instantaneous central concentration change into arterial state monotonically.
+
+    At circ == 0, arterial stays frozen. At circ == 1 with arterial == central_before,
+    arterial tracks central_after directly. When central moves toward an already-lagged
+    arterial value, only the portion crossing arterial is applied so arterial always
+    stays within the convex hull [min(arterial, central_before, central_after),
+    max(arterial, central_before, central_after)].
+    """
+    if not math.isfinite(arterial):
+        return central_after if math.isfinite(central_after) else 0.0
+    if not (math.isfinite(central_before) and math.isfinite(central_after)):
+        return arterial
+    circ = clamp01(circulation)
+    if circ <= 0.0:
+        return arterial
+    dc = central_after - central_before
+    if dc > 0.0:
+        eff_dc = min(dc, max(0.0, central_after - arterial))
+    elif dc < 0.0:
+        eff_dc = max(dc, min(0.0, central_after - arterial))
+    else:
+        return arterial
+    return arterial + circ * eff_dc
+
+
 def advance_arterial_lag(
     arterial: float,
     central_before: float,
@@ -103,14 +134,16 @@ def advance_arterial_lag(
     circulation: float,
     tau_s: float,
 ) -> float:
-    """Advance an arterial-sample concentration continuously across circulation fractions.
+    """Advance an arterial-sample concentration continuously and monotonically across circulation.
 
-    Solves d(lag)/dt = -(1 - circ) * d(central)/dt - (circ / tau_s) * lag exactly
-    over dt for constant central rate and circulation:
-    - At circ == 0, arterial stays frozen.
-    - At circ == 1 with zero pre-existing lag, arterial tracks central_after directly.
-    - Any pre-existing arrest or low-flow lag decays smoothly at rate circ / tau_s
-      across all circ in (0, 1].
+    Solves the piecewise-exact transport ODE over [0, dt] for a linear central ramp:
+    - When central is constant or moving away from arterial (or arterial == central_before):
+      d(art)/dt = circ * d(central)/dt + (circ / tau_s) * (central - art).
+    - When central is moving toward a lagged arterial value:
+      d(art)/dt = (circ / tau_s) * (central - art) until any exact crossing time t*,
+      after which the first branch resumes from lag = 0.
+    Guarantees zero lag when circ == 1 and arterial == central_before, strict freeze at
+    circ == 0, exact dt-invariance, and convex-hull monotonicity without negative undershoot.
     """
     if not math.isfinite(arterial):
         return central_after if math.isfinite(central_after) else 0.0
@@ -124,8 +157,29 @@ def advance_arterial_lag(
     dc = central_after - central_before
     lag_before = arterial - central_before
     k_dt = (dt * circ) / tau_s
-    decay = _EXP(-k_dt)
-    if circ == 1.0:
+    if dc * lag_before > 0.0:
+        # Central moves toward arterial: integrate pure relaxation until exact crossing (if any).
+        ratio = (k_dt * lag_before) / dc
+        no_cross = (not math.isfinite(ratio)) or (k_dt <= 700.0 and ratio >= _EXPM1(k_dt))
+        if not no_cross:
+            t_star_frac = math.log1p(ratio) / k_dt
+            if t_star_frac >= 1.0:
+                no_cross = True
+            else:
+                if circ >= 1.0:
+                    return central_after
+                dc_rem = dc * (1.0 - t_star_frac)
+                k_dt_rem = k_dt * (1.0 - t_star_frac)
+                mean_rem = -_EXPM1(-k_dt_rem) / k_dt_rem if k_dt_rem > 1e-12 else 1.0 - 0.5 * k_dt_rem
+                lag_after = -(1.0 - circ) * dc_rem * mean_rem
+                return central_after if abs(lag_after) < 1e-12 else central_after + lag_after
+        decay = _EXP(-k_dt) if k_dt <= 700.0 else 0.0
+        mean_decay = -_EXPM1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt
+        lag_after = lag_before * decay - dc * mean_decay
+        return central_after if abs(lag_after) < 1e-12 else central_after + lag_after
+
+    decay = _EXP(-k_dt) if k_dt <= 700.0 else 0.0
+    if circ >= 1.0:
         lag_after = lag_before * decay
     else:
         mean_decay = -_EXPM1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt

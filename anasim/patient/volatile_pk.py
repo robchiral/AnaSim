@@ -285,8 +285,15 @@ class VolatilePK:
         )
         q_ecmo = clamp_finite(ecmo_blood_flow_l, 0.0, 1e4, 0.0)
         q_sweep = clamp_finite(ecmo_sweep_l, 0.0, 1e4, 0.0)
+        # Effective oxygenator blood flow cannot exceed systemic arterial delivery (VA/CPB)
+        # or systemic venous return (VV), keeping membrane gas uptake matched to arterial mixing.
+        q_ecmo_eff = (
+            min(q_ecmo, max(0.0, q_co - q_pulm))
+            if ecmo_is_arterial
+            else min(q_ecmo, max(0.0, q_co))
+        )
         ecmo_active = (
-            q_ecmo > 1e-6
+            q_ecmo_eff > 1e-6
             and q_sweep > 1e-6
             and d_mem > 1e-6
             and lambda_bg_now > 0.0
@@ -297,8 +304,6 @@ class VolatilePK:
             # Single-pass NTU-effectiveness membrane transfer (isoflurane CPB in Wiesenack 2002;
             # sevoflurane CPB in Prasser 2008, Nitzschke 2013; ex vivo PMP in Morales Castro 2026):
             # area-scaled diffusing capacity D_mem gives blood/sweep-limited transfer in PPL and partial diffusion in PMP.
-            # On VV ECMO, effective oxygenator blood flow cannot exceed systemic venous return (CO).
-            q_ecmo_eff = q_ecmo if ecmo_is_arterial else min(q_ecmo, max(0.0, q_co))
             c_b = q_ecmo_eff * lambda_bg_now
             if c_b > 1e-12:
                 k_ideal = (c_b * q_sweep) / (c_b + q_sweep)

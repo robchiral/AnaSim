@@ -99,7 +99,7 @@ def add_volume(
                 model.crystalloid.infuse(
                     retained_ml,
                     saline=label in ("saline", "bicarbonate"),
-                    dextrose=label == "d5w",
+                    dextrose=label in ("d5w", "d10w", "d50w"),
                 )
 
         model.blood_volume += retained_ml
@@ -289,4 +289,4 @@ def step_intravascular_volume(
             model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / (blood_volume - model.red_cell_volume_ml))
         blood_volume += lung_clearance_ml - filtration_ml
     model.blood_volume = max(BLOOD_VOLUME_MIN, blood_volume)
-    model._update_hb_conc()
+    model._update_hb_conc(commit_arterial=False)

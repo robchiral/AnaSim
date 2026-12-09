@@ -1121,3 +1121,47 @@ test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while p
   const wideExtem = polyHeights($("rotem-traces").querySelectorAll("polygon")[0]);
   assert.ok(wideExtem.end > 14.0, `expected non-lytic EXTEM end half-height > 14 px, got ${wideExtem.end}`);
 });
+
+test("Controls destroy/freeze during async performAction, actionBusy guards, pneumo 15 mmHg, and epidural sync", async (t) => {
+  let resolveAction;
+  let calls = 0;
+  const { controls, $ } = setupControls(t, {
+    send: () => {
+      calls += 1;
+      return new Promise((done) => { resolveAction = done; });
+    },
+  });
+
+  // Pneumoperitoneum select includes the standard 15 mmHg option.
+  assert.ok($("c-pneumo-iap").options.some((o) => o.value === "15"));
+
+  // Epidural drug/concentration sync updates display when reloaded mid-infusion.
+  controls.sync(makeState({
+    neuraxial: {
+      epidural_catheter: true,
+      epidural_rate: 8.0,
+      epidural_drug: "ropivacaine",
+      epidural_conc: 0.2,
+    },
+  }), 10);
+  assert.equal($("c-epidural-drug").value, "ropivacaine");
+  assert.match($("neuraxial-summary").textContent, /0\.2% ropivacaine/);
+
+  // Action button stays disabled if Controls is destroyed or ended while an action is in flight.
+  const flushBtn = $("c-o2-flush");
+  flushBtn.disabled = false;
+  const pending = controls.performAction(flushBtn, "o2_flush", {});
+  assert.equal(flushBtn.dataset.actionBusy, "true");
+  assert.equal(flushBtn.disabled, true);
+  // Concurrent action while actionBusy is ignored, and sync does not re-enable busy buttons.
+  controls.sync(makeState({ o2_connected: true }), 11);
+  assert.equal(flushBtn.disabled, true);
+  await controls.performAction(flushBtn, "o2_flush", {});
+  assert.equal(calls, 1);
+  controls.ended = true;
+  resolveAction({});
+  await pending;
+  assert.equal(flushBtn.disabled, true);
+  controls.destroy();
+  assert.equal(controls.destroyed, true);
+});

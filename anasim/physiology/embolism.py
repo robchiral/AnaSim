@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import finite_number
 
 PE_ONSET_TAU_S = 25.0
@@ -41,6 +41,8 @@ class PulmonaryEmbolismModel:
         self.pe_obstruction: float = 0.0
         self.thrombolysis_active: bool = False
         self._pending_thrombolysis: bool = False
+        self._thrombolysis_deferred_immature: bool = False
+        self._thrombolysis_delivery: float = 0.0
         self._pe_reducing_to_target: bool = False
         self._thrombolysis_bleed_level: float = 0.0
         self._pending_thrombolysis_bleed: float = 0.0
@@ -113,6 +115,8 @@ class PulmonaryEmbolismModel:
         self.pe_active = True
         self.thrombolysis_active = False
         self._pending_thrombolysis = False
+        self._thrombolysis_deferred_immature = False
+        self._thrombolysis_delivery = 0.0
         self._pe_reducing_to_target = obs < self.pe_obstruction
         self.pe_target_obstruction = obs
 
@@ -121,6 +125,8 @@ class PulmonaryEmbolismModel:
         self.pe_active = False
         self.thrombolysis_active = False
         self._pending_thrombolysis = False
+        self._thrombolysis_deferred_immature = False
+        self._thrombolysis_delivery = 0.0
         self._pe_reducing_to_target = False
         self._thrombolysis_bleed_level = 0.0
         self._pending_thrombolysis_bleed = 0.0
@@ -131,22 +137,26 @@ class PulmonaryEmbolismModel:
         self, *, circulation: float = 1.0, pulmonary_circulation: float | None = None,
     ) -> None:
         """Administer systemic thrombolysis (e.g. alteplase), accelerating PE clot lysis."""
-        circ = clamp01(circulation)
-        pulm_circ = circ if pulmonary_circulation is None else clamp01(pulmonary_circulation)
+        circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
+        pulm_circ = circ if pulmonary_circulation is None else clamp_finite(pulmonary_circulation, 0.0, 1.0, 0.0)
         if circ > 0.0:
             self._thrombolysis_bleed_level = max(self._thrombolysis_bleed_level, circ)
             self._pending_thrombolysis_bleed = max(self._pending_thrombolysis_bleed, 1.0 - circ)
         else:
             self._pending_thrombolysis_bleed = 1.0
         if self.pe_obstruction > 0.0 or self.pe_active:
-            est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction))
-            if pulm_circ > 0.0 and self.pe_obstruction >= est_thresh:
+            est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
+            self._thrombolysis_delivery = max(self._thrombolysis_delivery, pulm_circ)
+            if pulm_circ >= 0.05 and self.pe_obstruction >= est_thresh:
                 self.thrombolysis_active = True
                 self._pending_thrombolysis = False
+                self._thrombolysis_deferred_immature = False
                 self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
             else:
                 # Defer clot-target reduction until pulmonary flow delivers thrombolytic and clot establishes.
                 self._pending_thrombolysis = True
+                if self.pe_active and self.pe_obstruction < est_thresh:
+                    self._thrombolysis_deferred_immature = True
 
     def start_vae(self, rate_ml_min: float = 55.0, *, initial_bolus_ml: float = 45.0) -> None:
         """Start continuous surgical venous air entrainment with an optional initial bolus."""
@@ -216,9 +226,12 @@ class PulmonaryEmbolismModel:
         ):
             self.vae_n2o_factor = 1.0
             return
-        circ = clamp01(circulation)
-        pulm_circ = circ if pulmonary_circulation is None else clamp01(pulmonary_circulation)
-        vent_factor = clamp01(1.0 if pulmonary_ventilation is True else (0.0 if pulmonary_ventilation is False else float(pulmonary_ventilation)))
+        circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
+        pulm_circ = circ if pulmonary_circulation is None else clamp_finite(pulmonary_circulation, 0.0, 1.0, 0.0)
+        vent_raw = 1.0 if pulmonary_ventilation is True else (0.0 if pulmonary_ventilation is False else float(pulmonary_ventilation))
+        vent_factor = clamp_finite(vent_raw, 0.0, 1.0, 0.0)
+        heparin_safe = clamp_finite(heparin_u_ml, 0.0, 100.0, 0.0)
+        o2_frac_safe = clamp_finite(alveolar_o2_fraction, 0.0, 1.0, 0.21)
         if self._vae_aspirate_cooldown_s > 0.0:
             self._vae_aspirate_cooldown_s = max(0.0, self._vae_aspirate_cooldown_s - dt)
         if self._pending_thrombolysis_bleed > 0.0 and circ > 0.0:
@@ -233,11 +246,18 @@ class PulmonaryEmbolismModel:
                 self._thrombolysis_bleed_level = 0.0
 
         # Pulmonary thromboembolism kinetics require pulmonary perfusion to deliver drug and lyse clot.
-        est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction))
-        if self._pending_thrombolysis and pulm_circ > 0.0 and self.pe_obstruction >= est_thresh:
-            self.thrombolysis_active = True
-            self._pending_thrombolysis = False
-            self.pe_target_obstruction = min(0.5 * self.pe_obstruction, PE_RESIDUAL_AFTER_LYSIS)
+        est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
+        if self._pending_thrombolysis and pulm_circ > 0.0:
+            self._thrombolysis_delivery = clamp01(
+                self._thrombolysis_delivery
+                + (1.0 - self._thrombolysis_delivery) * -math.expm1(-dt * pulm_circ / 15.0)
+            )
+            if self._thrombolysis_delivery >= 0.05 and self.pe_obstruction >= est_thresh:
+                self.thrombolysis_active = True
+                self._pending_thrombolysis = False
+                ref_obs = est_thresh if self._thrombolysis_deferred_immature else self.pe_obstruction
+                self._thrombolysis_deferred_immature = False
+                self.pe_target_obstruction = min(0.5 * ref_obs, PE_RESIDUAL_AFTER_LYSIS)
         if self.thrombolysis_active:
             if pulm_circ > 0.0:
                 target = clamp(self.pe_target_obstruction, 0.0, PE_RESIDUAL_AFTER_LYSIS)
@@ -250,8 +270,10 @@ class PulmonaryEmbolismModel:
                     self.pe_active = False
                     self.thrombolysis_active = False
                     self._pending_thrombolysis = False
+                    self._thrombolysis_deferred_immature = False
+                    self._thrombolysis_delivery = 0.0
         elif self.pe_active:
-            anticoag_eff = clamp01((heparin_u_ml - 0.10) / 0.20)
+            anticoag_eff = clamp01((heparin_safe - 0.10) / 0.20)
             if anticoag_eff > 0.0 and pulm_circ > 0.0 and self.pe_target_obstruction > PE_RESIDUAL_AFTER_LYSIS:
                 # Therapeutic anticoagulation halts propagation and permits slow endogenous lysis.
                 self.pe_target_obstruction += (
@@ -280,6 +302,9 @@ class PulmonaryEmbolismModel:
             self.pe_obstruction *= math.exp(-dt * pulm_circ / 600.0)
             if self.pe_obstruction < 1e-4:
                 self.pe_obstruction = 0.0
+                self._pending_thrombolysis = False
+                self._thrombolysis_deferred_immature = False
+                self._thrombolysis_delivery = 0.0
 
         # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
         if self.vae_active or self.vae_air_ml > 0.0:
@@ -289,7 +314,7 @@ class PulmonaryEmbolismModel:
             if pulm_circ > 0.0 and vent_factor > 0.0:
                 # 100% O2 widens the N2 washout gradient across the alveolar membrane (Mirski 2007);
                 # tau_clear = 330 s on 100% O2 vs 720 s on air (calibrated to canine recovery times).
-                tau_clear = 720.0 - 390.0 * clamp01((alveolar_o2_fraction - 0.21) / 0.79)
+                tau_clear = 720.0 - 390.0 * clamp01((o2_frac_safe - 0.21) / 0.79)
                 k_clear = pulm_circ * vent_factor / max(60.0, tau_clear)
                 decay = math.exp(-k_clear * dt)
                 inflow_integral = -math.expm1(-k_clear * dt) / k_clear
@@ -302,7 +327,7 @@ class PulmonaryEmbolismModel:
                 self._vae_distal_ml = 0.0
                 self.vae_n2o_factor = 1.0
             elif self.vae_air_ml > 1e-4 and pulm_circ > 0.0:
-                f_n2o = clamp(p_alv_n2o, 0.0, 0.80)
+                f_n2o = clamp_finite(p_alv_n2o, 0.0, 0.80, 0.0)
                 # Munson and Merrick 1966 (rabbit, 72-76% N2O): ~3.4x lethal-dose reduction -> 1/(1 - 0.94*F_N2O).
                 target_n2o_factor = 1.0 / max(0.24, 1.0 - 0.94 * f_n2o)
                 self.vae_n2o_factor += (target_n2o_factor - self.vae_n2o_factor) * -math.expm1(
