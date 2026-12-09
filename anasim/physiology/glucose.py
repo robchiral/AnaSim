@@ -17,7 +17,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import advance_arterial_lag, clamp, clamp01, hill_function
+from anasim.core.utils import (
+    advance_arterial_lag,
+    clamp,
+    clamp01,
+    clamp_finite,
+    commit_arterial_step,
+    hill_function,
+)
 
 MG_PER_MMOL = 180.16
 MG_DL_PER_MMOL_L = MG_PER_MMOL / 10.0  # 18.016 mg/dL per mmol/L
@@ -302,10 +309,11 @@ class GlucoseModel:
     def sync_exogenous_insulin(self, exo_insulin_cp: float, *, circulation: float | None = None) -> None:
         """Reflect an immediate exogenous insulin bolus without overwriting metabolic flux state."""
         circ = self._circulation if circulation is None else clamp01(circulation)
-        total_ins = self._endo_insulin_c1 + max(0.0, float(exo_insulin_cp))
+        exo_ins = clamp_finite(float(exo_insulin_cp), 0.0, 1e6, 0.0)
+        total_ins = self._endo_insulin_c1 + exo_ins
         self._arterial_insulin_mu_l = max(
             0.0,
-            self._arterial_insulin_mu_l + circ * (total_ins - self._last_central_insulin_mu_l),
+            commit_arterial_step(self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, total_ins, circ),
         )
         self._last_central_insulin_mu_l = total_ins
         self.state.insulin_mu_l = self._arterial_insulin_mu_l
@@ -322,8 +330,12 @@ class GlucoseModel:
         """Arterial/POC blood glucose (mg/dL); tracks ECF smoothly when perfusing and freezes in arrest."""
         return max(
             0.0,
-            self._arterial_glucose_mg_dl
-            + self._circulation * (self.live_glucose_mg_dl - self._last_central_glucose_mg_dl),
+            commit_arterial_step(
+                self._arterial_glucose_mg_dl,
+                self._last_central_glucose_mg_dl,
+                self.live_glucose_mg_dl,
+                self._circulation,
+            ),
         )
 
     def _hepatic_insulin_suppression(self, hepatic_insulin_mu_l: float) -> float:
@@ -469,7 +481,9 @@ class GlucoseModel:
         live_g = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
         self._arterial_glucose_mg_dl = max(
             0.0,
-            self._arterial_glucose_mg_dl + self._circulation * (live_g - self._last_central_glucose_mg_dl),
+            commit_arterial_step(
+                self._arterial_glucose_mg_dl, self._last_central_glucose_mg_dl, live_g, self._circulation,
+            ),
         )
         self._last_central_glucose_mg_dl = live_g
         if exo_insulin_cp is not None and math.isfinite(exo_insulin_cp):
@@ -477,7 +491,9 @@ class GlucoseModel:
             live_ins = self._endo_insulin_c1 + exo_ins
             self._arterial_insulin_mu_l = max(
                 0.0,
-                self._arterial_insulin_mu_l + self._circulation * (live_ins - self._last_central_insulin_mu_l),
+                commit_arterial_step(
+                    self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, live_ins, self._circulation,
+                ),
             )
             self._last_central_insulin_mu_l = live_ins
         self._circulation = circ
@@ -514,7 +530,9 @@ class GlucoseModel:
         if dt == 0.0 or prev_circ != circ:
             self._arterial_insulin_mu_l = max(
                 0.0,
-                self._arterial_insulin_mu_l + prev_circ * (total_ins_pre - self._last_central_insulin_mu_l),
+                commit_arterial_step(
+                    self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, total_ins_pre, prev_circ,
+                ),
             )
             self._last_central_insulin_mu_l = total_ins_pre
         ins_before = self._last_central_insulin_mu_l

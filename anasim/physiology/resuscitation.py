@@ -19,7 +19,7 @@ from enum import Enum
 import numpy as np
 
 from anasim.core.enums import RhythmType
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import bounded_number
 
 COMPRESSION_RATE = 110.0  # /min, within the guideline 100-120
@@ -214,7 +214,8 @@ class Defibrillator:
     @staticmethod
     def charge_time_s(energy_j: float) -> float:
         """Charging duration (s); equals CHARGE_TIME_S (5.0 s) at 200 J."""
-        return CHARGE_TIME_S * (0.60 + 0.40 * (clamp(float(energy_j), *SHOCK_ENERGY_RANGE_J) / SHOCK_ENERGY_J))
+        energy = clamp_finite(float(energy_j), SHOCK_ENERGY_RANGE_J[0], SHOCK_ENERGY_RANGE_J[1], SHOCK_ENERGY_J)
+        return CHARGE_TIME_S * (0.60 + 0.40 * (energy / SHOCK_ENERGY_J))
 
     def set_energy(self, energy_j: float) -> float:
         val = bounded_number("shock energy", energy_j, *SHOCK_ENERGY_RANGE_J, unit="J")

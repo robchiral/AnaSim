@@ -16,7 +16,7 @@ isomer; the fluid balance model handles D-lactate and the other ions.
 
 import math
 
-from anasim.core.utils import advance_arterial_lag, clamp, clamp01
+from anasim.core.utils import advance_arterial_lag, clamp, clamp01, commit_arterial_step
 
 from .blood_chemistry import MOLAR_GAS_VOLUME_STPD_L_MMOL
 
@@ -119,14 +119,17 @@ class LactateModel:
     ) -> None:
         """Synchronize immediate distribution-volume and infused L-lactate changes while paused."""
         self.update_fluid_volume(volume_l, lost_plasma_l)
-        infused = max(0.0, float(infused_lactate_mmol) - self._delivered_mmol)
-        self._delivered_mmol = max(self._delivered_mmol, float(infused_lactate_mmol))
+        if not math.isfinite(infused_lactate_mmol):
+            return
+        inf_in = float(infused_lactate_mmol)
+        infused = max(0.0, inf_in - self._delivered_mmol)
+        self._delivered_mmol = max(self._delivered_mmol, inf_in)
         if infused > 0.0:
             c_before = self.concentration
             self.infused_mmol += infused
             self._arterial_conc = max(
                 0.0,
-                self._arterial_conc + self._circulation * (self.concentration - c_before),
+                commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
             )
 
     def update_fluid_volume(self, volume_l: float, lost_plasma_l: float) -> None:
@@ -143,7 +146,7 @@ class LactateModel:
         self.resting_mmol = self._resting_conc * volume_l
         self._arterial_conc = max(
             0.0,
-            self._arterial_conc + self._circulation * (self.concentration - c_before),
+            commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
         )
 
     @property

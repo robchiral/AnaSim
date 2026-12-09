@@ -377,6 +377,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Carlsson et al. (1985). *Acta Anaesthesiol Scand*. [Hypoxic pulmonary vasoconstriction](https://pubmed.ncbi.nlm.nih.gov/3993324/).
 - Jardin et al. (1985b). *Crit Care Med*. [Hemodynamic effects of dobutamine in massive pulmonary embolism](https://pubmed.ncbi.nlm.nih.gov/4064710/).
 - Ghignone et al. (1984). *Anesthesiology*. [Volume expansion versus norepinephrine in canine acute right ventricular afterload elevation](https://pubmed.ncbi.nlm.nih.gov/6198941/).
+- Teboul et al. (1989). *Anesthesiology*. [Pulmonary artery occlusion pressure and left ventricular end-diastolic pressure during PEEP in severe ARDS](https://pubmed.ncbi.nlm.nih.gov/2643895/).
+- Bellemare et al. (2007). *Intensive Care Med*. [Pulmonary artery occlusion pressure variations and pleural pressure changes](https://pubmed.ncbi.nlm.nih.gov/17762930/).
 
 ## Cardiovascular drugs
 
@@ -471,6 +473,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Wilson et al. (1987). *Circulation*. [Coronary lesion geometry and flow reserve](https://pubmed.ncbi.nlm.nih.gov/3829334/).
 - Arthurs et al. (2016). *Am J Physiol Heart Circ Physiol*. [Coronary blood-flow control and myocardial oxygen balance](https://pubmed.ncbi.nlm.nih.gov/26945076/).
 - Harasawa et al. (1992). *Circ Res*. [Basal metabolism and unloaded myocardial oxygen consumption](https://pubmed.ncbi.nlm.nih.gov/1628397/).
+- Chitwood et al. (1979). *Ann Surg*. [Hypothermia, myocardial oxygen consumption, and coronary blood flow in potassium-arrested canine hearts](https://pubmed.ncbi.nlm.nih.gov/464672/).
 - Jeremy et al. (1986). *Cardiovasc Res*. [Diastolic ventricular pressure and the coronary pressure-flow relation](https://pubmed.ncbi.nlm.nih.gov/3802128/).
 - Nanto et al. (2001). *Jpn Circ J*. [Coronary zero-flow pressure in humans](https://pubmed.ncbi.nlm.nih.gov/11548878/).
 - Nebout et al. (2013). *Ann Fr Anesth Reanim*. [BIS for early detection of cerebral hypoperfusion](https://pubmed.ncbi.nlm.nih.gov/23953319/).
@@ -820,6 +823,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kim et al. (2019). *Am J Emerg Med*. [Arterial to end-tidal CO₂ gap after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/29685358/).
 - MacLeod et al. (2005). *Anaesthesia*. [Finger pulse-oximeter desaturation delay during mild hypothermia](https://pubmed.ncbi.nlm.nih.gov/15601275/).
 - Barker et al. (1989). *Anesthesiology*. [Effect of methemoglobinemia on two-wavelength pulse oximetry in dogs](https://pubmed.ncbi.nlm.nih.gov/2912291/).
+- Kessler et al. (1986). *Anesthesiology*. [Spurious pulse oximeter desaturation with intravenous methylene blue](https://pubmed.ncbi.nlm.nih.gov/3767045/).
+- Rong et al. (2019). *Anesth Analg*. [Rapid pulse oximetry drop after intraoperative methylene blue administration](https://pubmed.ncbi.nlm.nih.gov/31397700/).
+- Surawicz et al. (1957). *Circulation*. [Quantitative electrocardiographic pattern of hypokalemia](https://pubmed.ncbi.nlm.nih.gov/13473047/).
+- Surawicz (1967). *Am Heart J*. [Relationship between the electrocardiogram and serum electrolytes](https://pubmed.ncbi.nlm.nih.gov/5338052/).
+- Laspina et al. (2002). *Transfusion*. [QTc prolongation during citrate plateletpheresis in healthy donors](https://pubmed.ncbi.nlm.nih.gov/12375663/).
 
 ## Extracorporeal support
 
@@ -872,6 +880,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Lee et al. (2015). *Clin Toxicol (Phila)*. [Lipid emulsion agglutination and circuit thrombosis during extracorporeal life support](https://pubmed.ncbi.nlm.nih.gov/25634667/).
 - Badulak et al. (2020). *J Extra Corpor Technol*. [ECMO membrane lung failure from hypertriglyceridemia after lipid emulsion](https://pubmed.ncbi.nlm.nih.gov/32981962/).
 - Bear et al. (2026). *ASAIO J*. [2025 ELSO consensus statement on nutrition therapy and lipid surveillance during adult ECMO](https://pubmed.ncbi.nlm.nih.gov/41588618/).
+- Richardson et al. (2021). *ASAIO J*. [ELSO interim guideline consensus statement on adult extracorporeal cardiopulmonary resuscitation](https://pubmed.ncbi.nlm.nih.gov/33627592/).
 
 ### Heparin, protamine, and hemostasis
 
@@ -938,6 +947,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Rooke et al. (1997). *Anesth Analg*. [Spinal anesthesia hemodynamics and organ blood volume shifts in elderly men](https://pubmed.ncbi.nlm.nih.gov/9212130/).
 - Caplan et al. (1988). *Anesthesiology*. [Unexpected cardiac arrest during spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/3337390/).
 - Pollard (2001). *Anesth Analg*. [Cardiac arrest during spinal anesthesia and Bezold-Jarisch reflex mechanisms](https://pubmed.ncbi.nlm.nih.gov/11133639/).
+- Seow et al. (1982). *Anesthesiology*. [Lidocaine and bupivacaine mixtures for lumbar epidural blockade](https://pubmed.ncbi.nlm.nih.gov/7036799/).
 
 ## Scenario guidance
 

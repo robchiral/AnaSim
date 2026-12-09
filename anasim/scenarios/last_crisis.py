@@ -59,7 +59,7 @@ def _benzodiazepine_given(engine) -> bool:
     boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam",))
     infusions = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
     bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
-    return bolus_total >= 1.0 or any(r.amount >= 1.0 for r in infusions)
+    return bolus_total >= 1.0 or any(r.amount >= 5.0 for r in infusions)
 
 
 def _seizure_controlled(engine) -> bool:
@@ -128,7 +128,16 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     if any(r.amount > epi_rate_limit for r in epi_rates):
         return False
     epi_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("epi",))
-    return not any(r.amount > 5.0 for r in epi_targets)
+    if any(r.amount > 5.0 for r in epi_targets):
+        return False
+    prop_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("propofol",))
+    if any(r.amount >= 50.0 for r in prop_boluses):
+        return False
+    prop_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("propofol",))
+    if any(r.amount >= 75.0 for r in prop_rates):
+        return False
+    prop_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("propofol",))
+    return not any(r.amount >= 2.0 for r in prop_targets)
 
 
 def create_last_crisis() -> Scenario:

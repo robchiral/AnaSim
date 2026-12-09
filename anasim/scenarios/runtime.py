@@ -100,9 +100,9 @@ class CaseRun:
         self.hints: list[dict] = []
         self.hint: str | None = None
         init_map = float(engine.state.map)
-        self.lowest_map = init_map if math.isfinite(init_map) else 0.0
+        self.lowest_map = init_map if math.isfinite(init_map) else math.inf
         init_sao2 = engine.state.upper_sao2 if engine.extracorporeal.is_arterial_support else engine.state.sao2
-        self.lowest_spo2 = float(init_sao2) if math.isfinite(init_sao2) else 0.0
+        self.lowest_spo2 = float(init_sao2) if math.isfinite(init_sao2) else math.inf
         self.hypotension_s = self.hypoxemia_s = 0.0
         self._next_check = self.started_at
         self.report: dict | None = None
@@ -191,7 +191,7 @@ class CaseRun:
             return False
         if outcome.on_action is None:
             return True
-        if outcome.on_action == "extubation" and self.engine.state.airway_mode != AirwayType.ETT:
+        if outcome.on_action == "extubation" and self.engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE):
             return False
         return not outcome.check(self.engine)
 
@@ -278,7 +278,8 @@ class CaseRun:
             "duration": self.elapsed, "hints_used": len(self.hints),
             "outcomes": outcomes, "safety_events": list(self.safety), "learning_points": points,
             "physiology": {
-                "lowest_map": round(self.lowest_map), "lowest_spo2": round(self.lowest_spo2),
+                "lowest_map": round(self.lowest_map) if math.isfinite(self.lowest_map) else 0,
+                "lowest_spo2": round(self.lowest_spo2) if math.isfinite(self.lowest_spo2) else 0,
                 "hypotension_s": round(self.hypotension_s), "hypoxemia_s": round(self.hypoxemia_s),
             },
             "timeline": self._timeline(),

@@ -162,3 +162,35 @@ def test_expm_extreme_offdiagonal_scaling_matches_reference():
     got_j = expm(a_jordan)
     ref_j = scipy_expm(a_jordan)
     np.testing.assert_allclose(got_j, ref_j, rtol=1e-7, atol=1e-12)
+
+
+@pytest.mark.invariant
+def test_solver_nan_guards_and_arterial_lag_dt_invariance():
+    """brentq/minimize_bounded reject or avoid NaN poisoning, advance_arterial_lag is dt-invariant,
+    and commit_arterial_step freezes arterial values at zero circulation."""
+    from anasim.core.utils import advance_arterial_lag, commit_arterial_step
+
+    with pytest.raises(ValueError):
+        brentq(lambda x: x - 1.0, float("nan"), 2.0)
+    with pytest.raises(ValueError):
+        brentq(lambda x: float("nan") if x > 0.5 else x - 1.0, 0.0, 2.0)
+    assert brentq(lambda x: x - 1.25, 0.0, 2.0, rtol=1e-15) == pytest.approx(1.25, abs=1e-12)
+
+    x_nan = minimize_bounded(
+        lambda x: float("nan") if x[0] > 1.5 else float((x[0] - 0.8) ** 2),
+        [0.2],
+        [(0.0, 2.0)],
+    )
+    assert math.isfinite(x_nan[0]) and x_nan[0] == pytest.approx(0.8, abs=1e-4)
+
+    # Exact closed-form arterial transit lag matches across fine vs coarse dt.
+    val_fine = 0.0
+    for _ in range(10):
+        val_fine = advance_arterial_lag(val_fine, 10.0, 10.0, 0.5, 0.8, 8.0)
+    val_coarse = advance_arterial_lag(0.0, 10.0, 10.0, 5.0, 0.8, 8.0)
+    assert val_fine == pytest.approx(val_coarse, rel=1e-12, abs=1e-12)
+    assert 0.0 < val_fine < 10.0
+
+    # Zero circulation freezes arterial state across instantaneous central steps.
+    assert commit_arterial_step(4.0, 4.0, 7.0, circulation=0.0) == pytest.approx(4.0)
+    assert commit_arterial_step(4.0, 4.0, 7.0, circulation=1.0) == pytest.approx(7.0)

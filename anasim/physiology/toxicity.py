@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function
 
 # Sodium-channel block at which no beats are conducted.
 SILENT_BLOCK = 0.99
@@ -83,7 +83,7 @@ _LIPID_CATION_RATIO = 0.075
 
 def _hh_affinity_scale(ph: float, pka: float, cation_ratio: float, prot_slope: float = 0.0) -> float:
     """Henderson-Hasselbalch affinity multiplier relative to pH 7.40 (Taheri 2003 Eq. A5)."""
-    p = clamp(float(ph), 6.6, 7.8)
+    p = clamp_finite(float(ph), 6.6, 7.8, 7.4)
     f0_p = 1.0 / (1.0 + 10.0 ** (pka - p))
     f0_ref = 1.0 / (1.0 + 10.0 ** (pka - 7.4))
     num = f0_p + cation_ratio * (1.0 - f0_p)
@@ -343,11 +343,8 @@ class LocalAnestheticToxicity:
             ropi_neuro = max(0.0, min(ropivacaine_neuro_ce, 1e6)) if math.isfinite(ropivacaine_neuro_ce) else 0.0
             ropi_cv = max(0.0, min(ropivacaine_cv_ce, 1e6)) if math.isfinite(ropivacaine_cv_ce) else 0.0
             hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 70.0
-        eff_dt = dt * circ if dt > 0.0 else 0.0
         if self._rate_hr is None:
             self._rate_hr = hr
-        elif eff_dt > 0.0 and hr != self._rate_hr:
-            self._rate_hr += (hr - self._rate_hr) * -math.expm1(-eff_dt / 8.0)
         if (
             lido_neuro <= 0.0
             and lido_cv <= 0.0
@@ -366,6 +363,9 @@ class LocalAnestheticToxicity:
             and self.epi_last_harm == 0.0
             and self.vaso_last_harm == 0.0
         ):
+            eff_dt = dt * circ if dt > 0.0 else 0.0
+            if eff_dt > 0.0 and hr != self._rate_hr:
+                self._rate_hr += (hr - self._rate_hr) * -math.expm1(-eff_dt / 8.0)
             self.vaso_lung_water_ml_min = 0.0
             self.vaso_lactate_mmol_kg_min = 0.0
             self.last_severity = 0.0
@@ -421,48 +421,12 @@ class LocalAnestheticToxicity:
             or self._bupi_channel_ce > 0.0
             or self._ropi_channel_ce > 0.0
         )
-        # Whole-serum acidemic lipid extraction stays nearly preserved at clinical
-        # concentrations because reduced AAG binding offsets buffer emulsion loss
-        # (Ruan 2012; Kuo and Akpa 2013).
-        bupi_ref_c = max(bupi_cv, self._bupi_channel_ce)
-        ropi_ref_c = max(ropi_cv, self._ropi_channel_ce)
-        acid_lipid_bupi = la_serum_lipid_ph_factor("bupivacaine", bupi_ref_c if bupi_ref_c > 0.0 else 10.0, ph)
-        acid_lipid_ropi = la_serum_lipid_ph_factor("ropivacaine", ropi_ref_c if ropi_ref_c > 0.0 else 10.0, ph)
-
-        # Slow myocardial Na+-channel unbinding for bupivacaine ("fast-in, slow-out",
-        # Clarkson and Hondeghem 1985) and intermediate kinetics for ropivacaine. Lipid shuttle
-        # (Kuo and Akpa 2013; Neal 2018) and alkalinization/Na+ loading accelerate washout.
-        if has_long_acting and eff_dt > 0.0:
-            # Preliminary pressor harm from previous step modulates shuttle speed.
-            shuttle_keep = max(0.25, 1.0 - 0.55 * self.epi_last_harm) * max(0.20, 1.0 - 0.60 * self.vaso_last_harm)
-            bupi_shuttle = 1.0 + 3.2 * self.lipid_effect * acid_lipid_bupi * shuttle_keep + 0.8 * (
-                1.0 - bicarb_conduction_factor
-            )
-            ropi_shuttle = 1.0 + 1.6 * self.lipid_effect * acid_lipid_ropi * shuttle_keep + 0.6 * (
-                1.0 - bicarb_conduction_factor
-            )
-            bupi_tau = 15.0 if bupi_cv >= self._bupi_channel_ce else (220.0 / bupi_shuttle)
-            self._bupi_channel_ce += (bupi_cv - self._bupi_channel_ce) * -math.expm1(-eff_dt / bupi_tau)
-            if self._bupi_channel_ce < 1e-6 and bupi_cv == 0.0:
-                self._bupi_channel_ce = 0.0
-            ropi_tau = 15.0 if ropi_cv >= self._ropi_channel_ce else (75.0 / ropi_shuttle)
-            self._ropi_channel_ce += (ropi_cv - self._ropi_channel_ce) * -math.expm1(-eff_dt / ropi_tau)
-            if self._ropi_channel_ce < 1e-6 and ropi_cv == 0.0:
-                self._ropi_channel_ce = 0.0
-
         # Pregnancy cardiotoxicity sensitivity for long-acting amide LAs
         # (Morishima 1985 and ASRA Neal 2018; conservative because blinded
         # Santos 1995 did not replicate a pregnancy shift in ewes).
         preg_bupi = 1.22 if self.pregnant else 1.0
         preg_ropi = 1.08 if self.pregnant else 1.0
 
-        # Rate-dependent Na+-channel block (Clarkson and Hondeghem 1985: tau_rec = 1.56 s for bupivacaine).
-        rate_hr = self._rate_hr if self._rate_hr is not None else hr
-        bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if self._bupi_channel_ce > 0.0 else 1.0
-        ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if self._ropi_channel_ce > 0.0 else 1.0
-
-        # Combine agents in lidocaine-equivalent mcg/mL per endpoint, scaling each
-        # drug by its two-site (AAG + HSA) acidemic free-fraction elevation.
         lido_neuro_eff = lido_neuro * la_acidemia_free_multiplier("lidocaine", lido_neuro, ph) if lido_neuro > 0.0 else 0.0
         bupi_neuro_eff = bupi_neuro * la_acidemia_free_multiplier("bupivacaine", bupi_neuro, ph) if bupi_neuro > 0.0 else 0.0
         ropi_neuro_eff = ropi_neuro * la_acidemia_free_multiplier("ropivacaine", ropi_neuro, ph) if ropi_neuro > 0.0 else 0.0
@@ -479,36 +443,121 @@ class LocalAnestheticToxicity:
             else 1.0
         )
         neural = neural_raw * flum_proconvulsant
-
         lido_cardiac = lido_cv * la_acidemia_free_multiplier("lidocaine", lido_cv, ph) if lido_cv > 0.0 else 0.0
-        bupi_cv_base = max(bupi_cv, self._bupi_channel_ce)
-        ropi_cv_base = max(ropi_cv, self._ropi_channel_ce)
-        bupi_eff_cv = (
-            bupi_cv_base * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph) * preg_bupi
-            if bupi_cv_base > 0.0
-            else 0.0
+
+        # CNS targets depend only on step-constant inputs; integrate alongside cardiac states.
+        self.neural_depression = _response(neural_raw, 10.5, 20.0)
+        excitation = _response(neural, 5.0, 9.5) * (1.0 - self.neural_depression)
+        inhaled_mac = max(0.0, mac_sevo) + 0.5 * max(0.0, mac_n2o)
+        remaining_excitation = (
+            (1.0 - hill_function(midazolam_ce, 30.0, 2.0))
+            * (1.0 - hill_function(propofol_ce, 1.5, 2.0))
+            * (1.0 - hill_function(etomidate_ce, 0.25, 2.0))
+            * (1.0 - hill_function(inhaled_mac, 0.75, 2.0))
         )
-        ropi_eff_cv = (
-            ropi_cv_base * la_acidemia_free_multiplier("ropivacaine", ropi_cv_base, ph) * preg_ropi
-            if ropi_cv_base > 0.0
-            else 0.0
+        cortical = clamp01(cortical_function)
+        seizure_target = excitation * remaining_excitation * cortical
+        sympathetic_target = (
+            _response(neural, 4.2, 9.0)
+            * (1.0 - _response(neural_raw, 9.5, 13.5))
+            * remaining_excitation
+            * cortical
         )
 
-        cardiac_contract = (
-            lido_cardiac
-            + _BUPI_CONTRACTILITY_POTENCY * bupi_eff_cv
-            + _ROPI_CONTRACTILITY_POTENCY * ropi_eff_cv
-        )
-        cardiac_cond = (
-            lido_cardiac
-            + _BUPI_CONDUCTION_POTENCY * bupi_eff_cv * bupi_rate_mult
-            + _ROPI_CONDUCTION_POTENCY * ropi_eff_cv * ropi_rate_mult
-        )
-        cardiac_arr = (
-            lido_cardiac
-            + _BUPI_ARRHYTHMIA_POTENCY * bupi_eff_cv * (0.7 + 0.3 * bupi_rate_mult)
-            + _ROPI_ARRHYTHMIA_POTENCY * ropi_eff_cv
-        )
+        # Substep fast coupled Na+-channel, pressor-harm, and CNS onset dynamics at <= 0.25 s.
+        substeps = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
+        h = dt / substeps
+        eff_h = h * circ if h > 0.0 else 0.0
+        acid_lipid_bupi = 1.0
+        acid_lipid_ropi = 1.0
+        bupi_rate_mult = 1.0
+        ropi_rate_mult = 1.0
+        bupi_eff_cv = 0.0
+        ropi_eff_cv = 0.0
+        cardiac_contract = lido_cardiac
+        cardiac_cond = lido_cardiac
+        cardiac_arr = lido_cardiac
+        for _ in range(substeps):
+            if eff_h > 0.0 and hr != self._rate_hr:
+                self._rate_hr += (hr - self._rate_hr) * -math.expm1(-eff_h / 8.0)
+            bupi_ref_c = max(bupi_cv, self._bupi_channel_ce)
+            ropi_ref_c = max(ropi_cv, self._ropi_channel_ce)
+            acid_lipid_bupi = la_serum_lipid_ph_factor("bupivacaine", bupi_ref_c if bupi_ref_c > 0.0 else 10.0, ph)
+            acid_lipid_ropi = la_serum_lipid_ph_factor("ropivacaine", ropi_ref_c if ropi_ref_c > 0.0 else 10.0, ph)
+
+            # Slow myocardial Na+-channel unbinding for bupivacaine ("fast-in, slow-out",
+            # Clarkson and Hondeghem 1985) and intermediate kinetics for ropivacaine.
+            if has_long_acting and eff_h > 0.0:
+                shuttle_keep = max(0.25, 1.0 - 0.55 * self.epi_last_harm) * max(0.20, 1.0 - 0.60 * self.vaso_last_harm)
+                bupi_shuttle = 1.0 + 3.2 * self.lipid_effect * acid_lipid_bupi * shuttle_keep + 0.8 * (
+                    1.0 - bicarb_conduction_factor
+                )
+                ropi_shuttle = 1.0 + 1.6 * self.lipid_effect * acid_lipid_ropi * shuttle_keep + 0.6 * (
+                    1.0 - bicarb_conduction_factor
+                )
+                bupi_tau = 15.0 if bupi_cv >= self._bupi_channel_ce else (220.0 / bupi_shuttle)
+                self._bupi_channel_ce += (bupi_cv - self._bupi_channel_ce) * -math.expm1(-eff_h / bupi_tau)
+                if self._bupi_channel_ce < 1e-6 and bupi_cv == 0.0:
+                    self._bupi_channel_ce = 0.0
+                ropi_tau = 15.0 if ropi_cv >= self._ropi_channel_ce else (75.0 / ropi_shuttle)
+                self._ropi_channel_ce += (ropi_cv - self._ropi_channel_ce) * -math.expm1(-eff_h / ropi_tau)
+                if self._ropi_channel_ce < 1e-6 and ropi_cv == 0.0:
+                    self._ropi_channel_ce = 0.0
+
+            rate_hr = self._rate_hr if self._rate_hr is not None else hr
+            bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if self._bupi_channel_ce > 0.0 else 1.0
+            ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if self._ropi_channel_ce > 0.0 else 1.0
+
+            bupi_cv_base = max(bupi_cv, self._bupi_channel_ce)
+            ropi_cv_base = max(ropi_cv, self._ropi_channel_ce)
+            bupi_eff_cv = (
+                bupi_cv_base * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph) * preg_bupi
+                if bupi_cv_base > 0.0
+                else 0.0
+            )
+            ropi_eff_cv = (
+                ropi_cv_base * la_acidemia_free_multiplier("ropivacaine", ropi_cv_base, ph) * preg_ropi
+                if ropi_cv_base > 0.0
+                else 0.0
+            )
+            cardiac_contract = (
+                lido_cardiac
+                + _BUPI_CONTRACTILITY_POTENCY * bupi_eff_cv
+                + _ROPI_CONTRACTILITY_POTENCY * ropi_eff_cv
+            )
+            cardiac_cond = (
+                lido_cardiac
+                + _BUPI_CONDUCTION_POTENCY * bupi_eff_cv * bupi_rate_mult
+                + _ROPI_CONDUCTION_POTENCY * ropi_eff_cv * ropi_rate_mult
+            )
+            cardiac_arr = (
+                lido_cardiac
+                + _BUPI_ARRHYTHMIA_POTENCY * bupi_eff_cv * (0.7 + 0.3 * bupi_rate_mult)
+                + _ROPI_ARRHYTHMIA_POTENCY * ropi_eff_cv
+            )
+
+            # ASRA resuscitation pharmacology: high-dose epinephrine (>= 10 mcg/kg -> epi_ce > 15 ng/mL,
+            # Hiller 2009) and vasopressin (Di Gregorio 2009; Neal 2018) impair LAST resuscitation.
+            cardiac_toxic_weight = max(
+                clamp01((cardiac_cond - 8.5) / 3.0),
+                clamp01((cardiac_contract - 11.5) / 3.0),
+            )
+            epi_harm_target = _response(max(0.0, epi_ce), 15.0, 60.0) * cardiac_toxic_weight
+            vaso_harm_target = _response(max(0.0, vaso_ce), 10.0, 45.0) * cardiac_toxic_weight
+            if eff_h > 0.0:
+                self.epi_last_harm += (epi_harm_target - self.epi_last_harm) * -math.expm1(
+                    -eff_h / (20.0 if epi_harm_target > self.epi_last_harm else 90.0),
+                )
+                self.vaso_last_harm += (vaso_harm_target - self.vaso_last_harm) * -math.expm1(
+                    -eff_h / (25.0 if vaso_harm_target > self.vaso_last_harm else 120.0),
+                )
+                if self.epi_last_harm < 1e-4 and epi_harm_target == 0.0:
+                    self.epi_last_harm = 0.0
+                if self.vaso_last_harm < 1e-4 and vaso_harm_target == 0.0:
+                    self.vaso_last_harm = 0.0
+            if h > 0.0:
+                self.seizure_activity += (seizure_target - self.seizure_activity) * -math.expm1(-h / 2.0)
+                self.sympathetic_drive += (sympathetic_target - self.sympathetic_drive) * -math.expm1(-h / 5.0)
 
         # Track dominant toxic agent for telemetry/UI/clinical checks.
         bupi_score = max(_BUPI_CNS_POTENCY * bupi_neuro, _BUPI_CONDUCTION_POTENCY * bupi_eff_cv)
@@ -523,53 +572,11 @@ class LocalAnestheticToxicity:
         else:
             self.dominant_agent = "none"
 
-        # ASRA resuscitation pharmacology: high-dose epinephrine (>= 10 mcg/kg -> epi_ce > 15 ng/mL,
-        # Hiller 2009) and vasopressin (Di Gregorio 2009; Neal 2018) impair LAST resuscitation.
-        cardiac_toxic_weight = max(
-            clamp01((cardiac_cond - 8.5) / 3.0),
-            clamp01((cardiac_contract - 11.5) / 3.0),
-        )
-        epi_harm_target = _response(max(0.0, epi_ce), 15.0, 60.0) * cardiac_toxic_weight
-        vaso_harm_target = _response(max(0.0, vaso_ce), 10.0, 45.0) * cardiac_toxic_weight
-        if eff_dt > 0.0:
-            self.epi_last_harm += (epi_harm_target - self.epi_last_harm) * -math.expm1(
-                -eff_dt / (20.0 if epi_harm_target > self.epi_last_harm else 90.0),
-            )
-            self.vaso_last_harm += (vaso_harm_target - self.vaso_last_harm) * -math.expm1(
-                -eff_dt / (25.0 if vaso_harm_target > self.vaso_last_harm else 120.0),
-            )
-            if self.epi_last_harm < 1e-4 and epi_harm_target == 0.0:
-                self.epi_last_harm = 0.0
-            if self.vaso_last_harm < 1e-4 and vaso_harm_target == 0.0:
-                self.vaso_last_harm = 0.0
         # Di Gregorio 2009: vasopressin during LAST arrest causes hemorrhagic pulmonary
         # edema (6/6 rats) and severe lactic acidosis (7.5 vs 2.2 mmol/L).
         self.vaso_lung_water_ml_min = 35.0 * self.vaso_last_harm
         self.vaso_lactate_mmol_kg_min = 0.06 * self.vaso_last_harm
-
-        # CNS toxicity: excitation/seizures -> depression/coma.
-        # Flumazenil's GABA-A antagonism lowers seizure threshold without deepening CNS coma.
-        self.neural_depression = _response(neural_raw, 10.5, 20.0)
-        excitation = _response(neural, 5.0, 9.5) * (1.0 - self.neural_depression)
-        inhaled_mac = max(0.0, mac_sevo) + 0.5 * max(0.0, mac_n2o)
-        remaining_excitation = (
-            (1.0 - hill_function(midazolam_ce, 30.0, 2.0))
-            * (1.0 - hill_function(propofol_ce, 1.5, 2.0))
-            * (1.0 - hill_function(etomidate_ce, 0.25, 2.0))
-            * (1.0 - hill_function(inhaled_mac, 0.75, 2.0))
-        )
-        cortical = clamp01(cortical_function)
-        target = excitation * remaining_excitation * cortical
-        self.seizure_activity += (target - self.seizure_activity) * -math.expm1(-dt / 2.0)
         self.convulsion_intensity = self.seizure_activity * clamp01(motor_strength)
-        # Early CNS excitation raises HR and pressure until depression sets in.
-        sympathetic_target = (
-            _response(neural, 4.2, 9.0)
-            * (1.0 - _response(neural_raw, 9.5, 13.5))
-            * remaining_excitation
-            * cortical
-        )
-        self.sympathetic_drive += (sympathetic_target - self.sympathetic_drive) * -math.expm1(-dt / 5.0)
         self.heart_rate_increase = 17.5 * self.sympathetic_drive
         self.svr_increase = 2.4 * self.sympathetic_drive
 
@@ -733,7 +740,6 @@ class OpioidToxicityModel:
         midazolam_ce = max(0.0, midazolam_ce) if math.isfinite(midazolam_ce) else 0.0
         mac_sevo = max(0.0, mac_sevo) if math.isfinite(mac_sevo) else 0.0
         muscle_strength = muscle_strength if math.isfinite(muscle_strength) else 0.0
-        eff_dt = dt * circ if dt > 0.0 else 0.0
         nal_dr = 1.0 + nal / NALOXONE_KB_NG_ML if nal > 0.0 else 1.0
         eff_fast = (1.4 * fent + remi) / nal_dr
         eff_total = opioid_raw / nal_dr
@@ -752,33 +758,55 @@ class OpioidToxicityModel:
 
         # Slow adaptation prevents steady maintenance TIVA infusions from triggering
         # wooden-chest rigidity while preserving rapid-bolus onset (~45-90 s, Benthuysen 1986).
-        if eff_dt > 0.0:
-            adapt_tau = 420.0 if eff_fast >= self._adapted_fast_opioid else 180.0
-            self._adapted_fast_opioid += (eff_fast - self._adapted_fast_opioid) * -math.expm1(-eff_dt / adapt_tau)
-        surge = max(0.0, eff_fast - 0.65 * self._adapted_fast_opioid)
-        # GABAergic hypnotics modestly attenuate opioid rigidity without blocking massive boluses.
-        # Supraspinal opioid rigidity requires viable cortical/subcortical motor drive;
-        # loss of cortical viability decays rigidity on real time even during zero-flow arrest.
-        if surge > 7.5 and cortical > 0.0:
-            gaba_attenuation = (
-                1.0
-                - 0.35 * hill_function(max(0.0, propofol_ce), 3.0, 2.0)
-            ) * (
-                1.0
-                - 0.30 * hill_function(max(0.0, midazolam_ce), 80.0, 2.0)
-            ) * (
-                1.0
-                - 0.30 * hill_function(max(0.0, mac_sevo), 1.0, 2.0)
-            )
-            target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cortical
-        else:
-            target_rigidity = 0.0
-        rig_dt = max(eff_dt, dt * (1.0 - cortical)) if target_rigidity < self.central_rigidity else eff_dt
-        if rig_dt > 0.0:
-            tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
-            self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-rig_dt / tau_rig)
-            if self.central_rigidity < 1e-4 and target_rigidity == 0.0:
-                self.central_rigidity = 0.0
+        gaba_attenuation = (
+            1.0
+            - 0.35 * hill_function(max(0.0, propofol_ce), 3.0, 2.0)
+        ) * (
+            1.0
+            - 0.30 * hill_function(max(0.0, midazolam_ce), 80.0, 2.0)
+        ) * (
+            1.0
+            - 0.30 * hill_function(max(0.0, mac_sevo), 1.0, 2.0)
+        )
+        curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
+        nal_gate = clamp01((nal - 0.15) / 0.25)
+        hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0) if math.isfinite(paco2) else 0.0
+        stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
+
+        substeps = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
+        h = dt / substeps
+        eff_h = h * circ if h > 0.0 else 0.0
+        for _ in range(substeps):
+            if eff_h > 0.0:
+                adapt_tau = 420.0 if eff_fast >= self._adapted_fast_opioid else 180.0
+                self._adapted_fast_opioid += (eff_fast - self._adapted_fast_opioid) * -math.expm1(-eff_h / adapt_tau)
+            surge = max(0.0, eff_fast - 0.65 * self._adapted_fast_opioid)
+            if surge > 7.5 and cortical > 0.0:
+                target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cortical
+            else:
+                target_rigidity = 0.0
+            rig_dt = max(eff_h, h * (1.0 - cortical)) if target_rigidity < self.central_rigidity else eff_h
+            if rig_dt > 0.0:
+                tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
+                self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-rig_dt / tau_rig)
+                if self.central_rigidity < 1e-4 and target_rigidity == 0.0:
+                    self.central_rigidity = 0.0
+            if h > 0.0:
+                surge_target = 0.0
+                if nal_gate > 0.0 and self._prior_opioid_occ > curr_occ + 0.05:
+                    displaced = clamp01((self._prior_opioid_occ - curr_occ) / 0.55)
+                    surge_target = clamp01(displaced * stress_mult * nal_gate * brainstem)
+                if surge_target > self.withdrawal_surge and eff_h > 0.0:
+                    self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_h / 12.0)
+                elif self.withdrawal_surge > surge_target:
+                    wd_dt = max(eff_h, h * (1.0 - brainstem))
+                    if wd_dt > 0.0:
+                        self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-wd_dt / 180.0)
+                        if self.withdrawal_surge < 1e-4 and surge_target == 0.0:
+                            self.withdrawal_surge = 0.0
+                if eff_h > 0.0:
+                    occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
+                    self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_h / occ_tau)
 
         strength = clamp01(muscle_strength)
         self.rigidity = clamp01(self.central_rigidity * strength)
@@ -786,29 +814,6 @@ class OpioidToxicityModel:
         # while Benthuysen 1986 / Scamman 1983 show concurrent thoracoabdominal stiffness.
         self.glottic_obstruction = 0.90 * self.rigidity
         self.chest_wall_stiffness_add = 0.85 * self.rigidity
-
-        # Acute naloxone-precipitated sympathetic surge when high opioid occupancy
-        # is abruptly displaced by competitive antagonism (requires viable brainstem).
-        curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
-        if dt > 0.0:
-            surge_target = 0.0
-            nal_gate = clamp01((nal - 0.15) / 0.25)
-            if nal_gate > 0.0 and self._prior_opioid_occ > curr_occ + 0.05:
-                displaced = clamp01((self._prior_opioid_occ - curr_occ) / 0.55)
-                hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0) if math.isfinite(paco2) else 0.0
-                stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
-                surge_target = clamp01(displaced * stress_mult * nal_gate * brainstem)
-            if surge_target > self.withdrawal_surge and eff_dt > 0.0:
-                self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-eff_dt / 12.0)
-            elif self.withdrawal_surge > surge_target:
-                wd_dt = max(eff_dt, dt * (1.0 - brainstem))
-                if wd_dt > 0.0:
-                    self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-wd_dt / 180.0)
-                    if self.withdrawal_surge < 1e-4 and surge_target == 0.0:
-                        self.withdrawal_surge = 0.0
-            if eff_dt > 0.0:
-                occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
-                self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_dt / occ_tau)
         self.heart_rate_increase = 28.0 * self.withdrawal_surge
         self.svr_increase = 4.5 * self.withdrawal_surge
 

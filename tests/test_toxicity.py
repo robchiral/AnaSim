@@ -1061,3 +1061,25 @@ def test_naloxone_promptly_reverses_fentanyl_respiratory_depression(engine_facto
     advance_time(op_ctrl, 60.0, dt=1.0, monitors=False)
     advance_time(op_nal, 60.0, dt=1.0, monitors=False)
     assert op_nal.state.rr > op_ctrl.state.rr + 4.0
+
+
+@pytest.mark.clinical
+def test_methylene_blue_optical_spo2_dip_kessler_1986_and_rong_2019(engine_factory, advance_time):
+    """IV methylene blue 100 mg produces a transient ~30-55% optical SpO2 dip over ~4-6 min
+    without changing true SaO2 (Kessler 1986; Rong 2019)."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=12),
+        start=True, weight=80.0, height=175.0, sex="male",
+    )
+    advance_time(eng, 15.0, dt=1.0)
+    sao2_pre = eng.state.sao2
+    spo2_pre = eng.state.display_spo2
+    eng.give_drug_bolus("methylene_blue", 100.0)
+    min_spo2 = spo2_pre
+    for _ in range(90):
+        eng.step(1.0)
+        min_spo2 = min(min_spo2, eng.state.display_spo2)
+    assert spo2_pre - 55.0 <= min_spo2 <= spo2_pre - 20.0
+    assert abs(eng.state.sao2 - sao2_pre) < 1.0
+    advance_time(eng, 420.0, dt=2.0)
+    assert eng.state.display_spo2 > spo2_pre - 4.0

@@ -137,7 +137,7 @@ class NIBPMonitor:
         disrupted = (
             (not avg_finite)
             or self._disrupted_dt > 0.5
-            or step_disrupted
+            or (self._deflation_dt <= 0.0 and step_disrupted)
             or avg_map <= 30.0
         )
         saw_afib = self._saw_afib

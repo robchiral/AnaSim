@@ -356,3 +356,77 @@ def test_cardiac_cycle_pacing_capture_onset_does_not_double_scale_hr():
         max_hr = max(max_hr, last_hr)
     assert 50.0 < last_hr < 95.0
     assert 50.0 < max_hr < 95.0
+
+
+@pytest.mark.clinical
+def test_hypokalemia_and_hypocalcemia_ecg_morphology():
+    """Hypokalemia (K < 3.5 mEq/L) flattens T waves, depresses ST, and adds an upright U wave
+    (Surawicz 1957, 1967); hypocalcemia (iCa < 1.10 mmol/L) delays T-peak timing via isoelectric
+    ST prolongation without widening the T wave (Surawicz 1967, calibrated within citrate-apheresis
+    human QTc excursions in Laspina 2002); normal electrolytes stay invariant."""
+    def sample_beat(*, potassium: float = 4.0, ionized_calcium: float = 1.18) -> np.ndarray:
+        cycle = CardiacCycle(np.random.default_rng(11))
+        ecg = ECGMonitor(np.random.default_rng(12))
+        s = cycle.seed(60.0, RhythmType.SINUS)
+        out = []
+        for idx in range(1000):
+            if idx:
+                s = cycle.step(0.001, 60.0, RhythmType.SINUS)
+            out.append(ecg.step(0.001, s, potassium=potassium, ionized_calcium=ionized_calcium))
+        return np.array(out)
+
+    normal = sample_beat(potassium=4.0, ionized_calcium=1.18)
+    edge_norm = sample_beat(potassium=3.5, ionized_calcium=1.10)
+    np.testing.assert_allclose(normal, edge_norm, atol=1e-12)
+
+    hypok = sample_beat(potassium=2.4, ionized_calcium=1.18)
+    # ST depression (80-120 ms), flattened T wave (~248 ms), and upright post-T U wave (~410-520 ms).
+    assert float(np.mean(hypok[80:120])) < float(np.mean(normal[80:120])) - 0.03
+    assert hypok[220:300].max() < normal[220:300].max() - 0.05
+    assert hypok[400:540].max() > normal[400:540].max() + 0.04
+
+    hypoca = sample_beat(potassium=4.0, ionized_calcium=0.70)
+    t_idx_norm = 180 + int(np.argmax(normal[180:520]))
+    t_idx_ca = 180 + int(np.argmax(hypoca[180:520]))
+    assert t_idx_ca > t_idx_norm + 25
+    assert hypoca[180:520].max() == pytest.approx(normal[180:520].max(), abs=0.02)
+    t_width_norm = int(np.sum(normal[180:520] > 0.5 * normal[180:520].max()))
+    t_width_ca = int(np.sum(hypoca[180:520] > 0.5 * hypoca[180:520].max()))
+    assert abs(t_width_ca - t_width_norm) <= 4
+
+
+@pytest.mark.invariant
+def test_spo2_erlang_dt_invariance_and_light_mode_r_on_t_vulnerability(engine_factory):
+    """SpO2Monitor 4-stage Erlang transition is dt-invariant, ECGMonitor.vulnerable_for_state
+    matches T-wave vulnerability without waveform stepping, and failed cardioversion preserves cycle phase."""
+    fine, coarse = SpO2Monitor(), SpO2Monitor()
+    fine.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+    coarse.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+    for _ in range(2000):
+        fine.step_raw(0.01, True, False, 0.4, 0.8, 1.0, 75.0, 1.0, 1.0)
+    for _ in range(10):
+        coarse.step_raw(2.0, True, False, 0.4, 0.8, 1.0, 75.0, 1.0, 1.0)
+    assert fine._transit is not None and coarse._transit is not None
+    assert fine._transit[3] == pytest.approx(coarse._transit[3], abs=1e-9)
+    assert fine.display_saturation is not None and coarse.display_saturation is not None
+    assert fine.display_saturation == pytest.approx(coarse.display_saturation, abs=0.15)
+
+    cycle = CardiacCycle(np.random.default_rng(5))
+    ecg = ECGMonitor(np.random.default_rng(6))
+    s = cycle.seed(60.0, RhythmType.SINUS)
+    vuln_hits = 0
+    for _ in range(1000):
+        s = cycle.step(0.001, 60.0, RhythmType.SINUS)
+        if ecg.vulnerable_for_state(s):
+            vuln_hits += 1
+    assert 35 <= vuln_hits <= 130
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=3), start=True)
+    eng.set_rhythm("AFIB")
+    eng.charge_defibrillator(20.0)
+    for _ in range(6):
+        eng.step(0.5)
+    phase_before = eng.cardiac_cycle.current.phase
+    eng.defibrillate(synchronized=True)
+    if eng.hemo.rhythm_type == RhythmType.AFIB:
+        assert eng.cardiac_cycle.current.phase == pytest.approx(phase_before, abs=1e-6)

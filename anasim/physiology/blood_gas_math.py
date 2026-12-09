@@ -22,12 +22,18 @@ _LOG = math.log
 
 def temperature_pco2_scale(temp_c: float) -> float:
     """Anaerobic Rosenthal/Bradley PCO2 ratio PCO2(temp_c) / PCO2(37 °C)."""
-    return 10.0 ** (-0.019 * (37.0 - temp_c))
+    if not math.isfinite(temp_c):
+        raise ValueError("temp_c must be finite")
+    t_eff = clamp(temp_c, 0.0, 50.0)
+    return 10.0 ** (-0.019 * (37.0 - t_eff))
 
 
 def temperature_o2_solubility(temp_c: float) -> float:
     """Dissolved O2 solubility in blood (STPD L / L / mmHg) at temp_c."""
-    return O2_SOLUBILITY * max(0.5, 1.0 + 0.013 * (37.0 - temp_c))
+    if not math.isfinite(temp_c):
+        raise ValueError("temp_c must be finite")
+    t_eff = clamp(temp_c, 0.0, 50.0)
+    return O2_SOLUBILITY * max(0.5, 1.0 + 0.013 * (37.0 - t_eff))
 
 
 def temperature_p50(temp_c: float) -> float:
@@ -67,9 +73,13 @@ def acid_base_p50(
     2007) left-shifts P50 by up to 28% (Dash 2016 Eq. 9c), and Fe3+ heme
     oxidation (methb_fraction > 0) further left-shifts P50 via allosteric coupling.
     """
+    if not (math.isfinite(ph_37) and math.isfinite(pco2_37)):
+        raise ValueError("ph_37 and pco2_37 must be finite")
     if at_37:
         ph, pco2, t_p50 = ph_37, pco2_37, 26.8
     else:
+        if not math.isfinite(temp_c):
+            raise ValueError("temp_c must be finite")
         scale = temperature_pco2_scale(temp_c) if pco2_scale is None else pco2_scale
         ph = ph_37 + 0.0147 * (37.0 - temp_c)
         pco2 = pco2_37 * scale
@@ -81,9 +91,9 @@ def acid_base_p50(
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
     p50 = t_p50 * ph_factor * co2_factor * _INV_P50_STD_SQ
-    if dpg_fraction < 1.0:
+    if math.isfinite(dpg_fraction) and dpg_fraction < 1.0:
         p50 *= 1.0 - 0.28 * (1.0 - clamp01(dpg_fraction))
-    if methb_fraction > 0.0:
+    if math.isfinite(methb_fraction) and methb_fraction > 0.0:
         p50 *= 1.0 - 0.55 * clamp(methb_fraction, 0.0, 0.70)
     return p50 if p50 > 0.5 else 0.5
 

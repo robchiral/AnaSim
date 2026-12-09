@@ -120,6 +120,7 @@ class ExtracorporealState:
     upper_body_paco2_37: float = 40.0
     upper_body_ph_37: float = 7.4
     coronary_sao2: float = 98.0
+    coronary_paco2_37: float = 40.0
     coronary_ph_37: float = 7.4
     lower_body_sao2: float = 98.0
     lower_body_pao2: float = 95.0

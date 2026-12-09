@@ -1141,7 +1141,12 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.sodium = float(fluids.arterial_sodium)
     state.potassium = float(fluids.arterial_potassium)
     state.chloride = float(fluids.arterial_chloride)
-    state.ionized_calcium = float(fluids.arterial_ionized_calcium(resp_state.ph_37))
+    upper_ph_37 = (
+        engine.extracorporeal.state.upper_body_ph_37
+        if engine.extracorporeal.is_arterial_support
+        else resp_state.ph_37
+    )
+    state.ionized_calcium = float(fluids.arterial_ionized_calcium(upper_ph_37))
     state.magnesium = float(fluids.arterial_magnesium)
     state.glucose = float(engine.glucose.arterial_glucose_mg_dl)
     state.albumin_g_l = float(fluids.arterial_plasma_albumin_g_l)
@@ -1811,8 +1816,12 @@ def step_coronary_from_state(
         else state.temp_c
     )
     cpg_prot = ecmo.state.cardioplegia_protection if ecmo.is_cpb else 1.0
+    # Use transmural LV back-pressure so positive pleural pressure (which raises both
+    # intracavitary LAP and aortic pressure) does not double-count against CO*SVR DBP,
+    # while venous_pressure still enforces elevated RAP back-pressure in PTX and CPR.
+    coronary_lap = max(hemo._effective_lap_tm() + hemo._pneumo_icp_add, hemo_state.venous_pressure)
     coronary.step(
-        dt, hemo_state.hr, coronary_sbp, coronary_dbp, max(hemo_state.lap, hemo_state.venous_pressure), art_hb,
+        dt, hemo_state.hr, coronary_sbp, coronary_dbp, coronary_lap, art_hb,
         coronary_sao2, hemo.myocardial_hypoxia,
         fibrillating=hemo_state.rhythm_type == RhythmType.VFIB, compressions=cpr_driving,
         venous_pressure=hemo_state.venous_pressure,

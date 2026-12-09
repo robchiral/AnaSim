@@ -191,7 +191,7 @@ class LungAeration:
         if self.elapsed < self.INTERVAL - 1e-12:
             return False
         pressure = self.pressure_area / self.elapsed
-        fraction = 1.0 / (1.0 + math.exp((self.opening_midpoint - pressure) / self.OPENING_WIDTH))
+        fraction = 1.0 / (1.0 + math.exp(clamp((self.opening_midpoint - pressure) / self.OPENING_WIDTH, -700.0, 700.0)))
         target = self.min_recruited + (1.0 - self.min_recruited) * fraction
         opening = self.OPENING_RATE if target > self.recruited else 0.0
         awake_active = self.spontaneous_breathing and self.glottic_intact
@@ -218,7 +218,7 @@ class LungAeration:
         # Low-pressure small-airway reopening/closure responds to PEEP 0-10 cmH2O
         # without clearing dense CT atelectatic shunt (Maisch 2008; Reinius 2009).
         s_open_frac = 1.0 / (
-            1.0 + math.exp((self.small_airway_open_pressure - pressure) / self.SMALL_AIRWAY_OPEN_WIDTH)
+            1.0 + math.exp(clamp((self.small_airway_open_pressure - pressure) / self.SMALL_AIRWAY_OPEN_WIDTH, -700.0, 700.0))
         )
         s_open = self.SMALL_AIRWAY_OPEN_RATE * max(0.0, s_open_frac - 0.02) / 0.98
         s_awake = 0.015 * (1.0 - self.unconscious) if awake_active else 0.0

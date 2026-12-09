@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.physiology.blood_chemistry import (
     MOLAR_GAS_VOLUME_STPD_L_MMOL,
     BloodChemistry,
@@ -107,13 +107,13 @@ def volatile_membrane_conductance(
     and nonzero ex-vivo PMP loop transfer across 1-10 L/min sweep (Morales Castro 2026).
     """
     area_raw = float(area_m2)
-    if math.isnan(area_raw) or area_raw <= 0.0:
+    if not math.isfinite(area_raw) or area_raw <= 0.0:
         return 0.0
     area = min(10.0, area_raw)
     if membrane_type == MembraneType.MICROPOROUS:
         return 10.0 * area
     sweep_raw = float(sweep_gas_l_min)
-    sweep = 3.0 if math.isnan(sweep_raw) else clamp(sweep_raw, 0.1, 16.0)
+    sweep = 3.0 if not math.isfinite(sweep_raw) else clamp(sweep_raw, 0.1, 16.0)
     sweep_scale = clamp((sweep / 3.0) ** 0.25, 0.65, 1.40)
     return 0.090 * area * sweep_scale
 
@@ -124,7 +124,7 @@ class MembraneOxygenator:
     STAGES = 2
 
     def __init__(self, area_m2: float = 1.8):
-        self.area_m2 = max(0.2, float(area_m2))
+        self.area_m2 = clamp_finite(float(area_m2), 0.2, 10.0, 1.8)
         self._last_out_pco2 = 35.0
         self._last_out_ph = 7.42
         self._last_out_po2 = 400.0
@@ -357,7 +357,7 @@ class MembraneOxygenator:
         frac_scale = 1.0 - methb
         hb_o2 = (max(0.0, float(hb_g_dl)) if math.isfinite(hb_g_dl) else 0.0) * frac_scale
         temp_c = clamp(float(temp_c), 10.0, 45.0) if math.isfinite(temp_c) else 37.0
-        dpg_fraction = clamp(float(dpg_fraction), 0.2, 2.5) if math.isfinite(dpg_fraction) else 1.0
+        dpg_fraction = clamp01(float(dpg_fraction)) if math.isfinite(dpg_fraction) else 1.0
         temp_p50_now = temperature_p50(temp_c) if _temp_p50 is None else _temp_p50
         pco2_scale = temperature_pco2_scale(temp_c) if _pco2_scale is None else _pco2_scale
         o2_sol = temperature_o2_solubility(temp_c) if _o2_sol is None else _o2_sol

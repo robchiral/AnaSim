@@ -575,7 +575,12 @@ without fluid or blood replacement. Venous compliance scales with baseline blood
 volume so resting filling pressure stays consistent across body sizes. High
 intrathoracic pressure from PEEP or a closed adjustable pressure-limiting (APL)
 valve raises right atrial pressure and impedes venous return, stopping venous
-return altogether if it exceeds mean systemic filling pressure.
+return altogether if it exceeds mean systemic filling pressure. Positive pleural
+pressure also transmits near 1:1 into intracavitary left atrial pressure (tidal
+positive-pressure transmission slope 0.94 in Bellemare 2007; pulmonary artery
+occlusion pressure tracking left ventricular end-diastolic pressure across PEEP
+in severe ARDS in Teboul 1989), while transmural filling pressure governs
+Starling preload and coronary diastolic backpressure.
 
 In untreated atrial fibrillation, atrioventricular nodal conduction limits peak
 ventricular rate and rapid rates further reduce stroke volume. Amiodarone and
@@ -835,9 +840,9 @@ Myocardial oxygen demand follows the rate-pressure product (Gobel 1978) plus a
 basal demand that remains even when mechanical work stops (isolated canine heart
 data in Harasawa 1992). Fibrillating myocardium still consumes most of a beating
 heart's resting demand, whereas hypothermic cardioplegic arrest scales basal
-demand and ischemic injury rate down with core temperature across prolonged
-aortic cross-clamp periods (adult cross-clamp limits in Nissinen 2009 and
-Al-Sarraf 2011). Coronary supply depends on diastolic pressure above the
+demand and ischemic injury rate down with core temperature to 15 °C (canine
+potassium-arrested myocardium in Chitwood 1979; adult cross-clamp limits in
+Nissinen 2009 and Al-Sarraf 2011). Coronary supply depends on diastolic pressure above the
 coronary zero-flow pressure (Nanto 2001; canine data in Jeremy 1986), diastolic
 duration, coronary flow reserve, and arterial oxygen content; above 25 mmHg left
 atrial pressure, a model calibration moderates further rises in whole-wall
@@ -1136,8 +1141,11 @@ unloading while leaving PaO₂ normal on supplemental oxygen.
 Two-wavelength pulse oximetry applies optical bias calibrated to canine
 benzocaine/prilocaine data (Barker 1989) so SpO₂ plateaus near 85% at high
 MetHb while fractional SaO₂ on arterial blood gas falls linearly. Intravenous
-methylene blue (1 to 2 mg/kg; Guay 2009) causes a brief optical SpO₂ dip before
-accelerating NADPH-methemoglobin reductase clearance, converting ferric MetHb
+methylene blue (1 to 2 mg/kg; Guay 2009) causes a transient optical SpO₂ dip
+peaking within roughly 30 to 45 seconds and resolving over 4 to 5 minutes
+without changing true arterial saturation (Kessler 1986; Rong 2019), routed
+through the peripheral circulatory transit delay, before accelerating
+NADPH-methemoglobin reductase clearance, converting ferric MetHb
 back to deoxyhemoglobin while conserving total blood oxygen content across
 separate pulmonary, arterial, and venous pools until ventilation or
 extracorporeal exchange reoxygenates it; cumulative doses above 7 mg/kg trigger
@@ -1942,10 +1950,16 @@ Hyperkalemia progresses from peaked T waves (scaled to calcium-adjusted
 effective potassium) through flattened P waves, prolonged PR interval, and a
 widening QRS complex with an upright sine-wave T complex to asystole. Severe
 hypermagnesemia likewise prolongs PR and QRS intervals and progresses to
-asystole, relieved by calcium chloride. In methemoglobinemia, two-wavelength
-pulse oximetry plateaus near 85% despite normal PaO₂ and falling fractional SaO₂
-(canine data in Barker 1989), and intravenous methylene blue produces a brief
-transient optical SpO₂ dip (Guay 2009).
+asystole, relieved by calcium chloride. Hypokalemia below 3.5 mEq/L flattens the
+T wave, depresses the ST segment, and adds an upright post-T U wave without
+prolonging true QT (Surawicz 1957, 1967). Hypocalcemia below 1.10 mmol/L ionized
+calcium selectively prolongs the isoelectric ST segment and QTc without widening
+the T wave (Surawicz 1967), using a teaching slope and 140% QTc ceiling bounded
+by human citrate-apheresis QTc excursions (Laspina 2002). In methemoglobinemia,
+two-wavelength pulse oximetry plateaus near 85% despite normal PaO₂ and falling
+fractional SaO₂ (canine data in Barker 1989), and intravenous methylene blue
+produces a transient optical SpO₂ dip (Kessler 1986; Rong 2019) while treating
+methemoglobinemia (Guay 2009).
 
 ### Monitoring during arrest
 
@@ -2350,9 +2364,11 @@ greater height and increase with greater weight (Schnider 1996); AnaSim also
 adds calibrated slower regression with age, higher pregnancy spread, and
 bedside cold/pinprick plus modified Bromage checks. Epidural boluses are capped at clinical
 concentrations (0.5% for bupivacaine and ropivacaine, 2.0% for lidocaine),
-weight repeat top-ups by potency, and deposit
-local anesthetic into biphasic systemic absorption pools (Burm 1987; Emanuelsson
-1997; Olofsen 2008), while accidental intravascular epidural injection routes
+weight repeat top-ups by potency, track each local anesthetic in independent
+subarachnoid and epidural pools so mixed or sequential dosing preserves
+drug-specific onset and regression kinetics (intermediate epidural mixture
+duration in Seow 1982), and deposit local anesthetic into biphasic systemic
+absorption pools (Burm 1987; Emanuelsson 1997; Olofsen 2008), while accidental intravascular epidural injection routes
 the bolus directly into central plasma (producing an immediate tachycardia when
 co-administered with 1:200,000 epinephrine, Neal 2018, and systemic toxicity
 without neuraxial block). Motor block lags sensory
@@ -2422,7 +2438,10 @@ objectives require spontaneous circulation without compressions and verify both
 displayed and true model MAP, requiring a current cuff reading within 60 seconds
 when no arterial line is placed (a failed cuff reading during true hypotension
 still satisfies checks at crisis onset); extracorporeal cases also accept
-arterial pump flow of at least 1.0 L/min as systemic perfusion. Debrief
+arterial pump flow of at least 1.0 L/min as systemic perfusion. In cardiac
+arrest, establishing VA ECMO or CPB at ELSO eCPR targets (at least 3.0 L/min
+flow, MAP at least 60 mmHg, and upper-body arterial saturation at least 92%;
+Richardson 2021) also satisfies post-arrest perfusion and stability outcomes. Debrief
 hypotension time sums periods with MAP below 65 mmHg or without spontaneous
 circulation or adequate arterial extracorporeal flow (at least 1.0 L/min), and
 debrief hypoxemia time uses upper-body arterial saturation during arterial

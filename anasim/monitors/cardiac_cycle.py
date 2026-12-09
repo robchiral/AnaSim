@@ -89,6 +89,7 @@ class CardiacCycle:
         self._display_hr = self._measured_hr
         self._agonal_spread = 0.0
         self._paced_capture = False
+        self._last_beats_started = 0
 
     @staticmethod
     def _mean_rr(hr: float) -> float:
@@ -177,6 +178,7 @@ class CardiacCycle:
             self._recent_rr.clear()
             self._recent_rr_total = 0.0
         self._update_display_hr()
+        self._last_beats_started = 1 if self._organized else 0
         return self._sample(beat_started=self._organized)
 
     def _update_display_hr(self) -> None:
@@ -240,6 +242,7 @@ class CardiacCycle:
         )
         organized = rhythm_org and hr > 0.0
         seeded_beat = False
+        self._last_beats_started = 0
         if not self._initialized or rhythm_type is not self._rhythm_type or organized != self._organized:
             # An organized rhythm change keeps the monitor's rate history.
             self._restart(hr, rhythm_type, paced_capture=paced)
@@ -263,6 +266,7 @@ class CardiacCycle:
                 self._rr_interval_s = self._elapsed_s + remaining * (new_mean_rr / prev_mean_rr)
         self._paced_capture = paced
         self._elapsed_s += dt
+        beats_started = 1 if seeded_beat else 0
         beat_started = False
         while self._elapsed_s >= self._rr_interval_s:
             completed_rr = self._rr_interval_s
@@ -279,6 +283,8 @@ class CardiacCycle:
             )
             self._rr_interval_s = self._next_rr(hr, rhythm_type, paced_capture=paced)
             beat_started = True
+            beats_started += 1
+        self._last_beats_started = beats_started
         if beat_started:
             self._recent_rr_total = sum(self._recent_rr)
 

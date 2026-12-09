@@ -226,6 +226,7 @@ class CardioplegiaController:
         self.last_cs_pressure_mmhg: float = 0.0
         self.last_protocol_used: str = ""
         self._dose_recorded: bool = True
+        self._dose_delivered_ml: float = 0.0
 
     @staticmethod
     def recipe(protocol: str, phase: str) -> CardioplegiaRecipe:
@@ -275,8 +276,8 @@ class CardioplegiaController:
         self.active_infusion = True
         self.infusion_stalled = not can_infuse
         self.manual_arrest_hold = False
-        self.breakthrough = False
         self._dose_recorded = False
+        self._dose_delivered_ml = 0.0
         self.protection_window_s = rec.protection_window_s
         # Preview initial CS pressure with patient viscosity so paused readouts match step 1.
         eff_visc = viscosity_ratio * (1.0 - 0.35 * rec.crystalloid_fraction)
@@ -292,6 +293,7 @@ class CardioplegiaController:
         self.infusion_stalled = False
         self.remaining_ml = 0.0
         self._dose_recorded = True
+        self._dose_delivered_ml = 0.0
         self.last_cs_pressure_mmhg = 0.0
 
     def set_manual_hold(self, arrested: bool) -> None:
@@ -322,6 +324,7 @@ class CardioplegiaController:
         max_crystalloid_ml: float | None = None,
         blood_supply_available: bool = True,
         coronary_perfusion: float = 1.0,
+        oxygen_availability: float = 1.0,
     ) -> CardioplegiaStepOutput:
         """Advance infusion delivery, cannula/CS pressures, myocardial temperature, and protection."""
         out = CardioplegiaStepOutput(infusate_temp_c=self.temp_c)
@@ -375,7 +378,13 @@ class CardioplegiaController:
             self.infusion_stalled = False
 
         if rec is not None and delivered_ml > 1e-9:
-            if not self._dose_recorded:
+            self._dose_delivered_ml += delivered_ml
+            self.remaining_ml = max(0.0, self.remaining_ml - delivered_ml)
+            if self.remaining_ml <= 1e-6:
+                self.active_infusion = False
+                self.remaining_ml = 0.0
+            meaningful_dose = self._dose_delivered_ml >= 1.0 or self.remaining_ml <= 1e-6
+            if not self._dose_recorded and meaningful_dose:
                 self._dose_recorded = True
                 self.dose_count += 1
                 self.doses_this_clamp += 1
@@ -384,10 +393,6 @@ class CardioplegiaController:
                     self.had_antegrade_this_clamp = True
                 else:
                     self.had_retrograde_this_clamp = True
-            self.remaining_ml = max(0.0, self.remaining_ml - delivered_ml)
-            if self.remaining_ml <= 1e-6:
-                self.active_infusion = False
-                self.remaining_ml = 0.0
 
             delivered_l = delivered_ml / 1000.0
             out.delivered_total_ml = delivered_ml
@@ -400,7 +405,8 @@ class CardioplegiaController:
             out.infusate_temp_c = self.temp_c
 
             self.total_crystalloid_ml += out.net_crystalloid_ml
-            self.time_since_dose_s = 0.0
+            if meaningful_dose:
+                self.time_since_dose_s = 0.0
 
             # Delivery pressure mechanics (Partington 1989; Ikonomidis 1994; Allen 1995).
             eff_visc = viscosity_ratio * (1.0 - 0.35 * rec.crystalloid_fraction)
@@ -442,12 +448,17 @@ class CardioplegiaController:
             if self.protection >= 0.25:
                 self._arrest_achieved = True
             if rec.phase == "hot_shot":
-                # Retrograde-only warm reperfusion leaves RV free-wall O2 extraction elevated (Allen 1995).
+                # Retrograde-only warm reperfusion leaves RV free-wall O2 extraction elevated (Allen 1995);
+                # aerobic energy recovery requires oxygenated post-oxygenator perfusate.
+                o2_avail = clamp01(oxygen_availability) if math.isfinite(oxygen_availability) else 0.0
                 hot_shot_base = (
                     0.13 if (self.route == "retrograde" and not self.had_antegrade_this_clamp) else 0.18
                 )
-                out.hot_shot_energy_boost = hot_shot_base * (delivered_ml / max(100.0, rec.default_volume_ml))
-            self.breakthrough = False
+                out.hot_shot_energy_boost = (
+                    hot_shot_base * o2_avail * (delivered_ml / max(100.0, rec.default_volume_ml))
+                )
+            if meaningful_dose:
+                self.breakthrough = False
         else:
             self.last_cs_pressure_mmhg = 0.0
             # Passive ambient/mediastinal equilibration continues under cross-clamp regardless of hold/protection.

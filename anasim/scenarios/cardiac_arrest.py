@@ -1,5 +1,7 @@
 """Ventricular fibrillation arrest during surgery."""
 
+import math
+
 from anasim.core.action_log import (
     ACTION_COMPRESSIONS,
     ACTION_DRUG_BOLUS,
@@ -18,13 +20,13 @@ from .base import (
     create_observe_step,
     equilibrate_maintenance_fio2,
     infusion_running,
+    patient_stable,
     require_all,
     require_etco2_above,
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
     require_tracheal_ventilation,
-    stability_outcome,
     tracheal_ventilation_confirmed,
 )
 
@@ -84,8 +86,37 @@ def _first_since_onset(engine, action: str, label: str) -> float | None:
     return records[0].time - onset if onset is not None and records else None
 
 
+def _ecpr_established(engine) -> bool:
+    """Qualifying VA ECMO / CPB eCPR rescue (Richardson 2021 ELSO targets: >= 3 L/min, MAP >= 60, SaO2 >= 92%)."""
+    ec = engine.extracorporeal
+    return (
+        _onset(engine) is not None
+        and ec.is_arterial_support
+        and ec.state.blood_flow_l_min >= 3.0
+        and not engine.hemo.compressions
+        and math.isfinite(engine.state.map)
+        and engine.state.map >= 60.0
+        and math.isfinite(engine.state.upper_sao2)
+        and engine.state.upper_sao2 >= 92.0
+    )
+
+
 def _circulation_restored(engine) -> bool:
-    return _onset(engine) is not None and engine.spontaneous_circulation
+    return _onset(engine) is not None and (engine.spontaneous_circulation or _ecpr_established(engine))
+
+
+def _compressions_within(limit_s: float):
+    def check(engine) -> bool:
+        onset = _onset(engine)
+        if onset is None:
+            return False
+        seconds = _first_since_onset(engine, ACTION_COMPRESSIONS, "on")
+        if seconds is not None and seconds <= limit_s:
+            return True
+        if engine.hemo.compressions and engine.state.time - onset <= limit_s:
+            return True
+        return _ecpr_established(engine)
+    return check
 
 
 def _within(action: str, label: str, limit_s: float):
@@ -122,9 +153,25 @@ def _require_start_compressions_or_rosc(engine) -> tuple[bool, str]:
     if _circulation_restored(engine):
         return True, ""
     return require_all(
-        _require_action(ACTION_COMPRESSIONS, "on", "Start chest compressions"),
+        lambda e: (
+            (e.hemo.compressions or _first_since_onset(e, ACTION_COMPRESSIONS, "on") is not None),
+            "" if (e.hemo.compressions or _first_since_onset(e, ACTION_COMPRESSIONS, "on") is not None)
+            else "Start chest compressions",
+        ),
         _anesthetics_stopped,
         require_oxygen_flow(),
+    )(engine)
+
+
+def _require_post_arrest_stable(engine) -> tuple[bool, str]:
+    if _ecpr_established(engine):
+        return require_tracheal_ventilation(engine)
+    return require_all(
+        _require_rosc,
+        require_map_at_least(),
+        require_oxygenation(92.0),
+        require_tracheal_ventilation,
+        require_etco2_above(20),
     )(engine)
 
 
@@ -180,6 +227,22 @@ def _epinephrine_outcome(engine) -> bool:
     return _circulation_restored(engine) and len(shocks) < 2
 
 
+def _ventilation_outcome(engine) -> bool:
+    if _onset(engine) is None:
+        return False
+    if _ecpr_established(engine):
+        return require_tracheal_ventilation(engine)[0]
+    return tracheal_ventilation_confirmed(engine)
+
+
+def _stability_outcome(engine) -> bool:
+    if not _circulation_restored(engine):
+        return False
+    if _ecpr_established(engine):
+        return True
+    return patient_stable(engine, min_sao2=92.0, min_map=65.0)
+
+
 def create_cardiac_arrest() -> Scenario:
     shock = _require_action(ACTION_SHOCK, "unsynchronized", "Deliver an unsynchronized shock")
     steps = [
@@ -219,13 +282,7 @@ def create_cardiac_arrest() -> Scenario:
                 "<i>Titrate oxygen to SpO₂ 92-98%, investigate the cause, get a 12-lead ECG, "
                 "and plan temperature control.</i>"
             ),
-            check_requirements=require_all(
-                _require_rosc,
-                require_map_at_least(),
-                require_oxygenation(92.0),
-                require_tracheal_ventilation,
-                require_etco2_above(20),
-            ),
+            check_requirements=_require_post_arrest_stable,
         ),
     ]
     return Scenario(
@@ -237,7 +294,7 @@ def create_cardiac_arrest() -> Scenario:
         events=(CaseEvent(EVENT, CRISIS_ONSET_S, "The ECG changes abruptly and the pulse is lost.", _start),),
         outcomes=(
             CaseOutcome("compressions", "Compressions within 1 minute of arrest",
-                        _within(ACTION_COMPRESSIONS, "on", 60.0),
+                        _compressions_within(60.0),
                         "Start compressions as soon as arrest is recognized.", milestone=True),
             CaseOutcome("anesthetics", "Anesthetic agents stopped",
                         lambda engine: _onset(engine) is not None and _anesthetics_stopped(engine)[0],
@@ -252,11 +309,10 @@ def create_cardiac_arrest() -> Scenario:
             CaseOutcome("rosc", "Circulation restored", _circulation_restored,
                         "Shockable rhythms respond best to early defibrillation with good compressions."),
             CaseOutcome("ventilation", "Tracheal ventilation maintained",
-                        lambda engine: _onset(engine) is not None and tracheal_ventilation_confirmed(engine),
+                        _ventilation_outcome,
                         "Keep ventilating with oxygen throughout the arrest."),
-            stability_outcome(
-                "Support pressure and oxygenation after circulation returns.",
-                when=_circulation_restored,
-            ),
+            CaseOutcome("stability", "Oxygenation and circulation stable",
+                        _stability_outcome,
+                        "Support pressure and oxygenation after circulation returns."),
         ),
     )

@@ -419,3 +419,20 @@ def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv
     advance_time(flum_eng, 60.0, dt=0.5, monitors=False)
     fb_nmb = check_drug_administration(flum_eng, "roc", amount=50.0)
     assert fb_nmb is not None and fb_nmb.code == "awake_neuromuscular_block"
+
+    # 6. Induction-level TCI propofol counts as induction in progress, and ECMO ventilation
+    # withdrawal requires both effective blood flow (>= 1.5 L/min) and sweep gas (>= 0.5 L/min).
+    from anasim.core.clinical_actions import check_ventilation_withdrawal
+
+    tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=3), start=True)
+    tci_eng.set_drug_target("propofol", 4.0)
+    assert check_drug_administration(tci_eng, "roc", amount=50.0) is None
+
+    ecmo_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
+    ecmo_eng.give_drug_bolus("roc", 70.0)
+    advance_time(ecmo_eng, 30.0, dt=0.5, monitors=False)
+    ecmo_eng.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
+    fb_nosweep = check_ventilation_withdrawal(ecmo_eng)
+    assert fb_nosweep is not None and fb_nosweep.code == "ventilation_stopped"
+    ecmo_eng.set_ecmo_sweep(3.0)
+    assert check_ventilation_withdrawal(ecmo_eng) is None

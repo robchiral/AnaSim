@@ -96,3 +96,25 @@ test("pending Apply is single-flight and a rejected command retains the draft", 
   assert.equal(commands, 2);
   editor.destroy();
 });
+
+test("destroy during in-flight submit restores field disabled state for next session and ignores late resolve", async (t) => {
+  const container = setupDom(t);
+  const target = new Field();
+  target.dataset = {};
+  let resolve;
+  const editor = new SettingsEditor(container, [target], () => new Promise(done => { resolve = done; }));
+  editor.sync(target, 3);
+  target.edit("5");
+  const pending = editor.submit();
+  assert.equal(target.disabled, true);
+  assert.equal(target.dataset.actionBusy, "true");
+  editor.destroy();
+  assert.equal(target.disabled, false);
+  assert.equal(target.dataset.actionBusy, undefined);
+  assert.equal(editor.destroyed, true);
+  // If a replacement session disables the field before the old promise resolves, late resolve must not touch it.
+  target.disabled = true;
+  resolve(true);
+  await pending;
+  assert.equal(target.disabled, true);
+});

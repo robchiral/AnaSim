@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from anasim.core.action_log import ACTION_SHOCK
+from anasim.core.constants import ARREST_CO_L_MIN
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.runtime import is_perfusing
 from anasim.core.state import AirwayType
@@ -51,7 +52,7 @@ def _responsiveness(engine: SimulationEngine) -> tuple[float, float]:
 
 def _in_arrest(engine: SimulationEngine) -> bool:
     ec = engine.extracorporeal
-    if (ec.is_va or ec.is_cpb) and ec.state.blood_flow_l_min >= 1.0:
+    if ec.is_arterial_support and ec.state.blood_flow_l_min > ARREST_CO_L_MIN:
         return False
     hemo = engine.hemo.state
     return (
@@ -217,7 +218,7 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
 def check_ventilation_withdrawal(engine: SimulationEngine) -> ActionFeedback | None:
     # Extracorporeal gas exchange supports apnea intentionally during CPB or ECMO lung rest.
     ec = engine.extracorporeal
-    if ec.is_active and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.05:
+    if ec.is_active and ec.state.effective_blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5:
         return None
     # The ventilator can display normal RR/VT during complete apnea.
     if engine.resp.state.apnea:
@@ -439,6 +440,12 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
 
     Used only to delay the awake-block warning; intubation checks ignore it.
     """
+    if (
+        "propofol" in engine.tci
+        and engine.tci["propofol"].target >= 3.0
+        and engine.hemo.circulation_fraction() > 0.0
+    ):
+        return True
     midaz_c1 = max(0.0, engine.pk["midazolam"].state.c1)
     flum_eff = max(0.0, engine.state.flumazenil_ce, engine.pk["flumazenil"].state.c1)
     if midaz_c1 > 0.0 and flum_eff > 0.0:

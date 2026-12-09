@@ -550,7 +550,10 @@ def create_cpb_weaning() -> Scenario:
                 lambda engine: not engine.extracorporeal.is_active and engine.spontaneous_circulation,
                 "Refill the vascular bed from the reservoir and stop CPB once native ejection is adequate.",
             ),
-            stability_outcome("Maintain post-bypass arterial pressure, oxygenation, and ventilation."),
+            stability_outcome(
+                "Maintain post-bypass arterial pressure, oxygenation, and ventilation.",
+                min_sao2=92.0,
+            ),
         ),
     )
 
@@ -739,6 +742,7 @@ def create_protamine_reversal() -> Scenario:
                     engine.coagulation.cumulative_protamine_mg > 0.0
                     or engine.state.heparin_u_ml <= 0.25
                 ),
+                min_sao2=92.0,
             ),
         ),
     )

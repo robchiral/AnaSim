@@ -133,6 +133,8 @@ class DrugControllerMixin:
         rate = finite_number("rate", rate_user_unit)
         if rate < 0.0:
             raise ValueError("rate must not be negative")
+        if rate < 1e-9:
+            rate = 0.0
         internal_rate = convert_rate(rate, user_unit, model_unit, weight_kg=self.patient.weight)
         if not (0.0 <= internal_rate <= MAX_INFUSION_RATE_INTERNAL):
             raise ValueError(f"{spec.generic_name} infusion rate exceeds supported range")

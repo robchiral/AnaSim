@@ -559,6 +559,22 @@ def test_gas_supply_failsafe_cutoff_pipeline_restore_and_switchover_dt_invarianc
         vols.append(g.o2.cylinder_volume_l)
     assert vols[0] == pytest.approx(vols[1], abs=1e-3)
 
+    # Mid-step ventilator drive-gas failover (O2 cylinder exhausting -> Air cylinder) is dt-invariant.
+    air_vols = []
+    for dt in (0.5, 20.0):
+        g = GasSupplySystem()
+        g.set_drive_gas_mode("o2")
+        g.o2.set_pipeline(False)
+        g.o2.set_cylinder_valve(True)
+        g.o2.cylinder_volume_l = O2_CYLINDER_CAPACITY_L * (FAILSAFE_CUTOFF_PSIG / O2_CYLINDER_FULL_PSIG) + 1.0
+        g.air.set_pipeline(False)
+        g.air.set_cylinder_valve(True)
+        for _ in range(round(20.0 / dt)):
+            g.step(dt, o2_fgf=0.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
+        air_vols.append(g.air.cylinder_volume_l)
+    assert air_vols[0] < O2_CYLINDER_CAPACITY_L - 0.5
+    assert air_vols[0] == pytest.approx(air_vols[1], abs=0.05)
+
 
 def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(engine_factory, advance_time):
     """Zero-VT obstructed VCV draws compression-only drive gas, PSV/SIMV spontaneous breaths consume

@@ -1687,11 +1687,18 @@ def test_steady_state_initialization_equilibrates_hypothermia_and_high_pvr(engin
             config=SimulationConfig(mode="awake", dt=0.5, rng_seed=34, maintenance_fluid_ml_hr=0.0),
             start=True, baseline_temp=temp_c,
         )
+        assert all(math.isfinite(v) for v in eng.arrhythmias._remaining.values())
         m0, vt0, cbf0 = eng.state.map, eng.state.vt, eng.cerebral.last_cbf_ratio
         eng.step(0.5)
         assert abs(eng.state.map - m0) < 1.0
         assert abs(eng.state.vt - vt0) < 20.0
         assert abs(eng.cerebral.last_cbf_ratio - cbf0) < 0.05
+
+    hypo_ss = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=34),
+        start=False, baseline_temp=28.0,
+    )
+    assert all(math.isfinite(v) for v in hypo_ss.arrhythmias._remaining.values())
 
     # High-PVR steady state (severe COPD + hypoxemia + high PEEP) accounts for RV afterload flow cap.
     pvr_model = HemodynamicModel(Patient(age=65, weight=75, height=175, sex="male", copd_severity=1.0))
@@ -1725,3 +1732,68 @@ def test_anesthesia_blunts_mild_hypoxic_tachycardia_while_preserving_severe_hypo
     assert awake_mild_rise > 1.5
     assert prop_mild_rise < 0.6 * awake_mild_rise
     assert prop_sev_rise > prop_mild_rise + 4.0
+
+
+@pytest.mark.clinical
+def test_peep_pleural_transmission_raises_intracavitary_lap_without_coronary_double_count(
+    engine_factory, advance_time,
+):
+    """Positive PEEP transmits pleural pressure into intracavitary LAP (Bellemare 2007
+    positive-pressure slope 0.94; Teboul 1989 PAOP tracking LVEDP across PEEP) while
+    transmural filling pressure stays lower and does not trigger false coronary ischemia
+    in a healthy heart."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=11), start=True)
+    eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=0.0, ie="1:2")
+    advance_time(eng, 45.0, dt=0.5, monitors=False)
+    lap_0 = eng.hemo.state.lap
+    lap_tm_0 = eng.hemo._effective_lap_tm()
+
+    eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=15.0, ie="1:2")
+    advance_time(eng, 45.0, dt=0.5, monitors=False)
+    lap_15 = eng.hemo.state.lap
+    lap_tm_15 = eng.hemo._effective_lap_tm()
+
+    assert lap_15 > lap_0 + 2.5
+    assert lap_15 - lap_tm_15 > 2.0
+    assert lap_tm_15 <= lap_tm_0 + 1.0
+    assert eng.hemo.coronary.ischemia < 0.05
+
+
+@pytest.mark.invariant
+def test_fever_hemorrhage_vasodilation_pressor_saturation_and_zero_flow_hct(engine_factory, advance_time):
+    """Sepsis does not pull febrile/hemorrhagic vasodilation upward, vasodilators remain additive
+    under pressor saturation, and zero-flow arrest freezes arterial Hb/Hct across IV fluid boluses."""
+    m_base = _model()
+    m_sep = _model()
+    m_sep.sepsis_severity = 0.4
+    for m in (m_base, m_sep):
+        m.add_volume(-1800.0)
+        for _ in range(90):
+            m.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, temp_c=40.5)
+    assert m_sep.state.svr <= m_base.state.svr + 1.0
+
+    m_press = _model()
+    m_combo = _model()
+    for _ in range(90):
+        st_p = m_press.step(1.0, 3.0, 0.0, 20.0, -2.0, 40.0, 95.0, ce_phenyl=80.0, ce_vaso=120.0)
+        st_c = m_combo.step(
+            1.0, 3.0, 0.0, 20.0, -2.0, 40.0, 95.0,
+            ce_phenyl=80.0, ce_vaso=120.0, ce_mil=300.0, ce_dobu=300.0,
+        )
+    assert st_c.svr < st_p.svr * 0.85
+
+    arrest = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, maintenance_fluid_ml_hr=0.0, rng_seed=9),
+        start=True,
+    )
+    arrest.set_rhythm("ASYSTOLE")
+    advance_time(arrest, 5.0, dt=0.5, monitors=False)
+    hct_before = arrest.state.hct
+    hb_before = arrest.state.hb_g_dl
+    arrest.hemo.add_volume(1500.0, label="crystalloid")
+    advance_time(arrest, 20.0, dt=0.5, monitors=False)
+    assert arrest.state.hct == pytest.approx(hct_before, abs=1e-4)
+    assert arrest.state.hb_g_dl == pytest.approx(hb_before, abs=1e-3)
+    arrest.set_rhythm("SINUS")
+    advance_time(arrest, 30.0, dt=0.5, monitors=False)
+    assert arrest.state.hct < hct_before - 0.03

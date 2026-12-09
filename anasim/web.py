@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from anasim.core.drug_registry import get_drug_spec
     from anasim.core.engine import SimulationEngine
     from anasim.core.enums import RhythmType
-    from anasim.core.monitors import display_tenths, refresh_instant_alarms
+    from anasim.core.monitors import display_int, display_tenths, refresh_instant_alarms
     from anasim.core.projection import (
         assisted_positive_pressure,
         circuit_connected,
@@ -116,6 +116,7 @@ def preload_runtime() -> None:
         "get_drug_spec": _drug_registry.get_drug_spec,
         "SimulationEngine": _engine.SimulationEngine,
         "RhythmType": _enums.RhythmType,
+        "display_int": _monitors.display_int,
         "display_tenths": _monitors.display_tenths,
         "refresh_instant_alarms": _monitors.refresh_instant_alarms,
         "assisted_positive_pressure": _projection.assisted_positive_pressure,
@@ -296,6 +297,8 @@ def _num(value, digits=None):
     value = float(value)
     if not math.isfinite(value):
         return None
+    if digits == 0:
+        return display_int(value)
     return round(value, digits) if digits is not None else value
 
 
@@ -1295,6 +1298,8 @@ class WebSession:
                 "bromage": engine.neuraxial.bromage_score,
                 "epidural_catheter": engine.neuraxial.epidural_catheter,
                 "epidural_rate": _num(engine.neuraxial.epidural_infusion_ml_hr, 1),
+                "epidural_drug": engine.neuraxial.epidural_infusion_drug,
+                "epidural_conc": _num(engine.neuraxial.epidural_infusion_conc_pct, 3),
                 "last_check": None if engine.neuraxial.last_check is None else {
                     "time": _num(engine.neuraxial.last_check.time, 1),
                     "sensory_label": engine.neuraxial.last_check.sensory_label,
@@ -1480,12 +1485,10 @@ class WebSession:
             sga_fb = self.engine.attempt_sga()
             if sga_fb is not None and sga_fb.blocked:
                 return self._clinical_result(sga_fb)
-            if self.case_run is not None and prev == AirwayType.ETT and not was_esophageal:
-                self.case_run.record_transition("extubation")
             if feedback is not None and sga_fb is not None and self.case_run is not None:
                 self.case_run.record_safety(sga_fb)
             return self._clinical_result(feedback or sga_fb)
-        if self.case_run is not None and prev == AirwayType.ETT and not was_esophageal:
+        if self.case_run is not None and (leaving_infraglottic or leaving_sga) and not was_esophageal:
             self.case_run.record_transition("extubation")
         self.engine.set_airway_mode(mode)
         if not circuit_connected(self.engine):
@@ -1538,8 +1541,12 @@ class WebSession:
     def _cmd_neuraxial_spinal(
         self, drug: str = "bupivacaine", dose_mg: float = 12.5, baricity: str = "hyperbaric",
     ):
-        dose = domain.bounded_number("spinal dose", dose_mg, 1.0, 150.0, unit="mg")
-        feedback = check_drug_administration(self.engine, str(drug).strip().lower(), amount=dose)
+        if not isinstance(drug, str):
+            raise ValueError(f"Unsupported spinal drug: {drug!r}")
+        drug_norm = drug.strip().lower()
+        max_spinal_mg = 675.0 if drug_norm == "lidocaine" else (200.0 if drug_norm == "ropivacaine" else 150.0)
+        dose = domain.bounded_number("spinal dose", dose_mg, 1.0, max_spinal_mg, unit="mg")
+        feedback = check_drug_administration(self.engine, drug_norm, amount=dose)
         self.engine.give_spinal(drug=drug, dose_mg=dose, baricity=baricity)
         text = f"Spinal {baricity} {drug} {dose:g} mg given"
         return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
@@ -1764,8 +1771,11 @@ class WebSession:
         if "ie" in fields and (not isinstance(fields["ie"], str) or fields["ie"] not in IE_RATIOS):
             raise ValueError(f"Unsupported I:E ratio {fields['ie']!r}")
         assisted = assisted_positive_pressure(self.engine)
+        prev_peep = self.engine.vent.settings.peep
         self.engine.vent.update_settings(**fields)
         self.engine._sync_paused_respiratory_projection()
+        if not self.engine.running and abs(self.engine.vent.settings.peep - prev_peep) > 1e-6:
+            self.engine._sync_cardiac_state()
         return self._assistance_result(assisted)
 
     def _cmd_drug_rate(self, key: str, rate: float):
@@ -2098,7 +2108,7 @@ class WebSession:
 
     def _ecmo_gas_supported(self) -> bool:
         ec = self.engine.extracorporeal
-        return ec.is_active and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.05
+        return ec.is_active and ec.state.effective_blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5
 
     def _lung_assisted(self) -> bool:
         return (
@@ -2290,6 +2300,7 @@ class WebSession:
         phase: str = "induction",
         volume_ml: float | None = None,
         flow_ml_min: float | None = None,
+        temp_c: float | None = None,
     ):
         self.engine.give_cardioplegia(
             protocol,
@@ -2297,6 +2308,7 @@ class WebSession:
             phase=phase,
             volume_ml=volume_ml,
             flow_ml_min=flow_ml_min,
+            temp_c=temp_c,
         )
         proto_label = "del Nido" if str(protocol).strip().lower() == "del_nido" else "Buckberg"
         text = f"{proto_label} {phase} ({route}) cardioplegia started"

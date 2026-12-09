@@ -280,6 +280,9 @@ class EtCO2Readout:
         self._latched_breath_index: int | None = None
         self._last_full_breath_clock: float | None = None
         self._consecutive_low_peaks = 0
+        self._breath_was_full = False
+        self._had_shallow_insp = False
+        self._insp_max_l = 0.0
 
     @property
     def valid(self) -> bool:
@@ -310,6 +313,9 @@ class EtCO2Readout:
         self._latched_breath_index = None
         self._last_full_breath_clock = 0.0 if self._has_sample else None
         self._consecutive_low_peaks = 0
+        self._breath_was_full = False
+        self._had_shallow_insp = False
+        self._insp_max_l = 0.0
         self.et_gases = et_gases if self._has_sample else (0.0, 0.0, 0.0, 0.0)
         self._peak_gases = self.et_gases
         self._exhale_gases = self.et_gases
@@ -334,6 +340,9 @@ class EtCO2Readout:
         self._latched = False
         self._had_exhalation_peak = False
         self._saw_exhale_gases = False
+        self._breath_was_full = False
+        self._had_shallow_insp = False
+        self._insp_max_l = 0.0
         if disconnected:
             self._has_sample = False
             self._has_gas_sample = False
@@ -469,7 +478,11 @@ class EtCO2Readout:
                 self._gas_age_s = cap_age
         if breath_index is not None and breath_index != self._last_breath_index:
             if self._peak > 1.0 and not self._latched:
-                self._latch_peak(self._last_breath_index, accept_decaying=accept_decaying)
+                self._latch_peak(
+                    self._last_breath_index,
+                    shallow=self._had_shallow_insp and not self._breath_was_full,
+                    accept_decaying=accept_decaying,
+                )
             elif accept_decaying and not self._latched and not self._had_exhalation_peak:
                 self._recent_peaks.clear()
                 self._last_full_breath_clock = None
@@ -482,17 +495,45 @@ class EtCO2Readout:
             self._last_breath_index = breath_index
             self._peak = 0.0
             self._latched = False
+            self._breath_was_full = True
+            self._had_shallow_insp = False
+            self._insp_max_l = 0.0
+        if exhaling and not self._exhaling and not cpr_oscillating:
+            if self._insp_max_l > 0.0:
+                if dead_space_l <= 0.0 or self._insp_max_l > dead_space_l:
+                    self._breath_was_full = True
+                    self._had_shallow_insp = False
+                else:
+                    self._breath_was_full = False
+                    self._had_shallow_insp = True
+                    if self._latched:
+                        self._peak = 0.0
+                        self._latched = False
+                        self._saw_exhale_gases = False
+                self._insp_max_l = 0.0
+        exhalation_ended = self._exhaling and not exhaling
         new_inspiration = not exhaling and dead_space_l > 0.0 and inhaled_l > dead_space_l
+        insp_started = exhalation_ended and inhaled_l > 0.0
+        end_pause = exhalation_ended and inhaled_l <= 0.0
+        breath_is_full = self._breath_was_full or dead_space_l <= 0.0
         # Shallow breaths that move less than dead_space_l past the port (e.g. partial
         # mask leak or shallow ETT breaths) still cycle a measurable capnogram (> 3 mmHg);
-        # let them refresh the peak on exhalation end without validating apneic CPR ripples.
+        # classify from the breath's own inspired volume rather than the next breath's first sample.
         shallow_cycle = (
             not cpr_oscillating
-            and not exhaling
-            and self._exhaling
-            and dead_space_l > 0.0
-            and 0.0 < inhaled_l <= dead_space_l
+            and not breath_is_full
+            and (
+                (insp_started and dead_space_l > 0.0 and inhaled_l <= dead_space_l)
+                or (end_pause and self._had_shallow_insp)
+            )
             and self._peak > 3.0
+        )
+        full_transition = (
+            not cpr_oscillating
+            and breath_is_full
+            and insp_started
+            and dead_space_l > 0.0
+            and inhaled_l <= dead_space_l
         )
         if exhaling:
             self._had_exhalation_peak = False
@@ -506,12 +547,12 @@ class EtCO2Readout:
                 if self._has_sample and co2 > 1.0 and co2 >= self.value - 1.0:
                     self.et_gases = et_gases
             self._latched = False
-        end_pause = self._exhaling and not exhaling and inhaled_l <= 0.0
-        if (end_pause or new_inspiration or shallow_cycle) and not self._latched:
-            if self._peak > 1.0:
-                self._latch_peak(breath_index, shallow=shallow_cycle, accept_decaying=accept_decaying)
-                self._latched = True
-            elif accept_decaying and not self._had_exhalation_peak and (end_pause or new_inspiration):
+        if (end_pause or new_inspiration or full_transition or shallow_cycle) and not self._latched:
+            if self._peak > 1.0 and (not cpr_oscillating or breath_is_full or end_pause or new_inspiration):
+                if not cpr_oscillating or breath_is_full or new_inspiration or not (dead_space_l > 0.0 and end_pause and not self._breath_was_full):
+                    self._latch_peak(breath_index, shallow=shallow_cycle, accept_decaying=accept_decaying)
+                    self._latched = True
+            elif accept_decaying and not self._had_exhalation_peak and (end_pause or new_inspiration or full_transition):
                 self._recent_peaks.clear()
                 self._last_full_breath_clock = None
                 self._consecutive_low_peaks = 0
@@ -519,12 +560,22 @@ class EtCO2Readout:
                 self._has_sample = False
                 self._latch_gas_only()
                 self._latched = True
-            elif new_inspiration:
+            elif new_inspiration or full_transition:
                 self._latch_gas_only()
                 self._latched = True
-        if new_inspiration or shallow_cycle or (end_pause and dead_space_l <= 0.0):
+        if new_inspiration or full_transition or shallow_cycle or (end_pause and dead_space_l <= 0.0):
             self._peak = 0.0
             self._latched = False
+            if shallow_cycle:
+                self._had_shallow_insp = False
+        if not exhaling:
+            if new_inspiration:
+                self._breath_was_full = True
+                self._had_shallow_insp = False
+                self._insp_max_l = max(self._insp_max_l, inhaled_l)
+            elif not cpr_oscillating and inhaled_l > 0.0:
+                if inhaled_l > self._insp_max_l:
+                    self._insp_max_l = inhaled_l
         self._exhaling = exhaling
         self._expire()
 
@@ -536,5 +587,7 @@ class EtCO2Readout:
                 self._recent_peaks.clear()
             self._last_full_breath_clock = None
             self._consecutive_low_peaks = 0
+            self._breath_was_full = False
+            self._had_shallow_insp = False
         if not (self._has_gas_sample and self._gas_age_s <= eff_timeout):
             self.et_gases = (0.0, 0.0, 0.0, 0.0)

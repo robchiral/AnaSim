@@ -456,6 +456,31 @@ class TestCapnography:
             ro.interrupt(0.1, disconnected=False, idle_airway=True)
         assert not ro.valid and not ro.gas_valid
 
+        # Shallow breath following a full breath with end-expiratory pause still latches instead of timing out,
+        # and apneic CPR ripples after a prior full breath expire rather than holding valid indefinitely.
+        ro_sh = EtCO2Readout()
+        for _ in range(10):
+            ro_sh.update(0.1, False, 0.0, inhaled_l=0.45, dead_space_l=0.15, breath_index=1)
+        for _ in range(15):
+            ro_sh.update(0.1, True, 38.0, inhaled_l=0.0, dead_space_l=0.15, breath_index=1)
+        ro_sh.update(0.1, False, 0.0, inhaled_l=0.0, dead_space_l=0.15, breath_index=1)  # end_pause
+        for _ in range(10):
+            for _ in range(10):
+                ro_sh.update(0.1, False, 0.0, inhaled_l=0.08, dead_space_l=0.15, breath_index=1)
+            for _ in range(15):
+                ro_sh.update(0.1, True, 22.0, inhaled_l=0.0, dead_space_l=0.15, breath_index=1)
+        assert ro_sh.valid and ro_sh.value == pytest.approx(22.0)
+
+        ro_cpr = EtCO2Readout()
+        for _ in range(10):
+            ro_cpr.update(0.1, False, 0.0, inhaled_l=0.45, dead_space_l=0.15, breath_index=1)
+        for _ in range(15):
+            ro_cpr.update(0.1, True, 38.0, inhaled_l=0.0, dead_space_l=0.15, breath_index=1)
+        for _ in range(100):
+            ro_cpr.update(0.3, True, 2.5, inhaled_l=0.0, dead_space_l=0.15, breath_index=1, cpr_oscillating=True)
+            ro_cpr.update(0.3, False, 0.0, inhaled_l=0.03, dead_space_l=0.15, breath_index=1, cpr_oscillating=True)
+        assert not ro_cpr.valid
+
 
 @pytest.mark.invariant
 def test_paused_poor_mask_seal_clears_capno_and_apneic_setter_preserves_zero_et_gas(engine_factory, advance_time):

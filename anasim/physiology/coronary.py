@@ -91,7 +91,7 @@ class CoronaryModel:
 
     @staticmethod
     def _nonneg_pressure(value: float) -> float:
-        return 0.0 if math.isnan(value) else max(0.0, value)
+        return 0.0 if not math.isfinite(value) else max(0.0, value)
 
     def step(self, dt: float, hr: float, sbp: float, dbp: float, lap: float,
              hb: float, saturation: float, hypoxia: float = 0.0, *,
@@ -125,11 +125,12 @@ class CoronaryModel:
         saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else 98.0
         hypoxia = clamp01(hypoxia)
         venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else 13.0
-        temp_c = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
+        # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
+        temp_c = clamp(temp_c, 15.0, 42.0) if math.isfinite(temp_c) else 37.0
         sbp_val = self._nonneg_pressure(sbp)
         dbp_val = self._nonneg_pressure(dbp)
         active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp)
-        temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.20, 1.50)
+        temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50)
         if cardioplegia_arrest:
             # Cold diastolic cardioplegic arrest lowers basal myocardial VO2 >85-90%
             # and extends safe cross-clamp tolerance well past 60-90 min (Nissinen 2009; Al-Sarraf 2011).

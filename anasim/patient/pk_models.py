@@ -344,7 +344,11 @@ class MammillaryPK:
         """Apply drug covariates without changing central mass or losing flow scaling."""
         scales = (v1, cl1, cl2, cl3)
         old = (self.v1_scale, self.cl1_scale, self.cl2_scale, self.cl3_scale)
-        if scales == old or all(math.isclose(a, b, rel_tol=1e-3) for a, b in zip(scales, old, strict=True)):
+        resetting_to_unity = scales == (1.0, 1.0, 1.0, 1.0) and old != scales
+        if scales == old or (
+            not resetting_to_unity
+            and all(math.isclose(a, b, rel_tol=1e-3) for a, b in zip(scales, old, strict=True))
+        ):
             return False
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
@@ -1245,6 +1249,10 @@ class SuccinylcholinePK(MammillaryPK):
     def _step_asymmetric_washout(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         """Conserved midpoint integration with slowed NMJ Phase I efflux during AChE inhibition."""
         s = self.state
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
+            return s
+        if input_rate_per_sec < 0.0:
+            input_rate_per_sec = 0.0
         if not (input_rate_per_sec or super().has_mass()):
             return s
         v1, v2 = self.v1, self.v2
@@ -1312,15 +1320,19 @@ class SuccinylcholinePK(MammillaryPK):
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
             return self.state
+        if input_rate_per_sec < 0.0:
+            input_rate_per_sec = 0.0
+        ce_prev = self.state.ce
         if self._ce_washout_scale >= 1.0 - 1e-9:
             state = super().step(dt_sec, input_rate_per_sec)
         else:
             state = self._step_asymmetric_washout(dt_sec, input_rate_per_sec)
-        if self.circulation > 0.0 and (state.ce > 0.0 or self.phase2_exposure > 0.0):
+        if self.circulation > 0.0 and (ce_prev > 0.0 or state.ce > 0.0 or self.phase2_exposure > 0.0):
             dt_eff_min = (dt_sec / 60.0) * self.circulation
             decay = math.exp(-math.log(2.0) * dt_eff_min / 30.0)
             p2_scale = math.sqrt(self.cl1_scale) * self._ce_washout_scale
-            self.phase2_exposure = self.phase2_exposure * decay + state.ce * p2_scale * dt_eff_min
+            ce_mid = 0.5 * (ce_prev + state.ce)
+            self.phase2_exposure = self.phase2_exposure * decay + ce_mid * p2_scale * dt_eff_min
         return state
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
@@ -1553,6 +1565,8 @@ class _EpiduralAbsorptionPK(MammillaryPK):
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
         if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not math.isfinite(input_rate_per_sec):
             return self.state
+        if input_rate_per_sec < 0.0:
+            input_rate_per_sec = 0.0
         absorbed_rate = 0.0
         if self.circulation > 0.0 and (
             self._epi_fast_mg > 0.0 or self._epi_fast_epi_mg > 0.0 or self._epi_slow_mg > 0.0
