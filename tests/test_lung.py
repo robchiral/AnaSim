@@ -88,7 +88,7 @@ def test_age_and_peep_set_anesthetized_oxygenation(engine_factory, advance_time)
     assert gradient[0] == pytest.approx(52.0 * shunt[0] / 0.048, abs=10.0)
     assert 1.0 < (gradient[1] - gradient[0]) / 40.0 < 1.8
 
-    for age, low, high in ((30, -10.0, 15.0), (70, 20.0, 50.0)):
+    for age, low, high in ((30, -10.0, 15.0), (70, 15.0, 50.0)):
         base_tiva = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=123),
             start=True, age=age,

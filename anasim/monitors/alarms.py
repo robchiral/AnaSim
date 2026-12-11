@@ -4,6 +4,7 @@ THRESHOLDS = {
     "BIS_min": 20, "BIS_max": 70,
     "MAP_min": 60, "MAP_max": 110,
     "HR_min": 45, "HR_max": 120,
+    "ST_max": 0.10,  # mV ST depression (1.0 mm at 10 mm/mV; Sandau 2017)
     "SpO2_min": 90, "SpO2_max": 100,
     "EtCO2_min": 30, "EtCO2_max": 45,
     "RR_min": 5,
@@ -22,6 +23,7 @@ DEFAULT_DELAYS = {
     "BIS": 0,
     "MAP": 0,
     "HR": 0,
+    "ST": 60,  # Sustained > 1.0 mm ST depression for >= 60 s (Sandau 2017: 1-2 mm for >= 1 min)
     "SpO2": 5,
     "EtCO2": 0,
     "RR": 15,

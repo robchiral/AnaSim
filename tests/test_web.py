@@ -447,7 +447,7 @@ def test_ventilator_display_and_disconnection_alarm():
     assert replayed[0]["volume"] == loop["volume"]
     assert v["rr_source"] == "co2"
     # Oxygen uptake keeps end-tidal below inspired O2.
-    assert 70 < v["eto2"] < v["fio2"] - 3
+    assert 40 < v["eto2"] < v["fio2"] - 3
     assert snaps[-1]["alarms"] == {}
 
     # A brief disconnection must not accumulate into the next episode's delay.
@@ -1486,3 +1486,72 @@ def test_extracorporeal_settings_rejects_fractional_cannula_size():
     cmd(ec, "extracorporeal_start", mode="vv_ecmo", blood_flow=4.0, sweep_gas=3.0)
     with pytest.raises(ValueError, match="integer"):
         cmd(ec, "extracorporeal_settings", arterial_fr=18.5)
+
+
+def test_clinical_audit_workstation_defaults_blood_io_and_nibp_interval():
+    """Verify maintenance low-flow FGF, PBW-scaled awake standby VT, extubation vent auto-stop,
+    blood-product I/O + pending infusions, clinical drug/TCI UI defaults, ECG rhythm/ST, and NIBP intervals."""
+    # 1. Maintenance starts on low-flow Air/O2 (1 L/min + 1 L/min) rather than 100% O2.
+    for maint_type in ("tiva", "balanced"):
+        maint = WebSession({**PATIENT, "mode": "steady_state", "maint_type": maint_type, "tci_enabled": True})
+        snap = maint.snapshot()
+        assert snap["controls"]["fgf"] == {"o2": 1.0, "air": 1.0, "n2o": 0.0}
+        assert 40.0 <= snap["vitals"]["fio2"] <= 65.0
+        assert snap["vitals"]["rhythm"] == snap["controls"]["ecg_rhythm"]
+        assert snap["vitals"]["st_depression_mv"] == pytest.approx(0.0)
+        # Only propofol, remi, and fentanyl expose TCI controls in the browser UI.
+        ui_tci_keys = {d["key"] for d in parse(maint.info())["drugs"] if d["tci_unit"] is not None}
+        assert ui_tci_keys == {"propofol", "remi", "fentanyl"}
+
+    # 2. Extubating ETT -> Mask auto-stops mechanical ventilation (preserving apneic warning),
+    # whereas ETT -> None keeps the ventilator on so disconnect alarms work.
+    ext = WebSession({**PATIENT, "mode": "steady_state"})
+    assert ext.engine.vent.is_on is True
+    res_mask = cmd(ext, "airway", mode="Mask")
+    assert ext.engine.vent.is_on is False
+    assert res_mask["feedback"]["code"] == "unsafe_airway_removal"
+    disc = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(disc, "airway", mode="None")
+    assert disc.engine.vent.is_on is True
+
+    # 3. Awake standby VT scales to PBW; obese neostigmine default caps at 5.0 mg; naloxone/heparin/dobu defaults.
+    petite = WebSession({**PATIENT, "sex": "female", "height": 155, "weight": 52, "mode": "awake"})
+    assert 300 <= petite.snapshot()["controls"]["vent"]["tv"] <= 375
+    obese = WebSession({**PATIENT, "sex": "male", "height": 175, "weight": 128, "mode": "awake"})
+    drugs = {d["key"]: d for d in parse(obese.info())["drugs"]}
+    assert drugs["neostigmine"]["default_bolus"] == pytest.approx(5.0)
+    assert drugs["naloxone"]["default_bolus"] == pytest.approx(0.04)
+    assert drugs["heparin"]["default_bolus"] == pytest.approx(80.0 * 128.0)
+    assert drugs["dobu"]["allow_bolus"] is False
+    assert drugs["vaso"]["name"] == "Vasopressin 1 U/mL"
+    assert drugs["amiodarone"]["name"] == "Amiodarone 1.5 mg/mL"
+    assert drugs["epi"]["name"] == "Epinephrine 10 mcg/mL"
+
+    # 4. FFP, platelets, and cryoprecipitate credit blood_in (not fluid_in) and report pending volume.
+    io_sess = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(io_sess, "run", running=True)
+    cmd(io_sess, "fluid", kind="ffp", volume_ml=250)
+    cmd(io_sess, "fluid", kind="platelets", volume_ml=250)
+    cmd(io_sess, "fluid", kind="cryoprecipitate", volume_ml=100)
+    cmd(io_sess, "fluid", kind="crystalloid", volume_ml=500)
+    mid = io_sess.snapshot()
+    assert mid["controls"]["pending_infusions"]["blood_ml"] == pytest.approx(600, abs=1)
+    assert mid["controls"]["pending_infusions"]["fluid_ml"] == pytest.approx(500, abs=1)
+    end = run_seconds(io_sess, 600)[-1]
+    assert end["vitals"]["blood_in"] == pytest.approx(600.0, abs=1.0)
+    assert end["controls"]["pending_infusions"] == {"fluid_ml": 0, "blood_ml": 0}
+
+    # 5. NIBP interval selector updates auto-cycling and supports manual-only (0 s).
+    nibp_sess = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": False})
+    assert nibp_sess.snapshot()["controls"]["nibp_interval"] == 300
+    cmd(nibp_sess, "nibp_interval", seconds=0)
+    assert nibp_sess.snapshot()["controls"]["nibp_interval"] == 0
+    cmd(nibp_sess, "run", running=True)
+    run_seconds(nibp_sess, 40)
+    ts_after_initial = nibp_sess.engine.state.nibp_timestamp
+    run_seconds(nibp_sess, 320)
+    assert nibp_sess.engine.state.nibp_timestamp == ts_after_initial
+    cmd(nibp_sess, "nibp_interval", seconds=60)
+    assert nibp_sess.snapshot()["controls"]["nibp_interval"] == 60
+    run_seconds(nibp_sess, 45)
+    assert nibp_sess.engine.state.nibp_timestamp > ts_after_initial

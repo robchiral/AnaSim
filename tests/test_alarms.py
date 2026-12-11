@@ -342,3 +342,38 @@ def test_alarm_zero_dt_timer_empty_vaporizer_bis_subthreshold_rr_and_airway_deca
     )
     assert len(waves) == 10
     assert 0.0 <= paw1 < paw0 and 0.0 <= flow1 < flow0 and 0.0 <= vol1 < vol0
+
+
+def test_st_alarm_delay_and_awake_mask_fio2_arming(engine_factory, advance_time):
+    """ST depression alarms only after 60 s sustained >1.0 mm, silences on non-analyzable rhythms,
+    and awake facemask connection avoids false FiO2 LOW during room-air wash-in while still alarming
+    when O2 supply is missing or drops later."""
+    from anasim.monitors.alarms import AlarmSystem
+
+    alarms = AlarmSystem()
+    assert alarms.thresholds["ST_max"] == pytest.approx(0.10)
+    assert alarms.delays["ST"] == 60
+    assert "ST" not in alarms.update({"ST": 0.15}, dt=55.0)
+    assert alarms.update({"ST": 0.15}, dt=5.0)["ST"]["high"] is True
+    assert "ST" not in alarms.update({"ST": 0.05}, dt=1.0)
+    assert "ST" not in alarms.update({"ST": None}, dt=65.0)
+
+    # Awake facemask with default 2 L/min O2 washes out room air without a nuisance FiO2 LOW alarm.
+    awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=42), start=True)
+    awake.set_airway_mode("Mask")
+    for _ in range(30):
+        awake.step(0.5)
+        assert "FiO2" not in awake.state.alarms
+    assert awake._fio2_armed is True
+
+    # Once armed, dropping inspired O2 below 25% alarms promptly.
+    awake.set_fgf(0.0, 10.0)
+    advance_time(awake, 60.0, dt=1.0, monitors=True)
+    assert awake.state.alarms.get("FiO2", {}).get("low") is True
+
+    # Connecting a mask with no O2 supply still triggers FiO2 LOW immediately.
+    no_o2 = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=43), start=True)
+    no_o2.set_oxygen_supply_connected(False)
+    no_o2.set_airway_mode("Mask")
+    no_o2.step(0.5)
+    assert no_o2.state.alarms.get("FiO2", {}).get("low") is True

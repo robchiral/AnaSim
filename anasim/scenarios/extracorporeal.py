@@ -160,8 +160,8 @@ def create_vv_ecmo_ards() -> Scenario:
                     "Open <b>Extracorporeal support</b> in the <b>Circulation</b> tab and start <b>VV ECMO</b>. "
                     "Target a circuit blood flow of at least <b>3.0 L/min</b> and sweep gas of at least <b>2.0 L/min</b> "
                     "at 100% sweep FiO₂.<br><br>"
-                    "<i>Consider systemic heparinization at <b>50-100 U/kg</b> in Drugs (adjust the bolus card down "
-                    "from its 300 U/kg CPB default) if there is no bleeding contraindication.</i>"
+                    "<i>Consider systemic heparinization at <b>50-100 U/kg</b> in Drugs "
+                    "if there is no bleeding contraindication.</i>"
                 ),
                 check_requirements=_require_vv_started,
                 target_tab="Circulation",

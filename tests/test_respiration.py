@@ -1001,7 +1001,9 @@ def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_fac
     """MetHb oxidation lowers O2 binding capacity without dumping bound O2 into hyperbaric PaO2,
     and reduction to deoxy-Hb conserves total blood O2 until ventilated lungs re-oxygenate it."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.set_fgf(6.0, 0.0, 0.0)
+    eng.circuit.equilibrate(0.25, 0.0)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
 
     def _total_o2_l() -> float:
         r = eng.resp

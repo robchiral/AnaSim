@@ -1573,3 +1573,48 @@ def test_slow_rr_retention_pcv_vg_peep_step_and_paused_peep_sync(engine_factory,
     assert eng.state.peep == pytest.approx(12.0, abs=0.5)
     eng.set_vent_settings(mode="CPAP", rr=0.0, vt=0.0, peep=12.0, ie="1:2")
     assert math.isnan(eng.vent.monitors.paw_plat) and math.isnan(eng.vent.monitors.compliance_dyn)
+
+
+@pytest.mark.parametrize("mode", ["VCV", "PCV"])
+def test_o2_flush_raises_airway_pressure_during_mechanical_inspiration(engine_factory, mode):
+    """Engaging the O2 flush valve during mechanical inspiration adds high flow to the closed
+    inspiratory limb, spiking Paw up to Pmax and raising the Ppeak alarm, whereas flushing during
+    expiration vents through the expiratory/scavenging valve without barotrauma."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=37), start=True)
+    eng.set_vent_settings(mode=mode, rr=12.0, vt=0.5, p_insp=14.0, peep=5.0, ie="1:2", p_max=40.0)
+    for _ in range(50):
+        eng.step(0.1)
+    baseline_peak = eng.state.paw_peak
+    assert baseline_peak < 25.0
+
+    # Wait until the very start of an inspiratory phase, then trigger O2 flush.
+    for _ in range(150):
+        eng.step(0.05)
+        if eng.vent.inspiring and eng.vent._breath is not None and eng.vent._breath.t < 0.2:
+            break
+    assert eng.vent.inspiring
+    eng.trigger_o2_flush()
+    peak_seen = baseline_peak
+    ppeak_alarm_seen = False
+    for _ in range(18):
+        eng.step(0.1)
+        peak_seen = max(peak_seen, eng.state.paw_peak)
+        if eng.state.alarms.get("Ppeak", {}).get("high"):
+            ppeak_alarm_seen = True
+    assert peak_seen >= 38.0
+    assert ppeak_alarm_seen
+
+    # Let the flush clear, then flush strictly during early expiration: no Ppeak spike.
+    for _ in range(60):
+        eng.step(0.1)
+    for _ in range(150):
+        eng.step(0.05)
+        if not eng.vent.inspiring and eng.vent._breath is not None and eng.vent._breath.t < eng.vent._breath.ti + 0.5:
+            break
+    assert not eng.vent.inspiring
+    eng.trigger_o2_flush(duration_s=0.6)
+    exp_max_paw = 0.0
+    for _ in range(6):
+        eng.step(0.1)
+        exp_max_paw = max(exp_max_paw, eng.state.paw)
+    assert exp_max_paw < 20.0

@@ -593,11 +593,12 @@ class WebSession:
                     "rate_unit": spec.rate_unit,
                     "max_rate": _max_display_rate(spec) if spec.has_infusion else None,
                     "bolus_unit": spec.bolus_unit,
+                    "allow_bolus": spec.allow_bolus,
                     "default_bolus": spec.default_bolus_for(patient.weight),
                     "max_bolus": spec.max_bolus,
-                    "tci_unit": spec.tci_unit if engine.config.tci_enabled else None,
-                    "tci_range": spec.tci_range if engine.config.tci_enabled else None,
-                    "target_label": _target_label(spec) if engine.config.tci_enabled and spec.has_tci else None,
+                    "tci_unit": spec.tci_unit if (engine.config.tci_enabled and spec.ui_tci) else None,
+                    "tci_range": spec.tci_range if (engine.config.tci_enabled and spec.ui_tci) else None,
+                    "target_label": _target_label(spec) if (engine.config.tci_enabled and spec.ui_tci and spec.has_tci) else None,
                 }
                 for spec in self._ui_drug_specs
             ],
@@ -818,6 +819,18 @@ class WebSession:
         self._trend_history.append(sample)
         self._trend_pending.append(sample)
 
+    def _displayed_rhythm(self) -> str:
+        engine = self.engine
+        return displayed_rhythm(
+            engine.hemo.state.rhythm_type,
+            engine.hemo.coronary.energy_failure,
+            max(engine.toxicity.conduction_block, engine.hemo.hyperkalemia_block),
+            hr=engine.state.hr,
+            magnesium_block=engine.hemo.magnesium_block,
+            paced_mode=engine.state.pacing_mode,
+            paced_capture=engine.state.pacing_capture,
+        )
+
     def _vitals(self) -> dict:
         engine = self.engine
         s = engine.state
@@ -841,7 +854,8 @@ class WebSession:
         )
         return {
             "hr": None if engine.hemo.state.rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
-            "st_depression_mv": _num(s.st_depression_mv, 2) if st_scale > 0.01 else None,
+            "rhythm": self._displayed_rhythm(),
+            "st_depression_mv": _num(display_tenths(max(0.0, s.st_depression_mv) * 10.0) / 10.0, 2) if st_scale > 0.01 else None,
             "spo2": _num(s.display_spo2, 1) if s.spo2_signal_valid else None,
             "art": [_num(s.art_sbp, 1), _num(s.art_dbp, 1), _num(s.art_map, 1)],
             "nibp": None if (s.nibp_timestamp is None or s.nibp_measurement_failed) else [
@@ -1221,6 +1235,25 @@ class WebSession:
                 for spec in self._ui_drug_specs
             },
             "maintenance_ml_hr": engine.get_continuous_fluid_rate(),
+            "nibp_interval": round(engine.nibp.interval),
+            "pending_infusions": {
+                "fluid_ml": _num(
+                    sum(
+                        inf.remaining_ml
+                        for inf in engine.pending_infusions
+                        if inf.label not in ("blood", "ffp", "platelets", "cryoprecipitate", "lipid")
+                    ),
+                    0,
+                ),
+                "blood_ml": _num(
+                    sum(
+                        inf.remaining_ml
+                        for inf in engine.pending_infusions
+                        if inf.label in ("blood", "ffp", "platelets", "cryoprecipitate")
+                    ),
+                    0,
+                ),
+            },
             "disturbance": {"profile": engine.disturbance_profile, "active": bool(
                 engine.disturbance_active and engine.disturbance_profile
             )},
@@ -1247,15 +1280,7 @@ class WebSession:
                 "agent": engine.methemoglobin.trigger_agent,
                 "methb_pct": _num(engine.state.methb_pct, 1),
             },
-            "ecg_rhythm": displayed_rhythm(
-                engine.hemo.state.rhythm_type,
-                engine.hemo.coronary.energy_failure,
-                max(engine.toxicity.conduction_block, engine.hemo.hyperkalemia_block),
-                hr=engine.state.hr,
-                magnesium_block=engine.hemo.magnesium_block,
-                paced_mode=engine.state.pacing_mode,
-                paced_capture=engine.state.pacing_capture,
-            ),
+            "ecg_rhythm": self._displayed_rhythm(),
             "bair_hugger": engine.state.bair_hugger_target,
             "fluid_warmer": engine.state.fluid_warmer,
             "extracorporeal": self._extracorporeal_controls(),
@@ -1491,6 +1516,8 @@ class WebSession:
         if self.case_run is not None and (leaving_infraglottic or leaving_sga) and not was_esophageal:
             self.case_run.record_transition("extubation")
         self.engine.set_airway_mode(mode)
+        if target == AirwayType.MASK and (leaving_infraglottic or leaving_sga) and self.engine.vent.is_on:
+            self.engine.set_vent_power(False)
         if not circuit_connected(self.engine):
             self._reset_loop()
         if (
@@ -2500,6 +2527,9 @@ class WebSession:
 
     def _cmd_nibp(self):
         self.engine.measure_nibp()
+
+    def _cmd_nibp_interval(self, seconds: float):
+        self.engine.set_nibp_interval(seconds)
 
     def _cmd_blood_gas(self, site: str = "arterial"):
         return {"blood_gas": _blood_gas(self.engine.draw_blood_gas(site=site))}

@@ -349,6 +349,10 @@ class SimulationEngine(DrugControllerMixin):
         self.actions = ActionLog()
         projection_core.sync_state_from_models(self)
         self._bis_anesthetized = self.config.mode == "steady_state" or self.state.display_bis < 65.0
+        self._fio2_armed = (
+            self.config.mode == "steady_state"
+            or monitor_core.display_int(self.state.fio2 * 100.0) >= self.alarms.thresholds["FiO2_min"]
+        )
         monitor_core.seed_nibp_reading(self)
         self.nmb.establish_baseline(self.state.twitch / 100.0)
         monitor_core.refresh_instant_alarms(self)
@@ -3860,7 +3864,25 @@ class SimulationEngine(DrugControllerMixin):
         self.nibp.trigger()
         self.state.nibp_is_cycling = True
         self.state.nibp_cuff_pressure = 0.0
-        self._next_nibp_time = self.state.time + self.nibp.interval
+        self._next_nibp_time = (
+            self.state.time + self.nibp.interval
+            if self.nibp.interval > 0.0
+            else math.inf
+        )
+
+    def set_nibp_interval(self, seconds: float):
+        """Set NIBP automatic cycle interval in seconds (0 disables auto-cycling)."""
+        val = finite_number("NIBP interval", seconds)
+        if val == 0.0:
+            self.nibp.interval = 0.0
+            self.state.nibp_interval_sec = 0.0
+            self._next_nibp_time = math.inf
+            return
+        sec = bounded_number("NIBP interval", val, 60.0, 3600.0, unit="s")
+        self.nibp.interval = sec
+        self.state.nibp_interval_sec = sec
+        anchor = self.state.nibp_timestamp if self.state.nibp_timestamp is not None else self.state.time
+        self._next_nibp_time = max(self.state.time, anchor + sec)
 
     def draw_blood_gas(self, site: str = "arterial") -> BloodGasResult:
         """Draw a blood gas sample; its result is ready after the analysis time.

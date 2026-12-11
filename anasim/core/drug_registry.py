@@ -117,11 +117,17 @@ class DrugSpec:
     fixed_tci_mode: TCIMode | None = None
     max_rate: MaxRatePolicy | None = None
     bolus_per_kg: bool = False  # default_bolus is per kg of body weight
+    default_bolus_max: float | None = None
+    allow_bolus: bool = True
     max_bolus: float = 1000.0
     show_in_ui: bool = True
+    ui_tci: bool = False
 
     def default_bolus_for(self, weight_kg: float) -> float:
-        return round(self.default_bolus * weight_kg, 1) if self.bolus_per_kg else self.default_bolus
+        dose = round(self.default_bolus * weight_kg, 1) if self.bolus_per_kg else self.default_bolus
+        if self.default_bolus_max is not None:
+            return min(dose, self.default_bolus_max)
+        return dose
 
     @property
     def has_infusion(self) -> bool:
@@ -150,6 +156,7 @@ DRUG_REGISTRY = (
         fixed_tci_mode=None,
         # Syringe-pump limit: 1200 mL/h of 10 mg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 200.0),
+        ui_tci=True,
     ),
     DrugSpec(
         key="remi",
@@ -168,6 +175,7 @@ DRUG_REGISTRY = (
         fixed_tci_mode=None,
         # Syringe-pump limit: 1200 mL/h of 50 mcg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 1000.0),
+        ui_tci=True,
     ),
     DrugSpec(
         key="fentanyl",
@@ -185,6 +193,7 @@ DRUG_REGISTRY = (
         tci_range=(0.0, 10.0),
         # Syringe-pump limit: 1200 mL/h of 50 mcg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 1000.0),
+        ui_tci=True,
     ),
     DrugSpec(
         key="morphine",
@@ -315,7 +324,7 @@ DRUG_REGISTRY = (
     ),
     DrugSpec(
         key="amiodarone",
-        name="Amiodarone 50 mg/mL",
+        name="Amiodarone 1.5 mg/mL",
         rate_unit="mg/min",
         internal_rate_unit="mg/sec",
         bolus_unit="mg",
@@ -343,7 +352,7 @@ DRUG_REGISTRY = (
     ),
     DrugSpec(
         key="vaso",
-        name="Vasopressin 20 U/mL",
+        name="Vasopressin 1 U/mL",
         rate_unit="U/min",
         internal_rate_unit="mU/sec",
         bolus_unit="U",
@@ -380,7 +389,7 @@ DRUG_REGISTRY = (
     ),
     DrugSpec(
         key="epi",
-        name="Epinephrine",
+        name="Epinephrine 10 mcg/mL",
         rate_unit="mcg/min",
         internal_rate_unit="ug/sec",
         bolus_unit="mcg",
@@ -401,6 +410,7 @@ DRUG_REGISTRY = (
         internal_rate_unit="ug/sec",
         bolus_unit="mcg",
         default_bolus=0.0,
+        allow_bolus=False,
         bolus_model_scale=1.0,
         pk_model=_from_patient(DobutaminePK),
         ce_field="dobu_ce",
@@ -466,6 +476,7 @@ DRUG_REGISTRY = (
         bolus_unit="mg",
         default_bolus=0.04,
         bolus_per_kg=True,
+        default_bolus_max=5.0,
         bolus_model_scale=1000.0,
         pk_model=_from_patient(NeostigminePK),
         ce_field="neostigmine_ce",
@@ -506,7 +517,7 @@ DRUG_REGISTRY = (
         rate_unit="U/hr",
         internal_rate_unit="u/sec",
         bolus_unit="U",
-        default_bolus=300.0,
+        default_bolus=80.0,
         bolus_per_kg=True,
         bolus_model_scale=1.0,
         max_bolus=100000.0,
@@ -543,7 +554,7 @@ DRUG_REGISTRY = (
         rate_unit="mg/hr",
         internal_rate_unit="ug/sec",
         bolus_unit="mg",
-        default_bolus=0.4,
+        default_bolus=0.04,
         bolus_model_scale=1000.0,
         ce_field="naloxone_ce",
         max_bolus=10.0,
@@ -615,8 +626,12 @@ for _spec in DRUG_REGISTRY:
             raise ValueError(f"Incomplete TCI metadata for {_spec.key}")
         if _spec.tci_range is None or _spec.tci_range[0] < 0.0 or _spec.tci_range[0] >= _spec.tci_range[1]:
             raise ValueError(f"Invalid TCI range for {_spec.key}: {_spec.tci_range!r}")
+    if _spec.ui_tci and not _spec.has_tci:
+        raise ValueError(f"ui_tci requires TCI metadata for {_spec.key}")
     if _spec.default_bolus < 0.0 or _spec.bolus_model_scale <= 0.0:
         raise ValueError(f"Invalid bolus metadata for {_spec.key}")
+    if _spec.default_bolus_max is not None and _spec.default_bolus_max <= 0.0:
+        raise ValueError(f"Invalid default_bolus_max for {_spec.key}")
     for _field in (_spec.ce_field, _spec.cp_field):
         if _field is not None and _field not in _STATE_FIELDS:
             raise ValueError(f"{_spec.key} projects to unknown state field {_field!r}")

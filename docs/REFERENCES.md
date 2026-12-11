@@ -28,6 +28,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Robinson et al. (2000). *Am J Respir Crit Care Med*. [Hypoventilation and V/Q redistribution in oxygen-induced hypercapnia in COPD](https://pubmed.ncbi.nlm.nih.gov/10806149/).
 - Dallmann et al. (2017). *Clin Pharmacokinet*. [Gestation-specific anatomical and physiological parameter regressions](https://pubmed.ncbi.nlm.nih.gov/28401479/).
 - Contreras et al. (1991). *Am Rev Respir Dis*. [Ventilatory drive, lung volumes, and respiratory muscles during pregnancy](https://pubmed.ncbi.nlm.nih.gov/1928958/).
+- Abbassi-Ghanavati et al. (2009). *Obstet Gynecol*. [Pregnancy and laboratory studies: a reference table for clinicians](https://pubmed.ncbi.nlm.nih.gov/19935037/).
+- Templeton and Kelman (1976). *Br J Anaesth*. [Maternal blood gases, alveolar-arterial oxygen gradient, shunt, and dead space in normal pregnancy](https://pubmed.ncbi.nlm.nih.gov/10937/).
 - Gee et al. (1967). *J Clin Invest*. [Pulmonary mechanics during pregnancy](https://pubmed.ncbi.nlm.nih.gov/6026099/).
 - Marx et al. (1970). *Br J Anaesth*. [Static compliance before and after vaginal delivery](https://pubmed.ncbi.nlm.nih.gov/5504452/).
 - Humphries et al. (2019). *J Matern Fetal Neonatal Med*. [Supine positioning and maternal hemodynamics in late pregnancy](https://pubmed.ncbi.nlm.nih.gov/29772936/).
@@ -77,6 +79,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Ngai et al. (1976). *Anesthesiology*. [Naloxone serum and brain disposition in humans and rats](https://pubmed.ncbi.nlm.nih.gov/1267205/).
 - Dowling et al. (2008). *Ther Drug Monit*. [Population PK of intravenous, intramuscular, and intranasal naloxone](https://pubmed.ncbi.nlm.nih.gov/18641540/).
 - Moss et al. (2020). *PLoS One*. [Mu-opioid receptor competition modeling of naloxone reversal of fentanyl overdose](https://pubmed.ncbi.nlm.nih.gov/32544184/).
+- van Lemmen et al. (2023). *Anesthesiology*. [Opioid overdose: limitations in naloxone reversal of respiratory depression and prevention of cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/37402248/).
 - van Lemmen et al. (2025). *Nat Commun*. [Intramuscular versus intranasal naloxone reversal of fentanyl-induced apnea](https://pubmed.ncbi.nlm.nih.gov/40389500/).
 - Benthuysen et al. (1986). *Anesthesiology*. [Physiology of alfentanil-induced rigidity in surgical patients](https://pubmed.ncbi.nlm.nih.gov/3008595/).
 - Bennett et al. (1997). *Anesthesiology*. [Vocal cord closure as the primary cause of difficult mask ventilation after sufentanil](https://pubmed.ncbi.nlm.nih.gov/9366458/).
@@ -634,6 +637,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Tanaka et al. (2005). *J Anesth*. [Impaired insulin secretion and glucose utilization under sevoflurane and isoflurane](https://pubmed.ncbi.nlm.nih.gov/16261463/).
 - Schricker et al. (2004). *JPEN J Parenter Enteral Nutr*. [Glucose metabolism during intravenous dextrose infusion and surgery](https://pubmed.ncbi.nlm.nih.gov/15141406/).
 - Lehot et al. (1992). *Chest*. [Glucose and insulin homeostasis during hypothermic and normothermic CPB](https://pubmed.ncbi.nlm.nih.gov/1623737/).
+- Duggan et al. (2017). *Anesthesiology*. [Perioperative hyperglycemia management: an update](https://pubmed.ncbi.nlm.nih.gov/28121636/).
 
 ## Respiratory control
 
@@ -805,6 +809,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Dräger. [Evita 4 SW 4.n instructions for use](https://www.draeger.com/Content/Documents/Content/IfU_Evita_4_SW_4.n_EN_9039485.pdf).
 - Feigenwinter and Zbinden (1991). *Anaesthesist*. [Circle-system resistance](https://pubmed.ncbi.nlm.nih.gov/1952036/).
 - Szpisjak et al. (2008). *Anesth Analg*. [Pneumatic anesthesia ventilator drive-gas consumption from backup oxygen cylinders](https://pubmed.ncbi.nlm.nih.gov/19020137/).
+- Cicman et al. (1992). *J Clin Monit*. [Anesthesia systems, part 1: operating principles of fundamental components](https://pubmed.ncbi.nlm.nih.gov/1453190/).
+- Pecorella et al. (2022). *Anesthesiology*. [Iatrogenic pediatric pneumothorax from oxygen flush valve engagement](https://pubmed.ncbi.nlm.nih.gov/34851370/).
 
 ## Monitors
 
@@ -828,6 +834,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Surawicz et al. (1957). *Circulation*. [Quantitative electrocardiographic pattern of hypokalemia](https://pubmed.ncbi.nlm.nih.gov/13473047/).
 - Surawicz (1967). *Am Heart J*. [Relationship between the electrocardiogram and serum electrolytes](https://pubmed.ncbi.nlm.nih.gov/5338052/).
 - Laspina et al. (2002). *Transfusion*. [QTc prolongation during citrate plateletpheresis in healthy donors](https://pubmed.ncbi.nlm.nih.gov/12375663/).
+- Sandau et al. (2017). *Circulation*. [AHA practice standards for electrocardiographic monitoring in hospital settings](https://pubmed.ncbi.nlm.nih.gov/28974521/).
 
 ## Extracorporeal support
 
@@ -885,6 +892,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ### Heparin, protamine, and hemostasis
 
 - Bull et al. (1975). *J Thorac Cardiovasc Surg*. [Individualized heparin and protamine dose-response curve using ACT](https://pubmed.ncbi.nlm.nih.gov/1127967/).
+- Raschke et al. (1993). *Ann Intern Med*. [Weight-based heparin dosing nomogram compared with standard care](https://pubmed.ncbi.nlm.nih.gov/8214998/).
+- Shore-Lesserson et al. (2018). *Anesth Analg*. [STS/SCA/AmSECT clinical practice guidelines for anticoagulation during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/29346209/).
 - Baugh et al. (1992). *Anesth Analg*. [Heparinase ACT monitoring of heparin-independent coagulopathy during CPB](https://pubmed.ncbi.nlm.nih.gov/1731538/).
 - Huyzen et al. (1996). *Ann Thorac Surg*. [In vitro hemodilution effects on celite ACT during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/8694618/).
 - Delavenne et al. (2017). *Br J Anaesth*. [Unfractionated heparin PK/PD model during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/28510738/).

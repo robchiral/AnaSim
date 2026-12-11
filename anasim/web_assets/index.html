@@ -112,7 +112,7 @@
                     <option value="0.4">Severe (eGFR &lt; 30)</option>
                   </select>
                 </label>
-                <label class="row" title="Optional absolute clearance in mL/min, without body surface area indexing. Used for rocuronium and sugammadex; other renal effects use the Renal selection.">Creatinine clearance
+                <label class="row" title="Optional absolute clearance in mL/min, without body surface area indexing. Used directly for rocuronium and sugammadex; when Renal is Normal, it also scales overall renal clearance.">Creatinine clearance
                   <span class="unit-input"><input name="creatinine_clearance_ml_min" type="number" step="0.1" placeholder="Estimated"><span>mL/min</span></span>
                 </label>
                 <label class="row">Hepatic
@@ -192,8 +192,8 @@
       <div class="setup-col setup-modules-col">
         <fieldset id="setup-modules">
           <legend>Specialty modules <span class="legend-unit" id="setup-modules-note"></span></legend>
-          <label class="choice" title="Show VV/VA ECMO, cardiopulmonary bypass, cardioplegia, and temporary pacemaker controls.">
-            <input type="checkbox" name="extracorporeal_enabled"> Extracorporeal and pacing</label>
+          <label class="choice" title="Show VV/VA ECMO, cardiopulmonary bypass, cardioplegia, and epicardial pacing controls.">
+            <input type="checkbox" name="extracorporeal_enabled"> Extracorporeal and epicardial pacing</label>
           <label class="choice" title="Show spinal and epidural anesthesia controls (enabled automatically for obstetric and neuraxial cases).">
             <input type="checkbox" name="neuraxial_enabled"> Neuraxial anesthesia</label>
           <label class="choice" title="Show ACT, coagulation panel, and ROTEM viscoelastic testing in the Labs tab (enabled automatically during bleeding, heparin, or cardiac cases).">
@@ -246,7 +246,7 @@
           <div class="session-menu equipment-menu">
             <div class="session-menu-title">Workspace modules</div>
             <div class="equipment-options">
-              <label class="choice"><input type="checkbox" id="m-extracorporeal" data-module="extracorporeal"> Extracorporeal and pacing</label>
+              <label class="choice"><input type="checkbox" id="m-extracorporeal" data-module="extracorporeal"> Extracorporeal and epicardial pacing</label>
               <label class="choice"><input type="checkbox" id="m-neuraxial" data-module="neuraxial"> Neuraxial anesthesia</label>
               <label class="choice"><input type="checkbox" id="m-coag-labs" data-module="coag_labs"> Coagulation and ROTEM labs</label>
               <label class="choice"><input type="checkbox" id="m-gas-supply" data-module="gas_supply"> Gas supply and cylinders</label>
@@ -298,7 +298,7 @@
         <div class="monitor-lane">
           <div class="wave" data-wave="ecg">
             <canvas role="img" aria-label="ECG lead II waveform"></canvas>
-            <span class="wave-label ecg">ECG II</span>
+            <span class="wave-label ecg">ECG II <output id="v-rhythm" class="rhythm-badge"></output></span>
             <span class="sweep-label">25 mm/s</span>
           </div>
           <div class="lane-numerics">
@@ -310,6 +310,16 @@
               <div class="numeric-body">
                 <span class="numeric-limits" id="lim-hr"></span>
                 <output id="v-hr">--</output>
+              </div>
+            </div>
+            <div class="numeric compact ecg" data-alarm="ST">
+              <div class="numeric-head">
+                <span class="numeric-title">ST</span>
+                <span class="numeric-unit">mm</span>
+              </div>
+              <div class="numeric-body">
+                <span class="numeric-limits" id="lim-st"></span>
+                <output id="v-st">--</output>
               </div>
             </div>
           </div>
@@ -361,7 +371,7 @@
           <div class="wave" data-wave="co2">
             <canvas role="img" aria-label="Carbon dioxide waveform"></canvas>
             <span class="wave-label co2">CO₂ <span class="wave-unit">mmHg</span></span>
-            <span class="sweep-label">6.25 mm/s</span>
+            <span class="sweep-label">12.5 mm/s</span>
           </div>
           <div class="lane-numerics">
             <div class="numeric big co2" data-alarm="EtCO2">
@@ -450,7 +460,17 @@
           <div class="numeric compact" id="n-nibp">
             <div class="numeric-head nibp-head">
               <span class="numeric-title">NIBP <span class="numeric-unit">mmHg</span></span>
-              <button type="button" class="btn small" id="measure-nibp" aria-label="Measure noninvasive blood pressure">Measure</button>
+              <div class="nibp-actions">
+                <select id="c-nibp-interval" class="nibp-interval" aria-label="NIBP cycle interval" title="Automatic cuff cycle interval">
+                  <option value="0">Manual</option>
+                  <option value="60">1m</option>
+                  <option value="120">2m</option>
+                  <option value="180">3m</option>
+                  <option value="300" selected>5m</option>
+                  <option value="600">10m</option>
+                </select>
+                <button type="button" class="btn small" id="measure-nibp" aria-label="Measure noninvasive blood pressure">Measure</button>
+              </div>
             </div>
             <div class="numeric-body">
               <span class="numeric-limits" id="lim-nibp-map"></span>
@@ -475,7 +495,7 @@
         </div>
         <div class="panel-io">
           <div class="numeric-head"><span class="numeric-title">Net fluid</span><output id="v-net" class="io-net">--</output></div>
-          <div class="io-detail" id="v-io">IV -- · PRBC -- · Urine -- · Loss -- mL</div>
+          <div class="io-detail" id="v-io">IV -- · Blood -- · Urine -- · Loss -- mL</div>
         </div>
       </div>
 
@@ -697,7 +717,7 @@
 
         <div class="gas-delivery-deck">
           <fieldset class="group">
-            <legend>Fresh gas <span class="legend-unit">L/min</span> <span id="c-o2-supply-alert" class="fault-flag" hidden>O₂ supply lost</span></legend>
+            <legend>Fresh gas <span class="legend-unit">L/min</span> <span id="c-o2-supply-alert" class="fault-flag" hidden>O₂ supply lost</span> <span id="c-n2o-guard" class="guard-flag" title="Hypoxic guard limits N₂O flow to 3× delivered O₂ (≥25% O₂)." hidden></span></legend>
             <div class="fresh-gas-settings">
               <div class="flowmeter-col flow-o2">
                 <div class="flow-tube" aria-hidden="true">
@@ -831,7 +851,7 @@
           </div>
         </details>
         <details class="drug-card" id="magnesium-controls" data-iso="rescue">
-          <summary><span class="drug-name">Magnesium sulfate</span><span class="drug-strength">50%, 500 mg/mL</span><span id="c-magnesium-total" class="drug-strength drug-total"></span></summary>
+          <summary><span class="drug-name">Magnesium sulfate</span><span class="drug-strength">40 mg/mL (2 g/50 mL)</span><span id="c-magnesium-total" class="drug-strength drug-total"></span></summary>
           <div class="drug-controls">
             <div class="inline-action-field">
               <div class="control-setting">
@@ -924,6 +944,7 @@
             <div class="control-setting-head"><label for="c-maint">Maintenance fluid</label><span>mL/hr</span></div>
             <input id="c-maint" type="number" min="0" max="5000" step="25">
           </div>
+          <p id="fluid-pending" class="dim small" role="status" hidden></p>
           <p id="fluid-feedback" class="action-feedback" role="status" hidden></p>
         </fieldset>
 
@@ -943,6 +964,7 @@
               <option value="42">Old (42 days)</option>
             </select>
           </div>
+          <p id="blood-pending" class="dim small" role="status" hidden></p>
           <p id="blood-feedback" class="action-feedback" role="status" hidden></p>
         </fieldset>
 

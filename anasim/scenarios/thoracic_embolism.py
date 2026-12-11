@@ -549,7 +549,7 @@ def create_pulmonary_embolism() -> Scenario:
     def check_heparin_lysis(engine) -> tuple[bool, str]:
         missing = []
         if not _pe_anticoagulated(engine):
-            missing.append("Give IV heparin (~80 U/kg; reduce from the 300 U/kg CPB default)")
+            missing.append("Give IV heparin (~80 U/kg)")
         if not _pe_reperfused(engine):
             missing.append("Initiate VA ECMO (preferred during open surgery) or rescue Thrombolysis (PE)")
         return not missing, "; ".join(missing)
@@ -653,7 +653,7 @@ def create_pulmonary_embolism() -> Scenario:
                 title="Anticoagulate and initiate rescue reperfusion",
                 instruction=(
                     "After TEE confirmation, activate <b>PERT / cardiac surgery</b> and give <b>IV heparin ~80 U/kg</b> "
-                    "(5,000-6,000 U for 70 kg; reduce from the 300 U/kg CPB default) after consulting the surgeon.<br><br>"
+                    "(5,000-6,000 U for 70 kg) after consulting the surgeon.<br><br>"
                     "During open surgery, start <b>VA ECMO</b> (Circulation → Extracorporeal support) as a bridge to "
                     "embolectomy. Reserve <b>Thrombolysis (PE)</b> for imminent arrest or refractory shock when "
                     "ECMO or embolectomy is unavailable."

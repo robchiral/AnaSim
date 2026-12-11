@@ -70,6 +70,7 @@ class StepGasCache:
     n2o_result: _IntegrationResult | None = None
     dt: float = 0.0
     total_inflow_l_min: float | None = None
+    o2_flush_l_min: float = 0.0
 
 
 @dataclass(slots=True)

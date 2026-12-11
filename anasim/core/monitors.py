@@ -13,6 +13,7 @@ from anasim.machine.ventilator import (
 )
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
+from anasim.monitors.ecg import st_analyzable_scale
 from anasim.monitors.nibp import NIBPReading
 from anasim.patient.pd.nmba import (
     TOF_FADE_EXPONENT,
@@ -124,14 +125,18 @@ def seed_nibp_reading(engine: SimulationEngine) -> None:
         state.nibp_sys = state.nibp_dia = state.nibp_map = 0.0
         state.nibp_timestamp = None
         state.nibp_measurement_failed = True
-    engine._next_nibp_time = state.time + engine.nibp.interval
+    engine._next_nibp_time = (
+        state.time + engine.nibp.interval
+        if engine.nibp.interval > 0.0
+        else math.inf
+    )
     engine.nibp.trigger()
     state.nibp_is_cycling = True
 
 
 def update_nibp(engine: SimulationEngine, dt: float, hemo_state) -> None:
     state = engine.state
-    if state.time >= engine._next_nibp_time and not engine.nibp.is_cycling:
+    if engine.nibp.interval > 0.0 and state.time >= engine._next_nibp_time and not engine.nibp.is_cycling:
         engine.nibp.trigger()
         engine._next_nibp_time = state.time + engine.nibp.interval
 
@@ -151,8 +156,8 @@ def update_nibp(engine: SimulationEngine, dt: float, hemo_state) -> None:
     state.nibp_measurement_failed = engine.nibp.measurement_failed
     state.nibp_cuff_pressure = float(cuff_p)
     # Bedside oscillometric monitors automatically schedule one prompt retry after
-    # a failed measurement (without looping faster than 20 s).
-    if was_cycling and not engine.nibp.is_cycling and engine.nibp.measurement_failed:
+    # a failed measurement (without looping faster than 20 s) when auto-cycling is on.
+    if was_cycling and not engine.nibp.is_cycling and engine.nibp.measurement_failed and engine.nibp.interval > 0.0:
         engine._next_nibp_time = min(engine._next_nibp_time, state.time + dt + 20.0)
 
     latest = engine.nibp.latest_reading
@@ -941,10 +946,15 @@ def _compute_alarm_values(
     )
     ppeak_val = display_int(state.paw_peak)
     ppeak_limit = engine.alarms.thresholds["Ppeak_max"]
+    flush_pressure_alarm = (
+        sealed
+        and vent.is_on
+        and vent.flush_pressure_limited
+        and ppeak_val >= min(ppeak_limit, display_int(vent.settings.p_max))
+    )
     vent_pressure_alarm = (
         sealed
         and vent.is_on
-        and vent.settings.mode in VOLUME_TARGETED
         and vent.pressure_limited
         and display_int(vent.monitors.paw_peak) >= min(ppeak_limit, display_int(vent.settings.p_max))
     )
@@ -955,11 +965,45 @@ def _compute_alarm_values(
         and vent.pressure_limited
         and ppeak_val >= ppeak_limit
     )
-    ppeak_alarm = ppeak_limit + 1.0 if (vent_pressure_alarm or bag_pressure_alarm) else ppeak_val
+    ppeak_alarm = ppeak_limit + 1.0 if (vent_pressure_alarm or flush_pressure_alarm or bag_pressure_alarm) else ppeak_val
+    hemo_st = engine.hemo.state
+    st_scale = st_analyzable_scale(
+        hemo_st.rhythm_type,
+        engine.hemo.coronary.energy_failure,
+        engine.toxicity.conduction_block,
+        engine.hemo.hyperkalemia_block,
+        engine.hemo.magnesium_block,
+        paced_wide_qrs=(hemo_st.paced_capture and hemo_st.paced_mode != "aai"),
+    )
+    st_alarm = (
+        None
+        if (bypass_silence or st_scale <= 0.01)
+        else display_tenths(max(0.0, state.st_depression_mv) * 10.0) / 10.0
+    )
+    if bypass_silence or not sealed:
+        fio2_alarm: float | None = None
+    else:
+        fio2_pct = display_int(state.fio2 * 100.0)
+        fio2_min = engine.alarms.thresholds["FiO2_min"]
+        if update_bis_latch and fio2_pct >= fio2_min:
+            engine._fio2_armed = True
+        if not getattr(engine, "_fio2_armed", True) and 21.0 <= fio2_pct < fio2_min:
+            circuit = engine.circuit
+            inflow_total = circuit.fgf_total() + circuit.delivered_o2_flush_flow()
+            inflow_o2 = (
+                circuit.delivered_o2_flow()
+                + 0.21 * circuit.delivered_air_flow()
+                + circuit.delivered_o2_flush_flow()
+            )
+            washing_in = inflow_total >= 0.5 and (100.0 * inflow_o2 / inflow_total) >= fio2_min
+            fio2_alarm = None if washing_in else fio2_pct
+        else:
+            fio2_alarm = fio2_pct
     return {
         "BIS": bis_alarm,
         "MAP": map_alarm,
         "HR": None if bypass_silence else display_int(state.display_hr),
+        "ST": st_alarm,
         "EtCO2": None if bypass_silence else etco2_alarm,
         "RR": None if bypass_silence else (
             display_int(displayed_rr(engine))
@@ -972,11 +1016,11 @@ def _compute_alarm_values(
         # The ventilator measures only gas returning through the circuit.
         "MV": None if bypass_silence else ((display_tenths(state.mv) if sealed else 0.0) if vent.is_on else None),
         "VTe": None if bypass_silence else vte_percent,
-        "FiO2": None if bypass_silence else (display_int(state.fio2 * 100.0) if sealed else None),
+        "FiO2": fio2_alarm,
     }
 
 
-_BYPASS_SILENCED_KEYS = ("HR", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2")
+_BYPASS_SILENCED_KEYS = ("HR", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2")
 
 
 def _is_bypass_silence(engine: SimulationEngine) -> bool:

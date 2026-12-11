@@ -287,6 +287,12 @@ function buildSetup() {
     if (!female) form.elements.pregnant.checked = false;
     const pregnant = form.elements.pregnant.checked;
     setText($("weight-label"), pregnant ? "Pre-preg weight" : "Weight");
+    const weightCell = $("weight-label")?.closest?.(".param-cell");
+    if (weightCell) {
+      weightCell.title = pregnant
+        ? "Pre-pregnancy body weight (kg); gestational mass and blood-volume changes are modeled separately."
+        : "";
+    }
     $("gestation-row").hidden = !pregnant;
     $("position-row").hidden = !pregnant;
     if (form.elements.neuraxial_enabled) {
@@ -591,6 +597,9 @@ $("step-target").onclick = () => {
 
 $("run").onclick = () => last && command("run", { running: !last.running });
 $("measure-nibp").onclick = () => command("nibp");
+if ($("c-nibp-interval")) {
+  $("c-nibp-interval").onchange = () => command("nibp_interval", { seconds: Number($("c-nibp-interval").value) });
+}
 $("nmb-mode").onchange = () => command("nmb_mode", { mode: $("nmb-mode").value });
 $("nmb-repeat").onchange = () => command("nmb_repeat", { seconds: Number($("nmb-repeat").value) });
 $("nmb-measure").onclick = () => command("nmb_measure");

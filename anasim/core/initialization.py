@@ -46,7 +46,8 @@ class StartupProfile:
     remi_bounds: tuple[float, float] = (0.0, 1.0)
     opioid_drug: str = "remi"
     opioid_infusion: bool = True
-    fgf_o2_l_min: float = 2.0
+    fgf_o2_l_min: float = 1.0
+    fgf_air_l_min: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +74,8 @@ BALANCED_PROFILE = StartupProfile(
     remi_bounds=(0.0, 2.2),
     opioid_drug="fentanyl",
     opioid_infusion=False,
-    fgf_o2_l_min=6.0,
+    fgf_o2_l_min=1.0,
+    fgf_air_l_min=1.0,
 )
 
 
@@ -94,6 +96,10 @@ def _initialize_awake(engine: SimulationEngine) -> None:
     engine.state.airway_mode = AirwayType.NONE
     engine.resp.state.apnea = False
     engine.set_vent_power(False)
+    pbw = engine.patient.predicted_body_weight()
+    standby_vt_l = clamp(round(7.0 * pbw / 25.0) * 25.0, 250.0, 800.0) / 1000.0
+    s_vent = engine.vent.settings
+    engine.set_vent_settings(s_vent.rr, standby_vt_l, s_vent.peep, s_vent.ie, s_vent.mode)
     engine.set_vaporizer(0.0)
     base_temp = engine.patient.baseline_temp
     engine.thermal.update_depth(base_temp, 0.0, 0.0)
@@ -311,7 +317,7 @@ def _seed_steady_state_subsystems(
     nominal_patient: Patient | None = None,
 ) -> dict[str, Any]:
     engine.set_vaporizer(0.0)
-    engine.set_fgf(profile.fgf_o2_l_min, 0.0, 0.0)
+    engine.set_fgf(profile.fgf_o2_l_min, profile.fgf_air_l_min, 0.0)
     engine.infusion_rates["propofol"] = 0.0
     engine.infusion_rates["remi"] = 0.0
     engine.infusion_rates["fentanyl"] = 0.0

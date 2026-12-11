@@ -130,7 +130,7 @@ def test_ecmo_gas_conservation_and_vv_step_invariance(engine_factory, advance_ti
 def test_schmidt_2013_vv_ecmo_determinants(engine_factory, advance_time):
     """Schmidt 2013: Qb and FiO2_ecmo govern PaO2/SaO2; sweep governs PaCO2."""
     base = _ards_engine(engine_factory)
-    advance_time(base, 180.0, dt=0.25, monitors=False)
+    advance_time(base, 200.0, dt=0.25, monitors=False)
     assert base.state.sao2 < 88.0
     assert base.state.pao2 < 58.0
     assert base.state.pa_co2 > 48.0
