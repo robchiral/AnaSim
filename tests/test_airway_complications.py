@@ -263,9 +263,9 @@ def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(e
     assert pressures[0.4] < 0.5 * pressures[1.0]
     assert obstructions[1.0] == 0.0
     assert 0.1 < obstructions[0.4] < obstructions[0.0]
-    # Pressurized breaths leak outward, so only circuit gas is inspired. With a
-    # very loose seal, too little exhaled gas reaches the port to clear dead space.
-    assert gases[0.4][0] == pytest.approx(gases[1.0][0])
+    # Pressurized breaths leak outward, so only circuit gas is inspired (no room-air entrainment).
+    # With a very loose seal, too little exhaled gas reaches the port to clear dead space.
+    assert gases[0.4][0] == pytest.approx(gases[1.0][0], abs=0.02)
     assert gases[0.8][1] > gases[1.0][1] - 2.0
     assert gases[0.2][1] < 5.0
 

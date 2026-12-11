@@ -539,5 +539,22 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
     reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },
   }, [], 6, false);
   assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
+
+  // ECG rhythm badge, ST depression numeric, ST alarm banner, and Blood I/O label.
+  monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, ST_max: 0.1 });
+  assert.equal(elements.get("lim-st").textContent, "≤1.0");
+  monitor.updateNumerics(makeSnapshot({
+    rhythm: "Sinus tachycardia",
+    st_depression_mv: 0.26,
+    fluid_in: 500,
+    blood_in: 600,
+  }).vitals);
+  assert.equal(elements.get("v-rhythm").textContent, "Sinus tachycardia");
+  assert.equal(elements.get("v-st").textContent, "−2.6");
+  assert.match(elements.get("v-io").textContent, /Blood\u00a0600/);
+  monitor.updateNumerics(makeSnapshot({ st_depression_mv: null }).vitals);
+  assert.equal(elements.get("v-st").textContent, "--");
+  monitor.updateAlarms({ ST: "high" }, { o2_connected: true }, false, { spo2: 98 });
+  assert.match(elements.get("alarm-banner-text").textContent, /ST DEPRESSION/);
   monitor.destroy();
 });

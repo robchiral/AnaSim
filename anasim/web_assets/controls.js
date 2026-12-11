@@ -67,14 +67,14 @@ const bloodGasRows = [
   ["Cl⁻", "mmol/L", "chloride", (value) => value.toFixed(0), "98–107", 98, 107],
   ["Ionized Ca²⁺", "mmol/L", "ionized_calcium", (value) => value.toFixed(2), "1.15–1.30", 1.15, 1.30],
   ["Mg²⁺", "mmol/L", "magnesium", (value) => value.toFixed(2), "0.70–1.05", 0.70, 1.05],
-  ["Glucose", "mg/dL", "glucose", (value) => value.toFixed(0), "70–140", 70, 140],
+  ["Glucose", "mg/dL", "glucose", (value) => value.toFixed(0), "70–180", 70, 180],
   ["SaO₂", "%", "sao2", (value) => value.toFixed(1), "≥95", 95, null],
   ["MetHb", "%", "methb_pct", (value) => value.toFixed(1), "<1.5", null, 1.5],
   ["Hb", "g/dL", "hb", (value) => value.toFixed(1), "12.0–17.5", 12.0, 17.5],
   ["FiO₂", "%", "fio2", (value) => (value * 100).toFixed(0), "—", null, null],
 ];
 
-// ISO 26825 / ASTM D4774 syringe-label drug color categories.
+// ISO 26825:2020 syringe-label drug color categories (with AnaSim rescue accent).
 const ISO_DRUG_CLASS = {
   propofol: "induction",
   etomidate: "induction",
@@ -86,31 +86,31 @@ const ISO_DRUG_CLASS = {
   morphine: "opioid",
   roc: "nmba",
   succinylcholine: "nmba",
-  neostigmine: "reversal",
-  sugammadex: "reversal",
+  neostigmine: "reversal-nmba",
+  sugammadex: "reversal-nmba",
   phenyl: "vasopressor",
   ephedrine: "vasopressor",
   nore: "vasopressor",
   vaso: "vasopressor",
   dobu: "vasopressor",
-  milri: "vasopressor",
-  esmolol: "vasopressor",
-  labetalol: "vasopressor",
+  milri: "antihypertensive",
+  esmolol: "antihypertensive",
+  labetalol: "antihypertensive",
   epi: "vasopressor",
   atropine: "anticholinergic",
   glyco: "anticholinergic",
   lidocaine: "local",
-  amiodarone: "local",
+  amiodarone: "misc",
   dantrolene: "rescue",
   lipid: "rescue",
   calcium_chloride: "rescue",
   sodium_bicarbonate: "rescue",
   magnesium_sulfate: "rescue",
-  naloxone: "reversal",
-  flumazenil: "reversal",
+  naloxone: "reversal-opioid",
+  flumazenil: "reversal-benzo",
   methylene_blue: "rescue",
-  heparin: "local",
-  protamine: "reversal",
+  heparin: "anticoagulant",
+  protamine: "reversal-anticoag",
   insulin: "rescue",
   d50w: "rescue",
   d10w: "rescue",
@@ -177,6 +177,7 @@ const medicationSearchTerms = {
 const halfTimeDrugs = ["propofol", "remi", "fentanyl"];
 
 const BLOOD_PRODUCT_KINDS = new Set(["blood", "ffp", "platelets", "cryoprecipitate"]);
+const VENOUS_UNFLAGGED_KEYS = new Set(["ph", "pa_co2", "pao2", "sao2"]);
 const ARREST_RHYTHMS = new Set([
   "Ventricular fibrillation", "Ventricular tachycardia", "Pulseless VT",
   "Asystole", "Pulseless electrical activity", "PEA", "Agonal rhythm",
@@ -426,7 +427,8 @@ export class Controls {
       return result;
     };
     this.state = null;
-    this.pregnant = info.patient.gestational_age_weeks > 0;
+    this.gestationalAgeWeeks = Number(info.patient.gestational_age_weeks ?? 0);
+    this.pregnant = this.gestationalAgeWeeks > 0;
     this.modules = {
       extracorporeal: Boolean(info.modules?.extracorporeal),
       neuraxial: Boolean(info.modules?.neuraxial ?? this.pregnant),
@@ -510,7 +512,13 @@ export class Controls {
     const crisisOn = this.moduleEnabled("crisis_procedures");
 
     if ($("ecmo-module")) $("ecmo-module").hidden = !ecmoOn;
-    if ($("pacemaker-module")) $("pacemaker-module").hidden = !ecmoOn;
+    const paceRoute = $("c-pace-route");
+    if (paceRoute?.options) {
+      const allowEpicardial = ecmoOn || this.state?.pacemaker?.route === "epicardial";
+      for (const opt of Array.from(paceRoute.options)) {
+        if (opt.value === "epicardial") opt.disabled = !allowEpicardial;
+      }
+    }
     if ($("gas-supply-module")) $("gas-supply-module").hidden = !gasOn;
     if ($("crisis-procedures-module")) $("crisis-procedures-module").hidden = !crisisOn;
     if ($("c-coag-panel")) $("c-coag-panel").hidden = !coagOn;
@@ -852,9 +860,10 @@ export class Controls {
     for (const spec of drugs) {
       const infusion = spec.rate_unit !== null;
       const tci = spec.tci_unit !== null;
+      const allowBolus = spec.allow_bolus !== false;
       const card = document.createElement("details");
       card.className = "drug-card";
-      card.dataset.iso = ISO_DRUG_CLASS[spec.key] ?? "local";
+      card.dataset.iso = ISO_DRUG_CLASS[spec.key] ?? "misc";
       const idPrefix = `drug-${spec.key}`;
       card.innerHTML = `
         <summary><span class="drug-name"></span><span class="drug-strength"></span></summary>
@@ -874,13 +883,13 @@ export class Controls {
           </div>` : ""}
         </div>` : ""}
         ${infusion ? '<div class="infusion-actions"></div>' : ""}
-        <div class="bolus">
+        ${allowBolus ? `<div class="bolus">
           <div class="bolus-field">
             <div class="control-setting-head"><label for="${idPrefix}-bolus">Bolus</label><span class="bolus-unit"></span></div>
             <input id="${idPrefix}-bolus" class="bolus-amount" type="number" min="0" max="1000" step="any">
           </div>
           <button type="button" class="btn">Give bolus</button>
-        </div>
+        </div>` : ""}
         <p class="medication-feedback" role="status" hidden></p>
         <p class="csht" hidden></p>
         </div>`;
@@ -888,7 +897,7 @@ export class Controls {
       card.querySelector(".drug-strength").textContent = spec.name.startsWith(spec.generic_name)
         ? spec.name.slice(spec.generic_name.length).trim()
         : spec.name;
-      card.querySelector(".bolus-unit").textContent = spec.bolus_unit;
+      if (allowBolus) card.querySelector(".bolus-unit").textContent = spec.bolus_unit;
 
       const w = {
         card,
@@ -897,21 +906,16 @@ export class Controls {
         mode: card.querySelector(".infusion-mode"),
         rate: card.querySelector(".rate"),
         target: card.querySelector(".target"),
-        bolus: card.querySelector(".bolus-amount"),
-        give: card.querySelector(".bolus .btn"),
+        bolus: allowBolus ? card.querySelector(".bolus-amount") : null,
+        give: allowBolus ? card.querySelector(".bolus .btn") : null,
         csht: card.querySelector(".csht"),
       };
-      const hasDefaultBolus = Number(spec.default_bolus) > 0;
-      w.bolus.value = hasDefaultBolus ? String(spec.default_bolus) : "";
-      if (!hasDefaultBolus) w.bolus.placeholder = "0";
-      w.bolus.max = String(spec.max_bolus ?? 1000);
       if (spec.key === "dantrolene") {
         const total = document.createElement("span");
         total.id = "c-dantrolene-total";
         total.className = "drug-strength drug-total";
         card.querySelector("summary").append(total);
       }
-      w.bolus.setAttribute("aria-label", `${spec.name} bolus (${spec.bolus_unit})`);
 
       const key = spec.key;
       if (infusion) {
@@ -936,18 +940,25 @@ export class Controls {
           card.querySelector(".infusion-actions"), () => this.syncDrugInputs(w));
         if (w.mode) w.mode.setAttribute("aria-label", `${spec.name} infusion mode`);
       }
-      w.bolus.required = hasDefaultBolus;
-      w.bolus.min = "0.001";
-      w.give.onclick = () => {
-        if (!String(w.bolus.value ?? "").trim()) {
-          w.bolus.required = true;
-          w.bolus.reportValidity();
-          w.bolus.required = hasDefaultBolus;
-          return;
-        }
-        if (!w.bolus.reportValidity()) return;
-        return this.performAction(w.give, "drug_bolus", { key, amount: readNumber(w.bolus) });
-      };
+      if (allowBolus) {
+        const hasDefaultBolus = Number(spec.default_bolus) > 0;
+        w.bolus.value = hasDefaultBolus ? String(spec.default_bolus) : "";
+        if (!hasDefaultBolus) w.bolus.placeholder = "0";
+        w.bolus.max = String(spec.max_bolus ?? 1000);
+        w.bolus.setAttribute("aria-label", `${spec.name} bolus (${spec.bolus_unit})`);
+        w.bolus.required = hasDefaultBolus;
+        w.bolus.min = "0.001";
+        w.give.onclick = () => {
+          if (!String(w.bolus.value ?? "").trim()) {
+            w.bolus.required = true;
+            w.bolus.reportValidity();
+            w.bolus.required = hasDefaultBolus;
+            return;
+          }
+          if (!w.bolus.reportValidity()) return;
+          return this.performAction(w.give, "drug_bolus", { key, amount: readNumber(w.bolus) });
+        };
+      }
       this.drugs[key] = w;
       this.medicationRows.set(key, {
         card, name: `${spec.name} ${medicationSearchTerms[key] ?? ""}`, feedback: card.querySelector(".medication-feedback"),
@@ -1052,7 +1063,7 @@ export class Controls {
     if (magnesium) {
       this.medicationRows.set("magnesium_sulfate", {
         card: magnesium,
-        name: `Magnesium sulfate 50% ${medicationSearchTerms.magnesium_sulfate}`,
+        name: `Magnesium sulfate 40 mg/mL 2 g/50 mL ${medicationSearchTerms.magnesium_sulfate}`,
         feedback: $("c-magnesium-feedback"),
       });
     }
@@ -1124,7 +1135,7 @@ export class Controls {
   buildRunningInfusion(key, w) {
     const row = document.createElement("div");
     row.className = "running-infusion";
-    if (row.dataset) row.dataset.iso = ISO_DRUG_CLASS[key] ?? "local";
+    if (row.dataset) row.dataset.iso = ISO_DRUG_CLASS[key] ?? "misc";
     row.hidden = true;
     row.innerHTML = `
       <div class="pump-info">
@@ -1378,7 +1389,16 @@ export class Controls {
       }
       setValue(modeSelect, pm.mode);
     }
-    if ($("c-pace-route")) setValue($("c-pace-route"), pm.route);
+    const paceRoute = $("c-pace-route");
+    if (paceRoute) {
+      if (paceRoute.options) {
+        const allowEpicardial = this.moduleEnabled("extracorporeal") || isEpicardial;
+        for (const opt of Array.from(paceRoute.options)) {
+          if (opt.value === "epicardial") opt.disabled = !allowEpicardial;
+        }
+      }
+      setValue(paceRoute, pm.route);
+    }
     if ($("c-pace-rate")) setValue($("c-pace-rate"), Math.round(pm.rate));
     const outInput = $("c-pace-output");
     if (outInput) {
@@ -2437,6 +2457,37 @@ export class Controls {
       return element;
     };
     const table = $("abg-results").querySelector("table");
+    const hasNonArterial = newest.some((r) => r.site === "pre_oxy" || r.site === "post_oxy");
+    const hasVenous = newest.some((r) => r.site === "pre_oxy");
+    const abgTitle = $("abg-title");
+    if (abgTitle) setText(abgTitle, hasNonArterial ? "Blood gas" : "Arterial blood gas");
+    const caption = table.querySelector?.("caption");
+    const pregGas = this.gestationalAgeWeeks >= 12;
+    if (caption) {
+      const pop = pregGas
+        ? "pregnancy"
+        : this.gestationalAgeWeeks > 0
+          ? "adult (1st-trimester Hb)"
+          : "adult";
+      setText(
+        caption,
+        `37 °C (or temp-corrected pH-stat) · H/L outside ${pop} arterial reference range${hasVenous ? " (venous gas values unflagged)" : ""}.`,
+      );
+    }
+    const pregOverrides = this.gestationalAgeWeeks > 0 ? {
+      ...(pregGas ? {
+        ph: ["7.39–7.45", 7.39, 7.45],
+        pa_co2: ["25–33", 25, 33],
+        hco3: ["16–22", 16, 22],
+        base_excess: ["−5 to 0", -5, 0],
+      } : null),
+      hb: this.gestationalAgeWeeks < 14
+        ? ["11.6–13.9", 11.6, 13.9]
+        : this.gestationalAgeWeeks < 28
+          ? ["9.7–14.8", 9.7, 14.8]
+          : ["9.5–15.0", 9.5, 15.0],
+    } : null;
+    const venousLabels = hasVenous ? { pa_co2: "PCO₂", pao2: "PO₂", sao2: "SO₂" } : null;
     const siteTags = {
       right_radial: "R rad",
       femoral: "Fem",
@@ -2456,7 +2507,9 @@ export class Controls {
       }),
     );
     table.tHead.replaceChildren(header);
-    table.tBodies[0].replaceChildren(...bloodGasRows.map(([label, unit, key, format, refLabel, low, high]) => {
+    table.tBodies[0].replaceChildren(...bloodGasRows.map(([baseLabel, unit, key, format, baseRef, baseLow, baseHigh]) => {
+      const label = venousLabels?.[key] ?? baseLabel;
+      const [refLabel, low, high] = pregOverrides?.[key] ?? [baseRef, baseLow, baseHigh];
       const row = document.createElement("tr");
       const name = cell("th", label, "row");
       if (unit) {
@@ -2473,7 +2526,9 @@ export class Controls {
         const shown = format(raw);
         const value = Number(shown);
         const td = cell("td", shown);
-        const flag = low !== null && value < low ? "L"
+        const suppressFlag = result.site === "pre_oxy" && VENOUS_UNFLAGGED_KEYS.has(key);
+        const flag = suppressFlag ? ""
+          : low !== null && value < low ? "L"
           : high !== null && (strictHigh ? value >= high : value > high) ? "H" : "";
         if (flag) {
           td.className = flag === "H" ? "abg-high" : "abg-low";
@@ -2724,7 +2779,9 @@ export class Controls {
     if (this.currentTab === "Labs") this.showRotems(false);
     this.showGlucoses(false);
     this.showClinicalFeedback(c.clinical_feedback);
-    this.syncAutoModule("extracorporeal", Boolean(c.extracorporeal?.active || (c.pacemaker && c.pacemaker.mode !== "off")));
+    this.syncAutoModule("extracorporeal", Boolean(
+      c.extracorporeal?.active || (c.pacemaker && c.pacemaker.route === "epicardial" && c.pacemaker.mode !== "off"),
+    ));
     this.syncAutoModule("neuraxial", Boolean(c.neuraxial?.active || c.neuraxial?.epidural_catheter));
     this.syncAutoModule("coag_labs", Boolean(
       c.hemorrhage?.active || c.protamine_reaction || c.extracorporeal?.active
@@ -2771,9 +2828,14 @@ export class Controls {
       setFault(barAir, !c.gas_supply.air_available);
     }
     const barN2o = $("fgf-bar-n2o");
+    const n2oCapped = Boolean(
+      c.o2_connected && n2oScale > 0 && c.fgf.n2o > 3 * deliveredO2 + 0.05 && c.fgf.n2o > deliveredN2o + 0.05,
+    );
     setFill(barN2o, Math.min(100, (deliveredN2o / 15) * 100).toFixed(0));
     if (c.gas_supply && c.gas_supply.n2o_available !== undefined) {
-      setFault(barN2o, !c.o2_connected || !c.gas_supply.n2o_available);
+      setFault(barN2o, !c.o2_connected || !c.gas_supply.n2o_available || n2oCapped);
+    } else {
+      setFault(barN2o, !c.o2_connected || n2oCapped);
     }
     const totalFgfEl = $("c-total-fgf");
     if (totalFgfEl) setText(totalFgfEl, `${totalFgf.toFixed(1)} L/min`);
@@ -2783,6 +2845,11 @@ export class Controls {
     if (o2Alert) {
       o2Alert.hidden = c.o2_connected;
       setText(o2Alert, o2LowPressure ? "O₂ supply low" : "O₂ supply lost");
+    }
+    const n2oGuard = $("c-n2o-guard");
+    if (n2oGuard) {
+      n2oGuard.hidden = !n2oCapped;
+      if (n2oCapped) setText(n2oGuard, `N₂O guard · ${deliveredN2o.toFixed(1)} L/min`);
     }
     const fio2 = $("c-fio2");
     setText(fio2, `${Math.round(c.circuit_fio2 * 100)}%`);
@@ -2953,7 +3020,7 @@ export class Controls {
         if (!active) this.closeInfusionEditor(w);
         w.runningRow.hidden = !active;
         if (active) {
-          setText(w.runningValue, d.is_tci
+          setText(w.runningValue, d.is_tci && w.spec.tci_unit
             ? `${w.spec.target_label}: ${round(d.target, 2)} ${w.spec.tci_unit}, rate ${shortRate(d.rate)} ${w.spec.rate_unit}`
             : `${shortRate(d.rate)} ${w.spec.rate_unit}`);
         }
@@ -2974,7 +3041,20 @@ export class Controls {
       if (tParts.length > 0) setText(tempSummary, tParts.join(" · "));
     }
     if (c.surface_cooling && $("temperature-module")) $("temperature-module").open = true;
+    if ($("c-nibp-interval") && c.nibp_interval !== undefined) {
+      setValue($("c-nibp-interval"), String(c.nibp_interval));
+    }
     setValue($("c-maint"), round(c.maintenance_ml_hr, 0));
+    const pendingFluid = Math.round(c.pending_infusions?.fluid_ml ?? 0);
+    const pendingBlood = Math.round(c.pending_infusions?.blood_ml ?? 0);
+    if ($("fluid-pending")) {
+      $("fluid-pending").hidden = pendingFluid <= 0;
+      if (pendingFluid > 0) setText($("fluid-pending"), `Infusing: ${pendingFluid} mL remaining`);
+    }
+    if ($("blood-pending")) {
+      $("blood-pending").hidden = pendingBlood <= 0;
+      if (pendingBlood > 0) setText($("blood-pending"), `Infusing: ${pendingBlood} mL remaining`);
+    }
     const profile = c.disturbance.profile ?? "";
     setValue($("c-disturbance"), profile);
     $("c-disturbance").disabled = Boolean(this.ended) || c.disturbance.active;

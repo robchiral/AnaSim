@@ -193,10 +193,13 @@ def test_vae_n2o_expansion_o2_clearance_durant_and_cvc_aspiration(engine_factory
     air_hi = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     air_lo = copy.deepcopy(air_hi)
     air_hi.set_fgf(8.0, 0.0, 0.0)
+    air_hi.circuit.composition.fio2 = 1.0
+    air_hi.circuit.composition.fin2 = 0.0
     air_lo.set_fgf(0.0, 8.0, 0.0)
     air_lo.circuit.composition.fio2 = 0.21
     air_lo.circuit.composition.fin2 = 0.79
     for eng in (air_hi, air_lo):
+        advance_time(eng, 60.0, dt=1.0, monitors=False)
         eng.start_venous_air_embolism(rate_ml_min=0.0, initial_bolus_ml=80.0)
         eng.stop_venous_air_embolism()
         advance_time(eng, 300.0, dt=1.0, monitors=False)

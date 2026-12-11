@@ -475,6 +475,7 @@ def test_induction_handover_accepts_transitional_bis_while_propofol_clears(engin
     """Both balanced and manual TIVA maintenance accept BIS 30-60 while an induction bolus clears."""
     bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
     bal_step = _step(create_induction_balanced(), "MAINTENANCE")
+    bal.set_fgf(10.0, 0.0, 0.0)
     bal.set_fgf(1.0, 1.0, 0.0)
     bal.state.et_mac = 0.8
     bal.state.propofol_ce = 1.2

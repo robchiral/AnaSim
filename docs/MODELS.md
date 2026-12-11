@@ -1830,7 +1830,8 @@ proportioning system limits nitrous oxide to three times the delivered oxygen
 flow, and oxygen supply failure cuts off both oxygen and nitrous oxide. The O₂
 flush valve delivers 45 L/min of oxygen directly into the circuit, bypassing the
 vaporizer; it refills a collapsed bag, dilutes volatile agent and nitrous
-oxide, and raises circuit pressure if the APL valve is closed.
+oxide, raises circuit pressure if the APL valve is closed, and adds flow into
+the inspiratory limb up to `Pmax` if pressed during mechanical inspiration.
 
 ### Ventilator
 

@@ -86,7 +86,7 @@ export class CasePanel {
     if (this.frozen) return;
     this.frozen = true;
     $("clinical-feedback").hidden = true;
-    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #speed, .speed-preset, #record')) {
+    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #speed, .speed-preset, #record')) {
       if (!this.disabledControls.has(control)) {
         this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
       }

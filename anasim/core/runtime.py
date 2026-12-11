@@ -1003,6 +1003,11 @@ def step_mechanics(
             else engine.circuit.reservoir_volume
         )
         fresh_e = engine.circuit.total_inflow() / engine.resp._btps_to_stpd / 60.0
+        o2_flush_e = (
+            cache_e.o2_flush_l_min
+            if cache_e is not None
+            else engine.circuit.delivered_o2_flush_flow()
+        ) / engine.resp._btps_to_stpd / 60.0
         esoph_mech = engine.airway_crisis.esophageal_mech
         esoph_mech.effort.set_drive(0.0, 0.0)
         engine.vent.step(
@@ -1016,6 +1021,7 @@ def step_mechanics(
             fresh_flow_l_s=fresh_e,
             mask_leak_gap=0.0,
             trigger_manual_breath=single_e,
+            o2_flush_l_s=o2_flush_e,
             cpr_active=False,
         )
         engine.airway_crisis.sync_esophageal_breaths(engine.vent.breath_count)
@@ -1142,7 +1148,13 @@ def step_mechanics(
         if cache is not None and cache.total_inflow_l_min is not None
         else engine.circuit.total_inflow()
     )
+    o2_flush_stpd = (
+        cache.o2_flush_l_min
+        if cache is not None
+        else engine.circuit.delivered_o2_flush_flow()
+    )
     fresh_flow_btps_l_s = inflow_stpd / engine.resp._btps_to_stpd / 60.0
+    o2_flush_btps_l_s = o2_flush_stpd / engine.resp._btps_to_stpd / 60.0
     mask_leak_gap = 1.0 - seal_scale
     engine.vent.step(
         dt, lung, source, bag=(engine.bag_mask_rr, engine.bag_mask_vt),
@@ -1155,6 +1167,7 @@ def step_mechanics(
         fresh_flow_l_s=fresh_flow_btps_l_s,
         mask_leak_gap=mask_leak_gap,
         trigger_manual_breath=single_breath,
+        o2_flush_l_s=o2_flush_btps_l_s,
         cpr_active=engine.hemo.compressions,
         cpr_rate=engine.hemo.cpr_rate,
         cpr_depth_cm=engine.hemo.cpr_depth_cm,
@@ -1945,6 +1958,7 @@ def step_machine(
         n2o_result=n2o_result,
         dt=dt,
         total_inflow_l_min=circuit.total_inflow(),
+        o2_flush_l_min=circuit.last_o2_flush_flow,
     )
     return fi_sevo, fi_n2o
 

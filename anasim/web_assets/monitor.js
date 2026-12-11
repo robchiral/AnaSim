@@ -19,6 +19,7 @@ const GAP_FRACTION = 0.016;
 
 const ALARM_LABELS = {
   HR: "HR",
+  ST: "ST",
   MAP: "MAP",
   SpO2: "SpO₂",
   EtCO2: "EtCO₂",
@@ -544,6 +545,7 @@ export class Monitor {
   populateLimits(t) {
     const entries = [
       ["lim-hr", formatLimitPair(t.HR_min, t.HR_max)],
+      ["lim-st", t.ST_max !== undefined ? `≤${(t.ST_max * 10).toFixed(1)}` : ""],
       ["lim-map", formatLimitPair(t.MAP_min, t.MAP_max)],
       ["lim-nibp-map", formatLimitPair(t.MAP_min, t.MAP_max)],
       ["lim-spo2", formatLimitPair(t.SpO2_min, t.SpO2_max)],
@@ -610,6 +612,13 @@ export class Monitor {
 
   updateNumerics(v) {
     this.set("v-hr", whole(v.hr));
+    this.set("v-rhythm", v.rhythm ?? "");
+    if (v.st_depression_mv === null || v.st_depression_mv === undefined) {
+      this.set("v-st", "--");
+    } else {
+      const stMm = v.st_depression_mv * 10;
+      this.set("v-st", stMm >= 0.05 ? `−${stMm.toFixed(1)}` : "0.0");
+    }
     this.set("v-spo2", whole(v.spo2));
     this.set("v-spo2-unit", v.spo2 === null ? "No signal" : "%");
     if (this.arterialLine) {
@@ -636,7 +645,7 @@ export class Monitor {
     const roundedNet = Math.round(net);
     this.set("v-net", `${roundedNet >= 0 ? "+" : "−"}${Math.abs(roundedNet)} mL`);
     this.set("v-io",
-      `IV\u00a0${fixed(v.fluid_in, 0)} · PRBC\u00a0${fixed(v.blood_in, 0)} · Urine\u00a0${fixed(v.urine_out, 0)} · Loss\u00a0${fixed(v.blood_out, 0)}\u00a0mL`);
+      `IV\u00a0${fixed(v.fluid_in, 0)} · Blood\u00a0${fixed(v.blood_in, 0)} · Urine\u00a0${fixed(v.urine_out, 0)} · Loss\u00a0${fixed(v.blood_out, 0)}\u00a0mL`);
 
     this.set("v-ppeak", whole(v.ppeak));
     this.set("v-pplat", whole(v.pplat));
@@ -707,6 +716,10 @@ export class Monitor {
         if (key === "SpO2" && side === "low") {
           if (spo2Desat) continue;
           mediumPriority.push(spo2SignalLost ? "SpO₂ NO SIGNAL" : "SpO₂ LOW");
+          continue;
+        }
+        if (key === "ST") {
+          mediumPriority.push("ST DEPRESSION");
           continue;
         }
         const label = ALARM_LABELS[key] ?? key;

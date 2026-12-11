@@ -391,23 +391,28 @@ test("medications tab builds specialty bolus cards and filters/restores groups a
 test("optional workspace modules start hidden, toggle via Modules menu, auto-reveal on active states, and collapse manual vent", (t) => {
   const { controls, $ } = setupControls(t);
 
-  // Routine session starts with specialty modules hidden.
+  // Routine session starts with specialty modules hidden; transcutaneous pacing stays available.
   for (const id of [
-    "ecmo-module", "pacemaker-module", "neuraxial-module", "gas-supply-module",
+    "ecmo-module", "neuraxial-module", "gas-supply-module",
     "crisis-procedures-module", "c-act", "c-coag-panel", "c-rotem",
   ]) {
     assert.equal($(id).hidden, true, `${id} starts hidden`);
   }
+  assert.equal($("pacemaker-module").hidden, false);
+  const epiRouteOpt = Array.from($("c-pace-route").options).find((o) => o.value === "epicardial");
+  assert.equal(epiRouteOpt.disabled, true);
 
-  // Live toggle in Modules menu reveals and hides extracorporeal + ACT controls.
+  // Live toggle in Modules menu reveals and hides extracorporeal + ACT + epicardial pacing controls.
   $("m-extracorporeal").checked = true;
   $("m-extracorporeal").onchange();
   assert.equal($("ecmo-module").hidden, false);
   assert.equal($("pacemaker-module").hidden, false);
+  assert.equal(epiRouteOpt.disabled, false);
   assert.equal($("c-act").hidden, false);
   $("m-extracorporeal").checked = false;
   $("m-extracorporeal").onchange();
   assert.equal($("ecmo-module").hidden, true);
+  assert.equal(epiRouteOpt.disabled, true);
   assert.equal($("c-act").hidden, true);
 
   // Clinical triggers auto-reveal matching modules, and vent.on collapses manual ventilation.
@@ -983,8 +988,11 @@ test("fgf_delivered takes precedence over nominal FGF and infusion-only drugs st
   assert.equal($("c-total-fgf").textContent, "12.0 L/min");
 
   const dobu = controls.drugs.dobu;
-  assert.equal(dobu.bolus.value, "");
-  assert.equal(dobu.bolus.required, false);
+  assert.equal(dobu.bolus, null);
+  assert.equal(dobu.give, null);
+  const milri = controls.drugs.milri;
+  assert.equal(milri.bolus.value, "");
+  assert.equal(milri.bolus.required, false);
 });
 
 test("gas supply UI distinguishes flowing low pressure (pipeline or backup cylinder) vs zero-flow loss", (t) => {
@@ -1164,4 +1172,118 @@ test("Controls destroy/freeze during async performAction, actionBusy guards, pne
   assert.equal(flushBtn.disabled, true);
   controls.destroy();
   assert.equal(controls.destroyed, true);
+});
+
+test("ISO drug colors, N2O hypoxic guard, pending fluid status, NIBP interval, and pregnancy/venous ABG ranges", (t) => {
+  // 1. ISO 26825:2020 syringe-label classes, N2O guard badge, pending infusions, and NIBP interval sync.
+  const { controls, $ } = setupControls(t);
+  assert.equal(controls.drugs.esmolol.card.dataset.iso, "antihypertensive");
+  assert.equal(controls.drugs.labetalol.card.dataset.iso, "antihypertensive");
+  assert.equal(controls.drugs.milri.card.dataset.iso, "antihypertensive");
+  assert.equal(controls.drugs.amiodarone.card.dataset.iso, "misc");
+  assert.equal(controls.drugs.heparin.card.dataset.iso, "anticoagulant");
+  assert.equal(controls.drugs.naloxone.card.dataset.iso, "reversal-opioid");
+  assert.equal(controls.drugs.flumazenil.card.dataset.iso, "reversal-benzo");
+  assert.equal(controls.drugs.neostigmine.card.dataset.iso, "reversal-nmba");
+  assert.equal(controls.drugs.protamine.card.dataset.iso, "reversal-anticoag");
+  assert.equal(controls.drugs.lidocaine.card.dataset.iso, "local");
+  assert.equal(controls.medicationRows.get("sugammadex").card.dataset.iso, "reversal-nmba");
+
+  controls.sync(makeState({
+    fgf: { o2: 1.0, air: 0, n2o: 6.0 },
+    o2_connected: true,
+    nibp_interval: 120,
+    pending_infusions: { fluid_ml: 380, blood_ml: 240 },
+  }), 10);
+  assert.equal($("c-n2o-guard").hidden, false);
+  assert.match($("c-n2o-guard").textContent, /3\.0 L\/min/);
+  assert.equal($("fluid-pending").hidden, false);
+  assert.match($("fluid-pending").textContent, /380 mL remaining/);
+  assert.equal($("blood-pending").hidden, false);
+  assert.match($("blood-pending").textContent, /240 mL remaining/);
+  assert.equal($("c-nibp-interval").value, "120");
+
+  controls.sync(makeState({
+    fgf: { o2: 2.0, air: 0, n2o: 4.0 },
+    o2_connected: true,
+    pending_infusions: { fluid_ml: 0, blood_ml: 0 },
+  }), 20);
+  assert.equal($("c-n2o-guard").hidden, true);
+  assert.equal($("fluid-pending").hidden, true);
+  assert.equal($("blood-pending").hidden, true);
+
+  // N2O pipeline brownout within the 3:1 O2 ratio must not falsely display the hypoxic guard.
+  controls.sync(makeState({
+    fgf: { o2: 2.0, air: 0, n2o: 2.0 },
+    fgf_delivered: { o2: 2.0, air: 0, n2o: 1.0 },
+    o2_connected: true,
+    gas_supply: { o2_available: true, o2_scale: 1.0, n2o_available: false, n2o_scale: 0.5 },
+  }), 25);
+  assert.equal($("c-n2o-guard").hidden, true);
+
+  // 2. Venous pre-oxygenator blood gas switches header/row labels and suppresses arterial gas flags.
+  controls.bloodGases = [{
+    drawn_at: 30, ready_at: 40, site: "pre_oxy", ph: 7.31, pa_co2: 49, pao2: 42,
+    hco3: 24.0, base_excess: -1.0, lactate: 2.5, sodium: 140, potassium: 4.1,
+    chloride: 103, ionized_calcium: 1.20, magnesium: 0.85, glucose: 165,
+    sao2: 71.0, methb_pct: 0.5, hb: 13.5, fio2: 0.50,
+  }];
+  controls.shownBloodGases = null;
+  controls.time = 60;
+  controls.showBloodGases();
+  assert.equal($("abg-title").textContent, "Blood gas");
+  const vTable = $("abg-results").querySelector("table");
+  const vRows = new Map(vTable.tBodies[0].children.map((tr) => [tr.children[0].textContent, tr.children[2]]));
+  assert.equal(vRows.get("PCO₂").className, "");
+  assert.equal(vRows.get("PO₂").className, "");
+  assert.equal(vRows.get("SO₂").className, "");
+  assert.equal(vRows.get("pH").className, "");
+  assert.equal(vRows.get("Glucose").className, ""); // 165 within 70-180 OR target
+  assert.equal(vRows.get("Lactate").className, "abg-high");
+});
+
+test("term pregnancy uses gestational ABG reference ranges without flagging normal maternal physiology", (t) => {
+  const { controls, $ } = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 38 } } });
+  controls.bloodGases = [{
+    drawn_at: 10, ready_at: 20, site: "arterial", ph: 7.43, pa_co2: 30, pao2: 105,
+    hco3: 20.0, base_excess: -3.0, lactate: 1.1, sodium: 137, potassium: 3.9,
+    chloride: 105, ionized_calcium: 1.18, magnesium: 0.80, glucose: 95,
+    sao2: 98.5, methb_pct: 0.4, hb: 11.2, fio2: 0.21,
+  }];
+  controls.shownBloodGases = null;
+  controls.time = 40;
+  controls.showBloodGases();
+  const pRows = new Map(
+    $("abg-results").querySelector("table").tBodies[0].children.map((tr) => [tr.children[0].textContent, tr]),
+  );
+  assert.equal(pRows.get("PaCO₂").children[1].textContent, "25–33");
+  assert.equal(pRows.get("PaCO₂").children[2].className, "");
+  assert.equal(pRows.get("HCO₃⁻").children[1].textContent, "16–22");
+  assert.equal(pRows.get("HCO₃⁻").children[2].className, "");
+  assert.equal(pRows.get("Base excess").children[1].textContent, "−5 to 0");
+  assert.equal(pRows.get("Base excess").children[2].className, "");
+  assert.equal(pRows.get("Hb").children[1].textContent, "9.5–15.0");
+  assert.equal(pRows.get("Hb").children[2].className, "");
+});
+
+test("early first-trimester pregnancy uses 1st-trimester Hb without prematurely flagging PaCO2/HCO3", (t) => {
+  const { controls, $ } = setupControls(t, { info: { patient: { sex: "female", gestational_age_weeks: 8 } } });
+  controls.bloodGases = [{
+    drawn_at: 10, ready_at: 20, site: "arterial", ph: 7.42, pa_co2: 36, pao2: 102,
+    hco3: 23.1, base_excess: -1.0, lactate: 1.0, sodium: 139, potassium: 4.0,
+    chloride: 103, ionized_calcium: 1.20, magnesium: 0.85, glucose: 92,
+    sao2: 98.5, methb_pct: 0.4, hb: 13.5, fio2: 0.21,
+  }];
+  controls.shownBloodGases = null;
+  controls.time = 40;
+  controls.showBloodGases();
+  const rows = new Map(
+    $("abg-results").querySelector("table").tBodies[0].children.map((tr) => [tr.children[0].textContent, tr]),
+  );
+  assert.equal(rows.get("PaCO₂").children[1].textContent, "35–45");
+  assert.equal(rows.get("PaCO₂").children[2].className, "");
+  assert.equal(rows.get("HCO₃⁻").children[1].textContent, "22–26");
+  assert.equal(rows.get("HCO₃⁻").children[2].className, "");
+  assert.equal(rows.get("Hb").children[1].textContent, "11.6–13.9");
+  assert.equal(rows.get("Hb").children[2].className, "");
 });

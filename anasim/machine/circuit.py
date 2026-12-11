@@ -23,6 +23,7 @@ class CircleSystem:
         self.deliverable_flow_l_min = math.inf
         self.last_net_flow = 0.0  # L/min
         self.last_spill_flow = 0.0  # L/min
+        self.last_o2_flush_flow = 0.0  # L/min delivered pure O2 flush
         self.last_uptake_scale = 1.0
         self.composition = GasComposition()
         self.fgf_o2 = 2.0  # L/min
@@ -177,6 +178,7 @@ class CircleSystem:
             n2o_fgf=self.fgf_n2o,
             drive_demand_l_min=drive_gas_l_min,
         )
+        self.last_o2_flush_flow = delivered_flush
         total_fgf = max(0.0, delivered_o2 + delivered_air + delivered_n2o)
         rebreathed_share = clamp01(rebreathed_share)
 

@@ -76,7 +76,10 @@ def add_volume(
         else:
             is_colloid = label in ("colloid", "lipid", "ffp", "platelets", "cryoprecipitate")
             if is_colloid:
-                model.total_colloid_in_ml += amount_ml
+                if label in ("ffp", "platelets", "cryoprecipitate"):
+                    model.total_blood_in_ml += amount_ml
+                else:
+                    model.total_colloid_in_ml += amount_ml
                 retention = 0.25 if label == "lipid" else cfg.colloid_retention_fraction
             else:
                 model.total_crystalloid_in_ml += amount_ml

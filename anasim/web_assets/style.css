@@ -49,7 +49,7 @@
   --gas-n2o: #6CA4F8;
   --gas-sevo: #EAB308;
 
-  /* ISO 26825 / ASTM D4774 drug label colors */
+  /* ISO 26825:2020 drug label colors (with AnaSim rescue accent) */
   --iso-induction: #EAB308;
   --iso-benzo: #EA7A26;
   --iso-opioid: #3BA5E8;
@@ -58,6 +58,8 @@
   --iso-vasopressor: #9B6BE0;
   --iso-anticholinergic: #2EB86A;
   --iso-local: #8D949E;
+  --iso-misc: #DCE2EA;
+  --iso-anticoagulant: #F2F4F7;
   --iso-rescue: #D9822B;
 
   /* Typography */
@@ -932,6 +934,11 @@ select.setting-edited { color: #FCE181; }
   position: absolute;
   left: var(--sp-3);
   top: var(--sp-1);
+  max-width: calc(100% - 72px);
+  display: flex;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
   font-size: var(--text-sm);
   font-weight: 600;
   line-height: 16px;
@@ -948,6 +955,17 @@ select.setting-edited { color: #FCE181; }
   pointer-events: none;
 }
 .wave-unit { margin-left: var(--sp-1); font-weight: 400; font-size: var(--text-xs); opacity: 0.72; }
+.rhythm-badge {
+  margin-left: var(--sp-2);
+  font-weight: 500;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rhythm-badge:empty { display: none; }
+#v-st { font-size: var(--text-value); }
+.numeric[data-alarm="ST"] .numeric-body { gap: var(--sp-1); }
 
 .ecg { --c: var(--ecg); }
 .spo2 { --c: var(--spo2); }
@@ -1156,7 +1174,20 @@ select.setting-edited { color: #FCE181; }
 }
 
 #n-nibp { color: var(--text); }
-.nibp-head { align-items: center; }
+.nibp-head { align-items: center; flex-wrap: wrap; gap: 4px; }
+.nibp-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.nibp-interval {
+  height: 22px;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: var(--text-xs);
+  line-height: 1;
+}
 .nibp-head .btn {
   flex: 0 0 auto;
 }
@@ -1309,6 +1340,7 @@ select.setting-edited { color: #FCE181; }
 .action-section h2, #running-infusions h2 { font-size: var(--text-base); font-weight: 600; }
 .action-section > :nth-child(n + 3) { grid-column: 1 / -1; min-width: 0; }
 .fault-flag { font-size: var(--text-sm); font-weight: 600; color: var(--danger-soft); }
+.guard-flag { font-size: var(--text-xs); font-weight: 600; color: var(--warning); white-space: nowrap; }
 
 .vent-mode-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--control-gap); }
 .vent-mode-row select { font-weight: 500; }
@@ -1540,10 +1572,40 @@ label.inline { grid-template-columns: auto minmax(0, 1fr); }
 [data-iso="benzo"] { --iso-color: var(--iso-benzo); }
 [data-iso="opioid"] { --iso-color: var(--iso-opioid); }
 [data-iso="nmba"] { --iso-color: var(--iso-nmba); }
-[data-iso="reversal"] { --iso-color: var(--iso-reversal); }
+[data-iso="reversal-opioid"] {
+  --iso-color: var(--iso-opioid);
+  --iso-swatch: repeating-linear-gradient(45deg, var(--iso-opioid) 0 2.5px, #F4F6F8 2.5px 5px);
+}
+[data-iso="reversal-benzo"] {
+  --iso-color: var(--iso-benzo);
+  --iso-swatch: repeating-linear-gradient(45deg, var(--iso-benzo) 0 2.5px, #F4F6F8 2.5px 5px);
+}
+[data-iso="reversal-nmba"] {
+  --iso-color: var(--iso-nmba);
+  --iso-swatch: repeating-linear-gradient(45deg, var(--iso-nmba) 0 2.5px, #F4F6F8 2.5px 5px);
+}
+[data-iso="reversal-anticoag"] {
+  --iso-color: var(--iso-reversal);
+  --iso-swatch: repeating-linear-gradient(45deg, #111317 0 2.5px, #F4F6F8 2.5px 5px);
+  --iso-border: 1px solid var(--border-light);
+}
 [data-iso="vasopressor"] { --iso-color: var(--iso-vasopressor); }
+[data-iso="antihypertensive"] {
+  --iso-color: var(--iso-vasopressor);
+  --iso-swatch: repeating-linear-gradient(45deg, var(--iso-vasopressor) 0 2.5px, #F4F6F8 2.5px 5px);
+}
 [data-iso="anticholinergic"] { --iso-color: var(--iso-anticholinergic); }
 [data-iso="local"] { --iso-color: var(--iso-local); }
+[data-iso="anticoagulant"] {
+  --iso-color: var(--iso-anticoagulant);
+  --iso-swatch: #F4F6F8;
+  --iso-border: 1.5px solid #0B0C0E;
+  --iso-outline: 1px solid var(--border-light);
+}
+[data-iso="misc"] {
+  --iso-color: var(--iso-misc);
+  --iso-border: 1px solid var(--border-light);
+}
 [data-iso="rescue"] { --iso-color: var(--iso-rescue); }
 
 .medication-search { display: flex; gap: var(--sp-2); margin-bottom: var(--sp-2); }
@@ -1559,8 +1621,19 @@ label.inline { grid-template-columns: auto minmax(0, 1fr); }
   align-items: center;
 }
 .pump-info { min-width: 0; }
-.infusion-name { display: block; font-size: var(--text-base); font-weight: 500; }
+.infusion-name { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-base); font-weight: 500; }
+.drug-name { display: inline-flex; align-items: center; gap: 6px; }
 .drug-name, .infusion-name { color: color-mix(in srgb, var(--iso-color, var(--text)) 78%, var(--text)); }
+[data-iso] :is(.drug-name, .infusion-name)::before {
+  content: "";
+  width: 8px;
+  height: 12px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--iso-swatch, var(--iso-color));
+  border: var(--iso-border, 1px solid transparent);
+  outline: var(--iso-outline, none);
+}
 .running-infusion output { display: block; color: var(--text-secondary); font-size: var(--text-sm); }
 .infusion-editor { grid-column: 1 / -1; }
 .infusion-editor .drug-controls { padding: var(--sp-1) 0 0; background: transparent; }
@@ -2121,6 +2194,7 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
   .numeric { padding: var(--sp-2); }
   .lane-numerics > .numeric.compact { padding-inline: var(--sp-1); }
   .numeric-body { gap: var(--sp-1); }
+  #lim-st { display: none; }
   .numeric-stack { padding-inline: var(--sp-1); }
 
   .gas-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
