@@ -360,8 +360,11 @@ class RespiratoryModel:
         self._extracellular_ph: float = patient.pregnancy.ph - 0.04
         self._extracellular_pco2: float = self.paco2_setpoint + 6.0
         # Arterial-advected regional content pools for peripheral VA-ECMO watershed lag:
-        # 3 lists of [o2, co2, base, hb_o2, methb] for (upper, lower, coronary).
+        # 3 lists of [o2, co2, base, hb_o2, methb, dpg] for (upper, lower, coronary).
         self._va_regional_pools: tuple[list[float], list[float], list[float]] | None = None
+        self._regional_upper: tuple[float, float, float, float] | None = None
+        self._regional_lower: tuple[float, float, float, float] | None = None
+        self._regional_cor: tuple[float, float, float, float] | None = None
         self.alveolar_fn2 = 0.79
         self.equilibrate_oxygen(0.21)
         self.equilibrate_blood_gases(self.baseline_co_l_min, self.vco2 / 1000.0 * self._awake_metabolism)
@@ -1789,8 +1792,8 @@ class RespiratoryModel:
                             self.fluids.base_meq += unbuffered
         # Symmetric upper-pH ceiling guard so extreme direct alkalosis stays within BloodChemistry._PH_RANGE.
         if near_ceiling:
-            pco2_low = max(1.0, min(10.0, *self._blood_pressures))
-            pco2_ext_low = max(1.0, min(10.0, self._extracellular_pco2))
+            pco2_low = max(0.1, min(10.0, *self._blood_pressures))
+            pco2_ext_low = max(0.1, min(10.0, self._extracellular_pco2))
             max_blood_p = self.chemistry.evaluate(9.90, pco2_low, 0.0).buffer_base
             max_ext_p = extracellular_contents(9.90, pco2_ext_low, self.chemistry.extracellular_buffers)[1]
             max_ext = min(max_ext_p, 0.98 * ext_co2_conc + self._max_ext_nonbicarb)
@@ -2302,6 +2305,7 @@ class RespiratoryModel:
                     pool[3] = new_hb_o2
                     pool[4] = art_methb
                     pool[5] = new_dpg
+            self._resolve_va_regional_pools(self._temp_c)
         self._publish_blood_gases()
 
     def step(self, dt: float, ce_prop: float, ce_remi: float, mech_vent_mv: float = 0.0,
@@ -2859,13 +2863,9 @@ class RespiratoryModel:
                 else self.CRITICAL_EXTRACTION
             )
             supply = min(1.0, eff_crit_ext * delivery / demand)
-            if (
-                ecmo_active
-                and extracorporeal.is_va
-                and self._va_regional_pools is not None
-                and extracorporeal.state.cannulation.value != "central"
-            ):
-                # Under peripheral VA-ECMO differential hypoxemia, regional upper-body
+            if self._va_regional_pools is not None:
+                # Under peripheral VA-ECMO differential hypoxemia (and transiently while the
+                # aortic gradient washes out after support stops or switches), upper-body
                 # hypoxia (~28% of systemic VO2; Stevens 2017) limits upper-body capillary
                 # extraction and produces anaerobic lactate despite hyperoxic lower-body blood.
                 upper_pool, lower_pool, _ = self._va_regional_pools
@@ -3104,8 +3104,10 @@ class RespiratoryModel:
                     extracorporeal, ecmo_res, pulm_co, temp_c,
                     dt_s=sub_dt, resolve=(substep_idx == count - 1),
                 )
-            elif not ecmo_active:
-                self._va_regional_pools = None
+            elif self._va_regional_pools is not None and sub_dt > 0.0:
+                self._step_residual_regional_gases(
+                    pulm_co, temp_c, dt_s=sub_dt, resolve=(substep_idx == count - 1),
+                )
             if sub_dt > 0.0:
                 self._pulmonary_o2_uptake = max(0.0, uptake_o2 * 60.0 / sub_dt) + actual_lung_prod_rate / self.rq
                 self._pulmonary_co2_delivery = max(0.0, delivered_co2 * 60.0 / sub_dt) + actual_lung_prod_rate
@@ -3167,36 +3169,73 @@ class RespiratoryModel:
                                  + dilution * (fio2 * self._atm_dry - state.p_alveolar_o2)) / self._atm_dry
         return state
 
-    def _update_extracorporeal_regional_gases(
-        self,
-        extracorporeal,
-        ecmo_res,
-        pulm_co: float,
-        temp_c: float,
-        *,
-        dt_s: float = 0.0,
-        resolve: bool = True,
-    ) -> None:
-        """Compute upper-body, coronary, and lower-body arterial gases (VA ECMO watershed)."""
-        from anasim.extracorporeal.system import watershed_ecmo_fractions
+    @property
+    def has_regional_arterial_pools(self) -> bool:
+        """Whether distinct upper/lower/coronary arterial gas pools are currently tracked."""
+        return self._va_regional_pools is not None and self._regional_upper is not None
 
-        st = extracorporeal.state
+    @property
+    def upper_arterial_gases(self) -> tuple[float, float, float, float]:
+        """Upper-body (right-radial/cerebral) arterial (SaO2 %, PaO2, PaCO2_37, pH_37)."""
+        if self._regional_upper is not None:
+            return self._regional_upper
         r = self.state
-        if (
-            not extracorporeal.is_arterial_support
-            or st.cannulation.value == "central"
-        ):
-            self._va_regional_pools = None
-            st.upper_body_sao2 = st.lower_body_sao2 = st.coronary_sao2 = r.sao2
-            st.upper_body_pao2 = st.lower_body_pao2 = r.p_arterial_o2
-            st.upper_body_paco2_37 = st.lower_body_paco2_37 = st.coronary_paco2_37 = r.pa_co2_37
-            st.upper_body_ph_37 = st.lower_body_ph_37 = st.coronary_ph_37 = r.ph_37
-            return
+        return (float(r.sao2), float(r.p_arterial_o2), float(r.pa_co2_37), float(r.ph_37))
 
-        q_pump_eff = st.blood_flow_l_min if ecmo_res is not None else 0.0
-        f_upper, f_coronary, f_lower = watershed_ecmo_fractions(
-            q_pump_eff, pulm_co, st.cannulation,
-        )
+    @property
+    def lower_arterial_gases(self) -> tuple[float, float, float, float]:
+        """Lower-body (femoral/renal) arterial (SaO2 %, PaO2, PaCO2_37, pH_37)."""
+        if self._regional_lower is not None:
+            return self._regional_lower
+        r = self.state
+        return (float(r.sao2), float(r.p_arterial_o2), float(r.pa_co2_37), float(r.ph_37))
+
+    @property
+    def coronary_arterial_gases(self) -> tuple[float, float, float, float]:
+        """Coronary arterial (SaO2 %, PaO2, PaCO2_37, pH_37)."""
+        if self._regional_cor is not None:
+            return self._regional_cor
+        r = self.state
+        return (float(r.sao2), float(r.p_arterial_o2), float(r.pa_co2_37), float(r.ph_37))
+
+    def _clear_va_regional_pools(self) -> None:
+        self._va_regional_pools = None
+        self._regional_upper = None
+        self._regional_lower = None
+        self._regional_cor = None
+
+    def _regional_pools_converged(self) -> bool:
+        """Return whether all residual regional arterial pools have washed out to systemic arterial blood."""
+        if self._va_regional_pools is None:
+            return True
+        transport = self.gas_transport
+        sys_o2 = transport.oxygen[1]
+        sys_co2 = transport.co2[1]
+        sys_base = transport.base[1]
+        sys_hb_o2 = self._arterial_hb_o2
+        sys_methb = self._arterial_methb_fraction
+        sys_dpg = self.fluids.arterial_rbc_23dpg_fraction if self.fluids is not None else 1.0
+        for pool in self._va_regional_pools:
+            if (
+                abs(pool[0] - sys_o2) > 5e-4
+                or abs(pool[1] - sys_co2) > 0.05
+                or abs(pool[2] - sys_base) > 0.05
+                or abs(pool[3] - sys_hb_o2) > 0.02
+                or abs(pool[4] - sys_methb) > 1e-4
+                or abs(pool[5] - sys_dpg) > 1e-3
+            ):
+                return False
+        return True
+
+    def _advect_va_regional_pools(
+        self,
+        ecmo_res,
+        q_pump_eff: float,
+        pulm_co: float,
+        fracs: tuple[float, float, float],
+        dt_s: float,
+    ) -> None:
+        """Advect regional arterial pools toward the active aortic blood streams at rate Q_tot / V_art."""
         transport = self.gas_transport
         shunt = self.shunt_fraction
         lv_o2 = (1.0 - shunt) * transport.oxygen[0] + shunt * transport.oxygen[2]
@@ -3206,9 +3245,6 @@ class RespiratoryModel:
         ecmo_co2 = ecmo_res.co2_out_mmol_l if ecmo_res is not None else lv_co2
         ecmo_base = transport.base[2] if ecmo_res is not None else lv_base
 
-        # Advect peripheral VA-ECMO regional arterial pools through the arterial blood
-        # volume at total aortic transit rate Q_tot / V_art (matching central VA-ECMO
-        # arterial lag) so low pump flows cannot teleport post-oxygenator gases instantly.
         stream_methb = self._methb_fraction
         stream_dpg = self.fluids.rbc_23dpg_fraction if self.fluids is not None else 1.0
         art_methb = self._arterial_methb_fraction
@@ -3233,7 +3269,7 @@ class RespiratoryModel:
         if dt_s > 0.0 and q_tot > 1e-6:
             v_art = max(0.05, transport.volumes[1])
             alpha = -math.expm1(-q_tot * dt_s / (60.0 * v_art))
-            for pool, frac_ecmo in zip(self._va_regional_pools, (f_upper, f_lower, f_coronary), strict=True):
+            for pool, frac_ecmo in zip(self._va_regional_pools, fracs, strict=True):
                 tgt_o2 = frac_ecmo * ecmo_o2 + (1.0 - frac_ecmo) * lv_o2
                 tgt_co2 = frac_ecmo * ecmo_co2 + (1.0 - frac_ecmo) * lv_co2
                 tgt_base = frac_ecmo * ecmo_base + (1.0 - frac_ecmo) * lv_base
@@ -3247,9 +3283,10 @@ class RespiratoryModel:
                 pool[4] += (tgt_methb - pool[4]) * alpha
                 pool[5] += (tgt_dpg - pool[5]) * alpha
 
-        if not resolve:
+    def _resolve_va_regional_pools(self, temp_c: float) -> None:
+        if self._va_regional_pools is None:
+            self._regional_upper = self._regional_lower = self._regional_cor = None
             return
-
         chem = self._chemistry_for_pool(1)
 
         def _resolve_pool(pool: list[float]) -> tuple[float, float, float, float]:
@@ -3261,12 +3298,94 @@ class RespiratoryModel:
                 solubility=self._o2_solubility_now,
                 dpg_fraction=mix_dpg, methb_fraction=mix_methb,
             )
-            return sat * (1.0 - mix_methb) * 100.0, po2, pco2_37, ph_37
+            return float(sat * (1.0 - mix_methb) * 100.0), float(po2), float(pco2_37), float(ph_37)
 
         upper_pool, lower_pool, cor_pool = self._va_regional_pools
-        st.upper_body_sao2, st.upper_body_pao2, st.upper_body_paco2_37, st.upper_body_ph_37 = _resolve_pool(upper_pool)
-        st.lower_body_sao2, st.lower_body_pao2, st.lower_body_paco2_37, st.lower_body_ph_37 = _resolve_pool(lower_pool)
-        st.coronary_sao2, _, st.coronary_paco2_37, st.coronary_ph_37 = _resolve_pool(cor_pool)
+        self._regional_upper = _resolve_pool(upper_pool)
+        self._regional_lower = _resolve_pool(lower_pool)
+        self._regional_cor = _resolve_pool(cor_pool)
+
+    def _step_residual_regional_gases(
+        self,
+        pulm_co: float,
+        temp_c: float,
+        *,
+        dt_s: float = 0.0,
+        resolve: bool = True,
+    ) -> None:
+        """Wash out residual peripheral VA-ECMO regional arterial pools via native LV ejection."""
+        if self._va_regional_pools is None:
+            return
+        self._advect_va_regional_pools(None, 0.0, pulm_co, (0.0, 0.0, 0.0), dt_s)
+        if dt_s > 0.0 and self._regional_pools_converged():
+            self._clear_va_regional_pools()
+            return
+        if resolve:
+            self._resolve_va_regional_pools(temp_c)
+
+    def _update_extracorporeal_regional_gases(
+        self,
+        extracorporeal,
+        ecmo_res,
+        pulm_co: float,
+        temp_c: float,
+        *,
+        dt_s: float = 0.0,
+        resolve: bool = True,
+    ) -> None:
+        """Compute upper-body, coronary, and lower-body arterial gases (VA ECMO watershed)."""
+        from anasim.extracorporeal.system import watershed_ecmo_fractions
+
+        st = extracorporeal.state
+        r = self.state
+        is_peripheral_va = extracorporeal.is_arterial_support and st.cannulation.value != "central"
+        if not is_peripheral_va:
+            if self._va_regional_pools is None:
+                st.upper_body_sao2 = st.lower_body_sao2 = st.coronary_sao2 = r.sao2
+                st.upper_body_pao2 = st.lower_body_pao2 = r.p_arterial_o2
+                st.upper_body_paco2_37 = st.lower_body_paco2_37 = st.coronary_paco2_37 = r.pa_co2_37
+                st.upper_body_ph_37 = st.lower_body_ph_37 = st.coronary_ph_37 = r.ph_37
+                return
+            # Preserve prior peripheral-VA watershed pools through mode/cannulation transitions
+            # and advect them toward the new ascending-aortic stream via actual blood flow.
+            if extracorporeal.is_arterial_support:
+                q_pump_eff = st.blood_flow_l_min if ecmo_res is not None else 0.0
+                q_tot = max(0.0, q_pump_eff) + max(0.0, pulm_co)
+                f_ecmo = (q_pump_eff / q_tot) if q_tot > 1e-6 else 0.0
+                self._advect_va_regional_pools(ecmo_res, q_pump_eff, pulm_co, (f_ecmo, f_ecmo, f_ecmo), dt_s)
+            else:
+                self._advect_va_regional_pools(None, 0.0, pulm_co, (0.0, 0.0, 0.0), dt_s)
+            if dt_s > 0.0 and self._regional_pools_converged():
+                self._clear_va_regional_pools()
+                st.upper_body_sao2 = st.lower_body_sao2 = st.coronary_sao2 = r.sao2
+                st.upper_body_pao2 = st.lower_body_pao2 = r.p_arterial_o2
+                st.upper_body_paco2_37 = st.lower_body_paco2_37 = st.coronary_paco2_37 = r.pa_co2_37
+                st.upper_body_ph_37 = st.lower_body_ph_37 = st.coronary_ph_37 = r.ph_37
+                return
+            if not resolve:
+                return
+            self._resolve_va_regional_pools(temp_c)
+            assert self._regional_upper is not None and self._regional_lower is not None and self._regional_cor is not None
+            st.upper_body_sao2, st.upper_body_pao2, st.upper_body_paco2_37, st.upper_body_ph_37 = self._regional_upper
+            st.lower_body_sao2, st.lower_body_pao2, st.lower_body_paco2_37, st.lower_body_ph_37 = self._regional_lower
+            st.coronary_sao2, _, st.coronary_paco2_37, st.coronary_ph_37 = self._regional_cor
+            return
+
+        q_pump_eff = st.blood_flow_l_min if ecmo_res is not None else 0.0
+        f_upper, f_coronary, f_lower = watershed_ecmo_fractions(
+            q_pump_eff, pulm_co, st.cannulation,
+        )
+        # Advect peripheral VA-ECMO regional arterial pools through the arterial blood
+        # volume at total aortic transit rate Q_tot / V_art (matching central VA-ECMO
+        # arterial lag) so low pump flows cannot teleport post-oxygenator gases instantly.
+        self._advect_va_regional_pools(ecmo_res, q_pump_eff, pulm_co, (f_upper, f_lower, f_coronary), dt_s)
+        if not resolve:
+            return
+        self._resolve_va_regional_pools(temp_c)
+        assert self._regional_upper is not None and self._regional_lower is not None and self._regional_cor is not None
+        st.upper_body_sao2, st.upper_body_pao2, st.upper_body_paco2_37, st.upper_body_ph_37 = self._regional_upper
+        st.lower_body_sao2, st.lower_body_pao2, st.lower_body_paco2_37, st.lower_body_ph_37 = self._regional_lower
+        st.coronary_sao2, _, st.coronary_paco2_37, st.coronary_ph_37 = self._regional_cor
 
     def _step_hypoxic_control(
         self,

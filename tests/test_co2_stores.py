@@ -322,10 +322,13 @@ def test_stagnant_blood_cannot_equilibrate_the_extravascular_pool(patient, dt):
     assert model.state.pv_o2 == initial_venous_o2
     assert transport.extracellular_co2 == carbon
     assert transport.extracellular_base == base
+    max_co2_shift = 0.0
     for _ in range(60):
         model.step(1.0, ce_prop=0.0, ce_remi=0.0, measured_breaths=True,
                    cardiac_output=5.0, airway_patency=0.0)
-    assert abs(transport.extracellular_co2 - carbon) > 0.05
+        max_co2_shift = max(max_co2_shift, abs(transport.extracellular_co2 - carbon))
+    assert abs(transport.extracellular_base - base) > 1.0
+    assert max_co2_shift > 0.05
 
 
 @pytest.mark.invariant

@@ -305,3 +305,28 @@ def test_bicarbonate_lowers_potassium_in_mineral_acidemia(engine_factory, advanc
     advance_time(acid, 1200.0, dt=10.0, monitors=False)
     advance_time(acid_ctrl, 1200.0, dt=10.0, monitors=False)
     assert acid_ctrl.state.potassium - acid.state.potassium > 0.45
+
+
+@pytest.mark.invariant
+def test_extreme_alkalosis_low_co_vv_ecmo_does_not_crash_tissue_solver(engine_factory, advance_time):
+    """Massive venous NaHCO3 during arrest + high-sweep VV ECMO and low-CO CPR preserves
+    physiological tissue PCO2, and direct GasTransport.prepare clamps out-of-range tissue pH."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=41), start=True)
+    eng.set_rhythm("ASYSTOLE")
+    eng.give_sodium_bicarbonate(500.0)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
+    eng.start_vv_ecmo(blood_flow_l_min=3.0, sweep_gas_l_min=8.0, sweep_fio2=1.0, prime_volume_ml=0.0)
+    eng.set_chest_compressions(True)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
+    gt = eng.resp.gas_transport
+    assert gt.tissue_co2[0] / gt.capacities[0] > 10.0
+    assert math.isfinite(eng.state.ph) and 5.0 <= eng.state.ph <= 10.0
+
+    # Even synthetic extreme buffer base at very low tissue PCO2 clamps cleanly to [5.0, 10.0].
+    gt.base = [160.0, 160.0, 160.0]
+    gt.tissue_co2 = [0.2 * gt.capacities[0], 0.2 * gt.capacities[1]]
+    gt.prepare(1.0, 0.2, 0.05, 0.15, 0.20, eng.resp.chemistry, 0.75)
+    assert all(5.0 <= ph <= 10.0 for ph in gt._tissue_ph)
+    gt.base = [-50.0, -50.0, -50.0]
+    gt.prepare(1.0, 0.2, 0.05, 0.15, 0.20, eng.resp.chemistry, 0.75)
+    assert all(5.0 <= ph <= 10.0 for ph in gt._tissue_ph)

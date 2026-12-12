@@ -456,12 +456,48 @@ def _require_ventilate_and_fill(engine) -> tuple[bool, str]:
     return not msgs, join_messages(msgs)
 
 
+def _cpb_unclamped_before_stop(engine) -> bool:
+    """Return whether the aortic cross-clamp was released before the latest CPB stop."""
+    clamped = True
+    unclamped_cleanly = False
+    for record in engine.actions.since_case(ACTION_EXTRACORPOREAL):
+        if record.label == "start_cpb":
+            clamped = False
+        elif record.label == "cross_clamp_off":
+            clamped = False
+        elif record.label in ("cross_clamp_on", "cardioplegia_on") or (
+            record.label.startswith("cardioplegia_")
+            and record.label not in ("cardioplegia_off", "cardioplegia_stop")
+        ):
+            clamped = True
+        elif record.label == "stop":
+            unclamped_cleanly = not clamped
+    return unclamped_cleanly
+
+
+def _cpb_separated_cleanly(engine) -> bool:
+    """Return whether CPB was stopped after unclamping with adequate recovered native ejection."""
+    if engine.extracorporeal.is_active or not _cpb_unclamped_before_stop(engine):
+        return False
+    if not engine.spontaneous_circulation or engine.state.cardiac_arrest or engine.hemo.compressions:
+        return False
+    pp = engine.state.art_sbp - engine.state.art_dbp
+    return (
+        math.isfinite(pp)
+        and pp >= 20.0
+        and math.isfinite(engine.state.intrinsic_co)
+        and engine.state.intrinsic_co >= 2.0
+    )
+
+
 def _require_separated(engine) -> tuple[bool, str]:
     msgs = []
     if engine.extracorporeal.is_active:
         msgs.append("Stop cardiopulmonary bypass")
     if engine.extracorporeal.state.bypass_alarm_mode:
         msgs.append("Turn off bypass alarm mode")
+    if not engine.extracorporeal.is_active and not _cpb_separated_cleanly(engine):
+        msgs.append("Release the cross-clamp and confirm native cardiac recovery before separating")
     return not msgs, join_messages(msgs)
 
 
@@ -547,12 +583,15 @@ def create_cpb_weaning() -> Scenario:
             CaseOutcome(
                 "separated",
                 "Separated cleanly from CPB",
-                lambda engine: not engine.extracorporeal.is_active and engine.spontaneous_circulation,
-                "Refill the vascular bed from the reservoir and stop CPB once native ejection is adequate.",
+                _cpb_separated_cleanly,
+                "Release the aortic cross-clamp, refill the heart, and stop CPB once native ejection is adequate.",
             ),
             stability_outcome(
                 "Maintain post-bypass arterial pressure, oxygenation, and ventilation.",
                 min_sao2=92.0,
+                when=lambda engine: _cpb_separated_cleanly(engine) and (
+                    tracheal_ventilation_confirmed(engine) or not engine.resp.state.apnea
+                ),
             ),
         ),
     )

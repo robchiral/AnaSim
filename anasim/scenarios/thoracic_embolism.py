@@ -338,7 +338,11 @@ def create_venous_air_embolism() -> Scenario:
             etco2 = monitor_value(engine, "etco2")
             if not math.isfinite(etco2) or etco2 < 26.0:
                 missing.append(f"EtCO₂: {format_unmet_int(etco2, low=26.0)}/26+ mmHg")
-        sao2_eff = engine.state.upper_sao2 if engine.extracorporeal.is_arterial_support else engine.state.sao2
+        sao2_eff = (
+            engine.state.upper_sao2
+            if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
+            else engine.state.sao2
+        )
         if not missing and not (is_circulating(engine, allow_va_ecmo=True) and sao2_eff >= 92.0 and engine.state.map >= 65.0):
             missing.append("Reassess oxygenation and perfusion")
         return not missing, "; ".join(missing)
@@ -493,7 +497,11 @@ def create_venous_air_embolism() -> Scenario:
                     and _ventilated_airway(e)[0]
                     and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
-                    and (e.state.upper_sao2 if e.extracorporeal.is_arterial_support else e.state.sao2) >= 92.0
+                    and (
+                        e.state.upper_sao2
+                        if (e.extracorporeal.is_arterial_support or e.resp.has_regional_arterial_pools)
+                        else e.state.sao2
+                    ) >= 92.0
                 ),
                 review="Maintain perfusion and 100% O₂ ventilation until intravascular air clears and EtCO₂ and MAP recover.",
             ),
@@ -590,7 +598,11 @@ def create_pulmonary_embolism() -> Scenario:
                 etco2 = monitor_value(engine, "etco2")
                 if not math.isfinite(etco2) or etco2 < 24.0:
                     missing.append(f"EtCO₂: {format_unmet_int(etco2, low=24.0)}/24+ mmHg")
-        eff_sao2 = engine.state.upper_sao2 if engine.extracorporeal.is_arterial_support else engine.state.sao2
+        eff_sao2 = (
+            engine.state.upper_sao2
+            if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
+            else engine.state.sao2
+        )
         if not missing and not (is_circulating(engine, allow_va_ecmo=True) and eff_sao2 >= 92.0 and engine.state.map >= 65.0):
             missing.append("Reassess oxygenation and perfusion")
         return not missing, "; ".join(missing)
@@ -712,7 +724,11 @@ def create_pulmonary_embolism() -> Scenario:
                     and _ventilated_airway(e)[0]
                     and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
-                    and (e.state.upper_sao2 if e.extracorporeal.is_arterial_support else e.state.sao2) >= 92.0
+                    and (
+                        e.state.upper_sao2
+                        if (e.extracorporeal.is_arterial_support or e.resp.has_regional_arterial_pools)
+                        else e.state.sao2
+                    ) >= 92.0
                 ),
                 review="Monitor EtCO₂ recovery and MAP stabilization as RV obstruction resolves or VA ECMO restores perfusion.",
             ),

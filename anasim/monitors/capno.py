@@ -283,10 +283,32 @@ class EtCO2Readout:
         self._breath_was_full = False
         self._had_shallow_insp = False
         self._insp_max_l = 0.0
+        self._breath_peaks: deque[float] = deque(maxlen=16)
 
     @property
     def valid(self) -> bool:
         return self._has_sample and self._age_s <= self._effective_timeout_s
+
+    def consecutive_breaths_above(self, threshold_mmhg: float) -> int:
+        """Return consecutive trailing measured exhalations exceeding threshold_mmhg."""
+        if not self.valid or not math.isfinite(threshold_mmhg):
+            return 0
+        count = 0
+        for peak in reversed(self._breath_peaks):
+            if peak > threshold_mmhg:
+                count += 1
+            else:
+                break
+        return count
+
+    def record_measured_breath(self, value: float, *, count: int = 1) -> None:
+        """Record completed exhalation peak(s) during lightweight monitor-free stepping."""
+        if not math.isfinite(value) or value <= 1.0 or count <= 0:
+            self._breath_peaks.clear()
+            return
+        n = min(int(count), self._breath_peaks.maxlen or int(count))
+        for _ in range(n):
+            self._breath_peaks.append(float(value))
 
     @property
     def gas_valid(self) -> bool:
@@ -321,6 +343,7 @@ class EtCO2Readout:
         self._exhale_gases = self.et_gases
         self._saw_exhale_gases = False
         self._recent_peaks.clear()
+        self._breath_peaks.clear()
         if self._has_sample:
             self._recent_peaks.append((0.0, value, self.et_gases))
 
@@ -358,6 +381,7 @@ class EtCO2Readout:
             self._gas_age_s += dt
         if disconnected or (idle_airway and not self._has_sample):
             self._recent_peaks.clear()
+            self._breath_peaks.clear()
             self._last_interval_s = 0.0
             self._effective_timeout_s = self.timeout_s
             self._latched_breath_index = None
@@ -368,6 +392,7 @@ class EtCO2Readout:
         """Refresh end-tidal O2/agent readings on a full breath with < 1 mmHg CO2 (e.g. arrest)."""
         if not self._saw_exhale_gases:
             return
+        self._breath_peaks.clear()
         self.et_gases = self._exhale_gases
         self._gas_age_s = 0.0
         self._has_gas_sample = True
@@ -410,6 +435,7 @@ class EtCO2Readout:
         # continue within peak_window_s, accepting sustained shallow breaths once no
         # recent full breath is present.
         is_low_vs_best = self._peak < 0.70 * best[1] and (not self._has_sample or self._peak < 0.70 * self.value)
+        accepted = True
         if not shallow or accept_decaying or not is_low_vs_best:
             self._consecutive_low_peaks = 0
             best = self._recent_peaks[-1]
@@ -418,8 +444,17 @@ class EtCO2Readout:
             if not has_recent_full and self._consecutive_low_peaks >= 2:
                 self._consecutive_low_peaks = 0
                 best = self._recent_peaks[-1]
-            elif self._has_sample and self.value < best[1]:
-                best = (self._clock, self.value, self.et_gases)
+            else:
+                accepted = False
+                if self._has_sample and self.value < best[1]:
+                    best = (self._clock, self.value, self.et_gases)
+        if same_breath:
+            if self._breath_peaks:
+                self._breath_peaks[-1] = float(self._peak)
+            else:
+                self._breath_peaks.append(float(self._peak))
+        elif accepted:
+            self._breath_peaks.append(float(self._peak))
         self.value = best[1]
         self.et_gases = best[2]
         if not same_breath:
@@ -585,6 +620,8 @@ class EtCO2Readout:
             self.value = 0.0
             if self._recent_peaks:
                 self._recent_peaks.clear()
+            if self._breath_peaks:
+                self._breath_peaks.clear()
             self._last_full_breath_clock = None
             self._consecutive_low_peaks = 0
             self._breath_was_full = False

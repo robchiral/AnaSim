@@ -296,6 +296,10 @@ class HemodynamicModel:
         self.blood_volume = patient.estimate_blood_volume()
         self.blood_volume_0 = self.blood_volume
         self.extracorporeal_volume_ml = 0.0
+        self._isolated_cpb_vol_ml = 0.0
+        self._isolated_cpb_rbc_ml = 0.0
+        self._isolated_cpb_hb_g = 0.0
+        self._isolated_cpb_cryst_ml = 0.0
         self._ecmo_arterial_flow_l_min = 0.0
         self._ecmo_venous_drain_l_min = 0.0
         self._ecmo_lv_vent_l_min = 0.0
@@ -556,8 +560,84 @@ class HemodynamicModel:
             storage_days=storage_days,
         )
 
+    @property
+    def cpb_blood_isolated(self) -> bool:
+        """Whether clamped zero-flow CPB circuit blood is parked separately from patient RBC/plasma."""
+        return self._isolated_cpb_vol_ml > 1e-6
+
+    @property
+    def _active_blood_volume_ml(self) -> float:
+        return max(1e-6, self.blood_volume - self._isolated_cpb_vol_ml)
+
+    @property
+    def _active_red_cell_volume_ml(self) -> float:
+        return max(0.0, self.red_cell_volume_ml - self._isolated_cpb_rbc_ml)
+
+    @property
+    def _active_hb_mass_g(self) -> float:
+        return max(0.0, self.hb_mass - self._isolated_cpb_hb_g)
+
+    def park_isolated_cpb_blood(self, iso_vol_ml: float) -> None:
+        """Isolate clamped CPB circuit red cells, Hb mass, plasma, and crystalloid from patient mixing."""
+        if self.cpb_blood_isolated or not math.isfinite(iso_vol_ml) or iso_vol_ml <= 1e-6:
+            return
+        vol = clamp(float(iso_vol_ml), 0.0, max(0.0, self.blood_volume - BLOOD_VOLUME_MIN))
+        if vol <= 1e-6 or self.blood_volume <= 0.0:
+            return
+        frac = vol / self.blood_volume
+        rbc = self.red_cell_volume_ml * frac
+        cryst = self.crystalloid.central_ml * frac
+        self._isolated_cpb_vol_ml = vol
+        self._isolated_cpb_rbc_ml = rbc
+        self._isolated_cpb_hb_g = self.hb_mass * frac
+        self._isolated_cpb_cryst_ml = cryst
+        self.crystalloid.central_ml = max(0.0, self.crystalloid.central_ml - cryst)
+        self.fluids.park_isolated_circuit(vol, rbc)
+        self._update_hb_conc()
+
+    def unpark_isolated_cpb_blood(self) -> None:
+        """Re-merge isolated CPB circuit red cells and plasma into the active circulating pool."""
+        if not self.cpb_blood_isolated:
+            return
+        self.crystalloid.central_ml += self._isolated_cpb_cryst_ml
+        self._isolated_cpb_vol_ml = 0.0
+        self._isolated_cpb_rbc_ml = 0.0
+        self._isolated_cpb_hb_g = 0.0
+        self._isolated_cpb_cryst_ml = 0.0
+        self.fluids.unpark_isolated_circuit()
+        self._update_hb_conc()
+        self.invalidate_state_cache()
+
+    def discard_isolated_cpb_blood(self, discard_ml: float) -> float:
+        """Discard up to discard_ml from parked CPB circuit blood at its own isolated Hct/Hb/plasma."""
+        if not self.cpb_blood_isolated or not math.isfinite(discard_ml) or discard_ml <= 1e-6:
+            return 0.0
+        vol_p = self._isolated_cpb_vol_ml
+        frac = clamp01(float(discard_ml) / vol_p)
+        d_vol = vol_p * frac
+        d_rbc = self._isolated_cpb_rbc_ml * frac
+        d_hb = self._isolated_cpb_hb_g * frac
+        d_cryst = self._isolated_cpb_cryst_ml * frac
+        self.fluids.discard_parked_circuit(d_vol, d_rbc)
+        self.blood_volume = max(BLOOD_VOLUME_MIN, self.blood_volume - d_vol)
+        self.red_cell_volume_ml = max(0.0, self.red_cell_volume_ml - d_rbc)
+        self.hb_mass = max(0.0, self.hb_mass - d_hb)
+        self.total_blood_out_ml += d_vol
+        self._isolated_cpb_vol_ml = max(0.0, self._isolated_cpb_vol_ml - d_vol)
+        self._isolated_cpb_rbc_ml = max(0.0, self._isolated_cpb_rbc_ml - d_rbc)
+        self._isolated_cpb_hb_g = max(0.0, self._isolated_cpb_hb_g - d_hb)
+        self._isolated_cpb_cryst_ml = max(0.0, self._isolated_cpb_cryst_ml - d_cryst)
+        if self._isolated_cpb_vol_ml <= 1e-6:
+            self._isolated_cpb_vol_ml = 0.0
+            self._isolated_cpb_rbc_ml = 0.0
+            self._isolated_cpb_hb_g = 0.0
+            self._isolated_cpb_cryst_ml = 0.0
+        self._update_hb_conc()
+        self.invalidate_state_cache()
+        return d_vol
+
     def _update_hb_conc(self, *, commit_arterial: bool = True):
-        self.hb_conc = self.hb_mass / (self.blood_volume / 100.0)
+        self.hb_conc = self._active_hb_mass_g / (self._active_blood_volume_ml / 100.0)
         if not commit_arterial:
             return
         hct_now = self.get_hematocrit()
@@ -768,7 +848,7 @@ class HemodynamicModel:
         return renal_co_factor * hypovol_k10 * (1.0 - 0.12 * sepsis_sev)
 
     def get_hematocrit(self) -> float:
-        return clamp(self.red_cell_volume_ml / self.blood_volume, 0.0, MAX_HEMATOCRIT)
+        return clamp(self._active_red_cell_volume_ml / self._active_blood_volume_ml, 0.0, MAX_HEMATOCRIT)
 
     @staticmethod
     def calc_oxygen_content(hb_g_dl: float, sao2_frac: float, pao2: float) -> float:
@@ -814,13 +894,17 @@ class HemodynamicModel:
         if not math.isfinite(delta_ml) or delta_ml == 0.0:
             return
         ext_vol = max(0.0, self.extracorporeal_volume_ml)
-        min_bv = max(BLOOD_VOLUME_MIN + ext_vol, self.red_cell_volume_ml / MAX_HEMATOCRIT)
+        min_bv = max(
+            BLOOD_VOLUME_MIN + ext_vol,
+            self._isolated_cpb_vol_ml + self._active_red_cell_volume_ml / MAX_HEMATOCRIT,
+        )
         max_gain = max(0.0, (self.fluids.interstitial_l - 1.0) * 1000.0)
         applied = clamp(delta_ml, min(0.0, min_bv - self.blood_volume), max_gain)
         if applied == 0.0:
             return
         if applied < 0.0 and (self.crystalloid.central_ml > 0.0 or self.crystalloid.interstitial_ml > 0.0):
-            plasma_share = self.fluids.plasma_l / max(1e-6, self.fluids.ecf_l)
+            active_pl = self.fluids.active_plasma_l
+            plasma_share = active_pl / max(1e-6, active_pl + self.fluids.interstitial_l)
             ecf_out_ml = -applied / max(0.05, plasma_share)
             isf_out_ml = max(0.0, ecf_out_ml + applied)
             c_take = min(self.crystalloid.central_ml, -applied)

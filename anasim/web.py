@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         check_drug_administration,
         check_ecmo_volatile,
         check_extracorporeal_start,
+        check_extracorporeal_stop,
         check_ventilation_withdrawal,
         check_volatile_in_mh,
     )
@@ -111,6 +112,7 @@ def preload_runtime() -> None:
         "check_drug_administration": _clinical_actions.check_drug_administration,
         "check_ecmo_volatile": _clinical_actions.check_ecmo_volatile,
         "check_extracorporeal_start": _clinical_actions.check_extracorporeal_start,
+        "check_extracorporeal_stop": _clinical_actions.check_extracorporeal_stop,
         "check_ventilation_withdrawal": _clinical_actions.check_ventilation_withdrawal,
         "check_volatile_in_mh": _clinical_actions.check_volatile_in_mh,
         "get_drug_spec": _drug_registry.get_drug_spec,
@@ -1844,6 +1846,8 @@ class WebSession:
 
     def _cmd_drug_bolus(self, key: str, amount: float):
         spec = get_drug_spec(key)
+        if not spec.allow_bolus:
+            raise ValueError(f"{spec.generic_name} has no bolus control")
         amount = domain.bounded_number("bolus amount", amount, 0.0, spec.max_bolus)
         if amount <= 0:
             raise ValueError("Bolus amount must be positive and finite")
@@ -1858,9 +1862,10 @@ class WebSession:
         if mg_per_kg <= 0:
             raise ValueError("Sugammadex dose must be positive and finite")
         amount = mg_per_kg * self.engine.patient.weight
+        feedback = check_drug_administration(self.engine, "sugammadex", amount=amount)
         self.engine.give_drug_bolus("sugammadex", amount)
         return self._clinical_result(
-            None, self._medication_receipt("sugammadex", f"Sugammadex {amount:.0f} mg given ({mg_per_kg:g} mg/kg)"),
+            feedback, self._medication_receipt("sugammadex", f"Sugammadex {amount:.0f} mg given ({mg_per_kg:g} mg/kg)"),
         )
 
     def _cmd_calcium_chloride(self, mg: float):
@@ -2151,13 +2156,19 @@ class WebSession:
         else:
             reinfuse_res = _require_bool("reinfuse_reservoir", reinfuse_reservoir)
         was_ecmo_gas = self._ecmo_gas_supported()
+        cpb_fb = check_extracorporeal_stop(self.engine)
         self.engine.stop_extracorporeal(reinfuse=reinfuse_flag, reinfuse_reservoir=reinfuse_res)
-        feedback = (
+        vent_fb = (
             check_ventilation_withdrawal(self.engine)
             if was_ecmo_gas and not self._lung_assisted()
             else None
         )
-        return self._clinical_result(feedback)
+        if cpb_fb is not None:
+            result = self._clinical_result(cpb_fb)
+            if vent_fb is not None and self.case_run is not None:
+                self.case_run.record_safety(vent_fb)
+            return result
+        return self._clinical_result(vent_fb)
 
     def _cmd_extracorporeal_settings(self, **fields):
         allowed = {

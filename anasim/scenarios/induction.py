@@ -27,6 +27,7 @@ from .base import (
     require_map_at_least,
     require_oxygenation,
     require_preoxygenation,
+    require_sustained_capnography,
     require_tof_count_at_most,
     require_tracheal_ventilation,
     require_vaporizer_started,
@@ -70,11 +71,18 @@ def _maintained(engine) -> bool:
     return (hypnotic_running or volatile_delivering) and loss_of_response(engine) > 0.9
 
 
+def _tracheal_placement_confirmed(engine) -> bool:
+    return (
+        tracheal_ventilation_confirmed(engine)
+        and require_sustained_capnography(20.0)(engine)[0]
+    )
+
+
 OUTCOMES = (
     CaseOutcome("preoxygenation", "Preoxygenation established",
                 lambda engine: loss_of_response(engine) < 0.5 and require_preoxygenation(engine)[0],
                 "Establish an oxygen reserve before induction and airway instrumentation.", milestone=True),
-    CaseOutcome("airway", "Tracheal ventilation established", tracheal_ventilation_confirmed,
+    CaseOutcome("airway", "Tracheal ventilation established", _tracheal_placement_confirmed,
                 "Confirm tube placement with sustained capnography and adequate ventilation."),
     CaseOutcome("anesthesia", "Anesthesia maintained", _maintained,
                 "Maintain hypnosis after securing the airway."),
@@ -243,7 +251,7 @@ def _confirm_tube() -> ScenarioStep:
         ),
         check_requirements=require_all(
             require_tracheal_ventilation,
-            require_etco2_above(20),
+            require_sustained_capnography(20.0),
         ),
         target_tab="Machine",
     )

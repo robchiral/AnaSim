@@ -174,8 +174,9 @@ export class CasePanel {
     const outcomeList = node("ul", undefined, "case-outcomes");
     for (const outcome of report.outcomes) {
       const item = node("li", undefined, "case-outcome-row");
-      const result = node("span", outcome.achieved ? "Met" : "Not met",
-        `outcome-status ${outcome.achieved ? "is-met" : "is-missed"}`);
+      const statusText = outcome.achieved ? "Met" : (outcome.exempt ? "Exempt" : "Not met");
+      const statusClass = outcome.achieved ? "is-met" : (outcome.exempt ? "is-exempt" : "is-missed");
+      const result = node("span", statusText, `outcome-status ${statusClass}`);
       item.append(node("span", outcome.label), result);
       outcomeList.append(item);
     }

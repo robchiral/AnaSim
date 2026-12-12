@@ -349,6 +349,10 @@ class FluidBalance:
         self._ca_push_tau_s = 5.0
         self._resting_hco3_key: tuple[float, float] | None = None
         self._resting_hco3: float = 0.0
+        self._parked_plasma_l: float = 0.0
+        self._parked_rbc_l: float = 0.0
+        self._parked_alb_g: float = 0.0
+        self._parked_dpg: float = 1.0
 
     @property
     def interstitial_l(self) -> float:
@@ -506,7 +510,7 @@ class FluidBalance:
     def arterial_plasma_albumin_g_l(self) -> float:
         """Arterial-sample plasma albumin (g/L); frozen during zero-flow arrest."""
         if self._arterial_synced:
-            val = self.plasma_albumin_g / self.plasma_l
+            val = self.plasma_albumin_g_l
             return val if val > 0.0 else 0.0
         return max(
             0.0,
@@ -586,8 +590,119 @@ class FluidBalance:
         return plasma_moved * plasma_share * 1000.0
 
     @property
+    def active_plasma_l(self) -> float:
+        return max(1e-3, self.plasma_l - self._parked_plasma_l)
+
+    @property
+    def active_red_cells_l(self) -> float:
+        return max(0.0, self.red_cells_l - self._parked_rbc_l)
+
+    @property
+    def active_plasma_albumin_g(self) -> float:
+        return max(0.0, self.plasma_albumin_g - self._parked_alb_g)
+
+    @property
     def plasma_albumin_g_l(self) -> float:
-        return self.plasma_albumin_g / self.plasma_l
+        return self.active_plasma_albumin_g / self.active_plasma_l
+
+    def park_isolated_circuit(self, vol_ml: float, rbc_ml: float) -> None:
+        """Record isolated CPB circuit plasma, RBC, albumin, and 2,3-DPG separately from patient blood."""
+        if not (math.isfinite(vol_ml) and math.isfinite(rbc_ml)) or vol_ml <= 1e-6:
+            return
+        rbc_l = clamp(rbc_ml / 1000.0, 0.0, self.red_cells_l)
+        plasma_l = clamp(max(0.0, vol_ml - rbc_ml) / 1000.0, 0.0, max(0.0, self.plasma_l - 1e-3))
+        alb_conc = self.plasma_albumin_g / self.plasma_l if self.plasma_l > 0.0 else 42.0
+        self._parked_rbc_l = rbc_l
+        self._parked_plasma_l = plasma_l
+        self._parked_alb_g = min(self.plasma_albumin_g, plasma_l * alb_conc)
+        self._parked_dpg = float(self.rbc_23dpg_fraction)
+
+    def unpark_isolated_circuit(self) -> None:
+        """Re-blend parked isolated CPB blood back into the active patient pool."""
+        if self._parked_rbc_l > 1e-9 or self._parked_plasma_l > 1e-9:
+            active_rbc = self.active_red_cells_l
+            total_rbc = active_rbc + self._parked_rbc_l
+            if total_rbc > 1e-9:
+                self.rbc_23dpg_fraction = clamp01(
+                    (active_rbc * self.rbc_23dpg_fraction + self._parked_rbc_l * self._parked_dpg)
+                    / total_rbc,
+                )
+        self._parked_plasma_l = 0.0
+        self._parked_rbc_l = 0.0
+        self._parked_alb_g = 0.0
+        self._parked_dpg = 1.0
+
+    def discard_parked_circuit(self, discard_vol_ml: float, discard_rbc_ml: float) -> None:
+        """Discard isolated CPB circuit blood using its own parked RBC/plasma/albumin composition."""
+        if (
+            not math.isfinite(discard_vol_ml)
+            or not math.isfinite(discard_rbc_ml)
+            or discard_vol_ml <= 1e-6
+        ):
+            return
+        running_blood_base = self._ensure_running_blood_base()
+        curr_blood_l = self.plasma_l + self.red_cells_l
+        cells = min(max(0.0, discard_rbc_ml / 1000.0), self._parked_rbc_l, self.red_cells_l)
+        water = min(
+            max(0.0, (discard_vol_ml - discard_rbc_ml) / 1000.0),
+            self._parked_plasma_l,
+            max(0.0, self.plasma_l - 1e-3),
+            max(0.0, self.ecf_l - 1e-3),
+        )
+        actual_volume = cells + water
+        if actual_volume <= 0.0:
+            return
+        d_alb = (
+            self._parked_alb_g * clamp01(water / self._parked_plasma_l)
+            if self._parked_plasma_l > 1e-9
+            else 0.0
+        )
+        parked_alb_conc = (d_alb / water) if water > 1e-9 else self.plasma_albumin_g_l
+        fraction = min(1.0, water / self.ecf_l) if self.ecf_l > 0.0 else 0.0
+        step_bleed_frac = min(1.0, max(0.0, actual_volume / curr_blood_l)) if curr_blood_l > 0.0 else 0.0
+        keep = 1.0 - step_bleed_frac
+        bled_base_est = step_bleed_frac * running_blood_base
+        self._running_blood_base_meq = running_blood_base - bled_base_est
+        self.base_meq -= bled_base_est
+        self._blood_sync.bleed(keep, bled_base_est)
+        keep_ecf = max(0.0, 1.0 - fraction)
+        mixed_free = self._ionized_calcium_mixed(self.ph)
+        mixed_plasma_ca = (
+            mixed_free * (1.0 + _albumin_binding(parked_alb_conc, self.ph) + self._gluconate_binding())
+            + self._citrate_calcium(mixed_free)
+        )
+        shed_mixed_ca = min(self.amounts["calcium"], water * mixed_plasma_ca)
+        for ion in _IONS:
+            if ion == "calcium":
+                self.amounts[ion] = max(0.0, self.amounts[ion] - shed_mixed_ca)
+            else:
+                self.amounts[ion] *= keep_ecf
+        self.magnesium_unmixed_mmol *= keep_ecf
+        self._mgso4_ecf_mmol *= keep_ecf
+        if self.acetate_mmol > 0.0 or self.acetate_unmixed_mmol > 0.0:
+            self.acetate_mmol *= keep_ecf
+            self.acetate_unmixed_mmol *= keep_ecf
+        if self.gluconate_mmol > 0.0 or self.gluconate_unmixed_mmol > 0.0:
+            self.gluconate_mmol *= keep_ecf
+            self.gluconate_unmixed_mmol *= keep_ecf
+        self.exogenous_calcium_mmol = max(0.0, self.exogenous_calcium_mmol * keep_ecf)
+        self.citrate_mmol *= max(0.0, 1.0 - water / self.citrate_volume_l)
+        self.d_lactate_mmol *= max(0.0, 1.0 - water / self.lactate_volume_l)
+        self.glucose_mmol *= keep_ecf
+        self._lysed_k_mmol *= keep_ecf
+        self._exo_k_load_mmol *= keep_ecf
+        self._sux_k_efflux_mmol *= keep_ecf
+        self.plasma_albumin_g = max(0.0, self.plasma_albumin_g - d_alb)
+        self.ecf_l = max(1e-3, self.ecf_l - water)
+        self.plasma_l = max(1e-3, self.plasma_l - water)
+        self.red_cells_l = max(0.0, self.red_cells_l - cells)
+        self._parked_plasma_l = max(0.0, self._parked_plasma_l - water)
+        self._parked_rbc_l = max(0.0, self._parked_rbc_l - cells)
+        self._parked_alb_g = max(0.0, self._parked_alb_g - d_alb)
+        if self._parked_plasma_l <= 1e-9 and self._parked_rbc_l <= 1e-9:
+            self._parked_plasma_l = self._parked_rbc_l = self._parked_alb_g = 0.0
+            self._parked_dpg = 1.0
+        self.lactate_loss_pending_l += water
 
     @property
     def plasma_buffers(self) -> PlasmaBuffers:
@@ -692,7 +807,7 @@ class FluidBalance:
             self._exo_k_load_mmol += water * (fluid.potassium - 4.0)
         self.glucose_mmol += water * fluid.glucose
         self.ecf_l += water
-        prev_rbc_l = self.red_cells_l
+        prev_rbc_l = self.active_red_cells_l
         self.red_cells_l += cells
         if cells > 0.0 and prev_rbc_l + cells > 0.0:
             self.rbc_23dpg_fraction = (
@@ -760,8 +875,8 @@ class FluidBalance:
         running_blood_base = self._ensure_running_blood_base()
         curr_blood_l = self.plasma_l + self.red_cells_l
         volume = amount_ml / 1000.0
-        cells = min(volume * hematocrit, max(0.0, self.red_cells_l))
-        water = min(volume - cells, max(0.0, self.plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
+        cells = min(volume * hematocrit, self.active_red_cells_l)
+        water = min(volume - cells, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
         actual_volume = cells + water
         if actual_volume <= 0.0:
             return
@@ -778,7 +893,7 @@ class FluidBalance:
         # Unmixed central CaCl2 bolus mass sheds proportionally from the central volume
         # as paired electroneutral Ca2+ + 2 Cl-, preserving Stewart charge balance.
         mixed_free = self._ionized_calcium_mixed(self.ph)
-        plasma_albumin = self.plasma_albumin_g / self.plasma_l
+        plasma_albumin = self.plasma_albumin_g_l
         mixed_plasma_ca = (
             mixed_free * (1.0 + _albumin_binding(plasma_albumin, self.ph) + self._gluconate_binding())
             + self._citrate_calcium(mixed_free)
@@ -818,10 +933,10 @@ class FluidBalance:
         self._lysed_k_mmol *= keep_ecf
         self._exo_k_load_mmol *= keep_ecf
         self._sux_k_efflux_mmol *= keep_ecf
-        self.plasma_albumin_g *= max(0.0, 1.0 - water / self.plasma_l)
+        self.plasma_albumin_g = max(self._parked_alb_g, self.plasma_albumin_g - water * plasma_albumin)
         self.ecf_l = max(1e-3, self.ecf_l - water)
-        self.plasma_l = max(1e-3, self.plasma_l - water)
-        self.red_cells_l = max(0.0, self.red_cells_l - cells)
+        self.plasma_l = max(self._parked_plasma_l + 1e-3, self.plasma_l - water)
+        self.red_cells_l = max(self._parked_rbc_l, self.red_cells_l - cells)
         self.lactate_loss_pending_l += water
 
     def _cached_resting_hco3(self, resting_paco2: float) -> float:
@@ -835,8 +950,8 @@ class FluidBalance:
         """Apply pure free-water osmotic movement between ICF and plasma without adding interstitial solutes."""
         if not math.isfinite(vascular_change_ml) or vascular_change_ml == 0.0:
             return
-        max_plasma = max(1e-3, self.ecf_l - 1e-3)
-        self.plasma_l = clamp(self.plasma_l + vascular_change_ml / 1000.0, 1e-3, max_plasma)
+        max_plasma = max(self._parked_plasma_l + 1e-3, self.ecf_l - 1e-3)
+        self.plasma_l = clamp(self.plasma_l + vascular_change_ml / 1000.0, self._parked_plasma_l + 1e-3, max_plasma)
 
     def shift_water(self, vascular_change_ml: float, protein_fraction: float = 0.0) -> None:
         if not math.isfinite(vascular_change_ml) or vascular_change_ml == 0.0:
@@ -845,19 +960,19 @@ class FluidBalance:
         sync = self._blood_sync
         volume = vascular_change_ml / 1000.0
         if volume < 0.0:
-            volume = max(volume, -(max(0.0, self.plasma_l - 1e-3)))
+            volume = max(volume, -(max(0.0, self.active_plasma_l - 1e-3)))
         else:
             volume = min(volume, max(0.0, self.interstitial_l - 1e-3))
         if volume == 0.0:
             return
         frac = clamp01(protein_fraction)
         if volume < 0.0:
-            protein = min(self.plasma_albumin_g, -volume * self.plasma_albumin_g / self.plasma_l * frac)
+            protein = min(self.active_plasma_albumin_g, -volume * self.plasma_albumin_g_l * frac)
         else:
             protein = -min(self.interstitial_albumin_g, volume * self.interstitial_albumin_g / self.interstitial_l * frac)
-        self.plasma_albumin_g = max(0.0, self.plasma_albumin_g - protein)
+        self.plasma_albumin_g = max(self._parked_alb_g, self.plasma_albumin_g - protein)
         self.interstitial_albumin_g = max(0.0, self.interstitial_albumin_g + protein)
-        self.plasma_l = max(1e-3, self.plasma_l + volume)
+        self.plasma_l = max(self._parked_plasma_l + 1e-3, self.plasma_l + volume)
         sync.water_shift_total_l += volume
         sync.water_shift_retained_l += volume
         sync.albumin_shift_total_g -= protein
@@ -868,7 +983,7 @@ class FluidBalance:
         if not math.isfinite(amount_ml) or amount_ml <= 0.0:
             return
         self._ensure_running_blood_base()
-        volume = min(amount_ml / 1000.0, max(0.0, self.plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
+        volume = min(amount_ml / 1000.0, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
         if volume <= 0.0:
             return
         self.ecf_l -= volume
@@ -963,7 +1078,7 @@ class FluidBalance:
         ecf_alb = max(0.0, (self.plasma_albumin_g + self.interstitial_albumin_g) * inv_ecf)
         ica, _ = self._ionized_calcium_pair(snap_ph, ecf_alb, gl)
         ica = max(0.0, ica)
-        plasma_alb = max(0.0, self.plasma_albumin_g / self.plasma_l)
+        plasma_alb = max(0.0, self.plasma_albumin_g_l)
         phos = max(0.0, amounts["phosphate"] * inv_ecf)
         dpg = clamp01(self.rbc_23dpg_fraction)
         self._arterial_na = self._last_central_na = na

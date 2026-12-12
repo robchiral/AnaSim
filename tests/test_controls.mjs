@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { CasePanel } from "../anasim/web_assets/case.js";
 import { Controls } from "../anasim/web_assets/controls.js";
 import { MockElement, parseFragment } from "./dom_harness.mjs";
 
@@ -1286,4 +1287,43 @@ test("early first-trimester pregnancy uses 1st-trimester Hb without prematurely 
   assert.equal(rows.get("HCO₃⁻").children[2].className, "");
   assert.equal(rows.get("Hb").children[1].textContent, "11.6–13.9");
   assert.equal(rows.get("Hb").children[2].className, "");
+});
+
+test("CasePanel renders exempt outcomes distinctly from met and missed outcomes", (t) => {
+  const { $ } = setupControls(t);
+  const prevWin = globalThis.window;
+  globalThis.window = { addEventListener: () => {}, print: () => {} };
+  t.after(() => { globalThis.window = prevWin; });
+  $("case-review-dialog").close = () => {};
+  $("case-review-dialog").showModal = () => {};
+
+  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
+  try {
+    panel.renderReview({
+      name: "Cardiac arrest",
+      mode: "independent",
+      reason: "user",
+      duration: 120,
+      hints_used: 0,
+      physiology: { lowest_map: 20, lowest_spo2: 90, hypotension_s: 70, hypoxemia_s: 0 },
+      outcomes: [
+        { id: "compressions", label: "Compressions within 1 minute of arrest", achieved: false, exempt: false, time: null },
+        { id: "epinephrine", label: "Epinephrine 1 mg given for persistent VF", achieved: false, exempt: true, time: null },
+        { id: "rosc", label: "Circulation restored", achieved: true, exempt: false, time: 103 },
+      ],
+      safety_events: [],
+      learning_points: ["Start compressions as soon as arrest is recognized."],
+      timeline: [],
+    });
+    const rows = $("case-review-content").querySelectorAll(".case-outcome-row");
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].children[1].textContent, "Not met");
+    assert.match(rows[0].children[1].className, /\bis-missed\b/);
+    assert.equal(rows[1].children[1].textContent, "Exempt");
+    assert.match(rows[1].children[1].className, /\bis-exempt\b/);
+    assert.equal(rows[2].children[1].textContent, "Met");
+    assert.match(rows[2].children[1].className, /\bis-met\b/);
+  } finally {
+    panel.destroy();
+  }
 });

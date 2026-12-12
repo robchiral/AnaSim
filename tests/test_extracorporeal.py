@@ -1985,3 +1985,93 @@ def test_cpb_discard_removes_circuit_drug_mass_and_small_cardioplegia_dose_regis
     iso.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
     assert iso.hemo.blood_volume == pytest.approx(bv0, abs=1e-6)
     assert iso.hemo.hb_conc == pytest.approx(hb0, abs=1e-6)
+
+
+@pytest.mark.invariant
+def test_va_ecmo_restart_preserves_harlequin_regional_blood_gases():
+    """Stopping and restarting peripheral VA ECMO with zero prime preserves regional arterial gases
+    and differential hypoxemia rather than snapping upper-body blood to systemic arterial gas."""
+    from anasim.web import WebSession
+
+    sess = WebSession({"scenario_id": "va_ecmo_harlequin", "practice_mode": "independent"})
+    eng = sess.engine
+    assert sess.scenario is not None and sess.case_run is not None
+    upper_before = eng.state.upper_sao2
+    radial_before = eng.draw_blood_gas(site="right_radial").pao2
+    assert upper_before < 90.0 and radial_before < 65.0
+
+    flow = eng.extracorporeal.state.blood_flow_l_min
+    sweep = eng.extracorporeal.state.sweep_gas_l_min
+    fio2 = eng.extracorporeal.state.sweep_fio2
+    eng.stop_extracorporeal(reinfuse=False)
+    assert eng.resp.has_regional_arterial_pools
+    assert eng.state.upper_sao2 == pytest.approx(upper_before, abs=0.5)
+    eng.start_va_ecmo(
+        blood_flow_l_min=flow,
+        sweep_gas_l_min=sweep,
+        sweep_fio2=fio2,
+        prime_volume_ml=0.0,
+    )
+    radial_after = eng.draw_blood_gas(site="right_radial").pao2
+    assert eng.state.upper_sao2 == pytest.approx(upper_before, abs=0.5)
+    assert radial_after == pytest.approx(radial_before, abs=2.0)
+    sess.case_run.observe(0.0, force=True)
+    outcomes = {o.id: o.check(eng) for o in sess.scenario.outcomes}
+    assert outcomes["upper_sao2"] is False
+    assert outcomes["stability"] is False
+
+
+@pytest.mark.invariant
+def test_isolated_cpb_circuit_does_not_absorb_patient_transfusion(engine_factory, advance_time):
+    """With CPB flow stopped and venous line clamped, PRBC transfusion stays strictly in the patient
+    so discarding the circuit before vs after transfusion leaves identical patient RBC mass."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=28), start=True)
+    base.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0, initial_reservoir_ml=800.0)
+    advance_time(base, 15.0, dt=0.5, monitors=False)
+    base.set_ecmo_flow(0.0)
+    base.set_cpb_venous_clamp(0.0)
+    base.step(0.5)
+    assert base.hemo.cpb_blood_isolated
+
+    discard_before = copy.deepcopy(base)
+    discard_after = copy.deepcopy(base)
+
+    discard_before.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=False)
+    rbc_before_tx = discard_before.hemo.red_cell_volume_ml
+    discard_before.hemo.add_volume(600.0, hematocrit=0.55, label="blood")
+
+    discard_after.hemo.add_volume(600.0, hematocrit=0.55, label="blood")
+    discard_after.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=False)
+
+    assert discard_before.hemo.red_cell_volume_ml - rbc_before_tx == pytest.approx(330.0, abs=0.5)
+    assert discard_after.hemo.red_cell_volume_ml == pytest.approx(
+        discard_before.hemo.red_cell_volume_ml, abs=1e-6,
+    )
+    assert discard_after.hemo.get_hematocrit() == pytest.approx(
+        discard_before.hemo.get_hematocrit(), abs=1e-6,
+    )
+    assert discard_after.hemo.fluids.plasma_albumin_g_l == pytest.approx(
+        discard_before.hemo.fluids.plasma_albumin_g_l, abs=1e-6,
+    )
+
+
+def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit():
+    """Stopping CPB while cross-clamped and cardioplegia-arrested does not restore sinus rhythm
+    or credit separation/stability in cpb_weaning."""
+    from anasim.web import WebSession
+
+    sess = WebSession({"scenario_id": "cpb_weaning", "practice_mode": "guided"})
+    assert sess.case_run is not None
+    sess.engine.start()
+    res = sess.apply_command("extracorporeal_stop", {"reinfuse": False})
+    assert res is not None and res["feedback"]["code"] == "cpb_stop_while_clamped"
+    assert sess.engine.hemo.rhythm_type == RhythmType.ASYSTOLE
+    assert sess.engine.state.rhythm_type == RhythmType.ASYSTOLE
+
+    for _ in range(12):
+        sess.case_run.before_step()
+        sess.engine.step(0.5)
+        sess.case_run.observe(0.5)
+    debrief = sess.apply_command("case_finish", {})["debrief"]
+    assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == []
+    assert any(ev["code"] == "cpb_stop_while_clamped" for ev in debrief["safety_events"])

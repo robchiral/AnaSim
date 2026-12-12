@@ -6,17 +6,19 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from anasim.core.action_log import ACTION_SHOCK
+from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_SHOCK
 from anasim.core.constants import ARREST_CO_L_MIN
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.runtime import is_perfusing
 from anasim.core.state import AirwayType
+from anasim.monitors.neuromuscular import DETECTION_THRESHOLD
 from anasim.patient.pd import hypnotic_equivalent
 from anasim.patient.pd.anesthesia import (
     PROPOFOL_LOC_TRANSFER,
     hypothermia_narcosis_fraction,
 )
 from anasim.patient.pd.nmba import magnesium_muscle_strength
+from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 
 from .projection import (
     FLUMAZENIL_KB_NG_ML,
@@ -170,7 +172,7 @@ def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
     crisis = engine.airway_crisis
     sao2_eff = (
         engine.state.upper_sao2
-        if engine.extracorporeal.is_arterial_support
+        if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
         else engine.state.sao2
     )
     if (
@@ -261,6 +263,76 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
     return None
 
 
+LAST_MAX_EPI_BOLUS_MCG_KG = 1.0
+LAST_MAX_EPI_RATE_MCG_KG_MIN = 0.25
+LAST_MAX_EPI_TCI_NG_ML = 5.0
+
+
+def is_high_dose_epi_in_last(
+    weight_kg: float,
+    *,
+    bolus_mcg: float | None = None,
+    rate_mcg_min: float | None = None,
+    target_ng_ml: float | None = None,
+) -> bool:
+    """Return whether an epinephrine dose exceeds the weight-based LAST limit (<= 1 mcg/kg bolus)."""
+    w = max(1.0, float(weight_kg))
+    if bolus_mcg is not None and math.isfinite(bolus_mcg) and bolus_mcg > LAST_MAX_EPI_BOLUS_MCG_KG * w + 1e-9:
+        return True
+    if (
+        rate_mcg_min is not None
+        and math.isfinite(rate_mcg_min)
+        and rate_mcg_min > LAST_MAX_EPI_RATE_MCG_KG_MIN * w + 1e-9
+    ):
+        return True
+    if target_ng_ml is not None and math.isfinite(target_ng_ml) and target_ng_ml > LAST_MAX_EPI_TCI_NG_ML + 1e-9:
+        return True
+    return False
+
+
+def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionFeedback | None:
+    """Return dose-selection feedback for sugammadex based on block depth and recovery status."""
+    if not math.isfinite(mg_per_kg) or mg_per_kg <= 0.0:
+        return None
+    roc_pk = engine.pk["roc"].state
+    roc_exposed = (
+        roc_pk.c1 > 1e-4
+        or roc_pk.ce > 1e-4
+        or engine.tof_pd.complex.state.c1 > 1e-4
+        or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 0.0
+    )
+    if not roc_exposed:
+        return None
+    t1 = max(0.0, min(1.0, float(engine.state.twitch) / 100.0))
+    ratio = max(0.0, min(1.0, float(engine.state.tof) / 100.0))
+    dantrolene_scale = max(0.01, dantrolene_twitch_fraction(engine.state.dantrolene_ce))
+    nmba_t1_pct = min(100.0, float(engine.state.twitch) / dantrolene_scale)
+    if nmba_t1_pct >= 90.0 and float(engine.state.tof) >= 90.0:
+        return ActionFeedback(
+            "sugammadex_unnecessary",
+            "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); additional sugammadex is unnecessary.",
+        )
+    tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
+    if tof_count < 2:
+        recent_mg = sum(
+            r.amount
+            for r in engine.actions.since_case(ACTION_DRUG_BOLUS, labels=("sugammadex",))
+            if engine.state.time - r.time <= 600.0
+        )
+        total_mg_kg = recent_mg / max(1.0, engine.patient.weight) + mg_per_kg
+        if total_mg_kg < 3.5:
+            return ActionFeedback(
+                "sugammadex_dose_low",
+                "Deep neuromuscular block (TOF count < 2) requires at least 4 mg/kg sugammadex (2 mg/kg is indicated once TOF count ≥ 2) to avoid incomplete reversal or recurarization.",
+            )
+    elif mg_per_kg > 8.0:
+        return ActionFeedback(
+            "sugammadex_dose_high",
+            "Moderate neuromuscular block (TOF count ≥ 2) requires 2 mg/kg sugammadex; 16 mg/kg is reserved for urgent immediate reversal (~3 min after 1.2 mg/kg rocuronium).",
+        )
+    return None
+
+
 def check_drug_administration(
     engine: SimulationEngine,
     key: str,
@@ -296,10 +368,11 @@ def check_drug_administration(
                 "flumazenil_in_last",
                 "Flumazenil reverses benzodiazepine seizure protection and lowers the seizure threshold during LAST.",
             )
-        if key == "epi" and (
-            (amount is not None and amount > max(100.0, 1.5 * engine.patient.weight))
-            or (rate_per_s is not None and rate_per_s * 60.0 > max(15.0, 0.25 * engine.patient.weight))
-            or (target is not None and target > 5.0)
+        if key == "epi" and is_high_dose_epi_in_last(
+            engine.patient.weight,
+            bolus_mcg=amount,
+            rate_mcg_min=(rate_per_s * 60.0) if rate_per_s is not None else None,
+            target_ng_ml=target,
         ):
             return ActionFeedback(
                 "high_dose_epi_in_last",
@@ -319,6 +392,8 @@ def check_drug_administration(
                 "propofol_in_last_cv",
                 "Avoid large propofol doses during LAST cardiovascular compromise; use benzodiazepines for seizures.",
             )
+    if key == "sugammadex" and amount is not None:
+        return check_sugammadex_dose(engine, amount / max(1.0, engine.patient.weight))
     if key == "magnesium_sulfate" and engine.patient.renal_function <= 0.45:
         return ActionFeedback(
             "magnesium_in_renal_impairment",
@@ -397,6 +472,20 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
         return ActionFeedback(
             "cpb_low_act",
             "Cardiopulmonary bypass initiated without therapeutic heparinization (ACT < 400 s); verify heparin dosing and ACT.",
+        )
+    return None
+
+
+def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None:
+    """Warn if CPB is stopped while the aortic cross-clamp or cardioplegic arrest is active."""
+    if engine.extracorporeal.is_cpb and (
+        engine.extracorporeal.state.aortic_cross_clamp
+        or engine.extracorporeal.state.cardioplegia_arrest
+        or engine.extracorporeal.cardioplegia.protection >= 0.25
+    ):
+        return ActionFeedback(
+            "cpb_stop_while_clamped",
+            "Cardiopulmonary bypass stopped while the aortic cross-clamp or cardioplegic arrest was still active; release the cross-clamp and confirm native cardiac recovery before separating.",
         )
     return None
 
