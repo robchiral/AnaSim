@@ -1083,3 +1083,26 @@ def test_methylene_blue_optical_spo2_dip_kessler_1986_and_rong_2019(engine_facto
     assert abs(eng.state.sao2 - sao2_pre) < 1.0
     advance_time(eng, 420.0, dt=2.0)
     assert eng.state.display_spo2 > spo2_pre - 4.0
+
+
+def test_last_epinephrine_weight_based_limit_for_50kg_patient(engine_factory, advance_time):
+    """In active LAST for a 50 kg patient, 50 mcg (1 mcg/kg) epinephrine is allowed while
+    100 mcg (2 mcg/kg) triggers high_dose_epi_in_last and fails avoided_contraindicated."""
+    from anasim.core.clinical_actions import check_drug_administration
+    from anasim.scenarios.last_crisis import _contraindicated_drugs_avoided
+
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19),
+        start=True, weight=50.0, height=160.0, sex="female",
+    )
+    eng.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(eng, 20.0, dt=1.0, monitors=False)
+
+    assert check_drug_administration(eng, "epi", amount=50.0) is None
+    fb_high = check_drug_administration(eng, "epi", amount=100.0)
+    assert fb_high is not None and fb_high.code == "high_dose_epi_in_last"
+
+    eng.give_drug_bolus("epi", 50.0)
+    assert _contraindicated_drugs_avoided(eng) is True
+    eng.give_drug_bolus("epi", 100.0)
+    assert _contraindicated_drugs_avoided(eng) is False

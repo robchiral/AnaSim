@@ -1932,6 +1932,7 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
 }
 .outcome-status { font-size: var(--text-base); font-weight: 600; white-space: nowrap; }
 .outcome-status.is-met { color: var(--ok); }
+.outcome-status.is-exempt { color: var(--text-dim); }
 .outcome-status.is-missed { color: var(--danger-soft); }
 
 .case-safety-box {
@@ -1990,6 +1991,7 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
   .case-outcome-row span:first-child { color: #111827 !important; }
   .case-summary-strip .is-flagged dd { color: #92400E !important; }
   .outcome-status.is-met { color: #166534 !important; }
+  .outcome-status.is-exempt { color: #475569 !important; }
   .outcome-status.is-missed,
   .case-safety { color: #991B1B !important; }
   .case-safety-box,

@@ -632,3 +632,41 @@ def test_case_hint_boundaries_and_early_treatment_unlock(advance_web_session):
     hint = command(fl, "case_hint")["hint"].lower()
     assert "attempt tracheal intubation" in hint
     assert "failed laryngoscopy" not in hint and "vl" not in hint
+
+
+def test_cardiac_arrest_ecpr_timing_and_pre_shock_epinephrine_scoring(advance_web_session):
+    """Late VA ECMO without CPR does not credit compressions <= 60 s and marks epinephrine exempt;
+    epinephrine given before the first shock does not earn the persistent-VF epinephrine milestone."""
+    ecpr = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
+    ecpr.engine.config.dt = 0.5
+    advance_web_session(ecpr, 31.0)
+    advance_web_session(ecpr, 72.0)  # 73 s after arrest onset without compressions
+    command(
+        ecpr, "extracorporeal_start",
+        mode="va_ecmo", blood_flow=4.5, sweep_gas=4.0, sweep_fio2=1.0,
+    )
+    advance_web_session(ecpr, 5.0)
+    debrief_ecpr = command(ecpr, "case_finish")["debrief"]
+    outcomes_ecpr = {o["id"]: (o["achieved"], o["exempt"]) for o in debrief_ecpr["outcomes"]}
+    assert outcomes_ecpr["compressions"] == (False, False)
+    assert outcomes_ecpr["epinephrine"] == (False, True)
+    assert outcomes_ecpr["rosc"] == (True, False)
+    assert not any("epinephrine" in pt.lower() for pt in debrief_ecpr["learning_points"])
+
+    early = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
+    early.engine.config.dt = 0.5
+    early.engine._shock_rng = np.random.default_rng(0)
+    early.engine.arrhythmias.rng = np.random.default_rng(0)
+    advance_web_session(early, 31.0)
+    command(early, "compressions", active=True)
+    command(early, "drug_bolus", key="epi", amount=1000)
+    for _ in range(3):
+        command(early, "charge_defibrillator")
+        advance_web_session(early, 5.0)
+        command(early, "shock", synchronized=False)
+        advance_web_session(early, 2.0)
+    command(early, "compressions", active=False)
+    advance_web_session(early, 5.0)
+    debrief_early = command(early, "case_finish")["debrief"]
+    outcomes_early = {o["id"]: (o["achieved"], o["exempt"]) for o in debrief_early["outcomes"]}
+    assert outcomes_early["epinephrine"] == (False, False)

@@ -66,6 +66,7 @@ SAFETY_REVIEW = {
     "protamine_on_bypass": "Avoid administering protamine while cardiopulmonary bypass or ECMO is actively running.",
     "lipid_on_extracorporeal": "When administering 20% lipid emulsion during ECMO or CPB, limit cumulative doses (>10 mL/kg increases circuit-fouling risk), prefer a separate IV line, and monitor circuit pressures, ACT, and triglycerides.",
     "cpb_low_act": "Verify therapeutic heparin anticoagulation (ACT ≥ 400–480 s) before initiating cardiopulmonary bypass.",
+    "cpb_stop_while_clamped": "Release the aortic cross-clamp and confirm organized native cardiac recovery before stopping cardiopulmonary bypass.",
     "pmp_volatile_delivery": "Polymethylpentene (PMP) oxygenators strongly limit volatile diffusion; maintain IV sedation to prevent awareness.",
     "insulin_in_hypoglycemia": "Check blood glucose and treat hypoglycemia before giving insulin.",
     "insulin_in_hypokalemia": "Check and replete low serum potassium before administering insulin.",
@@ -84,6 +85,9 @@ SAFETY_REVIEW = {
     "propofol_in_last_cv": "Avoid large propofol doses during LAST cardiovascular instability; treat seizures with benzodiazepines.",
     "magnesium_in_renal_impairment": "Monitor serum magnesium and reflexes closely or avoid magnesium sulfate in severe renal impairment.",
     "methylene_blue_max_dose": "Keep cumulative methylene blue at or below 7 mg/kg to avoid paradoxical methemoglobinemia.",
+    "sugammadex_unnecessary": "Confirm neuromuscular block depth before giving additional sugammadex; doses after TOF ratio ≥ 90% are unnecessary.",
+    "sugammadex_dose_low": "Match sugammadex dose to block depth: use 4 mg/kg for deep block (TOF count < 2) and 2 mg/kg once TOF count ≥ 2.",
+    "sugammadex_dose_high": "Match sugammadex dose to block depth: moderate block (TOF count ≥ 2) requires 2 mg/kg rather than urgent-reversal dosing.",
 }
 
 
@@ -101,7 +105,11 @@ class CaseRun:
         self.hint: str | None = None
         init_map = float(engine.state.map)
         self.lowest_map = init_map if math.isfinite(init_map) else math.inf
-        init_sao2 = engine.state.upper_sao2 if engine.extracorporeal.is_arterial_support else engine.state.sao2
+        init_sao2 = (
+            engine.state.upper_sao2
+            if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
+            else engine.state.sao2
+        )
         self.lowest_spo2 = float(init_sao2) if math.isfinite(init_sao2) else math.inf
         self.hypotension_s = self.hypoxemia_s = 0.0
         self._next_check = self.started_at
@@ -132,7 +140,11 @@ class CaseRun:
             return
         state = self.engine.state
         ec = self.engine.extracorporeal
-        eff_sao2 = float(state.upper_sao2 if ec.is_arterial_support else state.sao2)
+        eff_sao2 = float(
+            state.upper_sao2
+            if (ec.is_arterial_support or self.engine.resp.has_regional_arterial_pools)
+            else state.sao2
+        )
         cur_map = float(state.map)
         if math.isfinite(cur_map):
             self.lowest_map = min(self.lowest_map, cur_map)
@@ -188,6 +200,8 @@ class CaseRun:
 
     def _needs_hint(self, outcome: CaseOutcome) -> bool:
         if outcome.id in self.achieved_at:
+            return False
+        if outcome.exempt_when is not None and outcome.exempt_when(self.engine):
             return False
         if outcome.on_action is None:
             return True
@@ -265,13 +279,23 @@ class CaseRun:
         if self.report is not None:
             return self.report
         self.observe(force=True)
-        outcomes = [
-            {"id": o.id, "label": o.label, "achieved": o.id in self.achieved_at,
-             "time": self.achieved_at.get(o.id)} for o in self.scenario.outcomes
-        ]
+        outcomes = []
+        missed_reviews = []
+        for o in self.scenario.outcomes:
+            achieved = o.id in self.achieved_at
+            exempt = (not achieved) and bool(o.exempt_when is not None and o.exempt_when(self.engine))
+            outcomes.append({
+                "id": o.id,
+                "label": o.label,
+                "achieved": achieved,
+                "exempt": exempt,
+                "time": self.achieved_at.get(o.id),
+            })
+            if not achieved and not exempt:
+                missed_reviews.append(o.review)
         points = list(dict.fromkeys(
             [SAFETY_REVIEW.get(event["code"], event["text"]) for event in self.safety]
-            + [o.review for o in self.scenario.outcomes if o.id not in self.achieved_at]
+            + missed_reviews
         ))[:3]
         self.report = {
             "name": self.scenario.name, "mode": self.mode, "reason": reason,

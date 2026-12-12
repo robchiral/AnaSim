@@ -1523,6 +1523,8 @@ def test_clinical_audit_workstation_defaults_blood_io_and_nibp_interval():
     assert drugs["naloxone"]["default_bolus"] == pytest.approx(0.04)
     assert drugs["heparin"]["default_bolus"] == pytest.approx(80.0 * 128.0)
     assert drugs["dobu"]["allow_bolus"] is False
+    with pytest.raises(ValueError, match="has no bolus"):
+        cmd(obese, "drug_bolus", key="dobu", amount=10000)
     assert drugs["vaso"]["name"] == "Vasopressin 1 U/mL"
     assert drugs["amiodarone"]["name"] == "Amiodarone 1.5 mg/mL"
     assert drugs["epi"]["name"] == "Epinephrine 10 mcg/mL"

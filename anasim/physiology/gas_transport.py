@@ -11,6 +11,7 @@ from typing import NamedTuple
 from .blood_chemistry import (
     MOLAR_GAS_VOLUME_STPD_L_MMOL,
     BloodChemistry,
+    Equilibrium,
     extracellular_contents,
 )
 from .plasma_buffers import PlasmaBuffers
@@ -127,12 +128,13 @@ class GasTransport:
     def seed_tissues(self, arterial_co2: float, cardiac_output: float, production_l_min: float,
                      chemistry: BloodChemistry, saturation: float) -> None:
         production = production_l_min / CO2_L_PER_MMOL
+        base_cap = self.base[1]
         for index, (capacity, flow, metabolism) in enumerate(zip(
             self.capacities, self.PERFUSION, self.METABOLISM, strict=True,
         )):
             fluid = chemistry.solve_contents(
                 arterial_co2 + production * metabolism / (cardiac_output * flow),
-                self.base[2], saturation, 46.0, 7.36,
+                base_cap, saturation, 46.0, 7.36,
             )
             self.tissue_co2[index] = capacity * fluid.pco2
             self._tissue_ph[index] = fluid.blood.ph
@@ -140,7 +142,7 @@ class GasTransport:
             self._tissue_warm[index] = (
                 fluid.blood.ph,
                 fluid.pco2,
-                self.base[2],
+                base_cap,
                 -fluid.blood.base_co2 * inv_bph,
                 inv_bph,
             )
@@ -206,6 +208,46 @@ class GasTransport:
             (base0, base1), (gain0, gain1), (vol0, vol1), (off0, off1),
         )
 
+    @staticmethod
+    def _solve_tissue_blood(
+        chemistry: BloodChemistry,
+        pco2: float,
+        saturation: float,
+        base_val: float,
+        ph_guess: float,
+        warm: tuple[float, float, float, float, float] | None,
+    ) -> tuple[Equilibrium, float, float]:
+        """Solve tissue-capillary pH at fixed PCO2 and buffer base, clamped to [5.0, 10.0]."""
+        eval_fn = chemistry.evaluate
+        ph_g = ph_guess
+        if warm is not None and warm[0] == ph_g:
+            ph_pred = ph_g + warm[3] * (pco2 - warm[1]) + warm[4] * (base_val - warm[2])
+            ph_g = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
+        blood = eval_fn(ph_g, pco2, saturation)
+        ph_ch = (base_val - blood.buffer_base) / blood.base_ph
+        if abs(ph_ch) > 1e-5:
+            next_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
+            blood = eval_fn(next_ph, pco2, saturation)
+            ph_ch = (base_val - blood.buffer_base) / blood.base_ph
+            if abs(ph_ch) > 1e-5:
+                if ph_ch > 0.0:
+                    hi = blood if blood.ph >= 10.0 else eval_fn(10.0, pco2, saturation)
+                    if base_val >= hi.buffer_base:
+                        blood = hi
+                    else:
+                        next_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
+                        blood = chemistry.solve(pco2, saturation, base_val, next_ph)
+                else:
+                    lo = blood if blood.ph <= 5.0 else eval_fn(5.0, pco2, saturation)
+                    if base_val <= lo.buffer_base:
+                        blood = lo
+                    else:
+                        next_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
+                        blood = chemistry.solve(pco2, saturation, base_val, next_ph)
+                ph_ch = 0.0
+        new_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
+        return blood, ph_ch, new_ph
+
     def prepare(
         self,
         seconds: float,
@@ -224,56 +266,37 @@ class GasTransport:
         minutes = seconds / 60.0
         flow = (cardiac_output if cardiac_output > 0.0 else 0.0) * minutes * 0.5
         pulm_half = None if pulmonary_co is None else min(flow, max(0.0, pulmonary_co) * minutes * 0.5)
-        base_v = self.base[2]
+        # Blood perfusing systemic tissue capillaries enters with arterial buffer base;
+        # downstream IV base enters the venous pool after capillary exchange.
+        base_cap = self.base[1]
         t_co2 = self.tissue_co2
         caps = self.capacities
         t_ph = self._tissue_ph
         t_warm = self._tissue_warm
-        eval_fn = chemistry.evaluate
 
-        pco2_0 = t_co2[0] / caps[0]
-        ph_g0 = t_ph[0]
-        w0 = t_warm[0]
-        if w0 is not None and w0[0] == ph_g0:
-            ph_pred = ph_g0 + w0[3] * (pco2_0 - w0[1]) + w0[4] * (base_v - w0[2])
-            ph_g0 = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
-        blood0 = eval_fn(ph_g0, pco2_0, saturation)
-        ph_ch0 = (base_v - blood0.buffer_base) / blood0.base_ph
-        if abs(ph_ch0) > 1e-5:
-            next_ph = min(10.0, max(5.0, blood0.ph + ph_ch0))
-            blood0 = eval_fn(next_ph, pco2_0, saturation)
-            ph_ch0 = (base_v - blood0.buffer_base) / blood0.base_ph
-            if abs(ph_ch0) > 1e-5:
-                next_ph = min(10.0, max(5.0, blood0.ph + ph_ch0))
-                blood0 = chemistry.solve(pco2_0, saturation, base_v, next_ph)
-                ph_ch0 = 0.0
-        new_ph0 = blood0.ph + ph_ch0
+        pco2_0 = max(1e-4, t_co2[0] / caps[0])
+        blood0, ph_ch0, new_ph0 = self._solve_tissue_blood(
+            chemistry, pco2_0, saturation, base_cap, t_ph[0], t_warm[0],
+        )
         t_ph[0] = new_ph0
         inv_bph0 = 1.0 / blood0.base_ph
-        t_warm[0] = (new_ph0, pco2_0, base_v, -blood0.base_co2 * inv_bph0, inv_bph0)
-        rel0 = (blood0.total_co2 + blood0.content_ph * ph_ch0, blood0.content_co2 - blood0.content_ph * blood0.base_co2 * inv_bph0)
+        t_warm[0] = (new_ph0, pco2_0, base_cap, -blood0.base_co2 * inv_bph0, inv_bph0)
+        rel0 = (
+            blood0.total_co2 + blood0.content_ph * ph_ch0,
+            max(1e-6, blood0.content_co2 - blood0.content_ph * blood0.base_co2 * inv_bph0),
+        )
 
-        pco2_1 = t_co2[1] / caps[1]
-        ph_g1 = t_ph[1]
-        w1 = t_warm[1]
-        if w1 is not None and w1[0] == ph_g1:
-            ph_pred = ph_g1 + w1[3] * (pco2_1 - w1[1]) + w1[4] * (base_v - w1[2])
-            ph_g1 = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
-        blood1 = eval_fn(ph_g1, pco2_1, saturation)
-        ph_ch1 = (base_v - blood1.buffer_base) / blood1.base_ph
-        if abs(ph_ch1) > 1e-5:
-            next_ph = min(10.0, max(5.0, blood1.ph + ph_ch1))
-            blood1 = eval_fn(next_ph, pco2_1, saturation)
-            ph_ch1 = (base_v - blood1.buffer_base) / blood1.base_ph
-            if abs(ph_ch1) > 1e-5:
-                next_ph = min(10.0, max(5.0, blood1.ph + ph_ch1))
-                blood1 = chemistry.solve(pco2_1, saturation, base_v, next_ph)
-                ph_ch1 = 0.0
-        new_ph1 = blood1.ph + ph_ch1
+        pco2_1 = max(1e-4, t_co2[1] / caps[1])
+        blood1, ph_ch1, new_ph1 = self._solve_tissue_blood(
+            chemistry, pco2_1, saturation, base_cap, t_ph[1], t_warm[1],
+        )
         t_ph[1] = new_ph1
         inv_bph1 = 1.0 / blood1.base_ph
-        t_warm[1] = (new_ph1, pco2_1, base_v, -blood1.base_co2 * inv_bph1, inv_bph1)
-        rel1 = (blood1.total_co2 + blood1.content_ph * ph_ch1, blood1.content_co2 - blood1.content_ph * blood1.base_co2 * inv_bph1)
+        t_warm[1] = (new_ph1, pco2_1, base_cap, -blood1.base_co2 * inv_bph1, inv_bph1)
+        rel1 = (
+            blood1.total_co2 + blood1.content_ph * ph_ch1,
+            max(1e-6, blood1.content_co2 - blood1.content_ph * blood1.base_co2 * inv_bph1),
+        )
 
         carbon = self._plan(
             self.co2, flow, shunt, production_l_min * minutes / CO2_L_PER_MMOL, (rel0, rel1),
@@ -394,8 +417,8 @@ class GasTransport:
         tg0, tg1 = carbon.tissue_gains
         to0, to1 = carbon.tissue_offsets
         self.tissue_co2 = [
-            pv0 * (tb0 + tg0 * arterial_co2 - to0),
-            pv1 * (tb1 + tg1 * arterial_co2 - to1),
+            max(1e-3 * self.capacities[0], pv0 * (tb0 + tg0 * arterial_co2 - to0)),
+            max(1e-3 * self.capacities[1], pv1 * (tb1 + tg1 * arterial_co2 - to1)),
         ]
         self.produced_l += production_l_min * minutes
         self.consumed_o2_l += max(0.0, used_o2)

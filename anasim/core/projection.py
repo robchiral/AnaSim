@@ -468,13 +468,19 @@ def effective_midazolam_ce(engine: SimulationEngine, raw_midaz_ce: float | None 
 def pulse_ox_target_spo2(engine: SimulationEngine) -> float:
     """Target SpO2 (%) seen by a two-wavelength pulse oximeter, including VA ECMO and MetHb optical bias."""
     ecmo = engine.extracorporeal
-    raw_sao2 = ecmo.state.upper_body_sao2 if ecmo.is_arterial_support else engine.state.sao2
+    regional = engine.resp.has_regional_arterial_pools
+    if ecmo.is_arterial_support:
+        raw_sao2 = ecmo.state.upper_body_sao2
+    elif regional:
+        raw_sao2 = engine.resp.upper_arterial_gases[0]
+    else:
+        raw_sao2 = engine.state.sao2
     methb_mod = engine.methemoglobin
     art_methb = methb_mod.arterial_methb_fraction
     dip = methb_mod.mb_optical_dip
     if art_methb <= 0.0 and dip <= 0.0:
         return raw_sao2
-    if ecmo.is_arterial_support:
+    if ecmo.is_arterial_support or regional:
         func_sao2 = clamp(raw_sao2 / max(0.05, 1.0 - art_methb), 0.0, 100.0)
     elif abs(raw_sao2 - engine.resp.state.sao2) <= 1e-6:
         func_sao2 = engine.resp.functional_sao2_pct
@@ -1058,6 +1064,9 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
     if ecmo.is_arterial_support:
         state.upper_sao2 = float(st.upper_body_sao2)
         state.lower_sao2 = float(st.lower_body_sao2)
+    elif engine.resp.has_regional_arterial_pools:
+        state.upper_sao2 = float(engine.resp.upper_arterial_gases[0])
+        state.lower_sao2 = float(engine.resp.lower_arterial_gases[0])
     else:
         state.upper_sao2 = float(state.sao2)
         state.lower_sao2 = float(state.sao2)

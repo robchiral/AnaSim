@@ -634,6 +634,10 @@ def test_boluses_deliver_the_prescribed_mass_to_each_pk_model(engine_factory):
         1000.0,
     )
     for spec in DRUG_REGISTRY:
+        if not spec.allow_bolus:
+            with pytest.raises(ValueError, match="has no bolus"):
+                engine.give_drug_bolus(spec.generic_name, 2.0)
+            continue
         model = engine.pk[spec.key]
         initial_c1 = model.state.c1
 
@@ -689,6 +693,10 @@ def test_paused_signal_recovery_and_abg_fio2(engine_factory, advance_time):
     p.set_airway_mode("None")
     assert not p.state.etco2_signal_valid
     p.set_airway_mode("ETT")
+    # Replacing or reconnecting an airway while paused must await real exhaled breaths.
+    assert not p.state.etco2_signal_valid
+    p.start()
+    advance_time(p, 8.0, dt=0.5, monitors=True)
     assert p.state.etco2_signal_valid
 
     # 2. ABG FiO2 tracks physical ventilation (room air when disconnected, sweep FiO2 on central VA-ECMO with CPAP).

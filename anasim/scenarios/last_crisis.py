@@ -9,6 +9,7 @@ from anasim.core.action_log import (
     ACTION_NEURAXIAL,
     ACTION_TCI_TARGET,
 )
+from anasim.core.clinical_actions import is_high_dose_epi_in_last
 from anasim.core.monitors import display_int
 from anasim.core.projection import assisted_positive_pressure, circuit_connected
 
@@ -119,16 +120,15 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         for r in neuraxial
     ):
         return False
+    weight_kg = engine.patient.weight
     epi_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("epi",))
-    epi_limit = max(100.0, 1.5 * engine.patient.weight)
-    if any(r.amount > epi_limit for r in epi_boluses):
+    if any(is_high_dose_epi_in_last(weight_kg, bolus_mcg=r.amount) for r in epi_boluses):
         return False
     epi_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("epi",))
-    epi_rate_limit = max(15.0, 0.25 * engine.patient.weight)
-    if any(r.amount > epi_rate_limit for r in epi_rates):
+    if any(is_high_dose_epi_in_last(weight_kg, rate_mcg_min=r.amount) for r in epi_rates):
         return False
     epi_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("epi",))
-    if any(r.amount > 5.0 for r in epi_targets):
+    if any(is_high_dose_epi_in_last(weight_kg, target_ng_ml=r.amount) for r in epi_targets):
         return False
     prop_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("propofol",))
     if any(r.amount >= 50.0 for r in prop_boluses):

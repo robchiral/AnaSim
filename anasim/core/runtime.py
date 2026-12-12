@@ -297,11 +297,11 @@ def _step_monitors_light(
             )
             breath_idx = engine.vent.breath_count
             prev_breath = getattr(engine, "_light_capno_breath", None)
-            if prev_breath is None and readout._ever_sampled:
+            if prev_breath is None or prev_breath < 0:
                 engine._light_capno_breath = breath_idx
                 prev_breath = breath_idx
-            new_breath = prev_breath is None or breath_idx != prev_breath
-            if new_breath:
+            new_breaths = breath_idx - prev_breath
+            if new_breaths > 0:
                 engine._light_capno_breath = breath_idx
                 breath_age = min(dt, max(0.0, engine.vent._since_measured))
                 eff_etco2 = float(state.etco2)
@@ -317,9 +317,11 @@ def _step_monitors_light(
                     readout._has_sample = True
                     readout._has_gas_sample = True
                     readout._ever_sampled = True
+                    readout.record_measured_breath(eff_etco2, count=new_breaths)
                     readout._expire()
                 else:
                     readout._age_s += dt
+                    readout._breath_peaks.clear()
                     if full_vt:
                         readout.et_gases = et_gases_now
                         readout._gas_age_s = breath_age
@@ -499,6 +501,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         if engine._pending_cpb_reservoir_fluids and not is_cpb_isolated(engine, ecmo_art_flow_pre):
             engine._flush_pending_cpb_reservoir_fluids()
             hemo.extracorporeal_volume_ml = ecmo.total_circuit_mixing_volume_ml
+        engine._sync_isolated_cpb_blood(ecmo_art_flow_pre)
         if (
             engine._pending_cpb_reperfusion is not None
             and ecmo.is_cpb
@@ -775,9 +778,17 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         cerebral_map = hemo_state.perfusion_map
         flow_ceiling = None
     ecmo = engine.extracorporeal
-    cerebral_sao2 = ecmo.state.upper_body_sao2 if ecmo.is_arterial_support else state.sao2
-    cerebral_paco2 = ecmo.state.upper_body_paco2_37 if ecmo.is_arterial_support else physiology.resp_state.pa_co2_37
-    cerebral_ph = ecmo.state.upper_body_ph_37 if ecmo.is_arterial_support else physiology.resp_state.ph_37
+    regional = engine.resp.has_regional_arterial_pools
+    if ecmo.is_arterial_support:
+        cerebral_sao2 = ecmo.state.upper_body_sao2
+        cerebral_paco2 = ecmo.state.upper_body_paco2_37
+        cerebral_ph = ecmo.state.upper_body_ph_37
+    elif regional:
+        cerebral_sao2, _, cerebral_paco2, cerebral_ph = engine.resp.upper_arterial_gases
+    else:
+        cerebral_sao2 = state.sao2
+        cerebral_paco2 = physiology.resp_state.pa_co2_37
+        cerebral_ph = physiology.resp_state.ph_37
     cerebral_hb = float(engine.resp._arterial_hb)
     engine.cerebral.step(
         dt,
@@ -2699,6 +2710,7 @@ def step_physiology(
             venous_compliance_ml_mmhg=hemo.cv,
         )
         hemo.extracorporeal_volume_ml = ecmo.total_circuit_mixing_volume_ml
+        engine._sync_isolated_cpb_blood(mean_cpb_pump)
         ecmo.sequestration.step(
             dt,
             mean_cpb_pump,
@@ -2836,7 +2848,7 @@ def step_physiology(
     hypox_sao2 = (
         min(resp_state.sao2, ecmo.state.upper_body_sao2)
         if ecmo.is_arterial_support
-        else resp_state.sao2
+        else (min(resp_state.sao2, engine.resp.upper_arterial_gases[0]) if engine.resp.has_regional_arterial_pools else resp_state.sao2)
     )
     hypox_shock = clamp01((82.0 - hypox_sao2) / 32.0)
     shock_stress = clamp01(max(hem_shock, hypox_shock))
@@ -3031,10 +3043,20 @@ def step_physiology(
         if ecmo_cpb
         else (ecmo_art_flow if ecmo.is_va else None)
     )
-    hemo_paco2 = ecmo.state.upper_body_paco2_37 if ecmo_art else resp_state.pa_co2_37
-    hemo_pao2 = ecmo.state.upper_body_pao2 if ecmo_art else resp_state.p_arterial_o2
-    hemo_sao2 = ecmo.state.coronary_sao2 if ecmo_art else resp_state.sao2
-    hemo_ph_37 = ecmo.state.coronary_ph_37 if ecmo_art else resp_state.ph_37
+    regional_pools = engine.resp.has_regional_arterial_pools
+    if ecmo_art:
+        hemo_paco2 = ecmo.state.upper_body_paco2_37
+        hemo_pao2 = ecmo.state.upper_body_pao2
+        hemo_sao2 = ecmo.state.coronary_sao2
+        hemo_ph_37 = ecmo.state.coronary_ph_37
+    elif regional_pools:
+        _, hemo_pao2, hemo_paco2, _ = engine.resp.upper_arterial_gases
+        hemo_sao2, _, _, hemo_ph_37 = engine.resp.coronary_arterial_gases
+    else:
+        hemo_paco2 = resp_state.pa_co2_37
+        hemo_pao2 = resp_state.p_arterial_o2
+        hemo_sao2 = resp_state.sao2
+        hemo_ph_37 = resp_state.ph_37
     hemo_ph = hemo_ph_37 + (resp_state.ph - resp_state.ph_37)
     cpb_open_drainage, cpb_reservoir_ml = cpb_open_drainage_state(
         engine, ecmo_art_flow, ecmo_ven_drain,
@@ -3149,8 +3171,14 @@ def step_physiology(
         naloxone_dr=nal_dr,
     )
     fluid_circulation = hemo.circulation_fraction(hemo_state.co)
-    renal_ph_37 = ecmo.state.lower_body_ph_37 if ecmo_art else resp_state.ph_37
-    renal_paco2_37 = ecmo.state.lower_body_paco2_37 if ecmo_art else resp_state.pa_co2_37
+    if ecmo_art:
+        renal_ph_37 = ecmo.state.lower_body_ph_37
+        renal_paco2_37 = ecmo.state.lower_body_paco2_37
+    elif regional_pools:
+        _, _, renal_paco2_37, renal_ph_37 = engine.resp.lower_arterial_gases
+    else:
+        renal_ph_37 = resp_state.ph_37
+        renal_paco2_37 = resp_state.pa_co2_37
     osmotic_plasma_ml = hemo.fluids.step(
         dt, ph=resp_state.ph_37, paco2=resp_state.pa_co2_37, resting_paco2=engine.resp.paco2_setpoint,
         renal_function=engine.patient.renal_function,

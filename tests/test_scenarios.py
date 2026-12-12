@@ -836,7 +836,8 @@ def test_cardiac_arrest_acls_objectives(engine_factory):
     no_art.step(0.5)
     assert _step(scen, "START_COMPRESSIONS").check_requirements(no_art)[0]
 
-    # Split 500 + 500 mcg satisfies CONTINUE_CYCLES during persistent VF.
+    # Epinephrine before the second shock does not satisfy CONTINUE_CYCLES;
+    # split 500 + 500 mcg after the second shock does during persistent VF.
     split = WebSession({"scenario_id": "cardiac_arrest"})
     se, s_scen = split.engine, split.scenario
     assert s_scen is not None
@@ -845,10 +846,22 @@ def test_cardiac_arrest_acls_objectives(engine_factory):
     for _ in range(10):
         se.step(2.0)
     epi_step = _step(s_scen, "CONTINUE_CYCLES")
+    epi_outcome = next(o for o in s_scen.outcomes if o.id == "epinephrine")
+    se.give_drug_bolus("epi", 1000)
+    assert not epi_step.check_requirements(se)[0]
+    assert not epi_outcome.check(se)
+    for _ in range(2):
+        se.charge_defibrillator()
+        for _ in range(5):
+            se.step(1.0)
+        se.defibrillate(synchronized=False)
+    assert not epi_step.check_requirements(se)[0]
+    assert not epi_outcome.check(se)
     se.give_drug_bolus("epi", 500)
     assert not epi_step.check_requirements(se)[0]
     se.give_drug_bolus("epi", 500)
     assert epi_step.check_requirements(se)[0]
+    assert epi_outcome.check(se)
 
 
 def test_crisis_scenarios_prepare_expected_fio2_and_technique_prompts(engine_factory, advance_time):

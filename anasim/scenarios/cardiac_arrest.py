@@ -115,7 +115,7 @@ def _compressions_within(limit_s: float):
             return True
         if engine.hemo.compressions and engine.state.time - onset <= limit_s:
             return True
-        return _ecpr_established(engine)
+        return False
     return check
 
 
@@ -133,12 +133,36 @@ def _require_action(action: str, label: str, message: str) -> Requirement:
     return check
 
 
+def _epinephrine_after_second_shock(engine) -> bool:
+    """Return whether >= 1000 mcg epinephrine was given after the second unsynchronized shock."""
+    if _onset(engine) is None:
+        return False
+    shocks = 0
+    epi_mcg = 0.0
+    for record in engine.actions.since_event(EVENT):
+        if record.action == ACTION_SHOCK and record.label == "unsynchronized":
+            shocks += 1
+        elif record.action == ACTION_DRUG_BOLUS and record.label == "epi" and shocks >= 2:
+            epi_mcg += record.amount
+    return epi_mcg >= 1000.0
+
+
+def _epinephrine_exempt(engine) -> bool:
+    """Epinephrine for persistent VF is unnecessary if circulation returns before a second shock."""
+    if _onset(engine) is None:
+        return False
+    shocks = engine.actions.since_event(EVENT, ACTION_SHOCK, labels=("unsynchronized",))
+    return _circulation_restored(engine) and len(shocks) < 2
+
+
 def _require_epinephrine_or_rosc(engine) -> tuple[bool, str]:
     if _circulation_restored(engine):
         return True, ""
-    doses = engine.actions.since_event(EVENT, ACTION_DRUG_BOLUS, labels=("epi",))
-    met = sum(record.amount for record in doses) >= 1000.0
-    return met, "" if met else "Give epinephrine 1000 mcg if VF persists after the second shock"
+    shocks = engine.actions.since_event(EVENT, ACTION_SHOCK, labels=("unsynchronized",))
+    if len(shocks) < 2:
+        return False, "Deliver a second shock if VF persists, then give epinephrine 1000 mcg"
+    met = _epinephrine_after_second_shock(engine)
+    return met, "" if met else "Give epinephrine 1000 mcg after the second shock if VF persists"
 
 
 def _require_rosc(engine) -> tuple[bool, str]:
@@ -218,13 +242,7 @@ def _continue_cycles_instruction(engine) -> str:
 
 
 def _epinephrine_outcome(engine) -> bool:
-    if _onset(engine) is None:
-        return False
-    doses = engine.actions.since_event(EVENT, ACTION_DRUG_BOLUS, labels=("epi",))
-    if sum(r.amount for r in doses) >= 1000.0:
-        return True
-    shocks = engine.actions.since_event(EVENT, ACTION_SHOCK, labels=("unsynchronized",))
-    return _circulation_restored(engine) and len(shocks) < 2
+    return _epinephrine_after_second_shock(engine)
 
 
 def _ventilation_outcome(engine) -> bool:
@@ -305,7 +323,7 @@ def create_cardiac_arrest() -> Scenario:
             CaseOutcome("epinephrine", "Epinephrine 1 mg given for persistent VF",
                         _epinephrine_outcome,
                         "Give epinephrine 1 mg (1000 mcg) after the second shock for persistent VF.",
-                        milestone=True),
+                        milestone=True, exempt_when=_epinephrine_exempt),
             CaseOutcome("rosc", "Circulation restored", _circulation_restored,
                         "Shockable rhythms respond best to early defibrillation with good compressions."),
             CaseOutcome("ventilation", "Tracheal ventilation maintained",

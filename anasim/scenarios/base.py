@@ -82,6 +82,7 @@ class CaseOutcome:
     review: str  # Debrief point and hint when the outcome is missing
     milestone: bool = False  # Stays credited once achieved
     on_action: str | None = None  # Checked only when this action occurs
+    exempt_when: Condition | None = None  # Marks an unachieved outcome unnecessary/exempt
 
 
 @dataclass(frozen=True)
@@ -520,6 +521,10 @@ def require_tof_count_at_most(threshold: int) -> Requirement:
     return check
 
 
+PUMA_MIN_BREATHS = 7
+PUMA_MIN_CO2_MMHG = 7.5
+
+
 def require_etco2_above(threshold: float = 20) -> Requirement:
     def check(engine) -> tuple[bool, str]:
         etco2 = monitor_value(engine, "etco2")
@@ -527,6 +532,27 @@ def require_etco2_above(threshold: float = 20) -> Requirement:
         met = signal_ok and etco2 > threshold
         shown_etco2: int | str = "--" if not signal_ok else min(int(display_int(etco2)), round(threshold))
         return met, "" if met else f"EtCO₂: {shown_etco2}/>{threshold:.0f} mmHg"
+    return check
+
+
+def require_sustained_capnography(
+    min_etco2: float = 20.0,
+    *,
+    min_breaths: int = PUMA_MIN_BREATHS,
+    breath_threshold: float = PUMA_MIN_CO2_MMHG,
+) -> Requirement:
+    """Require valid exhaled CO2 over consecutive breaths (PUMA consensus: >= 7 breaths > 7.5 mmHg)."""
+    def check(engine) -> tuple[bool, str]:
+        if not engine.state.etco2_signal_valid:
+            return False, "Awaiting exhaled CO₂"
+        etco2 = monitor_value(engine, "etco2")
+        if not math.isfinite(etco2) or etco2 < min_etco2:
+            shown = format_unmet_int(etco2, low=min_etco2)
+            return False, f"EtCO₂: {shown}/{min_etco2:.0f}+ mmHg"
+        breaths = engine.etco2_readout.consecutive_breaths_above(breath_threshold)
+        if breaths < min_breaths:
+            return False, f"Sustained capnography: {breaths}/{min_breaths} breaths (> {breath_threshold:g} mmHg)"
+        return True, ""
     return check
 
 
@@ -752,6 +778,7 @@ def preroll_scenario(
     engine.compressions_started_at = None
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0
+    engine._light_capno_breath = 0
     engine.airway_crisis._last_vent_breath_count = 0
     engine.blood_gases.clear()
     engine.acts.clear()
@@ -867,7 +894,11 @@ def patient_stable(
 ) -> bool:
     # Model values, so deterioration between cuff readings counts.
     state = engine.state
-    sao2_eff = state.upper_sao2 if engine.extracorporeal.is_arterial_support else state.sao2
+    sao2_eff = (
+        state.upper_sao2
+        if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
+        else state.sao2
+    )
     return (
         is_circulating(engine, allow_va_ecmo=allow_va_ecmo)
         and math.isfinite(sao2_eff)

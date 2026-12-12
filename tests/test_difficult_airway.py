@@ -284,3 +284,96 @@ def test_mild_hypothermia_does_not_bypass_awake_airway_guards(engine_factory):
     fb_sga = check_sga_placement(cold)
     assert fb_ett is not None and fb_ett.blocked and fb_ett.code == "awake_intubation"
     assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "awake_sga"
+
+
+def test_esophageal_reintubation_while_paused_requires_sustained_capnography():
+    """Reintubating while paused invalidates stale capnography and requires 7 consecutive breaths > 7.5 mmHg."""
+    session = WebSession({"scenario_id": "esophageal_intubation", "practice_mode": "independent"})
+    session.engine.config.dt = 0.5
+    assert session.case_run is not None and session.scenario is not None
+    # Reintubate with VL while paused (0 s elapsed, 0 breaths delivered).
+    session.command("airway", json.dumps({"mode": "ETT", "technique": "vl"}))
+    eng = session.engine
+    assert not eng.state.esophageal_intubation
+    assert not eng.state.etco2_signal_valid
+    assert eng.state.display_etco2 == 0.0
+    assert eng.etco2_readout.consecutive_breaths_above(7.5) == 0
+    outcomes = {o.id: o.check(eng) for o in session.scenario.outcomes}
+    assert outcomes["tracheal_capnography"] is False
+    assert outcomes["oxygenation_restored"] is False
+
+    # Deliver breaths at RR 12/min (5 s/breath): 3 breaths are not enough; 7 consecutive breaths confirm placement.
+    eng.start()
+    for _ in range(30):
+        session.case_run.before_step()
+        eng.step(0.5)
+        session.case_run.observe(0.5)
+    assert 1 <= eng.etco2_readout.consecutive_breaths_above(7.5) < 7
+    outcomes_mid = {o.id: o.check(eng) for o in session.scenario.outcomes}
+    assert outcomes_mid["tracheal_capnography"] is False
+
+    for _ in range(60):
+        session.case_run.before_step()
+        eng.step(0.5)
+        session.case_run.observe(0.5)
+    assert eng.etco2_readout.consecutive_breaths_above(7.5) >= 7
+    outcomes_end = {o.id: o.check(eng) for o in session.scenario.outcomes}
+    assert outcomes_end["tracheal_capnography"] is True
+    assert outcomes_end["oxygenation_restored"] is True
+
+
+def test_failed_laryngoscopy_wakeup_accepts_4mg_kg_sugammadex_and_dose_feedback():
+    """Demonstrated neuromuscular and awake respiratory recovery passes wake-up after 4 mg/kg sugammadex,
+    while unnecessary, low, and excessive sugammadex doses generate separate dose-selection feedback."""
+    session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+    session.engine.config.dt = 0.5
+    session.command("run", '{"running": true}')
+    session.command("speed", '{"value": 20}')
+    session.command("airway", json.dumps({"mode": "ETT", "technique": "dl"}))
+    session.command("call_airway_help", "{}")
+    session.command("oral_airway", '{"placed": true}')
+    session.command("two_hand_mask", '{"active": true}')
+    session.command("drug_rate", '{"key": "propofol", "rate": 0}')
+    session.command("sugammadex", '{"mg_per_kg": 4}')
+    for _ in range(200):
+        session.advance(0.25)
+        if session.engine.state.tof >= 95.0 and session.engine.state.display_bis > 72.0:
+            break
+    session.command("bag_mask", '{"active": false}')
+    min_vt = 5.0 * session.engine.patient.predicted_body_weight()
+    for _ in range(160):
+        session.advance(0.25)
+        s, resp = session.engine.state, session.engine.resp.state
+        if (
+            s.display_bis > 80.0
+            and s.loc < 0.20
+            and not resp.apnea
+            and resp.rr > 8.0
+            and resp.vt >= min_vt
+            and s.tof >= 95.0
+        ):
+            break
+    debrief = json.loads(session.command("case_finish"))["debrief"]
+    assert [o["id"] for o in debrief["outcomes"] if not o["achieved"]] == []
+    assert debrief["safety_events"] == []
+
+    # Separate dose-selection feedback cases.
+    low = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
+    fb_low = json.loads(low.command("sugammadex", '{"mg_per_kg": 2}')).get("feedback")
+    assert fb_low is not None and fb_low["code"] == "sugammadex_dose_low"
+
+    high = WebSession({"scenario_id": "emergence_tiva", "practice_mode": "guided"})
+    fb_high = json.loads(high.command("sugammadex", '{"mg_per_kg": 16}')).get("feedback")
+    assert fb_high is not None and fb_high["code"] == "sugammadex_dose_high"
+
+    extra = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
+    extra.engine.config.dt = 0.5
+    extra.command("run", '{"running": true}')
+    extra.command("speed", '{"value": 20}')
+    extra.command("sugammadex", '{"mg_per_kg": 4}')
+    for _ in range(60):
+        extra.advance(0.25)
+        if extra.engine.state.tof >= 95.0:
+            break
+    fb_extra = json.loads(extra.command("sugammadex", '{"mg_per_kg": 6}')).get("feedback")
+    assert fb_extra is not None and fb_extra["code"] == "sugammadex_unnecessary"

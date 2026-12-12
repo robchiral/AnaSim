@@ -292,7 +292,7 @@ class SimulationEngine(DrugControllerMixin):
         self.smooth_bis = 98.0
         self._bis_noise = 0.0
         self.etco2_readout = EtCO2Readout()
-        self._light_capno_breath = -1
+        self._light_capno_breath = 0
         self._tol_current = 0.0
         self._pk_hemo_scale_cache: tuple[float, float, float, float] | None = None
         self._last_pk_circulation: float | None = None
@@ -740,7 +740,7 @@ class SimulationEngine(DrugControllerMixin):
         upper_ph = (
             self.extracorporeal.state.upper_body_ph_37
             if self.extracorporeal.is_arterial_support
-            else self.resp.state.ph_37
+            else self.resp.upper_arterial_gases[3]
         )
         cor_ph = (
             self.extracorporeal.state.coronary_ph_37
@@ -906,6 +906,8 @@ class SimulationEngine(DrugControllerMixin):
             return
 
         spec = resolve_bolus_drug(drug_name)
+        if not spec.allow_bolus:
+            raise ValueError(f"{spec.generic_name} has no bolus control")
         amount = bounded_number(
             f"{spec.key} bolus amount", amount, 0.0, 10.0 * spec.max_bolus, unit=spec.bolus_unit,
         )
@@ -1396,26 +1398,6 @@ class SimulationEngine(DrugControllerMixin):
         else:
             et_scale = self._paused_et_scale(sealed, sampling_ok)
             state.etco2 = float(resp_state.etco2 * et_scale)
-            if (
-                not self.running
-                and sealed
-                and sampling_ok
-                and state.etco2 > 0.0
-                and not self.etco2_readout.valid
-                and (
-                    projection_core.assisted_positive_pressure(self)
-                    or (resp_state.rr > 0.0 and resp_state.vt > 0.0)
-                )
-            ):
-                et_gases = (
-                    float(resp_state.eto2 * et_scale),
-                    float(state.et_sevo),
-                    float(state.et_n2o),
-                    float(state.et_mac),
-                )
-                self.etco2_readout.seed(state.etco2, et_gases=et_gases)
-                state.display_etco2 = float(state.etco2)
-                state.etco2_signal_valid = True
             if saved_et_gases is not None:
                 state.et_o2, state.et_sevo, state.et_n2o, state.et_mac = saved_et_gases
             elif sampling_ok and self.etco2_readout.gas_valid:
@@ -2274,6 +2256,9 @@ class SimulationEngine(DrugControllerMixin):
         elif was_esophageal:
             self.actions.record(self.state.time, ACTION_EVENT_STOP, label="esophageal_intubation")
             self._reset_esophageal_monitors(entering=False)
+        else:
+            # Replacing or placing a tracheal tube invalidates prior capnography until real breaths occur.
+            self._reset_airway_capno()
         self.set_airway_mode("ETT")
         if self.bag_mask_active:
             self.set_bag_mask_ventilation(False)
@@ -2283,10 +2268,19 @@ class SimulationEngine(DrugControllerMixin):
             return ActionFeedback("intubation_note", result.message, blocked=False)
         return None
 
-    def _reset_esophageal_monitors(self, *, entering: bool = False) -> None:
-        """Clear latched capnography and ventilator breath phase on esophageal transitions."""
+    def _reset_airway_capno(self) -> None:
+        """Invalidate latched capnography and end-tidal gas readouts on airway replacement."""
         self.capno.reset()
         self.etco2_readout.reset()
+        self._light_capno_breath = self.vent.breath_count
+        self.state.capno_co2 = 0.0
+        self.state.display_etco2 = 0.0
+        self.state.etco2_signal_valid = False
+        self.state.et_o2 = self.state.et_sevo = self.state.et_n2o = self.state.et_mac = 0.0
+
+    def _reset_esophageal_monitors(self, *, entering: bool = False) -> None:
+        """Clear latched capnography and ventilator breath phase on esophageal transitions."""
+        self._reset_airway_capno()
         esoph_mech = self.airway_crisis.esophageal_mech
         esoph_mech.volume = 0.0
         esoph_mech.peep = 0.0
@@ -2295,11 +2289,7 @@ class SimulationEngine(DrugControllerMixin):
             self.vent._switch(None, esoph_mech)
         else:
             self.vent._switch(None, self.resp_mech)
-        self.state.capno_co2 = 0.0
-        self.state.display_etco2 = 0.0
-        self.state.etco2_signal_valid = False
         self.state.vt = 0.0
-        self.state.et_o2 = self.state.et_sevo = self.state.et_n2o = self.state.et_mac = 0.0
 
     def attempt_sga(self) -> ActionFeedback | None:
         """Attempt learner placement of a 2nd-generation supraglottic airway."""
@@ -2484,6 +2474,12 @@ class SimulationEngine(DrugControllerMixin):
             self.state.laryngospasm = 0.0
         if self.state.airway_mode == AirwayType.NONE and self.bag_mask_active:
             self.set_bag_mask_ventilation(False)
+        if (
+            getattr(self, "_initialized", True)
+            and self.state.airway_mode != previous_mode
+            and self.state.airway_mode != AirwayType.NONE
+        ):
+            self._reset_airway_capno()
         self._interrupt_disconnected_capno()
         self._sync_paused_respiratory_projection()
 
@@ -2573,7 +2569,7 @@ class SimulationEngine(DrugControllerMixin):
         hemo_pao2 = (
             self.extracorporeal.state.upper_body_pao2
             if self.extracorporeal.is_arterial_support
-            else self.resp.state.p_arterial_o2
+            else self.resp.upper_arterial_gases[1]
         )
         total_peep = self._total_peep_for_hemo()
         pit_val = (
@@ -2676,6 +2672,17 @@ class SimulationEngine(DrugControllerMixin):
         self._evaluate_cpb_reperfusion_rhythm(last_proto, had_breakthrough)
         self._pre_clamp_rhythm = None
 
+    def _sync_isolated_cpb_blood(self, flow_override: float | None = None) -> None:
+        """Park or unpark isolated CPB circuit red cells/plasma when flow and venous clamp isolate the circuit."""
+        iso_vol = projection_core.isolated_cpb_volume_ml(self, flow_override)
+        if iso_vol > 1e-6:
+            if not self.hemo.cpb_blood_isolated:
+                self.hemo.park_isolated_cpb_blood(iso_vol)
+                self._sync_acid_base_from_fluids()
+        elif self.hemo.cpb_blood_isolated:
+            self.hemo.unpark_isolated_cpb_blood()
+            self._sync_acid_base_from_fluids()
+
     def _sync_extracorporeal_state(
         self,
         *,
@@ -2689,6 +2696,7 @@ class SimulationEngine(DrugControllerMixin):
         if ecmo.is_cpb and self._pending_cpb_reservoir_fluids and not projection_core.is_cpb_isolated(self):
             self._flush_pending_cpb_reservoir_fluids()
             self.hemo.extracorporeal_volume_ml = ecmo.total_circuit_mixing_volume_ml
+        self._sync_isolated_cpb_blood()
         if (
             self._pending_cpb_reperfusion is not None
             and ecmo.is_cpb
@@ -2776,10 +2784,21 @@ class SimulationEngine(DrugControllerMixin):
         """Seed pre/post/regional extracorporeal gases from current patient gases before stepping."""
         st = self.extracorporeal.state
         r = self.resp.state
-        st.upper_body_sao2 = st.lower_body_sao2 = st.coronary_sao2 = float(r.sao2)
-        st.upper_body_pao2 = st.lower_body_pao2 = float(r.p_arterial_o2)
-        st.upper_body_paco2_37 = st.lower_body_paco2_37 = st.coronary_paco2_37 = float(r.pa_co2_37)
-        st.upper_body_ph_37 = st.lower_body_ph_37 = st.coronary_ph_37 = float(r.ph_37)
+        if self.resp.has_regional_arterial_pools:
+            st.upper_body_sao2, st.upper_body_pao2, st.upper_body_paco2_37, st.upper_body_ph_37 = (
+                self.resp.upper_arterial_gases
+            )
+            st.lower_body_sao2, st.lower_body_pao2, st.lower_body_paco2_37, st.lower_body_ph_37 = (
+                self.resp.lower_arterial_gases
+            )
+            st.coronary_sao2, _, st.coronary_paco2_37, st.coronary_ph_37 = (
+                self.resp.coronary_arterial_gases
+            )
+        else:
+            st.upper_body_sao2 = st.lower_body_sao2 = st.coronary_sao2 = float(r.sao2)
+            st.upper_body_pao2 = st.lower_body_pao2 = float(r.p_arterial_o2)
+            st.upper_body_paco2_37 = st.lower_body_paco2_37 = st.coronary_paco2_37 = float(r.pa_co2_37)
+            st.upper_body_ph_37 = st.lower_body_ph_37 = st.coronary_ph_37 = float(r.ph_37)
         st.pre_oxy_po2 = float(self.resp._blood_po2[2])
         st.pre_oxy_so2 = float(
             self.resp._blood_saturations[2] * 100.0 * (1.0 - self.methemoglobin.methb_fraction)
@@ -3156,10 +3175,16 @@ class SimulationEngine(DrugControllerMixin):
             self.hemo.extracorporeal_volume_ml = self.extracorporeal.total_circuit_mixing_volume_ml
         else:
             self._pending_cpb_reservoir_fluids.clear()
+        was_cpb_arrested = self.extracorporeal.is_cpb and (
+            self.extracorporeal.state.cardioplegia_arrest
+            or self.extracorporeal.cardioplegia.protection >= 0.25
+            or self._pending_cpb_reperfusion is not None
+        )
         self._pending_cpb_reperfusion = None
         self._pre_clamp_rhythm = None
         prev_ec_vol = max(0.0, float(self.hemo.extracorporeal_volume_ml))
         was_pk_parked = self._cpb_pk_parked
+        was_hemo_isolated = self.hemo.cpb_blood_isolated
         if reinfuse:
             discard_ml = 0.0
         elif reinfuse_reservoir and self.extracorporeal.is_cpb:
@@ -3184,12 +3209,17 @@ class SimulationEngine(DrugControllerMixin):
                 for idx in list(self._cpb_pk_parked_mass):
                     self._cpb_pk_parked_mass[idx] *= keep_frac
         self.extracorporeal.stop()
+        if was_cpb_arrested:
+            self.hemo.rhythm_type = RhythmType.ASYSTOLE
+            self.arrhythmias.reset()
+            self.defibrillator.waiting_for_r = False
+            self.hemo.invalidate_state_cache()
+            self.state.rhythm_type = RhythmType.ASYSTOLE
         self.hemo.extracorporeal_volume_ml = 0.0
         self.hemo._cpb_reservoir_ml = 0.0
-        self.resp._va_regional_pools = None
+        # Preserve regional arterial gas and volatile pools across stop/restart so
+        # differential hypoxemia and anesthetic gradients wash out only via actual blood flow.
         for v_pk in (self.pk_sevo, self.pk_n2o):
-            v_pk.state.p_art_upper = v_pk.state.p_art
-            v_pk.state.p_art_lower = v_pk.state.p_art
             v_pk._last_p_pa = None
             v_pk.last_exhaust_fraction = 0.0
         if discard_ml > 0.0:
@@ -3199,7 +3229,14 @@ class SimulationEngine(DrugControllerMixin):
             before_pv = self.hemo.fluids.plasma_l * 1000.0
             before_bv = self.hemo.blood_volume
             before_out = self.hemo.total_blood_out_ml
-            self.hemo.add_volume(-discard_ml, suppress_tde=True)
+            if was_hemo_isolated:
+                discarded_iso = self.hemo.discard_isolated_cpb_blood(discard_ml)
+                rem_discard = max(0.0, discard_ml - discarded_iso)
+                self.hemo.unpark_isolated_cpb_blood()
+                if rem_discard > 1e-6:
+                    self.hemo.add_volume(-rem_discard, suppress_tde=True)
+            else:
+                self.hemo.add_volume(-discard_ml, suppress_tde=True)
             actual_discard_ml = max(0.0, self.hemo.total_blood_out_ml - before_out)
             if was_pk_parked and actual_discard_ml > 0.0:
                 # Parked circuit drug mass was already removed from patient C1 at clamp time;
@@ -3220,7 +3257,9 @@ class SimulationEngine(DrugControllerMixin):
             )
             self._sync_acid_base_from_fluids()
             self.hemo.sync_electrolyte_effects(self.resp.state.ph_37)
-        elif self.resp._parked_circuit_vol_l > 0.0:
+        elif self.resp._parked_circuit_vol_l > 0.0 or was_hemo_isolated:
+            if was_hemo_isolated:
+                self.hemo.unpark_isolated_cpb_blood()
             self._sync_acid_base_from_fluids()
             self.hemo.sync_electrolyte_effects(self.resp.state.ph_37)
         self.coagulation.record_circuit_reinfusion()
@@ -3523,7 +3562,7 @@ class SimulationEngine(DrugControllerMixin):
         upper_ph = (
             self.extracorporeal.state.upper_body_ph_37
             if self.extracorporeal.is_arterial_support
-            else self.resp.state.ph_37
+            else self.resp.upper_arterial_gases[3]
         )
         self.state.ionized_calcium = float(fluids.arterial_ionized_calcium(upper_ph))
         self.state.magnesium = float(fluids.arterial_magnesium)
@@ -3973,28 +4012,39 @@ class SimulationEngine(DrugControllerMixin):
 
         invivo_po2_override = float(self.resp.state.p_arterial_o2)
         invivo_sat_override = float(self.resp.state.sao2)
-        if ecmo.is_active:
-            peripheral_va = ecmo.is_arterial_support and st.cannulation is CannulationType.PERIPHERAL_FEM
+        has_regional = self.resp.has_regional_arterial_pools
+        if ecmo.is_active or has_regional:
+            peripheral_va = ecmo.is_active and ecmo.is_arterial_support and st.cannulation is CannulationType.PERIPHERAL_FEM
             last_pass = ecmo._last_pass
             site_values: tuple[float, float, float, float, float] | None = None
-            if site_norm in ("arterial", "right_radial") and peripheral_va:
+            if site_norm in ("arterial", "right_radial") and (peripheral_va or has_regional):
+                if ecmo.is_active and ecmo.is_arterial_support:
+                    up_sao2, up_pao2, up_paco2, up_ph = (
+                        st.upper_body_sao2, st.upper_body_pao2,
+                        st.upper_body_paco2_37, st.upper_body_ph_37,
+                    )
+                else:
+                    up_sao2, up_pao2, up_paco2, up_ph = self.resp.upper_arterial_gases
+                site_values = (up_ph, up_paco2, up_pao2, up_sao2, abg_fio2)
+            elif site_norm == "femoral" and (peripheral_va or has_regional):
+                if ecmo.is_active and ecmo.is_arterial_support:
+                    lo_sao2, lo_pao2, lo_paco2, lo_ph = (
+                        st.lower_body_sao2, st.lower_body_pao2,
+                        st.lower_body_paco2_37, st.lower_body_ph_37,
+                    )
+                else:
+                    lo_sao2, lo_pao2, lo_paco2, lo_ph = self.resp.lower_arterial_gases
                 site_values = (
-                    st.upper_body_ph_37, st.upper_body_paco2_37,
-                    st.upper_body_pao2, st.upper_body_sao2, abg_fio2,
+                    lo_ph, lo_paco2, lo_pao2, lo_sao2,
+                    eff_sweep_fio2 if (ecmo.is_active and st.blood_flow_l_min > 1e-4) else float(state.fio2),
                 )
-            elif site_norm == "femoral" and peripheral_va:
-                site_values = (
-                    st.lower_body_ph_37, st.lower_body_paco2_37,
-                    st.lower_body_pao2, st.lower_body_sao2,
-                    eff_sweep_fio2 if st.blood_flow_l_min > 1e-4 else float(state.fio2),
-                )
-            elif site_norm == "pre_oxy":
+            elif ecmo.is_active and site_norm == "pre_oxy":
                 site_values = (
                     last_pass.pre_ph_37 if last_pass is not None else self.resp._blood_ph[2],
                     last_pass.pre_pco2_37 if last_pass is not None else self.resp._blood_pressures[2],
                     st.pre_oxy_po2, st.pre_oxy_so2, eff_sweep_fio2,
                 )
-            elif site_norm == "post_oxy":
+            elif ecmo.is_active and site_norm == "post_oxy":
                 seeded_post = (
                     abs(st.post_oxy_po2 - st.pre_oxy_po2) > 1e-6
                     or abs(st.post_oxy_so2 - st.pre_oxy_so2) > 1e-6

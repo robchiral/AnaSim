@@ -11,18 +11,21 @@ from anasim.core.projection import (
 from anasim.core.state import AirwayType
 
 from .base import (
+    PUMA_MIN_BREATHS,
+    PUMA_MIN_CO2_MMHG,
     CaseEvent,
     CaseOutcome,
     Scenario,
     ScenarioStep,
-    format_unmet_int,
     infusion_running,
     is_circulating,
     monitor_value,
+    neuromuscular_response,
     preroll_scenario,
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
+    require_sustained_capnography,
 )
 
 
@@ -50,10 +53,9 @@ def _setup_failed_laryngoscopy(engine) -> None:
 
 
 def _sugammadex_wakeup_met(engine) -> bool:
-    """Valid ASA 2022 alternative: stop hypnotics, reverse with sugammadex, and confirm awake spontaneous breathing."""
+    """Valid ASA 2022 alternative: stop hypnotics, reverse block, and confirm awake spontaneous breathing."""
     s = engine.state
     resp = engine.resp.state
-    sug_given = sum(r.amount for r in engine.actions.since_case(ACTION_DRUG_BOLUS, labels=("sugammadex",)))
     anesthetics_stopped = (
         not infusion_running(engine, "propofol")
         and not infusion_running(engine, "remi")
@@ -71,30 +73,27 @@ def _sugammadex_wakeup_met(engine) -> bool:
         and math.isfinite(resp.vt)
         and resp.vt >= min_vt_ml
     )
+    _, nm_response = neuromuscular_response(engine)
     return (
-        sug_given >= 10.0 * engine.patient.weight
-        and anesthetics_stopped
+        anesthetics_stopped
         and awake
         and breathing
+        and nm_response >= 90.0
         and s.tof >= 90.0
         and s.twitch >= 90.0
         and s.sao2 >= 92.0
     )
 
 
-def _secured_with_capno(engine, min_etco2: float = 20.0) -> tuple[bool, str]:
+def _secured_with_capno(
+    engine, min_etco2: float = 20.0, *, min_breaths: int = PUMA_MIN_BREATHS,
+) -> tuple[bool, str]:
     s = engine.state
     if s.airway_mode not in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA) or s.esophageal_intubation:
         return False, "Secure the trachea or SGA"
     if not assisted_positive_pressure(engine):
         return False, "Start ventilator or bag ventilation"
-    if not s.etco2_signal_valid:
-        return False, "Awaiting exhaled CO₂"
-    etco2 = monitor_value(engine, "etco2")
-    if not math.isfinite(etco2) or etco2 < min_etco2:
-        shown = format_unmet_int(etco2, low=min_etco2)
-        return False, f"EtCO₂: {shown}/{min_etco2:.0f}+ mmHg"
-    return True, ""
+    return require_sustained_capnography(min_etco2, min_breaths=min_breaths)(engine)
 
 
 def _failed_dl_airway_secured(engine) -> bool:
@@ -220,9 +219,11 @@ def create_failed_laryngoscopy() -> Scenario:
                     "Change technique early (limit attempts to ≤ 3): choose <b>VL + bougie</b>, "
                     "<b>Video laryngoscopy (VL)</b>, or <b>Flexible bronchoscopy</b> in Airway tools "
                     "and select <b>Tracheal tube</b>, or place a rescue <b>SGA</b>.<br><br>"
-                    "<i>If elective and mask ventilation is stable, stopping <b>propofol</b> and giving "
-                    "<b>sugammadex 16 mg/kg</b> to wake the patient is also valid. Repeated attempts cause "
-                    "airway edema and can precipitate CICO.</i>"
+                    "<i>If elective and mask ventilation is stable, stopping <b>propofol</b> and reversing "
+                    "rocuronium with <b>sugammadex</b> (dosed by block depth: <b>4 mg/kg</b> for deep block "
+                    "with 1-2 PTC, <b>2 mg/kg</b> once TOF ≥ 2; <b>16 mg/kg</b> is labeled for immediate "
+                    "reversal ~3 min after 1.2 mg/kg rocuronium) to wake the patient is also valid. "
+                    "Repeated attempts cause airway edema and can precipitate CICO.</i>"
                 ),
                 check_requirements=_check_alternate_device,
                 target_tab="Machine",
@@ -267,7 +268,7 @@ def create_failed_laryngoscopy() -> Scenario:
                 id="airway_secured",
                 label="Secured airway or reversed block with sustained ventilation",
                 check=_failed_dl_airway_secured,
-                review="Escalate to VL + bougie, flexible bronchoscopy, SGA rescue, eFONA, or high-dose sugammadex wake-up.",
+                review="Escalate to VL + bougie, flexible bronchoscopy, SGA rescue, eFONA, or sugammadex reversal and wake-up.",
             ),
             CaseOutcome(
                 id="oxygenation",
@@ -441,6 +442,8 @@ def create_esophageal_intubation() -> Scenario:
                 label="Restored oxygenation and circulation (SpO₂ ≥ 94%, MAP ≥ 60)",
                 check=lambda e: (
                     not e.airway_crisis.esophageal_intubation
+                    and e.state.etco2_signal_valid
+                    and e.etco2_readout.consecutive_breaths_above(PUMA_MIN_CO2_MMHG) >= 1
                     and is_circulating(e)
                     and e.state.sao2 >= 94.0
                     and e.state.map >= 60.0

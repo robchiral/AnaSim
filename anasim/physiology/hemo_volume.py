@@ -48,13 +48,19 @@ def add_volume(
         available = max(0.0, model.blood_volume - min_bv)
         actual_loss = min(loss_ml, available)
         if actual_loss > 0:
-            model.fluids.bleed(actual_loss, model.red_cell_volume_ml / model.blood_volume)
-            model.crystalloid.central_ml *= 1.0 - actual_loss / model.blood_volume
-            model.red_cell_volume_ml *= 1.0 - actual_loss / model.blood_volume
+            iso_vol = model._isolated_cpb_vol_ml
+            iso_rbc = model._isolated_cpb_rbc_ml
+            iso_hb = model._isolated_cpb_hb_g
+            active_bv = max(1e-6, model.blood_volume - iso_vol)
+            active_rbc = max(0.0, model.red_cell_volume_ml - iso_rbc)
+            loss_frac = min(1.0, actual_loss / active_bv)
+            model.fluids.bleed(actual_loss, active_rbc / active_bv)
+            model.crystalloid.central_ml *= (1.0 - loss_frac)
+            model.red_cell_volume_ml = iso_rbc + active_rbc * (1.0 - loss_frac)
             model.blood_volume -= actual_loss
             model.total_blood_out_ml += actual_loss
             hb_loss = model.hb_conc * actual_loss / 100.0
-            model.hb_mass = max(0.0, model.hb_mass - hb_loss)
+            model.hb_mass = max(iso_hb, model.hb_mass - hb_loss)
             if not suppress_tde:
                 model.tde_sv = max(0.0, model.tde_sv - actual_loss * gain)
     else:
@@ -148,7 +154,10 @@ def step_intravascular_volume(
     renal_factor = model.renal_perfusion * model.patient.renal_clearance_factor
     # Keep plasma losses within the hematocrit represented by the chemistry model.
     ext_vol = max(0.0, model.extracorporeal_volume_ml)
-    minimum_blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, model.red_cell_volume_ml / MAX_HEMATOCRIT)
+    iso_vol = model._isolated_cpb_vol_ml
+    iso_rbc = model._isolated_cpb_rbc_ml
+    active_rbc = max(0.0, model.red_cell_volume_ml - iso_rbc)
+    minimum_blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, iso_vol + active_rbc / MAX_HEMATOCRIT)
     cryst_elim_scale = (
         model.patient.renal_clearance_factor
         * cfg.crystalloid_renal_scale
@@ -195,7 +204,7 @@ def step_intravascular_volume(
     blood_volume = model.blood_volume - urine_out_ml
     if urine_out_ml > 0:
         model.fluids.lose_urine(urine_out_ml)
-        plasma_volume = model.blood_volume - model.red_cell_volume_ml
+        plasma_volume = max(1e-6, (model.blood_volume - iso_vol) - active_rbc)
         model.crystalloid.central_ml *= max(0.0, 1.0 - urine_out_ml / plasma_volume)
         model.total_urine_out_ml += urine_out_ml
     if leak_rate_per_s > 0.0 and circulation > 0.0:
@@ -206,7 +215,8 @@ def step_intravascular_volume(
         actual_leak = min(leak_ml, available)
         if actual_leak > 0:
             model.fluids.shift_water(-actual_leak, protein_fraction=1.0)
-            model.crystalloid.central_ml *= max(0.0, 1.0 - actual_leak / (blood_volume - model.red_cell_volume_ml))
+            active_plasma = max(1e-6, (blood_volume - iso_vol) - active_rbc)
+            model.crystalloid.central_ml *= max(0.0, 1.0 - actual_leak / active_plasma)
             blood_volume -= actual_leak
             model.total_third_space_ml += actual_leak
             model._protein_third_space_ml += actual_leak
@@ -255,7 +265,7 @@ def step_intravascular_volume(
     # and inflammatory states (sepsis/anaphylaxis) increase alveolar-capillary permeability.
     eff_lap = model._effective_lap_tm()
     plasma_alb_g_l = (
-        model.fluids.plasma_albumin_g / model.fluids.plasma_l if model.fluids.plasma_l > 0.0 else 42.0
+        model.fluids.plasma_albumin_g_l if model.fluids.active_plasma_l > 0.0 else 42.0
     )
     oncotic_drop = min(8.0, 0.28 * max(0.0, 34.0 - plasma_alb_g_l)) if plasma_alb_g_l < 34.0 else 0.0
     inflam = max(sepsis_sev, 0.7 * anaph_sev)
@@ -289,7 +299,8 @@ def step_intravascular_volume(
         model.lung_water_ml += filtration_ml - lung_clearance_ml
         model.fluids.shift_water(lung_clearance_ml - filtration_ml)
         if filtration_ml > 0.0:
-            model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / (blood_volume - model.red_cell_volume_ml))
+            active_plasma = max(1e-6, (blood_volume - iso_vol) - active_rbc)
+            model.crystalloid.central_ml *= max(0.0, 1.0 - filtration_ml / active_plasma)
         blood_volume += lung_clearance_ml - filtration_ml
     model.blood_volume = max(BLOOD_VOLUME_MIN, blood_volume)
     model._update_hb_conc(commit_arterial=False)

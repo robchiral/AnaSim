@@ -16,6 +16,7 @@ from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.physiology.blood_chemistry import (
     MOLAR_GAS_VOLUME_STPD_L_MMOL,
     BloodChemistry,
+    Equilibrium,
 )
 from anasim.physiology.blood_gas_math import (
     acid_base_p50,
@@ -116,6 +117,23 @@ def volatile_membrane_conductance(
     sweep = 3.0 if not math.isfinite(sweep_raw) else clamp(sweep_raw, 0.1, 16.0)
     sweep_scale = clamp((sweep / 3.0) ** 0.25, 0.65, 1.40)
     return 0.090 * area * sweep_scale
+
+
+def _solve_oxygenator_blood(
+    chemistry: BloodChemistry,
+    pco2_mmhg: float,
+    saturation: float,
+    buffer_base: float,
+    initial_ph: float,
+) -> Equilibrium:
+    """Solve blood pH at fixed PCO2 and buffer base, clamping to [5.0, 10.0] under extreme alkalosis/acidosis."""
+    try:
+        return chemistry.solve(pco2_mmhg, saturation, buffer_base, initial_ph)
+    except ValueError:
+        hi = chemistry.evaluate(10.0, pco2_mmhg, saturation)
+        if buffer_base >= hi.buffer_base:
+            return hi
+        return chemistry.evaluate(5.0, pco2_mmhg, saturation)
 
 
 class MembraneOxygenator:
@@ -232,7 +250,7 @@ class MembraneOxygenator:
             blood = None
             converged_co2 = False
             for _ in range(24):
-                blood = chemistry.solve(p_curr, sat_out, base_in, ph_curr)
+                blood = _solve_oxygenator_blood(chemistry, p_curr, sat_out, base_in, ph_curr)
                 ph_curr = blood.ph
                 co2_c = blood.total_co2
                 # dC/dP37 at fixed buffer base = co2_capacity (mmol/L/mmHg)
@@ -268,7 +286,7 @@ class MembraneOxygenator:
             pco2_37 = p_curr
             ph_37 = ph_curr
             if not converged_co2 or blood is None:
-                blood = chemistry.solve(pco2_37, sat_out, base_in, ph_37)
+                blood = _solve_oxygenator_blood(chemistry, pco2_37, sat_out, base_in, ph_37)
             co2_out = blood.total_co2
             vco2_stage = qb_eff * (co2_in - co2_out) * _CO2_L_PER_MMOL
 
