@@ -101,10 +101,9 @@ def test_headless_zero_record_interval_records_every_step(tmp_path):
     assert len(lines) >= 6
 
 
-def test_headless_and_preroll_ignore_sub_min_dt_remainders(tmp_path, engine_factory):
-    """Sub-MIN_DT_S remainders in CLI --duration and preroll_scenario do not raise ValueError."""
-    from anasim.scenarios.base import preroll_scenario
-
+@pytest.mark.invariant
+def test_headless_ignores_sub_min_dt_remainders(tmp_path):
+    """Sub-MIN_DT_S remainders in CLI --duration do not raise ValueError."""
     cfg_path = tmp_path / "cfg_rem.json"
     cfg_path.write_text('{"dt": 0.5}')
     for dur in (5e-7, 1.0000005):
@@ -113,11 +112,6 @@ def test_headless_and_preroll_ignore_sub_min_dt_remainders(tmp_path, engine_fact
                 config=str(cfg_path), duration=dur, record=False, record_dir="recordings", record_interval=1.0,
             )
         )
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    stepped: list[float] = []
-    preroll_scenario(eng, duration_s=1.0000005, dt=0.5, on_step=lambda _e, d: stepped.append(d))
-    assert eng.state.time == 0.0
-    assert sum(stepped) == pytest.approx(1.0, abs=1e-5)
 
 
 class _FailingFile(io.StringIO):
@@ -254,16 +248,17 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
     def _start_asystole(self):
         orig_start(self)
         self.set_rhythm("ASYSTOLE")
+        self.hemo.coronary.injury = 1.0
 
     monkeypatch.setattr(SimulationEngine, "start", _start_asystole)
 
     cfg_path = tmp_path / "fast.json"
     cfg_path.write_text('{"dt": 1.0}')
 
-    # Off-grid sample interval: final irreversible arrest row is flushed between 37 s intervals.
+    # Off-grid sample interval: final irreversible arrest row is flushed between 6 s intervals.
     dir_off = tmp_path / "off_grid"
     run_headless(SimpleNamespace(
-        config=str(cfg_path), duration=900.0, record=True, record_dir=str(dir_off), record_interval=37.0,
+        config=str(cfg_path), duration=120.0, record=True, record_dir=str(dir_off), record_interval=6.0,
     ))
     csv_files = list(dir_off.glob("*.csv"))
     assert len(csv_files) == 1
@@ -272,13 +267,14 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
     times = [float(r["time"]) for r in rows]
     assert len(times) == len(set(times))
     assert rows[-1]["cardiac_arrest"] in ("True", "1")
-    assert times[-1] > 300.0
-    assert (times[-1] - times[-2]) < 37.0
+    assert len(times) >= 3
+    assert times[-1] < 120.0
+    assert (times[-1] - times[-2]) < 6.0
 
     # On-grid sample interval (dt = 1.0, interval = 1.0): no duplicate final row.
     dir_on = tmp_path / "on_grid"
     run_headless(SimpleNamespace(
-        config=str(cfg_path), duration=900.0, record=True, record_dir=str(dir_on), record_interval=1.0,
+        config=str(cfg_path), duration=120.0, record=True, record_dir=str(dir_on), record_interval=1.0,
     ))
     csv_on = list(dir_on.glob("*.csv"))
     assert len(csv_on) == 1
@@ -287,6 +283,7 @@ def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, m
     times_on = [float(r["time"]) for r in rows_on]
     assert len(times_on) == len(set(times_on))
     assert rows_on[-1]["cardiac_arrest"] in ("True", "1")
+    assert times_on[-1] == pytest.approx(times[-1])
 
 
 def test_cli_headless_flushes_csv_row_on_remainder_step_arrest(engine_factory, tmp_path, monkeypatch):

@@ -55,6 +55,8 @@ class RespiratoryMechanics:
 
     def note_volume(self, volume: float) -> None:
         """Record the lowest lung volume reached during the current expiratory phase."""
+        if not math.isfinite(volume):
+            return
         self._exp_trough_vol = volume if self._exp_trough_vol is None else min(self._exp_trough_vol, volume)
 
     def _transmitted_peep(self, peep: float) -> float:
@@ -69,7 +71,7 @@ class RespiratoryMechanics:
         relief threshold (ISO 80601-2-13) so empty-bellows zero-FGF absorption
         cannot build unphysical deep vacuum.
         """
-        if volume_l <= 0.0:
+        if not math.isfinite(volume_l) or volume_l <= 0.0:
             return 0.0
         min_vol = -(self.peep + 8.0) * self.compliance
         applied = min(volume_l, max(0.0, self.volume - min_vol))
@@ -93,8 +95,11 @@ class RespiratoryMechanics:
     def update_aeration(self, dt: float, pressure_area: float, peep: float, *, cpr_active: bool = False) -> float:
         """Return the coordinate shift after updating the static curve, conserving gas volume."""
         aeration = self.aeration
-        if aeration is None:
-            return 0.0
+        if aeration is None or dt < 0.0 or not math.isfinite(dt + peep):
+            if aeration is None or not math.isfinite(dt) or dt < 0.0 or not math.isfinite(peep):
+                return 0.0
+        peep = 0.0 if peep < 0.0 else float(peep)
+        pressure_area = float(pressure_area) if math.isfinite(pressure_area) else 0.0
         absorbed = self._clamp_absorption()
         absolute = self._absolute_volume(peep)
         if not cpr_active:
@@ -118,8 +123,9 @@ class RespiratoryMechanics:
         return shift
 
     def note_end_expiration(self, peep: float, *, settled: bool = False, cpr_active: bool = False) -> None:
-        if self.aeration is None:
+        if self.aeration is None or not math.isfinite(peep):
             return
+        peep = max(0.0, float(peep))
         absorbed = self._clamp_absorption()
         static_frc = self.aeration.reference_volume + self.volume_offset + self.compliance * peep + absorbed
         # Anchor end-expiratory FRC to the expiratory trough rather than the
@@ -254,22 +260,31 @@ class RespiratoryMechanics:
         reduces the transpulmonary pressure margin so passive ZEEP tidal
         expiration becomes flow-limited.
         """
+        aeration = self.aeration
         inflation = self.volume + self.compliance * self.peep
-        if self.aeration is not None:
-            inflation += self.volume_offset + self.aeration.reference_volume - self.aeration.relaxed_volume
-        scale = 10.0 * self.reference_compliance
-        exp_base_r = max(self.reference_resistance, self.resistance - 0.85 * self.collapse_resistance)
-        resistance = (exp_base_r + extra_resistance
-                      + 2.0 * (self.bronch_resistance + self.chronic_resistance)
-                      / (1.0 + max(0.0, inflation) / scale) ** 2)
-        ceiling_resistance = resistance * (1.0 + 0.75 * self.expiratory_obstruction ** 2)
-        recoil = (self.elastic_pressure if static_recoil is None else static_recoil) + self.p2
+        if aeration is not None:
+            inflation += self.volume_offset + aeration.reference_volume - aeration.relaxed_volume
+            scale = 10.0 * aeration.reference_compliance
+        else:
+            scale = 10.0 * self.compliance
+        exp_r_diff = self.resistance - 0.85 * self.collapse_resistance
+        exp_base_r = self.reference_resistance if self.reference_resistance >= exp_r_diff else exp_r_diff
+        denom = 1.0 + (inflation / scale if inflation > 0.0 else 0.0)
+        resistance = (
+            exp_base_r
+            + extra_resistance
+            + 2.0 * (self.bronch_resistance + self.chronic_resistance) / (denom * denom)
+        )
+        obst = self.expiratory_obstruction
+        ceiling_resistance = resistance * (1.0 + 0.75 * obst * obst)
+        recoil = (self.volume / self.compliance if static_recoil is None else static_recoil) + self.p2
         free_flow = (pressure[0] + pmus[0] - cpr_pressure - recoil) / (resistance + series_resistance)
         if free_flow >= 0.0:
             # Effort or chest recoil can draw gas through the open circuit before a trigger.
             return self.resistance + extra_resistance, ceiling_resistance, False
-        ceiling = (self.peep + recoil + self._expiratory_collapse_offset()) / ceiling_resistance
-        limited = ceiling > 0.0 and free_flow < -ceiling
+        collapse_offset = 5.0 * (1.0 - 0.8 * obst)
+        raw_ceiling = (self.peep + recoil + collapse_offset) / ceiling_resistance
+        limited = free_flow < -(raw_ceiling if raw_ceiling > 0.0 else 0.0)
         return resistance, ceiling_resistance, limited
 
 
@@ -448,7 +463,6 @@ class PressureSegment:
         "az1",
         "d0",
         "d1",
-        "elastance",
         "gaz1",
         "gy1",
         "gy2",
@@ -635,11 +649,23 @@ class ExpiratorySegment(PressureSegment):
     ):
         resistance, ceiling_resistance, limited = parameters
         if limited:
-            super().__init__(
-                lung, (-lung.peep - lung._expiratory_collapse_offset(), 0.0), (0.0, 0.0),
-                ceiling_resistance - lung.resistance,
-                elastance=elastance, recoil_offset=recoil_offset,
-            )
+            e = (1.0 / lung.compliance) if elastance is None else elastance
+            recoil_now = recoil_offset + e * lung.volume + lung.p2
+            collapse_p = -lung.peep - lung._expiratory_collapse_offset()
+            if recoil_now <= collapse_p:
+                # Zero-ceiling airway collapse prevents viscoelastic p2 relaxation from
+                # drawing positive inspiratory flow through a collapsed segment.
+                super().__init__(
+                    lung, (recoil_now, 0.0), (0.0, 0.0),
+                    0.0,
+                    elastance=elastance, airway_resistance=1e6, recoil_offset=recoil_offset,
+                )
+            else:
+                super().__init__(
+                    lung, (collapse_p, 0.0), (0.0, 0.0),
+                    ceiling_resistance - lung.resistance,
+                    elastance=elastance, recoil_offset=recoil_offset,
+                )
         else:
             super().__init__(
                 lung, pressure, pmus, series_resistance,
@@ -856,9 +882,30 @@ class PatientEffort:
         self.ti = min(load_ti_frac * self.period, load_ti_max) * math.sqrt(unloading)
         self.release = self.RELEASE_FRACTION * self.ti
         n = self.PROFILE_POINTS
-        rising = [self._sine_flow_pressure(lung, series_resistance, self.ti * i / n) for i in range(n + 1)]
+        ti = self.ti
+        w_sine = math.pi / ti
+        elastance = 1.0 / lung.compliance
+        rate = 1.0 / lung.viscoelastic_tau
+        gain = lung.viscoelastic_ratio * elastance * 0.5 * w_sine / (rate * rate + w_sine * w_sine)
+        r_tot = self._effective_effort_resistance(lung) + series_resistance
+        sin_fn = math.sin
+        cos_fn = math.cos
+        exp_fn = math.exp
+        rising = []
+        knots_list = []
+        for i in range(n + 1):
+            t_i = ti * i / n
+            wt = w_sine * t_i
+            sin_wt = sin_fn(wt)
+            cos_wt = cos_fn(wt)
+            flow = 0.5 * w_sine * sin_wt
+            volume = 0.5 * (1.0 - cos_wt)
+            p2 = gain * (rate * sin_wt - w_sine * cos_wt + w_sine * exp_fn(-rate * t_i))
+            rising.append(r_tot * flow + elastance * volume + p2)
+            if i > 0:
+                knots_list.append(t_i)
         peak = max(rising)
-        self._knots = tuple(self.ti * i / n for i in range(1, n + 1))
+        self._knots = tuple(knots_list)
         self._values = tuple(value / peak for value in rising)
         # Relaxation continues the final slope, so flow reverses smoothly.
         self._release_slope = max(-3.0, n * self.RELEASE_FRACTION * (rising[-1] - rising[-2]) / rising[-1])
@@ -925,18 +972,75 @@ class PatientEffort:
 
     def _unit_volume(self, lung: RespiratoryMechanics, series_resistance: float) -> float:
         """Peak volume from rest for a unit amplitude, breathing at the baseline pressure."""
-        scratch = RespiratoryMechanics(lung.compliance, self._effective_effort_resistance(lung))
-        scratch.viscoelastic_ratio, scratch.viscoelastic_tau = lung.viscoelastic_ratio, lung.viscoelastic_tau
+        r_aw = self._effective_effort_resistance(lung)
+        e = 1.0 / lung.compliance
+        tau = lung.viscoelastic_tau
+        e2 = lung.viscoelastic_ratio * e
+        rt = r_aw + series_resistance
+        a11, a12 = -e / rt, -1.0 / rt
+        a21, a22 = -e2 * e / rt, -e2 / rt - 1.0 / tau
+        s = 0.5 * (a11 + a22)
+        determinant = e / (rt * tau)
+        w = math.sqrt(max(0.0, s * s - determinant))
+        spw = s + w
+        smw = s - w
+        half_inv_w = 0.5 / w if w > 0.0 else 0.0
+        ee = e * e
+        rt_e2_tau = rt + e2 * tau
+        e2_tau = e2 * tau
+        exp_fn = math.exp
+        knots = self._knots
+        values = self._values
+        v = 0.0
+        p2 = 0.0
         start = 0.0
-        for end in self._knots:
+        cg_cache: dict[float, tuple[float, float]] = {}
+        for idx, end in enumerate(knots):
             duration = end - start
-            pmus = self._unit_drive(start)
-            segment = scratch.pressure_segment((0.0, 0.0), pmus, series_resistance)
-            if segment.flow(0.0) > 0.0 >= segment.flow(duration):
-                return segment.volume(find_root(segment.flow, 0.0, duration))
-            segment.commit(duration)
+            if end != math.inf and duration > 1e-12:
+                d0 = values[idx]
+                d1 = (values[idx + 1] - d0) / duration
+            else:
+                d0, d1 = self._unit_drive(start)
+            slope = d1 / e
+            pv = d0 / e - rt_e2_tau * d1 / ee
+            pp = e2_tau * d1 / e
+            y1 = v - pv
+            y2 = p2 - pp
+            z1 = a11 * y1 + a12 * y2
+            z2 = a21 * y1 + a22 * y2
+            az1 = a11 * z1 + a12 * z2
+            gy1 = z1 - s * y1
+            gy2 = z2 - s * y2
+            gz1 = az1 - s * z1
+            flow0 = z1 + slope
+            cg = cg_cache.get(duration)
+            if cg is None:
+                wt = w * duration
+                if wt < 1e-4:
+                    decay = exp_fn(s * duration)
+                    wt2 = wt * wt
+                    c = decay * (1.0 + 0.5 * wt2)
+                    g = decay * duration * (1.0 + wt2 / 6.0)
+                else:
+                    fast = exp_fn(spw * duration)
+                    slow = exp_fn(smw * duration)
+                    c = 0.5 * (fast + slow)
+                    g = (fast - slow) * half_inv_w
+                cg_cache[duration] = (c, g)
+            else:
+                c, g = cg
+            flow_end = c * z1 + g * gz1 + slope
+            if flow0 > 0.0 >= flow_end:
+                scratch = RespiratoryMechanics(lung.compliance, r_aw)
+                scratch.viscoelastic_ratio, scratch.viscoelastic_tau = lung.viscoelastic_ratio, tau
+                scratch.volume, scratch.p2 = v, p2
+                segment = scratch.pressure_segment((0.0, 0.0), (d0, d1), series_resistance)
+                return segment.volume(find_root(segment.flow, 0.0, duration, flow0, flow_end))
+            v = c * y1 + g * gy1 + pv + slope * duration
+            p2 = c * y2 + g * gy2 + pp
             start = end
-        return scratch.volume
+        return v
 
 
 def find_root(f, a: float, b: float, fa: float | None = None, fb: float | None = None) -> float:

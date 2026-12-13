@@ -13,6 +13,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.linalg import expm
 
+from anasim.core import runtime as runtime_core
 from anasim.core.engine import SimulationEngine
 from anasim.core.enums import RhythmType
 from anasim.core.state import SimulationConfig
@@ -204,6 +205,12 @@ def sjoen_delivery(arm: SjoenArm, switch_s: float, dt: float) -> np.ndarray:
     return np.array(rates)
 
 
+def _step_physiology(engine: SimulationEngine, dt: float) -> None:
+    """Advance engine physiology by dt without 100 Hz monitor waveform rendering."""
+    runtime_core.step_simulation(engine, dt, update_monitors=False)
+    engine.state.time = round(engine.state.time + dt, 9)
+
+
 def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
     """Relative changes from the 55-5 s pre-bolus mean to the 0-300 s minimum (10-s means).
 
@@ -212,9 +219,16 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
     gives way to ventilation 60 s after the bolus. Lithotomy positioning and
     the laryngeal mask are not replayed.
     """
-    switch_s = next(float(s) for s in range(5, 300)
-                    if sjoen_delivery(arm, s, dt)[:, 0].sum() * dt / arm.weight >= arm.propofol_mg_kg)
-    rates = sjoen_delivery(arm, switch_s, dt)
+    low, high = 5, 299
+    while low < high:
+        mid = (low + high) // 2
+        if sjoen_delivery(arm, mid, dt)[:, 0].sum() * dt / arm.weight >= arm.propofol_mg_kg:
+            high = mid
+        else:
+            low = mid + 1
+    rates = sjoen_delivery(arm, float(low), dt)
+    if rates[:, 0].sum() * dt / arm.weight < arm.propofol_mg_kg:
+        raise StopIteration
     engine = SimulationEngine(Patient(age=arm.age, weight=arm.weight, height=arm.height, sex="female",
                                       baseline_map=(130.0 + 2.0 * 75.0) / 3.0, baseline_hr=68.0),
                               SimulationConfig(mode="awake", rng_seed=4))
@@ -228,7 +242,7 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
             engine.set_vent_settings(rr=12, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
         engine.infusion_rates["propofol"], engine.infusion_rates["remi"] = propofol, remifentanil
-        engine.step(dt)
+        _step_physiology(engine, dt)
         state = engine.state
         samples.append((state.sbp, state.hr, state.co, state.svr))
     trace = np.array(samples)
@@ -319,7 +333,7 @@ def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
     engine.set_fgf(6.0, 0.0)
     engine.give_albumin(500.0)
     for _ in range(round(600.0 / dt)):  # Preload completed before induction.
-        engine.step(dt)
+        _step_physiology(engine, dt)
     map_t0, hr_t0 = engine.state.map, engine.state.hr
     if arm.atropine_mg:
         engine.give_drug_bolus("atropine", arm.atropine_mg)
@@ -333,7 +347,7 @@ def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
             engine.set_vent_power(True)
         if time == 240.0:
             engine.start_disturbance("stim_intubation_pulse")
-        engine.step(dt)
+        _step_physiology(engine, dt)
     return engine.state.map - map_t0, engine.state.hr - hr_t0
 
 def replay_sawano(case: SawanoCase, loading_dose_mg_kg: float = 0.0) -> tuple[IndexedReading, ...]:
@@ -381,7 +395,7 @@ def replay_sawano(case: SawanoCase, loading_dose_mg_kg: float = 0.0) -> tuple[In
         if time == 240.0:
             engine.start_disturbance("stim_intubation_pulse")
             engine.set_fgf(3.0, 3.0)
-        engine.step(dt)
+        _step_physiology(engine, dt)
         if time + dt in SAWANO_TIMES[1:]:
             readings.append(reading())
     return tuple(readings)

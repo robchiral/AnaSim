@@ -82,12 +82,12 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
             start=True,
             heart_failure=failure,
         )
-        advance_time(engine, 30)
+        advance_time(engine, 30, monitors=False)
         # Chronic filling pressure alone does not flood the lungs.
         assert engine.state.lung_water == 0
         output[failure] = engine.state.co
         engine.give_drug_bolus("Phenylephrine", 200)
-        advance_time(engine, 60)
+        advance_time(engine, 60, monitors=False)
         pressor_output[failure] = engine.state.co / output[failure]
 
         engine = engine_factory(
@@ -96,7 +96,7 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
             heart_failure=failure,
         )
         engine.give_fluid(1000)
-        advance_time(engine, 300)
+        advance_time(engine, 300, monitors=False)
         pressure[failure], water[failure] = engine.state.lap, engine.state.lung_water
     assert output["hfref"] < output["hfpef"] < output["none"]
     assert pressor_output["hfref"] < pressor_output["hfpef"]
@@ -111,10 +111,10 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
         start=True,
     )
     overload.set_fgf(0.2, 1.8)
-    advance_time(overload, 60.0, dt=1.0)
+    advance_time(overload, 60.0, dt=1.0, monitors=False)
     co_before = overload.state.co
     overload.give_fluid(3000.0)
-    advance_time(overload, 1260.0, dt=2.0)
+    advance_time(overload, 1260.0, dt=2.0, monitors=False)
     assert not overload.state.cardiac_arrest
     assert overload.state.co <= co_before
     assert overload.state.lung_water > 4.0 and overload.state.spo2 < 95.0
@@ -131,7 +131,7 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
         coronary_flow_reserve=1.8,
     )
     cad_hf.give_fluid(750.0)
-    advance_time(cad_hf, 900.0, dt=2.0)
+    advance_time(cad_hf, 900.0, dt=2.0, monitors=False)
     assert not cad_hf.state.cardiac_arrest
     assert cad_hf.state.lung_water < 3.0
 
@@ -168,7 +168,7 @@ def test_copd_has_persistent_obstruction_gas_trapping_and_wasted_ventilation(
     )
     for engine in (normal, copd):
         _ventilate(engine, rr=24)
-        advance_time(engine, 120)
+        advance_time(engine, 120, monitors=False)
         assert engine.state.vt == pytest.approx(500, abs=5)
     assert copd.resp.frc > 1.5 * normal.resp.frc
     assert copd.vent.monitors.auto_peep > normal.vent.monitors.auto_peep + 3
@@ -176,9 +176,9 @@ def test_copd_has_persistent_obstruction_gas_trapping_and_wasted_ventilation(
     assert copd.state.pa_co2 > normal.state.pa_co2 + 2
     # Acute bronchospasm resolves; the chronic obstruction remains.
     copd.set_bronchospasm(0.8)
-    advance_time(copd, 10)
+    advance_time(copd, 10, monitors=False)
     copd.set_bronchospasm(0)
-    advance_time(copd, 30)
+    advance_time(copd, 30, monitors=False)
     assert copd.state.bronchospasm == 0
     assert copd.resp_mech.resistance > 1.5 * normal.resp_mech.resistance
 
@@ -341,41 +341,33 @@ def test_abdominal_surgery_keeps_airway_closure_after_emergence(engine_factory, 
     assert gradients["other"] < gradients["lower_abdominal"] < gradients["upper_abdominal"]
 
 
-@pytest.mark.parametrize(
-    ("patient_kwargs", "duration_s", "step_dt", "case"),
-    [
-        pytest.param(
-            {"copd_severity": 1, "baseline_rr": 30},
-            120.0,
-            1.0,
-            "copd_rr_cap",
-            id="copd_limited_rate",
-        ),
-        pytest.param(
-            {"age": 45, "weight": 170.0, "height": 170.0, "sex": "male"},
-            30.0,
-            0.5,
-            "morbid_obesity_ppeak",
-            id="morbid_obesity_ppeak",
-        ),
-    ],
-)
-def test_steady_state_startup_respects_ventilation_limits(
-    engine_factory, advance_time, patient_kwargs, duration_s, step_dt, case,
-):
+def test_steady_state_startup_caps_copd_ventilator_rate(engine_factory, advance_time):
+    """Steady-state startup caps mandatory RR at 18/min in severe COPD while maintaining normocapnia."""
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1),
         start=True,
-        **patient_kwargs,
+        copd_severity=1,
+        baseline_rr=30,
     )
-    advance_time(engine, duration_s, dt=step_dt)
-    if case == "copd_rr_cap":
-        assert engine.vent.settings.rr == 18
-        assert 38 < engine.state.pa_co2 < 42
-        assert 7.38 < engine.state.ph < 7.42
-    else:
-        assert engine.state.paw_peak < 39.0
-        assert "Ppeak" not in engine.state.alarms
+    advance_time(engine, 120.0, dt=1.0, monitors=False)
+    assert engine.vent.settings.rr == 18
+    assert 38 < engine.state.pa_co2 < 42
+    assert 7.38 < engine.state.ph < 7.42
+
+
+def test_steady_state_startup_keeps_morbid_obesity_ppeak_below_alarm(engine_factory, advance_time):
+    """Steady-state startup in morbid obesity keeps Ppeak below the high-pressure alarm threshold."""
+    engine = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1),
+        start=True,
+        age=45,
+        weight=170.0,
+        height=170.0,
+        sex="male",
+    )
+    advance_time(engine, 30.0, dt=0.5, monitors=True)
+    assert engine.state.paw_peak < 39.0
+    assert "Ppeak" not in engine.state.alarms
 
 
 def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_position(
@@ -437,6 +429,7 @@ def test_severe_obesity_reduces_respiratory_reserve_at_the_same_height(engine_fa
     assert obese.state.sao2 < normal.state.sao2 - 15
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("technique", ["tiva", "balanced"])
 def test_combined_conditions_start_and_run_with_finite_drug_and_physiology_outputs(
     technique, engine_factory, advance_time,
@@ -694,10 +687,8 @@ def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
     assert 400 <= esrd[3] <= 1200 and 400 <= ctrl[3] <= 1200
 
 
-def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
-    engine_factory, advance_time,
-):
-    """HFrEF caps distributive-shock unloading, lowers LAP with inodilators, and raises propofol Cp."""
+def test_hfref_caps_anaphylaxis_unloading_co_rise(engine_factory, advance_time):
+    """HFrEF caps distributive-shock afterload unloading cardiac output rise during anaphylaxis."""
     anaph = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1),
         start=True,
@@ -708,6 +699,9 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
     advance_time(anaph, 180.0, dt=1.0, monitors=False)
     assert anaph.state.co < 1.45 * base_co
 
+
+def test_hfref_inodilators_lower_lap_and_raise_co(engine_factory, advance_time):
+    """Combined milrinone and dobutamine unload LAP and raise CO in fluid-loaded HFrEF."""
     hf_ctrl = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1),
         start=True,
@@ -724,6 +718,9 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
     assert hf.state.lap < hf_ctrl.state.lap - 4.0
     assert hf.state.co > hf_ctrl.state.co + 0.5
 
+
+def test_hfref_low_co_raises_propofol_cp_and_deepens_bis(engine_factory, advance_time):
+    """Low cardiac output in HFrEF raises steady propofol plasma concentration and lowers BIS."""
     norm = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1), start=True, heart_failure="none",
     )
@@ -743,9 +740,9 @@ def test_hfref_anaphylaxis_unloading_cap_inodilator_lap_and_propofol_low_co(
 
 
 @pytest.mark.clinical
-def test_pregnancy_mac_v1_expansion_and_esrd_clearance_propagation():
-    """Term pregnancy lowers MAC ~28% (early-pregnancy isoflurane reduction in Gin and Chan 1994, applied through term) and expands central V1 (Dallmann 2017);
-    ESRD creatinine_clearance_ml_min propagates to renal_function and renally cleared drugs."""
+def test_pregnancy_lowers_mac_and_expands_central_v1():
+    """Term pregnancy lowers MAC ~28% (early-pregnancy isoflurane reduction in Gin and Chan 1994,
+    applied through term) and expands central V1 (Dallmann 2017)."""
     nonpreg = Patient(age=30, weight=65, height=165, sex="female", gestational_age_weeks=0.0)
     preg = Patient(age=30, weight=65, height=165, sex="female", gestational_age_weeks=38.0)
     mac_ratio = (
@@ -756,6 +753,9 @@ def test_pregnancy_mac_v1_expansion_and_esrd_clearance_propagation():
     assert RocuroniumPK(preg).v1 > RocuroniumPK(nonpreg).v1 * 1.15
     assert EtomidatePK(preg).v1 > EtomidatePK(nonpreg).v1 * 1.15
 
+
+def test_esrd_creatinine_clearance_propagates_to_renal_drugs():
+    """ESRD creatinine_clearance_ml_min propagates to renal_function and renally cleared drug PK."""
     normal = Patient(age=45, weight=70, height=170, sex="male")
     esrd = Patient(age=45, weight=70, height=170, sex="male", creatinine_clearance_ml_min=5.0)
     assert esrd.renal_function == pytest.approx(0.05)

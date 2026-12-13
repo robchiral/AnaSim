@@ -1,34 +1,38 @@
 """Tests for difficult laryngoscopy (ASA 2022 / Mort 2004b / Joffe 2010) and esophageal intubation."""
 
+import copy
 import json
 
 import pytest
 
-from anasim.core.clinical_actions import (
-    check_airway_removal,
-    check_intubation,
-    check_sga_placement,
-)
+from anasim.core.clinical_actions import check_airway_removal
+from anasim.core.engine import SimulationEngine
 from anasim.core.state import AirwayType, SimulationConfig
 from anasim.scenarios.airway import _check_esoph_removed
 from anasim.web import WebSession
 
+_PARALYZED_MASK_CACHE: dict[tuple[tuple[str, object], ...], SimulationEngine] = {}
+
 
 def _induce_paralyzed_mask(engine_factory, advance_time, **patient_overrides):
-    engine = engine_factory(
-        config=SimulationConfig(mode="awake", rng_seed=1), start=True, **patient_overrides,
-    )
-    engine.set_airway_mode("Mask")
-    engine.set_fgf(10.0, 0.0, 0.0)
-    engine.set_apl_valve(20.0)
-    advance_time(engine, 30.0, dt=0.5)
-    engine.give_drug_bolus("fentanyl", 100.0)
-    engine.give_drug_bolus("propofol", 200.0)
-    engine.give_drug_bolus("roc", 50.0)
-    engine.set_drug_rate("propofol", 110.0)
-    engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
-    advance_time(engine, 75.0, dt=0.5)
-    return engine
+    key = tuple(sorted(patient_overrides.items()))
+    template = _PARALYZED_MASK_CACHE.get(key)
+    if template is None:
+        template = engine_factory(
+            config=SimulationConfig(mode="awake", rng_seed=1), start=True, **patient_overrides,
+        )
+        template.set_airway_mode("Mask")
+        template.set_fgf(10.0, 0.0, 0.0)
+        template.set_apl_valve(20.0)
+        advance_time(template, 30.0, dt=0.5, monitors=False)
+        template.give_drug_bolus("fentanyl", 100.0)
+        template.give_drug_bolus("propofol", 200.0)
+        template.give_drug_bolus("roc", 50.0)
+        template.set_drug_rate("propofol", 110.0)
+        template.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
+        advance_time(template, 75.0, dt=0.5, monitors=False)
+        _PARALYZED_MASK_CACHE[key] = template
+    return copy.deepcopy(template)
 
 
 @pytest.mark.clinical
@@ -38,7 +42,7 @@ def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation(en
     engine = _induce_paralyzed_mask(engine_factory, advance_time)
     engine.set_mask_seal(0.65)
     engine.set_difficult_airway("anterior_dl")
-    advance_time(engine, 10.0, dt=0.5)
+    advance_time(engine, 10.0, dt=0.5, monitors=False)
 
     # 1. Direct laryngoscopy fails with Cormack-Lehane Grade III view.
     fb = engine.attempt_intubation("dl")
@@ -53,7 +57,7 @@ def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation(en
     assert engine.set_oral_airway(True) is None
     engine.set_two_hand_mask(True)
     engine.call_airway_help()
-    advance_time(engine, 15.0, dt=0.5)
+    advance_time(engine, 15.0, dt=0.5, monitors=False)
     assert engine.state.airway_obstruction < obs_before
     assert engine.state.vt > vt_before
     assert engine.state.airway_help_called
@@ -73,7 +77,7 @@ def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation(en
     assert engine.state.airway_mode == AirwayType.ETT
     assert not engine.state.esophageal_intubation
     engine.set_vent_power(True)
-    advance_time(engine, 30.0, dt=0.5)
+    advance_time(engine, 30.0, dt=0.5, monitors=False)
     assert engine.state.etco2 >= 25.0 and engine.state.sao2 >= 94.0
 
 
@@ -89,13 +93,13 @@ def test_sga_rescue_and_cico_efona_pathway(engine_factory, advance_time):
     assert fb_sga is None or not fb_sga.blocked
     assert sga_eng.state.airway_mode == AirwayType.SGA
     sga_eng.set_vent_power(True)
-    advance_time(sga_eng, 25.0, dt=0.5)
+    advance_time(sga_eng, 25.0, dt=0.5, monitors=False)
     assert sga_eng.state.etco2 >= 25.0 and sga_eng.state.sao2 >= 95.0
 
     # Severe CICO: all supraglottic/intubation attempts fail, eFONA bypasses glottis with +3 cmH2O/(L/s) R.
     cico = _induce_paralyzed_mask(engine_factory, advance_time)
     cico.set_difficult_airway("severe_cico")
-    advance_time(cico, 15.0, dt=0.5)
+    advance_time(cico, 15.0, dt=0.5, monitors=False)
     for fb_fail in (
         cico.attempt_intubation("dl"),
         cico.attempt_intubation("vl_bougie"),
@@ -110,7 +114,7 @@ def test_sga_rescue_and_cico_efona_pathway(engine_factory, advance_time):
     assert fb_fona is None
     assert cico.state.airway_mode == AirwayType.FONA
     cico.set_vent_power(True)
-    advance_time(cico, 30.0, dt=0.5)
+    advance_time(cico, 30.0, dt=0.5, monitors=False)
     assert cico.state.airway_obstruction == 0.0
     assert cico.resp_mech.resistance == pytest.approx(r_base + cico.airway_tuning.fona_resistance_add, abs=0.2)
     assert cico.state.etco2 >= 25.0 and cico.state.sao2 >= 94.0
@@ -136,16 +140,16 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     # First ~2 breaths show attenuated, per-breath decaying gastric CO2 (no stale mask EtCO2 hold)
     # and no low-FiO2 alarm on 100% O2; by 65 s CO2 is flatline 0, VTe is ~70 mL, alveolar
     # ventilation is 0, and preoxygenated SpO2 stays >98% while PaCO2 rises (Linko 1983; Sum-Ping 1989; Chrimes 2022).
-    advance_time(engine, 6.0, dt=0.5)
+    advance_time(engine, 6.0, dt=0.5, monitors=False)
     et_b1 = engine.state.display_etco2
     assert 0.5 < et_b1 < 18.0
-    advance_time(engine, 5.0, dt=0.5)
+    advance_time(engine, 5.0, dt=0.5, monitors=False)
     assert engine.state.display_etco2 < et_b1
     assert 0.5 < engine.state.etco2 < 12.0
     assert "FiO2" not in engine.state.alarms
     assert engine.state.fio2 > 0.85
     pao2_peak = engine.state.pao2
-    advance_time(engine, 54.0, dt=0.5)
+    advance_time(engine, 54.0, dt=0.5, monitors=False)
     assert engine.state.etco2 == 0.0
     assert engine.state.display_etco2 < 1.0
     assert engine.state.sao2 > 98.0
@@ -153,7 +157,7 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     assert engine.state.va == 0.0
     assert engine.state.pa_co2 > paco2_start + 3.0
     # Sustained unrecognized esophageal intubation steadily drains PaO2 and raises PaCO2.
-    advance_time(engine, 240.0, dt=0.5)
+    advance_time(engine, 240.0, dt=0.5, monitors=False)
     assert engine.state.pao2 < pao2_peak - 200.0
     assert engine.state.pa_co2 > paco2_start + 15.0
 
@@ -161,7 +165,7 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     no_mask = engine_factory(config=SimulationConfig(mode="awake", rng_seed=2), start=True)
     no_mask.give_drug_bolus("propofol", 200.0)
     no_mask.give_drug_bolus("roc", 50.0)
-    advance_time(no_mask, 60.0, dt=0.5)
+    advance_time(no_mask, 60.0, dt=0.5, monitors=False)
     no_mask.arm_esophageal_intubation(True)
     no_mask.attempt_intubation("dl")
     assert no_mask.state.esophageal_intubation
@@ -190,14 +194,15 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     # Re-intubation under VL places tube in trachea and restores sustained EtCO2 and oxygenation.
     engine.attempt_intubation("vl")
     assert engine.state.airway_mode == AirwayType.ETT and not engine.state.esophageal_intubation
-    advance_time(engine, 30.0, dt=0.5)
+    advance_time(engine, 30.0, dt=0.5, monitors=False)
     assert engine.state.display_etco2 >= 25.0
     assert engine.state.vt >= 420.0
     assert engine.state.sao2 >= 96.0
 
 
-def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup():
-    """ASA 2022 independent pathway accepts high-dose sugammadex reversal + wake-up as a valid resolution."""
+@pytest.mark.parametrize("mg_per_kg", [4, 16])
+def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(mg_per_kg):
+    """ASA 2022 independent pathway accepts 4 or 16 mg/kg sugammadex reversal + wake-up as a valid resolution."""
     session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     session.engine.config.dt = 0.5
     session.command("run", '{"running": true}')
@@ -207,15 +212,15 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup():
     session.command("oral_airway", '{"placed": true}')
     session.command("two_hand_mask", '{"active": true}')
     session.command("drug_rate", '{"key": "propofol", "rate": 0}')
-    session.command("sugammadex", '{"mg_per_kg": 16}')
+    session.command("sugammadex", json.dumps({"mg_per_kg": mg_per_kg}))
     # Ventilate while propofol washes out, then allow unassisted awake spontaneous breathing.
-    for _ in range(180):
+    for _ in range(200):
         session.advance(0.25)
         if session.engine.state.tof >= 95.0 and session.engine.state.display_bis > 72.0:
             break
     session.command("bag_mask", '{"active": false}')
     min_vt_ml = 5.0 * session.engine.patient.predicted_body_weight()
-    for _ in range(120):
+    for _ in range(160):
         session.advance(0.25)
         s = session.engine.state
         resp = session.engine.resp.state
@@ -231,17 +236,19 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup():
     debrief = json.loads(session.command("case_finish"))["debrief"]
     unmet = [o["id"] for o in debrief["outcomes"] if not o["achieved"]]
     assert unmet == []
+    assert debrief["safety_events"] == []
 
 
+@pytest.mark.invariant
 def test_esophageal_volume_continuity_fona_exit_and_input_validation(engine_factory, advance_time):
     """Esophageal transitions preserve lung volume, eFONA avoids extubation stimulus, and NaN CO2 is rejected."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     with pytest.raises(ValueError):
         eng.set_esophageal_intubation(True, gastric_co2_mmhg=float("nan"))
 
-    advance_time(eng, 10.0, dt=0.5)
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
     eng.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
-    advance_time(eng, 15.0, dt=0.5)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
     vol_before_exit = eng.resp_mech.volume
     eng.set_esophageal_intubation(False)
     assert abs(eng.resp_mech.volume - vol_before_exit) < 0.05
@@ -258,10 +265,10 @@ def test_mask_adjunct_relief_cleanup_and_mode_guards(engine_factory, advance_tim
     mask adjuncts, and invalid airway/adjunct combinations raise ValueError."""
     opa = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     opa.give_drug_bolus("propofol", 140.0)
-    advance_time(opa, 25.0, dt=0.5)
+    advance_time(opa, 25.0, dt=0.5, monitors=False)
     obs_no_opa = opa.state.airway_obstruction
     assert opa.set_oral_airway(True) is None
-    advance_time(opa, 2.0, dt=0.5)
+    advance_time(opa, 2.0, dt=0.5, monitors=False)
     assert opa.state.airway_obstruction < obs_no_opa
     with pytest.raises(ValueError):
         opa.set_two_hand_mask(True)
@@ -274,16 +281,6 @@ def test_mask_adjunct_relief_cleanup_and_mode_guards(engine_factory, advance_tim
     assert not opa.airway_crisis.two_hand_mask and not opa.state.two_hand_mask
     with pytest.raises(ValueError):
         opa.set_oral_airway(True)
-
-
-def test_mild_hypothermia_does_not_bypass_awake_airway_guards(engine_factory):
-    """Mild hypothermia (33.5 °C) in an awake unparalyzed patient still blocks intubation and SGA."""
-    cold = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1))
-    cold.state.temp_c = 33.5
-    fb_ett = check_intubation(cold)
-    fb_sga = check_sga_placement(cold)
-    assert fb_ett is not None and fb_ett.blocked and fb_ett.code == "awake_intubation"
-    assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "awake_sga"
 
 
 def test_esophageal_reintubation_while_paused_requires_sustained_capnography():
@@ -316,64 +313,31 @@ def test_esophageal_reintubation_while_paused_requires_sustained_capnography():
         session.case_run.before_step()
         eng.step(0.5)
         session.case_run.observe(0.5)
-    assert eng.etco2_readout.consecutive_breaths_above(7.5) >= 7
+    breaths = eng.etco2_readout.consecutive_breaths_above(7.5)
+    assert breaths >= 7
+    eng.stop()
+    session.apply_command("vent", {"peep": 8.0})
+    session.apply_command("drug_bolus", {"key": "heparin", "amount": 1000.0})
+    assert eng.etco2_readout.consecutive_breaths_above(7.5) == breaths
     outcomes_end = {o.id: o.check(eng) for o in session.scenario.outcomes}
     assert outcomes_end["tracheal_capnography"] is True
     assert outcomes_end["oxygenation_restored"] is True
 
 
-def test_failed_laryngoscopy_wakeup_accepts_4mg_kg_sugammadex_and_dose_feedback():
-    """Demonstrated neuromuscular and awake respiratory recovery passes wake-up after 4 mg/kg sugammadex,
-    while unnecessary, low, and excessive sugammadex doses generate separate dose-selection feedback."""
-    session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
-    session.engine.config.dt = 0.5
-    session.command("run", '{"running": true}')
-    session.command("speed", '{"value": 20}')
-    session.command("airway", json.dumps({"mode": "ETT", "technique": "dl"}))
-    session.command("call_airway_help", "{}")
-    session.command("oral_airway", '{"placed": true}')
-    session.command("two_hand_mask", '{"active": true}')
-    session.command("drug_rate", '{"key": "propofol", "rate": 0}')
-    session.command("sugammadex", '{"mg_per_kg": 4}')
-    for _ in range(200):
-        session.advance(0.25)
-        if session.engine.state.tof >= 95.0 and session.engine.state.display_bis > 72.0:
-            break
-    session.command("bag_mask", '{"active": false}')
-    min_vt = 5.0 * session.engine.patient.predicted_body_weight()
-    for _ in range(160):
-        session.advance(0.25)
-        s, resp = session.engine.state, session.engine.resp.state
-        if (
-            s.display_bis > 80.0
-            and s.loc < 0.20
-            and not resp.apnea
-            and resp.rr > 8.0
-            and resp.vt >= min_vt
-            and s.tof >= 95.0
-        ):
-            break
-    debrief = json.loads(session.command("case_finish"))["debrief"]
-    assert [o["id"] for o in debrief["outcomes"] if not o["achieved"]] == []
-    assert debrief["safety_events"] == []
+@pytest.mark.invariant
+def test_esophageal_intubation_keeps_pharyngeal_collapse_and_zero_initial_etco2(engine_factory, advance_time):
+    """Esophageal intubation preserves upper-airway pharyngeal collapse and glottic integrity,
+    and reports zero EtCO2 until at least one esophageal breath has been delivered."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=12), start=True)
+    eng.set_vent_power(False)
+    eng.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
+    advance_time(eng, 1.0, dt=0.5, monitors=False)
+    assert eng.state.etco2 == 0.0
+    assert eng.aeration.glottic_intact is True
+    assert eng.state.airway_obstruction > 0.25
 
-    # Separate dose-selection feedback cases.
-    low = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
-    fb_low = json.loads(low.command("sugammadex", '{"mg_per_kg": 2}')).get("feedback")
-    assert fb_low is not None and fb_low["code"] == "sugammadex_dose_low"
-
-    high = WebSession({"scenario_id": "emergence_tiva", "practice_mode": "guided"})
-    fb_high = json.loads(high.command("sugammadex", '{"mg_per_kg": 16}')).get("feedback")
-    assert fb_high is not None and fb_high["code"] == "sugammadex_dose_high"
-
-    extra = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
-    extra.engine.config.dt = 0.5
-    extra.command("run", '{"running": true}')
-    extra.command("speed", '{"value": 20}')
-    extra.command("sugammadex", '{"mg_per_kg": 4}')
-    for _ in range(60):
-        extra.advance(0.25)
-        if extra.engine.state.tof >= 95.0:
-            break
-    fb_extra = json.loads(extra.command("sugammadex", '{"mg_per_kg": 6}')).get("feedback")
-    assert fb_extra is not None and fb_extra["code"] == "sugammadex_unnecessary"
+    # Delivering esophageal mechanical breaths then surfaces transient gastric CO2.
+    eng.set_vent_power(True)
+    advance_time(eng, 10.0, dt=0.5, monitors=False)
+    assert eng.airway_crisis.esophageal_breaths_delivered > 0
+    assert eng.state.etco2 > 0.0

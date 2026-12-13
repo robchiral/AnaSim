@@ -42,7 +42,7 @@ from anasim.core.action_log import (
 from anasim.core.drug_registry import get_drug_spec
 from anasim.core.state import AirwayType
 
-from .base import CaseOutcome, Scenario
+from .base import CaseOutcome, Scenario, effective_sao2
 
 if TYPE_CHECKING:
     from anasim.core.clinical_actions import ActionFeedback
@@ -60,6 +60,7 @@ SAFETY_REVIEW = {
     "shock_while_responsive": "Give sedation or anesthesia before cardioversion in a responsive patient.",
     "unsync_shock_perfusing": "Use synchronized cardioversion rather than an unsynchronized shock on a perfusing organized rhythm.",
     "stacked_shocks": "Resume chest compressions for a 2-minute CPR cycle between defibrillation shocks instead of stacking shocks.",
+    "epinephrine_after_rosc": "After circulation returns, reassess rhythm and perfusion and switch to post-arrest care.",
     "succinylcholine_in_mh": "Avoid succinylcholine in malignant hyperthermia.",
     "volatile_in_mh": "Stop volatile anesthetics immediately in malignant hyperthermia and switch to non-triggering TIVA.",
     "succinylcholine_in_hyperkalemia": "Avoid succinylcholine when serum potassium is elevated.",
@@ -105,12 +106,8 @@ class CaseRun:
         self.hint: str | None = None
         init_map = float(engine.state.map)
         self.lowest_map = init_map if math.isfinite(init_map) else math.inf
-        init_sao2 = (
-            engine.state.upper_sao2
-            if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
-            else engine.state.sao2
-        )
-        self.lowest_spo2 = float(init_sao2) if math.isfinite(init_sao2) else math.inf
+        init_sao2 = effective_sao2(engine)
+        self.lowest_spo2 = init_sao2 if math.isfinite(init_sao2) else math.inf
         self.hypotension_s = self.hypoxemia_s = 0.0
         self._next_check = self.started_at
         self.report: dict | None = None
@@ -140,11 +137,7 @@ class CaseRun:
             return
         state = self.engine.state
         ec = self.engine.extracorporeal
-        eff_sao2 = float(
-            state.upper_sao2
-            if (ec.is_arterial_support or self.engine.resp.has_regional_arterial_pools)
-            else state.sao2
-        )
+        eff_sao2 = effective_sao2(self.engine)
         cur_map = float(state.map)
         if math.isfinite(cur_map):
             self.lowest_map = min(self.lowest_map, cur_map)

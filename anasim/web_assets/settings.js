@@ -72,9 +72,12 @@ export class SettingsEditor {
   }
 
   refresh() {
+    const frozen =
+      this.applyButton.dataset?.caseFrozen === "true"
+      || this.fields.some((field) => field.dataset?.caseFrozen === "true");
     this.toolbar.hidden = !this.dirty && !this.pending;
-    this.applyButton.disabled = this.pending;
-    this.cancelButton.disabled = this.pending;
+    this.applyButton.disabled = this.pending || frozen;
+    this.cancelButton.disabled = this.pending || frozen;
     this.applyButton.textContent = this.pending ? "Applying…" : "Apply";
     for (const field of this.fields) this.markField(field);
     this.onChange();

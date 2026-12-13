@@ -58,6 +58,10 @@ def _require_volume_replacement(engine) -> tuple[bool, str]:
 def create_hemorrhage_response() -> Scenario:
     start_map = CrisisStartMAP()
 
+    def prepare(engine) -> None:
+        start_map.value = None
+        _prepare_hemorrhage(engine)
+
     def start(engine) -> None:
         start_map.record(engine)
         engine.start_hemorrhage(_BLEED_RATE_ML_MIN)
@@ -128,7 +132,7 @@ def create_hemorrhage_response() -> Scenario:
     return Scenario(
         id="hemorrhage_response",
         name="Hemorrhage response",
-        setup_engine=_prepare_hemorrhage,
+        setup_engine=prepare,
         briefing=f"{CRISIS_BRIEFING} Moderate surgical blood loss has already accumulated.",
         steps=steps,
         events=(CaseEvent("hemorrhage", _BLEED_ONSET_S, "The surgeon reports brisk blood loss.", start),),

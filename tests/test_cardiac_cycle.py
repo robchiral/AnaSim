@@ -12,6 +12,7 @@ from anasim.monitors.arterial import ArterialWaveformRenderer
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.monitors.ecg import ECGMonitor
 from anasim.monitors.spo2 import SpO2Monitor
+from anasim.physiology.resuscitation import ShockResult
 from anasim.web import WebSession
 
 
@@ -141,6 +142,7 @@ def test_ischemic_st_depression_is_horizontal_from_the_j_point_into_the_t_wave()
             assert not any(depression[ms] for ms in range(380, 1000))
 
 
+@pytest.mark.invariant
 def test_batched_monitor_updates_preserve_waveforms_readings_and_noise(engine_factory):
     """Long physiology steps must publish the same monitor samples as 100 Hz updates."""
     reference, batched = [
@@ -224,9 +226,7 @@ def test_chest_compressions_add_110_per_minute_ecg_artifact_during_sinus_rhythm(
 
 
 def test_display_hr_window_decay_and_rhythm_switch_flush(awake_engine, advance_time):
-    """CardiacCycle decays display_hr during pauses, engine.set_rhythm flushes stale intervals,
-    and SpO2Monitor latches peripheral perfusion at beat upstroke.
-    """
+    """CardiacCycle decays display_hr during pauses and engine.set_rhythm flushes stale intervals."""
     cycle = CardiacCycle(np.random.default_rng(1))
     for _ in range(300):
         sample = cycle.step(0.01, 80.0, RhythmType.SINUS)
@@ -240,6 +240,9 @@ def test_display_hr_window_decay_and_rhythm_switch_flush(awake_engine, advance_t
     awake_engine.step(0.5)
     assert awake_engine.state.display_hr > 130.0
 
+
+def test_spo2_latches_perfusion_at_beat_upstroke():
+    """SpO2Monitor latches peripheral perfusion at each beat upstroke."""
     low_start, high_start = SpO2Monitor(), SpO2Monitor()
     c_low, c_high = CardiacCycle(np.random.default_rng(1)), CardiacCycle(np.random.default_rng(1))
     low_start.step(0.01, c_low.seed(60.0, RhythmType.SINUS), 98.0, 0.20)
@@ -258,9 +261,8 @@ def test_display_hr_window_decay_and_rhythm_switch_flush(awake_engine, advance_t
     assert max(next_low) == pytest.approx(max(next_high), rel=1e-6)
 
 
-def test_agonal_hr_recovery_rescales_pending_interval_and_zero_hr_ecg_flatlines():
-    """Recovering from agonal bradycardia rescales the pending R-R interval without a long stall,
-    and an unorganized non-VF cycle (hr == 0) renders baseline ECG noise without stale QRS waves."""
+def test_agonal_hr_recovery_rescales_pending_interval():
+    """Recovering from agonal bradycardia rescales the pending R-R interval without a long stall."""
     cycle = CardiacCycle(np.random.default_rng(1))
     cycle.seed(1.0, RhythmType.SINUS_BRADY)
     for _ in range(1000):
@@ -269,6 +271,10 @@ def test_agonal_hr_recovery_rescales_pending_interval_and_zero_hr_ecg_flatlines(
         sample = cycle.step(0.01, 80.0, RhythmType.SINUS)
     assert 70.0 <= sample.display_hr <= 90.0
 
+
+def test_zero_hr_ecg_flatlines_without_stale_qrs():
+    """An unorganized non-VF cycle (hr == 0) renders baseline ECG noise without stale QRS waves."""
+    cycle = CardiacCycle(np.random.default_rng(1))
     ecg = ECGMonitor(np.random.default_rng(1))
     s_on = cycle.seed(70.0, RhythmType.SINUS)
     ecg.step(0.01, s_on)
@@ -277,9 +283,8 @@ def test_agonal_hr_recovery_rescales_pending_interval_and_zero_hr_ecg_flatlines(
     assert max(abs(ecg.step(0.01, s_zero)) for _ in range(50)) <= 0.02
 
 
-def test_spo2_cpr_invalidation_vasoconstriction_dropout_and_transit(engine_factory, advance_time):
-    """CPR invalidates numeric SpO2; 28 C + phenylephrine drops pleth;
-    vasoconstriction lengthens lung-to-finger transit (MacLeod 2005)."""
+def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory, advance_time):
+    """CPR invalidates numeric SpO2, and 28 C hypothermia plus phenylephrine drops pleth."""
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     cpr.set_rhythm("VFIB")
     cpr.set_chest_compressions(True)
@@ -294,6 +299,10 @@ def test_spo2_cpr_invalidation_vasoconstriction_dropout_and_transit(engine_facto
     advance_time(cold_vaso, 45.0, dt=0.5)
     assert not cold_vaso.state.spo2_signal_valid
 
+
+@pytest.mark.clinical
+def test_vasoconstriction_lengthens_spo2_transit_macleod_2005():
+    """Vasoconstriction lengthens lung-to-finger SpO2 transit delay (MacLeod 2005)."""
     fast_mon, slow_mon = SpO2Monitor(), SpO2Monitor()
     c_fast, c_slow = CardiacCycle(np.random.default_rng(2)), CardiacCycle(np.random.default_rng(2))
     fast_mon.step(0.1, c_fast.seed(70.0, RhythmType.SINUS), 98.0, 1.0, delay_scale=1.0)
@@ -396,9 +405,8 @@ def test_hypokalemia_and_hypocalcemia_ecg_morphology():
 
 
 @pytest.mark.invariant
-def test_spo2_erlang_dt_invariance_and_light_mode_r_on_t_vulnerability(engine_factory):
-    """SpO2Monitor 4-stage Erlang transition is dt-invariant, ECGMonitor.vulnerable_for_state
-    matches T-wave vulnerability without waveform stepping, and failed cardioversion preserves cycle phase."""
+def test_spo2_erlang_dt_invariance():
+    """SpO2Monitor 4-stage Erlang transition is invariant to step size."""
     fine, coarse = SpO2Monitor(), SpO2Monitor()
     fine.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
     coarse.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
@@ -411,6 +419,13 @@ def test_spo2_erlang_dt_invariance_and_light_mode_r_on_t_vulnerability(engine_fa
     assert fine.display_saturation is not None and coarse.display_saturation is not None
     assert fine.display_saturation == pytest.approx(coarse.display_saturation, abs=0.15)
 
+
+@pytest.mark.invariant
+def test_light_mode_r_on_t_vulnerability_and_failed_sync_cardioversion_preserves_phase(
+    engine_factory, advance_time, monkeypatch,
+):
+    """ECGMonitor.vulnerable_for_state matches T-wave vulnerability without waveform stepping,
+    and a failed synchronized cardioversion preserves the live cardiac-cycle phase and R-R interval."""
     cycle = CardiacCycle(np.random.default_rng(5))
     ecg = ECGMonitor(np.random.default_rng(6))
     s = cycle.seed(60.0, RhythmType.SINUS)
@@ -421,12 +436,79 @@ def test_spo2_erlang_dt_invariance_and_light_mode_r_on_t_vulnerability(engine_fa
             vuln_hits += 1
     assert 35 <= vuln_hits <= 130
 
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=3), start=True)
+    class _ShockFails:
+        def random(self) -> float:
+            return 0.999
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=3), start=True)
+    eng._shock_rng = _ShockFails()
     eng.set_rhythm("AFIB")
     eng.charge_defibrillator(20.0)
-    for _ in range(6):
-        eng.step(0.5)
-    phase_before = eng.cardiac_cycle.current.phase
-    eng.defibrillate(synchronized=True)
-    if eng.hemo.rhythm_type == RhythmType.AFIB:
-        assert eng.cardiac_cycle.current.phase == pytest.approx(phase_before, abs=1e-6)
+    advance_time(eng, 3.5, dt=0.05)  # Exceeds the 3.2 s charge time at 20 J.
+
+    captured: list[tuple[float, float, float, float]] = []
+    deliver = eng._deliver_shock
+
+    def _capture(time: float, *, synchronized: bool) -> None:
+        before = eng.cardiac_cycle.current
+        deliver(time, synchronized=synchronized)
+        after = eng.cardiac_cycle.current
+        captured.append((before.phase, after.phase, before.rr_interval_s, after.rr_interval_s))
+
+    monkeypatch.setattr(eng, "_deliver_shock", _capture)
+    assert eng.defibrillate(synchronized=True) == ShockResult.PENDING
+    for _ in range(200):
+        eng.step(0.01)
+        if captured:
+            break
+    assert len(captured) == 1
+    assert eng.defibrillator.last_shock is not None
+    assert eng.hemo.rhythm_type == RhythmType.AFIB
+    before_phase, after_phase, before_rr, after_rr = captured[0]
+    assert before_phase > 0.0
+    assert after_phase == pytest.approx(before_phase, abs=1e-9)
+    assert after_rr == pytest.approx(before_rr, abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_ecg_vulnerable_window_invalidates_on_kwargs_and_matches_afib_uncached():
+    """ECGMonitor.vulnerable_for_state invalidates cached windows when electrolyte/pacing kwargs
+    change and agrees between cached and uncached paths across irregular AFib beats."""
+    ecg_cached = ECGMonitor(np.random.default_rng(11))
+    ecg_uncached = ECGMonitor(np.random.default_rng(12))
+    cycle = CardiacCycle(np.random.default_rng(13))
+    hypoca_diffs = 0
+    for _ in range(100):
+        s = cycle.step(0.01, 75.0, RhythmType.SINUS)
+        ecg_cached.step(0.01, s)
+        if ecg_cached.vulnerable_for_state(s, ionized_calcium=1.2) != ecg_cached.vulnerable_for_state(
+            s, ionized_calcium=0.55,
+        ):
+            hypoca_diffs += 1
+    assert hypoca_diffs > 0
+
+    mismatches = 0
+    for _ in range(1000):
+        s = cycle.step(0.01, 110.0, RhythmType.AFIB)
+        ecg_cached.step(0.01, s)
+        if ecg_cached.vulnerable_for_state(s) != ecg_uncached.vulnerable_for_state(s):
+            mismatches += 1
+    assert mismatches == 0
+
+    # Sudden mid-beat RR shrinkage keeps ECGMonitor.step and step_raw aligned with vulnerable_for_state.
+    ecg_step = ECGMonitor(np.random.default_rng(14))
+    ecg_raw = ECGMonitor(np.random.default_rng(15))
+    ecg_ref = ECGMonitor(np.random.default_rng(16))
+    cyc2 = CardiacCycle(np.random.default_rng(17))
+    cyc2.seed(50.0, RhythmType.SINUS)
+    for idx in range(200):
+        hr = 50.0 if idx < 45 else 140.0
+        s = cyc2.step(0.01, hr, RhythmType.SINUS)
+        ecg_step.step(0.01, s)
+        ecg_raw.step_raw(
+            0.01, s.organized, s.beat_started, s.elapsed_s, s.rr_interval_s, s.rhythm_type,
+            0.0, 0.0, 0.0, 4.0, 0.0, 0.0, False, (), previous_rr_s=s.previous_rr_s,
+        )
+        ref_v = ecg_ref.vulnerable_for_state(s)
+        assert ecg_step.vulnerable_for_state(s) == ref_v
+        assert ecg_raw.vulnerable_for_state(s) == ref_v

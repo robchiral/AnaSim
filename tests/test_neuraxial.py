@@ -173,7 +173,7 @@ def test_neuraxial_step_size_invariance(engine_factory, advance_time):
     for dt in (0.05, 2.0):
         e = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True, age=40)
         e.trigger_high_spinal()
-        e.step(dt)
+        advance_time(e, dt, dt=dt, monitors=False)
         assert e.neuraxial.last_mode == "high_spinal"
         assert e.event_active("high_spinal")
 
@@ -183,7 +183,7 @@ def test_epidural_infusion_ramps_smoothly_and_densifies_block(engine_factory, ad
     bolus to a denser infusion increases block density and motor block."""
     inf = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40)
     inf.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
-    inf.step(1.0)
+    advance_time(inf, 1.0, dt=1.0, monitors=False)
     assert inf.neuraxial.sensory_level < 0.02
     advance_time(inf, 1200.0, dt=2.0, monitors=False)
     assert inf.neuraxial.sensory_level > 4.0
@@ -242,9 +242,8 @@ def test_unflagged_spinal_overdose_and_small_accidental_intrathecal_threshold(en
     assert small_it.neuraxial.active and small_it.neuraxial.last_mode == "spinal"
 
 
-def test_neuraxial_block_spares_laryngoscopy_stimulus_and_stop_clears_depots(engine_factory, advance_time):
-    """Thoracic neuraxial block spares laryngoscopy airway stimulation, and stop_neuraxial
-    clears the block and all epidural systemic LA absorption depots."""
+def test_neuraxial_block_spares_laryngoscopy_stimulus(engine_factory, advance_time):
+    """Thoracic neuraxial block spares laryngoscopy airway stimulation."""
     air = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=40, surgical_site="lower_abdominal",
     )
@@ -258,6 +257,9 @@ def test_neuraxial_block_spares_laryngoscopy_stimulus_and_stop_clears_depots(eng
     eff_blocked = stimulus_effects(air, 0.5)
     assert eff_blocked.hr == pytest.approx(eff_unblocked.hr, rel=0.05)
 
+
+def test_stop_neuraxial_clears_epidural_absorption_depots(engine_factory, advance_time):
+    """stop_neuraxial clears the block and all epidural systemic LA absorption depots."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
     eng.place_epidural(True)
     eng.give_epidural_bolus(drug="bupivacaine", volume_ml=10.0, concentration_pct=0.5)
@@ -384,7 +386,143 @@ def test_multi_drug_epidural_independent_pools_preserve_mixed_kinetics(engine_fa
     # Fast onset from lidocaine component outpaces bupivacaine alone early.
     assert mixed.neuraxial.sensory_level > bupi_only.neuraxial.sensory_level + 0.5
 
-    advance_time(lido_only, 7200.0, dt=10.0, monitors=False)
-    advance_time(mixed, 7200.0, dt=10.0, monitors=False)
+    # Advance the 2-h regression directly on the neuraxial pools, then sync through the full engine.
+    for _ in range(720):
+        lido_only.neuraxial.step(10.0, circulation=1.0)
+        mixed.neuraxial.step(10.0, circulation=1.0)
+    advance_time(lido_only, 4.0, dt=2.0, monitors=False)
+    advance_time(mixed, 4.0, dt=2.0, monitors=False)
     # Prolonged duration from bupivacaine pool outlasts lidocaine alone.
     assert mixed.neuraxial.sensory_level > lido_only.neuraxial.sensory_level + 0.75
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_spinal_split_dose_additivity_badheka_2017(engine_factory, advance_time):
+    """Equal-total split spinal boluses match single-bolus sensory spread across micro, routine, and high doses (Badheka 2017)."""
+    s_single = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=11), start=True)
+    s_split = copy.deepcopy(s_single)
+    s_single.give_spinal(drug="bupivacaine", dose_mg=10.0)
+    s_split.give_spinal(drug="bupivacaine", dose_mg=5.0)
+    s_split.give_spinal(drug="bupivacaine", dose_mg=5.0)
+    advance_time(s_single, 900.0, dt=2.0, monitors=False)
+    advance_time(s_split, 900.0, dt=2.0, monitors=False)
+    assert s_split.neuraxial.sensory_level == pytest.approx(s_single.neuraxial.sensory_level, abs=0.05)
+
+    # Low-dose split spinal (0.1 + 0.1 == 0.2 mg) and high-dose split (20 + 20 == 40 mg) stay continuous.
+    low_one = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=14), start=True)
+    low_two = copy.deepcopy(low_one)
+    low_one.neuraxial.give_spinal(drug="bupivacaine", dose_mg=0.2)
+    low_two.neuraxial.give_spinal(drug="bupivacaine", dose_mg=0.1)
+    low_two.neuraxial.give_spinal(drug="bupivacaine", dose_mg=0.1)
+    advance_time(low_one, 600.0, dt=2.0, monitors=False)
+    advance_time(low_two, 600.0, dt=2.0, monitors=False)
+    assert low_two.neuraxial.sensory_level == pytest.approx(low_one.neuraxial.sensory_level, abs=0.05)
+
+    hi_one = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=15), start=True)
+    hi_two = copy.deepcopy(hi_one)
+    hi_one.give_spinal(drug="bupivacaine", dose_mg=40.0)
+    hi_two.give_spinal(drug="bupivacaine", dose_mg=20.0)
+    hi_two.give_spinal(drug="bupivacaine", dose_mg=20.0)
+    advance_time(hi_one, 300.0, dt=2.0, monitors=False)
+    advance_time(hi_two, 300.0, dt=2.0, monitors=False)
+    assert hi_two.neuraxial.sensory_level == pytest.approx(hi_one.neuraxial.sensory_level, abs=0.25)
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_sequential_epidural_topup_ramps_motor_density_and_zero_flow_slows_regression(engine_factory, advance_time):
+    """Sequential dilute-to-surgical epidural top-ups ramp motor density via depot kinetics (Allam 2008),
+    and zero circulation slows epidural regression substantially."""
+    e_seq = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=12), start=True)
+    e_seq.place_epidural(True)
+    e_seq.give_epidural_bolus(drug="bupivacaine", volume_ml=12.0, concentration_pct=0.0625)
+    advance_time(e_seq, 900.0, dt=2.0, monitors=False)
+    e_seq.give_epidural_bolus(drug="bupivacaine", volume_ml=15.0, concentration_pct=0.5)
+    advance_time(e_seq, 1.0, dt=1.0, monitors=False)
+    assert e_seq.neuraxial.bromage_score < 2
+    advance_time(e_seq, 900.0, dt=2.0, monitors=False)
+    assert e_seq.neuraxial.bromage_score >= 2
+
+    # Zero-flow circulation slows epidural regression substantially relative to normal perfusion.
+    ep_flow = copy.deepcopy(e_seq.neuraxial)
+    ep_zero = copy.deepcopy(e_seq.neuraxial)
+    for _ in range(360):
+        ep_flow.step(10.0, circulation=1.0)
+        ep_zero.step(10.0, circulation=0.0)
+    assert ep_zero.sensory_level > ep_flow.sensory_level + 1.0
+
+
+@pytest.mark.invariant
+def test_high_spinal_retains_mode_then_steps_down_on_regression(engine_factory, advance_time):
+    """high_spinal retains its mode while depot stays high, then steps down cleanly on regression."""
+    hs = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=13), start=True)
+    hs.trigger_high_spinal()
+    advance_time(hs, 600.0, dt=2.0, monitors=False)
+    assert hs.neuraxial.last_mode == "high_spinal"
+    for _ in range(1800):
+        hs.neuraxial.step(10.0, circulation=1.0)
+    assert hs.neuraxial.last_mode != "high_spinal"
+
+
+@pytest.mark.clinical
+def test_matsukawa_1995b_and_ozaki_1994_epidural_thermal_and_shivering(engine_factory, advance_time):
+    """Matsukawa 1995b (n=6, T10 epidural): core temp drops 0.8 +/- 0.3 °C (SD) at 60 min;
+    Ozaki 1994: T10 neuraxial block lowers shivering threshold ~0.5-0.7 °C and removes leg
+    shivering capacity."""
+    epi = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        age=35,
+    )
+    t0 = epi.state.temp_c
+    epi.give_epidural_bolus("bupivacaine", 12.0, 0.5)
+    advance_time(epi, 3600.0, dt=2.0, monitors=False)
+    assert 0.45 <= t0 - epi.state.temp_c <= 1.15
+
+    # Ozaki 1994: neuraxial block lowers shivering threshold and attenuates shivering at 35.0 °C.
+    assert epi.neuraxial.shiver_threshold_shift_c >= 0.30
+    shiver_awake = epi.thermal.target_shivering(35.0, 97.0, 0.0, 1.0)
+    shiver_blocked = epi.thermal.target_shivering(
+        35.0, 97.0, 0.0, 1.0,
+        neuraxial_shiver_shift_c=epi.neuraxial.shiver_threshold_shift_c,
+        neuraxial_muscle_keep=epi.neuraxial.shiver_muscle_keep,
+    )
+    assert shiver_awake > 0.20
+    assert shiver_blocked < shiver_awake * 0.65
+
+
+@pytest.mark.clinical
+def test_comet_2001_dilute_labor_epidural_spares_motor(engine_factory, advance_time):
+    """COMET 2001 (n=1,054): 0.1% bupivacaine labor epidural provides thoracic analgesia
+    while sparing motor function (89% no hip-flexion weakness at 30 min)."""
+    labor = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
+        start=True,
+        age=30, weight=75, height=165, sex="female", gestational_age_weeks=39.0,
+    )
+    labor.give_epidural_bolus("bupivacaine", 15.0, 0.1)
+    labor.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.1)
+    advance_time(labor, 1800.0, dt=2.0, monitors=False)
+    assert labor.neuraxial.sensory_level >= 13.0  # >= T10
+    assert labor.neuraxial.bromage_score == 0
+
+
+@pytest.mark.clinical
+def test_kurz_1993_vassilieff_1995_spinal_thermoregulation(engine_factory, advance_time):
+    """Kurz 1993 (n=7 T9-T10 spinal), Ozaki 1994, and Vassilieff 1995 (n=15 <80 yr vs n=10 >=80 yr):
+    spinal anesthesia shifts VC/shivering/sweating thresholds preserving the VC-shivering interval,
+    and age >=80 lowers the shivering threshold."""
+    young = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=35.0)
+    elderly = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=84.0)
+    for eng in (young, elderly):
+        eng.give_spinal("bupivacaine", 12.5, baricity="hyperbaric")
+        advance_time(eng, 900.0, dt=5.0, monitors=False)
+    assert 0.30 <= young.neuraxial.vasoconst_threshold_shift_c <= 0.60
+    assert 0.35 <= young.neuraxial.shiver_threshold_shift_c <= 0.70
+    assert 0.15 <= young.neuraxial.sweat_threshold_shift_c <= 0.40
+    vc_y = young.thermal.vasoconstriction_threshold(0.0, young.neuraxial.vasoconst_threshold_shift_c)
+    sh_y = young.thermal.shivering_threshold(0.0, young.neuraxial.shiver_threshold_shift_c)
+    sh_e = elderly.thermal.shivering_threshold(0.0, elderly.neuraxial.shiver_threshold_shift_c)
+    assert vc_y - sh_y >= 0.50
+    assert sh_y - sh_e >= 0.55

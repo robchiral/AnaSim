@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from anasim.core.constants import (
     ARREST_CO_L_MIN,
@@ -38,14 +38,7 @@ from anasim.patient.pd.nmba import (
     succinylcholine_laryngeal_spasm_factor,
     succinylcholine_twitch_fraction,
 )
-from anasim.patient.pk_models import (
-    HeparinPK,
-    MidazolamPK,
-    PropofolPKEleveld,
-    ProtaminePK,
-    SuccinylcholinePK,
-    _EpiduralAbsorptionPK,
-)
+from anasim.patient.pk_models import _EpiduralAbsorptionPK
 from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.blood_chemistry import plasma_bicarbonate, standard_base_excess
 from anasim.physiology.disturbances import DisturbanceEffects
@@ -64,25 +57,26 @@ from .monitors import (
     waveform_substeps,
 )
 from .projection import (
+    DEADSPACE_APNEIC_STPD_L,
     PhysiologyStepState,
     StepGasCache,
     _effective_phase2_fade,
     advance_tracheal_gas,
     assisted_positive_pressure,
-    bis_hypnotic_components,
+    bis_hypnotic_inputs,
     build_snapshot_from_models,
     cardiovascular_response_fractions,
     central_muscle_strength,
     circuit_connected,
-    circuit_inspired_mixture,
     compute_pit_estimates,
     cpb_open_drainage_state,
     delivered_fraction,
     effective_mask_seal,
     effective_midazolam_ce,
-    effective_mixing_blood_volume_ml,
+    effective_myocardial_temp_c,
     extubation_tolerance,
     has_active_cardiac_crisis,
+    is_arterial_mechanical_perfusing,
     is_cpb_isolated,
     is_esophageal_intubation,
     is_infraglottic_airway,
@@ -96,6 +90,7 @@ from .projection import (
     project_runtime_physiology,
     pulse_ox_target_spo2,
     reference_arterial_pressures,
+    regional_arterial_gases,
     skeletal_muscle_n2o_mac,
     skeletal_muscle_sevo_mac,
     step_coronary_from_state,
@@ -124,6 +119,30 @@ MEAN_EFFORT_TAU_S = 1.5
 # APL valve; APL settings above 20 cmH2O (or FGF exceeding squeeze rate) trap
 # gas and raise baseline PEEP.
 BAG_VENT_PRESSURE_CMH2O = 20.0
+_ZERO_DISTURBANCE = DisturbanceEffects()
+
+
+class _CoronarySubstepHook:
+    """Reusable substep callback for HemodynamicModel.step to avoid per-step closure allocation."""
+
+    __slots__ = ("engine", "sao2")
+
+    def __init__(self, engine: SimulationEngine) -> None:
+        self.engine = engine
+        self.sao2 = 0.0
+
+    def __call__(self, sub_dt: float, sub_state, sub_lap_tm: float) -> None:
+        step_coronary_from_state(
+            self.engine, sub_dt, sub_state, self.sao2,
+            lap_tm=sub_lap_tm, invalidate_cache=False,
+        )
+
+
+def _sync_pk_circulation(engine: SimulationEngine, circ: float) -> None:
+    if circ != engine._last_pk_circulation or circ != engine._pk_propofol.circulation:
+        for model in engine._pk_all_models:
+            model.circulation = circ
+        engine._last_pk_circulation = circ
 
 
 def _step_monitors_light(
@@ -134,10 +153,11 @@ def _step_monitors_light(
     disturbances: DisturbanceEffects,
 ) -> None:
     """Fast scalar monitor update for hidden scenario prerolls without 100 Hz waveforms."""
+    engine._monitors_were_light = True
     state = engine.state
     state.respiratory_fatigue = float(engine.resp_mech.effort.muscle.fatigue)
     mac_sevo = engine.pk_sevo.state.mac
-    prop_bis, adjunct_bis = bis_hypnotic_components(engine)
+    prop_bis, adjunct_bis, eto_bis, midaz_bis = bis_hypnotic_inputs(engine)
     bis_val = engine.bis.step(
         dt,
         prop_bis,
@@ -148,6 +168,8 @@ def _step_monitors_light(
         temp_c=state.temp_c,
         disturbance_bis=disturbances.bis,
         ce_adjunct=adjunct_bis,
+        ce_etomidate=eto_bis,
+        ce_midazolam=midaz_bis,
     )
     _step_bis_display(engine, dt, bis_val)
     loc_val = float(loss_of_response(engine))
@@ -229,15 +251,37 @@ def _step_monitors_light(
                 or (engine.bag_mask_active and engine.vent._mandatory_type() is not None)
             )
         )
-        valid_esoph = esoph_ventilated and engine.airway_crisis.esophageal_co2_mmhg > 1.0
-        if valid_esoph:
-            readout.seed(float(engine.airway_crisis.esophageal_co2_mmhg))
+        breath_idx = engine.vent.breath_count
+        prev_breath = getattr(engine, "_light_capno_breath", None)
+        if prev_breath is None or prev_breath < 0:
+            engine._light_capno_breath = breath_idx
+            prev_breath = breath_idx
+        new_breaths = breath_idx - prev_breath
+        if esoph_ventilated:
+            esoph_co2 = float(engine.airway_crisis.esophageal_co2_mmhg)
+            if new_breaths > 0:
+                engine._light_capno_breath = breath_idx
+                if esoph_co2 > 1.0:
+                    breath_age = min(dt, max(0.0, engine.vent._since_measured))
+                    readout.value = esoph_co2
+                    readout._age_s = breath_age
+                    readout._has_sample = True
+                    readout._ever_sampled = True
+                    readout.record_measured_breath(esoph_co2, count=new_breaths)
+                else:
+                    readout.value = 0.0
+                    readout._age_s = 0.0
+                    readout._has_sample = False
+                    readout._breath_peaks.clear()
+            elif readout._has_sample:
+                readout._age_s += dt
             readout._has_gas_sample = False
             readout.et_gases = (0.0, 0.0, 0.0, 0.0)
+            readout._expire()
         else:
             readout.interrupt(dt, disconnected=not connected, idle_airway=not connected)
-        state.display_etco2 = float(readout.value) if valid_esoph else 0.0
-        state.etco2_signal_valid = valid_esoph
+        state.display_etco2 = float(readout.value)
+        state.etco2_signal_valid = readout.valid
         state.et_o2 = state.et_sevo = state.et_n2o = state.et_mac = 0.0
     elif not connected or not sampling_ok:
         engine.capno.reset()
@@ -305,9 +349,14 @@ def _step_monitors_light(
                 engine._light_capno_breath = breath_idx
                 breath_age = min(dt, max(0.0, engine.vent._since_measured))
                 eff_etco2 = float(state.etco2)
+                phase2_vol = engine.capno.PHASE_II_VOLUME
+                washout_frac = clamp01((port_vt_l - (dead_space_l - 0.5 * phase2_vol)) / max(1e-6, phase2_vol))
                 if shallow_vt:
                     shallow_frac = clamp01((port_vt_l - 0.5 * dead_space_l) / max(1e-6, 0.5 * dead_space_l))
-                    eff_etco2 *= shallow_frac
+                    # Narrow shallow-breath peaks undergo two-stage sidestream analyzer attenuation.
+                    eff_etco2 *= (min(washout_frac, shallow_frac) ** 1.8)
+                elif washout_frac < 1.0:
+                    eff_etco2 *= washout_frac ** 1.35
                 min_co2 = 3.0 if shallow_vt else 1.0
                 if eff_etco2 > min_co2:
                     readout.value = eff_etco2
@@ -342,6 +391,8 @@ def _step_monitors_light(
         )
     spo2_perf, spo2_delay_scale = spo2_perfusion_and_delay_for_state(engine, hemo_state, pp_light)
     engine.ecg.invalidate_cached_window()
+    if dt > 0.0 and engine.ecg._shock_artifact_s > 0.0:
+        engine.ecg._shock_artifact_s = max(0.0, engine.ecg._shock_artifact_s - dt)
     spo2_src = pulse_ox_target_spo2(engine)
     spo2_mon = engine.spo2_mon
     cpr_artifact = hemo_state.cpr_weight > 0.0
@@ -395,22 +446,19 @@ def sync_all_circulation(engine: SimulationEngine, circulation: float | None = N
     engine.glucose.sync_circulation(
         circ,
         engine.hemo.fluids,
-        exo_insulin_cp=engine.pk["insulin"].state.c1,
+        exo_insulin_cp=engine._pk_insulin.state.c1,
     )
     engine.lactate.sync_circulation(circ)
     engine.methemoglobin.sync_circulation(circ)
     engine.coagulation.sync_circulation(
         circ,
-        heparin_pk=cast(HeparinPK, engine.pk["heparin"]),
-        protamine_pk=cast(ProtaminePK, engine.pk["protamine"]),
-        plasma_volume_ml=engine.hemo.fluids.plasma_l * 1000.0,
-        blood_volume_ml=engine.hemo.blood_volume,
+        heparin_pk=engine._pk_heparin,
+        protamine_pk=engine._pk_protamine,
+        plasma_volume_ml=engine.hemo.fluids.active_plasma_l * 1000.0,
+        blood_volume_ml=engine.hemo.active_blood_volume_ml,
         capillary_leak_ml=engine.hemo.capillary_protein_leak_ml,
     )
-    if circ != 1.0 or engine._last_pk_circulation != 1.0:
-        for model in engine._pk_all_models:
-            model.circulation = circ
-        engine._last_pk_circulation = circ
+    _sync_pk_circulation(engine, circ)
     return circ
 
 
@@ -420,7 +468,7 @@ def step_simulation(engine: SimulationEngine, dt: float, *, update_monitors: boo
     if dt <= 0.0:
         return
     if dt > 0.25 and (
-        (engine.pk["succinylcholine"].state.c1 > 0.05 and engine.hemo.circulation_fraction() > 0.0)
+        (engine._pk_succinylcholine.state.c1 > 0.05 and engine.hemo.circulation_fraction() > 0.0)
         or engine._manual_breath_requested
         or engine.vent.manual_breath_active
         or (engine.resp.state.apnea and engine.state.sao2 < 75.0)
@@ -457,7 +505,11 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         engine.magnesium_infused_g += mg_g
         engine.hemo.fluids.give_magnesium_sulfate(mg_g * 4.05729, circulation=pre_circ, bolus_push_s=0.0)
     engine.thermal.update_depth(state.temp_c, thermal_hypnotic_ce(engine), thermal_mac(engine))
-    if engine.disturbance_active or engine.intubation_start_time is not None:
+    if (
+        engine.disturbance_active
+        or engine.intubation_start_time is not None
+        or (engine.pacemaker.is_on and engine.pacemaker.route == "transcutaneous")
+    ):
         engine._tol_current = stimulus_tolerance(engine)
 
     disturbance_complete = _disturbance_completes_during_step(engine, dt)
@@ -475,11 +527,14 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
     cpb_flow_override: float | None = None
     if ecmo.is_active and not ecmo.is_cpb:
         ecmo.apply_closed_circuit_drainage_limit(
-            hemo._calc_stressed_volume(), hemo.patient_blood_volume, BLOOD_VOLUME_MIN,
+            hemo._calc_stressed_volume(),
+            hemo.patient_blood_volume,
+            BLOOD_VOLUME_MIN,
+            vr_max_l_min=hemo.closed_circuit_vr_max_l_min(),
         )
     elif ecmo.is_cpb:
-        stressed_ml = hemo._calc_stressed_volume()
-        mcfp_now = stressed_ml / hemo.cv if hemo.cv > 0.0 else hemo.mcfp_0
+        stressed_ml = hemo._calc_signed_stressed_volume()
+        mcfp_now = max(0.0, stressed_ml) / hemo.cv if hemo.cv > 0.0 else hemo.mcfp_0
         min_pat_bv = max(BLOOD_VOLUME_MIN, hemo.unstressed_volume * 0.80)
         _, mean_cpb_pump = ecmo.compute_cpb_reservoir_step(
             dt,
@@ -492,23 +547,29 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         pending_res_ml = engine._pending_cpb_reservoir_volume_ml()
         hemo.extracorporeal_volume_ml = max(0.0, ecmo.total_circuit_mixing_volume_ml - pending_res_ml)
         cpb_flow_override = mean_cpb_pump
+    if ecmo.is_active and engine._pending_cpb_reservoir_fluids and dt > 0.0:
+        if ecmo.is_cpb:
+            q_mix_art = cpb_flow_override if cpb_flow_override is not None else ecmo.state.blood_flow_l_min
+            q_mix = 0.0 if is_cpb_isolated(engine, q_mix_art) else max(0.0, q_mix_art)
+        else:
+            q_mix = max(0.0, ecmo.state.blood_flow_l_min)
+        if q_mix > 0.0:
+            engine._mix_pending_cpb_reservoir_fluids(q_mix * 1000.0 * dt / 60.0)
     if ecmo.is_arterial_support:
         ecmo_art_flow_pre = cpb_flow_override if cpb_flow_override is not None else ecmo.state.blood_flow_l_min
         ecmo_ven_drain_pre = ecmo.state.venous_drainage_l_min if ecmo.is_cpb else ecmo_art_flow_pre
         cpb_open_pre, cpb_res_pre = cpb_open_drainage_state(
             engine, ecmo_art_flow_pre, ecmo_ven_drain_pre,
         )
-        if engine._pending_cpb_reservoir_fluids and not is_cpb_isolated(engine, ecmo_art_flow_pre):
-            engine._flush_pending_cpb_reservoir_fluids()
-            hemo.extracorporeal_volume_ml = ecmo.total_circuit_mixing_volume_ml
         engine._sync_isolated_cpb_blood(ecmo_art_flow_pre)
-        if (
-            engine._pending_cpb_reperfusion is not None
-            and ecmo.is_cpb
-            and not ecmo.state.aortic_cross_clamp
-            and ecmo_art_flow_pre > 0.2
-        ):
-            engine._trigger_pending_cpb_reperfusion()
+        if engine._pending_cpb_reperfusion is not None and ecmo.is_cpb and not ecmo.state.aortic_cross_clamp:
+            if ecmo.cardioplegia.protection <= 0.05 and ecmo_art_flow_pre <= 0.2:
+                engine._pending_cpb_reperfusion = None
+                ecmo.cardioplegia.reperfusion_pending = False
+            elif ecmo_art_flow_pre > 0.2 or (
+                ecmo_art_flow_pre > 0.02 and ecmo.cardioplegia.protection < 0.25
+            ):
+                engine._trigger_pending_cpb_reperfusion()
         if (
             abs(ecmo_art_flow_pre - hemo._ecmo_arterial_flow_l_min) > 1e-9
             or abs(ecmo_ven_drain_pre - hemo._ecmo_venous_drain_l_min) > 1e-9
@@ -532,11 +593,17 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         engine, dt, co_now=cardiac_output, cpb_flow_override=cpb_flow_override,
     )
     toxicity = engine.toxicity
-    lidocaine = engine.pk["lidocaine"]
-    bupivacaine = engine.pk["bupivacaine"]
-    ropivacaine = engine.pk["ropivacaine"]
+    lidocaine = engine._pk_lidocaine
+    bupivacaine = engine._pk_bupivacaine
+    ropivacaine = engine._pk_ropivacaine
     toxicity.step_lipid(dt, lidocaine.circulation)
-    art_ph_pre = ecmo.state.coronary_ph_37 if ecmo.is_arterial_support else engine.resp.state.ph_37
+    if ecmo.is_arterial_support or engine.resp.has_regional_arterial_pools:
+        art_ph_pre = regional_arterial_gases(engine, "coronary")[3]
+        _, _, upper_paco2_37, upper_ph_37 = regional_arterial_gases(engine, "upper")
+    else:
+        resp_st = engine.resp.state
+        art_ph_pre = upper_ph_37 = resp_st.ph_37
+        upper_paco2_37 = resp_st.pa_co2_37
     lidocaine.effect_input_fraction = toxicity.effect_input_fraction
     bupivacaine.effect_input_fraction = toxicity.effect_input_fraction_for(
         "bupivacaine", ph=art_ph_pre, concentration_ug_ml=bupivacaine.state.c1,
@@ -544,9 +611,12 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
     ropivacaine.effect_input_fraction = toxicity.effect_input_fraction_for(
         "ropivacaine", ph=art_ph_pre, concentration_ug_ml=ropivacaine.state.c1,
     )
-    step_pk(engine, dt, fi_sevo, fi_n2o, cardiac_output, cpb_flow_override=cpb_flow_override)
+    step_pk(
+        engine, dt, fi_sevo, fi_n2o, cardiac_output,
+        cpb_flow_override=cpb_flow_override, upper_ph_37=upper_ph_37,
+    )
     circ = engine.hemo.circulation_fraction(cardiac_output)
-    art_ph_37 = ecmo.state.coronary_ph_37 if ecmo.is_arterial_support else engine.resp.state.ph_37
+    art_ph_37 = art_ph_pre
     target_tox_ph = art_ph_37 * circ + min(art_ph_37, engine.resp.state.venous_ph_37) * (1.0 - circ)
     if engine._tox_ph is None:
         engine._tox_ph = art_ph_37
@@ -567,11 +637,12 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         bupivacaine_cv_ce=bupivacaine.state.ce_cv,
         ropivacaine_neuro_ce=ropivacaine.state.ce_neuro,
         ropivacaine_cv_ce=ropivacaine.state.ce_cv,
-        hr=180.0 if hemo_pre.rhythm_type == RhythmType.VFIB else hemo_pre.hr,
+        hr=180.0 if engine.hemo.rhythm_type == RhythmType.VFIB else hemo_pre.hr,
         epi_ce=state.epi_ce,
         vaso_ce=state.vaso_ce,
         flumazenil_ce=state.flumazenil_ce,
         circulation=circ,
+        brainstem_viability=engine.cerebral.brainstem_viability,
     )
     if engine._last_crisis_pending:
         la_cleared = (
@@ -585,19 +656,20 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             or (la_cleared and state.time > engine._last_crisis_started_at + 15.0)
         ):
             engine._last_crisis_pending = False
+    remi_ce = engine._pk_remi.state.ce
     opioid_raw = opioid_equivalent(
-        engine.pk["remi"].state.ce, state.fentanyl_ce, state.morphine_ce, state.hydromorphone_ce,
+        remi_ce, state.fentanyl_ce, state.morphine_ce, state.hydromorphone_ce,
     )
     brainstem_viability = engine.cerebral.brainstem_viability
     opioid_paco2 = (
-        ecmo.state.upper_body_paco2_37 * (state.pa_co2 / max(1e-6, engine.resp.state.pa_co2_37))
-        if ecmo.is_arterial_support
+        upper_paco2_37 * (state.pa_co2 / max(1e-6, engine.resp.state.pa_co2_37))
+        if (ecmo.is_arterial_support or engine.resp.has_regional_arterial_pools)
         else state.pa_co2
     )
     engine.opioid_toxicity.step(
         dt,
         fentanyl_ce=state.fentanyl_ce,
-        remi_ce=engine.pk["remi"].state.ce,
+        remi_ce=remi_ce,
         opioid_ce_raw=opioid_raw,
         naloxone_ce=state.naloxone_ce,
         muscle_strength=central_muscle_strength(engine),
@@ -617,7 +689,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
     )
     engine.thermal.metabolic_factor *= toxicity.metabolic_factor
     mh = engine.malignant_hyperthermia
-    sux_muscle_cp = max(state.succinylcholine_ce, engine.pk["succinylcholine"].state.c1 * circ)
+    sux_muscle_cp = max(state.succinylcholine_ce, engine._pk_succinylcholine.state.c1 * circ)
     mh_sevo_mac = skeletal_muscle_sevo_mac(engine, include_brain_max=True)
     mh.step(dt, sevo_mac=mh_sevo_mac, succinylcholine_cp=sux_muscle_cp,
             dantrolene_ce=state.dantrolene_ce, oxygen_supply=engine.resp.oxygen_supply_fraction)
@@ -640,7 +712,6 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         spont_breathing = (
             not engine.resp.state.apnea
             and engine.resp.state.vt > VT_MIN
-            and not is_esophageal_intubation(engine)
         )
         if not ptx_connected:
             ptx_mean_paw = 0.0
@@ -711,7 +782,10 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
             p_alv_n2o=engine.pk_n2o.state.p_alv,
             p_art_n2o=(
                 engine.pk_n2o.state.p_art_upper
-                if ecmo.is_arterial_support
+                if (
+                    ecmo.is_arterial_support
+                    or abs(engine.pk_n2o.state.p_art_upper - engine.pk_n2o.state.p_art_lower) > 1e-9
+                )
                 else engine.pk_n2o.state.p_art
             ),
             circulation=circ,
@@ -765,13 +839,16 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         cerebral_map = (1.0 - cpr_share) * intrinsic_art_map + cpr_share * cpr_driving_map
         if cpr_share > 0.0:
             base_co_ref = engine.hemo.base_co_l_min
-            # Closed-chest CPR delivers ~20-34% of normal CBF: enough to protect against
-            # rapid anoxic injury (Astrup 1981 >20% threshold) without restoring cortical
-            # wakefulness (>35% electrical threshold).
-            cpr_cbf_cap = clamp(1.35 * (hemo_state.co / max(0.1, base_co_ref)), 0.0, 0.34)
-            flow_ceiling: float | None = (
-                cpr_cbf_cap if cpr_share >= 1.0 else (2.0 - cpr_share * (2.0 - cpr_cbf_cap))
-            )
+            # Closed-chest CPR delivers ~20-34% of normal CBF (Astrup 1981), while any
+            # concurrent native or VA-ECMO flow adds CBF in proportion to its share of
+            # normal CO (porcine low-flow VA-ECMO 5-10 mL/kg/min -> ~24% carotid flow
+            # in Bělohlávek 2012).
+            cpr_co_part = max(0.0, hemo_state.co - non_cpr_co)
+            cpr_cbf_cap = clamp(1.35 * (cpr_co_part / max(0.1, base_co_ref)), 0.0, 0.34)
+            non_cpr_cbf_cap = min(2.0, 1.5 * (non_cpr_co / max(0.1, base_co_ref)))
+            combined_cap = min(2.0, cpr_cbf_cap + non_cpr_cbf_cap)
+            cpr_limit_weight = clamp01(cpr_share / 0.25)
+            flow_ceiling: float | None = 2.0 - cpr_limit_weight * (2.0 - combined_cap)
         else:
             flow_ceiling = None
     else:
@@ -805,16 +882,16 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         volatile_luxury=clamp01(state.mac_sevo + 0.5 * state.mac_n2o),
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
     )
-    if update_monitors:
-        step_monitors(engine, dt, physiology.hemo_state, physiology.resp_state, disturbances)
-    else:
-        _step_monitors_light(engine, dt, physiology.hemo_state, physiology.resp_state, disturbances)
     step_temperature(
         engine,
         dt,
         opioid_effect=physiology.opioid_thermo_effect,
         cpb_mean_flow_l_min=physiology.cpb_mean_flow_l_min,
     )
+    if update_monitors:
+        step_monitors(engine, dt, physiology.hemo_state, physiology.resp_state, disturbances)
+    else:
+        _step_monitors_light(engine, dt, physiology.hemo_state, physiology.resp_state, disturbances)
     check_cardiac_arrest(engine, dt)
     if disturbance_complete and engine.disturbance_active:
         engine.stop_disturbance()
@@ -960,7 +1037,8 @@ def step_mechanics(
         * engine.neuraxial.respiratory_muscle_strength
     )
     lung.effort.muscle.oxygen_fraction = engine.resp.oxygen_supply_fraction
-    aeration.spontaneous_breathing = not resp.apnea and resp.vt > VT_MIN and engine.airway_status.patency > 0.5
+    patency_w = clamp01((engine.airway_status.patency - 0.25) / 0.50)
+    aeration.spontaneous_breathing = patency_w if (not resp.apnea and resp.vt > VT_MIN) else 0.0
     aeration.glottic_intact = not is_infraglottic_airway(engine)
     # The patient's unassisted neural demand sets inspiratory effort; muscle strength
     # and fatigue cap mechanical pressure inside PatientEffort._begin().
@@ -1186,6 +1264,27 @@ def step_mechanics(
     )
 
 
+def _thermal_perfusion_weight(engine: SimulationEngine, *, respect_arrest: bool = False) -> float:
+    """Continuous hypothalamic thermoregulation perfusion weight (0-1) across native and mechanical flow."""
+    hemo_st = engine.hemo.state
+    if not _is_pulseless(engine, hemo_st):
+        return 0.0 if (respect_arrest and engine.state.cardiac_arrest) else 1.0
+    ecmo = engine.extracorporeal
+    if not ecmo.is_arterial_support:
+        return 0.0
+    flow = max(0.0, float(hemo_st.pump_flow))
+    min_flow = max(1.0, 0.25 * engine.hemo.normal_base_co_l_min)
+    if engine.state.temp_c < 25.0:
+        min_flow *= 0.60
+        min_map = 20.0
+    else:
+        min_map = 25.0
+    eff_map = max(hemo_st.perfusion_map, hemo_st.map)
+    flow_w = clamp01(flow / min_flow)
+    map_w = clamp01((eff_map - 10.0) / max(1.0, min_map - 10.0))
+    return flow_w * map_w
+
+
 def update_shivering(engine: SimulationEngine, dt: float) -> None:
     """Update shivering intensity based on temperature, perfusion, and anesthetic state."""
     state = engine.state
@@ -1193,12 +1292,12 @@ def update_shivering(engine: SimulationEngine, dt: float) -> None:
     # Shivering muscle is as sensitive to block as the adductor pollicis.
     muscle_factor = state.twitch / 100.0
     circ = engine.hemo.circulation_fraction()
-    perfusing = is_systemic_perfusing(engine) and not state.cardiac_arrest
+    perfusing_w = _thermal_perfusion_weight(engine, respect_arrest=True)
     brainstem_viability = engine.cerebral.brainstem_viability
     state.shivering = float(
         engine.thermal.step_shivering(
             dt, state.temp_c, state.bis, remi_effect, muscle_factor,
-            unconscious=state.loc, perfusing=perfusing,
+            unconscious=state.loc, perfusing=perfusing_w,
             neuraxial_shiver_shift_c=engine.neuraxial.shiver_threshold_shift_c,
             neuraxial_muscle_keep=engine.neuraxial.shiver_muscle_keep,
             circulation=circ,
@@ -1231,22 +1330,12 @@ def step_temperature(
         if ecmo.is_active
         else 0.0
     )
-    ecmo_flow_thermal = (
-        cpb_mean_flow_l_min
-        if (ecmo.is_cpb and cpb_mean_flow_l_min is not None)
-        else (
-            ecmo.state.effective_blood_flow_l_min
-            if ecmo.is_vv
-            else (ecmo.state.blood_flow_l_min if ecmo.is_active else 0.0)
-        )
-    )
-    # Engage the 2-compartment extracorporeal thermal shell only when the circuit
-    # heater-cooler is actively exchanging sensible heat (avoiding a low-flow cliff
-    # when the heater-cooler is off or flow is negligible).
+    # Engage the 2-compartment extracorporeal thermal shell only when sensible
+    # heat exchange is genuinely active (avoiding a low-flow jump near 0.1 L/min).
     ecmo_thermal_active = (
         ecmo.is_active
         and ecmo.state.heater_cooler_on
-        and (abs(hx_watts) > 1.0 or (ecmo_flow_thermal > 0.10 and abs(ecmo.state.water_target_c - state.temp_c) > 0.01))
+        and abs(hx_watts) >= 5.0
     )
     brainstem_viability = engine.cerebral.brainstem_viability
     state.temp_c = float(engine.thermal.step_temperature(
@@ -1256,7 +1345,7 @@ def step_temperature(
         state.surface_cooling,
         oxygen_supply_fraction=engine.resp.oxygen_supply_fraction,
         sepsis_severity=engine.sepsis.severity,
-        perfusing=is_systemic_perfusing(engine),
+        perfusing=_thermal_perfusion_weight(engine),
         opioid_effect=remi_effect,
         extracorporeal_heat_w=hx_watts,
         extracorporeal_active=ecmo_thermal_active,
@@ -1271,7 +1360,7 @@ def step_temperature(
 def stimulus_effects(engine: SimulationEngine, dt: float) -> DisturbanceEffects:
     """Drug-attenuated effects of surgical and intubation stimulation over one step."""
     if not engine.disturbance_active and engine.intubation_start_time is None:
-        return DisturbanceEffects()
+        return _ZERO_DISTURBANCE
     active = []
     if engine.disturbance_active:
         active.append((engine.disturbances, engine.disturbance_start_time))
@@ -1328,7 +1417,7 @@ def step_disturbances(engine: SimulationEngine, dt: float) -> DisturbanceEffects
         if actual_bled > 0.0:
             engine.coagulation.record_blood_loss(
                 actual_bled,
-                hemo.blood_volume + actual_bled,
+                hemo.active_blood_volume_ml + actual_bled,
                 hematocrit=hemo.get_hematocrit(),
                 isovolemic=False,
             )
@@ -1365,8 +1454,9 @@ def step_disturbances(engine: SimulationEngine, dt: float) -> DisturbanceEffects
                 if amount_this_step > 0:
                     if infusion.label == "lipid":
                         engine.toxicity.add_lipid(amount_this_step)
-                    pv_pre = hemo.fluids.plasma_l * 1000.0
-                    bv_pre = hemo.blood_volume
+                    pv_pre = hemo.fluids.active_plasma_l * 1000.0
+                    bv_pre = hemo.active_blood_volume_ml
+                    rbc_pre = hemo.active_red_cell_volume_ml
                     hemo.add_volume(
                         amount_this_step,
                         hematocrit=infusion.hematocrit,
@@ -1374,8 +1464,14 @@ def step_disturbances(engine: SimulationEngine, dt: float) -> DisturbanceEffects
                         label=infusion.label,
                         storage_days=infusion.storage_days,
                     )
+                    if infusion.hematocrit > 0.0:
+                        added_rbc = max(0.0, hemo.active_red_cell_volume_ml - rbc_pre)
+                        if added_rbc > 0.0:
+                            engine.methemoglobin.dilute_red_cells(
+                                rbc_pre, added_rbc, circulation=hemo.circulation_fraction(),
+                            )
                     if is_plasma_product:
-                        pv_post = hemo.fluids.plasma_l * 1000.0
+                        pv_post = hemo.fluids.active_plasma_l * 1000.0
                         engine.coagulation.record_transfusion(
                             infusion.label,
                             amount_this_step,
@@ -1594,31 +1690,22 @@ def compute_ventilator_drive_demand(
 
 
 def evaluate_and_apply_pacemaker(
-    engine: SimulationEngine, dt: float, *, base_excess: float | None = None,
+    engine: SimulationEngine, dt: float | None, *, base_excess: float | None = None,
 ):
     """Evaluate pacemaker capture against current rhythm and myocardial state, and apply to hemo."""
     hemo = engine.hemo
     ecmo = engine.extracorporeal
-    state = engine.state
     pacemaker = engine.pacemaker
     if base_excess is None:
-        if ecmo.is_arterial_support:
-            cor_ph = ecmo.state.coronary_ph_37
-            cor_pco2 = ecmo.state.coronary_paco2_37
+        if ecmo.is_arterial_support or engine.resp.has_regional_arterial_pools:
+            _, _, cor_pco2, cor_ph = regional_arterial_gases(engine, "coronary")
             be_val = standard_base_excess(cor_ph, plasma_bicarbonate(cor_ph, cor_pco2))
         else:
             be_val = engine.resp.state.base_excess
     else:
         be_val = base_excess
-    ecmo_cpb = ecmo.is_cpb
-    pace_temp_c = (
-        ecmo.state.myocardial_temp_c
-        if (
-            ecmo_cpb
-            and (ecmo.cardioplegia.dose_count > 0 or abs(ecmo.state.myocardial_temp_c - state.temp_c) > 0.05)
-        )
-        else state.temp_c
-    )
+    pace_temp_c = effective_myocardial_temp_c(engine)
+    unpaced_sv = hemo.unpaced_rhythm_sv_factor()
     if pacemaker.mode == "off":
         status = pacemaker.evaluate(
             intrinsic_rhythm=hemo.rhythm_type,
@@ -1631,14 +1718,23 @@ def evaluate_and_apply_pacemaker(
             magnesium_block=hemo.magnesium_block,
             temp_c=pace_temp_c,
             base_excess=be_val,
+            unpaced_sv_mult=unpaced_sv,
             dt=dt,
         )
-        if hemo._pacing_captured or hemo._pacing_mode != "off":
+        unified = pacemaker._sv_transition_active
+        if (
+            hemo._pacing_captured
+            or hemo._pacing_mode != "off"
+            or hemo._pacing_sv_mult != 1.0
+            or hemo._pacing_sv_unified
+            or unified
+        ):
             hemo.set_pacing_capture(
                 captured=status.captured,
                 mode=status.mode,
                 rate_bpm=status.paced_hr,
-                sv_multiplier=status.sv_multiplier,
+                sv_multiplier=status.sv_multiplier if unified else 1.0,
+                unified=unified,
             )
         return status
     cardioplegia_now = ecmo.is_arterial_support and ecmo.state.cardioplegia_arrest
@@ -1656,13 +1752,16 @@ def evaluate_and_apply_pacemaker(
         base_excess=be_val,
         cardioplegia_arrest=cardioplegia_now,
         stimulus_tolerance=engine._tol_current,
+        unpaced_sv_mult=unpaced_sv,
         dt=dt,
     )
+    unified = status.captured or pacemaker._sv_transition_active
     hemo.set_pacing_capture(
         captured=status.captured,
         mode=status.mode,
         rate_bpm=status.paced_hr,
-        sv_multiplier=status.sv_multiplier,
+        sv_multiplier=status.sv_multiplier if unified else 1.0,
+        unified=unified,
     )
     return status
 
@@ -1678,25 +1777,22 @@ def step_machine(
     circuit = engine.circuit
     resp = engine.resp
     btps_to_stpd = resp.btps_to_stpd
-    if engine._o2_flush_remaining_s > 0.0 and dt > 0.0:
+    if engine._o2_flush_remaining_s > 1e-9 and dt > 0.0:
         flush_dt = min(dt, engine._o2_flush_remaining_s)
         circuit.o2_flush_flow = O2_FLUSH_FLOW_L_MIN * (flush_dt / dt)
         engine._o2_flush_remaining_s = max(0.0, engine._o2_flush_remaining_s - dt)
+        if engine._o2_flush_remaining_s <= 1e-9:
+            engine._o2_flush_remaining_s = 0.0
     else:
+        engine._o2_flush_remaining_s = 0.0
         circuit.o2_flush_flow = 0.0
     fgf_now = circuit.fgf_total()
-    delivered_setting = (
-        engine.vaporizer.step(dt, fgf_now) if engine.config.sevoflurane_enabled else 0.0
-    )
-    circuit.vaporizer_setting = (
-        delivered_setting
-        if fgf_now > 0.0 or not engine.vaporizer.state.is_on
-        else engine.vaporizer.state.setting
-    )
-    circuit.vaporizer_on = bool(
-        engine.config.sevoflurane_enabled
-        and (engine.vaporizer.state.is_on or delivered_setting > 0.0)
-    )
+    if engine.config.sevoflurane_enabled:
+        circuit.vaporizer_on = bool(engine.vaporizer.state.is_on)
+        circuit.vaporizer_setting = engine.vaporizer.state.setting if circuit.vaporizer_on else 0.0
+    else:
+        circuit.vaporizer_on = False
+        circuit.vaporizer_setting = 0.0
 
     if co_now is None:
         co_now = engine.hemo.state.co
@@ -1720,11 +1816,12 @@ def step_machine(
         # draining the ascending bellows unless FGF matches or exceeds minute leak.
         s_vent = engine.vent.settings
         if s_vent.mode in VOLUME_TARGETED:
-            open_mv = (
+            vol_mv = (
                 max(0.0, s_vent.rr * s_vent.tv / 1000.0)
                 if (s_vent.rr >= MIN_DELIVERABLE_RR and s_vent.tv >= MIN_DELIVERABLE_TV_ML)
                 else 0.0
             )
+            open_mv = vol_mv + 0.45 * max(0.0, s_vent.peep)
         elif s_vent.mode == "CPAP":
             open_mv = 0.45 * max(0.0, s_vent.peep)
         elif s_vent.mode == "PSV":
@@ -1747,6 +1844,22 @@ def step_machine(
             )
             open_mv = pinsp_mv + 0.45 * max(0.0, s_vent.peep)
         leak_l_min = open_mv * btps_to_stpd
+    elif not vent_on and (
+        engine.state.airway_mode == AirwayType.NONE
+        or (engine.state.airway_mode == AirwayType.MASK and engine.mask_seal <= 0.0)
+    ):
+        open_bag_mv = (
+            max(0.0, engine.bag_mask_rr * engine.bag_mask_vt)
+            if (
+                engine.bag_mask_active
+                and engine.bag_mask_rr >= MIN_DELIVERABLE_RR
+                and engine.bag_mask_vt * 1000.0 >= MIN_DELIVERABLE_TV_ML
+                and engine.apl_cmh2o >= MIN_DELIVERABLE_PRESSURE_CMH2O
+            )
+            else 0.0
+        )
+        open_apl_mv = 0.45 * max(0.0, engine._apl_pressure)
+        leak_l_min = (open_bag_mv + open_apl_mv) * btps_to_stpd
     elif is_esophageal_intubation(engine) and assisted_positive_pressure(engine):
         esoph_mv = _supported_minute_ventilation(engine)
         leak_l_min = max(0.0, esoph_mv) * (1.0 - ESOPHAGEAL_RETURN_FRACTION) * btps_to_stpd
@@ -1815,21 +1928,21 @@ def step_machine(
         exchange = terms
         frc_inflow_stpd = max(0.0, terms.exhaled_vc_btps_l) * btps_to_stpd * 60.0 / dt if dt > 0.0 else 0.0
         inflow_stpd = terms.passive_stpd_l_min + frc_inflow_stpd
+        old_tracheal = engine._tracheal_gas
         tracheal_fio2, tracheal_fi_sevo, tracheal_fin2o, tracheal_fin2 = advance_tracheal_gas(
             engine, dt, inflow_stpd_l_min=inflow_stpd, effective_va=va, circuit_share=circuit_share,
         )
-        if va <= 1e-4:
+        fi_sevo = tracheal_fi_sevo
+        fi_n2o = tracheal_fin2o
+        if circuit_share >= 1.0 - 1e-9:
             circuit_fio2, circuit_fi_sevo, circuit_fin2o, circuit_fin2 = (
                 tracheal_fio2, tracheal_fi_sevo, tracheal_fin2o, tracheal_fin2
             )
-            fi_sevo = tracheal_fi_sevo
-            fi_n2o = tracheal_fin2o
         else:
-            circuit_fio2, circuit_fi_sevo, circuit_fin2o, circuit_fin2 = circuit_inspired_mixture(
-                composition, tracheal_fio2, circuit_share
-            )
-            fi_sevo = circuit_share * circuit_fi_sevo
-            fi_n2o = circuit_share * circuit_fin2o
+            circuit_fio2 = composition.fio2
+            circuit_fi_sevo = composition.fi_agent
+            circuit_fin2o = composition.fin2o
+            circuit_fin2 = composition.fin2
         alv_ds = resp.alveolar_deadspace_fraction
         if ecmo_active:
             sevo_ecmo_kw = _extracorporeal_volatile_kwargs(
@@ -1929,13 +2042,15 @@ def step_machine(
             lung_volume_l=target_lung_vol,
             exchange=terms, effective_va_l_min=va,
         )
-        # During apneic bulk inflow, gas enters the conserved dead-space buffer at
-        # circuit composition and leaves into the alveoli at tracheal composition.
-        if va <= 1e-4 and inflow_stpd > 0.0:
-            uptake_o2 += circuit_share * inflow_stpd * (composition.fio2 - tracheal_fio2)
-            uptake_sevo += circuit_share * inflow_stpd * (composition.fi_agent - tracheal_fi_sevo)
-            uptake_n2o += circuit_share * inflow_stpd * (composition.fin2o - tracheal_fin2o)
-            uptake_n2 += circuit_share * inflow_stpd * (composition.fin2 - tracheal_fin2)
+        # Gas stored in or flushed from the conserved dead-space buffer stays in
+        # exact mass balance with the sealed breathing circuit across apneic and tidal flows.
+        new_tracheal = engine._tracheal_gas
+        if circuit_share >= 1.0 - 1e-9 and dt > 0.0 and new_tracheal != old_tracheal:
+            ds_rate = DEADSPACE_APNEIC_STPD_L * 60.0 / dt
+            uptake_o2 += ds_rate * (new_tracheal[0] - old_tracheal[0])
+            uptake_sevo += ds_rate * (new_tracheal[1] - old_tracheal[1])
+            uptake_n2o += ds_rate * (new_tracheal[2] - old_tracheal[2])
+            uptake_n2 += ds_rate * (new_tracheal[3] - old_tracheal[3])
     pre_reservoir = circuit.reservoir_volume
     pre_bellows = circuit.bellows_fraction
     drive_demand = compute_ventilator_drive_demand(engine, vent_on=vent_on, fgf_l_min=fgf_now)
@@ -1948,6 +2063,7 @@ def step_machine(
         leak_l_min=leak_l_min,
         rebreathed_share=rebreathed_share,
         drive_gas_l_min=drive_demand,
+        vaporizer=engine.vaporizer if engine.config.sevoflurane_enabled else None,
     )
     circuit.vaporizer_on = bool(engine.config.sevoflurane_enabled and engine.vaporizer.state.is_on)
     if not circuit.vaporizer_on:
@@ -1982,6 +2098,7 @@ def step_pk(
     co_curr: float,
     *,
     cpb_flow_override: float | None = None,
+    upper_ph_37: float | None = None,
 ) -> None:
     """Update pharmacokinetic models and synchronize their public state."""
     state = engine.state
@@ -2103,54 +2220,58 @@ def step_pk(
         else ()
     )
 
-    rates_get = rates.get
+    active_sync: list[int] | None = None if ecmo_active else []
     if not segmented_keys or "roc" not in segmented_keys:
-        _step_roc_drug(engine, dt, rates_get("roc", 0.0), mac_sevo, mac_n2o)
-    for key, model, is_simple in engine._pk_step_entries:
+        _step_roc_drug(engine, dt, rates["roc"], mac_sevo, mac_n2o)
+    for key, model, is_simple, has_infusion, sync_idx in engine._pk_step_entries:
         if segmented_keys and key in segmented_keys:
+            if active_sync is not None and sync_idx >= 0:
+                active_sync.append(sync_idx)
             continue
-        rate = rates_get(key, 0.0)
+        rate = rates[key] if has_infusion else 0.0
         if is_simple:
             s = model.state
-            if rate or model.basal_input_rate or s.c1 or s.ce or s.c2 or s.c3:
+            if rate or s.c1 or s.ce or s.c2 or s.c3 or model.basal_input_rate:
                 model.step(dt, rate)
+                if active_sync is not None and sync_idx >= 0:
+                    active_sync.append(sync_idx)
         elif rate or model.basal_input_rate or model.has_mass():
             model.step(dt, rate)
-    heparin_pk = cast(HeparinPK, engine.pk["heparin"])
-    protamine_pk = cast(ProtaminePK, engine.pk["protamine"])
+            if active_sync is not None and sync_idx >= 0:
+                active_sync.append(sync_idx)
+    heparin_pk = engine._pk_heparin
+    protamine_pk = engine._pk_protamine
     was_prot_rxn = engine.event_active("protamine_reaction")
+    ecmo = engine.extracorporeal
+    is_cpb = ecmo.is_cpb
     cpb_flow_for_coag = (
         cpb_flow_override
-        if (engine.extracorporeal.is_cpb and cpb_flow_override is not None)
-        else (engine.extracorporeal.state.blood_flow_l_min if engine.extracorporeal.is_cpb else 0.0)
+        if (is_cpb and cpb_flow_override is not None)
+        else (ecmo.state.blood_flow_l_min if is_cpb else 0.0)
     )
-    coag_ph = (
-        engine.extracorporeal.state.upper_body_ph_37
-        if engine.extracorporeal.is_arterial_support
-        else engine.resp.state.ph_37
-    )
+    coag_ph = regional_arterial_gases(engine, "upper")[3] if upper_ph_37 is None else upper_ph_37
     engine.coagulation.step(
         dt,
         heparin_pk,
         protamine_pk,
-        heparin_rate_u_s=rates.get("heparin", 0.0),
-        protamine_rate_mg_s=rates.get("protamine", 0.0),
-        temp_c=engine.state.temp_c,
+        heparin_rate_u_s=rates["heparin"],
+        protamine_rate_mg_s=rates["protamine"],
+        temp_c=state.temp_c,
         ph=coag_ph,
         hematocrit=engine.hemo.arterial_hematocrit,
         baseline_hct=engine.hemo.baseline_hct,
         circulation=engine.hemo.circulation_fraction(co_curr),
         ionized_calcium_mmol_l=engine.hemo.fluids.arterial_ionized_calcium(coag_ph),
-        plasma_volume_ml=engine.hemo.fluids.plasma_l * 1000.0,
-        blood_volume_ml=engine.hemo.blood_volume,
-        cpb_active=engine.extracorporeal.is_cpb,
-        cpb_flow_fraction=clamp01(cpb_flow_for_coag / 0.5) if engine.extracorporeal.is_cpb else 0.0,
+        plasma_volume_ml=engine.hemo.fluids.active_plasma_l * 1000.0,
+        blood_volume_ml=engine.hemo.active_blood_volume_ml,
+        cpb_active=is_cpb,
+        cpb_flow_fraction=clamp01(cpb_flow_for_coag / 0.5) if is_cpb else 0.0,
         capillary_leak_ml=engine.hemo.capillary_protein_leak_ml,
     )
     if not was_prot_rxn and engine.event_active("protamine_reaction"):
         from anasim.core.action_log import ACTION_EVENT_START
 
-        engine.actions.record(engine.state.time, ACTION_EVENT_START, label="protamine_reaction")
+        engine.actions.record(state.time, ACTION_EVENT_START, label="protamine_reaction")
     if engine.config.tci_enabled:
         for key, model in engine.pump_pk.items():
             if segmented_keys and key in segmented_keys:
@@ -2184,9 +2305,8 @@ def step_pk(
                         engine.pump_pk[key].step(rem_dt, rate)
                     engine._tci_accumulators[key] = engine._tci_accumulators.get(key, 0.0) + rem_dt
                     break
-    if engine.extracorporeal.is_active:
-        ecmo = engine.extracorporeal
-        if ecmo.is_cpb:
+    if ecmo_active:
+        if is_cpb:
             seq_flow = (
                 cpb_flow_override
                 if cpb_flow_override is not None
@@ -2206,13 +2326,13 @@ def step_pk(
             membrane_area_m2=ecmo.state.membrane_area_m2,
             active=seq_flow > 1e-6,
         )
-    sync_pk_state(engine)
+    sync_pk_state(engine, active_indices=active_sync)
 
 
 def _step_roc_drug(
     engine: SimulationEngine, seg_dt: float, rate: float, mac_sevo: float, mac_n2o: float,
 ) -> None:
-    roc = engine.pk["roc"]
+    roc = engine._pk_roc
     tof = engine.tof_pd
     has_sug = tof.sugammadex.state.c1 > 0.0 or tof.complex.state.c1 > 0.0
     if not (
@@ -2227,7 +2347,7 @@ def _step_roc_drug(
         or tof.complex.state.c2
     ):
         return
-    neo_ce = engine.pk["neostigmine"].state.ce_nmj
+    neo_ce = engine._pk_neostigmine.state.ce_nmj
     if seg_dt > 0.05 and (tof.sugammadex.state.c1 > 1e-3 or tof.complex.state.c1 > 1e-3):
         substeps = max(1, math.ceil(seg_dt / 0.05))
         h = seg_dt / substeps
@@ -2256,81 +2376,101 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     Hemodynamic and physiological covariates are blood volume, cardiac output,
     renal perfusion, arterial plasma albumin, and core temperature.
     """
-    pk = engine.pk
-    propofol: PropofolPKEleveld = pk["propofol"]  # type: ignore[assignment]
+    propofol = engine._pk_propofol
     # Below 30% of resting output, as in arrest and CPR, flow limits drug transport.
     circulation = engine.hemo.circulation_fraction(co_curr)
     # Drug-drug PK interactions follow arterial-lagged concentrations so zero-flow arrest
     # neither resets existing interactions nor leaps discontinuously at infinitesimal flow.
-    midazolam: MidazolamPK = pk["midazolam"]  # type: ignore[assignment]
-    neostigmine = pk["neostigmine"]
-    succinylcholine: SuccinylcholinePK = pk["succinylcholine"]  # type: ignore[assignment]
+    midazolam = engine._pk_midazolam
+    neostigmine = engine._pk_neostigmine
+    succinylcholine = engine._pk_succinylcholine
     prop_c1 = propofol.state.c1
     midaz_c1 = midazolam.state.c1
     neo_c1 = neostigmine.state.c1
     neo_ce_nmj = neostigmine.state.ce_nmj
     if dt > 0.0:
-        engine._inter_prop_cp = max(
-            0.0, advance_arterial_lag(engine._inter_prop_cp, engine._last_inter_prop_cp, prop_c1, dt, circulation, 8.0),
-        )
-        engine._inter_midaz_cp = max(
-            0.0, advance_arterial_lag(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, dt, circulation, 8.0),
-        )
-        engine._inter_neo_c1 = max(
-            0.0, advance_arterial_lag(engine._inter_neo_c1, engine._last_inter_neo_c1, neo_c1, dt, circulation, 8.0),
-        )
-        engine._inter_neo_ce_nmj = max(
-            0.0,
-            advance_arterial_lag(engine._inter_neo_ce_nmj, engine._last_inter_neo_ce_nmj, neo_ce_nmj, dt, circulation, 8.0),
-        )
+        if prop_c1 or engine._inter_prop_cp or engine._last_inter_prop_cp:
+            engine._inter_prop_cp = max(
+                0.0, advance_arterial_lag(engine._inter_prop_cp, engine._last_inter_prop_cp, prop_c1, dt, circulation, 8.0),
+            )
+        if midaz_c1 or engine._inter_midaz_cp or engine._last_inter_midaz_cp:
+            engine._inter_midaz_cp = max(
+                0.0, advance_arterial_lag(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, dt, circulation, 8.0),
+            )
+        if neo_c1 or engine._inter_neo_c1 or engine._last_inter_neo_c1:
+            engine._inter_neo_c1 = max(
+                0.0, advance_arterial_lag(engine._inter_neo_c1, engine._last_inter_neo_c1, neo_c1, dt, circulation, 8.0),
+            )
+        if neo_ce_nmj or engine._inter_neo_ce_nmj or engine._last_inter_neo_ce_nmj:
+            engine._inter_neo_ce_nmj = max(
+                0.0,
+                advance_arterial_lag(engine._inter_neo_ce_nmj, engine._last_inter_neo_ce_nmj, neo_ce_nmj, dt, circulation, 8.0),
+            )
     else:
-        engine._inter_prop_cp = max(
-            0.0, commit_arterial_step(engine._inter_prop_cp, engine._last_inter_prop_cp, prop_c1, circulation),
-        )
-        engine._inter_midaz_cp = max(
-            0.0, commit_arterial_step(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, circulation),
-        )
-        engine._inter_neo_c1 = max(
-            0.0, commit_arterial_step(engine._inter_neo_c1, engine._last_inter_neo_c1, neo_c1, circulation),
-        )
-        engine._inter_neo_ce_nmj = max(
-            0.0, commit_arterial_step(engine._inter_neo_ce_nmj, engine._last_inter_neo_ce_nmj, neo_ce_nmj, circulation),
-        )
+        if prop_c1 or engine._inter_prop_cp or engine._last_inter_prop_cp:
+            engine._inter_prop_cp = max(
+                0.0, commit_arterial_step(engine._inter_prop_cp, engine._last_inter_prop_cp, prop_c1, circulation),
+            )
+        if midaz_c1 or engine._inter_midaz_cp or engine._last_inter_midaz_cp:
+            engine._inter_midaz_cp = max(
+                0.0, commit_arterial_step(engine._inter_midaz_cp, engine._last_inter_midaz_cp, midaz_c1, circulation),
+            )
+        if neo_c1 or engine._inter_neo_c1 or engine._last_inter_neo_c1:
+            engine._inter_neo_c1 = max(
+                0.0, commit_arterial_step(engine._inter_neo_c1, engine._last_inter_neo_c1, neo_c1, circulation),
+            )
+        if neo_ce_nmj or engine._inter_neo_ce_nmj or engine._last_inter_neo_ce_nmj:
+            engine._inter_neo_ce_nmj = max(
+                0.0, commit_arterial_step(engine._inter_neo_ce_nmj, engine._last_inter_neo_ce_nmj, neo_ce_nmj, circulation),
+            )
     engine._last_inter_prop_cp = prop_c1
     engine._last_inter_midaz_cp = midaz_c1
     engine._last_inter_neo_c1 = neo_c1
     engine._last_inter_neo_ce_nmj = neo_ce_nmj
     if circulation > 0.0:
-        engine.pk_nore.update_propofol(engine._inter_prop_cp)
-        propofol.update_midazolam(engine._inter_midaz_cp)
-        midazolam.update_propofol(engine._inter_prop_cp)
-        succinylcholine.update_neostigmine(engine._inter_neo_c1, engine._inter_neo_ce_nmj)
+        prop_inter = engine._inter_prop_cp
+        if prop_inter != engine._applied_inter_prop_cp:
+            engine._pk_nore.update_propofol(prop_inter)
+            midazolam.update_propofol(prop_inter)
+            engine._applied_inter_prop_cp = prop_inter
+        midaz_inter = engine._inter_midaz_cp
+        if midaz_inter != engine._applied_inter_midaz_cp:
+            propofol.update_midazolam(midaz_inter)
+            engine._applied_inter_midaz_cp = midaz_inter
+        neo_c1_inter = engine._inter_neo_c1
+        neo_ce_inter = engine._inter_neo_ce_nmj
+        if neo_c1_inter != engine._applied_inter_neo_c1 or neo_ce_inter != engine._applied_inter_neo_ce_nmj:
+            succinylcholine.update_neostigmine(neo_c1_inter, neo_ce_inter)
+            engine._applied_inter_neo_c1 = neo_c1_inter
+            engine._applied_inter_neo_ce_nmj = neo_ce_inter
     tof = engine.tof_pd
     base_bv = engine.hemo.blood_volume_0
     blood_lost = engine.hemo.total_blood_out_ml - engine._pk_blood_out_ml
     if blood_lost > 0.0:
-        pre_loss_bv = max(500.0, engine.hemo.blood_volume + blood_lost)
+        pre_loss_bv = max(500.0, engine.hemo.active_blood_volume_ml + blood_lost)
         engine.toxicity.lipid_ml *= max(0.0, 1.0 - blood_lost / pre_loss_bv)
         lost_l = blood_lost / 1000.0
         base_bv_l = base_bv / 1000.0
-        for model in pk.values():
+        for model in engine.pk.values():
             model.remove_blood(lost_l, base_bv_l)
         tof.sugammadex.remove_blood(lost_l, base_bv_l)
         tof.complex.remove_blood(lost_l, base_bv_l)
+        engine.glucose.remove_endo_insulin_blood(lost_l, base_bv_l)
         engine._pk_blood_out_ml = engine.hemo.total_blood_out_ml
     # Heart failure's low output slows flow-dependent clearance. Pregnancy's
     # added output mostly perfuses the uterus and kidneys, so it is the reference.
     base_co = engine.hemo.normal_base_co_l_min
     if base_bv <= 0.0 or base_co <= 0.0:
         return
-    if circulation != propofol.circulation or (circulation != 1.0 or engine._last_pk_circulation != 1.0):
-        for model in engine._pk_all_models:
-            model.circulation = circulation
-        engine._last_pk_circulation = circulation
-    iso_now = is_cpb_isolated(engine) and isolated_cpb_volume_ml(engine) > 0.0
+    _sync_pk_circulation(engine, circulation)
+    if engine.extracorporeal.is_cpb and is_cpb_isolated(engine):
+        iso_now = max(0.0, engine.hemo.blood_volume - engine.hemo.patient_blood_volume) > 0.0
+        mix_bv_ml = engine.hemo.patient_blood_volume
+    else:
+        iso_now = False
+        mix_bv_ml = engine.hemo.blood_volume
     park_transition = iso_now and not engine._cpb_pk_parked
     unpark_transition = (not iso_now) and engine._cpb_pk_parked
-    mix_bv_ml = effective_mixing_blood_volume_ml(engine)
     v_ratio = clamp(mix_bv_ml / base_bv, 0.1, 2.5)
     co_ratio = clamp(co_curr / base_co, 0.1, 2.0)
     renal_perf = engine.hemo.renal_perfusion
@@ -2359,15 +2499,24 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
     temp_dist = 1.6 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
     tof._temp_c = temp_c
     pending = (v_ratio, co_ratio, renal_perf, bv_l, temp_c, temp_met, temp_dist)
+    morph_pk = engine._pk_morphine
     for idx, (model, is_simple) in enumerate(engine._pk_all_entries):
         if unpark_transition:
             parked_mass = engine._cpb_pk_parked_mass.pop(idx, 0.0)
-            if parked_mass > 0.0:
+            m6g_act, m6g_norm = engine._cpb_pk_parked_m6g if model is morph_pk else (0.0, 0.0)
+            has_parked_m6g = model is morph_pk and (m6g_act > 0.0 or m6g_norm > 0.0)
+            if parked_mass > 0.0 or has_parked_m6g:
                 model.update_hemodynamics(
                     v_ratio, co_ratio, renal_perf,
                     blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
                 )
-                model.state.c1 += parked_mass / max(1e-3, model.v1)
+                inv_v1 = 1.0 / max(1e-3, model.v1)
+                if parked_mass > 0.0:
+                    model.state.c1 += parked_mass * inv_v1
+                if has_parked_m6g:
+                    morph_pk._m6g_actual += m6g_act * inv_v1
+                    morph_pk._m6g_normal += m6g_norm * inv_v1
+                    engine._cpb_pk_parked_m6g = (0.0, 0.0)
                 continue
         if is_simple:
             if not model.basal_input_rate:
@@ -2378,29 +2527,52 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
         elif not model.basal_input_rate and not model._has_active_hemo_state():
             model._pending_hemo = pending
             continue
-        if park_transition and model.state.c1 > 0.0:
-            v1_before = model.v1
-            c1_before = model.state.c1
-            model.update_hemodynamics(
-                v_ratio, co_ratio, renal_perf,
-                blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
-            )
-            v1_after = model.v1
-            if v1_before > v1_after:
-                # Hold the circuit's central-compartment drug share outside patient blood
-                # so clamping off CPB conserves total mass without concentrating patient C1.
-                engine._cpb_pk_parked_mass[idx] = c1_before * (v1_before - v1_after)
-                model.state.c1 = c1_before
-        else:
-            model.update_hemodynamics(
-                v_ratio, co_ratio, renal_perf,
-                blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
-            )
+        if park_transition:
+            is_morph_m6g = model is morph_pk and (morph_pk._m6g_actual > 0.0 or morph_pk._m6g_normal > 0.0)
+            if model.state.c1 > 0.0 or is_morph_m6g:
+                v1_before = model.v1
+                c1_before = model.state.c1
+                m6g_a0 = morph_pk._m6g_actual if is_morph_m6g else 0.0
+                m6g_n0 = morph_pk._m6g_normal if is_morph_m6g else 0.0
+                model.update_hemodynamics(
+                    v_ratio, co_ratio, renal_perf,
+                    blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
+                )
+                v1_after = model.v1
+                if v1_before > v1_after:
+                    dv = v1_before - v1_after
+                    if c1_before > 0.0:
+                        # Hold the circuit's central-compartment drug share outside patient blood
+                        # so clamping off CPB conserves total mass without concentrating patient C1.
+                        engine._cpb_pk_parked_mass[idx] = c1_before * dv
+                        model.state.c1 = c1_before
+                    if is_morph_m6g:
+                        engine._cpb_pk_parked_m6g = (m6g_a0 * dv, m6g_n0 * dv)
+                        morph_pk._m6g_actual = m6g_a0
+                        morph_pk._m6g_normal = m6g_n0
+                continue
+        model.update_hemodynamics(
+            v_ratio, co_ratio, renal_perf,
+            blood_volume_l=bv_l, temp_c=temp_c, temp_met=temp_met, temp_dist=temp_dist,
+        )
+    engine.glucose.update_endo_insulin_volume(
+        v_ratio, bv_l, park=park_transition, unpark=unpark_transition,
+    )
     if park_transition:
+        iso_ml = isolated_cpb_volume_ml(engine)
+        total_bv_ml = max(1e-3, engine.hemo.blood_volume)
+        iso_frac = clamp01(iso_ml / total_bv_ml)
+        parked_lipid = engine.toxicity.lipid_ml * iso_frac
+        engine._cpb_parked_lipid_ml = parked_lipid
+        engine.toxicity.lipid_ml = max(0.0, engine.toxicity.lipid_ml - parked_lipid)
         engine._cpb_pk_parked = True
     elif unpark_transition:
+        if engine._cpb_parked_lipid_ml > 0.0:
+            engine.toxicity.lipid_ml += engine._cpb_parked_lipid_ml
+            engine._cpb_parked_lipid_ml = 0.0
         engine._cpb_pk_parked = False
         engine._cpb_pk_parked_mass.clear()
+        engine._cpb_pk_parked_m6g = (0.0, 0.0)
     engine._pk_hemo_scale_cache = (v_ratio, co_ratio, renal_perf, temp_c)
 
 
@@ -2475,28 +2647,6 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
             light_factor = clamp01(1.0 - active_tol)
             laryng_target = clamp01(light_factor * laryng_cap * drive_gate * engine.cerebral.respiratory_drive)
 
-        loc_gate = clamp01((state.loc - 0.15) / 0.15)
-        splint_gate = clamp01((11.5 - splint_pressure) / 3.0)
-        if drive_gate > 0.0 and loc_gate > 0.0 and splint_gate > 0.0:
-            if extub_tol is None:
-                extub_tol = extubation_tolerance(engine)
-            # Active laryngospasm maintenance is broken by deepening anesthesia at the fast
-            # clinical-response site (e.g. 0.5-0.8 mg/kg IV propofol rescue; pediatric series
-            # in Afshan 2002, case report in Nawfal and Baraka 2002) while preserving Stage II sensitivity.
-            rescue_tol = engine.response.tolerance(
-                state.hypnotic_response_ce,
-                state.opioid_ce,
-                mac_sevo=state.mac_sevo,
-                mac_n2o=state.mac_n2o,
-                ce_ketamine=state.ketamine_ce,
-                ce_lidocaine=state.lidocaine_ce,
-                intensity=0.32,
-            )
-            tol_gate = clamp01((0.72 - max(extub_tol, rescue_tol)) / 0.15)
-            stage_ii_weight = drive_gate * loc_gate * splint_gate * tol_gate
-        else:
-            stage_ii_weight = 0.0
-
         # Smoothly shorten spasm persistence as laryngeal neuromuscular tone weakens,
         # and relax active spasm rapidly toward target (0 when unstimulated) whenever
         # neuromuscular blockade reduces laryng_cap below current severity.
@@ -2506,6 +2656,27 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
             if tau > 0.0:
                 engine.laryngospasm_severity += (target - engine.laryngospasm_severity) * -math.expm1(-dt / tau)
         elif target < engine.laryngospasm_severity:
+            loc_gate = clamp01((state.loc - 0.15) / 0.15)
+            splint_gate = clamp01((11.5 - splint_pressure) / 3.0)
+            if drive_gate > 0.0 and loc_gate > 0.0 and splint_gate > 0.0:
+                if extub_tol is None:
+                    extub_tol = extubation_tolerance(engine)
+                # Active laryngospasm maintenance is broken by deepening anesthesia at the fast
+                # clinical-response site (e.g. 0.5-0.8 mg/kg IV propofol rescue; pediatric series
+                # in Afshan 2002, case report in Nawfal and Baraka 2002) while preserving Stage II sensitivity.
+                rescue_tol = engine.response.tolerance(
+                    state.hypnotic_response_ce,
+                    state.opioid_ce,
+                    mac_sevo=state.mac_sevo,
+                    mac_n2o=state.mac_n2o,
+                    ce_ketamine=state.ketamine_ce,
+                    ce_lidocaine=state.lidocaine_ce,
+                    intensity=0.32,
+                )
+                tol_gate = clamp01((0.72 - max(extub_tol, rescue_tol)) / 0.15)
+                stage_ii_weight = drive_gate * loc_gate * splint_gate * tol_gate
+            else:
+                stage_ii_weight = 0.0
             sustain_weight = stage_ii_weight * clamp01((laryng_cap - 0.15) / 0.55)
             tau_off = airway_tuning.laryngospasm_tau_off + (40.0 - airway_tuning.laryngospasm_tau_off) * sustain_weight
             if engine.laryngospasm_severity > laryng_cap and laryng_cap < 0.98:
@@ -2616,7 +2787,7 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         if upper_obstruction > 0.0
         else 0.0
     )
-    if state.airway_mode in (AirwayType.ETT, AirwayType.FONA, AirwayType.SGA):
+    if is_infraglottic_airway(engine) or state.airway_mode == AirwayType.SGA:
         r_collapse = 0.0
     else:
         fixed_obstruction = clamp01(
@@ -2695,11 +2866,14 @@ def step_physiology(
         mean_cpb_pump = cpb_flow_override
     elif ecmo.is_active and not ecmo.is_cpb:
         ecmo.apply_closed_circuit_drainage_limit(
-            hemo._calc_stressed_volume(), hemo.patient_blood_volume, BLOOD_VOLUME_MIN,
+            hemo._calc_stressed_volume(),
+            hemo.patient_blood_volume,
+            BLOOD_VOLUME_MIN,
+            vr_max_l_min=hemo.closed_circuit_vr_max_l_min(),
         )
     elif ecmo.is_cpb:
-        stressed_ml = hemo._calc_stressed_volume()
-        mcfp_now = stressed_ml / hemo.cv if hemo.cv > 0.0 else hemo.mcfp_0
+        stressed_ml = hemo._calc_signed_stressed_volume()
+        mcfp_now = max(0.0, stressed_ml) / hemo.cv if hemo.cv > 0.0 else hemo.mcfp_0
         min_pat_bv = max(BLOOD_VOLUME_MIN, hemo.unstressed_volume * 0.80)
         _, mean_cpb_pump = ecmo.compute_cpb_reservoir_step(
             dt,
@@ -2709,7 +2883,9 @@ def step_physiology(
             min_pat_bv,
             venous_compliance_ml_mmhg=hemo.cv,
         )
-        hemo.extracorporeal_volume_ml = ecmo.total_circuit_mixing_volume_ml
+        hemo.extracorporeal_volume_ml = max(
+            0.0, ecmo.total_circuit_mixing_volume_ml - engine._pending_cpb_reservoir_volume_ml(),
+        )
         engine._sync_isolated_cpb_blood(mean_cpb_pump)
         ecmo.sequestration.step(
             dt,
@@ -2861,7 +3037,7 @@ def step_physiology(
     glucose_state = engine.glucose.step(
         dt,
         fluids=hemo.fluids,
-        exo_insulin_cp=engine.pk["insulin"].state.c1,
+        exo_insulin_cp=engine._pk_insulin.state.c1,
         exo_epinephrine_ng_ml=state.epi_ce + neuraxial.absorbed_epi_ng_ml,
         beta2_dose_ratio=beta2_dr,
         mac_sevo=mac_sevo,
@@ -2887,10 +3063,19 @@ def step_physiology(
         blood_visc_ratio = math.exp(2.2 * (hct_now - 0.41)) * (1.0 + 0.025 * max(0.0, 37.0 - state.temp_c))
     if ecmo_cpb:
         cpb_isolated = is_cpb_isolated(engine, mean_cpb_pump)
-        cpg_room = max(0.0, ecmo.config.cpb_reservoir_max_ml - ecmo.state.reservoir_volume_ml)
-        blood_supply_avail = (not cpb_isolated) and (
-            ecmo.state.reservoir_volume_ml > 5.0
-            or mean_cpb_pump > 0.05
+        cpg_ctrl = ecmo.cardioplegia
+        if cpg_ctrl.active_infusion and cpg_ctrl.remaining_ml > 1e-6:
+            cpg_rec = cpg_ctrl.recipe(cpg_ctrl.protocol, cpg_ctrl.phase)
+            cpg_cryst_frac = cpg_rec.crystalloid_fraction
+            cpg_blood_frac = 1.0 - cpg_cryst_frac
+        else:
+            cpg_cryst_frac = 0.0
+            cpg_blood_frac = 0.0
+        blood_supply_avail, cpg_max_delivered = ecmo.cardioplegia_delivery_limits(
+            cpg_blood_frac,
+            cpg_cryst_frac,
+            mean_pump_flow_l_min=mean_cpb_pump,
+            isolated=cpb_isolated,
         )
         coronary_perf = clamp01(
             (mean_cpb_pump + max(0.0, hemo_pre.intrinsic_co)) / 0.5,
@@ -2903,26 +3088,19 @@ def step_physiology(
             patient_mg_mmol_l=hemo.fluids.serum_magnesium(),
             coronary_flow_reserve=hemo.coronary._reserve,
             viscosity_ratio=blood_visc_ratio,
-            max_crystalloid_ml=(
-                0.0 if cpb_isolated else (cpg_room if ecmo.state.venous_clamp_open > 0.0 else None)
-            ),
+            max_delivered_ml=cpg_max_delivered,
             blood_supply_available=blood_supply_avail,
             coronary_perfusion=coronary_perf,
             oxygen_availability=cpg_o2_avail,
         )
         cpg_circ = hemo.circulation_fraction(co_now)
-        if cpg_out.net_crystalloid_ml > 0.0:
-            cpg_room = max(0.0, ecmo.config.cpb_reservoir_max_ml - ecmo.state.reservoir_volume_ml)
-            cpg_add_req = (
-                min(cpg_out.net_crystalloid_ml, cpg_room)
-                if ecmo.state.venous_clamp_open > 0.0
-                else cpg_out.net_crystalloid_ml
-            )
-            if cpg_add_req > 0.0:
+        if cpg_out.delivered_total_ml > 0.0:
+            added_cpg = 0.0
+            if cpg_out.net_crystalloid_ml > 0.0:
                 before_bv = hemo.blood_volume
                 before_pv = hemo.fluids.plasma_l * 1000.0
                 hemo.add_volume(
-                    cpg_add_req,
+                    cpg_out.net_crystalloid_ml,
                     hematocrit=0.0,
                     retention_fraction=1.0,
                     label=f"cardioplegia_{ecmo.cardioplegia.protocol}",
@@ -2946,14 +3124,18 @@ def step_physiology(
                     state.platelets_10e9_l = float(coag_st.platelets_10e9_l)
                     state.inr = float(coag_st.inr)
                     state.act_s = float(coag_st.act_s)
-                if ecmo.state.venous_clamp_open > 0.0:
-                    ecmo.state.reservoir_volume_ml = min(
-                        ecmo.config.cpb_reservoir_max_ml,
-                        ecmo.state.reservoir_volume_ml + added_cpg,
-                    )
-                hemo.extracorporeal_volume_ml = max(
-                    0.0, ecmo.total_circuit_mixing_volume_ml - engine._pending_cpb_reservoir_volume_ml(),
-                )
+            return_frac = clamp01(ecmo.state.venous_clamp_open)
+            blood_drawn_ml = max(0.0, cpg_out.delivered_total_ml - cpg_out.net_crystalloid_ml)
+            delta_res_ml = return_frac * (blood_drawn_ml + added_cpg) - blood_drawn_ml
+            ecmo.state.reservoir_volume_ml = clamp(
+                ecmo.state.reservoir_volume_ml + delta_res_ml,
+                0.0,
+                ecmo.config.cpb_reservoir_max_ml,
+            )
+            ecmo.state.reservoir_low_alarm = ecmo.state.reservoir_volume_ml < ecmo.config.cpb_reservoir_low_ml
+            hemo.extracorporeal_volume_ml = max(
+                0.0, ecmo.total_circuit_mixing_volume_ml - engine._pending_cpb_reservoir_volume_ml(),
+            )
         new_pend_k = 0.0
         if cpg_out.net_k_meq > 0.0:
             if cpg_circ > 0.0:
@@ -2961,10 +3143,15 @@ def step_physiology(
                 new_pend_k = cpg_out.net_k_meq * (1.0 - cpg_circ)
             else:
                 engine._pending_cpg_k_meq += cpg_out.net_k_meq
+        new_pend_mg = 0.0
         if cpg_out.net_mg_mmol > 0.0:
-            hemo.fluids.give_magnesium_sulfate(
-                cpg_out.net_mg_mmol, circulation=cpg_circ, bolus_push_s=0.0,
-            )
+            if cpg_circ > 0.0:
+                hemo.fluids.give_magnesium_sulfate(
+                    cpg_out.net_mg_mmol * cpg_circ, circulation=1.0, bolus_push_s=0.0,
+                )
+                new_pend_mg = cpg_out.net_mg_mmol * (1.0 - cpg_circ)
+            else:
+                engine._pending_cpg_mg_mmol += cpg_out.net_mg_mmol
         new_pend_lido = 0.0
         if cpg_out.net_lidocaine_mg > 0.0:
             lido_pk = engine.pk["lidocaine"]
@@ -2987,6 +3174,16 @@ def step_physiology(
                     engine._pending_cpg_k_meq = 0.0
                 if dk > 0.0:
                     hemo.fluids.add_kcl(dk)
+            if engine._pending_cpg_mg_mmol > 0.0 or new_pend_mg > 0.0:
+                dmg = engine._pending_cpg_mg_mmol * flush + new_pend_mg * (1.0 - new_keep)
+                engine._pending_cpg_mg_mmol = max(
+                    0.0, engine._pending_cpg_mg_mmol * (1.0 - flush) + new_pend_mg * new_keep,
+                )
+                if engine._pending_cpg_mg_mmol < 1e-6:
+                    dmg += engine._pending_cpg_mg_mmol
+                    engine._pending_cpg_mg_mmol = 0.0
+                if dmg > 0.0:
+                    hemo.fluids.give_magnesium_sulfate(dmg, circulation=1.0, bolus_push_s=0.0)
             if engine._pending_cpg_lido_mg > 0.0 or new_pend_lido > 0.0:
                 dl = engine._pending_cpg_lido_mg * flush + new_pend_lido * (1.0 - new_keep)
                 engine._pending_cpg_lido_mg = max(
@@ -2998,17 +3195,23 @@ def step_physiology(
                 if dl > 0.0:
                     lido_pk = engine.pk["lidocaine"]
                     lido_pk.state.c1 += dl / max(1.0, lido_pk.v1)
-        elif new_pend_k > 0.0 or new_pend_lido > 0.0:
+        elif new_pend_k > 0.0 or new_pend_mg > 0.0 or new_pend_lido > 0.0:
             engine._pending_cpg_k_meq += new_pend_k
+            engine._pending_cpg_mg_mmol += new_pend_mg
             engine._pending_cpg_lido_mg += new_pend_lido
         if cpg_out.delivered_total_ml > 0.0:
             engine.thermal.add_fluid_heat_j(
-                cpg_out.delivered_total_ml, cpg_out.infusate_temp_c, state.temp_c, is_blood=False,
+                cpg_out.delivered_total_ml, cpg_out.infusate_temp_c, state.temp_c,
+                is_blood=False, extracorporeal=True,
             )
         if cpg_out.hot_shot_energy_boost > 0.0:
             hemo.coronary.energy_reserve = clamp01(hemo.coronary.energy_reserve + cpg_out.hot_shot_energy_boost)
-    elif (engine._pending_cpg_k_meq > 0.0 or engine._pending_cpg_lido_mg > 0.0) and dt > 0.0:
-        # Drain residual cardioplegia K+/lidocaine smoothly into circulation after weaning off CPB.
+    elif (
+        engine._pending_cpg_k_meq > 0.0
+        or engine._pending_cpg_mg_mmol > 0.0
+        or engine._pending_cpg_lido_mg > 0.0
+    ) and dt > 0.0:
+        # Drain residual cardioplegia K+/Mg2+/lidocaine smoothly into circulation after weaning off CPB.
         cpg_circ = hemo.circulation_fraction(co_now)
         if cpg_circ > 0.0:
             flush = -math.expm1(-dt * cpg_circ / 10.0)
@@ -3019,6 +3222,13 @@ def step_physiology(
                     dk += engine._pending_cpg_k_meq
                     engine._pending_cpg_k_meq = 0.0
                 hemo.fluids.add_kcl(dk)
+            if engine._pending_cpg_mg_mmol > 0.0:
+                dmg = engine._pending_cpg_mg_mmol * flush
+                engine._pending_cpg_mg_mmol = max(0.0, engine._pending_cpg_mg_mmol - dmg)
+                if engine._pending_cpg_mg_mmol < 1e-6:
+                    dmg += engine._pending_cpg_mg_mmol
+                    engine._pending_cpg_mg_mmol = 0.0
+                hemo.fluids.give_magnesium_sulfate(dmg, circulation=1.0, bolus_push_s=0.0)
             if engine._pending_cpg_lido_mg > 0.0:
                 dl = engine._pending_cpg_lido_mg * flush
                 engine._pending_cpg_lido_mg = max(0.0, engine._pending_cpg_lido_mg - dl)
@@ -3028,8 +3238,18 @@ def step_physiology(
                 lido_pk = engine.pk["lidocaine"]
                 lido_pk.state.c1 += dl / max(1.0, lido_pk.v1)
 
+    if not ecmo_cpb and ecmo.cardioplegia.myocardial_temp_tracked:
+        coronary_perf = clamp01(max(0.0, hemo_pre.co) / 0.5)
+        ecmo.cardioplegia.step_myocardial_temperature(
+            dt, core_temp_c=state.temp_c, coronary_perfusion=coronary_perf,
+        )
+        ecmo.state.myocardial_temp_c = ecmo.cardioplegia.myocardial_temp_c
+
     # Without flow, arterial pressure equals venous pressure, so coronary flow stops.
-    step_coronary_from_state(engine, dt, hemo_pre, resp_state.sao2)
+    # For dt > 0, coronary balance advances inside hemo.step() on each hemodynamic substep
+    # so asymmetric ischemia/reperfusion kinetics stay dt-invariant across respiratory swings.
+    if dt <= 0.0:
+        step_coronary_from_state(engine, dt, hemo_pre, resp_state.sao2)
 
     if ecmo_active:
         ecmo.update_line_pressures(hemo_pre.map, blood_visc_ratio)
@@ -3048,14 +3268,16 @@ def step_physiology(
         hemo_paco2 = ecmo.state.upper_body_paco2_37
         hemo_pao2 = ecmo.state.upper_body_pao2
         hemo_sao2 = ecmo.state.coronary_sao2
+        cor_paco2_37 = ecmo.state.coronary_paco2_37
         hemo_ph_37 = ecmo.state.coronary_ph_37
     elif regional_pools:
         _, hemo_pao2, hemo_paco2, _ = engine.resp.upper_arterial_gases
-        hemo_sao2, _, _, hemo_ph_37 = engine.resp.coronary_arterial_gases
+        hemo_sao2, _, cor_paco2_37, hemo_ph_37 = engine.resp.coronary_arterial_gases
     else:
         hemo_paco2 = resp_state.pa_co2_37
         hemo_pao2 = resp_state.p_arterial_o2
         hemo_sao2 = resp_state.sao2
+        cor_paco2_37 = resp_state.pa_co2_37
         hemo_ph_37 = resp_state.ph_37
     hemo_ph = hemo_ph_37 + (resp_state.ph - resp_state.ph_37)
     cpb_open_drainage, cpb_reservoir_ml = cpb_open_drainage_state(
@@ -3079,19 +3301,24 @@ def step_physiology(
         state.morphine_ce * inv_dr,
         state.hydromorphone_ce * inv_dr,
     )
-    pace_be = (
-        standard_base_excess(
-            hemo_ph_37,
-            plasma_bicarbonate(hemo_ph_37, ecmo.state.coronary_paco2_37),
-        )
-        if ecmo_art
-        else resp_state.base_excess
-    )
+    if ecmo_art or regional_pools:
+        pace_be = standard_base_excess(hemo_ph_37, plasma_bicarbonate(hemo_ph_37, cor_paco2_37))
+    else:
+        pace_be = resp_state.base_excess
     pace_status = evaluate_and_apply_pacemaker(engine, dt, base_excess=pace_be)
     pace_discomfort = pace_status.discomfort_stress
+    coronary_hook: _CoronarySubstepHook | None
+    if dt > 0.0:
+        hook = engine._coronary_substep_hook
+        hook.sao2 = resp_state.sao2
+        coronary_hook = hook
+    else:
+        coronary_hook = None
+    amiodarone_state = engine._pk_amiodarone.state
+    ketamine_state = engine._pk_ketamine.state
     hemo_state = engine.hemo.step(
         dt,
-        state.propofol_cp * engine.pk["propofol"].effect_input_fraction,
+        state.propofol_cp * engine._pk_propofol.effect_input_fraction,
         hemo_remi_cp,
         state.nore_ce,
         pit=hemo_pit,
@@ -3124,13 +3351,13 @@ def step_physiology(
         ce_ephedrine=state.ephedrine_ce,
         ce_neostigmine=state.neostigmine_ce,
         ce_amiodarone=state.amiodarone_ce,
-        ce_amiodarone_vasc=engine.pk["amiodarone"].state.ce_cv,
-        ce_amiodarone_hr=engine.pk["amiodarone"].state.ce_hr,
+        ce_amiodarone_vasc=amiodarone_state.ce_cv,
+        ce_amiodarone_hr=amiodarone_state.ce_hr,
         sodium_block=engine.toxicity.conduction_block,
         toxic_contractility_loss=engine.toxicity.contractility_loss,
         cns_depression=engine.toxicity.neural_depression,
-        ce_ketamine=engine.pk["ketamine"].state.ce_cv,
-        ce_ketamine_hr=engine.pk["ketamine"].state.ce_hr,
+        ce_ketamine=ketamine_state.ce_cv,
+        ce_ketamine_hr=ketamine_state.ce_hr,
         temp_c=state.temp_c,
         peep_cmH2O=total_peep_effect,
         sao2=hemo_sao2,
@@ -3169,6 +3396,7 @@ def step_physiology(
         pit_series=hemo_pits,
         brainstem_viability=brainstem_viability,
         naloxone_dr=nal_dr,
+        on_substep=coronary_hook,
     )
     fluid_circulation = hemo.circulation_fraction(hemo_state.co)
     if ecmo_art:
@@ -3198,7 +3426,8 @@ def step_physiology(
     if osmotic_plasma_ml != 0.0:
         hemo.apply_osmotic_plasma_shift(osmotic_plasma_ml)
     hemo.sync_electrolyte_effects(hemo_ph_37)
-    sync_neuromuscular_state(engine)
+    if hemo.effective_magnesium != engine.tof_pd.effective_magnesium_mmol_l:
+        sync_neuromuscular_state(engine)
     hypoxia, energy_failure, silent = myocardial_substrate(engine)
     cardioplegia_silent = ecmo_art and ecmo.state.cardioplegia_arrest
     cross_clamped = ecmo_art and ecmo.state.aortic_cross_clamp
@@ -3213,12 +3442,12 @@ def step_physiology(
         if engine.toxicity.dominant_agent in ("bupivacaine", "ropivacaine")
         else 0.0
     )
-    arrhythmia_temp_c = ecmo.state.myocardial_temp_c if ecmo_cpb else state.temp_c
+    arrhythmia_temp_c = effective_myocardial_temp_c(engine)
     rhythm = engine.arrhythmias.step(
         dt, hemo.rhythm_type, ischemia=hemo.coronary.ischemia, hypoxia=hypoxia,
         energy_failure=energy_failure, electrically_silent=silent or cardioplegia_silent,
         perfusing=perfusing,
-        lidocaine=engine.pk["lidocaine"].state.ce_cv, amiodarone=state.amiodarone_ce,
+        lidocaine=engine._pk_lidocaine.state.ce_cv, amiodarone=state.amiodarone_ce,
         hyperkalemia=hemo.hyperkalemia_arrhythmia,
         hypothermia=clamp01((29.5 - arrhythmia_temp_c) / 3.5),
         energy_reserve=hemo.coronary.energy_reserve,
@@ -3338,7 +3567,7 @@ def is_perfusing(engine: SimulationEngine, hemo_state=None) -> bool:
 def is_systemic_perfusing(engine: SimulationEngine, hemo_state=None) -> bool:
     """Whether native beats OR arterial mechanical support (VA ECMO / CPB) perfuse the body."""
     state = engine.hemo.state if hemo_state is None else hemo_state
-    if engine.extracorporeal.is_arterial_support and state.pump_flow > ARREST_CO_L_MIN:
+    if is_arterial_mechanical_perfusing(engine, state):
         return True
     return not _is_pulseless(engine, state)
 
@@ -3380,9 +3609,14 @@ def step_lactate(engine: SimulationEngine, dt: float) -> None:
     no_pulm_flow = engine.extracorporeal.is_active and hemo_state.pulmonary_flow <= 0.0
     venous_only_circ = circulation <= 0.0
     if base_removed != 0.0:
+        ven_only_w = (
+            1.0
+            if venous_only_circ
+            else (clamp01((1.0 - resp.oxygen_supply_fraction) / 0.05) if base_removed > 0.0 else 0.0)
+        )
         resp.remove_buffer_base(
             base_removed,
-            venous_only=(venous_only_circ or (base_removed > 0.0 and resp.oxygen_supply_fraction < 0.99)),
+            venous_only=ven_only_w,
             exclude_pulmonary=no_pulm_flow,
             circulation=circulation,
             pulmonary_flow=pulm_flow,
@@ -3401,9 +3635,9 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
     """Flag arrest after 15 s without effective pulses (suppressed when VA ECMO/CPB maintains perfusion)."""
     state = engine.state
     hemo_state = engine.hemo.state
-    if engine.extracorporeal.is_arterial_support and hemo_state.pump_flow > ARREST_CO_L_MIN:
+    if is_arterial_mechanical_perfusing(engine, hemo_state):
         if state.cardiac_arrest or engine._pulseless_s > 0.0:
-            engine._last_rosc_time = float(state.time) + dt
+            engine._record_circulation_restored(float(state.time) + dt)
         engine._pulseless_s = 0.0
         state.cardiac_arrest = False
         state.arrest_reason = ""
@@ -3447,7 +3681,7 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
     engine._pulseless_s = engine._pulseless_s + dt if pulseless else 0.0
     if not pulseless:
         if state.cardiac_arrest or was_pulseless:
-            engine._last_rosc_time = float(state.time) + dt
+            engine._record_circulation_restored(float(state.time) + dt)
         state.cardiac_arrest = False
         state.arrest_reason = ""
         state.alarms.pop("Arrest", None)
@@ -3457,7 +3691,7 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
 
     if rhythm in PULSELESS_RHYTHMS:
         reason = rhythm.value
-    elif rhythm == RhythmType.VTACH:
+    elif rhythm == RhythmType.VTACH and eff_hr >= 100.0:
         reason = "Pulseless ventricular tachycardia"
     elif eff_hr < ARREST_HR_BPM:
         reason = f"Extreme bradycardia (HR < {ARREST_HR_BPM:g} bpm)"

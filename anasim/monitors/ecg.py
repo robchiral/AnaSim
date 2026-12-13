@@ -29,6 +29,7 @@ _DISCORDANT_T_MV = -0.4
 JUNCTIONAL_FAILURE = 0.5
 IDIOVENTRICULAR_FAILURE = 0.65  # QRS reaches 120 ms
 _COMPRESSION_ARTIFACT_MV = 0.6
+_INF = math.inf
 
 
 def _ramp(value: float, bounds: tuple[float, float]) -> float:
@@ -72,16 +73,26 @@ def displayed_rhythm(
             raise ValueError(f"paced_mode must be a string, got {type(paced_mode).__name__}")
         if paced_mode != "off":
             return f"Paced ({paced_mode.upper()})"
-    if rhythm in (RhythmType.VTACH, RhythmType.VFIB, RhythmType.ASYSTOLE):
+    if rhythm in (RhythmType.VFIB, RhythmType.ASYSTOLE):
         return rhythm.value
     if sodium_block >= SILENT_BLOCK or magnesium_block >= SILENT_BLOCK:
         return RhythmType.ASYSTOLE.value
+    if rhythm == RhythmType.VTACH:
+        if hr is not None and hr < 40.0:
+            if conduction_failure >= AGONAL_FAILURE or hr < 20.0:
+                return "Agonal rhythm"
+            return "Idioventricular rhythm"
+        if hr is not None and hr < 100.0:
+            return "Wide-complex rhythm"
+        return rhythm.value
     if conduction_failure >= AGONAL_FAILURE:
         return "Agonal rhythm"
     if conduction_failure >= IDIOVENTRICULAR_FAILURE:
         return "Idioventricular rhythm"
     if sodium_block >= 0.2 or magnesium_block >= 0.2:
         return "Wide-complex rhythm"
+    if rhythm == RhythmType.SVT and hr is not None and hr < 100.0:
+        return "Junctional rhythm"
     if conduction_failure >= JUNCTIONAL_FAILURE and rhythm != RhythmType.AFIB:
         return "Junctional rhythm"
     if rhythm == RhythmType.SINUS_BRADY and hr is not None and hr >= 60.0:
@@ -162,6 +173,13 @@ def st_analyzable_scale(
     morphology = _MORPHOLOGIES.get(rhythm)
     if morphology is None or not morphology.t_amplitude:
         return 0.0
+    if (
+        conduction_failure <= _QRS_WIDENING[0]
+        and sodium_block <= 0.0
+        and hyperkalemia_block <= 0.0
+        and magnesium_block <= 0.0
+    ):
+        return 1.0
     wide = max(
         _ramp(conduction_failure, _QRS_WIDENING),
         clamp01(sodium_block),
@@ -188,11 +206,13 @@ class _DriftingOscillator:
         self._omega_dt = 0.0
 
     def step(self, dt: float, rng: np.random.Generator) -> float:
-        if not math.isfinite(dt) or dt <= 0.0:
-            return math.sin(self.phase)
         if dt != self._last_dt:
+            if not (0.0 < dt < _INF):
+                return math.sin(self.phase)
             self._last_dt = dt
-            a = min(1.0, dt / self.tau_s)
+            a = dt / self.tau_s
+            if a > 1.0:
+                a = 1.0
             self._a = a
             self._noise_sd = self.sd_hz * math.sqrt(2.0 * a)
             self._omega_dt = 2.0 * math.pi * dt
@@ -216,11 +236,16 @@ class ECGMonitor:
         self._rhythm: RhythmType | None = None
         self._rr_s = (0.0, 0.0, 0.0)
         self._waves: list[tuple[float, float, float, float, float]] = []
+        self._waves_min_t = _INF
+        self._waves_max_t = -_INF
+        self._tp_gap_start = _INF
+        self._tp_gap_end = -_INF
         self._spike_times: list[float] = []
         self._st_window: tuple[float, float, float] | None = None
         self._st_scale = 1.0
         self._hypok_st_mv = 0.0
         self._vulnerable_window: tuple[float, float] | None = None
+        self._vulnerable_key: tuple[RhythmType, float, float, float, float, bool, float, float] | None = None
         self._shock_artifact_s = 0.0
         self._last_paced_wide = False
         self._last_pacing_spikes: tuple[float, ...] = ()
@@ -235,12 +260,23 @@ class ECGMonitor:
         potassium: float = 4.0, hyperkalemia_block: float = 0.0, magnesium_block: float = 0.0,
         *, paced_wide_qrs: bool = False, pacing_spikes: tuple[float, ...] = (),
         ionized_calcium: float = 1.20,
+        previous_rr_s: float | None = None,
     ) -> None:
         """Lay out the previous, current and next beat around the current R peak."""
-        if beat_started and self._rhythm is not None:
-            self._rr_s = (self._rr_s[1], self._rr_s[2], rr_interval_s)
+        prev_in: float | None = (
+            float(previous_rr_s)
+            if (previous_rr_s is not None and math.isfinite(previous_rr_s) and previous_rr_s > 0.0)
+            else None
+        )
+        if self._rhythm is not rhythm_type:
+            prev_rr = prev_in if prev_in is not None else rr_interval_s
+            self._rr_s = (prev_rr, prev_rr, rr_interval_s)
+        elif beat_started:
+            prev_rr = prev_in if prev_in is not None else self._rr_s[2]
+            self._rr_s = (self._rr_s[1], prev_rr, rr_interval_s)
         else:
-            self._rr_s = (rr_interval_s,) * 3
+            prev_rr = prev_in if prev_in is not None else self._rr_s[1]
+            self._rr_s = (self._rr_s[0], prev_rr, rr_interval_s)
         self._rhythm = rhythm_type
 
         morphology = _MORPHOLOGIES[rhythm_type]
@@ -280,6 +316,11 @@ class ECGMonitor:
         self._hypok_st_mv = 0.09 * (hypok ** 1.2) if hypok > 0.0 else 0.0
         self._st_window = None
         self._vulnerable_window = None
+        cond_safe = clamp01(conduction_failure)
+        sod_safe = clamp01(sodium_block)
+        self._vulnerable_key = (
+            rhythm_type, cond_safe, sod_safe, hyperk, mg, bool(paced_wide_qrs), ica_safe, round(rr_into_current, 6),
+        )
         if morphology.t_amplitude:
             peak, width = _t_wave(
                 rr_into_current, qrs_wide, hypocalcemia_qtc_shift_s=hypoca_qtc_shift_s,
@@ -292,7 +333,12 @@ class ECGMonitor:
         beats = ((-rr_into_current, rr_into_prev), (0.0, rr_into_current), (rr_to_next, rr_to_next))
         waves: list[tuple[float, float, float, float, float]] = []
         spike_times: list[float] = []
+        min_t = _INF
+        max_t = -_INF
+        curr_max_t = -_INF
+        next_min_t = _INF
         for r_time, preceding_rr in beats:
+            is_next = r_time > 0.0
             for offset, amplitude, width in morphology.waves(
                 preceding_rr,
                 p_scale,
@@ -309,9 +355,22 @@ class ECGMonitor:
                 high = center + cutoff
                 if high > 0.0 and low < rr_to_next:
                     waves.append((low, high, center, amplitude, -0.5 / (width * width)))
+                    if low < min_t:
+                        min_t = low
+                    if high > max_t:
+                        max_t = high
+                    if is_next:
+                        if low < next_min_t:
+                            next_min_t = low
+                    elif high > curr_max_t:
+                        curr_max_t = high
             for spike_offset in pacing_spikes:
                 spike_times.append(r_time + spike_offset)
         self._waves = waves
+        self._waves_min_t = min_t
+        self._waves_max_t = max_t
+        self._tp_gap_start = curr_max_t
+        self._tp_gap_end = next_min_t
         self._spike_times = spike_times
 
     def vulnerable(self, cycle: CardiacCycleSample) -> bool:
@@ -324,6 +383,7 @@ class ECGMonitor:
         """Clear cached waveform-derived T-wave vulnerability window (used on lightweight steps)."""
         self._rhythm = None
         self._vulnerable_window = None
+        self._vulnerable_key = None
 
     def vulnerable_for_state(
         self,
@@ -339,25 +399,39 @@ class ECGMonitor:
         """Whether an unsynchronized shock falls on the T peak, including without waveform steps."""
         if not cycle.organized:
             return False
-        if cycle.rhythm_type == self._rhythm and self._vulnerable_window is not None:
+        hyperk = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(hyperkalemia_block)
+        mg = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(magnesium_block)
+        cond_safe = clamp01(conduction_failure)
+        sod_safe = clamp01(sodium_block)
+        ica_safe = ionized_calcium if math.isfinite(ionized_calcium) else 1.20
+        rr_for_t = (
+            cycle.previous_rr_s
+            if (cycle.previous_rr_s is not None and math.isfinite(cycle.previous_rr_s) and cycle.previous_rr_s > 0.0)
+            else cycle.rr_interval_s
+        )
+        req_key = (
+            cycle.rhythm_type, cond_safe, sod_safe, hyperk, mg, bool(paced_wide_qrs), ica_safe, round(rr_for_t, 6),
+        )
+        if (
+            cycle.rhythm_type == self._rhythm
+            and self._vulnerable_window is not None
+            and self._vulnerable_key == req_key
+        ):
             return self._vulnerable_window[0] <= cycle.elapsed_s <= self._vulnerable_window[1]
         morphology = _MORPHOLOGIES.get(cycle.rhythm_type)
         if morphology is None:
             return False
         if morphology.t_amplitude:
-            hyperk = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(hyperkalemia_block)
-            mg = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(magnesium_block)
             ischemic_wide = max(
-                _ramp(conduction_failure, _QRS_WIDENING),
-                clamp01(sodium_block),
+                _ramp(cond_safe, _QRS_WIDENING),
+                sod_safe,
                 0.85 * mg,
                 0.65 if paced_wide_qrs else 0.0,
             )
             qrs_wide = max(ischemic_wide, hyperk)
-            ica_safe = ionized_calcium if math.isfinite(ionized_calcium) else 1.20
             hypoca_qtc_shift_s = 0.0 if ica_safe >= 1.10 else min(0.16, 0.090 * (1.10 - ica_safe))
             peak, width = _t_wave(
-                cycle.rr_interval_s, qrs_wide, hypocalcemia_qtc_shift_s=hypoca_qtc_shift_s,
+                rr_for_t, qrs_wide, hypocalcemia_qtc_shift_s=hypoca_qtc_shift_s,
             )
             return peak - width <= cycle.elapsed_s <= peak + width
         if cycle.rhythm_type == RhythmType.VTACH:
@@ -392,6 +466,7 @@ class ECGMonitor:
         noise_u: float | None = None,
         extra_artifact: float = 0.0,
         ionized_calcium: float = 1.20,
+        previous_rr_s: float | None = None,
     ) -> float:
         """Fast scalar path for batched and single-sample monitor steps."""
         artifact = extra_artifact
@@ -405,6 +480,8 @@ class ECGMonitor:
                 artifact += -0.8 * math.exp(-(elapsed_shock - 0.03) / 0.06)
         if rhythm_type is RhythmType.ASYSTOLE or (rhythm_type is not RhythmType.VFIB and not organized):
             self._rhythm = None
+            self._vulnerable_window = None
+            self._vulnerable_key = None
             if shock_spike is not None:
                 return shock_spike
             u = self.rng.random() if noise_u is None else noise_u
@@ -412,14 +489,22 @@ class ECGMonitor:
 
         if rhythm_type is RhythmType.VFIB:
             self._rhythm = None
+            self._vulnerable_window = None
+            self._vulnerable_key = None
             # Coarse VF becomes fine as the myocardium exhausts its energy.
-            amplitude = 0.3 * (1.0 - 0.85 * conduction_failure) * (1.0 + 0.35 * self._vf_envelope.step(dt, self.rng))
+            cond_f = clamp01(conduction_failure)
+            amplitude = 0.3 * (1.0 - 0.85 * cond_f) * (1.0 + 0.35 * self._vf_envelope.step(dt, self.rng))
             val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
             return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
 
-        if beat_started or rhythm_type is not self._rhythm or (
-            paced_wide_qrs != self._last_paced_wide
-            or ((bool(pacing_spikes) or bool(self._last_pacing_spikes)) and pacing_spikes != self._last_pacing_spikes)
+        rr_changed = abs(rr_interval_s - self._rr_s[2]) > 1e-6 or (
+            previous_rr_s is not None
+            and 0.0 < previous_rr_s < _INF
+            and abs(previous_rr_s - self._rr_s[1]) > 1e-6
+        )
+        if beat_started or rhythm_type is not self._rhythm or rr_changed or (
+            paced_wide_qrs is not self._last_paced_wide
+            or (pacing_spikes is not self._last_pacing_spikes and pacing_spikes != self._last_pacing_spikes)
         ):
             self._last_paced_wide = paced_wide_qrs
             self._last_pacing_spikes = pacing_spikes
@@ -428,17 +513,21 @@ class ECGMonitor:
                 conduction_failure, sodium_block, potassium, hyperkalemia_block, magnesium_block,
                 paced_wide_qrs=paced_wide_qrs, pacing_spikes=pacing_spikes,
                 ionized_calcium=ionized_calcium,
+                previous_rr_s=previous_rr_s,
             )
 
         if shock_spike is not None:
             return shock_spike
 
         val = 0.0
-        _exp = math.exp
-        for low, high, center, amplitude, neg_half_inv_var in self._waves:
-            if low < elapsed_s < high:
-                offset = elapsed_s - center
-                val += amplitude * _exp(neg_half_inv_var * offset * offset)
+        if self._waves_min_t < elapsed_s < self._waves_max_t and not (
+            self._tp_gap_start <= elapsed_s <= self._tp_gap_end
+        ):
+            _exp = math.exp
+            for low, high, center, amplitude, neg_half_inv_var in self._waves:
+                if low < elapsed_s < high:
+                    offset = elapsed_s - center
+                    val += amplitude * _exp(neg_half_inv_var * offset * offset)
         if self._spike_times:
             half_dt = 0.5 * (dt if dt > 1e-4 else 1e-4)
             t_low = elapsed_s - half_dt
@@ -446,7 +535,8 @@ class ECGMonitor:
             for s_center in self._spike_times:
                 if t_low <= s_center < t_high:
                     val += 1.45
-        total_st_mv = (st_depression_mv if st_depression_mv > 0.0 else 0.0) + self._hypok_st_mv
+        safe_st = st_depression_mv if 0.0 < st_depression_mv < _INF else 0.0
+        total_st_mv = safe_st + self._hypok_st_mv
         if total_st_mv > 0.0:
             val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
 
@@ -473,7 +563,7 @@ class ECGMonitor:
         if dt < 0.0 or not math.isfinite(dt):
             return 0.0
         extra_artifact = 0.0
-        if compression_phase is not None:
+        if compression_phase is not None and math.isfinite(compression_phase):
             angle = 2.0 * math.pi * compression_phase
             extra_artifact += _COMPRESSION_ARTIFACT_MV * (math.sin(angle) + 0.3 * math.sin(2.0 * angle + 0.5))
         if unpaced_spike:
@@ -495,4 +585,5 @@ class ECGMonitor:
             tuple(pacing_spikes) if pacing_spikes else (),
             extra_artifact=extra_artifact,
             ionized_calcium=ionized_calcium,
+            previous_rr_s=cycle.previous_rr_s,
         )

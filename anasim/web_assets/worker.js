@@ -22,8 +22,9 @@ function describe(error) {
 
 async function load() {
   post({ type: "load_progress", stage: 1, label: "Loading runtime" });
-  const build = await (await fetch("build.json", { cache: "no-cache" })).json();
-  const archivePromise = fetch(build.package).then((response) => response.arrayBuffer());
+  const fetchOpts = { mode: "cors", credentials: "same-origin" };
+  const build = await (await fetch("build.json", { cache: "no-cache", ...fetchOpts })).json();
+  const archivePromise = fetch(build.package, fetchOpts).then((response) => response.arrayBuffer());
   const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);
   pyodide = await loadPyodide({ indexURL: build.pyodide });
   post({ type: "load_progress", stage: 2, label: "Loading libraries" });

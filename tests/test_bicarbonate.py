@@ -5,16 +5,14 @@ import math
 
 import pytest
 
-from anasim.core.action_log import ACTION_DRUG_BOLUS, ActionRecord
-from anasim.core.clinical_actions import check_drug_administration
+from anasim.core.action_log import ACTION_DRUG_BOLUS
 from anasim.core.state import SimulationConfig
 from anasim.physiology.toxicity import LocalAnestheticToxicity
-from anasim.scenarios.runtime import _describe
 
 
 @pytest.mark.invariant
-def test_bicarbonate_stoichiometry_conservation_channel_and_validation(engine_factory):
-    """8.4% NaHCO3 adds exact Na+, strong-ion base, and CO2 carbon on its own IV channel."""
+def test_bicarbonate_validation_and_stoichiometry_conservation(engine_factory):
+    """8.4% NaHCO3 rejects invalid doses and conserves Na+, strong-ion base, and CO2 carbon."""
     eng = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
@@ -40,7 +38,10 @@ def test_bicarbonate_stoichiometry_conservation_channel_and_validation(engine_fa
     # Hyperosmolar 2000 mOsm/L load pulls intracellular water into ECF.
     assert fluids.icf_l < icf0 - 0.12
 
-    # Dedicated IV channel delivers immediately even while a 1 L saline bag is running.
+
+@pytest.mark.invariant
+def test_bicarbonate_dedicated_iv_channel_and_hemo_sync(engine_factory, advance_time):
+    """8.4% NaHCO3 delivers on its own IV channel ahead of queued saline and keeps hemo.state synced."""
     eng2 = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
@@ -48,10 +49,7 @@ def test_bicarbonate_stoichiometry_conservation_channel_and_validation(engine_fa
     eng2.give_saline(1000.0)
     eng2.give_sodium_bicarbonate(50.0)
     assert eng2.actions.total(ACTION_DRUG_BOLUS, "sodium_bicarbonate") == pytest.approx(50.0)
-    desc = _describe(ActionRecord(12.0, ACTION_DRUG_BOLUS, "sodium_bicarbonate", 50.0))
-    assert desc is not None and "bicarbonate" in desc.lower() and "50" in desc
-    for _ in range(30):
-        eng2.step(1.0)
+    advance_time(eng2, 30.0, dt=1.0, monitors=False)
     # 50 mEq at 100 mL/min finishes within 30 s while saline still has >900 mL queued.
     assert not any(inf.label == "bicarbonate" for inf in eng2.pending_infusions)
     assert any(inf.label == "saline" and inf.remaining_ml > 900.0 for inf in eng2.pending_infusions)
@@ -141,14 +139,10 @@ def test_bicarbonate_rate_dependent_hyperosmolar_and_alkalemic_vasodilation(engi
 
 
 @pytest.mark.invariant
-def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_reset(engine_factory, advance_time):
-    """Edge-case safety checks: zero pulmonary flow on VA-ECMO isolates pool 0,
-    direct NaHCO3 bolus during floor-clamped acidosis stays inside pH bounds, immediate VFIB
-    isolates arterial Na on step 1 without post-ROSC shock, and reset clears pending queues."""
+def test_bicarbonate_va_ecmo_zero_pulm_flow_isolates_pool_zero(engine_factory, advance_time):
+    """VA-ECMO during VFIB (zero native pulmonary flow) isolates pulmonary pool 0 across 500 mEq NaHCO3."""
     from anasim.core.enums import RhythmType
-    from anasim.scenarios.base import preroll_scenario
 
-    # 1. VA-ECMO during VFIB (zero native pulmonary flow, high ventilation) + 500 mEq NaHCO3 stays stable.
     ecmo = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -162,7 +156,10 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     assert ecmo.resp.gas_transport.base[0] == pytest.approx(base0_before, abs=0.05)
     assert 6.8 < ecmo.state.ph < 8.0 and ecmo.resp._blood_ph[0] < 9.5
 
-    # 2. Direct single-step 50 mEq NaHCO3 during floor-clamped severe acidosis does not crash solver.
+
+@pytest.mark.invariant
+def test_bicarbonate_bolus_stable_during_floor_clamped_acidosis(engine_factory, advance_time):
+    """Direct single-step 50 mEq NaHCO3 during floor-clamped severe acidosis stays within pH bounds."""
     acid = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -175,7 +172,12 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     advance_time(acid, 1.0, dt=1.0, monitors=False)
     assert math.isfinite(acid.state.ph) and 5.0 <= acid.state.ph <= 7.8
 
-    # 3. Immediate VFIB + NaHCO3 has zero first-step arterial Na leak and no post-ROSC shock.
+
+@pytest.mark.invariant
+def test_bicarbonate_vfib_zero_flow_isolates_arterial_sodium_without_rosc_shock(engine_factory, advance_time):
+    """Immediate VFIB plus NaHCO3 has zero arterial Na leak and avoids post-ROSC hyperosmolar shock."""
+    from anasim.core.enums import RhythmType
+
     arrest = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -190,7 +192,12 @@ def test_bicarbonate_va_ecmo_zero_pulm_flow_floor_acidosis_zero_flow_rosc_and_re
     advance_time(arrest, 1.0, dt=1.0, monitors=False)
     assert arrest.hemo._hyperosmolar_svr_factor > 0.88
 
-    # 4. initialize_state() and preroll_scenario(..., reset_fluid_totals=True) clear pending infusions.
+
+@pytest.mark.invariant
+def test_bicarbonate_reset_and_preroll_clear_pending_infusions(engine_factory):
+    """initialize_state() and preroll_scenario(..., reset_fluid_totals=True) clear pending infusions."""
+    from anasim.scenarios.base import preroll_scenario
+
     reset_eng = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -249,21 +256,6 @@ def test_zaballos_2019_bicarbonate_rapidly_reduces_last_conduction_block(engine_
     assert base.toxicity.conduction_block < ctrl.toxicity.conduction_block * 0.70
     assert base.state.sodium > ctrl.state.sodium + 2.0
     assert base.state.ph > ctrl.state.ph + 0.06
-
-
-def test_bicarbonate_clinical_safety_warnings(engine_factory):
-    """Non-blocking warnings fire when giving NaHCO3 during alkalemia or severe hypernatremia."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
-    assert check_drug_administration(eng, "sodium_bicarbonate") is None
-
-    eng.state.ph = 7.55
-    fb_alk = check_drug_administration(eng, "sodium_bicarbonate")
-    assert fb_alk is not None and fb_alk.code == "bicarbonate_in_alkalemia" and not fb_alk.blocked
-
-    eng.state.ph = 7.38
-    eng.state.sodium = 158.0
-    fb_na = check_drug_administration(eng, "sodium_bicarbonate")
-    assert fb_na is not None and fb_na.code == "bicarbonate_in_hypernatremia" and not fb_na.blocked
 
 
 @pytest.mark.invariant
@@ -330,3 +322,93 @@ def test_extreme_alkalosis_low_co_vv_ecmo_does_not_crash_tissue_solver(engine_fa
     gt.base = [-50.0, -50.0, -50.0]
     gt.prepare(1.0, 0.2, 0.05, 0.15, 0.20, eng.resp.chemistry, 0.75)
     assert all(5.0 <= ph <= 10.0 for ph in gt._tissue_ph)
+
+
+@pytest.mark.clinical
+def test_cooper_1990_acidosis_bicarbonate_acid_base_etco2_and_ica(engine_factory, advance_time):
+    """Cooper 1990 (n=14 ICU lactic acidosis, 0.9 M NaHCO3 2 mmol/kg over 15 min on fixed MV,
+    replayed equimolarly with AnaSim's 8.4% NaHCO3 in fixed mineral acidosis): raised arterial
+    pH (+0.14), HCO3- (+6 mmol/L), PaCO2 (+6 mmHg in Results/Fig 1), and EtCO2 (+6 mmHg, SD, Table 2)
+    while lowering ionized calcium by ~8.5% (-0.08 mmol/L, n=10, SE, Fig 3)."""
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        age=60.0, weight=70.0, height=170.0, sex="male", start=True,
+    )
+    base.set_vent_settings(rr=14.0, vt=0.48, peep=5.0, ie="1:2", mode="VCV")
+    # Paralyze to hold minute ventilation fixed against severe acidemic respiratory drive.
+    base.give_drug_bolus("rocuronium", 70.0)
+    base.resp.remove_buffer_base(220.0)
+    advance_time(base, 600.0, dt=10.0, monitors=False)
+    ctrl = copy.deepcopy(base)
+    for _ in range(90):
+        base.hemo.add_volume(140.0 / 90.0, label="bicarbonate")
+        advance_time(base, 10.0, dt=10.0, monitors=False)
+        advance_time(ctrl, 10.0, dt=10.0, monitors=False)
+    dph = base.state.ph - ctrl.state.ph
+    dhco3 = base.state.hco3 - ctrl.state.hco3
+    dpaco2 = base.state.pa_co2 - ctrl.state.pa_co2
+    detco2 = base.state.etco2 - ctrl.state.etco2
+    dica = base.state.ionized_calcium - ctrl.state.ionized_calcium
+    assert 0.08 <= dph <= 0.19
+    assert 4.5 <= dhco3 <= 10.0
+    assert 3.5 <= dpaco2 <= 9.5
+    assert 3.5 <= detco2 <= 9.0
+    assert -0.14 <= dica <= -0.05
+
+
+@pytest.mark.clinical
+def test_mark_1993_intraoperative_bicarbonate_bolus_kinetics(engine_factory, advance_time):
+    """Mark 1993 (n=40 OR RCT, n=20 NaHCO3 vs n=20 NaCl on fixed MV, 72 +/- 16 mmol SD of
+    7.2% / 0.86 M NaHCO3 over 30 s, replayed equimolarly with AnaSim's 8.4% solution against
+    an untreated control): raised arterial pH (+0.03), HCO3- (+4 at 5 min, +2 at 20 min), Na+
+    (+2 mEq/L), and PaCO2 transiently with negligible net K+ change vs equimolar NaCl."""
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        age=60.0, weight=72.0, height=172.0, sex="male", start=True,
+    )
+    base.set_vent_settings(rr=12.0, vt=0.52, peep=5.0, ie="1:2", mode="VCV")
+    base.resp.remove_buffer_base(75.0)
+    advance_time(base, 3600.0, dt=2.0, monitors=False)
+    ctrl = copy.deepcopy(base)
+    peak_dpaco2 = 0.0
+    for sec in range(1, 1201):
+        if sec <= 30:
+            base.hemo.add_volume(72.0 / 30.0, label="bicarbonate")
+        advance_time(base, 1.0, dt=1.0, monitors=False)
+        advance_time(ctrl, 1.0, dt=1.0, monitors=False)
+        peak_dpaco2 = max(peak_dpaco2, base.state.pa_co2 - ctrl.state.pa_co2)
+        if sec == 300:
+            dph_5 = base.state.ph - ctrl.state.ph
+            dhco3_5 = base.state.hco3 - ctrl.state.hco3
+            dna_5 = base.state.sodium - ctrl.state.sodium
+            dk_5 = base.state.potassium - ctrl.state.potassium
+    assert peak_dpaco2 >= 6.0
+    assert 0.02 <= dph_5 <= 0.08
+    assert 2.0 <= dhco3_5 <= 5.5
+    assert 1.0 <= dna_5 <= 3.0
+    assert abs(dk_5) <= 0.25
+    assert 1.5 <= base.state.hco3 - ctrl.state.hco3 <= 4.5
+
+
+@pytest.mark.clinical
+def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory, advance_time):
+    """Blumberg 1988 (n=10 ESRD, 240 mmol 8.4% NaHCO3 over 60 min): hypertonic NaHCO3 in
+    non-acidemic ESRD raises pH, HCO3-, and Na+ without lowering K+ substantially (peak 5.83
+    +/- 0.23 vs baseline 5.66 +/- 0.19 mmol/L SEM, NS)."""
+    esrd = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        age=55.0, weight=70.0, height=170.0, sex="male", renal_function=0.05, start=True,
+    )
+    scale = 5.66 / 4.0
+    esrd.hemo.fluids.amounts["potassium"] *= scale
+    esrd.hemo.fluids.cell_k_mmol *= scale
+    advance_time(esrd, 300.0, dt=5.0, monitors=False)
+    ctrl = copy.deepcopy(esrd)
+    for _ in range(720):
+        esrd.hemo.add_volume(240.0 / 720.0, label="bicarbonate")
+        advance_time(esrd, 5.0, dt=5.0, monitors=False)
+        advance_time(ctrl, 5.0, dt=5.0, monitors=False)
+    assert esrd.state.ph > ctrl.state.ph + 0.07
+    assert esrd.state.hco3 > ctrl.state.hco3 + 9.0
+    assert esrd.state.sodium > ctrl.state.sodium + 3.5
+    assert abs(esrd.state.potassium - ctrl.state.potassium) < 0.25

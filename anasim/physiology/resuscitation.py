@@ -139,22 +139,33 @@ def compression_pressures(
     Incomplete chest-wall recoil raises diastolic right-atrial back-pressure (leaning_rap)
     while reducing aortic relaxation pressure and CPP (porcine Yannopoulos 2005; Zuercher 2010).
     """
-    net_perfusion = max(0.0, perfusion_pressure - max(0.0, float(leaning_rap)))
-    relaxation = max(0.0, venous_pressure) + net_perfusion
-    pulse = COMPRESSION_PULSE_MMHG * clamp01(filling_factor) * max(0.0, float(pulse_scale))
+    perf = float(perfusion_pressure) if math.isfinite(perfusion_pressure) else 0.0
+    vp = float(venous_pressure) if math.isfinite(venous_pressure) else 0.0
+    lean = float(leaning_rap) if math.isfinite(leaning_rap) else 0.0
+    fill = clamp01(filling_factor) if math.isfinite(filling_factor) else 0.0
+    pscale = max(0.0, float(pulse_scale)) if math.isfinite(pulse_scale) else 0.0
+    net_perfusion = max(0.0, perf - max(0.0, lean))
+    relaxation = max(0.0, vp) + net_perfusion
+    pulse = COMPRESSION_PULSE_MMHG * fill * pscale
     return relaxation + pulse, relaxation
 
 
 def compression_mean_pressure(systolic: float, diastolic: float) -> float:
     """Mean arterial pressure over a half-sine chest compression cycle (mmHg)."""
-    return diastolic + (systolic - diastolic) * 2.0 * COMPRESSION_DUTY / math.pi
+    s = float(systolic) if math.isfinite(systolic) else 0.0
+    d = float(diastolic) if math.isfinite(diastolic) else 0.0
+    return d + (s - d) * 2.0 * COMPRESSION_DUTY / math.pi
 
 
 def compression_waveform_pressure(phase: float, systolic: float, diastolic: float) -> float:
     """Instantaneous arterial pressure at normalized compression cycle phase [0, 1)."""
+    s = float(systolic) if math.isfinite(systolic) else 0.0
+    d = float(diastolic) if math.isfinite(diastolic) else 0.0
+    if not math.isfinite(phase):
+        return d
     compression = phase / COMPRESSION_DUTY
-    shape = math.sin(math.pi * compression) if compression < 1.0 else 0.0
-    return diastolic + (systolic - diastolic) * shape
+    shape = math.sin(math.pi * compression) if 0.0 <= compression < 1.0 else 0.0
+    return d + (s - d) * shape
 
 
 def compression_pressure_drive(
@@ -226,7 +237,7 @@ class Defibrillator:
         return self.energy_j
 
     def status(self, time: float) -> str:
-        if self.ready_at is None:
+        if self.ready_at is None or not math.isfinite(time):
             return "idle"
         eps = 1e-9 * max(1.0, abs(time))
         if time >= self.ready_at + CHARGE_HOLD_S - eps:
@@ -239,6 +250,8 @@ class Defibrillator:
     def charge(self, time: float, energy_j: float | None = None) -> None:
         if energy_j is not None:
             self.set_energy(energy_j)
+        if not math.isfinite(time):
+            return
         if self.status(time) == "idle":
             self.charged_energy_j = self.energy_j
             self.ready_at = time + self.charge_time_s(self.charged_energy_j)
@@ -345,7 +358,7 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
     if (
         not synchronized
         and rhythm != RhythmType.VFIB
-        and perfusing
+        and (perfusing or rhythm != RhythmType.VTACH)
         and vulnerable
         and rng.random() < _r_on_t_probability(energy_j, bmi)
     ):

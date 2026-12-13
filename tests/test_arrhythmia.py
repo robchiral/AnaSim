@@ -342,9 +342,8 @@ def test_post_shock_escape_preserves_positive_remaining_recurrence_hazard():
 
 
 @pytest.mark.invariant
-def test_exhausted_hyperkalemia_suppresses_vf_and_spontaneous_rhythm_syncs_pacemaker(engine_factory):
-    """Severely energy-exhausted myocardium does not initiate hyperkalemic VT/VF, and a spontaneous
-    arrhythmia transition updates pacemaker capture/status on the same step."""
+def test_exhausted_hyperkalemia_suppresses_vf_onset():
+    """Severely energy-exhausted myocardium does not initiate hyperkalemic VT or VF."""
     model = ArrhythmiaModel(np.random.default_rng(7))
     for _ in range(300):
         r = model.step(
@@ -354,6 +353,10 @@ def test_exhausted_hyperkalemia_suppresses_vf_and_spontaneous_rhythm_syncs_pacem
         )
         assert r == RhythmType.ASYSTOLE
 
+
+@pytest.mark.invariant
+def test_spontaneous_rhythm_transition_syncs_pacemaker(engine_factory):
+    """A spontaneous arrhythmia transition updates pacemaker capture and status on the same step."""
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=2), start=True)
     eng.set_pacing(mode="voo", route="epicardial", rate_bpm=90.0, output_ma=15.0)
     eng.step(0.1)

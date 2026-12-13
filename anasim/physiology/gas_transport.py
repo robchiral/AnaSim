@@ -321,22 +321,32 @@ class GasTransport:
             aa_o = (rhs_oa + bypass * av_o) * inv_denom
             oxygen = TransportPlan(aa_o, ba, av_o + bv * aa_o, venous_gain)
             if flow > 0.0:
-                inv_cp_denom = 1.0 / (vp + pulmonary * (1.0 - venous_gain))
-                bp, ba0, bv0 = self.base
-                rhs_ba = va * ba0 + pulmonary * (bp - ba0) + bypass * (bv0 - ba0)
-                av_b = (vv * bv0 + flow * (ba0 - bv0)) * inv_denom_v
-                aa_b = (rhs_ba + bypass * av_b) * inv_denom
-                vb_b = av_b + bv * aa_b
-                cp = (vp * bp + pulmonary * (bv0 - bp + vb_b)) * inv_cp_denom
-                self.base = [cp, aa_b + ba * cp, vb_b + venous_gain * cp]
-                hp0, ha0, hv0 = self.hb
-                if hp0 > 0.0 or ha0 > 0.0 or hv0 > 0.0:
-                    rhs_ha = va * ha0 + pulmonary * (hp0 - ha0) + bypass * (hv0 - ha0)
-                    av_h = (vv * hv0 + flow * (ha0 - hv0)) * inv_denom_v
-                    aa_h = (rhs_ha + bypass * av_h) * inv_denom
-                    vb_h = av_h + bv * aa_h
-                    hp = (vp * hp0 + pulmonary * (hv0 - hp0 + vb_h)) * inv_cp_denom
-                    self.hb = [hp, aa_h + ba * hp, vb_h + venous_gain * hp]
+                b = self.base
+                bp, ba0, bv0 = b[0], b[1], b[2]
+                advect_base = bp != ba0 or ba0 != bv0
+                h = self.hb
+                hp0, ha0, hv0 = h[0], h[1], h[2]
+                advect_hb = (hp0 != ha0 or ha0 != hv0) and (hp0 > 0.0 or ha0 > 0.0 or hv0 > 0.0)
+                if advect_base or advect_hb:
+                    inv_cp_denom = 1.0 / (vp + pulmonary * (1.0 - venous_gain))
+                    if advect_base:
+                        rhs_ba = va * ba0 + pulmonary * (bp - ba0) + bypass * (bv0 - ba0)
+                        av_b = (vv * bv0 + flow * (ba0 - bv0)) * inv_denom_v
+                        aa_b = (rhs_ba + bypass * av_b) * inv_denom
+                        vb_b = av_b + bv * aa_b
+                        cp = (vp * bp + pulmonary * (bv0 - bp + vb_b)) * inv_cp_denom
+                        b[0] = cp
+                        b[1] = aa_b + ba * cp
+                        b[2] = vb_b + venous_gain * cp
+                    if advect_hb:
+                        rhs_ha = va * ha0 + pulmonary * (hp0 - ha0) + bypass * (hv0 - ha0)
+                        av_h = (vv * hv0 + flow * (ha0 - hv0)) * inv_denom_v
+                        aa_h = (rhs_ha + bypass * av_h) * inv_denom
+                        vb_h = av_h + bv * aa_h
+                        hp = (vp * hp0 + pulmonary * (hv0 - hp0 + vb_h)) * inv_cp_denom
+                        h[0] = hp
+                        h[1] = aa_h + ba * hp
+                        h[2] = vb_h + venous_gain * hp
         return carbon, oxygen, pulmonary
 
     def oxygen_blood(
@@ -410,16 +420,26 @@ class GasTransport:
             + ecmo_o2_total
             - vp * (pulmonary_o2 - old_cp)
         )
-        self.co2 = [pulmonary_co2, arterial_co2, venous_co2]
-        self.oxygen = [pulmonary_o2, arterial_o2, venous_o2]
+        c = self.co2
+        c[0] = pulmonary_co2
+        c[1] = arterial_co2
+        c[2] = venous_co2
+        o = self.oxygen
+        o[0] = pulmonary_o2
+        o[1] = arterial_o2
+        o[2] = venous_o2
         pv0, pv1 = carbon.partition_volumes
         tb0, tb1 = carbon.tissue_bases
         tg0, tg1 = carbon.tissue_gains
         to0, to1 = carbon.tissue_offsets
-        self.tissue_co2 = [
-            max(1e-3 * self.capacities[0], pv0 * (tb0 + tg0 * arterial_co2 - to0)),
-            max(1e-3 * self.capacities[1], pv1 * (tb1 + tg1 * arterial_co2 - to1)),
-        ]
+        tc = self.tissue_co2
+        caps = self.capacities
+        t0 = pv0 * (tb0 + tg0 * arterial_co2 - to0)
+        t0_min = 1e-3 * caps[0]
+        tc[0] = t0 if t0 >= t0_min else t0_min
+        t1 = pv1 * (tb1 + tg1 * arterial_co2 - to1)
+        t1_min = 1e-3 * caps[1]
+        tc[1] = t1 if t1 >= t1_min else t1_min
         self.produced_l += production_l_min * minutes
         self.consumed_o2_l += max(0.0, used_o2)
         self.oxygen_from_ecmo_l += ecmo_o2_total

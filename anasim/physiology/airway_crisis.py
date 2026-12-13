@@ -28,8 +28,9 @@ INTUBATION_TECHNIQUE_LABELS = {
 }
 
 # Sum-Ping 1989 (n=13 volume arm): esophageal expired tidal volume averaged
-# 35-46 mL (range 15-80 mL, ~6-7.5% mean, up to 13% range) on 615 +/- 64 mL set
-# VT; return fraction, compliance, and resistance below are model calibrations.
+# 35-46 mL (range 15-80 mL, ~6-7.5% mean, up to 13% range) on 615 ± 64 mL
+# (mean ± SD) set VT; return fraction, compliance, and resistance below are
+# model calibrations.
 ESOPHAGEAL_RETURN_FRACTION = 0.14
 ESOPHAGEAL_COMPLIANCE_L_CMH2O = 0.028
 ESOPHAGEAL_RESISTANCE_CMH2O_L_S = 14.0
@@ -71,6 +72,7 @@ class AirwayCrisisModel:
         self.esophageal_armed: bool = False
         self.esophageal_intubation: bool = False
         self.esophageal_co2_mmhg: float = 0.0
+        self.esophageal_breaths_delivered: int = 0
         self.fona_performed: bool = False
         self._last_vent_breath_count: int = 0
         self.esophageal_mech = RespiratoryMechanics(
@@ -103,10 +105,12 @@ class AirwayCrisisModel:
             self.last_view = ""
 
     def step(self, dt: float, *, circulation: float = 1.0) -> None:
+        if self.trauma_obstruction <= 0.0:
+            return
         if not math.isfinite(dt) or dt <= 0.0:
             return
         circ = clamp01(circulation)
-        if self.trauma_obstruction > 0.0 and circ > 0.0:
+        if circ > 0.0:
             self.trauma_obstruction *= math.exp(-dt * circ / TRAUMA_DECAY_TAU_S)
             if self.trauma_obstruction < 1e-4:
                 self.trauma_obstruction = 0.0
@@ -292,6 +296,7 @@ class AirwayCrisisModel:
             raise ValueError("gastric_co2_mmhg must be finite")
         self.esophageal_intubation = True
         self.esophageal_co2_mmhg = clamp(float(gastric_co2_mmhg), 0.0, 40.0)
+        self.esophageal_breaths_delivered = 0
         self._last_vent_breath_count = int(vent_breath_count)
         self.esophageal_mech.volume = 0.0
         self.esophageal_mech.p2 = 0.0
@@ -301,6 +306,7 @@ class AirwayCrisisModel:
     def clear_esophageal(self) -> None:
         self.esophageal_intubation = False
         self.esophageal_co2_mmhg = 0.0
+        self.esophageal_breaths_delivered = 0
         self.esophageal_mech = RespiratoryMechanics(
             compliance=ESOPHAGEAL_COMPLIANCE_L_CMH2O,
             resistance=ESOPHAGEAL_RESISTANCE_CMH2O_L_S,
@@ -316,6 +322,7 @@ class AirwayCrisisModel:
         if delta <= 0:
             return
         self._last_vent_breath_count = int(vent_breath_count)
+        self.esophageal_breaths_delivered += delta
         if self.esophageal_co2_mmhg > 0.0:
             self.esophageal_co2_mmhg *= ESOPHAGEAL_CO2_BREATH_DECAY ** delta
             if self.esophageal_co2_mmhg < ESOPHAGEAL_CO2_FLOOR_MMHG:
@@ -332,6 +339,8 @@ class AirwayCrisisModel:
 
     def mask_pathology_obstruction(self) -> float:
         """Effective supraglottic narrowing during mask ventilation after adjuncts (Joffe 2010)."""
+        if self.difficult_profile == "none" and self.trauma_obstruction <= 0.0:
+            return 0.0
         raw = clamp01(max(self.base_pathology_obstruction, self.trauma_obstruction))
         if raw <= 0.0:
             return 0.0
@@ -349,4 +358,6 @@ class AirwayCrisisModel:
         """Residual supraglottic obstruction under an SGA (bypasses pharyngeal/tongue base collapse)."""
         if self.difficult_profile == "severe_cico":
             return clamp01(max(self.base_pathology_obstruction, self.trauma_obstruction))
+        if self.trauma_obstruction <= 0.0:
+            return 0.0
         return clamp01(0.30 * self.trauma_obstruction)

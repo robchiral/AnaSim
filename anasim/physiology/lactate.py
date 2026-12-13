@@ -76,6 +76,11 @@ class LactateModel:
         self.last_cleared_infused_mmol = 0.0
         self._delivered_mmol = 0.0
         self._base_removed_mmol = 0.0
+        self._parked_vol_l = 0.0
+        self._parked_endo = 0.0
+        self._parked_infused = 0.0
+        self._parked_resting_pool = 0.0
+        self._parked_base_removed = 0.0
 
     @property
     def concentration(self) -> float:
@@ -109,9 +114,73 @@ class LactateModel:
         self._base_removed_mmol = 0.0
         self._arterial_conc = self._resting_conc
         self._circulation = 1.0
+        self._parked_vol_l = 0.0
+        self._parked_endo = 0.0
+        self._parked_infused = 0.0
+        self._parked_resting_pool = 0.0
+        self._parked_base_removed = 0.0
+
+    def park_circuit_plasma(self, parked_plasma_l: float) -> None:
+        """Isolate clamped CPB circuit plasma lactate out of active patient lactate distribution."""
+        if not math.isfinite(parked_plasma_l) or parked_plasma_l <= 1e-9 or self._parked_vol_l > 1e-9:
+            return
+        vol_p = clamp(float(parked_plasma_l), 0.0, max(0.0, self.volume_l - 0.1))
+        if vol_p <= 1e-9:
+            return
+        frac = clamp01(vol_p / self.volume_l)
+        self._parked_vol_l = vol_p
+        self._parked_endo = self.endogenous_mmol * frac
+        self._parked_infused = self.infused_mmol * frac
+        self._parked_resting_pool = self._resting_pool_mmol * frac
+        self._parked_base_removed = self._base_removed_mmol * frac
+        self.endogenous_mmol -= self._parked_endo
+        self.infused_mmol -= self._parked_infused
+        self._resting_pool_mmol -= self._parked_resting_pool
+        self._base_removed_mmol -= self._parked_base_removed
+        self.volume_l = max(0.1, self.volume_l - vol_p)
+        self.km_mmol = CLEARANCE_KM_MMOL_L * self.volume_l
+        self.resting_mmol = self._resting_conc * self.volume_l
+
+    def discard_parked_circuit(self, discard_plasma_l: float) -> None:
+        """Discard parked clamped-CPB lactate share without disturbing active patient lactate."""
+        if not math.isfinite(discard_plasma_l) or discard_plasma_l <= 1e-9 or self._parked_vol_l <= 1e-9:
+            return
+        d_vol = min(self._parked_vol_l, float(discard_plasma_l))
+        keep = clamp01(1.0 - d_vol / self._parked_vol_l)
+        self._parked_vol_l = max(0.0, self._parked_vol_l - d_vol)
+        self._parked_endo *= keep
+        self._parked_infused *= keep
+        self._parked_resting_pool *= keep
+        self._parked_base_removed *= keep
+        if self._parked_vol_l <= 1e-9:
+            self._parked_vol_l = self._parked_endo = self._parked_infused = 0.0
+            self._parked_resting_pool = self._parked_base_removed = 0.0
+
+    def unpark_circuit_plasma(self) -> None:
+        """Merge remaining parked clamped-CPB lactate back into the active patient pool."""
+        if self._parked_vol_l <= 1e-9:
+            self._parked_vol_l = self._parked_endo = self._parked_infused = 0.0
+            self._parked_resting_pool = self._parked_base_removed = 0.0
+            return
+        c_before = self.concentration
+        self.volume_l += self._parked_vol_l
+        self.km_mmol = CLEARANCE_KM_MMOL_L * self.volume_l
+        self.resting_mmol = self._resting_conc * self.volume_l
+        self.endogenous_mmol += self._parked_endo
+        self.infused_mmol += self._parked_infused
+        self._resting_pool_mmol += self._parked_resting_pool
+        self._base_removed_mmol += self._parked_base_removed
+        self._parked_vol_l = self._parked_endo = self._parked_infused = 0.0
+        self._parked_resting_pool = self._parked_base_removed = 0.0
+        self._arterial_conc = max(
+            0.0,
+            commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
+        )
 
     def sync_circulation(self, circulation: float) -> None:
         """Update circulation state immediately (e.g. arrest or ECMO/CPB transition while paused)."""
+        if not math.isfinite(circulation):
+            return
         self._circulation = clamp01(circulation)
 
     def sync_volume_and_infusion(
@@ -144,10 +213,14 @@ class LactateModel:
         self.volume_l = volume_l
         self.km_mmol = CLEARANCE_KM_MMOL_L * volume_l
         self.resting_mmol = self._resting_conc * volume_l
-        self._arterial_conc = max(
-            0.0,
-            commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
-        )
+        c_after = self.concentration
+        if self._circulation >= 1.0 and self._arterial_conc == c_before and math.isfinite(c_after):
+            self._arterial_conc = c_after if c_after > 0.0 else 0.0
+        else:
+            self._arterial_conc = max(
+                0.0,
+                commit_arterial_step(self._arterial_conc, c_before, c_after, self._circulation),
+            )
 
     @property
     def base_removed_mmol(self) -> float:
@@ -190,22 +263,31 @@ class LactateModel:
             temp_c: Core temperature (°C) scaling basal production and enzymatic clearance (Q10 = 2).
         """
         if not math.isfinite(dt) or dt <= 0.0:
-            self.last_cleared_infused_mmol = 0.0
             return 0.0
         minutes = dt / 60.0
         if minutes <= 0.0:
-            self.last_cleared_infused_mmol = 0.0
             return 0.0
         circ = clamp01(circulation)
         self._circulation = circ
         c_before = self.concentration
-        inf_in = float(infused_lactate_mmol) if math.isfinite(infused_lactate_mmol) else self._delivered_mmol
+        if math.isfinite(
+            infused_lactate_mmol + temp_c + epinephrine_ng_ml + oxygen_deficit_l + extra_rate_mmol_kg_min
+        ):
+            inf_in = float(infused_lactate_mmol)
+            clamped_t = clamp(temp_c, 18.0, 42.0)
+            epi_safe = clamp(epinephrine_ng_ml, 0.0, 1e6)
+            o2_def = clamp(oxygen_deficit_l, 0.0, 1e4)
+            extra_safe = clamp(extra_rate_mmol_kg_min, 0.0, 1e3)
+        else:
+            inf_in = float(infused_lactate_mmol) if math.isfinite(infused_lactate_mmol) else self._delivered_mmol
+            clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
+            epi_safe = clamp(epinephrine_ng_ml, 0.0, 1e6) if math.isfinite(epinephrine_ng_ml) else 0.0
+            o2_def = clamp(oxygen_deficit_l, 0.0, 1e4) if math.isfinite(oxygen_deficit_l) else 0.0
+            extra_safe = clamp(extra_rate_mmol_kg_min, 0.0, 1e3) if math.isfinite(extra_rate_mmol_kg_min) else 0.0
         infused = max(0.0, inf_in - self._delivered_mmol)
         self._delivered_mmol = max(self._delivered_mmol, inf_in)
-        clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         basal_now = self.basal_mmol_min * temp_q10
-        epi_safe = clamp(epinephrine_ng_ml, 0.0, 1e6) if math.isfinite(epinephrine_ng_ml) else 0.0
         if epi_safe > 0.0:
             epi_sq = epi_safe * epi_safe
             epi_term = EPINEPHRINE_EMAX * epi_sq / (EPINEPHRINE_EC50_NG_ML ** 2 + epi_sq)
@@ -213,10 +295,9 @@ class LactateModel:
             epi_term = 0.0
         sepsis = clamp01(sepsis_severity)
         aerobic = basal_now * (1.0 + epi_term + SEPSIS_PRODUCTION * sepsis) * circ
-        o2_def = clamp(oxygen_deficit_l, 0.0, 1e4) if math.isfinite(oxygen_deficit_l) else 0.0
         anaerobic = ANAEROBIC_PER_O2 * o2_def / O2_L_PER_MMOL
         convulsion = clamp01(convulsion_intensity)
-        excess_conc = max(0.0, self.concentration - self._resting_conc)
+        excess_conc = max(0.0, c_before - self._resting_conc)
         seizure_rate = 0.0
         if convulsion > 0.0 and circ > 0.0:
             seizure_rate = (
@@ -235,7 +316,6 @@ class LactateModel:
             if mh > 0.0
             else 0.0
         )
-        extra_safe = clamp(extra_rate_mmol_kg_min, 0.0, 1e3) if math.isfinite(extra_rate_mmol_kg_min) else 0.0
         extra_rate = (
             extra_safe * self._lean_mass_kg * circ
             if extra_safe > 0.0 and circ > 0.0
@@ -272,8 +352,12 @@ class LactateModel:
         excess_after = max(0.0, self.endogenous_mmol - self._resting_pool_mmol)
         removed = (excess_after - excess_before) - cleared_infused
         self._base_removed_mmol += removed
-        self._arterial_conc = max(
-            0.0,
-            advance_arterial_lag(self._arterial_conc, c_before, self.concentration, dt, circ, 20.0),
-        )
+        c_after = self.concentration
+        if circ >= 1.0 and self._arterial_conc == c_before and math.isfinite(c_after):
+            self._arterial_conc = c_after if c_after > 0.0 else 0.0
+        else:
+            self._arterial_conc = max(
+                0.0,
+                advance_arterial_lag(self._arterial_conc, c_before, c_after, dt, circ, 20.0),
+            )
         return removed

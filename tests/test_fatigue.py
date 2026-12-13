@@ -45,6 +45,7 @@ def _rest(muscle: RespiratoryFatigue, seconds: int) -> None:
         muscle.step(1.0, 0.0)
 
 
+@pytest.mark.clinical
 def test_subthreshold_load_and_paralysis_do_not_fatigue():
     # Bellemare and Grassino 1982: TTdi below about 0.15 is sustained for over 45 min.
     muscle = RespiratoryFatigue()
@@ -124,7 +125,7 @@ def test_recovery_has_fast_and_persistent_phases():
     assert muscle.fast_fatigue < 0.05 and muscle.slow_fatigue > 0.5
 
     _rest(muscle, 15 * 60)
-    # Travaline 1997: twitch-occlusion Pdi,max is 75 +/- 6% of baseline at 30 min.
+    # Travaline 1997: twitch-occlusion Pdi,max is 75 ± 6% (mean ± SE) of baseline at 30 min.
     assert 75.0 <= muscle.available_pressure <= 85.0
     at_30_min = muscle.fatigue
 
@@ -133,7 +134,7 @@ def test_recovery_has_fast_and_persistent_phases():
     assert muscle.fatigue > 0.9 * at_30_min
 
     _rest(muscle, 2 * 3600)
-    # Travaline 1997: Pdi,max recovers to 87 +/- 8% by 2-3 h.
+    # Travaline 1997: Pdi,max recovers to 87 ± 8% (mean ± SE) by 2-3 h.
     assert 80.0 <= muscle.available_pressure <= 90.0
 
     _rest(muscle, 21 * 3600)
@@ -192,7 +193,7 @@ def test_measured_muscle_pressure_drives_fatigue_and_assistance_unloads_it():
 
 
 @pytest.mark.clinical
-def test_ventilator_modes_unload_effort_in_leung_order(engine_factory):
+def test_ventilator_modes_unload_effort_in_leung_order(engine_factory, advance_time):
     """Leung 1997: PSV progressively unloads PTP/min; SIMV unloads less than matched PSV
     unless combined with pressure support, and controlled ventilation unloads >75%.
     """
@@ -215,11 +216,10 @@ def test_ventilator_modes_unload_effort_in_leung_order(engine_factory):
         engine = copy.deepcopy(base)
         engine.set_vent_settings(peep=0.0, ie="1:2", **settings)
         engine.set_vent_power(True)
-        for _ in range(120):
-            engine.step(1.0)
+        advance_time(engine, 120.0, dt=1.0, monitors=False)
         ptp_per_min[name] = 0.0
         for _ in range(60):
-            engine.step(1.0)
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
             ptp_per_min[name] += engine.vent.muscle_pressure_area
 
     assert all(less > more for less, more in pairwise(ptp_per_min.values()))
@@ -228,7 +228,7 @@ def test_ventilator_modes_unload_effort_in_leung_order(engine_factory):
 
 
 @pytest.mark.clinical
-def test_intrinsic_peep_limits_psv_unloading_like_jubran_1995(engine_factory):
+def test_intrinsic_peep_limits_psv_unloading_like_jubran_1995(engine_factory, advance_time):
     """Jubran 1995 (COPD PS 5 -> 20 cmH2O: PTP/min falls ~59%) and Brochard 1989:
     non-unloadable intrinsic PEEP threshold load prevents complete PTP abolition at high PSV.
     """
@@ -244,30 +244,27 @@ def test_intrinsic_peep_limits_psv_unloading_like_jubran_1995(engine_factory):
         eng.set_bronchospasm(0.35)
         eng.set_vent_settings(mode="PSV", rr=0, vt=0.0, peep=0.0, p_support=ps, ie="1:2")
         eng.set_vent_power(True)
-        for _ in range(240):
-            eng.step(1.0)
+        advance_time(eng, 240.0, dt=1.0, monitors=False)
         assert eng.vent.monitors.auto_peep > 2.0
         ptp = 0.0
         for _ in range(60):
-            eng.step(1.0)
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
             ptp += eng.vent.muscle_pressure_area
         ptps[ps] = ptp
     reduction = 1.0 - ptps[20.0] / ptps[5.0]
     assert 0.42 <= reduction <= 0.68
 
 
-def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capacity(awake_engine):
+def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capacity(awake_engine, advance_time):
     engine = awake_engine
     engine.set_airway_mode("ETT")
     engine.set_fgf(10.0, 0.0)
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=0.0, ie="1:2", mode="CPAP")
     engine.set_vent_power(True)
-    for _ in range(60):
-        engine.step(1.0)
+    advance_time(engine, 60.0, dt=1.0, monitors=False)
 
     engine.set_airway_obstruction(0.62)
-    for _ in range(3000):  # 25 min obstructed hypercapnic effort on O2
-        engine.step(0.5)
+    advance_time(engine, 1500.0, dt=0.5, monitors=False)  # 25 min obstructed hypercapnic effort on O2
     muscle = engine.resp_mech.effort.muscle
     tired = muscle.fatigue
     assert muscle.load > 0.15 and tired > 0.07
@@ -275,8 +272,7 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
 
     engine.set_airway_obstruction(0.0)
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=5.0, p_support=12.0, ie="1:2", mode="PSV")
-    for _ in range(1800):  # 15 min PSV rescue
-        engine.step(0.5)
+    advance_time(engine, 900.0, dt=0.5, monitors=False)  # 15 min PSV rescue
     assert muscle.load < 0.05
     assert muscle.fast_fatigue < 0.01
     assert 0.01 < muscle.fatigue < 0.4 * tired
@@ -284,11 +280,11 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
     # Muscle fatigue reduces unconnected spontaneous breathing without altering TOF or central drive.
     engine.set_vent_power(False)
     engine.set_airway_mode("None")
-    engine.step(1.0)
+    advance_time(engine, 1.0, dt=1.0, monitors=False)
     baseline_vt = engine.resp.state.effort_vt
     baseline_drive = engine.resp.state.drive_central
     muscle.fast_fatigue = muscle.slow_fatigue = 0.6
-    engine.step(0.01)
+    advance_time(engine, 0.01, dt=0.01, monitors=False)
     assert engine.resp.state.effort_vt < 0.5 * baseline_vt
     assert engine.resp.state.drive_central == pytest.approx(baseline_drive, rel=0.01)
     assert engine.state.tof > 99.0
@@ -300,9 +296,9 @@ def test_seeded_fatigue_does_not_recover_under_severe_obstruction(engine_factory
     obs.set_airway_mode("ETT")
     obs.set_fgf(0.0, 10.0)
     obs.set_airway_obstruction(0.85)
-    advance_time(obs, 120.0, dt=0.5)
+    advance_time(obs, 120.0, dt=0.5, monitors=False)
     obs.resp_mech.effort.muscle.fast_fatigue = 0.50
-    advance_time(obs, 120.0, dt=0.5)
+    advance_time(obs, 120.0, dt=0.5, monitors=False)
     assert obs.resp_mech.effort.muscle.fast_fatigue >= 0.50
 
 
@@ -312,10 +308,10 @@ def test_partial_nmba_increases_respiratory_muscle_load(engine_factory, advance_
     nmba.set_airway_mode("ETT")
     nmba.set_fgf(10.0, 0.0)
     nmba.set_airway_obstruction(0.45)
-    advance_time(nmba, 30.0, dt=0.5)
+    advance_time(nmba, 30.0, dt=0.5, monitors=False)
     load_before = nmba.resp_mech.effort.muscle.load
     nmba.give_drug_bolus("rocuronium", 22.0)
-    advance_time(nmba, 120.0, dt=0.5)
+    advance_time(nmba, 120.0, dt=0.5, monitors=False)
     assert nmba.resp_mech.effort.muscle.load > load_before * 1.4
 
 
@@ -358,8 +354,6 @@ def test_baseline_pimax_scales_with_age_sex_and_hfref_and_limits_endurance(patie
 @pytest.mark.invariant
 def test_hypoxic_fatigue_does_not_recover_above_hypoxic_sustainable_load():
     """Severe hypoxemia prevents fatigue recovery whenever inspiratory load exceeds hypoxic sustainable capacity."""
-    from anasim.physiology.fatigue import RespiratoryFatigue
-
     m = RespiratoryFatigue(max_pressure=80.0)
     m.fast_fatigue = 0.45
     m.slow_fatigue = 0.30

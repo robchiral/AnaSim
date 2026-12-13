@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CasePanel } from "../anasim/web_assets/case.js";
 import { Controls } from "../anasim/web_assets/controls.js";
-import { MockElement, parseFragment } from "./dom_harness.mjs";
+import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
 
 const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
 
@@ -61,17 +61,10 @@ function makeState(overrides = {}) {
 function setupControls(t, { info = {}, send } = {}) {
   const root = new MockElement("#document");
   root.replaceChildren(...parseFragment(INDEX_HTML));
-  const findById = (node, id) => {
-    for (const child of node.children) {
-      if (child.id === id) return child;
-      const found = findById(child, id);
-      if (found) return found;
-    }
-    return null;
-  };
+  const elements = collectElementsById(root);
   const doc = {
     activeElement: null,
-    getElementById: (id) => findById(root, id),
+    getElementById: (id) => elements.get(id) ?? collectElementsById(root).get(id) ?? null,
     querySelector: (sel) => root.querySelector(sel),
     querySelectorAll: (sel) => root.querySelectorAll(sel),
     createElement: (tag) => new MockElement(tag),
@@ -586,8 +579,10 @@ test("labs format site-tagged ABGs and apply rounded H/L flags for ABG, ACT, glu
   assert.equal(abnormalRow.children[1].className, "abg-high");
   assert.equal(abnormalRow.children[2].className, "abg-low");
   assert.equal(abnormalRow.children[3].className, "abg-low");
+});
 
-  // ROTEM streams progressively: preparing -> CT -> A5 -> A10 -> complete + APTEM on hyperfibrinolysis.
+test("ROTEM streams progressively from preparing through CT, A5, A10, and APTEM completion", (t) => {
+  const { controls, $ } = setupControls(t);
   const rotemSample = {
     drawn_at: 100, started_at: 160, ready_at: 160, complete_at: 2860,
     extem: { ct_s: 55, cft_s: 76, alpha_deg: 79, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
@@ -742,7 +737,7 @@ test("neuraxial controls update drug defaults, preserve epidural draft rate, and
   assert.match($("c-neuraxial-readout").textContent, /2:00.*Sensory block to T5/);
 });
 
-test("gas supply and temporary pacemaker bind, enforce route limits, and sync partial drops", async (t) => {
+test("gas supply binds valve and drive commands and syncs cylinder and degraded supply states", async (t) => {
   const { controls, $, sent } = setupControls(t);
   controls.state = makeState();
 
@@ -778,8 +773,12 @@ test("gas supply and temporary pacemaker bind, enforce route limits, and sync pa
   assert.match($("gas-supply-summary").textContent, /N₂O cyl/);
   assert.match($("c-gas-supply-readout").textContent, /Air 0 \/ cyl 1500 psig/);
   assert.match($("c-gas-supply-readout").textContent, /N₂O 0 \/ cyl 745 psig/);
+});
 
-  // Pacemaker commands, summary/readout, and transcutaneous vs epicardial route limits.
+test("temporary pacemaker binds commands and enforces transcutaneous vs epicardial route limits", async (t) => {
+  const { controls, $, sent } = setupControls(t);
+  controls.state = makeState();
+
   $("c-pace-mode").value = "vvi";
   $("c-pace-route").value = "epicardial";
   await $("c-pace-mode").onchange();
@@ -809,12 +808,8 @@ test("gas supply and temporary pacemaker bind, enforce route limits, and sync pa
   assert.ok(paceMode.options.every((opt) => !opt.disabled));
 });
 
-test("events sync dynamic position row, pneumoperitoneum badge, observed options, and crisis selects", async (t) => {
-  const { controls, $, sent, document } = setupControls(t, {
-    info: { disturbances: [{ key: "incision", label: "Incision" }], rhythms: ["Sinus rhythm", "VTACH"] },
-  });
-
-  // 1. Dynamic position row for non-pregnant patient: hidden at baseline, visible with trigger, submits on change.
+test("non-pregnant position row reveals for neuraxial or VAE triggers and submits changes", async (t) => {
+  const { controls, $, sent } = setupControls(t);
   assert.equal($("c-position-row").hidden, true);
   controls.sync(makeState({ position: "supine" }), 0);
   assert.equal($("c-position-row").hidden, true);
@@ -830,8 +825,14 @@ test("events sync dynamic position row, pneumoperitoneum badge, observed options
   assert.deepEqual(sent.at(-1), ["position", { position: "supine" }]);
   controls.sync(makeState({ position: "supine", embolism: { vae_active: false, vae_air_ml: 0 } }), 0);
   assert.equal($("c-position-row").hidden, true);
+});
 
-  // 2. Pneumoperitoneum IAP selector, toggle, and stimulation event-section badge.
+test("pneumoperitoneum selector includes 15 mmHg, toggles IAP, and updates stimulation event badge", async (t) => {
+  const { controls, $, sent, document } = setupControls(t, {
+    info: { disturbances: [{ key: "incision", label: "Incision" }] },
+  });
+  assert.ok($("c-pneumo-iap").options.some((o) => o.value === "15"));
+
   $("c-pneumo-iap").value = "12";
   await $("c-pneumo-iap").onchange();
   assert.equal(sent.filter(([n]) => n === "pneumoperitoneum").length, 0, "IAP change while inactive does not send");
@@ -870,8 +871,12 @@ test("events sync dynamic position row, pneumoperitoneum badge, observed options
   controls.sync(makeState(), 0);
   assert.equal(stimSection.dataset.active, "false");
   assert.equal(stimOutput.hidden, true);
+});
 
-  // 3. Observed option lifecycle for non-preset hemorrhage rates and live rhythms.
+test("observed option lifecycle adds and removes non-preset hemorrhage rates and rhythms", (t) => {
+  const { controls, $ } = setupControls(t, {
+    info: { rhythms: ["Sinus rhythm", "VTACH"] },
+  });
   controls.syncHemorrhageRate(750);
   assert.equal($("c-hem-rate").value, "750");
   assert.ok($("c-hem-rate").options.some((o) => o.value === "750" && o.dataset.observed === "true"));
@@ -884,8 +889,10 @@ test("events sync dynamic position row, pneumoperitoneum badge, observed options
   $("c-rhythm").value = "Sinus rhythm";
   controls.syncRhythm("Sinus rhythm");
   assert.equal($("c-rhythm").options.some((o) => o.dataset.observed === "true"), false);
+});
 
-  // 4. LAST and MetHb agent selects sync/lock while active and reset to defaults on session re-bind.
+test("LAST and MetHb agent selects lock while active and reset on re-bind", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.sync(makeState({
     last_crisis: { active: true, agent: "ropivacaine" },
     methemoglobinemia: { active: true, agent: "prilocaine", methb_pct: 25 },
@@ -917,11 +924,8 @@ test("pregnant patient keeps maternal position row visible at baseline", async (
   assert.deepEqual(sent.at(-1), ["position", { position: "left_lateral" }]);
 });
 
-test("ventilator pmax visibility, PEA resus auto-open, airway disables, and epidural conc caps", (t) => {
-  const { controls, $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
-
-  // #c-pmax stays visible in PCV, SIMV-PC, and PSV modes, tracks PEEP+1 min,
-  // CPAP keeps PEEP max at 50 (matching ventilator auto-raised Pmax), and integer-serialized dials enforce step="1".
+test("ventilator Pmax stays visible across pressure modes with PEEP bounds and integer dial steps", (t) => {
+  const { controls, $ } = setupControls(t);
   for (const mode of ["PCV", "SIMV-PC", "PSV"]) {
     controls.sync(makeState({ vent: { mode, peep: 12, p_max: 40 } }), 0);
     assert.equal($("c-pmax").parentElement.hidden, false, `#c-pmax should be visible in ${mode}`);
@@ -931,8 +935,10 @@ test("ventilator pmax visibility, PEA resus auto-open, airway disables, and epid
   assert.equal($("c-peep").max, "50");
   assert.equal($("c-tv").step, "1");
   assert.equal($("c-ecmo-fio2").step, "1");
+});
 
-  // PEA / Arrest alarm auto-opens #resus-module even without VFIB/ASYSTOLE rhythm text.
+test("PEA and Arrest alarms auto-open resuscitation module without shockable rhythm text", (t) => {
+  const { controls, $ } = setupControls(t);
   $("resus-module").open = false;
   controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, { Arrest: "high" }, null);
   assert.equal($("resus-module").open, true);
@@ -940,8 +946,10 @@ test("ventilator pmax visibility, PEA resus auto-open, airway disables, and epid
   $("resus-module").open = false;
   controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, {}, "Pulseless electrical activity");
   assert.equal($("resus-module").open, true);
+});
 
-  // #c-opa disables on ETT/SGA/FONA; #c-two-hand disables on any non-Mask airway.
+test("airway adjunct buttons disable appropriately by airway mode", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.sync(makeState({ airway: "Mask" }), 0);
   assert.equal($("c-opa").disabled, false);
   assert.equal($("c-two-hand").disabled, false);
@@ -951,8 +959,10 @@ test("ventilator pmax visibility, PEA resus auto-open, airway disables, and epid
   controls.sync(makeState({ airway: "None" }), 0);
   assert.equal($("c-opa").disabled, false);
   assert.equal($("c-two-hand").disabled, true);
+});
 
-  // #c-epidural-conc caps at 0.5% for bupivacaine and allows up to 2% for lidocaine.
+test("epidural concentration select caps bupivacaine at 0.5% and allows lidocaine up to 2%", (t) => {
+  const { $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
   $("c-epidural-drug").value = "bupivacaine";
   $("c-epidural-drug").onchange();
   assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 0.5);
@@ -979,7 +989,7 @@ test("completed heparinized ROTEM with flatlined INTEM retains heparin-effect su
   assert.match($("rotem-summary").textContent, /0\.14 \(heparin effect\)/);
 });
 
-test("fgf_delivered takes precedence over nominal FGF and infusion-only drugs start non-required", (t) => {
+test("fgf_delivered takes precedence over nominal FGF settings in total flow display", (t) => {
   const { controls, $ } = setupControls(t);
   controls.sync(makeState({
     fgf: { o2: 2, air: 0, n2o: 0 },
@@ -987,7 +997,10 @@ test("fgf_delivered takes precedence over nominal FGF and infusion-only drugs st
     o2_connected: true,
   }), 0);
   assert.equal($("c-total-fgf").textContent, "12.0 L/min");
+});
 
+test("infusion-only and zero-default bolus drug cards omit or leave bolus inputs non-required", (t) => {
+  const { controls } = setupControls(t);
   const dobu = controls.drugs.dobu;
   assert.equal(dobu.bolus, null);
   assert.equal(dobu.give, null);
@@ -1064,9 +1077,12 @@ test("gas supply UI distinguishes flowing low pressure (pipeline or backup cylin
 });
 
 test("ended cases keep controls disabled across state sync", (t) => {
-  const { controls, $ } = setupControls(t);
+  const { controls, $ } = setupControls(t, {
+    info: { disturbances: [{ key: "incision", label: "Incision" }] },
+  });
   const ids = [
     "c-o2-flush", "c-vent-power", "c-pace-mode", "c-ecmo-flow",
+    "c-ecmo-sevo", "c-ecmo-venous-clamp",
     "c-cpb-cross-clamp", "c-cpb-cardioplegia", "c-ecmo-stop", "c-disturb", "c-shock",
   ];
   for (const id of ids) {
@@ -1076,10 +1092,10 @@ test("ended cases keep controls disabled across state sync", (t) => {
   }
   controls.sync(makeState({
     o2_connected: true,
-    ecmo_mode: "cpb",
-    pump_flow: 4.5,
-    pacemaker: { mode: "vvi", route: "epicardial", rate_bpm: 75, output_ma: 10 },
-    extracorporeal: { active: true, mode: "cpb", blood_flow: 4.5, sweep_gas: 3.0, sweep_fio2: 0.8 },
+    disturbance: { profile: "incision", active: false },
+    defibrillator: { status: "ready" },
+    pacemaker: { mode: "vvi", route: "epicardial", rate: 75, output_ma: 10 },
+    extracorporeal: { active: true, mode: "cpb", target_flow: 4.5, flow: 4.5, sweep: 3.0, fio2: 80 },
   }), 120, true);
   for (const id of ids) {
     const el = $(id);
@@ -1131,20 +1147,8 @@ test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while p
   assert.ok(wideExtem.end > 14.0, `expected non-lytic EXTEM end half-height > 14 px, got ${wideExtem.end}`);
 });
 
-test("Controls destroy/freeze during async performAction, actionBusy guards, pneumo 15 mmHg, and epidural sync", async (t) => {
-  let resolveAction;
-  let calls = 0;
-  const { controls, $ } = setupControls(t, {
-    send: () => {
-      calls += 1;
-      return new Promise((done) => { resolveAction = done; });
-    },
-  });
-
-  // Pneumoperitoneum select includes the standard 15 mmHg option.
-  assert.ok($("c-pneumo-iap").options.some((o) => o.value === "15"));
-
-  // Epidural drug/concentration sync updates display when reloaded mid-infusion.
+test("epidural drug and concentration sync updates display on mid-infusion reload", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.sync(makeState({
     neuraxial: {
       epidural_catheter: true,
@@ -1155,8 +1159,18 @@ test("Controls destroy/freeze during async performAction, actionBusy guards, pne
   }), 10);
   assert.equal($("c-epidural-drug").value, "ropivacaine");
   assert.match($("neuraxial-summary").textContent, /0\.2% ropivacaine/);
+});
 
-  // Action button stays disabled if Controls is destroyed or ended while an action is in flight.
+test("Controls keeps action button disabled while actionBusy and across ended or destroyed state", async (t) => {
+  let resolveAction;
+  let calls = 0;
+  const { controls, $ } = setupControls(t, {
+    send: () => {
+      calls += 1;
+      return new Promise((done) => { resolveAction = done; });
+    },
+  });
+
   const flushBtn = $("c-o2-flush");
   flushBtn.disabled = false;
   const pending = controls.performAction(flushBtn, "o2_flush", {});
@@ -1175,9 +1189,8 @@ test("Controls destroy/freeze during async performAction, actionBusy guards, pne
   assert.equal(controls.destroyed, true);
 });
 
-test("ISO drug colors, N2O hypoxic guard, pending fluid status, NIBP interval, and pregnancy/venous ABG ranges", (t) => {
-  // 1. ISO 26825:2020 syringe-label classes, N2O guard badge, pending infusions, and NIBP interval sync.
-  const { controls, $ } = setupControls(t);
+test("drug cards apply ISO 26825:2020 syringe-label classes", (t) => {
+  const { controls } = setupControls(t);
   assert.equal(controls.drugs.esmolol.card.dataset.iso, "antihypertensive");
   assert.equal(controls.drugs.labetalol.card.dataset.iso, "antihypertensive");
   assert.equal(controls.drugs.milri.card.dataset.iso, "antihypertensive");
@@ -1189,29 +1202,22 @@ test("ISO drug colors, N2O hypoxic guard, pending fluid status, NIBP interval, a
   assert.equal(controls.drugs.protamine.card.dataset.iso, "reversal-anticoag");
   assert.equal(controls.drugs.lidocaine.card.dataset.iso, "local");
   assert.equal(controls.medicationRows.get("sugammadex").card.dataset.iso, "reversal-nmba");
+});
 
+test("N2O hypoxic guard badge tracks 3:1 O2 ratio without false positives on N2O brownout", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.sync(makeState({
     fgf: { o2: 1.0, air: 0, n2o: 6.0 },
     o2_connected: true,
-    nibp_interval: 120,
-    pending_infusions: { fluid_ml: 380, blood_ml: 240 },
   }), 10);
   assert.equal($("c-n2o-guard").hidden, false);
   assert.match($("c-n2o-guard").textContent, /3\.0 L\/min/);
-  assert.equal($("fluid-pending").hidden, false);
-  assert.match($("fluid-pending").textContent, /380 mL remaining/);
-  assert.equal($("blood-pending").hidden, false);
-  assert.match($("blood-pending").textContent, /240 mL remaining/);
-  assert.equal($("c-nibp-interval").value, "120");
 
   controls.sync(makeState({
     fgf: { o2: 2.0, air: 0, n2o: 4.0 },
     o2_connected: true,
-    pending_infusions: { fluid_ml: 0, blood_ml: 0 },
   }), 20);
   assert.equal($("c-n2o-guard").hidden, true);
-  assert.equal($("fluid-pending").hidden, true);
-  assert.equal($("blood-pending").hidden, true);
 
   // N2O pipeline brownout within the 3:1 O2 ratio must not falsely display the hypoxic guard.
   controls.sync(makeState({
@@ -1221,8 +1227,29 @@ test("ISO drug colors, N2O hypoxic guard, pending fluid status, NIBP interval, a
     gas_supply: { o2_available: true, o2_scale: 1.0, n2o_available: false, n2o_scale: 0.5 },
   }), 25);
   assert.equal($("c-n2o-guard").hidden, true);
+});
 
-  // 2. Venous pre-oxygenator blood gas switches header/row labels and suppresses arterial gas flags.
+test("pending fluid and blood infusion counters and NIBP interval sync with controls", (t) => {
+  const { controls, $ } = setupControls(t);
+  controls.sync(makeState({
+    nibp_interval: 120,
+    pending_infusions: { fluid_ml: 380, blood_ml: 240 },
+  }), 10);
+  assert.equal($("fluid-pending").hidden, false);
+  assert.match($("fluid-pending").textContent, /380 mL remaining/);
+  assert.equal($("blood-pending").hidden, false);
+  assert.match($("blood-pending").textContent, /240 mL remaining/);
+  assert.equal($("c-nibp-interval").value, "120");
+
+  controls.sync(makeState({
+    pending_infusions: { fluid_ml: 0, blood_ml: 0 },
+  }), 20);
+  assert.equal($("fluid-pending").hidden, true);
+  assert.equal($("blood-pending").hidden, true);
+});
+
+test("venous pre-oxygenator blood gas switches labels and suppresses arterial gas flags", (t) => {
+  const { controls, $ } = setupControls(t);
   controls.bloodGases = [{
     drawn_at: 30, ready_at: 40, site: "pre_oxy", ph: 7.31, pa_co2: 49, pao2: 42,
     hco3: 24.0, base_excess: -1.0, lactate: 2.5, sodium: 140, potassium: 4.1,
@@ -1326,4 +1353,37 @@ test("CasePanel renders exempt outcomes distinctly from met and missed outcomes"
   } finally {
     panel.destroy();
   }
+});
+
+test("Controls destroyed or ended blocks send and stops mid-sequence airway updates", async (t) => {
+  const sent = [];
+  const { controls, $ } = setupControls(t, {
+    send: async (name, args) => {
+      sent.push([name, args]);
+      if (sent.length === 1) controls.ended = true;
+      return { ok: true };
+    },
+  });
+  controls.sync(makeState({
+    airway: "ETT",
+    obstruction: 0,
+    bronchospasm: 0,
+    ards_shunt: 0,
+  }), 10);
+  // Direct send while ended is ignored.
+  controls.ended = true;
+  assert.equal(await controls.send("airway", { mode: "Mask" }), undefined);
+  assert.equal(sent.length, 0);
+  // Mid-sequence airway editor submit aborts before sending the second command once ended flips true.
+  controls.ended = false;
+  $("c-obstruction").value = "40";
+  $("c-obstruction").dispatchEvent(new Event("input"));
+  $("c-bronchospasm").value = "35";
+  $("c-bronchospasm").dispatchEvent(new Event("input"));
+  const airwayApply = $("c-obstruction").closest(".vent-settings").querySelector(".setting-actions .primary");
+  await airwayApply.onclick();
+  assert.equal(sent.length, 1);
+  controls.destroy();
+  assert.equal(await controls.send("airway", { mode: "Mask" }), undefined);
+  assert.equal(sent.length, 1);
 });

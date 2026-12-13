@@ -1,9 +1,12 @@
 """Drug infusion and TCI controls for SimulationEngine."""
 
+from typing import TYPE_CHECKING, cast
+
 from anasim.patient.domain import bounded_number, finite_number
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import ANESTHETIZED_OUTPUT, MammillaryPK
 
+from . import monitors as monitor_core
 from .action_log import ACTION_INFUSION_RATE, ACTION_TCI_TARGET, ActionLog
 from .constants import MAX_INFUSION_RATE_INTERNAL
 from .drug_registry import (
@@ -16,6 +19,9 @@ from .drug_registry import (
 from .state import SimulationConfig, SimulationState
 from .tci import TCIController
 from .units import convert_rate
+
+if TYPE_CHECKING:
+    from .engine import SimulationEngine
 
 # Clinical pumps for these drugs use a population model from age, weight,
 # height, and sex alone, without variability, organ function, blood loss,
@@ -39,10 +45,25 @@ class DrugControllerMixin:
     _pump_needs_reset: set[str]
     _tci_accumulators: dict[str, float]
 
+    def _note_last_propofol_exposure(
+        self,
+        *,
+        bolus_mg: float | None = None,
+        rate_mcg_kg_min: float | None = None,
+        target_ug_ml: float | None = None,
+    ) -> None:
+        raise NotImplementedError
+
     def prediction_model(self, key: str) -> MammillaryPK:
         """Return the PK model that TCI and decrement times use."""
         spec = get_drug_spec(key)
-        return self.pump_pk.get(spec.key, self.pk[spec.key])
+        if (
+            not self.config.tci_enabled
+            or spec.key not in self.pump_pk
+            or (spec.key in self._pump_needs_reset and spec.key not in self.tci)
+        ):
+            return self.pk[spec.key]
+        return self.pump_pk[spec.key]
 
     def _recompute_tci(self, key: str, sim_time: float | None = None) -> None:
         t = self.state.time if sim_time is None else sim_time
@@ -97,7 +118,11 @@ class DrugControllerMixin:
         controller.sync_state_estimate(pk_model)
         controller.set_target(target)
         self._recompute_tci(spec.key)
+        if spec.key == "propofol":
+            self._note_last_propofol_exposure(target_ug_ml=target)
         self.actions.record(self.state.time, ACTION_TCI_TARGET, label=spec.key, amount=target)
+        if getattr(self, "_initialized", True):
+            monitor_core.refresh_instant_alarms(cast("SimulationEngine", self))
 
     def sync_active_tci_from_pk(self, *drug_keys: str):
         """Resynchronize active TCI controllers, or the named drugs' controllers, with their prediction PK model."""
@@ -121,6 +146,8 @@ class DrugControllerMixin:
         self._tci_accumulators.pop(spec.key, None)
         self.infusion_rates[spec.key] = 0.0
         self.actions.record(self.state.time, ACTION_TCI_TARGET, label=spec.key)
+        if getattr(self, "_initialized", True):
+            monitor_core.refresh_instant_alarms(cast("SimulationEngine", self))
 
     def get_controllable_drugs(self) -> tuple[DrugSpec, ...]:
         """Return the typed registry in UI display order."""
@@ -144,8 +171,12 @@ class DrugControllerMixin:
         if rate > 0.0 and spec.key in self.pump_pk:
             self._pump_needs_reset.add(spec.key)
         self.infusion_rates[spec.key] = internal_rate
+        if spec.key == "propofol" and rate > 0.0:
+            self._note_last_propofol_exposure(rate_mcg_kg_min=rate)
         if rate > 0.0 or not was_tci:
             self.actions.record(self.state.time, ACTION_INFUSION_RATE, label=spec.key, amount=rate)
+        if getattr(self, "_initialized", True):
+            monitor_core.refresh_instant_alarms(cast("SimulationEngine", self))
 
     def set_drug_target(self, key: str, target: float | None):
         """Set a TCI target; None or zero disables TCI."""

@@ -760,6 +760,9 @@ def preroll_scenario(
     state.time = 0.0
     if engine.defibrillator.ready_at is not None:
         engine.defibrillator.ready_at = max(0.0, engine.defibrillator.ready_at - preroll_end_time)
+    engine.defibrillator.last_shock = None
+    engine._last_rosc_time = -math.inf
+    engine._last_crisis_started_at = 0.0
     engine._next_nibp_time = 0.0
     engine.nibp.reset()
     monitor_core.seed_nibp_reading(engine)
@@ -770,8 +773,13 @@ def preroll_scenario(
         engine._recompute_tci(key, 0.0)
     engine._tci_accumulators.clear()
     spec = engine.disturbances.spec
-    if engine.disturbance_active and spec is not None and not spec.finite:
-        engine.disturbance_start_time = -spec.established_s
+    if engine.disturbance_active and spec is not None:
+        if not spec.finite:
+            engine.disturbance_start_time = -spec.established_s
+        else:
+            engine.disturbance_start_time = float(engine.disturbance_start_time) - preroll_end_time
+    else:
+        engine.disturbance_start_time = 0.0
     engine.intubation_start_time = None
     engine._extubation_stimulus_until = 0.0
     engine._last_succinylcholine_time = None
@@ -821,6 +829,7 @@ def preroll_scenario(
     engine.actions = ActionLog()
     engine.vaporizer.refill(engine.vaporizer.CAPACITY_ML)
     engine.thermal._pending_fluid_heat_j = 0.0
+    engine.thermal.scale_pending_extracorporeal_heat(0.0)
     engine.running = was_running
     if record_trends:
         engine._preroll_trends = trends
@@ -885,6 +894,16 @@ def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
     )
 
 
+def effective_sao2(engine) -> float:
+    """Return upper-body SaO2 when regional arterial pools are active, otherwise systemic SaO2."""
+    state = engine.state
+    return float(
+        state.upper_sao2
+        if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
+        else state.sao2
+    )
+
+
 def patient_stable(
     engine,
     *,
@@ -894,11 +913,7 @@ def patient_stable(
 ) -> bool:
     # Model values, so deterioration between cuff readings counts.
     state = engine.state
-    sao2_eff = (
-        state.upper_sao2
-        if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
-        else state.sao2
-    )
+    sao2_eff = effective_sao2(engine)
     return (
         is_circulating(engine, allow_va_ecmo=allow_va_ecmo)
         and math.isfinite(sao2_eff)

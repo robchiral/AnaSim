@@ -427,7 +427,10 @@ def _require_rewarm_unclamp(engine) -> tuple[bool, str]:
         if st.aortic_cross_clamp:
             msgs.append("Release the aortic cross-clamp")
         if st.cardioplegia_arrest:
-            msgs.append("Stop cardioplegia arrest")
+            if st.cardioplegia_active_infusion or engine.extracorporeal.cardioplegia.manual_arrest_hold:
+                msgs.append("Stop cardioplegia arrest")
+            elif not st.aortic_cross_clamp:
+                msgs.append("Wait for cardioplegia washout")
     if engine.state.temp_c < 36.0:
         msgs.append(f"Core temperature: {engine.state.temp_c:.1f}/36.0+ °C")
     return not msgs, join_messages(msgs)

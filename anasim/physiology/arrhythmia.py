@@ -46,8 +46,10 @@ def antiarrhythmic_effects(
     Lidocaine loses benefit between 6 and 15 mcg/mL and provides no antiarrhythmic
     benefit during bupivacaine/ropivacaine Na+-channel toxicity (ASRA LAST guidance).
     """
-    lido, amio = max(0.0, lidocaine), max(0.0, amiodarone)
-    last_suppress = 1.0 - clamp01((max(0.0, last_block) - 0.05) / 0.15)
+    lido = max(0.0, float(lidocaine)) if math.isfinite(lidocaine) else (1e9 if lidocaine > 0.0 else 0.0)
+    amio = max(0.0, float(amiodarone)) if math.isfinite(amiodarone) else (1e9 if amiodarone > 0.0 else 0.0)
+    lb = clamp01(last_block) if math.isfinite(last_block) else 0.0
+    last_suppress = 1.0 - clamp01((lb - 0.05) / 0.15)
     therapeutic_lido = (
         lido / (lido + LIDOCAINE_C50) * (1.0 - clamp01((lido - 6.0) / 9.0)) * last_suppress
     )

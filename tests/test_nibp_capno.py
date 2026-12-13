@@ -9,7 +9,6 @@ from anasim.core.enums import RhythmType
 from anasim.core.state import SimulationConfig
 from anasim.monitors.capno import Capnograph, EtCO2Readout
 from anasim.monitors.nibp import NIBPMonitor
-from anasim.scenarios.base import require_map_at_least
 
 
 class _FixedRng:
@@ -33,6 +32,7 @@ def _cuff_cycle(rng, true_map, true_sys, true_dia, rhythm=RhythmType.SINUS):
 
 
 class TestNIBP:
+    @pytest.mark.invariant
     def test_cuff_cycle_timing_does_not_depend_on_step_size(self):
         def _run(dt: float):
             monitor = NIBPMonitor(rng=_FixedRng(0.99))
@@ -82,10 +82,9 @@ class TestNIBP:
         arrest = _cuff_cycle(np.random.default_rng(0), 0.0, 0.0, 0.0, rhythm=RhythmType.ASYSTOLE)
         assert arrest.timestamp is None
 
-    def test_shock_boundary_is_continuous_and_failed_cuff_prompts_remeasurement(self, awake_engine):
-        """Crossing MAP 60 mmHg does not step-jump NIBP bias or failure rate,
-        and a failed cuff measurement prompts a re-check rather than awaiting first BP.
-        """
+    @pytest.mark.invariant
+    def test_shock_boundary_is_continuous(self):
+        """Crossing MAP 60 mmHg does not step-jump NIBP bias or failure rate."""
         above = [
             _cuff_cycle(_FixedRng(q), true_map=60.0, true_sys=85.0, true_dia=48.0)
             for q in np.linspace(0.05, 0.95, 19)
@@ -98,15 +97,8 @@ class TestNIBP:
         assert all(r.timestamp is not None for r in below)
         assert abs(np.mean([r.map for r in above]) - np.mean([r.map for r in below])) < 0.5
 
-        awake_engine.config.arterial_line_enabled = False
-        awake_engine.state.nibp_measurement_failed = True
-        awake_engine.state.nibp_sys = awake_engine.state.nibp_dia = awake_engine.state.nibp_map = float("nan")
-        met, msg = require_map_at_least(65)(awake_engine)
-        assert not met and "blood pressure" in msg.lower() and "again" in msg.lower()
-
-    def test_deflation_sweep_invalidation_and_afib_scatter_and_ordering(self):
-        """VF during cuff deflation fails even if sinus returns on the final step;
-        AFib exhibits modest oscillometric scatter, occasional retry failure, and DBP <= MAP <= SBP."""
+    def test_vf_during_deflation_invalidates_cuff_reading(self):
+        """VF during cuff deflation fails even if sinus returns on the final step."""
         mon = NIBPMonitor(rng=np.random.default_rng(1))
         mon.trigger()
         t = 0.0
@@ -117,6 +109,8 @@ class TestNIBP:
             mon.step(0.5, t, p_map, p_sys, p_dia, rhythm)
         assert mon.measurement_failed and mon.latest_reading.timestamp is None
 
+    def test_afib_oscillometric_scatter_and_pressure_ordering(self):
+        """AFib exhibits oscillometric scatter, occasional retry failure, and DBP <= MAP <= SBP."""
         rng = np.random.default_rng(7)
         afib_maps = []
         afib_failures = 0
@@ -332,9 +326,8 @@ class TestCapnography:
         advance_time(engine, 15.0, dt=0.5)
         assert engine.state.etco2_signal_valid and engine.state.display_etco2 > 25.0
 
-    def test_partial_obstruction_endpoint_and_apneic_washout_and_gas_hold(self, engine_factory, advance_time):
-        """Partial airway narrowing preserves the alveolar EtCO2 ceiling; sustained apnea holds
-        last exhaled gas fractions before washing capno_co2 to 0, zeroing VT/RR/MV, and alarming."""
+    def test_partial_obstruction_preserves_alveolar_etco2_endpoint(self, engine_factory, advance_time):
+        """Partial airway narrowing preserves the alveolar EtCO2 ceiling."""
         narrowed = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
         narrowed.set_airway_obstruction(0.45)
         narrowed.set_vent_settings(rr=8, vt=0.65, peep=5.0, ie="1:3", mode="VCV")
@@ -342,6 +335,8 @@ class TestCapnography:
         assert narrowed.airway_status.patency < 0.70
         assert narrowed.state.display_etco2 == pytest.approx(narrowed.resp.state.etco2, abs=2.5)
 
+    def test_apnea_holds_gas_fractions_before_blanking_and_alarming(self, engine_factory, advance_time):
+        """Sustained apnea holds last exhaled gas fractions before washing capno_co2 to 0, zeroing VT/RR/MV, and alarming."""
         apneic = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=1),
             start=True,
@@ -375,13 +370,9 @@ class TestCapnography:
             assert slow.state.display_etco2 > 30.0
             assert not slow.state.alarms.get("EtCO2", {}).get("low")
 
-    def test_arrest_etco2_washout_is_monotonic_and_cpr_couples_to_airway_waveforms(
-        self, engine_factory, advance_time
-    ):
-        """Rapid no-flow EtCO2 washout declines monotonically while keeping live end-tidal gases;
-        110/min CPR mechanically couples into Paw, Flow, and CO2 oscillations when sealed,
-        produces sub-dead-space passive ripples with apnea timeout when the ventilator is off,
-        and clears cleanly when disconnected."""
+    @pytest.mark.invariant
+    def test_arrest_etco2_washout_is_monotonic_and_preserves_et_gases(self, engine_factory):
+        """No-flow EtCO2 washout declines monotonically while keeping live end-tidal O2 and sevoflurane."""
         washout = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=1),
             start=True,
@@ -399,6 +390,9 @@ class TestCapnography:
         assert washout.state.et_o2 > 50.0
         assert washout.state.et_sevo > 0.5
 
+    def test_cpr_couples_to_airway_waveforms_and_clears_on_disconnect(self, engine_factory, advance_time):
+        """110/min CPR mechanically couples into Paw, Flow, and CO2 when sealed, produces passive
+        ripples with apnea timeout when the ventilator is off, and clears on disconnect."""
         cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=1), start=True)
         cpr.set_rhythm("ASYSTOLE")
         cpr.set_chest_compressions(True)
@@ -437,8 +431,8 @@ class TestCapnography:
         disc = list(cpr.output_buffer)
         assert all(abs(s.paw) < 0.05 and abs(s.flow) < 0.2 and s.capno_co2 == 0.0 for s in disc)
 
-    def test_shallow_breathing_and_zero_co2_gas_valid_behavior(self):
-        """Shallow breathing (>3 mmHg) stays valid past 20 s; unsampled zero-CO2 cycles do not set gas_valid."""
+    def test_zero_co2_cycles_and_idle_airway_interrupt_expire_gas_validity(self):
+        """Unsampled zero-CO2 cycles do not set gas_valid, and idle-airway interrupts expire latched readings."""
         empty_ro = EtCO2Readout()
         empty_ro.update(0.5, False, 0.0, inhaled_l=0.4, dead_space_l=0.15, breath_index=1)
         assert not empty_ro.gas_valid
@@ -451,13 +445,12 @@ class TestCapnography:
                 ro.update(0.1, False, 0.0, inhaled_l=0.08, dead_space_l=0.15, breath_index=0)
         assert ro.valid and ro.value == pytest.approx(18.0)
 
-        # Repeated interrupt(..., idle_airway=True) ages out and expires latched EtCO2/gas validity.
         for _ in range(300):
             ro.interrupt(0.1, disconnected=False, idle_airway=True)
         assert not ro.valid and not ro.gas_valid
 
-        # Shallow breath following a full breath with end-expiratory pause still latches instead of timing out,
-        # and apneic CPR ripples after a prior full breath expire rather than holding valid indefinitely.
+    def test_shallow_breathing_stays_valid_while_apneic_cpr_ripples_expire(self):
+        """Shallow breaths following a full breath latch EtCO2, while apneic CPR ripples expire."""
         ro_sh = EtCO2Readout()
         for _ in range(10):
             ro_sh.update(0.1, False, 0.0, inhaled_l=0.45, dead_space_l=0.15, breath_index=1)
@@ -483,8 +476,8 @@ class TestCapnography:
 
 
 @pytest.mark.invariant
-def test_paused_poor_mask_seal_clears_capno_and_apneic_setter_preserves_zero_et_gas(engine_factory, advance_time):
-    """Paused mask seal <0.05 clears capno immediately; apneic no-op setter does not resurrect et_sevo."""
+def test_paused_poor_mask_seal_clears_capno_immediately(engine_factory, advance_time):
+    """Setting mask seal below 0.05 while paused clears capnography validity and et_sevo immediately."""
     sync_e = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=2),
         start=True,
@@ -495,9 +488,17 @@ def test_paused_poor_mask_seal_clears_capno_and_apneic_setter_preserves_zero_et_
     sync_e.stop()
     sync_e.set_mask_seal(0.02)
     assert not sync_e.state.etco2_signal_valid and sync_e.state.et_sevo == 0.0
+
+
+@pytest.mark.invariant
+def test_apneic_setter_preserves_zero_et_gas(engine_factory, advance_time):
+    """An apneic no-op setter does not resurrect expired end-tidal gas readings."""
+    sync_e = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.5, rng_seed=2),
+        start=True,
+    )
     sync_e.set_airway_mode("ETT")
     sync_e.set_vent_power(False)
-    sync_e.start()
     advance_time(sync_e, 25.0, dt=0.5)
     assert sync_e.state.et_sevo == 0.0
     sync_e.set_bronchospasm(0.0)

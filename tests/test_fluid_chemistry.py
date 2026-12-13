@@ -80,6 +80,7 @@ def test_saline_and_ringers_follow_scheingraber_loading_protocol(engine_factory,
     assert ringers.chloride < saline.chloride - 7.0
 
 
+@pytest.mark.invariant
 def test_protein_and_water_follow_bleeding_leak_and_albumin_replacement(engine_factory):
     engine = engine_factory(start=True)
     hemo = engine.hemo
@@ -186,6 +187,7 @@ def test_engine_respiratory_buffering_keeps_base_excess_within_human_bands(engin
     assert state.base_excess == pytest.approx(initial_base_excess, abs=0.7)
 
 
+@pytest.mark.clinical
 def test_calcium_binding_follows_ph_and_citrate_and_deficits_persist():
     fluids = FluidBalance(70.0, 4900.0, 1984.5)
     acidemic = FluidBalance(70.0, 4900.0, 1984.5)
@@ -246,6 +248,7 @@ def test_calcium_chloride_peaks_and_halves_as_in_parturients():
     assert rise[-1] / peak == pytest.approx(0.40, abs=0.05)
 
 
+@pytest.mark.invariant
 def test_prolonged_capillary_leak_and_bleeding_preserve_plasma_volume(patient):
     model = HemodynamicModel(patient)
     model.anaphylaxis_severity = 1.0
@@ -259,6 +262,7 @@ def test_prolonged_capillary_leak_and_bleeding_preserve_plasma_volume(patient):
     )
 
 
+@pytest.mark.invariant
 def test_same_packed_cell_unit_carries_same_base_into_different_recipients(engine_factory):
     gains = []
     for hb, hct in ((13.5, 0.405), (10.0, 0.4)):
@@ -301,14 +305,13 @@ def test_saline_loading_and_bleeding_preserve_carbon_and_charge(engine_factory):
 
 
 @pytest.mark.clinical
-def test_calcium_inotropy_citrate_hypotension_hyperkalemia_and_starling_refill(engine_factory, advance_time):
-    """CaCl2 raises SV and CO without vasoconstriction (Denlinger 1975; Lang 1988),
-    reverses citrate hypocalcemic hypotension, and antagonizes hyperkalemic conduction block;
-    unresuscitated hemorrhage recruits transcapillary interstitial refill with hemodilution.
+def test_calcium_inotropy_and_citrate_hypotension_reversal(engine_factory, advance_time):
+    """CaCl2 raises SV and CO without vasoconstriction (normocalcemic halothane volunteers
+    in Denlinger 1975; dialysis patients varying ionized calcium in Lang 1988) and reverses
+    citrate-induced hypocalcemic hypotension.
     """
     ca = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     citrate = copy.deepcopy(ca)
-    hyperk = copy.deepcopy(ca)
     co0, sv0, svr0 = ca.state.co, ca.state.sv, ca.state.svr
     ca.give_calcium_chloride(500.0)
     advance_time(ca, 60.0, dt=1.0, monitors=False)
@@ -324,15 +327,24 @@ def test_calcium_inotropy_citrate_hypotension_hyperkalemia_and_starling_refill(e
     advance_time(citrate, 60.0, dt=1.0, monitors=False)
     assert citrate.state.ionized_calcium > 1.10 and citrate.state.map > hypoca_map + 20.0
 
+
+@pytest.mark.clinical
+def test_calcium_antagonizes_hyperkalemic_conduction_block(engine_factory, advance_time):
+    """IV CaCl2 antagonizes hyperkalemic myocardial conduction block and restores HR."""
+    hyperk = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     hyperk.hemo.fluids.amounts["potassium"] = 7.4 * hyperk.hemo.fluids.ecf_l
-    hyperk.step(1.0)
+    advance_time(hyperk, 1.0, dt=1.0, monitors=False)
     slowed_hr = hyperk.state.hr
     assert hyperk.hemo.hyperkalemia_block > 0.25
     hyperk.give_calcium_chloride(2000.0)
     advance_time(hyperk, 30.0, dt=1.0, monitors=False)
     assert hyperk.hemo.hyperkalemia_block < 0.05 and hyperk.state.hr > slowed_hr + 8.0
 
-    bleed = HemodynamicModel(ca.patient, replace(ca.hemo.config, uop_ml_kg_hr=0.0))
+
+def test_unresuscitated_hemorrhage_recruits_transcapillary_refill_with_hemodilution(patient):
+    """Unresuscitated hemorrhage recruits transcapillary interstitial refill and dilutes Hb."""
+    base = HemodynamicModel(patient)
+    bleed = HemodynamicModel(patient, replace(base.config, uop_ml_kg_hr=0.0))
     bleed.initialize_steady_state(3.5, 3.6, 0.0)
     bleed.add_volume(-1000.0)
     bv_after, hb_after = bleed.blood_volume, bleed.hb_conc
@@ -342,6 +354,7 @@ def test_calcium_inotropy_citrate_hypotension_hyperkalemia_and_starling_refill(e
     assert bleed.hb_conc < hb_after - 0.15
 
 
+@pytest.mark.invariant
 def test_reversible_protein_free_water_shift_and_calcium_chloride_acid_load(patient):
     """Reversing a protein-free water shift restores baseline plasma albumin,
     and exogenous CaCl2 clearance lowers strong-ion base_meq.
@@ -379,7 +392,7 @@ def test_rapid_saline_resuscitation_lowers_ph_monotonically(engine_factory, adva
     bleed = copy.deepcopy(saline)
     ph_0 = saline.state.ph
     saline.hemo.add_volume(2000.0, label="saline")
-    saline.step(1.0)
+    advance_time(saline, 1.0, dt=1.0, monitors=False)
     ph_step1 = saline.state.ph
     advance_time(saline, 60.0, dt=1.0, monitors=False)
     assert saline.state.ph < ph_0 - 0.02
@@ -392,18 +405,12 @@ def test_rapid_saline_resuscitation_lowers_ph_monotonically(engine_factory, adva
 
 
 @pytest.mark.invariant
-def test_lipid_partition_donor_prbc_oxygen_and_zero_flow_crystalloid_kinetics(
-    engine_factory, advance_time
-):
-    """20% lipid emulsion distributes its free water across total body water without severe hyponatremia or excess third-spacing;
-    stored pRBC transfusion adds venous-saturated donor O2; crystalloid third-space refill
-    remains protein-free; crystalloid k21 return halts at zero circulation.
-    """
+def test_lipid_emulsion_free_water_distributes_across_tbw(engine_factory, advance_time):
+    """20% lipid emulsion distributes its free water across total body water without severe hyponatremia or excess third-spacing."""
     lipid = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
     )
-    prbc = copy.deepcopy(lipid)
     na_0 = lipid.state.sodium
     lipid.give_lipid_emulsion(105.0)
     lipid.set_lipid_infusion(17.5)
@@ -411,16 +418,11 @@ def test_lipid_partition_donor_prbc_oxygen_and_zero_flow_crystalloid_kinetics(
     assert lipid.state.sodium == pytest.approx(na_0, abs=0.7)
     assert lipid.hemo.total_third_space_ml < 30.0
 
-    o2_before = prbc.resp.gas_transport.oxygen_l
-    hb_before = prbc.hemo.hb_mass
-    prbc.hemo.add_volume(600.0, hematocrit=0.60, label="blood")
-    prbc.resp.update_fluid_balance(prbc.hemo.hb_conc, prbc.hemo.get_hematocrit(), prbc.hemo.blood_volume)
-    added_hb_g = prbc.hemo.hb_mass - hb_before
-    assert prbc.resp.gas_transport.oxygen_l - o2_before == pytest.approx(
-        added_hb_g * 1.34 * 0.60 / 1000.0, rel=0.02
-    )
 
-    cryst_hemo = HemodynamicModel(lipid.patient)
+@pytest.mark.invariant
+def test_crystalloid_third_space_refill_protein_free_and_zero_flow_k21_halt(patient):
+    """Crystalloid third-space refill remains protein-free and k21 return halts at zero circulation."""
+    cryst_hemo = HemodynamicModel(patient)
     alb_total_0 = cryst_hemo.fluids.plasma_albumin_g + cryst_hemo.fluids.interstitial_albumin_g
     cryst_hemo.add_volume(2000.0, label="crystalloid")
     for _ in range(60):
@@ -567,7 +569,8 @@ def test_intraoperative_crystalloid_loading_matches_ewaldsson_hahn_dilution_and_
     assert results["volatile"][1] == pytest.approx(results["propofol"][1], abs=45.0)
 
 
-def test_severe_acidosis_base_partition_and_transfusion_compartment_electroneutrality(engine_factory):
+@pytest.mark.invariant
+def test_severe_acidosis_base_partition_and_transfusion_compartment_electroneutrality(engine_factory, advance_time):
     """Severe metabolic base loss partitions across blood and interstitial ECF without
     pH bracket clipping, and packed RBC arrival keeps blood base electroneutral before redistribution.
     """
@@ -578,21 +581,20 @@ def test_severe_acidosis_base_partition_and_transfusion_compartment_electroneutr
     interstitial_base_0 = transport.extracellular_base
     acid.resp.remove_buffer_base(450.0)
     acid.set_fgf(10.0, 0.0)
-    for _ in range(30):
-        acid.step(1.0)
+    advance_time(acid, 30.0, dt=1.0, monitors=False)
     assert 6.5 < acid.state.ph < 7.05
     assert transport.base_meq < blood_base_0 - 50.0
     assert transport.extracellular_base < interstitial_base_0 - 200.0
 
     ph_before = prbc.state.ph
     prbc.hemo.add_volume(600.0, hematocrit=0.60, label="blood")
-    prbc.step(0.1)
+    advance_time(prbc, 0.1, dt=0.1, monitors=False)
     assert prbc.state.ph <= ph_before + 0.01
 
     acid.set_vent_settings(rr=24, vt=0.65, peep=5.0, ie="1:2", mode="VCV")
     for _ in range(40):
         acid.resp.remove_buffer_base(40.0)
-        acid.step(1.0)
+        advance_time(acid, 1.0, dt=1.0, monitors=False)
     assert 5.0 <= acid.state.ph < 5.5
     debt_before = acid.resp._unbuffered_acid_meq
     assert debt_before > 50.0
@@ -600,9 +602,9 @@ def test_severe_acidosis_base_partition_and_transfusion_compartment_electroneutr
     assert acid.resp._unbuffered_acid_meq == pytest.approx(debt_before - 50.0, abs=1e-6)
 
 
-def test_arrest_gates_calcium_delivery_and_aerobic_anion_clearance_and_hypertension_caps_k10():
-    """Zero circulation buffers IV calcium until flow returns, zero O2 halts citrate and D-lactate
-    oxidative clearance, and severe hypertension caps Hahn 2017 crystalloid k10."""
+@pytest.mark.invariant
+def test_arrest_gates_calcium_delivery_and_aerobic_anion_clearance():
+    """Zero circulation buffers IV calcium until flow returns, and zero O2 halts citrate and D-lactate clearance."""
     fb = FluidBalance(70.0, 5000.0, 2000.0)
     fb.citrate_mmol = 10.0
     fb.d_lactate_mmol = 10.0
@@ -625,6 +627,10 @@ def test_arrest_gates_calcium_delivery_and_aerobic_anion_clearance_and_hypertens
     assert fb.ionized_calcium(7.4) > ca_0 + 0.1 and fb.pending_calcium_mmol < 1.0
     assert fb.citrate_mmol < 10.0 and fb.d_lactate_mmol < 10.0
 
+
+@pytest.mark.invariant
+def test_severe_hypertension_caps_crystalloid_k10_urine_rate():
+    """Severe hypertension caps Hahn 2017 crystalloid k10 urinary elimination rate."""
     ck = CrystalloidKinetics(central_ml=1000.0, interstitial_ml=0.0)
     _, urine_220, _ = ck.step(60.0, 220.0, 40.0, 1.0, 1000.0)
     ck_105 = CrystalloidKinetics(central_ml=1000.0, interstitial_ml=0.0)
@@ -690,8 +696,8 @@ def test_low_flow_high_mcfp_crystalloid_extravasation_and_prbc_supernatant(patie
     assert hemo.crystalloid.interstitial_ml > 50.0
 
 
-def test_calcium_chloride_slow_push_and_mh_ph_hypoxia_potassium_kinetics(engine_factory):
-    """Standard 1-2 g CaCl2 IV pushes peak smoothly; MH rhabdo K+ persists and pH/hypoxia shift K+."""
+def test_calcium_chloride_standard_iv_pushes_peak_smoothly(engine_factory, advance_time):
+    """Standard 1 g and 2 g CaCl2 IV pushes peak within physiological ionized calcium bands."""
     e1 = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     e2 = copy.deepcopy(e1)
     e1.give_calcium_chloride(1000.0)
@@ -699,13 +705,16 @@ def test_calcium_chloride_slow_push_and_mh_ph_hypoxia_potassium_kinetics(engine_
     peak1 = e1.state.ionized_calcium
     peak2 = e2.state.ionized_calcium
     for _ in range(300):
-        e1.step(1.0)
-        e2.step(1.0)
+        advance_time(e1, 1.0, dt=1.0, monitors=False)
+        advance_time(e2, 1.0, dt=1.0, monitors=False)
         peak1 = max(peak1, e1.state.ionized_calcium)
         peak2 = max(peak2, e2.state.ionized_calcium)
     assert 1.55 < peak1 < 1.85
     assert 2.00 < peak2 < 2.45
 
+
+def test_mh_rhabdomyolysis_ph_and_hypoxia_potassium_kinetics():
+    """MH rhabdomyolysis K+ persists after resolution, and acidemia, alkalemia, and hypoxia shift K+."""
     mh = FluidBalance(70.0, 4900.0, 1984.5)
     k0 = mh.concentration("potassium")
     for _ in range(30):
@@ -833,8 +842,8 @@ def test_succinylcholine_potassium_efflux_peaks_within_five_minutes(engine_facto
     assert 90.0 <= peak_t <= 330.0
 
 
-def test_lactic_acidosis_potassium_and_lean_mass_pool_scaling(engine_factory, advance_time):
-    """Pure lactic acidosis keeps direct K+ shift minimal, and obesity scales lactate/citrate pools by lean mass."""
+def test_lactic_acidosis_keeps_direct_potassium_shift_minimal(engine_factory, advance_time):
+    """Pure lactic acidosis keeps direct potassium shift minimal."""
     lac = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     k0 = lac.state.potassium
     lac_add = 12.0 * lac.lactate.volume_l
@@ -844,6 +853,10 @@ def test_lactic_acidosis_potassium_and_lean_mass_pool_scaling(engine_factory, ad
     assert lac.state.ph < 7.25
     assert abs(lac.state.potassium - k0) < 0.25
 
+
+@pytest.mark.invariant
+def test_obesity_scales_lactate_and_citrate_pools_by_lean_mass(engine_factory):
+    """Obesity scales lactate and citrate distribution volumes by lean body mass rather than total weight."""
     lean = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), weight=70.0, height=185.0)
     obese = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), weight=200.0, height=185.0)
     assert lean.lactate.volume_l * 1.2 < obese.lactate.volume_l < lean.lactate.volume_l * 2.3
@@ -851,13 +864,10 @@ def test_lactic_acidosis_potassium_and_lean_mass_pool_scaling(engine_factory, ad
 
 
 @pytest.mark.clinical
-def test_prbc_storage_age_and_plasma_blood_product_citrate_loads(engine_factory, advance_time):
+def test_prbc_storage_age_electrolytes_and_23dpg_regeneration(engine_factory, advance_time):
     """Rabcuka 2025 / Bennett-Guerrero 2007: older stored PRBCs (42 d vs 2 d) deliver higher K+
-    and lactate, lower pH/BE, and deplete 2,3-DPG to left-shift hemoglobin P50.
-    Ewalenko 1986 / Dzik and Kirkley 1988: FFP and platelets carry substantially more citrate per mL
-    than SAGM PRBCs and drop ionized calcium deeper at matched infusion volume.
+    and lactate, lower BE, deplete 2,3-DPG to left-shift P50, and regenerate 2,3-DPG in vivo.
     """
-    # 1. PRBC storage age comparison: 2 d (fresh) vs 21 d (default) vs 42 d (old)
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, weight=70.0, height=170.0, sex="male", baseline_hb=10.5,
@@ -880,14 +890,11 @@ def test_prbc_storage_age_and_plasma_blood_product_citrate_loads(engine_factory,
             "p50": p50_37,
         }
 
-    # Default storage age matches 21 days exactly.
     assert outcomes["default"]["k"] == pytest.approx(outcomes["standard"]["k"], abs=1e-9)
     assert outcomes["default"]["dpg"] == pytest.approx(outcomes["standard"]["dpg"], abs=1e-9)
-    # 42-day PRBCs deliver more K+ and lactate and lower BE than fresh 2-day PRBCs.
     assert outcomes["old"]["k"] > outcomes["standard"]["k"] > outcomes["fresh"]["k"] + 0.12
     assert outcomes["old"]["lac"] > outcomes["standard"]["lac"] > outcomes["fresh"]["lac"] + 0.20
     assert outcomes["old"]["be"] < outcomes["fresh"]["be"] - 0.5
-    # 2,3-DPG depletion in older PRBCs left-shifts hemoglobin P50 (Bennett-Guerrero 2007).
     assert outcomes["old"]["dpg"] < outcomes["standard"]["dpg"] < outcomes["fresh"]["dpg"] - 0.15
     assert outcomes["old"]["p50"] < outcomes["fresh"]["p50"] - 1.0
 
@@ -900,8 +907,16 @@ def test_prbc_storage_age_and_plasma_blood_product_citrate_loads(engine_factory,
     advance_time(regen, 7200.0, dt=10.0, monitors=False)
     assert regen.state.rbc_23dpg_fraction > dpg_post + 0.03
 
-    # 2. FFP / Platelets vs PRBC vs Cryoprecipitate citrate-induced hypocalcemia
-    # (Ewalenko 1986; Dzik and Kirkley 1988).
+
+@pytest.mark.clinical
+def test_ffp_and_platelets_deliver_greater_citrate_hypocalcemia_than_prbc(engine_factory, advance_time):
+    """Ewalenko 1986 / Dzik and Kirkley 1988: FFP and platelets carry substantially more citrate
+    per mL than SAGM PRBCs and drop ionized calcium deeper at matched infusion volume.
+    """
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, weight=70.0, height=170.0, sex="male", baseline_hb=10.5,
+    )
     ica_drop = {}
     for product, vol in (("blood", 750.0), ("ffp", 750.0), ("platelets", 750.0), ("cryoprecipitate", 100.0)):
         eng = copy.deepcopy(base)
@@ -943,11 +958,13 @@ def test_awake_metabolic_acidosis_develops_respiratory_compensation(awake_engine
     assert state.rr > 15
 
 
+@pytest.mark.clinical
 def test_severe_acidemia_blunts_co_and_catecholamines_while_vasopressin_remains_potent(
     engine_factory, advance_time, patient
 ):
     """Severe acidemia depresses cardiac output and catecholamine vascular Emax without inverting
-    epinephrine, while vasopressin retains pressor potency in septic acidemia."""
+    epinephrine, while vasopressin shows only modest attenuation at pH 7.0 (Bauer 2022) and retains
+    pressor potency in severe septic acidemia."""
     outputs: dict[float, tuple[float, ...]] = {}
     for ph in (7.4, 7.0):
         model = HemodynamicModel(patient)
@@ -959,6 +976,17 @@ def test_severe_acidemia_blunts_co_and_catecholamines_while_vasopressin_remains_
         outputs[ph] += (state.map - outputs[ph][1],)
     assert outputs[7.0][0] < 0.8 * outputs[7.4][0]
     assert outputs[7.0][2] < outputs[7.4][2]
+
+    # Mild vasopressin SVR attenuation at pH 7.0 vs 7.4 (Bauer 2022).
+    m_norm, m_acid = HemodynamicModel(patient), HemodynamicModel(patient)
+    for m, ph in ((m_norm, 7.40), (m_acid, 7.00)):
+        m.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph, ce_vaso=0.0)
+    v0_norm, v0_acid = m_norm.delta_tpr_vasopressors, m_acid.delta_tpr_vasopressors
+    m_norm.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=7.40, ce_vaso=40.0)
+    m_acid.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=7.00, ce_vaso=40.0)
+    d_norm = m_norm.delta_tpr_vasopressors - v0_norm
+    d_acid = m_acid.delta_tpr_vasopressors - v0_acid
+    assert 0.85 * d_norm <= d_acid < 0.97 * d_norm
 
     def svr_increment(ph: float, *, ce_nore: float = 0.0, ce_vaso: float = 0.0) -> float:
         base = HemodynamicModel(patient)
@@ -1133,11 +1161,14 @@ def test_transfusion_o2_conservation_and_storage_age_rbc_base_deficit(engine_fac
     assert t.blood_amount(t.oxygen) == pytest.approx(o2_total_0, abs=1e-6)
     # 2. PRBC infusion adds donor stored-blood O2 (~60% SO2 at Hct 55% -> ~0.148 L/L PRBC).
     o2_total_1 = t.blood_amount(t.oxygen)
+    hb_before = eng.hemo.hb_mass
     eng.hemo.add_volume(1000.0, hematocrit=0.55, label="blood", storage_days=21.0)
     eng.resp.update_fluid_balance(
         eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume, circulation=1.0,
     )
     added_o2 = t.blood_amount(t.oxygen) - o2_total_1
+    added_hb_g = eng.hemo.hb_mass - hb_before
+    assert added_o2 == pytest.approx(added_hb_g * 1.34 * 0.60 / 1000.0, rel=0.02)
     assert added_o2 == pytest.approx(0.148, abs=0.015)
 
     _, base_fresh = eng.hemo.fluids._donor_rbc_state_for(7.15, 45.0, 5.0)
@@ -1194,9 +1225,8 @@ def test_massive_citrate_calcium_binding_and_replacement_stays_bounded():
 
 
 @pytest.mark.invariant
-def test_prbc_chloride_conservation_and_renal_calcium_gating():
-    """PRBC transfusion adds exact donor plasma chloride mass independent of storage age,
-    and exogenous Ca2+ clearance reduces to the non-renal floor when renal perfusion is zero."""
+def test_prbc_transfusion_conserves_donor_plasma_chloride_across_storage_age():
+    """PRBC transfusion adds exact donor plasma chloride mass independent of storage age."""
     fb_fresh = FluidBalance(70.0, 5000.0, 2000.0)
     fb_old = FluidBalance(70.0, 5000.0, 2000.0)
     cl_before = fb_fresh.amounts["chloride"]
@@ -1208,6 +1238,10 @@ def test_prbc_chloride_conservation_and_renal_calcium_gating():
     assert 10.0 < cl_added_fresh < 16.0
     assert cl_added_old == pytest.approx(cl_added_fresh, abs=0.5)
 
+
+@pytest.mark.invariant
+def test_renal_perfusion_gates_exogenous_calcium_clearance():
+    """Exogenous Ca2+ clearance reduces to the non-renal floor when renal perfusion is zero."""
     fb_norm = FluidBalance(70.0, 5000.0, 2000.0)
     fb_anuric = FluidBalance(70.0, 5000.0, 2000.0)
     for model in (fb_norm, fb_anuric):
@@ -1224,3 +1258,175 @@ def test_prbc_chloride_conservation_and_renal_calcium_gating():
             oxygen_supply=1.0, epinephrine=0.0,
         )
     assert fb_norm.exogenous_calcium_mmol < fb_anuric.exogenous_calcium_mmol - 0.5
+
+
+@pytest.mark.clinical
+def test_mixed_mineral_organic_acidosis_potassium_shift_oster_1978():
+    """Oster 1978 (canine) and Adrogué and Madias 1981: mineral (HCl) acidemia raises serum K+,
+    coexisting lactic acid does not cancel that mineral K+ shift, and pure compensated lactic
+    acidosis (low PaCO2) causes no spurious mineral K+ elevation."""
+    def _run(ph: float, paco2: float, lac_meq_l: float) -> float:
+        fb = FluidBalance(70.0, 5000.0, 2000.0)
+        k0 = fb.concentration("potassium")
+        for _ in range(180):
+            fb.step(
+                60.0, ph=ph, paco2=paco2, resting_paco2=40.0,
+                renal_function=0.0, renal_perfusion=0.0, hepatic_function=1.0,
+                oxygen_supply=1.0, epinephrine=0.0,
+                lactate_acid_meq_l=lac_meq_l,
+            )
+        return fb.concentration("potassium") - k0
+
+    # Pure mineral acidosis (SBE deficit ~12 mEq/L at pH 7.20, PaCO2 40): substantial K+ rise.
+    dk_hcl = _run(ph=7.20, paco2=40.0, lac_meq_l=0.0)
+    # Mixed mineral + lactic acidosis (total SBE deficit ~22 mEq/L, half lactic at pH 7.05, PaCO2 40):
+    # preserves mineral hyperkalemia rather than canceling it.
+    dk_mixed = _run(ph=7.05, paco2=40.0, lac_meq_l=10.0)
+    # Pure compensated lactic acidosis (pH 7.25, PaCO2 25 -> HCO3 ~10.7, SBE ~-14.5, lactate 15 mEq/L):
+    # negligible K+ shift despite hypocapnic compensation.
+    dk_lactic_comp = _run(ph=7.25, paco2=25.0, lac_meq_l=15.0)
+    assert dk_hcl > 0.55
+    assert dk_mixed > 0.55
+    assert abs(dk_lactic_comp) < 0.12
+
+
+@pytest.mark.clinical
+def test_ludbrook_1958_hypothermic_citrate_clearance(engine_factory, advance_time):
+    """Ludbrook and Wynn 1958 (28-29 °C hypothermia slows citrate metabolism ~42% and raises peak levels ~65%;
+    AnaSim's Q10 scaling yields ~64% clearance at 28.5 °C)."""
+    warm = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True, baseline_temp=37.0)
+    cold = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True, baseline_temp=28.5)
+    warm.hemo.fluids.citrate_mmol = 10.0
+    cold.hemo.fluids.citrate_mmol = 10.0
+    for _ in range(300):
+        warm.state.temp_c = 37.0
+        cold.state.temp_c = 28.5
+        advance_time(warm, 2.0, dt=2.0, monitors=False)
+        advance_time(cold, 2.0, dt=2.0, monitors=False)
+    warm_cleared = 10.0 - warm.hemo.fluids.citrate_mmol
+    cold_cleared = 10.0 - cold.hemo.fluids.citrate_mmol
+    ratio = cold_cleared / warm_cleared
+    assert 0.50 <= ratio <= 0.78
+
+
+@pytest.mark.clinical
+def test_lu_2000_brookfield_2016_and_du_2019_magnesium_loading_and_pregnancy_clearance(engine_factory, advance_time):
+    """Lu and Nightingale 2000: 4 g IV MgSO4 load reaches therapeutic 1.7-2.6 mmol/L without respiratory paralysis;
+    Brookfield 2016 and Du 2019: 4 g load + 2 g/h MgSO4 achieves lower serum levels in healthy term
+    pregnancy (hyperfiltration, rf=1.0) than preeclampsia (rf=0.65) or PE+AKI (rf=0.35)."""
+    # Lu and Nightingale 2000: 4 g IV loading dose in an awake adult preserves twitch and respiration.
+    awake_eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    awake_eng.give_magnesium_sulfate(4.0)
+    advance_time(awake_eng, 300.0, dt=1.0, monitors=False)
+    assert 1.5 <= awake_eng.state.magnesium <= 2.8
+    assert awake_eng.state.twitch > 95.0 and awake_eng.state.rr >= 10.0
+
+    # Brookfield 2016 and Du 2019: verify full-engine bolus + infusion wiring over 10 min, then
+    # integrate FluidBalance directly to 3 h and 18 h steady state across renal function tiers.
+    mg_3h: dict[float, float] = {}
+    mg_18h: dict[float, float] = {}
+    rate_mmol_min = (2.0 * 4.05729) / 60.0
+    for rf in (1.0, 0.65, 0.35):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+            start=True, age=29.0, weight=72.0, height=161.0, sex="female",
+            gestational_age_weeks=38.0, renal_function=rf,
+        )
+        eng.give_magnesium_sulfate(4.0)
+        eng.set_magnesium_infusion(2.0)
+        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        assert eng.state.magnesium > 1.5
+        fb = eng.hemo.fluids
+        for _ in range(170):  # Remaining 170 min to reach 3 h
+            fb.give_magnesium_sulfate(rate_mmol_min, circulation=1.0, bolus_push_s=0.0)
+            fb.step(
+                60.0,
+                ph=7.40,
+                paco2=32.0,
+                resting_paco2=32.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=1.0,
+                hepatic_function=1.0,
+                oxygen_supply=1.0,
+                epinephrine=0.0,
+            )
+        mg_3h[rf] = fb.serum_magnesium()
+        for _ in range(15 * 60):  # Additional 15 h to reach 18 h near steady state
+            fb.give_magnesium_sulfate(rate_mmol_min, circulation=1.0, bolus_push_s=0.0)
+            fb.step(
+                60.0,
+                ph=7.40,
+                paco2=32.0,
+                resting_paco2=32.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=1.0,
+                hepatic_function=1.0,
+                oxygen_supply=1.0,
+                epinephrine=0.0,
+            )
+        mg_18h[rf] = fb.serum_magnesium()
+    assert 1.70 <= mg_3h[1.0] <= 1.95
+    assert mg_3h[0.65] > mg_3h[1.0] + 0.15
+    assert mg_3h[0.35] > mg_3h[0.65] + 0.15
+    assert 2.00 <= mg_18h[1.0] <= 2.30
+    assert 2.60 <= mg_18h[0.65] <= 3.10
+    assert mg_18h[0.35] >= 3.55
+
+
+@pytest.mark.clinical
+def test_schumacker_1987_and_valeri_1971_aged_prbc_23dpg_oxygen_extraction(engine_factory, advance_time):
+    """Canine Schumacker 1987 and human Valeri and Collins 1971: 35-day PRBC drops 2,3-DPG and PvO2 without impairing
+    critical O2ER or producing endogenous hypoxic lactic acidosis."""
+    fresh_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    aged_eng = copy.deepcopy(fresh_eng)
+    for eng, age_d in ((fresh_eng, 1.0), (aged_eng, 35.0)):
+        eng.blood_infusion_rate_ml_min = 300.0
+        eng.hemo.add_volume(-1500.0)
+        eng.give_blood(1500.0, storage_days=age_d)
+        advance_time(eng, 900.0, dt=5.0, monitors=False)
+    assert aged_eng.state.rbc_23dpg_fraction < 0.72
+    assert aged_eng.resp._blood_po2[2] < fresh_eng.resp._blood_po2[2] - 1.0
+    assert aged_eng.resp.oxygen_supply_fraction == pytest.approx(1.0, abs=1e-6)
+    assert aged_eng.lactate.excess_endogenous_mmol_l <= fresh_eng.lactate.excess_endogenous_mmol_l + 0.15
+
+
+@pytest.mark.clinical
+@pytest.mark.parametrize(("fluid", "urine_ml", "tolerance_ml"), [("crystalloid", 1000.0, 150.0), ("saline", 450.0, 100.0)])
+def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tolerance_ml):
+    """Reid 2003: 2 L over 1 h gave median 6 h urine of 1000 mL after Hartmann's
+    and 450 mL after saline, which kept chloride above 105 mmol/L for over 6 h.
+    """
+    patient = Patient(age=25, weight=75, height=178)
+    hemo = HemodynamicModel(patient)
+    resp = RespiratoryModel(patient)
+    resp.attach_fluid_balance(hemo.fluids, hemo.config.donor_mchc_g_dl)
+    resp.baseline_co_l_min = hemo.base_co_l_min
+    lactate = LactateModel(patient.weight, patient.hepatic_function)
+    dt = 2.0
+    for step_idx in range(round(6 * 3600 / dt)):
+        if step_idx * dt < 3600:
+            hemo.add_volume(2000.0 / 3600.0 * dt, label=fluid)
+        resp_state = resp.step(
+            dt, 0.0, 0.0, cardiac_output=hemo.state.co,
+            hb_g_dl=hemo.hb_conc, blood_volume_ml=hemo.blood_volume,
+        )
+        lactate.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
+        base_removed = lactate.step(
+            dt, resp.oxygen_deficit_l, resp.oxygen_supply_fraction,
+            infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
+        )
+        resp.oxygen_deficit_l = 0.0
+        if base_removed != 0.0:
+            resp.remove_buffer_base(base_removed)
+        hemo.step(dt, 0.0, 0.0, 0.0, -2.0, resp_state.pa_co2, resp_state.p_arterial_o2, ph=resp_state.ph)
+        hemo.fluids.step(
+            dt, ph=resp_state.ph, paco2=resp_state.pa_co2, resting_paco2=resp.paco2_setpoint,
+            renal_function=1.0, renal_perfusion=hemo.renal_perfusion, hepatic_function=1.0,
+            oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
+        )
+    assert hemo.total_urine_out_ml == pytest.approx(urine_ml, abs=tolerance_ml)
+    assert hemo.lung_water_ml_kg == 0.0
+    if fluid == "saline":
+        assert hemo.fluids.concentration("chloride") > 105.0

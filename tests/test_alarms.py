@@ -6,6 +6,7 @@ from anasim.core.state import SimulationConfig
 from anasim.monitors.alarms import AlarmSystem
 
 
+@pytest.mark.invariant
 def test_alarm_needs_a_continuous_violation_for_its_delay():
     alarms = AlarmSystem(delays={"HR": 2.0})
     sounded = ["HR" in alarms.update({"HR": hr}, dt=1.0) for hr in (30, 100, 30, 30)]
@@ -42,6 +43,7 @@ def test_pea_arrest_alarms_without_arterial_line(engine_factory, advance_time):
     assert engine.state.alarms["SpO2"]["low"] is True
 
 
+@pytest.mark.invariant
 def test_integer_channel_alarms_match_rounded_monitor_numerics(engine_factory):
     """Monitor alarms evaluate rounded integer display values so numerics at the limit do not alarm."""
     engine = engine_factory(
@@ -91,14 +93,14 @@ def test_apnea_triggers_low_rr_alarm_after_delay(engine_factory, advance_time):
     [
         ("obstructed_vcv", True),
         ("low_pmax_vcv", True),
-        ("loose_mask_vcv", True),
+        ("loose_mask_vcv", False),
         ("bag_mask_low_apl", False),
         ("empty_bellows_pcv_vg", False),
     ],
 )
 def test_ppeak_alarm_cases(engine_factory, advance_time, case, expect_alarm):
-    """Ppeak alarms on pressure-limited VCV (default, lowered p_max, loose mask) and clears on PCV,
-    while low bag-mask APL and empty-bellows PCV-VG do not false-alarm."""
+    """Ppeak alarms on pressure-limited VCV (default and lowered p_max) and clears on PCV,
+    while loose-mask leak, low bag-mask APL, and empty-bellows PCV-VG do not false-alarm."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     if case == "obstructed_vcv":
         engine.set_airway_obstruction(1.0)
@@ -138,8 +140,8 @@ def test_ppeak_alarm_cases(engine_factory, advance_time, case, expect_alarm):
         assert "Ppeak" not in engine.state.alarms
 
 
-def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advance_time):
-    """Temp, PEA Arrest, and lethal rhythms alarm accurately, and ST blanks in VF/asystole."""
+def test_temperature_threshold_alarms(engine_factory):
+    """Hyperthermia and hypothermia values trigger high and low Temp alarms."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.state.temp_c = 39.2
     engine.step(0.5)
@@ -149,6 +151,10 @@ def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advanc
     engine.step(0.5)
     assert engine.state.alarms["Temp"]["low"] is True
 
+
+def test_lethal_rhythm_alarms_and_st_blanking(engine_factory, advance_time):
+    """VFIB and asystole trigger lethal rhythm alarms and blank displayed ST depression."""
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.set_rhythm("VFIB")
     advance_time(engine, 60.0, dt=1.0)
     assert engine.state.alarms["VFIB"]["high"] is True
@@ -160,7 +166,9 @@ def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advanc
     assert engine.state.alarms["Asystole"]["high"] is True
     assert engine.state.st_depression_mv == 0.0
 
-    # PEA Arrest alarm toggles on the exact step cardiac_arrest changes (no 1-step lag).
+
+def test_pea_arrest_alarm_toggles_without_lag(engine_factory):
+    """PEA Arrest alarm toggles on the exact step cardiac_arrest changes."""
     pea = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     pea.hemo.coronary.injury = 0.99
     pea.hemo.add_volume(-2500.0)
@@ -172,8 +180,8 @@ def test_temperature_lethal_rhythm_alarms_and_st_blanking(engine_factory, advanc
     assert pea.state.cardiac_arrest is True and pea.state.alarms["Arrest"]["high"] is True
 
 
-def test_vte_disconnect_room_air_fio2_and_mode_switch_alarms(engine_factory, advance_time):
-    """AirwayType.NONE disconnect fires VTe without false room-air FiO2 LOW, and PCV->VCV stays quiet."""
+def test_disconnect_fires_vte_without_room_air_fio2_alarm(engine_factory, advance_time):
+    """Disconnecting the airway raises VTe LOW without a spurious room-air FiO2 LOW alarm."""
     disc = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     disc.set_airway_mode("None")
     advance_time(disc, 1.0, dt=0.5)
@@ -182,6 +190,9 @@ def test_vte_disconnect_room_air_fio2_and_mode_switch_alarms(engine_factory, adv
     assert disc.state.alarms["VTe"]["low"] is True
     assert "FiO2" not in disc.state.alarms
 
+
+def test_pcv_to_vcv_mode_switch_avoids_spurious_vte_alarm(engine_factory, advance_time):
+    """Switching from PCV to VCV at matched volume does not raise a spurious VTe alarm."""
     switched = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     switched.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=14.0, peep=5.0, ie="1:2")
     advance_time(switched, 12.0, dt=0.5)
@@ -233,13 +244,17 @@ def test_separate_pipeline_and_cylinder_supply_alarms(engine_factory):
     assert "O2Supply" not in engine.state.alarms
 
 
-def test_display_tenths_and_nibp_afib_bypass_silence(engine_factory, advance_time):
-    """display_tenths matches JS toFixed(1), and normotensive AFib or bypass_silence NIBP
-    failures avoid false MAP LOW alarms while hypotensive NIBP failures do alarm."""
+@pytest.mark.invariant
+def test_display_tenths_matches_half_up_rounding():
+    """display_tenths rounds half-up at tenth boundaries to match JS toFixed(1)."""
     assert display_tenths(35.95) == 36.0
     assert display_tenths(36.05) == 36.1
     assert display_tenths(35.94) == 35.9
 
+
+def test_nibp_failure_map_alarm_rules(engine_factory, advance_time):
+    """Normotensive AFib and bypass-silenced CPB cuff failures avoid false MAP LOW alarms,
+    while hypotensive NIBP failure without an arterial line raises MAP LOW."""
     # Normotensive AFib cuff retry failure does not raise false MAP LOW alarm.
     eng = engine_factory(config=SimulationConfig(mode="awake", arterial_line_enabled=False, rng_seed=1), start=True)
     eng.set_rhythm(RhythmType.AFIB)
@@ -271,20 +286,28 @@ def test_display_tenths_and_nibp_afib_bypass_silence(engine_factory, advance_tim
     assert "MAP" not in cpb.state.alarms
 
 
-def test_cpap_and_psv_zero_backup_keep_rr_alarm_active(engine_factory, advance_time):
-    """Apnea in CPAP or PSV with backup RR = 0 triggers the RR low alarm."""
-    for mode, rr, ps in (("CPAP", 12.0, 5.0), ("PSV", 0.0, 8.0)):
-        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
-        eng.give_drug_bolus("roc", 70.0)
-        eng.set_vent_settings(mode=mode, rr=rr, vt=0.5, peep=5.0, ie="1:2", p_support=ps)
-        advance_time(eng, 25.0, dt=0.5, monitors=True)
-        assert eng.state.alarms["RR"]["low"] is True
+@pytest.mark.parametrize(
+    ("mode", "vent_kwargs", "duration_s"),
+    [
+        pytest.param("CPAP", {"rr": 12.0, "vt": 0.5, "peep": 5.0, "ie": "1:2", "p_support": 5.0}, 25.0, id="cpap_apnea"),
+        pytest.param("PSV", {"rr": 0.0, "vt": 0.5, "peep": 5.0, "ie": "1:2", "p_support": 8.0}, 25.0, id="psv_zero_backup"),
+        pytest.param("PCV", {"rr": 12.0, "vt": 0.5, "p_insp": 0.0, "peep": 5.0, "ie": "1:2"}, 25.0, id="pcv_zero_pinsp"),
+        pytest.param("VCV", {"rr": 3.0, "vt": 0.5, "peep": 5.0, "ie": "1:2"}, 75.0, id="vcv_bradypneic_rr"),
+    ],
+)
+def test_ventilator_low_rr_alarm_fires_for_non_delivering_and_bradypneic_settings(
+    engine_factory, advance_time, mode, vent_kwargs, duration_s,
+):
+    """Non-delivering ventilator modes during apnea and subthreshold mandatory RR trigger RR LOW."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
+    eng.give_drug_bolus("roc", 70.0)
+    eng.set_vent_settings(mode=mode, **vent_kwargs)
+    advance_time(eng, duration_s, dt=0.5, monitors=True)
+    assert eng.state.alarms["RR"]["low"] is True
 
 
 def test_alarm_system_in_place_delay_mutation_takes_effect_immediately():
     """Mutating AlarmSystem.delays in place invalidates cached rule delays immediately."""
-    from anasim.monitors.alarms import AlarmSystem
-
     alarms = AlarmSystem(delays={"MAP": 30.0})
     assert "MAP" not in alarms.update({"MAP": 50.0}, dt=5.0)
     alarms.delays["MAP"] = 0.0
@@ -298,21 +321,17 @@ def test_zero_delay_startup_alarm_fires_at_t0(engine_factory):
     assert hypo_init.state.alarms["MAP"]["low"] is True
 
 
-def test_alarm_zero_dt_timer_empty_vaporizer_bis_subthreshold_rr_and_airway_decay(
-    engine_factory, advance_time,
-):
-    """Zero-dt alarm evaluation preserves accumulated violation timers, an empty dialed vaporizer
-    keeps the BIS high awareness alarm active, sub-threshold VCV/PCV enables the RR low alarm,
-    and AirwaySensor.step_batch([]) decays smoothly toward zero."""
-    from anasim.monitors.airway import AirwaySensor
-    from anasim.monitors.alarms import AlarmSystem
-
+@pytest.mark.invariant
+def test_alarm_zero_dt_preserves_accumulated_violation_timer():
+    """Zero-dt alarm evaluation preserves an accumulated violation timer without resetting it."""
     alarms = AlarmSystem(delays={"HR": 10.0})
     assert "HR" not in alarms.update({"HR": 35.0}, dt=6.0)
     assert "HR" not in alarms.update({"HR": 35.0}, dt=0.0)
     assert alarms.update({"HR": 35.0}, dt=4.5)["HR"]["low"] is True
 
-    # Empty vaporizer with setting > 0 still maintains the BIS high alarm when the patient lightens.
+
+def test_empty_dialed_vaporizer_keeps_bis_high_alarm_active(engine_factory):
+    """An empty vaporizer with a nonzero dial setting keeps the BIS high awareness alarm active."""
     vap = engine_factory(
         config=SimulationConfig(mode="awake", sevoflurane_enabled=True, dt=0.5, rng_seed=40),
         start=True,
@@ -325,40 +344,19 @@ def test_alarm_zero_dt_timer_empty_vaporizer_bis_subthreshold_rr_and_airway_deca
     vap.step(0.5)
     assert vap.state.alarms.get("BIS", {}).get("high") is True
 
-    # Sub-threshold PCV (p_insp=0) during apnea keeps the RR low alarm active.
-    rr_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=41), start=True)
-    rr_eng.give_drug_bolus("roc", 70.0)
-    rr_eng.set_vent_settings(mode="PCV", rr=12.0, vt=0.5, p_insp=0.0, peep=5.0, ie="1:2")
-    advance_time(rr_eng, 25.0, dt=0.5, monitors=True)
-    assert rr_eng.state.alarms["RR"]["low"] is True
 
-    # Empty AirwaySensor batch decays smoothly toward zero rather than freezing.
-    sensor = AirwaySensor()
-    for _ in range(20):
-        sensor.step(0.01, 20.0, 0.5, 0.005)
-    paw0, flow0, vol0 = sensor.reading
-    (paw1, flow1, vol1), waves = sensor.step_batch(
-        [], sealed=True, seal_scale=1.0, kept=1.0, substeps=10, substep_dt=0.01,
-    )
-    assert len(waves) == 10
-    assert 0.0 <= paw1 < paw0 and 0.0 <= flow1 < flow0 and 0.0 <= vol1 < vol0
-
-
-def test_st_alarm_delay_and_awake_mask_fio2_arming(engine_factory, advance_time):
-    """ST depression alarms only after 60 s sustained >1.0 mm, silences on non-analyzable rhythms,
-    and awake facemask connection avoids false FiO2 LOW during room-air wash-in while still alarming
-    when O2 supply is missing or drops later."""
-    from anasim.monitors.alarms import AlarmSystem
-
+def test_st_depression_alarm_requires_sustained_violation():
+    """ST depression alarms only after 60 s sustained >0.10 mV, clears when resolved, and ignores None."""
     alarms = AlarmSystem()
-    assert alarms.thresholds["ST_max"] == pytest.approx(0.10)
-    assert alarms.delays["ST"] == 60
+    assert "ST" not in alarms.update({"ST": 0.09}, dt=65.0)
     assert "ST" not in alarms.update({"ST": 0.15}, dt=55.0)
     assert alarms.update({"ST": 0.15}, dt=5.0)["ST"]["high"] is True
     assert "ST" not in alarms.update({"ST": 0.05}, dt=1.0)
     assert "ST" not in alarms.update({"ST": None}, dt=65.0)
 
-    # Awake facemask with default 2 L/min O2 washes out room air without a nuisance FiO2 LOW alarm.
+
+def test_awake_mask_fio2_arming_and_hypoxic_alarm(engine_factory, advance_time):
+    """Awake facemask connection avoids false FiO2 LOW during room-air wash-in while alarming on O2 loss."""
     awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=42), start=True)
     awake.set_airway_mode("Mask")
     for _ in range(30):
@@ -377,3 +375,16 @@ def test_st_alarm_delay_and_awake_mask_fio2_arming(engine_factory, advance_time)
     no_o2.set_airway_mode("Mask")
     no_o2.step(0.5)
     assert no_o2.state.alarms.get("FiO2", {}).get("low") is True
+
+
+@pytest.mark.invariant
+def test_drive_gas_loss_triggers_rr_and_vte_low_alarms(engine_factory, advance_time):
+    """Ventilator drive-gas loss zeroes delivered VTe and triggers both RR and VTe low alarms."""
+    drive = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=44), start=True)
+    drive.give_drug_bolus("roc", 70.0)
+    drive.set_ventilator_drive_gas("o2_only")
+    drive.set_oxygen_supply_connected(False)
+    advance_time(drive, 25.0, dt=0.5, monitors=True)
+    assert drive.state.vt == 0.0
+    assert drive.state.alarms.get("RR", {}).get("low") is True
+    assert drive.state.alarms.get("VTe", {}).get("low") is True

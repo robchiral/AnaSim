@@ -6,16 +6,37 @@ import json
 import pytest
 
 from anasim.core.clinical_actions import check_airway_removal
+from anasim.core.engine import SimulationEngine
+from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.physiology.malignant_hyperthermia import MalignantHyperthermia
 from anasim.web import WebSession
 
+_MH_WARMUP_CACHE: dict[tuple[float, float, int | None], SimulationEngine] = {}
+
 
 def _run(engine, seconds, dt=2.0):
     for _ in range(round(seconds / dt)):
-        engine.step(dt)
+        step_simulation(engine, dt, update_monitors=False)
+        engine.state.time = round(engine.state.time + dt, 9)
 
 
+def _warmed_mh_engine(engine_factory, *, weight: float = 70.0, warmup_s: float = 180.0, rng_seed: int | None = 1):
+    key = (weight, warmup_s, rng_seed)
+    template = _MH_WARMUP_CACHE.get(key)
+    if template is None:
+        template = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=rng_seed),
+            weight=weight,
+            start=True,
+        )
+        template.start_malignant_hyperthermia()
+        _run(template, warmup_s, dt=2.0)
+        _MH_WARMUP_CACHE[key] = template
+    return copy.deepcopy(template)
+
+
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.2, 1.0])
 def test_untreated_mh_raises_co2_before_fever_and_persists_under_paralysis(engine_factory, dt):
     engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced"), start=True)
@@ -60,10 +81,7 @@ def test_mh_starts_only_with_a_triggering_agent(engine_factory, trigger):
     (100, "dantrolene"),
 ])
 def test_cooling_and_hyperventilation_do_not_replace_dantrolene(engine_factory, weight, treatment):
-    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced"),
-                            weight=weight, start=True)
-    engine.start_malignant_hyperthermia()
-    _run(engine, 180)
+    engine = _warmed_mh_engine(engine_factory, weight=weight, warmup_s=180.0)
     peak_co2, peak_hr = engine.state.pa_co2, engine.state.hr
     engine.set_vaporizer(0)
     engine.set_fgf(10, 0)
@@ -84,9 +102,7 @@ def test_cooling_and_hyperventilation_do_not_replace_dantrolene(engine_factory, 
 
 
 def test_repeat_dantrolene_controls_an_undertreated_crisis(engine_factory):
-    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced"), start=True)
-    engine.start_malignant_hyperthermia()
-    _run(engine, 180)
+    engine = _warmed_mh_engine(engine_factory, weight=70.0, warmup_s=180.0)
     engine.set_vaporizer(0)
     engine.set_fgf(10, 0)
     engine.give_drug_bolus("dantrolene", 0.25 * engine.patient.weight)
@@ -98,6 +114,7 @@ def test_repeat_dantrolene_controls_an_undertreated_crisis(engine_factory):
     assert engine.malignant_hyperthermia.severity < 0.1 * undertreated
 
 
+@pytest.mark.clinical
 def test_dantrolene_depresses_twitch_without_fade_or_hypoventilation(engine_factory):
     """Flewellen 1983: in awake volunteers, twitch depression reached a 75%
     plateau at about 2.4 mg/kg, and ventilation was unchanged."""
@@ -113,9 +130,7 @@ def test_dantrolene_depresses_twitch_without_fade_or_hypoventilation(engine_fact
 
 
 def test_dantrolene_stops_hypermetabolism_while_cooling_removes_accumulated_heat(engine_factory):
-    prefix = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced"), start=True)
-    prefix.start_malignant_hyperthermia()
-    _run(prefix, 180)
+    prefix = _warmed_mh_engine(engine_factory, weight=70.0, warmup_s=180.0)
     prefix.state.temp_c = 40.0
     prefix.set_vaporizer(0)
     prefix.set_fgf(10, 0)
@@ -179,12 +194,8 @@ def test_dantrolene_dose_controls_mh_remission_vs_relapse(
     engine_factory, advance_time, dose_mg_kg, sustains_remission
 ):
     """Full-dose dantrolene (2.5 mg/kg) sustains remission after washout until trigger re-exposure,
-    whereas subtherapeutic dosing (1.0 mg/kg) relapses and trigger withdrawal alone fails."""
-    engine = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True
-    )
-    engine.start_malignant_hyperthermia()
-    advance_time(engine, 120.0, dt=2.0, monitors=False)
+    whereas subtherapeutic dosing (1.0 mg/kg) relapses."""
+    engine = _warmed_mh_engine(engine_factory, weight=70.0, warmup_s=120.0)
     engine.set_vaporizer(0)
     engine.set_fgf(10, 0)
     engine.set_drug_rate("propofol", 100)
@@ -209,6 +220,9 @@ def test_dantrolene_dose_controls_mh_remission_vs_relapse(
     advance_time(engine, 180.0, dt=2.0, monitors=False)
     assert engine.malignant_hyperthermia.active and engine.malignant_hyperthermia.severity > 0.05
 
+
+def test_early_trigger_removal_without_dantrolene_still_progresses_mh():
+    """Removing sevoflurane early without dantrolene does not abort an established MH crisis."""
     early_stop = MalignantHyperthermia()
     early_stop.active = True
     early_stop.step(15.0, sevo_mac=1.0, succinylcholine_cp=0.0, dantrolene_ce=0.0)
@@ -216,8 +230,8 @@ def test_dantrolene_dose_controls_mh_remission_vs_relapse(
     assert early_stop.severity > 0.25
 
 
-def test_delayed_post_succinylcholine_mh_trigger_and_continuous_sevo_resistance(engine_factory, advance_time):
-    """Succinylcholine allows delayed MH onset beyond 10 min; continuous sevoflurane opposes dantrolene."""
+def test_delayed_post_succinylcholine_mh_trigger_allowed_after_washout(engine_factory, advance_time):
+    """Succinylcholine allows delayed MH onset beyond 10 min even after plasma concentration washes out."""
     mh = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     mh.give_drug_bolus("succinylcholine", 100.0)
     advance_time(mh, 600.0, dt=2.0, monitors=False)
@@ -225,9 +239,10 @@ def test_delayed_post_succinylcholine_mh_trigger_and_continuous_sevo_resistance(
     mh.start_malignant_hyperthermia()
     assert mh.malignant_hyperthermia.active is True
 
-    sevo_on = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
-    sevo_on.start_malignant_hyperthermia()
-    advance_time(sevo_on, 180.0, dt=2.0, monitors=False)
+
+def test_continuous_sevoflurane_opposes_dantrolene_mh_control(engine_factory, advance_time):
+    """Leaving sevoflurane running opposes dantrolene MH control compared with trigger withdrawal."""
+    sevo_on = _warmed_mh_engine(engine_factory, weight=70.0, warmup_s=180.0)
     sevo_off = copy.deepcopy(sevo_on)
 
     sevo_on.give_drug_bolus("dantrolene", 2.5 * sevo_on.patient.weight)
@@ -256,10 +271,8 @@ def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
     assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])
 
 
-def test_mh_heart_rate_increase_gates_on_anoxic_reserve(engine_factory):
+def test_mh_heart_rate_increase_gates_on_anoxic_reserve():
     """Malignant hyperthermia tachycardia collapses when oxygen supply depletes anoxic_reserve."""
-    from anasim.physiology.malignant_hyperthermia import MalignantHyperthermia
-
     mh = MalignantHyperthermia()
     mh.active = True
     for _ in range(180):

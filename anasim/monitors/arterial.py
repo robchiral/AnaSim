@@ -29,6 +29,7 @@ MAX_PULSE_TIMEOUT_S = 12.0
 NONPULSATILE_MAP_WINDOW_S = 2.0
 _PULSE_ALLOWANCE_S = 1.5
 _MAP_SLICE_S = 0.1
+_INF = math.inf
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,15 +148,17 @@ class ArterialWaveformRenderer:
             <= 1.0
         ):
             raise ValueError("dicrotic landmark heights are invalid")
+        safe_age = float(age) if math.isfinite(age) else self.config.compliance_age_ref
         age_factor = 1.0 - self.config.compliance_age_slope * (
-            float(age) - self.config.compliance_age_ref
+            safe_age - self.config.compliance_age_ref
         )
         age_factor = clamp(
             age_factor,
             self.config.compliance_age_min_factor,
             self.config.compliance_age_max_factor,
         )
-        effective_bsa = max(0.5, float(bsa))
+        safe_bsa = float(bsa) if math.isfinite(bsa) else 1.8
+        effective_bsa = max(0.5, safe_bsa)
         if (
             bmi is not None
             and math.isfinite(bmi)
@@ -252,15 +255,30 @@ class ArterialWaveformRenderer:
     def compliance_at(self, mean_pressure: float) -> float:
         """Arterial compliance (mL/mmHg) at a mean pressure."""
         cfg = self.config
-        ratio = cfg.compliance_pressure_ref_mmhg / max(20.0, float(mean_pressure))
-        return self.arterial_compliance * ratio**cfg.compliance_pressure_exponent
+        safe_p = float(mean_pressure) if -_INF < mean_pressure < _INF else cfg.compliance_pressure_ref_mmhg
+        ratio = cfg.compliance_pressure_ref_mmhg / (safe_p if safe_p > 20.0 else 20.0)
+        exp = cfg.compliance_pressure_exponent
+        return self.arterial_compliance * (math.sqrt(ratio) if exp == 0.5 else ratio**exp)
 
     def steady_pressures(self, map_value: float, stroke_volume_ml: float, hr: float) -> tuple[float, float]:
         """Steady-state (systolic, diastolic) pressures (mmHg) at fixed MAP, SV, and HR."""
         return self.reference_pressures(map_value, stroke_volume_ml, hr)
 
     def _shape_mean(self, rr_interval_s: float, hr: float) -> float:
-        return self._build_shape(rr_interval_s, hr).mean
+        rr = float(rr_interval_s)
+        ejection_s = clamp(0.413 - 0.0016 * float(hr), 0.18, 0.36)
+        notch_phase = clamp(ejection_s / rr, 0.25, 0.68)
+        peak_phase = clamp(0.38 * notch_phase, 0.09, notch_phase - 0.06)
+        dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.78)
+        notch_height = self.config.notch_height
+        dicrotic_height = self.config.dicrotic_peak_height
+        area = (
+            0.5 * peak_phase
+            + 0.5 * (1.0 + notch_height) * (notch_phase - peak_phase)
+            + 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
+            + dicrotic_height * self._diastolic_integral * (1.0 - dicrotic_phase)
+        )
+        return clamp(area, 1e-6, 1.0 - 1e-6)
 
     def _steady_pp_and_shape(
         self,
@@ -581,18 +599,23 @@ class ArterialWaveformRenderer:
 
     def step_compressions(self, sample: CardiacCycleSample, systolic: float, diastolic: float) -> ArterialPressureSample:
         """Render a compression pulse over the relaxation pressure between compressions."""
-        pressure = compression_waveform_pressure(sample.phase, systolic, diastolic)
+        phase = clamp(float(sample.phase), 0.0, 1.0) if math.isfinite(sample.phase) else 0.0
+        dbp_safe = max(0.0, float(diastolic)) if math.isfinite(diastolic) else max(0.0, self._pressure)
+        sbp_safe = max(dbp_safe, float(systolic)) if math.isfinite(systolic) else dbp_safe
+        pressure = compression_waveform_pressure(phase, sbp_safe, dbp_safe)
         # Stopping compressions releases pressure to the relaxation level.
-        self._pressure = float(diastolic)
+        self._pressure = dbp_safe
         # Organized beats restart from their own diastolic pressure after compressions.
         self._initialized = self._recovering_from_no_flow = False
         self._end_pressure = self._windkessel_offset = 0.0
-        mean = compression_mean_pressure(systolic, diastolic)
-        return ArterialPressureSample(float(pressure), float(systolic), float(diastolic), float(mean))
+        mean = compression_mean_pressure(sbp_safe, dbp_safe)
+        return ArterialPressureSample(float(pressure), float(sbp_safe), float(dbp_safe), float(mean))
 
     def note_compression_baseline(self, diastolic: float) -> None:
         """Keep the arterial runoff baseline at least at the compression relaxation pressure."""
-        baseline = float(diastolic)
+        if not math.isfinite(diastolic):
+            return
+        baseline = max(0.0, float(diastolic))
         if baseline > self._pressure:
             self._pressure = baseline
             self._recovering_from_no_flow = True
@@ -630,6 +653,8 @@ class ArterialLineMonitor:
         self._running_min = math.inf
         self._running_max = -math.inf
         self._best_upstroke = 0.0
+        self._best_downstroke = 0.0
+        self._pulse_confirmed = False
         self._upstroke_sbp = 0.0
         self._beat_integral = 0.0
         self._beat_duration = 0.0
@@ -778,7 +803,7 @@ class ArterialLineMonitor:
         if self._beat_duration < MIN_BEAT_DURATION_S:
             self._stash_pending_beat()
             return
-        if self._best_upstroke < MIN_PULSE_PRESSURE_MMHG:
+        if not self._pulse_confirmed:
             self._stash_pending_beat()
             self._pulsatile_rr_s = min(self._pulsatile_rr_s, next_rr_s)
             return
@@ -818,6 +843,8 @@ class ArterialLineMonitor:
         self._running_min = pressure
         self._running_max = pressure
         self._best_upstroke = 0.0
+        self._best_downstroke = 0.0
+        self._pulse_confirmed = False
         self._upstroke_sbp = pressure
         self._beat_integral = 0.0
         self._beat_duration = 0.0
@@ -844,7 +871,7 @@ class ArterialLineMonitor:
         """Advance filter and beat numerics using pre-fetched coefficients; return filtered pressure."""
         a00, a01, b0, a10, a11, b1 = coeffs
         previous, velocity = self._pressure, self._velocity
-        sp = sample_pressure if math.isfinite(sample_pressure) else previous
+        sp = sample_pressure if -_INF < sample_pressure < _INF else previous
         p_raw = a00 * previous + a01 * velocity + b0 * sp
         self._pressure = p_raw
         self._velocity = a10 * previous + a11 * velocity + b1 * sp
@@ -872,19 +899,22 @@ class ArterialLineMonitor:
                 self._running_min = pressure
             if pressure > self._running_max:
                 self._running_max = pressure
-            upstroke = pressure - self._running_min
-            if upstroke > self._best_upstroke:
-                self._best_upstroke = upstroke
-                self._upstroke_sbp = pressure
-                if upstroke >= MIN_PULSE_PRESSURE_MMHG:
-                    self._since_last_pulse_s = 0.0
-                    self._pulsatile_rr_s = rr_interval_s
-            elif (
-                self._latest_sbp != self._latest_sbp
-                and self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG
-                and pressure <= self._upstroke_sbp - min(MIN_PULSE_PRESSURE_MMHG, 0.25 * self._best_upstroke)
-            ):
-                self._early_pulse_active = True
+            if not self._pulse_confirmed:
+                upstroke = pressure - self._running_min
+                if upstroke > self._best_upstroke:
+                    self._best_upstroke = upstroke
+                    self._upstroke_sbp = pressure
+                    self._best_downstroke = 0.0
+                elif self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG:
+                    downstroke = self._upstroke_sbp - pressure
+                    if downstroke > self._best_downstroke:
+                        self._best_downstroke = downstroke
+                    if self._best_downstroke >= min(MIN_PULSE_PRESSURE_MMHG, 0.25 * self._best_upstroke):
+                        self._pulse_confirmed = True
+                        self._since_last_pulse_s = 0.0
+                        self._pulsatile_rr_s = rr_interval_s
+                        if self._latest_sbp != self._latest_sbp:
+                            self._early_pulse_active = True
 
             if self._early_pulse_active and self._beat_duration > 0.0:
                 self._latest_sbp = self._running_max

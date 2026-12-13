@@ -6,8 +6,12 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_SHOCK
-from anasim.core.constants import ARREST_CO_L_MIN
+from anasim.core.action_log import (
+    ACTION_DRUG_BOLUS,
+    ACTION_INFUSION_RATE,
+    ACTION_SHOCK,
+    ACTION_TCI_TARGET,
+)
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.runtime import is_perfusing
 from anasim.core.state import AirwayType
@@ -18,17 +22,19 @@ from anasim.patient.pd.anesthesia import (
     hypothermia_narcosis_fraction,
 )
 from anasim.patient.pd.nmba import magnesium_muscle_strength
-from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 
 from .projection import (
     FLUMAZENIL_KB_NG_ML,
     NALOXONE_KB_NG_ML,
+    _combine_coma_tolerance,
     cardiovascular_hypnotic_ce,
     central_muscle_strength,
     extubation_tolerance,
+    is_arterial_mechanical_perfusing,
     loss_of_response,
     naloxone_dose_ratio,
     nmba_twitch_fraction,
+    regional_arterial_gases,
     stimulus_tolerance,
     sync_inhaled_agents,
     sync_pk_state,
@@ -53,8 +59,7 @@ def _responsiveness(engine: SimulationEngine) -> tuple[float, float]:
 
 
 def _in_arrest(engine: SimulationEngine) -> bool:
-    ec = engine.extracorporeal
-    if ec.is_arterial_support and ec.state.blood_flow_l_min > ARREST_CO_L_MIN:
+    if is_arterial_mechanical_perfusing(engine):
         return False
     hemo = engine.hemo.state
     return (
@@ -96,9 +101,18 @@ def _has_sustained_hypnosis(engine: SimulationEngine, unconscious: float, tolera
     )
 
 
+def _airway_responsiveness(engine: SimulationEngine) -> tuple[float, float, float]:
+    """Sync PK/volatiles once and return (unconscious, drug_unconscious, drug_tolerance)."""
+    sync_pk_state(engine)
+    sync_inhaled_agents(engine)
+    drug_unconscious = loss_of_response(engine, include_non_drug=False)
+    unconscious = _combine_coma_tolerance(engine, drug_unconscious)
+    drug_tolerance = stimulus_tolerance(engine, include_non_drug=False)
+    return unconscious, drug_unconscious, drug_tolerance
+
+
 def check_intubation(engine: SimulationEngine) -> ActionFeedback | None:
-    unconscious, _ = _responsiveness(engine)
-    drug_unconscious, drug_tolerance = _drug_responsiveness(engine)
+    unconscious, drug_unconscious, drug_tolerance = _airway_responsiveness(engine)
     strength = central_muscle_strength(engine)
     in_arrest = _in_arrest(engine)
     if engine.laryngospasm_severity >= 0.5 and strength > 0.5:
@@ -130,8 +144,7 @@ def check_intubation(engine: SimulationEngine) -> ActionFeedback | None:
 
 def check_sga_placement(engine: SimulationEngine) -> ActionFeedback | None:
     """Check responsiveness before placing a supraglottic airway."""
-    unconscious, _ = _responsiveness(engine)
-    drug_unconscious, drug_tolerance = _drug_responsiveness(engine)
+    unconscious, drug_unconscious, drug_tolerance = _airway_responsiveness(engine)
     strength = central_muscle_strength(engine)
     in_arrest = _in_arrest(engine)
     sustained_hypnosis = _has_sustained_hypnosis(engine, drug_unconscious, drug_tolerance)
@@ -300,19 +313,45 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
         or roc_pk.ce > 1e-4
         or engine.tof_pd.complex.state.c1 > 1e-4
         or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 0.0
+        or any(
+            r.amount > 0.0
+            for r in engine.actions.since_case(ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("roc",))
+        )
     )
     if not roc_exposed:
         return None
-    t1 = max(0.0, min(1.0, float(engine.state.twitch) / 100.0))
-    ratio = max(0.0, min(1.0, float(engine.state.tof) / 100.0))
-    dantrolene_scale = max(0.01, dantrolene_twitch_fraction(engine.state.dantrolene_ce))
-    nmba_t1_pct = min(100.0, float(engine.state.twitch) / dantrolene_scale)
-    if nmba_t1_pct >= 90.0 and float(engine.state.tof) >= 90.0:
+    nmj = engine.tof_pd
+    muscle_sevo = nmj.nmj_mac_sevo
+    muscle_n2o = nmj.nmj_mac_n2o
+    sux_ce = float(engine.state.succinylcholine_ce)
+    roc_ce = float(engine.state.roc_ce)
+    ce_t1 = nmj.ce_t1
+    roc_t1 = (
+        1.0 - nmj.twitch_block(ce_t1, muscle_sevo, muscle_n2o, sux_ce=sux_ce)
+        if (ce_t1 > 1e-9 or nmj.neostigmine_ce > 1e-9)
+        else 1.0
+    )
+    roc_tof = (
+        nmj.compute_tof_from_ce(roc_ce, muscle_sevo, muscle_n2o, sux_ce=sux_ce)
+        if (roc_ce > 1e-9 or nmj.neostigmine_ce > 1e-9)
+        else 100.0
+    )
+    t1 = max(0.0, min(1.0, float(roc_t1)))
+    ratio = max(0.0, min(1.0, float(roc_tof) / 100.0))
+    nmba_t1_pct = 100.0 * t1
+    # During onset, plasma rocuronium can still drive T1 below the recovery threshold.
+    developing = (
+        roc_pk.c1 > ce_t1
+        and nmj.twitch_block(roc_pk.c1, muscle_sevo, muscle_n2o) > 0.10
+    )
+    tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
+    if developing and tof_count >= 2:
+        return None
+    if nmba_t1_pct >= 90.0 and roc_tof >= 90.0:
         return ActionFeedback(
             "sugammadex_unnecessary",
             "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); additional sugammadex is unnecessary.",
         )
-    tof_count = sum(1 for i in range(4) if t1 * (ratio ** (i / 3.0)) >= DETECTION_THRESHOLD)
     if tof_count < 2:
         recent_mg = sum(
             r.amount
@@ -392,6 +431,15 @@ def check_drug_administration(
                 "propofol_in_last_cv",
                 "Avoid large propofol doses during LAST cardiovascular compromise; use benzodiazepines for seizures.",
             )
+    if (
+        key == "epi" and amount is not None and amount >= 1000.0
+        and math.isfinite(engine._last_rosc_time)
+        and not _in_arrest(engine)
+    ):
+        return ActionFeedback(
+            "epinephrine_after_rosc",
+            "Circulation has returned. Reassess rhythm and perfusion before giving an arrest-dose epinephrine bolus.",
+        )
     if key == "sugammadex" and amount is not None:
         return check_sugammadex_dose(engine, amount / max(1.0, engine.patient.weight))
     if key == "magnesium_sulfate" and engine.patient.renal_function <= 0.45:
@@ -429,7 +477,7 @@ def check_drug_administration(
             )
     if key == "sodium_bicarbonate":
         ph_check = (
-            engine.resp.state.ph_37
+            regional_arterial_gases(engine, "upper")[3]
             if abs(engine.state.ph - engine.resp.state.ph) < 1e-4
             else engine.state.ph
         )

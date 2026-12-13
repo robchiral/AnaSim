@@ -297,7 +297,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
     })
 
     # 4. Robinson 1997 (Study 2, n=6 healthy men, age 22, 74 kg, radial A-line, normocapnic PPV)
-    # Propofol 2.5 mg/kg bolus + 125 and 200 mcg/kg/min for 20 min: MAP 85 +/- 3 -> 69 +/- 5 (-18.8%) and 66 +/- 4 (-22.4%).
+    # Propofol 2.5 mg/kg bolus + 125 and 200 mcg/kg/min for 20 min (mean ± SEM): MAP 85 ± 3 -> 69 ± 5 (-18.8%) and 66 ± 4 (-22.4%).
     spec_rob = PatientSpec(age=22.0, height_cm=176.0, weight_kg=74.0, sex="male", baseline_map=85.0, baseline_hr=64.0)
     for rate_ug_kg_min, obs_map, obs_str in (
         (125.0, 69.0, "69.0 mmHg (-18.8%, SEM 5)"),
@@ -317,7 +317,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
         })
 
     # 5. Sitsen 2021 (placebo arm, n=7, age 44.9, 77.9 kg, 177.6 cm, radial A-line, no premedication/opioid)
-    # Stepped Marsh plasma TCI 1.0 -> 2.5 -> 4.0 -> 6.0 mcg/mL q6 min, stop at 24 min; MAP 100 +/- 20.8 -> 59 +/- 10.1 mmHg (-41.0%).
+    # Stepped Marsh plasma TCI 1.0 -> 2.5 -> 4.0 -> 6.0 mcg/mL q6 min, stop at 24 min; MAP 100 ± 20.8 -> 59 ± 10.1 mmHg mean ± SD (-41.0%).
     spec_sit = PatientSpec(age=44.9, height_cm=177.6, weight_kg=77.9, sex="male", baseline_map=100.0, baseline_hr=70.0)
     u_p_sit = _marsh_plasma_tci_rates(77.9, [(0, 1.0), (360, 2.5), (720, 4.0), (1080, 6.0), (1440, 0.0)], 1800)
     trials.append({
@@ -413,7 +413,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
 
     # 10. Oh 2025 (propofol TCI arm, n=209 elderly >=65 yr, median age 73, 64.2 kg, 162.6 cm, 68.4% male)
     # Schnider propofol Ce 3.5 mcg/mL + Minto remifentanil Ce 2->3 ng/mL after LOC; median 6.2 min (372 s) and
-    # 96.1 mg cumulative propofol to intubation (Schnider controller delivers 95.1 mg). Pre-intubation MAP -25.8 +/- 10.1%.
+    # 96.1 mg cumulative propofol to intubation (Schnider controller delivers 95.1 mg). Pre-intubation MAP -25.8 ± 10.1% (mean ± SD).
     spec_oh = PatientSpec(age=73.0, height_cm=162.6, weight_kg=64.2, sex="male", baseline_map=92.0, baseline_hr=72.0)
     u_p_oh = _schnider_ce_tci_rates(spec_oh, [(0, 3.5)], 372)
     u_r_oh = _minto_ce_tci_rates(spec_oh, [(120, 2.0), (210, 3.0)], 372)

@@ -266,7 +266,6 @@ def collect_sedation_tasks(
             baseline_rr_obs = 12.0
             has_rr_eval = False
 
-        # SpO2.
         sp_raw = nums["spo2"]
         sp_valid = np.isfinite(sp_raw) & (sp_raw >= 50.0) & (sp_raw <= 100.0)
         sp_t = t_rel[sp_valid]

@@ -6,6 +6,8 @@ import pytest
 
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
+from anasim.patient.pk_models import FentanylPK, RemifentanilPKEleveld
+from anasim.physiology.blood_gas_math import po2_and_sat_from_content
 from anasim.physiology.respiration import RespiratoryModel
 
 
@@ -40,6 +42,7 @@ def test_opioid_slows_rate_and_propofol_reduces_depth(patient):
     assert propofol.rr / baseline.rr >= propofol_vt - 0.1
 
 
+@pytest.mark.clinical
 def test_remifentanil_step_matches_olofsen_2010_equations_at_fixed_co2(patient):
     """Eqs. 2 and 6: at baseline CO2, Ce 1.6 ng/mL gives a first-order decline toward 50%,
     and without opioids a PaCO2 drop produces no opioid-lag rebound."""
@@ -81,6 +84,7 @@ def test_bradypnea_preserves_controller_ventilation_until_apnea(patient):
             assert state.va == pytest.approx(model.va_baseline * state.drive_central)
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("ce_prop", [2.0, 3.0, 6.0])
 def test_bouillon_spontaneous_steady_state_co2_and_alveolar_ventilation(patient, ce_prop):
     """Bouillon 2004b Eq. 18, with and without its CO2-production correction."""
@@ -100,6 +104,7 @@ def test_bouillon_spontaneous_steady_state_co2_and_alveolar_ventilation(patient,
         assert not state.apnea
 
 
+@pytest.mark.invariant
 def test_oxygen_saturation_gradient_matches_pressure_perturbation(patient):
     model = RespiratoryModel(patient)
     for temperature in (32.0, 37.0, 40.0):
@@ -116,20 +121,19 @@ def test_oxygen_saturation_gradient_matches_pressure_perturbation(patient):
             assert derivative == pytest.approx(expected, rel=1e-5, abs=1e-9)
 
 
-def test_propofol_induction_causes_transient_hypoventilation_with_patent_airway(awake_engine):
+def test_propofol_induction_causes_transient_hypoventilation_with_patent_airway(awake_engine, advance_time):
     engine = awake_engine
     engine.set_airway_mode("ETT")
     # Preoxygenate so hypoxemia does not add cerebral depression.
     engine.set_fgf(10.0, 0.0)
-    for _ in range(180):
-        engine.step(1.0)
+    advance_time(engine, 180.0, dt=1.0, monitors=False)
     engine.give_drug_bolus("propofol", 2.0 * engine.patient.weight)
     baseline_va = engine.resp.va_baseline
     low_ventilation_seconds = 0.0
     min_va = baseline_va
     min_bis = 100.0
     for _ in range(720):
-        engine.step(1.0)
+        advance_time(engine, 1.0, dt=1.0, monitors=False)
         min_va = min(min_va, engine.resp.state.va)
         low_ventilation_seconds += 1.0 * (engine.resp.state.va < 0.5 * baseline_va)
         min_bis = min(min_bis, engine.state.bis)
@@ -307,6 +311,7 @@ def test_surgical_anesthesia_abolishes_hypoxic_drive_while_preserving_co2_respon
     assert normox_prop_45_hi > normox_prop_45 + 1.0
 
 
+@pytest.mark.invariant
 def test_apneic_co2_accumulation_and_ventilated_recovery(patient_factory):
     outcomes = []
     for baseline_rr in (0.0, 12.0):
@@ -369,6 +374,7 @@ def test_anemia_and_low_cardiac_output_do_not_lower_pao2(patient):
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_blood_temperature_shifts_oxygen_affinity_without_creating_oxygen(patient, engine_factory):
     """Dash 2016: cooling increases affinity, with O2 supplied by existing stores."""
     model = RespiratoryModel(patient)
@@ -404,6 +410,7 @@ def test_blood_temperature_shifts_oxygen_affinity_without_creating_oxygen(patien
     assert cold.resp.arterial_po2_at_37() > cold.state.pao2
 
 
+@pytest.mark.invariant
 def test_changing_shunt_redistributes_existing_oxygen(patient):
     model = RespiratoryModel(patient)
     model.equilibrate_oxygen(1.0)
@@ -448,7 +455,7 @@ def test_low_flow_shallow_breaths_and_high_peep_widen_paco2_etco2_gap(
 
 
 @pytest.mark.clinical
-def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory):
+def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory, advance_time):
     """ZEEP atelectasis shunts 1-12% of cardiac output (Tokics 1996). Blood loss
     lowers mixed venous O2, so the same shunt lowers PaO2 further."""
     endpoints = []
@@ -458,8 +465,7 @@ def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory):
         engine.set_fgf(10.0, 0.0)
         engine.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=0, ie="1:2")
         engine.hemo.add_volume(-loss * engine.hemo.blood_volume)
-        for _ in range(240):
-            engine.step(1.0)
+        advance_time(engine, 240.0, dt=1.0, monitors=False)
         assert engine.state.fio2 > 0.95
         assert 0.05 < engine.resp.shunt_fraction < 0.12
         assert engine.resp.oxygen_supply_fraction == 1.0
@@ -535,7 +541,7 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
         for _ in range(n_steps):
             err = target_mac - model.state.mac_sevo
             model.set_vaporizer(min(8.0, max(0.0, target_mac * 1.9 + 10.0 * err)))
-            model.step(step_dt)
+            advance_time(model, step_dt, dt=step_dt, monitors=False)
 
     assert sevo_01.state.mv > 0.94 * mv_awake
     assert sevo_14.state.mv < mv_awake
@@ -559,6 +565,7 @@ def test_sevoflurane_spontaneous_ventilation_nmba_potentiation_and_apnea(engine_
 class TestOxygenStores:
     """Apneic desaturation follows lung and blood O2 stores (Benumof 1997)."""
 
+    @pytest.mark.clinical
     def test_blood_loss_shortens_apneic_desaturation_at_the_same_flow(self, patient):
         """Blood loss reduces O2 reserve; fixed flow isolates it from arterial transit delay."""
         times = []
@@ -583,12 +590,17 @@ class TestOxygenStores:
         engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
 
     @pytest.mark.clinical
-    @pytest.mark.parametrize(("fio2", "air_l_min", "eto2", "seconds"), [
-        (1.0, 0.0, 93.0, (327.0, 495.0)),
-        (0.8, 1.52, 75.0, (244.0, 362.0)),
-        (0.6, 3.04, 53.0, (144.0, 282.0)),
-    ])
-    def test_preoxygenation_sets_open_airway_apnea_time(self, engine_factory, fio2, air_l_min, eto2, seconds):
+    @pytest.mark.parametrize(
+        ("air_l_min", "eto2", "seconds"),
+        [
+            pytest.param(0.0, 93.0, (327.0, 495.0), id="fio2_1.0"),
+            pytest.param(1.52, 75.0, (244.0, 362.0), id="fio2_0.8"),
+            pytest.param(3.04, 53.0, (144.0, 282.0), id="fio2_0.6"),
+        ],
+    )
+    def test_preoxygenation_sets_open_airway_apnea_time(
+        self, engine_factory, advance_time, air_l_min, eto2, seconds,
+    ):
         """Edmark 2003: women aged 44 given 100, 80, or 60% O2 at 6 L/min during
         induction reached EtO2 93, 75, and 53%; with the tube open to air,
         SpO2 fell to 90% after 411 ± 84, 303 ± 59, and 213 ± 69 s.
@@ -599,20 +611,16 @@ class TestOxygenStores:
             age=44, height=166, weight=67, sex="female", baseline_hb=12.1,
         )
 
-        def advance(seconds_):
-            for _ in range(round(seconds_ / dt)):
-                engine.step(dt)
-
         engine.set_airway_mode("Mask")
         engine.set_fgf(6.0 - air_l_min, air_l_min)
-        advance(60.0)
+        advance_time(engine, 60.0, dt=dt, monitors=False)
         engine.give_drug_bolus("fentanyl", 300)  # Fentanyl 0.2 mg and alfentanil 1 mg
-        advance(60.0)
+        advance_time(engine, 60.0, dt=dt, monitors=False)
         engine.enable_tci("propofol", 8.0, mode="plasma")
-        advance(30.0)
+        advance_time(engine, 30.0, dt=dt, monitors=False)
         engine.give_drug_bolus("roc", 30)
         engine.set_bag_mask_ventilation(True, rr=9, vt=0.55, p_max=20.0)
-        advance(180.0)
+        advance_time(engine, 180.0, dt=dt, monitors=False)
         assert engine.state.et_o2 == pytest.approx(eto2, abs=5.0)
 
         engine.set_bag_mask_ventilation(False)
@@ -621,11 +629,11 @@ class TestOxygenStores:
         engine.set_fgf(0.0, 10.0)
         start = engine.state.time
         while engine.state.display_spo2 >= 90.0 and engine.state.time - start < 900.0:
-            engine.step(1.0)
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
         assert seconds[0] < engine.state.time - start < seconds[1]
 
     @pytest.mark.clinical
-    def test_clamped_tube_after_oxygen_matches_stock_blood_gases(self, engine_factory):
+    def test_clamped_tube_after_oxygen_matches_stock_blood_gases(self, engine_factory, advance_time):
         """Stock 1989 Table 1: after 10 min of O2 ventilation the tracheal tube was clamped.
 
         Changes are applied to the PaCO2 39 and PaO2 412 mmHg baselines; bounds
@@ -637,13 +645,12 @@ class TestOxygenStores:
         settings = engine.vent.settings
         engine.set_vent_settings(rr=settings.rr, vt=settings.tv / 1000.0, peep=0.0, ie="1:2", mode="VCV")
         engine.set_fgf(6.0, 0.0)
-        for _ in range(300):
-            engine.step(2.0)
+        advance_time(engine, 600.0, dt=2.0, monitors=False)
         engine.set_airway_obstruction(1.0)
         resp = engine.resp.state
         pa_co2, pa_o2 = [resp.pa_co2], [resp.p_arterial_o2]
         for _ in range(300):
-            engine.step(1.0)
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
             pa_co2.append(resp.pa_co2)
             pa_o2.append(resp.p_arterial_o2)
         for time, mean, sd, n in ((20, 44, 7, 13), (40, 48, 8, 14), (60, 50, 7, 14), (120, 53, 6, 13),
@@ -652,6 +659,7 @@ class TestOxygenStores:
         assert 412.0 + pa_o2[300] - pa_o2[0] == pytest.approx(314.0, abs=2.0 * 87.0 / 7**0.5)
 
     @pytest.mark.clinical
+    @pytest.mark.invariant
     def test_room_air_frc_breath_hold_matches_sasse_1996_blood_gases(self):
         """Sasse 1996 Table 1 (n = 8 supine adults, 35-s FRC breath-hold on room air):
         from PaCO2 37.0 mmHg after mouthpiece breathing, 35 s of apnea raises PaCO2
@@ -743,12 +751,11 @@ class TestOxygenStores:
         assert air_90 < partial_90 < open_90
         assert air_50 < partial_50 < open_50
 
-    def test_apneic_oxygenation_through_patent_airway(self, engine_factory):
+    def test_apneic_oxygenation_through_patent_airway(self, engine_factory, advance_time):
         preox = engine_factory(start=True)
         preox.set_airway_mode("Mask")
         preox.set_fgf(10.0, 0.0)
-        for _ in range(180):
-            preox.step(1.0)
+        advance_time(preox, 180.0, dt=1.0, monitors=False)
         self._induce_apnea(preox)
         # A tracheal tube keeps the patent arm open during induction;
         # the obstructed arm models an occluded tube.
@@ -760,8 +767,7 @@ class TestOxygenStores:
             engine.set_airway_obstruction(obstruction)
             frc_0 = engine.aeration.frc
             relaxed_0 = engine.aeration.relaxed_volume
-            for _ in range(600):
-                engine.step(1.0)
+            advance_time(engine, 600.0, dt=1.0, monitors=False)
             if obstruction == 1.0:
                 assert engine.resp._apneic_gas_deficit_l > 0.15
                 assert engine.aeration.frc < frc_0 - 0.10
@@ -779,21 +785,20 @@ class TestOxygenStores:
         no_preox = engine_factory(start=True)
         self._induce_apnea(no_preox)
         while not no_preox.resp.state.apnea:
-            no_preox.step(1.0)
+            advance_time(no_preox, 1.0, dt=1.0, monitors=False)
         no_preox.set_airway_mode("ETT")
         no_preox.set_fgf(10.0, 0.0)
-        for _ in range(270):
-            no_preox.step(1.0)
+        advance_time(no_preox, 270.0, dt=1.0, monitors=False)
         assert no_preox.state.spo2 < 85.0
 
         empty_bag.set_fgf(0.0, 0.0)
         empty_bag.circuit.reservoir_volume = 0.0
-        for _ in range(600):
-            empty_bag.step(1.0)
+        advance_time(empty_bag, 600.0, dt=1.0, monitors=False)
         assert empty_bag.state.spo2 < 85.0
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_airway_rescue_reoxygenates_during_ongoing_apnea(patient):
     """Laviola 2020: opening an obstructed airway causes oxygen-dependent passive refill.
 
@@ -841,6 +846,7 @@ def test_airway_rescue_reoxygenates_during_ongoing_apnea(patient):
     assert state.p_arterial_o2 == pytest.approx(model.state.p_arterial_o2, rel=0.01)
 
 
+@pytest.mark.clinical
 def test_ventilation_requirement_scales_with_body_size(engine_factory, advance_time):
     """Resting breathing matches CO2 production; fixed ventilator settings do not.
 
@@ -870,6 +876,7 @@ def test_ventilation_requirement_scales_with_body_size(engine_factory, advance_t
     assert small < 36.0 < 38.0 < typical < 44.0 < 45.0 < large
 
 
+@pytest.mark.invariant
 def test_oxygen_exchange_preview_anoxic_floor_and_haldane_equilibration(patient):
     """oxygen_exchange_l_min accounts for V/Q mismatch, tidal shrinkage, and FiO2=0;
     equilibrate_oxygen preserves the dry-gas Dalton sum with N2O and across dt=0 Hb changes.
@@ -907,7 +914,8 @@ def test_oxygen_exchange_preview_anoxic_floor_and_haldane_equilibration(patient)
     assert preox.state.p_arterial_o2 == pytest.approx(po2_0, abs=0.1)
 
 
-def test_apneic_tracheal_fio2_washin_is_smooth_across_trace_circuit_nitrogen(engine_factory):
+@pytest.mark.invariant
+def test_apneic_tracheal_fio2_washin_is_smooth_across_trace_circuit_nitrogen(engine_factory, advance_time):
     """Trace nitrogen in an O2-flushed circuit does not create a discontinuous wash-in cliff."""
     deltas = []
     for fin2 in (0.0005, 0.002):
@@ -919,7 +927,7 @@ def test_apneic_tracheal_fio2_washin_is_smooth_across_trace_circuit_nitrogen(eng
         eng.circuit.composition.fin2 = fin2
         eng.resp.state.apnea = True
         eng._tracheal_fio2 = 0.21
-        eng.step(1.0)
+        advance_time(eng, 1.0, dt=1.0, monitors=False)
         deltas.append(eng._tracheal_fio2 - 0.21)
     assert deltas[0] > 0.0 and deltas[1] > 0.0
     assert deltas[0] / deltas[1] < 2.0
@@ -947,7 +955,7 @@ def test_remifentanil_depresses_hypoxic_ventilatory_response(patient):
     ("hydromorphone", 50.0, 1200.0, 2.0, 0.5),
 ])
 def test_opioid_overdose_causes_room_air_apnea_and_sedation(
-    engine_factory, drug, dose, duration_s, dt, min_loc,
+    engine_factory, advance_time, drug, dose, duration_s, dt, min_loc,
 ):
     """Massive opioid overdoses cause sustained room-air apnea and sedation."""
     od = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
@@ -955,7 +963,7 @@ def test_opioid_overdose_causes_room_air_apnea_and_sedation(
     apnea_s = 0.0
     max_loc = 0.0
     for _ in range(round(duration_s / dt)):
-        od.step(dt)
+        advance_time(od, dt, dt=dt, monitors=False)
         if od.state.apnea:
             apnea_s += dt
         max_loc = max(max_loc, od.state.loc)
@@ -963,7 +971,7 @@ def test_opioid_overdose_causes_room_air_apnea_and_sedation(
     assert max_loc > min_loc
 
 
-def test_light_propofol_room_air_bolus_survives_via_hypoxic_rescue(engine_factory):
+def test_light_propofol_room_air_bolus_survives_via_hypoxic_rescue(engine_factory, advance_time):
     """A 90 mg propofol room-air bolus causes transient hypoventilation and desaturation
     before recovering without hypoxic cardiac arrest."""
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
@@ -972,7 +980,7 @@ def test_light_propofol_room_air_bolus_survives_via_hypoxic_rescue(engine_factor
     min_va = baseline_va
     min_spo2 = 100.0
     for _ in range(300):
-        engine.step(2.0)
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
         min_va = min(min_va, engine.resp.state.va)
         min_spo2 = min(min_spo2, engine.state.spo2)
     assert min_va < 0.6 * baseline_va
@@ -997,6 +1005,7 @@ def test_metabolic_alkalosis_raises_paco2_via_lower_tidal_volume(patient):
     assert resp.state.vt < resp.vt_0 - 30.0
 
 
+@pytest.mark.invariant
 def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_factory, advance_time):
     """MetHb oxidation lowers O2 binding capacity without dumping bound O2 into hyperbaric PaO2,
     and reduction to deoxy-Hb conserves total blood O2 until ventilated lungs re-oxygenate it."""
@@ -1037,15 +1046,13 @@ def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_fac
 
 
 @pytest.mark.clinical
-def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(engine_factory):
+def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(engine_factory, advance_time):
     """Opioid bolus ventilatory depression:
     - Babenco 2000: 0.5 mcg/kg remifentanil cuts hypercapnic CO2 slope >50% and acts mainly on VT.
     - Gelberg 2012: 1 mcg/kg fentanyl ~ 0.5 mcg/kg remifentanil (~0.50 nadir at ~5 vs ~3 min).
     - Ferguson and Drummond 2006: 0.5 mcg/kg fentanyl under 1.35 MAC sevoflurane slows RR ~42% and raises VT ~12%.
     - Egan 2004: room-air rapid remifentanil boluses desaturate in 2-4 min with greater depth in older adults.
     """
-    from anasim.patient.pk_models import FentanylPK, RemifentanilPKEleveld
-
     # Babenco 2000: 0.5 mcg/kg remifentanil at fixed hypercapnia (46 vs 56 mmHg)
     babenco_patient = Patient(age=27, weight=70, height=180, sex="male", baseline_rr=14.1)
 
@@ -1137,7 +1144,7 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
         eng.give_drug_bolus("remi", 75.0)
         min_sao2, t_min = 100.0, 0.0
         for sec in range(1, 301):
-            eng.step(1.0)
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
             if eng.state.sao2 < min_sao2:
                 min_sao2, t_min = eng.state.sao2, float(sec)
         nadirs[age], times[age] = min_sao2, t_min
@@ -1146,12 +1153,8 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
 
 
 @pytest.mark.invariant
-def test_methb_zero_flow_o2_conservation_pool0_dt_invariance_and_low_co_ppv_deadspace(
-    patient, engine_factory,
-):
-    """MetHb shifts preserve O2 mass at zero flow; Pool-0 low-V/Q matches across dt;
-    and falling CO under IPPV reduces effective VA and EtCO2 while widening PaCO2-EtCO2 (Askrog 1966)."""
-    # 1. Zero-flow MetHb oxidation isolates arterial O2 and zero-flow MetHb reduction conserves venous O2.
+def test_methb_zero_flow_preserves_arterial_and_venous_o2(patient):
+    """MetHb shifts at zero cardiac output preserve arterial and venous blood O2 mass."""
     m = RespiratoryModel(patient)
     m.step(1.0, ce_prop=0.0, ce_remi=0.0, fio2=1.0, cardiac_output=5.0, methb_fraction=0.40, arterial_methb_fraction=0.40)
     t = m.gas_transport
@@ -1164,7 +1167,10 @@ def test_methb_zero_flow_o2_conservation_pool0_dt_invariance_and_low_co_ppv_dead
     assert t.oxygen[1] == pytest.approx(o2_art_before, abs=1e-9)
     assert t.oxygen[2] == pytest.approx(o2_ven_before, abs=1e-9)
 
-    # 2. Pool-0 low-V/Q alveolar equilibration is dt-invariant across dt=0.05 vs 1.0 s.
+
+@pytest.mark.invariant
+def test_pool0_low_vq_equilibration_is_step_size_invariant(patient):
+    """Pool-0 low-V/Q alveolar equilibration agrees between dt=0.05 s and dt=1.0 s."""
     po2_by_dt = {}
     for dt in (0.05, 1.0):
         eng = RespiratoryModel(patient)
@@ -1177,7 +1183,12 @@ def test_methb_zero_flow_o2_conservation_pool0_dt_invariance_and_low_co_ppv_dead
         po2_by_dt[dt] = st.p_arterial_o2
     assert abs(po2_by_dt[0.05] - po2_by_dt[1.0]) < 1.5
 
-    # 3. Low-perfusion IPPV expands Zone 1 dead space (Askrog 1966) at both PEEP 0 and PEEP 5.
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_low_co_under_ippv_expands_zone1_dead_space_askrog_1966():
+    """Falling cardiac output under IPPV expands Zone 1 dead space (Askrog 1966),
+    monotonically lowering effective VA and EtCO2 while widening PaCO2-EtCO2 at PEEP 0 and 5."""
     for peep in (0.0, 5.0):
         vas, etco2s, gaps = [], [], []
         for co in (5.0, 3.0, 1.5):
@@ -1199,8 +1210,6 @@ def test_methb_zero_flow_o2_conservation_pool0_dt_invariance_and_low_co_ppv_dead
 @pytest.mark.invariant
 def test_po2_and_sat_from_content_handles_tiny_positive_content():
     """Blood gas O2 content inversion stays finite and positive for subnormal O2 content."""
-    from anasim.physiology.blood_gas_math import po2_and_sat_from_content
-
     po2_tiny, sat_tiny = po2_and_sat_from_content(1e-80, 14.0, 27.0, 40.0, 0.00003)
     assert math.isfinite(po2_tiny) and po2_tiny > 0.0 and 0.0 <= sat_tiny <= 1.0
 
@@ -1270,10 +1279,8 @@ def test_propofol_and_fentanyl_induction_apnea_timing(engine_factory, advance_ti
 
 
 @pytest.mark.invariant
-def test_respiration_va_continuity_zero_dt_idempotence_and_extreme_inputs():
-    """Alveolar gas conservation is continuous across effective_va = 1e-4, dt == 0 is idempotent,
-    and extreme direct-API blood_volume_ml or non-finite cardiac output remain finite."""
-    # 1. Continuity across effective_va = 1e-4 under open-airway apnea/near-apnea.
+def test_alveolar_gas_conservation_is_continuous_across_near_apnea_va():
+    """Alveolar gas conservation and Dalton sum stay continuous across effective_va = 1e-4."""
     pao2s = []
     for va in (5e-5, 1.5e-4):
         rm = RespiratoryModel(Patient())
@@ -1289,14 +1296,20 @@ def test_respiration_va_continuity_zero_dt_idempotence_and_extreme_inputs():
     assert pao2s[0][2] == pytest.approx(713.0, abs=1.0)
     assert pao2s[1][2] == pytest.approx(713.0, abs=1.0)
 
-    # 2. dt == 0.0 preserves internal pulmonary MetHb and apneic flags idempotently.
+
+@pytest.mark.invariant
+def test_zero_dt_step_preserves_pulmonary_methb_idempotently():
+    """A zero-dt respiratory step preserves internal pulmonary MetHb fraction idempotently."""
     rm0 = RespiratoryModel(Patient())
     rm0.step(1.0, 0.0, 0.0, 0.0, methb_fraction=0.25)
     mh_before = rm0._pulm_methb_fraction
     rm0.step(0.0, 0.0, 0.0, 0.0, methb_fraction=0.0)
     assert rm0._pulm_methb_fraction == pytest.approx(mh_before)
 
-    # 3. Direct-API tiny blood_volume_ml or non-finite CO stays finite without overflow/ZeroDivisionError.
+
+@pytest.mark.invariant
+def test_extreme_direct_api_blood_volume_and_co_stay_finite():
+    """Extreme direct-API blood volume and non-finite cardiac output remain finite."""
     rm_ext = RespiratoryModel(Patient())
     st_ext = rm_ext.step(1.0, 0.0, 0.0, 0.0, cardiac_output=float("inf"), blood_volume_ml=1e-16)
     assert math.isfinite(st_ext.p_arterial_o2) and math.isfinite(st_ext.pa_co2) and math.isfinite(st_ext.sao2)
@@ -1358,3 +1371,34 @@ def test_propofol_sedation_preserves_respiratory_rate_while_lowering_tidal_volum
     # Deep propofol still reduces rate as medullary suppression approaches apnea.
     deep = _breath(pt, ce_prop=6.0)
     assert deep.rr < base.rr * 0.80
+
+
+@pytest.mark.invariant
+def test_post_apnea_reopening_with_low_vq_keeps_capillary_gas_bounded():
+    """Post-apnea reopening with low V/Q onto FiO2 1.0 or 0.0 keeps capillary O2 and SO2 bounded."""
+    for reopen_fio2 in (1.0, 0.0):
+        rm = RespiratoryModel(Patient())
+        rm.equilibrate_oxygen(0.21, 1.0, 5.0, fin2=0.79)
+        for _ in range(90):
+            rm.step(
+                1.0, 6.0, 10.0, 0.0, fio2=0.21, fin2=0.79,
+                cardiac_output=4.5, mech_rr=0.0, mech_vt_l=0.0, mech_va_l_min=0.0,
+                shunt_fraction=0.35, vq_mismatch=0.65,
+            )
+        st = rm.step(
+            1.0, 6.0, 10.0, 0.0, fio2=reopen_fio2, fin2=1.0 - reopen_fio2,
+            cardiac_output=4.5, mech_rr=12.0, mech_vt_l=0.5, mech_va_l_min=4.2,
+            shunt_fraction=0.35, vq_mismatch=0.65,
+        )
+        assert math.isfinite(st.p_arterial_o2) and st.p_arterial_o2 >= 0.0
+        assert math.isfinite(st.sao2) and 0.0 <= st.sao2 <= 100.0
+        assert math.isfinite(st.pa_co2) and st.pa_co2 > 0.0
+
+
+@pytest.mark.invariant
+def test_fractional_venous_buffer_base_removal_respects_chemistry_floor():
+    """Fractional venous_only buffer-base removal clamps all pools above the chemistry floor."""
+    rm_base = RespiratoryModel(Patient())
+    rm_base.remove_buffer_base(5000.0, venous_only=0.2)
+    st_base = rm_base.step(1.0, 0.0, 0.0, 0.0, fio2=0.21, fin2=0.79, cardiac_output=5.0)
+    assert math.isfinite(st_base.ph_37) and math.isfinite(st_base.p_arterial_o2)

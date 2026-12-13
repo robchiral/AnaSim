@@ -77,8 +77,9 @@ def test_charging_consumption_disarming_and_expiry_use_simulation_time():
 
 
 @pytest.mark.parametrize("rhythm", [RhythmType.SINUS, RhythmType.AFIB])
-def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm):
-    cycle, ecg = CardiacCycle(), ECGMonitor()
+def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm, shock_succeeds):
+    cycle = CardiacCycle(np.random.default_rng(1))
+    ecg = ECGMonitor(np.random.default_rng(2))
     cycle.seed(80, rhythm)
     seen_vulnerable = seen_safe = False
     for _ in range(400):
@@ -87,7 +88,7 @@ def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm):
         vulnerable = ecg.vulnerable(sample)
         outcome = shock_outcome(
             rhythm, synchronized=False, energy_failure=0, electrically_silent=False,
-            vulnerable=vulnerable, antiarrhythmic=0, rng=np.random.default_rng(3),
+            vulnerable=vulnerable, antiarrhythmic=0, rng=shock_succeeds,
             energy_j=70.0,
         )
         if vulnerable:
@@ -101,6 +102,7 @@ def test_r_on_t_risk_follows_rendered_t_wave_including_irregular_rr(rhythm):
     assert seen_vulnerable and seen_safe
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_sync_fires_on_next_r_at_waveform_resolution(engine_factory, monkeypatch, dt):
     engine = engine_factory(start=True)
@@ -207,11 +209,8 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
     assert svt.defibrillator.last_shock is not None
 
 
-def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_factory):
-    """Selectable biphasic energies (50-360 J) scale charge time, energy/BMI conversion efficacy
-    (Mittal 1999/2000; Glover 2008; Stec 2011; Schmidt 2020), reversible-cause penalties,
-    antiarrhythmic facilitation, unsynchronized VT parity, and post-shock stunning.
-    """
+def test_selectable_shock_energy_charge_time_and_dial_disarm():
+    """Selectable biphasic energies (50-360 J) scale charge time and disarm on energy change."""
     dev = Defibrillator()
     assert dev.charge_time_s(200.0) == pytest.approx(CHARGE_TIME_S)
     assert dev.charge_time_s(50.0) < dev.charge_time_s(200.0) < dev.charge_time_s(360.0)
@@ -220,7 +219,11 @@ def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_fa
     dev.set_energy(360.0)
     assert dev.status(4.05) == "idle"  # Changing energy dial disarms an active charge.
 
-    # AFib cardioversion rises sharply with energy and drops at high BMI (CHESS; BEST AF).
+
+@pytest.mark.clinical
+def test_biphasic_energy_and_bmi_cardioversion_efficacy():
+    """Biphasic conversion efficacy scales with energy and BMI across AFib, SVT, and VF
+    (Mittal 1999; Mittal 2000; Glover 2008; Stec 2011; Schmidt 2020)."""
     af_50 = _shock_rate(RhythmType.AFIB, 50.0)
     af_100 = _shock_rate(RhythmType.AFIB, 100.0)
     af_200 = _shock_rate(RhythmType.AFIB, 200.0)
@@ -231,17 +234,20 @@ def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_fa
     assert af_100_obese < af_100 - 0.08
     assert af_360_obese > af_100_obese + 0.25
 
-    # SVT requires lower energy than AFib (Stec 2011), while VF fails frequently at 50 J.
     assert _shock_rate(RhythmType.SVT, 50.0) > af_50 + 0.20
     vf_200 = _shock_rate(RhythmType.VFIB, 200.0, synced=False)
     assert _shock_rate(RhythmType.VFIB, 50.0, synced=False) < 0.45
     assert vf_200 > 0.85
 
-    # Hypothermia and severe hyperkalemia sharply suppress VF defibrillation success.
+
+@pytest.mark.clinical
+def test_reversible_causes_antiarrhythmics_and_vt_shock_efficacy():
+    """Hypothermia and hyperkalemia suppress VF defibrillation, antiarrhythmics facilitate
+    conversion without certainty, and unsynchronized VT shock efficacy ignores perfusion status."""
     assert _shock_rate(RhythmType.VFIB, 200.0, synced=False, temp_c=27.0, terminated=True) < 0.20
     assert _shock_rate(RhythmType.VFIB, 200.0, synced=False, hyperkalemia_block=0.85, terminated=True) < 0.25
 
-    # Antiarrhythmic facilitates VF defibrillation without making it certain, and scales with energy.
+    vf_200 = _shock_rate(RhythmType.VFIB, 200.0, synced=False)
     vf_200_aa = _shock_rate(RhythmType.VFIB, 200.0, synced=False, antiarrhythmic=1.0)
     assert vf_200 < vf_200_aa < 1.0
     vf_fine = _shock_rate(RhythmType.VFIB, 200.0, synced=False, energy_failure=1.0, terminated=True)
@@ -251,13 +257,15 @@ def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_fa
     assert vf_fine < vf_fine_aa < 0.85
     assert _shock_rate(RhythmType.VFIB, 20.0, synced=False, antiarrhythmic=1.0, terminated=True) < 0.25
 
-    # Unsynchronized VT shock efficacy does not depend on perfusing status.
     vt_perf = _shock_rate(RhythmType.VTACH, 200.0, synced=False, perfusing=True, seed=7)
     vt_nonperf = _shock_rate(RhythmType.VTACH, 200.0, synced=False, perfusing=False, seed=7)
     assert vt_perf == vt_nonperf and vt_perf > 0.80
 
-    # Gallagher 2008: unsynchronized T-wave VF induction is highest at sub-ULV energies
-    # (<100 J biphasic) and drops sharply at >=200 J above the upper limit of vulnerability.
+
+@pytest.mark.clinical
+def test_r_on_t_upper_limit_of_vulnerability_gallagher_2008():
+    """Gallagher 2008: unsynchronized T-wave VF induction is highest at sub-ULV energies
+    (<100 J biphasic) and drops sharply at >=200 J above the upper limit of vulnerability."""
     def _r_on_t_rate(energy_j: float, n: int = 1000) -> float:
         rng = np.random.default_rng(11)
         vf = sum(
@@ -275,14 +283,15 @@ def test_selectable_shock_energy_charge_time_bmi_efficacy_and_stunning(engine_fa
     assert r_on_t_50 > 0.10
     assert r_on_t_200 < 0.04 and r_on_t_360 <= r_on_t_200 + 0.015
 
-    # Higher delivered energy increases post-shock myocardial stunning in the engine.
+
+def test_higher_shock_energy_increases_post_shock_stunning(engine_factory, advance_time):
+    """Higher delivered biphasic shock energy increases post-shock myocardial stunning and logs energy."""
     low_e = engine_factory(start=True)
     high_e = engine_factory(start=True)
     low_e.charge_defibrillator(50.0)
     high_e.charge_defibrillator(360.0)
-    for _ in range(7):
-        low_e.step(1.0)
-        high_e.step(1.0)
+    advance_time(low_e, 7.0, dt=1.0, monitors=False)
+    advance_time(high_e, 7.0, dt=1.0, monitors=False)
     assert low_e.defibrillate(synchronized=False) == ShockResult.DELIVERED
     assert high_e.defibrillate(synchronized=False) == ShockResult.DELIVERED
     assert high_e.hemo.coronary.shock_stunning > low_e.hemo.coronary.shock_stunning * 3.0

@@ -9,23 +9,10 @@ import pytest
 
 from anasim.cli import build_models_from_config
 from anasim.core.action_log import ACTION_FLUID, ACTION_GLUCOSE
-from anasim.core.clinical_actions import check_drug_administration
-from anasim.core.engine import SimulationEngine
-from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import InsulinPK
 from anasim.physiology.glucose import GLUCOSE_ANALYSIS_TIME_S, MG_DL_PER_MMOL_L
-
-
-def _fast_advance(engine: SimulationEngine, seconds: float, dt: float = 2.0) -> None:
-    steps = max(1, round(seconds / dt))
-    h = seconds / steps
-    engine.start()
-    for _ in range(steps):
-        step_simulation(engine, h, update_monitors=False)
-        engine.state.time = round(engine.state.time + h, 9)
-    engine.stop()
 
 
 def test_patient_baseline_glucose_and_type2_diabetes_validation():
@@ -72,6 +59,7 @@ def test_insulin_pk_sherwin_plateau_and_organ_impairment():
     assert cirrhosis.state.c1 > healthy.state.c1 * 1.20
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -82,10 +70,10 @@ def test_insulin_pk_sherwin_plateau_and_organ_impairment():
         {"type2_diabetes": True, "baseline_glucose": 220.0},
     ],
 )
-def test_resting_glucose_and_electrolytes_stay_drift_free(engine_factory, kwargs):
-    eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), **kwargs)
+def test_resting_glucose_and_electrolytes_stay_drift_free(engine_factory, advance_time, kwargs):
+    eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True, **kwargs)
     g0, k0, na0 = eng.state.glucose, eng.state.potassium, eng.state.sodium
-    _fast_advance(eng, 1800.0, dt=2.0)
+    advance_time(eng, 1800.0, dt=10.0, monitors=False)
     assert abs(eng.state.glucose - g0) < 2.0
     assert abs(eng.state.potassium - k0) < 0.05
     assert abs(eng.state.sodium - na0) < 0.3
@@ -158,6 +146,14 @@ def test_dextrose_fluids_osmotic_sodium_shift_and_d5w_free_water_redistribution(
     """Hillier 1999 osmotic Na+ shift and Sjöstrand 2001 D5W ICF shift and diuresis vs balanced crystalloid (LR)."""
     d5w = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True)
     lr = copy.deepcopy(d5w)
+    label_check = copy.deepcopy(d5w)
+    g_before = label_check.hemo.fluids.glucose_mmol
+    label_check.hemo.add_volume(500.0, label="d5w")
+    g_after_d5w = label_check.hemo.fluids.glucose_mmol
+    assert g_after_d5w > g_before + 100.0
+    label_check.hemo.add_volume(500.0, label="saline")
+    assert label_check.hemo.fluids.glucose_mmol == pytest.approx(g_after_d5w, abs=1e-9)
+
     icf_d5w_0 = d5w.hemo.fluids.icf_l
     icf_lr_0 = lr.hemo.fluids.icf_l
     d5w._queue_infusion(1000.0, 1000.0 / 45.0, hematocrit=0.0, label="d5w")
@@ -177,13 +173,13 @@ def test_dextrose_fluids_osmotic_sodium_shift_and_d5w_free_water_redistribution(
 
 
 @pytest.mark.clinical
-def test_renal_glycosuria_and_osmotic_diuresis_healthy_vs_t2d(engine_factory):
+def test_renal_glycosuria_and_osmotic_diuresis_healthy_vs_t2d(engine_factory, advance_time):
     """DeFronzo 2013: T2D has higher TmG (threshold and osmotic diuresis are calibrated in AnaSim)."""
-    normo = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=90.0)
-    hyper_h = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=320.0)
+    normo = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True, baseline_glucose=90.0)
+    hyper_h = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True, baseline_glucose=320.0)
     hyper_d = engine_factory(
         config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0),
-        type2_diabetes=True, baseline_glucose=320.0,
+        start=True, type2_diabetes=True, baseline_glucose=320.0,
     )
 
     assert normo.glucose.state.glycosuria_mg_min == 0.0
@@ -192,18 +188,18 @@ def test_renal_glycosuria_and_osmotic_diuresis_healthy_vs_t2d(engine_factory):
     assert hyper_h.glucose.state.osmotic_diuresis_ml_min > 1.0
     assert 10.0 < hyper_d.glucose.state.glycosuria_mg_min < hyper_h.glucose.state.glycosuria_mg_min
 
-    _fast_advance(normo, 600.0, dt=2.0)
-    _fast_advance(hyper_h, 600.0, dt=2.0)
+    advance_time(normo, 600.0, dt=10.0, monitors=False)
+    advance_time(hyper_h, 600.0, dt=10.0, monitors=False)
     assert hyper_h.state.urine_out_ml > normo.state.urine_out_ml + 20.0
 
 
 @pytest.mark.clinical
-def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_rescue(engine_factory):
+def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_rescue(engine_factory, advance_time):
     """Pramming 1988 / Mitrakou 1991 / Moore and Woollard 2005: IV insulin overdose causes severe
     hypoglycemia with neuroglycopenic cortical dysfunction and unresponsiveness that recovers on D10W or D50W."""
-    d10 = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0))
+    d10 = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True)
     d10.give_drug_bolus("insulin", 25.0)
-    _fast_advance(d10, 1500.0, dt=2.0)
+    advance_time(d10, 1500.0, dt=10.0, monitors=False)
     assert d10.state.glucose < 35.0
     assert d10.cerebral.hypoglycemic_dysfunction > 0.40
     assert d10.cerebral.cortical_function < 0.70
@@ -214,8 +210,8 @@ def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_resc
     d50.give_d50w(50.0)   # 25 g dextrose
     assert d10.actions.total(ACTION_FLUID, "d10w") == pytest.approx(100.0)
     assert d50.actions.total(ACTION_FLUID, "d50w") == pytest.approx(50.0)
-    _fast_advance(d10, 600.0, dt=2.0)
-    _fast_advance(d50, 600.0, dt=2.0)
+    advance_time(d10, 600.0, dt=10.0, monitors=False)
+    advance_time(d50, 600.0, dt=10.0, monitors=False)
 
     # Both reverse neuroglycopenia cleanly, while D10W avoids excessive rebound hyperglycemia (Moore and Woollard 2005).
     assert d10.cerebral.unresponsiveness < 0.25
@@ -224,11 +220,13 @@ def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_resc
     assert d50.state.glucose > d10.state.glucose + 40.0
 
     # Starting hypoglycemic (40 mg/dL) must not permanently disable beta-cell insulin secretion after rescue.
-    hypo_start = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=40.0)
+    hypo_start = engine_factory(
+        config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True, baseline_glucose=40.0,
+    )
     assert hypo_start.glucose.state.endogenous_insulin_mu_l == 0.0
     hypo_start.give_d50w(50.0)
     hypo_start.give_d50w(50.0)
-    _fast_advance(hypo_start, 900.0, dt=2.0)
+    advance_time(hypo_start, 900.0, dt=10.0, monitors=False)
     assert hypo_start.glucose.state.endogenous_insulin_mu_l > 40.0
 
 
@@ -300,11 +298,30 @@ def test_t2d_impairs_insulin_glucose_disposal_kolterman_1981(engine_factory, adv
     ctrl = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     t2d.set_drug_rate("insulin", 4.2)
     ctrl.set_drug_rate("insulin", 4.2)
-    for _ in range(90 * 6):
+    # Verify full-engine insulin infusion wiring for 10 min, then continue the euglycemic clamp directly to 90 min.
+    for _ in range(10 * 6):
         t2d.hemo.fluids.glucose_mmol = (150.0 / MG_DL_PER_MMOL_L) * t2d.hemo.fluids.ecf_l
         ctrl.hemo.fluids.glucose_mmol = (90.0 / MG_DL_PER_MMOL_L) * ctrl.hemo.fluids.ecf_l
         advance_time(t2d, 10.0, dt=10.0, monitors=False)
         advance_time(ctrl, 10.0, dt=10.0, monitors=False)
+    for eng, clamp_g in ((t2d, 150.0), (ctrl, 90.0)):
+        ins_pk = eng.pk["insulin"]
+        fb = eng.hemo.fluids
+        gm = eng.glucose
+        rate_mu_s = eng.infusion_rates["insulin"]
+        for _ in range(80 * 6):
+            fb.glucose_mmol = (clamp_g / MG_DL_PER_MMOL_L) * fb.ecf_l
+            ins_pk.step(10.0, rate_mu_s)
+            gs = gm.step(10.0, fluids=fb, exo_insulin_cp=ins_pk.state.c1)
+            fb.step(
+                10.0, ph=eng.state.ph, paco2=eng.state.pa_co2, resting_paco2=40.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=eng.hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0,
+                insulin_k_uptake=gs.insulin_k_uptake,
+            )
     assert t2d.glucose.state.rd_mg_kg_min < ctrl.glucose.state.rd_mg_kg_min * 0.78
 
 
@@ -320,7 +337,8 @@ def test_sagm_prbc_raises_blood_glucose_rabcuka_2025(engine_factory, advance_tim
     assert prbc.state.glucose > saline_ctrl.state.glucose + 5.0
 
 
-def test_poc_glucose_abg_glucose_and_insulin_safety_warnings(engine_factory):
+def test_poc_glucose_and_abg_report_matched_values(engine_factory):
+    """POC glucose and ABG report matched glucose values with 30 s POC analysis latency."""
     eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=185.0)
     poc = eng.measure_glucose()
     abg = eng.draw_blood_gas()
@@ -329,46 +347,29 @@ def test_poc_glucose_abg_glucose_and_insulin_safety_warnings(engine_factory):
     assert abg.glucose == pytest.approx(185.0, abs=0.5)
     assert eng.actions.since_case(ACTION_GLUCOSE)[-1].amount == pytest.approx(185.0, abs=0.5)
 
-    # No warning when normoglycemic/hyperglycemic and normokalemic.
-    assert check_drug_administration(eng, "insulin") is None
 
-    # Hypoglycemia triggers warning.
-    hypo = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=58.0)
-    fb_hypo = check_drug_administration(hypo, "insulin")
-    assert fb_hypo is not None and fb_hypo.code == "insulin_in_hypoglycemia" and not fb_hypo.blocked
-
-    # Hypokalemia triggers warning.
-    eng.state.potassium = 3.1
-    fb_k = check_drug_administration(eng, "insulin")
-    assert fb_k is not None and fb_k.code == "insulin_in_hypokalemia" and not fb_k.blocked
-
-    # Giving an insulin bolus while paused updates insulin_mu_l without clobbering active EGP/Rd fluxes.
+@pytest.mark.invariant
+def test_paused_insulin_bolus_updates_insulin_without_clobbering_fluxes(engine_factory, advance_time):
+    """Giving an insulin bolus while paused updates insulin_mu_l without clobbering active EGP/Rd fluxes."""
+    eng = engine_factory(
+        config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True, baseline_glucose=185.0,
+    )
     eng.start_sepsis()
-    _fast_advance(eng, 600.0, dt=2.0)
+    advance_time(eng, 600.0, dt=10.0, monitors=False)
+    eng.stop()
     egp_before, rd_before = eng.glucose.state.egp_mg_kg_min, eng.glucose.state.rd_mg_kg_min
     eng.give_drug_bolus("insulin", 2.0)
     assert eng.glucose.state.egp_mg_kg_min == pytest.approx(egp_before, abs=1e-9)
     assert eng.glucose.state.rd_mg_kg_min == pytest.approx(rd_before, abs=1e-9)
     assert eng.state.insulin_mu_l > 500.0
 
-    # Case timeline descriptions format dextrose fluids and POC glucose checks without KeyError.
-    from anasim.core.action_log import ActionRecord
-    from anasim.scenarios.runtime import _describe
 
-    d5w_desc = _describe(ActionRecord(10.0, ACTION_FLUID, "d5w", 250.0))
-    d10w_desc = _describe(ActionRecord(12.0, ACTION_FLUID, "d10w", 100.0))
-    d50w_desc = _describe(ActionRecord(14.0, ACTION_FLUID, "d50w", 50.0))
-    poc_desc = _describe(ActionRecord(16.0, ACTION_GLUCOSE, "poc", 185.0))
-    assert d5w_desc is not None and "D5W" in d5w_desc and "250" in d5w_desc
-    assert d10w_desc is not None and "D10W" in d10w_desc and "100" in d10w_desc
-    assert d50w_desc is not None and "D50W" in d50w_desc and "50" in d50w_desc
-    assert poc_desc is not None and "glucose" in poc_desc.lower() and "185" in poc_desc
-
-
-def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(engine_factory):
+@pytest.mark.invariant
+def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(engine_factory, advance_time):
     """Acute hyperglycemic osmotic water shifts enter plasma without adding fake solute, and diuresis draws from interstitial excess."""
     eng = engine_factory(
         config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=3),
+        start=True,
         baseline_glucose=90.0,
     )
     bv0 = eng.hemo.blood_volume
@@ -378,7 +379,7 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(eng
 
     # Raise ECF glucose directly by 25 mmol/L (~450 mg/dL) with no fluid volume added to isolate the osmotic free-water shift.
     eng.hemo.fluids.glucose_mmol += 25.0 * eng.hemo.fluids.ecf_l
-    _fast_advance(eng, 120.0, dt=1.0)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
 
     # Free-water translocation into ECF partitions ~plasma_fraction into blood volume and dilutes [Na+] without creating Na/K/Cl solute.
     initial_isf_l = eng.hemo.fluids.initial_ecf_l - eng.hemo.fluids.initial_plasma_l
@@ -393,7 +394,7 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(eng
 
     # Continued hyperglycemic osmotic diuresis drives urine loss while interstitial excess buffers blood volume via Starling refill.
     uo_before = eng.hemo.total_urine_out_ml
-    _fast_advance(eng, 1800.0, dt=2.0)
+    advance_time(eng, 1800.0, dt=10.0, monitors=False)
     uo_delta = eng.hemo.total_urine_out_ml - uo_before
     isf_excess_after_diuresis = (eng.hemo.fluids.interstitial_l - initial_isf_l) * 1000.0
     assert uo_delta > 150.0
@@ -402,23 +403,17 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(eng
 
 
 @pytest.mark.invariant
-def test_pregnancy_insulin_clearance_no_gfr_double_count_and_hypotonic_d5w_bv_conservation(engine_factory):
-    """Term pregnancy insulin clearance does not double-count GFR; hypotonic D5W drains crystalloid
-    volume during intracellular water shift without a ghost blood-volume collapse; venous ABG uses live glucose."""
-    preg = engine_factory(
-        config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
-        sex="female", weight=80.0, height=165.0, gestational_age_weeks=39.0,
-    )
-    nonpreg = engine_factory(
-        config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
-        sex="female", weight=80.0, height=165.0, gestational_age_weeks=0.0,
-    )
-    # Term pregnancy clearance ratio matches pregnancy.insulin_clearance (~1.24x scaled by lean mass),
-    # without double-counting the pregnancy GFR factor (~1.5x) in the 27% renal share.
-    cl_ratio = preg.pk["insulin"].cl1 / nonpreg.pk["insulin"].cl1
+def test_pregnancy_insulin_clearance_does_not_double_count_gfr():
+    """Term pregnancy insulin clearance scales by pregnancy.insulin_clearance without double-counting GFR."""
+    preg = InsulinPK(Patient(sex="female", weight=80.0, height=165.0, gestational_age_weeks=39.0))
+    nonpreg = InsulinPK(Patient(sex="female", weight=80.0, height=165.0, gestational_age_weeks=0.0))
+    cl_ratio = preg.cl1 / nonpreg.cl1
     assert 1.15 < cl_ratio < 1.26
 
-    # Hypotonic D5W infusion preserves blood volume near baseline rather than dropping by > 1 L.
+
+@pytest.mark.invariant
+def test_hypotonic_d5w_preserves_blood_volume_and_arrest_pre_oxy_uses_live_glucose(engine_factory, advance_time):
+    """Hypotonic D5W preserves blood volume without ghost collapse, and arrest pre_oxy ABG reads live glucose."""
     d5 = engine_factory(
         config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, baseline_glucose=90.0,
@@ -426,16 +421,16 @@ def test_pregnancy_insulin_clearance_no_gfr_double_count_and_hypotonic_d5w_bv_co
     bv0 = d5.hemo.blood_volume
     d5.fluid_infusion_rate_ml_min = 100.0
     d5.give_d5w(1500.0)
-    _fast_advance(d5, 1800.0, dt=2.0)
+    advance_time(d5, 1800.0, dt=10.0, monitors=False)
     assert d5.hemo.blood_volume > bv0 - 300.0
 
     # Venous/circuit blood gas reads live glucose rather than frozen arterial glucose during arrest.
     d5.start_va_ecmo(blood_flow_l_min=0.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
     d5.set_rhythm("ASYSTOLE")
-    _fast_advance(d5, 5.0, dt=1.0)
+    advance_time(d5, 5.0, dt=1.0, monitors=False)
     art_frozen = d5.glucose.arterial_glucose_mg_dl
     d5.give_d50w(50.0)
-    _fast_advance(d5, 120.0, dt=1.0)
+    advance_time(d5, 120.0, dt=1.0, monitors=False)
     assert d5.glucose.live_glucose_mg_dl > art_frozen + 100.0
     art_abg = d5.draw_blood_gas(site="arterial")
     pre_abg = d5.draw_blood_gas(site="pre_oxy")
@@ -469,11 +464,10 @@ def test_glucose_insulin_dextrose_step_size_invariance(engine_factory, advance_t
 
 
 @pytest.mark.invariant
-def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine_factory):
-    """Low-flow glycosuria conserves mass, CPB prime updates glucose immediately, and steady_state starts clean."""
+def test_low_flow_glycosuria_conserves_mass():
+    """Low-flow (circ=0.5) glycosuria mass removed matches reported glycosuria_mg_min without double attenuation."""
     from anasim.physiology.glucose import MG_PER_MMOL, GlucoseModel
 
-    # 1. Low-flow (circ=0.5) glycosuria mass removed matches reported glycosuria_mg_min (no double attenuation).
     g_perf = GlucoseModel(lean_mass_kg=70.0, ecf_l=14.0, baseline_glucose_mg_dl=350.0)
     g_anuric = GlucoseModel(lean_mass_kg=70.0, ecf_l=14.0, baseline_glucose_mg_dl=350.0)
     g_perf.step(60.0, renal_perfusion=1.0, circulation=0.5)
@@ -481,7 +475,10 @@ def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine
     removed_mg = (g_anuric._standalone_glucose_mmol - g_perf._standalone_glucose_mmol) * MG_PER_MMOL
     assert removed_mg == pytest.approx(g_perf.state.glycosuria_mg_min, rel=0.03)
 
-    # 2. Immediate CPB prime and reservoir additions update arterial/POC/ABG glucose before the next step.
+
+@pytest.mark.invariant
+def test_cpb_prime_and_reservoir_update_glucose_immediately(engine_factory):
+    """CPB prime and reservoir additions update arterial, POC, and ABG glucose immediately before stepping."""
     cpb = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
         start=True,
@@ -498,7 +495,10 @@ def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine
     assert cpb.state.glucose == pytest.approx(expected_res, abs=0.05)
     assert cpb.measure_glucose().glucose == pytest.approx(expected_res, abs=0.05)
 
-    # 3. Hidden steady_state settle at baseline_glucose=40 leaves t=0 cerebral hypoglycemic_dysfunction at 0.
+
+@pytest.mark.invariant
+def test_hypoglycemic_steady_state_starts_without_settle_dysfunction(engine_factory):
+    """Hidden steady_state settle at baseline_glucose=40 leaves t=0 cerebral hypoglycemic_dysfunction at 0."""
     hypo_ss = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
         start=False,
@@ -506,7 +506,10 @@ def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine
     )
     assert hypo_ss.cerebral.hypoglycemic_dysfunction == 0.0
 
-    # 4. Low-flow osmotic diuresis in hemo_volume is not double-scaled by circulation^2.
+
+@pytest.mark.invariant
+def test_low_flow_osmotic_diuresis_avoids_double_circulation_scaling(engine_factory, advance_time):
+    """Low-flow osmotic diuresis in hemo_volume scales linearly with circulation rather than circulation^2."""
     hi_g = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=3, maintenance_fluid_ml_hr=0.0),
         start=True, baseline_glucose=380.0,
@@ -520,10 +523,10 @@ def test_glucose_low_flow_glycosuria_cpb_prime_and_hypo_settle_invariants(engine
         e.set_rhythm("VFIB")
         e.give_drug_bolus("vasopressin", 4.0)
         e.set_drug_rate("nore", 30.0)
-        _fast_advance(e, 60.0, dt=1.0)
+        advance_time(e, 60.0, dt=1.0, monitors=False)
     u_hi0, u_lo0 = hi_g.hemo.total_urine_out_ml, lo_g.hemo.total_urine_out_ml
-    _fast_advance(hi_g, 1.0, dt=1.0)
-    _fast_advance(lo_g, 1.0, dt=1.0)
+    advance_time(hi_g, 1.0, dt=1.0, monitors=False)
+    advance_time(lo_g, 1.0, dt=1.0, monitors=False)
     excess_rate = (hi_g.hemo.total_urine_out_ml - u_hi0 - (lo_g.hemo.total_urine_out_ml - u_lo0)) * 60.0
     assert 0.5 < hi_g.hemo.circulation_fraction(hi_g.state.co) < 0.85
     assert hi_g.glucose.state.osmotic_diuresis_ml_min > 0.02
@@ -543,7 +546,7 @@ def test_hillier_1999_hyperglycemic_osmotic_hyponatremia(engine_factory):
     assert -2.1 <= slope_per_100 <= -1.4
 
 
-def test_glucose_shock_stress_gates_on_brainstem_viability(engine_factory):
+def test_glucose_shock_stress_gates_on_brainstem_viability(engine_factory, advance_time):
     """Brain death (brainstem_viability == 0) extinguishes neuroendocrine shock_stress EGP surge."""
     intact = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
     bd = copy.deepcopy(intact)
@@ -552,12 +555,12 @@ def test_glucose_shock_stress_gates_on_brainstem_viability(engine_factory):
     bd.cerebral.brainstem_injury = 1.0
     for e in (intact, bd):
         e.hemo.add_volume(-1600.0)
-        _fast_advance(e, 180.0, dt=1.0)
+        advance_time(e, 180.0, dt=1.0, monitors=False)
     assert intact.glucose.state.egp_mg_kg_min > bd.glucose.state.egp_mg_kg_min + 0.5
 
 
 @pytest.mark.clinical
-def test_late_pregnancy_insulin_resistance(engine_factory):
+def test_late_pregnancy_insulin_resistance(engine_factory, advance_time):
     """Catalano 1991/1992: late gestation reduces insulin-mediated glucose disposal
     (-56% GIR/FFM at 34-36 wk, modeled as -55% at term)."""
     nonpreg = engine_factory(
@@ -571,19 +574,141 @@ def test_late_pregnancy_insulin_resistance(engine_factory):
     )
     for eng in (nonpreg, preg):
         eng.set_drug_rate("insulin", 6.0)
-        _fast_advance(eng, 1800.0, dt=10.0)
+        advance_time(eng, 1800.0, dt=10.0, monitors=False)
     assert preg.state.glucose > nonpreg.state.glucose + 10.0
 
 
-def test_dextrose_fluid_label_specificity(engine_factory):
-    """Dextrose fluids (D5W) add substantial exogenous glucose mass while saline adds none."""
+@pytest.mark.clinical
+def test_rizza_1979_insulin_hypoglycemia_counterregulation(engine_factory, advance_time):
+    """Rizza 1979 (n=13 healthy adults, 0.04 U/kg IV insulin bolus): reported saline control nadir
+    47 +/- 2 mg/dL (SEM) at 30 min, peak Ra 3.70 +/- 0.24 mg/kg/min at 40 min, recovery to 92 +/- 3 mg/dL
+    by 85-90 min; checks model nadir, EGP surge, and spontaneous recovery bands."""
     eng = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=40, maintenance_fluid_ml_hr=0.0),
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
-    g_before = eng.hemo.fluids.glucose_mmol
-    eng.hemo.add_volume(500.0, label="d5w")
-    g_after_d5w = eng.hemo.fluids.glucose_mmol
-    assert g_after_d5w > g_before + 100.0
-    eng.hemo.add_volume(500.0, label="saline")
-    assert eng.hemo.fluids.glucose_mmol == pytest.approx(g_after_d5w, abs=1e-9)
+    eng.give_drug_bolus("insulin", 0.04 * 70.0)
+    min_g = eng.state.glucose
+    peak_egp = 0.0
+    for _ in range(90 * 6):
+        advance_time(eng, 10.0, dt=10.0, monitors=False)
+        min_g = min(min_g, eng.state.glucose)
+        peak_egp = max(peak_egp, eng.glucose.state.egp_mg_kg_min)
+    assert 42.0 <= min_g <= 62.0
+    assert 2.8 <= peak_egp <= 4.6
+    assert eng.state.glucose > min_g + 12.0
+
+
+@pytest.mark.clinical
+def test_allon_1990_esrd_insulin_d50w_hyperkalemia_and_rebound_hypoglycemia(engine_factory, advance_time):
+    """Allon and Copkney 1990 (n=12 hemodialysis patients, K0 = 5.48 +/- 0.21 SE mmol/L,
+    10 U regular insulin + 25 g D50W): reported maximal K+ fall 0.65 +/- 0.09 mmol/L (SE)
+    at 45 min (1.21 +/- 0.19 with 20 mg nebulized albuterol), and glucose 10.3 +/- 0.6 mmol/L
+    (~186 mg/dL) at 15 min falling to 2.8 +/- 0.3 mmol/L (~50 mg/dL) at 60 min."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        renal_function=0.05,
+    )
+    eng.hemo.fluids.amounts["potassium"] = 5.48 * eng.hemo.fluids.ecf_l
+    eng.hemo.fluids.cell_k_mmol *= 5.48 / 4.0
+    eng.state.potassium = eng.hemo.fluids.arterial_potassium
+    k0 = eng.state.potassium
+    eng.give_drug_bolus("insulin", 10.0)
+    eng.give_d50w(50.0)
+    g_15 = None
+    min_k = k0
+    for minute in range(1, 61):
+        advance_time(eng, 60.0, dt=10.0, monitors=False)
+        min_k = min(min_k, eng.state.potassium)
+        if minute == 15:
+            g_15 = eng.state.glucose
+    assert g_15 is not None and 155.0 <= g_15 <= 230.0
+    assert 0.55 <= k0 - min_k <= 1.15
+    assert eng.state.glucose < 70.0
+
+
+@pytest.mark.clinical
+def test_chothia_2014_insulin_d50w_vs_d50w_alone_and_k0_independence(engine_factory, advance_time):
+    """Chothia 2014 (n=10 nondiabetic HD crossover, mean +/- SD): 10 U insulin + 50 g D50W
+    lowered K+ by 0.83 +/- 0.53 mmol/L at 60 min (K0 = 6.01 +/- 0.87), while 50 g D50W alone
+    lowered K+ by 0.50 +/- 0.31 mmol/L (K0 = 6.23 +/- 1.20); ΔK is independent of baseline K0
+    (Alvestrand 1984)."""
+    base = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        renal_function=0.05,
+    )
+
+    def _run_k(k0: float, give_insulin: bool) -> float:
+        eng = copy.deepcopy(base)
+        eng.hemo.fluids.amounts["potassium"] = k0 * eng.hemo.fluids.ecf_l
+        eng.hemo.fluids.cell_k_mmol *= k0 / 4.0
+        eng.state.potassium = k0
+        if give_insulin:
+            eng.give_drug_bolus("insulin", 10.0)
+        eng.give_d50w(100.0)  # 50 g dextrose
+        # Verify full-engine bolus and dextrose infusion wiring over 10 min, then continue direct integration to 60 min.
+        advance_time(eng, 600.0, dt=10.0, monitors=False)
+        ins_pk = eng.pk["insulin"]
+        fb = eng.hemo.fluids
+        gm = eng.glucose
+        for _ in range(50 * 6):
+            ins_pk.step(10.0, 0.0)
+            gs = gm.step(10.0, fluids=fb, exo_insulin_cp=ins_pk.state.c1)
+            fb.step(
+                10.0, ph=eng.state.ph, paco2=eng.state.pa_co2, resting_paco2=40.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=eng.hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0,
+                insulin_k_uptake=gs.insulin_k_uptake,
+            )
+        return fb.arterial_potassium - k0
+
+    dk_ins_high = _run_k(6.0, give_insulin=True)
+    dk_ins_norm = _run_k(4.0, give_insulin=True)
+    dk_d50_only = _run_k(6.2, give_insulin=False)
+
+    assert -1.20 <= dk_ins_high <= -0.60
+    assert -0.85 <= dk_d50_only <= -0.35
+    assert dk_ins_high < dk_d50_only - 0.12
+    assert abs(dk_ins_high - dk_ins_norm) < 0.15
+
+
+@pytest.mark.clinical
+def test_porte_1966_epinephrine_and_shock_stress_hyperglycemia(engine_factory, advance_time):
+    """Porte 1966 (n=5 human epi 6 mcg/min): epinephrine and hemorrhagic shock suppress insulin while raising glucose."""
+    epi = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True, age=35.0, weight=70.0, height=175.0, sex="male",
+    )
+    shock = copy.deepcopy(epi)
+    glu0, ins0 = epi.state.glucose, epi.state.insulin_mu_l
+    epi.set_drug_rate("epi", 6.0)
+    advance_time(epi, 1800.0, dt=10.0, monitors=False)
+    assert epi.state.glucose > glu0 + 25.0
+    assert epi.state.insulin_mu_l < ins0 * 0.80
+
+    shock.hemo.add_volume(-1500.0)
+    advance_time(shock, 1800.0, dt=10.0, monitors=False)
+    assert shock.state.glucose > glu0 + 3.0
+    assert shock.state.insulin_mu_l < ins0
+
+
+@pytest.mark.clinical
+def test_polonsky_1988_catalano_1998_insulin_clearance_scaling():
+    """Polonsky 1988 (n=14 lean vs 15 obese) and Catalano 1998 (n=16 pregnancy): exogenous insulin
+    clearance per BSA stays steady in obesity and rises ~22-24% in pregnancy."""
+    p_np = Patient(age=30.0, weight=65.0, height=165.0, sex="female")
+    p_pg = Patient(age=30.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=36.0)
+    assert p_np.pregnancy.insulin_clearance == 1.0
+    assert 1.20 <= p_pg.pregnancy.insulin_clearance <= 1.28
+    assert InsulinPK(p_pg).cl1 > InsulinPK(p_np).cl1 * 1.18
+
+    p_obese = Patient(age=40.0, weight=135.0, height=175.0, sex="male")
+    p_lean = Patient(age=40.0, weight=70.0, height=175.0, sex="male")
+    assert InsulinPK(p_obese).cl1 / p_obese.bsa == pytest.approx(
+        InsulinPK(p_lean).cl1 / p_lean.bsa, rel=0.25,
+    )

@@ -70,6 +70,7 @@ def _controlled(patient, cardiac_output=3.0):
     return model, settings
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.1, 1.0])
 def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patient, dt):
     model, settings = _controlled(patient, cardiac_output=5.0)
@@ -163,6 +164,7 @@ def test_whole_body_respiratory_buffering_matches_human_significance_bands(patie
     )
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("gestation", [0.0, 30.0])
 def test_base_excess_keeps_patient_reference_through_hemodilution(patient_factory, gestation):
     model = RespiratoryModel(patient_factory(sex="female", gestational_age_weeks=gestation))

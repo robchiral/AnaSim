@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 from anasim.core.utils import (
     advance_arterial_lag,
@@ -32,7 +33,7 @@ GLUCOSE_ANALYSIS_TIME_S = 10.0  # Bedside US OR point-of-care glucometer turnaro
 
 # Minimum extracellular glucose concentration floor (mg/dL) to prevent negative pools.
 _MIN_GLUCOSE_MG_DL = 5.0
-# Hypoglycemic counterregulatory threshold (Mitrakou 1991: 68 +/- 1 mg/dL in healthy volunteers).
+# Hypoglycemic counterregulatory threshold (Mitrakou 1991: 68 ± 1 mg/dL mean ± SE in healthy volunteers).
 _COUNTERREG_THRESHOLD_MG_DL = 68.0
 # Fast hepatic insulin equilibration (Rizza 1981; Sherwin 1974).
 _HEPATIC_INSULIN_TAU_MIN = 6.0
@@ -81,8 +82,9 @@ class GlucoseModel:
     - Sherwin 1974 / Rabkin 1970 / Letiexhe 1993: insulin MCR (~11.3 mL/kg/min) and
       remote interstitial compartment, with a calibrated 55% hepatic / 27% renal /
       18% peripheral clearance split.
-    - Rizza 1981: fast hepatic EGP suppression (paper ED50 29 +/- 2 µU/mL) vs slower
-      peripheral Rd (paper ED50 55 +/- 7 µU/mL, total Rmax 9.6 +/- 0.7 mg/kg/min).
+    - Rizza 1981: fast hepatic EGP suppression (paper ED50 29 ± 2 µU/mL, mean ± SE) vs
+      slower peripheral Rd (paper ED50 55 ± 7 µU/mL, total Rmax 9.6 ± 0.7 mg/kg/min,
+      mean ± SE).
     - Kolterman 1981: T2D hepatic/peripheral insulin resistance (-48% to -60% Rd_max,
       elevated basal HGO; blunted beta-cell secretion is a model calibration).
     - Alvestrand 1984 / Allon and Copkney 1990: insulin-mediated K+ uptake preserved
@@ -125,6 +127,8 @@ class GlucoseModel:
         self.renal_function = clamp(float(renal_function), 0.05, 1.0)
         self.renal_clearance_factor = max(0.05, float(renal_clearance_factor))
         self.hepatic_function = clamp(float(hepatic_function), 0.5, 1.0)
+        # Hepatic glycogenolytic reserve scales down in severe liver dysfunction (hepatic_function=0.5).
+        self._hep_reserve = 0.35 + 0.65 * ((self.hepatic_function - 0.5) / 0.5)
         self._fluids = fluids
 
         # Standalone fallback pool when FluidBalance is not attached.
@@ -199,6 +203,8 @@ class GlucoseModel:
 
         # Dynamic internal states.
         self._endo_insulin_c1 = self._init_insulin_mu_l
+        self._endo_insulin_v_ratio = 1.0
+        self._parked_endo_insulin_mass = 0.0
         self._hepatic_insulin = self._init_insulin_mu_l
         self._remote_insulin = self._init_insulin_mu_l
         self._k_insulin = self._init_insulin_mu_l
@@ -256,12 +262,16 @@ class GlucoseModel:
         target_fluids = self._fluids if fluids is None else fluids
         if target_fluids is not None:
             self._fluids = target_fluids
-            target_fluids.glucose_mmol = (self.baseline_glucose_mg_dl / MG_DL_PER_MMOL_L) * target_fluids.ecf_l
+            target_fluids.glucose_mmol = (
+                (self.baseline_glucose_mg_dl / MG_DL_PER_MMOL_L) * target_fluids.active_ecf_l
+            )
         else:
             self._standalone_glucose_mmol = (
                 (self.baseline_glucose_mg_dl / MG_DL_PER_MMOL_L) * self._standalone_ecf_l
             )
         self._endo_insulin_c1 = self._init_insulin_mu_l
+        self._endo_insulin_v_ratio = 1.0
+        self._parked_endo_insulin_mass = 0.0
         self._hepatic_insulin = self._init_insulin_mu_l
         self._remote_insulin = self._init_insulin_mu_l
         self._k_insulin = self._init_insulin_mu_l
@@ -308,32 +318,125 @@ class GlucoseModel:
 
     def sync_exogenous_insulin(self, exo_insulin_cp: float, *, circulation: float | None = None) -> None:
         """Reflect an immediate exogenous insulin bolus without overwriting metabolic flux state."""
-        circ = self._circulation if circulation is None else clamp01(circulation)
+        circ = (
+            self._circulation
+            if circulation is None or not math.isfinite(circulation)
+            else clamp01(circulation)
+        )
         exo_ins = clamp_finite(float(exo_insulin_cp), 0.0, 1e6, 0.0)
         total_ins = self._endo_insulin_c1 + exo_ins
-        self._arterial_insulin_mu_l = max(
-            0.0,
-            commit_arterial_step(self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, total_ins, circ),
-        )
+        if circ >= 1.0 and self._arterial_insulin_mu_l == self._last_central_insulin_mu_l and math.isfinite(total_ins):
+            self._arterial_insulin_mu_l = total_ins if total_ins > 0.0 else 0.0
+        else:
+            self._arterial_insulin_mu_l = max(
+                0.0,
+                commit_arterial_step(self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, total_ins, circ),
+            )
         self._last_central_insulin_mu_l = total_ins
         self.state.insulin_mu_l = self._arterial_insulin_mu_l
+
+    def remove_endo_insulin_blood(self, volume_l: float, baseline_blood_volume_l: float) -> None:
+        """Remove endogenous plasma insulin proportionally with shed blood."""
+        if (
+            self._endo_insulin_c1 <= 0.0
+            or not math.isfinite(volume_l)
+            or volume_l <= 0.0
+            or not math.isfinite(baseline_blood_volume_l)
+            or baseline_blood_volume_l <= 0.0
+        ):
+            return
+        vascular_share = min(self._insulin_v1_l, baseline_blood_volume_l) / baseline_blood_volume_l
+        eff_v1 = max(1e-3, self._insulin_v1_l * self._endo_insulin_v_ratio)
+        keep = clamp01(1.0 - (volume_l * vascular_share) / eff_v1)
+        prev_endo = self._endo_insulin_c1
+        self._endo_insulin_c1 *= keep
+        self.state.endogenous_insulin_mu_l = self._endo_insulin_c1
+        exo = max(0.0, self._last_central_insulin_mu_l - prev_endo)
+        new_total = self._endo_insulin_c1 + exo
+        self._arterial_insulin_mu_l = max(
+            0.0,
+            commit_arterial_step(
+                self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, new_total, self._circulation,
+            ),
+        )
+        self._last_central_insulin_mu_l = new_total
+        self.state.insulin_mu_l = self._arterial_insulin_mu_l
+
+    def update_endo_insulin_volume(
+        self,
+        v_ratio: float,
+        baseline_blood_volume_l: float | None = None,
+        *,
+        park: bool = False,
+        unpark: bool = False,
+    ) -> None:
+        """Rescale endogenous insulin central volume across hemodilution, contraction, and CPB parking."""
+        v_r = clamp(float(v_ratio), 0.1, 10.0) if math.isfinite(v_ratio) else 1.0
+        bv_l = (
+            None
+            if baseline_blood_volume_l is None
+            or not math.isfinite(baseline_blood_volume_l)
+            or baseline_blood_volume_l <= 0.0
+            else float(baseline_blood_volume_l)
+        )
+        vascular = self._insulin_v1_l if bv_l is None else min(self._insulin_v1_l, bv_l)
+        old_v1 = max(1e-3, self._insulin_v1_l * self._endo_insulin_v_ratio)
+        new_v1 = max(1e-3, self._insulin_v1_l + vascular * (v_r - 1.0))
+        prev_endo = self._endo_insulin_c1
+        if unpark:
+            self._endo_insulin_c1 = (
+                self._endo_insulin_c1 * (old_v1 / new_v1)
+                + self._parked_endo_insulin_mass / new_v1
+            )
+            self._parked_endo_insulin_mass = 0.0
+        elif park and old_v1 > new_v1:
+            self._parked_endo_insulin_mass += self._endo_insulin_c1 * (old_v1 - new_v1)
+        elif old_v1 != new_v1:
+            self._endo_insulin_c1 *= old_v1 / new_v1
+        self._endo_insulin_v_ratio = new_v1 / self._insulin_v1_l
+        self.state.endogenous_insulin_mu_l = self._endo_insulin_c1
+        exo = max(0.0, self._last_central_insulin_mu_l - prev_endo)
+        new_total = self._endo_insulin_c1 + exo
+        self._arterial_insulin_mu_l = max(
+            0.0,
+            commit_arterial_step(
+                self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, new_total, self._circulation,
+            ),
+        )
+        self._last_central_insulin_mu_l = new_total
+        self.state.insulin_mu_l = self._arterial_insulin_mu_l
+
+    def discard_parked_endo_insulin(self, discard_frac: float) -> None:
+        """Discard parked isolated-CPB endogenous insulin mass proportionally to discarded circuit volume."""
+        if not math.isfinite(discard_frac) or discard_frac <= 0.0:
+            return
+        self._parked_endo_insulin_mass *= 1.0 - clamp01(discard_frac)
+        if self._parked_endo_insulin_mass <= 1e-12:
+            self._parked_endo_insulin_mass = 0.0
 
     @property
     def live_glucose_mg_dl(self) -> float:
         """Current ECF blood glucose (mg/dL), reflecting any unstepped prime or fluid shifts."""
         if self._fluids is not None:
-            return (max(0.0, self._fluids.glucose_mmol) / max(1.0, self._fluids.ecf_l)) * MG_DL_PER_MMOL_L
+            return (max(0.0, self._fluids.glucose_mmol) / max(1.0, self._fluids.active_ecf_l)) * MG_DL_PER_MMOL_L
         return self.state.glucose_mg_dl
 
     @property
     def arterial_glucose_mg_dl(self) -> float:
         """Arterial/POC blood glucose (mg/dL); tracks ECF smoothly when perfusing and freezes in arrest."""
+        live_g = self.live_glucose_mg_dl
+        if (
+            self._circulation >= 1.0
+            and self._arterial_glucose_mg_dl == self._last_central_glucose_mg_dl
+            and math.isfinite(live_g)
+        ):
+            return live_g if live_g > 0.0 else 0.0
         return max(
             0.0,
             commit_arterial_step(
                 self._arterial_glucose_mg_dl,
                 self._last_central_glucose_mg_dl,
-                self.live_glucose_mg_dl,
+                live_g,
                 self._circulation,
             ),
         )
@@ -421,25 +524,25 @@ class GlucoseModel:
     ) -> float:
         # Hepatic suppression by fast hepatic insulin (Rizza 1981; Insel 1975).
         ins_supp = self._hepatic_insulin_suppression(hepatic_insulin_mu_l)
+        surg = clamp01(surg_stress)
         # Surgical stress blunts insulin/glucose suppression of EGP (Schricker 2004).
-        eff_ins_supp = ins_supp * (1.0 - 0.35 * clamp01(surg_stress))
+        eff_ins_supp = ins_supp * (1.0 - 0.35 * surg)
         # Direct glucose autoregulation suppresses EGP during hyperglycemia unless stress is high.
-        g_excess = max(0.0, glucose_mg_dl - self._g_setpoint_mg_dl)
+        g_excess = glucose_mg_dl - self._g_setpoint_mg_dl
         g_autoreg = (
-            0.35 * clamp01(g_excess / 100.0) * (1.0 - 0.70 * clamp01(surg_stress))
+            0.35 * clamp01(g_excess / 100.0) * (1.0 - 0.70 * surg)
             if g_excess > 0.0
             else 0.0
         )
         basal_egp = self._egp_uninf_cap * max(0.0, 1.0 - eff_ins_supp) * (1.0 - g_autoreg)
 
-        # Hepatic glycogenolytic reserve scales down in severe liver dysfunction (hepatic_function=0.5).
-        hep_reserve = 0.35 + 0.65 * ((self.hepatic_function - 0.5) / 0.5)
+        hep_reserve = self._hep_reserve
         oxy_gate = 0.25 + 0.75 * clamp01(oxygen_supply)
 
         # Counterregulatory glucagon overrides moderate insulin (Rizza 1979).
         glucagon_egp = 2.65 * clamp01(glucagon_drive) * hep_reserve
         # Transient epinephrine glycogenolysis (Clutter 1980: peaks 20-30 min, >150-200 pg/mL).
-        epi_excess = max(0.0, epi_transient - 0.12)
+        epi_excess = epi_transient - 0.12
         epi_egp = (
             2.40 * self._age_epi_sensitivity * hill_function(epi_excess, 0.30, 1.6) * hep_reserve
             if epi_excess > 0.0
@@ -448,7 +551,7 @@ class GlucoseModel:
         # Supraphysiological hepatic insulin (>80 µU/mL) progressively overrides counterregulatory EGP,
         # preserving spontaneous recovery after modest boluses (Rizza 1979) while allowing severe
         # neuroglycopenia during large insulin overdoses.
-        ins_over = max(0.0, hepatic_insulin_mu_l - 80.0)
+        ins_over = hepatic_insulin_mu_l - 80.0
         counterreg_scale = (
             1.0 - 0.75 * hill_function(ins_over, 130.0, 1.8)
             if ins_over > 0.0
@@ -456,10 +559,62 @@ class GlucoseModel:
         )
         # Sepsis doubles basal Ra (Revelly 2005); surgical/CPB stress raises EGP (Schricker 2004; Lehot 1992).
         sepsis_egp = 1.25 * self._rest_egp_mg_kg_min * clamp01(sepsis_severity) * hep_reserve
-        surg_egp = 0.85 * clamp01(surg_stress) * hep_reserve
+        surg_egp = 0.85 * surg * hep_reserve
         shock_egp = 0.45 * clamp01(shock_stress) * hep_reserve
 
         return (basal_egp + (glucagon_egp + epi_egp) * counterreg_scale + sepsis_egp + surg_egp + shock_egp) * temp_q10 * oxy_gate
+
+    def _sync_circulation_and_pool(
+        self,
+        circulation: float,
+        fluids=None,
+        *,
+        exo_insulin_cp: float | None = None,
+    ) -> tuple[Any, float, float, float]:
+        prev_circ = self._circulation
+        circ = clamp01(circulation) if math.isfinite(circulation) else prev_circ
+        if fluids is not None:
+            self._fluids = fluids
+        active_fluids = fluids if fluids is not None else self._fluids
+        ecf_l = max(1.0, active_fluids.active_ecf_l if active_fluids is not None else self._standalone_ecf_l)
+        glucose_mmol = max(
+            0.0,
+            active_fluids.glucose_mmol if active_fluids is not None else self._standalone_glucose_mmol,
+        )
+        live_g = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
+        if (
+            prev_circ >= 1.0
+            and self._arterial_glucose_mg_dl == self._last_central_glucose_mg_dl
+            and math.isfinite(live_g)
+        ):
+            self._arterial_glucose_mg_dl = live_g if live_g > 0.0 else 0.0
+        else:
+            self._arterial_glucose_mg_dl = max(
+                0.0,
+                commit_arterial_step(
+                    self._arterial_glucose_mg_dl, self._last_central_glucose_mg_dl, live_g, prev_circ,
+                ),
+            )
+        self._last_central_glucose_mg_dl = live_g
+        if exo_insulin_cp is not None and math.isfinite(exo_insulin_cp):
+            exo_ins = clamp(float(exo_insulin_cp), 0.0, 1e6)
+            live_ins = self._endo_insulin_c1 + exo_ins
+            if (
+                prev_circ >= 1.0
+                and self._arterial_insulin_mu_l == self._last_central_insulin_mu_l
+                and math.isfinite(live_ins)
+            ):
+                self._arterial_insulin_mu_l = live_ins if live_ins > 0.0 else 0.0
+            else:
+                self._arterial_insulin_mu_l = max(
+                    0.0,
+                    commit_arterial_step(
+                        self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, live_ins, prev_circ,
+                    ),
+                )
+            self._last_central_insulin_mu_l = live_ins
+        self._circulation = circ
+        return active_fluids, ecf_l, glucose_mmol, live_g
 
     def sync_circulation(
         self,
@@ -469,34 +624,7 @@ class GlucoseModel:
         exo_insulin_cp: float | None = None,
     ) -> None:
         """Commit unstepped central glucose and insulin changes under the prior circulation before updating."""
-        circ = clamp01(circulation)
-        if fluids is not None:
-            self._fluids = fluids
-        active_fluids = fluids if fluids is not None else self._fluids
-        ecf_l = max(1.0, active_fluids.ecf_l if active_fluids is not None else self._standalone_ecf_l)
-        glucose_mmol = max(
-            0.0,
-            active_fluids.glucose_mmol if active_fluids is not None else self._standalone_glucose_mmol,
-        )
-        live_g = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
-        self._arterial_glucose_mg_dl = max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_glucose_mg_dl, self._last_central_glucose_mg_dl, live_g, self._circulation,
-            ),
-        )
-        self._last_central_glucose_mg_dl = live_g
-        if exo_insulin_cp is not None and math.isfinite(exo_insulin_cp):
-            exo_ins = clamp(float(exo_insulin_cp), 0.0, 1e6)
-            live_ins = self._endo_insulin_c1 + exo_ins
-            self._arterial_insulin_mu_l = max(
-                0.0,
-                commit_arterial_step(
-                    self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, live_ins, self._circulation,
-                ),
-            )
-            self._last_central_insulin_mu_l = live_ins
-        self._circulation = circ
+        self._sync_circulation_and_pool(circulation, fluids, exo_insulin_cp=exo_insulin_cp)
 
     def step(
         self,
@@ -525,41 +653,53 @@ class GlucoseModel:
         circ = clamp01(circulation)
         exo_ins = clamp(float(exo_insulin_cp), 0.0, 1e6) if math.isfinite(exo_insulin_cp) else 0.0
         prev_circ = self._circulation
-        self.sync_circulation(circ, fluids)
+        active_fluids, ecf_l, glucose_mmol, g_before = self._sync_circulation_and_pool(circ, fluids)
         total_ins_pre = self._endo_insulin_c1 + exo_ins
         if dt == 0.0 or prev_circ != circ:
-            self._arterial_insulin_mu_l = max(
-                0.0,
-                commit_arterial_step(
-                    self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, total_ins_pre, prev_circ,
-                ),
-            )
+            if (
+                prev_circ >= 1.0
+                and self._arterial_insulin_mu_l == self._last_central_insulin_mu_l
+                and math.isfinite(total_ins_pre)
+            ):
+                self._arterial_insulin_mu_l = total_ins_pre if total_ins_pre > 0.0 else 0.0
+            else:
+                self._arterial_insulin_mu_l = max(
+                    0.0,
+                    commit_arterial_step(
+                        self._arterial_insulin_mu_l, self._last_central_insulin_mu_l, total_ins_pre, prev_circ,
+                    ),
+                )
             self._last_central_insulin_mu_l = total_ins_pre
         ins_before = self._last_central_insulin_mu_l
-        active_fluids = fluids if fluids is not None else self._fluids
-        ecf_l = max(1.0, active_fluids.ecf_l if active_fluids is not None else self._standalone_ecf_l)
-        glucose_mmol = max(
-            0.0,
-            active_fluids.glucose_mmol if active_fluids is not None else self._standalone_glucose_mmol,
-        )
-        g_before = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
         g_now = g_before
 
         if dt == 0.0:
             self.state.insulin_mu_l = self._arterial_insulin_mu_l
-            self.state.arterial_glucose_mg_dl = self.arterial_glucose_mg_dl
+            self.state.arterial_glucose_mg_dl = self._arterial_glucose_mg_dl
             return self.state
 
         # Substep large dt (> 2 s) so fast bolus/glucose excursions stay step-size invariant.
         substeps = max(1, math.ceil(dt / 2.0)) if dt > 2.0 else 1
         h = dt / substeps
         h_min = h / 60.0
-        clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
+        if math.isfinite(temp_c + beta2_dose_ratio + exo_epinephrine_ng_ml + mac_sevo + co_ratio + renal_perfusion):
+            clamped_t = clamp(temp_c, 18.0, 42.0)
+            beta2_dr = clamp(float(beta2_dose_ratio), 1.0, 1e6)
+            exo_epi = clamp(float(exo_epinephrine_ng_ml), 0.0, 1e6)
+            mac_sevo_safe = clamp(mac_sevo, 0.0, 20.0)
+            co_ratio_safe = clamp(co_ratio, 0.1, 10.0)
+            renal_perf_safe = clamp(renal_perfusion, 0.0, 2.0)
+        else:
+            clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
+            beta2_dr = clamp(float(beta2_dose_ratio), 1.0, 1e6) if math.isfinite(beta2_dose_ratio) else 1.0
+            exo_epi = clamp(float(exo_epinephrine_ng_ml), 0.0, 1e6) if math.isfinite(exo_epinephrine_ng_ml) else 0.0
+            mac_sevo_safe = clamp(mac_sevo, 0.0, 20.0) if math.isfinite(mac_sevo) else 0.0
+            co_ratio_safe = clamp(co_ratio, 0.1, 10.0) if math.isfinite(co_ratio) else 1.0
+            renal_perf_safe = clamp(renal_perfusion, 0.0, 2.0) if math.isfinite(renal_perfusion) else 1.0
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
-        beta2_dr = clamp(float(beta2_dose_ratio), 1.0, 1e6) if math.isfinite(beta2_dose_ratio) else 1.0
-        exo_epi = clamp(float(exo_epinephrine_ng_ml), 0.0, 1e6) if math.isfinite(exo_epinephrine_ng_ml) else 0.0
         sepsis = clamp01(sepsis_severity)
         viability = clamp01(brainstem_viability)
+        oxy_supply = clamp01(oxygen_supply)
         shock = clamp01(shock_stress) * viability
         non_septic_shock = shock * (1.0 - 0.75 * sepsis)
         cpb_frac = (
@@ -567,12 +707,11 @@ class GlucoseModel:
             if cpb_flow_fraction is not None
             else (1.0 if cpb_active else 0.0)
         )
-        stress_target = clamp01(max(clamp01(surgical_stimulation) * viability, cpb_frac))
+        stress_target = max(clamp01(surgical_stimulation) * viability, cpb_frac)
         cpb_stress_boost = 0.95 * cpb_frac
 
         # Volatile suppression of glucose-stimulated insulin secretion (Tanaka 2005:
         # -77% across 0.5-1.5 MAC sevoflurane, concentration-independent above 0.5 MAC).
-        mac_sevo_safe = clamp(mac_sevo, 0.0, 20.0) if math.isfinite(mac_sevo) else 0.0
         sevo_beta_supp = (
             0.78 * hill_function(mac_sevo_safe, 0.20, 2.5)
             if mac_sevo_safe > 0.0
@@ -587,9 +726,7 @@ class GlucoseModel:
         )
 
         # Endogenous insulin clearance scales with organ function, perfusion, and temperature.
-        co_ratio_safe = clamp(co_ratio, 0.1, 10.0) if math.isfinite(co_ratio) else 1.0
-        renal_perf_safe = clamp(renal_perfusion, 0.0, 2.0) if math.isfinite(renal_perfusion) else 1.0
-        co_flow = co_ratio_safe ** 0.5
+        co_flow = math.sqrt(co_ratio_safe)
         pancreatic_flow = min(1.0, co_flow)
         cl_flow = self._nonrenal_share * co_flow * temp_q10 + self._renal_share * renal_perf_safe
         mcr_now = self._insulin_mcr_base_l_min * cl_flow * circ
@@ -611,6 +748,11 @@ class GlucoseModel:
         rd_rate = 0.0
         uge_mg_min = 0.0
         epi_met = 0.0
+        shock_stim_keep = 1.0 - 0.80 * shock
+        non_septic_keep = 1.0 - 0.58 * non_septic_shock
+        sepsis_sec = 1.0 + 0.8 * sepsis
+        cpb_oxy_scale = cpb_stress_boost * temp_q10 * (0.25 + 0.75 * oxy_supply)
+        min_mmol = (_MIN_GLUCOSE_MG_DL / MG_DL_PER_MMOL_L) * ecf_l
 
         for _ in range(substeps):
             g_now = max(_MIN_GLUCOSE_MG_DL, (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L)
@@ -646,23 +788,19 @@ class GlucoseModel:
                 self._epi_glycogen_adapt += (epi_met - self._epi_glycogen_adapt) * -math.expm1(-h_min * circ / 38.0)
             epi_transient = max(0.0, epi_met - 0.55 * self._epi_glycogen_adapt) + 0.25 * self._hypo_epi_ng_ml / beta2_dr
 
+            epi_supp_hill = hill_function(total_epi - 0.35, 0.30, 1.5) if total_epi > 0.35 else 0.0
+
             # Calibrated progressive endogenous beta-cell shutoff below ~82 mg/dL.
             if g_now < 82.0:
                 hypo_shutoff = clamp01((g_now - 52.0) / 30.0)
                 stim_factor = 0.0
             else:
                 hypo_shutoff = 1.0
-                g_above = max(0.0, g_now - self._g_setpoint_mg_dl)
+                g_above = g_now - self._g_setpoint_mg_dl
                 raw_stim = self._beta_stim_max * hill_function(g_above, 85.0, 2.0) if g_above > 0.0 else 0.0
                 # Epinephrine blunts stimulated insulin secretion (~72-81% in Porte 1966;
                 # Clutter 1980 threshold >0.40 ng/mL); non-septic shock applies parallel stress suppression.
-                epi_beta_supp = (
-                    0.80 * hill_function(max(0.0, total_epi - 0.35), 0.30, 1.5)
-                    if total_epi > 0.35
-                    else 0.0
-                )
-                shock_stim_supp = 0.80 * shock
-                stim_factor = raw_stim * (1.0 - sevo_beta_supp) * (1.0 - epi_beta_supp) * (1.0 - shock_stim_supp)
+                stim_factor = raw_stim * (1.0 - sevo_beta_supp) * (1.0 - 0.80 * epi_supp_hill) * shock_stim_keep
 
             # In sepsis, compensatory basal hyperinsulinemia tracks insulin resistance (Revelly 2005).
             # In Porte 1966, 6 mcg/min epinephrine held insulin near basal levels despite hyperglycemia;
@@ -670,13 +808,7 @@ class GlucoseModel:
             # keeps reduced clearance from causing paradoxical hyperinsulinemic hypoglycemia.
             # Multiply by temp_q10 * hypo_beta_scale so hypothermic beta-cell suppression drops
             # plasma insulin ~50% despite reduced clearance, rebounding on rewarming (Lehot 1992).
-            epi_basal_supp = (
-                0.35 * hill_function(max(0.0, total_epi - 0.35), 0.30, 1.5)
-                if total_epi > 0.35
-                else 0.0
-            )
-            basal_supp = max(0.25, (1.0 - epi_basal_supp) * (1.0 - 0.58 * non_septic_shock))
-            sepsis_sec = 1.0 + 0.8 * sepsis
+            basal_supp = max(0.25, (1.0 - 0.35 * epi_supp_hill) * non_septic_keep)
             secretion_mu_min = (
                 self._basal_secretion_mu_min
                 * (hypo_shutoff * sepsis_sec * basal_supp + stim_factor)
@@ -686,7 +818,8 @@ class GlucoseModel:
                 * circ
             )
             if circ > 0.0 and mcr_now > 1e-9:
-                k_ins = mcr_now / self._insulin_v1_l
+                eff_v1 = max(1e-3, self._insulin_v1_l * self._endo_insulin_v_ratio)
+                k_ins = mcr_now / eff_v1
                 target_endo = secretion_mu_min / mcr_now
                 self._endo_insulin_c1 += (target_endo - self._endo_insulin_c1) * -math.expm1(-k_ins * h_min)
 
@@ -704,10 +837,10 @@ class GlucoseModel:
                 epi_transient=epi_transient,
                 sepsis_severity=sepsis,
                 surg_stress=self._surg_stress,
-                oxygen_supply=oxygen_supply,
+                oxygen_supply=oxy_supply,
                 temp_q10=temp_q10,
                 shock_stress=non_septic_shock,
-            ) + cpb_stress_boost * self._surg_stress * temp_q10 * (0.25 + 0.75 * clamp01(oxygen_supply))
+            ) + cpb_oxy_scale * self._surg_stress
             rd_rate = self._compute_rd_mg_kg_min(
                 g_now,
                 self._remote_insulin,
@@ -720,10 +853,8 @@ class GlucoseModel:
 
             # Hepatic/peripheral circulatory glucose exchange scales to zero during circulatory arrest;
             # uge_mg_min is already scaled by circ above so it is not attenuated twice.
-            flux_scale = circ
-            net_mg_min = (egp_rate - rd_rate) * self.lean_mass_kg * flux_scale - uge_mg_min
+            net_mg_min = (egp_rate - rd_rate) * self.lean_mass_kg * circ - uge_mg_min
             delta_mmol = (net_mg_min / MG_PER_MMOL) * h_min
-            min_mmol = (_MIN_GLUCOSE_MG_DL / MG_DL_PER_MMOL_L) * ecf_l
             glucose_mmol = max(min_mmol, glucose_mmol + delta_mmol)
 
         if active_fluids is not None:
@@ -733,15 +864,21 @@ class GlucoseModel:
 
         g_final = (glucose_mmol / ecf_l) * MG_DL_PER_MMOL_L
         total_ins_final = self._endo_insulin_c1 + exo_ins
-        self._arterial_glucose_mg_dl = max(
-            0.0,
-            advance_arterial_lag(self._arterial_glucose_mg_dl, g_before, g_final, dt, circ, 20.0),
-        )
+        if circ >= 1.0 and self._arterial_glucose_mg_dl == g_before and math.isfinite(g_final):
+            self._arterial_glucose_mg_dl = g_final if g_final > 0.0 else 0.0
+        else:
+            self._arterial_glucose_mg_dl = max(
+                0.0,
+                advance_arterial_lag(self._arterial_glucose_mg_dl, g_before, g_final, dt, circ, 20.0),
+            )
         self._last_central_glucose_mg_dl = g_final
-        self._arterial_insulin_mu_l = max(
-            0.0,
-            advance_arterial_lag(self._arterial_insulin_mu_l, ins_before, total_ins_final, dt, circ, 20.0),
-        )
+        if circ >= 1.0 and self._arterial_insulin_mu_l == ins_before and math.isfinite(total_ins_final):
+            self._arterial_insulin_mu_l = total_ins_final if total_ins_final > 0.0 else 0.0
+        else:
+            self._arterial_insulin_mu_l = max(
+                0.0,
+                advance_arterial_lag(self._arterial_insulin_mu_l, ins_before, total_ins_final, dt, circ, 20.0),
+            )
         self._last_central_insulin_mu_l = total_ins_final
 
         # Insulin-mediated transcellular potassium uptake (mmol/L equilibrium shift;
@@ -758,7 +895,7 @@ class GlucoseModel:
 
         st = self.state
         st.glucose_mg_dl = g_final
-        st.arterial_glucose_mg_dl = self.arterial_glucose_mg_dl
+        st.arterial_glucose_mg_dl = self._arterial_glucose_mg_dl
         st.endogenous_insulin_mu_l = self._endo_insulin_c1
         st.insulin_mu_l = self._arterial_insulin_mu_l
         st.hepatic_insulin_mu_l = self._hepatic_insulin

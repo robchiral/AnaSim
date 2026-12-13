@@ -80,13 +80,20 @@ def build(
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "anasim" / "web_assets", out)
+    data = package_zip()
+    name = f"anasim-{hashlib.sha256(data).hexdigest()[:12]}.zip"
+    (out / name).write_bytes(data)
     index = out / "index.html"
     document = index.read_text()
     preload_tags = (
+        '  <meta name="anasim-backend" content="pyodide">\n'
         '  <link rel="preload" href="build.json" as="fetch" crossorigin>\n'
+        f'  <link rel="preload" href="{name}" as="fetch" crossorigin>\n'
         '  <link rel="modulepreload" href="app.js">\n'
+        '  <link rel="modulepreload" href="transport.js">\n'
         '  <link rel="modulepreload" href="controls.js">\n'
         '  <link rel="modulepreload" href="monitor.js">\n'
+        '  <link rel="modulepreload" href="worker.js">\n'
         '  <script type="module" src="app.js"></script>'
     )
     document = document.replace('  <script type="module" src="app.js"></script>', preload_tags, 1)
@@ -109,10 +116,8 @@ def build(
     index.write_text(document)
     fingerprint_assets(out)
     shutil.copyfile(ROOT / "LICENSE", out / "LICENSE")
-    data = package_zip()
-    name = f"anasim-{hashlib.sha256(data).hexdigest()[:12]}.zip"
-    (out / name).write_bytes(data)
     version = re.search(r'^__version__ = "([^"]+)"$', (ROOT / "anasim" / "__init__.py").read_text(), re.M)
+    assert version is not None
     (out / "build.json").write_text(json.dumps({
         "version": version.group(1),
         "package": name,

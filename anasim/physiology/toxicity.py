@@ -103,6 +103,8 @@ def _solve_two_site_free_uM(
     lipid_kv: float = 0.0,
 ) -> float:
     """Solve exact two-site (AAG + HSA) + optional linear lipid sink mass balance for free LA (uM)."""
+    if not math.isfinite(c_tot_uM):
+        return math.inf if c_tot_uM > 0.0 else 0.0
     if c_tot_uM <= 0.0:
         return 0.0
     b2 = n2p2_uM * k2_per_uM
@@ -130,8 +132,13 @@ def la_free_fraction(drug: str, conc_ug_ml: float, ph: float = 7.4) -> float:
     if params is None:
         return 1.0
     mw, pka, n1p1, k1_ref, n2p2, k2_ref, _ = params
-    k1 = k1_ref * _hh_affinity_scale(ph, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
-    k2 = k2_ref * _hh_affinity_scale(ph, pka, _HSA_CATION_RATIO, 0.0)
+    ph_safe = float(ph) if math.isfinite(ph) else 7.4
+    k1 = k1_ref * _hh_affinity_scale(ph_safe, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
+    k2 = k2_ref * _hh_affinity_scale(ph_safe, pka, _HSA_CATION_RATIO, 0.0)
+    if not math.isfinite(conc_ug_ml):
+        if conc_ug_ml > 0.0:
+            return 1.0
+        return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
     c_uM = max(0.0, float(conc_ug_ml)) * 1000.0 / mw
     if c_uM <= 1e-9:
         return 1.0 / (1.0 + n1p1 * k1 + n2p2 * k2)
@@ -140,7 +147,7 @@ def la_free_fraction(drug: str, conc_ug_ml: float, ph: float = 7.4) -> float:
 
 def la_acidemia_free_multiplier(drug: str, conc_ug_ml: float, ph: float) -> float:
     """Acidemic free-fraction elevation fu(C, pH) / fu(C, 7.40) for pH < 7.40 (1.0 at pH >= 7.40)."""
-    if ph >= 7.40:
+    if not math.isfinite(ph) or ph >= 7.40:
         return 1.0
     fu_ref = la_free_fraction(drug, conc_ug_ml, 7.40)
     fu_now = la_free_fraction(drug, conc_ug_ml, ph)
@@ -156,7 +163,7 @@ def la_serum_lipid_ph_factor(drug: str, conc_ug_ml: float, ph: float) -> float:
     22.3% at pH 7.4 vs 23.4% at pH 6.9, P = 0.17) and showing only modest residual impairment
     at extreme concentrations where AAG is saturated.
     """
-    if ph >= 7.40 or drug == "lidocaine" or drug not in _LA_BINDING_PARAMS:
+    if not math.isfinite(ph) or ph >= 7.40 or drug == "lidocaine" or drug not in _LA_BINDING_PARAMS:
         return 1.0
     mw, pka, n1p1, k1_ref, n2p2, k2_ref, ref_ext = _LA_BINDING_PARAMS[drug]
     # Anchor 2% Intralipid partition capacity K_lip * V_lip at 10 mcg/mL, pH 7.40 (Ruan 2012 Table 2).
@@ -165,13 +172,20 @@ def la_serum_lipid_ph_factor(drug: str, conc_ug_ml: float, ph: float) -> float:
     bf_anchor = (c_anchor_uM - cf_anchor) / max(1e-12, cf_anchor)
     kv_74 = (ref_ext / (1.0 - ref_ext)) * (1.0 + bf_anchor)
 
+    kv_ph = kv_74 * _hh_affinity_scale(ph, pka, _LIPID_CATION_RATIO, 0.0)
+    if not math.isfinite(conc_ug_ml):
+        if conc_ug_ml > 0.0:
+            # At saturating concentrations protein binding is negligible; extraction approaches kv / (1 + kv).
+            ext_74 = kv_74 / (1.0 + kv_74)
+            ext_ph = kv_ph / (1.0 + kv_ph)
+            return clamp(ext_ph / max(1e-9, ext_74), 0.75, 1.05)
+        return 1.0
     c_uM = max(0.1, float(conc_ug_ml)) * 1000.0 / mw
     cf_74_lip = _solve_two_site_free_uM(c_uM, n1p1, k1_ref, n2p2, k2_ref, lipid_kv=kv_74)
     ext_74 = (cf_74_lip * kv_74) / c_uM
 
     k1_ph = k1_ref * _hh_affinity_scale(ph, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
     k2_ph = k2_ref * _hh_affinity_scale(ph, pka, _HSA_CATION_RATIO, 0.0)
-    kv_ph = kv_74 * _hh_affinity_scale(ph, pka, _LIPID_CATION_RATIO, 0.0)
     cf_ph_lip = _solve_two_site_free_uM(c_uM, n1p1, k1_ph, n2p2, k2_ph, lipid_kv=kv_ph)
     ext_ph = (cf_ph_lip * kv_ph) / c_uM
     return clamp(ext_ph / max(1e-9, ext_74), 0.75, 1.05)
@@ -313,8 +327,9 @@ class LocalAnestheticToxicity:
         vaso_ce: float = 0.0,
         flumazenil_ce: float = 0.0,
         circulation: float = 1.0,
+        brainstem_viability: float = 1.0,
     ) -> None:
-        if not math.isfinite(dt) or dt < 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         if math.isfinite(
             circulation
@@ -456,12 +471,14 @@ class LocalAnestheticToxicity:
             * (1.0 - hill_function(inhaled_mac, 0.75, 2.0))
         )
         cortical = clamp01(cortical_function)
+        brainstem = clamp01(brainstem_viability) if math.isfinite(brainstem_viability) else 1.0
         seizure_target = excitation * remaining_excitation * cortical
         sympathetic_target = (
             _response(neural, 4.2, 9.0)
             * (1.0 - _response(neural_raw, 9.5, 13.5))
             * remaining_excitation
             * cortical
+            * brainstem
         )
 
         # Substep fast coupled Na+-channel, pressor-harm, and CNS onset dynamics at <= 0.25 s.
@@ -480,10 +497,11 @@ class LocalAnestheticToxicity:
         for _ in range(substeps):
             if eff_h > 0.0 and hr != self._rate_hr:
                 self._rate_hr += (hr - self._rate_hr) * -math.expm1(-eff_h / 8.0)
-            bupi_ref_c = max(bupi_cv, self._bupi_channel_ce)
-            ropi_ref_c = max(ropi_cv, self._ropi_channel_ce)
-            acid_lipid_bupi = la_serum_lipid_ph_factor("bupivacaine", bupi_ref_c if bupi_ref_c > 0.0 else 10.0, ph)
-            acid_lipid_ropi = la_serum_lipid_ph_factor("ropivacaine", ropi_ref_c if ropi_ref_c > 0.0 else 10.0, ph)
+            if self.lipid_effect > 0.0 and has_long_acting:
+                bupi_ref_c = max(bupi_cv, self._bupi_channel_ce)
+                ropi_ref_c = max(ropi_cv, self._ropi_channel_ce)
+                acid_lipid_bupi = la_serum_lipid_ph_factor("bupivacaine", bupi_ref_c if bupi_ref_c > 0.0 else 10.0, ph)
+                acid_lipid_ropi = la_serum_lipid_ph_factor("ropivacaine", ropi_ref_c if ropi_ref_c > 0.0 else 10.0, ph)
 
             # Slow myocardial Na+-channel unbinding for bupivacaine ("fast-in, slow-out",
             # Clarkson and Hondeghem 1985) and intermediate kinetics for ropivacaine.
@@ -505,11 +523,10 @@ class LocalAnestheticToxicity:
                     self._ropi_channel_ce = 0.0
 
             rate_hr = self._rate_hr if self._rate_hr is not None else hr
-            bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if self._bupi_channel_ce > 0.0 else 1.0
-            ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if self._ropi_channel_ce > 0.0 else 1.0
-
             bupi_cv_base = max(bupi_cv, self._bupi_channel_ce)
             ropi_cv_base = max(ropi_cv, self._ropi_channel_ce)
+            bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if bupi_cv_base > 0.0 else 1.0
+            ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if ropi_cv_base > 0.0 else 1.0
             bupi_eff_cv = (
                 bupi_cv_base * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph) * preg_bupi
                 if bupi_cv_base > 0.0
@@ -700,7 +717,7 @@ class OpioidToxicityModel:
         # Keep adaptation at least equal to current fast-opioid exposure so stop_events()
         # never manufactures new wooden-chest rigidity on steady maintenance opioids.
         self._adapted_fast_opioid = max(self._adapted_fast_opioid, eff_fast)
-        self._prior_opioid_occ = max(self._prior_opioid_occ, curr_occ)
+        self._prior_opioid_occ = curr_occ
         self.central_rigidity = 0.0
         self.rigidity = 0.0
         self.glottic_obstruction = 0.0
@@ -727,19 +744,18 @@ class OpioidToxicityModel:
         cortical_function: float = 1.0,
         brainstem_viability: float = 1.0,
     ) -> None:
-        if not math.isfinite(dt) or dt < 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
-        circ = clamp01(circulation) if math.isfinite(circulation) else 0.0
-        cortical = clamp01(cortical_function) if math.isfinite(cortical_function) else 0.0
-        brainstem = clamp01(brainstem_viability) if math.isfinite(brainstem_viability) else 0.0
-        fent = max(0.0, min(fentanyl_ce, 1e6)) if math.isfinite(fentanyl_ce) else 0.0
-        remi = max(0.0, min(remi_ce, 1e6)) if math.isfinite(remi_ce) else 0.0
-        opioid_raw = max(0.0, min(opioid_ce_raw, 1e6)) if math.isfinite(opioid_ce_raw) else 0.0
-        nal = max(0.0, min(naloxone_ce, 1e6)) if math.isfinite(naloxone_ce) else 0.0
-        propofol_ce = max(0.0, propofol_ce) if math.isfinite(propofol_ce) else 0.0
-        midazolam_ce = max(0.0, midazolam_ce) if math.isfinite(midazolam_ce) else 0.0
-        mac_sevo = max(0.0, mac_sevo) if math.isfinite(mac_sevo) else 0.0
-        muscle_strength = muscle_strength if math.isfinite(muscle_strength) else 0.0
+        if math.isfinite(fentanyl_ce + remi_ce + opioid_ce_raw + naloxone_ce):
+            fent = 0.0 if fentanyl_ce <= 0.0 else (1e6 if fentanyl_ce > 1e6 else fentanyl_ce)
+            remi = 0.0 if remi_ce <= 0.0 else (1e6 if remi_ce > 1e6 else remi_ce)
+            opioid_raw = 0.0 if opioid_ce_raw <= 0.0 else (1e6 if opioid_ce_raw > 1e6 else opioid_ce_raw)
+            nal = 0.0 if naloxone_ce <= 0.0 else (1e6 if naloxone_ce > 1e6 else naloxone_ce)
+        else:
+            fent = max(0.0, min(fentanyl_ce, 1e6)) if math.isfinite(fentanyl_ce) else 0.0
+            remi = max(0.0, min(remi_ce, 1e6)) if math.isfinite(remi_ce) else 0.0
+            opioid_raw = max(0.0, min(opioid_ce_raw, 1e6)) if math.isfinite(opioid_ce_raw) else 0.0
+            nal = max(0.0, min(naloxone_ce, 1e6)) if math.isfinite(naloxone_ce) else 0.0
         nal_dr = 1.0 + nal / NALOXONE_KB_NG_ML if nal > 0.0 else 1.0
         eff_fast = (1.4 * fent + remi) / nal_dr
         eff_total = opioid_raw / nal_dr
@@ -756,41 +772,62 @@ class OpioidToxicityModel:
             self.withdrawal_surge = self.heart_rate_increase = self.svr_increase = 0.0
             return
 
+        if math.isfinite(
+            circulation + cortical_function + brainstem_viability
+            + propofol_ce + midazolam_ce + mac_sevo + muscle_strength
+        ):
+            circ = clamp01(circulation)
+            cortical = clamp01(cortical_function)
+            brainstem = clamp01(brainstem_viability)
+            propofol_ce = propofol_ce if propofol_ce > 0.0 else 0.0
+            midazolam_ce = midazolam_ce if midazolam_ce > 0.0 else 0.0
+            mac_sevo = mac_sevo if mac_sevo > 0.0 else 0.0
+        else:
+            circ = clamp01(circulation) if math.isfinite(circulation) else 0.0
+            cortical = clamp01(cortical_function) if math.isfinite(cortical_function) else 0.0
+            brainstem = clamp01(brainstem_viability) if math.isfinite(brainstem_viability) else 0.0
+            propofol_ce = max(0.0, propofol_ce) if math.isfinite(propofol_ce) else 0.0
+            midazolam_ce = max(0.0, midazolam_ce) if math.isfinite(midazolam_ce) else 0.0
+            mac_sevo = max(0.0, mac_sevo) if math.isfinite(mac_sevo) else 0.0
+            muscle_strength = muscle_strength if math.isfinite(muscle_strength) else 0.0
+
         # Slow adaptation prevents steady maintenance TIVA infusions from triggering
         # wooden-chest rigidity while preserving rapid-bolus onset (~45-90 s, Benthuysen 1986).
-        gaba_attenuation = (
-            1.0
-            - 0.35 * hill_function(max(0.0, propofol_ce), 3.0, 2.0)
-        ) * (
-            1.0
-            - 0.30 * hill_function(max(0.0, midazolam_ce), 80.0, 2.0)
-        ) * (
-            1.0
-            - 0.30 * hill_function(max(0.0, mac_sevo), 1.0, 2.0)
-        )
+        gaba_attenuation: float | None = None
         curr_occ = hill_function(eff_total, 1.5, 1.5) if eff_total > 0.0 else 0.0
         nal_gate = clamp01((nal - 0.15) / 0.25)
-        hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0) if math.isfinite(paco2) else 0.0
-        stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
+        if nal_gate > 0.0:
+            hypercapnia_stress = clamp01((paco2 - 46.0) / 18.0) if math.isfinite(paco2) else 0.0
+            stress_mult = 0.35 + 0.65 * max(clamp01(surgical_stress), hypercapnia_stress)
+        else:
+            stress_mult = 0.0
+        cns_intact = cortical * brainstem
 
         substeps = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
         h = dt / substeps
         eff_h = h * circ if h > 0.0 else 0.0
         for _ in range(substeps):
-            if eff_h > 0.0:
+            if eff_h > 0.0 and eff_fast != self._adapted_fast_opioid:
                 adapt_tau = 420.0 if eff_fast >= self._adapted_fast_opioid else 180.0
                 self._adapted_fast_opioid += (eff_fast - self._adapted_fast_opioid) * -math.expm1(-eff_h / adapt_tau)
             surge = max(0.0, eff_fast - 0.65 * self._adapted_fast_opioid)
-            if surge > 7.5 and cortical > 0.0:
-                target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cortical
+            if surge > 7.5 and cns_intact > 0.0:
+                if gaba_attenuation is None:
+                    gaba_attenuation = (
+                        (1.0 - 0.35 * hill_function(propofol_ce, 3.0, 2.0))
+                        * (1.0 - 0.30 * hill_function(midazolam_ce, 80.0, 2.0))
+                        * (1.0 - 0.30 * hill_function(mac_sevo, 1.0, 2.0))
+                    )
+                target_rigidity = _response(surge, 7.5, 16.0) * gaba_attenuation * cns_intact
             else:
                 target_rigidity = 0.0
-            rig_dt = max(eff_h, h * (1.0 - cortical)) if target_rigidity < self.central_rigidity else eff_h
-            if rig_dt > 0.0:
-                tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
-                self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-rig_dt / tau_rig)
-                if self.central_rigidity < 1e-4 and target_rigidity == 0.0:
-                    self.central_rigidity = 0.0
+            if target_rigidity != self.central_rigidity:
+                rig_dt = max(eff_h, h * (1.0 - cns_intact)) if target_rigidity < self.central_rigidity else eff_h
+                if rig_dt > 0.0:
+                    tau_rig = 20.0 if target_rigidity > self.central_rigidity else 15.0
+                    self.central_rigidity += (target_rigidity - self.central_rigidity) * -math.expm1(-rig_dt / tau_rig)
+                    if self.central_rigidity < 1e-4 and target_rigidity == 0.0:
+                        self.central_rigidity = 0.0
             if h > 0.0:
                 surge_target = 0.0
                 if nal_gate > 0.0 and self._prior_opioid_occ > curr_occ + 0.05:
@@ -804,7 +841,7 @@ class OpioidToxicityModel:
                         self.withdrawal_surge += (surge_target - self.withdrawal_surge) * -math.expm1(-wd_dt / 180.0)
                         if self.withdrawal_surge < 1e-4 and surge_target == 0.0:
                             self.withdrawal_surge = 0.0
-                if eff_h > 0.0:
+                if eff_h > 0.0 and curr_occ != self._prior_opioid_occ:
                     occ_tau = 30.0 if curr_occ >= self._prior_opioid_occ else 120.0
                     self._prior_opioid_occ += (curr_occ - self._prior_opioid_occ) * -math.expm1(-eff_h / occ_tau)
 

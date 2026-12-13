@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from anasim.patient.domain import bounded_number, finite_number
 
-from .plasma_buffers import PlasmaBuffers, get_hermite_table
+from .plasma_buffers import PlasmaBuffers, buffer_bases, get_hermite_table
 
 _MMHG_PER_KPA = 7.5006168270417
 MOLAR_GAS_VOLUME_STPD_L_MMOL = 0.022414
@@ -29,9 +29,30 @@ _DEOXY_CARBAMINO_RATIO = 10.0**(6.1 - 4.80)
 _RBC_PH_GRADIENT = 0.77 * _LN_10  # d(rbc pH)/d(plasma pH) times ln 10 (Rees Eq. 24r).
 _HERMITE_TABLE = get_hermite_table()
 _EXP = math.exp
+# Precomputed fixed-pH 9.90 (non-bicarbonate ceiling) and pH 9.95 (oxygenator domain) factors.
+_ALB_990, _PI_990 = buffer_bases(9.90)
+_PLASMA_RATIO_990 = _EXP(_LN_10 * (9.90 - 6.1))
+_WEAK_FRAC_990 = 1.0 / (1.0 + _PLASMA_BUFFER_RATIO / _PLASMA_RATIO_990)
+_BICARB_PLASMA_990_1E6 = _PLASMA_CO2_SOLUBILITY * 1e-6 * _PLASMA_RATIO_990
+_RBC_PH_990_SAT0 = 7.19 + 0.77 * (9.90 - 7.4) + 0.031
+_RBC_RATIO_990_SAT0 = _EXP(_LN_10 * (_RBC_PH_990_SAT0 - 6.1))
+_BICARB_RBC_990_1E6 = _RBC_CO2_SOLUBILITY * 1e-6 * _RBC_RATIO_990_SAT0
+_DEOXY_P_990 = _DEOXY_AMINO_RATIO / _RBC_RATIO_990_SAT0
+_DEOXY_CARB_990 = (_RBC_CO2_SOLUBILITY * 1e-6 * 0.001 * _RBC_RATIO_990_SAT0) * _DEOXY_CARBAMINO_RATIO
+_HB_BASE_PER_MMOL_990_1E6 = (
+    4.27 / (1.0 + _DEOXY_P_990)
+    + (1.0 + 2.0 * _DEOXY_CARB_990) / (1.0 + _DEOXY_P_990 + _DEOXY_CARB_990)
+)
+_ALB_995, _PI_995 = buffer_bases(9.95)
+_PLASMA_RATIO_995 = _EXP(_LN_10 * (9.95 - 6.1))
+_WEAK_FRAC_995 = 1.0 / (1.0 + _PLASMA_BUFFER_RATIO / _PLASMA_RATIO_995)
+_PLASMA_BICARB_COEFF_995 = _PLASMA_CO2_SOLUBILITY * _PLASMA_RATIO_995
+_RBC_PH_995_BASE = 7.19 + 0.77 * (9.95 - 7.4)
 
 
 def plasma_bicarbonate(ph: float, pco2: float) -> float:
+    if not (math.isfinite(ph) and math.isfinite(pco2)) or pco2 < 0.0:
+        raise ValueError("ph and pco2 must be finite with non-negative pco2")
     return _PLASMA_CO2_SOLUBILITY * pco2 * 10.0**(ph - 6.1)
 
 
@@ -42,6 +63,9 @@ def plasma_ph(bicarbonate: float, pco2: float) -> float:
 
 
 def standard_base_excess(ph: float, bicarbonate: float) -> float:
+    if not math.isfinite(ph + bicarbonate):
+        if not (math.isfinite(ph) and math.isfinite(bicarbonate)):
+            raise ValueError("ph and bicarbonate must be finite")
     return 0.93 * (bicarbonate - 24.4 + 14.83 * (ph - 7.4))
 
 
@@ -127,18 +151,34 @@ def step_fraction(ph: float, ph_change: float, pco2: float, pressure_change: flo
 def extracellular_contents(ph: float, pco2: float,
                            buffers: PlasmaBuffers | None = None) -> tuple[float, float, float, float]:
     """CO2, buffer base, and base derivatives with respect to pH and PCO2."""
-    if not (math.isfinite(ph) and math.isfinite(pco2) and pco2 > 0.0):
-        raise ValueError("ph must be finite and pco2 must be positive and finite")
+    if not (pco2 > 0.0 and math.isfinite(ph + pco2)):
+        if not (math.isfinite(ph) and math.isfinite(pco2) and pco2 > 0.0):
+            raise ValueError("ph must be finite and pco2 must be positive and finite")
     dissolved = _PLASMA_CO2_SOLUBILITY * pco2
-    bicarbonate = dissolved * 10.0**(ph - 6.1)
+    plasma_ratio = _EXP(_LN_10 * (ph - 6.1))
+    bicarbonate = dissolved * plasma_ratio
     if buffers is None:
-        ratio = 10.0**(6.96 - ph)
-        weak_base = 23.5 / (1.0 + ratio)
-        weak_ph = _LN_10 * weak_base * ratio / (1.0 + ratio)
+        ratio = _PLASMA_BUFFER_RATIO / plasma_ratio
+        inv_weak = 1.0 / (1.0 + ratio)
+        weak_base = 23.5 * inv_weak
+        weak_ph = _LN_10 * weak_base * ratio * inv_weak
     else:
         weak_base, weak_ph = buffers.contents(ph)
     base_ph = _LN_10 * bicarbonate + weak_ph
     return dissolved + bicarbonate, bicarbonate + weak_base, base_ph, bicarbonate / pco2
+
+
+def extracellular_nonbicarbonate_ceiling(buffers: PlasmaBuffers | None = None) -> float:
+    """Exact extracellular buffer base at the fixed (pH 9.90, PCO2 1e-6) ceiling."""
+    if buffers is None:
+        weak_base = 23.5 * _WEAK_FRAC_990
+    else:
+        weak_base = (
+            buffers.albumin_g_l * _ALB_990
+            + buffers.phosphate_mmol_l * _PI_990
+            + buffers.cellular_mmol_l * _WEAK_FRAC_990
+        )
+    return _BICARB_PLASMA_990_1E6 + weak_base
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,8 +281,21 @@ class BloodChemistry:
 
         Contacted extracellular fluid shares the aliquot's pH and PCO2 at equilibrium.
         """
+        if not (
+            math.isfinite(co2)
+            and math.isfinite(base)
+            and math.isfinite(saturation)
+            and math.isfinite(pco2)
+            and math.isfinite(ph)
+            and math.isfinite(extracellular_ratio)
+        ):
+            raise ValueError("solve_contents inputs must be finite")
+        if pco2 <= 0.0 or extracellular_ratio < 0.0:
+            raise ValueError("pco2 must be positive and extracellular_ratio non-negative")
+        sat = max(0.0, min(1.0, saturation))
+        ph = max(_PH_RANGE[0], min(_PH_RANGE[1], ph))
         for _ in range(24):
-            iterate = self.iterate_contents(co2, base, saturation, pco2, ph, extracellular_ratio)
+            iterate = self.iterate_contents(co2, base, sat, pco2, ph, extracellular_ratio)
             if iterate.converged:
                 return FluidEquilibrium(iterate.blood, iterate.pco2)
             ph, pco2 = iterate.ph, iterate.pco2
@@ -408,3 +461,61 @@ class BloodChemistry:
             ph, rbc_ph, bicarbonate_plasma, bicarbonate_rbc, plasma_base, rbc_base,
             buffer_base, total_co2, base_ph, base_co2, content_ph, content_co2,
         )
+
+    def nonbicarbonate_ceiling(self) -> float:
+        """Exact whole-blood buffer base at the fixed (pH 9.90, PCO2 1e-6, sat 0.0) ceiling."""
+        if self._pb_fast:
+            weak_base = self._pb_alb * _ALB_990 + self._pb_phos * _PI_990
+        elif self.plasma_buffers is not None:
+            pb = self.plasma_buffers
+            weak_base = (
+                pb.albumin_g_l * _ALB_990
+                + pb.phosphate_mmol_l * _PI_990
+                + pb.cellular_mmol_l * _WEAK_FRAC_990
+            )
+        else:
+            weak_base = self.plasma_buffer_mmol_l * _WEAK_FRAC_990
+        return (
+            self._plasma * (_BICARB_PLASMA_990_1E6 + weak_base)
+            + self.hematocrit * _BICARB_RBC_990_1E6
+            + self.hemoglobin_mmol_l * _HB_BASE_PER_MMOL_990_1E6
+        )
+
+    def buffer_base_at_ph995(self, pco2: float, saturation: float) -> float:
+        """Whole-blood buffer base at pH 9.95 for oxygenator domain checks."""
+        if self._pb_fast:
+            weak_base = self._pb_alb * _ALB_995 + self._pb_phos * _PI_995
+        elif self.plasma_buffers is not None:
+            pb = self.plasma_buffers
+            weak_base = (
+                pb.albumin_g_l * _ALB_995
+                + pb.phosphate_mmol_l * _PI_995
+                + pb.cellular_mmol_l * _WEAK_FRAC_995
+            )
+        else:
+            weak_base = self.plasma_buffer_mmol_l * _WEAK_FRAC_995
+        plasma_base = _PLASMA_BICARB_COEFF_995 * pco2 + weak_base
+        rbc_ph = _RBC_PH_995_BASE + 0.031 * (1.0 - saturation)
+        rbc_ratio = _EXP(_LN_10 * (rbc_ph - 6.1))
+        co2_rbc = _RBC_CO2_SOLUBILITY * pco2
+        bicarbonate_rbc = co2_rbc * rbc_ratio
+        dissolved_rbc = co2_rbc * 0.001 * rbc_ratio
+        inv_rbc_ratio = 1.0 / rbc_ratio
+        hb_rbc = self._hb_rbc
+        oxy_hb = hb_rbc * saturation
+        oxy_proton = _OXY_AMINO_RATIO * inv_rbc_ratio
+        oxy_carbamino = dissolved_rbc * _OXY_CARBAMINO_RATIO
+        oxy_amino = oxy_hb / (1.0 + oxy_proton + oxy_carbamino)
+        oxy_side = oxy_hb / (1.0 + oxy_proton)
+        deoxy_hb = hb_rbc * (1.0 - saturation)
+        deoxy_proton = _DEOXY_AMINO_RATIO * inv_rbc_ratio
+        deoxy_carbamino = dissolved_rbc * _DEOXY_CARBAMINO_RATIO
+        deoxy_amino = deoxy_hb / (1.0 + deoxy_proton + deoxy_carbamino)
+        deoxy_side = deoxy_hb / (1.0 + deoxy_proton)
+        rbc_base = (
+            bicarbonate_rbc
+            + 4.27 * (oxy_side + deoxy_side)
+            + (oxy_amino + deoxy_amino)
+            + 2.0 * (oxy_amino * oxy_carbamino + deoxy_amino * deoxy_carbamino)
+        )
+        return self._plasma * plasma_base + self.hematocrit * rbc_base

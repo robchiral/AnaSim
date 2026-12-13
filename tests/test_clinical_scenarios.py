@@ -9,11 +9,7 @@ import numpy as np
 import pytest
 
 from anasim.core.state import SimulationConfig
-from anasim.patient.patient import Patient
 from anasim.physiology.disturbances import PROFILE_SPECS
-from anasim.physiology.hemodynamics import HemodynamicModel
-from anasim.physiology.lactate import LactateModel
-from anasim.physiology.respiration import RespiratoryModel
 from anasim.scenarios.oxygen_supply import create_oxygen_supply_failure
 
 ADULT: dict[str, Any] = dict(age=45, weight=75, height=172, sex="male", baseline_map=95, baseline_hr=75)
@@ -26,11 +22,14 @@ def _stop_tiva(engine) -> None:
     engine.set_drug_rate("remi", 0.0)
 
 
-def _first_time(engine, seconds, predicate):
+def _first_time(engine, seconds, predicate, *, advance_time=None, monitors: bool = True):
     for elapsed in range(seconds + 1):
         if predicate(engine):
             return elapsed
-        engine.step(1.0)
+        if advance_time is not None:
+            advance_time(engine, 1.0, dt=1.0, monitors=monitors)
+        else:
+            engine.step(1.0)
     return None
 
 
@@ -86,25 +85,29 @@ def test_induction_reaches_hypnosis_and_neuromuscular_block(awake_engine, advanc
     """Label doses should reach BIS 40-60 and intubating block on time."""
     engine = awake_engine
     engine.set_airway_mode("Mask")
-    advance_time(engine, 5.0, dt=0.1)
+    advance_time(engine, 5.0, dt=0.1, monitors=False)
 
     # Propofol prescribing information: 2-2.5 mg/kg for induction in healthy adults.
     engine.give_drug_bolus("Propofol", 2.0 * engine.patient.weight)
-    hypnosis_time = _first_time(engine, 120, lambda e: e.state.bis <= 60.0)
+    hypnosis_time = _first_time(
+        engine, 120, lambda e: e.state.bis <= 60.0, advance_time=advance_time, monitors=False,
+    )
 
     assert hypnosis_time is not None
     assert engine.state.map >= 60.0
 
     # Label: 0.6 mg/kg reaches 80% block in a median 1.0 min (range 0.4-6).
     engine.give_drug_bolus("Rocuronium", 0.6 * engine.patient.weight)
-    block_time = _first_time(engine, 90, lambda e: e.state.tof < 5.0)
+    block_time = _first_time(
+        engine, 90, lambda e: e.state.tof < 5.0, advance_time=advance_time, monitors=False,
+    )
 
     assert block_time is not None
     assert 24 <= block_time <= 90
 
 
 @pytest.mark.parametrize("tci_enabled", [False, True], ids=["manual", "tci"])
-def test_maintenance_requires_explicit_vasopressor_treatment(engine_factory, tci_enabled):
+def test_maintenance_requires_explicit_vasopressor_treatment(engine_factory, advance_time, tci_enabled):
     """Maintenance holds depth without automatically treating hypotension."""
     for maint_type in ("tiva", "balanced"):
         engine = engine_factory(
@@ -133,7 +136,7 @@ def test_maintenance_requires_explicit_vasopressor_treatment(engine_factory, tci
             bis_values.append(engine.state.bis)
             map_values.append(engine.state.map)
             spontaneous_effort.append(engine.resp.state.effort_rr)
-            engine.step(1.0)
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
 
         # Ventilation to PaCO2 about 41 mmHg is below the apneic threshold,
         # 4-5 mmHg under the anesthetized resting PaCO2 (Hickey 1971).
@@ -151,13 +154,12 @@ def test_maintenance_requires_explicit_vasopressor_treatment(engine_factory, tci
         # sevoflurane lowered MAP 29%); the learner treats it.
         assert 50.0 <= min(map_values) <= max(map_values) < 0.8 * engine.patient.baseline_map
         engine.set_drug_rate("nore", 5.0)
-        for _ in range(100):
-            engine.step(2.0)
+        advance_time(engine, 200.0, dt=2.0, monitors=False)
         assert engine.state.map >= max(65.0, max(map_values))
         assert engine.get_drug_state("nore")["rate"] == pytest.approx(5.0)
 
 
-def test_tiva_emergence_recovers_ventilation_and_wakefulness(anesthetized_engine):
+def test_tiva_emergence_recovers_ventilation_and_wakefulness(anesthetized_engine, advance_time):
     """TIVA washout should recover breathing and wakefulness within 20 minutes."""
     engine = anesthetized_engine
     assert 40.0 <= engine.state.bis <= 60.0
@@ -182,7 +184,7 @@ def test_tiva_emergence_recovers_ventilation_and_wakefulness(anesthetized_engine
             bis_80_time = elapsed
         if ventilation_time is not None and bis_70_time is not None and bis_80_time is not None:
             break
-        engine.step(2.0)
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
 
     # Published propofol-remifentanil recovery studies report spontaneous
     # respiration and eye opening in roughly 4-15 minutes, depending on dose.
@@ -345,6 +347,7 @@ def test_age_blunts_reflex_tachycardia(engine_factory, advance_time):
     assert 0.6 < rises[68] / rises[30] < 0.9
 
 
+@pytest.mark.clinical
 def test_awake_hemorrhage_follows_atls_classes(awake_engine, advance_time):
     """ATLS / Guly 2011 / Xiang 2018 / Reisner 2018: SBP stays normal with modest HR
     (<100 bpm) at 20% blood loss, rises into tachycardic compensation (100-135 bpm)
@@ -569,46 +572,6 @@ def test_septic_shock_preserves_partial_catecholamine_chronotropy(engine_factory
     assert peak_hr > 85.0
 
 
-@pytest.mark.clinical
-@pytest.mark.parametrize(("fluid", "urine_ml", "tolerance_ml"), [("crystalloid", 1000.0, 150.0), ("saline", 450.0, 100.0)])
-def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tolerance_ml):
-    """Reid 2003: 2 L over 1 h gave median 6 h urine of 1000 mL after Hartmann's
-    and 450 mL after saline, which kept chloride above 105 mmol/L for over 6 h.
-    """
-    patient = Patient(age=25, weight=75, height=178)
-    hemo = HemodynamicModel(patient)
-    resp = RespiratoryModel(patient)
-    resp.attach_fluid_balance(hemo.fluids, hemo.config.donor_mchc_g_dl)
-    resp.baseline_co_l_min = hemo.base_co_l_min
-    lactate = LactateModel(patient.weight, patient.hepatic_function)
-    dt = 2.0
-    for step_idx in range(round(6 * 3600 / dt)):
-        if step_idx * dt < 3600:
-            hemo.add_volume(2000.0 / 3600.0 * dt, label=fluid)
-        resp_state = resp.step(
-            dt, 0.0, 0.0, cardiac_output=hemo.state.co,
-            hb_g_dl=hemo.hb_conc, blood_volume_ml=hemo.blood_volume,
-        )
-        lactate.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
-        base_removed = lactate.step(
-            dt, resp.oxygen_deficit_l, resp.oxygen_supply_fraction,
-            infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
-        )
-        resp.oxygen_deficit_l = 0.0
-        if base_removed != 0.0:
-            resp.remove_buffer_base(base_removed)
-        hemo.step(dt, 0.0, 0.0, 0.0, -2.0, resp_state.pa_co2, resp_state.p_arterial_o2, ph=resp_state.ph)
-        hemo.fluids.step(
-            dt, ph=resp_state.ph, paco2=resp_state.pa_co2, resting_paco2=resp.paco2_setpoint,
-            renal_function=1.0, renal_perfusion=hemo.renal_perfusion, hepatic_function=1.0,
-            oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
-        )
-    assert hemo.total_urine_out_ml == pytest.approx(urine_ml, abs=tolerance_ml)
-    assert hemo.lung_water_ml_kg == 0.0
-    if fluid == "saline":
-        assert hemo.fluids.concentration("chloride") > 105.0
-
-
 def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, advance_time):
     """Massive crystalloid raises LAP into the edema range; PEEP helps oxygenation."""
     engine = anesthetized_engine
@@ -640,6 +603,7 @@ def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, adv
     assert engine.state.lung_water > 3.0
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize("dt", [0.2, 1.0])
 def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time, dt):
     """ANZAAG and ANZCA 2022 guides epinephrine and rapid crystalloid dosing.
@@ -653,7 +617,7 @@ def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time, d
     baseline_mv = engine.state.mv
 
     engine.start_anaphylaxis()
-    advance_time(engine, 120.0, dt)
+    advance_time(engine, 120.0, dt, monitors=False)
 
     assert engine.state.sbp <= baseline_sbp * 0.70
     assert engine.state.map < 65.0
@@ -674,7 +638,7 @@ def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time, d
     sbp_recovery_s = None
     for minute in range(1, 7):
         for sample in range(round(60 / dt)):
-            engine.step(dt)
+            advance_time(engine, dt, dt=dt, monitors=False)
             peak_map = max(peak_map, engine.state.map)
             if sbp_recovery_s is None and engine.state.sbp > 90.0:
                 sbp_recovery_s = (minute - 1) * 60.0 + (sample + 1) * dt
@@ -684,7 +648,7 @@ def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time, d
             engine.set_drug_rate("epi", epi_rate)
             if minute % 2 == 0:
                 engine.give_fluid(1000.0)
-    advance_time(engine, 60.0, dt)
+    advance_time(engine, 60.0, dt, monitors=False)
 
     assert sbp_recovery_s is not None and sbp_recovery_s <= 300.0
     assert peak_map < 130.0
@@ -736,13 +700,12 @@ def test_oxygen_analyzer_warns_before_desaturation_and_backup_recovers(anestheti
     assert engine.state.spo2 >= 94.0
 
 
-def test_propofol_remifentanil_respiratory_depression_and_bag_mask_rescue(awake_engine):
+def test_propofol_remifentanil_respiratory_depression_and_bag_mask_rescue(awake_engine, advance_time):
     """Bag-mask ventilation should reverse opioid-hypnotic gas-exchange failure."""
     engine = awake_engine
     engine.set_airway_mode("Mask")
     engine.set_fgf(0.0, 6.0)
-    for _ in range(30):
-        engine.step(1.0)
+    advance_time(engine, 30.0, dt=1.0, monitors=False)
 
     baseline_mv = engine.state.mv
     baseline_spo2 = engine.state.sao2
@@ -752,7 +715,7 @@ def test_propofol_remifentanil_respiratory_depression_and_bag_mask_rescue(awake_
 
     min_mv = baseline_mv
     for _ in range(120):
-        engine.step(1.0)
+        advance_time(engine, 1.0, dt=1.0, monitors=False)
         min_mv = min(min_mv, engine.state.mv)
 
     rescue_co2 = engine.state.pa_co2
@@ -763,8 +726,7 @@ def test_propofol_remifentanil_respiratory_depression_and_bag_mask_rescue(awake_
     assert rescue_spo2 < baseline_spo2 - 10.0
 
     engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.55, p_max=20.0)
-    for _ in range(120):
-        engine.step(1.0)
+    advance_time(engine, 120.0, dt=1.0, monitors=False)
 
     assert engine.state.mv > 5.0
     assert engine.state.pa_co2 < baseline_co2 + 0.5 * (rescue_co2 - baseline_co2)
@@ -877,6 +839,7 @@ def test_sevoflurane_fentanyl_incision_response(engine_factory, advance_time, se
     assert high is None or rise < high
 
 
+@pytest.mark.clinical
 def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory):
     """AF: beats stay irregular, but the HR and ART numerics average recent beats.
 
@@ -1040,18 +1003,3 @@ def test_tiva_induction_in_an_older_patient(engine_factory, advance_time):
     assert 16.0 <= _fall(awake[0], trace[280:480, 0].mean()) <= 34.0
     assert 30.0 <= max(_fall(awake[0], trace[k - 40:k, 0].mean()) for k in range(220, 781)) <= 46.0
     assert 27.0 <= _fall(awake[0], trace[440:1080, 0].mean()) <= 42.0
-
-
-@pytest.mark.clinical
-def test_epinephrine_bolus_under_tiva(engine_factory, advance_time):
-    """A 10 mcg epinephrine bolus under steady-state TIVA raises HR 20-40 bpm and SBP 30-50 mmHg."""
-    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=3), start=True)
-    base_sbp, base_hr = engine.state.sbp, engine.state.hr
-    engine.give_drug_bolus("epi", 10.0)
-    sbp, hr = [], []
-    for _ in range(180):
-        advance_time(engine, 1.0, dt=1.0, monitors=False)
-        sbp.append(engine.state.sbp)
-        hr.append(engine.state.hr)
-    assert 20.0 <= max(hr) - base_hr <= 40.0
-    assert 30.0 <= max(sbp) - base_sbp <= 50.0

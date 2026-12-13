@@ -186,7 +186,7 @@ class Disturbances:
 
     def stimulates_airway(self, elapsed_s: float) -> bool:
         """Return whether airway instrumentation is still under way."""
-        return self.spec is not None and elapsed_s < self.spec.airway_stimulus_s
+        return self.spec is not None and 0.0 <= elapsed_s < self.spec.airway_stimulus_s
 
     def is_complete(self, elapsed_s: float) -> bool:
         """Return whether a finite profile has reached its configured end."""

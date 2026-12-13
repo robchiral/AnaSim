@@ -23,7 +23,7 @@ SEVO_BIS_AGE_SLOPE = 0.13  # BIS per year of age at equal age-adjusted MAC
 SEVO_BIS_BS_C50 = 2.4  # Age-adjusted MAC for 50% deep burst-suppression roll-off
 SEVO_BIS_BS_GAMMA = 4.0
 # Extra cortical-EEG equilibration lag beyond cerebral perfusion (VolatilePK t1/2 ~2.2 min)
-# so end-tidal sevoflurane to BIS t1/2 ke0 matches Olofsen and Dahan 1999 Table 2 (3.5 +/- 2.0 min).
+# so end-tidal sevoflurane to BIS t1/2 ke0 matches Olofsen and Dahan 1999 Table 2 (3.5 ± 2.0 min, mean ± SD).
 SEVO_BIS_EEG_TAU_S = 90.0
 OPIOID_NARCOSIS_THRESHOLD = 4.0  # ng/mL remifentanil-equivalent above analgesic range
 
@@ -120,7 +120,8 @@ def hypothermia_narcosis_fraction(temp_c: float) -> float:
 
 def midazolam_loss_of_response(age: float) -> float:
     """Midazolam Ce (ng/mL) for loss of response, log-linear in age (Albrecht 1999)."""
-    return 499.0 * (210.0 / 499.0) ** ((age - 26.0) / 45.0)
+    safe_age = clamp(float(age), 18.0, 110.0) if math.isfinite(age) else 40.0
+    return 499.0 * (210.0 / 499.0) ** ((safe_age - 26.0) / 45.0)
 
 
 _LN2 = math.log(2.0)
@@ -142,8 +143,9 @@ def hypnotic_equivalent(
     1986; Albrecht 1999). With `ventilation`, etomidate and midazolam use their
     separate respiratory conversions. With `bis`, midazolam reflects its EEG beta ceiling.
     """
-    loss_of_response = PROPOFOL_LOSS_OF_RESPONSE * age_factor
-    if ce_etomidate > 0.0:
+    age_f = age_factor if (math.isfinite(age_factor) and age_factor > 0.0) else 1.0
+    loss_of_response = PROPOFOL_LOSS_OF_RESPONSE * age_f
+    if math.isfinite(ce_etomidate) and ce_etomidate > 0.0:
         etomidate = (
             ce_etomidate * ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO
             if ventilation
@@ -151,8 +153,8 @@ def hypnotic_equivalent(
         )
     else:
         etomidate = 0.0
-    ce_prop = max(0.0, ce_prop) + etomidate
-    if ce_midazolam <= 0.0:
+    ce_prop = (max(0.0, ce_prop) if math.isfinite(ce_prop) else 0.0) + etomidate
+    if math.isnan(ce_midazolam) or ce_midazolam <= 0.0:
         return ce_prop
     if bis:
         midaz_max = MIDAZOLAM_BIS_MAX_PROPOFOL_EQUIVALENT
@@ -160,7 +162,12 @@ def hypnotic_equivalent(
         midaz_max = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
     else:
         midaz_max = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT
-    midazolam = midaz_max * age_factor * ce_midazolam / (ce_midazolam + midazolam_c50)
+    if math.isinf(ce_midazolam):
+        midaz_frac = 1.0
+    else:
+        c50 = midazolam_c50 if (math.isfinite(midazolam_c50) and midazolam_c50 > 0.0) else 1.0
+        midaz_frac = ce_midazolam / (ce_midazolam + c50)
+    midazolam = midaz_max * age_f * midaz_frac
     propofol_share = min(ce_prop / loss_of_response, 1.0)
     return ce_prop + midazolam * (1.0 + MIDAZOLAM_PROPOFOL_SYNERGY * propofol_share)
 
@@ -173,15 +180,25 @@ def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydro
     overdose narcosis scaling above normal analgesic peaks (>45 ng/mL morphine,
     >12 ng/mL hydromorphone).
     """
-    total = max(0.0, remi) + FENTANYL_REMI_POTENCY * max(0.0, fentanyl)
-    if morphine > 0.0:
-        total += 1.01 * (morphine / (14.9 / 0.316)) ** (0.83 / 0.863)
-        if morphine > 45.0:
-            total += 0.045 * (morphine - 45.0)
-    if hydromorphone > 0.0:
-        total += 1.01 * (hydromorphone / (14.9 * 0.316)) ** (0.83 * 0.863)
-        if hydromorphone > 12.0:
-            total += 0.20 * (hydromorphone - 12.0)
+    if math.isfinite(remi + fentanyl + morphine + hydromorphone):
+        remi_v = remi if remi > 0.0 else 0.0
+        fent_v = fentanyl if fentanyl > 0.0 else 0.0
+        morph_v = morphine if morphine > 0.0 else 0.0
+        hydro_v = hydromorphone if hydromorphone > 0.0 else 0.0
+    else:
+        remi_v = max(0.0, remi) if math.isfinite(remi) else 0.0
+        fent_v = max(0.0, fentanyl) if math.isfinite(fentanyl) else 0.0
+        morph_v = max(0.0, morphine) if math.isfinite(morphine) else 0.0
+        hydro_v = max(0.0, hydromorphone) if math.isfinite(hydromorphone) else 0.0
+    total = remi_v + FENTANYL_REMI_POTENCY * fent_v
+    if morph_v > 0.0:
+        total += 1.01 * (morph_v / (14.9 / 0.316)) ** (0.83 / 0.863)
+        if morph_v > 45.0:
+            total += 0.045 * (morph_v - 45.0)
+    if hydro_v > 0.0:
+        total += 1.01 * (hydro_v / (14.9 * 0.316)) ** (0.83 * 0.863)
+        if hydro_v > 12.0:
+            total += 0.20 * (hydro_v - 12.0)
     return total
 
 
@@ -244,7 +261,24 @@ class BISModel:
             25.0,
             45.0,
         )
+        self._midazolam_c50 = midazolam_loss_of_response(patient.age)
         self.initialize(self.baseline)
+
+    def _effective_hypnotic_ce(
+        self,
+        ce_prop: float,
+        ce_adjunct: float = 0.0,
+        ce_etomidate: float = 0.0,
+        ce_midazolam: float = 0.0,
+    ) -> float:
+        if ce_etomidate <= 0.0 and ce_midazolam <= 0.0:
+            return max(0.0, ce_prop) + max(0.0, ce_adjunct)
+        return (
+            hypnotic_equivalent(
+                ce_prop, ce_etomidate, ce_midazolam, self._midazolam_c50, self.age_factor, bis=True,
+            )
+            + max(0.0, ce_adjunct)
+        )
 
     def initialize(
         self,
@@ -253,24 +287,30 @@ class BISModel:
         *,
         ce_prop: float = 0.0,
         ce_adjunct: float = 0.0,
+        ce_etomidate: float = 0.0,
+        ce_midazolam: float = 0.0,
         mac_sevo: float = 0.0,
         ce_ketamine: float = 0.0,
         ce_opioid: float = 0.0,
         temp_c: float = 37.0,
     ) -> None:
         self._clock = 0.0
+        self._prev_clock = 0.0
         prop = max(0.0, ce_prop)
         adj = max(0.0, ce_adjunct)
+        eto = max(0.0, ce_etomidate)
+        midaz = max(0.0, ce_midazolam)
         sevo = max(0.0, mac_sevo)
         ket = max(0.0, ce_ketamine)
         opioid = max(0.0, ce_opioid)
         self._prop_history: deque[tuple[float, float]] = deque([(0.0, prop)])
         self._sevo_eeg_mac = sevo
-        init_base = self.compute_bis(prop + adj, sevo, ket, opioid, temp_c=temp_c)
+        eff_hyp = self._effective_hypnotic_ce(prop, adj, eto, midaz)
+        init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=temp_c)
         # Shared queue for all signals delayed by monitor_delay:
-        # (clock, ce_adjunct, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset).
-        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float]] = deque(
-            [(0.0, adj, sevo, ket, opioid, float(temp_c), 0.0, float(bis) - init_base)]
+        # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset).
+        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float]] = deque(
+            [(0.0, adj, eto, midaz, sevo, ket, opioid, float(temp_c), 0.0, float(bis) - init_base)]
         )
         cortical = clamp01(cortical_function)
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
@@ -372,9 +412,20 @@ class BISModel:
 
     @staticmethod
     def _advance_delay_queue(
-        history: deque[tuple[float, float]], clock: float, value: float, delay: float,
+        history: deque[tuple[float, float]],
+        clock: float,
+        value: float,
+        delay: float,
+        prev_clock: float = -math.inf,
     ) -> float:
         if history and history[-1][0] == clock:
+            if len(history) >= 2 and history[-1][1] != value and history[-2][0] < prev_clock < clock:
+                old_val = history[-1][1]
+                history[-1] = (prev_clock, old_val)
+                history.append((clock, value))
+            else:
+                history[-1] = (clock, value)
+        elif len(history) >= 2 and history[-1][1] == value and history[-2][1] == value:
             history[-1] = (clock, value)
         else:
             history.append((clock, value))
@@ -385,15 +436,31 @@ class BISModel:
         if target <= t0 or len(history) == 1:
             return y0
         t1, y1 = history[1]
+        if y0 == y1:
+            return y0
         weight = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return y0 + (y1 - y0) * weight
 
-    def _read_monitor_history(self, target: float) -> tuple[float, float, float, float, float, float, float]:
+    def _read_monitor_history(
+        self, target: float,
+    ) -> tuple[float, float, float, float, float, float, float, float, float]:
         hist = self._monitor_history
         r0 = hist[0]
         if target <= r0[0] or len(hist) == 1:
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7]
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9]
         r1 = hist[1]
+        if (
+            r0[1] == r1[1]
+            and r0[2] == r1[2]
+            and r0[3] == r1[3]
+            and r0[4] == r1[4]
+            and r0[5] == r1[5]
+            and r0[6] == r1[6]
+            and r0[7] == r1[7]
+            and r0[8] == r1[8]
+            and r0[9] == r1[9]
+        ):
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9]
         t0, t1 = r0[0], r1[0]
         w = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return (
@@ -404,18 +471,22 @@ class BISModel:
             r0[5] + (r1[5] - r0[5]) * w,
             r0[6] + (r1[6] - r0[6]) * w,
             r0[7] + (r1[7] - r0[7]) * w,
+            r0[8] + (r1[8] - r0[8]) * w,
+            r0[9] + (r1[9] - r0[9]) * w,
         )
 
     def step(
         self, dt: float, ce_prop: float, mac_sevo: float = 0.0, cortical_function: float = 1.0,
         ce_ketamine: float = 0.0, ce_opioid: float = 0.0, temp_c: float = 37.0,
         disturbance_bis: float = 0.0, *, ce_adjunct: float = 0.0,
+        ce_etomidate: float = 0.0, ce_midazolam: float = 0.0,
     ) -> float:
         """Return the delayed BIS after dt seconds; cortical_function (0-1) scales it.
 
         Propofol uses Eleveld's age-dependent delay; non-propofol IV hypnotics,
         volatile, adjunct, temperature, and noxious-arousal effects use the
-        age-independent monitor processing delay (Pilge 2006). The delayed
+        age-independent monitor processing delay (Pilge 2006). Propofol-midazolam
+        synergy is evaluated after each drug exits its own delay queue. The delayed
         cortical function is kept in self.cortical_function.
         """
         if not math.isfinite(dt) or dt < 0.0:
@@ -428,19 +499,26 @@ class BISModel:
                 p1 = p_hist[1]
                 pw = (p_target - p0[0]) / (p1[0] - p0[0]) if p1[0] > p0[0] else 0.0
                 d_prop = p0[1] + (p1[1] - p0[1]) * pw
-            d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = self._read_monitor_history(
-                self._clock - self.monitor_delay
+            d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = (
+                self._read_monitor_history(self._clock - self.monitor_delay)
             )
-            bis = self.compute_bis(d_prop + d_adjunct, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
+            eff_hyp = self._effective_hypnotic_ce(d_prop, d_adjunct, d_eto, d_midaz)
+            bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
             return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
+        if dt > 0.0:
+            self._prev_clock = self._clock
         clock = self._clock + dt
         self._clock = clock
+        prev_clock = self._prev_clock
         if math.isfinite(
-            ce_prop + mac_sevo + ce_adjunct + ce_ketamine + ce_opioid + temp_c + disturbance_bis + cortical_function
+            ce_prop + mac_sevo + ce_adjunct + ce_etomidate + ce_midazolam
+            + ce_ketamine + ce_opioid + temp_c + disturbance_bis + cortical_function
         ):
             prop_in = ce_prop if ce_prop > 0.0 else 0.0
             sevo_in = mac_sevo if mac_sevo > 0.0 else 0.0
             adj_in = ce_adjunct if ce_adjunct > 0.0 else 0.0
+            eto_in = ce_etomidate if ce_etomidate > 0.0 else 0.0
+            midaz_in = ce_midazolam if ce_midazolam > 0.0 else 0.0
             ket_in = ce_ketamine if ce_ketamine > 0.0 else 0.0
             opioid_in = ce_opioid if ce_opioid > 0.0 else 0.0
             temp_in = float(temp_c)
@@ -450,43 +528,75 @@ class BISModel:
             prop_in = max(0.0, ce_prop) if math.isfinite(ce_prop) else 0.0
             sevo_in = max(0.0, mac_sevo) if math.isfinite(mac_sevo) else self._sevo_eeg_mac
             adj_in = max(0.0, ce_adjunct) if math.isfinite(ce_adjunct) else 0.0
+            eto_in = max(0.0, ce_etomidate) if math.isfinite(ce_etomidate) else 0.0
+            midaz_in = max(0.0, ce_midazolam) if math.isfinite(ce_midazolam) else 0.0
             ket_in = max(0.0, ce_ketamine) if math.isfinite(ce_ketamine) else 0.0
             opioid_in = max(0.0, ce_opioid) if math.isfinite(ce_opioid) else 0.0
             temp_in = float(temp_c) if math.isfinite(temp_c) else 37.0
             dist_in = float(disturbance_bis) if math.isfinite(disturbance_bis) else 0.0
             cort_in = clamp01(cortical_function) if math.isfinite(cortical_function) else self.cortical_function
-        d_prop = self._advance_delay_queue(self._prop_history, clock, prop_in, self.delay)
+        d_prop = self._advance_delay_queue(self._prop_history, clock, prop_in, self.delay, prev_clock)
         if dt > 0.0 and sevo_in != self._sevo_eeg_mac:
             self._sevo_eeg_mac += -math.expm1(-dt / SEVO_BIS_EEG_TAU_S) * (sevo_in - self._sevo_eeg_mac)
         hist = self._monitor_history
-        entry = (
-            clock,
-            adj_in,
-            self._sevo_eeg_mac,
-            ket_in,
-            opioid_in,
-            temp_in,
-            dist_in,
-            0.0,
-        )
+        sevo_eeg = self._sevo_eeg_mac
         if hist and hist[-1][0] == clock:
-            hist[-1] = (*entry[:-1], hist[-1][7])
+            last = hist[-1]
+            if (
+                len(hist) >= 2
+                and hist[-2][0] < prev_clock < clock
+                and (
+                    last[1] != adj_in
+                    or last[2] != eto_in
+                    or last[3] != midaz_in
+                    or last[4] != sevo_eeg
+                    or last[5] != ket_in
+                    or last[6] != opioid_in
+                    or last[7] != temp_in
+                    or last[8] != dist_in
+                )
+            ):
+                hist[-1] = (prev_clock, last[1], last[2], last[3], last[4], last[5], last[6], last[7], last[8], last[9])
+                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9]))
+            else:
+                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9])
+        elif len(hist) >= 2:
+            last = hist[-1]
+            prev = hist[-2]
+            if (
+                last[9] == 0.0
+                and prev[9] == 0.0
+                and last[1] == adj_in == prev[1]
+                and last[2] == eto_in == prev[2]
+                and last[3] == midaz_in == prev[3]
+                and last[4] == sevo_eeg == prev[4]
+                and last[5] == ket_in == prev[5]
+                and last[6] == opioid_in == prev[6]
+                and last[7] == temp_in == prev[7]
+                and last[8] == dist_in == prev[8]
+            ):
+                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0)
+            else:
+                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0))
         else:
-            hist.append(entry)
+            hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0))
         target = clock - self.monitor_delay
         while len(hist) > 1 and hist[1][0] <= target:
             hist.popleft()
-        d_adjunct, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = self._read_monitor_history(target)
-        bis = self.compute_bis(d_prop + d_adjunct, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
+        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = (
+            self._read_monitor_history(target)
+        )
+        eff_hyp = self._effective_hypnotic_ce(d_prop, d_adjunct, d_eto, d_midaz)
+        bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
         self.cortical_function = self._advance_delay_queue(
-            self._cortical_history, clock, cort_in, self.ischemia_delay,
+            self._cortical_history, clock, cort_in, self.ischemia_delay, prev_clock,
         )
         return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
 
     def clear_disturbance_history(self) -> None:
         """Zero buffered arousal disturbance offsets across the monitor delay queue."""
         self._monitor_history = deque(
-            (row[0], row[1], row[2], row[3], row[4], row[5], 0.0, row[7])
+            (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 0.0, row[9])
             for row in self._monitor_history
         )
 

@@ -9,6 +9,7 @@ from anasim.core.action_log import (
     ACTION_COAG_PANEL,
     ACTION_DRUG_BOLUS,
     ACTION_FLUID,
+    ACTION_GLUCOSE,
     ACTION_OXYGEN_SUPPLY,
     ACTION_PACING,
     ActionRecord,
@@ -36,6 +37,7 @@ def test_independent_cases_send_no_guide_text_and_end_with_a_debrief(spec):
         command(session, "scenario_next")
     result = command(session, "case_finish")["debrief"]
     assert len(result["outcomes"]) >= 3
+    assert [o["id"] for o in result["outcomes"] if o["achieved"]] == [], spec.id
 
 
 @pytest.mark.parametrize("mode", ["guided", "independent"])
@@ -184,8 +186,8 @@ def test_manual_breath_and_o2_flush_appear_accurately_in_case_timeline():
     assert not any("bag ventilation stopped" in text.lower() for text in timeline)
 
 
-def test_position_change_and_action_records_format_for_debrief_timeline():
-    """Patient positioning logs in the debrief timeline and _describe formats blood products, labs, O2, and pacing."""
+def test_position_change_appears_in_debrief_timeline():
+    """Patient positioning commands log in the debrief timeline."""
     session = WebSession({
         "scenario_id": "hemorrhage_response",
         "practice_mode": "independent",
@@ -196,11 +198,19 @@ def test_position_change_and_action_records_format_for_debrief_timeline():
     debrief = command(session, "case_finish")["debrief"]
     assert any("left lateral" in item["text"].lower() for item in debrief["timeline"])
 
+
+def test_action_record_descriptions_format_for_debrief_timeline():
+    """_describe formats blood products, dextrose, labs, O2 supply, and pacing action records."""
     cases = (
         (ActionRecord(10.0, ACTION_FLUID, "ffp", 500.0), ("500 mL", "FFP")),
         (ActionRecord(10.0, ACTION_FLUID, "platelets", 250.0), ("250 mL", "platelets")),
         (ActionRecord(10.0, ACTION_FLUID, "cryoprecipitate", 100.0), ("100 mL", "cryoprecipitate")),
         (ActionRecord(10.0, ACTION_FLUID, "cardioplegia_buckberg", 1000.0), ("1000 mL", "cardioplegia")),
+        (ActionRecord(10.0, ACTION_FLUID, "d5w", 250.0), ("D5W", "250")),
+        (ActionRecord(12.0, ACTION_FLUID, "d10w", 100.0), ("D10W", "100")),
+        (ActionRecord(14.0, ACTION_FLUID, "d50w", 50.0), ("D50W", "50")),
+        (ActionRecord(16.0, ACTION_GLUCOSE, "poc", 185.0), ("glucose", "185")),
+        (ActionRecord(12.0, ACTION_DRUG_BOLUS, "sodium_bicarbonate", 50.0), ("bicarbonate", "50")),
         (ActionRecord(10.0, ACTION_COAG_PANEL, "coag_panel", 1.4), ("coagulation panel", "1.40")),
         (ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "cylinder_open", 1900.0), ("cylinder", "1900")),
         (ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "o2_cylinder_open", 0.0), ("oxygen supply", "o2_cylinder_open")),
@@ -379,31 +389,77 @@ def test_cardiac_arrest_ends_the_case_with_a_debrief():
     assert snap["scenario"]["debrief"]["reason"] == "cardiac_arrest"
 
 
-def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief():
-    """Three shocks without epinephrine achieve ROSC on shock 3 but fail the epinephrine debrief outcome."""
+@pytest.mark.parametrize("delay", [None, 0, 5])
+def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief(advance_web_session, delay):
+    """A dose after the successful shock is late even when the clock has not advanced."""
     ca = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
     ce = ca.engine
     ce._shock_rng = np.random.default_rng(0)
     ce.arrhythmias.rng = np.random.default_rng(0)
-    assert ca.case_run is not None and ca.scenario is not None
-    ce.start()
-    for _ in range(32):
-        ca.case_run.before_step()
-        ce.step(1.0)
-        ca.case_run.observe(1.0)
-    ce.set_chest_compressions(True)
+    advance_web_session(ca, 32.0)
+    command(ca, "compressions", active=True)
     for _ in range(3):
         command(ca, "charge_defibrillator")
-        for _ in range(5):
-            ce.step(1.0)
+        advance_web_session(ca, 5.0)
         command(ca, "shock", synchronized=False)
-    ce.set_chest_compressions(False)
-    for _ in range(5):
-        ce.step(1.0)
-        ca.case_run.observe(1.0)
+    command(ca, "compressions", active=False)
+    assert ce.spontaneous_circulation
+    advance_web_session(ca, 5.0 if delay is None else delay)
+    if delay is not None:
+        command(ca, "drug_bolus", key="epi", amount=1000)
     debrief = command(ca, "case_finish")["debrief"]
     outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
     assert outcomes["rosc"] is True and outcomes["epinephrine"] is False
+    assert any(ev["code"] == "epinephrine_after_rosc" for ev in debrief["safety_events"]) == (delay is not None)
+
+
+def test_last_cancelled_infusions_do_not_count_as_treatment(advance_web_session):
+    session = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
+    advance_web_session(session, 10.0)
+    command(session, "run", running=False)
+    command(session, "fluid", kind="lipid", volume_ml=100.0)
+    for rate in (15.0, 0.0):
+        command(session, "lipid_rate", ml_min=rate)
+    for rate in (5.0, 0.0):
+        command(session, "drug_rate", key="midazolam", rate=rate)
+    assert session.engine.toxicity.total_lipid_ml == 0.0
+    assert session.case_run is not None and "lipid_rescue" not in session.case_run.achieved_at
+    advance_web_session(session, 30.0)
+    assert session.engine.toxicity.total_lipid_ml > 0.0
+    assert session.engine.state.convulsions
+    debrief = command(session, "case_finish")["debrief"]
+    outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
+    assert not outcomes["seizure_control"]
+    assert not outcomes["lipid_rescue"]
+
+
+def test_last_paralysis_does_not_count_as_seizure_control(advance_web_session):
+    session = WebSession({"scenario_id": "last_crisis", "practice_mode": "independent"})
+    advance_web_session(session, 12.0)
+    command(session, "drug_bolus", key="roc", amount=1.2 * session.engine.patient.weight)
+    command(session, "drug_rate", key="midazolam", rate=5.0)
+    command(session, "airway", mode="Mask")
+    command(session, "bag_mask", active=True)
+    advance_web_session(session, 40.0)
+    assert not session.engine.state.convulsions
+    assert session.engine.toxicity.seizure_activity > 0.8
+    debrief = command(session, "case_finish")["debrief"]
+    assert not next(o["achieved"] for o in debrief["outcomes"] if o["id"] == "seizure_control")
+
+
+def test_mh_trigger_remains_active_with_oxygenator_sevo(advance_web_session):
+    session = WebSession({"scenario_id": "malignant_hyperthermia"})
+    advance_web_session(session, 5.0)
+    command(session, "vaporizer", percent=0.0)
+    command(session, "extracorporeal_start", mode="cpb")
+    command(session, "extracorporeal_settings", sweep_sevo=3.0)
+    advance_web_session(session, 10.0)
+    assert session.engine.pk_sevo.last_exhaust_fraction > 0.0
+    assert session.scenario is not None
+    triggers = next(o for o in session.scenario.outcomes if o.id == "triggers")
+    assert not triggers.check(session.engine)
+    command(session, "extracorporeal_settings", sweep_sevo=0.0)
+    assert triggers.check(session.engine)
 
 
 def test_cardiac_arrest_stacked_vs_spaced_shocks_safety_event(advance_web_session):
@@ -461,14 +517,6 @@ def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists():
     ox.engine.circuit.composition.fio2 = 0.35
     ox.case_run.observe(force=True)
     assert "oxygen" in ox.case_run.achieved_at
-
-
-def test_sepsis_debrief_does_not_precredit_vasopressor_at_t0():
-    """Ending sepsis_response at t=0 must not pre-credit the vasopressor outcome."""
-    fresh = WebSession({"scenario_id": "sepsis_response"})
-    debrief0 = command(fresh, "case_finish")["debrief"]
-    vaso_t0 = next(o for o in debrief0["outcomes"] if o["id"] == "vasopressor")
-    assert vaso_t0["achieved"] is False
 
 
 def test_earlier_readiness_does_not_mask_residual_block_at_actual_tube_removal():
@@ -565,8 +613,8 @@ def test_compressions_hypotension_accrual_depends_on_spontaneous_circulation(
         assert session.case_run.hypotension_s == 0.0
 
 
-def test_independent_hints_unlock_on_early_treatment_and_never_spoil_silent_onset(advance_web_session):
-    """Early treatment unlocks real hints, while silent-onset scenarios withhold diagnosis before onset."""
+def test_independent_hints_unlock_after_early_treatment(advance_web_session):
+    """Acting early before crisis cues unlocks substantive independent-mode hints."""
     esoph = WebSession({"scenario_id": "esophageal_intubation", "practice_mode": "independent"})
     command(esoph, "airway", mode="Mask")
     assert "watch the monitors" not in command(esoph, "case_hint")["hint"].lower()
@@ -578,32 +626,32 @@ def test_independent_hints_unlock_on_early_treatment_and_never_spoil_silent_onse
     command(ptx, "chest_decompress")
     assert "watch the monitors" not in command(ptx, "case_hint")["hint"].lower()
 
-    for scen_id in (
+
+@pytest.mark.parametrize(
+    "scen_id",
+    [
         "anaphylaxis_response",
         "high_spinal",
         "last_crisis",
         "venous_air_embolism",
         "pulmonary_embolism",
         "tension_pneumothorax",
-    ):
-        sess = WebSession({"scenario_id": scen_id, "practice_mode": "independent"})
-        assert sess.case_run is not None
-        onset = min(ev.at for ev in sess.case_run.scenario.events)
-        sess.engine.config.dt = 0.5
-        advance_web_session(sess, onset + 1.0)
-        assert sess.case_run.fired
-        assert not sess.case_run.observations
-        assert sess.case_run.request_hint() == "Watch the monitors as the case progresses."
+    ],
+)
+def test_silent_onset_scenarios_withhold_diagnosis_hints_before_observation(scen_id, advance_web_session):
+    """Silent-onset scenarios withhold diagnosis hints after physiological onset until a cue fires."""
+    sess = WebSession({"scenario_id": scen_id, "practice_mode": "independent"})
+    assert sess.case_run is not None
+    onset = min(ev.at for ev in sess.case_run.scenario.events)
+    sess.engine.config.dt = 0.5
+    advance_web_session(sess, onset + 1.0)
+    assert sess.case_run.fired
+    assert not sess.case_run.observations
+    assert sess.case_run.request_hint() == "Watch the monitors as the case progresses."
 
 
-def test_no_scenario_precredits_outcomes_at_t0_and_sga_rescue_limits_attempts():
-    """Ending any scenario immediately at t=0 awards zero outcomes, while rescuing failed_laryngoscopy
-    with an SGA without excessive laryngoscopy achieves limit_attempts."""
-    for spec in SCENARIO_REGISTRY:
-        sess = WebSession({"scenario_id": spec.id, "practice_mode": "independent"})
-        debrief = command(sess, "case_finish")["debrief"]
-        assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == [], spec.id
-
+def test_failed_laryngoscopy_sga_rescue_credits_limit_attempts():
+    """Rescuing failed_laryngoscopy with an SGA without excessive laryngoscopy achieves limit_attempts."""
     fl = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     command(fl, "airway", mode="SGA")
     debrief = command(fl, "case_finish")["debrief"]
@@ -611,14 +659,16 @@ def test_no_scenario_precredits_outcomes_at_t0_and_sga_rescue_limits_attempts():
     assert outcomes["limit_attempts"] is True
 
 
-def test_case_hint_boundaries_and_early_treatment_unlock(advance_web_session):
-    """Exact onset boundaries withhold diagnosis hints, early treatment unlocks case actions,
-    and failed_laryngoscopy post-cue hint instructs intubation without spoiling Grade III."""
+def test_oxygen_supply_failure_withholds_hint_at_exact_onset_boundary():
+    """Exact event onset boundary withholds diagnosis hints until the event actually fires."""
     ox = WebSession({"scenario_id": "oxygen_supply_failure", "practice_mode": "independent"})
     assert ox.case_run is not None
     ox.engine.state.time = ox.case_run.started_at + 30.0
     assert ox.case_run.request_hint() == "Watch the monitors as the case progresses."
 
+
+def test_early_epinephrine_unlocks_anaphylaxis_case_action(advance_web_session):
+    """Giving epinephrine before anaphylaxis becomes visibly cued unlocks the stop_trigger case action."""
     an = WebSession({"scenario_id": "anaphylaxis_response", "practice_mode": "independent"})
     an.engine.config.dt = 0.5
     advance_web_session(an, 17.0)
@@ -626,6 +676,9 @@ def test_case_hint_boundaries_and_early_treatment_unlock(advance_web_session):
     command(an, "drug_bolus", key="epi", amount=50)
     assert any(a["id"] == "stop_trigger" for a in an.snapshot()["scenario"]["actions"])
 
+
+def test_failed_laryngoscopy_hint_instructs_intubation_without_spoiling_grade(advance_web_session):
+    """Post-cue failed_laryngoscopy hint prompts intubation without revealing Grade III or VL."""
     fl = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     fl.engine.config.dt = 0.5
     advance_web_session(fl, 2.0)
@@ -634,9 +687,8 @@ def test_case_hint_boundaries_and_early_treatment_unlock(advance_web_session):
     assert "failed laryngoscopy" not in hint and "vl" not in hint
 
 
-def test_cardiac_arrest_ecpr_timing_and_pre_shock_epinephrine_scoring(advance_web_session):
-    """Late VA ECMO without CPR does not credit compressions <= 60 s and marks epinephrine exempt;
-    epinephrine given before the first shock does not earn the persistent-VF epinephrine milestone."""
+def test_cardiac_arrest_late_ecpr_denies_compressions_and_exempts_epinephrine(advance_web_session):
+    """Late VA ECMO without CPR does not credit compressions <= 60 s and marks epinephrine exempt."""
     ecpr = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
     ecpr.engine.config.dt = 0.5
     advance_web_session(ecpr, 31.0)
@@ -653,6 +705,9 @@ def test_cardiac_arrest_ecpr_timing_and_pre_shock_epinephrine_scoring(advance_we
     assert outcomes_ecpr["rosc"] == (True, False)
     assert not any("epinephrine" in pt.lower() for pt in debrief_ecpr["learning_points"])
 
+
+def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit(advance_web_session):
+    """Epinephrine given before the first shock does not earn the persistent-VF epinephrine milestone."""
     early = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
     early.engine.config.dt = 0.5
     early.engine._shock_rng = np.random.default_rng(0)

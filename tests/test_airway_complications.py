@@ -3,17 +3,18 @@ import copy
 import pytest
 
 from anasim.core.state import AirwayType, SimulationConfig
+from anasim.patient.patient import Patient
+from anasim.physiology.respiration import RespiratoryModel
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_intubation_stimulus_triggers_laryngospasm_unless_disabled(engine_factory, enabled):
+def test_intubation_stimulus_triggers_laryngospasm_unless_disabled(engine_factory, advance_time, enabled):
     engine = engine_factory(start=True)
     engine.set_airway_mode("Mask")
     engine.set_auto_laryngospasm(enabled)
     engine.start_disturbance("stim_intubation_pulse")
 
-    for _ in range(10):
-        engine.step(0.2)
+    advance_time(engine, 2.0, dt=0.2, monitors=False)
 
     if not enabled:
         assert engine.state.laryngospasm < 0.01
@@ -23,16 +24,14 @@ def test_intubation_stimulus_triggers_laryngospasm_unless_disabled(engine_factor
 
     # Laryngoscopy ends at 40 s and the spasm resolves while the pressor
     # response continues.
-    for _ in range(190):
-        engine.step(0.2)
+    advance_time(engine, 38.0, dt=0.2, monitors=False)
     assert engine.disturbance_active
     severity_at_end = engine.state.laryngospasm
-    for _ in range(100):
-        engine.step(0.2)
+    advance_time(engine, 20.0, dt=0.2, monitors=False)
     assert engine.state.laryngospasm < severity_at_end * 0.15
 
 
-def test_mask_obstruction_raises_airway_pressure_and_leaks_delivered_breaths(awake_engine):
+def test_mask_obstruction_raises_airway_pressure_and_leaks_delivered_breaths(awake_engine, advance_time):
     """The ventilator still pushes set VT, so Ppeak rises; gas that cannot enter
     the lungs leaks at the mask, so exhaled VT and MV fall together."""
     engine = awake_engine
@@ -43,14 +42,12 @@ def test_mask_obstruction_raises_airway_pressure_and_leaks_delivered_breaths(awa
     # Suppress spontaneous drive to isolate assisted ventilation.
     dose = 0.8 * engine.patient.weight
     engine.give_drug_bolus("Rocuronium", dose)
-    for _ in range(60):
-        engine.step(1.0)
+    advance_time(engine, 60.0, dt=1.0, monitors=False)
 
     baseline = engine.get_latest_state()
 
     engine.set_airway_obstruction(0.85)
-    for _ in range(50):
-        engine.step(1.0)
+    advance_time(engine, 50.0, dt=1.0, monitors=False)
     volumes = []
     for _ in range(100):
         engine.step(0.1)
@@ -63,7 +60,7 @@ def test_mask_obstruction_raises_airway_pressure_and_leaks_delivered_breaths(awa
     assert (max(volumes) - min(volumes)) * 1000.0 < 2.0 * obstructed.vt
 
 
-def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory):
+def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory, advance_time):
     engine = engine_factory(config=SimulationConfig(tci_enabled=True), start=True)
     # Oxygen without positive pressure keeps hypoxemia from adding cerebral depression.
     engine.set_airway_mode("Mask")
@@ -71,8 +68,7 @@ def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory):
     # Light unconsciousness retains respiratory effort for the assisted-breath
     # comparison below; deeper exposure can produce apnea.
     engine.enable_tci("propofol", 2.5)
-    for _ in range(300):
-        engine.step(1.0)
+    advance_time(engine, 300.0, dt=1.0, monitors=False)
     assert engine.state.loc > 0.5
     assert engine.state.airway_obstruction > 0.2
     unsupported_obstruction = engine.state.airway_obstruction
@@ -80,11 +76,11 @@ def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory):
     engine.set_airway_mode("Mask")
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=0.0, ie="1:2", mode="CPAP")
     engine.set_vent_power(True)
-    engine.step(0.1)
+    advance_time(engine, 0.1, dt=0.1, monitors=False)
     assert engine.state.airway_obstruction > 0.2
 
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=5.0, ie="1:2", mode="CPAP")
-    engine.step(0.1)
+    advance_time(engine, 0.1, dt=0.1, monitors=False)
     assert engine.state.airway_obstruction == 0.0
 
     # When low-APL bag breaths alternate with spontaneous ones, the mean pressure
@@ -95,20 +91,18 @@ def test_loss_of_consciousness_collapses_unsupported_airway(engine_factory):
     engine.set_fgf(4.0, 0.0)
     # Slow assisted breaths at low APL allow spontaneous effort without continuous CPAP.
     engine.set_bag_mask_ventilation(True, rr=6.0, vt=0.5, p_max=10.0)
-    for _ in range(180):
-        engine.step(0.5)
+    advance_time(engine, 90.0, dt=0.5, monitors=False)
     assert not engine.resp.state.apnea
     obstruction = []
     for _ in range(200):
-        engine.step(0.1)
+        advance_time(engine, 0.1, dt=0.1, monitors=False)
         obstruction.append(engine.state.airway_obstruction)
     # Switching would alternate between full relief and unsupported collapse (> 0.2).
     assert 0.05 < min(obstruction) <= max(obstruction) < 0.85 * unsupported_obstruction
 
     engine.set_fgf(10.0, 0.0)
     engine.set_apl_valve(20.0)
-    for _ in range(60):
-        engine.step(0.5)
+    advance_time(engine, 30.0, dt=0.5, monitors=False)
     assert engine.state.peep >= 5.0
     assert engine.state.airway_obstruction == 0.0
 
@@ -163,14 +157,14 @@ def test_residual_and_near_recovered_block_increase_sedated_collapse_while_prese
     assert b_mid.state.airway_obstruction == 0.0
     b_mid.set_airway_mode("ETT")
     b_mid.set_vent_power(False)
-    b_mid.step(1.0)
+    advance_time(b_mid, 1.0, dt=1.0, monitors=False)
     assert b_mid.state.airway_obstruction == 0.0
 
     elapsed = 240.0
     while elapsed < 3600.0:
         dt = 1.0 if blocked.state.tof >= 97.5 else 2.0
-        control.step(dt)
-        blocked.step(dt)
+        advance_time(control, dt, dt=dt, monitors=False)
+        advance_time(blocked, dt, dt=dt, monitors=False)
         elapsed += dt
         if blocked.state.tof >= 98.0:
             break
@@ -178,18 +172,17 @@ def test_residual_and_near_recovered_block_increase_sedated_collapse_while_prese
     for engine in (control, blocked):
         assert engine.cerebral.co2_narcosis < 0.01
         engine.set_vent_power(False)
-        engine.step(0.1)
+        advance_time(engine, 0.1, dt=0.1, monitors=False)
     ratio = blocked.state.airway_obstruction / control.state.airway_obstruction
     assert 1.15 < ratio < 1.25
 
 
-def test_obstructed_airway_preserves_effort_without_drawing_from_circuit(awake_engine):
+def test_obstructed_airway_preserves_effort_without_drawing_from_circuit(awake_engine, advance_time):
     engine = awake_engine
     engine.resp.hcvr_slope_baseline = 0.0
     engine.set_airway_mode("ETT")
     engine.set_fgf(0.0, 6.0)
-    for _ in range(40):
-        engine.step(0.5)
+    advance_time(engine, 20.0, dt=0.5, monitors=False)
     baseline_effort = engine.resp_mech.effort.amplitude
     baseline_co2 = engine.resp.state.pa_co2
 
@@ -197,8 +190,7 @@ def test_obstructed_airway_preserves_effort_without_drawing_from_circuit(awake_e
     engine.circuit.composition.fio2 = 0.5
     engine.circuit.composition.fin2 = 0.5
     engine.set_airway_obstruction(1.0)
-    for _ in range(120):
-        engine.step(0.5)
+    advance_time(engine, 60.0, dt=0.5, monitors=False)
     resp, effort = engine.resp.state, engine.resp_mech.effort
     assert resp.drive_central > 0.0 and resp.muscle_factor == 1.0
     assert effort.rr > 8.0 and effort.target_vt > 0.4
@@ -210,21 +202,20 @@ def test_obstructed_airway_preserves_effort_without_drawing_from_circuit(awake_e
 
     co2_at_one_minute, saturation = resp.pa_co2, resp.sao2
     stored_carbon = engine.resp.gas_transport.co2_l
-    for _ in range(120):
-        engine.step(0.5)
+    advance_time(engine, 60.0, dt=0.5, monitors=False)
     assert resp.sao2 < saturation - 20.0
     # Desaturation changes CO2 binding, while total carbon continues to accumulate.
     assert resp.pa_co2 > co2_at_one_minute - 0.5
     assert engine.resp.gas_transport.co2_l > stored_carbon
 
     engine.set_airway_obstruction(0.0)
-    for _ in range(60):
-        engine.step(0.5)
+    advance_time(engine, 30.0, dt=0.5, monitors=False)
     assert engine.state.vt > 400.0 and engine.resp.state.va > 3.0
     assert engine.circuit.composition.fio2 < 0.48
 
 
-def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(engine_factory):
+@pytest.mark.clinical
+def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(engine_factory, advance_time):
     """Joffe 2010: at 15 cmH2O facemask PCV (PEEP 0, RR 15, I:E 1:1) in apneic
     nonparalyzed adults, a two-handed hold delivered 8.60 +/- 2.31 mL/kg PBW and
     a one-handed hold 6.80 +/- 3.10 mL/kg PBW (79%). Below 4 mL/kg PBW,
@@ -243,8 +234,7 @@ def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(e
     for seal in (1.0, 0.8, 0.4, 0.2, 0.0):
         engine = copy.deepcopy(base)
         engine.set_mask_seal(seal)
-        for _ in range(60):
-            engine.step(0.5)
+        advance_time(engine, 30.0, dt=0.5, monitors=False)
         pbw = engine.patient.predicted_body_weight()
         volumes[seal] = engine.state.vt / pbw
         obstructions[seal] = engine.state.airway_obstruction
@@ -253,8 +243,7 @@ def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(e
         assert engine.aeration.pressure_transmission == pytest.approx(seal)
         if seal == 0.4:
             engine.set_fgf(0.3, 0.0)
-            for _ in range(60):
-                engine.step(0.5)
+            advance_time(engine, 30.0, dt=0.5, monitors=False)
             assert engine.circuit.reservoir_volume < 1.5
     assert 6.3 < volumes[1.0] < 10.9
     assert volumes[0.8] == pytest.approx(0.8 * volumes[1.0], rel=0.03)
@@ -275,21 +264,18 @@ def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(e
     awake.set_airway_mode("Mask")
     awake.set_fgf(10.0, 0.0, 0.0)
     awake.set_mask_seal(0.4)
-    for _ in range(180):
-        awake.step(1.0)
+    advance_time(awake, 180.0, dt=1.0, monitors=False)
     assert 35.0 < awake.state.et_o2 < 55.0
     assert 37.0 < awake.state.pa_co2 < 43.0
     loose_etco2, loose_fio2 = awake.state.display_etco2, awake.state.fio2
     # Bag breaths pressurize the mask, so only the breaths between them draw room air.
     awake.set_bag_mask_ventilation(True, rr=6, vt=0.5, p_max=20.0)
-    for _ in range(60):
-        awake.step(1.0)
+    advance_time(awake, 60.0, dt=1.0, monitors=False)
     assert loose_fio2 + 0.05 < awake.state.fio2 < 0.9
     awake.set_bag_mask_ventilation(False)
     awake.set_apl_valve(0.0)
     awake.set_mask_seal(1.0)
-    for _ in range(180):
-        awake.step(1.0)
+    advance_time(awake, 180.0, dt=1.0, monitors=False)
     assert awake.state.et_o2 >= 90.0
     assert loose_etco2 == pytest.approx(awake.state.display_etco2, abs=1.0)
 
@@ -297,8 +283,7 @@ def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(e
     awake.set_mask_seal(0.0)
     awake.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     awake.set_vent_power(True)
-    for _ in range(40):
-        awake.step(0.5)
+    advance_time(awake, 20.0, dt=0.5, monitors=True)
     assert (awake.state.paw, awake.state.flow, awake.state.volume) == pytest.approx((0.0, 0.0, 0.0), abs=1e-6)
     assert awake.state.alarms["VTe"]["low"] and awake.state.alarms["MV"]["low"]
 
@@ -308,7 +293,8 @@ def test_mask_seal_scales_ventilation_splinting_preoxygenation_and_capnography(e
     assert awake.mask_seal == 0.0
 
 
-def test_high_airway_pressure_opens_facemask_leak_above_seal_threshold(engine_factory):
+@pytest.mark.clinical
+def test_high_airway_pressure_opens_facemask_leak_above_seal_threshold(engine_factory, advance_time):
     """Bouvet 2014: facemask pressure-controlled ventilation at 20 and 25 cmH2O,
     but not at 10 or 15 cmH2O, distended the gastric antrum. AnaSim opens a
     mask leak above 20 cmH2O even with a tight seal.
@@ -323,8 +309,7 @@ def test_high_airway_pressure_opens_facemask_leak_above_seal_threshold(engine_fa
             engine = copy.deepcopy(base)
             engine.set_airway_mode(airway)
             engine.set_bronchospasm(bronchospasm)
-            for _ in range(180):
-                engine.step(1.0)
+            advance_time(engine, 180.0, dt=1.0, monitors=False)
             outcomes[bronchospasm, airway] = (engine.state.paw_peak, engine.state.vt, engine.state.pa_co2)
 
     assert outcomes[0.0, "Mask"][0] < 20.0
@@ -334,18 +319,20 @@ def test_high_airway_pressure_opens_facemask_leak_above_seal_threshold(engine_fa
     assert outcomes[1.0, "Mask"][2] > outcomes[1.0, "ETT"][2] + 0.8
 
 
-def test_stage_ii_extubation_laryngospasm_and_bronchodilation(engine_factory, advance_time):
-    """Extubation at Stage II hypnosis provokes laryngospasm; epinephrine (blocked by
-    non-selective beta blockade) and ketamine relieve bronchospasm without mask double-counting.
-    """
+def test_stage_ii_extubation_provokes_laryngospasm(engine_factory, advance_time):
+    """Extubation at Stage II hypnosis provokes laryngospasm."""
     extub = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     extub.give_drug_bolus("propofol", 110.0)
-    advance_time(extub, 60.0, dt=1.0)
+    advance_time(extub, 60.0, dt=1.0, monitors=False)
     extub.state.airway_mode = AirwayType.ETT
     extub.set_airway_mode("Mask")
-    advance_time(extub, 15.0, dt=0.5)
+    advance_time(extub, 15.0, dt=0.5, monitors=False)
     assert extub.laryngospasm_severity > 0.20
 
+
+def test_epinephrine_and_ketamine_relieve_bronchospasm_with_beta_blocker_antagonism(engine_factory, advance_time):
+    """Epinephrine (antagonized by non-selective beta blockade) and ketamine relieve bronchospasm
+    without double-counting mask resistance."""
     epi_free = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     mask_bronch = copy.deepcopy(epi_free)
     mask_bronch.set_airway_mode("Mask")
@@ -354,20 +341,21 @@ def test_stage_ii_extubation_laryngospasm_and_bronchodilation(engine_factory, ad
     epi_blocked.give_drug_bolus("labetalol", 40.0)
     for model in (epi_free, epi_blocked, mask_bronch):
         model.set_bronchospasm(0.8)
-        advance_time(model, 60.0, dt=1.0)
+        advance_time(model, 60.0, dt=1.0, monitors=False)
     assert mask_bronch.state.va > 0.65 * epi_free.state.va
     ket_bronch = copy.deepcopy(epi_free)
     before_ket = ket_bronch.state.bronchospasm
     for model in (epi_free, epi_blocked):
         model.give_drug_bolus("epi", 20.0)
-        advance_time(model, 30.0, dt=0.5)
+        advance_time(model, 30.0, dt=0.5, monitors=False)
     assert epi_blocked.state.bronchospasm > epi_free.state.bronchospasm + 0.10
 
     ket_bronch.give_drug_bolus("ketamine", 100.0)
-    advance_time(ket_bronch, 60.0, dt=1.0)
+    advance_time(ket_bronch, 60.0, dt=1.0, monitors=False)
     assert ket_bronch.state.bronchospasm < before_ket - 0.10
 
 
+@pytest.mark.invariant
 def test_partial_airway_patency_and_flow_limited_reopen_conserve_dry_gas_pressure(
     engine_factory, advance_time
 ):
@@ -433,27 +421,29 @@ def test_partial_airway_patency_and_flow_limited_reopen_conserve_dry_gas_pressur
     assert _total_sevo_stpd() == pytest.approx(sevo_0, abs=1e-3)
 
 
-def test_psv_bronchospasm_reduces_va_and_mask_leak_entrainment_scales_smoothly(engine_factory, advance_time):
-    """Bronchospasm lowers alveolar ventilation during PSV, and a 99% facemask seal does not
-    bypass empty-reservoir starvation via a discontinuous room-air leak cliff."""
+def test_psv_bronchospasm_reduces_alveolar_ventilation(engine_factory, advance_time):
+    """Bronchospasm lowers alveolar ventilation during PSV."""
     psv_a = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     psv_a.set_airway_mode("ETT")
     psv_a.set_fgf(6.0, 0.0)
     psv_a.set_vent_settings(mode="PSV", rr=0, vt=0.0, peep=5.0, p_support=12.0, ie="1:2")
     psv_a.set_vent_power(True)
-    advance_time(psv_a, 30.0, dt=1.0)
+    advance_time(psv_a, 30.0, dt=1.0, monitors=False)
     psv_b = copy.deepcopy(psv_a)
     psv_b.set_bronchospasm(0.8)
-    advance_time(psv_a, 30.0, dt=1.0)
-    advance_time(psv_b, 30.0, dt=1.0)
+    advance_time(psv_a, 30.0, dt=1.0, monitors=False)
+    advance_time(psv_b, 30.0, dt=1.0, monitors=False)
     assert psv_b.state.va < 0.75 * psv_a.state.va
 
+
+def test_near_tight_mask_empty_reservoir_does_not_bypass_starvation(engine_factory, advance_time):
+    """A 99% facemask seal with an empty reservoir does not bypass starvation via room-air entrainment."""
     starved = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     starved.set_airway_mode("Mask")
     starved.set_fgf(0.0, 0.0)
     starved.circuit.reservoir_volume = 0.0
     starved.set_mask_seal(0.99)
-    advance_time(starved, 10.0, dt=0.5)
+    advance_time(starved, 10.0, dt=0.5, monitors=False)
     assert starved.state.va < 0.5
 
 
@@ -465,26 +455,28 @@ def test_succinylcholine_preserves_apneic_oxygenation(engine_factory, advance_ti
     )
     sux.set_airway_mode("Mask")
     sux.set_fgf(10.0, 0.0)
-    advance_time(sux, 180.0, dt=1.0)
+    advance_time(sux, 180.0, dt=1.0, monitors=False)
     sux.give_drug_bolus("propofol", 200.0)
     sux.give_drug_bolus("succinylcholine", 120.0)
-    advance_time(sux, 180.0, dt=1.0)
+    advance_time(sux, 180.0, dt=1.0, monitors=False)
     assert sux.airway_status.patency >= 0.10
     assert sux.state.sao2 > 95.0
 
 
 def test_succinylcholine_laryngospasm_relief_is_dose_responsive(engine_factory, advance_time):
-    """Higher succinylcholine rescue doses should break laryngospasm faster via central NMJ."""
+    """Higher succinylcholine rescue doses break laryngospasm faster via central NMJ."""
+    base = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    base.give_drug_bolus("propofol", 100.0)
+    advance_time(base, 45.0, dt=1.0, monitors=False)
+    base.laryngospasm_severity = 0.95
+
     times = {}
     for dose_mg in (10.0, 50.0):
-        eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-        eng.give_drug_bolus("propofol", 100.0)
-        advance_time(eng, 45.0, dt=1.0)
-        eng.laryngospasm_severity = 0.95
+        eng = copy.deepcopy(base)
         eng.give_drug_bolus("succinylcholine", dose_mg)
         relieved_t = None
         for t in range(1, 91):
-            eng.step(1.0)
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
             if relieved_t is None and eng.laryngospasm_severity < 0.25:
                 relieved_t = t
         times[dose_mg] = relieved_t
@@ -492,6 +484,7 @@ def test_succinylcholine_laryngospasm_relief_is_dose_responsive(engine_factory, 
     assert times[10.0] is None or times[50.0] < times[10.0]
 
 
+@pytest.mark.invariant
 def test_obstructed_breathing_aeration_and_oxygenation_dt_parity(engine_factory, advance_time):
     """Obstructed breathing maintains dt=0.05 vs dt=0.5 s aeration.frc and PaO2 parity."""
     obstr_pao2 = {}
@@ -499,7 +492,7 @@ def test_obstructed_breathing_aeration_and_oxygenation_dt_parity(engine_factory,
     for dt in (0.05, 0.5):
         obs = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
         obs.set_airway_obstruction(0.85)
-        advance_time(obs, 90.0, dt=dt)
+        advance_time(obs, 90.0, dt=dt, monitors=False)
         obstr_pao2[dt] = obs.state.pao2
         obstr_frc[dt] = obs.aeration.frc
     assert abs(obstr_pao2[0.05] - obstr_pao2[0.5]) < 1.5
@@ -512,7 +505,7 @@ def test_dead_drive_gas_does_not_splint_obstructed_mask_airway(engine_factory, a
     dead_v.set_ventilator_drive_gas("o2_only")
     dead_v.set_oxygen_supply_connected(False)
     dead_v.set_airway_mode("Mask")
-    advance_time(dead_v, 10.0, dt=0.5)
+    advance_time(dead_v, 10.0, dt=0.5, monitors=False)
     assert dead_v.state.mv < 0.5
     assert dead_v.state.paw_peak < 1.0
     assert dead_v.state.airway_obstruction > 0.30
@@ -523,42 +516,46 @@ def test_asystole_cannot_trigger_laryngospasm(engine_factory, advance_time):
     sinus = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     sinus.set_airway_mode("Mask")
     sinus.start_disturbance("stim_intubation_pulse")
-    advance_time(sinus, 10.0, dt=0.2)
+    advance_time(sinus, 10.0, dt=0.2, monitors=False)
     assert sinus.laryngospasm_severity > 0.5
 
     arrest = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     arrest.set_airway_mode("Mask")
     arrest.set_rhythm("ASYSTOLE")
-    advance_time(arrest, 30.0, dt=1.0)
+    advance_time(arrest, 30.0, dt=1.0, monitors=False)
     arrest.start_disturbance("stim_intubation_pulse")
-    advance_time(arrest, 10.0, dt=0.2)
+    advance_time(arrest, 10.0, dt=0.2, monitors=False)
     assert arrest.laryngospasm_severity < 0.05
 
 
 @pytest.mark.clinical
-def test_propofol_rescue_breaks_laryngospasm_and_esophageal_reset(engine_factory, advance_time):
+def test_propofol_rescue_breaks_laryngospasm(engine_factory, advance_time):
     """Afshan 2002 (pediatric, 0.8 mg/kg) and Nawfal and Baraka 2002 (3-case report, 0.25 mg/kg):
-    propofol relieves active laryngospasm (tested here at 0.8 mg/kg); clear_esophageal resets
-    esophageal mechanics so gastric CO2/distension does not leak across cycles."""
-    # 1. Propofol 0.8 mg/kg breaks Stage II laryngospasm markedly faster than untreated control.
+    propofol 0.8 mg/kg breaks Stage II laryngospasm faster than untreated control."""
     ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=7), start=True)
-    prop = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=7), start=True)
-    for eng in (ctrl, prop):
-        eng.set_airway_mode("Mask")
-        eng.pk["propofol"].state.ce = eng.pk["propofol"].state.ce_response = 2.2
-        eng.pk["propofol"].state.c1 = 2.2
-        eng.set_drug_rate("propofol", 80.0)
-        eng.laryngospasm_severity = 0.85
+    ctrl.set_airway_mode("Mask")
+    ctrl.pk["propofol"].state.ce = ctrl.pk["propofol"].state.ce_response = 2.2
+    ctrl.pk["propofol"].state.c1 = 2.2
+    ctrl.set_drug_rate("propofol", 80.0)
+    ctrl.laryngospasm_severity = 0.85
+    prop = copy.deepcopy(ctrl)
     prop.give_drug_bolus("propofol", round(0.8 * prop.patient.weight))
     advance_time(ctrl, 35.0, dt=0.5, monitors=False)
     advance_time(prop, 35.0, dt=0.5, monitors=False)
     assert prop.laryngospasm_severity < ctrl.laryngospasm_severity - 0.15
     assert prop.laryngospasm_severity < 0.25
 
-    # 2. clear_esophageal recreates clean esophageal mechanics across repeated activations.
+
+def test_clear_esophageal_resets_esophageal_mechanics_and_co2(engine_factory, advance_time):
+    """Clearing esophageal intubation zeros accumulated esophageal volume, PEEP, and gastric CO2."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
     eng.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
-    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    # Stop mid-inspiration so esophageal volume, PEEP, and gastric CO2 are all populated before clearing.
+    advance_time(eng, 11.0, dt=0.5, monitors=False)
+    assert eng.airway_crisis.esophageal_mech.volume > 0.0
+    assert eng.airway_crisis.esophageal_mech.peep > 0.0
+    assert eng.airway_crisis.esophageal_co2_mmhg > 0.0
+
     eng.set_esophageal_intubation(False)
     assert eng.airway_crisis.esophageal_mech.volume == 0.0
     assert eng.airway_crisis.esophageal_mech.peep == 0.0
@@ -566,18 +563,9 @@ def test_propofol_rescue_breaks_laryngospasm_and_esophageal_reset(engine_factory
 
 
 @pytest.mark.clinical
-def test_lateral_position_and_partial_obstruction_compensation_isono_2002_hoshino_2009(
-    engine_factory, advance_time,
-):
+def test_lateral_position_halves_unsupported_pharyngeal_collapse_isono_2002(engine_factory, advance_time):
     """Isono 2002: left lateral decubitus lowers passive pharyngeal closing pressure
-    ~3 cmH2O (halving unsupported sedated collapse without eliminating it entirely).
-    Hoshino 2009: mild partial upper-airway obstruction preserves >85% of spontaneous
-    tidal volume and alveolar ventilation via duty-cycle/load compensation, whereas
-    severe obstruction abolishes alveolar ventilation.
-    """
-    from anasim.patient.patient import Patient
-    from anasim.physiology.respiration import RespiratoryModel
-
+    ~3 cmH2O, halving unsupported sedated collapse without eliminating it."""
     supine = engine_factory(config=SimulationConfig(tci_enabled=True, rng_seed=1), start=True)
     lateral = engine_factory(
         config=SimulationConfig(tci_enabled=True, rng_seed=1), start=True, position="left_lateral",
@@ -595,8 +583,11 @@ def test_lateral_position_and_partial_obstruction_compensation_isono_2002_hoshin
     advance_time(supine, 1.0, dt=0.5, monitors=False)
     assert supine.state.airway_obstruction == pytest.approx(lateral.state.airway_obstruction, abs=0.03)
 
-    # Hoshino 2009 Table 1: mild obstruction (patency 0.80) preserves >85% VT and VA,
-    # while severe obstruction (patency 0.20) drops VT below 40% and abolishes VA.
+
+@pytest.mark.clinical
+def test_partial_obstruction_load_compensation_hoshino_2009():
+    """Hoshino 2009 Table 1: mild partial upper-airway obstruction (patency 0.80) preserves
+    >85% VT and >65% VA via load compensation, whereas severe obstruction (0.20) abolishes VA."""
     base = RespiratoryModel(Patient(age=35, weight=70, height=170, sex="male"))
     mild = copy.deepcopy(base)
     severe = copy.deepcopy(base)
@@ -607,3 +598,24 @@ def test_lateral_position_and_partial_obstruction_compensation_isono_2002_hoshin
     assert s_mild.va > 0.65 * s_base.va > 1.0
     assert s_sev.vt < 0.40 * s_base.vt
     assert s_sev.va == 0.0
+
+
+@pytest.mark.clinical
+@pytest.mark.parametrize("airway", ["SGA", "FONA"])
+def test_stage2_sga_and_fona_removal_triggers_extubation_stimulus(engine_factory, advance_time, airway):
+    """Removing an SGA or FONA during Stage II anesthesia triggers the extubation airway-reflex
+    window and raises laryngospasm risk above an unstimulated control (Ombaka 2019; Mathew and
+    Mathew 2015; Asai 1998)."""
+    ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.2, rng_seed=19), start=True)
+    rem = engine_factory(config=SimulationConfig(mode="awake", dt=0.2, rng_seed=19), start=True)
+    for eng in (ctrl, rem):
+        eng.set_airway_mode(airway)
+        eng.pk["propofol"].state.ce = eng.pk["propofol"].state.ce_response = 2.0
+        eng.pk["propofol"].state.c1 = 2.0
+        eng.set_drug_rate("propofol", 80.0)
+        advance_time(eng, 2.0, dt=0.2, monitors=False)
+    rem.set_airway_mode("Mask")
+    assert rem._extubation_stimulus_until > rem.state.time
+    advance_time(ctrl, 6.0, dt=0.2, monitors=False)
+    advance_time(rem, 6.0, dt=0.2, monitors=False)
+    assert rem.laryngospasm_severity > ctrl.laryngospasm_severity + 0.15

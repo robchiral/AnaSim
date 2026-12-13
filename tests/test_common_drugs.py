@@ -27,6 +27,7 @@ from anasim.physiology.respiration import RespiratoryModel
 from anasim.scenarios.base import require_tof_count_at_most
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize(
     "model_type,v1,rates,dose,half_life,rr_half_life,c25,gamma",
     [
@@ -85,7 +86,7 @@ def test_opioid_two_hour_infusion_matches_source_odes(
     ("hydromorphone", HydromorphonePK, 0.05, (1.5, 4.5), 0.696, (2.0, 2.5)),
 ])
 def test_long_opioid_infusions_follow_separate_respiratory_endpoints(
-    engine_factory, drug, pk_cls, dose, peak_hours, rate_fraction, nadir_hours,
+    engine_factory, advance_time, drug, pk_cls, dose, peak_hours, rate_fraction, nadir_hours,
 ):
     """Meissner 2023: 2-h infusions of morphine 0.2 or hydromorphone 0.05 mg/kg.
 
@@ -118,11 +119,10 @@ def test_long_opioid_infusions_follow_separate_respiratory_endpoints(
         if minute == 120:
             e = engine_factory(config=SimulationConfig(mode="awake", rng_seed=4), start=True)
             e.set_drug_rate(drug, dose * e.patient.weight / 2.0)
-            for _ in range(5):
-                e.step(2.0)
+            advance_time(e, 10.0, dt=2.0, monitors=False)
             assert e.pk[drug].state.c1 > 0.0 and e.state.bis > 85.0
             e.pk[drug] = copy.deepcopy(pk)
-            e.step(2.0)
+            advance_time(e, 2.0, dt=2.0, monitors=False)
             assert e.state.bis > 85.0 and e.state.rr < baseline_rr
         if state.pa_co2 - baseline_co2 > peak_co2:
             peak_co2, peak_hour = state.pa_co2 - baseline_co2, minute / 60
@@ -391,6 +391,7 @@ def test_uemura_2023_ephedrine_5min_response_is_age_invariant_under_volatile_ga(
     assert abs(deltas[80][1] - deltas[55][1]) < 0.03
 
 
+@pytest.mark.clinical
 def test_ephedrine_repeated_boluses_have_a_smaller_pressor_response(patient):
     """Calibrated IV tolerance, with Persky 2004 tolerance timing, limits repeated doses."""
     final_pressures = []

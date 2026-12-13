@@ -50,7 +50,7 @@ and 95% confidence intervals.
 
 | Script | Report | Scope |
 |--------|--------|-------|
-| `vitaldb_ventilation.py` | [results/vitaldb_ventilation.md](results/vitaldb_ventilation.md) | Circuit resistance, sensor lag, capnography, VCV/PCV airway resistance by BMI and PFT, 5-fold patient-grouped supine compliance CV, and PEEP aeration |
+| `vitaldb_ventilation.py` | [results/vitaldb_ventilation.md](results/vitaldb_ventilation.md) | Circuit resistance, sensor lag, PCV pressure rise, capnography, VCV airway resistance by BMI and PFT, 5-fold patient-grouped supine compliance CV, PEEP aeration, and EtO₂ |
 | `vitaldb_peep.py` | [results/vitaldb_peep.json](results/vitaldb_peep.json) | Pre-incision PEEP step audit and `LungAeration` / `RespiratoryMechanics` replay |
 | `vitaldb_anesthetics.py` | [results/vitaldb_anesthetics.md](results/vitaldb_anesthetics.md) | Propofol-to-BIS and inspired-to-end-tidal sevoflurane uptake (unfitted) |
 | `vitaldb_sevo_bis.py` | [results/vitaldb_sevo_bis.md](results/vitaldb_sevo_bis.md) | End-tidal sevoflurane (with optional remifentanil) to BIS during maintenance and emergence (unfitted) |

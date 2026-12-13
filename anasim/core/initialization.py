@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -13,7 +14,6 @@ from anasim.patient.pd.anesthesia import (
     SEVO_BIS_AGE_REF,
     hypothermia_narcosis_fraction,
 )
-from anasim.physiology.disturbances import DisturbanceEffects
 
 from . import monitors as monitor_core
 from . import projection as projection_core
@@ -201,7 +201,9 @@ def _initialize_steady_state(engine: SimulationEngine) -> None:
     engine.state.airway_mode = AirwayType.ETT
     engine.resp.state.apnea = True
     _configure_controlled_ventilation(engine, targets)
-    nominal_pk = _seed_steady_state_subsystems(engine, profile, targets, nominal_patient=nominal_patient)
+    nominal_pk, seeded_tci = _seed_steady_state_subsystems(
+        engine, profile, targets, nominal_patient=nominal_patient,
+    )
     projection_core.sync_state_from_models(engine)
     spec = engine.disturbances.spec
     if engine.disturbance_active and spec is not None and not spec.finite:
@@ -209,7 +211,7 @@ def _initialize_steady_state(engine: SimulationEngine) -> None:
         # ongoing surgery, is already established.
         engine.disturbance_start_time = engine.state.time - spec.established_s
     if engine.config.tci_enabled:
-        _attach_startup_controllers(engine, targets)
+        _attach_startup_controllers(engine, targets, seeded_tci=seeded_tci)
     _run_hidden_settle(engine, profile, targets, nominal_pk=nominal_pk, nominal_patient=nominal_patient)
     runtime_core.update_pk_covariates(engine, engine.state.co)
     if engine.infusion_rates["nore"] <= 0.0:
@@ -228,21 +230,26 @@ def _select_profile(engine: SimulationEngine) -> StartupProfile:
     return TIVA_PROFILE
 
 
-def _solve_startup_targets(
-    engine: SimulationEngine, profile: StartupProfile, *, nominal_patient: Patient | None = None,
+@lru_cache(maxsize=64)
+def _solve_startup_targets_cached(
+    age: float,
+    weight: float,
+    height: float,
+    sex: str,
+    baseline_temp: float,
+    profile: StartupProfile,
 ) -> StartupTargets:
-    if nominal_patient is None:
-        p = engine.patient
-        nominal_patient = Patient(age=p.age, weight=p.weight, height=p.height, sex=p.sex)
+    nominal_patient = Patient(age=age, weight=weight, height=height, sex=sex)
     # Volatile startup solves age-adjusted MAC at reference age rather than
     # chasing raw BIS in older adults (Purdon 2015; Ni 2019; Kreuzer 2020).
     bis_patient = (
-        Patient(age=SEVO_BIS_AGE_REF, weight=nominal_patient.weight, height=nominal_patient.height, sex=nominal_patient.sex)
+        Patient(age=SEVO_BIS_AGE_REF, weight=weight, height=height, sex=sex)
         if profile.primary_hypnotic == "volatile"
         else nominal_patient
     )
     bis_model = BISModel(bis_patient)
-    response_model = ClinicalResponseModel(nominal_patient.age)
+    response_model = ClinicalResponseModel(age)
+    bis_temp = baseline_temp if profile.primary_hypnotic != "volatile" else 37.0
 
     def objective(x):
         primary_load = x[0]
@@ -257,7 +264,6 @@ def _solve_startup_targets(
         opioid_remi_eq = (
             opioid_ce * FENTANYL_REMI_POTENCY if profile.opioid_drug == "fentanyl" else opioid_ce
         )
-        bis_temp = engine.patient.baseline_temp if profile.primary_hypnotic != "volatile" else 37.0
         bis_val = bis_model.compute_bis(prop_ce, mac_sevo=mac, temp_c=bis_temp)
         tol_val = response_model.tolerance(prop_ce, opioid_remi_eq, mac_sevo=mac)
         tol_deficit = max(0.0, profile.tol_target - tol_val)
@@ -281,6 +287,15 @@ def _solve_startup_targets(
     if profile.primary_hypnotic == "volatile":
         return StartupTargets(mac=primary_load, **opioid_kwargs)
     return StartupTargets(prop_ce=primary_load * bis_model.c50, **opioid_kwargs)
+
+
+def _solve_startup_targets(
+    engine: SimulationEngine, profile: StartupProfile, *, nominal_patient: Patient | None = None,
+) -> StartupTargets:
+    p = engine.patient if nominal_patient is None else nominal_patient
+    return _solve_startup_targets_cached(
+        p.age, p.weight, p.height, p.sex, engine.patient.baseline_temp, profile,
+    )
 
 
 def _configure_controlled_ventilation(engine: SimulationEngine, targets: StartupTargets) -> None:
@@ -315,7 +330,7 @@ def _seed_steady_state_subsystems(
     targets: StartupTargets,
     *,
     nominal_patient: Patient | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, TCIController]]:
     engine.set_vaporizer(0.0)
     engine.set_fgf(profile.fgf_o2_l_min, profile.fgf_air_l_min, 0.0)
     engine.infusion_rates["propofol"] = 0.0
@@ -328,10 +343,8 @@ def _seed_steady_state_subsystems(
     runtime_core.update_pk_covariates(engine, engine.hemo.base_co_l_min)
     if nominal_patient is None:
         nominal_patient = Patient(age=p.age, weight=p.weight, height=p.height, sex=p.sex)
-    nominal_pk = {
-        key: get_drug_spec(key).pk_model(nominal_patient, engine.config)
-        for key in ("propofol", "remi", "fentanyl")
-    }
+    nominal_pk: dict[str, Any] = {}
+    seeded_tci: dict[str, TCIController] = {}
     for key, target_ce, keep_infusion in (
         ("propofol", targets.prop_ce, True),
         ("remi", targets.remi_ce, profile.opioid_infusion),
@@ -340,16 +353,21 @@ def _seed_steady_state_subsystems(
         if target_ce <= 0.0:
             continue
         if engine.config.tci_enabled and keep_infusion:
-            engine.infusion_rates[key] = _seed_tci_history(
+            rate, reusable_ctrl = _seed_tci_history(
                 engine, key, target_ce, profile.history_minutes,
             )
+            engine.infusion_rates[key] = rate
+            if reusable_ctrl is not None:
+                seeded_tci[key] = reusable_ctrl
         else:
-            nom_model = nominal_pk[key]
+            nom_model = get_drug_spec(key).pk_model(nominal_patient, engine.config)
             ref_history = _infusion_history(nom_model, profile.history_minutes)
             rate_per_min = target_ce / float(ref_history[-1])
             nom_model.set_state_vector(ref_history * rate_per_min)
             engine.pk[key].set_state_vector(_infusion_history(engine.pk[key], profile.history_minutes) * rate_per_min)
             engine.infusion_rates[key] = _maintenance_rate(nom_model, target_ce) if keep_infusion else 0.0
+            if keep_infusion and not engine.config.tci_enabled:
+                nominal_pk[key] = nom_model
     engine.resp.initialize_drug_effects(
         engine.pk["propofol"].state.ce_resp,
         engine.pk["remi"].state.ce_resp,
@@ -384,24 +402,29 @@ def _seed_steady_state_subsystems(
         ce_slow_opioid=slow_opioid_ce,
         pit=pit_init,
         peep_cmH2O=peep_init,
+        temp_c=engine.patient.baseline_temp,
+        shivering=engine.thermal.shiver_level,
     )
     fi_agent = 0.0
     if profile.primary_hypnotic == "volatile":
-        _seed_volatile_history(engine, targets.mac, profile.history_minutes)
+        fi_agent = _seed_volatile_history(engine, targets.mac, profile.history_minutes)
         # Start at the untreated anesthetic steady state so the hidden settle
         # handles only circuit and monitor transients.
         mac_sevo_art = engine.pk_sevo.state.p_art * 100.0 / engine.pk_sevo.mac_age
-        engine.hemo.initialize_steady_state(
-            prop_cp,
-            remi_cp,
-            engine.pk_nore.state.ce,
-            mac_sevo=mac_sevo_art,
-            remifentanil_cp=remi_cp,
-            ce_slow_opioid=slow_opioid_ce,
-            pit=pit_init,
-            peep_cmH2O=peep_init,
-        )
-        fi_agent = _seed_volatile_history(engine, targets.mac, profile.history_minutes)
+        if abs(mac_sevo_art - initial_mac_sevo) > 1e-9:
+            engine.hemo.initialize_steady_state(
+                prop_cp,
+                remi_cp,
+                engine.pk_nore.state.ce,
+                mac_sevo=mac_sevo_art,
+                remifentanil_cp=remi_cp,
+                ce_slow_opioid=slow_opioid_ce,
+                pit=pit_init,
+                peep_cmH2O=peep_init,
+                temp_c=engine.patient.baseline_temp,
+                shivering=engine.thermal.shiver_level,
+            )
+            fi_agent = _seed_volatile_history(engine, targets.mac, profile.history_minutes)
         engine.tof_pd.seed_volatile_equilibration(
             engine.pk_sevo.state.mac, engine.pk_n2o.state.mac,
         )
@@ -419,7 +442,7 @@ def _seed_steady_state_subsystems(
         engine.hemo.state.co,
         o2_uptake * engine.resp.rq,
     )
-    return nominal_pk
+    return nominal_pk, seeded_tci
 
 
 def _infusion_history(pk_model, duration_min: float) -> np.ndarray:
@@ -438,35 +461,55 @@ def _maintenance_rate(pk_model, target_ce: float) -> float:
     return rate_per_min / 60.0
 
 
-def _seed_tci_history(engine: SimulationEngine, key: str, target_ce: float, duration_min: float) -> float:
-    """Simulate duration_min of effect-site TCI at target_ce; return rate in model units/s."""
+def _seed_tci_history(
+    engine: SimulationEngine, key: str, target_ce: float, duration_min: float,
+) -> tuple[float, TCIController | None]:
+    """Simulate duration_min of effect-site TCI at target_ce; return (rate, reusable_controller)."""
     spec = get_drug_spec(key)
     max_rate = _tci_max_rate(spec).internal_rate(engine.patient.weight)
     pk_model = engine.pk[key]
     pump = engine.pump_pk.get(key, pk_model)
+    engine_sampling = max(engine.config.dt, 0.1)
+    engine_control = max(10.0, engine_sampling)
+    reuse_ctrl = (
+        abs(max(1, math.ceil(engine_control / engine_sampling - 1e-9)) * engine_sampling - 10.0) <= 1e-9
+        and (spec.fixed_tci_mode is None or spec.fixed_tci_mode.value == "effect_site")
+    )
     ctrl = TCIController(
-        pump, target_compartment="effect_site", max_rate=max_rate, sampling_time=10.0, control_time=10.0,
+        pump,
+        target_compartment="effect_site",
+        max_rate=max_rate,
+        sampling_time=engine_sampling if reuse_ctrl else 10.0,
+        control_time=10.0,
     )
     ctrl.set_target(target_ce)
     A_pump, B_pump = pump.get_ss_matrices()
     Ad_pump, Bd_pump = _discretize(A_pump / 60.0, B_pump, 10.0)
+    Bd_pump_col = Bd_pump[:, 0]
     x_pump = pump.state_vector()
     if pump is not pk_model:
         A_pk, B_pk = pk_model.get_ss_matrices()
         Ad_pk, Bd_pk = _discretize(A_pk / 60.0, B_pk, 10.0)
+        Bd_pk_col = Bd_pk[:, 0]
         x_pk = pk_model.state_vector()
     steps = max(1, round(duration_min * 60.0 / 10.0))
     rate = 0.0
-    for step in range(steps):
-        pump.set_state_vector(x_pump)
-        rate = ctrl.step(sim_time=step * 10.0)
-        x_pump = Ad_pump @ x_pump + Bd_pump[:, 0] * rate
+    for _ in range(steps):
+        ctrl.x = x_pump[:, None]
+        rate = ctrl._control_rate()
+        x_pump = Ad_pump @ x_pump + Bd_pump_col * rate
         if pump is not pk_model:
-            x_pk = Ad_pk @ x_pk + Bd_pk[:, 0] * rate
+            x_pk = Ad_pk @ x_pk + Bd_pk_col * rate
     pump.set_state_vector(x_pump)
     if pump is not pk_model:
         pk_model.set_state_vector(x_pk)
-    return rate
+    if reuse_ctrl:
+        ctrl._time = 0.0
+        ctrl._next_update = 0.0
+        ctrl.infusion_rate = rate
+        ctrl.sync_state_estimate(pump)
+        return rate, ctrl
+    return rate, None
 
 
 def _oxygen_uptake_l_min(engine: SimulationEngine, targets: StartupTargets) -> float:
@@ -628,7 +671,7 @@ def _run_hidden_settle(
         engine._tol_current = projection_core.stimulus_tolerance(engine)
         spec = engine.disturbances.spec
         stimulus = (
-            DisturbanceEffects()
+            runtime_core._ZERO_DISTURBANCE
             if spec is None or spec.finite
             else runtime_core.stimulus_effects(engine, step_dt)
         )
@@ -655,10 +698,6 @@ def _run_hidden_settle(
                 monitor_core.compute_capno_value(engine, physiology.resp_state, step_dt)[-1]
             )
         engine.state.time += step_dt
-
-    projection_core.seed_arterial_monitors(
-        engine, engine.hemo.state, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
-    )
 
     engine.arrhythmias.rng = saved_arr_rng
     engine.arrhythmias.reset()
@@ -687,10 +726,21 @@ def _run_hidden_settle(
     engine.hemo._epi_pressor_ce = 0.0
     engine.hemo._epi_high_pressor_ce = 0.0
     engine.hemo._epi_chrono_effect = 0.0
-    engine.hemo.smoothed_epi_hr = 0.0
+    pr_settle, bpr_settle = engine.hemo._nore_preload_reserves()
+    nore_hr_settle = engine.hemo._calc_nore_effects(
+        engine.pk_nore.state.ce,
+        anesthetic_depth=engine.hemo._nore_anesthetic_depth,
+        preload_reserve=pr_settle,
+        basal_preload_reserve=bpr_settle,
+    )[0]
+    engine.hemo.smoothed_epi_hr = (
+        nore_hr_settle
+        + engine.hemo._hyperthermia_hr_add(engine.state.temp_c, engine.sepsis.severity)
+    )
     engine.hemo._epi_beta2_effect = 0.0
     engine.hemo._epi_venous_alpha = 0.0
     engine.hemo._epi_pulse_factor = 1.0
+    engine.hemo._adrenergic_chrono = max(0.0, nore_hr_settle)
     engine.hemo.invalidate_state_cache()
     engine.glucose.reset_to_baseline(engine.hemo.fluids)
     lac_base = engine.lactate.base_removed_mmol
@@ -704,17 +754,88 @@ def _run_hidden_settle(
     engine.state.hco3 = float(engine.resp.state.hco3)
     engine.state.base_excess = float(engine.resp.state.base_excess)
     engine.cerebral.anoxic_s = 0.0
+    engine.cerebral.ischemic_stunning_s = 0.0
     engine.cerebral.cortical_injury = 0.0
     engine.cerebral.brainstem_injury = 0.0
+    engine.cerebral.dysfunction = 0.0
+    engine.cerebral.tissue_oxygen = 1.0
+    engine.cerebral._electrical_oxygen = 1.0
+    engine.cerebral.hypercapnic_coma_s = 0.0
     engine.cerebral.hypoglycemic_dysfunction = 0.0
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0
     engine.state.time = saved_time
+    # Refresh hemodynamic caches, pulmonary pressures, cerebral baseline, BIS, and
+    # arterial monitors after clearing acute hidden-settle accumulators.
+    for _ in range(2):
+        engine.hemo.invalidate_state_cache()
+        engine._sync_pulmonary_pressures(settle_pulmonary_transit=False)
+        hs_post = engine.hemo.state
+        engine.hemo._last_intrinsic_co = hs_post.intrinsic_co
+        engine.hemo._prev_map = hs_post.perfusion_map
+        engine.hemo._prev_co = hs_post.co
+        engine.hemo.renal_perfusion = engine.hemo._compute_renal_perfusion(
+            hs_post.map, hs_post.co, engine.sepsis.severity,
+        )
+    hs_post = engine.hemo.state
+    projection_core.project_hemodynamics(engine, hs_post)
+    engine.cerebral.seed_steady_state(
+        hs_post.perfusion_map,
+        engine.state.hb_g_dl,
+        engine.state.sao2,
+        engine.resp.state.pa_co2_37,
+        engine.resp.state.ph_37,
+        venous_pressure=hs_post.venous_pressure,
+        temp_c=engine.state.temp_c,
+        anesthetic_depth=clamp01(engine.thermal.depth_index),
+        volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
+    )
+    engine.cerebral.hypoglycemic_dysfunction = 0.0
+    prop_bis, adj_bis, eto_bis, midaz_bis = projection_core.bis_hypnotic_inputs(engine)
+    drug_bis = engine.bis.compute_bis(
+        engine.state.hypnotic_ce,
+        engine.state.mac_sevo,
+        engine.state.ketamine_ce,
+        engine.state.opioid_ce,
+        temp_c=engine.state.temp_c,
+    )
+    nx_scale = 1.0 - 0.55 * engine.neuraxial.unconsciousness
+    eff_cortical = engine.cerebral.cortical_function * nx_scale
+    engine.bis.initialize(
+        drug_bis,
+        cortical_function=eff_cortical,
+        ce_prop=prop_bis,
+        ce_adjunct=adj_bis,
+        ce_etomidate=eto_bis,
+        ce_midazolam=midaz_bis,
+        mac_sevo=engine.state.mac_sevo,
+        ce_ketamine=engine.state.ketamine_ce,
+        ce_opioid=engine.state.opioid_ce,
+        temp_c=engine.state.temp_c,
+    )
+    bis_stim = runtime_core.stimulus_effects(engine, 0.0).bis if engine.disturbance_active else 0.0
+    bis_val = float(clamp((drug_bis + bis_stim) * eff_cortical, 0.0, 100.0))
+    engine.state.bis = bis_val
+    engine.smooth_bis = bis_val
+    engine._bis_noise = 0.0
+    engine.state.display_bis = bis_val
+    engine.state.loc = float(projection_core.loss_of_response(engine))
+    projection_core.seed_arterial_monitors(
+        engine, hs_post, hr=engine.state.hr, map_mmhg=engine.state.map, sv_ml=engine.state.sv,
+    )
 
 
-def _attach_startup_controllers(engine: SimulationEngine, targets: StartupTargets) -> None:
+def _attach_startup_controllers(
+    engine: SimulationEngine,
+    targets: StartupTargets,
+    *,
+    seeded_tci: dict[str, TCIController] | None = None,
+) -> None:
     """Attach TCI controllers before the hidden settle so they hold the seeded targets through equilibration."""
     projection_core.sync_pk_state(engine)
     for key, target_ce in (("propofol", targets.prop_ce), ("remi", targets.remi_ce)):
         if target_ce > 0.0:
+            if seeded_tci is not None and key in seeded_tci:
+                engine.tci[key] = seeded_tci[key]
+                engine._tci_accumulators.pop(key, None)
             engine.enable_tci(key, target_ce, mode="effect_site")

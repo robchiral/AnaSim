@@ -139,6 +139,7 @@ def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
     assert 0 < reading.count < 15
 
 
+@pytest.mark.invariant
 def test_ptc_count_decreases_monotonically_with_deeper_block_and_lower_scale():
     """Higher deep_block_ratio or lower ptc_scale monotonically reduces the reported PTC count."""
     ptc_vals = []

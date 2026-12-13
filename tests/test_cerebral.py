@@ -13,14 +13,9 @@ from anasim.core.state import SimulationConfig
 from anasim.physiology.cerebral import CerebralModel
 
 
-def _run(engine, seconds):
-    for _ in range(round(seconds * 10)):
-        engine.step(0.1)
-
-
 @pytest.mark.parametrize(("map_mmhg", "saturation"), [(0, 98), (90, 10)])
 def test_severe_supply_failure_suppresses_responsiveness_bis_and_breathing_until_it_returns(
-        awake_engine, monkeypatch, map_mmhg, saturation):
+        awake_engine, advance_time, monkeypatch, map_mmhg, saturation):
     brain = awake_engine.cerebral
     # Moderate hypotension and desaturation leave cerebral function intact.
     brain.step(600, 60, 13.5, 90, 40, 7.4)
@@ -30,23 +25,25 @@ def test_severe_supply_failure_suppresses_responsiveness_bis_and_breathing_until
         brain, "step", lambda dt, *_, **__: step(brain, dt, map_mmhg, brain.baseline_hb, saturation, 40, 7.4)
     )
     # Function starts to fail after a few seconds; BIS shows it after the monitor's processing delay.
-    _run(awake_engine, 4)
+    advance_time(awake_engine, 4.0, dt=0.1, monitors=False)
     assert brain.dysfunction < 0.1
-    _run(awake_engine, 8)
+    advance_time(awake_engine, 8.0, dt=0.1, monitors=False)
     assert brain.dysfunction > 0.85 and awake_engine.state.bis > 80
-    _run(awake_engine, 28)
+    advance_time(awake_engine, 28.0, dt=0.1, monitors=False)
     assert awake_engine.state.bis < 5 and awake_engine.state.loc > 0.95
     assert awake_engine.resp.state.effort_rr < 5
     assert check_intubation(awake_engine) is None
     monkeypatch.undo()
-    for _ in range(180):
-        awake_engine.step(1.0)
+    advance_time(awake_engine, 180.0, dt=1.0, monitors=False)
     assert awake_engine.state.loc < 0.01 and awake_engine.state.bis > 80
     feedback = check_intubation(awake_engine)
     assert feedback is not None and feedback.blocked
 
 
-def test_postanoxic_recovery_beyond_five_minutes_separates_cortex_brainstem_and_cpr_delay(awake_engine):
+@pytest.mark.clinical
+def test_postanoxic_recovery_beyond_five_minutes_separates_cortex_brainstem_and_cpr_delay(
+    awake_engine, advance_time,
+):
     """Postanoxic cortical impairment stays graded beyond 5 min rather than locking
     permanent coma (O'Keefe 2025; Astrup 1981; Hofmeijer 2015; Jørgensen and
     Malchow-Møller 1981): >5 min zero-flow produces acute post-ROSC cortical
@@ -66,7 +63,7 @@ def test_postanoxic_recovery_beyond_five_minutes_separates_cortex_brainstem_and_
         brain.step(1.0, 90, 13.5, 98, 40, 7.4)
     early_cortical = brain.cortical_function
     early_drive = brain.respiratory_drive
-    _run(awake_engine, 30)
+    advance_time(awake_engine, 30.0, dt=0.1, monitors=False)
     assert awake_engine.state.bis < 35 and awake_engine.state.loc > 0.75
     assert awake_engine.resp.state.effort_rr > 5
     assert early_drive > early_cortical + 0.35
@@ -76,7 +73,7 @@ def test_postanoxic_recovery_beyond_five_minutes_separates_cortex_brainstem_and_
         brain.step(1.0, 90, 13.5, 98, 40, 7.4)
     assert brain.cortical_function > early_cortical + 0.30
     assert brain.unresponsiveness < 0.60
-    _run(awake_engine, 30)
+    advance_time(awake_engine, 30.0, dt=0.1, monitors=False)
     assert awake_engine.state.bis > 50 and awake_engine.state.loc < 0.50
 
     # Earlier effective CPR reduces anoxic exposure and cortical/brainstem impairment.
@@ -122,7 +119,7 @@ def test_co2_narcosis_is_delayed_and_reversible():
     assert brain.co2_narcosis < 0.01 and brain.unresponsiveness < 0.01
 
 
-def test_oxygenated_hypoventilation_impairs_response_and_ventilation_reverses_it(awake_engine):
+def test_oxygenated_hypoventilation_impairs_response_and_ventilation_reverses_it(awake_engine, advance_time):
     engine = awake_engine
     engine.set_airway_mode("ETT")
     engine.set_fgf(10, 0)
@@ -130,29 +127,27 @@ def test_oxygenated_hypoventilation_impairs_response_and_ventilation_reverses_it
     engine.set_drug_rate("roc", 8)
     engine.set_vent_settings(mode="VCV", rr=6, vt=0.2, peep=5, ie="1:2")
     engine.set_vent_power(True)
-    for _ in range(600):
-        engine.step(2.0)
+    advance_time(engine, 1200.0, dt=2.0, monitors=False)
     state = engine.state
     assert state.pa_co2 > 90 and state.ph < 7.15
     assert state.sao2 > 98 and state.map > 65 and state.twitch < 1
     assert state.loc > 0.6 and state.bis > 80
     assert engine.cerebral.anoxic_s == 0
     engine.set_vent_settings(mode="VCV", rr=15, vt=0.5, peep=5, ie="1:2")
-    for _ in range(600):
-        engine.step(2.0)
+    advance_time(engine, 1200.0, dt=2.0, monitors=False)
     assert state.pa_co2 < 50 and state.loc < 0.01
 
 
-def test_elderly_arrest_bis_delay_and_anemic_hypotension_dysfunction(engine_factory):
-    """Elderly BIS smoothing still reflects arrest ischemia promptly; severe anemia
-    compounds cerebral oxygen delivery failure during moderate hypotension.
-    """
+def test_elderly_arrest_bis_reflects_ischemia_promptly(engine_factory, advance_time):
+    """Elderly BIS smoothing still reflects arrest ischemia promptly."""
     elderly = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, age=85)
     elderly.set_rhythm("VFIB")
-    for _ in range(70):
-        elderly.step(0.5)
+    advance_time(elderly, 35.0, dt=0.5, monitors=False)
     assert elderly.state.bis < 10.0
 
+
+def test_severe_anemia_compounds_hypotensive_cerebral_dysfunction():
+    """Severe anemia compounds cerebral oxygen delivery failure during moderate hypotension."""
     anemic, normal_hb = CerebralModel(6.0), CerebralModel(14.0)
     anemic.step(120.0, 34.0, 6.0, 95.0, 40.0, 7.4)
     normal_hb.step(120.0, 34.0, 14.0, 95.0, 40.0, 7.4)
@@ -197,6 +192,7 @@ def test_cerebrovascular_co2_reactivity_hypoxia_protection_and_csf_adaptation():
     assert chronic_retainer.tissue_oxygen == pytest.approx(1.0, abs=1e-4)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize(("hb", "saturation"), [(14.5, 98.0), (14.5, 48.3), (8.0, 98.0)])
 @pytest.mark.parametrize("dt", [1.0, 10.0])
 def test_pressure_recovery_during_hypocapnia_preserves_cerebral_function(hb, saturation, dt):
@@ -282,10 +278,10 @@ def test_cpr_cerebral_perfusion_does_not_wake_vfib_patient_and_limits_anoxia(
     engine.set_vent_settings(mode="VCV", rr=10, vt=0.5, peep=0.0, ie="1:2", fio2=1.0)
     engine.set_vent_power(True)
     engine.set_rhythm("VFIB")
-    advance_time(engine, 15.0, dt=1.0)
+    advance_time(engine, 15.0, dt=1.0, monitors=False)
     engine.set_chest_compressions(True)
     engine.give_drug_bolus("epi", 1000.0)
-    advance_time(engine, 120.0, dt=1.0)
+    advance_time(engine, 120.0, dt=1.0, monitors=False)
     assert engine.cerebral.tissue_oxygen <= 0.36
     assert engine.state.bis < 20.0
     assert engine.cerebral.respiratory_drive < 0.05
@@ -293,10 +289,9 @@ def test_cpr_cerebral_perfusion_does_not_wake_vfib_patient_and_limits_anoxia(
 
 
 @pytest.mark.clinical
-def test_cerebral_cmro2_neuroprotection_and_chronic_htn_autoregulation(engine_factory, advance_time):
-    """Hypothermia reduces anoxic exposure via CMRO2 Q10 while keeping hypothermic CPR
-    apneic and isoelectric (canine CPR flow fraction from Michael 1984); chronic hypertension
-    shifts autoregulation right."""
+def test_hypothermic_cmro2_neuroprotection_and_isoelectric_cpr(engine_factory, advance_time):
+    """Hypothermia reduces anoxic exposure via CMRO2 Q10 while keeping hypothermic CPR apneic
+    and isoelectric (canine CPR flow fraction from Michael 1984)."""
     normo = CerebralModel(13.5)
     hypo = CerebralModel(13.5)
     normo.step(300.0, 0.0, 13.5, 98.0, 40.0, 7.4, temp_c=37.0)
@@ -309,18 +304,21 @@ def test_cerebral_cmro2_neuroprotection_and_chronic_htn_autoregulation(engine_fa
     for eng in (cpr_norm, cpr_cold):
         eng.set_rhythm(RhythmType.VFIB)
         eng.set_chest_compressions(True)
-        advance_time(eng, 180.0, dt=2.0)
+        advance_time(eng, 180.0, dt=2.0, monitors=False)
     assert cpr_cold.cerebral.anoxic_s < 0.7 * cpr_norm.cerebral.anoxic_s
     assert cpr_cold.cerebral.cortical_function < 0.05
     assert cpr_cold.cerebral.respiratory_drive < 1e-6
 
+
+@pytest.mark.clinical
+def test_chronic_hypertension_shifts_cerebral_autoregulation_right():
+    """Chronic hypertension shifts the lower limit of cerebral autoregulation to higher MAP."""
     normotensive = CerebralModel(13.5, baseline_map=90.0)
     hypertensive = CerebralModel(13.5, baseline_map=140.0)
     normotensive.step(120.0, 62.0, 13.5, 98.0, 40.0, 7.4)
     hypertensive.step(120.0, 62.0, 13.5, 98.0, 40.0, 7.4)
     assert normotensive.dysfunction == 0.0
     assert hypertensive.dysfunction > 0.10
-    assert engine_factory(baseline_map=140.0).cerebral.baseline_map == 140.0
 
 
 def test_normoxic_normotensive_hyperthermia_preserves_cortical_function_while_hypoxia_worsens():
@@ -375,3 +373,50 @@ def test_late_brief_hypotension_does_not_inherit_resolved_arrest_stunning():
             model.step(1.0, 85.0, 13.5, 98.0, 40.0, 7.4)
     assert recovered.dysfunction < 0.02
     assert recovered.dysfunction == pytest.approx(naive.dysfunction, abs=0.02)
+
+
+@pytest.mark.invariant
+def test_high_risk_steady_state_starts_without_settle_cerebral_dysfunction(engine_factory):
+    """High-risk elderly anemic HFrEF steady_state starts cleanly at t=0 without transient
+    startup cerebral dysfunction, isoelectric BIS, or a step-1 MAP/LAP discontinuity."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=21),
+        start=True, age=80.0, weight=70.0, height=168.0, sex="male",
+        baseline_hb=8.0, heart_failure="hfref",
+    )
+    assert eng.cerebral.dysfunction == 0.0
+    assert eng.cerebral.ischemic_stunning_s == 0.0
+    assert eng.state.bis > 30.0
+    map0, lap0 = eng.state.map, eng.hemo.state.lap
+    eng.step(0.5)
+    assert abs(eng.state.map - map0) < 3.0
+    assert abs(eng.hemo.state.lap - lap0) < 2.0
+
+
+@pytest.mark.clinical
+def test_mccullough_1999_dhca_cerebral_protection(engine_factory, advance_time):
+    """McCullough 1999 (n=37 DHCA): human cerebral Q10=2.3 down to 15 °C progressively extends
+    cortical survival during circulatory arrest."""
+    anoxic_exposures = {}
+    injuries = {}
+    for temp in (30.0, 25.0, 20.0, 15.0):
+        cer = CerebralModel(baseline_hb=12.0, baseline_paco2=40.0, baseline_map=80.0)
+        for _ in range(1500):  # 25 min DHCA (inside McCullough 1999 31-min safe window at 15 °C)
+            cer.step(1.0, 8.0, 12.0, 98.0, 40.0, 7.4, temp_c=temp, flow_ceiling=0.0)
+        anoxic_exposures[temp] = cer.anoxic_s
+        injuries[temp] = cer.cortical_injury
+    assert anoxic_exposures[15.0] < anoxic_exposures[20.0] < anoxic_exposures[25.0] < anoxic_exposures[30.0]
+    assert injuries[15.0] == 0.0 and injuries[30.0] > 0.90
+
+    # Engine-level CPB circulatory arrest at 18 °C stays deeply hypothermic and protects cortex over 15 min.
+    dhca = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    dhca.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0, water_target_c=18.0)
+    dhca.set_vent_power(False)
+    advance_time(dhca, 1.0, dt=1.0, monitors=False)
+    dhca.state.temp_c = 18.0
+    dhca.thermal.peripheral_temp_c = 18.0
+    dhca.set_ecmo_flow(0.0)
+    dhca.set_rhythm(RhythmType.ASYSTOLE)
+    advance_time(dhca, 900.0, dt=10.0, monitors=False)
+    assert dhca.state.temp_c <= 18.5
+    assert dhca.cerebral.cortical_injury < 0.05

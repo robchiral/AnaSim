@@ -1,5 +1,5 @@
 // Waveform sweeps, alarm banner, and bedside monitor numerics.
-import { minutesSeconds, setText } from "./display.js";
+import { formatPatientConditions, minutesSeconds, setText } from "./display.js";
 import { NeuromuscularDisplay } from "./neuromuscular.js";
 
 // Slower respiratory sweeps show several breaths.
@@ -16,6 +16,7 @@ const CHANNELS = {
 };
 const AXIS_WIDTH = 36;
 const GAP_FRACTION = 0.016;
+const SCALE_BLOCKS = 40;
 
 const ALARM_LABELS = {
   HR: "HR",
@@ -59,6 +60,18 @@ class Sweep {
     this.data = new Float32Array(size).fill(NaN);
     this.gap = Math.min(size - 1, Math.max(1, Math.round(GAP_FRACTION * size)));
     this.writeIndex = 0;
+    if (channel.autoScale && channel.autoScale !== "expand") {
+      this.blockSize = Math.max(1, Math.ceil(size / SCALE_BLOCKS));
+      const blockCount = Math.ceil(size / this.blockSize);
+      this.blockMin = new Float32Array(blockCount).fill(Infinity);
+      this.blockMax = new Float32Array(blockCount).fill(-Infinity);
+      this.blockDirty = new Uint8Array(blockCount);
+    } else {
+      this.blockSize = 0;
+      this.blockMin = null;
+      this.blockMax = null;
+      this.blockDirty = null;
+    }
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(container);
   }
@@ -84,6 +97,26 @@ class Sweep {
     const end = start + values.length;
     for (let i = 0; i < this.gap; i++) this.data[(end + i) % size] = NaN;
     this.writeIndex = end % size;
+    if (this.blockDirty) {
+      const span = Math.min(size, values.length + this.gap);
+      if (span >= size) {
+        this.blockDirty.fill(1);
+      } else if (span > 0) {
+        const blockSize = this.blockSize;
+        const dirty = this.blockDirty;
+        const firstEnd = start + span;
+        if (firstEnd <= size) {
+          const b0 = Math.floor(start / blockSize);
+          const b1 = Math.floor((firstEnd - 1) / blockSize);
+          for (let b = b0; b <= b1; b++) dirty[b] = 1;
+        } else {
+          const b0 = Math.floor(start / blockSize);
+          for (let b = b0; b < dirty.length; b++) dirty[b] = 1;
+          const b1 = Math.floor((firstEnd - size - 1) / blockSize);
+          for (let b = 0; b <= b1; b++) dirty[b] = 1;
+        }
+      }
+    }
     this.updateScale(values);
   }
 
@@ -113,12 +146,29 @@ class Sweep {
       }
       lo = Infinity;
       hi = -Infinity;
-      for (let i = 0; i < data.length; i++) {
-        const value = data[i];
-        if (Number.isFinite(value)) {
-          if (value < lo) lo = value;
-          if (value > hi) hi = value;
+      const { blockSize, blockMin, blockMax, blockDirty } = this;
+      const size = data.length;
+      for (let b = 0; b < blockMin.length; b++) {
+        if (blockDirty[b]) {
+          const bStart = b * blockSize;
+          const bEnd = Math.min(size, bStart + blockSize);
+          let bLo = Infinity;
+          let bHi = -Infinity;
+          for (let i = bStart; i < bEnd; i++) {
+            const value = data[i];
+            if (Number.isFinite(value)) {
+              if (value < bLo) bLo = value;
+              if (value > bHi) bHi = value;
+            }
+          }
+          blockMin[b] = bLo;
+          blockMax[b] = bHi;
+          blockDirty[b] = 0;
         }
+        const bLo = blockMin[b];
+        const bHi = blockMax[b];
+        if (bLo < lo) lo = bLo;
+        if (bHi > hi) hi = bHi;
       }
     }
     if (lo === Infinity) {
@@ -508,21 +558,9 @@ export class Monitor {
 
     const p = info.patient;
     const sexTag = p.sex === "female" ? "F" : "M";
-    const bmi = p.height ? `BMI ${(p.weight / ((p.height / 100) ** 2)).toFixed(1)}` : "";
     const parts = [];
-    if (bmi) parts.push(bmi);
-    if (p.renal_status !== "Normal") parts.push(`${p.renal_status.toLowerCase()} renal`);
-    if (p.creatinine_clearance_ml_min != null) parts.push(`CrCl ${Math.round(p.creatinine_clearance_ml_min)}`);
-    if (p.hepatic_status !== "Normal") parts.push(`${p.hepatic_status.toLowerCase()} hepatic`);
-    if (p.coronary_flow_reserve < 5) parts.push("CAD");
-    if (p.heart_failure !== "none") parts.push(p.heart_failure === "hfref" ? "HFrEF" : "HFpEF");
-    if (p.copd_severity > 0) parts.push("COPD");
-    if (p.type2_diabetes) parts.push("T2D");
-    if (p.baseline_glucose != null && Math.round(p.baseline_glucose) !== (p.type2_diabetes ? 150 : 90)) {
-      parts.push(`BG ${Math.round(p.baseline_glucose)}`);
-    }
-    if (p.surgical_site !== "other") parts.push(`${p.surgical_site === "upper_abdominal" ? "upper" : "lower"} abd`);
-    if (p.gestational_age_weeks > 0) parts.push(`G ${p.gestational_age_weeks} wk`);
+    if (p.height) parts.push(`BMI ${(p.weight / ((p.height / 100) ** 2)).toFixed(1)}`);
+    parts.push(...formatPatientConditions(p, { compact: true }));
     document.getElementById("session-patient-summary").textContent = `${Math.round(p.age)}y ${sexTag} · ${Number(p.weight.toFixed(1))} kg`;
     document.getElementById("session-patient-details").textContent = parts.join(" · ");
 
@@ -582,7 +620,10 @@ export class Monitor {
     this.loops.update(snap.loop);
     this.updateNumerics(snap.vitals);
     this.nmb.update(snap.nmb, snap.nmb_trend, snap.time, snap.ended);
-    if (this.measureNibpBtn) this.measureNibpBtn.disabled = snap.ended || snap.vitals.nibp_cuff !== null;
+    const nibpDisabled = snap.ended || snap.vitals.nibp_cuff !== null;
+    if (this.measureNibpBtn && this.measureNibpBtn.disabled !== nibpDisabled) {
+      this.measureNibpBtn.disabled = nibpDisabled;
+    }
     this.updateAlarms(snap.alarms, snap.controls, snap.ended, snap.vitals);
     if (this.dirty || this.loops.dirty) this.requestDraw();
   }

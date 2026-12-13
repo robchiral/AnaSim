@@ -78,7 +78,7 @@ class LungAeration:
         self.persistent_atelectatic = self.persistent_share * self.atelectatic
         self.inert_fraction = 0.75
         self.unconscious = 0.0
-        self.spontaneous_breathing = False
+        self.spontaneous_breathing: bool | float = False
         self.glottic_intact = True
         self.surgical_site = patient.surgical_site
         self._obesity_clearance = clamp01((40.0 - patient.bmi) / 12.0)
@@ -154,7 +154,9 @@ class LungAeration:
 
     @property
     def aerated(self) -> float:
-        return self.recruited * (1.0 - self.flooded) * (1.0 - clamp01(self.pleural_collapse))
+        pc = self.pleural_collapse
+        pc_c = (pc if pc < 1.0 else 1.0) if pc > 0.0 else 0.0
+        return self.recruited * (1.0 - self.flooded) * (1.0 - pc_c)
 
     @property
     def relaxed_volume(self) -> float:
@@ -194,17 +196,17 @@ class LungAeration:
         fraction = 1.0 / (1.0 + math.exp(clamp((self.opening_midpoint - pressure) / self.OPENING_WIDTH, -700.0, 700.0)))
         target = self.min_recruited + (1.0 - self.min_recruited) * fraction
         opening = self.OPENING_RATE if target > self.recruited else 0.0
-        awake_active = self.spontaneous_breathing and self.glottic_intact
+        spont_w = clamp01(float(self.spontaneous_breathing)) if self.glottic_intact else 0.0
         # Postoperative FRC recovery tracks site- and BMI-dependent atelectasis
         # clearance (Wahba 1975; Putensen-Himmer 1992; Eichenberger 2002).
         spontaneous_cap = max(self.recruited, 1.0 - self.atelectatic)
-        if awake_active and self.recruited < spontaneous_cap - 1e-12:
+        if spont_w > 0.0 and self.recruited < spontaneous_cap - 1e-12:
             spont_base_rate = (
                 max(self.awake_clearance_rate, 0.002 * self._obesity_clearance)
                 if self.surgical_site == "other"
                 else self.awake_clearance_rate
             )
-            spontaneous = spont_base_rate * (1.0 - self.unconscious)
+            spontaneous = spont_base_rate * (1.0 - self.unconscious) * spont_w
         else:
             spontaneous = 0.0
         closing = max(0.0, self.bulk_closing_pressure - pressure) / 300.0
@@ -214,14 +216,15 @@ class LungAeration:
         rate = opening + spontaneous + closing
         if rate > 0.0:
             equilibrium = (opening * target + spontaneous * spontaneous_cap + closing * minimum) / rate
-            self.recruited = equilibrium + (self.recruited - equilibrium) * math.exp(-rate * self.elapsed)
+            if equilibrium != self.recruited:
+                self.recruited = equilibrium + (self.recruited - equilibrium) * math.exp(-rate * self.elapsed)
         # Low-pressure small-airway reopening/closure responds to PEEP 0-10 cmH2O
         # without clearing dense CT atelectatic shunt (Maisch 2008; Reinius 2009).
         s_open_frac = 1.0 / (
             1.0 + math.exp(clamp((self.small_airway_open_pressure - pressure) / self.SMALL_AIRWAY_OPEN_WIDTH, -700.0, 700.0))
         )
         s_open = self.SMALL_AIRWAY_OPEN_RATE * max(0.0, s_open_frac - 0.02) / 0.98
-        s_awake = 0.015 * (1.0 - self.unconscious) if awake_active else 0.0
+        s_awake = 0.015 * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
         if pressure < self.small_airway_close_pressure and self.unconscious > 0.0:
             s_close = (
                 self.SMALL_AIRWAY_CLOSE_RATE
@@ -237,16 +240,21 @@ class LungAeration:
         s_rate = s_open + s_awake + s_close
         if s_rate > 0.0:
             s_eq = (s_open * 1.0 + s_awake * 1.0 + s_close * s_min) / s_rate
-            self.small_airway_open = clamp01(
-                s_eq + (self.small_airway_open - s_eq) * math.exp(-s_rate * self.elapsed)
-            )
+            if s_eq != self.small_airway_open:
+                self.small_airway_open = clamp01(
+                    s_eq + (self.small_airway_open - s_eq) * math.exp(-s_rate * self.elapsed)
+                )
+            elif self.small_airway_open < 0.0:
+                self.small_airway_open = 0.0
+            elif self.small_airway_open > 1.0:
+                self.small_airway_open = 1.0
         # Gas composition changes shunt separately from bulk compliance (Rothen 1995).
         closed_target = self.max_atelectatic * (1.0 - fraction)
         s = self.persistent_share
         reopening = self.OPENING_RATE if self.atelectatic > closed_target else 0.0
         reopening_p = self.OPENING_RATE if self.persistent_atelectatic > s * closed_target else 0.0
-        awake_reopening = self.awake_clearance_rate * (1.0 - self.unconscious) if awake_active else 0.0
-        persistent_rate = self.persistent_clearance_rate * (1.0 - self.unconscious) if awake_active else 0.0
+        awake_reopening = self.awake_clearance_rate * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
+        persistent_rate = self.persistent_clearance_rate * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
         closed_max = self.max_atelectatic * self.unconscious
         pulm_circ = clamp01(self.pulmonary_circulation)
         if pressure < self.closing_pressure and closed_max > 0.0 and pulm_circ > 0.0:
@@ -266,8 +274,12 @@ class LungAeration:
         if p_rate > 0.0:
             p_eq = (reopening_p * s * closed_target + absorption_p * s * closed_max) / p_rate
             dp0 = p0 - p_eq
-            exp_pers = math.exp(-p_rate * self.elapsed)
-            p_new = p_eq + dp0 * exp_pers
+            if dp0 != 0.0:
+                exp_pers = math.exp(-p_rate * self.elapsed)
+                p_new = p_eq + dp0 * exp_pers
+            else:
+                exp_pers = 1.0
+                p_new = p0
         else:
             p_eq = p0
             dp0 = 0.0
@@ -276,16 +288,18 @@ class LungAeration:
 
         total = reopening + awake_reopening + absorption
         if total > 0.0:
-            exp_total = math.exp(-total * self.elapsed)
             eq_const = (reopening * closed_target + absorption * closed_max + awake_reopening * p_eq) / total
-            if awake_reopening > 0.0 and dp0 != 0.0:
-                if abs(total - p_rate) > 1e-12:
-                    pers_term = dp0 * (awake_reopening / (total - p_rate)) * (exp_pers - exp_total)
+            da0 = self.atelectatic - eq_const
+            if da0 != 0.0 or (awake_reopening > 0.0 and dp0 != 0.0):
+                exp_total = math.exp(-total * self.elapsed)
+                if awake_reopening > 0.0 and dp0 != 0.0:
+                    if abs(total - p_rate) > 1e-12:
+                        pers_term = dp0 * (awake_reopening / (total - p_rate)) * (exp_pers - exp_total)
+                    else:
+                        pers_term = dp0 * awake_reopening * self.elapsed * exp_total
                 else:
-                    pers_term = dp0 * awake_reopening * self.elapsed * exp_total
-            else:
-                pers_term = 0.0
-            self.atelectatic = eq_const + (self.atelectatic - eq_const) * exp_total + pers_term
+                    pers_term = 0.0
+                self.atelectatic = eq_const + da0 * exp_total + pers_term
         self.persistent_atelectatic = max(0.0, min(p_new, self.atelectatic))
         if self.lung_water > self.FLOOD_ONSET:
             flood = min(self.FLOOD_MAX, self.FLOOD_SLOPE * (self.lung_water - self.FLOOD_ONSET))
@@ -302,26 +316,26 @@ class LungAeration:
         else:
             sev = 0.0
             bronch_shunt_target = 0.0
-        if bronch_shunt_target != self.bronch_absorption_shunt:
-            if bronch_shunt_target > self.bronch_absorption_shunt:
-                if pulm_circ > 0.0:
-                    self.bronch_absorption_shunt = (
-                        bronch_shunt_target
-                        + (self.bronch_absorption_shunt - bronch_shunt_target)
-                        * math.exp(-self.elapsed * pulm_circ / self.BRONCH_SHUNT_TAU_ON)
+        if bronch_shunt_target != self.bronch_absorption_shunt or self.bronch_absorption_shunt > 0.0:
+            recruit_rate = self.OPENING_RATE * fraction * clamp01((fraction - 0.20) / 0.15)
+            if bronch_shunt_target != self.bronch_absorption_shunt or recruit_rate > 0.0:
+                if bronch_shunt_target > self.bronch_absorption_shunt:
+                    drive_rate = (pulm_circ / self.BRONCH_SHUNT_TAU_ON) if pulm_circ > 0.0 else 0.0
+                elif bronch_shunt_target < self.bronch_absorption_shunt:
+                    passive_tau = (
+                        self.BRONCH_SHUNT_TAU_OFF
+                        + (self.BRONCH_SHUNT_PERSIST_TAU_OFF - self.BRONCH_SHUNT_TAU_OFF) * sev
                     )
-            else:
-                passive_tau = (
-                    self.BRONCH_SHUNT_TAU_OFF
-                    + (self.BRONCH_SHUNT_PERSIST_TAU_OFF - self.BRONCH_SHUNT_TAU_OFF) * sev
-                )
-                recruit_rate = self.OPENING_RATE * fraction * clamp01((fraction - 0.20) / 0.15)
-                off_rate = 1.0 / passive_tau + recruit_rate
-                self.bronch_absorption_shunt = (
-                    bronch_shunt_target
-                    + (self.bronch_absorption_shunt - bronch_shunt_target)
-                    * math.exp(-self.elapsed * off_rate)
-                )
+                    drive_rate = 1.0 / passive_tau
+                else:
+                    drive_rate = 0.0
+                tot_rate = drive_rate + recruit_rate
+                if tot_rate > 0.0:
+                    eq_shunt = (drive_rate * bronch_shunt_target) / tot_rate
+                    self.bronch_absorption_shunt = (
+                        eq_shunt
+                        + (self.bronch_absorption_shunt - eq_shunt) * math.exp(-self.elapsed * tot_rate)
+                    )
         self.elapsed = self.pressure_area = 0.0
         return True
 
@@ -352,14 +366,30 @@ class LungAeration:
         c_open = self._open_compliance
         if c_open <= 0.0:
             return 0.0
-        return c_open / self.effective_chest_wall_stiffness
+        base_stiff = max(0.2, self.chest_wall_stiffness) * self.baseline_chest_wall_stiffness
+        if self.chest_wall_elastance_add <= 0.0:
+            return c_open / base_stiff
+        return c_open / (base_stiff + c_open * self.chest_wall_elastance_add * self._lean_elastance_scale)
 
     def static_mechanics(self, volume: float) -> tuple[float, float]:
         """Static recoil and tangent compliance at an absolute gas volume (L)."""
-        compliance = max(1e-4, self.static_compliance)
-        c_open = max(compliance, self._open_compliance)
-        vol = volume if math.isfinite(volume) else self.relaxed_volume
-        dv = vol - self.relaxed_volume
+        raw_c_open = self._open_compliance
+        if raw_c_open <= 0.0:
+            compliance = 1e-4
+            c_open = 1e-4
+        else:
+            base_stiff = max(0.2, self.chest_wall_stiffness) * self.baseline_chest_wall_stiffness
+            stiff = (
+                base_stiff
+                if self.chest_wall_elastance_add <= 0.0
+                else base_stiff + raw_c_open * self.chest_wall_elastance_add * self._lean_elastance_scale
+            )
+            static_c = raw_c_open / stiff
+            compliance = static_c if static_c > 1e-4 else 1e-4
+            c_open = raw_c_open if raw_c_open > compliance else compliance
+        relaxed = self.relaxed_volume
+        vol = volume if math.isfinite(volume) else relaxed
+        dv = vol - relaxed
         inflation = dv / compliance
         if inflation < -15.0:
             neg_headroom = 20.0

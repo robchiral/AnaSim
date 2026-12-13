@@ -71,6 +71,14 @@ def create_sepsis_response() -> Scenario:
         event_name="sepsis",
     )
 
+    def prepare(engine) -> None:
+        nonlocal decompensation_started, hypotension_noted, observe_done
+        start_map.value = None
+        decompensation_started = False
+        hypotension_noted = False
+        observe_done = False
+        _prepare_septic_patient(engine)
+
     def start(engine) -> None:
         nonlocal decompensation_started
         decompensation_started = True
@@ -189,7 +197,7 @@ def create_sepsis_response() -> Scenario:
     return Scenario(
         id="sepsis_response",
         name="Septic shock response",
-        setup_engine=_prepare_septic_patient,
+        setup_engine=prepare,
         briefing=(
             "Surgery is in progress for an intra-abdominal infection. The patient arrived febrile "
             "and mildly tachycardic. Monitor hemodynamics and manage any deterioration."

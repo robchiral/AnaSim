@@ -193,14 +193,18 @@ class TOFModel:
         circulation: float = 1.0,
     ) -> None:
         """Advance first-order blood-to-NMJ volatile equilibration (Suzuki 2000; Lowry 1998)."""
+        if mac_sevo == self.nmj_mac_sevo and mac_n2o == self.nmj_mac_n2o:
+            return
         if not math.isfinite(dt_sec) or dt_sec <= 0.0:
             return
         circ = max(0.0, float(circulation)) if math.isfinite(circulation) else 0.0
         if circ <= 0.0:
             return
-        dt_min = (dt_sec / 60.0) * circ
         sevo_in = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
         n2o_in = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
+        if sevo_in == self.nmj_mac_sevo and n2o_in == self.nmj_mac_n2o:
+            return
+        dt_min = (dt_sec / 60.0) * circ
         if sevo_in != self.nmj_mac_sevo:
             k_sevo = math.log(2.0) / NMJ_SEVO_EQUIL_HALF_TIME_MIN
             self.nmj_mac_sevo = sevo_in + (self.nmj_mac_sevo - sevo_in) * math.exp(-k_sevo * dt_min)
@@ -213,10 +217,32 @@ class TOFModel:
         blood_volume_l: float | None = None, temp_c: float = 37.0,
     ) -> None:
         self._temp_c = temp_c
-        for model in (self.sugammadex, self.complex):
-            model.update_hemodynamics(
-                v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=temp_c,
-            )
+        sug, cplx = self.sugammadex, self.complex
+        s_s, c_s = sug.state, cplx.state
+        if not (s_s.c1 or s_s.ce or s_s.c2 or s_s.c3 or c_s.c1 or c_s.ce or c_s.c2 or c_s.c3):
+            pending = sug._pending_hemo
+            if (
+                pending is not None
+                and pending[0] == v_ratio
+                and pending[1] == co_ratio
+                and pending[2] == renal_perfusion
+                and pending[3] == blood_volume_l
+                and pending[4] == temp_c
+                and pending[5] is None
+                and pending[6] is None
+            ):
+                cplx._pending_hemo = pending
+            else:
+                new_pending = (v_ratio, co_ratio, renal_perfusion, blood_volume_l, temp_c, None, None)
+                sug._pending_hemo = new_pending
+                cplx._pending_hemo = new_pending
+            return
+        sug.update_hemodynamics(
+            v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=temp_c,
+        )
+        cplx.update_hemodynamics(
+            v_ratio, co_ratio, renal_perfusion, blood_volume_l=blood_volume_l, temp_c=temp_c,
+        )
 
     def give_sugammadex(self, dose_mg: float) -> None:
         if not math.isfinite(dose_mg) or dose_mg <= 0.0:
@@ -448,6 +474,8 @@ class TOFModel:
             and not sug_active
             and not cplx_active
         ):
+            if self.neostigmine_ce <= 1e-9:
+                return 100.0
             return self.compute_tof_from_ce(0.0, mac_sevo, mac_n2o)
         dt_min = dt_sec / 60.0
         delivery_time = dt_min * roc.circulation
@@ -539,7 +567,8 @@ class TOFModel:
         )
 
     def _neostigmine_occupancy(self, neostigmine_ce: float | None = None) -> float:
-        ce = self.neostigmine_ce if neostigmine_ce is None else max(0.0, float(neostigmine_ce))
+        raw = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
+        ce = max(0.0, float(raw)) if math.isfinite(raw) else 0.0
         if ce <= 1e-9:
             return 0.0
         return hill_function(ce, NEOSTIGMINE_REVERSAL_C50, NEOSTIGMINE_REVERSAL_GAMMA)
@@ -611,17 +640,26 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """TOF ratio (%) at the adductor pollicis."""
-        neo_occ = self._neostigmine_occupancy(neostigmine_ce)
-        if ce <= 1e-9:
+        sevo = mac_sevo if math.isfinite(mac_sevo) else 0.0
+        n2o = mac_n2o if math.isfinite(mac_n2o) else 0.0
+        sux = sux_ce if math.isfinite(sux_ce) else 0.0
+        neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
+        neo_occ = self._neostigmine_occupancy(neo_arg)
+        if not math.isfinite(ce):
+            roc_tof = 0.0 if ce > 0.0 else 1.0
+            eff_ce = 0.0
+        elif ce <= 1e-9:
             roc_tof = 1.0
+            eff_ce = 0.0
         else:
-            roc_tof = 1.0 / (1.0 + (ce / self._ec50(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)) ** ROCURONIUM_TOF_HILL)
-        if neo_occ > 0.0:
+            eff_ce = ce
+            roc_tof = 1.0 / (1.0 + (ce / self._ec50(sevo, n2o, neostigmine_ce=neo_arg)) ** ROCURONIUM_TOF_HILL)
+        if neo_occ > 0.0 and roc_tof > 0.0:
             # Excess ACh without residual competitive NMBA occupancy produces mild
             # desensitizing weakness (Herbstreit 2010; Eikermann 2003); smoothly attenuate
             # while active Phase I succinylcholine occupies the junction.
-            sux_mask = self._unopposed_sux_mask(sux_ce)
-            unopposed = self._unopposed_fraction(ce, mac_sevo, mac_n2o) * sux_mask
+            sux_mask = self._unopposed_sux_mask(sux)
+            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o) * sux_mask
             roc_tof *= 1.0 - 0.06 * neo_occ * unopposed
         return 100.0 * roc_tof
 
@@ -635,16 +673,25 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """Fractional T1 depression at the adductor pollicis."""
-        neo_occ = self._neostigmine_occupancy(neostigmine_ce)
-        if ce <= 1e-9:
+        sevo = mac_sevo if math.isfinite(mac_sevo) else 0.0
+        n2o = mac_n2o if math.isfinite(mac_n2o) else 0.0
+        sux = sux_ce if math.isfinite(sux_ce) else 0.0
+        neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
+        neo_occ = self._neostigmine_occupancy(neo_arg)
+        if not math.isfinite(ce):
+            roc_t1 = 0.0 if ce > 0.0 else 1.0
+            eff_ce = 0.0
+        elif ce <= 1e-9:
             roc_t1 = 1.0
+            eff_ce = 0.0
         else:
+            eff_ce = ce
             roc_t1 = 1.0 / (
-                1.0 + (ce / self._t1_ec50(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)) ** ROCURONIUM_T1_HILL
+                1.0 + (ce / self._t1_ec50(sevo, n2o, neostigmine_ce=neo_arg)) ** ROCURONIUM_T1_HILL
             )
-        if neo_occ > 0.0:
-            sux_mask = self._unopposed_sux_mask(sux_ce)
-            unopposed = self._unopposed_fraction(ce, mac_sevo, mac_n2o, twitch=True) * sux_mask
+        if neo_occ > 0.0 and roc_t1 > 0.0:
+            sux_mask = self._unopposed_sux_mask(sux)
+            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o, twitch=True) * sux_mask
             roc_t1 *= 1.0 - 0.04 * neo_occ * unopposed
         return 1.0 - roc_t1
 
@@ -659,7 +706,17 @@ class TOFModel:
         Unopposed neostigmine after full recovery further reduces upper-airway
         dilator reserve (Herbstreit 2010).
         """
-        tof = self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o, sux_ce=sux_ce) / 100.0
+        if (
+            self._ce <= 1e-9
+            and self.neostigmine_ce <= 1e-9
+            and self.effective_magnesium_mmol_l <= 3.8
+        ):
+            return 1.0
+        sevo = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
+        n2o = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
+        sux = max(0.0, float(sux_ce)) if math.isfinite(sux_ce) else 0.0
+        eff_ce = max(0.0, float(self.ce)) if math.isfinite(self.ce) else 0.0
+        tof = self.compute_tof_from_ce(eff_ce, sevo, n2o, sux_ce=sux) / 100.0
         if tof >= 0.98:
             reduction = 0.16 * (1.0 - tof) / 0.02
         elif tof >= 0.79:
@@ -669,8 +726,8 @@ class TOFModel:
         tone = 1.0 - reduction
         neo_occ = self._neostigmine_occupancy()
         if neo_occ > 0.0:
-            sux_mask = self._unopposed_sux_mask(sux_ce)
-            unopposed = self._unopposed_fraction(self.ce, mac_sevo, mac_n2o) * sux_mask
+            sux_mask = self._unopposed_sux_mask(sux)
+            unopposed = self._unopposed_fraction(eff_ce, sevo, n2o) * sux_mask
             tone *= 1.0 - 0.20 * neo_occ * unopposed
         mg_strength = magnesium_muscle_strength(self.effective_magnesium_mmol_l)
         if mg_strength < 1.0:

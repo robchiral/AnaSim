@@ -15,7 +15,7 @@ class HemodynamicConfig:
     fb: float = -0.66
     hr_sv_coupling: float = 0.312
     # Resting ventriculo-arterial coupling ratio Ea/Ees in normal left ventricles
-    # (Asanoi 1989 Group A: 0.46 ± 0.17; Chen 1998: 0.96 ± 0.36; normal range 0.5-1.0 reviewed in Schwartzenberg 2012).
+    # (Asanoi 1989 Group A: 0.46 ± 0.17 mean ± SD; Chen 1998: 0.96 ± 0.36 mean ± SD; normal range 0.5-1.0 reviewed in Schwartzenberg 2012).
     normal_coupling_ratio: float = 0.70
     k_drift: float = 0.067
     tau_hr_fast: float = 5.0  # s
@@ -313,7 +313,7 @@ class HemodynamicConfig:
     # to sevoflurane preserves ~35% of CO2 sympathetic drive at 1 MAC, whereas
     # deep propofol (200 mcg/kg/min, ~4.4 mcg/mL estimated) suppresses it further
     # so sustained hypercarbia (EtCO2 50-55 mmHg) lowers MAP an extra 6 +/- 2 mmHg
-    # (Ebert and Muzi 1994).
+    # (Ebert and Muzi 1994, n=7 young healthy males).
     paco2_set: float = 40.0
     pao2_set: float = 85.0
     g_hr_co2: float = 42.0  # Max awake hypercapnic HR drive (bpm)

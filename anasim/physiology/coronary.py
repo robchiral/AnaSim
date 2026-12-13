@@ -43,17 +43,32 @@ class CoronaryModel:
     ):
         # Normalize reserve against the patient's resting SBP, diastolic
         # perfusion pressure (DBP - back pressure), diastolic time, and Hb 13.5 g/dL.
-        ref_sbp = 1.35 * map_mmhg if sbp_mmhg is None else max(1.0, sbp_mmhg)
-        ref_dbp = 0.8 * map_mmhg if dbp_mmhg is None else max(0.0, dbp_mmhg)
-        self._reference_rpp = hr * ref_sbp
-        self._reference_hr = hr
-        self._reserve = reserve
+        reserve_val = clamp(float(reserve), 0.1, 10.0) if math.isfinite(reserve) else 3.5
+        hr_val = clamp(float(hr), 1.0, 250.0) if math.isfinite(hr) else 70.0
+        map_val = clamp(float(map_mmhg), 10.0, 250.0) if math.isfinite(map_mmhg) else 85.0
+        lap_val = clamp(float(lap), 0.0, 60.0) if math.isfinite(lap) else 8.0
+        hb_val = clamp(float(baseline_hb), 0.0, 30.0) if math.isfinite(baseline_hb) else 13.5
+        ref_sbp = (
+            1.35 * map_val
+            if sbp_mmhg is None or not math.isfinite(sbp_mmhg)
+            else max(1.0, float(sbp_mmhg))
+        )
+        ref_dbp = (
+            0.8 * map_val
+            if dbp_mmhg is None or not math.isfinite(dbp_mmhg)
+            else max(0.0, float(dbp_mmhg))
+        )
+        self._reference_rpp = hr_val * ref_sbp
+        self._reference_hr = hr_val
+        self._reserve = reserve_val
         self._ref_dbp = ref_dbp
+        self._last_sbp = ref_sbp
+        self._last_dbp = ref_dbp
         # Coronary zero-flow pressure exceeds venous pressure (Nanto 2001).
-        ref_back = self._zero_flow_pressure(ref_sbp, lap)
+        ref_back = self._zero_flow_pressure(ref_sbp, lap_val)
         reference_cpp = max(10.0, ref_dbp - ref_back)
-        self._supply_scale = reserve / (reference_cpp * self._diastolic_fraction(hr) * 13.5)
-        self.supply_demand_ratio = reserve * (max(0.0, baseline_hb) / 13.5)
+        self._supply_scale = reserve_val / (reference_cpp * self._diastolic_fraction(hr_val) * 13.5)
+        self.supply_demand_ratio = reserve_val * (hb_val / 13.5)
         self.ischemia = clamp01(1.0 - self.supply_demand_ratio)
         self.shock_stunning = 0.0
         self._shock_stun_tau_s = SHOCK_STUN_BASE_TAU_S
@@ -90,8 +105,8 @@ class CoronaryModel:
         return clamp(1.0 - 0.30 * (max(1.0, hr) / 60.0) ** 0.65, 0.15, 0.85)
 
     @staticmethod
-    def _nonneg_pressure(value: float) -> float:
-        return 0.0 if not math.isfinite(value) else max(0.0, value)
+    def _nonneg_pressure(value: float, fallback: float = 0.0) -> float:
+        return fallback if not math.isfinite(value) else max(0.0, value)
 
     def step(self, dt: float, hr: float, sbp: float, dbp: float, lap: float,
              hb: float, saturation: float, hypoxia: float = 0.0, *,
@@ -100,6 +115,7 @@ class CoronaryModel:
              venous_pressure: float = 13.0,
              intrinsic_sbp: float | None = None,
              nonpulsatile_perfusion: bool = False,
+             nonpulsatile_weight: float | None = None,
              aortic_cross_clamp: bool = False,
              cardioplegia_arrest: bool = False,
              cardioplegia_protection: float = 1.0,
@@ -110,27 +126,40 @@ class CoronaryModel:
         hypoxia is the hemodynamic model's hypoxemic myocardial depression, 0-1.
         During compressions, dbp is the relaxation pressure between them, while
         active wall-stress demand follows intrinsic_sbp rather than passive chest recoil.
-        During unclamped VA ECMO (nonpulsatile_perfusion=True), retrograde aortic root
-        pressure perfuses the coronaries continuously even without native pulses.
-        During ECPR (compressions + nonpulsatile_perfusion with 0 < cpr_weight < 1),
+        During unclamped VA ECMO or CPB (nonpulsatile_weight > 0), retrograde aortic root
+        pressure perfuses the coronaries continuously in proportion to mechanical flow.
+        During ECPR (compressions + nonpulsatile support with 0 < cpr_weight < 1),
         back-pressure and diastolic duty fraction blend continuously across the handoff.
         During CPB aortic cross-clamp (aortic_cross_clamp=True), coronary inflow ceases
         while cardioplegia_arrest + hypothermia markedly lower metabolic demand.
         """
         if not math.isfinite(dt) or dt < 0.0:
             return
-        hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 0.0
-        lap = clamp(lap, 0.0, 100.0) if math.isfinite(lap) else 8.0
-        hb = clamp(hb, 0.0, 30.0) if math.isfinite(hb) else 14.0
-        saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else 98.0
+        if math.isfinite(hr + lap + hb + saturation + venous_pressure + cardioplegia_protection + temp_c):
+            hr = clamp(hr, 0.0, 400.0)
+            lap = clamp(lap, 0.0, 100.0)
+            hb = clamp(hb, 0.0, 30.0)
+            saturation = clamp(saturation, 0.0, 100.0)
+            venous_pressure = clamp(venous_pressure, 0.0, 100.0)
+            cardioplegia_protection = clamp01(cardioplegia_protection)
+            # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
+            temp_c = clamp(temp_c, 15.0, 42.0)
+        else:
+            hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 0.0
+            lap = clamp(lap, 0.0, 100.0) if math.isfinite(lap) else 8.0
+            hb = clamp(hb, 0.0, 30.0) if math.isfinite(hb) else 14.0
+            saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else 98.0
+            venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else 13.0
+            cardioplegia_protection = clamp01(cardioplegia_protection) if math.isfinite(cardioplegia_protection) else 1.0
+            # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
+            temp_c = clamp(temp_c, 15.0, 42.0) if math.isfinite(temp_c) else 37.0
         hypoxia = clamp01(hypoxia)
-        venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else 13.0
-        # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
-        temp_c = clamp(temp_c, 15.0, 42.0) if math.isfinite(temp_c) else 37.0
-        sbp_val = self._nonneg_pressure(sbp)
-        dbp_val = self._nonneg_pressure(dbp)
-        active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp)
-        temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50)
+        sbp_val = self._nonneg_pressure(sbp, self._last_sbp)
+        dbp_val = self._nonneg_pressure(dbp, self._last_dbp)
+        self._last_sbp = sbp_val
+        self._last_dbp = dbp_val
+        active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp, sbp_val)
+        temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50) if temp_c != 37.0 else 1.0
         if cardioplegia_arrest:
             # Cold diastolic cardioplegic arrest lowers basal myocardial VO2 >85-90%
             # and extends safe cross-clamp tolerance well past 60-90 min (Nissinen 2009; Al-Sarraf 2011).
@@ -147,42 +176,76 @@ class CoronaryModel:
                 activation_hr += clamp01((35.0 - active_sbp) / 15.0) * (1.5 - activation_hr)
             fever_work_scale = 0.75 + 0.25 * max(1.0, temp_q10)
             demand = max(work * fever_work_scale, (0.35 + 0.30 * activation_hr) * temp_q10)
-        ecpr_w = clamp01(cpr_weight) if (compressions and nonpulsatile_perfusion and cpr_weight is not None) else None
+        if nonpulsatile_weight is not None:
+            np_w = clamp01(nonpulsatile_weight) if math.isfinite(nonpulsatile_weight) else 0.0
+        else:
+            np_w = 1.0 if nonpulsatile_perfusion else 0.0
+        ecpr_w = (
+            clamp01(cpr_weight)
+            if (compressions and cpr_weight is not None and math.isfinite(cpr_weight))
+            else None
+        )
         if aortic_cross_clamp:
             pressure = 0.0
             diastolic_fraction = 1.0
-        elif ecpr_w is not None:
-            # Smooth ECPR handoff between chest-compression back-pressure/duty and
-            # continuous nonpulsatile VA-ECMO aortic-root perfusion.
-            cpr_bp = max(lap, venous_pressure + 12.8, 20.0)
-            cpr_df = 1.0 - COMPRESSION_DUTY
-            cpr_p = max(0.0, dbp_val - cpr_bp)
-            np_bp = max(lap, self._zero_flow_pressure(sbp_val, lap))
-            np_df = 0.85 if (hr <= 0.0 or fibrillating) else self._diastolic_fraction(hr)
-            np_p = max(0.0, dbp_val - np_bp)
-            # Blend flow drive (pressure * diastolic_fraction) linearly while keeping
-            # pressure and diastolic_fraction individually well-defined.
-            diastolic_fraction = np_df + ecpr_w * (cpr_df - np_df)
-            pressure = (np_p * np_df + ecpr_w * (cpr_p * cpr_df - np_p * np_df)) / max(1e-6, diastolic_fraction)
-        elif compressions:
+        elif ecpr_w is None and compressions:
             # Coronary flow occurs between compressions, against right-atrial/LA
             # back-pressure plus myocardial wall closing margin (~12.8 mmHg above resting CVP).
             back_pressure = max(lap, venous_pressure + 12.8, 20.0)
             diastolic_fraction = 1.0 - COMPRESSION_DUTY
             pressure = max(0.0, dbp_val - back_pressure)
-        elif nonpulsatile_perfusion:
-            # Continuous aortic-root pressure from VA ECMO perfuses coronaries even when
-            # pulse pressure vanishes (e.g., VF or closed aortic valve).
-            base_bp = self._zero_flow_pressure(sbp_val, lap)
-            back_pressure = max(lap, base_bp)
-            diastolic_fraction = 0.85 if (hr <= 0.0 or fibrillating) else self._diastolic_fraction(hr)
-            pressure = max(0.0, dbp_val - back_pressure)
         else:
             base_bp = self._zero_flow_pressure(sbp_val, lap)
             pulseless_blend = clamp01((4.95 - (sbp_val - dbp_val)) / 1.65)
-            back_pressure = base_bp + pulseless_blend * max(0.0, dbp_val - base_bp)
-            diastolic_fraction = self._diastolic_fraction(hr)
-            pressure = max(0.0, dbp_val - back_pressure)
+            native_bp = base_bp + pulseless_blend * max(0.0, dbp_val - base_bp)
+            native_df = self._diastolic_fraction(hr)
+            native_p = max(0.0, dbp_val - native_bp)
+            if np_w > 0.0:
+                # Nonpulsatile mechanical coronary supply (VA-ECMO / CPB):
+                # Spontaneous VF imposes continuous intramyocardial compressive resistance so vented
+                # canine myocardium develops subendocardial ischemia at MAP <= 50 mmHg at both 37 °C
+                # and 28 °C while tolerating 80-100 mmHg, and LV distension (LAP 25 mmHg) exhausts
+                # vasodilator reserve (Buckberg and Hottenrott 1975; Hottenrott 1974; porcine ECPR
+                # low-flow ischemia in Bělohlávek 2012). Flaccid asystole retains diastolic conductance
+                # but still requires aortic pressure above zero-flow closing pressure.
+                if fibrillating:
+                    np_bp = max(lap, venous_pressure + 12.8, 23.0 + 0.50 * lap)
+                    np_df = 0.27
+                elif hr <= 0.0:
+                    np_bp = max(lap, venous_pressure + 12.8, 20.0)
+                    np_df = 0.85
+                else:
+                    closing_floor = 20.0 * pulseless_blend
+                    np_bp = max(lap, base_bp, closing_floor)
+                    np_df = native_df
+                np_p = max(0.0, dbp_val - np_bp)
+            else:
+                np_df = native_df
+                np_p = native_p
+            if ecpr_w is not None:
+                # Smooth ECPR handoff between chest-compression back-pressure/duty and
+                # blended mechanical/native aortic-root perfusion.
+                if fibrillating and np_w > 0.0:
+                    cpr_bp = max(lap, venous_pressure + 12.8, 20.0 + 0.50 * np_w * max(0.0, lap - 8.2))
+                    cpr_df = (1.0 - COMPRESSION_DUTY) - 0.55 * np_w * ((1.0 - COMPRESSION_DUTY) - np_df)
+                else:
+                    cpr_bp = max(lap, venous_pressure + 12.8, 20.0)
+                    cpr_df = 1.0 - COMPRESSION_DUTY
+                cpr_p = max(0.0, dbp_val - cpr_bp)
+                if np_w > 0.0:
+                    non_cpr_df = native_df + np_w * (np_df - native_df)
+                    non_cpr_drive = native_p * native_df + np_w * (np_p * np_df - native_p * native_df)
+                else:
+                    non_cpr_df = native_df
+                    non_cpr_drive = native_p * native_df
+                diastolic_fraction = non_cpr_df + ecpr_w * (cpr_df - non_cpr_df)
+                pressure = (non_cpr_drive + ecpr_w * (cpr_p * cpr_df - non_cpr_drive)) / max(1e-6, diastolic_fraction)
+            elif np_w > 0.0:
+                diastolic_fraction = native_df + np_w * (np_df - native_df)
+                pressure = (native_p * native_df + np_w * (np_p * np_df - native_p * native_df)) / max(1e-6, diastolic_fraction)
+            else:
+                diastolic_fraction = native_df
+                pressure = native_p
         stenosis_weight = 1.0 - ecpr_w if ecpr_w is not None else (0.0 if compressions else 1.0)
         if stenosis_weight > 0.0 and not aortic_cross_clamp and self._reserve < 2.5:
             # Fixed epicardial stenosis exhausts distal autoregulatory dilation, so
@@ -206,7 +269,7 @@ class CoronaryModel:
             # Cold diastolic cardioplegic arrest suppresses metabolic demand (including
             # unclamped zero-flow DHCA); ischemia stays low while protection holds and
             # blends smoothly into perfused recovery as unclamped coronary supply returns.
-            unprotected = 1.0 - clamp01(cardioplegia_protection)
+            unprotected = 1.0 - cardioplegia_protection
             exhaustion = clamp01((0.75 - self.energy_reserve) / 0.75)
             arrest_target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
             if aortic_cross_clamp:
@@ -249,8 +312,11 @@ class CoronaryModel:
         # Cold cardioplegic protection sustains ~90-120 min cross-clamp tolerance at 28 °C
         # (LCOS rises above 90 min in Al-Sarraf 2011; mortality jumps past 150 min in Nissinen 2009),
         # while incomplete coverage (e.g., antegrade delivery behind severe CAD) leaves residual depletion.
-        prot_scale = 1.0 + 2.2 * (1.0 - clamp01(cardioplegia_protection))
-        depletion_scale = clamp(0.064 * temp_q10 * prot_scale, 0.015, 0.40) if cardioplegia_arrest else temp_q10
+        if cardioplegia_arrest:
+            prot_scale = 1.0 + 2.2 * (1.0 - cardioplegia_protection)
+            depletion_scale = clamp(0.064 * temp_q10 * prot_scale, 0.015, 0.40)
+        else:
+            depletion_scale = temp_q10
         if severity > 0.0 or self.energy_reserve < 1.0:
             self.energy_reserve = clamp01(
                 self.energy_reserve

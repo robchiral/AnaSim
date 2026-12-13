@@ -113,6 +113,10 @@ class VolatilePK:
         self.cumulative_metabolized_l = 0.0
         self.last_exhaust_fraction = 0.0
         self._last_p_pa: float | None = None
+        self._mac_temp_cache_key: tuple[float, float] | None = None
+        self._mac_temp_cache_val = self.mac_age
+        self._lbg_temp_cache_key: tuple[float, float] | None = None
+        self._lbg_temp_cache_val = self.lambda_b_g
 
     def flow_fractions(self, cardiac_output_l: float) -> tuple[float, float, float]:
         """Organ CO shares; low CO shifts flow from muscle and fat toward VRG."""
@@ -129,15 +133,33 @@ class VolatilePK:
         MAC data in Vitez 1974), remaining strictly monotonic with blood:gas solubility
         down to deep hypothermic CPB (18 °C).
         """
+        mac_age = self.mac_age
+        if temp_c == 37.0:
+            return mac_age
+        key = (temp_c, mac_age)
+        if self._mac_temp_cache_key == key:
+            return self._mac_temp_cache_val
         clamped_t = clamp_finite(temp_c, 18.0, 42.0, 37.0)
-        return self.mac_age * math.exp(-0.060 * (37.0 - clamped_t))
+        val = mac_age * math.exp(-0.060 * (37.0 - clamped_t))
+        if math.isfinite(temp_c):
+            self._mac_temp_cache_key = key
+            self._mac_temp_cache_val = val
+        return val
 
     def lambda_b_g_at_temp(self, temp_c: float = 37.0) -> float:
         """Blood:gas partition coefficient at core temperature (Lockwood 1997)."""
+        lbg = self.lambda_b_g
+        if temp_c == 37.0:
+            return lbg
+        key = (temp_c, lbg)
+        if self._lbg_temp_cache_key == key:
+            return self._lbg_temp_cache_val
         t_c = clamp_finite(temp_c, 10.0, 50.0, 37.0)
-        if t_c == 37.0:
-            return self.lambda_b_g
-        return self.lambda_b_g * math.exp(-self._lambda_temp_slope * (t_c - 37.0))
+        val = lbg if t_c == 37.0 else lbg * math.exp(-self._lambda_temp_slope * (t_c - 37.0))
+        if math.isfinite(temp_c):
+            self._lbg_temp_cache_key = key
+            self._lbg_temp_cache_val = val
+        return val
 
     @staticmethod
     def _art_equilibration_rate_min(flow_l_min: float) -> float:
@@ -196,15 +218,49 @@ class VolatilePK:
         ecmo_is_arterial: bool = False,
         ecmo_upper_share: float | None = None,
         alveolar_deadspace: float = 0.0,
+        _preclamped: bool = False,
     ) -> _IntegrationResult:
         dt_min = dt / 60.0
-        fi_agent = clamp_finite(fi_agent, 0.0, 1.0, 0.0)
-        ecmo_fi_agent = clamp_finite(ecmo_fi_agent, 0.0, 1.0, 0.0)
-        temp_c = clamp_finite(temp_c, 10.0, 50.0, self._temp_c)
-        shunt_fraction = clamp01(shunt_fraction)
-        alv_ds = clamp_finite(alveolar_deadspace, 0.0, 0.95, 0.0)
-        circuit_share = clamp_finite(circuit_share, 1e-9, 1.0, 1.0)
-        q_co = clamp_finite(cardiac_output_l, 0.0, 1e4, 0.0)
+        if not _preclamped:
+            fi_agent = clamp_finite(fi_agent, 0.0, 1.0, 0.0)
+            ecmo_fi_agent = clamp_finite(ecmo_fi_agent, 0.0, 1.0, 0.0)
+        if math.isfinite(
+            temp_c
+            + shunt_fraction
+            + alveolar_deadspace
+            + circuit_share
+            + cardiac_output_l
+            + alveolar_vent_l
+            + companion_uptake_l_min
+            + passive_inflow_l_min
+            + ecmo_blood_flow_l
+            + ecmo_sweep_l
+        ):
+            temp_c = 10.0 if temp_c < 10.0 else (50.0 if temp_c > 50.0 else temp_c)
+            shunt_fraction = 0.0 if shunt_fraction <= 0.0 else (1.0 if shunt_fraction >= 1.0 else shunt_fraction)
+            alv_ds = 0.0 if alveolar_deadspace < 0.0 else (0.95 if alveolar_deadspace > 0.95 else alveolar_deadspace)
+            circuit_share = 1e-9 if circuit_share < 1e-9 else (1.0 if circuit_share > 1.0 else circuit_share)
+            q_co = 0.0 if cardiac_output_l < 0.0 else (1e4 if cardiac_output_l > 1e4 else cardiac_output_l)
+            alveolar_vent = 0.0 if alveolar_vent_l < 0.0 else (1e4 if alveolar_vent_l > 1e4 else alveolar_vent_l)
+            comp_uptake = (
+                -1e4
+                if companion_uptake_l_min < -1e4
+                else (1e4 if companion_uptake_l_min > 1e4 else companion_uptake_l_min)
+            )
+            passive_inflow = 0.0 if passive_inflow_l_min < 0.0 else (1e4 if passive_inflow_l_min > 1e4 else passive_inflow_l_min)
+            q_ecmo = 0.0 if ecmo_blood_flow_l < 0.0 else (1e4 if ecmo_blood_flow_l > 1e4 else ecmo_blood_flow_l)
+            q_sweep = 0.0 if ecmo_sweep_l < 0.0 else (1e4 if ecmo_sweep_l > 1e4 else ecmo_sweep_l)
+        else:
+            temp_c = clamp_finite(temp_c, 10.0, 50.0, self._temp_c)
+            shunt_fraction = clamp01(shunt_fraction)
+            alv_ds = clamp_finite(alveolar_deadspace, 0.0, 0.95, 0.0)
+            circuit_share = clamp_finite(circuit_share, 1e-9, 1.0, 1.0)
+            q_co = clamp_finite(cardiac_output_l, 0.0, 1e4, 0.0)
+            alveolar_vent = clamp_finite(alveolar_vent_l, 0.0, 1e4, 0.0)
+            comp_uptake = clamp_finite(companion_uptake_l_min, -1e4, 1e4, 0.0)
+            passive_inflow = clamp_finite(passive_inflow_l_min, 0.0, 1e4, 0.0)
+            q_ecmo = clamp_finite(ecmo_blood_flow_l, 0.0, 1e4, 0.0)
+            q_sweep = clamp_finite(ecmo_sweep_l, 0.0, 1e4, 0.0)
         q_pulm = (
             q_co
             if pulmonary_flow_l is None
@@ -214,13 +270,12 @@ class VolatilePK:
         q_vrg = q_co * f_vrg
         q_mus = q_co * f_mus
         q_fat = q_co * f_fat
-        alveolar_vent = clamp_finite(alveolar_vent_l, 0.0, 1e4, 0.0)
         if circuit_fi_agent is None:
             branch_fi = min(1.0, fi_agent / circuit_share)
+        elif _preclamped:
+            branch_fi = circuit_fi_agent
         else:
             branch_fi = clamp_finite(circuit_fi_agent, 0.0, 1.0, 0.0)
-        comp_uptake = clamp_finite(companion_uptake_l_min, -1e4, 1e4, 0.0)
-        passive_inflow = clamp_finite(passive_inflow_l_min, 0.0, 1e4, 0.0)
         concentrating_inflow = (
             (max(0.0, comp_uptake) + passive_inflow) if fi_agent > 0.0 else 0.0
         )
@@ -278,13 +333,6 @@ class VolatilePK:
             p_ds = clamp01(ds_vol / v_frc) if v_frc > 0.0 else 0.0
         one_minus_shunt = 1.0 - shunt_fraction
         lambda_q = q_pulm * one_minus_shunt * lambda_bg_now
-        d_mem = (
-            clamp_finite(float(ecmo_conductance_l_min), 0.0, 1e4, 0.0)
-            if ecmo_conductance_l_min is not None
-            else clamp_finite(float(ecmo_permeability), 0.0, 1e4, 0.0) * 18.0
-        )
-        q_ecmo = clamp_finite(ecmo_blood_flow_l, 0.0, 1e4, 0.0)
-        q_sweep = clamp_finite(ecmo_sweep_l, 0.0, 1e4, 0.0)
         # Effective oxygenator blood flow cannot exceed systemic arterial delivery (VA/CPB)
         # or systemic venous return (VV), keeping membrane gas uptake matched to arterial mixing.
         q_ecmo_eff = (
@@ -292,12 +340,16 @@ class VolatilePK:
             if ecmo_is_arterial
             else min(q_ecmo, max(0.0, q_co))
         )
-        ecmo_active = (
-            q_ecmo_eff > 1e-6
-            and q_sweep > 1e-6
-            and d_mem > 1e-6
-            and lambda_bg_now > 0.0
-        )
+        if q_ecmo_eff > 1e-6 and q_sweep > 1e-6 and lambda_bg_now > 0.0:
+            d_mem = (
+                clamp_finite(float(ecmo_conductance_l_min), 0.0, 1e4, 0.0)
+                if ecmo_conductance_l_min is not None
+                else clamp_finite(float(ecmo_permeability), 0.0, 1e4, 0.0) * 18.0
+            )
+            ecmo_active = d_mem > 1e-6
+        else:
+            d_mem = 0.0
+            ecmo_active = False
         ecmo_equil = 0.0
         exhaust_gain = 0.0
         if ecmo_active:
@@ -470,10 +522,16 @@ class VolatilePK:
         p_pa_out: float | None = None
         if not standard_path:
             p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
-            exhaust_frac = clamp01(ecmo_fi_agent + exhaust_gain * (p_ven - ecmo_fi_agent)) if ecmo_active else 0.0
+            exhaust_frac = (
+                clamp01(ecmo_fi_agent + exhaust_gain * (p_ven - ecmo_fi_agent))
+                if q_sweep > 1e-6
+                else 0.0
+            )
             if not ecmo_is_arterial and ecmo_active:
                 f_ecmo = clamp01(q_ecmo / q_co) if q_co > 1e-6 else 0.0
                 p_pa_out = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
+        elif q_sweep > 1e-6:
+            exhaust_frac = clamp01(ecmo_fi_agent)
         return _IntegrationResult(
             p_alv, p_vrg, p_brain, p_mus, p_fat, p_ven, p_art, v_frc, net_btps_l, blood_uptake_btps_l,
             exhaust_frac, p_art_upper, p_art_lower, p_pa_out, metabolized_btps_l, p_ds, p_et,
@@ -542,7 +600,7 @@ class VolatilePK:
             return 0.0, None
         result = self._integrate(
             dt,
-            fi_agent,
+            fi_safe,
             alveolar_vent_l,
             cardiac_output_l,
             lung_volume_l,
@@ -551,17 +609,18 @@ class VolatilePK:
             passive_inflow_l_min,
             exhaled_volume_change_l,
             circuit_share,
-            circuit_fi_agent,
+            None if circuit_fi_agent is None else circ_fi_safe,
             temp_c=temp_c,
             pulmonary_flow_l=pulmonary_flow_l,
             ecmo_blood_flow_l=ecmo_blood_flow_l,
             ecmo_sweep_l=ecmo_sweep_l,
-            ecmo_fi_agent=ecmo_fi_agent,
+            ecmo_fi_agent=ecmo_fi_safe,
             ecmo_permeability=ecmo_permeability,
             ecmo_conductance_l_min=ecmo_conductance_l_min,
             ecmo_is_arterial=ecmo_is_arterial,
             ecmo_upper_share=ecmo_upper_share,
             alveolar_deadspace=alveolar_deadspace,
+            _preclamped=True,
         )
         dt_min = dt / 60.0
         uptake_rate = result.net_btps_l / dt_min if dt_min > 0.0 else 0.0
@@ -629,7 +688,7 @@ class VolatilePK:
             return
         result = self._integrate(
             dt,
-            fi_agent,
+            fi_safe,
             alveolar_vent_l,
             cardiac_output_l,
             lung_volume_l,
@@ -641,11 +700,12 @@ class VolatilePK:
             pulmonary_flow_l=pulmonary_flow_l,
             ecmo_blood_flow_l=ecmo_blood_flow_l,
             ecmo_sweep_l=ecmo_sweep_l,
-            ecmo_fi_agent=ecmo_fi_agent,
+            ecmo_fi_agent=ecmo_fi_safe,
             ecmo_permeability=ecmo_permeability,
             ecmo_conductance_l_min=ecmo_conductance_l_min,
             ecmo_is_arterial=ecmo_is_arterial,
             ecmo_upper_share=ecmo_upper_share,
             alveolar_deadspace=alveolar_deadspace,
+            _preclamped=True,
         )
         self.commit_integration(result, dt, temp_c=temp_c)

@@ -36,7 +36,6 @@ def add_volume(
         return
     prev_co = model._prev_co
     prev_tde_sv = model.tde_sv
-    prev_hyper_load = model._hyperosmolar_load
     if abs(amount_ml) > 10.0:
         model._prev_co = None
 
@@ -128,7 +127,7 @@ def add_volume(
 
     model.blood_volume = max(BLOOD_VOLUME_MIN, model.blood_volume)
     model._update_hb_conc()
-    if model.tde_sv != prev_tde_sv or model._hyperosmolar_load != prev_hyper_load:
+    if model.tde_sv != prev_tde_sv:
         model._cached_state = None
 
 

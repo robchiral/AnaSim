@@ -29,26 +29,47 @@ from .base import (
 )
 
 
-def _setup_failed_laryngoscopy(engine) -> None:
-    """Pre-roll induction so the patient starts apneic, paralyzed, preoxygenated, with a Grade III anterior airway."""
+def _preroll_induction(
+    engine,
+    *,
+    fgf_o2: float,
+    propofol_tci_target: float,
+    propofol_bolus_mg_kg: float,
+    propofol_rate: float,
+    mask_seal: float | None = None,
+) -> None:
+    """Pre-roll preoxygenation and induction with fentanyl, propofol, and rocuronium."""
     engine.set_airway_mode("Mask")
-    engine.set_fgf(10.0, 0.0, 0.0)
+    engine.set_fgf(fgf_o2, 0.0, 0.0)
     engine.set_apl_valve(20.0)
-    engine.set_mask_seal(0.60)
+    if mask_seal is not None:
+        engine.set_mask_seal(mask_seal)
     wt = engine.patient.weight
-    # Preoxygenate, then induce with fentanyl, propofol, and rocuronium + maintenance propofol.
+
     def _induce_step(eng, elapsed: float) -> None:
         if abs(elapsed - 30.0) < 1.1 and eng.actions.total(ACTION_DRUG_BOLUS, "roc") <= 0.0:
             eng.give_drug_bolus("fentanyl", round(1.5 * wt))
             if eng.config.tci_enabled:
-                eng.set_drug_target("propofol", 3.1)
+                eng.set_drug_target("propofol", propofol_tci_target)
             else:
-                eng.give_drug_bolus("propofol", round(2.0 * wt))
-                eng.set_drug_rate("propofol", 75.0)
+                eng.give_drug_bolus("propofol", round(propofol_bolus_mg_kg * wt))
+                eng.set_drug_rate("propofol", propofol_rate)
             eng.give_drug_bolus("roc", round(0.6 * wt))
             eng.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
 
     preroll_scenario(engine, 130.0, dt=1.0, settle_s=15.0, on_step=_induce_step)
+
+
+def _setup_failed_laryngoscopy(engine) -> None:
+    """Pre-roll induction so the patient starts apneic, paralyzed, preoxygenated, with a Grade III anterior airway."""
+    _preroll_induction(
+        engine,
+        fgf_o2=10.0,
+        propofol_tci_target=3.1,
+        propofol_bolus_mg_kg=2.0,
+        propofol_rate=75.0,
+        mask_seal=0.60,
+    )
     engine.set_difficult_airway("anterior_dl")
 
 
@@ -282,23 +303,13 @@ def create_failed_laryngoscopy() -> Scenario:
 
 def _setup_esophageal_intubation(engine) -> None:
     """Start moments after a blind esophageal intubation with ventilator running and decaying gastric CO2."""
-    engine.set_airway_mode("Mask")
-    engine.set_fgf(8.0, 0.0, 0.0)
-    engine.set_apl_valve(20.0)
-    wt = engine.patient.weight
-
-    def _induce_step(eng, elapsed: float) -> None:
-        if abs(elapsed - 30.0) < 1.1 and eng.actions.total(ACTION_DRUG_BOLUS, "roc") <= 0.0:
-            eng.give_drug_bolus("fentanyl", round(1.5 * wt))
-            if eng.config.tci_enabled:
-                eng.set_drug_target("propofol", 3.7)
-            else:
-                eng.give_drug_bolus("propofol", round(2.4 * wt))
-                eng.set_drug_rate("propofol", 100.0)
-            eng.give_drug_bolus("roc", round(0.6 * wt))
-            eng.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
-
-    preroll_scenario(engine, 130.0, dt=1.0, settle_s=15.0, on_step=_induce_step)
+    _preroll_induction(
+        engine,
+        fgf_o2=8.0,
+        propofol_tci_target=3.7,
+        propofol_bolus_mg_kg=2.4,
+        propofol_rate=100.0,
+    )
     engine.set_bag_mask_ventilation(False)
     engine.set_difficult_airway("anterior_dl")
     engine.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)

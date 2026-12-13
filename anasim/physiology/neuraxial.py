@@ -52,7 +52,7 @@ _SITE_REQUIRED_LEVEL = {
 
 def dermatome_label(level: float) -> str:
     """Return clinical dermatome label for a continuous block height (0-30)."""
-    if level < 0.5:
+    if not math.isfinite(level) or level < 0.5:
         return "None"
     idx = int(clamp(round(level), 1, len(_DERMATOME_NAMES) - 1))
     return _DERMATOME_NAMES[idx]
@@ -114,6 +114,7 @@ class NeuraxialModel:
 
         self._epidural_depots: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
         self._epidural_levels: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
+        self._epidural_depot_densities: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
         self._epidural_densities: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
         self._epidural_taus_on: dict[str, float] = {
             "bupivacaine": 360.0, "ropivacaine": 390.0, "lidocaine": 240.0,
@@ -141,9 +142,9 @@ class NeuraxialModel:
 
     @property
     def sensory_level(self) -> float:
-        s = self._spinal_level if self._spinal_level >= self._epidural_level else self._epidural_level
-        if s <= 0.0:
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
             return 0.0
+        s = self._spinal_level if self._spinal_level >= self._epidural_level else self._epidural_level
         return 30.0 if s > 30.0 else s
 
     @property
@@ -172,9 +173,9 @@ class NeuraxialModel:
     @property
     def sympathetic_level(self) -> float:
         """Calibrated sympathetic level extending ~2 dermatomes cephalad to sensory height."""
-        s = self.sensory_level
-        if s <= 0.0:
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
             return 0.0
+        s = self.sensory_level
         return min(30.0, s + 2.0 * clamp01(s / 0.5))
 
     @property
@@ -182,9 +183,9 @@ class NeuraxialModel:
         """Motor block lags sensory by 2.8 segments for spinal and 4.6 for dense
         surgical epidural (Freund 1967), widening for dilute labor-analgesia
         epidurals (COMET Study Group UK 2001)."""
-        s = self.sensory_level
-        if s <= 0.0:
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
             return 0.0
+        s = self.sensory_level
         w = self._spinal_weight
         dilute_lag = 8.5 * clamp01((0.42 - self._epidural_density) / 0.15)
         # Ropivacaine exhibits slightly greater sensory-motor separation than
@@ -230,6 +231,8 @@ class NeuraxialModel:
     @property
     def vasomotor_symp_fraction(self) -> float:
         """Fraction of thoracolumbar vasomotor/venous capacitance outflow blocked (L3-T4, 0-1)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
         symp = self.sympathetic_level
         if symp <= 8.0:
             return 0.0
@@ -238,6 +241,8 @@ class NeuraxialModel:
     @property
     def cardioaccelerator_block(self) -> float:
         """Fraction of T1-T4 cardiac sympathetic accelerator fibers blocked (T4-C7, 0-1)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
         symp = self.sympathetic_level
         if symp <= 19.0:
             return 0.0
@@ -299,10 +304,9 @@ class NeuraxialModel:
     @property
     def unconsciousness(self) -> float:
         """Calibrated high/total spinal loss of consciousness fraction (0-1 across C4-C2/brainstem)."""
-        s = self.sensory_level
-        if s <= 26.5:
+        if self._spinal_level <= 26.5 and self._epidural_level <= 26.5:
             return 0.0
-        return clamp01((s - 26.5) / 2.0)
+        return clamp01((self.sensory_level - 26.5) / 2.0)
 
     @property
     def thermal_redistribution_depth(self) -> float:
@@ -317,9 +321,9 @@ class NeuraxialModel:
 
     @property
     def _afferent_thermal_scale(self) -> float:
-        s = self.sensory_level
-        if s <= 0.0:
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
             return 0.0
+        s = self.sensory_level
         # Ozaki 1994: dense surgical epidurals and spinals at the same sensory level
         # produce comparable afferent cold-block threshold shifts.
         afferent = 0.55 + 0.45 * clamp01(self.density / 0.60)
@@ -328,16 +332,22 @@ class NeuraxialModel:
     @property
     def vasoconst_threshold_shift_c(self) -> float:
         """Lowered central vasoconstriction threshold (°C) under neuraxial block (Kurz 1993)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
         return 0.55 * self._afferent_thermal_scale
 
     @property
     def sweat_threshold_shift_c(self) -> float:
         """Raised central sweating threshold (°C) under neuraxial block (Ozaki 1994; calibrated)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
         return 0.35 * self._afferent_thermal_scale
 
     @property
     def shiver_threshold_shift_c(self) -> float:
         """Lowered central shivering threshold (°C) under neuraxial block (Kurz 1993; Ozaki 1994)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
         return 0.65 * self._afferent_thermal_scale
 
     @property
@@ -350,6 +360,8 @@ class NeuraxialModel:
 
     def surgical_analgesia(self, surgical_site: str = "other") -> float:
         """Fraction of surgical nociception blocked by the neuraxial sensory level (0-0.95)."""
+        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+            return 0.0
         req = _SITE_REQUIRED_LEVEL.get(surgical_site, 13.0)
         s = self.sensory_level
         if s < req - 2.0:
@@ -402,6 +414,35 @@ class NeuraxialModel:
         else:
             morph_shift = 0.0
             morph_onset_scale = 1.0
+        def _spinal_target(dose_bupi_eq: float) -> float:
+            ramp = clamp01(dose_bupi_eq / 3.0)
+            raw = (
+                clamp(17.0 + 0.40 * (dose_bupi_eq - 12.5) + age_shift + preg_shift + bar_shift + morph_shift, 8.0, 32.5)
+                * ramp
+            )
+            return min(34.5, raw * 1.12)
+
+        old_total = sum(self._spinal_depots.values())
+        prev_drug_depot = self._spinal_depots[drug_norm]
+        target_at_ramp = _spinal_target(3.0)
+        if old_total <= 0.05:
+            prior_eq = 0.0
+        elif old_total < target_at_ramp:
+            lo, hi = 0.0, 3.0
+            for _ in range(28):
+                mid = 0.5 * (lo + hi)
+                if _spinal_target(mid) < old_total:
+                    lo = mid
+                else:
+                    hi = mid
+            prior_eq = 0.5 * (lo + hi)
+        else:
+            prior_eq = max(
+                3.0,
+                12.5 + (old_total / 1.12 - (17.0 + age_shift + preg_shift + bar_shift + morph_shift)) / 0.40,
+            )
+        cum_eq = prior_eq + bupi_eq
+
         if high_spinal:
             target = 32.5
             tau_on = 65.0
@@ -409,13 +450,8 @@ class NeuraxialModel:
             # 12.5 mg hyperbaric bupivacaine -> ~T6 (17.0) in 40 yo, ~T4 in 73 yo, ~T3 in pregnancy;
             # 15 mg -> ~T5; >=38-45 mg intrathecal overdose -> high/total spinal (C4-Brainstem).
             # Multiply depot slightly (~1.12) so the bi-exponential onset/regression peak lands on target.
-            dose_ramp = clamp01(bupi_eq / 3.0)
-            raw_target = (
-                clamp(17.0 + 0.40 * (bupi_eq - 12.5) + age_shift + preg_shift + bar_shift + morph_shift, 8.0, 32.5)
-                * dose_ramp
-            )
-            target = min(34.5, raw_target * 1.12)
-            overdose = clamp01((bupi_eq - 25.0) / 20.0)
+            target = _spinal_target(bupi_eq)
+            overdose = clamp01((cum_eq - 25.0) / 20.0)
             base_tau_on = (
                 200.0 if drug_norm == "bupivacaine" else (210.0 if drug_norm == "ropivacaine" else 140.0)
             ) * (1.0 if bar_norm == "hyperbaric" else 1.2 * morph_onset_scale)
@@ -424,7 +460,6 @@ class NeuraxialModel:
         tau_off = (
             5400.0 if drug_norm == "bupivacaine" else (4500.0 if drug_norm == "ropivacaine" else 2700.0)
         ) * age_dur
-        old_total = sum(self._spinal_depots.values())
         if old_total <= 0.05 or high_spinal:
             if high_spinal:
                 other_total = old_total - self._spinal_depots[drug_norm]
@@ -434,12 +469,27 @@ class NeuraxialModel:
             else:
                 self._spinal_depots[drug_norm] = max(self._spinal_depots[drug_norm], target)
         else:
-            # Repeated intrathecal doses accumulate on residual subarachnoid drug without
-            # overwriting other drugs' independent elimination kinetics.
+            # Repeated intrathecal doses accumulate smoothly through the low-dose ramp
+            # (fractionated spinal spread in Badheka 2017) and displace proportionally
+            # at the 34.5 ceiling so top-up drugs enter the pool.
             increment = 0.40 * bupi_eq * 1.12
-            new_total = min(34.5, max(target, old_total + increment))
-            self._spinal_depots[drug_norm] += max(0.0, new_total - old_total)
-        self._spinal_taus_on[drug_norm] = tau_on
+            if old_total < target_at_ramp:
+                raw_new = min(34.5, max(_spinal_target(cum_eq), old_total + increment))
+                raw_added = max(increment, raw_new - old_total) if raw_new >= 34.5 - 1e-6 else max(0.0, raw_new - old_total)
+            else:
+                raw_new = max(target, old_total + increment)
+                raw_added = max(increment, raw_new - old_total)
+            if old_total + raw_added > 34.5:
+                scale = 34.5 / (old_total + raw_added)
+                for d in NEURAXIAL_DRUGS:
+                    self._spinal_depots[d] *= scale
+                self._spinal_depots[drug_norm] += raw_added * scale
+            else:
+                self._spinal_depots[drug_norm] += max(0.0, raw_new - old_total)
+        if prev_drug_depot > 0.05:
+            self._spinal_taus_on[drug_norm] = min(self._spinal_taus_on[drug_norm], tau_on)
+        else:
+            self._spinal_taus_on[drug_norm] = tau_on
         self._spinal_taus_off[drug_norm] = tau_off
         self._sync_aggregate_levels()
         self._spinal_drug = drug_norm
@@ -509,29 +559,64 @@ class NeuraxialModel:
         # Calibrated volume-spread curve (0.5% surgical: 10 mL -> ~T8, 15 mL -> ~T5, 20 mL -> ~T3;
         # dilute 0.1% labor boluses produce narrower analgesia around T10-T8, COMET Study Group UK 2001).
         conc_scale = clamp(0.65 + 0.70 * bupi_conc_eq, 0.70, 1.0)
-        bolus_ramp = clamp01((vol * bupi_conc_eq) / 0.5)
-        raw_target = clamp((10.0 + 0.55 * vol + age_shift + preg_shift) * conc_scale, 8.0, 23.0) * bolus_ramp
-        target = min(26.5, raw_target * 1.20)
+
+        def _epidural_target(v: float) -> float:
+            ramp = clamp01((v * bupi_conc_eq) / 0.5)
+            raw = clamp((10.0 + 0.55 * v + age_shift + preg_shift) * conc_scale, 8.0, 23.0) * ramp
+            return min(26.5, raw * 1.20)
+
+        target = _epidural_target(vol)
         density = clamp(0.25 + 0.70 * bupi_conc_eq, 0.25, 0.65)
         old_total = sum(self._epidural_depots.values())
         old_drug_depot = self._epidural_depots[drug_norm]
+        old_drug_level = self._epidural_levels[drug_norm]
         if old_total <= 0.05:
             self._epidural_depots[drug_norm] = target
+            self._epidural_depot_densities[drug_norm] = density
             self._epidural_densities[drug_norm] = density
         else:
-            # Repeated epidural boluses accumulate volume scaled by concentration and blend density
-            # within each drug pool while keeping mixed-drug kinetics independent (Seow 1982).
-            increment = 0.55 * vol * conc_scale * bolus_ramp * 1.20
-            new_total = min(27.5, max(target, old_total + increment))
-            added_depot = max(0.0, new_total - old_total)
-            added_weight = max(increment, added_depot)
-            if old_drug_depot <= 1e-6:
-                self._epidural_densities[drug_norm] = density
+            # Repeated epidural boluses accumulate smoothly through the low-dose ramp,
+            # displace proportionally at the 27.5 ceiling so top-up drugs enter the pool,
+            # and blend depot density while neural effect-site density equilibrates at tau_on
+            # (labor-to-cesarean top-up kinetics in Allam 2008; mixed-drug kinetics in Seow 1982).
+            vol_ramp = 0.5 / max(1e-6, bupi_conc_eq)
+            target_at_ramp = _epidural_target(vol_ramp)
+            increment = 0.55 * vol * conc_scale * 1.20
+            if old_total < target_at_ramp:
+                lo, hi = 0.0, vol_ramp
+                for _ in range(28):
+                    mid = 0.5 * (lo + hi)
+                    if _epidural_target(mid) < old_total:
+                        lo = mid
+                    else:
+                        hi = mid
+                prior_vol = 0.5 * (lo + hi)
+                cum_vol = prior_vol + vol
+                raw_new = _epidural_target(cum_vol)
+                raw_added = max(increment, raw_new - old_total) if raw_new >= 26.5 - 1e-6 else max(0.0, raw_new - old_total)
             else:
-                self._epidural_densities[drug_norm] = (
-                    old_drug_depot * self._epidural_densities[drug_norm] + added_weight * density
-                ) / (old_drug_depot + added_weight)
-            self._epidural_depots[drug_norm] = old_drug_depot + added_depot
+                raw_new = max(target, old_total + increment)
+                raw_added = max(increment, raw_new - old_total)
+            if old_total + raw_added > 27.5:
+                scale = 27.5 / (old_total + raw_added)
+                for d in NEURAXIAL_DRUGS:
+                    self._epidural_depots[d] *= scale
+                scaled_old = old_drug_depot * scale
+                added_depot = raw_added * scale
+                self._epidural_depots[drug_norm] = scaled_old + added_depot
+            else:
+                scaled_old = old_drug_depot
+                added_depot = max(0.0, raw_new - old_total)
+                self._epidural_depots[drug_norm] = old_drug_depot + added_depot
+            added_weight = max(increment if old_total + raw_added <= 27.5 else added_depot, added_depot)
+            if scaled_old <= 1e-6:
+                self._epidural_depot_densities[drug_norm] = density
+            else:
+                self._epidural_depot_densities[drug_norm] = (
+                    scaled_old * self._epidural_depot_densities[drug_norm] + added_weight * density
+                ) / (scaled_old + added_weight)
+            if old_drug_level <= 1e-6:
+                self._epidural_densities[drug_norm] = self._epidural_depot_densities[drug_norm]
         tau_on = 360.0 if drug_norm == "bupivacaine" else (390.0 if drug_norm == "ropivacaine" else 240.0)
         tau_off = 4800.0 if drug_norm == "bupivacaine" else (4200.0 if drug_norm == "ropivacaine" else 2400.0)
         self._epidural_taus_on[drug_norm] = tau_on
@@ -539,7 +624,7 @@ class NeuraxialModel:
         self._sync_aggregate_levels()
         self._epidural_drug = drug_norm
         self.last_drug = drug_norm
-        if self.last_mode != "high_spinal" or self.sensory_level < 15.0:
+        if self.last_mode != "high_spinal" or (self.sensory_level < 15.0 and self._spinal_depot < 26.0):
             self.last_mode = "epidural"
         if with_epinephrine:
             # 1:200,000 = 5 mcg/mL -> systemic beta-2/beta-1 absorption (Ward 1965).
@@ -612,17 +697,17 @@ class NeuraxialModel:
         """Synchronize aggregate compartment depot, sensory height, and density from per-drug pools."""
         self._spinal_depot = min(34.5, sum(self._spinal_depots.values()))
         self._spinal_level = min(34.5, sum(self._spinal_levels.values()))
-        self._epidural_depot = min(27.5, sum(self._epidural_depots.values()))
-        self._epidural_level = min(27.5, sum(self._epidural_levels.values()))
+        dep_w = sum(self._epidural_depots.values())
         lvl_w = sum(self._epidural_levels.values())
+        self._epidural_depot = min(27.5, dep_w)
+        self._epidural_level = min(27.5, lvl_w)
         if lvl_w > 1e-6:
             self._epidural_density = (
                 sum(self._epidural_levels[d] * self._epidural_densities[d] for d in NEURAXIAL_DRUGS) / lvl_w
             )
         elif self._epidural_depot > 1e-6:
-            dep_w = sum(self._epidural_depots.values())
             self._epidural_density = (
-                sum(self._epidural_depots[d] * self._epidural_densities[d] for d in NEURAXIAL_DRUGS) / dep_w
+                sum(self._epidural_depots[d] * self._epidural_depot_densities[d] for d in NEURAXIAL_DRUGS) / dep_w
             )
         else:
             self._epidural_density = 0.0
@@ -634,6 +719,7 @@ class NeuraxialModel:
             self._spinal_levels[d] = 0.0
             self._epidural_depots[d] = 0.0
             self._epidural_levels[d] = 0.0
+            self._epidural_depot_densities[d] = 0.0
             self._epidural_densities[d] = 0.0
         self._spinal_taus_on.update({"bupivacaine": 200.0, "ropivacaine": 210.0, "lidocaine": 140.0})
         self._spinal_taus_off.update({"bupivacaine": 5400.0, "ropivacaine": 4500.0, "lidocaine": 2700.0})
@@ -654,6 +740,17 @@ class NeuraxialModel:
 
     def step(self, dt: float, *, circulation: float = 1.0) -> None:
         """Advance spinal/epidural onset, regression, infusion maintenance, and epi absorption."""
+        if (
+            self._spinal_depot == 0.0
+            and self._spinal_level == 0.0
+            and self._epidural_depot == 0.0
+            and self._epidural_level == 0.0
+            and self.epidural_infusion_ml_hr == 0.0
+            and self._epi_depot_ng_ml == 0.0
+            and self.absorbed_epi_ng_ml == 0.0
+            and self.last_mode == "none"
+        ):
+            return
         if not math.isfinite(dt) or dt <= 0.0:
             return
         circ = clamp01(circulation)
@@ -704,17 +801,20 @@ class NeuraxialModel:
                 new_depot = old_depot + (pool_inf_target - old_depot) * alpha_charge
                 added = max(0.0, new_depot - old_depot)
                 if new_depot > 0.0:
-                    self._epidural_densities[inf_drug] = (
-                        old_depot * self._epidural_densities[inf_drug] + added * inf_density
+                    self._epidural_depot_densities[inf_drug] = (
+                        old_depot * self._epidural_depot_densities[inf_drug] + added * inf_density
                     ) / new_depot
+                    if old_depot <= 1e-6 and self._epidural_levels[inf_drug] <= 1e-6:
+                        self._epidural_densities[inf_drug] = self._epidural_depot_densities[inf_drug]
                 self._epidural_depots[inf_drug] = new_depot
         pre_depots = dict(self._epidural_depots)
         for d in NEURAXIAL_DRUGS:
             depot = self._epidural_depots[d]
             level = self._epidural_levels[d]
             if depot > 0.0 or level > 0.0:
+                tau_on_d = max(20.0, self._epidural_taus_on[d])
                 if depot > level:
-                    level += (depot - level) * (-math.expm1(-dt / max(20.0, self._epidural_taus_on[d])))
+                    level += (depot - level) * (-math.expm1(-dt / tau_on_d))
                 if circ > 0.0:
                     decay_e = math.exp(-dt * circ / max(300.0, self._epidural_taus_off[d]))
                     if d == inf_drug and self.epidural_infusion_ml_hr > 0.0:
@@ -722,17 +822,28 @@ class NeuraxialModel:
                         pool_floor = max(0.0, inf_target - other_depots)
                         if depot > pool_floor:
                             depot = pool_floor + (depot - pool_floor) * decay_e
-                        if inf_density > 0.0 and self._epidural_densities[d] != inf_density:
-                            self._epidural_densities[d] = (
-                                inf_density + (self._epidural_densities[d] - inf_density) * decay_e
+                        if inf_density > 0.0 and self._epidural_depot_densities[d] != inf_density:
+                            self._epidural_depot_densities[d] = (
+                                inf_density + (self._epidural_depot_densities[d] - inf_density) * decay_e
                             )
                     else:
                         depot *= decay_e
+                depot_dens = self._epidural_depot_densities[d]
+                if depot_dens > 0.0 and self._epidural_densities[d] != depot_dens:
+                    if depot_dens > self._epidural_densities[d]:
+                        self._epidural_densities[d] += (
+                            depot_dens - self._epidural_densities[d]
+                        ) * (-math.expm1(-dt / tau_on_d))
+                    elif circ > 0.0:
+                        self._epidural_densities[d] += (
+                            depot_dens - self._epidural_densities[d]
+                        ) * (-math.expm1(-dt * circ / tau_on_d))
                 if level >= depot:
                     level = depot
                 inf_holding = d == inf_drug and self.epidural_infusion_ml_hr > 0.0
                 if not inf_holding and level < 0.05 and depot < 0.05:
                     level = depot = 0.0
+                    self._epidural_depot_densities[d] = 0.0
                     self._epidural_densities[d] = 0.0
                 self._epidural_depots[d] = depot
                 self._epidural_levels[d] = level
@@ -746,6 +857,12 @@ class NeuraxialModel:
             if self._epi_depot_ng_ml < 1e-4 and self.absorbed_epi_ng_ml < 1e-4:
                 self._epi_depot_ng_ml = self.absorbed_epi_ng_ml = 0.0
 
+        if (
+            self.last_mode == "high_spinal"
+            and self.sensory_level < 15.0
+            and self._spinal_depot < 26.0
+        ):
+            self.last_mode = "spinal" if (self._spinal_depot > 0.0 or self.sensory_level >= 0.5) else "none"
         if (
             not self.active
             and self._spinal_depot <= 0.0

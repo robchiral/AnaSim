@@ -43,8 +43,12 @@ def _require_dantrolene(engine) -> tuple[bool, str]:
 
 
 def _require_vaporizer_off(engine) -> tuple[bool, str]:
-    met = not engine.circuit.vaporizer_on
-    return met, "" if met else "Turn off sevoflurane"
+    if engine.circuit.vaporizer_on:
+        return False, "Turn off sevoflurane"
+    ec = engine.extracorporeal
+    if ec.is_active and ec.state.sweep_sevo_percent > 0.0:
+        return False, "Turn off sevoflurane in the oxygenator sweep gas"
+    return True, ""
 
 
 def _triggers_avoided(engine) -> bool:
@@ -65,7 +69,7 @@ def _require_controlled(engine) -> tuple[bool, str]:
         and given >= 2.5 * engine.patient.weight - 0.1
         and (engine.state.time - doses[-1].time <= 90.0)
     )
-    if (inhibition >= 0.30 or recent_full_dose) and not engine.circuit.vaporizer_on and sux_cp <= 0.01:
+    if (inhibition >= 0.30 or recent_full_dose) and _require_vaporizer_off(engine)[0] and sux_cp <= 0.01:
         return False, "MH resolving; continue monitoring EtCO₂, HR, and rigidity"
     return False, "Signs of MH persist; repeat dantrolene"
 
@@ -107,6 +111,8 @@ def create_malignant_hyperthermia() -> Scenario:
 
     def capture_baseline(engine) -> None:
         nonlocal onset_vent, onset_mv
+        onset_vent = None
+        onset_mv = 0.0
         if engine.state.bair_hugger_target <= 0.0:
             engine.set_bair_hugger(38.0)
         # Routine low-flow air/oxygen maintenance so high-flow 100% O2 is required for washout.

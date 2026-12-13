@@ -154,6 +154,7 @@ class CircleSystem:
         rebreathed_share: float = 1.0,
         *,
         drive_gas_l_min: float = 0.0,
+        vaporizer=None,
     ):
         """Advance dt seconds. Uptakes are L/min and negative during washout.
 
@@ -162,7 +163,7 @@ class CircleSystem:
         except exhaled N2 vented directly at the expiratory APL valve before
         rebreathing.
         """
-        if not math.isfinite(dt) or dt < 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             return
         uptake_o2 = clamp(uptake_o2, -1e4, 1e4) if math.isfinite(uptake_o2) else 0.0
         uptake_agent = clamp(uptake_agent, -1e4, 1e4) if math.isfinite(uptake_agent) else 0.0
@@ -181,10 +182,15 @@ class CircleSystem:
         self.last_o2_flush_flow = delivered_flush
         total_fgf = max(0.0, delivered_o2 + delivered_air + delivered_n2o)
         rebreathed_share = clamp01(rebreathed_share)
-
-        # The dial specifies vapor as a fraction of carrier plus added vapor.
-        # O2 flush bypasses the vaporizer and dilutes circuit agent and N2O.
-        fg_agent = self.vaporizer_setting / 100.0 if self.vaporizer_on else 0.0
+        if vaporizer is not None:
+            delivered_setting = vaporizer.step(dt, total_fgf)
+            self.vaporizer_on = bool(vaporizer.state.is_on)
+            self.vaporizer_setting = float(vaporizer.state.setting) if self.vaporizer_on else 0.0
+            fg_agent = clamp(delivered_setting / 100.0, 0.0, 0.99) if delivered_setting > 0.0 else 0.0
+        else:
+            # The dial specifies vapor as a fraction of carrier plus added vapor.
+            # O2 flush bypasses the vaporizer and dilutes circuit agent and N2O.
+            fg_agent = self.vaporizer_setting / 100.0 if self.vaporizer_on else 0.0
         vapor_flow = total_fgf * fg_agent / (1.0 - fg_agent) if fg_agent > 0.0 else 0.0
         dt_min = dt / 60.0
         prev_reservoir = self.reservoir_volume

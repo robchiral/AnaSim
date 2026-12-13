@@ -60,7 +60,7 @@ class CardiacPacemaker:
     """Temporary external pacemaker supporting transcutaneous and epicardial modes."""
 
     def __init__(self, bmi: float = 24.0) -> None:
-        self.bmi = max(12.0, float(bmi))
+        self.bmi = max(12.0, float(bmi)) if math.isfinite(bmi) else 24.0
         self.mode: str = "off"
         self.route: str = "transcutaneous"
         self.rate_bpm: float = 70.0
@@ -69,6 +69,8 @@ class CardiacPacemaker:
         self._spike_elapsed_s: float = 0.0
         self._silent_latched: bool = False
         self._smoothed_discomfort: float = 0.0
+        self._smoothed_sv_mult: float = 1.0
+        self._sv_transition_active: bool = False
         self._competition_threshold: float | None = None
 
     @property
@@ -116,7 +118,6 @@ class CardiacPacemaker:
         if output_ma is not None:
             new_output = bounded_number("pacing output", output_ma, 0.0, max_ma, unit="mA")
         elif new_route != self.route:
-            # Clamp output current to the new route's upper limit.
             new_output = min(new_output, max_ma)
         self.route = new_route
         self.mode = new_mode
@@ -130,6 +131,7 @@ class CardiacPacemaker:
                 rate_bpm=self.rate_bpm,
                 output_ma=self.output_ma,
                 threshold_ma=self.capture_threshold_ma(),
+                sv_multiplier=self._smoothed_sv_mult,
                 discomfort_stress=self._smoothed_discomfort,
             )
 
@@ -150,31 +152,69 @@ class CardiacPacemaker:
             base = EPICARDIAL_BASE_THRESHOLD_MA
         else:
             base = TRANSCUTANEOUS_BASE_THRESHOLD_MA + 1.2 * max(0.0, self.bmi - 25.0)
-        if (
-            ischemia <= 0.0
-            and hypoxia <= 0.0
-            and energy_failure <= 0.0
-            and hyperkalemia_block <= 0.0
-            and sodium_block <= 0.0
-            and magnesium_block <= 0.0
-            and temp_c >= 34.0
-            and -2.0 <= base_excess <= 2.0
+        if math.isfinite(
+            ischemia
+            + hypoxia
+            + energy_failure
+            + hyperkalemia_block
+            + sodium_block
+            + magnesium_block
+            + temp_c
+            + base_excess
         ):
-            return base
+            if (
+                ischemia <= 0.0
+                and hypoxia <= 0.0
+                and energy_failure <= 0.0
+                and hyperkalemia_block <= 0.0
+                and sodium_block <= 0.0
+                and magnesium_block <= 0.0
+                and temp_c >= 34.0
+                and -2.0 <= base_excess <= 2.0
+            ):
+                return base
+            isch = clamp01(ischemia)
+            hyp = clamp01(hypoxia)
+            ef = clamp01(energy_failure)
+            hk = clamp01(hyperkalemia_block)
+            sb = clamp01(sodium_block)
+            mg = clamp01(magnesium_block)
+            t_c = float(temp_c)
+            be = float(base_excess)
+        else:
+            isch = clamp01(ischemia) if math.isfinite(ischemia) else 0.0
+            hyp = clamp01(hypoxia) if math.isfinite(hypoxia) else 0.0
+            ef = clamp01(energy_failure) if math.isfinite(energy_failure) else 0.0
+            hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else 0.0
+            sb = clamp01(sodium_block) if math.isfinite(sodium_block) else 0.0
+            mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else 0.0
+            t_c = float(temp_c) if math.isfinite(temp_c) else 37.0
+            be = float(base_excess) if math.isfinite(base_excess) else 0.0
+            if (
+                isch <= 0.0
+                and hyp <= 0.0
+                and ef <= 0.0
+                and hk <= 0.0
+                and sb <= 0.0
+                and mg <= 0.0
+                and t_c >= 34.0
+                and -2.0 <= be <= 2.0
+            ):
+                return base
         # Hughes 1975 (canine): metabolic acidosis and alkalosis (BE +-15 mEq/L) both elevate
         # ventricular capture threshold symmetrically (~+56% voltage); scaled conservatively
         # so metabolic acidemia does not double-count concurrent hyperkalemia_block.
-        metabolic_shift = 0.40 * clamp01((abs(base_excess) - 2.0) / 13.0)
+        metabolic_shift = 0.40 * clamp01((abs(be) - 2.0) / 13.0)
         mult = (
             1.0
-            + 0.70 * clamp01(ischemia)
-            + 0.90 * clamp01(hypoxia)
-            + 1.50 * clamp01(energy_failure)
-            + 1.80 * clamp01(hyperkalemia_block)
-            + 1.50 * clamp01(sodium_block)
-            + 0.80 * clamp01(magnesium_block)
-            + 0.60 * clamp01((34.0 - temp_c) / 6.0)
-            + 0.50 * clamp01((28.0 - temp_c) / 10.0)
+            + 0.70 * isch
+            + 0.90 * hyp
+            + 1.50 * ef
+            + 1.80 * hk
+            + 1.50 * sb
+            + 0.80 * mg
+            + 0.60 * clamp01((34.0 - t_c) / 6.0)
+            + 0.50 * clamp01((28.0 - t_c) / 10.0)
             + metabolic_shift
         )
         return base * mult
@@ -187,7 +227,7 @@ class CardiacPacemaker:
         porcine ventricular ERP (+47% from 38.7 to 32 °C; Kudlicka 2015) and isolated rabbit
         APD90 (136% at 31 °C, 242% at 17 °C; Dietrichs 2020) as animal extrapolations.
         """
-        t = clamp(float(temp_c), 15.0, 37.0)
+        t = clamp(float(temp_c), 15.0, 37.0) if math.isfinite(temp_c) else 37.0
         erp_ms = 260.0 * (1.0 + 0.075 * max(0.0, 37.0 - t))
         return 60000.0 / erp_ms
 
@@ -207,9 +247,11 @@ class CardiacPacemaker:
         base_excess: float = 0.0,
         cardioplegia_arrest: bool = False,
         stimulus_tolerance: float = 1.0,
+        unpaced_sv_mult: float = 1.0,
         dt: float | None = None,
     ) -> PacingStatus:
         """Evaluate sensing, capture, AV synchrony SV modifier, and transcutaneous discomfort."""
+        base_sv = clamp(float(unpaced_sv_mult), 0.1, 1.5) if math.isfinite(unpaced_sv_mult) else 1.0
         threshold = self.capture_threshold_ma(
             ischemia=ischemia,
             hypoxia=hypoxia,
@@ -225,10 +267,22 @@ class CardiacPacemaker:
             self._competition_threshold = None
             if dt is None:
                 self._smoothed_discomfort = 0.0
-            elif math.isfinite(dt) and dt > 0.0 and self._smoothed_discomfort > 0.0:
-                self._smoothed_discomfort *= math.exp(-dt / 35.0)
-                if self._smoothed_discomfort < 1e-6:
-                    self._smoothed_discomfort = 0.0
+                self._smoothed_sv_mult = base_sv
+                self._sv_transition_active = False
+            elif math.isfinite(dt) and dt > 0.0:
+                if self._smoothed_discomfort > 0.0:
+                    self._smoothed_discomfort *= math.exp(-dt / 35.0)
+                    if self._smoothed_discomfort < 1e-6:
+                        self._smoothed_discomfort = 0.0
+                if self._sv_transition_active:
+                    self._smoothed_sv_mult += (base_sv - self._smoothed_sv_mult) * -math.expm1(-dt / 2.5)
+                    if abs(base_sv - self._smoothed_sv_mult) < 1e-6:
+                        self._smoothed_sv_mult = base_sv
+                        self._sv_transition_active = False
+                else:
+                    self._smoothed_sv_mult = base_sv
+            elif not self._sv_transition_active:
+                self._smoothed_sv_mult = base_sv
             discomfort = self._smoothed_discomfort
             st = self.status
             if (
@@ -238,6 +292,7 @@ class CardiacPacemaker:
                 and st.output_ma == self.output_ma
                 and st.threshold_ma == threshold
                 and st.discomfort_stress == discomfort
+                and st.sv_multiplier == self._smoothed_sv_mult
             ):
                 return st
             self.status = PacingStatus(
@@ -247,11 +302,26 @@ class CardiacPacemaker:
                 output_ma=self.output_ma,
                 threshold_ma=threshold,
                 discomfort_stress=discomfort,
+                sv_multiplier=self._smoothed_sv_mult,
             )
             return self.status
 
         mode = self.mode
-        max_block = max(energy_failure, hyperkalemia_block, sodium_block, magnesium_block)
+        if math.isfinite(energy_failure + hyperkalemia_block + sodium_block + magnesium_block + lap + stimulus_tolerance):
+            ef = clamp01(energy_failure)
+            hk = clamp01(hyperkalemia_block)
+            sb = clamp01(sodium_block)
+            mg = clamp01(magnesium_block)
+            lap_safe = float(lap)
+            tol_safe = clamp01(stimulus_tolerance)
+        else:
+            ef = clamp01(energy_failure) if math.isfinite(energy_failure) else 0.0
+            hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else 0.0
+            sb = clamp01(sodium_block) if math.isfinite(sodium_block) else 0.0
+            mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else 0.0
+            lap_safe = float(lap) if math.isfinite(lap) else 9.0
+            tol_safe = clamp01(stimulus_tolerance) if math.isfinite(stimulus_tolerance) else 1.0
+        max_block = max(ef, hk, sb, mg)
         # Hysteresis prevents step-rate capture chatter near the SILENT_BLOCK threshold
         # when rate-dependent Na+-channel block (e.g., severe bupivacaine LAST) shifts with HR.
         if max_block >= SILENT_BLOCK:
@@ -259,14 +329,22 @@ class CardiacPacemaker:
         elif max_block < SILENT_BLOCK - 0.04:
             self._silent_latched = False
         electrically_silent = cardioplegia_arrest or self._silent_latched
-        eff_intrinsic_hr = 0.0 if (
-            electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB)
-        ) else max(0.0, float(intrinsic_hr))
+        if electrically_silent or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB):
+            eff_intrinsic_hr = 0.0
+        elif not math.isfinite(intrinsic_hr):
+            # Non-finite intrinsic rate on an organized rhythm inhibits demand firing safely.
+            eff_intrinsic_hr = math.inf
+        else:
+            eff_intrinsic_hr = max(0.0, float(intrinsic_hr))
 
         max_1to1 = self.max_one_to_one_rate_bpm(temp_c)
         capture_div = max(2, math.ceil(self.rate_bpm / max_1to1)) if self.rate_bpm > max_1to1 else 1
         eff_paced_hr = self.rate_bpm / capture_div
 
+        av_synchrony = (
+            mode not in VENTRICULAR_MODES
+            and intrinsic_rhythm != RhythmType.AFIB
+        )
         discomfort_blend = (
             clamp01(self._smoothed_discomfort / 0.25) if self.route == "transcutaneous" else 0.0
         )
@@ -277,7 +355,7 @@ class CardiacPacemaker:
         inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 
-        av_conduction_block = max(hyperkalemia_block, sodium_block, magnesium_block) >= 0.40
+        av_conduction_block = max(hk, sb, mg) >= 0.40
         can_capture_chamber = (
             not electrically_silent
             and intrinsic_rhythm not in (RhythmType.VFIB, RhythmType.VTACH, RhythmType.SVT)
@@ -318,22 +396,41 @@ class CardiacPacemaker:
 
         # Greenberg 1979: losing atrial kick in VVI/VOO (or AFib) drops SV ~24% at normal
         # PCWP (<20 mmHg) and ~10% at high PCWP (>=20 mmHg); AAI and DDD/DOO preserve AV synchrony.
-        av_synchrony = (
-            mode not in VENTRICULAR_MODES
-            and intrinsic_rhythm != RhythmType.AFIB
-        )
         wide_qrs = captured and mode != "aai"
         paced_hr = eff_paced_hr if captured else 0.0
-        sv_mult = 1.0
         if captured:
+            target_sv_mult = 1.0
             if not av_synchrony:
-                kick_loss = 0.24 - 0.14 * clamp01((lap - 14.0) / 10.0)
-                sv_mult *= 1.0 - kick_loss
+                kick_loss = 0.24 - 0.14 * clamp01((lap_safe - 14.0) / 10.0)
+                target_sv_mult *= 1.0 - kick_loss
             # Ross 1965: rapid atrial/dual-chamber pacing flattens CI across 80-120 bpm
             # and reduces CI ~12-15% (SVI -53%) by ~148 bpm.
             if paced_hr > 105.0:
                 excess = (paced_hr - 105.0) / 45.0
-                sv_mult /= 1.0 + 0.55 * (excess ** 1.7)
+                target_sv_mult /= 1.0 + 0.55 * (excess ** 1.7)
+            if not self._sv_transition_active:
+                self._smoothed_sv_mult = (
+                    target_sv_mult
+                    if (eff_intrinsic_hr <= 0.0 or intrinsic_rhythm in (RhythmType.ASYSTOLE, RhythmType.VFIB))
+                    else base_sv
+                )
+                self._sv_transition_active = True
+        else:
+            target_sv_mult = base_sv
+        if dt is None:
+            self._smoothed_sv_mult = target_sv_mult
+            self._sv_transition_active = captured
+        elif math.isfinite(dt) and dt > 0.0:
+            if self._sv_transition_active:
+                self._smoothed_sv_mult += (target_sv_mult - self._smoothed_sv_mult) * -math.expm1(-dt / 2.5)
+                if not captured and abs(target_sv_mult - self._smoothed_sv_mult) < 1e-6:
+                    self._smoothed_sv_mult = target_sv_mult
+                    self._sv_transition_active = False
+            else:
+                self._smoothed_sv_mult = target_sv_mult
+        elif not self._sv_transition_active:
+            self._smoothed_sv_mult = target_sv_mult
+        sv_mult = self._smoothed_sv_mult
 
         # Zoll 1985: conscious transcutaneous pacing produces skeletal-muscle discomfort
         # proportional to current output when not sedated/analgesed; smooth over a brief
@@ -341,7 +438,7 @@ class CardiacPacemaker:
         raw_discomfort = 0.0
         if self.route == "transcutaneous" and delivering_spikes and self.output_ma >= 20.0:
             intensity = clamp01((self.output_ma - 20.0) / 70.0)
-            raw_discomfort = intensity * clamp01(1.0 - stimulus_tolerance)
+            raw_discomfort = intensity * clamp01(1.0 - tol_safe)
         if dt is None:
             self._smoothed_discomfort = raw_discomfort
             discomfort = raw_discomfort
@@ -371,23 +468,29 @@ class CardiacPacemaker:
         )
         return self.status
 
-    def step_unpaced_spike(self, dt: float) -> bool:
-        """Advance free-running pacer clock for non-captured spikes on the ECG; returns True on spike."""
+    def step_unpaced_spikes(self, dt: float) -> int:
+        """Advance free-running pacer clock for non-captured spikes; returns count of spikes emitted."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            return 0
         if (
-            not math.isfinite(dt)
-            or dt <= 0.0
-            or not self.status.delivering_spikes
+            not self.status.delivering_spikes
             or self.status.captured
             or self.rate_bpm <= 0.0
         ):
             self._spike_elapsed_s = 0.0
-            return False
+            return 0
         period = 60.0 / self.rate_bpm
         self._spike_elapsed_s += dt
-        if self._spike_elapsed_s >= period:
-            self._spike_elapsed_s %= period
-            return True
-        return False
+        eps = 1e-9 * max(1.0, period)
+        if self._spike_elapsed_s + eps >= period:
+            count = int((self._spike_elapsed_s + eps) // period)
+            self._spike_elapsed_s = max(0.0, self._spike_elapsed_s - count * period)
+            return count
+        return 0
+
+    def step_unpaced_spike(self, dt: float) -> bool:
+        """Advance free-running pacer clock for non-captured spikes on the ECG; returns True on spike."""
+        return self.step_unpaced_spikes(dt) > 0
 
     def spike_offsets_s(self) -> tuple[float, ...]:
         """Spike timings relative to R-peak (s) when actively capturing beats, including intermediate exit-block spikes."""
@@ -413,7 +516,9 @@ class CardiacPacemaker:
 
     def step_competition_vf(self, dt: float, rng) -> bool:
         """Advance dt-invariant R-on-T VF hazard during competing asynchronous pacing."""
-        if not self.status.async_competition or not math.isfinite(dt) or dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
+            return False
+        if not self.status.async_competition:
             self._competition_threshold = None
             return False
         if self._competition_threshold is None:

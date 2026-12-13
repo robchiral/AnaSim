@@ -78,6 +78,8 @@ class PulmonaryEmbolismModel:
     @property
     def total_obstruction(self) -> float:
         """Combined pulmonary vascular obstruction from PE and VAE (0-0.90)."""
+        if self.pe_obstruction <= 0.0 and self.vae_air_ml <= 1e-4:
+            return 0.0
         pe = clamp(self.pe_obstruction, 0.0, 0.88)
         vae = self.vae_obstruction
         if pe <= 0.0 and vae <= 0.0:
@@ -232,6 +234,48 @@ class PulmonaryEmbolismModel:
         vent_factor = clamp_finite(vent_raw, 0.0, 1.0, 0.0)
         heparin_safe = clamp_finite(heparin_u_ml, 0.0, 100.0, 0.0)
         o2_frac_safe = clamp_finite(alveolar_o2_fraction, 0.0, 1.0, 0.21)
+        substeps = max(1, math.ceil(dt / 1.0)) if (self._pending_thrombolysis and dt > 1.0) else 1
+        h = dt / substeps
+        for _ in range(substeps):
+            self._step_once(
+                h,
+                p_alv_n2o=p_alv_n2o,
+                o2_frac_safe=o2_frac_safe,
+                heparin_safe=heparin_safe,
+                circ=circ,
+                pulm_circ=pulm_circ,
+                vent_factor=vent_factor,
+            )
+
+    def _activate_pending_thrombolysis(self, est_thresh: float) -> None:
+        sys_avail = clamp01(self._thrombolysis_bleed_level + self._pending_thrombolysis_bleed)
+        if sys_avail < 0.05:
+            self._pending_thrombolysis = False
+            self._thrombolysis_deferred_immature = False
+            self._thrombolysis_delivery = 0.0
+            return
+        if self._thrombolysis_delivery >= 0.05 and self.pe_obstruction >= est_thresh:
+            self.thrombolysis_active = True
+            self._pending_thrombolysis = False
+            ref_obs = est_thresh if self._thrombolysis_deferred_immature else self.pe_obstruction
+            self._thrombolysis_deferred_immature = False
+            full_target = min(0.5 * ref_obs, PE_RESIDUAL_AFTER_LYSIS)
+            self.pe_target_obstruction = max(
+                full_target,
+                self.pe_obstruction - sys_avail * max(0.0, self.pe_obstruction - full_target),
+            )
+
+    def _step_once(
+        self,
+        dt: float,
+        *,
+        p_alv_n2o: float,
+        o2_frac_safe: float,
+        heparin_safe: float,
+        circ: float,
+        pulm_circ: float,
+        vent_factor: float,
+    ) -> None:
         if self._vae_aspirate_cooldown_s > 0.0:
             self._vae_aspirate_cooldown_s = max(0.0, self._vae_aspirate_cooldown_s - dt)
         if self._pending_thrombolysis_bleed > 0.0 and circ > 0.0:
@@ -245,29 +289,32 @@ class PulmonaryEmbolismModel:
             if self._thrombolysis_bleed_level < 1e-4 and self._pending_thrombolysis_bleed <= 0.0:
                 self._thrombolysis_bleed_level = 0.0
 
-        # Pulmonary thromboembolism kinetics require pulmonary perfusion to deliver drug and lyse clot.
+        # Pulmonary thromboembolism kinetics require pulmonary perfusion to deliver drug and lyse clot;
+        # systemic clearance during zero pulmonary flow (e.g. beating-heart CPB) expires undelivered drug.
         est_thresh = max(0.01, min(0.04, 0.5 * self.pe_target_obstruction)) if self.pe_active else 0.0
-        if self._pending_thrombolysis and pulm_circ > 0.0:
-            self._thrombolysis_delivery = clamp01(
-                self._thrombolysis_delivery
-                + (1.0 - self._thrombolysis_delivery) * -math.expm1(-dt * pulm_circ / 15.0)
-            )
-            if self._thrombolysis_delivery >= 0.05 and self.pe_obstruction >= est_thresh:
-                self.thrombolysis_active = True
+        if self._pending_thrombolysis:
+            sys_avail = clamp01(self._thrombolysis_bleed_level + self._pending_thrombolysis_bleed)
+            if sys_avail < 0.05:
                 self._pending_thrombolysis = False
-                ref_obs = est_thresh if self._thrombolysis_deferred_immature else self.pe_obstruction
                 self._thrombolysis_deferred_immature = False
-                self.pe_target_obstruction = min(0.5 * ref_obs, PE_RESIDUAL_AFTER_LYSIS)
+                self._thrombolysis_delivery = 0.0
+            elif pulm_circ > 0.0:
+                self._thrombolysis_delivery = clamp01(
+                    self._thrombolysis_delivery
+                    + (1.0 - self._thrombolysis_delivery) * -math.expm1(-dt * pulm_circ / 15.0)
+                )
+                self._activate_pending_thrombolysis(est_thresh)
         if self.thrombolysis_active:
             if pulm_circ > 0.0:
-                target = clamp(self.pe_target_obstruction, 0.0, PE_RESIDUAL_AFTER_LYSIS)
+                target = clamp(self.pe_target_obstruction, 0.0, 1.0)
                 self.pe_obstruction += (target - self.pe_obstruction) * -math.expm1(
                     -dt * pulm_circ / PE_THROMBOLYSIS_TAU_S
                 )
-                frac = target / PE_RESIDUAL_AFTER_LYSIS if PE_RESIDUAL_AFTER_LYSIS > 0.0 else 0.0
+                frac = clamp01(target / max(1e-6, PE_RESIDUAL_AFTER_LYSIS))
                 done_thresh = target + 0.005 + 0.010 * frac
                 if self.pe_obstruction <= done_thresh:
-                    self.pe_active = False
+                    if target <= PE_RESIDUAL_AFTER_LYSIS + 1e-6:
+                        self.pe_active = False
                     self.thrombolysis_active = False
                     self._pending_thrombolysis = False
                     self._thrombolysis_deferred_immature = False
@@ -298,6 +345,8 @@ class PulmonaryEmbolismModel:
                         (self.pe_target_obstruction - self.pe_obstruction)
                         * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
                     )
+            if self._pending_thrombolysis and pulm_circ > 0.0:
+                self._activate_pending_thrombolysis(est_thresh)
         elif self.pe_obstruction > 0.0 and pulm_circ > 0.0:
             self.pe_obstruction *= math.exp(-dt * pulm_circ / 600.0)
             if self.pe_obstruction < 1e-4:

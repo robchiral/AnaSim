@@ -118,3 +118,61 @@ test("destroy during in-flight submit restores field disabled state for next ses
   await pending;
   assert.equal(target.disabled, true);
 });
+
+test("NativeTransport create failure emits create_error instead of generic error", async (t) => {
+  const { connect } = await import("../anasim/web_assets/transport.js");
+  const savedFetch = globalThis.fetch;
+  const savedWindow = globalThis.window;
+  globalThis.window = { addEventListener() {} };
+  globalThis.fetch = async (url, opts) => {
+    if (url === "runtime.json") {
+      return { ok: true, json: async () => ({ backend: "native" }) };
+    }
+    const payload = JSON.parse(opts.body);
+    if (payload.type === "init") {
+      return { ok: true, json: async () => [{ type: "ready" }] };
+    }
+    if (payload.type === "cmd") {
+      return { ok: true, json: async () => [{ type: "result", id: payload.id, ok: true }] };
+    }
+    return {
+      ok: false,
+      status: 500,
+      json: async () => ({ error: "session setup failed" }),
+    };
+  };
+  let transport;
+  t.after(() => {
+    clearTimeout(transport?.timer);
+    globalThis.fetch = savedFetch;
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  });
+  const received = [];
+  transport = await connect((event) => received.push(event.data));
+  transport.postMessage({ type: "create", config: {} });
+  await Promise.resolve();
+  await transport.queue;
+  const createErr = received.find((msg) => msg.type === "create_error");
+  assert.ok(createErr);
+  assert.match(createErr.message, /session setup failed/);
+  assert.equal(transport.failed, false);
+  transport.postMessage({ type: "cmd", id: 7, name: "ping", args: {} });
+  await transport.queue;
+  clearTimeout(transport.timer);
+  const cmdResult = received.find((msg) => msg.type === "result" && msg.id === 7);
+  assert.ok(cmdResult && cmdResult.ok === true);
+});
+
+test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is true", (t) => {
+  const container = setupDom(t);
+  const target = new Field();
+  target.dataset = { caseFrozen: "true" };
+  const editor = new SettingsEditor(container, [target], async () => true);
+  editor.sync(target, 3);
+  target.edit("4");
+  assert.equal(editor.dirty, true);
+  assert.equal(editor.applyButton.disabled, true);
+  assert.equal(editor.cancelButton.disabled, true);
+  editor.destroy();
+});

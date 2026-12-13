@@ -49,6 +49,7 @@ print(json.dumps({"info": info, "snapshots": snapshots, "cpr": cpr, "stopped": s
 
 const BASE_INFO = {
   arterial_line: true, sample_interval: 0.01, nmb_history: [],
+  alarm_thresholds: PY_FIXTURES.info.alarm_thresholds,
   patient: {
     age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
     coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other",
@@ -357,7 +358,7 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
     ["VTACH", "VTACH"],
     ["Arrest", "CARDIAC ARREST"],
   ]) {
-    monitor.updateAlarms({ [key]: { high: true, low: false }, HR: "low" });
+    monitor.updateAlarms({ [key]: "high", HR: "low" });
     assert.equal(hrClasses.has("alarm-critical"), true);
     assert.equal(hrClasses.has("alarm-high"), true);
     assert.equal(bannerText.textContent, expected);
@@ -463,7 +464,7 @@ test("trends render negative pre-case history at session start", (t) => {
   trends.destroy();
 });
 
-test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero on net fluid", (t) => {
+test("monitor styles SpO2Desat and low FiO2 tiles as critical", (t) => {
   const { elements } = setupPage(t);
   const makeTile = (alarm) => {
     const classes = new Set();
@@ -489,12 +490,12 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
   monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: 88 });
   assert.equal(spo2Tile.classes.has("alarm-critical"), false);
   assert.equal(spo2Tile.classes.has("alarm-low"), true);
+  monitor.destroy();
+});
 
-  // Near-zero negative net fluid formats as "+0 mL" rather than "-0 mL".
-  monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2 }).vitals);
-  assert.equal(elements.get("v-net").textContent, "+0 mL");
-
-  // O2Supply banner distinguishes flowing low pressure (pipeline or backup cylinder) vs zero-flow disconnect.
+test("monitor O2Supply banner distinguishes flowing low pressure from zero-flow disconnect", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ O2Supply: "low" }, null, false, { spo2: 98 });
   assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
   monitor.updateAlarms(
@@ -531,27 +532,39 @@ test("monitor styles SpO2Desat and FiO2 tiles critical and avoids negative zero 
     { spo2: 98 },
   );
   assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY DISCONNECTED/);
+  monitor.destroy();
+});
 
-  // T1 89.6% floors to 89% (matching scenario readiness gate).
+test("neuromuscular display floors T1 percentage to match readiness gate", (t) => {
+  const { elements } = setupPage(t);
   const nmb = new NeuromuscularDisplay([]);
   nmb.update({
     mode: "tof", repeat: 0, measuring: false, pulses: 0, next: null, wait: 0, baseline: 1.0,
     reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },
   }, [], 6, false);
   assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
+});
 
-  // ECG rhythm badge, ST depression numeric, ST alarm banner, and Blood I/O label.
+test("monitor formats blood I/O and avoids negative zero on near-zero net fluid", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2, fluid_in: 500, blood_in: 600 }).vitals);
+  assert.equal(elements.get("v-net").textContent, "+0 mL");
+  assert.match(elements.get("v-io").textContent, /Blood\u00a0600/);
+  monitor.destroy();
+});
+
+test("monitor formats rhythm badge, ST limits, ST numerics, and ST alarm banner", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
   monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, ST_max: 0.1 });
   assert.equal(elements.get("lim-st").textContent, "≤1.0");
   monitor.updateNumerics(makeSnapshot({
     rhythm: "Sinus tachycardia",
     st_depression_mv: 0.26,
-    fluid_in: 500,
-    blood_in: 600,
   }).vitals);
   assert.equal(elements.get("v-rhythm").textContent, "Sinus tachycardia");
   assert.equal(elements.get("v-st").textContent, "−2.6");
-  assert.match(elements.get("v-io").textContent, /Blood\u00a0600/);
   monitor.updateNumerics(makeSnapshot({ st_depression_mv: null }).vitals);
   assert.equal(elements.get("v-st").textContent, "--");
   monitor.updateAlarms({ ST: "high" }, { o2_connected: true }, false, { spo2: 98 });

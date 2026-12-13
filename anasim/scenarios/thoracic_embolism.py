@@ -22,6 +22,7 @@ from .base import (
     ScenarioStep,
     action_taken_in_case,
     create_observe_step,
+    effective_sao2,
     equilibrate_maintenance_fio2,
     format_unmet_int,
     is_circulating,
@@ -76,14 +77,65 @@ def _setup_n2o_balanced(engine) -> None:
         )
 
 
-def _setup_vae_balanced(engine) -> None:
-    """Sitting craniotomy under sevoflurane + air/O₂ (~45% FiO₂, no N₂O)."""
+def _setup_embolism_fio2(engine) -> None:
+    """Equilibrate maintenance air/O2 at ~45% FiO2 so embolism hypoxemia is visible on SpO2."""
     equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
 
 
-def _setup_pe_tiva(engine) -> None:
-    """Intraoperative 45-50% O₂/air maintenance so PE hypoxemia is visibly evident on SpO₂."""
-    equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
+def _check_embolism_stable(
+    engine,
+    *,
+    event_name: str,
+    resolved: bool,
+    unresolved_msg: str,
+    obstruction: float,
+    max_obstruction: float,
+    obstruction_msg: str,
+    min_etco2: float,
+) -> tuple[bool, str]:
+    if not resolved:
+        return False, unresolved_msg
+    missing = []
+    arterial_support = engine.extracorporeal.is_arterial_support
+    if not arterial_support and obstruction >= max_obstruction:
+        missing.append(obstruction_msg)
+    airway_ok, airway_msg = _ventilated_airway(engine)
+    if not airway_ok:
+        missing.append(airway_msg)
+    map_ok, map_msg = _require_monitored_map_ecmo(engine, 65.0)
+    if not map_ok:
+        missing.append(map_msg)
+    if arterial_support and not engine.state.spo2_signal_valid:
+        starts = engine.actions.since_case(ACTION_EVENT_START, labels=(event_name,))
+        event_t0 = starts[-1].time if starts else 0.0
+        ready_abgs = [
+            g for g in engine.blood_gases
+            if g.site in ("arterial", "right_radial")
+            and g.drawn_at >= event_t0
+            and g.ready_at <= engine.state.time
+        ]
+        if not ready_abgs:
+            missing.append("Confirm upper-body oxygenation with an arterial / right-radial ABG")
+        elif not math.isfinite(ready_abgs[-1].sao2) or ready_abgs[-1].sao2 < 92.0:
+            missing.append(f"ABG SaO₂: {format_unmet_int(ready_abgs[-1].sao2, low=92.0)}/92%+")
+    else:
+        spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
+        if not spo2_ok:
+            missing.append(spo2_msg)
+    if not arterial_support:
+        if not engine.state.etco2_signal_valid:
+            missing.append("Awaiting exhaled CO₂")
+        else:
+            etco2 = monitor_value(engine, "etco2")
+            if not math.isfinite(etco2) or etco2 < min_etco2:
+                missing.append(f"EtCO₂: {format_unmet_int(etco2, low=min_etco2)}/{min_etco2:.0f}+ mmHg")
+    if not missing and not (
+        is_circulating(engine, allow_va_ecmo=True)
+        and effective_sao2(engine) >= 92.0
+        and engine.state.map >= 65.0
+    ):
+        missing.append("Reassess oxygenation and perfusion")
+    return not missing, "; ".join(missing)
 
 
 def _ventilated_airway(engine) -> tuple[bool, str]:
@@ -144,7 +196,9 @@ def create_tension_pneumothorax() -> Scenario:
     ptx_visible = False
 
     def prepare(engine) -> None:
-        nonlocal baseline_ppeak, baseline_map
+        nonlocal baseline_ppeak, baseline_map, ptx_started, ptx_visible
+        ptx_started = False
+        ptx_visible = False
         _setup_n2o_balanced(engine)
         baseline_ppeak = float(engine.state.paw_peak)
         baseline_map = float(engine.state.map)
@@ -298,7 +352,10 @@ def create_venous_air_embolism() -> Scenario:
     vae_visible = False
 
     def prepare(engine) -> None:
-        _setup_vae_balanced(engine)
+        nonlocal vae_started, vae_visible
+        vae_started = False
+        vae_visible = False
+        _setup_embolism_fio2(engine)
 
     def start_vae(engine) -> None:
         nonlocal vae_started
@@ -323,29 +380,16 @@ def create_venous_air_embolism() -> Scenario:
         return met, "" if met else "Aspirate CVC air under Circulation → Crisis procedures"
 
     def check_vae_stable(engine) -> tuple[bool, str]:
-        if not _vae_stopped(engine):
-            return False, "Stop surgical air entrainment first"
-        missing = []
-        if engine.embolism.vae_obstruction >= 0.16:
-            missing.append("Continue 100% O₂ and circulatory support while intravascular air clears")
-        for check in (_ventilated_airway, require_map_at_least(65.0), require_oxygenation(92.0)):
-            ok, msg = check(engine)
-            if not ok:
-                missing.append(msg)
-        if not engine.state.etco2_signal_valid:
-            missing.append("Awaiting exhaled CO₂")
-        else:
-            etco2 = monitor_value(engine, "etco2")
-            if not math.isfinite(etco2) or etco2 < 26.0:
-                missing.append(f"EtCO₂: {format_unmet_int(etco2, low=26.0)}/26+ mmHg")
-        sao2_eff = (
-            engine.state.upper_sao2
-            if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
-            else engine.state.sao2
+        return _check_embolism_stable(
+            engine,
+            event_name="venous_air_embolism",
+            resolved=_vae_stopped(engine),
+            unresolved_msg="Stop surgical air entrainment first",
+            obstruction=engine.embolism.vae_obstruction,
+            max_obstruction=0.16,
+            obstruction_msg="Continue 100% O₂ and circulatory support while intravascular air clears",
+            min_etco2=26.0,
         )
-        if not missing and not (is_circulating(engine, allow_va_ecmo=True) and sao2_eff >= 92.0 and engine.state.map >= 65.0):
-            missing.append("Reassess oxygenation and perfusion")
-        return not missing, "; ".join(missing)
 
     def _vae_o2_after_onset(engine) -> bool:
         return (
@@ -479,7 +523,7 @@ def create_venous_air_embolism() -> Scenario:
                         or e.hemo.position == "left_lateral"
                         or (
                             _vae_stopped(e)
-                            and e.embolism.vae_obstruction < 0.30
+                            and (e.extracorporeal.is_arterial_support or e.embolism.vae_obstruction < 0.30)
                             and is_circulating(e, allow_va_ecmo=True)
                             and e.state.map >= 65.0
                         )
@@ -493,15 +537,11 @@ def create_venous_air_embolism() -> Scenario:
                 label="Stabilized circulation and oxygenation (MAP ≥ 65, SpO₂ ≥ 92%)",
                 check=lambda e: (
                     _vae_stopped(e)
-                    and e.embolism.vae_obstruction < 0.30
+                    and (e.extracorporeal.is_arterial_support or e.embolism.vae_obstruction < 0.30)
                     and _ventilated_airway(e)[0]
                     and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
-                    and (
-                        e.state.upper_sao2
-                        if (e.extracorporeal.is_arterial_support or e.resp.has_regional_arterial_pools)
-                        else e.state.sao2
-                    ) >= 92.0
+                    and effective_sao2(e) >= 92.0
                 ),
                 review="Maintain perfusion and 100% O₂ ventilation until intravascular air clears and EtCO₂ and MAP recover.",
             ),
@@ -510,10 +550,11 @@ def create_venous_air_embolism() -> Scenario:
 
 
 def _pe_anticoagulated(engine) -> bool:
-    return any(
-        r.amount > 0
-        for r in engine.actions.since_event("pulmonary_embolism", ACTION_DRUG_BOLUS, labels=("heparin",))
+    boluses = engine.actions.since_event("pulmonary_embolism", ACTION_DRUG_BOLUS, labels=("heparin",))
+    infusions = engine.actions.since_event(
+        "pulmonary_embolism", ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("heparin",),
     )
+    return any(r.amount > 0 for r in (*boluses, *infusions))
 
 
 def _pe_reperfused(engine) -> bool:
@@ -529,7 +570,10 @@ def create_pulmonary_embolism() -> Scenario:
     pe_visible = False
 
     def prepare(engine) -> None:
-        _setup_pe_tiva(engine)
+        nonlocal pe_started, pe_visible
+        pe_started = False
+        pe_visible = False
+        _setup_embolism_fio2(engine)
 
     def start_pe(engine) -> None:
         nonlocal pe_started
@@ -563,49 +607,16 @@ def create_pulmonary_embolism() -> Scenario:
         return not missing, "; ".join(missing)
 
     def check_pe_stable(engine) -> tuple[bool, str]:
-        if not _pe_reperfused(engine):
-            return False, "Initiate VA ECMO or rescue thrombolysis"
-        missing = []
-        if not engine.extracorporeal.is_arterial_support and engine.embolism.pe_obstruction >= 0.30:
-            missing.append("Continue support while pulmonary embolism obstruction resolves")
-        airway_ok, airway_msg = _ventilated_airway(engine)
-        if not airway_ok:
-            missing.append(airway_msg)
-        map_ok, map_msg = _require_monitored_map_ecmo(engine, 65.0)
-        if not map_ok:
-            missing.append(map_msg)
-        if engine.extracorporeal.is_arterial_support and not engine.state.spo2_signal_valid:
-            pe_starts = engine.actions.since_case(ACTION_EVENT_START, labels=("pulmonary_embolism",))
-            pe_t0 = pe_starts[-1].time if pe_starts else 0.0
-            ready_abgs = [
-                g for g in engine.blood_gases
-                if g.site in ("arterial", "right_radial")
-                and g.drawn_at >= pe_t0
-                and g.ready_at <= engine.state.time
-            ]
-            if not ready_abgs:
-                missing.append("Confirm upper-body oxygenation with an arterial / right-radial ABG")
-            elif not math.isfinite(ready_abgs[-1].sao2) or ready_abgs[-1].sao2 < 92.0:
-                missing.append(f"ABG SaO₂: {format_unmet_int(ready_abgs[-1].sao2, low=92.0)}/92%+")
-        else:
-            spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
-            if not spo2_ok:
-                missing.append(spo2_msg)
-        if not engine.extracorporeal.is_arterial_support:
-            if not engine.state.etco2_signal_valid:
-                missing.append("Awaiting exhaled CO₂")
-            else:
-                etco2 = monitor_value(engine, "etco2")
-                if not math.isfinite(etco2) or etco2 < 24.0:
-                    missing.append(f"EtCO₂: {format_unmet_int(etco2, low=24.0)}/24+ mmHg")
-        eff_sao2 = (
-            engine.state.upper_sao2
-            if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
-            else engine.state.sao2
+        return _check_embolism_stable(
+            engine,
+            event_name="pulmonary_embolism",
+            resolved=_pe_reperfused(engine),
+            unresolved_msg="Initiate VA ECMO or rescue thrombolysis",
+            obstruction=engine.embolism.pe_obstruction,
+            max_obstruction=0.30,
+            obstruction_msg="Continue support while pulmonary embolism obstruction resolves",
+            min_etco2=24.0,
         )
-        if not missing and not (is_circulating(engine, allow_va_ecmo=True) and eff_sao2 >= 92.0 and engine.state.map >= 65.0):
-            missing.append("Reassess oxygenation and perfusion")
-        return not missing, "; ".join(missing)
 
     return Scenario(
         id="pulmonary_embolism",
@@ -724,11 +735,7 @@ def create_pulmonary_embolism() -> Scenario:
                     and _ventilated_airway(e)[0]
                     and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
-                    and (
-                        e.state.upper_sao2
-                        if (e.extracorporeal.is_arterial_support or e.resp.has_regional_arterial_pools)
-                        else e.state.sao2
-                    ) >= 92.0
+                    and effective_sao2(e) >= 92.0
                 ),
                 review="Monitor EtCO₂ recovery and MAP stabilization as RV obstruction resolves or VA ECMO restores perfusion.",
             ),

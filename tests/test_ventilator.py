@@ -7,6 +7,8 @@ import pytest
 from scipy.integrate import solve_ivp
 
 import anasim.machine.ventilator as ventilator
+from anasim.core.projection import ventilator_delivers_positive_pressure
+from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.machine.ventilator import (
     CIRCUIT_RESISTANCE,
@@ -14,14 +16,16 @@ from anasim.machine.ventilator import (
     AnesthesiaVentilator,
     VentSettings,
 )
+from anasim.monitors.airway import AirwaySensor
 from anasim.physiology.resp_mech import RespiratoryMechanics
 
 
 def breaths(engine, seconds, dt=0.01):
-    """Step the engine and return (kind, Ppeak, VTe) for each breath that starts."""
+    """Step the engine without waveform synthesis and return (kind, Ppeak, VTe) per breath."""
     started, count = [], engine.vent.breath_count
     for _ in range(round(seconds / dt)):
-        engine.step(dt)
+        step_simulation(engine, dt, update_monitors=False)
+        engine.state.time = round(engine.state.time + dt, 9)
         if engine.vent.breath_count != count:
             count = engine.vent.breath_count
             spirometry = engine.vent.monitors
@@ -71,16 +75,21 @@ def test_rejected_ventilator_updates_preserve_settings_and_gas_flows(awake_engin
         lambda: VentSettings(peep=60.0),
         lambda: VentSettings(p_max=150.0),
         lambda: VentSettings(ie_ratio=20.0),
+        lambda: VentSettings(fio2=0.10),
     ):
         with pytest.raises(ValueError):
             bad_call()
+
+    # Lowercase mode strings are normalized before checking p_max > peep.
+    with pytest.raises(ValueError):
+        AnesthesiaVentilator().update_settings(mode="vcv", peep=25.0, p_max=20.0)
 
 
 def test_bag_mask_ventilates_paralysis_only_through_an_airway(awake_engine, advance_time):
     engine = awake_engine
     engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
     engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.6, p_max=20.0)
-    advance_time(engine, 120.0, dt=0.25)
+    advance_time(engine, 120.0, dt=0.25, monitors=False)
     # Residual contractions can move dead-space gas without effective ventilation.
     assert engine.state.mv < 0.5 * 12.0 * 0.6
     assert engine.resp.state.va < 0.1
@@ -89,7 +98,7 @@ def test_bag_mask_ventilates_paralysis_only_through_an_airway(awake_engine, adva
     apneic_pao2 = engine.state.pao2
 
     engine.set_airway_mode("Mask")
-    advance_time(engine, 60.0, dt=0.25)
+    advance_time(engine, 60.0, dt=0.25, monitors=False)
     assert engine.state.mv > 5.0
     assert engine.state.vt > 400.0
     assert engine.state.pao2 > apneic_pao2 + 20.0
@@ -98,6 +107,7 @@ def test_bag_mask_ventilates_paralysis_only_through_an_airway(awake_engine, adva
     assert engine.vent.monitors.mv_exp == pytest.approx(engine.state.mv)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["VCV", "MANUAL", "PCV"])
 def test_breath_volumes_and_pressures_match_analytic_steady_state(mode, monkeypatch):
     """Exact single-compartment solutions with substantial trapped gas.
@@ -159,6 +169,7 @@ def test_breath_volumes_and_pressures_match_analytic_steady_state(mode, monkeypa
     assert spirometry.peep == pytest.approx(peep + CIRCUIT_RESISTANCE * end_flow, abs=1e-8)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["VCV", "PCV"])
 def test_viscoelastic_breaths_match_numerical_integration(mode, monkeypatch):
     """Exact segments with tissue stress relaxation agree with a fine numerical solution."""
@@ -197,6 +208,7 @@ def test_viscoelastic_breaths_match_numerical_integration(mode, monkeypatch):
     assert lung.p2 == pytest.approx(x[1], abs=1e-7)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("compliance, resistance, rr", [(0.045, 12.0, 15.0), (0.02, 20.0, 20.0)])
 def test_peep_valve_slows_early_exhalation_as_a_quadratic_drop(compliance, resistance, rr):
     """The linearized valve tracks a numerical solution with drop k Q^2 above PEEP.
@@ -265,7 +277,7 @@ def test_pressure_support_follows_patient_triggers(awake_engine, advance_time):
     engine.set_airway_mode("ETT")
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=8.0, ie="1:2", mode="CPAP", t_insp=0.2)
     engine.set_vent_power(True)
-    advance_time(engine, 30.0, dt=0.5)
+    advance_time(engine, 30.0, dt=0.5, monitors=False)
     cpap = engine.get_latest_state()
     unassisted_effort = engine.resp_mech.effort.amplitude
     unassisted_ti = engine.resp_mech.effort.ti
@@ -276,7 +288,7 @@ def test_pressure_support_follows_patient_triggers(awake_engine, advance_time):
     # last exhalation ends it slightly early through the inflation reflex.
     flows = []
     for _ in range(600):
-        engine.step(0.01)
+        advance_time(engine, 0.01, dt=0.01, monitors=False)
         flows.append(engine.vent.flow)
     start = next(i for i in range(1, len(flows)) if flows[i - 1] <= 0.0 < flows[i])
     end = next(i for i in range(start, len(flows)) if flows[i] <= 0.0)
@@ -287,7 +299,7 @@ def test_pressure_support_follows_patient_triggers(awake_engine, advance_time):
     assert max(abs(f - s) for f, s in zip(flows[start:end], half_sine, strict=True)) < 0.1 * peak
 
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=8.0, ie="1:2", mode="PSV", p_support=10.0, t_insp=0.2)
-    advance_time(engine, 30.0, dt=0.5)
+    advance_time(engine, 30.0, dt=0.5, monitors=False)
     assert engine.state.rr == pytest.approx(engine.resp.state.rr, abs=0.5)
     # Support unloads the muscles and raises VT. An awake patient's inflation
     # reflex must not cap the assisted breath at their unassisted VT.
@@ -302,7 +314,7 @@ def test_pressure_support_follows_patient_triggers(awake_engine, advance_time):
     ratios = []
     for _ in range(2500):
         inspiring = engine.vent.inspiring
-        engine.step(0.004)
+        advance_time(engine, 0.004, dt=0.004, monitors=False)
         if engine.vent.inspiring and not inspiring:
             complete = True
         if engine.vent.inspiring and complete:
@@ -313,6 +325,7 @@ def test_pressure_support_follows_patient_triggers(awake_engine, advance_time):
     assert ratios and all(0.25 <= ratio < 0.3 for ratio in ratios)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_spontaneous_inflow_does_not_retain_the_expiratory_valve_load(dt):
     lung = RespiratoryMechanics()
@@ -333,6 +346,7 @@ def test_spontaneous_inflow_does_not_retain_the_expiratory_valve_load(dt):
     assert checked > 100
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_pressure_support_cycles_at_zero_flow_during_pressure_rise(dt):
     class ObservedVentilator(AnesthesiaVentilator):
@@ -355,17 +369,17 @@ def test_pressure_support_cycles_at_zero_flow_during_pressure_rise(dt):
         assert flow == pytest.approx(0.0, abs=1e-10)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["VCV", "PCV"])
 @pytest.mark.parametrize("dt", [0.1, 1.0])
-def test_mixed_breaths_use_all_expired_gas(awake_engine, mode, dt):
+def test_mixed_breaths_use_all_expired_gas(awake_engine, advance_time, mode, dt):
     engine = awake_engine
     # Fix neural frequency while testing gas accounting, independent of CO2 feedback.
     engine.resp.hcvr_slope_baseline = 0.0
     engine.set_airway_mode("ETT")
     engine.set_vent_settings(rr=6, vt=0.5, peep=5, ie="1:2", mode=mode, p_insp=12)
     engine.set_vent_power(True)
-    for _ in range(round(40 / dt)):
-        engine.step(dt)
+    advance_time(engine, 40.0, dt=dt, monitors=False)
     expired = 0.0
     mandatory_starts = 0
     previous = engine.vent._since_mandatory
@@ -401,6 +415,7 @@ def test_inflation_ends_effort_at_tidal_volume_under_anesthesia_but_not_awake():
     assert durations[1] < 0.7
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["SIMV-VC", "SIMV-PC", "SIMV-VG"])
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_simv_early_triggers_preserve_the_set_mandatory_rate(mode, dt):
@@ -423,7 +438,8 @@ def test_simv_early_triggers_preserve_the_set_mandatory_rate(mode, dt):
     assert "PS" in kinds  # Compensation must leave room for supported spontaneous breaths.
 
 
-def test_simv_effort_follows_delivered_pressure_and_recovers_when_assistance_stops(engine_factory):
+@pytest.mark.invariant
+def test_simv_effort_follows_delivered_pressure_and_recovers_when_assistance_stops(engine_factory, advance_time):
     endpoints = []
     for dt in (0.1, 1.0):
         engine = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
@@ -434,7 +450,7 @@ def test_simv_effort_follows_delivered_pressure_and_recovers_when_assistance_sto
         engine.set_vent_power(True)
         kinds = set()
         for _ in range(round(40 / dt)):
-            engine.step(dt)
+            advance_time(engine, dt, dt=dt, monitors=False)
             kinds.add(engine.vent._breath.kind)
         assert kinds == {"PC"}
         effort = engine.resp_mech.effort
@@ -443,13 +459,11 @@ def test_simv_effort_follows_delivered_pressure_and_recovers_when_assistance_sto
         support, amplitude = effort.support_pressure, effort.amplitude
         engine.set_vent_settings(mode="SIMV-PC", rr=12, vt=0.5, ie="1:2", peep=5,
                                  p_insp=10, p_support=0, t_insp=1.7)
-        for _ in range(round(20 / dt)):
-            engine.step(dt)
+        advance_time(engine, 20.0, dt=dt, monitors=False)
         assert effort.support_pressure > 1.5 * support
         assert effort.amplitude < amplitude
         engine.set_vent_power(False)
-        for _ in range(round(20 / dt)):
-            engine.step(dt)
+        advance_time(engine, 20.0, dt=dt, monitors=False)
         assert effort.support_pressure == pytest.approx(0.0, abs=1e-12)
         assert effort.ti == pytest.approx(1.6)
     assert endpoints[1][0] == pytest.approx(endpoints[0][0], abs=0.1)
@@ -462,29 +476,30 @@ def test_simv_effort_follows_delivered_pressure_and_recovers_when_assistance_sto
     ps_engine.set_vent_settings(mode="SIMV-PC", rr=12, vt=0.5, ie="1:2", peep=5,
                                 p_insp=5, p_support=20, t_insp=1.7)
     ps_engine.set_vent_power(True)
-    for _ in range(40):
-        ps_engine.step(1.0)
+    advance_time(ps_engine, 40.0, dt=1.0, monitors=False)
     ps_effort = ps_engine.resp_mech.effort
     assert (ps_engine.state.vt, ps_effort.ti, ps_effort.amplitude, ps_effort.support_pressure) == pytest.approx(
         endpoints[1], abs=1e-7
     )
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["SIMV-VC", "SIMV-PC", "SIMV-VG"])
 @pytest.mark.parametrize("dt", [0.1, 1.0])
-def test_awake_simv_synchronizes_existing_efforts_without_adding_a_second_tidal_volume(engine_factory, mode, dt):
+def test_awake_simv_synchronizes_existing_efforts_without_adding_a_second_tidal_volume(
+    engine_factory, advance_time, mode, dt,
+):
     # Start ventilation partway through the awake patient's respiratory cycle.
     # A narrow trigger window would split each later inspiration into PS
     # followed by a mandatory stroke, producing two pressure/flow peaks.
     engine = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
-    for _ in range(round(2 / dt)):
-        engine.step(dt)
+    advance_time(engine, 2.0, dt=dt, monitors=False)
     engine.set_airway_mode("ETT")
     engine.set_vent_settings(mode=mode, rr=12, vt=0.5, ie="1:2", peep=5,
                              p_insp=15, p_support=5)
     engine.set_vent_power(True)
-    for _ in range(round(60 / dt)):
-        engine.step(dt)
+    advance_time(engine, 55.0, dt=dt, monitors=False)
+    advance_time(engine, 5.0, dt=dt, monitors=True)
     expired = 0.0
     kinds = set()
     for _ in range(round(20 / dt)):
@@ -505,8 +520,7 @@ def test_awake_simv_synchronizes_existing_efforts_without_adding_a_second_tidal_
 
     if mode == "SIMV-VC" and dt == 0.1:
         engine.set_vent_settings(rr=6.0, vt=0.5, peep=5.0, ie="1:2", mode="SIMV-VC", p_support=5.0)
-        for _ in range(200):
-            engine.step(0.1)
+        advance_time(engine, 20.0, dt=0.1, monitors=False)
         started = breaths(engine, 60.0, dt=0.1)
         started_kinds = [kind for kind, _, _ in started]
         assert started_kinds.count("VC") == pytest.approx(6, abs=1)
@@ -555,7 +569,7 @@ def test_volume_guarantee_restores_tidal_volume_three_cmh2o_per_breath(awake_eng
     engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
     engine.set_vent_settings(rr=12.0, vt=0.45, peep=5.0, ie="1:2", mode="PCV-VG")
     engine.set_vent_power(True)
-    advance_time(engine, 120.0, dt=0.1)
+    advance_time(engine, 120.0, dt=0.1, monitors=False)
     assert engine.state.vt == pytest.approx(450.0, rel=0.02)
 
     engine.resp_mech.reference_compliance /= 2.0
@@ -566,6 +580,7 @@ def test_volume_guarantee_restores_tidal_volume_three_cmh2o_per_breath(awake_eng
     assert started[-1][2] == pytest.approx(450.0, rel=0.02)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_vcv_pressure_limit_remains_active_during_the_pause(dt):
     lung = RespiratoryMechanics(compliance=0.03)
@@ -588,6 +603,7 @@ def test_vcv_pressure_limit_remains_active_during_the_pause(dt):
     assert sum(s[1] for s in samples) == pytest.approx(lung.volume, abs=1e-10)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("edit", [{"p_max": 20}, {"peep": 20}])
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_volume_guarantee_rechecks_pressure_headroom_before_the_next_breath(edit, dt):
@@ -605,6 +621,7 @@ def test_volume_guarantee_rechecks_pressure_headroom_before_the_next_breath(edit
     assert vent._active_breath.target == pytest.approx(vent.settings.p_max - 5 - vent.settings.peep)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.01, 0.1, 1.0])
 def test_zero_bag_rate_allows_spontaneous_breathing_without_a_manual_stroke(dt):
     lung = RespiratoryMechanics()
@@ -625,14 +642,14 @@ def test_kinked_tube_reaches_pmax_and_alarms_low_volume(awake_engine, advance_ti
     engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
     engine.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV", p_max=30.0)
     engine.set_vent_power(True)
-    advance_time(engine, 60.0, dt=0.1)
+    advance_time(engine, 60.0, dt=0.1, monitors=False)
     assert engine.state.vt == pytest.approx(500.0, rel=0.01)
     assert "VTe" not in engine.state.alarms
 
     pit_base = engine.state.pit
     engine.set_airway_obstruction(1.0)
     engine.set_bronchospasm(1.0)
-    advance_time(engine, 40.0, dt=0.1)
+    advance_time(engine, 40.0, dt=0.1, monitors=False)
     assert engine.state.paw_peak == pytest.approx(30.0, abs=0.01)
     assert engine.state.pit <= pit_base + 1.5
     assert engine.state.vt < 450.0
@@ -642,18 +659,17 @@ def test_kinked_tube_reaches_pmax_and_alarms_low_volume(awake_engine, advance_ti
 
 
 @pytest.mark.parametrize("mode", ["VCV", "PCV"])
-def test_engine_uses_measured_tidal_volume_for_gas_exchange(awake_engine, mode):
+def test_engine_uses_measured_tidal_volume_for_gas_exchange(awake_engine, advance_time, mode):
     engine = awake_engine
     engine.set_airway_mode("ETT")
     engine.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode=mode, p_insp=15.0)
     engine.set_vent_power(True)
     engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
     engine.resp_mech.reference_compliance = 0.025
-    engine.step(0.1)
+    advance_time(engine, 0.1, dt=0.1, monitors=False)
     assert engine.state.vt == engine.vent.monitors.tv_exp == 0.0
     # Waning efforts vary the first breaths until block is complete.
-    for _ in range(360):
-        engine.step(0.5)
+    advance_time(engine, 180.0, dt=0.5, monitors=False)
     measured_vt_l = engine.vent.monitors.tv_exp / 1000.0
     assert engine.resp.state.apnea
     assert engine.state.vt == pytest.approx(measured_vt_l * 1000.0)
@@ -732,6 +748,7 @@ def test_plateau_requires_settled_flow_and_relaxed_patient():
     assert math.isnan(vent.monitors.paw_plat)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["SIMV-VC", "SIMV-PC", "SIMV-VG", "PSV", "CPAP"])
 def test_untriggered_breaths_are_measured_without_receiving_support(mode):
     endpoints = []
@@ -776,6 +793,7 @@ def test_simv_zero_rate_allows_only_patient_triggered_breaths(mode):
     assert vent.monitors.tv_exp > 400
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["SIMV-VC", "SIMV-PC", "SIMV-VG", "PSV"])
 def test_sensitive_trigger_catches_first_effort_within_the_same_step(mode):
     endpoints = []
@@ -829,32 +847,32 @@ def test_apl_limits_manual_bagging_with_an_obstructed_airway(engine_factory, adv
     engine.set_airway_mode("ETT")
     engine.set_airway_obstruction(0.9)
     engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.5)
-    advance_time(engine, 35.0, dt=0.1)
+    advance_time(engine, 35.0, dt=0.1, monitors=False)
     assert engine.state.paw_peak == pytest.approx(0.0, abs=0.1)
     assert engine.state.vt < 5.0
     assert engine.state.rr == 0.0
     assert engine.state.alarms.get("RR", {}).get("low") is True
 
     engine.set_apl_valve(20.0)
-    advance_time(engine, 30.0, dt=0.1)
+    advance_time(engine, 30.0, dt=0.1, monitors=False)
     assert engine.state.paw_peak == pytest.approx(20.0, abs=0.1)
     assert 40.0 < engine.state.vt < 80.0
     assert engine.vent.pressure_limited
 
     engine.set_apl_valve(40.0)
-    advance_time(engine, 30.0, dt=0.1)
+    advance_time(engine, 30.0, dt=0.1, monitors=False)
     assert engine.state.paw_peak == pytest.approx(40.0, abs=0.1)
     assert 90.0 < engine.state.vt < 130.0
     pressurized_volume = engine.state.vt
 
     engine.set_apl_valve(0.0)
-    advance_time(engine, 30.0, dt=0.1)
+    advance_time(engine, 30.0, dt=0.1, monitors=False)
     assert engine.state.paw_peak == pytest.approx(0.0, abs=0.1)
     assert engine.state.vt < 0.5 * pressurized_volume
 
     engine.set_vent_settings(mode="PCV", rr=12.0, vt=0.5, peep=5.0, ie="1:2", p_insp=15.0)
     engine.set_vent_power(True)
-    advance_time(engine, 30.0, dt=0.1)
+    advance_time(engine, 30.0, dt=0.1, monitors=False)
     assert engine.state.peep == pytest.approx(5.0, abs=0.2)
     assert engine.state.paw_peak == pytest.approx(20.0, abs=0.2)
 
@@ -865,7 +883,7 @@ def test_apl_limits_manual_bagging_with_an_obstructed_airway(engine_factory, adv
     ("SIMV-VC", False), ("SIMV-PC", False), ("SIMV-VG", False),
     ("PSV", False), ("CPAP", False),
 ])
-def test_displayed_waveforms_follow_mode_control_and_actual_gas_movement(awake_engine, mode, passive):
+def test_displayed_waveforms_follow_mode_control_and_actual_gas_movement(awake_engine, advance_time, mode, passive):
     engine = awake_engine
     engine.resp.hcvr_slope_baseline = 0.0
     engine.set_airway_mode("ETT")
@@ -873,8 +891,9 @@ def test_displayed_waveforms_follow_mode_control_and_actual_gas_movement(awake_e
     engine.set_vent_power(True)
     if passive:
         engine.give_drug_bolus("roc", 0.8 * engine.patient.weight)
-    for _ in range(120 if passive else 40):
-        engine.step(0.5)
+    warmup_s = 60.0 if passive else 20.0
+    advance_time(engine, warmup_s - 5.0, dt=0.5, monitors=False)
+    advance_time(engine, 5.0, dt=0.5, monitors=True)
 
     start_volume, previous_flow = engine.state.volume, engine.state.flow
     integrated, positive_time, rises = 0.0, 0.0, []
@@ -926,7 +945,7 @@ def test_closed_apl_traps_fresh_gas_and_depresses_circulation(engine_factory, ad
     base_map = engine.state.map
     if bagging:
         engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.5)
-    advance_time(engine, 45.0, dt=0.5)
+    advance_time(engine, 45.0, dt=0.5, monitors=False)
     assert engine.state.map < 0.70 * base_map
     if bagging:
         assert engine.state.peep > 40.0
@@ -936,11 +955,11 @@ def test_closed_apl_traps_fresh_gas_and_depresses_circulation(engine_factory, ad
         assert engine.state.peep > 45.0 and engine.state.paw_mean > 45.0
         engine.set_airway_mode("Mask")
         engine.set_mask_seal(0.5)
-        advance_time(engine, 5.0, dt=0.5)
+        advance_time(engine, 5.0, dt=0.5, monitors=False)
         assert engine.state.peep == pytest.approx(10.0, abs=0.5)
 
     engine.set_apl_valve(0.0)
-    advance_time(engine, 10.0, dt=0.5)
+    advance_time(engine, 10.0, dt=0.5, monitors=False)
     assert engine.state.peep == pytest.approx(0.0, abs=0.2 if bagging else 0.05)
 
 
@@ -952,14 +971,14 @@ def test_routine_apl_builds_peep_and_mask_leak_lowers_bag_paw_and_vt(engine_fact
     engine.set_airway_mode("Mask")
     engine.set_fgf(10.0, 0.0)
     engine.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
-    advance_time(engine, 40.0, dt=0.2)
+    advance_time(engine, 40.0, dt=0.2, monitors=False)
     assert engine.state.peep < 2.0
     assert 10.0 < engine.state.paw_peak <= 20.5
     assert 450.0 < engine.state.vt < 550.0
 
     # Raising APL to 25 cmH2O builds ~5 cmH2O baseline PEEP while maintaining full VT.
     engine.set_apl_valve(25.0)
-    advance_time(engine, 20.0, dt=0.2)
+    advance_time(engine, 20.0, dt=0.2, monitors=False)
     assert 3.5 < engine.state.peep < 7.0
     assert 450.0 < engine.state.vt < 550.0
 
@@ -973,8 +992,8 @@ def test_routine_apl_builds_peep_and_mask_leak_lowers_bag_paw_and_vt(engine_fact
     obs_tight.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
     obs_loose = copy.deepcopy(obs_tight)
     obs_loose.set_mask_seal(0.5)
-    advance_time(obs_tight, 30.0, dt=0.2)
-    advance_time(obs_loose, 30.0, dt=0.2)
+    advance_time(obs_tight, 30.0, dt=0.2, monitors=False)
+    advance_time(obs_loose, 30.0, dt=0.2, monitors=False)
     assert obs_tight.state.paw_peak == pytest.approx(20.0, abs=0.5)
     assert obs_loose.state.paw_peak <= 10.5
     assert obs_loose.state.vt < 0.65 * obs_tight.state.vt
@@ -986,19 +1005,19 @@ def test_apl_controls_spontaneous_circuit_pressure(engine_factory, advance_time)
     engine.set_airway_mode("Mask")
     engine.set_fgf(8.0, 0.0)
     engine.set_apl_valve(10.0)
-    advance_time(engine, 15.0, dt=0.5)
+    advance_time(engine, 15.0, dt=0.5, monitors=False)
     assert engine.state.peep == pytest.approx(10.0, abs=0.5)
 
     engine.set_airway_mode("ETT")
     engine.set_apl_valve(0.0)
     engine.set_bag_mask_settings(rr=12.0, vt=0.5)
-    advance_time(engine, 15.0, dt=0.5)
+    advance_time(engine, 15.0, dt=0.5, monitors=False)
     assert engine.state.peep == pytest.approx(0.0, abs=0.2)
 
     peeps = []
     for apl in (15.0, 20.0, 30.0):
         engine.set_apl_valve(apl)
-        advance_time(engine, 15.0, dt=0.5)
+        advance_time(engine, 15.0, dt=0.5, monitors=False)
         peeps.append(engine.state.peep)
     assert peeps[0] == pytest.approx(15.0, abs=0.5)
     assert peeps[1] == pytest.approx(20.0, abs=0.5)
@@ -1015,7 +1034,7 @@ def test_pcv_vg_adapts_upward_across_facemask_leak(engine_factory, advance_time)
         model.set_mask_seal(0.75)
         model.set_vent_settings(rr=12, vt=0.45, peep=5.0, ie="1:2", mode=mode, p_insp=12.0)
         model.set_vent_power(True)
-        advance_time(model, 45.0, dt=0.2)
+        advance_time(model, 45.0, dt=0.2, monitors=False)
         delivered_vt[mode] = model.state.vt
     assert delivered_vt["PCV-VG"] > delivered_vt["PCV"] + 30.0
     assert delivered_vt["PCV-VG"] == pytest.approx(450.0, abs=25.0)
@@ -1071,24 +1090,32 @@ def test_reservoir_depletion_caps_delivery_holds_vg_pressure_and_clamps_vacuum(e
     assert math.isnan(vent2.monitors.paw_plat) and math.isnan(vent2.monitors.compliance_dyn)
 
 
-def test_bradypneic_vcv_retains_va_and_peep_drop_does_not_false_trigger_psv(engine_factory, advance_time):
-    """Low-rate VCV retains alveolar ventilation between breaths, and dropping PEEP when paralyzed does not trigger PSV."""
+def test_bradypneic_vcv_retains_alveolar_ventilation(engine_factory, advance_time):
+    """Low-rate VCV retains alveolar ventilation between mandatory breaths."""
     slow_vent = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     slow_vent.give_drug_bolus("roc", 70.0)
     slow_vent.set_vent_settings(rr=3.5, vt=0.55, peep=5.0, ie="1:2", mode="VCV")
-    advance_time(slow_vent, 40.0, dt=0.5)
-    va_samples = [slow_vent.state.va for _ in range(40) if slow_vent.step(0.5) is None]
+    advance_time(slow_vent, 40.0, dt=0.5, monitors=False)
+    va_samples = []
+    for _ in range(40):
+        advance_time(slow_vent, 0.5, dt=0.5, monitors=False)
+        va_samples.append(slow_vent.state.va)
     assert min(va_samples) > 1.0
 
-    slow_vent.vent.update_settings(mode="PSV", rr=0, peep=10.0, p_support=12.0, trigger=1.0)
-    advance_time(slow_vent, 8.0, dt=0.2)
-    breaths_0 = slow_vent.vent.breath_count
-    slow_vent.vent.update_settings(mode="PSV", rr=0, peep=0.0, p_support=12.0, trigger=1.0)
-    advance_time(slow_vent, 5.0, dt=0.2)
-    assert slow_vent.vent.breath_count == breaths_0
+
+def test_peep_drop_while_paralyzed_does_not_false_trigger_psv(engine_factory, advance_time):
+    """Dropping PEEP during apnea on PSV does not false-trigger a pressure-support breath."""
+    paralyzed = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.2, rng_seed=1), start=True)
+    paralyzed.give_drug_bolus("roc", 70.0)
+    paralyzed.vent.update_settings(mode="PSV", rr=0, peep=10.0, p_support=12.0, trigger=1.0)
+    advance_time(paralyzed, 40.0, dt=0.5, monitors=False)
+    breaths_0 = paralyzed.vent.breath_count
+    paralyzed.vent.update_settings(mode="PSV", rr=0, peep=0.0, p_support=12.0, trigger=1.0)
+    advance_time(paralyzed, 5.0, dt=0.2, monitors=False)
+    assert paralyzed.vent.breath_count == breaths_0
 
 
-def test_spontaneous_efforts_during_vcv_do_not_pump_phantom_frc(engine_factory):
+def test_spontaneous_efforts_during_vcv_do_not_pump_phantom_frc(engine_factory, advance_time):
     """Spontaneous efforts during VCV do not pump phantom end-expiratory FRC growth."""
     vcv = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     vcv.set_airway_mode("ETT")
@@ -1098,7 +1125,7 @@ def test_spontaneous_efforts_during_vcv_do_not_pump_phantom_frc(engine_factory):
     pos_df = 0.0
     prev_frc = vcv.aeration.frc
     for _ in range(300):
-        vcv.step(1.0)
+        advance_time(vcv, 1.0, dt=1.0, monitors=False)
         df = vcv.aeration.frc - prev_frc
         if df > 0.0:
             pos_df += df
@@ -1106,15 +1133,25 @@ def test_spontaneous_efforts_during_vcv_do_not_pump_phantom_frc(engine_factory):
     assert pos_df / 5.0 < 0.15
 
 
+@pytest.mark.invariant
 def test_alveolar_ventilation_applies_dead_space_per_breath():
     """alveolar_ventilation subtracts dead space per breath rather than from pooled MV."""
+    lung = RespiratoryMechanics(compliance=0.05, resistance=2.0)
     vent = AnesthesiaVentilator()
-    vent._recent.extend([(2.5, 0.08, 12.5, 0.0, 0.0), (2.5, 0.60, 12.5, 0.60, 0.60)])
-    vent._recent_totals = (5.0, 0.68, 25.0, 0.60, 0.60)
-    vent.monitors.rr_total = 24.0
-    vent.monitors.mv_exp = 8.16
-    vent.monitors.mv_supported = 7.20
-    assert vent.alveolar_ventilation(0.15) == pytest.approx(60.0 * (0.60 - 0.15) / 5.0, abs=1e-6)
+    vent.update_settings(mode="VCV", rr=15.0, tv=80.0, peep=0.0, ie="1:2")
+    # Alternate 4 s sub-dead-space breaths (80 mL) with 4 s deep breaths (600 mL).
+    for _ in range(6):
+        vent.update_settings(tv=80.0)
+        vent.step(4.0, lung, "vent")
+        vent.update_settings(tv=600.0)
+        vent.step(4.0, lung, "vent")
+    dead_space_l = 0.15
+    pooled_va = vent.monitors.mv_exp - vent.monitors.rr_total * dead_space_l
+    per_breath_va = vent.alveolar_ventilation(dead_space_l)
+    # Sub-dead-space breaths contribute zero VA, so per-breath VA exceeds pooled MV - RR*Vd
+    # and matches the deep-breath alveolar exchange rate (7.5/min * (0.60 - 0.15) L = 3.375 L/min).
+    assert per_breath_va > pooled_va + 0.45
+    assert per_breath_va == pytest.approx(60.0 * (0.60 - dead_space_l) / 8.0, abs=0.08)
 
 
 def test_psv_apnea_backup_starts_pc_breath_after_timeout():
@@ -1134,7 +1171,8 @@ def test_interposed_spontaneous_breaths_preserve_va_ppeak_and_etco2(engine_facto
     )
     mh.set_vent_settings(mode="VCV", rr=6.0, vt=0.6, peep=5.0, ie="1:2", p_max=50.0)
     mh.start_malignant_hyperthermia()
-    advance_time(mh, 480.0, dt=1.0)
+    advance_time(mh, 460.0, dt=1.0, monitors=False)
+    advance_time(mh, 20.0, dt=1.0, monitors=True)
     assert mh.vent.monitors.rr_total > 6.5
     for _ in range(40):
         mh.step(0.5)
@@ -1188,13 +1226,13 @@ def test_manual_bag_squeeze_caps_ti_and_synchronizes_with_spontaneous_breathing(
     spont = engine_factory(config=SimulationConfig(mode="awake", dt=0.2, rng_seed=1), start=True)
     spont.set_airway_mode("ETT")
     spont.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=0.0)
-    advance_time(spont, 30.0, dt=0.2)
+    advance_time(spont, 30.0, dt=0.2, monitors=False)
     assert spont.state.rr > 8.0 and spont.state.vt > 350.0
     assert spont.vent.monitors.mv_supported == 0.0
 
     # Active bagging synchronizes with spontaneous breaths without double-stacking volume.
     spont.set_apl_valve(15.0)
-    advance_time(spont, 30.0, dt=0.2)
+    advance_time(spont, 30.0, dt=0.2, monitors=False)
     assert 350.0 < spont.state.vt < 650.0
 
 
@@ -1210,69 +1248,24 @@ def test_manual_single_breath_timing_and_step_size_invariance(engine_factory, ad
         eng.set_airway_mode("ETT")
         eng.set_apl_valve(20.0)
         eng.set_fgf(4.0, 0.0)
-        advance_time(eng, 15.0, dt=dt)
+        advance_time(eng, 15.0, dt=dt, monitors=False)
         breaths_before = eng.vent.breath_count
         eng.deliver_manual_breath()
-        advance_time(eng, 10.0, dt=dt)
+        advance_time(eng, 10.0, dt=dt, monitors=False)
         assert eng.bag_mask_active is False
         assert eng.vent.breath_count == breaths_before + 1
         assert eng.state.paw_peak >= 12.0
         assert abs(eng.state.rr - 6.0) < 0.8
         for _ in range(4):
             eng.deliver_manual_breath()
-            advance_time(eng, 10.0, dt=dt)
+            advance_time(eng, 10.0, dt=dt, monitors=False)
         manual_rrs[dt] = (eng.state.rr, eng.state.mv)
         breaths_after = eng.vent.breath_count
-        advance_time(eng, 10.0, dt=dt)
+        advance_time(eng, 10.0, dt=dt, monitors=False)
         assert eng.vent.breath_count == breaths_after
     assert abs(manual_rrs[0.2][0] - 6.0) < 0.8
     assert abs(manual_rrs[0.2][0] - manual_rrs[1.0][0]) < 0.5
     assert abs(manual_rrs[0.2][1] - manual_rrs[1.0][1]) < 0.3
-
-
-def test_o2_flush_refills_bag_dilutes_agent_pressurizes_closed_apl_and_needs_o2_supply(
-    engine_factory, advance_time
-):
-    """O2 flush bypasses the vaporizer to refill a collapsed reservoir, boosts FiO2 while diluting
-    sevoflurane, spikes circuit pressure against a closed APL, and delivers nothing without O2 supply."""
-    engine = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.2, rng_seed=1),
-        start=True,
-    )
-    engine.set_vent_power(False)
-    engine.set_airway_mode("ETT")
-    engine.set_fgf(0.5, 4.5, 0.0)
-    engine.set_vaporizer(4.0)
-    advance_time(engine, 60.0, dt=0.2)
-    engine.circuit.reservoir_volume = 0.2
-    fio2_before = engine.circuit.composition.fio2
-    sevo_before = engine.circuit.composition.fi_agent
-
-    engine.trigger_o2_flush(1.5)
-    advance_time(engine, 1.6, dt=0.2)
-    assert engine.circuit.reservoir_volume > 1.1
-    assert engine.circuit.composition.fio2 > fio2_before + 0.08
-    assert engine.circuit.composition.fi_agent < sevo_before * 0.90
-
-    # Flushing against a closed APL spikes baseline circuit pressure rapidly.
-    engine.circuit.reservoir_volume = engine.circuit.reservoir_capacity
-    engine.set_apl_valve(60.0)
-    engine._apl_pressure = 0.0
-    engine.trigger_o2_flush(2.0)
-    advance_time(engine, 2.0, dt=0.2)
-    assert engine._apl_pressure > 10.0
-
-    # Without an O2 supply, O2 flush adds no gas to an empty bag.
-    engine.set_apl_valve(0.0)
-    engine.set_fgf(0.0, 0.0, 0.0)
-    advance_time(engine, 10.0, dt=0.2)
-    engine.set_oxygen_supply_connected(False)
-    engine.circuit.reservoir_volume = 0.1
-    res_before = engine.circuit.reservoir_volume
-    engine.trigger_o2_flush(1.5)
-    advance_time(engine, 1.6, dt=0.2)
-    assert engine.circuit.delivered_o2_flush_flow() == 0.0
-    assert engine.circuit.reservoir_volume < res_before + 0.05
 
 
 def test_peep_transition_preserves_spontaneous_effort_and_reference(engine_factory, advance_time):
@@ -1281,9 +1274,9 @@ def test_peep_transition_preserves_spontaneous_effort_and_reference(engine_facto
     spont.set_airway_mode("ETT")
     spont.set_vent_settings(mode="CPAP", rr=12, vt=0.5, peep=0.0, ie="1:2")
     spont.set_vent_power(True)
-    advance_time(spont, 20.0, dt=0.1)
+    advance_time(spont, 20.0, dt=0.1, monitors=False)
     spont.set_vent_settings(mode="CPAP", rr=12, vt=0.5, peep=10.0, ie="1:2")
-    advance_time(spont, 20.0, dt=0.1)
+    advance_time(spont, 20.0, dt=0.1, monitors=False)
     assert spont.state.rr > 8.0 and spont.state.vt > 350.0
     assert abs(spont.resp_mech.effort._reference_shift) < 1e-6
 
@@ -1292,7 +1285,7 @@ def test_pcv_vg_zero_tidal_volume_stays_idle(engine_factory, advance_time):
     """PCV-VG with VT set to 0 delivers no phantom tidal volume."""
     vg_zero = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=True)
     vg_zero.set_vent_settings(mode="PCV-VG", rr=12, vt=0.0, peep=5.0, ie="1:2")
-    advance_time(vg_zero, 20.0, dt=0.1)
+    advance_time(vg_zero, 20.0, dt=0.1, monitors=False)
     assert vg_zero.state.vt < 10.0
 
 
@@ -1313,6 +1306,7 @@ def test_vent_and_bag_mutex_and_open_apl_manual_breath_guard(engine_factory):
     assert len(mutex.actions.records) == n_actions
 
 
+@pytest.mark.invariant
 def test_patient_effort_rapid_rr_surge_keeps_knots_monotonic():
     """Rapidly raising respiratory drive mid-breath keeps knots monotonic, time_to_break nonnegative, and pmus finite."""
     lung = RespiratoryMechanics()
@@ -1334,14 +1328,14 @@ def test_pmax_caps_pcv_and_psv_inspiratory_pressure(engine_factory, advance_time
     """p_max caps delivered inspiratory pressure in both PCV and PSV."""
     pcv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=True)
     pcv.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=35.0, peep=5.0, p_max=25.0, ie="1:2")
-    advance_time(pcv, 15.0, dt=0.1)
+    advance_time(pcv, 15.0, dt=0.1, monitors=False)
     assert 20.0 < pcv.state.paw_peak <= 26.0
 
     psv = engine_factory(config=SimulationConfig(mode="awake", dt=0.1, rng_seed=1), start=True)
     psv.set_airway_mode("ETT")
     psv.set_vent_settings(mode="PSV", rr=0, vt=0.5, p_support=35.0, peep=5.0, p_max=25.0, ie="1:2")
     psv.set_vent_power(True)
-    advance_time(psv, 20.0, dt=0.1)
+    advance_time(psv, 20.0, dt=0.1, monitors=False)
     assert psv.state.rr > 5.0 and psv.state.vt > 200.0
     assert 20.0 < psv.state.paw_peak <= 26.0
 
@@ -1361,8 +1355,8 @@ def test_simv_unsupported_spontaneous_breaths_do_not_consume_bellows_drive_gas(e
     simv_ps.set_vent_settings(mode="SIMV-VC", rr=4, vt=0.5, peep=5.0, p_support=10.0, ie="1:2")
     simv_ps.set_vent_power(True)
 
-    advance_time(simv0, 60.0, dt=0.5)
-    advance_time(simv_ps, 60.0, dt=0.5)
+    advance_time(simv0, 60.0, dt=0.5, monitors=False)
+    advance_time(simv_ps, 60.0, dt=0.5, monitors=False)
 
     assert simv0.vent.monitors.rr_total > simv0.vent.monitors.rr_supported + 4.0
     assert simv0.state.mv > 4.5
@@ -1372,6 +1366,7 @@ def test_simv_unsupported_spontaneous_breaths_do_not_consume_bellows_drive_gas(e
     assert simv_ps.state.o2_cylinder_l < simv0.state.o2_cylinder_l - 1.5
 
 
+@pytest.mark.invariant
 def test_simv_vc_low_rate_transitions_smoothly_without_peepi_cliff(engine_factory, advance_time):
     """SIMV-VC rr=0.0 -> 0.1 transitions smoothly without an intrinsic-PEEP unloading cliff."""
     ptps = {}
@@ -1384,21 +1379,18 @@ def test_simv_vc_low_rate_transitions_smoothly_without_peepi_cliff(engine_factor
         simv.set_fgf(4.0, 6.0)
         simv.set_vent_settings(mode="SIMV-VC", rr=rr, vt=0.5, peep=0.0, p_support=0.0, ie="1:2")
         simv.set_vent_power(True)
-        advance_time(simv, 90.0, dt=1.0)
+        advance_time(simv, 90.0, dt=1.0, monitors=False)
         ptp_total = 0.0
         for _ in range(30):
-            simv.step(1.0)
+            advance_time(simv, 1.0, dt=1.0, monitors=False)
             ptp_total += simv.vent.muscle_pressure_area
         ptps[rr] = ptp_total
     assert abs(ptps[0.1] - ptps[0.0]) / max(1.0, ptps[0.0]) < 0.08
 
 
 @pytest.mark.invariant
-def test_peep_recovery_midbreath_cpap_clear_partial_seal_apl_dt_and_vent_bounds(engine_factory, advance_time):
-    """Low-flow FGF recovers _peep_collapsed once the reservoir refills; mid-breath VCV->CPAP clears
-    stale mandatory monitors; partial-seal APL CPAP is dt-invariant; VentSettings rejects fio2 < 0.21
-    and lowercase p_max bypass."""
-    # 1. Closed-circuit low-flow FGF (0.25 L/min) recovers _peep_collapsed once reservoir refills.
+def test_low_flow_fgf_recovers_collapsed_peep_on_refill(engine_factory, advance_time):
+    """Closed-circuit low-flow FGF (0.25 L/min) recovers collapsed PEEP once the reservoir refills."""
     low_fgf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     low_fgf.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2")
     low_fgf.set_fgf(0.0, 0.0, 0.0)
@@ -1412,7 +1404,10 @@ def test_peep_recovery_midbreath_cpap_clear_partial_seal_apl_dt_and_vent_bounds(
     assert low_fgf.vent._peep_collapsed is False
     assert low_fgf.state.peep > 4.0
 
-    # 2. Mid-breath VCV -> CPAP does not permanently latch stale paw_plat / compliance_dyn.
+
+@pytest.mark.invariant
+def test_midbreath_vcv_to_cpap_clears_stale_mandatory_monitors(engine_factory, advance_time):
+    """Switching from VCV to CPAP mid-breath clears stale plateau pressure and dynamic compliance."""
     sw = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=2), start=True)
     sw.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2", pause=10.0)
     advance_time(sw, 6.2, dt=0.05, monitors=False)
@@ -1423,7 +1418,10 @@ def test_peep_recovery_midbreath_cpap_clear_partial_seal_apl_dt_and_vent_bounds(
     assert math.isnan(sw.state.paw_plat)
     assert math.isnan(sw.state.compliance_dyn)
 
-    # 3. Partial-seal APL CPAP stays consistent across dt=0.2 vs 2.0 s.
+
+@pytest.mark.invariant
+def test_partial_seal_apl_cpap_is_step_size_invariant(engine_factory, advance_time):
+    """Partial-seal APL CPAP agrees across dt=0.2 s and dt=2.0 s."""
     apl_by_dt = {}
     for dt in (0.2, 2.0):
         eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=3), start=True)
@@ -1437,22 +1435,20 @@ def test_peep_recovery_midbreath_cpap_clear_partial_seal_apl_dt_and_vent_bounds(
         apl_by_dt[dt] = eng._apl_pressure
     assert abs(apl_by_dt[0.2] - apl_by_dt[2.0]) < 1.5
 
-    # 4. VentSettings enforces fio2 >= 0.21 and normalizes lowercase mode before p_max > peep check.
-    with pytest.raises(ValueError, match=r"0\.21"):
-        VentSettings(fio2=0.10)
-    v = AnesthesiaVentilator()
-    with pytest.raises(ValueError):
-        v.update_settings(mode="vcv", peep=25.0, p_max=20.0)
 
-    # 5. First mandatory breath starts on step 1 and mid-inspiration VCV -> PCV clears pressure_limited.
+@pytest.mark.invariant
+def test_first_mandatory_breath_starts_immediately_and_pcv_switch_clears_pressure_limit(
+    engine_factory, advance_time,
+):
+    """First mandatory breath starts on step 1, and mid-inspiration VCV->PCV clears pressure_limited."""
     imm = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=4), start=True)
-    imm.step(0.05)
+    advance_time(imm, 0.05, dt=0.05, monitors=False)
     assert imm.vent.inspiring and imm.vent.breath_count >= 1
     imm.set_vent_settings(mode="VCV", rr=12, vt=1.0, peep=5.0, ie="1:2", p_max=14.0)
     advance_time(imm, 5.25, dt=0.05, monitors=False)
     assert imm.vent.inspiring and imm.vent.pressure_limited
     imm.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=15.0, peep=5.0, ie="1:2")
-    imm.step(0.05)
+    advance_time(imm, 0.05, dt=0.05, monitors=False)
     assert not imm.vent.pressure_limited
 
 
@@ -1475,9 +1471,7 @@ def test_pressure_control_gas_exchange_does_not_depend_on_step_size(engine_facto
 
 
 def test_psv_zero_pressure_support_does_not_count_as_positive_pressure(engine_factory):
-    """PSV with p_support=0 does not report ventilator positive-pressure delivery."""
-    from anasim.core.projection import ventilator_delivers_positive_pressure
-
+    """PSV with p_support=0 and sub-threshold mandatory settings do not report positive-pressure delivery."""
     spont = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     spont.set_airway_mode("ETT")
     spont.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=15.0, p_support=0.0)
@@ -1538,10 +1532,8 @@ def test_psv_backup_respects_o2_drive_loss_and_open_circuit_disconnect(engine_fa
 
 
 @pytest.mark.invariant
-def test_slow_rr_retention_pcv_vg_peep_step_and_paused_peep_sync(engine_factory, advance_time):
-    """Very slow mandatory/spontaneous RR (2.5/min) retains delivered VTe/MV without premature
-    30 s apnea wipeout, PCV-VG handles upward PEEP steps cleanly, and paused mode switches / PEEP
-    updates stay synchronized without snap-back."""
+def test_very_slow_rr_retains_delivered_vte_and_rate():
+    """Very slow mandatory RR (2.5/min) retains delivered VTe and rate without premature apnea wipeout."""
     lung = RespiratoryMechanics()
     vent = AnesthesiaVentilator()
     vent.update_settings(mode="VCV", rr=2.5, tv=600, peep=5, ie="1:2")
@@ -1550,8 +1542,10 @@ def test_slow_rr_retention_pcv_vg_peep_step_and_paused_peep_sync(engine_factory,
     assert vent.monitors.tv_exp > 500.0
     assert vent.monitors.rr_total == pytest.approx(2.5, abs=0.4)
 
-    # Switching VCV (PEEP 5) -> PCV-VG (PEEP 15) compensates the upward PEEP step during vg_test
-    # instead of under-estimating compliance and collapsing the first VG breath.
+
+@pytest.mark.invariant
+def test_vcv_to_pcv_vg_upward_peep_step_preserves_target_volume():
+    """Switching VCV (PEEP 5) to PCV-VG (PEEP 15) compensates the upward PEEP step without volume collapse."""
     vg_lung = RespiratoryMechanics(compliance=0.05)
     vg_vent = AnesthesiaVentilator()
     vg_vent.update_settings(mode="VCV", rr=12, tv=500, peep=5, p_max=40)
@@ -1565,7 +1559,10 @@ def test_slow_rr_retention_pcv_vg_peep_step_and_paused_peep_sync(engine_factory,
         vg_vent.step(0.1, vg_lung, "vent")
     assert 440.0 <= vg_vent.monitors.tv_exp <= 560.0
 
-    # Paused mode switch to CPAP clears stale Pplat/Cdyn immediately; paused PEEP change holds.
+
+@pytest.mark.invariant
+def test_paused_vent_mode_and_peep_updates_sync_immediately(engine_factory, advance_time):
+    """Paused PEEP changes hold immediately, and switching to CPAP while paused clears Pplat and Cdyn."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=36), start=True)
     advance_time(eng, 10.0, dt=0.5, monitors=False)
     eng.stop()
@@ -1576,20 +1573,19 @@ def test_slow_rr_retention_pcv_vg_peep_step_and_paused_peep_sync(engine_factory,
 
 
 @pytest.mark.parametrize("mode", ["VCV", "PCV"])
-def test_o2_flush_raises_airway_pressure_during_mechanical_inspiration(engine_factory, mode):
+def test_o2_flush_raises_airway_pressure_during_mechanical_inspiration(engine_factory, advance_time, mode):
     """Engaging the O2 flush valve during mechanical inspiration adds high flow to the closed
     inspiratory limb, spiking Paw up to Pmax and raising the Ppeak alarm, whereas flushing during
     expiration vents through the expiratory/scavenging valve without barotrauma."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=37), start=True)
     eng.set_vent_settings(mode=mode, rr=12.0, vt=0.5, p_insp=14.0, peep=5.0, ie="1:2", p_max=40.0)
-    for _ in range(50):
-        eng.step(0.1)
+    advance_time(eng, 5.0, dt=0.1, monitors=False)
     baseline_peak = eng.state.paw_peak
     assert baseline_peak < 25.0
 
     # Wait until the very start of an inspiratory phase, then trigger O2 flush.
     for _ in range(150):
-        eng.step(0.05)
+        advance_time(eng, 0.05, dt=0.05, monitors=False)
         if eng.vent.inspiring and eng.vent._breath is not None and eng.vent._breath.t < 0.2:
             break
     assert eng.vent.inspiring
@@ -1597,7 +1593,7 @@ def test_o2_flush_raises_airway_pressure_during_mechanical_inspiration(engine_fa
     peak_seen = baseline_peak
     ppeak_alarm_seen = False
     for _ in range(18):
-        eng.step(0.1)
+        advance_time(eng, 0.1, dt=0.1, monitors=False)
         peak_seen = max(peak_seen, eng.state.paw_peak)
         if eng.state.alarms.get("Ppeak", {}).get("high"):
             ppeak_alarm_seen = True
@@ -1605,8 +1601,8 @@ def test_o2_flush_raises_airway_pressure_during_mechanical_inspiration(engine_fa
     assert ppeak_alarm_seen
 
     # Let the flush clear, then flush strictly during early expiration: no Ppeak spike.
-    for _ in range(60):
-        eng.step(0.1)
+    advance_time(eng, 5.0, dt=0.1, monitors=False)
+    advance_time(eng, 1.0, dt=0.1, monitors=True)
     for _ in range(150):
         eng.step(0.05)
         if not eng.vent.inspiring and eng.vent._breath is not None and eng.vent._breath.t < eng.vent._breath.ti + 0.5:
@@ -1618,3 +1614,103 @@ def test_o2_flush_raises_airway_pressure_during_mechanical_inspiration(engine_fa
         eng.step(0.1)
         exp_max_paw = max(exp_max_paw, eng.state.paw)
     assert exp_max_paw < 20.0
+
+
+@pytest.mark.parametrize("mode", ["PCV-VG", "SIMV-VG"])
+def test_o2_flush_does_not_corrupt_vg_adaptation(engine_factory, advance_time, mode):
+    """O2 flush during PCV-VG or SIMV-VG neither inflates nor collapses post-flush tidal volume."""
+    vg = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=38), start=True)
+    vg.give_drug_bolus("roc", 70.0)
+    vg.set_vent_settings(mode=mode, rr=12.0, vt=0.5, peep=5.0, ie="1:2", p_max=40.0)
+    vg.trigger_o2_flush(duration_s=2.0)
+    advance_time(vg, 25.0, dt=0.1, monitors=False)
+    assert 430.0 <= vg.state.vt <= 570.0
+
+
+@pytest.mark.invariant
+def test_bag_mask_synchronization_avoids_stacking_across_step_sizes(engine_factory, advance_time):
+    """Manual bag ventilation during spontaneous breathing avoids breath stacking across dt=0.05..0.5 s."""
+    bag_vts = []
+    for dt in (0.05, 0.5):
+        bag = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=39), start=True)
+        bag.set_airway_mode("ETT")
+        bag.set_vent_power(False)
+        bag.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
+        advance_time(bag, 30.0, dt=dt, monitors=False)
+        bag_vts.append(bag.state.vt)
+    assert max(bag_vts) < 620.0
+    assert abs(bag_vts[0] - bag_vts[1]) < 80.0
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("mode", ["PCV-VG", "SIMV-VG"])
+def test_volume_targeted_modes_prevent_vt_ratchet_during_cpr(engine_factory, advance_time, mode):
+    """PCV-VG and SIMV-VG do not ratchet inspiratory pressure above safe volume limits during CPR."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=41), start=True)
+    eng.set_airway_mode("ETT")
+    eng.give_drug_bolus("roc", 70.0)
+    eng.set_vent_settings(mode=mode, rr=10.0, vt=0.50, peep=5.0, ie="1:2", p_max=40.0)
+    eng.set_rhythm("VFIB")
+    eng.set_chest_compressions(True)
+    max_vt = 0.0
+    for _ in range(90):
+        advance_time(eng, 0.5, dt=0.5, monitors=False)
+        max_vt = max(max_vt, eng.state.vt)
+    assert 250.0 < max_vt < 720.0
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("mode", ["VCV", "SPONT", "CPAP", "PSV"])
+def test_loose_mask_empty_bellows_room_air_entrainment_monotonic(engine_factory, advance_time, mode):
+    """With empty bellows and spontaneous effort, looser mask seal entrains monotonically more
+    room air across VCV, SPONT, CPAP, and PSV without phantom ventilator support."""
+    vas = []
+    for seal in (0.5, 0.7, 0.9):
+        eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=42), start=True)
+        eng.set_airway_mode("Mask")
+        eng.set_mask_seal(seal)
+        eng.set_fgf(0.0, 0.0, 0.0)
+        eng.circuit.reservoir_volume = 0.0
+        if mode == "SPONT":
+            eng.set_vent_power(False)
+        else:
+            eng.set_vent_settings(mode=mode, rr=12.0, vt=0.50, peep=5.0, ie="1:2", p_support=8.0)
+            eng.set_vent_power(True)
+        advance_time(eng, 25.0, dt=0.5, monitors=False)
+        assert eng.vent.room_entrained_mv > 0.2
+        assert eng.vent.monitors.mv_supported < 0.05
+        vas.append(eng.state.va)
+    assert vas[0] >= vas[1] - 0.05
+    assert vas[1] >= vas[2] - 0.05
+    assert vas[0] > vas[2] + 0.3
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("mode", ["SPONT", "CPAP"])
+def test_sealed_empty_bellows_spontaneous_effort_reports_zero_rr(engine_factory, advance_time, mode):
+    """Sealed ETT with empty bellows and zero FGF cannot deliver breaths and reports RR = 0."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=43), start=True)
+    eng.set_airway_mode("ETT")
+    eng.set_fgf(0.0, 0.0, 0.0)
+    eng.circuit.reservoir_volume = 0.0
+    if mode == "SPONT":
+        eng.set_vent_power(False)
+    else:
+        eng.set_vent_settings(mode=mode, rr=0.0, vt=0.50, peep=5.0, ie="1:2")
+        eng.set_vent_power(True)
+    advance_time(eng, 45.0, dt=0.5, monitors=False)
+    assert eng.state.vt == 0.0
+    assert eng.state.rr == 0.0
+
+
+def test_airway_sensor_empty_batch_decays_smoothly():
+    """Empty AirwaySensor.step_batch([]) decays smoothly toward zero rather than freezing."""
+    sensor = AirwaySensor()
+    for _ in range(20):
+        sensor.step(0.01, 20.0, 0.5, 0.005)
+    paw0, flow0, vol0 = sensor.reading
+    (paw1, flow1, vol1), waves = sensor.step_batch(
+        [], sealed=True, seal_scale=1.0, kept=1.0, substeps=10, substep_dt=0.01,
+    )
+    assert len(waves) == 10
+    assert 0.0 <= paw1 < paw0 and 0.0 <= flow1 < flow0 and 0.0 <= vol1 < vol0

@@ -115,14 +115,24 @@ class MammillaryPK:
         self._primary_ke0 = self.effect_sites[0][1]
         self._site_names = tuple(name for name, _ in self.effect_sites)
         self._site_rates = tuple(rate for _, rate in self.effect_sites)
+        self._site_getter = attrgetter(*self._site_names) if not self._single_site else None
         self._inv_v2 = 1.0 / v2 if v2 > 0 else 0.0
         self._inv_v3 = 1.0 / v3 if v3 > 0 else 0.0
         self._extra_site_names = tuple(name for name, _ in self.effect_sites[:-1])
-        self._extra_site_0 = (
-            attrgetter(self._extra_site_names[0]) if len(self._extra_site_names) == 1 else None
+        n_extra = len(self._extra_site_names)
+        self._extra_site_0 = attrgetter(self._extra_site_names[0]) if n_extra == 1 else None
+        self._extra_getter = attrgetter(*self._extra_site_names) if n_extra > 1 else None
+        self._extra_0 = attrgetter(self._extra_site_names[0]) if n_extra == 2 else None
+        self._extra_1 = attrgetter(self._extra_site_names[1]) if n_extra == 2 else None
+        self._has_peripheral_cl = bool(cl2 or cl3)
+        self._uses_co = bool(
+            cl1_co_exponent != 0.0
+            or (self._has_peripheral_cl and distribution_co_exponent != 0.0)
         )
-        self._extra_getter = (
-            attrgetter(*self._extra_site_names) if len(self._extra_site_names) > 1 else None
+        self._uses_renal = renal_fraction != 0.0
+        self._uses_deficit = bool(
+            cl1_deficit_exponent != 0.0
+            or (self._has_peripheral_cl and distribution_deficit_exponent != 0.0)
         )
         self._max_effect_rate = max(rate for _, rate in self.effect_sites)
         self.state_fields = (
@@ -132,9 +142,11 @@ class MammillaryPK:
         self._state_values = attrgetter(*self.state_fields)
         self.state = PKState()
         self.circulation = 1.0  # Share of normal transport
+        self._temp_met_scale = 1.0
         self._temp_dist_scale = 1.0
         self._pending_hemo: tuple[float, float, float, float | None, float, float | None, float | None] | None = None
         self._last_hemo_args: tuple[float, float, float, float | None, float, float | None, float | None] | None = None
+        self._last_cl_key: tuple[float, float, float, float | None, float | None, float | None] | None = None
         self._apply_hemodynamics(1.0, 1.0)
 
     def _has_active_hemo_state(self) -> bool:
@@ -162,6 +174,7 @@ class MammillaryPK:
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         self._last_hemo_args = None
+        self._last_cl_key = None
         self._v1 = value
 
     @property
@@ -175,6 +188,7 @@ class MammillaryPK:
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         self._last_hemo_args = None
+        self._last_cl_key = None
         self._cl1 = value
 
     @property
@@ -188,6 +202,7 @@ class MammillaryPK:
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         self._last_hemo_args = None
+        self._last_cl_key = None
         self._cl2 = value
 
     @property
@@ -201,6 +216,7 @@ class MammillaryPK:
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         self._last_hemo_args = None
+        self._last_cl_key = None
         self._cl3 = value
 
     @property
@@ -214,6 +230,7 @@ class MammillaryPK:
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         self._last_hemo_args = None
+        self._last_cl_key = None
         self._temp_dist_scale = value
 
     def has_mass(self) -> bool:
@@ -223,6 +240,8 @@ class MammillaryPK:
             return True
         if self._extra_site_0 is not None:
             return bool(self._extra_site_0(s))
+        if self._extra_0 is not None and self._extra_1 is not None:
+            return bool(self._extra_0(s) or self._extra_1(s))
         if self._extra_getter is not None:
             return any(self._extra_getter(s))
         return False
@@ -297,15 +316,21 @@ class MammillaryPK:
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
     ) -> None:
-        v_r = clamp(v_ratio, 0.1, 10.0) if math.isfinite(v_ratio) else 1.0
-        co_r = clamp(co_ratio, 0.0, 10.0) if math.isfinite(co_ratio) else 1.0
-        renal_p = clamp(renal_perfusion, 0.0, 5.0) if math.isfinite(renal_perfusion) else 1.0
+        if math.isfinite(v_ratio + co_ratio + renal_perfusion + temp_c):
+            v_r = 0.1 if v_ratio < 0.1 else (10.0 if v_ratio > 10.0 else v_ratio)
+            co_r = 0.0 if co_ratio < 0.0 else (10.0 if co_ratio > 10.0 else co_ratio)
+            renal_p = 0.0 if renal_perfusion < 0.0 else (5.0 if renal_perfusion > 5.0 else renal_perfusion)
+            t_c = temp_c
+        else:
+            v_r = clamp(v_ratio, 0.1, 10.0) if math.isfinite(v_ratio) else 1.0
+            co_r = clamp(co_ratio, 0.0, 10.0) if math.isfinite(co_ratio) else 1.0
+            renal_p = clamp(renal_perfusion, 0.0, 5.0) if math.isfinite(renal_perfusion) else 1.0
+            t_c = temp_c if math.isfinite(temp_c) else 37.0
         bv_l = (
             None
             if blood_volume_l is None or not math.isfinite(blood_volume_l) or blood_volume_l <= 0.0
             else blood_volume_l
         )
-        t_c = temp_c if math.isfinite(temp_c) else 37.0
         hemo_key = (v_r, co_r, renal_p, bv_l, t_c, temp_met, temp_dist)
         if self._last_hemo_args == hemo_key:
             return
@@ -315,21 +340,31 @@ class MammillaryPK:
         if self.state.c1:
             self.state.c1 *= self._v1 / new_v1
         self._v1 = new_v1
-        deficit = min(1.0, v_r)
+
+        deficit = (v_r if v_r < 1.0 else 1.0) if self._uses_deficit else 1.0
+        co_key = co_r if self._uses_co else 1.0
+        renal_key = renal_p if self._uses_renal else 1.0
+        t_key = None if (temp_met is not None and temp_dist is not None) else t_c
+        cl_key = (co_key, renal_key, deficit, t_key, temp_met, temp_dist)
+        if self._last_cl_key == cl_key:
+            return
+        self._last_cl_key = cl_key
+
         if temp_met is None or not math.isfinite(temp_met) or temp_dist is None or not math.isfinite(temp_dist):
-            clamped_t = clamp(t_c, 18.0, 38.5)
+            clamped_t = 18.0 if t_c < 18.0 else (38.5 if t_c > 38.5 else t_c)
             if temp_met is None or not math.isfinite(temp_met):
                 temp_met = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
             if temp_dist is None or not math.isfinite(temp_dist):
                 temp_dist = 1.6 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
-        temp_met = clamp(temp_met, 0.05, 5.0)
-        temp_dist = clamp(temp_dist, 0.05, 5.0)
+        temp_met = 0.05 if temp_met < 0.05 else (5.0 if temp_met > 5.0 else temp_met)
+        temp_dist = 0.05 if temp_dist < 0.05 else (5.0 if temp_dist > 5.0 else temp_dist)
+        self._temp_met_scale = temp_met
         self._temp_dist_scale = temp_dist
         nonrenal = (1.0 - self.renal_fraction) * _pow(co_r, self.cl1_co_exponent) * temp_met
         self._cl1 = self.cl1_base * (nonrenal + self.renal_fraction * renal_p)
         if deficit < 1.0 and self.cl1_deficit_exponent:
             self._cl1 *= _pow(deficit, self.cl1_deficit_exponent)
-        if self.cl2_base or self.cl3_base:
+        if self._has_peripheral_cl:
             distribution_scale = _pow(co_r, self.distribution_co_exponent) * temp_dist
             if deficit < 1.0 and self.distribution_deficit_exponent:
                 distribution_scale *= _pow(deficit, self.distribution_deficit_exponent)
@@ -353,6 +388,7 @@ class MammillaryPK:
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         self._last_hemo_args = None
+        self._last_cl_key = None
         self.state.c1 *= self.v1_scale / v1
         self._v1 *= v1 / self.v1_scale
         self._cl2 *= cl2 / self.cl2_scale
@@ -385,7 +421,10 @@ class MammillaryPK:
                            self._max_effect_rate * effect_transport)
         # At most 0.25 s and 2% turnover per midpoint step, including after
         # blood-volume scaling. Equal flux terms preserve compartment mass.
-        substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
+        if dt_sec <= 0.25 and fastest_rate <= 4.8:
+            substeps = 1
+        else:
+            substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
         dt_min = dt_sec / (60.0 * substeps)
         half_dt_min = 0.5 * dt_min
         inv_v1_h = inv_v1 * half_dt_min
@@ -401,84 +440,183 @@ class MammillaryPK:
             ce = s.ce
             rc_half = self._primary_ke0 * effect_transport * half_dt_min
             rc_full = self._primary_ke0 * effect_transport * dt_min
-            for _ in range(substeps):
-                flux2_0 = cl2 * (c1 - c2)
-                flux3_0 = cl3 * (c1 - c3)
-                elim_0 = elimination_cl * c1
-                c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
-                c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
-                c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
-                ce_mid = ce + rc_half * (c1 * effect_frac - ce)
-                ce = ce + rc_full * (c1_mid * effect_frac - ce_mid)
-                flux2_mid = cl2 * (c1_mid - c2_mid)
-                flux3_mid = cl3 * (c1_mid - c3_mid)
-                elim_mid = elimination_cl * c1_mid
-                c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
-                if v2 > 0:
+            if v2 > 0 and v3 > 0:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    flux3_0 = cl3 * (c1 - c3)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h
+                    c3_mid = c3 + flux3_0 * inv_v3_h
+                    ce_mid = ce + rc_half * (c1 * effect_frac - ce)
+                    ce = ce + rc_full * (c1_mid * effect_frac - ce_mid)
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    flux3_mid = cl3 * (c1_mid - c3_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
-                if v3 > 0:
+                    c3 = c3 + flux3_mid * inv_v3_f
+            elif v2 > 0 and v3 <= 0:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h
+                    ce_mid = ce + rc_half * (c1 * effect_frac - ce)
+                    ce = ce + rc_full * (c1_mid * effect_frac - ce_mid)
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1_f
+                    c2 = c2 + flux2_mid * inv_v2_f
+            elif v2 <= 0 and v3 <= 0:
+                for _ in range(substeps):
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0) * inv_v1_h
+                    ce_mid = ce + rc_half * (c1 * effect_frac - ce)
+                    ce = ce + rc_full * (c1_mid * effect_frac - ce_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid) * inv_v1_f
+            else:
+                for _ in range(substeps):
+                    flux3_0 = cl3 * (c1 - c3)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux3_0) * inv_v1_h
+                    c3_mid = c3 + flux3_0 * inv_v3_h
+                    ce_mid = ce + rc_half * (c1 * effect_frac - ce)
+                    ce = ce + rc_full * (c1_mid * effect_frac - ce_mid)
+                    flux3_mid = cl3 * (c1_mid - c3_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux3_mid) * inv_v1_f
                     c3 = c3 + flux3_mid * inv_v3_f
             s.ce = ce
-        elif not self._has_transit and len(self._site_names) == 3:
-            n0, n1, n2 = self._site_names
+        elif not self._has_transit and len(self._site_names) == 3 and self._site_getter is not None:
+            n0, n1, _ = self._site_names
             r0, r1, r2 = self._site_rates
-            ce0, ce1, ce2 = getattr(s, n0), getattr(s, n1), getattr(s, n2)
+            ce0, ce1, ce2 = self._site_getter(s)
             et_half = effect_transport * half_dt_min
             et_full = effect_transport * dt_min
             rc0_h, rc1_h, rc2_h = r0 * et_half, r1 * et_half, r2 * et_half
             rc0_f, rc1_f, rc2_f = r0 * et_full, r1 * et_full, r2 * et_full
-            for _ in range(substeps):
-                flux2_0 = cl2 * (c1 - c2)
-                flux3_0 = cl3 * (c1 - c3)
-                elim_0 = elimination_cl * c1
-                c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
-                c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
-                c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
-                c1_eff_0 = c1 * effect_frac
-                c1_eff_mid = c1_mid * effect_frac
-                ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
-                ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
-                ce2 = ce2 + rc2_f * (c1_eff_mid - (ce2 + rc2_h * (c1_eff_0 - ce2)))
-                flux2_mid = cl2 * (c1_mid - c2_mid)
-                flux3_mid = cl3 * (c1_mid - c3_mid)
-                elim_mid = elimination_cl * c1_mid
-                c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
-                if v2 > 0:
+            if v2 > 0 and v3 > 0:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    flux3_0 = cl3 * (c1 - c3)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h
+                    c3_mid = c3 + flux3_0 * inv_v3_h
+                    c1_eff_0 = c1 * effect_frac
+                    c1_eff_mid = c1_mid * effect_frac
+                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                    ce2 = ce2 + rc2_f * (c1_eff_mid - (ce2 + rc2_h * (c1_eff_0 - ce2)))
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    flux3_mid = cl3 * (c1_mid - c3_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
-                if v3 > 0:
                     c3 = c3 + flux3_mid * inv_v3_f
+            elif v2 > 0 and v3 <= 0:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h
+                    c1_eff_0 = c1 * effect_frac
+                    c1_eff_mid = c1_mid * effect_frac
+                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                    ce2 = ce2 + rc2_f * (c1_eff_mid - (ce2 + rc2_h * (c1_eff_0 - ce2)))
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1_f
+                    c2 = c2 + flux2_mid * inv_v2_f
+            else:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    flux3_0 = cl3 * (c1 - c3)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
+                    c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
+                    c1_eff_0 = c1 * effect_frac
+                    c1_eff_mid = c1_mid * effect_frac
+                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                    ce2 = ce2 + rc2_f * (c1_eff_mid - (ce2 + rc2_h * (c1_eff_0 - ce2)))
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    flux3_mid = cl3 * (c1_mid - c3_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
+                    if v2 > 0:
+                        c2 = c2 + flux2_mid * inv_v2_f
+                    if v3 > 0:
+                        c3 = c3 + flux3_mid * inv_v3_f
             setattr(s, n0, ce0)
             setattr(s, n1, ce1)
-            setattr(s, n2, ce2)
-        elif not self._has_transit and len(self._site_names) == 2:
-            n0, n1 = self._site_names
+            s.ce = ce2
+        elif not self._has_transit and len(self._site_names) == 2 and self._site_getter is not None:
+            n0, _ = self._site_names
             r0, r1 = self._site_rates
-            ce0, ce1 = getattr(s, n0), getattr(s, n1)
+            ce0, ce1 = self._site_getter(s)
             et_half = effect_transport * half_dt_min
             et_full = effect_transport * dt_min
             rc0_h, rc1_h = r0 * et_half, r1 * et_half
             rc0_f, rc1_f = r0 * et_full, r1 * et_full
-            for _ in range(substeps):
-                flux2_0 = cl2 * (c1 - c2)
-                flux3_0 = cl3 * (c1 - c3)
-                elim_0 = elimination_cl * c1
-                c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
-                c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
-                c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
-                c1_eff_0 = c1 * effect_frac
-                c1_eff_mid = c1_mid * effect_frac
-                ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
-                ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
-                flux2_mid = cl2 * (c1_mid - c2_mid)
-                flux3_mid = cl3 * (c1_mid - c3_mid)
-                elim_mid = elimination_cl * c1_mid
-                c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
-                if v2 > 0:
+            if v2 > 0 and v3 > 0:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    flux3_0 = cl3 * (c1 - c3)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h
+                    c3_mid = c3 + flux3_0 * inv_v3_h
+                    c1_eff_0 = c1 * effect_frac
+                    c1_eff_mid = c1_mid * effect_frac
+                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    flux3_mid = cl3 * (c1_mid - c3_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
-                if v3 > 0:
                     c3 = c3 + flux3_mid * inv_v3_f
+            elif v2 > 0 and v3 <= 0:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h
+                    c1_eff_0 = c1 * effect_frac
+                    c1_eff_mid = c1_mid * effect_frac
+                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1_f
+                    c2 = c2 + flux2_mid * inv_v2_f
+            else:
+                for _ in range(substeps):
+                    flux2_0 = cl2 * (c1 - c2)
+                    flux3_0 = cl3 * (c1 - c3)
+                    elim_0 = elimination_cl * c1
+                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
+                    c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
+                    c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
+                    c1_eff_0 = c1 * effect_frac
+                    c1_eff_mid = c1_mid * effect_frac
+                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
+                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
+                    flux2_mid = cl2 * (c1_mid - c2_mid)
+                    flux3_mid = cl3 * (c1_mid - c3_mid)
+                    elim_mid = elimination_cl * c1_mid
+                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
+                    if v2 > 0:
+                        c2 = c2 + flux2_mid * inv_v2_f
+                    if v3 > 0:
+                        c3 = c3 + flux3_mid * inv_v3_f
             setattr(s, n0, ce0)
-            setattr(s, n1, ce1)
+            s.ce = ce1
         else:
             site_names = self._site_names
             site_vals = [getattr(s, name) for name in site_names]
@@ -561,6 +699,7 @@ class MammillaryPK:
         self.state = PKState()
         self._pending_hemo = None
         self._last_hemo_args = None
+        self._last_cl_key = None
         self._v1 = self.v1_base
         self._cl1 = self.cl1_base
         self._cl2 = self.cl2_base
@@ -571,8 +710,25 @@ class MammillaryPK:
         self.cl3_scale = 1.0
         self.effect_input_fraction = 1.0
         self.circulation = 1.0
+        self._temp_met_scale = 1.0
         self._temp_dist_scale = 1.0
         self._apply_hemodynamics(1.0, 1.0)
+
+    def _simulate_decay_stepping(self, target_fraction: float, max_seconds: int) -> float:
+        """Step a detached copy at 1 s intervals until Ce reaches `target_fraction`."""
+        import copy
+
+        ce_target = self.state.ce * target_fraction
+        if ce_target <= 0.0:
+            return 0.0
+        if self.circulation == 0.0 or max_seconds <= 0:
+            return max_seconds / 60.0
+        clone = copy.deepcopy(self)
+        for second in range(1, max_seconds + 1):
+            clone.step(1.0, 0.0)
+            if clone.state.ce <= ce_target:
+                return second / 60.0
+        return max_seconds / 60.0
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
         """Return minutes for Ce to fall to `target_fraction` with no further input."""
@@ -675,6 +831,8 @@ def _sigmoid(x: float, x50: float, gamma: float) -> float:
 
 def janmahasatian_ffm(weight: float, height: float, male: bool) -> float:
     """Adult fat-free mass, kg; height is in cm."""
+    if not (math.isfinite(weight) and math.isfinite(height)) or weight <= 0.0 or height <= 0.0:
+        raise ValueError("weight and height must be positive and finite")
     bmi = weight / (height / 100.0) ** 2
     denominator = 6680.0 + 216.0 * bmi if male else 8780.0 + 244.0 * bmi
     return 9270.0 * weight / denominator
@@ -956,8 +1114,9 @@ class MorphinePK(MammillaryPK):
         return max(0.0, self._m6g_ce_actual - self._m6g_ce_normal)
 
     def has_mass(self) -> bool:
-        return (
-            super().has_mass()
+        s = self.state
+        return bool(
+            s.c1 or s.ce or s.c2 or s.c3 or s.ce_resp or s.ce_rr
             or self._m6g_actual > 0.0
             or self._m6g_normal > 0.0
             or self._m6g_ce_actual > 0.0
@@ -972,6 +1131,9 @@ class MorphinePK(MammillaryPK):
         if self._m6g_actual > 0.0 or self._m6g_normal > 0.0:
             self._m6g_actual *= keep
             self._m6g_normal *= keep
+
+    def _has_active_hemo_state(self) -> bool:
+        return super()._has_active_hemo_state() or self._m6g_actual > 0.0 or self._m6g_normal > 0.0
 
     def reset(self) -> None:
         super().reset()
@@ -1208,7 +1370,11 @@ class SuccinylcholinePK(MammillaryPK):
         self._ce_washout_scale = 1.0
 
     def has_mass(self) -> bool:
-        return super().has_mass() or self.phase2_exposure > 1e-9
+        s = self.state
+        return bool(
+            s.c1 or s.ce or s.c2 or s.c3 or s.ce_transit or s.ce_central
+            or self.phase2_exposure > 1e-9
+        )
 
     def update_neostigmine(self, cp_ng_ml: float, ce_nmj_ng_ml: float = 0.0) -> bool:
         """Apply neostigmine plasma BChE inhibition and junctional Phase I washout slowing."""
@@ -1339,19 +1505,7 @@ class SuccinylcholinePK(MammillaryPK):
         """Return minutes for Ce to fall to `target_fraction`, accounting for neostigmine washout slowing."""
         if self._ce_washout_scale >= 1.0 - 1e-9:
             return super().simulate_decay(target_fraction=target_fraction, max_seconds=max_seconds)
-        import copy
-
-        ce_target = self.state.ce * target_fraction
-        if ce_target <= 0.0:
-            return 0.0
-        if self.circulation == 0.0 or max_seconds <= 0:
-            return max_seconds / 60.0
-        clone = copy.deepcopy(self)
-        for second in range(1, max_seconds + 1):
-            clone.step(1.0, 0.0)
-            if clone.state.ce <= ce_target:
-                return second / 60.0
-        return max_seconds / 60.0
+        return self._simulate_decay_stepping(target_fraction, max_seconds)
 
 
 class MidazolamPK(MammillaryPK):
@@ -1545,12 +1699,21 @@ class _EpiduralAbsorptionPK(MammillaryPK):
         self._epi_slow_mg += slow
 
     def has_mass(self) -> bool:
-        return (
-            super().has_mass()
+        s = self.state
+        if (
+            s.c1 or s.ce or s.c2 or s.c3
             or self._epi_fast_mg > 1e-12
             or self._epi_fast_epi_mg > 1e-12
             or self._epi_slow_mg > 1e-12
-        )
+        ):
+            return True
+        if self._extra_0 is not None and self._extra_1 is not None:
+            return bool(self._extra_0(s) or self._extra_1(s))
+        if self._extra_site_0 is not None:
+            return bool(self._extra_site_0(s))
+        if self._extra_getter is not None:
+            return any(self._extra_getter(s))
+        return False
 
     def clear_epidural_depot(self) -> None:
         """Clear unabsorbed epidural local anesthetic pools without disturbing plasma drug."""
@@ -1600,19 +1763,7 @@ class _EpiduralAbsorptionPK(MammillaryPK):
         """Return minutes for Ce to fall to `target_fraction`, accounting for epidural depot absorption."""
         if self.epidural_depot_mg <= 1e-12:
             return super().simulate_decay(target_fraction=target_fraction, max_seconds=max_seconds)
-        import copy
-
-        ce_target = self.state.ce * target_fraction
-        if ce_target <= 0.0:
-            return 0.0
-        if self.circulation == 0.0 or max_seconds <= 0:
-            return max_seconds / 60.0
-        clone = copy.deepcopy(self)
-        for second in range(1, max_seconds + 1):
-            clone.step(1.0, 0.0)
-            if clone.state.ce <= ce_target:
-                return second / 60.0
-        return max_seconds / 60.0
+        return self._simulate_decay_stepping(target_fraction, max_seconds)
 
 
 class LidocainePK(_EpiduralAbsorptionPK):
@@ -1659,6 +1810,28 @@ class LidocainePK(_EpiduralAbsorptionPK):
         )
 
 
+def _olofsen_la_params(patient: Patient, k31: float) -> _CompartmentParams:
+    """Olofsen 2008 arterial bupivacaine/ropivacaine parameters with cirrhosis Vd scaling."""
+    size = patient.weight / 70.0
+    lean_size = janmahasatian_ffm(patient.weight, patient.height, patient.sex == "male") / 56.1
+    age_ratio = clamp(patient.age, 20.0, 85.0) / 50.0
+    v1_age = age_ratio ** -0.193
+    k12_age = age_ratio ** 0.579
+    v1_ref = 6.85 * lean_size * v1_age
+    # Jokinen 2007 (n=13 ESLD vs n=8 healthy): central Vc unchanged, peripheral Vt +55%, Vdss +59%
+    # (extended from ropivacaine to structurally homologous bupivacaine per Jokinen 2007 Discussion).
+    peripheral_vd = hepatic_vd_multiplier(patient, 1.55)
+    lean_flow = lean_size ** 0.75
+    return {
+        "v1": _pregnancy_v1(patient, v1_ref),
+        "cl1": 0.358 * v1_age * lean_flow * organ_clearance_scaler(patient, hepatic_fraction=0.90),
+        "v2": (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size * peripheral_vd,
+        "cl2": 6.85 * 0.152 * v1_age * k12_age * lean_flow,
+        "v3": (6.85 * 0.0519 / k31) * v1_age * size * peripheral_vd,
+        "cl3": 6.85 * 0.0519 * v1_age * lean_flow,
+    }
+
+
 class BupivacainePK(_EpiduralAbsorptionPK):
     """Olofsen 2008 arterial three-compartment bupivacaine PK (mcg/mL, input mg).
 
@@ -1679,28 +1852,8 @@ class BupivacainePK(_EpiduralAbsorptionPK):
     _EPI_VASOCONSTRICTOR_SCALE = 0.68
 
     def __init__(self, patient: Patient):
-        size = patient.weight / 70.0
-        lean_size = janmahasatian_ffm(patient.weight, patient.height, patient.sex == "male") / 56.1
-        age_ratio = clamp(patient.age, 20.0, 85.0) / 50.0
-        v1_age = age_ratio ** -0.193
-        k12_age = age_ratio ** 0.579
-        v1_ref = 6.85 * lean_size * v1_age
-        # Cirrhosis expands peripheral distribution volume (Jokinen 2007 ropivacaine ESLD:
-        # central Vc unchanged, peripheral Vt +55%, Vdss +59%; extended to structurally
-        # homologous bupivacaine per Jokinen 2007 Discussion).
-        peripheral_vd = hepatic_vd_multiplier(patient, 1.55)
-        cl1 = 0.358 * v1_age * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
-        q2 = 6.85 * 0.152 * v1_age * k12_age * (lean_size ** 0.75)
-        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size * peripheral_vd
-        q3 = 6.85 * 0.0519 * v1_age * (lean_size ** 0.75)
-        v3 = (6.85 * 0.0519 / 0.00732) * v1_age * size * peripheral_vd
         super().__init__(
-            v1=_pregnancy_v1(patient, v1_ref),
-            cl1=cl1,
-            v2=v2,
-            cl2=q2,
-            v3=v3,
-            cl3=q3,
+            **_olofsen_la_params(patient, 0.00732),
             ke0=math.log(2.0) / 0.5,
             cl1_co_exponent=0.45,
             additional_effect_sites=(("ce_cv", math.log(2.0) / 0.5), ("ce_neuro", math.log(2.0) / 0.5)),
@@ -1725,26 +1878,8 @@ class RopivacainePK(_EpiduralAbsorptionPK):
     _EPI_VASOCONSTRICTOR_SCALE = 0.72
 
     def __init__(self, patient: Patient):
-        size = patient.weight / 70.0
-        lean_size = janmahasatian_ffm(patient.weight, patient.height, patient.sex == "male") / 56.1
-        age_ratio = clamp(patient.age, 20.0, 85.0) / 50.0
-        v1_age = age_ratio ** -0.193
-        k12_age = age_ratio ** 0.579
-        v1_ref = 6.85 * lean_size * v1_age
-        # Jokinen 2007 (n=13 ESLD vs n=8 healthy): central Vc unchanged, peripheral Vt +55%, Vdss +59%.
-        peripheral_vd = hepatic_vd_multiplier(patient, 1.55)
-        cl1 = 0.358 * v1_age * (lean_size ** 0.75) * organ_clearance_scaler(patient, hepatic_fraction=0.90)
-        q2 = 6.85 * 0.152 * v1_age * k12_age * (lean_size ** 0.75)
-        v2 = (6.85 * 0.152 / 0.0884) * v1_age * k12_age * lean_size * peripheral_vd
-        q3 = 6.85 * 0.0519 * v1_age * (lean_size ** 0.75)
-        v3 = (6.85 * 0.0519 / 0.0137) * v1_age * size * peripheral_vd
         super().__init__(
-            v1=_pregnancy_v1(patient, v1_ref),
-            cl1=cl1,
-            v2=v2,
-            cl2=q2,
-            v3=v3,
-            cl3=q3,
+            **_olofsen_la_params(patient, 0.0137),
             ke0=math.log(2.0) / 0.5,
             cl1_co_exponent=0.45,
             additional_effect_sites=(("ce_cv", math.log(2.0) / 0.5), ("ce_neuro", math.log(2.0) / 0.5)),
@@ -1866,6 +2001,8 @@ class RocuroniumPK(MammillaryPK):
         params["cl1"] *= clearance_scale
         # Kleijn's patients were anesthetized, so his parameters already reflect
         # anesthetic cardiac output.
+        self._last_roc_temp = 37.0
+        self._last_roc_temp_met = 1.0
         super().__init__(
             ke0=0.134 * size**-0.25, renal_fraction=renal_fraction, **_NO_CO_COVARIATE, **params,
         )
@@ -1877,8 +2014,17 @@ class RocuroniumPK(MammillaryPK):
     ) -> None:
         # Extrapolated from vecuronium in Caldwell 2000: clearance falls 11.3%/°C
         # during hypothermia (Q10 ~3.0), steeper than general hepatic Q10 = 2.0.
-        clamped_t = clamp(temp_c, 18.0, 38.5)
-        nmba_temp_met = 3.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+        if temp_c != self._last_roc_temp:
+            if math.isfinite(temp_c):
+                clamped_t = 18.0 if temp_c < 18.0 else (38.5 if temp_c > 38.5 else temp_c)
+                self._last_roc_temp_met = 3.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+                self._last_roc_temp = temp_c
+                nmba_temp_met = self._last_roc_temp_met
+            else:
+                clamped_t = clamp(temp_c, 18.0, 38.5)
+                nmba_temp_met = 3.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+        else:
+            nmba_temp_met = self._last_roc_temp_met
         super()._apply_hemodynamics(
             v_ratio, co_ratio, renal_perfusion,
             blood_volume_l=blood_volume_l, temp_c=temp_c,
@@ -1986,8 +2132,8 @@ class EpinephrinePK(MammillaryPK):
 class PhenylephrinePK(MammillaryPK):
     """Three-compartment arterial-mixing IV phenylephrine PK (ng/mL, input mcg).
 
-    Calibrated to Hengstmann and Goronzy 1982 (842 mcg IV over 15 min: CL 2.10
-    +/- 0.81 L/min, Vdss 340 +/- 174 L, t1/2_beta 157 +/- 40 min) and Martinsson
+    Calibrated to Hengstmann and Goronzy 1982 (842 mcg IV over 15 min, mean ± SD:
+    CL 2.10 ± 0.81 L/min, Vdss 340 ± 174 L, t1/2_beta 157 ± 40 min) and Martinsson
     1986 (0.5-4.0 mcg/kg/min graded 6-min infusions: 4.0-62.7 ng/mL HCl-eq),
     with V1 4.8 L at 70 kg (Vdss 300 L, CL 2.10 L/min) and vascular equilibration
     (ke0 1.05 min^-1) so bolus arterial peaks occur near 60-80 s and retain ~35%
@@ -2210,25 +2356,25 @@ class HeparinPK(MammillaryPK):
         blood_volume_l: float | None = None, temp_c: float = 37.0,
         *, temp_met: float | None = None, temp_dist: float | None = None,
     ) -> None:
+        prev_cl_key = self._last_cl_key
         super()._apply_hemodynamics(
             v_ratio, co_ratio, renal_perfusion,
             blood_volume_l=blood_volume_l, temp_c=temp_c,
             temp_met=temp_met, temp_dist=temp_dist,
         )
-        v_r = clamp(v_ratio, 0.1, 10.0) if math.isfinite(v_ratio) else 1.0
-        co_r = clamp(co_ratio, 0.0, 10.0) if math.isfinite(co_ratio) else 1.0
-        renal_p = clamp(renal_perfusion, 0.0, 5.0) if math.isfinite(renal_perfusion) else 1.0
-        t_c = temp_c if math.isfinite(temp_c) else 37.0
-        clamped_t = clamp(t_c, 18.0, 38.5)
-        if temp_met is None or not math.isfinite(temp_met):
-            resolved_temp_met = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
-        else:
-            resolved_temp_met = temp_met
-        self._temp_met = clamp(resolved_temp_met, 0.05, 5.0)
-        self._co_scale = _pow(co_r, self.cl1_co_exponent)
+        hemo = self._last_hemo_args
+        assert hemo is not None
+        v_r, co_r, renal_p = hemo[0], hemo[1], hemo[2]
+        if self._last_cl_key != prev_cl_key:
+            self._temp_met = self._temp_met_scale
+            self._co_scale = _pow(co_r, self.cl1_co_exponent)
+            deficit = v_r if v_r < 1.0 else 1.0
+            self._deficit_scale = (
+                _pow(deficit, self.cl1_deficit_exponent)
+                if deficit < 1.0 and self.cl1_deficit_exponent
+                else 1.0
+            )
         self._renal_perf = renal_p
-        deficit = min(1.0, v_r)
-        self._deficit_scale = _pow(deficit, self.cl1_deficit_exponent) if deficit < 1.0 and self.cl1_deficit_exponent else 1.0
         self.update_nonlinear_clearance()
 
     def step(self, dt_sec: float, input_rate_per_sec: float) -> PKState:
@@ -2264,20 +2410,7 @@ class HeparinPK(MammillaryPK):
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
         """Return minutes for Ce to fall to `target_fraction` under saturable clearance."""
-        import copy
-
-        ce_target = self.state.ce * target_fraction
-        if ce_target <= 0.0:
-            return 0.0
-        if self.circulation == 0.0 or max_seconds <= 0:
-            return max_seconds / 60.0
-        clone = copy.deepcopy(self)
-        for second in range(1, max_seconds + 1):
-            clone.update_nonlinear_clearance()
-            clone.step(1.0, 0.0)
-            if clone.state.ce <= ce_target:
-                return second / 60.0
-        return max_seconds / 60.0
+        return self._simulate_decay_stepping(target_fraction, max_seconds)
 
 
 class ProtaminePK(MammillaryPK):

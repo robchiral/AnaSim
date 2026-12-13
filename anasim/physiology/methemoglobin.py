@@ -53,6 +53,7 @@ class MethemoglobinModel:
 
     def __init__(self, weight_kg: float = 70.0) -> None:
         self.weight_kg = max(1.0, float(weight_kg))
+        self._max_mb_mg = MAX_METHYLENE_BLUE_MG_KG * self.weight_kg
         self.methb_fraction = 0.0  # 0.0 at rest (zero perturbation unless triggered); up to 0.85
         self._arterial_methb = 0.0
         self._last_central_methb = 0.0
@@ -62,8 +63,15 @@ class MethemoglobinModel:
         self._conv_rate_per_min = 0.090
         self.trigger_agent = "none"
         self.cumulative_mb_mg = 0.0
+        self._mb_optical_load_mg_kg = 0.0
+        self._arterial_mb_optical_load = 0.0
+        self._pending_mb_optical_load_mg_kg = 0.0
         self.mb_optical_dip = 0.0  # Transient post-IV methylene blue pulse-ox dip (%)
         self._pending_mb_optical_dip = 0.0
+        self._parked_rbc_ml = 0.0
+        self._parked_plasma_ml = 0.0
+        self._parked_methb_fraction = 0.0
+        self._parked_mb_optical_load = 0.0
 
     @property
     def active(self) -> bool:
@@ -78,7 +86,7 @@ class MethemoglobinModel:
     def cumulative_mb_mg_kg(self) -> float:
         return self.cumulative_mb_mg / self.weight_kg
 
-    def reset(self) -> None:
+    def reset(self, *, preserve_parked: bool = False) -> None:
         self.methb_fraction = 0.0
         self._arterial_methb = 0.0
         self._last_central_methb = 0.0
@@ -88,8 +96,104 @@ class MethemoglobinModel:
         self._conv_rate_per_min = 0.090
         self.trigger_agent = "none"
         self.cumulative_mb_mg = 0.0
+        self._mb_optical_load_mg_kg = 0.0
+        self._arterial_mb_optical_load = 0.0
+        self._pending_mb_optical_load_mg_kg = 0.0
         self.mb_optical_dip = 0.0
         self._pending_mb_optical_dip = 0.0
+        if not preserve_parked:
+            self._parked_rbc_ml = 0.0
+            self._parked_plasma_ml = 0.0
+        self._parked_methb_fraction = 0.0
+        self._parked_mb_optical_load = 0.0
+
+    @staticmethod
+    def _optical_dip_for_load(load_mg_kg: float) -> float:
+        if load_mg_kg <= 0.0:
+            return 0.0
+        return clamp(60.0 * (load_mg_kg / (load_mg_kg + 0.75)), 0.0, 65.0)
+
+    def dilute_red_cells(
+        self, prev_rbc_ml: float, added_donor_rbc_ml: float, *, circulation: float | None = None,
+    ) -> None:
+        """Dilute methemoglobin fraction when MetHb-free donor red cells are transfused."""
+        if (
+            not math.isfinite(prev_rbc_ml)
+            or not math.isfinite(added_donor_rbc_ml)
+            or added_donor_rbc_ml <= 0.0
+            or prev_rbc_ml < 0.0
+            or self.methb_fraction <= 0.0
+        ):
+            return
+        total_rbc = prev_rbc_ml + added_donor_rbc_ml
+        if total_rbc <= 0.0:
+            return
+        circ = self._circulation if circulation is None else (clamp01(circulation) if math.isfinite(circulation) else self._circulation)
+        prev_central = self.methb_fraction
+        self.methb_fraction = clamp(self.methb_fraction * (prev_rbc_ml / total_rbc), 0.0, 0.85)
+        self._arterial_methb = clamp(
+            commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, circ),
+            0.0,
+            0.85,
+        )
+        self._last_central_methb = self.methb_fraction
+
+    def park_circuit_blood(self, parked_rbc_ml: float, parked_plasma_ml: float) -> None:
+        """Isolate clamped CPB circuit MetHb RBCs and intensive optical methylene blue concentration."""
+        if self._parked_rbc_ml > 1e-9 or self._parked_plasma_ml > 1e-9:
+            return
+        if not (math.isfinite(parked_rbc_ml) and math.isfinite(parked_plasma_ml)):
+            return
+        self._parked_rbc_ml = max(0.0, float(parked_rbc_ml))
+        self._parked_plasma_ml = max(0.0, float(parked_plasma_ml))
+        self._parked_methb_fraction = float(self.methb_fraction)
+        self._parked_mb_optical_load = float(self._mb_optical_load_mg_kg)
+
+    def discard_parked_circuit(self, discard_frac: float) -> None:
+        """Discard a fraction of parked clamped-CPB MetHb RBCs and plasma optical dye volume."""
+        if not math.isfinite(discard_frac) or discard_frac <= 0.0:
+            return
+        keep = clamp01(1.0 - discard_frac)
+        self._parked_rbc_ml *= keep
+        self._parked_plasma_ml *= keep
+
+    def unpark_circuit_blood(self, active_rbc_ml: float, active_plasma_ml: float = 0.0) -> None:
+        """Re-blend remaining parked CPB circuit MetHb RBCs and optical dye concentration into active blood."""
+        parked_rbc = max(0.0, self._parked_rbc_ml)
+        active_rbc = max(0.0, float(active_rbc_ml)) if math.isfinite(active_rbc_ml) else 0.0
+        total_rbc = active_rbc + parked_rbc
+        if parked_rbc > 1e-6 and total_rbc > 1e-6:
+            prev_central = self.methb_fraction
+            self.methb_fraction = clamp(
+                (active_rbc * self.methb_fraction + parked_rbc * self._parked_methb_fraction) / total_rbc,
+                0.0,
+                0.85,
+            )
+            self._arterial_methb = clamp(
+                commit_arterial_step(self._arterial_methb, prev_central, self.methb_fraction, self._circulation),
+                0.0,
+                0.85,
+            )
+            self._last_central_methb = self.methb_fraction
+        parked_plasma = max(0.0, self._parked_plasma_ml)
+        active_plasma = max(0.0, float(active_plasma_ml)) if math.isfinite(active_plasma_ml) else 0.0
+        total_plasma = active_plasma + parked_plasma
+        if parked_plasma > 1e-6 and total_plasma > 1e-6:
+            prev_load = self._mb_optical_load_mg_kg
+            new_load = max(
+                0.0,
+                (active_plasma * prev_load + parked_plasma * self._parked_mb_optical_load) / total_plasma,
+            )
+            self._mb_optical_load_mg_kg = new_load
+            self._arterial_mb_optical_load = max(
+                0.0,
+                commit_arterial_step(self._arterial_mb_optical_load, prev_load, new_load, self._circulation),
+            )
+            self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
+        self._parked_rbc_ml = 0.0
+        self._parked_plasma_ml = 0.0
+        self._parked_methb_fraction = 0.0
+        self._parked_mb_optical_load = 0.0
 
     def trigger(
         self,
@@ -160,15 +264,27 @@ class MethemoglobinModel:
         # IV methylene blue causes a large transient optical SpO2 dip lasting ~4-5 min
         # (Kessler 1986: 99% -> 65% after 100 mg IV in 91 kg, 5 min recovery; Rong 2019:
         # n=103, 100 mg IV, median nadir 51%, median 49% relative drop [IQR 37-81%], duration 285 s).
-        circ = self._circulation if circulation is None else clamp01(circulation)
-        dose_mg_kg = dose_val / self.weight_kg
-        dip_add = 60.0 * (dose_mg_kg / (dose_mg_kg + 0.75))
-        self.mb_optical_dip = clamp(self.mb_optical_dip + dip_add * circ, 0.0, 65.0)
-        self._pending_mb_optical_dip = clamp(
-            self._pending_mb_optical_dip + dip_add * (1.0 - circ), 0.0, 65.0,
+        circ = (
+            self._circulation
+            if circulation is None or not math.isfinite(circulation)
+            else clamp01(circulation)
         )
+        dose_mg_kg = dose_val / self.weight_kg
+        prev_load = self._mb_optical_load_mg_kg
+        self._mb_optical_load_mg_kg += dose_mg_kg * circ
+        self._pending_mb_optical_load_mg_kg += dose_mg_kg * (1.0 - circ)
+        self._arterial_mb_optical_load = max(
+            0.0,
+            commit_arterial_step(self._arterial_mb_optical_load, prev_load, self._mb_optical_load_mg_kg, circ),
+        )
+        self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
+        self._pending_mb_optical_dip = self._optical_dip_for_load(self._pending_mb_optical_load_mg_kg)
 
     def sync_circulation(self, circulation: float) -> None:
+        if circulation == self._circulation:
+            return
+        if not math.isfinite(circulation):
+            return
         self._circulation = clamp01(circulation)
 
     def step(
@@ -179,34 +295,50 @@ class MethemoglobinModel:
         circulation: float = 1.0,
     ) -> None:
         """Advance methemoglobin oxidation, endogenous reduction, and methylene blue rescue."""
-        self.sync_circulation(circulation)
         if not math.isfinite(dt) or dt <= 0.0:
             return
+        if circulation != self._circulation:
+            self.sync_circulation(circulation)
         if (
             self.methb_fraction <= 0.0
             and self._arterial_methb <= 0.0
             and self.oxidizer_load <= 0.0
+            and self._mb_optical_load_mg_kg <= 0.0
+            and self._arterial_mb_optical_load <= 0.0
+            and self._pending_mb_optical_load_mg_kg <= 0.0
             and self.mb_optical_dip <= 0.0
             and self._pending_mb_optical_dip <= 0.0
-            and self.cumulative_mb_mg_kg <= MAX_METHYLENE_BLUE_MG_KG
+            and self.cumulative_mb_mg <= self._max_mb_mg
         ):
             self._last_central_methb = 0.0
             return
         circ = self._circulation
         dt_min = dt / 60.0
         central_before = self._last_central_methb
-        # Optical dye bolus flushes in with circulation and clears from central arterial pass (~100 s tau).
-        if self._pending_mb_optical_dip > 0.0 and circ > 0.0:
-            flush = self._pending_mb_optical_dip * -math.expm1(-dt * circ / 15.0)
-            self._pending_mb_optical_dip = max(0.0, self._pending_mb_optical_dip - flush)
-            if self._pending_mb_optical_dip < 0.02:
-                flush += self._pending_mb_optical_dip
-                self._pending_mb_optical_dip = 0.0
-            self.mb_optical_dip = clamp(self.mb_optical_dip + flush, 0.0, 65.0)
-        if self.mb_optical_dip > 0.0 and circ > 0.0:
-            self.mb_optical_dip *= math.exp(-dt * circ / 100.0)
-            if self.mb_optical_dip < 0.02 and self._pending_mb_optical_dip <= 0.0:
-                self.mb_optical_dip = 0.0
+        mb_before = self._mb_optical_load_mg_kg
+        # Optical dye bolus flushes in with circulation and clears linearly from central arterial pass
+        # (~100 s tau) before mapping through the saturating pulse-ox optical curve so split boluses add.
+        if self._pending_mb_optical_load_mg_kg > 0.0 and circ > 0.0:
+            flush = self._pending_mb_optical_load_mg_kg * -math.expm1(-dt * circ / 15.0)
+            self._pending_mb_optical_load_mg_kg = max(0.0, self._pending_mb_optical_load_mg_kg - flush)
+            if self._pending_mb_optical_load_mg_kg < 1e-4:
+                flush += self._pending_mb_optical_load_mg_kg
+                self._pending_mb_optical_load_mg_kg = 0.0
+            self._mb_optical_load_mg_kg += flush
+        if self._mb_optical_load_mg_kg > 0.0 and circ > 0.0:
+            self._mb_optical_load_mg_kg *= math.exp(-dt * circ / 100.0)
+            if self._mb_optical_load_mg_kg < 2e-4 and self._pending_mb_optical_load_mg_kg <= 0.0:
+                self._mb_optical_load_mg_kg = 0.0
+        self._arterial_mb_optical_load = max(
+            0.0,
+            advance_arterial_lag(
+                self._arterial_mb_optical_load, mb_before, self._mb_optical_load_mg_kg, dt, circ, 15.0,
+            ),
+        )
+        if self._arterial_mb_optical_load < 2e-4 and self._mb_optical_load_mg_kg <= 0.0:
+            self._arterial_mb_optical_load = 0.0
+        self.mb_optical_dip = self._optical_dip_for_load(self._arterial_mb_optical_load)
+        self._pending_mb_optical_dip = self._optical_dip_for_load(self._pending_mb_optical_load_mg_kg)
 
         # Oxidizer depot absorption/conversion requires systemic perfusion.
         oxidation_rate = 0.0

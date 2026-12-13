@@ -68,6 +68,7 @@ class CardiacCycleSample(NamedTuple):
     organized: bool
     rhythm_type: RhythmType
     elapsed_s: float = 0.0
+    previous_rr_s: float | None = None
 
 
 class CardiacCycle:
@@ -81,6 +82,7 @@ class CardiacCycle:
         self._rhythm_type = RhythmType.SINUS
         self._elapsed_s = 0.0
         self._rr_interval_s = 60.0 / 70.0
+        self._previous_rr_s = self._rr_interval_s
         self._mean_rr_s = self._rr_interval_s
         self._stroke_fraction = 1.0
         self._measured_hr = 70.0
@@ -90,6 +92,10 @@ class CardiacCycle:
         self._agonal_spread = 0.0
         self._paced_capture = False
         self._last_beats_started = 0
+        self._last_hr = -1.0
+        self._last_hr_mean_rr = self._rr_interval_s
+        self._last_cond_failure = -1.0
+        self._last_cond_paced = False
 
     @staticmethod
     def _mean_rr(hr: float) -> float:
@@ -139,6 +145,7 @@ class CardiacCycle:
                 True,
                 self._rhythm_type,
                 phase * rr,
+                self._previous_rr_s,
             )
         return CardiacCycleSample(
             0.0,
@@ -151,6 +158,7 @@ class CardiacCycle:
             False,
             self._rhythm_type,
             0.0,
+            self._previous_rr_s,
         )
 
     @property
@@ -171,7 +179,10 @@ class CardiacCycle:
         self._stroke_fraction = 1.0
         if self._organized:
             self._mean_rr_s = self._mean_rr(safe_hr)
+            self._last_hr = safe_hr
+            self._last_hr_mean_rr = self._mean_rr_s
             self._rr_interval_s = self._next_rr(safe_hr, rhythm_type, paced_capture=self._paced_capture)
+            self._previous_rr_s = self._rr_interval_s
             self._measured_hr = 60.0 / self._rr_interval_s
         else:
             self._measured_hr = 0.0
@@ -230,11 +241,14 @@ class CardiacCycle:
         paced: bool,
     ) -> bool:
         """Advance beat clock with pre-validated inputs; return beat_started."""
-        self._agonal_spread = (
-            0.0
-            if paced or conduction_failure <= AGONAL_FAILURE
-            else AGONAL_RR_SPREAD * clamp01((conduction_failure - AGONAL_FAILURE) / (1.0 - AGONAL_FAILURE))
-        )
+        if conduction_failure != self._last_cond_failure or paced is not self._last_cond_paced:
+            self._last_cond_failure = conduction_failure
+            self._last_cond_paced = paced
+            self._agonal_spread = (
+                0.0
+                if paced or conduction_failure <= AGONAL_FAILURE
+                else AGONAL_RR_SPREAD * clamp01((conduction_failure - AGONAL_FAILURE) / (1.0 - AGONAL_FAILURE))
+            )
         rhythm_org = (
             self._rhythm_organized
             if (self._initialized and rhythm_type is self._rhythm_type)
@@ -254,7 +268,10 @@ class CardiacCycle:
             return False
 
         prev_mean_rr = self._mean_rr_s
-        new_mean_rr = 60.0 / hr
+        if hr != self._last_hr:
+            self._last_hr = hr
+            self._last_hr_mean_rr = 60.0 / hr
+        new_mean_rr = self._last_hr_mean_rr
         self._mean_rr_s = new_mean_rr
         if paced and not self._paced_capture:
             self._rr_interval_s = max(self._elapsed_s + 1e-6, min(self._rr_interval_s, new_mean_rr))
@@ -270,6 +287,7 @@ class CardiacCycle:
         beat_started = False
         while self._elapsed_s >= self._rr_interval_s:
             completed_rr = self._rr_interval_s
+            self._previous_rr_s = completed_rr
             self._elapsed_s -= completed_rr
             if completed_rr < 8.0:
                 self._measured_hr = 60.0 / completed_rr
