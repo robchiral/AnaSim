@@ -3,7 +3,6 @@
 import math
 
 from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_TCI_TARGET
-from anasim.core.monitors import display_int
 from anasim.core.projection import loss_of_response
 
 from .base import (
@@ -16,7 +15,6 @@ from .base import (
     require_airway_selected,
     require_all,
     require_bag_mask_started,
-    require_bis_below,
     require_drug_bolus,
     require_etco2_above,
     require_fgf_reduced,
@@ -37,16 +35,16 @@ from .base import (
 
 
 def _require_balanced_handover_depth(engine) -> tuple[bool, str]:
-    """Allow BIS 30-60 while the induction propofol bolus overlaps early sevoflurane wash-in."""
+    """Allow BIS 20-60 while the induction propofol bolus overlaps early sevoflurane wash-in."""
     bis = monitor_value(engine, "bis")
-    low = 30.0 if engine.state.propofol_ce > 0.3 else 40.0
+    low = 20.0 if engine.state.propofol_ce > 0.3 else 40.0
     met = math.isfinite(bis) and low <= bis <= 60.0
     shown_bis = format_unmet_int(bis, low=low, high=60.0)
     return met, "" if met else f"BIS: {shown_bis}/{int(low)}-60"
 
 
 def _require_tiva_handover_depth(engine) -> tuple[bool, str]:
-    """Allow BIS 30-60 while a manual or TCI propofol induction loading dose settles."""
+    """Allow BIS 20-60 while a manual or TCI propofol induction loading dose settles."""
     bis = monitor_value(engine, "bis")
     boluses = engine.actions.since_case(ACTION_DRUG_BOLUS, labels=("propofol",))
     tci_starts = [
@@ -55,7 +53,7 @@ def _require_tiva_handover_depth(engine) -> tuple[bool, str]:
     ]
     recent_bolus = bool(boluses) and (engine.state.time - boluses[-1].time <= 600.0)
     recent_tci = bool(tci_starts) and (engine.state.time - tci_starts[0].time <= 600.0)
-    low = 30.0 if (recent_bolus or recent_tci) else 40.0
+    low = 20.0 if (recent_bolus or recent_tci) else 40.0
     met = math.isfinite(bis) and low <= bis <= 60.0
     shown_bis = format_unmet_int(bis, low=low, high=60.0)
     return met, "" if met else f"BIS: {shown_bis}/{int(low)}-60"
@@ -143,10 +141,9 @@ def _preoxygenate() -> ScenarioStep:
 
 def _require_loc(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
-    if (math.isfinite(bis) and bis < 65.0) or loss_of_response(engine) >= 0.85:
+    if loss_of_response(engine) >= 0.85 or (math.isfinite(bis) and bis < 65.0):
         return True, ""
-    shown_bis: int | str = "--" if not math.isfinite(bis) else max(int(display_int(bis)), 65)
-    return False, f"BIS: {shown_bis}/<65 (awaiting loss of consciousness)"
+    return False, "Awaiting loss of consciousness (check Neuro in Exam & labs)"
 
 
 def _confirm_loc() -> ScenarioStep:
@@ -154,10 +151,13 @@ def _confirm_loc() -> ScenarioStep:
         id="CONFIRM_LOC",
         title="Confirm loss of consciousness",
         instruction=(
-            "Wait for clinical unresponsiveness (<b>BIS < 65</b>) before giving rocuronium.<br><br>"
-            "<i>At the bedside, confirm loss of eyelash reflex and response to command; apnea alone does not establish unconsciousness.</i>"
+            "Confirm clinical unresponsiveness (loss of verbal response and eyelash reflex on "
+            "<b>Exam & labs → Neuro</b>) before giving rocuronium.<br><br>"
+            "<i>Processed EEG (BIS) lags clinical loss of consciousness by 20–80 seconds, especially "
+            "in older adults; apnea alone does not establish unconsciousness.</i>"
         ),
         check_requirements=_require_loc,
+        target_tab="Labs",
     )
 
 
@@ -213,16 +213,23 @@ def _give_rocuronium() -> ScenarioStep:
     )
 
 
+def _require_intubation_depth(engine) -> tuple[bool, str]:
+    bis = monitor_value(engine, "bis")
+    if loss_of_response(engine) >= 0.90 or (math.isfinite(bis) and bis < 60.0):
+        return True, ""
+    return False, "Deepen hypnosis before intubation (check Neuro in Exam & labs)"
+
+
 def _wait_for_paralysis() -> ScenarioStep:
     return ScenarioStep(
         id="WAIT_PARALYSIS",
         title="Assess neuromuscular block",
         instruction=(
-            "Continue mask ventilation with <b>BIS < 60</b> until the <b>TOF count reaches 0-1</b>.<br><br>"
+            "Continue mask ventilation while maintaining adequate anesthesia until the <b>TOF count reaches 0-1</b>.<br><br>"
             "<i>The larynx and diaphragm paralyze faster than the adductor pollicis, so intubating conditions "
-            "may be adequate slightly before thumb TOF reaches 0. A TOF ratio requires four twitches.</i>"
+            "may be adequate slightly before thumb TOF reaches 0.</i>"
         ),
-        check_requirements=require_all(require_bis_below(60), require_tof_count_at_most(1)),
+        check_requirements=require_all(_require_intubation_depth, require_tof_count_at_most(1)),
     )
 
 
@@ -246,8 +253,8 @@ def _confirm_tube() -> ScenarioStep:
         instruction=(
             "Select <b>Start ventilator</b> with <b>VCV, Vt 6-8 mL/kg predicted body weight, "
             "RR 12/min, and PEEP 5 cmH₂O</b>. Confirm sustained capnography and adjust ventilation to EtCO₂.<br><br>"
-            "<i>Also check chest rise and breath sounds. Without sustained exhaled CO₂, "
-            "immediately verify tube position, ventilation, and circulation.</i>"
+            "<i>Check <b>Chest</b> in Exam & labs for bilateral breath sounds and equal chest rise. "
+            "Without sustained exhaled CO₂, immediately verify tube position, ventilation, and circulation.</i>"
         ),
         check_requirements=require_all(
             require_tracheal_ventilation,
@@ -307,8 +314,8 @@ def create_induction_balanced() -> Scenario:
             title="Begin maintenance",
             instruction=(
                 "Reduce fresh gas to <b>2 L/min</b> (for example, O₂ 1 L/min and air 1 L/min). "
-                "Titrate sevoflurane to <b>0.7-1 MAC</b> and <b>BIS 40-60</b> "
-                "(30-60 while the induction bolus clears). Keep <b>MAP ≥ 65 mmHg</b>; assess depth, "
+                "Titrate sevoflurane to <b>0.7-1 MAC</b> and target <b>BIS 40-60</b> once steady "
+                "(20-60 while the induction bolus clears). Keep <b>MAP ≥ 65 mmHg</b>; assess depth, "
                 "volume, and HR before giving a vasopressor such as phenylephrine 50-100 mcg IV.<br><br>"
                 "<i>At low flow, follow the gas monitor because dial changes equilibrate slowly.</i>"
             ),
@@ -381,8 +388,8 @@ def create_induction_tiva() -> Scenario:
             id="MAINTENANCE",
             title="Confirm maintenance",
             instruction=(
-                "Keep propofol and remifentanil running, titrated to <b>BIS 40-60</b> "
-                "(30-60 while the induction bolus clears) and <b>MAP ≥ 65 mmHg</b>. "
+                "Keep propofol and remifentanil running, targeting <b>BIS 40-60</b> once steady "
+                "(20-60 while the induction bolus clears) and <b>MAP ≥ 65 mmHg</b>. "
                 "Reduce fresh gas to <b>2 L/min</b> in Machine (for example, O₂ 1 L/min and air 1 L/min "
                 "to limit absorption atelectasis)."
             ),

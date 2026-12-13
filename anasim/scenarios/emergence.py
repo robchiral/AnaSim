@@ -16,6 +16,7 @@ from anasim.core.monitors import display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
     effective_mask_seal,
+    loss_of_response,
     sync_pk_state,
 )
 from anasim.core.state import AirwayType
@@ -37,7 +38,6 @@ from .base import (
     preroll_scenario,
     require_all,
     require_infusions_stopped,
-    require_maintenance_depth,
     require_map_at_least,
     require_oxygen_flow,
     stability_outcome,
@@ -95,10 +95,22 @@ def _assess_instruction_for(is_balanced: bool):
                 "and give longer-acting analgesia because remifentanil wears off quickly."
             )
         return (
-            f"Confirm <b>BIS 40-60</b>, <b>MAP ≥ 65 mmHg</b>, and <b>EtCO₂ {low}-{high} mmHg</b>; "
+            f"Confirm adequate closure depth (<b>BIS 40-65</b> or unresponsive on <b>Exam & labs → Neuro</b>), "
+            f"<b>MAP ≥ 65 mmHg</b>, and <b>EtCO₂ {low}-{high} mmHg</b>; "
             f"adjust vasopressors and ventilation as needed.<br><br><i>{analgesia_note}</i>"
         )
     return instruction
+
+
+def _require_pre_emergence_depth(engine) -> tuple[bool, str]:
+    """Allow closure-lightened surgical depth (BIS 40-65 or clinical unresponsiveness)."""
+    bis = monitor_value(engine, "bis")
+    if math.isfinite(bis) and 40.0 <= bis <= 65.0:
+        return True, ""
+    if loss_of_response(engine) >= 0.85 and (not math.isfinite(bis) or bis >= 35.0):
+        return True, ""
+    shown_bis = format_unmet_int(bis, low=40.0, high=65.0)
+    return False, f"BIS: {shown_bis}/40-65"
 
 
 def _require_normocapnia(engine) -> tuple[bool, str]:
@@ -129,12 +141,13 @@ def _require_agents_stopped_balanced() -> Requirement:
 
 
 def _require_awakening(engine) -> tuple[bool, str]:
-    """Check that the patient is emerging: BIS above 70 and breathing spontaneously."""
+    """Check that the patient is emerging (arousing or BIS > 70) and breathing spontaneously."""
     bis = monitor_value(engine, "bis")
     rr = engine.resp.state.rr
+    emerging = (math.isfinite(bis) and bis > 70.0) or (math.isfinite(engine.state.loc) and engine.state.loc < 0.85)
     msgs = []
-    if not (math.isfinite(bis) and bis > 70):
-        msgs.append(f"BIS: {format_unmet_int(bis, low=70)}/70+")
+    if not emerging:
+        msgs.append(f"Awaiting emergence (BIS: {format_unmet_int(bis, low=70)}/70+ or check Neuro exam)")
     if not (math.isfinite(rr) and rr > 6 and not engine.resp.state.apnea):
         msgs.append(f"Spontaneous RR: {format_unmet_int(rr, low=6)}/6+")
     return not msgs, join_messages(msgs)
@@ -188,7 +201,7 @@ def _require_confirmed_block_recovery(engine) -> tuple[bool, str]:
 
 
 def _require_extubation_readiness(engine) -> tuple[bool, str]:
-    """Check wakefulness, measured breathing, oxygenation, and block recovery."""
+    """Check clinical wakefulness past Stage II, measured breathing, oxygenation, and block recovery."""
     resp = engine.resp.state
     rr = engine.state.rr
     breathing = math.isfinite(rr) and math.isfinite(resp.rr) and rr > 8 and resp.rr > 8 and not resp.apnea
@@ -197,14 +210,14 @@ def _require_extubation_readiness(engine) -> tuple[bool, str]:
     block_recovered, block_message = _require_confirmed_block_recovery(engine)
     spo2 = monitor_value(engine, "spo2")
     oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
-    bis = monitor_value(engine, "bis")
-    awake = math.isfinite(bis) and bis > 80 and engine.state.loc < 0.20
+    loc = engine.state.loc
+    awake = math.isfinite(loc) and loc < 0.20
     msgs = []
     if not awake:
         msgs.append(
-            f"BIS: {format_unmet_int(bis, low=80)}/80+"
-            if (not math.isfinite(bis) or bis <= 80)
-            else "Continue anesthetic washout (Stage II risk)"
+            "Patient still unconscious (check Neuro exam)"
+            if (not math.isfinite(loc) or loc >= 0.85)
+            else "Continue anesthetic washout (Stage II risk; check Neuro exam)"
         )
     if not breathing:
         shown_rr = min(rr, resp.rr) if (math.isfinite(rr) and math.isfinite(resp.rr)) else math.nan
@@ -214,6 +227,36 @@ def _require_extubation_readiness(engine) -> tuple[bool, str]:
         msgs.append(f"Exhaled VT: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
     if not block_recovered:
         msgs.append(block_message)
+    if not oxygenated:
+        msgs.append(
+            f"SpO₂: {format_unmet_int(spo2, low=94.0)}%/94%+"
+            if engine.state.spo2_signal_valid
+            else "Awaiting valid SpO₂"
+        )
+    if assisted_positive_pressure(engine) or engine.bag_mask_active:
+        msgs.append("Stop assisted ventilation")
+    return not msgs, join_messages(msgs)
+
+
+def _require_recovery_breathing(engine) -> tuple[bool, str]:
+    """Check post-extubation wakefulness, unassisted spontaneous ventilation, and oxygenation."""
+    resp = engine.resp.state
+    rr = engine.state.rr
+    breathing = math.isfinite(rr) and math.isfinite(resp.rr) and rr > 8 and resp.rr > 8 and not resp.apnea
+    minimum_vt = 5.0 * engine.patient.predicted_body_weight()
+    volume_ok = math.isfinite(engine.state.vt) and engine.state.vt > minimum_vt
+    spo2 = monitor_value(engine, "spo2")
+    oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
+    awake = math.isfinite(engine.state.loc) and engine.state.loc < 0.20
+    msgs = []
+    if not awake:
+        msgs.append("Continue monitoring wakefulness (check Neuro exam)")
+    if not breathing:
+        shown_rr = min(rr, resp.rr) if (math.isfinite(rr) and math.isfinite(resp.rr)) else math.nan
+        msgs.append(f"Spontaneous RR: {format_unmet_int(shown_rr, low=8)}/8+")
+    if not volume_ok:
+        shown_min_vt = int(display_int(minimum_vt))
+        msgs.append(f"Exhaled VT: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
     if not oxygenated:
         msgs.append(
             f"SpO₂: {format_unmet_int(spo2, low=94.0)}%/94%+"
@@ -236,13 +279,11 @@ def _require_tube_removed(engine) -> tuple[bool, str]:
 
 
 def _extubated_and_breathing(engine) -> bool:
-    bis = monitor_value(engine, "bis")
     return (
         engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE)
         and not engine.resp.state.apnea
         and not (assisted_positive_pressure(engine) or engine.bag_mask_active)
-        and math.isfinite(bis)
-        and bis > 80
+        and math.isfinite(engine.state.loc)
         and engine.state.loc < 0.20
     )
 
@@ -300,7 +341,7 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
             title="Assess hemodynamic stability",
             instruction=_assess_instruction_for(is_balanced),
             check_requirements=require_all(
-                require_maintenance_depth, require_map_at_least(), _require_normocapnia,
+                _require_pre_emergence_depth, require_map_at_least(), _require_normocapnia,
             ),
         ),
         ScenarioStep(
@@ -328,7 +369,8 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
             id="AWAIT_EMERGENCE",
             title="Await emergence",
             instruction=(
-                "Wait for <b>BIS > 70</b> and <b>spontaneous RR > 6/min</b>. "
+                "Wait for lightening anesthesia (<b>BIS > 70</b> or arousal on "
+                "<b>Exam & labs → Neuro</b>) and <b>spontaneous RR > 6/min</b>. "
                 "You can bridge through <b>PSV</b> or lower the ventilator rate to let CO₂ rise gently "
                 "and trigger spontaneous breathing.<br><br>"
                 "<i>Ventilator-delivered mandatory breaths do not count as spontaneous breathing.</i>"
@@ -340,10 +382,11 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
             title="Assess readiness for extubation",
             instruction=(
                 "Stop the ventilator (or switch to <b>CPAP</b>) while keeping the tracheal tube in place, "
-                "and be ready to assist breathing. Confirm <b>BIS > 80</b>, spontaneous <b>RR > 8/min</b>, exhaled "
-                "<b>VT > 5 mL/kg predicted body weight</b>, <b>TOF ratio ≥ 90%</b>, and <b>SpO₂ ≥ 94%</b>.<br><br>"
-                "<i>At the bedside, also confirm command following, airway reflexes, and the extubation plan; "
-                "BIS alone does not establish readiness.</i>"
+                "and be ready to assist breathing. Confirm the patient <b>opens eyes and follows commands</b> "
+                "on <b>Exam & labs → Neuro</b> (past Stage II), with spontaneous <b>RR > 8/min</b>, "
+                "exhaled <b>VT > 5 mL/kg predicted body weight</b>, <b>TOF ratio ≥ 90%</b>, and <b>SpO₂ ≥ 94%</b>.<br><br>"
+                "<i>Do not rely on a fixed BIS cutoff: awake patients often extubate with BIS in the 70s, "
+                "while older adults or patients given opioids can still be in Stage II with BIS > 80.</i>"
             ),
             check_requirements=require_all(
                 lambda engine: (
@@ -360,7 +403,7 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
             instruction=(
                 "With readiness confirmed, suction the oropharynx, deflate the cuff at peak inspiration, "
                 "and select <b>Facemask</b> to extubate and give oxygen. Reassess breathing and airway "
-                "patency immediately."
+                "patency immediately (check <b>Chest</b> in Exam & labs if obstruction or stridor develops)."
             ),
             check_requirements=require_all(_require_extubation_readiness, _require_tube_removed),
             target_tab="Machine",
@@ -370,12 +413,12 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
             title="Begin recovery care",
             instruction=(
                 "Keep <b>Facemask</b> selected with <b>O₂ 5 L/min</b> (air and N₂O 0 L/min) for supplemental oxygen. "
-                "Confirm spontaneous breathing, <b>SpO₂ ≥ 94%</b>, and <b>MAP ≥ 65 mmHg</b>.<br><br>"
+                "Confirm wakefulness, spontaneous breathing, <b>SpO₂ ≥ 94%</b>, and <b>MAP ≥ 65 mmHg</b>.<br><br>"
                 "<i>Transition to transport oxygen and include the procedure, anesthetics, analgesia, airway, "
                 "blood loss, and active concerns in PACU handoff.</i>"
             ),
             check_requirements=require_all(
-                _require_extubation_readiness,
+                _require_recovery_breathing,
                 require_map_at_least(),
                 require_oxygen_flow(5.0),
                 lambda engine: (

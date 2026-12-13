@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from anasim.core.drug_registry import get_drug_spec
     from anasim.core.engine import SimulationEngine
     from anasim.core.enums import RhythmType
+    from anasim.core.exam import ExamFinding
     from anasim.core.monitors import display_int, display_tenths, refresh_instant_alarms
     from anasim.core.projection import (
         assisted_positive_pressure,
@@ -101,6 +102,7 @@ def preload_runtime() -> None:
     from anasim.core import drug_registry as _drug_registry
     from anasim.core import engine as _engine
     from anasim.core import enums as _enums
+    from anasim.core import exam as _exam
     from anasim.core import monitors as _monitors
     from anasim.core import projection as _projection
     from anasim.core import state as _state
@@ -144,6 +146,7 @@ def preload_runtime() -> None:
         "get_drug_spec": _drug_registry.get_drug_spec,
         "SimulationEngine": _engine.SimulationEngine,
         "RhythmType": _enums.RhythmType,
+        "ExamFinding": _exam.ExamFinding,
         "display_int": _monitors.display_int,
         "display_tenths": _monitors.display_tenths,
         "refresh_instant_alarms": _monitors.refresh_instant_alarms,
@@ -428,6 +431,16 @@ def _glucose(result: GlucoseResult) -> dict:
     }
 
 
+def _exam_finding(finding: ExamFinding) -> dict:
+    return {
+        "time": _num(finding.time, 1),
+        "domain": finding.domain,
+        "title": finding.title,
+        "summary": finding.summary,
+        "status": finding.status,
+    }
+
+
 _DRUG_RATE_LIMITS: dict[str, float] = {
     "propofol": 500.0,
     "remi": 5.0,
@@ -687,6 +700,7 @@ class WebSession:
             "coag_panels": [_coag_panel(result) for result in engine.coag_panels],
             "rotems": [_rotem(result) for result in engine.rotems],
             "glucoses": [_glucose(result) for result in engine.glucoses],
+            "exam_findings": [_exam_finding(finding) for finding in engine.exam_findings],
             "trends": list(self._trend_history),
             "timeline": list(self._timeline),
             "nmb_history": engine.nmb.trend_history(),
@@ -2845,6 +2859,9 @@ class WebSession:
 
     def _cmd_glucose(self):
         return {"glucose": _glucose(self.engine.measure_glucose())}
+
+    def _cmd_patient_exam(self, domain: str):
+        return {"exam": _exam_finding(self.engine.perform_exam(domain))}
 
     def _cmd_nmb_mode(self, mode: str):
         self.engine.nmb.set_mode(mode, self.engine.state.time)

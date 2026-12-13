@@ -198,7 +198,7 @@
             <input type="checkbox" name="extracorporeal_enabled"> Extracorporeal and epicardial pacing</label>
           <label class="choice" title="Show spinal and epidural anesthesia controls (enabled automatically for obstetric and neuraxial cases).">
             <input type="checkbox" name="neuraxial_enabled"> Neuraxial anesthesia</label>
-          <label class="choice" title="Show ACT, coagulation panel, and ROTEM viscoelastic testing in the Labs tab (enabled automatically during bleeding, heparin, or cardiac cases).">
+          <label class="choice" title="Show ACT, coagulation panel, and ROTEM viscoelastic testing in the Exam &amp; labs tab (enabled automatically during bleeding, heparin, or cardiac cases).">
             <input type="checkbox" name="coag_labs_enabled"> Coagulation and ROTEM labs</label>
         </fieldset>
       </div>
@@ -611,7 +611,7 @@
         <button type="button" role="tab" id="tab-machine" aria-controls="panel-machine" data-tab="Machine" aria-selected="true">Machine</button>
         <button type="button" role="tab" id="tab-medications" aria-controls="panel-medications" data-tab="Medications" aria-selected="false" tabindex="-1">Drugs</button>
         <button type="button" role="tab" id="tab-circulation" aria-controls="panel-circulation" data-tab="Circulation" aria-selected="false" tabindex="-1">Circulation</button>
-        <button type="button" role="tab" id="tab-labs" aria-controls="panel-labs" data-tab="Labs" aria-selected="false" tabindex="-1">Labs</button>
+        <button type="button" role="tab" id="tab-labs" aria-controls="panel-labs" data-tab="Labs" aria-selected="false" tabindex="-1">Exam &amp; labs</button>
         <button type="button" role="tab" id="tab-events" aria-controls="panel-events" data-tab="Events" aria-selected="false" tabindex="-1">Events</button>
       </nav>
 
@@ -1136,6 +1136,18 @@
       </div>
 
       <div class="tab-panel" id="panel-labs" data-panel="Labs" role="tabpanel" aria-labelledby="tab-labs" hidden>
+        <fieldset class="group">
+          <legend>Bedside exam</legend>
+          <div class="labs-order-grid">
+            <button type="button" class="btn outlined" id="c-exam-neuro" data-exam="neuro">Neuro</button>
+            <button type="button" class="btn outlined" id="c-exam-chest" data-exam="chest">Chest</button>
+            <button type="button" class="btn outlined" id="c-exam-circulation" data-exam="circulation">Pulse &amp; skin</button>
+            <button type="button" class="btn outlined" id="c-exam-cardiac" data-exam="cardiac">Heart &amp; echo</button>
+            <button type="button" class="btn outlined span-full" id="c-exam-neuraxial" data-exam="neuraxial" hidden>Neuraxial</button>
+          </div>
+          <ol id="exam-results" class="exam-log" role="log" aria-live="polite" hidden></ol>
+        </fieldset>
+
         <fieldset class="group labs-order-group">
           <legend>Order labs</legend>
           <div class="labs-order-grid">

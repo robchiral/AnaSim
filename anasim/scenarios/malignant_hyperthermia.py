@@ -100,7 +100,7 @@ def _stabilize_instruction(engine) -> str:
     return (
         f"Wean ventilation toward <b>EtCO₂ {low}-{high} mmHg</b> and turn off the <b>forced-air warmer</b>. "
         "Use <b>surface cooling</b> if temperature exceeds <b>38.5-39 °C</b>, and stop cooling below <b>38.0 °C</b>.<br><br>"
-        "<i>Draw an ABG in Labs and follow K⁺, CK, coagulation, and urine output (≥ 1-2 mL/kg/hr). "
+        "<i>Draw an ABG in Exam & labs and follow K⁺, CK, coagulation, and urine output (≥ 1-2 mL/kg/hr). "
         "Treat hyperkalemia with calcium and insulin/glucose; avoid calcium channel blockers with dantrolene, "
         "and arrange ≥ 24 h ICU monitoring.</i>"
     )
@@ -182,21 +182,22 @@ def create_malignant_hyperthermia() -> Scenario:
                 instruction=(
                     "Call for help, the MH cart, and the <b>MHAUS Hotline (1-800-644-9737)</b>, and pause surgery.<br><br>"
                     "Turn off <b>sevoflurane</b> (avoid succinylcholine), set <b>100% O₂</b> (10 L/min, air and N₂O 0), "
-                    "increase ventilation to <b>2-3 times baseline</b>, and start <b>propofol</b> in Drugs.<br><br>"
-                    "<i>Add charcoal filters if available; do not delay care to swap the machine.</i>"
+                    "and increase ventilation to <b>2-3 times baseline</b>.<br><br>"
+                    "<i>Do not delay dantrolene while setting up TIVA or swapping the machine; add charcoal filters if available.</i>"
                 ),
                 check_requirements=require_all(
                     _require_vaporizer_off, oxygen,
-                    require_tracheal_ventilation, ventilation, propofol,
+                    require_tracheal_ventilation, ventilation,
                 ),
                 target_tab="Machine",
             ),
             ScenarioStep(
                 id="DANTROLENE",
-                title="Give dantrolene",
+                title="Give dantrolene and transition anesthesia",
                 instruction=(
                     "Give <b>dantrolene 2.5 mg/kg IV</b> rapidly (175 mg for 70 kg), repeating <b>1-2.5 mg/kg "
-                    "every 5-10 min</b> until EtCO₂, HR, and rigidity improve.<br><br>"
+                    "every 5-10 min</b> until EtCO₂, HR, and rigidity improve. Start non-triggering anesthesia "
+                    "(<b>propofol</b>, midazolam, or ketamine) in Drugs as hemodynamics allow.<br><br>"
                     "<i>Ryanodex mixes 250 mg in 5 mL; conventional 20 mg vials need 60 mL sterile water each "
                     "and extra hands to mix. Reconsider the diagnosis if > 10 mg/kg is ineffective.</i>"
                 ),

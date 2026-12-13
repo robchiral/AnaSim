@@ -224,7 +224,10 @@ def _start_compressions_instruction(engine) -> str:
             "target diastolic pressure ≥ 25 mmHg and EtCO₂ ≥ 10 mmHg.</i>"
         )
     else:
-        recognition = "VF with loss of the pleth waveform and an abrupt EtCO₂ drop is cardiac arrest."
+        recognition = (
+            "VF with loss of the pleth waveform, an abrupt EtCO₂ drop, and absent central pulse "
+            "(<b>Exam & labs → Pulse & skin</b>) is cardiac arrest."
+        )
         feedback = (
             "<i>Judge CPR quality with capnography: EtCO₂ below 10 mmHg suggests poor flow.</i>"
         )
@@ -240,7 +243,7 @@ def _continue_cycles_instruction(engine) -> str:
     rosc_cue = (
         "An organized rhythm with arterial pulsations and a sudden EtCO₂ jump indicates ROSC."
         if engine.config.arterial_line_enabled
-        else "An organized rhythm with a returning pulse and a sudden EtCO₂ jump indicates ROSC."
+        else "An organized rhythm with a returning pulse (<b>Exam & labs → Pulse & skin</b>) and a sudden EtCO₂ jump indicates ROSC."
     )
     return (
         "Run full <b>2-minute CPR cycles</b> between shocks rather than stacking shocks. "

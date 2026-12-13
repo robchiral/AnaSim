@@ -1440,3 +1440,50 @@ test("pacemaker step updates by route, neuraxial rejects blank inputs, CasePanel
   assert.equal($("c-hem-rate").options.some((o) => o.dataset.observed === "true"), false);
   assert.equal($("c-hem-rate").value, "500");
 });
+
+test("bedside exam in Exam & labs submits domains, renders findings newest-first, and gates neuraxial exam", async (t) => {
+  const { controls, $, sent } = setupControls(t, {
+    info: { modules: { neuraxial: false } },
+    send: async (name, args) => {
+      if (name === "patient_exam") {
+        return {
+          exam: {
+            time: args.domain === "neuro" ? 42.0 : 95.0,
+            domain: args.domain,
+            title: args.domain === "neuro" ? "Neuro" : "Chest",
+            summary: args.domain === "neuro"
+              ? "Awake, alert; follows commands; airway reflexes intact"
+              : "Absent right breath sounds; asymmetric rise, right hyperresonance",
+            status: args.domain === "chest" ? "critical" : "normal",
+          },
+        };
+      }
+      return {};
+    },
+  });
+  const decode = (s) => s.replaceAll("&amp;", "&");
+  assert.equal(decode($("c-exam-neuro").textContent), "Neuro");
+  assert.equal(decode($("c-exam-chest").textContent), "Chest");
+  assert.equal(decode($("c-exam-circulation").textContent), "Pulse & skin");
+  assert.equal(decode($("c-exam-cardiac").textContent), "Heart & echo");
+  assert.equal(decode($("c-exam-neuraxial").textContent), "Neuraxial");
+  assert.equal($("c-exam-neuraxial").hidden, true);
+  assert.equal($("exam-results").hidden, true);
+
+  await $("c-exam-neuro").onclick();
+  assert.deepEqual(sent[0], ["patient_exam", { domain: "neuro" }]);
+  assert.equal($("exam-results").hidden, false);
+  assert.equal($("exam-results").children.length, 1);
+
+  await $("c-exam-chest").onclick();
+  assert.deepEqual(sent[1], ["patient_exam", { domain: "chest" }]);
+  assert.equal($("exam-results").children.length, 2);
+  // Newest finding renders first with critical status marker.
+  const firstRow = $("exam-results").children[0];
+  assert.equal(firstRow.dataset.status, "critical");
+  assert.equal(firstRow.querySelector(".exam-log-domain").textContent, "Chest:");
+  assert.match(firstRow.querySelector(".exam-log-text").textContent, /Absent right breath sounds/);
+
+  controls.enableAutoModule("neuraxial");
+  assert.equal($("c-exam-neuraxial").hidden, false);
+});

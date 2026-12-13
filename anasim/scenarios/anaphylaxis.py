@@ -38,7 +38,8 @@ def _epinephrine_instruction(engine) -> str:
             "and consider midazolam for amnesia."
         )
     return (
-        "Sudden hypotension with rising airway pressure suggests anaphylaxis. "
+        "Sudden hypotension with rising airway pressure suggests anaphylaxis (check <b>Chest</b> "
+        "and <b>Pulse & skin</b> in Exam & labs for wheezing and urticaria). "
         "Call for help, pause surgery, and select <b>Stop suspected trigger</b>.<br><br>"
         "Give <b>epinephrine 50-100 mcg IV</b> for severe shock/bronchospasm (10-50 mcg if milder), "
         "repeat or start an infusion as needed, and set <b>100% O₂</b> (O₂ 10 L/min, air and N₂O 0 L/min).<br><br>"

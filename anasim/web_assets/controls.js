@@ -389,6 +389,7 @@ export class Controls {
     this.rotemTraceViews = null;
     this.glucoses = [...(info.glucoses ?? [])];
     this.shownGlucoses = null;
+    this.examFindings = [...(info.exam_findings ?? [])];
     this._paceModeIsEpicardial = null;
     this._paceAllowEpicardial = null;
     this.time = 0;
@@ -439,6 +440,7 @@ export class Controls {
     this.bindAirwayTools();
     this.bindNeuraxial();
     this.bindCrisisProcedures();
+    this.bindExam();
     this.bindLabs();
     this.bindEvents(info);
     this.bindModules();
@@ -519,6 +521,7 @@ export class Controls {
     setHidden(this.el("c-coag-panel"), !coagOn);
     setHidden(this.el("c-rotem"), !coagOn);
     setHidden(this.el("c-act"), !(coagOn || ecmoOn));
+    setHidden(this.el("c-exam-neuraxial"), !neuraxialOn);
     if (this.el("neuraxial-module") && !this.el("drug-search")?.value?.trim()) {
       setHidden(this.el("neuraxial-module"), !neuraxialOn);
     }
@@ -2106,6 +2109,50 @@ export class Controls {
   }
 
   // --- Labs ---------------------------------------------------------
+
+  bindExam() {
+    for (const button of document.querySelectorAll("#panel-labs [data-exam]")) {
+      button.onclick = async () => {
+        const domain = button.dataset.exam;
+        const result = await this.performAction(button, "patient_exam", { domain });
+        if (this.destroyed || !result?.exam) return;
+        this.examFindings.push(result.exam);
+        this.examFindings = this.examFindings.slice(-24);
+        this.showExamFindings();
+      };
+    }
+    this.showExamFindings();
+  }
+
+  showExamFindings() {
+    const container = this.el("exam-results");
+    if (!container) return;
+    const items = this.examFindings ?? [];
+    setHidden(container, items.length === 0);
+    if (items.length === 0) {
+      container.replaceChildren();
+      return;
+    }
+    const newest = [...items].reverse();
+    container.replaceChildren(...newest.map((finding) => {
+      const li = document.createElement("li");
+      if (finding.status && finding.status !== "normal") {
+        li.dataset.status = finding.status;
+      }
+      const time = document.createElement("time");
+      time.textContent = minutesSeconds(finding.time);
+      const body = document.createElement("span");
+      const domain = document.createElement("span");
+      domain.className = "exam-log-domain";
+      domain.textContent = `${finding.title}:`;
+      const text = document.createElement("span");
+      text.className = "exam-log-text";
+      text.textContent = finding.summary;
+      body.append(domain, " ", text);
+      li.append(time, body);
+      return li;
+    }));
+  }
 
   bindLabs() {
     this.rotemTraceViews = null;

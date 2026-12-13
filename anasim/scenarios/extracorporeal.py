@@ -64,12 +64,20 @@ def _ecmo_perfused_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
+def _vv_lung_rest_max_vt_ml(engine) -> float:
+    """Ultra-protective lung-rest tidal volume ceiling (~4.5 mL/kg PBW, rounded up to 10 mL)."""
+    pbw = engine.patient.predicted_body_weight()
+    return float(max(200, math.ceil(4.5 * pbw / 10.0) * 10))
+
+
 def _prepare_vv_ecmo_ards(engine) -> None:
     """Severe ARDS hypoxemia and permissive hypercapnia despite FiO₂ 1.0 and PEEP 14 cmH₂O."""
     engine.config.arterial_line_enabled = True
     engine.set_fgf(6.0, 0.0, 0.0)
     engine.set_vent_power(True)
-    engine.set_vent_settings(mode="VCV", rr=14.0, vt=0.35, peep=14.0, ie="1:2")
+    pbw = engine.patient.predicted_body_weight()
+    init_vt_l = round(max(0.26, min(0.50, 0.0055 * pbw)), 2)
+    engine.set_vent_settings(mode="VCV", rr=14.0, vt=init_vt_l, peep=14.0, ie="1:2")
     engine.set_ards_shunt(0.62)
     preroll_scenario(engine, 120.0, dt=2.0, settle_s=15.0, sample_interval_s=5.0)
 
@@ -104,11 +112,12 @@ def _require_lung_rest(engine) -> tuple[bool, str]:
         msgs.append("Set a positive ventilator respiratory rate (4-12/min)")
     elif settings.rr > 12.0:
         msgs.append(f"Ventilator RR: {settings.rr:g}/≤12/min (lung rest)")
+    max_vt_ml = _vv_lung_rest_max_vt_ml(engine)
     if settings.mode in ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG"):
         if settings.tv <= 0.0:
-            msgs.append("Set a positive tidal volume (≤320 mL)")
-        elif settings.tv > 320.0:
-            msgs.append(f"Ventilator VT: {settings.tv:.0f}/≤320 mL (lung rest)")
+            msgs.append(f"Set a positive tidal volume (≤{max_vt_ml:.0f} mL)")
+        elif settings.tv > max_vt_ml:
+            msgs.append(f"Ventilator VT: {settings.tv:.0f}/≤{max_vt_ml:.0f} mL (lung rest)")
     if settings.mode in ("PCV", "SIMV-PC") or (settings.mode == "PSV" and settings.rr > 0.0):
         if settings.p_insp <= 0.0:
             msgs.append("Set a positive inspiratory pressure (≤15 cmH₂O)")
@@ -127,9 +136,9 @@ def _require_vv_abg_confirmed(engine) -> tuple[bool, str]:
     since = starts[-1].time if starts else 0.0
     latest = _latest_blood_gas(engine, since=since, sites=("arterial", "right_radial", "femoral"))
     if latest is None:
-        return False, "Draw an ABG in the Labs tab to verify PaCO₂"
+        return False, "Draw an ABG in Exam & labs to verify PaCO₂"
     if latest.ready_at > engine.state.time + 1e-6:
-        return False, "Wait for the ABG result in Labs"
+        return False, "Wait for the ABG result in Exam & labs"
     if latest.pa_co2 > 50.0:
         return False, f"Latest ABG PaCO₂: {latest.pa_co2:.0f}/≤50 mmHg; increase sweep gas and recheck ABG"
     return True, ""
@@ -159,7 +168,7 @@ def create_vv_ecmo_ards() -> Scenario:
                 id="INITIATE_VV_ECMO",
                 title="Initiate VV ECMO",
                 instruction=(
-                    "Open <b>Extracorporeal support</b> in the <b>Circulation</b> tab and start <b>VV ECMO</b>. "
+                    "In <b>Circulation → Extracorporeal support</b>, start <b>VV ECMO</b>. "
                     "Target a circuit blood flow of at least <b>3.0 L/min</b> and sweep gas of at least <b>2.0 L/min</b> "
                     "at 100% sweep FiO₂.<br><br>"
                     "<i>Consider systemic heparinization at <b>50-100 U/kg</b> in Drugs "
@@ -171,11 +180,12 @@ def create_vv_ecmo_ards() -> Scenario:
             ScenarioStep(
                 id="STABILIZE_VV_ECMO",
                 title="Transition to lung-rest ventilation and stabilize",
-                instruction=(
+                instruction=lambda engine: (
                     "Titrate <b>blood flow</b> (watch inline <b>Pre-O₂ SvO₂</b> for recirculation) and <b>sweep gas</b> "
                     "to <b>SpO₂ ≥ 88%</b>, using low-dose <b>norepinephrine</b> if needed for <b>MAP ≥ 65 mmHg</b>.<br><br>"
                     "Switch the ventilator in <b>Machine</b> to <b>lung-rest settings</b>: <b>RR ≤ 12/min</b>, "
-                    "<b>VT ≤ 320 mL</b> (or low driving pressure), PEEP ~10 cmH₂O, and FiO₂ ≤ 50% as tolerated."
+                    f"<b>VT ≤ {_vv_lung_rest_max_vt_ml(engine):.0f} mL</b> (~4–4.5 mL/kg predicted body weight, or low driving pressure), "
+                    "PEEP ~10 cmH₂O, and FiO₂ ≤ 50% as tolerated."
                 ),
                 check_requirements=require_all(
                     _require_vv_active,
@@ -190,7 +200,7 @@ def create_vv_ecmo_ards() -> Scenario:
                 id="CONFIRM_VV_ABG",
                 title="Confirm CO₂ clearance by ABG",
                 instruction=(
-                    "Draw an <b>arterial blood gas</b> in <b>Labs</b> and confirm <b>PaCO₂ ≤ 50 mmHg</b>; "
+                    "Draw an <b>arterial blood gas</b> in <b>Exam & labs</b> and confirm <b>PaCO₂ ≤ 50 mmHg</b>; "
                     "adjust sweep gas gradually and recheck if elevated.<br><br>"
                     "<i>On lung-rest ventilation, EtCO₂ underestimates PaCO₂. Avoid dropping PaCO₂ by more than "
                     "50% rapidly, which increases intracranial hemorrhage risk.</i>"
@@ -255,7 +265,9 @@ def _prepare_va_ecmo_harlequin(engine) -> None:
     """Peripheral femoral VA ECMO with recovering LV and hypoxic lungs on low-FiO₂ ventilation."""
     engine.config.arterial_line_enabled = True
     engine.set_vent_power(True)
-    engine.set_vent_settings(mode="VCV", rr=10.0, vt=0.36, peep=5.0, ie="1:2")
+    pbw = engine.patient.predicted_body_weight()
+    init_vt_l = round(max(0.26, min(0.50, 0.0055 * pbw)), 2)
+    engine.set_vent_settings(mode="VCV", rr=10.0, vt=init_vt_l, peep=5.0, ie="1:2")
     equilibrate_maintenance_fio2(engine, target_fio2=0.24, min_air_l_min=3.5, air_vo2_factor=12.0)
     engine.set_ards_shunt(0.66)
     engine.start_va_ecmo(
@@ -273,14 +285,14 @@ def _require_differential_abg(engine) -> tuple[bool, str]:
     lower = _latest_blood_gas(engine, since=0.0, sites=("femoral",))
     msgs = []
     if upper is None:
-        msgs.append("Draw a right-radial blood gas in the Labs tab")
+        msgs.append("Draw a right-radial blood gas in Exam & labs")
     if lower is None:
-        msgs.append("Draw a femoral blood gas in the Labs tab")
+        msgs.append("Draw a femoral blood gas in Exam & labs")
     if msgs:
         return False, join_messages(msgs)
     assert upper is not None and lower is not None
     if max(upper.ready_at, lower.ready_at) > engine.state.time + 1e-6:
-        return False, "Wait for the right-radial and femoral blood gas results in Labs"
+        return False, "Wait for the right-radial and femoral blood gas results in Exam & labs"
     return True, ""
 
 
@@ -315,9 +327,9 @@ def _require_upper_oxygenation(engine) -> tuple[bool, str]:
             if latest_rad is not None and latest_rad.ready_at <= engine.state.time + 1e-6 and latest_rad.sao2 >= 92.0 and engine.state.upper_sao2 >= 92.0:
                 spo2_ok = True
             elif latest_rad is not None and latest_rad.ready_at > engine.state.time + 1e-6:
-                msgs.append("Wait for the confirmatory right-radial ABG in Labs")
+                msgs.append("Wait for the confirmatory right-radial ABG in Exam & labs")
             else:
-                msgs.append("Confirm upper-body oxygenation with a right-radial ABG in Labs (nonpulsatile SpO₂)")
+                msgs.append("Confirm upper-body oxygenation with a right-radial ABG in Exam & labs (nonpulsatile SpO₂)")
         else:
             msgs.append(spo2_msg)
     return not msgs, join_messages(msgs)
@@ -352,9 +364,9 @@ def create_va_ecmo_harlequin() -> Scenario:
                 title="Confirm differential hypoxia",
                 instruction=(
                     "On peripheral femoral VA ECMO, poorly oxygenated blood ejected by the native LV perfuses "
-                    "the coronaries, brain, and right arm whenever the lungs fail. Open the <b>Labs</b> tab, "
-                    "draw paired <b>Right radial</b> and <b>Femoral</b> blood gases, and wait for the results "
-                    "to confirm the north-south oxygenation gradient."
+                    "the coronaries, brain, and right arm whenever the lungs fail. Open <b>Exam & labs</b> to "
+                    "check <b>Pulse & skin</b> for differential cyanosis and draw paired <b>Right radial</b> "
+                    "and <b>Femoral</b> blood gases to confirm the north-south oxygenation gradient."
                 ),
                 check_requirements=_require_differential_abg,
                 target_tab="Labs",
@@ -362,13 +374,14 @@ def create_va_ecmo_harlequin() -> Scenario:
             ScenarioStep(
                 id="CORRECT_HARLEQUIN",
                 title="Restore upper-body oxygenation",
-                instruction=(
+                instruction=lambda engine: (
                     "In <b>Machine</b>, set <b>100% O₂</b>, raise <b>PEEP</b> to 10-14 cmH₂O, and increase tidal volume "
-                    "to ~450 mL. In <b>Circulation</b>, raise <b>VA ECMO blood flow</b> cautiously (toward <b>5.0 L/min</b>) "
+                    f"to ~{round(7.0 * engine.patient.predicted_body_weight() / 10.0) * 10:.0f} mL (6-8 mL/kg predicted body weight). "
+                    "In <b>Circulation</b>, raise <b>VA ECMO blood flow</b> cautiously (toward <b>5.0 L/min</b>) "
                     "until right-hand <b>SpO₂ ≥ 92%</b>.<br><br>"
-                    "<i>Higher femoral VA flow raises LV afterload and can close the aortic valve (if the pleth flattens, "
-                    "confirm with a <b>Right radial</b> ABG). Refractory cases require V-AV ECMO, axillary/central "
-                    "cannulation, or conversion to VV ECMO.</i>"
+                    "<i>Higher femoral VA flow raises LV afterload and can close the aortic valve (check "
+                    "<b>Heart & echo</b> in Exam & labs; if the pleth flattens, confirm with a <b>Right radial</b> ABG). "
+                    "Refractory cases require V-AV ECMO, axillary/central cannulation, or conversion to VV ECMO.</i>"
                 ),
                 check_requirements=require_all(
                     _require_upper_oxygenation,
@@ -549,7 +562,7 @@ def create_cpb_weaning() -> Scenario:
                     "and <b>release the aortic cross-clamp</b> until organized rhythm returns and core temperature "
                     "reaches <b>≥ 36.0 °C</b>.<br><br>"
                     "<i>Avoid exceeding 37 °C arterial outlet temperature. Check ABG (K⁺, Ca²⁺, Hb, pH), confirm "
-                    "pacing/defibrillation readiness, and assess de-airing and ventricles on TEE.</i>"
+                    "pacing/defibrillation readiness, and assess de-airing and ventricles on <b>Heart & echo</b> (Exam & labs).</i>"
                 ),
                 check_requirements=_require_rewarm_unclamp,
                 target_tab="Circulation",
@@ -572,7 +585,7 @@ def create_cpb_weaning() -> Scenario:
                 instruction=(
                     "Turn off <b>bypass alarm mode</b> and click <b>Stop support</b> in <b>Circulation</b>. "
                     "Support <b>MAP ≥ 65 mmHg</b>, <b>SpO₂ ≥ 92%</b>, and <b>EtCO₂ > 25 mmHg</b> with norepinephrine "
-                    "or inotropes (epinephrine, dobutamine, milrinone) guided by TEE.<br><br>"
+                    "or inotropes (epinephrine, dobutamine, milrinone) guided by <b>Heart & echo</b> (Exam & labs).<br><br>"
                     "<i>Confirm cardiotomy pump suckers are off before giving protamine.</i>"
                 ),
                 check_requirements=require_all(
@@ -670,10 +683,10 @@ def _baseline_act_before_protamine(engine) -> bool:
 
 def _require_initial_act(engine) -> tuple[bool, str]:
     if not engine.acts:
-        return False, "Measure baseline ACT in the Labs tab"
+        return False, "Measure baseline ACT in Exam & labs"
     if any(sample.ready_at <= engine.state.time + 1e-6 for sample in engine.acts):
         return True, ""
-    return False, "Wait for the baseline ACT result in Labs"
+    return False, "Wait for the baseline ACT result in Exam & labs"
 
 
 def _reverse_heparin_instruction(engine) -> str:
@@ -721,10 +734,10 @@ def _require_post_protamine_act(engine) -> tuple[bool, str]:
         return False, "Administer protamine in Drugs before checking confirmatory ACT"
     post_acts = [sample for sample in engine.acts if sample.drawn_at >= last_prot_time - 1e-6]
     if not post_acts:
-        return False, "Measure a confirmatory ACT in the Labs tab"
+        return False, "Measure a confirmatory ACT in Exam & labs"
     latest = post_acts[-1]
     if latest.ready_at > engine.state.time + 1e-6:
-        return False, "Wait for the confirmatory ACT result in Labs"
+        return False, "Wait for the confirmatory ACT result in Exam & labs"
     if latest.act_s > 150.0:
         return (
             False,
@@ -740,7 +753,7 @@ def create_protamine_reversal() -> Scenario:
         setup_engine=_prepare_protamine_reversal,
         briefing=(
             "The patient has just separated cleanly from a 60-minute cardiopulmonary bypass run after "
-            "300 U/kg heparin. Measure the baseline ACT in Labs, reverse residual heparin slowly with protamine "
+            "300 U/kg heparin. Measure the baseline ACT in Exam & labs, reverse residual heparin slowly with protamine "
             "while avoiding rapid-bolus hypotension, and verify normalization with a repeat ACT."
         ),
         steps=[
@@ -748,8 +761,8 @@ def create_protamine_reversal() -> Scenario:
                 id="MEASURE_PRE_ACT",
                 title="Measure post-CPB ACT",
                 instruction=(
-                    "Open the <b>Labs</b> tab, click <b>Measure ACT</b>, and wait 60 seconds for the "
-                    "point-of-care result before dosing protamine."
+                    "Open <b>Exam & labs</b>, select <b>ACT</b>, and wait 60 seconds for the "
+                    "result before dosing protamine."
                 ),
                 check_requirements=_require_initial_act,
                 target_tab="Labs",
@@ -770,7 +783,7 @@ def create_protamine_reversal() -> Scenario:
                 title="Confirm ACT normalization",
                 instruction=(
                     "Stop the protamine infusion in <b>Drugs</b>, then draw a confirmatory <b>ACT</b> in "
-                    "<b>Labs</b> (3-5 min after completion in clinical practice) and confirm <b>ACT ≤ 150 s</b> "
+                    "<b>Exam & labs</b> (3-5 min after completion in clinical practice) and confirm <b>ACT ≤ 150 s</b> "
                     "with <b>MAP ≥ 65 mmHg</b>.<br><br>"
                     "<i>If ACT stays high, distinguish residual heparin from transient protamine excess, "
                     "and watch for heparin rebound over the next 1-4 hours.</i>"
@@ -789,7 +802,7 @@ def create_protamine_reversal() -> Scenario:
                 "baseline_act",
                 "Post-CPB ACT measured",
                 _baseline_act_before_protamine,
-                "Measure baseline ACT in Labs before administering protamine.",
+                "Measure baseline ACT in Exam & labs before administering protamine.",
                 milestone=True,
             ),
             CaseOutcome(

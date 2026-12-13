@@ -82,8 +82,7 @@ def _sugammadex_wakeup_met(engine) -> bool:
         and not infusion_running(engine, "remi")
         and (not engine.circuit.vaporizer_on or engine.circuit.vaporizer_setting < 0.1)
     )
-    bis = monitor_value(engine, "bis")
-    awake = math.isfinite(bis) and bis > 80.0 and s.loc < 0.20
+    awake = math.isfinite(s.loc) and s.loc < 0.20
     min_vt_ml = 5.0 * engine.patient.predicted_body_weight()
     breathing = (
         not assisted_positive_pressure(engine)
@@ -240,10 +239,9 @@ def create_failed_laryngoscopy() -> Scenario:
                     "Change technique early (limit attempts to ≤ 3): choose <b>VL + bougie</b>, "
                     "<b>Video laryngoscopy (VL)</b>, or <b>Flexible bronchoscopy</b> in Airway tools "
                     "and select <b>Tracheal tube</b>, or place a rescue <b>SGA</b>.<br><br>"
-                    "<i>If elective and mask ventilation is stable, stopping <b>propofol</b> and reversing "
-                    "rocuronium with <b>sugammadex</b> (dosed by block depth: <b>4 mg/kg</b> for deep block "
-                    "with 1-2 PTC, <b>2 mg/kg</b> once TOF ≥ 2; <b>16 mg/kg</b> is labeled for immediate "
-                    "reversal ~3 min after 1.2 mg/kg rocuronium) to wake the patient is also valid. "
+                    "<i>If elective and mask ventilation is stable, waking the patient is also valid: stop "
+                    "<b>propofol</b> and reverse rocuronium with <b>sugammadex</b> (<b>2 mg/kg</b> at TOF ≥ 2, "
+                    "<b>4 mg/kg</b> at 1-2 PTC, or <b>16 mg/kg</b> immediately after 1.2 mg/kg). "
                     "Repeated attempts cause airway edema and can precipitate CICO.</i>"
                 ),
                 check_requirements=_check_alternate_device,
@@ -384,8 +382,8 @@ def create_esophageal_intubation() -> Scenario:
                 at=15.0,
                 when=lambda e: e.airway_crisis.esophageal_intubation,
                 cue=(
-                    "After several breaths, capnography has decayed toward flatline, returned tidal "
-                    "volume (VTe) is very low, and breath sounds are absent over the chest."
+                    "After several breaths, capnography has decayed toward flatline and returned tidal "
+                    "volume (VTe) is very low."
                 ),
                 apply=lambda _e: None,
             ),
@@ -395,7 +393,8 @@ def create_esophageal_intubation() -> Scenario:
                 id="REMOVE_TUBE",
                 title="Remove the esophageal tube immediately",
                 instruction=(
-                    "Absent sustained exhaled CO₂ with low VTe indicates <b>esophageal intubation</b>. "
+                    "Absent sustained exhaled CO₂ with low VTe indicates <b>esophageal intubation</b> "
+                    "(confirm on <b>Exam & labs → Chest</b>). "
                     "Select <b>Facemask</b> (or <b>SGA</b>) under Machine → Airway to pull the tube immediately.<br><br>"
                     "<i>Always remove the tube when sustained exhaled CO₂ is absent. Do not wait for SpO₂ to fall; "
                     "after preoxygenation, pulse oximetry can stay normal for minutes.</i>"
@@ -428,8 +427,8 @@ def create_esophageal_intubation() -> Scenario:
                 id="CONFIRM_CAPNO",
                 title="Confirm sustained tracheal capnography",
                 instruction=(
-                    "Verify sustained tracheal capnography (<b>EtCO₂ ≥ 22 mmHg</b>), "
-                    "<b>SpO₂ ≥ 94%</b>, and <b>MAP ≥ 60 mmHg</b>."
+                    "Verify sustained tracheal capnography (<b>EtCO₂ ≥ 22 mmHg</b>), bilateral breath sounds "
+                    "(<b>Exam & labs → Chest</b>), <b>SpO₂ ≥ 94%</b>, and <b>MAP ≥ 60 mmHg</b>."
                 ),
                 check_requirements=_check_esoph_confirmed,
                 target_tab="Machine",

@@ -805,6 +805,7 @@ def preroll_scenario(
     engine.coag_panels.clear()
     engine.rotems.clear()
     engine.glucoses.clear()
+    engine.exam_findings.clear()
     engine.magnesium_infused_g = 0.0
     engine.coagulation.cumulative_protamine_mg = 0.0
     if reset_fluid_totals:

@@ -1373,17 +1373,18 @@ kbd {
   border-bottom: 1px solid var(--border);
 }
 .tabs button {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-inline-size: min-content;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: none;
   border: 0;
-  padding: 0 2px;
+  padding: 0 4px;
   color: var(--text-dim);
   font-size: var(--text-base);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .tabs button:hover { color: var(--text); }
@@ -1595,7 +1596,7 @@ label.inline { grid-template-columns: auto minmax(0, 1fr); }
 :is(#panel-machine, #panel-circulation) > :not([hidden]) ~ :not([hidden]):not(fieldset) {
   border-top: 1px solid var(--border-subtle);
 }
-:is(#panel-machine, #panel-circulation) > :not([hidden]) ~ fieldset:not([hidden]) > legend,
+:is(#panel-machine, #panel-circulation, #panel-labs) > :not([hidden]) ~ fieldset:not([hidden]) > legend,
 .resus-stack > fieldset > legend {
   border-top: 1px solid var(--border-subtle);
   padding-top: var(--sp-3);
@@ -1872,7 +1873,37 @@ label.inline { grid-template-columns: auto minmax(0, 1fr); }
 }
 .ecmo-readout.bad { border-color: var(--danger); color: var(--danger-soft); font-weight: 600; }
 
-/* --- Labs: blood gas analyzer table ------------------------------- */
+/* --- Bedside exam & labs ------------------------------------------ */
+
+.exam-log {
+  list-style: none;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  max-height: 200px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.exam-log li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--sp-2);
+  align-items: baseline;
+  padding: var(--sp-1) 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-base);
+  line-height: 1.35;
+}
+.exam-log time {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.exam-log-domain {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.exam-log li[data-status="caution"] .exam-log-text { color: var(--warning); }
+.exam-log li[data-status="critical"] .exam-log-text { color: var(--danger-soft); }
 
 #labs-empty { padding-top: var(--sp-1); }
 #panel-labs > .lab-card {
@@ -1882,6 +1913,7 @@ label.inline { grid-template-columns: auto minmax(0, 1fr); }
 }
 #panel-labs > .lab-card h2 { font-size: var(--text-base); font-weight: 600; }
 .labs-order-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--control-gap); }
+.labs-order-grid .span-full { grid-column: 1 / -1; }
 .abg-results { overflow-x: auto; scrollbar-width: thin; }
 .abg-results table { min-width: 100%; border-collapse: collapse; font-size: var(--text-base); }
 .abg-results caption { caption-side: bottom; padding-top: var(--sp-2); color: var(--text-dim); font-size: var(--text-sm); text-align: left; }

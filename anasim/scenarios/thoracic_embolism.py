@@ -264,8 +264,8 @@ def create_tension_pneumothorax() -> Scenario:
                 at=10.0,
                 when=ptx_apparent,
                 cue=(
-                    "Peak and plateau airway pressures are climbing sharply with a narrow Ppeak-Pplat gap. "
-                    "Right-sided breath sounds are absent and blood pressure is falling."
+                    "Peak and plateau airway pressures are climbing sharply with a narrow Ppeak-Pplat gap, "
+                    "and blood pressure is falling."
                 ),
                 apply=mark_ptx_visible,
             ),
@@ -279,9 +279,9 @@ def create_tension_pneumothorax() -> Scenario:
                 id="STOP_N2O_100_O2",
                 title="Stop N₂O and switch to 100% O₂",
                 instruction=(
-                    "Climbing peak and plateau pressures with hypotension indicate <b>tension pneumothorax</b> "
-                    "(quickly rule out mainstem intubation, kinked ETT, or bronchospasm). Turn <b>N₂O and air "
-                    "to 0 L/min</b> and set <b>O₂ ≥ 6 L/min</b> immediately.<br><br>"
+                    "Climbing peak and plateau pressures with hypotension suggest <b>tension pneumothorax</b> — "
+                    "check <b>Chest</b> and <b>Heart & echo</b> in Exam & labs to rule out mainstem "
+                    "intubation or bronchospasm. Turn <b>N₂O and air to 0 L/min</b> and set <b>O₂ ≥ 6 L/min</b> immediately.<br><br>"
                     "<i>N₂O expands pleural air rapidly. Lower PEEP and inspiratory pressures while preparing decompression.</i>"
                 ),
                 check_requirements=require_oxygen_flow(6.0),
@@ -446,9 +446,9 @@ def create_venous_air_embolism() -> Scenario:
                 id="O2_100_VAE",
                 title="Switch to 100% O₂",
                 instruction=(
-                    "Abrupt EtCO₂ drop, a turbulent precordial Doppler roar, and hypotension in the sitting position "
-                    "indicate <b>venous air embolism (VAE)</b>. Turn <b>air (and any N₂O) to 0 L/min</b> and set "
-                    "<b>O₂ ≥ 8 L/min</b> immediately.<br><br>"
+                    "Abrupt EtCO₂ drop, a turbulent precordial Doppler roar (<b>Exam & labs → Heart & echo</b>), "
+                    "and hypotension in the sitting position indicate <b>venous air embolism (VAE)</b>. "
+                    "Turn <b>air (and any N₂O) to 0 L/min</b> and set <b>O₂ ≥ 8 L/min</b> immediately.<br><br>"
                     "<i>100% O₂ speeds nitrogen washout from intravascular air bubbles; N₂O is avoided because it "
                     "rapidly expands air emboli. A 'mill-wheel' murmur is a late esophageal stethoscope finding.</i>"
                 ),
@@ -656,8 +656,9 @@ def create_pulmonary_embolism() -> Scenario:
                 title="Increase FiO₂ to 100%",
                 instruction=(
                     "Abrupt EtCO₂ drop with normal airway pressure and shock after tourniquet release suggests "
-                    "<b>massive pulmonary embolism</b>. Set <b>100% O₂</b> (O₂ ≥ 6 L/min, air and N₂O 0 L/min).<br><br>"
-                    "<i>Call for help, request intraoperative TEE to confirm RV strain, and avoid high PEEP.</i>"
+                    "<b>massive pulmonary embolism</b>. Check <b>Chest</b> and <b>Heart & echo</b> in "
+                    "Exam & labs, and set <b>100% O₂</b> (O₂ ≥ 6 L/min, air and N₂O 0 L/min).<br><br>"
+                    "<i>Call for help and avoid high PEEP that worsens RV afterload.</i>"
                 ),
                 check_requirements=require_oxygen_flow(6.0),
                 target_tab="Machine",

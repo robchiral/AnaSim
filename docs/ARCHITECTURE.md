@@ -117,7 +117,10 @@ and locks treatment controls and the debrief. Open simulations also stop
 recording and disable treatment controls at irreversible arrest.
 
 [`clinical_actions.py`](../anasim/core/clinical_actions.py) checks intubation
-conditions and clinical safety warnings when learner actions are applied. The
+conditions and clinical safety warnings when learner actions are applied, and
+[`exam.py`](../anasim/core/exam.py) derives timestamped bedside physical exam
+and focused ultrasound findings directly from live engine physiology for the
+Exam & labs tab and case debrief timeline. The
 [model guide](MODELS.md#cases-and-clinical-actions) describes case behavior,
 objective checks, and action rules.
 

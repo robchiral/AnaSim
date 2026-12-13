@@ -125,8 +125,8 @@ def create_high_spinal() -> Scenario:
             f"<b>high / total spinal</b>. Call for help, {pos_note}apply <b>Facemask</b> with <b>100% O₂</b> "
             "(O₂ ≥ 6 L/min, air and N₂O 0 L/min) in Machine, and give a <b>≥ 500 mL IV fluid bolus</b> "
             "in Circulation.<br><br>"
-            "<i>Use <b>Check block level</b> in Drugs to track ascent. Restoring preload counters "
-            "sympathectomy pooling and reflex bradycardia.</i>"
+            "<i>Track ascent with <b>Neuraxial</b> in Exam & labs (or <b>Check block level</b> in Drugs). "
+            "Restoring preload counters sympathectomy pooling and reflex bradycardia.</i>"
         )
 
     def check_o2_fluid(engine) -> tuple[bool, str]:
@@ -199,7 +199,7 @@ def create_high_spinal() -> Scenario:
         briefing=(
             "Awake patient with an indwelling epidural catheter receiving a surgical top-up bolus "
             "(15 mL of 0.5% bupivacaine) after unrecognized intrathecal catheter migration. "
-            "Watch closely for ascending block height (use Check block level), hemodynamic collapse, "
+            "Watch closely for ascending block height (use Neuraxial in Exam & labs), hemodynamic collapse, "
             "and respiratory compromise."
         ),
         setup_engine=prepare,
