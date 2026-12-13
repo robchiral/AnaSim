@@ -73,7 +73,8 @@ def create_hemorrhage_response() -> Scenario:
             title="Recognize hypovolemic shock",
             instruction=(
                 "Treat brisk blood loss early without waiting for severe hypotension. "
-                "Falling MAP, narrowing pulse pressure, and dropping EtCO₂ signal low cardiac output; "
+                "Falling MAP, narrowing pulse pressure, dropping EtCO₂, and poor perfusion "
+                "(<b>Pulse & skin</b> and <b>Heart & echo</b> in Exam & labs) signal low cardiac output; "
                 "anesthesia and beta blockers can blunt tachycardia.<br><br>"
                 "<i>Increase FiO₂ to 100%, lighten anesthetic depth as tolerated, and begin volume replacement "
                 "or hemostasis right away.</i>"
@@ -100,7 +101,7 @@ def create_hemorrhage_response() -> Scenario:
                 "Give <b>1000 mL crystalloid</b> as a bridge or <b>2 units PRBC (600 mL)</b> (or a combination). "
                 "For major bleeding, activate a <b>1:1:1 massive transfusion protocol</b>, consider <b>TXA 1 g IV</b>, "
                 "and give <b>calcium chloride 1 g IV</b> with rapid transfusion.<br><br>"
-                "<i>Draw an ABG in Labs to follow hemoglobin, lactate, base excess, and ionized calcium.</i>"
+                "<i>Draw an ABG in Exam & labs to follow hemoglobin, lactate, base excess, and ionized calcium.</i>"
             ),
             check_requirements=_require_volume_replacement,
             target_tab="Circulation",

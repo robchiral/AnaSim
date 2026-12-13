@@ -154,6 +154,7 @@ from .action_log import (
     ACTION_EMBOLISM_TREAT,
     ACTION_EVENT_START,
     ACTION_EVENT_STOP,
+    ACTION_EXAM,
     ACTION_EXTRACORPOREAL,
     ACTION_FGF,
     ACTION_FLUID,
@@ -183,6 +184,7 @@ from .clinical_actions import (
 )
 from .drug_api import POPULATION_TCI_DRUGS, DrugControllerMixin
 from .drug_registry import DRUG_REGISTRY, get_drug_spec, resolve_bolus_drug
+from .exam import ExamFinding, perform_patient_exam
 from .initialization import initialize_engine_state
 from .state import (
     AirwayStatus,
@@ -590,6 +592,7 @@ class SimulationEngine(DrugControllerMixin):
         self.coag_panels: list[CoagPanelResult] = []
         self.rotems: list[ROTEMResult] = []
         self.glucoses: list[GlucoseResult] = []
+        self.exam_findings: list[ExamFinding] = []
         self.state.nibp_interval_sec = self.nibp.interval
 
     def _refresh_pk_caches(self) -> None:
@@ -4359,6 +4362,17 @@ class SimulationEngine(DrugControllerMixin):
         self.glucoses.append(result)
         self.actions.record(self.state.time, ACTION_GLUCOSE, amount=result.glucose)
         return result
+
+    def perform_exam(self, domain: str) -> ExamFinding:
+        """Perform a bedside physical exam or focused ultrasound assessment."""
+        finding = perform_patient_exam(self, domain)
+        self.exam_findings.append(finding)
+        self.actions.record(
+            self.state.time,
+            ACTION_EXAM,
+            label=f"{finding.domain}:{finding.summary}",
+        )
+        return finding
 
     def start_recording(self, output_dir: str = ".", sample_interval_sec: float = 1.0):
         """Start CSV recording, raising RecordingError on file failures."""

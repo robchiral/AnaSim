@@ -18,6 +18,7 @@ from anasim.core.action_log import (
     ACTION_COOLING,
     ACTION_DRUG_BOLUS,
     ACTION_EMBOLISM_TREAT,
+    ACTION_EXAM,
     ACTION_EXTRACORPOREAL,
     ACTION_FGF,
     ACTION_FLUID,
@@ -376,6 +377,17 @@ def _describe(record: ActionRecord) -> str | None:
         return f"ROTEM drawn (EXTEM A10 {amount:.0f} mm)"
     if action == ACTION_GLUCOSE:
         return f"Point-of-care glucose checked ({amount:.0f} mg/dL)"
+    if action == ACTION_EXAM:
+        domain, _, summary = label.partition(":")
+        domain_labels = {
+            "neuro": "Neuro exam",
+            "chest": "Chest exam",
+            "circulation": "Pulse & skin exam",
+            "cardiac": "Heart & echo exam",
+            "neuraxial": "Neuraxial exam",
+        }
+        prefix = domain_labels.get(domain, "Patient exam")
+        return f"{prefix}: {summary}" if summary else prefix
     if action == ACTION_OXYGEN_SUPPLY:
         supply_labels = {
             "connected": "Oxygen supply connected",

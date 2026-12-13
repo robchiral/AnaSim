@@ -128,7 +128,8 @@ def create_sepsis_response() -> Scenario:
             id="RECOGNIZE_WARM_SHOCK",
             title="Recognize septic shock",
             instruction=(
-                "Falling blood pressure with active infection and vasodilation signals septic shock; "
+                "Falling blood pressure with active infection and vasodilation signals septic shock "
+                "(check <b>Pulse & skin</b> and <b>Heart & echo</b> in Exam & labs); "
                 "treat promptly before severe hypotension develops.<br><br>"
                 "<i>Draw an arterial blood gas to follow lactate and acid-base status, and also "
                 "consider blood loss and anesthetic depth.</i>"

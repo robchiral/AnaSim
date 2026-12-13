@@ -352,6 +352,17 @@ def create_last_crisis() -> Scenario:
                 target_tab="Medications",
             ),
             ScenarioStep(
+                id="AIRWAY_VENT",
+                title="Assist ventilation and prevent acidosis",
+                instruction=(
+                    "Assist ventilation on <b>100% O₂</b> (<b>Bag-mask</b>, <b>SGA</b>, or <b>Tracheal tube</b>) "
+                    "before or alongside lipid rescue.<br><br>"
+                    "<i>Hypoxemia and acidemia worsen bupivacaine cardiotoxicity and impair lipid binding.</i>"
+                ),
+                check_requirements=check_airway,
+                target_tab="Machine",
+            ),
+            ScenarioStep(
                 id="LIPID_RESCUE",
                 title="Administer 20% lipid emulsion",
                 instruction=lipid_instruction,
@@ -359,25 +370,15 @@ def create_last_crisis() -> Scenario:
                 target_tab="Medications",
             ),
             ScenarioStep(
-                id="AIRWAY_VENT",
-                title="Maintain ventilation and prevent acidosis",
-                instruction=(
-                    "Assist ventilation on <b>100% O₂</b> (<b>Bag-mask</b>, <b>SGA</b>, or <b>Tracheal tube</b>) "
-                    "to prevent hypercapnia and respiratory acidosis.<br><br>"
-                    "<i>If severe hypotension persists, use low-dose epinephrine (≤ 1 mcg/kg); sodium bicarbonate "
-                    "(50 mEq IV) can help narrow severe QRS widening.</i>"
-                ),
-                check_requirements=check_airway,
-                target_tab="Machine",
-            ),
-            ScenarioStep(
                 id="STABILIZE_LAST",
                 title="Stabilize circulation and monitor recovery",
                 instruction=(
                     "Continue lipid rescue, oxygenation, and perfusion support until seizures stop, "
                     "conduction block resolves, <b>MAP ≥ 65 mmHg</b>, and <b>SpO₂ ≥ 94%</b>.<br><br>"
-                    "<i>Keep total 20% lipid below 12 mL/kg and monitor for recurrence (≥ 2 h after CNS signs; "
-                    "≥ 4-6 h or ICU care after cardiovascular instability). Alert ECMO/CPB early if refractory.</i>"
+                    "<i>If severe hypotension persists, use low-dose epinephrine (≤ 1 mcg/kg); sodium bicarbonate "
+                    "(50 mEq IV) can help narrow severe QRS widening. Keep total 20% lipid below 12 mL/kg and monitor "
+                    "for recurrence (≥ 2 h after CNS signs; ≥ 4-6 h or ICU care after cardiovascular instability). "
+                    "Alert ECMO/CPB early if refractory.</i>"
                 ),
                 check_requirements=check_stable,
             ),

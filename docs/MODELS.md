@@ -2537,9 +2537,16 @@ persistent crisis signs. Oxygen supply failure equilibrates baseline FiO₂ so
 the circuit low-FiO₂ alarm warns before arterial desaturation.
 
 Guided checks count learner actions from case start, or from crisis onset for
-crisis management, so prompt treatment does not require repeat dosing. Both
-balanced and TIVA induction (manual or TCI) accept transitional BIS depth during
-maintenance handover while induction doses equilibrate. Standard pressure
+crisis management, so prompt treatment does not require repeat dosing. Induction,
+emergence, and failed-laryngoscopy wake-up gate loss of consciousness and
+extubation readiness on clinical responsiveness (`loss_of_response`) rather than
+hard BIS cutoffs, while both balanced and TIVA induction (manual or TCI) accept
+transitional BIS depth during maintenance handover as induction doses
+equilibrate. Bedside physical exam and focused ultrasound assessments in
+[`exam.py`](../anasim/core/exam.py) (consciousness and airway reflexes, chest
+auscultation and rise, central pulse and skin perfusion, heart sounds and
+bedside echo/TEE, and neuraxial block height) are derived directly from engine
+physiology rather than scripted scenario text. Standard pressure
 objectives require spontaneous circulation without compressions and verify both
 displayed and true model MAP, requiring a current cuff reading within 60 seconds
 when no arterial line is placed (a failed cuff reading during true hypotension
