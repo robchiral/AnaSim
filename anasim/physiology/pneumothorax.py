@@ -29,6 +29,9 @@ class PneumothoraxModel:
     """Unilateral tension pneumothorax state, N2O diffusion, and chest decompression."""
 
     def __init__(self, reference_frc_l: float = 2.4) -> None:
+        reference_frc_l = finite_number("reference_frc_l", reference_frc_l)
+        if reference_frc_l <= 0.0:
+            raise ValueError("reference_frc_l must be greater than zero")
         self.reference_hemithorax_l = clamp(2.0 * (reference_frc_l / 2.4), 1.2, 3.0)
         self.active: bool = False
         self.decompressed: bool = False
@@ -99,8 +102,9 @@ class PneumothoraxModel:
         self.active = True
         self.decompressed = False
         self.severity_scale = sev
-        if self.air_volume_l < init_vol:
-            self.air_volume_l = init_vol
+        target_air = min(init_vol, max(0.0, MAX_PLEURAL_VOLUME_L - self.n2o_volume_l))
+        if self.air_volume_l < target_air:
+            self.air_volume_l = target_air
 
     def set_closed_volume(self, air_volume_l: float) -> None:
         """Seed a closed (non-leaking) pneumothorax volume (e.g., to test N2O expansion)."""

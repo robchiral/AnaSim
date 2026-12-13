@@ -79,7 +79,8 @@ def create_hemorrhage_response() -> Scenario:
                 "or hemostasis right away.</i>"
             ),
             check_requirements=require_hypotension_or_treatment(
-                start_map, "hemorrhage", "replace volume and control bleeding", pressors=("nore", "phenyl"),
+                start_map, "hemorrhage", "replace volume and control bleeding",
+                pressors=("nore", "phenyl", "vaso", "epi"),
             ),
         ),
         ScenarioStep(
@@ -114,7 +115,8 @@ def create_hemorrhage_response() -> Scenario:
                 "<i>Avoid excessive pressor-induced hypertension before surgical bleeding is controlled.</i>"
             ),
             check_requirements=require_vasopressor_if_hypotensive(
-                "nore", "phenyl",
+                "nore", "phenyl", "vaso", "epi",
+                bolus_keys=("nore", "phenyl", "epi", "vaso"),
                 fail_message="Start or adjust vasopressor support for persistent hypotension",
                 event_name="hemorrhage",
             ),

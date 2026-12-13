@@ -453,3 +453,28 @@ def test_doufas_2004_propofol_clinical_response_site_scaling():
             peak_ce = pk_ref.state.ce_response
             peak_s = s
     assert 115 <= peak_s <= 150
+
+
+@pytest.mark.invariant
+def test_pd_drug_equivalents_handle_non_finite_inputs():
+    """Hypnotic/opioid equivalents and cardiovascular response fractions stay finite for NaN and +/-inf."""
+    import math
+
+    from anasim.patient.pd.anesthesia import (
+        ClinicalResponseModel,
+        hypnotic_equivalent,
+        opioid_equivalent,
+    )
+
+    crm = ClinicalResponseModel(40.0)
+    for bad in (math.nan, math.inf, -math.inf):
+        assert math.isfinite(hypnotic_equivalent(bad, bad, bad, bad, bad))
+        assert math.isfinite(opioid_equivalent(bad, bad, bad))
+        p_frac, h_frac = crm.cardiovascular_response_fractions(
+            bad, bad, mac_sevo=bad, intensity=1.25, ce_fentanyl=bad,
+        )
+        assert math.isfinite(p_frac) and math.isfinite(h_frac)
+        assert math.isfinite(crm.loss_of_response(bad, bad, bad, bad, bad))
+    assert crm.loss_of_response(0.0, math.inf) > 0.99
+    p_inf, h_inf = crm.cardiovascular_response_fractions(math.inf, 0.0, intensity=1.25)
+    assert 0.0 <= p_inf <= 1.0 and 0.0 <= h_inf <= 1.0

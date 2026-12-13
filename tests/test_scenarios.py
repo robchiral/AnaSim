@@ -1698,3 +1698,151 @@ def test_del_nido_cardioplegia_triggers_lidocaine_warning_in_last():
     res = json.loads(sess.command("cardioplegia_dose", json.dumps({"protocol": "del_nido"})))
     assert res["feedback"]["code"] == "lidocaine_in_last"
     assert _contraindicated_drugs_avoided(sess.engine) is False
+
+
+def _build_scenario(scenario_id: str):
+    return next(s for s in SCENARIO_REGISTRY if s.id == scenario_id).builder()
+
+
+def test_last_crisis_accepts_va_ecmo_and_right_radial_abg_rescue(engine_factory, advance_time):
+    """Refractory LAST arrest rescued on VA-ECMO with right-radial ABG satisfies STABILIZE_LAST and debrief."""
+    scenario = create_last_crisis()
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=31), start=True)
+    scenario.prepare(eng)
+    eng.set_airway_mode("ETT")
+    eng.set_vent_power(True)
+    eng.give_epidural_bolus(drug="bupivacaine", volume_ml=12.0, concentration_pct=0.5, accidental_intravascular=True)
+    advance_time(eng, 18.0, dt=0.5, monitors=False)
+    eng.give_drug_bolus("midazolam", 4.0)
+    eng.give_lipid_emulsion(100.0)
+    eng.set_lipid_infusion(15.0)
+    eng.set_rhythm("VFIB")
+    eng.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, prime_volume_ml=0.0)
+    advance_time(eng, 20.0, dt=0.5, monitors=True)
+    eng.draw_blood_gas("right_radial")
+    advance_time(eng, 125.0, dt=1.0, monitors=True)
+    eng.set_drug_rate("nore", 8.0)
+    advance_time(eng, 20.0, dt=1.0, monitors=True)
+    stab_step = next(s for s in scenario.steps if s.id == "STABILIZE_LAST")
+    stab_outcome = next(o for o in scenario.outcomes if o.id == "stabilized")
+    ok, msg = stab_step.check_requirements(eng)
+    assert ok, msg
+    assert stab_outcome.check(eng) is True
+
+
+@pytest.mark.parametrize("escalation", ["vv", "central_va"])
+def test_va_ecmo_harlequin_accepts_vv_and_central_va_escalation_at_protective_fio2(
+    engine_factory, advance_time, escalation,
+):
+    """Converting Harlequin to VV-ECMO or central VA-ECMO at protective FiO2 satisfies CORRECT_HARLEQUIN."""
+    scenario = _build_scenario("va_ecmo_harlequin")
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=32), start=True)
+    scenario.prepare(eng)
+    assert eng.circuit.composition.fio2 < 0.60
+    if escalation == "vv":
+        eng.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=5.0, sweep_fio2=1.0, prime_volume_ml=0.0)
+    else:
+        eng.start_va_ecmo(
+            blood_flow_l_min=4.5, sweep_gas_l_min=5.0, sweep_fio2=1.0, cannulation="central", prime_volume_ml=0.0,
+        )
+    advance_time(eng, 45.0, dt=1.0, monitors=True)
+    if not eng.state.spo2_signal_valid:
+        eng.draw_blood_gas("right_radial")
+        advance_time(eng, 65.0, dt=1.0, monitors=True)
+    correct_step = next(s for s in scenario.steps if s.id == "CORRECT_HARLEQUIN")
+    lung_outcome = next(o for o in scenario.outcomes if o.id == "lung_optimized")
+    ok, msg = correct_step.check_requirements(eng)
+    assert ok, msg
+    assert lung_outcome.check(eng) is True
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "step_id", "outcome_id"),
+    [
+        ("cardiac_arrest", "POST_ARREST", "ventilation"),
+        ("pulmonary_embolism", "STABILIZE_PE", "stabilized"),
+        ("venous_air_embolism", "STABILIZE_VAE", "stabilized"),
+    ],
+)
+def test_full_cpb_bypass_with_ventilator_off_accepted_across_arrest_pe_and_vae(
+    engine_factory, advance_time, scenario_id, step_id, outcome_id,
+):
+    """Full CPB with ventilator off (pulmonary_flow == 0) passes stabilization steps and debrief outcomes."""
+    scenario = _build_scenario(scenario_id)
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=33), start=True)
+    scenario.prepare(eng)
+    scenario.events[0].apply(eng)
+    if scenario_id == "venous_air_embolism":
+        eng.stop_venous_air_embolism()
+    eng.give_drug_bolus("heparin", 25000.0)
+    eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, prime_volume_ml=0.0)
+    eng.set_cpb_cross_clamp(True)
+    eng.set_cpb_cardioplegia(True)
+    eng.set_vent_power(False)
+    advance_time(eng, 20.0, dt=1.0, monitors=True)
+    eng.draw_blood_gas("arterial")
+    advance_time(eng, 125.0, dt=1.0, monitors=True)
+    assert eng.hemo.state.pulmonary_flow <= 0.1
+    step = next(s for s in scenario.steps if s.id == step_id)
+    outcome = next(o for o in scenario.outcomes if o.id == outcome_id)
+    ok, msg = step.check_requirements(eng)
+    assert ok, msg
+    assert outcome.check(eng) is True
+
+
+def test_hemorrhage_and_sepsis_accept_equivalent_vasopressors(engine_factory, advance_time):
+    """hemorrhage_response accepts vasopressin/epi infusions and phenylephrine boluses;
+    sepsis_response accepts non-NE early pressors in RECOGNIZE_WARM_SHOCK."""
+    for action_kind in ("vaso_inf", "epi_inf", "phenyl_bolus"):
+        hem = _build_scenario("hemorrhage_response")
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=34), start=True)
+        hem.prepare(eng)
+        hem.events[0].apply(eng)
+        eng.hemo.add_volume(-1000.0)
+        advance_time(eng, 5.0, dt=0.5, monitors=False)
+        if action_kind == "vaso_inf":
+            eng.set_drug_rate("vaso", 0.04)
+        elif action_kind == "epi_inf":
+            eng.set_drug_rate("epi", 5.0)
+        else:
+            eng.give_drug_bolus("phenyl", 100.0)
+        rec_step = next(s for s in hem.steps if s.id == "RECOGNIZE_SHOCK")
+        vp_step = next(s for s in hem.steps if s.id == "START_VASOPRESSOR")
+        assert rec_step.check_requirements(eng)[0] is True
+        assert vp_step.check_requirements(eng)[0] is True
+
+    sep = _build_scenario("sepsis_response")
+    s_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=35), start=True)
+    sep.prepare(s_eng)
+    sep.events[0].apply(s_eng)
+    s_eng.set_drug_rate("vaso", 0.04)
+    rec_warm = next(s for s in sep.steps if s.id == "RECOGNIZE_WARM_SHOCK")
+    assert rec_warm.check_requirements(s_eng)[0] is True
+
+
+@pytest.mark.invariant
+def test_preroll_refreshes_nibp_alarms_and_mh_ventilation_target_tapers_smoothly(engine_factory):
+    """Prerolled NIBP MAP > 110 raises MAP high alarm at t=0, and MH MV target has no hard cliff."""
+    mh_sess = WebSession({"scenario_id": "malignant_hyperthermia", "arterial_line_enabled": False})
+    assert mh_sess.engine.state.nibp_map > mh_sess.engine.alarms.thresholds["MAP_max"]
+    assert mh_sess.engine.state.alarms.get("MAP", {}).get("high") is True
+
+    # Smooth taper across copd_severity = 0.49 -> 0.50 (no 2.0 L/min cliff).
+    targets = []
+    for copd in (0.49, 0.50):
+        scen = _build_scenario("malignant_hyperthermia")
+        e = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=2),
+            start=False, copd_severity=copd,
+        )
+        scen.prepare(e)
+        e.set_vaporizer(0.0)
+        e.set_fgf(10.0, 0.0, 0.0)
+        e.set_drug_rate("propofol", 100.0)
+        e.set_vent_settings(rr=14.0, vt=0.50, peep=5.0, ie="1:2", mode="VCV")
+        vent_step = next(s for s in scen.steps if s.id == "STOP_TRIGGERS")
+        _, msg = vent_step.check_requirements(e)
+        mv_part = next(part for part in msg.split(", ") if "Minute ventilation:" in part)
+        target_str = mv_part.split("/")[1].split("+")[0]
+        targets.append(float(target_str))
+    assert abs(targets[1] - targets[0]) <= 0.2

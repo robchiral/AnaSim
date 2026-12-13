@@ -98,7 +98,7 @@ def _airway_supported(engine) -> bool:
 
 def _preload_supported(engine) -> bool:
     return _fluid_given(engine) and (
-        engine.patient.gestational_age_weeks <= 0.0 or engine.hemo.position == "left_lateral"
+        engine.patient.pregnancy.supine_output_loss <= 0.0 or engine.hemo.position == "left_lateral"
     )
 
 
@@ -117,7 +117,7 @@ def create_high_spinal() -> Scenario:
     def _resus_instruction(engine) -> str:
         pos_note = (
             "set <b>Position to Left lateral</b> in Machine, "
-            if engine.patient.gestational_age_weeks > 0.0
+            if engine.patient.pregnancy.supine_output_loss > 0.0
             else ""
         )
         return (
@@ -131,7 +131,7 @@ def create_high_spinal() -> Scenario:
 
     def check_o2_fluid(engine) -> tuple[bool, str]:
         missing = []
-        if engine.patient.gestational_age_weeks > 0.0 and engine.hemo.position != "left_lateral":
+        if engine.patient.pregnancy.supine_output_loss > 0.0 and engine.hemo.position != "left_lateral":
             missing.append("Set Position to Left lateral in Machine")
         if not _fluid_given(engine):
             missing.append("Give ≥ 500 mL resuscitation fluid bolus in Circulation")

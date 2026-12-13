@@ -16,6 +16,8 @@
   desaturation after intravenous methylene blue.
 - Added heparin-specific ROTEM differentiation, acidemic hyperfibrinolysis, and
   acute strong-ion equilibration for rapid fluid loads.
+- Added ASRA neuraxial anticoagulation warnings and calibrated BIS EMG and
+  gestational neuraxial spread.
 - Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage, and
   cardioplegia handling.
 - Improved respiratory, airway, and neuromuscular physiology across obesity,

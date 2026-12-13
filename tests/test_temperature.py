@@ -558,3 +558,48 @@ def test_stecker_2001_deep_hypothermia_bis_suppression():
     assert 15.0 <= bis.compute_bis(2.5, temp_c=25.0) <= 35.0
     assert bis.compute_bis(2.5, temp_c=21.0) < bis.compute_bis(2.5, temp_c=25.0)
     assert bis.compute_bis(2.5, temp_c=18.0) < 1.0
+
+
+@pytest.mark.invariant
+def test_thermal_one_compartment_extracorporeal_heat_and_smooth_handoff(engine_factory, advance_time):
+    """One-compartment ThermalModel conserves extracorporeal_heat_w and blends smoothly into the
+    two-compartment shell across low heat-exchanger power (no 5 W cooling jump)."""
+    tm = ThermalModel(Patient())
+    t_cool = tm.step_temperature(60.0, 37.0, 0.0, extracorporeal_heat_w=-500.0, extracorporeal_active=False)
+    assert t_cool < 36.92
+
+    e_lo = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19), start=True)
+    e_hi = copy.deepcopy(e_lo)
+    e_lo.start_va_ecmo(blood_flow_l_min=0.0179, prime_volume_ml=0.0, heater_cooler_on=True, water_target_c=30.0)
+    e_hi.start_va_ecmo(blood_flow_l_min=0.0180, prime_volume_ml=0.0, heater_cooler_on=True, water_target_c=30.0)
+    t0 = e_lo.state.temp_c
+    advance_time(e_lo, 60.0, dt=1.0, monitors=False)
+    advance_time(e_hi, 60.0, dt=1.0, monitors=False)
+    dt_lo = e_lo.state.temp_c - t0
+    dt_hi = e_hi.state.temp_c - t0
+    assert abs(dt_hi - dt_lo) < 0.0005
+
+
+@pytest.mark.invariant
+def test_rapid_cooling_syncs_in_vivo_blood_gases_same_step(engine_factory):
+    """Rapid CPB cooling updates in-vivo temperature-corrected PaCO2 and PaO2 before projection."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=20), start=True)
+    eng.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=0.0)
+    eng.set_ecmo_heater_cooler(True, 20.0)
+    eng.step(2.0)
+    pco1, po1 = eng.state.pa_co2, eng.state.pao2
+    eng.step(0.01)
+    assert abs(eng.state.pa_co2 - pco1) < 0.03
+    assert abs(eng.state.pao2 - po1) < 0.15
+
+    # Zero-flow sync_temperature updates anaerobic pool-1 PaO2, and hypothermic 1-cpt stays continuous at Q_hx=0.
+    vf = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=21), start=True)
+    vf.set_rhythm("VFIB")
+    po2_37 = vf.resp.state.p_arterial_o2
+    vf.resp.sync_temperature(30.0, circulation=0.0)
+    assert vf.resp.state.p_arterial_o2 < po2_37 - 20.0
+
+    tm_cold = ThermalModel(Patient())
+    t_neg = tm_cold.step_temperature(1.0, 22.0, 0.0, False, extracorporeal_heat_w=-5.0, extracorporeal_active=0.2)
+    t_pos = tm_cold.step_temperature(1.0, 22.0, 0.0, False, extracorporeal_heat_w=0.5, extracorporeal_active=0.02)
+    assert abs(t_pos - t_neg) < 0.1

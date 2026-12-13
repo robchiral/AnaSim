@@ -282,3 +282,17 @@ def test_mh_heart_rate_increase_gates_on_anoxic_reserve():
     for _ in range(900):
         mh.step(1.0, sevo_mac=1.0, succinylcholine_cp=0.0, dantrolene_ce=0.0, oxygen_supply=0.0)
     assert mh.heart_rate_increase < 0.25 * hr_norm
+
+
+@pytest.mark.invariant
+def test_inactive_mh_severity_snaps_to_exact_zero():
+    """Inactive MH severity decays to exact 0.0 after crisis teardown."""
+    mh = MalignantHyperthermia()
+    mh.active = True
+    for _ in range(60):
+        mh.step(1.0, sevo_mac=1.0, succinylcholine_cp=0.0, dantrolene_ce=0.0)
+    assert mh.severity > 0.1
+    mh.active = False
+    for _ in range(1800):
+        mh.step(1.0, sevo_mac=0.0, succinylcholine_cp=0.0, dantrolene_ce=0.0)
+    assert mh.severity == 0.0

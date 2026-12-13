@@ -1402,3 +1402,20 @@ def test_fractional_venous_buffer_base_removal_respects_chemistry_floor():
     rm_base.remove_buffer_base(5000.0, venous_only=0.2)
     st_base = rm_base.step(1.0, 0.0, 0.0, 0.0, fio2=0.21, fin2=0.79, cardiac_output=5.0)
     assert math.isfinite(st_base.ph_37) and math.isfinite(st_base.p_arterial_o2)
+
+
+@pytest.mark.invariant
+def test_respiratory_fatigue_snaps_to_exact_zero_after_rest():
+    """RespiratoryFatigue load decays to exact 0.0 during prolonged rest/paralysis."""
+    from anasim.physiology.fatigue import RespiratoryFatigue
+
+    fat = RespiratoryFatigue(70.0)
+    for _ in range(300):
+        fat.step(1.0, 20.0, load_scale=1.0)
+    assert fat.load > 0.1
+    for _ in range(3600):
+        fat.step(1.0, 0.0, load_scale=1.0)
+    assert fat.load == 0.0
+    for _ in range(600):
+        fat.step(3600.0, 0.0, load_scale=1.0)
+    assert fat.fast_fatigue == 0.0 and fat.slow_fatigue == 0.0 and fat.fatigue == 0.0

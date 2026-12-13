@@ -1225,6 +1225,15 @@ class MorphinePK(MammillaryPK):
             self._m6g_normal, self._m6g_actual, self._m6g_ce_normal, self._m6g_ce_actual = self._advance_m6g(
                 state.c1, self._m6g_normal, self._m6g_actual, self._m6g_ce_normal, self._m6g_ce_actual, factors,
             )
+            if state.c1 <= 1e-12:
+                if self._m6g_normal < 1e-12:
+                    self._m6g_normal = 0.0
+                if self._m6g_actual < 1e-12:
+                    self._m6g_actual = 0.0
+                if self._m6g_ce_normal < 1e-12:
+                    self._m6g_ce_normal = 0.0
+                if self._m6g_ce_actual < 1e-12:
+                    self._m6g_ce_actual = 0.0
         return state
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
@@ -1499,6 +1508,8 @@ class SuccinylcholinePK(MammillaryPK):
             p2_scale = math.sqrt(self.cl1_scale) * self._ce_washout_scale
             ce_mid = 0.5 * (ce_prev + state.ce)
             self.phase2_exposure = self.phase2_exposure * decay + ce_mid * p2_scale * dt_eff_min
+            if ce_mid <= 0.0 and self.phase2_exposure < 1e-12:
+                self.phase2_exposure = 0.0
         return state
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
@@ -2021,8 +2032,7 @@ class RocuroniumPK(MammillaryPK):
                 self._last_roc_temp = temp_c
                 nmba_temp_met = self._last_roc_temp_met
             else:
-                clamped_t = clamp(temp_c, 18.0, 38.5)
-                nmba_temp_met = 3.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
+                nmba_temp_met = 1.0
         else:
             nmba_temp_met = self._last_roc_temp_met
         super()._apply_hemodynamics(

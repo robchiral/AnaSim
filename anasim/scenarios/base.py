@@ -317,7 +317,10 @@ def require_infusion_running(drug_key: str, fail_message: str) -> Requirement:
 
 
 def require_vasopressor_if_hypotensive(
-    *drug_keys: str, fail_message: str, event_name: str | None = None,
+    *drug_keys: str,
+    fail_message: str,
+    event_name: str | None = None,
+    bolus_keys: tuple[str, ...] = (),
 ) -> Requirement:
     """Accept recovered pressure, or require pressor treatment for persistent hypotension."""
     map_check = require_map_at_least(65)
@@ -329,6 +332,8 @@ def require_vasopressor_if_hypotensive(
             return True, ""
         infusion_ok, infusion_message = infusion_check(engine)
         if infusion_ok:
+            return True, ""
+        if bolus_keys and any(bolus_given_in_case(engine, key, event_name=event_name) for key in bolus_keys):
             return True, ""
         if map_message == _STALE_BP_MESSAGE:
             return False, f"{infusion_message}, or measure blood pressure again"
@@ -772,6 +777,7 @@ def preroll_scenario(
     engine._next_nibp_time = 0.0
     engine.nibp.reset()
     monitor_core.seed_nibp_reading(engine)
+    monitor_core.refresh_instant_alarms(engine)
     nmb_baseline = engine.nmb.baseline
     engine.nmb = NeuromuscularMonitor()
     engine.nmb.baseline = nmb_baseline
@@ -880,6 +886,16 @@ def create_reassess_step(
             f"{extra_text}"
         ),
         check_requirements=require_crisis_resolved_with_map(event_name, fail_crisis=fail_crisis_msg),
+    )
+
+
+def full_cpb_bypass(engine) -> bool:
+    """Whether full CPB is perfusing systemically with negligible pulmonary blood flow."""
+    ec = engine.extracorporeal
+    return (
+        ec.is_cpb
+        and projection_core.is_arterial_mechanical_perfusing(engine)
+        and engine.hemo.state.pulmonary_flow <= 0.1
     )
 
 

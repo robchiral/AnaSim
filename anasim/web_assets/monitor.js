@@ -664,6 +664,7 @@ export class Monitor {
       ["lim-etco2", formatLimitPair(t.EtCO2_min, t.EtCO2_max)],
       ["lim-rr", formatLimitPair(t.RR_min, undefined)],
       ["lim-ppeak", formatLimitPair(undefined, t.Ppeak_max)],
+      ["lim-vte", t.VTe_min !== undefined ? `≥${Math.round(t.VTe_min)}%` : ""],
       ["lim-mv", formatLimitPair(t.MV_min, undefined, 1)],
       ["lim-fio2", t.FiO2_min !== undefined ? `≥${Math.round(t.FiO2_min)}` : ""],
       ["lim-bis", formatLimitPair(t.BIS_min, t.BIS_max)],

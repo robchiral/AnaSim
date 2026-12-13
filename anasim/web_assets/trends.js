@@ -11,7 +11,7 @@ const WINDOW_S = 1800;
 const SERIES = {
   hr: { color: "--ecg", range: [30, 150], step: 10, minKey: "HR_min", maxKey: "HR_max" },
   map: { color: "--abp", range: [40, 120], step: 10, minKey: "MAP_min", maxKey: "MAP_max" },
-  spo2: { color: "--spo2", range: [85, 100], step: 5, minKey: "SpO2_min" },
+  spo2: { color: "--spo2", range: [85, 100], step: 5, minKey: "SpO2_min", maxKey: "SpO2_max" },
   etco2: { color: "--co2", range: [0, 60], step: 10, minKey: "EtCO2_min", maxKey: "EtCO2_max" },
   bis: { color: "--bis", range: [0, 100], step: 10, minKey: "BIS_min", maxKey: "BIS_max" },
   temp: { color: "--temp", range: [35, 38], step: 0.5, digits: 1, minKey: "Temp_min", maxKey: "Temp_max" },
@@ -78,6 +78,8 @@ export class Trends {
     for (const button of this.viewButtons) {
       button.addEventListener("click", () => this.setView(button.dataset.view), { signal });
     }
+    this.table.querySelector?.("tbody")?.replaceChildren?.();
+    this.setView("graph");
     this.window.addEventListener("change", () => this.requestDraw(), { signal });
     for (const canvas of this.canvases) {
       canvas.addEventListener("mousemove", (event) => this.showMarker(canvas, event), { signal });
@@ -133,6 +135,10 @@ export class Trends {
     this.listeners.abort();
     this.observer.disconnect();
     this.dialog.close();
+    this.table.querySelector?.("tbody")?.replaceChildren?.();
+    this.graphs.hidden = false;
+    this.legend.hidden = false;
+    this.table.hidden = true;
     this.trigger.setAttribute("aria-expanded", "false");
     if (this.frame !== null) cancelAnimationFrame(this.frame);
   }

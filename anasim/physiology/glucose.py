@@ -119,6 +119,26 @@ class GlucoseModel:
         pregnancy_insulin_clearance: float = 1.0,
         pregnancy_insulin_sensitivity: float = 1.0,
     ) -> None:
+        for name, val in (
+            ("lean_mass_kg", lean_mass_kg),
+            ("ecf_l", ecf_l),
+            ("baseline_glucose_mg_dl", baseline_glucose_mg_dl),
+            ("age", age),
+            ("bmi", bmi),
+            ("renal_function", renal_function),
+            ("renal_clearance_factor", renal_clearance_factor),
+            ("hepatic_function", hepatic_function),
+            ("pregnancy_insulin_clearance", pregnancy_insulin_clearance),
+            ("pregnancy_insulin_sensitivity", pregnancy_insulin_sensitivity),
+        ):
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"{name} must be finite")
+        if insulin_lean_mass_kg is not None and (isinstance(insulin_lean_mass_kg, bool) or not math.isfinite(float(insulin_lean_mass_kg)) or float(insulin_lean_mass_kg) <= 0.0):
+            raise ValueError("insulin_lean_mass_kg must be finite and positive")
+        if insulin_v1_l is not None and (isinstance(insulin_v1_l, bool) or not math.isfinite(float(insulin_v1_l)) or float(insulin_v1_l) <= 0.0):
+            raise ValueError("insulin_v1_l must be finite and positive")
+        if float(lean_mass_kg) <= 0.0 or float(ecf_l) <= 0.0 or float(baseline_glucose_mg_dl) <= 0.0:
+            raise ValueError("lean_mass_kg, ecf_l, and baseline_glucose_mg_dl must be positive")
         self.lean_mass_kg = max(20.0, float(lean_mass_kg))
         self.baseline_glucose_mg_dl = float(baseline_glucose_mg_dl)
         self.type2_diabetes = bool(type2_diabetes)
@@ -674,6 +694,8 @@ class GlucoseModel:
         g_now = g_before
 
         if dt == 0.0:
+            self.state.glucose_mg_dl = g_now
+            self.state.endogenous_insulin_mu_l = self._endo_insulin_c1
             self.state.insulin_mu_l = self._arterial_insulin_mu_l
             self.state.arterial_glucose_mg_dl = self._arterial_glucose_mg_dl
             return self.state

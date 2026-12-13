@@ -297,3 +297,23 @@ def test_higher_shock_energy_increases_post_shock_stunning(engine_factory, advan
     assert high_e.hemo.coronary.shock_stunning > low_e.hemo.coronary.shock_stunning * 3.0
     assert low_e.actions.since_case(ACTION_SHOCK)[0].amount == pytest.approx(50.0)
     assert high_e.actions.since_case(ACTION_SHOCK)[0].amount == pytest.approx(360.0)
+
+
+@pytest.mark.invariant
+def test_mid_step_sync_shock_conversion_refreshes_unpaced_pacing_spike(engine_factory, advance_time):
+    """Mid-step synchronized cardioversion from VTach to Sinus under subthreshold VVI emits spikes in the same step."""
+    class _AlwaysConvertRng:
+        def random(self):
+            return 0.01
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=19), start=True)
+    eng._shock_rng = _AlwaysConvertRng()
+    eng.set_rhythm("VTACH")
+    eng.set_pacing(mode="vvi", route="transcutaneous", rate_bpm=95.0, output_ma=20.0)
+    advance_time(eng, 5.0, dt=0.5)
+    eng.charge_defibrillator(150.0)
+    advance_time(eng, 6.0, dt=0.5)
+    assert eng.defibrillate(synchronized=True) == ShockResult.PENDING
+    eng.step(1.5)
+    assert eng.hemo.rhythm_type == RhythmType.SINUS
+    assert eng.pacemaker._spike_elapsed_s > 0.0

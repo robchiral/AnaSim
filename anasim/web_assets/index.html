@@ -461,7 +461,10 @@
                 <span class="numeric-title">VTe</span>
                 <span class="numeric-unit">mL</span>
               </div>
-              <output id="v-vte">--</output>
+              <div class="numeric-body">
+                <span class="numeric-limits" id="lim-vte"></span>
+                <output id="v-vte">--</output>
+              </div>
             </div>
             <div class="numeric-stack flow">
               <div class="numeric compact" data-alarm="MV" title="Minute volume, L/min">
@@ -847,7 +850,7 @@
             <div class="bolus">
               <div class="bolus-field">
                 <div class="control-setting-head"><label for="c-lipid-bolus">Bolus (2.5 min)</label><span>mL</span></div>
-                <input id="c-lipid-bolus" type="number" min="1" max="3000" step="any" required>
+                <input id="c-lipid-bolus" type="number" min="1" max="3000" step="any" data-step="10" required>
               </div>
               <button type="button" class="btn" id="c-lipid-give">Give bolus</button>
             </div>
@@ -888,7 +891,7 @@
                 </div>
                 <div class="control-setting">
                   <div class="control-setting-head"><label for="c-spinal-dose">Dose</label><span>mg</span></div>
-                  <input id="c-spinal-dose" type="number" min="1" max="150" step="0.5" value="12.5">
+                  <input id="c-spinal-dose" type="number" min="1" max="150" step="0.5" value="12.5" required>
                 </div>
                 <div class="control-setting">
                   <div class="control-setting-head"><label for="c-spinal-baricity">Baricity</label></div>
@@ -906,7 +909,7 @@
                 </div>
                 <div class="control-setting">
                   <div class="control-setting-head"><label for="c-epidural-vol">Bolus vol</label><span>mL</span></div>
-                  <input id="c-epidural-vol" type="number" min="1" max="30" step="1" value="10">
+                  <input id="c-epidural-vol" type="number" min="1" max="30" step="1" value="10" required>
                 </div>
                 <div class="control-setting">
                   <div class="control-setting-head"><label for="c-epidural-conc">Conc</label><span>%</span></div>
@@ -918,7 +921,7 @@
               <div class="inline-action-field">
                 <div class="control-setting">
                   <div class="control-setting-head"><label id="c-epidural-rate-label" for="c-epidural-rate">Epidural infusion (0.125%)</label><span>mL/hr</span></div>
-                  <input id="c-epidural-rate" type="number" min="0" max="25" step="0.5" value="0">
+                  <input id="c-epidural-rate" type="number" min="0" max="25" step="0.5" value="0" required>
                 </div>
                 <button type="button" class="btn outlined" id="c-epidural-rate-apply">Set</button>
               </div>

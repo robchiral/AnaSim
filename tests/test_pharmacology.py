@@ -1369,3 +1369,14 @@ def test_m6g_sync_reflects_and_clears_morphine_ce(engine_factory):
     morph.reset()
     sync_pk_state(eng)
     assert eng.state.morphine_ce == 0.0
+
+
+@pytest.mark.invariant
+def test_rocuronium_pk_handles_non_finite_temperature():
+    """Non-finite temperature defaults to normothermic clearance in RocuroniumPK."""
+    roc = RocuroniumPK(Patient())
+    base_cl1 = roc.cl1
+    for bad_temp in (math.nan, math.inf, -math.inf):
+        roc.update_hemodynamics(1.0, 1.0, temp_c=bad_temp)
+        assert math.isfinite(roc.cl1)
+        assert roc.cl1 == pytest.approx(base_cl1, rel=1e-6)

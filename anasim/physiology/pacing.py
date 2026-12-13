@@ -71,6 +71,7 @@ class CardiacPacemaker:
         self._smoothed_discomfort: float = 0.0
         self._smoothed_sv_mult: float = 1.0
         self._sv_transition_active: bool = False
+        self._last_intrinsic_rhythm: RhythmType | None = None
         self._competition_threshold: float | None = None
 
     @property
@@ -262,9 +263,19 @@ class CardiacPacemaker:
             temp_c=temp_c,
             base_excess=base_excess,
         )
+        rhythm_changed_to_arrhythmia = (
+            self._last_intrinsic_rhythm is not None
+            and intrinsic_rhythm != self._last_intrinsic_rhythm
+            and intrinsic_rhythm in (
+                RhythmType.VTACH, RhythmType.SVT, RhythmType.AFIB, RhythmType.VFIB, RhythmType.ASYSTOLE,
+            )
+        )
         if self.mode == "off":
             self._silent_latched = False
             self._competition_threshold = None
+            if rhythm_changed_to_arrhythmia:
+                self._smoothed_sv_mult = base_sv
+                self._sv_transition_active = False
             if dt is None:
                 self._smoothed_discomfort = 0.0
                 self._smoothed_sv_mult = base_sv
@@ -283,6 +294,7 @@ class CardiacPacemaker:
                     self._smoothed_sv_mult = base_sv
             elif not self._sv_transition_active:
                 self._smoothed_sv_mult = base_sv
+            self._last_intrinsic_rhythm = intrinsic_rhythm
             discomfort = self._smoothed_discomfort
             st = self.status
             if (
@@ -417,6 +429,9 @@ class CardiacPacemaker:
                 self._sv_transition_active = True
         else:
             target_sv_mult = base_sv
+            if rhythm_changed_to_arrhythmia:
+                self._smoothed_sv_mult = base_sv
+                self._sv_transition_active = False
         if dt is None:
             self._smoothed_sv_mult = target_sv_mult
             self._sv_transition_active = captured
@@ -430,6 +445,7 @@ class CardiacPacemaker:
                 self._smoothed_sv_mult = target_sv_mult
         elif not self._sv_transition_active:
             self._smoothed_sv_mult = target_sv_mult
+        self._last_intrinsic_rhythm = intrinsic_rhythm
         sv_mult = self._smoothed_sv_mult
 
         # Zoll 1985: conscious transcutaneous pacing produces skeletal-muscle discomfort

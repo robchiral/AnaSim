@@ -1521,3 +1521,66 @@ def test_afib_vvi_pacing_stop_preserves_smooth_sv_transition(engine_factory, adv
     eng.set_pacing(mode="off")
     advance_time(eng, 0.25, dt=0.25, monitors=False)
     assert abs(eng.hemo.state.sv - sv_paced) < 8.0
+
+
+@pytest.mark.invariant
+def test_pacing_loss_of_capture_vasoconstricted_shock_arrest_and_beating_heart_cpr(engine_factory, advance_time):
+    """Abrupt VTach/SVT/AFib during or right after pacing drops SV immediately without holding
+    the paced SV smoothing tail, vasoconstricted pulseless shock flags cardiac arrest, and chest
+    compressions over a beating heart do not distort venous pressure or CAD coronary supply/demand."""
+    # 2.2: DDD capture -> abrupt VTach drops SV and MAP immediately on the next step.
+    paced = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
+    paced.set_pacing(mode="ddd", route="epicardial", rate_bpm=90.0, output_ma=10.0)
+    advance_time(paced, 10.0, dt=0.5, monitors=False)
+    assert paced.state.pacing_capture
+    sv_sinus = paced.state.sv
+    paced.set_rhythm("VTACH")
+    advance_time(paced, 0.5, dt=0.5, monitors=False)
+    assert not paced.state.pacing_capture
+    assert paced.state.sv < sv_sinus * 0.65
+    assert paced.state.map < 55.0
+
+    # 2.3: severe hemorrhage producing pulseless shock (CO > 0.30, MAP < 10, PP < 2.5) flags pulseless immediately and arrests.
+    from anasim.core.runtime import _is_pulseless
+
+    shock = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, maintenance_fluid_ml_hr=0.0, rng_seed=49),
+        start=True,
+    )
+    shock.hemo.add_volume(-2350.0)
+    advance_time(shock, 25.0, dt=0.5, monitors=False)
+    assert shock.state.co > 0.30 and shock.state.map < 10.0 and (shock.state.sbp - shock.state.dbp) < 2.5
+    assert _is_pulseless(shock, shock.hemo.state) is True
+    advance_time(shock, 15.0, dt=0.5, monitors=False)
+    assert shock.state.cardiac_arrest is True
+
+    # 2.6: compressions over a normally beating heart keep cpr_weight == 0, vp == rap, and CAD SD intact.
+    cad = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50),
+        start=True, coronary_flow_reserve=1.5,
+    )
+    advance_time(cad, 10.0, dt=0.5, monitors=False)
+    cad_ctrl = copy.deepcopy(cad)
+    cad.set_chest_compressions(True, recoil=0.2)
+    advance_time(cad, 5.0, dt=0.5, monitors=False)
+    advance_time(cad_ctrl, 5.0, dt=0.5, monitors=False)
+    assert cad.hemo._cpr_active_weight() == 0.0
+    assert cad.hemo.state.venous_pressure == pytest.approx(cad.hemo.state.rap, abs=1e-6)
+    assert cad.hemo.coronary.supply_demand_ratio == pytest.approx(
+        cad_ctrl.hemo.coronary.supply_demand_ratio, abs=0.05,
+    )
+
+    # 5.11: Beating heart + VA-ECMO 4.5 L/min + compressions keeps cpr_weight == 0 without vent/NIBP/capno artifacts.
+    va_cpr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.2, arterial_line_enabled=False, rng_seed=51),
+        start=True,
+    )
+    va_cpr.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    advance_time(va_cpr, 10.0, dt=0.2)
+    vt_before = va_cpr.state.vt
+    va_cpr.set_chest_compressions(True)
+    va_cpr.measure_nibp()
+    advance_time(va_cpr, 25.0, dt=0.2)
+    assert va_cpr.hemo.state.cpr_weight == 0.0
+    assert abs(va_cpr.state.vt - vt_before) < 40.0
+    assert not va_cpr.state.nibp_measurement_failed

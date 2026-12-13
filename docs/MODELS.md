@@ -294,7 +294,7 @@ rather than collapsing to zero (Katoh 1999b; Albertin 2005; Takaki 2024). Kazama
 fentanyl HR denominator enters via a monotonic ceiling alongside the shared
 volatile-opioid surface so neither fentanyl nor remifentanil double-counts under
 sevoflurane, and equipotent opioids match under pure sevoflurane. Smooth tracheal extubation uses a lower airway-reflex intensity than
-laryngoscopy (Inomata 1999; Lee 2009), removing an SGA or FONA during Stage II
+laryngoscopy (Inomata 1999; Lee 2009a), removing an SGA or FONA during Stage II
 light anesthesia opens the same airway-reflex window (Asai 1998; Mathew and
 Mathew 2015; Ombaka 2019), and non-drug coma (cerebral ischemia or CO₂ narcosis)
 suppresses airway-reflex reactivity alongside anesthetic drugs. Other opioids
@@ -854,7 +854,9 @@ Hottenrott 1974; porcine low-flow VA ECMO arrest ischemia in Bělohlávek 2012).
 demand and ischemic injury rate down with core temperature to 15 °C (canine
 potassium-arrested myocardium in Chitwood 1979; adult cross-clamp limits in
 Nissinen 2009 and Al-Sarraf 2011). Coronary supply depends on diastolic pressure above the
-coronary zero-flow pressure (Nanto 2001; canine data in Jeremy 1986), diastolic
+coronary zero-flow pressure (Nanto 2001; canine data in Bellamy 1978, Klocke 1981, and Jeremy 1986),
+tapering smoothly between beating diastolic and nonpulsatile flaccid closing pressures
+across pulseless rhythms, along with diastolic
 duration, coronary flow reserve, and arterial oxygen content; above 25 mmHg left
 atrial pressure, a model calibration moderates further rises in whole-wall
 zero-flow pressure to reflect preserved subepicardial perfusion. When coronary
@@ -930,8 +932,10 @@ anesthesia (Turnbull 2008).
 
 Cardiac arrest is confirmed after 15 seconds of ventricular fibrillation (VF),
 pulseless ventricular tachycardia (VT), asystole, extreme bradycardia, or
-pulseless electrical activity (PEA, defined by an organized ECG with negligible
-pulse pressure from inadequate cardiac output or profound vasoplegic collapse).
+pulseless electrical activity (PEA, defined by an organized ECG with MAP below
+20 mmHg or arterial pulse pressure below 5 mmHg regardless of vasoconstriction,
+consistent with human arrest aortic pulse pressures of 2 to 14 mmHg in
+pseudo-EMD in Paradis 1992).
 The simulation keeps running during arrest so learners can perform
 resuscitation and treat the underlying cause.
 
@@ -959,8 +963,12 @@ compressions generate roughly a quarter of resting cardiac output when filling
 and vascular tone are normal, about a fifth under anesthesia, and very little
 after severe hemorrhage, with passive venous filling bypassing heart failure's
 flat upper Starling limb. Forward flow and vascular resistance set diastolic
-pressure between compressions, and each compression adds a pulse scaled by
-cardiac filling and compression depth. Slow or excessively rapid rates reduce output (canine 60 vs 120/min data in
+pressure between compressions, and each compression adds a pulse scaled by cardiac filling and compression depth. Once
+intrinsic cardiac output overtakes compression output, hemodynamic compression
+blending tapers smoothly to zero (reflecting the pseudo-PEA to beating-heart
+transition in porcine compression studies by Paradis 2012, Xu 2016, and
+Marill 2026), preserving native right-atrial and coronary perfusion while physical
+chest-wall motion still drives ECG electrode artifact. Slow or excessively rapid rates reduce output (canine 60 vs 120/min data in
 Feneley 1988; 100 to 120/min consensus range in Meaney 2013), shallow depth
 lowers output and EtCO₂ (Sheak 2015), and incomplete chest-wall recoil (leaning)
 leaves residual intrathoracic pressure, elevates right atrial diastolic
@@ -1112,11 +1120,12 @@ rates, whereas ropivacaine preserves a wider electrophysiologic and arrhythmia
 margin. Relative potencies draw on volunteer data (Knudsen 1997), guinea-pig
 papillary muscle (Clarkson and Hondeghem 1985), conscious dogs (Feldman 1989),
 and porcine intracoronary racemic ropivacaine, bupivacaine, and lidocaine
-(Reiz 1989). Pregnancy applies a conservative sensitivity increase for
+(Reiz 1989). Pregnancy applies a conservative, gestational-age-ramped sensitivity increase for
 bupivacaine and ropivacaine cardiotoxicity (ovine bupivacaine data in Morishima
-1985 and ASRA guidance in Neal 2018, extended conservatively to ropivacaine and
-kept modest because the blinded ovine study of Santos 1995 found no pregnancy
-shift).
+1985 and ASRA guidance in Neal 2018, scaled across gestation alongside hormonal
+and alpha-1-acid glycoprotein shifts in Dallmann 2017, extended conservatively to
+ropivacaine, and kept modest because the blinded ovine study of Santos 1995 found
+no pregnancy shift).
 
 Low cardiac output slows lidocaine distribution and hepatic clearance, while
 renal failure leaves parent-drug disposition unchanged (Stenson 1971; Thomson
@@ -2010,7 +2019,12 @@ median healthy finger value, 1.4% (Lima 2002), by pulse amplitude.
 
 Inspired CO₂ is the capnogram minimum over about one and a half breaths. BIS
 suppression ratio is zero above BIS 40, reaches 40% at BIS 30, and then follows
-BIS = 50 - SR/2 (Bruhn 2000); EMG and signal quality are teaching calibrations.
+BIS = 50 - SR/2 (Bruhn 2000). BIS EMG power (70 to 110 Hz, displayed on a 30 to
+55 dB bar that stays blank below 30 dB) sits near 26 dB under deep neuromuscular
+block, 31 to 34 dB under unparalyzed general anesthesia, 48 to 50 dB awake, and
+55 to 60 dB during shivering or convulsions (Vivien 2003; Panousis 2007;
+Schuller 2015; Jin 2021), while neuromuscular-gated convulsions and CPR artifact
+degrade signal quality.
 
 Hyperkalemia progresses from peaked T waves (scaled to calcium-adjusted
 effective potassium) through flattened P waves, prolonged PR interval, and a
@@ -2446,9 +2460,14 @@ spread is height- and weight-agnostic across adult statures (term-parturient
 hyperbaric bupivacaine data in Norris 1990) with higher cephalad spread in
 older adults (Veering 1988), whereas plain isobaric spinal blocks decrease with
 greater height and increase with greater weight (Schnider 1996); AnaSim also
-adds calibrated slower regression with age, higher pregnancy spread, and
+adds calibrated slower regression with age, gestational-age-dependent pregnancy
+spread (epidural enhancement beginning in the first trimester per lidocaine data
+in Fagraeus 1983, and spinal spread rising from the second trimester to term per
+amethocaine data in Hirabayashi 1995 and second-trimester hyperbaric bupivacaine
+data in Lee 2009b), and
 bedside cold/pinprick plus modified Bromage checks. Epidural boluses are capped at clinical concentrations (0.5% for bupivacaine
-and ropivacaine, 2.0% for lidocaine), weight repeat top-ups by potency, and
+and ropivacaine, 2.0% for lidocaine), weight repeat top-ups by potency, hand off
+cross-drug top-ups smoothly without dropping established block height, and
 equilibrate depot-to-neural block density at the drug onset time constant
 during dilute-to-surgical conversion (labor-to-cesarean epidural top-up
 kinetics in Allam 2008). Independent subarachnoid and epidural pools track each
@@ -2526,7 +2545,7 @@ displayed and true model MAP, requiring a current cuff reading within 60 seconds
 when no arterial line is placed (a failed cuff reading during true hypotension
 still satisfies checks at crisis onset); extracorporeal cases also accept
 arterial pump flow of at least 1.0 L/min as systemic perfusion. In cardiac
-arrest, establishing VA ECMO or CPB at ELSO eCPR targets (at least 3.0 L/min
+arrest and refractory LAST, establishing VA ECMO or CPB at ELSO eCPR targets (at least 3.0 L/min
 flow, MAP at least 60 mmHg, and upper-body arterial saturation at least 92%;
 Richardson 2021) also satisfies post-arrest perfusion and stability outcomes. Debrief
 hypotension time sums periods with MAP below 65 mmHg or without spontaneous
@@ -2598,4 +2617,7 @@ raises a warning without blocking the action when:
   mcg/mL) during cardiovascular compromise are given during active LAST
 - magnesium sulfate is given during severe renal impairment (`renal_function` at
   or below 0.45)
+- a spinal or epidural needle or catheter is placed or removed during active
+  heparinization, elevated INR (1.5 or higher), severe thrombocytopenia (below
+  70 × 10⁹/L), or active thrombolysis (ASRA 5th edition guidelines in Kopp 2026)
 - cumulative methylene blue exceeds 7 mg/kg

@@ -772,3 +772,13 @@ def test_cirrhosis_hfref_manual_tiva_startup_bis(engine_factory):
         start=True, age=55, weight=70, height=172, sex="male", hepatic_function=0.5, heart_failure="hfref",
     )
     assert 40.0 <= cirr.state.bis <= 58.0
+
+
+@pytest.mark.invariant
+def test_pregnancy_factors_rejects_bool_and_non_numeric_gestational_age():
+    """pregnancy_factors rejects booleans and non-numeric gestational age inputs."""
+    from anasim.patient.conditions import pregnancy_factors
+
+    for invalid in (True, False, "39", object()):
+        with pytest.raises(ValueError):
+            pregnancy_factors(invalid)  # type: ignore[arg-type]

@@ -1387,3 +1387,56 @@ test("Controls destroyed or ended blocks send and stops mid-sequence airway upda
   assert.equal(await controls.send("airway", { mode: "Mask" }), undefined);
   assert.equal(sent.length, 1);
 });
+
+test("pacemaker step updates by route, neuraxial rejects blank inputs, CasePanel freezes ecg-lead, and hem-rate cleans observed options", async (t) => {
+  const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
+  const { controls, $, sent } = setupControls(t, { info: { modules: { neuraxial: true } } });
+  const prevWin = globalThis.window;
+  globalThis.window = { addEventListener: () => {}, print: () => {} };
+  t.after(() => { globalThis.window = prevWin; });
+
+  // 6.1: drug cards carry sensible dataset.step for keyboard stepping and lipid keeps data-step=10.
+  assert.equal(controls.drugs.vaso.rate.dataset.step, "0.01");
+  assert.equal(controls.drugs.remi.rate.dataset.step, "0.05");
+  assert.equal(controls.drugs.naloxone.bolus.dataset.step, "0.01");
+  assert.equal($("c-lipid-bolus").dataset.step, "10");
+
+  // 6.3: epicardial pacing uses 0.5 mA steps instead of transcutaneous 5 mA steps.
+  controls.syncPacemaker({
+    mode: "vvi", route: "epicardial", rate: 75, output_ma: 3.5, capture: true,
+    threshold_ma: 2.0, inhibited: false, async_competition: false,
+  });
+  assert.equal($("c-pace-output").dataset.step, "0.5");
+  nudgeNumber($("c-pace-output"), -1);
+  assert.equal($("c-pace-output").value, "3");
+
+  // 6.4: neuraxial inputs are required and blank values do not submit 0.
+  assert.equal($("c-spinal-dose").required, true);
+  assert.equal($("c-epidural-vol").required, true);
+  assert.equal($("c-epidural-rate").required, true);
+  const countBefore = sent.length;
+  $("c-spinal-dose").value = "";
+  await $("c-spinal-give").onclick();
+  $("c-epidural-vol").value = "";
+  await $("c-epidural-bolus").onclick();
+  $("c-epidural-rate").value = "";
+  await $("c-epidural-rate-apply").onclick();
+  assert.equal(sent.length, countBefore);
+
+  // 6.12: CasePanel.freezeControls disables #ecg-lead and restores it on destroy.
+  $("case-review-dialog").close = () => {};
+  $("case-review-dialog").showModal = () => {};
+  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
+  assert.equal($("ecg-lead").disabled, false);
+  panel.freezeControls();
+  assert.equal($("ecg-lead").disabled, true);
+  panel.destroy();
+  assert.equal($("ecg-lead").disabled, false);
+
+  // 6.13: re-binding events strips prior session's observed hemorrhage rate options.
+  controls.syncHemorrhageRate(750);
+  assert.ok($("c-hem-rate").options.some((o) => o.dataset.observed === "true"));
+  controls.bindEvents(makeInfo());
+  assert.equal($("c-hem-rate").options.some((o) => o.dataset.observed === "true"), false);
+  assert.equal($("c-hem-rate").value, "500");
+});

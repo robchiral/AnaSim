@@ -516,3 +516,17 @@ def test_arterial_monitor_rejects_monotonic_cpb_ramp_as_pulsatile_beat(engine_fa
         eng.step(0.05)
         assert math.isnan(eng.state.art_sbp)
     assert abs(eng.state.art_map - eng.state.map) < 2.5
+
+
+@pytest.mark.invariant
+def test_light_to_full_arterial_resync_preserves_beating_heart_cpr_envelope(engine_factory, advance_time):
+    """Resyncing from light mode during pseudo-PEA/low-CO CPR preserves the beating+CPR arterial envelope."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=45), start=True)
+    eng.hemo.sv_tone = 0.25
+    eng.set_chest_compressions(True)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    assert eng.hemo.state.cpr_weight > 0.0 and eng.hemo.state.intrinsic_co > 0.0
+    art_before = eng.state.art_pressure
+    eng.step(0.05)
+    assert math.isfinite(eng.state.art_pressure)
+    assert eng.state.art_pressure <= max(eng.state.sbp, eng.hemo.state.cpr_sbp, art_before) + 15.0

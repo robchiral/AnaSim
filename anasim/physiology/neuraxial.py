@@ -80,11 +80,16 @@ class NeuraxialModel:
         age: float = 40.0,
         *,
         pregnant: bool = False,
+        gestational_age_weeks: float = 0.0,
         height_cm: float = 170.0,
         weight_kg: float = 70.0,
     ) -> None:
         self.age = float(age)
-        self.pregnant = bool(pregnant)
+        ga = float(gestational_age_weeks) if math.isfinite(gestational_age_weeks) else 0.0
+        if ga <= 0.0 and pregnant:
+            ga = 39.0
+        self.gestational_age_weeks = clamp(ga, 0.0, 42.0)
+        self.pregnant = self.gestational_age_weeks > 0.0
         self.height_cm = float(height_cm)
         self.weight_kg = float(weight_kg)
         # Epidural catheter, infusion settings, and recent delivery mode metadata.
@@ -395,7 +400,10 @@ class NeuraxialModel:
         # (e.g. 300-600 mg) reaches full high/total spinal levels.
         bupi_eq = clamp(raw_dose * eq_scale, 0.0, 150.0)
         age_shift = 0.06 * (self.age - 40.0)  # Veering 1988: ~2.4 segments higher at 73 vs 33 yr
-        preg_shift = 3.0 if self.pregnant else 0.0
+        # Spinal spread enhancement develops from second trimester to term
+        # (Hirabayashi 1995: 1st trim NS, 2nd +1.3, 3rd +1.7, term +2.1 derm; Lee 2009b: 15.7 wk +3 derm).
+        spinal_preg = clamp01((self.gestational_age_weeks - 8.0) / 28.0) ** 0.75 if self.gestational_age_weeks > 8.0 else 0.0
+        preg_shift = 3.0 * spinal_preg
         bar_shift = 0.0 if bar_norm == "hyperbaric" else -1.5
         # Hyperbaric spinal spread is unaffected by adult height/weight (Norris 1990),
         # whereas plain/isobaric spinal spread varies modestly with height and weight
@@ -554,7 +562,15 @@ class NeuraxialModel:
             )
             return
         age_shift = 0.05 * (self.age - 40.0)
-        preg_shift = 2.5 if self.pregnant else 0.0
+        # Epidural spread enhancement appears in the first trimester (Fagraeus 1983: 8-12 wk)
+        # and continues smoothly to term.
+        epidural_preg = (
+            0.80 * clamp01((self.gestational_age_weeks - 2.0) / 10.0)
+            + 0.20 * clamp01((self.gestational_age_weeks - 12.0) / 24.0)
+            if self.gestational_age_weeks > 2.0
+            else 0.0
+        )
+        preg_shift = 2.5 * epidural_preg
         bupi_conc_eq = conc * _NEURAXIAL_EPIDURAL_EQUIV[drug_norm]
         # Calibrated volume-spread curve (0.5% surgical: 10 mL -> ~T8, 15 mL -> ~T5, 20 mL -> ~T3;
         # dilute 0.1% labor boluses produce narrower analgesia around T10-T8, COMET Study Group UK 2001).
@@ -755,21 +771,43 @@ class NeuraxialModel:
             return
         circ = clamp01(circulation)
         # Spinal compartment: each drug evolves with its own onset and regression time constants.
+        # When a top-up drug displaces an established drug's ceiling depot, relax the displaced
+        # excess in proportion to incoming onset rather than collapsing total sensory height.
+        sp_incoming_pre = sum(max(0.0, self._spinal_depots[d] - self._spinal_levels[d]) for d in NEURAXIAL_DRUGS)
+        sp_total_rise = 0.0
         for d in NEURAXIAL_DRUGS:
             depot = self._spinal_depots[d]
             level = self._spinal_levels[d]
-            if depot > 0.0 or level > 0.0:
-                if depot > level:
-                    level += (depot - level) * (-math.expm1(-dt / max(10.0, self._spinal_taus_on[d])))
-                # Slow CSF/vascular washout requires systemic circulation.
-                if circ > 0.0:
-                    depot *= math.exp(-dt * circ / max(300.0, self._spinal_taus_off[d]))
-                if level >= depot:
+            if depot > level:
+                rise = (depot - level) * (-math.expm1(-dt / max(10.0, self._spinal_taus_on[d])))
+                self._spinal_levels[d] = level + rise
+                sp_total_rise += rise
+            if depot > 0.0 and circ > 0.0:
+                self._spinal_depots[d] = depot * math.exp(-dt * circ / max(300.0, self._spinal_taus_off[d]))
+        sp_handoff_frac = clamp01(sp_total_rise / sp_incoming_pre) if sp_incoming_pre > 1e-9 else 1.0
+        for d in NEURAXIAL_DRUGS:
+            depot = self._spinal_depots[d]
+            level = self._spinal_levels[d]
+            if level > depot:
+                if sp_incoming_pre > 1e-9:
+                    level -= (level - depot) * sp_handoff_frac
+                else:
                     level = depot
-                if level < 0.05 and depot < 0.05:
-                    level = depot = 0.0
-                self._spinal_depots[d] = depot
-                self._spinal_levels[d] = level
+            if level < 0.05 and depot < 0.05:
+                level = depot = 0.0
+            self._spinal_depots[d] = depot
+            self._spinal_levels[d] = level
+        sp_tot_depot = sum(self._spinal_depots.values())
+        sp_tot_level = sum(self._spinal_levels.values())
+        if sp_tot_level > sp_tot_depot + 1e-12:
+            sp_overshoot = sp_tot_level - sp_tot_depot
+            sp_excess = sum(max(0.0, self._spinal_levels[d] - self._spinal_depots[d]) for d in NEURAXIAL_DRUGS)
+            if sp_excess > 1e-12:
+                cut_frac = min(1.0, sp_overshoot / sp_excess)
+                for d in NEURAXIAL_DRUGS:
+                    ex = self._spinal_levels[d] - self._spinal_depots[d]
+                    if ex > 0.0:
+                        self._spinal_levels[d] -= ex * cut_frac
 
         # Epidural compartment: infusion sustains its equilibrium target while prior higher
         # boluses gradually regress at their own drug-specific kinetics.
@@ -780,9 +818,15 @@ class NeuraxialModel:
             bupi_inf_conc = self.epidural_infusion_conc_pct * _NEURAXIAL_EPIDURAL_EQUIV[inf_drug]
             potency_scale = clamp(0.65 + 2.8 * bupi_inf_conc, 0.70, 1.05)
             rate_ramp = clamp01(self.epidural_infusion_ml_hr / 2.0)
+            epidural_inf_preg = (
+                0.80 * clamp01((self.gestational_age_weeks - 2.0) / 10.0)
+                + 0.20 * clamp01((self.gestational_age_weeks - 12.0) / 24.0)
+                if self.gestational_age_weeks > 2.0
+                else 0.0
+            )
             inf_target = (
                 clamp(
-                    (9.5 + 0.55 * self.epidural_infusion_ml_hr + 0.04 * (self.age - 40.0) + (2.0 if self.pregnant else 0.0))
+                    (9.5 + 0.55 * self.epidural_infusion_ml_hr + 0.04 * (self.age - 40.0) + 2.0 * epidural_inf_preg)
                     * potency_scale,
                     8.0,
                     18.5,
@@ -808,13 +852,17 @@ class NeuraxialModel:
                         self._epidural_densities[inf_drug] = self._epidural_depot_densities[inf_drug]
                 self._epidural_depots[inf_drug] = new_depot
         pre_depots = dict(self._epidural_depots)
+        ep_incoming_pre = sum(max(0.0, pre_depots[d] - self._epidural_levels[d]) for d in NEURAXIAL_DRUGS)
+        ep_total_rise = 0.0
         for d in NEURAXIAL_DRUGS:
             depot = self._epidural_depots[d]
             level = self._epidural_levels[d]
             if depot > 0.0 or level > 0.0:
                 tau_on_d = max(20.0, self._epidural_taus_on[d])
                 if depot > level:
-                    level += (depot - level) * (-math.expm1(-dt / tau_on_d))
+                    rise = (depot - level) * (-math.expm1(-dt / tau_on_d))
+                    level += rise
+                    ep_total_rise += rise
                 if circ > 0.0:
                     decay_e = math.exp(-dt * circ / max(300.0, self._epidural_taus_off[d]))
                     if d == inf_drug and self.epidural_infusion_ml_hr > 0.0:
@@ -838,15 +886,35 @@ class NeuraxialModel:
                         self._epidural_densities[d] += (
                             depot_dens - self._epidural_densities[d]
                         ) * (-math.expm1(-dt * circ / tau_on_d))
-                if level >= depot:
-                    level = depot
-                inf_holding = d == inf_drug and self.epidural_infusion_ml_hr > 0.0
-                if not inf_holding and level < 0.05 and depot < 0.05:
-                    level = depot = 0.0
-                    self._epidural_depot_densities[d] = 0.0
-                    self._epidural_densities[d] = 0.0
                 self._epidural_depots[d] = depot
                 self._epidural_levels[d] = level
+        ep_handoff_frac = clamp01(ep_total_rise / ep_incoming_pre) if ep_incoming_pre > 1e-9 else 1.0
+        for d in NEURAXIAL_DRUGS:
+            depot = self._epidural_depots[d]
+            level = self._epidural_levels[d]
+            if level > depot:
+                if ep_incoming_pre > 1e-9:
+                    level -= (level - depot) * ep_handoff_frac
+                else:
+                    level = depot
+            inf_holding = d == inf_drug and self.epidural_infusion_ml_hr > 0.0
+            if not inf_holding and level < 0.05 and depot < 0.05:
+                level = depot = 0.0
+                self._epidural_depot_densities[d] = 0.0
+                self._epidural_densities[d] = 0.0
+            self._epidural_depots[d] = depot
+            self._epidural_levels[d] = level
+        ep_tot_depot = sum(self._epidural_depots.values())
+        ep_tot_level = sum(self._epidural_levels.values())
+        if ep_tot_level > ep_tot_depot + 1e-12:
+            ep_overshoot = ep_tot_level - ep_tot_depot
+            ep_excess = sum(max(0.0, self._epidural_levels[d] - self._epidural_depots[d]) for d in NEURAXIAL_DRUGS)
+            if ep_excess > 1e-12:
+                cut_frac = min(1.0, ep_overshoot / ep_excess)
+                for d in NEURAXIAL_DRUGS:
+                    ex = self._epidural_levels[d] - self._epidural_depots[d]
+                    if ex > 0.0:
+                        self._epidural_levels[d] -= ex * cut_frac
         self._sync_aggregate_levels()
 
         # Systemic absorption of epidural epinephrine (1:200,000; Ward 1965); requires perfusion.

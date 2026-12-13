@@ -440,3 +440,24 @@ def test_vitez_1974_hypothermia_lowers_volatile_mac():
     assert sevo.mac_at_temp(18.0) < sevo.mac_at_temp(22.0) < sevo.mac_at_temp(28.0) < sevo.mac_at_temp(37.0)
     assert 0.50 <= sevo.mac_at_temp(28.0) / sevo.mac_at_temp(37.0) <= 0.65
     assert 0.28 <= sevo.mac_at_temp(18.0) / sevo.mac_at_temp(37.0) <= 0.36
+
+
+@pytest.mark.invariant
+def test_arterial_ecmo_volatile_conserves_mass_at_partial_pump_flow():
+    """Arterial ECMO/CPB volatile mixing weights post-oxygenator blood by q_ecmo_eff / q_co
+    and conserves mass when 0 < q_ecmo < q_co - q_pulm."""
+    vpk = VolatilePK(Patient(), "Sevo", 0.65, mac_40=2.0)
+    delivered = 0.0
+    for _ in range(300):
+        vpk.step(
+            1.0, 0.0, 0.0, 5.0,
+            pulmonary_flow_l=1.0, ecmo_blood_flow_l=2.0, ecmo_sweep_l=4.0,
+            ecmo_fi_agent=0.03, ecmo_permeability=1.0, ecmo_is_arterial=True,
+        )
+        delivered += (0.03 - vpk.last_exhaust_fraction) * 4.0 / 60.0
+    body_vol = vpk.frc * vpk.state.p_alv + vpk.lambda_b_g * (
+        vpk.v_vrg * vpk.lambda_t_b_vrg * vpk.state.p_vrg
+        + vpk.v_mus * vpk.lambda_t_b_mus * vpk.state.p_mus
+        + vpk.v_fat * vpk.lambda_t_b_fat * vpk.state.p_fat
+    )
+    assert body_vol == pytest.approx(delivered, rel=0.02)

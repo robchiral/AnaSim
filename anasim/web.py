@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         check_ecmo_volatile,
         check_extracorporeal_start,
         check_extracorporeal_stop,
+        check_neuraxial_coagulation,
         check_ventilation_withdrawal,
         check_volatile_in_mh,
     )
@@ -47,10 +48,8 @@ if TYPE_CHECKING:
     from anasim.core.monitors import display_int, display_tenths, refresh_instant_alarms
     from anasim.core.projection import (
         assisted_positive_pressure,
-        central_muscle_strength,
         circuit_connected,
         displayed_rr,
-        nmba_twitch_fraction,
         ventilator_active,
     )
     from anasim.core.state import (
@@ -62,6 +61,7 @@ if TYPE_CHECKING:
     from anasim.core.utils import clamp01
     from anasim.core.utils import require_bool as _require_bool
     from anasim.extracorporeal import BloodGasManagement
+    from anasim.monitors.alarms import LIMIT_RANGES
     from anasim.monitors.bis_display import (
         emg_power_db,
         signal_quality,
@@ -106,6 +106,7 @@ def preload_runtime() -> None:
     from anasim.core import state as _state
     from anasim.core import utils as _utils
     from anasim.extracorporeal import BloodGasManagement as _BloodGasManagement
+    from anasim.monitors import alarms as _alarms_mod
     from anasim.monitors import bis_display as _bis_display
     from anasim.monitors import blood_gas as _blood_gas_mod
     from anasim.monitors import ecg as _ecg_mod
@@ -137,6 +138,7 @@ def preload_runtime() -> None:
         "check_ecmo_volatile": _clinical_actions.check_ecmo_volatile,
         "check_extracorporeal_start": _clinical_actions.check_extracorporeal_start,
         "check_extracorporeal_stop": _clinical_actions.check_extracorporeal_stop,
+        "check_neuraxial_coagulation": _clinical_actions.check_neuraxial_coagulation,
         "check_ventilation_withdrawal": _clinical_actions.check_ventilation_withdrawal,
         "check_volatile_in_mh": _clinical_actions.check_volatile_in_mh,
         "get_drug_spec": _drug_registry.get_drug_spec,
@@ -159,6 +161,7 @@ def preload_runtime() -> None:
         "_require_bool": _utils.require_bool,
         "BloodGasManagement": _BloodGasManagement,
         "BloodGasResult": _blood_gas_mod.BloodGasResult,
+        "LIMIT_RANGES": _alarms_mod.LIMIT_RANGES,
         "emg_power_db": _bis_display.emg_power_db,
         "signal_quality": _bis_display.signal_quality,
         "suppression_ratio": _bis_display.suppression_ratio,
@@ -593,6 +596,7 @@ class WebSession:
         self._clock_start = _wall_time()
         # Monotonic (time, CO2) minima of the capnogram for inspired CO2.
         self._co2_window: deque[tuple[float, float]] = deque()
+        self._co2_first_time = math.inf
         self._co2_last_time = -math.inf
         self._timeline: deque[dict] = deque(maxlen=TIMELINE_LENGTH)
         self._timeline_new: list[dict] = []
@@ -656,6 +660,7 @@ class WebSession:
             "clock_start": self._clock_start,
             "modules": dict(self._ui_modules),
             "alarm_thresholds": dict(engine.alarms.thresholds),
+            "alarm_limit_ranges": {key: list(bounds) for key, bounds in LIMIT_RANGES.items()},
             "recordings_dir": self._get_recordings_dir() if self.retain_recordings else None,
             "sample_interval": engine.waveform_interval,
             "speed_range": SPEED_RANGE,
@@ -711,7 +716,7 @@ class WebSession:
         return json.dumps(self.snapshot(binary_waves=True), separators=_JSON_SEPARATORS)
 
     def take_wave_buffer(self) -> np.ndarray | None:
-        """Return and clear the float32 (6, N) waveform buffer staged by advance_packed()."""
+        """Return and clear the float32 (7, N) waveform buffer staged by advance_packed()."""
         buf = self._last_wave_buffer
         self._last_wave_buffer = None
         return buf
@@ -994,13 +999,15 @@ class WebSession:
             "bis": _num(s.display_bis, 1),
             "bis_sr": _num(suppression_ratio(s.display_bis), 0),
             "bis_emg": _num(emg_power_db(
-                nmba_twitch_fraction(engine) * central_muscle_strength(engine),
+                s.twitch / 100.0,
                 s.loc,
                 shivering=s.shivering,
                 seizure=s.seizure_activity,
             ), 0),
             "bis_sqi": _num(signal_quality(
-                compressions=hemo_state.compressions, shivering=s.shivering, seizure=s.seizure_activity,
+                compressions=hemo_state.cpr_weight > 0.0,
+                shivering=s.shivering,
+                seizure=engine.toxicity.convulsion_intensity,
             ), 0),
             "temp": _num(display_tenths(s.temp_c), 1),
             "fluid_in": _num(s.fluid_in_ml, 1),
@@ -1063,6 +1070,8 @@ class WebSession:
             value = sample.capno_co2
             if not isfinite(value):
                 continue
+            if not math.isfinite(self._co2_first_time):
+                self._co2_first_time = t
             while window and window[-1][1] >= value:
                 window.pop()
             window.append((t, value))
@@ -1076,10 +1085,18 @@ class WebSession:
         rr = self.engine.state.rr
         lo, hi = INSPIRED_CO2_WINDOW_S
         span = min(hi, max(lo, 90.0 / rr)) if rr > 0.0 else hi
+        breath_period = (60.0 / rr) if rr > 0.0 else lo
+        observed_s = (
+            self._co2_last_time - self._co2_first_time
+            if math.isfinite(self._co2_first_time) and math.isfinite(self._co2_last_time)
+            else 0.0
+        )
         start = self._co2_last_time - span
         # Each retained entry is the minimum from its time onward.
         for t, value in self._co2_window:
             if t >= start:
+                if observed_s < min(lo, breath_period) and value > 1.0:
+                    return 0.0
                 return _num(value, 1)
         return None
 
@@ -1812,13 +1829,25 @@ class WebSession:
         drug_norm = drug.strip().lower()
         max_spinal_mg = 675.0 if drug_norm == "lidocaine" else (200.0 if drug_norm == "ropivacaine" else 150.0)
         dose = domain.bounded_number("spinal dose", dose_mg, 1.0, max_spinal_mg, unit="mg")
-        feedback = check_drug_administration(self.engine, drug_norm, amount=dose)
+        feedback = (
+            check_drug_administration(self.engine, drug_norm, amount=dose)
+            or check_neuraxial_coagulation(self.engine, action="placement")
+        )
         self.engine.give_spinal(drug=drug, dose_mg=dose, baricity=baricity)
         text = f"Spinal {baricity} {drug} {dose:g} mg given"
         return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
 
     def _cmd_neuraxial_epidural_catheter(self, placed: bool = True):
-        self.engine.place_epidural(_require_bool("placed", placed))
+        placed_bool = _require_bool("placed", placed)
+        changed = self.engine.neuraxial.epidural_catheter != placed_bool
+        feedback = (
+            check_neuraxial_coagulation(self.engine, action="placement" if placed_bool else "removal")
+            if changed
+            else None
+        )
+        self.engine.place_epidural(placed_bool)
+        if feedback is not None:
+            return self._clinical_result(feedback)
 
     def _cmd_neuraxial_epidural_bolus(
         self,
@@ -1832,7 +1861,10 @@ class WebSession:
         drug_norm = str(drug).strip().lower()
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
         conc = domain.bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
+        had_catheter = self.engine.neuraxial.epidural_catheter
         feedback = check_drug_administration(self.engine, drug_norm, amount=vol * conc * 10.0)
+        if feedback is None and not had_catheter:
+            feedback = check_neuraxial_coagulation(self.engine, action="placement")
         self.engine.give_epidural_bolus(
             drug=drug,
             volume_ml=vol,
@@ -1862,11 +1894,14 @@ class WebSession:
             or conc > prev_conc
             or (prev_rate > 0.0 and eff_drug_norm != prev_drug.strip().lower())
         )
+        had_catheter = self.engine.neuraxial.epidural_catheter
         feedback = (
             check_drug_administration(self.engine, eff_drug_norm, amount=rate * conc * 10.0)
             if rate > 0.0 and escalating
             else None
         )
+        if feedback is None and rate > 0.0 and not had_catheter:
+            feedback = check_neuraxial_coagulation(self.engine, action="placement")
         self.engine.set_epidural_infusion(rate, drug=eff_drug, concentration_pct=conc)
         text = (
             f"Epidural infusion {rate:g} mL/hr ({conc:g}% {eff_drug})"

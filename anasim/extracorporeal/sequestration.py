@@ -99,10 +99,10 @@ class CircuitSequestration:
             if model is None:
                 continue
             c1 = model.state.c1
-            if c1 <= 0.0:
+            if not math.isfinite(c1) or c1 <= 0.0:
                 continue
             v1 = model.v1
-            if v1 <= 0.0:
+            if not math.isfinite(v1) or v1 <= 0.0:
                 continue
             bound = self.adsorbed_mass.get(key, 0.0)
             cap = spec.capacity_mass * max(0.3, area_scale)

@@ -302,20 +302,32 @@ class MembraneOxygenator:
             po2_curr = clamp(po2_out, 1e-3, hi_o2)
             c_o2 = 0.0
             converged_o2 = False
-            for _ in range(22):
+            o2_stalls = 0
+            prev_span = hi_o2 - lo_o2
+            for _ in range(48):
                 c_o2, dc_do2 = oxygen_content(po2_curr, hb, p50, o2_sol)
                 vo2 = qb_eff * (c_o2 - o2_in)
                 # Gas-phase O2 partial pressure after O2 uptake and CO2 efflux into sweep gas.
                 gas_out_total = max(1e-6, sweep_total_stpd - vo2 + vco2_stage)
                 pg_o2 = clamp((sweep_o2_in_stpd - vo2) / gas_out_total * _ATM_DRY_MMHG, 0.0, _ATM_DRY_MMHG)
                 res_o2 = vo2 - d_o2 * (pg_o2 - po2_curr)
-                if abs(res_o2) < 1e-9:
+                if abs(res_o2) < 1e-9 or (hi_o2 - lo_o2) < 1e-9:
                     converged_o2 = True
                     break
                 if res_o2 > 0.0:
                     hi_o2 = po2_curr
                 else:
                     lo_o2 = po2_curr
+                new_span = hi_o2 - lo_o2
+                if new_span > 0.65 * prev_span:
+                    o2_stalls += 1
+                else:
+                    o2_stalls = 0
+                prev_span = new_span
+                if o2_stalls >= 2:
+                    po2_curr = 0.5 * (lo_o2 + hi_o2)
+                    o2_stalls = 0
+                    continue
                 # Derivative d(pg_o2)/d(vo2) <= 0, so d(res_o2)/d(po2) > 0 strictly.
                 dvo2_dp = qb_eff * dc_do2
                 dpg_dvo2 = (
@@ -791,14 +803,13 @@ class MembraneOxygenator:
             dc1, dc2 = c1 - co2_post, c2 - c1
             denom_c = dc2 - dc1
             co2_hi = max(venous_co2_mmol_l, c1, c2) + 5.0
-            co2_lo = max(0.2, min(c1, c2) - 4.0 * abs(dc1))
-            if abs(denom_c) > 1e-12:
-                co2_cand = clamp(co2_post - (dc1 * dc1) / denom_c, co2_lo, co2_hi)
+            if abs(denom_c) > 1e-12 and dc1 * denom_c < 0.0:
+                co2_cand = clamp(co2_post - (dc1 * dc1) / denom_c, 0.2, co2_hi)
             else:
                 co2_cand = c2
             do1, do2 = o1 - o2_post, o2 - o1
             denom_o = do2 - do1
-            if abs(denom_o) > 1e-12:
+            if abs(denom_o) > 1e-12 and do1 * denom_o < 0.0:
                 o2_cand = clamp(o2_post - (do1 * do1) / denom_o, 0.0, max_o2)
             else:
                 o2_cand = o2
@@ -806,7 +817,7 @@ class MembraneOxygenator:
             converged = False
             if co2_cand != c2 or o2_cand != o2:
                 res_picard = abs(dc2) + 10.0 * abs(do2)
-                for _damp in range(4):
+                for _damp in range(12):
                     try:
                         s_cand = _eval_contents(co2_cand, o2_cand)
                     except (ValueError, RuntimeError):

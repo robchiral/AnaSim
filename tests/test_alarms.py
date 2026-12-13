@@ -440,3 +440,28 @@ def test_alarm_limits_are_validated_before_they_apply():
         with pytest.raises(ValueError, match=message):
             alarms.set_limits(bad)
     assert alarms.thresholds["HR_min"] == 50.0, "a rejected change leaves every limit unchanged"
+
+
+@pytest.mark.invariant
+def test_paused_airway_and_neuraxial_transitions_update_apnea_timer_and_alarm(engine_factory, advance_time):
+    """Paused disconnect or clearing high spinal refreshes apnea_s and clears stale Apnea alarms immediately."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=47), start=True)
+    eng.set_airway_mode("Mask")
+    eng.set_mask_seal(0.0)
+    eng.set_vent_power(True)
+    advance_time(eng, 25.0, dt=0.5)
+    assert eng.state.apnea_s >= 20.0 and eng.state.alarms.get("Apnea", {}).get("high") is True
+    eng.stop()
+    eng.set_vent_power(False)
+    eng.set_airway_mode("None")
+    assert eng.state.apnea_s == 0.0
+    assert "Apnea" not in eng.state.alarms
+
+    hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=48), start=True)
+    hs.trigger_high_spinal()
+    advance_time(hs, 155.0, dt=1.0)
+    assert hs.state.apnea_s >= 20.0 and hs.state.alarms.get("Apnea", {}).get("high") is True
+    hs.stop()
+    hs.stop_neuraxial()
+    assert hs.state.apnea_s == 0.0
+    assert "Apnea" not in hs.state.alarms

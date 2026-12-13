@@ -133,6 +133,8 @@ class MalignantHyperthermia:
             self.severity = 0.0
             self._active = False
             self._controlled = False
+        elif not self._active and self.severity < 1e-6:
+            self.severity = 0.0
 
     @property
     def anoxic_reserve(self) -> float:

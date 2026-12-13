@@ -125,24 +125,202 @@ class SpO2Monitor:
         if len(times) < 2:
             return 0.0
         gap = self._clock - times[-1]
-        if gap >= _PULSE_WINDOW_S:
-            return 0.0
         interval = (times[-1] - times[0]) / (len(times) - 1)
+        timeout = min(20.0, max(_PULSE_WINDOW_S, 1.5 * interval))
+        if gap >= timeout:
+            return 0.0
         rate = 60.0 / interval if interval > 0.0 else 0.0
         if gap > 1.5 * interval:
             rate = min(rate, 60.0 / gap)
         return rate
 
-    def _register_pulse(self, stroke_fraction: float, perf: float) -> None:
+    def _register_pulse(self, stroke_fraction: float, perf: float, *, timestamp: float | None = None) -> None:
         amplitude = stroke_fraction * perf
         if stroke_fraction < _PULSE_MIN_STROKE or amplitude < _PULSE_MIN_AMPLITUDE:
             return
+        t_pulse = self._clock if timestamp is None else timestamp
         times = self._pulse_times
-        times.append(self._clock)
-        while len(times) > 2 and self._clock - times[0] > _PULSE_WINDOW_S:
+        if times and t_pulse - times[-1] > 20.0:
+            times.clear()
+        was_empty = len(times) == 0
+        times.append(t_pulse)
+        while len(times) > 2 and t_pulse - times[0] > _PULSE_WINDOW_S:
             times.popleft()
         target = PERFUSION_INDEX_REF_PCT * amplitude
-        self.perfusion_index = target if len(times) < 2 else self.perfusion_index + 0.3 * (target - self.perfusion_index)
+        self.perfusion_index = target if was_empty else self.perfusion_index + 0.3 * (target - self.perfusion_index)
+
+    def clear_pulses(self) -> None:
+        """Clear detected pleth pulse history and beat-phase latches on signal loss."""
+        self._pulse_times.clear()
+        self.perfusion_index = 0.0
+        self._beat_amplitude = 1.0
+        self._beat_perf = 0.0
+        self._beat_rr_s = None
+        self._beat_pending = False
+        self._has_pulse = False
+
+    def seed_pulses(
+        self,
+        hr_bpm: float,
+        perf: float,
+        *,
+        stroke_fraction: float = 1.0,
+        elapsed_s: float = 0.0,
+    ) -> None:
+        """Seed pulse-rate history and perfusion index from a steady organized pulsatile rhythm."""
+        self._pulse_times.clear()
+        amplitude = stroke_fraction * perf
+        if (
+            not math.isfinite(hr_bpm)
+            or hr_bpm <= 0.0
+            or not math.isfinite(perf)
+            or perf < 0.08
+            or stroke_fraction < _PULSE_MIN_STROKE
+            or amplitude < _PULSE_MIN_AMPLITUDE
+        ):
+            self.clear_pulses()
+            return
+        rr_s = 60.0 / hr_bpm
+        delay_s = min(self.peripheral_delay_s, 0.5 * rr_s)
+        el = float(elapsed_s) % rr_s if math.isfinite(elapsed_s) else 0.0
+        last_t = self._clock - (el - delay_s if el >= delay_s else el + rr_s - delay_s)
+        n_beats = max(2, min(16, int(_PULSE_WINDOW_S / rr_s)))
+        for idx in range(n_beats - 1, -1, -1):
+            t_b = last_t - idx * rr_s
+            if self._clock - t_b <= _PULSE_WINDOW_S:
+                self._pulse_times.append(t_b)
+        if len(self._pulse_times) < 2:
+            self._pulse_times.clear()
+            self._pulse_times.append(last_t - rr_s)
+            self._pulse_times.append(last_t)
+        self.perfusion_index = PERFUSION_INDEX_REF_PCT * amplitude
+        self._beat_amplitude = stroke_fraction
+        self._beat_perf = perf
+        self._beat_rr_s = rr_s
+        self._beat_pending = el < delay_s
+        self._has_pulse = True
+
+    def step_light(
+        self,
+        dt: float,
+        organized: bool,
+        beats_in_step: int,
+        elapsed_s: float,
+        rr_interval_s: float,
+        stroke_fraction: float,
+        target: float,
+        perf: float,
+        delay_scale: float,
+        *,
+        cpr_artifact: bool = False,
+    ) -> float:
+        """Advance SpO2 transit, acquisition, PR, and PI over a coarse light-mode step without waveform subsampling."""
+        if self._transit is None:
+            self._transit = [target, target, target, target]
+        if self.display_saturation is None:
+            self.display_saturation = target
+        t_start = self._clock
+        self._clock += dt
+        usable = organized and perf >= 0.08 and not cpr_artifact
+        if organized and perf > 0.0 and not cpr_artifact:
+            n_sub = max(1, math.ceil(dt / 0.25))
+            sub_dt = dt / n_sub
+            transit = self._transit
+            if not (
+                transit[0] == target
+                and transit[1] == target
+                and transit[2] == target
+                and transit[3] == target
+            ):
+                ds = delay_scale if delay_scale > 0.5 else 0.5
+                eff_delay = clamp(self.transport_delay_s * ds, 0.0, 120.0)
+                if eff_delay <= 0.0:
+                    transit[0] = transit[1] = transit[2] = transit[3] = target
+                else:
+                    stage_tau = eff_delay * 0.25
+                    if sub_dt != self._transit_dt or stage_tau != self._transit_tau:
+                        self._transit_dt = sub_dt
+                        self._transit_tau = stage_tau
+                        z = sub_dt / stage_tau
+                        decay = math.exp(-z)
+                        c1 = decay * z
+                        c2 = 0.5 * c1 * z
+                        c3 = c2 * z / 3.0
+                        self._transit_coeffs = (decay, c1, c2, c3)
+                    c0, c1, c2, c3 = self._transit_coeffs
+                    for _ in range(n_sub):
+                        u0 = transit[0] - target
+                        u1 = transit[1] - target
+                        u2 = transit[2] - target
+                        u3 = transit[3] - target
+                        transit[0] = target + c0 * u0
+                        transit[1] = target + c0 * u1 + c1 * u0
+                        transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
+                        transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
+        if not usable:
+            self.signal_valid = False
+            self._valid_beats = 0
+            self._valid_s = 0.0
+            self._reacquire_s = _REACQUIRE_WINDOW_S
+            if not organized or cpr_artifact:
+                self.clear_pulses()
+            else:
+                self._beat_pending = False
+                while self._pulse_times and self._clock - self._pulse_times[0] >= _PULSE_WINDOW_S:
+                    self._pulse_times.popleft()
+                if not self._pulse_times:
+                    self.perfusion_index = 0.0
+            return self.display_saturation
+        if rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
+            delay_s = min(self.peripheral_delay_s, 0.5 * rr_interval_s)
+            el = float(elapsed_s) % rr_interval_s if math.isfinite(elapsed_s) else 0.0
+            next_pending = el < delay_s
+            n_pulses = max(0, int(beats_in_step) + (1 if self._beat_pending else 0) - (1 if next_pending else 0))
+            if n_pulses > 0:
+                if not next_pending:
+                    last_pulse = clamp(self._clock - (el - delay_s), t_start + 1e-6, self._clock)
+                else:
+                    prev_rr = self._beat_rr_s if (self._beat_rr_s is not None and self._beat_rr_s > 0.0) else rr_interval_s
+                    last_pulse = clamp(self._clock - el - max(0.0, prev_rr - delay_s), t_start + 1e-6, self._clock)
+                if n_pulses == 1:
+                    if not self._pulse_times or last_pulse > self._pulse_times[-1] + 1e-6:
+                        self._register_pulse(stroke_fraction, perf, timestamp=last_pulse)
+                else:
+                    first_pulse = min(last_pulse, t_start + 0.5 * dt / n_pulses)
+                    if self._pulse_times and first_pulse <= self._pulse_times[-1] + 1e-6:
+                        first_pulse = min(last_pulse, self._pulse_times[-1] + max(1e-3, (last_pulse - self._pulse_times[-1]) / n_pulses))
+                    span = max(0.0, last_pulse - first_pulse)
+                    for idx in range(n_pulses):
+                        t_b = first_pulse + span * idx / (n_pulses - 1)
+                        self._register_pulse(stroke_fraction, perf, timestamp=t_b)
+            self._beat_amplitude = stroke_fraction
+            self._beat_perf = perf
+            self._beat_rr_s = rr_interval_s
+            self._beat_pending = next_pending
+            self._has_pulse = True
+        if not self.signal_valid:
+            self._valid_s += dt
+            self._valid_beats += max(0, int(beats_in_step))
+            if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
+                self.signal_valid = True
+                self._transit = [min(val, target) for val in self._transit]
+            else:
+                return self.display_saturation
+        finger_sat = self._transit[3]
+        rem_dt = dt
+        if self._reacquire_s > 0.0:
+            re_dt = min(rem_dt, self._reacquire_s)
+            self._reacquire_s = max(0.0, self._reacquire_s - re_dt)
+            self.display_saturation += (-math.expm1(-re_dt / _REACQUIRE_TAU_S)) * (
+                finger_sat - self.display_saturation
+            )
+            rem_dt -= re_dt
+        if rem_dt > 0.0 and finger_sat != self.display_saturation:
+            tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
+            self.display_saturation += (-math.expm1(-rem_dt / tau)) * (
+                finger_sat - self.display_saturation
+            )
+        return self.display_saturation
 
     def reset_delay(self, saturation: float) -> None:
         """Seed the circulatory transit pipeline directly to saturation (%)."""
@@ -204,12 +382,7 @@ class SpO2Monitor:
                 idx = min(self._template_max_index, max(0, int(phase * self._template_max_index)))
                 pleth_voltage = self._template[idx] * self._beat_perf * self._beat_amplitude
         else:
-            self._beat_amplitude = 1.0
-            self._beat_perf = 0.0
-            self._beat_rr_s = None
-            self._beat_pending = False
-            self._has_pulse = False
-            self._pulse_times.clear()
+            self.clear_pulses()
             pleth_voltage = 0.0
 
         if organized and perf > 0.0 and not cpr_artifact:
@@ -254,6 +427,13 @@ class SpO2Monitor:
             self._valid_beats = 0
             self._valid_s = 0.0
             self._reacquire_s = _REACQUIRE_WINDOW_S
+            if not organized or cpr_artifact:
+                self.clear_pulses()
+            else:
+                while self._pulse_times and self._clock - self._pulse_times[0] >= _PULSE_WINDOW_S:
+                    self._pulse_times.popleft()
+                if not self._pulse_times:
+                    self.perfusion_index = 0.0
             return pleth_voltage, self.display_saturation
 
         if not self.signal_valid:

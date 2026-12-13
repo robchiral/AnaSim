@@ -285,6 +285,21 @@ def test_shrinking_reservoir_conserves_o2_mass():
     o2_final = (fixed + circuit.reservoir_volume) * circuit.composition.fio2
     assert o2_final == pytest.approx(o2_initial + (0.1 - 0.3) * 0.1, abs=1e-9)
 
+    # Small circuits (<2 L total volume) also conserve N2 mass without an artificial 1 L floor.
+    small = CircleSystem(volume_l=1.5)
+    small.fgf_o2 = small.fgf_air = small.fgf_n2o = 0.0
+    small.composition.fio2, small.composition.fin2 = 0.5, 0.5
+    s_fixed = small.volume - small.reservoir_capacity
+    n2_init = (s_fixed + small.reservoir_volume) * small.composition.fin2
+    for _ in range(180):
+        small.step(1.0, uptake_o2=0.25, uptake_agent=0.0)
+    n2_final = (s_fixed + small.reservoir_volume) * small.composition.fin2
+    assert n2_final == pytest.approx(n2_init, abs=1e-6)
+    with pytest.raises(ValueError):
+        CircleSystem(volume_l=0.0)
+    with pytest.raises(ValueError):
+        CircleSystem(volume_l=float("nan"))
+
 
 @pytest.mark.invariant
 def test_closed_circuit_inert_gas_stpd_conservation(engine_factory, advance_time):

@@ -1430,3 +1430,49 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
     assert hemo.lung_water_ml_kg == 0.0
     if fluid == "saline":
         assert hemo.fluids.concentration("chloride") > 105.0
+
+
+@pytest.mark.invariant
+def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
+    """Homogeneous bleed or CPB park/discard/unpark after IV CaCl2 preserves active iCa and Cl-,
+    and _strong_ion_unmixed rescales consistently across shift_water, osmotic shifts, urine, and RBCs."""
+    # 3.7: CaCl2 central iCa and paired Cl- stay consistent across bleed, park, and partial discard+unpark.
+    fb = FluidBalance(70.0, 5000.0, 2000.0)
+    fb.give_calcium_chloride(6.8)
+    ica0 = fb.ionized_calcium(7.4)
+    cl0 = fb.concentration("chloride")
+    fb_b = copy.deepcopy(fb)
+    fb_b.bleed(2000.0, 0.30)
+    fb_p = copy.deepcopy(fb)
+    fb_p.park_isolated_circuit(2000.0, 600.0)
+    fb_d = copy.deepcopy(fb_p)
+    fb_d.discard_parked_circuit(1000.0, 300.0)
+    fb_d.unpark_isolated_circuit()
+    for state_fb in (fb_b, fb_p, fb_d):
+        assert state_fb.ionized_calcium(7.4) == pytest.approx(ica0, abs=0.03)
+        assert state_fb.concentration("chloride") == pytest.approx(cl0, abs=1e-4)
+
+    # 3.8: _strong_ion_unmixed stays invariant across extravasation, washed RBCs, osmotic shift, and urine.
+    fb2 = FluidBalance(70.0, 5000.0, 2000.0)
+    fb2.infuse(2000.0, 2000.0, 0.0, "d5w")
+    na_d5 = fb2.concentration("sodium")
+    fb_sw = copy.deepcopy(fb2)
+    fb_sw.shift_water(-1500.0)
+    assert fb_sw.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
+    fb_rbc = copy.deepcopy(fb2)
+    fb_rbc.infuse(1000.0, 1000.0, 1.0, "blood")
+    assert fb_rbc.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
+    fb_osm = copy.deepcopy(fb2)
+    fb_osm.shift_osmotic_plasma_water(-200.0)
+    assert fb_osm.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
+    fb_eq = copy.deepcopy(fb2)
+    e_before = fb_eq.active_ecf_l
+    fb_eq._equilibrate_cell_water(0.5)
+    assert fb_eq.concentration("sodium") == pytest.approx(na_d5 * (e_before / fb_eq.active_ecf_l), abs=1e-4)
+
+    fb_ns = FluidBalance(70.0, 5000.0, 2000.0)
+    fb_ns.infuse(2000.0, 2000.0, 0.0, "saline")
+    u_before_conc = fb_ns._strong_ion_unmixed["sodium"] / fb_ns._central_strong_ion_vol_l
+    fb_ns.lose_urine(1500.0)
+    u_after_conc = fb_ns._strong_ion_unmixed["sodium"] / fb_ns._central_strong_ion_vol_l
+    assert u_after_conc == pytest.approx(u_before_conc, abs=1e-6)

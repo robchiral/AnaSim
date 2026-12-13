@@ -241,10 +241,7 @@ class ExtracorporealSystem:
         self.state.lv_vent_l_min = lv_v
         self.state.sweep_fco2 = fco2
         self.state.venous_clamp_open = v_clamp
-        if q_flow <= 1e-6 or sweep <= 1e-6:
-            self.state.o2_transfer_ml_min = 0.0
-            self.state.co2_removal_ml_min = 0.0
-            self.state.exhaust_sevo_percent = 0.0
+        self._sync_zero_flow_outputs()
         if fresh:
             self._last_pass = None
             self.oxygenator._vv_warm_start = None
@@ -482,6 +479,7 @@ class ExtracorporealSystem:
         gate = clamp01(st.reservoir_volume_ml / 100.0)
         st.blood_flow_l_min = st.target_blood_flow_l_min * gate
         st.effective_blood_flow_l_min = st.blood_flow_l_min
+        self._sync_zero_flow_outputs()
         return prime if fresh else 0.0
 
     def stop(self, *, core_temp_c: float = 37.0) -> None:
@@ -529,12 +527,22 @@ class ExtracorporealSystem:
             self.state.blood_flow_l_min = self.state.target_blood_flow_l_min
             self.state.effective_blood_flow_l_min = self.state.blood_flow_l_min * (1.0 - self.state.recirculation_fraction)
         if self.state.blood_flow_l_min <= 1e-6:
-            self.state.o2_transfer_ml_min = 0.0
-            self.state.co2_removal_ml_min = 0.0
-            self.state.exhaust_sevo_percent = 0.0
             self._last_pass = None
+        self._sync_zero_flow_outputs()
         if self.is_cpb:
             self._sync_cardioplegia_state()
+
+    def _sync_zero_flow_outputs(self) -> None:
+        """Keep oxygenator transfer and exhaust sevo consistent when blood or sweep flow is zero."""
+        st = self.state
+        if st.sweep_gas_l_min <= 1e-6:
+            st.o2_transfer_ml_min = 0.0
+            st.co2_removal_ml_min = 0.0
+            st.exhaust_sevo_percent = 0.0
+        elif st.blood_flow_l_min <= 1e-6:
+            st.o2_transfer_ml_min = 0.0
+            st.co2_removal_ml_min = 0.0
+            st.exhaust_sevo_percent = float(st.sweep_sevo_percent)
 
     def apply_closed_circuit_drainage_limit(
         self,
@@ -568,16 +576,14 @@ class ExtracorporealSystem:
             st.effective_blood_flow_l_min = st.blood_flow_l_min
         else:
             st.effective_blood_flow_l_min = st.blood_flow_l_min * (1.0 - st.recirculation_fraction)
+        self._sync_zero_flow_outputs()
         return st.blood_flow_l_min
 
     def set_sweep_gas(self, l_min: float) -> None:
         if not self.is_active:
             raise ValueError("Sweep gas flow can only be adjusted during active support")
         self.state.sweep_gas_l_min = bounded_number("sweep gas flow", l_min, 0.0, 15.0, unit="L/min")
-        if self.state.sweep_gas_l_min <= 1e-6:
-            self.state.o2_transfer_ml_min = 0.0
-            self.state.co2_removal_ml_min = 0.0
-            self.state.exhaust_sevo_percent = 0.0
+        self._sync_zero_flow_outputs()
 
     def set_sweep_fio2(self, fio2: float) -> None:
         if not self.is_active:
@@ -594,6 +600,7 @@ class ExtracorporealSystem:
             raise ValueError("Oxygenator sevoflurane can only be adjusted during active support")
         val = bounded_number("oxygenator sevoflurane", percent, 0.0, 8.0, unit="%")
         self.state.sweep_sevo_percent = val
+        self._sync_zero_flow_outputs()
 
     def set_membrane_area(self, area_m2: float) -> None:
         if not self.is_active:

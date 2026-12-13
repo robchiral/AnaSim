@@ -86,6 +86,8 @@ export class CasePanel {
   destroy() {
     this.listeners.abort();
     this.elReviewDialog.close();
+    const monitorEl = document.querySelector?.(".monitor");
+    if (monitorEl?.dataset) delete monitorEl.dataset.caseFrozen;
     for (const [control, disabled] of this.disabledControls) {
       if (control.dataset) delete control.dataset.caseFrozen;
       control.disabled = disabled;
@@ -98,7 +100,11 @@ export class CasePanel {
     if (this.frozen) return;
     this.frozen = true;
     setHidden($("clinical-feedback"), true);
-    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #speed, .speed-preset, #record')) {
+    const limitsDialog = $("limits-dialog");
+    if (limitsDialog?.open) limitsDialog.close();
+    const monitorEl = document.querySelector?.(".monitor");
+    if (monitorEl?.dataset) monitorEl.dataset.caseFrozen = "true";
+    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #ecg-lead, #speed, .speed-preset, #record')) {
       if (!this.disabledControls.has(control)) {
         this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
       }

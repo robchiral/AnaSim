@@ -906,3 +906,60 @@ def test_hemorrhage_at_blood_volume_floor_halts_fibrinogen_washout(engine_factor
     floor_eng.start_hemorrhage(1000.0)
     advance_time(floor_eng, 10.0, dt=1.0, monitors=False)
     assert abs(floor_eng.coagulation.state.fibrinogen_g_l - fib_floor0) < 0.02
+
+
+@pytest.mark.invariant
+def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_factory, advance_time):
+    """Acidemia NaHCO3 and del Nido cardioplegia refresh hemostasis outputs on the same step,
+    and standalone CoagulationModel.step stays continuous at circulation 0 -> 1e-6."""
+    acid = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=21),
+        start=True,
+    )
+    acid.hemo.fluids.base_meq -= 180.0
+    acid.resp.sync_fluid_balance_now(acid.hemo.hb_conc, acid.hemo.get_hematocrit(), acid.hemo.blood_volume)
+    acid.step(2.0)
+    assert acid.coagulation.state.bleeding_multiplier > 1.1
+    acid.give_sodium_bicarbonate(100.0)
+    acid.step(2.0)
+    bm1 = acid.coagulation.state.bleeding_multiplier
+    acid.step(0.01)
+    assert abs(acid.coagulation.state.bleeding_multiplier - bm1) < 0.002
+
+    cpg = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=22),
+        start=True,
+    )
+    cpg.start_cpb(blood_flow_l_min=4.5)
+    advance_time(cpg, 5.0, dt=1.0, monitors=False)
+    cpg.set_cpb_cross_clamp(True)
+    cpg.give_cardioplegia("del_nido")
+    cpg.step(2.0)
+    fib1 = cpg.state.fibrinogen_g_l
+    cpg.step(0.01)
+    assert cpg.state.fibrinogen_g_l <= fib1 + 1e-4
+
+    pt = Patient()
+    c0, c1 = CoagulationModel(), CoagulationModel()
+    h0, p0 = HeparinPK(pt), ProtaminePK(pt)
+    h1, p1 = HeparinPK(pt), ProtaminePK(pt)
+    h0.state.c1 = h1.state.c1 = 2.0
+    s0 = c0.step(1.0, h0, p0, circulation=0.0)
+    s1 = c1.step(1.0, h1, p1, circulation=1e-6)
+    assert abs(s1.act_s - s0.act_s) < 0.1
+
+    # refresh_post_physiology preserves convex-hull monotonicity when lagged above pv_eff.
+    cm_lag = CoagulationModel()
+    cm_lag._pv_mix_ml = 3200.0
+    cm_lag._last_target_pv_ml = 3000.0
+    cm_lag.refresh_post_physiology(
+        5.0,
+        plasma_volume_ml=3100.0,
+        temp_c=37.0,
+        ph=7.4,
+        hematocrit=0.41,
+        baseline_hct=0.41,
+        ionized_calcium_mmol_l=1.2,
+        circulation=0.5,
+    )
+    assert 3100.0 <= cm_lag._pv_mix_ml <= 3200.0

@@ -59,7 +59,13 @@ def pregnancy_factors(gestational_age_weeks: float) -> PregnancyFactors:
     Gestational age counts from the last menstrual period, about two weeks
     before fertilization.
     """
-    if not math.isfinite(gestational_age_weeks) or gestational_age_weeks < 0.0 or gestational_age_weeks > 42.0:
+    if (
+        isinstance(gestational_age_weeks, bool)
+        or not isinstance(gestational_age_weeks, (int, float))
+        or not math.isfinite(gestational_age_weeks)
+        or gestational_age_weeks < 0.0
+        or gestational_age_weeks > 42.0
+    ):
         raise ValueError("gestational_age_weeks must be finite and between 0 and 42 weeks")
     if gestational_age_weeks <= 2.0:
         return PregnancyFactors()

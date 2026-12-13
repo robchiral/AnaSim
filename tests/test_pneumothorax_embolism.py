@@ -238,12 +238,20 @@ def test_pneumothorax_and_embolism_step_size_invariance(engine_factory, advance_
 
 
 def test_crisis_starters_reject_non_finite_inputs(engine_factory):
-    """Pneumothorax and VAE starters reject non-finite volumes."""
+    """Pneumothorax and VAE starters reject non-finite volumes, and pneumothorax respects MAX_PLEURAL_VOLUME_L."""
+    from anasim.physiology.pneumothorax import MAX_PLEURAL_VOLUME_L, PneumothoraxModel
+
     pe = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=False)
     with pytest.raises(ValueError):
         pe.start_pneumothorax(1.0, initial_volume_l=float("nan"))
     with pytest.raises(ValueError):
         pe.start_venous_air_embolism(10.0, initial_bolus_ml=float("inf"))
+    with pytest.raises(ValueError):
+        PneumothoraxModel(float("nan"))
+    ptx = PneumothoraxModel()
+    ptx.n2o_volume_l = 2.4
+    ptx.start(initial_volume_l=3.0)
+    assert ptx.total_volume_l <= MAX_PLEURAL_VOLUME_L + 1e-9
 
 
 @pytest.mark.invariant

@@ -526,3 +526,76 @@ def test_kurz_1993_vassilieff_1995_spinal_thermoregulation(engine_factory, advan
     sh_e = elderly.thermal.shivering_threshold(0.0, elderly.neuraxial.shiver_threshold_shift_c)
     assert vc_y - sh_y >= 0.50
     assert sh_y - sh_e >= 0.55
+
+
+@pytest.mark.clinical
+def test_cross_drug_neuraxial_topup_monotonic_and_gestational_age_scaling(engine_factory, advance_time):
+    """Cross-drug spinal/epidural top-ups preserve block height monotonically without collapsing
+    established levels, and pregnancy neuraxial spread increases smoothly with gestational age
+    (Fagraeus 1983; Hirabayashi 1995; Lee 2009b) without requiring left-lateral tilt at 8 wk."""
+    from anasim.physiology.neuraxial import NeuraxialModel
+    from anasim.scenarios.neuraxial import create_high_spinal
+
+    # 2.4: all cross-drug epidural & spinal top-ups remain non-decreasing at +0.1 s.
+    for first_drug, second_drug in (
+        ("bupivacaine", "lidocaine"),
+        ("lidocaine", "bupivacaine"),
+        ("ropivacaine", "bupivacaine"),
+    ):
+        nm_epi = NeuraxialModel(height_cm=170.0, age=40.0)
+        nm_epi.give_epidural_bolus(first_drug, 15.0, 0.5 if first_drug != "lidocaine" else 2.0)
+        for _ in range(180):
+            nm_epi.step(5.0)
+        before_epi = nm_epi.sensory_level
+        nm_epi.give_epidural_bolus(second_drug, 10.0, 2.0 if second_drug == "lidocaine" else 0.5)
+        nm_epi.step(0.1)
+        assert nm_epi.sensory_level >= before_epi - 0.05
+
+        nm_sp = NeuraxialModel(height_cm=170.0, age=40.0)
+        nm_sp.give_spinal(first_drug, 12.5 if first_drug != "lidocaine" else 60.0)
+        for _ in range(120):
+            nm_sp.step(5.0)
+        before_sp = nm_sp.sensory_level
+        nm_sp.give_spinal(second_drug, 40.0 if second_drug == "lidocaine" else 10.0)
+        nm_sp.step(0.1)
+        assert nm_sp.sensory_level >= before_sp - 0.05
+
+    # High spinal unconsciousness stays intact after a cross-drug top-up.
+    hs = NeuraxialModel(height_cm=170.0, age=40.0)
+    hs.give_spinal("bupivacaine", 15.0, high_spinal=True)
+    for _ in range(120):
+        hs.step(5.0)
+    unc_before = hs.unconsciousness
+    assert unc_before > 0.8
+    hs.give_spinal("lidocaine", 40.0)
+    hs.step(0.1)
+    assert hs.unconsciousness >= unc_before - 0.02
+
+    # 2.9: spinal and epidural spread scale smoothly across gestational age (no 12-wk cliff).
+    spinal_levels = []
+    epi_levels = []
+    for ga in (0.0, 4.0, 12.0, 16.0, 39.0):
+        ms = NeuraxialModel(height_cm=165.0, age=30.0, pregnant=(ga > 0.0), gestational_age_weeks=ga)
+        ms.give_spinal("bupivacaine", 10.0)
+        for _ in range(180):
+            ms.step(5.0)
+        spinal_levels.append(ms.sensory_level)
+
+        me = NeuraxialModel(height_cm=165.0, age=30.0, pregnant=(ga > 0.0), gestational_age_weeks=ga)
+        me.give_epidural_bolus("lidocaine", 15.0, 2.0)
+        for _ in range(180):
+            me.step(5.0)
+        epi_levels.append(me.sensory_level)
+    assert spinal_levels[0] == pytest.approx(spinal_levels[1], abs=0.05)
+    assert spinal_levels[1] < spinal_levels[2] < spinal_levels[3] < spinal_levels[4]
+    assert epi_levels[0] < epi_levels[2] <= epi_levels[4]
+
+    # Early pregnancy (8 wk) has no aortocaval compression, so high_spinal does not require left tilt.
+    early_preg = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=7),
+        start=True, sex="female", gestational_age_weeks=8.0,
+    )
+    assert early_preg.patient.pregnancy.supine_output_loss == 0.0
+    scen = create_high_spinal()
+    step = next(s for s in scen.steps if s.id == "FLUID_O2")
+    assert "left" not in step.instruction_for(early_preg).lower()

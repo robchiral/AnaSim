@@ -1,13 +1,34 @@
 // Arrow keys and the mouse wheel adjust a focused number field by its step, like
 // turning a knob; Shift moves ten steps. Edits still need Apply where fields use it.
 
-function stepOf(input) {
-  const step = Number(input.dataset.step ?? input.getAttribute("step"));
-  return Number.isFinite(step) && step > 0 ? step : 1;
+function inferredStep(input) {
+  const max = input.max === "" ? Infinity : Number(input.max);
+  const current = Number(input.value);
+  if (Number.isFinite(max) && max > 0 && max < 1) {
+    return 10 ** Math.floor(Math.log10(max / 10));
+  }
+  const ref = input.value.trim() !== "" && Number.isFinite(current) && Math.abs(current) > 0
+    ? Math.abs(current)
+    : (Number.isFinite(max) && max > 0 ? max / 10 : 1);
+  if (ref < 0.05) return 0.005;
+  if (ref < 0.25) return 0.01;
+  if (ref < 1) return 0.05;
+  if (ref < 5) return 0.1;
+  return 1;
 }
 
-function decimals(step) {
-  const text = String(step);
+function stepOf(input) {
+  const step = Number(input.dataset?.step ?? input.getAttribute?.("step"));
+  return Number.isFinite(step) && step > 0 ? step : inferredStep(input);
+}
+
+function decimals(value) {
+  const text = String(value);
+  if (text.includes("e-") || text.includes("E-")) {
+    const [coeff, exp] = text.toLowerCase().split("e-");
+    const frac = coeff.includes(".") ? coeff.split(".")[1].length : 0;
+    return frac + Number(exp);
+  }
   return text.includes(".") ? text.split(".")[1].length : 0;
 }
 
@@ -21,7 +42,12 @@ export function nudgeNumber(input, direction, large = false) {
   // Snap to the step grid so model-derived values return to round numbers.
   const snapped = direction > 0 ? Math.floor(raw / step + 1e-9) * step : Math.ceil(raw / step - 1e-9) * step;
   const next = Math.min(max, Math.max(min, snapped));
-  const text = String(Number(next.toFixed(decimals(step))));
+  const digits = Math.max(
+    decimals(step),
+    next === min && Number.isFinite(min) ? decimals(min) : 0,
+    next === max && Number.isFinite(max) ? decimals(max) : 0,
+  );
+  const text = String(Number(next.toFixed(Math.min(digits, 10))));
   if (text === input.value) return;
   input.value = text;
   input.dispatchEvent(new Event("input", { bubbles: true }));

@@ -135,6 +135,7 @@ def create_sepsis_response() -> Scenario:
             ),
             check_requirements=require_hypotension_or_treatment(
                 start_map, "sepsis", "begin fluid resuscitation and support pressure",
+                pressors=("nore", "vaso", "epi", "phenyl"),
             ),
         ),
         ScenarioStep(

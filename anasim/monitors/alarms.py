@@ -1,5 +1,7 @@
 import math
 
+from anasim.patient.domain import bounded_number
+
 THRESHOLDS = {
     "BIS_min": 20, "BIS_max": 70,
     "MAP_min": 60, "MAP_max": 110,
@@ -85,11 +87,7 @@ class AlarmSystem:
             bounds = LIMIT_RANGES.get(key)
             if bounds is None:
                 raise ValueError(f"Unknown alarm limit: {key!r}")
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
-                raise ValueError(f"{key} must be a finite number")
-            if not bounds[0] <= raw <= bounds[1]:
-                raise ValueError(f"{key} must be between {bounds[0]:g} and {bounds[1]:g}")
-            updated[key] = float(raw)
+            updated[key] = bounded_number(key, raw, bounds[0], bounds[1])
         for name in {key.rsplit("_", 1)[0] for key in limits}:
             low, high = updated.get(f"{name}_min"), updated.get(f"{name}_max")
             if low is not None and high is not None and low >= high:

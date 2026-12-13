@@ -34,8 +34,8 @@ class DataRecorder:
         if not isinstance(output_dir, (str, os.PathLike)):
             raise ValueError("output_dir must be a path string")
         output_dir_str = os.fspath(output_dir)
-        if not isinstance(output_dir_str, str):
-            raise ValueError("output_dir must be a path string")
+        if not isinstance(output_dir_str, str) or not output_dir_str.strip():
+            raise ValueError("output_dir must be a non-empty path string")
         interval = finite_number("sample_interval_sec", sample_interval_sec)
         if interval < 0.0 or (0.0 < interval < MIN_DT_S):
             raise ValueError(f"sample_interval_sec must be 0 or at least {MIN_DT_S:g} s")

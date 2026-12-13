@@ -4,6 +4,9 @@ import math
 from bisect import bisect_right
 from typing import TYPE_CHECKING
 
+from anasim.core.utils import clamp
+from anasim.patient.domain import finite_number
+
 from .fatigue import RespiratoryFatigue
 
 if TYPE_CHECKING:
@@ -26,6 +29,15 @@ class RespiratoryMechanics:
                  aeration: "LungAeration | None" = None,
                  max_inspiratory_pressure: float = RespiratoryFatigue.MAX_PRESSURE):
         """Static compliance in L/cmH2O; airway and tube resistance in cmH2O/(L/s)."""
+        compliance = finite_number("compliance", compliance)
+        resistance = finite_number("resistance", resistance)
+        max_inspiratory_pressure = finite_number("max_inspiratory_pressure", max_inspiratory_pressure)
+        if compliance <= 0.0:
+            raise ValueError("compliance must be greater than zero")
+        if resistance <= 0.0:
+            raise ValueError("resistance must be greater than zero")
+        if max_inspiratory_pressure < 0.0:
+            raise ValueError("max_inspiratory_pressure must be nonnegative")
         self.compliance = compliance
         self.resistance = resistance
         self.reference_resistance = resistance  # Before acute airway obstruction.
@@ -353,6 +365,9 @@ class FlowSegment:
     def flow(self, t: float) -> float:
         return self.q
 
+    def dflow(self, t: float) -> float:
+        return 0.0
+
     def p2(self, t: float) -> float:
         return self.asymptote + (self.p20 - self.asymptote) * self._exp(t)
 
@@ -431,12 +446,15 @@ class SineSegment(FlowSegment):
     def flow(self, t: float) -> float:
         return self.amplitude * self.w * math.sin(self.w * (self.u0 + t))
 
+    def dflow(self, t: float) -> float:
+        return self.amplitude * self.w * self.w * math.cos(self.w * (self.u0 + t))
+
     def p2(self, t: float) -> float:
         return self.offset * self._exp(t) + self.gain * self._forced(self.u0 + t)
 
     def dpaw(self, t: float) -> float:
         flow = self.flow(t)
-        dflow = self.amplitude * self.w * self.w * math.cos(self.w * (self.u0 + t))
+        dflow = self.dflow(t)
         dp2 = self.e2 * flow - self.p2(t) / self.tau
         return self.resistance * dflow + self.elastance * flow + dp2 - self.m1
 
@@ -633,7 +651,16 @@ class ExpiratorySegment(PressureSegment):
     pressure drop.
     """
 
-    __slots__ = ()
+    __slots__ = (
+        "ceiling_resistance",
+        "cpr_p0",
+        "cpr_p1",
+        "elastance",
+        "exp_resistance",
+        "limited",
+        "pmus0",
+        "pmus1",
+    )
 
     def __init__(
         self,
@@ -648,9 +675,9 @@ class ExpiratorySegment(PressureSegment):
         cpr_pressure: tuple[float, float] = (0.0, 0.0),
     ):
         resistance, ceiling_resistance, limited = parameters
+        e_eff = (1.0 / lung.compliance) if elastance is None else elastance
         if limited:
-            e = (1.0 / lung.compliance) if elastance is None else elastance
-            recoil_now = recoil_offset + e * lung.volume + lung.p2
+            recoil_now = recoil_offset + e_eff * lung.volume + lung.p2
             collapse_p = -lung.peep - lung._expiratory_collapse_offset()
             if recoil_now <= collapse_p:
                 # Zero-ceiling airway collapse prevents viscoelastic p2 relaxation from
@@ -674,6 +701,21 @@ class ExpiratorySegment(PressureSegment):
             )
         self.p0, self.p1 = pressure
         self.rs = series_resistance
+        self.elastance = e_eff
+        self.limited = limited
+        self.exp_resistance = resistance
+        self.ceiling_resistance = ceiling_resistance
+        self.pmus0, self.pmus1 = pmus
+        self.cpr_p0, self.cpr_p1 = cpr_pressure
+
+    def free_flow_margin(self, t: float) -> float:
+        """Signed excess of free-flow drive over the expiratory flow-limitation ceiling (L/s)."""
+        vol_t, p2_t = self.state(t)
+        recoil_t = self.recoil_offset + self.elastance * vol_t + p2_t
+        drive_t = (self.p0 + self.p1 * t) + (self.pmus0 + self.pmus1 * t) - (self.cpr_p0 + self.cpr_p1 * t)
+        free_flow_t = (drive_t - recoil_t) / (self.exp_resistance + self.rs)
+        raw_ceil = (self.lung.peep + recoil_t + self.lung._expiratory_collapse_offset()) / self.ceiling_resistance
+        return free_flow_t + (raw_ceil if raw_ceil > 0.0 else 0.0)
 
 
 class PatientEffort:
@@ -727,7 +769,8 @@ class PatientEffort:
 
     def set_drive(self, rr: float, vt_l: float) -> None:
         """Rate and unassisted volume for the breaths that follow."""
-        self.rr, self.target_vt = max(0.0, rr), max(0.0, vt_l)
+        self.rr = clamp(float(rr), 0.0, 200.0) if math.isfinite(rr) else 0.0
+        self.target_vt = clamp(float(vt_l), 0.0, 5.0) if math.isfinite(vt_l) else 0.0
 
     def note_assistance(self, dt: float, pressure_area: float) -> None:
         """Accumulate delivered airway pressure above PEEP during contraction."""

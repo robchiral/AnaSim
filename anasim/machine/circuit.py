@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from anasim.core.utils import clamp, clamp01
 from anasim.machine.gas_supply import GasSupplySystem
+from anasim.patient.domain import finite_number
 
 
 @dataclass
@@ -17,6 +18,9 @@ class CircleSystem:
     """Well-mixed circle with patient uptake and spill of surplus fresh gas."""
 
     def __init__(self, volume_l: float = 6.0):
+        volume_l = finite_number("volume_l", volume_l)
+        if volume_l <= 0.0:
+            raise ValueError("volume_l must be greater than zero")
         self.volume = volume_l  # Including the bag
         self.reservoir_capacity = min(3.0, 0.5 * volume_l)
         self.reservoir_volume = self.reservoir_capacity
@@ -248,8 +252,8 @@ class CircleSystem:
         spill = spill_bulk - bypassed_n2
         total_vent = spill + leak_l_min
         o2_flow = delivered_o2 + delivered_flush + 0.21 * delivered_air
-        eff_volume = max(1.0, self.volume - (self.reservoir_capacity - prev_reservoir))
-        next_eff_volume = max(1.0, self.volume - (self.reservoir_capacity - self.reservoir_volume))
+        eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - prev_reservoir))
+        next_eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - self.reservoir_volume))
         eff_change_rate = (next_eff_volume - eff_volume) / dt_min if dt_min > 0.0 else 0.0
         outflow = total_vent + eff_change_rate
         # Exact constant-rate integration of d(V F)/dt = inflow - uptake - total_vent * F.

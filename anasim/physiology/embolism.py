@@ -50,6 +50,7 @@ class PulmonaryEmbolismModel:
         self.vae_active: bool = False
         self.vae_entrainment_ml_min: float = 0.0
         self.vae_air_ml: float = 0.0
+        self._pending_vae_bolus_ml: float = 0.0
         self._vae_distal_ml: float = 0.0
         self._vae_aspirate_cooldown_s: float = 0.0
         self.vae_n2o_factor: float = 1.0
@@ -160,27 +161,41 @@ class PulmonaryEmbolismModel:
                 if self.pe_active and self.pe_obstruction < est_thresh:
                     self._thrombolysis_deferred_immature = True
 
-    def start_vae(self, rate_ml_min: float = 55.0, *, initial_bolus_ml: float = 45.0) -> None:
+    def start_vae(
+        self,
+        rate_ml_min: float = 55.0,
+        *,
+        initial_bolus_ml: float = 45.0,
+        pulmonary_circulation: float = 1.0,
+    ) -> None:
         """Start continuous surgical venous air entrainment with an optional initial bolus."""
         rate = clamp(finite_number("VAE entrainment rate", rate_ml_min), 0.0, 300.0)
         bolus = finite_number("VAE initial bolus", initial_bolus_ml)
+        pulm_circ = clamp_finite(pulmonary_circulation, 0.0, 1.0, 0.0)
         if self.vae_air_ml <= 1e-4:
             self.vae_n2o_factor = 1.0
         self.vae_active = True
         self.vae_entrainment_ml_min = rate
         if bolus > 0.0:
-            self.vae_air_ml = clamp(self.vae_air_ml + bolus, 0.0, 600.0)
+            imm = bolus * pulm_circ
+            deferred = bolus - imm
+            if imm > 0.0:
+                self.vae_air_ml = clamp(self.vae_air_ml + imm, 0.0, 600.0)
+            if deferred > 0.0:
+                self._pending_vae_bolus_ml = clamp(self._pending_vae_bolus_ml + deferred, 0.0, 600.0)
 
     def stop_vae(self) -> None:
         """Stop surgical venous air entrainment (surgeon floods field / lowers surgical site)."""
         self.vae_active = False
         self.vae_entrainment_ml_min = 0.0
+        self._pending_vae_bolus_ml = 0.0
 
     def clear_vae(self) -> None:
         """Clear all intravascular air immediately."""
         self.vae_active = False
         self.vae_entrainment_ml_min = 0.0
         self.vae_air_ml = 0.0
+        self._pending_vae_bolus_ml = 0.0
         self._vae_distal_ml = 0.0
         self._vae_aspirate_cooldown_s = 0.0
         self.vae_n2o_factor = 1.0
@@ -225,6 +240,7 @@ class PulmonaryEmbolismModel:
             and self.pe_obstruction <= 0.0
             and not self.vae_active
             and self.vae_air_ml <= 0.0
+            and self._pending_vae_bolus_ml <= 0.0
         ):
             self.vae_n2o_factor = 1.0
             return
@@ -356,6 +372,13 @@ class PulmonaryEmbolismModel:
                 self._thrombolysis_delivery = 0.0
 
         # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
+        if self._pending_vae_bolus_ml > 0.0 and pulm_circ > 0.0:
+            flush_bolus = self._pending_vae_bolus_ml * -math.expm1(-dt * pulm_circ / 5.0)
+            self._pending_vae_bolus_ml = max(0.0, self._pending_vae_bolus_ml - flush_bolus)
+            if self._pending_vae_bolus_ml < 1e-3:
+                flush_bolus += self._pending_vae_bolus_ml
+                self._pending_vae_bolus_ml = 0.0
+            self.vae_air_ml = clamp(self.vae_air_ml + flush_bolus, 0.0, 600.0)
         if self.vae_active or self.vae_air_ml > 0.0:
             # Surgical venous entrainment into the RV/PA requires active right-heart/pulmonary venous return.
             entrainment_scale = clamp01(pulm_circ / 0.20)

@@ -189,7 +189,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Daniel et al. (1998). *Anesthesiology*. [Fentanyl and nitrous oxide effects on volatile MAC-BAR](https://pubmed.ncbi.nlm.nih.gov/9447854/).
 - Inomata et al. (1999). *Br J Anaesth*. [End-tidal sevoflurane concentration for smooth tracheal extubation](https://pubmed.ncbi.nlm.nih.gov/10562778/).
 - Kimura et al. (1994). *Anesth Analg*. [End-tidal sevoflurane concentration for tracheal intubation](https://pubmed.ncbi.nlm.nih.gov/7639383/).
-- Lee et al. (2009). *Br J Anaesth*. [Remifentanil effect-site concentration for smooth emergence with propofol](https://pubmed.ncbi.nlm.nih.gov/19411668/).
+- Lee et al. (2009a). *Br J Anaesth*. [Remifentanil effect-site concentration for smooth emergence with propofol](https://pubmed.ncbi.nlm.nih.gov/19411668/).
 - Asai et al. (1998). *Br J Anaesth*. [Respiratory complications associated with tracheal intubation and extubation](https://pubmed.ncbi.nlm.nih.gov/9771306/).
 - Mathew and Mathew (2015). *Cochrane Database Syst Rev*. [Early versus late removal of the laryngeal mask airway for general anaesthesia](https://pubmed.ncbi.nlm.nih.gov/26258959/).
 - Ombaka et al. (2019). *Afr Health Sci*. [Awake versus deep laryngeal mask airway removal in adults](https://pubmed.ncbi.nlm.nih.gov/32127870/).
@@ -451,6 +451,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Chitwood et al. (1979). *Ann Surg*. [Hypothermia, myocardial oxygen consumption, and coronary blood flow in potassium-arrested canine hearts](https://pubmed.ncbi.nlm.nih.gov/464672/).
 - Buckberg and Hottenrott (1975). *Ann Thorac Surg*. [Ventricular fibrillation effects on myocardial flow, distribution, and performance](https://pubmed.ncbi.nlm.nih.gov/803060/).
 - Hottenrott et al. (1974). *J Thorac Cardiovasc Surg*. [Mechanisms of myocardial ischemia during ventricular fibrillation](https://pubmed.ncbi.nlm.nih.gov/4278292/).
+- Bellamy (1978). *Circ Res*. [Diastolic coronary artery pressure-flow relations in dogs](https://pubmed.ncbi.nlm.nih.gov/657462/).
+- Klocke et al. (1981). *J Clin Invest*. [Canine coronary zero-flow pressures during prolonged diastoles before and during maximum vasodilation](https://pubmed.ncbi.nlm.nih.gov/7287909/).
 - Jeremy et al. (1986). *Cardiovasc Res*. [Diastolic ventricular pressure and the coronary pressure-flow relation](https://pubmed.ncbi.nlm.nih.gov/3802128/).
 - Nanto et al. (2001). *Jpn Circ J*. [Coronary zero-flow pressure in humans](https://pubmed.ncbi.nlm.nih.gov/11548878/).
 - Nebout et al. (2013). *Ann Fr Anesth Reanim*. [BIS for early detection of cerebral hypoperfusion](https://pubmed.ncbi.nlm.nih.gov/23953319/).
@@ -509,6 +511,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Mort (2004a). *J Clin Anesth*. [Hypoxemia and intubation-related cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/15590254/).
 - Weisfeldt and Becker (2002). *JAMA*. [Three-phase time-sensitive model of resuscitation after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/12479769/).
 - Paradis et al. (1990). *JAMA*. [Coronary perfusion pressure and return of spontaneous circulation in human CPR](https://pubmed.ncbi.nlm.nih.gov/2386557/).
+- Paradis et al. (1992). *Chest*. [Aortic pressure and pseudo-electromechanical dissociation during human cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/1729058/).
+- Paradis et al. (2012). *Resuscitation*. [Coronary perfusion pressure during synchronized versus diastolic chest compression in porcine pseudo-EMD](https://pubmed.ncbi.nlm.nih.gov/22366351/).
+- Xu et al. (2016). *PLoS One*. [Chest compression effects on circulation during peri-cardiac arrest in swine](https://pubmed.ncbi.nlm.nih.gov/27168071/).
+- Marill et al. (2026). *Prehosp Emerg Care*. [Synchronized versus unsynchronized chest compressions in a porcine pseudo-PEA model](https://pubmed.ncbi.nlm.nih.gov/39919220/).
 - Meaney et al. (2013). *Circulation*. [CPR quality](https://pubmed.ncbi.nlm.nih.gov/23801105/).
 - Michael et al. (1984). *Circulation*. [Epinephrine augmentation of cerebral and myocardial perfusion during CPR](https://pubmed.ncbi.nlm.nih.gov/6697465/).
 - Emerman et al. (1988). *Crit Care Med*. [Injection site and circulation times during canine cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/3273155/).
@@ -840,6 +846,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - MacLeod et al. (2005). *Anaesthesia*. [Finger pulse-oximeter desaturation delay during mild hypothermia](https://pubmed.ncbi.nlm.nih.gov/15601275/).
 - Lima et al. (2002). *Crit Care Med*. [Peripheral perfusion index from the pulse oximetry signal](https://pubmed.ncbi.nlm.nih.gov/12072670/).
 - Bruhn et al. (2000). *J Clin Monit Comput*. [Bispectral index and burst suppression](https://pubmed.ncbi.nlm.nih.gov/12580235/).
+- Vivien et al. (2003). *Anesthesiology*. [Bispectral index overestimation and EMG power drop after neuromuscular block in sedated ICU patients](https://pubmed.ncbi.nlm.nih.gov/12826836/).
+- Panousis et al. (2007). *Anaesthesia*. [Electromyographic activity effects on Bispectral Index versus Narcotrend during anesthesia](https://pubmed.ncbi.nlm.nih.gov/17697211/).
+- Schuller et al. (2015). *Br J Anaesth*. [Bispectral index and EMG response to neuromuscular block in awake volunteers](https://pubmed.ncbi.nlm.nih.gov/26174308/).
+- Jin et al. (2021). *PLoS One*. [Neuromuscular blockade effects on Bispectral Index and EMG power during anesthesia](https://pubmed.ncbi.nlm.nih.gov/34520506/).
 - Surawicz et al. (1957). *Circulation*. [Quantitative electrocardiographic pattern of hypokalemia](https://pubmed.ncbi.nlm.nih.gov/13473047/).
 - Surawicz (1967). *Am Heart J*. [Relationship between the electrocardiogram and serum electrolytes](https://pubmed.ncbi.nlm.nih.gov/5338052/).
 - Laspina et al. (2002). *Transfusion*. [QTc prolongation during citrate plateletpheresis in healthy donors](https://pubmed.ncbi.nlm.nih.gov/12375663/).
@@ -972,6 +982,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Seow et al. (1982). *Anesthesiology*. [Lidocaine and bupivacaine mixtures for lumbar epidural blockade](https://pubmed.ncbi.nlm.nih.gov/7036799/).
 - Allam et al. (2008). *Anaesthesia*. [Epidural lidocaine-bicarbonate-adrenaline versus levobupivacaine top-up for emergency cesarean section](https://pubmed.ncbi.nlm.nih.gov/18289229/).
 - Badheka et al. (2017). *Indian J Anaesth*. [Fractionated versus single-bolus hyperbaric bupivacaine spinal anesthesia for cesarean section](https://pubmed.ncbi.nlm.nih.gov/28216705/).
+- Fagraeus et al. (1983). *Anesthesiology*. [Spread of epidural lidocaine analgesia in early pregnancy](https://pubmed.ncbi.nlm.nih.gov/6824173/).
+- Hirabayashi et al. (1995). *Br J Anaesth*. [Subarachnoid hyperbaric amethocaine spread across pregnancy trimesters](https://pubmed.ncbi.nlm.nih.gov/7734254/).
+- Lee et al. (2009b). *J Clin Anesth*. [Second-trimester hyperbaric bupivacaine spinal sensory spread in pregnancy](https://pubmed.ncbi.nlm.nih.gov/20006255/).
+- Kopp et al. (2026). *Reg Anesth Pain Med*. [ASRA 5th edition guidelines for regional anesthesia during antithrombotic or thrombolytic therapy](https://pubmed.ncbi.nlm.nih.gov/39880411/).
 
 ## Scenario guidance
 

@@ -32,8 +32,10 @@ from anasim.patient.pd.nmba import (
 from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 from anasim.physiology.resuscitation import (
+    compression_mean_pressure,
     compression_pressures,
     compression_quality_factors,
+    compression_waveform_pressure,
 )
 from anasim.physiology.toxicity import FLUMAZENIL_KB_NG_ML, NALOXONE_KB_NG_ML
 
@@ -545,7 +547,7 @@ def stimulus_tolerance(
 
 
 def extubation_tolerance(engine: SimulationEngine) -> float:
-    """Airway-reflex tolerance for smooth extubation (Inomata 1999; Lee 2009).
+    """Airway-reflex tolerance for smooth extubation (Inomata 1999; Lee 2009a).
 
     Uses the shallower of the fast clinical-response site and the steady BIS
     site (unscaled by BIS age/ceiling) so neither an early propofol bolus spike
@@ -743,6 +745,14 @@ def effective_myocardial_temp_c(engine: SimulationEngine) -> float:
     return core_t
 
 
+def arterial_perfusion_thresholds(engine: SimulationEngine) -> tuple[float, float]:
+    """Minimum arterial mechanical flow (L/min) and MAP (mmHg), tapering smoothly under hypothermia."""
+    hypo_w = clamp01((28.0 - engine.state.temp_c) / 6.0)
+    min_flow = max(1.0, 0.25 * engine.hemo.normal_base_co_l_min) * (1.0 - 0.40 * hypo_w)
+    min_map = 25.0 - 5.0 * hypo_w
+    return min_flow, min_map
+
+
 def is_arterial_mechanical_perfusing(engine: SimulationEngine, hemo_state=None) -> bool:
     """Whether VA-ECMO or CPB arterial flow delivers adequate systemic perfusion."""
     ecmo = engine.extracorporeal
@@ -750,12 +760,7 @@ def is_arterial_mechanical_perfusing(engine: SimulationEngine, hemo_state=None) 
         return False
     hemo_st = engine.hemo.state if hemo_state is None else hemo_state
     flow = max(0.0, float(hemo_st.pump_flow))
-    min_flow = max(1.0, 0.25 * engine.hemo.normal_base_co_l_min)
-    if engine.state.temp_c < 25.0:
-        min_flow *= 0.60
-        min_map = 20.0
-    else:
-        min_map = 25.0
+    min_flow, min_map = arterial_perfusion_thresholds(engine)
     return flow >= min_flow and max(hemo_st.perfusion_map, hemo_st.map) >= min_map
 
 
@@ -1843,6 +1848,75 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
     )
 
 
+def build_seeded_arterial_sample(
+    engine: SimulationEngine,
+    hemo_state: HemoState,
+    cardiac_sample,
+    *,
+    map_mmhg: float | None = None,
+    sv_ml: float | None = None,
+):
+    """Build a seeded ArterialPressureSample honoring beating-heart + CPR envelopment."""
+    from anasim.monitors.arterial import ArterialPressureSample
+
+    if hemo_state.cpr_weight > 0.0:
+        engine.compression_clock.set_rate(engine.hemo.cpr_rate)
+        if hemo_state.cpr_sbp > 0.0 or hemo_state.cpr_dbp > 0.0:
+            cpr_sbp, cpr_dbp = float(hemo_state.cpr_sbp), float(hemo_state.cpr_dbp)
+        else:
+            _, pulse_scale, leaning_rap = compression_quality_factors(
+                engine.hemo.cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
+            )
+            cpr_sbp, cpr_dbp = compression_pressures(
+                hemo_state.cpr_perfusion_map,
+                hemo_state.venous_pressure,
+                filling_factor=engine.hemo.cpr_filling_factor,
+                pulse_scale=pulse_scale,
+                leaning_rap=leaning_rap,
+            )
+        comp_sample = engine.compression_clock.sample(hemo_state.rhythm_type)
+        if hemo_state.intrinsic_co > 0.0:
+            beat_map = (
+                clamp(
+                    max(
+                        (hemo_state.intrinsic_co + hemo_state.pump_flow) * hemo_state.svr,
+                        hemo_state.nonpulsatile_map,
+                    ),
+                    0.0,
+                    300.0,
+                )
+                if hemo_state.pump_flow > 0.0
+                else (hemo_state.intrinsic_map if map_mmhg is None else map_mmhg)
+            )
+            intrinsic_art = engine.arterial_waveform.seed(
+                cardiac_sample,
+                beat_map,
+                hemo_state.sv if sv_ml is None else sv_ml,
+                static_pressure=arterial_static_pressure(hemo_state),
+                pulse_pressure_factor=hemo_state.pulse_pressure_factor,
+            )
+            comp_p = compression_waveform_pressure(comp_sample.phase, cpr_sbp, cpr_dbp)
+            comp_mean = compression_mean_pressure(cpr_sbp, cpr_dbp)
+            art_sbp = cpr_sbp if not math.isfinite(intrinsic_art.systolic) else max(intrinsic_art.systolic, cpr_sbp)
+            art_dbp = cpr_dbp if not math.isfinite(intrinsic_art.diastolic) else max(intrinsic_art.diastolic, cpr_dbp)
+            return ArterialPressureSample(
+                float(max(intrinsic_art.pressure, comp_p)),
+                float(art_sbp),
+                float(art_dbp),
+                float(max(intrinsic_art.mean, comp_mean)),
+            )
+        return engine.arterial_waveform.step_compressions(comp_sample, cpr_sbp, cpr_dbp)
+    engine.compression_clock.stop()
+    static_p = arterial_static_pressure(hemo_state)
+    return engine.arterial_waveform.seed(
+        cardiac_sample,
+        hemo_state.map if map_mmhg is None else map_mmhg,
+        hemo_state.sv if sv_ml is None else sv_ml,
+        static_pressure=static_p,
+        pulse_pressure_factor=hemo_state.pulse_pressure_factor,
+    )
+
+
 def seed_arterial_monitors(
     engine: SimulationEngine,
     hemo_state: HemoState,
@@ -1857,21 +1931,9 @@ def seed_arterial_monitors(
         hemo_state.rhythm_type,
         paced_capture=hemo_state.paced_capture,
     )
-    if hemo_state.cpr_weight > 0.0:
-        engine.compression_clock.set_rate(engine.hemo.cpr_rate)
-        cpr_sbp, cpr_dbp = reference_arterial_pressures(engine, hemo_state)
-        comp_sample = engine.compression_clock.sample(hemo_state.rhythm_type)
-        arterial_sample = engine.arterial_waveform.step_compressions(comp_sample, cpr_sbp, cpr_dbp)
-    else:
-        engine.compression_clock.stop()
-        static_p = arterial_static_pressure(hemo_state)
-        arterial_sample = engine.arterial_waveform.seed(
-            cardiac_sample,
-            hemo_state.map if map_mmhg is None else map_mmhg,
-            hemo_state.sv if sv_ml is None else sv_ml,
-            static_pressure=static_p,
-            pulse_pressure_factor=hemo_state.pulse_pressure_factor,
-        )
+    arterial_sample = build_seeded_arterial_sample(
+        engine, hemo_state, cardiac_sample, map_mmhg=map_mmhg, sv_ml=sv_ml,
+    )
     project_arterial(engine.state, arterial_sample, engine.art_line.seed(arterial_sample))
     return cardiac_sample
 
@@ -2084,9 +2146,18 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
         state.display_spo2 = float(spo2_src)
         engine.spo2_mon.display_saturation = float(spo2_src)
         engine.spo2_mon.reset_delay(float(spo2_src))
+        engine.spo2_mon.seed_pulses(
+            cardiac_sample.display_hr,
+            spo2_perf,
+            stroke_fraction=cardiac_sample.stroke_fraction,
+            elapsed_s=cardiac_sample.elapsed_s,
+        )
+        monitor_core._project_pulse_oximetry(state, engine.spo2_mon)
     else:
         engine.spo2_mon.display_saturation = None
+        engine.spo2_mon.clear_pulses()
         state.spo2 = state.display_spo2 = 0.0
+        state.pulse_rate = state.perfusion_index = 0.0
     prop_bis, adjunct_bis, eto_bis, midaz_bis = bis_hypnotic_inputs(engine)
     engine.bis.initialize(
         drug_bis,
