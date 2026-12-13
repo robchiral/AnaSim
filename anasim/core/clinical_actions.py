@@ -538,6 +538,30 @@ def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None
     return None
 
 
+def check_neuraxial_coagulation(
+    engine: SimulationEngine, *, action: str = "placement",
+) -> ActionFeedback | None:
+    """Warn on neuraxial needle placement or catheter removal during anticoagulation or coagulopathy (ASRA 5th ed, Kopp 2026)."""
+    coag = engine.coagulation.state
+    emb = engine.embolism
+    reasons = []
+    if emb.thrombolysis_active or emb._thrombolysis_bleed_level > 0.05 or emb._pending_thrombolysis_bleed > 0.05:
+        reasons.append("active systemic thrombolysis")
+    if engine.state.heparin_u_ml > 0.10 or (engine.state.heparin_u_ml > 0.02 and coag.act_s >= 160.0):
+        reasons.append(f"active unfractionated heparin (ACT {coag.act_s:.0f} s)")
+    if coag.inr >= 1.5:
+        reasons.append(f"elevated INR ({coag.inr:.2f})")
+    if coag.platelets_10e9_l < 70.0:
+        reasons.append(f"severe thrombocytopenia ({coag.platelets_10e9_l:.0f} x 10⁹/L)")
+    if not reasons:
+        return None
+    verb = "catheter removal" if action == "removal" else "needle/catheter placement"
+    return ActionFeedback(
+        "neuraxial_coagulopathy",
+        f"Neuraxial {verb} during {', '.join(reasons)} carries high risk of spinal or epidural hematoma (ASRA guidelines).",
+    )
+
+
 def check_volatile_in_mh(engine: SimulationEngine, percent: float) -> ActionFeedback | None:
     """Warn if volatile anesthetic is delivered to an MH-susceptible or active MH patient."""
     if (

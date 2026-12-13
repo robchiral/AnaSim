@@ -9,6 +9,7 @@ from anasim.core.action_log import (
 )
 from anasim.core.monitors import display_int
 from anasim.core.projection import ventilator_delivers_positive_pressure
+from anasim.extracorporeal import CannulationType
 
 from .base import (
     CaseOutcome,
@@ -16,6 +17,7 @@ from .base import (
     ScenarioStep,
     equilibrate_maintenance_fio2,
     format_unmet_int,
+    full_cpb_bypass,
     infusion_running,
     join_messages,
     monitor_value,
@@ -282,9 +284,20 @@ def _require_differential_abg(engine) -> tuple[bool, str]:
     return True, ""
 
 
+def _harlequin_escalated(engine) -> bool:
+    """Whether Harlequin differential hypoxia has been bypassed via VV ECMO or central VA/CPB."""
+    ec = engine.extracorporeal
+    if ec.state.blood_flow_l_min < 2.0 or ec.state.sweep_gas_l_min < 1.0:
+        return False
+    if ec.is_vv:
+        return True
+    return ec.is_arterial_support and (ec.is_cpb or ec.state.cannulation == CannulationType.CENTRAL)
+
+
 def _require_upper_oxygenation(engine) -> tuple[bool, str]:
     msgs = []
-    fio2_ok = engine.circuit.composition.fio2 >= 0.80
+    escalated = _harlequin_escalated(engine)
+    fio2_ok = escalated or engine.circuit.composition.fio2 >= 0.80
     if not fio2_ok:
         msgs.append(f"Circuit FiO₂: {format_unmet_int(engine.circuit.composition.fio2 * 100.0, low=80)}%/80%+")
     spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
@@ -308,6 +321,12 @@ def _require_upper_oxygenation(engine) -> tuple[bool, str]:
         else:
             msgs.append(spo2_msg)
     return not msgs, join_messages(msgs)
+
+
+def _require_harlequin_ventilation(engine) -> tuple[bool, str]:
+    if full_cpb_bypass(engine):
+        return True, ""
+    return require_tracheal_ventilation(engine)
 
 
 def _va_harlequin_stable(engine) -> bool:
@@ -354,7 +373,7 @@ def create_va_ecmo_harlequin() -> Scenario:
                 check_requirements=require_all(
                     _require_upper_oxygenation,
                     lambda engine: _ecmo_perfused_map(engine, 65.0),
-                    require_tracheal_ventilation,
+                    _require_harlequin_ventilation,
                 ),
                 target_tab="Machine",
             ),
@@ -371,9 +390,16 @@ def create_va_ecmo_harlequin() -> Scenario:
                 "lung_optimized",
                 "Native lung oxygenation optimized",
                 lambda engine: (
-                    require_tracheal_ventilation(engine)[0]
-                    and engine.circuit.composition.fio2 >= 0.80
-                    and ventilator_delivers_positive_pressure(engine)
+                    (
+                        require_tracheal_ventilation(engine)[0]
+                        and engine.circuit.composition.fio2 >= 0.80
+                        and ventilator_delivers_positive_pressure(engine)
+                    )
+                    or (
+                        (_harlequin_escalated(engine) or full_cpb_bypass(engine))
+                        and engine.state.upper_sao2 >= 92.0
+                        and _require_harlequin_ventilation(engine)[0]
+                    )
                 ),
                 "Increase ventilator FiO₂ and PEEP so native LV ejection carries oxygenated blood to the arch.",
             ),

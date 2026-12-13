@@ -179,3 +179,15 @@ def test_refsum_1997_extreme_acidemia_bohr_saturation():
     assert 50.0 <= p50_63 <= 75.0
     assert 60.0 <= p50_616 <= 75.0
     assert p50_59 == pytest.approx(p50_616, abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_solve_contents_matches_evaluate_at_extreme_alkalosis():
+    """Fast-convergence exit in iterate_contents returns exact rbc_bicarbonate, plasma_base, and rbc_base."""
+    bc = BloodChemistry(13.5 / 1.6114, 0.405)
+    target = bc.evaluate(9.5, 40.0, 0.98)
+    solved = bc.solve_contents(target.total_co2, target.buffer_base, 0.98, 9.5, 40.0, extracellular_ratio=3.0)
+    exact = bc.evaluate(solved.blood.ph, solved.pco2, 0.98)
+    assert solved.blood.plasma_base == pytest.approx(exact.plasma_base, abs=1e-9)
+    assert solved.blood.rbc_base == pytest.approx(exact.rbc_base, abs=1e-9)
+    assert solved.blood.rbc_bicarbonate == pytest.approx(exact.rbc_bicarbonate, abs=1e-9)

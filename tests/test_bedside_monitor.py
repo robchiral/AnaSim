@@ -132,5 +132,105 @@ def test_bis_auxiliary_indices():
     anesthetized = emg_power_db(1.0, 1.0)
     paralyzed = emg_power_db(0.0, 1.0)
     assert awake > anesthetized > paralyzed
+    assert paralyzed == pytest.approx(26.0, abs=0.5)
+    assert 32.0 <= anesthetized <= 36.0
+    assert 47.0 <= awake <= 52.0
+    assert emg_power_db(1.0, 0.0, shivering=1.0) >= 54.0
+    assert emg_power_db(1.0, 0.0, seizure=1.0) >= 58.0
     assert signal_quality() == 100.0
     assert signal_quality(compressions=True) < 50.0
+
+
+@pytest.mark.invariant
+def test_cvp_waveform_fast_hr_continuity_nonfinite_guards_and_pea_cpr(engine_factory, advance_time):
+    """CVP stays smooth and mean-preserving at fast HR, guards non-finite inputs, flattens in PEA,
+    and does not inject arterial pressure into CVP during beating-heart chest compressions."""
+    for hr in (120.0, 150.0, 200.0):
+        rr = 60.0 / hr
+        samples = [cvp_pressure(6.0, True, t, rr, rr, atrial=True) for t in np.linspace(0.0, rr, 400, endpoint=False)]
+        assert float(np.mean(samples)) == pytest.approx(6.0, abs=0.05)
+        edge_jump = abs(
+            cvp_pressure(6.0, True, 0.0, rr, rr, atrial=True)
+            - cvp_pressure(6.0, True, rr - 1e-4, rr, rr, atrial=True),
+        )
+        assert edge_jump < 0.1
+
+    for bad_kw in (
+        {"compression_pulse": math.inf},
+        {"compression_pulse": math.nan},
+        {"elapsed_s": math.nan},
+        {"rr_interval_s": math.nan},
+        {"preceding_rr_s": math.inf},
+    ):
+        val = cvp_pressure(
+            6.0, True,
+            bad_kw.get("elapsed_s", 0.2),
+            bad_kw.get("rr_interval_s", 0.8),
+            bad_kw.get("preceding_rr_s", 0.8),
+            atrial=True,
+            compression_pulse=bad_kw.get("compression_pulse", 0.0),
+        )
+        assert math.isfinite(val) and -5.0 <= val <= 40.0
+
+    # PEA flattens CVP waveform pulsatility.
+    pea = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=9, central_line_enabled=True), start=True,
+    )
+    pea.hemo.sv_tone = 0.0
+    pea.hemo.kin_sv = 0.0
+    advance_time(pea, 5.0, dt=0.05)
+    pea_trace = [s.cvp for s in list(pea.output_buffer)[-100:]]
+    assert max(pea_trace) - min(pea_trace) < 0.05
+
+    # Beating heart with active compressions does not inject arterial pressure into CVP.
+    cpr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=10, central_line_enabled=True), start=True,
+    )
+    cpr.set_chest_compressions(True)
+    advance_time(cpr, 3.0, dt=0.05)
+    cpr_trace = [s.cvp for s in list(cpr.output_buffer)[-150:]]
+    assert float(np.mean(cpr_trace)) == pytest.approx(cpr.state.cvp, abs=2.0)
+    assert max(cpr_trace) < 25.0
+
+
+@pytest.mark.invariant
+def test_spo2_seeded_at_t0_light_stepping_tracks_hr_and_outage_clears_pulses(engine_factory, advance_time):
+    """SpO2 seeds PR/PI at t=0, tracks HR in light mode across 60-180 bpm, and clears pulses during prolonged PEA."""
+    for mode in ("awake", "steady_state"):
+        eng0 = engine_factory(config=SimulationConfig(mode=mode, dt=0.5, rng_seed=11), start=False)
+        assert eng0.state.pulse_rate == pytest.approx(eng0.state.hr, abs=1.5)
+        assert eng0.state.perfusion_index > 0.0
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=12), start=True)
+    for target_hr in (60.0, 140.0, 180.0):
+        eng.hemo.hr_baseline = target_hr
+        eng.hemo.state.hr = target_hr
+        eng.set_rhythm("SINUS")
+        advance_time(eng, 15.0, dt=0.5, monitors=False)
+        assert eng.state.pulse_rate == pytest.approx(eng.state.hr, abs=6.0)
+
+    # Prolonged organized PEA clears pulse buffer cleanly.
+    mon = SpO2Monitor()
+    _run_oximeter(mon, [1.0] * 12, 0.75)
+    assert mon.pulse_rate > 70.0
+    for _ in range(120):
+        mon.step_raw(1.0, True, True, 0.0, 0.75, 1.0, 98.0, 0.0, 1.0)
+    assert mon.pulse_rate == 0.0 and mon.perfusion_index == 0.0
+    assert len(mon._pulse_times) == 0
+
+    # Severe bradycardia (< 7.5 bpm, RR > 8 s) retains a valid pulse rate once two beats arrive,
+    # including across inter-beat gaps beyond 8 s.
+    brady_cyc = CardiacCycle(rng=np.random.default_rng(13))
+    brady_mon = SpO2Monitor()
+    brady_cyc.seed(6.0, RhythmType.SINUS_BRADY)
+    for _ in range(2900):
+        s_b = brady_cyc.step(0.01, 6.0, RhythmType.SINUS_BRADY)
+        brady_mon.step(0.01, s_b, 98.0, 0.9)
+    assert brady_mon.pulse_rate == pytest.approx(6.0, abs=0.5)
+
+    # Light-mode AFib stepping never fabricates reverse pulse deficit (PR >> HR) on coarse steps.
+    af_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=42), start=True)
+    af_eng.set_rhythm("AFIB")
+    for _ in range(12):
+        advance_time(af_eng, 2.0, dt=2.0, monitors=False)
+        assert af_eng.state.pulse_rate <= af_eng.state.display_hr + 12.0

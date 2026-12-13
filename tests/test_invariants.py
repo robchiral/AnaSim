@@ -787,6 +787,25 @@ def test_nonfinite_dt_guards_across_models_and_monitors():
     assert math.isfinite(rm.pressure_segment((5.0, 0.0), (0.0, 0.0), 10.0).volume(0.1))
     assert math.isfinite(RespiratoryModel(pt).exchange_va(float("nan"), 0.5))
 
+    # 8.6 & 8.8: CircuitSequestration ignores non-finite c1; standalone physiology constructors reject NaN/inf.
+    from types import SimpleNamespace
+
+    from anasim.physiology.fluid_balance import FluidBalance
+
+    seq_guard = CircuitSequestration()
+    fake_pk = SimpleNamespace(state=SimpleNamespace(c1=float("inf")), v1=5.0)
+    seq_guard.step(1.0, 3.0, {"propofol": fake_pk})
+    assert seq_guard.adsorbed_mass.get("propofol", 0.0) == 0.0
+    for bad in (float("nan"), float("inf"), -1.0):
+        with pytest.raises(ValueError):
+            FluidBalance(bad, 5000.0, 2000.0)
+        with pytest.raises(ValueError):
+            GlucoseModel(lean_mass_kg=bad, ecf_l=14.0)
+        with pytest.raises(ValueError):
+            LactateModel(bad)
+        with pytest.raises(ValueError):
+            RespiratoryFatigue(bad)
+
 
 def test_spontaneous_arrest_syncs_all_subsystem_circulation_trackers(engine_factory, monkeypatch):
     """Spontaneous live arrest immediately syncs all subsystem circulation trackers from 1.0 to 0.0."""
@@ -804,3 +823,42 @@ def test_spontaneous_arrest_syncs_all_subsystem_circulation_trackers(engine_fact
     assert sp.methemoglobin._circulation == 0.0
     assert sp.coagulation._circulation == 0.0
     assert sp.pk["propofol"].circulation == 0.0
+
+
+@pytest.mark.invariant
+def test_zero_flow_action_hooks_and_empty_cpb_reservoir_isolation(engine_factory, advance_time):
+    """Zero-flow arrest blocks uncirculated succinylcholine MH unlocking, preserves pending LAST,
+    defers VAE bolus until pulmonary flow returns, and stops arterial Mg2+ leaks on dry CPB."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=42),
+        start=True,
+    )
+    eng.set_rhythm("ASYSTOLE")
+    eng.give_drug_bolus("succinylcholine", 100.0)
+    assert eng._last_succinylcholine_time is None
+    with pytest.raises(ValueError, match="Malignant hyperthermia requires"):
+        eng.start_malignant_hyperthermia()
+
+    eng.trigger_last_crisis("bupivacaine", 100.0)
+    advance_time(eng, 70.0, dt=1.0, monitors=False)
+    assert eng._last_crisis_pending is True
+    assert eng.event_active("last_crisis") is True
+
+    eng.start_venous_air_embolism(rate_ml_min=55.0, initial_bolus_ml=45.0)
+    assert eng.embolism.vae_air_ml == 0.0
+    assert eng.embolism.pvr_factor == pytest.approx(1.0)
+    eng.set_rhythm("SINUS")
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    assert eng.embolism.vae_air_ml > 5.0
+
+    # Empty CPB reservoir dropping flow to 0 updates pre_circ before Mg2+ infusion.
+    dry = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=43),
+        start=True,
+    )
+    dry.set_rhythm("ASYSTOLE")
+    dry.start_cpb(blood_flow_l_min=4.0, prime_volume_ml=0.0, initial_reservoir_ml=0.0, venous_clamp_open=0.0)
+    dry.set_magnesium_infusion(2.0)
+    mg_before = dry.state.magnesium
+    dry.step(1.0)
+    assert dry.state.magnesium == pytest.approx(mg_before, abs=1e-6)

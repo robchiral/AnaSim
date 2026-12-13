@@ -782,3 +782,92 @@ test("monitor formats rhythm badge, ST limits, ST numerics, and ST alarm banner"
   assert.match(allChips(elements), /ST DEPRESSION/);
   monitor.destroy();
 });
+
+test("alarm limits enforce input bounds in display units, guard session switch, and freeze on case end", async (t) => {
+  const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
+  const { elements } = setupPage(t);
+  dialogMethods(elements.get("limits-dialog"));
+  const monitor = new Monitor(BASE_INFO);
+  monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, VTe_min: 80 });
+  assert.equal(elements.get("lim-vte").textContent, "≥80%");
+
+  // 6.1 & 6.8: HR_min clamps at min=15 during stepping; ST errors render in mm.
+  let resolveSlow;
+  const limA = new AlarmLimits(BASE_INFO, () => new Promise((done) => { resolveSlow = done; }), () => {});
+  limA.open("HR");
+  const hrLow = elements.get("limits-fields").querySelectorAll("input")[1];
+  assert.equal(hrLow.min, "15");
+  hrLow.value = "20";
+  nudgeNumber(hrLow, -1, true);
+  assert.equal(hrLow.value, "15");
+
+  limA.open("ST");
+  const stInput = elements.get("limits-fields").querySelectorAll("input")[0];
+  assert.equal(stInput.min, "0.5");
+  assert.equal(stInput.max, "5.0");
+  stInput.value = "8.0";
+  await limA.apply();
+  assert.equal(elements.get("limits-error").hidden, false);
+  assert.match(elements.get("limits-error").textContent, /0\.5 and 5\.0 mm/);
+
+  limA.open("RR");
+  const apneaInput = elements.get("limits-fields").querySelectorAll("input")[1];
+  apneaInput.value = "5";
+  await limA.apply();
+  assert.equal(elements.get("limits-error").textContent, "Apnea delay must be between 10 and 60 s.");
+  limA.open("ST");
+  const stInput2 = elements.get("limits-fields").querySelectorAll("input")[0];
+
+  // 6.5: in-flight limA.apply() resolving after destroy must not touch Session B's open dialog or state.
+  stInput2.value = "1.5";
+  const inFlight = limA.apply();
+  limA.destroy();
+  let bChanged = false;
+  const limB = new AlarmLimits(BASE_INFO, async () => ({ alarm_thresholds: BASE_INFO.alarm_thresholds }), () => { bChanged = true; });
+  limB.open("HR");
+  assert.equal(elements.get("limits-dialog").open, true);
+  resolveSlow({ alarm_thresholds: { ...BASE_INFO.alarm_thresholds, ST_max: 0.15 } });
+  await inFlight;
+  assert.equal(bChanged, false);
+  assert.equal(elements.get("limits-dialog").open, true);
+
+  // 6.8: setDisabled(true) closes open dialog and blocks reopening after case end.
+  limB.setDisabled(true);
+  assert.equal(elements.get("limits-dialog").open, false);
+  limB.open("HR");
+  assert.equal(elements.get("limits-dialog").open, false);
+  limB.destroy();
+  monitor.destroy();
+});
+
+test("trends reset view and clear table rows across sessions and draw SpO2_max guide line", (t) => {
+  const { elements } = setupPage(t);
+  dialogMethods(elements.get("trends-dialog"));
+  const spo2Canvas = elements.get("trends-dialog").querySelector('[data-trend="spo2"]');
+  const dashedY = [];
+  let dashed = false;
+  const ctx = makeCanvasContext();
+  ctx.setLineDash = (arr) => { dashed = arr.length > 0 && arr[0] === 3; };
+  ctx.moveTo = (_x, y) => { if (dashed) dashedY.push(y); };
+  spo2Canvas.getContext = () => ctx;
+
+  const trendsA = new Trends({
+    ...BASE_INFO,
+    alarm_thresholds: { ...BASE_INFO.alarm_thresholds, SpO2_min: 90, SpO2_max: 96 },
+    trends: [{ time: 0, hr: 150, spo2: 95, temp: 39.6 }],
+  });
+  trendsA.open();
+  trendsA.draw();
+  assert.equal(dashedY.length, 2, "SpO2 chart draws both SpO2_min and SpO2_max dashed lines");
+
+  trendsA.setView("table");
+  trendsA.draw();
+  assert.ok(elements.get("trend-table").querySelector("tbody").children.length > 0);
+  trendsA.destroy();
+
+  const trendsB = new Trends({ ...BASE_INFO, trends: [] });
+  assert.equal(elements.get("trend-graphs").hidden, false);
+  assert.equal(elements.get("trend-table").hidden, true);
+  assert.equal(elements.get("trend-table").querySelector("tbody").children.length, 0);
+  trendsB.destroy();
+});

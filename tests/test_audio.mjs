@@ -352,3 +352,62 @@ test("alarm pulses carry harmonics and can be acknowledged with sound off", asyn
   assert.ok(alarmNotes.every((note) => note.wave && note.wave.imag[2] > 0), "pulses include harmonics");
   assert.equal(waves, 1, "the harmonic table is built once");
 });
+
+test("semantic alarm escalations break silence and muted paused silence clears on expiry", async (t) => {
+  const { audio, notes, advance, snap } = setup(t);
+  const timeouts = new Map();
+  let nextTimeoutId = 1;
+  t.mock.method(globalThis, "setTimeout", (cb, delay) => {
+    const id = nextTimeoutId++;
+    timeouts.set(id, { cb, fireAt: performance.now() + delay });
+    return { id, unref() {} };
+  });
+  t.mock.method(globalThis, "clearTimeout", (handle) => {
+    if (handle && typeof handle === "object") timeouts.delete(handle.id);
+    else timeouts.delete(handle);
+  });
+
+  await audio.setEnabled(true);
+  // Silencing technical SpO2 NO SIGNAL must break silence when physiological SpO2 LOW develops.
+  audio.update(snap(0, { alarms: { SpO2: "low" }, vitals: { spo2: null } }));
+  audio.silence.onclick();
+  const afterNoSig = notes("alarm").length;
+  advance(500);
+  audio.update(snap(0.5, { alarms: { SpO2: "low" }, vitals: { spo2: 87 } }));
+  assert.equal(audio.banner.dataset.silenced, "false");
+  assert.equal(notes("alarm").length, afterNoSig + 3);
+
+  // Silencing O2 SUPPLY LOW must break silence on escalation to O2 SUPPLY DISCONNECTED.
+  const o2Low = {
+    o2_connected: false,
+    gas_supply: { o2_available: false, o2_scale: 0.774, o2_pipeline: false },
+  };
+  const o2Disc = {
+    o2_connected: false,
+    gas_supply: { o2_available: false, o2_scale: 0.0, o2_pipeline: false },
+  };
+  audio.update(snap(1.0, { alarms: { O2Supply: "low", O2Pipeline: "low" }, controls: o2Low }));
+  audio.silence.onclick();
+  const afterO2Low = notes("alarm").length;
+  advance(500);
+  audio.update(snap(1.5, { alarms: { O2Supply: "low", O2Pipeline: "low" }, controls: o2Disc }));
+  assert.equal(audio.banner.dataset.silenced, "false");
+  assert.equal(notes("alarm").length, afterO2Low + 10);
+
+  // Muted + paused silence schedules a timer that clears banner.dataset.silenced at 2 minutes.
+  await audio.setEnabled(false);
+  audio.update(snap(2.0, { alarms: { MAP: "low" } }));
+  audio.toggleSilence();
+  assert.equal(audio.banner.dataset.silenced, "true");
+  audio.update(snap(2.0, { running: false, alarms: { MAP: "low" } }));
+  assert.equal(timeouts.size, 1);
+  advance(120_000);
+  for (const [id, entry] of [...timeouts.entries()]) {
+    if (entry.fireAt <= performance.now()) {
+      timeouts.delete(id);
+      entry.cb();
+    }
+  }
+  assert.equal(audio.banner.dataset.silenced, "false");
+  assert.equal(audio.silencedAlarms.size, 0);
+});

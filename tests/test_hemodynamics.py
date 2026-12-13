@@ -1867,3 +1867,81 @@ def test_drobin_1999_hemorrhage_suppresses_crystalloid_diuresis():
         uops.append(hemo.total_urine_out_ml - u0)
     assert uops[0] > uops[1] > uops[2]
     assert uops[2] < 0.68 * uops[0]
+
+
+@pytest.mark.invariant
+def test_stressed_volume_continuity_baroreflex_arrest_hold_and_steady_state_guards():
+    """Signed stressed volume stays continuous across vasopressor onset in hypovolemic vasoplegia,
+    baroreflex setpoint holds steady during DHCA, and initialize_steady_state applies acidosis
+    norepinephrine scaling while sanitizing non-finite inputs."""
+    # 2.1: hypovolemic vasoplegia + tiny phenylephrine step has no stressed-volume jump.
+    m0 = _model()
+    m0.sepsis_severity = 0.9
+    m0.add_volume(-1500.0)
+    for _ in range(30):
+        m0.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    m_eps = copy.deepcopy(m0)
+    m_hi = copy.deepcopy(m0)
+    st0 = m0.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_phenyl=0.0)
+    st_eps = m_eps.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_phenyl=1e-6)
+    st_hi = m_hi.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_phenyl=40.0)
+    assert abs(m_eps._calc_stressed_volume() - m0._calc_stressed_volume()) < 0.05
+    assert abs(st_eps.map - st0.map) < 0.05
+    assert st_hi.map > st0.map + 3.0
+
+    # 2.5: DHCA (zero arterial pump flow under cross-clamp/cardioplegia) holds baroreflex setpoint.
+    dhca = _model()
+    dhca.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    sp0 = dhca._baro_setpoint
+    dhca._ecmo_arterial_flow_l_min = 0.0
+    dhca._aortic_cross_clamp = True
+    dhca._cardioplegia_arrest = True
+    dhca.rhythm_type = RhythmType.ASYSTOLE
+    for _ in range(120):
+        dhca.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, temp_c=18.0)
+    assert dhca._baro_setpoint == pytest.approx(sp0, abs=1e-9)
+
+    # 2.10 & 8.1: initialize_steady_state scales norepinephrine by acidosis_factor and sanitizes non-finite inputs.
+    m_acid = _model()
+    m_acid.acidosis_factor = 0.5
+    m_acid.initialize_steady_state(
+        cp_prop=2.0, cp_remi=0.0, ce_nore=10.0, pit=-2.0, paco2=40.0, pao2=95.0,
+    )
+    map_init = m_acid.state.map
+    st_next = m_acid.step(0.0, 2.0, 0.0, 10.0, -2.0, 40.0, 95.0)
+    assert st_next.map == pytest.approx(map_init, abs=0.25)
+
+    m_nan = _model()
+    m_nan.initialize_steady_state(
+        cp_prop=math.nan, cp_remi=math.inf, ce_nore=math.nan, mac_sevo=-math.inf,
+        remifentanil_cp=math.nan, ce_slow_opioid=math.inf, pit=math.nan,
+        peep_cmH2O=math.nan, shivering=math.inf, vasoconstriction_threshold_c=math.nan,
+    )
+    assert math.isfinite(m_nan.state.map) and math.isfinite(m_nan.state.hr) and math.isfinite(m_nan.state.co)
+
+
+@pytest.mark.invariant
+def test_post_fluid_electrolyte_and_osmotic_changes_refresh_hemo_and_pacing_same_step(engine_factory):
+    """Calcium reversal of hyperkalemic pacing block and D50W osmotic shifts project fresh
+    hemodynamics and pacemaker capture on the same step without a next-step jump."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=31), start=True)
+    eng.hemo.fluids.add_kcl(66.0)
+    eng.step(1.0)
+    eng.set_pacing(mode="VVI", rate_bpm=80, output_ma=117.13, route="transcutaneous")
+    eng.step(1.0)
+    assert eng.state.pacing_capture is False
+    eng.give_calcium_chloride(1000.0)
+    eng.step(2.0)
+    hr1, map1, cap1 = eng.state.hr, eng.state.map, eng.state.pacing_capture
+    assert cap1 is True
+    eng.step(0.01)
+    assert eng.state.pacing_capture is True
+    assert abs(eng.state.hr - hr1) < 0.25
+    assert abs(eng.state.map - map1) < 0.25
+
+    d50 = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=32), start=True)
+    d50.give_d50w(50.0)
+    d50.step(2.0)
+    m1 = d50.state.map
+    d50.step(0.01)
+    assert abs(d50.state.map - m1) < 0.15

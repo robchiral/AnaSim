@@ -160,6 +160,12 @@ class CoronaryModel:
         self._last_dbp = dbp_val
         active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp, sbp_val)
         temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50) if temp_c != 37.0 else 1.0
+        ecpr_w = (
+            clamp01(cpr_weight)
+            if (compressions and cpr_weight is not None and math.isfinite(cpr_weight))
+            else None
+        )
+        cpr_eff = (ecpr_w > 0.0) if ecpr_w is not None else compressions
         if cardioplegia_arrest:
             # Cold diastolic cardioplegic arrest lowers basal myocardial VO2 >85-90%
             # and extends safe cross-clamp tolerance well past 60-90 min (Nissinen 2009; Al-Sarraf 2011).
@@ -172,7 +178,7 @@ class CoronaryModel:
             # Basal and activation metabolism persist when mechanical work falls (isolated canine heart data in Harasawa 1992).
             work = hr * active_sbp / self._reference_rpp
             activation_hr = hr / self._reference_hr
-            if compressions and activation_hr > 1.5:
+            if cpr_eff and activation_hr > 1.5:
                 activation_hr += clamp01((35.0 - active_sbp) / 15.0) * (1.5 - activation_hr)
             fever_work_scale = 0.75 + 0.25 * max(1.0, temp_q10)
             demand = max(work * fever_work_scale, (0.35 + 0.30 * activation_hr) * temp_q10)
@@ -180,11 +186,6 @@ class CoronaryModel:
             np_w = clamp01(nonpulsatile_weight) if math.isfinite(nonpulsatile_weight) else 0.0
         else:
             np_w = 1.0 if nonpulsatile_perfusion else 0.0
-        ecpr_w = (
-            clamp01(cpr_weight)
-            if (compressions and cpr_weight is not None and math.isfinite(cpr_weight))
-            else None
-        )
         if aortic_cross_clamp:
             pressure = 0.0
             diastolic_fraction = 1.0
@@ -211,12 +212,13 @@ class CoronaryModel:
                 if fibrillating:
                     np_bp = max(lap, venous_pressure + 12.8, 23.0 + 0.50 * lap)
                     np_df = 0.27
-                elif hr <= 0.0:
-                    np_bp = max(lap, venous_pressure + 12.8, 20.0)
-                    np_df = 0.85
                 else:
-                    closing_floor = 20.0 * pulseless_blend
-                    np_bp = max(lap, base_bp, closing_floor)
+                    # Zero-flow closing pressure exceeds venous/RA pressure across flaccid
+                    # diastole and pulseless PEA (canine long-diastole data in Bellamy 1978
+                    # and Klocke 1981), tapering back to beating back-pressure as pulsatility returns.
+                    pulseless_bp = max(lap, venous_pressure + 12.8, 20.0)
+                    beating_bp = max(lap, base_bp)
+                    np_bp = beating_bp + pulseless_blend * max(0.0, pulseless_bp - beating_bp)
                     np_df = native_df
                 np_p = max(0.0, dbp_val - np_bp)
             else:
@@ -284,7 +286,7 @@ class CoronaryModel:
             self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
             target = clamp01(1.0 - self.supply_demand_ratio)
         if target != self.ischemia:
-            if fibrillating or compressions:
+            if fibrillating or cpr_eff:
                 tau_off = REPERFUSION_SLOW_TAU_S
             else:
                 tau_off = REPERFUSION_FAST_TAU_S + (REPERFUSION_SLOW_TAU_S - REPERFUSION_FAST_TAU_S) * (

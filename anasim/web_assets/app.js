@@ -125,6 +125,7 @@ function onMessage({ data }) {
         updateBar(last);
       }
       casePanel?.freezeControls();
+      limits?.setDisabled(true);
       if (!$("setup")?.hidden && $("setup-start")?.disabled) {
         setupError(data.message);
       } else {
@@ -393,6 +394,7 @@ function buildSetup() {
     if (!params) return;
     $("setup-error").hidden = true;
     $("setup-start").disabled = true;
+    $("setup-cancel").disabled = true;
     $("setup-start").textContent = "Preparing session…";
     transport.postMessage({ type: "create", params });
   };
@@ -451,6 +453,7 @@ function setupError(message) {
   $("setup-error").textContent = message;
   $("setup-error").hidden = false;
   $("setup-start").disabled = false;
+  $("setup-cancel").disabled = false;
   $("setup-start").textContent = setupStartLabel($("setup-form"));
 }
 
@@ -470,6 +473,7 @@ function startSession(sessionInfo) {
   lastStepStatusKey = null;
   delete $("step-instruction").dataset.instruction;
   $("setup-start").disabled = false;
+  $("setup-cancel").disabled = false;
   $("setup-start").textContent = setupStartLabel($("setup-form"));
   $("setup-cancel").hidden = false;
   show("app");
@@ -522,7 +526,10 @@ function onTick(snap) {
   trends.update(snap);
   updateBar(snap);
   if (info.scenario) updateScenario(snap.scenario);
-  if (snap.ended) casePanel.freezeControls();
+  if (snap.ended || snap.scenario?.complete) {
+    casePanel.freezeControls();
+    limits?.setDisabled(true);
+  }
   if (snap.download) download(snap.download.filename, snap.download.csv);
   if (snap.notice) alertDialog("Recording failed", snap.notice);
   if (snap.ended && snap.arrest_reason && !arrestShown && !snap.scenario?.debrief) {
@@ -626,8 +633,11 @@ $("run").onclick = () => last && command("run", { running: !last.running });
 $("measure-nibp").onclick = () => command("nibp");
 function switchEcgLead() {
   if (!monitor || last?.ended) return;
-  const lead = monitor.lead === "II" ? "V5" : "II";
-  command("ecg_lead", { lead }).then((result) => result && monitor?.setLead(result.ecg_lead));
+  const targetMonitor = monitor;
+  const lead = targetMonitor.lead === "II" ? "V5" : "II";
+  command("ecg_lead", { lead }).then((result) => {
+    if (result && monitor === targetMonitor) targetMonitor.setLead(result.ecg_lead);
+  });
 }
 $("ecg-lead").onclick = switchEcgLead;
 if ($("c-nibp-interval")) {

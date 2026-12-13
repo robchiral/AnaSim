@@ -546,6 +546,10 @@ export class Controls {
       delete el.dataset.actionBusy;
       if (el.dataset?.caseFrozen !== "true") el.disabled = false;
     }
+    this.observedHemorrhageRate?.remove?.();
+    this.observedHemorrhageRate = null;
+    this.observedRhythm?.remove?.();
+    this.observedRhythm = null;
   }
 
   showTimedFeedback(key, element, text, ms = 6000) {
@@ -915,10 +919,27 @@ export class Controls {
       }
 
       const key = spec.key;
+      const rateStepFor = (maxRate) => (
+        maxRate <= 1 ? "0.01"
+          : maxRate <= 5 ? "0.05"
+            : maxRate <= 25 ? "0.5"
+              : maxRate <= 200 ? "1"
+                : maxRate <= 2000 ? "5" : "50"
+      );
+      const bolusStepFor = (ref) => (
+        ref < 0.1 ? "0.01"
+          : ref < 1 ? "0.1"
+            : ref < 5 ? "0.5"
+              : ref < 50 ? "1"
+                : ref < 500 ? "5"
+                  : ref < 2000 ? "25" : "100"
+      );
       if (infusion) {
+        const maxRate = spec.max_rate ?? 2000;
         card.querySelector(".rate-unit").textContent = spec.rate_unit;
         w.rate.value = "0";
-        w.rate.max = String(spec.max_rate ?? 2000);
+        w.rate.max = String(maxRate);
+        if (w.rate.dataset) w.rate.dataset.step = rateStepFor(maxRate);
         w.rate.setAttribute("aria-label", `${spec.name} infusion rate (${spec.rate_unit})`);
       }
       if (tci) {
@@ -942,6 +963,9 @@ export class Controls {
         w.bolus.value = hasDefaultBolus ? String(spec.default_bolus) : "";
         if (!hasDefaultBolus) w.bolus.placeholder = "0";
         w.bolus.max = String(spec.max_bolus ?? 1000);
+        if (w.bolus.dataset) {
+          w.bolus.dataset.step = bolusStepFor(hasDefaultBolus ? Number(spec.default_bolus) : Number(spec.max_bolus ?? 1000) / 10);
+        }
         w.bolus.setAttribute("aria-label", `${spec.name} bolus (${spec.bolus_unit})`);
         w.bolus.required = hasDefaultBolus;
         w.bolus.min = "0.001";
@@ -1016,6 +1040,7 @@ export class Controls {
       const input = card.querySelector(".bolus-amount");
       const give = card.querySelector(".bolus .btn");
       input.value = String(defaultValue);
+      if (input.dataset) input.dataset.step = defaultValue >= 50 ? "10" : "5";
       input.setAttribute("aria-label", `${label} bolus (${unit})`);
       give.onclick = () => {
         if (input.reportValidity && !input.reportValidity()) return;
@@ -1351,8 +1376,22 @@ export class Controls {
     this._paceAllowEpicardial = null;
     const mode = this.el("c-pace-mode");
     const route = this.el("c-pace-route");
+    const paceOut = this.el("c-pace-output");
+    if (paceOut) {
+      paceOut.max = "200";
+      if (paceOut.dataset) paceOut.dataset.step = "5";
+    }
     if (mode) mode.onchange = () => this.send("pacing", { mode: mode.value });
-    if (route) route.onchange = () => this.send("pacing", { route: route.value });
+    if (route) {
+      route.onchange = () => {
+        const isEpi = route.value === "epicardial";
+        if (paceOut) {
+          paceOut.max = isEpi ? "25" : "200";
+          if (paceOut.dataset) paceOut.dataset.step = isEpi ? "0.5" : "5";
+        }
+        return this.send("pacing", { route: route.value });
+      };
+    }
     const box = this.el("c-pace-settings");
     const paceFields = ["c-pace-rate", "c-pace-output"].map((id) => this.el(id)).filter(Boolean);
     if (box && paceFields.length === 2) {
@@ -1408,7 +1447,9 @@ export class Controls {
     const outInput = this.el("c-pace-output");
     if (outInput) {
       const nextMax = isEpicardial ? "25" : "200";
+      const nextStep = isEpicardial ? "0.5" : "5";
       if (outInput.max !== nextMax) outInput.max = nextMax;
+      if (outInput.dataset && outInput.dataset.step !== nextStep) outInput.dataset.step = nextStep;
       setValue(outInput, round(pm.output_ma, 1));
     }
     const readout = this.el("c-pace-readout");
@@ -1764,6 +1805,10 @@ export class Controls {
     const spinalGive = $("c-spinal-give");
     if (spinalGive) {
       spinalGive.onclick = () => {
+        if (spinalDose && !String(spinalDose.value ?? "").trim()) {
+          spinalDose.reportValidity?.();
+          return;
+        }
         if (spinalDose?.reportValidity && !spinalDose.reportValidity()) return;
         return this.performAction(spinalGive, "neuraxial_spinal", {
           drug: spinalDrug?.value ?? "bupivacaine",
@@ -1775,6 +1820,10 @@ export class Controls {
     const epiBolus = $("c-epidural-bolus");
     if (epiBolus) {
       epiBolus.onclick = () => {
+        if (epiVol && !String(epiVol.value ?? "").trim()) {
+          epiVol.reportValidity?.();
+          return;
+        }
         if (epiVol?.reportValidity && !epiVol.reportValidity()) return;
         return this.performAction(epiBolus, "neuraxial_epidural_bolus", {
           drug: epiDrug?.value ?? "bupivacaine",
@@ -1787,6 +1836,10 @@ export class Controls {
     const epiRateApply = $("c-epidural-rate-apply");
     if (epiRateApply) {
       epiRateApply.onclick = async () => {
+        if (epiRate && !String(epiRate.value ?? "").trim()) {
+          epiRate.reportValidity?.();
+          return;
+        }
         if (epiRate?.reportValidity && !epiRate.reportValidity()) return;
         const drug = epiDrug?.value ?? "bupivacaine";
         const result = await this.performAction(epiRateApply, "neuraxial_epidural_rate", {
@@ -2656,7 +2709,10 @@ export class Controls {
     }, obstruction.closest(".vent-settings"));
     $("c-auto-laryngo").onchange = () => this.send("auto_laryngospasm", { enabled: $("c-auto-laryngo").checked });
 
-    $("c-hem-rate").value = "500";
+    const hemRate = $("c-hem-rate");
+    for (const opt of Array.from(hemRate.querySelectorAll?.("option[data-observed]") ?? [])) opt.remove();
+    this.observedHemorrhageRate = null;
+    hemRate.value = "500";
     $("c-hemorrhage").onclick = () => this.send("hemorrhage", {
       active: !this.state.hemorrhage.active,
       rate_ml_min: Number($("c-hem-rate").value) || 500,

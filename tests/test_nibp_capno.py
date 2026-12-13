@@ -564,3 +564,24 @@ def test_capnography_handles_slow_rr_and_abrupt_co2_drop():
         for _ in range(5):
             ro.update(0.1, exhaling=True, co2=11.0, inhaled_l=0.09, dead_space_l=0.15, expected_period_s=10.0)
     assert ro.valid and ro.value == pytest.approx(52.0, abs=1.0)
+
+
+@pytest.mark.invariant
+def test_light_to_full_mid_breath_resync_preserves_capno_and_apnea_timer(engine_factory, advance_time):
+    """Transitioning from light stepping to full stepping mid-breath preserves EtCO2 validity and apnea timer."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=14), start=True)
+    advance_time(eng, 17.5, dt=0.5, monitors=False)
+    max_apnea = 0.0
+    for _ in range(60):
+        eng.step(0.1)
+        max_apnea = max(max_apnea, eng.state.apnea_s)
+        assert eng.state.etco2_signal_valid
+    assert max_apnea < 8.0
+
+    # Airway replacement after light stepping clears cached _light_breath_state so no ghost capno replays.
+    eng2 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=15), start=True)
+    advance_time(eng2, 3.5, dt=0.5, monitors=False)
+    eng2.set_airway_mode("None")
+    eng2.set_airway_mode("ETT")
+    eng2.step(0.1)
+    assert eng2.state.capno_co2 == 0.0 and not eng2.state.etco2_signal_valid

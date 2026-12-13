@@ -27,6 +27,8 @@ class RespiratoryFatigue:
     PERSISTENT_SHARE = 0.35
 
     def __init__(self, max_pressure: float = MAX_PRESSURE):
+        if isinstance(max_pressure, bool) or not math.isfinite(float(max_pressure)) or float(max_pressure) <= 0.0:
+            raise ValueError("max_pressure must be finite and positive")
         self.max_pressure = max(1.0, float(max_pressure))
         self.fast_fatigue = 0.0
         self.slow_fatigue = 0.0
@@ -80,6 +82,12 @@ class RespiratoryFatigue:
             rest = clamp01(1.0 - load_mid / sustainable) if sustainable > 0.0 else 0.0
             self.fast_fatigue = self._advance(self.fast_fatigue, sub_dt, loss, oxygen * rest / self.FAST_RECOVERY_S)
             self.slow_fatigue = self._advance(self.slow_fatigue, sub_dt, loss, oxygen * rest / self.SLOW_RECOVERY_S)
+        if load == 0.0 and self.load < 1e-12:
+            self.load = 0.0
+        if self.fast_fatigue < 1e-12 and load == 0.0:
+            self.fast_fatigue = 0.0
+        if self.slow_fatigue < 1e-12 and load == 0.0:
+            self.slow_fatigue = 0.0
 
     @staticmethod
     def _advance(fatigue: float, dt: float, loss: float, recovery: float) -> float:

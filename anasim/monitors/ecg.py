@@ -582,6 +582,57 @@ class ECGMonitor:
         u = self.rng.random() if noise_u is None else noise_u
         return val + u * 0.03 - 0.015 + artifact
 
+    def preview_voltage(
+        self,
+        cycle: CardiacCycleSample,
+        st_depression_mv: float = 0.0,
+        *,
+        conduction_failure: float = 0.0,
+        sodium_block: float = 0.0,
+        potassium: float = 4.0,
+        hyperkalemia_block: float = 0.0,
+        magnesium_block: float = 0.0,
+        ionized_calcium: float = 1.20,
+        paced_wide_qrs: bool = False,
+        pacing_spikes: tuple[float, ...] = (),
+    ) -> float:
+        """Evaluate the instantaneous ECG voltage for the current lead without advancing timers or RNG."""
+        rhythm_type = cycle.rhythm_type
+        if rhythm_type is RhythmType.ASYSTOLE or rhythm_type is RhythmType.VFIB or not cycle.organized:
+            return 0.0
+        spikes = tuple(pacing_spikes) if pacing_spikes else ()
+        self._last_paced_wide = bool(paced_wide_qrs)
+        self._last_pacing_spikes = spikes
+        self._place_beats_raw(
+            False,
+            cycle.rr_interval_s,
+            rhythm_type,
+            conduction_failure if math.isfinite(conduction_failure) else 0.0,
+            sodium_block,
+            potassium,
+            hyperkalemia_block,
+            magnesium_block,
+            paced_wide_qrs=bool(paced_wide_qrs),
+            pacing_spikes=spikes,
+            ionized_calcium=ionized_calcium,
+            previous_rr_s=cycle.previous_rr_s,
+        )
+        elapsed_s = cycle.elapsed_s
+        val = 0.0
+        if self._waves_min_t < elapsed_s < self._waves_max_t and not (
+            self._tp_gap_start <= elapsed_s <= self._tp_gap_end
+        ):
+            _exp = math.exp
+            for low, high, center, amplitude, neg_half_inv_var in self._waves:
+                if low < elapsed_s < high:
+                    offset = elapsed_s - center
+                    val += amplitude * _exp(neg_half_inv_var * offset * offset)
+        safe_st = st_depression_mv if 0.0 < st_depression_mv < _INF else 0.0
+        total_st_mv = safe_st + self._hypok_st_mv
+        if total_st_mv > 0.0:
+            val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
+        return float(val)
+
     def step(self, dt: float, cycle: CardiacCycleSample, st_depression_mv: float = 0.0,
              *, conduction_failure: float = 0.0, sodium_block: float = 0.0,
              potassium: float = 4.0, hyperkalemia_block: float = 0.0,

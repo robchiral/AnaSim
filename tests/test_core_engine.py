@@ -865,3 +865,75 @@ def test_light_stepping_advances_shock_artifact_and_resyncs_capno_on_full_step(e
     res.etco2_readout._had_shallow_insp = True
     res.step(0.05)
     assert res.etco2_readout._had_shallow_insp is False
+
+
+@pytest.mark.invariant
+def test_stop_events_preserves_fever_hr_clears_last_violation_and_recorder_validates_dir(
+    engine_factory, advance_time,
+):
+    """stop_events keeps non-epinephrine febrile tachycardia intact and clears _last_propofol_cv_violation;
+    DataRecorder rejects empty or whitespace output_dir."""
+    from anasim.core.recorder import DataRecorder
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=47), start=True)
+    for _ in range(30):
+        eng.state.temp_c = 40.0
+        eng.step(1.0)
+    hr_before = eng.state.hr
+    assert hr_before > 80.0
+    eng._last_propofol_cv_violation = True
+    eng.stop_events()
+    eng.step(0.1)
+    assert eng.state.hr == pytest.approx(hr_before, abs=0.5)
+    assert eng._last_propofol_cv_violation is False
+
+    eng._last_propofol_cv_violation = True
+    eng.stop_last_crisis()
+    assert eng._last_propofol_cv_violation is False
+
+    for bad_dir in ("", "   "):
+        with pytest.raises(ValueError, match="output_dir"):
+            DataRecorder(bad_dir)
+
+
+@pytest.mark.invariant
+def test_paused_rhythm_neuraxial_peep_and_ecg_lead_updates_sync_immediately(engine_factory, advance_time):
+    """Paused VFIB clears PR/PI, paused stop_neuraxial syncs display_bis, paused PEEP rebase syncs CVP,
+    and paused set_ecg_lead updates ecg_voltage immediately."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
+    advance_time(eng, 8.0, dt=0.5)
+    assert eng.state.pulse_rate > 30.0 and eng.state.perfusion_index > 0.0
+    eng.stop()
+    eng.set_rhythm("VFIB")
+    assert eng.state.pulse_rate == 0.0 and eng.state.perfusion_index == 0.0
+
+    # Paused stop_neuraxial updates display_bis immediately.
+    hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=49), start=True)
+    hs.trigger_high_spinal()
+    advance_time(hs, 155.0, dt=1.0)
+    assert hs.state.display_bis < 65.0
+    hs.stop()
+    hs.stop_neuraxial()
+    assert hs.state.display_bis == pytest.approx(hs.state.bis, abs=1.0)
+    assert hs.state.display_bis > 80.0
+
+    # Paused PEEP rebase updates state.cvp immediately.
+    peep_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50), start=True)
+    peep_e.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
+    advance_time(peep_e, 15.0, dt=0.5)
+    peep_e.stop()
+    peep_e.set_vent_power(False)
+    peep_e.set_airway_mode("None")
+    assert peep_e.state.cvp == pytest.approx(peep_e.hemo.state.venous_pressure, abs=1e-6)
+
+    # Paused set_ecg_lead updates ecg_voltage immediately at an R-wave peak.
+    lead_e = engine_factory(config=SimulationConfig(mode="awake", dt=0.01, rng_seed=51), start=True)
+    for _ in range(150):
+        lead_e.step(0.01)
+        if lead_e.state.ecg_voltage > 0.45:
+            break
+    assert lead_e.state.ecg_voltage > 0.45
+    v_ii = lead_e.state.ecg_voltage
+    lead_e.stop()
+    lead_e.set_ecg_lead("V5")
+    assert lead_e.state.ecg_voltage > v_ii * 1.25

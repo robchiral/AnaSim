@@ -365,7 +365,14 @@ class VolatilePK:
         # Peripheral VA-ECMO regional aortic watershed weights (flow-mixing CFD in Stevens 2017;
         # isoflurane VA-ECMO sedation in Scherer 2020, extended to volatile gas transport),
         # bounded to the physical feasibility box so flow-weighted tissue inflow equals p_art identically.
-        s_ecmo = clamp01(max(0.0, q_co - q_pulm) / q_co) if (ecmo_is_arterial and q_co > 0.0) else 0.0
+        s_ecmo = clamp01(q_ecmo_eff / q_co) if (ecmo_is_arterial and q_co > 0.0) else 0.0
+        s_pulm = clamp01(min(q_pulm, q_co) / q_co) if (ecmo_is_arterial and q_co > 0.0) else 0.0
+        s_ven = max(0.0, 1.0 - s_ecmo - s_pulm) if ecmo_is_arterial else 0.0
+        non_ecmo_pulm_share = (
+            s_pulm / (1.0 - s_ecmo)
+            if (ecmo_is_arterial and s_ven > 1e-12 and s_ecmo < 1.0 - 1e-12)
+            else 1.0
+        )
         if ecmo_is_arterial and ecmo_upper_share is not None and math.isfinite(ecmo_upper_share) and q_co > 0.0:
             phi_up = f_vrg * _UPPER_VRG_SHARE + f_mus * _UPPER_MUS_SHARE + f_fat * _UPPER_FAT_SHARE
             phi_lo = 1.0 - phi_up
@@ -482,10 +489,15 @@ class VolatilePK:
             else:
                 if ecmo_is_arterial:
                     if art_lag > 0.0:
-                        p_art_target = (1.0 - s_ecmo) * p_lv + s_ecmo * p_post_oxy
+                        p_non_ecmo = (
+                            non_ecmo_pulm_share * p_lv + (1.0 - non_ecmo_pulm_share) * p_ven
+                            if non_ecmo_pulm_share < 1.0
+                            else p_lv
+                        )
+                        p_art_target = (1.0 - s_ecmo) * p_non_ecmo + s_ecmo * p_post_oxy
                         p_art += (p_art_target - p_art) * art_lag
-                        p_up_target = (1.0 - w_up) * p_lv + w_up * p_post_oxy
-                        p_lo_target = (1.0 - w_lo) * p_lv + w_lo * p_post_oxy
+                        p_up_target = (1.0 - w_up) * p_non_ecmo + w_up * p_post_oxy
+                        p_lo_target = (1.0 - w_lo) * p_non_ecmo + w_lo * p_post_oxy
                         p_art_upper += (p_up_target - p_art_upper) * art_lag
                         p_art_lower += (p_lo_target - p_art_lower) * art_lag
                 else:

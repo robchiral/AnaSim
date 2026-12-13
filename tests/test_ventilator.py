@@ -1230,10 +1230,19 @@ def test_manual_bag_squeeze_caps_ti_and_synchronizes_with_spontaneous_breathing(
     assert spont.state.rr > 8.0 and spont.state.vt > 350.0
     assert spont.vent.monitors.mv_supported == 0.0
 
-    # Active bagging synchronizes with spontaneous breaths without double-stacking volume.
+    # Active bagging synchronizes with spontaneous breaths without double-stacking volume,
+    # and a small squeeze never pulls negative vacuum or starves a spontaneous patient.
     spont.set_apl_valve(15.0)
     advance_time(spont, 30.0, dt=0.2, monitors=False)
     assert 350.0 < spont.state.vt < 650.0
+
+    spont.set_bag_mask_ventilation(True, rr=10.0, vt=0.25, p_max=20.0)
+    min_paw = math.inf
+    for _ in range(200):
+        spont.step(0.05)
+        min_paw = min(min_paw, spont.vent.paw)
+    assert min_paw >= -2.0
+    assert spont.state.vt > 420.0 and spont.state.mv > 4.5
 
 
 @pytest.mark.invariant
@@ -1520,15 +1529,21 @@ def test_psv_backup_respects_o2_drive_loss_and_open_circuit_disconnect(engine_fa
     advance_time(eng, 20.0, dt=0.5, monitors=False)
     assert eng.state.vt == 0.0 and eng.state.mv == 0.0
 
-    # Open circuit disconnect drains bellows during PSV backup instead of sustaining normal VTe.
+    # Open circuit disconnect drains bellows during PSV backup instead of sustaining normal VTe,
+    # including at PEEP=0 where bellows drain depends solely on preserved backup strokes.
     eng.set_oxygen_supply_connected(True)
-    eng.set_fgf(1.0, 0.0, 0.0)
+    eng.set_vent_settings(mode="PSV", rr=12.0, vt=0.5, peep=0.0, ie="1:2", p_support=8.0)
+    advance_time(eng, 30.0, dt=0.5, monitors=False)
+    assert eng.vent._backup
+    eng.set_fgf(0.5, 0.0, 0.0)
     eng.circuit.reservoir_volume = 2.0
     res_before = eng.circuit.reservoir_volume
     eng.set_airway_mode("None")
-    advance_time(eng, 35.0, dt=0.5, monitors=False)
+    advance_time(eng, 20.0, dt=0.5, monitors=False)
+    assert eng.vent._backup
     assert eng.state.vt == 0.0
-    assert eng.circuit.reservoir_volume < res_before - 0.5
+    assert eng.state.vent_drive_gas_l_min > 4.0
+    assert eng.circuit.reservoir_volume < res_before - 0.8
 
 
 @pytest.mark.invariant
@@ -1714,3 +1729,108 @@ def test_airway_sensor_empty_batch_decays_smoothly():
     )
     assert len(waves) == 10
     assert 0.0 <= paw1 < paw0 and 0.0 <= flow1 < flow0 and 0.0 <= vol1 < vol0
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("mode", ["PSV", "SIMV-VC", "SIMV-PC", "SIMV-VG"])
+def test_o2_flush_during_ps_breath_handles_flow_segment_dflow(engine_factory, mode):
+    """O2 flush handoff into FlowSegment during PS inspiration does not crash across PS-capable modes."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=44), start=True)
+    eng.set_airway_mode("ETT")
+    eng.set_vent_settings(mode=mode, rr=4.0, vt=0.5, peep=5.0, ie="1:2", p_insp=15.0, p_support=8.0)
+    eng.set_vent_power(True)
+    flushed = False
+    for _ in range(200):
+        eng.step(0.05)
+        b = eng.vent._breath
+        if not flushed and b is not None and b.inspiring and b.kind == "PS":
+            eng.trigger_o2_flush(2.0)
+            flushed = True
+            for _ in range(50):
+                eng.step(0.05)
+            break
+    assert flushed
+    assert math.isfinite(eng.state.paw_peak) and eng.state.paw_peak > 5.0
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("mode", ["PCV", "PCV-VG", "SIMV-PC", "SIMV-VG", "PSV"])
+def test_copd_auto_peep_pressure_inspiration_unlimits_smoothly(engine_factory, advance_time, mode):
+    """Pressure-driven inspiration against COPD auto-PEEP never freezes negative expiratory flow above lung recoil."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.01, rng_seed=45),
+        start=True,
+        copd_severity=1.0,
+    )
+    eng.give_drug_bolus("roc", 70.0)
+    eng.set_vent_settings(mode=mode, rr=18.0, vt=0.55, peep=0.0, ie="1:2", p_insp=15.0)
+    advance_time(eng, 30.0, dt=0.01, monitors=False)
+    saw_insp = False
+    for _ in range(400):
+        eng.step(0.01)
+        b = eng.vent._breath
+        if b is not None and b.inspiring and b.t <= 0.30:
+            saw_insp = True
+            recoil = eng.resp_mech.elastic_pressure + eng.resp_mech.p2
+            if eng.vent.paw > recoil + 0.5:
+                assert eng.vent.flow >= -0.5
+    assert saw_insp
+
+
+@pytest.mark.invariant
+def test_spontaneous_breathing_during_cpr_retains_ventilation_and_etco2(engine_factory, advance_time):
+    """Spontaneous breaths during active compressions retain physiologic RR, VT, and valid EtCO2."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=46), start=True)
+    eng.set_airway_mode("Mask")
+    advance_time(eng, 15.0, dt=0.5)
+    eng.set_chest_compressions(True)
+    advance_time(eng, 25.0, dt=0.5)
+    assert 9.0 <= eng.state.rr <= 18.0
+    assert eng.state.vt > 220.0
+    assert eng.state.etco2_signal_valid
+    assert eng.state.display_etco2 > 20.0
+    assert eng.state.apnea_s < 10.0
+
+
+@pytest.mark.invariant
+def test_complete_obstruction_preserves_mean_paw_and_cpap_initializes_immediately(engine_factory, advance_time):
+    """Attempted breaths under complete obstruction keep mean Paw above PEEP past 15 s, and CPAP seeds PEEP immediately."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=47), start=True)
+    eng.set_airway_mode("Mask")
+    eng.set_airway_obstruction(1.0)
+    advance_time(eng, 20.0, dt=0.5, monitors=False)
+    assert eng.state.paw_peak > 20.0
+    assert eng.state.paw_mean > 10.0
+    assert eng.vent.monitors.paw_mean_recent > 10.0
+
+    cpap = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=47), start=True)
+    cpap.set_airway_mode("Mask")
+    cpap.set_airway_obstruction(1.0)
+    cpap.set_vent_settings(mode="CPAP", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
+    cpap.set_vent_power(True)
+    advance_time(cpap, 1.0, dt=0.5, monitors=False)
+    assert cpap.state.paw_peak == pytest.approx(15.0, abs=0.5)
+    assert cpap.state.paw_mean == pytest.approx(15.0, abs=0.5)
+
+
+@pytest.mark.invariant
+def test_light_to_full_transition_seeds_airway_sensor_from_pre_step_baseline(engine_factory, advance_time):
+    """First full step after light stepping seeds AirwaySensor without a spurious pressure or flow spike."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
+    advance_time(eng, 18.0, dt=0.5, monitors=False)
+    peak_before = eng.state.paw_peak
+    vt_before = eng.state.vt
+    eng.step(0.05)
+    assert abs(eng.state.paw_peak - peak_before) < 3.0
+    assert abs(eng.state.vt - vt_before) < 40.0
+
+    # PSV time spent disconnected while vent is OFF must not trigger immediate apnea backup on power-on.
+    psv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=49), start=True)
+    psv.set_vent_settings(mode="PSV", rr=12.0, vt=0.5, peep=5.0, p_insp=15.0, p_support=8.0, ie="1:2")
+    psv.set_vent_power(False)
+    psv.set_airway_mode("None")
+    advance_time(psv, 30.0, dt=0.5, monitors=False)
+    psv.set_vent_power(True)
+    psv.set_airway_mode("ETT")
+    psv.step(0.1)
+    assert not psv.vent._backup and not psv.vent.inspiring

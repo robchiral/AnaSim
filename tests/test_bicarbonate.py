@@ -412,3 +412,20 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory, adv
     assert esrd.state.hco3 > ctrl.state.hco3 + 9.0
     assert esrd.state.sodium > ctrl.state.sodium + 3.5
     assert abs(esrd.state.potassium - ctrl.state.potassium) < 0.25
+
+
+@pytest.mark.invariant
+def test_bicarbonate_flushes_gas_transport_without_next_step_snap(engine_factory):
+    """Post-fluid gas-transport refresh eliminates one-step PaCO2/HCO3/BE lag after NaHCO3."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=19),
+        start=True,
+    )
+    eng.give_sodium_bicarbonate(100.0)
+    eng.step(2.0)
+    g1 = (eng.state.pa_co2, eng.state.hco3, eng.state.base_excess)
+    eng.step(0.01)
+    g2 = (eng.state.pa_co2, eng.state.hco3, eng.state.base_excess)
+    assert abs(g2[0] - g1[0]) < 0.05
+    assert abs(g2[1] - g1[1]) < 0.05
+    assert abs(g2[2] - g1[2]) < 0.05

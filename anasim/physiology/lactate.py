@@ -57,8 +57,22 @@ class LactateModel:
         lean_mass_kg: float | None = None,
         volume_l: float | None = None,
     ):
-        self._lean_mass_kg = weight_kg if lean_mass_kg is None else lean_mass_kg
-        self.volume_l = DISTRIBUTION_L_PER_KG * self._lean_mass_kg if volume_l is None else volume_l
+        for name, val in (
+            ("weight_kg", weight_kg),
+            ("hepatic_function", hepatic_function),
+        ):
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"{name} must be finite")
+        if lean_mass_kg is not None and (isinstance(lean_mass_kg, bool) or not math.isfinite(float(lean_mass_kg)) or float(lean_mass_kg) <= 0.0):
+            raise ValueError("lean_mass_kg must be finite and positive")
+        if volume_l is not None and (isinstance(volume_l, bool) or not math.isfinite(float(volume_l)) or float(volume_l) <= 0.0):
+            raise ValueError("volume_l must be finite and positive")
+        weight_kg = float(weight_kg)
+        hepatic_function = float(hepatic_function)
+        if weight_kg <= 0.0 or hepatic_function < 0.0:
+            raise ValueError("weight_kg must be positive and hepatic_function non-negative")
+        self._lean_mass_kg = weight_kg if lean_mass_kg is None else float(lean_mass_kg)
+        self.volume_l = DISTRIBUTION_L_PER_KG * self._lean_mass_kg if volume_l is None else float(volume_l)
         self.hepatic_function = hepatic_function
         self.km_mmol = CLEARANCE_KM_MMOL_L * self.volume_l
         self.vmax_mmol_min = CLEARANCE_L_KG_MIN * self._lean_mass_kg * (CLEARANCE_KM_MMOL_L + RESTING_MMOL_L)

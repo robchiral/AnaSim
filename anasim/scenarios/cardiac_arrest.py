@@ -20,6 +20,7 @@ from .base import (
     ScenarioStep,
     create_observe_step,
     equilibrate_maintenance_fio2,
+    full_cpb_bypass,
     infusion_running,
     patient_stable,
     require_all,
@@ -197,6 +198,8 @@ def _require_start_compressions_or_rosc(engine) -> tuple[bool, str]:
 
 def _require_post_arrest_stable(engine) -> tuple[bool, str]:
     if _ecpr_established(engine):
+        if full_cpb_bypass(engine):
+            return _require_rosc(engine)
         return require_all(_require_rosc, require_tracheal_ventilation)(engine)
     return require_all(
         _require_rosc,
@@ -257,7 +260,7 @@ def _ventilation_outcome(engine) -> bool:
     if _onset(engine) is None:
         return False
     if _ecpr_established(engine):
-        return require_tracheal_ventilation(engine)[0]
+        return full_cpb_bypass(engine) or require_tracheal_ventilation(engine)[0]
     return tracheal_ventilation_confirmed(engine)
 
 

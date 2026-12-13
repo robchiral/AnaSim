@@ -231,3 +231,29 @@ test("Settings editors keep a field's original step for keyboard stepping", (t) 
   assert.equal(field.step, "any");
   assert.equal(field.dataset.step, "25");
 });
+
+test("nudgeNumber preserves fractional min/max bounds and scales step=any fields safely", async () => {
+  const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
+
+  // Clamping to min=0.001 keeps full precision instead of rounding down to "0".
+  const bolus = new Field();
+  Object.assign(bolus, { min: "0.001", max: "1000", value: "0.05", dataset: { step: "0.1" } });
+  nudgeNumber(bolus, -1);
+  assert.equal(bolus.value, "0.001");
+  nudgeNumber(bolus, 1);
+  assert.equal(bolus.value, "0.1");
+
+  // step="any" micro-dose fields infer a fine fractional step instead of jumping by 1.
+  const micro = new Field();
+  Object.assign(micro, { min: "0", max: "1", value: "0.03", dataset: {}, getAttribute: () => "any" });
+  nudgeNumber(micro, 1);
+  assert.equal(micro.value, "0.035");
+
+  // Fractional max < 1 never shrinks or overflows on ArrowUp.
+  const frac = new Field();
+  Object.assign(frac, { min: "0", max: "0.4", value: "0.4", dataset: {}, getAttribute: () => "any" });
+  nudgeNumber(frac, 1);
+  assert.equal(frac.value, "0.4");
+  nudgeNumber(frac, -1);
+  assert.equal(frac.value, "0.39");
+});

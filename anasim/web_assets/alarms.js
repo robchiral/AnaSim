@@ -53,7 +53,7 @@ function alarmSide(raw) {
   return typeof raw === "string" ? raw : raw?.low ? "low" : raw?.high ? "high" : "";
 }
 
-function o2SupplyState(controls) {
+export function o2SupplyState(controls) {
   const disconnected = controls ? controls.o2_connected === false : false;
   const gs = controls?.gas_supply;
   const flowing = !disconnected

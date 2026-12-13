@@ -89,6 +89,7 @@ SAFETY_REVIEW = {
     "sugammadex_unnecessary": "Confirm neuromuscular block depth before giving additional sugammadex; doses after TOF ratio ≥ 90% are unnecessary.",
     "sugammadex_dose_low": "Match sugammadex dose to block depth: use 4 mg/kg for deep block (TOF count < 2) and 2 mg/kg once TOF count ≥ 2.",
     "sugammadex_dose_high": "Match sugammadex dose to block depth: moderate block (TOF count ≥ 2) requires 2 mg/kg rather than urgent-reversal dosing.",
+    "neuraxial_coagulopathy": "Confirm hemostasis and guideline-recommended anticoagulant hold intervals before neuraxial needle placement or catheter removal.",
 }
 
 

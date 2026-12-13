@@ -1638,3 +1638,69 @@ def test_timeline_records_learner_actions_for_trends_without_revealing_case_even
     assert texts[1:] == ["250 mL lactated Ringer's started", "Ventilator off"]
     assert session.snapshot()["timeline"] == []
     assert [entry["text"] for entry in parse(session.info())["timeline"]] == texts
+
+
+def test_neuraxial_coagulopathy_warning_fires_under_anticoagulation():
+    """ASRA 5th ed (Kopp 2026) warning fires for spinal, epidural catheter placement/removal,
+    and unplaced epidural bolus during active heparin, elevated INR, or thrombolysis."""
+    clean = WebSession({**PATIENT, "mode": "awake"})
+    assert cmd(clean, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0).get("feedback") is None
+
+    hep = WebSession({**PATIENT, "mode": "steady_state"})
+    hep.engine.give_drug_bolus("heparin", 10000.0)
+    for _ in range(20):
+        hep.engine.step(1.0)
+    assert cmd(hep, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert cmd(hep, "neuraxial_epidural_catheter", placed=True)["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert cmd(hep, "neuraxial_epidural_catheter", placed=False)["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert (
+        cmd(hep, "neuraxial_epidural_bolus", drug="lidocaine", volume_ml=10.0, concentration_pct=2.0)["feedback"]["code"]
+        == "neuraxial_coagulopathy"
+    )
+    hep.engine.place_epidural(False)
+    assert (
+        cmd(hep, "neuraxial_epidural_rate", ml_hr=8.0, drug="bupivacaine", concentration_pct=0.125)["feedback"]["code"]
+        == "neuraxial_coagulopathy"
+    )
+
+    inr_sess = WebSession({**PATIENT, "mode": "awake"})
+    inr_sess.engine.coagulation.state.inr = 1.8
+    assert cmd(inr_sess, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)["feedback"]["code"] == "neuraxial_coagulopathy"
+
+    lytic = WebSession({**PATIENT, "mode": "awake"})
+    lytic.engine.embolism.thrombolysis_active = True
+    assert cmd(lytic, "neuraxial_epidural_catheter", placed=True)["feedback"]["code"] == "neuraxial_coagulopathy"
+
+
+def test_t0_fi_co2_bis_emg_sqi_paralysis_dantrolene_and_string_alarm_limits():
+    """t=0 fi_co2 is 0, paralyzed LAST keeps low EMG and 100% SQI, dantrolene lowers EMG,
+    and alarm_limits coerces numeric strings consistently with other commands."""
+    for opts in ({**PATIENT, "mode": "steady_state"}, {"scenario_id": "sepsis_response"}):
+        s0 = WebSession(opts)
+        assert s0.snapshot()["vitals"]["fi_co2"] == 0
+
+    # Numeric string alarm limit matches other WebSession commands.
+    lim_s = WebSession({**PATIENT, "mode": "steady_state"})
+    res = cmd(lim_s, "alarm_limits", limits={"HR_min": "45"})
+    assert res["alarm_thresholds"]["HR_min"] == 45.0
+
+    # Paralyzed LAST seizure: twitch=0 -> low EMG floor and 100% SQI.
+    last_s = WebSession({**PATIENT, "mode": "awake"})
+    cmd(last_s, "run", running=True)
+    last_s.engine.set_airway_mode("ETT")
+    last_s.engine.set_vent_power(True)
+    last_s.engine.give_drug_bolus("roc", 100.0)
+    run_seconds(last_s, 90, tick_s=5.0)
+    last_s.engine.trigger_last_crisis("bupivacaine", 120.0)
+    run_seconds(last_s, 20, tick_s=2.0)
+    assert last_s.engine.toxicity.seizure_activity > 0.3
+    v_last = last_s.snapshot()["vitals"]
+    assert v_last["bis_emg"] <= 27.0 and v_last["bis_sqi"] == 100
+
+    # Dantrolene lowers BIS EMG via peripheral twitch depression.
+    dan_s = WebSession({**PATIENT, "mode": "awake"})
+    cmd(dan_s, "run", running=True)
+    emg_pre = dan_s.snapshot()["vitals"]["bis_emg"]
+    dan_s.engine.give_drug_bolus("dantrolene", 2.5 * dan_s.engine.patient.weight)
+    run_seconds(dan_s, 120, tick_s=5.0)
+    assert dan_s.snapshot()["vitals"]["bis_emg"] < emg_pre - 5.0

@@ -8,9 +8,13 @@ from anasim.core.utils import clamp, clamp01
 # about 50 - SR/2 (Bruhn 2000); between BIS 40 and 30 suppression ramps in.
 _SR_ONSET_BIS = 40.0
 _SR_DOMINANT_BIS = 30.0
-# Frontalis EMG power (70-110 Hz) spans about 30-55 dB on the BIS display.
+# Frontalis EMG power (70-110 Hz): bar spans 30-55 dB (<=30 dB empty), with
+# deep neuromuscular block at ~26 dB, unparalyzed GA at ~33-34 dB (Panousis 2007;
+# Jin 2021), awake baseline at ~49-50 dB (Schuller 2015), and shivering or motor
+# convulsions saturating the display at 55-60 dB (Vivien 2003).
 EMG_FLOOR_DB = 26.0
-EMG_RANGE_DB = 22.0
+EMG_MAX_DB = 60.0
+EMG_RANGE_DB = EMG_MAX_DB - EMG_FLOOR_DB
 
 
 def suppression_ratio(bis: float) -> float:
@@ -23,14 +27,15 @@ def suppression_ratio(bis: float) -> float:
 
 
 def emg_power_db(muscle_strength: float, unresponsiveness: float, *, shivering: float = 0.0, seizure: float = 0.0) -> float:
-    """Frontalis EMG power (dB): highest awake, lower under anesthesia, minimal with neuromuscular block."""
+    """Frontalis EMG power (dB): highest awake or shivering, lower under GA, floor (~26 dB) under NMB."""
     tone = clamp01(muscle_strength)
     arousal = 1.0 - clamp01(unresponsiveness)
-    activity = tone * (0.2 + 0.8 * arousal + 0.6 * max(clamp01(shivering), clamp01(seizure)))
-    return EMG_FLOOR_DB + EMG_RANGE_DB * clamp01(activity)
+    artifact = max(clamp01(shivering), clamp01(seizure))
+    delta_db = tone * (7.5 + 16.0 * arousal + 22.0 * artifact)
+    return clamp(EMG_FLOOR_DB + delta_db, EMG_FLOOR_DB, EMG_MAX_DB)
 
 
 def signal_quality(*, compressions: bool = False, shivering: float = 0.0, seizure: float = 0.0) -> float:
-    """Signal quality index (%), reduced by motion and muscle artifact."""
+    """Signal quality index (%), reduced by motion and neuromuscular artifact."""
     loss = (0.7 if compressions else 0.0) + 0.6 * clamp01(seizure) + 0.3 * clamp01(shivering)
     return 100.0 * clamp(1.0 - loss, 0.1, 1.0)

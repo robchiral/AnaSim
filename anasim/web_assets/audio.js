@@ -1,5 +1,5 @@
 // Optional monitor tones, driven by the displayed pleth and alarm flags.
-import { HIGH_PRIORITY_ALARMS } from "./alarms.js";
+import { HIGH_PRIORITY_ALARMS, o2SupplyState } from "./alarms.js";
 import { $, minutesSeconds, setText } from "./display.js";
 
 const PULSE_GAP_S = 0.25;
@@ -29,6 +29,7 @@ export class MonitorAudio {
     this.channels = {};
     this.notes = new Map();
     this.timer = null;
+    this.silenceTimer = null;
     this.resetSession();
 
     this.toggle.disabled = !globalThis.AudioContext;
@@ -40,7 +41,7 @@ export class MonitorAudio {
         this.silencedAlarms.clear();
       } else {
         this.silencedUntil = performance.now() + SILENCE_MS;
-        this.silencedAlarms = new Map(Object.entries(this.snapshot?.alarms ?? {}));
+        this.silencedAlarms = this.alarmSignatures(this.snapshot);
       }
       this.stopNotes("alarm");
       this.nextAlarm = 0;
@@ -67,6 +68,7 @@ export class MonitorAudio {
       clearInterval(this.timer);
       this.timer = null;
       this.stopNotes();
+      this.syncSilenceTimer();
       return;
     }
     try {
@@ -84,6 +86,7 @@ export class MonitorAudio {
       }
       await this.context.resume();
       if (!this.enabled) return;
+      this.clearSilenceTimer();
       if (this.timer === null) this.timer = setInterval(() => this.refresh(), 100);
       this.nextAlarm = 0;
       this.lastAlarmHighPriority = false;
@@ -96,7 +99,44 @@ export class MonitorAudio {
       this.status.textContent = "Sound could not start. Try enabling sound again.";
       this.status.hidden = false;
       this.syncControls();
+      this.syncSilenceTimer();
     }
+  }
+
+  alarmSignatures(snap) {
+    const map = new Map();
+    if (!snap) return map;
+    const o2 = o2SupplyState(snap.controls);
+    for (const [name, side] of Object.entries(snap.alarms ?? {})) {
+      if (name === "SpO2" && side === "low") {
+        map.set(name, snap.vitals?.spo2 === null ? "low:no_signal" : "low:hypoxia");
+      } else if (name === "O2Supply") {
+        map.set(name, o2.disconnected && !o2.flowing ? `${side}:disconnected` : `${side}:low`);
+      } else {
+        map.set(name, side);
+      }
+    }
+    if (o2.disconnected && !map.has("O2Supply")) {
+      map.set("O2Supply", o2.flowing ? "low:low" : "low:disconnected");
+    }
+    return map;
+  }
+
+  clearSilenceTimer() {
+    if (this.silenceTimer !== null) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+  }
+
+  syncSilenceTimer(wallNow = performance.now()) {
+    this.clearSilenceTimer();
+    if (this.timer !== null || this.silencedUntil <= wallNow) return;
+    this.silenceTimer = setTimeout(() => {
+      this.silenceTimer = null;
+      this.refresh();
+    }, Math.max(0, Math.ceil(this.silencedUntil - wallNow)));
+    if (typeof this.silenceTimer?.unref === "function") this.silenceTimer.unref();
   }
 
   setVolume(name) {
@@ -109,6 +149,7 @@ export class MonitorAudio {
     this.sampleInterval = sampleInterval;
     this.silencedUntil = 0;
     this.silencedAlarms = new Map();
+    this.clearSilenceTimer();
     this.stopPlayback();
   }
 
@@ -180,16 +221,25 @@ export class MonitorAudio {
 
   refresh(wallNow = performance.now()) {
     if (this.snapshot && wallNow < this.silencedUntil) {
+      const current = this.alarmSignatures(this.snapshot);
       for (const name of HIGH_PRIORITY_ALARMS) {
-        if (!(name in this.snapshot.alarms)) this.silencedAlarms.delete(name);
+        if (!current.has(name)) this.silencedAlarms.delete(name);
       }
-      if (Object.entries(this.snapshot.alarms).some(([name, side]) => this.silencedAlarms.get(name) !== side)) {
+      let unacknowledged = false;
+      for (const [name, signature] of current) {
+        if (this.silencedAlarms.get(name) !== signature) {
+          unacknowledged = true;
+          break;
+        }
+      }
+      if (unacknowledged) {
         this.silencedUntil = 0;
         this.silencedAlarms.clear();
       }
     } else if (wallNow >= this.silencedUntil && this.silencedAlarms.size > 0) {
       this.silencedAlarms.clear();
     }
+    this.syncSilenceTimer(wallNow);
     this.syncControls(wallNow);
     if (!this.playing(wallNow)) {
       this.stopNotes();

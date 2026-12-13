@@ -25,6 +25,7 @@ from .base import (
     effective_sao2,
     equilibrate_maintenance_fio2,
     format_unmet_int,
+    full_cpb_bypass,
     is_circulating,
     monitor_value,
     patient_stable,
@@ -99,9 +100,10 @@ def _check_embolism_stable(
     arterial_support = engine.extracorporeal.is_arterial_support
     if not arterial_support and obstruction >= max_obstruction:
         missing.append(obstruction_msg)
-    airway_ok, airway_msg = _ventilated_airway(engine)
-    if not airway_ok:
-        missing.append(airway_msg)
+    if not full_cpb_bypass(engine):
+        airway_ok, airway_msg = _ventilated_airway(engine)
+        if not airway_ok:
+            missing.append(airway_msg)
     map_ok, map_msg = _require_monitored_map_ecmo(engine, 65.0)
     if not map_ok:
         missing.append(map_msg)
@@ -538,7 +540,7 @@ def create_venous_air_embolism() -> Scenario:
                 check=lambda e: (
                     _vae_stopped(e)
                     and (e.extracorporeal.is_arterial_support or e.embolism.vae_obstruction < 0.30)
-                    and _ventilated_airway(e)[0]
+                    and (full_cpb_bypass(e) or _ventilated_airway(e)[0])
                     and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
                     and effective_sao2(e) >= 92.0
@@ -732,7 +734,7 @@ def create_pulmonary_embolism() -> Scenario:
                 check=lambda e: (
                     _pe_reperfused(e)
                     and (e.extracorporeal.is_arterial_support or e.embolism.pe_obstruction < 0.35)
-                    and _ventilated_airway(e)[0]
+                    and (full_cpb_bypass(e) or _ventilated_airway(e)[0])
                     and is_circulating(e, allow_va_ecmo=True)
                     and e.state.map >= 65.0
                     and effective_sao2(e) >= 92.0

@@ -712,3 +712,13 @@ def test_polonsky_1988_catalano_1998_insulin_clearance_scaling():
     assert InsulinPK(p_obese).cl1 / p_obese.bsa == pytest.approx(
         InsulinPK(p_lean).cl1 / p_lean.bsa, rel=0.25,
     )
+
+
+@pytest.mark.invariant
+def test_glucose_zero_dt_step_syncs_glucose_and_endogenous_insulin(engine_factory):
+    """GlucoseModel.step(0.0) refreshes state.glucose_mg_dl alongside arterial_glucose_mg_dl."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=15), start=False)
+    eng.hemo.fluids.infuse(50.0, 0.0, 1.0, "d50w")
+    gs = eng.glucose.step(0.0, fluids=eng.hemo.fluids)
+    assert gs.glucose_mg_dl == pytest.approx(gs.arterial_glucose_mg_dl, abs=1e-6)
+    assert gs.glucose_mg_dl > 90.5

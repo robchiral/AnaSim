@@ -95,7 +95,7 @@ KETAMINE_LOSS_OF_RESPONSE = 0.64
 KETAMINE_MAC_EQUIVALENT = 3.5
 
 # Bouillon 2004a pre-opioid intensity of laryngoscopy for movement, and smooth
-# extubation airway-reflex intensity (Inomata 1999; Lee 2009).
+# extubation airway-reflex intensity (Inomata 1999; Lee 2009a).
 LARYNGOSCOPY_INTENSITY = 0.83
 EXTUBATION_INTENSITY = 0.44
 
@@ -127,6 +127,13 @@ def midazolam_loss_of_response(age: float) -> float:
 _LN2 = math.log(2.0)
 
 
+def _nonneg_drug_value(val: float) -> float:
+    """Sanitize a drug concentration/MAC: NaN or <=0 -> 0.0, +inf -> finite saturating ceiling."""
+    if math.isnan(val) or val <= 0.0:
+        return 0.0
+    return 1e9 if math.isinf(val) else float(val)
+
+
 def hypnotic_equivalent(
     ce_prop: float,
     ce_etomidate: float,
@@ -145,15 +152,16 @@ def hypnotic_equivalent(
     """
     age_f = age_factor if (math.isfinite(age_factor) and age_factor > 0.0) else 1.0
     loss_of_response = PROPOFOL_LOSS_OF_RESPONSE * age_f
-    if math.isfinite(ce_etomidate) and ce_etomidate > 0.0:
+    ce_eto_v = _nonneg_drug_value(ce_etomidate)
+    if ce_eto_v > 0.0:
         etomidate = (
-            ce_etomidate * ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO
+            ce_eto_v * ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO
             if ventilation
-            else ce_etomidate * loss_of_response / ETOMIDATE_LOSS_OF_RESPONSE
+            else ce_eto_v * loss_of_response / ETOMIDATE_LOSS_OF_RESPONSE
         )
     else:
         etomidate = 0.0
-    ce_prop = (max(0.0, ce_prop) if math.isfinite(ce_prop) else 0.0) + etomidate
+    ce_prop = _nonneg_drug_value(ce_prop) + etomidate
     if math.isnan(ce_midazolam) or ce_midazolam <= 0.0:
         return ce_prop
     if bis:
@@ -186,10 +194,10 @@ def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydro
         morph_v = morphine if morphine > 0.0 else 0.0
         hydro_v = hydromorphone if hydromorphone > 0.0 else 0.0
     else:
-        remi_v = max(0.0, remi) if math.isfinite(remi) else 0.0
-        fent_v = max(0.0, fentanyl) if math.isfinite(fentanyl) else 0.0
-        morph_v = max(0.0, morphine) if math.isfinite(morphine) else 0.0
-        hydro_v = max(0.0, hydromorphone) if math.isfinite(hydromorphone) else 0.0
+        remi_v = _nonneg_drug_value(remi)
+        fent_v = _nonneg_drug_value(fentanyl)
+        morph_v = _nonneg_drug_value(morphine)
+        hydro_v = _nonneg_drug_value(hydromorphone)
     total = remi_v + FENTANYL_REMI_POTENCY * fent_v
     if morph_v > 0.0:
         total += 1.01 * (morph_v / (14.9 / 0.316)) ** (0.83 / 0.863)
@@ -672,13 +680,18 @@ class ClinicalResponseModel:
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0,
     ) -> float:
         """Shaking/shouting nonresponse probability with endpoint-specific adjunct potency."""
+        ce_prop = _nonneg_drug_value(ce_prop)
+        ce_remi = _nonneg_drug_value(ce_remi)
+        mac_sevo = _nonneg_drug_value(mac_sevo)
+        mac_n2o = _nonneg_drug_value(mac_n2o)
+        ce_ketamine = _nonneg_drug_value(ce_ketamine)
         intensity = 0.48
-        units = max(0.0, ce_prop) / (self.c50_prop * self.age_factor)
-        sevo_awake = max(0.0, mac_sevo) / self.sevoflurane_mac * self.mac_reference / 0.90
-        n2o_awake = max(0.0, mac_n2o) / 0.61
+        units = ce_prop / (self.c50_prop * self.age_factor)
+        sevo_awake = mac_sevo / self.sevoflurane_mac * self.mac_reference / 0.90
+        n2o_awake = mac_n2o / 0.61
         interaction = N2O_SEVO_AWAKE_INTERACTION * min(sevo_awake, 1.0) * min(n2o_awake, 1.0)
         units += intensity * (sevo_awake + n2o_awake - interaction)
-        units += intensity * max(0.0, ce_ketamine) / KETAMINE_LOSS_OF_RESPONSE
+        units += intensity * ce_ketamine / KETAMINE_LOSS_OF_RESPONSE
         p_base = self._probability(units, ce_remi, intensity)
         # High-dose opioid narcosis above analgesic range (EC50 ~10 ng/mL remi-equiv).
         opioid_excess = max(0.0, ce_remi - OPIOID_NARCOSIS_THRESHOLD)
@@ -722,10 +735,13 @@ class ClinicalResponseModel:
         lowers the inhaled agents' requirement; other opioids use the Bouillon 2004a
         surface.
         """
-        ce_fentanyl = max(0.0, ce_fentanyl)
-        ce_remi = max(0.0, ce_remi)
-        ce_prop_pos = max(0.0, ce_prop)
-        ce_ket_pos = max(0.0, ce_ketamine)
+        ce_fentanyl = _nonneg_drug_value(ce_fentanyl)
+        ce_remi = _nonneg_drug_value(ce_remi)
+        ce_prop_pos = _nonneg_drug_value(ce_prop)
+        ce_ket_pos = _nonneg_drug_value(ce_ketamine)
+        mac_sevo = _nonneg_drug_value(mac_sevo)
+        mac_n2o = _nonneg_drug_value(mac_n2o)
+        ce_lidocaine = _nonneg_drug_value(ce_lidocaine)
         if not math.isfinite(intensity) or intensity <= 0.0:
             return 1.0, 1.0
         sevo_mac = max(0.0, mac_sevo) / self.sevoflurane_mac

@@ -333,22 +333,9 @@ class BloodChemistry:
         new_ph = ph - fraction * ph_change
         new_pco2 = pco2 - fraction * pressure_change
         if fraction == 1.0 and abs(ph_change) < 2e-6 and abs(pressure_change) < 2e-4:
-            # Quadratic Newton error and Bohr-Haldane shift are below _CONTENT_TOLERANCE.
-            updated = Equilibrium(
-                new_ph,
-                blood.rbc_ph - 0.77 * ph_change,
-                blood.plasma_bicarbonate * (1.0 - _LN_10 * ph_change - pressure_change / pco2),
-                blood.rbc_bicarbonate,
-                blood.plasma_base,
-                blood.rbc_base,
-                blood.buffer_base - blood.base_ph * ph_change - blood.base_co2 * pressure_change,
-                blood.total_co2 - blood.content_ph * ph_change - blood.content_co2 * pressure_change,
-                blood.base_ph,
-                blood.base_co2,
-                blood.content_ph,
-                blood.content_co2,
-            )
-            return ContentIterate(updated, True, new_ph, new_pco2)
+            # Quadratic Newton error and Bohr-Haldane shift are below _CONTENT_TOLERANCE;
+            # evaluate at (new_ph, new_pco2) so all compartment bases and bicarbonates stay exact.
+            return ContentIterate(self.evaluate(new_ph, new_pco2, saturation), True, new_ph, new_pco2)
         return ContentIterate(blood, False, new_ph, new_pco2)
 
     @staticmethod

@@ -6,6 +6,7 @@ from dataclasses import replace
 from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_EVENT_START
 from anasim.core.monitors import display_int
 from anasim.core.projection import ventilator_delivers_positive_pressure
+from anasim.core.utils import clamp01
 from anasim.machine.ventilator import VentSettings
 from anasim.physiology.malignant_hyperthermia import dantrolene_inhibition
 
@@ -140,7 +141,9 @@ def create_malignant_hyperthermia() -> Scenario:
         )
         if not (ventilator_delivers_positive_pressure(engine) and increased):
             return False, "Increase the ventilator rate, tidal volume, or support pressure"
-        cap = 13.0 if (engine.patient.copd_severity >= 0.5 or engine.patient.bmi >= 38.0) else 15.0
+        copd_taper = clamp01((engine.patient.copd_severity - 0.3) / 0.4)
+        bmi_taper = clamp01((engine.patient.bmi - 34.0) / 8.0)
+        cap = 15.0 - 2.0 * max(copd_taper, bmi_taper)
         target = min(2.0 * onset_mv, min(15.0, max(cap, onset_mv + 2.0)))
         mv = engine.state.mv
         met = math.isfinite(mv) and mv >= target

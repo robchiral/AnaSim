@@ -510,12 +510,17 @@ def test_bupivacaine_ropivacaine_cc_cns_margins_rate_and_pregnancy():
         _step(fast, seconds=1.0, bupivacaine_cv_ce=4.5, hr=145.0)
     assert fast.conduction_block > slow.conduction_block + 0.15
 
-    # Pregnancy increases bupivacaine cardiotoxicity sensitivity.
-    nonpreg, preg = LocalAnestheticToxicity(70, pregnant=False), LocalAnestheticToxicity(70, pregnant=True)
+    # Pregnancy increases bupivacaine cardiotoxicity sensitivity smoothly across gestational age.
+    nonpreg = LocalAnestheticToxicity(70, pregnant=False, gestational_age_weeks=0.0)
+    early_preg = LocalAnestheticToxicity(70, pregnant=True, gestational_age_weeks=8.0)
+    term_preg = LocalAnestheticToxicity(70, pregnant=True, gestational_age_weeks=39.0)
     for _ in range(60):
         _step(nonpreg, seconds=1.0, bupivacaine_cv_ce=4.0)
-        _step(preg, seconds=1.0, bupivacaine_cv_ce=4.0)
-    assert preg.conduction_block > nonpreg.conduction_block + 0.08
+        _step(early_preg, seconds=1.0, bupivacaine_cv_ce=4.0)
+        _step(term_preg, seconds=1.0, bupivacaine_cv_ce=4.0)
+    assert nonpreg.conduction_block < early_preg.conduction_block < term_preg.conduction_block
+    assert term_preg.conduction_block > nonpreg.conduction_block + 0.08
+    assert math.isfinite(LocalAnestheticToxicity(math.nan).weight)
 
 
 @pytest.mark.clinical
@@ -828,6 +833,15 @@ def test_stop_last_crisis_resets_la_lipid_epidural_and_metabolism(engine_factory
     assert eng.thermal.metabolic_factor < 1.3
     advance_time(eng, 10.0, dt=1.0, monitors=False)
     assert eng.toxicity.seizure_activity < 0.05
+
+    # stop_last_crisis preserves early-pregnancy gestational age rather than promoting to term (39 w).
+    preg = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=12),
+        start=True, sex="female", gestational_age_weeks=10.0,
+    )
+    preg.trigger_last_crisis("bupivacaine", 60.0)
+    preg.stop_last_crisis()
+    assert preg.toxicity.gestational_age_weeks == pytest.approx(10.0)
 
 
 @pytest.mark.invariant
@@ -1176,3 +1190,42 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
         return eng_ctrl.toxicity.conduction_block - eng_lip.toxicity.conduction_block
 
     assert _lipid_gain("bupivacaine", 90.0) > _lipid_gain("ropivacaine", 145.0)
+
+
+@pytest.mark.invariant
+def test_same_step_hemorrhage_and_colloid_lipid_washout_matches_sequential(engine_factory):
+    """Lipid-emulsion hemorrhage washout uses pre-resuscitation blood volume so same-step
+    hemorrhage plus colloid resuscitation matches sequential steps."""
+    l1 = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=22),
+        start=True,
+    )
+    l1.toxicity.add_lipid(100.0)
+    l1.step(1.0)
+    l2 = copy.deepcopy(l1)
+    l1.hemo.add_volume(-1000.0)
+    l1.hemo.add_volume(1000.0, label="colloid")
+    l1.step(1.0)
+    l2.hemo.add_volume(-1000.0)
+    l2.step(1.0)
+    l2.hemo.add_volume(1000.0, label="colloid")
+    l2.step(0.0)
+    assert l1.toxicity.lipid_ml == pytest.approx(l2.toxicity.lipid_ml, rel=1e-5)
+
+
+@pytest.mark.invariant
+def test_last_toxicity_washout_snaps_to_exact_zero():
+    """Resolved LAST symptoms decay to exact 0.0 so idle fast paths and teardown checks stay clean."""
+    tox = LocalAnestheticToxicity(70.0)
+    for _ in range(30):
+        _step(tox, seconds=1.0, bupivacaine_neuro_ce=4.5, bupivacaine_cv_ce=4.5)
+    assert tox.last_severity > 0.2
+    for _ in range(1800):
+        _step(tox, seconds=1.0)
+    assert tox.seizure_activity == 0.0
+    assert tox.neural_depression == 0.0
+    assert tox.sympathetic_drive == 0.0
+    assert tox.cardiac_stress == 0.0
+    assert tox.conduction_block == 0.0
+    assert tox.contractility_loss == 0.0
+    assert tox.last_severity == 0.0

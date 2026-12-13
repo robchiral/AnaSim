@@ -310,7 +310,7 @@ class ThermalModel:
                          perfusing: bool | float = True,
                          opioid_effect: float = 0.0,
                          extracorporeal_heat_w: float = 0.0,
-                         extracorporeal_active: bool = False,
+                         extracorporeal_active: bool | float = False,
                          neuraxial_redistribution_depth: float = 0.0,
                          neuraxial_vc_shift_c: float = 0.0,
                          neuraxial_sweat_shift_c: float = 0.0,
@@ -473,9 +473,15 @@ class ThermalModel:
         # never teleport peripheral_temp_c on entry or exit, and only return to the
         # 1-cpt core equation once active warming/cooling has ended and the peripheral
         # shell has returned to its passive resting gradient.
-        if extracorporeal_active and not self._extracorporeal_thermal_engaged:
+        if isinstance(extracorporeal_active, bool):
+            ec_blend = 1.0 if extracorporeal_active else 0.0
+        elif math.isfinite(extracorporeal_active):
+            ec_blend = clamp01(float(extracorporeal_active))
+        else:
+            ec_blend = 0.0
+        if ec_blend >= 1.0 and not self._extracorporeal_thermal_engaged:
             self._extracorporeal_thermal_engaged = True
-        elif not extracorporeal_active and self._extracorporeal_thermal_engaged:
+        elif ec_blend <= 0.0 and self._extracorporeal_thermal_engaged:
             # Evaluate resting peripheral equilibrium at normoperfused k_cp_perf and require
             # near-normal circulation so transient post-CPB low flow never disengages afterdrop.
             t_periph_passive = float(
@@ -494,30 +500,35 @@ class ThermalModel:
             ):
                 self._extracorporeal_thermal_engaged = False
 
-        if not self._extracorporeal_thermal_engaged:
+        w_2cpt = 1.0 if self._extracorporeal_thermal_engaged else ec_blend
+        n_sub = 1 if dt <= 2.0 else math.ceil(dt / 2.0)
+        sub_dt = dt / n_sub
+        t_1cpt = float(temp_c)
+        p_1cpt = float(self.peripheral_temp_c)
+        if w_2cpt < 1.0:
             # Cutaneous-to-core forced-air warming and surface cooling rely on convective
             # blood return; at zero flow only weak conductive coupling (~10%) reaches the core.
             skin_core_gain = 0.10 + 0.90 * circ
             net_heat_w = (
                 production
+                + extracorporeal_heat_w
                 + warming * skin_core_gain
                 - heat_loss
                 - sweating_w
                 - redistribution_w
                 - cooling * skin_core_gain
             )
-            new_temp = clamp(
+            min_temp_1cpt = 18.0 if (extracorporeal_heat_w < 0.0 or temp_c < tuning.temp_min_c) else tuning.temp_min_c
+            t_1cpt = clamp(
                 temp_c + (net_heat_w * dt + fluid_heat_j) * self._inv_heat_capacity,
-                tuning.temp_min_c,
+                min_temp_1cpt,
                 tuning.temp_max_c,
             )
             # Advance peripheral temperature continuously under the same physical shell
             # balance so engaging extracorporeal support never teleports thermal energy.
             t_periph = float(self.peripheral_temp_c)
-            n_sub = 1 if dt <= 2.0 else math.ceil(dt / 2.0)
-            sub_dt = dt / n_sub
             for _ in range(n_sub):
-                q_cp = k_cp * (new_temp - t_periph)
+                q_cp = k_cp * (t_1cpt - t_periph)
                 periph_env_loss = periph_cond * (t_periph - tuning.ambient_temp_c)
                 periph_warming = (
                     1.45 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale * (warmer_target_c - t_periph)
@@ -531,8 +542,10 @@ class ThermalModel:
                 )
                 periph_w = q_cp + periph_warming - periph_env_loss - 0.70 * periph_cooling
                 t_periph = clamp(t_periph + (periph_w * sub_dt) / c_periph, 15.0, tuning.temp_max_c)
-            self.peripheral_temp_c = t_periph
-            return new_temp
+            p_1cpt = t_periph
+            if w_2cpt <= 0.0:
+                self.peripheral_temp_c = p_1cpt
+                return t_1cpt
 
         # Two-compartment core (56%) and peripheral (44%) thermal balance during and after
         # extracorporeal heat exchange (model split informed by Rajek 1998 and Rajek 2000).
@@ -540,8 +553,6 @@ class ThermalModel:
         min_temp = 18.0
         t_core = float(temp_c)
         t_periph = float(self.peripheral_temp_c)
-        n_sub = 1 if dt <= 2.0 else math.ceil(dt / 2.0)
-        sub_dt = dt / n_sub
         fluid_w = fluid_heat_j / dt
         # Core convective share of surface cooling scales with circulation (matching 1-cpt
         # conductive-only 10% core coupling during zero-flow arrest).
@@ -580,5 +591,8 @@ class ThermalModel:
             periph_w = q_cp + periph_warming - periph_env_loss - periph_cool_frac * periph_cooling
             t_core = clamp(t_core + (core_w * sub_dt) / c_core, min_temp, tuning.temp_max_c)
             t_periph = clamp(t_periph + (periph_w * sub_dt) / c_periph, 15.0, tuning.temp_max_c)
+        if w_2cpt < 1.0:
+            self.peripheral_temp_c = (1.0 - w_2cpt) * p_1cpt + w_2cpt * t_periph
+            return (1.0 - w_2cpt) * t_1cpt + w_2cpt * t_core
         self.peripheral_temp_c = t_periph
         return t_core

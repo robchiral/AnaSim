@@ -218,9 +218,13 @@ class LocalAnestheticToxicity:
     LIPID_HALF_TIME_S = 1200.0
     LIPID_DELIVERY_TAU_S = 60.0
 
-    def __init__(self, weight: float, *, pregnant: bool = False):
-        self.weight = weight
-        self.pregnant = bool(pregnant)
+    def __init__(self, weight: float, *, pregnant: bool = False, gestational_age_weeks: float = 0.0):
+        self.weight = clamp(float(weight), 1.0, 400.0) if math.isfinite(weight) else 70.0
+        ga = float(gestational_age_weeks) if math.isfinite(gestational_age_weeks) else 0.0
+        if ga <= 0.0 and pregnant:
+            ga = 39.0
+        self.gestational_age_weeks = clamp(ga, 0.0, 42.0)
+        self.pregnant = self.gestational_age_weeks > 0.0
         self.lipid_ml = 0.0
         self.total_lipid_ml = 0.0
         self.lipid_effect = 0.0
@@ -438,9 +442,11 @@ class LocalAnestheticToxicity:
         )
         # Pregnancy cardiotoxicity sensitivity for long-acting amide LAs
         # (Morishima 1985 and ASRA Neal 2018; conservative because blinded
-        # Santos 1995 did not replicate a pregnancy shift in ewes).
-        preg_bupi = 1.22 if self.pregnant else 1.0
-        preg_ropi = 1.08 if self.pregnant else 1.0
+        # Santos 1995 did not replicate a pregnancy shift in ewes), ramped across
+        # gestation in parallel with hormonal and alpha-1-acid glycoprotein changes (Dallmann 2017).
+        preg_scale = clamp01((self.gestational_age_weeks - 6.0) / 28.0)
+        preg_bupi = 1.0 + 0.22 * preg_scale
+        preg_ropi = 1.0 + 0.08 * preg_scale
 
         lido_neuro_eff = lido_neuro * la_acidemia_free_multiplier("lidocaine", lido_neuro, ph) if lido_neuro > 0.0 else 0.0
         bupi_neuro_eff = bupi_neuro * la_acidemia_free_multiplier("bupivacaine", bupi_neuro, ph) if bupi_neuro > 0.0 else 0.0
@@ -575,6 +581,10 @@ class LocalAnestheticToxicity:
             if h > 0.0:
                 self.seizure_activity += (seizure_target - self.seizure_activity) * -math.expm1(-h / 2.0)
                 self.sympathetic_drive += (sympathetic_target - self.sympathetic_drive) * -math.expm1(-h / 5.0)
+                if seizure_target == 0.0 and self.seizure_activity < 1e-12:
+                    self.seizure_activity = 0.0
+                if sympathetic_target == 0.0 and self.sympathetic_drive < 1e-12:
+                    self.sympathetic_drive = 0.0
 
         # Track dominant toxic agent for telemetry/UI/clinical checks.
         bupi_score = max(_BUPI_CNS_POTENCY * bupi_neuro, _BUPI_CONDUCTION_POTENCY * bupi_eff_cv)
