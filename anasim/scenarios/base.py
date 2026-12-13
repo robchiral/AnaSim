@@ -669,6 +669,8 @@ def _preroll_trend_point(
         else (round(float(state.display_hr), 1) if math.isfinite(state.display_hr) else None)
     )
     bis = round(float(state.display_bis), 1) if math.isfinite(state.display_bis) else None
+    spo2 = round(float(state.display_spo2), 1) if (state.spo2_signal_valid and math.isfinite(state.display_spo2)) else None
+    exhaled = (state.etco2_signal_valid or engine.etco2_readout.gas_valid) and not state.esophageal_intubation
     return {
         "time": round(rel_time, 3),
         "hr": hr,
@@ -676,6 +678,10 @@ def _preroll_trend_point(
         "bis": bis,
         "map": map_val,
         "map_time": map_time,
+        "spo2": spo2,
+        "temp": round(float(state.temp_c), 2),
+        "mac": round(float(state.et_mac), 2) if exhaled else None,
+        "net": round(float(state.net_fluid_ml)),
     }
 
 
@@ -824,7 +830,7 @@ def preroll_scenario(
     engine.output_buffer.clear()
     engine.output_buffer.append(WaveformSample(
         0.0, state.ecg_voltage, state.pleth_voltage, state.capno_co2, state.art_pressure,
-        state.paw, state.flow, state.volume, 0,
+        state.paw, state.flow, state.volume, 0, state.cvp,
     ))
     engine.actions = ActionLog()
     engine.vaporizer.refill(engine.vaporizer.CAPACITY_ML)

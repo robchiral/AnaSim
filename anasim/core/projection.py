@@ -1287,6 +1287,7 @@ def project_hemodynamics(engine: SimulationEngine, hemo_state: HemoState) -> Non
     state.blood_out_ml = blood_out_ml
     state.net_fluid_ml = fluid_in_ml + blood_in_ml - urine_out_ml - blood_out_ml
     state.lap = hemo_state.lap
+    state.cvp = hemo_state.venous_pressure
     coronary = hemo.coronary
     state.myocardial_ischemia = coronary.ischemia
     state.coronary_supply_demand_ratio = coronary.supply_demand_ratio

@@ -176,3 +176,58 @@ test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is
   assert.equal(editor.cancelButton.disabled, true);
   editor.destroy();
 });
+
+test("arrow keys and the wheel step number fields by their own increment, snap to it, and respect limits", async () => {
+  const { enableNumberStepping, nudgeNumber } = await import("../anasim/web_assets/stepping.js");
+  const field = new Field();
+  Object.assign(field, { min: "0", max: "15", dataset: { step: "0.5" } });
+  let inputs = 0;
+  field.addEventListener("input", () => inputs++);
+  field.value = "6.3";
+  nudgeNumber(field, 1);
+  assert.equal(field.value, "6.5", "model-derived values snap up to the step grid");
+  nudgeNumber(field, 1, true);
+  assert.equal(field.value, "11.5", "Shift moves ten steps");
+  nudgeNumber(field, 1, true);
+  assert.equal(field.value, "15", "steps stop at the maximum");
+  nudgeNumber(field, 1);
+  assert.equal(inputs, 3, "an unchanged value does not mark the field as edited");
+  nudgeNumber(field, -1);
+  assert.equal(field.value, "14.5");
+
+  // A focused field takes the wheel; an unfocused one leaves page scrolling alone.
+  const root = new EventTarget();
+  const saved = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    enableNumberStepping(root);
+    const wheel = (target, deltaY) => {
+      const event = new Event("wheel", { cancelable: true });
+      Object.assign(event, { deltaY, shiftKey: false });
+      Object.defineProperty(event, "target", { value: target });
+      root.dispatchEvent(event);
+      return event;
+    };
+    assert.equal(wheel(field, -100).defaultPrevented, false);
+    assert.equal(field.value, "14.5");
+    globalThis.document.activeElement = field;
+    assert.equal(wheel(field, -100).defaultPrevented, true);
+    assert.equal(field.value, "15");
+    const key = new Event("keydown", { cancelable: true });
+    Object.assign(key, { key: "ArrowDown", shiftKey: true });
+    Object.defineProperty(key, "target", { value: field });
+    root.dispatchEvent(key);
+    assert.equal(field.value, "10");
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test("Settings editors keep a field's original step for keyboard stepping", (t) => {
+  const container = setupDom(t);
+  const field = new Field();
+  Object.assign(field, { step: "25", dataset: {} });
+  new SettingsEditor(container, [field], async () => true);
+  assert.equal(field.step, "any");
+  assert.equal(field.dataset.step, "25");
+});

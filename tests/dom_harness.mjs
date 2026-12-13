@@ -139,6 +139,10 @@ export class MockElement extends EventTarget {
     return name in this.attrs ? this.attrs[name] : null;
   }
 
+  removeAttribute(name) {
+    delete this.attrs[name];
+  }
+
   setAttribute(name, value) {
     const str = String(value);
     this.attrs[name] = str;
@@ -235,6 +239,8 @@ export class MockElement extends EventTarget {
   focus() {
     if (globalThis.document) globalThis.document.activeElement = this;
   }
+
+  select() {}
 
   reportValidity() {
     return true;

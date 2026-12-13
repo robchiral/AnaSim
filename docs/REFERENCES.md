@@ -838,6 +838,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Blanch et al. (1999). *Eur Respir J*. [Volumetric capnography and Phase III slope in acute lung injury](https://pubmed.ncbi.nlm.nih.gov/10414403/).
 - Kim et al. (2019). *Am J Emerg Med*. [Arterial to end-tidal CO₂ gap after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/29685358/).
 - MacLeod et al. (2005). *Anaesthesia*. [Finger pulse-oximeter desaturation delay during mild hypothermia](https://pubmed.ncbi.nlm.nih.gov/15601275/).
+- Lima et al. (2002). *Crit Care Med*. [Peripheral perfusion index from the pulse oximetry signal](https://pubmed.ncbi.nlm.nih.gov/12072670/).
+- Bruhn et al. (2000). *J Clin Monit Comput*. [Bispectral index and burst suppression](https://pubmed.ncbi.nlm.nih.gov/12580235/).
 - Surawicz et al. (1957). *Circulation*. [Quantitative electrocardiographic pattern of hypokalemia](https://pubmed.ncbi.nlm.nih.gov/13473047/).
 - Surawicz (1967). *Am Heart J*. [Relationship between the electrocardiogram and serum electrolytes](https://pubmed.ncbi.nlm.nih.gov/5338052/).
 - Laspina et al. (2002). *Transfusion*. [QTc prolongation during citrate plateletpheresis in healthy donors](https://pubmed.ncbi.nlm.nih.gov/12375663/).

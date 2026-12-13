@@ -49,10 +49,12 @@ from .monitors import (
     _capno_sampling_possible,
     _compute_alarm_values,
     _is_bypass_silence,
+    _project_pulse_oximetry,
     _step_bis_display,
     _step_nmb_monitor,
     spo2_perfusion_and_delay_for_state,
     step_monitors,
+    update_apnea_timer,
     update_nibp,
     waveform_substeps,
 )
@@ -424,9 +426,11 @@ def _step_monitors_light(
         state.spo2 = state.display_spo2 = float(disp_spo2)
     else:
         state.spo2 = state.display_spo2 = 0.0
+    _project_pulse_oximetry(state, spo2_mon)
     update_nibp(engine, dt, engine.hemo.state)
     _step_nmb_monitor(engine, dt)
     bypass_silence = _is_bypass_silence(engine)
+    update_apnea_timer(engine, dt)
     alarm_values = _compute_alarm_values(
         engine,
         sealed=connected,

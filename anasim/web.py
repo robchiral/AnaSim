@@ -9,6 +9,7 @@ import json
 import math
 import os
 from collections import deque
+from time import time as _wall_time
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 from anasim import __version__
@@ -21,7 +22,15 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from anasim.core.action_log import ACTION_DRUG_BOLUS
+    from anasim.core.action_log import (
+        ACTION_AIRWAY,
+        ACTION_COMPRESSIONS,
+        ACTION_DRUG_BOLUS,
+        ACTION_EXTRACORPOREAL,
+        ACTION_SHOCK,
+        ACTION_VENTILATION,
+        ActionRecord,
+    )
     from anasim.core.clinical_actions import (
         ActionFeedback,
         check_airway_removal,
@@ -38,8 +47,10 @@ if TYPE_CHECKING:
     from anasim.core.monitors import display_int, display_tenths, refresh_instant_alarms
     from anasim.core.projection import (
         assisted_positive_pressure,
+        central_muscle_strength,
         circuit_connected,
         displayed_rr,
+        nmba_twitch_fraction,
         ventilator_active,
     )
     from anasim.core.state import (
@@ -51,6 +62,11 @@ if TYPE_CHECKING:
     from anasim.core.utils import clamp01
     from anasim.core.utils import require_bool as _require_bool
     from anasim.extracorporeal import BloodGasManagement
+    from anasim.monitors.bis_display import (
+        emg_power_db,
+        signal_quality,
+        suppression_ratio,
+    )
     from anasim.monitors.blood_gas import BloodGasResult
     from anasim.monitors.ecg import displayed_rhythm, st_analyzable_scale
     from anasim.patient.patient import Patient
@@ -90,6 +106,7 @@ def preload_runtime() -> None:
     from anasim.core import state as _state
     from anasim.core import utils as _utils
     from anasim.extracorporeal import BloodGasManagement as _BloodGasManagement
+    from anasim.monitors import bis_display as _bis_display
     from anasim.monitors import blood_gas as _blood_gas_mod
     from anasim.monitors import ecg as _ecg_mod
     from anasim.patient import patient as _patient_mod
@@ -107,7 +124,13 @@ def preload_runtime() -> None:
     g = globals()
     runtime_exports = {
         "np": np_mod,
+        "ACTION_AIRWAY": _action_log.ACTION_AIRWAY,
+        "ACTION_COMPRESSIONS": _action_log.ACTION_COMPRESSIONS,
         "ACTION_DRUG_BOLUS": _action_log.ACTION_DRUG_BOLUS,
+        "ACTION_EXTRACORPOREAL": _action_log.ACTION_EXTRACORPOREAL,
+        "ACTION_SHOCK": _action_log.ACTION_SHOCK,
+        "ACTION_VENTILATION": _action_log.ACTION_VENTILATION,
+        "ActionRecord": _action_log.ActionRecord,
         "ActionFeedback": _clinical_actions.ActionFeedback,
         "check_airway_removal": _clinical_actions.check_airway_removal,
         "check_drug_administration": _clinical_actions.check_drug_administration,
@@ -123,8 +146,10 @@ def preload_runtime() -> None:
         "display_tenths": _monitors.display_tenths,
         "refresh_instant_alarms": _monitors.refresh_instant_alarms,
         "assisted_positive_pressure": _projection.assisted_positive_pressure,
+        "central_muscle_strength": _projection.central_muscle_strength,
         "circuit_connected": _projection.circuit_connected,
         "displayed_rr": _projection.displayed_rr,
+        "nmba_twitch_fraction": _projection.nmba_twitch_fraction,
         "ventilator_active": _projection.ventilator_active,
         "CONFIG_CHOICES": _state.CONFIG_CHOICES,
         "AirwayType": _state.AirwayType,
@@ -134,6 +159,9 @@ def preload_runtime() -> None:
         "_require_bool": _utils.require_bool,
         "BloodGasManagement": _BloodGasManagement,
         "BloodGasResult": _blood_gas_mod.BloodGasResult,
+        "emg_power_db": _bis_display.emg_power_db,
+        "signal_quality": _bis_display.signal_quality,
+        "suppression_ratio": _bis_display.suppression_ratio,
         "displayed_rhythm": _ecg_mod.displayed_rhythm,
         "st_analyzable_scale": _ecg_mod.st_analyzable_scale,
         "Patient": _patient_mod.Patient,
@@ -201,6 +229,7 @@ CONFIG_FIELDS = (
     "maint_type",
     "tci_enabled",
     "arterial_line_enabled",
+    "central_line_enabled",
     "fluid_warmer_enabled",
     "patient_variability",
 )
@@ -222,6 +251,23 @@ TREND_WINDOW_S = 1800
 VENT_FIELDS = ("mode", "rr", "tv", "peep", "ie", "p_insp", "p_support", "t_insp", "pause", "p_max", "trigger")
 IE_RATIOS = ("1:1", "1:2", "1:3", "1:4")
 LOOP_INTERVAL_S = 0.03  # Spacing of loop points, about 170 per 5-second breath
+# Inspired CO2 is the capnogram minimum over about one and a half breaths.
+INSPIRED_CO2_WINDOW_S = (6.0, 20.0)
+TIMELINE_LENGTH = 200
+# Learner actions marked on the trends, besides medications and fluids.
+_AIRWAY_EVENTS = {
+    "None": "Airway disconnected",
+    "Mask": "Facemask applied",
+    "SGA": "SGA placed",
+    "ETT": "Tracheal tube placed",
+    "FONA": "Front-of-neck airway placed",
+}
+_EXTRACORPOREAL_EVENTS = {
+    "vv_ecmo": "VV ECMO started",
+    "va_ecmo": "VA ECMO started",
+    "cpb": "Bypass started",
+    "stop": "Extracorporeal support stopped",
+}
 # Fluid kind: (engine method, receipt label).
 FLUIDS = {
     "crystalloid": ("give_fluid", "lactated Ringer's"),
@@ -414,6 +460,23 @@ _UNIT_RATE_LIMITS: dict[str, float] = {
 }
 
 
+def _timeline_text(record: ActionRecord) -> str | None:
+    """Describe a learner action for the trend timeline; hidden case events are omitted."""
+    action, label = record.action, record.label
+    if action == ACTION_AIRWAY:
+        return _AIRWAY_EVENTS.get(label)
+    if action == ACTION_VENTILATION:
+        return "Ventilator on" if label == "on" else "Ventilator off"
+    if action == ACTION_COMPRESSIONS:
+        return "Compressions started" if label == "on" else "Compressions stopped"
+    if action == ACTION_SHOCK:
+        kind = "Synchronized" if label == "synchronized" else "Unsynchronized"
+        return f"{kind} shock {record.amount:g} J"
+    if action == ACTION_EXTRACORPOREAL:
+        return _EXTRACORPOREAL_EVENTS.get(label)
+    return None
+
+
 def _max_display_rate(spec) -> float:
     if spec.key in _DRUG_RATE_LIMITS:
         return _DRUG_RATE_LIMITS[spec.key]
@@ -527,6 +590,12 @@ class WebSession:
         self._medication_history: deque[dict] = deque(maxlen=50)
         self._medication_sequence = 0
         self._intubation_technique = "dl"
+        self._clock_start = _wall_time()
+        # Monotonic (time, CO2) minima of the capnogram for inspired CO2.
+        self._co2_window: deque[tuple[float, float]] = deque()
+        self._co2_last_time = -math.inf
+        self._timeline: deque[dict] = deque(maxlen=TIMELINE_LENGTH)
+        self._timeline_new: list[dict] = []
 
         self.scenario: Scenario | None = None
         self.case_run: CaseRun | None = None
@@ -546,6 +615,8 @@ class WebSession:
             self._trend_history.extend(self.engine._preroll_trends)
         self._next_trend_time = math.floor(self.engine.state.time) + 1
         self._sample_trends()
+        # Setup actions before the session opens stay off the timeline.
+        self._timeline_cursor = (self.engine.actions, len(self.engine.actions))
 
     def _get_recordings_dir(self) -> str:
         if self._recordings_dir is None:
@@ -559,6 +630,8 @@ class WebSession:
         engine = self.engine
         patient = engine.patient
         self._trend_pending.clear()
+        self._sync_timeline()
+        self._timeline_new.clear()
         return {
             "version": __version__,
             "patient": {
@@ -578,6 +651,9 @@ class WebSession:
                 "gestational_age_weeks": patient.gestational_age_weeks,
             },
             "arterial_line": engine.config.arterial_line_enabled,
+            "central_line": engine.config.central_line_enabled,
+            "ecg_lead": engine.ecg.lead,
+            "clock_start": self._clock_start,
             "modules": dict(self._ui_modules),
             "alarm_thresholds": dict(engine.alarms.thresholds),
             "recordings_dir": self._get_recordings_dir() if self.retain_recordings else None,
@@ -607,6 +683,7 @@ class WebSession:
             "rotems": [_rotem(result) for result in engine.rotems],
             "glucoses": [_glucose(result) for result in engine.glucoses],
             "trends": list(self._trend_history),
+            "timeline": list(self._timeline),
             "nmb_history": engine.nmb.trend_history(),
             "disturbances": [{"key": key, "label": label} for label, key in list_disturbance_profiles()],
             "rhythms": [rhythm.value for rhythm in RhythmType],
@@ -768,6 +845,8 @@ class WebSession:
         else:
             waves = self._new_waves()
         rhythm = self._displayed_rhythm()
+        self._sync_timeline()
+        timeline, self._timeline_new = self._timeline_new, []
         return {
             "time": _num(state.time, 3),
             "running": self.engine.running,
@@ -783,6 +862,7 @@ class WebSession:
             "nmb": self.engine.nmb.snapshot(state.time),
             "nmb_trend": nmb_trend,
             "trends": trends,
+            "timeline": timeline,
             "alarms": {
                 name: "low" if flags.get("low") else "high"
                 for name, flags in state.alarms.items()
@@ -793,6 +873,23 @@ class WebSession:
             "controls": self._controls(rhythm=rhythm),
             "scenario": self._scenario_state(),
         }
+
+    def _add_timeline(self, time: float, text: str) -> None:
+        entry = {"time": _num(time, 1), "text": text}
+        if self._timeline and self._timeline[-1] == entry:
+            return
+        self._timeline.append(entry)
+        self._timeline_new.append(entry)
+
+    def _sync_timeline(self) -> None:
+        """Add learner actions logged by the engine since the last snapshot."""
+        log, index = self._timeline_cursor
+        actions = self.engine.actions
+        for record in actions.records_from(index if log is actions else 0):
+            text = _timeline_text(record)
+            if text is not None:
+                self._add_timeline(record.time, text)
+        self._timeline_cursor = (actions, len(actions))
 
     def _sample_trends(self) -> None:
         engine = self.engine
@@ -807,6 +904,7 @@ class WebSession:
         else:
             pressure = _num(s.nibp_map, 1)
             pressure_time = s.nibp_timestamp
+        exhaled = (s.etco2_signal_valid or engine.etco2_readout.gas_valid) and not s.esophageal_intubation
         sample = {
             "time": _num(s.time, 3),
             "hr": None if engine.hemo.state.rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
@@ -814,6 +912,10 @@ class WebSession:
             "bis": _num(s.display_bis, 1),
             "map": pressure,
             "map_time": None if pressure_time is None else _num(pressure_time, 3),
+            "spo2": _num(s.display_spo2, 1) if s.spo2_signal_valid else None,
+            "temp": _num(s.temp_c, 2),
+            "mac": _num(s.et_mac, 2) if exhaled else None,
+            "net": _num(s.net_fluid_ml, 0),
         }
         self._trend_history.append(sample)
         self._trend_pending.append(sample)
@@ -862,23 +964,44 @@ class WebSession:
                 st_key[0], st_key[1], st_key[2], st_key[3], st_key[4], paced_wide_qrs=st_key[5],
             )
             engine._st_scale_cache = (st_key, st_scale)
+        next_nibp = engine._next_nibp_time - s.time
         return {
             "hr": None if rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
             "rhythm": self._displayed_rhythm() if rhythm is None else rhythm,
             "st_depression_mv": _num(display_tenths(max(0.0, s.st_depression_mv) * 10.0) / 10.0, 2) if st_scale > 0.01 else None,
             "spo2": _num(s.display_spo2, 1) if s.spo2_signal_valid else None,
+            "pr": _num(s.pulse_rate, 1) if s.spo2_signal_valid and s.pulse_rate > 0.0 else None,
+            "pi": _num(s.perfusion_index, 2) if s.spo2_signal_valid and s.perfusion_index > 0.0 else None,
             "art": [_num(s.art_sbp, 1), _num(s.art_dbp, 1), _num(s.art_map, 1)],
+            "cvp": _num(s.cvp, 1),
             "nibp": None if (s.nibp_timestamp is None or s.nibp_measurement_failed) else [
                 _num(s.nibp_sys, 1), _num(s.nibp_dia, 1), _num(s.nibp_map, 1)
             ],
             "nibp_cuff": _num(s.nibp_cuff_pressure, 1) if s.nibp_is_cycling else None,
             "nibp_age": None if nibp_ts is None else _num(max(0.0, s.time - nibp_ts), 0),
             "nibp_failed": s.nibp_measurement_failed,
+            "nibp_next": (
+                _num(max(0.0, next_nibp), 0)
+                if engine.nibp.interval > 0.0 and math.isfinite(next_nibp) and not s.nibp_is_cycling
+                else None
+            ),
             "etco2": _num(s.display_etco2, 1) if s.etco2_signal_valid else None,
+            "fi_co2": self._inspired_co2() if s.etco2_signal_valid else None,
             # Without valid airway capnography, respiratory rate comes from thoracic impedance.
             "rr": _num(displayed_rr(engine), 1),
             "rr_source": "co2" if s.etco2_signal_valid else "impedance",
+            "apnea_s": _num(s.apnea_s, 0),
             "bis": _num(s.display_bis, 1),
+            "bis_sr": _num(suppression_ratio(s.display_bis), 0),
+            "bis_emg": _num(emg_power_db(
+                nmba_twitch_fraction(engine) * central_muscle_strength(engine),
+                s.loc,
+                shivering=s.shivering,
+                seizure=s.seizure_activity,
+            ), 0),
+            "bis_sqi": _num(signal_quality(
+                compressions=hemo_state.compressions, shivering=s.shivering, seizure=s.seizure_activity,
+            ), 0),
             "temp": _num(display_tenths(s.temp_c), 1),
             "fluid_in": _num(s.fluid_in_ml, 1),
             "blood_in": _num(s.blood_in_ml, 1),
@@ -924,15 +1047,49 @@ class WebSession:
         self._last_wave_time = samples[0].time
         samples.reverse()
         self._collect_loop(samples)
+        self._track_inspired_co2(samples)
         return samples
+
+    def _track_inspired_co2(self, samples) -> None:
+        """Keep sliding-window capnogram minima; replayed samples are skipped."""
+        window = self._co2_window
+        last = self._co2_last_time
+        isfinite = math.isfinite
+        for sample in samples:
+            t = sample.time
+            if t <= last:
+                continue
+            last = t
+            value = sample.capno_co2
+            if not isfinite(value):
+                continue
+            while window and window[-1][1] >= value:
+                window.pop()
+            window.append((t, value))
+        self._co2_last_time = last
+        cutoff = last - INSPIRED_CO2_WINDOW_S[1]
+        while window and window[0][0] < cutoff:
+            window.popleft()
+
+    def _inspired_co2(self) -> float | None:
+        """Capnogram minimum over about one and a half breath periods."""
+        rr = self.engine.state.rr
+        lo, hi = INSPIRED_CO2_WINDOW_S
+        span = min(hi, max(lo, 90.0 / rr)) if rr > 0.0 else hi
+        start = self._co2_last_time - span
+        # Each retained entry is the minimum from its time onward.
+        for t, value in self._co2_window:
+            if t >= start:
+                return _num(value, 1)
+        return None
 
     def _stage_waves_binary(self) -> None:
         samples = self._collect_new_samples()
         if not samples:
             self._last_wave_buffer = None
             return
-        _, v1, v2, v3, v4, v5, v6, _, _ = zip(*samples, strict=True)
-        arr = np.asarray((v1, v2, v3, v4, v5, v6), dtype=np.float32)
+        _, v1, v2, v3, v4, v5, v6, _, _, v7 = zip(*samples, strict=True)
+        arr = np.asarray((v1, v2, v3, v4, v5, v6, v7), dtype=np.float32)
         if not np.isfinite(arr).all():
             arr = np.where(np.isfinite(arr), arr, np.float32(np.nan))
         self._last_wave_buffer = np.ascontiguousarray(arr, dtype=np.float32)
@@ -942,10 +1099,10 @@ class WebSession:
         samples = self._collect_new_samples()
         n = len(samples)
         if not n:
-            return {"ecg": [], "pleth": [], "co2": [], "art": [], "paw": [], "flow": []}
+            return {"ecg": [], "pleth": [], "co2": [], "art": [], "paw": [], "flow": [], "cvp": []}
         if n >= 32:
-            _, v1, v2, v3, v4, v5, v6, _, _ = zip(*samples, strict=True)
-            arr = np.asarray((v1, v2, v3, v4, v5, v6), dtype=np.float64)
+            _, v1, v2, v3, v4, v5, v6, _, _, v7 = zip(*samples, strict=True)
+            arr = np.asarray((v1, v2, v3, v4, v5, v6, v7), dtype=np.float64)
             if np.isfinite(arr).all():
                 return {
                     "ecg": np.round(arr[0], 4).tolist(),
@@ -954,6 +1111,7 @@ class WebSession:
                     "art": np.round(arr[3], 2).tolist(),
                     "paw": np.round(arr[4], 2).tolist(),
                     "flow": np.round(arr[5], 1).tolist(),
+                    "cvp": np.round(arr[6], 2).tolist(),
                 }
         ecg: list[float | None] = [None] * n
         pleth: list[float | None] = [None] * n
@@ -961,9 +1119,10 @@ class WebSession:
         art: list[float | None] = [None] * n
         paw: list[float | None] = [None] * n
         flow: list[float | None] = [None] * n
+        cvp: list[float | None] = [None] * n
         isfinite = math.isfinite
         rnd = round
-        for i, (_, e_v, p_v, c_v, a_v, w_v, f_v, _, _) in enumerate(samples):
+        for i, (_, e_v, p_v, c_v, a_v, w_v, f_v, _, _, v_v) in enumerate(samples):
             if isfinite(e_v):
                 ecg[i] = rnd(e_v, 4)
             if isfinite(p_v):
@@ -976,7 +1135,9 @@ class WebSession:
                 paw[i] = rnd(w_v, 2)
             if isfinite(f_v):
                 flow[i] = rnd(f_v, 1)
-        return {"ecg": ecg, "pleth": pleth, "co2": co2, "art": art, "paw": paw, "flow": flow}
+            if isfinite(v_v):
+                cvp[i] = rnd(v_v, 2)
+        return {"ecg": ecg, "pleth": pleth, "co2": co2, "art": art, "paw": paw, "flow": flow, "cvp": cvp}
 
     def _reset_loop(self) -> None:
         """Clear retained spirometry loops on airway disconnect."""
@@ -1982,8 +2143,10 @@ class WebSession:
     def _medication_receipt(self, key: str, text: str) -> dict:
         """Acknowledge a completed action and retain it across local page reloads."""
         self._medication_sequence += 1
-        entry = {"id": self._medication_sequence, "time": self.engine.state.time, "key": key, "text": text}
+        time = self.engine.state.time
+        entry = {"id": self._medication_sequence, "time": time, "key": key, "text": text}
         self._medication_history.append(entry)
+        self._add_timeline(time, text)
         return {"medication": entry}
 
     def _cmd_fluid(self, kind: str, volume_ml: float, storage_days: float | None = None):
@@ -2015,6 +2178,7 @@ class WebSession:
         if kind in ("lipid", "d50w", "d10w"):
             feedback = check_drug_administration(self.engine, "lipid", amount=volume) if kind == "lipid" else None
             return self._clinical_result(feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
+        self._add_timeline(self.engine.state.time, text)
         return {"fluid": receipt}
 
     def _cmd_lipid_rate(self, ml_min: float):
@@ -2618,6 +2782,13 @@ class WebSession:
     def _cmd_csht(self):
         """Estimated context-sensitive half-times (min) for propofol, remifentanil, and fentanyl."""
         return {key: _num(self.engine.get_predicted_csht(key), 1) for key in ("propofol", "remi", "fentanyl")}
+
+    def _cmd_alarm_limits(self, limits: dict):
+        return {"alarm_thresholds": self.engine.alarms.set_limits(limits)}
+
+    def _cmd_ecg_lead(self, lead: str):
+        self.engine.set_ecg_lead(lead)
+        return {"ecg_lead": lead}
 
     def _cmd_nibp(self):
         self.engine.measure_nibp()

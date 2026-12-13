@@ -14,7 +14,8 @@ from anasim.machine.ventilator import (
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.capno import step_capno_batch
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
-from anasim.monitors.ecg import st_analyzable_scale
+from anasim.monitors.cvp import cvp_pressure
+from anasim.monitors.ecg import JUNCTIONAL_FAILURE, st_analyzable_scale
 from anasim.monitors.nibp import NIBPReading
 from anasim.patient.pd.nmba import (
     TOF_FADE_EXPONENT,
@@ -63,6 +64,9 @@ if TYPE_CHECKING:
 WAVEFORM_MAX_INTERVAL_S = 0.01
 BIS_NOISE_SD = 0.2
 BIS_DISPLAY_TAU_S = 2.0
+# Thoracic impedance detects no breathing below this rate (breaths/min).
+APNEA_IMPEDANCE_RR = 1.0
+_ATRIAL_RHYTHMS = (RhythmType.SINUS, RhythmType.SINUS_BRADY)
 
 
 def display_int(value: float) -> float:
@@ -350,18 +354,49 @@ def spo2_perfusion_for_state(
     return perf
 
 
+def _project_pulse_oximetry(state, spo2_mon) -> None:
+    """Copy pulse rate and perfusion index, blank without a valid oximeter signal."""
+    valid = spo2_mon.signal_valid
+    state.pulse_rate = float(spo2_mon.pulse_rate) if valid else 0.0
+    state.perfusion_index = float(spo2_mon.perfusion_index) if valid and state.pulse_rate > 0.0 else 0.0
+
+
+def _co2_apnea_monitored(engine: SimulationEngine) -> bool:
+    """Whether the capnograph is watching for breaths, which includes disconnection during ventilation."""
+    if _capno_sampling_possible(engine):
+        return True
+    state = engine.state
+    mask_off = state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.05
+    disconnected = not circuit_connected(engine) or mask_off
+    return not disconnected or engine.vent.is_on or engine.bag_mask_active
+
+
+def update_apnea_timer(engine: SimulationEngine, dt: float) -> None:
+    """Advance the time since the monitor's last detected breath, by capnography or thoracic impedance."""
+    state = engine.state
+    if _co2_apnea_monitored(engine):
+        engine._impedance_apnea_s = 0.0
+        state.apnea_s = float(engine.etco2_readout._age_s)
+        return
+    if engine.resp.state.effort_rr >= APNEA_IMPEDANCE_RR:
+        engine._impedance_apnea_s = 0.0
+    elif dt > 0.0:
+        engine._impedance_apnea_s += dt
+    state.apnea_s = float(engine._impedance_apnea_s)
+
+
 def step_cardiac_monitors(
     engine: SimulationEngine,
     dt: float,
     hemo_state,
     sao2: float,
-) -> tuple[CardiacCycleSample, list[tuple[float, float, float]]]:
-    """Advance beat-synchronous monitors; return the last beat sample and (ECG, pleth, ART) per waveform sample."""
+) -> tuple[CardiacCycleSample, list[tuple[float, float, float, float]]]:
+    """Advance beat-synchronous monitors; return the last beat sample and (ECG, pleth, ART, CVP) per waveform sample."""
     if not math.isfinite(dt) or dt <= 0.0:
         raise ValueError("cardiac monitor dt must be greater than zero")
     substeps = waveform_substeps(dt)
     substep_dt = dt / substeps
-    waves: list[tuple[float, float, float]] = []
+    waves: list[tuple[float, float, float, float]] = []
     rhythm = hemo_state.rhythm_type
     base_co = engine.hemo.base_co_l_min
     base_svr = max(1.0, engine.hemo.base_tpr * 1000.0)
@@ -423,6 +458,12 @@ def step_cardiac_monitors(
     last_sbp = math.nan
     last_dbp = math.nan
     spo2_perfusion = 0.0
+    venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
+    central_line = engine.config.central_line_enabled
+    # Atrial contraction (the CVP a wave) needs sinus conduction or atrial pacing.
+    atrial_cvp = (hemo_state.paced_capture and pacemaker.atrial_capture) or (
+        rhythm in _ATRIAL_RHYTHMS and not paced_wide and conduction_failure < JUNCTIONAL_FAILURE
+    )
 
     waves_append = waves.append
     isfinite = math.isfinite
@@ -503,12 +544,20 @@ def step_cardiac_monitors(
                 substep_dt, cc_org, beat_started, cc_elapsed, cc_rr, cc_stroke,
                 safe_sao2, spo2_perfusion, safe_delay,
             )
-            waves_append((ecg_voltage, pleth, filt_p))
+            cvp_val = (
+                cvp_pressure(
+                    venous_mean, cc_org, cc_elapsed, cc_rr, cardiac_cycle._previous_rr_s, atrial=atrial_cvp,
+                )
+                if central_line
+                else venous_mean
+            )
+            waves_append((ecg_voltage, pleth, filt_p, cvp_val))
         cardiac_sample = cardiac_cycle._sample(beat_started=beat_started)
         arterial_sample = ArterialPressureSample(art_p, art_sbp, art_dbp, art_mean)
         state = engine.state
         state.spo2_signal_valid = spo2_mon.signal_valid
-        state.ecg_voltage, state.pleth_voltage, _ = waves[-1]
+        state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
+        _project_pulse_oximetry(state, spo2_mon)
         project_arterial(state, arterial_sample, art_line.reading)
         state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
         return cardiac_sample, waves
@@ -663,11 +712,24 @@ def step_cardiac_monitors(
             cpr_artifact=compressions,
             delay_scale=spo2_delay_scale,
         )
-        waves_append((ecg_voltage, pleth, art_line._previous_pressure))
+        if central_line:
+            cvp_val = cvp_pressure(
+                venous_mean,
+                cardiac_sample.organized,
+                cardiac_sample.elapsed_s,
+                cardiac_sample.rr_interval_s,
+                cardiac_sample.previous_rr_s,
+                atrial=atrial_cvp,
+                compression_pulse=max(0.0, arterial_sample.pressure - compression_dbp) if compressions else 0.0,
+            )
+        else:
+            cvp_val = venous_mean
+        waves_append((ecg_voltage, pleth, art_line._previous_pressure, cvp_val))
 
     state = engine.state
     state.spo2_signal_valid = spo2_mon.signal_valid
-    state.ecg_voltage, state.pleth_voltage, _ = waves[-1]
+    state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
+    _project_pulse_oximetry(state, spo2_mon)
     project_arterial(state, arterial_sample, art_line.reading)
     state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
     return cardiac_sample, waves
@@ -812,6 +874,7 @@ def step_monitors(
     state.display_spo2 = state.spo2
     vent = engine.vent
     bypass_silence = _is_bypass_silence(engine)
+    update_apnea_timer(engine, dt)
     alarm_values = _compute_alarm_values(
         engine,
         sealed=sealed,
@@ -826,22 +889,22 @@ def step_monitors(
     ws_new = tuple.__new__
     out_append = engine.output_buffer.append
     if substeps == 1:
-        ecg, pleth, art = cardiac_waves[0]
+        ecg, pleth, art, cvp = cardiac_waves[0]
         paw, flow, volume = airway_waves[0]
         out_append(ws_new(
             WaveformSample,
-            (start + dt, ecg, pleth, capno_waves[0], art, paw, flow, volume, breath),
+            (start + dt, ecg, pleth, capno_waves[0], art, paw, flow, volume, breath, cvp),
         ))
     else:
         last_idx = substeps - 1
         for index in range(substeps):
-            ecg, pleth, art = cardiac_waves[index]
+            ecg, pleth, art, cvp = cardiac_waves[index]
             paw, flow, volume = airway_waves[index]
             out_append(ws_new(
                 WaveformSample,
                 (
                     start + dt if index == last_idx else start + (index + 1) * substep_dt,
-                    ecg, pleth, capno_waves[index], art, paw, flow, volume, breath,
+                    ecg, pleth, capno_waves[index], art, paw, flow, volume, breath, cvp,
                 ),
             ))
 
@@ -1015,10 +1078,11 @@ def _compute_alarm_values(
         "MV": None if bypass_silence else ((display_tenths(state.mv) if sealed else 0.0) if vent.is_on else None),
         "VTe": None if bypass_silence else vte_percent,
         "FiO2": fio2_alarm,
+        "Apnea": None if bypass_silence else display_int(state.apnea_s),
     }
 
 
-_BYPASS_SILENCED_KEYS = ("HR", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2")
+_BYPASS_SILENCED_KEYS = ("HR", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2", "Apnea")
 
 
 def _is_bypass_silence(engine: SimulationEngine) -> bool:

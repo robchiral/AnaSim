@@ -1,8 +1,8 @@
 // Runs Pyodide and one anasim.web.WebSession in a module worker.
 
 const TICK_MS = 50;
-const WAVE_CHANNELS = ["ecg", "pleth", "co2", "art", "paw", "flow"];
-const EMPTY_WAVES = { ecg: [], pleth: [], co2: [], art: [], paw: [], flow: [] };
+const WAVE_CHANNELS = ["ecg", "pleth", "co2", "art", "paw", "flow", "cvp"];
+const EMPTY_WAVES = { ecg: [], pleth: [], co2: [], art: [], paw: [], flow: [], cvp: [] };
 
 let pyodide = null;
 let webModule = null;

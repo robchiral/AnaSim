@@ -91,6 +91,7 @@ how the models represent these patient conditions.
 | `rng_seed` | `null` | Non-negative integer for repeatable runs; `null` for a new random sequence |
 | `patient_variability` | `false` | Sample individual drug kinetics and responses; `rng_seed` fixes the sampled patient |
 | `arterial_line_enabled` | `true` | Display continuous arterial pressure |
+| `central_line_enabled` | `false` | Display the central venous pressure (CVP) waveform; mean `cvp` is always recorded |
 | `fluid_warmer_enabled` | `false` | Warm infused intravenous fluids and packed red cells to 37 °C |
 | `maintenance_fluid_ml_hr` | `null` | Maintenance fluid rate in mL/hr, 0 to 5000; `null` uses 1 mL/kg/hr |
 | `sevoflurane_enabled` | `true` | Enable the sevoflurane vaporizer; `"balanced"` requires `true` |
@@ -110,7 +111,9 @@ new CSV file.
 `pa_co2` is arterial CO₂. `display_etco2` is the end-tidal CO₂ measurement with
 sensor effects, and `etco2_signal_valid` reports whether it is valid. When
 `spo2_signal_valid` or `etco2_signal_valid` is false, the corresponding
-displayed reading is `0`. `NaN` in `paw_plat` means that plateau pressure is
+displayed reading is `0`, as are `pulse_rate` and `perfusion_index` without a
+detected pulse. `apnea_s` is the time since the last detected breath. `NaN` in
+`paw_plat` means that plateau pressure is
 unavailable. The [field groups](ARCHITECTURE.md#simulation-state) and
 [units](../anasim/core/state.py) describe the other columns.
 
@@ -178,6 +181,7 @@ waveform samples, spaced 10 ms apart or less at any `dt`.
 | `defibrillate(synchronized=False)` | Returns a `ShockResult`: `NOT_READY` without a charge, `NOT_DELIVERED` in synchronized mode without R waves, `PENDING` until the next R wave, or `DELIVERED`. `rng_seed` fixes outcomes |
 | `set_cpr_quality(*, rate=None, depth_cm=None, recoil=None)`, `set_pacing(*, mode=None, route=None, rate_bpm=None, output_ma=None)` | Adjusts chest-compression quality (60 to 160 /min, 2 to 7 cm, 0 to 1 recoil) or configures temporary transcutaneous/epicardial pacing (`"off"`, `"vvi"`, `"voo"`, `"aai"`, `"ddd"`, `"doo"`, 30 to 180 bpm) |
 | `refill_vaporizer(level_ml=250.0)` | Refills the sevoflurane vaporizer liquid reservoir (0 to 250 mL) |
+| `set_ecg_lead(lead)`, `alarms.set_limits(limits)` | Selects the ECG lead (`"II"` or `"V5"`) or applies alarm limits such as `{"HR_min": 50}` within the bounds in [`alarms.py`](../anasim/monitors/alarms.py) |
 | `start_vv_ecmo(...)`, `start_va_ecmo(...)`, `start_cpb(...)`, `stop_extracorporeal(*, reinfuse=False, reinfuse_reservoir=False)` | Starts or stops VV ECMO, VA ECMO, or CPB with optional flow, sweep, cannulation, prime, and thermal settings (`reinfuse_reservoir=True` returns CPB reservoir blood while discarding tubing prime; see [`engine.py`](../anasim/core/engine.py)) |
 | `set_ecmo_flow(l_min)`, `set_ecmo_sweep(l_min)`, `set_ecmo_fio2(fio2)`, `set_ecmo_fco2(fco2)`, `set_ecmo_sevo(percent)`, `set_ecmo_cannulas(*, arterial_fr=None, venous_fr=None)` | Adjusts active circuit flow (0 to 8 L/min), sweep gas (0 to 15 L/min), sweep FiO₂ (0.21 to 1.0), sweep FCO₂ (0 to 0.10, CPB only), oxygenator sevoflurane (0 to 8%, with minimal transfer across PMP ECMO membranes), and cannula sizes (15 to 24 Fr arterial, 20 to 36 Fr venous) |
 | `add_cpb_reservoir_fluid(volume_ml, kind="crystalloid", hematocrit=0.55)`, `give_cardioplegia(...)`, `stop_cardioplegia()` | Adds CPB reservoir fluid (`"crystalloid"`, `"plasmalyte"`, `"saline"`, `"albumin"`, or `"blood"`) or controls antegrade and retrograde Buckberg and del Nido cardioplegia delivery (see [`engine.py`](../anasim/core/engine.py)) |

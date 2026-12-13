@@ -1,13 +1,17 @@
 // Optional monitor tones, driven by the displayed pleth and alarm flags.
+import { HIGH_PRIORITY_ALARMS } from "./alarms.js";
 import { $, minutesSeconds, setText } from "./display.js";
 
 const PULSE_GAP_S = 0.25;
+// IEC 60601-1-8 bursts: high priority is 3 + 2 pulses twice (10 pulses), medium is 3 pulses.
+const HIGH_PRIORITY_BURST = [0, 0.18, 0.36, 0.72, 0.9, 1.5, 1.68, 1.86, 2.22, 2.4];
+const HIGH_PRIORITY_PULSE_S = 0.1;
+const HIGH_PRIORITY_REPEAT_S = 6;
+const MEDIUM_PRIORITY_BURST = [0, 0.32, 0.64];
+const MEDIUM_PRIORITY_PULSE_S = 0.15;
 const ALARM_REPEAT_S = 5;
-const HIGH_PRIORITY_REPEAT_S = 3.5;
-const HIGH_PRIORITY_ALARMS = new Set([
-  "Asystole", "VFIB", "VTACH", "Arrest", "SpO2Desat", "O2Supply", "O2Pipeline", "VentDrive",
-  "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure",
-]);
+// Alarm pulses carry harmonics (relative to the fundamental) so they are easier to localize.
+const ALARM_HARMONICS = [0, 1, 0.6, 0.4, 0.3];
 const SILENCE_MS = 120_000;
 const STALE_MS = 1000;
 
@@ -213,23 +217,28 @@ export class MonitorAudio {
     const now = this.context.currentTime;
     if (now >= this.nextAlarm) {
       if (highPriority) {
-        for (const offset of [0, 0.16, 0.32, 0.64, 0.80]) this.tone("alarm", 960, now + offset, 0.12);
+        for (const offset of HIGH_PRIORITY_BURST) this.tone("alarm", 960, now + offset, HIGH_PRIORITY_PULSE_S);
         this.nextAlarm = now + HIGH_PRIORITY_REPEAT_S;
       } else {
-        for (const offset of [0, 0.22, 0.44]) this.tone("alarm", 780, now + offset, 0.14);
+        for (const offset of MEDIUM_PRIORITY_BURST) this.tone("alarm", 780, now + offset, MEDIUM_PRIORITY_PULSE_S);
         this.nextAlarm = now + ALARM_REPEAT_S;
       }
       this.lastAlarmHighPriority = highPriority;
     }
   }
 
+  // Alarms can be acknowledged without sound; acknowledgment also stops the visual flashing.
+  alarmsShowing(now = performance.now()) {
+    const snap = this.snapshot;
+    return Boolean(snap?.running && !snap.ended && now - this.receivedAt < STALE_MS && Object.keys(snap.alarms ?? {}).length);
+  }
+
   syncControls(now = performance.now()) {
     const enabledStr = String(this.enabled);
     const soundLabel = this.enabled ? "Mute sound" : "Enable sound";
-    const toggleTitle = this.toggle.disabled ? "Sound is unavailable in this browser." : soundLabel;
+    const toggleTitle = this.toggle.disabled ? "Sound is unavailable in this browser." : `${soundLabel} (M)`;
     const remaining = Math.max(0, Math.ceil((this.silencedUntil - now) / 1000));
-    const silenceHidden = !this.playing(now) || Number(this.sliders.alarm.value) === 0 ||
-      !Object.keys(this.snapshot.alarms).length;
+    const silenceHidden = !this.alarmsShowing(now);
     const silencedStr = String(remaining > 0);
     const countdown = minutesSeconds(remaining);
     const countdownHidden = remaining === 0;
@@ -245,14 +254,25 @@ export class MonitorAudio {
     this.countdown.hidden = countdownHidden;
     setText(this.countdown, remaining ? countdown : "");
     this.silence.setAttribute("aria-label", alarmLabel);
-    this.silence.title = alarmLabel;
+    this.silence.title = `${alarmLabel} (S)`;
     if (this.banner) this.banner.dataset.silenced = silencedStr;
+  }
+
+  // Keyboard shortcut: same as pressing the silence control while it is shown.
+  toggleSilence() {
+    if (!this.silence.hidden) this.silence.onclick();
   }
 
   tone(channel, frequency, time, duration) {
     const oscillator = this.context.createOscillator();
     const envelope = this.context.createGain();
     oscillator.frequency.value = frequency;
+    if (channel === "alarm" && oscillator.setPeriodicWave && this.context.createPeriodicWave) {
+      this.alarmWave ??= this.context.createPeriodicWave(
+        new Float32Array(ALARM_HARMONICS.length), Float32Array.from(ALARM_HARMONICS),
+      );
+      oscillator.setPeriodicWave(this.alarmWave);
+    }
     envelope.gain.setValueAtTime(0, time);
     envelope.gain.linearRampToValueAtTime(0.18, time + 0.008);
     envelope.gain.setValueAtTime(0.18, time + duration - 0.025);

@@ -31,6 +31,8 @@ class SimulationConfig:
     maintenance_fluid_ml_hr: float | None = None
 
     arterial_line_enabled: bool = True
+    # Central venous catheter: adds the CVP waveform; the CVP numeric is always recorded.
+    central_line_enabled: bool = False
     fluid_warmer_enabled: bool = False
     # Sample PK/PD from published variability; otherwise the typical patient.
     patient_variability: bool = False
@@ -42,6 +44,7 @@ class SimulationConfig:
             "sevoflurane_enabled",
             "concomitant_opioids",
             "arterial_line_enabled",
+            "central_line_enabled",
             "fluid_warmer_enabled",
             "patient_variability",
         ):
@@ -94,6 +97,7 @@ class WaveformSample(NamedTuple):
     flow: float
     volume: float
     breath: int  # Count of completed breaths, so loops can split at breath boundaries
+    cvp: float = 0.0  # Central venous pressure, mmHg; mean only without a central line
 
 
 class AirwayType(Enum):
@@ -205,6 +209,9 @@ class SimulationState:
     mv: float = 6.0
     va: float = 4.0
     apnea: bool = False
+    # Seconds since the monitor last detected a breath, by capnography when
+    # sampling, otherwise thoracic impedance.
+    apnea_s: float = 0.0
     etco2: float = 38.0
     display_etco2: float = 38.0
     etco2_signal_valid: bool = False
@@ -250,6 +257,9 @@ class SimulationState:
     display_spo2: float = 99.0
     spo2_signal_valid: bool = True
     sao2: float = 98.0
+    # Pulse oximeter pulse rate (/min, 0 without detected pulses) and perfusion index (%).
+    pulse_rate: float = 0.0
+    perfusion_index: float = 0.0
 
     nibp_sys: float = 120.0
     nibp_dia: float = 80.0
@@ -287,8 +297,9 @@ class SimulationState:
     urine_out_ml: float = 0.0
     blood_out_ml: float = 0.0
     net_fluid_ml: float = 0.0
-    # Left atrial pressure (mmHg); lung water above normal (mL/kg PBW).
+    # Left atrial and central venous (right atrial) pressures (mmHg); lung water above normal (mL/kg PBW).
     lap: float = 9.0
+    cvp: float = 5.0
     myocardial_ischemia: float = 0.0  # Reversible supply-demand depression, 0-1
     coronary_supply_demand_ratio: float = 5.0  # Available maximal supply / estimated demand
     st_depression_mv: float = 0.0  # Illustrative ECG signal, not a lead-specific prediction

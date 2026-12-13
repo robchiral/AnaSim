@@ -72,7 +72,7 @@ CLINICAL_INTENSITY = 1.64
 # and the SV/SVR split are calibrated to Billard 1994 and Sawano 2013.
 PROFILE_SPECS = {
     "stim_intubation_pulse": DisturbanceProfileSpec(
-        label="Intubation or brief stimulus",
+        label="Brief stimulus",
         sympathetic_intensity=1.64,
         finite=True,
         airway_stimulus_s=40.0,
@@ -95,7 +95,7 @@ PROFILE_SPECS = {
     # etomidate and fentanyl. Clinical replays
     # use it; the isolated pulse above stays for learner intubation and the literature calibrations.
     "stim_intubation_clinical": DisturbanceProfileSpec(
-        label="Intubation with routine airway care",
+        label="Intubation sequence",
         sympathetic_intensity=CLINICAL_INTENSITY,
         finite=True,
         airway_stimulus_s=40.0,
@@ -115,7 +115,7 @@ PROFILE_SPECS = {
     # unblocked vasoconstrictor plateau (Jung 2012 showed opioids block sustained HR
     # rise while SVR/MAP stay raised; VitalDB TIVA open supine +10.1 mmHg).
     "stim_sustained_surgery": DisturbanceProfileSpec(
-        label="Sustained surgical stimulation",
+        label="Sustained surgery",
         sympathetic_intensity=1.25,
         tonic_svr_fraction=0.155,
         tonic_hr_fraction=0.0,

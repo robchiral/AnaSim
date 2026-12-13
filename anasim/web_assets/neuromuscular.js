@@ -1,28 +1,15 @@
 import { $, setText } from "./display.js";
 
-const TREND_S = 900;
-
 export class NeuromuscularDisplay {
-  constructor(history) {
-    this.history = [...history];
-    this.trendMode = null;
-    this.trendTime = null;
+  constructor() {
     this.lastBarKey = null;
     this.lastPtcMode = null;
   }
 
-  update(nmb, rows, time, ended) {
-    let trendChanged = this.trendMode !== nmb.mode;
-    for (const row of rows) {
-      if (row[0] > (this.history.at(-1)?.[0] ?? -Infinity)) {
-        this.history.push(row);
-        trendChanged = true;
-      }
-    }
+  update(nmb, time, ended) {
     const reading = nmb.reading;
     const single = nmb.mode === "single";
     const ptc = nmb.mode === "ptc";
-    const label = single ? "T1" : ptc ? "PTC" : "TOF ratio";
     let title = single ? "T1 / baseline" : ptc ? "PTC" : "TOF";
     let value = "--", detail = "", quality = "";
     if (reading) {
@@ -41,7 +28,7 @@ export class NeuromuscularDisplay {
           quality = "low";
         }
       } else {
-        title = label;
+        title = "TOF ratio";
         value = `${Math.floor(reading.ratio)}%`;
         const t1Floor = reading.t1 !== null ? Math.floor(reading.t1) : null;
         const t1Depressed = t1Floor !== null && t1Floor < 90;
@@ -99,36 +86,6 @@ export class NeuromuscularDisplay {
           (response, index) => `T${index + 1} ${Math.round(100 * response / reference)}${scale}`,
         ).join(", "));
       }
-    }
-
-    const cutoff = time - TREND_S;
-    let expired = 0;
-    while (expired < this.history.length && this.history[expired][0] < cutoff) expired++;
-    if (expired) {
-      this.history.splice(0, expired);
-      trendChanged = true;
-    }
-    if (trendChanged) {
-      const points = this.history.filter(([, mode, result, low]) => mode === nmb.mode && result !== null && !low);
-      const scaleMax = ptc ? 15 : 100;
-      $("nmb-trend-points").innerHTML = points.map(([timestamp, , result]) => {
-        const x = timestamp / TREND_S * 180;
-        const y = 37 - Math.min(scaleMax, Math.max(0, result)) / scaleMax * 34;
-        return `<path d="M${x.toFixed(2)} ${y.toFixed(2)}h0"/>`;
-      }).join("");
-      this.trendMode = nmb.mode;
-      $("nmb-history").dataset.mode = nmb.mode;
-      const metric = single ? "T1 as a percentage of baseline" : ptc ? "Post-tetanic count" : label;
-      $("nmb-trend").setAttribute("aria-label", `${metric} over the past 15 minutes`);
-      setText($("nmb-trend-label"), `${label} history`);
-      setText($("nmb-trend-empty"), single ? "No T1 readings" : ptc ? "No PTC readings" : "No ratio readings");
-      $("nmb-trend-body").hidden = points.length === 0;
-      $("nmb-trend-empty").hidden = points.length > 0;
-    }
-    if (this.trendTime !== time && this.history.length > 0) {
-      // Keep each reading's path and move the time window as a group.
-      $("nmb-trend-points").setAttribute("transform", `translate(${-cutoff / TREND_S * 180} 0)`);
-      this.trendTime = time;
     }
   }
 }

@@ -1434,8 +1434,6 @@ export class Controls {
     const lastShock = defibrillator.last_shock;
     const shockDelivered = Boolean(lastShock && lastShock.time !== this.lastShockTime);
     setData(this.el("defib-module"), "status", status);
-    const energyLabel = this.el("c-defib-energy-label");
-    if (energyLabel) setText(energyLabel, `${energy} J biphasic`);
     const energySelect = this.el("c-defib-energy");
     if (energySelect) {
       setValue(energySelect, String(energy));
@@ -3155,12 +3153,12 @@ export class Controls {
     if (c.hemorrhage.active) this.syncHemorrhageRate(c.hemorrhage.rate);
     this.syncRhythm(c.ecg_rhythm);
     setValue(this.el("c-position"), c.position);
-    setPressed(this.el("c-anaphylaxis"), c.anaphylaxis, c.anaphylaxis ? "Stop anaphylaxis" : "Start anaphylaxis");
-    setPressed(this.el("c-sepsis"), c.sepsis, c.sepsis ? "Stop sepsis" : "Start sepsis");
+    setPressed(this.el("c-anaphylaxis"), c.anaphylaxis, c.anaphylaxis ? "Stop anaphylaxis" : "Anaphylaxis");
+    setPressed(this.el("c-sepsis"), c.sepsis, c.sepsis ? "Stop sepsis" : "Sepsis");
     const protReactionBtn = this.el("c-protamine-reaction");
     if (protReactionBtn && c.protamine_reaction !== undefined) {
       setPressed(protReactionBtn, c.protamine_reaction,
-        c.protamine_reaction ? "Stop protamine reaction" : "Start protamine reaction");
+        c.protamine_reaction ? "Stop protamine reaction" : "Protamine reaction");
     }
     const diffAirwayEl = this.el("c-difficult-airway");
     if (diffAirwayEl && c.airway_crisis) {
@@ -3169,22 +3167,22 @@ export class Controls {
     const armEsophBtn = this.el("c-arm-esophageal");
     if (armEsophBtn && c.airway_crisis) {
       setPressed(armEsophBtn, Boolean(c.airway_crisis.esophageal_armed),
-        c.airway_crisis.esophageal_armed ? "Disarm esophageal intubation" : "Arm esophageal intubation");
+        c.airway_crisis.esophageal_armed ? "Disarm esophageal tube" : "Arm esophageal tube");
     }
     const esophNowBtn = this.el("c-esophageal-now");
     if (esophNowBtn && c.airway_crisis) {
       setPressed(esophNowBtn, Boolean(c.airway_crisis.esophageal_active),
-        c.airway_crisis.esophageal_active ? "Clear esophageal intubation" : "Place tube in esophagus");
+        c.airway_crisis.esophageal_active ? "Clear esophageal tube" : "Tube into esophagus");
     }
     const ptxBtn = this.el("c-pneumothorax");
     if (ptxBtn && c.pneumothorax) {
       setPressed(ptxBtn, Boolean(c.pneumothorax.active),
-        c.pneumothorax.active ? "Stop pleural leak" : "Start tension pneumothorax");
+        c.pneumothorax.active ? "Stop pleural leak" : "Tension pneumothorax");
     }
     const pneumoBtn = this.el("c-pneumoperitoneum");
     if (pneumoBtn && c.pneumoperitoneum) {
       const pActive = Boolean(c.pneumoperitoneum.active);
-      setPressed(pneumoBtn, pActive, pActive ? "Desufflate abdomen" : "Start CO₂ insufflation");
+      setPressed(pneumoBtn, pActive, pActive ? "Desufflate" : "Insufflate CO₂");
       const pneumoIap = this.el("c-pneumo-iap");
       if (pActive && pneumoIap && c.pneumoperitoneum.target_iap !== undefined) {
         setValue(pneumoIap, String(round(c.pneumoperitoneum.target_iap, 0)));
@@ -3193,22 +3191,22 @@ export class Controls {
     const peBtn = this.el("c-pe");
     if (peBtn && c.embolism) {
       setPressed(peBtn, Boolean(c.embolism.pe_active),
-        c.embolism.pe_active ? "Clear massive PE" : "Start massive PE");
+        c.embolism.pe_active ? "Stop massive PE" : "Massive PE");
     }
     const vaeBtn = this.el("c-vae");
     if (vaeBtn && c.embolism) {
       setPressed(vaeBtn, Boolean(c.embolism.vae_active),
-        c.embolism.vae_active ? "Stop air entrainment" : "Start venous air embolism");
+        c.embolism.vae_active ? "Stop air entry" : "Venous air embolism");
     }
     const highSpinalBtn = this.el("c-high-spinal");
     if (highSpinalBtn && c.neuraxial) {
       const hsActive = Boolean(c.neuraxial.active && c.neuraxial.mode === "high_spinal");
-      setPressed(highSpinalBtn, hsActive, hsActive ? "Clear high spinal" : "Trigger high / total spinal");
+      setPressed(highSpinalBtn, hsActive, hsActive ? "Stop high spinal" : "High spinal");
     }
     const lastCrisisBtn = this.el("c-last-crisis");
     if (lastCrisisBtn && c.last_crisis) {
       const lastActive = Boolean(c.last_crisis.active);
-      setPressed(lastCrisisBtn, lastActive, lastActive ? "Clear LAST" : "Trigger LAST");
+      setPressed(lastCrisisBtn, lastActive, lastActive ? "Stop LAST" : "Start LAST");
       const lastDrugEl = this.el("c-last-drug");
       if (lastDrugEl) {
         if (lastActive && c.last_crisis.agent && c.last_crisis.agent !== "none") {
@@ -3220,7 +3218,7 @@ export class Controls {
     const methbBtn = this.el("c-methb");
     if (methbBtn && c.methemoglobinemia) {
       const mhActive = Boolean(c.methemoglobinemia.active);
-      setPressed(methbBtn, mhActive, mhActive ? "Clear MetHb" : "Trigger MetHb");
+      setPressed(methbBtn, mhActive, mhActive ? "Stop MetHb" : "Start MetHb");
       const methbAgentEl = this.el("c-methb-agent");
       if (methbAgentEl) {
         if (mhActive && c.methemoglobinemia.agent && c.methemoglobinemia.agent !== "none") {
@@ -3230,7 +3228,7 @@ export class Controls {
       }
     }
     setPressed(this.el("c-mh"), c.malignant_hyperthermia,
-      c.malignant_hyperthermia ? "Stop malignant hyperthermia" : "Start malignant hyperthermia");
+      c.malignant_hyperthermia ? "Stop malignant hyperthermia" : "Malignant hyperthermia");
 
     const circulation = [];
     if (c.hemorrhage.active) circulation.push(`Bleeding ${c.hemorrhage.rate} mL/min`);

@@ -14,6 +14,24 @@ THRESHOLDS = {
     "MV_min": 2.0,
     "VTe_min": 90,  # % of the set VT in volume-targeted modes
     "FiO2_min": 25,
+    "Apnea_max": 20,  # Seconds without a detected breath
+}
+
+# Bounds for limits adjusted on the monitor.
+LIMIT_RANGES = {
+    "BIS_min": (0.0, 100.0), "BIS_max": (0.0, 100.0),
+    "MAP_min": (20.0, 200.0), "MAP_max": (30.0, 250.0),
+    "HR_min": (15.0, 250.0), "HR_max": (20.0, 300.0),
+    "ST_max": (0.05, 0.50),
+    "SpO2_min": (50.0, 99.0), "SpO2_max": (51.0, 100.0),
+    "EtCO2_min": (5.0, 95.0), "EtCO2_max": (10.0, 150.0),
+    "RR_min": (0.0, 60.0),
+    "Temp_min": (30.0, 41.0), "Temp_max": (31.0, 43.0),
+    "Ppeak_max": (10.0, 80.0),
+    "MV_min": (0.0, 20.0),
+    "VTe_min": (10.0, 100.0),
+    "FiO2_min": (18.0, 100.0),
+    "Apnea_max": (10.0, 60.0),
 }
 
 # Seconds a limit must stay violated before the alarm sounds. The MV delay
@@ -32,6 +50,7 @@ DEFAULT_DELAYS = {
     "MV": 15,
     "VTe": 10,
     "FiO2": 0,
+    "Apnea": 0,
 }
 
 
@@ -56,6 +75,27 @@ class AlarmSystem:
         self._rules: list[
             tuple[str, float, float | None, float | None, tuple[str, str], tuple[str, str]]
         ] = []
+
+    def set_limits(self, limits: dict) -> dict:
+        """Validate and apply adjusted alarm limits; return the full threshold table."""
+        if not isinstance(limits, dict) or not limits:
+            raise ValueError("Alarm limits must be a non-empty dict")
+        updated = dict(self.thresholds)
+        for key, raw in limits.items():
+            bounds = LIMIT_RANGES.get(key)
+            if bounds is None:
+                raise ValueError(f"Unknown alarm limit: {key!r}")
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+                raise ValueError(f"{key} must be a finite number")
+            if not bounds[0] <= raw <= bounds[1]:
+                raise ValueError(f"{key} must be between {bounds[0]:g} and {bounds[1]:g}")
+            updated[key] = float(raw)
+        for name in {key.rsplit("_", 1)[0] for key in limits}:
+            low, high = updated.get(f"{name}_min"), updated.get(f"{name}_max")
+            if low is not None and high is not None and low >= high:
+                raise ValueError(f"The {name} low limit must be below the high limit")
+        self.thresholds = updated
+        return dict(updated)
 
     def update(self, values: dict, dt: float) -> dict:
         """Update with values held for dt seconds, e.g. {'HR': 60, 'MAP': 80}; return active alarms."""
