@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp
 
 O2_PER_HB = 0.0134  # STPD L O2 per L blood per g/dL Hb (1.34 mL/g).
 O2_SOLUBILITY = 0.000031  # STPD L O2 per L blood per mmHg at 37 °C.
@@ -73,13 +73,17 @@ def acid_base_p50(
     2007) left-shifts P50 by up to 28% (Dash 2016 Eq. 9c), and Fe3+ heme
     oxidation (methb_fraction > 0) further left-shifts P50 via allosteric coupling.
     """
-    if not (math.isfinite(ph_37) and math.isfinite(pco2_37)):
-        raise ValueError("ph_37 and pco2_37 must be finite")
     if at_37:
+        if not math.isfinite(ph_37 + pco2_37):
+            if not (math.isfinite(ph_37) and math.isfinite(pco2_37)):
+                raise ValueError("ph_37 and pco2_37 must be finite")
         ph, pco2, t_p50 = ph_37, pco2_37, 26.8
     else:
-        if not math.isfinite(temp_c):
-            raise ValueError("temp_c must be finite")
+        if not math.isfinite(ph_37 + pco2_37 + temp_c):
+            if not (math.isfinite(ph_37) and math.isfinite(pco2_37)):
+                raise ValueError("ph_37 and pco2_37 must be finite")
+            if not math.isfinite(temp_c):
+                raise ValueError("temp_c must be finite")
         scale = temperature_pco2_scale(temp_c) if pco2_scale is None else pco2_scale
         ph = ph_37 + 0.0147 * (37.0 - temp_c)
         pco2 = pco2_37 * scale
@@ -91,10 +95,10 @@ def acid_base_p50(
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
     p50 = t_p50 * ph_factor * co2_factor * _INV_P50_STD_SQ
-    if math.isfinite(dpg_fraction) and dpg_fraction < 1.0:
-        p50 *= 1.0 - 0.28 * (1.0 - clamp01(dpg_fraction))
-    if math.isfinite(methb_fraction) and methb_fraction > 0.0:
-        p50 *= 1.0 - 0.55 * clamp(methb_fraction, 0.0, 0.70)
+    if dpg_fraction < 1.0 and math.isfinite(dpg_fraction):
+        p50 *= 1.0 - 0.28 * (1.0 - (0.0 if dpg_fraction <= 0.0 else dpg_fraction))
+    if methb_fraction > 0.0 and math.isfinite(methb_fraction):
+        p50 *= 1.0 - 0.55 * (0.70 if methb_fraction >= 0.70 else methb_fraction)
     return p50 if p50 > 0.5 else 0.5
 
 
@@ -141,8 +145,11 @@ def oxygen_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """STPD L O2 per L blood and derivative per mmHg."""
-    saturation, derivative = saturation_gradient(pressure, p50)
-    return O2_PER_HB * hb * saturation + solubility * pressure, O2_PER_HB * hb * derivative + solubility
+    p = pressure if (0.0 < pressure < _INF) else 0.0
+    h = hb if (0.0 < hb < _INF) else 0.0
+    s = solubility if (0.0 <= solubility < _INF) else 0.0
+    saturation, derivative = saturation_gradient(p, p50)
+    return O2_PER_HB * h * saturation + s * p, O2_PER_HB * h * derivative + s
 
 
 def po2_and_sat_from_content(
@@ -153,17 +160,17 @@ def po2_and_sat_from_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """Invert total blood O2 content (STPD L/L) to (PO2 mmHg, saturation fraction)."""
-    if not (0.0 < p50 < _INF):
-        raise ValueError("p50 must be positive and finite")
-    if not (0.0 < solubility < _INF):
-        raise ValueError("solubility must be positive and finite")
-    if not math.isfinite(hb):
+    if not (0.0 < p50 < _INF and 0.0 < solubility < _INF and -_INF < hb < _INF):
+        if not (0.0 < p50 < _INF):
+            raise ValueError("p50 must be positive and finite")
+        if not (0.0 < solubility < _INF):
+            raise ValueError("solubility must be positive and finite")
         raise ValueError("hb must be finite")
     if not (0.0 < content < _INF):
         return 0.0, 0.0
     bound_capacity = O2_PER_HB * hb if hb > 0.0 else 0.0
     upper = content / solubility
-    if not math.isfinite(upper):
+    if not (-_INF < upper < _INF):
         raise ValueError("O2 content exceeds finite PO2 range")
     if bound_capacity <= 0.0:
         return upper, 0.0
@@ -171,9 +178,10 @@ def po2_and_sat_from_content(
     if upper <= 0.0:
         return 0.0, 0.0
     min_guess = min(1e-6, 0.5 * upper, 0.5 * p50)
-    prev = previous if math.isfinite(previous) else min(p50, 0.5 * upper)
+    prev = previous if (-_INF < previous < _INF) else min(p50, 0.5 * upper)
     pressure = min_guess if prev < min_guess else (upper if prev > upper else prev)
     abs_tol = min(1e-12, 1e-9 * content)
+    span_tol = 1e-12 * (upper if upper > 1.0 else 1.0)
     exp_fn = _EXP
     log_fn = _LOG
     decay = O2_EXP_DECAY
@@ -196,7 +204,7 @@ def po2_and_sat_from_content(
             saturation_derivative = d_sat if d_sat > 0.0 else 0.0
         value = bound_capacity * saturation + solubility * pressure
         residual = value - content
-        if abs(residual) <= abs_tol or (upper - lower) <= 1e-12 * max(1.0, upper):
+        if abs(residual) <= abs_tol or (upper - lower) <= span_tol:
             return pressure, saturation
         derivative = bound_capacity * saturation_derivative + solubility
         if residual > 0.0:
@@ -206,7 +214,7 @@ def po2_and_sat_from_content(
         step = residual / derivative
         candidate = pressure - step
         if lower < candidate < upper:
-            if abs(step) <= 1e-6 * max(1e-3, pressure):
+            if abs(step) <= 1e-6 * (pressure if pressure > 1e-3 else 1e-3):
                 sat_next = saturation - saturation_derivative * step
                 if sat_next <= 0.0:
                     sat_next = 0.0
@@ -222,6 +230,35 @@ def po2_and_sat_from_content(
             return pressure, saturation
         pressure = next_pressure
     raise RuntimeError("Blood O2 content solve did not converge")
+
+
+def _bohr_shift_update(
+    po2: float,
+    sat: float,
+    p50: float,
+    new_p50: float,
+    hb_g_dl: float,
+    sol: float,
+) -> tuple[float, float] | None:
+    """First-order implicit Bohr update at fixed O2 content for small P50 shifts."""
+    if not (hb_g_dl > 0.0 and 0.0 < po2 < _INF and 0.0 < sat < 1.0):
+        return None
+    bound = O2_PER_HB * hb_g_dl
+    corr = 1.20 * _EXP(-po2 * O2_EXP_DECAY)
+    expn = 2.82 - corr
+    s_1ms = sat * (1.0 - sat)
+    ds_dp50 = -s_1ms * expn / p50
+    raw_slope = expn / po2 + O2_EXP_DECAY * corr * _LOG(po2 / p50)
+    if raw_slope <= 0.0:
+        return None
+    ds_dp = s_1ms * raw_slope
+    dp50 = new_p50 - p50
+    dp = -(bound * ds_dp50 * dp50) / (bound * ds_dp + sol)
+    p_cand = po2 + dp
+    if not (p_cand > 0.0 and abs(dp) <= 1e-4 * (po2 if po2 > 1e-3 else 1e-3)):
+        return None
+    s_cand = sat + ds_dp * dp + ds_dp50 * dp50
+    return p_cand, (0.0 if s_cand <= 0.0 else (1.0 if s_cand >= 1.0 else s_cand))
 
 
 def resolve_blood_contents(
@@ -240,19 +277,24 @@ def resolve_blood_contents(
     solubility: float | None = None,
     dpg_fraction: float = 1.0,
     methb_fraction: float = 0.0,
+    p50_guess: float | None = None,
 ) -> tuple[float, float, float, float, float, float]:
     """Solve coupled CO2/pH/O2 equilibrium for a blood sample.
 
     Returns (pco2_37, ph_37, po2_in_vivo, saturation, p50, plasma_hco3).
+    When provided, p50_guess must match acid_base_p50(ph_guess, pco2_guess, temp_c, ...).
     """
     sol = temperature_o2_solubility(temp_c) if solubility is None else solubility
     t_p50 = temperature_p50(temp_c) if temp_p50 is None else temp_p50
     c_scale = temperature_pco2_scale(temp_c) if pco2_scale is None else pco2_scale
     pco2, ph = pco2_guess, ph_guess
-    p50 = acid_base_p50(
-        ph, pco2, temp_c,
-        temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
-    )
+    if p50_guess is not None and 0.0 < p50_guess < _INF:
+        p50 = p50_guess
+    else:
+        p50 = acid_base_p50(
+            ph, pco2, temp_c,
+            temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
+        )
     po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2_guess, solubility=sol)
     hco3 = 24.5
     for _ in range(24):
@@ -267,9 +309,18 @@ def resolve_blood_contents(
                     ph, pco2, temp_c,
                     temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
                 )
-                if abs(new_p50 - p50) > 1e-11 * p50:
+                abs_dp50 = abs(new_p50 - p50)
+                if abs_dp50 > 1e-11 * p50:
+                    shifted = (
+                        _bohr_shift_update(po2, sat, p50, new_p50, hb_g_dl, sol)
+                        if abs_dp50 <= 1e-5 * p50
+                        else None
+                    )
                     p50 = new_p50
-                    po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+                    if shifted is not None:
+                        po2, sat = shifted
+                    else:
+                        po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
                 else:
                     p50 = new_p50
             break

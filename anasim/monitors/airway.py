@@ -117,17 +117,22 @@ class AirwaySensor:
             self._last_z = z
             self._last_decay = decay
             return airway_wave, waves
+        if tau_s != last_tau:
+            last_tau = tau_s
+            last_dt = -1.0
+        inv_dur = 1.0 / last_dt if last_dt > 0.0 else 0.0
         for duration, change, sample_paw, _, sample_volume in samples:
             paw = sample_paw * seal_scale if sealed else 0.0
             volume = sample_volume * kept
             volume_change = change * kept
             if 0.0 < duration < _inf and -_inf < paw < _inf and -_inf < volume < _inf and -_inf < volume_change < _inf:
-                if duration != last_dt or tau_s != last_tau:
+                if duration != last_dt:
                     last_dt = duration
-                    last_tau = tau_s
+                    inv_dur = 1.0 / duration
                     z = duration / tau_s
                     decay = _exp(-z)
-                flow = 60.0 * volume_change / duration
+                slope = volume_change * inv_dur
+                flow = 60.0 * slope
                 f0 = s1_0 - paw
                 s1_0 = paw + f0 * decay
                 s2_0 = paw + (s2_0 - paw + z * f0) * decay
@@ -135,16 +140,17 @@ class AirwaySensor:
                 s1_1 = flow + f1 * decay
                 s2_1 = flow + (s2_1 - flow + z * f1) * decay
                 start = volume - volume_change
-                ramp = (volume_change / duration) * tau_s
+                ramp = slope * tau_s
                 diff = s1_2 - start + ramp
                 s1_2 = volume - ramp + diff * decay
                 s2_2 = volume - 2.0 * ramp + (s2_2 - start + 2.0 * ramp + z * diff) * decay
-                airway_wave = (s2_0, s2_1, s2_2)
                 elapsed += duration
                 if max_hold > 0 and elapsed >= next_t:
+                    emitted = (s2_0, s2_1, s2_2)
                     while len(waves) < max_hold and elapsed >= next_t:
-                        waves_append(airway_wave)
+                        waves_append(emitted)
                         next_t = (len(waves) + 1) * substep_dt - 1e-9
+        airway_wave = (s2_0, s2_1, s2_2)
         self._stage1[0], self._stage1[1], self._stage1[2] = s1_0, s1_1, s1_2
         self._stage2[0], self._stage2[1], self._stage2[2] = s2_0, s2_1, s2_2
         self._last_key = (last_dt, last_tau)

@@ -71,7 +71,9 @@ def create_anaphylaxis_scenario() -> Scenario:
     crisis_visible = False
 
     def prepare(engine) -> None:
-        nonlocal baseline_map, baseline_ppeak
+        nonlocal baseline_map, baseline_ppeak, onset_started, crisis_visible
+        onset_started = False
+        crisis_visible = False
         # Deliver 1000 mL crystalloid over ~4 min so rapid resuscitation alongside
         # IV epinephrine boluses avoids extreme overshoot hypertension.
         engine.fluid_infusion_rate_ml_min = 250.0

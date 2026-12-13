@@ -3,7 +3,7 @@
 Evaluates AnaSim (calibrated default and uncalibrated Su 2023 ablation), PAS 2.0 (VitalDB
 and Su 2023), and AReS (released 5-s and diagnostic 1-s baseline-anchored) on identical
 recorded propofol bolus histories from the DOSE-I German endoscopy/bronchoscopy procedural
-sedation cohort (Garbe et al., 2026, Zenodo DOI 10.5281/zenodo.18483292).
+sedation cohort (Garbe 2026, Zenodo DOI 10.5281/zenodo.18483292).
 
 None of the six simulator configurations was calibrated on DOSE-I, providing a real-world
 out-of-sample test of single-drug propofol identifiability alongside the in-sample

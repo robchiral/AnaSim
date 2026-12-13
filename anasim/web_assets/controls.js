@@ -1,6 +1,6 @@
 // Machine, medication, circulation, and event controls.
 // Numeric settings remain drafts until explicitly applied.
-import { $, minutesSeconds, setText } from "./display.js";
+import { $, minutesSeconds, setHidden, setText } from "./display.js";
 import { SettingsEditor } from "./settings.js";
 
 const editors = new WeakMap();
@@ -21,6 +21,22 @@ function setPressed(button, pressed, text) {
   if (text !== undefined) setText(button, text);
 }
 
+function setDisabled(el, disabled) {
+  const val = Boolean(disabled);
+  if (el && el.disabled !== val) el.disabled = val;
+}
+
+function setChecked(el, checked) {
+  const val = Boolean(checked);
+  if (el && el.checked !== val) el.checked = val;
+}
+
+function setData(el, key, value) {
+  if (!el?.dataset) return;
+  const val = String(value);
+  if (el.dataset[key] !== val) el.dataset[key] = val;
+}
+
 function setFill(el, pct) {
   if (!el?.style) return;
   const val = `${pct}%`;
@@ -31,9 +47,7 @@ function setFill(el, pct) {
 }
 
 function setFault(el, fault) {
-  if (!el?.dataset) return;
-  const val = String(fault);
-  if (el.dataset.fault !== val) el.dataset.fault = val;
+  setData(el, "fault", fault);
 }
 
 function setClass(el, cls) {
@@ -213,34 +227,34 @@ function rotemRawAmplitudeAtPost(ch, tPost) {
   return Math.max(0, aGrow * rotemLysisEnvAt(ch, tPost));
 }
 
-function rotemMaxAmplitudeInterval(ch, tLo, tHi) {
-  if (tHi <= tLo) return { t: tLo, amp: rotemRawAmplitudeAtPost(ch, tLo) };
+function goldenSectionMax(fn, tLo, tHi) {
+  if (tHi <= tLo) return { t: tLo, amp: fn(tLo) };
   const phi = 0.6180339887498949;
   let lo = tLo;
   let hi = tHi;
   let c = hi - phi * (hi - lo);
   let d = lo + phi * (hi - lo);
-  let fc = rotemRawAmplitudeAtPost(ch, c);
-  let fd = rotemRawAmplitudeAtPost(ch, d);
+  let fc = fn(c);
+  let fd = fn(d);
   for (let i = 0; i < 32; i += 1) {
     if (fc >= fd) {
       hi = d;
       d = c;
       fd = fc;
       c = hi - phi * (hi - lo);
-      fc = rotemRawAmplitudeAtPost(ch, c);
+      fc = fn(c);
     } else {
       lo = c;
       c = d;
       fc = fd;
       d = lo + phi * (hi - lo);
-      fd = rotemRawAmplitudeAtPost(ch, d);
+      fd = fn(d);
     }
   }
   let tBest = 0.5 * (lo + hi);
-  let best = rotemRawAmplitudeAtPost(ch, tBest);
-  const fLo = rotemRawAmplitudeAtPost(ch, tLo);
-  const fHi = rotemRawAmplitudeAtPost(ch, tHi);
+  let best = fn(tBest);
+  const fLo = fn(tLo);
+  const fHi = fn(tHi);
   if (fLo > best) {
     tBest = tLo;
     best = fLo;
@@ -254,13 +268,14 @@ function rotemMaxAmplitudeInterval(ch, tLo, tHi) {
 
 function rotemMaxAmplitudeUpTo(ch, ct, tPost) {
   if (tPost <= 720) return { t: tPost, amp: rotemRawAmplitudeAtPost(ch, tPost) };
+  const evalRaw = (t) => rotemRawAmplitudeAtPost(ch, t);
   const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
   if (endPost > 1800 && tPost > 1800) {
-    const midPeak = (ch._max720_1800 ??= rotemMaxAmplitudeInterval(ch, 720, 1800));
-    const latePeak = rotemMaxAmplitudeInterval(ch, 1800, tPost);
+    const midPeak = (ch._max720_1800 ??= goldenSectionMax(evalRaw, 720, 1800));
+    const latePeak = goldenSectionMax(evalRaw, 1800, tPost);
     return midPeak.amp >= latePeak.amp ? midPeak : latePeak;
   }
-  return rotemMaxAmplitudeInterval(ch, 720, tPost);
+  return goldenSectionMax(evalRaw, 720, tPost);
 }
 
 function rotemPeakScaleAt(ch, tPost, tPeakEnd, mcfPeakRaw) {
@@ -276,45 +291,6 @@ function rotemScaledRawAmplitudeAtPost(ch, tPost, tPeakEnd, mcfPeakRaw) {
   return rotemRawAmplitudeAtPost(ch, tPost) * rotemPeakScaleAt(ch, tPost, tPeakEnd, mcfPeakRaw);
 }
 
-function rotemMaxScaledInterval(ch, tLo, tHi, tPeakEnd, mcfPeakRaw) {
-  if (tHi <= tLo) return { t: tLo, amp: rotemScaledRawAmplitudeAtPost(ch, tLo, tPeakEnd, mcfPeakRaw) };
-  const phi = 0.6180339887498949;
-  let lo = tLo;
-  let hi = tHi;
-  let c = hi - phi * (hi - lo);
-  let d = lo + phi * (hi - lo);
-  let fc = rotemScaledRawAmplitudeAtPost(ch, c, tPeakEnd, mcfPeakRaw);
-  let fd = rotemScaledRawAmplitudeAtPost(ch, d, tPeakEnd, mcfPeakRaw);
-  for (let i = 0; i < 32; i += 1) {
-    if (fc >= fd) {
-      hi = d;
-      d = c;
-      fd = fc;
-      c = hi - phi * (hi - lo);
-      fc = rotemScaledRawAmplitudeAtPost(ch, c, tPeakEnd, mcfPeakRaw);
-    } else {
-      lo = c;
-      c = d;
-      fc = fd;
-      d = lo + phi * (hi - lo);
-      fd = rotemScaledRawAmplitudeAtPost(ch, d, tPeakEnd, mcfPeakRaw);
-    }
-  }
-  let tBest = 0.5 * (lo + hi);
-  let best = rotemScaledRawAmplitudeAtPost(ch, tBest, tPeakEnd, mcfPeakRaw);
-  const fLo = rotemScaledRawAmplitudeAtPost(ch, tLo, tPeakEnd, mcfPeakRaw);
-  const fHi = rotemScaledRawAmplitudeAtPost(ch, tHi, tPeakEnd, mcfPeakRaw);
-  if (fLo > best) {
-    tBest = tLo;
-    best = fLo;
-  }
-  if (fHi > best) {
-    tBest = tHi;
-    best = fHi;
-  }
-  return { t: tBest, amp: best };
-}
-
 function rotemMaxScaledUpTo(ch, ct, tPost) {
   const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
   const peakEnd = (ch._peakEnd ??= rotemMaxAmplitudeUpTo(ch, ct, endPost));
@@ -324,12 +300,13 @@ function rotemMaxScaledUpTo(ch, ct, tPost) {
   if (tPost >= peakEnd.t) {
     return { t: peakEnd.t, amp: rotemScaledRawAmplitudeAtPost(ch, peakEnd.t, peakEnd.t, peakEnd.amp) };
   }
+  const evalScaled = (t) => rotemScaledRawAmplitudeAtPost(ch, t, peakEnd.t, peakEnd.amp);
   if (endPost > 1800 && tPost > 1800) {
-    const midPeak = (ch._scaledMax720_1800 ??= rotemMaxScaledInterval(ch, 720, 1800, peakEnd.t, peakEnd.amp));
-    const latePeak = rotemMaxScaledInterval(ch, 1800, tPost, peakEnd.t, peakEnd.amp);
+    const midPeak = (ch._scaledMax720_1800 ??= goldenSectionMax(evalScaled, 720, 1800));
+    const latePeak = goldenSectionMax(evalScaled, 1800, tPost);
     return midPeak.amp >= latePeak.amp ? midPeak : latePeak;
   }
-  return rotemMaxScaledInterval(ch, 720, tPost, peakEnd.t, peakEnd.amp);
+  return goldenSectionMax(evalScaled, 720, tPost);
 }
 
 function rotemAmplitudeAt(ch, elapsedRunS) {
@@ -396,6 +373,7 @@ function rotemChannelProgress(ch, elapsedRunS) {
 
 export class Controls {
   constructor(info, send) {
+    this._dom = new Map();
     this.settingEditors = [];
     this.destroyed = false;
     this.feedbackTimers = new Map();
@@ -408,11 +386,15 @@ export class Controls {
     this.shownCoagPanels = null;
     this.rotems = [...(info.rotems ?? [])];
     this.rotemRenderKey = null;
+    this.rotemTraceViews = null;
     this.glucoses = [...(info.glucoses ?? [])];
     this.shownGlucoses = null;
+    this._paceModeIsEpicardial = null;
+    this._paceAllowEpicardial = null;
     this.time = 0;
     this.weight = info.patient.weight;
     this.send = async (name, args) => {
+      if (this.destroyed || this.ended) return undefined;
       const result = await send(name, args);
       if (!this.destroyed && result && "feedback" in result) this.showClinicalFeedback(result.feedback);
       if (!this.destroyed && result?.medication) {
@@ -466,11 +448,21 @@ export class Controls {
     this.applyModules();
   }
 
+  el(id) {
+    let node = this._dom.get(id);
+    if (node === undefined) {
+      node = $(id);
+      this._dom.set(id, node);
+    }
+    return node;
+  }
+
   bindModules() {
-    const menu = $("equipment-menu");
+    const menu = this.el("equipment-menu");
     if (!menu) return;
     menu.open = false;
-    for (const input of menu.querySelectorAll("input[data-module]")) {
+    this.moduleInputs = [...menu.querySelectorAll("input[data-module]")];
+    for (const input of this.moduleInputs) {
       const key = input.dataset.module;
       input.checked = Boolean(this.modules[key] || this.autoModules[key]);
       input.onchange = () => {
@@ -511,28 +503,27 @@ export class Controls {
     const gasOn = this.moduleEnabled("gas_supply");
     const crisisOn = this.moduleEnabled("crisis_procedures");
 
-    if ($("ecmo-module")) $("ecmo-module").hidden = !ecmoOn;
-    const paceRoute = $("c-pace-route");
+    setHidden(this.el("ecmo-module"), !ecmoOn);
+    const paceRoute = this.el("c-pace-route");
     if (paceRoute?.options) {
       const allowEpicardial = ecmoOn || this.state?.pacemaker?.route === "epicardial";
-      for (const opt of Array.from(paceRoute.options)) {
-        if (opt.value === "epicardial") opt.disabled = !allowEpicardial;
+      if (allowEpicardial !== this._paceAllowEpicardial) {
+        this._paceAllowEpicardial = allowEpicardial;
+        for (const opt of Array.from(paceRoute.options)) {
+          if (opt.value === "epicardial") setDisabled(opt, !allowEpicardial);
+        }
       }
     }
-    if ($("gas-supply-module")) $("gas-supply-module").hidden = !gasOn;
-    if ($("crisis-procedures-module")) $("crisis-procedures-module").hidden = !crisisOn;
-    if ($("c-coag-panel")) $("c-coag-panel").hidden = !coagOn;
-    if ($("c-rotem")) $("c-rotem").hidden = !coagOn;
-    if ($("c-act")) $("c-act").hidden = !(coagOn || ecmoOn);
-    if ($("neuraxial-module") && !$("drug-search")?.value?.trim()) {
-      $("neuraxial-module").hidden = !neuraxialOn;
+    setHidden(this.el("gas-supply-module"), !gasOn);
+    setHidden(this.el("crisis-procedures-module"), !crisisOn);
+    setHidden(this.el("c-coag-panel"), !coagOn);
+    setHidden(this.el("c-rotem"), !coagOn);
+    setHidden(this.el("c-act"), !(coagOn || ecmoOn));
+    if (this.el("neuraxial-module") && !this.el("drug-search")?.value?.trim()) {
+      setHidden(this.el("neuraxial-module"), !neuraxialOn);
     }
-    const menu = $("equipment-menu");
-    if (menu) {
-      for (const input of menu.querySelectorAll("input[data-module]")) {
-        const key = input.dataset.module;
-        input.checked = this.moduleEnabled(key);
-      }
+    for (const input of this.moduleInputs ?? []) {
+      setChecked(input, this.moduleEnabled(input.dataset.module));
     }
   }
 
@@ -697,26 +688,32 @@ export class Controls {
       $("c-bag-settings"),
     );
     $("c-vent-power").onclick = () => this.send("vent_power", { on: !this.state.vent.on });
+    this.ventInputEls = Object.entries(ventInputs).map(([name, id]) => [name, this.el(id)]);
+    this.ventSettingEls = [...document.querySelectorAll("#c-vent-settings [data-vent]")].map((el) => [
+      el,
+      el.dataset.vent,
+      [...(el.querySelectorAll?.("input, select") ?? [])],
+    ]);
     this.ventEditor = this.editSettings(
-      ["c-vent-mode", "c-ie", ...Object.values(ventInputs)].map($),
+      ["c-vent-mode", "c-ie", ...Object.values(ventInputs)].map((id) => this.el(id)),
       () => {
-        const mode = $("c-vent-mode").value;
+        const mode = this.el("c-vent-mode").value;
         const used = ventFields[mode];
         return this.send("vent", {
           mode,
-          ...(used.includes("ie") ? { ie: $("c-ie").value } : {}),
-          peep: readNumber($("c-peep")),
-          ...Object.fromEntries(used.filter((n) => n !== "ie").map((n) => [n, readNumber($(ventInputs[n]))])),
+          ...(used.includes("ie") ? { ie: this.el("c-ie").value } : {}),
+          peep: readNumber(this.el("c-peep")),
+          ...Object.fromEntries(used.filter((n) => n !== "ie").map((n) => [n, readNumber(this.el(ventInputs[n]))])),
         });
       },
-      $("c-vent-settings"),
-      () => this.applyVentMode($("c-vent-mode").value),
+      this.el("c-vent-settings"),
+      () => this.applyVentMode(this.el("c-vent-mode").value),
     );
   }
 
   syncVentBounds() {
-    const peepEl = $("c-peep");
-    const pmaxEl = $("c-pmax");
+    const peepEl = this.el("c-peep");
+    const pmaxEl = this.el("c-pmax");
     if (!peepEl || !pmaxEl) return;
     const peep = Number(peepEl.value);
     const minPmax = Number.isFinite(peep) ? Math.max(1, Math.floor(peep) + 1) : 1;
@@ -736,45 +733,46 @@ export class Controls {
       && this.displayedVentEnded === ended
     ) return;
     const used = ventFields[mode];
-    for (const el of document.querySelectorAll("#c-vent-settings [data-vent]")) {
-      const unused = !used.includes(el.dataset.vent);
-      el.hidden = unused;
+    for (const [el, ventKey, inputs] of this.ventSettingEls) {
+      const unused = !used.includes(ventKey);
+      setHidden(el, unused);
       if (!pending) {
-        for (const input of el.querySelectorAll?.("input, select") ?? []) {
-          input.disabled = ended || unused;
-        }
+        const dis = ended || unused;
+        for (const input of inputs) setDisabled(input, dis);
       }
     }
     this.displayedVentPending = pending;
     this.displayedVentEnded = ended;
     if (this.displayedVentMode === mode) return;
     this.displayedVentMode = mode;
-    $("c-rr-label").textContent = mode === "PSV" ? "Backup RR" : "RR";
-    $("c-pinsp-label").textContent = mode === "PSV" ? "Backup Pinsp" : "Pinsp";
+    setText(this.el("c-rr-label"), mode === "PSV" ? "Backup RR" : "RR");
+    setText(this.el("c-pinsp-label"), mode === "PSV" ? "Backup Pinsp" : "Pinsp");
   }
 
   bindGasSupply() {
-    const module = $("gas-supply-module");
+    const module = this.el("gas-supply-module");
     if (!module) return;
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
-    const drive = $("c-vent-drive");
+    const drive = this.el("c-vent-drive");
     if (drive) drive.onchange = () => this.send("vent_drive", { mode: drive.value });
-    for (const gas of ["o2", "air", "n2o"]) {
-      const valve = $(`c-${gas}-cyl-valve`);
+    this.gasCylEntries = [];
+    for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
+      const valve = this.el(`c-${gas}-cyl-valve`);
       if (valve) {
+        this.gasCylEntries.push([gas, label, valve]);
         valve.onclick = () => this.send("gas_cylinder", {
           gas,
           valve_open: !this.state?.gas_supply?.[`${gas}_cylinder_open`],
         });
       }
-      const swap = $(`c-${gas}-cyl-replace`);
+      const swap = this.el(`c-${gas}-cyl-replace`);
       if (swap) swap.onclick = () => this.performAction(swap, "gas_cylinder", { gas, replace: true });
     }
   }
 
   syncGasSupply(gs) {
-    const module = $("gas-supply-module");
+    const module = this.el("gas-supply-module");
     if (!module || !gs) return;
     const o2Avail = gs.o2_available ?? (gs.o2_pipeline || gs.o2_source === "cylinder");
     const airAvail = gs.air_available ?? (gs.air_pipeline || gs.air_source === "cylinder");
@@ -785,7 +783,7 @@ export class Controls {
     const o2PipeOk = gs.o2_pipeline && (gs.o2_pipeline_psig ?? 50) >= 35;
     const airPipeOk = gs.air_pipeline && (gs.air_pipeline_psig ?? 50) >= 35;
     const n2oPipeOk = gs.n2o_pipeline && (gs.n2o_pipeline_psig ?? 50) >= 35;
-    const summary = $("gas-supply-summary");
+    const summary = this.el("gas-supply-summary");
     if (summary) {
       const tags = [];
       if (!o2PipeOk) {
@@ -798,10 +796,10 @@ export class Controls {
         tags.push(gs.n2o_source === "cylinder" && n2oAvail ? "N₂O cyl" : n2oFlowing ? "N₂O low" : "N₂O lost");
       }
       if (!gs.vent_drive_available) tags.push("Drive lost");
-      summary.hidden = tags.length === 0;
+      setHidden(summary, tags.length === 0);
       setText(summary, tags.join(" · "));
     }
-    const readout = $("c-gas-supply-readout");
+    const readout = this.el("c-gas-supply-readout");
     if (readout) {
       const parts = [
         `O₂ Pipe ${Math.round(gs.o2_pipeline_psig ?? 0)} psig`,
@@ -814,23 +812,21 @@ export class Controls {
       if ((gs.vent_drive_l_min ?? 0) > 0) parts.push(`Drive ${gs.vent_drive_l_min.toFixed(1)} L/min`);
       setText(readout, parts.join(" · "));
       const anyFault = !o2PipeOk || !o2Avail || !airPipeOk || !airAvail || !n2oPipeOk || !n2oAvail || !gs.vent_drive_available;
-      readout.className = "ecmo-readout" + (anyFault ? " bad" : "");
+      setClass(readout, "ecmo-readout" + (anyFault ? " bad" : ""));
     }
-    const drive = $("c-vent-drive");
+    const drive = this.el("c-vent-drive");
     if (drive && gs.vent_drive_mode) setValue(drive, gs.vent_drive_mode);
-    for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
-      const valve = $(`c-${gas}-cyl-valve`);
-      if (valve) {
-        const open = Boolean(gs[`${gas}_cylinder_open`]);
-        setPressed(valve, open, open ? `Close ${label} cylinder` : `Open ${label} cylinder`);
-      }
+    for (const [gas, label, valve] of this.gasCylEntries ?? []) {
+      const open = Boolean(gs[`${gas}_cylinder_open`]);
+      setPressed(valve, open, open ? `Close ${label} cylinder` : `Open ${label} cylinder`);
     }
   }
 
   // --- Medications --------------------------------------------------
 
   buildDrugs(drugs) {
-    const container = $("drug-cards");
+    this._dom.delete("c-dantrolene-total");
+    const container = this.el("drug-cards");
     const lipid = $("lipid-controls");
     lipid.open = false;
     const magnesium = $("magnesium-controls");
@@ -915,6 +911,7 @@ export class Controls {
         total.id = "c-dantrolene-total";
         total.className = "drug-strength drug-total";
         card.querySelector("summary").append(total);
+        this._dom.set("c-dantrolene-total", total);
       }
 
       const key = spec.key;
@@ -1092,6 +1089,7 @@ export class Controls {
       this.filterMedications();
       $("drug-search").focus();
     };
+    this.drugEntries = Object.entries(this.drugs);
     this.filterMedications();
   }
 
@@ -1173,7 +1171,9 @@ export class Controls {
       const [action, payload] = this.state?.drugs?.[key]?.is_tci
         ? ["drug_target", { key, target: null }]
         : ["drug_rate", { key, rate: 0 }];
-      if (await this.performAction(stop, action, payload) !== undefined) w.editor.cancel();
+      if (await this.performAction(stop, action, payload) !== undefined && !this.destroyed) {
+        w.editor.cancel();
+      }
     };
     w.runningRow = row;
     w.runningValue = row.querySelector("output");
@@ -1182,8 +1182,8 @@ export class Controls {
 
   syncDrugInputs(w) {
     const tciMode = w.mode?.value === "tci";
-    w.rate.disabled = Boolean(this.ended) || w.editor.pending || tciMode;
-    if (w.target) w.target.disabled = Boolean(this.ended) || w.editor.pending || !tciMode;
+    setDisabled(w.rate, Boolean(this.ended) || w.editor.pending || tciMode);
+    if (w.target) setDisabled(w.target, Boolean(this.ended) || w.editor.pending || !tciMode);
   }
 
   closeInfusionEditor(w) {
@@ -1343,22 +1343,24 @@ export class Controls {
   }
 
   bindPacemaker() {
-    const module = $("pacemaker-module");
+    const module = this.el("pacemaker-module");
     if (!module) return;
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
-    const mode = $("c-pace-mode");
-    const route = $("c-pace-route");
+    this._paceModeIsEpicardial = null;
+    this._paceAllowEpicardial = null;
+    const mode = this.el("c-pace-mode");
+    const route = this.el("c-pace-route");
     if (mode) mode.onchange = () => this.send("pacing", { mode: mode.value });
     if (route) route.onchange = () => this.send("pacing", { route: route.value });
-    const box = $("c-pace-settings");
-    const paceFields = ["c-pace-rate", "c-pace-output"].map($).filter(Boolean);
+    const box = this.el("c-pace-settings");
+    const paceFields = ["c-pace-rate", "c-pace-output"].map((id) => this.el(id)).filter(Boolean);
     if (box && paceFields.length === 2) {
       this.editSettings(
         paceFields,
         () => this.send("pacing", {
-          rate_bpm: readNumber($("c-pace-rate")),
-          output_ma: readNumber($("c-pace-output")),
+          rate_bpm: readNumber(this.el("c-pace-rate")),
+          output_ma: readNumber(this.el("c-pace-output")),
         }),
         box,
       );
@@ -1366,48 +1368,52 @@ export class Controls {
   }
 
   syncPacemaker(pm) {
-    const module = $("pacemaker-module");
+    const module = this.el("pacemaker-module");
     if (!module || !pm) return;
     const active = pm.mode !== "off";
-    const summary = $("pacemaker-summary");
+    const summary = this.el("pacemaker-summary");
     if (summary) {
-      summary.hidden = !active;
+      setHidden(summary, !active);
       if (active) {
         const cap = pm.capture ? "Capture" : pm.inhibited ? "Inhibited" : "No capture";
         setText(summary, `${pm.mode.toUpperCase()} ${Math.round(pm.rate)}/min · ${cap}`);
       }
     }
-    const modeSelect = $("c-pace-mode");
+    const modeSelect = this.el("c-pace-mode");
     const isEpicardial = pm.route === "epicardial";
     if (modeSelect) {
-      if (modeSelect.options) {
+      if (modeSelect.options && isEpicardial !== this._paceModeIsEpicardial) {
+        this._paceModeIsEpicardial = isEpicardial;
         for (const opt of Array.from(modeSelect.options)) {
           if (opt.value === "aai" || opt.value === "ddd" || opt.value === "doo") {
-            opt.disabled = !isEpicardial;
+            setDisabled(opt, !isEpicardial);
           }
         }
       }
       setValue(modeSelect, pm.mode);
     }
-    const paceRoute = $("c-pace-route");
+    const paceRoute = this.el("c-pace-route");
     if (paceRoute) {
-      if (paceRoute.options) {
-        const allowEpicardial = this.moduleEnabled("extracorporeal") || isEpicardial;
+      const allowEpicardial = this.moduleEnabled("extracorporeal") || isEpicardial;
+      if (paceRoute.options && allowEpicardial !== this._paceAllowEpicardial) {
+        this._paceAllowEpicardial = allowEpicardial;
         for (const opt of Array.from(paceRoute.options)) {
-          if (opt.value === "epicardial") opt.disabled = !allowEpicardial;
+          if (opt.value === "epicardial") setDisabled(opt, !allowEpicardial);
         }
       }
       setValue(paceRoute, pm.route);
     }
-    if ($("c-pace-rate")) setValue($("c-pace-rate"), Math.round(pm.rate));
-    const outInput = $("c-pace-output");
+    const rateEl = this.el("c-pace-rate");
+    if (rateEl) setValue(rateEl, Math.round(pm.rate));
+    const outInput = this.el("c-pace-output");
     if (outInput) {
-      outInput.max = isEpicardial ? "25" : "200";
+      const nextMax = isEpicardial ? "25" : "200";
+      if (outInput.max !== nextMax) outInput.max = nextMax;
       setValue(outInput, round(pm.output_ma, 1));
     }
-    const readout = $("c-pace-readout");
+    const readout = this.el("c-pace-readout");
     if (readout) {
-      readout.hidden = !active;
+      setHidden(readout, !active);
       if (active) {
         const stateText = pm.capture
           ? "Electrical & mechanical capture"
@@ -1427,16 +1433,15 @@ export class Controls {
     const chargeTime = Math.max(0.5, defibrillator.charge_time_s ?? 5);
     const lastShock = defibrillator.last_shock;
     const shockDelivered = Boolean(lastShock && lastShock.time !== this.lastShockTime);
-    const defibModule = $("defib-module");
-    if (defibModule?.dataset) defibModule.dataset.status = status;
-    const energyLabel = $("c-defib-energy-label");
+    setData(this.el("defib-module"), "status", status);
+    const energyLabel = this.el("c-defib-energy-label");
     if (energyLabel) setText(energyLabel, `${energy} J biphasic`);
-    const energySelect = $("c-defib-energy");
+    const energySelect = this.el("c-defib-energy");
     if (energySelect) {
       setValue(energySelect, String(energy));
-      energySelect.disabled = Boolean(this.ended) || status !== "idle";
+      setDisabled(energySelect, Boolean(this.ended) || status !== "idle");
     }
-    const syncButtons = (this.syncButtons ??= [...$("c-sync").querySelectorAll("button")]);
+    const syncButtons = (this.syncButtons ??= [...this.el("c-sync").querySelectorAll("button")]);
     if (defibrillator.synchronized || status === "waiting_for_r") {
       this.synchronized = true;
       for (const button of syncButtons) setPressed(button, button.dataset.value === "true");
@@ -1447,27 +1452,26 @@ export class Controls {
       for (const button of syncButtons) setPressed(button, button.dataset.value === "false");
     }
     this.lastDefibStatus = status;
-    const syncBadge = $("defib-sync-badge");
-    if (syncBadge) syncBadge.hidden = !this.synchronized;
-    const chargeTrack = $("defib-charge-track");
-    if (chargeTrack) chargeTrack.hidden = status === "idle";
-    const chargeBar = $("defib-charge-bar");
+    setHidden(this.el("defib-sync-badge"), !this.synchronized);
+    setHidden(this.el("defib-charge-track"), status === "idle");
+    const chargeBar = this.el("defib-charge-bar");
     if (chargeBar?.style) {
       const fill = status === "idle" ? 0
         : status === "charging" ? Math.min(100, Math.max(8, (1 - defibrillator.charge_remaining / chargeTime) * 100))
         : 100;
-      chargeBar.style.setProperty("--fill", `${fill.toFixed(0)}%`);
+      setFill(chargeBar, fill.toFixed(0));
     }
-    setText($("c-defibrillator-status"), status === "charging"
+    setText(this.el("c-defibrillator-status"), status === "charging"
       ? `Charging, ${Math.ceil(Math.max(0, defibrillator.charge_remaining - 1e-6))} s remaining`
       : { idle: "Not charged", ready: `Ready, ${energy} J`, waiting_for_r: "Waiting for an R wave" }[status]);
-    setText($("c-charge"), status === "idle" ? "Charge" : "Disarm");
-    const shockBtn = $("c-shock");
+    setText(this.el("c-charge"), status === "idle" ? "Charge" : "Disarm");
+    const shockBtn = this.el("c-shock");
     if (shockBtn.dataset?.actionBusy !== "true") {
-      shockBtn.disabled = Boolean(this.ended) || status !== "ready";
+      setDisabled(shockBtn, Boolean(this.ended) || status !== "ready");
     }
+    const syncDisabled = Boolean(this.ended) || status === "waiting_for_r";
     for (const button of syncButtons) {
-      button.disabled = Boolean(this.ended) || status === "waiting_for_r";
+      setDisabled(button, syncDisabled);
     }
     if (shockDelivered) {
       this.lastShockTime = lastShock.time;
@@ -1629,40 +1633,42 @@ export class Controls {
   }
 
   syncAirwayTools(ac, airwayMode) {
-    const module = $("airway-tools-module");
+    const module = this.el("airway-tools-module");
     if (!module || !ac) return;
     if (ac.attempts > (this.lastAirwayAttempts ?? 0) && airwayMode !== "ETT" && airwayMode !== "FONA") {
       module.open = true;
     }
     this.lastAirwayAttempts = ac.attempts ?? 0;
-    const tech = $("c-airway-technique");
+    const tech = this.el("c-airway-technique");
     if (tech && ac.technique) setValue(tech, ac.technique);
-    const opa = $("c-opa");
+    const opa = this.el("c-opa");
     if (opa) {
       setPressed(opa, Boolean(ac.oral_airway));
-      opa.disabled = Boolean(this.ended || airwayMode === "ETT" || airwayMode === "SGA" || airwayMode === "FONA");
+      setDisabled(opa, Boolean(this.ended || airwayMode === "ETT" || airwayMode === "SGA" || airwayMode === "FONA"));
     }
-    const twoHand = $("c-two-hand");
+    const twoHand = this.el("c-two-hand");
     if (twoHand) {
       setPressed(twoHand, Boolean(ac.two_hand_mask));
-      twoHand.disabled = Boolean(this.ended || airwayMode !== "Mask");
+      setDisabled(twoHand, Boolean(this.ended || airwayMode !== "Mask"));
     }
-    if ($("c-airway-help")) {
-      setPressed($("c-airway-help"), Boolean(ac.help_called), ac.help_called ? "Airway help called" : "Call for airway help");
+    const helpBtn = this.el("c-airway-help");
+    if (helpBtn) {
+      setPressed(helpBtn, Boolean(ac.help_called), ac.help_called ? "Airway help called" : "Call for airway help");
     }
-    if ($("c-fona")) {
+    const fonaBtn = this.el("c-fona");
+    if (fonaBtn) {
       const fonaActive = airwayMode === "FONA";
-      setPressed($("c-fona"), fonaActive, fonaActive ? "eFONA airway active" : "Cricothyrotomy (eFONA)");
+      setPressed(fonaBtn, fonaActive, fonaActive ? "eFONA airway active" : "Cricothyrotomy (eFONA)");
     }
-    const view = $("c-airway-view");
+    const view = this.el("c-airway-view");
     if (view) {
       const parts = [];
       if (ac.attempts > 0) parts.push(`Attempts: ${ac.attempts}`);
       if (ac.last_view) parts.push(`Last view: ${ac.last_view}`);
-      view.hidden = parts.length === 0;
+      setHidden(view, parts.length === 0);
       setText(view, parts.join(" · "));
     }
-    const summary = $("airway-tools-summary");
+    const summary = this.el("airway-tools-summary");
     if (summary) {
       const tags = [];
       if (airwayMode === "FONA") tags.push("eFONA");
@@ -1670,7 +1676,7 @@ export class Controls {
       if (ac.oral_airway) tags.push("OPA");
       if (ac.two_hand_mask) tags.push("2-hand");
       if (ac.help_called) tags.push("Help");
-      summary.hidden = tags.length === 0;
+      setHidden(summary, tags.length === 0);
       setText(summary, tags.join(" · "));
     }
   }
@@ -1817,9 +1823,9 @@ export class Controls {
   }
 
   syncNeuraxial(nx) {
-    const module = $("neuraxial-module");
+    const module = this.el("neuraxial-module");
     if (!module || !nx) return;
-    const summary = $("neuraxial-summary");
+    const summary = this.el("neuraxial-summary");
     if (summary) {
       const parts = [];
       if (nx.active) parts.push(`Sensory ${nx.sensory_label}`);
@@ -1829,7 +1835,7 @@ export class Controls {
           : "";
         parts.push(`${nx.epidural_rate} mL/hr${drugStr}`);
       } else if (!nx.active && nx.epidural_catheter) parts.push("Catheter in place");
-      summary.hidden = parts.length === 0;
+      setHidden(summary, parts.length === 0);
       setText(summary, parts.join(" · "));
     }
     const hasNeuraxial = Boolean(nx.active || nx.epidural_rate > 0 || nx.epidural_catheter);
@@ -1837,14 +1843,14 @@ export class Controls {
       this.epiduralRateDraft = false;
     }
     this.hadNeuraxial = hasNeuraxial;
-    const epiRate = $("c-epidural-rate");
+    const epiRate = this.el("c-epidural-rate");
     if (epiRate && !this.epiduralRateDraft) {
       setValue(epiRate, round(nx.epidural_rate ?? 0, 1));
       const epiKey = nx.epidural_rate > 0 ? `${nx.epidural_drug ?? ""}:${nx.epidural_conc ?? ""}` : "";
       if (epiKey !== this.lastSyncedEpidural) {
         this.lastSyncedEpidural = epiKey;
-        const epiDrug = $("c-epidural-drug");
-        const rateLabel = $("c-epidural-rate-label");
+        const epiDrug = this.el("c-epidural-drug");
+        const rateLabel = this.el("c-epidural-rate-label");
         if (epiKey && nx.epidural_drug) {
           if (epiDrug && document.activeElement !== epiDrug && epiDrug.value !== nx.epidural_drug) {
             epiDrug.value = nx.epidural_drug;
@@ -1860,23 +1866,23 @@ export class Controls {
         }
       }
     }
-    if ($("c-epidural-stop")) $("c-epidural-stop").hidden = !(nx.epidural_rate > 0);
+    setHidden(this.el("c-epidural-stop"), !(nx.epidural_rate > 0));
     if (nx.last_check && nx.last_check.time !== this.lastNeuraxialCheckTime) {
       this.lastNeuraxialCheckTime = nx.last_check.time;
-      const readout = $("c-neuraxial-readout");
+      const readout = this.el("c-neuraxial-readout");
       if (readout) {
         clearTimeout(this.feedbackTimers?.get("neuraxial"));
         this.feedbackTimers?.delete("neuraxial");
         setText(readout, `${minutesSeconds(nx.last_check.time)} ${nx.last_check.note}`);
-        readout.hidden = false;
+        setHidden(readout, false);
       }
     } else if (!nx.last_check && this.lastNeuraxialCheckTime !== null) {
       this.lastNeuraxialCheckTime = null;
-      const readout = $("c-neuraxial-readout");
+      const readout = this.el("c-neuraxial-readout");
       if (readout) {
         clearTimeout(this.feedbackTimers?.get("neuraxial"));
         this.feedbackTimers?.delete("neuraxial");
-        readout.hidden = true;
+        setHidden(readout, true);
         setText(readout, "");
       }
     }
@@ -1921,36 +1927,33 @@ export class Controls {
   }
 
   syncCrisisProcedures(c) {
-    const summary = $("crisis-proc-summary");
+    const summary = this.el("crisis-proc-summary");
     if (!summary) return;
     const tags = [];
     if (c.pneumothorax?.decompressed) tags.push("Chest vented");
     if (c.embolism?.thrombolysis) tags.push("Lysis running");
-    summary.hidden = tags.length === 0;
+    setHidden(summary, tags.length === 0);
     setText(summary, tags.join(" · "));
   }
 
   syncExtracorporeal(ec) {
-    const module = $("ecmo-module");
+    const module = this.el("ecmo-module");
     if (!module || !ec) return;
     const active = Boolean(ec.active);
     const modeLabels = { vv_ecmo: "VV ECMO", va_ecmo: "VA ECMO", cpb: "CPB" };
-    const summary = $("ecmo-summary");
+    const summary = this.el("ecmo-summary");
     if (summary) {
-      summary.hidden = !active;
+      setHidden(summary, !active);
       if (active) setText(summary, `${modeLabels[ec.mode] ?? ec.mode} · ${ec.flow.toFixed(1)} L/min`);
     }
     if (active && !this.ecmoWasActive) module.open = true;
     this.ecmoWasActive = active;
-    const startPanel = $("ecmo-start-panel");
-    const activePanel = $("ecmo-active-panel");
-    if (startPanel) startPanel.hidden = active;
-    if (activePanel) activePanel.hidden = !active;
-    const abgSiteRow = $("c-abg-site-row");
-    if (abgSiteRow) abgSiteRow.hidden = !active;
+    setHidden(this.el("ecmo-start-panel"), active);
+    setHidden(this.el("ecmo-active-panel"), !active);
+    setHidden(this.el("c-abg-site-row"), !active);
     if (!active) {
-      const abgSite = $("c-abg-site");
-      if (abgSite) abgSite.value = "arterial";
+      const abgSite = this.el("c-abg-site");
+      if (abgSite && abgSite.value !== "arterial") abgSite.value = "arterial";
       this.ecmoEditor?.cancel();
       return;
     }
@@ -1958,58 +1961,70 @@ export class Controls {
     const isVA = ec.mode === "va_ecmo";
     const isCPB = ec.mode === "cpb";
     const setRow = (rowId, inputId, visible) => {
-      const row = $(rowId);
-      if (row) row.hidden = !visible;
-      const input = $(inputId);
-      if (input && !this.ecmoEditor?.pending) input.disabled = Boolean(this.ended) || !visible;
+      setHidden(this.el(rowId), !visible);
+      const input = this.el(inputId);
+      if (input && !this.ecmoEditor?.pending) setDisabled(input, Boolean(this.ended) || !visible);
     };
     setRow("ecmo-lv-vent-row", "c-ecmo-lv-vent", isVA || isCPB);
     setRow("ecmo-sevo-row", "c-ecmo-sevo", active);
     setRow("ecmo-venous-row", "c-ecmo-venous-clamp", isCPB);
     setRow("ecmo-fco2-row", "c-ecmo-fco2", isCPB);
     setRow("ecmo-bg-row", "c-ecmo-bg-strategy", isCPB);
-    if ($("ecmo-cpb-controls")) $("ecmo-cpb-controls").hidden = !isCPB;
-    if ($("c-cpb-alarm-mode")) {
-      $("c-cpb-alarm-mode").hidden = !(isCPB || isVA);
+    setHidden(this.el("ecmo-cpb-controls"), !isCPB);
+    const alarmModeBtn = this.el("c-cpb-alarm-mode");
+    if (alarmModeBtn) {
+      setHidden(alarmModeBtn, !(isCPB || isVA));
       if (isCPB || isVA) {
-        setPressed($("c-cpb-alarm-mode"), ec.bypass_alarm_mode,
+        setPressed(alarmModeBtn, ec.bypass_alarm_mode,
           ec.bypass_alarm_mode ? "Bypass alarm mode: On" : "Bypass alarm mode: Off");
       }
     }
-    setValue($("c-ecmo-flow"), round(ec.target_flow, 2));
-    setValue($("c-ecmo-sweep"), round(ec.sweep, 2));
-    setValue($("c-ecmo-fio2"), round(ec.fio2, 0));
-    setValue($("c-ecmo-water"), round(ec.water_target_c, 1));
-    if ($("c-ecmo-art-fr") && ec.arterial_fr !== undefined) setValue($("c-ecmo-art-fr"), Math.round(ec.arterial_fr));
-    if ($("c-ecmo-ven-fr") && ec.venous_fr !== undefined) setValue($("c-ecmo-ven-fr"), Math.round(ec.venous_fr));
-    if ($("c-ecmo-lv-vent") && ec.lv_vent !== undefined) setValue($("c-ecmo-lv-vent"), round(ec.lv_vent, 2));
-    if ($("c-ecmo-sevo") && ec.sevo !== undefined) setValue($("c-ecmo-sevo"), round(ec.sevo, 1));
-    if ($("c-ecmo-venous-clamp") && ec.venous_clamp !== undefined) setValue($("c-ecmo-venous-clamp"), round(ec.venous_clamp, 0));
-    if ($("c-ecmo-fco2") && ec.fco2 !== undefined) setValue($("c-ecmo-fco2"), round(ec.fco2, 1));
-    if ($("c-ecmo-bg-strategy") && ec.blood_gas_strategy !== undefined) setValue($("c-ecmo-bg-strategy"), ec.blood_gas_strategy);
-    if ($("c-ecmo-hc")) {
-      setPressed($("c-ecmo-hc"), ec.heater_cooler_on,
+    setValue(this.el("c-ecmo-flow"), round(ec.target_flow, 2));
+    setValue(this.el("c-ecmo-sweep"), round(ec.sweep, 2));
+    setValue(this.el("c-ecmo-fio2"), round(ec.fio2, 0));
+    setValue(this.el("c-ecmo-water"), round(ec.water_target_c, 1));
+    const artFr = this.el("c-ecmo-art-fr");
+    if (artFr && ec.arterial_fr !== undefined) setValue(artFr, Math.round(ec.arterial_fr));
+    const venFr = this.el("c-ecmo-ven-fr");
+    if (venFr && ec.venous_fr !== undefined) setValue(venFr, Math.round(ec.venous_fr));
+    const lvVent = this.el("c-ecmo-lv-vent");
+    if (lvVent && ec.lv_vent !== undefined) setValue(lvVent, round(ec.lv_vent, 2));
+    const ecSevo = this.el("c-ecmo-sevo");
+    if (ecSevo && ec.sevo !== undefined) setValue(ecSevo, round(ec.sevo, 1));
+    const venClamp = this.el("c-ecmo-venous-clamp");
+    if (venClamp && ec.venous_clamp !== undefined) setValue(venClamp, round(ec.venous_clamp, 0));
+    const ecFco2 = this.el("c-ecmo-fco2");
+    if (ecFco2 && ec.fco2 !== undefined) setValue(ecFco2, round(ec.fco2, 1));
+    const bgStrat = this.el("c-ecmo-bg-strategy");
+    if (bgStrat && ec.blood_gas_strategy !== undefined) setValue(bgStrat, ec.blood_gas_strategy);
+    const hcBtn = this.el("c-ecmo-hc");
+    if (hcBtn) {
+      setPressed(hcBtn, ec.heater_cooler_on,
         ec.heater_cooler_on ? `Heater-cooler: On (${ec.water_target_c.toFixed(1)} °C)` : "Heater-cooler: Off");
     }
     if (isCPB) {
-      if ($("c-cpb-cross-clamp")) {
-        setPressed($("c-cpb-cross-clamp"), ec.cross_clamp,
+      const ccBtn = this.el("c-cpb-cross-clamp");
+      if (ccBtn) {
+        setPressed(ccBtn, ec.cross_clamp,
           ec.cross_clamp ? "Release aortic cross-clamp" : "Apply aortic cross-clamp");
       }
-      if ($("c-cpb-cardioplegia")) {
-        setPressed($("c-cpb-cardioplegia"), ec.cardioplegia,
+      const cpgBtn = this.el("c-cpb-cardioplegia");
+      if (cpgBtn) {
+        setPressed(cpgBtn, ec.cardioplegia,
           ec.cardioplegia ? "Stop cardioplegia" : "Start cardioplegia");
       }
-      if ($("c-cpg-stop")) $("c-cpg-stop").hidden = !ec.cardioplegia_active;
+      setHidden(this.el("c-cpg-stop"), !ec.cardioplegia_active);
       if (ec.cardioplegia_active || !this.cpgSynced) {
-        if ($("c-cpg-protocol") && ec.cardioplegia_protocol) setValue($("c-cpg-protocol"), ec.cardioplegia_protocol);
-        if ($("c-cpg-route") && ec.cardioplegia_route) setValue($("c-cpg-route"), ec.cardioplegia_route);
+        const cpgProto = this.el("c-cpg-protocol");
+        const cpgRoute = this.el("c-cpg-route");
+        if (cpgProto && ec.cardioplegia_protocol) setValue(cpgProto, ec.cardioplegia_protocol);
+        if (cpgRoute && ec.cardioplegia_route) setValue(cpgRoute, ec.cardioplegia_route);
         this.cpgSynced = true;
       }
-      const cpgReadout = $("c-cpg-readout");
+      const cpgReadout = this.el("c-cpg-readout");
       if (cpgReadout) {
         const showCpg = Boolean(ec.cross_clamp || ec.cardioplegia || ec.cardioplegia_active || (ec.cardioplegia_protection ?? 0) > 0);
-        cpgReadout.hidden = !showCpg;
+        setHidden(cpgReadout, !showCpg);
         if (showCpg) {
           const cpgParts = [
             `Protection ${Math.round(ec.cardioplegia_protection ?? 0)}%`,
@@ -2022,7 +2037,7 @@ export class Controls {
         }
       }
     }
-    const readout = $("ecmo-readout");
+    const readout = this.el("ecmo-readout");
     if (readout) {
       const parts = [
         `${modeLabels[ec.mode] ?? ec.mode} ${ec.flow.toFixed(2)} L/min`,
@@ -2035,14 +2050,15 @@ export class Controls {
       if ((isVV || isVA) && ec.pre_so2 !== undefined) parts.push(`Pre-O₂ SvO₂ ${Math.round(ec.pre_so2)}%`);
       if (isCPB) parts.push(`Reservoir ${Math.round(ec.reservoir_ml)} mL${ec.reservoir_low ? " (LOW)" : ""}`);
       setText(readout, parts.join(" · "));
-      readout.className = "ecmo-readout" + ((ec.reservoir_low || ec.arterial_line_high || ec.cs_high) ? " bad" : "");
+      setClass(readout, "ecmo-readout" + ((ec.reservoir_low || ec.arterial_line_high || ec.cs_high) ? " bad" : ""));
     }
   }
 
   // --- Labs ---------------------------------------------------------
 
   bindLabs() {
-    const abgSite = $("c-abg-site");
+    this.rotemTraceViews = null;
+    const abgSite = this.el("c-abg-site");
     if (abgSite) abgSite.value = "arterial";
     const abgSiteRow = $("c-abg-site-row");
     if (abgSiteRow) abgSiteRow.hidden = true;
@@ -2108,17 +2124,17 @@ export class Controls {
     const mask = (hasAbg ? 1 : 0) | (hasAct ? 2 : 0) | (hasCoag ? 4 : 0) | (hasRotem ? 8 : 0) | (hasGluc ? 16 : 0);
     if (mask === this.lastLabsMask) return;
     this.lastLabsMask = mask;
-    if ($("abg-card")) $("abg-card").hidden = !hasAbg;
-    if ($("act-card")) $("act-card").hidden = !hasAct;
-    if ($("coag-card")) $("coag-card").hidden = !hasCoag;
-    if ($("rotem-card")) $("rotem-card").hidden = !hasRotem;
-    if ($("glucose-card")) $("glucose-card").hidden = !hasGluc;
-    if ($("labs-empty")) $("labs-empty").hidden = mask !== 0;
+    setHidden(this.el("abg-card"), !hasAbg);
+    setHidden(this.el("act-card"), !hasAct);
+    setHidden(this.el("coag-card"), !hasCoag);
+    setHidden(this.el("rotem-card"), !hasRotem);
+    setHidden(this.el("glucose-card"), !hasGluc);
+    setHidden(this.el("labs-empty"), mask !== 0);
   }
 
   syncPendingLabStatus(status, items, readyCount, runningLabel = "running") {
     const pending = items.length - readyCount;
-    status.hidden = pending === 0;
+    setHidden(status, pending === 0);
     if (pending > 0) {
       const next = minutesSeconds(Math.ceil(items[readyCount].ready_at - this.time));
       setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples ${runningLabel}; next result in ${next}`);
@@ -2142,17 +2158,22 @@ export class Controls {
   showCoagPanels(syncVisibility = true) {
     if (!this.coagPanels) return;
     if (syncVisibility) this.syncLabsVisibility();
-    const status = $("coag-pending");
-    const container = $("coag-results");
+    if (this.coagPanels.length === 0 && this.shownCoagPanels === 0) return;
+    const status = this.el("coag-pending");
+    const container = this.el("coag-results");
     if (!status || !container) return;
-    const ready = this.coagPanels.filter((result) => result.ready_at <= this.time);
-    this.syncPendingLabStatus(status, this.coagPanels, ready.length);
-    if (ready.length === this.shownCoagPanels) return;
-    this.shownCoagPanels = ready.length;
-    container.hidden = ready.length === 0;
+    let readyCount = 0;
+    for (let i = 0; i < this.coagPanels.length; i++) {
+      if (this.coagPanels[i].ready_at <= this.time) readyCount += 1;
+    }
+    this.syncPendingLabStatus(status, this.coagPanels, readyCount);
+    if (readyCount === this.shownCoagPanels) return;
+    this.shownCoagPanels = readyCount;
+    setHidden(container, readyCount === 0);
     const table = container.querySelector?.("table");
     if (!table) return;
-    const newest = [...ready].reverse();
+    const ready = this.coagPanels.filter((result) => result.ready_at <= this.time);
+    const newest = ready.reverse();
     table.tBodies[0].replaceChildren(...newest.map((result) => {
       const row = document.createElement("tr");
       const timeCell = document.createElement("th");
@@ -2177,14 +2198,15 @@ export class Controls {
   showRotems(syncVisibility = true) {
     if (!this.rotems) return;
     if (syncVisibility) this.syncLabsVisibility();
-    const status = $("rotem-pending");
-    const container = $("rotem-results");
-    if (!status || !container) return;
     const count = this.rotems.length;
+    if (count === 0 && this.rotemRenderKey === "empty") return;
+    const status = this.el("rotem-pending");
+    const container = this.el("rotem-results");
+    if (!status || !container) return;
     if (count === 0) {
-      status.hidden = true;
-      container.hidden = true;
-      this.rotemRenderKey = null;
+      setHidden(status, true);
+      setHidden(container, true);
+      this.rotemRenderKey = "empty";
       return;
     }
     const startOf = (r) => r.started_at ?? r.ready_at ?? ((r.drawn_at ?? 0) + 60);
@@ -2198,15 +2220,15 @@ export class Controls {
     if (preparing > 0) {
       const nextPrep = minutesSeconds(Math.ceil(startOf(this.rotems[started.length]) - this.time));
       setText(status, preparing === 1 ? `Preparing sample (${nextPrep})` : `${preparing} samples preparing (${nextPrep})`);
-      status.hidden = false;
+      setHidden(status, false);
     } else if (isRunning) {
       setText(status, `Streaming live · ${minutesSeconds(Math.floor(elapsedRunS))} / 45:00`);
-      status.hidden = false;
+      setHidden(status, false);
     } else {
-      status.hidden = true;
+      setHidden(status, true);
     }
 
-    container.hidden = latest === null;
+    setHidden(container, latest === null);
     if (latest === null) {
       this.rotemRenderKey = `prep:${count}`;
       return;
@@ -2222,7 +2244,7 @@ export class Controls {
     const fibProg = rotemChannelProgress(latest.fibtem, elapsedRunS);
     const apProg = rotemChannelProgress(latest.aptem, elapsedRunS);
 
-    const summary = $("rotem-summary");
+    const summary = this.el("rotem-summary");
     const exLysis = exProg.ml != null && Math.round(exProg.ml) > 15;
     if (summary) {
       const hasRatio = hepProg.ct != null && !hepProg.flatline && inProg.ct != null && inProg.ct > 0;
@@ -2244,92 +2266,113 @@ export class Controls {
       setText(summary, `Drawn ${minutesSeconds(latest.drawn_at)} · ${phase} · HEPTEM/INTEM CT ${ratioText}${hepFlag}${lysisFlag}`);
     }
 
-    const traces = $("rotem-traces");
+    const traces = this.el("rotem-traces");
     if (traces && typeof document.createElementNS === "function") {
       const svgNS = "http://www.w3.org/2000/svg";
-      const renderTrace = (label, ch, accent) => {
-        const card = document.createElement("div");
-        card.className = "rotem-trace";
-        const head = document.createElement("span");
-        head.className = "rotem-trace-label";
-        head.textContent = label;
-        const svg = document.createElementNS(svgNS, "svg");
-        svg.setAttribute("viewBox", "0 0 120 44");
-        svg.setAttribute("aria-hidden", "true");
-        const midY = 22;
-        const axis = document.createElementNS(svgNS, "line");
-        axis.setAttribute("x1", "0");
-        axis.setAttribute("y1", String(midY));
-        axis.setAttribute("x2", "120");
-        axis.setAttribute("y2", String(midY));
-        axis.setAttribute("class", "rotem-axis");
-        svg.append(axis);
-
-        const maxX = Math.min(120, (elapsedRunS / ROTEM_RUN_DURATION_S) * 120);
+      const midY = 22;
+      const traceSpecs = [
+        ["EXTEM", latest.extem, "var(--spo2)"],
+        ["INTEM", latest.intem, "var(--co2)"],
+        ["HEPTEM", latest.heptem, "var(--ecg)"],
+        ["FIBTEM", latest.fibtem, "var(--bis)"],
+      ];
+      if (!this.rotemTraceViews || traces.children.length !== traceSpecs.length) {
+        this.rotemTraceViews = traceSpecs.map(([label, _ch, accent]) => {
+          const card = document.createElement("div");
+          card.className = "rotem-trace";
+          const head = document.createElement("span");
+          head.className = "rotem-trace-label";
+          head.textContent = label;
+          const svg = document.createElementNS(svgNS, "svg");
+          svg.setAttribute("viewBox", "0 0 120 44");
+          svg.setAttribute("aria-hidden", "true");
+          const axis = document.createElementNS(svgNS, "line");
+          axis.setAttribute("x1", "0");
+          axis.setAttribute("y1", String(midY));
+          axis.setAttribute("x2", "120");
+          axis.setAttribute("y2", String(midY));
+          axis.setAttribute("class", "rotem-axis");
+          const baseLine = document.createElementNS(svgNS, "line");
+          baseLine.setAttribute("x1", "0");
+          baseLine.setAttribute("y1", String(midY));
+          baseLine.setAttribute("y2", String(midY));
+          baseLine.setAttribute("stroke", accent);
+          baseLine.setAttribute("stroke-width", "1.4");
+          const poly = document.createElementNS(svgNS, "polygon");
+          poly.setAttribute("fill", accent);
+          poly.setAttribute("fill-opacity", "0.35");
+          poly.setAttribute("stroke", accent);
+          poly.setAttribute("stroke-width", "1.2");
+          const flatLine = document.createElementNS(svgNS, "line");
+          flatLine.setAttribute("x1", "0");
+          flatLine.setAttribute("y1", String(midY));
+          flatLine.setAttribute("y2", String(midY));
+          flatLine.setAttribute("stroke", accent);
+          flatLine.setAttribute("stroke-width", "1.4");
+          const cursor = document.createElementNS(svgNS, "line");
+          cursor.setAttribute("y1", "2");
+          cursor.setAttribute("y2", "42");
+          cursor.setAttribute("class", "rotem-playhead");
+          svg.append(axis);
+          card.append(head, svg);
+          return { card, svg, axis, baseLine, poly, flatLine, cursor, mode: "empty", hasBase: false, hasCursor: false };
+        });
+        traces.replaceChildren(...this.rotemTraceViews.map((v) => v.card));
+      }
+      const maxX = Math.min(120, (elapsedRunS / ROTEM_RUN_DURATION_S) * 120);
+      const maxXStr = maxX.toFixed(1);
+      const wantCursor = elapsedRunS > 0 && isRunning && maxX > 0 && maxX < 120;
+      for (let idx = 0; idx < traceSpecs.length; idx += 1) {
+        const ch = traceSpecs[idx][1];
+        const view = this.rotemTraceViews[idx];
         const ct = ch?.ct_s ?? 1200;
         const mcf = ch?.mcf_mm ?? 0;
+        let wantMode = "empty";
+        let wantBase = false;
         if (elapsedRunS > 0) {
           if (mcf >= 2 && elapsedRunS >= ct) {
+            wantMode = "clot";
             const xCt = Math.min(120, (ct / ROTEM_RUN_DURATION_S) * 120);
-            if (xCt > 0) {
-              const baseLine = document.createElementNS(svgNS, "line");
-              baseLine.setAttribute("x1", "0");
-              baseLine.setAttribute("y1", String(midY));
-              baseLine.setAttribute("x2", xCt.toFixed(1));
-              baseLine.setAttribute("y2", String(midY));
-              baseLine.setAttribute("stroke", accent);
-              baseLine.setAttribute("stroke-width", "1.4");
-              svg.append(baseLine);
-            }
-            const scaleY = (mm) => Math.min(20, (mm / 80) * 20);
+            wantBase = xCt > 0;
+            if (wantBase) view.baseLine.setAttribute("x2", xCt.toFixed(1));
             const steps = Math.max(8, Math.min(32, Math.ceil((elapsedRunS - ct) / 90)));
             const ptsTop = [[xCt, midY]];
             for (let i = 1; i <= steps; i++) {
               const tS = ct + ((elapsedRunS - ct) * i) / steps;
               const x = Math.min(120, (tS / ROTEM_RUN_DURATION_S) * 120);
               const amp = rotemAmplitudeAt(ch, tS);
-              ptsTop.push([x, midY - scaleY(amp)]);
+              ptsTop.push([x, midY - Math.min(20, (amp / 80) * 20)]);
             }
-            const ptsBot = [...ptsTop].reverse().map(([x, y]) => [x, 2 * midY - y]);
-            const poly = document.createElementNS(svgNS, "polygon");
-            poly.setAttribute(
-              "points",
-              [...ptsTop, ...ptsBot].map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "),
-            );
-            poly.setAttribute("fill", accent);
-            poly.setAttribute("fill-opacity", "0.35");
-            poly.setAttribute("stroke", accent);
-            poly.setAttribute("stroke-width", "1.2");
-            svg.append(poly);
+            const parts = new Array(ptsTop.length * 2);
+            const len = ptsTop.length;
+            for (let i = 0; i < len; i++) {
+              const [x, y] = ptsTop[i];
+              const xFixed = x.toFixed(1);
+              parts[i] = `${xFixed},${y.toFixed(1)}`;
+              parts[2 * len - 1 - i] = `${xFixed},${(2 * midY - y).toFixed(1)}`;
+            }
+            view.poly.setAttribute("points", parts.join(" "));
           } else {
-            const flatLine = document.createElementNS(svgNS, "line");
-            flatLine.setAttribute("x1", "0");
-            flatLine.setAttribute("y1", String(midY));
-            flatLine.setAttribute("x2", maxX.toFixed(1));
-            flatLine.setAttribute("y2", String(midY));
-            flatLine.setAttribute("stroke", accent);
-            flatLine.setAttribute("stroke-width", "1.4");
-            svg.append(flatLine);
+            wantMode = "flat";
+            view.flatLine.setAttribute("x2", maxXStr);
           }
-          if (isRunning && maxX > 0 && maxX < 120) {
-            const cursor = document.createElementNS(svgNS, "line");
-            cursor.setAttribute("x1", maxX.toFixed(1));
-            cursor.setAttribute("y1", "2");
-            cursor.setAttribute("x2", maxX.toFixed(1));
-            cursor.setAttribute("y2", "42");
-            cursor.setAttribute("class", "rotem-playhead");
-            svg.append(cursor);
+          if (wantCursor) {
+            view.cursor.setAttribute("x1", maxXStr);
+            view.cursor.setAttribute("x2", maxXStr);
           }
         }
-        card.append(head, svg);
-        return card;
-      };
-      traces.replaceChildren(
-        renderTrace("EXTEM", latest.extem, "var(--spo2)"),
-        renderTrace("INTEM", latest.intem, "var(--co2)"),
-        renderTrace("HEPTEM", latest.heptem, "var(--ecg)"),
-        renderTrace("FIBTEM", latest.fibtem, "var(--bis)"),
-      );
+        if (wantMode !== view.mode || wantBase !== view.hasBase || wantCursor !== view.hasCursor) {
+          const children = [view.axis];
+          if (wantBase) children.push(view.baseLine);
+          if (wantMode === "clot") children.push(view.poly);
+          else if (wantMode === "flat") children.push(view.flatLine);
+          if (wantCursor) children.push(view.cursor);
+          view.svg.replaceChildren(...children);
+          view.mode = wantMode;
+          view.hasBase = wantBase;
+          view.hasCursor = wantCursor;
+        }
+      }
     }
 
     const table = container.querySelector?.("table");
@@ -2379,17 +2422,22 @@ export class Controls {
   showGlucoses(syncVisibility = true) {
     if (!this.glucoses) return;
     if (syncVisibility) this.syncLabsVisibility();
-    const status = $("glucose-pending");
-    const container = $("glucose-results");
+    if (this.glucoses.length === 0 && this.shownGlucoses === 0) return;
+    const status = this.el("glucose-pending");
+    const container = this.el("glucose-results");
     if (!status || !container) return;
-    const ready = this.glucoses.filter((result) => result.ready_at <= this.time);
-    this.syncPendingLabStatus(status, this.glucoses, ready.length);
-    if (ready.length === this.shownGlucoses) return;
-    this.shownGlucoses = ready.length;
-    container.hidden = ready.length === 0;
+    let readyCount = 0;
+    for (let i = 0; i < this.glucoses.length; i++) {
+      if (this.glucoses[i].ready_at <= this.time) readyCount += 1;
+    }
+    this.syncPendingLabStatus(status, this.glucoses, readyCount);
+    if (readyCount === this.shownGlucoses) return;
+    this.shownGlucoses = readyCount;
+    setHidden(container, readyCount === 0);
     const table = container.querySelector?.("table");
     if (!table) return;
-    const newest = [...ready].reverse();
+    const ready = this.glucoses.filter((result) => result.ready_at <= this.time);
+    const newest = ready.reverse();
     table.tBodies[0].replaceChildren(...newest.map((result) => {
       const row = document.createElement("tr");
       const timeCell = document.createElement("th");
@@ -2410,17 +2458,22 @@ export class Controls {
   showActs(syncVisibility = true) {
     if (!this.acts) return;
     if (syncVisibility) this.syncLabsVisibility();
-    const status = $("act-pending");
-    const container = $("act-results");
+    if (this.acts.length === 0 && this.shownActs === 0) return;
+    const status = this.el("act-pending");
+    const container = this.el("act-results");
     if (!status || !container) return;
-    const ready = this.acts.filter((result) => result.ready_at <= this.time);
-    this.syncPendingLabStatus(status, this.acts, ready.length);
-    if (ready.length === this.shownActs) return;
-    this.shownActs = ready.length;
-    container.hidden = ready.length === 0;
+    let readyCount = 0;
+    for (let i = 0; i < this.acts.length; i++) {
+      if (this.acts[i].ready_at <= this.time) readyCount += 1;
+    }
+    this.syncPendingLabStatus(status, this.acts, readyCount);
+    if (readyCount === this.shownActs) return;
+    this.shownActs = readyCount;
+    setHidden(container, readyCount === 0);
     const table = container.querySelector?.("table");
     if (!table) return;
-    const newest = [...ready].reverse();
+    const ready = this.acts.filter((result) => result.ready_at <= this.time);
+    const newest = ready.reverse();
     table.tBodies[0].replaceChildren(...newest.map((result) => {
       const row = document.createElement("tr");
       const timeCell = document.createElement("th");
@@ -2444,11 +2497,17 @@ export class Controls {
   // Results post at their ready time on the simulation clock.
   showBloodGases(syncVisibility = true) {
     if (syncVisibility) this.syncLabsVisibility();
+    if (this.bloodGases.length === 0 && this.shownBloodGases === 0) return;
+    let readyCount = 0;
+    for (let i = 0; i < this.bloodGases.length; i++) {
+      if (this.bloodGases[i].ready_at <= this.time) readyCount += 1;
+    }
+    this.syncPendingLabStatus(this.el("abg-pending"), this.bloodGases, readyCount, "in analysis");
+    if (readyCount === this.shownBloodGases) return;
+    this.shownBloodGases = readyCount;
+    const abgResults = this.el("abg-results");
+    setHidden(abgResults, readyCount === 0);
     const ready = this.bloodGases.filter((result) => result.ready_at <= this.time);
-    this.syncPendingLabStatus($("abg-pending"), this.bloodGases, ready.length, "in analysis");
-    if (ready.length === this.shownBloodGases) return;
-    this.shownBloodGases = ready.length;
-    $("abg-results").hidden = ready.length === 0;
     const newest = ready.reverse();
     const cell = (tag, text, scope) => {
       const element = document.createElement(tag);
@@ -2557,9 +2616,11 @@ export class Controls {
       };
       return [section.dataset.event, { section, summary, output: summary.querySelector("output") }];
     }));
-    $("c-o2-supply").onclick = () => this.send("oxygen_supply", { connected: !this.state.o2_connected });
-    for (const gas of ["o2", "air", "n2o"]) {
-      const pipeBtn = $(`c-${gas}-pipeline`);
+    this.el("c-o2-supply").onclick = () => this.send("oxygen_supply", { connected: !this.state.o2_connected });
+    this.gasPipeEntries = [];
+    for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
+      const pipeBtn = this.el(`c-${gas}-pipeline`);
+      this.gasPipeEntries.push([gas, label, pipeBtn]);
       if (pipeBtn) {
         pipeBtn.onclick = () => {
           const gs = this.state?.gas_supply;
@@ -2590,6 +2651,7 @@ export class Controls {
         updates.push(["ards_shunt", readNumber(ardsShunt)]);
       }
       for (const [command, percent] of updates) {
+        if (this.destroyed || this.ended) return undefined;
         if (await this.send(command, { percent }) === undefined) return undefined;
       }
       return true;
@@ -2683,7 +2745,7 @@ export class Controls {
   }
 
   syncHemorrhageRate(rate) {
-    const select = $("c-hem-rate");
+    const select = this.el("c-hem-rate");
     const text = String(rate);
     if (this.observedHemorrhageRate && this.observedHemorrhageRate.value !== text) {
       this.observedHemorrhageRate.remove?.();
@@ -2705,7 +2767,7 @@ export class Controls {
   }
 
   syncRhythm(rhythm) {
-    const select = $("c-rhythm");
+    const select = this.el("c-rhythm");
     if (this.observedRhythm && this.observedRhythm.value !== rhythm) {
       this.observedRhythm.remove();
       this.observedRhythm = null;
@@ -2732,17 +2794,17 @@ export class Controls {
       summary.tabIndex = active ? -1 : 0;
     }
     if (active && !section.open) section.open = true;
-    output.hidden = !active || !listStates;
+    setHidden(output, !active || !listStates);
     setText(output, states.join(", "));
   }
 
   // --- Sync from snapshots ------------------------------------------
 
   showClinicalFeedback(feedback) {
-    const panel = $("clinical-feedback");
-    panel.hidden = !feedback;
-    panel.dataset.level = feedback?.level ?? "";
-    setText($("clinical-feedback-text"), feedback?.message ?? "");
+    const panel = this.el("clinical-feedback");
+    setHidden(panel, !feedback);
+    setData(panel, "level", feedback?.level ?? "");
+    setText(this.el("clinical-feedback-text"), feedback?.message ?? "");
   }
 
   sync(c, time, ended = false, alarms = null, arrestReason = null) {
@@ -2751,24 +2813,27 @@ export class Controls {
     const observations = [];
     if (c.convulsions) observations.push("Generalized convulsions");
     if (c.muscle_rigidity) observations.push("Generalized muscle rigidity");
-    $("patient-observation").hidden = observations.length === 0;
-    setText($("patient-observation"), observations.join("; "));
-    setText($("c-dantrolene-total"), c.dantrolene_total_mg > 0
+    const obsEl = this.el("patient-observation");
+    setHidden(obsEl, observations.length === 0);
+    setText(obsEl, observations.join("; "));
+    setText(this.el("c-dantrolene-total"), c.dantrolene_total_mg > 0
       ? `${round(c.dantrolene_total_mg, 0)} mg given (${round(c.dantrolene_total_mg / this.weight, 1)} mg/kg)` : "");
-    setPressed($("c-cooling"), c.surface_cooling, c.surface_cooling ? "Stop surface cooling" : "Start surface cooling");
-    setValue($("c-lipid-rate"), round(c.lipid.rate));
-    $("c-lipid-stop").hidden = c.lipid.rate <= 0;
-    setText($("c-lipid-total"), c.lipid.rate <= 0 && c.lipid.total_ml <= 0 ? ""
+    setPressed(this.el("c-cooling"), c.surface_cooling, c.surface_cooling ? "Stop surface cooling" : "Start surface cooling");
+    setValue(this.el("c-lipid-rate"), round(c.lipid.rate));
+    setHidden(this.el("c-lipid-stop"), c.lipid.rate <= 0);
+    setText(this.el("c-lipid-total"), c.lipid.rate <= 0 && c.lipid.total_ml <= 0 ? ""
       : (c.lipid.rate > 0 ? `${round(c.lipid.rate)} mL/min, ` : "") + `${round(c.lipid.total_ml)} mL given`
         + (c.lipid.total_ml > this.lipidMaximum ? "; exceeds 12 mL/kg" : ""));
-    if (c.magnesium && $("c-magnesium-rate")) {
-      setValue($("c-magnesium-rate"), round(c.magnesium.rate));
-      if ($("c-magnesium-stop")) $("c-magnesium-stop").hidden = c.magnesium.rate <= 0;
-      if ($("c-magnesium-total")) {
+    const mgRateEl = this.el("c-magnesium-rate");
+    if (c.magnesium && mgRateEl) {
+      setValue(mgRateEl, round(c.magnesium.rate));
+      setHidden(this.el("c-magnesium-stop"), c.magnesium.rate <= 0);
+      const mgTotalEl = this.el("c-magnesium-total");
+      if (mgTotalEl) {
         const mgParts = [];
         if (c.magnesium.rate > 0) mgParts.push(`${round(c.magnesium.rate)} g/hr`);
         if (c.magnesium.total_g > 0) mgParts.push(`${round(c.magnesium.total_g)} g given`);
-        setText($("c-magnesium-total"), mgParts.join(", "));
+        setText(mgTotalEl, mgParts.join(", "));
       }
     }
     this.time = time;
@@ -2801,15 +2866,15 @@ export class Controls {
     this.syncAutoModule("crisis_procedures", Boolean(c.pneumothorax?.active || c.embolism?.pe_active || c.embolism?.vae_active));
     if (c.gas_supply) this.syncGasSupply(c.gas_supply);
 
-    for (const button of (this.airwayButtons ??= [...$("c-airway").querySelectorAll("button")])) {
+    for (const button of (this.airwayButtons ??= [...this.el("c-airway").querySelectorAll("button")])) {
       setPressed(button, button.dataset.value === c.airway);
     }
     if (c.airway !== "Mask") this.maskSealEditor.cancel();
-    $("c-mask-seal-row").hidden = c.airway !== "Mask";
-    setValue($("c-mask-seal"), round(c.mask_seal, 0));
-    setValue($("c-o2"), round(c.fgf.o2));
-    setValue($("c-air"), round(c.fgf.air));
-    setValue($("c-n2o"), round(c.fgf.n2o));
+    setHidden(this.el("c-mask-seal-row"), c.airway !== "Mask");
+    setValue(this.el("c-mask-seal"), round(c.mask_seal, 0));
+    setValue(this.el("c-o2"), round(c.fgf.o2));
+    setValue(this.el("c-air"), round(c.fgf.air));
+    setValue(this.el("c-n2o"), round(c.fgf.n2o));
     const gs = c.gas_supply;
     const o2Scale = o2SupplyScale(c);
     const airScale = gs?.air_scale ?? (gs?.air_available === false ? 0 : 1);
@@ -2819,15 +2884,15 @@ export class Controls {
     const deliveredAir = deliv?.air ?? (c.fgf.air * airScale);
     const deliveredN2o = deliv?.n2o ?? (c.o2_connected ? Math.min(c.fgf.n2o * n2oScale, 3 * deliveredO2) : 0);
     const totalFgf = deliveredO2 + deliveredAir + deliveredN2o;
-    const barO2 = $("fgf-bar-o2");
+    const barO2 = this.el("fgf-bar-o2");
     setFill(barO2, Math.min(100, (deliveredO2 / 15) * 100).toFixed(0));
     setFault(barO2, !c.o2_connected);
-    const barAir = $("fgf-bar-air");
+    const barAir = this.el("fgf-bar-air");
     setFill(barAir, Math.min(100, (deliveredAir / 15) * 100).toFixed(0));
     if (c.gas_supply && c.gas_supply.air_available !== undefined) {
       setFault(barAir, !c.gas_supply.air_available);
     }
-    const barN2o = $("fgf-bar-n2o");
+    const barN2o = this.el("fgf-bar-n2o");
     const n2oCapped = Boolean(
       c.o2_connected && n2oScale > 0 && c.fgf.n2o > 3 * deliveredO2 + 0.05 && c.fgf.n2o > deliveredN2o + 0.05,
     );
@@ -2837,55 +2902,60 @@ export class Controls {
     } else {
       setFault(barN2o, !c.o2_connected || n2oCapped);
     }
-    const totalFgfEl = $("c-total-fgf");
+    const totalFgfEl = this.el("c-total-fgf");
     if (totalFgfEl) setText(totalFgfEl, `${totalFgf.toFixed(1)} L/min`);
     const o2Available = o2Scale > 0;
     const o2LowPressure = !c.o2_connected && o2Available;
-    const o2Alert = $("c-o2-supply-alert");
+    const o2Alert = this.el("c-o2-supply-alert");
     if (o2Alert) {
-      o2Alert.hidden = c.o2_connected;
+      setHidden(o2Alert, c.o2_connected);
       setText(o2Alert, o2LowPressure ? "O₂ supply low" : "O₂ supply lost");
     }
-    const n2oGuard = $("c-n2o-guard");
+    const n2oGuard = this.el("c-n2o-guard");
     if (n2oGuard) {
-      n2oGuard.hidden = !n2oCapped;
+      setHidden(n2oGuard, !n2oCapped);
       if (n2oCapped) setText(n2oGuard, `N₂O guard · ${deliveredN2o.toFixed(1)} L/min`);
     }
-    const fio2 = $("c-fio2");
+    const fio2 = this.el("c-fio2");
     setText(fio2, `${Math.round(c.circuit_fio2 * 100)}%`);
     setClass(fio2, "fio2" + (!c.o2_connected || c.circuit_fio2 < 0.21 ? " bad" : c.circuit_fio2 < 0.3 ? " warn" : ""));
     setPressed(
-      $("c-o2-supply"),
+      this.el("c-o2-supply"),
       !c.o2_connected,
       c.o2_connected ? "Disconnect O₂ supply" : o2LowPressure ? "Restore O₂ supply" : "Connect backup O₂",
     );
-    setValue($("c-vap"), round(c.vaporizer));
-    setFill($("vap-bar"), Math.min(100, Math.max(0, (c.vaporizer / 8) * 100)).toFixed(0));
-    const vapLevel = $("c-vap-level");
+    setValue(this.el("c-vap"), round(c.vaporizer));
+    setFill(this.el("vap-bar"), Math.min(100, Math.max(0, (c.vaporizer / 8) * 100)).toFixed(0));
+    const vapLevel = this.el("c-vap-level");
     if (vapLevel && c.vaporizer_level !== undefined) {
       setText(vapLevel, c.vaporizer_level <= 0 ? "Empty" : `${Math.round(c.vaporizer_level)} mL`);
       setClass(vapLevel, c.vaporizer_level <= 0 ? "bad" : c.vaporizer_level < 50 ? "warn" : "");
     }
-    const vapRefill = $("c-vap-refill");
+    const vapRefill = this.el("c-vap-refill");
     if (vapRefill && c.vaporizer_level !== undefined) {
-      vapRefill.hidden = c.vaporizer_level >= 200;
-      if (vapRefill.dataset?.actionBusy !== "true") vapRefill.disabled = this.ended;
+      setHidden(vapRefill, c.vaporizer_level >= 200);
+      if (vapRefill.dataset?.actionBusy !== "true") setDisabled(vapRefill, this.ended);
     }
 
     const compressions = c.compressions;
-    setPressed($("c-compressions"), compressions.active, compressions.active ? "Stop compressions" : "Start compressions");
-    $("c-compressions-status").hidden = !compressions.active;
-    if (compressions.active) setText($("c-compressions-status"), `Compressing for ${minutesSeconds(time - compressions.since)}`);
+    setPressed(this.el("c-compressions"), compressions.active, compressions.active ? "Stop compressions" : "Start compressions");
+    const compStatus = this.el("c-compressions-status");
+    setHidden(compStatus, !compressions.active);
+    if (compressions.active) setText(compStatus, `Compressing for ${minutesSeconds(time - compressions.since)}`);
     if (c.cpr_quality) {
-      if ($("c-cpr-summary")) {
-        setText($("c-cpr-summary"), `${Math.round(c.cpr_quality.rate)}/min · ${Number(c.cpr_quality.depth_cm).toFixed(1)} cm`);
+      const cprSummary = this.el("c-cpr-summary");
+      if (cprSummary) {
+        setText(cprSummary, `${Math.round(c.cpr_quality.rate)}/min · ${Number(c.cpr_quality.depth_cm).toFixed(1)} cm`);
       }
-      if ($("c-cpr-rate")) setValue($("c-cpr-rate"), Math.round(c.cpr_quality.rate));
-      if ($("c-cpr-depth")) setValue($("c-cpr-depth"), round(c.cpr_quality.depth_cm, 1));
-      if ($("c-cpr-recoil")) setValue($("c-cpr-recoil"), Math.round(c.cpr_quality.recoil));
+      const cprRate = this.el("c-cpr-rate");
+      const cprDepth = this.el("c-cpr-depth");
+      const cprRecoil = this.el("c-cpr-recoil");
+      if (cprRate) setValue(cprRate, Math.round(c.cpr_quality.rate));
+      if (cprDepth) setValue(cprDepth, round(c.cpr_quality.depth_cm, 1));
+      if (cprRecoil) setValue(cprRecoil, Math.round(c.cpr_quality.recoil));
     }
     this.syncDefibrillator(c.defibrillator);
-    const resusMod = $("resus-module");
+    const resusMod = this.el("resus-module");
     if (resusMod) {
       const defibStatus = c.defibrillator?.status ?? "idle";
       const urgent = Boolean(
@@ -2900,14 +2970,14 @@ export class Controls {
       );
       if (urgent && !this.resusWasUrgent) resusMod.open = true;
       this.resusWasUrgent = urgent;
-      const resusSummary = $("resus-summary");
+      const resusSummary = this.el("resus-summary");
       if (resusSummary) {
         const rParts = [];
         if (compressions.active) rParts.push(`CPR ${minutesSeconds(time - compressions.since)}`);
         if (defibStatus === "charging") rParts.push("Charging");
         else if (defibStatus === "ready") rParts.push(`Ready ${c.defibrillator?.energy_j ?? 200} J`);
         else if (defibStatus === "waiting_for_r") rParts.push("Sync wait");
-        resusSummary.hidden = rParts.length === 0;
+        setHidden(resusSummary, rParts.length === 0);
         if (rParts.length > 0) setText(resusSummary, rParts.join(" · "));
       }
     }
@@ -2916,7 +2986,8 @@ export class Controls {
     if (c.airway_crisis) this.syncAirwayTools(c.airway_crisis, c.airway);
     if (c.neuraxial) this.syncNeuraxial(c.neuraxial);
     this.syncCrisisProcedures(c);
-    if ($("c-position-row")) {
+    const posRow = this.el("c-position-row");
+    if (posRow) {
       const showPosition = Boolean(
         this.pregnant
         || c.position === "left_lateral"
@@ -2925,23 +2996,23 @@ export class Controls {
         || c.embolism?.vae_active
         || (c.embolism?.vae_air_ml ?? 0) > 1
       );
-      $("c-position-row").hidden = !showPosition;
-      const posLabel = $("c-position-label");
+      setHidden(posRow, !showPosition);
+      const posLabel = this.el("c-position-label");
       if (posLabel) setText(posLabel, this.pregnant ? "Maternal position" : "Patient position");
     }
 
-    setPressed($("c-bag"), c.bag_mask, c.bag_mask ? "Stop bag ventilation" : "Start bag ventilation");
+    setPressed(this.el("c-bag"), c.bag_mask, c.bag_mask ? "Stop bag ventilation" : "Start bag ventilation");
     const aplStandby = c.airway === "None" || c.vent.on;
     const aplOpenNoPressure = !aplStandby && c.bag_mask && c.apl === 0;
-    const aplState = $("c-apl-state");
+    const aplState = this.el("c-apl-state");
     setText(aplState, aplStandby ? "Standby" : c.apl === 0 ? "Open" : "");
     setClass(aplState, aplOpenNoPressure ? "warn" : "");
-    setValue($("c-apl"), c.apl);
+    setValue(this.el("c-apl"), c.apl);
     const reservoir = c.reservoir ?? { fill: 1, pressure: 0, state: "normal" };
-    const bagFill = $("c-bag-fill");
+    const bagFill = this.el("c-bag-fill");
     setFill(bagFill, Math.round(reservoir.fill * 100));
-    if (bagFill?.dataset && bagFill.dataset.state !== reservoir.state) bagFill.dataset.state = reservoir.state;
-    const bagState = $("c-bag-state");
+    setData(bagFill, "state", reservoir.state);
+    const bagState = this.el("c-bag-state");
     let bagLabel = "Normal";
     let bagClass = "";
     if (reservoir.state === "empty") {
@@ -2962,23 +3033,23 @@ export class Controls {
     }
     setText(bagState, bagLabel);
     setClass(bagState, bagClass);
-    const bagBreath = $("c-bag-breath");
+    const bagBreath = this.el("c-bag-breath");
     if (bagBreath) {
       if (bagBreath.dataset?.actionBusy !== "true") {
-        bagBreath.disabled = this.ended || aplStandby || c.bag_mask || c.apl <= 0;
+        setDisabled(bagBreath, this.ended || aplStandby || c.bag_mask || c.apl <= 0);
       }
       setText(bagBreath, `Give breath (${c.bag.tv} mL)`);
     }
-    const o2Flush = $("c-o2-flush");
+    const o2Flush = this.el("c-o2-flush");
     if (o2Flush) {
       setPressed(o2Flush, Boolean(c.o2_flush), c.o2_flush ? "O₂ flushing…" : "O₂ flush");
-      if (o2Flush.dataset?.actionBusy !== "true") o2Flush.disabled = this.ended || !o2Available;
+      if (o2Flush.dataset?.actionBusy !== "true") setDisabled(o2Flush, this.ended || !o2Available);
     }
-    $("c-bag-settings").hidden = !c.bag_mask;
-    setValue($("c-bag-rr"), c.bag.rr);
-    setValue($("c-bag-tv"), c.bag.tv);
+    setHidden(this.el("c-bag-settings"), !c.bag_mask);
+    setValue(this.el("c-bag-rr"), c.bag.rr);
+    setValue(this.el("c-bag-tv"), c.bag.tv);
     const vent = c.vent;
-    const manualMod = $("manual-vent-module");
+    const manualMod = this.el("manual-vent-module");
     if (manualMod) {
       if (this.lastVentOn === null) {
         manualMod.open = !vent.on || c.bag_mask;
@@ -2987,25 +3058,27 @@ export class Controls {
       } else if (c.bag_mask) {
         manualMod.open = true;
       }
-      const manualSummary = $("manual-vent-summary");
+      const manualSummary = this.el("manual-vent-summary");
       if (manualSummary) {
         const mText = c.bag_mask
           ? `Bagging ${c.bag.rr}/min · ${c.bag.tv} mL`
           : `Bag ${bagLabel.toLowerCase()} · APL ${aplStandby ? "standby" : c.apl === 0 ? "open" : `${c.apl}`}`;
-        manualSummary.hidden = manualMod.open;
+        setHidden(manualSummary, manualMod.open);
         setText(manualSummary, mText);
       }
     }
     this.lastVentOn = vent.on;
-    setPressed($("c-vent-power"), vent.on, vent.on ? "Stop ventilator" : "Start ventilator");
-    setValue($("c-vent-mode"), vent.mode);
-    this.applyVentMode($("c-vent-mode").value, false);
-    for (const [name, id] of Object.entries(ventInputs)) setValue($(id), vent[name]);
+    setPressed(this.el("c-vent-power"), vent.on, vent.on ? "Stop ventilator" : "Start ventilator");
+    const ventModeEl = this.el("c-vent-mode");
+    setValue(ventModeEl, vent.mode);
+    this.applyVentMode(ventModeEl.value, false);
+    for (const [name, input] of this.ventInputEls) setValue(input, vent[name]);
     this.syncVentBounds();
-    setValue($("c-ie"), vent.ie);
+    setValue(this.el("c-ie"), vent.ie);
 
     let running = false;
-    for (const [key, w] of Object.entries(this.drugs)) {
+    const activeEl = document.activeElement;
+    for (const [key, w] of this.drugEntries) {
       const d = c.drugs[key];
       if (w.mode) {
         const idleMode = w.editor.values?.get(w.mode) ?? w.mode.value;
@@ -3016,122 +3089,147 @@ export class Controls {
         this.syncDrugInputs(w);
         setValue(w.rate, d.is_tci ? shortRate(d.rate) : rateText(d.rate));
         const active = d.rate > 0 || (d.is_tci && d.target > 0);
-        if (!active && w.runningRow.contains(document.activeElement)) $("drug-search").focus();
-        if (!active) this.closeInfusionEditor(w);
-        w.runningRow.hidden = !active;
-        if (active) {
+        if (!active) {
+          if (!w.runningRow.hidden) {
+            if (activeEl && w.runningRow.contains(activeEl)) this.el("drug-search").focus();
+            w.runningRow.hidden = true;
+          }
+          if (!w.runningEditor.hidden) this.closeInfusionEditor(w);
+        } else {
+          setHidden(w.runningRow, false);
           setText(w.runningValue, d.is_tci && w.spec.tci_unit
             ? `${w.spec.target_label}: ${round(d.target, 2)} ${w.spec.tci_unit}, rate ${shortRate(d.rate)} ${w.spec.rate_unit}`
             : `${shortRate(d.rate)} ${w.spec.rate_unit}`);
+          running = true;
         }
-        running ||= active;
       }
     }
-    $("running-infusions").hidden = !running;
+    setHidden(this.el("running-infusions"), !running);
 
-    setValue($("c-bair"), String(c.bair_hugger));
-    setPressed($("c-fluid-warmer"), c.fluid_warmer, c.fluid_warmer ? "Fluid warmer: On (37 °C)" : "Fluid warmer: Off");
-    const tempSummary = $("temperature-summary");
+    setValue(this.el("c-bair"), String(c.bair_hugger));
+    setPressed(this.el("c-fluid-warmer"), c.fluid_warmer, c.fluid_warmer ? "Fluid warmer: On (37 °C)" : "Fluid warmer: Off");
+    const tempSummary = this.el("temperature-summary");
     if (tempSummary) {
       const tParts = [];
       if (c.bair_hugger > 0) tParts.push(`Bair ${c.bair_hugger} °C`);
       if (c.fluid_warmer) tParts.push("Warmer on");
       if (c.surface_cooling) tParts.push("Cooling");
-      tempSummary.hidden = tParts.length === 0;
+      setHidden(tempSummary, tParts.length === 0);
       if (tParts.length > 0) setText(tempSummary, tParts.join(" · "));
     }
-    if (c.surface_cooling && $("temperature-module")) $("temperature-module").open = true;
-    if ($("c-nibp-interval") && c.nibp_interval !== undefined) {
-      setValue($("c-nibp-interval"), String(c.nibp_interval));
+    const tempMod = this.el("temperature-module");
+    if (c.surface_cooling && tempMod && !tempMod.open) tempMod.open = true;
+    const nibpIntEl = this.el("c-nibp-interval");
+    if (nibpIntEl && c.nibp_interval !== undefined) {
+      setValue(nibpIntEl, String(c.nibp_interval));
     }
-    setValue($("c-maint"), round(c.maintenance_ml_hr, 0));
+    setValue(this.el("c-maint"), round(c.maintenance_ml_hr, 0));
     const pendingFluid = Math.round(c.pending_infusions?.fluid_ml ?? 0);
     const pendingBlood = Math.round(c.pending_infusions?.blood_ml ?? 0);
-    if ($("fluid-pending")) {
-      $("fluid-pending").hidden = pendingFluid <= 0;
-      if (pendingFluid > 0) setText($("fluid-pending"), `Infusing: ${pendingFluid} mL remaining`);
+    const fluidPendingEl = this.el("fluid-pending");
+    if (fluidPendingEl) {
+      setHidden(fluidPendingEl, pendingFluid <= 0);
+      if (pendingFluid > 0) setText(fluidPendingEl, `Infusing: ${pendingFluid} mL remaining`);
     }
-    if ($("blood-pending")) {
-      $("blood-pending").hidden = pendingBlood <= 0;
-      if (pendingBlood > 0) setText($("blood-pending"), `Infusing: ${pendingBlood} mL remaining`);
+    const bloodPendingEl = this.el("blood-pending");
+    if (bloodPendingEl) {
+      setHidden(bloodPendingEl, pendingBlood <= 0);
+      if (pendingBlood > 0) setText(bloodPendingEl, `Infusing: ${pendingBlood} mL remaining`);
     }
     const profile = c.disturbance.profile ?? "";
-    setValue($("c-disturbance"), profile);
-    $("c-disturbance").disabled = Boolean(this.ended) || c.disturbance.active;
-    $("c-disturb").disabled = Boolean(this.ended) || !profile;
-    setPressed($("c-disturb"), c.disturbance.active, c.disturbance.active ? "Stop stimulation" : "Start stimulation");
-    setValue($("c-obstruction"), round(c.obstruction, 0));
-    setValue($("c-bronchospasm"), round(c.bronchospasm, 0));
-    if ($("c-ards-shunt") && c.ards_shunt !== undefined) setValue($("c-ards-shunt"), round(c.ards_shunt, 0));
-    setText($("c-laryngo"), `Laryngospasm: ${c.laryngospasm}`);
-    $("c-auto-laryngo").checked = c.auto_laryngospasm;
+    const disturbSelect = this.el("c-disturbance");
+    const disturbBtn = this.el("c-disturb");
+    setValue(disturbSelect, profile);
+    setDisabled(disturbSelect, Boolean(this.ended) || c.disturbance.active);
+    setDisabled(disturbBtn, Boolean(this.ended) || !profile);
+    setPressed(disturbBtn, c.disturbance.active, c.disturbance.active ? "Stop stimulation" : "Start stimulation");
+    setValue(this.el("c-obstruction"), round(c.obstruction, 0));
+    setValue(this.el("c-bronchospasm"), round(c.bronchospasm, 0));
+    const ardsEl = this.el("c-ards-shunt");
+    if (ardsEl && c.ards_shunt !== undefined) setValue(ardsEl, round(c.ards_shunt, 0));
+    setText(this.el("c-laryngo"), `Laryngospasm: ${c.laryngospasm}`);
+    setChecked(this.el("c-auto-laryngo"), c.auto_laryngospasm);
 
-    setPressed($("c-hemorrhage"), c.hemorrhage.active, c.hemorrhage.active ? "Stop bleeding" : "Start bleeding");
-    $("c-hem-rate").disabled = Boolean(this.ended) || c.hemorrhage.active;
+    setPressed(this.el("c-hemorrhage"), c.hemorrhage.active, c.hemorrhage.active ? "Stop bleeding" : "Start bleeding");
+    setDisabled(this.el("c-hem-rate"), Boolean(this.ended) || c.hemorrhage.active);
     if (c.hemorrhage.active) this.syncHemorrhageRate(c.hemorrhage.rate);
     this.syncRhythm(c.ecg_rhythm);
-    setValue($("c-position"), c.position);
-    setPressed($("c-anaphylaxis"), c.anaphylaxis, c.anaphylaxis ? "Stop anaphylaxis" : "Start anaphylaxis");
-    setPressed($("c-sepsis"), c.sepsis, c.sepsis ? "Stop sepsis" : "Start sepsis");
-    if ($("c-protamine-reaction") && c.protamine_reaction !== undefined) {
-      setPressed($("c-protamine-reaction"), c.protamine_reaction,
+    setValue(this.el("c-position"), c.position);
+    setPressed(this.el("c-anaphylaxis"), c.anaphylaxis, c.anaphylaxis ? "Stop anaphylaxis" : "Start anaphylaxis");
+    setPressed(this.el("c-sepsis"), c.sepsis, c.sepsis ? "Stop sepsis" : "Start sepsis");
+    const protReactionBtn = this.el("c-protamine-reaction");
+    if (protReactionBtn && c.protamine_reaction !== undefined) {
+      setPressed(protReactionBtn, c.protamine_reaction,
         c.protamine_reaction ? "Stop protamine reaction" : "Start protamine reaction");
     }
-    if ($("c-difficult-airway") && c.airway_crisis) {
-      setValue($("c-difficult-airway"), c.airway_crisis.difficult_profile);
+    const diffAirwayEl = this.el("c-difficult-airway");
+    if (diffAirwayEl && c.airway_crisis) {
+      setValue(diffAirwayEl, c.airway_crisis.difficult_profile);
     }
-    if ($("c-arm-esophageal") && c.airway_crisis) {
-      setPressed($("c-arm-esophageal"), Boolean(c.airway_crisis.esophageal_armed),
+    const armEsophBtn = this.el("c-arm-esophageal");
+    if (armEsophBtn && c.airway_crisis) {
+      setPressed(armEsophBtn, Boolean(c.airway_crisis.esophageal_armed),
         c.airway_crisis.esophageal_armed ? "Disarm esophageal intubation" : "Arm esophageal intubation");
     }
-    if ($("c-esophageal-now") && c.airway_crisis) {
-      setPressed($("c-esophageal-now"), Boolean(c.airway_crisis.esophageal_active),
+    const esophNowBtn = this.el("c-esophageal-now");
+    if (esophNowBtn && c.airway_crisis) {
+      setPressed(esophNowBtn, Boolean(c.airway_crisis.esophageal_active),
         c.airway_crisis.esophageal_active ? "Clear esophageal intubation" : "Place tube in esophagus");
     }
-    if ($("c-pneumothorax") && c.pneumothorax) {
-      setPressed($("c-pneumothorax"), Boolean(c.pneumothorax.active),
+    const ptxBtn = this.el("c-pneumothorax");
+    if (ptxBtn && c.pneumothorax) {
+      setPressed(ptxBtn, Boolean(c.pneumothorax.active),
         c.pneumothorax.active ? "Stop pleural leak" : "Start tension pneumothorax");
     }
-    if ($("c-pneumoperitoneum") && c.pneumoperitoneum) {
+    const pneumoBtn = this.el("c-pneumoperitoneum");
+    if (pneumoBtn && c.pneumoperitoneum) {
       const pActive = Boolean(c.pneumoperitoneum.active);
-      setPressed($("c-pneumoperitoneum"), pActive, pActive ? "Desufflate abdomen" : "Start CO₂ insufflation");
-      if (pActive && $("c-pneumo-iap") && c.pneumoperitoneum.target_iap !== undefined) {
-        setValue($("c-pneumo-iap"), String(round(c.pneumoperitoneum.target_iap, 0)));
+      setPressed(pneumoBtn, pActive, pActive ? "Desufflate abdomen" : "Start CO₂ insufflation");
+      const pneumoIap = this.el("c-pneumo-iap");
+      if (pActive && pneumoIap && c.pneumoperitoneum.target_iap !== undefined) {
+        setValue(pneumoIap, String(round(c.pneumoperitoneum.target_iap, 0)));
       }
     }
-    if ($("c-pe") && c.embolism) {
-      setPressed($("c-pe"), Boolean(c.embolism.pe_active),
+    const peBtn = this.el("c-pe");
+    if (peBtn && c.embolism) {
+      setPressed(peBtn, Boolean(c.embolism.pe_active),
         c.embolism.pe_active ? "Clear massive PE" : "Start massive PE");
     }
-    if ($("c-vae") && c.embolism) {
-      setPressed($("c-vae"), Boolean(c.embolism.vae_active),
+    const vaeBtn = this.el("c-vae");
+    if (vaeBtn && c.embolism) {
+      setPressed(vaeBtn, Boolean(c.embolism.vae_active),
         c.embolism.vae_active ? "Stop air entrainment" : "Start venous air embolism");
     }
-    if ($("c-high-spinal") && c.neuraxial) {
+    const highSpinalBtn = this.el("c-high-spinal");
+    if (highSpinalBtn && c.neuraxial) {
       const hsActive = Boolean(c.neuraxial.active && c.neuraxial.mode === "high_spinal");
-      setPressed($("c-high-spinal"), hsActive, hsActive ? "Clear high spinal" : "Trigger high / total spinal");
+      setPressed(highSpinalBtn, hsActive, hsActive ? "Clear high spinal" : "Trigger high / total spinal");
     }
-    if ($("c-last-crisis") && c.last_crisis) {
+    const lastCrisisBtn = this.el("c-last-crisis");
+    if (lastCrisisBtn && c.last_crisis) {
       const lastActive = Boolean(c.last_crisis.active);
-      setPressed($("c-last-crisis"), lastActive, lastActive ? "Clear LAST" : "Trigger LAST");
-      if ($("c-last-drug")) {
+      setPressed(lastCrisisBtn, lastActive, lastActive ? "Clear LAST" : "Trigger LAST");
+      const lastDrugEl = this.el("c-last-drug");
+      if (lastDrugEl) {
         if (lastActive && c.last_crisis.agent && c.last_crisis.agent !== "none") {
-          setValue($("c-last-drug"), c.last_crisis.agent);
+          setValue(lastDrugEl, c.last_crisis.agent);
         }
-        $("c-last-drug").disabled = Boolean(this.ended) || lastActive;
+        setDisabled(lastDrugEl, Boolean(this.ended) || lastActive);
       }
     }
-    if ($("c-methb") && c.methemoglobinemia) {
+    const methbBtn = this.el("c-methb");
+    if (methbBtn && c.methemoglobinemia) {
       const mhActive = Boolean(c.methemoglobinemia.active);
-      setPressed($("c-methb"), mhActive, mhActive ? "Clear MetHb" : "Trigger MetHb");
-      if ($("c-methb-agent")) {
+      setPressed(methbBtn, mhActive, mhActive ? "Clear MetHb" : "Trigger MetHb");
+      const methbAgentEl = this.el("c-methb-agent");
+      if (methbAgentEl) {
         if (mhActive && c.methemoglobinemia.agent && c.methemoglobinemia.agent !== "none") {
-          setValue($("c-methb-agent"), c.methemoglobinemia.agent);
+          setValue(methbAgentEl, c.methemoglobinemia.agent);
         }
-        $("c-methb-agent").disabled = Boolean(this.ended) || mhActive;
+        setDisabled(methbAgentEl, Boolean(this.ended) || mhActive);
       }
     }
-    setPressed($("c-mh"), c.malignant_hyperthermia,
+    setPressed(this.el("c-mh"), c.malignant_hyperthermia,
       c.malignant_hyperthermia ? "Stop malignant hyperthermia" : "Start malignant hyperthermia");
 
     const circulation = [];
@@ -3162,15 +3260,14 @@ export class Controls {
     this.syncEventSection("airway", airway);
     // The disabled profile select already names active stimulation; list IAP when pneumoperitoneum is active.
     const stim = [];
-    if (c.disturbance.active) stim.push($("c-disturbance").selectedOptions[0].text);
+    if (c.disturbance.active) stim.push(disturbSelect.selectedOptions[0].text);
     if (c.pneumoperitoneum?.active) stim.push(`IAP ${round(c.pneumoperitoneum.iap, 0)} mmHg`);
     this.syncEventSection("stimulation", stim, Boolean(c.pneumoperitoneum?.active));
     const equip = [];
     if (!o2Available) equip.push("O₂ supply disconnected");
     else if (!c.o2_connected) equip.push("O₂ supply low");
     if (c.gas_supply) {
-      for (const [gas, label] of [["o2", "O₂"], ["air", "Air"], ["n2o", "N₂O"]]) {
-        const pipeBtn = $(`c-${gas}-pipeline`);
+      for (const [gas, label, pipeBtn] of this.gasPipeEntries ?? []) {
         const pipeConnected = Boolean(c.gas_supply[`${gas}_pipeline`]);
         const psig = c.gas_supply[`${gas}_pipeline_psig`];
         const pipeOk = pipeConnected && (psig === undefined || psig >= 35);

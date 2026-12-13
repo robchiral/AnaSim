@@ -1,11 +1,13 @@
 """Recruitment, expiratory flow limitation, oxygen reserve, and conservation across changing mechanics."""
 
 import copy
+import math
 from itertools import pairwise
 
 import pytest
 
-from anasim.core.state import SimulationConfig
+from anasim.core.runtime import step_simulation
+from anasim.core.state import AirwayType, SimulationConfig
 from anasim.machine.ventilator import AnesthesiaVentilator
 from anasim.patient.patient import Patient
 from anasim.physiology.lung import LungAeration
@@ -15,7 +17,8 @@ from anasim.physiology.respiration import RespiratoryModel
 
 def _run(engine, dt, seconds):
     for _ in range(round(seconds / dt)):
-        engine.step(dt)
+        step_simulation(engine, dt, update_monitors=False)
+        engine.state.time = round(engine.state.time + dt, 9)
     aeration = engine.aeration
     return (aeration.recruited, aeration.frc, engine.resp_mech.compliance,
             engine.state.vt, engine.state.pao2)
@@ -180,6 +183,7 @@ def test_acute_asthma_oxygen_exchange_matches_ballester_1989(
     assert state.p_arterial_o2 == pytest.approx(pao2, abs=2.0 * sem)
 
 
+@pytest.mark.invariant
 def test_low_vq_oxygen_gradient_matches_pressure_perturbation():
     model = RespiratoryModel(Patient(age=65, copd_severity=1))
     for rq in (0.7, 0.875, 1.0):
@@ -226,6 +230,7 @@ def test_sustained_pressure_has_a_recruitment_ceiling_across_step_sizes():
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_inert_gas_slows_recollapse_without_changing_bulk_compliance():
     """Rothen 1995: nitrogen delays CT collapse recurrence after recruitment."""
     traces = []
@@ -255,6 +260,7 @@ def test_inert_gas_slows_recollapse_without_changing_bulk_compliance():
         assert trace == pytest.approx(traces[0], abs=1e-9)
 
 
+@pytest.mark.invariant
 def test_changing_aeration_and_peep_conserves_volume_and_stiffens_at_high_inflation():
     aeration = LungAeration(Patient(), recruited=0.7)
     aeration.unconscious = 1.0
@@ -485,8 +491,6 @@ def test_morbid_obesity_peep_atelectasis_and_compliance(engine_factory, advance_
 @pytest.mark.clinical
 def test_bronchospasm_hyperoxia_ballester_1989(engine_factory, advance_time):
     """Ballester 1989: moderate awake asthma on 100% O2 roughly doubles low-V/Q perfusion and raises shunt ~1%."""
-    from anasim.core.state import AirwayType
-
     ballester = engine_factory(
         config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
         start=True, age=40, weight=62.0, height=157.0, sex="female",
@@ -512,8 +516,6 @@ def test_bronchospasm_hyperoxia_ballester_1989(engine_factory, advance_time):
 def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_time):
     """Rodríguez-Roisin 1989: mechanically ventilated status asthmaticus on 100% O2 raises inert-gas shunt
     from ~1.5% to ~8.3% and PaCO2 by ~+4.9 mmHg, with slow clearance until bronchospasm resolves."""
-    from anasim.core.state import AirwayType
-
     rr89 = engine_factory(
         config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
         start=True, age=45, weight=70.0, height=170.0, sex="male", baseline_rr=0.0,
@@ -548,6 +550,7 @@ def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_ti
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_low_pressure_peep_reopening_separates_small_airway_compliance_from_dense_ct_shunt(
     engine_factory, advance_time,
 ):
@@ -679,7 +682,9 @@ def test_obstructed_expiration_is_scooped_and_flow_limited():
 
 
 @pytest.mark.invariant
-def test_longer_expiration_and_bronchospasm_relief_reduce_intrinsic_peep_across_step_sizes(engine_factory):
+def test_longer_expiration_and_bronchospasm_relief_reduce_intrinsic_peep_across_step_sizes(
+    engine_factory, advance_time,
+):
     traces = []
     patient = Patient()
     for dt in (0.01, 0.1, 1.0):
@@ -707,8 +712,7 @@ def test_longer_expiration_and_bronchospasm_relief_reduce_intrinsic_peep_across_
     for rr, ie, bronch in ((24, "1:1", 1.0), (24, "1:4", 1.0), (8, "1:4", 1.0), (24, "1:1", 0.0)):
         engine.set_bronchospasm(bronch)
         engine.set_vent_settings(mode="VCV", rr=rr, vt=0.5, ie=ie, peep=5, p_max=60)
-        for _ in range(60):
-            engine.step(1.0)
+        advance_time(engine, 60.0, dt=1.0, monitors=False)
         eng_trace.append((engine.vent.monitors.auto_peep, engine.aeration.frc, engine.state.vt))
     short, longer, slow, relieved = eng_trace
     assert short[0] > 5.0
@@ -863,8 +867,6 @@ def test_hedenstierna_2020_age_bmi_shunt_and_elderly_zeep_oxygenation(engine_fac
 @pytest.mark.invariant
 def test_trapped_collapse_static_recoil_stays_bounded():
     """Severe trapped volume above collapsed compliance produces finite, bounded static lung recoil."""
-    import math
-
     aeration = LungAeration(Patient())
     # Collapse effective compliance via extreme chest-wall stiffness while large volume is trapped
     # above or below relaxed FRC.
@@ -876,6 +878,7 @@ def test_trapped_collapse_static_recoil_stays_bounded():
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_loring_2014_transpulmonary_overdistension_and_smooth_ceiling():
     """Loring 2014: chest-wall stiffening raises static recoil linearly without adding
     parenchymal cubic overdistension, and tangent compliance stays continuous across
@@ -892,13 +895,16 @@ def test_loring_2014_transpulmonary_overdistension_and_smooth_ceiling():
     expected_linear_delta = dv / c_stiff - dv / c_open
     assert (r2 - r1) == pytest.approx(expected_linear_delta, abs=0.25)
 
-    # Tangent compliance stays continuous across raw_recoil == r20 even when compliance < c_open.
-    r20 = 36.0 + (20.0 ** 3) / 1400.0
-    v_cross = aeration.relaxed_volume + r20 * c_stiff
-    r_lo, t_lo = aeration.static_mechanics(v_cross - 1e-4)
-    r_hi, t_hi = aeration.static_mechanics(v_cross + 1e-4)
-    assert abs(r_hi - r_lo) < 0.05
-    assert t_hi == pytest.approx(t_lo, rel=0.02)
+    # Sweep inflation well past the high-recoil bend and verify monotone recoil and smooth tangent compliance.
+    sweep = [
+        aeration.static_mechanics(aeration.relaxed_volume + 0.02 * step)
+        for step in range(25, 110)
+    ]
+    assert sweep[-1][0] > 45.0
+    for (r_prev, t_prev), (r_next, t_next) in pairwise(sweep):
+        assert r_next > r_prev
+        assert t_next > 0.0
+        assert abs(t_next - t_prev) / max(t_prev, t_next) < 0.08
 
 
 @pytest.mark.clinical
@@ -915,3 +921,36 @@ def test_pelosi_1999_peep_relieves_obesity_airway_resistance(engine_factory, adv
     advance_time(obese, 180.0, dt=1.0, monitors=False)
     r_peep10 = obese.resp_mech.resistance
     assert r_zeep - r_peep10 >= 1.5
+
+
+@pytest.mark.invariant
+def test_obstructive_zeep_cpr_flow_clamps_to_zero():
+    """Severe COPD under ZEEP and CPR clamps expiratory collapse flow smoothly to zero."""
+    patient = Patient(age=65, weight=70.0, height=170.0, sex="male", copd_severity=1.0)
+    aeration = LungAeration(patient)
+    lung = RespiratoryMechanics(resistance=patient.airway_resistance(), aeration=aeration)
+    lung.chronic_obstruction = 1.0
+    lung.peep = 0.0
+    lung.volume = -0.20
+    params = lung.expiration_parameters(
+        (0.0, 0.0), (0.0, 0.0), 1.0, cpr_pressure=40.0,
+    )
+    seg = ExpiratorySegment(
+        lung, (0.0, 0.0), (0.0, 0.0), 1.0, params,
+        cpr_pressure=(40.0, 0.0),
+    )
+    assert params[2]
+    assert seg.flow(0.0) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_high_pressure_recruitment_clears_bronchospasm_absorption_shunt(engine_factory, advance_time):
+    """High-pressure CPAP recruitment clears bronchospasm absorption shunt even on FiO2 1.0."""
+    rec = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
+    rec.set_fgf(10.0, 0.0, 0.0)
+    rec.set_bronchospasm(0.85)
+    advance_time(rec, 600.0, dt=1.0, monitors=False)
+    shunt_before = rec.aeration.bronch_absorption_shunt
+    assert shunt_before > 0.01
+    rec.set_vent_settings(mode="CPAP", rr=0.0, vt=0.5, peep=40.0, ie="1:2")
+    advance_time(rec, 30.0, dt=1.0, monitors=False)
+    assert rec.aeration.bronch_absorption_shunt < shunt_before * 0.75

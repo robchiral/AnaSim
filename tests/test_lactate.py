@@ -73,6 +73,7 @@ def _replay_epinephrine(dt=1.0):
     return model.concentration
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("hepatic_function", [0.5, 1.0])
 def test_resting_turnover_is_at_equilibrium(hepatic_function):
     model = LactateModel(70.0, hepatic_function)
@@ -88,21 +89,20 @@ def test_resting_turnover_is_at_equilibrium(hepatic_function):
 
 
 @pytest.mark.invariant
-def test_epinephrine_without_circulation_does_not_drive_tissue_lactate_production(engine_factory):
+def test_epinephrine_without_circulation_does_not_drive_tissue_lactate_production(engine_factory, advance_time):
     control = engine_factory(config=SimulationConfig(rng_seed=7), start=True)
     control.set_rhythm("VFIB")
-    for _ in range(16):
-        control.step(1.0)
+    advance_time(control, 16.0, dt=1.0, monitors=False)
     dosed = copy.deepcopy(control)
     dosed.give_drug_bolus("epi", 1000)
     for engine in (control, dosed):
-        for _ in range(120):
-            engine.step(1.0)
+        advance_time(engine, 120.0, dt=1.0, monitors=False)
         assert engine.state.co == engine.state.epi_ce == 0
     assert dosed.state.lactate == pytest.approx(control.state.lactate, abs=1e-10)
     assert dosed.state.base_excess == pytest.approx(control.state.base_excess, abs=1e-10)
 
 
+@pytest.mark.clinical
 def test_reference_studies_bound_lactate_responses():
     errors = []
     for d30, d60, rise, observed_recovery in DUNHAM:
@@ -129,6 +129,7 @@ def test_elevated_lactate_clears_more_slowly_than_resting_turnover():
         pytest.fail("Excess lactate did not halve within 60 minutes")
 
 
+@pytest.mark.invariant
 def test_ringers_first_step_and_zero_duration_preserve_the_dose():
     model = LactateModel(70.0)
     assert model.step(0.0, 0.0, 1.0, infused_lactate_mmol=7.0) == 0.0
@@ -161,15 +162,15 @@ def test_septic_plateau_matches_reported_lactate_and_clearance():
     assert hepatic.concentration > septic.concentration > normal.concentration
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("dt", [0.1, 1.0])
-def test_oxygen_deficit_and_buffer_base_balance_in_engine(engine_factory, dt):
+def test_oxygen_deficit_and_buffer_base_balance_in_engine(engine_factory, advance_time, dt):
     engine = engine_factory(config=SimulationConfig(mode="steady_state"), start=True)
     engine.maintenance_fluid_rate_ml_min = 0.0
     # Severe blood loss crosses the critical delivery without removing all flow.
     engine.hemo.add_volume(-0.4 * engine.hemo.blood_volume)
     step_respiration(engine, 0.0, engine.state.co)
-    for _ in range(round(120.0 / dt)):
-        engine.step(dt)
+    advance_time(engine, 120.0, dt=dt, monitors=False)
     assert engine.resp.oxygen_supply_fraction < 1.0
     assert engine.state.lactate > 1.0
     assert engine.state.base_excess < -0.1
@@ -216,6 +217,7 @@ def test_lactate_replays_do_not_depend_on_step_size():
         assert _replay_debt(44.4, 98.5, dt=dt) == pytest.approx(reference_debt, abs=1e-5)
 
 
+@pytest.mark.invariant
 def test_mixed_lactate_sources_match_an_independent_ode_solution():
     model = LactateModel(70.0)
     # Hold sources and organ factors constant while saturation changes. The
@@ -260,16 +262,15 @@ def test_transport_and_lactate_conserve_buffer_base_during_shock_and_recovery(aw
             assert lowest_base_excess < model.state.base_excess < initial_base_excess
 
 
-def test_sepsis_raises_lactate_and_lowers_base_excess_within_twenty_minutes(engine_factory):
+def test_sepsis_raises_lactate_and_lowers_base_excess_within_twenty_minutes(engine_factory, advance_time):
     engine = engine_factory(config=SimulationConfig(mode="steady_state"), start=True)
     engine.start_sepsis()
-    for _ in range(600):
-        engine.step(2.0)
+    advance_time(engine, 1200.0, dt=2.0, monitors=False)
     assert engine.state.lactate > 1.3 and engine.state.base_excess < -0.5
 
 
 @pytest.mark.clinical
-def test_compensated_blood_loss_preserves_lactate_and_base_excess(engine_factory):
+def test_compensated_blood_loss_preserves_lactate_and_base_excess(engine_factory, advance_time):
     """Ward 2010: progressive central hypovolemia lowered O2 delivery without
     changing O2 uptake, lactate, or base excess."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state"), start=True)
@@ -278,7 +279,7 @@ def test_compensated_blood_loss_preserves_lactate_and_base_excess(engine_factory
     baseline_be = engine.state.base_excess
     engine.start_hemorrhage(100.0)  # 1 L over 10 minutes.
     for _ in range(300):
-        engine.step(2.0)
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
         assert engine.resp.oxygen_supply_fraction == 1.0
         assert engine.state.lactate == pytest.approx(0.9, abs=0.05)
         # Analyzer SBE permits a small respiratory shift during falling flow.
@@ -286,15 +287,15 @@ def test_compensated_blood_loss_preserves_lactate_and_base_excess(engine_factory
     assert engine.state.co < 0.85 * baseline_co
 
 
-def test_volume_changes_preserve_lactate_buffer_base_accounting(engine_factory):
+@pytest.mark.invariant
+def test_volume_changes_preserve_lactate_buffer_base_accounting(engine_factory, advance_time):
     """Normoxic volume expansion adds no metabolic acid, and post-shock recovery clears base_removed_mmol."""
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
     )
     engine.hemo.add_volume(2000.0, label="saline")
-    for _ in range(120):
-        engine.step(1.0)
+    advance_time(engine, 120.0, dt=1.0, monitors=False)
     assert engine.resp.oxygen_supply_fraction == 1.0
     assert engine.lactate.base_removed_mmol == pytest.approx(0.0, abs=1e-6)
 

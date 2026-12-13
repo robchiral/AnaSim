@@ -37,6 +37,7 @@ _PADE_LOWER: tuple[tuple[int, float, tuple[float, ...]], ...] = (
         ),
     ),
 )
+_PADE3_THETA = _PADE_LOWER[0][1]
 _PADE13_THETA = 5.371920351148152e0
 _PADE13_B = (
     64764752532480000.0,
@@ -133,11 +134,13 @@ def expm(a: np.ndarray) -> np.ndarray:
             raise ValueError("expm input contains non-finite values")
         return np.array([[math.inf if val >= 709.782712893384 else math.exp(val)]], dtype=float)
 
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("expm input contains non-finite values")
     norm1 = _norm1(arr)
     if norm1 == 0.0:
         return np.eye(n, dtype=float)
     if not math.isfinite(norm1):
-        raise ValueError("expm input contains non-finite values")
+        raise OverflowError("expm input L1 norm overflows float64")
 
     diag = np.diagonal(arr)
     if np.count_nonzero(arr) == np.count_nonzero(diag):
@@ -155,23 +158,24 @@ def expm(a: np.ndarray) -> np.ndarray:
             bal_exps = exps
 
     # Trace shift A -> A - mu*I reduces norm and cancellation on dissipative systems (Higham 2005).
-    # Skip the shift when |mu| or ||A - mu*I||_1 is large enough that exp(mu) or exp(A - mu*I)
-    # could overflow/underflow into 0*inf = NaN on stiff dissipative systems.
+    # Skip when already within the Pade-3 threshold or when |mu| or ||A - mu*I||_1 is large enough
+    # that exp(mu) or exp(A - mu*I) could overflow/underflow into 0*inf = NaN.
     eye = _EYE_CACHE.get(n)
     if eye is None:
         eye = np.eye(n, dtype=float)
-    mu = float(np.trace(arr)) / n
-    shifted = arr.copy()
-    shifted.flat[:: n + 1] -= mu
-    shifted_norm1 = _norm1(shifted)
-    if shifted_norm1 < norm1 and abs(mu) <= 300.0 and shifted_norm1 <= 300.0:
-        work = shifted
-        work_norm1 = shifted_norm1
-        scale_factor = math.exp(mu)
-    else:
-        work = arr
-        work_norm1 = norm1
-        scale_factor = 1.0
+    work = arr
+    work_norm1 = norm1
+    scale_factor = 1.0
+    if norm1 > _PADE3_THETA:
+        mu = float(diag.sum()) / n
+        if mu != 0.0 and abs(mu) <= 300.0:
+            shifted = arr.copy()
+            shifted.flat[:: n + 1] -= mu
+            shifted_norm1 = _norm1(shifted)
+            if shifted_norm1 < norm1 and shifted_norm1 <= 300.0:
+                work = shifted
+                work_norm1 = shifted_norm1
+                scale_factor = math.exp(mu)
 
     def _unbalance(mat: np.ndarray) -> np.ndarray:
         if bal_exps is None:

@@ -1,5 +1,5 @@
 // Case briefing, actions, hints, and debrief.
-import { $, minutesSeconds, setText } from "./display.js";
+import { $, formatPatientConditions, minutesSeconds, setHidden, setText } from "./display.js";
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -23,34 +23,46 @@ function patientReportLine(info) {
     const bmi = p.weight / ((p.height / 100) ** 2);
     parts.push(`${Math.round(p.height)} cm (BMI ${bmi.toFixed(1)})`);
   }
-  if (p.renal_status !== "Normal") parts.push(`${p.renal_status} renal impairment`);
-  if (p.hepatic_status !== "Normal") parts.push(`${p.hepatic_status} hepatic impairment`);
-  if (p.coronary_flow_reserve < 5) parts.push("Coronary disease");
-  if (p.heart_failure !== "none") parts.push(p.heart_failure === "hfref" ? "HFrEF" : "HFpEF");
-  if (p.copd_severity > 0) parts.push("COPD");
-  if (p.type2_diabetes) parts.push("Type 2 diabetes");
-  const defaultBg = p.type2_diabetes ? 150 : 90;
-  if (p.baseline_glucose != null && Math.abs(p.baseline_glucose - defaultBg) > 0.5) {
-    parts.push(`BG ${Math.round(p.baseline_glucose)} mg/dL`);
-  }
-  if (p.gestational_age_weeks > 0) parts.push(`${p.gestational_age_weeks} wk pregnant`);
+  parts.push(...formatPatientConditions(p, { compact: false }));
   if (info.version) parts.push(`AnaSim ${info.version}`);
   return parts.join(" · ");
+}
+
+function actionsEqual(prev, next) {
+  if (!prev || prev.length !== next.length) return false;
+  for (let i = 0; i < next.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a.id !== b.id || a.label !== b.label || a.enabled !== b.enabled) return false;
+  }
+  return true;
 }
 
 export class CasePanel {
   constructor(send, newSession, info = null) {
     this.send = send;
     this.info = info;
-    this.actionSignature = "";
+    this.renderedActions = null;
     this.reviewRendered = false;
     this.frozen = false;
     this.disabledControls = new Map();
     this.listeners = new AbortController();
+    this.elGuide = $("case-guide");
+    this.elNavigation = $("case-navigation");
+    this.elBriefing = $("case-briefing");
+    this.elObservation = $("case-observation");
+    this.elHint = $("case-hint");
+    this.elHintText = $("case-hint-text");
+    this.elEnd = $("case-end");
+    this.elReview = $("case-review");
+    this.elCount = $("scenario-count");
+    this.elActions = $("case-actions");
+    this.elReviewDialog = $("case-review-dialog");
+    this.elReviewContent = $("case-review-content");
     let restoreTimeline = null;
     window.addEventListener("beforeprint", () => {
-      if (!$("case-review-dialog").open) return;
-      const timeline = $("case-review-content").querySelector(".case-timeline");
+      if (!this.elReviewDialog.open) return;
+      const timeline = this.elReviewContent.querySelector(".case-timeline");
       if (timeline && !timeline.open) {
         timeline.open = true;
         restoreTimeline = timeline;
@@ -62,18 +74,18 @@ export class CasePanel {
         restoreTimeline = null;
       }
     }, { signal: this.listeners.signal });
-    $("case-review-dialog").close();
-    $("case-hint").onclick = () => send("case_hint");
-    $("case-end").onclick = () => send("case_finish");
-    $("case-review").onclick = () => $("case-review-dialog").showModal();
-    $("case-review-close").onclick = () => $("case-review-dialog").close();
+    this.elReviewDialog.close();
+    this.elHint.onclick = () => send("case_hint");
+    this.elEnd.onclick = () => send("case_finish");
+    this.elReview.onclick = () => this.elReviewDialog.showModal();
+    $("case-review-close").onclick = () => this.elReviewDialog.close();
     $("case-review-print").onclick = () => window.print();
-    $("case-new-session").onclick = () => { $("case-review-dialog").close(); newSession(); };
+    $("case-new-session").onclick = () => { this.elReviewDialog.close(); newSession(); };
   }
 
   destroy() {
     this.listeners.abort();
-    $("case-review-dialog").close();
+    this.elReviewDialog.close();
     for (const [control, disabled] of this.disabledControls) {
       if (control.dataset) delete control.dataset.caseFrozen;
       control.disabled = disabled;
@@ -85,7 +97,7 @@ export class CasePanel {
   freezeControls() {
     if (this.frozen) return;
     this.frozen = true;
-    $("clinical-feedback").hidden = true;
+    setHidden($("clinical-feedback"), true);
     for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #speed, .speed-preset, #record')) {
       if (!this.disabledControls.has(control)) {
         this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
@@ -97,24 +109,23 @@ export class CasePanel {
 
   update(state) {
     const independent = state.mode === "independent";
-    $("case-guide").hidden = independent || state.complete;
-    $("case-navigation").hidden = independent || state.complete;
-    $("case-briefing").hidden = !independent || state.complete;
-    setText($("case-briefing"), state.briefing);
+    setHidden(this.elGuide, independent || state.complete);
+    setHidden(this.elNavigation, independent || state.complete);
+    setHidden(this.elBriefing, !independent || state.complete);
+    setText(this.elBriefing, state.briefing);
     const observation = state.observations.at(-1);
     const cue = observation?.text ?? "";
-    $("case-observation").hidden = !cue || state.complete;
-    setText($("case-observation"), cue);
-    $("case-hint").hidden = !independent || state.complete;
-    $("case-hint-text").hidden = !state.hint || state.complete;
-    setText($("case-hint-text"), state.hint ?? "");
-    $("case-end").hidden = state.complete;
-    $("case-review").hidden = !state.complete;
-    if (independent || state.complete) setText($("scenario-count"), state.complete ? "Case complete" : "Independent");
-    const signature = JSON.stringify(state.actions);
-    if (signature !== this.actionSignature) {
-      this.actionSignature = signature;
-      $("case-actions").replaceChildren(...state.actions.map((action) => {
+    setHidden(this.elObservation, !cue || state.complete);
+    setText(this.elObservation, cue);
+    setHidden(this.elHint, !independent || state.complete);
+    setHidden(this.elHintText, !state.hint || state.complete);
+    setText(this.elHintText, state.hint ?? "");
+    setHidden(this.elEnd, state.complete);
+    setHidden(this.elReview, !state.complete);
+    if (independent || state.complete) setText(this.elCount, state.complete ? "Case complete" : "Independent");
+    if (!actionsEqual(this.renderedActions, state.actions)) {
+      this.renderedActions = state.actions.map((a) => ({ id: a.id, label: a.label, enabled: a.enabled }));
+      this.elActions.replaceChildren(...state.actions.map((action) => {
         const button = node("button", action.label, "btn outlined small");
         button.type = "button";
         button.disabled = this.frozen || !action.enabled;
@@ -128,13 +139,13 @@ export class CasePanel {
         return button;
       }));
     }
-    $("case-actions").hidden = state.complete;
+    setHidden(this.elActions, state.complete);
     if (state.complete) {
       this.freezeControls();
       if (!this.reviewRendered) {
         this.reviewRendered = true;
         this.renderReview(state.debrief);
-        $("case-review-dialog").showModal();
+        this.elReviewDialog.showModal();
       }
     }
   }

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         WaveformSample,
     )
     from anasim.core.utils import clamp01
+    from anasim.core.utils import require_bool as _require_bool
     from anasim.extracorporeal import BloodGasManagement
     from anasim.monitors.blood_gas import BloodGasResult
     from anasim.monitors.ecg import displayed_rhythm, st_analyzable_scale
@@ -130,6 +131,7 @@ def preload_runtime() -> None:
         "SimulationConfig": _state.SimulationConfig,
         "WaveformSample": _state.WaveformSample,
         "clamp01": _utils.clamp01,
+        "_require_bool": _utils.require_bool,
         "BloodGasManagement": _BloodGasManagement,
         "BloodGasResult": _blood_gas_mod.BloodGasResult,
         "displayed_rhythm": _ecg_mod.displayed_rhythm,
@@ -425,12 +427,6 @@ def _target_label(spec) -> str:
     return f"{site.capitalize()} target"
 
 
-def _require_bool(name: str, value) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError(f"{name} must be a boolean")
-    return value
-
-
 class WebSession:
     """One simulation session driven by the browser UI."""
 
@@ -522,7 +518,7 @@ class WebSession:
         self._loop_index = 0
         self._loop_current: list[LoopPoint] = []
         self._loop_previous: tuple[int | None, list[LoopPoint]] | None = None
-        self._loop_new: list[tuple[int | None, LoopPoint]] = []
+        self._loop_new: list[dict] = []
         self._loop_replay = False
         self._loop_reset = False
         self._recordings_dir: str | None = recordings_dir
@@ -771,6 +767,7 @@ class WebSession:
             waves: dict | None = None
         else:
             waves = self._new_waves()
+        rhythm = self._displayed_rhythm()
         return {
             "time": _num(state.time, 3),
             "running": self.engine.running,
@@ -782,7 +779,7 @@ class WebSession:
             "recording": self._recording(),
             "notice": notice,
             "download": download,
-            "vitals": self._vitals(),
+            "vitals": self._vitals(rhythm=rhythm),
             "nmb": self.engine.nmb.snapshot(state.time),
             "nmb_trend": nmb_trend,
             "trends": trends,
@@ -793,7 +790,7 @@ class WebSession:
             },
             "waves": waves,
             "loop": self._take_loop(),
-            "controls": self._controls(),
+            "controls": self._controls(rhythm=rhythm),
             "scenario": self._scenario_state(),
         }
 
@@ -833,7 +830,7 @@ class WebSession:
             paced_capture=engine.state.pacing_capture,
         )
 
-    def _vitals(self) -> dict:
+    def _vitals(self, *, rhythm: str | None = None) -> dict:
         engine = self.engine
         s = engine.state
         # Spirometry needs gas through the circuit, Pplat a positive-pressure
@@ -846,17 +843,28 @@ class WebSession:
             if (s.nibp_measurement_failed and engine.nibp.failed_timestamp is not None)
             else s.nibp_timestamp
         )
-        st_scale = st_analyzable_scale(
-            engine.hemo.state.rhythm_type,
-            engine.hemo.coronary.energy_failure,
+        hemo = engine.hemo
+        hemo_state = hemo.state
+        rhythm_type = hemo_state.rhythm_type
+        st_key = (
+            rhythm_type,
+            hemo.coronary.energy_failure,
             engine.toxicity.conduction_block,
-            engine.hemo.hyperkalemia_block,
-            engine.hemo.magnesium_block,
-            paced_wide_qrs=(engine.hemo.state.paced_capture and engine.hemo.state.paced_mode != "aai"),
+            hemo.hyperkalemia_block,
+            hemo.magnesium_block,
+            hemo_state.paced_capture and hemo_state.paced_mode != "aai",
         )
+        cached = engine._st_scale_cache
+        if cached is not None and cached[0] == st_key:
+            st_scale = cached[1]
+        else:
+            st_scale = st_analyzable_scale(
+                st_key[0], st_key[1], st_key[2], st_key[3], st_key[4], paced_wide_qrs=st_key[5],
+            )
+            engine._st_scale_cache = (st_key, st_scale)
         return {
-            "hr": None if engine.hemo.state.rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
-            "rhythm": self._displayed_rhythm(),
+            "hr": None if rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
+            "rhythm": self._displayed_rhythm() if rhythm is None else rhythm,
             "st_depression_mv": _num(display_tenths(max(0.0, s.st_depression_mv) * 10.0) / 10.0, 2) if st_scale > 0.01 else None,
             "spo2": _num(s.display_spo2, 1) if s.spo2_signal_valid else None,
             "art": [_num(s.art_sbp, 1), _num(s.art_dbp, 1), _num(s.art_map, 1)],
@@ -996,14 +1004,80 @@ class WebSession:
             if samples:
                 self._loop_sample = samples[-1]
             return
+        if not samples:
+            return
         stride = max(1, round(LOOP_INTERVAL_S / self.engine.waveform_interval))
+        isfinite = math.isfinite
+        rnd = round
+        loop_sample = self._loop_sample
+        loop_pending = self._loop_pending
+        loop_breath = self._loop_breath
+        loop_vent_breath = self._loop_vent_breath
+        loop_seq = self._loop_seq
+        loop_has_exhaled = self._loop_has_exhaled
+        loop_start = self._loop_start
+        loop_index = self._loop_index
+        loop_current = self._loop_current
+        loop_previous = self._loop_previous
+        loop_new = self._loop_new
+        if loop_new:
+            last_run = loop_new[-1]
+            cur_run_breath: int | None = last_run["breath"]
+            cur_run_paw: list[float | None] = last_run["paw"]
+            cur_run_flow: list[float | None] = last_run["flow"]
+            cur_run_vol: list[float | None] = last_run["volume"]
+        else:
+            cur_run_breath = None
+            cur_run_paw = []
+            cur_run_flow = []
+            cur_run_vol = []
+
+        def append_point(paw: float, flow: float, volume: float) -> None:
+            nonlocal cur_run_breath, cur_run_paw, cur_run_flow, cur_run_vol
+            vol_ml = (volume - loop_start) * 1000.0
+            paw_v = rnd(paw, 2) if isfinite(paw) else None
+            flow_v = rnd(flow, 1) if isfinite(flow) else None
+            vol_v = rnd(vol_ml, 1) if isfinite(vol_ml) else None
+            loop_current.append((paw_v, flow_v, vol_v))
+            if cur_run_breath != loop_breath:
+                cur_run_breath = loop_breath
+                cur_run_paw = [paw_v]
+                cur_run_flow = [flow_v]
+                cur_run_vol = [vol_v]
+                loop_new.append({
+                    "breath": loop_breath,
+                    "paw": cur_run_paw,
+                    "flow": cur_run_flow,
+                    "volume": cur_run_vol,
+                })
+            else:
+                cur_run_paw.append(paw_v)
+                cur_run_flow.append(flow_v)
+                cur_run_vol.append(vol_v)
+
+        def start_loop(boundary, *, promote_previous: bool = True) -> None:
+            nonlocal loop_previous, loop_seq, loop_breath, loop_vent_breath
+            nonlocal loop_has_exhaled, loop_start, loop_index, loop_current
+            if promote_previous and len(loop_current) > 1:
+                # Preserve changes in end-expiratory volume.
+                append_point(boundary.paw, boundary.flow, boundary.volume)
+                loop_previous = (loop_breath, loop_current)
+            loop_seq += 1
+            loop_breath = loop_seq
+            loop_vent_breath = boundary.breath
+            loop_has_exhaled = boundary.flow < -0.5
+            loop_start = boundary.volume
+            loop_index = 0
+            loop_current = []
+            append_point(boundary.paw, boundary.flow, boundary.volume)
+
         for sample in samples:
-            previous = self._loop_sample
+            previous = loop_sample
             if previous is not None and sample.time <= previous.time:
                 continue  # Replayed for the sweep
-            self._loop_sample = sample
-            if previous is None or self._loop_breath is None:
-                self._start_loop(sample)
+            loop_sample = sample
+            if previous is None or loop_breath is None:
+                start_loop(sample)
                 continue
             # The filtered flow crossing can precede or follow breath detection.
             # Retain it until the counter confirms a breath; a small cleft that
@@ -1016,66 +1090,57 @@ class WebSession:
                     volume=previous.volume + fraction * (sample.volume - previous.volume),
                     flow=0.0,
                 )
-                self._loop_pending = [boundary]
-            if self._loop_pending:
-                self._loop_pending.append(sample)
-                first_boundary = self._loop_pending[0]
+                loop_pending = [boundary]
+            if loop_pending:
+                loop_pending.append(sample)
+                first_boundary = loop_pending[0]
                 inspired_l = sample.volume - first_boundary.volume
-                vent_advanced = sample.breath != self._loop_vent_breath
-                if vent_advanced or (not self._loop_has_exhaled and inspired_l >= 0.015) or inspired_l >= 0.060:
+                vent_advanced = sample.breath != loop_vent_breath
+                if vent_advanced or (not loop_has_exhaled and inspired_l >= 0.015) or inspired_l >= 0.060:
                     boundary = first_boundary._replace(breath=sample.breath)
-                    self._start_loop(boundary, promote_previous=self._loop_has_exhaled)
-                    pending = self._loop_pending[1:]
+                    start_loop(boundary, promote_previous=loop_has_exhaled)
+                    pending = loop_pending[1:]
                 elif sample.flow <= 0:
-                    pending = self._loop_pending
+                    pending = loop_pending
                 else:
                     continue
                 for point in pending:
-                    self._sample_loop(point, stride)
-                self._loop_pending = []
-            elif sample.breath != self._loop_vent_breath and (previous.flow >= 0 or sample.flow >= 0):
-                if not self._loop_has_exhaled and len(self._loop_current) > 2:
-                    self._loop_vent_breath = sample.breath
-                    self._sample_loop(sample, stride)
+                    if point.flow < -0.5:
+                        loop_has_exhaled = True
+                    if loop_index % stride == 0:
+                        append_point(point.paw, point.flow, point.volume)
+                    loop_index += 1
+                loop_pending = []
+            elif sample.breath != loop_vent_breath and (previous.flow >= 0 or sample.flow >= 0):
+                if not loop_has_exhaled and len(loop_current) > 2:
+                    loop_vent_breath = sample.breath
+                    if sample.flow < -0.5:
+                        loop_has_exhaled = True
+                    if loop_index % stride == 0:
+                        append_point(sample.paw, sample.flow, sample.volume)
+                    loop_index += 1
                 else:
-                    self._start_loop(sample, promote_previous=self._loop_has_exhaled)
+                    start_loop(sample, promote_previous=loop_has_exhaled)
             else:
-                self._sample_loop(sample, stride)
+                if sample.flow < -0.5:
+                    loop_has_exhaled = True
+                if loop_index % stride == 0:
+                    append_point(sample.paw, sample.flow, sample.volume)
+                loop_index += 1
         # Apnea leaves one breath open; keep a sweep of it.
         limit = round(WAVE_WINDOW_S / LOOP_INTERVAL_S)
-        if len(self._loop_current) > limit:
-            self._loop_current = self._loop_current[-limit:]
-
-    def _start_loop(self, boundary, *, promote_previous: bool = True) -> None:
-        if promote_previous and len(self._loop_current) > 1:
-            # Preserve changes in end-expiratory volume.
-            self._append_loop_point(boundary.paw, boundary.flow, boundary.volume)
-            self._loop_previous = (self._loop_breath, self._loop_current)
-        self._loop_seq += 1
-        self._loop_breath = self._loop_seq
-        self._loop_vent_breath = boundary.breath
-        self._loop_has_exhaled = boundary.flow < -0.5
-        self._loop_start = boundary.volume
-        self._loop_index, self._loop_current = 0, []
-        self._append_loop_point(boundary.paw, boundary.flow, boundary.volume)
-
-    def _sample_loop(self, sample, stride) -> None:
-        if sample.flow < -0.5:
-            self._loop_has_exhaled = True
-        if self._loop_index % stride == 0:
-            self._append_loop_point(sample.paw, sample.flow, sample.volume)
-        self._loop_index += 1
-
-    def _append_loop_point(self, paw, flow, volume) -> None:
-        vol_ml = (volume - self._loop_start) * 1000.0
-        isfinite = math.isfinite
-        point = (
-            round(paw, 2) if isfinite(paw) else None,
-            round(flow, 1) if isfinite(flow) else None,
-            round(vol_ml, 1) if isfinite(vol_ml) else None,
-        )
-        self._loop_current.append(point)
-        self._loop_new.append((self._loop_breath, point))
+        if len(loop_current) > limit:
+            loop_current = loop_current[-limit:]
+        self._loop_sample = loop_sample
+        self._loop_pending = loop_pending
+        self._loop_breath = loop_breath
+        self._loop_vent_breath = loop_vent_breath
+        self._loop_seq = loop_seq
+        self._loop_has_exhaled = loop_has_exhaled
+        self._loop_start = loop_start
+        self._loop_index = loop_index
+        self._loop_current = loop_current
+        self._loop_previous = loop_previous
 
     def _take_loop(self) -> list:
         """Return new loop points as runs of (breath, paw, flow, volume); a replay resends both loops."""
@@ -1083,22 +1148,26 @@ class WebSession:
         self._loop_reset = False
         if self._loop_replay:
             self._loop_replay = False
+            self._loop_new = []
+            out: list[dict] = [{"reset": True}] if reset else []
             runs = [self._loop_previous] if self._loop_previous else []
             if self._loop_current:
                 runs.append((self._loop_breath, self._loop_current))
-            points = [(breath, point) for breath, loop in runs for point in loop]
-        else:
-            points = self._loop_new
+            for breath, loop in runs:
+                if loop:
+                    paw_vals, flow_vals, vol_vals = zip(*loop, strict=True)
+                    out.append({
+                        "breath": breath,
+                        "paw": list(paw_vals),
+                        "flow": list(flow_vals),
+                        "volume": list(vol_vals),
+                    })
+            return out
+        runs_new = self._loop_new
         self._loop_new = []
-        out: list[dict] = [{"reset": True}] if reset else []
-        for breath, (paw, flow, volume) in points:
-            if not out or out[-1].get("breath") != breath:
-                out.append({"breath": breath, "paw": [], "flow": [], "volume": []})
-            run = out[-1]
-            run["paw"].append(paw)
-            run["flow"].append(flow)
-            run["volume"].append(volume)
-        return out
+        if reset:
+            return [{"reset": True}, *runs_new]
+        return runs_new
 
     def _reservoir_status(self) -> dict:
         engine = self.engine
@@ -1122,10 +1191,20 @@ class WebSession:
             "state": state,
         }
 
-    def _controls(self) -> dict:
+    def _controls(self, *, rhythm: str | None = None) -> dict:
         engine = self.engine
         circuit = engine.circuit
         vent = engine.vent.settings
+        tci_map = engine.tci
+        infusion_rates = engine.infusion_rates
+        drugs_state: dict[str, dict] = {}
+        for spec in self._ui_drug_specs:
+            key = spec.key
+            if key not in tci_map and (not spec.has_infusion or infusion_rates.get(key, 0.0) == 0.0):
+                drugs_state[key] = {"rate": 0.0, "target": 0.0, "is_tci": False}
+            else:
+                drugs_state[key] = engine._drug_state_for_spec(spec)
+        last_crisis_active = engine.event_active("last_crisis")
         return {
             "airway": engine.state.airway_mode.value,
             "mask_seal": engine.mask_seal * 100.0,
@@ -1232,10 +1311,7 @@ class WebSession:
                 "p_max": round(vent.p_max),
                 "trigger": round(vent.trigger, 1),
             },
-            "drugs": {
-                spec.key: engine._drug_state_for_spec(spec)
-                for spec in self._ui_drug_specs
-            },
+            "drugs": drugs_state,
             "maintenance_ml_hr": engine.get_continuous_fluid_rate(),
             "nibp_interval": round(engine.nibp.interval),
             "pending_infusions": {
@@ -1270,10 +1346,10 @@ class WebSession:
             "malignant_hyperthermia": engine.malignant_hyperthermia.active,
             "protamine_reaction": engine.coagulation.reaction_active,
             "last_crisis": {
-                "active": engine.event_active("last_crisis"),
+                "active": last_crisis_active,
                 "agent": (
                     engine._last_crisis_drug
-                    if engine.toxicity.dominant_agent == "none" and engine.event_active("last_crisis") and engine._last_crisis_drug
+                    if engine.toxicity.dominant_agent == "none" and last_crisis_active and engine._last_crisis_drug
                     else engine.toxicity.dominant_agent
                 ),
             },
@@ -1282,7 +1358,7 @@ class WebSession:
                 "agent": engine.methemoglobin.trigger_agent,
                 "methb_pct": _num(engine.state.methb_pct, 1),
             },
-            "ecg_rhythm": self._displayed_rhythm(),
+            "ecg_rhythm": self._displayed_rhythm() if rhythm is None else rhythm,
             "bair_hugger": engine.state.bair_hugger_target,
             "fluid_warmer": engine.state.fluid_warmer,
             "extracorporeal": self._extracorporeal_controls(),
@@ -1810,14 +1886,12 @@ class WebSession:
     def _cmd_drug_rate(self, key: str, rate: float):
         spec = get_drug_spec(key)
         rate = domain.bounded_number("infusion rate", rate, 0.0, _max_display_rate(spec))
-        was_tci = spec.key in self.engine.tci
-        previous = self.engine.get_drug_state(key)["rate"]
         self.engine.set_drug_rate(key, rate)
         applied = self.engine.get_drug_state(key)["rate"]
         rate_per_s = self.engine.infusion_rates.get(spec.key, 0.0)
         feedback = (
             check_drug_administration(self.engine, spec.key, rate_per_s=rate_per_s)
-            if (applied > previous or (was_tci and applied > 0.0))
+            if applied > 0.0
             else None
         )
         text = f"{spec.generic_name} infusion {applied:g} {spec.rate_unit}" if applied else f"{spec.generic_name} infusion stopped"
@@ -1830,12 +1904,11 @@ class WebSession:
         if target is not None:
             upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
             target = domain.bounded_number("TCI target", target, 0.0, upper)
-        previous = self.engine.get_drug_state(key)["target"]
         self.engine.set_drug_target(key, target)
         applied = self.engine.get_drug_state(key)
         feedback = (
             check_drug_administration(self.engine, spec.key, target=applied["target"])
-            if applied["target"] > previous
+            if applied["target"] > 0.0
             else None
         )
         text = (
@@ -1900,10 +1973,9 @@ class WebSession:
         )
 
     def _cmd_magnesium_rate(self, g_hr: float):
-        previous = self.engine.magnesium_infusion_g_hr
         self.engine.set_magnesium_infusion(g_hr)
         applied = self.engine.magnesium_infusion_g_hr
-        feedback = check_drug_administration(self.engine, "magnesium_sulfate") if applied > previous else None
+        feedback = check_drug_administration(self.engine, "magnesium_sulfate") if applied > 0.0 else None
         text = f"Magnesium sulfate infusion {applied:g} g/hr" if applied > 0 else "Magnesium sulfate infusion stopped"
         return self._clinical_result(feedback, self._medication_receipt("magnesium_sulfate", text))
 
@@ -1946,13 +2018,12 @@ class WebSession:
         return {"fluid": receipt}
 
     def _cmd_lipid_rate(self, ml_min: float):
-        previous = self.engine.lipid_infusion_ml_min
         self.engine.set_lipid_infusion(ml_min)
         applied = self.engine.lipid_infusion_ml_min
         text = f"20% lipid infusion {applied:g} mL/min" if applied > 0 else "20% lipid infusion stopped"
         feedback = (
             check_drug_administration(self.engine, "lipid", amount=applied)
-            if applied > 0 and applied > previous
+            if applied > 0.0
             else None
         )
         return self._clinical_result(feedback, self._medication_receipt("lipid", text))
@@ -2348,9 +2419,21 @@ class WebSession:
             flow_ml_min=flow_ml_min,
             temp_c=temp_c,
         )
-        proto_label = "del Nido" if str(protocol).strip().lower() == "del_nido" else "Buckberg"
+        proto_norm = str(protocol).strip().lower()
+        proto_label = "del Nido" if proto_norm == "del_nido" else "Buckberg"
         text = f"{proto_label} {phase} ({route}) cardioplegia started"
-        return {"fluid": {"time": self.engine.state.time, "text": text}}
+        receipt = {"fluid": {"time": self.engine.state.time, "text": text}}
+        if proto_norm == "del_nido":
+            from anasim.extracorporeal.cardioplegia import CARDIOPLEGIA_RECIPES
+
+            phase_norm = str(phase).strip().lower()
+            recipe = CARDIOPLEGIA_RECIPES.get((proto_norm, phase_norm))
+            lido_mg_l = recipe.delivered_lidocaine_mg_l if recipe is not None else 98.0
+            lido_mg = lido_mg_l * (self.engine.extracorporeal.state.cardioplegia_remaining_ml / 1000.0)
+            feedback = check_drug_administration(self.engine, "lidocaine", amount=lido_mg)
+            if feedback is not None:
+                return self._clinical_result(feedback, receipt)
+        return receipt
 
     def _cmd_cardioplegia_stop(self):
         self.engine.stop_cardioplegia()

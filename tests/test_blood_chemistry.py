@@ -9,6 +9,7 @@ from anasim.physiology.blood_chemistry import BloodChemistry, extracellular_cont
 MMHG_PER_KPA = 7.5006168270417
 
 
+@pytest.mark.clinical
 def test_rees_table_2_normal_oxygenated_blood():
     model = BloodChemistry(hemoglobin_mmol_l=9.3, hematocrit=9.3 / 21.0)
     state = model.equilibrate(ph=7.4, pco2_mmhg=5.33 * MMHG_PER_KPA, oxygen_saturation=1.0)
@@ -21,6 +22,7 @@ def test_rees_table_2_normal_oxygenated_blood():
     assert state.buffer_base_meq_l == pytest.approx(55.3, abs=0.15)
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize(
     "pco2_kpa,saturation,buffer_base,expected_ph",
     [
@@ -63,6 +65,7 @@ def test_hemoglobin_limits_the_ph_fall_during_acute_co2_retention():
     assert 0.0 < ph_falls[1] < ph_falls[0]
 
 
+@pytest.mark.invariant
 def test_co2_capacity_matches_solved_buffering():
     model = BloodChemistry(hemoglobin_mmol_l=9.3, hematocrit=9.3 / 21.0)
     buffer_base = model.evaluate(7.4, 40.0, 0.98).buffer_base
@@ -90,6 +93,7 @@ def test_haldane_effect_matches_independent_blood_transport_reference():
     assert deoxygenated.ph > oxygenated.ph
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("fluid_ratio", [1e-6, 2.5, 1e10])
 def test_contact_equilibrium_is_stable_across_blood_aliquot_sizes(fluid_ratio):
     model = BloodChemistry(hemoglobin_mmol_l=9.3, hematocrit=9.3 / 21.0)
@@ -104,6 +108,7 @@ def test_contact_equilibrium_is_stable_across_blood_aliquot_sizes(fluid_ratio):
     assert result.blood.ph == pytest.approx(7.23, abs=1e-9)
 
 
+@pytest.mark.invariant
 def test_solution_is_independent_of_initial_ph_including_search_limits():
     model = BloodChemistry(hemoglobin_mmol_l=9.3, hematocrit=9.3 / 21.0)
     for ph, pressure, saturation in ((6.0, 160.0, 0.1), (7.2, 80.0, 0.7), (7.6, 20.0, 0.98), (8.5, 5.0, 0.7)):
@@ -115,6 +120,7 @@ def test_solution_is_independent_of_initial_ph_including_search_limits():
             assert state.co2_capacity == pytest.approx(target.co2_capacity, rel=1e-10)
 
 
+@pytest.mark.invariant
 def test_mixing_preserves_buffer_base_and_co2_for_different_cell_compositions():
     first = BloodChemistry(hemoglobin_mmol_l=7.0, hematocrit=0.45, plasma_buffer_mmol_l=18.0)
     second = BloodChemistry(hemoglobin_mmol_l=10.0, hematocrit=0.35, plasma_buffer_mmol_l=30.0)

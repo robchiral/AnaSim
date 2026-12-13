@@ -1,5 +1,5 @@
 // Page controller: loading, setup, and the running session.
-import { $, setText } from "./display.js";
+import { $, setHidden, setText } from "./display.js";
 import { Controls } from "./controls.js";
 import { Monitor } from "./monitor.js";
 import { MonitorAudio } from "./audio.js";
@@ -31,6 +31,7 @@ let casePanel = null;
 let trends = null;
 let last = null;
 let arrestShown = false;
+let lastStepStatusKey = null;
 let cshtTimer = null;
 const pending = new Map();
 let nextId = 1;
@@ -119,7 +120,12 @@ function onMessage({ data }) {
         updateBar(last);
       }
       casePanel?.freezeControls();
-      alertDialog("Simulation stopped", data.message);
+      if (!$("setup")?.hidden && $("setup-start")?.disabled) {
+        setupError(data.message);
+      } else {
+        if ($("setup-start")?.disabled) setupError(data.message);
+        alertDialog("Simulation stopped", data.message);
+      }
       break;
   }
 }
@@ -454,6 +460,7 @@ function startSession(sessionInfo) {
   trends?.destroy();
   last = null;
   arrestShown = false;
+  lastStepStatusKey = null;
   delete $("step-instruction").dataset.instruction;
   $("setup-start").disabled = false;
   $("setup-start").textContent = setupStartLabel($("setup-form"));
@@ -489,8 +496,11 @@ function startSession(sessionInfo) {
 }
 
 function refreshCsht() {
-  if ($("app").hidden || !controls.needsCsht()) return;
-  send("csht").then((values) => controls.showCsht(values)).catch(() => {});
+  const current = controls;
+  if ($("app").hidden || !current || current.destroyed || current.ended || !current.needsCsht()) return;
+  send("csht").then((values) => {
+    if (controls === current && !current.destroyed) current.showCsht(values);
+  }).catch(() => {});
 }
 
 function onTick(snap) {
@@ -574,16 +584,21 @@ function updateScenario(step) {
     instructionEl.dataset.normalizedInstruction = normalizeStepText(instructionEl.textContent);
   }
   setText($("scenario-count"), `Step ${step.index + 1} of ${total}`);
-  target.hidden = !step.target_tab || controls.currentTab === step.target_tab;
+  setHidden(target, !step.target_tab || controls.currentTab === step.target_tab);
   if (step.target_tab) {
     const tab = controls.tabs.find((button) => button.dataset.tab === step.target_tab);
     setText(target, `Open ${tab.textContent.toLowerCase()}`);
   }
-  const instruction = instructionEl.dataset.normalizedInstruction ?? normalizeStepText(instructionEl.textContent);
-  const cue = normalizeStepText(step.status);
-  const repeated = instruction === cue || instruction.startsWith(`${cue} `) || instruction.startsWith(`${cue}.`);
-  setText(status, step.met || repeated ? "" : step.status);
-  next.disabled = !step.met;
+  const statusKey = `${step.met ? 1 : 0}\0${step.status}\0${step.instruction}`;
+  if (statusKey !== lastStepStatusKey) {
+    lastStepStatusKey = statusKey;
+    const instruction = instructionEl.dataset.normalizedInstruction ?? normalizeStepText(instructionEl.textContent);
+    const cue = normalizeStepText(step.status);
+    const repeated = instruction === cue || instruction.startsWith(`${cue} `) || instruction.startsWith(`${cue}.`);
+    setText(status, step.met || repeated ? "" : step.status);
+  }
+  const nextDisabled = !step.met;
+  if (next.disabled !== nextDisabled) next.disabled = nextDisabled;
   setText(next, step.met && step.index === total - 1 ? "Finish and review" : "Continue");
 }
 
@@ -694,13 +709,22 @@ function download(filename, text) {
 
 // --- Dialogs ------------------------------------------------------------
 
+let dialogQueue = Promise.resolve();
+
 function confirmDialog(title, text, buttons) {
-  const dialog = $("dialog");
-  $("dialog-title").textContent = title;
-  $("dialog-text").textContent = text;
-  const row = $("dialog-buttons");
-  row.replaceChildren();
-  return new Promise((resolve) => {
+  const run = () => new Promise((resolve) => {
+    const dialog = $("dialog");
+    $("dialog-title").textContent = title;
+    $("dialog-text").textContent = text;
+    const row = $("dialog-buttons");
+    row.replaceChildren();
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dialog.oncancel = null;
+      resolve(value);
+    };
     buttons.forEach(([label, variant], index) => {
       const button = Object.assign(document.createElement("button"), {
         type: "button",
@@ -708,14 +732,21 @@ function confirmDialog(title, text, buttons) {
         textContent: label,
       });
       button.onclick = () => {
-        dialog.close();
-        resolve(index);
+        if (dialog.open) dialog.close();
+        finish(index);
       };
       row.append(button);
     });
-    dialog.oncancel = () => resolve(-1);
+    dialog.oncancel = (event) => {
+      event?.preventDefault?.();
+      if (dialog.open) dialog.close();
+      finish(-1);
+    };
     if (!dialog.open) dialog.showModal();
   });
+  const next = dialogQueue.then(run, run);
+  dialogQueue = next.then(() => undefined, () => undefined);
+  return next;
 }
 
 function alertDialog(title, text) {

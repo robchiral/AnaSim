@@ -13,7 +13,8 @@ class Capnograph:
     """
 
     # Fitted to Dräger Primus VitalDB recordings (5-fold CV choice: 15 mmHg/L)
-    # with obstructive steepening calibrated to Yaron 1996.
+    # with obstructive steepening informed by time-based capnographic slope (mmHg/s)
+    # in acute asthma (Yaron 1996).
     ANALYZER_TAU = 0.12  # s, each of two first-order stages
     PHASE_II_VOLUME = 0.10  # L, spread of path dead spaces
     PHASE_III_SLOPE = 15.0  # mmHg/L at normal alveolar PCO2
@@ -53,6 +54,7 @@ class Capnograph:
         self._exhaled_alveolar = 0.0
         self._breath_volume = 0.0  # Inspired volume of the current breath, L.
         self._inhaled = 0.0
+        self._inhale_dur_s = 0.0
         self._port_co2 = 0.0
         self._reentry_co2 = 0.0
         self.breath_index = 0
@@ -60,6 +62,14 @@ class Capnograph:
         self._stages = [0.0, 0.0]
         self.co2 = 0.0
         self.exhaling = False
+
+    def _is_fresh_breath(self, cpr_oscillating: bool) -> bool:
+        """True once inspired volume has cleanly flushed dead space beyond CPR recoil."""
+        if self._inhaled <= self.dead_space:
+            return False
+        if not cpr_oscillating:
+            return True
+        return self._inhaled > 1.35 * self.dead_space or self._inhale_dur_s >= 0.45
 
     def step(
         self,
@@ -79,6 +89,8 @@ class Capnograph:
         """
         if not (0.0 < dt < math.inf) or not (-math.inf < volume_change < math.inf):
             return self.co2
+        end_tidal = float(end_tidal) if math.isfinite(end_tidal) else 0.0
+        obstruction = max(0.0, min(1.0, float(obstruction))) if math.isfinite(obstruction) else 0.0
         exhaled = -volume_change
         passive_creep = (
             0.0 < exhaled <= self.PASSIVE_CREEP_L_S * dt
@@ -93,21 +105,25 @@ class Capnograph:
         else:
             self._no_flow_s += dt
         if self.exhaling:
-            if self._inhaled > self.dead_space:
+            if self._is_fresh_breath(cpr_oscillating):
                 # Fresh gas reached the alveoli, so this is a new exhalation.
                 self._breath_volume = self._inhaled
                 self._exhaled_alveolar = 0.0
                 self.breath_index += 1
                 self._inhaled = 0.0
+                self._inhale_dur_s = 0.0
             elif cpr_oscillating:
                 # A brief compression reversal pushes the fresh-gas front back
                 # without erasing prior inspiratory progress in the same breath.
                 self._inhaled = max(0.0, self._inhaled - exhaled)
+                if self._inhaled <= 1e-9:
+                    self._inhale_dur_s = 0.0
             else:
                 # A small effort interrupts this expiration. Its returning gas
                 # must not advance the alveolar concentration profile twice.
                 self._exhaled_alveolar = max(0.0, self._exhaled_alveolar - self._inhaled)
                 self._inhaled = 0.0
+                self._inhale_dur_s = 0.0
             slope_scale = min(1.0, max(0.0, end_tidal) / self.PHASE_III_REF_ETCO2)
             slope = self.PHASE_III_SLOPE * slope_scale * (1.0 + 3.5 * obstruction)
             # Allow for transit through dead space, using this inspiration's
@@ -148,14 +164,15 @@ class Capnograph:
                 self._reentry_co2 = sample
         elif active_flow:
             inhaled = -exhaled
-            prev_inhaled = self._inhaled
+            was_fresh = self._is_fresh_breath(cpr_oscillating)
             self._inhaled += inhaled
+            self._inhale_dur_s += dt
             if cpr_oscillating:
                 self._exhaled_alveolar = max(0.0, self._exhaled_alveolar - inhaled)
             col = self._column
-            if not cpr_oscillating or self._inhaled > self.dead_space:
-                # Laminar inspiration or full breath (> dead_space) flushes the column cleanly.
-                if cpr_oscillating and prev_inhaled <= self.dead_space:
+            if not cpr_oscillating or self._is_fresh_breath(cpr_oscillating):
+                # Laminar inspiration or full breath beyond CPR recoil flushes the column cleanly.
+                if cpr_oscillating and not was_fresh:
                     col.clear()
                     col.append([self._col_len, 0.0])
                 elif not (len(col) == 1 and col[0][1] == 0.0):
@@ -283,6 +300,8 @@ class EtCO2Readout:
         self._breath_was_full = False
         self._had_shallow_insp = False
         self._insp_max_l = 0.0
+        self._inhale_dur_s = 0.0
+        self._exhale_dur_s = 0.0
         self._breath_peaks: deque[float] = deque(maxlen=16)
 
     @property
@@ -338,6 +357,8 @@ class EtCO2Readout:
         self._breath_was_full = False
         self._had_shallow_insp = False
         self._insp_max_l = 0.0
+        self._inhale_dur_s = 0.0
+        self._exhale_dur_s = 0.0
         self.et_gases = et_gases if self._has_sample else (0.0, 0.0, 0.0, 0.0)
         self._peak_gases = self.et_gases
         self._exhale_gases = self.et_gases
@@ -366,6 +387,8 @@ class EtCO2Readout:
         self._breath_was_full = False
         self._had_shallow_insp = False
         self._insp_max_l = 0.0
+        self._inhale_dur_s = 0.0
+        self._exhale_dur_s = 0.0
         if disconnected:
             self._has_sample = False
             self._has_gas_sample = False
@@ -388,11 +411,12 @@ class EtCO2Readout:
             self._last_full_breath_clock = None
         self._expire()
 
-    def _latch_gas_only(self) -> None:
+    def _latch_gas_only(self, *, clear_peaks: bool = True) -> None:
         """Refresh end-tidal O2/agent readings on a full breath with < 1 mmHg CO2 (e.g. arrest)."""
         if not self._saw_exhale_gases:
             return
-        self._breath_peaks.clear()
+        if clear_peaks:
+            self._breath_peaks.clear()
         self.et_gases = self._exhale_gases
         self._gas_age_s = 0.0
         self._has_gas_sample = True
@@ -430,7 +454,8 @@ class EtCO2Readout:
             and (self._clock - self._last_full_breath_clock) <= self.peak_window_s
         )
         # Track the newest valid breath immediately on full-VT breaths (> dead space)
-        # so abrupt CO2 drops (e.g., cardioplegia arrest, PE) are not masked for 15 s.
+        # so abrupt CO2 drops (e.g., cardioplegia arrest, PE) are not masked for the
+        # 11 s rolling peak window.
         # Filter shallow interposed breaths (<70% of the rolling peak) while full breaths
         # continue within peak_window_s, accepting sustained shallow breaths once no
         # recent full breath is present.
@@ -466,6 +491,24 @@ class EtCO2Readout:
         self._ever_sampled = True
         self._had_exhalation_peak = True
 
+    def resync_from_light(self) -> None:
+        """Clear in-progress waveform peak accumulators when resuming full waveform rendering."""
+        self._peak = 0.0
+        self._peak_gases = (0.0, 0.0, 0.0, 0.0)
+        self._exhaling = False
+        self._exhale_dur_s = 0.0
+        self._breath_was_full = False
+        self._had_shallow_insp = False
+        self._insp_max_l = 0.0
+        self._inhale_dur_s = 0.0
+        self._latched = False
+        self._had_exhalation_peak = False
+        self._saw_exhale_gases = False
+        self._recent_peaks.clear()
+        self._latched_breath_index = None
+        self._last_full_breath_clock = None
+        self._consecutive_low_peaks = 0
+
     def update(
         self,
         dt: float,
@@ -481,8 +524,11 @@ class EtCO2Readout:
         accept_decaying: bool = False,
     ) -> None:
         """Advance with one capnograph sample, latching completed and shallow breaths."""
-        if not (0.0 <= dt < math.inf):
+        if not (0.0 < dt < math.inf):
             return
+        co2 = float(co2) if math.isfinite(co2) else 0.0
+        inhaled_l = float(inhaled_l) if math.isfinite(inhaled_l) else 0.0
+        dead_space_l = max(0.0, float(dead_space_l)) if math.isfinite(dead_space_l) else 0.0
         self._clock += dt
         self._age_s += dt
         self._gas_age_s += dt
@@ -512,12 +558,14 @@ class EtCO2Readout:
             if self._has_gas_sample and self._gas_age_s > cap_age:
                 self._gas_age_s = cap_age
         if breath_index is not None and breath_index != self._last_breath_index:
+            cpr_sustained = not cpr_oscillating or self._exhale_dur_s >= 0.45
             if self._peak > 1.0 and not self._latched:
-                self._latch_peak(
-                    self._last_breath_index,
-                    shallow=self._had_shallow_insp and not self._breath_was_full,
-                    accept_decaying=accept_decaying,
-                )
+                if cpr_sustained:
+                    self._latch_peak(
+                        self._last_breath_index,
+                        shallow=self._had_shallow_insp and not self._breath_was_full,
+                        accept_decaying=accept_decaying,
+                    )
             elif accept_decaying and not self._latched and not self._had_exhalation_peak:
                 self._recent_peaks.clear()
                 self._last_full_breath_clock = None
@@ -525,14 +573,20 @@ class EtCO2Readout:
                 self.value = 0.0
                 self._has_sample = False
                 self._latch_gas_only()
-            elif not self._latched:
-                self._latch_gas_only()
+            elif not self._latched and not self._had_exhalation_peak:
+                # Chest-compression oscillations briefly reverse dead-space flow between
+                # breaths (~0.25-0.30 s half-cycle, Leturiondo 2018); only sustained
+                # zero-CO2 exhalations clear trailing breath history.
+                self._latch_gas_only(clear_peaks=cpr_sustained)
             self._last_breath_index = breath_index
             self._peak = 0.0
             self._latched = False
+            self._had_exhalation_peak = False
             self._breath_was_full = True
             self._had_shallow_insp = False
             self._insp_max_l = 0.0
+            self._inhale_dur_s = 0.0
+            self._exhale_dur_s = 0.0
         if exhaling and not self._exhaling and not cpr_oscillating:
             if self._insp_max_l > 0.0:
                 if dead_space_l <= 0.0 or self._insp_max_l > dead_space_l:
@@ -546,11 +600,33 @@ class EtCO2Readout:
                         self._latched = False
                         self._saw_exhale_gases = False
                 self._insp_max_l = 0.0
+        if exhaling:
+            self._exhale_dur_s += dt
+            if inhaled_l <= 1e-9:
+                self._inhale_dur_s = 0.0
+        elif inhaled_l > 0.0:
+            self._inhale_dur_s += dt
+        else:
+            self._inhale_dur_s = 0.0
         exhalation_ended = self._exhaling and not exhaling
-        new_inspiration = not exhaling and dead_space_l > 0.0 and inhaled_l > dead_space_l
+        new_inspiration = (
+            not exhaling
+            and dead_space_l > 0.0
+            and (
+                (inhaled_l > 1.35 * dead_space_l or (inhaled_l > dead_space_l and self._inhale_dur_s >= 0.45))
+                if cpr_oscillating
+                else inhaled_l > dead_space_l
+            )
+        )
         insp_started = exhalation_ended and inhaled_l > 0.0
         end_pause = exhalation_ended and inhaled_l <= 0.0
         breath_is_full = self._breath_was_full or dead_space_l <= 0.0
+        # During CPR, chest-compression rebounds interrupt exhalation on ~0.25-0.30 s
+        # half-cycles (Leturiondo 2018); wait for full alveolar plateau development
+        # (>= 1.2 s cumulative exhalation) before latching on an expiratory pause.
+        eff_end_pause = end_pause and (
+            not cpr_oscillating or (breath_is_full and self._exhale_dur_s >= 1.2)
+        )
         # Shallow breaths that move less than dead_space_l past the port (e.g. partial
         # mask leak or shallow ETT breaths) still cycle a measurable capnogram (> 3 mmHg);
         # classify from the breath's own inspired volume rather than the next breath's first sample.
@@ -570,24 +646,28 @@ class EtCO2Readout:
             and dead_space_l > 0.0
             and inhaled_l <= dead_space_l
         )
-        if exhaling:
+        if exhaling and not cpr_oscillating:
             self._had_exhalation_peak = False
         if exhaling and et_gases is not None:
             self._exhale_gases = et_gases
             self._saw_exhale_gases = True
-        if exhaling and co2 > self._peak:
+        if (
+            exhaling
+            or (cpr_oscillating and self._exhale_dur_s > 0.0 and not new_inspiration)
+        ) and co2 > self._peak:
             self._peak = co2
             if et_gases is not None:
                 self._peak_gases = et_gases
                 if self._has_sample and co2 > 1.0 and co2 >= self.value - 1.0:
                     self.et_gases = et_gases
             self._latched = False
-        if (end_pause or new_inspiration or full_transition or shallow_cycle) and not self._latched:
-            if self._peak > 1.0 and (not cpr_oscillating or breath_is_full or end_pause or new_inspiration):
-                if not cpr_oscillating or breath_is_full or new_inspiration or not (dead_space_l > 0.0 and end_pause and not self._breath_was_full):
+        if (eff_end_pause or new_inspiration or full_transition or shallow_cycle) and not self._latched:
+            cpr_sustained = not cpr_oscillating or self._exhale_dur_s >= 0.45
+            if self._peak > 1.0 and cpr_sustained and (not cpr_oscillating or breath_is_full or eff_end_pause or new_inspiration):
+                if not cpr_oscillating or breath_is_full or new_inspiration or not (dead_space_l > 0.0 and eff_end_pause and not self._breath_was_full):
                     self._latch_peak(breath_index, shallow=shallow_cycle, accept_decaying=accept_decaying)
                     self._latched = True
-            elif accept_decaying and not self._had_exhalation_peak and (end_pause or new_inspiration or full_transition):
+            elif accept_decaying and not self._had_exhalation_peak and (eff_end_pause or new_inspiration or full_transition):
                 self._recent_peaks.clear()
                 self._last_full_breath_clock = None
                 self._consecutive_low_peaks = 0
@@ -596,11 +676,14 @@ class EtCO2Readout:
                 self._latch_gas_only()
                 self._latched = True
             elif new_inspiration or full_transition:
-                self._latch_gas_only()
+                self._latch_gas_only(
+                    clear_peaks=(not cpr_oscillating or (cpr_sustained and not self._had_exhalation_peak)),
+                )
                 self._latched = True
-        if new_inspiration or full_transition or shallow_cycle or (end_pause and dead_space_l <= 0.0):
+        if new_inspiration or full_transition or shallow_cycle or (eff_end_pause and dead_space_l <= 0.0):
             self._peak = 0.0
             self._latched = False
+            self._exhale_dur_s = 0.0
             if shallow_cycle:
                 self._had_shallow_insp = False
         if not exhaling:
@@ -628,3 +711,437 @@ class EtCO2Readout:
             self._had_shallow_insp = False
         if not (self._has_gas_sample and self._gas_age_s <= eff_timeout):
             self.et_gases = (0.0, 0.0, 0.0, 0.0)
+
+
+def step_capno_batch(
+    capno: Capnograph,
+    readout: EtCO2Readout,
+    samples: list[tuple[float, float, float, float, float]],
+    *,
+    dt: float,
+    substeps: int,
+    port_share: float,
+    end_tidal: float,
+    obstruction: float = 0.0,
+    et_gases: tuple[float, float, float, float] | None = None,
+    expected_period_s: float | None = None,
+    cpr_oscillating: bool = False,
+    accept_decaying: bool = False,
+) -> list[float]:
+    """Fused Capnograph + EtCO2Readout batch advance across ventilator sub-samples."""
+    _inf = math.inf
+    _exp = math.exp
+    _expm1 = math.expm1
+    end_tidal_val = float(end_tidal) if math.isfinite(end_tidal) else 0.0
+    obstruction_val = max(0.0, min(1.0, float(obstruction))) if math.isfinite(obstruction) else 0.0
+    slope_scale = min(1.0, max(0.0, end_tidal_val) / capno.PHASE_III_REF_ETCO2)
+    slope = capno.PHASE_III_SLOPE * slope_scale * (1.0 + 3.5 * obstruction_val)
+    dead_space = capno.dead_space
+    phase_ii_vol = capno.PHASE_II_VOLUME
+    min_flow_rate = capno.MIN_FLOW_L_S
+    passive_creep_rate = capno.PASSIVE_CREEP_L_S
+    analyzer_tau = capno.ANALYZER_TAU
+    port_wash_vol = capno.PORT_WASH_VOL
+    stream_mix_vol = capno.STREAM_MIX_VOL
+    stream_keep_frac = 1.0 - capno.STREAM_FRESH_FRAC
+
+    has_expected_period = expected_period_s is not None and 0.0 < expected_period_s < _inf
+    fixed_period_hint = (
+        (30.0 if expected_period_s > 30.0 else expected_period_s)
+        if has_expected_period and expected_period_s is not None
+        else 0.0
+    )
+    allow_age_hold = expected_period_s is None or expected_period_s <= 32.0
+    readout_timeout = readout.timeout_s
+    fixed_eff_timeout = (
+        max(readout_timeout, min(32.0, 1.25 * fixed_period_hint))
+        if has_expected_period and fixed_period_hint > 0.0
+        else readout_timeout
+    )
+
+    col = capno._column
+    win = capno._window
+    push = capno._push
+    shift_inward = capno._shift_column_inward
+    s0, s1 = capno._stages
+    last_dt = capno._last_dt
+    last_z = capno._last_z
+    last_decay = capno._last_decay
+    last_nf_dt = capno._last_noflow_dt
+    last_nf_decay = capno._last_noflow_decay
+
+    waves: list[float] = []
+    waves_append = waves.append
+    elapsed = 0.0
+    substep_dt = dt / substeps
+    next_t = substep_dt - 1e-9
+    max_hold = substeps - 1
+
+    def _advance_one(d: float, raw_change: float) -> None:
+        nonlocal s0, s1, last_dt, last_z, last_decay, last_nf_dt, last_nf_decay, elapsed, next_t
+        vol_change = raw_change * port_share
+        if 0.0 < d < _inf and -_inf < vol_change < _inf:
+            exhaled = -vol_change
+            passive_creep = (
+                0.0 < exhaled <= passive_creep_rate * d
+                and capno._inhaled <= dead_space
+                and capno._exhaled_alveolar >= capno._breath_volume
+            )
+            flow_floor = passive_creep_rate * d if passive_creep else min_flow_rate * d
+            active_flow = abs(exhaled) > flow_floor
+            exhaling = active_flow and exhaled > 0.0
+            capno.exhaling = exhaling
+            if active_flow:
+                capno._no_flow_s = 0.0
+            else:
+                capno._no_flow_s += d
+            if exhaling:
+                inhaled_cur = capno._inhaled
+                is_fresh = (
+                    inhaled_cur > dead_space
+                    and (not cpr_oscillating or inhaled_cur > 1.35 * dead_space or capno._inhale_dur_s >= 0.45)
+                )
+                if is_fresh:
+                    capno._breath_volume = inhaled_cur
+                    capno._exhaled_alveolar = 0.0
+                    capno.breath_index += 1
+                    capno._inhaled = 0.0
+                    capno._inhale_dur_s = 0.0
+                elif cpr_oscillating:
+                    rem_inh = inhaled_cur - exhaled
+                    capno._inhaled = rem_inh if rem_inh > 0.0 else 0.0
+                    if capno._inhaled <= 1e-9:
+                        capno._inhale_dur_s = 0.0
+                else:
+                    exh_alv = capno._exhaled_alveolar - inhaled_cur
+                    capno._exhaled_alveolar = exh_alv if exh_alv > 0.0 else 0.0
+                    capno._inhaled = 0.0
+                    capno._inhale_dur_s = 0.0
+                leaving = capno._exhaled_alveolar + 0.5 * exhaled
+                remaining = capno._breath_volume - leaving - dead_space
+                if remaining < 0.0:
+                    remaining = 0.0
+                pco2 = end_tidal_val - slope * remaining
+                if pco2 < 0.0:
+                    pco2 = 0.0
+                capno._exhaled_alveolar += exhaled
+                push(col, exhaled, pco2, True)
+                rem = exhaled
+                win_vol = capno._window_volume
+                win_co2 = capno._window_co2
+                while rem > 1e-12 and col:
+                    slug = col[0]
+                    part = rem if rem < slug[0] else slug[0]
+                    slug_co2 = slug[1]
+                    push(win, part, slug_co2, True)
+                    win_vol += part
+                    win_co2 += part * slug_co2
+                    slug[0] -= part
+                    rem -= part
+                    if slug[0] <= 1e-12:
+                        col.popleft()
+                excess = win_vol - phase_ii_vol
+                if excess > 0.0:
+                    while excess > 1e-12 and win:
+                        slug = win[0]
+                        part = excess if excess < slug[0] else slug[0]
+                        win_vol -= part
+                        win_co2 -= part * slug[1]
+                        slug[0] -= part
+                        excess -= part
+                        if slug[0] <= 1e-12:
+                            win.popleft()
+                capno._window_volume = win_vol
+                capno._window_co2 = win_co2
+                sample = win_co2 / win_vol if win_vol > 0.0 else 0.0
+                capno._port_co2 = sample
+                if sample > capno._reentry_co2:
+                    capno._reentry_co2 = sample
+            elif active_flow:
+                inhaled = -exhaled
+                inh_before = capno._inhaled
+                was_fresh = (
+                    inh_before > dead_space
+                    and (not cpr_oscillating or inh_before > 1.35 * dead_space or capno._inhale_dur_s >= 0.45)
+                )
+                inh_after = inh_before + inhaled
+                capno._inhaled = inh_after
+                capno._inhale_dur_s += d
+                if cpr_oscillating:
+                    exh_alv = capno._exhaled_alveolar - inhaled
+                    capno._exhaled_alveolar = exh_alv if exh_alv > 0.0 else 0.0
+                now_fresh = (
+                    inh_after > dead_space
+                    and (not cpr_oscillating or inh_after > 1.35 * dead_space or capno._inhale_dur_s >= 0.45)
+                )
+                if not cpr_oscillating or now_fresh:
+                    if cpr_oscillating and not was_fresh:
+                        col.clear()
+                        col.append([capno._col_len, 0.0])
+                    elif not (len(col) == 1 and col[0][1] == 0.0):
+                        shift_inward(col, inhaled, 0.0)
+                    if win:
+                        win.clear()
+                    capno._window_volume = capno._window_co2 = 0.0
+                    capno._port_co2 = 0.0
+                    capno._reentry_co2 = 0.0
+                    sample = 0.0
+                else:
+                    xw = inhaled / port_wash_vol
+                    avg_wash = -_expm1(-xw) / xw if xw > 1e-6 else 1.0 - 0.5 * xw
+                    sample = capno._port_co2 * avg_wash
+                    capno._port_co2 *= _exp(-xw)
+                    xm = inhaled / stream_mix_vol
+                    avg_mix = -_expm1(-xm) / xm if xm > 1e-6 else 1.0 - 0.5 * xm
+                    c_enter = stream_keep_frac * capno._reentry_co2 * avg_mix
+                    capno._reentry_co2 *= _exp(-xm)
+                    if not (len(col) == 1 and col[0][1] == 0.0 and c_enter == 0.0):
+                        shift_inward(col, inhaled, c_enter)
+                    if win:
+                        win.clear()
+                    capno._window_volume = capno._window_co2 = 0.0
+            else:
+                if capno._no_flow_s > 1.5:
+                    if d != last_nf_dt:
+                        last_nf_dt = d
+                        last_nf_decay = _exp(-d / 1.8)
+                    capno._decay_window(last_nf_decay)
+                    capno._port_co2 *= last_nf_decay
+                    capno._reentry_co2 *= last_nf_decay
+                    sample = capno._window_co2 / capno._window_volume if capno._window_volume > 0.0 else 0.0
+                else:
+                    sample = capno._window_co2 / capno._window_volume if capno._window_volume > 0.0 else s0
+            if d != last_dt:
+                last_dt = d
+                last_z = d / analyzer_tau
+                last_decay = _exp(-last_z)
+            diff0 = s0 - sample
+            s0 = sample + diff0 * last_decay
+            s1 = sample + (s1 - sample + last_z * diff0) * last_decay
+            if capno._no_flow_s > 1.5 and s1 < 0.25 and sample < 0.25:
+                capno._decay_window(0.0)
+                capno._port_co2 = 0.0
+                capno._reentry_co2 = 0.0
+                s0 = s1 = 0.0
+            value = s1
+        else:
+            value = s1
+
+        # Inline EtCO2Readout.update with step-constant validation hoisted.
+        if 0.0 < d < _inf:
+            exhaling_r = capno.exhaling
+            inhaled_r = capno._inhaled
+            breath_idx = capno.breath_index
+            readout._clock += d
+            readout._age_s += d
+            readout._gas_age_s += d
+            if has_expected_period:
+                eff_timeout = fixed_eff_timeout
+            else:
+                period_hint = readout._last_interval_s
+                if period_hint > 0.0:
+                    eff_t = 1.25 * period_hint
+                    if eff_t > 32.0:
+                        eff_t = 32.0
+                    eff_timeout = eff_t if eff_t > readout_timeout else readout_timeout
+                else:
+                    eff_timeout = readout_timeout
+            readout._effective_timeout_s = eff_timeout
+            if (
+                exhaling_r
+                and value > 1.0
+                and value >= readout._peak - 0.5
+                and readout._has_sample
+                and allow_age_hold
+            ):
+                cap_age = eff_timeout - 1e-6
+                if cap_age < 0.0:
+                    cap_age = 0.0
+                if readout._age_s > cap_age:
+                    readout._age_s = cap_age
+                if readout._has_gas_sample and readout._gas_age_s > cap_age:
+                    readout._gas_age_s = cap_age
+            if breath_idx != readout._last_breath_index:
+                cpr_sustained = not cpr_oscillating or readout._exhale_dur_s >= 0.45
+                if readout._peak > 1.0 and not readout._latched:
+                    if cpr_sustained:
+                        readout._latch_peak(
+                            readout._last_breath_index,
+                            shallow=readout._had_shallow_insp and not readout._breath_was_full,
+                            accept_decaying=accept_decaying,
+                        )
+                elif accept_decaying and not readout._latched and not readout._had_exhalation_peak:
+                    readout._recent_peaks.clear()
+                    readout._last_full_breath_clock = None
+                    readout._consecutive_low_peaks = 0
+                    readout.value = 0.0
+                    readout._has_sample = False
+                    readout._latch_gas_only()
+                elif not readout._latched and not readout._had_exhalation_peak:
+                    readout._latch_gas_only(clear_peaks=cpr_sustained)
+                readout._last_breath_index = breath_idx
+                readout._peak = 0.0
+                readout._latched = False
+                readout._had_exhalation_peak = False
+                readout._breath_was_full = True
+                readout._had_shallow_insp = False
+                readout._insp_max_l = 0.0
+                readout._inhale_dur_s = 0.0
+                readout._exhale_dur_s = 0.0
+            if exhaling_r and not readout._exhaling and not cpr_oscillating:
+                if readout._insp_max_l > 0.0:
+                    if readout._insp_max_l > dead_space:
+                        readout._breath_was_full = True
+                        readout._had_shallow_insp = False
+                    else:
+                        readout._breath_was_full = False
+                        readout._had_shallow_insp = True
+                        if readout._latched:
+                            readout._peak = 0.0
+                            readout._latched = False
+                            readout._saw_exhale_gases = False
+                    readout._insp_max_l = 0.0
+            if exhaling_r:
+                readout._exhale_dur_s += d
+                if inhaled_r <= 1e-9:
+                    readout._inhale_dur_s = 0.0
+            elif inhaled_r > 0.0:
+                readout._inhale_dur_s += d
+            else:
+                readout._inhale_dur_s = 0.0
+            exhalation_ended = readout._exhaling and not exhaling_r
+            new_inspiration = (
+                not exhaling_r
+                and (
+                    (inhaled_r > 1.35 * dead_space or (inhaled_r > dead_space and readout._inhale_dur_s >= 0.45))
+                    if cpr_oscillating
+                    else inhaled_r > dead_space
+                )
+            )
+            insp_started = exhalation_ended and inhaled_r > 0.0
+            end_pause = exhalation_ended and inhaled_r <= 0.0
+            breath_is_full = readout._breath_was_full
+            eff_end_pause = end_pause and (
+                not cpr_oscillating or (breath_is_full and readout._exhale_dur_s >= 1.2)
+            )
+            shallow_cycle = (
+                not cpr_oscillating
+                and not breath_is_full
+                and (
+                    (insp_started and inhaled_r <= dead_space)
+                    or (end_pause and readout._had_shallow_insp)
+                )
+                and readout._peak > 3.0
+            )
+            full_transition = (
+                not cpr_oscillating
+                and breath_is_full
+                and insp_started
+                and inhaled_r <= dead_space
+            )
+            if exhaling_r and not cpr_oscillating:
+                readout._had_exhalation_peak = False
+            if exhaling_r and et_gases is not None:
+                readout._exhale_gases = et_gases
+                readout._saw_exhale_gases = True
+            if (
+                exhaling_r
+                or (cpr_oscillating and readout._exhale_dur_s > 0.0 and not new_inspiration)
+            ) and value > readout._peak:
+                readout._peak = value
+                if et_gases is not None:
+                    readout._peak_gases = et_gases
+                    if readout._has_sample and value > 1.0 and value >= readout.value - 1.0:
+                        readout.et_gases = et_gases
+                readout._latched = False
+            if (eff_end_pause or new_inspiration or full_transition or shallow_cycle) and not readout._latched:
+                cpr_sustained = not cpr_oscillating or readout._exhale_dur_s >= 0.45
+                if readout._peak > 1.0 and cpr_sustained and (
+                    not cpr_oscillating or breath_is_full or eff_end_pause or new_inspiration
+                ):
+                    if not cpr_oscillating or breath_is_full or new_inspiration or not (
+                        eff_end_pause and not readout._breath_was_full
+                    ):
+                        readout._latch_peak(breath_idx, shallow=shallow_cycle, accept_decaying=accept_decaying)
+                        readout._latched = True
+                elif accept_decaying and not readout._had_exhalation_peak and (
+                    eff_end_pause or new_inspiration or full_transition
+                ):
+                    readout._recent_peaks.clear()
+                    readout._last_full_breath_clock = None
+                    readout._consecutive_low_peaks = 0
+                    readout.value = 0.0
+                    readout._has_sample = False
+                    readout._latch_gas_only()
+                    readout._latched = True
+                elif new_inspiration or full_transition:
+                    readout._latch_gas_only(
+                        clear_peaks=(not cpr_oscillating or (cpr_sustained and not readout._had_exhalation_peak)),
+                    )
+                    readout._latched = True
+            if new_inspiration or full_transition or shallow_cycle:
+                readout._peak = 0.0
+                readout._latched = False
+                readout._exhale_dur_s = 0.0
+                if shallow_cycle:
+                    readout._had_shallow_insp = False
+            if not exhaling_r:
+                if new_inspiration:
+                    readout._breath_was_full = True
+                    readout._had_shallow_insp = False
+                    if inhaled_r > readout._insp_max_l:
+                        readout._insp_max_l = inhaled_r
+                elif not cpr_oscillating and inhaled_r > 0.0:
+                    if inhaled_r > readout._insp_max_l:
+                        readout._insp_max_l = inhaled_r
+            readout._exhaling = exhaling_r
+            if not (readout._has_sample and readout._age_s <= eff_timeout) or not (
+                readout._has_gas_sample and readout._gas_age_s <= eff_timeout
+            ):
+                readout._expire()
+
+        elapsed += d
+        if max_hold > 0 and elapsed >= next_t:
+            while len(waves) < max_hold and elapsed >= next_t:
+                waves_append(value)
+                next_t = (len(waves) + 1) * substep_dt - 1e-9
+
+    if not cpr_oscillating:
+        acc_d = 0.0
+        acc_c = 0.0
+        acc_sign = 2
+        bin_end = substep_dt
+        tot_t = 0.0
+        for duration, change, _, _, _ in samples:
+            sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
+            if acc_d > 0.0 and (sign != acc_sign or tot_t + duration > bin_end + 1e-9):
+                _advance_one(acc_d, acc_c)
+                acc_d = duration
+                acc_c = change
+                acc_sign = sign
+                while bin_end <= tot_t + 1e-9:
+                    bin_end += substep_dt
+            else:
+                acc_d += duration
+                acc_c += change
+                if acc_sign == 2:
+                    acc_sign = sign
+            tot_t += duration
+        if acc_d > 0.0:
+            _advance_one(acc_d, acc_c)
+    else:
+        for duration, change, _, _, _ in samples:
+            _advance_one(duration, change)
+
+    capno._stages[0] = s0
+    capno._stages[1] = s1
+    capno.co2 = s1
+    capno._last_dt = last_dt
+    capno._last_z = last_z
+    capno._last_decay = last_decay
+    capno._last_noflow_dt = last_nf_dt
+    capno._last_noflow_decay = last_nf_decay
+    rem_waves = substeps - len(waves)
+    if rem_waves > 0:
+        waves.extend([s1] * rem_waves)
+    return waves

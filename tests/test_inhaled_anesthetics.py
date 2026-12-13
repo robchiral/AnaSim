@@ -20,6 +20,7 @@ def _breathe(pk, seconds, fi, va=5.0, co=5.0):
         pk.step(1.0, fi, va, co)
 
 
+@pytest.mark.clinical
 def test_volatile_washin_and_washout_compartment_ordering(patient_factory):
     """Brain equilibrates and washes out in minutes while fat lags in both directions (Carpenter 1986; Yasuda 1991)."""
     washin = _sevo(patient_factory)
@@ -58,15 +59,14 @@ def test_apnea_redistributes_volatile_without_losing_agent(patient_factory, shun
     assert pk.state.p_vrg > 0.0
 
 
-def test_gas_monitor_mac_follows_end_tidal_during_washin(engine_factory):
+def test_gas_monitor_mac_follows_end_tidal_during_washin(engine_factory, advance_time):
     engine = engine_factory(start=True)
     engine.set_airway_mode("Mask")
     engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     engine.set_vent_power(True)
     engine.set_fgf(6.0, 0.0)
     engine.set_vaporizer(6.0)
-    for _ in range(60):
-        engine.step(1.0)
+    advance_time(engine, 60.0, dt=1.0, monitors=False)
     assert engine.state.et_mac > engine.state.mac > 0.0
 
 
@@ -116,8 +116,8 @@ def test_low_cardiac_output_accelerates_brain_volatile_equilibration(engine_fact
         eng.set_vent_power(True)
         eng.set_fgf(6.0, 0.0)
         eng.set_vaporizer(6.0)
-    advance_time(healthy, 180.0, dt=1.0)
-    advance_time(shocked, 180.0, dt=1.0)
+    advance_time(healthy, 180.0, dt=1.0, monitors=False)
+    advance_time(shocked, 180.0, dt=1.0, monitors=False)
     assert shocked.state.co < healthy.state.co * 0.65
     assert shocked.state.mac_sevo > healthy.state.mac_sevo
 
@@ -171,6 +171,7 @@ def test_vv_ecmo_volatile_exchange_keeps_pressures_bounded():
     assert 0.0 < vpk.state.p_vrg < ctrl.state.p_vrg <= 0.02
 
 
+@pytest.mark.clinical
 def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, advance_time):
     """N2O wash-in deepens hypnosis and potentiates partial nondepolarizing block less strongly than equipotent sevoflurane (calibrated from vecuronium in Fiset 1991)."""
     endpoints = []
@@ -235,7 +236,7 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
     blocked.set_vent_power(True)
     blocked.set_fgf(2.0, 0.0, n2o_l_min=6.0)
     blocked.set_airway_obstruction(1.0)
-    advance_time(blocked, 30.0, dt=1.0)
+    advance_time(blocked, 30.0, dt=1.0, monitors=False)
     assert blocked.pk_n2o.state.p_alv == 0.0
     for model, fgf in ((sevo_air, (2.0, 6.0, 0.0)), (sevo_n2o, (2.0, 0.0, 6.0))):
         model.set_airway_mode("ETT")
@@ -243,7 +244,7 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
         model.set_vent_power(True)
         model.set_fgf(fgf[0], fgf[1], n2o_l_min=fgf[2])
         model.set_vaporizer(2.0)
-        advance_time(model, 90.0, dt=1.0)
+        advance_time(model, 90.0, dt=1.0, monitors=False)
     assert sevo_n2o.state.et_sevo > sevo_air.state.et_sevo + 0.08
 
     for model, fgf in ((wash_air, (2.0, 0.0, 6.0)), (ctrl_air, (0.5, 7.5, 0.0))):
@@ -251,20 +252,20 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
         model.set_vent_settings(rr=10, vt=0.45, peep=5.0, ie="1:2", mode="VCV")
         model.set_vent_power(True)
         model.set_fgf(fgf[0], fgf[1], n2o_l_min=fgf[2])
-        advance_time(model, 600.0, dt=2.0)
+        advance_time(model, 600.0, dt=2.0, monitors=False)
     wash_o2 = copy.deepcopy(wash_air)
     apneic = copy.deepcopy(wash_air)
     blocked_wash = copy.deepcopy(wash_air)
     blocked_wash.set_fgf(10.0, 0.0, n2o_l_min=0.0)
     blocked_wash.set_airway_obstruction(1.0)
-    advance_time(blocked_wash, 30.0, dt=1.0)
+    advance_time(blocked_wash, 30.0, dt=1.0, monitors=False)
     assert blocked_wash.pk_n2o.state.p_alv > 0.55
 
     fn2_before = apneic.resp.alveolar_fn2
     apneic.give_drug_bolus("roc", 70.0)
     apneic.set_vent_power(False)
     apneic.set_fgf(10.0, 0.0, n2o_l_min=0.0)
-    advance_time(apneic, 15.0, dt=0.5)
+    advance_time(apneic, 15.0, dt=0.5, monitors=False)
     assert apneic.resp.alveolar_fn2 <= fn2_before + 1e-3
 
     for model in (wash_air, ctrl_air):
@@ -272,12 +273,13 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
         model.set_airway_mode("None")
     wash_o2.set_fgf(10.0, 0.0, n2o_l_min=0.0)
     for model in (wash_air, ctrl_air, wash_o2):
-        advance_time(model, 120.0, dt=1.0)
+        advance_time(model, 120.0, dt=1.0, monitors=False)
     assert wash_air.state.pao2 < ctrl_air.state.pao2 - 3.0 and wash_air.state.pao2 < 90.0
     assert wash_o2.state.pao2 > 220.0
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_sevoflurane_uptake_and_hepatic_biotransformation_match_yasuda_and_shiraishi():
     """Strum and Eger 1987, Yasuda 1989/1991, and Shiraishi and Ikeda 1990: human adult sevoflurane
     blood/tissue partition coefficients (0.686; 1.70, 3.13, 47.5) and ~3.3% hepatic
@@ -352,6 +354,7 @@ def test_sevoflurane_uptake_and_hepatic_biotransformation_match_yasuda_and_shira
     assert pk_y.state.p_alv / fa0 < 0.25
 
 
+@pytest.mark.invariant
 def test_alveolar_deadspace_mixes_end_tidal_volatile_without_altering_uptake(engine_factory, advance_time):
     """Unperfused alveolar dead space pulls EtSevo toward FiSevo during wash-in and toward zero
     during washout without altering perfused alveolar/arterial uptake, stays invariant across dt,
@@ -399,3 +402,41 @@ def test_alveolar_deadspace_mixes_end_tidal_volatile_without_altering_uptake(eng
     pe_gap = pe.state.et_sevo - pe.pk_sevo.state.p_alv * 100.0
     assert ctrl_gap > 0.10
     assert pe_gap > ctrl_gap + 0.15
+
+
+@pytest.mark.clinical
+def test_malan_1995_sevoflurane_lowers_co_before_steep_svr_drop(engine_factory, advance_time):
+    """Malan 1995 (n=7 sevoflurane-only volunteers): at unstimulated ~1 MAC sevoflurane,
+    CO falls while SVR stays near baseline."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True,
+        age=26.0,
+        weight=75.0,
+        height=178.0,
+        sex="male",
+    )
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
+    co0, svr0 = eng.state.co, eng.state.svr
+    eng.set_airway_mode("ETT")
+    eng.set_vent_settings(rr=12, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    eng.set_vent_power(True)
+    eng.set_fgf(6.0, 0.0)
+    eng.set_vaporizer(2.5)
+    advance_time(eng, 900.0, dt=1.0, monitors=False)
+    co_ratio_1mac = eng.state.co / co0
+    svr_ratio_1mac = eng.state.svr / svr0
+    assert 0.65 <= co_ratio_1mac <= 0.90
+    assert svr_ratio_1mac > 0.85
+
+
+@pytest.mark.clinical
+def test_vitez_1974_hypothermia_lowers_volatile_mac():
+    """Vitez 1974 (rat halothane and isoflurane, n=5/agent, extrapolated to sevoflurane):
+    volatile MAC falls monotonically on cooling (~5%/°C, calibrated in AnaSim at ~6%/°C
+    down to 18 °C)."""
+    p = Patient(age=55, weight=75, height=175, sex="male")
+    sevo = VolatilePK(p, "Sevoflurane", 0.65, 1.7, 1.80)
+    assert sevo.mac_at_temp(18.0) < sevo.mac_at_temp(22.0) < sevo.mac_at_temp(28.0) < sevo.mac_at_temp(37.0)
+    assert 0.50 <= sevo.mac_at_temp(28.0) / sevo.mac_at_temp(37.0) <= 0.65
+    assert 0.28 <= sevo.mac_at_temp(18.0) / sevo.mac_at_temp(37.0) <= 0.36

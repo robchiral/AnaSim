@@ -3,11 +3,13 @@
 from anasim.core.action_log import (
     ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
+    ACTION_EXTRACORPOREAL,
     ACTION_FLUID,
     ACTION_INFUSION_RATE,
     ACTION_LIPID_INFUSION,
     ACTION_NEURAXIAL,
     ACTION_TCI_TARGET,
+    ActionRecord,
 )
 from anasim.core.clinical_actions import is_high_dose_epi_in_last
 from anasim.core.monitors import display_int
@@ -56,21 +58,25 @@ def _last_onset_reached(engine) -> bool:
     )
 
 
+def _infusion_delivered(rates: tuple[ActionRecord, ...], now: float, minimum_rate: float) -> bool:
+    """A rate must run for positive simulation time before it counts."""
+    end = now
+    for record in reversed(rates):
+        if record.amount >= minimum_rate and record.time < end:
+            return True
+        end = record.time
+    return False
+
+
 def _benzodiazepine_given(engine) -> bool:
     boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("midazolam",))
     infusions = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
     bolus_total = sum(r.amount for r in boluses if r.amount > 0.0)
-    return bolus_total >= 1.0 or any(r.amount >= 5.0 for r in infusions)
+    return bolus_total >= 1.0 or _infusion_delivered(infusions, engine.state.time, 5.0)
 
 
-def _seizure_controlled(engine) -> bool:
-    starts = engine.actions.since_case(ACTION_EVENT_START, labels=("last_crisis",))
-    if not starts or not _benzodiazepine_given(engine) or engine.state.convulsions:
-        return False
-    return (
-        engine.toxicity.seizure_activity >= 0.15
-        or engine.state.time >= starts[-1].time + 30.0
-    )
+def _seizures_controlled(engine) -> bool:
+    return not engine.state.convulsions and engine.toxicity.seizure_activity < 0.25
 
 
 def _lipid_bolus_target_ml(engine) -> float:
@@ -82,17 +88,16 @@ def _lipid_infusion_target_ml_min(engine) -> float:
     return 15.0 if engine.patient.weight >= 70.0 else round(0.25 * engine.patient.weight, 1)
 
 
-def _lipid_bolus_given(engine) -> bool:
+def _lipid_bolus_started(engine) -> bool:
     boluses = engine.actions.since_event("last_crisis", ACTION_FLUID, labels=("lipid",))
-    given = sum(r.amount for r in boluses)
-    return given >= 0.9 * _lipid_bolus_target_ml(engine)
+    ordered = sum(r.amount for r in boluses)
+    pending = sum(inf.remaining_ml for inf in engine.pending_infusions if inf.label == "lipid")
+    return ordered >= 0.9 * _lipid_bolus_target_ml(engine) and ordered > pending
 
 
 def _lipid_infusion_started(engine) -> bool:
-    if not action_taken_in_case(engine, ACTION_EVENT_START, "last_crisis"):
-        return False
     rates = engine.actions.since_event("last_crisis", ACTION_LIPID_INFUSION)
-    return any(r.amount >= 5.0 for r in rates) or engine.lipid_infusion_ml_min >= 5.0
+    return _infusion_delivered(rates, engine.state.time, 5.0)
 
 
 def _airway_supported(engine) -> bool:
@@ -120,6 +125,9 @@ def _contraindicated_drugs_avoided(engine) -> bool:
         for r in neuraxial
     ):
         return False
+    cpg_post = engine.actions.since_event("last_crisis", ACTION_EXTRACORPOREAL)
+    if any(r.amount > 0.0 and r.label.startswith("cardioplegia_del_nido") for r in cpg_post):
+        return False
     weight_kg = engine.patient.weight
     epi_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("epi",))
     if any(is_high_dose_epi_in_last(weight_kg, bolus_mcg=r.amount) for r in epi_boluses):
@@ -130,19 +138,18 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     epi_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("epi",))
     if any(is_high_dose_epi_in_last(weight_kg, target_ng_ml=r.amount) for r in epi_targets):
         return False
-    prop_boluses = engine.actions.since_event("last_crisis", ACTION_DRUG_BOLUS, labels=("propofol",))
-    if any(r.amount >= 50.0 for r in prop_boluses):
-        return False
-    prop_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("propofol",))
-    if any(r.amount >= 75.0 for r in prop_rates):
-        return False
-    prop_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("propofol",))
-    return not any(r.amount >= 2.0 for r in prop_targets)
+    return not engine._last_propofol_cv_violation
 
 
 def create_last_crisis() -> Scenario:
     observe_done = False
     onset_seen = False
+
+    def prepare(engine) -> None:
+        nonlocal observe_done, onset_seen
+        observe_done = False
+        onset_seen = False
+        _setup_last_crisis(engine)
 
     def mark_observed(_engine) -> None:
         nonlocal observe_done, onset_seen
@@ -166,7 +173,7 @@ def create_last_crisis() -> Scenario:
             observe_done = True
         elif not observe_done and (
             _benzodiazepine_given(engine)
-            or _lipid_bolus_given(engine)
+            or _lipid_bolus_started(engine)
             or _lipid_infusion_started(engine)
         ):
             observe_done = True
@@ -175,7 +182,11 @@ def create_last_crisis() -> Scenario:
     def check_seizure_o2(engine) -> tuple[bool, str]:
         missing = []
         if not _benzodiazepine_given(engine):
-            missing.append("Give midazolam IV to treat LAST seizures")
+            rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("midazolam",))
+            if rates and rates[-1].amount >= 5.0:
+                missing.append("Await midazolam delivery")
+            else:
+                missing.append("Give midazolam IV to treat LAST seizures")
         if not circuit_connected(engine):
             missing.append("Connect Facemask or airway")
         o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
@@ -185,16 +196,23 @@ def create_last_crisis() -> Scenario:
 
     def check_lipid(engine) -> tuple[bool, str]:
         missing = []
-        if not _lipid_bolus_given(engine):
+        if not _lipid_bolus_started(engine):
             target = int(display_int(_lipid_bolus_target_ml(engine)))
             boluses = engine.actions.since_event("last_crisis", ACTION_FLUID, labels=("lipid",))
             given = sum(r.amount for r in boluses)
-            if given > 0.0:
+            if given >= 0.9 * _lipid_bolus_target_ml(engine):
+                missing.append("Await lipid bolus delivery")
+            elif given > 0.0:
                 missing.append(f"20% lipid bolus: {format_unmet_int(given, low=target)}/{target} mL")
             else:
                 missing.append(f"Give 20% lipid emulsion bolus ({target} mL)")
         if not _lipid_infusion_started(engine):
-            missing.append("Start 20% lipid emulsion infusion (e.g. 15-18 mL/min)")
+            rates = engine.actions.since_event("last_crisis", ACTION_LIPID_INFUSION)
+            if rates and rates[-1].amount >= 5.0:
+                missing.append("Await lipid infusion delivery")
+            else:
+                rate_target = _lipid_infusion_target_ml_min(engine)
+                missing.append(f"Start 20% lipid emulsion infusion (e.g. {rate_target:g} mL/min)")
         return not missing, "; ".join(missing)
 
     def check_airway(engine) -> tuple[bool, str]:
@@ -215,7 +233,7 @@ def create_last_crisis() -> Scenario:
         if not _crisis_matured(engine):
             return False, "Await LAST onset"
         missing = []
-        if engine.state.convulsions or engine.toxicity.seizure_activity >= 0.25:
+        if not _seizures_controlled(engine):
             missing.append("Control seizure activity with midazolam")
         if engine.toxicity.conduction_block >= 0.35:
             missing.append("Continue lipid rescue and oxygenation until wide-complex block resolves")
@@ -249,7 +267,7 @@ def create_last_crisis() -> Scenario:
             "Awake patient with an epidural catheter receiving a 12 mL bolus of 0.5% bupivacaine "
             "(60 mg). Watch closely for neurologic excitation and cardiovascular toxicity."
         ),
-        setup_engine=_setup_last_crisis,
+        setup_engine=prepare,
         events=(
             CaseEvent(
                 id="intravascular_bupivacaine",
@@ -317,15 +335,14 @@ def create_last_crisis() -> Scenario:
         outcomes=(
             CaseOutcome(
                 id="seizure_control",
-                label="Treated LAST seizures with a benzodiazepine",
-                check=_seizure_controlled,
+                label="Benzodiazepine given and seizures controlled",
+                check=lambda e: _crisis_matured(e) and _benzodiazepine_given(e) and _seizures_controlled(e),
                 review="Treat LAST seizures with benzodiazepines (midazolam); avoid large propofol doses during cardiovascular instability.",
-                milestone=True,
             ),
             CaseOutcome(
                 id="lipid_rescue",
-                label="Administered 20% lipid emulsion bolus and infusion",
-                check=lambda e: _lipid_bolus_given(e) and _lipid_infusion_started(e),
+                label="Started 20% lipid emulsion bolus and infusion",
+                check=lambda e: _lipid_bolus_started(e) and _lipid_infusion_started(e),
                 review="Give 20% lipid emulsion promptly (≥ 70 kg: 100 mL bolus + 200-250 mL over 15-20 min; < 70 kg: 1.5 mL/kg + 0.25 mL/kg/min; max 12 mL/kg).",
                 milestone=True,
             ),
@@ -353,8 +370,7 @@ def create_last_crisis() -> Scenario:
                     _crisis_matured(e)
                     and _ventilation_or_breathing(e)
                     and patient_stable(e)
-                    and not e.state.convulsions
-                    and e.toxicity.seizure_activity < 0.25
+                    and _seizures_controlled(e)
                     and e.toxicity.conduction_block < 0.35
                 ),
                 review="Maintain lipid rescue, normocapnic oxygenation, and cautious perfusion support until conduction block and hypotension resolve.",

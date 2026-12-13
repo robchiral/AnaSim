@@ -70,28 +70,27 @@ class MalignantHyperthermia:
 
     def step(self, dt: float, *, sevo_mac: float, succinylcholine_cp: float,
              dantrolene_ce: float, oxygen_supply: float = 1.0) -> None:
-        if not math.isfinite(dt) or dt < 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
+            return
+        if not self._active and not self._susceptible and self.severity == 0.0:
+            self._controlled = False
             return
         sevo_mac = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
         succinylcholine_cp = clamp_finite(succinylcholine_cp, 0.0, 1e6, 0.0)
         dantrolene_ce = clamp_finite(dantrolene_ce, 0.0, 1e6, 0.0)
-        if not self._active and not self._susceptible and self.severity == 0.0:
-            self._controlled = False
-            return
         if not self._active and self._susceptible and (sevo_mac > 0.05 or succinylcholine_cp > 0.01):
             self._active = True
             self._controlled = False
         oxy = clamp01(oxygen_supply)
-        if dt > 0.0:
-            if oxy < 0.15 and (self._active or self.severity > 0.0):
-                # Finite skeletal-muscle anaerobic glycogen/ATP budget during complete zero-flow anoxia.
-                anoxic_frac = 1.0 - oxy / 0.15
-                self._anoxic_reserve *= math.exp(-dt * max(0.2, self.severity) * anoxic_frac / 180.0)
-                if self._anoxic_reserve < 1e-4:
-                    self._anoxic_reserve = 0.0
-            elif oxy > 0.15 and self._anoxic_reserve < 1.0:
-                recover_frac = clamp01((oxy - 0.15) / 0.15)
-                self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
+        if oxy < 0.15 and (self._active or self.severity > 0.0):
+            # Finite skeletal-muscle anaerobic glycogen/ATP budget during complete zero-flow anoxia.
+            anoxic_frac = 1.0 - oxy / 0.15
+            self._anoxic_reserve *= math.exp(-dt * max(0.2, self.severity) * anoxic_frac / 180.0)
+            if self._anoxic_reserve < 1e-4:
+                self._anoxic_reserve = 0.0
+        elif oxy > 0.15 and self._anoxic_reserve < 1.0:
+            recover_frac = clamp01((oxy - 0.15) / 0.15)
+            self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
         if self._active:
             # Active volatile anesthetic (>0.25 MAC) and succinylcholine
             # competitively oppose dantrolene at RyR1, preventing crisis control

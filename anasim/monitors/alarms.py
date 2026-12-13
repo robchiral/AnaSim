@@ -52,7 +52,10 @@ class AlarmSystem:
         self.thresholds = {**THRESHOLDS, **(thresholds or {})}
         self._violation_s: dict[tuple[str, str], float] = {}
         self._rules_delays_snapshot: dict[str, float] | None = None
-        self._rules: list[tuple[str, float, str, str, tuple[str, str], tuple[str, str]]] = []
+        self._rules_thresholds_snapshot: dict[str, float] | None = None
+        self._rules: list[
+            tuple[str, float, float | None, float | None, tuple[str, str], tuple[str, str]]
+        ] = []
 
     def update(self, values: dict, dt: float) -> dict:
         """Update with values held for dt seconds, e.g. {'HR': 60, 'MAP': 80}; return active alarms."""
@@ -61,25 +64,31 @@ class AlarmSystem:
         thresholds = self.thresholds
         violations = self._violation_s
         delays = self.delays
-        if delays != self._rules_delays_snapshot:
+        if delays != self._rules_delays_snapshot or thresholds != self._rules_thresholds_snapshot:
             rules = []
             for name, delay_s in delays.items():
                 keys = _KEY_CACHE.get(name)
                 if keys is None:
                     keys = (f"{name}_min", f"{name}_max", (name, "low"), (name, "high"))
                     _KEY_CACHE[name] = keys
-                rules.append((name, delay_s, keys[0], keys[1], keys[2], keys[3]))
+                rules.append((
+                    name,
+                    delay_s,
+                    thresholds.get(keys[0]),
+                    thresholds.get(keys[1]),
+                    keys[2],
+                    keys[3],
+                ))
             self._rules = rules
             self._rules_delays_snapshot = dict(delays)
-        for name, delay_s, min_key, max_key, low_key, high_key in self._rules:
+            self._rules_thresholds_snapshot = dict(thresholds)
+        for name, delay_s, limit_low, limit_high, low_key, high_key in self._rules:
             value = values.get(name)
             if value is None or not (-_INF < value < _INF):
                 if step_dt > 0.0 and violations:
                     violations.pop(low_key, None)
                     violations.pop(high_key, None)
                 continue
-            limit_low = thresholds.get(min_key)
-            limit_high = thresholds.get(max_key)
             if limit_low is not None and value < limit_low:
                 low_elapsed = violations.get(low_key, 0.0) + step_dt
                 if step_dt > 0.0:

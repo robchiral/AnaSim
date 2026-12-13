@@ -144,8 +144,8 @@ def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine
 
 @pytest.mark.clinical
 def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, advance_time):
-    """Bovill and Dundee 1972 Table 1 and Fig. 1: ketamine 2 mg/kg over 30 s added
-    17 ± 2.5 bpm and 27 ± 1.7 mmHg peak (21 mmHg on the minute-mean curve)
+    """Bovill and Dundee 1972 Table 1 and Fig. 1 (mean ± SEM): ketamine 2 mg/kg over 30 s
+    added 17 ± 2.5 bpm and 27 ± 1.7 mmHg peak (21 mmHg on the minute-mean curve)
     without premedication, and 18 ± 4.7 bpm and 19 ± 2.1 mmHg above
     pre-ketamine (25 ± 2.0 mmHg above rest) after 2 mg IV atropine. Atropine
     raised HR from 90 to 149 bpm and MAP from 92 to 98 mmHg before ketamine.
@@ -345,6 +345,7 @@ def test_midazolam_sedates_more_with_age_and_potentiates_propofol(engine_factory
     assert with_midaz_loc > full_loc
 
 
+@pytest.mark.clinical
 def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_time):
     """Fentanyl acts as 0.82 times its concentration of remifentanil (isoflurane
     MAC reduction: McEwan 1993; Lang 1996). Hughes 1992: the half-time after an
@@ -476,6 +477,7 @@ def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory,
     assert peak_loc[70] > peak_loc[25] + 0.1
 
 
+@pytest.mark.clinical
 def test_ketamine_raises_ga_bis_and_depresses_catecholamine_depleted_shock(engine_factory, advance_time):
     """Ketamine increases BIS during general anesthesia (calibrated from sevoflurane
     data in Hans 2005 and extended to TIVA) and unmasks direct myocardial depression
@@ -683,3 +685,25 @@ def test_etomidate_preserves_baroreflex_and_shows_age_and_opioid_dependent_hypot
     assert young_etom > -6.5
     assert -27.0 < older_etom_fent < young_etom - 6.0
     assert older_prop_fent < older_etom_fent - 4.0
+
+
+@pytest.mark.invariant
+def test_elderly_midazolam_propofol_bis_respects_eleveld_delay(engine_factory, advance_time):
+    """In an elderly patient pretreated with midazolam, a propofol bolus does not drop BIS
+    during Eleveld's initial transport delay before delayed propofol Ce arrives."""
+    base = _awake(engine_factory, advance_time, age=85.0, weight=70.0, height=168.0, sex="female")
+    base.set_airway_mode("ETT")
+    base.set_vent_power(True)
+    base.give_drug_bolus("midazolam", 3.0)
+    advance_time(base, 180.0, dt=1.0, monitors=False)
+    ctrl = copy.deepcopy(base)
+    prop = base
+    prop.give_drug_bolus("propofol", 120.0)
+    # Within Eleveld's elderly BIS transport delay (~96 s at age 85), BIS stays close to control.
+    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(prop, 60.0, dt=1.0, monitors=False)
+    assert prop.state.bis == pytest.approx(ctrl.state.bis, abs=2.0)
+    # After the transport delay clears (~150 s total), propofol+midazolam synergy drops BIS sharply.
+    advance_time(ctrl, 90.0, dt=1.0, monitors=False)
+    advance_time(prop, 90.0, dt=1.0, monitors=False)
+    assert prop.state.bis < ctrl.state.bis - 30.0

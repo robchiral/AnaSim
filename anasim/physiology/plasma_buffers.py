@@ -27,7 +27,7 @@ _TABLE_INV_H = _TABLE_STEPS / (_TABLE_MAX_PH - _TABLE_MIN_PH)
 
 def _exact_buffer_coefficients(ph: float) -> tuple[float, float, float, float]:
     """Exact albumin charge per g and phosphate charge per mmol, with pH derivatives."""
-    x = 10.0**ph
+    x = math.exp(_LN10 * ph)
     charge = _ACID_TOTAL
     deriv = 0.0
     for count, constant in _FIXED_SITES:
@@ -35,7 +35,7 @@ def _exact_buffer_coefficients(ph: float) -> tuple[float, float, float, float]:
         charge -= count * fraction
         deriv += count * fraction * (1.0 - fraction)
     transition = x / (x + _TRANSITION_K)
-    shift = 10.0**(-0.4 * transition)
+    shift = math.exp((-0.4 * _LN10) * transition)
     slope = 1.0 + 0.4 * _LN10 * transition * (1.0 - transition)
     trans_deriv = 0.0
     for constant in _TRANSITION_SITES:
@@ -129,6 +129,23 @@ def buffer_coefficients(ph: float) -> tuple[float, float, float, float]:
     return alb, alb_ph, pi, pi_ph
 
 
+def buffer_bases(ph: float) -> tuple[float, float]:
+    """Albumin charge per g and phosphate charge per mmol (values only)."""
+    if not math.isfinite(ph):
+        raise ValueError("ph must be finite")
+    if ph < _TABLE_MIN_PH or ph >= _TABLE_MAX_PH:
+        alb, _, pi, _ = _exact_buffer_coefficients(ph)
+        return alb, pi
+    table = _HERMITE_TABLE
+    if table is None:
+        table = get_hermite_table()
+    scaled = (ph - _TABLE_MIN_PH) * _TABLE_INV_H
+    idx = int(scaled)
+    t = scaled - idx
+    a0, a1, a2, a3, p0, p1, p2, p3 = table[idx]
+    return ((a3 * t + a2) * t + a1) * t + a0, ((p3 * t + p2) * t + p1) * t + p0
+
+
 @dataclass(frozen=True, slots=True)
 class PlasmaBuffers:
     albumin_g_l: float
@@ -142,7 +159,7 @@ class PlasmaBuffers:
                 self.albumin_g_l * albumin + self.phosphate_mmol_l * phosphate,
                 self.albumin_g_l * albumin_ph + self.phosphate_mmol_l * phosphate_ph,
             )
-        cellular = 1.0 / (1.0 + 10.0**(_CELLULAR_PK - ph))
+        cellular = 1.0 / (1.0 + math.exp(_LN10 * (_CELLULAR_PK - ph)))
         return (self.albumin_g_l * albumin + self.phosphate_mmol_l * phosphate
                 + self.cellular_mmol_l * cellular,
                 self.albumin_g_l * albumin_ph + self.phosphate_mmol_l * phosphate_ph

@@ -45,13 +45,14 @@ class RespiratoryFatigue:
 
     def step(self, dt: float, pressure_area: float, *, load_scale: float = 1.0) -> None:
         """Integrate actual positive muscle pressure, including isometric effort."""
-        if (
-            not math.isfinite(dt)
-            or dt <= 0.0
-            or not math.isfinite(pressure_area)
-            or not math.isfinite(load_scale)
-        ):  # Mechanics also advances zero-duration boundary events.
-            return
+        if not math.isfinite(dt + pressure_area + load_scale) or dt <= 0.0:
+            if (
+                not math.isfinite(dt)
+                or dt <= 0.0
+                or not math.isfinite(pressure_area)
+                or not math.isfinite(load_scale)
+            ):  # Mechanics also advances zero-duration boundary events.
+                return
         if (
             pressure_area <= 0.0
             and self.load == 0.0

@@ -249,7 +249,11 @@ class ExtracorporealSystem:
             self._last_pass = None
             self.oxygenator._vv_warm_start = None
             self.sequestration.reset()
-            self.cardioplegia.reset(core_temp_c=core_temp_c)
+            self.cardioplegia.reset(
+                core_temp_c=core_temp_c,
+                preserve_myocardial_temp=self.cardioplegia.myocardial_temp_tracked,
+                track_myocardial_temp=(mode is ExtracorporealMode.CPB),
+            )
             self.state.arterial_line_pressure_mmhg = 0.0
             self.state.arterial_line_high_alarm = False
             self._sync_cardioplegia_state()
@@ -332,6 +336,7 @@ class ExtracorporealSystem:
         water_target_c: float = 37.0,
         arterial_cannula_fr: int | None = None,
         venous_cannula_fr: int | None = None,
+        core_temp_c: float = 37.0,
     ) -> float:
         """Initiate VV ECMO and return prime volume (mL) to mix into circulating volume."""
         cann = self._parse_cannulation(cannulation, allowed=(
@@ -353,6 +358,7 @@ class ExtracorporealSystem:
             arterial_cannula_fr=19 if arterial_cannula_fr is None else arterial_cannula_fr,
             venous_cannula_fr=24 if venous_cannula_fr is None else venous_cannula_fr,
             sweep_sevo_percent=sweep_sevo_percent,
+            core_temp_c=core_temp_c,
         )
         st = self.state
         st.reservoir_volume_ml = 0.0
@@ -378,6 +384,7 @@ class ExtracorporealSystem:
         lv_vent_l_min: float = 0.0,
         arterial_cannula_fr: int | None = None,
         venous_cannula_fr: int | None = None,
+        core_temp_c: float = 37.0,
     ) -> float:
         """Initiate VA ECMO and return prime volume (mL) to mix into circulating volume."""
         cann = self._parse_cannulation(cannulation, allowed=(
@@ -402,6 +409,7 @@ class ExtracorporealSystem:
             venous_cannula_fr=def_ven if venous_cannula_fr is None else venous_cannula_fr,
             sweep_sevo_percent=sweep_sevo_percent,
             lv_vent_l_min=lv_vent_l_min,
+            core_temp_c=core_temp_c,
         )
         st = self.state
         st.reservoir_volume_ml = 0.0
@@ -476,13 +484,17 @@ class ExtracorporealSystem:
         st.effective_blood_flow_l_min = st.blood_flow_l_min
         return prime if fresh else 0.0
 
-    def stop(self) -> None:
+    def stop(self, *, core_temp_c: float = 37.0) -> None:
         """Terminate extracorporeal support and reset flow and gas telemetry."""
+        preserve_myo = self.cardioplegia.myocardial_temp_tracked
         self._last_pass = None
         self.oxygenator._vv_warm_start = None
         self.sequestration.reset()
-        self.cardioplegia.reset()
-        self.state = ExtracorporealState(membrane_area_m2=self.config.default_membrane_area_m2)
+        self.cardioplegia.reset(core_temp_c=core_temp_c, preserve_myocardial_temp=preserve_myo)
+        self.state = ExtracorporealState(
+            membrane_area_m2=self.config.default_membrane_area_m2,
+            myocardial_temp_c=self.cardioplegia.myocardial_temp_c,
+        )
         self.oxygenator.area_m2 = self.config.default_membrane_area_m2
 
     @staticmethod
@@ -529,21 +541,28 @@ class ExtracorporealSystem:
         patient_stressed_vol_ml: float,
         patient_blood_volume_ml: float,
         min_patient_blood_volume_ml: float = 500.0,
+        *,
+        vr_max_l_min: float | None = None,
     ) -> float:
-        """Limit closed-circuit VV/VA ECMO pump flow for hypovolemia and venous cannula suction."""
+        """Limit closed-circuit VV/VA ECMO pump flow for Guyton venous return and cannula suction."""
         st = self.state
         if not self.is_active or self.is_cpb:
             return st.blood_flow_l_min if self.is_active else 0.0
         vol_margin = max(0.0, patient_blood_volume_ml - min_patient_blood_volume_ml)
         vol_gate = clamp01(vol_margin / 500.0)
-        stress_gate = clamp01(max(0.0, patient_stressed_vol_ml) / 200.0)
-        drain_gate = min(vol_gate, stress_gate)
-        # Active centrifugal suction drainage ceiling scales with Sinard venous cannula conductance
-        # (6.0 L/min at 24 Fr -> ~3.8 L/min at 20 Fr before venous chatter/suction limit).
+        # Active centrifugal suction drainage ceiling scales with venous cannula conductance
+        # (bench drainage at -80 mmHg in Broman 2019: ~4.4-4.8 L/min 21 Fr, ~5.5-6.8 L/min 24-25 Fr,
+        # ~8.0 L/min 29 Fr; Sinard M-number scaling 6.0 L/min at 24 Fr -> ~3.8 L/min at 20 Fr).
         m_ref = cannula_m_number(24, VENOUS_CANNULA_M)
         m_cur = cannula_m_number(st.venous_cannula_fr, VENOUS_CANNULA_M)
         cannula_cap_l_min = min(8.0, 6.0 * (10.0 ** ((m_ref - m_cur) / 1.75)))
-        st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min) * drain_gate
+        if vr_max_l_min is not None:
+            vr_cap = max(0.0, float(vr_max_l_min)) if math.isfinite(vr_max_l_min) else 0.0
+            st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min, vr_cap) * vol_gate
+        else:
+            stress_gate = clamp01(max(0.0, patient_stressed_vol_ml) / 200.0)
+            drain_gate = min(vol_gate, stress_gate)
+            st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min) * drain_gate
         st.venous_drainage_l_min = st.blood_flow_l_min
         if self.is_va:
             st.effective_blood_flow_l_min = st.blood_flow_l_min
@@ -648,11 +667,13 @@ class ExtracorporealSystem:
             st.arterial_line_high_alarm = False
             return 0.0
         q_ml_min = st.blood_flow_l_min * 1000.0
+        visc = clamp(float(viscosity_ratio), 0.25, 10.0) if math.isfinite(viscosity_ratio) else 1.0
         m_art = cannula_m_number(st.arterial_cannula_fr, ARTERIAL_CANNULA_M)
-        dp_cannula = sinard_pressure_drop_mmhg(q_ml_min, m_art, viscosity_ratio=viscosity_ratio)
-        back_p = max(0.0, float(arterial_map_mmhg)) if self.is_arterial_support else 10.0
+        dp_cannula = sinard_pressure_drop_mmhg(q_ml_min, m_art, viscosity_ratio=visc)
+        safe_map = float(arterial_map_mmhg) if math.isfinite(arterial_map_mmhg) else 0.0
+        back_p = max(0.0, safe_map) if self.is_arterial_support else 10.0
         flow_ramp = clamp01(st.blood_flow_l_min / 0.05)
-        dp_tubing = 7.0 * st.blood_flow_l_min * max(0.5, float(viscosity_ratio))
+        dp_tubing = 7.0 * st.blood_flow_l_min * max(0.5, visc)
         st.arterial_line_pressure_mmhg = back_p * flow_ramp + dp_cannula + dp_tubing
         st.arterial_line_high_alarm = st.arterial_line_pressure_mmhg > ARTERIAL_LINE_HIGH_MMHG
         return st.arterial_line_pressure_mmhg
@@ -700,6 +721,48 @@ class ExtracorporealSystem:
         self.cardioplegia.set_manual_hold(arrested)
         self._sync_cardioplegia_state()
 
+    def cardioplegia_delivery_limits(
+        self,
+        blood_frac: float,
+        cryst_frac: float,
+        *,
+        mean_pump_flow_l_min: float | None = None,
+        isolated: bool = False,
+    ) -> tuple[bool, float | None]:
+        """Compute aligned (blood_supply_available, max_delivered_ml) for CPB cardioplegia.
+
+        Net reservoir volume change per mL of delivered cardioplegia is
+        (return_frac - blood_frac), where return_frac = clamp01(venous_clamp_open):
+        open venous drainage returns autologous blood and adds crystalloid to the reservoir,
+        while a clamped venous line draws autologous blood out of the reservoir into the patient.
+        """
+        if isolated:
+            return False, 0.0
+        st = self.state
+        pump_flow = st.blood_flow_l_min if mean_pump_flow_l_min is None else max(0.0, float(mean_pump_flow_l_min))
+        return_frac = clamp01(st.venous_clamp_open)
+        res_ml = max(0.0, float(st.reservoir_volume_ml))
+        headroom_ml = max(0.0, self.config.cpb_reservoir_max_ml - res_ml)
+        net_res_per_ml = return_frac - clamp01(blood_frac)
+        max_delivered: float | None = None
+        if blood_frac > 0.0:
+            if net_res_per_ml < -1e-9:
+                blood_avail = res_ml > 1e-6
+                max_by_blood = res_ml / (-net_res_per_ml)
+                max_delivered = max_by_blood if max_delivered is None else min(max_delivered, max_by_blood)
+            else:
+                blood_avail = (
+                    res_ml > 1e-6
+                    or pump_flow > 0.05
+                    or (return_frac > 0.0 and st.venous_drainage_l_min > 0.05)
+                )
+        else:
+            blood_avail = True
+        if net_res_per_ml > 1e-9:
+            max_by_room = headroom_ml / net_res_per_ml
+            max_delivered = max_by_room if max_delivered is None else min(max_delivered, max_by_room)
+        return blood_avail, max_delivered
+
     def start_cardioplegia(
         self,
         protocol: str = "buckberg",
@@ -718,15 +781,11 @@ class ExtracorporealSystem:
             raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
         rec_preview = self.cardioplegia.recipe(protocol, phase)
         blood_frac = 1.0 - rec_preview.crystalloid_fraction
-        headroom_ml = max(0.0, self.config.cpb_reservoir_max_ml - self.state.reservoir_volume_ml)
-        blood_avail = (
-            self.state.reservoir_volume_ml > 5.0
-            or self.state.blood_flow_l_min > 0.05
-            or (self.state.venous_clamp_open > 0.0 and self.state.venous_drainage_l_min > 0.05)
+        blood_avail, max_delivered = self.cardioplegia_delivery_limits(
+            blood_frac, rec_preview.crystalloid_fraction,
         )
-        can_infuse = not (
-            (blood_frac > 0.0 and not blood_avail)
-            or (rec_preview.crystalloid_fraction > 0.0 and self.state.venous_clamp_open > 0.0 and headroom_ml <= 1e-6)
+        can_infuse = (blood_frac <= 0.0 or blood_avail) and (
+            max_delivered is None or max_delivered > 1e-6
         )
         rec = self.cardioplegia.start_dose(
             protocol,
@@ -758,6 +817,7 @@ class ExtracorporealSystem:
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
         max_crystalloid_ml: float | None = None,
+        max_delivered_ml: float | None = None,
         blood_supply_available: bool = True,
         coronary_perfusion: float = 1.0,
         oxygen_availability: float = 1.0,
@@ -772,6 +832,7 @@ class ExtracorporealSystem:
             coronary_flow_reserve=coronary_flow_reserve,
             viscosity_ratio=viscosity_ratio,
             max_crystalloid_ml=max_crystalloid_ml,
+            max_delivered_ml=max_delivered_ml,
             blood_supply_available=blood_supply_available,
             coronary_perfusion=coronary_perfusion,
             oxygen_availability=oxygen_availability,
@@ -809,10 +870,10 @@ class ExtracorporealSystem:
         """
         st = self.state
         if blood_flow_override_l_min is not None:
-            eff_flow = max(0.0, float(blood_flow_override_l_min))
+            eff_flow = max(0.0, float(blood_flow_override_l_min)) if math.isfinite(blood_flow_override_l_min) else 0.0
         else:
             eff_flow = st.effective_blood_flow_l_min if self.is_vv else st.blood_flow_l_min
-        if not self.is_active or not st.heater_cooler_on or eff_flow <= 1e-6:
+        if not self.is_active or not st.heater_cooler_on or eff_flow <= 1e-6 or not math.isfinite(core_temp_c):
             return 0.0
         # Water bath approaches target within safe gradient of core blood temperature.
         delta_t = clamp(st.water_target_c - core_temp_c, -self.config.hx_max_gradient_c, self.config.hx_max_gradient_c)
@@ -866,10 +927,14 @@ class ExtracorporealSystem:
         n_sub = max(1, math.ceil(dt / 0.25))
         sub_dt = dt / n_sub
         res_ml = st.reservoir_volume_ml
-        pat_bv = patient_blood_volume_ml
-        stressed = max(0.0, patient_stressed_vol_ml)
-        cv = max(10.0, venous_compliance_ml_mmhg)
-        mcfp_offset = patient_mcfp_mmhg - stressed / cv
+        min_bv = float(min_patient_blood_volume_ml) if math.isfinite(min_patient_blood_volume_ml) else 0.0
+        pat_bv = float(patient_blood_volume_ml) if math.isfinite(patient_blood_volume_ml) else min_bv
+        # Keep stressed volume signed across substeps so deficits below unstressed volume
+        # absorb arterial return before regenerating positive drainage head (dt-invariant).
+        stressed = float(patient_stressed_vol_ml) if math.isfinite(patient_stressed_vol_ml) else 0.0
+        cv = max(10.0, float(venous_compliance_ml_mmhg)) if math.isfinite(venous_compliance_ml_mmhg) else 100.0
+        safe_mcfp = max(0.0, float(patient_mcfp_mmhg)) if math.isfinite(patient_mcfp_mmhg) else 0.0
+        mcfp_offset = safe_mcfp - max(0.0, stressed) / cv
         start_res_ml = res_ml
         pump_sum = 0.0
         drain_last = 0.0
@@ -877,10 +942,11 @@ class ExtracorporealSystem:
 
         drain_cond = cfg.cpb_drain_conductance_l_min_mmhg * venous_drainage_cannula_scale(st.venous_cannula_fr)
         for _ in range(n_sub):
-            avail_patient_ml = max(0.0, pat_bv - min_patient_blood_volume_ml)
-            mcfp = max(0.0, stressed / cv + mcfp_offset)
+            avail_patient_ml = max(0.0, pat_bv - min_bv)
+            pos_stressed = max(0.0, stressed)
+            mcfp = max(0.0, pos_stressed / cv + mcfp_offset)
             # Passive gravity/VAVD drainage from patient stressed venous pool (Magder and De Varennes 1998).
-            fill_gate = clamp01(stressed / 250.0)
+            fill_gate = clamp01(pos_stressed / 250.0)
             driving_head = max(0.0, mcfp + cfg.cpb_drain_siphon_mmhg * fill_gate)
             drain_l_min = drain_cond * st.venous_clamp_open * driving_head * fill_gate
             max_drain_l_min = avail_patient_ml / 1000.0 * (60.0 / sub_dt)
@@ -906,7 +972,7 @@ class ExtracorporealSystem:
             realized_drain_l_min = max(0.0, actual_pump + delta_res / 1000.0 * (60.0 / sub_dt))
             res_ml = next_res
             pat_bv -= delta_res
-            stressed = max(0.0, stressed - delta_res)
+            stressed -= delta_res
             pump_sum += actual_pump
             drain_last = realized_drain_l_min
             pump_last = actual_pump

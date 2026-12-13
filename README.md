@@ -31,27 +31,35 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
 
 ## Features
 
-| Feature | Supported controls and measurements |
-|---------|-------------------------------------|
-| Patient variation | Age, body size, renal and hepatic function, coronary disease, heart failure, COPD, obesity, type 2 diabetes, baseline glucose, pregnancy with maternal positioning, and optional individual variation in drug kinetics and response |
-| Anesthesia | Propofol, remifentanil, fentanyl, hydromorphone, morphine, naloxone, midazolam, flumazenil, etomidate, ketamine, lidocaine, bupivacaine, ropivacaine, sevoflurane, nitrous oxide, rocuronium, succinylcholine, sugammadex, and neostigmine |
-| Cardiovascular drugs | Norepinephrine, epinephrine, phenylephrine, ephedrine, vasopressin, dobutamine, milrinone, esmolol, labetalol, atropine, glycopyrrolate, and amiodarone |
-| Anesthesia machine | Central O₂, air, and N₂O pipelines with finite backup E-cylinders and pneumatic/electric ventilator drive gas, facemask with adjustable seal, supraglottic airway (SGA), tracheal tube, difficult-airway escalation tools and emergency front-of-neck access, fresh gas flow, vaporizer, and an adjustable pressure-limiting (APL) valve for bag ventilation and spontaneous breathing |
-| Ventilation | Volume control (VCV), pressure control (PCV), pressure control with volume guarantee (PCV-VG), synchronized intermittent mandatory ventilation (SIMV), pressure support (PSV), and continuous positive airway pressure (CPAP) |
-| Monitoring | ECG, pulse oximetry, arterial and noninvasive blood pressure, capnography, ventilation waveforms and loops, gas concentrations and source pressures, bispectral index (BIS), neuromuscular monitoring (TOF, PTC, and single twitch), temperature, arterial and extracorporeal blood gases, activated clotting time (ACT), coagulation panel (INR, fibrinogen, platelets), ROTEM, point-of-care blood glucose, fluid balance, trends, and alarms |
-| Treatments | Fluids, variable-age packed red cells, FFP, platelets, cryoprecipitate, dextrose and regular insulin, heparin and protamine, spinal and epidural neuraxial anesthesia with bedside level checks, ECMO and cardiopulmonary bypass with Buckberg and del Nido cardioplegia, variable-quality chest compressions, selectable-energy defibrillation and synchronized cardioversion, temporary pacing, pleural decompression, central venous air aspiration, thrombolysis, lipid emulsion, dantrolene, methylene blue, calcium chloride, magnesium sulfate, sodium bicarbonate, fluid warming, forced-air warming, and surface cooling |
-| Events | Surgical stimulation, laparoscopic CO₂ pneumoperitoneum, airway obstruction, difficult airway, esophageal intubation, bronchospasm, laryngospasm, tension pneumothorax, ARDS pulmonary shunt, arrhythmias, hemorrhage, anaphylaxis, sepsis, massive pulmonary embolism, venous air embolism, high spinal, malignant hyperthermia, local anesthetic systemic toxicity, methemoglobinemia, protamine reaction, and oxygen supply failure |
-| Cases | Total intravenous anesthesia (TIVA) and balanced induction, TIVA and inhalational emergence, airway and thoracic crises (failed laryngoscopy, esophageal intubation, oxygen supply failure, and tension pneumothorax), circulatory and metabolic crises (hemorrhage, anaphylaxis, septic shock, venous air embolism, massive pulmonary embolism, high spinal, local anesthetic systemic toxicity, malignant hyperthermia, and cardiac arrest), and extracorporeal cases (VV ECMO, VA ECMO, CPB weaning, and protamine reversal), each in guided or independent mode with a debrief |
-
-Depending on the drug, delivery options include boluses, manual infusions, and
-target-controlled infusion (TCI) to a plasma or effect-site target.
-
-## Limits
-
-AnaSim supports adults aged 18 to 85 years within the
-[input limits](https://github.com/robchiral/AnaSim/blob/main/docs/CLI_USAGE.md#fields).
-The [model guide](https://github.com/robchiral/AnaSim/blob/main/docs/MODELS.md#supported-patient-domain)
-describes how the models represent patient conditions.
+- **Patient physiology and comorbidities:** Adults aged 18 to 85 years with
+  configurable body size, renal and hepatic impairment, coronary disease, heart
+  failure, COPD, obesity, type 2 diabetes, pregnancy with maternal positioning,
+  and optional individual variation in drug kinetics and response.
+- **Pharmacology and delivery:** Intravenous hypnotics, opioids, neuromuscular
+  blockers and reversal agents, sevoflurane, nitrous oxide, local anesthetics,
+  vasopressors, inotropes, beta-blockers, anticholinergics, and antiarrhythmics,
+  given as boluses, manual infusions, or plasma and effect-site TCI.
+- **Anesthesia machine, airway, and ventilation:** Medical-gas pipelines with
+  backup E-cylinders, fresh gas flow, vaporizer, APL valve, facemask, SGA, ETT,
+  difficult-airway escalation, emergency front-of-neck access, and six
+  ventilator modes (`VCV`, `PCV`, `PCV-VG`, `SIMV`, `PSV`, and `CPAP`).
+- **Monitoring and diagnostics:** Real-time ECG, pulse oximetry, invasive and
+  noninvasive blood pressure, capnography, ventilation waveforms and loops, gas
+  concentrations, BIS, neuromuscular monitoring (`TOF`, `PTC`, single twitch),
+  temperature, blood gases, ACT, coagulation panels, live ROTEM, blood glucose,
+  fluid balance, trends, and alarms.
+- **Fluids, resuscitation, neuraxial, and extracorporeal support:**
+  Crystalloids, variable-age blood products, insulin and dextrose, heparin and
+  protamine, spinal and epidural anesthesia, VV and VA ECMO, cardiopulmonary
+  bypass with cardioplegia, variable-quality CPR, defibrillation and
+  cardioversion, temporary pacing, crisis antidotes (dantrolene, lipid emulsion,
+  methylene blue), and thermal management.
+- **Events and cases (21 scenarios):** Routine TIVA and balanced induction and
+  emergence alongside airway, thoracic, circulatory, metabolic, and
+  extracorporeal crises (including difficult airway, anaphylaxis, hemorrhage,
+  sepsis, pulmonary and air embolism, high spinal, LAST, malignant hyperthermia,
+  cardiac arrest, ECMO, and CPB weaning), each in guided or independent mode
+  with a debrief.
 
 ## Headless use
 

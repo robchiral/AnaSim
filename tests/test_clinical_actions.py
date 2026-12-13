@@ -7,9 +7,13 @@ import pytest
 from anasim.core.action_log import ACTION_AIRWAY, ACTION_INTUBATION_ATTEMPT
 from anasim.core.clinical_actions import (
     check_drug_administration,
+    check_extracorporeal_start,
     check_intubation,
     check_oral_airway,
+    check_sga_placement,
     check_shock,
+    check_sugammadex_dose,
+    check_ventilation_withdrawal,
 )
 from anasim.core.enums import RhythmType
 from anasim.core.projection import cardiovascular_hypnotic_ce, loss_of_response
@@ -37,7 +41,7 @@ def test_awake_intubation_fails_with_feedback_and_a_pressor_response(dt, advance
     assert engine.actions.records[-1].action == ACTION_INTUBATION_ATTEMPT
     assert engine.actions.records[-1].label == "failed"
     assert not any(r.action == ACTION_AIRWAY and r.label == "ETT" for r in engine.actions.records)
-    advance_time(engine, 30, dt=dt)
+    advance_time(engine, 30, dt=dt, monitors=False)
     assert engine.state.hr > before[0] + 20 and engine.state.map > before[1] + 20
     # An aborted attempt stops at gagging/resistance, before laryngeal passage.
     assert engine.state.laryngospasm == 0
@@ -63,13 +67,13 @@ def test_anesthetized_intubation_needs_no_muscle_block_and_starts_only_once(adva
     command(session, "bag_mask", active=True)
     command(session, "drug_target", key="propofol", target=4)
     command(session, "drug_target", key="remi", target=4)
-    advance_time(engine, 300, dt=2.0)
+    advance_time(engine, 300, dt=2.0, monitors=False)
     assert engine.state.tof == engine.state.twitch == 100
     assert engine.state.loc > 0.9 and engine.state.tol > 0.9
     assert command(session, "airway", mode="ETT") is None
     assert engine.state.airway_mode.value == "ETT" and not engine.bag_mask_active
     started = engine.intubation_start_time
-    advance_time(engine, 10, dt=1.0)
+    advance_time(engine, 10, dt=1.0, monitors=False)
     command(session, "airway", mode="ETT")
     assert engine.intubation_start_time == started
     assert len([r for r in engine.actions.records if r.action == ACTION_INTUBATION_ATTEMPT]) == 1
@@ -84,14 +88,14 @@ def test_awake_paralysis_does_not_supply_hypnosis_or_block_the_pressor_response(
     result = command(session, "drug_bolus", key="ROC", amount=56)
     assert result["feedback"]["code"] == "awake_neuromuscular_block"
     assert result["medication"]["key"] == "roc"
-    advance_time(engine, 120, dt=1.0)
+    advance_time(engine, 120, dt=1.0, monitors=False)
     assert engine.state.tof < 1 and engine.state.loc == 0
     result = command(session, "airway", mode="ETT")
     assert result["feedback"]["code"] == "intubation_awareness"
     assert engine.state.airway_mode.value == "ETT"
     before = engine.state.hr
     command(session, "vent_power", on=True)
-    advance_time(engine, 30, dt=0.5)
+    advance_time(engine, 30, dt=0.5, monitors=False)
     assert engine.state.hr > before + 20
     assert engine.state.loc == 0
 
@@ -133,26 +137,26 @@ def test_light_sedation_non_hypnotics_and_laryngospasm_block_intubation(engine_f
     """Light propofol, lidocaine alone, light ketamine, and severe laryngospasm all block intubation."""
     light = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     light.give_drug_bolus("propofol", 50.0)
-    advance_time(light, 45.0, dt=0.5)
+    advance_time(light, 45.0, dt=0.5, monitors=False)
     fb_prop = check_intubation(light)
     assert fb_prop is not None and fb_prop.blocked and fb_prop.code == "awake_intubation"
 
     lidocaine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     lidocaine.give_drug_bolus("lidocaine", 120.0)
-    advance_time(lidocaine, 180.0, dt=2.0)
+    advance_time(lidocaine, 180.0, dt=2.0, monitors=False)
     assert lidocaine.state.loc == 0.0 and lidocaine.state.tol >= 0.1
     fb_lido = check_intubation(lidocaine)
     assert fb_lido is not None and fb_lido.blocked and fb_lido.code == "awake_intubation"
 
     ket = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     ket.give_drug_bolus("ketamine", 30.0)
-    advance_time(ket, 60.0, dt=1.0)
+    advance_time(ket, 60.0, dt=1.0, monitors=False)
     fb_ket = check_intubation(ket)
     assert fb_ket is not None and fb_ket.blocked
 
     spasm = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     spasm.give_drug_bolus("propofol", 140.0)
-    advance_time(spasm, 45.0, dt=0.5)
+    advance_time(spasm, 45.0, dt=0.5, monitors=False)
     spasm.laryngospasm_severity = 0.85
     fb_spasm = check_intubation(spasm)
     assert fb_spasm is not None and fb_spasm.blocked and fb_spasm.code == "laryngospasm_blocked"
@@ -273,6 +277,7 @@ def test_drug_administration_arrest_exemption_and_succinylcholine_contraindicati
     assert fb_k is not None and fb_k.code == "succinylcholine_in_hyperkalemia"
 
 
+@pytest.mark.clinical
 def test_sub_mac_volatile_blocks_unparalyzed_intubation_and_light_sedation_warns_awareness(
     engine_factory,
 ):
@@ -300,9 +305,8 @@ def test_sub_mac_volatile_blocks_unparalyzed_intubation_and_light_sedation_warns
     assert fb_par is not None and not fb_par.blocked and fb_par.code == "intubation_awareness"
 
 
-def test_check_shock_warns_awake_va_ecmo_vf_and_oral_airway_allows_deep_coma(engine_factory, advance_time):
-    """Awake VA ECMO patient in VF retains perfused cortex and gets an awake-shock warning;
-    deep non-drug coma (severe hypercapnia or low cortical function) accepts an oral airway without gagging."""
+def test_awake_va_ecmo_vf_warns_shock_while_responsive(engine_factory, advance_time):
+    """An awake VA-ECMO patient in VF retains a perfused cortex and triggers a shock_while_responsive warning."""
     va = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     va.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, prime_volume_ml=0.0)
     va.set_rhythm(RhythmType.VFIB)
@@ -310,6 +314,9 @@ def test_check_shock_warns_awake_va_ecmo_vf_and_oral_airway_allows_deep_coma(eng
     fb_shock = check_shock(va)
     assert fb_shock is not None and fb_shock.code == "shock_while_responsive"
 
+
+def test_oral_airway_allowed_in_deep_non_drug_coma(engine_factory):
+    """Deep non-drug coma from severe hypercapnia or cortical injury accepts an oral airway without gagging."""
     coma = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     assert check_oral_airway(coma) is not None
     coma.cerebral.co2_narcosis = 0.95
@@ -321,32 +328,50 @@ def test_check_shock_warns_awake_va_ecmo_vf_and_oral_airway_allows_deep_coma(eng
     assert check_oral_airway(anoxic) is None
 
 
-def test_unsync_shock_perfusing_stacked_shocks_rosc_reset_and_mask_seal_zero_warning(engine_factory, advance_time):
-    """Unsynchronized shock on anesthetized perfusing organized rhythm warns; ROSC resets
-    stacked_shocks; dropping mask seal to 0% during apnea warns ventilation_stopped."""
-    # 1. Anesthetized perfusing sinus/AFib/SVT gets unsync_shock_perfusing warning (non-blocking).
+def test_unsync_shock_warns_on_perfusing_rhythms(engine_factory):
+    """Unsynchronized shock on any anesthetized perfusing rhythm warns, while synchronized cardioversion is permitted."""
     perf = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    for rhythm in (RhythmType.SINUS, RhythmType.AFIB, RhythmType.SVT):
+    for rhythm in (RhythmType.SINUS, RhythmType.AFIB, RhythmType.SVT, RhythmType.SINUS_BRADY):
         perf.set_rhythm(rhythm)
         fb = check_shock(perf, synchronized=False)
         assert fb is not None and not fb.blocked and fb.code == "unsync_shock_perfusing"
         assert check_shock(perf, synchronized=True) is None
 
-    # 2. ROSC resets stacked_shocks window so re-arrest shock < 60 s later is not penalized.
+    perf.set_rhythm(RhythmType.ASYSTOLE)
+    perf.set_pacing(mode="vvi", route="epicardial", rate_bpm=75.0, output_ma=10.0)
+    assert perf.hemo.state.rhythm_type == RhythmType.SINUS
+    fb_paced = check_shock(perf, synchronized=False)
+    assert fb_paced is not None and not fb_paced.blocked and fb_paced.code == "unsync_shock_perfusing"
+    perf.set_pacing(mode="off")
+
+    perf.set_rhythm(RhythmType.VTACH)
+    perf.hemo.state.intrinsic_co = max(perf.hemo.state.intrinsic_co, 3.0)
+    assert perf.spontaneous_circulation
+    fb_vt = check_shock(perf, synchronized=False)
+    assert fb_vt is not None and not fb_vt.blocked and fb_vt.code == "unsync_shock_perfusing"
+
+
+@pytest.mark.parametrize("arrest_s", [4.0, 20.0], ids=["brief_pre_latch", "confirmed_arrest"])
+def test_rosc_resets_stacked_shock_window(engine_factory, advance_time, arrest_s):
+    """ROSC after either brief (<15 s) or confirmed (>=15 s) VF arrest resets the stacked-shock window."""
     arr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     arr.set_rhythm(RhythmType.VFIB)
-    advance_time(arr, 20.0, dt=0.5, monitors=False)
+    advance_time(arr, arrest_s, dt=0.5, monitors=False)
+    if arrest_s < 15.0:
+        assert not arr.state.cardiac_arrest and arr._pulseless_s > 0.0
+    else:
+        assert arr.state.cardiac_arrest
     arr.actions.record(arr.state.time, "shock", label="unsynchronized", amount=200.0)
-    # Achieve ROSC
     arr.set_rhythm(RhythmType.SINUS)
     advance_time(arr, 5.0, dt=0.5, monitors=False)
     assert arr._last_rosc_time > 0.0
-    # Re-arrest 10 s later: shock must not be flagged as stacked.
     arr.set_rhythm(RhythmType.VFIB)
-    advance_time(arr, 10.0, dt=0.5, monitors=False)
+    advance_time(arr, 20.0, dt=0.5, monitors=False)
     assert check_shock(arr, synchronized=False) is None
 
-    # 3. Dropping mask seal to 0% while apneic triggers ventilation_stopped via WebSession.
+
+def test_dropping_mask_seal_to_zero_while_apneic_warns_ventilation_stopped():
+    """Dropping mask seal to 0% during apnea triggers ventilation_stopped via WebSession."""
     s = WebSession({"mode": "steady_state"})
     s.apply_command("airway", {"mode": "Mask"})
     s.apply_command("mask_seal", {"percent": 100})
@@ -355,63 +380,17 @@ def test_unsync_shock_perfusing_stacked_shocks_rosc_reset_and_mask_seal_zero_war
     assert res is not None and res["feedback"]["code"] == "ventilation_stopped"
 
 
-def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv(engine_factory, advance_time):
-    """Cover unsync_shock_perfusing on SINUS_BRADY/perfusing VT/paced ASYSTOLE, brief-ROSC stacked_shocks
-    reset before 15 s arrest confirmation, LAST warnings while pending, and zero-delivery PTX gating."""
-    # 1. SINUS_BRADY, perfusing VT, and paced-captured ASYSTOLE warn on unsynchronized shock.
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
-    eng.set_rhythm(RhythmType.SINUS_BRADY)
-    fb_brady = check_shock(eng, synchronized=False)
-    assert fb_brady is not None and fb_brady.code == "unsync_shock_perfusing"
-
-    eng.set_rhythm(RhythmType.ASYSTOLE)
-    eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=75.0, output_ma=10.0)
-    assert eng.hemo.state.rhythm_type == RhythmType.SINUS
-    fb_paced = check_shock(eng, synchronized=False)
-    assert fb_paced is not None and fb_paced.code == "unsync_shock_perfusing"
-    eng.set_pacing(mode="off")
-
-    eng.set_rhythm(RhythmType.VTACH)
-    eng.hemo.state.intrinsic_co = max(eng.hemo.state.intrinsic_co, 3.0)
-    assert eng.spontaneous_circulation
-    fb_vt = check_shock(eng, synchronized=False)
-    assert fb_vt is not None and fb_vt.code == "unsync_shock_perfusing"
-
-    # 2. Brief ROSC (<15 s arrest, before state.cardiac_arrest latches) still updates _last_rosc_time.
-    rosc = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3), start=True)
-    rosc.set_rhythm(RhythmType.VFIB)
-    advance_time(rosc, 4.0, dt=0.5, monitors=False)
-    assert not rosc.state.cardiac_arrest and rosc._pulseless_s > 0.0
-    rosc.actions.record(rosc.state.time, "shock", label="unsynchronized", amount=200.0)
-    rosc.set_rhythm(RhythmType.SINUS)
-    advance_time(rosc, 2.0, dt=0.5, monitors=False)
-    assert rosc._last_rosc_time > 0.0
-    rosc.set_rhythm(RhythmType.VFIB)
-    advance_time(rosc, 20.0, dt=0.5, monitors=False)
-    assert check_shock(rosc, synchronized=False) is None
-
-    # 3. LAST contraindication checks fire immediately while _last_crisis_pending is True (paused).
+def test_last_contraindications_fire_while_pending_paused(engine_factory):
+    """LAST drug contraindication checks fire immediately while _last_crisis_pending is True while paused."""
     last_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=False)
     last_eng.trigger_last_crisis("bupivacaine", 75.0)
     assert last_eng._last_crisis_pending and not last_eng.toxicity.active
     fb_last = check_drug_administration(last_eng, "vaso", amount=2.0)
     assert fb_last is not None and fb_last.code == "vasopressin_in_last"
 
-    # 4. Zero-delivery ventilator settings (PCV p_insp=0) do not expand a pneumothorax like active PPV.
-    import copy
 
-    v_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
-    ppv_eng = copy.deepcopy(v_eng)
-    v_eng.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="PCV", p_insp=0.0)
-    v_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
-    ppv_eng.start_pneumothorax(severity=1.0, initial_volume_l=0.4)
-    vol0 = v_eng.pneumothorax.total_volume_l
-    advance_time(v_eng, 10.0, dt=0.5, monitors=False)
-    advance_time(ppv_eng, 10.0, dt=0.5, monitors=False)
-    assert v_eng.pneumothorax.total_volume_l <= vol0 + 0.01
-    assert ppv_eng.pneumothorax.total_volume_l > v_eng.pneumothorax.total_volume_l + 0.05
-
-    # 5. Flumazenil-reversed midazolam restores awake_neuromuscular_block warning.
+def test_flumazenil_reversal_restores_awake_nmba_warning(engine_factory, advance_time):
+    """Reversing midazolam with flumazenil restores the awake_neuromuscular_block warning."""
     flum_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=True)
     flum_eng.give_drug_bolus("midazolam", 10.0)
     advance_time(flum_eng, 90.0, dt=0.5, monitors=False)
@@ -420,14 +399,16 @@ def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv
     fb_nmb = check_drug_administration(flum_eng, "roc", amount=50.0)
     assert fb_nmb is not None and fb_nmb.code == "awake_neuromuscular_block"
 
-    # 6. Induction-level TCI propofol counts as induction in progress, and ECMO ventilation
-    # withdrawal requires both effective blood flow (>= 1.5 L/min) and sweep gas (>= 0.5 L/min).
-    from anasim.core.clinical_actions import check_ventilation_withdrawal
 
+def test_induction_tci_propofol_exempts_awake_nmba_warning(engine_factory):
+    """Starting an induction-level propofol TCI target counts as induction in progress for NMBA checks."""
     tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=3), start=True)
     tci_eng.set_drug_target("propofol", 4.0)
     assert check_drug_administration(tci_eng, "roc", amount=50.0) is None
 
+
+def test_ecmo_ventilation_withdrawal_requires_sweep_gas(engine_factory, advance_time):
+    """ECMO exempts ventilation withdrawal only once sweep gas is active alongside blood flow."""
     ecmo_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
     ecmo_eng.give_drug_bolus("roc", 70.0)
     advance_time(ecmo_eng, 30.0, dt=0.5, monitors=False)
@@ -436,3 +417,197 @@ def test_unsync_shock_expanded_rhythms_brief_rosc_last_pending_and_zero_vent_ppv
     assert fb_nosweep is not None and fb_nosweep.code == "ventilation_stopped"
     ecmo_eng.set_ecmo_sweep(3.0)
     assert check_ventilation_withdrawal(ecmo_eng) is None
+
+
+@pytest.mark.parametrize("weakness_cause", ["succinylcholine", "dantrolene", "hypermagnesemia"])
+def test_sugammadex_feedback_ignores_non_rocuronium_weakness(engine_factory, advance_time, weakness_cause):
+    """Sugammadex dose feedback evaluates rocuronium-specific block, tracking infusion exposure
+    while ignoring twitch depression caused by succinylcholine, dantrolene, or hypermagnesemia."""
+    nmba = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=5), start=True)
+    nmba.set_drug_rate("roc", 0.5)
+    advance_time(nmba, 1.0, dt=1.0, monitors=False)
+    nmba.set_drug_rate("roc", 0.0)
+    advance_time(nmba, 30.0, dt=1.0, monitors=False)
+    if weakness_cause == "succinylcholine":
+        nmba.give_drug_bolus("succinylcholine", 100.0)
+        advance_time(nmba, 60.0, dt=1.0, monitors=False)
+    elif weakness_cause == "dantrolene":
+        nmba.give_drug_bolus("dantrolene", 2.5 * nmba.patient.weight)
+        advance_time(nmba, 300.0, dt=2.0, monitors=False)
+    else:
+        nmba.give_magnesium_sulfate(16.0)
+        advance_time(nmba, 120.0, dt=2.0, monitors=False)
+    assert nmba.state.twitch < 85.0
+    fb_sug = check_sugammadex_dose(nmba, 2.0)
+    assert fb_sug is not None and fb_sug.code == "sugammadex_unnecessary"
+
+
+@pytest.mark.parametrize("arrest_mode", ["asystole", "pea"])
+def test_epinephrine_after_rosc_warns_after_nonshockable_arrest(engine_factory, advance_time, arrest_mode):
+    """Arrest-dose epinephrine after ROSC warns following both asystole and PEA arrest."""
+    rosc = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=6), start=True)
+    if arrest_mode == "asystole":
+        rosc.set_rhythm("ASYSTOLE")
+        advance_time(rosc, 20.0, dt=1.0, monitors=False)
+        assert rosc.state.cardiac_arrest
+        rosc.set_rhythm("SINUS")
+    else:
+        loss_ml = 0.85 * rosc.hemo.blood_volume_0
+        rosc.hemo.add_volume(-loss_ml)
+        advance_time(rosc, 40.0, dt=1.0, monitors=False)
+        assert rosc.state.cardiac_arrest and rosc.state.rhythm_type == RhythmType.SINUS
+        rosc.hemo.add_volume(loss_ml)
+    advance_time(rosc, 10.0, dt=1.0, monitors=False)
+    assert not rosc.state.cardiac_arrest
+    fb_epi = check_drug_administration(rosc, "epi", amount=1000.0)
+    assert fb_epi is not None and fb_epi.code == "epinephrine_after_rosc"
+
+
+def test_mild_hypothermia_does_not_bypass_awake_airway_guards(engine_factory):
+    """Mild hypothermia (33.5 °C) in an awake unparalyzed patient still blocks intubation and SGA."""
+    cold = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1))
+    cold.state.temp_c = 33.5
+    fb_ett = check_intubation(cold)
+    fb_sga = check_sga_placement(cold)
+    assert fb_ett is not None and fb_ett.blocked and fb_ett.code == "awake_intubation"
+    assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "awake_sga"
+
+
+def test_sugammadex_during_rocuronium_onset_is_not_flagged_as_recovered(advance_web_session):
+    """Giving sugammadex while rocuronium is still in early onset does not emit an unnecessary-dose warning."""
+    session = WebSession({"mode": "steady_state", "practice_mode": "guided"})
+    session.apply_command("drug_bolus", {"key": "roc", "amount": 1.2 * session.engine.patient.weight})
+    advance_web_session(session, 10.0)
+    assert session.engine.state.twitch >= 90.0 and session.engine.state.tof >= 90.0
+    result = session.apply_command("sugammadex", {"mg_per_kg": 16.0})
+    assert not result.get("feedback")
+
+
+def test_sugammadex_dose_selection_feedback():
+    """Low, excessive, and post-recovery sugammadex doses emit separate dose-selection advisories."""
+    low = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
+    fb_low = json.loads(low.command("sugammadex", '{"mg_per_kg": 2}')).get("feedback")
+    assert fb_low is not None and fb_low["code"] == "sugammadex_dose_low"
+
+    high = WebSession({"scenario_id": "emergence_tiva", "practice_mode": "guided"})
+    fb_high = json.loads(high.command("sugammadex", '{"mg_per_kg": 16}')).get("feedback")
+    assert fb_high is not None and fb_high["code"] == "sugammadex_dose_high"
+
+    extra = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
+    extra.engine.config.dt = 0.5
+    extra.command("run", '{"running": true}')
+    extra.command("speed", '{"value": 20}')
+    extra.command("sugammadex", '{"mg_per_kg": 4}')
+    for _ in range(60):
+        extra.advance(0.25)
+        if extra.engine.state.tof >= 95.0:
+            break
+    fb_extra = json.loads(extra.command("sugammadex", '{"mg_per_kg": 6}')).get("feedback")
+    assert fb_extra is not None and fb_extra["code"] == "sugammadex_unnecessary"
+
+
+def test_cpb_low_act_and_protamine_on_bypass_warnings(engine_factory, advance_time):
+    """Starting CPB below therapeutic ACT warns, and giving protamine during CPB or ECMO warns."""
+    ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11), start=True)
+    hep = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11), start=True)
+    hep.give_drug_bolus("heparin", 300.0 * hep.patient.weight)
+    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
+    advance_time(hep, 60.0, dt=1.0, monitors=False)
+
+    warn_low = check_extracorporeal_start(ctrl, "cpb")
+    assert warn_low is not None and warn_low.code == "cpb_low_act"
+    assert check_extracorporeal_start(hep, "cpb") is None
+
+    hep.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=0.0)
+    warn_cpb = check_drug_administration(hep, "protamine")
+    assert warn_cpb is not None and warn_cpb.code == "protamine_on_bypass"
+    hep.start_vv_ecmo(blood_flow_l_min=4.0, prime_volume_ml=0.0)
+    warn_vv = check_drug_administration(hep, "protamine")
+    assert warn_vv is not None and warn_vv.code == "protamine_on_bypass"
+    hep.start_va_ecmo(blood_flow_l_min=4.0, prime_volume_ml=0.0)
+    warn_va = check_drug_administration(hep, "protamine")
+    assert warn_va is not None and warn_va.code == "protamine_on_bypass"
+    hep.stop_extracorporeal(reinfuse=False)
+    assert check_drug_administration(hep, "protamine") is None
+
+
+def test_bicarbonate_clinical_safety_warnings(engine_factory):
+    """Non-blocking warnings fire when giving NaHCO3 during alkalemia or severe hypernatremia."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
+    assert check_drug_administration(eng, "sodium_bicarbonate") is None
+
+    eng.state.ph = 7.55
+    fb_alk = check_drug_administration(eng, "sodium_bicarbonate")
+    assert fb_alk is not None and fb_alk.code == "bicarbonate_in_alkalemia" and not fb_alk.blocked
+
+    eng.state.ph = 7.38
+    eng.state.sodium = 158.0
+    fb_na = check_drug_administration(eng, "sodium_bicarbonate")
+    assert fb_na is not None and fb_na.code == "bicarbonate_in_hypernatremia" and not fb_na.blocked
+
+
+def test_insulin_hypoglycemia_and_hypokalemia_warnings(engine_factory):
+    """Non-blocking warnings fire when giving insulin during hypoglycemia or hypokalemia."""
+    eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=185.0)
+    assert check_drug_administration(eng, "insulin") is None
+
+    hypo = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=58.0)
+    fb_hypo = check_drug_administration(hypo, "insulin")
+    assert fb_hypo is not None and fb_hypo.code == "insulin_in_hypoglycemia" and not fb_hypo.blocked
+
+    eng.state.potassium = 3.1
+    fb_k = check_drug_administration(eng, "insulin")
+    assert fb_k is not None and fb_k.code == "insulin_in_hypokalemia" and not fb_k.blocked
+
+
+def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_factory, advance_time):
+    """Active LAST flags all ASRA contraindicated drugs and enforces the 1 mcg/kg epinephrine limit."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=7), start=True)
+    eng.set_airway_mode("ETT")
+    eng.set_fgf(10.0, 0.0, 0.0)
+    eng.set_vent_power(True)
+    eng.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(eng, 40.0, dt=1.0, monitors=False)
+    assert eng.toxicity.active
+
+    for key, amt, code in (
+        ("vaso", 40.0, "vasopressin_in_last"),
+        ("esmolol", 30.0, "beta_blocker_in_last"),
+        ("labetalol", 10.0, "beta_blocker_in_last"),
+        ("flumazenil", 0.2, "flumazenil_in_last"),
+        ("epi", 1000.0, "high_dose_epi_in_last"),
+        ("propofol", 100.0, "propofol_in_last_cv"),
+        ("lidocaine", 50.0, "lidocaine_in_last"),
+        ("bupivacaine", 50.0, "lidocaine_in_last"),
+        ("ropivacaine", 50.0, "lidocaine_in_last"),
+    ):
+        fb = check_drug_administration(eng, key, amount=amt)
+        assert fb is not None and fb.code == code
+    assert check_drug_administration(eng, "epi", amount=50.0) is None
+
+    # For a 50 kg patient, 50 mcg (1 mcg/kg) is allowed while 100 mcg (2 mcg/kg) warns.
+    small = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19),
+        start=True, weight=50.0, height=160.0, sex="female",
+    )
+    small.trigger_last_crisis("bupivacaine", 80.0)
+    advance_time(small, 20.0, dt=1.0, monitors=False)
+    assert check_drug_administration(small, "epi", amount=50.0) is None
+    fb_high = check_drug_administration(small, "epi", amount=100.0)
+    assert fb_high is not None and fb_high.code == "high_dose_epi_in_last"
+
+
+def test_magnesium_warns_in_severe_renal_impairment(engine_factory):
+    """Magnesium sulfate warns when renal function is severely impaired."""
+    ckd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=0.2)
+    fb_mg = check_drug_administration(ckd, "magnesium_sulfate", amount=4.0)
+    assert fb_mg is not None and fb_mg.code == "magnesium_in_renal_impairment"
+
+
+def test_methylene_blue_warns_above_cumulative_ceiling(engine_factory):
+    """Methylene blue warns once cumulative dosing exceeds 7 mg/kg."""
+    mb = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    mb.give_drug_bolus("methylene_blue", 1.5 * mb.patient.weight)
+    assert check_drug_administration(mb, "methylene_blue", amount=2.0 * mb.patient.weight) is None
+    fb_mb = check_drug_administration(mb, "methylene_blue", amount=6.0 * mb.patient.weight)
+    assert fb_mb is not None and fb_mb.code == "methylene_blue_max_dose"

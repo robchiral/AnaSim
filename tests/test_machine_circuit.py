@@ -3,8 +3,18 @@ import copy
 import pytest
 
 from anasim.core.projection import DEADSPACE_APNEIC_STPD_L
+from anasim.core.runtime import step_machine
 from anasim.core.state import SimulationConfig
 from anasim.machine.circuit import CircleSystem
+from anasim.machine.gas_supply import (
+    AIR_CYLINDER_CAPACITY_L,
+    FAILSAFE_CUTOFF_PSIG,
+    N2O_CYLINDER_FULL_PSIG,
+    N2O_LIQUID_EXHAUSTION_L,
+    O2_CYLINDER_CAPACITY_L,
+    O2_CYLINDER_FULL_PSIG,
+    GasSupplySystem,
+)
 from anasim.machine.volatile import Vaporizer
 
 
@@ -59,6 +69,7 @@ def test_low_flow_mixture_balances_uptake_spill_and_vaporizer_consumption():
     assert vaporizer.step(1.0, carrier) > 3.0
 
 
+@pytest.mark.invariant
 def test_closed_circuit_stays_stable_at_metabolic_o2_flow():
     circuit = CircleSystem()
     circuit.fgf_o2 = 0.25
@@ -91,7 +102,7 @@ def test_oxygen_supply_failure_stops_o2_and_n2o_delivery():
     assert circuit.fgf_n2o == 4.0
 
 
-def test_disabling_sevoflurane_preserves_nitrous_oxide_delivery(engine_factory):
+def test_disabling_sevoflurane_preserves_nitrous_oxide_delivery(engine_factory, advance_time):
     engine = engine_factory(config=SimulationConfig(sevoflurane_enabled=False), start=True)
     engine.set_airway_mode("ETT")
     engine.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
@@ -99,8 +110,7 @@ def test_disabling_sevoflurane_preserves_nitrous_oxide_delivery(engine_factory):
     engine.set_fgf(2.0, 0.0, 2.0)
     engine.set_vaporizer(4.0)
     liquid_level = engine.vaporizer.state.level
-    for _ in range(120):
-        engine.step(0.5)
+    advance_time(engine, 60.0, dt=0.5, monitors=False)
 
     assert engine.state.fi_sevo == engine.state.mac_sevo == 0.0
     assert not engine.circuit.vaporizer_on
@@ -110,12 +120,11 @@ def test_disabling_sevoflurane_preserves_nitrous_oxide_delivery(engine_factory):
 
     # Direct vaporizer dial mutation is also blocked when sevoflurane is disabled.
     engine.vaporizer.set_concentration(4.0)
-    for _ in range(30):
-        engine.step(0.5)
+    advance_time(engine, 15.0, dt=0.5, monitors=False)
     assert engine.state.fi_sevo == 0.0 and engine.pk_sevo.state.p_alv == 0.0
 
 
-def test_engine_volatile_washin_washout(engine_factory):
+def test_engine_volatile_washin_washout(engine_factory, advance_time):
     """Circuit + volatile PK integration: vaporizer raises MAC, washout lowers it."""
     balanced = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
     assert balanced.vaporizer.state.level == pytest.approx(250.0)
@@ -131,8 +140,7 @@ def test_engine_volatile_washin_washout(engine_factory):
 
     engine.set_vaporizer(2.0)
     initial_level = engine.vaporizer.state.level
-    for _ in range(150):  # 5 min wash-in
-        engine.step(2.0)
+    advance_time(engine, 300.0, dt=2.0, monitors=False)
 
     mac_on = engine.state.mac
     fi_sevo = engine.state.fi_sevo
@@ -145,7 +153,7 @@ def test_engine_volatile_washin_washout(engine_factory):
 
     # Running out of liquid stops delivery and lets the circuit and patient wash out.
     engine.vaporizer.state.level = 0.01
-    engine.step(1.0)
+    advance_time(engine, 1.0, dt=1.0, monitors=False)
     assert engine.vaporizer.state.level == 0.0
     assert not engine.vaporizer.state.is_on
     assert engine.vaporizer.state.setting == 2.0
@@ -156,15 +164,14 @@ def test_engine_volatile_washin_washout(engine_factory):
     refilled.set_vaporizer(4.0)
     assert refilled.vaporizer.step(1.0, 4.0) > 3.0
     engine.set_fgf(10.0, 0.0)
-    for _ in range(150):  # 5 min washout
-        engine.step(2.0)
+    advance_time(engine, 300.0, dt=2.0, monitors=False)
 
     assert engine.state.mac < mac_on * 0.7, "MAC should decrease with washout/high FGF"
     assert engine.state.fi_sevo < fi_sevo * 0.1
     assert engine.state.fio2 > 0.99
 
 
-def test_engine_n2o_washin_washout(engine_factory):
+def test_engine_n2o_washin_washout(engine_factory, advance_time):
     """N2O wash-in raises FiN2O and MAC fraction; disconnect zeros end-tidal gases; washout reduces MAC."""
     config = SimulationConfig(mode="awake", dt=2.0)
     engine = engine_factory(config=config, start=True)
@@ -174,8 +181,7 @@ def test_engine_n2o_washin_washout(engine_factory):
     engine.set_fgf(2.0, 0.0, n2o_l_min=4.0)
     engine.set_vaporizer(1.0)
 
-    for _ in range(150):  # 5 min wash-in
-        engine.step(2.0)
+    advance_time(engine, 300.0, dt=2.0, monitors=False)
 
     fi_n2o = engine.state.fi_n2o
     mac_n2o = engine.state.mac_n2o
@@ -185,14 +191,13 @@ def test_engine_n2o_washin_washout(engine_factory):
 
     disconnected = copy.deepcopy(engine)
     disconnected.set_airway_mode("None")
-    disconnected.step(0.5)
+    advance_time(disconnected, 0.5, dt=0.5, monitors=False)
     assert disconnected.state.et_sevo == disconnected.state.et_n2o == disconnected.state.et_mac == 0.0
     assert disconnected.state.mac > 0.2
 
     engine.set_vaporizer(0.0)
     engine.set_fgf(6.0, 0.0, n2o_l_min=0.0)
-    for _ in range(150):  # 5 min washout
-        engine.step(2.0)
+    advance_time(engine, 300.0, dt=2.0, monitors=False)
 
     assert engine.state.fi_n2o < fi_n2o * 0.4, "FiN2O should decrease with washout/high FGF"
     assert engine.state.mac_n2o < mac_n2o * 0.5, "N2O MAC should decrease with washout/high FGF"
@@ -232,10 +237,8 @@ def test_fio2_blender_with_n2o(engine_factory):
 
 
 @pytest.mark.invariant
-def test_n2o_hypoxic_guard_step_invariance_and_low_flow_nitrogen(engine_factory, advance_time):
-    """Circle enforces >=25% O2 with N2O, conserves O2 across dt, accumulates exhaled N2
-    at metabolic flow, and preserves vaporizer_on across zero FGF.
-    """
+def test_n2o_hypoxic_guard_and_circle_o2_dt_invariance():
+    """Circle enforces >=25% O2 with N2O and conserves O2 mass identically across step sizes."""
     c_fine, c_coarse = CircleSystem(volume_l=6.0), CircleSystem(volume_l=6.0)
     c_fine.fgf_o2, c_fine.fgf_n2o = 0.0, 8.0
     assert c_fine.delivered_n2o_flow() == 0.0
@@ -252,25 +255,26 @@ def test_n2o_hypoxic_guard_step_invariance_and_low_flow_nitrogen(engine_factory,
     assert c_fine.composition.fio2 == pytest.approx(c_coarse.composition.fio2, abs=1e-9)
     assert c_fine.composition.fio2 * (3.0 + c_fine.reservoir_volume) == pytest.approx(2.75, abs=1e-9)
 
+
+def test_low_flow_nitrogen_accumulation_and_zero_fgf_vaporizer_state(engine_factory, advance_time):
+    """Exhaled N2 accumulates at metabolic O2 flow and vaporizer_on persists across zero FGF."""
     low_flow = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1), start=True)
     low_flow.circuit.composition.fio2, low_flow.circuit.composition.fin2 = 1.0, 0.0
     low_flow.set_airway_mode("ETT")
     low_flow.set_vent_power(True)
     low_flow.set_vaporizer(2.0)
     low_flow.set_fgf(0.0, 0.0)
-    low_flow.step(1.0)
+    advance_time(low_flow, 1.0, dt=1.0, monitors=False)
     assert low_flow.circuit.vaporizer_on is True
     low_flow.set_vaporizer(0.0)
     low_flow.set_fgf(0.3, 0.0)
-    advance_time(low_flow, 180.0, dt=2.0)
+    advance_time(low_flow, 180.0, dt=2.0, monitors=False)
     assert low_flow.circuit.composition.fin2 > 0.15
 
 
 @pytest.mark.invariant
-def test_shrinking_reservoir_o2_conservation_and_stpd_inert_exchange(engine_factory):
-    """Shrinking half-full reservoir conserves O2 mass without phantom spill, and
-    circle volatile/N2O uptake converts BTPS to STPD consistently with N2.
-    """
+def test_shrinking_reservoir_conserves_o2_mass():
+    """Shrinking a half-full reservoir conserves O2 mass without phantom spill."""
     circuit = CircleSystem()
     circuit.reservoir_volume = 1.5
     circuit.fgf_o2 = 0.1
@@ -281,6 +285,10 @@ def test_shrinking_reservoir_o2_conservation_and_stpd_inert_exchange(engine_fact
     o2_final = (fixed + circuit.reservoir_volume) * circuit.composition.fio2
     assert o2_final == pytest.approx(o2_initial + (0.1 - 0.3) * 0.1, abs=1e-9)
 
+
+@pytest.mark.invariant
+def test_closed_circuit_inert_gas_stpd_conservation(engine_factory, advance_time):
+    """Circle volatile/N2O uptake converts BTPS to STPD consistently with N2."""
     inert = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     inert.pk_n2o.lambda_b_g = 0.0
     inert.set_fgf(0.0, 0.0, 0.0)
@@ -293,8 +301,7 @@ def test_shrinking_reservoir_o2_conservation_and_stpd_inert_exchange(engine_fact
         (3.0 + inert.circuit.reservoir_volume) * (inert.circuit.composition.fin2 + inert.circuit.composition.fin2o)
         + inert.resp.frc * stpd * (inert.resp.alveolar_fn2 + inert.pk_n2o.state.p_alv)
     )
-    for _ in range(15):
-        inert.step(2.0)
+    advance_time(inert, 30.0, dt=2.0, monitors=False)
     inert_1 = (
         (3.0 + inert.circuit.reservoir_volume) * (inert.circuit.composition.fin2 + inert.circuit.composition.fin2o)
         + inert.resp.frc * stpd * (inert.resp.alveolar_fn2 + inert.pk_n2o.state.p_alv)
@@ -303,17 +310,13 @@ def test_shrinking_reservoir_o2_conservation_and_stpd_inert_exchange(engine_fact
 
 
 @pytest.mark.invariant
-def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
-    engine_factory, advance_time
-):
-    """Apneic oxygenation washes dead-space tracheal O2 upward across dt while conserving O2,
-    and closed-circuit volatile/N2O/N2 transport stays consistent across dt.
-    """
+def test_apneic_deadspace_washin_conserves_o2_across_dt(engine_factory, advance_time):
+    """Apneic oxygenation washes dead-space tracheal O2 upward across dt while conserving O2."""
     washin = []
     for dt in (0.2, 1.0):
         apneic = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
         apneic.give_drug_bolus("roc", 90.0)
-        advance_time(apneic, 60.0, dt=dt)
+        advance_time(apneic, 60.0, dt=dt, monitors=False)
         apneic.set_airway_mode("ETT")
         apneic.set_fgf(0.0, 0.0, 0.0)
         apneic.circuit.reservoir_volume = 2.0
@@ -321,7 +324,7 @@ def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
         assert apneic._tracheal_fio2 < 0.30
         o2_circuit_0 = (3.0 + apneic.circuit.reservoir_volume) * apneic.circuit.composition.fio2
         o2_resp_0 = apneic.resp.gas_transport.oxygen_from_air_l
-        advance_time(apneic, 90.0, dt=dt)
+        advance_time(apneic, 90.0, dt=dt, monitors=False)
         assert apneic._tracheal_fio2 > 0.65
         o2_circuit_lost = o2_circuit_0 - (3.0 + apneic.circuit.reservoir_volume) * apneic.circuit.composition.fio2
         o2_resp_gained = apneic.resp.gas_transport.oxygen_from_air_l - o2_resp_0
@@ -329,6 +332,10 @@ def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
         washin.append(apneic._tracheal_fio2)
     assert abs(washin[0] - washin[1]) < 0.015
 
+
+@pytest.mark.invariant
+def test_closed_circuit_multigas_transport_is_dt_invariant(engine_factory, advance_time):
+    """Closed-circuit volatile, N2O, and N2 transport agrees across dt=0.1 and 1.0 s."""
     endpoints = []
     for dt in (0.1, 1.0):
         e = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=1), start=True)
@@ -338,7 +345,7 @@ def test_apneic_deadspace_washin_and_closed_circuit_multigas_dt_invariance(
         e.circuit.composition.fin2o = 0.30
         e.circuit.composition.fin2 = 0.18
         e.circuit.composition.fi_agent = 0.02
-        advance_time(e, 60.0, dt=dt)
+        advance_time(e, 60.0, dt=dt, monitors=False)
         endpoints.append((
             e.circuit.composition.fi_agent,
             e.circuit.composition.fin2o,
@@ -356,7 +363,7 @@ def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_f
     mixed.set_airway_mode("ETT")
     mixed.give_drug_bolus("roc", 90.0)
     mixed.set_fgf(0.0, 0.0, 0.0)
-    advance_time(mixed, 90.0, dt=1.0)
+    advance_time(mixed, 90.0, dt=1.0, monitors=False)
     assert mixed.resp.state.apnea and mixed.state.va == 0.0
     mixed.circuit.reservoir_volume = 2.0
     mixed.circuit.composition.fio2 = 0.5
@@ -366,7 +373,7 @@ def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_f
     o2_lung_0 = mixed.resp.gas_transport.oxygen_from_air_l
     o2_ds_0 = DEADSPACE_APNEIC_STPD_L * mixed._tracheal_fio2
     mixed.aeration.frc = mixed.resp.frc + 0.5
-    mixed.step(1.0)
+    advance_time(mixed, 1.0, dt=1.0, monitors=False)
     o2_circ_lost = o2_circ_0 - (3.0 + mixed.circuit.reservoir_volume) * mixed.circuit.composition.fio2
     o2_lung_gained = mixed.resp.gas_transport.oxygen_from_air_l - o2_lung_0
     o2_ds_gained = DEADSPACE_APNEIC_STPD_L * mixed._tracheal_fio2 - o2_ds_0
@@ -379,7 +386,7 @@ def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_f
     copd.set_airway_mode("ETT")
     copd.give_drug_bolus("roc", 90.0)
     copd.set_fgf(0.0, 0.0, 0.0)
-    advance_time(copd, 90.0, dt=1.0)
+    advance_time(copd, 90.0, dt=1.0, monitors=False)
     copd.pk_n2o.lambda_b_g = 0.0
     copd.pk_sevo.lambda_b_g = 0.0
     copd.circuit.reservoir_volume = 2.0
@@ -393,7 +400,7 @@ def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_f
     n2o_lung_0 = copd.resp.gas_volume_l * stpd * copd.pk_n2o.state.p_alv
     n2o_ds_0 = DEADSPACE_APNEIC_STPD_L * copd._tracheal_gas[2]
     copd.aeration.frc = copd.resp.frc + 0.5
-    copd.step(1.0)
+    advance_time(copd, 1.0, dt=1.0, monitors=False)
     n2o_circ_lost = n2o_circ_0 - (3.0 + copd.circuit.reservoir_volume) * copd.circuit.composition.fin2o
     n2o_lung_gained = copd.resp.gas_volume_l * stpd * copd.pk_n2o.state.p_alv - n2o_lung_0
     n2o_ds_gained = DEADSPACE_APNEIC_STPD_L * copd._tracheal_gas[2] - n2o_ds_0
@@ -401,10 +408,9 @@ def test_mixed_gas_apneic_inflow_and_copd_exchangeable_frc_conserve_gas(engine_f
     assert n2o_circ_lost == pytest.approx(n2o_lung_gained + n2o_ds_gained, abs=1e-3)
 
 
+@pytest.mark.invariant
 def test_loose_mask_low_va_preserves_inspired_agents(engine_factory):
-    """Loose mask with shallow spontaneous breathing (1e-4 < VA <= 0.1) keeps circuit agents instead of zeroing them."""
-    from anasim.core.runtime import step_machine
-
+    """Loose mask with shallow spontaneous breathing flushes dead space smoothly and preserves circuit agents."""
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     eng.set_airway_mode("Mask")
     eng.set_mask_seal(0.5)
@@ -415,9 +421,40 @@ def test_loose_mask_low_va_preserves_inspired_agents(engine_factory):
     eng._tracheal_gas = (0.95, 0.0, 0.0, 0.05)
     eng.state.va = 0.05
     eng.resp.state.apnea = False
-    fi_sevo, fi_n2o = step_machine(eng, 0.05)
-    assert fi_sevo == pytest.approx(0.025, abs=1e-6)
-    assert fi_n2o == pytest.approx(0.25, abs=1e-6)
+    fi_sevo_0, fi_n2o_0 = step_machine(eng, 0.05)
+    # Single 0.05 s step at VA=0.05 L/min moves ~0.04 mL into 30 mL dead space (positive, no teleport).
+    assert 0.0 < fi_sevo_0 < 0.005
+    assert 0.0 < fi_n2o_0 < 0.05
+    # Holding circuit composition fixed, continued shallow breathing flushes dead space to 50% of circuit agent.
+    fi_sevo = fi_sevo_0
+    fi_n2o = fi_n2o_0
+    for _ in range(300):
+        eng.circuit.composition.fio2 = 0.45
+        eng.circuit.composition.fi_agent = 0.05
+        eng.circuit.composition.fin2o = 0.50
+        eng.circuit.composition.fin2 = 0.0
+        fi_sevo, fi_n2o = step_machine(eng, 1.0)
+    assert fi_sevo == pytest.approx(0.025, abs=1e-3)
+    assert fi_n2o == pytest.approx(0.25, abs=1e-2)
+
+    # Dead-space washout is continuous across va = 1e-4 without draining circuit volatile into room air.
+    va_pair = []
+    for va in (9.9e-5, 1.01e-4):
+        c_eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=2), start=True)
+        c_eng.set_airway_mode("Mask")
+        c_eng.set_mask_seal(0.5)
+        c_eng.set_fgf(0.5, 0.5, 0.0)
+        c_eng.circuit.composition.fio2 = 0.50
+        c_eng.circuit.composition.fi_agent = 0.04
+        c_eng.circuit.composition.fin2o = 0.0
+        c_eng.circuit.composition.fin2 = 0.46
+        c_eng._tracheal_gas = (0.21, 0.0, 0.0, 0.79)
+        c_eng.state.va = va
+        c_eng.resp.state.apnea = False
+        f_s, _ = step_machine(c_eng, 0.5)
+        va_pair.append((f_s, c_eng.circuit.composition.fi_agent))
+    assert abs(va_pair[0][0] - va_pair[1][0]) < 1e-5
+    assert abs(va_pair[0][1] - va_pair[1][1]) < 1e-5
 
 
 def test_room_air_spontaneous_breathing_flushes_tracheal_fio2(engine_factory, advance_time):
@@ -425,22 +462,14 @@ def test_room_air_spontaneous_breathing_flushes_tracheal_fio2(engine_factory, ad
     flush = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     flush._tracheal_fio2 = 0.95
     flush.set_airway_mode("None")
-    advance_time(flush, 15.0, dt=0.5)
+    advance_time(flush, 15.0, dt=0.5, monitors=False)
     assert flush._tracheal_fio2 < 0.35
 
 
-def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_gas(engine_factory, advance_time):
-    """Pipeline > 45 psig keeps an open backup cylinder idle, N2O stays at 745 psig until liquid
-    exhausts (~400 L), Szpisjak 2008 O2 ventilator drive gas drains the O2 E-cylinder faster than
-    Air drive, and strict O2 drive stalls on O2 loss while manual bagging still ventilates.
-    """
-    from anasim.machine.gas_supply import (
-        N2O_CYLINDER_FULL_PSIG,
-        N2O_LIQUID_EXHAUSTION_L,
-        O2_CYLINDER_CAPACITY_L,
-        GasSupplySystem,
-    )
-
+@pytest.mark.clinical
+def test_szpisjak_2008_ventilator_drive_gas_demand_and_bellows_depletion(engine_factory, advance_time):
+    """Szpisjak 2008: pneumatic bellows drive gas scales with VT and compliance, draining the
+    O2 E-cylinder faster under O2 drive than under Air drive."""
     gs = GasSupplySystem()
     # Szpisjak 2008 bench check: RR 10, I:E 1:2 (t_I = 2 s), FGF 1 L/min, VT 500/1000 mL.
     dg_hc_500 = gs.ventilator_drive_gas_demand_l_min(
@@ -452,26 +481,6 @@ def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_ga
     assert 4.4 <= dg_hc_500 <= 5.2
     assert 11.2 <= dg_lc_1000 <= 12.6
 
-    # An open backup E-cylinder stays untouched while wall pipeline (50 psig) > regulator (45 psig).
-    gs.o2.set_cylinder_valve(True)
-    assert gs.o2.active_source == "pipeline"
-    gs.step(60.0, o2_fgf=4.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
-    assert gs.o2.cylinder_volume_l == pytest.approx(O2_CYLINDER_CAPACITY_L)
-
-    # Dropping pipeline below 45 psig automatically switches to cylinder and depletes it.
-    gs.o2.set_pipeline_pressure(30.0)
-    assert gs.o2.active_source == "cylinder"
-    gs.step(60.0, o2_fgf=4.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
-    assert gs.o2.cylinder_volume_l == pytest.approx(O2_CYLINDER_CAPACITY_L - 10.0)
-
-    # Liquefied N2O holds 745 psig until ~400 L liquid exhaustion, then drops linearly.
-    gs.n2o.set_pipeline(False)
-    gs.n2o.set_cylinder_valve(True)
-    gs.n2o.cylinder_volume_l = 800.0
-    assert gs.n2o.cylinder_pressure_psig == pytest.approx(N2O_CYLINDER_FULL_PSIG)
-    gs.n2o.cylinder_volume_l = 0.5 * N2O_LIQUID_EXHAUSTION_L
-    assert gs.n2o.cylinder_pressure_psig == pytest.approx(0.5 * N2O_CYLINDER_FULL_PSIG)
-
     # Integrated engine: O2-driven bellows drains the O2 E-cylinder much faster than Air-driven bellows.
     vent_o2 = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
     vent_o2.set_fgf(2.0, 0.0, 0.0)
@@ -479,37 +488,53 @@ def test_gas_supply_regulator_switchover_n2o_vapor_plateau_and_szpisjak_drive_ga
     vent_o2.set_cylinder_valve("o2", True)
     vent_air = copy.deepcopy(vent_o2)
     vent_air.set_ventilator_drive_gas("air")
-    advance_time(vent_o2, 600.0, dt=1.0)
-    advance_time(vent_air, 600.0, dt=1.0)
+    advance_time(vent_o2, 600.0, dt=1.0, monitors=False)
+    advance_time(vent_air, 600.0, dt=1.0, monitors=False)
     o2_used_bellows = O2_CYLINDER_CAPACITY_L - vent_o2.state.o2_cylinder_l
     o2_used_air_drive = O2_CYLINDER_CAPACITY_L - vent_air.state.o2_cylinder_l
     assert o2_used_air_drive == pytest.approx(20.0, abs=1.0)
     assert o2_used_bellows > o2_used_air_drive + 45.0
     assert vent_o2.state.o2_cylinder_psig < vent_air.state.o2_cylinder_psig - 100.0
 
-    # Strict O2-only pneumatic bellows stalls when O2 fails, while manual bagging still ventilates.
+
+def test_gas_supply_regulator_switchover_and_n2o_vapor_plateau():
+    """Pipeline pressure above 45 psig keeps an open backup cylinder idle, drops below 45 psig
+    switch to cylinder, and liquefied N2O holds 745 psig until liquid exhausts (~400 L)."""
+    gs = GasSupplySystem()
+    gs.o2.set_cylinder_valve(True)
+    assert gs.o2.active_source == "pipeline"
+    gs.step(60.0, o2_fgf=4.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
+    assert gs.o2.cylinder_volume_l == pytest.approx(O2_CYLINDER_CAPACITY_L)
+
+    gs.o2.set_pipeline_pressure(30.0)
+    assert gs.o2.active_source == "cylinder"
+    gs.step(60.0, o2_fgf=4.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
+    assert gs.o2.cylinder_volume_l == pytest.approx(O2_CYLINDER_CAPACITY_L - 10.0)
+
+    gs.n2o.set_pipeline(False)
+    gs.n2o.set_cylinder_valve(True)
+    gs.n2o.cylinder_volume_l = 800.0
+    assert gs.n2o.cylinder_pressure_psig == pytest.approx(N2O_CYLINDER_FULL_PSIG)
+    gs.n2o.cylinder_volume_l = 0.5 * N2O_LIQUID_EXHAUSTION_L
+    assert gs.n2o.cylinder_pressure_psig == pytest.approx(0.5 * N2O_CYLINDER_FULL_PSIG)
+
+
+def test_strict_o2_drive_stalls_bellows_while_manual_bagging_ventilates(engine_factory, advance_time):
+    """Strict O2-only pneumatic bellows stalls when O2 fails, while manual bagging still ventilates."""
     strict = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     strict.set_ventilator_drive_gas("o2_only")
     strict.set_oxygen_supply_connected(False)
-    advance_time(strict, 20.0, dt=0.5)
+    advance_time(strict, 20.0, dt=0.5, monitors=False)
     assert strict.state.alarms.get("VentDrive", {}).get("low") is True
     assert strict.state.mv < 0.5
     strict.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
-    advance_time(strict, 15.0, dt=0.5)
+    advance_time(strict, 15.0, dt=0.5, monitors=False)
     assert strict.state.mv > 4.0
 
 
-@pytest.mark.invariant
-def test_gas_supply_failsafe_cutoff_pipeline_restore_and_switchover_dt_invariance():
+def test_gas_supply_failsafe_cutoff_pipeline_restore_and_low_pressure_flush():
     """cylinder_minutes_remaining hits 0 at failsafe cutoff, set_pipeline(True) restores 50 psig,
-    O2 flush degrades smoothly below 25 psig, and pipeline-to-cylinder switchover is dt-invariant."""
-    from anasim.machine.gas_supply import (
-        FAILSAFE_CUTOFF_PSIG,
-        O2_CYLINDER_CAPACITY_L,
-        O2_CYLINDER_FULL_PSIG,
-        GasSupplySystem,
-    )
-
+    O2 flush degrades smoothly below 25 psig, and drive gas cuts off below failsafe pressure."""
     gs = GasSupplySystem()
     gs.o2.set_pipeline(False)
     gs.o2.set_cylinder_valve(True)
@@ -539,8 +564,7 @@ def test_gas_supply_failsafe_cutoff_pipeline_restore_and_switchover_dt_invarianc
     gs_low.set_drive_gas_mode("o2_only")
     assert gs_low.vent_drive_available is False
 
-    # Cylinder sitting at failsafe cutoff still bleeds under ventilator drive demand (no perpetual latch),
-    # and pipeline-to-cylinder switchover is dt-invariant across dt = 0.5 s vs 20.0 s.
+    # Cylinder sitting at failsafe cutoff still bleeds under ventilator drive demand.
     gs_cut = GasSupplySystem()
     gs_cut.o2.set_pipeline(False)
     gs_cut.o2.set_cylinder_valve(True)
@@ -548,6 +572,10 @@ def test_gas_supply_failsafe_cutoff_pipeline_restore_and_switchover_dt_invarianc
     gs_cut.step(1.0, o2_fgf=0.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
     assert gs_cut.o2.cylinder_pressure_psig < FAILSAFE_CUTOFF_PSIG
 
+
+@pytest.mark.invariant
+def test_gas_supply_switchover_and_drive_failover_dt_invariance():
+    """Pipeline-to-cylinder switchover and O2-to-Air ventilator drive failover are dt-invariant."""
     vols = []
     for dt in (0.5, 20.0):
         g = GasSupplySystem()
@@ -572,15 +600,13 @@ def test_gas_supply_failsafe_cutoff_pipeline_restore_and_switchover_dt_invarianc
         for _ in range(round(20.0 / dt)):
             g.step(dt, o2_fgf=0.0, o2_flush=0.0, air_fgf=0.0, n2o_fgf=0.0, drive_demand_l_min=6.0)
         air_vols.append(g.air.cylinder_volume_l)
-    assert air_vols[0] < O2_CYLINDER_CAPACITY_L - 0.5
+    assert air_vols[0] < AIR_CYLINDER_CAPACITY_L - 0.5
     assert air_vols[0] == pytest.approx(air_vols[1], abs=0.05)
 
 
 def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(engine_factory, advance_time):
     """Zero-VT obstructed VCV draws compression-only drive gas, PSV/SIMV spontaneous breaths consume
     drive gas, and paused set_fgf updates projected drive demand immediately."""
-    from anasim.machine.gas_supply import GasSupplySystem
-
     gs = GasSupplySystem()
     dg_zero = gs.ventilator_drive_gas_demand_l_min(
         vent_is_on=True, mode="VCV", rr=12.0, vt_l=0.5, ie_ratio=0.5, t_insp=1.0,
@@ -613,3 +639,94 @@ def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(e
     d_hi = paused_fgf.state.vent_drive_gas_l_min
     paused_fgf.set_fgf(0.0, 0.0, 0.0)
     assert paused_fgf.state.vent_drive_gas_l_min > d_hi + 0.5
+
+
+@pytest.mark.invariant
+def test_open_y_and_zero_seal_drain_bellows_monotonically(engine_factory, advance_time):
+    """Zero mask seal drains bellows rapidly across VCV and manual bag-mask instead of sealing shut."""
+    for vent_on in (True, False):
+        res_by_seal = {}
+        for seal in (1.0, 0.5, 0.0):
+            eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=11), start=True)
+            eng.set_airway_mode("Mask")
+            eng.set_mask_seal(seal)
+            eng.set_fgf(0.5, 0.0, 0.0)
+            eng.circuit.reservoir_volume = 1.5
+            if vent_on:
+                eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.50, peep=5.0, ie="1:2")
+                eng.set_vent_power(True)
+            else:
+                eng.set_vent_power(False)
+                eng.set_bag_mask_ventilation(True, rr=12.0, vt=0.50, p_max=20.0)
+            advance_time(eng, 15.0, dt=0.5, monitors=False)
+            res_by_seal[seal] = eng.circuit.reservoir_volume
+        assert res_by_seal[0.0] <= res_by_seal[0.5] + 0.05
+        assert res_by_seal[0.0] < res_by_seal[1.0] - 0.8
+        assert res_by_seal[0.0] < 0.6
+
+
+@pytest.mark.invariant
+def test_circle_system_zero_dt_idempotent_and_vaporizer_depletion_sync():
+    """CircleSystem.step(0.0) leaves state unchanged and vaporizer depletion turns off vapor output."""
+    circ = CircleSystem()
+    circ.fgf_o2 = 10.0
+    circ.vaporizer_setting = 2.0
+    circ.vaporizer_on = True
+    circ.equilibrate(0.25, fi_agent=0.02)
+    snap = (circ.reservoir_volume, circ.composition.fio2, circ.composition.fi_agent)
+    circ.step(0.0, uptake_o2=0.25, uptake_agent=0.02, uptake_n2o=0.0)
+    assert (circ.reservoir_volume, circ.composition.fio2, circ.composition.fi_agent) == snap
+
+    vap = Vaporizer()
+    vap.set_concentration(8.0)
+    vap.state.level = 0.001
+    circ.step(5.0, uptake_o2=0.25, uptake_agent=0.0, uptake_n2o=0.0, vaporizer=vap)
+    assert vap.state.level == 0.0
+    assert vap.state.is_on is False
+    assert circ.vaporizer_on is False
+    assert circ.vapor_flow() == 0.0
+
+
+def test_o2_flush_refills_bag_dilutes_agent_pressurizes_closed_apl_and_needs_o2_supply(
+    engine_factory, advance_time
+):
+    """O2 flush bypasses the vaporizer to refill a collapsed reservoir, boosts FiO2 while diluting
+    sevoflurane, spikes circuit pressure against a closed APL, and delivers nothing without O2 supply."""
+    engine = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=0.2, rng_seed=1),
+        start=True,
+    )
+    engine.set_vent_power(False)
+    engine.set_airway_mode("ETT")
+    engine.set_fgf(0.5, 4.5, 0.0)
+    engine.set_vaporizer(4.0)
+    advance_time(engine, 60.0, dt=0.2, monitors=False)
+    engine.circuit.reservoir_volume = 0.2
+    fio2_before = engine.circuit.composition.fio2
+    sevo_before = engine.circuit.composition.fi_agent
+
+    engine.trigger_o2_flush(1.5)
+    advance_time(engine, 1.6, dt=0.2, monitors=False)
+    assert engine.circuit.reservoir_volume > 1.1
+    assert engine.circuit.composition.fio2 > fio2_before + 0.08
+    assert engine.circuit.composition.fi_agent < sevo_before * 0.90
+
+    # Flushing against a closed APL spikes baseline circuit pressure rapidly.
+    engine.circuit.reservoir_volume = engine.circuit.reservoir_capacity
+    engine.set_apl_valve(60.0)
+    engine._apl_pressure = 0.0
+    engine.trigger_o2_flush(2.0)
+    advance_time(engine, 2.0, dt=0.2, monitors=False)
+    assert engine._apl_pressure > 10.0
+
+    # Without an O2 supply, O2 flush adds no gas to an empty bag.
+    engine.set_apl_valve(0.0)
+    engine.set_fgf(0.0, 0.0, 0.0)
+    advance_time(engine, 10.0, dt=0.2, monitors=False)
+    engine.set_oxygen_supply_connected(False)
+    engine.circuit.reservoir_volume = 0.1
+    res_before = engine.circuit.reservoir_volume
+    engine.trigger_o2_flush(1.5)
+    advance_time(engine, 1.6, dt=0.2, monitors=False)
+    assert engine.circuit.delivered_o2_flush_flow() == 0.0
+    assert engine.circuit.reservoir_volume < res_before + 0.05

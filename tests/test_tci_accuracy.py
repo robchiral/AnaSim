@@ -39,6 +39,7 @@ def test_effect_site_tci_infuses_through_arrest(engine_factory, advance_time):
     assert propofol.state.ce > 1.2 * 3.0
 
 
+@pytest.mark.clinical
 @pytest.mark.parametrize(
     ("pk_cls", "compartment", "max_rate", "t90_limit_s", "sampling_time"),
     [
@@ -264,15 +265,15 @@ class TestEngineTCI:
         assert engine.pk["nore"].state.c1 == pytest.approx(target, rel=0.03)
 
     @pytest.mark.parametrize("manual_rate", [0.0, 120.0])
-    def test_manual_rate_remains_in_control_after_tci(self, engine_factory, manual_rate):
+    def test_manual_rate_remains_in_control_after_tci(self, engine_factory, advance_time, manual_rate):
         engine = engine_factory(config=SimulationConfig(tci_enabled=True), start=True)
         engine.enable_tci("propofol", 4.0)
-        engine.step(0.1)
+        advance_time(engine, 0.1, dt=0.1, monitors=False)
         assert engine.infusion_rates["propofol"] > 0
 
         engine.set_drug_rate("propofol", manual_rate)
         for _ in range(24):
-            engine.step(0.5)
+            advance_time(engine, 0.5, dt=0.5, monitors=False)
             assert engine.infusion_rates["propofol"] == pytest.approx(manual_rate * engine.patient.weight / 60000)
         assert not engine.get_drug_state("propofol")["is_tci"]
 
@@ -362,12 +363,12 @@ class TestEngineTCI:
         assert endpoints[1][1] == pytest.approx(endpoints[0][1], abs=0.01)
         assert endpoints[2][1] == pytest.approx(endpoints[1][1], rel=1e-2)
 
-    def test_tci_bolus_override_retargeting_zero_target_and_pump_pk_isolation(self, engine_factory):
+    def test_tci_bolus_override_retargeting_zero_target_and_pump_pk_isolation(self, engine_factory, advance_time):
         """Hand boluses pause TCI, retargeting preserves plasma mode, target=0 disables TCI,
         and manual dosing leaves pump_pk parameters unchanged."""
         ctrl_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True)
         ctrl_eng.enable_tci("nore", 5.0, mode="plasma")
-        ctrl_eng.step(0.1)
+        advance_time(ctrl_eng, 0.1, dt=0.1, monitors=False)
         assert ctrl_eng.infusion_rates["nore"] > 0.0
         ctrl_eng.give_drug_bolus("nore", 20.0)
         assert ctrl_eng.infusion_rates["nore"] == 0.0
@@ -385,7 +386,7 @@ class TestEngineTCI:
         ctrl_eng.enable_tci("fentanyl", 2.0)
         assert ctrl_eng.pump_pk["fentanyl"].k10 == pytest.approx(k10_ref, rel=1e-9)
 
-    def test_manual_tiva_and_balanced_steady_state_startup(self, engine_factory):
+    def test_manual_tiva_and_balanced_steady_state_startup(self, engine_factory, advance_time):
         """Manual TIVA steady-state holds propofol Ce; balanced startup leaves fentanyl pump_pk empty."""
         manual_tiva = engine_factory(
             config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=False, rng_seed=1),
@@ -394,8 +395,7 @@ class TestEngineTCI:
         ce_start = manual_tiva.state.propofol_ce
         for _ in range(29):
             manual_tiva.pk["propofol"].step(60.0, manual_tiva.infusion_rates["propofol"])
-        for _ in range(30):
-            manual_tiva.step(2.0)
+        advance_time(manual_tiva, 60.0, dt=2.0, monitors=False)
         assert manual_tiva.state.propofol_ce == pytest.approx(ce_start, rel=0.10)
 
         bal = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
@@ -458,3 +458,17 @@ def test_tci_maintenance_concentrations_match_across_step_sizes(engine_factory, 
         traces.append((engine.state.propofol_ce, engine.state.remi_ce))
     for trace in traces[1:]:
         assert trace == pytest.approx(traces[0], rel=0.01)
+
+
+@pytest.mark.invariant
+def test_tci_long_control_time_avoids_effect_site_overshoot(patient_factory):
+    """Direct TCIController with control_time >= 600 s constrains post-stop effect-site peaks."""
+    model = get_drug_spec("propofol").pk_model(patient_factory(age=40, weight=70), SimulationConfig())
+    controller = TCIController(model, target_compartment="effect_site", sampling_time=10.0, control_time=900.0)
+    controller.set_target(4.0)
+    max_ce = 0.0
+    for i in range(240):
+        rate = controller.step(target=4.0, sim_time=i * 10.0)
+        model.step(10.0, rate)
+        max_ce = max(max_ce, model.state.ce)
+    assert max_ce <= 4.05

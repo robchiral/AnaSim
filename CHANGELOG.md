@@ -2,24 +2,27 @@
 
 ## Unreleased
 
-- Added a clinical laryngoscopy and intubation response profile (`stim_intubation_clinical`).
-- Recalibrated anesthetic, vasopressor, and induction-apnea hemodynamics and ventilation across
-  primary clinical studies.
-- Improved neuromuscular-junction sevoflurane equilibration, peripheral pulse amplification, and
-  obese or laparoscopic airway mechanics.
+- Added a clinical intubation stimulation profile and recalibrated anesthetic,
+  vasopressor, and induction-apnea responses.
+- Added eCPR support for cardiac arrest and positive-pressure hemodynamic
+  penalties during CPR.
 - Added hyperthermia cardiovascular and febrile thermoregulatory responses.
-- Added positive-pressure and hyperventilation hemodynamic penalties during CPR.
-- Improved extracorporeal gas exchange, hemodynamic ceilings, cardioplegia
-  protection, circuit drug kinetics, and cardiac-arrest eCPR support.
-- Improved ESRD potassium handling and pneumothorax airway-patency gating.
-- Added late-pregnancy insulin resistance.
-- Improved hypoxic ventilatory recovery under hyperoxia and naloxone respiratory reversal.
-- Added hypokalemia and hypocalcemia ECG waveform morphology.
-- Added transient pulse-oximetry desaturation after intravenous methylene blue.
-- Improved PEEP pleural-pressure transmission into intracavitary left atrial pressure.
-- Improved multi-drug spinal and epidural neuraxial block kinetics.
-- Fixed mass-balance, ventilator-apnea, capnography, scenario, and browser-control edge cases.
-- Sped up simulation stepping, monitor rendering, and hosted web startup.
+- Added hypokalemia and hypocalcemia ECG changes and transient pulse-oximetry
+  desaturation after intravenous methylene blue.
+- Added heparin-specific ROTEM differentiation, acidemic hyperfibrinolysis, and
+  acute strong-ion equilibration for rapid fluid loads.
+- Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage, and
+  cardioplegia handling.
+- Improved respiratory, airway, and neuromuscular physiology across obesity,
+  laparoscopy, opioid reversal, and airway removal.
+- Improved cardiovascular, metabolic, electrolyte, and neuraxial physiology,
+  including arterial pulse amplification, late-pregnancy insulin resistance, and
+  ESRD potassium handling.
+- Fixed fluid, solute, drug, and extracorporeal conservation edge cases.
+- Fixed ventilator, monitor, alarm, startup, scenario, and browser-control edge
+  cases.
+- Sped up simulation stepping, TCI control, monitor rendering, and Pyodide
+  browser startup.
 
 ## 26.12 - 2026-12-01
 

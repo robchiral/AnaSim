@@ -48,6 +48,8 @@ _REF_BLOOD_MG_MMOL_L = 0.85  # Normal reference autologous blood [Mg2+] for crys
 
 def cannula_m_number(french: int, table: dict[int, float]) -> float:
     """Interpolate Sinard 1991 M-number for an arterial or venous cannula French size."""
+    if french in table:
+        return table[french]
     sizes = sorted(table)
     fr = clamp(float(french), float(sizes[0]), float(sizes[-1]))
     for idx in range(len(sizes) - 1):
@@ -66,16 +68,24 @@ def sinard_pressure_drop_mmhg(
     density_g_ml: float = _BLOOD_DENSITY_G_ML,
 ) -> float:
     """Pressure drop (mmHg) across an extracorporeal cannula (Sinard 1991 Eq. 4)."""
+    if not (
+        math.isfinite(flow_ml_min)
+        and math.isfinite(m_number)
+        and math.isfinite(viscosity_ratio)
+        and math.isfinite(density_g_ml)
+    ):
+        return 0.0
     q = max(0.0, float(flow_ml_min))
     if q <= 1e-6:
         return 0.0
     mu = max(0.007, _REFERENCE_VISCOSITY_POISE * max(0.25, float(viscosity_ratio)))
+    rho = max(0.1, float(density_g_ml))
     return (
         (10.0 ** float(m_number))
         / 7.161e6
         * (mu ** 0.25)
         * (q ** 1.75)
-        * ((density_g_ml / 0.9982) ** 0.75)
+        * ((rho / 0.9982) ** 0.75)
     )
 
 
@@ -200,9 +210,19 @@ class CardioplegiaController:
     """Manages Buckberg/del Nido infusion delivery, cannula pressures, and redose protection."""
 
     def __init__(self) -> None:
+        self.myocardial_temp_c: float = 37.0
+        self.myocardial_temp_tracked: bool = False
         self.reset()
 
-    def reset(self, *, core_temp_c: float = 37.0) -> None:
+    def reset(
+        self,
+        *,
+        core_temp_c: float = 37.0,
+        preserve_myocardial_temp: bool = False,
+        track_myocardial_temp: bool = False,
+    ) -> None:
+        prev_myo_temp = self.myocardial_temp_c
+        prev_tracked = self.myocardial_temp_tracked
         self.protocol: str = "buckberg"
         self.route: str = "antegrade"
         self.phase: str = "induction"
@@ -218,15 +238,40 @@ class CardioplegiaController:
         self.had_retrograde_this_clamp: bool = False
         self.protection: float = 0.0  # 0-1 myocardial cardioplegic arrest & metabolic protection
         self._arrest_achieved: bool = False
-        self.myocardial_temp_c: float = clamp(float(core_temp_c), 4.0, 42.0) if math.isfinite(core_temp_c) else 37.0
+        if preserve_myocardial_temp and prev_tracked and math.isfinite(prev_myo_temp):
+            self.myocardial_temp_c = clamp(float(prev_myo_temp), 4.0, 42.0)
+            self.myocardial_temp_tracked = True
+        else:
+            self.myocardial_temp_c = clamp(float(core_temp_c), 4.0, 42.0) if math.isfinite(core_temp_c) else 37.0
+            self.myocardial_temp_tracked = bool(track_myocardial_temp)
         self.protection_window_s: float = 1200.0
         self.time_since_dose_s: float = 0.0
         self.manual_arrest_hold: bool = False  # Manual arrest-hold toggle via set_cpb_cardioplegia(True)
         self.breakthrough: bool = False
         self.last_cs_pressure_mmhg: float = 0.0
         self.last_protocol_used: str = ""
+        self.reperfusion_pending: bool = False
         self._dose_recorded: bool = True
         self._dose_delivered_ml: float = 0.0
+
+    def step_myocardial_temperature(
+        self,
+        dt: float,
+        *,
+        core_temp_c: float,
+        coronary_perfusion: float = 1.0,
+    ) -> float:
+        """Advance passive and coronary-perfused myocardial rewarming toward core temperature."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            return self.myocardial_temp_c
+        core_t = clamp(core_temp_c, 10.0, 44.0) if math.isfinite(core_temp_c) else self.myocardial_temp_c
+        perf = clamp01(coronary_perfusion) if math.isfinite(coronary_perfusion) else 0.0
+        rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
+        self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
+        if abs(self.myocardial_temp_c - core_t) <= 0.01:
+            self.myocardial_temp_c = core_t
+            self.myocardial_temp_tracked = False
+        return self.myocardial_temp_c
 
     @staticmethod
     def recipe(protocol: str, phase: str) -> CardioplegiaRecipe:
@@ -310,6 +355,7 @@ class CardioplegiaController:
             self.protection = 0.0
             self._arrest_achieved = False
             self.breakthrough = False
+            self.reperfusion_pending = False
 
     def step(
         self,
@@ -322,6 +368,7 @@ class CardioplegiaController:
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
         max_crystalloid_ml: float | None = None,
+        max_delivered_ml: float | None = None,
         blood_supply_available: bool = True,
         coronary_perfusion: float = 1.0,
         oxygen_availability: float = 1.0,
@@ -357,6 +404,7 @@ class CardioplegiaController:
                 self.doses_this_clamp = 0
                 self.had_antegrade_this_clamp = False
                 self.had_retrograde_this_clamp = False
+                self.reperfusion_pending = False
             if self.protection <= 0.0:
                 self.time_since_dose_s = 0.0
             return out
@@ -371,8 +419,11 @@ class CardioplegiaController:
             delivered_ml = min(self.remaining_ml, self.flow_ml_min * (dt / 60.0))
             if blood_frac > 0.0 and not blood_supply_available:
                 delivered_ml = 0.0
-            elif max_crystalloid_ml is not None and rec.crystalloid_fraction > 0.0:
-                delivered_ml = min(delivered_ml, max(0.0, float(max_crystalloid_ml)) / rec.crystalloid_fraction)
+            else:
+                if max_crystalloid_ml is not None and rec.crystalloid_fraction > 0.0:
+                    delivered_ml = min(delivered_ml, max(0.0, float(max_crystalloid_ml)) / rec.crystalloid_fraction)
+                if max_delivered_ml is not None:
+                    delivered_ml = min(delivered_ml, max(0.0, float(max_delivered_ml)))
             self.infusion_stalled = delivered_ml <= 1e-9
         else:
             self.infusion_stalled = False
@@ -389,6 +440,7 @@ class CardioplegiaController:
                 self.dose_count += 1
                 self.doses_this_clamp += 1
                 self.last_protocol_used = rec.protocol
+                self.reperfusion_pending = True
                 if self.route == "antegrade":
                     self.had_antegrade_this_clamp = True
                 else:
@@ -439,7 +491,9 @@ class CardioplegiaController:
                 # Excess CS pressure (>60 mmHg) increases arteriovenous shunting and edema (canine Partington 1989).
                 coverage = base_cov * (1.0 - 0.15 * clamp01((cs_p - 60.0) / 30.0))
 
-            self.last_cs_pressure_mmhg = out.coronary_sinus_pressure_mmhg
+            self.last_cs_pressure_mmhg = (
+                out.coronary_sinus_pressure_mmhg if self.active_infusion else 0.0
+            )
 
             # Cooling/warming myocardial temperature during cardioplegia perfusion (~300 g myocardium).
             self.myocardial_temp_c += (self.temp_c - self.myocardial_temp_c) * -math.expm1(-delivered_ml / 350.0)

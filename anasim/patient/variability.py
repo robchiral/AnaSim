@@ -55,8 +55,9 @@ OLOFSEN_OPIOID_RATE_OMEGA = {"half_time": 0.594, "c25": 0.552, "gamma": 0.264}
 # Keir 2020 (n=658) reports ~30-45% within-age-sex MSNA CV, roughly halved in net
 # vascular tone by inverse alpha-adrenergic responsiveness (Charkoudian 2006) while
 # resting MAP stays invariant via reciprocal TPR-CO balancing (Charkoudian 2005).
-# Jacob 2008 (n=53) bounds 10-h fasted total BV near 106 +/- 10% normal (0% severe
-# hypovolemia), and Bundgaard-Nielsen 2010 (n=60) measures post-induction functional
+# Jacob 2008 (n=53 female hysterectomy patients) bounds 10-h fasted total BV near
+# 106 ± 10% (mean ± SD) of normal (0% severe hypovolemia), and Bundgaard-Nielsen
+# 2010 (n=60) measures post-induction functional
 # preload deficits of 0-600 mL (median 200 mL, SD ~160 mL, ~3.2% of blood volume).
 RESTING_SYMPATHETIC_TONE_OMEGA = 0.16**2
 PREOP_VOLUME_FRACTION_SD = 0.032

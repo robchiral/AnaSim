@@ -1,8 +1,13 @@
 // Both runtimes use the same command/result and snapshot messages.
 export async function connect(onmessage) {
-  const response = await fetch("runtime.json", { cache: "no-store" });
-  if (!response.ok) throw new Error("Could not load the simulation runtime.");
-  const { backend } = await response.json();
+  let backend = typeof document !== "undefined"
+    ? document.querySelector?.('meta[name="anasim-backend"]')?.content
+    : undefined;
+  if (!backend) {
+    const response = await fetch("runtime.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("Could not load the simulation runtime.");
+    ({ backend } = await response.json());
+  }
   if (backend === "pyodide") {
     const worker = new Worker("worker.js", { type: "module" });
     let ready = false;
@@ -73,10 +78,18 @@ class NativeTransport {
       }
       if (!stopped) this.timer = setTimeout(() => this.postMessage({ type: "poll" }), this.running ? 50 : 5000);
     } catch (error) {
-      this.failed = true;
-      const text = `${error.message}. Reload to reconnect. Local recordings remain on disk.`;
+      const isCreate = message.type === "create";
+      if (!isCreate) this.failed = true;
+      const text = isCreate
+        ? error.message
+        : `${error.message}. Reload to reconnect. Local recordings remain on disk.`;
       if (message.type === "cmd") this.onmessage({ data: { type: "result", id: message.id, error: text } });
-      this.onmessage({ data: { type: message.type === "init" ? "load_error" : "error", message: text } });
+      const errorType =
+        message.type === "init" ? "load_error" : isCreate ? "create_error" : "error";
+      this.onmessage({ data: { type: errorType, message: text } });
+      if (isCreate && !this.failed) {
+        this.timer = setTimeout(() => this.postMessage({ type: "poll" }), this.running ? 50 : 5000);
+      }
     }
   }
 }

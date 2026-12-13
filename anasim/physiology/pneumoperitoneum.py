@@ -49,6 +49,8 @@ class PneumoperitoneumModel:
     @property
     def svr_factor(self) -> float:
         """Systemic vascular resistance multiplier from abdominal compression and vasopressin."""
+        if self.iap_mmhg <= 0.0 and self._humoral_tone <= 0.0:
+            return 1.0
         drive = 0.30 * self._iap_norm + 0.70 * self._humoral_tone
         if drive <= 1e-6:
             return 1.0
@@ -69,6 +71,8 @@ class PneumoperitoneumModel:
     @property
     def mcfp_add_mmhg(self) -> float:
         """Splanchnic venous compression raising abdominal MCFP up to the IVC-collapse threshold (mmHg)."""
+        if self.iap_mmhg <= 0.0:
+            return 0.0
         return 0.18 * min(self.iap_mmhg, DEFAULT_IAP_MMHG)
 
     @property
@@ -99,6 +103,8 @@ class PneumoperitoneumModel:
     @property
     def alveolar_deadspace(self) -> float:
         """Parallel alveolar dead-space fraction widening the PaCO2-EtCO2 gradient."""
+        if self.iap_mmhg <= 0.0:
+            return 0.0
         return 0.055 * clamp01(self._iap_norm)
 
     def co2_absorption_ml_min(self, baseline_vco2_ml_min: float) -> float:
@@ -129,15 +135,6 @@ class PneumoperitoneumModel:
 
     def step(self, dt: float, *, circulation: float = 1.0, brainstem_viability: float = 1.0) -> None:
         """Advance insufflation pressure, humoral SVR surge, and peritoneal CO2 absorption."""
-        if not math.isfinite(dt) or dt <= 0.0:
-            return
-        target = self.target_iap_mmhg if self.active else 0.0
-        if target != self.iap_mmhg:
-            tau = INSUFFLATION_TAU_S if target > self.iap_mmhg else DESUFFLATION_TAU_S
-            self.iap_mmhg += (target - self.iap_mmhg) * -math.expm1(-dt / tau)
-            if not self.active and self.iap_mmhg < 1e-3:
-                self.iap_mmhg = 0.0
-
         if (
             not self.active
             and self.iap_mmhg == 0.0
@@ -146,6 +143,14 @@ class PneumoperitoneumModel:
             and self._co2_load_fraction == 0.0
         ):
             return
+        if not math.isfinite(dt) or dt <= 0.0:
+            return
+        target = self.target_iap_mmhg if self.active else 0.0
+        if target != self.iap_mmhg:
+            tau = INSUFFLATION_TAU_S if target > self.iap_mmhg else DESUFFLATION_TAU_S
+            self.iap_mmhg += (target - self.iap_mmhg) * -math.expm1(-dt / tau)
+            if not self.active and self.iap_mmhg < 1e-3:
+                self.iap_mmhg = 0.0
         circ = clamp01(circulation)
         viability = clamp01(brainstem_viability)
         iap_norm = self._iap_norm

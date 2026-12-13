@@ -105,6 +105,11 @@ def _preload_supported(engine) -> bool:
 def create_high_spinal() -> Scenario:
     observe_done = False
 
+    def prepare(engine) -> None:
+        nonlocal observe_done
+        observe_done = False
+        _setup_high_spinal(engine)
+
     def mark_observed(_engine) -> None:
         nonlocal observe_done
         observe_done = True
@@ -197,7 +202,7 @@ def create_high_spinal() -> Scenario:
             "Watch closely for ascending block height (use Check block level), hemodynamic collapse, "
             "and respiratory compromise."
         ),
-        setup_engine=_setup_high_spinal,
+        setup_engine=prepare,
         events=(
             CaseEvent(
                 id="accidental_intrathecal",

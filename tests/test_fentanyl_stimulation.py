@@ -62,14 +62,14 @@ def test_intubation_transient_preserves_ongoing_surgery_and_expires(advance_time
     profile, started = engine.disturbance_profile, engine.disturbance_start_time
     engine.attempt_intubation()
     assert engine.intubation_start_time == engine.state.time
-    advance_time(engine, 20, dt=0.1)
+    advance_time(engine, 20, dt=0.1, monitors=False)
     combined = stimulus_effects(engine, 0.1)
     pulse_start = engine.intubation_start_time
     engine.intubation_start_time = None
     surgery = stimulus_effects(engine, 0.1)
     engine.intubation_start_time = pulse_start
     assert combined.hr > surgery.hr and combined.svr > surgery.svr
-    advance_time(engine, 281, dt=1.0)
+    advance_time(engine, 281, dt=1.0, monitors=False)
     assert engine.intubation_start_time is None
     assert engine.disturbance_active and (engine.disturbance_profile, engine.disturbance_start_time) == (profile, started)
 
@@ -130,7 +130,7 @@ def test_sawano_normotensive_pressure_and_flow_calibration(case, ci_sd, svi_sd):
 
 
 @pytest.mark.clinical
-def test_hayakawa_propofol_fentanyl_pressure_hr_and_flow(engine_factory):
+def test_hayakawa_propofol_fentanyl_pressure_hr_and_flow(engine_factory, advance_time):
     """Hayakawa-Fujii 2001 Table 1: SBP/DBP 102/57, HR 67, and CO 4.4 L/min
     3 min after induction; MAP near 94 and HR near 72 in the first minute after
     intubation; SBP/DBP 110/61, HR 70, and CO 5.2 L/min 3 min after
@@ -152,15 +152,11 @@ def test_hayakawa_propofol_fentanyl_pressure_hr_and_flow(engine_factory):
         s = eng.state
         return SimpleNamespace(sbp=s.sbp, map=s.map, hr=s.hr, co=s.co)
 
-    induction = None
-    for index in range(600):
-        time = index * 0.5
-        if time == 60.0:
-            base.give_drug_bolus("propofol", 2.0 * base.patient.weight)
-        base.step(0.5)
-        if time + 0.5 == 240.0:
-            induction = reading(base)
-    assert induction is not None
+    advance_time(base, 60.0, dt=0.5, monitors=False)
+    base.give_drug_bolus("propofol", 2.0 * base.patient.weight)
+    advance_time(base, 180.0, dt=0.5, monitors=False)
+    induction = reading(base)
+    advance_time(base, 60.0, dt=0.5, monitors=False)
     assert induction.sbp == pytest.approx(102.0, abs=13.0)
     assert induction.map == pytest.approx((102.0 + 2.0 * 57.0) / 3.0, abs=11.0)
     assert induction.hr == pytest.approx(67.0, abs=11.0)
@@ -169,18 +165,14 @@ def test_hayakawa_propofol_fentanyl_pressure_hr_and_flow(engine_factory):
     for intubation_minutes in (4.0, 5.0):
         engine = copy.deepcopy(base) if intubation_minutes == 4.0 else base
         if intubation_minutes == 5.0:
-            for _ in range(120):
-                engine.step(0.5)
+            advance_time(engine, 60.0, dt=0.5, monitors=False)
         engine.start_disturbance("stim_intubation_pulse")
         engine.set_drug_rate("propofol", 100.0)  # mcg/kg/min = 6 mg/kg/h.
         engine.set_fgf(3.0, 0.0, n2o_l_min=3.0)
-        intubation = None
-        for idx in range(360):
-            engine.step(0.5)
-            if (idx + 1) * 0.5 == 60.0:
-                intubation = reading(engine)
+        advance_time(engine, 60.0, dt=0.5, monitors=False)
+        intubation = reading(engine)
+        advance_time(engine, 120.0, dt=0.5, monitors=False)
         after = reading(engine)
-        assert intubation is not None
         assert intubation.map == pytest.approx(94.0, abs=20.0)
         assert intubation.hr == pytest.approx(72.0, abs=11.0)
         assert after.sbp == pytest.approx(110.0, abs=20.0)
@@ -197,10 +189,10 @@ def test_opioids_without_propofol_cause_bradycardia_and_fentanyl_blunts_ketamine
     awake.set_airway_mode("ETT")
     awake.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2")
     awake.set_vent_power(True)
-    advance_time(awake, 60.0, dt=1.0)
+    advance_time(awake, 60.0, dt=1.0, monitors=False)
     hr0, map0, sv0 = awake.state.hr, awake.state.map, awake.state.sv
     awake.give_drug_bolus("fentanyl", 350.0)
-    advance_time(awake, 180.0, dt=1.0)
+    advance_time(awake, 180.0, dt=1.0, monitors=False)
     assert awake.state.hr < hr0 - 1.5
     assert awake.state.sv <= sv0 + 3.0
     assert awake.state.map <= map0 + 1.0

@@ -43,17 +43,17 @@ def pulse_ox_methemoglobin_spo2(
 ) -> float:
     """Two-wavelength (660/940 nm) pulse oximeter optical reading under methemoglobinemia.
 
-    Grounded in canine two-wavelength pulse-oximetry data (Barker 1989, Anesthesiology 70:112-117): MetHb absorbs
-    strongly at both 660 and 940 nm with an extinction ratio near 1.0, pulling
-    SpO2 toward an ~85% plateau at MetHb >= 30-35% despite normal PaO2 and
-    progressively flattening sensitivity to true hypoxemia (slope ~0.10-0.12
+    Grounded in canine two-wavelength pulse-oximetry data (Barker 1989): MetHb
+    absorbs strongly at both 660 and 940 nm with an extinction ratio near 1.0,
+    pulling SpO2 toward an ~85% plateau at MetHb >= 30-35% despite normal PaO2
+    and progressively flattening sensitivity to true hypoxemia (slope ~0.10-0.12
     above 45% MetHb). IV methylene blue dye also causes a brief false optical
-    dip (Guay 2009). Reduces identically to functional_sao2_pct when MetHb and
-    dye dip are zero.
+    dip (Kessler 1986; Rong 2019). Reduces identically to functional_sao2_pct
+    when MetHb and dye dip are zero.
     """
-    sat = clamp(functional_sao2_pct, 0.0, 100.0)
-    m = clamp(methb_fraction, 0.0, 0.90)
-    dip = max(0.0, mb_optical_dip)
+    sat = clamp(functional_sao2_pct, 0.0, 100.0) if math.isfinite(functional_sao2_pct) else 0.0
+    m = clamp(methb_fraction, 0.0, 0.90) if math.isfinite(methb_fraction) else 0.0
+    dip = max(0.0, mb_optical_dip) if math.isfinite(mb_optical_dip) else 0.0
     if m <= 0.0 and dip <= 0.0:
         return sat
     if m <= 0.0:
@@ -170,35 +170,41 @@ class SpO2Monitor:
             pleth_voltage = 0.0
 
         if organized and perf > 0.0 and not cpr_artifact:
-            ds = delay_scale if delay_scale > 0.5 else 0.5
-            eff_delay = self.transport_delay_s * ds
-            if eff_delay > 120.0:
-                eff_delay = 120.0
-            elif eff_delay < 0.0:
-                eff_delay = 0.0
-            if eff_delay <= 0.0:
-                self._transit = [target, target, target, target]
-            else:
-                stage_tau = eff_delay * 0.25
-                if dt != self._transit_dt or stage_tau != self._transit_tau:
-                    self._transit_dt = dt
-                    self._transit_tau = stage_tau
-                    z = dt / stage_tau
-                    decay = math.exp(-z)
-                    c1 = decay * z
-                    c2 = 0.5 * c1 * z
-                    c3 = c2 * z / 3.0
-                    self._transit_coeffs = (decay, c1, c2, c3)
-                c0, c1, c2, c3 = self._transit_coeffs
-                transit = self._transit
-                u0 = transit[0] - target
-                u1 = transit[1] - target
-                u2 = transit[2] - target
-                u3 = transit[3] - target
-                transit[0] = target + c0 * u0
-                transit[1] = target + c0 * u1 + c1 * u0
-                transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
-                transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
+            transit = self._transit
+            if not (
+                transit[0] == target
+                and transit[1] == target
+                and transit[2] == target
+                and transit[3] == target
+            ):
+                ds = delay_scale if delay_scale > 0.5 else 0.5
+                eff_delay = self.transport_delay_s * ds
+                if eff_delay > 120.0:
+                    eff_delay = 120.0
+                elif eff_delay < 0.0:
+                    eff_delay = 0.0
+                if eff_delay <= 0.0:
+                    transit[0] = transit[1] = transit[2] = transit[3] = target
+                else:
+                    stage_tau = eff_delay * 0.25
+                    if dt != self._transit_dt or stage_tau != self._transit_tau:
+                        self._transit_dt = dt
+                        self._transit_tau = stage_tau
+                        z = dt / stage_tau
+                        decay = math.exp(-z)
+                        c1 = decay * z
+                        c2 = 0.5 * c1 * z
+                        c3 = c2 * z / 3.0
+                        self._transit_coeffs = (decay, c1, c2, c3)
+                    c0, c1, c2, c3 = self._transit_coeffs
+                    u0 = transit[0] - target
+                    u1 = transit[1] - target
+                    u2 = transit[2] - target
+                    u3 = transit[3] - target
+                    transit[0] = target + c0 * u0
+                    transit[1] = target + c0 * u1 + c1 * u0
+                    transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
+                    transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
 
         if not (organized and perf >= 0.08 and not cpr_artifact):
             self.signal_valid = False
@@ -223,11 +229,12 @@ class SpO2Monitor:
             self._reacquire_s = max(0.0, self._reacquire_s - dt)
         else:
             tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
-        if dt != self._resp_dt or tau != self._resp_tau:
-            self._resp_dt = dt
-            self._resp_tau = tau
-            self._resp_alpha = -math.expm1(-dt / tau)
-        self.display_saturation += self._resp_alpha * (finger_sat - self.display_saturation)
+        if finger_sat != self.display_saturation:
+            if dt != self._resp_dt or tau != self._resp_tau:
+                self._resp_dt = dt
+                self._resp_tau = tau
+                self._resp_alpha = -math.expm1(-dt / tau)
+            self.display_saturation += self._resp_alpha * (finger_sat - self.display_saturation)
         return pleth_voltage, self.display_saturation
 
     def step(

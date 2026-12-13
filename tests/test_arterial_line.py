@@ -6,7 +6,7 @@ import pytest
 from scipy.integrate import solve_ivp
 
 from anasim.core.enums import RhythmType
-from anasim.core.state import SimulationConfig
+from anasim.core.state import SimulationConfig, SimulationState
 from anasim.monitors.arterial import (
     NO_PULSE_TIMEOUT_S,
     ArterialLineMonitor,
@@ -116,6 +116,7 @@ def test_obesity_and_chronic_hypertension_arterial_compliance(engine_factory):
     )
 
 
+@pytest.mark.invariant
 def test_nonnegative_constraint_preserves_map_in_extreme_state():
     values, _ = _render_beat(age=70, map_value=5.0, hr=70.0, sv=120.0)
 
@@ -149,10 +150,9 @@ def test_af_pulse_pressure_follows_filling_time():
     assert fast_mon_map == pytest.approx(85.0, abs=1.5)
 
 
-def test_sudden_hr_acceleration_reference_pp_and_pea_compression_runoff(engine_factory):
-    """Sudden bradycardia-to-tachycardia transitions keep Windkessel pressure bounded,
-    reference_pulse_pressure matches _update_reference, and stopping PEA compressions
-    runs off smoothly from the compression diastolic baseline."""
+@pytest.mark.invariant
+def test_sudden_hr_acceleration_keeps_windkessel_pressure_bounded():
+    """Sudden bradycardia-to-tachycardia transitions keep Windkessel pressure finite and bounded."""
     cycle = CardiacCycle(np.random.default_rng(1))
     renderer = ArterialWaveformRenderer(age=40)
     sample = cycle.seed(15.0, RhythmType.SINUS_BRADY)
@@ -167,19 +167,36 @@ def test_sudden_hr_acceleration_reference_pp_and_pea_compression_runoff(engine_f
         peak = max(peak, art.pressure)
     assert math.isfinite(peak) and peak < 250.0
 
-    ref_sample = cycle.seed(75.0, RhythmType.SINUS)
-    renderer.seed(ref_sample, 50.0, 45.0, static_pressure=12.0, pulse_pressure_factor=0.6)
-    assert renderer.reference_pulse_pressure(
-        50.0, 45.0, 75.0, pulse_pressure_factor=0.6, static_pressure=12.0
-    ) == pytest.approx(renderer._reference_pp, abs=1e-6)
 
+@pytest.mark.invariant
+def test_reference_pulse_pressure_matches_rendered_beat():
+    """reference_pulse_pressure matches the steady-state rendered beat pulse pressure."""
+    cycle = CardiacCycle(np.random.default_rng(1))
+    renderer = ArterialWaveformRenderer(age=40)
+    ref_sample = cycle.seed(75.0, RhythmType.SINUS)
+    seeded = renderer.seed(ref_sample, 50.0, 45.0, static_pressure=12.0, pulse_pressure_factor=0.6)
+    expected_pp = renderer.reference_pulse_pressure(
+        50.0, 45.0, 75.0, pulse_pressure_factor=0.6, static_pressure=12.0,
+    )
+    assert seeded.systolic - seeded.diastolic == pytest.approx(expected_pp, abs=1e-6)
+    dt = 0.001
+    pressures = [
+        renderer.step(
+            cycle.step(dt, 75.0, RhythmType.SINUS), 50.0, 45.0,
+            dt=dt, static_pressure=12.0, pulse_pressure_factor=0.6,
+        ).pressure
+        for _ in range(round((60.0 / 75.0) / dt))
+    ]
+    assert float(np.ptp(pressures)) == pytest.approx(expected_pp, abs=0.05)
+
+
+def test_stopping_pea_compressions_runs_off_from_diastolic_baseline(engine_factory, advance_time):
+    """Stopping PEA chest compressions runs off smoothly from the compression diastolic baseline."""
     pea = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     pea.hemo.add_volume(-2000.0)
-    for _ in range(30):
-        pea.step(1.0)
+    advance_time(pea, 30.0, dt=1.0, monitors=False)
     pea.set_chest_compressions(True)
-    for _ in range(10):
-        pea.step(0.5)
+    advance_time(pea, 5.0, dt=0.5)
     dbp_before = pea.state.art_dbp
     pea.set_chest_compressions(False)
     pea.step(0.01)
@@ -198,6 +215,7 @@ def test_exsanguinated_cpr_generates_negligible_pulse(engine_factory, advance_ti
     assert math.isnan(empty.state.art_sbp)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("damping", [0.1, 2.0])
 def test_filter_matches_continuous_second_order_system(damping):
     """Verify the optimized recurrence against an independent ODE solver."""
@@ -338,7 +356,12 @@ def test_slow_and_agonal_pulsatile_rhythms_retain_numerics(hr, conduction_failur
         assert min(steady_maps) == pytest.approx(90.0, abs=0.2)
         assert max(steady_maps) == pytest.approx(90.0, abs=0.2)
 
-    # Recovering from arrest into a 15 bpm rhythm publishes coherent numerics on the first pulse.
+
+def test_arrest_recovery_into_slow_rhythm_publishes_first_pulse_numerics():
+    """Recovering from arrest into a 15 bpm rhythm publishes coherent numerics on the first pulse."""
+    cycle = CardiacCycle(np.random.default_rng(7))
+    renderer = ArterialWaveformRenderer(age=40)
+    monitor = ArterialLineMonitor()
     asystole = cycle.seed(0.0, RhythmType.ASYSTOLE)
     monitor.seed(renderer.step(asystole, 0.0, 0.0, static_pressure=10.0))
     assert math.isnan(monitor.reading.systolic) and math.isnan(monitor.reading.diastolic)
@@ -389,6 +412,7 @@ def test_pulse_timeout_tracks_rate_changes_without_inheriting_pulseless_rr():
     assert seeded.mean == pytest.approx(12.0)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("static_pressure", [5.0, 12.0])
 @pytest.mark.parametrize("method", ["seed", "step"])
 def test_low_flow_pressure_falls_continuously_to_venous_pressure(static_pressure, method):
@@ -408,7 +432,10 @@ def test_low_flow_pressure_falls_continuously_to_venous_pressure(static_pressure
     assert pressures[1] - pressures[3] <= 0.02 + 1e-9
     assert pressures[-1] == pytest.approx(static_pressure)
 
-    # arterial_static_pressure stays continuous across intrinsic_co = 0 vs 1e-12 at low pump flow.
+
+@pytest.mark.invariant
+def test_arterial_static_pressure_continuous_at_zero_intrinsic_co():
+    """arterial_static_pressure stays continuous across intrinsic_co = 0 vs 1e-12 at low pump flow."""
     from anasim.core.projection import arterial_static_pressure
     from anasim.physiology.hemodynamics import HemoState
 
@@ -439,13 +466,12 @@ def test_surgical_steady_state_seeds_arterial_renderer_without_first_beat_oversh
     assert max(peaks) - sbp_0 < 8.0
 
 
-def test_arterial_projection_preserves_hypotensive_bradycardia_map_and_high_hr(engine_factory):
-    """project_arterial keeps live state.map clamped within [dbp, sbp] during hypotensive bradycardia,
-    and arterial/SpO2 monitors stay finite at extreme tachycardia (350 bpm)."""
+@pytest.mark.invariant
+def test_arterial_projection_clamps_hypotensive_bradycardia_map():
+    """project_arterial keeps live state.map within [dbp, sbp] during hypotensive bradycardia."""
     from anasim.core.projection import project_arterial
-    from anasim.monitors.spo2 import SpO2Monitor
 
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=43), start=True)
+    state = SimulationState()
     cycle0 = CardiacCycle(np.random.default_rng(7))
     renderer0 = ArterialWaveformRenderer(age=40)
     mon0 = ArterialLineMonitor()
@@ -453,14 +479,19 @@ def test_arterial_projection_preserves_hypotensive_bradycardia_map_and_high_hr(e
     # Seed waveform at a stale normotensive 90 mmHg while live hemodynamic state has dropped to 42 mmHg.
     art0 = renderer0.seed(beat0, 90.0, 65.0, static_pressure=10.0)
     read0 = mon0.seed(art0)
-    eng.state.map = 42.0
-    eng.state.hr = 32.0
-    eng.state.sv = 35.0
-    project_arterial(eng.state, art0, read0)
-    assert eng.state.dbp <= eng.state.map <= eng.state.sbp
-    assert eng.state.map == pytest.approx(42.0, abs=1e-6)
+    state.map = 42.0
+    state.hr = 32.0
+    state.sv = 35.0
+    project_arterial(state, art0, read0)
+    assert state.dbp <= state.map <= state.sbp
+    assert state.map == pytest.approx(42.0, abs=1e-6)
 
-    # Extreme tachycardia (350 bpm) stays finite across CardiacCycle, ArterialWaveformRenderer, and SpO2Monitor.
+
+@pytest.mark.invariant
+def test_extreme_tachycardia_monitors_stay_finite():
+    """Arterial and SpO2 monitors stay finite at extreme tachycardia (350 bpm)."""
+    from anasim.monitors.spo2 import SpO2Monitor
+
     cycle = CardiacCycle(np.random.default_rng(7))
     renderer = ArterialWaveformRenderer(age=40)
     spo2 = SpO2Monitor()
@@ -471,3 +502,17 @@ def test_arterial_projection_preserves_hypotensive_bradycardia_map_and_high_hr(e
         pleth_v, spo2_v = spo2.step(0.02, beat, 96.0, 0.8)
         assert math.isfinite(art_s.pressure) and math.isfinite(art_s.mean)
         assert math.isfinite(pleth_v) and math.isfinite(spo2_v)
+
+
+def test_arterial_monitor_rejects_monotonic_cpb_ramp_as_pulsatile_beat(engine_factory):
+    """Non-pulsatile CPB flow ramps do not trigger fake arterial beat detection or stall art_map."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=44), start=True)
+    eng.start_cpb(blood_flow_l_min=2.0, sweep_gas_l_min=2.0)
+    eng.set_cpb_cross_clamp(True)
+    for _ in range(100):
+        eng.step(0.05)
+    eng.set_ecmo_flow(5.5)
+    for _ in range(200):
+        eng.step(0.05)
+        assert math.isnan(eng.state.art_sbp)
+    assert abs(eng.state.art_map - eng.state.map) < 2.5

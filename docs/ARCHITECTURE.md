@@ -49,10 +49,10 @@ Each call to `SimulationEngine.step()` runs these stages in order:
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, glucose and
    lactate metabolism, cardioplegia, coronary perfusion, hemodynamics and fluid
    balance, cardiac rhythm, and regional arterial ECMO/CPB gas mixing.
-7. Copy physiology outputs into `SimulationState`, then update cerebral
-   oxygenation and function, monitor measurements, and alarms.
-8. Update core temperature, check for cardiac arrest, and clear any completed
-   finite stimuli.
+7. Copy physiology outputs into `SimulationState`, update cerebral oxygenation
+   and function, and update core temperature.
+8. Update monitor measurements and alarms, check for cardiac arrest, and clear
+   any completed finite stimuli.
 
 PK and circuit updates use the cardiac output and ventilation from the start of
 the step, and the physiology models compute updated values for the next step.

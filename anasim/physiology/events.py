@@ -19,6 +19,8 @@ class SeverityRamp:
     severity: float = 0.0
 
     def step(self, dt: float, *, circulation: float = 1.0) -> float:
+        if not self.active and self.severity == 0.0:
+            return 0.0
         if not math.isfinite(dt) or dt <= 0.0:
             return self.severity
         eff_dt = dt * clamp01(circulation)

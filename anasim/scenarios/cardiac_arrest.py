@@ -3,6 +3,7 @@
 import math
 
 from anasim.core.action_log import (
+    ACTION_CIRCULATION_RESTORED,
     ACTION_COMPRESSIONS,
     ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
@@ -55,6 +56,8 @@ class _RefractoryShockRNG:
         return float(self._base.random())
 
     def __getattr__(self, name: str):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
         return getattr(self._base, name)
 
 
@@ -93,7 +96,6 @@ def _ecpr_established(engine) -> bool:
         _onset(engine) is not None
         and ec.is_arterial_support
         and ec.state.blood_flow_l_min >= 3.0
-        and not engine.hemo.compressions
         and math.isfinite(engine.state.map)
         and engine.state.map >= 60.0
         and math.isfinite(engine.state.upper_sao2)
@@ -134,15 +136,21 @@ def _require_action(action: str, label: str, message: str) -> Requirement:
 
 
 def _epinephrine_after_second_shock(engine) -> bool:
-    """Return whether >= 1000 mcg epinephrine was given after the second unsynchronized shock."""
+    """Count doses given during arrest after the second shock, accounting for refibrillation."""
     if _onset(engine) is None:
         return False
     shocks = 0
     epi_mcg = 0.0
+    in_rosc = False
     for record in engine.actions.since_event(EVENT):
-        if record.action == ACTION_SHOCK and record.label == "unsynchronized":
+        if record.action == ACTION_CIRCULATION_RESTORED:
+            in_rosc = True
+        elif record.action == ACTION_SHOCK and record.label == "unsynchronized":
+            in_rosc = False
             shocks += 1
-        elif record.action == ACTION_DRUG_BOLUS and record.label == "epi" and shocks >= 2:
+        elif record.action == ACTION_COMPRESSIONS and record.label == "on":
+            in_rosc = False
+        elif not in_rosc and record.action == ACTION_DRUG_BOLUS and record.label == "epi" and shocks >= 2:
             epi_mcg += record.amount
     return epi_mcg >= 1000.0
 
@@ -189,7 +197,7 @@ def _require_start_compressions_or_rosc(engine) -> tuple[bool, str]:
 
 def _require_post_arrest_stable(engine) -> tuple[bool, str]:
     if _ecpr_established(engine):
-        return require_tracheal_ventilation(engine)
+        return require_all(_require_rosc, require_tracheal_ventilation)(engine)
     return require_all(
         _require_rosc,
         require_map_at_least(),
@@ -254,7 +262,7 @@ def _ventilation_outcome(engine) -> bool:
 
 
 def _stability_outcome(engine) -> bool:
-    if not _circulation_restored(engine):
+    if not _circulation_restored(engine) or engine.hemo.compressions:
         return False
     if _ecpr_established(engine):
         return True

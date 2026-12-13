@@ -43,7 +43,10 @@ class PneumothoraxModel:
     @property
     def collapse_fraction(self) -> float:
         """Ipsilateral lung collapse fraction (0-1)."""
-        return clamp01(self.total_volume_l / max(0.5, 0.85 * self.reference_hemithorax_l))
+        total = self.air_volume_l + self.n2o_volume_l
+        if total <= 0.0:
+            return 0.0
+        return clamp01(total / max(0.5, 0.85 * self.reference_hemithorax_l))
 
     @property
     def pleural_pressure_mmhg(self) -> float:
@@ -53,9 +56,10 @@ class PneumothoraxModel:
         steep mediastinal shift and vena caval compression above 45% (Nelson
         2013 ventilated swine: CO -67% near 10 mmHg, PEA near mean 20 mmHg).
         """
-        vol_ratio = self.total_volume_l / max(0.5, self.reference_hemithorax_l)
-        if vol_ratio <= 0.0:
+        total = self.air_volume_l + self.n2o_volume_l
+        if total <= 0.0:
             return 0.0
+        vol_ratio = total / max(0.5, self.reference_hemithorax_l)
         if vol_ratio <= 0.45:
             return 10.0 * vol_ratio  # 0 to 4.5 mmHg during initial ipsilateral collapse
         return min(MAX_PLEURAL_PRESSURE_MMHG, 4.5 + 22.0 * ((vol_ratio - 0.45) ** 1.35))
@@ -63,21 +67,29 @@ class PneumothoraxModel:
     @property
     def mediastinal_pit_mmhg(self) -> float:
         """Additional intrathoracic pressure transmitted to the venae cavae and heart (mmHg)."""
+        if self.air_volume_l + self.n2o_volume_l <= 0.0:
+            return 0.0
         return MED_TRANSMISSION_FRACTION * self.pleural_pressure_mmhg
 
     @property
     def lung_collapse_fraction(self) -> float:
         """Fraction of total bilateral lung volume lost to unilateral collapse (0-0.50)."""
+        if self.air_volume_l + self.n2o_volume_l <= 0.0:
+            return 0.0
         return 0.50 * self.collapse_fraction
 
     @property
     def chest_wall_stiffness_add(self) -> float:
         """Extra effective thoracic elastance under high pleural tension (collapses PCV VT)."""
+        if self.air_volume_l + self.n2o_volume_l <= 0.0:
+            return 0.0
         return 2.0 * clamp01((self.pleural_pressure_mmhg - 2.0) / 13.0)
 
     @property
     def shunt_fraction(self) -> float:
         """Calibrated ipsilateral unventilated perfusion shunt (0-0.38)."""
+        if self.air_volume_l + self.n2o_volume_l <= 0.0:
+            return 0.0
         return 0.38 * self.collapse_fraction
 
     def start(self, *, severity: float = 1.0, initial_volume_l: float = 0.25) -> None:
@@ -129,9 +141,10 @@ class PneumothoraxModel:
         circulation: float = 1.0,
     ) -> None:
         """Advance pleural gas volume and blood-borne N2O diffusion over dt seconds."""
+        if not self.active and self.air_volume_l <= 1e-5 and self.n2o_volume_l <= 1e-5:
+            if not self.decompressed or (self.air_volume_l == 0.0 and self.n2o_volume_l == 0.0):
+                return
         if not math.isfinite(dt) or dt <= 0.0:
-            return
-        if not self.decompressed and not self.active and self.air_volume_l <= 1e-5 and self.n2o_volume_l <= 1e-5:
             return
         dt = min(dt, 3600.0)
         if self.decompressed:

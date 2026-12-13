@@ -40,11 +40,59 @@ def clamp01(value: float) -> float:
     return 0.0  # Includes NaN.
 
 
+_POWERS_600 = np.arange(1, 601, dtype=float)
+_POWERS_600.flags.writeable = False
+
+
+def require_bool(name: str, value: object) -> bool:
+    """Validate that a boolean flag is an actual bool rather than a coerced string or number."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+
 def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) -> None:
     """Fill row k with the target row of transition raised to power k + 1."""
     n_rows = len(rows)
     if n_rows == 0:
         return
+    if transition.shape == (2, 2) and n_rows > 2 and target in (0, 1):
+        a = float(transition[0, 0])
+        b = float(transition[0, 1])
+        c = float(transition[1, 0])
+        d = float(transition[1, 1])
+        diff = a - d
+        bc = b * c
+        disc = diff * diff + 4.0 * bc
+        if disc > 0.0 and disc > 1e-8 * (diff * diff + 4.0 * abs(bc)):
+            delta = math.sqrt(disc)
+            lam1 = 0.5 * (a + d + delta)
+            lam2 = 0.5 * (a + d - delta)
+            if 0.0 < lam2 < lam1:
+                log1 = math.log1p(lam1 - 1.0) if 0.5 <= lam1 <= 1.5 else math.log(lam1)
+                if n_rows * log1 < 700.0:
+                    if diff >= 0.0:
+                        u = 0.5 * (diff + delta)
+                        p1_00 = u / delta
+                        p2_00 = bc / (u * delta)
+                    else:
+                        v = 0.5 * (delta - diff)
+                        p2_00 = v / delta
+                        p1_00 = bc / (v * delta)
+                    if target == 0:
+                        r10, r11 = p1_00, b / delta
+                        r20, r21 = p2_00, -r11
+                    else:
+                        r10, r11 = c / delta, p2_00
+                        r20, r21 = -r10, p1_00
+                    if max(abs(r10), abs(r11), abs(r20), abs(r21)) <= 1e3:
+                        powers = _POWERS_600 if n_rows == 600 else np.arange(1, n_rows + 1, dtype=float)
+                        log2 = math.log1p(lam2 - 1.0) if 0.5 <= lam2 <= 1.5 else math.log(lam2)
+                        p1 = np.exp(powers * log1)
+                        p2 = np.exp(powers * log2)
+                        rows[:, 0] = r10 * p1 + r20 * p2
+                        rows[:, 1] = r11 * p1 + r21 * p2
+                        return
     rows[0] = transition[target]
     advance = transition
     filled = 1
@@ -109,6 +157,10 @@ def commit_arterial_step(
     stays within the convex hull [min(arterial, central_before, central_after),
     max(arterial, central_before, central_after)].
     """
+    if central_after == central_before and -_INF < arterial < _INF and -_INF < central_before < _INF:
+        return arterial
+    if circulation >= 1.0 and arterial == central_before and -_INF < central_after < _INF and -_INF < arterial < _INF:
+        return central_after
     if not math.isfinite(arterial):
         return central_after if math.isfinite(central_after) else 0.0
     if not (math.isfinite(central_before) and math.isfinite(central_after)):
@@ -145,6 +197,8 @@ def advance_arterial_lag(
     Guarantees zero lag when circ == 1 and arterial == central_before, strict freeze at
     circ == 0, exact dt-invariance, and convex-hull monotonicity without negative undershoot.
     """
+    if arterial == central_before == central_after and -_INF < arterial < _INF:
+        return arterial
     if not math.isfinite(arterial):
         return central_after if math.isfinite(central_after) else 0.0
     if not (math.isfinite(central_before) and math.isfinite(central_after)):
