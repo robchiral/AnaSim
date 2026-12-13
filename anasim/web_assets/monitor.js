@@ -1,14 +1,16 @@
 // Waveform sweeps, alarm banner, and bedside monitor numerics.
-import { formatPatientConditions, minutesSeconds, setText } from "./display.js";
+import { PRIORITY_NAMES, describeAlarms, messageLabel } from "./alarms.js";
+import { clockTime, formatPatientConditions, minutesSeconds, setText } from "./display.js";
 import { NeuromuscularDisplay } from "./neuromuscular.js";
 
 // Slower respiratory sweeps show several breaths.
 const CARDIAC_SWEEP_S = 10;
 const RESPIRATORY_SWEEP_S = 20;
 const CHANNELS = {
-  ecg: { color: "--ecg", range: [-0.5, 1.5], autoScale: "ecg", scaleStep: 0.5, seconds: CARDIAC_SWEEP_S },
+  ecg: { color: "--ecg", range: [-0.5, 1.5], autoScale: "ecg", scaleStep: 0.5, seconds: CARDIAC_SWEEP_S, ecg: true },
   pleth: { color: "--spo2", range: [-0.1, 1.4], seconds: CARDIAC_SWEEP_S },
   art: { color: "--abp", range: [0, 200], autoScale: "expand", scaleStep: 50, seconds: CARDIAC_SWEEP_S },
+  cvp: { color: "--cvp", range: [0, 15], autoScale: "expand", scaleStep: 5, seconds: CARDIAC_SWEEP_S },
   co2: { color: "--co2", range: [0, 60], autoScale: "expand", scaleStep: 20, seconds: RESPIRATORY_SWEEP_S },
   paw: { color: "--paw", range: [-5, 40], autoScale: "pressure", seconds: RESPIRATORY_SWEEP_S },
   // Symmetric flow bounds keep zero centered and incomplete exhalation visible.
@@ -17,35 +19,15 @@ const CHANNELS = {
 const AXIS_WIDTH = 36;
 const GAP_FRACTION = 0.016;
 const SCALE_BLOCKS = 40;
-
-const ALARM_LABELS = {
-  HR: "HR",
-  ST: "ST",
-  MAP: "MAP",
-  SpO2: "SpO₂",
-  EtCO2: "EtCO₂",
-  RR: "RR",
-  Ppeak: "Ppeak",
-  MV: "MV",
-  VTe: "VTe",
-  FiO2: "FiO₂",
-  BIS: "BIS",
-  Temp: "Temp",
-  O2Pipeline: "O₂ pipeline",
-  O2Cylinder: "O₂ cylinder",
-  AirPipeline: "Air pipeline",
-  AirCylinder: "Air cylinder",
-  N2OPipeline: "N₂O pipeline",
-  N2OCylinder: "N₂O cylinder",
-  VentDrive: "Vent drive gas",
-  ReservoirLow: "CPB reservoir",
-  ArtLinePressure: "Art line pressure",
-  CSPressure: "CS pressure",
-};
+const ECG_DEFAULT_SPAN_MV = CHANNELS.ecg.range[1] - CHANNELS.ecg.range[0];
+// A pacer spike is a single-sample impulse far steeper than any QRS slope.
+const PACER_SPIKE_MV = 0.9;
+const MAX_PHYSIOLOGIC_CHIPS = 3;
+const MAX_TECHNICAL_CHIPS = 2;
 
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const whole = (value) => (value === null ? "--" : String(Math.round(value)));
-const fixed = (value, digits) => (value === null ? "--" : value.toFixed(digits));
+const whole = (value) => (value === null || value === undefined ? "--" : String(Math.round(value)));
+const fixed = (value, digits) => (value === null || value === undefined ? "--" : value.toFixed(digits));
 
 class Sweep {
   constructor(container, channel, sampleInterval) {
@@ -56,8 +38,13 @@ class Sweep {
     this.shrinkSamples = 0;
     this.color = css(channel.color);
     this.labelColor = css("--text-dim");
+    this.markerColor = css("--text-secondary");
     const size = Math.max(2, Math.round(channel.seconds / sampleInterval));
     this.data = new Float32Array(size).fill(NaN);
+    // Pacer pulse markers, flagged when pacing is on.
+    this.markers = channel.ecg ? new Uint8Array(size) : null;
+    this.pacerDetect = false;
+    this.onScale = null;
     this.gap = Math.min(size - 1, Math.max(1, Math.round(GAP_FRACTION * size)));
     this.writeIndex = 0;
     if (channel.autoScale && channel.autoScale !== "expand") {
@@ -90,12 +77,26 @@ class Sweep {
   write(values) {
     const size = this.data.length;
     const start = this.writeIndex;
+    const { data, markers } = this;
     for (let i = 0; i < values.length; i++) {
       const sample = values[i];
-      this.data[(start + i) % size] = sample === null ? NaN : sample;
+      const index = (start + i) % size;
+      data[index] = sample === null ? NaN : sample;
+      if (markers) {
+        markers[index] = 0;
+        const prev = (index - 1 + size) % size;
+        const before = data[(index - 2 + size) % size];
+        // NaN comparisons are false, so sweep gaps never mark.
+        if (this.pacerDetect && data[prev] - before > PACER_SPIKE_MV && data[prev] - data[index] > PACER_SPIKE_MV) {
+          markers[prev] = 1;
+        }
+      }
     }
     const end = start + values.length;
-    for (let i = 0; i < this.gap; i++) this.data[(end + i) % size] = NaN;
+    for (let i = 0; i < this.gap; i++) {
+      data[(end + i) % size] = NaN;
+      if (markers) markers[(end + i) % size] = 0;
+    }
     this.writeIndex = end % size;
     if (this.blockDirty) {
       const span = Math.min(size, values.length + this.gap);
@@ -193,16 +194,37 @@ class Sweep {
       // New excursions must fit even while older, larger values remain visible.
       this.range = [Math.min(range[0], desired[0]), Math.max(range[1], desired[1])];
       this.shrinkSamples = 0;
+      this.onScale?.(this.range);
     } else if (channel.autoScale !== "expand" && desired[1] - desired[0] <= 0.75 * (range[1] - range[0])) {
       // Shrink after a full sweep of simulation samples with headroom.
       this.shrinkSamples += samples;
       if (this.shrinkSamples >= data.length) {
         this.range = desired;
         this.shrinkSamples = 0;
+        this.onScale?.(this.range);
       }
     } else {
       this.shrinkSamples = 0;
     }
+  }
+
+  // A 1 mV calibration pulse in the left margin shows the current ECG gain.
+  drawCalibration(yOffset, yScale) {
+    const { ctx } = this;
+    const y0 = Math.round(yOffset) + 0.5;
+    const y1 = Math.round(yOffset + yScale) + 0.5;
+    ctx.strokeStyle = this.color;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(8, y0);
+    ctx.lineTo(13, y0);
+    ctx.lineTo(13, y1);
+    ctx.lineTo(23, y1);
+    ctx.lineTo(23, y0);
+    ctx.lineTo(28, y0);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   draw() {
@@ -241,8 +263,23 @@ class Sweep {
       }
     }
 
+    if (channel.ecg) this.drawCalibration(yOffset, yScale);
     const plotW = width - AXIS_WIDTH;
     const step = plotW / (data.length - 1);
+    if (this.markers && this.pacerDetect) {
+      ctx.strokeStyle = this.markerColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      const markTop = top;
+      const markBottom = top + 0.45 * plotH;
+      for (let i = 0; i < data.length; i++) {
+        if (!this.markers[i]) continue;
+        const px = Math.round(AXIS_WIDTH + i * step) + 0.5;
+        ctx.moveTo(px, markTop);
+        ctx.lineTo(px, markBottom);
+      }
+      ctx.stroke();
+    }
     ctx.strokeStyle = this.color;
     ctx.lineWidth = 1.75;
     ctx.lineJoin = "round";
@@ -283,6 +320,8 @@ class Sweep {
 // Pressure-volume and flow-volume loops overlay the current and previous breaths.
 const LOOP_KEYS = ["paw", "flow", "volume"];
 const LOOP_MAX_POINTS = 700; // One sweep of an open breath during apnea
+// Points arrive every 0.03 s; a breath still open after 15 s is apnea, not a loop.
+const LOOP_APNEA_POINTS = 500;
 
 class Loops {
   constructor(onResize) {
@@ -366,8 +405,15 @@ class Loops {
   draw() {
     if (this.details?.open === false) return;
     const [pv, fv] = this.surfaces;
+    // Volume drifts without breath boundaries, so an apneic open breath is not drawn.
+    const apneic = (this.current?.paw.length ?? 0) > LOOP_APNEA_POINTS;
+    if (apneic !== Boolean(this.apneic)) {
+      this.apneic = apneic;
+      this.newBreath = true;
+    }
+    const current = apneic ? null : this.current;
     let minVolume = 0, maxVolume = 250, minPressure = 0, maxPressure = 2, flowExtent = 10;
-    for (const loop of [this.previous, this.current]) {
+    for (const loop of [this.previous, current]) {
       if (!loop) continue;
       const { volume, paw, flow } = loop;
       for (let i = 0; i < volume.length; i++) {
@@ -402,7 +448,7 @@ class Loops {
     this.newBreath = false;
     const traces = (x, y) => [
       this.previous && { xs: this.previous[x], ys: this.previous[y], alpha: 0.30 },
-      this.current && { xs: this.current[x], ys: this.current[y], alpha: 1, head: true },
+      current && { xs: current[x], ys: current[y], alpha: 1, head: true },
     ].filter(Boolean);
     plotLoop(pv, traces("paw", "volume"), desired.pressure, desired.volume, "cmH₂O", "mL", "--paw");
     plotLoop(fv, traces("volume", "flow"), desired.volume, desired.flow, "mL", "L/min", "--flow");
@@ -523,26 +569,32 @@ function formatLimitPair(minVal, maxVal, digits = 0) {
   return "";
 }
 
-const RHYTHM_ALARMS = [
-  ["Asystole", "ASYSTOLE"],
-  ["VFIB", "VFIB"],
-  ["VTACH", "VTACH"],
-  ["Arrest", "CARDIAC ARREST"],
-];
+function ecgGain(range) {
+  const gain = ECG_DEFAULT_SPAN_MV / (range[1] - range[0]);
+  return gain >= 0.95 ? `×${Math.round(gain)}` : `×${Number(gain.toFixed(2))}`;
+}
 
-function alarmSide(raw) {
-  return typeof raw === "string" ? raw : raw?.low ? "low" : raw?.high ? "high" : "";
+function makeChip(className, text, title = "") {
+  const chip = document.createElement("span");
+  chip.className = className;
+  chip.textContent = text;
+  if (title) chip.title = title;
+  return chip;
 }
 
 export class Monitor {
   constructor(info) {
     this.arterialLine = info.arterial_line;
+    this.centralLine = Boolean(info.central_line);
+    this.clockStart = info.clock_start ?? null;
+    this.time = 0;
     this.dirty = false;
     this.frame = null;
     this.sweeps = {};
 
     const arterialLane = document.getElementById("art-lane");
     arterialLane.hidden = !this.arterialLine;
+    document.getElementById("cvp-lane").hidden = !this.centralLine;
     const lanes = [...document.querySelectorAll(".monitor-lane")].filter((lane) => !lane.hidden);
     lanes.forEach((lane, index) => lane.style.setProperty("--lane", index + 1));
     const body = document.querySelector(".monitor-body");
@@ -550,7 +602,7 @@ export class Monitor {
     body.style.setProperty("--respiratory-start", lanes.length - 2);
     for (const container of document.querySelectorAll(".wave")) {
       const name = container.dataset.wave;
-      container.hidden = name === "art" && !this.arterialLine;
+      container.hidden = (name === "art" && !this.arterialLine) || (name === "cvp" && !this.centralLine);
       if (!container.hidden) this.sweeps[name] = new Sweep(container, CHANNELS[name], info.sample_interval);
     }
     document.querySelector("#n-nibp").dataset.alarm = this.arterialLine ? "" : "MAP";
@@ -568,16 +620,38 @@ export class Monitor {
 
     this.fields = {};
     for (const el of document.querySelectorAll(".monitor output")) this.fields[el.id] = el;
-    this.fields["v-spo2-unit"] = document.getElementById("v-spo2-unit");
-    this.fields["v-rr-title"] = document.getElementById("v-rr-title");
-    this.fields["v-io"] = document.getElementById("v-io");
+    // Fluid balance is shown in the Circulation tab, outside the monitor.
+    for (const id of ["v-spo2-unit", "v-rr-title", "v-io", "v-net", "v-st-title"]) this.fields[id] = document.getElementById(id);
+    this.bisBars = { sqi: document.getElementById("v-bis-sqi"), emg: document.getElementById("v-bis-emg") };
     this.alarmBoxes = [...document.querySelectorAll(".monitor [data-alarm]")];
     this.alarmBanner = document.getElementById("alarm-banner");
     this.alarmBannerText = document.getElementById("alarm-banner-text");
+    this.alarmBannerInop = document.getElementById("alarm-banner-inop");
+    this._alarmTimers = new Map();
     this.measureNibpBtn = document.getElementById("measure-nibp");
+    this.leadButton = document.getElementById("ecg-lead");
+    this.ecgScale = document.getElementById("ecg-scale");
+    this.setLead(info.ecg_lead ?? "II");
+    if (this.sweeps.ecg) {
+      this.sweeps.ecg.onScale = (range) => this.showEcgScale(range);
+      this.showEcgScale(this.sweeps.ecg.range);
+    }
     this.loops = new Loops(() => this.requestDraw());
-    this.nmb = new NeuromuscularDisplay(info.nmb_history);
+    this.nmb = new NeuromuscularDisplay();
     this.requestDraw();
+  }
+
+  setLead(lead) {
+    this.lead = lead;
+    setText(this.leadButton, `ECG ${lead}`);
+    this.leadButton.setAttribute("aria-label", `ECG lead ${lead}, switch lead`);
+    this.set("v-st-title", `ST-${lead}`);
+  }
+
+  // Gain is shown only when auto-scaling has changed it; the calibration pulse shows 1 mV.
+  showEcgScale(range) {
+    const gain = ecgGain(range);
+    setText(this.ecgScale, gain === "×1" ? "25 mm/s" : `25 mm/s · ${gain}`);
   }
 
   populateLimits(t) {
@@ -613,13 +687,15 @@ export class Monitor {
 
   update(snap) {
     const waves = snap.waves;
+    this.time = snap.time;
+    if (this.sweeps.ecg) this.sweeps.ecg.pacerDetect = (snap.controls?.pacemaker?.mode ?? "off") !== "off";
     if (waves.ecg.length) {
-      for (const [name, sweep] of Object.entries(this.sweeps)) sweep.write(waves[name]);
+      for (const [name, sweep] of Object.entries(this.sweeps)) sweep.write(waves[name] ?? []);
       this.dirty = true;
     }
     this.loops.update(snap.loop);
     this.updateNumerics(snap.vitals);
-    this.nmb.update(snap.nmb, snap.nmb_trend, snap.time, snap.ended);
+    this.nmb.update(snap.nmb, snap.time, snap.ended);
     const nibpDisabled = snap.ended || snap.vitals.nibp_cuff !== null;
     if (this.measureNibpBtn && this.measureNibpBtn.disabled !== nibpDisabled) {
       this.measureNibpBtn.disabled = nibpDisabled;
@@ -648,7 +724,21 @@ export class Monitor {
   }
 
   set(id, text) {
-    setText(this.fields[id], text);
+    if (this.fields[id]) setText(this.fields[id], text);
+  }
+
+  nibpStatus(v) {
+    if (v.nibp_cuff !== null && v.nibp_cuff !== undefined) return `Cuff ${whole(v.nibp_cuff)}`;
+    const parts = [];
+    if (v.nibp_age === null || v.nibp_age === undefined) {
+      parts.push("No reading");
+    } else {
+      const taken = this.clockStart === null ? `${minutesSeconds(v.nibp_age)} ago` : clockTime(this.clockStart, this.time - v.nibp_age);
+      parts.push(v.nibp_failed ? `Failed ${taken}` : taken);
+    }
+    if (v.nibp_next !== null && v.nibp_next !== undefined) parts.push(`next ${minutesSeconds(v.nibp_next)}`);
+    // Reading time over countdown, two short lines beside the value.
+    return parts.join("\n");
   }
 
   updateNumerics(v) {
@@ -662,24 +752,32 @@ export class Monitor {
     }
     this.set("v-spo2", whole(v.spo2));
     this.set("v-spo2-unit", v.spo2 === null ? "No signal" : "%");
+    this.set("v-pr", whole(v.pr));
+    this.set("v-pi", v.pi === null || v.pi === undefined ? "--" : v.pi.toFixed(v.pi < 10 ? 1 : 0));
     if (this.arterialLine) {
       this.set("v-art", `${whole(v.art[0])}/${whole(v.art[1])}`);
       this.set("v-art-map", whole(v.art[2]));
     }
+    if (this.centralLine) this.set("v-cvp", whole(v.cvp));
     if (v.nibp === null) {
       this.set("v-nibp", "--/-- (--)");
     } else {
       this.set("v-nibp", `${whole(v.nibp[0])}/${whole(v.nibp[1])} (${whole(v.nibp[2])})`);
     }
-    const reading = v.nibp_age === null ? "No reading" :
-      `${minutesSeconds(v.nibp_age)} ago`;
-    const status = v.nibp_cuff !== null ? `Cuff ${whole(v.nibp_cuff)} mmHg` :
-      v.nibp_failed ? "Measurement failed" : "";
-    this.set("v-nibp-status", status ? `${status}, ${reading.toLowerCase()}` : reading);
+    this.set("v-nibp-status", this.nibpStatus(v));
     this.set("v-etco2", whole(v.etco2));
+    this.set("v-fico2", whole(v.fi_co2));
     this.set("v-rr", whole(v.rr));
     this.set("v-rr-title", v.rr_source === "impedance" ? "RR imp" : "RR");
     this.set("v-bis", whole(v.bis));
+    this.set("v-bis-sr", v.bis === null ? "--" : whole(v.bis_sr));
+    const bisValid = v.bis !== null && v.bis !== undefined;
+    for (const [name, value] of [["sqi", v.bis_sqi], ["emg", v.bis_emg]]) {
+      const bar = this.bisBars[name];
+      const fraction = !bisValid || value === null || value === undefined ? 0
+        : name === "sqi" ? value / 100 : (value - 30) / 25;
+      bar.style.setProperty("--fill", `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`);
+    }
     this.set("v-temp", fixed(v.temp, 1));
 
     const net = v.net_fluid ?? 0;
@@ -705,99 +803,60 @@ export class Monitor {
   }
 
   updateAlarms(alarms, controls = null, ended = false, vitals = null) {
-    const active = alarms ?? {};
-    const o2Disconnected = controls ? controls.o2_connected === false : false;
-    const gs = controls?.gas_supply;
-    const o2Flowing = !o2Disconnected
-      ? (gs?.o2_scale ?? 1) > 0
-      : Boolean(gs && (gs.o2_available === false ? (gs.o2_scale ?? 0) > 0 : gs.o2_scale === undefined && gs.o2_pipeline));
-    const spo2SignalLost = vitals?.spo2 === null;
-    let alarmKey = `${ended ? 1 : 0}|${o2Disconnected ? 1 : 0}|${o2Flowing ? 1 : 0}|${spo2SignalLost ? 1 : 0}`;
-    for (const [k, v] of Object.entries(active)) {
-      const side = alarmSide(v);
-      if (side) alarmKey += `|${k}:${side}`;
+    const { messages, tiles, severity } = describeAlarms(alarms, { controls, vitals, arterialLine: this.arterialLine });
+    let alarmKey = `${ended ? 1 : 0}|${severity}`;
+    for (const message of messages) alarmKey += `|${message.key}:${message.text}`;
+    for (const [name, tile] of tiles) alarmKey += `|${name}:${tile.side}:${tile.critical ? 1 : 0}:${tile.inop ? 1 : 0}`;
+    if (alarmKey === this._lastAlarmKey) {
+      // A ticking timer updates in place so the live region does not re-announce the alarm.
+      for (const message of messages) {
+        const timer = this._alarmTimers.get(message.key);
+        if (timer) setText(timer, ` ${message.timer}`);
+      }
+      if (this.alarmBanner) this.alarmBanner.title = messages.map(messageLabel).join(" · ");
+      return;
     }
-    if (alarmKey === this._lastAlarmKey) return;
     this._lastAlarmKey = alarmKey;
+    this._alarmTimers.clear();
 
-    const rhythmAlarm = RHYTHM_ALARMS.find(([key]) => active[key]);
-    const spo2Desat = Boolean(active.SpO2Desat);
     for (const box of this.alarmBoxes) {
-      const name = box.dataset.alarm;
-      const side = name ? alarmSide(active[name]) : "";
-      const critical = (name === "HR" && Boolean(rhythmAlarm))
-        || (name === "SpO2" && spo2Desat)
-        || (name === "FiO2" && side === "low");
-      const level = critical ? "high" : side;
-      box.classList?.toggle("alarm-low", !critical && level === "low");
-      box.classList?.toggle("alarm-high", level === "high");
-      box.classList?.toggle("alarm-critical", critical);
+      const tile = box.dataset.alarm ? tiles.get(box.dataset.alarm) : undefined;
+      const flagged = Boolean(tile && !tile.inop);
+      box.classList?.toggle("alarm-low", flagged && !tile.critical && tile.side === "low");
+      box.classList?.toggle("alarm-high", flagged && tile.side === "high");
+      box.classList?.toggle("alarm-critical", Boolean(tile?.critical));
+      box.classList?.toggle("alarm-inop", Boolean(tile?.inop));
     }
 
-    if (this.alarmBanner && this.alarmBannerText) {
-      const highPriority = [];
-      const mediumPriority = [];
-      if (rhythmAlarm) highPriority.push(rhythmAlarm[1]);
-      const o2SupplyAlarm = Boolean(alarmSide(active.O2Supply));
-      if (o2Disconnected) {
-        highPriority.push(o2Flowing ? "O₂ SUPPLY LOW" : "O₂ SUPPLY DISCONNECTED");
-      } else if (o2SupplyAlarm) {
-        highPriority.push("O₂ SUPPLY LOW");
+    if (!this.alarmBanner || !this.alarmBannerText) return;
+    const nextTitle = messages.map(messageLabel).join(" · ");
+    if (this.alarmBanner.title !== nextTitle) this.alarmBanner.title = nextTitle;
+    const nextSeverity = messages.length ? severity : ended ? "ended" : "normal";
+    if (this.alarmBanner.dataset.severity !== nextSeverity) this.alarmBanner.dataset.severity = nextSeverity;
+    const render = (container, list, limit) => {
+      const chips = list.slice(0, limit).map((message) => {
+        const chip = makeChip("alarm-msg", message.text);
+        chip.dataset.priority = message.priority;
+        chip.append(makeChip("sr-only", `, ${PRIORITY_NAMES[message.priority]}`));
+        if (message.timer) {
+          // The timer stays out of the live region so it is not announced every second.
+          const timer = makeChip("alarm-timer", ` ${message.timer}`);
+          timer.setAttribute("aria-hidden", "true");
+          chip.append(timer);
+          this._alarmTimers.set(message.key, timer);
+        }
+        return chip;
+      });
+      const hidden = list.slice(limit);
+      if (hidden.length) {
+        const more = makeChip("alarm-more", `+${hidden.length}`, hidden.map(messageLabel).join(" · "));
+        more.setAttribute("aria-label", `${hidden.length} more ${hidden.length === 1 ? "alarm" : "alarms"}`);
+        chips.push(more);
       }
-      for (const [key, raw] of Object.entries(active)) {
-        if (key === "Asystole" || key === "VFIB" || key === "VTACH" || key === "Arrest" || key === "O2Supply") continue;
-        if (key === "O2Pipeline" && o2Disconnected && !o2Flowing) continue;
-        if (key === "HR" && rhythmAlarm) continue;
-        const side = alarmSide(raw);
-        if (!side) continue;
-        if (key === "SpO2Desat") {
-          highPriority.push("SpO₂ DESAT");
-          continue;
-        }
-        if (key === "SpO2" && side === "low") {
-          if (spo2Desat) continue;
-          mediumPriority.push(spo2SignalLost ? "SpO₂ NO SIGNAL" : "SpO₂ LOW");
-          continue;
-        }
-        if (key === "ST") {
-          mediumPriority.push("ST DEPRESSION");
-          continue;
-        }
-        const label = ALARM_LABELS[key] ?? key;
-        const text = `${label} ${side.toUpperCase()}`;
-        if (
-          (key === "FiO2" && side === "low")
-          || key === "O2Pipeline"
-          || key === "VentDrive"
-          || key === "ReservoirLow"
-          || key === "ArtLinePressure"
-          || key === "CSPressure"
-        ) {
-          highPriority.push(text);
-        } else {
-          mediumPriority.push(text);
-        }
-      }
-
-      const allLabels = [...highPriority, ...mediumPriority];
-      const nextTitle = allLabels.join(" · ");
-      if (this.alarmBanner.title !== nextTitle) this.alarmBanner.title = nextTitle;
-      let nextSeverity;
-      let nextText;
-      if (highPriority.length) {
-        nextSeverity = "critical";
-        const count = mediumPriority.length;
-        const extra = count ? ` · +${count} ${count === 1 ? "alarm" : "alarms"}` : "";
-        nextText = `${highPriority.join(" · ")}${extra}`;
-      } else if (mediumPriority.length) {
-        nextSeverity = "warning";
-        nextText = mediumPriority.join(" · ");
-      } else {
-        nextSeverity = ended ? "ended" : "normal";
-        nextText = ended ? "Session ended" : "";
-      }
-      if (this.alarmBanner.dataset.severity !== nextSeverity) this.alarmBanner.dataset.severity = nextSeverity;
-      setText(this.alarmBannerText, nextText);
-    }
+      container.replaceChildren(...chips);
+    };
+    render(this.alarmBannerText, messages.filter((message) => !message.technical), MAX_PHYSIOLOGIC_CHIPS);
+    render(this.alarmBannerInop, messages.filter((message) => message.technical), MAX_TECHNICAL_CHIPS);
+    if (!messages.length && ended) this.alarmBannerText.replaceChildren(makeChip("alarm-ended", "Session ended"));
   }
 }

@@ -388,3 +388,55 @@ def test_drive_gas_loss_triggers_rr_and_vte_low_alarms(engine_factory, advance_t
     assert drive.state.vt == 0.0
     assert drive.state.alarms.get("RR", {}).get("low") is True
     assert drive.state.alarms.get("VTe", {}).get("low") is True
+
+
+def test_capnography_apnea_alarm_counts_seconds_since_the_last_detected_breath(engine_factory, advance_time):
+    """Stopping ventilation raises the high-priority apnea alarm after the 20 s apnea time; breaths clear it."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=45), start=True)
+    eng.give_drug_bolus("roc", 70.0)
+    advance_time(eng, 10.0, dt=0.5)
+    assert eng.state.apnea_s < 6.0 and "Apnea" not in eng.state.alarms
+    eng.set_vent_power(False)
+    advance_time(eng, 15.0, dt=0.5)
+    assert 10.0 < eng.state.apnea_s < 20.0 and "Apnea" not in eng.state.alarms
+    advance_time(eng, 10.0, dt=0.5)
+    assert eng.state.apnea_s > 20.0 and eng.state.alarms["Apnea"]["high"] is True
+
+    # The apnea time is an adjustable limit.
+    eng.alarms.set_limits({"Apnea_max": 40.0})
+    eng.step(0.5)
+    assert "Apnea" not in eng.state.alarms
+    eng.set_vent_power(True)
+    advance_time(eng, 12.0, dt=0.5)
+    assert eng.state.apnea_s < 8.0 and "Apnea" not in eng.state.alarms
+
+
+def test_impedance_apnea_alarm_without_an_airway(engine_factory, advance_time):
+    """Without capnography, thoracic impedance times apnea from the loss of respiratory effort."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=46), start=True)
+    advance_time(eng, 5.0, dt=0.5)
+    assert eng.state.apnea_s == 0.0
+    eng.give_drug_bolus("propofol", 200.0)
+    eng.give_drug_bolus("remi", 150.0)
+    advance_time(eng, 90.0, dt=0.5)
+    assert eng.resp.state.effort_rr < 1.0
+    assert eng.state.apnea_s > 20.0 and eng.state.alarms["Apnea"]["high"] is True
+
+
+def test_alarm_limits_are_validated_before_they_apply():
+    """Adjusted limits stay inside clinical bounds and keep low limits below high limits."""
+    alarms = AlarmSystem()
+    thresholds = alarms.set_limits({"HR_min": 50, "HR_max": 110, "ST_max": 0.15})
+    assert thresholds["HR_min"] == 50.0 and thresholds["ST_max"] == 0.15
+    assert "HR" in alarms.update({"HR": 48}, dt=1.0)
+    for bad, message in (
+        ({"HR_min": 120}, "below the high limit"),
+        ({"SpO2_min": 20}, "between"),
+        ({"Bogus_max": 1}, "Unknown alarm limit"),
+        ({"MAP_min": float("nan")}, "finite"),
+        ({"MAP_min": True}, "finite"),
+        ({}, "non-empty"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            alarms.set_limits(bad)
+    assert alarms.thresholds["HR_min"] == 50.0, "a rejected change leaves every limit unchanged"

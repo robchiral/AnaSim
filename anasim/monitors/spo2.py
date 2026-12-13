@@ -1,4 +1,5 @@
 import math
+from collections import deque
 
 import numpy as np
 
@@ -11,6 +12,15 @@ _PPG_LANDMARKS_X = np.array([0.0, 0.175, 0.40, 0.45, 1.0])
 _PPG_LANDMARKS_Y = np.array([0.0, 1.0, 0.49, 0.51, 0.0])
 _REACQUIRE_WINDOW_S = 0.12
 _REACQUIRE_TAU_S = 0.012
+# Pulses are counted like the ECG heart rate, over about 8 s. Beats with too
+# little ejection or perfusion to move the pleth are missed, so pulse rate can
+# fall below heart rate (pulse deficit) or blank in pulseless activity.
+_PULSE_WINDOW_S = 8.0
+_PULSE_MIN_STROKE = 0.35  # Fraction of the rhythm's average stroke
+_PULSE_MIN_AMPLITUDE = 0.04  # Pleth amplitude relative to baseline perfusion
+# Perfusion index at the modeled baseline perfusion: the median finger value in
+# healthy adults (Lima 2002).
+PERFUSION_INDEX_REF_PCT = 1.4
 
 
 def _build_ppg_template(resolution: int = _PPG_TEMPLATE_RESOLUTION) -> np.ndarray:
@@ -104,6 +114,35 @@ class SpO2Monitor:
         self._resp_dt = -1.0
         self._resp_tau = -1.0
         self._resp_alpha = 0.0
+        self._clock = 0.0
+        self._pulse_times: deque[float] = deque()
+        self.perfusion_index = 0.0  # %
+
+    @property
+    def pulse_rate(self) -> float:
+        """Pulse rate (/min) from detected pleth pulses; 0 without a recent pulse."""
+        times = self._pulse_times
+        if len(times) < 2:
+            return 0.0
+        gap = self._clock - times[-1]
+        if gap >= _PULSE_WINDOW_S:
+            return 0.0
+        interval = (times[-1] - times[0]) / (len(times) - 1)
+        rate = 60.0 / interval if interval > 0.0 else 0.0
+        if gap > 1.5 * interval:
+            rate = min(rate, 60.0 / gap)
+        return rate
+
+    def _register_pulse(self, stroke_fraction: float, perf: float) -> None:
+        amplitude = stroke_fraction * perf
+        if stroke_fraction < _PULSE_MIN_STROKE or amplitude < _PULSE_MIN_AMPLITUDE:
+            return
+        times = self._pulse_times
+        times.append(self._clock)
+        while len(times) > 2 and self._clock - times[0] > _PULSE_WINDOW_S:
+            times.popleft()
+        target = PERFUSION_INDEX_REF_PCT * amplitude
+        self.perfusion_index = target if len(times) < 2 else self.perfusion_index + 0.3 * (target - self.perfusion_index)
 
     def reset_delay(self, saturation: float) -> None:
         """Seed the circulatory transit pipeline directly to saturation (%)."""
@@ -132,6 +171,7 @@ class SpO2Monitor:
             self._transit = [target, target, target, target]
         if self.display_saturation is None:
             self.display_saturation = target
+        self._clock += dt
 
         if organized and not cpr_artifact:
             # Cap effective peripheral delay at half the R-R interval so extreme
@@ -140,6 +180,8 @@ class SpO2Monitor:
             if beat_started:
                 self._beat_pending = True
             if self._beat_rr_s is None or (self._beat_pending and elapsed_s >= delay_s):
+                if self._beat_pending:
+                    self._register_pulse(stroke_fraction, perf)
                 self._beat_amplitude = stroke_fraction
                 self._beat_perf = perf
                 self._beat_rr_s = rr_interval_s
@@ -167,6 +209,7 @@ class SpO2Monitor:
             self._beat_rr_s = None
             self._beat_pending = False
             self._has_pulse = False
+            self._pulse_times.clear()
             pleth_voltage = 0.0
 
         if organized and perf > 0.0 and not cpr_artifact:

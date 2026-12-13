@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Made the patient monitor closer to a bedside anesthesia monitor, with an apnea
+  alarm, priority-coded alarms with adjustable limits, pulse rate, inspired CO₂,
+  lead V5, and an optional central venous pressure waveform.
+- Reorganized the browser monitor to fit one screen, expanded trends with logged
+  actions and a record table, and added keyboard shortcuts.
 - Added a clinical intubation stimulation profile and recalibrated anesthetic,
   vasopressor, and induction-apnea responses.
 - Added eCPR support for cardiac arrest and positive-pressure hemodynamic

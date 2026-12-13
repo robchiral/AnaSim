@@ -1952,6 +1952,13 @@ breath hits `min(40, Pmax)` before delivering target volume, when the O₂ flush
 drives a mechanical inspiration into `min(40, Pmax)`, or when continuous manual
 bagging is pressure-limited at or above 40 cmH₂O.
 
+`Apnea` is a high-priority alarm after no detected breath for the apnea time
+(default 20 s). While the capnograph samples, a breath is an exhalation with
+CO₂, so esophageal intubation also times as apnea; otherwise thoracic impedance
+detects respiratory effort. The alarm replaces the RR and EtCO₂ low alarms it
+causes. Alarm colors, flashing, and audio follow IEC 60601-1-8 priorities, and
+limits adjust within the bounds in [`alarms.py`](../anasim/monitors/alarms.py).
+
 ### ECG, arterial pressure, and pulse oximetry
 
 ECG, arterial pressure, and plethysmography share the same cardiac beat timing,
@@ -1961,7 +1968,14 @@ during defibrillation, preserves ventricular tachycardia amplitude during
 hyperkalemia, and displays rate-appropriate wide-complex, escape, or junctional
 rhythm labels if severe conduction block slows ventricular or supraventricular
 tachycardia below 100 bpm. ST depression blanks during non-analyzable rhythms (VF, asystole,
-VT, ventricular pacing, and wide-complex conduction block).
+VT, ventricular pacing, and wide-complex conduction block). Lead V5 rescales
+narrow complexes toward lateral precordial voltages (teaching calibration); ST
+depression is not lead-specific, so both leads show the same ST.
+
+With `central_line_enabled`, the CVP waveform adds a, c, and v waves and x and y
+descents to mean right atrial pressure (teaching calibration). The a wave
+disappears without organized atrial activity, and compressions transmit 80% of
+each pulse.
 
 The arterial waveform reflects MAP, stroke volume, non-obese body surface area,
 peripheral systolic wave-reflection amplification (McEniery 2005),
@@ -1989,6 +2003,14 @@ cardiac output, vascular resistance, temperature, MAP, and pulse pressure. Poor
 perfusion shrinks plethysmograph amplitude, slows averaging, and delays
 displayed readings through a circulatory transit model (MacLeod 2005). After
 pulse loss, numeric SpO₂ waits for sustained beats before locking back on.
+Pulse rate counts pleth pulses over about 8 s and misses beats ejecting under
+35% of average stroke or too poorly perfused to register, so it shows pulse
+deficits and blanks in pulseless electrical activity. Perfusion index scales the
+median healthy finger value, 1.4% (Lima 2002), by pulse amplitude.
+
+Inspired CO₂ is the capnogram minimum over about one and a half breaths. BIS
+suppression ratio is zero above BIS 40, reaches 40% at BIS 30, and then follows
+BIS = 50 - SR/2 (Bruhn 2000); EMG and signal quality are teaching calibrations.
 
 Hyperkalemia progresses from peaked T waves (scaled to calcium-adjusted
 effective potassium) through flattened P waves, prolonged PR interval, and a

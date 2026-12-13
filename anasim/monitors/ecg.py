@@ -31,6 +31,15 @@ IDIOVENTRICULAR_FAILURE = 0.65  # QRS reaches 120 ms
 _COMPRESSION_ARTIFACT_MV = 0.6
 _INF = math.inf
 
+# Displayed leads. V5 scales lead II's narrow-complex P, q, R, s, and T(-U) waves
+# toward typical lateral precordial voltages (teaching calibration). Ischemic ST
+# depression is not lead-specific in the model, so both leads show the same ST.
+LEADS = ("II", "V5")
+_LEAD_GAINS: dict[str, tuple[float, float, float, float, float]] = {
+    "II": (1.0, 1.0, 1.0, 1.0, 1.0),
+    "V5": (0.6, 0.8, 1.4, 0.6, 1.7),
+}
+
 
 def _ramp(value: float, bounds: tuple[float, float]) -> float:
     x = clamp01((value - bounds[0]) / (bounds[1] - bounds[0]))
@@ -249,6 +258,21 @@ class ECGMonitor:
         self._shock_artifact_s = 0.0
         self._last_paced_wide = False
         self._last_pacing_spikes: tuple[float, ...] = ()
+        self._lead = "II"
+        self._lead_gains = _LEAD_GAINS["II"]
+
+    @property
+    def lead(self) -> str:
+        return self._lead
+
+    @lead.setter
+    def lead(self, value: str) -> None:
+        if not isinstance(value, str) or value not in _LEAD_GAINS:
+            raise ValueError(f"ECG lead must be one of: {', '.join(LEADS)}")
+        if value != self._lead:
+            self._lead = value
+            self._lead_gains = _LEAD_GAINS[value]
+            self.invalidate_cached_window()
 
     def trigger_shock_artifact(self) -> None:
         """Start a brief defibrillation discharge artifact and amplifier recovery transient."""
@@ -337,9 +361,18 @@ class ECGMonitor:
         max_t = -_INF
         curr_max_t = -_INF
         next_min_t = _INF
+        n_p = len(morphology.p)
+        n_qrs = len(morphology.qrs)
+        p_gain, q_gain, r_gain, s_gain, t_gain = self._lead_gains
+        # Lead gains apply to narrow q-R-s complexes; wide ventricular complexes keep lead II shape.
+        gains = (
+            (p_gain,) * n_p + ((q_gain, r_gain, s_gain) if n_qrs == 3 else (1.0,) * n_qrs)
+            if self._lead != "II"
+            else None
+        )
         for r_time, preceding_rr in beats:
             is_next = r_time > 0.0
-            for offset, amplitude, width in morphology.waves(
+            for index, (offset, amplitude, width) in enumerate(morphology.waves(
                 preceding_rr,
                 p_scale,
                 ischemic_wide,
@@ -348,7 +381,9 @@ class ECGMonitor:
                 pr_shift_s=pr_shift_s,
                 hypok=hypok,
                 hypocalcemia_qtc_shift_s=hypoca_qtc_shift_s,
-            ):
+            )):
+                if gains is not None:
+                    amplitude *= gains[index] if index < len(gains) else t_gain
                 center = r_time + offset
                 cutoff = _WAVE_CUTOFF_SIGMAS * width
                 low = center - cutoff
@@ -541,7 +576,7 @@ class ECGMonitor:
             val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
 
         if rhythm_type is RhythmType.AFIB:
-            f_amplitude = 0.05 * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
+            f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
             val += f_amplitude * self._f_wave.step(dt, self.rng)
 
         u = self.rng.random() if noise_u is None else noise_u

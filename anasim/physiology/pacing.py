@@ -492,6 +492,13 @@ class CardiacPacemaker:
         """Advance free-running pacer clock for non-captured spikes on the ECG; returns True on spike."""
         return self.step_unpaced_spikes(dt) > 0
 
+    @property
+    def atrial_capture(self) -> bool:
+        """Whether captured beats are atrially paced (AAI, or dual chamber with AV synchrony)."""
+        return self.status.captured and (
+            self.mode == "aai" or (self.mode in DUAL_CHAMBER_MODES and self.status.av_synchrony)
+        )
+
     def spike_offsets_s(self) -> tuple[float, ...]:
         """Spike timings relative to R-peak (s) when actively capturing beats, including intermediate exit-block spikes."""
         if not self.status.captured:
@@ -499,7 +506,7 @@ class CardiacPacemaker:
         base: tuple[float, ...]
         if self.mode == "aai":
             base = (-0.210,)
-        elif self.mode in DUAL_CHAMBER_MODES and self.status.av_synchrony:
+        elif self.atrial_capture:
             base = (-0.230, -0.095)
         else:
             base = (-0.095,)

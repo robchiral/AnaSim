@@ -277,7 +277,7 @@ test("lethal rhythm alarms break active bradycardia silence and play high-priori
   const silencedCount = notes("alarm").length;
   audio.update(snap(1, { alarms: { HR: "low", Asystole: "high" } }));
   assert.equal(audio.countdown.hidden, true, "lethal rhythm breaks active bradycardia silence");
-  assert.equal(notes("alarm").length, silencedCount + 5, "high-priority alarm plays 5-tone cadence");
+  assert.equal(notes("alarm").length, silencedCount + 10, "high-priority alarm plays the 10-pulse IEC burst");
 
   // Escalating from an actively sounding routine alarm to VF plays high-priority cadence immediately.
   audio.resetSession(0.05);
@@ -290,9 +290,13 @@ test("lethal rhythm alarms break active bradycardia silence and play high-priori
   audio.update(snap(2.2, { alarms: { HR: "low", VFIB: "high" } }));
   assert.ok(routineNotes.every(note => !note.connected), "escalating to VF cancels remaining routine tones");
   const vfNotes = notes("alarm").slice(baseCount + 3);
-  assert.equal(vfNotes.length, 5, "VF escalation plays 5-tone high-priority cadence immediately");
+  assert.equal(vfNotes.length, 10, "VF escalation plays the high-priority burst immediately");
   assert.equal(vfNotes[0].frequency.value, 960);
   assert.ok(Math.abs(vfNotes[0].startTime - vfTime) < 1e-6);
+  // IEC 60601-1-8: two 3 + 2 groups, with a longer gap after the third pulse of each group.
+  const onsets = vfNotes.map((note) => note.startTime - vfTime);
+  assert.ok(onsets[3] - onsets[2] > onsets[1] - onsets[0] + 0.1);
+  assert.ok(onsets[5] - onsets[4] > onsets[3] - onsets[2]);
 
   // Silencing VF, achieving ROSC (alarm clears), and re-arresting into VF breaks silence immediately.
   audio.silence.onclick();
@@ -303,19 +307,48 @@ test("lethal rhythm alarms break active bradycardia silence and play high-priori
   advance(500);
   audio.update(snap(3.2, { alarms: { VFIB: "high" } }));
   assert.equal(audio.countdown.hidden, true, "recurrent VFIB after resolution must break active silence");
-  assert.equal(notes("alarm").length, afterSilence + 5, "recurrent VFIB plays 5-tone high-priority cadence");
+  assert.equal(notes("alarm").length, afterSilence + 10, "recurrent VFIB plays the high-priority burst");
 
-  // CPB ReservoirLow, hypoxic FiO2, and severe SpO2Desat use the 5-tone high-priority cadence and break silence.
+  // CPB ReservoirLow, hypoxic FiO2, severe SpO2Desat, and apnea use the high-priority burst and break silence.
   const activeAlarms = { VFIB: "high" };
   let simTime = 3.2;
-  for (const key of ["ReservoirLow", "FiO2", "SpO2Desat"]) {
+  for (const key of ["ReservoirLow", "FiO2", "SpO2Desat", "Apnea"]) {
     audio.silence.onclick();
     const before = notes("alarm").length;
     advance(500);
     simTime += 0.5;
-    activeAlarms[key] = "low";
+    activeAlarms[key] = key === "Apnea" ? "high" : "low";
     audio.update(snap(simTime, { alarms: { ...activeAlarms } }));
     assert.equal(audio.countdown.hidden, true, `${key} breaks active silence`);
-    assert.equal(notes("alarm").length, before + 5, `${key} plays 5-tone high-priority cadence`);
+    assert.equal(notes("alarm").length, before + 10, `${key} plays the high-priority burst`);
   }
+});
+
+test("alarm pulses carry harmonics and can be acknowledged with sound off", async t => {
+  const { audio, contexts, notes, snap } = setup(t);
+  audio.update(snap(0, { alarms: { MAP: "low" } }));
+  assert.equal(audio.silence.hidden, false, "acknowledging stops flashing even without sound");
+  audio.toggleSilence();
+  assert.equal(audio.banner.dataset.silenced, "true");
+  audio.toggleSilence();
+  assert.equal(audio.banner.dataset.silenced, "false");
+
+  let waves = 0;
+  const proto = globalThis.AudioContext.prototype;
+  const createOscillator = proto.createOscillator;
+  proto.createPeriodicWave = function (real, imag) {
+    waves++;
+    return { real, imag };
+  };
+  proto.createOscillator = function () {
+    const oscillator = createOscillator.call(this);
+    oscillator.setPeriodicWave = (wave) => { oscillator.wave = wave; };
+    return oscillator;
+  };
+  await audio.setEnabled(true);
+  assert.equal(contexts.length, 1);
+  const alarmNotes = notes("alarm");
+  assert.equal(alarmNotes.length, 3, "medium priority plays three pulses");
+  assert.ok(alarmNotes.every((note) => note.wave && note.wave.imag[2] > 0), "pulses include harmonics");
+  assert.equal(waves, 1, "the harmonic table is built once");
 });

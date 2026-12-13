@@ -372,6 +372,7 @@ class SimulationEngine(DrugControllerMixin):
         self._last_crisis_pending = False
         self._last_crisis_drug = None
         self._last_crisis_started_at = 0.0
+        self._impedance_apnea_s = 0.0
         self._last_propofol_cv_violation = False
         self._applied_inter_prop_cp = -1.0
         self._applied_inter_midaz_cp = -1.0
@@ -393,7 +394,7 @@ class SimulationEngine(DrugControllerMixin):
         state = self.state
         self.output_buffer.append(WaveformSample(
             state.time, state.ecg_voltage, state.pleth_voltage, state.capno_co2, state.art_pressure,
-            state.paw, state.flow, state.volume, self.vent.breath_count,
+            state.paw, state.flow, state.volume, self.vent.breath_count, state.cvp,
         ))
 
     def set_continuous_fluid_rate(self, ml_hr: float | None):
@@ -3793,6 +3794,10 @@ class SimulationEngine(DrugControllerMixin):
         self.cardiac_cycle.clear_rate_history()
         self.hemo.invalidate_state_cache()
         self._sync_cardiac_state(reseed_monitors=True)
+
+    def set_ecg_lead(self, lead: str) -> None:
+        """Select the displayed and recorded ECG lead ("II" or "V5")."""
+        self.ecg.lead = lead
 
     def set_cpr_quality(
         self,

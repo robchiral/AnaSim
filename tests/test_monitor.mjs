@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { AlarmLimits } from "../anasim/web_assets/limits.js";
 import { Monitor } from "../anasim/web_assets/monitor.js";
 import { NeuromuscularDisplay } from "../anasim/web_assets/neuromuscular.js";
 import { Trends } from "../anasim/web_assets/trends.js";
@@ -73,6 +74,17 @@ function makeSnapshot(vitals = {}) {
   };
 }
 
+// Alarm chips as displayed, for patient (physiologic) and technical messages.
+// Visible chip text; the screen-reader priority suffix is checked separately.
+const chipText = (chip) => `${chip.textContent}${chip.children.filter((child) => child.className !== "sr-only").map((child) => child.textContent).join("")}`;
+function bannerChips(elements) {
+  return {
+    physiologic: elements.get("alarm-banner-text").children.map(chipText),
+    technical: elements.get("alarm-banner-inop").children.map(chipText),
+  };
+}
+const allChips = (elements) => Object.values(bannerChips(elements)).flat().join(" · ");
+
 function restoreGlobals(t, overrides) {
   const saved = {};
   for (const [name, value] of Object.entries(overrides)) {
@@ -112,6 +124,7 @@ function setupPage(t) {
       getElementById: (id) => elements.get(id) ?? null,
       querySelector: (selector) => root.querySelector(selector),
       querySelectorAll: (selector) => root.querySelectorAll(selector),
+      createElement: (tag) => new MockElement(tag),
     },
     window: { devicePixelRatio: 1 },
     ResizeObserver: class {
@@ -232,46 +245,33 @@ test("monitor coalesces updates and redraws resized loops while paused without a
   assert.equal(frames.size, 0, "replaced sessions must cancel their pending redraw");
 });
 
-test("neuromuscular trends scroll retained readings, expire old results, and preserve mode and signal labels", (t) => {
+test("neuromuscular trends follow the stimulation mode, skip low-signal ratios, and chart the latest TOF", (t) => {
   const { elements } = setupPage(t);
-  const group = elements.get("nmb-trend-points");
-  let markup = "", replacements = 0;
-  Object.defineProperty(group, "innerHTML", {
-    get: () => markup,
-    set(value) { markup = value; replacements++; },
+  const dialog = elements.get("trends-dialog");
+  dialog.show = dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  const trends = new Trends({
+    ...BASE_INFO,
+    trends: [{ time: 0, hr: 70 }, { time: 60, hr: 70 }, { time: 120, hr: 70 }],
+    nmb_history: [[30, "tof", 50, false], [40, "single", 25, false], [100, "tof", 75, true]],
   });
-  const display = new NeuromuscularDisplay([
-    [100, "tof", 50, false], [200, "single", 25, false], [300, "tof", 75, true],
-  ]);
-  const nmb = {
-    mode: "tof", reading: null, measuring: false, next: null,
-    baseline: 1, repeat: 20, wait: 0,
-  };
-  const positions = () => {
-    const offset = Number(group.attributes.transform.match(/translate\(([^ ]+)/)[1]);
-    return [...markup.matchAll(/M([^ ]+) ([^h]+)h0/g)].map(([, x, y]) => [Number(x) + offset, Number(y)]);
-  };
-  display.update(nmb, [], 900, false);
-  assert.deepEqual(positions(), [[20, 20]], "low-signal ratios stay out of the recovery trend");
-  display.update(nmb, [], 910, false);
-  assert.deepEqual(positions(), [[18, 20]]);
-  display.update(nmb, [[300, "tof", 75, true]], 910, false);
-  assert.equal(replacements, 1, "clock updates and replayed readings must reuse the paths");
+  assert.deepEqual(trends.nmbPoints(), [{ time: 30, nmb: 50 }], "low-signal ratios stay out of the recovery trend");
+  trends.update({ time: 130, trends: [], nmb_trend: [[100, "tof", 75, true], [110, "tof", 92, false]], nmb: { mode: "tof" } });
+  assert.equal(trends.nmbRows.length, 4, "replayed readings are not added twice");
+  assert.deepEqual(trends.nmbPoints().map((point) => point.nmb), [50, 92]);
 
-  display.update(nmb, [[400, "tof", 90, false]], 920, false);
-  assert.equal(positions().length, 2);
-  display.update({ ...nmb, mode: "single" }, [], 920, false);
-  assert.deepEqual(positions(), [[36, 28.5]]);
-  assert.equal(elements.get("nmb-trend-label").textContent, "T1 history");
-  assert.equal(elements.get("nmb-history").dataset.mode, "single");
-  assert.equal(elements.get("nmb-trend").attributes["aria-label"], "T1 as a percentage of baseline over the past 15 minutes");
-  display.update({ ...nmb, mode: "single" }, [], 1100, false);
-  assert.deepEqual(positions(), [[0, 28.5]], "the left boundary remains inclusive");
-  display.update({ ...nmb, mode: "single" }, [], 1101, false);
-  assert.equal(markup, "", "results older than fifteen minutes must disappear");
-  assert.equal(elements.get("nmb-trend-body").hidden, true);
-  display.update(nmb, [], 1101, false);
-  assert.equal(positions().length, 1, "switching modes must retain the other mode's recent readings");
+  dialog.open = true;
+  trends.update({ time: 130, trends: [], nmb: { mode: "single" } });
+  assert.deepEqual(trends.nmbPoints(), [{ time: 40, nmb: 25 }]);
+  trends.draw();
+  assert.equal(elements.get("trend-nmb-label").textContent, "T1");
+  assert.equal(elements.get("trend-nmb-unit").textContent, "% baseline");
+
+  trends.setView("table");
+  trends.draw();
+  const tof = elements.get("trend-table").querySelector("tbody").children.map((row) => row.children.at(-1).textContent);
+  assert.deepEqual(tof, ["92%", "50%", "--"], "each row shows the TOF ratio taken within its interval");
+  trends.destroy();
 });
 
 test("monitor rounds integer numerics to nearest whole number", (t) => {
@@ -350,7 +350,6 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
   assert.equal(elements.get("lim-fio2").textContent, "≥25");
 
   const banner = elements.get("alarm-banner");
-  const bannerText = elements.get("alarm-banner-text");
 
   for (const [key, expected] of [
     ["Asystole", "ASYSTOLE"],
@@ -361,48 +360,169 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
     monitor.updateAlarms({ [key]: "high", HR: "low" });
     assert.equal(hrClasses.has("alarm-critical"), true);
     assert.equal(hrClasses.has("alarm-high"), true);
-    assert.equal(bannerText.textContent, expected);
+    assert.deepEqual(bannerChips(elements), { physiologic: [expected], technical: [] });
   }
 
   monitor.updateAlarms({}, { o2_connected: true }, false);
   assert.equal(hrClasses.has("alarm-critical"), false);
   assert.equal(hrClasses.has("alarm-high"), false);
   assert.equal(banner.dataset.severity, "normal");
-  assert.equal(bannerText.textContent, "");
+  assert.deepEqual(bannerChips(elements), { physiologic: [], technical: [] });
 
   monitor.updateAlarms({ MAP: "low", EtCO2: "high" }, { o2_connected: true }, false);
   assert.equal(banner.dataset.severity, "warning");
-  assert.equal(bannerText.textContent, "MAP LOW · EtCO₂ HIGH");
+  assert.deepEqual(bannerChips(elements).physiologic, ["MAP LOW", "EtCO₂ HIGH"]);
+  const mapChip = elements.get("alarm-banner-text").children[0];
+  assert.equal(mapChip.dataset.priority, "medium", "color and flash rate show priority");
+  assert.equal(mapChip.children[0].textContent, ", medium priority", "screen readers hear the priority");
 
+  // Equipment alarms are listed apart from patient alarms.
   monitor.updateAlarms({ MAP: "low" }, { o2_connected: false }, false);
   assert.equal(banner.dataset.severity, "critical");
-  assert.equal(bannerText.textContent, "O₂ SUPPLY DISCONNECTED · +1 alarm");
+  assert.deepEqual(bannerChips(elements), { physiologic: ["MAP LOW"], technical: ["O₂ SUPPLY DISCONNECTED"] });
 
   monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: null });
   assert.equal(banner.dataset.severity, "warning");
-  assert.equal(bannerText.textContent, "SpO₂ NO SIGNAL");
+  assert.deepEqual(bannerChips(elements), { physiologic: [], technical: ["SpO₂ NO SIGNAL"] });
 
   monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: 88 });
   assert.equal(banner.dataset.severity, "warning");
-  assert.equal(bannerText.textContent, "SpO₂ LOW");
+  assert.deepEqual(bannerChips(elements).physiologic, ["SpO₂ LOW"]);
 
   monitor.updateAlarms({ SpO2: "low", SpO2Desat: "low" }, { o2_connected: true }, false, { spo2: 82 });
   assert.equal(banner.dataset.severity, "critical");
-  assert.equal(bannerText.textContent, "SpO₂ DESAT");
+  assert.deepEqual(bannerChips(elements).physiologic, ["SpO₂ DESAT"]);
 
   monitor.updateAlarms(
-    { Asystole: "high", HR: "low", SpO2: "low", MAP: "low", EtCO2: "low" },
+    { Asystole: "high", HR: "low", SpO2: "low", MAP: "low", EtCO2: "low", Temp: "low", BIS: "high" },
     { o2_connected: true },
     false,
     { spo2: null },
   );
   assert.equal(banner.dataset.severity, "critical");
-  assert.equal(bannerText.textContent, "ASYSTOLE · +3 alarms");
-  assert.equal(banner.title, "ASYSTOLE · SpO₂ NO SIGNAL · MAP LOW · EtCO₂ LOW");
+  assert.deepEqual(bannerChips(elements), {
+    physiologic: ["ASYSTOLE", "MAP LOW", "EtCO₂ LOW", "+2"],
+    technical: ["SpO₂ NO SIGNAL"],
+  });
+  assert.equal(elements.get("alarm-banner-text").children.at(-1).title, "Temp LOW · BIS HIGH");
+  assert.equal(banner.title, "ASYSTOLE · SpO₂ NO SIGNAL · MAP LOW · EtCO₂ LOW · Temp LOW · BIS HIGH");
 
   monitor.updateAlarms({}, { o2_connected: true }, true);
   assert.equal(banner.dataset.severity, "ended");
-  assert.equal(bannerText.textContent, "Session ended");
+  assert.deepEqual(bannerChips(elements).physiologic, ["Session ended"]);
+  monitor.destroy();
+});
+
+test("apnea is a high-priority alarm with a timer that replaces the RR and EtCO2 alarms it causes", (t) => {
+  const { elements } = setupPage(t);
+  const rr = { dataset: { alarm: "RR" }, classes: new Set() };
+  rr.classList = { toggle(name, force) { force ? rr.classes.add(name) : rr.classes.delete(name); } };
+  globalThis.document.querySelectorAll = (selector) => {
+    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
+    if (selector === ".monitor [data-alarm]") return [rr];
+    return [];
+  };
+  const monitor = new Monitor(BASE_INFO);
+  monitor.updateAlarms({ RR: "low", EtCO2: "low" }, { o2_connected: true }, false, { spo2: 98, apnea_s: 14 });
+  assert.deepEqual(bannerChips(elements).physiologic, ["RR LOW", "EtCO₂ LOW"]);
+  monitor.updateAlarms({ RR: "low", EtCO2: "low", Apnea: "high" }, { o2_connected: true }, false, { spo2: 98, apnea_s: 25 });
+  assert.deepEqual(bannerChips(elements).physiologic, ["APNEA 0:25"]);
+  assert.equal(rr.classes.has("alarm-critical"), true);
+  const chip = elements.get("alarm-banner-text").children[0];
+  const timer = chip.children.find((child) => child.className === "alarm-timer");
+  assert.equal(timer.getAttribute("aria-hidden"), "true", "the timer is not announced every second");
+  monitor.updateAlarms({ RR: "low", EtCO2: "low", Apnea: "high" }, { o2_connected: true }, false, { spo2: 98, apnea_s: 26 });
+  assert.deepEqual(bannerChips(elements).physiologic, ["APNEA 0:26"]);
+  assert.equal(elements.get("alarm-banner-text").children[0], chip, "the chip updates in place, so it is not re-announced");
+  assert.equal(elements.get("alarm-banner").title, "APNEA 0:26");
+  monitor.destroy();
+});
+
+test("cuff failures show as advisories without an arterial line", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor({ ...BASE_INFO, arterial_line: false });
+  monitor.updateAlarms({ MAP: "low" }, { o2_connected: true }, false, { spo2: 98, nibp_failed: true });
+  assert.deepEqual(bannerChips(elements), { physiologic: ["MAP LOW"], technical: ["NIBP FAILED"] });
+  monitor.updateAlarms({}, { o2_connected: true }, false, { spo2: 98, nibp_failed: true });
+  assert.equal(elements.get("alarm-banner").dataset.severity, "advisory");
+  monitor.destroy();
+});
+
+test("monitor shows pulse rate, perfusion index, inspired CO2, CVP, BIS suppression, and NIBP timing", (t) => {
+  const { elements } = setupPage(t);
+  const start = new Date(2026, 11, 13, 7, 30, 0).getTime() / 1000;
+  const monitor = new Monitor({ ...BASE_INFO, central_line: true, clock_start: start });
+  assert.equal(elements.get("cvp-lane").hidden, false);
+  monitor.update({
+    ...makeSnapshot({
+      pr: 64.4, pi: 1.36, fi_co2: 0, cvp: 7.6, bis_sr: 12, bis_sqi: 100, bis_emg: 42,
+      nibp_age: 90, nibp_next: 210,
+    }),
+    time: 600,
+  });
+  assert.equal(elements.get("v-pr").textContent, "64");
+  assert.equal(elements.get("v-pi").textContent, "1.4");
+  assert.equal(elements.get("v-fico2").textContent, "0");
+  assert.equal(elements.get("v-cvp").textContent, "8");
+  assert.equal(elements.get("v-bis-sr").textContent, "12");
+  assert.equal(elements.get("v-bis-sqi").style.getPropertyValue("--fill"), "100%");
+  assert.equal(elements.get("v-bis-emg").style.getPropertyValue("--fill"), "48%");
+  assert.equal(elements.get("v-nibp-status").textContent, "07:38\nnext 3:30", "reading time over countdown");
+  monitor.updateNumerics(makeSnapshot({ pr: null, pi: null, nibp_cuff: 140 }).vitals);
+  assert.equal(elements.get("v-pr").textContent, "--");
+  assert.equal(elements.get("v-nibp-status").textContent, "Cuff 140");
+  monitor.destroy();
+
+  setupPage(t);
+  const plain = new Monitor(BASE_INFO);
+  assert.equal(globalThis.document.getElementById("cvp-lane").hidden, true, "CVP needs a central line");
+  plain.destroy();
+});
+
+test("ECG lead selection relabels the trace and ST, and the scale label tracks gain", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor({ ...BASE_INFO, ecg_lead: "II" });
+  assert.equal(elements.get("ecg-lead").textContent, "ECG II");
+  assert.equal(elements.get("v-st-title").textContent, "ST-II");
+  assert.equal(elements.get("ecg-scale").textContent, "25 mm/s", "standard gain needs no label");
+  monitor.setLead("V5");
+  assert.equal(elements.get("ecg-lead").textContent, "ECG V5");
+  assert.equal(elements.get("v-st-title").textContent, "ST-V5");
+  monitor.sweeps.ecg.write([-1.4, 2.4]);
+  assert.equal(elements.get("ecg-scale").textContent, "25 mm/s · ×0.5");
+  monitor.destroy();
+});
+
+test("pacer spikes are marked only while pacing is on", (t) => {
+  setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  const ecg = monitor.sweeps.ecg;
+  const beat = [0, 0, 1.45, 0.02, 0.1, 0.4, 1.0, 0.4, 0.1, 0];
+  ecg.write(beat);
+  assert.equal(ecg.markers.reduce((sum, value) => sum + value, 0), 0);
+  ecg.pacerDetect = true;
+  ecg.write(beat);
+  const marked = [...ecg.markers.keys()].filter((index) => ecg.markers[index]);
+  assert.deepEqual(marked, [beat.length + 2], "the 1.45 mV impulse is marked, the QRS is not");
+  monitor.destroy();
+});
+
+test("spirometry loops stop tracing an apneic open breath so volume drift cannot stretch the axes", (t) => {
+  setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  const loops = monitor.loops;
+  const breath = (n, scale = 1) => ({
+    paw: Array.from({ length: n }, (_, i) => 5 + 10 * Math.sin(Math.PI * i / n)),
+    flow: Array.from({ length: n }, (_, i) => 30 * Math.cos(2 * Math.PI * i / n)),
+    volume: Array.from({ length: n }, (_, i) => scale * 500 * Math.sin(Math.PI * i / n)),
+  });
+  loops.update([{ breath: 1, ...breath(160) }, { breath: 2, ...breath(160) }]);
+  loops.draw();
+  assert.deepEqual(loops.ranges.volume, [0, 500]);
+  const drift = { breath: 3, paw: Array(600).fill(0), flow: Array(600).fill(0), volume: Array.from({ length: 600 }, (_, i) => -2 * i) };
+  loops.update([drift]);
+  loops.draw();
+  assert.deepEqual(loops.ranges.volume, [0, 500], "the drifting open breath is not drawn");
   monitor.destroy();
 });
 
@@ -413,31 +533,26 @@ test("trends render negative pre-case history at session start", (t) => {
     stroke() {}, arc() {}, fill() {}, save() {}, restore() {}, setLineDash() {},
     fillText(text) { labels.push(text); },
   };
-  const canvas = {
+  // Minimal stand-ins for the trends panel elements, with one canvas.
+  const stub = (props = {}) => Object.assign(new EventTarget(), {
+    textContent: "", hidden: false, setAttribute() {}, focus() {}, querySelector: () => null, ...props,
+  });
+  const canvas = stub({
     dataset: { trend: "etco2" }, clientWidth: 240, clientHeight: 100, width: 240, height: 100,
     getContext: () => ctx,
-  };
-  const dialog = {
+  });
+  const dialog = stub({
     open: true,
     close() { this.open = false; },
-    showModal() { this.open = true; },
-    querySelectorAll: () => [canvas],
-  };
-  const windowSelect = new EventTarget();
-  windowSelect.value = "900";
-  const trigger = new EventTarget();
-  trigger.focus = () => {};
-  const mapLabel = { textContent: "" };
+    show() { this.open = true; },
+    querySelectorAll: (selector) => (selector === "canvas" ? [canvas] : []),
+  });
+  const elements = { "trends-dialog": dialog, "trend-window": stub({ value: "900" }) };
   restoreGlobals(t, {
     document: {
       documentElement: {},
       body: {},
-      getElementById: (id) => ({
-        "trends-dialog": dialog,
-        "trend-window": windowSelect,
-        "trend-map-label": mapLabel,
-        "show-trends": trigger,
-      }[id] ?? null),
+      getElementById: (id) => (elements[id] ??= stub()),
     },
     getComputedStyle: () => ({ fontFamily: "sans-serif", getPropertyValue: () => "#0f0" }),
     window: { devicePixelRatio: 1 },
@@ -462,6 +577,102 @@ test("trends render negative pre-case history at session start", (t) => {
   trends.update({ time: 1, trends: [{ time: 1, hr: 72, etco2: 38, bis: 50, map: 82, map_time: 1 }] });
   assert.equal(trends.samples.length, 1);
   trends.destroy();
+});
+
+function dialogMethods(dialog) {
+  dialog.show = dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+}
+
+test("trends open beside the monitor, mark logged actions, and tabulate readings like an anesthesia record", (t) => {
+  const { elements } = setupPage(t);
+  const dialog = elements.get("trends-dialog");
+  dialogMethods(dialog);
+  const start = new Date(2026, 11, 13, 7, 30, 0).getTime() / 1000;
+  const samples = Array.from({ length: 11 }, (_, i) => ({
+    time: i * 30, hr: 70 + i, etco2: 38, bis: 45, map: 80, map_time: i * 30, spo2: 99, temp: 36.6, mac: 0.9, net: i * 10 - 30,
+  }));
+  const trends = new Trends({
+    ...BASE_INFO, clock_start: start, trends: samples, timeline: [{ time: 120, text: "Propofol 50 mg given" }],
+  });
+  const trigger = elements.get("show-trends");
+  trigger.dispatchEvent(new Event("click"));
+  assert.equal(dialog.open, true);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+
+  trends.draw();
+  const hr = trends.canvases.find((canvas) => canvas.dataset.trend === "hr");
+  const markers = trends.markers.get(hr);
+  assert.equal(markers.length, 1);
+  hr.getBoundingClientRect = () => ({ left: 0 });
+  trends.showMarker(hr, { clientX: markers[0][0] + 2 });
+  assert.equal(hr.title, "07:32 Propofol 50 mg given");
+  trends.showMarker(hr, { clientX: markers[0][0] + 40 });
+  assert.equal(hr.title, "");
+
+  trends.update({ time: 300, trends: [], timeline: [{ time: 250, text: "Ventilator off" }] });
+  dialog.querySelector('[data-view="table"]').dispatchEvent(new Event("click"));
+  assert.equal(elements.get("trend-table").hidden, false);
+  assert.equal(elements.get("trend-graphs").hidden, true);
+  trends.draw();
+  const rows = elements.get("trend-table").querySelector("tbody").children;
+  const text = rows.map((row) => row.children.map((cell) => cell.textContent).join(" "));
+  assert.deepEqual(text.slice(0, 3), [
+    "07:35 80 80 99 38 45 36.6 0.9 +70 --",
+    "07:34 Ventilator off",
+    "07:34 78 80 99 38 45 36.6 0.9 +50 --",
+  ]);
+  assert.ok(text.includes("07:32 Propofol 50 mg given"));
+  assert.equal(text.at(-1), "07:30 70 80 99 38 45 36.6 0.9 -30 --", "a negative balance keeps its sign");
+
+  const escape = Object.assign(new Event("keydown"), { key: "Escape" });
+  dialog.dispatchEvent(escape);
+  assert.equal(dialog.open, false);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  trends.destroy();
+});
+
+test("alarm limits open from monitor values, convert display units, and apply through the session", async (t) => {
+  const { elements } = setupPage(t);
+  dialogMethods(elements.get("limits-dialog"));
+  const monitor = new Monitor(BASE_INFO);
+  const sent = [];
+  let changed = null;
+  let reject = false;
+  const limits = new AlarmLimits(BASE_INFO, async (name, args) => {
+    sent.push([name, args]);
+    if (reject) throw "The HR low limit must be below the high limit";
+    return { alarm_thresholds: { ...BASE_INFO.alarm_thresholds, ...args.limits } };
+  }, (thresholds) => { changed = thresholds; });
+  const hrTile = globalThis.document.querySelector('[data-alarm="HR"]');
+  assert.equal(hrTile.getAttribute("role"), "button");
+  assert.equal(hrTile.getAttribute("aria-label"), "HR alarm limits");
+  assert.equal(globalThis.document.querySelector("#n-nibp").getAttribute("role"), null, "the cuff is not the MAP source");
+
+  limits.open("ST");
+  let inputs = elements.get("limits-fields").querySelectorAll("input");
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].value, (BASE_INFO.alarm_thresholds.ST_max * 10).toFixed(1));
+  inputs[0].value = "1.5";
+  await limits.apply();
+  assert.deepEqual(sent.at(-1), ["alarm_limits", { limits: { ST_max: 0.15 } }]);
+  assert.equal(changed.ST_max, 0.15);
+  assert.equal(elements.get("limits-dialog").open, false);
+
+  limits.open("RR");
+  inputs = elements.get("limits-fields").querySelectorAll("input");
+  assert.deepEqual(inputs.map((input) => input.dataset.key), ["RR_min", "Apnea_max"]);
+
+  limits.open("HR");
+  inputs = elements.get("limits-fields").querySelectorAll("input");
+  inputs[1].value = "130";
+  reject = true;
+  await limits.apply();
+  assert.equal(elements.get("limits-error").hidden, false);
+  assert.match(elements.get("limits-error").textContent, /below the high limit/);
+  assert.equal(elements.get("limits-dialog").open, true);
+  limits.destroy();
+  monitor.destroy();
 });
 
 test("monitor styles SpO2Desat and low FiO2 tiles as critical", (t) => {
@@ -497,15 +708,15 @@ test("monitor O2Supply banner distinguishes flowing low pressure from zero-flow 
   const { elements } = setupPage(t);
   const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ O2Supply: "low" }, null, false, { spo2: 98 });
-  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
+  assert.match(allChips(elements), /O₂ SUPPLY LOW/);
   monitor.updateAlarms(
     { O2Supply: "low", O2Pipeline: "low" },
     { o2_connected: false, gas_supply: { o2_pipeline: true } },
     false,
     { spo2: 98 },
   );
-  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
-  assert.match(elements.get("alarm-banner-text").textContent, /O₂ pipeline LOW/);
+  assert.match(allChips(elements), /O₂ SUPPLY LOW/);
+  assert.match(allChips(elements), /O₂ pipeline LOW/);
   monitor.updateAlarms(
     { O2Supply: "low" },
     {
@@ -518,7 +729,7 @@ test("monitor O2Supply banner distinguishes flowing low pressure from zero-flow 
     false,
     { spo2: 98 },
   );
-  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY LOW/);
+  assert.match(allChips(elements), /O₂ SUPPLY LOW/);
   monitor.updateAlarms(
     { O2Supply: "low" },
     {
@@ -531,17 +742,17 @@ test("monitor O2Supply banner distinguishes flowing low pressure from zero-flow 
     false,
     { spo2: 98 },
   );
-  assert.match(elements.get("alarm-banner-text").textContent, /O₂ SUPPLY DISCONNECTED/);
+  assert.match(allChips(elements), /O₂ SUPPLY DISCONNECTED/);
   monitor.destroy();
 });
 
 test("neuromuscular display floors T1 percentage to match readiness gate", (t) => {
   const { elements } = setupPage(t);
-  const nmb = new NeuromuscularDisplay([]);
+  const nmb = new NeuromuscularDisplay();
   nmb.update({
     mode: "tof", repeat: 0, measuring: false, pulses: 0, next: null, wait: 0, baseline: 1.0,
     reading: { time: 5, mode: "tof", count: 4, ratio: 95.0, t1: 89.6, low_signal: false, responses: [0.896, 0.89, 0.87, 0.85] },
-  }, [], 6, false);
+  }, 6, false);
   assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
 });
 
@@ -568,6 +779,6 @@ test("monitor formats rhythm badge, ST limits, ST numerics, and ST alarm banner"
   monitor.updateNumerics(makeSnapshot({ st_depression_mv: null }).vitals);
   assert.equal(elements.get("v-st").textContent, "--");
   monitor.updateAlarms({ ST: "high" }, { o2_connected: true }, false, { spo2: 98 });
-  assert.match(elements.get("alarm-banner-text").textContent, /ST DEPRESSION/);
+  assert.match(allChips(elements), /ST DEPRESSION/);
   monitor.destroy();
 });

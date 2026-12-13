@@ -43,8 +43,9 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   backup E-cylinders, fresh gas flow, vaporizer, APL valve, facemask, SGA, ETT,
   difficult-airway escalation, emergency front-of-neck access, and six
   ventilator modes (`VCV`, `PCV`, `PCV-VG`, `SIMV`, `PSV`, and `CPAP`).
-- **Monitoring and diagnostics:** Real-time ECG, pulse oximetry, invasive and
-  noninvasive blood pressure, capnography, ventilation waveforms and loops, gas
+- **Monitoring and diagnostics:** Real-time ECG (leads II and V5), pulse
+  oximetry with pulse rate, invasive and noninvasive blood pressure, central
+  venous pressure, capnography, ventilation waveforms and loops, gas
   concentrations, BIS, neuromuscular monitoring (`TOF`, `PTC`, single twitch),
   temperature, blood gases, ACT, coagulation panels, live ROTEM, blood glucose,
   fluid balance, trends, and alarms.

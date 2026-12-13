@@ -68,6 +68,13 @@ class ActionLog:
     def records(self) -> tuple[ActionRecord, ...]:
         return tuple(self._records)
 
+    def __len__(self) -> int:
+        return len(self._records)
+
+    def records_from(self, index: int) -> list[ActionRecord]:
+        """Return the records logged after the first index records."""
+        return self._records[index:]
+
     def record(
         self,
         time: float,

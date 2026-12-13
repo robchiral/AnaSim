@@ -1575,3 +1575,66 @@ def test_nibp_interval_controls_auto_cycling_and_manual_mode():
     run_seconds(nibp_sess, 45, tick_s=5.0)
     ts_after_auto = nibp_sess.engine.state.nibp_timestamp
     assert ts_after_auto is not None and ts_after_auto > ts_after_initial
+
+
+# --- Bedside Monitor Readouts, Alarm Limits, ECG Leads, and Timeline -------------
+
+
+def test_snapshot_carries_bedside_readouts_and_central_venous_waveform():
+    session = WebSession({**PATIENT, "mode": "steady_state", "central_line_enabled": True})
+    info = parse(session.info())
+    assert info["central_line"] is True and info["ecg_lead"] == "II"
+    assert info["clock_start"] > 1.6e9 and info["alarm_thresholds"]["Apnea_max"] == 20
+    cmd(session, "run", running=True)
+    snaps = run_seconds(session, 12)
+    vitals = snaps[-1]["vitals"]
+    assert vitals["pr"] == pytest.approx(vitals["hr"], abs=3)
+    assert 0 < vitals["pi"] < 5 and vitals["fi_co2"] == 0
+    assert 0 < vitals["cvp"] < 20 and vitals["apnea_s"] < 8
+    assert vitals["nibp_next"] is not None and 0 <= vitals["nibp_next"] <= 300
+    assert vitals["bis_sr"] == 0 and vitals["bis_sqi"] == 100 and 25 <= vitals["bis_emg"] <= 50
+    cvp = snaps[-1]["waves"]["cvp"]
+    assert len(cvp) == len(snaps[-1]["waves"]["ecg"]) and max(cvp) - min(cvp) > 1
+    trend = snaps[-1]["trends"][-1]
+    assert {"spo2", "temp", "mac"} <= trend.keys()
+
+    session.engine.set_rhythm("Asystole")
+    vitals = run_seconds(session, 10)[-1]["vitals"]
+    assert vitals["pr"] is None and vitals["pi"] is None
+
+
+def test_binary_waves_include_the_cvp_channel():
+    session = WebSession({**PATIENT, "mode": "awake", "central_line_enabled": True})
+    cmd(session, "run", running=True)
+    session.advance_packed(0.2)
+    buffer = session.take_wave_buffer()
+    assert buffer is not None and buffer.shape[0] == 7
+
+
+def test_alarm_limit_and_ecg_lead_commands():
+    session = WebSession({**PATIENT, "mode": "steady_state"})
+    result = cmd(session, "alarm_limits", limits={"HR_min": 50, "Apnea_max": 30})
+    assert result["alarm_thresholds"]["HR_min"] == 50 and result["alarm_thresholds"]["Apnea_max"] == 30
+    assert parse(session.info())["alarm_thresholds"]["HR_min"] == 50
+    with pytest.raises(ValueError, match="below the high limit"):
+        cmd(session, "alarm_limits", limits={"MAP_min": 150})
+    assert session.engine.alarms.thresholds["MAP_min"] == 60
+
+    assert cmd(session, "ecg_lead", lead="V5") == {"ecg_lead": "V5"}
+    assert session.engine.ecg.lead == "V5" and parse(session.info())["ecg_lead"] == "V5"
+    with pytest.raises(ValueError, match="ECG lead"):
+        cmd(session, "ecg_lead", lead="aVR")
+
+
+def test_timeline_records_learner_actions_for_trends_without_revealing_case_events():
+    session = WebSession({**PATIENT, "mode": "steady_state"})
+    cmd(session, "run", running=True)
+    cmd(session, "drug_bolus", key="phenyl", amount=100)
+    cmd(session, "fluid", kind="crystalloid", volume_ml=250)
+    cmd(session, "vent_power", on=False)
+    cmd(session, "anaphylaxis", active=True)
+    texts = [entry["text"] for entry in session.snapshot()["timeline"]]
+    assert texts[0].startswith("Phenylephrine 100")
+    assert texts[1:] == ["250 mL lactated Ringer's started", "Ventilator off"]
+    assert session.snapshot()["timeline"] == []
+    assert [entry["text"] for entry in parse(session.info())["timeline"]] == texts

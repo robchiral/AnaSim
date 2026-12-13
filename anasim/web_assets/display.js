@@ -16,6 +16,13 @@ export function minutesSeconds(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+// Simulated time of day (HH:MM): the session's wall-clock start plus elapsed simulation time.
+export function clockTime(startEpochS, simSeconds) {
+  if (!Number.isFinite(startEpochS) || !Number.isFinite(simSeconds)) return "--:--";
+  const date = new Date((startEpochS + simSeconds) * 1000);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
 export function formatPatientConditions(p, { compact = false } = {}) {
   const parts = [];
   if (p.renal_status !== "Normal") {

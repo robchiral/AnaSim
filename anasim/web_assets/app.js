@@ -1,14 +1,17 @@
 // Page controller: loading, setup, and the running session.
-import { $, setHidden, setText } from "./display.js";
+import { $, clockTime, setHidden, setText } from "./display.js";
 import { Controls } from "./controls.js";
 import { Monitor } from "./monitor.js";
 import { MonitorAudio } from "./audio.js";
 import { Trends } from "./trends.js";
+import { AlarmLimits } from "./limits.js";
+import { enableNumberStepping } from "./stepping.js";
 import { connect } from "./transport.js";
 import { CasePanel } from "./case.js";
 
 let transport;
 const audio = new MonitorAudio();
+enableNumberStepping(document);
 const narrowWorkspace = window.matchMedia("(max-width: 900px)");
 const workspace = $("workspace");
 const toolsToggle = $("session-tools-toggle");
@@ -18,7 +21,7 @@ const speedPresets = [...document.querySelectorAll(".speed-preset")];
 const audioOptions = $("session-options");
 const compactMonitor = window.matchMedia("(max-width: 720px)");
 function syncMonitorDetails() {
-  for (const id of ["respiratory-loops", "nmb-history"]) $(id).open = !compactMonitor.matches;
+  $("respiratory-loops").open = !compactMonitor.matches;
 }
 compactMonitor.addEventListener("change", syncMonitorDetails);
 syncMonitorDetails();
@@ -29,6 +32,7 @@ let monitor = null;
 let controls = null;
 let casePanel = null;
 let trends = null;
+let limits = null;
 let last = null;
 let arrestShown = false;
 let lastStepStatusKey = null;
@@ -42,7 +46,8 @@ function show(screen) {
   if ($("equipment-menu")) $("equipment-menu").open = false;
   setToolsOpen(false);
   if (screen !== "app") {
-    $("trends-dialog").close();
+    if (trends) trends.close();
+    else $("trends-dialog").close();
     audio.stopPlayback();
   }
   for (const id of ["loading", "setup", "app"]) $(id).hidden = id !== screen;
@@ -426,6 +431,7 @@ function readSetup(form) {
   params.surgical_site = f.surgical_site.value;
   if (f.pregnant.checked) params.position = f.position.value;
   params.arterial_line_enabled = f.arterial_line_enabled.checked;
+  params.central_line_enabled = f.central_line_enabled.checked;
   params.tci_enabled = f.tci_enabled.checked;
   params.patient_variability = f.patient_variability.checked;
   if (f.extracorporeal_enabled) params.extracorporeal_enabled = f.extracorporeal_enabled.checked;
@@ -458,6 +464,7 @@ function startSession(sessionInfo) {
   controls?.destroy();
   casePanel?.destroy();
   trends?.destroy();
+  limits?.destroy();
   last = null;
   arrestShown = false;
   lastStepStatusKey = null;
@@ -472,6 +479,10 @@ function startSession(sessionInfo) {
   controls = new Controls(info, command);
   casePanel = new CasePanel(command, newSession, info);
   trends = new Trends(info);
+  limits = new AlarmLimits(info, send, (thresholds) => {
+    monitor.populateLimits(thresholds);
+    trends.setThresholds(thresholds);
+  });
   controls.onViewChanged = (tabChanged) => {
     if (last?.scenario) updateScenario(last.scenario);
     if (tabChanged && narrowWorkspace.matches) {
@@ -562,6 +573,7 @@ function updateBar(snap) {
   const total = Math.floor(snap.time);
   const pad = (n) => String(n).padStart(2, "0");
   setText($("clock"), `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`);
+  setText($("clock-time"), clockTime(info?.clock_start, snap.time));
 }
 
 function normalizeStepText(text) {
@@ -612,6 +624,12 @@ $("step-target").onclick = () => {
 
 $("run").onclick = () => last && command("run", { running: !last.running });
 $("measure-nibp").onclick = () => command("nibp");
+function switchEcgLead() {
+  if (!monitor || last?.ended) return;
+  const lead = monitor.lead === "II" ? "V5" : "II";
+  command("ecg_lead", { lead }).then((result) => result && monitor?.setLead(result.ecg_lead));
+}
+$("ecg-lead").onclick = switchEcgLead;
 if ($("c-nibp-interval")) {
   $("c-nibp-interval").onchange = () => command("nibp_interval", { seconds: Number($("c-nibp-interval").value) });
 }
@@ -687,6 +705,73 @@ if (equipmentMenu) {
     equipmentMenu.querySelector("summary").focus();
   });
 }
+
+// --- Keyboard shortcuts -----------------------------------------------
+
+const SHORTCUTS = [
+  [["Space"], "Start or pause"],
+  [["1", "2", "5", "0"], "Speed 1×, 2×, 5×, or 10×"],
+  [["N"], "Measure NIBP"],
+  [["S"], "Silence alarms for 2 minutes"],
+  [["M"], "Sound on or off"],
+  [["T"], "Show or hide trends"],
+  [["L"], "Switch ECG lead (II or V5)"],
+  [["B"], "Give one bag breath"],
+  [["↑", "↓"], "Step a focused number (Shift: 10 steps)"],
+  [["?"], "This list"],
+];
+const SPEED_KEYS = { 1: "1", 2: "2", 5: "5", 0: "10" };
+const MODAL_DIALOGS = ["dialog", "limits-dialog", "shortcuts-dialog", "case-review-dialog"];
+
+function buildShortcutList() {
+  const list = $("shortcut-list");
+  if (!list) return;
+  list.replaceChildren(...SHORTCUTS.flatMap(([keys, text]) => {
+    const dt = document.createElement("dt");
+    dt.append(...keys.map((key) => Object.assign(document.createElement("kbd"), { textContent: key })));
+    return [dt, Object.assign(document.createElement("dd"), { textContent: text })];
+  }));
+}
+buildShortcutList();
+
+function showShortcuts() {
+  if (equipmentMenu) equipmentMenu.open = false;
+  setToolsOpen(false);
+  if (!$("shortcuts-dialog").open) $("shortcuts-dialog").showModal();
+}
+$("show-shortcuts").onclick = showShortcuts;
+
+document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+  if ($("app").hidden || !last) return;
+  const target = event.target;
+  if (target?.closest?.("input, select, textarea, [contenteditable='true']")) return;
+  if (MODAL_DIALOGS.some((id) => $(id)?.open)) return;
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const click = (id) => {
+    const button = $(id);
+    if (button && !button.disabled && !button.hidden) button.click();
+  };
+  switch (key) {
+    case " ":
+      // Buttons and links keep their own Space behavior.
+      if (target?.closest?.("button, summary, a, [role='button']")) return;
+      click("run");
+      break;
+    case "1": case "2": case "5": case "0":
+      speedPresets.find((preset) => preset.dataset.speed === SPEED_KEYS[key])?.click();
+      break;
+    case "n": click("measure-nibp"); break;
+    case "s": audio.toggleSilence(); break;
+    case "m": if (!$("sound-toggle").disabled) audio.setEnabled(!audio.enabled); break;
+    case "t": trends?.toggle(); break;
+    case "l": switchEcgLead(); break;
+    case "b": click("c-bag-breath"); break;
+    case "?": showShortcuts(); break;
+    default: return;
+  }
+  event.preventDefault();
+});
 
 async function newSession() {
   if (last?.recording) {

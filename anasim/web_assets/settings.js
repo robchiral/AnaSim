@@ -22,6 +22,8 @@ export class SettingsEditor {
     for (const field of fields) {
       if (field.type === "number") {
         field.required = true;
+        // Arrow-key and wheel steps keep the original increment.
+        if (field.dataset && field.dataset.step === undefined && field.step && field.step !== "any") field.dataset.step = field.step;
         // Model-derived settings need not lie on the spinner's original step grid,
         // unless the field explicitly enforces integer steps.
         field.step = field.dataset?.integerStep === "true" ? "1" : "any";
