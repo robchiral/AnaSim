@@ -86,6 +86,8 @@ def test_ketamine_nitrous_maintenance_settles_to_baseline(engine_factory, advanc
     engine = _awake(engine_factory, advance_time, age=67, weight=66)
     base_map, base_hr, base_co = engine.state.map, engine.state.hr, engine.state.co
     engine.give_drug_bolus("ketamine", 2.0 * engine.patient.weight)
+    engine.give_drug_bolus("roc", 0.6 * engine.patient.weight)
+    engine.set_drug_rate("roc", 10.0)
     engine.set_airway_mode("ETT")
     engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     engine.set_vent_power(True)
@@ -98,7 +100,12 @@ def test_ketamine_nitrous_maintenance_settles_to_baseline(engine_factory, advanc
     assert peak_map > 1.12 * base_map
 
     engine.set_drug_rate("ketamine", 0.030 * 60.0)
-    advance_time(engine, 50 * 60, dt=5.0, monitors=False)
+    # Advance the steady maintenance PK directly for 45 min, then settle the full engine for 5 min.
+    ket_pk = engine.pk["ketamine"]
+    ket_rate = engine.infusion_rates["ketamine"]
+    for _ in range(45 * 6):
+        ket_pk.step(10.0, ket_rate)
+    advance_time(engine, 5 * 60.0, dt=5.0, monitors=False)
     assert abs(engine.state.map / base_map - 1.0) < 0.10
     assert abs(engine.state.hr / base_hr - 1.0) < 0.10
     assert engine.state.co < 1.03 * base_co

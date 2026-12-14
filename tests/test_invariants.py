@@ -434,18 +434,21 @@ def test_pairwise_condition_crisis_clinical_invariants(
     elif crisis == "anaphylaxis":
         eng.start_anaphylaxis()
         advance_time(eng, 90.0, dt=1.0, monitors=False)
+        untreated = copy.deepcopy(eng)
         eng.set_drug_rate("epi", 0.12 * eng.patient.weight)
         eng.give_fluid(1000.0)
         advance_time(eng, 120.0, dt=1.0, monitors=False)
+        advance_time(untreated, 120.0, dt=1.0, monitors=False)
         _assert_finite_state(eng)
         assert eng.state.hr <= 170.0
+        assert eng.state.map > untreated.state.map + 5.0
     elif crisis == "mh":
         eng.start_malignant_hyperthermia()
-        advance_time(eng, 180.0, dt=1.0, monitors=False)
+        advance_time(eng, 180.0, dt=2.0, monitors=False)
         eng.set_vaporizer(0.0)
         eng.set_fgf(10.0, 0.0)
         eng.give_drug_bolus("dantrolene", 2.5 * eng.patient.weight)
-        advance_time(eng, 600.0, dt=1.0, monitors=False)
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
         _assert_finite_state(eng)
         assert eng.malignant_hyperthermia.severity < 0.15
     elif crisis == "massive_prbc":
@@ -517,6 +520,7 @@ def test_blood_gas_warming_monotonicity_methb_bound_and_37c_continuity(engine_fa
     va.trigger_methemoglobinemia("benzocaine", severity=0.8)
     va.give_blood(1000.0, storage_days=35.0)
     advance_time(va, 90.0, dt=1.0, monitors=False)
+    assert va.state.methb_pct > 5.0
     assert va.state.sao2 + va.state.methb_pct <= 100.1
     for site in ("arterial", "right_radial", "femoral", "pre_oxy", "post_oxy"):
         bg = va.draw_blood_gas(site)
@@ -552,13 +556,12 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
     initial_temp = engine.state.temp_c
 
     samples: dict[str, list[float]] = {name: [] for name in _FOUR_HOUR_MONITORED}
-    for step in range(2 * 3600):
-        advance_time(engine, 2.0, dt=2.0, monitors=False)
-        if step % 30 == 0:
-            for name in _FOUR_HOUR_MONITORED:
-                value = getattr(engine.state, name)
-                assert np.isfinite(value), f"{name} is not finite at {step * 2} s"
-                samples[name].append(value)
+    for minute in range(240):
+        advance_time(engine, 60.0, dt=10.0, monitors=False)
+        for name in _FOUR_HOUR_MONITORED:
+            value = getattr(engine.state, name)
+            assert np.isfinite(value), f"{name} is not finite at {(minute + 1) * 60} s"
+            samples[name].append(value)
 
     assert all(30 <= hr <= 180 for hr in samples["hr"])
     assert all(20 <= map_ <= 200 for map_ in samples["map"])
@@ -571,12 +574,17 @@ def test_four_hour_case_stays_stable(engine_factory, advance_time):
     assert all(co > 0.5 for co in samples["co"])
     assert abs(samples["map"][-1] - np.median(samples["map"])) < 20
 
-    # Exercise full monitor stepping through 12 minutes covering all routine perturbations.
+    # Exercise all routine perturbations over 12 minutes, then run a 20 s full-monitor sweep.
     for step in range(360):
         event = _FOUR_HOUR_PERTURBATIONS.get(step * 2)
         if event:
             event(engine)
-        engine.step(2.0)
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
+    engine.output_buffer.clear()
+    for _ in range(40):
+        engine.step(0.5)
+    assert len(engine.output_buffer) > 0
+    assert all(math.isfinite(s.ecg_voltage) and math.isfinite(s.art_pressure) for s in engine.output_buffer)
 
     for name in _FOUR_HOUR_MONITORED:
         assert np.isfinite(getattr(engine.state, name)), f"{name} is not finite after perturbations"
@@ -677,6 +685,10 @@ def test_light_monitor_parity_across_critical_states(engine_factory, advance_tim
         assert full.state.et_mac == 0.0 and light.state.et_mac == 0.0
     elif case == "esophageal":
         assert full.state.display_etco2 == 0.0 and light.state.display_etco2 == 0.0
+        advance_time(light, 42.0, dt=1.0, monitors=False)
+        assert light.state.apnea_s >= 25.0
+        assert light.state.alarms["Apnea"]["high"] is True
+        assert light.state.art_pressure == pytest.approx(light.state.map, abs=1.0)
     elif case == "slow_rr":
         assert not full.state.etco2_signal_valid and not light.state.etco2_signal_valid
 
@@ -743,7 +755,7 @@ def test_nonfinite_dt_guards_across_models_and_monitors():
         assert all(math.isfinite(v) for v in aw.step(bad_dt, 5.0, 0.0, 0.0))
         v_delta, _, _ = cryst.step(bad_dt, 80.0, 40.0, 1.0, 500.0)
         assert math.isfinite(v_delta)
-        assert math.isfinite(bis.step(bad_dt, 3.0, 0.0, 0.0, 0.0))
+        assert math.isfinite(bis.step(bad_dt, 3.0, 0.0, cortical_function=1.0))
         assert math.isfinite(hep.step(bad_dt, 0.0).ce)
         assert math.isfinite(lac.step(bad_dt, 0.0, 1.0))
         cer.step(bad_dt, 80.0, 14.0, 98.0, 40.0, 7.4)
@@ -787,7 +799,7 @@ def test_nonfinite_dt_guards_across_models_and_monitors():
     assert math.isfinite(rm.pressure_segment((5.0, 0.0), (0.0, 0.0), 10.0).volume(0.1))
     assert math.isfinite(RespiratoryModel(pt).exchange_va(float("nan"), 0.5))
 
-    # 8.6 & 8.8: CircuitSequestration ignores non-finite c1; standalone physiology constructors reject NaN/inf.
+    # CircuitSequestration ignores non-finite c1; standalone physiology constructors reject NaN/inf.
     from types import SimpleNamespace
 
     from anasim.physiology.fluid_balance import FluidBalance
@@ -825,7 +837,6 @@ def test_spontaneous_arrest_syncs_all_subsystem_circulation_trackers(engine_fact
     assert sp.pk["propofol"].circulation == 0.0
 
 
-@pytest.mark.invariant
 def test_zero_flow_action_hooks_and_empty_cpb_reservoir_isolation(engine_factory, advance_time):
     """Zero-flow arrest blocks uncirculated succinylcholine MH unlocking, preserves pending LAST,
     defers VAE bolus until pulmonary flow returns, and stops arterial Mg2+ leaks on dry CPB."""
@@ -862,3 +873,102 @@ def test_zero_flow_action_hooks_and_empty_cpb_reservoir_isolation(engine_factory
     mg_before = dry.state.magnesium
     dry.step(1.0)
     assert dry.state.magnesium == pytest.approx(mg_before, abs=1e-6)
+
+
+def test_atomic_setters_nonfinite_guards_and_light_monitor_parity(engine_factory, advance_time):
+    """Direct setters reject invalid arguments atomically, non-finite inputs never poison state,
+    and light-mode monitors preserve capno breath_index and SpO2 PR."""
+    from anasim.core.enums import RhythmType
+    from anasim.extracorporeal import CannulationType
+    from anasim.extracorporeal.system import watershed_ecmo_fractions
+    from anasim.monitors.arterial import (
+        ArterialWaveformConfig,
+        ArterialWaveformRenderer,
+    )
+    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
+    from anasim.monitors.nibp import NIBPMonitor
+    from anasim.monitors.spo2 import SpO2Monitor
+    from anasim.physiology.methemoglobin import MethemoglobinModel
+    from anasim.physiology.plasma_buffers import PlasmaBuffers
+    from anasim.physiology.resuscitation import Defibrillator
+
+    # Atomic rejection in direct setters.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=44), start=True)
+    eng._pre_clamp_rhythm = RhythmType.SINUS
+    with pytest.raises(ValueError):
+        eng.set_cpb_cross_clamp(True)
+    assert eng._pre_clamp_rhythm == RhythmType.SINUS
+    with pytest.raises(ValueError):
+        eng.set_cpb_cardioplegia(True)
+    assert eng._pre_clamp_rhythm == RhythmType.SINUS
+
+    old_rate = eng.hemo.cpr_rate
+    with pytest.raises(ValueError):
+        eng.hemo.set_cpr_quality(rate=120.0, depth_cm=math.nan, recoil=0.9)
+    assert eng.hemo.cpr_rate == old_rate
+
+    mh_met = MethemoglobinModel()
+    mh_met._circulation = 1.0
+    mh_met.trigger_agent = "benzocaine"
+    with pytest.raises(ValueError):
+        mh_met.trigger("prilocaine", initial_fraction=math.nan, circulation=0.2)
+    assert mh_met.trigger_agent == "benzocaine" and mh_met._circulation == 1.0
+
+    defib = Defibrillator()
+    defib.charge(10.0, energy_j=200.0)
+    defib.charge(math.nan, energy_j=100.0)
+    assert defib.energy_j == 200.0 and defib.ready_at is not None
+
+    # Non-finite guards across subsystems.
+    eng.hemo.initialize_steady_state(math.inf, 0.0, 0.0, mac_sevo=math.nan)
+    assert math.isfinite(eng.hemo.ce_prop_cv) and math.isfinite(eng.hemo.ce_sevo)
+    assert watershed_ecmo_fractions(3.0, math.nan, CannulationType.PERIPHERAL_FEM) == (0.0, 0.0, 0.0)
+    assert watershed_ecmo_fractions(4.0, -math.inf, CannulationType.PERIPHERAL_FEM) == (1.0, 1.0, 1.0)
+    assert math.isfinite(eng.resp._fentanyl_shift_target(1e308, 1.0))
+    assert math.isfinite(eng.tof_pd._sugammadex_removal(1e308))
+    assert eng.tof_pd.compute_tof_from_ce(0.5, mac_sevo=math.inf) < eng.tof_pd.compute_tof_from_ce(0.5, mac_sevo=0.0)
+    g_park = copy.deepcopy(eng.glucose)
+    old_mass = g_park._endo_insulin_c1 * g_park._insulin_v1_l * g_park._endo_insulin_v_ratio
+    g_park.update_endo_insulin_volume(1.4, 5.0, park=True, iso_frac=0.25)
+    new_mass = (
+        g_park._endo_insulin_c1 * g_park._insulin_v1_l * g_park._endo_insulin_v_ratio
+        + g_park._parked_endo_insulin_mass
+    )
+    assert new_mass == pytest.approx(old_mass, rel=1e-6)
+    with pytest.raises(ValueError):
+        ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
+    with pytest.raises(ValueError):
+        PlasmaBuffers(-10.0, 1.0, 0.0)
+    nibp = NIBPMonitor()
+    nibp.trigger()
+    nibp.step(1.0, math.nan, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
+    nibp.step(25.0, 26.0, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
+    assert not nibp.measurement_failed and nibp.latest_reading.timestamp is not None and math.isfinite(nibp.latest_reading.timestamp)
+    cap, ro = Capnograph(0.15), EtCO2Readout()
+    waves = step_capno_batch(
+        cap, ro,
+        [(math.nan, 0.1, 0.0, 0.0, 0.0), (0.5, 0.4, 0.0, 0.0, 0.0), (0.5, -0.4, 0.0, 0.0, 0.0)],
+        dt=1.0, substeps=2, port_share=1.0, end_tidal=38.0,
+    )
+    assert len(waves) == 2 and all(math.isfinite(w) for w in waves)
+    rotem = eng.coagulation.compute_rotem(ph=-math.inf, drawn_at=math.nan)
+    assert math.isfinite(rotem.drawn_at) and rotem.progress_at(math.nan)["elapsed_run_s"] == 0.0
+
+    # SpO2 light-mode multi-beat PR accuracy and sub-0.08 perfusion parity.
+    spo2_l = SpO2Monitor()
+    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0)
+    assert spo2_l.pulse_rate == pytest.approx(120.0, abs=1.0)
+    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, math.nan, 0.8, 1.0)
+    assert spo2_l.display_saturation is None or math.isfinite(spo2_l.display_saturation)
+    assert math.isfinite(spo2_l.step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, 1.5, 1.0))
+    spo2_r = SpO2Monitor()
+    spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
+    assert len(spo2_r._pulse_times) == 0
+
+    # Light-to-full capno resync matches breath_index without latching mid-exhalation peak.
+    sync_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
+    advance_time(sync_eng, 12.0, dt=0.5, monitors=False)
+    sync_eng.step(0.1)
+    assert sync_eng.capno.breath_index == sync_eng.etco2_readout._last_breath_index
+    assert sync_eng.state.display_etco2 > 30.0
+    assert ArterialWaveformRenderer(40.0).seed(sync_eng.cardiac_cycle.current, math.nan, 70.0).pressure == 0.0

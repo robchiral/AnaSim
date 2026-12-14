@@ -41,8 +41,9 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   given as boluses, manual infusions, or plasma and effect-site TCI.
 - **Anesthesia machine, airway, and ventilation:** Medical-gas pipelines with
   backup E-cylinders, fresh gas flow, vaporizer, APL valve, facemask, SGA, ETT,
-  difficult-airway escalation, emergency front-of-neck access, and six
-  ventilator modes (`VCV`, `PCV`, `PCV-VG`, `SIMV`, `PSV`, and `CPAP`).
+  difficult-airway escalation, emergency front-of-neck access, and eight
+  ventilator modes (`VCV`, `PCV`, `PCV-VG`, `SIMV-VC`, `SIMV-PC`, `SIMV-VG`,
+  `PSV`, and `CPAP`).
 - **Monitoring and diagnostics:** Real-time ECG (leads II and V5), pulse
   oximetry with pulse rate, invasive and noninvasive blood pressure, central
   venous pressure, capnography, ventilation waveforms and loops, gas

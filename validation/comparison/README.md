@@ -31,7 +31,7 @@ uv pip install --python validation/comparison/.venv/bin/python \
 Verify adapter parity, then run the comparison scripts:
 
 ```bash
-validation/comparison/.venv/bin/pytest tests/test_comparison_adapters.py -v
+validation/comparison/.venv/bin/pytest tests/test_external_validation.py -v
 validation/comparison/.venv/bin/python -m validation.comparison.compare_bis
 validation/comparison/.venv/bin/python -m validation.comparison.compare_mover
 validation/comparison/.venv/bin/python -m validation.comparison.compare_dose_i
@@ -73,7 +73,7 @@ patient-level percentile bootstrap 95% confidence intervals live in
 
 | Topic | Details |
 |-------|---------|
-| Demographics and sex encoding | AnaSim uses `"male"` and `"female"`; PAS uses `[age, height, weight, sex]` with `1` for male and `0` for female; AReS uses `[height, weight, age, gender]` with `0` for male and `1` for female. [`tests/test_comparison_adapters.py`](../../tests/test_comparison_adapters.py) verifies that female Eleveld propofol clearance exceeds male clearance in all three simulators |
+| Demographics and sex encoding | AnaSim uses `"male"` and `"female"`; PAS uses `[age, height, weight, sex]` with `1` for male and `0` for female; AReS uses `[height, weight, age, gender]` with `0` for male and `1` for female. [`tests/test_external_validation.py`](../../tests/test_external_validation.py) verifies that female Eleveld propofol clearance exceeds male clearance in all three simulators |
 | PAS 2.0 (`caab01b`) | Imports unmodified PK, BIS, hemodynamic, neuromuscular, and disturbance classes directly to bypass broken top-level imports and missing `model_hemo` forwarding in upstream PR #52. Rocuronium inputs in `pk_models.py` are in `mg/s` (matching AnaSim and AReS), despite an older upstream docstring stating `ug/s` |
 | AReS (`0f0d1f9`) | Evaluated both as shipped (`t_s = 5 s`) and in a corrected diagnostic mode isolating four upstream defects: (1) each `5 s` step integrates only `4 s` (`t_s = 1` raises `IndexError`), (2) `output_init` leaves internal hemodynamic baselines uninitialized so zero-drug runs drift toward Su's defaults (`91.8 mmHg`, `62.9 bpm`), (3) missing parentheses in Eleveld remifentanil `V3` collapse `V3` toward zero (`Minto` is unaffected), and (4) BIS disturbance integration re-runs across the full array on every step, causing quadratic runtime. Hemodynamic-only replays pass `DoHMeasure.WAV` (verified bit-identical on `MAP`, `HR`, `SV`, `CO`, and `TPR`) |
 | AnaSim Su 2023 ablation | Restores Su et al. (2023) propofol-remifentanil hemodynamic parameters and sets propofol and opioid cardiovascular equilibration half-times to `ln(2) / 0.072 = 9.63 min` (matching Su's `kout = 0.072/min` turnover rate) inside AnaSim |

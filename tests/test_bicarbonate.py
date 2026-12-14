@@ -290,6 +290,8 @@ def test_bicarbonate_lowers_potassium_in_mineral_acidemia(engine_factory, advanc
         config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
+    acid.give_drug_bolus("rocuronium", 70.0)
+    acid.set_drug_rate("roc", 10.0)
     acid.resp.remove_buffer_base(220.0)
     advance_time(acid, 600.0, dt=10.0, monitors=False)
     acid_ctrl = copy.deepcopy(acid)
@@ -367,21 +369,24 @@ def test_mark_1993_intraoperative_bicarbonate_bolus_kinetics(engine_factory, adv
         age=60.0, weight=72.0, height=172.0, sex="male", start=True,
     )
     base.set_vent_settings(rr=12.0, vt=0.52, peep=5.0, ie="1:2", mode="VCV")
+    base.give_drug_bolus("rocuronium", 72.0)
+    base.set_drug_rate("roc", 10.0)
     base.resp.remove_buffer_base(75.0)
-    advance_time(base, 3600.0, dt=2.0, monitors=False)
+    advance_time(base, 3600.0, dt=10.0, monitors=False)
     ctrl = copy.deepcopy(base)
     peak_dpaco2 = 0.0
-    for sec in range(1, 1201):
+    for sec in range(1, 301):
         if sec <= 30:
             base.hemo.add_volume(72.0 / 30.0, label="bicarbonate")
         advance_time(base, 1.0, dt=1.0, monitors=False)
         advance_time(ctrl, 1.0, dt=1.0, monitors=False)
         peak_dpaco2 = max(peak_dpaco2, base.state.pa_co2 - ctrl.state.pa_co2)
-        if sec == 300:
-            dph_5 = base.state.ph - ctrl.state.ph
-            dhco3_5 = base.state.hco3 - ctrl.state.hco3
-            dna_5 = base.state.sodium - ctrl.state.sodium
-            dk_5 = base.state.potassium - ctrl.state.potassium
+    dph_5 = base.state.ph - ctrl.state.ph
+    dhco3_5 = base.state.hco3 - ctrl.state.hco3
+    dna_5 = base.state.sodium - ctrl.state.sodium
+    dk_5 = base.state.potassium - ctrl.state.potassium
+    advance_time(base, 900.0, dt=10.0, monitors=False)
+    advance_time(ctrl, 900.0, dt=10.0, monitors=False)
     assert peak_dpaco2 >= 6.0
     assert 0.02 <= dph_5 <= 0.08
     assert 2.0 <= dhco3_5 <= 5.5

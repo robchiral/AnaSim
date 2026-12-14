@@ -1,6 +1,7 @@
 """Carbon conservation and acute respiratory acid-base behavior."""
 
 import copy
+import math
 
 import numpy as np
 import pytest
@@ -400,3 +401,12 @@ def test_in_vivo_alveolar_co2_mass_balance_across_temperature(patient_factory):
         assert st.p_alveolar_co2 == pytest.approx(expected_in_vivo, abs=0.8)
         assert st.pa_co2_37 == pytest.approx(expected_37, abs=1.0)
         assert st.etco2 <= st.p_alveolar_co2 + 0.1
+
+
+@pytest.mark.invariant
+def test_fractional_venous_buffer_base_removal_respects_chemistry_floor(patient):
+    """Fractional venous_only buffer-base removal clamps all pools above the chemistry floor."""
+    rm_base = RespiratoryModel(patient)
+    rm_base.remove_buffer_base(5000.0, venous_only=0.2)
+    st_base = rm_base.step(1.0, 0.0, 0.0, 0.0, fio2=0.21, fin2=0.79, cardiac_output=5.0)
+    assert math.isfinite(st_base.ph_37) and math.isfinite(st_base.p_arterial_o2)

@@ -462,13 +462,22 @@ def test_tci_maintenance_concentrations_match_across_step_sizes(engine_factory, 
 
 @pytest.mark.invariant
 def test_tci_long_control_time_avoids_effect_site_overshoot(patient_factory):
-    """Direct TCIController with control_time >= 600 s constrains post-stop effect-site peaks."""
-    model = get_drug_spec("propofol").pk_model(patient_factory(age=40, weight=70), SimulationConfig())
-    controller = TCIController(model, target_compartment="effect_site", sampling_time=10.0, control_time=900.0)
-    controller.set_target(4.0)
-    max_ce = 0.0
-    for i in range(240):
-        rate = controller.step(target=4.0, sim_time=i * 10.0)
-        model.step(10.0, rate)
-        max_ce = max(max_ce, model.state.ce)
-    assert max_ce <= 4.05
+    """Direct TCIController with control_time > 20 s constrains post-stop peaks without Ce sag or bang-bang chattering."""
+    for drug, target in (("propofol", 4.0), ("remi", 4.0)):
+        for ct, steps, maint_start, ce_floor in ((120.0, 120, 60, 0.96), (900.0, 240, 180, 0.60)):
+            model = get_drug_spec(drug).pk_model(patient_factory(age=40, weight=70), SimulationConfig())
+            controller = TCIController(model, target_compartment="effect_site", sampling_time=10.0, control_time=ct)
+            controller.set_target(target)
+            max_ce = 0.0
+            maint_rates = []
+            maint_ces = []
+            for i in range(steps):
+                rate = controller.step(target=target, sim_time=i * 10.0)
+                model.step(10.0, rate)
+                max_ce = max(max_ce, model.state.ce)
+                if i >= maint_start:
+                    maint_rates.append(rate)
+                    maint_ces.append(model.state.ce)
+            assert max_ce <= target * 1.02
+            assert min(maint_rates) > 0.0
+            assert min(maint_ces) >= target * ce_floor

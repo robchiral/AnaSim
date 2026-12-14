@@ -210,7 +210,7 @@ class AnesthesiaVentilator:
         self.volume = 0.0  # L above relaxed volume at zero PEEP
         self.inspiring = False
         self.breath_count = 0
-        self.pressure_limited = False  # Last volume-targeted or manual breath fell short at its limit
+        self.pressure_limited = False  # Last volume-targeted/manual breath fell short at its limit, or O2 flush hit Pmax
         self._source: str | None = None
         self._bag = (12.0, 0.5)
         self._bag_p_max = math.inf
@@ -251,6 +251,7 @@ class AnesthesiaVentilator:
         # (duration s, VTe L, pressure area cmH2O·s, supported VTe L, mandatory VTe L)
         self._recent: deque[tuple[float, float, float, float, float]] = deque()
         self._recent_totals = (0.0, 0.0, 0.0, 0.0, 0.0)
+        self._recent_supported_count = 0
         self._recent_room: deque[float] = deque()
         self._recent_room_total = 0.0
         self._mandatory_paw_peak = 0.0
@@ -633,19 +634,27 @@ class AnesthesiaVentilator:
             math.isfinite(avail_vol) != math.isfinite(self._available_volume)
             or (math.isfinite(avail_vol) and abs(avail_vol - self._available_volume) > 1e-9)
         )
-        if (
+        bellows_or_flow_changed = (
             abs(new_bellows - self._bellows_fraction) > 1e-6
             or abs(new_fresh - self._fresh_flow_l_s) > 1e-9
             or abs(new_flush - self._o2_flush_l_s) > 1e-9
             or abs(new_gap - self._mask_leak_gap) > 1e-6
             or avail_changed
-        ):
+        )
+        old_peep = self._peep() if (bellows_or_flow_changed and self._current is not None) else 0.0
+        old_r_insp = (
+            self._inspiratory_resistance(lung)
+            if (bellows_or_flow_changed and self._current is not None)
+            else 0.0
+        )
+        old_flush = self._o2_flush_l_s
+        old_gap = self._mask_leak_gap
+        if bellows_or_flow_changed:
             self._bellows_fraction = new_bellows
             self._available_volume = avail_vol
             self._fresh_flow_l_s = new_fresh
             self._o2_flush_l_s = new_flush
             self._mask_leak_gap = new_gap
-            self._current = None
         if source == "vent":
             if new_bellows <= 0.05 and avail_vol < 1.5:
                 self._peep_collapsed = True
@@ -655,6 +664,13 @@ class AnesthesiaVentilator:
                 or (new_bellows > 0.10 and new_fresh >= 0.006)
             ):
                 self._peep_collapsed = False
+        if bellows_or_flow_changed and self._current is not None and (
+            abs(new_flush - old_flush) > 1e-9
+            or abs(new_gap - old_gap) > 1e-6
+            or self._peep() != old_peep
+            or self._inspiratory_resistance(lung) != old_r_insp
+        ):
+            self._current = None
         if source != self._source:
             self._switch(source, lung)
         elif source is None and not self.is_on:
@@ -704,7 +720,8 @@ class AnesthesiaVentilator:
         if (
             trigger_manual_breath
             and self._source == "spontaneous"
-            and self._bag_p_max > 0.0
+            and self._bag_p_max >= MIN_DELIVERABLE_PRESSURE_CMH2O
+            and self._bag[1] * 1000.0 >= MIN_DELIVERABLE_TV_ML
             and not self.manual_breath_active
         ):
             self._start(lung, "MANUAL", True)
@@ -750,6 +767,7 @@ class AnesthesiaVentilator:
         self._since_measured = 0.0
         self._recent.clear()
         self._recent_totals = (0.0, 0.0, 0.0, 0.0, 0.0)
+        self._recent_supported_count = 0
         self._recent_room.clear()
         self._recent_room_total = 0.0
         self._mandatory_paw_peak = 0.0
@@ -1069,6 +1087,7 @@ class AnesthesiaVentilator:
             self._recent_totals = (
                 sum(durations), sum(volumes), sum(areas), sum(supported), sum(mandatory),
             )
+            self._recent_supported_count = sum(1 for item in self._recent if item[3] > 0.0 or item[4] > 0.0)
             self._recent_room_total = sum(self._recent_room)
         if count_breath:
             self.breath_count += 1
@@ -1137,9 +1156,9 @@ class AnesthesiaVentilator:
             if self._since_measured >= apnea_timeout:
                 if self._source is not None:
                     self._attempted_breath = True
-                had_recent = bool(self._recent)
                 self._recent.clear()
                 self._recent_totals = (0.0, 0.0, 0.0, 0.0, 0.0)
+                self._recent_supported_count = 0
                 self._recent_room.clear()
                 self._recent_room_total = 0.0
                 if (
@@ -1147,8 +1166,7 @@ class AnesthesiaVentilator:
                     and not self.inspiring
                     and not self._measured.inspiring
                     and (
-                        had_recent
-                        or self._manual_settled
+                        self._manual_settled
                         or self._cpr_active
                         or self._measured.t >= 48.0
                     )
@@ -1183,8 +1201,7 @@ class AnesthesiaVentilator:
         # A breath that runs long, as in apnea, lowers the rate before it ends.
         span = total if self._recent_provisional else max(total, total - self._recent[0][0] + self._since_measured)
         self.monitors.rr_total = 60.0 * len(self._recent) / span
-        supported_count = sum(1 for item in self._recent if item[3] > 0.0 or item[4] > 0.0)
-        self.monitors.rr_supported = 60.0 * supported_count / span
+        self.monitors.rr_supported = 60.0 * self._recent_supported_count / span
         self.monitors.mv_exp = 60.0 * volume / span
         self.monitors.mv_supported = 60.0 * supported / span
 
@@ -1266,10 +1283,13 @@ class AnesthesiaVentilator:
                 rs_eff = 0.0
             else:
                 free_flow = (pmus[0] - cpr_p[0] - recoil) / (r_aw + rs)
+                free_slope = pmus[1] - cpr_p[1] + lung.p2 / max(1e-6, lung.viscoelastic_tau)
+                eps_flow = max(1e-9, 2e-9 * abs(free_slope) / max(1.0, r_aw + rs))
+                is_out = free_flow < -eps_flow or (abs(free_flow) <= eps_flow and free_slope < 0.0)
                 if self._source == "vent":
-                    target_rs = COMPRESSION_VALVE_EXP_OUT_R if free_flow < 0.0 else COMPRESSION_VALVE_EXP_IN_R
+                    target_rs = COMPRESSION_VALVE_EXP_OUT_R if is_out else COMPRESSION_VALVE_EXP_IN_R
                 else:
-                    target_rs = COMPRESSION_BAG_OUT_R if free_flow < 0.0 else COMPRESSION_BAG_IN_R
+                    target_rs = COMPRESSION_BAG_OUT_R if is_out else COMPRESSION_BAG_IN_R
                 rs_eff = max(rs, target_rs)
                 if (
                     (b is not None and b.inspiring and b.kind == "SPONT")
@@ -1301,9 +1321,12 @@ class AnesthesiaVentilator:
 
         def _cpr_driven(pressure, base_rs: float = 0.0, manual: bool = False):
             free_flow = (pressure[0] + pmus[0] - cpr_p[0] - recoil) / lung.resistance
+            free_slope = pressure[1] + pmus[1] - cpr_p[1] + lung.p2 / max(1e-6, lung.viscoelastic_tau)
+            eps_flow = max(1e-9, 2e-9 * abs(free_slope) / max(1.0, lung.resistance))
+            is_out = free_flow < -eps_flow or (abs(free_flow) <= eps_flow and free_slope < 0.0)
             cpr_valve_r = (
                 (COMPRESSION_BAG_OUT_R if manual else COMPRESSION_VALVE_INSP_REV_R)
-                if free_flow < 0.0
+                if is_out
                 else 0.0
             )
             tot_rs = base_rs + cpr_valve_r
@@ -1362,6 +1385,8 @@ class AnesthesiaVentilator:
                 return lung.flow_segment(
                     q_tot, pmus, elastance=e_tan, recoil_offset=p_el_off, cpr_pressure=cpr_p,
                 )
+            if not b.delivered and lung.volume >= b.v_start + b.target - 1e-9:
+                b.delivered = True
             if b.depleted or b.delivered or b.t >= b.flow_end - 1e-12:
                 if recoil + cpr_p[0] - pmus[0] > cap:
                     return _cpr_driven((cap, 0.0))
@@ -1477,6 +1502,8 @@ class AnesthesiaVentilator:
                 spont_margin = pmus[0] - recoil - (lung.resistance + r_insp) * q_sine
                 if spont_margin > 1e-9 or (q_sine <= 1e-9 and spont_margin >= -1e-9 and pmus[1] > 0.0):
                     return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+            if not b.delivered and b.target > 1e-9 and lung.volume >= b.v_start + b.target - 1e-9:
+                b.delivered = True
             if b.depleted or b.delivered or b.target <= 1e-9 or b.ti <= 1e-12:
                 paw_hold = recoil - pmus[0]
                 if b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and pmus[1] < 0.0)):
@@ -1484,7 +1511,10 @@ class AnesthesiaVentilator:
                 b.limited = False
                 return lung.flow_segment(0.0, pmus)
             if b.limited:
-                return self._driven_segment(lung, (cap, 0.0), pmus)
+                if lung.resistance * q_sine + recoil - pmus[0] < cap - 1e-3:
+                    b.limited = False
+                else:
+                    return self._driven_segment(lung, (cap, 0.0), pmus)
             return lung.sine_segment(b.target, b.ti, b.t, pmus)
         if b.kind == "VC":
             cap = self._pressure_cap(b.peep)
@@ -1503,6 +1533,8 @@ class AnesthesiaVentilator:
                 pmus[0] > recoil + 1e-9 or (pmus[0] >= recoil - 1e-9 and pmus[1] > 0.0)
             ):
                 return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
+            if not b.delivered and lung.volume >= b.v_start + b.target - 1e-9:
+                b.delivered = True
             if b.depleted or b.delivered or b.t >= b.flow_end - 1e-12:
                 paw_hold = recoil - pmus[0]
                 if b.limited and (paw_hold > cap + 1e-9 or (paw_hold >= cap - 1e-9 and pmus[1] < 0.0)):
@@ -1609,7 +1641,7 @@ class AnesthesiaVentilator:
         if b is not None and b.inspiring:
             bt = b.t
             best: float | None = b.ti - bt if b.ti > bt + 1e-12 else None
-            if b.kind == "VC" and (not b.limited or self._cpr_active) and not b.delivered and not b.depleted and b.flow_end > bt + 1e-12:
+            if b.kind == "VC" and not b.delivered and not b.depleted and b.flow_end > bt + 1e-12:
                 dt = b.flow_end - bt
                 best = dt if best is None or dt < best else best
             if b.kind in ("PC", "VG", "PS") and RISE_TIME > bt + 1e-12:
@@ -1781,6 +1813,52 @@ class AnesthesiaVentilator:
             b is not None
             and b.inspiring
             and b.kind == "MANUAL"
+            and b.limited
+            and not b.depleted
+            and not b.delivered
+            and b.target > 1e-9
+            and b.ti > 1e-12
+            and not self._cpr_active
+            and isinstance(segment, (PressureSegment, ExpiratorySegment))
+            and t > 1e-9
+        ):
+            # Break at the exact root where declining half-sine bag flow drops below the
+            # pressure-limited lung flow so clearing b.limited stays dt-invariant.
+            half_pi_q = 0.5 * b.target * (math.pi / b.ti)
+            omega = math.pi / b.ti
+            bt0 = b.t
+
+            def _manual_gap(u: float) -> float:
+                return half_pi_q * math.sin(omega * (bt0 + u)) - segment.flow(u)
+
+            def _manual_dgap(u: float) -> float:
+                return half_pi_q * omega * math.cos(omega * (bt0 + u)) - segment.dflow(u)
+
+            g0 = _manual_gap(0.0)
+            gt = _manual_gap(t)
+            lo_u = 0.0
+            g_lo = g0
+            dg0 = _manual_dgap(0.0)
+            dgt = _manual_dgap(t)
+            if dg0 > 0.0 > dgt:
+                u_pk = find_root(_manual_dgap, 0.0, t, dg0, dgt)
+                g_pk = _manual_gap(u_pk)
+                if g_pk > g_lo:
+                    lo_u, g_lo = u_pk, g_pk
+            else:
+                u_peak = 0.5 * b.ti - bt0
+                if 0.0 < u_peak < t:
+                    g_pk = _manual_gap(u_peak)
+                    if g_pk > g_lo:
+                        lo_u, g_lo = u_peak, g_pk
+            if g_lo > 0.0 >= gt:
+                t_unlimit = find_root(_manual_gap, lo_u, t, g_lo, gt)
+                if t_unlimit > 1e-9 and (event is None or t_unlimit < t - 1e-12):
+                    t, event = t_unlimit, "manual_unlimit"
+        if (
+            b is not None
+            and b.inspiring
+            and b.kind == "MANUAL"
             and not b.depleted
             and not b.limited
             and isinstance(segment, FlowSegment)
@@ -1794,6 +1872,30 @@ class AnesthesiaVentilator:
                 t_draw = find_root(lambda u: segment.paw(u) + r_insp_now * segment.flow(u), 0.0, t, g0, gt)
                 if t_draw > 1e-9 and (event is None or t_draw < t - 1e-12):
                     t, event = t_draw, "bag_draw"
+        if (
+            self._cpr_active
+            and isinstance(segment, (PressureSegment, ExpiratorySegment))
+            and t > 1e-9
+        ):
+            f0_cpr = segment.flow(0.0)
+            ft_cpr = segment.flow(t)
+            if (f0_cpr < -1e-9 and ft_cpr > 1e-9) or (f0_cpr > 1e-9 and ft_cpr < -1e-9):
+                t_cross = find_root(segment.flow, 0.0, t, f0_cpr, ft_cpr)
+                if t_cross > 1e-9 and (event is None or t_cross < t - 1e-12):
+                    t, event = t_cross, "cpr_valve"
+        if (
+            b is not None
+            and b.inspiring
+            and b.kind == "VC"
+            and not b.delivered
+            and not b.depleted
+            and (b.o2_flush_active or b.limited)
+            and self._active_vent_flush() <= 0.0
+            and t > 1e-9
+        ):
+            vol_t = self._volume_reached(segment, t, b.v_start + b.target, 1.0)
+            if vol_t is not None and (event is None or vol_t < t - 1e-12):
+                t, event = vol_t, "volume"
         if can_deplete:
             deplete_t = self._volume_reached(segment, t, self._bag_ref_volume + avail_vol, 1.0)
             if deplete_t is not None and (event is None or deplete_t < t - 1e-12):
@@ -1820,10 +1922,15 @@ class AnesthesiaVentilator:
         ):
             self._attempted_breath = True
         # Lung volume ends the patient's contraction, or releases a breath waiting for deflation.
-        for level, sign, name in ((effort.off_switch_volume(), 1.0, "inflated"), (onset, -1.0, "deflated")):
-            reached = None if level is None else self._volume_reached(segment, t, level, sign)
+        off_vol = effort.off_switch_volume()
+        if off_vol is not None:
+            reached = self._volume_reached(segment, t, off_vol, 1.0)
             if reached is not None and (event is None or reached < t - 1e-12):
-                t, event = reached, name
+                t, event = reached, "inflated"
+        if onset is not None:
+            reached = self._volume_reached(segment, t, onset, -1.0)
+            if reached is not None and (event is None or reached < t - 1e-12):
+                t, event = reached, "deflated"
         if b is not None and b.inspiring and b.kind == "PS":
             f_peak = max(b.peak_flow, segment.flow(0.0), segment.flow(t))
             if t > 0.0 and segment.dflow(0.0) > 0.0 > segment.dflow(t):
@@ -2058,9 +2165,10 @@ class AnesthesiaVentilator:
         if watch == "limit":
             cap = self._pressure_cap(self._active_breath.peep)
             f0 = segment.paw(0.0) - cap
-            if f0 >= 0.0:
+            d0 = segment.dpaw(0.0)
+            if f0 > 1e-9 or (f0 >= 0.0 and d0 >= 0.0):
                 return 0.0, watch
-            d0, dh = segment.dpaw(0.0), segment.dpaw(h)
+            dh = segment.dpaw(h)
             if d0 > 0.0 > dh:
                 peak = find_root(segment.dpaw, 0.0, h, d0, dh)
                 fp = segment.paw(peak) - cap
@@ -2172,7 +2280,10 @@ class AnesthesiaVentilator:
             return
         if event == "flush_handoff":
             return
-        if event in ("exp_phase", "bag_draw"):
+        if event == "manual_unlimit":
+            self._active_breath.limited = False
+            return
+        if event in ("exp_phase", "bag_draw", "cpr_valve"):
             return
         if event == "volume":
             b = self._active_breath
@@ -2409,17 +2520,18 @@ class AnesthesiaVentilator:
         v0 = lung.volume
         vt = segment.volume(t) if end_v is None else end_v
         v_rev = vt
-        if (f0_val > 0.0 > f1_val) or (f0_val < 0.0 < f1_val):
+        has_reversal = (f0_val > 0.0 > f1_val) or (f0_val < 0.0 < f1_val)
+        if has_reversal:
             t_rev = find_root(segment.flow, 0.0, t, f0_val, f1_val)
             v_rev = segment.volume(t_rev)
-            intervals: tuple[tuple[float, float, float, float], ...] = (
-                (0.0, t_rev, v0, v_rev),
-                (t_rev, t, v_rev, vt),
-            )
-            min_vol = min(v0, v_rev, vt)
+            min_vol = v0 if v0 <= v_rev else v_rev
+            if vt < min_vol:
+                min_vol = vt
+            n_intervals = 2
         else:
-            intervals = ((0.0, t, v0, vt),)
+            t_rev = 0.0
             min_vol = v0 if v0 <= vt else vt
+            n_intervals = 1
         # Flow reversals bound monotonic volume intervals.
         lung.note_volume(min_vol)
         lung.effort.note_volume(min_vol)
@@ -2433,7 +2545,13 @@ class AnesthesiaVentilator:
             vol_base = peep_volume + lung.volume_offset
             samples_append = self.samples.append
             seg_sample = segment.sample
-        for start, end, vol_start, vol_end in intervals:
+        for iv_idx in range(n_intervals):
+            if n_intervals == 1:
+                start, end, vol_start, vol_end = 0.0, t, v0, vt
+            elif iv_idx == 0:
+                start, end, vol_start, vol_end = 0.0, t_rev, v0, v_rev
+            else:
+                start, end, vol_start, vol_end = t_rev, t, v_rev, vt
             if end <= start:
                 continue  # A reversal rounded to an existing boundary moves no gas.
             change = vol_end - vol_start

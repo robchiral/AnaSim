@@ -152,28 +152,28 @@ class NeuraxialModel:
         s = self._spinal_level if self._spinal_level >= self._epidural_level else self._epidural_level
         return 30.0 if s > 30.0 else s
 
-    @property
-    def _spinal_weight(self) -> float:
-        """Smooth spinal-vs-epidural dominance blend (0-1) preventing CSE regression cliffs."""
-        s_sp = self._spinal_level
-        s_ep = self._epidural_level
-        if s_sp <= 0.0:
-            return 0.0
-        if s_ep <= 0.0:
-            return 1.0
-        ratio = s_sp / (s_sp + s_ep)
-        m = min(clamp01(s_sp / 0.5), clamp01(s_ep / 0.5))
-        blend = clamp01((s_sp - s_ep + 1.5) / 3.0)
-        return ratio + m * (blend - ratio)
+    def _pool_levels(self) -> tuple[float, float, float, float]:
+        """Return (s_sp, d_sp, s_ep, d_ep) for independent spinal and epidural pools."""
+        s_sp = min(30.0, self._spinal_level) if self._spinal_level > 0.0 else 0.0
+        s_ep = min(30.0, self._epidural_level) if self._epidural_level > 0.0 else 0.0
+        d_sp = clamp01(s_sp / 0.5) if s_sp > 0.0 else 0.0
+        d_ep = clamp01(s_ep / 0.5) * clamp(self._epidural_density, 0.20, 0.70) if s_ep > 0.0 else 0.0
+        return s_sp, d_sp, s_ep, d_ep
+
+    @staticmethod
+    def _symp_from_sensory(s: float) -> float:
+        return min(30.0, s + 2.0 * clamp01(s / 0.5)) if s > 0.0 else 0.0
+
+    @staticmethod
+    def _vaso_from_symp(symp: float) -> float:
+        return clamp01((symp - 8.0) / 11.0) if symp > 8.0 else 0.0
 
     @property
     def density(self) -> float:
-        s = self.sensory_level
-        if s <= 0.0:
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
-        w = self._spinal_weight
-        ep_density = clamp(self._epidural_density, 0.20, 0.70)
-        return clamp01(s / 0.5) * (w * 1.0 + (1.0 - w) * ep_density)
+        return max(d_sp, d_ep)
 
     @property
     def sympathetic_level(self) -> float:
@@ -187,32 +187,33 @@ class NeuraxialModel:
     def motor_level(self) -> float:
         """Motor block lags sensory by 2.8 segments for spinal and 4.6 for dense
         surgical epidural (Freund 1967), widening for dilute labor-analgesia
-        epidurals (COMET Study Group UK 2001)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+        epidurals (COMET Study Group UK 2001). CSE uses pointwise-envelope superposition."""
+        s_sp, _, s_ep, _ = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
-        s = self.sensory_level
-        w = self._spinal_weight
-        dilute_lag = 8.5 * clamp01((0.42 - self._epidural_density) / 0.15)
-        # Ropivacaine exhibits slightly greater sensory-motor separation than
-        # racemic bupivacaine (Knudsen 1997), weighted by its active share in each
-        # compartment and tapering away at total-spinal intrathecal levels so cervical
-        # phrenic block still reaches apnea.
-        total_taper = clamp01((27.5 - s) / 4.5)
-        sp_sum = sum(self._spinal_levels.values())
-        if sp_sum > 1e-6:
-            sp_ropi_frac = clamp01(self._spinal_levels["ropivacaine"] / sp_sum)
-        else:
-            sp_ropi_frac = 1.0 if (self._spinal_drug or self.last_drug) == "ropivacaine" else 0.0
-        ep_sum = sum(self._epidural_levels.values())
-        if ep_sum > 1e-6:
-            ep_ropi_frac = clamp01(self._epidural_levels["ropivacaine"] / ep_sum)
-        else:
-            ep_ropi_frac = 1.0 if (self._epidural_drug or self.last_drug) == "ropivacaine" else 0.0
-        sp_ropi_lag = 0.72 * total_taper * sp_ropi_frac
-        ep_ropi_lag = 1.2 * ep_ropi_frac
-        sp_lag = 2.8 + sp_ropi_lag
-        ep_lag = 4.6 + dilute_lag + ep_ropi_lag
-        return clamp01(s / 0.5) * max(0.0, s - (w * sp_lag + (1.0 - w) * ep_lag))
+        m_sp = 0.0
+        if s_sp > 0.0:
+            # Calibrated additional ropivacaine sensory-motor separation relative
+            # to racemic bupivacaine, tapering away at total-spinal levels.
+            total_taper = clamp01((27.5 - s_sp) / 4.5)
+            sp_sum = sum(self._spinal_levels.values())
+            if sp_sum > 1e-6:
+                sp_ropi_frac = clamp01(self._spinal_levels["ropivacaine"] / sp_sum)
+            else:
+                sp_ropi_frac = 1.0 if (self._spinal_drug or self.last_drug) == "ropivacaine" else 0.0
+            sp_lag = 2.8 + 0.72 * total_taper * sp_ropi_frac
+            m_sp = clamp01(s_sp / 0.5) * max(0.0, s_sp - sp_lag)
+        m_ep = 0.0
+        if s_ep > 0.0:
+            dilute_lag = 8.5 * clamp01((0.42 - self._epidural_density) / 0.15)
+            ep_sum = sum(self._epidural_levels.values())
+            if ep_sum > 1e-6:
+                ep_ropi_frac = clamp01(self._epidural_levels["ropivacaine"] / ep_sum)
+            else:
+                ep_ropi_frac = 1.0 if (self._epidural_drug or self.last_drug) == "ropivacaine" else 0.0
+            ep_lag = 4.6 + dilute_lag + 1.2 * ep_ropi_frac
+            m_ep = clamp01(s_ep / 0.5) * max(0.0, s_ep - ep_lag)
+        return max(m_sp, m_ep)
 
     @property
     def bromage_score(self) -> int:
@@ -234,60 +235,60 @@ class NeuraxialModel:
         return dermatome_label(self.motor_level)
 
     @property
-    def vasomotor_symp_fraction(self) -> float:
-        """Fraction of thoracolumbar vasomotor/venous capacitance outflow blocked (L3-T4, 0-1)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+    def effective_vasomotor_fraction(self) -> float:
+        """Density-weighted vasomotor sympathetic block via spinal/epidural envelope (0-1)."""
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
-        symp = self.sympathetic_level
-        if symp <= 8.0:
-            return 0.0
-        return clamp01((symp - 8.0) / 11.0)
+        v_sp = self._vaso_from_symp(self._symp_from_sensory(s_sp)) * d_sp if s_sp > 0.0 else 0.0
+        v_ep = self._vaso_from_symp(self._symp_from_sensory(s_ep)) * d_ep if s_ep > 0.0 else 0.0
+        return max(v_sp, v_ep)
 
     @property
     def cardioaccelerator_block(self) -> float:
         """Fraction of T1-T4 cardiac sympathetic accelerator fibers blocked (T4-C7, 0-1)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
-        symp = self.sympathetic_level
-        if symp <= 19.0:
-            return 0.0
-        return clamp01((symp - 19.0) / 5.0) * self.density
+        symp_sp = self._symp_from_sensory(s_sp)
+        symp_ep = self._symp_from_sensory(s_ep)
+        c_sp = clamp01((symp_sp - 19.0) / 5.0) * d_sp if symp_sp > 19.0 else 0.0
+        c_ep = clamp01((symp_ep - 19.0) / 5.0) * d_ep if symp_ep > 19.0 else 0.0
+        return max(c_sp, c_ep)
 
     @property
     def venous_pool_fraction(self) -> float:
         """Blood volume fraction pooled into unstressed capacitance (Ward 1965; Pollard 2001)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
-            return 0.0
-        vaso = self.vasomotor_symp_fraction
-        if vaso <= 0.0:
-            return 0.0
-        return 0.115 * vaso * self.density
+        eff_vaso = self.effective_vasomotor_fraction
+        return 0.115 * eff_vaso if eff_vaso > 0.0 else 0.0
 
     @property
     def svr_factor(self) -> float:
         """Direct arteriolar resistance multiplier from sympathectomy (Ward 1965; Rooke 1997)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
-            return 1.0
-        vaso = self.vasomotor_symp_fraction
-        if vaso <= 0.0:
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 1.0
         # Young healthy adults largely preserve resting SVR via upper-body vasoconstriction
         # (Ward 1965: TPR -5% at T5), whereas elderly men lose ~26% SVR (Rooke 1997).
         age_drop = 0.08 + 0.20 * clamp01((self.age - 30.0) / 45.0)
-        # High/total spinal above T1 (index 22) blocks upper-body compensatory vasoconstriction too.
-        high_symp = clamp01((self.sympathetic_level - 22.0) / 5.0)
-        drop = (age_drop * vaso + 0.26 * high_symp) * self.density
+        drop = 0.0
+        for s_pool, d_pool in ((s_sp, d_sp), (s_ep, d_ep)):
+            if s_pool <= 0.0:
+                continue
+            symp = self._symp_from_sensory(s_pool)
+            vaso = self._vaso_from_symp(symp)
+            if vaso <= 0.0:
+                continue
+            # High/total spinal above T1 (index 22) blocks upper-body compensatory vasoconstriction too.
+            high_symp = clamp01((symp - 22.0) / 5.0)
+            drop = max(drop, (age_drop * vaso + 0.26 * high_symp) * d_pool)
         return clamp(1.0 - drop, 0.42, 1.0)
 
     @property
     def symp_vasc_block(self) -> float:
         """Attenuation of endogenous reflex vasoconstriction (0-0.80); exogenous pressors preserved."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
-            return 0.0
-        vaso = self.vasomotor_symp_fraction
-        if vaso <= 0.0:
-            return 0.0
-        return clamp(0.80 * vaso * self.density, 0.0, 0.85)
+        eff_vaso = self.effective_vasomotor_fraction
+        return clamp(0.80 * eff_vaso, 0.0, 0.85) if eff_vaso > 0.0 else 0.0
 
     @property
     def respiratory_muscle_strength(self) -> float:
@@ -308,7 +309,7 @@ class NeuraxialModel:
 
     @property
     def unconsciousness(self) -> float:
-        """Calibrated high/total spinal loss of consciousness fraction (0-1 across C4-C2/brainstem)."""
+        """Calibrated high/total spinal loss of consciousness fraction (0-1 across levels 26.5-28.5, C4 through C3/C2, reaching 1.0 by C2/brainstem)."""
         if self._spinal_level <= 26.5 and self._epidural_level <= 26.5:
             return 0.0
         return clamp01((self.sensory_level - 26.5) / 2.0)
@@ -317,22 +318,32 @@ class NeuraxialModel:
     def thermal_redistribution_depth(self) -> float:
         """Effective lower-body vasodilation depth for core-to-peripheral heat
         redistribution (Matsukawa 1995b: ~0.8 °C 1-h core drop at T10 epidural)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
-        vaso = self.vasomotor_symp_fraction
-        if vaso <= 0.0:
-            return 0.0
-        return clamp01(0.95 * vaso * (0.45 + 0.55 * self.density))
+        best = 0.0
+        for s_pool, d_pool in ((s_sp, d_sp), (s_ep, d_ep)):
+            if s_pool <= 0.0:
+                continue
+            vaso = self._vaso_from_symp(self._symp_from_sensory(s_pool))
+            if vaso > 0.0:
+                best = max(best, clamp01(0.95 * vaso * (0.45 + 0.55 * d_pool)))
+        return best
 
     @property
     def _afferent_thermal_scale(self) -> float:
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
-        s = self.sensory_level
         # Ozaki 1994: dense surgical epidurals and spinals at the same sensory level
         # produce comparable afferent cold-block threshold shifts.
-        afferent = 0.55 + 0.45 * clamp01(self.density / 0.60)
-        return clamp01(s / 15.0) * afferent
+        best = 0.0
+        for s_pool, d_pool in ((s_sp, d_sp), (s_ep, d_ep)):
+            if s_pool <= 0.0:
+                continue
+            afferent = 0.55 + 0.45 * clamp01(d_pool / 0.60)
+            best = max(best, clamp01(s_pool / 15.0) * afferent)
+        return best
 
     @property
     def vasoconst_threshold_shift_c(self) -> float:
@@ -365,14 +376,17 @@ class NeuraxialModel:
 
     def surgical_analgesia(self, surgical_site: str = "other") -> float:
         """Fraction of surgical nociception blocked by the neuraxial sensory level (0-0.95)."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
+        s_sp, d_sp, s_ep, d_ep = self._pool_levels()
+        if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
         req = _SITE_REQUIRED_LEVEL.get(surgical_site, 13.0)
-        s = self.sensory_level
-        if s < req - 2.0:
-            return 0.0
-        coverage = clamp01((s - (req - 2.0)) / 2.5)
-        return clamp(coverage * (0.35 + 0.60 * self.density), 0.0, 0.95)
+        best = 0.0
+        for s_pool, d_pool in ((s_sp, d_sp), (s_ep, d_ep)):
+            if s_pool < req - 2.0:
+                continue
+            coverage = clamp01((s_pool - (req - 2.0)) / 2.5)
+            best = max(best, clamp(coverage * (0.35 + 0.60 * d_pool), 0.0, 0.95))
+        return best
 
     def give_spinal(
         self,

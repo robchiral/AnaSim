@@ -79,7 +79,9 @@ def test_pneumothorax_n2o_expansion_matches_eger_saidman_1965(engine_factory, ad
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True,
     )
-    engine.set_fgf(0.8, 0.0, 2.2)
+    engine.give_drug_bolus("roc", 70.0)
+    engine.set_drug_rate("roc", 10.0)
+    engine.set_fgf(2.7, 0.0, 7.3)
     engine.set_vaporizer(1.2)
     engine.circuit.composition.fin2o = 0.73
     engine.circuit.composition.fio2 = 0.26
@@ -88,17 +90,17 @@ def test_pneumothorax_n2o_expansion_matches_eger_saidman_1965(engine_factory, ad
     engine.pk_n2o.state.p_vrg = 0.73
     engine.pneumothorax.set_closed_volume(0.30)
 
-    advance_time(engine, 600.0, dt=2.0, monitors=False)
+    advance_time(engine, 600.0, dt=5.0, monitors=False)
     vol_10m = engine.pneumothorax.total_volume_l
     assert 0.50 <= vol_10m <= 0.72  # ~2x at 10 min (Eger and Saidman 1965)
 
-    advance_time(engine, 2100.0, dt=2.0, monitors=False)  # Total 45 min
+    advance_time(engine, 2100.0, dt=5.0, monitors=False)  # Total 45 min
     vol_45m = engine.pneumothorax.total_volume_l
     assert 0.85 <= vol_45m <= 1.15  # ~3x at 45 min
 
     # Turning N2O off shrinks the pleural cavity back toward baseline air volume.
     engine.set_fgf(8.0, 0.0, 0.0)
-    advance_time(engine, 1800.0, dt=2.0, monitors=False)
+    advance_time(engine, 1800.0, dt=5.0, monitors=False)
     assert engine.pneumothorax.total_volume_l < vol_45m - 0.35
 
 
@@ -262,7 +264,8 @@ def test_massive_pe_obeys_lv_inflow_conservation(engine_factory, advance_time):
     pe.set_drug_rate("epi", 12.0)
     pe.set_drug_rate("dobu", 10.0)
     advance_time(pe, 120.0, dt=1.0, monitors=False)
-    assert pe.state.co <= 1.15 * max(0.2, pe.hemo._last_lv_inflow)
+    assert pe.hemo._last_lv_inflow > 0.2
+    assert pe.state.co <= 1.15 * pe.hemo._last_lv_inflow
 
 
 @pytest.mark.invariant

@@ -685,3 +685,103 @@ def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_fac
     arrest.perform_fona()
     advance_time(arrest, 35.0, dt=0.5, monitors=False)
     assert arrest.state.hr == 0.0 and arrest.state.map < 20.0
+
+
+def test_concurrent_safety_warnings_age_weight_thresholds_and_sugammadex_sux_wording(
+    engine_factory, advance_time,
+):
+    """Concurrent warnings are preserved across clinical_actions/web/engine, thresholds scale by age/weight,
+    sugammadex during succinylcholine does not claim complete recovery, and blocked awake intubation never spasms."""
+    # Concurrent drug warnings: succinylcholine in MH + hyperK + awake preserves all 3 codes.
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=21), start=True)
+    eng.malignant_hyperthermia.active = True
+    eng.state.potassium = 6.2
+    fb_sux = check_drug_administration(eng, "succinylcholine", amount=100.0)
+    assert fb_sux is not None
+    codes = {item.code for item in fb_sux.all_items()}
+    assert {"succinylcholine_in_mh", "succinylcholine_in_hyperkalemia", "awake_neuromuscular_block"} <= codes
+
+    # Concurrent insulin (hypoG + hypoK) and bicarbonate (alkalemia + hyperNa) warnings.
+    hypo_eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=21), start=True, baseline_glucose=55.0,
+    )
+    hypo_eng.state.potassium = 3.0
+    fb_ins = check_drug_administration(hypo_eng, "insulin", amount=5.0)
+    assert fb_ins is not None and {i.code for i in fb_ins.all_items()} == {
+        "insulin_in_hypoglycemia", "insulin_in_hypokalemia",
+    }
+    eng.state.ph = 7.56
+    eng.state.sodium = 160.0
+    fb_bic = check_drug_administration(eng, "sodium_bicarbonate", amount=50.0)
+    assert fb_bic is not None and {i.code for i in fb_bic.all_items()} == {
+        "bicarbonate_in_alkalemia", "bicarbonate_in_hypernatremia",
+    }
+
+    # WebSession neuraxial spinal during LAST + heparin preserves BOTH lidocaine_in_last and neuraxial_coagulopathy.
+    sess = WebSession({"scenario_id": "last_crisis", "practice_mode": "guided"})
+    sess.engine.trigger_last_crisis("bupivacaine", 60.0)
+    sess.engine.state.heparin_u_ml = 1.0
+    res_sp = command(sess, "neuraxial_spinal", drug="lidocaine", dose_mg=50.0, baricity="hyperbaric")
+    assert res_sp["feedback"]["code"] == "lidocaine_in_last"
+    assert "ASRA" in res_sp["feedback"]["message"]
+    assert sess.case_run is not None
+    safety_codes = {s["code"] for s in sess.case_run.safety}
+    assert {"lidocaine_in_last", "neuraxial_coagulopathy"} <= safety_codes
+
+    # Age-scaled propofol TCI (target 2.5) and intubation threshold (Ce 1.55) in an 85 yo / 50 kg patient.
+    old = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=22),
+        start=True, age=85, weight=50.0, height=155.0, sex="female",
+    )
+    old.set_drug_target("propofol", 2.5)
+    assert check_drug_administration(old, "roc", amount=35.0) is None
+    old.pk["propofol"].state.ce = old.pk["propofol"].state.ce_response = 1.55
+    assert check_intubation(old) is None
+
+    # Weight-scaled propofol_in_last_cv (49 mg warns at 50 kg; 50 mg allowed at 180 kg).
+    old.trigger_last_crisis("bupivacaine", 50.0)
+    old.toxicity.conduction_block = 0.40
+    assert check_drug_administration(old, "propofol", amount=49.0) is not None
+    obese = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=23),
+        start=True, age=40, weight=180.0, height=180.0, sex="male",
+    )
+    obese.trigger_last_crisis("bupivacaine", 90.0)
+    obese.toxicity.conduction_block = 0.40
+    assert check_drug_administration(obese, "propofol", amount=50.0) is None
+
+    # Sugammadex during succinylcholine paralysis or Phase II fade after recovered rocuronium
+    # syncs PK state and does not claim full recovery.
+    sux = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=24), start=True)
+    sux.give_drug_bolus("roc", 2.0)
+    advance_time(sux, 30.0, dt=1.0, monitors=False)
+    sux.give_drug_bolus("succinylcholine", 100.0)
+    advance_time(sux, 60.0, dt=1.0, monitors=False)
+    fb_sug = check_sugammadex_dose(sux, 2.0)
+    assert fb_sug is not None and fb_sug.code == "sugammadex_unnecessary"
+    assert "recovery is already complete" not in fb_sug.message.lower()
+    assert "succinylcholine" in fb_sug.message.lower()
+
+    sux._pk_succinylcholine.state.ce = 0.0
+    sux._pk_succinylcholine.phase2_exposure = 42.0  # Phase II fade with T1 >= 90%, TOF < 90%
+    fb_p2 = check_sugammadex_dose(sux, 2.0)
+    assert fb_p2 is not None and fb_p2.code == "sugammadex_unnecessary"
+    assert "recovery is already complete" not in fb_p2.message.lower()
+    assert "succinylcholine" in fb_p2.message.lower()
+
+    # Independent mode preserves intubation_note even on attempt > 3 while logging repeated_laryngoscopy.
+    ind = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+    ind.engine.airway_crisis.laryngoscopy_attempts = 3
+    res_vl = command(ind, "airway", mode="ETT", technique="vl")
+    assert res_vl is not None and res_vl["feedback"]["code"] == "intubation_note"
+    assert ind.case_run is not None
+    assert "repeated_laryngoscopy" in {s["code"] for s in ind.case_run.safety}
+
+    # Blocked awake intubation at light propofol sedation must not provoke laryngospasm.
+    sp = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=25), start=True)
+    sp.give_drug_bolus("propofol", 55.0)
+    advance_time(sp, 35.0, dt=0.5, monitors=False)
+    fb_blk = sp.attempt_intubation("dl")
+    assert fb_blk is not None and fb_blk.blocked
+    advance_time(sp, 15.0, dt=0.5, monitors=False)
+    assert sp.state.laryngospasm == 0.0

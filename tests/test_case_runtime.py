@@ -725,3 +725,139 @@ def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit
     debrief_early = command(early, "case_finish")["debrief"]
     outcomes_early = {o["id"]: (o["achieved"], o["exempt"]) for o in debrief_early["outcomes"]}
     assert outcomes_early["epinephrine"] == (False, False)
+
+
+@pytest.mark.parametrize("mg_per_kg", [4, 16])
+def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(mg_per_kg):
+    """ASA 2022 independent pathway accepts 4 or 16 mg/kg sugammadex reversal + wake-up as a valid resolution."""
+    session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+    session.engine.config.dt = 0.5
+    command(session, "run", running=True)
+    command(session, "speed", value=20)
+    command(session, "airway", mode="ETT", technique="dl")
+    command(session, "oral_airway", placed=True)
+    command(session, "two_hand_mask", active=True)
+    command(session, "drug_rate", key="propofol", rate=0)
+    command(session, "sugammadex", mg_per_kg=mg_per_kg)
+    for _ in range(200):
+        session.advance(0.25)
+        if session.engine.state.tof >= 95.0 and session.engine.state.display_bis > 72.0:
+            break
+    command(session, "bag_mask", active=False)
+    min_vt_ml = 5.0 * session.engine.patient.predicted_body_weight()
+    for _ in range(160):
+        session.advance(0.25)
+        s = session.engine.state
+        resp = session.engine.resp.state
+        if (
+            s.display_bis > 80.0
+            and s.loc < 0.20
+            and not resp.apnea
+            and resp.rr > 8.0
+            and resp.vt >= min_vt_ml
+            and s.tof >= 95.0
+        ):
+            break
+    debrief = command(session, "case_finish")["debrief"]
+    unmet = [o["id"] for o in debrief["outcomes"] if not o["achieved"]]
+    assert unmet == []
+    assert debrief["safety_events"] == []
+
+
+def test_esophageal_reintubation_while_paused_requires_sustained_capnography():
+    """Reintubating while paused invalidates stale capnography and requires 7 consecutive breaths > 7.5 mmHg."""
+    session = WebSession({"scenario_id": "esophageal_intubation", "practice_mode": "independent"})
+    session.engine.config.dt = 0.5
+    assert session.case_run is not None and session.scenario is not None
+    command(session, "airway", mode="ETT", technique="vl")
+    eng = session.engine
+    assert not eng.state.esophageal_intubation
+    assert not eng.state.etco2_signal_valid
+    assert eng.state.display_etco2 == 0.0
+    assert eng.etco2_readout.consecutive_breaths_above(7.5) == 0
+    outcomes = {o.id: o.check(eng) for o in session.scenario.outcomes}
+    assert outcomes["tracheal_capnography"] is False
+    assert outcomes["oxygenation_restored"] is False
+
+    eng.start()
+    for _ in range(30):
+        session.case_run.before_step()
+        eng.step(0.5)
+        session.case_run.observe(0.5)
+    assert 1 <= eng.etco2_readout.consecutive_breaths_above(7.5) < 7
+    outcomes_mid = {o.id: o.check(eng) for o in session.scenario.outcomes}
+    assert outcomes_mid["tracheal_capnography"] is False
+
+    for _ in range(60):
+        session.case_run.before_step()
+        eng.step(0.5)
+        session.case_run.observe(0.5)
+    breaths = eng.etco2_readout.consecutive_breaths_above(7.5)
+    assert breaths >= 7
+    eng.stop()
+    session.apply_command("vent", {"peep": 8.0})
+    session.apply_command("drug_bolus", {"key": "heparin", "amount": 1000.0})
+    assert eng.etco2_readout.consecutive_breaths_above(7.5) == breaths
+    outcomes_end = {o.id: o.check(eng) for o in session.scenario.outcomes}
+    assert outcomes_end["tracheal_capnography"] is True
+    assert outcomes_end["oxygenation_restored"] is True
+
+
+def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrolene():
+    session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent", "weight": 100})
+    session.engine.config.dt = 0.5
+    info = json.loads(session.info())
+    assert next(d for d in info["drugs"] if d["key"] == "dantrolene")["default_bolus"] == 250
+    command(session, "run", running=True)
+    command(session, "speed", value=50)
+    for _ in range(40):
+        session.step(0.1)
+    with pytest.raises(ValueError, match="controlled by the case"):
+        command(session, "malignant_hyperthermia", active=False)
+    actions: list[tuple[str, dict[str, object]]] = [
+        ("vaporizer", {"percent": 0}), ("fgf", {"o2": 10, "air": 0, "n2o": 0}),
+        ("vent", {"rr": 28}), ("drug_rate", {"key": "propofol", "rate": 100}),
+        ("drug_bolus", {"key": "dantrolene", "amount": 250}),
+        ("bair_hugger", {"target_c": 0}),
+    ]
+    for name, args in actions:
+        command(session, name, **args)
+    for _ in range(100):
+        session.step(0.1)
+    assert session.snapshot()["controls"]["dantrolene_total_mg"] == 250
+    report = command(session, "case_finish")["debrief"]
+    assert all(o["achieved"] for o in report["outcomes"])
+    assert any("Dantrolene 250 mg" in item["text"] for item in report["timeline"])
+
+
+def test_untreated_mh_case_earns_no_treatment_credit():
+    """Spontaneous hyperpnea raises minute ventilation without a ventilator change."""
+    session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
+    session.engine.config.dt = 0.25
+    command(session, "run", running=True)
+    command(session, "speed", value=50)
+    late_mvs = []
+    for step_idx in range(120):
+        session.step(0.1)
+        if step_idx >= 110:
+            assert not session.engine.resp.state.apnea
+            late_mvs.append(session.engine.state.mv)
+    assert min(late_mvs) > 10
+    report = command(session, "case_finish")["debrief"]
+    assert not any(o["achieved"] for o in report["outcomes"] if o["id"] != "stability")
+
+
+def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
+    """Giving succinylcholine after MH crisis onset fails the triggers outcome and logs a safety event."""
+    session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
+    session.engine.config.dt = 0.5
+    command(session, "run", running=True)
+    command(session, "speed", value=50)
+    for _ in range(40):
+        session.step(0.1)
+    command(session, "vaporizer", percent=0)
+    command(session, "drug_bolus", key="succinylcholine", amount=100)
+    report = command(session, "case_finish")["debrief"]
+    outcomes = {o["id"]: o["achieved"] for o in report["outcomes"]}
+    assert outcomes["triggers"] is False
+    assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])

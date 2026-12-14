@@ -6,7 +6,7 @@ normal supply. Severe injury accumulates below 20% supply (primate focal-ischemi
 thresholds in Astrup 1981; slower when more supply remains in Jones 1981), with
 slow penumbral injury modeled between 20% and 42%. Oxygen stores delay failure:
 after circulatory arrest, it starts at about 4 s and the EEG is flat at about
-11 s (de Vries 1998, 11 +/- 2 s to isoelectric EEG). Brief arrest allows rapid
+11 s (de Vries 1998, ~11 s to isoelectric EEG). Brief arrest allows rapid
 electrical recovery, whereas prolonged anoxia causes graded postanoxic cortical
 and brainstem impairment across 4-10 equivalent anoxic minutes with slowed acute
 post-ROSC cortical recovery while partial recovery remains possible beyond 5 min

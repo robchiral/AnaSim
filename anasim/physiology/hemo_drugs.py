@@ -500,7 +500,6 @@ def compute_step_ephedrine(
     dt_m = _finite_nonneg(dt_min)
     circ = clamp01(circulation)
     ag_shift = _finite_pos(agonist_shift, 1.0)
-    acid = clamp01(acidosis_factor)
     a_dr = _finite_pos(alpha_dr, 1.0)
     b1_dr = _finite_pos(beta1_dr, 1.0)
     b_hr = _finite_nonneg(base_hr, 70.0)
@@ -512,16 +511,17 @@ def compute_step_ephedrine(
     new_tol_ce = tol_in + (ce_raw - tol_in) * (
         -math.expm1(-math.log(2.0) * dt_m * circ / cfg.ephedrine_tolerance_half_min)
     )
-    ephedrine_raw = ce_raw / ag_shift
+    # Shift potency via eff_ce_ephedrine (which includes acidosis_factor), matching sibling
+    # catecholamines whose Emax is attenuated once outside by catechol_gain.
     ephedrine = _finite_nonneg(eff_ce_ephedrine) / ag_shift
     tol = cfg.ephedrine_tolerance_max * hill_function(
         new_tol_ce, cfg.ephedrine_tolerance_c50, cfg.ephedrine_tolerance_gamma,
     )
-    ephedrine_alpha_effect = acid * max(
-        0.0, hill_function(ephedrine_raw / a_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) - tol,
+    ephedrine_alpha_effect = max(
+        0.0, hill_function(ephedrine / a_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) - tol,
     )
-    ephedrine_beta_effect = acid * max(
-        0.0, hill_function(ephedrine_raw / b1_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) - tol,
+    ephedrine_beta_effect = max(
+        0.0, hill_function(ephedrine / b1_dr, cfg.ephedrine_c50, cfg.ephedrine_gamma) - tol,
     )
     prop_svr_gain = (
         1.0 + cfg.ephedrine_propofol_svr_gain * hill_function(cp, 2.0, 1.5)

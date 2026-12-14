@@ -20,6 +20,7 @@ from anasim.core.projection import (
     circuit_connected,
     is_arterial_mechanical_perfusing,
 )
+from anasim.patient.pk_models import janmahasatian_ffm
 
 from .base import (
     CaseEvent,
@@ -48,10 +49,13 @@ def _setup_last_crisis(engine) -> None:
 
 
 def _trigger_last_crisis(engine) -> None:
-    """Deliver accidental intravascular 12 mL 0.5% bupivacaine (60 mg IV)."""
+    """Deliver accidental intravascular 0.5% bupivacaine scaled to lean mass (12 mL / 60 mg at 70 kg M)."""
+    p = engine.patient
+    ffm = janmahasatian_ffm(p.weight, p.height, p.sex == "male")
+    vol_ml = round(max(6.0, min(22.0, 12.0 * (ffm / 54.5))), 1)
     engine.give_epidural_bolus(
         drug="bupivacaine",
-        volume_ml=12.0,
+        volume_ml=vol_ml,
         concentration_pct=0.5,
         accidental_intravascular=True,
     )
@@ -86,7 +90,8 @@ def _benzodiazepine_given(engine) -> bool:
 
 
 def _seizures_controlled(engine) -> bool:
-    return not engine.state.convulsions and engine.toxicity.seizure_activity < 0.25
+    act = engine.toxicity.seizure_activity
+    return not engine.state.convulsions and math.isfinite(act) and act < 0.25
 
 
 def _lipid_bolus_target_ml(engine) -> float:
@@ -271,7 +276,8 @@ def create_last_crisis() -> Scenario:
         ecmo_rescue = _arterial_ecmo_rescue(engine)
         if not _seizures_controlled(engine):
             missing.append("Control seizure activity with midazolam")
-        if not ecmo_rescue and engine.toxicity.conduction_block >= 0.35:
+        cb = engine.toxicity.conduction_block
+        if not ecmo_rescue and (not math.isfinite(cb) or cb >= 0.35):
             missing.append("Continue lipid rescue and oxygenation until wide-complex block resolves")
         if not _ventilation_or_breathing(engine):
             missing.append("Maintain assisted ventilation or spontaneous breathing")

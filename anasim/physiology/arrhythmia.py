@@ -95,9 +95,7 @@ class ArrhythmiaModel:
         stress = clamp01(max(ischemia * depletion, hypoxia))
         new_stress = clamp01((stress - 0.25) / 0.75)
         decayed_stress = self._post_shock_stress * math.exp(-self._post_shock_s / REFIBRILLATION_TAU_S)
-        if before == RhythmType.VFIB:
-            self._post_shock_stress = new_stress
-        elif not perfusing:
+        if before == RhythmType.VFIB or not perfusing:
             self._post_shock_stress = max(decayed_stress, new_stress)
         else:
             self._post_shock_stress = decayed_stress
@@ -174,7 +172,9 @@ class ArrhythmiaModel:
         if rhythm == RhythmType.ASYSTOLE:
             pacemaker = clamp01(1.0 - 1.15 * energy_failure) * (1.0 - 0.90 * hypotherm) * (1.0 - 0.90 * hyperk)
             if energy_reserve <= 0.0 and not compressions:
-                pacemaker *= clamp01((0.35 - energy_failure) / 0.35)
+                exhausted_keep = clamp01((0.35 - energy_failure) / 0.35)
+                perf_support = clamp01(drug_delivery / 0.25)
+                pacemaker *= exhausted_keep + perf_support * (1.0 - exhausted_keep)
             escape_target = (
                 RhythmType.SINUS_BRADY if (stress > 0.5 or energy_failure > 0.1) else RhythmType.SINUS
             )

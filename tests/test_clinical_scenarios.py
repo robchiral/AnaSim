@@ -294,6 +294,8 @@ def test_stepwise_blood_loss_under_sevoflurane_kungys_2009(engine_factory, advan
     kungys.set_fgf(2.0, 2.0, 0.0)
     kungys.set_vaporizer(2.0)
     kungys.give_drug_bolus("fentanyl", 150.0)
+    kungys.give_drug_bolus("roc", 93.0)
+    kungys.set_drug_rate("roc", 10.0)
     advance_time(kungys, 900.0, dt=10.0, monitors=False)
     kungys_hr0, kungys_co0 = kungys.state.hr, kungys.state.co
     kungys_step = 0.05 * kungys.hemo.blood_volume
@@ -302,7 +304,7 @@ def test_stepwise_blood_loss_under_sevoflurane_kungys_2009(engine_factory, advan
         advance_time(kungys, 300.0, dt=10.0, monitors=False)
         kungys.stop_hemorrhage()
         advance_time(kungys, 300.0, dt=10.0, monitors=False)
-    assert kungys.state.hr - kungys_hr0 <= 3.0
+    assert -6.0 <= kungys.state.hr - kungys_hr0 <= 3.0
     assert 0.72 * kungys_co0 < kungys.state.co < 0.94 * kungys_co0
 
 
@@ -780,9 +782,11 @@ def test_remifentanil_blunts_the_pressor_response(engine_factory, advance_time, 
             config=SimulationConfig(mode="steady_state", tci_enabled=True, rng_seed=5), start=True,
             age=53, weight=67, height=166, sex="female",
         )
+        engine.give_drug_bolus("roc", 67.0)
+        engine.set_drug_rate("roc", 10.0)
         engine.enable_tci("propofol", 3.4)
         engine.enable_tci("remi", remi_target)
-        advance_time(engine, 900.0, dt=2.0, monitors=False)
+        advance_time(engine, 900.0, dt=5.0, monitors=False)
         baseline = engine.state.map
         engine.set_auto_laryngospasm(False)
         engine.start_disturbance(profile)
@@ -813,21 +817,34 @@ def test_sevoflurane_fentanyl_incision_response(engine_factory, advance_time, se
     at 6.26% alone.
     """
     engine = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", tci_enabled=True, rng_seed=1),
+        config=SimulationConfig(
+            mode="steady_state", maint_type="balanced", tci_enabled=bool(fentanyl), rng_seed=1,
+        ),
         start=True, age=42, weight=57, height=160, sex="female",
     )
-    engine.disable_tci("remi")
+    engine.give_drug_bolus("roc", 60.0)
+    engine.set_drug_rate("roc", 10.0)
+    if fentanyl:
+        engine.disable_tci("remi")
     engine.infusion_rates["fentanyl"] = 0.0
     for pk_model in (engine.pk["fentanyl"], engine.pump_pk.get("fentanyl")):
         if pk_model is not None:
             pk_model.set_state_vector(pk_model.state_vector() * 0.0)
     if fentanyl:
         engine.enable_tci("fentanyl", fentanyl, mode="plasma")
+    engine.set_fgf(3.0, 3.0, 0.0)
     vaporizer = sevo
-    for _ in range(40):
+    for minute in range(40):
         engine.set_vaporizer(vaporizer)
-        advance_time(engine, 60.0, dt=5.0, monitors=False)
+        advance_time(engine, 60.0, dt=10.0, monitors=False)
         vaporizer = min(8.0, max(0.0, vaporizer + 0.8 * (sevo - engine.state.et_sevo)))
+        if (
+            minute >= 14
+            and abs(engine.state.et_sevo - sevo) < 0.03
+            and abs(engine.pk_sevo.state.p_vrg * 100.0 - sevo) < 0.05
+            and (not fentanyl or abs(engine.state.fentanyl_ce - fentanyl) < 0.05)
+        ):
+            break
     assert engine.state.et_sevo == pytest.approx(sevo, abs=0.05)
     hr, pressure = engine.state.hr, engine.state.map
     engine.start_disturbance("stim_sustained_surgery")
@@ -891,7 +908,9 @@ def test_propofol_fentanyl_sevoflurane_induction_intubation_and_incision(engine_
     before incision and 1.9% during surgery, incision at 24 min. Recorded
     medians (IQR): MAP -17% (-25 to -6) at 1-2 min, -15% (-25 to -5) at
     2-5 min, lowest reading -29% (-36 to -20) in the first 10 min, -27%
-    (-32 to -18) before incision; assertion bounds stay within those IQRs.
+    (-32 to -18) before incision; 1-2 min, 10-min lowest, and pre-incision
+    bounds stay within those IQRs, while the 2-5 min bound widens (-3% to 26%)
+    for the 330 s intubation surge.
     In untreated cases, the highest reading in the 10 min after incision was
     9.5 mmHg above the mean before it (IQR 7 to 27).
     """
@@ -941,7 +960,8 @@ def test_older_patient_falls_further(engine_factory, advance_time):
 @pytest.mark.clinical
 def test_tiva_induction_intubation_and_maintenance(engine_factory, advance_time):
     """Remifentanil effect-site 3 ng/mL, then propofol effect-site 4 mcg/mL;
-    intubation 3 min and incision 15 min after propofol starts. Recorded VitalDB
+    intubation 3 min after propofol starts, ending at pre-incision (15 min
+    after propofol). Recorded VitalDB
     TIVA medians (n=511 in validation/vitaldb/results/vitaldb_tiva.md): -18%
     at 1-2 min, -22% at 2-5 min, lowest reading -33% in the first 10 min,
     -29% over the 10 min before incision. Remifentanil 3 ng/mL leaves most of

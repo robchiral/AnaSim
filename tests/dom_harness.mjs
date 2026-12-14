@@ -5,7 +5,37 @@ const VOID_TAGS = new Set([
 
 const toDataAttr = (prop) => `data-${prop.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 
+const HTML_ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": "\u00a0" };
+const decodeEntities = (text) => text.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (m) => HTML_ENTITIES[m] ?? m);
+
+function splitTopLevel(str, delimiter) {
+  const out = [];
+  let depth = 0, quote = "", start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(" || ch === "[") depth++;
+    else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+    else if (depth === 0 && (delimiter === " " ? /\s/.test(ch) : ch === delimiter)) {
+      const part = str.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = str.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
 function matchesSimpleSelector(el, sel) {
+  const isMatch = /^:is\((.*)\)$/i.exec(sel);
+  if (isMatch) {
+    return splitTopLevel(isMatch[1], ",").some((sub) => matchesSimpleSelector(el, sub));
+  }
   const m = /^([a-z0-9-]+)?((?:#[\w-]+|\.[\w-]+|\[[\w-]+(?:=["']?[^"'\]]*["']?)?\])*)$/i.exec(sel);
   if (!m) return false;
   if (m[1] && el.tag !== m[1].toLowerCase()) return false;
@@ -22,9 +52,9 @@ function matchesSimpleSelector(el, sel) {
 }
 
 function matchesSelector(el, selector) {
-  return selector.split(",").some((group) => {
-    const parts = group.trim().split(/\s+/);
-    if (!matchesSimpleSelector(el, parts.at(-1))) return false;
+  return splitTopLevel(selector, ",").some((group) => {
+    const parts = splitTopLevel(group, " ");
+    if (!parts.length || !matchesSimpleSelector(el, parts.at(-1))) return false;
     let cur = el.parentElement;
     for (let i = parts.length - 2; i >= 0; i--) {
       while (cur && !matchesSimpleSelector(cur, parts[i])) cur = cur.parentElement;
@@ -141,6 +171,12 @@ export class MockElement extends EventTarget {
 
   removeAttribute(name) {
     delete this.attrs[name];
+    if (name === "hidden") this.hidden = false;
+    else if (name === "disabled") this.disabled = false;
+    else if (name === "open") this.open = false;
+    else if (name === "checked") this.checked = false;
+    else if (name === "selected") this.selected = false;
+    else if (name === "required") this.required = false;
   }
 
   setAttribute(name, value) {
@@ -277,7 +313,8 @@ export function parseFragment(markup) {
       if (!slash && !VOID_TAGS.has(el.tag)) stack.push(el);
     } else if (text && text.trim()) {
       const cur = stack.at(-1);
-      cur.textContent = cur.textContent ? `${cur.textContent}${text.trim()}` : text.trim();
+      const decoded = decodeEntities(text.trim());
+      cur.textContent = cur.textContent ? `${cur.textContent}${decoded}` : decoded;
     }
   }
   return [...root.children];

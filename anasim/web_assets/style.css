@@ -78,7 +78,6 @@
   --num-primary: clamp(36px, 3.3vw, 48px);
   --num-pressure: clamp(24px, 2.3vw, 32px);
   --num-secondary: 22px;
-  --num-compact: 20px;
 
   /* 4px spacing scale */
   --sp-1: 4px;
@@ -1577,7 +1576,6 @@ kbd {
 }
 
 .inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2); font-size: var(--text-base); color: var(--text-secondary); }
-label.inline { grid-template-columns: auto minmax(0, 1fr); }
 .choice-status-row {
   display: flex;
   align-items: center;

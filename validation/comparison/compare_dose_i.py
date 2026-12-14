@@ -480,7 +480,7 @@ def _build_markdown(out: dict[str, Any]) -> str:
 
     lines += [
         "",
-        "### Paired patient-level differences vs AnaSim (default, VitalDB-cal) — comparator minus AnaSim",
+        "### Paired patient-level differences vs AnaSim (default, VitalDB-cal; comparator minus AnaSim)",
         "",
         "| Comparator | Stop-rule |bias| diff (95% CI) | Stop-rule MAE diff (95% CI) | Unstopped |bias| diff (95% CI) |",
         "|---|---|---|---|",

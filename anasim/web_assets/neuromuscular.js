@@ -4,6 +4,16 @@ export class NeuromuscularDisplay {
   constructor() {
     this.lastBarKey = null;
     this.lastPtcMode = null;
+    this.titleEl = $("nmb-title");
+    this.valueEl = $("nmb-value");
+    this.detailEl = $("nmb-detail");
+    this.statusEl = $("nmb-status");
+    this.resultEl = $("nmb-result");
+    this.modeEl = $("nmb-mode");
+    this.repeatEl = $("nmb-repeat");
+    this.measureEl = $("nmb-measure");
+    this.barsEl = $("nmb-bars");
+    this.barEls = [0, 1, 2, 3].map((i) => $(`nmb-t${i + 1}`));
   }
 
   update(nmb, time, ended) {
@@ -36,35 +46,31 @@ export class NeuromuscularDisplay {
         quality = reading.ratio >= 90 && !t1Depressed ? "recovered" : "";
       }
     }
-    setText($("nmb-title"), title);
-    setText($("nmb-value"), value);
-    setText($("nmb-detail"), detail);
+    setText(this.titleEl, title);
+    setText(this.valueEl, value);
+    setText(this.detailEl, detail);
     // Automatic readings are at most one interval old, so show the countdown instead.
     const stimulation = single ? "Stimulating" : ptc ? "PTC stimulating" : `Pulse ${nmb.pulses}/4`;
-    setText($("nmb-status"), nmb.measuring ? stimulation :
+    setText(this.statusEl, nmb.measuring ? stimulation :
       nmb.next !== null ? `Next ${Math.ceil(nmb.next)} s` :
       reading ? `${Math.floor(Math.max(0, time - reading.time))} s ago` : "");
-    const resultEl = $("nmb-result");
-    if (resultEl.dataset.quality !== quality) resultEl.dataset.quality = quality;
-    const modeEl = $("nmb-mode");
-    if (modeEl.value !== nmb.mode) modeEl.value = nmb.mode;
+    if (this.resultEl.dataset.quality !== quality) this.resultEl.dataset.quality = quality;
+    if (this.modeEl.value !== nmb.mode) this.modeEl.value = nmb.mode;
     const modeDisabled = ended || nmb.measuring;
-    if (modeEl.disabled !== modeDisabled) modeEl.disabled = modeDisabled;
-    const repeatEl = $("nmb-repeat");
+    if (this.modeEl.disabled !== modeDisabled) this.modeEl.disabled = modeDisabled;
     const repeatStr = String(nmb.repeat);
-    if (repeatEl.value !== repeatStr) repeatEl.value = repeatStr;
-    if (repeatEl.disabled !== ended) repeatEl.disabled = ended;
+    if (this.repeatEl.value !== repeatStr) this.repeatEl.value = repeatStr;
+    if (this.repeatEl.disabled !== ended) this.repeatEl.disabled = ended;
     if (this.lastPtcMode !== ptc) {
       this.lastPtcMode = ptc;
-      for (const opt of repeatEl.options ?? []) {
+      for (const opt of this.repeatEl.options ?? []) {
         const interval = Number(opt.value);
         const optDisabled = ptc && interval > 0 && interval < 60;
         if (opt.disabled !== optDisabled) opt.disabled = optDisabled;
       }
     }
-    const measureEl = $("nmb-measure");
     const measureDisabled = ended || nmb.measuring || nmb.wait > 0;
-    if (measureEl.disabled !== measureDisabled) measureEl.disabled = measureDisabled;
+    if (this.measureEl.disabled !== measureDisabled) this.measureEl.disabled = measureDisabled;
 
     const reference = nmb.baseline ?? 1;
     const barKey = !reading || ptc
@@ -72,10 +78,10 @@ export class NeuromuscularDisplay {
       : `${nmb.mode}|${reference}|${nmb.baseline === null}|${reading.responses.join(",")}`;
     if (barKey !== this.lastBarKey) {
       this.lastBarKey = barKey;
-      const bars = $("nmb-bars");
+      const bars = this.barsEl;
       bars.hidden = !reading || ptc;
       for (let i = 0; i < 4; i++) {
-        const bar = $(`nmb-t${i + 1}`);
+        const bar = this.barEls[i];
         bar.hidden = single && i > 0;
         const amplitude = reading?.responses[i] ?? 0;
         bar.style.setProperty("--height", `${Math.min(100, 100 * amplitude / reference)}%`);

@@ -797,7 +797,8 @@ def test_paused_methemoglobinemia_stop_restores_display_spo2(engine_factory, adv
     advance_time(eng, 10.0, dt=0.5, monitors=True)
     spo2_base = eng.state.display_spo2
     eng.trigger_methemoglobinemia("benzocaine", severity=0.5)
-    advance_time(eng, 180.0, dt=1.0, monitors=True)
+    advance_time(eng, 165.0, dt=5.0, monitors=False)
+    advance_time(eng, 15.0, dt=1.0, monitors=True)
     assert eng.state.display_spo2 < spo2_base - 3.0
     eng.stop()
     eng.stop_methemoglobinemia()
@@ -910,7 +911,8 @@ def test_paused_rhythm_neuraxial_peep_and_ecg_lead_updates_sync_immediately(engi
     # Paused stop_neuraxial updates display_bis immediately.
     hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=49), start=True)
     hs.trigger_high_spinal()
-    advance_time(hs, 155.0, dt=1.0)
+    advance_time(hs, 145.0, dt=5.0, monitors=False)
+    advance_time(hs, 10.0, dt=1.0, monitors=True)
     assert hs.state.display_bis < 65.0
     hs.stop()
     hs.stop_neuraxial()

@@ -217,6 +217,8 @@ class ROTEMResult:
 
     def progress_at(self, now: float) -> dict[str, object]:
         """Return progressive time-gated ROTEM readings at simulation timestamp now (s)."""
+        if not math.isfinite(now) or not math.isfinite(self.started_at):
+            return {"status": "preparing", "elapsed_run_s": 0.0}
         elapsed = now - self.started_at
         if elapsed < 0.0:
             return {"status": "preparing", "elapsed_run_s": 0.0}
@@ -481,16 +483,13 @@ class CoagulationModel:
         self._bled_plasma_ml = 0.0
 
     def _consume_capillary_leak(self, capillary_leak_ml: float | None) -> None:
-        """Track plasma-protein loss from capillary leak so crystalloid rescue dilutes factors."""
+        """Track net plasma-protein capillary leak and lymphatic refill so refill does not dilute factors."""
         if capillary_leak_ml is None or not math.isfinite(capillary_leak_ml):
             return
         leak = max(0.0, float(capillary_leak_ml))
-        if leak < self._last_capillary_leak_ml:
-            self._last_capillary_leak_ml = leak
-            return
         d_leak = leak - self._last_capillary_leak_ml
         self._last_capillary_leak_ml = leak
-        if d_leak > 0.0 and self._pv_mix_ml is not None:
+        if d_leak != 0.0 and self._pv_mix_ml is not None:
             self._pv_mix_ml = max(500.0, self._pv_mix_ml - d_leak)
             if self._last_target_pv_ml is not None:
                 self._last_target_pv_ml = max(500.0, self._last_target_pv_ml - d_leak)
@@ -1052,7 +1051,8 @@ class CoagulationModel:
         dys = clamp01(float(st.cpb_platelet_dysfunction))
         lysis = clamp01(float(thrombolysis_level))
 
-        acid_frac = clamp01((7.35 - float(ph)) / 0.35)
+        ph_val = clamp(float(ph), 6.0, 8.2) if math.isfinite(ph) else 7.4
+        acid_frac = clamp01((7.35 - ph_val) / 0.35)
         acid_ct = 1.0 + 0.35 * acid_frac
         acid_clot = 1.0 - 0.18 * acid_frac
 
@@ -1109,7 +1109,6 @@ class CoagulationModel:
         # Severe acidemia (pH < 7.12 -> 6.91) enhances basal and r-tPA-evoked fibrinolysis
         # at 37 C in human whole-blood EXTEM while antifibrinolytic blockade (APTEM) abolishes it
         # (Dirkmann 2013 in vitro: CLI45 95 -> 81% alone, 77 -> 49% with r-tPA at pH 6.91).
-        ph_val = float(ph) if math.isfinite(ph) else 7.4
         severe_acid = clamp01((7.12 - ph_val) / 0.22)
         severe_acid_s = severe_acid * severe_acid * (3.0 - 2.0 * severe_acid)
         eff_lysis = clamp01(lysis * (1.0 + 0.75 * severe_acid_s) + 0.18 * severe_acid_s)
@@ -1232,8 +1231,9 @@ class CoagulationModel:
             if (heptem.mcf_mm >= 2.0 and intem.ct_s > 0.0)
             else None
         )
+        safe_drawn_at = float(drawn_at) if math.isfinite(drawn_at) else 0.0
         return ROTEMResult(
-            drawn_at=float(drawn_at),
+            drawn_at=safe_drawn_at,
             extem=extem,
             intem=intem,
             heptem=heptem,

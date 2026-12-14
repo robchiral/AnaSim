@@ -297,6 +297,7 @@ def test_seeded_fatigue_does_not_recover_under_severe_obstruction(engine_factory
     obs.set_fgf(0.0, 10.0)
     obs.set_airway_obstruction(0.85)
     advance_time(obs, 120.0, dt=0.5, monitors=False)
+    assert obs.resp_mech.effort.muscle.load > RespiratoryFatigue.SUSTAINABLE_LOAD
     obs.resp_mech.effort.muscle.fast_fatigue = 0.50
     advance_time(obs, 120.0, dt=0.5, monitors=False)
     assert obs.resp_mech.effort.muscle.fast_fatigue >= 0.50
@@ -353,13 +354,33 @@ def test_baseline_pimax_scales_with_age_sex_and_hfref_and_limits_endurance(patie
 
 @pytest.mark.invariant
 def test_hypoxic_fatigue_does_not_recover_above_hypoxic_sustainable_load():
-    """Severe hypoxemia prevents fatigue recovery whenever inspiratory load exceeds hypoxic sustainable capacity."""
-    m = RespiratoryFatigue(max_pressure=80.0)
-    m.fast_fatigue = 0.45
-    m.slow_fatigue = 0.30
-    m.oxygen_fraction = 0.25
-    f0 = m.fatigue
-    # Load 28 cmH2O (ratio 0.35): below normoxic sustainable (0.40) but above hypoxic sustainable (~0.22).
+    """Severe hypoxemia blocks fatigue recovery at loads below normoxic sustainable capacity."""
+    hypoxic = RespiratoryFatigue(max_pressure=80.0)
+    normoxic = RespiratoryFatigue(max_pressure=80.0)
+    for model in (hypoxic, normoxic):
+        model.fast_fatigue = 0.45
+        model.slow_fatigue = 0.30
+    hypoxic.oxygen_fraction = 0.25
+    normoxic.oxygen_fraction = 1.0
+    f0 = hypoxic.fatigue
+    # Load 8 cmH2O (ratio 0.10): below normoxic sustainable (0.15) but above hypoxic sustainable (0.0375).
     for _ in range(120):
-        m.step(1.0, 28.0)
-    assert m.fatigue >= f0 - 1e-6
+        hypoxic.step(1.0, 8.0)
+        normoxic.step(1.0, 8.0)
+    assert hypoxic.fatigue >= f0 - 1e-6
+    assert normoxic.fatigue < f0 - 0.04
+
+
+@pytest.mark.invariant
+def test_respiratory_fatigue_snaps_to_exact_zero_after_rest():
+    """RespiratoryFatigue load decays to exact 0.0 during prolonged rest/paralysis."""
+    fat = RespiratoryFatigue(70.0)
+    for _ in range(300):
+        fat.step(1.0, 20.0, load_scale=1.0)
+    assert fat.load > 0.1
+    for _ in range(3600):
+        fat.step(1.0, 0.0, load_scale=1.0)
+    assert fat.load == 0.0
+    for _ in range(600):
+        fat.step(3600.0, 0.0, load_scale=1.0)
+    assert fat.fast_fatigue == 0.0 and fat.slow_fatigue == 0.0 and fat.fatigue == 0.0

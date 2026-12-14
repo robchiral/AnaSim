@@ -281,7 +281,7 @@ def replay_bis_anasim(
     *,
     concomitant_opioids: bool = True,
 ) -> np.ndarray:
-    """AnaSim Eleveld propofol PK + BIS with 15 s display filter (matching vitaldb_anesthetics.py)."""
+    """AnaSim Eleveld propofol PK + BIS with 2 s display filter (matching vitaldb_anesthetics.py)."""
     n = len(u_prop_mg_s)
     eng = SimulationEngine(
         spec.to_anasim_patient(),
@@ -793,7 +793,7 @@ def _ares_hemo_corrected_1s(
     hr_arr[0] = y[2] + pd_hemo.base_hr * pd_hemo.ltde_hr
     sv_arr[0] = y[1] + pd_hemo.base_sv * pd_hemo.ltde_sv
 
-    # Integrate in 5-s blocks with 1-s evaluation using exact midpoint concentrations.
+    # Integrate in 5-s blocks with 1-s evaluation using block-mean concentrations.
     block = 5
     for start in range(0, n - 1, block):
         end = min(start + block, n - 1)

@@ -325,7 +325,8 @@ class CardioplegiaController:
         self._dose_delivered_ml = 0.0
         self.protection_window_s = rec.protection_window_s
         # Preview initial CS pressure with patient viscosity so paused readouts match step 1.
-        eff_visc = viscosity_ratio * (1.0 - 0.35 * rec.crystalloid_fraction)
+        visc_safe = clamp(float(viscosity_ratio), 0.2, 10.0) if math.isfinite(viscosity_ratio) else 1.0
+        eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
         if norm_route == "antegrade" or not can_infuse:
             self.last_cs_pressure_mmhg = 0.0
         else:
@@ -411,19 +412,23 @@ class CardioplegiaController:
 
         cad_severity = clamp01((2.5 - coronary_flow_reserve) / 1.5)
         delivered_ml = 0.0
+        unthrottled_ml = 0.0
         rec: CardioplegiaRecipe | None = None
         blood_frac = 0.0
         if self.active_infusion and self.remaining_ml > 1e-6:
             rec = self.recipe(self.protocol, self.phase)
             blood_frac = 1.0 - rec.crystalloid_fraction
-            delivered_ml = min(self.remaining_ml, self.flow_ml_min * (dt / 60.0))
+            unthrottled_ml = min(self.remaining_ml, self.flow_ml_min * (dt / 60.0))
+            delivered_ml = unthrottled_ml
             if blood_frac > 0.0 and not blood_supply_available:
                 delivered_ml = 0.0
             else:
                 if max_crystalloid_ml is not None and rec.crystalloid_fraction > 0.0:
-                    delivered_ml = min(delivered_ml, max(0.0, float(max_crystalloid_ml)) / rec.crystalloid_fraction)
+                    max_cryst = float(max_crystalloid_ml) if math.isfinite(max_crystalloid_ml) else 0.0
+                    delivered_ml = min(delivered_ml, max(0.0, max_cryst) / rec.crystalloid_fraction)
                 if max_delivered_ml is not None:
-                    delivered_ml = min(delivered_ml, max(0.0, float(max_delivered_ml)))
+                    max_del = float(max_delivered_ml) if math.isfinite(max_delivered_ml) else 0.0
+                    delivered_ml = min(delivered_ml, max(0.0, max_del))
             self.infusion_stalled = delivered_ml <= 1e-9
         else:
             self.infusion_stalled = False
@@ -461,11 +466,16 @@ class CardioplegiaController:
                 self.time_since_dose_s = 0.0
 
             # Delivery pressure mechanics (Partington 1989; Ikonomidis 1994; Allen 1995).
-            eff_visc = viscosity_ratio * (1.0 - 0.35 * rec.crystalloid_fraction)
+            if delivered_ml >= unthrottled_ml - 1e-9:
+                realized_flow = self.flow_ml_min
+            else:
+                realized_flow = min(self.flow_ml_min, delivered_ml / (dt / 60.0))
+            visc_safe = clamp(float(viscosity_ratio), 0.2, 10.0) if math.isfinite(viscosity_ratio) else 1.0
+            eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
             if self.route == "antegrade":
                 # Aortic root pressure ~70-100 mmHg at 250 mL/min; rises modestly with CAD stenosis.
                 root_r = (0.31 + 0.14 * cad_severity) * max(0.5, eff_visc)
-                out.delivery_pressure_mmhg = clamp(self.flow_ml_min * root_r, 0.0, 250.0)
+                out.delivery_pressure_mmhg = clamp(realized_flow * root_r, 0.0, 250.0)
                 out.coronary_sinus_pressure_mmhg = 0.0
                 # Partington 1989 (canine): antegrade maldistribution behind severe CAD limits full arrest coverage;
                 # combined antegrade + retrograde perfusion closes the distribution gap (Allen 1995).
@@ -476,14 +486,14 @@ class CardioplegiaController:
                 # Warm perfusate (37 °C) runs lower CS pressure (~16-28 mmHg at 200-300 mL/min)
                 # than cold perfusate (8-10 °C), which exceeds 40 mmHg above ~280-320 mL/min.
                 cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
-                cs_p = self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
+                cs_p = realized_flow * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
                 out.delivery_pressure_mmhg = cs_p
                 out.coronary_sinus_pressure_mmhg = cs_p
                 # Retrograde bypasses epicardial stenoses but underperfuses the RV free wall
                 # (Partington 1989; Allen 1995); warm retrograde requires >=200 mL/min to limit
                 # coronary venous acidosis (Ikonomidis 1994). Blend smoothly across 22-26 °C.
                 warm_blend = clamp01((self.temp_c - 22.0) / 4.0)
-                warm_cov = 0.84 * (0.72 + 0.28 * clamp01((self.flow_ml_min - 50.0) / 150.0))
+                warm_cov = 0.84 * (0.72 + 0.28 * clamp01((realized_flow - 50.0) / 150.0))
                 base_cov = 0.90 + warm_blend * (warm_cov - 0.90)
                 if self.had_antegrade_this_clamp:
                     combo_floor = 0.98 - 0.06 * warm_blend

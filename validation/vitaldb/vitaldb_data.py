@@ -288,7 +288,7 @@ def pft_group(case: dict[str, Any]) -> str:
 
 
 def is_legacy_core(case: dict[str, Any]) -> bool:
-    """Prior narrow reference subset: age <= 70, weight <= 100, BMI <= 32, open supine."""
+    """Legacy-core narrow reference subset: age <= 70, weight <= 100, BMI <= 32, open supine."""
     age = optional_float(case, "age")
     weight = optional_float(case, "weight")
     height = optional_float(case, "height")
@@ -306,7 +306,7 @@ def is_legacy_core(case: dict[str, Any]) -> bool:
 
 
 def is_legacy_hemo_core(case: dict[str, Any]) -> bool:
-    """Prior TIVA hemodynamic reference subset: GenSurg, ASA 1-2, normotensive, weight <= 100, BMI <= 32."""
+    """Legacy-core TIVA hemodynamic reference subset: GenSurg, ASA 1-2, normotensive, weight <= 100, BMI <= 32."""
     weight = optional_float(case, "weight")
     height = optional_float(case, "height")
     if weight is None or height is None or height <= 0:

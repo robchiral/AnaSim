@@ -1,9 +1,9 @@
 """Head-to-head BIS comparison on VitalDB TIVA (untouched by calibration for all models).
 
-Evaluates AnaSim (Eleveld 2018 + 15 s display filter), PAS 2.0 (Eleveld PK/PD and Eleveld PK +
-Bouillon BIS), and AReS (Eleveld PK/PD, Surface & No-interaction, both as shipped at t_s=5 s and
-as exact 1-s continuous lsim diagnostic) on the exact VitalDB TIVA cohort from
-``validation/vitaldb/vitaldb_anesthetics.py``.
+Evaluates AnaSim (Eleveld 2018 + 2 s display filter), PAS 2.0 (Eleveld PK/PD and Eleveld PK +
+Bouillon BIS), and AReS (Surface & No-interaction: as shipped at t_s=5 s with Eleveld PK/PD, and
+as exact 1-s continuous lsim diagnostic with Eleveld propofol and Minto remifentanil PK) on the exact
+VitalDB TIVA cohort from ``validation/vitaldb/vitaldb_anesthetics.py``.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 from validation.vitaldb.vitaldb_replay import delivery  # noqa: E402
 
 MODEL_SPECS: list[tuple[str, str]] = [
-    ("anasim", "AnaSim (Eleveld + 15 s filter)"),
+    ("anasim", "AnaSim (Eleveld + 2 s filter)"),
     ("pas_eleveld", "PAS 2.0 (Eleveld PK/PD)"),
     ("pas_bouillon", "PAS 2.0 (Eleveld PK + Bouillon BIS)"),
     ("ares_shipped_surface", "AReS (as shipped, t_s=5 s, Surface)"),

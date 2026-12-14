@@ -58,12 +58,13 @@ class ThermalModel:
         wt_per_bsa = patient.weight / max(0.5, self.surface_area)
         self.redistribution_morphometric_factor = clamp(1.0 - 0.042 * (wt_per_bsa - 38.7), 0.22, 1.15)
         # Awake vasomotor tone holds core temperature at baseline: heat loss
-        # matches basal production there. Anesthesia replaces it with the
-        # passive vasodilated conductance in proportion to depth.
-        basal_temp_factor = max(0.25, TEMP_METABOLIC_COEFFICIENT ** (37.0 - patient.baseline_temp))
+        # matches basal production there. Anchor conductance at >= 36.5 °C so
+        # hypothermic startups do not distort skin conductance after rewarming.
+        conductance_ref_temp = max(patient.baseline_temp, 36.5)
+        basal_temp_factor = max(0.25, TEMP_METABOLIC_COEFFICIENT ** (37.0 - conductance_ref_temp))
         self.awake_conductance = (
             self.heat_production_basal * basal_temp_factor
-            / max(1.0, patient.baseline_temp - self.tuning.ambient_temp_c)
+            / max(1.0, conductance_ref_temp - self.tuning.ambient_temp_c)
         )
         self._anesthetized_conductance = max(
             1.12 * self.awake_conductance,
@@ -100,6 +101,7 @@ class ThermalModel:
             )
         )
         self._extracorporeal_thermal_engaged = False
+        self._thermal_2cpt_weight = 0.0
 
     def add_fluid_heat_j(
         self, volume_ml: float, infusate_temp_c: float, core_temp_c: float, *, is_blood: bool = False,
@@ -247,9 +249,9 @@ class ThermalModel:
         depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
         metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(depth_index)
-        # Whole-body VO2 falls along Q10 ~2.4 to deep hypothermic CPB (Fox 1982:
-        # 20 °C human CPB asymptote 35 mL/min/m^2 vs 160 mL/min/m^2 normothermic
-        # animal composite, ~22%); 0.12 floor preserves DHCA curve to 15-18 °C.
+        # 0.93/°C gives Q10 ~2.07; combined with 20% anesthetic depression, 20 °C VO2 is ~23%
+        # of awake normothermic baseline (matching Fox 1982: 20 °C human CPB asymptote 35 vs
+        # 160 mL/min/m^2 normothermic composite, ~22%, apparent Q10 ~2.4); 0.12 floor preserves DHCA to 15-18 °C.
         metabolic_factor = max(0.12, metabolic_factor) * (1.0 + SHIVER_MAX_MULTIPLIER * safe_shiver)
         return depth_index, metabolic_factor
 
@@ -404,7 +406,7 @@ class ThermalModel:
                 if self.redistributed_heat_j > 0.0:
                     recover_gate = (
                         clamp01((0.15 - redist_depth) / 0.15)
-                        * clamp01((temp_c - (self.baseline_temp - 0.8)) / 0.6)
+                        * clamp01((temp_c - (self._base_ref_temp - 0.8)) / 0.6)
                         * circ
                     )
                     if recover_gate > 0.0:
@@ -458,7 +460,11 @@ class ThermalModel:
         # heat transfer during hypothermic CPB rewarming, while warm post-bypass
         # anesthetic vasodilation drives convective core-to-periphery afterdrop.
         periph_cold_vc = clamp01((35.5 - self.peripheral_temp_c) / 4.5)
-        hx_vc_blend = clamp01(abs(extracorporeal_heat_w) / 50.0) if (extracorporeal_active or self._extracorporeal_thermal_engaged) else 0.0
+        hx_vc_blend = (
+            clamp01(abs(extracorporeal_heat_w) / 50.0)
+            if (extracorporeal_active or self._extracorporeal_thermal_engaged or self._thermal_2cpt_weight > 0.0)
+            else 0.0
+        )
         eff_vc = max(
             vasoconst,
             (0.20 + 0.55 * hx_vc_blend) * periph_cold_vc,
@@ -500,7 +506,16 @@ class ThermalModel:
             ):
                 self._extracorporeal_thermal_engaged = False
 
-        w_2cpt = 1.0 if self._extracorporeal_thermal_engaged else ec_blend
+        target_w_2cpt = 1.0 if self._extracorporeal_thermal_engaged else ec_blend
+        w_prev = self._thermal_2cpt_weight
+        if target_w_2cpt >= w_prev:
+            self._thermal_2cpt_weight = target_w_2cpt
+        else:
+            # Blend 2-cpt back to 1-cpt smoothly after disengagement so dT_core/dt has no step jump.
+            self._thermal_2cpt_weight = w_prev + (target_w_2cpt - w_prev) * -math.expm1(-dt / 120.0)
+            if self._thermal_2cpt_weight - target_w_2cpt < 1e-4:
+                self._thermal_2cpt_weight = target_w_2cpt
+        w_2cpt = 0.5 * (w_prev + self._thermal_2cpt_weight) if target_w_2cpt < w_prev else self._thermal_2cpt_weight
         n_sub = 1 if dt <= 2.0 else math.ceil(dt / 2.0)
         sub_dt = dt / n_sub
         t_1cpt = float(temp_c)

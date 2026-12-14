@@ -33,23 +33,25 @@ configuration, units, and scripted runs.
 
 Each call to `SimulationEngine.step()` runs these stages in order:
 
-1. Update shivering and neuraxial block, then compute thermal anesthetic depth,
-   metabolic rate, and stimulation tolerance.
+1. Synchronize extracorporeal drainage limits, CPB reservoir and circuit-blood
+   volume shifts, and pending reservoir or prime mixing. Then update shivering,
+   neuraxial block, continuous epidural and magnesium infusions, thermal
+   anesthetic depth, metabolic rate, and stimulation tolerance.
 2. Advance stimulation, hemorrhage, fluid infusions, anaphylaxis, and sepsis.
 3. Update pharmacokinetic (PK) covariates for blood volume, cardiac output,
    renal perfusion, core temperature, and drug interactions, then step
    target-controlled infusion (TCI) controllers.
-4. Update airway complications, extracorporeal and CPB reservoir drainage, the
-   vaporizer, and the breathing circuit.
+4. Update airway complications, the vaporizer, and the breathing circuit.
 5. Advance lipid emulsion, inhaled anesthetic uptake, intravenous drugs,
    neuromuscular block, anticoagulation, and circuit drug sequestration. Then
-   advance toxicity, methemoglobinemia, malignant hyperthermia, pneumothorax,
-   embolism, and pneumoperitoneum, and apply their effects on metabolism, heat,
-   chest-wall stiffness, lung collapse, and shunt.
+   advance local-anesthetic and opioid toxicity, methemoglobinemia, malignant
+   hyperthermia, pneumothorax, embolism, and pneumoperitoneum, and apply their
+   effects on metabolism, heat, chest-wall stiffness, lung collapse, and shunt.
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, glucose and
    lactate metabolism, cardioplegia, coronary perfusion, hemodynamics and fluid
    balance, cardiac rhythm, and regional arterial ECMO/CPB gas mixing.
-7. Update core temperature, copy physiology outputs into `SimulationState`, and
+7. Update core temperature, refresh post-temperature respiratory gases and
+   coagulation state, copy physiology outputs into `SimulationState`, and
    update cerebral oxygenation and function.
 8. Update monitor measurements and alarms, check for cardiac arrest, and clear
    any completed finite stimuli.

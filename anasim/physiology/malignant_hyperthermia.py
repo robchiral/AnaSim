@@ -74,6 +74,13 @@ class MalignantHyperthermia:
             return
         if not self._active and not self._susceptible and self.severity == 0.0:
             self._controlled = False
+            if self._anoxic_reserve < 1.0:
+                oxy = clamp01(oxygen_supply)
+                if oxy > 0.15:
+                    recover_frac = clamp01((oxy - 0.15) / 0.15)
+                    self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
+                    if self._anoxic_reserve > 1.0 - 1e-4:
+                        self._anoxic_reserve = 1.0
             return
         sevo_mac = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
         succinylcholine_cp = clamp_finite(succinylcholine_cp, 0.0, 1e6, 0.0)
@@ -91,6 +98,8 @@ class MalignantHyperthermia:
         elif oxy > 0.15 and self._anoxic_reserve < 1.0:
             recover_frac = clamp01((oxy - 0.15) / 0.15)
             self._anoxic_reserve += (1.0 - self._anoxic_reserve) * -math.expm1(-dt * recover_frac / 120.0)
+            if self._anoxic_reserve > 1.0 - 1e-4:
+                self._anoxic_reserve = 1.0
         if self._active:
             # Active volatile anesthetic (>0.25 MAC) and succinylcholine
             # competitively oppose dantrolene at RyR1, preventing crisis control

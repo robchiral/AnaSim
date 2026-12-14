@@ -73,6 +73,8 @@ class NIBPMonitor:
         true_dia: float,
         rhythm_type: RhythmType,
         compressions: bool = False,
+        *,
+        paced_capture: bool = False,
     ) -> float:
         """Advance a cuff cycle; current_time is the end of the step."""
         if not math.isfinite(dt) or dt <= 0.0:
@@ -80,6 +82,12 @@ class NIBPMonitor:
 
         if not self.is_cycling:
             return self.cuff_pressure
+
+        if not math.isfinite(current_time):
+            fallback_t = self.latest_reading.timestamp
+            if fallback_t is None or not math.isfinite(fallback_t):
+                fallback_t = self.failed_timestamp if (self.failed_timestamp is not None and math.isfinite(self.failed_timestamp)) else 0.0
+            current_time = fallback_t + dt
 
         finite_vals = (
             math.isfinite(true_map)
@@ -118,7 +126,7 @@ class NIBPMonitor:
                     self._avg_dia += (true_dia - self._avg_dia) * weight
             if step_disrupted:
                 self._disrupted_dt += sweep_dt
-            if rhythm_type == RhythmType.AFIB:
+            if rhythm_type == RhythmType.AFIB and not paced_capture:
                 self._saw_afib = True
 
         # Carry unused time across the phase boundary, without overshooting.

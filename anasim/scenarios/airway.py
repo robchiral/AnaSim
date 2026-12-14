@@ -9,6 +9,7 @@ from anasim.core.projection import (
     effective_mask_seal,
 )
 from anasim.core.state import AirwayType
+from anasim.patient.pk_models import rocuronium_adjusted_weight
 
 from .base import (
     PUMA_MIN_BREATHS,
@@ -45,19 +46,25 @@ def _preroll_induction(
     if mask_seal is not None:
         engine.set_mask_seal(mask_seal)
     wt = engine.patient.weight
+    roc_wt = rocuronium_adjusted_weight(engine.patient)
+    age_scale = max(0.65, min(1.15, engine.bis.c50 / 2.983))
+    eff_target = round(propofol_tci_target * age_scale, 2)
+    eff_bolus_mg = round(propofol_bolus_mg_kg * age_scale * wt)
+    eff_rate = round(propofol_rate * age_scale, 1)
+    preroll_s = max(130.0, float(math.ceil(30.0 + engine.bis.delay + 55.0)))
 
     def _induce_step(eng, elapsed: float) -> None:
         if abs(elapsed - 30.0) < 1.1 and eng.actions.total(ACTION_DRUG_BOLUS, "roc") <= 0.0:
             eng.give_drug_bolus("fentanyl", round(1.5 * wt))
             if eng.config.tci_enabled:
-                eng.set_drug_target("propofol", propofol_tci_target)
+                eng.set_drug_target("propofol", eff_target)
             else:
-                eng.give_drug_bolus("propofol", round(propofol_bolus_mg_kg * wt))
-                eng.set_drug_rate("propofol", propofol_rate)
-            eng.give_drug_bolus("roc", round(0.6 * wt))
+                eng.give_drug_bolus("propofol", eff_bolus_mg)
+                eng.set_drug_rate("propofol", eff_rate)
+            eng.give_drug_bolus("roc", round(0.6 * roc_wt))
             eng.set_bag_mask_ventilation(True, rr=12.0, vt=0.5, p_max=20.0)
 
-    preroll_scenario(engine, 130.0, dt=1.0, settle_s=15.0, on_step=_induce_step)
+    preroll_scenario(engine, preroll_s, dt=1.0, settle_s=15.0, on_step=_induce_step)
 
 
 def _setup_failed_laryngoscopy(engine) -> None:

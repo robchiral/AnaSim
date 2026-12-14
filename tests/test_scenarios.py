@@ -1568,22 +1568,25 @@ def test_transient_rosc_refibrillation_credits_post_second_shock_epinephrine(eng
     eng.actions.record(10.0, ACTION_EVENT_START, label=EVENT)
     eng.actions.record(20.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
     eng.actions.record(30.0, ACTION_CIRCULATION_RESTORED)
-    eng.actions.record(40.0, ACTION_COMPRESSIONS, label="start")
+    eng.actions.record(40.0, ACTION_COMPRESSIONS, label="on")
     eng.actions.record(50.0, ACTION_SHOCK, label="unsynchronized", amount=200.0)
     eng.actions.record(55.0, ACTION_DRUG_BOLUS, label="epi", amount=1000.0)
     eng.actions.record(65.0, ACTION_CIRCULATION_RESTORED)
     assert _epinephrine_after_second_shock(eng) is True
 
 
-def test_cardiac_arrest_scenario_engine_supports_deepcopy():
+def test_cardiac_arrest_scenario_engine_supports_deepcopy(advance_web_session):
     """Cardiac arrest scenario RNG wrapper preserves copy.deepcopy compatibility after VF onset."""
+    from anasim.scenarios.cardiac_arrest import _RefractoryShockRNG
+
     sess = WebSession({"scenario_id": "cardiac_arrest"})
     sess.engine.config.dt = 0.5
-    sess.engine.start()
-    for _ in range(70):
-        sess.engine.step(0.5)
+    advance_web_session(sess, 35.0)
+    assert sess.engine.hemo.rhythm_type == RhythmType.VFIB
+    assert isinstance(sess.engine._shock_rng, _RefractoryShockRNG)
     cloned = copy.deepcopy(sess.engine)
-    assert cloned.hemo.rhythm_type == sess.engine.hemo.rhythm_type
+    assert cloned.hemo.rhythm_type == RhythmType.VFIB
+    assert isinstance(cloned._shock_rng, _RefractoryShockRNG)
     cloned.step(0.5)
     assert math.isfinite(cloned.state.map)
 
@@ -1844,3 +1847,179 @@ def test_preroll_refreshes_nibp_alarms_and_mh_ventilation_target_tapers_smoothly
         target_str = mv_part.split("/")[1].split("+")[0]
         targets.append(float(target_str))
     assert abs(targets[1] - targets[0]) <= 0.2
+
+
+@pytest.mark.invariant
+def test_scenario_nan_guards_reusable_mh_phenotype_scaling_and_ecmo_flow_floor(engine_factory):
+    """Scenario checks fail safe on NaN, MH Scenario reuse prerolls without prepare(),
+    low-flow VA-ECMO does not satisfy PE arterial support, and phenotype setups avoid premature t=0 passes."""
+    from anasim.scenarios.base import (
+        _preroll_trend_point,
+        neuromuscular_response,
+        require_bag_mask_started,
+    )
+    from anasim.scenarios.extracorporeal import _require_lung_rest
+    from anasim.scenarios.thoracic_embolism import _check_embolism_stable
+
+    # NaN guards in base helpers and scenario requirements.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=36), start=True)
+    eng.state.twitch = math.nan
+    _, nm_val = neuromuscular_response(eng)
+    assert math.isnan(nm_val)
+    eng.state.net_fluid_ml = math.nan
+    pt = _preroll_trend_point(eng, -5.0, last_nibp=None)
+    assert pt["net"] is None
+
+    # Sub-deliverable APL/VT floors rejected consistently.
+    eng.set_apl_valve(0.2)
+    assert not require_bag_mask_started(eng)[0]
+    eng.set_vent_settings(mode="SIMV-VC", rr=10.0, vt=0.01, peep=5.0, ie="1:2")
+    assert not _require_lung_rest(eng)[0]
+
+    # Low-flow VA-ECMO (< 2 L/min) must not bypass PE obstruction check.
+    eng.start_va_ecmo(blood_flow_l_min=0.5, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
+    ok_pe, _ = _check_embolism_stable(
+        eng,
+        event_name="pulmonary_embolism",
+        resolved=True,
+        unresolved_msg="x",
+        obstruction=0.60,
+        max_obstruction=0.30,
+        obstruction_msg="obstructed",
+        min_etco2=24.0,
+    )
+    assert not ok_pe
+
+    # Reusing one MH Scenario across a fresh engine without prepare() still runs the MH preroll.
+    mh_scen = create_malignant_hyperthermia()
+    cfg = SimulationConfig(mode="steady_state", maint_type="balanced", disturbance_profile="stim_sustained_surgery")
+    e1 = engine_factory(config=copy.deepcopy(cfg), start=True)
+    mh_scen.prepare(e1)
+    e2 = engine_factory(config=copy.deepcopy(cfg), start=True)
+    mh_scen.events[0].apply(e2)
+    assert e2.malignant_hyperthermia.severity > 0.30
+
+    # Phenotype-scaled starting states avoid premature passes on HFrEF Harlequin, heavy CPB weaning, and 85 yo DL.
+    harl = WebSession({
+        "scenario_id": "va_ecmo_harlequin", "age": 65, "weight": 70, "height": 170, "sex": "male", "heart_failure": "hfref",
+    })
+    assert harl.engine.state.upper_sao2 < 90.0
+    cpb_heavy = WebSession({"scenario_id": "cpb_weaning", "age": 55, "weight": 160, "height": 180, "sex": "male"})
+    assert cpb_heavy.engine.state.temp_c < 35.8
+    dl_old = WebSession({"scenario_id": "failed_laryngoscopy", "age": 85, "weight": 50, "height": 155, "sex": "female"})
+    assert dl_old.engine._bis_anesthetized is True
+    assert dl_old.engine.state.display_bis < 70.0
+
+
+def test_tiva_emergence_readiness_does_not_require_bis_over_80_once_awake(advance_time):
+    """Young TIVA emergence reaches extubation readiness at LOC < 0.20 even with BIS in the 70s."""
+    sess = WebSession({"scenario_id": "emergence_tiva", "age": 25, "weight": 60, "height": 165, "sex": "female"})
+    e = sess.engine
+    e.start()
+    e.give_drug_bolus("sugammadex", 2.0 * e.patient.weight)
+    advance_time(e, 120.0, dt=5.0, monitors=False)
+    sess.command("nmb_measure")
+    e.set_drug_rate("propofol", 0.0)
+    e.set_drug_rate("remi", 0.0)
+    e.set_fgf(8.0, 0.0, 0.0)
+    assert sess.scenario is not None
+    readiness = next(step for step in sess.scenario.steps if step.id == "EXTUBATION_READINESS")
+    ready_bis = None
+    for _ in range(450):
+        advance_time(e, 2.0, dt=2.0, monitors=False)
+        if e.vent.is_on and e.resp.state.neural_rr > 1.0:
+            e.set_vent_power(False)
+        if readiness.check_requirements(e)[0]:
+            ready_bis = e.state.display_bis
+            break
+    assert ready_bis is not None
+    assert ready_bis < 80.0
+    assert e.state.loc < 0.20
+
+
+def test_elderly_gentle_induction_does_not_stall_on_lagged_bis(advance_time):
+    """80y F gentle balanced induction passes CONFIRM_LOC and WAIT_PARALYSIS on LOC + TOF despite lagged BIS."""
+    sess = WebSession({"scenario_id": "induction_balanced", "age": 80, "weight": 60, "height": 160, "sex": "female"})
+    e = sess.engine
+    e.start()
+    e.set_airway_mode("Mask")
+    e.set_fgf(10.0, 0.0, 0.0)
+    e.give_drug_bolus("fentanyl", 90.0)
+    for _ in range(60):
+        advance_time(e, 2.0, dt=2.0, monitors=False)
+        if e.state.et_o2 >= 85.0:
+            break
+    e.give_drug_bolus("propofol", 60.0)
+    assert sess.scenario is not None
+    confirm_loc = next(step for step in sess.scenario.steps if step.id == "CONFIRM_LOC")
+    wait_par = next(step for step in sess.scenario.steps if step.id == "WAIT_PARALYSIS")
+
+    loc_sec = None
+    for sec in range(2, 62, 2):
+        advance_time(e, 2.0, dt=2.0, monitors=False)
+        if confirm_loc.check_requirements(e)[0]:
+            loc_sec = sec
+            break
+    assert loc_sec is not None and loc_sec <= 30
+
+    e.give_drug_bolus("roc", 36.0)
+    e.set_apl_valve(20.0)
+    e.set_bag_mask_ventilation(True)
+    e.set_vaporizer(2.5)
+    par_sec = None
+    last_nmb = -999.0
+    for sec in range(2, 122, 2):
+        advance_time(e, 2.0, dt=2.0, monitors=False)
+        if e.state.time - last_nmb >= 15.0:
+            sess.command("nmb_measure")
+            last_nmb = e.state.time
+        if wait_par.check_requirements(e)[0]:
+            par_sec = sec
+            break
+    assert par_sec is not None and par_sec <= 100
+    assert e.state.display_bis > 60.0
+
+
+def test_vv_ecmo_lung_rest_vt_scales_with_predicted_body_weight():
+    from anasim.scenarios.extracorporeal import (
+        _require_lung_rest,
+        _vv_lung_rest_max_vt_ml,
+    )
+
+    small = WebSession({"scenario_id": "vv_ecmo_ards", "sex": "female", "height": 155, "weight": 55}).engine
+    tall = WebSession({"scenario_id": "vv_ecmo_ards", "sex": "male", "height": 190, "weight": 90}).engine
+    assert _vv_lung_rest_max_vt_ml(small) == 220.0
+    assert _vv_lung_rest_max_vt_ml(tall) == 380.0
+
+    small.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="VCV")
+    assert not _require_lung_rest(small)[0]
+    small.set_vent_settings(rr=10.0, vt=0.22, peep=10.0, ie="1:2", mode="VCV")
+    assert _require_lung_rest(small)[0]
+
+    tall.set_vent_settings(rr=10.0, vt=0.36, peep=10.0, ie="1:2", mode="VCV")
+    assert _require_lung_rest(tall)[0]
+    tall.set_vent_settings(rr=10.0, vt=0.40, peep=10.0, ie="1:2", mode="VCV")
+    assert not _require_lung_rest(tall)[0]
+
+
+def test_mh_dantrolene_not_gated_behind_tiva_and_last_prioritizes_ventilation(advance_time):
+    from anasim.scenarios import create_last_crisis
+
+    mh = WebSession({"scenario_id": "malignant_hyperthermia"})
+    assert mh.case_run is not None and mh.scenario is not None
+    e = mh.engine
+    e.start()
+    mh.case_run.before_step()
+    advance_time(e, 2.0, dt=2.0, monitors=False)
+    e.set_vaporizer(0.0)
+    e.set_fgf(10.0, 0.0, 0.0)
+    e.vent.update_settings(rr=28.0)
+    advance_time(e, 20.0, dt=2.0, monitors=False)
+    stop_triggers = next(step for step in mh.scenario.steps if step.id == "STOP_TRIGGERS")
+    stabilize = next(step for step in mh.scenario.steps if step.id == "STABILIZE")
+    assert stop_triggers.check_requirements(e)[0]
+    assert not stabilize.check_requirements(e)[0]
+
+    last = create_last_crisis()
+    ids = [step.id for step in last.steps]
+    assert ids.index("AIRWAY_VENT") < ids.index("LIPID_RESCUE")

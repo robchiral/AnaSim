@@ -57,8 +57,10 @@ export class Trends {
     this.palette = null;
     this.view = "graph";
     this.canvases = [...this.dialog.querySelectorAll("canvas")];
+    this.contexts = new Map();
     this.markers = new Map();
     this.sizes = new Map();
+    this._lastTableKey = null;
     this.graphs = document.getElementById("trend-graphs");
     this.legend = document.getElementById("trend-legend");
     this.table = document.getElementById("trend-table");
@@ -79,6 +81,7 @@ export class Trends {
       button.addEventListener("click", () => this.setView(button.dataset.view), { signal });
     }
     this.table.querySelector?.("tbody")?.replaceChildren?.();
+    this._lastTableKey = null;
     this.setView("graph");
     this.window.addEventListener("change", () => this.requestDraw(), { signal });
     for (const canvas of this.canvases) {
@@ -136,6 +139,7 @@ export class Trends {
     this.observer.disconnect();
     this.dialog.close();
     this.table.querySelector?.("tbody")?.replaceChildren?.();
+    this._lastTableKey = null;
     this.graphs.hidden = false;
     this.legend.hidden = false;
     this.table.hidden = true;
@@ -247,7 +251,11 @@ export class Trends {
       const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);
       if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
       if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-      const ctx = canvas.getContext("2d");
+      let ctx = this.contexts.get(canvas);
+      if (!ctx) {
+        ctx = canvas.getContext("2d");
+        this.contexts.set(canvas, ctx);
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       // Cuff MAP and neuromuscular readings are discrete points with their own times.
@@ -386,6 +394,14 @@ export class Trends {
     const body = this.table.querySelector("tbody");
     const [start, end] = this.bounds();
     const interval = Number(this.window.value) <= 900 ? 60 : 300;
+    const latestBucket = Math.floor(end / interval) * interval;
+    const earliestBucket = Math.ceil(start / interval) * interval;
+    const lastSample = this.samples.at(-1);
+    const lastEvent = this.events.at(-1);
+    const lastNmb = this.nmbRows.at(-1);
+    const tableKey = `${earliestBucket}|${latestBucket}|${interval}|${this.samples.length}|${lastSample?.time ?? ""}|${this.events.length}|${lastEvent?.time ?? ""}|${this.nmbRows.length}|${lastNmb?.[0] ?? ""}`;
+    if (tableKey === this._lastTableKey) return;
+    this._lastTableKey = tableKey;
     const rows = [];
     const tof = this.nmbRows.filter((row) => usableNmb(row, "tof"));
     let index = this.samples.length - 1;

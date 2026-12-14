@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CasePanel } from "../anasim/web_assets/case.js";
-import { Controls } from "../anasim/web_assets/controls.js";
+import { Controls, rotemAmplitudeAt, rotemChannelProgress } from "../anasim/web_assets/controls.js";
 import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
 
 const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
@@ -1125,14 +1125,14 @@ test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while p
   controls.rotems = [{
     drawn_at: 0,
     started_at: 60,
-    complete_at: 3660,
+    complete_at: 2760,
     extem: { ct_s: 55, cft_s: 76, alpha_deg: 79, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
     intem: { ct_s: 160, cft_s: 75, alpha_deg: 75, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
     fibtem: { ct_s: 55, cft_s: null, alpha_deg: 75, a5_mm: 15, a10_mm: 17, mcf_mm: 18, li30_pct: 36, ml_pct: 75, tau_s: 225 },
     heptem: { ct_s: 160, cft_s: 75, alpha_deg: 75, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 36, ml_pct: 75, tau_s: 225 },
     aptem: { ct_s: 55, cft_s: 76, alpha_deg: 79, a5_mm: 48, a10_mm: 60, mcf_mm: 64, li30_pct: 99, ml_pct: 2, tau_s: 225 },
   }];
-  controls.time = 3660;
+  controls.time = 2760;
   controls.showRotems();
   assert.match($("rotem-summary").textContent, /hyperfibrinolysis|ML 75%/i);
 
@@ -1148,12 +1148,12 @@ test("JS ROTEM SVG trace rendering narrows EXTEM under hyperfibrinolysis while p
     const end = (pts[n][1] - pts[n - 1][1]) / 2;
     return { peak, end };
   };
-  // EXTEM (index 0, MCF 64 mm, ML 75%) peaks near 16 px half-height and narrows to ~4 px at 60 min.
+  // EXTEM (index 0, MCF 64 mm, ML 75%) peaks near 16 px half-height and narrows to ~4 px at 45 min.
   const extem = polyHeights(polys[0]);
   assert.ok(extem.peak > 14.0, `expected EXTEM peak half-height > 14 px, got ${extem.peak}`);
   assert.ok(extem.end < 6.0 && extem.end > 2.0, `expected EXTEM end half-height near 4 px, got ${extem.end}`);
 
-  // With negligible lysis (ML 2%), EXTEM stays wide at 60 min.
+  // With negligible lysis (ML 2%), EXTEM stays wide at 45 min.
   controls.rotems[0].extem.li30_pct = 99;
   controls.rotems[0].extem.ml_pct = 2;
   controls.rotemRenderKey = null;
@@ -1403,20 +1403,16 @@ test("Controls destroyed or ended blocks send and stops mid-sequence airway upda
   assert.equal(sent.length, 1);
 });
 
-test("pacemaker step updates by route, neuraxial rejects blank inputs, CasePanel freezes ecg-lead, and hem-rate cleans observed options", async (t) => {
+test("drug cards and pacemaker output expose route-appropriate keyboard stepping increments", async (t) => {
   const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
-  const { controls, $, sent } = setupControls(t, { info: { modules: { neuraxial: true } } });
-  const prevWin = globalThis.window;
-  globalThis.window = { addEventListener: () => {}, print: () => {} };
-  t.after(() => { globalThis.window = prevWin; });
+  const { controls, $ } = setupControls(t);
 
-  // 6.1: drug cards carry sensible dataset.step for keyboard stepping and lipid keeps data-step=10.
   assert.equal(controls.drugs.vaso.rate.dataset.step, "0.01");
   assert.equal(controls.drugs.remi.rate.dataset.step, "0.05");
   assert.equal(controls.drugs.naloxone.bolus.dataset.step, "0.01");
   assert.equal($("c-lipid-bolus").dataset.step, "10");
 
-  // 6.3: epicardial pacing uses 0.5 mA steps instead of transcutaneous 5 mA steps.
+  // Epicardial pacing uses 0.5 mA steps instead of transcutaneous 5 mA steps.
   controls.syncPacemaker({
     mode: "vvi", route: "epicardial", rate: 75, output_ma: 3.5, capture: true,
     threshold_ma: 2.0, inhibited: false, async_competition: false,
@@ -1424,8 +1420,10 @@ test("pacemaker step updates by route, neuraxial rejects blank inputs, CasePanel
   assert.equal($("c-pace-output").dataset.step, "0.5");
   nudgeNumber($("c-pace-output"), -1);
   assert.equal($("c-pace-output").value, "3");
+});
 
-  // 6.4: neuraxial inputs are required and blank values do not submit 0.
+test("neuraxial forms reject blank inputs without sending zero doses", async (t) => {
+  const { $, sent } = setupControls(t, { info: { modules: { neuraxial: true } } });
   assert.equal($("c-spinal-dose").required, true);
   assert.equal($("c-epidural-vol").required, true);
   assert.equal($("c-epidural-rate").required, true);
@@ -1437,18 +1435,25 @@ test("pacemaker step updates by route, neuraxial rejects blank inputs, CasePanel
   $("c-epidural-rate").value = "";
   await $("c-epidural-rate-apply").onclick();
   assert.equal(sent.length, countBefore);
+});
 
-  // 6.12: CasePanel.freezeControls disables #ecg-lead and restores it on destroy.
+test("CasePanel freezeControls disables panel inputs, buttons, and ECG lead selector until destroy", (t) => {
+  const { controls, $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
+  const prevWin = globalThis.window;
+  globalThis.window = { addEventListener: () => {}, print: () => {} };
+  t.after(() => { globalThis.window = prevWin; });
   $("case-review-dialog").close = () => {};
   $("case-review-dialog").showModal = () => {};
-  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
-  assert.equal($("ecg-lead").disabled, false);
-  panel.freezeControls();
-  assert.equal($("ecg-lead").disabled, true);
-  panel.destroy();
-  assert.equal($("ecg-lead").disabled, false);
 
-  // 6.13: re-binding events strips prior session's observed hemorrhage rate options.
+  const panel = new CasePanel(async () => ({}), () => {}, BASE_INFO);
+  const ids = ["ecg-lead", "c-vent-power", "c-spinal-dose", "c-o2-flush"];
+  for (const id of ids) assert.equal($(id).disabled, false);
+  panel.freezeControls();
+  for (const id of ids) assert.equal($(id).disabled, true);
+  panel.destroy();
+  for (const id of ids) assert.equal($(id).disabled, false);
+
+  // Re-binding events strips prior session's observed hemorrhage rate options.
   controls.syncHemorrhageRate(750);
   assert.ok($("c-hem-rate").options.some((o) => o.dataset.observed === "true"));
   controls.bindEvents(makeInfo());
@@ -1476,12 +1481,11 @@ test("bedside exam in Exam & labs submits domains, renders findings newest-first
       return {};
     },
   });
-  const decode = (s) => s.replaceAll("&amp;", "&");
-  assert.equal(decode($("c-exam-neuro").textContent), "Neuro");
-  assert.equal(decode($("c-exam-chest").textContent), "Chest");
-  assert.equal(decode($("c-exam-circulation").textContent), "Pulse & skin");
-  assert.equal(decode($("c-exam-cardiac").textContent), "Heart & echo");
-  assert.equal(decode($("c-exam-neuraxial").textContent), "Neuraxial");
+  assert.equal($("c-exam-neuro").textContent, "Neuro");
+  assert.equal($("c-exam-chest").textContent, "Chest");
+  assert.equal($("c-exam-circulation").textContent, "Pulse & skin");
+  assert.equal($("c-exam-cardiac").textContent, "Heart & echo");
+  assert.equal($("c-exam-neuraxial").textContent, "Neuraxial");
   assert.equal($("c-exam-neuraxial").hidden, true);
   assert.equal($("exam-results").hidden, true);
 
@@ -1501,4 +1505,59 @@ test("bedside exam in Exam & labs submits domains, renders findings newest-first
 
   controls.enableAutoModule("neuraxial");
   assert.equal($("c-exam-neuraxial").hidden, false);
+});
+
+test("JS ROTEM C1-Hermite amplitude and ML match Python coagulation.py across lysis and prolonged-CT curves", () => {
+  const pyCases = JSON.parse(
+    execFileSync("python3", ["-B", "-c", `
+import json
+from anasim.physiology.coagulation import ROTEMChannelResult
+cases = [
+    dict(name="normal", ct_s=58.0, cft_s=85.0, alpha_deg=72.0, a5_mm=48.0, a10_mm=56.0, mcf_mm=64.0, li30_pct=99.0, ml_pct=3.0, tau_s=210.0),
+    dict(name="hyperfibrinolysis", ct_s=80.0, cft_s=150.0, alpha_deg=60.0, a5_mm=34.0, a10_mm=43.0, mcf_mm=50.0, li30_pct=45.0, ml_pct=75.0, tau_s=260.0),
+    dict(name="prolonged_ct", ct_s=950.0, cft_s=240.0, alpha_deg=50.0, a5_mm=22.0, a10_mm=30.0, mcf_mm=42.0, li30_pct=60.0, ml_pct=55.0, tau_s=310.0),
+    dict(name="slow_clot", ct_s=120.0, cft_s=480.0, alpha_deg=35.0, a5_mm=15.0, a10_mm=24.0, mcf_mm=38.0, li30_pct=92.0, ml_pct=18.0, tau_s=520.0),
+]
+times = [0, 300, 600, 1200, 1800, 1980, 2100, 2700]
+out = []
+for c in cases:
+    ch = ROTEMChannelResult(
+        ct_s=c["ct_s"], cft_s=c["cft_s"], alpha_deg=c["alpha_deg"],
+        a5_mm=c["a5_mm"], a10_mm=c["a10_mm"], mcf_mm=c["mcf_mm"],
+        li30_pct=c["li30_pct"], ml_pct=c["ml_pct"], tau_s=c["tau_s"],
+    )
+    samples = []
+    for t in times:
+        amp = ch.amplitude_at(float(t))
+        prog = ch.progress_at(float(t))
+        samples.append(dict(t=t, amp=amp, mcf_mm=prog["mcf_mm"], ml_pct=prog["ml_pct"]))
+    out.append(dict(ch=c, samples=samples))
+print(json.dumps(out))
+`], { cwd: new URL("..", import.meta.url), encoding: "utf8" }),
+  );
+  for (const { ch, samples } of pyCases) {
+    for (const s of samples) {
+      const jsAmp = rotemAmplitudeAt(ch, s.t);
+      assert.ok(Math.abs(jsAmp - s.amp) < 1e-6, `${ch.name} t=${s.t}: js=${jsAmp} py=${s.amp}`);
+      const jsProg = rotemChannelProgress(ch, s.t);
+      if (s.mcf_mm === null) assert.equal(jsProg.mcf, null);
+      else assert.ok(Math.abs(jsProg.mcf - s.mcf_mm) < 1e-6, `${ch.name} t=${s.t} mcf`);
+      if (s.ml_pct === null) assert.equal(jsProg.ml, null);
+      else assert.ok(Math.abs(jsProg.ml - s.ml_pct) < 1e-6, `${ch.name} t=${s.t} ml: js=${jsProg.ml} py=${s.ml_pct}`);
+    }
+  }
+});
+
+test("manual breath honors sub-deliverable APL/mask floors and rigidity banner distinguishes opioid chest-wall rigidity", (t) => {
+  const { controls, $ } = setupControls(t);
+  controls.sync(makeState({ airway: "Mask", mask_seal: 100, bag_mask: false, apl: 0.2, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, true);
+  controls.sync(makeState({ airway: "Mask", mask_seal: 0, bag_mask: false, apl: 20, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, true);
+  controls.sync(makeState({ airway: "Mask", mask_seal: 100, bag_mask: false, apl: 20, bag: { rr: 12, tv: 10 }, vent: { on: false } }), 0);
+  assert.equal($("c-bag-breath").disabled, true);
+
+  controls.sync(makeState({ muscle_rigidity: false, chest_wall_rigidity: true }), 0);
+  assert.match($("patient-observation").textContent, /Chest-wall rigidity/);
+  assert.doesNotMatch($("patient-observation").textContent, /Generalized muscle rigidity/);
 });

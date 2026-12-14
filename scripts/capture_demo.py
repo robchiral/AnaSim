@@ -79,7 +79,7 @@ def induce(page):
 
 
 def begin_maintenance(page):
-    # The objective opens Drugs to check the infusions; the flow is on Machine.
+    # The objective opens Medications to check the infusions; the flow is on Machine.
     page.click('.tabs [data-tab="Machine"]')
     enter(page.locator("#c-o2"), 1)
     enter(page.locator("#c-air"), 1)

@@ -889,24 +889,42 @@ def test_olofsen_bupivacaine_and_ropivacaine_age_scaling():
         assert old.v3 < young.v3 * 0.88
 
 
-def _measure_sux_t90(eng, advance_time, *, neo_mg: float = 0.0, delay_s: float = 0.0) -> tuple[float, float, float]:
-    bche_at_sux = 1.0
+def _measure_sux_t90(eng, *, neo_mg: float = 0.0, delay_s: float = 0.0) -> tuple[float, float, float]:
+    from anasim.patient.pd.nmba import (
+        succinylcholine_phase2_tof_fraction,
+        succinylcholine_twitch_fraction,
+    )
+
+    neo_pk = eng.pk["neostigmine"]
+    sux_pk = eng.pk["succinylcholine"]
+    bche_at_sux = sux_pk.bche_activity
     if neo_mg > 0.0:
         eng.give_drug_bolus("neostigmine", neo_mg)
-        if delay_s > 0.0:
-            advance_time(eng, delay_s, dt=5.0 if delay_s >= 300.0 else 1.0, monitors=False)
-        bche_at_sux = eng.pk["succinylcholine"].bche_activity
+        for _ in range(int(delay_s // 5.0)):
+            neo_pk.step(5.0, 0.0)
+        rem = delay_s - 5.0 * int(delay_s // 5.0)
+        if rem > 0.0:
+            neo_pk.step(rem, 0.0)
+        sux_pk.update_neostigmine(neo_pk.state.c1, neo_pk.state.ce_nmj)
+        bche_at_sux = sux_pk.bche_activity
     eng.give_drug_bolus("succinylcholine", 70.0)
     t90_min = 60.0
     min_tof = 100.0
     reached_deep = False
     for step_idx in range(1, 1801):
-        advance_time(eng, 2.0, dt=2.0, monitors=False)
-        if eng.state.twitch < 10.0:
+        neo_pk.step(2.0, 0.0)
+        sux_pk.update_neostigmine(neo_pk.state.c1, neo_pk.state.ce_nmj)
+        sux_pk.step(2.0, 0.0)
+        twitch = 100.0 * succinylcholine_twitch_fraction(sux_pk.state.ce)
+        p2_tof = succinylcholine_phase2_tof_fraction(sux_pk.phase2_exposure) if sux_pk.phase2_exposure > 32.0 else 1.0
+        tof = eng.tof_pd.compute_tof_from_ce(
+            0.0, neostigmine_ce=neo_pk.state.ce_nmj, sux_ce=sux_pk.state.ce,
+        ) * p2_tof
+        if twitch < 10.0:
             reached_deep = True
-        if reached_deep and eng.state.twitch >= 10.0:
-            min_tof = min(min_tof, eng.state.tof)
-        if reached_deep and eng.state.twitch >= 90.0:
+        if reached_deep and twitch >= 10.0:
+            min_tof = min(min_tof, tof)
+        if reached_deep and twitch >= 90.0:
             t90_min = (step_idx * 2.0) / 60.0
             break
     return t90_min, bche_at_sux, min_tof
@@ -923,9 +941,18 @@ def test_neostigmine_prolongs_succinylcholine_sunew_1978_and_fleming_1996(engine
     assert sux_pk.bche_activity == 1.0 and sux_pk._ce_washout_scale == 1.0
 
     base = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=2.0, rng_seed=3), start=True)
-    t90_ctrl, bche_ctrl, _ = _measure_sux_t90(copy.deepcopy(base), advance_time)
-    t90_sunew, bche_sunew, tof_sunew = _measure_sux_t90(copy.deepcopy(base), advance_time, neo_mg=5.0, delay_s=300.0)
-    t90_fleming, bche_fleming, tof_fleming = _measure_sux_t90(base, advance_time, neo_mg=3.5, delay_s=900.0)
+    # Verify engine wiring from neostigmine bolus to BChE inhibition and succinylcholine block.
+    wired = copy.deepcopy(base)
+    wired.give_drug_bolus("neostigmine", 5.0)
+    advance_time(wired, 60.0, dt=5.0, monitors=False)
+    assert wired.pk["succinylcholine"].bche_activity < 0.35
+    wired.give_drug_bolus("succinylcholine", 70.0)
+    advance_time(wired, 60.0, dt=2.0, monitors=False)
+    assert wired.state.twitch < 5.0
+
+    t90_ctrl, bche_ctrl, _ = _measure_sux_t90(copy.deepcopy(base))
+    t90_sunew, bche_sunew, tof_sunew = _measure_sux_t90(copy.deepcopy(base), neo_mg=5.0, delay_s=300.0)
+    t90_fleming, bche_fleming, tof_fleming = _measure_sux_t90(base, neo_mg=3.5, delay_s=900.0)
 
     assert bche_ctrl == pytest.approx(1.0)
     assert 0.12 <= bche_sunew <= 0.35
@@ -951,7 +978,7 @@ def test_neostigmine_esrd_prolongs_delayed_succinylcholine_bishop_1983(engine_fa
         for _ in range(118):
             neo_pk.step(60.0, 0.0)
         advance_time(eng, 120.0, dt=2.0, monitors=False)
-        t90, _, _ = _measure_sux_t90(eng, advance_time, neo_mg=0.0, delay_s=0.0)
+        t90, _, _ = _measure_sux_t90(eng, neo_mg=0.0, delay_s=0.0)
         return t90
 
     t90_esrd = _delayed_sux_t90(0.05)
@@ -966,7 +993,10 @@ def test_unopposed_neostigmine_fade_returns_after_succinylcholine_washout(engine
         start=True,
     )
     wash.give_drug_bolus("succinylcholine", 70.0)
-    advance_time(wash, 1800.0, dt=5.0, monitors=False)
+    sux_pk = wash.pk["succinylcholine"]
+    for _ in range(174):
+        sux_pk.step(10.0, 0.0)
+    advance_time(wash, 60.0, dt=2.0, monitors=False)
     assert wash.state.succinylcholine_ce < 0.05
     wash.give_drug_bolus("neostigmine", 3.5)
     advance_time(wash, 240.0, dt=2.0, monitors=False)
@@ -1311,14 +1341,31 @@ def test_cronnelly_1979_jones_2008_and_kaufhold_2016_neostigmine_reversal(engine
             pk.step(5.0, 0.0)
     assert anephric_pk.state.c1 > normal_pk.state.c1 * 1.5
 
+    def _advance_nmb(eng, seconds: float) -> None:
+        roc_pk = eng.pk["roc"]
+        neo_pk = eng.pk["neostigmine"]
+        tof_pd = eng.tof_pd
+        mac_sevo = eng.pk_sevo.state.mac
+        for _ in range(int(seconds // 2.0)):
+            roc_pk.step(2.0, 0.0)
+            neo_pk.step(2.0, 0.0)
+            tof_pd.step_volatile_equilibration(2.0, mac_sevo, 0.0)
+            tof_pd.step_recovery(2.0, roc_pk, tof_pd.nmj_mac_sevo, 0.0, neostigmine_ce=neo_pk.state.ce_nmj)
+
     def _time_to_tof90_from(eng, dose_mg_kg: float, max_min: int = 35) -> float | None:
         if dose_mg_kg > 0.0:
             eng.give_drug_bolus("neostigmine", dose_mg_kg * 70.0)
             eng.give_drug_bolus("glyco", 0.2 * dose_mg_kg * 70.0)
+        roc_pk = eng.pk["roc"]
+        neo_pk = eng.pk["neostigmine"]
+        tof_pd = eng.tof_pd
+        mac_sevo = eng.pk_sevo.state.mac
         for step_idx in range(1, max_min * 30 + 1):
-            step_simulation(eng, 2.0, update_monitors=False)
-            eng.state.time += 2.0
-            if eng.state.tof >= 90.0:
+            roc_pk.step(2.0, 0.0)
+            neo_pk.step(2.0, 0.0)
+            tof_pd.step_volatile_equilibration(2.0, mac_sevo, 0.0)
+            tof = tof_pd.step_recovery(2.0, roc_pk, tof_pd.nmj_mac_sevo, 0.0, neostigmine_ce=neo_pk.state.ce_nmj)
+            if tof >= 90.0:
                 return (step_idx * 2.0) / 60.0
         return None
 
@@ -1327,7 +1374,7 @@ def test_cronnelly_1979_jones_2008_and_kaufhold_2016_neostigmine_reversal(engine
         start=True, age=40.0, weight=70.0, height=170.0, sex="male",
     )
     deep_eng.give_drug_bolus("roc", 0.6 * 70.0)
-    advance_time(deep_eng, 20 * 60.0, dt=5.0, monitors=False)
+    _advance_nmb(deep_eng, 20 * 60.0)
     deep_t = _time_to_tof90_from(deep_eng, 0.07, max_min=26)
 
     tiva_base = engine_factory(
@@ -1335,11 +1382,19 @@ def test_cronnelly_1979_jones_2008_and_kaufhold_2016_neostigmine_reversal(engine
         start=True, age=40.0, weight=70.0, height=170.0, sex="male",
     )
     tiva_base.give_drug_bolus("roc", 0.6 * 70.0)
-    advance_time(tiva_base, 39 * 60.0, dt=5.0, monitors=False)
+    _advance_nmb(tiva_base, 39 * 60.0)
+    # Verify full-engine neostigmine reversal wiring on a shallow-block clone before sweeping curves.
+    wired_rev = copy.deepcopy(tiva_base)
+    wired_ctrl = copy.deepcopy(tiva_base)
+    wired_rev.give_drug_bolus("neostigmine", 0.04 * 70.0)
+    advance_time(wired_rev, 120.0, dt=2.0, monitors=False)
+    advance_time(wired_ctrl, 120.0, dt=2.0, monitors=False)
+    assert wired_rev.state.tof > wired_ctrl.state.tof + 15.0
+
     shallow_placebo = _time_to_tof90_from(copy.deepcopy(tiva_base), 0.0)
     shallow_40 = _time_to_tof90_from(copy.deepcopy(tiva_base), 0.04)
     shallow_70 = _time_to_tof90_from(copy.deepcopy(tiva_base), 0.07)
-    advance_time(tiva_base, 8 * 60.0, dt=5.0, monitors=False)
+    _advance_nmb(tiva_base, 8 * 60.0)
     minimal_40 = _time_to_tof90_from(tiva_base, 0.04)
 
     assert deep_t is None or deep_t > 25.0

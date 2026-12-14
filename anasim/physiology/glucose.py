@@ -177,7 +177,7 @@ class GlucoseModel:
         uremic_vmax = 1.0 - 0.44 * clamp01((0.50 - self.renal_function) / 0.45)
         # Letiexhe 1993: Child-Pugh A/B cirrhosis lowers SI by ~52%.
         cirrhotic_vmax = 1.0 - 0.48 * clamp01((1.0 - self.hepatic_function) / 0.50)
-        # Catalano 1991/1992 (-56% GIR/FFM at 34-36 wk, modeled as -55% at term)
+        # Catalano 1991, 1992 (-56% GIR/FFM at 34-36 wk, modeled as -55% at term)
         # with compensatory fasting hyperinsulinemia (+65%) and enhanced beta-cell secretion.
         preg_vmax = clamp(float(pregnancy_insulin_sensitivity), 0.35, 1.0)
         preg_ir = clamp01((1.0 - preg_vmax) / 0.55)
@@ -203,8 +203,10 @@ class GlucoseModel:
             1.0 + (0.6 if self.type2_diabetes else 1.8) * preg_ir
         )
 
-        # Calibrate resting hepatic EGP so normoglycemic/diabetic baselines start in exact equilibrium.
-        self._g_setpoint_mg_dl = max(70.0, self.baseline_glucose_mg_dl)
+        # Calibrate resting hepatic EGP so normoglycemic/chronic-diabetic baselines start in
+        # equilibrium without baking acute non-diabetic hyperglycemia or severe glycosuria into EGP.
+        max_setpoint = 240.0 if self.type2_diabetes else 125.0
+        self._g_setpoint_mg_dl = clamp(self.baseline_glucose_mg_dl, 70.0, max_setpoint)
         rest_rd = self._compute_rd_mg_kg_min(
             self._g_setpoint_mg_dl,
             self.basal_insulin_mu_l,
@@ -389,6 +391,7 @@ class GlucoseModel:
         *,
         park: bool = False,
         unpark: bool = False,
+        iso_frac: float = 0.0,
     ) -> None:
         """Rescale endogenous insulin central volume across hemodilution, contraction, and CPB parking."""
         v_r = clamp(float(v_ratio), 0.1, 10.0) if math.isfinite(v_ratio) else 1.0
@@ -409,8 +412,15 @@ class GlucoseModel:
                 + self._parked_endo_insulin_mass / new_v1
             )
             self._parked_endo_insulin_mass = 0.0
-        elif park and old_v1 > new_v1:
-            self._parked_endo_insulin_mass += self._endo_insulin_c1 * (old_v1 - new_v1)
+        elif park:
+            if old_v1 > new_v1:
+                self._parked_endo_insulin_mass += self._endo_insulin_c1 * (old_v1 - new_v1)
+            elif math.isfinite(iso_frac) and iso_frac > 0.0:
+                frac = clamp01(iso_frac)
+                self._parked_endo_insulin_mass += self._endo_insulin_c1 * old_v1 * frac
+                self._endo_insulin_c1 *= (1.0 - frac) * (old_v1 / new_v1)
+            elif new_v1 != old_v1:
+                self._endo_insulin_c1 *= old_v1 / new_v1
         elif old_v1 != new_v1:
             self._endo_insulin_c1 *= old_v1 / new_v1
         self._endo_insulin_v_ratio = new_v1 / self._insulin_v1_l
@@ -666,6 +676,7 @@ class GlucoseModel:
         circulation: float = 1.0,
         shock_stress: float = 0.0,
         brainstem_viability: float = 1.0,
+        urine_output_gate: float = 1.0,
     ) -> GlucoseState:
         """Advance coupled glucose, endogenous insulin, counterregulation, and glycosuria."""
         if not math.isfinite(dt) or dt < 0.0:
@@ -721,6 +732,7 @@ class GlucoseModel:
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         sepsis = clamp01(sepsis_severity)
         viability = clamp01(brainstem_viability)
+        urine_gate = clamp01(urine_output_gate) if math.isfinite(urine_output_gate) else 1.0
         oxy_supply = clamp01(oxygen_supply)
         shock = clamp01(shock_stress) * viability
         non_septic_shock = shock * (1.0 - 0.75 * sepsis)
@@ -871,7 +883,11 @@ class GlucoseModel:
                 surg_stress=self._surg_stress,
                 temp_q10=temp_q10,
             )
-            uge_mg_min = self._compute_glycosuria_mg_min(g_now, renal_perfusion=renal_perf_safe) * circ
+            uge_mg_min = (
+                self._compute_glycosuria_mg_min(g_now, renal_perfusion=renal_perf_safe)
+                * circ
+                * urine_gate
+            )
 
             # Hepatic/peripheral circulatory glucose exchange scales to zero during circulatory arrest;
             # uge_mg_min is already scaled by circ above so it is not attenuated twice.

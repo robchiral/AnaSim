@@ -1,10 +1,10 @@
 """Membrane oxygenator O2, CO2, and volatile anesthetic mass transfer.
 
 Parameterized against:
-- Joyce 2018 and Zanella 2016 (mathematical models) for coupled membrane/native lung mass balance
-- Schmidt 2013 (adult ARDS) and Park 2013 (porcine MODS) for blood-flow, FiO2, and sweep-gas titration
+- Joyce 2018 (mathematical model) for coupled membrane/native lung mass balance
+- Schmidt 2013 (adult ARDS) for blood-flow, FiO2, and sweep-gas titration
 - Karagiannidis 2017 (porcine acidosis) for membrane surface-area and low-blood-flow CO2 ceilings
-- Broman 2015 (simulation and clinical) and Palmér 2016 (atrio-femoral cohort) for VV ECMO recirculation
+- Palmér 2016 (atrio-femoral cohort) for VV ECMO recirculation
 - Prasser 2008 and Nitzschke 2013 for PMP vs. microporous volatile transfer
 """
 
@@ -37,14 +37,14 @@ _SWEEP_STPD_PER_L = 273.15 / 293.15
 # Calibrated so 0.4 m^2 caps CO2 removal near ~72 mL/min and >=0.8-1.3 m^2 reaches ~150 mL/min
 # at 1 L/min blood flow in severe hypercapnia (porcine data in Karagiannidis 2017), while adult
 # 1.8 m^2 oxygenators are sweep-flow-limited for CO2 and blood-flow-limited for O2 up to rated flow
-# (Schmidt 2013; porcine data in Park 2013).
+# (Schmidt 2013).
 _D_CO2_PER_M2 = 0.0031  # STPD L/min/mmHg/m^2
 _D_O2_PER_M2 = 0.0018  # STPD L/min/mmHg/m^2
 _RATED_FLOW_PER_M2 = 3.9  # L/min per m^2 (~7.0 L/min for 1.8 m^2 Quadrox/HLS)
-_BASE_MEMBRANE_SHUNT = 0.03  # Default intrinsic blood-path shunt (model calibration; structure per Zanella 2016)
+_BASE_MEMBRANE_SHUNT = 0.03  # Default intrinsic blood-path shunt (model calibration)
 
-# Calibrated cannulation recirculation geometry presets informed by Broman 2015 (simulation)
-# and Palmér 2016 (atrio-femoral cohort, mean ± SD: multistage 19.0 ± 12.2% vs conventional 38.0 ± 13.7%).
+# Calibrated cannulation recirculation geometry presets informed by Palmér 2016
+# (atrio-femoral cohort, mean ± SD: multistage 19.0 ± 12.2% vs conventional 38.0 ± 13.7%).
 _RECIRC_GEOM = {
     CannulationType.DUAL_LUMEN: 0.11,
     CannulationType.FEM_JUG: 0.28,
@@ -57,7 +57,7 @@ def recirculation_fraction(
     native_co_l_min: float,
     cannulation: CannulationType = CannulationType.FEM_JUG,
 ) -> float:
-    """Return VV ECMO recirculation fraction R in [0, 1.0] (Broman 2015; Palmér 2016).
+    """Return VV ECMO recirculation fraction R in [0, 1.0] (informed by Palmér 2016).
 
     Ensures effective non-recirculated flow (1 - R) * Qb remains strictly below
     native venous return so mass conservation holds even when pump flow exceeds CO,
@@ -101,8 +101,8 @@ def volatile_membrane_conductance(
 ) -> float:
     """Volatile anesthetic diffusing capacity D_mem (L/min/atm) across the oxygenator.
 
-    Microporous polypropylene (10.0 L/min/m^2) is blood/sweep-flow limited (Nitzschke 2013;
-    Wiesenack 2002). Plasma-tight PMP (0.090 L/min/m^2 at 3 L/min sweep, weakly scaling
+    Microporous polypropylene (10.0 L/min/atm/m^2) is blood/sweep-flow limited (Nitzschke 2013;
+    Wiesenack 2002). Plasma-tight PMP (0.090 L/min/atm/m^2 at 3 L/min sweep, weakly scaling
     with sweep boundary layer) reproduces both ~10-fold lower in-vivo isoflurane uptake
     (Wiesenack 2002), ~40-50% 30-60 min sevoflurane wash-out retention (Prasser 2008),
     and nonzero ex-vivo PMP loop transfer across 1-10 L/min sweep (Morales Castro 2026).
@@ -304,8 +304,32 @@ class MembraneOxygenator:
             converged_o2 = False
             o2_stalls = 0
             prev_span = hi_o2 - lo_o2
+            bound_cap = 0.0134 * hb if hb > 0.0 else 0.0
+            log_p50 = math.log(p50)
+            exp_fn = math.exp
+            log_fn = math.log
             for _ in range(48):
-                c_o2, dc_do2 = oxygen_content(po2_curr, hb, p50, o2_sol)
+                if po2_curr > 0.0:
+                    corr = 1.20 * exp_fn(-po2_curr * 0.015)
+                    expn = 2.82 - corr
+                    log_p_over_p50 = log_fn(po2_curr) - log_p50
+                    log_r = -expn * log_p_over_p50
+                    if log_r >= 700.0:
+                        sat_c = 0.0
+                        dsat_c = 0.0
+                    elif log_r <= -700.0:
+                        sat_c = 1.0
+                        dsat_c = 0.0
+                    else:
+                        sat_c = 1.0 / (1.0 + exp_fn(log_r))
+                        r_sl = expn / po2_curr + 0.015 * corr * log_p_over_p50
+                        ds_raw = sat_c * (1.0 - sat_c) * r_sl
+                        dsat_c = ds_raw if ds_raw > 0.0 else 0.0
+                else:
+                    sat_c = 0.0
+                    dsat_c = 0.0
+                c_o2 = bound_cap * sat_c + o2_sol * po2_curr
+                dc_do2 = bound_cap * dsat_c + o2_sol
                 vo2 = qb_eff * (c_o2 - o2_in)
                 # Gas-phase O2 partial pressure after O2 uptake and CO2 efflux into sweep gas.
                 gas_out_total = max(1e-6, sweep_total_stpd - vo2 + vco2_stage)
@@ -423,6 +447,9 @@ class MembraneOxygenator:
         pco2_scale = temperature_pco2_scale(temp_c) if _pco2_scale is None else _pco2_scale
         o2_sol = temperature_o2_solubility(temp_c) if _o2_sol is None else _o2_sol
 
+        pco2_in_safe = clamp(float(pco2_in_guess), 1.0, 250.0) if math.isfinite(pco2_in_guess) else 45.0
+        ph_in_safe = clamp(float(ph_in_guess), 6.2, 8.2) if math.isfinite(ph_in_guess) else 7.36
+        po2_in_safe = clamp(float(po2_in_guess), 0.1, 760.0) if math.isfinite(po2_in_guess) else 40.0
         pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = resolve_blood_contents(
             chemistry,
             co2_in_mmol_l,
@@ -430,9 +457,9 @@ class MembraneOxygenator:
             base_in_meq_l,
             hb_o2,
             temp_c,
-            pco2_in_guess,
-            ph_in_guess,
-            po2_in_guess,
+            pco2_in_safe,
+            ph_in_safe,
+            po2_in_safe,
             temp_p50=temp_p50_now,
             pco2_scale=pco2_scale,
             solubility=o2_sol,
@@ -628,7 +655,7 @@ class MembraneOxygenator:
                 pco2_eq_37 = hi_d
             else:
                 pco2_eq_37 = pco2_target_37
-            ph_guess_eq = ph_v_guess
+            ph_guess_eq = clamp(float(ph_v_guess), 6.2, 8.2) if math.isfinite(ph_v_guess) else 7.36
             o2_eq = o2_sol_eq * po2_eq
             blood_eq = _solve_oxygenator_blood(chemistry, pco2_eq_37, sat_eq, base_eq, ph_guess_eq)
             for _ in range(6):
@@ -716,10 +743,8 @@ class MembraneOxygenator:
         qs_stage = qs / self.STAGES
         one_minus_recirc = 1.0 - recirc
         stage_warm = self._stage_warm
-        stage0_pco2_hint = max(
-            pco2_v_guess if math.isfinite(pco2_v_guess) else 40.0,
-            self._last_out_pco2,
-        )
+        pco2_v_safe = clamp(float(pco2_v_guess), 1.0, 250.0) if math.isfinite(pco2_v_guess) else 45.0
+        stage0_pco2_hint = max(pco2_v_safe, self._last_out_pco2)
 
         # Intermediate recirculation iterations only need exiting (co2, o2) contents;
         # resolve full pre/post blood gas equilibria once after fixed-point convergence.
@@ -847,6 +872,8 @@ class MembraneOxygenator:
             final_state = _eval_contents(co2_post, o2_post)
         assert final_state is not None
         co2_in_f, o2_in_f, co2_out_f, o2_out_f, pco2_g, ph_g, po2_g = final_state
+        ph_v_safe = clamp(float(ph_v_guess), 6.2, 8.2) if math.isfinite(ph_v_guess) else 7.36
+        po2_v_safe = clamp(float(po2_v_guess), 0.1, 760.0) if math.isfinite(po2_v_guess) else 40.0
         pre_pco2_37, pre_ph_37, pre_po2, pre_sat, _, _ = resolve_blood_contents(
             chemistry,
             co2_in_f,
@@ -854,9 +881,9 @@ class MembraneOxygenator:
             base_in_vv,
             hb_o2_vv,
             temp_c,
-            pco2_v_guess,
-            ph_v_guess,
-            po2_v_guess,
+            pco2_v_safe,
+            ph_v_safe,
+            po2_v_safe,
             temp_p50=temp_p50_vv,
             pco2_scale=pco2_scale_vv,
             solubility=o2_sol_vv,

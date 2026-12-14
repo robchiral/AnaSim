@@ -20,8 +20,7 @@ Sources:
   Litonius 2012, Heinonen 2015, and Dureau 2016 (human volunteers); Kuo and Akpa
   2013 (human PBPK); Fettiplace 2014 (rat bupivacaine); Neal 2018 (ASRA).
 - Human two-site (AAG + HSA) Henderson-Hasselbalch pH-dependent protein binding:
-  Routledge 1980; McNamara 1981; Denson 1984; Coyle 1984; Krauss 1986; Mazoit
-  1996; Taheri 2003.
+  McNamara 1981; Denson 1984; Coyle 1984; Mazoit 1996; Taheri 2003.
 - ASRA LAST resuscitation pharmacology: Hiller 2009 (rat high-dose epinephrine
   threshold >= 10 mcg/kg); Di Gregorio 2009 (rat vasopressin ROSC failure,
   acidosis, and pulmonary edema); Zaballos 2019 (porcine NaHCO3 QRS relief).
@@ -41,8 +40,7 @@ SILENT_BLOCK = 0.99
 
 # Competitive antagonist equilibrium dissociation constants (ng/mL at effect site).
 # Naloxone Kb is anchored between Moss 2020 (Ki 1.115 nM ~ 0.37 ng/mL free),
-# Kaufman 1981 (0.55 mg -> morphine dose ratio ~5, cited in Dowling 2008), and
-# Yassen 2007b (KD 1.87 ng/mL vs high-affinity buprenorphine).
+# Dowling 2008, and Yassen 2007b (KD 1.87 ng/mL vs high-affinity buprenorphine).
 NALOXONE_KB_NG_ML = 0.85
 # Flumazenil Kb calibrated to Klotz and Kanto 1988 (10-20 ng/mL plasma reverses
 # midazolam sedation; 0.2 mg IV wakes light-moderate sedation within 1-2 min).
@@ -50,7 +48,7 @@ FLUMAZENIL_KB_NG_ML = 1.8
 
 # Comparative local anesthetic toxic potency relative to lidocaine (mcg/mL basis).
 # Lidocaine = 1.0 across all endpoints so lidocaine-only kinetics are unchanged.
-_BUPI_CNS_POTENCY = 2.0          # Seizures ~2.5-4.75 mcg/mL (Knudsen 1997; Feldman 1989; Morishima 1985)
+_BUPI_CNS_POTENCY = 2.0          # Human CNS symptom threshold (Knudsen 1997); animal seizures ~2.5-4.75 mcg/mL (beagle Feldman 1989; ovine Morishima 1985)
 _BUPI_CONTRACTILITY_POTENCY = 4.2  # 4:1 vs lidocaine (Reiz 1989)
 _BUPI_CONDUCTION_POTENCY = 6.2   # Narrow CC/CNS ~1.4-1.8 with rate-dependent block (Clarkson and Hondeghem 1985; Reiz 1989)
 _BUPI_ARRHYTHMIA_POTENCY = 7.0   # High VT/VF incidence (Feldman 1989; Reiz 1989)
@@ -62,9 +60,9 @@ _ROPI_ARRHYTHMIA_POTENCY = 3.4   # Lower malignant arrhythmia propensity vs bupi
 
 # Two-site human serum protein binding (site 1: saturable AAG; site 2: high-capacity HSA)
 # at 37 C, pH 7.40: (mw_g_mol, pka_37c, n1p1_uM, k1_per_uM, n2p2_uM, k2_per_uM, ruan_2pct_extract).
-# - Lidocaine: McNamara 1981 (n1P1 17 uM, K1 0.13 /uM, n2P2*K2 0.442, pKa 7.87); Routledge 1980.
+# - Lidocaine: McNamara 1981 (n1P1 17 uM, K1 0.13 /uM, n2P2*K2 0.442, pKa 7.87).
 # - Bupivacaine: Denson 1984 / Coyle 1984 (n1P1 15.6 uM, K1 1.69 /uM, b2 1.56) reconciled with
-#   Mazoit 1996 / Krauss 1986 serum capacity (~20-25 uM); Ruan 2012 (22.3% at 10 mcg/mL + 2% Intralipid).
+#   Mazoit 1996 serum capacity (~20-25 uM); Ruan 2012 (22.3% at 10 mcg/mL + 2% Intralipid).
 # - Ropivacaine: Taheri 2003 (AAG KD 2.78 vs 2.97 uM for bupivacaine); Ruan 2012 (~94% bound, 16.5% at 2% Intralipid).
 _LA_BINDING_PARAMS: dict[str, tuple[float, float, float, float, float, float, float]] = {
     "lidocaine": (234.34, 7.87, 17.0, 0.130, 6900.0, 6.4e-5, 0.06),
@@ -457,7 +455,7 @@ class LocalAnestheticToxicity:
             + _ROPI_CNS_POTENCY * ropi_neuro_eff
         )
         # Flumazenil removes tonic GABA-A restraint and slightly lowers LAST seizure threshold
-        # (Klotz and Kanto 1988 citing Scollo-Lavizzari 1983), in addition to antagonizing midazolam_ce.
+        # (Klotz and Kanto 1988), in addition to antagonizing midazolam_ce.
         flum_proconvulsant = (
             1.0 + 0.18 * hill_function(flumazenil_ce, 5.0, 1.5)
             if flumazenil_ce > 0.0 and neural_raw > 0.0
@@ -858,7 +856,7 @@ class OpioidToxicityModel:
         strength = clamp01(muscle_strength)
         self.rigidity = clamp01(self.central_rigidity * strength)
         # Bennett 1997: closed vocal cords dominate difficult mask ventilation (28/30),
-        # while Benthuysen 1986 / Scamman 1983 show concurrent thoracoabdominal stiffness.
+        # while Benthuysen 1986 shows concurrent thoracoabdominal stiffness.
         self.glottic_obstruction = 0.90 * self.rigidity
         self.chest_wall_stiffness_add = 0.85 * self.rigidity
         self.heart_rate_increase = 28.0 * self.withdrawal_surge

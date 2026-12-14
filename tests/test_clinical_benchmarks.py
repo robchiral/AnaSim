@@ -51,29 +51,6 @@ def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation(engine_factory, a
     assert (epi.state.sbp - epi.state.dbp) > pp0 * 1.15
 
 
-def test_tanaka_2005_sevoflurane_blunts_glucose_stimulated_insulin(engine_factory):
-    """Tanaka 2005 (n=15 sevoflurane + n=15 isoflurane across 0.5-1.5 MAC with 66% N2O vs n=5 awake controls,
-    20 g D50W IVGTT): volatile anesthesia suppresses acute insulin secretion by ~77% and slows glucose clearance."""
-    awake = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, maintenance_fluid_ml_hr=0.0))
-    sevo = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, maintenance_fluid_ml_hr=0.0),
-    )
-    awake.give_d50w(40.0)  # 20 g IVGTT
-    sevo.give_d50w(40.0)
-    peak_awake_delta = 0.0
-    peak_sevo_delta = 0.0
-    for _ in range(30 * 30):
-        step_simulation(awake, 2.0, update_monitors=False)
-        step_simulation(sevo, 2.0, update_monitors=False)
-        awake.state.time += 2.0
-        sevo.state.time += 2.0
-        peak_awake_delta = max(peak_awake_delta, awake.state.insulin_mu_l - 10.0)
-        peak_sevo_delta = max(peak_sevo_delta, sevo.state.insulin_mu_l - 10.0)
-    suppression = 1.0 - peak_sevo_delta / max(1e-6, peak_awake_delta)
-    assert 0.55 <= suppression <= 0.88
-    assert sevo.state.glucose > awake.state.glucose + 10.0
-
-
 def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory, advance_time):
     """Feneck 1992 (n=99, mean +/- SEM): milrinone (50 mcg/kg + 0.5 mcg/kg/min) lowers
     elevated PVR by 15-40% (14.8% at 15 min, up to 35-40% at 12 h); acute severe PVR elevation

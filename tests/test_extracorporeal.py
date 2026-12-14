@@ -649,6 +649,8 @@ def test_rajek_2000_cpb_cooling_rewarming_and_postbypass_afterdrop(engine_factor
     """
     cooled_base = _cpb_engine(engine_factory, dt=1.0)
     cooled_base.set_continuous_fluid_rate(0.0)
+    cooled_base.give_drug_bolus("roc", 70.0)
+    cooled_base.set_drug_rate("roc", 10.0)
     cooled_base.start_cpb(
         blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0,
         heater_cooler_on=True, water_target_c=28.0,
@@ -676,7 +678,10 @@ def test_rajek_2000_cpb_cooling_rewarming_and_postbypass_afterdrop(engine_factor
         t_nadir = t_wean
         for _ in range(200):
             advance_time(eng, 15.0, dt=15.0, monitors=False)
-            t_nadir = min(t_nadir, eng.state.temp_c)
+            if eng.state.temp_c < t_nadir:
+                t_nadir = eng.state.temp_c
+            elif eng.state.temp_c > t_nadir + 0.05:
+                break
         return t_cooled, grad_wean, t_wean - t_nadir
 
     cooled_p, grad_p, drop_passive = _run_cpb_thermal(use_bair_hugger=False)
@@ -1404,7 +1409,9 @@ def test_paused_ecmo_sweep_restore_syncs_coronary_supply_demand_immediately(engi
     advance_time(va_sw, 5.0, dt=0.5, monitors=False)
     va_sw.stop()
     va_sw.set_ecmo_sweep(0.0)
+    assert va_sw.extracorporeal.state.post_oxy_so2 < 80.0
     va_sw.set_ecmo_sweep(4.0)
+    assert va_sw.extracorporeal.state.post_oxy_so2 > 98.0
     sdr_first = va_sw.state.coronary_supply_demand_ratio
     va_sw.set_ecmo_sweep(4.0)
     assert sdr_first == pytest.approx(va_sw.state.coronary_supply_demand_ratio, rel=1e-6)
@@ -1545,7 +1552,7 @@ def test_paused_va_ecmo_flow_change_at_zero_sweep_keeps_post_oxy_po2(engine_fact
     sw0.stop()
     po2_pre = sw0.extracorporeal.state.post_oxy_po2
     sw0.set_ecmo_flow(4.0)
-    assert sw0.extracorporeal.state.post_oxy_po2 < po2_pre + 25.0
+    assert abs(sw0.extracorporeal.state.post_oxy_po2 - po2_pre) < 25.0
 
 
 @pytest.mark.invariant
@@ -2274,7 +2281,7 @@ def test_clamped_cpb_reservoir_reinfusion_preserves_patient_solutes(engine_facto
     glu_before = eng.glucose.state.arterial_glucose_mg_dl
     eng.add_cpb_reservoir_fluid(500.0, kind="crystalloid")
     eng.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
-    assert eng.pk["heparin"].state.c1 <= hep_before + 1e-6
+    assert 0.5 * hep_before <= eng.pk["heparin"].state.c1 <= hep_before + 1e-6
     assert abs(eng.lactate.arterial_concentration - lac_before) < 0.25
     assert abs(eng.glucose.state.arterial_glucose_mg_dl - glu_before) < 12.0
 
@@ -2504,6 +2511,8 @@ def test_cpb_cardioplegia_light_to_full_monitor_transition_is_nonpulsatile(engin
     advance_time(cpb, 30.0, dt=0.5, monitors=False)
     cpb.step(0.05)
     assert math.isnan(cpb.state.art_sbp)
+    assert math.isnan(cpb.state.art_dbp)
+    assert math.isfinite(cpb.state.art_map) and cpb.state.art_map > 30.0
 
 
 @pytest.mark.invariant
@@ -2514,7 +2523,6 @@ def test_va_ecmo_pump_onset_and_nonpulsatile_coronary_hr_continuity():
     from anasim.physiology.coronary import CoronaryModel
     from anasim.physiology.hemodynamics import HemodynamicModel
 
-    # 2.7: HFrEF low-output VA-ECMO at Q=0 vs Q=1e-6 has no MAP, LAP, or congestion cliff.
     pt = Patient(age=65.0, weight=75.0, height=172.0, sex="male", heart_failure="hfref")
     h0 = HemodynamicModel(pt)
     for _ in range(30):
@@ -2528,11 +2536,11 @@ def test_va_ecmo_pump_onset_and_nonpulsatile_coronary_hr_continuity():
     assert abs(se.lap - s0.lap) < 0.05
     assert abs(he._pulmonary_congestion_ml - h0._pulmonary_congestion_ml) < 0.05
 
-    # 2.8: coronary supply/demand is continuous across HR = 0 -> 0.1 bpm under non-pulsatile flow.
     c0 = CoronaryModel(3.5, 70.0, 90.0, 8.0)
     c1 = CoronaryModel(3.5, 70.0, 90.0, 8.0)
-    c0.step(1.0, 0.0, 60.0, 60.0, 10.0, 12.0, 98.0, venous_pressure=6.0)
-    c1.step(1.0, 0.1, 60.0, 60.0, 10.0, 12.0, 98.0, venous_pressure=6.0)
+    c0.step(1.0, 0.0, 60.0, 60.0, 10.0, 12.0, 98.0, venous_pressure=6.0, nonpulsatile_perfusion=True)
+    c1.step(1.0, 0.1, 60.0, 60.0, 10.0, 12.0, 98.0, venous_pressure=6.0, nonpulsatile_perfusion=True)
+    assert c0.supply_demand_ratio > 0.5 and c1.supply_demand_ratio > 0.5
     assert abs(c1.supply_demand_ratio - c0.supply_demand_ratio) < 0.05
 
 
@@ -2542,13 +2550,11 @@ def test_oxygenator_low_sweep_high_recirc_and_vv_arrest_equilibrium(engine_facto
     VV-ECMO converges on call 1, and VV-ECMO during arrest equilibrates post-oxy telemetry."""
     oxy = MembraneOxygenator(area_m2=1.8)
     chem = BloodChemistry(13.5 / 1.6114, 0.405)
-    # 3.1: low-sweep and anoxic O2 transfer never exceed sweep supply on call 1.
     r_lo = oxy.solve_pass(5.0, 0.05, 0.6, 22.0, 0.05, 48.0, 13.5, 37.0, chem, po2_in_guess=15.0)
     r_anox = oxy.solve_pass(5.0, 0.05, 0.0, 22.0, 0.05, 48.0, 13.5, 37.0, chem, po2_in_guess=15.0)
     assert r_lo.o2_transfer_l_min * 1000.0 <= 28.5
     assert r_anox.o2_transfer_l_min <= 1e-6
 
-    # 3.4: R >= 0.99 VV-ECMO converges to fixed point on call 1.
     oxy_vv = MembraneOxygenator(area_m2=1.8)
     r1, rec1 = oxy_vv.solve_vv_exchange(
         5.5, 0.20, 0.2, 1.0, 24.0, 0.14, 48.0, 13.5, 37.0, chem, cannulation=CannulationType.FEM_JUG,
@@ -2559,7 +2565,6 @@ def test_oxygenator_low_sweep_high_recirc_and_vv_arrest_equilibrium(engine_facto
     assert rec1 >= 0.99
     assert r1.pco2_out_37 == pytest.approx(r2.pco2_out_37, abs=0.05)
 
-    # 3.5: VV-ECMO during VF arrest equilibrates post_oxy PO2 with sweep gas while net transfer is 0.
     vv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=51), start=True)
     vv.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=4.0, sweep_fio2=1.0, prime_volume_ml=0.0)
     vv.set_rhythm("VFIB")
@@ -2570,11 +2575,9 @@ def test_oxygenator_low_sweep_high_recirc_and_vv_arrest_equilibrium(engine_facto
 
 
 @pytest.mark.invariant
-def test_cpb_deferred_prime_dhca_cardioplegia_mixing_continuity_and_reperfusion(engine_factory, advance_time):
-    """Unmixed CPB prime never sacrifices drained patient RBCs on stop/switch, DHCA cardioplegia
-    defers crystalloid alongside K+/Mg/lidocaine, low-flow prime mixing has no 0.25 L/min cliff,
-    dry reservoir refill unparks before mixing, and pending reperfusion survives low-flow washout."""
-    # 3.2: Q=0 CPB with open venous drainage + stop(reinfuse_reservoir=True) or switch to VA preserves RBCs.
+def test_cpb_unmixed_prime_and_low_flow_mixing_continuity(engine_factory, advance_time):
+    """Unmixed CPB prime preserves drained RBCs on stop/switch, low-flow mixing stays smooth across
+    0.25 L/min, and refilling a dry isolated circuit unparks blood before mixing."""
     base = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=52),
         start=True,
@@ -2593,7 +2596,31 @@ def test_cpb_deferred_prime_dhca_cardioplegia_mixing_continuity_and_reperfusion(
     prbc.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
     assert prbc.hemo.red_cell_volume_ml == pytest.approx(rbc0 + 165.0, abs=2.0)
 
-    # 3.6: DHCA (Q=0, open clamp) del Nido defers crystalloid alongside K+; full discard leaves K/Hb/fib intact.
+    e24 = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=54), start=True)
+    e25 = copy.deepcopy(e24)
+    e24.start_cpb(blood_flow_l_min=0.24, prime_volume_ml=1200.0)
+    e25.start_cpb(blood_flow_l_min=0.25, prime_volume_ml=1200.0)
+    advance_time(e24, 1.0, dt=1.0, monitors=False)
+    advance_time(e25, 1.0, dt=1.0, monitors=False)
+    assert abs(e25.hemo.blood_volume - e24.hemo.blood_volume) < 30.0
+    assert abs(e25.state.hb_g_dl - e24.state.hb_g_dl) < 0.1
+
+    dry = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=55), start=True)
+    dry.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0, initial_reservoir_ml=400.0)
+    advance_time(dry, 10.0, dt=0.5, monitors=False)
+    dry.set_cpb_venous_clamp(0.0)
+    dry.extracorporeal.state.reservoir_volume_ml = 0.0
+    dry.extracorporeal.state.blood_flow_l_min = 0.0
+    dry._sync_isolated_cpb_blood()
+    assert dry.hemo.cpb_blood_isolated
+    dry.add_cpb_reservoir_fluid(1000.0, kind="saline")
+    assert not dry.hemo.cpb_blood_isolated
+
+
+@pytest.mark.invariant
+def test_dhca_cardioplegia_deferral_and_pending_reperfusion(engine_factory, advance_time):
+    """DHCA cardioplegia defers crystalloid with K+/Mg/lidocaine until flow returns, and pending
+    reperfusion survives zero-flow washout."""
     dh = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=53),
         start=True,
@@ -2615,29 +2642,6 @@ def test_cpb_deferred_prime_dhca_cardioplegia_mixing_continuity_and_reperfusion(
     assert dh.state.potassium == pytest.approx(k0, abs=0.05)
     assert dh._pending_cpg_k_meq == 0.0
 
-    # 3.9: smooth prime mixing across Q = 0.24 -> 0.25 L/min (no step cliff).
-    e24 = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=54), start=True)
-    e25 = copy.deepcopy(e24)
-    e24.start_cpb(blood_flow_l_min=0.24, prime_volume_ml=1200.0)
-    e25.start_cpb(blood_flow_l_min=0.25, prime_volume_ml=1200.0)
-    advance_time(e24, 1.0, dt=1.0, monitors=False)
-    advance_time(e25, 1.0, dt=1.0, monitors=False)
-    assert abs(e25.hemo.blood_volume - e24.hemo.blood_volume) < 30.0
-    assert abs(e25.state.hb_g_dl - e24.state.hb_g_dl) < 0.1
-
-    # 3.13: refilling dry isolated CPB unparks circuit blood before mixing new fluid.
-    dry = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=55), start=True)
-    dry.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0, initial_reservoir_ml=400.0)
-    advance_time(dry, 10.0, dt=0.5, monitors=False)
-    dry.set_cpb_venous_clamp(0.0)
-    dry.extracorporeal.state.reservoir_volume_ml = 0.0
-    dry.extracorporeal.state.blood_flow_l_min = 0.0
-    dry._sync_isolated_cpb_blood()
-    assert dry.hemo.cpb_blood_isolated
-    dry.add_cpb_reservoir_fluid(1000.0, kind="saline")
-    assert not dry.hemo.cpb_blood_isolated
-
-    # 3.15: pending reperfusion is not silently dropped when protection falls below 0.05 at Q = 0.
     rep = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=56), start=True)
     rep.give_drug_bolus("heparin", 25000.0)
     rep.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0)
@@ -2655,13 +2659,12 @@ def test_cpb_deferred_prime_dhca_cardioplegia_mixing_continuity_and_reperfusion(
 
 
 @pytest.mark.invariant
-def test_extracorporeal_step_seams_hypothermic_thresholds_and_pre_clamp_reset(engine_factory, advance_time):
-    """CPB gas-transport volume, VV/VA/CPB deferred-prime PK covariates, del Nido lidocaine Ce,
+def test_extracorporeal_same_step_pk_gas_sync_and_hypothermic_thresholds(engine_factory, advance_time):
+    """CPB gas-transport volume, VV/VA deferred-prime PK covariates, del Nido lidocaine Ce,
     25 C arterial perfusion thresholds, and cross-clamp rhythm reset stay coherent within one step."""
     from anasim.core.projection import is_arterial_mechanical_perfusing
     from anasim.core.runtime import _thermal_perfusion_weight
 
-    # 4.2 & 4.11: CPB keeps GasTransport blood_volume synced and advances del Nido lidocaine_ce on step 1.
     cpb = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=61),
         start=True,
@@ -2675,7 +2678,6 @@ def test_extracorporeal_step_seams_hypothermic_thresholds_and_pre_clamp_reset(en
     assert cpb.pk["lidocaine"].state.c1 > 0.0
     assert cpb.state.lidocaine_ce > 0.0 and cpb.pk["lidocaine"].state.ce_cv > 0.0
 
-    # 4.4: Deferred prime mixing updates PK covariates on the same step across VV-ECMO and VF VA-ECMO.
     for start_fn in ("start_vv_ecmo", "start_va_ecmo"):
         eng = engine_factory(
             config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=62),
@@ -2691,7 +2693,6 @@ def test_extracorporeal_step_seams_hypothermic_thresholds_and_pre_clamp_reset(en
         eng.step(0.01)
         assert abs(eng.pk["propofol"].v1 - v1_after) < 0.02
 
-    # 4.6: Arterial mechanical perfusion thresholds taper smoothly across 25 C.
     va = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=63), start=True)
     va.set_rhythm("ASYSTOLE")
     va.start_va_ecmo(blood_flow_l_min=1.0, prime_volume_ml=0.0)
@@ -2703,7 +2704,6 @@ def test_extracorporeal_step_seams_hypothermic_thresholds_and_pre_clamp_reset(en
     assert abs(w_hi - w_lo) < 0.01
     assert p_lo == p_hi
 
-    # 4.8: Unclamping without protocol cardioplegia clears _pre_clamp_rhythm so later VFIB clamp restores SINUS.
     cl = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=64), start=True)
     cl.set_rhythm("AFIB")
     cl.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=0.0)
@@ -2753,3 +2753,81 @@ def test_zero_flow_exhaust_sevo_and_femoral_abg_fio2_continuity(engine_factory, 
     advance_time(va_lo, 1.0, dt=0.5, monitors=False)
     fio2_b = va_lo.draw_blood_gas("femoral").fio2
     assert abs(fio2_b - fio2_a) < 0.05
+
+
+@pytest.mark.invariant
+def test_ecpr_compression_waveforms_vv_reverse_o2_and_cardioplegia_k_peak(engine_factory, advance_time):
+    """ECPR chest compressions produce arterial and CVP pulses even when cpr_weight == 0,
+    VV-ECMO lung rest allows negative pulmonary O2 uptake without PcapO2 dropping below min(PAO2, PvO2),
+    and CPB del Nido cardioplegia keeps arterial K+ within clinical bounds (Mick 2015)."""
+    # ECPR arterial & CVP compression waveforms when cpr_weight == 0.
+    ecpr = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.1, central_line_enabled=True, rng_seed=68),
+        start=True,
+    )
+    ecpr.set_rhythm("VFIB")
+    ecpr.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    ecpr.set_chest_compressions(True)
+    ecpr.output_buffer.clear()
+    advance_time(ecpr, 3.0, dt=0.1)
+    assert ecpr.hemo.state.cpr_weight == 0.0
+    arts = [s.art_pressure for s in ecpr.output_buffer]
+    cvps = [s.cvp for s in ecpr.output_buffer]
+    assert max(arts) - min(arts) > 10.0
+    assert max(cvps) - min(cvps) > 10.0
+    assert math.isfinite(ecpr.state.art_sbp) and math.isfinite(ecpr.state.art_dbp)
+
+    # VV-ECMO reverse O2 transfer keeps _pulmonary_o2_uptake < 0 and PaO2 >= min(PAO2, P_paO2).
+    vv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=69), start=True)
+    vv.set_fgf(0.0, 6.0)
+    vv.circuit.equilibrate(0.25, 0.0)
+    vv.resp.equilibrate_oxygen(vv.circuit.composition.fio2, 1.0, vv.vent.settings.peep, fin2=vv.circuit.composition.fin2)
+    vv.start_vv_ecmo(blood_flow_l_min=6.5, sweep_gas_l_min=4.0, sweep_fio2=1.0, prime_volume_ml=0.0)
+    advance_time(vv, 40.0, dt=0.5, monitors=False)
+    assert vv.resp._pulmonary_o2_uptake < 0.0
+    assert vv.resp._blood_po2[0] >= min(vv.resp.state.p_alveolar_o2, vv.extracorporeal.state.post_oxy_po2) - 1.0
+
+    # CPB del Nido induction peak arterial K+ stays physiologic (< 6.0 mEq/L, Mick 2015).
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=70), start=True)
+    cpb.give_drug_bolus("heparin", 300.0 * cpb.patient.weight)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0)
+    cpb.set_cpb_cross_clamp(True)
+    cpb.give_cardioplegia("del_nido", route="antegrade", phase="induction")
+    peak_k = cpb.state.potassium
+    for _ in range(120):
+        advance_time(cpb, 2.0, dt=1.0, monitors=False)
+        peak_k = max(peak_k, cpb.state.potassium)
+    assert 4.2 < peak_k < 6.0
+
+    # ECPR compression envelope stays continuous across cpr_weight -> 0+ without arterial or CVP cliffs.
+    from dataclasses import replace as _replace
+
+    from anasim.core.projection import physical_compression_pressures
+    from anasim.extracorporeal.cardioplegia import CardioplegiaController
+    from anasim.physiology.coronary import CoronaryModel
+
+    s_zero = ecpr.hemo.state
+    s_eps = _replace(s_zero, cpr_weight=1e-4, cpr_sbp=s_zero.map + 0.01, cpr_dbp=s_zero.map - 0.01)
+    p_zero = physical_compression_pressures(ecpr, s_zero)
+    p_eps = physical_compression_pressures(ecpr, s_eps)
+    assert p_zero is not None and p_eps is not None
+    assert abs(p_zero[0] - p_eps[0]) < 0.2 and abs(p_zero[1] - p_eps[1]) < 0.2
+    assert abs(p_zero[2] - p_eps[2]) < 0.2 and p_zero[3] is True and p_eps[3] is True
+
+    # Final-step throttled cardioplegia scales delivery pressure to actual flow rate.
+    cpg_ctrl = CardioplegiaController()
+    cpg_ctrl.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=50.0, flow_ml_min=250.0)
+    cpg_ctrl.step(9.6, cross_clamped=True, core_temp_c=37.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.8)
+    cpg_out = cpg_ctrl.step(
+        10.0, cross_clamped=True, core_temp_c=37.0, patient_k_meq_l=4.0, patient_mg_mmol_l=0.8, max_delivered_ml=5.0,
+    )
+    assert cpg_out.delivery_pressure_mmhg < 25.0
+
+    # Hyperoxic acellular cardioplegia (po2=500 mmHg, hb=0) does not falsely trigger hypoxic ATP depletion.
+    cor = CoronaryModel(reserve=3.0, hr=70.0, map_mmhg=85.0, lap=10.0)
+    cor.step(
+        60.0, hr=0.0, sbp=0.0, dbp=0.0, lap=0.0, hb=0.0, saturation=0.0,
+        aortic_cross_clamp=True, cardioplegia_arrest=True, cardioplegia_infusing=True,
+        cardioplegia_protection=1.0, temp_c=15.0, po2=500.0,
+    )
+    assert cor.energy_reserve > 0.99

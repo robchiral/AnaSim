@@ -1,4 +1,4 @@
-"""Bedside monitor readouts: pulse rate, perfusion index, CVP waveform, ECG leads, and BIS indices."""
+"""Bedside monitor readouts: pulse rate, perfusion index, CVP waveform, ECG leads, BIS indices, and NMB."""
 
 import math
 
@@ -11,6 +11,7 @@ from anasim.monitors.bis_display import emg_power_db, signal_quality, suppressio
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.monitors.cvp import cvp_pressure
 from anasim.monitors.ecg import ECGMonitor
+from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.monitors.spo2 import PERFUSION_INDEX_REF_PCT, SpO2Monitor
 
 
@@ -24,7 +25,7 @@ def _run_oximeter(monitor: SpO2Monitor, strokes: list[float], rr_s: float, perf:
 
 
 def test_pulse_rate_counts_perfusing_beats_and_shows_a_pulse_deficit():
-    """Every perfusing beat counts; weak beats that barely eject are missed, as with pulsus deficit."""
+    """Every perfusing beat counts; weak beats that barely eject are missed, as with pulse deficit."""
     regular = SpO2Monitor()
     _run_oximeter(regular, [1.0] * 20, 0.6)
     assert regular.pulse_rate == pytest.approx(100.0, abs=1.0)
@@ -96,27 +97,30 @@ def test_central_line_streams_cvp_waveform(engine_factory, advance_time):
 
 
 def test_lead_v5_shows_taller_r_and_t_waves_with_the_same_st_depression():
-    """V5 reshapes lead II amplitudes; ischemic ST depression is not lead-specific in the model."""
-    def beat(lead: str, st_mv: float) -> tuple[float, float]:
+    """V5 reshapes lead II R and T amplitudes; ischemic ST depression is not lead-specific in the model."""
+    def beat(lead: str, st_mv: float) -> tuple[float, float, float]:
         cycle = CardiacCycle(rng=np.random.default_rng(1))
         ecg = ECGMonitor(rng=np.random.default_rng(1))
         ecg.lead = lead
-        peak = st = -math.inf
+        r_peak = t_peak = st = -math.inf
         sample = cycle.seed(60.0, RhythmType.SINUS)
         for _ in range(200):
             sample = cycle.step(0.005, 60.0, RhythmType.SINUS)
             value = ecg.step(0.005, sample, st_mv)
             if sample.elapsed_s < 0.03:
-                peak = max(peak, value)
+                r_peak = max(r_peak, value)
             if abs(sample.elapsed_s - 0.12) < 0.003:
                 st = value
-        return peak, st
+            if 0.16 <= sample.elapsed_s <= 0.36:
+                t_peak = max(t_peak, value)
+        return r_peak, t_peak, st
 
-    r_ii, st_ii = beat("II", 0.0)
-    r_v5, st_v5 = beat("V5", 0.0)
+    r_ii, t_ii, st_ii = beat("II", 0.0)
+    r_v5, t_v5, st_v5 = beat("V5", 0.0)
     assert r_v5 > 1.3 * r_ii
-    _, st_ii_dep = beat("II", 0.2)
-    _, st_v5_dep = beat("V5", 0.2)
+    assert t_v5 > 1.3 * t_ii
+    _, _, st_ii_dep = beat("II", 0.2)
+    _, _, st_v5_dep = beat("V5", 0.2)
     assert (st_ii - st_ii_dep) == pytest.approx(st_v5 - st_v5_dep, abs=0.03)
     with pytest.raises(ValueError, match="ECG lead"):
         ECGMonitor().lead = "V1"
@@ -234,3 +238,179 @@ def test_spo2_seeded_at_t0_light_stepping_tracks_hr_and_outage_clears_pulses(eng
     for _ in range(12):
         advance_time(af_eng, 2.0, dt=2.0, monitors=False)
         assert af_eng.state.pulse_rate <= af_eng.state.display_hr + 12.0
+
+
+@pytest.mark.parametrize("t1,ratio,count,low", [
+    (0.04, 1, 0, False),
+    (0.1, 0.03, 1, False),
+    (0.2, 0.09, 2, False),
+    (0.3, 0.16, 3, False),
+    (0.8, 0.8, 4, False),
+    (0.4, 0.25, 4, False),
+    (0.1, 1, 4, True),
+])
+def test_tof_detects_individual_responses_and_qualifies_weak_trains(t1, ratio, count, low):
+    monitor = NeuromuscularMonitor()
+    monitor.establish_baseline(1)
+    for time in (0, 0.5, 1, 1.5):
+        monitor.step(time, t1, ratio)
+    reading = monitor.reading
+    assert reading is not None
+    assert reading.count == count
+    assert reading.low_signal is low
+    assert reading.t1 == pytest.approx(t1 * 100)
+    assert reading.ratio == (pytest.approx(ratio * 100) if count == 4 else None)
+    assert reading.responses[0] == t1
+    assert reading.responses[-1] == pytest.approx(t1 * ratio)
+
+
+def test_reading_holds_until_four_separate_pulses_finish():
+    monitor = NeuromuscularMonitor()
+    for time in (0, 0.5, 1, 1.5):
+        monitor.step(time, 1, 1)
+    baseline = monitor.reading
+    monitor.step(19, 0.2, 0.1)
+    assert monitor.reading is baseline
+    monitor.step(20, 0.2, 0.1)
+    monitor.step(20.49, 0.2, 0.1)
+    assert monitor.snapshot(20.49)["pulses"] == 1
+    monitor.step(20.5, 0.2, 0.1)
+    monitor.step(21, 0.2, 0.1)
+    assert monitor.reading is baseline
+    monitor.step(21.5, 0.2, 0.1)
+    assert monitor.reading is not baseline
+    assert monitor.reading is not None and monitor.reading.count == 2
+
+
+def test_manual_stimulation_mode_change_and_missing_baseline():
+    monitor = NeuromuscularMonitor()
+    monitor.establish_baseline(0.4)
+    monitor.set_repeat(0, 0)
+    monitor.set_mode("single", 0)
+    monitor.step(5, 0.4, 1)
+    assert monitor.reading is None
+    monitor.measure(5)
+    monitor.step(5, 0.4, 1)
+    assert monitor.reading is not None
+    assert monitor.reading.t1 is None
+    assert monitor.reading.responses == (0.4,)
+    with pytest.raises(ValueError, match="10 seconds"):
+        monitor.measure(14.9)
+    monitor.measure(15)
+    with pytest.raises(ValueError, match="finish"):
+        monitor.set_mode("tof", 15)
+    monitor.step(15, 1, 1)
+    monitor.set_mode("tof", 15)
+    monitor.set_repeat(20, 15)
+    monitor.step(24.9, 1, 1)
+    assert monitor.reading is None
+    monitor.step(25, 1, 1)
+    assert not monitor.snapshot(25)["measuring"]
+    monitor.step(35, 1, 1)
+    assert monitor.snapshot(35)["measuring"]
+
+
+def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
+    """PTC runs 10 s after a zero TOF count, reports intermediate counts in deep block, and enforces 60 s lockout."""
+    nmb = NeuromuscularMonitor()
+    nmb.set_repeat(0, 0.0)
+    nmb.measure(0.0)
+    for t in (0.0, 0.5, 1.0, 1.5):
+        nmb.step(t, 0.0, 0.0, deep_block_ratio=2.0)
+    nmb.set_mode("ptc", 10.0)
+    nmb.measure(10.0)
+    nmb.step(10.0, 0.0, 0.0, deep_block_ratio=2.0)
+    nmb.step(12.0, 0.0, 0.0, deep_block_ratio=2.0)
+    assert nmb.reading is not None
+    assert nmb.reading.mode == "ptc"
+    assert 0 < nmb.reading.count < 15
+    nmb.set_mode("tof", 25.0)
+    with pytest.raises(ValueError, match="60"):
+        nmb.measure(25.0)
+    nmb.measure(70.0)
+
+    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    engine.give_drug_bolus("rocuronium", 35.0)
+    advance_time(engine, 120.0, dt=2.0)
+    engine.nmb.set_mode("ptc", engine.state.time)
+    advance_time(engine, 65.0, dt=1.0)
+    reading = engine.nmb.reading
+    assert reading is not None
+    assert reading.mode == "ptc"
+    assert 0 < reading.count < 15
+
+
+@pytest.mark.invariant
+def test_ptc_count_decreases_monotonically_with_deeper_block_and_lower_scale():
+    """Higher deep_block_ratio or lower ptc_scale monotonically reduces the reported PTC count."""
+    ptc_vals = []
+    for dbr, scale in ((1.0, 1.0), (1.5, 1.0), (2.2, 1.0), (2.2, 0.5), (3.5, 0.5)):
+        nm = NeuromuscularMonitor()
+        nm.set_mode("ptc", 0.0)
+        nm.set_repeat(0, 0.0)
+        nm.measure(0.0)
+        nm.step(0.0, t1=0.0, ratio=0.0, deep_block_ratio=dbr, ptc_scale=scale)
+        nm.step(2.5, t1=0.0, ratio=0.0, deep_block_ratio=dbr, ptc_scale=scale)
+        assert nm.reading is not None
+        ptc_vals.append(nm.reading.count)
+    assert ptc_vals == sorted(ptc_vals, reverse=True)
+    assert ptc_vals[0] > ptc_vals[-1] == 0
+
+
+def test_ptc_reports_zero_under_succinylcholine_with_subthreshold_residual_rocuronium(engine_factory, advance_time):
+    """Depolarizing succinylcholine block with low residual rocuronium (roc T1 >= 5%) does not
+    produce false non-zero PTC counts from rocuronium deep_block_ratio."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    # Seed tiny residual rocuronium (below 95% block) and paralyze with succinylcholine.
+    eng.give_drug_bolus("roc", 5.0)
+    advance_time(eng, 60.0, dt=0.5)
+    eng.give_drug_bolus("succinylcholine", 100.0)
+    advance_time(eng, 45.0, dt=0.5)
+    eng.nmb.set_mode("ptc", eng.state.time)
+    advance_time(eng, 65.0, dt=0.5)
+    assert eng.nmb.reading is not None
+    assert eng.nmb.reading.mode == "ptc"
+    assert eng.nmb.reading.count == 0
+
+
+def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(engine_factory, advance_time):
+    """Neuromuscular blockade suppresses LAST seizure EMG elevation and preserves 100% BIS SQI;
+    dantrolene lowers BIS EMG via peripheral twitch depression."""
+    def _emg_sqi(eng):
+        s = eng.state
+        return (
+            emg_power_db(s.twitch / 100.0, s.loc, shivering=s.shivering, seizure=s.seizure_activity),
+            signal_quality(
+                compressions=bool(eng.hemo.state.compressions),
+                shivering=s.shivering,
+                seizure=eng.toxicity.convulsion_intensity,
+            ),
+        )
+
+    unparalyzed = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    unparalyzed.trigger_last_crisis("bupivacaine", 120.0)
+    advance_time(unparalyzed, 20.0, dt=0.5)
+    assert unparalyzed.toxicity.seizure_activity > 0.3
+    emg_unpar, sqi_unpar = _emg_sqi(unparalyzed)
+    assert emg_unpar > 45.0 and sqi_unpar < 95.0
+
+    paralyzed = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    paralyzed.set_airway_mode("ETT")
+    paralyzed.set_vent_power(True)
+    paralyzed.give_drug_bolus("roc", 100.0)
+    advance_time(paralyzed, 90.0, dt=1.0)
+    paralyzed.trigger_last_crisis("bupivacaine", 120.0)
+    advance_time(paralyzed, 20.0, dt=0.5)
+    assert paralyzed.toxicity.seizure_activity > 0.3
+    emg_par, sqi_par = _emg_sqi(paralyzed)
+    assert emg_par <= 27.0
+    assert emg_par < emg_unpar - 20.0
+    assert sqi_par == pytest.approx(100.0, abs=0.05)
+
+    dantrolene = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    advance_time(dantrolene, 2.0, dt=0.5)
+    emg_pre, _ = _emg_sqi(dantrolene)
+    dantrolene.give_drug_bolus("dantrolene", 2.5 * dantrolene.patient.weight)
+    advance_time(dantrolene, 120.0, dt=1.0)
+    emg_post, _ = _emg_sqi(dantrolene)
+    assert emg_post < emg_pre - 5.0

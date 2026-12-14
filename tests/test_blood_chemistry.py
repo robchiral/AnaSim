@@ -183,11 +183,21 @@ def test_refsum_1997_extreme_acidemia_bohr_saturation():
 
 @pytest.mark.invariant
 def test_solve_contents_matches_evaluate_at_extreme_alkalosis():
-    """Fast-convergence exit in iterate_contents returns exact rbc_bicarbonate, plasma_base, and rbc_base."""
+    """Fast-convergence exit and Newton solve return exact rbc_bicarbonate, plasma_base, and rbc_base."""
+    from anasim.physiology.blood_chemistry import extracellular_contents
+
     bc = BloodChemistry(13.5 / 1.6114, 0.405)
     target = bc.evaluate(9.5, 40.0, 0.98)
-    solved = bc.solve_contents(target.total_co2, target.buffer_base, 0.98, 9.5, 40.0, extracellular_ratio=3.0)
-    exact = bc.evaluate(solved.blood.ph, solved.pco2, 0.98)
-    assert solved.blood.plasma_base == pytest.approx(exact.plasma_base, abs=1e-9)
-    assert solved.blood.rbc_base == pytest.approx(exact.rbc_base, abs=1e-9)
-    assert solved.blood.rbc_bicarbonate == pytest.approx(exact.rbc_bicarbonate, abs=1e-9)
+    fluid_co2, fluid_base, _, _ = extracellular_contents(9.5, 40.0, bc.extracellular_buffers)
+    total_co2 = target.total_co2 + 3.0 * fluid_co2
+    total_base = target.buffer_base + 3.0 * fluid_base
+    for pco2_guess, ph_guess in ((40.0, 9.5), (39.9, 9.49)):
+        solved = bc.solve_contents(
+            total_co2, total_base, 0.98, pco2_guess, ph_guess, extracellular_ratio=3.0,
+        )
+        assert solved.blood.ph == pytest.approx(9.5, abs=1e-6)
+        assert solved.pco2 == pytest.approx(40.0, abs=1e-4)
+        exact = bc.evaluate(solved.blood.ph, solved.pco2, 0.98)
+        assert solved.blood.plasma_base == pytest.approx(exact.plasma_base, abs=1e-9)
+        assert solved.blood.rbc_base == pytest.approx(exact.rbc_base, abs=1e-9)
+        assert solved.blood.rbc_bicarbonate == pytest.approx(exact.rbc_bicarbonate, abs=1e-9)

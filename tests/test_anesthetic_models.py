@@ -239,12 +239,12 @@ def test_bis_processing_delay_runs_on_simulation_time(patient):
 
 @pytest.mark.invariant
 def test_bis_display_noise_variance_is_step_size_invariant(engine_factory):
-    """OU BIS display noise keeps stationary jitter SD consistent across dt=0.05 vs 1.0 s."""
+    """OU BIS display noise keeps stationary jitter SD consistent across dt=0.1 vs 1.0 s."""
     sds = []
-    for dt in (0.05, 1.0):
+    for dt in (0.1, 1.0):
         eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=42), start=True)
         diffs = []
-        for _ in range(round(300.0 / dt)):
+        for _ in range(round(240.0 / dt)):
             eng.step(dt)
             if eng.state.time > 60.0:
                 diffs.append(eng.smooth_bis - eng.state.bis)

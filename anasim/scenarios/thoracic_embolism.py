@@ -83,6 +83,11 @@ def _setup_embolism_fio2(engine) -> None:
     equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
 
 
+def _arterial_ecmo_support(engine) -> bool:
+    flow = engine.extracorporeal.state.blood_flow_l_min
+    return engine.extracorporeal.is_arterial_support and math.isfinite(flow) and flow >= 2.0
+
+
 def _check_embolism_stable(
     engine,
     *,
@@ -97,8 +102,8 @@ def _check_embolism_stable(
     if not resolved:
         return False, unresolved_msg
     missing = []
-    arterial_support = engine.extracorporeal.is_arterial_support
-    if not arterial_support and obstruction >= max_obstruction:
+    arterial_support = _arterial_ecmo_support(engine)
+    if not arterial_support and (not math.isfinite(obstruction) or obstruction >= max_obstruction):
         missing.append(obstruction_msg)
     if not full_cpb_bypass(engine):
         airway_ok, airway_msg = _ventilated_airway(engine)
@@ -131,9 +136,12 @@ def _check_embolism_stable(
             etco2 = monitor_value(engine, "etco2")
             if not math.isfinite(etco2) or etco2 < min_etco2:
                 missing.append(f"EtCO₂: {format_unmet_int(etco2, low=min_etco2)}/{min_etco2:.0f}+ mmHg")
+    eff_sao2 = effective_sao2(engine)
     if not missing and not (
         is_circulating(engine, allow_va_ecmo=True)
-        and effective_sao2(engine) >= 92.0
+        and math.isfinite(eff_sao2)
+        and eff_sao2 >= 92.0
+        and math.isfinite(engine.state.map)
         and engine.state.map >= 65.0
     ):
         missing.append("Reassess oxygenation and perfusion")
@@ -150,7 +158,7 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
 
 
 def _require_monitored_map_ecmo(engine, threshold: float = 65.0) -> tuple[bool, str]:
-    if not (engine.extracorporeal.is_arterial_support and engine.extracorporeal.state.blood_flow_l_min >= 2.0):
+    if not _arterial_ecmo_support(engine):
         return require_map_at_least(threshold)(engine)
     s = engine.state
     nonpulsatile_va = engine.hemo.state.sv <= 0.0 or (s.sbp - s.dbp) < 8.0
@@ -233,7 +241,8 @@ def create_tension_pneumothorax() -> Scenario:
         if not _ptx_decompressed(engine):
             return False, "Decompress pneumothorax first"
         missing = []
-        if engine.pneumothorax.pleural_pressure_mmhg >= 2.5:
+        pp_val = engine.pneumothorax.pleural_pressure_mmhg
+        if not math.isfinite(pp_val) or pp_val >= 2.5:
             missing.append("Allow pleural pressure and airway pressures to decompress")
         for check in (_ventilated_airway, require_map_at_least(65.0), require_oxygenation(94.0)):
             ok, msg = check(engine)
@@ -525,8 +534,12 @@ def create_venous_air_embolism() -> Scenario:
                         or e.hemo.position == "left_lateral"
                         or (
                             _vae_stopped(e)
-                            and (e.extracorporeal.is_arterial_support or e.embolism.vae_obstruction < 0.30)
+                            and (
+                                _arterial_ecmo_support(e)
+                                or (math.isfinite(e.embolism.vae_obstruction) and e.embolism.vae_obstruction < 0.30)
+                            )
                             and is_circulating(e, allow_va_ecmo=True)
+                            and math.isfinite(e.state.map)
                             and e.state.map >= 65.0
                         )
                     )
@@ -539,10 +552,15 @@ def create_venous_air_embolism() -> Scenario:
                 label="Stabilized circulation and oxygenation (MAP ≥ 65, SpO₂ ≥ 92%)",
                 check=lambda e: (
                     _vae_stopped(e)
-                    and (e.extracorporeal.is_arterial_support or e.embolism.vae_obstruction < 0.30)
+                    and (
+                        _arterial_ecmo_support(e)
+                        or (math.isfinite(e.embolism.vae_obstruction) and e.embolism.vae_obstruction < 0.30)
+                    )
                     and (full_cpb_bypass(e) or _ventilated_airway(e)[0])
                     and is_circulating(e, allow_va_ecmo=True)
+                    and math.isfinite(e.state.map)
                     and e.state.map >= 65.0
+                    and math.isfinite(effective_sao2(e))
                     and effective_sao2(e) >= 92.0
                 ),
                 review="Maintain perfusion and 100% O₂ ventilation until intravascular air clears and EtCO₂ and MAP recover.",
@@ -564,7 +582,7 @@ def _pe_reperfused(engine) -> bool:
         return False
     return bool(
         engine.actions.since_event("pulmonary_embolism", ACTION_EMBOLISM_TREAT, labels=("thrombolysis",))
-    ) or (engine.extracorporeal.is_arterial_support and engine.extracorporeal.state.blood_flow_l_min >= 2.0)
+    ) or _arterial_ecmo_support(engine)
 
 
 def create_pulmonary_embolism() -> Scenario:
@@ -594,8 +612,7 @@ def create_pulmonary_embolism() -> Scenario:
     def check_rv_support(engine) -> tuple[bool, str]:
         va_ok = (
             action_taken_in_case(engine, ACTION_EVENT_START, "pulmonary_embolism")
-            and engine.extracorporeal.is_arterial_support
-            and engine.extracorporeal.state.blood_flow_l_min >= 2.0
+            and _arterial_ecmo_support(engine)
         )
         met = _pressor_used(engine, "pulmonary_embolism") or va_ok
         return met, "" if met else "Start norepinephrine (or vasopressin/epinephrine, or VA ECMO) for RV perfusion"
@@ -734,10 +751,15 @@ def create_pulmonary_embolism() -> Scenario:
                 label="Restored circulation and gas exchange (MAP ≥ 65, SpO₂ ≥ 92%)",
                 check=lambda e: (
                     _pe_reperfused(e)
-                    and (e.extracorporeal.is_arterial_support or e.embolism.pe_obstruction < 0.35)
+                    and (
+                        _arterial_ecmo_support(e)
+                        or (math.isfinite(e.embolism.pe_obstruction) and e.embolism.pe_obstruction < 0.35)
+                    )
                     and (full_cpb_bypass(e) or _ventilated_airway(e)[0])
                     and is_circulating(e, allow_va_ecmo=True)
+                    and math.isfinite(e.state.map)
                     and e.state.map >= 65.0
+                    and math.isfinite(effective_sao2(e))
                     and effective_sao2(e) >= 92.0
                 ),
                 review="Monitor EtCO₂ recovery and MAP stabilization as RV obstruction resolves or VA ECMO restores perfusion.",

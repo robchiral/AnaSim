@@ -3,7 +3,7 @@
 Billard 1994 supplies SBP and HR. Sawano 2013 adds MAP, HR, CI, and SVI in
 normotensive patients. Sjøen 2023 and 2024 randomize propofol and remifentanil
 induction doses with invasive pressure, and Poterman 2017 high-dose remifentanil
-with or without atropine. All are compared with typical-patient predictions.
+with or without methylatropine (replayed with atropine). All are compared with typical-patient predictions.
 """
 
 import argparse
@@ -129,7 +129,7 @@ SJOEN_ARMS = (
     SjoenArm(2.0, 35, 67, 166, -32.0, -21.0),
 )
 
-# Sjøen 2023 Tables 1-2: the same targets with 10 or 20 mg/mL propofol gave
+# Sjøen 2023 Tables 1-2: shared 5 mcg/mL propofol and 8 ng/mL remifentanil targets with 10 or 20 mg/mL propofol gave
 # 1.4 or 2.7 mg/kg. The reported remifentanil totals (1.9-2.0 mcg/kg, peak
 # effect-site concentration near 5 ng/mL) are 69% of Minto delivery to the
 # stated 8 ng/mL target, so delivery is scaled to them.

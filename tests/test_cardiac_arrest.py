@@ -784,7 +784,8 @@ def test_hfref_cpr_perfusion_matches_normal_heart_without_output_inflation(engin
         eng.set_chest_compressions(True)
         advance_time(eng, 45.0, dt=1.0, monitors=False)
 
-    assert hfref.hemo.state.cpr_perfusion_map <= normal.hemo.state.cpr_perfusion_map + 3.0
+    assert hfref.hemo.state.cpr_perfusion_map > 15.0
+    assert normal.hemo.state.cpr_perfusion_map - 5.0 <= hfref.hemo.state.cpr_perfusion_map <= normal.hemo.state.cpr_perfusion_map + 3.0
 
 
 def test_healthy_vtach_remains_perfusing(engine_factory, advance_time):
@@ -843,7 +844,8 @@ def test_variable_cpr_quality_scales_output_rap_cpp_and_etco2(engine_factory, ad
     def run_cpr(*, rate=110.0, depth_cm=5.5, recoil=1.0):
         eng = copy.deepcopy(base)
         eng.set_chest_compressions(True, rate=rate, depth_cm=depth_cm, recoil=recoil)
-        advance_time(eng, 90.0, dt=1.0)
+        advance_time(eng, 80.0, dt=1.0, monitors=False)
+        advance_time(eng, 10.0, dt=1.0, monitors=True)
         cpp = eng.state.art_dbp - eng.hemo.state.venous_pressure
         return {
             "co": eng.state.co,
@@ -879,10 +881,9 @@ def test_cpr_leaning_monotonicity_across_recoil():
     prev_co = -math.inf
     prev_cpp = -math.inf
     for rec in (0.0, 0.25, 0.5, 0.75, 1.0):
-        co_f, filling_f, _ = compression_quality_factors(110.0, 5.5, rec)
-        leaning_rap = (1.0 - rec) * 14.0
+        co_f, pulse_f, leaning_rap = compression_quality_factors(110.0, 5.5, rec)
         sbp, dbp = compression_pressures(
-            28.0 * co_f, 10.0 + leaning_rap, filling_factor=filling_f, leaning_rap=leaning_rap,
+            28.0 * co_f, 10.0 + leaning_rap, pulse_scale=pulse_f, leaning_rap=leaning_rap,
         )
         cpp = dbp - (10.0 + leaning_rap)
         assert sbp >= dbp
@@ -1485,7 +1486,7 @@ def test_toxic_asystole_recovery_preserved_after_post_shock_silence(engine_facto
 @pytest.mark.parametrize("mode", ["VCV", "PCV", "BAG"])
 def test_cpr_capnography_retains_breath_history_across_modes(engine_factory, mode):
     """CPR chest-compression oscillations do not wipe EtCO2Readout breath history or latch
-    spurious near-zero EtCO2 peaks during VCV, PCV, or BAG ventilation (Leturiondo 2018)."""
+    false near-zero EtCO2 peaks during VCV, PCV, or BAG ventilation (Leturiondo 2018)."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=45), start=True)
     eng.set_airway_mode("ETT")
     if mode == "BAG":
@@ -1524,11 +1525,9 @@ def test_afib_vvi_pacing_stop_preserves_smooth_sv_transition(engine_factory, adv
 
 
 @pytest.mark.invariant
-def test_pacing_loss_of_capture_vasoconstricted_shock_arrest_and_beating_heart_cpr(engine_factory, advance_time):
-    """Abrupt VTach/SVT/AFib during or right after pacing drops SV immediately without holding
-    the paced SV smoothing tail, vasoconstricted pulseless shock flags cardiac arrest, and chest
-    compressions over a beating heart do not distort venous pressure or CAD coronary supply/demand."""
-    # 2.2: DDD capture -> abrupt VTach drops SV and MAP immediately on the next step.
+def test_pacing_loss_of_capture_and_vasoconstricted_shock_arrest(engine_factory, advance_time):
+    """Abrupt VTach during pacing drops SV immediately without holding the paced smoothing tail,
+    and vasoconstricted pulseless shock flags cardiac arrest."""
     paced = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
     paced.set_pacing(mode="ddd", route="epicardial", rate_bpm=90.0, output_ma=10.0)
     advance_time(paced, 10.0, dt=0.5, monitors=False)
@@ -1540,7 +1539,6 @@ def test_pacing_loss_of_capture_vasoconstricted_shock_arrest_and_beating_heart_c
     assert paced.state.sv < sv_sinus * 0.65
     assert paced.state.map < 55.0
 
-    # 2.3: severe hemorrhage producing pulseless shock (CO > 0.30, MAP < 10, PP < 2.5) flags pulseless immediately and arrests.
     from anasim.core.runtime import _is_pulseless
 
     shock = engine_factory(
@@ -1554,7 +1552,11 @@ def test_pacing_loss_of_capture_vasoconstricted_shock_arrest_and_beating_heart_c
     advance_time(shock, 15.0, dt=0.5, monitors=False)
     assert shock.state.cardiac_arrest is True
 
-    # 2.6: compressions over a normally beating heart keep cpr_weight == 0, vp == rap, and CAD SD intact.
+
+@pytest.mark.invariant
+def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artifact(engine_factory, advance_time):
+    """Compressions over a beating heart keep cpr_weight == 0 and CAD SD intact while causing
+    reversible NIBP/SpO2 motion artifact even under VA-ECMO."""
     cad = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50),
         start=True, coronary_flow_reserve=1.5,
@@ -1570,17 +1572,20 @@ def test_pacing_loss_of_capture_vasoconstricted_shock_arrest_and_beating_heart_c
         cad_ctrl.hemo.coronary.supply_demand_ratio, abs=0.05,
     )
 
-    # 5.11: Beating heart + VA-ECMO 4.5 L/min + compressions keeps cpr_weight == 0 without vent/NIBP/capno artifacts.
     va_cpr = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.2, arterial_line_enabled=False, rng_seed=51),
         start=True,
     )
     va_cpr.start_va_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
     advance_time(va_cpr, 10.0, dt=0.2)
-    vt_before = va_cpr.state.vt
     va_cpr.set_chest_compressions(True)
     va_cpr.measure_nibp()
     advance_time(va_cpr, 25.0, dt=0.2)
     assert va_cpr.hemo.state.cpr_weight == 0.0
-    assert abs(va_cpr.state.vt - vt_before) < 40.0
+    assert va_cpr.state.nibp_measurement_failed
+    assert not va_cpr.state.spo2_signal_valid
+    va_cpr.set_chest_compressions(False)
+    advance_time(va_cpr, 25.0, dt=0.2)
+    va_cpr.measure_nibp()
+    advance_time(va_cpr, 25.0, dt=0.2)
     assert not va_cpr.state.nibp_measurement_failed

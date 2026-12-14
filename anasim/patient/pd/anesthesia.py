@@ -98,11 +98,11 @@ KETAMINE_MAC_EQUIVALENT = 3.5
 # extubation airway-reflex intensity (Inomata 1999; Lee 2009a).
 LARYNGOSCOPY_INTENSITY = 0.83
 # Supraglottic airway tolerance requires deeper hypnosis than extubation
-# (Casati 1999: propofol Cpt 4.3 +/- 0.8 mcg/mL, Cpt95 6 mcg/mL; Tanaka 1999:
+# (Casati 1999: propofol Cpt 4.3 ± 0.8 mcg/mL [mean ± SD], Cpt95 6 mcg/mL; Tanaka 1999:
 # sevoflurane MAC_LMA 2.00%; Heyse 2012: sevoflurane C50 2.09%).
 SGA_INTENSITY = 0.72
 # Oropharyngeal airway tolerance lies between extubation and SGA
-# (Casati 1999: COPA Cpt 3.2 +/- 0.6 mcg/mL; Tanaka 1999: MAC_COPA 1.17-1.33%).
+# (Casati 1999: COPA Cpt 3.2 ± 0.6 mcg/mL [mean ± SD]; Tanaka 1999: MAC_COPA 1.17-1.33%).
 OPA_INTENSITY = 0.52
 EXTUBATION_INTENSITY = 0.44
 
@@ -648,6 +648,11 @@ class ClinicalResponseModel:
         # Convert thresholds to MAC at reference age 35; inputs already include
         # the patient's age adjustment.
         self.mac_reference = 1.80 * 10.0 ** (-0.00269 * (35.0 - 40.0))
+        self._inv_c50_prop_age = 1.0 / (self.c50_prop * self.age_factor)
+        self._inv_c50_prop_noxious = 1.0 / (self.c50_prop * self.noxious_age_factor)
+        self._sevo_awake_scale = self.mac_reference / (0.90 * self.sevoflurane_mac)
+        self._inv_sevo_mac = 1.0 / self.sevoflurane_mac
+        self._noxious_mac_scale = LARYNGOSCOPY_INTENSITY * self.mac_reference / 2.59
 
     def _effect(
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
@@ -693,8 +698,8 @@ class ClinicalResponseModel:
         mac_n2o = _nonneg_drug_value(mac_n2o)
         ce_ketamine = _nonneg_drug_value(ce_ketamine)
         intensity = 0.48
-        units = ce_prop / (self.c50_prop * self.age_factor)
-        sevo_awake = mac_sevo / self.sevoflurane_mac * self.mac_reference / 0.90
+        units = ce_prop * self._inv_c50_prop_age
+        sevo_awake = mac_sevo * self._sevo_awake_scale
         n2o_awake = mac_n2o / 0.61
         interaction = N2O_SEVO_AWAKE_INTERACTION * min(sevo_awake, 1.0) * min(n2o_awake, 1.0)
         units += intensity * (sevo_awake + n2o_awake - interaction)
@@ -708,11 +713,11 @@ class ClinicalResponseModel:
     def _noxious_units(self, ce_prop: float, mac_sevo: float, mac_n2o: float,
                        ce_ketamine: float) -> float:
         # MAC fractions add at the laryngoscopy endpoint.
-        mac = (max(0.0, mac_sevo) / self.sevoflurane_mac + max(0.0, mac_n2o)
+        mac = (max(0.0, mac_sevo) * self._inv_sevo_mac + max(0.0, mac_n2o)
                + max(0.0, ce_ketamine) / KETAMINE_MAC_EQUIVALENT)
         return (
-            max(0.0, ce_prop) / (self.c50_prop * self.noxious_age_factor)
-            + LARYNGOSCOPY_INTENSITY * mac * self.mac_reference / 2.59
+            max(0.0, ce_prop) * self._inv_c50_prop_noxious
+            + mac * self._noxious_mac_scale
         )
 
     def tolerance(
@@ -840,7 +845,7 @@ class ClinicalResponseModel:
         # Kazama's fentanyl HR denominator applies alongside IV hypnotics and
         # lone opioids; under volatile anesthesia, equipotent remifentanil (and
         # morphine/hydromorphone mapped to remi) shares the same HR attenuation
-        # ceiling (Katoh 1999a/b; Albertin 2004). Taking min(remaining, ...)
+        # ceiling (Katoh 1999a, 1999b; Albertin 2004). Taking min(remaining, ...)
         # keeps attenuation strictly monotonic across all seven drugs, avoids
         # double-counting at incision, and matches equipotent opioids across
         # incision and intubation under pure sevoflurane.

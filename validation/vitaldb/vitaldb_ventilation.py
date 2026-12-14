@@ -936,7 +936,7 @@ def main() -> None:
         "",
         f"These comparisons use {len(cases)} volume-control windows recorded on the Dräger Primus, from {len(candidates)} eligible",
         "unique-subject cases inside AnaSim's patient domain (general anesthesia, oral single-lumen tube, open surgery,",
-        f"supine; {n_legacy} fall inside the prior age ≤ 70 / BMI ≤ 32 subset). Each case contributes one steady window",
+        f"supine; {n_legacy} fall inside the legacy-core age ≤ 70 / BMI ≤ 32 subset). Each case contributes one steady window",
         f"during surgery. Another {rejected} windows were skipped because breaths did not peak at end-flow and exhale at",
         "the set inspiratory time (pressure-regulated breaths) or gave implausible mechanics.",
         f"Fitted values use all {len(cases)} windows and are evaluated out-of-fold via {args.folds}-fold patient-grouped",

@@ -208,6 +208,7 @@ def test_hypothermia_slows_propofol_pk_and_rocuronium_recovery(engine_factory, a
         eng.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
         eng.set_vent_power(True)
         eng.set_drug_rate("propofol", 100.0)
+        eng.set_drug_rate("remi", 0.25)
         eng.give_drug_bolus("roc", 0.6 * eng.patient.weight)
 
     for _ in range(360):
@@ -247,6 +248,8 @@ def test_ketamine_spares_redistribution_hypothermia_vs_propofol(engine_factory, 
     ket.set_airway_mode("ETT")
     ket.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     ket.set_vent_power(True)
+    ket.give_drug_bolus("roc", 0.6 * ket.patient.weight)
+    ket.set_drug_rate("roc", 10.0)
     prop = copy.deepcopy(ket)
     ket.give_drug_bolus("ketamine", 140.0)
     ket.set_drug_rate("ketamine", 30.0)
@@ -278,13 +281,17 @@ def test_hypothermic_awake_shivering_vasoconstriction_and_vfib_cutoff(engine_fac
     assert cold.state.shivering == 0.0
     assert cold.thermal.shiver_level == 0.0
 
-    # Hyperthermic VFIB + CPR also suppresses hypothalamic sweating.
-    hot = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=39.5)
+    # Hyperthermic VFIB + CPR suppresses hypothalamic sweating relative to a perfusing control.
+    hot = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=37.0)
+    hot.state.temp_c = 39.5
+    perfusing = copy.deepcopy(hot)
     hot.set_rhythm("VFIB")
     hot.set_chest_compressions(True)
     t_hot_0 = hot.state.temp_c
     advance_time(hot, 120.0, dt=1.0, monitors=False)
+    advance_time(perfusing, 120.0, dt=1.0, monitors=False)
     assert t_hot_0 - hot.state.temp_c < 0.05
+    assert perfusing.state.temp_c < hot.state.temp_c - 0.05
 
 
 @pytest.mark.invariant
@@ -599,7 +606,33 @@ def test_rapid_cooling_syncs_in_vivo_blood_gases_same_step(engine_factory):
     vf.resp.sync_temperature(30.0, circulation=0.0)
     assert vf.resp.state.p_arterial_o2 < po2_37 - 20.0
 
-    tm_cold = ThermalModel(Patient())
-    t_neg = tm_cold.step_temperature(1.0, 22.0, 0.0, False, extracorporeal_heat_w=-5.0, extracorporeal_active=0.2)
-    t_pos = tm_cold.step_temperature(1.0, 22.0, 0.0, False, extracorporeal_heat_w=0.5, extracorporeal_active=0.02)
+    t_neg = ThermalModel(Patient()).step_temperature(
+        1.0, 22.0, 0.0, False, extracorporeal_heat_w=-5.0, extracorporeal_active=0.2,
+    )
+    t_pos = ThermalModel(Patient()).step_temperature(
+        1.0, 22.0, 0.0, False, extracorporeal_heat_w=0.5, extracorporeal_active=0.02,
+    )
     assert abs(t_pos - t_neg) < 0.1
+
+
+@pytest.mark.invariant
+def test_hypothermic_startup_rewarming_is_path_independent_for_thermal_and_respiratory_baselines(
+    engine_factory, advance_time,
+):
+    """Starting hypothermic (25-30 C) and rewarming to 37 C does not permanently inflate thermal
+    conductance or shift the respiratory apneic/resting PaCO2 threshold."""
+    # Thermal conductance anchored at normothermia rather than inflated by 25 C baseline.
+    tm_cold = ThermalModel(Patient(baseline_temp=25.0))
+    tm_norm = ThermalModel(Patient(baseline_temp=37.0))
+    assert tm_cold.awake_conductance == pytest.approx(tm_norm.awake_conductance, rel=0.05)
+
+    # Respiratory resting PaCO2 under propofol after rewarming from 30 C matches normothermic control.
+    cold = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=22), start=True, baseline_temp=30.0)
+    norm = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=22), start=True, baseline_temp=37.0)
+    cold.state.temp_c = 37.0
+    cold.resp.sync_temperature(37.0)
+    for eng in (cold, norm):
+        eng.pk["propofol"].state.ce = eng.pk["propofol"].state.ce_response = 2.0
+    advance_time(cold, 60.0, dt=1.0, monitors=False)
+    advance_time(norm, 60.0, dt=1.0, monitors=False)
+    assert abs(cold.resp._resting_pco2 - norm.resp._resting_pco2) < 0.5

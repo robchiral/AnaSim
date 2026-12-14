@@ -4,6 +4,21 @@ import { $, minutesSeconds, setHidden, setText } from "./display.js";
 import { SettingsEditor } from "./settings.js";
 
 const editors = new WeakMap();
+const MIN_DELIVERABLE_PRESSURE_CMH2O = 0.5;
+const MIN_DELIVERABLE_TV_ML = 20;
+
+function bagBreathBlocked(c) {
+  const maskUnsealed = c.airway === "Mask" && Number(c.mask_seal ?? 100) <= 0;
+  const lowTv = c.bag?.tv !== undefined && Number(c.bag.tv) < MIN_DELIVERABLE_TV_ML;
+  return (
+    c.airway === "None"
+    || c.vent.on
+    || c.bag_mask
+    || Number(c.apl) < MIN_DELIVERABLE_PRESSURE_CMH2O
+    || maskUnsealed
+    || lowTv
+  );
+}
 
 function setValue(input, value) {
   if (editors.has(input)) {
@@ -198,147 +213,95 @@ const ARREST_RHYTHMS = new Set([
 ]);
 const ROTEM_RUN_DURATION_S = 2700;
 
-function rotemLysisEnvAt(ch, tPost) {
-  if (tPost <= 720) return 1;
-  const ct = ch.ct_s ?? 1200;
-  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
-  const li30Frac = ch.li30_pct != null ? ch.li30_pct / 100 : 0.98;
-  const mlFrac = Math.min(li30Frac, ch.ml_pct != null ? 1 - ch.ml_pct / 100 : 0.97);
+function rateStepFor(maxRate) {
+  return maxRate <= 1 ? "0.01"
+    : maxRate <= 5 ? "0.05"
+      : maxRate <= 25 ? "0.5"
+        : maxRate <= 200 ? "1"
+          : maxRate <= 2000 ? "5" : "50";
+}
+
+function bolusStepFor(ref) {
+  return ref < 0.1 ? "0.01"
+    : ref < 1 ? "0.1"
+      : ref < 5 ? "0.5"
+        : ref < 50 ? "1"
+          : ref < 500 ? "5"
+            : ref < 2000 ? "25" : "100";
+}
+
+function rotemPeakTimePost(ch, endPost) {
+  const tPeakMax = Math.min(1320, 600 + 0.55 * Math.max(1, endPost - 600));
+  const tau = ch.tau_s != null ? ch.tau_s : 225;
+  const tGrow = 600 + Math.min(720, Math.max(120, 1.35 * tau));
+  return Math.min(tGrow, tPeakMax);
+}
+
+function rotemLysisEnvAt(ch, tPost, tPeak, endPost) {
+  if (tPost <= tPeak) return 1;
+  const li30Frac = ch.li30_pct != null ? Math.min(1, Math.max(0, ch.li30_pct / 100)) : 0.98;
+  const mlFrac = Math.min(
+    li30Frac,
+    ch.ml_pct != null ? Math.min(1, Math.max(0, 1 - ch.ml_pct / 100)) : 0.97,
+  );
   if (endPost > 1800) {
     const knotW = Math.min(1, Math.max(0, (endPost - 1800) / 300));
     const knotFrac = mlFrac + knotW * (li30Frac - mlFrac);
     if (tPost <= 1800) {
-      const u = (tPost - 720) / 1080;
+      const u = Math.min(1, Math.max(0, (tPost - tPeak) / Math.max(1, 1800 - tPeak)));
       return 1 - (1 - knotFrac) * u * u * (3 - 2 * u);
     }
-    const u = Math.min(1, Math.max(0, (tPost - 1800) / (endPost - 1800)));
+    const u = Math.min(1, Math.max(0, (tPost - 1800) / Math.max(1, endPost - 1800)));
     return knotFrac - (knotFrac - mlFrac) * u * u * (3 - 2 * u);
   }
-  const u = Math.min(1, Math.max(0, (tPost - 720) / (endPost - 720)));
+  const u = Math.min(1, Math.max(0, (tPost - tPeak) / Math.max(1, endPost - tPeak)));
   return 1 - (1 - mlFrac) * u * u * (3 - 2 * u);
 }
 
-function rotemRawAmplitudeAtPost(ch, tPost) {
-  if (!ch) return 0;
+function rotemAmplitudeAtPost(ch, tPost, endPost) {
   const mcf = ch.mcf_mm ?? 0;
-  if (mcf < 2) return 0;
-  const tau = ch.tau_s ?? 225;
-  const aGrow = 2 + (mcf - 2) * (1 - Math.exp(-tPost / tau));
-  return Math.max(0, aGrow * rotemLysisEnvAt(ch, tPost));
+  if (mcf < 2 || ch.tau_s == null || tPost < 0) return 0;
+  const tau = ch.tau_s;
+  if (tPost <= 600) {
+    return 2 + (mcf - 2) * (1 - Math.exp(-tPost / tau));
+  }
+  const tPeak = rotemPeakTimePost(ch, endPost);
+  if (tPost <= tPeak) {
+    const exp600 = Math.exp(-600 / tau);
+    const a600 = 2 + (mcf - 2) * (1 - exp600);
+    const dy = Math.max(0, mcf - a600);
+    if (dy <= 1e-12) return mcf;
+    const dtSeg = Math.max(1, tPeak - 600);
+    const s600 = ((mcf - 2) / tau) * exp600;
+    // Fritsch-Carlson tangent clamp keeps the cubic Hermite rise strictly monotone to MCF.
+    const m0 = Math.min(s600 * dtSeg, 3 * dy);
+    const u = Math.min(1, Math.max(0, (tPost - 600) / dtSeg));
+    const u2 = u * u;
+    const u3 = u2 * u;
+    return Math.min(mcf, Math.max(a600, a600 + dy * (3 * u2 - 2 * u3) + m0 * (u - 2 * u2 + u3)));
+  }
+  if (ch.ml_pct == null) return mcf;
+  return Math.max(0, mcf * rotemLysisEnvAt(ch, tPost, tPeak, endPost));
 }
 
-function goldenSectionMax(fn, tLo, tHi) {
-  if (tHi <= tLo) return { t: tLo, amp: fn(tLo) };
-  const phi = 0.6180339887498949;
-  let lo = tLo;
-  let hi = tHi;
-  let c = hi - phi * (hi - lo);
-  let d = lo + phi * (hi - lo);
-  let fc = fn(c);
-  let fd = fn(d);
-  for (let i = 0; i < 32; i += 1) {
-    if (fc >= fd) {
-      hi = d;
-      d = c;
-      fd = fc;
-      c = hi - phi * (hi - lo);
-      fc = fn(c);
-    } else {
-      lo = c;
-      c = d;
-      fc = fd;
-      d = lo + phi * (hi - lo);
-      fd = fn(d);
-    }
-  }
-  let tBest = 0.5 * (lo + hi);
-  let best = fn(tBest);
-  const fLo = fn(tLo);
-  const fHi = fn(tHi);
-  if (fLo > best) {
-    tBest = tLo;
-    best = fLo;
-  }
-  if (fHi > best) {
-    tBest = tHi;
-    best = fHi;
-  }
-  return { t: tBest, amp: best };
-}
-
-function rotemMaxAmplitudeUpTo(ch, ct, tPost) {
-  if (tPost <= 720) return { t: tPost, amp: rotemRawAmplitudeAtPost(ch, tPost) };
-  const evalRaw = (t) => rotemRawAmplitudeAtPost(ch, t);
-  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
-  if (endPost > 1800 && tPost > 1800) {
-    const midPeak = (ch._max720_1800 ??= goldenSectionMax(evalRaw, 720, 1800));
-    const latePeak = goldenSectionMax(evalRaw, 1800, tPost);
-    return midPeak.amp >= latePeak.amp ? midPeak : latePeak;
-  }
-  return goldenSectionMax(evalRaw, 720, tPost);
-}
-
-function rotemPeakScaleAt(ch, tPost, tPeakEnd, mcfPeakRaw) {
-  const mcf = ch.mcf_mm ?? 0;
-  if (tPost <= 600 || mcfPeakRaw <= 0 || mcf <= mcfPeakRaw) return 1;
-  const peakScale = mcf / mcfPeakRaw;
-  if (tPost >= tPeakEnd) return peakScale;
-  const u = Math.min(1, Math.max(0, (tPost - 600) / Math.max(1, tPeakEnd - 600)));
-  return 1 + (peakScale - 1) * (u * u * (3 - 2 * u));
-}
-
-function rotemScaledRawAmplitudeAtPost(ch, tPost, tPeakEnd, mcfPeakRaw) {
-  return rotemRawAmplitudeAtPost(ch, tPost) * rotemPeakScaleAt(ch, tPost, tPeakEnd, mcfPeakRaw);
-}
-
-function rotemMaxScaledUpTo(ch, ct, tPost) {
-  const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
-  const peakEnd = (ch._peakEnd ??= rotemMaxAmplitudeUpTo(ch, ct, endPost));
-  if (tPost <= 720) {
-    return { t: tPost, amp: rotemScaledRawAmplitudeAtPost(ch, tPost, peakEnd.t, peakEnd.amp) };
-  }
-  if (tPost >= peakEnd.t) {
-    return { t: peakEnd.t, amp: rotemScaledRawAmplitudeAtPost(ch, peakEnd.t, peakEnd.t, peakEnd.amp) };
-  }
-  const evalScaled = (t) => rotemScaledRawAmplitudeAtPost(ch, t, peakEnd.t, peakEnd.amp);
-  if (endPost > 1800 && tPost > 1800) {
-    const midPeak = (ch._scaledMax720_1800 ??= goldenSectionMax(evalScaled, 720, 1800));
-    const latePeak = goldenSectionMax(evalScaled, 1800, tPost);
-    return midPeak.amp >= latePeak.amp ? midPeak : latePeak;
-  }
-  return goldenSectionMax(evalScaled, 720, tPost);
-}
-
-function rotemAmplitudeAt(ch, elapsedRunS) {
+export function rotemAmplitudeAt(ch, elapsedRunS) {
   if (!ch) return 0;
   const mcf = ch.mcf_mm ?? 0;
   const ct = ch.ct_s ?? 1200;
-  if (mcf < 2 || elapsedRunS < ct) return 0;
+  if (mcf < 2 || ch.tau_s == null || !Number.isFinite(elapsedRunS) || elapsedRunS < ct) return 0;
   const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
   const tPost = Math.min(endPost, elapsedRunS - ct);
-  if (tPost <= 600) return rotemRawAmplitudeAtPost(ch, tPost);
-  const peakEnd = (ch._peakEnd ??= rotemMaxAmplitudeUpTo(ch, ct, endPost));
-  if (tPost <= peakEnd.t || ch.ml_pct == null) {
-    return rotemScaledRawAmplitudeAtPost(ch, tPost, peakEnd.t, peakEnd.amp);
-  }
-  const mcfPeak = rotemScaledRawAmplitudeAtPost(ch, peakEnd.t, peakEnd.t, peakEnd.amp);
-  const envPeak = rotemLysisEnvAt(ch, peakEnd.t);
-  const envNow = rotemLysisEnvAt(ch, tPost);
-  const envEnd = rotemLysisEnvAt(ch, endPost);
-  const dropSpan = Math.max(0, envPeak - envEnd);
-  const frac = dropSpan > 1e-9 ? Math.min(1, Math.max(0, (envPeak - envNow) / dropSpan)) : 0;
-  const targetMl = Math.min(100, Math.max(0, ch.ml_pct));
-  return Math.max(0, mcfPeak * (1 - targetMl * 0.01 * frac));
+  return rotemAmplitudeAtPost(ch, tPost, endPost);
 }
 
-function rotemChannelProgress(ch, elapsedRunS) {
+export function rotemChannelProgress(ch, elapsedRunS) {
   if (!ch) return { ct: null, cft: null, alpha: null, a5: null, a10: null, mcf: null, ml: null, flatline: false };
   const ct = ch.ct_s ?? 1200;
   const mcf = ch.mcf_mm ?? 0;
-  if (elapsedRunS < ct) {
+  if (!Number.isFinite(elapsedRunS) || elapsedRunS < ct) {
     return { ct: null, cft: null, alpha: null, a5: null, a10: null, mcf: null, ml: null, flatline: false };
   }
-  if (mcf < 2) {
+  if (mcf < 2 || ch.tau_s == null) {
     return { ct, cft: null, alpha: null, a5: 0, a10: 0, mcf: 0, ml: null, flatline: true };
   }
   const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
@@ -346,16 +309,14 @@ function rotemChannelProgress(ch, elapsedRunS) {
   const cftVal = ch.cft_s != null && tPost >= ch.cft_s ? ch.cft_s : null;
   const cftSettled = ch.cft_s != null ? tPost >= ch.cft_s : tPost >= 600;
   const alphaVal = (ch.cft_s != null ? tPost >= ch.cft_s : tPost >= 120) ? ch.alpha_deg : null;
-  const a5Val = tPost >= 300 ? (ch.a5_mm ?? rotemAmplitudeAt(ch, ct + 300)) : null;
-  const a10Val = tPost >= 600 ? (ch.a10_mm ?? rotemAmplitudeAt(ch, ct + 600)) : null;
-  let mcfLive = null;
-  if (tPost >= 60) {
-    mcfLive = rotemMaxScaledUpTo(ch, ct, tPost).amp;
-  }
+  const a5Val = tPost >= 300 ? (ch.a5_mm ?? rotemAmplitudeAtPost(ch, 300, endPost)) : null;
+  const a10Val = tPost >= 600 ? (ch.a10_mm ?? rotemAmplitudeAtPost(ch, 600, endPost)) : null;
+  const tPeak = rotemPeakTimePost(ch, endPost);
+  const mcfLive = tPost >= 60 ? rotemAmplitudeAtPost(ch, Math.min(tPost, tPeak), endPost) : null;
   let mlLive = null;
   if (tPost >= 780 && mcfLive > 0) {
-    const ampNow = rotemAmplitudeAt(ch, ct + tPost);
-    const mlCap = ch.ml_pct != null ? ch.ml_pct : 100;
+    const ampNow = rotemAmplitudeAtPost(ch, tPost, endPost);
+    const mlCap = ch.ml_pct != null && Number.isFinite(ch.ml_pct) ? Math.min(100, Math.max(0, ch.ml_pct)) : 100;
     mlLive = Math.min(mlCap, Math.max(0, 100 * (1 - ampNow / mcfLive)));
   }
   return {
@@ -386,6 +347,7 @@ export class Controls {
     this.shownCoagPanels = null;
     this.rotems = [...(info.rotems ?? [])];
     this.rotemRenderKey = null;
+    this.rotemTableKey = null;
     this.rotemTraceViews = null;
     this.glucoses = [...(info.glucoses ?? [])];
     this.shownGlucoses = null;
@@ -580,7 +542,7 @@ export class Controls {
         if (this.state?.defibrillator && (button.id === "c-shock" || button.id === "c-charge")) {
           this.syncDefibrillator(this.state.defibrillator);
         } else if (this.state && button.id === "c-bag-breath") {
-          button.disabled = this.state.airway === "None" || this.state.vent.on || this.state.bag_mask || this.state.apl <= 0;
+          button.disabled = bagBreathBlocked(this.state);
         } else if (this.state && button.id === "c-o2-flush") {
           button.disabled = o2SupplyScale(this.state) <= 0;
         } else if (this.state && button.id === "c-fona") {
@@ -924,21 +886,6 @@ export class Controls {
       }
 
       const key = spec.key;
-      const rateStepFor = (maxRate) => (
-        maxRate <= 1 ? "0.01"
-          : maxRate <= 5 ? "0.05"
-            : maxRate <= 25 ? "0.5"
-              : maxRate <= 200 ? "1"
-                : maxRate <= 2000 ? "5" : "50"
-      );
-      const bolusStepFor = (ref) => (
-        ref < 0.1 ? "0.01"
-          : ref < 1 ? "0.1"
-            : ref < 5 ? "0.5"
-              : ref < 50 ? "1"
-                : ref < 500 ? "5"
-                  : ref < 2000 ? "25" : "100"
-      );
       if (infusion) {
         const maxRate = spec.max_rate ?? 2000;
         card.querySelector(".rate-unit").textContent = spec.rate_unit;
@@ -2155,6 +2102,7 @@ export class Controls {
 
   bindLabs() {
     this.rotemTraceViews = null;
+    this.rotemTableKey = null;
     const abgSite = this.el("c-abg-site");
     if (abgSite) abgSite.value = "arterial";
     const abgSiteRow = $("c-abg-site-row");
@@ -2485,12 +2433,8 @@ export class Controls {
         key: "APTEM", p: apProg, ctLow: 35, ctHigh: 80, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72,
       });
     }
-    table.tBodies[0].replaceChildren(...channels.map(({ key, p, ctLow, ctHigh, a5Low, a5High, a10Low, a10High, mcfLow, mcfHigh }) => {
-      const row = document.createElement("tr");
-      const nameCell = document.createElement("th");
-      nameCell.scope = "row";
-      nameCell.textContent = key;
-      const pendingMark = isRunning ? "…" : "—";
+    const pendingMark = isRunning ? "…" : "—";
+    const rowSpecs = channels.map(({ key, p, ctLow, ctHigh, a5Low, a5High, a10Low, a10High, mcfLow, mcfHigh }) => {
       const ctDisp = p.ct != null ? Math.round(p.ct) : null;
       const a5Disp = p.a5 != null ? Math.round(p.a5) : null;
       const a10Disp = p.a10 != null ? Math.round(p.a10) : null;
@@ -2502,16 +2446,26 @@ export class Controls {
       const mcfFlag = mcfDisp != null ? (mcfDisp < mcfLow ? "L" : mcfDisp > mcfHigh ? "H" : "") : "";
       const mlFlag = mlDisp != null && mlDisp > 15 ? "H" : "";
       const cftText = p.cft != null ? String(Math.round(p.cft)) : (p.flatline || p.cftSettled ? "—" : pendingMark);
-      row.append(
-        nameCell,
-        this.makeFlaggedCell(ctDisp == null ? pendingMark : (p.ct >= 1200 ? ">1200" : String(ctDisp)), ctFlag, ctDisp == null && isRunning),
-        this.makeFlaggedCell(cftText, "", p.cft == null && !p.flatline && !p.cftSettled && isRunning),
-        this.makeFlaggedCell(p.alpha == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.alpha)), "", p.alpha == null && !p.flatline && isRunning),
-        this.makeFlaggedCell(a5Disp == null ? pendingMark : String(a5Disp), a5Flag, a5Disp == null && isRunning),
-        this.makeFlaggedCell(a10Disp == null ? pendingMark : String(a10Disp), a10Flag, a10Disp == null && isRunning),
-        this.makeFlaggedCell(mcfDisp == null ? pendingMark : String(mcfDisp), mcfFlag, mcfDisp == null && isRunning),
-        this.makeFlaggedCell(mlDisp == null ? (p.flatline ? "—" : pendingMark) : String(mlDisp), mlFlag, mlDisp == null && !p.flatline && isRunning),
-      );
+      return [
+        key,
+        [ctDisp == null ? pendingMark : (p.ct >= 1200 ? ">1200" : String(ctDisp)), ctFlag, ctDisp == null && isRunning],
+        [cftText, "", p.cft == null && !p.flatline && !p.cftSettled && isRunning],
+        [p.alpha == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.alpha)), "", p.alpha == null && !p.flatline && isRunning],
+        [a5Disp == null ? pendingMark : String(a5Disp), a5Flag, a5Disp == null && isRunning],
+        [a10Disp == null ? pendingMark : String(a10Disp), a10Flag, a10Disp == null && isRunning],
+        [mcfDisp == null ? pendingMark : String(mcfDisp), mcfFlag, mcfDisp == null && isRunning],
+        [mlDisp == null ? (p.flatline ? "—" : pendingMark) : String(mlDisp), mlFlag, mlDisp == null && !p.flatline && isRunning],
+      ];
+    });
+    const tableKey = JSON.stringify(rowSpecs);
+    if (tableKey === this.rotemTableKey) return;
+    this.rotemTableKey = tableKey;
+    table.tBodies[0].replaceChildren(...rowSpecs.map(([key, ...cells]) => {
+      const row = document.createElement("tr");
+      const nameCell = document.createElement("th");
+      nameCell.scope = "row";
+      nameCell.textContent = key;
+      row.append(nameCell, ...cells.map(([text, flag, pend]) => this.makeFlaggedCell(text, flag, pend)));
       return row;
     }));
   }
@@ -2913,6 +2867,7 @@ export class Controls {
     const observations = [];
     if (c.convulsions) observations.push("Generalized convulsions");
     if (c.muscle_rigidity) observations.push("Generalized muscle rigidity");
+    if (c.chest_wall_rigidity) observations.push("Chest-wall rigidity");
     const obsEl = this.el("patient-observation");
     setHidden(obsEl, observations.length === 0);
     setText(obsEl, observations.join("; "));
@@ -3103,9 +3058,9 @@ export class Controls {
 
     setPressed(this.el("c-bag"), c.bag_mask, c.bag_mask ? "Stop bag ventilation" : "Start bag ventilation");
     const aplStandby = c.airway === "None" || c.vent.on;
-    const aplOpenNoPressure = !aplStandby && c.bag_mask && c.apl === 0;
+    const aplOpenNoPressure = !aplStandby && c.bag_mask && c.apl < MIN_DELIVERABLE_PRESSURE_CMH2O;
     const aplState = this.el("c-apl-state");
-    setText(aplState, aplStandby ? "Standby" : c.apl === 0 ? "Open" : "");
+    setText(aplState, aplStandby ? "Standby" : c.apl === 0 ? "Open" : aplOpenNoPressure ? "Low" : "");
     setClass(aplState, aplOpenNoPressure ? "warn" : "");
     setValue(this.el("c-apl"), c.apl);
     const reservoir = c.reservoir ?? { fill: 1, pressure: 0, state: "normal" };
@@ -3136,7 +3091,7 @@ export class Controls {
     const bagBreath = this.el("c-bag-breath");
     if (bagBreath) {
       if (bagBreath.dataset?.actionBusy !== "true") {
-        setDisabled(bagBreath, this.ended || aplStandby || c.bag_mask || c.apl <= 0);
+        setDisabled(bagBreath, this.ended || bagBreathBlocked(c));
       }
       setText(bagBreath, `Give breath (${c.bag.tv} mL)`);
     }

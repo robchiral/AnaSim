@@ -91,14 +91,19 @@ class CoronaryModel:
         self.shock_stunning = new_stun
 
     @staticmethod
-    def _zero_flow_pressure(sbp_mmhg: float, lap: float) -> float:
+    def _zero_flow_pressure(sbp_mmhg: float, lap: float, venous_pressure: float = 0.0) -> float:
         """Coronary zero-flow back-pressure: 15-20 mmHg across perioperative
         hypotension, falling toward zero in extreme shock (canine data in Jeremy 1986;
         Nanto 2001). Above 25 mmHg LAP, a model calibration moderates further whole-wall
-        back-pressure rises to reflect preserved subepicardial perfusion.
+        back-pressure rises to reflect preserved subepicardial perfusion, while right-atrial
+        venous_pressure remains an absolute coronary-sinus outflow floor.
         """
         eff_lap = 25.0 + 0.60 * (lap - 25.0) if lap > 25.0 else lap
-        return max(eff_lap, min(20.0, 0.2 * sbp_mmhg + 6.0 * clamp01((sbp_mmhg - 45.0) / 30.0)))
+        return max(
+            venous_pressure,
+            eff_lap,
+            min(20.0, 0.2 * sbp_mmhg + 6.0 * clamp01((sbp_mmhg - 45.0) / 30.0)),
+        )
 
     @staticmethod
     def _diastolic_fraction(hr: float) -> float:
@@ -120,7 +125,8 @@ class CoronaryModel:
              cardioplegia_arrest: bool = False,
              cardioplegia_protection: float = 1.0,
              cardioplegia_infusing: bool = False,
-             temp_c: float = 37.0) -> None:
+             temp_c: float = 37.0,
+             po2: float | None = None) -> None:
         """Advance ischemia toward the supply shortfall; saturation is in percent.
 
         hypoxia is the hemodynamic model's hypoxemic myocardial depression, 0-1.
@@ -142,7 +148,6 @@ class CoronaryModel:
             saturation = clamp(saturation, 0.0, 100.0)
             venous_pressure = clamp(venous_pressure, 0.0, 100.0)
             cardioplegia_protection = clamp01(cardioplegia_protection)
-            # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
             temp_c = clamp(temp_c, 15.0, 42.0)
         else:
             hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 0.0
@@ -151,7 +156,6 @@ class CoronaryModel:
             saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else 98.0
             venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else 13.0
             cardioplegia_protection = clamp01(cardioplegia_protection) if math.isfinite(cardioplegia_protection) else 1.0
-            # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
             temp_c = clamp(temp_c, 15.0, 42.0) if math.isfinite(temp_c) else 37.0
         hypoxia = clamp01(hypoxia)
         sbp_val = self._nonneg_pressure(sbp, self._last_sbp)
@@ -159,6 +163,7 @@ class CoronaryModel:
         self._last_sbp = sbp_val
         self._last_dbp = dbp_val
         active_sbp = sbp_val if intrinsic_sbp is None else self._nonneg_pressure(intrinsic_sbp, sbp_val)
+        # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
         temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50) if temp_c != 37.0 else 1.0
         ecpr_w = (
             clamp01(cpr_weight)
@@ -196,7 +201,7 @@ class CoronaryModel:
             diastolic_fraction = 1.0 - COMPRESSION_DUTY
             pressure = max(0.0, dbp_val - back_pressure)
         else:
-            base_bp = self._zero_flow_pressure(sbp_val, lap)
+            base_bp = self._zero_flow_pressure(sbp_val, lap, venous_pressure)
             pulseless_blend = clamp01((4.95 - (sbp_val - dbp_val)) / 1.65)
             native_bp = base_bp + pulseless_blend * max(0.0, dbp_val - base_bp)
             native_df = self._diastolic_fraction(hr)
@@ -257,80 +262,125 @@ class CoronaryModel:
             if dbp_val < dbp_knee:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
                 pressure *= 1.0 - 0.55 * stenosis * stenosis_weight * (dbp_deficit ** 1.3)
+        po2_val = clamp(float(po2), 0.0, 760.0) if (po2 is not None and math.isfinite(po2)) else None
         oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05)
-        cpg_hypoxia = 0.0
-        cpg_unclamped_blend = 0.0
-        if aortic_cross_clamp and cardioplegia_infusing:
-            # Active blood cardioplegia perfuses the arrested coronary bed in proportion to
-            # extractable blood O2; profoundly hypoxic or acellular perfusate cannot deliver O2.
-            extractable_o2 = hb * clamp((saturation - 20.0) / 78.0, 0.0, 1.05)
-            cpg_hypoxia = clamp01((55.0 - saturation) / 35.0)
-            self.supply_demand_ratio = (extractable_o2 / 13.5) / max(0.05, demand)
-            target = clamp01(1.0 - self.supply_demand_ratio)
-        elif cardioplegia_arrest:
-            # Cold diastolic cardioplegic arrest suppresses metabolic demand (including
-            # unclamped zero-flow DHCA); ischemia stays low while protection holds and
-            # blends smoothly into perfused recovery as unclamped coronary supply returns.
-            unprotected = 1.0 - cardioplegia_protection
-            exhaustion = clamp01((0.75 - self.energy_reserve) / 0.75)
-            arrest_target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
-            if aortic_cross_clamp:
-                self.supply_demand_ratio = 0.0
-                target = arrest_target
+        n_sub = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
+        sub_dt = dt / n_sub
+        for _ in range(n_sub):
+            if fibrillating and not cardioplegia_arrest:
+                demand = (0.25 + 0.5 * (1.0 - self.energy_failure)) * temp_q10
+            cpg_hypoxia = 0.0
+            cpg_unclamped_blend = 0.0
+            if aortic_cross_clamp and cardioplegia_infusing:
+                # Active blood cardioplegia perfuses the arrested coronary bed in proportion to
+                # extractable Hb-bound plus dissolved O2; hypoxic or acellular perfusate limits O2 delivery.
+                dissolved_hb_eq = (
+                    0.0031 * max(0.0, po2_val - 20.0) / 1.34
+                    if po2_val is not None
+                    else 0.0
+                )
+                extractable_o2 = hb * clamp((saturation - 20.0) / 78.0, 0.0, 1.05) + dissolved_hb_eq
+                sat_hypoxia = clamp01((55.0 - saturation) / 35.0)
+                if po2_val is not None:
+                    po2_hypoxia = clamp01((50.0 - po2_val) / 30.0)
+                    cpg_hypoxia = min(sat_hypoxia, po2_hypoxia)
+                else:
+                    cpg_hypoxia = sat_hypoxia
+                self.supply_demand_ratio = (extractable_o2 / 13.5) / max(0.05, demand)
+                target = clamp01(1.0 - self.supply_demand_ratio)
+            elif cardioplegia_arrest:
+                # Cold diastolic cardioplegic arrest suppresses metabolic demand (including
+                # unclamped zero-flow DHCA); ischemia stays low while protection holds and
+                # blends smoothly into perfused recovery as unclamped coronary supply returns.
+                unprotected = 1.0 - cardioplegia_protection
+                exhaustion = clamp01((0.75 - self.energy_reserve) / 0.75)
+                arrest_target = clamp01(0.10 + 0.55 * unprotected + 0.55 * exhaustion)
+                if aortic_cross_clamp:
+                    self.supply_demand_ratio = 0.0
+                    target = arrest_target
+                else:
+                    self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
+                    cpg_unclamped_blend = clamp01(self.supply_demand_ratio / 0.15)
+                    perf_target = clamp01(1.0 - self.supply_demand_ratio)
+                    target = arrest_target + cpg_unclamped_blend * (perf_target - arrest_target)
             else:
                 self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
-                cpg_unclamped_blend = clamp01(self.supply_demand_ratio / 0.15)
-                perf_target = clamp01(1.0 - self.supply_demand_ratio)
-                target = arrest_target + cpg_unclamped_blend * (perf_target - arrest_target)
-        else:
-            self.supply_demand_ratio = self._supply_scale * pressure * diastolic_fraction * oxygen / demand
-            target = clamp01(1.0 - self.supply_demand_ratio)
-        if target != self.ischemia:
-            if fibrillating or cpr_eff:
-                tau_off = REPERFUSION_SLOW_TAU_S
+                target = clamp01(1.0 - self.supply_demand_ratio)
+            if sub_dt <= 0.0:
+                break
+            if target != self.ischemia:
+                if fibrillating or cpr_eff:
+                    tau_off = REPERFUSION_SLOW_TAU_S
+                else:
+                    tau_off = REPERFUSION_FAST_TAU_S + (REPERFUSION_SLOW_TAU_S - REPERFUSION_FAST_TAU_S) * (
+                        1.0 - self.energy_reserve
+                    )
+                tau = 15.0 if target > self.ischemia else tau_off
+                self.ischemia += (target - self.ischemia) * -math.expm1(-sub_dt / tau)
+            if self.shock_stunning > 0.0:
+                reperfusion = clamp01(self.supply_demand_ratio)
+                self.shock_stunning *= math.exp(-sub_dt * reperfusion / self._shock_stun_tau_s)
+                if self.shock_stunning < 1e-4:
+                    self.shock_stunning = 0.0
+                    self._shock_stun_tau_s = SHOCK_STUN_BASE_TAU_S
+            # Severe oxygen limitation from either cause first depletes an energy
+            # reserve, so a perfusing rhythm can return within about 4 minutes of
+            # no flow, as in the electrical phase of arrest (Weisfeldt and Becker 2002).
+            # Excitation then fails and injury accumulates. The timing is a teaching calibration.
+            if aortic_cross_clamp and cardioplegia_infusing:
+                severity = clamp01((max(target, cpg_hypoxia) - 0.5) / 0.5)
+            elif cardioplegia_arrest:
+                perf_severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
+                severity = 1.0 if aortic_cross_clamp else (1.0 - cpg_unclamped_blend * (1.0 - perf_severity))
             else:
-                tau_off = REPERFUSION_FAST_TAU_S + (REPERFUSION_SLOW_TAU_S - REPERFUSION_FAST_TAU_S) * (
-                    1.0 - self.energy_reserve
-                )
-            tau = 15.0 if target > self.ischemia else tau_off
-            self.ischemia += (target - self.ischemia) * -math.expm1(-dt / tau)
-        if self.shock_stunning > 0.0:
-            reperfusion = clamp01(self.supply_demand_ratio)
-            self.shock_stunning *= math.exp(-dt * reperfusion / self._shock_stun_tau_s)
-            if self.shock_stunning < 1e-4:
-                self.shock_stunning = 0.0
-                self._shock_stun_tau_s = SHOCK_STUN_BASE_TAU_S
-        # Severe oxygen limitation from either cause first depletes an energy
-        # reserve, so a perfusing rhythm can return within about 4 minutes of
-        # no flow, as in the electrical phase of arrest (Weisfeldt and Becker 2002).
-        # Excitation then fails and injury accumulates. The timing is a teaching calibration.
-        if aortic_cross_clamp and cardioplegia_infusing:
-            severity = clamp01((max(target, cpg_hypoxia) - 0.5) / 0.5)
-        elif cardioplegia_arrest:
-            perf_severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
-            severity = 1.0 if aortic_cross_clamp else (1.0 - cpg_unclamped_blend * (1.0 - perf_severity))
-        else:
-            severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
-        # Cold cardioplegic protection sustains ~90-120 min cross-clamp tolerance at 28 °C
-        # (LCOS rises above 90 min in Al-Sarraf 2011; mortality jumps past 150 min in Nissinen 2009),
-        # while incomplete coverage (e.g., antegrade delivery behind severe CAD) leaves residual depletion.
-        if cardioplegia_arrest:
-            prot_scale = 1.0 + 2.2 * (1.0 - cardioplegia_protection)
-            depletion_scale = clamp(0.064 * temp_q10 * prot_scale, 0.015, 0.40)
-        else:
-            depletion_scale = temp_q10
-        if severity > 0.0 or self.energy_reserve < 1.0:
-            self.energy_reserve = clamp01(
-                self.energy_reserve
-                + dt * ((1.0 - severity) * (1.0 - self.energy_reserve) / 120.0 - severity * depletion_scale / 240.0)
-            )
-        exhausted = self.energy_reserve <= 0.0
-        if exhausted:
-            self.injury = min(1.0, self.injury + dt * severity * depletion_scale / INJURY_TIME_S)
-        failure_target = severity if exhausted else 0.0
-        if failure_target != self.energy_failure:
-            failure_tau = 90.0 / max(0.20, temp_q10) if failure_target > self.energy_failure else 60.0
-            self.energy_failure += (failure_target - self.energy_failure) * -math.expm1(-dt / failure_tau)
+                severity = clamp01((max(self.ischemia, hypoxia) - 0.5) / 0.5)
+            # Cold cardioplegic protection sustains ~90-120 min cross-clamp tolerance at 28 °C
+            # (LCOS rises above 90 min in Al-Sarraf 2011; mortality jumps past 150 min in Nissinen 2009),
+            # while incomplete coverage (e.g., antegrade delivery behind severe CAD) leaves residual depletion.
+            if cardioplegia_arrest:
+                prot_scale = 1.0 + 2.2 * (1.0 - cardioplegia_protection)
+                depletion_scale = clamp(0.064 * temp_q10 * prot_scale, 0.015, 0.40)
+            else:
+                depletion_scale = temp_q10
+            prev_reserve = self.energy_reserve
+            dt_exhaust = 0.0
+            if severity > 0.0 or prev_reserve < 1.0:
+                k_rec = (1.0 - severity) / 120.0
+                k_dep = severity * depletion_scale / 240.0
+                if k_rec > 1e-12:
+                    r_eq = (k_rec - k_dep) / k_rec
+                    r_next = r_eq + (prev_reserve - r_eq) * math.exp(-k_rec * sub_dt)
+                    if r_next <= 0.0:
+                        if prev_reserve <= 0.0:
+                            dt_exhaust = sub_dt
+                        elif prev_reserve > r_eq and r_eq < 0.0:
+                            t_cross = -math.log((-r_eq) / (prev_reserve - r_eq)) / k_rec
+                            dt_exhaust = clamp(sub_dt - t_cross, 0.0, sub_dt)
+                    self.energy_reserve = clamp01(r_next)
+                else:
+                    r_next = prev_reserve - k_dep * sub_dt
+                    if r_next <= 0.0:
+                        if prev_reserve <= 0.0:
+                            dt_exhaust = sub_dt
+                        elif k_dep > 0.0:
+                            dt_exhaust = clamp(sub_dt - prev_reserve / k_dep, 0.0, sub_dt)
+                    self.energy_reserve = clamp01(r_next)
+            elif prev_reserve <= 0.0:
+                dt_exhaust = sub_dt
+            if dt_exhaust > 0.0:
+                self.injury = min(1.0, self.injury + dt_exhaust * severity * depletion_scale / INJURY_TIME_S)
+            if dt_exhaust > 0.0 and dt_exhaust < sub_dt:
+                dt_pre = sub_dt - dt_exhaust
+                if self.energy_failure != 0.0:
+                    self.energy_failure *= math.exp(-dt_pre / 60.0)
+                if severity != self.energy_failure:
+                    failure_tau = 90.0 / max(0.20, temp_q10) if severity > self.energy_failure else 60.0
+                    self.energy_failure += (severity - self.energy_failure) * -math.expm1(-dt_exhaust / failure_tau)
+            else:
+                failure_target = severity if dt_exhaust > 0.0 else 0.0
+                if failure_target != self.energy_failure:
+                    failure_tau = 90.0 / max(0.20, temp_q10) if failure_target > self.energy_failure else 60.0
+                    self.energy_failure += (failure_target - self.energy_failure) * -math.expm1(-sub_dt / failure_tau)
 
     @property
     def irreversible(self) -> bool:

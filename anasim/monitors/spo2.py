@@ -3,7 +3,7 @@ from collections import deque
 
 import numpy as np
 
-from anasim.core.utils import clamp
+from anasim.core.utils import clamp, clamp01
 
 from .cardiac_cycle import CardiacCycleSample
 
@@ -215,10 +215,22 @@ class SpO2Monitor:
         cpr_artifact: bool = False,
     ) -> float:
         """Advance SpO2 transit, acquisition, PR, and PI over a coarse light-mode step without waveform subsampling."""
+        if not math.isfinite(dt) or dt < 0.0:
+            return float(self.display_saturation) if self.display_saturation is not None else 0.0
+        target = (
+            clamp(float(target), 0.0, 100.0)
+            if math.isfinite(target)
+            else (float(self.display_saturation) if self.display_saturation is not None else 98.0)
+        )
+        perf = clamp01(float(perf)) if math.isfinite(perf) else 0.0
+        delay_scale = float(delay_scale) if math.isfinite(delay_scale) else 1.0
+        stroke_fraction = clamp01(float(stroke_fraction)) if math.isfinite(stroke_fraction) else 0.0
         if self._transit is None:
             self._transit = [target, target, target, target]
         if self.display_saturation is None:
             self.display_saturation = target
+        if dt == 0.0:
+            return self.display_saturation
         t_start = self._clock
         self._clock += dt
         usable = organized and perf >= 0.08 and not cpr_artifact
@@ -282,16 +294,9 @@ class SpO2Monitor:
                 else:
                     prev_rr = self._beat_rr_s if (self._beat_rr_s is not None and self._beat_rr_s > 0.0) else rr_interval_s
                     last_pulse = clamp(self._clock - el - max(0.0, prev_rr - delay_s), t_start + 1e-6, self._clock)
-                if n_pulses == 1:
-                    if not self._pulse_times or last_pulse > self._pulse_times[-1] + 1e-6:
-                        self._register_pulse(stroke_fraction, perf, timestamp=last_pulse)
-                else:
-                    first_pulse = min(last_pulse, t_start + 0.5 * dt / n_pulses)
-                    if self._pulse_times and first_pulse <= self._pulse_times[-1] + 1e-6:
-                        first_pulse = min(last_pulse, self._pulse_times[-1] + max(1e-3, (last_pulse - self._pulse_times[-1]) / n_pulses))
-                    span = max(0.0, last_pulse - first_pulse)
-                    for idx in range(n_pulses):
-                        t_b = first_pulse + span * idx / (n_pulses - 1)
+                for idx in range(n_pulses - 1, -1, -1):
+                    t_b = last_pulse - idx * rr_interval_s
+                    if not self._pulse_times or t_b > self._pulse_times[-1] + 1e-6:
                         self._register_pulse(stroke_fraction, perf, timestamp=t_b)
             self._beat_amplitude = stroke_fraction
             self._beat_perf = perf
@@ -354,23 +359,28 @@ class SpO2Monitor:
         if organized and not cpr_artifact:
             # Cap effective peripheral delay at half the R-R interval so extreme
             # tachyarrhythmias (>333 bpm) still latch pulses within every beat.
-            delay_s = min(self.peripheral_delay_s, 0.5 * rr_interval_s) if rr_interval_s > 0.0 else self.peripheral_delay_s
+            p_delay = self.peripheral_delay_s
+            if rr_interval_s > 0.0:
+                half_rr = 0.5 * rr_interval_s
+                delay_s = p_delay if p_delay <= half_rr else half_rr
+            else:
+                delay_s = p_delay
             if beat_started:
                 self._beat_pending = True
-            if self._beat_rr_s is None or (self._beat_pending and elapsed_s >= delay_s):
-                if self._beat_pending:
+            beat_rr = self._beat_rr_s
+            if beat_rr is None or (self._beat_pending and elapsed_s >= delay_s):
+                if self._beat_pending and perf >= 0.08:
                     self._register_pulse(stroke_fraction, perf)
                 self._beat_amplitude = stroke_fraction
                 self._beat_perf = perf
-                self._beat_rr_s = rr_interval_s
+                self._beat_rr_s = beat_rr = rr_interval_s
                 self._beat_pending = False
             if not self._has_pulse and elapsed_s >= delay_s:
                 self._has_pulse = True
 
-            if perf <= 0.0 or not self._has_pulse or not (self._beat_rr_s > 0.0):
+            if perf <= 0.0 or not self._has_pulse or not (beat_rr > 0.0):
                 pleth_voltage = 0.0
             else:
-                beat_rr = self._beat_rr_s
                 if self._beat_pending:
                     phase = (beat_rr - delay_s + elapsed_s) / beat_rr
                     if phase > 1.0:
@@ -379,20 +389,21 @@ class SpO2Monitor:
                         phase = 0.0
                 else:
                     phase = ((elapsed_s - delay_s) / beat_rr) % 1.0
-                idx = min(self._template_max_index, max(0, int(phase * self._template_max_index)))
+                max_idx = self._template_max_index
+                idx = int(phase * max_idx)
+                if idx < 0:
+                    idx = 0
+                elif idx > max_idx:
+                    idx = max_idx
                 pleth_voltage = self._template[idx] * self._beat_perf * self._beat_amplitude
         else:
             self.clear_pulses()
             pleth_voltage = 0.0
 
+        transit = self._transit
+        t0, t1, t2, t3 = transit
         if organized and perf > 0.0 and not cpr_artifact:
-            transit = self._transit
-            if not (
-                transit[0] == target
-                and transit[1] == target
-                and transit[2] == target
-                and transit[3] == target
-            ):
+            if t0 != target or t1 != target or t2 != target or t3 != target:
                 ds = delay_scale if delay_scale > 0.5 else 0.5
                 eff_delay = self.transport_delay_s * ds
                 if eff_delay > 120.0:
@@ -400,7 +411,7 @@ class SpO2Monitor:
                 elif eff_delay < 0.0:
                     eff_delay = 0.0
                 if eff_delay <= 0.0:
-                    transit[0] = transit[1] = transit[2] = transit[3] = target
+                    transit[0] = transit[1] = transit[2] = transit[3] = t3 = target
                 else:
                     stage_tau = eff_delay * 0.25
                     if dt != self._transit_dt or stage_tau != self._transit_tau:
@@ -413,14 +424,14 @@ class SpO2Monitor:
                         c3 = c2 * z / 3.0
                         self._transit_coeffs = (decay, c1, c2, c3)
                     c0, c1, c2, c3 = self._transit_coeffs
-                    u0 = transit[0] - target
-                    u1 = transit[1] - target
-                    u2 = transit[2] - target
-                    u3 = transit[3] - target
+                    u0 = t0 - target
+                    u1 = t1 - target
+                    u2 = t2 - target
+                    u3 = t3 - target
                     transit[0] = target + c0 * u0
                     transit[1] = target + c0 * u1 + c1 * u0
                     transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
-                    transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
+                    transit[3] = t3 = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
 
         if not (organized and perf >= 0.08 and not cpr_artifact):
             self.signal_valid = False
@@ -442,23 +453,28 @@ class SpO2Monitor:
                 self._valid_beats += 1
             if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
                 self.signal_valid = True
-                self._transit = [min(val, target) for val in self._transit]
+                self._transit = [min(val, target) for val in transit]
+                t3 = self._transit[3]
             else:
                 return pleth_voltage, self.display_saturation
 
-        finger_sat = self._transit[3]
-        if self._reacquire_s > 0.0:
+        finger_sat = t3
+        reacq = self._reacquire_s
+        if reacq > 0.0:
             tau = _REACQUIRE_TAU_S
-            self._reacquire_s = max(0.0, self._reacquire_s - dt)
+            rem = reacq - dt
+            self._reacquire_s = rem if rem > 0.0 else 0.0
         else:
             tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
-        if finger_sat != self.display_saturation:
+        disp = self.display_saturation
+        if finger_sat != disp:
             if dt != self._resp_dt or tau != self._resp_tau:
                 self._resp_dt = dt
                 self._resp_tau = tau
                 self._resp_alpha = -math.expm1(-dt / tau)
-            self.display_saturation += self._resp_alpha * (finger_sat - self.display_saturation)
-        return pleth_voltage, self.display_saturation
+            disp += self._resp_alpha * (finger_sat - disp)
+            self.display_saturation = disp
+        return pleth_voltage, disp
 
     def step(
         self,

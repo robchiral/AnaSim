@@ -703,7 +703,7 @@ def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
         "",
         "Unique-MRN non-CPB/non-OLV/non-LMA/non-COPD adult General Anesthesia cases driven by mid-case",
         "median recorded `Exhaled TV (ml)` / `SET TV`, `Set Resp Rate`, and `Set PEEP` under AnaSim",
-        f"volume-controlled ventilation (I:E 1:2): open supine (n={pip_res['n_open_supine']}) and",
+        f"VCV (or PCV-VG when recorded Vent Mode is PC; I:E 1:2): open supine (n={pip_res['n_open_supine']}) and",
         f"laparoscopic/robotic (n={pip_res['n_laparoscopic']}, modeled with CO2 pneumoperitoneum at",
         f"IAP {pip_res['iap_mmhg']:.0f} mmHg). Recorded laparoscopic minus open-supine PIP shift:",
         f"**{pip_res['lap_minus_open_obs_cmh2o']:+.1f} cmH2O** vs modeled **{pip_res['lap_minus_open_mod_cmh2o']:+.1f} cmH2O**.",

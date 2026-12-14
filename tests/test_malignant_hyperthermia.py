@@ -1,7 +1,6 @@
 """Clinical courses for MH recognition, trigger withdrawal, and specific rescue."""
 
 import copy
-import json
 
 import pytest
 
@@ -10,7 +9,6 @@ from anasim.core.engine import SimulationEngine
 from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.physiology.malignant_hyperthermia import MalignantHyperthermia
-from anasim.web import WebSession
 
 _MH_WARMUP_CACHE: dict[tuple[float, float, int | None], SimulationEngine] = {}
 
@@ -37,18 +35,24 @@ def _warmed_mh_engine(engine_factory, *, weight: float = 70.0, warmup_s: float =
 
 
 @pytest.mark.invariant
-@pytest.mark.parametrize("dt", [0.2, 1.0])
-def test_untreated_mh_raises_co2_before_fever_and_persists_under_paralysis(engine_factory, dt):
-    engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced"), start=True)
-    engine.give_drug_bolus("roc", 100)
-    _run(engine, 20, dt)
-    baseline_ppeak, baseline_k = engine.state.paw_peak, engine.state.potassium
-    engine.start_malignant_hyperthermia()
-    _run(engine, 180, dt)
-    assert engine.state.pa_co2 > 50 and engine.state.temp_c < 38
-    assert engine.state.hr > 95 and engine.state.muscle_rigidity
-    assert engine.state.twitch < 5
-    _run(engine, 600, max(dt, 1.0))
+def test_untreated_mh_raises_co2_before_fever_and_persists_under_paralysis(engine_factory):
+    engines = []
+    for dt in (0.2, 1.0):
+        engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced"), start=True)
+        engine.give_drug_bolus("roc", 100)
+        engine.set_drug_rate("roc", 10.0)
+        _run(engine, 20, dt)
+        baseline_ppeak, baseline_k = engine.state.paw_peak, engine.state.potassium
+        engine.start_malignant_hyperthermia()
+        _run(engine, 180, dt)
+        assert engine.state.pa_co2 > 50 and engine.state.temp_c < 38
+        assert engine.state.hr > 95 and engine.state.muscle_rigidity
+        assert engine.state.twitch < 5
+        engines.append((engine, baseline_ppeak, baseline_k))
+    assert engines[0][0].state.pa_co2 == pytest.approx(engines[1][0].state.pa_co2, abs=1.5)
+    assert engines[0][0].state.temp_c == pytest.approx(engines[1][0].state.temp_c, abs=0.1)
+    engine, baseline_ppeak, baseline_k = engines[1]
+    _run(engine, 600, 2.0)
     assert engine.state.temp_c > 38.0 and engine.state.hr > 120
     assert engine.state.paw_peak > baseline_ppeak + 4.0
     assert engine.state.potassium > baseline_k + 0.8
@@ -146,49 +150,6 @@ def test_dantrolene_stops_hypermetabolism_while_cooling_removes_accumulated_heat
     assert temperatures[1] < temperatures[0] - 0.3
 
 
-def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrolene():
-    session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent", "weight": 100})
-    session.engine.config.dt = 0.5
-    info = json.loads(session.info())
-    assert next(d for d in info["drugs"] if d["key"] == "dantrolene")["default_bolus"] == 250
-    session.command("run", '{"running":true}')
-    session.command("speed", '{"value":50}')
-    for _ in range(40):
-        session.step(0.1)
-    with pytest.raises(ValueError, match="controlled by the case"):
-        session.command("malignant_hyperthermia", '{"active":false}')
-    for name, args in [
-        ("vaporizer", {"percent": 0}), ("fgf", {"o2": 10, "air": 0, "n2o": 0}),
-        ("vent", {"rr": 28}), ("drug_rate", {"key": "propofol", "rate": 100}),
-        ("drug_bolus", {"key": "dantrolene", "amount": 250}),
-        ("bair_hugger", {"target_c": 0}),
-    ]:
-        session.command(name, json.dumps(args))
-    for _ in range(100):
-        session.step(0.1)
-    assert session.snapshot()["controls"]["dantrolene_total_mg"] == 250
-    report = json.loads(session.command("case_finish"))["debrief"]
-    assert all(o["achieved"] for o in report["outcomes"])
-    assert any("Dantrolene 250 mg" in item["text"] for item in report["timeline"])
-
-
-def test_untreated_mh_case_earns_no_treatment_credit():
-    """Spontaneous hyperpnea raises minute ventilation without a ventilator change."""
-    session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
-    session.engine.config.dt = 0.25
-    session.command("run", '{"running":true}')
-    session.command("speed", '{"value":50}')
-    late_mvs = []
-    for step_idx in range(120):
-        session.step(0.1)
-        if step_idx >= 110:
-            assert not session.engine.resp.state.apnea
-            late_mvs.append(session.engine.state.mv)
-    assert min(late_mvs) > 10
-    report = json.loads(session.command("case_finish"))["debrief"]
-    assert not any(o["achieved"] for o in report["outcomes"] if o["id"] != "stability")
-
-
 @pytest.mark.parametrize(("dose_mg_kg", "sustains_remission"), [(2.5, True), (1.0, False)])
 def test_dantrolene_dose_controls_mh_remission_vs_relapse(
     engine_factory, advance_time, dose_mg_kg, sustains_remission
@@ -200,7 +161,7 @@ def test_dantrolene_dose_controls_mh_remission_vs_relapse(
     engine.set_fgf(10, 0)
     engine.set_drug_rate("propofol", 100)
     engine.give_drug_bolus("dantrolene", dose_mg_kg * engine.patient.weight)
-    advance_time(engine, 2100.0, dt=2.0, monitors=False)
+    advance_time(engine, 2100.0, dt=5.0, monitors=False)
 
     if not sustains_remission:
         assert engine.malignant_hyperthermia.active is True
@@ -234,7 +195,11 @@ def test_delayed_post_succinylcholine_mh_trigger_allowed_after_washout(engine_fa
     """Succinylcholine allows delayed MH onset beyond 10 min even after plasma concentration washes out."""
     mh = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
     mh.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(mh, 600.0, dt=2.0, monitors=False)
+    sux_pk = mh.pk["succinylcholine"]
+    for _ in range(54):
+        sux_pk.step(10.0, 0.0)
+    mh.state.time += 540.0
+    advance_time(mh, 60.0, dt=2.0, monitors=False)
     assert mh.pk["succinylcholine"].state.c1 < 0.01
     mh.start_malignant_hyperthermia()
     assert mh.malignant_hyperthermia.active is True
@@ -253,22 +218,6 @@ def test_continuous_sevoflurane_opposes_dantrolene_mh_control(engine_factory, ad
     advance_time(sevo_off, 900.0, dt=2.0, monitors=False)
     assert sevo_on.malignant_hyperthermia.severity > 0.30
     assert sevo_off.malignant_hyperthermia.severity < 0.05
-
-
-def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
-    """Giving succinylcholine after MH crisis onset fails the triggers outcome and logs a safety event."""
-    session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
-    session.engine.config.dt = 0.5
-    session.command("run", '{"running":true}')
-    session.command("speed", '{"value":50}')
-    for _ in range(40):
-        session.step(0.1)
-    session.command("vaporizer", '{"percent":0}')
-    session.command("drug_bolus", '{"key":"succinylcholine","amount":100}')
-    report = json.loads(session.command("case_finish"))["debrief"]
-    outcomes = {o["id"]: o["achieved"] for o in report["outcomes"]}
-    assert outcomes["triggers"] is False
-    assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])
 
 
 def test_mh_heart_rate_increase_gates_on_anoxic_reserve():

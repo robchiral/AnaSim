@@ -1,4 +1,4 @@
-// Exercise the editor state machine without launching a browser.
+// Exercise SettingsEditor, NativeTransport, and number stepping without launching a browser.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SettingsEditor } from "../anasim/web_assets/settings.js";
@@ -36,8 +36,11 @@ test("drafts survive snapshots and blur; Escape restores the latest accepted set
   const container = setupDom(t);
   const rate = new Field();
   const peep = new Field();
+  Object.assign(rate, { step: "25", dataset: {} });
   let commands = 0;
   const editor = new SettingsEditor(container, [rate, peep], async () => { commands++; return true; });
+  assert.equal(rate.step, "any");
+  assert.equal(rate.dataset.step, "25");
   editor.sync(rate, 12);
   editor.sync(peep, 5);
   rate.edit("16");
@@ -133,7 +136,7 @@ test("NativeTransport create failure emits create_error instead of generic error
       return { ok: true, json: async () => [{ type: "ready" }] };
     }
     if (payload.type === "cmd") {
-      return { ok: true, json: async () => [{ type: "result", id: payload.id, ok: true }] };
+      return { ok: true, json: async () => [{ type: "result", id: payload.id, value: { ok: true } }] };
     }
     return {
       ok: false,
@@ -150,7 +153,7 @@ test("NativeTransport create failure emits create_error instead of generic error
   });
   const received = [];
   transport = await connect((event) => received.push(event.data));
-  transport.postMessage({ type: "create", config: {} });
+  transport.postMessage({ type: "create", params: {} });
   await Promise.resolve();
   await transport.queue;
   const createErr = received.find((msg) => msg.type === "create_error");
@@ -161,7 +164,7 @@ test("NativeTransport create failure emits create_error instead of generic error
   await transport.queue;
   clearTimeout(transport.timer);
   const cmdResult = received.find((msg) => msg.type === "result" && msg.id === 7);
-  assert.ok(cmdResult && cmdResult.ok === true);
+  assert.ok(cmdResult && cmdResult.value.ok === true);
 });
 
 test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is true", (t) => {
@@ -221,15 +224,6 @@ test("arrow keys and the wheel step number fields by their own increment, snap t
   } finally {
     globalThis.document = saved;
   }
-});
-
-test("Settings editors keep a field's original step for keyboard stepping", (t) => {
-  const container = setupDom(t);
-  const field = new Field();
-  Object.assign(field, { step: "25", dataset: {} });
-  new SettingsEditor(container, [field], async () => true);
-  assert.equal(field.step, "any");
-  assert.equal(field.dataset.step, "25");
 });
 
 test("nudgeNumber preserves fractional min/max bounds and scales step=any fields safely", async () => {

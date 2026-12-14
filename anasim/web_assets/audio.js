@@ -220,13 +220,13 @@ export class MonitorAudio {
   }
 
   refresh(wallNow = performance.now()) {
-    if (this.snapshot && wallNow < this.silencedUntil) {
-      const current = this.alarmSignatures(this.snapshot);
+    const sigs = this.snapshot ? this.alarmSignatures(this.snapshot) : null;
+    if (sigs && wallNow < this.silencedUntil) {
       for (const name of HIGH_PRIORITY_ALARMS) {
-        if (!current.has(name)) this.silencedAlarms.delete(name);
+        if (!sigs.has(name)) this.silencedAlarms.delete(name);
       }
       let unacknowledged = false;
-      for (const [name, signature] of current) {
+      for (const [name, signature] of sigs) {
         if (this.silencedAlarms.get(name) !== signature) {
           unacknowledged = true;
           break;
@@ -240,14 +240,14 @@ export class MonitorAudio {
       this.silencedAlarms.clear();
     }
     this.syncSilenceTimer(wallNow);
-    this.syncControls(wallNow);
+    this.syncControls(wallNow, sigs);
     if (!this.playing(wallNow)) {
       this.stopNotes();
       this.nextAlarm = 0;
       this.lastAlarmHighPriority = false;
       return;
     }
-    const alarmKeys = Object.keys(this.snapshot.alarms);
+    const alarmKeys = sigs ? [...sigs.keys()] : [];
     const alarm = alarmKeys.length > 0 &&
       Number(this.sliders.alarm.value) > 0 && wallNow >= this.silencedUntil;
     if (!alarm) {
@@ -278,17 +278,18 @@ export class MonitorAudio {
   }
 
   // Alarms can be acknowledged without sound; acknowledgment also stops the visual flashing.
-  alarmsShowing(now = performance.now()) {
+  alarmsShowing(now = performance.now(), sigs = null) {
     const snap = this.snapshot;
-    return Boolean(snap?.running && !snap.ended && now - this.receivedAt < STALE_MS && Object.keys(snap.alarms ?? {}).length);
+    if (!snap?.running || snap.ended || now - this.receivedAt >= STALE_MS) return false;
+    return (sigs ?? this.alarmSignatures(snap)).size > 0;
   }
 
-  syncControls(now = performance.now()) {
+  syncControls(now = performance.now(), sigs = null) {
     const enabledStr = String(this.enabled);
     const soundLabel = this.enabled ? "Mute sound" : "Enable sound";
     const toggleTitle = this.toggle.disabled ? "Sound is unavailable in this browser." : `${soundLabel} (M)`;
     const remaining = Math.max(0, Math.ceil((this.silencedUntil - now) / 1000));
-    const silenceHidden = !this.alarmsShowing(now);
+    const silenceHidden = !this.alarmsShowing(now, sigs);
     const silencedStr = String(remaining > 0);
     const countdown = minutesSeconds(remaining);
     const countdownHidden = remaining === 0;
