@@ -420,7 +420,7 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             ("all", "washin", "maintenance", "washout"),
             [
                 "Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with PBW-based",
-                "dead space (2.2 mL/kg PBW), assumed cardiac output 5 L/min (with 3 and 7 L/min sensitivity runs), and",
+                "anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min (with 3 and 7 L/min sensitivity runs), and",
                 "fixed patient FRC. The comparator sets end-tidal concentration equal to recorded inspired concentration.",
             ],
         ),

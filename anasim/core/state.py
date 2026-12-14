@@ -190,7 +190,7 @@ class SimulationState:
     bis: float = 98.0
     display_bis: float = 98.0
     tof: float = 100.0  # %
-    twitch: float = 100.0  # T1 height %, including depolarizing block
+    twitch: float = 100.0  # T1 height %, including depolarizing block, dantrolene, and hypermagnesemia
     loc: float = 0.0  # Probability of no response to shaking/shouting
     respiratory_fatigue: float = 0.0  # Inspiratory muscle capacity lost, 0-1
     seizure_activity: float = 0.0  # Toxic seizure intensity, 0-1; independent of motor block

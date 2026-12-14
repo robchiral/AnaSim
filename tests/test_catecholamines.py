@@ -37,9 +37,8 @@ def _step_epi(model, ce=0.0, *, dt=1.0, propofol=0.0, mac=0.0):
 def _equilibrated_nore(patient, propofol, remifentanil):
     pk = NorepinephrinePK(patient)
     pk.update_propofol(propofol)
+    pk.equilibrate_endogenous()
     model = HemodynamicModel(patient, replace(HemodynamicConfig(), vol_clearance=0.0))
-    for _ in range(1800):
-        pk.step(1.0, 0.0)
     model.initialize_steady_state(propofol, remifentanil, pk.state.ce)
     for _ in range(900):
         state = model.step(1.0, propofol, remifentanil, pk.state.ce, -2.0, 40.0, 95.0)
@@ -468,7 +467,7 @@ def test_epinephrine_awake_infusion_beta2_dip_before_alpha_crossover():
 @pytest.mark.parametrize(
     ("propofol", "remifentanil", "steady_state", "min_at_05"),
     [
-        pytest.param(0.0, 0.0, False, 0.0, id="awake"),
+        pytest.param(0.0, 0.0, False, 0.90, id="awake"),
         pytest.param(3.5, 4.0, True, 1.0, id="steady_state_tiva"),
     ],
 )
@@ -593,10 +592,10 @@ def test_marker_and_leenen_infusion_cardiovascular_responses_by_age():
             rate_ug_s = (ng_kg_min * 1e-3 * weight) / 60.0
             for _ in range(1800):
                 state = _step_epi(model, pk.step(1.0, rate_ug_s).ce)
-                bp = renderer.step(
-                    cycle.step(1.0, state.hr, state.rhythm_type), state.map, state.sv,
-                    pulse_pressure_factor=state.pulse_pressure_factor,
-                )
+            bp = renderer.step(
+                cycle.seed(state.hr, state.rhythm_type), state.map, state.sv,
+                pulse_pressure_factor=state.pulse_pressure_factor,
+            )
             dbp_changes.append(bp.diastolic - bp_base.diastolic)
         marker_hr[age] = state.hr - base.hr
         marker_dbp_nadir[age] = min(dbp_changes)
@@ -842,7 +841,7 @@ def test_ko_2020_phenylephrine_infusion_and_bolus_potency_parity(engine_factory,
         start=True, age=56, weight=64, height=162, sex="female",
     )
     ko_base.set_vaporizer(1.8)
-    ko_base.set_drug_rate("remi", 0.1 * 64.0)
+    ko_base.set_drug_rate("remi", 0.1)
     advance_time(ko_base, 600.0, dt=2.0, monitors=False)
     ko_dmap = {}
     for rate in (0.5, 1.0):
@@ -913,7 +912,7 @@ def test_norepinephrine_endogenous_level_invariant_in_deep_hypothermia():
 
 @pytest.mark.clinical
 def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_factory, advance_time):
-    """Kalmar 2018 (n=18, preload-dependent atropinized TIVA + epidural, 2 mcg/kg phenylephrine):
+    """Kalmar 2018 (n=18, preload-dependent methylatropine-pretreated [replayed with atropine] TIVA + epidural, 2 mcg/kg phenylephrine):
     raised MAP +34 mmHg, CO +26%, SV +28%, SVR +37% with flat HR.
     Poterman 2015 (n=57, propofol Ce 2.5 + remi Ce 8): phenylephrine 100 mcg + 0.49 mcg/kg/min and
     norepinephrine 10 mcg + 0.05 mcg/kg/min both restored MAP (+13 mmHg) via increased SVR."""

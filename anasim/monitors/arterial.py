@@ -70,6 +70,14 @@ class ArterialWaveformConfig:
     diastolic_fast_rate: float = 5.0
     diastolic_slow_rate: float = 1.5
 
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.compliance_pressure_ref_mmhg) or self.compliance_pressure_ref_mmhg <= 0.0:
+            raise ValueError("compliance_pressure_ref_mmhg must be positive and finite")
+        if not math.isfinite(self.compliance_pressure_exponent) or self.compliance_pressure_exponent < 0.0:
+            raise ValueError("compliance_pressure_exponent must be non-negative and finite")
+        if not math.isfinite(self.compliance_ref_ml_mmhg) or self.compliance_ref_ml_mmhg <= 0.0:
+            raise ValueError("compliance_ref_ml_mmhg must be positive and finite")
+
 
 class ArterialPressureSample(NamedTuple):
     pressure: float
@@ -86,6 +94,10 @@ class _PulseShape:
     notch_height: float
     dicrotic_height: float
     mean: float
+    inv_peak: float
+    inv_notch_span: float
+    inv_dicrotic_span: float
+    inv_diastolic_span: float
 
 
 class ArterialWaveformRenderer:
@@ -103,6 +115,16 @@ class ArterialWaveformRenderer:
         self.config = ArterialWaveformConfig() if config is None else config
         if not (math.isfinite(self.config.compliance_ref_ml_mmhg) and self.config.compliance_ref_ml_mmhg > 0.0):
             raise ValueError("compliance_ref_ml_mmhg must be greater than zero")
+        if not (
+            math.isfinite(self.config.compliance_pressure_ref_mmhg)
+            and self.config.compliance_pressure_ref_mmhg > 0.0
+        ):
+            raise ValueError("compliance_pressure_ref_mmhg must be greater than zero")
+        if not (
+            math.isfinite(self.config.compliance_pressure_exponent)
+            and self.config.compliance_pressure_exponent >= 0.0
+        ):
+            raise ValueError("compliance_pressure_exponent cannot be negative")
         if not (
             math.isfinite(self.config.compliance_age_min_factor)
             and math.isfinite(self.config.compliance_age_max_factor)
@@ -192,6 +214,7 @@ class ArterialWaveformRenderer:
             cfg.diastolic_fast_weight * math.exp(-cfg.diastolic_fast_rate)
             + (1.0 - cfg.diastolic_fast_weight) * math.exp(-cfg.diastolic_slow_rate)
         )
+        self._inv_diastolic_norm = 1.0 / (1.0 - self._diastolic_end)
         self._diastolic_integral = self._diastolic_normalized_integral()
         self._initialized = False
         # Mean-beat pressures, latched at each R wave.
@@ -250,6 +273,10 @@ class ArterialWaveformRenderer:
             notch_height=notch_height,
             dicrotic_height=dicrotic_height,
             mean=clamp(area, 1e-6, 1.0 - 1e-6),
+            inv_peak=1.0 / peak_phase,
+            inv_notch_span=1.0 / (notch_phase - peak_phase),
+            inv_dicrotic_span=1.0 / (dicrotic_phase - notch_phase),
+            inv_diastolic_span=1.0 / (1.0 - dicrotic_phase),
         )
 
     def compliance_at(self, mean_pressure: float) -> float:
@@ -438,26 +465,26 @@ class ArterialWaveformRenderer:
         shape = self._shape
         if phase <= shape.dicrotic_phase:
             if phase <= shape.peak_phase:
-                u = phase / shape.peak_phase
+                u = phase * shape.inv_peak
                 s_val = u * u * u * (u * (6.0 * u - 15.0) + 10.0)
             elif phase <= shape.notch_phase:
-                u = (phase - shape.peak_phase) / (shape.notch_phase - shape.peak_phase)
+                u = (phase - shape.peak_phase) * shape.inv_notch_span
                 s_val = 1.0 + (shape.notch_height - 1.0) * (u * u * u * (u * (6.0 * u - 15.0) + 10.0))
             else:
-                u = (phase - shape.notch_phase) / (shape.dicrotic_phase - shape.notch_phase)
+                u = (phase - shape.notch_phase) * shape.inv_dicrotic_span
                 s_val = shape.notch_height + (shape.dicrotic_height - shape.notch_height) * (
                     u * u * u * (u * (6.0 * u - 15.0) + 10.0)
                 )
             p = self._foot_pressure + self._pulse_pressure * s_val
             return p if p > 0.0 else 0.0
-        u = (phase - shape.dicrotic_phase) / (1.0 - shape.dicrotic_phase)
+        u = (phase - shape.dicrotic_phase) * shape.inv_diastolic_span
         cfg = self.config
+        w_fast = cfg.diastolic_fast_weight
         raw = (
-            cfg.diastolic_fast_weight * math.exp(-cfg.diastolic_fast_rate * u)
-            + (1.0 - cfg.diastolic_fast_weight) * math.exp(-cfg.diastolic_slow_rate * u)
+            w_fast * math.exp(-cfg.diastolic_fast_rate * u)
+            + (1.0 - w_fast) * math.exp(-cfg.diastolic_slow_rate * u)
         )
-        end_value = self._diastolic_end
-        decay = (raw - end_value) / (1.0 - end_value)
+        decay = (raw - self._diastolic_end) * self._inv_diastolic_norm
         if decay <= 0.0:
             decay = 0.0
         elif decay >= 1.0:
@@ -487,20 +514,24 @@ class ArterialWaveformRenderer:
         self._end_pressure = 0.0
         self._windkessel_offset = 0.0
         self._beat_pending = False
-        self._pressure = max(0.0, float(static_pressure))
-        if not sample.organized or map_value <= 0.0 or stroke_volume_ml <= 0.0:
+        static_p = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
+        map_v = max(0.0, float(map_value)) if math.isfinite(map_value) else 0.0
+        sv_v = max(0.0, float(stroke_volume_ml)) if math.isfinite(stroke_volume_ml) else 0.0
+        pp_f = max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
+        self._pressure = static_p
+        if not sample.organized or map_v <= 0.0 or sv_v <= 0.0:
             return self.step(
                 sample,
-                map_value,
-                stroke_volume_ml,
+                map_v,
+                sv_v,
                 dt=0.0,
-                static_pressure=static_pressure,
-                pulse_pressure_factor=pulse_pressure_factor,
+                static_pressure=static_p,
+                pulse_pressure_factor=pp_f,
             )
         self._update_reference(
-            map_value, stroke_volume_ml, sample, pulse_pressure_factor, static_pressure=static_pressure
+            map_v, sv_v, sample, pp_f, static_pressure=static_p
         )
-        self._start_beat(sample, static_pressure=static_pressure)
+        self._start_beat(sample, static_pressure=static_p)
         delay_s = self.config.electromechanical_delay_s
         self._beat_pending = sample.elapsed_s < delay_s
         self._initialized = True

@@ -291,7 +291,7 @@ def run(
         "ASA 1-3 General Anesthesia cases without isoflurane, desflurane, or N₂O. Alveolar",
         "ventilation uses time-varying recorded `Exhaled TV (ml)`, `Expired Min Volume (MV)`,",
         f"`SET TV`, and `Set Resp Rate` from `Extra` ({n_rec_vent}/{len(results)} cases; median",
-        f"VT {med_vt:.0f} mL, RR {med_rr:.1f}/min, PBW-scaled anatomic and age/COPD alveolar dead",
+        f"VT {med_vt:.0f} mL, RR {med_rr:.1f}/min, PBW-scaled anatomic and age-dependent PPV alveolar dead",
         "space; PBW fallback when unrecorded) with anesthetized cardiac index 2.6 L/min/m². Errors",
         "are predicted minus recorded (% atm).",
         "",

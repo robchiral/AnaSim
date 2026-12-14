@@ -51,14 +51,19 @@ def watershed_ecmo_fractions(
     coronary, and lower beds receive the flow-weighted mixed arterial stream.
     In peripheral (femoral) VA ECMO, retrograde aortic flow meets antegrade LV
     ejection at a flow-dependent aortic watershed (CFD arch-branch simulation in
-    Stevens 2017; clinical bedside CEUS localization in Buchtele 2020): below
-    70-75% ECMO support arch branches remain LV-perfused, with 50% left carotid
+    Stevens 2017): below 70-75% ECMO support arch branches remain LV-perfused, with 50% left carotid
     mixing near 82% and 50% brachiocephalic mixing above 90% ECMO support. The
     composite upper-body (0.78), lower-body (0.25), and coronary-root (0.88)
     sigmoid midpoints are simulator calibrations.
     """
+    if math.isnan(pump_flow_l_min) or math.isnan(native_lv_flow_l_min):
+        return 0.0, 0.0, 0.0
     q_pump = max(0.0, pump_flow_l_min)
     q_lv = max(0.0, native_lv_flow_l_min)
+    if not (math.isfinite(q_pump) and math.isfinite(q_lv)):
+        if math.isinf(q_pump) and not math.isinf(q_lv):
+            return 1.0, 1.0, 1.0
+        return 0.0, 0.0, 0.0
     q_tot = q_pump + q_lv
     if q_tot <= 1e-6:
         return 0.0, 0.0, 0.0
@@ -556,7 +561,9 @@ class ExtracorporealSystem:
         st = self.state
         if not self.is_active or self.is_cpb:
             return st.blood_flow_l_min if self.is_active else 0.0
-        vol_margin = max(0.0, patient_blood_volume_ml - min_patient_blood_volume_ml)
+        min_bv = float(min_patient_blood_volume_ml) if math.isfinite(min_patient_blood_volume_ml) else 500.0
+        pat_bv = float(patient_blood_volume_ml) if math.isfinite(patient_blood_volume_ml) else min_bv
+        vol_margin = max(0.0, pat_bv - min_bv)
         vol_gate = clamp01(vol_margin / 500.0)
         # Active centrifugal suction drainage ceiling scales with venous cannula conductance
         # (bench drainage at -80 mmHg in Broman 2019: ~4.4-4.8 L/min 21 Fr, ~5.5-6.8 L/min 24-25 Fr,
@@ -568,7 +575,8 @@ class ExtracorporealSystem:
             vr_cap = max(0.0, float(vr_max_l_min)) if math.isfinite(vr_max_l_min) else 0.0
             st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min, vr_cap) * vol_gate
         else:
-            stress_gate = clamp01(max(0.0, patient_stressed_vol_ml) / 200.0)
+            stressed_safe = max(0.0, float(patient_stressed_vol_ml)) if math.isfinite(patient_stressed_vol_ml) else 0.0
+            stress_gate = clamp01(stressed_safe / 200.0)
             drain_gate = min(vol_gate, stress_gate)
             st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min) * drain_gate
         st.venous_drainage_l_min = st.blood_flow_l_min
@@ -743,16 +751,20 @@ class ExtracorporealSystem:
         open venous drainage returns autologous blood and adds crystalloid to the reservoir,
         while a clamped venous line draws autologous blood out of the reservoir into the patient.
         """
-        if isolated:
+        if isolated or not (math.isfinite(blood_frac) and math.isfinite(cryst_frac)):
             return False, 0.0
         st = self.state
-        pump_flow = st.blood_flow_l_min if mean_pump_flow_l_min is None else max(0.0, float(mean_pump_flow_l_min))
+        if mean_pump_flow_l_min is None:
+            pump_flow = st.blood_flow_l_min
+        else:
+            pump_flow = max(0.0, float(mean_pump_flow_l_min)) if math.isfinite(mean_pump_flow_l_min) else 0.0
         return_frac = clamp01(st.venous_clamp_open)
         res_ml = max(0.0, float(st.reservoir_volume_ml))
         headroom_ml = max(0.0, self.config.cpb_reservoir_max_ml - res_ml)
-        net_res_per_ml = return_frac - clamp01(blood_frac)
+        bf = clamp01(blood_frac)
+        net_res_per_ml = return_frac - bf
         max_delivered: float | None = None
-        if blood_frac > 0.0:
+        if bf > 0.0:
             if net_res_per_ml < -1e-9:
                 blood_avail = res_ml > 1e-6
                 max_by_blood = res_ml / (-net_res_per_ml)
@@ -898,6 +910,13 @@ class ExtracorporealSystem:
         cfg = self.config
         if not self.is_cpb:
             return 0.0
+        if not (
+            math.isfinite(patient_stressed_vol_ml)
+            and math.isfinite(patient_mcfp_mmhg)
+            and math.isfinite(patient_blood_volume_ml)
+            and math.isfinite(min_patient_blood_volume_ml)
+        ):
+            return 0.0
         avail_patient_ml = max(0.0, patient_blood_volume_ml - min_patient_blood_volume_ml)
         if avail_patient_ml <= 1e-6 or st.venous_clamp_open <= 0.0:
             return 0.0
@@ -987,6 +1006,7 @@ class ExtracorporealSystem:
         st.reservoir_volume_ml = res_ml
         st.venous_drainage_l_min = drain_last
         st.blood_flow_l_min = pump_last
+        st.effective_blood_flow_l_min = pump_last
         st.reservoir_low_alarm = res_ml < cfg.cpb_reservoir_low_ml
         return -(res_ml - start_res_ml), pump_sum / n_sub
 

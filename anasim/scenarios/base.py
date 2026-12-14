@@ -31,6 +31,7 @@ from anasim.core.projection import (
     sync_state_from_models,
 )
 from anasim.core.state import AirwayType, WaveformSample
+from anasim.machine.ventilator import MIN_DELIVERABLE_PRESSURE_CMH2O
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 
@@ -500,7 +501,7 @@ def require_oxygenation(min_spo2: float = 94.0) -> Requirement:
 
 def require_bag_mask_started(engine) -> tuple[bool, str]:
     """Require bag-mask ventilation to be started during this case."""
-    if engine.apl_cmh2o <= 0.0:
+    if not math.isfinite(engine.apl_cmh2o) or engine.apl_cmh2o < MIN_DELIVERABLE_PRESSURE_CMH2O:
         return False, "Set the APL valve above 0"
     started = action_taken_in_case(engine, ACTION_BAG_MASK, "on")
     met = started and engine.bag_mask_active
@@ -510,6 +511,10 @@ def require_bag_mask_started(engine) -> tuple[bool, str]:
 def neuromuscular_response(engine) -> tuple[str, float]:
     """The more depressed of NMBA T1 height (phase I block) and TOF ratio, %."""
     state = engine.state
+    if not math.isfinite(state.twitch):
+        return ("T1", math.nan)
+    if not math.isfinite(state.tof):
+        return ("TOF ratio", math.nan)
     dantrolene_scale = max(0.01, dantrolene_twitch_fraction(state.dantrolene_ce))
     nmba_t1 = min(100.0, state.twitch / dantrolene_scale)
     return ("T1", nmba_t1) if nmba_t1 < state.tof else ("TOF ratio", state.tof)
@@ -641,7 +646,7 @@ def equilibrate_maintenance_fio2(
     fgf_o2 = vo2 + fgf_air * (target_fio2 - 0.21) / (1.0 - target_fio2)
     engine.set_fgf(round(fgf_o2, 3), round(fgf_air, 3), 0.0)
     circuit = engine.circuit
-    circuit.equilibrate(engine.resp._pulmonary_o2_uptake, circuit.composition.fi_agent)
+    circuit.equilibrate(max(0.0, engine.resp._pulmonary_o2_uptake), circuit.composition.fi_agent)
     baseline_fio2 = circuit.composition.fio2
     engine.resp.equilibrate_oxygen(
         baseline_fio2, 1.0, engine.vent.settings.peep, fin2=circuit.composition.fin2,
@@ -684,9 +689,9 @@ def _preroll_trend_point(
         "map": map_val,
         "map_time": map_time,
         "spo2": spo2,
-        "temp": round(float(state.temp_c), 2),
-        "mac": round(float(state.et_mac), 2) if exhaled else None,
-        "net": round(float(state.net_fluid_ml)),
+        "temp": round(float(state.temp_c), 2) if math.isfinite(state.temp_c) else None,
+        "mac": round(float(state.et_mac), 2) if (exhaled and math.isfinite(state.et_mac)) else None,
+        "net": round(float(state.net_fluid_ml)) if math.isfinite(state.net_fluid_ml) else None,
     }
 
 

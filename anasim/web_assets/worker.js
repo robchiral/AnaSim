@@ -7,6 +7,7 @@ const EMPTY_WAVES = { ecg: [], pleth: [], co2: [], art: [], paw: [], flow: [], c
 let pyodide = null;
 let webModule = null;
 let runtimeReady = null;
+let runtimeLoaded = false;
 let session = null;
 let timer = null;
 let lastTick = 0;
@@ -20,24 +21,49 @@ function describe(error) {
   return lines[lines.length - 1].replace(/^\w+(Error|Exception): /, "");
 }
 
+async function fetchOk(url, opts) {
+  const response = await fetch(url, opts);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch ${url} (${response.status})`);
+  }
+  return response;
+}
+
+function startRuntimePreload(numpyPromise = null) {
+  if (runtimeLoaded) return Promise.resolve();
+  if (!runtimeReady) {
+    const loadNumpy = numpyPromise ?? pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
+    const pending = loadNumpy
+      .then(() => {
+        webModule.preload_runtime();
+        runtimeLoaded = true;
+      })
+      .catch((error) => {
+        if (runtimeReady === pending) runtimeReady = null;
+        throw error;
+      });
+    runtimeReady = pending;
+  }
+  return runtimeReady;
+}
+
 async function load() {
   post({ type: "load_progress", stage: 1, label: "Loading runtime" });
   const fetchOpts = { mode: "cors", credentials: "same-origin" };
-  const build = await (await fetch("build.json", { cache: "no-cache", ...fetchOpts })).json();
-  const archivePromise = fetch(build.package, fetchOpts).then((response) => response.arrayBuffer());
+  const build = await (await fetchOk("build.json", { cache: "no-cache", ...fetchOpts })).json();
+  const archivePromise = fetchOk(build.package, fetchOpts).then((response) => response.arrayBuffer());
+  archivePromise.catch(() => {});
   const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);
   pyodide = await loadPyodide({ indexURL: build.pyodide });
   post({ type: "load_progress", stage: 2, label: "Loading libraries" });
   const numpyPromise = pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
+  numpyPromise.catch(() => {});
   await pyodide.unpackArchive(await archivePromise, "zip");
   post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
   webModule = pyodide.pyimport("anasim.web");
   post({ type: "ready", catalog: JSON.parse(webModule.catalog()) });
   // Finish loading numpy and warming the engine runtime while the user is on Setup.
-  runtimeReady = numpyPromise.then(() => {
-    webModule.preload_runtime();
-  });
-  runtimeReady.catch(() => {});
+  startRuntimePreload(numpyPromise).catch(() => {});
 }
 
 function closeSession() {
@@ -99,7 +125,7 @@ function tick() {
 }
 
 async function create(params) {
-  if (runtimeReady) await runtimeReady;
+  await startRuntimePreload();
   const pyParams = pyodide.toPy(params);
   let next;
   let info;

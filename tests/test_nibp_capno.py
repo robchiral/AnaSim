@@ -57,16 +57,18 @@ class TestNIBP:
             config=SimulationConfig(mode="awake", dt=0.5, rng_seed=123),
             start=True,
         )
+        assert engine.nibp.interval == pytest.approx(300.0)
+        engine.set_nibp_interval(60.0)
         readings = []
         last_timestamp = engine.state.nibp_timestamp
-        for _ in range(620):
+        for _ in range(140):
             engine.step(1.0)
             if engine.state.nibp_timestamp != last_timestamp:
                 last_timestamp = engine.state.nibp_timestamp
                 readings.append((engine.state.time, engine.state.nibp_map, engine.state.map))
 
         assert len(readings) >= 3
-        assert np.diff([time for time, _, _ in readings]) == pytest.approx(300.0, abs=2.0)
+        assert np.diff([time for time, _, _ in readings]) == pytest.approx(60.0, abs=2.0)
         for _, nibp_map, true_map in readings:
             assert nibp_map == pytest.approx(true_map, abs=5.0)
 
@@ -585,3 +587,26 @@ def test_light_to_full_mid_breath_resync_preserves_capno_and_apnea_timer(engine_
     eng2.set_airway_mode("ETT")
     eng2.step(0.1)
     assert eng2.state.capno_co2 == 0.0 and not eng2.state.etco2_signal_valid
+
+
+def test_nibp_regular_vvi_paced_afib_does_not_latch_afib_artifact(engine_factory, advance_time):
+    """Regularly captured VVI pacing during AFib avoids AFib cuff jitter, unlike unpaced AFib."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, dt=0.2, rng_seed=16),
+        start=True,
+    )
+    eng.set_rhythm("AFIB")
+    unpaced = engine_factory(
+        config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, dt=0.2, rng_seed=16),
+        start=True,
+    )
+    unpaced.set_rhythm("AFIB")
+    eng.set_pacing(mode="vvi", route="epicardial", rate_bpm=130.0, output_ma=15.0)
+    eng.measure_nibp()
+    unpaced.measure_nibp()
+    advance_time(eng, 10.0, dt=0.2)
+    advance_time(unpaced, 10.0, dt=0.2)
+    assert eng.nibp.is_cycling is True
+    assert eng.hemo.state.paced_capture is True
+    assert eng.nibp._saw_afib is False
+    assert unpaced.nibp._saw_afib is True

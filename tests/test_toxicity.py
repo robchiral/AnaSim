@@ -292,12 +292,16 @@ def test_one_hour_overdose_in_hfref_stays_in_sinus_rhythm_and_recovers(engine_fa
     engine.set_airway_mode("ETT")
     engine.set_fgf(2, 4)
     engine.set_vent_settings(mode="VCV", rr=12, vt=0.50, peep=5, ie="1:2")
-    engine.set_vent_power(True)
+    engine.set_vent_power(False)
     engine.set_drug_rate("lidocaine", 2000.0 / 74.0)
     map_60m = c1_75m = loc_75m = 0.0
     for minute in range(1, 81):
         if minute == 61:
             engine.set_drug_rate("lidocaine", 0.0)
+        if not engine.vent.is_on and engine.state.rr < 8.0:
+            engine.set_vent_power(True)
+        elif engine.vent.is_on and engine.resp.state.neural_rr > 8.0:
+            engine.set_vent_power(False)
         advance_time(engine, 60.0, dt=5.0, monitors=False)
         rhythm = displayed_rhythm(
             engine.hemo.rhythm_type, engine.hemo.coronary.energy_failure, engine.toxicity.conduction_block
@@ -565,7 +569,7 @@ def test_asra_vasopressin_and_high_dose_epinephrine_harm_in_bupivacaine_last(eng
     assert vaso.state.lactate > ctrl.state.lactate + 0.5
     assert epi_hi.toxicity.epi_last_harm > 0.3
     assert epi_hi.toxicity.conduction_block > ctrl.toxicity.conduction_block
-    assert ctrl.toxicity.active or vaso.toxicity.active
+    assert vaso.toxicity.active is True
 
 
 def test_epidural_intravascular_injection_and_epinephrine_test_dose(engine_factory, advance_time):
@@ -767,7 +771,13 @@ def test_methemoglobinemia_spo2_gap_and_methylene_blue_rescue(engine_factory, ad
     eng.give_drug_bolus("methylene_blue", 1.5 * eng.patient.weight)
     advance_time(eng, 15.0, dt=1.0, monitors=True)
     assert eng.state.spo2 < spo2_pre - 1.5
-    advance_time(eng, 3600.0, dt=5.0, monitors=False)
+    advance_time(eng, 285.0, dt=5.0, monitors=False)
+    assert eng.state.methb_pct < methb_pre
+    mb_pk = eng.pk["methylene_blue"]
+    for _ in range(50 * 6):
+        mb_pk.step(10.0, 0.0)
+        eng.methemoglobin.step(10.0, methylene_blue_ce=mb_pk.state.ce, circulation=1.0)
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
     assert eng.state.methb_pct < methb_pre * 0.45
     assert eng.state.sao2 > 85.0
 

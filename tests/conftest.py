@@ -11,6 +11,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import numpy as np
 import pytest
 
+import anasim.cli as anasim_cli
 import anasim.web as anasim_web
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
@@ -18,32 +19,34 @@ from anasim.patient.patient import Patient
 from anasim.physiology.disturbances import PROFILE_SPECS
 
 DEFAULT_PATIENT: dict[str, Any] = dict(age=40, weight=70, height=170, sex="male")
-_STEADY_STATE_CACHE: dict[tuple[Any, ...], SimulationEngine] = {}
+_STEADY_STATE_CACHE: dict[tuple[Any, ...], SimulationEngine | None] = {}
 _SCENARIO_PREPARE_CACHE: dict[tuple[Any, ...], SimulationEngine] = {}
+_SEED0_ARR_STATE = np.random.default_rng([0, 2]).bit_generator.state
 
 
-def _reseed_engine_rngs(clone: SimulationEngine) -> None:
-    clone.rng = np.random.default_rng(None)
+def _reseed_engine_rngs(clone: SimulationEngine, seed: int | None = None) -> None:
+    clone.rng = np.random.default_rng(seed)
     clone._ecg_rng = clone.ecg.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
     clone._nibp_rng = clone.nibp.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
     clone._cardiac_rng = clone.cardiac_cycle.rng = np.random.default_rng(clone.rng.integers(0, 2**32 - 1))
-    clone._shock_rng = np.random.default_rng(None)
-    clone.arrhythmias.rng = np.random.default_rng(None)
+    clone._shock_rng = np.random.default_rng(None if seed is None else [seed, 3])
+    clone.arrhythmias.rng = np.random.default_rng(None if seed is None else [seed, 2])
     clone.arrhythmias._remaining.clear()
 
 
 def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngine:
-    """Build an engine, reusing cached steady-state baselines when deterministic."""
+    """Build an engine, reusing cached deterministic baselines across seeds."""
     if (
-        config.mode != "steady_state"
+        config.mode not in ("steady_state", "awake")
         or config.patient_variability
-        or (patient.baseline_temp < 29.5 and config.rng_seed is None)
+        or patient.baseline_temp < 29.5
     ):
         return SimulationEngine(patient, config)
     normalized = replace(
         config,
         dt=config.dt if config.tci_enabled else 0.05,
         maintenance_fluid_ml_hr=None,
+        rng_seed=0,
     )
     key = (
         astuple(patient),
@@ -51,15 +54,20 @@ def _build_engine(patient: Patient, config: SimulationConfig) -> SimulationEngin
         repr(PROFILE_SPECS.get(config.disturbance_profile)) if config.disturbance_profile else None,
         repr(PROFILE_SPECS["stim_intubation_pulse"]),
     )
-    template = _STEADY_STATE_CACHE.get(key)
-    if template is None:
+    if key in _STEADY_STATE_CACHE:
+        template = _STEADY_STATE_CACHE[key]
+        if template is None:
+            return SimulationEngine(patient, config)
+    else:
         template = SimulationEngine(copy.deepcopy(patient), copy.deepcopy(normalized))
+        if template.arrhythmias.rng.bit_generator.state != _SEED0_ARR_STATE:
+            _STEADY_STATE_CACHE[key] = None
+            return SimulationEngine(patient, config)
         _STEADY_STATE_CACHE[key] = template
     clone = copy.deepcopy(template)
     clone.config = copy.deepcopy(config)
     clone.set_continuous_fluid_rate(config.maintenance_fluid_ml_hr)
-    if config.rng_seed is None:
-        _reseed_engine_rngs(clone)
+    _reseed_engine_rngs(clone, config.rng_seed)
     return clone
 
 
@@ -104,6 +112,7 @@ def _cache_web_steady_state_engines():
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(anasim_web, "SimulationEngine", _build_engine)
+        mp.setattr(anasim_cli, "SimulationEngine", _build_engine)
         mp.setattr(Scenario, "prepare", _cached_prepare)
         yield
 
@@ -143,7 +152,7 @@ def engine_factory(patient_factory):
 def awake_engine(patient):
     """Engine initialized in the awake state."""
     config = SimulationConfig(mode="awake")
-    engine = SimulationEngine(patient, config)
+    engine = _build_engine(patient, config)
     engine.start()
     return engine
 
@@ -172,7 +181,7 @@ def advance_time():
     def _advance(engine, seconds, dt=1.0, *, monitors=True):
         if seconds <= 0:
             return
-        steps = int(seconds / dt)
+        steps = int(seconds / dt + 1e-12)
         for _ in range(steps):
             _step(engine, dt, monitors)
         remainder = seconds - steps * dt

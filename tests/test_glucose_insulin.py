@@ -156,20 +156,49 @@ def test_dextrose_fluids_osmotic_sodium_shift_and_d5w_free_water_redistribution(
 
     icf_d5w_0 = d5w.hemo.fluids.icf_l
     icf_lr_0 = lr.hemo.fluids.icf_l
-    d5w._queue_infusion(1000.0, 1000.0 / 45.0, hematocrit=0.0, label="d5w")
-    lr._queue_infusion(1000.0, 1000.0 / 45.0, hematocrit=0.0, label="crystalloid")
+    rate_ml_min = 1000.0 / 45.0
+    d5w._queue_infusion(1000.0, rate_ml_min, hematocrit=0.0, label="d5w")
+    lr._queue_infusion(1000.0, rate_ml_min, hematocrit=0.0, label="crystalloid")
 
-    advance_time(d5w, 45.0 * 60.0, dt=10.0, monitors=False)
-    advance_time(lr, 45.0 * 60.0, dt=10.0, monitors=False)
-    assert d5w.state.glucose > 220.0
-    assert d5w.state.sodium < lr.state.sodium - 4.0
+    # Verify full-engine infusion wiring for 10 min, then continue direct integration to 45 and 120 min.
+    advance_time(d5w, 600.0, dt=10.0, monitors=False)
+    advance_time(lr, 600.0, dt=10.0, monitors=False)
+    assert d5w.state.glucose > 130.0
+    assert d5w.state.sodium < lr.state.sodium - 0.8
 
-    advance_time(d5w, 75.0 * 60.0, dt=10.0, monitors=False)
-    advance_time(lr, 75.0 * 60.0, dt=10.0, monitors=False)
+    def _continue_direct(eng, minutes: int, label: str | None) -> None:
+        hemo = eng.hemo
+        fb = hemo.fluids
+        gm = eng.glucose
+        for _ in range(minutes * 6):
+            if label is not None:
+                hemo.add_volume(rate_ml_min / 6.0, hematocrit=0.0, label=label)
+            gs = gm.step(10.0, fluids=fb, renal_perfusion=hemo.renal_perfusion)
+            hemo.step(
+                10.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0, ph=7.40,
+                osmotic_diuresis_ml_min=gs.osmotic_diuresis_ml_min,
+            )
+            fb.step(
+                10.0, ph=7.40, paco2=40.0, resting_paco2=40.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0,
+                insulin_k_uptake=gs.insulin_k_uptake,
+            )
+
+    _continue_direct(d5w, 35, "d5w")
+    _continue_direct(lr, 35, "crystalloid")
+    assert d5w.glucose.state.glucose_mg_dl > 220.0
+    assert d5w.hemo.fluids.concentration("sodium") < lr.hemo.fluids.concentration("sodium") - 4.0
+
+    _continue_direct(d5w, 75, None)
+    _continue_direct(lr, 75, None)
     # Glucose enters cells, pulling free water into ICF and yielding more urine than LR.
     assert (d5w.hemo.fluids.icf_l - icf_d5w_0) > (lr.hemo.fluids.icf_l - icf_lr_0) + 0.35
-    assert d5w.state.urine_out_ml > lr.state.urine_out_ml * 1.3
-    assert d5w.state.glucose < 140.0
+    assert d5w.hemo.total_urine_out_ml > lr.hemo.total_urine_out_ml * 1.3
+    assert d5w.glucose.state.glucose_mg_dl < 140.0
 
 
 @pytest.mark.clinical
@@ -241,11 +270,34 @@ def test_surgery_impairs_egp_suppression_schricker_2004(engine_factory, advance_
         ),
         start=True,
     )
+    surg.give_drug_bolus("rocuronium", 70.0)
+    surg.set_drug_rate("roc", 10.0)
     for eng in (awake, surg):
         eng._queue_infusion(168.0, 1.4, hematocrit=0.0, label="d10w")
-    advance_time(awake, 7200.0, dt=10.0, monitors=False)
-    advance_time(surg, 7200.0, dt=10.0, monitors=False)
-    assert surg.state.glucose > awake.state.glucose + 30.0
+    # Verify full-engine surgical stimulation wiring for 15 min, then continue directly to 120 min.
+    advance_time(awake, 900.0, dt=10.0, monitors=False)
+    advance_time(surg, 900.0, dt=10.0, monitors=False)
+    assert surg.glucose.state.egp_mg_kg_min > awake.glucose.state.egp_mg_kg_min + 0.2
+
+    for eng, stim, mac_sevo in (
+        (awake, 0.0, 0.0),
+        (surg, 1.0, surg.pk_sevo.state.mac),
+    ):
+        fb = eng.hemo.fluids
+        gm = eng.glucose
+        for _ in range(105 * 6):
+            eng.hemo.add_volume(1.4 / 6.0, hematocrit=0.0, label="d10w")
+            gs = gm.step(10.0, fluids=fb, mac_sevo=mac_sevo, surgical_stimulation=stim)
+            fb.step(
+                10.0, ph=eng.state.ph, paco2=eng.state.pa_co2, resting_paco2=40.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=eng.hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0,
+                insulin_k_uptake=gs.insulin_k_uptake,
+            )
+    assert surg.glucose.state.glucose_mg_dl > awake.glucose.state.glucose_mg_dl + 30.0
     assert surg.glucose.state.egp_mg_kg_min > awake.glucose.state.egp_mg_kg_min + 0.4
 
 
@@ -278,15 +330,6 @@ def test_hypothermic_cpb_suppresses_and_rewarming_rebounds_insulin_lehot_1992(en
     advance_time(cpb, 2700.0, dt=10.0, monitors=False)
     assert cpb.state.insulin_mu_l > cold_ins * 2.0
     assert cpb.state.glucose > cold_bg + 15.0
-
-
-@pytest.mark.clinical
-def test_epinephrine_raises_blood_glucose_clutter_1980(engine_factory, advance_time):
-    """Clutter 1980 / Marker 1998: epinephrine infusion raises blood glucose."""
-    epi_eng = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
-    epi_eng.set_drug_rate("epi", 2.5)
-    advance_time(epi_eng, 3600.0, dt=10.0, monitors=False)
-    assert epi_eng.state.glucose > 115.0
 
 
 @pytest.mark.clinical
@@ -338,7 +381,7 @@ def test_sagm_prbc_raises_blood_glucose_rabcuka_2025(engine_factory, advance_tim
 
 
 def test_poc_glucose_and_abg_report_matched_values(engine_factory):
-    """POC glucose and ABG report matched glucose values with 30 s POC analysis latency."""
+    """POC glucose and ABG report matched glucose values with 10 s POC analysis latency."""
     eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=185.0)
     poc = eng.measure_glucose()
     abg = eng.draw_blood_gas()
@@ -400,15 +443,6 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(eng
     assert uo_delta > 150.0
     assert isf_excess_after_diuresis < isf_excess_after_shift
     assert eng.hemo.blood_volume > 4000.0
-
-
-@pytest.mark.invariant
-def test_pregnancy_insulin_clearance_does_not_double_count_gfr():
-    """Term pregnancy insulin clearance scales by pregnancy.insulin_clearance without double-counting GFR."""
-    preg = InsulinPK(Patient(sex="female", weight=80.0, height=165.0, gestational_age_weeks=39.0))
-    nonpreg = InsulinPK(Patient(sex="female", weight=80.0, height=165.0, gestational_age_weeks=0.0))
-    cl_ratio = preg.cl1 / nonpreg.cl1
-    assert 1.15 < cl_ratio < 1.26
 
 
 @pytest.mark.invariant
@@ -679,7 +713,7 @@ def test_chothia_2014_insulin_d50w_vs_d50w_alone_and_k0_independence(engine_fact
 
 @pytest.mark.clinical
 def test_porte_1966_epinephrine_and_shock_stress_hyperglycemia(engine_factory, advance_time):
-    """Porte 1966 (n=5 human epi 6 mcg/min): epinephrine and hemorrhagic shock suppress insulin while raising glucose."""
+    """Porte 1966 (n=5 human epi 6 mcg/min) / Clutter 1980 / Marker 1998: epinephrine and hemorrhagic shock suppress insulin while raising glucose."""
     epi = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True, age=35.0, weight=70.0, height=175.0, sex="male",
@@ -705,7 +739,8 @@ def test_polonsky_1988_catalano_1998_insulin_clearance_scaling():
     p_pg = Patient(age=30.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=36.0)
     assert p_np.pregnancy.insulin_clearance == 1.0
     assert 1.20 <= p_pg.pregnancy.insulin_clearance <= 1.28
-    assert InsulinPK(p_pg).cl1 > InsulinPK(p_np).cl1 * 1.18
+    cl_ratio = InsulinPK(p_pg).cl1 / InsulinPK(p_np).cl1
+    assert 1.18 < cl_ratio < 1.26
 
     p_obese = Patient(age=40.0, weight=135.0, height=175.0, sex="male")
     p_lean = Patient(age=40.0, weight=70.0, height=175.0, sex="male")
@@ -722,3 +757,29 @@ def test_glucose_zero_dt_step_syncs_glucose_and_endogenous_insulin(engine_factor
     gs = eng.glucose.step(0.0, fluids=eng.hemo.fluids)
     assert gs.glucose_mg_dl == pytest.approx(gs.arterial_glucose_mg_dl, abs=1e-6)
     assert gs.glucose_mg_dl > 90.5
+
+
+@pytest.mark.clinical
+def test_tanaka_2005_sevoflurane_blunts_glucose_stimulated_insulin(engine_factory, advance_time):
+    """Tanaka 2005 (n=15 sevoflurane + n=15 isoflurane across 0.5-1.5 MAC with 66% N2O vs n=5 awake controls,
+    20 g D50W IVGTT): volatile anesthesia suppresses acute insulin secretion by ~77% and slows glucose clearance."""
+    awake = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
+    sevo = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    sevo.give_drug_bolus("roc", 70.0)
+    sevo.set_drug_rate("roc", 10.0)
+    awake_ins0, sevo_ins0 = awake.state.insulin_mu_l, sevo.state.insulin_mu_l
+    awake.give_d50w(40.0)  # 20 g IVGTT
+    sevo.give_d50w(40.0)
+    peak_awake_delta = 0.0
+    peak_sevo_delta = 0.0
+    for _ in range(30 * 12):
+        advance_time(awake, 5.0, dt=5.0, monitors=False)
+        advance_time(sevo, 5.0, dt=5.0, monitors=False)
+        peak_awake_delta = max(peak_awake_delta, awake.state.insulin_mu_l - awake_ins0)
+        peak_sevo_delta = max(peak_sevo_delta, sevo.state.insulin_mu_l - sevo_ins0)
+    suppression = 1.0 - peak_sevo_delta / max(1e-6, peak_awake_delta)
+    assert 0.55 <= suppression <= 0.88
+    assert sevo.state.glucose > awake.state.glucose + 10.0

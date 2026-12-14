@@ -488,10 +488,10 @@ def test_szpisjak_2008_ventilator_drive_gas_demand_and_bellows_depletion(engine_
     gs = GasSupplySystem()
     # Szpisjak 2008 bench check: RR 10, I:E 1:2 (t_I = 2 s), FGF 1 L/min, VT 500/1000 mL.
     dg_hc_500 = gs.ventilator_drive_gas_demand_l_min(
-        vent_is_on=True, mode="VCV", rr=10.0, vt_l=0.5, ie_ratio=0.5, t_insp=1.0, pip_cmh2o=6.0, fgf_l_min=1.0,
+        vent_is_on=True, mode="VCV", rr=10.0, vt_l=0.5, ie_ratio=0.5, t_insp=2.0, pip_cmh2o=6.0, fgf_l_min=1.0,
     )
     dg_lc_1000 = gs.ventilator_drive_gas_demand_l_min(
-        vent_is_on=True, mode="VCV", rr=10.0, vt_l=1.0, ie_ratio=0.5, t_insp=1.0, pip_cmh2o=50.0, fgf_l_min=1.0,
+        vent_is_on=True, mode="VCV", rr=10.0, vt_l=1.0, ie_ratio=0.5, t_insp=2.0, pip_cmh2o=50.0, fgf_l_min=1.0,
     )
     assert 4.4 <= dg_hc_500 <= 5.2
     assert 11.2 <= dg_lc_1000 <= 12.6
@@ -658,7 +658,7 @@ def test_ventilator_drive_gas_demand_under_obstruction_psv_simv_and_paused_fgf(e
 
 @pytest.mark.invariant
 def test_open_y_and_zero_seal_drain_bellows_monotonically(engine_factory, advance_time):
-    """Zero mask seal drains bellows rapidly across VCV and manual bag-mask instead of sealing shut."""
+    """Zero mask seal drains bellows rapidly across VCV and manual bag-mask ventilation."""
     for vent_on in (True, False):
         res_by_seal = {}
         for seal in (1.0, 0.5, 0.0):

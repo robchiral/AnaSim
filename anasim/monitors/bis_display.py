@@ -9,12 +9,12 @@ from anasim.core.utils import clamp, clamp01
 _SR_ONSET_BIS = 40.0
 _SR_DOMINANT_BIS = 30.0
 # Frontalis EMG power (70-110 Hz): bar spans 30-55 dB (<=30 dB empty), with
-# deep neuromuscular block at ~26 dB, unparalyzed GA at ~33-34 dB (Panousis 2007;
-# Jin 2021), awake baseline at ~49-50 dB (Schuller 2015), and shivering or motor
-# convulsions saturating the display at 55-60 dB (Vivien 2003).
+# deep neuromuscular block at ~26 dB (27 +/- 3 dB in sedated ICU patients,
+# Vivien 2003), unparalyzed GA at ~33-34 dB (Panousis 2007; Jin 2021), awake
+# baseline at ~49-50 dB (Schuller 2015), and a calibrated 55-60 dB ceiling
+# for shivering or motor convulsions.
 EMG_FLOOR_DB = 26.0
 EMG_MAX_DB = 60.0
-EMG_RANGE_DB = EMG_MAX_DB - EMG_FLOOR_DB
 
 
 def suppression_ratio(bis: float) -> float:

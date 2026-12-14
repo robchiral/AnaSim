@@ -1000,19 +1000,6 @@ class PatientEffort:
         total_comp = min(30.0, 0.45 * max(0.0, acute_added - 66.0))
         return lung.reference_resistance + max(upper_comp, total_comp)
 
-    def _sine_flow_pressure(self, lung: RespiratoryMechanics, series_resistance: float, t: float) -> float:
-        """Muscle pressure that draws a unit volume as half-sine flow over Ti, starting at rest."""
-        w = math.pi / self.ti
-        flow = 0.5 * w * math.sin(w * t)
-        volume = 0.5 * (1.0 - math.cos(w * t))
-        elastance = 1.0 / lung.compliance
-        rate = 1.0 / lung.viscoelastic_tau
-        # Tissue stress solves dP2/dt = E2 x flow - P2/tau2 from P2 = 0.
-        gain = lung.viscoelastic_ratio * elastance * 0.5 * w / (rate * rate + w * w)
-        p2 = gain * (rate * math.sin(w * t) - w * math.cos(w * t) + w * math.exp(-rate * t))
-        eff_r = self._effective_effort_resistance(lung)
-        return (eff_r + series_resistance) * flow + elastance * volume + p2
-
     def _unit_volume(self, lung: RespiratoryMechanics, series_resistance: float) -> float:
         """Peak volume from rest for a unit amplitude, breathing at the baseline pressure."""
         r_aw = self._effective_effort_resistance(lung)
@@ -1075,11 +1062,38 @@ class PatientEffort:
                 c, g = cg
             flow_end = c * z1 + g * gz1 + slope
             if flow0 > 0.0 >= flow_end:
-                scratch = RespiratoryMechanics(lung.compliance, r_aw)
-                scratch.viscoelastic_ratio, scratch.viscoelastic_tau = lung.viscoelastic_ratio, tau
-                scratch.volume, scratch.p2 = v, p2
-                segment = scratch.pressure_segment((0.0, 0.0), (d0, d1), series_resistance)
-                return segment.volume(find_root(segment.flow, 0.0, duration, flow0, flow_end))
+                def _seg_flow(
+                    t_val: float,
+                    z1_cur: float = z1,
+                    gz1_cur: float = gz1,
+                    slope_cur: float = slope,
+                ) -> float:
+                    wt_t = w * t_val
+                    if wt_t < 1e-4:
+                        dec_t = exp_fn(s * t_val)
+                        wt_t2 = wt_t * wt_t
+                        c_t = dec_t * (1.0 + 0.5 * wt_t2)
+                        g_t = dec_t * t_val * (1.0 + wt_t2 / 6.0)
+                    else:
+                        f_t = exp_fn(spw * t_val)
+                        sl_t = exp_fn(smw * t_val)
+                        c_t = 0.5 * (f_t + sl_t)
+                        g_t = (f_t - sl_t) * half_inv_w
+                    return c_t * z1_cur + g_t * gz1_cur + slope_cur
+
+                t_peak = find_root(_seg_flow, 0.0, duration, flow0, flow_end)
+                wt_p = w * t_peak
+                if wt_p < 1e-4:
+                    dec_p = exp_fn(s * t_peak)
+                    wt_p2 = wt_p * wt_p
+                    c_p = dec_p * (1.0 + 0.5 * wt_p2)
+                    g_p = dec_p * t_peak * (1.0 + wt_p2 / 6.0)
+                else:
+                    f_p = exp_fn(spw * t_peak)
+                    sl_p = exp_fn(smw * t_peak)
+                    c_p = 0.5 * (f_p + sl_p)
+                    g_p = (f_p - sl_p) * half_inv_w
+                return c_p * y1 + g_p * gy1 + pv + slope * t_peak
             v = c * y1 + g * gy1 + pv + slope * duration
             p2 = c * y2 + g * gy2 + pp
             start = end

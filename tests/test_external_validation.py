@@ -1,0 +1,419 @@
+"""Unit tests for external validation parsers, helpers, and cross-simulator comparison adapters."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+
+import numpy as np
+import pytest
+
+from anasim.core.state import SimulationConfig
+from validation.comparison.adapters import (
+    ARES_SRC,
+    PAS_SRC,
+    SU_2023_HEMO_OVERRIDES,
+    PatientSpec,
+    replay_bis_anasim,
+    replay_bis_ares,
+    replay_bis_pas,
+    replay_hemo_anasim,
+    replay_hemo_ares,
+    replay_hemo_pas,
+    varvel_case_metrics,
+)
+from validation.dose_i.dose_i_data import (
+    _parse_bool,
+    _parse_float,
+    _parse_int,
+    mean_ci,
+    median_iqr,
+    patient_from_dose_i,
+)
+from validation.dose_i.dose_i_data import (
+    demographics_in_domain as dose_i_demographics_in_domain,
+)
+from validation.dose_i.dose_i_sedation import (
+    _binary_auroc,
+    _extract_endoscopy_intervals,
+    _in_intervals,
+)
+from validation.mover.mover_data import (
+    build_induction_vent_schedule,
+    causal_hold,
+    classify_approach,
+    classify_medication,
+    f_to_c,
+    infer_telemetry_intubation_s,
+    oz_to_kg,
+    parse_bp_pair,
+    parse_height_cm,
+    patient_from_mover,
+)
+from validation.mover.mover_data import (
+    demographics_in_domain as mover_demographics_in_domain,
+)
+from validation.mover.mover_induction import apply_induction_vent_step
+
+_HAS_EXTERNAL_SIMULATORS = (
+    (PAS_SRC / "python_anesthesia_simulator").is_dir()
+    and (ARES_SRC / "AReS").is_dir()
+    and importlib.util.find_spec("casadi") is not None
+    and importlib.util.find_spec("control") is not None
+    and importlib.util.find_spec("scipy") is not None
+)
+
+requires_external_simulators = pytest.mark.skipif(
+    not _HAS_EXTERNAL_SIMULATORS,
+    reason="Requires cloned PAS/AReS sources and validation/comparison/.venv dependencies",
+)
+
+
+# DOSE-I validation helpers ----------------------------------------------------
+
+
+def test_dose_i_scalar_parsers_and_domain_bounds():
+    assert _parse_bool("True") is True
+    assert _parse_bool(" true ") is True
+    assert _parse_bool("False") is False
+    assert _parse_bool(None) is False
+
+    assert _parse_float("42.5") == pytest.approx(42.5)
+    assert _parse_float("  ") is None
+    assert _parse_float("nan") is None
+    assert _parse_float("inf") is None
+    assert _parse_float("abc") is None
+
+    assert _parse_int("3.6") == 4
+    assert _parse_int(None) is None
+
+    assert dose_i_demographics_in_domain(55.0, 75.0, 175.0)
+    assert not dose_i_demographics_in_domain(17.0, 70.0, 170.0)
+    assert not dose_i_demographics_in_domain(86.0, 70.0, 170.0)
+    assert not dose_i_demographics_in_domain(50.0, 45.0, 170.0)
+    assert not dose_i_demographics_in_domain(50.0, 50.0, 190.0)  # BMI < 18
+
+
+def test_dose_i_patient_constructor_and_summary_stats():
+    pat = patient_from_dose_i(
+        {"age": 64.0, "weight_kg": 78.0, "height_cm": 172.0, "sex": "Female"},
+        baseline_map=96.0,
+        baseline_hr=74.0,
+        baseline_rr=15.0,
+        position="left_lateral",
+    )
+    assert pat.age == pytest.approx(64.0)
+    assert pat.sex == "female"
+    assert pat.baseline_map == pytest.approx(96.0)
+    assert pat.baseline_hr == pytest.approx(74.0)
+    assert pat.baseline_rr == pytest.approx(15.0)
+    assert pat.position == "left_lateral"
+
+    m, lo, hi = mean_ci([1.0, 2.0, 3.0, float("nan")], n_boot=200, seed=1)
+    assert m == pytest.approx(2.0)
+    assert lo < m < hi
+    assert math.isnan(mean_ci([])[0])
+
+    med, q25, q75 = median_iqr([10.0, 20.0, 30.0, 40.0])
+    assert med == pytest.approx(25.0)
+    assert q25 == pytest.approx(17.5)
+    assert q75 == pytest.approx(32.5)
+
+
+def test_dose_i_endoscopy_intervals_and_binary_auroc():
+    # Out-of-order events, repeated start, and an unclosed trailing interval clipped to t_end.
+    events = [(300.0, 0.0), (120.0, 1.0), (150.0, 1.0), (500.0, 1.0)]
+    intervals = _extract_endoscopy_intervals(events, t_end=700.0)
+    assert intervals == [(120.0, 300.0), (500.0, 700.0)]
+
+    times = np.array([60.0, 120.0, 200.0, 400.0, 550.0, 701.0])
+    assert _in_intervals(times, intervals).tolist() == [False, True, True, False, True, False]
+
+    # Exact rank-based AUROC including ties and single-class guard.
+    assert _binary_auroc(np.array([0, 0, 1, 1]), np.array([0.1, 0.2, 0.8, 0.9])) == pytest.approx(1.0)
+    assert _binary_auroc(np.array([0, 0, 1, 1]), np.array([0.9, 0.8, 0.2, 0.1])) == pytest.approx(0.0)
+    assert _binary_auroc(np.array([0, 1, 0, 1]), np.array([0.5, 0.5, 0.5, 0.5])) == pytest.approx(0.5)
+    assert math.isnan(_binary_auroc(np.array([1, 1, 1]), np.array([0.2, 0.5, 0.8])))
+
+
+# MOVER validation helpers -----------------------------------------------------
+
+
+def test_mover_unit_and_bp_parsers():
+    assert oz_to_kg(2564.39) == pytest.approx(72.70, abs=0.05)
+    assert oz_to_kg(-10.0) is None
+    assert oz_to_kg(None) is None
+
+    assert parse_height_cm("5' 6") == pytest.approx(167.64, abs=0.05)
+    assert parse_height_cm('5\' 10"') == pytest.approx(177.80, abs=0.05)
+    assert parse_height_cm("5' .5") == pytest.approx(153.67, abs=0.05)
+    assert parse_height_cm("6' .05") == pytest.approx(183.01, abs=0.05)
+    assert parse_height_cm("170") == pytest.approx(170.0, abs=0.01)
+    assert parse_height_cm("") is None
+
+    assert f_to_c(98.6) == pytest.approx(37.0, abs=0.01)
+    assert f_to_c(97.0) == pytest.approx(36.11, abs=0.02)
+    assert f_to_c(36.5) == pytest.approx(36.5, abs=0.01)
+    assert f_to_c(705.2) is None
+
+    assert parse_bp_pair("112/64") == (112.0, 64.0)
+    assert parse_bp_pair("60/62") is None
+    assert parse_bp_pair("invalid") is None
+
+
+def test_mover_medication_and_approach_classification():
+    assert classify_medication("PROPOFOL 200 MG/20ML IV EMUL", "mg", "Given", 150.0) == (
+        "propofol",
+        "bolus",
+        150.0,
+        "mg",
+    )
+    assert classify_medication("PROPOFOL 1000 MG/100 ML INFUSION (UCI)", "mcg/kg/min", "Rate Change", 100.0) == (
+        "propofol",
+        "infusion",
+        100.0,
+        "mcg/kg/min",
+    )
+    assert classify_medication("REMIFENTANIL INFUSION IN 100ML (ANESTHESIA) (UCI)", "mcg/kg/min", "Stopped", 0.0) == (
+        "remifentanil",
+        "infusion",
+        0.0,
+        "mcg/kg/min",
+    )
+    assert classify_medication("EPINEPHRINE PF 1 MG/10ML IJ SOSY", "mg", "Given", 0.01) == (
+        "epinephrine",
+        "bolus",
+        10.0,
+        "mcg",
+    )
+    assert classify_medication("PHENYLEPHRINE DILUTION 100 MCG/ML IJ SOLN", "mcg", "Given", 100.0) == (
+        "phenylephrine",
+        "bolus",
+        100.0,
+        "mcg",
+    )
+    assert classify_medication("NEOSTIGMINE METHYLSULFATE 5 MG/5ML IV SOSY", "mg", "Given", 3.5) == (
+        "neostigmine",
+        "bolus",
+        3.5,
+        "mg",
+    )
+    assert classify_medication("GLYCOPYRROLATE 1 MG/5ML IV SOSY", "mg", "Given", 0.7) == (
+        "glycopyrrolate",
+        "bolus",
+        0.7,
+        "mg",
+    )
+    # Local anesthetic + epinephrine infiltration mixtures must be excluded.
+    assert classify_medication("LIDOCAINE-EPINEPHRINE 1 %-1:100000 IJ SOLN", "mL", "Given", 10.0) is None
+    assert classify_medication("PROPOFOL 200 MG/20ML IV EMUL", "mg", "Canceled Entry", 150.0) is None
+
+    assert classify_approach("NEPHRECTOMY, PARTIAL, ROBOT-ASSISTED, LAPAROSCOPIC") == "Laparoscopic or robotic"
+    assert classify_approach("GASTRECTOMY, SLEEVE, LAPAROSCOPIC") == "Laparoscopic or robotic"
+    assert classify_approach("EGD (ESOPHAGOGASTRODUODENOSCOPY)") == "Endoscopic/other"
+    assert classify_approach("ORIF, FRACTURE, RADIUS") == "Open"
+
+
+def test_mover_patient_construction_and_domain():
+    assert mover_demographics_in_domain(54.0, 75.0, 170.0)
+    assert not mover_demographics_in_domain(15.0, 75.0, 170.0)
+    assert not mover_demographics_in_domain(54.0, 220.0, 170.0)
+
+    p = patient_from_mover(
+        {
+            "age": 62.0,
+            "weight_kg": 92.0,
+            "height_cm": 175.0,
+            "sex": "male",
+            "dm": 1,
+            "preop_hb": 12.8,
+            "preop_cr": 1.1,
+            "preop_glucose": 165.0,
+        },
+        baseline_map=96.0,
+        baseline_hr=74.0,
+    )
+    assert p.age == 62.0
+    assert p.weight == 92.0
+    assert p.type2_diabetes is True
+    assert p.baseline_hb == pytest.approx(12.8)
+    assert p.baseline_glucose == pytest.approx(165.0)
+    assert p.creatinine_clearance_ml_min is not None and math.isfinite(p.creatinine_clearance_ml_min)
+
+
+def test_mover_causal_sevo_hold_and_vent_schedule():
+    # Causal SEV In hold stays 0 before the first sample and steps without pre-sample ramping.
+    grid = np.arange(0.0, 301.0, 1.0)
+    held_sevo = causal_hold(np.array([120.0, 180.0]), np.array([2.0, 4.0]), grid, default=0.0)
+    assert held_sevo[60] == 0.0
+    assert held_sevo[119] == 0.0
+    assert held_sevo[120] == pytest.approx(2.0)
+    assert held_sevo[179] == pytest.approx(2.0)
+    assert held_sevo[180] == pytest.approx(4.0)
+
+    # Post-intubation schedule must be strictly causal: future Set PEEP must not alter earlier PEEP.
+    vent_no_peep = {
+        "t_s": [180.0, 240.0, 300.0],
+        "exh_tv_l": [float("nan"), float("nan"), 0.52],
+        "set_tv_l": [float("nan"), float("nan"), 0.50],
+        "set_rr": [float("nan"), float("nan"), 12.0],
+        "mv_l_min": [float("nan"), float("nan"), 6.2],
+        "peep": [float("nan"), float("nan"), float("nan")],
+        "pip": [3.0, 4.0, 18.0],
+        "etco2": [float("nan"), float("nan"), 36.0],
+        "o2_fgf": [6.0, 6.0, 1.0],
+        "air_fgf": [0.0, 0.0, 1.0],
+    }
+    vent_future_peep = {**vent_no_peep, "peep": [float("nan"), float("nan"), 0.0]}
+    sched_no = build_induction_vent_schedule(vent_no_peep, grid, t_intub_s=180.0, default_vt_l=0.45)
+    sched_fut = build_induction_vent_schedule(vent_future_peep, grid, t_intub_s=180.0, default_vt_l=0.45)
+    assert sched_no["vent_peep"][210] == pytest.approx(5.0)
+    assert sched_fut["vent_peep"][210] == pytest.approx(sched_no["vent_peep"][210])
+    assert sched_fut["vent_vt"][210] == pytest.approx(0.45)
+    assert sched_fut["vent_peep"][300] == pytest.approx(0.0)
+    assert sched_fut["vent_vt"][300] == pytest.approx(0.52)
+    assert infer_telemetry_intubation_s(vent_future_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
+
+    # Idle pre-intubation Set PEEP=5 with low PIP=3 must not trigger mechanical ventilation onset.
+    vent_idle_peep = {**vent_no_peep, "peep": [5.0, 5.0, 5.0]}
+    assert infer_telemetry_intubation_s(vent_idle_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
+
+
+def test_mover_bag_mask_pause_opens_apl_valve(engine_factory):
+    """Stopping manual bag-mask ventilation before intubation opens the APL valve."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    eng.set_airway_mode("Mask")
+    eng.set_fgf(6.0, 0.0)
+    sched = {
+        "bag_active": np.array([True, False]),
+        "bag_vt": np.array([0.45, 0.45]),
+        "bag_rr": np.array([12.0, 12.0]),
+        "vent_vt": np.array([0.45, 0.45]),
+        "vent_rr": np.array([12.0, 12.0]),
+        "vent_peep": np.array([5.0, 5.0]),
+        "fgf_o2": np.array([1.0, 1.0]),
+        "fgf_air": np.array([1.0, 1.0]),
+    }
+    state = {"intubated": False, "bag_key": (False, 0.0, 0.0), "vent_key": None, "fgf_key": None}
+    apply_induction_vent_step(eng, sched, 0, 60.0, 180.0, state)
+    assert eng.bag_mask_active and eng.apl_cmh2o == pytest.approx(20.0)
+    apply_induction_vent_step(eng, sched, 1, 120.0, 180.0, state)
+    assert not eng.bag_mask_active
+    assert eng.apl_cmh2o == pytest.approx(0.0)
+
+
+# Cross-simulator comparison adapters ------------------------------------------
+
+
+@requires_external_simulators
+def test_sex_encoding_female_has_higher_eleveld_propofol_clearance_in_all_simulators():
+    """Verify sex encoding is consistent across AnaSim, PAS (1=M,0=F), and AReS (0=M,1=F).
+
+    In Eleveld 2018 propofol PK, CL_ref is 2.10 L/min for females vs 1.79 L/min for males,
+    so an identical infusion gives a higher BIS (lower concentration) in females than males.
+    """
+    male = PatientSpec(age=40.0, height_cm=170.0, weight_kg=70.0, sex="male")
+    female = PatientSpec(age=40.0, height_cm=170.0, weight_kg=70.0, sex="female")
+    u_prop = np.full(1800, 0.15)  # 9 mg/min -> 0.15 mg/s
+
+    bis_ana_m = replay_bis_anasim(male, 1.0, u_prop)[-1]
+    bis_ana_f = replay_bis_anasim(female, 1.0, u_prop)[-1]
+    assert bis_ana_f > bis_ana_m + 1.5
+
+    bis_pas_m = replay_bis_pas(male, 1.0, u_prop, model_bis="Eleveld")[-1]
+    bis_pas_f = replay_bis_pas(female, 1.0, u_prop, model_bis="Eleveld")[-1]
+    assert bis_pas_f > bis_pas_m + 1.5
+
+    bis_ares_m = replay_bis_ares(male, 1.0, u_prop, interaction_name="NO_INTERACTION", mode="exact_1s")[-1]
+    bis_ares_f = replay_bis_ares(female, 1.0, u_prop, interaction_name="NO_INTERACTION", mode="exact_1s")[-1]
+    assert bis_ares_f > bis_ares_m + 1.5
+
+    # All three Eleveld BIS predictions at steady state (30 min) should agree closely (< 4 BIS).
+    assert abs(bis_ana_m - bis_pas_m) < 2.0
+    assert abs(bis_ana_m - bis_ares_m) < 4.0
+    assert abs(bis_pas_m - bis_ares_m) < 4.0
+
+
+@requires_external_simulators
+def test_zero_drug_baseline_stability_and_ares_drift_check():
+    """AnaSim, AnaSim(Su), PAS(Su), PAS(VitalDB), and AReS(corrected) hold baseline MAP/HR flat."""
+    spec = PatientSpec(age=50.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=110.0, baseline_hr=80.0)
+    z = np.zeros(180, dtype=float)
+
+    ana_cal = replay_hemo_anasim(spec, z, z, vent_start_s=None, maintenance_fluid_ml_hr=0.0)
+    ana_su = replay_hemo_anasim(
+        spec, z, z, hemo_overrides=SU_2023_HEMO_OVERRIDES, vent_start_s=None, maintenance_fluid_ml_hr=0.0,
+    )
+    pas_su = replay_hemo_pas(spec, z, z, hemo_model="Su")
+    pas_vdb = replay_hemo_pas(spec, z, z, hemo_model="VitalDB")
+    ares_corr = replay_hemo_ares(spec, z, z, mode="corrected")
+
+    for name, res in (
+        ("AnaSim", ana_cal),
+        ("AnaSim-Su", ana_su),
+        ("PAS-Su", pas_su),
+        ("PAS-VitalDB", pas_vdb),
+        ("AReS-corrected", ares_corr),
+    ):
+        assert abs(res["map"][-1] - 110.0) < 1.5, f"{name} MAP drifted to {res['map'][-1]}"
+        assert abs(res["hr"][-1] - 80.0) < 1.5, f"{name} HR drifted to {res['hr'][-1]}"
+
+
+@requires_external_simulators
+def test_propofol_remifentanil_induction_direction_across_all_simulators():
+    """A ventilated TIVA induction lowers MAP while keeping HR plausible in all simulators."""
+    spec = PatientSpec(age=45.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
+    u_p = np.zeros(300)
+    u_p[:20] = 2.0 * 75.0 / 20.0
+    u_p[20:] = 6.0 * 75.0 / 3600.0
+    u_r = np.full(300, 0.15 * 75.0 / 60.0)
+
+    ana = replay_hemo_anasim(spec, u_p, u_r, vent_start_s=60.0)
+    ana_su = replay_hemo_anasim(spec, u_p, u_r, hemo_overrides=SU_2023_HEMO_OVERRIDES, vent_start_s=60.0)
+    pas_su = replay_hemo_pas(spec, u_p, u_r, hemo_model="Su")
+    pas_vdb = replay_hemo_pas(spec, u_p, u_r, hemo_model="VitalDB")
+    ares_ship = replay_hemo_ares(spec, u_p, u_r, mode="as_shipped")
+    ares_corr = replay_hemo_ares(spec, u_p, u_r, mode="corrected")
+
+    for name, res in (
+        ("AnaSim", ana),
+        ("AnaSim-Su", ana_su),
+        ("PAS-Su", pas_su),
+        ("PAS-VitalDB", pas_vdb),
+        ("AReS-shipped", ares_ship),
+        ("AReS-corrected", ares_corr),
+    ):
+        assert 45.0 < res["map"][-1] < 85.0, f"{name} unexpected MAP@300s={res['map'][-1]}"
+        assert 40.0 < res["hr"][-1] < 85.0, f"{name} unexpected HR@300s={res['hr'][-1]}"
+
+
+def test_varvel_metrics_known_values():
+    """Verify Varvel MDPE, MDAPE, Wobble, and Divergence against exact analytical values."""
+    t = np.array([0.0, 1800.0, 3600.0])  # 0, 0.5, 1.0 hr
+    pred = np.array([50.0, 50.0, 50.0])
+    # PE = 100*(meas - pred)/pred = [+10%, +20%, +30%] -> MDPE=20, MDAPE=20, Wobble=10, Div=+20%/h
+    meas = np.array([55.0, 60.0, 65.0])
+    m = varvel_case_metrics(t, pred, meas)
+    assert m["bias"] == pytest.approx(-10.0)
+    assert m["mae"] == pytest.approx(10.0)
+    assert m["mdpe"] == pytest.approx(20.0)
+    assert m["mdape"] == pytest.approx(20.0)
+    assert m["wobble"] == pytest.approx(10.0)
+    assert m["divergence"] == pytest.approx(20.0)
+
+
+@requires_external_simulators
+def test_ares_intubation_and_incision_stimuli_modes():
+    """Verify AReS intubation + incision disturbance scheduling raises MAP/HR above unstimulated baseline."""
+    spec = PatientSpec(age=50.0, height_cm=175.0, weight_kg=75.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
+    u_p = np.full(1200, 0.12)
+    u_r = np.full(1200, 0.10)
+    for mode in ("as_shipped", "corrected"):
+        base = replay_hemo_ares(spec, u_p, u_r, mode=mode, t_s=5)
+        res = replay_hemo_ares(spec, u_p, u_r, intub_s=240.0, surgery_start_s=600.0, mode=mode, t_s=5)
+        assert len(res["map"]) == 1200
+        assert np.all(np.isfinite(res["map"]))
+        assert np.all(np.isfinite(res["hr"]))
+        assert float(np.max(res["map"][240:360] - base["map"][240:360])) > 1.0
+        assert float(np.max(res["map"][600:720] - base["map"][600:720])) > 1.0
+        assert 40.0 < res["map"][-1] < 130.0

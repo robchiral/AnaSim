@@ -63,7 +63,7 @@ RESTING_SYMPATHETIC_TONE_OMEGA = 0.16**2
 PREOP_VOLUME_FRACTION_SD = 0.032
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KineticVariability:
     """Volumes, clearances, and the ke0 of the main effect site. In Eleveld's
     models, Q2 and Q3 also scale with V2 and V3."""
@@ -77,14 +77,14 @@ class KineticVariability:
     ke0: float = 1.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PropofolVariability(KineticVariability):
     """Eleveld 2018 PK and BIS random effects."""
 
     ce50: float = 1.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HemodynamicVariability:
     """Random effects on vascular resistance (Su 2023, sevoflurane C50),
     resting sympathetic tone (Keir 2020; Charkoudian 2005, 2006), and
@@ -99,7 +99,7 @@ class HemodynamicVariability:
     preop_volume_fraction: float = 1.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpioidRateVariability:
     """Morphine and hydromorphone respiratory-rate timing, sensitivity, and shape."""
 
@@ -108,7 +108,7 @@ class OpioidRateVariability:
     gamma: float = 1.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PatientVariability:
     propofol: PropofolVariability = PropofolVariability()
     hemodynamics: HemodynamicVariability = HemodynamicVariability()

@@ -390,13 +390,59 @@ class Loops {
       }
       if (run.breath !== this.current?.breath) {
         if (this.current?.paw.length > 1) this.previous = this.current;
-        this.current = { breath: run.breath, paw: [], flow: [], volume: [] };
+        this.current = {
+          breath: run.breath,
+          paw: [],
+          flow: [],
+          volume: [],
+          minVolume: 0,
+          maxVolume: 250,
+          minPressure: 0,
+          maxPressure: 2,
+          flowExtent: 10,
+        };
         this.newBreath = true;
       }
+      const cur = this.current;
+      let trimmed = false;
       for (const key of LOOP_KEYS) {
-        const values = this.current[key];
+        const values = cur[key];
         values.push(...run[key]);
-        if (values.length > LOOP_MAX_POINTS) values.splice(0, values.length - LOOP_MAX_POINTS);
+        if (values.length > LOOP_MAX_POINTS) {
+          values.splice(0, values.length - LOOP_MAX_POINTS);
+          trimmed = true;
+        }
+      }
+      if (trimmed) {
+        let minV = 0, maxV = 250, minP = 0, maxP = 2, maxF = 10;
+        const { volume, paw, flow } = cur;
+        for (let i = 0; i < volume.length; i++) {
+          const v = volume[i];
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+          const p = paw[i];
+          if (p < minP) minP = p;
+          if (p > maxP) maxP = p;
+          const absF = Math.abs(flow[i]);
+          if (absF > maxF) maxF = absF;
+        }
+        cur.minVolume = minV;
+        cur.maxVolume = maxV;
+        cur.minPressure = minP;
+        cur.maxPressure = maxP;
+        cur.flowExtent = maxF;
+      } else {
+        const { volume, paw, flow } = run;
+        for (let i = 0; i < volume.length; i++) {
+          const v = volume[i];
+          if (v < cur.minVolume) cur.minVolume = v;
+          if (v > cur.maxVolume) cur.maxVolume = v;
+          const p = paw[i];
+          if (p < cur.minPressure) cur.minPressure = p;
+          if (p > cur.maxPressure) cur.maxPressure = p;
+          const absF = Math.abs(flow[i]);
+          if (absF > cur.flowExtent) cur.flowExtent = absF;
+        }
       }
       this.dirty = true;
     }
@@ -415,17 +461,11 @@ class Loops {
     let minVolume = 0, maxVolume = 250, minPressure = 0, maxPressure = 2, flowExtent = 10;
     for (const loop of [this.previous, current]) {
       if (!loop) continue;
-      const { volume, paw, flow } = loop;
-      for (let i = 0; i < volume.length; i++) {
-        const v = volume[i];
-        if (v < minVolume) minVolume = v;
-        if (v > maxVolume) maxVolume = v;
-        const p = paw[i];
-        if (p < minPressure) minPressure = p;
-        if (p > maxPressure) maxPressure = p;
-        const absFlow = Math.abs(flow[i]);
-        if (absFlow > flowExtent) flowExtent = absFlow;
-      }
+      if (loop.minVolume < minVolume) minVolume = loop.minVolume;
+      if (loop.maxVolume > maxVolume) maxVolume = loop.maxVolume;
+      if (loop.minPressure < minPressure) minPressure = loop.minPressure;
+      if (loop.maxPressure > maxPressure) maxPressure = loop.maxPressure;
+      if (loop.flowExtent > flowExtent) flowExtent = loop.flowExtent;
     }
     maxVolume = niceCeil(maxVolume, 250);
     // Plot padding covers small excursions below the breath's starting volume.
@@ -605,6 +645,7 @@ export class Monitor {
       container.hidden = (name === "art" && !this.arterialLine) || (name === "cvp" && !this.centralLine);
       if (!container.hidden) this.sweeps[name] = new Sweep(container, CHANNELS[name], info.sample_interval);
     }
+    this.sweepNames = Object.keys(this.sweeps);
     document.querySelector("#n-nibp").dataset.alarm = this.arterialLine ? "" : "MAP";
     document.querySelector("#n-art").dataset.alarm = this.arterialLine ? "MAP" : "";
 
@@ -623,6 +664,9 @@ export class Monitor {
     // Fluid balance is shown in the Circulation tab, outside the monitor.
     for (const id of ["v-spo2-unit", "v-rr-title", "v-io", "v-net", "v-st-title"]) this.fields[id] = document.getElementById(id);
     this.bisBars = { sqi: document.getElementById("v-bis-sqi"), emg: document.getElementById("v-bis-emg") };
+    this._bisFill = { sqi: "", emg: "" };
+    this._lastNibpStatusKey = null;
+    this._lastNibpStatus = "";
     this.alarmBoxes = [...document.querySelectorAll(".monitor [data-alarm]")];
     this.alarmBanner = document.getElementById("alarm-banner");
     this.alarmBannerText = document.getElementById("alarm-banner-text");
@@ -680,7 +724,8 @@ export class Monitor {
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.frame = null;
     this.loops.destroy();
-    for (const sweep of Object.values(this.sweeps)) {
+    for (const name of this.sweepNames) {
+      const sweep = this.sweeps[name];
       sweep.observer.disconnect();
       sweep.ctx.clearRect(0, 0, sweep.width, sweep.height);
     }
@@ -691,7 +736,7 @@ export class Monitor {
     this.time = snap.time;
     if (this.sweeps.ecg) this.sweeps.ecg.pacerDetect = (snap.controls?.pacemaker?.mode ?? "off") !== "off";
     if (waves.ecg.length) {
-      for (const [name, sweep] of Object.entries(this.sweeps)) sweep.write(waves[name] ?? []);
+      for (const name of this.sweepNames) this.sweeps[name].write(waves[name] ?? []);
       this.dirty = true;
     }
     this.loops.update(snap.loop);
@@ -715,7 +760,7 @@ export class Monitor {
 
   render() {
     if (this.dirty) {
-      for (const sweep of Object.values(this.sweeps)) sweep.draw();
+      for (const name of this.sweepNames) this.sweeps[name].draw();
       this.dirty = false;
     }
     if (this.loops.dirty) {
@@ -765,7 +810,14 @@ export class Monitor {
     } else {
       this.set("v-nibp", `${whole(v.nibp[0])}/${whole(v.nibp[1])} (${whole(v.nibp[2])})`);
     }
-    this.set("v-nibp-status", this.nibpStatus(v));
+    const nibpKey = v.nibp_cuff !== null && v.nibp_cuff !== undefined
+      ? `c:${Math.round(v.nibp_cuff)}`
+      : `${v.nibp_age ?? ""}|${v.nibp_failed ? 1 : 0}|${v.nibp_next ?? ""}|${this.clockStart === null ? "" : Math.floor(this.time - (v.nibp_age ?? 0))}`;
+    if (nibpKey !== this._lastNibpStatusKey) {
+      this._lastNibpStatusKey = nibpKey;
+      this._lastNibpStatus = this.nibpStatus(v);
+    }
+    this.set("v-nibp-status", this._lastNibpStatus);
     this.set("v-etco2", whole(v.etco2));
     this.set("v-fico2", whole(v.fi_co2));
     this.set("v-rr", whole(v.rr));
@@ -773,11 +825,15 @@ export class Monitor {
     this.set("v-bis", whole(v.bis));
     this.set("v-bis-sr", v.bis === null ? "--" : whole(v.bis_sr));
     const bisValid = v.bis !== null && v.bis !== undefined;
-    for (const [name, value] of [["sqi", v.bis_sqi], ["emg", v.bis_emg]]) {
-      const bar = this.bisBars[name];
-      const fraction = !bisValid || value === null || value === undefined ? 0
-        : name === "sqi" ? value / 100 : (value - 30) / 25;
-      bar.style.setProperty("--fill", `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`);
+    const sqiFill = `${Math.round(Math.min(1, Math.max(0, !bisValid || v.bis_sqi === null || v.bis_sqi === undefined ? 0 : v.bis_sqi / 100)) * 100)}%`;
+    if (this._bisFill.sqi !== sqiFill) {
+      this._bisFill.sqi = sqiFill;
+      this.bisBars.sqi.style.setProperty("--fill", sqiFill);
+    }
+    const emgFill = `${Math.round(Math.min(1, Math.max(0, !bisValid || v.bis_emg === null || v.bis_emg === undefined ? 0 : (v.bis_emg - 30) / 25)) * 100)}%`;
+    if (this._bisFill.emg !== emgFill) {
+      this._bisFill.emg = emgFill;
+      this.bisBars.emg.style.setProperty("--fill", emgFill);
     }
     this.set("v-temp", fixed(v.temp, 1));
 
@@ -810,11 +866,16 @@ export class Monitor {
     for (const [name, tile] of tiles) alarmKey += `|${name}:${tile.side}:${tile.critical ? 1 : 0}:${tile.inop ? 1 : 0}`;
     if (alarmKey === this._lastAlarmKey) {
       // A ticking timer updates in place so the live region does not re-announce the alarm.
-      for (const message of messages) {
-        const timer = this._alarmTimers.get(message.key);
-        if (timer) setText(timer, ` ${message.timer}`);
+      if (this._alarmTimers.size > 0) {
+        for (const message of messages) {
+          const timer = this._alarmTimers.get(message.key);
+          if (timer) setText(timer, ` ${message.timer}`);
+        }
+        if (this.alarmBanner) {
+          const nextTitle = messages.map(messageLabel).join(" · ");
+          if (this.alarmBanner.title !== nextTitle) this.alarmBanner.title = nextTitle;
+        }
       }
-      if (this.alarmBanner) this.alarmBanner.title = messages.map(messageLabel).join(" · ");
       return;
     }
     this._lastAlarmKey = alarmKey;

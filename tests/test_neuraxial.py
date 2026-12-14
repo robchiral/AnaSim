@@ -327,43 +327,35 @@ def test_paused_stop_neuraxial_clears_hemodynamic_and_bis_state(engine_factory, 
     advance_time(hs, 2.0, dt=0.1, monitors=False)
     assert hs.state.bis >= bis_paused - 2.0
 
-    # _spinal_weight is continuous at _epidural_level -> 0+ even when 0 < _spinal_level < 0.5.
+    # Pointwise-envelope CSE stays continuous at _epidural_level -> 0+ even when 0 < _spinal_level < 0.5.
     hs.neuraxial._spinal_level = 0.25
     hs.neuraxial._epidural_level = 0.0
-    w0 = hs.neuraxial._spinal_weight
+    d0 = hs.neuraxial.density
     hs.neuraxial._epidural_level = 1e-6
-    assert abs(hs.neuraxial._spinal_weight - w0) < 1e-4
+    assert abs(hs.neuraxial.density - d0) < 1e-4
 
 
 @pytest.mark.clinical
-def test_spinal_baricity_covariates_schnider_1996_and_norris_1990(engine_factory, advance_time):
+def test_spinal_baricity_covariates_schnider_1996_and_norris_1990():
     """Hyperbaric spinal is height/weight-agnostic (Norris 1990), whereas isobaric/plain spinal
     spread falls with greater height and rises with greater weight (Schnider 1996)."""
-    short_heavy = engine_factory(
-        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
-        start=True, height=155.0, weight=95.0, sex="female",
-    )
-    tall_light = engine_factory(
-        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
-        start=True, height=195.0, weight=70.0, sex="male",
-    )
-    for e in (short_heavy, tall_light):
-        e.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="isobaric")
-        advance_time(e, 900.0, dt=2.0, monitors=False)
-    assert short_heavy.neuraxial.sensory_level > tall_light.neuraxial.sensory_level + 3.0
+    from anasim.physiology.neuraxial import NeuraxialModel
 
-    h_short = engine_factory(
-        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
-        start=True, height=155.0, weight=95.0, sex="female",
-    )
-    h_tall = engine_factory(
-        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=4),
-        start=True, height=195.0, weight=70.0, sex="male",
-    )
-    for e in (h_short, h_tall):
-        e.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="hyperbaric")
-        advance_time(e, 900.0, dt=2.0, monitors=False)
-    assert abs(h_short.neuraxial.sensory_level - h_tall.neuraxial.sensory_level) < 0.25
+    short_heavy = NeuraxialModel(age=40.0, height_cm=155.0, weight_kg=95.0)
+    tall_light = NeuraxialModel(age=40.0, height_cm=195.0, weight_kg=70.0)
+    for model in (short_heavy, tall_light):
+        model.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="isobaric")
+        for _ in range(180):
+            model.step(5.0)
+    assert short_heavy.sensory_level > tall_light.sensory_level + 3.0
+
+    h_short = NeuraxialModel(age=40.0, height_cm=155.0, weight_kg=95.0)
+    h_tall = NeuraxialModel(age=40.0, height_cm=195.0, weight_kg=70.0)
+    for model in (h_short, h_tall):
+        model.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="hyperbaric")
+        for _ in range(180):
+            model.step(5.0)
+    assert abs(h_short.sensory_level - h_tall.sensory_level) < 0.25
 
 
 @pytest.mark.clinical
@@ -398,35 +390,24 @@ def test_multi_drug_epidural_independent_pools_preserve_mixed_kinetics(engine_fa
 
 @pytest.mark.clinical
 @pytest.mark.invariant
-def test_spinal_split_dose_additivity_badheka_2017(engine_factory, advance_time):
+def test_spinal_split_dose_additivity_badheka_2017():
     """Equal-total split spinal boluses match single-bolus sensory spread across micro, routine, and high doses (Badheka 2017)."""
-    s_single = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=11), start=True)
-    s_split = copy.deepcopy(s_single)
-    s_single.give_spinal(drug="bupivacaine", dose_mg=10.0)
-    s_split.give_spinal(drug="bupivacaine", dose_mg=5.0)
-    s_split.give_spinal(drug="bupivacaine", dose_mg=5.0)
-    advance_time(s_single, 900.0, dt=2.0, monitors=False)
-    advance_time(s_split, 900.0, dt=2.0, monitors=False)
-    assert s_split.neuraxial.sensory_level == pytest.approx(s_single.neuraxial.sensory_level, abs=0.05)
+    from anasim.physiology.neuraxial import NeuraxialModel
 
-    # Low-dose split spinal (0.1 + 0.1 == 0.2 mg) and high-dose split (20 + 20 == 40 mg) stay continuous.
-    low_one = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=14), start=True)
-    low_two = copy.deepcopy(low_one)
-    low_one.neuraxial.give_spinal(drug="bupivacaine", dose_mg=0.2)
-    low_two.neuraxial.give_spinal(drug="bupivacaine", dose_mg=0.1)
-    low_two.neuraxial.give_spinal(drug="bupivacaine", dose_mg=0.1)
-    advance_time(low_one, 600.0, dt=2.0, monitors=False)
-    advance_time(low_two, 600.0, dt=2.0, monitors=False)
-    assert low_two.neuraxial.sensory_level == pytest.approx(low_one.neuraxial.sensory_level, abs=0.05)
-
-    hi_one = engine_factory(config=SimulationConfig(mode="awake", dt=2.0, rng_seed=15), start=True)
-    hi_two = copy.deepcopy(hi_one)
-    hi_one.give_spinal(drug="bupivacaine", dose_mg=40.0)
-    hi_two.give_spinal(drug="bupivacaine", dose_mg=20.0)
-    hi_two.give_spinal(drug="bupivacaine", dose_mg=20.0)
-    advance_time(hi_one, 300.0, dt=2.0, monitors=False)
-    advance_time(hi_two, 300.0, dt=2.0, monitors=False)
-    assert hi_two.neuraxial.sensory_level == pytest.approx(hi_one.neuraxial.sensory_level, abs=0.25)
+    for single_dose, half_dose, duration_s, tol in (
+        (10.0, 5.0, 900.0, 0.05),
+        (0.2, 0.1, 600.0, 0.05),
+        (40.0, 20.0, 300.0, 0.25),
+    ):
+        s_single = NeuraxialModel(age=40.0, height_cm=170.0, weight_kg=70.0)
+        s_split = NeuraxialModel(age=40.0, height_cm=170.0, weight_kg=70.0)
+        s_single.give_spinal(drug="bupivacaine", dose_mg=single_dose)
+        s_split.give_spinal(drug="bupivacaine", dose_mg=half_dose)
+        s_split.give_spinal(drug="bupivacaine", dose_mg=half_dose)
+        for _ in range(int(duration_s // 5.0)):
+            s_single.step(5.0)
+            s_split.step(5.0)
+        assert s_split.sensory_level == pytest.approx(s_single.sensory_level, abs=tol)
 
 
 @pytest.mark.clinical
@@ -528,15 +509,11 @@ def test_kurz_1993_vassilieff_1995_spinal_thermoregulation(engine_factory, advan
     assert sh_y - sh_e >= 0.55
 
 
-@pytest.mark.clinical
-def test_cross_drug_neuraxial_topup_monotonic_and_gestational_age_scaling(engine_factory, advance_time):
-    """Cross-drug spinal/epidural top-ups preserve block height monotonically without collapsing
-    established levels, and pregnancy neuraxial spread increases smoothly with gestational age
-    (Fagraeus 1983; Hirabayashi 1995; Lee 2009b) without requiring left-lateral tilt at 8 wk."""
+@pytest.mark.invariant
+def test_cross_drug_neuraxial_topup_stays_monotonic():
+    """Cross-drug spinal/epidural top-ups preserve established block height and high-spinal depth."""
     from anasim.physiology.neuraxial import NeuraxialModel
-    from anasim.scenarios.neuraxial import create_high_spinal
 
-    # 2.4: all cross-drug epidural & spinal top-ups remain non-decreasing at +0.1 s.
     for first_drug, second_drug in (
         ("bupivacaine", "lidocaine"),
         ("lidocaine", "bupivacaine"),
@@ -560,7 +537,6 @@ def test_cross_drug_neuraxial_topup_monotonic_and_gestational_age_scaling(engine
         nm_sp.step(0.1)
         assert nm_sp.sensory_level >= before_sp - 0.05
 
-    # High spinal unconsciousness stays intact after a cross-drug top-up.
     hs = NeuraxialModel(height_cm=170.0, age=40.0)
     hs.give_spinal("bupivacaine", 15.0, high_spinal=True)
     for _ in range(120):
@@ -571,7 +547,14 @@ def test_cross_drug_neuraxial_topup_monotonic_and_gestational_age_scaling(engine
     hs.step(0.1)
     assert hs.unconsciousness >= unc_before - 0.02
 
-    # 2.9: spinal and epidural spread scale smoothly across gestational age (no 12-wk cliff).
+
+@pytest.mark.clinical
+def test_gestational_age_scales_neuraxial_spread_and_aortocaval_guidance(engine_factory):
+    """Pregnancy neuraxial spread rises smoothly with gestational age (Fagraeus 1983;
+    Hirabayashi 1995; Lee 2009b) without requiring left-lateral tilt at 8 wk."""
+    from anasim.physiology.neuraxial import NeuraxialModel
+    from anasim.scenarios.neuraxial import create_high_spinal
+
     spinal_levels = []
     epi_levels = []
     for ga in (0.0, 4.0, 12.0, 16.0, 39.0):
@@ -590,7 +573,6 @@ def test_cross_drug_neuraxial_topup_monotonic_and_gestational_age_scaling(engine
     assert spinal_levels[1] < spinal_levels[2] < spinal_levels[3] < spinal_levels[4]
     assert epi_levels[0] < epi_levels[2] <= epi_levels[4]
 
-    # Early pregnancy (8 wk) has no aortocaval compression, so high_spinal does not require left tilt.
     early_preg = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=7),
         start=True, sex="female", gestational_age_weeks=8.0,

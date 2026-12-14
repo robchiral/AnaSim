@@ -102,16 +102,17 @@ def test_headless_zero_record_interval_records_every_step(tmp_path):
 
 
 @pytest.mark.invariant
-def test_headless_ignores_sub_min_dt_remainders(tmp_path):
+def test_headless_ignores_sub_min_dt_remainders(tmp_path, capsys):
     """Sub-MIN_DT_S remainders in CLI --duration do not raise ValueError."""
     cfg_path = tmp_path / "cfg_rem.json"
     cfg_path.write_text('{"dt": 0.5}')
-    for dur in (5e-7, 1.0000005):
+    for dur, expected in ((5e-7, "Final (0.00s)"), (1.0000005, "Final (1.00s)")):
         run_headless(
             SimpleNamespace(
                 config=str(cfg_path), duration=dur, record=False, record_dir="recordings", record_interval=1.0,
             )
         )
+        assert expected in capsys.readouterr().out
 
 
 class _FailingFile(io.StringIO):
@@ -214,10 +215,9 @@ def test_deepcopy_during_active_recording_and_json_alarm_serialization(awake_eng
     and CSV alarm dictionaries serialize as valid JSON.
     """
     engine = awake_engine
-    engine.give_drug_bolus("roc", 50.0)
-    for _ in range(30):
-        engine.step(2.0)
-    assert engine.state.alarms
+    engine.state.temp_c = 39.2
+    engine.step(0.5)
+    assert engine.state.alarms.get("Temp") == {"low": False, "high": True}
 
     engine.start_recording(str(tmp_path), sample_interval_sec=1.0)
     cloned = copy.deepcopy(engine)
@@ -232,7 +232,7 @@ def test_deepcopy_during_active_recording_and_json_alarm_serialization(awake_eng
         rows = list(csv.DictReader(file))
     assert rows
     parsed_alarms = json.loads(rows[-1]["alarms"])
-    assert isinstance(parsed_alarms, dict) and "BIS" in parsed_alarms
+    assert isinstance(parsed_alarms, dict) and parsed_alarms.get("Temp") == {"low": False, "high": True}
 
 
 @pytest.mark.parametrize("interval", [float("nan"), -1.0])

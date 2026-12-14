@@ -300,8 +300,9 @@ def test_van_den_berg_equipotent_propofol_remifentanil_pairs():
     """van den Berg 2021: after 11 min at propofol/remifentanil effect-site
     pairs of 8.6/1, 5.9/2, 3.6/4, and 2.0/8 (equal predicted tolerance of
     laryngoscopy), median SBP was 90-104 mmHg in every group and HR fell from 71
-    to 60 with more remifentanil. Ephedrine rescues before the measurement and
-    unreported awake values leave the absolute level unchecked.
+    to 60 with more remifentanil. Steady-state 20-min SBP is bounded within
+    5 mmHg of 90-104 mmHg, while ephedrine rescues and unreported awake
+    baselines leave exact HR levels unchecked (requiring a >=5 bpm drop).
     """
     readings = []
     for propofol, remifentanil in ((8.6, 1.0), (5.9, 2.0), (3.6, 4.0), (2.0, 8.0)):
@@ -322,10 +323,10 @@ def test_van_den_berg_equipotent_propofol_remifentanil_pairs():
 def test_poterman_high_dose_remifentanil_with_and_without_atropine():
     """Poterman 2017 Table 2: propofol Ce 2.5 mcg/mL and remifentanil Ce 8 ng/mL
     lowered MAP by a median 37 mmHg (IQR 31-41) and HR by 19 ± 11 bpm at 10 min.
-    Methylatropine at induction kept HR unchanged (0 ± 13 bpm) and limited the
-    MAP fall to 24 mmHg (IQR 21-40). The model's HR fall is about half the
-    observed mean. Like other research inductions, these bound the model within
-    2 SD, taking the SD as the IQR over 1.35.
+    Methylatropine at induction (replayed with atropine) kept HR unchanged
+    (0 ± 13 bpm) and limited the MAP fall to 24 mmHg (IQR 21-40). The model's
+    HR fall is about half the observed mean. MAP is bounded within 2 SD (taking
+    SD as IQR / 1.35) and HR within 1 SD.
     """
     results = {name: replay_poterman(arm) for name, arm in POTERMAN_ARMS.items()}
     for name, arm in POTERMAN_ARMS.items():
@@ -396,7 +397,7 @@ def test_pressors_raise_svr_without_beta_effects():
     base, vaso = _steady_exposure(ce_vaso=40.0)
     assert vaso.map > base.map + 5.0
     assert vaso.svr > base.svr * 1.1
-    assert vaso.hr <= base.hr + 5.0
+    assert vaso.hr <= base.hr + 0.5
 
 
 @pytest.mark.clinical
@@ -1870,11 +1871,9 @@ def test_drobin_1999_hemorrhage_suppresses_crystalloid_diuresis():
 
 
 @pytest.mark.invariant
-def test_stressed_volume_continuity_baroreflex_arrest_hold_and_steady_state_guards():
+def test_stressed_volume_continuity_and_dhca_baroreflex_hold():
     """Signed stressed volume stays continuous across vasopressor onset in hypovolemic vasoplegia,
-    baroreflex setpoint holds steady during DHCA, and initialize_steady_state applies acidosis
-    norepinephrine scaling while sanitizing non-finite inputs."""
-    # 2.1: hypovolemic vasoplegia + tiny phenylephrine step has no stressed-volume jump.
+    and DHCA holds the baroreflex setpoint constant."""
     m0 = _model()
     m0.sepsis_severity = 0.9
     m0.add_volume(-1500.0)
@@ -1889,7 +1888,6 @@ def test_stressed_volume_continuity_baroreflex_arrest_hold_and_steady_state_guar
     assert abs(st_eps.map - st0.map) < 0.05
     assert st_hi.map > st0.map + 3.0
 
-    # 2.5: DHCA (zero arterial pump flow under cross-clamp/cardioplegia) holds baroreflex setpoint.
     dhca = _model()
     dhca.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     sp0 = dhca._baro_setpoint
@@ -1901,7 +1899,10 @@ def test_stressed_volume_continuity_baroreflex_arrest_hold_and_steady_state_guar
         dhca.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, temp_c=18.0)
     assert dhca._baro_setpoint == pytest.approx(sp0, abs=1e-9)
 
-    # 2.10 & 8.1: initialize_steady_state scales norepinephrine by acidosis_factor and sanitizes non-finite inputs.
+
+@pytest.mark.invariant
+def test_initialize_steady_state_acidosis_scaling_and_nonfinite_guards():
+    """initialize_steady_state scales norepinephrine by acidosis_factor and sanitizes non-finite inputs."""
     m_acid = _model()
     m_acid.acidosis_factor = 0.5
     m_acid.initialize_steady_state(
@@ -1925,9 +1926,13 @@ def test_post_fluid_electrolyte_and_osmotic_changes_refresh_hemo_and_pacing_same
     """Calcium reversal of hyperkalemic pacing block and D50W osmotic shifts project fresh
     hemodynamics and pacemaker capture on the same step without a next-step jump."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=31), start=True)
-    eng.hemo.fluids.add_kcl(66.0)
+    eng.hemo.fluids.add_kcl(22.0)
     eng.step(1.0)
-    eng.set_pacing(mode="VVI", rate_bpm=80, output_ma=117.13, route="transcutaneous")
+    eng.set_pacing(mode="VVI", rate_bpm=80, output_ma=10.0, route="transcutaneous")
+    thresh = eng.pacemaker.capture_threshold_ma(
+        hyperkalemia_block=eng.hemo.hyperkalemia_block, temp_c=eng.state.temp_c,
+    )
+    eng.set_pacing(mode="VVI", rate_bpm=80, output_ma=round(thresh - 2.0, 2), route="transcutaneous")
     eng.step(1.0)
     assert eng.state.pacing_capture is False
     eng.give_calcium_chloride(1000.0)
@@ -1940,8 +1945,10 @@ def test_post_fluid_electrolyte_and_osmotic_changes_refresh_hemo_and_pacing_same
     assert abs(eng.state.map - map1) < 0.25
 
     d50 = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=32), start=True)
+    g0, bv0 = d50.state.glucose, d50.hemo.blood_volume
     d50.give_d50w(50.0)
     d50.step(2.0)
+    assert d50.state.glucose > g0 + 2.0 and d50.hemo.blood_volume > bv0 + 1.0
     m1 = d50.state.map
     d50.step(0.01)
     assert abs(d50.state.map - m1) < 0.15

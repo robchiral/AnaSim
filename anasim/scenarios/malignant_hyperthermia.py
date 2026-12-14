@@ -1,6 +1,7 @@
 """Malignant hyperthermia during sevoflurane anesthesia."""
 
 import math
+import weakref
 from dataclasses import replace
 
 from anasim.core.action_log import ACTION_DRUG_BOLUS, ACTION_EVENT_START
@@ -58,7 +59,8 @@ def _triggers_avoided(engine) -> bool:
 
 
 def _require_controlled(engine) -> tuple[bool, str]:
-    met = engine.malignant_hyperthermia.severity < 0.05
+    sev = engine.malignant_hyperthermia.severity
+    met = math.isfinite(sev) and sev < 0.05
     if met:
         return True, ""
     sux_cp = engine.pk["succinylcholine"].state.c1
@@ -78,7 +80,9 @@ def _require_controlled(engine) -> tuple[bool, str]:
 def _require_temperature_managed(engine) -> tuple[bool, str]:
     state = engine.state
     messages = []
-    if state.temp_c >= 38.0:
+    if not math.isfinite(state.temp_c):
+        messages.append("Temperature: --/<38.0 °C")
+    elif state.temp_c >= 38.0:
         messages.append(f"Temperature: {state.temp_c:.1f}/<38.0 °C")
     elif state.surface_cooling:
         messages.append("Stop surface cooling")
@@ -107,23 +111,23 @@ def _stabilize_instruction(engine) -> str:
 
 
 def create_malignant_hyperthermia() -> Scenario:
-    onset_vent: VentSettings | None = None
-    onset_mv = 0.0
+    onset_by_engine: weakref.WeakKeyDictionary[object, tuple[VentSettings, float]] = weakref.WeakKeyDictionary()
+    last_onset: tuple[VentSettings, float] | None = None
 
     def capture_baseline(engine) -> None:
-        nonlocal onset_vent, onset_mv
-        onset_vent = None
-        onset_mv = 0.0
+        nonlocal last_onset
         if engine.state.bair_hugger_target <= 0.0:
             engine.set_bair_hugger(38.0)
         # Routine low-flow air/oxygen maintenance so high-flow 100% O2 is required for washout.
         engine.set_fgf(1.0, 1.0, 0.0)
-        onset_vent, onset_mv = replace(engine.vent.settings), engine.state.mv
+        baseline = (replace(engine.vent.settings), float(engine.state.mv))
+        onset_by_engine[engine] = baseline
+        last_onset = baseline
         engine.start_malignant_hyperthermia()
         preroll_scenario(engine, _MH_PREROLL_S, dt=2.0, settle_s=15.0, sample_interval_s=5.0)
 
     def start(engine) -> None:
-        if onset_vent is None:
+        if engine not in onset_by_engine:
             capture_baseline(engine)
         if engine.malignant_hyperthermia.active:
             engine.actions.record(engine.state.time, ACTION_EVENT_START, label="malignant_hyperthermia")
@@ -131,7 +135,10 @@ def create_malignant_hyperthermia() -> Scenario:
             engine.start_malignant_hyperthermia()
 
     def ventilation(engine) -> tuple[bool, str]:
-        settings, before = engine.vent.settings, onset_vent
+        baseline = onset_by_engine.get(engine, last_onset)
+        before = baseline[0] if baseline is not None else None
+        onset_mv = baseline[1] if baseline is not None else 0.0
+        settings = engine.vent.settings
         mode = settings.mode
         increased = before is not None and (
             (mode != "CPAP" and settings.rr > before.rr)

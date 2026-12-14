@@ -1,4 +1,4 @@
-"""Unit and integration tests for bedside patient exam and scenario realism refinements."""
+"""Unit and integration tests for bedside patient exam."""
 
 import json
 
@@ -6,13 +6,7 @@ import pytest
 
 from anasim.core.action_log import ACTION_EXAM
 from anasim.core.state import SimulationConfig
-from anasim.scenarios import create_last_crisis
-from anasim.scenarios.extracorporeal import _require_lung_rest, _vv_lung_rest_max_vt_ml
 from anasim.web import WebSession
-
-
-def _step(scenario, step_id: str):
-    return next(step for step in scenario.steps if step.id == step_id)
 
 
 def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_factory):
@@ -245,107 +239,83 @@ def test_web_session_patient_exam_command_info_and_debrief_timeline():
     assert any(t.startswith("Neuraxial exam:") for t in texts)
 
 
-def test_tiva_emergence_readiness_does_not_require_bis_over_80_once_awake():
-    """Young TIVA emergence reaches extubation readiness at LOC < 0.20 even with BIS in the 70s."""
-    sess = WebSession({"scenario_id": "emergence_tiva", "age": 25, "weight": 60, "height": 165, "sex": "female"})
-    e = sess.engine
-    e.start()
-    e.give_drug_bolus("sugammadex", 2.0 * e.patient.weight)
-    for _ in range(60):
-        e.step(2.0)
-    sess.command("nmb_measure")
-    e.set_drug_rate("propofol", 0.0)
-    e.set_drug_rate("remi", 0.0)
-    e.set_fgf(8.0, 0.0, 0.0)
-    readiness = _step(sess.scenario, "EXTUBATION_READINESS")
-    ready_bis = None
-    for _ in range(450):
-        e.step(2.0)
-        if e.resp.state.rr > 6 and not e.resp.state.apnea and e.vent.is_on:
-            e.set_vent_power(False)
-        if readiness.check_requirements(e)[0]:
-            ready_bis = e.state.display_bis
-            break
-    assert ready_bis is not None
-    assert ready_bis < 80.0
-    assert e.state.loc < 0.20
+@pytest.mark.clinical
+def test_exam_distinguishes_tof_fade_hypermag_apnea_hypothermia_rigidity_and_paced_afib(
+    engine_factory, advance_time,
+):
+    """Bedside exam flags 84-89% TOF fade as residual NMB, labels hypermagnesemia distinctly,
+    gates wheeze/stridor on airflow, reflects hypothermia skin and neuro exam, separates MH vs opioid rigidity,
+    indexes CO/SVR/BV to patient size, and reports paced AFib as regular."""
+    # TOF fade 84-89% is reported as residual NMB; hypermagnesemia is never mislabeled as residual NMB.
+    roc = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=11), start=True)
+    roc.tof_pd._ce = roc.tof_pd._ec50(0.0, 0.0) * 0.76  # ~86% TOF ratio with near-full T1
+    assert 80.0 < roc.tof_pd.compute_tof_from_ce(roc.tof_pd.ce) < 90.0
+    assert "residual nmb" in roc.perform_exam("neuro").summary.lower()
 
+    mg = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=12), start=True)
+    mg.give_magnesium_sulfate(16.0)
+    advance_time(mg, 120.0, dt=2.0, monitors=False)
+    mg_neuro = mg.perform_exam("neuro")
+    assert "hypermagnesemia" in mg_neuro.summary.lower()
+    assert "residual nmb" not in mg_neuro.summary.lower()
 
-def test_elderly_gentle_induction_does_not_stall_on_lagged_bis():
-    """80y F gentle balanced induction passes CONFIRM_LOC and WAIT_PARALYSIS on LOC + TOF despite lagged BIS."""
-    sess = WebSession({"scenario_id": "induction_balanced", "age": 80, "weight": 60, "height": 160, "sex": "female"})
-    e = sess.engine
-    e.start()
-    e.set_airway_mode("Mask")
-    e.set_fgf(10.0, 0.0, 0.0)
-    e.give_drug_bolus("fentanyl", 90.0)
-    for _ in range(60):
-        e.step(2.0)
-        if e.state.et_o2 >= 85.0:
-            break
-    e.give_drug_bolus("propofol", 60.0)  # Gentle 1.0 mg/kg
-    confirm_loc = _step(sess.scenario, "CONFIRM_LOC")
-    wait_par = _step(sess.scenario, "WAIT_PARALYSIS")
+    # Apneic bronchospasm and laryngospasm do not fabricate audible wheezing or stridor,
+    # and apneic PPV laryngospasm does not claim spontaneous retractions/paradoxical effort.
+    apnea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=13), start=True)
+    apnea.set_vent_power(False)
+    apnea.state.bronchospasm = 0.75
+    assert "wheezing" not in apnea.perform_exam("chest").summary.lower()
+    apnea.state.bronchospasm = 0.0
+    apnea.set_airway_mode("Mask")
+    apnea.state.laryngospasm = 0.40
+    assert "stridor" not in apnea.perform_exam("chest").summary.lower()
+    apnea.set_vent_power(True)
+    apnea.state.laryngospasm = 0.40
+    ppv_partial = apnea.perform_exam("chest").summary.lower()
+    assert "high resistance" in ppv_partial and "paradoxical effort" not in ppv_partial
+    apnea.state.laryngospasm = 0.80
+    ppv_complete = apnea.perform_exam("chest").summary.lower()
+    assert "high resistance" in ppv_complete and "retraction" not in ppv_complete
 
-    loc_sec = None
-    for sec in range(2, 62, 2):
-        e.step(2.0)
-        if confirm_loc.check_requirements(e)[0]:
-            loc_sec = sec
-            break
-    assert loc_sec is not None and loc_sec <= 30
+    # Awake hypothermia reports cold/cool skin (not warm) and avoids Stage II excitement.
+    cold = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=14), start=True, baseline_temp=33.0)
+    cold_circ = cold.perform_exam("circulation").summary.lower()
+    assert "warm" not in cold_circ and ("cold" in cold_circ or "cool" in cold_circ)
+    cold.state.temp_c = 29.0
+    assert "stage ii" not in cold.perform_exam("neuro").summary.lower()
 
-    e.give_drug_bolus("roc", 36.0)
-    e.set_apl_valve(20.0)
-    e.set_bag_mask_ventilation(True)
-    e.set_vaporizer(2.5)
-    par_sec = None
-    last_nmb = -999.0
-    for sec in range(2, 122, 2):
-        e.step(2.0)
-        if e.state.time - last_nmb >= 15.0:
-            sess.command("nmb_measure")
-            last_nmb = e.state.time
-        if wait_par.check_requirements(e)[0]:
-            par_sec = sec
-            break
-    assert par_sec is not None and par_sec <= 100
-    assert e.state.display_bis > 60.0  # Passed without waiting for Eleveld's 78s elderly BIS lag.
+    # Pure opioid rigidity is not mislabeled as MH masseter rigidity; VVI-paced AFib is regular.
+    op = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=15), start=True)
+    op.give_drug_bolus("fentanyl", 1000.0)
+    advance_time(op, 60.0, dt=1.0, monitors=False)
+    assert "masseter" not in op.perform_exam("circulation").summary.lower()
 
+    af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=16), start=True)
+    af.set_rhythm("AFIB")
+    af.set_pacing(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
+    af.step(0.5)
+    assert af.hemo.state.paced_capture
+    assert "irregularly irregular" not in af.perform_exam("circulation").summary.lower()
+    assert "irregularly irregular" not in af.perform_exam("cardiac").summary.lower()
 
-def test_vv_ecmo_lung_rest_vt_scales_with_predicted_body_weight():
-    small = WebSession({"scenario_id": "vv_ecmo_ards", "sex": "female", "height": 155, "weight": 55}).engine
-    tall = WebSession({"scenario_id": "vv_ecmo_ards", "sex": "male", "height": 190, "weight": 90}).engine
-    assert _vv_lung_rest_max_vt_ml(small) == 220.0
-    assert _vv_lung_rest_max_vt_ml(tall) == 380.0
+    # Small elderly patient on routine TIVA is not falsely flagged hypoperfused; VV-ECMO hemorrhage is detected.
+    small = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=17),
+        start=True, age=85, weight=50.0, height=155.0, sex="female",
+    )
+    small.state.map = 68.0
+    assert "cap refill >3 s" not in small.perform_exam("circulation").summary.lower()
 
-    small.set_vent_settings(rr=10.0, vt=0.30, peep=10.0, ie="1:2", mode="VCV")
-    assert not _require_lung_rest(small)[0]
-    small.set_vent_settings(rr=10.0, vt=0.22, peep=10.0, ie="1:2", mode="VCV")
-    assert _require_lung_rest(small)[0]
+    vv = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=18), start=True)
+    vv.start_vv_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=1200.0)
+    vv.hemo.add_volume(-1100.0)
+    advance_time(vv, 10.0, dt=1.0, monitors=False)
+    assert "underfilled" in vv.perform_exam("cardiac").summary.lower()
 
-    tall.set_vent_settings(rr=10.0, vt=0.36, peep=10.0, ie="1:2", mode="VCV")
-    assert _require_lung_rest(tall)[0]
-    tall.set_vent_settings(rr=10.0, vt=0.40, peep=10.0, ie="1:2", mode="VCV")
-    assert not _require_lung_rest(tall)[0]
-
-
-def test_mh_dantrolene_not_gated_behind_tiva_and_last_prioritizes_ventilation():
-    mh = WebSession({"scenario_id": "malignant_hyperthermia"})
-    assert mh.case_run is not None
-    e = mh.engine
-    e.start()
-    mh.case_run.before_step()
-    e.step(2.0)
-    e.set_vaporizer(0.0)
-    e.set_fgf(10.0, 0.0, 0.0)
-    e.vent.update_settings(rr=28.0)
-    for _ in range(10):
-        e.step(2.0)
-    # STOP_TRIGGERS passes without starting propofol first so dantrolene is not delayed.
-    assert _step(mh.scenario, "STOP_TRIGGERS").check_requirements(e)[0]
-    assert not _step(mh.scenario, "STABILIZE").check_requirements(e)[0]
-
-    last = create_last_crisis()
-    ids = [step.id for step in last.steps]
-    assert ids.index("AIRWAY_VENT") < ids.index("LIPID_RESCUE")
+    # Warm full-flow CPB with blood drained to venous reservoir does not falsely flag hypoperfusion.
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19), start=True)
+    cpb.give_drug_bolus("heparin", 300.0 * cpb.patient.weight)
+    cpb.start_cpb(blood_flow_l_min=4.8, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    advance_time(cpb, 15.0, dt=1.0, monitors=False)
+    assert cpb.state.temp_c >= 35.5 and cpb.state.map >= 55.0
+    assert "cap refill >3 s" not in cpb.perform_exam("circulation").summary.lower()

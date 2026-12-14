@@ -20,6 +20,7 @@ from anasim.core.projection import (
     sync_pk_state,
 )
 from anasim.core.state import AirwayType
+from anasim.patient.pk_models import rocuronium_adjusted_weight
 
 from .base import (
     CaseOutcome,
@@ -72,7 +73,7 @@ def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
 
         roc, tof = engine.pk["roc"], engine.tof_pd
         mac_sevo, mac_n2o = engine.pk_sevo.state.mac, engine.pk_n2o.state.mac
-        roc.state.c1 += ROCURONIUM_DOSE_MG_KG * engine.patient.weight / roc.v1
+        roc.state.c1 += ROCURONIUM_DOSE_MG_KG * rocuronium_adjusted_weight(engine.patient) / roc.v1
         for _ in range(minutes * 60):
             roc.step(1.0, 0.0)
             tof.step_volatile_equilibration(1.0, mac_sevo, mac_n2o)
@@ -176,6 +177,8 @@ def _check_block_recovery(engine, *, require_recent: bool) -> tuple[bool, str]:
     if (
         reading is None
         or reading.mode != "tof"
+        or not math.isfinite(reading.time)
+        or not math.isfinite(engine.state.time)
         or reading.time < _nmb_valid_since(engine)
         or (require_recent and engine.state.time - reading.time > 60.0)
     ):
@@ -184,10 +187,10 @@ def _check_block_recovery(engine, *, require_recent: bool) -> tuple[bool, str]:
         return False, "Confirm a reliable measured TOF ratio of at least 90%"
     if reading.ratio is None:
         return False, f"Measured TOF count: {reading.count}/4; assess reversal"
-    if reading.ratio < 90.0:
+    if not math.isfinite(reading.ratio) or reading.ratio < 90.0:
         return False, f"Measured TOF ratio: {format_unmet_int(reading.ratio, low=90.0)}%/90%+; assess reversal"
     label, response = neuromuscular_response(engine)
-    if response < 90.0:
+    if not math.isfinite(response) or response < 90.0:
         return False, f"{label}: {format_unmet_int(response, low=90.0)}%/90%+; assess reversal"
     return True, ""
 

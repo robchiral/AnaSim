@@ -1,8 +1,8 @@
 """Shared blood-gas oxygen dissociation and temperature-scaling math.
 
 Used by both the native lung (`RespiratoryModel`) and extracorporeal membrane
-oxygenators so O2/CO2 equilibrium and conservation laws remain identical across
-both exchange sites.
+oxygenators for shared P50/temperature scaling, O2/CO2 content conversions, and
+mass-conservation accounting across both exchange sites.
 """
 
 from __future__ import annotations
@@ -109,7 +109,7 @@ def saturation_at_p50(pao2: float, p50: float) -> float:
     if not (0.0 < pao2 < _INF):
         return 0.0
     exponent = 2.82 - 1.20 * _EXP(-pao2 * O2_EXP_DECAY)
-    log_ratio = exponent * (_LOG(p50) - _LOG(pao2))
+    log_ratio = -exponent * _LOG(pao2 / p50)
     if log_ratio >= 700.0:
         return 0.0
     if log_ratio <= -700.0:
@@ -126,7 +126,7 @@ def saturation_gradient(pao2: float, p50: float) -> tuple[float, float]:
     correction = 1.20 * _EXP(-pao2 * O2_EXP_DECAY)
     exponent = 2.82 - correction
     exponent_derivative = O2_EXP_DECAY * correction
-    log_p_over_p50 = _LOG(pao2) - _LOG(p50)
+    log_p_over_p50 = _LOG(pao2 / p50)
     log_ratio = -exponent * log_p_over_p50
     if log_ratio >= 700.0:
         return 0.0, 0.0
@@ -239,8 +239,9 @@ def _bohr_shift_update(
     new_p50: float,
     hb_g_dl: float,
     sol: float,
+    dsol: float = 0.0,
 ) -> tuple[float, float] | None:
-    """First-order implicit Bohr update at fixed O2 content for small P50 shifts."""
+    """First-order implicit Bohr/solubility update at fixed O2 content for small shifts."""
     if not (hb_g_dl > 0.0 and 0.0 < po2 < _INF and 0.0 < sat < 1.0):
         return None
     bound = O2_PER_HB * hb_g_dl
@@ -253,7 +254,7 @@ def _bohr_shift_update(
         return None
     ds_dp = s_1ms * raw_slope
     dp50 = new_p50 - p50
-    dp = -(bound * ds_dp50 * dp50) / (bound * ds_dp + sol)
+    dp = -(bound * ds_dp50 * dp50 + po2 * dsol) / (bound * ds_dp + sol)
     p_cand = po2 + dp
     if not (p_cand > 0.0 and abs(dp) <= 1e-4 * (po2 if po2 > 1e-3 else 1e-3)):
         return None
@@ -297,13 +298,13 @@ def resolve_blood_contents(
         )
     po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2_guess, solubility=sol)
     hco3 = 24.5
+    iterate_fast = chemistry.iterate_contents_fast
     for _ in range(24):
-        iterate = chemistry.iterate_contents(co2_mmol_l, base_meq_l, sat, pco2, ph)
-        d_ph = abs(iterate.ph - ph)
-        d_pco2 = abs(iterate.pco2 - pco2)
-        ph, pco2 = iterate.ph, iterate.pco2
-        hco3 = iterate.blood.plasma_bicarbonate
-        if iterate.converged:
+        converged, next_ph, next_pco2, hco3 = iterate_fast(co2_mmol_l, base_meq_l, sat, pco2, ph)
+        d_ph = abs(next_ph - ph)
+        d_pco2 = abs(next_pco2 - pco2)
+        ph, pco2 = next_ph, next_pco2
+        if converged:
             if d_ph > 1e-12 or d_pco2 > 1e-10:
                 new_p50 = acid_base_p50(
                     ph, pco2, temp_c,

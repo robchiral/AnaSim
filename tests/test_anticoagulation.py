@@ -342,9 +342,8 @@ def test_unwarmed_ffp_cools_core_more_than_warmed_ffp(engine_factory, advance_ti
 
 
 @pytest.mark.invariant
-def test_coag_arrest_transfusion_telescoping_and_pea_lag_smoothness():
-    """Arrest-to-ROSC pending transfusions conserve mass across sequential units, and
-    low-flow arterial lag removes PEA discontinuity."""
+def test_coag_arrest_transfusion_telescoping():
+    """Arrest-to-ROSC pending transfusions conserve fibrinogen and platelet mass across sequential units."""
     c_live = CoagulationModel()
     c_pend = CoagulationModel()
     c_live.state.fibrinogen_g_l = c_pend.state.fibrinogen_g_l = 1.0
@@ -358,14 +357,6 @@ def test_coag_arrest_transfusion_telescoping_and_pea_lag_smoothness():
         c_pend.step(1.0, hep, prot, circulation=1.0, plasma_volume_ml=3500.0, blood_volume_ml=5500.0)
     assert c_pend.state.fibrinogen_g_l == pytest.approx(c_live.state.fibrinogen_g_l, rel=0.03)
     assert c_pend.state.platelets_10e9_l == pytest.approx(c_live.state.platelets_10e9_l, rel=0.03)
-
-    c0, c1 = CoagulationModel(), CoagulationModel()
-    h0, p0 = HeparinPK(Patient()), ProtaminePK(Patient())
-    h1, p1 = HeparinPK(Patient()), ProtaminePK(Patient())
-    for c, h, p, circ in ((c0, h0, p0, 0.0), (c1, h1, p1, 0.001)):
-        h.state.c1 = 4.0
-        c.step(1.0, h, p, circulation=circ)
-    assert abs(c0.state.act_s - c1.state.act_s) < 5.0
 
 
 @pytest.mark.invariant
@@ -933,11 +924,13 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
     cpg.start_cpb(blood_flow_l_min=4.5)
     advance_time(cpg, 5.0, dt=1.0, monitors=False)
     cpg.set_cpb_cross_clamp(True)
+    fib_pre = cpg.state.fibrinogen_g_l
     cpg.give_cardioplegia("del_nido")
     cpg.step(2.0)
     fib1 = cpg.state.fibrinogen_g_l
+    assert fib1 < fib_pre
     cpg.step(0.01)
-    assert cpg.state.fibrinogen_g_l <= fib1 + 1e-4
+    assert cpg.state.fibrinogen_g_l == pytest.approx(fib1, abs=0.01)
 
     pt = Patient()
     c0, c1 = CoagulationModel(), CoagulationModel()

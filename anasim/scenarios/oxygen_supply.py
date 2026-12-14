@@ -1,5 +1,7 @@
 """Oxygen supply failure recognition and response scenario."""
 
+import math
+
 from anasim.core.action_log import ACTION_FGF, ACTION_OXYGEN_SUPPLY
 
 from .base import (
@@ -53,18 +55,23 @@ def _backup_oxygen_reconnected(engine) -> bool:
 
 def _oxygen_outcome_recovered(engine) -> bool:
     """Accept either high-flow washout or safe cylinder-conserving O2 recovery once backup is connected."""
+    fio2 = engine.circuit.composition.fio2
+    sao2 = engine.state.sao2
     return (
         _backup_oxygen_reconnected(engine)
-        and engine.circuit.composition.fio2 >= 0.40
-        and engine.state.sao2 >= 94.0
+        and math.isfinite(fio2)
+        and fio2 >= 0.40
+        and math.isfinite(sao2)
+        and sao2 >= 94.0
     )
 
 
 def _require_oxygen_recovery(engine) -> tuple[bool, str]:
     fio2 = engine.circuit.composition.fio2
+    fio2_ok = math.isfinite(fio2) and fio2 >= 0.50
     recovered = (
         engine.circuit.oxygen_supply_connected
-        and fio2 >= 0.50
+        and fio2_ok
     )
     if recovered:
         return True, ""
@@ -72,7 +79,7 @@ def _require_oxygen_recovery(engine) -> tuple[bool, str]:
     messages = []
     if not engine.circuit.oxygen_supply_connected:
         messages.append("Connect backup oxygen")
-    if fio2 < 0.50:
+    if not fio2_ok:
         messages.append(f"Circuit FiO₂: {format_unmet_int(fio2 * 100, low=50)}%/50%+")
     return False, join_messages(messages)
 

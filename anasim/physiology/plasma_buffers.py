@@ -152,6 +152,15 @@ class PlasmaBuffers:
     phosphate_mmol_l: float
     cellular_mmol_l: float = 0.0  # Weak acid at pK 6.96 (Rees 2010), for extracellular buffering (Wooten 2010).
 
+    def __post_init__(self) -> None:
+        for name, val in (
+            ("albumin_g_l", self.albumin_g_l),
+            ("phosphate_mmol_l", self.phosphate_mmol_l),
+            ("cellular_mmol_l", self.cellular_mmol_l),
+        ):
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative, got {val!r}")
+
     def contents(self, ph: float) -> tuple[float, float]:
         albumin, albumin_ph, phosphate, phosphate_ph = buffer_coefficients(ph)
         if self.cellular_mmol_l == 0.0:

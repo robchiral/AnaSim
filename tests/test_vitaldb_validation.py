@@ -546,9 +546,10 @@ def test_induction_ventilation_profile_and_two_stage_replay():
     assert prof_pause["bag_active"][110] and prof_pause["bag_rr_grid"][110] == pytest.approx(10.0)
     assert prof_pause["bag_active"][150] and prof_pause["bag_rr_grid"][150] == pytest.approx(18.0)
     assert not prof_pause["bag_active"][185]
-    # During an open-APL laryngoscopy pause (170-210 s), MAP must not suffer an inadvertent 20 cmH2O Valsalva drop.
+    # During an open-APL laryngoscopy pause (170-210 s), MAP stays close to the ZEEP trajectory
+    # without suffering an inadvertent closed-APL Valsalva drop.
     out_pause = run_hemodynamic_replay(
         case, patient, grid, onset=0.0, events=[],
         propofol_mg_s=prop, remi_ug_s=remi, inspired_sevo=inspired, vent_schedule=prof_pause,
     )
-    assert out_pause[200, 0] > out_zeep[200, 0] - 5.0
+    assert abs(out_pause[200, 0] - out_zeep[200, 0]) < 1.5

@@ -67,7 +67,8 @@ def add_volume(
             raise ValueError("Blood administration requires hematocrit > 0")
         if hematocrit > 0:
             model.total_blood_in_ml += amount_ml
-            retained_ml = amount_ml * cfg.blood_retention_fraction
+            blood_ret = cfg.blood_retention_fraction if retention_fraction is None else clamp01(retention_fraction)
+            retained_ml = amount_ml * blood_ret
             model.total_third_space_ml += max(0.0, amount_ml - retained_ml)
             donor_red_cells_ml = hematocrit * retained_ml
             model.red_cell_volume_ml += donor_red_cells_ml
@@ -157,21 +158,24 @@ def step_intravascular_volume(
     iso_rbc = model._isolated_cpb_rbc_ml
     active_rbc = max(0.0, model.red_cell_volume_ml - iso_rbc)
     minimum_blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, iso_vol + active_rbc / MAX_HEMATOCRIT)
-    cryst_elim_scale = (
-        model.patient.renal_clearance_factor
-        * cfg.crystalloid_renal_scale
-        * model._crystalloid_elimination_factor(co_prev, sepsis_sev)
-    )
-    fluid_change, fluid_urine, fluid_sequestration = model.crystalloid.step(
-        sub_dt,
-        map_prev,
-        model.patient.age,
-        cryst_elim_scale,
-        max(0.0, model.blood_volume - minimum_blood_volume),
-        urinary_elimination=cfg.vol_clearance is None,
-        circulation=circulation,
-        mcfp_mmHg=model._last_mcfp,
-    )
+    if model.crystalloid.central_ml > 0.0 or model.crystalloid.interstitial_ml > 0.0:
+        cryst_elim_scale = (
+            model.patient.renal_clearance_factor
+            * cfg.crystalloid_renal_scale
+            * model._crystalloid_elimination_factor(co_prev, sepsis_sev)
+        )
+        fluid_change, fluid_urine, fluid_sequestration = model.crystalloid.step(
+            sub_dt,
+            map_prev,
+            model.patient.age,
+            cryst_elim_scale,
+            max(0.0, model.blood_volume - minimum_blood_volume),
+            urinary_elimination=cfg.vol_clearance is None,
+            circulation=circulation,
+            mcfp_mmHg=model._last_mcfp,
+        )
+    else:
+        fluid_change = fluid_urine = fluid_sequestration = 0.0
     model.blood_volume += fluid_change
     fluid_shift = fluid_change + fluid_urine
     if fluid_shift != 0.0:
@@ -229,8 +233,14 @@ def step_intravascular_volume(
         refill_ml = min(model.total_third_space_ml, shortfall * frac)
         if refill_ml > 0:
             prot_frac = clamp01(model._protein_third_space_ml / model.total_third_space_ml)
+            prot_refill = refill_ml * prot_frac
+            if model.capillary_protein_leak_ml > 0.0 and model._protein_third_space_ml > 1e-6:
+                leak_refill = prot_refill * clamp01(
+                    model.capillary_protein_leak_ml / model._protein_third_space_ml
+                )
+                model.capillary_protein_leak_ml = max(0.0, model.capillary_protein_leak_ml - leak_refill)
             model.fluids.shift_water(refill_ml, protein_fraction=prot_frac)
-            model._protein_third_space_ml = max(0.0, model._protein_third_space_ml - refill_ml * prot_frac)
+            model._protein_third_space_ml = max(0.0, model._protein_third_space_ml - prot_refill)
             model.total_third_space_ml -= refill_ml
             blood_volume += refill_ml
 

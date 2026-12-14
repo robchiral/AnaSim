@@ -18,18 +18,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from anasim.core import runtime as runtime_core  # noqa: E402
 from anasim.core.engine import SimulationEngine  # noqa: E402
 from anasim.core.state import SimulationConfig  # noqa: E402
 from anasim.patient.patient import Patient  # noqa: E402
 from anasim.patient.pk_models import PropofolPKEleveld, RocuroniumPK  # noqa: E402
 from tests.test_invariants import CORE_FINITE_FIELDS, DOMAIN_CORNERS  # noqa: E402
 from validation.vitaldb.vitaldb_replay import apply_hemo_override  # noqa: E402
-
-
-def _step_headless(eng: SimulationEngine, dt: float) -> None:
-    runtime_core.step_simulation(eng, dt, update_monitors=False)
-    eng.state.time = round(eng.state.time + dt, 9)
+from validation.vitaldb.vitaldb_replay import step_headless as _step_headless  # noqa: E402
 
 
 def _run_tiva_induction_trace(
@@ -139,7 +134,7 @@ def verify_step_size_convergence() -> dict[str, Any]:
 
 def verify_conservation() -> dict[str, Any]:
     p = Patient(age=45.0, weight=75.0, height=175.0, sex="male", baseline_map=90.0, baseline_hr=70.0)
-    # 1. PK mass balance over 60 min: administered = in compartments + eliminated (exact trapezoidal CL1*c1)
+    # 1. PK mass balance over 60 min: administered = in compartments + eliminated (trapezoidal CL1*c1)
     pk_results: dict[str, Any] = {}
     for name, model, bolus_amt, rate_s in (
         ("propofol_mg", PropofolPKEleveld(p, concomitant_opioids=True), 150.0, 0.125),

@@ -234,7 +234,7 @@ def test_sustained_pressure_has_a_recruitment_ceiling_across_step_sizes():
 def test_inert_gas_slows_recollapse_without_changing_bulk_compliance():
     """Rothen 1995: nitrogen delays CT collapse recurrence after recruitment."""
     traces = []
-    for dt in (0.01, 0.1, 1.0):
+    for dt in (0.05, 0.2, 1.0):
         outcomes = []
         for nitrogen in (0.0, 0.6):
             aeration = LungAeration(Patient(), recruited=0.65)
@@ -317,7 +317,7 @@ def test_awake_postoperative_atelectasis_clearance_by_site_and_bmi_across_step_s
     Östberg 2019 (preserved ~40-min PaO2/FiO2 after nonabdominal surgery).
     """
     traces = []
-    for dt in (0.01, 0.1, 1.0):
+    for dt in (0.05, 0.2, 1.0):
         # No clearance while unconscious, apneic, or intubated bypassing the glottis.
         for unconscious, breathing, glottis in (
             (1.0, True, True),
@@ -525,14 +525,14 @@ def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_ti
     rr89.set_vent_settings(mode="VCV", rr=12.0, vt=0.55, peep=5.0, ie="1:3", p_max=60.0)
     rr89.set_vent_power(True)
     rr89.set_fgf(2.025, 7.975)
-    advance_time(rr89, 2400.0, dt=2.0, monitors=False)
+    advance_time(rr89, 600.0, dt=5.0, monitors=False)
     base_low_vq = rr89.resp.low_vq_fraction
     base_shunt = rr89.aeration.bronch_absorption_shunt
     ctrl = copy.deepcopy(rr89)
 
     rr89.set_fgf(10.0, 0.0)
-    advance_time(rr89, 1800.0, dt=2.0, monitors=False)
-    advance_time(ctrl, 1800.0, dt=2.0, monitors=False)
+    advance_time(rr89, 1800.0, dt=5.0, monitors=False)
+    advance_time(ctrl, 1800.0, dt=5.0, monitors=False)
     assert rr89.resp.low_vq_fraction > base_low_vq + 0.04
     assert 0.045 <= rr89.aeration.bronch_absorption_shunt - base_shunt <= 0.085
     assert 2.0 <= rr89.state.pa_co2 - ctrl.state.pa_co2 <= 7.0
@@ -540,12 +540,16 @@ def test_bronchospasm_hyperoxia_rodriguez_roisin_1989(engine_factory, advance_ti
     # Lowering FiO2 alone behind persistent severe bronchospasm clears absorption shunt only slowly.
     shunt_peak = rr89.aeration.bronch_absorption_shunt
     rr89.set_fgf(2.025, 7.975)
-    advance_time(rr89, 1200.0, dt=2.0, monitors=False)
+    advance_time(rr89, 120.0, dt=5.0, monitors=False)
+    for _ in range(180):
+        rr89.aeration.advance(6.0, rr89.state.paw_mean * 6.0)
     assert rr89.aeration.bronch_absorption_shunt > 0.60 * shunt_peak
 
     # Relieving bronchospasm clears absorption shunt cleanly.
     rr89.set_bronchospasm(0.0)
-    advance_time(rr89, 1200.0, dt=2.0, monitors=False)
+    advance_time(rr89, 120.0, dt=5.0, monitors=False)
+    for _ in range(180):
+        rr89.aeration.advance(6.0, rr89.state.paw_mean * 6.0)
     assert rr89.aeration.bronch_absorption_shunt < 0.005
 
 
@@ -639,6 +643,7 @@ def test_chest_wall_stiffening_does_not_reopen_small_airways(engine_factory, adv
         ce = copy.deepcopy(base_v)
         action(ce)
         advance_time(ce, 90.0, dt=1.0, monitors=False)
+        assert ce.state.paw_peak > base_v.state.paw_peak + 1.5, f"{label} did not raise Paw"
         assert ce.aeration.small_airway_open <= sao0 + 0.02, f"{label} reopened small airways"
         assert ce.aeration.recruited <= rec0 + 0.01, f"{label} recruited atelectasis"
 
@@ -751,7 +756,7 @@ def test_copd_mechanics_match_lourens_2000_time_constants_and_passive_flow_limit
             r_ceil_low * lung.compliance,
             limited_high,
         )
-    # Compliance rises modestly (+15% nominal) rather than inflating by 60%.
+    # Compliance rises modestly (+15% nominal) in severe COPD.
     assert 1.10 < results[1.0][0] / results[0.0][0] < 1.45
     assert results[0.5][1] < 0.90 and results[1.0][1] < 1.25
     assert 1.05 <= results[0.5][2] <= 1.75

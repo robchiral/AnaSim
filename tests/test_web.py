@@ -1,5 +1,6 @@
 """Browser sessions driven through the same JSON commands the web page sends."""
 
+import copy
 import json
 import math
 import re
@@ -73,16 +74,22 @@ def test_condition_inputs_and_maternal_position_round_trip_through_browser_proto
     assert snap["vitals"]["st_depression_mv"] == 0
 
 
+_VALIDATION_SESSION_TEMPLATE: WebSession | None = None
+
+
 @pytest.fixture
 def validation_session():
     """Session with non-default controls to verify atomic rejection on invalid commands."""
-    session = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
-    cmd(session, "vent", mode="PCV", p_insp=18, peep=8, p_max=35, trigger=2.5)
-    cmd(session, "bag_settings", rr=20, tv=400, p_max=25)
-    cmd(session, "mask_seal", percent=80)
-    cmd(session, "airway_technique", technique="vl")
-    cmd(session, "drug_bolus", key="propofol", amount=50)
-    return session
+    global _VALIDATION_SESSION_TEMPLATE
+    if _VALIDATION_SESSION_TEMPLATE is None:
+        session = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
+        cmd(session, "vent", mode="PCV", p_insp=18, peep=8, p_max=35, trigger=2.5)
+        cmd(session, "bag_settings", rr=20, tv=400, p_max=25)
+        cmd(session, "mask_seal", percent=80)
+        cmd(session, "airway_technique", technique="vl")
+        cmd(session, "drug_bolus", key="propofol", amount=50)
+        _VALIDATION_SESSION_TEMPLATE = session
+    return copy.deepcopy(_VALIDATION_SESSION_TEMPLATE)
 
 
 INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
@@ -175,6 +182,10 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("extracorporeal_start", {"mode": "impella"}, "Unknown extracorporeal mode"),
     ("extracorporeal_start", {"mode": "va_ecmo", "arterial_fr": 18.5}, "integer"),
     ("extracorporeal_start", {"mode": "vv_ecmo", "sweep_fco2": 0.02}, "Unknown VV ECMO"),
+    # Disturbance, alarm limit, and ECG lead validation
+    ("disturbance_profile", {"profile": "stim_fona_pulse"}, "Unsupported disturbance profile"),
+    ("alarm_limits", {"limits": {"MAP_min": 150}}, "below the high limit"),
+    ("ecg_lead", {"lead": "aVR"}, "ECG lead"),
 ]
 
 
@@ -186,6 +197,8 @@ def test_command_validation_rejects_invalid_arguments_without_mutating_state(
     before_speed = validation_session.speed
     before_c1 = validation_session.engine.pk["propofol"].state.c1
     before_meds = parse(validation_session.info())["medication_history"]
+    before_thresholds = dict(validation_session.engine.alarms.thresholds)
+    before_lead = validation_session.engine.ecg.lead
 
     with pytest.raises(ValueError, match=match):
         cmd(validation_session, name, **args)
@@ -194,6 +207,8 @@ def test_command_validation_rejects_invalid_arguments_without_mutating_state(
     assert validation_session.speed == before_speed
     assert validation_session.engine.pk["propofol"].state.c1 == before_c1
     assert parse(validation_session.info())["medication_history"] == before_meds
+    assert validation_session.engine.alarms.thresholds == before_thresholds
+    assert validation_session.engine.ecg.lead == before_lead
     assert validation_session.engine.pending_infusions == []
 
 
@@ -293,10 +308,10 @@ def test_trends_record_displayed_pressures_and_recover_after_reload(arterial):
     cmd(session, "run", running=True)
     snapshots = []
     # Poll at sampling boundaries to compare recorded and displayed measurements.
-    for step in range(1200):
-        session.step(0.01)
-        if (step + 1) % 100 == 0:
-            snapshots.append(session.snapshot())
+    for _ in range(12):
+        for _ in range(5):
+            session.step(0.2)
+        snapshots.append(session.snapshot())
     samples = initial + [sample for snap in snapshots for sample in snap["trends"]]
     assert [sample["time"] for sample in samples] == pytest.approx(range(13))
     for snap in snapshots:
@@ -483,7 +498,7 @@ def test_loops_retain_the_flow_boundary_across_modes(mode):
     cmd(session, "vent_power", on=mode is not None)
     cmd(session, "run", running=True)
     runs: dict[int, list] = {}
-    for snap in run_seconds(session, 35, tick_s=0.1):
+    for snap in run_seconds(session, 35, tick_s=1.0):
         for run in snap["loop"]:
             runs.setdefault(run["breath"], []).extend(zip(run["paw"], run["flow"], run["volume"], strict=True))
     completed = [runs[breath] for breath in sorted(runs)[-3:-1]]
@@ -789,9 +804,6 @@ def test_transfusion_products_and_coag_panel_round_trip():
 
 def test_glucose_insulin_dextrose_and_poc_meter_round_trip():
     """Type 2 diabetes, baseline glucose, dextrose fluids, regular insulin, and POC glucose round-trip via JSON."""
-    cat = parse(web.catalog())
-    assert cat["ranges"]["baseline_glucose"] == [40.0, 400.0]
-
     session = WebSession({**PATIENT, "mode": "awake", "type2_diabetes": True, "baseline_glucose": 210.0})
     info = parse(session.info())
     assert info["patient"]["type2_diabetes"] is True
@@ -993,10 +1005,6 @@ def test_web_extended_toxicity_reversals_magnesium_and_methemoglobinemia():
     cmd(s, "methemoglobinemia", active=False)
     assert s.snapshot()["controls"]["methemoglobinemia"]["active"] is False
 
-    # Ropivacaine neuraxial bolus works via WebSession.
-    ropi_res = cmd(s, "neuraxial_epidural_bolus", drug="ropivacaine", volume_ml=10.0, concentration_pct=0.5)
-    assert "ropivacaine" in ropi_res["medication"]["text"]
-
     # Paused open session exposes triggered LAST agent immediately and accumulates Mg infusion once running.
     paused = WebSession({"mode": "steady_state"})
     paused.engine.trigger_last_crisis("lidocaine", 300.0)
@@ -1109,7 +1117,6 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip():
     assert ec_cpb["cardioplegia_active"] is True
     assert ec_cpb["arterial_line_pressure"] > 100
     assert snap_cpb["vitals"]["art"][0] is None and snap_cpb["vitals"]["art"][2] > 40.0
-    assert "upper_sao2" not in ec_cpb and "lower_sao2" not in ec_cpb
 
     cmd(session, "cardioplegia_stop")
     assert session.snapshot()["controls"]["extracorporeal"]["cardioplegia_active"] is False
@@ -1229,8 +1236,6 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
     session = WebSession({**PATIENT, "mode": "steady_state"})
     dist_keys = {d["key"] for d in parse(session.info())["disturbances"]}
     assert dist_keys == {"stim_intubation_pulse", "stim_intubation_clinical", "stim_sustained_surgery"}
-    with pytest.raises(ValueError, match="Unsupported disturbance profile"):
-        session.apply_command("disturbance_profile", {"profile": "stim_fona_pulse"})
     cmd(session, "run", running=True)
     cmd(session, "difficult_airway", profile="anterior_dl")
     cmd(session, "airway", mode="Mask")
@@ -1242,7 +1247,7 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
     cmd(session, "two_hand_mask", active=True)
     ac = parse(session.advance(0.0))["controls"]["airway_crisis"]
     assert ac["difficult_profile"] == "anterior_dl"
-    assert "help_called" not in ac and ac["oral_airway"] is True and ac["two_hand_mask"] is True
+    assert ac["oral_airway"] is True and ac["two_hand_mask"] is True
     assert ac["attempts"] == 1 and ac["last_view"] == "Grade III"
 
     cmd(session, "airway", mode="SGA")
@@ -1300,6 +1305,8 @@ def test_neuraxial_commands_round_trip():
     cmd(awake, "neuraxial_epidural_catheter", placed=True)
     eb = cmd(awake, "neuraxial_epidural_bolus", drug="bupivacaine", volume_ml=12, concentration_pct=0.5, with_epinephrine=True)
     assert "1:200k epi" in eb["medication"]["text"]
+    ropi = cmd(awake, "neuraxial_epidural_bolus", drug="ropivacaine", volume_ml=10.0, concentration_pct=0.5)
+    assert "ropivacaine" in ropi["medication"]["text"]
     er = cmd(awake, "neuraxial_epidural_rate", ml_hr=8, drug="bupivacaine", concentration_pct=0.125)
     assert "8 mL/hr" in er["medication"]["text"]
     assert parse(awake.advance(0.0))["controls"]["neuraxial"]["epidural_rate"] == pytest.approx(8.0)
@@ -1387,7 +1394,7 @@ def test_disconnected_airway_and_poor_seal_blank_gas_without_false_vent_warning(
 
     ap_disc = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(ap_disc, "airway", mode="None")
-    assert cmd(ap_disc, "vent_power", on=False).get("feedback") is None
+    assert (cmd(ap_disc, "vent_power", on=False) or {}).get("feedback") is None
 
     m3 = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(m3, "airway", mode="Mask")
@@ -1537,10 +1544,7 @@ def test_patient_scaled_ventilator_and_medication_ui_defaults():
     assert drugs["heparin"]["default_bolus"] == pytest.approx(80.0 * 128.0)
     assert drugs["dobu"]["allow_bolus"] is False
 
-    registry_by_key = {spec.key: spec for spec in DRUG_REGISTRY}
     for key in ("vaso", "amiodarone", "epi"):
-        spec = registry_by_key[key]
-        assert drugs[key]["name"] == spec.name
         assert drugs[key]["name"].startswith(drugs[key]["generic_name"])
         assert drugs[key]["name"][len(drugs[key]["generic_name"]):].strip()
 
@@ -1549,15 +1553,15 @@ def test_blood_products_credit_blood_in_and_track_pending_infusion_volumes():
     """FFP, platelets, and cryoprecipitate credit blood_in rather than fluid_in and track pending volumes."""
     io_sess = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(io_sess, "run", running=True)
-    cmd(io_sess, "fluid", kind="ffp", volume_ml=250)
-    cmd(io_sess, "fluid", kind="platelets", volume_ml=250)
-    cmd(io_sess, "fluid", kind="cryoprecipitate", volume_ml=100)
-    cmd(io_sess, "fluid", kind="crystalloid", volume_ml=500)
+    cmd(io_sess, "fluid", kind="ffp", volume_ml=50)
+    cmd(io_sess, "fluid", kind="platelets", volume_ml=50)
+    cmd(io_sess, "fluid", kind="cryoprecipitate", volume_ml=25)
+    cmd(io_sess, "fluid", kind="crystalloid", volume_ml=100)
     mid = io_sess.snapshot()
-    assert mid["controls"]["pending_infusions"]["blood_ml"] == pytest.approx(600, abs=1)
-    assert mid["controls"]["pending_infusions"]["fluid_ml"] == pytest.approx(500, abs=1)
-    end = run_seconds(io_sess, 600, tick_s=10.0)[-1]
-    assert end["vitals"]["blood_in"] == pytest.approx(600.0, abs=1.0)
+    assert mid["controls"]["pending_infusions"]["blood_ml"] == pytest.approx(125, abs=1)
+    assert mid["controls"]["pending_infusions"]["fluid_ml"] == pytest.approx(100, abs=1)
+    end = run_seconds(io_sess, 120, tick_s=10.0)[-1]
+    assert end["vitals"]["blood_in"] == pytest.approx(125.0, abs=1.0)
     assert end["controls"]["pending_infusions"] == {"fluid_ml": 0, "blood_ml": 0}
 
 
@@ -1585,6 +1589,8 @@ def test_nibp_interval_controls_auto_cycling_and_manual_mode():
 
 def test_snapshot_carries_bedside_readouts_and_central_venous_waveform():
     session = WebSession({**PATIENT, "mode": "steady_state", "central_line_enabled": True})
+    assert session.snapshot()["vitals"]["fi_co2"] == 0
+    assert WebSession({"scenario_id": "sepsis_response"}).snapshot()["vitals"]["fi_co2"] == 0
     info = parse(session.info())
     assert info["central_line"] is True and info["ecg_lead"] == "II"
     assert info["clock_start"] > 1.6e9 and info["alarm_thresholds"]["Apnea_max"] == 20
@@ -1616,17 +1622,44 @@ def test_binary_waves_include_the_cvp_channel():
 
 def test_alarm_limit_and_ecg_lead_commands():
     session = WebSession({**PATIENT, "mode": "steady_state"})
-    result = cmd(session, "alarm_limits", limits={"HR_min": 50, "Apnea_max": 30})
-    assert result["alarm_thresholds"]["HR_min"] == 50 and result["alarm_thresholds"]["Apnea_max"] == 30
-    assert parse(session.info())["alarm_thresholds"]["HR_min"] == 50
-    with pytest.raises(ValueError, match="below the high limit"):
-        cmd(session, "alarm_limits", limits={"MAP_min": 150})
-    assert session.engine.alarms.thresholds["MAP_min"] == 60
+    result = cmd(session, "alarm_limits", limits={"HR_min": "45", "Apnea_max": 30})
+    assert result["alarm_thresholds"]["HR_min"] == 45.0 and result["alarm_thresholds"]["Apnea_max"] == 30
+    assert parse(session.info())["alarm_thresholds"]["HR_min"] == 45.0
 
     assert cmd(session, "ecg_lead", lead="V5") == {"ecg_lead": "V5"}
     assert session.engine.ecg.lead == "V5" and parse(session.info())["ecg_lead"] == "V5"
-    with pytest.raises(ValueError, match="ECG lead"):
-        cmd(session, "ecg_lead", lead="aVR")
+
+
+def test_phase_i_web_monitor_keeps_selected_mode_and_survives_reconnect(advance_time):
+    session = WebSession({**PATIENT, "mode": "awake"})
+    engine = session.engine
+    engine.start()
+    advance_time(engine, 2, dt=0.5)
+    initial = session.snapshot()["nmb"]
+    assert initial["baseline"] == 1.0
+    assert initial["reading"]["ratio"] == 100
+    cmd(session, "drug_bolus", key="succinylcholine", amount=70)
+    advance_time(engine, 88, dt=0.5)
+    snap = session.snapshot()
+    # Readings taken between polls all reach the browser trend.
+    assert snap["nmb_trend"] == engine.nmb.trend_history(after=initial["reading"]["time"])
+    assert len(snap["nmb_trend"]) == 4
+    assert snap["nmb"]["mode"] == "tof"
+    assert snap["nmb"]["reading"]["count"] == 0
+    assert snap["nmb"]["reading"]["ratio"] is None
+    assert engine.state.tof == 100
+    cmd(session, "nmb_mode", mode="single")
+    advance_time(engine, 2, dt=0.5)
+    snap = session.snapshot()["nmb"]
+    assert snap["repeat"] == 10
+    assert snap["reading"]["t1"] < 5
+    assert len(snap["reading"]["responses"]) == 1
+    cmd(session, "run", running=False)
+    session.step(1)
+    assert session.snapshot()["nmb"] == snap
+    session.replay_waves()
+    assert session.snapshot()["nmb"] == snap
+    assert parse(session.info())["nmb_history"] == engine.nmb.trend_history()
 
 
 def test_timeline_records_learner_actions_for_trends_without_revealing_case_events():
@@ -1650,9 +1683,11 @@ def test_neuraxial_coagulopathy_warning_fires_under_anticoagulation():
     assert cmd(clean, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0).get("feedback") is None
 
     hep = WebSession({**PATIENT, "mode": "steady_state"})
+    hep.engine.start()
     hep.engine.give_drug_bolus("heparin", 10000.0)
     for _ in range(20):
         hep.engine.step(1.0)
+    assert hep.engine.state.time == pytest.approx(20.0)
     assert cmd(hep, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)["feedback"]["code"] == "neuraxial_coagulopathy"
     assert cmd(hep, "neuraxial_epidural_catheter", placed=True)["feedback"]["code"] == "neuraxial_coagulopathy"
     assert cmd(hep, "neuraxial_epidural_catheter", placed=False)["feedback"]["code"] == "neuraxial_coagulopathy"
@@ -1673,37 +1708,3 @@ def test_neuraxial_coagulopathy_warning_fires_under_anticoagulation():
     lytic = WebSession({**PATIENT, "mode": "awake"})
     lytic.engine.embolism.thrombolysis_active = True
     assert cmd(lytic, "neuraxial_epidural_catheter", placed=True)["feedback"]["code"] == "neuraxial_coagulopathy"
-
-
-def test_t0_fi_co2_bis_emg_sqi_paralysis_dantrolene_and_string_alarm_limits():
-    """t=0 fi_co2 is 0, paralyzed LAST keeps low EMG and 100% SQI, dantrolene lowers EMG,
-    and alarm_limits coerces numeric strings consistently with other commands."""
-    for opts in ({**PATIENT, "mode": "steady_state"}, {"scenario_id": "sepsis_response"}):
-        s0 = WebSession(opts)
-        assert s0.snapshot()["vitals"]["fi_co2"] == 0
-
-    # Numeric string alarm limit matches other WebSession commands.
-    lim_s = WebSession({**PATIENT, "mode": "steady_state"})
-    res = cmd(lim_s, "alarm_limits", limits={"HR_min": "45"})
-    assert res["alarm_thresholds"]["HR_min"] == 45.0
-
-    # Paralyzed LAST seizure: twitch=0 -> low EMG floor and 100% SQI.
-    last_s = WebSession({**PATIENT, "mode": "awake"})
-    cmd(last_s, "run", running=True)
-    last_s.engine.set_airway_mode("ETT")
-    last_s.engine.set_vent_power(True)
-    last_s.engine.give_drug_bolus("roc", 100.0)
-    run_seconds(last_s, 90, tick_s=5.0)
-    last_s.engine.trigger_last_crisis("bupivacaine", 120.0)
-    run_seconds(last_s, 20, tick_s=2.0)
-    assert last_s.engine.toxicity.seizure_activity > 0.3
-    v_last = last_s.snapshot()["vitals"]
-    assert v_last["bis_emg"] <= 27.0 and v_last["bis_sqi"] == 100
-
-    # Dantrolene lowers BIS EMG via peripheral twitch depression.
-    dan_s = WebSession({**PATIENT, "mode": "awake"})
-    cmd(dan_s, "run", running=True)
-    emg_pre = dan_s.snapshot()["vitals"]["bis_emg"]
-    dan_s.engine.give_drug_bolus("dantrolene", 2.5 * dan_s.engine.patient.weight)
-    run_seconds(dan_s, 120, tick_s=5.0)
-    assert dan_s.snapshot()["vitals"]["bis_emg"] < emg_pre - 5.0

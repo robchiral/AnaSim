@@ -184,8 +184,8 @@ class Capnograph:
                 self._reentry_co2 = 0.0
                 sample = 0.0
             else:
-                # Rapid CPR decompression reversal (<= dead_space): fresh gas washes
-                # the Y-piece port proportionally to inward volume, while oscillatory
+                # Rapid CPR decompression reversal (below fresh-breath threshold: <= 1.35 * dead_space and < 0.45 s):
+                # fresh gas washes the Y-piece port proportionally to inward volume, while oscillatory
                 # mixing preserves CO2 return on the subsequent compression stroke.
                 xw = inhaled / self.PORT_WASH_VOL
                 avg_wash = -math.expm1(-xw) / xw if xw > 1e-6 else 1.0 - 0.5 * xw
@@ -777,140 +777,184 @@ def step_capno_batch(
     next_t = substep_dt - 1e-9
     max_hold = substeps - 1
 
-    def _advance_one(d: float, raw_change: float) -> None:
-        nonlocal s0, s1, last_dt, last_z, last_decay, last_nf_dt, last_nf_decay, elapsed, next_t
+    # Build the step list without a closure/nonlocal cell overhead per sub-sample.
+    work: list[tuple[float, float]] = []
+    work_append = work.append
+    if not cpr_oscillating:
+        acc_d = 0.0
+        acc_c = 0.0
+        acc_sign = 2
+        bin_end = substep_dt
+        tot_t = 0.0
+        for duration, change, _, _, _ in samples:
+            if not (0.0 < duration < _inf and -_inf < change < _inf):
+                continue
+            sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
+            if acc_d > 0.0 and (sign != acc_sign or tot_t + duration > bin_end + 1e-9):
+                work_append((acc_d, acc_c))
+                acc_d = duration
+                acc_c = change
+                acc_sign = sign
+                while bin_end <= tot_t + 1e-9:
+                    bin_end += substep_dt
+            else:
+                acc_d += duration
+                acc_c += change
+                if acc_sign == 2:
+                    acc_sign = sign
+            tot_t += duration
+        if acc_d > 0.0:
+            work_append((acc_d, acc_c))
+    else:
+        for duration, change, _, _, _ in samples:
+            if 0.0 < duration < _inf and -_inf < change < _inf:
+                work_append((duration, change))
+
+    c_inhaled = capno._inhaled
+    c_inhale_dur_s = capno._inhale_dur_s
+    c_exhaled_alv = capno._exhaled_alveolar
+    c_breath_vol = capno._breath_volume
+    c_breath_idx = capno.breath_index
+    c_exhaling = capno.exhaling
+    c_no_flow_s = capno._no_flow_s
+    c_win_vol = capno._window_volume
+    c_win_co2 = capno._window_co2
+    c_port_co2 = capno._port_co2
+    c_reentry_co2 = capno._reentry_co2
+    c_col_len = capno._col_len
+    dead_space_cpr = 1.35 * dead_space
+
+    for d, raw_change in work:
         vol_change = raw_change * port_share
         if 0.0 < d < _inf and -_inf < vol_change < _inf:
             exhaled = -vol_change
             passive_creep = (
                 0.0 < exhaled <= passive_creep_rate * d
-                and capno._inhaled <= dead_space
-                and capno._exhaled_alveolar >= capno._breath_volume
+                and c_inhaled <= dead_space
+                and c_exhaled_alv >= c_breath_vol
             )
             flow_floor = passive_creep_rate * d if passive_creep else min_flow_rate * d
             active_flow = abs(exhaled) > flow_floor
-            exhaling = active_flow and exhaled > 0.0
-            capno.exhaling = exhaling
+            c_exhaling = active_flow and exhaled > 0.0
             if active_flow:
-                capno._no_flow_s = 0.0
+                c_no_flow_s = 0.0
             else:
-                capno._no_flow_s += d
-            if exhaling:
-                inhaled_cur = capno._inhaled
+                c_no_flow_s += d
+            if c_exhaling:
                 is_fresh = (
-                    inhaled_cur > dead_space
-                    and (not cpr_oscillating or inhaled_cur > 1.35 * dead_space or capno._inhale_dur_s >= 0.45)
+                    c_inhaled > dead_space
+                    and (not cpr_oscillating or c_inhaled > dead_space_cpr or c_inhale_dur_s >= 0.45)
                 )
                 if is_fresh:
-                    capno._breath_volume = inhaled_cur
-                    capno._exhaled_alveolar = 0.0
-                    capno.breath_index += 1
-                    capno._inhaled = 0.0
-                    capno._inhale_dur_s = 0.0
+                    c_breath_vol = c_inhaled
+                    c_exhaled_alv = 0.0
+                    c_breath_idx += 1
+                    c_inhaled = 0.0
+                    c_inhale_dur_s = 0.0
                 elif cpr_oscillating:
-                    rem_inh = inhaled_cur - exhaled
-                    capno._inhaled = rem_inh if rem_inh > 0.0 else 0.0
-                    if capno._inhaled <= 1e-9:
-                        capno._inhale_dur_s = 0.0
+                    rem_inh = c_inhaled - exhaled
+                    c_inhaled = rem_inh if rem_inh > 0.0 else 0.0
+                    if c_inhaled <= 1e-9:
+                        c_inhale_dur_s = 0.0
                 else:
-                    exh_alv = capno._exhaled_alveolar - inhaled_cur
-                    capno._exhaled_alveolar = exh_alv if exh_alv > 0.0 else 0.0
-                    capno._inhaled = 0.0
-                    capno._inhale_dur_s = 0.0
-                leaving = capno._exhaled_alveolar + 0.5 * exhaled
-                remaining = capno._breath_volume - leaving - dead_space
+                    exh_alv = c_exhaled_alv - c_inhaled
+                    c_exhaled_alv = exh_alv if exh_alv > 0.0 else 0.0
+                    c_inhaled = 0.0
+                    c_inhale_dur_s = 0.0
+                leaving = c_exhaled_alv + 0.5 * exhaled
+                remaining = c_breath_vol - leaving - dead_space
                 if remaining < 0.0:
                     remaining = 0.0
                 pco2 = end_tidal_val - slope * remaining
                 if pco2 < 0.0:
                     pco2 = 0.0
-                capno._exhaled_alveolar += exhaled
+                c_exhaled_alv += exhaled
                 push(col, exhaled, pco2, True)
                 rem = exhaled
-                win_vol = capno._window_volume
-                win_co2 = capno._window_co2
                 while rem > 1e-12 and col:
                     slug = col[0]
                     part = rem if rem < slug[0] else slug[0]
                     slug_co2 = slug[1]
                     push(win, part, slug_co2, True)
-                    win_vol += part
-                    win_co2 += part * slug_co2
+                    c_win_vol += part
+                    c_win_co2 += part * slug_co2
                     slug[0] -= part
                     rem -= part
                     if slug[0] <= 1e-12:
                         col.popleft()
-                excess = win_vol - phase_ii_vol
+                excess = c_win_vol - phase_ii_vol
                 if excess > 0.0:
                     while excess > 1e-12 and win:
                         slug = win[0]
                         part = excess if excess < slug[0] else slug[0]
-                        win_vol -= part
-                        win_co2 -= part * slug[1]
+                        c_win_vol -= part
+                        c_win_co2 -= part * slug[1]
                         slug[0] -= part
                         excess -= part
                         if slug[0] <= 1e-12:
                             win.popleft()
-                capno._window_volume = win_vol
-                capno._window_co2 = win_co2
-                sample = win_co2 / win_vol if win_vol > 0.0 else 0.0
-                capno._port_co2 = sample
-                if sample > capno._reentry_co2:
-                    capno._reentry_co2 = sample
+                sample = c_win_co2 / c_win_vol if c_win_vol > 0.0 else 0.0
+                c_port_co2 = sample
+                if sample > c_reentry_co2:
+                    c_reentry_co2 = sample
             elif active_flow:
                 inhaled = -exhaled
-                inh_before = capno._inhaled
+                inh_before = c_inhaled
                 was_fresh = (
                     inh_before > dead_space
-                    and (not cpr_oscillating or inh_before > 1.35 * dead_space or capno._inhale_dur_s >= 0.45)
+                    and (not cpr_oscillating or inh_before > dead_space_cpr or c_inhale_dur_s >= 0.45)
                 )
                 inh_after = inh_before + inhaled
-                capno._inhaled = inh_after
-                capno._inhale_dur_s += d
+                c_inhaled = inh_after
+                c_inhale_dur_s += d
                 if cpr_oscillating:
-                    exh_alv = capno._exhaled_alveolar - inhaled
-                    capno._exhaled_alveolar = exh_alv if exh_alv > 0.0 else 0.0
+                    exh_alv = c_exhaled_alv - inhaled
+                    c_exhaled_alv = exh_alv if exh_alv > 0.0 else 0.0
                 now_fresh = (
                     inh_after > dead_space
-                    and (not cpr_oscillating or inh_after > 1.35 * dead_space or capno._inhale_dur_s >= 0.45)
+                    and (not cpr_oscillating or inh_after > dead_space_cpr or c_inhale_dur_s >= 0.45)
                 )
                 if not cpr_oscillating or now_fresh:
                     if cpr_oscillating and not was_fresh:
                         col.clear()
-                        col.append([capno._col_len, 0.0])
+                        col.append([c_col_len, 0.0])
                     elif not (len(col) == 1 and col[0][1] == 0.0):
                         shift_inward(col, inhaled, 0.0)
                     if win:
                         win.clear()
-                    capno._window_volume = capno._window_co2 = 0.0
-                    capno._port_co2 = 0.0
-                    capno._reentry_co2 = 0.0
+                    c_win_vol = c_win_co2 = 0.0
+                    c_port_co2 = 0.0
+                    c_reentry_co2 = 0.0
                     sample = 0.0
                 else:
                     xw = inhaled / port_wash_vol
                     avg_wash = -_expm1(-xw) / xw if xw > 1e-6 else 1.0 - 0.5 * xw
-                    sample = capno._port_co2 * avg_wash
-                    capno._port_co2 *= _exp(-xw)
+                    sample = c_port_co2 * avg_wash
+                    c_port_co2 *= _exp(-xw)
                     xm = inhaled / stream_mix_vol
                     avg_mix = -_expm1(-xm) / xm if xm > 1e-6 else 1.0 - 0.5 * xm
-                    c_enter = stream_keep_frac * capno._reentry_co2 * avg_mix
-                    capno._reentry_co2 *= _exp(-xm)
+                    c_enter = stream_keep_frac * c_reentry_co2 * avg_mix
+                    c_reentry_co2 *= _exp(-xm)
                     if not (len(col) == 1 and col[0][1] == 0.0 and c_enter == 0.0):
                         shift_inward(col, inhaled, c_enter)
                     if win:
                         win.clear()
-                    capno._window_volume = capno._window_co2 = 0.0
+                    c_win_vol = c_win_co2 = 0.0
             else:
-                if capno._no_flow_s > 1.5:
+                if c_no_flow_s > 1.5:
                     if d != last_nf_dt:
                         last_nf_dt = d
                         last_nf_decay = _exp(-d / 1.8)
+                    capno._window_volume = c_win_vol
+                    capno._window_co2 = c_win_co2
                     capno._decay_window(last_nf_decay)
-                    capno._port_co2 *= last_nf_decay
-                    capno._reentry_co2 *= last_nf_decay
-                    sample = capno._window_co2 / capno._window_volume if capno._window_volume > 0.0 else 0.0
+                    c_win_vol = capno._window_volume
+                    c_win_co2 = capno._window_co2
+                    c_port_co2 *= last_nf_decay
+                    c_reentry_co2 *= last_nf_decay
+                    sample = c_win_co2 / c_win_vol if c_win_vol > 0.0 else 0.0
                 else:
-                    sample = capno._window_co2 / capno._window_volume if capno._window_volume > 0.0 else s0
+                    sample = c_win_co2 / c_win_vol if c_win_vol > 0.0 else s0
             if d != last_dt:
                 last_dt = d
                 last_z = d / analyzer_tau
@@ -918,10 +962,14 @@ def step_capno_batch(
             diff0 = s0 - sample
             s0 = sample + diff0 * last_decay
             s1 = sample + (s1 - sample + last_z * diff0) * last_decay
-            if capno._no_flow_s > 1.5 and s1 < 0.25 and sample < 0.25:
+            if c_no_flow_s > 1.5 and s1 < 0.25 and sample < 0.25:
+                capno._window_volume = c_win_vol
+                capno._window_co2 = c_win_co2
                 capno._decay_window(0.0)
-                capno._port_co2 = 0.0
-                capno._reentry_co2 = 0.0
+                c_win_vol = capno._window_volume
+                c_win_co2 = capno._window_co2
+                c_port_co2 = 0.0
+                c_reentry_co2 = 0.0
                 s0 = s1 = 0.0
             value = s1
         else:
@@ -929,9 +977,9 @@ def step_capno_batch(
 
         # Inline EtCO2Readout.update with step-constant validation hoisted.
         if 0.0 < d < _inf:
-            exhaling_r = capno.exhaling
-            inhaled_r = capno._inhaled
-            breath_idx = capno.breath_index
+            exhaling_r = c_exhaling
+            inhaled_r = c_inhaled
+            breath_idx = c_breath_idx
             readout._clock += d
             readout._age_s += d
             readout._gas_age_s += d
@@ -1013,7 +1061,7 @@ def step_capno_batch(
             new_inspiration = (
                 not exhaling_r
                 and (
-                    (inhaled_r > 1.35 * dead_space or (inhaled_r > dead_space and readout._inhale_dur_s >= 0.45))
+                    (inhaled_r > dead_space_cpr or (inhaled_r > dead_space and readout._inhale_dur_s >= 0.45))
                     if cpr_oscillating
                     else inhaled_r > dead_space
                 )
@@ -1106,33 +1154,17 @@ def step_capno_batch(
                 waves_append(value)
                 next_t = (len(waves) + 1) * substep_dt - 1e-9
 
-    if not cpr_oscillating:
-        acc_d = 0.0
-        acc_c = 0.0
-        acc_sign = 2
-        bin_end = substep_dt
-        tot_t = 0.0
-        for duration, change, _, _, _ in samples:
-            sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
-            if acc_d > 0.0 and (sign != acc_sign or tot_t + duration > bin_end + 1e-9):
-                _advance_one(acc_d, acc_c)
-                acc_d = duration
-                acc_c = change
-                acc_sign = sign
-                while bin_end <= tot_t + 1e-9:
-                    bin_end += substep_dt
-            else:
-                acc_d += duration
-                acc_c += change
-                if acc_sign == 2:
-                    acc_sign = sign
-            tot_t += duration
-        if acc_d > 0.0:
-            _advance_one(acc_d, acc_c)
-    else:
-        for duration, change, _, _, _ in samples:
-            _advance_one(duration, change)
-
+    capno._inhaled = c_inhaled
+    capno._inhale_dur_s = c_inhale_dur_s
+    capno._exhaled_alveolar = c_exhaled_alv
+    capno._breath_volume = c_breath_vol
+    capno.breath_index = c_breath_idx
+    capno.exhaling = c_exhaling
+    capno._no_flow_s = c_no_flow_s
+    capno._window_volume = c_win_vol
+    capno._window_co2 = c_win_co2
+    capno._port_co2 = c_port_co2
+    capno._reentry_co2 = c_reentry_co2
     capno._stages[0] = s0
     capno._stages[1] = s1
     capno.co2 = s1

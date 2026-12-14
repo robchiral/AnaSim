@@ -809,6 +809,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Ralley et al. (1988). *Can J Anaesth*. [Shivering, oxygen consumption, and CO₂ production during rewarming](https://pubmed.ncbi.nlm.nih.gov/3135952/).
 - Giesbrecht et al. (1994). *Anesthesiology*. [Forced-air patient warming heat transfer](https://pubmed.ncbi.nlm.nih.gov/8141463/).
 - Brown et al. (2012). *N Engl J Med*. [Accidental hypothermia physiology and management](https://pubmed.ncbi.nlm.nih.gov/23150960/).
+- Schriger and Baraff (1988). *Ann Emerg Med*. [Variation of normal capillary refill time with age, sex, and cold exposure](https://pubmed.ncbi.nlm.nih.gov/3415066/).
+- Anderson et al. (2008). *Am J Emerg Med*. [Patient and environmental temperature effects on adult capillary refill time](https://pubmed.ncbi.nlm.nih.gov/18082783/).
 - Fox et al. (1982). *J Thorac Cardiovasc Surg*. [Whole-body oxygen consumption and perfusion flow during 20 °C hypothermic CPB](https://pubmed.ncbi.nlm.nih.gov/6977073/).
 - Lenhardt et al. (1999). *Anesthesiology*. [Pyrogen effects on sweating and vasoconstriction thresholds during desflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/10360856/).
 - Karjalainen and Viitasalo (1986). *Arch Intern Med*. [Fever and heart rate relationship](https://pubmed.ncbi.nlm.nih.gov/2424378/).
@@ -851,6 +853,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Kim et al. (2019). *Am J Emerg Med*. [Arterial to end-tidal CO₂ gap after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/29685358/).
 - MacLeod et al. (2005). *Anaesthesia*. [Finger pulse-oximeter desaturation delay during mild hypothermia](https://pubmed.ncbi.nlm.nih.gov/15601275/).
 - Lima et al. (2002). *Crit Care Med*. [Peripheral perfusion index from the pulse oximetry signal](https://pubmed.ncbi.nlm.nih.gov/12072670/).
+- Xu et al. (2021). *Resuscitation*. [Pulse oximetry plethysmography during cardiopulmonary resuscitation and return of spontaneous circulation](https://pubmed.ncbi.nlm.nih.gov/34624410/).
 - Bruhn et al. (2000). *J Clin Monit Comput*. [Bispectral index and burst suppression](https://pubmed.ncbi.nlm.nih.gov/12580235/).
 - Vivien et al. (2003). *Anesthesiology*. [Bispectral index overestimation and EMG power drop after neuromuscular block in sedated ICU patients](https://pubmed.ncbi.nlm.nih.gov/12826836/).
 - Panousis et al. (2007). *Anaesthesia*. [Electromyographic activity effects on Bispectral Index versus Narcotrend during anesthesia](https://pubmed.ncbi.nlm.nih.gov/17697211/).
@@ -892,6 +895,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Broman et al. (2019). *Perfusion*. [Pressure-flow properties of adult ECMO venous drainage cannulae](https://pubmed.ncbi.nlm.nih.gov/30966909/).
 - Matte and del Nido (2012). *J Extra Corpor Technol*. [History and use of del Nido cardioplegia solution at Boston Children's Hospital](https://pubmed.ncbi.nlm.nih.gov/23198389/).
 - Ad et al. (2018). *J Thorac Cardiovasc Surg*. [Randomized trial of del Nido versus whole-blood cardioplegia in adults](https://pubmed.ncbi.nlm.nih.gov/29246552/).
+- Mick et al. (2015). *J Thorac Cardiovasc Surg*. [del Nido versus Buckberg cardioplegia in adult isolated valve surgery](https://pubmed.ncbi.nlm.nih.gov/25483897/).
 - Murkin et al. (1987). *Anesth Analg*. [Cerebral autoregulation and flow-metabolism coupling during CPB](https://pubmed.ncbi.nlm.nih.gov/3113288/).
 - Hiraoka et al. (2004). *Clin Pharmacol Ther*. [Unbound propofol concentrations during CPB hemodilution](https://pubmed.ncbi.nlm.nih.gov/15060510/).
 - Dawson et al. (1997). *J Cardiothorac Vasc Anesth*. [Total and unbound propofol and midazolam concentrations during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/9263084/).

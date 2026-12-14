@@ -397,7 +397,7 @@ class VolatilePK:
         # Hepatic biotransformation (well-stirred liver ~36% of VRG flow; Shiraishi and Ikeda 1990).
         if self._hepatic_clearance_int > 0.0 and q_vrg > 0.0:
             q_hep = 0.36 * q_vrg
-            temp_met = 2.0 ** ((clamp(temp_c, 18.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
+            temp_met = math.exp(0.06931471805599453 * (clamp(temp_c, 18.0, 42.0) - 37.0)) if temp_c != 37.0 else 1.0
             cl_int = self._hepatic_clearance_int * temp_met
             cl_hep = (q_hep * cl_int) / (q_hep + cl_int)
             k_met = cl_hep / (self.v_vrg * self.lambda_t_b_vrg)
@@ -445,35 +445,29 @@ class VolatilePK:
         art_lag = -math.expm1(-interval * k_art) if k_art > 0.0 else 0.0
         exhaust_frac = 0.0
         metabolized_btps_l = 0.0
+        f_ecmo = clamp01(q_ecmo / q_co) if (ecmo_active and not ecmo_is_arterial and q_co > 1e-6) else 0.0
+        one_minus_f_ecmo = 1.0 - f_ecmo
+        in_flux_const = (alveolar_vent + concentrating_inflow) * fi_agent
+        out_rate = alveolar_vent + washout_outflow
+        branch_in_const = (alveolar_vent + concentrating_inflow) * branch_fi
         for _ in range(substeps):
             p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
             if standard_path:
                 p_pa = p_ven
             else:
                 p_post_oxy = (p_ven + ecmo_equil * (ecmo_fi_agent - p_ven)) if ecmo_active else p_ven
-                if ecmo_is_arterial:
-                    p_pa = p_ven
-                else:
-                    f_ecmo = clamp01(q_ecmo / q_co) if (ecmo_active and q_co > 1e-6) else 0.0
-                    p_pa = (1.0 - f_ecmo) * p_ven + f_ecmo * p_post_oxy
+                p_pa = p_ven if ecmo_is_arterial else (one_minus_f_ecmo * p_ven + f_ecmo * p_post_oxy)
             if v_frc > 0.0:
                 p_lv = one_minus_shunt * p_alv + shunt_fraction * p_pa
-                airway_flux = (
-                    alveolar_vent * (fi_agent - p_alv)
-                    + concentrating_inflow * fi_agent
-                    - washout_outflow * p_alv
-                )
+                airway_flux = in_flux_const - out_rate * p_alv
                 step_blood = lambda_q_dt * (p_alv - p_pa)
                 blood_uptake_btps_l += step_blood
-                next_p_alv = clamp01(p_alv + (airway_flux + lambda_q * (p_pa - p_alv)) * inv_frc_dt)
+                cand_alv = p_alv + (airway_flux + lambda_q * (p_pa - p_alv)) * inv_frc_dt
+                next_p_alv = 0.0 if cand_alv <= 0.0 else (1.0 if cand_alv >= 1.0 else cand_alv)
                 if full_circuit:
                     net_btps_l += (next_p_alv - p_alv) * v_frc + step_blood
                 else:
-                    net_btps_l += circuit_share_dt * (
-                        alveolar_vent * (branch_fi - p_alv)
-                        + concentrating_inflow * branch_fi
-                        - washout_outflow * p_alv
-                    )
+                    net_btps_l += circuit_share_dt * (branch_in_const - out_rate * p_alv)
                 p_alv = next_p_alv
             else:
                 p_lv = p_pa

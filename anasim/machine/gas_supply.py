@@ -36,7 +36,7 @@ N2O_CYLINDER_FULL_PSIG = 745.0
 N2O_LIQUID_EXHAUSTION_L = 400.0
 N2O_CYLINDER_LOW_PSIG = 500.0
 
-# Combined ventilator-bellows and breathing-circuit internal compliance (Szpisjak 2008).
+# Combined ventilator-bellows and breathing-circuit internal compliance (L/cmH2O; typical workstation estimate).
 CIRCUIT_VENT_COMPLIANCE_L_CMH2O = 0.005
 
 
@@ -131,7 +131,7 @@ class GasSource:
 
     @property
     def cylinder_minutes_remaining(self) -> float | None:
-        """Estimated usable E-cylinder runtime above fail-safe cutoff (min), or None if not drawing."""
+        """Estimated usable E-cylinder runtime above fail-safe cutoff (min), math.inf when active with zero draw, or None when the cylinder is not active."""
         if self.active_source != "cylinder":
             return None
         if not self.available:
@@ -362,10 +362,10 @@ class GasSupplySystem:
         fgf_l_min: float,
         mv_supported_l_min: float | None = None,
     ) -> float:
-        """Pneumatic bellows drive-gas consumption (L/min), Szpisjak 2008.
+        """Estimated pneumatic bellows drive-gas consumption (L/min; mechanism from Szpisjak 2008).
 
         Per breath: DG = max(0, VT - FGF * t_I) + C_circuit_vent * PIP,
-        with C_circuit_vent = 5 mL/cmH2O.
+        with calibrated C_circuit_vent = 5 mL/cmH2O.
         """
         if not vent_is_on or mode == "CPAP" or not math.isfinite(rr) or rr <= 0.0:
             return 0.0

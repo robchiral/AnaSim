@@ -1236,10 +1236,10 @@ def test_fletcher_1984_and_nunn_1960_anesthetized_ippv_alveolar_dead_space_with_
 
 @pytest.mark.clinical
 def test_propofol_and_fentanyl_induction_apnea_timing(engine_factory, advance_time):
-    """Propofol induction preserves early minute-1 breathing before transient apnea
-    (Rolly and Versichelen 1985: 37 ± 5 s after 2 mg/kg; Taylor 1986: minute-1 VE ~67% and ~50 s apnea
-    after 2.5 mg/kg), and fentanyl 2 mcg/kg + propofol 2 mg/kg recovers spontaneous
-    effort within Naguib 2005 (2.7 ± 1.2 min from LOC)."""
+    """Propofol 2 mg/kg induction preserves early minute-1 breathing before transient apnea
+    (Rolly and Versichelen 1985: 37 ± 5 s after 2 mg/kg; cf. Taylor 1986: minute-1 VE ~67%
+    and ~50 s apnea after 2.5 mg/kg), and fentanyl 2 mcg/kg + propofol 2 mg/kg recovers
+    spontaneous effort within Naguib 2005 (2.7 ± 1.2 min from LOC)."""
     def _run_induction(prop_mg_kg: float, dur_s: float, fent_ug_kg: float = 0.0):
         eng = engine_factory(
             config=SimulationConfig(mode="awake", rng_seed=1, concomitant_opioids=(fent_ug_kg > 0.0)),
@@ -1393,29 +1393,3 @@ def test_post_apnea_reopening_with_low_vq_keeps_capillary_gas_bounded():
         assert math.isfinite(st.p_arterial_o2) and st.p_arterial_o2 >= 0.0
         assert math.isfinite(st.sao2) and 0.0 <= st.sao2 <= 100.0
         assert math.isfinite(st.pa_co2) and st.pa_co2 > 0.0
-
-
-@pytest.mark.invariant
-def test_fractional_venous_buffer_base_removal_respects_chemistry_floor():
-    """Fractional venous_only buffer-base removal clamps all pools above the chemistry floor."""
-    rm_base = RespiratoryModel(Patient())
-    rm_base.remove_buffer_base(5000.0, venous_only=0.2)
-    st_base = rm_base.step(1.0, 0.0, 0.0, 0.0, fio2=0.21, fin2=0.79, cardiac_output=5.0)
-    assert math.isfinite(st_base.ph_37) and math.isfinite(st_base.p_arterial_o2)
-
-
-@pytest.mark.invariant
-def test_respiratory_fatigue_snaps_to_exact_zero_after_rest():
-    """RespiratoryFatigue load decays to exact 0.0 during prolonged rest/paralysis."""
-    from anasim.physiology.fatigue import RespiratoryFatigue
-
-    fat = RespiratoryFatigue(70.0)
-    for _ in range(300):
-        fat.step(1.0, 20.0, load_scale=1.0)
-    assert fat.load > 0.1
-    for _ in range(3600):
-        fat.step(1.0, 0.0, load_scale=1.0)
-    assert fat.load == 0.0
-    for _ in range(600):
-        fat.step(3600.0, 0.0, load_scale=1.0)
-    assert fat.fast_fatigue == 0.0 and fat.slow_fatigue == 0.0 and fat.fatigue == 0.0

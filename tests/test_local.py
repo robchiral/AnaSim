@@ -114,12 +114,13 @@ def test_case_debrief_survives_a_native_page_reload(server):
 
 
 def test_local_server_rejects_cross_origin_and_unscoped_requests(server):
-    for req in (
-        Request(server.origin + "/runtime.json"),
-        Request(server.url + "api", b'{}', {"Content-Type": "application/json", "Origin": "https://example.com"}),
-        Request(server.url + "api", b'{}', {"Content-Type": "text/plain"}),
-        Request(server.url + "runtime.json", headers={"Host": "example.com"}),
-        Request(server.url + "../pyproject.toml"),
+    for req, expected_status in (
+        (Request(server.origin + "/runtime.json"), 404),
+        (Request(server.url + "api", b'{}', {"Content-Type": "application/json", "Origin": "https://example.com"}), 403),
+        (Request(server.url + "api", b'{}', {"Content-Type": "text/plain"}), 403),
+        (Request(server.url + "runtime.json", headers={"Host": "example.com"}), 404),
+        (Request(server.url + "../pyproject.toml"), 404),
     ):
-        with pytest.raises(HTTPError):
+        with pytest.raises(HTTPError) as err:
             urlopen(req, timeout=3)
+        assert err.value.code == expected_status

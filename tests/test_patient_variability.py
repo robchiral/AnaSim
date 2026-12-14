@@ -30,10 +30,10 @@ def _bolus_induction(seed, engine_factory, advance_time):
     )
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
-    advance_time(engine, 10.0, dt=2.0, monitors=False)
+    advance_time(engine, 10.0, dt=10.0, monitors=False)
     awake = engine.state.map
     engine.give_drug_bolus("fentanyl", 1.5 * ADULT["weight"])
-    advance_time(engine, 120.0, dt=2.0, monitors=False)
+    advance_time(engine, 120.0, dt=10.0, monitors=False)
     engine.give_drug_bolus("propofol", 2.0 * ADULT["weight"])
     engine.give_drug_bolus("roc", 0.6 * ADULT["weight"])
     onset, lowest = None, awake

@@ -1,4 +1,4 @@
-"""Hazard checks for learner actions; awake reactive or severe-laryngospasm intubation attempts fail."""
+"""Hazard checks for learner actions, including blocked airway attempts and non-blocking clinical safety advisories."""
 
 from __future__ import annotations
 
@@ -49,6 +49,54 @@ class ActionFeedback:
     code: str
     message: str
     blocked: bool = False
+    items: tuple[ActionFeedback, ...] = ()
+
+    def all_items(self) -> tuple[ActionFeedback, ...]:
+        """Return every distinct feedback item represented by this result."""
+        return self.items if self.items else (self,)
+
+
+def combine_feedback(*feedbacks: ActionFeedback | None) -> ActionFeedback | None:
+    """Combine one or more ActionFeedback results without dropping concurrent warnings."""
+    flat: list[ActionFeedback] = []
+    seen_codes: set[str] = set()
+    for fb in feedbacks:
+        if fb is None:
+            continue
+        for item in fb.all_items():
+            if item.code in seen_codes:
+                continue
+            seen_codes.add(item.code)
+            flat.append(ActionFeedback(item.code, item.message, blocked=item.blocked))
+    if not flat:
+        return None
+    if len(flat) == 1:
+        return flat[0]
+    return ActionFeedback(
+        flat[0].code,
+        " ".join(item.message for item in flat),
+        blocked=any(item.blocked for item in flat),
+        items=tuple(flat),
+    )
+
+
+def is_large_propofol_in_last(
+    engine: SimulationEngine,
+    *,
+    bolus_mg: float | None = None,
+    rate_mcg_kg_min: float | None = None,
+    target_ug_ml: float | None = None,
+) -> bool:
+    """Return whether a propofol dose exceeds conservative cardiovascular limits during LAST."""
+    weight = max(1.0, float(engine.patient.weight))
+    c50 = max(0.5, float(engine.bis.c50))
+    if bolus_mg is not None and math.isfinite(bolus_mg) and bolus_mg >= 0.70 * weight - 1e-9:
+        return True
+    if rate_mcg_kg_min is not None and math.isfinite(rate_mcg_kg_min) and rate_mcg_kg_min >= 75.0 - 1e-9:
+        return True
+    if target_ug_ml is not None and math.isfinite(target_ug_ml) and target_ug_ml >= 0.60 * c50 - 1e-9:
+        return True
+    return False
 
 
 def _responsiveness(engine: SimulationEngine) -> tuple[float, float]:
@@ -70,7 +118,7 @@ def _in_arrest(engine: SimulationEngine) -> bool:
 
 
 def _drug_responsiveness(engine: SimulationEngine) -> tuple[float, float]:
-    """Return drug-only (loss_of_response, stimulus_tolerance), excluding mild non-drug impairment."""
+    """Return drug-only (loss_of_response, stimulus_tolerance), excluding all non-drug impairment."""
     sync_pk_state(engine)
     sync_inhaled_agents(engine)
     return (
@@ -90,10 +138,11 @@ def _deep_non_drug_coma(engine: SimulationEngine) -> bool:
 
 def _has_sustained_hypnosis(engine: SimulationEngine, unconscious: float, tolerance: float) -> bool:
     s = engine.state
+    ce_floor = 0.55 * max(0.5, float(engine.bis.c50))
     return _in_arrest(engine) or _deep_non_drug_coma(engine) or (
         unconscious >= 0.1
         and (
-            cardiovascular_hypnotic_ce(engine) >= 1.65
+            cardiovascular_hypnotic_ce(engine) >= ce_floor
             or s.mac >= 1.5
             or (s.mac >= 0.85 and tolerance >= 0.25)
             or s.ketamine_ce >= 0.8
@@ -212,17 +261,18 @@ def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
             "Patient is awake and resists; emergency surgical airway not performed.",
             blocked=True,
         )
+    warnings: list[ActionFeedback] = []
     if not in_arrest and unconscious < 0.5:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "fona_awareness",
             "Emergency surgical airway performed without adequate hypnosis.",
-        )
+        ))
     if not is_emergency:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "unnecessary_fona",
             "Emergency surgical airway performed without a difficult, obstructed, or failing airway.",
-        )
-    return None
+        ))
+    return combine_feedback(*warnings)
 
 
 def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
@@ -285,22 +335,23 @@ def check_shock(engine: SimulationEngine, *, synchronized: bool = False) -> Acti
                 )
         return None
     unconscious, _ = _responsiveness(engine)
+    warnings: list[ActionFeedback] = []
     if unconscious < 0.5:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "shock_while_responsive",
             "Shock delivered to a responsive patient.",
-        )
+        ))
     hemo_rhythm = engine.hemo.state.rhythm_type
     organized_perfusing = (
         hemo_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY, RhythmType.AFIB, RhythmType.SVT)
         or (hemo_rhythm == RhythmType.VTACH and is_perfusing(engine))
     )
     if not synchronized and organized_perfusing:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "unsync_shock_perfusing",
             "Use synchronized cardioversion rather than an unsynchronized shock on a perfusing organized rhythm to avoid R-on-T ventricular fibrillation.",
-        )
-    return None
+        ))
+    return combine_feedback(*warnings)
 
 
 LAST_MAX_EPI_BOLUS_MCG_KG = 1.0
@@ -315,7 +366,7 @@ def is_high_dose_epi_in_last(
     rate_mcg_min: float | None = None,
     target_ng_ml: float | None = None,
 ) -> bool:
-    """Return whether an epinephrine dose exceeds the weight-based LAST limit (<= 1 mcg/kg bolus)."""
+    """Return whether an epinephrine dose exceeds LAST limits (> 1 mcg/kg bolus, > 0.25 mcg/kg/min infusion, or > 5 ng/mL TCI)."""
     w = max(1.0, float(weight_kg))
     if bolus_mcg is not None and math.isfinite(bolus_mcg) and bolus_mcg > LAST_MAX_EPI_BOLUS_MCG_KG * w + 1e-9:
         return True
@@ -334,6 +385,7 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
     """Return dose-selection feedback for sugammadex based on block depth and recovery status."""
     if not math.isfinite(mg_per_kg) or mg_per_kg <= 0.0:
         return None
+    sync_pk_state(engine)
     roc_pk = engine.pk["roc"].state
     roc_exposed = (
         roc_pk.c1 > 1e-4
@@ -375,10 +427,22 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
     if developing and tof_count >= 2:
         return None
     if nmba_t1_pct >= 90.0 and roc_tof >= 90.0:
-        return ActionFeedback(
-            "sugammadex_unnecessary",
-            "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); additional sugammadex is unnecessary.",
-        )
+        if nmba_twitch_fraction(engine) < 0.90 or engine.state.tof < 90.0:
+            msg = (
+                "No residual rocuronium block remains; sugammadex does not reverse "
+                "depolarizing (succinylcholine) paralysis."
+            )
+        elif engine.state.twitch < 90.0:
+            msg = (
+                "No residual rocuronium block remains; sugammadex does not reverse "
+                "non-steroidal neuromuscular weakness."
+            )
+        else:
+            msg = (
+                "Neuromuscular recovery is already complete (TOF ratio ≥ 90%); "
+                "additional sugammadex is unnecessary."
+            )
+        return ActionFeedback("sugammadex_unnecessary", msg)
     if tof_count < 2:
         recent_mg = sum(
             r.amount
@@ -413,95 +477,105 @@ def check_drug_administration(
         or (target is not None and (not math.isfinite(target) or target <= 0.0))
     ):
         return None
+    warnings: list[ActionFeedback] = []
     if engine.event_active("last_crisis"):
         if key == "vaso":
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "vasopressin_in_last",
                 "Vasopressin is contraindicated in local anesthetic systemic toxicity; it worsens pulmonary edema, lactic acidosis, and resuscitation outcomes.",
-            )
+            ))
         if key in {"esmolol", "labetalol"}:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "beta_blocker_in_last",
                 "Beta-blockers are avoided in local anesthetic systemic toxicity and can precipitate cardiovascular collapse.",
-            )
+            ))
         if key in {"lidocaine", "bupivacaine", "ropivacaine"}:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "lidocaine_in_last",
                 "Avoid local anesthetics (including lidocaine, bupivacaine, or ropivacaine) during LAST; sodium-channel blockade is additive.",
-            )
+            ))
         if key == "flumazenil":
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "flumazenil_in_last",
                 "Flumazenil reverses benzodiazepine seizure protection and lowers the seizure threshold during LAST.",
-            )
+            ))
         if key == "epi" and is_high_dose_epi_in_last(
             engine.patient.weight,
             bolus_mcg=amount,
             rate_mcg_min=(rate_per_s * 60.0) if rate_per_s is not None else None,
             target_ng_ml=target,
         ):
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "high_dose_epi_in_last",
                 "Use reduced epinephrine doses (≤ 1 mcg/kg) in LAST; high doses impair lipid rescue.",
-            )
+            ))
         if (
             key == "propofol"
             and (engine.toxicity.conduction_block >= 0.15 or engine.toxicity.contractility_loss >= 0.15)
             and (
-                (amount is not None and amount >= 50.0)
-                or (rate_per_s is not None and rate_per_s * 60.0 >= 0.075 * engine.patient.weight)
-                or (target is not None and target >= 2.0)
-                or (amount is None and rate_per_s is None and target is None)
+                (amount is None and rate_per_s is None and target is None)
+                or is_large_propofol_in_last(
+                    engine,
+                    bolus_mg=amount,
+                    rate_mcg_kg_min=(
+                        (rate_per_s * 60000.0 / max(1.0, float(engine.patient.weight)))
+                        if rate_per_s is not None
+                        else None
+                    ),
+                    target_ug_ml=target,
+                )
             )
         ):
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "propofol_in_last_cv",
                 "Avoid large propofol doses during LAST cardiovascular compromise; use benzodiazepines for seizures.",
-            )
+            ))
     if (
         key == "epi" and amount is not None and amount >= 1000.0
         and math.isfinite(engine._last_rosc_time)
         and not _in_arrest(engine)
     ):
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "epinephrine_after_rosc",
             "Circulation has returned. Reassess rhythm and perfusion before giving an arrest-dose epinephrine bolus.",
-        )
+        ))
     if key == "sugammadex" and amount is not None:
-        return check_sugammadex_dose(engine, amount / max(1.0, engine.patient.weight))
+        sug_fb = check_sugammadex_dose(engine, amount / max(1.0, engine.patient.weight))
+        if sug_fb is not None:
+            warnings.append(sug_fb)
     if key == "magnesium_sulfate" and engine.patient.renal_function <= 0.45:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "magnesium_in_renal_impairment",
             "Magnesium is cleared exclusively by the kidneys; severe renal impairment risks hypermagnesemic respiratory and cardiac toxicity.",
-        )
+        ))
     if key == "methylene_blue":
         added_mg_kg = (amount / engine.patient.weight) if (amount is not None and amount > 0.0) else 0.0
         if engine.methemoglobin.cumulative_mb_mg_kg + added_mg_kg > 7.0:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "methylene_blue_max_dose",
                 "Cumulative methylene blue exceeds 7 mg/kg and can paradoxically worsen methemoglobinemia.",
-            )
+            ))
     if key == "protamine" and engine.extracorporeal.is_active:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "protamine_on_bypass",
             "Protamine given during active extracorporeal circulation risks catastrophic circuit thrombosis.",
-        )
+        ))
     if key == "lipid" and engine.extracorporeal.is_active:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "lipid_on_extracorporeal",
             "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
-        )
+        ))
     if key == "insulin":
         if engine.glucose.arterial_glucose_mg_dl < 70.0:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "insulin_in_hypoglycemia",
                 "Insulin given during hypoglycemia (glucose < 70 mg/dL) risks severe neuroglycopenia.",
-            )
+            ))
         if engine.state.potassium < 3.5:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "insulin_in_hypokalemia",
                 "Insulin shifts potassium intracellularly and can worsen hypokalemia (K⁺ < 3.5 mmol/L).",
-            )
+            ))
     if key == "sodium_bicarbonate":
         ph_check = (
             regional_arterial_gases(engine, "upper")[3]
@@ -509,36 +583,34 @@ def check_drug_administration(
             else engine.state.ph
         )
         if ph_check > 7.50:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "bicarbonate_in_alkalemia",
                 "Sodium bicarbonate given during alkalemia (pH > 7.50) worsens metabolic alkalosis and hypocalcemia.",
-            )
+            ))
         if engine.state.sodium > 155.0:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "bicarbonate_in_hypernatremia",
                 "Hypertonic 8.4% sodium bicarbonate (1000 mEq/L Na⁺) can worsen severe hypernatremia (Na⁺ > 155 mmol/L).",
-            )
+            ))
     if key == "succinylcholine":
         if engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "succinylcholine_in_mh",
                 "Succinylcholine is contraindicated in malignant hyperthermia.",
-            )
+            ))
         if engine.state.potassium >= 5.5:
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "succinylcholine_in_hyperkalemia",
                 "Succinylcholine risks hyperkalemic cardiac arrest when serum potassium is elevated.",
-            )
-    if key in {"roc", "succinylcholine"}:
-        if _in_arrest(engine):
-            return None
+            ))
+    if key in {"roc", "succinylcholine"} and not _in_arrest(engine):
         unconscious, _ = _responsiveness(engine)
         if unconscious < 0.1 and not _induction_in_progress(engine):
-            return ActionFeedback(
+            warnings.append(ActionFeedback(
                 "awake_neuromuscular_block",
                 "Neuromuscular blocker given without adequate hypnosis.",
-            )
-    return None
+            ))
+    return combine_feedback(*warnings)
 
 
 def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFeedback | None:
@@ -568,7 +640,7 @@ def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None
 def check_neuraxial_coagulation(
     engine: SimulationEngine, *, action: str = "placement",
 ) -> ActionFeedback | None:
-    """Warn on neuraxial needle placement or catheter removal during anticoagulation or coagulopathy (ASRA 5th ed, Kopp 2026)."""
+    """Warn on neuraxial needle placement or catheter removal during anticoagulation or coagulopathy (ASRA 5th ed, Kopp 2026; plasma-heparin and ACT gates are simulator proxies for active UFH)."""
     coag = engine.coagulation.state
     emb = engine.embolism
     reasons = []
@@ -608,19 +680,18 @@ def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> 
     from anasim.extracorporeal.types import MembraneType
 
     mh_fb = check_volatile_in_mh(engine, sweep_sevo_percent)
-    if mh_fb is not None:
-        return mh_fb
+    pmp_fb = None
     if (
         engine.config.sevoflurane_enabled
         and sweep_sevo_percent > 0.0
         and engine.extracorporeal.is_active
         and engine.extracorporeal.state.membrane_type is MembraneType.PMP
     ):
-        return ActionFeedback(
+        pmp_fb = ActionFeedback(
             "pmp_volatile_delivery",
             "Polymethylpentene (PMP) oxygenator membranes strongly limit volatile anesthetic diffusion; expect low transfer and risk of awareness without IV sedation.",
         )
-    return None
+    return combine_feedback(mh_fb, pmp_fb)
 
 
 def _induction_in_progress(engine: SimulationEngine) -> bool:
@@ -630,7 +701,7 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
     """
     if (
         "propofol" in engine.tci
-        and engine.tci["propofol"].target >= 3.0
+        and engine.tci["propofol"].target >= 0.95 * max(0.5, float(engine.bis.c50))
         and engine.hemo.circulation_fraction() > 0.0
     ):
         return True

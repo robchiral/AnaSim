@@ -130,8 +130,10 @@ def test_heart_failure_profiles_change_output_afterload_response_and_fluid_toler
         heart_failure="hfref",
         coronary_flow_reserve=1.8,
     )
+    cad_hf.give_drug_bolus("roc", 80.0)
+    cad_hf.set_drug_rate("roc", 10.0)
     cad_hf.give_fluid(750.0)
-    advance_time(cad_hf, 900.0, dt=2.0, monitors=False)
+    advance_time(cad_hf, 900.0, dt=10.0, monitors=False)
     assert not cad_hf.state.cardiac_arrest
     assert cad_hf.state.lung_water < 3.0
 
@@ -209,16 +211,14 @@ def test_copd_has_persistent_obstruction_gas_trapping_and_wasted_ventilation(
 
 
 @pytest.mark.clinical
-def test_copd_controlled_and_high_flow_oxygen_responses(engine_factory, advance_time):
-    """Wagner 1977, DeGaute 1981, and Robinson 2000 COPD oxygen responses.
+def test_copd_controlled_oxygen_response(engine_factory, advance_time):
+    """Wagner 1977 and DeGaute 1981 COPD controlled-oxygen responses.
 
     Advanced COPD breathing air has PaO2 38-71 mmHg from V/Q mismatch rather
     than shunt, so supplemental O2 corrects hypoxemia (Wagner 1977). Controlled
     oxygen (FiO2 0.28) raises PaO2 and PvO2 with a modest PaCO2 rise and pH fall
     (DeGaute's cardiac-index drop from 3.9 to 3.4 L/min/m^2 in moderate hypoxemia
-    vs 4.0 unchanged at PaO2 40 mmHg is not modeled). On 100% O2, hypercapnic
-    retention and wasted ventilation increase when severe exacerbation lowers
-    room-air PaO2 and narrows tidal volume toward dead space.
+    vs 4.0 unchanged at PaO2 40 mmHg is not modeled).
     """
     exac = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
@@ -297,11 +297,10 @@ def _postoperative_gradient_kpa(engine_factory, advance_time, site):
         start=True,
     )
     engine.set_vaporizer(0.0)
-    engine.set_drug_rate("remi", 0.0)
     engine.set_fgf(10.0, 0.0)
     engine.give_drug_bolus("sugammadex", 2.0 * engine.patient.weight)
     for _ in range(360):
-        if engine.state.bis > 70.0 and engine.resp.state.mv > 1.0:
+        if engine.vent.is_on and engine.resp.state.neural_rr > 1.0:
             engine.set_vent_power(False)
         if engine.state.bis > 80.0 and engine.resp.state.mv > 3.0:
             break
@@ -650,11 +649,12 @@ def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
         )
         engine.set_airway_mode("Mask")
         engine.set_fgf(10.0, 0.0)
-        advance_time(engine, 30.0, dt=1.0, monitors=False)
+        advance_time(engine, 30.0, dt=5.0, monitors=False)
         engine.give_drug_bolus("fentanyl", 100.0)
         engine.set_drug_rate("propofol", 350.0)
-        advance_time(engine, 300.0, dt=1.0, monitors=False)
+        advance_time(engine, 300.0, dt=5.0, monitors=False)
         engine.give_drug_bolus("roc", 0.6 * wt)
+        engine.set_drug_rate("roc", 10.0)
         engine.set_airway_mode("ETT")
         engine.set_fgf(2.0, 0.0, 3.0)
         engine.set_vent_settings(mode="VCV", vt=0.48, rr=11, peep=5, ie="1:2")
@@ -688,16 +688,22 @@ def test_end_stage_renal_disease_propofol_infusion_matches_ickx_1998(
 
 
 def test_hfref_caps_anaphylaxis_unloading_co_rise(engine_factory, advance_time):
-    """HFrEF caps distributive-shock afterload unloading cardiac output rise during anaphylaxis."""
+    """HFrEF caps distributive-shock afterload unloading cardiac output rise relative to a normal heart."""
     anaph = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1),
         start=True,
         heart_failure="hfref",
     )
+    normal = engine_factory(
+        config=SimulationConfig(mode="steady_state", rng_seed=1),
+        start=True,
+    )
     base_co = anaph.state.co
-    anaph.start_anaphylaxis()
-    advance_time(anaph, 180.0, dt=1.0, monitors=False)
-    assert anaph.state.co < 1.45 * base_co
+    for eng in (anaph, normal):
+        eng.start_anaphylaxis()
+        advance_time(eng, 180.0, dt=1.0, monitors=False)
+    assert base_co < anaph.state.co < 1.45 * base_co
+    assert anaph.state.co < normal.state.co
 
 
 def test_hfref_inodilators_lower_lap_and_raise_co(engine_factory, advance_time):

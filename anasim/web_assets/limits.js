@@ -76,7 +76,9 @@ export class AlarmLimits {
   }
 
   setDisabled(disabled) {
-    this.disabled = Boolean(disabled);
+    const next = Boolean(disabled);
+    if (this.disabled === next) return;
+    this.disabled = next;
     if (this.disabled && this.dialog.open) this.dialog.close();
     this.syncTiles();
   }

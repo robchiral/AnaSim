@@ -95,6 +95,8 @@ def compression_quality_factors(
     Rate follows canine Feneley 1988 and Meaney 2013; depth follows Sheak 2015;
     incomplete recoil / leaning follows porcine Yannopoulos 2005 and Zuercher 2010.
     """
+    if rate == COMPRESSION_RATE and depth_cm == COMPRESSION_DEPTH_CM and recoil == COMPRESSION_RECOIL:
+        return 1.0, 1.0, 0.0
     r_raw = float(rate)
     d_raw = float(depth_cm)
     rec_raw = float(recoil)
@@ -248,10 +250,10 @@ class Defibrillator:
         return "waiting_for_r" if self.waiting_for_r else "ready"
 
     def charge(self, time: float, energy_j: float | None = None) -> None:
-        if energy_j is not None:
-            self.set_energy(energy_j)
         if not math.isfinite(time):
             return
+        if energy_j is not None:
+            self.set_energy(energy_j)
         if self.status(time) == "idle":
             self.charged_energy_j = self.energy_j
             self.ready_at = time + self.charge_time_s(self.charged_energy_j)

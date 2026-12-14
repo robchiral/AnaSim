@@ -31,8 +31,8 @@ IDIOVENTRICULAR_FAILURE = 0.65  # QRS reaches 120 ms
 _COMPRESSION_ARTIFACT_MV = 0.6
 _INF = math.inf
 
-# Displayed leads. V5 scales lead II's narrow-complex P, q, R, s, and T(-U) waves
-# toward typical lateral precordial voltages (teaching calibration). Ischemic ST
+# Displayed leads. V5 scales lead II's P, q, R, s, and T(-U) waves in 3-component
+# q-R-s morphologies toward typical lateral precordial voltages (teaching calibration). Ischemic ST
 # depression is not lead-specific in the model, so both leads show the same ST.
 LEADS = ("II", "V5")
 _LEAD_GAINS: dict[str, tuple[float, float, float, float, float]] = {
@@ -145,8 +145,9 @@ class _Morphology:
         amplitude = base_t * (1.0 - wide) + _DISCORDANT_T_MV * size * wide
         result = waves + ((peak, amplitude, width),)
         if hypok > 0.0:
-            # Hypokalemia produces an upright post-T U wave peaking ~95 ms after T end
-            # with U/T > 1 at K <= 2.7 mEq/L while true QT stays unchanged (Surawicz 1957, 1967).
+            # Hypokalemia flattens T and adds an upright post-T U wave without prolonging
+            # true QT (Surawicz 1957, 1967; clinical U/T > 1 typically below ~2.7 mEq/L).
+            # Calibrated peak ~95 ms past T end, crossing U/T = 1 near K = 2.57 mEq/L in sinus rhythm.
             u_amp = 0.14 * (hypok ** 1.1) * (1.0 - qrs_wide)
             if u_amp > 1e-6:
                 rr = max(0.12, min(10.0, preceding_rr_s)) if math.isfinite(preceding_rr_s) else 0.8
@@ -364,24 +365,29 @@ class ECGMonitor:
         n_p = len(morphology.p)
         n_qrs = len(morphology.qrs)
         p_gain, q_gain, r_gain, s_gain, t_gain = self._lead_gains
-        # Lead gains apply to narrow q-R-s complexes; wide ventricular complexes keep lead II shape.
+        # Lead gains apply to 3-component q-R-s morphologies; monomorphic VTACH (2-component) keeps lead II shape.
         gains = (
             (p_gain,) * n_p + ((q_gain, r_gain, s_gain) if n_qrs == 3 else (1.0,) * n_qrs)
             if self._lead != "II"
             else None
         )
+        cached_prec_rr = -1.0
+        cached_beat_waves: tuple[tuple[float, float, float], ...] = ()
         for r_time, preceding_rr in beats:
             is_next = r_time > 0.0
-            for index, (offset, amplitude, width) in enumerate(morphology.waves(
-                preceding_rr,
-                p_scale,
-                ischemic_wide,
-                peaked_t,
-                hyperk=hyperk,
-                pr_shift_s=pr_shift_s,
-                hypok=hypok,
-                hypocalcemia_qtc_shift_s=hypoca_qtc_shift_s,
-            )):
+            if preceding_rr != cached_prec_rr:
+                cached_prec_rr = preceding_rr
+                cached_beat_waves = morphology.waves(
+                    preceding_rr,
+                    p_scale,
+                    ischemic_wide,
+                    peaked_t,
+                    hyperk=hyperk,
+                    pr_shift_s=pr_shift_s,
+                    hypok=hypok,
+                    hypocalcemia_qtc_shift_s=hypoca_qtc_shift_s,
+                )
+            for index, (offset, amplitude, width) in enumerate(cached_beat_waves):
                 if gains is not None:
                     amplitude *= gains[index] if index < len(gains) else t_gain
                 center = r_time + offset
@@ -475,12 +481,22 @@ class ECGMonitor:
 
     def _st_profile(self, t: float) -> float:
         """Horizontal from the J point, then back to baseline through the T wave."""
-        if self._st_window is None:
+        win = self._st_window
+        if win is None:
             return 0.0
-        j_point, t_onset, t_end = self._st_window
-        if t <= j_point - 0.01 or t >= t_end:
+        j_point, t_onset, t_end = win
+        j_lo = j_point - 0.01
+        if t <= j_lo or t >= t_end:
             return 0.0
-        return _ramp(t, (j_point - 0.01, j_point + 0.01)) * (1.0 - _ramp(t, (t_onset, t_end)))
+        if t < j_point + 0.01:
+            x1 = (t - j_lo) * 50.0
+            r1 = x1 * x1 * (3.0 - 2.0 * x1)
+        else:
+            r1 = 1.0
+        if t <= t_onset:
+            return r1
+        x2 = (t - t_onset) / (t_end - t_onset)
+        return r1 * (1.0 - x2 * x2 * (3.0 - 2.0 * x2))
 
     def step_raw(
         self,

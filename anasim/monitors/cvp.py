@@ -17,12 +17,49 @@ _CUTOFF_SIGMAS = 4.0
 # Right atrial pressure follows a share of each chest compression pulse.
 COMPRESSION_TRANSMISSION = 0.8
 
+_A_CENTER, _A_AMP, _A_WIDTH = _A_WAVE
+_A_CUTOFF = _CUTOFF_SIGMAS * _A_WIDTH
+_A_COEFF = -0.5 / (_A_WIDTH * _A_WIDTH)
 
-def _gauss(t: float, center: float, amplitude: float, width: float) -> float:
-    offset = t - center
-    if abs(offset) > _CUTOFF_SIGMAS * width:
-        return 0.0
-    return amplitude * math.exp(-0.5 * (offset / width) ** 2)
+_C_CENTER, _C_AMP, _C_WIDTH = _C_WAVE
+_C_CUTOFF = _CUTOFF_SIGMAS * _C_WIDTH
+_C_COEFF = -0.5 / (_C_WIDTH * _C_WIDTH)
+
+_X_CUTOFF = _CUTOFF_SIGMAS * _X_WIDTH
+_X_COEFF = -0.5 / (_X_WIDTH * _X_WIDTH)
+
+_V_CUTOFF = _CUTOFF_SIGMAS * _V_WIDTH
+_V_COEFF = -0.5 / (_V_WIDTH * _V_WIDTH)
+
+_Y_CUTOFF = _CUTOFF_SIGMAS * _Y_WIDTH
+_Y_COEFF = -0.5 / (_Y_WIDTH * _Y_WIDTH)
+
+_SQRT_2PI = 2.5066282746310002
+_BASE_AREA = (_C_AMP * _C_WIDTH + _V_AMPLITUDE * _V_WIDTH + _Y_AMPLITUDE * _Y_WIDTH)
+_A_AREA = _A_AMP * _A_WIDTH
+_EXP = math.exp
+_INF = math.inf
+
+# 1-entry cache for beat-invariant CVP geometry (rr_prev, rr_curr, a_weight).
+_LAST_GEOM_KEY: tuple[float, float, float] | None = None
+_LAST_GEOM_VAL: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def _systolic_waves_fast(ts: float, x_peak: float, x_amp: float, v_peak: float, y_peak: float) -> float:
+    total = 0.0
+    dc = ts - _C_CENTER
+    if -_C_CUTOFF <= dc <= _C_CUTOFF:
+        total += _C_AMP * _EXP(_C_COEFF * dc * dc)
+    dx = ts - x_peak
+    if -_X_CUTOFF <= dx <= _X_CUTOFF:
+        total += x_amp * _EXP(_X_COEFF * dx * dx)
+    dv = ts - v_peak
+    if -_V_CUTOFF <= dv <= _V_CUTOFF:
+        total += _V_AMPLITUDE * _EXP(_V_COEFF * dv * dv)
+    dy = ts - y_peak
+    if -_Y_CUTOFF <= dy <= _Y_CUTOFF:
+        total += _Y_AMPLITUDE * _EXP(_Y_COEFF * dy * dy)
+    return total
 
 
 def cvp_pressure(
@@ -42,64 +79,72 @@ def cvp_pressure(
     Without organized atrial activity the a wave disappears and the x descent
     shrinks, as in atrial fibrillation or hyperkalemic atrial standstill.
     """
-    mean = float(mean_mmhg) if math.isfinite(mean_mmhg) else 0.0
-    comp = float(compression_pulse) if (math.isfinite(compression_pulse) and compression_pulse > 0.0) else 0.0
+    global _LAST_GEOM_KEY, _LAST_GEOM_VAL
+    mean = float(mean_mmhg) if -_INF < mean_mmhg < _INF else 0.0
+    comp = float(compression_pulse) if (0.0 < compression_pulse < _INF) else 0.0
     if comp > 0.0:
         return mean + COMPRESSION_TRANSMISSION * comp
-    mech = (
-        min(1.0, max(0.0, float(mechanical_scale)))
-        if math.isfinite(mechanical_scale)
-        else 0.0
-    )
+    if -_INF < mechanical_scale < _INF:
+        mech = 0.0 if mechanical_scale <= 0.0 else (1.0 if mechanical_scale >= 1.0 else float(mechanical_scale))
+    else:
+        mech = 0.0
     if (
         not organized
         or mech <= 0.0
-        or not math.isfinite(elapsed_s)
-        or not math.isfinite(rr_interval_s)
-        or not (rr_interval_s > 0.0)
+        or not (-_INF < elapsed_s < _INF)
+        or not (0.0 < rr_interval_s < _INF)
     ):
         return mean
+    rr_curr = float(rr_interval_s)
     rr_prev = (
         float(preceding_rr_s)
-        if preceding_rr_s is not None and math.isfinite(preceding_rr_s) and preceding_rr_s > 0.0
-        else float(rr_interval_s)
+        if (preceding_rr_s is not None and 0.0 < preceding_rr_s < _INF)
+        else rr_curr
     )
-    rr_curr = float(rr_interval_s)
-    a_weight = (
-        min(1.0, max(0.0, float(atrial_scale)))
-        if (atrial_scale is not None and math.isfinite(atrial_scale))
-        else (1.0 if atrial else 0.0)
-    )
-    qt = _QTC_S * max(0.12, min(10.0, rr_prev)) ** (1.0 / 3.0)
-    scale = mech * (0.5 + 0.5 * min(1.0, max(0.0, mean / 8.0)))
-    t = float(elapsed_s) % rr_curr
-    x_amp = _X_AMPLITUDE * (0.5 + 0.5 * a_weight)
-    v_peak = _V_FRACTION * qt
-    y_peak = v_peak + _Y_DELAY_S
+    if atrial_scale is not None and -_INF < atrial_scale < _INF:
+        a_weight = 0.0 if atrial_scale <= 0.0 else (1.0 if atrial_scale >= 1.0 else float(atrial_scale))
+    else:
+        a_weight = 1.0 if atrial else 0.0
 
-    def _systolic_waves(ts: float) -> float:
-        return (
-            _gauss(ts, *_C_WAVE)
-            + _gauss(ts, _X_FRACTION * qt, x_amp, _X_WIDTH)
-            + _gauss(ts, v_peak, _V_AMPLITUDE, _V_WIDTH)
-            + _gauss(ts, y_peak, _Y_AMPLITUDE, _Y_WIDTH)
-        )
+    geom_key = (rr_prev, rr_curr, a_weight)
+    if geom_key == _LAST_GEOM_KEY:
+        x_peak, x_amp, v_peak, y_peak, mean_offset = _LAST_GEOM_VAL
+    else:
+        rr_clamped = 0.12 if rr_prev < 0.12 else (10.0 if rr_prev > 10.0 else rr_prev)
+        qt = _QTC_S * (rr_clamped ** (1.0 / 3.0))
+        x_peak = _X_FRACTION * qt
+        x_amp = _X_AMPLITUDE * (0.5 + 0.5 * a_weight)
+        v_peak = _V_FRACTION * qt
+        y_peak = v_peak + _Y_DELAY_S
+        area = (_BASE_AREA + x_amp * _X_WIDTH + a_weight * _A_AREA) * _SQRT_2PI
+        mean_offset = area / (rr_curr if rr_curr > 0.15 else 0.15)
+        _LAST_GEOM_KEY = geom_key
+        _LAST_GEOM_VAL = (x_peak, x_amp, v_peak, y_peak, mean_offset)
+
+    mean_norm = mean * 0.125
+    if mean_norm < 0.0:
+        mean_norm = 0.0
+    elif mean_norm > 1.0:
+        mean_norm = 1.0
+    scale = mech * (0.5 + 0.5 * mean_norm)
+    t = float(elapsed_s) % rr_curr
 
     # Sum current beat and prior-beat tails (v/y wrap past R at HR >= 120 bpm).
-    wave = _systolic_waves(t) + _systolic_waves(t + rr_prev)
+    wave = _systolic_waves_fast(t, x_peak, x_amp, v_peak, y_peak) + _systolic_waves_fast(
+        t + rr_prev, x_peak, x_amp, v_peak, y_peak,
+    )
     if rr_prev < 0.45:
-        wave += _systolic_waves(t + 2.0 * rr_prev)
+        wave += _systolic_waves_fast(t + 2.0 * rr_prev, x_peak, x_amp, v_peak, y_peak)
     if a_weight > 0.0:
         # The a wave straddles the R peak: its tail ends this beat's window.
-        wave += a_weight * (_gauss(t, *_A_WAVE) + _gauss(t - rr_curr, *_A_WAVE))
+        a_sum = 0.0
+        da1 = t - _A_CENTER
+        if -_A_CUTOFF <= da1 <= _A_CUTOFF:
+            a_sum += _A_AMP * _EXP(_A_COEFF * da1 * da1)
+        da2 = t - rr_curr - _A_CENTER
+        if -_A_CUTOFF <= da2 <= _A_CUTOFF:
+            a_sum += _A_AMP * _EXP(_A_COEFF * da2 * da2)
+        wave += a_weight * a_sum
     # Subtract analytical periodic cycle mean so fast HR does not drift mean CVP upward.
-    sqrt_2pi = 2.5066282746310002
-    area = (
-        _C_WAVE[1] * _C_WAVE[2]
-        + x_amp * _X_WIDTH
-        + _V_AMPLITUDE * _V_WIDTH
-        + _Y_AMPLITUDE * _Y_WIDTH
-        + a_weight * _A_WAVE[1] * _A_WAVE[2]
-    ) * sqrt_2pi
-    wave -= area / max(0.15, rr_curr)
-    return max(-5.0, mean + scale * wave)
+    val = mean + scale * (wave - mean_offset)
+    return val if val > -5.0 else -5.0

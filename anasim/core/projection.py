@@ -666,11 +666,6 @@ def isolated_cpb_volume_ml(engine: SimulationEngine, flow_override: float | None
     return max(0.0, engine.hemo.blood_volume - engine.hemo.patient_blood_volume)
 
 
-def effective_mixing_blood_volume_ml(engine: SimulationEngine, flow_override: float | None = None) -> float:
-    """Circulating blood volume participating in patient gas and PK mixing (mL)."""
-    return engine.hemo.patient_blood_volume if is_cpb_isolated(engine, flow_override) else engine.hemo.blood_volume
-
-
 def cpb_open_drainage_state(
     engine: SimulationEngine,
     art_flow_l_min: float,
@@ -698,7 +693,7 @@ def regional_arterial_gases(
         if bed == "coronary":
             return (
                 float(st.coronary_sao2),
-                float(st.upper_body_pao2),
+                float(st.coronary_pao2),
                 float(st.coronary_paco2_37),
                 float(st.coronary_ph_37),
             )
@@ -1162,27 +1157,44 @@ def project_arterial(
     state.art_map = float(art_reading.mean)
 
 
-def _projected_st_depression(hemo, hemo_state: HemoState, engine: SimulationEngine | None = None) -> float:
-    paced_wide = hemo_state.paced_capture and hemo_state.paced_mode != "aai"
-    st_scale = st_analyzable_scale(
+def cached_st_analyzable_scale(
+    engine: SimulationEngine,
+    hemo_state: HemoState,
+    sodium_block: float | None = None,
+) -> float:
+    """Return cached st_analyzable_scale for the current conduction/rhythm state."""
+    hemo = engine.hemo
+    sb = engine.toxicity.conduction_block if sodium_block is None else sodium_block
+    st_key = (
         hemo_state.rhythm_type,
         hemo.coronary.energy_failure,
-        hemo.sodium_block,
+        sb,
         hemo.hyperkalemia_block,
         hemo.magnesium_block,
-        paced_wide_qrs=paced_wide,
+        hemo_state.paced_capture and hemo_state.paced_mode != "aai",
     )
+    cached = engine._st_scale_cache
+    if cached is not None and cached[0] == st_key:
+        return cached[1]
+    st_scale = st_analyzable_scale(
+        st_key[0], st_key[1], st_key[2], st_key[3], st_key[4], paced_wide_qrs=st_key[5],
+    )
+    engine._st_scale_cache = (st_key, st_scale)
+    return st_scale
+
+
+def _projected_st_depression(hemo, hemo_state: HemoState, engine: SimulationEngine | None = None) -> float:
     if engine is not None:
-        engine._st_scale_cache = (
-            (
-                hemo_state.rhythm_type,
-                hemo.coronary.energy_failure,
-                hemo.sodium_block,
-                hemo.hyperkalemia_block,
-                hemo.magnesium_block,
-                paced_wide,
-            ),
-            st_scale,
+        st_scale = cached_st_analyzable_scale(engine, hemo_state, sodium_block=hemo.sodium_block)
+    else:
+        paced_wide = hemo_state.paced_capture and hemo_state.paced_mode != "aai"
+        st_scale = st_analyzable_scale(
+            hemo_state.rhythm_type,
+            hemo.coronary.energy_failure,
+            hemo.sodium_block,
+            hemo.hyperkalemia_block,
+            hemo.magnesium_block,
+            paced_wide_qrs=paced_wide,
         )
     return hemo.coronary.st_depression_mv * st_scale
 
@@ -1215,21 +1227,24 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
             state.lower_sao2 = st.lower_body_sao2
             return
     else:
-        state.ecmo_mode = "none"
-        state.ecmo_flow = 0.0
-        state.ecmo_sweep = 0.0
-        state.ecmo_recirculation = 0.0
-        state.ecmo_o2_transfer = 0.0
-        state.ecmo_co2_removal = 0.0
-        state.cpb_reservoir_ml = 0.0
-        state.cpb_cross_clamp = False
-        state.cpb_arterial_line_pressure = 0.0
-        state.cpb_cardioplegia_protocol = st.cardioplegia_protocol
-        state.cpb_cardioplegia_route = st.cardioplegia_route
-        state.cpb_cardioplegia_active = False
-        state.cpb_cardioplegia_protection = 0.0
-        state.cpb_cardioplegia_redose_due_s = 0.0
-        state.cpb_cs_pressure = 0.0
+        if state.ecmo_mode != "none":
+            state.ecmo_mode = "none"
+            state.ecmo_flow = 0.0
+            state.ecmo_sweep = 0.0
+            state.ecmo_recirculation = 0.0
+            state.ecmo_o2_transfer = 0.0
+            state.ecmo_co2_removal = 0.0
+            state.cpb_reservoir_ml = 0.0
+            state.cpb_cross_clamp = False
+            state.cpb_arterial_line_pressure = 0.0
+            state.cpb_cardioplegia_active = False
+            state.cpb_cardioplegia_protection = 0.0
+            state.cpb_cardioplegia_redose_due_s = 0.0
+            state.cpb_cs_pressure = 0.0
+        if state.cpb_cardioplegia_protocol != st.cardioplegia_protocol:
+            state.cpb_cardioplegia_protocol = st.cardioplegia_protocol
+        if state.cpb_cardioplegia_route != st.cardioplegia_route:
+            state.cpb_cardioplegia_route = st.cardioplegia_route
         state.cpb_myocardial_temp_c = effective_myocardial_temp_c(engine)
     if engine.resp.has_regional_arterial_pools:
         state.upper_sao2 = engine.resp.upper_arterial_gases[0]
@@ -1651,8 +1666,8 @@ def step_respiration(
         lung_volume_l=lung_volume_l,
         shunt_fraction=engine.aeration.shunt_fraction,
         temp_c=state.temp_c,
-        # Positive-pressure ventilation at ZEEP still produces ~1.0-2.5 cmH2O of
-        # intrinsic end-expiratory/tidal distension (Weingarten 2010), tapering off by PEEP 5.
+        # Calibrated +1.0 cmH2O end-expiratory distension at ZEEP (tapering off by PEEP 5),
+        # reflecting intrinsic ventilator PEEP (~2.5 cmH2O in Weingarten 2010).
         airway_pressure=(
             engine.resp_mech.peep
             + 1.0 * supported_share * clamp01((5.0 - engine.resp_mech.peep) / 5.0)
@@ -1791,16 +1806,38 @@ def compute_pit_estimates(engine: SimulationEngine, dt: float) -> tuple[float, f
     return paw_base - eff_gain * effort_inst, paw_base - eff_gain * effort_smooth
 
 
-def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState) -> tuple[float, float]:
-    """Return reference (SBP, DBP) mmHg including CPR envelope or pulseless stasis."""
-    arterial_static = arterial_static_pressure(hemo_state)
+def physical_compression_pressures(
+    engine: SimulationEngine,
+    hemo_state: HemoState,
+) -> tuple[float, float, float, bool] | None:
+    """Return (cpr_sbp, cpr_dbp, cvp_pulse_span, art_active) when physical compressions are active.
+
+    During ECPR or beating-heart compressions where hemodynamic cpr_weight has tapered
+    to 0, thoracic compressions still transmit pulsatile pressure waves to CVP (and to
+    unclamped VA-ECMO arterial traces unless the aorta is cross-clamped).
+    """
+    if not hemo_state.compressions:
+        return None
+    _, pulse_mult, rap_leaning_add = compression_quality_factors(
+        engine.hemo.cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
+    )
+    p_map = clamp(float(hemo_state.map), 0.0, 300.0) if math.isfinite(hemo_state.map) else 0.0
+    vp = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
+    pump_w = clamp01(float(hemo_state.pump_flow) / 0.5) if math.isfinite(hemo_state.pump_flow) else 0.0
+    cvp_floor = 26.0 * pulse_mult * pump_w
+    if engine.extracorporeal.state.aortic_cross_clamp:
+        return p_map, p_map, cvp_floor, False
+    unclamped_pump = pump_w > 0.0
+    mech_sbp = p_map
+    mech_dbp = p_map
+    if unclamped_pump:
+        art_span = pump_w * max(10.0, 22.0 * pulse_mult * max(0.35, clamp01(engine.hemo.cpr_filling_factor)))
+        mech_sbp = clamp(p_map + 0.65 * art_span, 0.0, 300.0)
+        mech_dbp = clamp(max(vp, p_map - 0.35 * art_span), 0.0, mech_sbp)
     if hemo_state.cpr_weight > 0.0:
         cpr_sbp = float(hemo_state.cpr_sbp)
         cpr_dbp = float(hemo_state.cpr_dbp)
         if cpr_sbp <= 0.0 and cpr_dbp <= 0.0:
-            _, pulse_mult, rap_leaning_add = compression_quality_factors(
-                engine.hemo.cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
-            )
             cpr_sbp, cpr_dbp = compression_pressures(
                 hemo_state.cpr_perfusion_map,
                 hemo_state.venous_pressure,
@@ -1808,7 +1845,27 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
                 pulse_scale=pulse_mult,
                 leaning_rap=rap_leaning_add,
             )
-        if hemo_state.intrinsic_co > 0.0 and hemo_state.rhythm_type not in PULSELESS_RHYTHMS:
+        if unclamped_pump:
+            cpr_sbp = max(cpr_sbp, mech_sbp)
+            cpr_dbp = clamp(min(cpr_dbp, mech_dbp), vp, cpr_sbp)
+        return cpr_sbp, cpr_dbp, max(max(0.0, cpr_sbp - cpr_dbp), cvp_floor), True
+    if unclamped_pump:
+        return mech_sbp, mech_dbp, max(max(0.0, mech_sbp - mech_dbp), cvp_floor), True
+    return p_map, p_map, 0.0, False
+
+
+def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState) -> tuple[float, float]:
+    """Return reference (SBP, DBP) mmHg including CPR envelope or pulseless stasis."""
+    arterial_static = arterial_static_pressure(hemo_state)
+    comp_press = physical_compression_pressures(engine, hemo_state)
+    if comp_press is not None and comp_press[3]:
+        cpr_sbp, cpr_dbp, _, _ = comp_press
+        if (
+            hemo_state.intrinsic_co > 0.0
+            and hemo_state.sv > 0.0
+            and hemo_state.hr > 0.0
+            and hemo_state.rhythm_type not in PULSELESS_RHYTHMS
+        ):
             beat_map = (
                 clamp(
                     max(
@@ -1858,23 +1915,17 @@ def build_seeded_arterial_sample(
     """Build a seeded ArterialPressureSample honoring beating-heart + CPR envelopment."""
     from anasim.monitors.arterial import ArterialPressureSample
 
-    if hemo_state.cpr_weight > 0.0:
+    comp_press = physical_compression_pressures(engine, hemo_state)
+    if comp_press is not None and comp_press[3]:
         engine.compression_clock.set_rate(engine.hemo.cpr_rate)
-        if hemo_state.cpr_sbp > 0.0 or hemo_state.cpr_dbp > 0.0:
-            cpr_sbp, cpr_dbp = float(hemo_state.cpr_sbp), float(hemo_state.cpr_dbp)
-        else:
-            _, pulse_scale, leaning_rap = compression_quality_factors(
-                engine.hemo.cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
-            )
-            cpr_sbp, cpr_dbp = compression_pressures(
-                hemo_state.cpr_perfusion_map,
-                hemo_state.venous_pressure,
-                filling_factor=engine.hemo.cpr_filling_factor,
-                pulse_scale=pulse_scale,
-                leaning_rap=leaning_rap,
-            )
+        cpr_sbp, cpr_dbp, _, _ = comp_press
         comp_sample = engine.compression_clock.sample(hemo_state.rhythm_type)
-        if hemo_state.intrinsic_co > 0.0:
+        if (
+            hemo_state.intrinsic_co > 0.0
+            and hemo_state.sv > 0.0
+            and hemo_state.hr > 0.0
+            and hemo_state.rhythm_type not in PULSELESS_RHYTHMS
+        ):
             beat_map = (
                 clamp(
                     max(
@@ -1905,7 +1956,8 @@ def build_seeded_arterial_sample(
                 float(max(intrinsic_art.mean, comp_mean)),
             )
         return engine.arterial_waveform.step_compressions(comp_sample, cpr_sbp, cpr_dbp)
-    engine.compression_clock.stop()
+    if not hemo_state.compressions:
+        engine.compression_clock.stop()
     static_p = arterial_static_pressure(hemo_state)
     return engine.arterial_waveform.seed(
         cardiac_sample,
@@ -2036,6 +2088,18 @@ def step_coronary_from_state(
     else:
         intrinsic_sbp = ref_sbp * int_gate
     art_hb = float(engine.resp._arterial_hb)
+    cpg_infusing = bool(
+        ecmo.is_cpb
+        and ecmo.state.cardioplegia_active_infusion
+        and not ecmo.cardioplegia.infusion_stalled
+    )
+    coronary_hb = art_hb
+    coronary_po2: float | None = None
+    if aortic_cross_clamp and cpg_infusing:
+        rec = ecmo.cardioplegia.recipe(ecmo.cardioplegia.protocol, ecmo.cardioplegia.phase)
+        coronary_hb = art_hb * (1.0 - rec.crystalloid_fraction)
+        coronary_sao2 = float(ecmo.state.post_oxy_so2)
+        coronary_po2 = float(ecmo.state.post_oxy_po2)
     coronary = hemo.coronary
     before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     coronary_temp = effective_myocardial_temp_c(engine)
@@ -2046,7 +2110,7 @@ def step_coronary_from_state(
     eff_lap_tm = hemo._effective_lap_tm() if lap_tm is None else float(lap_tm)
     coronary_lap = max(eff_lap_tm + hemo._pneumo_icp_add, hemo_state.venous_pressure)
     coronary.step(
-        dt, hemo_state.hr, coronary_sbp, coronary_dbp, coronary_lap, art_hb,
+        dt, hemo_state.hr, coronary_sbp, coronary_dbp, coronary_lap, coronary_hb,
         coronary_sao2, hemo.myocardial_hypoxia,
         fibrillating=hemo_state.rhythm_type == RhythmType.VFIB, compressions=cpr_driving,
         venous_pressure=hemo_state.venous_pressure,
@@ -2057,20 +2121,21 @@ def step_coronary_from_state(
         aortic_cross_clamp=aortic_cross_clamp,
         cardioplegia_arrest=cardioplegia_arrest,
         cardioplegia_protection=cpg_prot,
-        cardioplegia_infusing=bool(ecmo.is_cpb and ecmo.state.cardioplegia_active_infusion),
+        cardioplegia_infusing=cpg_infusing,
         temp_c=coronary_temp,
+        po2=coronary_po2,
     )
     after = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
-    if after != before:
-        if (
-            invalidate_cache
-            and (
-                abs(after[0] - before[0]) > 1e-6
-                or abs(after[1] - before[1]) > 1e-6
-                or abs(after[2] - before[2]) > 1e-6
-                or abs(after[3] - before[3]) > 1e-6
-            )
-        ):
+    if (
+        after != before
+        and (
+            abs(after[0] - before[0]) > 1e-6
+            or abs(after[1] - before[1]) > 1e-6
+            or abs(after[2] - before[2]) > 1e-6
+            or abs(after[3] - before[3]) > 1e-6
+        )
+    ):
+        if invalidate_cache:
             hemo.invalidate_state_cache()
         else:
             hemo._cached_state = None
@@ -2129,7 +2194,7 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
     perf_init, _ = monitor_core._peripheral_perfusion(hemo_state, base_co, base_svr, temp_factor)
     pp_init = state.sbp - state.dbp
     pp_gate = clamp01((pp_init - MIN_PULSE_PRESSURE_MMHG) / 4.0) if math.isfinite(pp_init) else 0.0
-    eff_compressions = hemo_state.cpr_weight > 0.0
+    eff_compressions = bool(hemo_state.compressions)
     co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
     spo2_perf = (
         0.0

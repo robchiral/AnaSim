@@ -181,7 +181,7 @@ def test_pea_arrest_alarm_toggles_without_lag(engine_factory):
 
 
 def test_disconnect_fires_vte_without_room_air_fio2_alarm(engine_factory, advance_time):
-    """Disconnecting the airway raises VTe LOW without a spurious room-air FiO2 LOW alarm."""
+    """Disconnecting the airway raises VTe LOW while suppressing a room-air FiO2 LOW alarm."""
     disc = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     disc.set_airway_mode("None")
     advance_time(disc, 1.0, dt=0.5)
@@ -192,7 +192,7 @@ def test_disconnect_fires_vte_without_room_air_fio2_alarm(engine_factory, advanc
 
 
 def test_pcv_to_vcv_mode_switch_avoids_spurious_vte_alarm(engine_factory, advance_time):
-    """Switching from PCV to VCV at matched volume does not raise a spurious VTe alarm."""
+    """Switching from PCV to VCV at matched volume does not trigger a VTe alarm."""
     switched = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     switched.set_vent_settings(mode="PCV", rr=12, vt=0.5, p_insp=14.0, peep=5.0, ie="1:2")
     advance_time(switched, 12.0, dt=0.5)
@@ -340,9 +340,8 @@ def test_empty_dialed_vaporizer_keeps_bis_high_alarm_active(engine_factory):
     vap.set_vaporizer(2.0)
     vap.vaporizer.state.level = 0.0
     vap._bis_anesthetized = True
-    vap.alarms.update({"BIS": 90.0}, dt=15.0)
     vap.step(0.5)
-    assert vap.state.alarms.get("BIS", {}).get("high") is True
+    assert vap.state.alarms["BIS"]["high"] is True
 
 
 def test_st_depression_alarm_requires_sustained_violation():
@@ -367,14 +366,14 @@ def test_awake_mask_fio2_arming_and_hypoxic_alarm(engine_factory, advance_time):
     # Once armed, dropping inspired O2 below 25% alarms promptly.
     awake.set_fgf(0.0, 10.0)
     advance_time(awake, 60.0, dt=1.0, monitors=True)
-    assert awake.state.alarms.get("FiO2", {}).get("low") is True
+    assert awake.state.alarms["FiO2"]["low"] is True
 
     # Connecting a mask with no O2 supply still triggers FiO2 LOW immediately.
     no_o2 = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=43), start=True)
     no_o2.set_oxygen_supply_connected(False)
     no_o2.set_airway_mode("Mask")
     no_o2.step(0.5)
-    assert no_o2.state.alarms.get("FiO2", {}).get("low") is True
+    assert no_o2.state.alarms["FiO2"]["low"] is True
 
 
 @pytest.mark.invariant
@@ -386,8 +385,8 @@ def test_drive_gas_loss_triggers_rr_and_vte_low_alarms(engine_factory, advance_t
     drive.set_oxygen_supply_connected(False)
     advance_time(drive, 25.0, dt=0.5, monitors=True)
     assert drive.state.vt == 0.0
-    assert drive.state.alarms.get("RR", {}).get("low") is True
-    assert drive.state.alarms.get("VTe", {}).get("low") is True
+    assert drive.state.alarms["RR"]["low"] is True
+    assert drive.state.alarms["VTe"]["low"] is True
 
 
 def test_capnography_apnea_alarm_counts_seconds_since_the_last_detected_breath(engine_factory, advance_time):
@@ -450,7 +449,7 @@ def test_paused_airway_and_neuraxial_transitions_update_apnea_timer_and_alarm(en
     eng.set_mask_seal(0.0)
     eng.set_vent_power(True)
     advance_time(eng, 25.0, dt=0.5)
-    assert eng.state.apnea_s >= 20.0 and eng.state.alarms.get("Apnea", {}).get("high") is True
+    assert eng.state.apnea_s >= 20.0 and eng.state.alarms["Apnea"]["high"] is True
     eng.stop()
     eng.set_vent_power(False)
     eng.set_airway_mode("None")
@@ -460,7 +459,7 @@ def test_paused_airway_and_neuraxial_transitions_update_apnea_timer_and_alarm(en
     hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=48), start=True)
     hs.trigger_high_spinal()
     advance_time(hs, 155.0, dt=1.0)
-    assert hs.state.apnea_s >= 20.0 and hs.state.alarms.get("Apnea", {}).get("high") is True
+    assert hs.state.apnea_s >= 20.0 and hs.state.alarms["Apnea"]["high"] is True
     hs.stop()
     hs.stop_neuraxial()
     assert hs.state.apnea_s == 0.0

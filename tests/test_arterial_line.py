@@ -529,4 +529,5 @@ def test_light_to_full_arterial_resync_preserves_beating_heart_cpr_envelope(engi
     art_before = eng.state.art_pressure
     eng.step(0.05)
     assert math.isfinite(eng.state.art_pressure)
+    assert eng.state.art_pressure >= min(eng.state.dbp, eng.hemo.state.cpr_dbp, art_before) - 10.0
     assert eng.state.art_pressure <= max(eng.state.sbp, eng.hemo.state.cpr_sbp, art_before) + 15.0

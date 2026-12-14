@@ -11,7 +11,7 @@ from anasim.patient.pd.anesthesia import (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DisturbanceEffects:
     bis: float = 0.0
     svr: float = 0.0
@@ -19,7 +19,7 @@ class DisturbanceEffects:
     hr: float = 0.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DisturbanceProfileSpec:
     """One time-varying stimulus and its lifecycle.
 
@@ -99,7 +99,7 @@ PROFILE_SPECS = {
         ]),
     ),
     # Routine clinical intubation keeps HR and MAP above the isolated pulse for several minutes (tube
-    # tolerance, airway care, and line placement). In 795 VitalDB TIVA and propofol-sevoflurane
+    # tolerance, airway care, and line placement). In VitalDB TIVA and propofol-sevoflurane
     # inductions, the same peak and literature blunting intensity (1.64) with a 3-fold slower decay
     # after 45 s was unanimously selected across all 5 subject-grouped CV folds for cuff MAP and
     # ECG HR over the 7 min after intubation while still returning to baseline within 5 min after

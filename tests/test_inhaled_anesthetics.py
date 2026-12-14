@@ -1,6 +1,7 @@
 """Volatile anesthetic and nitrous oxide pharmacokinetics, gas-exchange interactions, and PD endpoints."""
 
 import copy
+import math
 
 import pytest
 
@@ -93,7 +94,7 @@ def test_volatile_pk_sex_ffm_scaling_and_zero_lung_volume_guard(patient_factory)
     assert female.v_fat > male.v_fat
 
     male.step(0.1, 0.02, alveolar_vent_l=4.0, cardiac_output_l=5.0, lung_volume_l=0.0)
-    assert male.state.mac >= 0.0
+    assert math.isfinite(male.state.p_alv) and male.state.p_alv == 0.0 and male.state.mac == 0.0
 
 
 def test_low_cardiac_output_accelerates_brain_volatile_equilibration(engine_factory, advance_time):

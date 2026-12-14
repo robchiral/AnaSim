@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { MonitorAudio } from "../anasim/web_assets/audio.js";
+import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
+
+const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
 
 function setup(t) {
   let milliseconds = 0;
   const timers = new Map();
-  const elements = new Map(["sound-toggle", "alarm-silence", "alarm-countdown", "sound-status", "alarm-banner",
-    "pulse-volume", "alarm-volume", "pulse-volume-value", "alarm-volume-value"].map(id => [id, {
-    textContent: "", hidden: false, value: id === "pulse-volume" ? "35" : "45",
-    dataset: {}, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; },
-  }]));
-  const document = Object.assign(new EventTarget(), { hidden: false, getElementById: id => elements.get(id) });
+  const root = new MockElement("#document");
+  root.replaceChildren(...parseFragment(INDEX_HTML));
+  const elements = collectElementsById(root);
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    getElementById: (id) => elements.get(id) ?? null,
+  });
   const contexts = [];
   class AudioContext {
     constructor() {
@@ -102,9 +107,9 @@ test("sound starts off and follows modeled pulses, including low-perfusion AF an
   const { audio, contexts, notes, advance, snap } = setup(t);
   audio.update(snap());
   assert.equal(contexts.length, 0);
-  assert.equal(audio.toggle.attributes["aria-label"], "Enable sound");
+  assert.equal(audio.toggle.getAttribute("aria-label"), "Enable sound");
   await audio.setEnabled(true);
-  assert.equal(audio.toggle.attributes["aria-label"], "Mute sound");
+  assert.equal(audio.toggle.getAttribute("aria-label"), "Mute sound");
   for (const fixture of pleths) {
     audio.resetSession(0.05);
     const start = notes("pulse").length;
@@ -189,7 +194,7 @@ test("the compact alarm control appears only for running alarms and retains sile
   audio.update(alarm());
   assert.equal(audio.silence.hidden, false);
   assert.equal(audio.countdown.hidden, true);
-  assert.equal(audio.silence.attributes["aria-label"], "Silence alarms for 2 minutes");
+  assert.equal(audio.silence.getAttribute("aria-label"), "Silence alarms for 2 minutes");
   audio.silence.onclick();
   assert.equal(audio.countdown.textContent, "2:00");
   audio.update({ ...alarm(), running: false });
@@ -198,13 +203,13 @@ test("the compact alarm control appears only for running alarms and retains sile
   audio.update(alarm());
   assert.equal(audio.silence.hidden, false);
   assert.equal(audio.countdown.textContent, "1:59");
-  assert.match(audio.silence.attributes["aria-label"], /Resume alarms/);
+  assert.match(audio.silence.getAttribute("aria-label"), /Resume alarms/);
   audio.update(snap());
   assert.equal(audio.silence.hidden, true, "resolved flags hide the control even while silence remains");
   audio.update(alarm());
   elements.get("alarm-silence").onclick();
   assert.equal(audio.countdown.hidden, true);
-  assert.equal(audio.silence.attributes["aria-label"], "Silence alarms for 2 minutes");
+  assert.equal(audio.silence.getAttribute("aria-label"), "Silence alarms for 2 minutes");
 
   // Silencing one alarm is broken immediately when a new unacknowledged alarm fires.
   audio.silence.onclick();
@@ -410,4 +415,13 @@ test("semantic alarm escalations break silence and muted paused silence clears o
   }
   assert.equal(audio.banner.dataset.silenced, "false");
   assert.equal(audio.silencedAlarms.size, 0);
+
+  // Synthesized O2 supply disconnect (with empty snap.alarms) triggers high-priority audio and silence control.
+  audio.resetSession(0.05);
+  await audio.setEnabled(true);
+  const beforeSynth = notes("alarm").length;
+  audio.update(snap(3.0, { alarms: {}, controls: { o2_connected: false } }));
+  assert.equal(audio.alarmsShowing(), true);
+  assert.equal(audio.silence.hidden, false);
+  assert.equal(notes("alarm").length, beforeSynth + 10);
 });

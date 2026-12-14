@@ -2,32 +2,34 @@
 
 ## Unreleased
 
-- Made the patient monitor closer to a bedside anesthesia monitor, with an apnea
-  alarm, priority-coded alarms with adjustable limits, pulse rate, inspired CO₂,
-  lead V5, and an optional central venous pressure waveform.
-- Reorganized the browser monitor to fit one screen, expanded trends with logged
-  actions and a record table, and added keyboard shortcuts.
+- Updated the patient monitor with adjustable priority-coded alarms, apnea
+  detection, pulse rate, inspired CO₂, lead V5, and optional CVP.
+- Reorganized the browser layout onto one screen with trend action markers, a
+  record table, and keyboard shortcuts.
 - Added a clinical intubation stimulation profile and recalibrated anesthetic,
   vasopressor, and induction-apnea responses.
 - Added eCPR support for cardiac arrest and positive-pressure hemodynamic
   penalties during CPR.
 - Added hyperthermia cardiovascular and febrile thermoregulatory responses.
-- Added hypokalemia and hypocalcemia ECG changes and transient pulse-oximetry
-  desaturation after intravenous methylene blue.
-- Added heparin-specific ROTEM differentiation, acidemic hyperfibrinolysis, and
-  acute strong-ion equilibration for rapid fluid loads.
-- Added ASRA neuraxial anticoagulation warnings and calibrated BIS EMG and
-  gestational neuraxial spread.
+- Added hypokalemia and hypocalcemia ECG morphology changes.
+- Added transient optical pulse-oximetry desaturation after intravenous
+  methylene blue.
+- Added heparin-specific ROTEM differentiation and acidemic hyperfibrinolysis.
+- Added acute strong-ion equilibration for rapid fluid loads.
+- Added ASRA neuraxial anticoagulation warnings and calibrated gestational
+  neuraxial spread.
+- Calibrated BIS EMG responses for paralysis, sedation, and seizure artifact.
 - Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage, and
   cardioplegia handling.
 - Improved respiratory, airway, and neuromuscular physiology across obesity,
   laparoscopy, opioid reversal, and airway removal.
 - Added stimulation and responsiveness checks for eFONA, SGA, and oral-airway
-  placement, and streamlined difficult-airway controls.
-- Improved cardiovascular, metabolic, electrolyte, and neuraxial physiology,
-  including arterial pulse amplification, late-pregnancy insulin resistance, and
+  placement, and simplified difficult-airway controls.
+- Improved arterial pulse amplification, late-pregnancy insulin resistance, and
   ESRD potassium handling.
 - Fixed fluid, solute, drug, and extracorporeal conservation edge cases.
+- Improved bedside physical exam accuracy and preserved concurrent clinical
+  safety warnings.
 - Fixed ventilator, monitor, alarm, startup, scenario, and browser-control edge
   cases.
 - Sped up simulation stepping, TCI control, monitor rendering, and Pyodide

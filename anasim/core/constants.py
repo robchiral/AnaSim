@@ -83,8 +83,8 @@ class AirwayTuning:
     # +1.4 cmH2O at deep propofol (Eastwood 2005).
     unsupported_collapse_max: float = 0.4
     # Lateral decubitus lowers passive pharyngeal closing pressure by ~3 cmH2O
-    # at both retropalatal and retroglossal sites (Isono 2002 Table 2), roughly
-    # halving unsupported collapse relative to supine.
+    # at both retropalatal and retroglossal sites (paralyzed OSA patients,
+    # Isono 2002 Table 2); 0.45 is a calibrated unsupported-collapse multiplier.
     lateral_collapse_multiplier: float = 0.45
     # Airway pressure that fully relieves this collapse (calibrated).
     collapse_relief_pressure: float = 5.0  # cmH2O

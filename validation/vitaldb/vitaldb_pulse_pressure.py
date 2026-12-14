@@ -191,7 +191,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     lines = report_header("VitalDB pulse pressure, SBP/DBP, and CVP", settings) + [
         "## Methods", "",
         "Compares awake pre-induction cuff SBP, DBP, and pulse pressure (NIBP_SBP - NIBP_DBP) across",
-        "retained TIVA and sevoflurane cases against AnaSim's HemodynamicModel resting Windkessel/arterial",
+        "retained TIVA and sevoflurane cases against AnaSim's ArterialWaveformRenderer resting Windkessel/arterial",
         "compliance curve (Franklin 1997; Langewouters 1984), and evaluates intraoperative invasive arterial",
         "pulse pressure (at matched MAP) and CVP during untreated surgery.", "",
         f"Candidate retained cases: {data['eligible']}. With valid pre-induction SBP/DBP: {len(rows)}.", "",

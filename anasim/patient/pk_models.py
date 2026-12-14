@@ -139,6 +139,12 @@ class MammillaryPK:
             ("c1",) + (("c2",) if v2 > 0 else ()) + (("c3",) if v3 > 0 else ())
             + tuple(name for name, _ in self.effect_sites)
         )
+        self._ce_source_idx = self.state_fields.index(self.ce_input)
+        self._site_setters = tuple(getattr(PKState, name).__set__ for name in self._site_names)
+        self._step_cache_key: tuple[float, ...] | None = None
+        self._step_cache_vals: tuple[int, float, float, float, float, float, float, float, float, float, float, float] = (
+            1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
         self._state_values = attrgetter(*self.state_fields)
         self.state = PKState()
         self.circulation = 1.0  # Share of normal transport
@@ -405,34 +411,48 @@ class MammillaryPK:
             input_rate_per_sec = 0.0
         if self.basal_input_rate > 0.0:
             input_rate_per_sec += self.effective_basal_input_rate
-        if not (input_rate_per_sec or self.has_mass()):
+        if not (input_rate_per_sec or s.c1 or s.ce or s.c2 or s.c3 or self.has_mass()):
             return s  # Skip drugs with no input or residual concentration.
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
         v1, v2, v3 = self._v1, self.v2, self.v3
-        inv_v1, inv_v2, inv_v3 = 1.0 / v1, self._inv_v2, self._inv_v3
         circulation = self.circulation
-        effect_transport = circulation * self._temp_dist_scale
-        cl2 = self._cl2 * circulation if v2 > 0 else 0.0
-        cl3 = self._cl3 * circulation if v3 > 0 else 0.0
-        elimination_cl = self._cl1 * self.cl1_scale * (1.0 if self.intravascular_clearance else circulation)
-        fastest_rate = max((elimination_cl + cl2 + cl3) * inv_v1,
-                           cl2 * inv_v2, cl3 * inv_v3,
-                           self._max_effect_rate * effect_transport)
-        # At most 0.25 s and 2% turnover per midpoint step, including after
-        # blood-volume scaling. Equal flux terms preserve compartment mass.
-        if dt_sec <= 0.25 and fastest_rate <= 4.8:
-            substeps = 1
+        temp_dist = self._temp_dist_scale
+        step_key = (dt_sec, v1, self._cl1, self.cl1_scale, self._cl2, self._cl3, circulation, temp_dist)
+        if step_key == self._step_cache_key:
+            (
+                substeps, dt_min, half_dt_min, cl2, cl3, elimination_cl,
+                inv_v1_h, inv_v1_f, inv_v2_h, inv_v2_f, inv_v3_h, inv_v3_f,
+            ) = self._step_cache_vals
+            effect_transport = circulation * temp_dist
         else:
-            substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
-        dt_min = dt_sec / (60.0 * substeps)
-        half_dt_min = 0.5 * dt_min
-        inv_v1_h = inv_v1 * half_dt_min
-        inv_v1_f = inv_v1 * dt_min
-        inv_v2_h = inv_v2 * half_dt_min
-        inv_v2_f = inv_v2 * dt_min
-        inv_v3_h = inv_v3 * half_dt_min
-        inv_v3_f = inv_v3 * dt_min
+            inv_v1, inv_v2, inv_v3 = 1.0 / v1, self._inv_v2, self._inv_v3
+            effect_transport = circulation * temp_dist
+            cl2 = self._cl2 * circulation if v2 > 0 else 0.0
+            cl3 = self._cl3 * circulation if v3 > 0 else 0.0
+            elimination_cl = self._cl1 * self.cl1_scale * (1.0 if self.intravascular_clearance else circulation)
+            fastest_rate = max((elimination_cl + cl2 + cl3) * inv_v1,
+                               cl2 * inv_v2, cl3 * inv_v3,
+                               self._max_effect_rate * effect_transport)
+            # At most 0.25 s and 2% turnover per midpoint step, including after
+            # blood-volume scaling. Equal flux terms preserve compartment mass.
+            if dt_sec <= 0.25 and fastest_rate <= 4.8:
+                substeps = 1
+            else:
+                substeps = max(1, math.ceil(dt_sec * max(4.0, fastest_rate / 1.2)))
+            dt_min = dt_sec / (60.0 * substeps)
+            half_dt_min = 0.5 * dt_min
+            inv_v1_h = inv_v1 * half_dt_min
+            inv_v1_f = inv_v1 * dt_min
+            inv_v2_h = inv_v2 * half_dt_min
+            inv_v2_f = inv_v2 * dt_min
+            inv_v3_h = inv_v3 * half_dt_min
+            inv_v3_f = inv_v3 * dt_min
+            self._step_cache_key = step_key
+            self._step_cache_vals = (
+                substeps, dt_min, half_dt_min, cl2, cl3, elimination_cl,
+                inv_v1_h, inv_v1_f, inv_v2_h, inv_v2_f, inv_v3_h, inv_v3_f,
+            )
         input_per_min = input_rate_per_sec * 60.0
         effect_frac = self.effect_input_fraction
         c1, c2, c3 = s.c1, s.c2, s.c3
@@ -489,15 +509,15 @@ class MammillaryPK:
                     c1 = c1 + (input_per_min - elim_mid - flux3_mid) * inv_v1_f
                     c3 = c3 + flux3_mid * inv_v3_f
             s.ce = ce
-        elif not self._has_transit and len(self._site_names) == 3 and self._site_getter is not None:
-            n0, n1, _ = self._site_names
+        elif not self._has_transit and len(self._site_names) == 3 and self._site_getter is not None and v2 > 0:
+            set0, set1, _ = self._site_setters
             r0, r1, r2 = self._site_rates
             ce0, ce1, ce2 = self._site_getter(s)
             et_half = effect_transport * half_dt_min
             et_full = effect_transport * dt_min
             rc0_h, rc1_h, rc2_h = r0 * et_half, r1 * et_half, r2 * et_half
             rc0_f, rc1_f, rc2_f = r0 * et_full, r1 * et_full, r2 * et_full
-            if v2 > 0 and v3 > 0:
+            if v3 > 0:
                 for _ in range(substeps):
                     flux2_0 = cl2 * (c1 - c2)
                     flux3_0 = cl3 * (c1 - c3)
@@ -516,7 +536,7 @@ class MammillaryPK:
                     c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
                     c3 = c3 + flux3_mid * inv_v3_f
-            elif v2 > 0 and v3 <= 0:
+            else:
                 for _ in range(substeps):
                     flux2_0 = cl2 * (c1 - c2)
                     elim_0 = elimination_cl * c1
@@ -531,39 +551,18 @@ class MammillaryPK:
                     elim_mid = elimination_cl * c1_mid
                     c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
-            else:
-                for _ in range(substeps):
-                    flux2_0 = cl2 * (c1 - c2)
-                    flux3_0 = cl3 * (c1 - c3)
-                    elim_0 = elimination_cl * c1
-                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
-                    c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
-                    c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
-                    c1_eff_0 = c1 * effect_frac
-                    c1_eff_mid = c1_mid * effect_frac
-                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
-                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
-                    ce2 = ce2 + rc2_f * (c1_eff_mid - (ce2 + rc2_h * (c1_eff_0 - ce2)))
-                    flux2_mid = cl2 * (c1_mid - c2_mid)
-                    flux3_mid = cl3 * (c1_mid - c3_mid)
-                    elim_mid = elimination_cl * c1_mid
-                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
-                    if v2 > 0:
-                        c2 = c2 + flux2_mid * inv_v2_f
-                    if v3 > 0:
-                        c3 = c3 + flux3_mid * inv_v3_f
-            setattr(s, n0, ce0)
-            setattr(s, n1, ce1)
+            set0(s, ce0)
+            set1(s, ce1)
             s.ce = ce2
-        elif not self._has_transit and len(self._site_names) == 2 and self._site_getter is not None:
-            n0, _ = self._site_names
+        elif not self._has_transit and len(self._site_names) == 2 and self._site_getter is not None and v2 > 0:
+            set0, _ = self._site_setters
             r0, r1 = self._site_rates
             ce0, ce1 = self._site_getter(s)
             et_half = effect_transport * half_dt_min
             et_full = effect_transport * dt_min
             rc0_h, rc1_h = r0 * et_half, r1 * et_half
             rc0_f, rc1_f = r0 * et_full, r1 * et_full
-            if v2 > 0 and v3 > 0:
+            if v3 > 0:
                 for _ in range(substeps):
                     flux2_0 = cl2 * (c1 - c2)
                     flux3_0 = cl3 * (c1 - c3)
@@ -581,7 +580,7 @@ class MammillaryPK:
                     c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
                     c3 = c3 + flux3_mid * inv_v3_f
-            elif v2 > 0 and v3 <= 0:
+            else:
                 for _ in range(substeps):
                     flux2_0 = cl2 * (c1 - c2)
                     elim_0 = elimination_cl * c1
@@ -595,27 +594,7 @@ class MammillaryPK:
                     elim_mid = elimination_cl * c1_mid
                     c1 = c1 + (input_per_min - elim_mid - flux2_mid) * inv_v1_f
                     c2 = c2 + flux2_mid * inv_v2_f
-            else:
-                for _ in range(substeps):
-                    flux2_0 = cl2 * (c1 - c2)
-                    flux3_0 = cl3 * (c1 - c3)
-                    elim_0 = elimination_cl * c1
-                    c1_mid = c1 + (input_per_min - elim_0 - flux2_0 - flux3_0) * inv_v1_h
-                    c2_mid = c2 + flux2_0 * inv_v2_h if v2 > 0 else 0.0
-                    c3_mid = c3 + flux3_0 * inv_v3_h if v3 > 0 else 0.0
-                    c1_eff_0 = c1 * effect_frac
-                    c1_eff_mid = c1_mid * effect_frac
-                    ce0 = ce0 + rc0_f * (c1_eff_mid - (ce0 + rc0_h * (c1_eff_0 - ce0)))
-                    ce1 = ce1 + rc1_f * (c1_eff_mid - (ce1 + rc1_h * (c1_eff_0 - ce1)))
-                    flux2_mid = cl2 * (c1_mid - c2_mid)
-                    flux3_mid = cl3 * (c1_mid - c3_mid)
-                    elim_mid = elimination_cl * c1_mid
-                    c1 = c1 + (input_per_min - elim_mid - flux2_mid - flux3_mid) * inv_v1_f
-                    if v2 > 0:
-                        c2 = c2 + flux2_mid * inv_v2_f
-                    if v3 > 0:
-                        c3 = c3 + flux3_mid * inv_v3_f
-            setattr(s, n0, ce0)
+            set0(s, ce0)
             s.ce = ce1
         else:
             site_names = self._site_names
@@ -669,22 +648,47 @@ class MammillaryPK:
 
     def get_ss_matrices(self) -> tuple[np.ndarray, np.ndarray]:
         """Return continuous A (1/min) and B for the state order in `state_fields`."""
-        peripherals = [(v, cl * self.circulation)
-                       for v, cl in ((self.v2, self.cl2), (self.v3, self.cl3)) if v > 0]
-        n = len(peripherals) + 1 + len(self.effect_sites)
+        if self._pending_hemo is not None:
+            self._flush_hemodynamics()
+        v1 = self._v1
+        inv_v1 = 1.0 / v1
+        circ = self.circulation
+        has_v2 = self.v2 > 0.0
+        has_v3 = self.v3 > 0.0
+        n_periph = (1 if has_v2 else 0) + (1 if has_v3 else 0)
+        n = n_periph + 1 + len(self.effect_sites)
         A = np.zeros((n, n))
         B = np.zeros((n, 1))
-        A[0, 0] = -(self.elimination_clearance + sum(cl for _, cl in peripherals)) / self.v1
-        for i, (v, cl) in enumerate(peripherals, start=1):
-            A[0, i] = cl / self.v1
-            A[i, 0] = cl / v
-            A[i, i] = -cl / v
-        for i, (name, rate) in enumerate(self.effect_sites, start=len(peripherals) + 1):
-            rate *= self.circulation * self.temp_dist_scale
-            source = self.state_fields.index(self.ce_input) if name == "ce" else 0
-            A[i, source] = rate * (self.effect_input_fraction if source == 0 else 1.0)
-            A[i, i] = -rate
-        B[0, 0] = 1.0 / self.v1
+        elim = self._cl1 * self.cl1_scale * (1.0 if self.intravascular_clearance else circ)
+        cl_periph_sum = 0.0
+        row = 1
+        if has_v2:
+            cl2 = self._cl2 * circ
+            cl_periph_sum += cl2
+            A[0, row] = cl2 * inv_v1
+            k21 = cl2 * self._inv_v2
+            A[row, 0] = k21
+            A[row, row] = -k21
+            row += 1
+        if has_v3:
+            cl3 = self._cl3 * circ
+            cl_periph_sum += cl3
+            A[0, row] = cl3 * inv_v1
+            k31 = cl3 * self._inv_v3
+            A[row, 0] = k31
+            A[row, row] = -k31
+            row += 1
+        A[0, 0] = -(elim + cl_periph_sum) * inv_v1
+        eff_scale = circ * self._temp_dist_scale
+        ce_src = self._ce_source_idx
+        eff_frac = self.effect_input_fraction
+        for name, base_rate in self.effect_sites:
+            rate = base_rate * eff_scale
+            source = ce_src if name == "ce" else 0
+            A[row, source] = rate * (eff_frac if source == 0 else 1.0)
+            A[row, row] = -rate
+            row += 1
+        B[0, 0] = inv_v1
         return A, B
 
     def state_vector(self) -> np.ndarray:
@@ -1822,7 +1826,7 @@ class LidocainePK(_EpiduralAbsorptionPK):
 
 
 def _olofsen_la_params(patient: Patient, k31: float) -> _CompartmentParams:
-    """Olofsen 2008 arterial bupivacaine/ropivacaine parameters with cirrhosis Vd scaling."""
+    """Olofsen 2008 arterial levobupivacaine/ropivacaine parameters (applied to bupivacaine and ropivacaine) with cirrhosis Vd scaling."""
     size = patient.weight / 70.0
     lean_size = janmahasatian_ffm(patient.weight, patient.height, patient.sex == "male") / 56.1
     age_ratio = clamp(patient.age, 20.0, 85.0) / 50.0
@@ -2240,7 +2244,7 @@ class LabetalolPK(MammillaryPK):
 
     Clearance declines with age (19.4 mL/min/kg at age 32 to 13.9 at 67;
     Abernethy 1987) and is mainly hepatic glucuronidation (organ-impairment
-    kinetics informed by Hafsa 2022). Central distribution (V1 1.5 L/kg lean,
+    kinetics informed by PBPK simulations in Hafsa 2022). Central distribution (V1 1.5 L/kg lean,
     V2 4.5 L/kg, CL2 7.0 L/min scaled allometrically) matches IV bolus and
     short-infusion plasma profiles across McNeil and Louis 1984 Fig. 3 (100 mg
     IV: ~890 -> 345 -> 210 -> 160 ng/mL at 0/15/30/60 min), Daneshmend and
@@ -2295,7 +2299,7 @@ class NeostigminePK(MammillaryPK):
     blockade by glycopyrrolate, producing the brief 1-3 min HR rise followed
     by return toward baseline during 5:1 co-administration (Ostheimer 1977;
     Cozanitis 1980; Mirakhur 1977), while slower ce_nmj 0.085 min^-1 governs
-    neuromuscular reversal (Kirkegaard 2002).
+    neuromuscular reversal (cisatracurium reversal in Kirkegaard 2002, extended to rocuronium).
     """
 
     def __init__(self, patient: Patient):
@@ -2406,8 +2410,8 @@ class HeparinPK(MammillaryPK):
         return self.state
 
     def update_nonlinear_clearance(self) -> None:
-        """Apply saturable endothelial/RES clearance (Bjornsson 1982; Cohen 1977)
-        separately from linear predominantly renal elimination."""
+        """Apply temperature-sensitive (hypothermic CPB in Cohen 1977) saturable
+        endothelial/RES clearance (Bjornsson 1982) separately from linear predominantly renal elimination."""
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
             return

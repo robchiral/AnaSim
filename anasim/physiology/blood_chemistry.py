@@ -53,7 +53,7 @@ _RBC_PH_995_BASE = 7.19 + 0.77 * (9.95 - 7.4)
 def plasma_bicarbonate(ph: float, pco2: float) -> float:
     if not (math.isfinite(ph) and math.isfinite(pco2)) or pco2 < 0.0:
         raise ValueError("ph and pco2 must be finite with non-negative pco2")
-    return _PLASMA_CO2_SOLUBILITY * pco2 * 10.0**(ph - 6.1)
+    return _PLASMA_CO2_SOLUBILITY * pco2 * _EXP(_LN_10 * (ph - 6.1))
 
 
 def plasma_ph(bicarbonate: float, pco2: float) -> float:
@@ -337,6 +337,67 @@ class BloodChemistry:
             # evaluate at (new_ph, new_pco2) so all compartment bases and bicarbonates stay exact.
             return ContentIterate(self.evaluate(new_ph, new_pco2, saturation), True, new_ph, new_pco2)
         return ContentIterate(blood, False, new_ph, new_pco2)
+
+    def iterate_contents_fast(
+        self, co2: float, base: float, saturation: float, pco2: float, ph: float,
+    ) -> tuple[bool, float, float, float]:
+        """Lightweight single-compartment Newton step returning (converged, ph, pco2, plasma_hco3)."""
+        blood = self.evaluate(ph, pco2, saturation)
+        carbon_residual = blood.total_co2 - co2
+        base_residual = blood.buffer_base - base
+        if max(abs(carbon_residual), abs(base_residual)) < _CONTENT_TOLERANCE:
+            return True, ph, pco2, blood.plasma_bicarbonate
+        b_ph, b_p, c_ph, c_p = blood.base_ph, blood.base_co2, blood.content_ph, blood.content_co2
+        determinant = b_ph * c_p - b_p * c_ph
+        ph_change = (base_residual * c_p - carbon_residual * b_p) / determinant
+        pressure_change = (carbon_residual * b_ph - base_residual * c_ph) / determinant
+        fraction = step_fraction(ph, ph_change, pco2, pressure_change)
+        new_ph = ph - fraction * ph_change
+        new_pco2 = pco2 - fraction * pressure_change
+        if fraction == 1.0 and abs(ph_change) < 2e-6 and abs(pressure_change) < 2e-4:
+            new_hco3 = _PLASMA_CO2_SOLUBILITY * new_pco2 * _EXP(_LN_10 * (new_ph - 6.1))
+            return True, new_ph, new_pco2, new_hco3
+        return False, new_ph, new_pco2, blood.plasma_bicarbonate
+
+    def solve_contents_fast(
+        self, co2: float, base: float, saturation: float,
+        pco2: float, ph: float, extracellular_ratio: float = 0.0,
+    ) -> tuple[float, float, float, float]:
+        """Fast solve_contents returning (ph, pco2, total_co2, buffer_base) without wrapper allocations."""
+        sat = 0.0 if saturation <= 0.0 else (1.0 if saturation >= 1.0 else saturation)
+        ph = _PH_RANGE[0] if ph < _PH_RANGE[0] else (_PH_RANGE[1] if ph > _PH_RANGE[1] else ph)
+        ext_bufs = self.extracellular_buffers
+        for _ in range(24):
+            blood = self.evaluate(ph, pco2, sat)
+            if not extracellular_ratio:
+                carbon_residual = blood.total_co2 - co2
+                base_residual = blood.buffer_base - base
+                if abs(carbon_residual) < _CONTENT_TOLERANCE and abs(base_residual) < _CONTENT_TOLERANCE:
+                    return ph, pco2, blood.total_co2, blood.buffer_base
+                b_ph, b_p, c_ph, c_p = blood.base_ph, blood.base_co2, blood.content_ph, blood.content_co2
+            else:
+                fluid_co2, fluid_base, fluid_ph, fluid_pco2 = extracellular_contents(ph, pco2, ext_bufs)
+                blood_weight = 1.0 / (1.0 + extracellular_ratio)
+                fluid_weight = extracellular_ratio * blood_weight
+                carbon_residual = blood_weight * (blood.total_co2 - co2) + fluid_weight * fluid_co2
+                base_residual = blood_weight * (blood.buffer_base - base) + fluid_weight * fluid_base
+                if abs(carbon_residual) < _CONTENT_TOLERANCE and abs(base_residual) < _CONTENT_TOLERANCE:
+                    return ph, pco2, blood.total_co2, blood.buffer_base
+                b_ph = blood_weight * blood.base_ph + fluid_weight * fluid_ph
+                b_p = blood_weight * blood.base_co2 + fluid_weight * fluid_pco2
+                c_ph = blood_weight * blood.content_ph + fluid_weight * _LN_10 * fluid_pco2 * pco2
+                c_p = blood_weight * blood.content_co2 + fluid_weight * fluid_co2 / pco2
+            determinant = b_ph * c_p - b_p * c_ph
+            ph_change = (base_residual * c_p - carbon_residual * b_p) / determinant
+            pressure_change = (carbon_residual * b_ph - base_residual * c_ph) / determinant
+            fraction = step_fraction(ph, ph_change, pco2, pressure_change)
+            new_ph = ph - fraction * ph_change
+            new_pco2 = pco2 - fraction * pressure_change
+            if fraction == 1.0 and abs(ph_change) < 2e-6 and abs(pressure_change) < 2e-4:
+                final_blood = self.evaluate(new_ph, new_pco2, sat)
+                return new_ph, new_pco2, final_blood.total_co2, final_blood.buffer_base
+            ph, pco2 = new_ph, new_pco2
+        raise RuntimeError("Blood gas content solve did not converge")
 
     @staticmethod
     def _gas_inputs(pco2_mmhg: float, oxygen_saturation: float) -> tuple[float, float]:

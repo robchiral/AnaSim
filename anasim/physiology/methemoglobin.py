@@ -204,18 +204,22 @@ class MethemoglobinModel:
         circulation: float | None = None,
     ) -> None:
         """Expose patient to a methemoglobinemia-inducing local anesthetic."""
-        if circulation is not None:
-            self.sync_circulation(circulation)
         agent_norm = str(agent).strip().lower()
         if agent_norm not in _AGENT_PARAMS:
             raise ValueError(
                 f"Unsupported methemoglobinemia agent {agent!r}; choose benzocaine, prilocaine, or lidocaine"
             )
         sev = clamp(finite_number("severity", severity), 0.1, 2.5)
+        frac = (
+            clamp(finite_number("initial_fraction", initial_fraction), 0.0, 0.80)
+            if initial_fraction is not None
+            else None
+        )
         base_load, tau_s, conv_rate = _AGENT_PARAMS[agent_norm]
+        if circulation is not None:
+            self.sync_circulation(circulation)
         self.trigger_agent = agent_norm
-        if initial_fraction is not None:
-            frac = clamp(finite_number("initial_fraction", initial_fraction), 0.0, 0.80)
+        if frac is not None:
             if self.oxidizer_load <= 0.0:
                 self._depot_tau_s = tau_s
                 self._conv_rate_per_min = conv_rate

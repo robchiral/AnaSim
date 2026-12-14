@@ -223,7 +223,7 @@ def test_peep_valve_slows_early_exhalation_as_a_quadratic_drop(compliance, resis
     for set_peep in (0.0, peep):
         lung = RespiratoryMechanics(compliance=compliance, resistance=resistance)
         vent = AnesthesiaVentilator()
-        vent.update_settings(rr=rr, tv=500.0, peep=set_peep, ie="1:2", mode="VCV", pause=20.0)
+        vent.update_settings(rr=rr, tv=500.0, peep=set_peep, ie="1:2", mode="VCV", pause=20.0, p_max=60.0)
         for _ in range(25):
             vent.step(period, lung, "vent")
         vent.step(ti + 0.1, lung, "vent")
@@ -569,7 +569,7 @@ def test_volume_guarantee_restores_tidal_volume_three_cmh2o_per_breath(awake_eng
     engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
     engine.set_vent_settings(rr=12.0, vt=0.45, peep=5.0, ie="1:2", mode="PCV-VG")
     engine.set_vent_power(True)
-    advance_time(engine, 120.0, dt=0.1, monitors=False)
+    advance_time(engine, 120.0, dt=0.5, monitors=False)
     assert engine.state.vt == pytest.approx(450.0, rel=0.02)
 
     engine.resp_mech.reference_compliance /= 2.0
@@ -854,7 +854,7 @@ def test_apl_limits_manual_bagging_with_an_obstructed_airway(engine_factory, adv
     assert engine.state.alarms.get("RR", {}).get("low") is True
 
     engine.set_apl_valve(20.0)
-    advance_time(engine, 30.0, dt=0.1, monitors=False)
+    advance_time(engine, 35.0, dt=0.1, monitors=False)
     assert engine.state.paw_peak == pytest.approx(20.0, abs=0.1)
     assert 40.0 < engine.state.vt < 80.0
     assert engine.vent.pressure_limited
@@ -1764,8 +1764,9 @@ def test_copd_auto_peep_pressure_inspiration_unlimits_smoothly(engine_factory, a
     )
     eng.give_drug_bolus("roc", 70.0)
     eng.set_vent_settings(mode=mode, rr=18.0, vt=0.55, peep=0.0, ie="1:2", p_insp=15.0)
-    advance_time(eng, 30.0, dt=0.01, monitors=False)
+    advance_time(eng, 30.0, dt=0.5, monitors=False)
     saw_insp = False
+    saw_above_recoil = False
     for _ in range(400):
         eng.step(0.01)
         b = eng.vent._breath
@@ -1773,8 +1774,9 @@ def test_copd_auto_peep_pressure_inspiration_unlimits_smoothly(engine_factory, a
             saw_insp = True
             recoil = eng.resp_mech.elastic_pressure + eng.resp_mech.p2
             if eng.vent.paw > recoil + 0.5:
+                saw_above_recoil = True
                 assert eng.vent.flow >= -0.5
-    assert saw_insp
+    assert saw_insp and saw_above_recoil
 
 
 @pytest.mark.invariant
@@ -1815,7 +1817,8 @@ def test_complete_obstruction_preserves_mean_paw_and_cpap_initializes_immediatel
 
 @pytest.mark.invariant
 def test_light_to_full_transition_seeds_airway_sensor_from_pre_step_baseline(engine_factory, advance_time):
-    """First full step after light stepping seeds AirwaySensor without a spurious pressure or flow spike."""
+    """First full step after light stepping seeds AirwaySensor without a pressure or flow spike,
+    and PSV time spent disconnected while powered off does not trigger immediate apnea backup on power-on."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
     advance_time(eng, 18.0, dt=0.5, monitors=False)
     peak_before = eng.state.paw_peak
@@ -1834,3 +1837,58 @@ def test_light_to_full_transition_seeds_airway_sensor_from_pre_step_baseline(eng
     psv.set_airway_mode("ETT")
     psv.step(0.1)
     assert not psv.vent._backup and not psv.vent.inspiring
+
+
+@pytest.mark.invariant
+def test_pressure_limited_vcv_and_manual_breath_dt_invariance():
+    """Pressure-limited VCV and APL-limited manual breaths keep dt-invariant VTe and Pplat."""
+    results = []
+    for dt in (0.05, 0.50):
+        lung = RespiratoryMechanics(compliance=0.035, resistance=20.0)
+        vent = AnesthesiaVentilator()
+        vent.is_on = True
+        vent.update_settings(mode="VCV", rr=14.0, tv=600.0, peep=5.0, p_max=22.0, pause=10.0)
+        for _ in range(round(20.0 / dt)):
+            vent.step(dt, lung, "vent")
+        results.append((vent.monitors.tv_exp, vent.monitors.paw_plat))
+    assert abs(results[0][0] - results[1][0]) < 1.0
+    assert math.isfinite(results[0][1]) and math.isfinite(results[1][1])
+    assert abs(results[0][1] - results[1][1]) < 0.2
+
+    manual_vtes = []
+    for dt in (0.01, 0.5):
+        lung_m = RespiratoryMechanics(compliance=0.030, resistance=10.0)
+        vent_m = AnesthesiaVentilator()
+        vent_m.is_on = False
+        for _ in range(round(20.0 / dt)):
+            vent_m.step(dt, lung_m, "bag", bag=(12.0, 0.65), bag_p_max=20.0)
+        manual_vtes.append(vent_m.monitors.tv_exp)
+    assert manual_vtes[0] > 300.0
+    assert abs(manual_vtes[0] - manual_vtes[1]) < 0.5
+
+
+@pytest.mark.invariant
+def test_slow_spontaneous_bradypnea_preserves_ventilation_readout():
+    """Slow spontaneous bradypnea (~2.5/min, 24 s period) keeps nonzero ventilation without 15 s blackout."""
+    lung_b = RespiratoryMechanics()
+    vent_b = AnesthesiaVentilator()
+    vent_b.is_on = False
+    for i in range(500):
+        rr_spont = 12.0 if i < 100 else 2.5
+        lung_b.effort.set_drive(rr_spont, 0.45)
+        vent_b.step(0.1, lung_b, "spontaneous")
+    assert vent_b.monitors.rr_total > 1.5 and vent_b.monitors.mv_exp > 0.5
+
+
+def test_deliver_manual_breath_ignores_subfloor_apl_and_unsealed_mask(engine_factory):
+    """deliver_manual_breath ignores sub-deliverable APL (< 0.5 cmH2O) and unsealed masks."""
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.1, rng_seed=51), start=True)
+    eng.set_airway_mode("Mask")
+    eng.set_apl_valve(0.2)
+    before_n = len(eng.actions.records)
+    eng.deliver_manual_breath()
+    assert len(eng.actions.records) == before_n and not eng._manual_breath_requested
+    eng.set_apl_valve(20.0)
+    eng.set_mask_seal(0.0)
+    eng.deliver_manual_breath()
+    assert len(eng.actions.records) == before_n and not eng._manual_breath_requested

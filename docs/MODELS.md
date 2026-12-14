@@ -157,10 +157,12 @@ whereas fluid shifts conserve drug mass.
 Clearance responds to organ function, circulation, temperature, and drug
 interactions:
 
-- Fentanyl, lidocaine, morphine, and hydromorphone clearances scale with cardiac
-  output, with fentanyl and lidocaine anchored to anesthetized output (Bae 2020;
-  Foong 2025). Low-extraction hepatic drugs (midazolam, dantrolene, and
-  amiodarone) decline more gently as cardiac output falls.
+- Non-renal clearances for flow-dependent drugs (including fentanyl, lidocaine,
+  morphine, hydromorphone, etomidate, ketamine, naloxone, flumazenil, and
+  several vasoactive and local anesthetic agents) scale with cardiac output,
+  with fentanyl and lidocaine anchored to anesthetized output (Bae 2020; Foong
+  2025). Low-extraction hepatic drugs (midazolam, dantrolene, and amiodarone)
+  decline more gently as cardiac output falls.
 - Renal perfusion scales only the fraction of renal clearance remaining after
   chronic renal impairment.
 - Blood loss lowers propofol and remifentanil clearance based on swine
@@ -321,17 +323,18 @@ inductions, HR and MAP stay above this isolated response for several minutes. A
 clinical intubation response keeps the same staggered peak and literature
 blunting intensity (`1.64`, Albertin 2005) while decaying three times more
 slowly after 45 s; it was selected across five subject-grouped cross-validation
-folds on cuff MAP and ECG HR in 795 VitalDB TIVA and propofol-sevoflurane
+folds on cuff MAP and ECG HR in VitalDB TIVA and propofol-sevoflurane
 inductions, remains constrained to return to baseline within 5 min after
 etomidate, and is used for replays of recorded cases.
 
 Ongoing surgery combines a drug-attenuated sympathetic response (raising HR and
 vascular resistance under light anesthesia in Inada 1997, Katoh 1999a, and
-Albertin 2005, plus a calibrated stroke-volume rise in AnaSim) with a persistent rise in vascular resistance that
-anesthetics do not abolish. Opioids suppress the sustained HR surge (Jung 2012)
-while the unblocked vasoconstrictor plateau develops over roughly 5 minutes,
-sized to the pre-incision to intraoperative MAP rise in supine open VitalDB
-TIVA cases and matching MAP rises near Katoh's MAC-BAR concentrations.
+Albertin 2005, plus a calibrated stroke-volume rise in AnaSim) with a persistent
+rise in vascular resistance that anesthetics do not abolish. Opioids suppress
+the sustained HR surge (Jung 2012) while the unblocked vasoconstrictor plateau
+develops with a 5-minute time constant, sized to the pre-incision to
+intraoperative MAP rise in supine open VitalDB TIVA cases and matching MAP rises
+near Katoh's MAC-BAR concentrations.
 Additional hemodynamic and respiratory effects of insufflation are described
 under [Laparoscopic pneumoperitoneum](#laparoscopic-pneumoperitoneum). Septic
 shock removes this surgical increase.
@@ -358,10 +361,11 @@ equilibration in Suzuki 2000; rocuronium potentiation in Lowry 1998) and
 extends gently above 1 MAC. Nitrous oxide equilibrates faster
 (0.5-minute half-time) and adds a smaller potentiation based on vecuronium data
 (Fiset 1991). AnaSim applies equilibrated volatile exposure at peripheral
-muscles and arterial MAC at high-perfusion central muscles. Hypothermia slows rocuronium clearance and
-equilibration (extrapolated from vecuronium data in Caldwell 2000) and increases
-sensitivity below 32.5 °C (calibrated from 25 to 28 °C cardiopulmonary bypass
-data in Smeulers 1995). Sugammadex binds free rocuronium in plasma, accelerates saturable washout from
+muscles and arterial MAC at high-perfusion central muscles. Hypothermia slows
+rocuronium clearance and equilibration (extrapolated from vecuronium data in
+Caldwell 2000) and increases sensitivity below 32.5 °C (calibrated from
+hypothermic cardiopulmonary bypass data, mean 27.7 °C, in Smeulers 1995).
+Sugammadex binds free rocuronium in plasma, accelerates saturable washout from
 the effect site (calibrated across 2 to 16 mg/kg reversal in Kleijn 2011 and
 Pühringer 2008), and clears the bound complex at the rate of sugammadex. Severe
 renal impairment slows elimination of sugammadex and the bound complex sharply
@@ -455,7 +459,8 @@ induction lowers filling pressure and cardiac output more than systemic
 vascular resistance (Zucker 2022; Sjøen 2024; delayed cardiac output decline in
 Fairfield 1991). Acute blood loss draws on this pooled volume first, fluid
 loading does not refill it, and alpha-adrenergic stimulation from epinephrine
-reverses it.
+reverses it directly (while phenylephrine and norepinephrine restore stressed
+volume through additive venous recruitment).
 
 ### Opioids
 
@@ -551,12 +556,11 @@ and triggers compensatory rises in stroke volume and HR, more strongly when
 awake than under anesthesia (Ickx 2000). Severe hypoxia slows the heart,
 depresses contractility, and blunts reflex tachycardia.
 
-Under propofol, MAP has little effect on HR (Garraza-Obaldia 2024). Propofol's
-central autonomic suppression enters with a brief 3-second transit lag and
-equilibrates over a 2.8-minute half-time, depressing sympathetic outflow at
-sedation concentrations (Ebert 2005) and weakening baroreflex tachycardia while
-leaving reflex slowing to high pressure intact (Sato 2005; Sawano 2013;
-Takahashi 2002a). Opioids also suppress reflex tachycardia without suppressing
+Under propofol, MAP has little effect on HR (Garraza-Obaldia 2024). Propofol
+depresses central sympathetic outflow and baroreflex tachycardia over a
+2.8-minute half-time (Ebert 2005; Sawano 2013), attenuates fast pressor
+baroreflex slowing through a rapid 3-second equilibration site (Sato 2005), and
+leaves slow pressure-induced HR slowing intact (Takahashi 2002a). Opioids also suppress reflex tachycardia without suppressing
 reflex slowing and add a central bradycardia that is stronger for remifentanil
 than fentanyl (higher intraoperative bradycardia risk with remifentanil than
 other short-acting opioids in Komatsu 2007; sympatholytic slowing in Vettorello
@@ -639,8 +643,8 @@ above baseline, informed by normocalcemic halothane volunteers (Denlinger 1975)
 and dialysis studies varying ionized calcium (Lang 1988). Hyperkalemia slows
 conduction, weakens contractility, and can trigger ventricular arrhythmias or
 asystole. High ionized calcium raises the potassium threshold for toxicity,
-evaluated at resting pH so acidemia does not artificially mask hyperkalemic
-arrhythmia. Sustained electrical silence from hyperkalemia, hypermagnesemia, or local
+evaluated at resting pH so acidemic calcium dissociation does not mask
+hyperkalemic arrhythmia. Sustained electrical silence from hyperkalemia,
 anesthetic toxicity progresses to asystole.
 
 Moderate-to-severe core hypothermia slows HR (reaching roughly half of baseline
@@ -729,11 +733,10 @@ equilibrates and relaxes more slowly as splanchnic capacitance mobilizes and
 refills, while arterial offset decays over minutes and saturating afterload
 opposition plus alpha-1 arterial stiffening widen pulse pressure and make the
 net cardiac-output response depend on preload reserve (Rebet 2016; Vallée 2017;
-Kalmar 2018; Højlund 2024). Acidemia, anaphylaxis, and alpha-blockade scale
-active arterial and venous phenylephrine concentrations at readout rather than
-inside the washout filter, and stacked alpha-1 pressors share the saturated SVR
-ceiling proportionally so co-infused agents stay bounded without double-counting
-afterload opposition.
+Kalmar 2018; Højlund 2024). Acidemia, anaphylaxis, and alpha-blockade attenuate
+active arterial and venous phenylephrine effects immediately rather than
+altering washout kinetics, and co-infused alpha-1 pressors share the saturated
+SVR ceiling proportionally.
 
 Ephedrine uses a calibrated two-compartment intravenous distribution model that
 preserves the distribution volume, terminal half-life, renal elimination, and
@@ -921,15 +924,15 @@ Acute post-ROSC cortical recovery slows as anoxic exposure exceeds 4 minutes
 5 minutes (favorable neurological discharge after longer reported bystander-CPR
 delays in O'Keefe 2025). Brainstem respiratory
 drive recovers ahead of cortical activity and fails progressively with longer
-anoxia. As anoxic brainstem
-injury approaches brain death, caudal medullary autonomic control also fails,
-extinguishing vagal tone, atropine cardioacceleration (Vaghadia 1986;
-Hüttemann 2000), arterial baroreflex gain (Conci 2001), vasopressin reflex
-bradycardia (Pennefather 1995), central anesthetic sympatholysis, chemoreflexes,
-thermoregulation and central thermal redistribution, and cranial
-IX/X airway reflexes while preserving direct vascular smooth-muscle effects and
-an attenuated spinal-mediated pressor and
-heart-rate surge to somatic surgical incision (Wetzel 1985; Pennefather 1993).
+anoxia. As anoxic brainstem injury approaches brain death, caudal medullary
+autonomic control fails, extinguishing vagal tone, atropine cardioacceleration
+(Vaghadia 1986; Hüttemann 2000), arterial baroreflex gain (Conci 2001), and
+vasopressin reflex bradycardia (Pennefather 1995). Central anesthetic
+sympatholysis, chemoreflexes, thermoregulation, central thermal redistribution,
+and cranial IX/X airway reflexes fail alongside it. Direct vascular
+smooth-muscle effects and an attenuated spinal-mediated pressor and heart-rate
+surge to somatic surgical incision remain intact (Wetzel 1985; Pennefather
+1993).
 
 CO₂ narcosis depresses responsiveness and airway tone without anoxic injury.
 Its severity depends on both PaCO₂ and pH (Westlake 1955; Sieker and Hickam
@@ -945,10 +948,12 @@ anesthesia (Turnbull 2008).
 
 Cardiac arrest is confirmed after 15 seconds of ventricular fibrillation (VF),
 pulseless ventricular tachycardia (VT), asystole, extreme bradycardia, or
-pulseless electrical activity (PEA, defined by an organized ECG with MAP below
-20 mmHg or arterial pulse pressure below 5 mmHg regardless of vasoconstriction,
-consistent with human arrest aortic pulse pressures of 2 to 14 mmHg in
-pseudo-EMD in Paradis 1992).
+pulseless electrical activity (PEA, defined by an organized ECG with vasoplegic
+hypotension below 20 mmHg MAP at SVR below 10 Wood units, arterial pulse
+pressure below 5 mmHg with intrinsic cardiac output at or below 0.3 L/min, or
+pulse pressure below 2.5 mmHg with MAP below 10 mmHg and output at or below
+0.5 L/min, consistent with human arrest aortic pulse pressures of 2 to 14 mmHg
+in pseudo-EMD in Paradis 1992).
 The simulation keeps running during arrest so learners can perform
 resuscitation and treat the underlying cause.
 
@@ -1057,8 +1062,10 @@ Synchronized shocks deliver energy on the next R wave (including captured
 ventricular paced beats during paced asystole), automatically clear sync
 mode after delivery or cancellation, and usually convert atrial fibrillation,
 supraventricular tachycardia, and perfusing VT. They do not fire during VF,
-uncaptured asystole, aortic cross-clamping, or compression artifact. An unsynchronized shock that lands near the T-wave peak of an organized
-perfusing rhythm (or captured paced rhythm) can trigger VF, peaking near 15% at low cardioversion energies
+uncaptured asystole, cardioplegic arrest, or compression artifact without an
+organized R wave. An unsynchronized shock that lands near the T-wave peak of an
+organized perfusing rhythm (or captured paced rhythm) can trigger VF, peaking
+near 15% at low cardioversion energies
 below 100 J biphasic and falling steeply above the transthoracic upper limit of
 vulnerability at 200 J and higher (informed by monophasic external cardioversion
 VF clustering below 200 J in Gallagher 2008).
@@ -1079,24 +1086,27 @@ simulator calibrations). Core hypothermia also lengthens myocardial effective
 refractory period and lowers the maximal 1:1 pacing capture rate into 2:1 (or
 higher) exit block while programmed pacing spikes still appear on the ECG
 (extrapolated from porcine ventricular ERP in Kudlicka 2015 and isolated rabbit
-heart action-potential duration in Dietrichs 2020). Pacing does not capture VF, VT, SVT, or energy-depleted arrest,
-epicardial `AAI` pacing does not capture atrial fibrillation, asystole, or severe
-atrioventricular conduction block, and asynchronous spikes (`VOO`, `DOO`) during
-any organized intrinsic rhythm carry R-on-T VF risk (except 1:1-captured
-dual-chamber `DOO` overdrive well above a native sinus or sinus-bradycardia
-rate). Ventricular-only modes (`VVI`, `VOO`) sacrifice atrial kick
-and lower stroke volume relative to atrioventricular-synchronous modes (`AAI`,
-`DDD`, `DOO`), especially at normal or low filling pressures (Greenberg 1979),
-without double-counting atrial-kick loss during atrial fibrillation, with narrow
-demand sensing hysteresis (2 to 5 bpm) and smoothed stroke-volume transitions
-between paced capture and intrinsic beats. Fixed-rate
-capture engages arterial baroreflex vascular regulation, and without adrenergic
-stimulation paced cardiac output flattens above roughly 100 to 120 bpm and
-declines at very high rates as stroke volume falls with shorter diastolic
-filling (Ross 1965; Tweed 1972). Unsedated transcutaneous pacing adds
-sympathetic discomfort stress, and ECG traces render discrete pacing spikes
-with wide paced ventricular QRS complexes and blanked automated ST analysis
-during ventricular capture.
+heart action-potential duration in Dietrichs 2020). Pacing does not capture VF,
+VT, SVT, cardioplegic arrest, or electrically silent arrest (from energy
+depletion, severe hyperkalemia, local anesthetic sodium-channel block, or severe
+hypermagnesemia). Epicardial `AAI` pacing also does not capture atrial
+fibrillation, asystole, or severe atrioventricular conduction block, and
+asynchronous spikes (`VOO`, `DOO`) during any organized intrinsic rhythm carry
+R-on-T VF risk (except 1:1-captured dual-chamber `DOO` overdrive well above a
+native sinus or sinus-bradycardia rate).
+
+Ventricular-only modes (`VVI`, `VOO`) sacrifice atrial kick and lower stroke
+volume relative to atrioventricular-synchronous modes (`AAI`, `DDD`, `DOO`),
+especially at normal or low filling pressures (Greenberg 1979), without
+double-counting atrial-kick loss during atrial fibrillation, with narrow demand
+sensing hysteresis (2 to 5 bpm) and smoothed stroke-volume transitions between
+paced capture and intrinsic beats. Fixed-rate capture engages arterial
+baroreflex vascular regulation, and without adrenergic stimulation paced cardiac
+output flattens above roughly 100 to 120 bpm and declines at very high rates as
+stroke volume falls with shorter diastolic filling (Ross 1965; Tweed 1972).
+Unsedated transcutaneous pacing adds sympathetic discomfort stress, and ECG
+traces render discrete pacing spikes with wide paced ventricular QRS complexes
+and blanked automated ST analysis during ventricular capture.
 
 ### Ventricular arrhythmias
 
@@ -1133,12 +1143,12 @@ rates, whereas ropivacaine preserves a wider electrophysiologic and arrhythmia
 margin. Relative potencies draw on volunteer data (Knudsen 1997), guinea-pig
 papillary muscle (Clarkson and Hondeghem 1985), conscious dogs (Feldman 1989),
 and porcine intracoronary racemic ropivacaine, bupivacaine, and lidocaine
-(Reiz 1989). Pregnancy applies a conservative, gestational-age-ramped sensitivity increase for
-bupivacaine and ropivacaine cardiotoxicity (ovine bupivacaine data in Morishima
-1985 and ASRA guidance in Neal 2018, scaled across gestation alongside hormonal
-and alpha-1-acid glycoprotein shifts in Dallmann 2017, extended conservatively to
-ropivacaine, and kept modest because the blinded ovine study of Santos 1995 found
-no pregnancy shift).
+(Reiz 1989). Pregnancy applies a conservative, gestational-age-ramped
+sensitivity increase for bupivacaine cardiotoxicity (ovine data in Morishima
+1985; ASRA guidance in Neal 2018; gestational hormonal and alpha-1-acid
+glycoprotein shifts in Dallmann 2017), extended conservatively to ropivacaine
+and kept modest because the blinded ovine study of Santos 1995 found no
+pregnancy shift.
 
 Low cardiac output slows lidocaine distribution and hepatic clearance, while
 renal failure leaves parent-drug disposition unchanged (Stenson 1971; Thomson
@@ -1185,10 +1195,12 @@ remaining oxyhemoglobin dissociation curve leftward, impairing tissue oxygen
 unloading while leaving PaO₂ normal on supplemental oxygen.
 Two-wavelength pulse oximetry applies optical bias calibrated to canine
 benzocaine/prilocaine data (Barker 1989) so SpO₂ plateaus near 85% at high
-MetHb while fractional SaO₂ on arterial blood gas falls linearly. Intravenous methylene blue (1 to 2 mg/kg; Guay 2009) causes a transient optical
-SpO₂ dip routed through the peripheral circulatory transit delay, peaking
-within roughly 30 to 45 seconds and resolving over 4 to 5 minutes without
-changing true arterial saturation (Kessler 1986; Rong 2019). It then
+MetHb while fractional SaO₂ on arterial blood gas falls linearly. Intravenous
+methylene blue (1 to 2 mg/kg; Guay 2009) causes a transient optical SpO₂ dip
+routed through the peripheral circulatory transit delay that decays with a
+100-second time constant and resolves over 4 to 5 minutes without changing true
+arterial saturation (informed by clinical dips peaking near 30 to 45 seconds and
+resolving over 4 to 5 minutes in Kessler 1986 and Rong 2019). It then
 accelerates NADPH-methemoglobin reductase clearance, converting ferric MetHb
 back to deoxyhemoglobin while conserving total blood oxygen content across
 separate pulmonary, arterial, and venous pools until ventilation or
@@ -1204,10 +1216,8 @@ distribute between plasma and the interstitium (Hahn 2017). Distribution slows d
 given after induction stays intravascular longer (Ewaldsson and Hahn 2001; Hahn
 2021), while acute hypovolemia suppresses renal crystalloid elimination (Drobin
 and Hahn 1999). Normovolemic vasopressor-driven pressure increases preserve
-MAP-driven crystalloid diuresis without adding separate beta-adrenergic
-retention or pressure-independent esmolol diuresis terms (ovine data in Vane
-2004; human data in Li 2012), with only a mild baseline urine output trim at
-high vascular resistance. High venous filling pressure during low-flow or arrest
+MAP-driven crystalloid diuresis (ovine data in Vane 2004; human data in Li
+2012), with only a mild baseline urine-output trim at high vascular resistance. High venous filling pressure during low-flow or arrest
 states continues to drive fluid extravasation. Urine output depends on MAP, cardiac output, blood
 volume, renal vasoconstriction, age, and renal function, with hypervolemic
 diuresis at high blood volumes. Under anesthesia, roughly 11% of a 25 mL/kg
@@ -1266,22 +1276,23 @@ hyperchloremic metabolic acidosis, whereas balanced crystalloids do not
 (Scheingraber 1999; Hadimioglu 2008; Chowdhury 2012). Rapid crystalloid loads
 and cardiopulmonary bypass pump primes equilibrate strong ions from an acute
 central distribution volume into the full extracellular fluid over several
-minutes, preventing artificial immediate strong-ion-gap spikes while albumin
-dilutes faster in plasma (Liskaser 2000, 2009). Plasma-Lyte A / 148
-contains 140 mmol/L Na⁺, 5 mmol/L K⁺, 1.5 mmol/L Mg²⁺, 98 mmol/L Cl⁻,
-27 mmol/L acetate, and 23 mmol/L gluconate without calcium (Chowdhury 2012).
+minutes, so strong-ion shifts equilibrate smoothly across extracellular water
+while albumin dilutes faster in plasma (Liskaser 2000, 2009). Plasma-Lyte A /
+148 contains 140 mmol/L Na⁺, 5 mmol/L K⁺, 1.5 mmol/L Mg²⁺, 98 mmol/L Cl⁻, 27
+mmol/L acetate, and 23 mmol/L gluconate without calcium (Chowdhury 2012).
 Acetate oxidizes rapidly through hepatic and extrahepatic pathways so
 alkalinization is largely preserved in liver disease, while severe systemic
 hypoperfusion slows extrahepatic acetate clearance (informed by canine
 hemorrhagic shock data in Kveim and Nesbakken 1979). Gluconate clears slowly
 (predominantly by unchanged urinary excretion within physiologic urine
-osmolarity limits without generating base, plus minor slow metabolism) and
-binds ionized calcium weakly (Davies 2011; Weinberg 2015; Weinberg 2018;
-Chaussard 2020; Hadimioglu 2008).
+osmolarity limits without generating base, plus minor slow metabolism) and binds
+ionized calcium weakly (Davies 2011; Weinberg 2015, 2018; Chaussard 2020;
+Hadimioglu 2008).
 
 Stored packed red cells support selectable storage ages from 1 to 42 days
 (default 21 days), interpolating supernatant potassium, lactate, glucose, pH,
-and PCO₂ across the SAGM storage trajectory (Rabcuka 2025). Storage also
+and PCO₂ across the Day 2 to 42 SAGM storage trajectory (Rabcuka 2025; Day 1
+uses Day 2 supernatant values). Storage also
 depletes red-cell 2,3-DPG (Bennett-Guerrero 2007), which left-shifts
 oxyhemoglobin P₅₀ (Dash 2016) and lowers mixed venous PO₂ without reducing
 critical systemic oxygen extraction or resting oxygen uptake (canine hemorrhage
@@ -1307,7 +1318,7 @@ metabolic acidemia shifts potassium into plasma much more strongly than acute
 respiratory acidemia, whereas lactic acidemia causes negligible direct potassium
 shift; mixed metabolic acidemia partitions mineral and organic acid loads in
 standard base excess space so coexisting lactic acid does not cancel mineral
-hyperkalemia and compensated organic acidemia does not cause spurious potassium
+hyperkalemia and compensated organic acidemia does not drive potassium
 efflux (canine acid-infusion data in Oster 1978; Adrogué and Madias 1981;
 Orringer 1977). Acute exogenous potassium loads
 (stored packed red cells, Plasma-Lyte, and KCl cardioplegia) assimilate slowly
@@ -1347,8 +1358,8 @@ Ionized calcium depends on albumin, citrate, gluconate, and 37 °C pH (Thode
 shifting during hypothermia. Once rapid transfusion stops, ionized calcium
 rebounds partially as citrate redistributes and clears (Kahn 1979), while
 dilutional losses persist. Intravenous calcium chloride mixes into extracellular
-fluid and clears in proportion to circulation and renal function, so a dose
-given during arrest waits for flow; calibrated to 1 g 10-minute infusions during
+fluid and clears with circulation through predominantly renal (75%) and residual
+non-renal pathways, so a dose given during arrest waits for flow; calibrated to 1 g 10-minute infusions during
 cesarean delivery, 1 g raises ionized calcium by about 0.4 mmol/L, with half of
 the rise gone roughly 30 minutes after infusion start (Ansari 2025). Shed blood
 removes calcium, and calcium lost to dilution or bound by citrate is not
@@ -1422,9 +1433,11 @@ dextrose in Allon and Copkney 1990; 50 g dextrose in Chothia 2014), whereas
 secretion (Chothia 2014). Sustained euglycemic clamps in healthy and
 non-dialyzed uremic subjects lower potassium by roughly 1 mmol/L (Alvestrand
 1984). Hyperglycemia above the renal reabsorption
-threshold produces glycosuria and a calibrated osmotic diuresis, with higher maximal
-reabsorption and a calibrated higher onset threshold in type 2 diabetes
-(DeFronzo 2013).
+threshold produces urine-flow-dependent glycosuria and a calibrated osmotic
+diuresis, with higher maximal reabsorption and a calibrated higher onset
+threshold in type 2 diabetes (DeFronzo 2013); in non-diabetic patients, the
+resting glucose setpoint is capped at 125 mg/dL so acute preoperative
+hyperglycemia drifts back toward normal rather than locking elevated.
 
 Below 68 mg/dL, counterregulatory glucagon and endogenous epinephrine rise to
 restore hepatic glucose production and limit peripheral uptake (healthy
@@ -1501,10 +1514,9 @@ four times faster under hyperoxia than room air (Easton 1988). Low doses of prop
 (Blouin 1993; Nieuwenhuijs 2000), sevoflurane (Sarton 1996), halothane (Knill
 and Gelb 1978), and analgesic morphine (Weil 1975; sex-dependent in Dahan 1998)
 depress hypoxic drive steeply, and fentanyl-midazolam sedation also produces
-hypoxemia and apnea (Bailey 1990). Extending surgical halothane abolition of
-hypoxic drive (Knill and Gelb 1978), AnaSim abolishes hypoxic drive under
-surgical sevoflurane, propofol, nitrous oxide, and high-dose opioids while CO₂
-drive remains. Competitive antagonism by intravenous naloxone (`NALOXONE_KB_NG_ML` calibrated
+hypoxemia and apnea (Bailey 1990). Extending surgical halothane abolition of hypoxic drive (Knill and Gelb 1978),
+AnaSim abolishes hypoxic drive under surgical sevoflurane, propofol, and
+high-dose opioids and attenuates it under nitrous oxide while CO₂ drive remains. Competitive antagonism by intravenous naloxone (`NALOXONE_KB_NG_ML` calibrated
 between the QSP/PBPK simulation model of Moss 2020 and buprenorphine reversal
 in Yassen 2007b) rapidly restores ventilation and consciousness, shortening
 respiratory-controller recovery lag toward clinical reversal times (IM and IN
@@ -1602,10 +1614,11 @@ therefore oxygenate worse under anesthesia without PEEP.
 Anesthetized positive-pressure ventilation also adds age-dependent parallel
 alveolar dead space (Nunn and Hill 1960; Fletcher and Jonson 1984; Maisch
 2008), reducing effective alveolar ventilation and widening the
-PaCO₂-to-EtCO₂ gradient with age. When pulmonary perfusion falls under
-positive-pressure ventilation, West Zone 1 dead space expands and further
-dilutes end-tidal CO₂ (halothane IPPV human data in Askrog 1966; canine
-hemorrhagic-shock inert-gas data in Robinson 1983).
+PaCO₂-to-EtCO₂ gradient proportionally across ventilation levels. When pulmonary
+perfusion falls under positive-pressure ventilation, West Zone 1 dead space
+expands and further dilutes end-tidal CO₂ (halothane IPPV human data in Askrog
+1966; canine hemorrhagic-shock inert-gas data in Robinson 1983), with a smooth
+washout taper below 35% of baseline pulmonary flow during low-flow arrest.
 After upper abdominal surgery, FRC stays depressed after emergence so this
 closure persists (Wahba 1975; Putensen-Himmer 1992). Lower abdominal surgery
 causes persistent postoperative hypoxemia, atelectasis, and about a one-third
@@ -1615,8 +1628,9 @@ roughly a third of anesthetic airway closure after emergence.
 ### Gas transport and stores
 
 [Gas transport](../anasim/physiology/gas_transport.py) moves oxygen, CO₂, and
-buffer base through pulmonary capillary, arterial, and mixed venous blood while
-shunt bypasses the lungs. Two tissue pools and an extracellular pool store CO₂,
+buffer base through pulmonary capillary, arterial, and mixed venous blood
+bidirectionally (including reverse alveolar oxygen diffusion during hyperoxic
+venovenous ECMO lung rest) while shunt bypasses the lungs. Two tissue pools and an extracellular pool store CO₂,
 equilibrating over 30 to 60 minutes (or longer during controlled ventilation)
 after ventilation or metabolic changes (Henneberg 1987; Taskar 1995;
 Magor-Elliott 2021). Blood flow governs exchange with tissue stores, and
@@ -1721,21 +1735,20 @@ sevoflurane and ketamine provide partial bronchodilation.
 
 [Lung aeration](../anasim/physiology/lung.py) depends on transpulmonary pressure
 history (scaled inversely by chest-wall stiffness so abdominal insufflation or
-chest-wall rigidity does not spuriously reopen airways), with recruitment and
-collapse changing gas volume, shunt, and compliance. Two
-separate mechanisms govern pressure-dependent mechanics and gas exchange: a
-high-pressure dense-atelectasis pool whose CT reopening requires inflation
-pressures near 31 to 40 cmH₂O (Brismar 1985; Rothen 1993, 1999) and drives true
-atelectatic shunt, and a low-pressure reversible small-airway and poorly aerated
-compartment with calibrated static opening (~14.5 cmH₂O) and closing (~5.0
-cmH₂O) thresholds shifted gently upward with BMI (structure informed by Bates
-and Irvin 2002, Pelosi 1999, Maisch 2008, and Reinius 2009). Adding moderate PEEP (for example 0 to 5 cmH₂O)
-reopens closed small airways, relieves obesity-related small-airway resistance
-(Pelosi 1999), and improves compliance without clearing dense
-atelectatic shunt until a recruitment maneuver is performed (which also clears
-bronchospasm-induced absorption shunt), matching paired
-pre-incision VitalDB PEEP steps while preserving settled PEEP 0 to 2 and 4 to 6
-cmH₂O compliance and driving pressure. High-volume alveolar overdistension
+chest-wall rigidity does not reopen airways), with recruitment and collapse
+changing gas volume, shunt, and compliance. Two separate mechanisms govern
+pressure-dependent mechanics and gas exchange: a high-pressure dense-atelectasis
+pool whose CT reopening requires inflation pressures near 31 to 40 cmH₂O
+(Brismar 1985; Rothen 1993, 1999) and drives true atelectatic shunt, and a
+low-pressure reversible small-airway and poorly aerated compartment with
+calibrated static opening (~14.5 cmH₂O) and closing (~5.0 cmH₂O) thresholds
+shifted gently upward with BMI (structure informed by Bates and Irvin 2002,
+Pelosi 1999, Maisch 2008, and Reinius 2009). Adding moderate PEEP (for example
+0 to 5 cmH₂O) reopens closed small airways, relieves obesity-related
+small-airway resistance (Pelosi 1999), and improves compliance without clearing
+dense atelectatic shunt until a recruitment maneuver is performed (which also
+clears bronchospasm-induced absorption shunt), matching pre-incision PEEP
+compliance steps. High-volume alveolar overdistension
 stiffening depends on lung transpulmonary inflation rather than chest-wall
 elastance, so abdominal insufflation and obese chest-wall loading raise airway
 pressure linearly without adding parenchymal overdistension stiffening (Loring
@@ -1768,11 +1781,14 @@ vasoconstriction shifts during IL-2 fever under desflurane in Lenhardt 1999,
 extended to shivering, sevoflurane, and sepsis in AnaSim), whereas general
 anesthetics widen the interthreshold range by slightly raising the sweating
 threshold while markedly lowering cold-defense thresholds (Sessler 2000). Basal heat production scales with body weight to the 0.75
-power, and excess body fat lowers mean specific heat capacity. Temperature and sepsis alter metabolic heat production, continuing along a Q10
-of roughly 2.4 into deep hypothermic bypass (20 °C human CPB asymptote of 35
-mL/min/m² versus a 160 mL/min/m² normothermic animal composite in Fox 1982, with
-a calibrated 12% floor for deep hypothermic circulatory arrest down to 15 to
-18 °C). Forced-air warming shields 60% of
+power, and excess body fat lowers mean specific heat capacity. Temperature
+scales metabolic heat production by 0.93 per °C (Q10 roughly 2.1) into deep
+hypothermic bypass, where adding 20% anesthetic depression brings 20 °C uptake
+near 23% of awake normothermic VO₂ (consistent with the 20 °C human CPB
+asymptote of 35 mL/min/m² versus a 160 mL/min/m² normothermic composite,
+apparent Q10 near 2.4, in Fox 1982), down to a calibrated 12% floor for deep
+hypothermic circulatory arrest at 15 to 18 °C; sepsis raises metabolic heat
+production. Forced-air warming shields 60% of
 body surface area from room loss during surgery while delivering convective
 heat (calibrated to full-body convective transfer in Giesbrecht 1994), and
 surface cooling removes heat with core share scaling with circulatory flow. Unwarmed intravenous fluids and refrigerated
@@ -1781,8 +1797,10 @@ gradually with circulatory flow during low-flow CPR (circulation-time scaling
 informed by canine CPR dye-transit data in Emerman 1988). Thermoregulatory
 vasoconstriction limits peripheral heat loss below a single vasoconstriction
 threshold shared by the thermal and hemodynamic models; this threshold shifts
-lower in older adults (Sessler 2000; Ozaki 1997). Heat production also falls
-with oxygen delivery, so core temperature drops faster during arrest.
+lower in older adults (Sessler 2000; Ozaki 1997). Heat production also falls with oxygen delivery, so core temperature drops
+faster during arrest. Baseline thermal conductance and resting respiratory CO₂
+targets anchor to normothermia so hypothermic startups rewarm without
+path-dependent drift.
 
 General anesthetics suppress thermoregulation, reduce metabolic heat
 production, and redistribute heat from the core to the periphery;
@@ -1964,7 +1982,7 @@ ventricular fibrillation). Pulse-oximetry alarms follow IEC 60601-1-8 and ISO
 90%) and signal loss (`SpO₂ NO SIGNAL`) trigger yellow medium-priority alarms,
 while severe valid-signal desaturation below `min(85%, SpO2_min)` (`SpO2Desat`)
 escalates to a red high-priority alarm and tile highlight. Along with `SpO2Desat`,
-low inspired oxygen (`FiO2`), oxygen supply failure (`O2Supply`, `O2Pipeline`),
+`Apnea`, low inspired oxygen (`FiO2`), oxygen supply failure (`O2Supply`, `O2Pipeline`),
 lost ventilator drive gas (`VentDrive`), CPB low reservoir (`ReservoirLow`),
 and high bypass line pressures (`ArtLinePressure`, `CSPressure`), lethal rhythm
 and arrest alarms break prior silence, re-break silence if they recur after
@@ -2036,8 +2054,8 @@ BIS = 50 - SR/2 (Bruhn 2000). BIS EMG power (70 to 110 Hz, displayed on a 30 to
 55 dB bar that stays blank below 30 dB) sits near 26 dB under deep neuromuscular
 block, 31 to 34 dB under unparalyzed general anesthesia, 48 to 50 dB awake, and
 55 to 60 dB during shivering or convulsions (Vivien 2003; Panousis 2007;
-Schuller 2015; Jin 2021), while neuromuscular-gated convulsions and CPR artifact
-degrade signal quality.
+Schuller 2015; Jin 2021), while shivering, neuromuscular-gated convulsions, and
+CPR artifact degrade signal quality.
 
 Hyperkalemia progresses from peaked T waves (scaled to calcium-adjusted
 effective potassium) through flattened P waves, prolonged PR interval, and a
@@ -2047,8 +2065,9 @@ asystole, relieved by calcium chloride. Hypokalemia below 3.5 mEq/L flattens the
 T wave, depresses the ST segment, and adds an upright post-T U wave without
 prolonging true QT (Surawicz 1957, 1967). Hypocalcemia below 1.10 mmol/L ionized
 calcium selectively prolongs the isoelectric ST segment and QTc without widening
-the T wave (Surawicz 1967), using a teaching slope and 140% QTc ceiling bounded
-by human citrate-apheresis QTc excursions (Laspina 2002). In methemoglobinemia,
+the T wave, capped at a 140% QTc ceiling (Surawicz 1967) with a calibrated
+teaching slope aligned to human citrate-apheresis QTc excursions (Laspina
+2002). In methemoglobinemia,
 two-wavelength pulse oximetry plateaus near 85% despite normal PaO₂ and falling
 fractional SaO₂ (canine data in Barker 1989), and intravenous methylene blue
 produces a transient optical SpO₂ dip (Kessler 1986; Rong 2019) while treating
@@ -2058,9 +2077,13 @@ methemoglobinemia (Guay 2009).
 
 When pulses cease, arterial pressure falls toward mean systemic filling
 pressure, systolic and diastolic numerics blank after a brief hold, and MAP
-follows static catheter pressure. During chest compressions, arterial pressure
-tracks each compression, ECG shows compression artifact, and pulse oximetry
-remains blank.
+follows static catheter pressure. During chest compressions, arterial pressure tracks each compression, ECG shows
+compression artifact, and pulse oximetry remains blank. Active compressions
+continue to drive ECG artifact, CVP and unclamped arterial compression waves,
+NIBP cuff failure, and blanked pulse oximetry even during concurrent spontaneous
+circulation or arterial pump support (bedside pulse oximeters cannot extract
+usable real-time plethysmograms during active chest compressions; offline raw
+waveform analysis in Xu 2021).
 
 Chest compressions couple directly into [respiratory
 mechanics](../anasim/physiology/resp_mech.py) and
@@ -2130,9 +2153,11 @@ flatten the capnogram, and a zero mask seal projects as disconnected for
 spirometry, capnography, and minute-ventilation alarms.
 
 Without an airway device, impedance respiratory rate counts breathing efforts
-even during obstruction. Whenever the ventilator is off (including manual mode
-with an open APL valve or failed mask seal), a low respiratory rate alarm
-sounds after 15 seconds below 5 breaths/min. A low FiO₂ alarm triggers below
+even during obstruction. Whenever no deliverable mandatory or backup ventilation
+is active (ventilator off, CPAP, manual bagging with an open APL valve,
+disconnect, esophageal intubation, or lost drive gas), a low respiratory rate
+alarm sounds after 15 seconds below 5 breaths/min. A low FiO₂ alarm triggers
+below
 25% while the patient is connected to a sealed breathing circuit and stays
 silent when disconnected on room air or with a zero mask seal, when the gas
 monitor also blanks inspired circuit readings. The gas monitor
@@ -2255,9 +2280,12 @@ blood-flow and membrane-area limits (Schmidt 2013; porcine data of Karagiannidis
   with K⁺, Mg²⁺, and lidocaine; Matte and del Nido 2012; Ad 2018), and warm
   reperfusion hot-shot doses, drawing the blood share from the bypass reservoir
   and preserving arrest protection across zero-flow deep-hypothermic unclamping
-  until reperfusion resumes. Infusions transfer ions, lidocaine, fluid, and
-  cooling to the patient and circuit, track myocardial temperature across
-  weaning until coronary rewarming equilibrates, and model breakthrough risk.
+  until reperfusion resumes. Infusions credit only the net added crystalloid
+  K⁺ and Mg²⁺ above the autologous blood share so peak systemic potassium stays
+  near clinical adult valve-surgery ranges (Mick 2015), deliver dissolved oxygen
+  while infusing, transfer lidocaine, fluid, and cooling to the patient and
+  circuit, track myocardial temperature across weaning until coronary rewarming
+  equilibrates, and model breakthrough risk.
   Antegrade delivery is impaired behind severe coronary stenosis, whereas
   retrograde coronary-sinus delivery bypasses epicardial stenoses but
   underperfuses the RV free wall and requires at least 200 mL/min when warm
@@ -2269,8 +2297,9 @@ propofol (CPB data in Hiraoka 2004, extended to ECMO; because Dawson 1997 saw
 only a transient early rise on bypass, AnaSim models albumin dilution alone and
 keeps concentration continuous across separation). Hypothermia slows
 remifentanil and propofol clearance (Michelsen 2001; Leslie 1995) and lowers BIS
-below 34 °C toward burst suppression and silence (calibrated from Stecker 2001,
-rather than Mathew 2001 above 34 °C). Lipophilic sedatives and opioids
+below 34 °C toward burst suppression and silence (calibrated from 16-channel EEG
+burst-suppression and silence temperatures in Stecker 2001, omitting Mathew
+2001's linear -1.12 BIS/°C slope above 34 °C). Lipophilic sedatives and opioids
 (propofol, fentanyl, and midazolam; ex vivo Shekar 2012 and Khurana 2023;
 clinical VV ECMO Morales Castro 2025) undergo saturable, irreversible circuit
 sequestration capped by circuit blood flow, extended by lipophilicity to
@@ -2290,9 +2319,10 @@ during PMP VV and VA ECMO (extrapolated from isoflurane AnaConDa studies in Rand
 2018 and Scherer 2020), with peripheral VA ECMO partitioning arterial volatile
 tension across the aortic watershed (extending Stevens 2017). Giving 20% lipid
 emulsion during active ECMO or CPB raises a non-blocking advisory noting
-thrombosis and oxygenator-failure risk at large cumulative loads (above the ASRA
-10 mL/kg rescue limit in Neal 2018) or sustained hypertriglyceridemia (Lee 2015;
-Badulak 2020; Bear 2026).
+thrombosis and oxygenator-failure risk at large cumulative loads (above the 10
+mL/kg ECMO lipid threshold noted in Bear 2026, near the ~12 mL/kg ASRA rescue
+limit in Neal 2018) or sustained hypertriglyceridemia (Lee 2015; Badulak 2020;
+Bear 2026).
 
 ### Heparin, protamine, ACT, and dilutional hemostasis
 
@@ -2326,9 +2356,9 @@ by mass, while CPB adds mild consumption and transient platelet dysfunction that
 recovers after weaning or dilutes with fresh platelets (Ternström 2010; Harker
 1980).
 
-Labs provide a 2-minute coagulation panel (INR, fibrinogen, platelets) and
-live-streaming rotational thromboelastometry (ROTEM: EXTEM, INTEM, HEPTEM,
-FIBTEM, APTEM; 60 s prep, 45 min live run) that progressively posts CT, CFT,
+Alongside the 2-minute coagulation panel, Labs provide live-streaming rotational
+thromboelastometry (ROTEM: EXTEM, INTEM, HEPTEM, FIBTEM, APTEM; 60 s prep, 45
+min live run) that progressively posts CT, CFT,
 alpha angle, A5, A10, live MCF, and live ML along a smooth unimodal curve (so
 slow non-lytic clots never report false hyperfibrinolysis). Clot firmness
 combines additive fibrin and platelet shear elasticity at 37 °C (Whiting and
@@ -2484,14 +2514,17 @@ and ropivacaine, 2.0% for lidocaine), weight repeat top-ups by potency, hand off
 cross-drug top-ups smoothly without dropping established block height, and
 equilibrate depot-to-neural block density at the drug onset time constant
 during dilute-to-surgical conversion (labor-to-cesarean epidural top-up
-kinetics in Allam 2008). Independent subarachnoid and epidural pools track each
-local anesthetic separately so mixed or sequential dosing preserves
+kinetics in Allam 2008).
+
+Independent subarachnoid and epidural pools track each local anesthetic
+separately and combine by pointwise envelope (so starting a dilute epidural
+infusion cannot pull down an established spinal block) while preserving
 drug-specific onset and regression kinetics (intermediate epidural mixture
-duration in Seow 1982), while epidural doses also feed biphasic systemic
-absorption pools (Burm 1987; Emanuelsson 1997; Olofsen 2008). Accidental
-intravascular epidural injection routes the bolus directly into central plasma,
-producing systemic toxicity without neuraxial block and an immediate
-tachycardia when co-administered with 1:200,000 epinephrine (Neal 2018). Motor block lags sensory
+duration in Seow 1982) and feeding biphasic systemic absorption pools (Burm
+1987; Emanuelsson 1997; Olofsen 2008). Accidental intravascular epidural
+injection routes the bolus directly into central plasma, producing systemic
+toxicity without neuraxial block and an immediate tachycardia when
+co-administered with 1:200,000 epinephrine (Neal 2018). Motor block lags sensory
 height by 2.8 segments for spinal and 4.6 segments for surgical-concentration
 epidural block (lidocaine data in Freund 1967, extended to bupivacaine), with
 additional motor sparing during dilute labor epidural analgesia (0.1%
@@ -2560,15 +2593,24 @@ equilibrate. Bedside physical exam and focused ultrasound assessments in
 [`exam.py`](../anasim/core/exam.py) (consciousness and airway reflexes, chest
 auscultation and rise, central pulse and skin perfusion, heart sounds and
 bedside echo/TEE, and neuraxial block height) are derived directly from engine
-physiology rather than scripted scenario text. Standard pressure
+physiology rather than scripted scenario text. Exam findings reflect
+hypothermic cool skin and prolonged capillary refill (cold immersion and
+temperature-dependent capillary refill in Schriger and Baraff 1988 and Anderson
+2008), distinguish hypermagnesemic weakness and reflex loss (Lu and Nightingale
+2000) from residual neuromuscular block, separate malignant hyperthermia
+rigidity from opioid chest-wall rigidity, and gate audible wheeze and stridor on
+airflow. Standard pressure
 objectives require spontaneous circulation without compressions and verify both
 displayed and true model MAP, requiring a current cuff reading within 60 seconds
 when no arterial line is placed (a failed cuff reading during true hypotension
 still satisfies checks at crisis onset); extracorporeal cases also accept
 arterial pump flow of at least 1.0 L/min as systemic perfusion. In cardiac
-arrest and refractory LAST, establishing VA ECMO or CPB at ELSO eCPR targets (at least 3.0 L/min
+arrest, establishing VA ECMO or CPB at ELSO eCPR targets (at least 3.0 L/min
 flow, MAP at least 60 mmHg, and upper-body arterial saturation at least 92%;
-Richardson 2021) also satisfies post-arrest perfusion and stability outcomes. Debrief
+Richardson 2021) also satisfies post-arrest perfusion and stability outcomes;
+refractory LAST and obstructive embolism cases (massive PE and VAE) similarly
+accept VA ECMO or CPB rescue at least 2.0 L/min flow, MAP at least 65 mmHg, and
+case oxygenation targets (at least 94% in LAST and 92% in PE or VAE). Debrief
 hypotension time sums periods with MAP below 65 mmHg or without spontaneous
 circulation or adequate arterial extracorporeal flow (at least 1.0 L/min), and
 debrief hypoxemia time uses upper-body arterial saturation during arterial
@@ -2594,14 +2636,15 @@ cardiac arrest), and skips extubation warnings when removing an esophageal tube.
 Non-emergent eFONA is blocked in an awake unparalyzed patient without firing the
 procedure stimulus, whereas attempting SGA or OPA placement triggers its
 transient stimulus even when blocked in an awake patient (without provoking
-glottic laryngospasm). Emergency cricothyrotomy warns without blocking if
-performed without adequate hypnosis during systemic perfusion or without a
-difficult, obstructed, or failing airway. The checks raise a warning without
+glottic laryngospasm). Induction-in-progress and sustained-hypnosis gates scale
+with age-adjusted propofol `c50`, and concurrent hazards combine every distinct
+warning rather than dropping later checks. The checks raise a warning without
 blocking the action when:
 
 - a tracheal tube or supraglottic airway is placed in a responsive, paralyzed
   patient with systemic perfusion, or emergency cricothyrotomy is performed
-  without adequate hypnosis during systemic perfusion
+  without adequate hypnosis during systemic perfusion or without a difficult,
+  obstructed, or failing airway
 - a neuromuscular blocker is given to a responsive patient with systemic
   perfusion and without an induction dose in plasma
 - succinylcholine or volatile sevoflurane (via vaporizer or oxygenator sweep) is
@@ -2620,10 +2663,11 @@ blocking the action when:
   within 60 seconds without a full CPR cycle
 - an arrest-dose epinephrine bolus (1,000 mcg or more) is given after return of
   spontaneous circulation
-- sugammadex is given after rocuronium when neuromuscular recovery is already
-  complete (T1 and TOF ratio at least 90%), at a cumulative 10-minute dose below
-  3.5 mg/kg during deep block (TOF count below 2), or above 8 mg/kg during
-  moderate block (TOF count at least 2)
+- sugammadex is given after rocuronium when rocuronium recovery is already
+  complete (T1 and TOF ratio at least 90%, distinguishing complete recovery from
+  succinylcholine or non-steroidal weakness), at a cumulative 10-minute dose
+  below 3.5 mg/kg during deep block (TOF count below 2), or at a single bolus
+  above 8 mg/kg during moderate block (TOF count at least 2)
 - protamine or 20% lipid emulsion is administered during active ECMO or
   cardiopulmonary bypass, or oxygenator sevoflurane is dialed on a PMP ECMO
   membrane
@@ -2639,9 +2683,10 @@ blocking the action when:
   (lidocaine, bupivacaine, or ropivacaine, including neuraxial doses and del
   Nido cardioplegia),
   flumazenil, high-dose epinephrine (bolus above 1.0 mcg/kg, infusion above
-  0.25 mcg/kg/min, or TCI target above 5 ng/mL), or propofol (bolus of 50 mg or
-  more, infusion of at least 75 mcg/kg/min, or TCI target of at least 2.0
-  mcg/mL) during cardiovascular compromise are given during active LAST
+  0.25 mcg/kg/min, or TCI target above 5 ng/mL), or propofol (bolus of 0.70
+  mg/kg or more, infusion of at least 75 mcg/kg/min, or TCI target of at least
+  0.60 times age-adjusted propofol `c50`) during cardiovascular compromise are
+  given during active LAST
 - magnesium sulfate is given during severe renal impairment (`renal_function` at
   or below 0.45)
 - a spinal or epidural needle or catheter is placed or removed during active

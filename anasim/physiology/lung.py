@@ -10,7 +10,7 @@ from anasim.patient.patient import Patient
 class LungAeration:
     """Aeration, atelectatic shunt, and alveolar flooding.
 
-    Pressure and timing follow Rothen 1993/1999 and Bates and Irvin 2002.
+    Pressure and timing follow Rothen 1993, 1999 and Bates and Irvin 2002.
     BMI shifts, perfusion, and timing away from 40 cmH2O are approximations.
     Most FRC loss reflects diaphragm displacement (Hedenstierna and Edmark 2015).
     After a preoxygenated induction without PEEP, shunt averages about 5%

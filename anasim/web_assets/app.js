@@ -19,6 +19,13 @@ const sessionTools = $("session-tools");
 const speed = $("speed");
 const speedPresets = [...document.querySelectorAll(".speed-preset")];
 const audioOptions = $("session-options");
+const appScreen = $("app");
+const runBtn = $("run");
+const statusEl = $("status");
+const recordBtn = $("record");
+const recordingStatus = $("recording-status");
+const clockEl = $("clock");
+const clockTimeEl = $("clock-time");
 const compactMonitor = window.matchMedia("(max-width: 720px)");
 function syncMonitorDetails() {
   $("respiratory-loops").open = !compactMonitor.matches;
@@ -36,6 +43,8 @@ let limits = null;
 let last = null;
 let arrestShown = false;
 let lastStepStatusKey = null;
+let lastClockSecond = -1;
+let lastClockStart = null;
 let cshtTimer = null;
 const pending = new Map();
 let nextId = 1;
@@ -512,7 +521,7 @@ function startSession(sessionInfo) {
 
 function refreshCsht() {
   const current = controls;
-  if ($("app").hidden || !current || current.destroyed || current.ended || !current.needsCsht()) return;
+  if (appScreen.hidden || !last?.running || !current || current.destroyed || current.ended || !current.needsCsht()) return;
   send("csht").then((values) => {
     if (controls === current && !current.destroyed) current.showCsht(values);
   }).catch(() => {});
@@ -543,8 +552,6 @@ function onTick(snap) {
 }
 
 function updateBar(snap) {
-  const run = $("run");
-  const status = $("status");
   let label, variant;
   if (snap.ended) {
     [label, variant] = ["Ended", "primary"];
@@ -555,10 +562,10 @@ function updateBar(snap) {
   } else {
     [label, variant] = ["Start", "primary"];
   }
-  setText(run, label);
+  setText(runBtn, label);
   const runClass = `btn ${variant}`;
-  if (run.className !== runClass) run.className = runClass;
-  if (run.disabled !== snap.ended) run.disabled = snap.ended;
+  if (runBtn.className !== runClass) runBtn.className = runClass;
+  if (runBtn.disabled !== snap.ended) runBtn.disabled = snap.ended;
   const speedText = String(snap.speed);
   if (document.activeElement !== speed && speed.value !== speedText) speed.value = speedText;
   if (speed.disabled !== snap.ended) speed.disabled = snap.ended;
@@ -568,19 +575,23 @@ function updateBar(snap) {
     if (preset.disabled !== snap.ended) preset.disabled = snap.ended;
   }
   const achieved = snap.achieved_speed >= 10 ? Math.round(snap.achieved_speed) : snap.achieved_speed;
-  setText(status, snap.running && snap.lagging ? `Actual ${achieved}×` : "");
+  setText(statusEl, snap.running && snap.lagging ? `Actual ${achieved}×` : "");
 
-  const record = $("record");
   const recStr = String(snap.recording);
-  if (record.getAttribute("aria-pressed") !== recStr) record.setAttribute("aria-pressed", recStr);
-  setText(record, snap.recording ? "Stop recording" : "Record");
+  if (recordBtn.getAttribute("aria-pressed") !== recStr) recordBtn.setAttribute("aria-pressed", recStr);
+  setText(recordBtn, snap.recording ? "Stop recording" : "Record");
   const recHidden = !snap.recording;
-  if ($("recording-status").hidden !== recHidden) $("recording-status").hidden = recHidden;
+  if (recordingStatus.hidden !== recHidden) recordingStatus.hidden = recHidden;
 
   const total = Math.floor(snap.time);
-  const pad = (n) => String(n).padStart(2, "0");
-  setText($("clock"), `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`);
-  setText($("clock-time"), clockTime(info?.clock_start, snap.time));
+  const clockStart = info?.clock_start ?? null;
+  if (total !== lastClockSecond || clockStart !== lastClockStart) {
+    lastClockSecond = total;
+    lastClockStart = clockStart;
+    const pad = (n) => String(n).padStart(2, "0");
+    setText(clockEl, `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`);
+    setText(clockTimeEl, clockTime(clockStart, snap.time));
+  }
 }
 
 function normalizeStepText(text) {

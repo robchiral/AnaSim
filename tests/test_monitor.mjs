@@ -51,6 +51,7 @@ print(json.dumps({"info": info, "snapshots": snapshots, "cpr": cpr, "stopped": s
 const BASE_INFO = {
   arterial_line: true, sample_interval: 0.01, nmb_history: [],
   alarm_thresholds: PY_FIXTURES.info.alarm_thresholds,
+  alarm_limit_ranges: PY_FIXTURES.info.alarm_limit_ranges,
   patient: {
     age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
     coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other",
@@ -527,40 +528,22 @@ test("spirometry loops stop tracing an apneic open breath so volume drift cannot
 });
 
 test("trends render negative pre-case history at session start", (t) => {
+  const { elements } = setupPage(t);
+  const dialog = elements.get("trends-dialog");
+  dialogMethods(dialog);
   const labels = [];
   const ctx = {
-    setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
-    stroke() {}, arc() {}, fill() {}, save() {}, restore() {}, setLineDash() {},
+    ...makeCanvasContext(),
     fillText(text) { labels.push(text); },
   };
-  // Minimal stand-ins for the trends panel elements, with one canvas.
-  const stub = (props = {}) => Object.assign(new EventTarget(), {
-    textContent: "", hidden: false, setAttribute() {}, focus() {}, querySelector: () => null, ...props,
-  });
-  const canvas = stub({
-    dataset: { trend: "etco2" }, clientWidth: 240, clientHeight: 100, width: 240, height: 100,
-    getContext: () => ctx,
-  });
-  const dialog = stub({
-    open: true,
-    close() { this.open = false; },
-    show() { this.open = true; },
-    querySelectorAll: (selector) => (selector === "canvas" ? [canvas] : []),
-  });
-  const elements = { "trends-dialog": dialog, "trend-window": stub({ value: "900" }) };
-  restoreGlobals(t, {
-    document: {
-      documentElement: {},
-      body: {},
-      getElementById: (id) => (elements[id] ??= stub()),
-    },
-    getComputedStyle: () => ({ fontFamily: "sans-serif", getPropertyValue: () => "#0f0" }),
-    window: { devicePixelRatio: 1 },
-    ResizeObserver: class { observe() {} disconnect() {} },
-  });
+  const etco2Canvas = dialog.querySelector('[data-trend="etco2"]');
+  etco2Canvas.clientWidth = 240;
+  etco2Canvas.clientHeight = 100;
+  etco2Canvas.getContext = () => ctx;
+  dialog.open = true;
   const trends = new Trends({
-    arterial_line: true,
-    alarm_thresholds: { EtCO2_min: 30, EtCO2_max: 45 },
+    ...BASE_INFO,
+    alarm_thresholds: { ...BASE_INFO.alarm_thresholds, EtCO2_min: 30, EtCO2_max: 45 },
     trends: [
       { time: -210, hr: 60, etco2: 35, bis: 45, map: 80, map_time: -210 },
       { time: -105, hr: 80, etco2: 43, bis: 45, map: 100, map_time: -105 },
@@ -791,7 +774,7 @@ test("alarm limits enforce input bounds in display units, guard session switch, 
   monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, VTe_min: 80 });
   assert.equal(elements.get("lim-vte").textContent, "≥80%");
 
-  // 6.1 & 6.8: HR_min clamps at min=15 during stepping; ST errors render in mm.
+  // HR_min clamps at min=15 during stepping; ST errors render in mm.
   let resolveSlow;
   const limA = new AlarmLimits(BASE_INFO, () => new Promise((done) => { resolveSlow = done; }), () => {});
   limA.open("HR");
@@ -818,7 +801,7 @@ test("alarm limits enforce input bounds in display units, guard session switch, 
   limA.open("ST");
   const stInput2 = elements.get("limits-fields").querySelectorAll("input")[0];
 
-  // 6.5: in-flight limA.apply() resolving after destroy must not touch Session B's open dialog or state.
+  // In-flight limA.apply() resolving after destroy must not touch Session B's open dialog or state.
   stInput2.value = "1.5";
   const inFlight = limA.apply();
   limA.destroy();
@@ -831,7 +814,7 @@ test("alarm limits enforce input bounds in display units, guard session switch, 
   assert.equal(bChanged, false);
   assert.equal(elements.get("limits-dialog").open, true);
 
-  // 6.8: setDisabled(true) closes open dialog and blocks reopening after case end.
+  // setDisabled(true) closes open dialog and blocks reopening after case end.
   limB.setDisabled(true);
   assert.equal(elements.get("limits-dialog").open, false);
   limB.open("HR");

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HemodynamicConfig:
     """Parameters for HemodynamicModel. Sources are in docs/REFERENCES.md."""
 
@@ -99,8 +99,8 @@ class HemodynamicConfig:
     emax_remi_tpr: float = -0.10
     # Propofol pressure equilibration half-times (min) by age-group midpoint.
     # Young volunteers took 10-13 min (Jeleazcov 2015), longer than Kazama 1999's
-    # estimates below 60; these values fit inductions without opioid (Ebert 1992
-    # and 1995; Billard 1994) and Kazama's 60-69 group. At 70-85, Kazama's
+    # estimates below 60; these values fit inductions without opioid (Ebert 1992,
+    # 1995; Billard 1994) and Kazama's 60-69 group. At 70-85, Kazama's
     # patients equilibrated 1.8 times as slowly as at 20-39 and fell further (SBP
     # IC50 2.09 vs 3.96-4.61 mcg/mL); the potency multiplier is fitted to VitalDB
     # TIVA patients over 70 and Oh 2025. Propofol central autonomic/baroreflex
@@ -220,7 +220,7 @@ class HemodynamicConfig:
     midazolam_symp_scale: float = 1.0
     midazolam_vascular_scale: float = 1.0
     # Midazolam cardiovascular PD: flat at low premedication (10-80 ng/mL, Frölich 2011),
-    # saturating by 250-600 ng/mL (Sunzel 1988; Lebowitz 1982; Marty 1986a,b). Arterial
+    # saturating by 250-600 ng/mL (Sunzel 1988; Lebowitz 1982; Marty 1986a, 1986b). Arterial
     # sympatholysis overlaps with propofol/sevoflurane; opioid-potentiated collapse
     # emerges at high cardiac-anesthesia opioid concentrations (Heikkilä 1984; Samuelson 1981).
     midazolam_cv_c50: float = 115.0  # ng/mL

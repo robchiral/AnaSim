@@ -36,19 +36,28 @@ ROCURONIUM_T1_HILL = 5.8
 TOF_FADE_EXPONENT = 1.5
 # Neuromuscular-junction volatile equilibration half-times (min):
 # Suzuki 2000 showed 30 min of 1.7% end-tidal sevoflurane is required for stable
-# potentiation (~82% equilibrated at t1/2 = 12 min; Lowry 1998; Lee 2016),
-# whereas low-solubility N2O equilibrates rapidly (~0.5 min).
+# vecuronium potentiation (extended to rocuronium; ~82% equilibrated at t1/2 = 12 min;
+# Lowry 1998; Lee 2016), whereas low-solubility N2O equilibrates rapidly (~0.5 min).
 NMJ_SEVO_EQUIL_HALF_TIME_MIN = 12.0
 NMJ_N2O_EQUIL_HALF_TIME_MIN = 0.5
 
-# Competitive anticholinesterase reversal (neostigmine, ng/mL; Kirkegaard 2002;
-# Cronnelly 1979; Kaufhold 2016; Schaller 2010; Herbstreit 2010): saturable
-# rightward shift of rocuronium EC50 creates a pharmacological ceiling at deep
-# block, while unopposed neostigmine after full recovery mildly impairs
+# Competitive anticholinesterase reversal (neostigmine, ng/mL; cisatracurium data in
+# Kirkegaard 2002 extended to rocuronium; Cronnelly 1979; Kaufhold 2016; Schaller 2010;
+# Herbstreit 2010): saturable rightward shift of rocuronium EC50 creates a pharmacological
+# ceiling at deep block, while unopposed neostigmine after full recovery mildly impairs
 # genioglossus/pharyngeal dilator tone.
 NEOSTIGMINE_REVERSAL_C50 = 26.0  # ng/mL at NMJ effect site
 NEOSTIGMINE_REVERSAL_GAMMA = 1.6
 NEOSTIGMINE_EC50_MAX_SHIFT = 0.85  # Up to 1.85x rightward shift of rocuronium EC50
+
+
+def _hill_survive(x: float, ec50: float, gamma: float) -> float:
+    """Overflow-safe 1 / (1 + (max(0, x) / ec50)^gamma) in [0, 1]."""
+    if not math.isfinite(x):
+        return 0.0 if x > 0.0 else 1.0
+    if x <= 0.0:
+        return 1.0
+    return 1.0 - hill_function(x, ec50, gamma)
 
 
 def succinylcholine_twitch_fraction(ce: float, *, central: bool = False) -> float:
@@ -58,7 +67,7 @@ def succinylcholine_twitch_fraction(ce: float, *, central: bool = False) -> floa
     (Dhonneur 1999). Phase I suppresses all four twitches without fade.
     """
     ec50 = 0.84 * (2.0 if central else 1.0)
-    return 1.0 / (1.0 + (max(0.0, ce) / ec50) ** 4.0)
+    return _hill_survive(ce, ec50, 4.0)
 
 
 def succinylcholine_laryngeal_spasm_factor(ce_central: float) -> float:
@@ -67,7 +76,7 @@ def succinylcholine_laryngeal_spasm_factor(ce_central: float) -> float:
     Sub-intubating IV doses (0.1-0.3 mg/kg; Chung and Rowbottom 1993) relax glottic spasm
     without paralyzing the diaphragm.
     """
-    return 1.0 / (1.0 + (max(0.0, ce_central) / 0.55) ** 2.2)
+    return _hill_survive(ce_central, 0.55, 2.2)
 
 
 def succinylcholine_phase2_tof_fraction(phase2_exposure: float) -> float:
@@ -77,10 +86,12 @@ def succinylcholine_phase2_tof_fraction(phase2_exposure: float) -> float:
     Phase I (TOF 100%); cumulative 3-5 mg/kg produces Phase II fade with
     TOF <= 0.30 (Lee 1975).
     """
-    excess = max(0.0, phase2_exposure - 32.0)
+    if not math.isfinite(phase2_exposure):
+        return 0.0 if phase2_exposure > 0.0 else 1.0
+    excess = phase2_exposure - 32.0
     if excess <= 0.0:
         return 1.0
-    return 1.0 / (1.0 + (excess / 20.0) ** 2.2)
+    return _hill_survive(excess, 20.0, 2.2)
 
 
 def magnesium_muscle_strength(eff_magnesium_mmol_l: float) -> float:
@@ -192,7 +203,7 @@ class TOFModel:
         *,
         circulation: float = 1.0,
     ) -> None:
-        """Advance first-order blood-to-NMJ volatile equilibration (Suzuki 2000; Lowry 1998)."""
+        """Advance first-order blood-to-NMJ volatile equilibration (vecuronium data in Suzuki 2000 extended to rocuronium; Lowry 1998)."""
         if mac_sevo == self.nmj_mac_sevo and mac_n2o == self.nmj_mac_n2o:
             return
         if not math.isfinite(dt_sec) or dt_sec <= 0.0:
@@ -206,11 +217,13 @@ class TOFModel:
             return
         dt_min = (dt_sec / 60.0) * circ
         if sevo_in != self.nmj_mac_sevo:
-            k_sevo = math.log(2.0) / NMJ_SEVO_EQUIL_HALF_TIME_MIN
-            self.nmj_mac_sevo = sevo_in + (self.nmj_mac_sevo - sevo_in) * math.exp(-k_sevo * dt_min)
+            self.nmj_mac_sevo = sevo_in + (self.nmj_mac_sevo - sevo_in) * math.exp(
+                -(0.6931471805599453 / NMJ_SEVO_EQUIL_HALF_TIME_MIN) * dt_min
+            )
         if n2o_in != self.nmj_mac_n2o:
-            k_n2o = math.log(2.0) / NMJ_N2O_EQUIL_HALF_TIME_MIN
-            self.nmj_mac_n2o = n2o_in + (self.nmj_mac_n2o - n2o_in) * math.exp(-k_n2o * dt_min)
+            self.nmj_mac_n2o = n2o_in + (self.nmj_mac_n2o - n2o_in) * math.exp(
+                -(0.6931471805599453 / NMJ_N2O_EQUIL_HALF_TIME_MIN) * dt_min
+            )
 
     def update_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float,
@@ -390,14 +403,17 @@ class TOFModel:
         RSI dose-response (2-16 mg/kg at 3 min after 1.2 mg/kg rocuronium), and
         Eleveld 2007 sub-therapeutic rebound.
         """
-        if s_c1 <= 0.0:
+        if not math.isfinite(s_c1) or s_c1 <= 0.0:
             return 0.0
-        s2 = s_c1 * s_c1
-        return 0.65 * self.ks * s_c1 * (s2 / (s2 + 13.0 * 13.0)) + 0.10 * s_c1 / (s_c1 + 0.35)
+        s = min(float(s_c1), 1e12)
+        return (
+            0.65 * self.ks * s * hill_function(s, 13.0, 2.0)
+            + 0.10 * hill_function(s, 0.35, 1.0)
+        )
 
     @staticmethod
     def _rebound_gate(s_c1: float) -> float:
-        return 1.0 / (1.0 + (s_c1 / 0.25) ** 2) if s_c1 > 0.0 else 1.0
+        return _hill_survive(s_c1, 0.25, 2.0)
 
     @staticmethod
     def _unopposed_sux_mask(sux_ce: float) -> float:
@@ -587,8 +603,15 @@ class TOFModel:
         # in mild hypothermia (prolongation comes from slower clearance and ke0).
         # Below 32.5 °C, calibrated from 25-28 °C hypothermic CPB data (Smeulers 1995).
         temp_ec50 = 1.0 - 0.35 * clamp01((32.5 - t) / 5.5) if t < 32.5 else 1.0
-        sevo_mac = max(0.0, mac_sevo)
-        sevo_eff = sevo_mac if sevo_mac <= 1.0 else 1.0 + 0.55 * (sevo_mac - 1.0) / (1.0 + 0.35 * (sevo_mac - 1.0))
+        if not math.isfinite(mac_sevo):
+            sevo_eff = (1.0 + 0.55 / 0.35) if mac_sevo > 0.0 else 0.0
+        elif mac_sevo <= 0.0:
+            sevo_eff = 0.0
+        elif mac_sevo <= 1.0:
+            sevo_eff = mac_sevo
+        else:
+            excess = mac_sevo - 1.0
+            sevo_eff = 1.0 + 0.55 * excess / (1.0 + 0.35 * excess)
         # Hypermagnesemia inhibits presynaptic acetylcholine release and potentiates
         # nondepolarizing NMBAs (Lu and Nightingale 2000), reversible by IV calcium.
         mg_pot = (
@@ -596,10 +619,11 @@ class TOFModel:
             if self.effective_magnesium_mmol_l > 1.2
             else 1.0
         )
+        n2o_eff = clamp01(mac_n2o) if math.isfinite(mac_n2o) else (1.0 if mac_n2o > 0.0 else 0.0)
         sevo_red = self.sevo_t1_ec50_reduction if twitch else self.sevo_ec50_reduction
         factor = (
             max(0.25, 1.0 - sevo_red * sevo_eff)
-            * (1.0 - (1.0 - self.f_n2o) * clamp01(mac_n2o))
+            * (1.0 - (1.0 - self.f_n2o) * n2o_eff)
             * temp_ec50
             * mg_pot
         )
@@ -625,10 +649,12 @@ class TOFModel:
         self, ce: float, mac_sevo: float, mac_n2o: float, *, twitch: bool = False,
     ) -> float:
         """Fraction of postsynaptic nAChRs free of rocuronium (vulnerable to excess ACh)."""
+        if not math.isfinite(ce):
+            return 0.0 if ce > 0.0 else 1.0
         if ce <= 1e-9:
             return 1.0
         ratio = ce / max(1e-9, self._base_ec50(mac_sevo, mac_n2o, twitch=twitch))
-        return 1.0 / (1.0 + (ratio / 0.35) ** 4.0)
+        return _hill_survive(ratio, 0.35, 4.0)
 
     def compute_tof_from_ce(
         self,
@@ -640,8 +666,8 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """TOF ratio (%) at the adductor pollicis."""
-        sevo = mac_sevo if math.isfinite(mac_sevo) else 0.0
-        n2o = mac_n2o if math.isfinite(mac_n2o) else 0.0
+        sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
+        n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
         sux = sux_ce if math.isfinite(sux_ce) else 0.0
         neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
         neo_occ = self._neostigmine_occupancy(neo_arg)
@@ -653,7 +679,11 @@ class TOFModel:
             eff_ce = 0.0
         else:
             eff_ce = ce
-            roc_tof = 1.0 / (1.0 + (ce / self._ec50(sevo, n2o, neostigmine_ce=neo_arg)) ** ROCURONIUM_TOF_HILL)
+            base_pot = self.potentiation_factor(sevo, n2o, neostigmine_ce=0.0)
+            ec50 = ROCURONIUM_TOF_EC50 * (
+                base_pot * (1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ) if neo_occ > 0.0 else base_pot
+            )
+            roc_tof = _hill_survive(ce, ec50, ROCURONIUM_TOF_HILL)
         if neo_occ > 0.0 and roc_tof > 0.0:
             # Excess ACh without residual competitive NMBA occupancy produces mild
             # desensitizing weakness (Herbstreit 2010; Eikermann 2003); smoothly attenuate
@@ -673,8 +703,8 @@ class TOFModel:
         sux_ce: float = 0.0,
     ) -> float:
         """Fractional T1 depression at the adductor pollicis."""
-        sevo = mac_sevo if math.isfinite(mac_sevo) else 0.0
-        n2o = mac_n2o if math.isfinite(mac_n2o) else 0.0
+        sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
+        n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
         sux = sux_ce if math.isfinite(sux_ce) else 0.0
         neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
         neo_occ = self._neostigmine_occupancy(neo_arg)
@@ -686,9 +716,11 @@ class TOFModel:
             eff_ce = 0.0
         else:
             eff_ce = ce
-            roc_t1 = 1.0 / (
-                1.0 + (ce / self._t1_ec50(sevo, n2o, neostigmine_ce=neo_arg)) ** ROCURONIUM_T1_HILL
+            base_pot = self.potentiation_factor(sevo, n2o, neostigmine_ce=0.0, twitch=True)
+            ec50 = ROCURONIUM_T1_EC50 * (
+                base_pot * (1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ) if neo_occ > 0.0 else base_pot
             )
+            roc_t1 = _hill_survive(ce, ec50, ROCURONIUM_T1_HILL)
         if neo_occ > 0.0 and roc_t1 > 0.0:
             sux_mask = self._unopposed_sux_mask(sux)
             unopposed = self._unopposed_fraction(eff_ce, sevo, n2o, twitch=True) * sux_mask
@@ -704,7 +736,8 @@ class TOFModel:
         and 0.98. Interpolation to baseline at TOF 1 and coupling to hypnotic
         collapse are calibrations. Separate recovery kinetics are unmodeled.
         Unopposed neostigmine after full recovery further reduces upper-airway
-        dilator reserve (Herbstreit 2010).
+        dilator reserve (Herbstreit 2010), and hypermagnesemia above 3.8 mmol/L
+        caps pharyngeal tone via `magnesium_muscle_strength`.
         """
         if (
             self._ce <= 1e-9
