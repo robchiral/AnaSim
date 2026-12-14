@@ -619,3 +619,81 @@ def test_stage2_sga_and_fona_removal_triggers_extubation_stimulus(engine_factory
     advance_time(ctrl, 6.0, dt=0.2, monitors=False)
     advance_time(rem, 6.0, dt=0.2, monitors=False)
     assert rem.laryngospasm_severity > ctrl.laryngospasm_severity + 0.15
+
+
+@pytest.mark.clinical
+def test_sga_and_opa_pressor_attenuation_and_light_plane_laryngospasm(engine_factory, advance_time):
+    """Under unopioided propofol (Hickey 1990; Wilson 1992), SGA and OPA elicit smaller, shorter
+    pressor/HR surges than ETT; deep opioid-propofol TIVA blunts both (Kazama 1998); light Stage II
+    placement provokes laryngospasm (stronger for SGA than OPA; Tanaka 1999, Casati 1999), while
+    aborted awake attempts elicit a brief pressor bump without glottic spasm."""
+    base = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    base.set_airway_mode("Mask")
+    base.set_fgf(3.0, 0.0, 6.0)
+    base.give_drug_bolus("propofol", 175.0)
+    advance_time(base, 90.0, dt=0.5, monitors=False)
+
+    def _peak_delta(template, fn, dur=90.0):
+        c, t = copy.deepcopy(template), copy.deepcopy(template)
+        fn(t)
+        p_hr = p_map = p_bis = p_spasm = 0.0
+        for _ in range(int(dur / 0.5)):
+            c.step(0.5)
+            t.step(0.5)
+            p_hr = max(p_hr, t.state.hr - c.state.hr)
+            p_map = max(p_map, t.state.map - c.state.map)
+            p_bis = max(p_bis, t.state.bis - c.state.bis)
+            p_spasm = max(p_spasm, t.laryngospasm_severity)
+        return p_hr, p_map, p_bis, p_spasm, t.state.map - c.state.map
+
+    ett_hr, ett_map, _, _, ett_map_90 = _peak_delta(base, lambda e: e.attempt_intubation("dl"))
+    sga_hr, sga_map, _, _, sga_map_90 = _peak_delta(base, lambda e: e.attempt_sga())
+    opa_hr, opa_map, _, _, opa_map_90 = _peak_delta(base, lambda e: e.set_oral_airway(True))
+    assert 0.35 * ett_map < sga_map < 0.65 * ett_map
+    assert 8.0 < opa_map < sga_map and 8.0 < opa_hr < sga_hr < ett_hr
+    assert sga_map_90 < 3.0 and opa_map_90 < 3.0 and ett_map_90 > 12.0
+
+    # Deep opioid-propofol TIVA strongly blunts OPA and SGA pressor surges (Kazama 1998).
+    deep = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=1), start=True)
+    deep.set_airway_mode("Mask")
+    deep.set_fgf(8.0, 0.0)
+    deep.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
+    deep.set_vent_power(True)
+    deep.enable_tci("propofol", 4.0)
+    deep.enable_tci("remi", 4.0)
+    advance_time(deep, 200.0, dt=0.5, monitors=False)
+    _, deep_sga_map, _, deep_sga_spasm, _ = _peak_delta(deep, lambda e: e.attempt_sga(), dur=60.0)
+    _, deep_opa_map, _, deep_opa_spasm, _ = _peak_delta(deep, lambda e: e.set_oral_airway(True), dur=60.0)
+    assert deep_sga_map < 3.0 and deep_opa_map < 1.0
+    assert deep_sga_spasm < 0.01 and deep_opa_spasm < 0.01
+
+    # Light Stage II plane (propofol Ce 2.2, no opioid): SGA and OPA provoke laryngospasm and BIS arousal.
+    light = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    light.set_airway_mode("Mask")
+    light.set_fgf(8.0, 0.0)
+    light.pk["propofol"].state.ce = light.pk["propofol"].state.ce_response = light.pk["propofol"].state.c1 = 2.2
+    light.set_drug_rate("propofol", 80.0)
+    light.step(0.5)
+    _, _, sga_bis, sga_spasm, _ = _peak_delta(light, lambda e: e.attempt_sga(), dur=40.0)
+    _, _, opa_bis, opa_spasm, _ = _peak_delta(light, lambda e: e.set_oral_airway(True), dur=40.0)
+    assert sga_spasm > 0.60 and 0.20 < opa_spasm < sga_spasm
+    assert sga_bis > 3.0 and opa_bis > 2.0
+    # Removing an OPA promptly stops active oropharyngeal spasm drive.
+    opa_removed = copy.deepcopy(light)
+    opa_removed.set_oral_airway(True)
+    advance_time(opa_removed, 0.5, dt=0.5, monitors=False)
+    opa_removed.set_oral_airway(False)
+    assert opa_removed._airway_stimuli["stim_opa_pulse"][2] is False
+
+    # Aborted awake SGA and OPA elicit a transient pressor bump without glottic laryngospasm.
+    awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    awake.set_airway_mode("Mask")
+    for fn, code in ((lambda e: e.attempt_sga(), "awake_sga"), (lambda e: e.set_oral_airway(True), "awake_opa")):
+        eng = copy.deepcopy(awake)
+        ctrl = copy.deepcopy(awake)
+        fb = fn(eng)
+        assert fb is not None and fb.blocked and fb.code == code
+        advance_time(eng, 35.0, dt=0.5, monitors=False)
+        advance_time(ctrl, 35.0, dt=0.5, monitors=False)
+        assert eng.state.map - ctrl.state.map > 8.0
+        assert eng.laryngospasm_severity == 0.0

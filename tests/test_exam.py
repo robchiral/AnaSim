@@ -102,6 +102,16 @@ def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(e
     eng.state.lung_water = 9.0
     edema = eng.perform_exam("chest")
     assert "crackles" in edema.summary.lower()
+    eng.state.lung_water = 0.0
+
+    # Surgical airway (eFONA) matches ETT for epigastric check and light-plane coughing.
+    eng.set_airway_mode("FONA")
+    fona_normal = eng.perform_exam("chest")
+    assert "no epigastric sounds" in fona_normal.summary.lower()
+    awake_fona = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    awake_fona.set_airway_mode("FONA")
+    fona_light = awake_fona.perform_exam("chest")
+    assert "bucking/coughing on surgical airway" in fona_light.summary.lower()
 
 
 def test_circulation_and_cardiac_exams_reflect_arrest_shock_harlequin_vae_pe_and_mh(engine_factory):

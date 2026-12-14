@@ -56,11 +56,9 @@ def test_anterior_difficult_laryngoscopy_usa_or_pathway_and_trauma_escalation(en
     vt_before = engine.state.vt
     assert engine.set_oral_airway(True) is None
     engine.set_two_hand_mask(True)
-    engine.call_airway_help()
     advance_time(engine, 15.0, dt=0.5, monitors=False)
     assert engine.state.airway_obstruction < obs_before
     assert engine.state.vt > vt_before
-    assert engine.state.airway_help_called
 
     # 3. Repeated futile DL attempts (>2) escalate airway trauma (calibrated from Mort 2004b) until plain VL fails,
     # while VL + bougie still succeeds.
@@ -208,7 +206,6 @@ def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(mg_per_kg):
     session.command("run", '{"running": true}')
     session.command("speed", '{"value": 20}')
     session.command("airway", json.dumps({"mode": "ETT", "technique": "dl"}))
-    session.command("call_airway_help", "{}")
     session.command("oral_airway", '{"placed": true}')
     session.command("two_hand_mask", '{"active": true}')
     session.command("drug_rate", '{"key": "propofol", "rate": 0}')
@@ -265,7 +262,7 @@ def test_mask_adjunct_relief_cleanup_and_mode_guards(engine_factory, advance_tim
     mask adjuncts, and invalid airway/adjunct combinations raise ValueError."""
     opa = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     opa.give_drug_bolus("propofol", 140.0)
-    advance_time(opa, 25.0, dt=0.5, monitors=False)
+    advance_time(opa, 60.0, dt=0.5, monitors=False)
     obs_no_opa = opa.state.airway_obstruction
     assert opa.set_oral_airway(True) is None
     advance_time(opa, 2.0, dt=0.5, monitors=False)

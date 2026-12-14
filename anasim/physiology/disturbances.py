@@ -4,6 +4,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from anasim.patient.pd.anesthesia import (
+    LARYNGOSCOPY_INTENSITY,
+    OPA_INTENSITY,
+    SGA_INTENSITY,
+)
+
 
 @dataclass(frozen=True)
 class DisturbanceEffects:
@@ -32,6 +38,10 @@ class DisturbanceProfileSpec:
     tonic_onset_s: float = 0.0  # Time constant of that rise
     finite: bool = False
     airway_stimulus_s: float = 0.0  # Instrumentation that can provoke laryngospasm
+    airway_reflex_intensity: float = LARYNGOSCOPY_INTENSITY
+    airway_reflex_scale: float = 1.0  # Fraction of maximal glottic-spasm drive
+    cranial_reflex: bool = False  # Cranial IX/X reflex requiring intact brainstem
+    user_selectable: bool = True
 
     @property
     def duration_s(self) -> float | None:
@@ -76,6 +86,7 @@ PROFILE_SPECS = {
         sympathetic_intensity=1.64,
         finite=True,
         airway_stimulus_s=40.0,
+        cranial_reflex=True,
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],
@@ -99,6 +110,7 @@ PROFILE_SPECS = {
         sympathetic_intensity=CLINICAL_INTENSITY,
         finite=True,
         airway_stimulus_s=40.0,
+        cranial_reflex=True,
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],
@@ -130,12 +142,82 @@ PROFILE_SPECS = {
             ]
         ),
     ),
+    # Model calibration for emergency scalpel-bougie-tube cricothyrotomy (no
+    # human pressor trial exists): matches tracheal intubation peak sympathetic
+    # and BIS arousal magnitudes and opioid blunting threshold (1.64), via a
+    # somatic cervical incision pathway that bypasses glottic laryngospasm.
+    "stim_fona_pulse": DisturbanceProfileSpec(
+        label="Emergency cricothyrotomy",
+        sympathetic_intensity=1.64,
+        finite=True,
+        airway_stimulus_s=0.0,
+        cranial_reflex=False,
+        user_selectable=False,
+        points=np.array([
+            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [15.0, 7.2, 14.0, 0.18, 5.8],
+            [35.0, 11.5, 36.0, 0.25, 8.0],
+            [45.0, 12.0, 24.0, 0.46, 14.7],
+            [90.0, 7.2, 10.0, 0.28, 8.8],
+            [180.0, 3.0, 0.0, 0.115, 3.7],
+            [300.0, 0.0, 0.0, 0.0, 0.0],
+        ]),
+    ),
+    # Supraglottic airway placement elicits roughly half the arterial pressor
+    # surge of tracheal intubation with faster HR recovery after 1 min
+    # (Wilson 1992: +22.9% vs +51.3% SAP, +27.7% vs +53.2% DAP; Hickey 1990:
+    # peak BP ~29 s, HR ~42 s, back to baseline by 60 s). Light-plane placement
+    # provokes coughing and laryngospasm (Tanaka 1999; Casati 1999; Tagaito 1998).
+    "stim_sga_pulse": DisturbanceProfileSpec(
+        label="Supraglottic airway placement",
+        sympathetic_intensity=1.25,
+        finite=True,
+        airway_stimulus_s=25.0,
+        airway_reflex_intensity=SGA_INTENSITY,
+        airway_reflex_scale=0.85,
+        cranial_reflex=True,
+        user_selectable=False,
+        points=np.array([
+            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [15.0, 4.0, 11.0, 0.11, 3.5],
+            [30.0, 6.0, 18.0, 0.19, 6.0],
+            [45.0, 4.5, 13.0, 0.14, 4.5],
+            [65.0, 1.5, 3.0, 0.04, 1.3],
+            [90.0, 0.0, 0.0, 0.0, 0.0],
+        ]),
+    ),
+    # Guedel oral airway insertion produces a brief BP/HR rise under unopioided
+    # propofol (Hickey 1990: peak 40-51 s, resolved by 60 s) that is strongly
+    # blunted by opioid + deep anesthesia (Kazama 1998) and carries lower
+    # airway-reflex depth and laryngospasm incidence than LMA (Tanaka 1999;
+    # Casati 1999).
+    "stim_opa_pulse": DisturbanceProfileSpec(
+        label="Oral airway placement",
+        sympathetic_intensity=0.95,
+        finite=True,
+        airway_stimulus_s=15.0,
+        airway_reflex_intensity=OPA_INTENSITY,
+        airway_reflex_scale=0.45,
+        cranial_reflex=True,
+        user_selectable=False,
+        points=np.array([
+            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [15.0, 2.5, 7.0, 0.08, 2.5],
+            [35.0, 5.0, 13.0, 0.15, 4.8],
+            [50.0, 3.0, 8.0, 0.09, 2.9],
+            [65.0, 0.8, 1.5, 0.02, 0.6],
+            [75.0, 0.0, 0.0, 0.0, 0.0],
+        ]),
+    ),
 }
 
 
 def list_disturbance_profiles() -> list[tuple[str, str]]:
     """Return (label, key) pairs for UI/selection."""
-    return [(spec.label, key) for key, spec in PROFILE_SPECS.items()]
+    return [(spec.label, key) for key, spec in PROFILE_SPECS.items() if spec.user_selectable]
 
 
 class Disturbances:

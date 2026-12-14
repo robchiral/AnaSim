@@ -250,9 +250,10 @@ class SimulationEngine(DrugControllerMixin):
         self.disturbances = Disturbances(config.disturbance_profile)
         self.disturbance_active = bool(config.disturbance_profile)
         self.disturbance_start_time = 0.0
-        # Learner intubation adds a transient without replacing ongoing surgery.
+        # Learner airway instrumentation adds transient pulses without replacing ongoing surgery.
         self.intubation_stimulus = Disturbances("stim_intubation_pulse")
         self.intubation_start_time: float | None = None
+        self._airway_stimuli: dict[str, tuple[Disturbances, float, bool]] = {}
         paco2_drop = max(0.0, 40.0 - self.patient.pregnancy.paco2)
         alarm_thresholds = (
             {"EtCO2_min": max(20, round(THRESHOLDS["EtCO2_min"] - paco2_drop))}
@@ -1212,7 +1213,7 @@ class SimulationEngine(DrugControllerMixin):
         hemo_ph = hemo_ph_37 + (resp_state.ph - resp_state.ph_37)
         pit_now = projection_core.compute_pit_estimate(self, 0.0, smoothed=True)
         total_peep = self._total_peep_for_hemo()
-        if self.disturbance_active or self.intubation_start_time is not None:
+        if self._has_active_stimulus():
             self._tol_current = projection_core.stimulus_tolerance(self)
             self.state.tol = float(self._tol_current)
             dist_eff = runtime_core.stimulus_effects(self, 0.0)
@@ -1641,6 +1642,7 @@ class SimulationEngine(DrugControllerMixin):
         self.magnesium_infusion_g_hr = 0.0
         self.stop_disturbance()
         self.intubation_start_time = None
+        self._airway_stimuli.clear()
         self.bis.clear_disturbance_history()
         self.thermal.update_depth(
             self.state.temp_c,
@@ -2401,14 +2403,27 @@ class SimulationEngine(DrugControllerMixin):
         self.state.vt = 0.0
         self.airway_sensor.seed(0.0, 0.0, 0.0)
 
+    def _has_active_stimulus(self) -> bool:
+        return self.disturbance_active or self.intubation_start_time is not None or bool(self._airway_stimuli)
+
+    def _start_airway_stimulus(self, profile: str, *, can_spasm: bool = True) -> None:
+        self._airway_stimuli[profile] = (Disturbances(profile), self.state.time, can_spasm)
+
+    def _stop_airway_spasm_stimulus(self, profile: str) -> None:
+        entry = self._airway_stimuli.get(profile)
+        if entry is not None and entry[2]:
+            self._airway_stimuli[profile] = (entry[0], entry[1], False)
+
     def attempt_sga(self) -> ActionFeedback | None:
         """Attempt learner placement of a 2nd-generation supraglottic airway."""
         if self.state.airway_mode == AirwayType.SGA:
             return None
         feedback = check_sga_placement(self)
         if feedback is not None and feedback.blocked:
+            self._start_airway_stimulus("stim_sga_pulse", can_spasm=False)
             self.actions.record(self.state.time, ACTION_AIRWAY_TOOL, label="sga_failed")
             return feedback
+        self._start_airway_stimulus("stim_sga_pulse", can_spasm=True)
         ok, msg = self.airway_crisis.evaluate_sga()
         if not ok:
             self.actions.record(self.state.time, ACTION_AIRWAY_TOOL, label="sga_failed")
@@ -2423,6 +2438,10 @@ class SimulationEngine(DrugControllerMixin):
         if self.state.airway_mode == AirwayType.FONA:
             return None
         feedback = check_fona(self)
+        if feedback is not None and feedback.blocked:
+            self.actions.record(self.state.time, ACTION_FONA, label="failed")
+            return feedback
+        self._start_airway_stimulus("stim_fona_pulse", can_spasm=False)
         self.airway_crisis.fona_performed = True
         self.actions.record(self.state.time, ACTION_FONA, label="performed")
         self.set_airway_mode("FONA")
@@ -2446,8 +2465,13 @@ class SimulationEngine(DrugControllerMixin):
         if placed and not self.airway_crisis.oral_airway:
             feedback = check_oral_airway(self)
             if feedback is not None and feedback.blocked:
+                self._start_airway_stimulus("stim_opa_pulse", can_spasm=False)
                 return feedback
         if self.airway_crisis.oral_airway != placed:
+            if placed:
+                self._start_airway_stimulus("stim_opa_pulse", can_spasm=True)
+            else:
+                self._stop_airway_spasm_stimulus("stim_opa_pulse")
             self.airway_crisis.oral_airway = placed
             self.state.oral_airway = placed
             self._sync_paused_respiratory_projection()
@@ -2491,21 +2515,11 @@ class SimulationEngine(DrugControllerMixin):
                 self.state.time, ACTION_AIRWAY_TOOL, label="two_hand_on" if active else "two_hand_off",
             )
 
-    def call_airway_help(self) -> None:
-        """Call for senior help and the difficult airway cart (Apfelbaum 2022)."""
-        if not self.airway_crisis.help_called:
-            self.airway_crisis.help_called = True
-            self.state.airway_help_called = True
-            self.actions.record(self.state.time, ACTION_AIRWAY_TOOL, label="call_help")
-
     def set_difficult_airway(self, profile: str) -> None:
         """Configure difficult airway anatomy ('none', 'anterior_dl', or 'severe_cico')."""
         was_active = self.event_active("difficult_airway")
         self.airway_crisis.set_difficult_profile(profile)
         will_be_active = self.event_active("difficult_airway")
-        if not will_be_active:
-            self.airway_crisis.help_called = False
-            self.state.airway_help_called = False
         if was_active != will_be_active:
             action = ACTION_EVENT_START if will_be_active else ACTION_EVENT_STOP
             self.actions.record(self.state.time, action, label="difficult_airway")
@@ -2559,6 +2573,8 @@ class SimulationEngine(DrugControllerMixin):
             previous_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA)
             and self.state.airway_mode != previous_mode
         ):
+            if previous_mode == AirwayType.SGA:
+                self._stop_airway_spasm_stimulus("stim_sga_pulse")
             if was_esophageal:
                 self._log_event("esophageal_intubation", False)
                 self.airway_crisis.clear_esophageal()

@@ -98,6 +98,9 @@ def preoxygenate(page):
 
 
 def mask_ventilate(page):
+    drawer = page.locator("#manual-vent-module")
+    if drawer.get_attribute("open") is None:
+        drawer.locator("summary").click()
     enter(page.locator("#c-apl"), 20)
     page.locator(".manual-ventilation").get_by_role("button", name="Apply", exact=True).click()
     page.click("#c-bag")
@@ -109,6 +112,7 @@ ACTIONS = {
     "SET_FGF_PREOX": preoxygenate,
     "START_ANALGESIA": lambda page: start_infusion(page, "Remifentanil", 0.15),
     "INDUCE": induce,
+    "CONFIRM_LOC": lambda page: page.click("#c-exam-neuro"),
     "GIVE_NMB": lambda page: give_bolus(page, "Rocuronium", 50),
     "MASK_VENTILATE": mask_ventilate,
     "INTUBATE": lambda page: page.click('#c-airway [data-value="ETT"]'),

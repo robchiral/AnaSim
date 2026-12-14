@@ -143,12 +143,10 @@ def _check_attempt_dl(engine) -> tuple[bool, str]:
     return met, "" if met else "Attempt direct laryngoscopy (Tracheal tube)"
 
 
-def _check_help_and_mask(engine) -> tuple[bool, str]:
+def _check_mask_oxygenation(engine) -> tuple[bool, str]:
     s = engine.state
     secured = s.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA) and not s.esophageal_intubation
     missing = []
-    if not engine.airway_crisis.help_called:
-        missing.append("Call for airway help")
     if not secured:
         if (
             not circuit_connected(engine)
@@ -220,16 +218,16 @@ def create_failed_laryngoscopy() -> Scenario:
                 target_tab="Machine",
             ),
             ScenarioStep(
-                id="CALL_HELP_OXYGENATE",
+                id="OPTIMIZE_MASK_OXYGENATION",
                 title="Call for help and optimize mask oxygenation",
                 instruction=(
                     "Direct laryngoscopy showed a <b>Grade III</b> anterior view. "
-                    "Open <b>Airway tools</b>, select <b>Call for airway help</b>, enable "
+                    "Call for senior help and the difficult airway cart, open <b>Airway tools</b> to enable "
                     "<b>Oral airway (OPA)</b> or <b>Two-hand jaw thrust</b>, and maintain 100% O₂ "
                     "(O₂ ≥ 6 L/min, air and N₂O 0 L/min).<br><br>"
                     "<i>Prioritize oxygenation and early help over repeated laryngoscopy attempts.</i>"
                 ),
-                check_requirements=_check_help_and_mask,
+                check_requirements=_check_mask_oxygenation,
                 target_tab="Machine",
             ),
             ScenarioStep(
@@ -259,13 +257,6 @@ def create_failed_laryngoscopy() -> Scenario:
             ),
         ],
         outcomes=(
-            CaseOutcome(
-                id="help_called",
-                label="Called for airway help and difficult airway cart",
-                check=lambda e: e.airway_crisis.help_called,
-                review="Call for help and the difficult airway cart immediately after an unexpected failed laryngoscopy.",
-                milestone=True,
-            ),
             CaseOutcome(
                 id="mask_adjuncts",
                 label="Optimized mask oxygenation with OPA or two-hand jaw thrust",

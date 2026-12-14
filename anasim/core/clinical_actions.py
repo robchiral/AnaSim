@@ -181,21 +181,43 @@ def check_oral_airway(engine: SimulationEngine) -> ActionFeedback | None:
 
 
 def check_fona(engine: SimulationEngine) -> ActionFeedback | None:
-    """Warn if emergency cricothyrotomy is performed without a difficult or failing airway."""
+    """Check responsiveness and clinical indication before emergency cricothyrotomy (eFONA)."""
+    unconscious, drug_unconscious, drug_tolerance = _airway_responsiveness(engine)
+    strength = central_muscle_strength(engine)
+    in_arrest = _in_arrest(engine)
+    sustained_hypnosis = _has_sustained_hypnosis(engine, drug_unconscious, drug_tolerance)
     crisis = engine.airway_crisis
     sao2_eff = (
         engine.state.upper_sao2
         if (engine.extracorporeal.is_arterial_support or engine.resp.has_regional_arterial_pools)
         else engine.state.sao2
     )
-    if (
+    is_emergency = not (
         crisis.difficult_profile == "none"
-        and crisis.laryngoscopy_attempts == 0
+        and crisis.trauma_obstruction < 0.05
         and not crisis.esophageal_intubation
         and engine.state.airway_obstruction < 0.40
         and engine.laryngospasm_severity < 0.50
+        and engine.opioid_toxicity.glottic_obstruction < 0.50
         and sao2_eff >= 90.0
-    ):
+    )
+    awake_resisting = (
+        not sustained_hypnosis
+        and (drug_unconscious < 0.1 or drug_tolerance < 0.1)
+        and strength > 0.5
+    )
+    if not is_emergency and awake_resisting:
+        return ActionFeedback(
+            "awake_fona",
+            "Patient is awake and resists; emergency surgical airway not performed.",
+            blocked=True,
+        )
+    if not in_arrest and unconscious < 0.5:
+        return ActionFeedback(
+            "fona_awareness",
+            "Emergency surgical airway performed without adequate hypnosis.",
+        )
+    if not is_emergency:
         return ActionFeedback(
             "unnecessary_fona",
             "Emergency surgical airway performed without a difficult, obstructed, or failing airway.",
@@ -221,7 +243,12 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     if unconscious >= 0.20 and extub_tol < 0.65:
         reasons.append("airway reflexes are reactive (Stage II)")
     if reasons:
-        device = "SGA" if engine.state.airway_mode == AirwayType.SGA else "Tube"
+        if engine.state.airway_mode == AirwayType.SGA:
+            device = "SGA"
+        elif engine.state.airway_mode == AirwayType.FONA:
+            device = "Surgical airway"
+        else:
+            device = "Tube"
         return ActionFeedback(
             "unsafe_airway_removal",
             f"{device} removed while {' and '.join(reasons)}. "

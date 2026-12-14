@@ -300,6 +300,19 @@ Mathew 2015; Ombaka 2019), and non-drug coma (cerebral ischemia or CO₂ narcosi
 suppresses airway-reflex reactivity alongside anesthetic drugs. Other opioids
 convert to remifentanil equivalents.
 
+Supraglottic airway (SGA) and oropharyngeal airway (OPA) placement elicit
+smaller, shorter hemodynamic surges than tracheal intubation (Wilson 1992;
+Hickey 1990) that are strongly attenuated under opioid-based anesthesia (Kazama
+1998). Placed in light anesthesia without neuromuscular block, SGA and OPA
+insertion can also trigger BIS arousal and laryngospasm along device-specific
+tolerance thresholds calibrated from LMA and cuffed oropharyngeal airway (COPA)
+studies (Heyse 2012; Tanaka 1999; Casati 1999; Tagaito 1998), with a lower
+partial-spasm ceiling for OPA than for hypopharyngeal SGA seating; aborted awake
+attempts produce only a brief pressor bump without glottic spasm. Emergency
+cricothyrotomy (eFONA) triggers a model-calibrated somatic cervical stimulus
+matching the peak pressor, heart-rate, BIS arousal, and opioid-blunting scale of
+tracheal intubation while bypassing glottic laryngospasm.
+
 Peak HR and MAP surges at intubation follow Ebert 1992 and 1995, with HR peaking
 at 35 s ahead of the arterial pressure peak at 45 s (Takahashi 2002b). Post-intubation blood pressure and HR recovery follow Billard 1994 and
 Sawano 2013 (with the split between stroke volume and vascular resistance taken
@@ -2358,9 +2371,10 @@ calibration aligned with ASA and DAS attempt limits (informed by rising
 hypoxemia and complication rates beyond two outside-OR emergency attempts in
 Mort 2004b), progressively impairing mask ventilation and plain VL. An oral
 airway and two-handed jaw thrust relieve soft-tissue obstruction and improve
-mask ventilation (Joffe 2010, with calibrated seal ceilings of 24 cmH₂O for
-two-hand mask and 28 cmH₂O for second-generation SGA), while eFONA bypasses
-glottic obstruction with calibrated small-lumen tube resistance.
+mask ventilation in both routine and difficult airways (Joffe 2010, with
+calibrated seal ceilings of 24 cmH₂O for two-hand mask and 28 cmH₂O for
+second-generation SGA), while eFONA bypasses glottic obstruction with calibrated
+small-lumen tube resistance and elicits a somatic surgical-airway stimulus.
 
 During esophageal intubation, circuit breaths inflate the esophagus and stomach
 rather than the lungs, leaving alveolar ventilation at zero and returning only a
@@ -2574,22 +2588,28 @@ arterial extracorporeal support, placement succeeds unless severe laryngospasm
 or opioid glottic rigidity closes the vocal cords.
 
 [`clinical_actions.py`](../anasim/core/clinical_actions.py) also checks
-supraglottic airway and oral airway placement against patient responsiveness
-(allowing both during deep non-drug coma),
-warns if emergency cricothyrotomy is performed without a difficult or failing
-airway, and skips extubation warnings when removing an esophageal tube. It
-raises a warning without blocking the action when:
+supraglottic airway, oral airway, and emergency cricothyrotomy (eFONA) placement
+against patient responsiveness (allowing placement during deep non-drug coma or
+cardiac arrest), and skips extubation warnings when removing an esophageal tube.
+Non-emergent eFONA is blocked in an awake unparalyzed patient without firing the
+procedure stimulus, whereas attempting SGA or OPA placement triggers its
+transient stimulus even when blocked in an awake patient (without provoking
+glottic laryngospasm). Emergency cricothyrotomy warns without blocking if
+performed without adequate hypnosis during systemic perfusion or without a
+difficult, obstructed, or failing airway. The checks raise a warning without
+blocking the action when:
 
 - a tracheal tube or supraglottic airway is placed in a responsive, paralyzed
-  patient with systemic perfusion
+  patient with systemic perfusion, or emergency cricothyrotomy is performed
+  without adequate hypnosis during systemic perfusion
 - a neuromuscular blocker is given to a responsive patient with systemic
   perfusion and without an induction dose in plasma
 - succinylcholine or volatile sevoflurane (via vaporizer or oxygenator sweep) is
   given during active or susceptible malignant hyperthermia, or succinylcholine
   is given during significant hyperkalemia
-- a tracheal tube or supraglottic airway is removed during apnea, reactive
-  Stage II anesthesia, or incomplete neuromuscular recovery (excluding
-  non-fading dantrolene weakness)
+- a tracheal tube, supraglottic airway, or surgical airway is removed during
+  apnea, reactive Stage II anesthesia, or incomplete neuromuscular recovery
+  (excluding non-fading dantrolene weakness)
 - assisted ventilation is stopped during apnea (including via gas-supply or
   ventilator drive-gas loss) without active extracorporeal
   gas exchange (blood flow at least 1.5 L/min and sweep gas at least 0.5 L/min)

@@ -76,6 +76,8 @@ SAFETY_REVIEW = {
     "bicarbonate_in_hypernatremia": "Check serum sodium before giving hypertonic sodium bicarbonate in hypernatremia.",
     "awake_sga": "Establish adequate anesthesia before inserting a supraglottic airway.",
     "awake_opa": "Insert an oropharyngeal airway only once the patient is unconscious.",
+    "awake_fona": "Establish adequate anesthesia before performing a non-emergent surgical airway; reserve eFONA for CICO or failing oxygenation.",
+    "fona_awareness": "Establish hypnosis when feasible before invasive airway procedures; neuromuscular block does not provide unconsciousness.",
     "repeated_laryngoscopy": "Limit laryngoscopic attempts (≤ 3) to avoid airway edema, bleeding, and CICO.",
     "unnecessary_fona": "Reserve emergency surgical airway (eFONA) for CICO or failing oxygenation.",
     "opioid_rigidity_blocked": "Treat opioid-induced glottic rigidity with a neuromuscular blocker or naloxone before attempting intubation.",
@@ -453,7 +455,6 @@ def _describe(record: ActionRecord) -> str | None:
         return f"Tracheal tube placed ({tech_names[tech]})" if tech in tech_names else "Tracheal tube placed"
     if action == ACTION_AIRWAY_TOOL:
         tool_labels = {
-            "call_help": "Called for airway help and difficult airway cart",
             "opa_on": "Oral airway (OPA) inserted",
             "opa_off": "Oral airway (OPA) removed",
             "two_hand_on": "Two-handed jaw-thrust mask technique started",
@@ -462,7 +463,11 @@ def _describe(record: ActionRecord) -> str | None:
         }
         return tool_labels.get(label, f"Airway tool: {label}")
     if action == ACTION_FONA:
-        return "Emergency cricothyrotomy (eFONA) performed"
+        return (
+            "Emergency cricothyrotomy (eFONA) not performed"
+            if label == "failed"
+            else "Emergency cricothyrotomy (eFONA) performed"
+        )
     if action == ACTION_CHEST_DECOMPRESS:
         return "Chest decompression (needle/tube thoracostomy) performed"
     if action == ACTION_EMBOLISM_TREAT:

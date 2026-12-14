@@ -793,6 +793,7 @@ def preroll_scenario(
     else:
         engine.disturbance_start_time = 0.0
     engine.intubation_start_time = None
+    engine._airway_stimuli.clear()
     engine._extubation_stimulus_until = 0.0
     engine._last_succinylcholine_time = None
     engine.compressions_started_at = None

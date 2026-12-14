@@ -264,10 +264,14 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             parts.append("diaphragmatic breathing, weak cough")
 
     motor_strength = nmba_twitch_fraction(engine) * central_muscle_strength(engine)
-    if state.airway_mode == AirwayType.ETT and loss_of_response(engine) < 0.35 and motor_strength >= 0.60:
-        parts.append("bucking/coughing on ETT")
+    if state.airway_mode in (AirwayType.ETT, AirwayType.FONA) and loss_of_response(engine) < 0.35 and motor_strength >= 0.60:
+        parts.append(
+            "bucking/coughing on ETT"
+            if state.airway_mode == AirwayType.ETT
+            else "bucking/coughing on surgical airway"
+        )
 
-    if state.airway_mode == AirwayType.ETT and not state.esophageal_intubation and assisted and status == "normal":
+    if state.airway_mode in (AirwayType.ETT, AirwayType.FONA) and not state.esophageal_intubation and assisted and status == "normal":
         parts.append("no epigastric sounds")
 
     return ExamFinding(

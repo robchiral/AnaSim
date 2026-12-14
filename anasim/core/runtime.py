@@ -32,7 +32,7 @@ from anasim.machine.ventilator import (
     VOLUME_TARGETED,
 )
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG
-from anasim.patient.pd.anesthesia import opioid_equivalent
+from anasim.patient.pd.anesthesia import LARYNGOSCOPY_INTENSITY, opioid_equivalent
 from anasim.patient.pd.nmba import (
     magnesium_muscle_strength,
     succinylcholine_laryngeal_spasm_factor,
@@ -41,7 +41,7 @@ from anasim.patient.pd.nmba import (
 from anasim.patient.pk_models import _EpiduralAbsorptionPK
 from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.blood_chemistry import plasma_bicarbonate, standard_base_excess
-from anasim.physiology.disturbances import DisturbanceEffects
+from anasim.physiology.disturbances import DisturbanceEffects, Disturbances
 from anasim.physiology.toxicity import SILENT_BLOCK
 
 from .monitors import (
@@ -573,8 +573,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         hemo.fluids.give_magnesium_sulfate(mg_g * 4.05729, circulation=pre_circ, bolus_push_s=0.0)
     engine.thermal.update_depth(state.temp_c, thermal_hypnotic_ce(engine), thermal_mac(engine))
     if (
-        engine.disturbance_active
-        or engine.intubation_start_time is not None
+        engine._has_active_stimulus()
         or (engine.pacemaker.is_on and engine.pacemaker.route == "transcutaneous")
     ):
         engine._tol_current = stimulus_tolerance(engine)
@@ -929,6 +928,13 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         state.time + dt - engine.intubation_start_time,
     ):
         engine.intubation_start_time = None
+    if engine._airway_stimuli:
+        next_t = state.time + dt
+        for key in [
+            k for k, (dist, started, _) in engine._airway_stimuli.items()
+            if dist.is_complete(next_t - started)
+        ]:
+            del engine._airway_stimuli[key]
 
 
 def _manual_breath_delta_p(lung, vt_l: float, ti_s: float) -> float:
@@ -1383,45 +1389,94 @@ def step_temperature(
     ))
 
 
+def _eval_stimulus_contribution(
+    engine: SimulationEngine,
+    disturbance: Disturbances,
+    started: float,
+    dt: float,
+    brainstem_viability: float,
+    *,
+    is_surgical: bool,
+) -> tuple[float, float, float, float]:
+    spec = disturbance.spec
+    if spec is None:
+        return 0.0, 0.0, 0.0, 0.0
+    t_rel = max(0.0, engine.state.time - started)
+    stimulus = disturbance.compute_average(t_rel, t_rel + dt)
+    # Movement/EEG arousal and cardiovascular attenuation are separate endpoints.
+    pressure, hr = cardiovascular_response_fractions(engine, spec.sympathetic_intensity)
+    if spec.cranial_reflex:
+        # Cranial nerve IX/X airway reflex requires intact brainstem.
+        cns_pressure = brainstem_viability
+        cns_hr = brainstem_viability
+    else:
+        # Somatic incision retains an attenuated spinal pressor reflex in brain-dead
+        # donors (Wetzel 1985; Pennefather 1993).
+        cns_pressure = 0.35 + 0.65 * brainstem_viability
+        cns_hr = 0.25 + 0.75 * brainstem_viability
+    nx_keep = (
+        1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site)
+        if is_surgical and spec.airway_stimulus_s <= 0.0
+        else 1.0
+    )
+    tol_bis = (
+        engine._tol_current
+        if spec.airway_reflex_intensity == LARYNGOSCOPY_INTENSITY
+        else stimulus_tolerance(engine, spec.airway_reflex_intensity)
+    )
+    bis = stimulus.bis * (1.0 - tol_bis) * nx_keep
+    svr = (
+        stimulus.svr * pressure * cns_pressure
+        + spec.tonic_svr(t_rel + 0.5 * dt, 1000.0 * engine.hemo.tpr) * cns_pressure
+    ) * nx_keep
+    sv = stimulus.sv * pressure * cns_pressure * nx_keep
+    heart_rate = (
+        stimulus.hr * hr * cns_hr
+        + spec.tonic_hr(t_rel + 0.5 * dt, engine.hemo.base_hr) * cns_hr
+    ) * nx_keep
+    return bis, svr, sv, heart_rate
+
+
 def stimulus_effects(engine: SimulationEngine, dt: float) -> DisturbanceEffects:
-    """Drug-attenuated effects of surgical and intubation stimulation over one step."""
-    if not engine.disturbance_active and engine.intubation_start_time is None:
+    """Drug-attenuated effects of surgical and airway-procedure stimulation over one step."""
+    if not engine._has_active_stimulus():
         return _ZERO_DISTURBANCE
-    active = []
-    if engine.disturbance_active:
-        active.append((engine.disturbances, engine.disturbance_start_time))
-    if engine.intubation_start_time is not None:
-        active.append((engine.intubation_stimulus, engine.intubation_start_time))
     brainstem_viability = engine.cerebral.brainstem_viability
     bis = svr = sv = heart_rate = 0.0
-    for disturbance, started in active:
-        spec = disturbance.spec
-        if spec is None:
-            continue
-        t_rel = max(0.0, engine.state.time - started)
-        stimulus = disturbance.compute_average(t_rel, t_rel + dt)
-        # Movement/EEG arousal and cardiovascular attenuation are separate endpoints.
-        pressure, hr = cardiovascular_response_fractions(engine, spec.sympathetic_intensity)
-        is_cranial_airway = disturbance is engine.intubation_stimulus or spec.airway_stimulus_s > 0.0
-        if is_cranial_airway:
-            # Cranial nerve IX/X laryngoscopy reflex requires intact brainstem.
-            cns_pressure = brainstem_viability
-            cns_hr = brainstem_viability
-        else:
-            # Somatic incision retains an attenuated spinal pressor reflex in brain-dead
-            # donors (Wetzel 1985; Pennefather 1993).
-            cns_pressure = 0.35 + 0.65 * brainstem_viability
-            cns_hr = 0.25 + 0.75 * brainstem_viability
-        nx_keep = (
-            1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site)
-            if disturbance is engine.disturbances and spec.airway_stimulus_s <= 0.0
-            else 1.0
+    if engine.disturbance_active:
+        bis, svr, sv, heart_rate = _eval_stimulus_contribution(
+            engine,
+            engine.disturbances,
+            engine.disturbance_start_time,
+            dt,
+            brainstem_viability,
+            is_surgical=True,
         )
-        bis += stimulus.bis * (1.0 - engine._tol_current) * nx_keep
-        svr += (stimulus.svr * pressure * cns_pressure + spec.tonic_svr(t_rel + 0.5 * dt, 1000.0 * engine.hemo.tpr) * cns_pressure) * nx_keep
-        sv += stimulus.sv * pressure * cns_pressure * nx_keep
-        heart_rate += (stimulus.hr * hr * cns_hr + spec.tonic_hr(t_rel + 0.5 * dt, engine.hemo.base_hr) * cns_hr) * nx_keep
-    return DisturbanceEffects(bis=bis, svr=svr, sv=sv, hr=heart_rate)
+    air_bis = air_svr = air_sv = air_hr = 0.0
+    airway_pulses: list[tuple[Disturbances, float]] = []
+    if engine.intubation_start_time is not None:
+        airway_pulses.append((engine.intubation_stimulus, engine.intubation_start_time))
+    for disturbance, started, _ in engine._airway_stimuli.values():
+        airway_pulses.append((disturbance, started))
+    for disturbance, started in airway_pulses:
+        b, r, v, h = _eval_stimulus_contribution(
+            engine,
+            disturbance,
+            started,
+            dt,
+            brainstem_viability,
+            is_surgical=False,
+        )
+        air_bis = max(air_bis, b)
+        air_svr = max(air_svr, r)
+        air_sv = max(air_sv, v)
+        air_hr = max(air_hr, h)
+    return DisturbanceEffects(
+        bis=bis + air_bis,
+        svr=svr + air_svr,
+        sv=sv + air_sv,
+        hr=heart_rate + air_hr,
+    )
 
 
 def step_disturbances(engine: SimulationEngine, dt: float) -> DisturbanceEffects:
@@ -2621,19 +2676,32 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         engine.laryngospasm_severity = 0.0
         upper_obstruction = clamp01(engine.airway_obstruction_manual)
     else:
-        # Laryngoscopy or light extubation can provoke laryngospasm; an aborted
-        # fully awake intubation stops at oropharyngeal gagging before the glottis.
-        dist_stim = (
+        # Airway instrumentation or light extubation can provoke laryngospasm; an aborted
+        # awake attempt stops at oropharyngeal gagging before the glottis.
+        active_airway_specs = []
+        if (
             engine.disturbance_active
+            and engine.disturbances.spec is not None
             and engine.disturbances.stimulates_airway(state.time - engine.disturbance_start_time)
-        )
-        intub_stim = (
+        ):
+            active_airway_specs.append(engine.disturbances.spec)
+        if (
             engine.intubation_start_time is not None
             and state.loc >= 0.08
+            and engine.intubation_stimulus.spec is not None
             and engine.intubation_stimulus.stimulates_airway(state.time - engine.intubation_start_time)
-        )
+        ):
+            active_airway_specs.append(engine.intubation_stimulus.spec)
+        for dist, started, can_spasm in engine._airway_stimuli.values():
+            if (
+                can_spasm
+                and state.loc >= 0.08
+                and dist.spec is not None
+                and dist.stimulates_airway(state.time - started)
+            ):
+                active_airway_specs.append(dist.spec)
         extub_stim = state.time < engine._extubation_stimulus_until
-        stim_active = engine.auto_laryngospasm_enabled and (dist_stim or intub_stim or extub_stim)
+        stim_active = engine.auto_laryngospasm_enabled and (bool(active_airway_specs) or extub_stim)
 
         sux_central = succinylcholine_central_ce(engine)
         phase2_tof = _effective_phase2_fade(engine)
@@ -2671,12 +2739,17 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         extub_tol: float | None = None
         laryng_target = 0.0
         if stim_active and drive_gate > 0.0:
-            if dist_stim or intub_stim:
-                active_tol = engine._tol_current
-            else:
+            light_factor = 0.0
+            for spec in active_airway_specs:
+                tol_i = (
+                    engine._tol_current
+                    if spec.airway_reflex_intensity == LARYNGOSCOPY_INTENSITY
+                    else stimulus_tolerance(engine, spec.airway_reflex_intensity)
+                )
+                light_factor = max(light_factor, spec.airway_reflex_scale * clamp01(1.0 - tol_i))
+            if extub_stim:
                 extub_tol = extubation_tolerance(engine)
-                active_tol = extub_tol
-            light_factor = clamp01(1.0 - active_tol)
+                light_factor = max(light_factor, clamp01(1.0 - extub_tol))
             laryng_target = clamp01(light_factor * laryng_cap * drive_gate * engine.cerebral.respiratory_drive)
 
         # Smoothly shorten spasm persistence as laryngeal neuromuscular tone weakens,

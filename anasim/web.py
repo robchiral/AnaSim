@@ -1559,7 +1559,6 @@ class WebSession:
                 "attempts": engine.airway_crisis.laryngoscopy_attempts,
                 "last_view": engine.airway_crisis.last_view,
                 "technique": self._intubation_technique,
-                "help_called": engine.airway_crisis.help_called,
                 "oral_airway": engine.airway_crisis.oral_airway,
                 "two_hand_mask": engine.airway_crisis.two_hand_mask,
                 "esophageal_armed": engine.airway_crisis.esophageal_armed,
@@ -1811,9 +1810,6 @@ class WebSession:
 
     def _cmd_two_hand_mask(self, active: bool):
         self.engine.set_two_hand_mask(_require_bool("active", active))
-
-    def _cmd_call_airway_help(self):
-        self.engine.call_airway_help()
 
     def _cmd_perform_fona(self):
         return self._clinical_result(self.engine.perform_fona())
@@ -2321,6 +2317,9 @@ class WebSession:
         if profile is None:
             self.engine.stop_disturbance(clear_profile=True)
         else:
+            allowed = {key for _, key in list_disturbance_profiles()}
+            if not isinstance(profile, str) or profile not in allowed:
+                raise ValueError(f"Unsupported disturbance profile: {profile!r}")
             self.engine.set_disturbance_profile(profile)
 
     def _cmd_disturbance(self, active: bool):
