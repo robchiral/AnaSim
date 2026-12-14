@@ -1,11 +1,13 @@
 """Learner checks must give feedback without hiding physiological consequences."""
 
+import copy
 import json
 
 import pytest
 
 from anasim.core.action_log import ACTION_AIRWAY, ACTION_INTUBATION_ATTEMPT
 from anasim.core.clinical_actions import (
+    check_airway_removal,
     check_drug_administration,
     check_extracorporeal_start,
     check_intubation,
@@ -611,3 +613,75 @@ def test_methylene_blue_warns_above_cumulative_ceiling(engine_factory):
     assert check_drug_administration(mb, "methylene_blue", amount=2.0 * mb.patient.weight) is None
     fb_mb = check_drug_administration(mb, "methylene_blue", amount=6.0 * mb.patient.weight)
     assert fb_mb is not None and fb_mb.code == "methylene_blue_max_dose"
+
+
+@pytest.mark.clinical
+def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_factory, advance_time):
+    """eFONA blocks non-emergent awake placement, warns on inadequate hypnosis in emergencies or
+    paralysis with a strong pressor/BIS surge, attenuates under deep anesthesia, produces no surge
+    in cardiac arrest, and labels surgical-airway removal clearly."""
+    awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    # A prior routine Grade I intubation does not turn a recovered awake patient into an airway emergency.
+    awake.airway_crisis.laryngoscopy_attempts = 1
+    hr0, map0 = awake.state.hr, awake.state.map
+    fb_awake = awake.perform_fona()
+    assert fb_awake is not None and fb_awake.blocked and fb_awake.code == "awake_fona"
+    assert awake.state.airway_mode.value == "None"
+    assert not awake.airway_crisis.fona_performed
+    advance_time(awake, 40.0, dt=0.5, monitors=False)
+    assert abs(awake.state.hr - hr0) < 2.0 and abs(awake.state.map - map0) < 2.0
+
+    # Awake CICO emergency is not blocked, warns of awareness, and elicits strong pressor/BIS surge.
+    cico_awake = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    cico_awake.set_difficult_airway("severe_cico")
+    cico_ctrl = copy.deepcopy(cico_awake)
+    fb_cico = cico_awake.perform_fona()
+    assert fb_cico is not None and not fb_cico.blocked and fb_cico.code == "fona_awareness"
+    assert cico_awake.state.airway_mode.value == "FONA"
+    peak_dhr = peak_dmap = peak_dbis = 0.0
+    for _ in range(90):
+        cico_awake.step(0.5)
+        cico_ctrl.step(0.5)
+        peak_dhr = max(peak_dhr, cico_awake.state.hr - cico_ctrl.state.hr)
+        peak_dmap = max(peak_dmap, cico_awake.state.map - cico_ctrl.state.map)
+        peak_dbis = max(peak_dbis, cico_awake.state.bis - cico_ctrl.state.bis)
+    assert peak_dhr > 25.0 and peak_dmap > 25.0 and peak_dbis > 4.0
+
+    # Paralyzed without hypnosis emits fona_awareness with strong unblunted pressor surge.
+    par = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    par.give_drug_bolus("roc", 60.0)
+    advance_time(par, 90.0, dt=0.5, monitors=False)
+    par_ctrl = copy.deepcopy(par)
+    fb_par = par.perform_fona()
+    assert fb_par is not None and not fb_par.blocked and fb_par.code == "fona_awareness"
+    advance_time(par, 35.0, dt=0.5, monitors=False)
+    advance_time(par_ctrl, 35.0, dt=0.5, monitors=False)
+    assert par.state.hr - par_ctrl.state.hr > 25.0 and par.state.map - par_ctrl.state.map > 25.0
+
+    # Deep TIVA without airway crisis warns unnecessary_fona with attenuated pressor response;
+    # unsafe removal labels the device "Surgical airway".
+    deep = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=1), start=True)
+    deep.set_airway_mode("Mask")
+    deep.set_fgf(8.0, 0.0)
+    deep.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
+    deep.set_vent_power(True)
+    deep.enable_tci("propofol", 4.0)
+    deep.enable_tci("remi", 4.0)
+    advance_time(deep, 200.0, dt=0.5, monitors=False)
+    deep_ctrl = copy.deepcopy(deep)
+    fb_unnec = deep.perform_fona()
+    assert fb_unnec is not None and not fb_unnec.blocked and fb_unnec.code == "unnecessary_fona"
+    advance_time(deep, 35.0, dt=0.5, monitors=False)
+    advance_time(deep_ctrl, 35.0, dt=0.5, monitors=False)
+    assert 5.0 < deep.state.hr - deep_ctrl.state.hr < 22.0
+    assert 5.0 < deep.state.map - deep_ctrl.state.map < 25.0
+    fb_rem = check_airway_removal(deep)
+    assert fb_rem is not None and fb_rem.message.startswith("Surgical airway removed")
+
+    # Cardiac arrest produces zero pressor surge on eFONA.
+    arrest = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    arrest.set_rhythm("ASYSTOLE")
+    advance_time(arrest, 25.0, dt=0.5, monitors=False)
+    arrest.perform_fona()
+    advance_time(arrest, 35.0, dt=0.5, monitors=False)
+    assert arrest.state.hr == 0.0 and arrest.state.map < 20.0

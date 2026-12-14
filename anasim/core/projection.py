@@ -1355,7 +1355,6 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.laryngoscopy_attempts = crisis.laryngoscopy_attempts
     state.laryngoscopy_view = crisis.last_view
     state.difficult_airway = crisis.difficult_profile
-    state.airway_help_called = crisis.help_called
     state.oral_airway = crisis.oral_airway
     state.two_hand_mask = crisis.two_hand_mask
     state.pneumothorax_pressure = engine.pneumothorax.pleural_pressure_mmhg

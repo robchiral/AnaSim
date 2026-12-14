@@ -22,6 +22,8 @@
   cardioplegia handling.
 - Improved respiratory, airway, and neuromuscular physiology across obesity,
   laparoscopy, opioid reversal, and airway removal.
+- Added stimulation and responsiveness checks for eFONA, SGA, and oral-airway
+  placement, and streamlined difficult-airway controls.
 - Improved cardiovascular, metabolic, electrolyte, and neuraxial physiology,
   including arterial pulse amplification, late-pregnancy insulin resistance, and
   ESRD potassium handling.

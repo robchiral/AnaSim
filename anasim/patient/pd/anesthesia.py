@@ -97,6 +97,13 @@ KETAMINE_MAC_EQUIVALENT = 3.5
 # Bouillon 2004a pre-opioid intensity of laryngoscopy for movement, and smooth
 # extubation airway-reflex intensity (Inomata 1999; Lee 2009a).
 LARYNGOSCOPY_INTENSITY = 0.83
+# Supraglottic airway tolerance requires deeper hypnosis than extubation
+# (Casati 1999: propofol Cpt 4.3 +/- 0.8 mcg/mL, Cpt95 6 mcg/mL; Tanaka 1999:
+# sevoflurane MAC_LMA 2.00%; Heyse 2012: sevoflurane C50 2.09%).
+SGA_INTENSITY = 0.72
+# Oropharyngeal airway tolerance lies between extubation and SGA
+# (Casati 1999: COPA Cpt 3.2 +/- 0.6 mcg/mL; Tanaka 1999: MAC_COPA 1.17-1.33%).
+OPA_INTENSITY = 0.52
 EXTUBATION_INTENSITY = 0.44
 
 # Lidocaine blunts stimulation without a baseline hypnotic or BIS effect

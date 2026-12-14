@@ -216,6 +216,8 @@ select:disabled {
 .btn.outlined:hover:not(:disabled) { background: var(--control-hover); }
 .btn.primary.outlined { color: var(--primary); background: transparent; border-color: var(--primary); }
 .btn.primary.outlined:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.btn.outlined.t-danger { color: var(--danger-soft); border-color: color-mix(in srgb, var(--danger-soft) 55%, var(--border-light)); }
+.btn.outlined.t-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 14%, transparent); border-color: var(--danger-soft); }
 
 .btn.toggle { --accent: var(--primary); background: transparent; border-color: var(--border-light); }
 #record[aria-pressed="true"] { --accent: var(--danger-soft); }

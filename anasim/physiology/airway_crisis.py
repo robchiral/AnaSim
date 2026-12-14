@@ -66,7 +66,6 @@ class AirwayCrisisModel:
         self.laryngoscopy_attempts: int = 0
         self.last_view: str = ""
         self.trauma_obstruction: float = 0.0
-        self.help_called: bool = False
         self.oral_airway: bool = False
         self.two_hand_mask: bool = False
         self.esophageal_armed: bool = False

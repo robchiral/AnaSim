@@ -1227,6 +1227,10 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
         assert scenarios_by_id[sid]["category"] == "crisis"
 
     session = WebSession({**PATIENT, "mode": "steady_state"})
+    dist_keys = {d["key"] for d in parse(session.info())["disturbances"]}
+    assert dist_keys == {"stim_intubation_pulse", "stim_intubation_clinical", "stim_sustained_surgery"}
+    with pytest.raises(ValueError, match="Unsupported disturbance profile"):
+        session.apply_command("disturbance_profile", {"profile": "stim_fona_pulse"})
     cmd(session, "run", running=True)
     cmd(session, "difficult_airway", profile="anterior_dl")
     cmd(session, "airway", mode="Mask")
@@ -1234,12 +1238,11 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
     fail_res = cmd(session, "airway", mode="ETT")
     assert fail_res["feedback"]["code"] == "failed_laryngoscopy"
     assert fail_res["feedback"]["level"] == "blocked"
-    cmd(session, "call_airway_help")
     cmd(session, "oral_airway", placed=True)
     cmd(session, "two_hand_mask", active=True)
     ac = parse(session.advance(0.0))["controls"]["airway_crisis"]
     assert ac["difficult_profile"] == "anterior_dl"
-    assert ac["help_called"] is True and ac["oral_airway"] is True and ac["two_hand_mask"] is True
+    assert "help_called" not in ac and ac["oral_airway"] is True and ac["two_hand_mask"] is True
     assert ac["attempts"] == 1 and ac["last_view"] == "Grade III"
 
     cmd(session, "airway", mode="SGA")

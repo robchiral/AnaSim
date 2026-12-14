@@ -220,8 +220,7 @@ SCENARIO_WALKTHROUGHS: dict[str, dict[str, list[tuple[str, dict[str, Any]]]]] = 
         "ATTEMPT_DL": [
             ("airway", {"mode": "ETT", "technique": "dl"}),
         ],
-        "CALL_HELP_OXYGENATE": [
-            ("call_airway_help", {}),
+        "OPTIMIZE_MASK_OXYGENATION": [
             ("oral_airway", {"placed": True}),
             ("two_hand_mask", {"active": True}),
             ("fgf", {"o2": 10, "air": 0, "n2o": 0}),
@@ -1350,10 +1349,9 @@ def test_unsealed_or_disconnected_airways_cannot_bypass_oxygenation_steps():
     fl = WebSession({"scenario_id": "failed_laryngoscopy"})
     assert fl.scenario is not None
     fl.engine.set_airway_mode("None")
-    fl.engine.call_airway_help()
     fl.engine.set_oral_airway(True)
     fl.engine.set_fgf(10.0, 0.0, 0.0)
-    ok_help, msg_help = _step(fl.scenario, "CALL_HELP_OXYGENATE").check_requirements(fl.engine)
+    ok_help, msg_help = _step(fl.scenario, "OPTIMIZE_MASK_OXYGENATION").check_requirements(fl.engine)
     assert not ok_help and "facemask" in msg_help.lower()
 
 

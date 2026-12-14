@@ -340,7 +340,6 @@ class SimulationState:
     laryngoscopy_attempts: int = 0
     laryngoscopy_view: str = ""
     difficult_airway: str = "none"
-    airway_help_called: bool = False
     oral_airway: bool = False
     two_hand_mask: bool = False
 

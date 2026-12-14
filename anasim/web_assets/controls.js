@@ -583,6 +583,8 @@ export class Controls {
           button.disabled = this.state.airway === "None" || this.state.vent.on || this.state.bag_mask || this.state.apl <= 0;
         } else if (this.state && button.id === "c-o2-flush") {
           button.disabled = o2SupplyScale(this.state) <= 0;
+        } else if (this.state && button.id === "c-fona") {
+          button.disabled = this.state.airway === "FONA";
         }
       }
     }
@@ -1648,7 +1650,7 @@ export class Controls {
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
     this.lastAirwayAttempts = 0;
-    for (const id of ["c-airway-technique", "c-opa", "c-two-hand", "c-airway-help", "c-fona"]) {
+    for (const id of ["c-airway-technique", "c-opa", "c-two-hand", "c-fona"]) {
       const el = $(id);
       if (el) el.disabled = false;
     }
@@ -1668,10 +1670,11 @@ export class Controls {
     if (opa) opa.onclick = () => this.send("oral_airway", { placed: !this.state?.airway_crisis?.oral_airway });
     const twoHand = $("c-two-hand");
     if (twoHand) twoHand.onclick = () => this.send("two_hand_mask", { active: !this.state?.airway_crisis?.two_hand_mask });
-    const help = $("c-airway-help");
-    if (help) help.onclick = () => this.performAction(help, "call_airway_help");
     const fona = $("c-fona");
-    if (fona) fona.onclick = () => this.performAction(fona, "perform_fona");
+    if (fona) {
+      setText(fona, "Perform cricothyrotomy (eFONA)");
+      fona.onclick = () => this.performAction(fona, "perform_fona");
+    }
   }
 
   syncAirwayTools(ac, airwayMode) {
@@ -1693,14 +1696,11 @@ export class Controls {
       setPressed(twoHand, Boolean(ac.two_hand_mask));
       setDisabled(twoHand, Boolean(this.ended || airwayMode !== "Mask"));
     }
-    const helpBtn = this.el("c-airway-help");
-    if (helpBtn) {
-      setPressed(helpBtn, Boolean(ac.help_called), ac.help_called ? "Airway help called" : "Call for airway help");
-    }
     const fonaBtn = this.el("c-fona");
     if (fonaBtn) {
       const fonaActive = airwayMode === "FONA";
-      setPressed(fonaBtn, fonaActive, fonaActive ? "eFONA airway active" : "Cricothyrotomy (eFONA)");
+      setText(fonaBtn, fonaActive ? "eFONA airway active" : "Perform cricothyrotomy (eFONA)");
+      setDisabled(fonaBtn, Boolean(this.ended || fonaActive));
     }
     const view = this.el("c-airway-view");
     if (view) {
@@ -1717,7 +1717,6 @@ export class Controls {
       if (ac.technique && ac.technique !== "dl") tags.push(ac.technique.toUpperCase().replace("_", "+"));
       if (ac.oral_airway) tags.push("OPA");
       if (ac.two_hand_mask) tags.push("2-hand");
-      if (ac.help_called) tags.push("Help");
       setHidden(summary, tags.length === 0);
       setText(summary, tags.join(" · "));
     }

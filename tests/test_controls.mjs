@@ -636,34 +636,49 @@ test("airway tools and crisis procedures bind, reset on re-bind, and sync state"
   });
   controls.state = makeState();
 
-  $("c-airway-help").disabled = true;
+  $("c-fona").disabled = true;
+  $("c-fona").textContent = "eFONA airway active";
   $("crisis-proc-feedback").hidden = false;
   controls.bindAirwayTools();
   controls.bindCrisisProcedures();
-  assert.equal($("c-airway-help").disabled, false);
+  assert.equal($("c-fona").disabled, false);
+  assert.equal($("c-fona").textContent, "Perform cricothyrotomy (eFONA)");
   assert.equal($("crisis-proc-feedback").hidden, true);
 
   $("c-airway-technique").value = "vl_bougie";
   await $("c-airway-technique").onchange();
   await $("c-opa").onclick();
   await $("c-two-hand").onclick();
-  await $("c-airway-help").onclick();
   await $("c-fona").onclick();
-  assert.deepEqual(sent.slice(0, 5), [
+  assert.deepEqual(sent.slice(0, 4), [
     ["airway_technique", { technique: "vl_bougie" }],
     ["oral_airway", { placed: true }],
     ["two_hand_mask", { active: true }],
-    ["call_airway_help", undefined],
     ["perform_fona", undefined],
   ]);
 
   controls.syncAirwayTools({
     attempts: 1, last_view: "Grade III", technique: "vl_bougie",
-    oral_airway: true, two_hand_mask: true, help_called: true,
+    oral_airway: true, two_hand_mask: true,
   }, "Mask");
   assert.equal($("airway-tools-module").open, true);
   assert.match($("c-airway-view").textContent, /1.*Grade III/);
-  assert.match($("airway-tools-summary").textContent, /VL\+BOUGIE.*OPA.*2-hand.*Help/);
+  assert.match($("airway-tools-summary").textContent, /VL\+BOUGIE.*OPA.*2-hand/);
+  assert.equal($("c-fona").disabled, false);
+
+  controls.state.airway = "FONA";
+  controls.syncAirwayTools({
+    attempts: 1, last_view: "Grade III", technique: "vl_bougie",
+    oral_airway: false, two_hand_mask: false,
+  }, "FONA");
+  assert.equal($("c-fona").disabled, true);
+  assert.equal($("c-fona").textContent, "eFONA airway active");
+  assert.match($("airway-tools-summary").textContent, /eFONA/);
+
+  // performAction preserves disabled state when perform_fona transitions airway to FONA.
+  $("c-fona").disabled = false;
+  await controls.performAction($("c-fona"), "perform_fona");
+  assert.equal($("c-fona").disabled, true);
 
   await $("c-chest-decompress").onclick();
   assert.equal($("crisis-proc-feedback").hidden, false);

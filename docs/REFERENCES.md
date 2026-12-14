@@ -184,6 +184,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Albertin et al. (2004). *Anesthesiology*. [Target-controlled remifentanil plasma concentration and sevoflurane MAC-BAR](https://pubmed.ncbi.nlm.nih.gov/14739797/).
 - Albertin et al. (2005). *Anesth Analg*. [Remifentanil blunting the hemodynamic response to intubation and incision](https://pubmed.ncbi.nlm.nih.gov/15976218/).
 - Kazama et al. (1997). *Anesthesiology*. [Propofol-fentanyl interaction and cardiovascular responses to noxious stimuli](https://pubmed.ncbi.nlm.nih.gov/9286884/).
+- Kazama et al. (1998). *Anesth Analg*. [Propofol concentration and fentanyl interaction for oral airway and tracheal intubation](https://pubmed.ncbi.nlm.nih.gov/9539618/).
+- Hickey et al. (1990). *Anaesthesia*. [Cardiovascular response to insertion of Brain's laryngeal mask](https://pubmed.ncbi.nlm.nih.gov/2400071/).
+- Wilson et al. (1992). *Anaesthesia*. [Cardiovascular responses to insertion of the laryngeal mask](https://pubmed.ncbi.nlm.nih.gov/1519679/).
+- Tagaito et al. (1998). *Anesthesiology*. [Upper airway reflexes during propofol and fentanyl anesthesia](https://pubmed.ncbi.nlm.nih.gov/9637637/).
+- Tanaka et al. (1999). *Anaesthesia*. [Sevoflurane requirements for cuffed oropharyngeal airway versus laryngeal mask airway insertion](https://pubmed.ncbi.nlm.nih.gov/10594412/).
+- Casati et al. (1999). *Anesth Analg*. [Target-controlled propofol concentrations for cuffed oropharyngeal airway versus laryngeal mask airway placement](https://pubmed.ncbi.nlm.nih.gov/10195548/).
 - Katoh et al. (1999a). *Anesthesiology*. [Fentanyl reduction of sevoflurane MAC and MAC-BAR](https://pubmed.ncbi.nlm.nih.gov/9952144/).
 - Katoh et al. (1999b). *Br J Anaesth*. [Sevoflurane MAC-TI and hemodynamic responses to tracheal intubation with fentanyl](https://pubmed.ncbi.nlm.nih.gov/10472223/).
 - Daniel et al. (1998). *Anesthesiology*. [Fentanyl and nitrous oxide effects on volatile MAC-BAR](https://pubmed.ncbi.nlm.nih.gov/9447854/).
