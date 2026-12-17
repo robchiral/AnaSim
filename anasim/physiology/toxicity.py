@@ -124,12 +124,63 @@ def _solve_two_site_free_uM(
     return cf
 
 
-def la_free_fraction(drug: str, conc_ug_ml: float, ph: float = 7.4) -> float:
-    """Human serum unbound fraction fu(C, pH) from two-site (AAG + HSA) Henderson-Hasselbalch binding."""
+# French 2011 (Clin Toxicol 49:801-809): in vitro 2% Intralipid human-serum
+# extraction regression on logP and log10(Vd) (R^2 = 0.88 across 11 tested drugs,
+# 55-drug Table 4):
+#   % decrease ~ -12.36 + 10.02 * logP + 10.18 * log10(Vd_L_kg).
+# Used to quantify concurrent lipid-emulsion sequestration of non-LA lipophilic
+# drugs (amiodarone 83%, fentanyl 35%, verapamil 34% in French 2011; propofol ~35%
+# and midazolam ~22% are AnaSim extrapolations from the same regression).
+_LIPOPHILIC_DRUG_PROPS: dict[str, tuple[float, float]] = {
+    # drug: (logP, Vd_L_kg)
+    "amiodarone": (7.6, 83.0),
+    "fentanyl": (4.0, 5.5),
+    "propofol": (3.8, 4.0),
+    "midazolam": (3.1, 1.5),
+    "verapamil": (3.8, 4.5),
+    "bupivacaine": (3.4, 0.7),
+    "ropivacaine": (2.9, 0.6),
+    "mepivacaine": (1.9, 1.2),
+    "lidocaine": (2.3, 1.3),
+}
+MAX_CUMULATIVE_LIPID_ML_KG = 12.0  # ASRA 2018 maximum recommended 20% lipid emulsion dose
+
+
+def french_2011_lipid_extraction(
+    drug_or_logp: str | float,
+    vd_l_kg: float | None = None,
+) -> float:
+    """Predicted 2% Intralipid fractional serum extraction (0-0.85) from French 2011 logP + log10(Vd)."""
+    if isinstance(drug_or_logp, str):
+        props = _LIPOPHILIC_DRUG_PROPS.get(drug_or_logp.strip().lower())
+        if props is None:
+            return 0.0
+        logp, vd = props
+    else:
+        if not math.isfinite(drug_or_logp) or vd_l_kg is None or not math.isfinite(vd_l_kg) or vd_l_kg <= 0.0:
+            return 0.0
+        logp, vd = float(drug_or_logp), float(vd_l_kg)
+    pct = -12.36 + 10.02 * logp + 10.18 * math.log10(max(0.05, vd))
+    return clamp(pct / 100.0, 0.0, 0.85)
+
+
+def la_free_fraction(
+    drug: str,
+    conc_ug_ml: float,
+    ph: float = 7.4,
+    *,
+    albumin_g_l: float = 42.0,
+    aag_scale: float = 1.0,
+) -> float:
+    """Human serum unbound fraction fu(C, pH, albumin, AAG) from two-site Henderson-Hasselbalch binding."""
     params = _LA_BINDING_PARAMS.get(drug)
     if params is None:
         return 1.0
-    mw, pka, n1p1, k1_ref, n2p2, k2_ref, _ = params
+    mw, pka, n1p1_ref, k1_ref, n2p2_ref, k2_ref, _ = params
+    alb_scale = clamp(float(albumin_g_l) / 42.0, 0.25, 1.5) if math.isfinite(albumin_g_l) else 1.0
+    aag_s = clamp(float(aag_scale), 0.25, 2.5) if math.isfinite(aag_scale) else 1.0
+    n1p1 = n1p1_ref * aag_s
+    n2p2 = n2p2_ref * alb_scale
     ph_safe = float(ph) if math.isfinite(ph) else 7.4
     k1 = k1_ref * _hh_affinity_scale(ph_safe, pka, _AAG_CATION_RATIO, _AAG_PROTEIN_PH_SLOPE)
     k2 = k2_ref * _hh_affinity_scale(ph_safe, pka, _HSA_CATION_RATIO, 0.0)
@@ -143,13 +194,23 @@ def la_free_fraction(drug: str, conc_ug_ml: float, ph: float = 7.4) -> float:
     return _solve_two_site_free_uM(c_uM, n1p1, k1, n2p2, k2) / c_uM
 
 
-def la_acidemia_free_multiplier(drug: str, conc_ug_ml: float, ph: float) -> float:
-    """Acidemic free-fraction elevation fu(C, pH) / fu(C, 7.40) for pH < 7.40 (1.0 at pH >= 7.40)."""
-    if not math.isfinite(ph) or ph >= 7.40:
+def la_acidemia_free_multiplier(
+    drug: str,
+    conc_ug_ml: float,
+    ph: float,
+    *,
+    albumin_g_l: float = 42.0,
+    aag_scale: float = 1.0,
+) -> float:
+    """Free-fraction elevation fu(C, pH, alb, AAG) / fu(C, 7.40, 42, 1.0) from acidemia or hypoproteinemia."""
+    ph_eff = min(7.40, float(ph)) if math.isfinite(ph) else 7.40
+    alb_eff = clamp(float(albumin_g_l), 10.5, 63.0) if math.isfinite(albumin_g_l) else 42.0
+    aag_eff = clamp(float(aag_scale), 0.25, 2.5) if math.isfinite(aag_scale) else 1.0
+    if ph_eff >= 7.40 and abs(alb_eff - 42.0) < 1e-6 and abs(aag_eff - 1.0) < 1e-6:
         return 1.0
     fu_ref = la_free_fraction(drug, conc_ug_ml, 7.40)
-    fu_now = la_free_fraction(drug, conc_ug_ml, ph)
-    return clamp(fu_now / max(1e-9, fu_ref), 1.0, 2.5)
+    fu_now = la_free_fraction(drug, conc_ug_ml, ph_eff, albumin_g_l=alb_eff, aag_scale=aag_eff)
+    return clamp(fu_now / max(1e-9, fu_ref), 0.65, 2.8)
 
 
 def la_serum_lipid_ph_factor(drug: str, conc_ug_ml: float, ph: float) -> float:
@@ -249,6 +310,25 @@ class LocalAnestheticToxicity:
         # Track active LAST burden for clinical safety checks and scenario evaluation.
         self.last_severity = 0.0
         self.dominant_agent = "none"
+        self.prodromal_cns = 0.0  # Awake pre-convulsive CNS prodrome (tinnitus, perioral numbness, 0-1)
+
+    @property
+    def cumulative_lipid_ml_kg(self) -> float:
+        return self.total_lipid_ml / self.weight
+
+    @property
+    def lipid_overload(self) -> bool:
+        """True once cumulative 20% lipid emulsion exceeds ASRA 12 mL/kg ceiling."""
+        return self.cumulative_lipid_ml_kg > MAX_CUMULATIVE_LIPID_ML_KG
+
+    def effect_input_fraction_for_lipophilic(self, drug: str) -> float:
+        """Lipid-sink effect-site extraction multiplier for non-LA lipophilic drugs (French 2011)."""
+        if self.lipid_effect <= 0.0:
+            return 1.0
+        ext = french_2011_lipid_extraction(drug)
+        if ext <= 0.0:
+            return 1.0
+        return clamp(1.0 - ext * self.lipid_effect, 0.15, 1.0)
 
     def add_lipid(self, amount_ml: float) -> None:
         if not math.isfinite(amount_ml) or amount_ml <= 0.0:
@@ -330,6 +410,10 @@ class LocalAnestheticToxicity:
         flumazenil_ce: float = 0.0,
         circulation: float = 1.0,
         brainstem_viability: float = 1.0,
+        albumin_g_l: float = 42.0,
+        aag_scale: float = 1.0,
+        potassium_meq_l: float = 4.2,
+        sao2_pct: float = 98.0,
     ) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
             return
@@ -386,6 +470,7 @@ class LocalAnestheticToxicity:
             self.vaso_lung_water_ml_min = 0.0
             self.vaso_lactate_mmol_kg_min = 0.0
             self.last_severity = 0.0
+            self.prodromal_cns = 0.0
             self.dominant_agent = "none"
             return
 
@@ -446,9 +531,32 @@ class LocalAnestheticToxicity:
         preg_bupi = 1.0 + 0.22 * preg_scale
         preg_ropi = 1.0 + 0.08 * preg_scale
 
-        lido_neuro_eff = lido_neuro * la_acidemia_free_multiplier("lidocaine", lido_neuro, ph) if lido_neuro > 0.0 else 0.0
-        bupi_neuro_eff = bupi_neuro * la_acidemia_free_multiplier("bupivacaine", bupi_neuro, ph) if bupi_neuro > 0.0 else 0.0
-        ropi_neuro_eff = ropi_neuro * la_acidemia_free_multiplier("ropivacaine", ropi_neuro, ph) if ropi_neuro > 0.0 else 0.0
+        alb_val = clamp(float(albumin_g_l), 10.5, 63.0) if math.isfinite(albumin_g_l) else 42.0
+        aag_val = clamp(float(aag_scale), 0.25, 2.5) if math.isfinite(aag_scale) else 1.0
+        # Hyperkalemia (>5.5 mEq/L) and hypoxemia (SaO2 <88%) synergistically worsen cardiac LA block.
+        k_val = float(potassium_meq_l) if math.isfinite(potassium_meq_l) else 4.2
+        sao2_val = float(sao2_pct) if math.isfinite(sao2_pct) else 98.0
+        metabolic_cv_synergy = (
+            1.0
+            + 0.22 * clamp01((k_val - 5.5) / 2.0)
+            + 0.20 * clamp01((88.0 - sao2_val) / 25.0)
+        )
+
+        lido_neuro_eff = (
+            lido_neuro * la_acidemia_free_multiplier("lidocaine", lido_neuro, ph, albumin_g_l=alb_val, aag_scale=aag_val)
+            if lido_neuro > 0.0
+            else 0.0
+        )
+        bupi_neuro_eff = (
+            bupi_neuro * la_acidemia_free_multiplier("bupivacaine", bupi_neuro, ph, albumin_g_l=alb_val, aag_scale=aag_val)
+            if bupi_neuro > 0.0
+            else 0.0
+        )
+        ropi_neuro_eff = (
+            ropi_neuro * la_acidemia_free_multiplier("ropivacaine", ropi_neuro, ph, albumin_g_l=alb_val, aag_scale=aag_val)
+            if ropi_neuro > 0.0
+            else 0.0
+        )
         neural_raw = (
             lido_neuro_eff
             + _BUPI_CNS_POTENCY * bupi_neuro_eff
@@ -462,7 +570,13 @@ class LocalAnestheticToxicity:
             else 1.0
         )
         neural = neural_raw * flum_proconvulsant
-        lido_cardiac = lido_cv * la_acidemia_free_multiplier("lidocaine", lido_cv, ph) if lido_cv > 0.0 else 0.0
+        lido_cardiac = (
+            lido_cv
+            * la_acidemia_free_multiplier("lidocaine", lido_cv, ph, albumin_g_l=alb_val, aag_scale=aag_val)
+            * metabolic_cv_synergy
+            if lido_cv > 0.0
+            else 0.0
+        )
 
         # CNS targets depend only on step-constant inputs; integrate alongside cardiac states.
         self.neural_depression = _response(neural_raw, 10.5, 20.0)
@@ -476,6 +590,8 @@ class LocalAnestheticToxicity:
         )
         cortical = clamp01(cortical_function)
         brainstem = clamp01(brainstem_viability) if math.isfinite(brainstem_viability) else 1.0
+        # Awake prodromal CNS symptoms (tinnitus, metallic taste, perioral numbness) emerge before seizures.
+        self.prodromal_cns = _response(neural, 2.4, 5.5) * (1.0 - self.neural_depression) * remaining_excitation * cortical
         seizure_target = excitation * remaining_excitation * cortical
         sympathetic_target = (
             _response(neural, 4.2, 9.0)
@@ -532,12 +648,18 @@ class LocalAnestheticToxicity:
             bupi_rate_mult = _diastolic_block_rate_factor(rate_hr, 1.56) if bupi_cv_base > 0.0 else 1.0
             ropi_rate_mult = _diastolic_block_rate_factor(rate_hr, 0.55) if ropi_cv_base > 0.0 else 1.0
             bupi_eff_cv = (
-                bupi_cv_base * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph) * preg_bupi
+                bupi_cv_base
+                * la_acidemia_free_multiplier("bupivacaine", bupi_cv_base, ph, albumin_g_l=alb_val, aag_scale=aag_val)
+                * preg_bupi
+                * metabolic_cv_synergy
                 if bupi_cv_base > 0.0
                 else 0.0
             )
             ropi_eff_cv = (
-                ropi_cv_base * la_acidemia_free_multiplier("ropivacaine", ropi_cv_base, ph) * preg_ropi
+                ropi_cv_base
+                * la_acidemia_free_multiplier("ropivacaine", ropi_cv_base, ph, albumin_g_l=alb_val, aag_scale=aag_val)
+                * preg_ropi
+                * metabolic_cv_synergy
                 if ropi_cv_base > 0.0
                 else 0.0
             )
@@ -557,13 +679,15 @@ class LocalAnestheticToxicity:
                 + _ROPI_ARRHYTHMIA_POTENCY * ropi_eff_cv
             )
 
-            # ASRA resuscitation pharmacology: high-dose epinephrine (>= 10 mcg/kg -> epi_ce > 15 ng/mL,
-            # Hiller 2009) and vasopressin (Di Gregorio 2009; Neal 2018) impair LAST resuscitation.
+            # ASRA resuscitation pharmacology (Hiller 2009; Di Gregorio 2009; Neal 2018):
+            # With EpinephrinePK v1 = 1.474 L, an ASRA-recommended <=1 mcg/kg bolus peaks at
+            # ~18-22 ng/mL (zero harm), whereas >=10 mcg/kg boluses peak at ~180-260 ng/mL and
+            # impair lipid rescue and cardiac recovery.
             cardiac_toxic_weight = max(
                 clamp01((cardiac_cond - 8.5) / 3.0),
                 clamp01((cardiac_contract - 11.5) / 3.0),
             )
-            epi_harm_target = _response(max(0.0, epi_ce), 15.0, 60.0) * cardiac_toxic_weight
+            epi_harm_target = _response(max(0.0, epi_ce), 45.0, 140.0) * cardiac_toxic_weight
             vaso_harm_target = _response(max(0.0, vaso_ce), 10.0, 45.0) * cardiac_toxic_weight
             if eff_h > 0.0:
                 self.epi_last_harm += (epi_harm_target - self.epi_last_harm) * -math.expm1(
@@ -688,6 +812,9 @@ class OpioidToxicityModel:
     """
 
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self._adapted_fast_opioid = 0.0
         self._prior_opioid_occ = 0.0
         self.central_rigidity = 0.0     # Supraspinal motor rigidity drive, 0-1 (pre-NMBA)
@@ -697,17 +824,6 @@ class OpioidToxicityModel:
         self.withdrawal_surge = 0.0     # Abrupt naloxone reversal sympathetic surge, 0-1
         self.heart_rate_increase = 0.0  # bpm
         self.svr_increase = 0.0         # Wood units
-
-    def reset(self) -> None:
-        self._adapted_fast_opioid = 0.0
-        self._prior_opioid_occ = 0.0
-        self.central_rigidity = 0.0
-        self.rigidity = 0.0
-        self.glottic_obstruction = 0.0
-        self.chest_wall_stiffness_add = 0.0
-        self.withdrawal_surge = 0.0
-        self.heart_rate_increase = 0.0
-        self.svr_increase = 0.0
 
     def clear_active_effects(
         self,

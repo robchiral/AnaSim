@@ -240,13 +240,9 @@ def test_web_session_patient_exam_command_info_and_debrief_timeline():
 
 
 @pytest.mark.clinical
-def test_exam_distinguishes_tof_fade_hypermag_apnea_hypothermia_rigidity_and_paced_afib(
-    engine_factory, advance_time,
-):
+def test_exam_neuro_respiratory_and_hypothermia_distinctions(engine_factory, advance_time):
     """Bedside exam flags 84-89% TOF fade as residual NMB, labels hypermagnesemia distinctly,
-    gates wheeze/stridor on airflow, reflects hypothermia skin and neuro exam, separates MH vs opioid rigidity,
-    indexes CO/SVR/BV to patient size, and reports paced AFib as regular."""
-    # TOF fade 84-89% is reported as residual NMB; hypermagnesemia is never mislabeled as residual NMB.
+    gates wheeze/stridor on airflow, and reflects hypothermia skin and neuro exam."""
     roc = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=11), start=True)
     roc.tof_pd._ce = roc.tof_pd._ec50(0.0, 0.0) * 0.76  # ~86% TOF ratio with near-full T1
     assert 80.0 < roc.tof_pd.compute_tof_from_ce(roc.tof_pd.ce) < 90.0
@@ -259,8 +255,6 @@ def test_exam_distinguishes_tof_fade_hypermag_apnea_hypothermia_rigidity_and_pac
     assert "hypermagnesemia" in mg_neuro.summary.lower()
     assert "residual nmb" not in mg_neuro.summary.lower()
 
-    # Apneic bronchospasm and laryngospasm do not fabricate audible wheezing or stridor,
-    # and apneic PPV laryngospasm does not claim spontaneous retractions/paradoxical effort.
     apnea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=13), start=True)
     apnea.set_vent_power(False)
     apnea.state.bronchospasm = 0.75
@@ -277,14 +271,17 @@ def test_exam_distinguishes_tof_fade_hypermag_apnea_hypothermia_rigidity_and_pac
     ppv_complete = apnea.perform_exam("chest").summary.lower()
     assert "high resistance" in ppv_complete and "retraction" not in ppv_complete
 
-    # Awake hypothermia reports cold/cool skin (not warm) and avoids Stage II excitement.
     cold = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=14), start=True, baseline_temp=33.0)
     cold_circ = cold.perform_exam("circulation").summary.lower()
     assert "warm" not in cold_circ and ("cold" in cold_circ or "cool" in cold_circ)
     cold.state.temp_c = 29.0
     assert "stage ii" not in cold.perform_exam("neuro").summary.lower()
 
-    # Pure opioid rigidity is not mislabeled as MH masseter rigidity; VVI-paced AFib is regular.
+
+@pytest.mark.clinical
+def test_exam_rigidity_paced_afib_and_ecmo_cpb_perfusion_distinctions(engine_factory, advance_time):
+    """Bedside exam separates MH vs opioid rigidity, reports paced AFib as regular,
+    indexes CO/SVR/BV to patient size, and distinguishes VV-ECMO hypovolemia vs warm full-flow CPB."""
     op = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=15), start=True)
     op.give_drug_bolus("fentanyl", 1000.0)
     advance_time(op, 60.0, dt=1.0, monitors=False)
@@ -298,7 +295,6 @@ def test_exam_distinguishes_tof_fade_hypermag_apnea_hypothermia_rigidity_and_pac
     assert "irregularly irregular" not in af.perform_exam("circulation").summary.lower()
     assert "irregularly irregular" not in af.perform_exam("cardiac").summary.lower()
 
-    # Small elderly patient on routine TIVA is not falsely flagged hypoperfused; VV-ECMO hemorrhage is detected.
     small = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=17),
         start=True, age=85, weight=50.0, height=155.0, sex="female",
@@ -312,10 +308,19 @@ def test_exam_distinguishes_tof_fade_hypermag_apnea_hypothermia_rigidity_and_pac
     advance_time(vv, 10.0, dt=1.0, monitors=False)
     assert "underfilled" in vv.perform_exam("cardiac").summary.lower()
 
-    # Warm full-flow CPB with blood drained to venous reservoir does not falsely flag hypoperfusion.
     cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19), start=True)
     cpb.give_drug_bolus("heparin", 300.0 * cpb.patient.weight)
     cpb.start_cpb(blood_flow_l_min=4.8, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
     advance_time(cpb, 15.0, dt=1.0, monitors=False)
     assert cpb.state.temp_c >= 35.5 and cpb.state.map >= 55.0
     assert "cap refill >3 s" not in cpb.perform_exam("circulation").summary.lower()
+
+    # Tension PTX tracheal-deviation threshold (>=10 mmHg) stays consistent between ventilated and apneic states.
+    ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=20), start=True)
+    ptx.start_pneumothorax(severity=1.0, initial_volume_l=1.6)
+    ptx.step(0.5)
+    assert 6.0 <= ptx.pneumothorax.pleural_pressure_mmhg < 10.0
+    assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()
+    ptx.set_vent_power(False)
+    ptx.step(0.5)
+    assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()

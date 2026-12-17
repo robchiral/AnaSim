@@ -145,20 +145,28 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("drug_bolus", {"key": "Propofol 10 mg/mL", "amount": 50}, None),
     ("drug_bolus", {"key": "propofol", "amount": 0}, None),
     ("drug_bolus", {"key": "propofol", "amount": float("nan")}, None),
-    ("drug_bolus", {"key": "propofol", "amount": 5000}, None),
+    ("drug_bolus", {"key": "propofol", "amount": 600}, None),
+    ("drug_bolus", {"key": "remi", "amount": 300}, None),
+    ("drug_bolus", {"key": "atropine", "amount": 10}, None),
+    ("drug_bolus", {"key": "glyco", "amount": 5}, None),
     ("drug_bolus", {"key": "dobu", "amount": 10000}, "has no bolus"),
-    ("drug_rate", {"key": "propofol", "rate": 2500}, None),
-    ("drug_rate", {"key": "vaso", "rate": 5.0}, None),
+    ("drug_rate", {"key": "propofol", "rate": 400}, None),
+    ("drug_rate", {"key": "remi", "rate": 3.0}, None),
+    ("drug_rate", {"key": "nore", "rate": 150}, None),
+    ("drug_rate", {"key": "vaso", "rate": 0.5}, None),
     ("drug_target", {"key": "propofol", "target": 25}, None),
-    ("sugammadex", {"mg_per_kg": 40}, None),
+    ("sugammadex", {"mg_per_kg": 20}, None),
     ("calcium_chloride", {"mg": True}, "calcium chloride dose"),
     ("calcium_chloride", {"mg": 0}, "positive"),
+    ("calcium_chloride", {"mg": 4000}, None),
+    ("magnesium_sulfate", {"grams": 15}, None),
     ("sodium_bicarbonate", {"meq": 0}, None),
     ("sodium_bicarbonate", {"meq": -50}, None),
-    ("sodium_bicarbonate", {"meq": 501}, None),
+    ("sodium_bicarbonate", {"meq": 250}, None),
     ("sodium_bicarbonate", {"meq": True}, None),
     ("sodium_bicarbonate", {"meq": float("nan")}, None),
     ("sodium_bicarbonate", {"meq": float("inf")}, None),
+    ("fluid", {"kind": "lipid", "volume_ml": 2000}, None),
     ("lipid_rate", {"ml_min": -1}, None),
     ("lipid_rate", {"ml_min": float("nan")}, None),
     ("lipid_rate", {"ml_min": float("inf")}, None),
@@ -949,7 +957,7 @@ def test_lipid_bolus_and_infusion_reach_the_engine_and_round_trip_through_contro
     assert "20% lipid emulsion over 2.5 min" in receipt["fluid"]["text"]
     cmd(session, "lipid_rate", ml_min=17.5)
     controls = session.snapshot()["controls"]
-    assert controls["lipid"] == {"rate": 17.5, "total_ml": 0}
+    assert controls["lipid"] == {"rate": 17.5, "total_ml": 0, "max_ml": 840}
     assert not controls["convulsions"]
     cmd(session, "run", running=True)
     controls = run_seconds(session, 151)[-1]["controls"]
@@ -1078,6 +1086,7 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip():
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
     session.engine.config.dt = 0.5
     cmd(session, "run", running=True)
+    cmd(session, "drug_bolus", key="heparin", amount=25000)
 
     cmd(
         session,
@@ -1140,7 +1149,14 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip():
     full = cmd(session, "cpb_reservoir_fluid", volume_ml=500, kind="crystalloid")
     assert "full" in full["fluid"]["text"].lower()
 
-    # Stopping CPB with default arguments reinfuses the reservoir back to the patient.
+    # Stopping CPB is blocked while the aortic cross-clamp is engaged; unclamping allows separation
+    # and default reservoir reinfusion back to the patient.
+    blocked_stop = cmd(session, "extracorporeal_stop")
+    assert blocked_stop["feedback"]["code"] == "cpb_stop_while_clamped"
+    assert blocked_stop["feedback"]["level"] == "blocked"
+    assert session.engine.extracorporeal.is_cpb is True
+
+    cmd(session, "extracorporeal_settings", cross_clamp=False, cardioplegia=False)
     bv_before = session.engine.hemo.patient_blood_volume
     assert session.engine.extracorporeal.state.reservoir_volume_ml > 100.0
     cmd(session, "extracorporeal_stop")
@@ -1148,9 +1164,8 @@ def test_extracorporeal_cpb_cardioplegia_and_ph_stat_round_trip():
     assert parse(session.advance(0.0))["controls"]["extracorporeal"]["active"] is False
 
 
-def test_heparin_protamine_act_and_bypass_warnings_round_trip():
-    """Heparin, protamine, ACT measurement, protamine reaction event, and CPB safety warnings work via JSON."""
-    # Starting CPB without heparin emits non-blocking low-ACT warning, cleared by starting VV ECMO.
+def test_cpb_act_gate_and_protamine_bypass_blocks():
+    """ACT gate blocks unheparinized CPB while allowing VV ECMO, and bypass blocks protamine."""
     unheparinized = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
     cmd(unheparinized, "run", running=True)
     act0 = cmd(unheparinized, "act")["act"]
@@ -1158,11 +1173,13 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     assert act0["ready_at"] == pytest.approx(act0["drawn_at"] + 60.0)
     cpb_res = cmd(unheparinized, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
     assert cpb_res["feedback"]["code"] == "cpb_low_act"
+    assert cpb_res["feedback"]["level"] == "blocked"
+    assert unheparinized.engine.extracorporeal.is_active is False
     vv_res = cmd(unheparinized, "extracorporeal_start", mode="vv_ecmo", blood_flow=4.0, sweep_gas=4.0)
     assert vv_res == {"feedback": None}
+    assert unheparinized.engine.extracorporeal.is_active is True
     assert parse(unheparinized.advance(0.0))["controls"]["clinical_feedback"] is None
 
-    # Full heparinization -> ACT >= 480 s -> CPB start clears warning.
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
     cmd(session, "run", running=True)
     cmd(session, "drug_bolus", key="heparin", amount=21000)
@@ -1170,10 +1187,17 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     assert cmd(session, "act")["act"]["act_s"] >= 480.0
     cpb_ok = cmd(session, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
     assert cpb_ok is None
+    assert session.engine.extracorporeal.is_cpb is True
 
-    # Giving protamine during active CPB emits protamine_on_bypass warning.
-    prot_warn = cmd(session, "drug_bolus", key="protamine", amount=50)
-    assert prot_warn["feedback"]["code"] == "protamine_on_bypass"
+    prot_bolus_block = cmd(session, "drug_bolus", key="protamine", amount=50)
+    assert prot_bolus_block["feedback"]["code"] == "protamine_on_bypass"
+    assert prot_bolus_block["feedback"]["level"] == "blocked"
+    assert "medication" not in prot_bolus_block
+    assert session.engine.pk["protamine"].state.c1 == 0.0
+    prot_rate_block = cmd(session, "drug_rate", key="protamine", rate=20)
+    assert prot_rate_block["feedback"]["code"] == "protamine_on_bypass"
+    assert prot_rate_block["feedback"]["level"] == "blocked"
+    assert session.engine.infusion_rates["protamine"] == 0.0
     cmd(session, "extracorporeal_stop", reinfuse=True)
 
     cmd(session, "protamine_reaction", active=True)
@@ -1181,7 +1205,25 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     cmd(session, "protamine_reaction", active=False)
     assert parse(session.advance(0.0))["controls"]["protamine_reaction"] is False
 
-    # Plasma-Lyte IV and CPB reservoir, PMP volatile warning, and progressive ROTEM round-trip.
+
+def test_txa_plasmalyte_rotem_and_optional_ui_modules_round_trip():
+    """TXA dosing, Plasma-Lyte fluids, progressive ROTEM, PMP volatile warning, and optional modules round-trip."""
+    session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
+    cmd(session, "run", running=True)
+    cmd(session, "drug_bolus", key="heparin", amount=21000)
+    run_seconds(session, 20)
+
+    txa_spec = next(d for d in parse(session.info())["drugs"] if d["key"] == "txa")
+    assert txa_spec["default_bolus"] == pytest.approx(1000.0)
+    assert txa_spec["max_rate"] == pytest.approx(2000.0)
+    txa_bolus = cmd(session, "drug_bolus", key="txa", amount=1000)
+    assert "Tranexamic acid 1000 mg" in txa_bolus["medication"]["text"]
+    txa_rate = cmd(session, "drug_rate", key="txa", rate=125)
+    assert "125 mg/hr" in txa_rate["medication"]["text"]
+    run_seconds(session, 10)
+    assert session.engine.state.txa_cp > 15.0
+    cmd(session, "drug_rate", key="txa", rate=0)
+
     pl_receipt = cmd(session, "fluid", kind="plasmalyte", volume_ml=500)
     assert "Plasma-Lyte" in pl_receipt["fluid"]["text"]
     rotem_res = cmd(session, "rotem")["rotem"]
@@ -1198,7 +1240,6 @@ def test_heparin_protamine_act_and_bypass_warnings_round_trip():
     assert "Plasma-Lyte" in res_pl["fluid"]["text"]
     cmd(session, "extracorporeal_stop", reinfuse=False)
 
-    # Optional UI modules default off in open sim, honor explicit flags, and auto-enable for matching cases/pregnancy.
     assert parse(session.info())["modules"] == {
         "extracorporeal": False,
         "neuraxial": False,
@@ -1254,9 +1295,16 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
     assert parse(session.advance(0.0))["controls"]["airway"] == "SGA"
     cmd(session, "perform_fona")
     assert parse(session.advance(0.0))["controls"]["airway"] == "FONA"
+    fona_rm = cmd(session, "airway", mode="Mask")
+    assert fona_rm["feedback"]["code"] == "fona_removal_blocked"
+    assert fona_rm["feedback"]["level"] == "blocked"
+    assert parse(session.advance(0.0))["controls"]["airway"] == "FONA"
+    fona_ett = cmd(session, "airway", mode="ETT")
+    assert fona_ett["feedback"]["code"] == "fona_removal_blocked"
+    assert parse(session.advance(0.0))["controls"]["airway"] == "FONA"
 
     cmd(session, "difficult_airway", profile="none")
-    cmd(session, "airway", mode="Mask")
+    session.engine.set_airway_mode("Mask")
     cmd(session, "esophageal_intubation", armed=True)
     assert parse(session.advance(0.0))["controls"]["airway_crisis"]["esophageal_armed"] is True
     cmd(session, "airway", mode="ETT", technique="dl")
@@ -1372,12 +1420,20 @@ def test_web_clinical_safety_feedback_warnings():
     assert cmd(mh_s, "vaporizer", percent=0.0) == {"feedback": None}
 
     dual = WebSession({**PATIENT, "mode": "steady_state", "maint_type": "balanced"})
-    dual_res = cmd(
+    blocked_res = cmd(
         dual, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0,
         membrane_type="pmp", sweep_sevo=2.0,
     )
-    assert dual_res["feedback"]["code"] == "cpb_low_act"
-    assert "PMP" in dual_res["feedback"]["message"]
+    assert blocked_res["feedback"]["code"] == "cpb_low_act"
+    assert blocked_res["feedback"]["level"] == "blocked"
+    assert dual.engine.extracorporeal.is_active is False
+    cmd(dual, "drug_bolus", key="heparin", amount=25000)
+    pmp_res = cmd(
+        dual, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0,
+        membrane_type="pmp", sweep_sevo=2.0,
+    )
+    assert pmp_res["feedback"]["code"] == "pmp_volatile_delivery"
+    assert "PMP" in pmp_res["feedback"]["message"]
 
     sga_s = WebSession({**PATIENT, "mode": "steady_state"})
     cmd(sga_s, "airway", mode="SGA")
@@ -1676,9 +1732,9 @@ def test_timeline_records_learner_actions_for_trends_without_revealing_case_even
     assert [entry["text"] for entry in parse(session.info())["timeline"]] == texts
 
 
-def test_neuraxial_coagulopathy_warning_fires_under_anticoagulation():
-    """ASRA 5th ed (Kopp 2026) warning fires for spinal, epidural catheter placement/removal,
-    and unplaced epidural bolus during active heparin, elevated INR, or thrombolysis."""
+def test_neuraxial_coagulopathy_block_fires_under_anticoagulation():
+    """ASRA 5th ed (Kopp 2026) blocks spinal, epidural catheter placement/removal,
+    and unplaced epidural bolus/infusion during active heparin, elevated INR, or thrombolysis."""
     clean = WebSession({**PATIENT, "mode": "awake"})
     assert cmd(clean, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0).get("feedback") is None
 
@@ -1688,23 +1744,156 @@ def test_neuraxial_coagulopathy_warning_fires_under_anticoagulation():
     for _ in range(20):
         hep.engine.step(1.0)
     assert hep.engine.state.time == pytest.approx(20.0)
-    assert cmd(hep, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)["feedback"]["code"] == "neuraxial_coagulopathy"
-    assert cmd(hep, "neuraxial_epidural_catheter", placed=True)["feedback"]["code"] == "neuraxial_coagulopathy"
-    assert cmd(hep, "neuraxial_epidural_catheter", placed=False)["feedback"]["code"] == "neuraxial_coagulopathy"
-    assert (
-        cmd(hep, "neuraxial_epidural_bolus", drug="lidocaine", volume_ml=10.0, concentration_pct=2.0)["feedback"]["code"]
-        == "neuraxial_coagulopathy"
-    )
-    hep.engine.place_epidural(False)
-    assert (
-        cmd(hep, "neuraxial_epidural_rate", ml_hr=8.0, drug="bupivacaine", concentration_pct=0.125)["feedback"]["code"]
-        == "neuraxial_coagulopathy"
-    )
+    sp = cmd(hep, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)
+    assert sp["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert sp["feedback"]["level"] == "blocked"
+    assert "medication" not in sp and hep.engine.neuraxial.active is False
+
+    cat_place = cmd(hep, "neuraxial_epidural_catheter", placed=True)
+    assert cat_place["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert cat_place["feedback"]["level"] == "blocked"
+    assert hep.engine.neuraxial.epidural_catheter is False
+
+    eb = cmd(hep, "neuraxial_epidural_bolus", drug="lidocaine", volume_ml=10.0, concentration_pct=2.0)
+    assert eb["feedback"]["code"] == "neuraxial_coagulopathy" and eb["feedback"]["level"] == "blocked"
+    assert hep.engine.neuraxial.epidural_catheter is False
+
+    er = cmd(hep, "neuraxial_epidural_rate", ml_hr=8.0, drug="bupivacaine", concentration_pct=0.125)
+    assert er["feedback"]["code"] == "neuraxial_coagulopathy" and er["feedback"]["level"] == "blocked"
+    assert hep.engine.neuraxial.epidural_infusion_ml_hr == 0.0
+
+    # Catheter placed before anticoagulation cannot be removed once heparinized.
+    hep.engine.place_epidural(True)
+    cat_rm = cmd(hep, "neuraxial_epidural_catheter", placed=False)
+    assert cat_rm["feedback"]["code"] == "neuraxial_coagulopathy"
+    assert cat_rm["feedback"]["level"] == "blocked"
+    assert hep.engine.neuraxial.epidural_catheter is True
 
     inr_sess = WebSession({**PATIENT, "mode": "awake"})
     inr_sess.engine.coagulation.state.inr = 1.8
-    assert cmd(inr_sess, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)["feedback"]["code"] == "neuraxial_coagulopathy"
+    inr_sp = cmd(inr_sess, "neuraxial_spinal", drug="bupivacaine", dose_mg=10.0)
+    assert inr_sp["feedback"]["code"] == "neuraxial_coagulopathy" and inr_sp["feedback"]["level"] == "blocked"
 
     lytic = WebSession({**PATIENT, "mode": "awake"})
     lytic.engine.embolism.thrombolysis_active = True
-    assert cmd(lytic, "neuraxial_epidural_catheter", placed=True)["feedback"]["code"] == "neuraxial_coagulopathy"
+    lytic_cat = cmd(lytic, "neuraxial_epidural_catheter", placed=True)
+    assert lytic_cat["feedback"]["code"] == "neuraxial_coagulopathy" and lytic_cat["feedback"]["level"] == "blocked"
+
+
+def test_cumulative_max_dose_blocks_via_web_commands():
+    """WebSession enforces cumulative ceilings for lipid, TXA, dantrolene, and methylene blue without delivering excess drug."""
+    s = WebSession({**PATIENT, "mode": "awake"})
+
+    # 70 kg -> lipid ceiling 840 mL (12 mL/kg).
+    cmd(s, "fluid", kind="lipid", volume_ml=700)
+    lip_block = cmd(s, "fluid", kind="lipid", volume_ml=200)
+    assert lip_block["feedback"]["code"] == "lipid_max_dose" and lip_block["feedback"]["level"] == "blocked"
+    assert "fluid" not in lip_block
+    s.engine.toxicity.add_lipid(200.0)
+    lip_rate_block = cmd(s, "lipid_rate", ml_min=15.0)
+    assert lip_rate_block["feedback"]["code"] == "lipid_max_dose" and lip_rate_block["feedback"]["level"] == "blocked"
+    assert s.engine.lipid_infusion_ml_min == 0.0
+
+    # 70 kg -> TXA ceiling 3,500 mg (50 mg/kg).
+    cmd(s, "drug_bolus", key="txa", amount=2000)
+    cmd(s, "drug_bolus", key="txa", amount=1500)
+    txa_block = cmd(s, "drug_bolus", key="txa", amount=500)
+    assert txa_block["feedback"]["code"] == "txa_max_dose" and txa_block["feedback"]["level"] == "blocked"
+    assert "medication" not in txa_block
+    txa_rate_block = cmd(s, "drug_rate", key="txa", rate=200)
+    assert txa_rate_block["feedback"]["code"] == "txa_max_dose" and txa_rate_block["feedback"]["level"] == "blocked"
+    assert s.engine.infusion_rates["txa"] == 0.0
+
+    # 70 kg -> dantrolene ceiling 700 mg (10 mg/kg).
+    cmd(s, "drug_bolus", key="dantrolene", amount=500)
+    dant_block = cmd(s, "drug_bolus", key="dantrolene", amount=250)
+    assert dant_block["feedback"]["code"] == "dantrolene_max_dose" and dant_block["feedback"]["level"] == "blocked"
+    assert s.engine.actions.total("drug_bolus", "dantrolene") == pytest.approx(500.0)
+
+    # 70 kg -> methylene blue ceiling 490 mg (7 mg/kg).
+    cmd(s, "drug_bolus", key="methylene_blue", amount=300)
+    mb_block = cmd(s, "drug_bolus", key="methylene_blue", amount=250)
+    assert mb_block["feedback"]["code"] == "methylene_blue_max_dose" and mb_block["feedback"]["level"] == "blocked"
+    assert s.engine.methemoglobin.cumulative_mb_mg == pytest.approx(300.0)
+
+    # Cleared drugs (e.g. propofol) allow large overdose boluses but block extreme repeat stacking at max_c1.
+    for _ in range(3):
+        assert cmd(s, "drug_bolus", key="propofol", amount=500)["medication"]["key"] == "propofol"
+    c1_before = s.engine.pk["propofol"].state.c1
+    prop_block = cmd(s, "drug_bolus", key="propofol", amount=500)
+    assert prop_block["feedback"]["code"] == "drug_model_ceiling" and prop_block["feedback"]["level"] == "blocked"
+    assert "medication" not in prop_block
+    assert s.engine.pk["propofol"].state.c1 == pytest.approx(c1_before)
+
+    # Downward rate reductions are allowed even when cumulative ceiling is already reached.
+    s.engine.infusion_rates["txa"] = 200.0
+    txa_down = cmd(s, "drug_rate", key="txa", rate=50)
+    assert (txa_down or {}).get("feedback") is None
+    assert s.engine.infusion_rates["txa"] == pytest.approx(50.0 / 3600.0)
+
+
+@pytest.mark.parametrize(
+    ("setup_kind", "command_name", "payload", "expected_code"),
+    [
+        ("propofol_ceiling_tci", "drug_target", {"key": "propofol", "target": 8.0}, "drug_model_ceiling"),
+        ("cpb_clamped", "extracorporeal_start", {"mode": "va_ecmo", "blood_flow": 4.0, "sweep_gas": 4.0}, "cpb_stop_while_clamped"),
+        ("cpb_clamped", "extracorporeal_stop", {"reinfuse": False}, "cpb_stop_while_clamped"),
+        ("obese_lipid_cap", "fluid", {"kind": "lipid", "volume_ml": 250.0}, "lipid_max_dose"),
+    ],
+)
+def test_safety_blocked_web_commands_and_preblock_validation(setup_kind, command_name, payload, expected_code):
+    """Parametrized safety blocks cover TCI targets, CPB-to-ECMO switch while clamped, lean lipid caps,
+    and validate command arguments before returning a safety block."""
+    if setup_kind == "propofol_ceiling_tci":
+        sess = WebSession({**PATIENT, "mode": "awake", "tci_enabled": True})
+        sess.engine.pk["propofol"].state.c1 = 260.0
+    elif setup_kind == "cpb_clamped":
+        sess = WebSession({**PATIENT, "mode": "steady_state"})
+        cmd(sess, "drug_bolus", key="heparin", amount=25000)
+        run_seconds(sess, 10)
+        cmd(sess, "extracorporeal_start", mode="cpb", blood_flow=4.5, sweep_gas=3.0)
+        cmd(sess, "extracorporeal_settings", cross_clamp=True)
+    else:
+        # 140 kg obese patient uses FFM-scaled lipid max (~1168 mL), not 12 * 140 = 1680 mL.
+        sess = WebSession({"age": 40, "weight": 140, "height": 170, "sex": "male", "mode": "awake"})
+        sess.engine.toxicity.add_lipid(1000.0)
+
+    res = cmd(sess, command_name, **payload)
+    assert res["feedback"]["code"] == expected_code
+    assert res["feedback"]["level"] == "blocked"
+    if setup_kind == "cpb_clamped":
+        assert sess.engine.extracorporeal.is_cpb is True
+        # Invalid arguments still raise ValueError rather than silently returning a block.
+        with pytest.raises(ValueError):
+            cmd(sess, "drug_bolus", key="protamine", amount=-10)
+
+
+def test_build_web_strip_python_source_edge_cases_and_line_numbers():
+    """Browser zip source stripping handles semicolons, consecutive sole-body strings,
+    PEP 701 multiline debug f-strings, and preserves exact function/class line numbers."""
+    import ast
+
+    from scripts.build_web import _strip_python_source
+
+    samples = [
+        ("semi", 'def f():\n    x = 1; "doc"\ny = 2\n', lambda ns: ns.get("y") == 2),
+        ("multi_doc", 'class A:\n    "d1"\n    "d2"\n', lambda ns: "A" in ns),
+        ("pep701", 'a = 1\nx = f"{a\n=}"\n', lambda ns: ns.get("x") == "a\n=1"),
+        ("pep701_sp", 'a = 1\nx = f"{a   \n=}"\n', lambda ns: ns.get("x") == "a   \n=1"),
+    ]
+    for name, src, check in samples:
+        stripped = _strip_python_source(src, f"{name}.py").decode("utf-8")
+        ns: dict[str, object] = {}
+        exec(compile(stripped, f"{name}.py", "exec"), ns)
+        assert check(ns)
+        orig_lines = [
+            (n.name, n.lineno)
+            for n in ast.walk(ast.parse(src))
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef))
+        ]
+        strip_lines = [
+            (n.name, n.lineno)
+            for n in ast.walk(ast.parse(stripped))
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef))
+        ]
+        assert strip_lines == orig_lines

@@ -86,7 +86,7 @@ class PneumothoraxModel:
         """Extra effective thoracic elastance under high pleural tension (collapses PCV VT)."""
         if self.air_volume_l + self.n2o_volume_l <= 0.0:
             return 0.0
-        return 2.0 * clamp01((self.pleural_pressure_mmhg - 2.0) / 13.0)
+        return 1.45 * clamp01((self.pleural_pressure_mmhg - 2.0) / 13.0)
 
     @property
     def shunt_fraction(self) -> float:
@@ -119,7 +119,7 @@ class PneumothoraxModel:
         self.active = False
 
     def decompress(self) -> None:
-        """Perform needle thoracostomy / chest tube decompression, venting pleural gas."""
+        """Perform chest decompression, venting trapped pleural gas and halting tension buildup."""
         self.decompressed = True
         self.active = False
 

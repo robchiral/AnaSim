@@ -1,13 +1,15 @@
 """Spinal and epidural neuraxial anesthesia model, including high and total spinal block.
 
 Age-related cephalad spread of 0.5% hyperbaric bupivacaine follows Veering 1988.
-Sensory-motor dissociation (2.8 segments spinal, 4.6 epidural) and diaphragmatic
-sparing up to T1 motor block follow Freund 1967 (lidocaine extended to
-bupivacaine). Hemodynamic responses for spinal, plain epidural, and
-epinephrine-containing epidural follow Ward 1965 and Rooke 1997 (lidocaine
-extended to bupivacaine). High-spinal cardioaccelerator blockade, preload-
-sensitive Bezold-Jarisch vagal bradycardia, and arrest follow Pollard 2001 and
-Caplan 1988.
+Dose-dependent spinal duration and regression kinetics follow Liu 1996 (hyperbaric
+bupivacaine 3.75-11.25 mg) and Langesæter 2008. Sensory-motor dissociation
+(2.8 segments spinal, 4.6 epidural) and diaphragmatic sparing up to T1 motor block
+follow Freund 1967 (lidocaine extended to bupivacaine). Hemodynamic responses for
+spinal, plain epidural, and epinephrine-containing epidural follow Ward 1965 and
+Rooke 1997 (lidocaine extended to bupivacaine), with term-pregnancy spinal
+sympathectomy SVR drop calibrated to Langesæter 2008 and Dyer 2009. High-spinal
+cardioaccelerator blockade, preload-sensitive Bezold-Jarisch vagal bradycardia,
+and arrest follow Pollard 2001 and Caplan 1988.
 """
 
 from __future__ import annotations
@@ -44,10 +46,11 @@ _DERMATOME_NAMES = (
 )
 
 _SITE_REQUIRED_LEVEL = {
-    "other": 13.0,            # T10 (lower extremity / pelvic)
-    "lower_abdominal": 17.0,  # T6 (cesarean / lower abdominal)
+    "other": 13.0,            # T10 (lower extremity / pelvic / transurethral)
+    "lower_abdominal": 17.0,  # T6 (non-obstetric lower abdominal; cesarean requires T4)
     "upper_abdominal": 19.0,  # T4 (upper abdominal)
 }
+_SPINAL_DEPOT_CEILING = 54.0
 
 
 def dermatome_label(level: float) -> str:
@@ -112,7 +115,7 @@ class NeuraxialModel:
             "bupivacaine": 200.0, "ropivacaine": 210.0, "lidocaine": 140.0,
         }
         self._spinal_taus_off: dict[str, float] = {
-            "bupivacaine": 5400.0, "ropivacaine": 4500.0, "lidocaine": 2700.0,
+            "bupivacaine": 8200.0, "ropivacaine": 6600.0, "lidocaine": 3400.0,
         }
         self._spinal_depot: float = 0.0       # Residual subarachnoid drug pool (level units)
         self._spinal_level: float = 0.0       # Established spinal sensory height (0-30)
@@ -174,14 +177,6 @@ class NeuraxialModel:
         if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
         return max(d_sp, d_ep)
-
-    @property
-    def sympathetic_level(self) -> float:
-        """Calibrated sympathetic level extending ~2 dermatomes cephalad to sensory height."""
-        if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
-            return 0.0
-        s = self.sensory_level
-        return min(30.0, s + 2.0 * clamp01(s / 0.5))
 
     @property
     def motor_level(self) -> float:
@@ -246,14 +241,14 @@ class NeuraxialModel:
 
     @property
     def cardioaccelerator_block(self) -> float:
-        """Fraction of T1-T4 cardiac sympathetic accelerator fibers blocked (T4-C7, 0-1)."""
+        """Fraction of T1-T4 cardiac sympathetic accelerator fibers blocked (T4-T1, 0-1)."""
         s_sp, d_sp, s_ep, d_ep = self._pool_levels()
         if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
         symp_sp = self._symp_from_sensory(s_sp)
         symp_ep = self._symp_from_sensory(s_ep)
-        c_sp = clamp01((symp_sp - 19.0) / 5.0) * d_sp if symp_sp > 19.0 else 0.0
-        c_ep = clamp01((symp_ep - 19.0) / 5.0) * d_ep if symp_ep > 19.0 else 0.0
+        c_sp = clamp01((symp_sp - 19.5) / 4.0) * d_sp if symp_sp > 19.5 else 0.0
+        c_ep = clamp01((symp_ep - 19.5) / 4.0) * d_ep if symp_ep > 19.5 else 0.0
         return max(c_sp, c_ep)
 
     @property
@@ -264,13 +259,17 @@ class NeuraxialModel:
 
     @property
     def svr_factor(self) -> float:
-        """Direct arteriolar resistance multiplier from sympathectomy (Ward 1965; Rooke 1997)."""
+        """Direct arteriolar resistance multiplier from sympathectomy (Ward 1965; Rooke 1997; Langesæter 2008; Dyer 2009)."""
         s_sp, d_sp, s_ep, d_ep = self._pool_levels()
         if s_sp <= 0.0 and s_ep <= 0.0:
             return 1.0
-        # Young healthy adults largely preserve resting SVR via upper-body vasoconstriction
-        # (Ward 1965: TPR -5% at T5), whereas elderly men lose ~26% SVR (Rooke 1997).
+        # Young non-pregnant adults largely preserve resting SVR via upper-body
+        # vasoconstriction (Ward 1965: TPR -5% at T5), whereas elderly men lose ~26%
+        # SVR (Rooke 1997) and term parturients lose ~32-35% SVR under high thoracic
+        # (T3-T4) spinal sympathectomy (Langesæter 2008; Dyer 2009).
         age_drop = 0.08 + 0.20 * clamp01((self.age - 30.0) / 45.0)
+        preg_symp = clamp01((self.gestational_age_weeks - 12.0) / 24.0) if self.gestational_age_weeks > 12.0 else 0.0
+        base_drop = max(age_drop, 0.08 + 0.27 * preg_symp)
         drop = 0.0
         for s_pool, d_pool in ((s_sp, d_sp), (s_ep, d_ep)):
             if s_pool <= 0.0:
@@ -281,7 +280,7 @@ class NeuraxialModel:
                 continue
             # High/total spinal above T1 (index 22) blocks upper-body compensatory vasoconstriction too.
             high_symp = clamp01((symp - 22.0) / 5.0)
-            drop = max(drop, (age_drop * vaso + 0.26 * high_symp) * d_pool)
+            drop = max(drop, (base_drop * vaso + 0.26 * high_symp) * d_pool)
         return clamp(1.0 - drop, 0.42, 1.0)
 
     @property
@@ -292,7 +291,7 @@ class NeuraxialModel:
 
     @property
     def respiratory_muscle_strength(self) -> float:
-        """Inspiratory muscle strength fraction (1.0 normal; >=0.86 at T1; 0.0 by C5-C4 phrenic block)."""
+        """Inspiratory muscle strength fraction (1.0 normal; >=0.86 at T1; 0.0 across C5-C3 phrenic block)."""
         if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
             return 1.0
         m = self.motor_level
@@ -301,18 +300,19 @@ class NeuraxialModel:
         # Freund 1967: thoracic motor block spares the diaphragm (mean IC -8% spinal, -19% at T1).
         thoracic_loss = 0.14 * clamp01((m - 11.0) / 11.0)
         base = 1.0 - thoracic_loss
-        if m <= 24.5:
+        if m <= 23.5:
             return base
-        # Calibrated cervical phrenic paralysis across C6-C4 motor roots (24.5 to 26.7 -> apnea by C4).
-        phrenic_loss = clamp01((m - 24.5) / 2.2)
+        # Phrenic nerve paralysis (C3-C5) develops as cervical motor block ascends from C7 to C5/C4
+        # (sensory ~C5 through C3), preceding medullary loss of consciousness.
+        phrenic_loss = clamp01((m - 23.5) / 2.5)
         return clamp(base * (1.0 - phrenic_loss), 0.0, 1.0)
 
     @property
     def unconsciousness(self) -> float:
-        """Calibrated high/total spinal loss of consciousness fraction (0-1 across levels 26.5-28.5, C4 through C3/C2, reaching 1.0 by C2/brainstem)."""
-        if self._spinal_level <= 26.5 and self._epidural_level <= 26.5:
+        """High/total spinal loss of consciousness fraction (0-1 across C4 through C2/brainstem)."""
+        if self._spinal_level <= 27.0 and self._epidural_level <= 27.0:
             return 0.0
-        return clamp01((self.sensory_level - 26.5) / 2.0)
+        return clamp01((self.sensory_level - 27.0) / 2.0)
 
     @property
     def thermal_redistribution_depth(self) -> float:
@@ -367,12 +367,17 @@ class NeuraxialModel:
         return 0.65 * self._afferent_thermal_scale
 
     @property
+    def blocked_vasoconst_fraction(self) -> float:
+        """Fraction of total cutaneous vasoconstrictor capacity blocked below the sympathectomy level (Kurz 1993)."""
+        return 0.55 * self.effective_vasomotor_fraction
+
+    @property
     def shiver_muscle_keep(self) -> float:
-        """Unblocked shivering muscle fraction; lower-body paralysis removes leg heat
-        production (~43% of body mass, Matsukawa 1995b; Ozaki 1994)."""
+        """Unblocked shivering muscle fraction; leg/pelvic motor paralysis across S2-T12
+        removes lower-body heat production (~43% of body mass, Matsukawa 1995b; Ozaki 1994)."""
         if self._spinal_level <= 0.0 and self._epidural_level <= 0.0:
             return 1.0
-        return 1.0 - 0.43 * clamp01((self.motor_level - 0.5) / 5.5)
+        return 1.0 - 0.43 * clamp01((self.motor_level - 4.0) / 7.0)
 
     def surgical_analgesia(self, surgical_site: str = "other") -> float:
         """Fraction of surgical nociception blocked by the neuraxial sensory level (0-0.95)."""
@@ -380,12 +385,19 @@ class NeuraxialModel:
         if s_sp <= 0.0 and s_ep <= 0.0:
             return 0.0
         req = _SITE_REQUIRED_LEVEL.get(surgical_site, 13.0)
+        # Peritoneal traction and uterine exteriorization during cesarean delivery require T4 coverage;
+        # ramp smoothly from T6 (17) to T4 (19) across uterine enlargement (16-28 weeks).
+        if surgical_site == "lower_abdominal" and self.gestational_age_weeks > 16.0:
+            req = 17.0 + 2.0 * clamp01((self.gestational_age_weeks - 16.0) / 12.0)
         best = 0.0
         for s_pool, d_pool in ((s_sp, d_sp), (s_ep, d_ep)):
             if s_pool < req - 2.0:
                 continue
             coverage = clamp01((s_pool - (req - 2.0)) / 2.5)
-            best = max(best, clamp(coverage * (0.35 + 0.60 * d_pool), 0.0, 0.95))
+            # Dense 0.5% surgical epidural (d_pool ~0.60) achieves near-complete somatic analgesia,
+            # while dilute labor analgesia (d_pool ~0.25-0.32) leaves breakthrough surgical pain.
+            eff_density = clamp01(d_pool / 0.60)
+            best = max(best, clamp(coverage * (0.35 + 0.60 * eff_density), 0.0, 0.95))
         return best
 
     def give_spinal(
@@ -439,10 +451,10 @@ class NeuraxialModel:
         def _spinal_target(dose_bupi_eq: float) -> float:
             ramp = clamp01(dose_bupi_eq / 3.0)
             raw = (
-                clamp(17.0 + 0.40 * (dose_bupi_eq - 12.5) + age_shift + preg_shift + bar_shift + morph_shift, 8.0, 32.5)
+                clamp(17.0 + 0.40 * (dose_bupi_eq - 12.5) + age_shift + preg_shift + bar_shift + morph_shift, 8.0, 48.0)
                 * ramp
             )
-            return min(34.5, raw * 1.12)
+            return min(_SPINAL_DEPOT_CEILING, raw * 1.07)
 
         old_total = sum(self._spinal_depots.values())
         prev_drug_depot = self._spinal_depots[drug_norm]
@@ -461,27 +473,35 @@ class NeuraxialModel:
         else:
             prior_eq = max(
                 3.0,
-                12.5 + (old_total / 1.12 - (17.0 + age_shift + preg_shift + bar_shift + morph_shift)) / 0.40,
+                12.5 + (old_total / 1.07 - (17.0 + age_shift + preg_shift + bar_shift + morph_shift)) / 0.40,
             )
         cum_eq = prior_eq + bupi_eq
 
         if high_spinal:
-            target = 32.5
-            tau_on = 65.0
+            target = 48.0
+            tau_on = 120.0
         else:
             # 12.5 mg hyperbaric bupivacaine -> ~T6 (17.0) in 40 yo, ~T4 in 73 yo, ~T3 in pregnancy;
-            # 15 mg -> ~T5; >=38-45 mg intrathecal overdose -> high/total spinal (C4-Brainstem).
-            # Multiply depot slightly (~1.12) so the bi-exponential onset/regression peak lands on target.
+            # 15 mg -> ~T5; >=38-45 mg intrathecal overdose -> high/total spinal (C4-Brainstem) with
+            # supra-ceiling CSF depot so massive overdoses sustain apnea/coma for ~1.5-2 h without
+            # accelerating initial ascent beyond ~90-120 s.
             target = _spinal_target(bupi_eq)
             overdose = clamp01((cum_eq - 25.0) / 20.0)
             base_tau_on = (
                 200.0 if drug_norm == "bupivacaine" else (210.0 if drug_norm == "ropivacaine" else 140.0)
             ) * (1.0 if bar_norm == "hyperbaric" else 1.2 * morph_onset_scale)
-            tau_on = base_tau_on + (65.0 - base_tau_on) * overdose
+            overdose_tau_on = 65.0 * (
+                1.0 + 0.93 * max(0.0, min(_SPINAL_DEPOT_CEILING, _spinal_target(cum_eq)) - 26.0) / 28.0
+            )
+            tau_on = base_tau_on + (overdose_tau_on - base_tau_on) * overdose
         age_dur = 1.0 + 0.20 * clamp01((self.age - 40.0) / 35.0)
+        # Dose-dependent spinal regression calibrated to Liu 1996 (hyperbaric bupivacaine
+        # 3.75 / 7.5 / 11.25 mg: S2 pinprick recovery 74 / 133 / 220 min, quadriceps motor
+        # recovery 30 / 120 / 174 min) and Langesæter 2008 (7 vs 10 mg: 99 vs 140 min).
+        dose_dur = clamp(0.32 + 0.68 * (cum_eq / 11.25), 0.32, 1.25)
         tau_off = (
-            5400.0 if drug_norm == "bupivacaine" else (4500.0 if drug_norm == "ropivacaine" else 2700.0)
-        ) * age_dur
+            8200.0 if drug_norm == "bupivacaine" else (6600.0 if drug_norm == "ropivacaine" else 3400.0)
+        ) * dose_dur * age_dur
         if old_total <= 0.05 or high_spinal:
             if high_spinal:
                 other_total = old_total - self._spinal_depots[drug_norm]
@@ -493,16 +513,20 @@ class NeuraxialModel:
         else:
             # Repeated intrathecal doses accumulate smoothly through the low-dose ramp
             # (fractionated spinal spread in Badheka 2017) and displace proportionally
-            # at the 34.5 ceiling so top-up drugs enter the pool.
-            increment = 0.40 * bupi_eq * 1.12
+            # at the depot ceiling so top-up drugs enter the pool.
+            increment = 0.40 * bupi_eq * 1.07
             if old_total < target_at_ramp:
-                raw_new = min(34.5, max(_spinal_target(cum_eq), old_total + increment))
-                raw_added = max(increment, raw_new - old_total) if raw_new >= 34.5 - 1e-6 else max(0.0, raw_new - old_total)
+                raw_new = min(_SPINAL_DEPOT_CEILING, max(_spinal_target(cum_eq), old_total + increment))
+                raw_added = (
+                    max(increment, raw_new - old_total)
+                    if raw_new >= _SPINAL_DEPOT_CEILING - 1e-6
+                    else max(0.0, raw_new - old_total)
+                )
             else:
                 raw_new = max(target, old_total + increment)
                 raw_added = max(increment, raw_new - old_total)
-            if old_total + raw_added > 34.5:
-                scale = 34.5 / (old_total + raw_added)
+            if old_total + raw_added > _SPINAL_DEPOT_CEILING:
+                scale = _SPINAL_DEPOT_CEILING / (old_total + raw_added)
                 for d in NEURAXIAL_DRUGS:
                     self._spinal_depots[d] *= scale
                 self._spinal_depots[drug_norm] += raw_added * scale
@@ -725,8 +749,8 @@ class NeuraxialModel:
 
     def _sync_aggregate_levels(self) -> None:
         """Synchronize aggregate compartment depot, sensory height, and density from per-drug pools."""
-        self._spinal_depot = min(34.5, sum(self._spinal_depots.values()))
-        self._spinal_level = min(34.5, sum(self._spinal_levels.values()))
+        self._spinal_depot = min(_SPINAL_DEPOT_CEILING, sum(self._spinal_depots.values()))
+        self._spinal_level = min(_SPINAL_DEPOT_CEILING, sum(self._spinal_levels.values()))
         dep_w = sum(self._epidural_depots.values())
         lvl_w = sum(self._epidural_levels.values())
         self._epidural_depot = min(27.5, dep_w)
@@ -752,7 +776,7 @@ class NeuraxialModel:
             self._epidural_depot_densities[d] = 0.0
             self._epidural_densities[d] = 0.0
         self._spinal_taus_on.update({"bupivacaine": 200.0, "ropivacaine": 210.0, "lidocaine": 140.0})
-        self._spinal_taus_off.update({"bupivacaine": 5400.0, "ropivacaine": 4500.0, "lidocaine": 2700.0})
+        self._spinal_taus_off.update({"bupivacaine": 8200.0, "ropivacaine": 6600.0, "lidocaine": 3400.0})
         self._epidural_taus_on.update({"bupivacaine": 360.0, "ropivacaine": 390.0, "lidocaine": 240.0})
         self._epidural_taus_off.update({"bupivacaine": 4800.0, "ropivacaine": 4200.0, "lidocaine": 2400.0})
         self._spinal_depot = 0.0

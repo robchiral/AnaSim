@@ -540,3 +540,29 @@ def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyn
     advance_time(awake, 480.0, dt=2.0, monitors=False)
     assert awake.state.tof >= 90.0
     assert awake.tof_pd.pharyngeal_tone_fraction() < tone0 - 0.15
+
+
+@pytest.mark.clinical
+def test_atropine_chronotropy_under_sevoflurane_vs_propofol_and_awake(engine_factory, advance_time):
+    """Atropine produces a larger HR rise under volatile anesthesia than propofol
+    (isoflurane vs propofol in Kimura 2002 extended to sevoflurane; Kanaya 2003;
+    Yamaguchi 1988) without exceeding the awake rise (Horiguchi and Nishikawa 2002)."""
+    rises = {}
+    for kind in ("awake", "tiva", "balanced"):
+        cfg = (
+            SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1)
+            if kind == "awake"
+            else SimulationConfig(mode="steady_state", maint_type=kind, maintenance_fluid_ml_hr=0.0, rng_seed=1)
+        )
+        eng = engine_factory(config=cfg, start=True, age=40, weight=70.0, height=170.0, sex="male")
+        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        hr0 = eng.state.hr
+        eng.give_drug_bolus("atropine", 0.5)
+        peak = hr0
+        for _ in range(180):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+            peak = max(peak, eng.state.hr)
+        rises[kind] = peak - hr0
+    assert 12.0 < rises["tiva"] < 23.0
+    assert 23.0 < rises["balanced"] < rises["awake"]
+    assert rises["balanced"] > rises["tiva"] + 7.0

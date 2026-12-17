@@ -56,6 +56,10 @@ class _RefractoryShockRNG:
             return 0.999999
         return float(self._base.random())
 
+    def base_random(self) -> float:
+        """Unmodified underlying RNG draw for non-shock physiological events (e.g. CPB reperfusion)."""
+        return float(self._base.random())
+
     def __getattr__(self, name: str):
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)

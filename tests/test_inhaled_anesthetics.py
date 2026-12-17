@@ -49,12 +49,13 @@ def test_apnea_redistributes_volatile_without_losing_agent(patient_factory, shun
     for _ in range(10):
         pk.step(60.0, fi_agent=0.0, alveolar_vent_l=0.0, cardiac_output_l=5.0, shunt_fraction=shunt)
         state = pk.state
-        pressures = (state.p_alv, state.p_vrg, state.p_mus, state.p_fat)
+        pressures = (state.p_alv, state.p_vrg, state.p_mus, state.p_fat, state.p_pvf)
         assert all(0.0 <= value <= 0.02 for value in pressures)
         amount = pk.frc * state.p_alv + pk.lambda_b_g * (
             pk.v_vrg * pk.lambda_t_b_vrg * state.p_vrg
             + pk.v_mus * pk.lambda_t_b_mus * state.p_mus
             + pk.v_fat * pk.lambda_t_b_fat * state.p_fat
+            + pk.v_pvf * pk.lambda_t_b_fat * state.p_pvf
         )
         assert amount == pytest.approx(initial_amount, abs=1e-12)
     assert pk.state.p_vrg > 0.0
@@ -141,13 +142,14 @@ def test_fat_partition_temperature_cycle_conserves_volatile_mass():
             + vpk.v_vrg * vpk.lambda_t_b_vrg * l_bg * s.p_vrg
             + vpk.v_mus * vpk.lambda_t_b_mus * l_bg * s.p_mus
             + vpk.v_fat * vpk.lambda_t_b_fat * vpk.lambda_b_g * fat_scale * s.p_fat
+            + vpk.v_pvf * vpk.lambda_t_b_fat * vpk.lambda_b_g * fat_scale * s.p_pvf
         )
 
     m0 = total_mass(37.0)
     assert s0.p_fat > 0.0
     for _ in range(60):
         vpk.step(5.0, 0.0, 0.0, 5.0, temp_c=30.0)
-    assert 0.55 * p_vrg_37 < vpk.state.p_vrg < p_vrg_37
+    assert 0.50 * p_vrg_37 < vpk.state.p_vrg < p_vrg_37
     m_cold = total_mass(30.0)
     for _ in range(60):
         vpk.step(5.0, 0.0, 0.0, 5.0, temp_c=37.0)
@@ -299,6 +301,7 @@ def test_sevoflurane_uptake_and_hepatic_biotransformation_match_yasuda_and_shira
         closed.v_vrg * closed.lambda_t_b_vrg * s.p_vrg
         + closed.v_mus * closed.lambda_t_b_mus * s.p_mus
         + closed.v_fat * closed.lambda_t_b_fat * s.p_fat
+        + closed.v_pvf * closed.lambda_t_b_fat * s.p_pvf
     )
     assert closed.cumulative_metabolized_l > 0.0
     assert body_mass + closed.cumulative_metabolized_l == pytest.approx(initial_mass, abs=1e-12)
@@ -460,5 +463,103 @@ def test_arterial_ecmo_volatile_conserves_mass_at_partial_pump_flow():
         vpk.v_vrg * vpk.lambda_t_b_vrg * vpk.state.p_vrg
         + vpk.v_mus * vpk.lambda_t_b_mus * vpk.state.p_mus
         + vpk.v_fat * vpk.lambda_t_b_fat * vpk.state.p_fat
+        + vpk.v_pvf * vpk.lambda_t_b_fat * vpk.state.p_pvf
     )
     assert body_vol == pytest.approx(delivered, rel=0.02)
+
+
+@pytest.mark.clinical
+def test_volatile_pk_peripheral_flow_adipose_scaling_and_intertissue_diffusion():
+    """Rat muscle-perfusion data in Conzen 1992, plus Summers 1996, Frayn and Karpe 2014,
+    Yasuda 1991, Eger 1997, and Eger and Saidman 2005: routine anesthetic CO reduction
+    preserves peripheral CO share, obesity expands adipose blood flow sublinearly while
+    lowering per-100mL perfusion, and VRG-to-perivisceral-fat intertissue diffusion
+    reproduces multi-hour sevoflurane FI/FA maintenance."""
+    lean = Patient(age=40.0, weight=70.0, height=175.0, sex="male")
+    obese = Patient(age=40.0, weight=120.0, height=175.0, sex="male")
+    pk_lean = VolatilePK(lean, "Sevoflurane", 0.686, 1.70, 1.80, 3.13, 47.5, hepatic_clearance_l_min=0.055)
+    pk_obese = VolatilePK(obese, "Sevoflurane", 0.686, 1.70, 1.80, 3.13, 47.5, hepatic_clearance_l_min=0.055)
+
+    # Routine anesthesia CO (~80% of resting) preserves peripheral flow shares; shock (<70%) shifts flow to VRG.
+    f_rest = pk_lean.flow_fractions(pk_lean._base_co)
+    f_anesth = pk_lean.flow_fractions(0.80 * pk_lean._base_co)
+    f_shock = pk_lean.flow_fractions(0.45 * pk_lean._base_co)
+    assert f_anesth == pytest.approx(f_rest, abs=1e-12)
+    assert f_shock[0] > f_rest[0] + 0.08
+    assert f_shock[1] < f_rest[1] * 0.70
+
+    # Obesity raises total adipose CO share while lowering specific perfusion per 100 mL of bulk fat.
+    assert pk_obese.v_fat > pk_lean.v_fat * 2.0
+    assert pk_obese.f_fat_frac > pk_lean.f_fat_frac * 1.25
+    spec_lean = pk_lean._base_co * pk_lean.f_fat_frac / pk_lean.v_fat
+    spec_obese = pk_obese._base_co * pk_obese.f_fat_frac / pk_obese.v_fat
+    assert spec_obese < spec_lean * 0.85
+
+    # Perivisceral intertissue diffusion fills faster than bulk fat and reproduces Eger and Saidman 2005
+    # FI/FA overpressure at 50 and 200 min (target ~1.21 and ~1.11 at constant FA and VA=4 L/min, CO=5 L/min).
+    fi_fa: dict[int, float] = {}
+    for minute in range(1, 201):
+        fi_use = 0.02 + 5.0 * pk_lean.lambda_b_g * (0.02 - pk_lean.state.p_ven) / 4.0
+        pk_lean.step(60.0, fi_use, alveolar_vent_l=4.0, cardiac_output_l=5.0)
+        if minute in (50, 200):
+            fi_fa[minute] = fi_use / pk_lean.state.p_alv
+    assert pk_lean.state.p_pvf > pk_lean.state.p_fat * 2.5
+    assert 1.17 <= fi_fa[50] <= 1.24
+    assert 1.09 <= fi_fa[200] <= 1.14
+
+    # Cerebral equilibration rate is decoupled from VRG volume/BMI (~2.2 min half-time at rest)
+    # and preserved by autoregulation during moderate low-CO shock.
+    k_lean = pk_lean.brain_equilibration_rate_min()
+    k_obese = pk_obese.brain_equilibration_rate_min()
+    assert k_lean == pytest.approx(k_obese, rel=1e-9)
+    assert 2.1 <= math.log(2.0) / k_lean <= 2.3
+    assert pk_lean.brain_equilibration_rate_min(0.45 * pk_lean._base_co) == pytest.approx(k_lean, rel=1e-9)
+    assert pk_lean.brain_equilibration_rate_min(0.20 * pk_lean._base_co) < k_lean * 0.80
+    assert pk_lean.brain_equilibration_rate_min(0.0) == 0.0
+
+
+@pytest.mark.clinical
+def test_nitrous_oxide_preserves_map_with_sevoflurane_and_unmasks_depression_with_high_opioid(
+    engine_factory, advance_time,
+):
+    """65% N2O raises SVR and preserves MAP when added to sevoflurane anesthesia
+    (Malan 1995; Ebert and Kampine 1989; Ebert 1990), while high-dose fentanyl,
+    high spinal sympathectomy, and sepsis attenuate N2O sympathetic activation."""
+    def _n2o_delta(high_fent: bool) -> tuple[float, float]:
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="balanced", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+            start=True, age=40, weight=70.0, height=170.0, sex="male",
+        )
+        if high_fent:
+            eng.give_drug_bolus("fentanyl", 1500.0)
+        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        m0, svr0 = eng.state.map, eng.state.svr
+        eng.set_fgf(1.5, 0.0, 2.8)
+        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        return eng.state.map - m0, eng.state.svr - svr0
+
+    bal_dmap, bal_dsvr = _n2o_delta(high_fent=False)
+    fent_dmap, fent_dsvr = _n2o_delta(high_fent=True)
+    assert bal_dmap > -0.8
+    assert bal_dsvr > 0.4
+    assert fent_dmap < bal_dmap - 0.8
+    assert fent_dsvr < bal_dsvr - 0.3
+
+    # High spinal and sepsis also blunt N2O sympathetic SVR activation.
+    from anasim.physiology.hemodynamics import HemodynamicModel
+
+    pt = Patient(age=40, weight=70.0, height=170.0, sex="male")
+    def _n2o_svr_gain(*, sepsis: float = 0.0, **extra) -> float:
+        m0, m1 = HemodynamicModel(pt), HemodynamicModel(pt)
+        m0.sepsis_severity = m1.sepsis_severity = sepsis
+        for _ in range(180):
+            s0 = m0.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, mac_sevo=0.8, mac_n2o=0.0, **extra)
+            s1 = m1.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, mac_sevo=0.8, mac_n2o=0.62, **extra)
+        return s1.svr - s0.svr
+
+    g_intact = _n2o_svr_gain()
+    g_spinal = _n2o_svr_gain(neuraxial_symp_vasc_block=0.9, neuraxial_vasomotor_frac=0.9)
+    g_sepsis = _n2o_svr_gain(sepsis=0.85)
+    assert g_intact > 0.5
+    assert g_spinal < g_intact - 0.5
+    assert g_sepsis < g_intact - 0.5

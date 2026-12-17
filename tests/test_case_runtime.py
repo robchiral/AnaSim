@@ -236,10 +236,48 @@ def test_feedback_and_hints_across_independent_and_guided_modes():
     assert session.snapshot()["controls"]["clinical_feedback"] is None
     report = command(session, "case_finish")["debrief"]
     assert [event["code"] for event in report["safety_events"]] == ["awake_intubation", "awake_neuromuscular_block"]
+    assert [event["blocked"] for event in report["safety_events"]] == [True, False]
     assert any("Rocuronium" in item["text"] for item in report["timeline"])
     assert len(report["learning_points"]) <= 3
     assert report["hints_used"] == 1
     assert any(event["kind"] == "hint" for event in report["timeline"])
+
+    # Blocked extracorporeal and ASRA neuraxial actions retain debrief safety events and review points.
+    cpb_ind = WebSession({"scenario_id": "cpb_weaning", "practice_mode": "independent"})
+    assert command(cpb_ind, "drug_bolus", key="protamine", amount=50)["feedback"]["level"] == "blocked"
+    assert command(cpb_ind, "extracorporeal_stop", reinfuse=False)["feedback"]["level"] == "blocked"
+    assert command(cpb_ind, "neuraxial_spinal", drug="bupivacaine", dose_mg=10)["feedback"]["level"] == "blocked"
+    cpb_debrief = command(cpb_ind, "case_finish")["debrief"]
+    assert [ev["code"] for ev in cpb_debrief["safety_events"]] == [
+        "protamine_on_bypass", "cpb_stop_while_clamped", "neuraxial_coagulopathy",
+    ]
+    assert all(ev["blocked"] is True for ev in cpb_debrief["safety_events"])
+    assert len(cpb_debrief["learning_points"]) == 3
+    assert sum(1 for item in cpb_debrief["timeline"] if item["kind"] == "safety") == 3
+
+    low_act = WebSession({"scenario_id": "induction_tiva", "practice_mode": "independent"})
+    assert command(low_act, "extracorporeal_start", mode="cpb")["feedback"]["level"] == "blocked"
+    low_act.engine.set_airway_mode("FONA")
+    assert command(low_act, "airway", mode="Mask")["feedback"]["code"] == "fona_removal_blocked"
+    command(low_act, "drug_bolus", key="dantrolene", amount=500)
+    assert command(low_act, "drug_bolus", key="dantrolene", amount=300)["feedback"]["code"] == "dantrolene_max_dose"
+    command(low_act, "drug_bolus", key="txa", amount=2000)
+    assert command(low_act, "drug_bolus", key="txa", amount=2000)["feedback"]["code"] == "txa_max_dose"
+    command(low_act, "fluid", kind="lipid", volume_ml=700)
+    assert command(low_act, "fluid", kind="lipid", volume_ml=300)["feedback"]["code"] == "lipid_max_dose"
+    command(low_act, "drug_bolus", key="methylene_blue", amount=300)
+    assert command(low_act, "drug_bolus", key="methylene_blue", amount=250)["feedback"]["code"] == "methylene_blue_max_dose"
+    low_act_debrief = command(low_act, "case_finish")["debrief"]
+    assert [ev["code"] for ev in low_act_debrief["safety_events"]] == [
+        "cpb_low_act",
+        "fona_removal_blocked",
+        "dantrolene_max_dose",
+        "txa_max_dose",
+        "lipid_max_dose",
+        "methylene_blue_max_dose",
+    ]
+    assert all(ev["blocked"] is True for ev in low_act_debrief["safety_events"])
+    assert any("ACT" in pt for pt in low_act_debrief["learning_points"])
 
     guided = WebSession({"scenario_id": "induction_tiva"})
     assert command(guided, "drug_bolus", key="roc", amount=42)["feedback"]["level"] == "warning"
@@ -451,6 +489,7 @@ def test_mh_trigger_remains_active_with_oxygenator_sevo(advance_web_session):
     session = WebSession({"scenario_id": "malignant_hyperthermia"})
     advance_web_session(session, 5.0)
     command(session, "vaporizer", percent=0.0)
+    command(session, "drug_bolus", key="heparin", amount=25000)
     command(session, "extracorporeal_start", mode="cpb")
     command(session, "extracorporeal_settings", sweep_sevo=3.0)
     advance_web_session(session, 10.0)

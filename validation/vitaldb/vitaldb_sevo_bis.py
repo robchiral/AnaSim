@@ -81,7 +81,7 @@ def replay_sevo_bis(
     bis_model = BISModel(patient)
     remi_pk = RemifentanilPKEleveld(patient) if remi_ug_s is not None else None
     # Match VolatilePK resting cerebral equilibration rate (1/s).
-    k_brain_s = ((vpk._base_co * vpk.f_vrg_frac / vpk.v_vrg) / vpk.lambda_t_b_vrg) / 60.0
+    k_brain_s = vpk.brain_equilibration_rate_min() / 60.0
     p_brain = max(0.0, float(exp_sevo_pct[0]) / 100.0)
     mac0 = 100.0 * p_brain / vpk.mac_age
     bis_model.initialize(bis_model.compute_bis(0.0, mac0), mac_sevo=mac0)

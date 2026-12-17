@@ -407,12 +407,28 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory, adv
     scale = 5.66 / 4.0
     esrd.hemo.fluids.amounts["potassium"] *= scale
     esrd.hemo.fluids.cell_k_mmol *= scale
-    advance_time(esrd, 300.0, dt=5.0, monitors=False)
+    advance_time(esrd, 60.0, dt=5.0, monitors=False)
     ctrl = copy.deepcopy(esrd)
-    for _ in range(720):
-        esrd.hemo.add_volume(240.0 / 720.0, label="bicarbonate")
-        advance_time(esrd, 5.0, dt=5.0, monitors=False)
-        advance_time(ctrl, 5.0, dt=5.0, monitors=False)
+    # First 10 min (40 mEq) exercises full engine wiring; remaining 50 min (200 mEq) steps FluidBalance directly.
+    for _ in range(60):
+        esrd.hemo.add_volume(40.0 / 60.0, label="bicarbonate")
+        advance_time(esrd, 10.0, dt=10.0, monitors=False)
+        advance_time(ctrl, 10.0, dt=10.0, monitors=False)
+    for _ in range(50):
+        esrd.hemo.add_volume(4.0, label="bicarbonate")
+        for eng in (esrd, ctrl):
+            eng.hemo.fluids.step(
+                60.0, ph=eng.state.ph, paco2=eng.state.pa_co2,
+                resting_paco2=eng.resp.paco2_setpoint,
+                renal_function=eng.patient.renal_function,
+                renal_perfusion=eng.hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0,
+                temp_c=eng.state.temp_c,
+            )
+    for eng in (esrd, ctrl):
+        eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
+        advance_time(eng, 60.0, dt=10.0, monitors=False)
     assert esrd.state.ph > ctrl.state.ph + 0.07
     assert esrd.state.hco3 > ctrl.state.hco3 + 9.0
     assert esrd.state.sodium > ctrl.state.sodium + 3.5

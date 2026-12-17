@@ -89,6 +89,11 @@ class ExtracorporealState:
     venous_cannula_fr: int = 32
     arterial_line_pressure_mmhg: float = 0.0
     arterial_line_high_alarm: bool = False
+    # Suction chatter, thermal safety (Engelman 2015), and post-CPB vasoplegia (Leyh 2003)
+    venous_suction_alarm: bool = False  # Closed-circuit ECMO venous drainage chatter
+    arterial_outlet_temp_c: float = 37.0  # Arterial blood temperature exiting heat exchanger (°C)
+    rewarming_gradient_alarm: bool = False  # Engelman 2015: outlet >37.0 °C or gradient >4 °C at >=30 °C
+    post_cpb_vasoplegia: float = 0.0  # 0-1 post-CPB vasoplegia severity (Leyh 2003)
 
     # Cardioplegia telemetry (Buckberg 4:1 blood / del Nido 1:4)
     cardioplegia_protocol: str = "buckberg"

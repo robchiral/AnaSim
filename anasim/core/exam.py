@@ -28,8 +28,6 @@ if TYPE_CHECKING:
 ExamDomain = Literal["neuro", "chest", "circulation", "cardiac", "neuraxial"]
 ExamStatus = Literal["normal", "caution", "critical"]
 
-EXAM_DOMAINS: tuple[ExamDomain, ...] = ("neuro", "chest", "circulation", "cardiac", "neuraxial")
-
 EXAM_TITLES: dict[ExamDomain, str] = {
     "neuro": "Neuro",
     "chest": "Chest",
@@ -215,7 +213,7 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         and not paralyzed
         and engine.neuraxial.unconsciousness < 0.50
     )
-    if engine.toxicity.last_severity >= 0.15 and can_report_symptoms:
+    if (engine.toxicity.last_severity >= 0.15 or engine.toxicity.prodromal_cns >= 0.25) and can_report_symptoms:
         status = "critical"
         parts.append("perioral numbness, tinnitus, agitation")
 
@@ -223,10 +221,13 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         status = _elevate(status, "critical" if engine.neuraxial.sensory_level >= 26.0 else "caution")
         parts.append("weak voice & hand grip (cervical block)")
 
-    if engine.cerebral.dysfunction >= 0.45:
+    if engine.cerebral.brainstem_viability < 0.25:
+        status = "critical"
+        parts.append("fixed, dilated pupils (brainstem failure)")
+    elif engine.cerebral.dysfunction >= 0.45:
         status = "critical"
         parts.append("pupils dilated, sluggish")
-    elif state.opioid_ce >= 1.2 and not state.cardiac_arrest:
+    elif state.opioid_ce >= 1.2 and not state.cardiac_arrest and _is_circulating(engine):
         parts.append("pinpoint pupils")
 
     return ExamFinding(
@@ -271,7 +272,18 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             parts.append("apneic; no rise or breath sounds")
     elif ptx_tension:
         status = "critical"
-        parts.append("absent right breath sounds; asymmetric rise, right hyperresonance")
+        if any_vent:
+            parts.append(
+                "absent right breath sounds; asymmetric rise, right hyperresonance, tracheal deviation"
+                if ptx.pleural_pressure_mmhg >= 10.0
+                else "absent right breath sounds; asymmetric rise, right hyperresonance"
+            )
+        else:
+            parts.append(
+                "apneic; absent right breath sounds, right hyperresonance, tracheal deviation"
+                if ptx.pleural_pressure_mmhg >= 10.0
+                else "apneic; absent right breath sounds, right hyperresonance"
+            )
         if ptx.pleural_pressure_mmhg >= 10.0:
             parts.append("distended neck veins")
     elif state.laryngospasm >= 0.20 and not infraglottic:
@@ -298,8 +310,11 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             status = "caution"
             parts.append("bilateral expiratory wheezing; prolonged expiration")
     elif not any_vent:
-        if engine.extracorporeal.is_cpb:
+        ec = engine.extracorporeal
+        if ec.is_cpb:
             parts.append("no rise (ventilation paused on CPB)")
+        elif ec.is_active and ec.state.effective_blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5:
+            parts.append("no rise (lung-rest apnea on ECMO)")
         else:
             status = "critical"
             parts.append("apneic; no rise or breath sounds")
@@ -335,7 +350,7 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             else "clear, symmetric breath sounds; equal rise"
         )
 
-    if state.opioid_rigidity >= 0.25:
+    if state.opioid_rigidity >= 0.25 or state.muscle_rigidity:
         status = "critical"
         parts.append("rigid chest wall")
 
@@ -428,11 +443,11 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
             parts.append("diminished, irregularly irregular radial pulse")
         elif state.hr >= 145.0:
             parts.append("rapid, diminished pulse")
-        elif engine.sepsis.severity >= 0.35 and vasoplegic:
+        elif (engine.sepsis.severity >= 0.35 or ec.state.post_cpb_vasoplegia >= 0.30) and vasoplegic:
             parts.append("bounding, easily compressible pulse")
         else:
             parts.append("diminished radial pulse")
-    elif engine.sepsis.severity >= 0.40 and svr_ratio < 0.70:
+    elif (engine.sepsis.severity >= 0.40 or ec.state.post_cpb_vasoplegia >= 0.35) and svr_ratio < 0.70:
         status = "caution" if state.map < 70.0 else "normal"
         parts.append("bounding, irregularly irregular pulse" if irregular else "bounding pulses")
     else:
@@ -448,13 +463,22 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         status = _elevate(status, "critical" if engine.anaphylaxis.severity >= 0.50 else "caution")
         parts.append("flushing, urticaria, facial angioedema")
 
-    if (ec.is_arterial_support or engine.resp.has_regional_arterial_pools) and (state.lower_sao2 - state.upper_sao2) >= 8.0:
+    harlequin_cyanosis = (
+        (ec.is_arterial_support or engine.resp.has_regional_arterial_pools)
+        and (state.lower_sao2 - state.upper_sao2) >= 8.0
+    )
+    if harlequin_cyanosis:
         status = "critical"
         parts.append("differential cyanosis (head/right hand cyanotic, legs pink)")
-    elif state.methb_pct >= 10.0:
+    # Methemoglobin cyanosis tracks absolute MetHb >= 1.5 g/dL (not solely % in severe anemia)
+    # and is reported independently of Harlequin differential cyanosis.
+    hb_val = float(state.hb_g_dl) if math.isfinite(state.hb_g_dl) else 13.5
+    methb_g_dl = hb_val * max(0.0, float(state.methb_pct)) / 100.0
+    methb_cyanosis = methb_g_dl >= 1.5 or (hb_val >= 10.0 and state.methb_pct >= 12.0)
+    if methb_cyanosis:
         status = "critical"
         parts.append("slate-gray cyanosis; chocolate-brown arterial blood")
-    elif _effective_sao2(engine) < 88.0:
+    if not harlequin_cyanosis and not methb_cyanosis and _effective_sao2(engine) < 88.0:
         status = "critical"
         parts.append("central cyanosis")
 
@@ -466,13 +490,14 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         or (state.map < 55.0 and svr_ratio >= 0.72)
     )
     mh_rigidity = bool(engine.malignant_hyperthermia.rigidity)
-    mh_hot = engine.malignant_hyperthermia.severity >= 0.20 and (
-        state.temp_c >= 38.0 or engine.malignant_hyperthermia.severity >= 0.35
-    )
+    mh_hot = engine.malignant_hyperthermia.severity >= 0.20 and state.temp_c >= 38.0
+    mh_diaphoretic = engine.malignant_hyperthermia.severity >= 0.35 and state.temp_c < 38.0
     if engine.malignant_hyperthermia.severity >= 0.20 or mh_rigidity:
         status = "critical"
         if mh_hot and not cold_hypoperfused:
             parts.append("hot, diaphoretic skin")
+        elif mh_diaphoretic and not cold_hypoperfused:
+            parts.append("diaphoretic, hypermetabolic skin")
         if mh_rigidity:
             parts.append("generalized/masseter rigidity")
 
@@ -480,7 +505,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     severe_hypothermic = state.temp_c < 34.0
     if cold_hypoperfused:
         status = _elevate(status, "caution")
-        if mh_hot:
+        if mh_hot or mh_diaphoretic:
             parts.append("diaphoretic, mottled skin; cap refill >3 s")
         else:
             parts.append("cool, pale; cap refill >3 s")
@@ -493,11 +518,11 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     elif svr_ratio < 0.72 and not pump_flow:
         if state.map < 55.0:
             parts.append("poor perfusion" if anaphylaxis_skin else "warm, vasodilated; poor perfusion")
-        elif engine.sepsis.severity >= 0.30:
+        elif engine.sepsis.severity >= 0.30 or ec.state.post_cpb_vasoplegia >= 0.30:
             parts.append("warm, flushed; flash cap refill (<1 s)")
-        elif not anaphylaxis_skin and not mh_hot:
+        elif not anaphylaxis_skin and not mh_hot and not mh_diaphoretic:
             parts.append("warm; cap refill <2 s")
-    elif not mh_hot:
+    elif not mh_hot and not mh_diaphoretic:
         parts.append("warm; cap refill <2 s")
 
     if state.shivering >= 0.20:
@@ -523,7 +548,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     emb = engine.embolism
     ptx = engine.pneumothorax
     rhythm = hemo.rhythm_type
-    echo_tag = "TEE" if state.airway_mode == AirwayType.ETT else "TTE"
+    echo_tag = "TEE" if (state.airway_mode == AirwayType.ETT and not state.esophageal_intubation) else "TTE"
     parts: list[str] = []
     status: ExamStatus = "normal"
 
@@ -538,16 +563,20 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
         status = _elevate(status, "critical" if ptx.pleural_pressure_mmhg >= 6.0 else "caution")
         parts.append("absent right lung sliding (lung US)")
 
+    prot_rxn_phys = (
+        engine.coagulation.reaction_severity >= 0.25
+        or engine.coagulation.state.protamine_pvr_factor >= 1.8
+    )
     if emb.vae_obstruction >= 0.20 or emb.vae_effective_ml >= 20.0:
         status = "critical"
         parts.append(f"Doppler roar; RA/RV air bubbles & RV dilation ({echo_tag})")
     elif emb.vae_obstruction >= 0.05 or emb.vae_air_ml >= 3.0:
         status = _elevate(status, "caution")
         parts.append(f"intermittent Doppler air signals; small RA bubbles ({echo_tag})")
-    elif emb.pe_obstruction >= 0.25 or state.protamine_reaction:
+    elif emb.pe_obstruction >= 0.25 or prot_rxn_phys:
         status = "critical"
         note = f"acute RV dilation/hypokinesis, D-shaped LV, underfilled LV ({echo_tag})"
-        if state.protamine_reaction:
+        if prot_rxn_phys:
             note += "; acute pulmonary hypertension"
         parts.append(note)
     elif ec.is_cpb:
@@ -585,6 +614,9 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     elif rhythm == RhythmType.VTACH:
         status = _elevate(status, "critical" if state.map < 65.0 else "caution")
         parts.append("rapid ventricular rhythm; poor filling and forward output")
+    elif ptx.pleural_pressure_mmhg >= 10.0:
+        status = "critical"
+        parts.append(f"compressed, underfilled ventricles with mediastinal shift ({echo_tag})")
     else:
         if bv_ratio < 0.85 and state.lap < 7.5:
             status = _elevate(status, "caution")
@@ -593,34 +625,52 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                 if assisted_positive_pressure(engine)
                 else "underfilled hyperdynamic LV; collapsible IVC"
             )
-        elif engine.sepsis.severity >= 0.35 and svr_ratio < 0.72:
+        elif (engine.sepsis.severity >= 0.35 or ec.state.post_cpb_vasoplegia >= 0.30) and svr_ratio < 0.72:
             if state.map < 65.0:
                 status = _elevate(status, "caution")
             parts.append("hyperdynamic LV with vasoplegia")
-        elif state.myocardial_ischemia >= 0.25 or engine.toxicity.contractility_loss >= 0.25 or (
-            engine.patient.heart_failure == "hfref" and co_ratio < 0.75
+        elif (
+            state.myocardial_ischemia >= 0.25
+            or hemo.coronary.shock_stunning >= 0.25
+            or hemo.coronary.injury >= 0.25
+            or hemo.myocardial_hypoxia >= 0.25
+            or engine.toxicity.contractility_loss >= 0.25
+            or state.ionized_calcium < 0.80
+            or state.ph < 7.15
+            or (engine.patient.heart_failure == "hfref" and co_ratio < 0.75)
         ):
             status = _elevate(status, "critical" if state.map < 65.0 else "caution")
             parts.append("depressed LV contractility")
             if state.myocardial_ischemia >= 0.25:
                 parts.append("regional wall motion abnormality")
-        elif hemo_state.paced_capture:
-            parts.append("regular paced rhythm; normal biventricular function")
-        elif rhythm == RhythmType.AFIB:
-            parts.append("irregularly irregular heart sounds; normal biventricular function")
-        elif rhythm == RhythmType.SVT or state.hr >= 145.0:
-            if state.map < 65.0:
-                status = _elevate(status, "caution")
-            parts.append("rapid regular heart sounds; reduced diastolic filling")
-        elif state.hr <= 45.0:
-            if state.map < 65.0:
-                status = _elevate(status, "caution")
-            parts.append("slow regular heart sounds (bradycardia); normal biventricular function")
         else:
-            parts.append("regular heart sounds; normal biventricular function")
-            if engine.patient.heart_failure == "hfpef" and state.lap >= 14.0:
-                status = _elevate(status, "caution")
-                parts.append("concentric LVH, elevated filling pressure")
+            hfpef = engine.patient.heart_failure == "hfpef"
+            if hemo_state.paced_capture:
+                rhythm_note = "regular paced rhythm"
+            elif rhythm == RhythmType.AFIB:
+                rhythm_note = "irregularly irregular heart sounds"
+            elif rhythm == RhythmType.SVT or state.hr >= 145.0:
+                if state.map < 65.0:
+                    status = _elevate(status, "caution")
+                rhythm_note = "rapid regular heart sounds; reduced diastolic filling"
+            elif state.hr <= 45.0:
+                if state.map < 65.0:
+                    status = _elevate(status, "caution")
+                rhythm_note = "slow regular heart sounds (bradycardia)"
+            else:
+                rhythm_note = "regular heart sounds"
+            if hfpef:
+                if state.lap >= 14.0:
+                    status = _elevate(status, "caution")
+                    if rhythm_note != "regular heart sounds":
+                        parts.append(rhythm_note)
+                    parts.append("concentric LVH, diastolic dysfunction, elevated filling pressure")
+                else:
+                    parts.append(f"{rhythm_note}; preserved EF with concentric LVH (HFpEF)")
+            elif rhythm == RhythmType.SVT or state.hr >= 145.0:
+                parts.append(rhythm_note)
+            else:
+                parts.append(f"{rhythm_note}; normal biventricular function")
 
     return ExamFinding(
         time=float(state.time),

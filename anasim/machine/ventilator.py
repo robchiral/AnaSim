@@ -93,7 +93,6 @@ class VentSettings:
     pause: float = 10.0  # % of Ti in volume-controlled breaths
     p_max: float = 40.0  # Pressure limit of volume-targeted breaths
     trigger: float = 3.0  # L/min
-    fio2: float = 0.21
 
     def __post_init__(self):
         if not isinstance(self.mode, str) or self.mode.upper() not in MODES:
@@ -112,8 +111,6 @@ class VentSettings:
             raise ValueError("inspiratory pressure must be between 0 and 80")
         if not 0.05 <= self.ie_ratio <= 10.0:
             raise ValueError("I:E ratio must be between 0.05 and 10")
-        if not 0.21 <= self.fio2 <= 1.0:
-            raise ValueError("FiO2 must be between 0.21 and 1")
         limits = {"t_insp": (0.2, 5.0), "trigger": (0.2, 20.0), "p_support": (0.0, 60.0), "pause": (0.0, 60.0)}
         for name, (low, high) in limits.items():
             if not low <= getattr(self, name) <= high:
@@ -1214,7 +1211,8 @@ class AnesthesiaVentilator:
         cpr_p, cpr_slope, _ = compression_pressure_drive(
             self._cpr_clock, rate=self._cpr_rate, depth_cm=self._cpr_depth_cm, recoil=self._cpr_recoil,
         )
-        cpr_tick = math.floor((self._cpr_elapsed + 1e-12) / lung.EXPIRATORY_INTERVAL)
+        cpr_tol = max(1e-9, 1e-11 * self._cpr_elapsed)
+        cpr_tick = math.floor((self._cpr_elapsed + cpr_tol) / lung.EXPIRATORY_INTERVAL)
         cached = self._cpr_lin
         if (
             cached is not None
@@ -1715,7 +1713,8 @@ class AnesthesiaVentilator:
                 self._cpr_clock, rate=self._cpr_rate, depth_cm=self._cpr_depth_cm, recoil=self._cpr_recoil,
             )
             cpr_interval = lung.EXPIRATORY_INTERVAL
-            cpr_tick = math.floor((self._cpr_elapsed + 1e-12) / cpr_interval)
+            cpr_tol = max(1e-9, 1e-11 * self._cpr_elapsed)
+            cpr_tick = math.floor((self._cpr_elapsed + cpr_tol) / cpr_interval)
             cpr_break = min(cpr_knot_dt, (cpr_tick + 1) * cpr_interval - self._cpr_elapsed)
             h = min(h, cpr_break)
         if lung.aeration is not None:
@@ -2527,7 +2526,7 @@ class AnesthesiaVentilator:
             min_vol = v0 if v0 <= v_rev else v_rev
             if vt < min_vol:
                 min_vol = vt
-            n_intervals = 2
+            n_intervals = 2 if (1e-12 < t_rev < t - 1e-12) else 1
         else:
             t_rev = 0.0
             min_vol = v0 if v0 <= vt else vt

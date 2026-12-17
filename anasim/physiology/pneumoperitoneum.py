@@ -2,8 +2,12 @@
 
 Calibrated to invasive human laparoscopy hemodynamics (Joris 1993, 14 mmHg CO2
 pneumoperitoneum: MAP +35%, SVR +65%, PVR +90%, CI -20%, RAP +6 mmHg, plateau
-Paw +6-7 cmH2O), additive chest-wall elastance mechanics (Fahy 1995; Sprung
-2002; Loring 2014: +9.2 cmH2O/L chest-wall elastance at 15 mmHg IAP and PEEP 7
+Paw +6-7 cmH2O), volume-dependent abdominal Starling-resistor venous return
+(Takata 1990 Zone II/III diaphragmatic IVC collapse; Kashtan 1981 hypovolemic
+CO -53%, normovolemic -17%, hypervolemic +50%), IAP-dependent renal perfusion
+and oliguria (Demyttenaere 2007: ~60-64% UO drop at 12-15 mmHg, ~75-80% at
+20 mmHg), additive chest-wall elastance mechanics (Fahy 1995; Sprung 2002;
+Loring 2014: +9.2 cmH2O/L chest-wall elastance at 15 mmHg IAP and PEEP 7
 without changing lung elastance), intraperitoneal CO2 absorption kinetics (Tan
 1992; Mullett 1993: ~30% VCO2 rise plateauing over 15-20 min with gradual
 washout after desufflation), and paired VitalDB laparoscopic vs open supine
@@ -29,6 +33,7 @@ ADAPTATION_ON_TAU_S = 600.0
 ADAPTATION_OFF_TAU_S = 300.0
 CO2_ABSORB_ON_TAU_S = 240.0
 CO2_ABSORB_OFF_TAU_S = 600.0
+VAGAL_STRETCH_TAU_S = 25.0
 
 
 class PneumoperitoneumModel:
@@ -41,6 +46,7 @@ class PneumoperitoneumModel:
         self._humoral_tone: float = 0.0
         self._adaptation: float = 0.0
         self._co2_load_fraction: float = 0.0
+        self._vagal_stretch: float = 0.0
 
     @property
     def _iap_norm(self) -> float:
@@ -82,11 +88,64 @@ class PneumoperitoneumModel:
 
     @property
     def rvr_factor(self) -> float:
-        """Inferior vena caval / abdominal venous return resistance multiplier."""
+        """Inferior vena caval / abdominal venous return resistance multiplier (normovolemic reference)."""
         if self.iap_mmhg <= 1e-6:
             return 1.0
         high_iap = max(0.0, self.iap_mmhg - 12.0) / 10.0
         return 1.0 + 0.08 * self._iap_norm + 0.42 * (high_iap ** 1.5)
+
+    def venous_return_effects(
+        self,
+        mcfp_mmhg: float,
+        rap_tm_mmhg: float = 3.0,
+    ) -> tuple[float, float]:
+        """Volume-dependent Zone II/III venous return effects (canine Takata 1990, Kashtan 1981; human Odeberg 1994, Hirvonen 2000).
+
+        Returns ``(mcfp_add_mmhg, rvr_factor)``. In Zone III (normovolemic filling
+        at routine 11-15 mmHg IAP, including under propofol TIVA in Odeberg 1994
+        and isoflurane in Hirvonen 2000), splanchnic compression shifts blood
+        centrally and preserves venous return. In Zone II (hypovolemia or high
+        IAP >16 mmHg; canine waterfall mechanism in Takata 1990), diaphragmatic
+        IVC collapse eliminates preload augmentation and raises venous resistance.
+        """
+        if self.iap_mmhg <= 1e-6:
+            return 0.0, 1.0
+        mcfp = max(0.0, float(mcfp_mmhg)) if math.isfinite(mcfp_mmhg) else 9.0
+        rap = max(0.0, float(rap_tm_mmhg)) if math.isfinite(rap_tm_mmhg) else 3.0
+        # Abdominal IVC collapse threshold relative to IAP: normovolemic propofol TIVA
+        # (mcfp ~8.3 mmHg -> ivc_p ~7.1 mmHg) stays Zone III at 11-14 mmHg IAP (Odeberg 1994),
+        # while hypovolemia or over-insufflation (>16 mmHg) enters Zone II (canine Takata 1990).
+        ivc_p = 0.75 * mcfp + 0.25 * rap
+        collapse_p = min(16.0, 2.0 * ivc_p)
+        zone2 = clamp01((self.iap_mmhg - collapse_p) / 8.0)
+        high_iap = max(0.0, self.iap_mmhg - 12.0) / 10.0
+        mcfp_add = 0.24 * min(self.iap_mmhg, 16.0) * (1.0 - 0.95 * zone2)
+        rvr_factor = (
+            1.0
+            + 0.06 * self._iap_norm
+            + 0.35 * (high_iap ** 1.5)
+            + 0.90 * zone2 * clamp01(self._iap_norm)
+        )
+        return mcfp_add, rvr_factor
+
+    @property
+    def renal_perfusion_factor(self) -> float:
+        """IAP-driven renal perfusion and urine-output multiplier (Demyttenaere 2007 systematic review).
+
+        Animal RBF and human/animal renal-function studies summarized by Demyttenaere 2007
+        show minimal change at <=5 mmHg, ~45-64% drop at 10-15 mmHg, and ~75-80% drop at
+        20 mmHg, reversing promptly upon desufflation.
+        """
+        if self.iap_mmhg <= 3.0:
+            return 1.0
+        return float(clamp(1.0 / (1.0 + ((self.iap_mmhg - 3.0) / 8.5) ** 2.1), 0.15, 1.0))
+
+    @property
+    def vagal_hr_delta_bpm(self) -> float:
+        """Transient peritoneal-stretch vagal bradycardia during rapid initial insufflation (bpm)."""
+        if self._vagal_stretch <= 1e-4:
+            return 0.0
+        return -12.0 * clamp01(self._vagal_stretch)
 
     @property
     def chest_wall_elastance_add_cmh2o_l(self) -> float:
@@ -132,6 +191,7 @@ class PneumoperitoneumModel:
         self._humoral_tone = 0.0
         self._adaptation = 0.0
         self._co2_load_fraction = 0.0
+        self._vagal_stretch = 0.0
 
     def step(self, dt: float, *, circulation: float = 1.0, brainstem_viability: float = 1.0) -> None:
         """Advance insufflation pressure, humoral SVR surge, and peritoneal CO2 absorption."""
@@ -141,18 +201,32 @@ class PneumoperitoneumModel:
             and self._humoral_tone == 0.0
             and self._adaptation == 0.0
             and self._co2_load_fraction == 0.0
+            and self._vagal_stretch == 0.0
         ):
             return
         if not math.isfinite(dt) or dt <= 0.0:
             return
         target = self.target_iap_mmhg if self.active else 0.0
-        if target != self.iap_mmhg:
-            tau = INSUFFLATION_TAU_S if target > self.iap_mmhg else DESUFFLATION_TAU_S
-            self.iap_mmhg += (target - self.iap_mmhg) * -math.expm1(-dt / tau)
-            if not self.active and self.iap_mmhg < 1e-3:
-                self.iap_mmhg = 0.0
         circ = clamp01(circulation)
         viability = clamp01(brainstem_viability)
+        # Substep active insufflation/vagal stretch so saturating d_iap_rate stays dt-invariant
+        # and never chatters when stretch_drive crosses _vagal_stretch.
+        substeps = max(1, math.ceil(dt / 0.5)) if (dt > 0.5 and (target > self.iap_mmhg + 1e-4 or self._vagal_stretch > 1e-4)) else 1
+        h = dt / substeps
+        for _ in range(substeps):
+            prev_iap = self.iap_mmhg
+            if target != self.iap_mmhg:
+                tau = INSUFFLATION_TAU_S if target > self.iap_mmhg else DESUFFLATION_TAU_S
+                self.iap_mmhg += (target - self.iap_mmhg) * -math.expm1(-h / tau)
+                if not self.active and self.iap_mmhg < 1e-3:
+                    self.iap_mmhg = 0.0
+            d_iap_rate = max(0.0, (self.iap_mmhg - prev_iap) / h)
+            stretch_drive = clamp01(d_iap_rate / 0.30) * viability * circ
+            if stretch_drive != self._vagal_stretch:
+                v_tau = 8.0 if stretch_drive > self._vagal_stretch else VAGAL_STRETCH_TAU_S
+                self._vagal_stretch += (stretch_drive - self._vagal_stretch) * -math.expm1(-h / v_tau)
+                if stretch_drive == 0.0 and self._vagal_stretch < 1e-4:
+                    self._vagal_stretch = 0.0
         iap_norm = self._iap_norm
         # Neurohumoral AVP and catecholamine release during pneumoperitoneum requires
         # intact hypothalamic/brainstem visceral-afferent pathways (Joris 1998; Melville 1985),

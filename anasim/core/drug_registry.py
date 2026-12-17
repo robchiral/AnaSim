@@ -42,6 +42,7 @@ from anasim.patient.pk_models import (
     RocuroniumPK,
     RopivacainePK,
     SuccinylcholinePK,
+    TranexamicAcidPK,
     VasopressinPK,
 )
 
@@ -120,6 +121,7 @@ class DrugSpec:
     default_bolus_max: float | None = None
     allow_bolus: bool = True
     max_bolus: float = 1000.0
+    max_c1: float | None = None
     show_in_ui: bool = True
     ui_tci: bool = False
 
@@ -156,6 +158,8 @@ DRUG_REGISTRY = (
         fixed_tci_mode=None,
         # Syringe-pump limit: 1200 mL/h of 10 mg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 200.0),
+        max_bolus=500.0,
+        max_c1=250.0,
         ui_tci=True,
     ),
     DrugSpec(
@@ -175,6 +179,8 @@ DRUG_REGISTRY = (
         fixed_tci_mode=None,
         # Syringe-pump limit: 1200 mL/h of 50 mcg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 1000.0),
+        max_bolus=200.0,
+        max_c1=150.0,
         ui_tci=True,
     ),
     DrugSpec(
@@ -193,6 +199,7 @@ DRUG_REGISTRY = (
         tci_range=(0.0, 10.0),
         # Syringe-pump limit: 1200 mL/h of 50 mcg/mL.
         max_rate=MaxRatePolicy(MaxRateBasis.ABSOLUTE_PER_MINUTE, 1000.0),
+        max_c1=400.0,
         ui_tci=True,
     ),
     DrugSpec(
@@ -207,6 +214,8 @@ DRUG_REGISTRY = (
         ce_field="morphine_ce",
         cp_field="morphine_cp",
         generic_name="Morphine",
+        max_bolus=50.0,
+        max_c1=5000.0,
     ),
     DrugSpec(
         key="hydromorphone",
@@ -220,6 +229,8 @@ DRUG_REGISTRY = (
         ce_field="hydromorphone_ce",
         cp_field="hydromorphone_cp",
         generic_name="Hydromorphone",
+        max_bolus=10.0,
+        max_c1=1500.0,
     ),
     DrugSpec(
         key="atropine",
@@ -230,6 +241,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(AtropinePK),
         ce_field="atropine_ce",
         generic_name="Atropine",
+        max_bolus=5.0,
+        max_c1=500.0,
     ),
     DrugSpec(
         key="ephedrine",
@@ -240,6 +253,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(EphedrinePK),
         ce_field="ephedrine_ce",
         generic_name="Ephedrine",
+        max_bolus=100.0,
+        max_c1=2500.0,
     ),
     DrugSpec(
         key="succinylcholine",
@@ -250,6 +265,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(SuccinylcholinePK),
         ce_field="succinylcholine_ce",
         generic_name="Succinylcholine",
+        max_bolus=400.0,
+        max_c1=1500.0,
     ),
     DrugSpec(
         key="midazolam",
@@ -262,6 +279,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(MidazolamPK),
         ce_field="midazolam_ce",
         generic_name="Midazolam",
+        max_bolus=25.0,
+        max_c1=8000.0,
     ),
     DrugSpec(
         key="etomidate",
@@ -272,6 +291,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(EtomidatePK),
         ce_field="etomidate_ce",
         generic_name="Etomidate",
+        max_bolus=100.0,
+        max_c1=50.0,
     ),
     DrugSpec(
         key="ketamine",
@@ -284,6 +305,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(KetaminePK),
         ce_field="ketamine_ce",
         generic_name="Ketamine",
+        max_bolus=500.0,
+        max_c1=60.0,
     ),
     DrugSpec(
         key="lidocaine",
@@ -297,6 +320,7 @@ DRUG_REGISTRY = (
         ce_field="lidocaine_ce",
         generic_name="Lidocaine",
         max_bolus=2000.0,
+        max_c1=200.0,
     ),
     DrugSpec(
         key="bupivacaine",
@@ -308,6 +332,7 @@ DRUG_REGISTRY = (
         ce_field="bupivacaine_ce",
         generic_name="Bupivacaine",
         max_bolus=500.0,
+        max_c1=200.0,
         show_in_ui=False,
     ),
     DrugSpec(
@@ -320,6 +345,7 @@ DRUG_REGISTRY = (
         ce_field="ropivacaine_ce",
         generic_name="Ropivacaine",
         max_bolus=500.0,
+        max_c1=200.0,
         show_in_ui=False,
     ),
     DrugSpec(
@@ -333,6 +359,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(AmiodaronePK),
         ce_field="amiodarone_ce",
         generic_name="Amiodarone",
+        max_bolus=450.0,
+        max_c1=80.0,
     ),
     DrugSpec(
         key="nore",
@@ -349,6 +377,8 @@ DRUG_REGISTRY = (
         tci_range=(0.0, 30.0),
         fixed_tci_mode=TCIMode.PLASMA,
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 2.0),
+        max_bolus=200.0,
+        max_c1=250.0,
     ),
     DrugSpec(
         key="vaso",
@@ -370,6 +400,7 @@ DRUG_REGISTRY = (
             model_unit_scale=1000.0,
         ),
         max_bolus=40.0,
+        max_c1=10000.0,
     ),
     DrugSpec(
         key="phenyl",
@@ -386,6 +417,8 @@ DRUG_REGISTRY = (
         tci_range=(0.0, 120.0),
         fixed_tci_mode=TCIMode.PLASMA,
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 20.0),
+        max_bolus=500.0,
+        max_c1=300.0,
     ),
     DrugSpec(
         key="epi",
@@ -402,6 +435,7 @@ DRUG_REGISTRY = (
         tci_range=(0.0, 20.0),
         fixed_tci_mode=TCIMode.PLASMA,
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 2.0),
+        max_c1=5000.0,
     ),
     DrugSpec(
         key="dobu",
@@ -420,6 +454,7 @@ DRUG_REGISTRY = (
         fixed_tci_mode=TCIMode.PLASMA,
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 40.0),
         max_bolus=10000.0,
+        max_c1=1500.0,
     ),
     DrugSpec(
         key="milri",
@@ -437,6 +472,7 @@ DRUG_REGISTRY = (
         fixed_tci_mode=TCIMode.PLASMA,
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 25.0),
         max_bolus=10000.0,
+        max_c1=2500.0,
     ),
     DrugSpec(
         key="esmolol",
@@ -449,6 +485,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(EsmololPK),
         ce_field="esmolol_ce",
         generic_name="Esmolol",
+        max_bolus=500.0,
+        max_c1=60.0,
     ),
     DrugSpec(
         key="labetalol",
@@ -459,6 +497,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(LabetalolPK),
         ce_field="labetalol_ce",
         generic_name="Labetalol",
+        max_bolus=300.0,
+        max_c1=6000.0,
     ),
     DrugSpec(
         key="glyco",
@@ -469,6 +509,8 @@ DRUG_REGISTRY = (
         pk_model=_from_patient(GlycopyrrolatePK),
         ce_field="glyco_ce",
         generic_name="Glycopyrrolate",
+        max_bolus=2.0,
+        max_c1=400.0,
     ),
     DrugSpec(
         key="neostigmine",
@@ -482,6 +524,7 @@ DRUG_REGISTRY = (
         ce_field="neostigmine_ce",
         generic_name="Neostigmine",
         max_bolus=10.0,
+        max_c1=800.0,
     ),
     DrugSpec(
         key="roc",
@@ -497,6 +540,8 @@ DRUG_REGISTRY = (
         tci_range=(0.0, 10.0),
         fixed_tci_mode=TCIMode.PLASMA,
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_MINUTE, 0.6),
+        max_bolus=300.0,
+        max_c1=150.0,
     ),
     DrugSpec(
         key="dantrolene",
@@ -521,6 +566,7 @@ DRUG_REGISTRY = (
         bolus_per_kg=True,
         bolus_model_scale=1.0,
         max_bolus=100000.0,
+        max_c1=40000.0,
     ),
     DrugSpec(
         key="protamine",
@@ -533,6 +579,7 @@ DRUG_REGISTRY = (
         default_bolus=50.0,
         bolus_model_scale=1.0,
         max_bolus=500.0,
+        max_c1=250.0,
     ),
     DrugSpec(
         key="insulin",
@@ -545,6 +592,7 @@ DRUG_REGISTRY = (
         default_bolus=5.0,
         bolus_model_scale=1000.0,
         max_bolus=100.0,
+        max_c1=60000.0,
     ),
     DrugSpec(
         key="naloxone",
@@ -558,6 +606,7 @@ DRUG_REGISTRY = (
         bolus_model_scale=1000.0,
         ce_field="naloxone_ce",
         max_bolus=10.0,
+        max_c1=2000.0,
     ),
     DrugSpec(
         key="flumazenil",
@@ -571,6 +620,7 @@ DRUG_REGISTRY = (
         bolus_model_scale=1000.0,
         ce_field="flumazenil_ce",
         max_bolus=5.0,
+        max_c1=500.0,
     ),
     DrugSpec(
         key="methylene_blue",
@@ -582,7 +632,20 @@ DRUG_REGISTRY = (
         bolus_per_kg=True,
         bolus_model_scale=1.0,
         ce_field="methylene_blue_ce",
-        max_bolus=700.0,
+        max_bolus=300.0,
+    ),
+    DrugSpec(
+        key="txa",
+        name="Tranexamic acid 100 mg/mL",
+        generic_name="Tranexamic acid",
+        pk_model=_from_patient(TranexamicAcidPK),
+        rate_unit="mg/hr",
+        internal_rate_unit="mg/sec",
+        bolus_unit="mg",
+        default_bolus=1000.0,
+        bolus_model_scale=1.0,
+        cp_field="txa_cp",
+        max_bolus=2000.0,
     ),
 )
 

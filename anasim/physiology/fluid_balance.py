@@ -129,7 +129,9 @@ _STORED_CITRATE = 1.32 / 0.135
 _STORED_BLOOD_CL = 116.0 + 38.0 + 1.0 - 22.5 - 3.0 * _STORED_CITRATE - _STORED_BICARBONATE
 _GLUCOSE_MMOL_PER_G = 1000.0 / 180.16
 
-# Rabcuka 2025 Table 3 SAGM PRBC storage lesion trajectory (Days 2, 7, 21, 35, 42).
+# Rabcuka 2025 Table 3 SAGM PRBC storage lesion trajectory (Days 2, 7, 21, 35, 42):
+# K+, glucose, lactate, and Day 21 pH/PCO2 match Table 3 directly; off-Day-21 pH and
+# PCO2 follow a smooth monotonic calibration across the 2-42 day window.
 _PRBC_STORAGE_GRID = (
     # (days, K mmol/L, glucose mmol/L, lactate mmol/L, pH, PCO2 kPa)
     (2.0, 4.4, 29.9, 7.0, 6.98, 7.8),
@@ -1484,6 +1486,31 @@ class FluidBalance:
         self.urine_pending_l += volume
         self._blood_sync.blood_urine_l += volume
 
+    def lose_free_water_urine(self, amount_ml: float, *, solute_fraction: float = 0.20) -> None:
+        """Lose dilute hypotonic urine (e.g. brain-death central diabetes insipidus), raising Na+."""
+        if not math.isfinite(amount_ml) or amount_ml <= 0.0:
+            return
+        self._ensure_running_blood_base()
+        volume = min(amount_ml / 1000.0, max(0.0, self.active_plasma_l - 1e-3), max(0.0, self.ecf_l - 1e-3))
+        if volume <= 0.0:
+            return
+        vc0 = self._central_strong_ion_vol_l
+        vca0 = self._central_ca_vol_l
+        self.ecf_l -= volume
+        self.plasma_l -= volume
+        vc1 = self._central_strong_ion_vol_l
+        if vc0 > 0.0 and vc1 < vc0:
+            scale_u = vc1 / vc0
+            for ion in _STRONG_UNMIXED_IONS:
+                u_val = self._strong_ion_unmixed[ion]
+                if abs(u_val) > 1e-9:
+                    self._strong_ion_unmixed[ion] = u_val * scale_u
+        vca1 = self._central_ca_vol_l
+        if self.calcium_unmixed_mmol > 0.0 and vca0 > 0.0 and vca1 < vca0:
+            self.calcium_unmixed_mmol *= vca1 / vca0
+        self.urine_pending_l += volume * clamp01(solute_fraction)
+        self._blood_sync.blood_urine_l += volume
+
     def _commit_arterial_deltas(self, ph: float | None = None) -> None:
         """Commit any unstepped central concentration changes under the current circulation."""
         circ = self._circulation
@@ -1709,15 +1736,15 @@ class FluidBalance:
         else:
             renal_urine_gate = 1.0
             max_mg_urine_mmol = None
+        renal_eff = renal_function if renal_clearance_factor is None else renal_clearance_factor
         self._clear_calcium(
             minutes * circ,
-            renal_function=renal_function,
+            renal_function=renal_eff,
             renal_perfusion=renal_perfusion * renal_urine_gate,
         )
-        mg_renal = renal_function if renal_clearance_factor is None else renal_clearance_factor
         self._step_magnesium(
             minutes * circ,
-            renal_clearance_factor=mg_renal,
+            renal_clearance_factor=renal_eff,
             renal_perfusion=renal_perfusion * renal_urine_gate,
             max_urine_mmol=max_mg_urine_mmol,
         )
@@ -1943,9 +1970,10 @@ class FluidBalance:
         basal_max = 0.7 * self.lean_mass_kg / 1440.0
         basal = basal_max * temp_q10 * clamp01(oxygen_supply) * self._circulation
         urine = self.urine_pending_l
+        renal_eff = renal_function if renal_clearance_factor is None else renal_clearance_factor
         capacity = clamp01(
             min(
-                clamp01(renal_function) * clamp01(renal_perfusion),
+                max(0.0, renal_eff) * clamp01(renal_perfusion),
                 urine / (0.5 * self.lean_mass_kg / 1000.0 / 60.0 * minutes),
             )
         )
@@ -2259,7 +2287,7 @@ class FluidBalance:
         if body_excess > 0.0:
             central_excess = body_excess + self.calcium_unmixed_mmol * (active_ecf / self._central_ca_vol_l)
             clearance_rate = _CALCIUM_CLEARANCE_PER_MIN * (
-                0.25 + 0.75 * clamp01(renal_function) * clamp01(renal_perfusion)
+                0.25 + 0.75 * clamp(renal_function, 0.0, 2.0) * clamp01(renal_perfusion)
             )
             cleared = min(body_excess, central_excess * -math.expm1(-clearance_rate * minutes))
             self.amounts["calcium"] -= cleared

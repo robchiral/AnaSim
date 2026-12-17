@@ -16,6 +16,7 @@ import io
 import json
 import re
 import shutil
+import tokenize
 import zipfile
 from pathlib import Path
 
@@ -25,6 +26,99 @@ DEFAULT_OUT = ROOT / "build" / "web"
 
 
 BROWSER_EXCLUDED_MODULES = frozenset({"anasim/__main__.py", "anasim/cli.py", "anasim/local.py"})
+
+
+def _strip_python_source(source: str, filename: str) -> bytes:
+    """Strip comments and standalone docstrings from Python source for a smaller Pyodide bundle.
+
+    Preserves ``tokenize.NL`` tokens and emits newline placeholders for dropped
+    docstrings so ``tokenize.untokenize`` never synthesizes backslash continuations
+    and runtime tracebacks keep exact source line numbers.
+    """
+    tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    out: list[tokenize.TokenInfo] = []
+    # Track statement starts so only module/class/function docstrings (not data strings) are dropped.
+    at_stmt_start = True
+    prev_was_header = False
+    skipped_comment = False
+    n = len(tokens)
+    i = 0
+    while i < n:
+        tok = tokens[i]
+        ttype = tok.type
+        if ttype == tokenize.COMMENT:
+            skipped_comment = True
+            i += 1
+            continue
+        if ttype == tokenize.STRING and at_stmt_start:
+            # Look ahead past optional COMMENT to see if this string is a bare expression statement.
+            j = i + 1
+            while j < n and tokens[j].type == tokenize.COMMENT:
+                j += 1
+            if j < n and tokens[j].type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+                end_row = tokens[j].start[0] if tokens[j].type == tokenize.NEWLINE else tok.end[0]
+                # Keep a `pass` if the docstring was the sole body of a class/def/block.
+                if prev_was_header:
+                    next_k = j + 1
+                    while next_k < n and tokens[next_k].type in (tokenize.NL, tokenize.COMMENT):
+                        next_k += 1
+                    if next_k < n and tokens[next_k].type == tokenize.DEDENT:
+                        r0, c0 = tok.start
+                        out.append(tokenize.TokenInfo(tokenize.NAME, "pass", (r0, c0), (r0, c0 + 4), tok.line))
+                        if tokens[j].type == tokenize.NEWLINE:
+                            out.append(tokenize.TokenInfo(tokenize.NEWLINE, "\n", (r0, c0 + 4), (r0, c0 + 5), "\n"))
+                            for row in range(r0 + 1, end_row + 1):
+                                out.append(tokenize.TokenInfo(tokenize.NL, "\n", (row, 0), (row, 1), "\n"))
+                        i = j + 1
+                        at_stmt_start = True
+                        prev_was_header = False
+                        skipped_comment = False
+                        continue
+                if tokens[j].type == tokenize.NEWLINE:
+                    for row in range(tok.start[0], end_row + 1):
+                        out.append(tokenize.TokenInfo(tokenize.NL, "\n", (row, 0), (row, 1), "\n"))
+                    i = j + 1
+                else:
+                    for row in range(tok.start[0], tok.end[0]):
+                        out.append(tokenize.TokenInfo(tokenize.NL, "\n", (row, 0), (row, 1), "\n"))
+                    i = j
+                at_stmt_start = True
+                skipped_comment = False
+                continue
+        if ttype == tokenize.NL:
+            if skipped_comment:
+                row = tok.start[0]
+                col = out[-1].end[1] if (out and out[-1].end[0] == row) else 0
+                out.append(tokenize.TokenInfo(tokenize.NL, "\n", (row, col), (row, col + 1), "\n"))
+            else:
+                out.append(tok)
+            skipped_comment = False
+            i += 1
+            continue
+        if ttype == tokenize.NEWLINE and skipped_comment:
+            row = tok.start[0]
+            col = out[-1].end[1] if (out and out[-1].end[0] == row) else 0
+            out.append(tokenize.TokenInfo(tokenize.NEWLINE, "\n", (row, col), (row, col + 1), "\n"))
+            at_stmt_start = True
+            prev_was_header = False
+            skipped_comment = False
+            i += 1
+            continue
+        skipped_comment = False
+        out.append(tok)
+        if ttype == tokenize.INDENT:
+            at_stmt_start = True
+            prev_was_header = True
+        elif ttype in (tokenize.NEWLINE, tokenize.DEDENT):
+            at_stmt_start = True
+            prev_was_header = False
+        elif ttype not in (tokenize.ENCODING, tokenize.ENDMARKER):
+            at_stmt_start = False
+            prev_was_header = False
+        i += 1
+    stripped = tokenize.untokenize(out)
+    compile(stripped, filename, "exec")
+    return stripped.encode("utf-8")
 
 
 def package_zip() -> bytes:
@@ -37,7 +131,12 @@ def package_zip() -> bytes:
                 continue
             info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, path.read_bytes(), compresslevel=9)
+            payload = (
+                _strip_python_source(path.read_text(encoding="utf-8"), rel)
+                if path.suffix == ".py"
+                else path.read_bytes()
+            )
+            archive.writestr(info, payload, compresslevel=9)
     return buffer.getvalue()
 
 
@@ -87,7 +186,6 @@ def build(
     document = index.read_text()
     preload_tags = (
         '  <meta name="anasim-backend" content="pyodide">\n'
-        '  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>\n'
         '  <link rel="preload" href="build.json" as="fetch" crossorigin>\n'
         f'  <link rel="preload" href="{name}" as="fetch" crossorigin>\n'
         '  <link rel="modulepreload" href="app.js">\n'
@@ -100,6 +198,7 @@ def build(
         '  <link rel="modulepreload" href="limits.js">\n'
         '  <link rel="modulepreload" href="monitor.js">\n'
         '  <link rel="modulepreload" href="neuromuscular.js">\n'
+        '  <link rel="modulepreload" href="settings.js">\n'
         '  <link rel="modulepreload" href="stepping.js">\n'
         '  <link rel="modulepreload" href="trends.js">\n'
         '  <link rel="modulepreload" href="worker.js">\n'

@@ -31,6 +31,7 @@ from anasim.patient.pd.nmba import (
 )
 from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
+from anasim.physiology.methemoglobin import methylene_blue_propofol_ec50_scale
 from anasim.physiology.resuscitation import (
     compression_mean_pressure,
     compression_pressures,
@@ -498,13 +499,21 @@ def loss_of_response(
     Airway tone excludes ketamine, which preserves it.
     """
     state = engine.state
-    prop_ce = PROPOFOL_LOC_TRANSFER * engine._pk_propofol.state.ce_response
+    mb_prop_scale = (
+        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
+        if state.methylene_blue_ce > 0.0
+        else 1.0
+    )
+    prop_ce = PROPOFOL_LOC_TRANSFER * engine._pk_propofol.state.ce_response / max(0.5, mb_prop_scale)
     eto_ce = engine._pk_etomidate.state.ce
     midaz_ce = effective_midazolam_ce(engine)
     hypnotic = (
         max(0.0, prop_ce)
         if eto_ce <= 0.0 and midaz_ce <= 0.0
-        else hypnotic_equivalent(prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.age_factor)
+        else hypnotic_equivalent(
+            prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.age_factor,
+            mac_sevo=state.mac_sevo,
+        )
     )
     drug_response = engine.response.loss_of_response(
         hypnotic,
@@ -529,13 +538,45 @@ def _combine_coma_tolerance(engine: SimulationEngine, drug_tolerance: float) -> 
     )
 
 
+def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
+    """Noxious-endpoint propofol-equivalent Ce including volatile-midazolam synergy (Inagaki 1993 halothane extended to sevoflurane) and MB potentiation."""
+    state = engine.state
+    mb_prop_scale = (
+        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
+        if state.methylene_blue_ce > 0.0
+        else 1.0
+    )
+    if state.mac_sevo <= 0.0 and mb_prop_scale >= 1.0 - 1e-9:
+        return float(state.hypnotic_response_ce)
+    prop_ce = engine._pk_propofol.state.ce_response
+    eto_ce = engine._pk_etomidate.state.ce
+    midaz_ce = effective_midazolam_ce(engine)
+    if state.mac_sevo > 0.0 and midaz_ce <= 0.0 and mb_prop_scale >= 1.0 - 1e-9:
+        return float(state.hypnotic_response_ce)
+    if eto_ce <= 0.0 and midaz_ce <= 0.0:
+        expected_iv = prop_ce if prop_ce > 0.0 else 0.0
+    else:
+        expected_iv = float(hypnotic_equivalent(
+            prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor, noxious=True,
+        ))
+    if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
+        return float(state.hypnotic_response_ce)
+    prop_eff = (prop_ce / max(0.5, mb_prop_scale)) if prop_ce > 0.0 else 0.0
+    if eto_ce <= 0.0 and midaz_ce <= 0.0:
+        return float(prop_eff)
+    return float(hypnotic_equivalent(
+        prop_eff, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
+        mac_sevo=state.mac_sevo, noxious=True,
+    ))
+
+
 def stimulus_tolerance(
     engine: SimulationEngine, intensity: float = LARYNGOSCOPY_INTENSITY, *, include_non_drug: bool = True,
 ) -> float:
     """Probability of no response to a noxious stimulus of the given Bouillon 2004a intensity; laryngoscopy by default."""
     state = engine.state
     drug_tol = engine.response.tolerance(
-        state.hypnotic_response_ce,
+        noxious_hypnotic_ce(engine),
         state.opioid_ce,
         mac_sevo=state.mac_sevo,
         mac_n2o=state.mac_n2o,
@@ -554,14 +595,23 @@ def extubation_tolerance(engine: SimulationEngine) -> float:
     nor sluggish emergence washout masks reactive Stage II airway reflexes.
     """
     state = engine.state
+    mb_prop_scale = (
+        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
+        if state.methylene_blue_ce > 0.0
+        else 1.0
+    )
+    prop_steady_raw = engine._pk_propofol.state.ce
+    prop_steady = (prop_steady_raw / max(0.5, mb_prop_scale)) if prop_steady_raw > 0.0 else 0.0
     steady_hyp = float(hypnotic_equivalent(
-        engine._pk_propofol.state.ce,
+        prop_steady,
         engine._pk_etomidate.state.ce,
         effective_midazolam_ce(engine),
         engine.midazolam_c50,
         engine.response.noxious_age_factor,
+        mac_sevo=state.mac_sevo,
+        noxious=True,
     ))
-    eff_hyp = min(state.hypnotic_response_ce, steady_hyp)
+    eff_hyp = min(noxious_hypnotic_ce(engine), steady_hyp)
     drug_tol = engine.response.tolerance(
         eff_hyp,
         state.opioid_ce,
@@ -594,12 +644,27 @@ def bis_hypnotic_inputs(engine: SimulationEngine) -> tuple[float, float, float, 
     hyp_ce = engine.state.hypnotic_ce
     if abs(hyp_ce - expected) > 1e-9:
         return (hyp_ce if hyp_ce > 0.0 else 0.0), 0.0, 0.0, 0.0
+    mb_prop_scale = (
+        methylene_blue_propofol_ec50_scale(engine.state.methylene_blue_ce)
+        if engine.state.methylene_blue_ce > 0.0
+        else 1.0
+    )
+    prop_eff = (prop_raw / max(0.5, mb_prop_scale)) if prop_raw > 0.0 else 0.0
     return (
-        prop_raw if prop_raw > 0.0 else 0.0,
+        prop_eff,
         0.0,
         eto_raw if eto_raw > 0.0 else 0.0,
         midaz_raw if midaz_raw > 0.0 else 0.0,
     )
+
+
+def bis_effective_hypnotic_ce(engine: SimulationEngine, mac_sevo: float | None = None) -> float:
+    """Instantaneous BIS-site propofol-equivalent Ce matching BISModel.step and initialize."""
+    prop_bis, adj_bis, eto_bis, midaz_bis = bis_hypnotic_inputs(engine)
+    sevo_val = engine.state.mac_sevo if mac_sevo is None else mac_sevo
+    return float(engine.bis._effective_hypnotic_ce(
+        prop_bis, adj_bis, eto_bis, midaz_bis, mac_sevo=sevo_val,
+    ))
 
 
 def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
@@ -794,6 +859,12 @@ def skeletal_muscle_sevo_mac(engine: SimulationEngine, *, include_brain_max: boo
     return max(engine.state.mac_sevo, mac_mus) if include_brain_max else mac_mus
 
 
+def skeletal_muscle_compartment_sevo_mac(engine: SimulationEngine) -> float:
+    """Tissue skeletal-muscle sevoflurane compartment MAC (p_mus), tracking wash-in/wash-out lag for MH."""
+    p_mus = max(0.0, float(engine.pk_sevo.state.p_mus))
+    return (p_mus * 100.0) / engine.pk_sevo.mac_at_temp(engine.state.temp_c)
+
+
 def skeletal_muscle_n2o_mac(engine: SimulationEngine) -> float:
     """Skeletal-muscle N2O exposure (age/temp MAC), accounting for VA-ECMO regional blood."""
     return _skeletal_muscle_volatile_mac(engine.pk_n2o, engine.state.mac_n2o, engine.state.temp_c)
@@ -810,7 +881,11 @@ def nmba_twitch_fraction(engine: SimulationEngine) -> float:
         if (ce_t1 > 1e-9 or engine.tof_pd.neostigmine_ce > 1e-9)
         else 1.0
     )
-    sux_t1 = succinylcholine_twitch_fraction(s.succinylcholine_ce) if s.succinylcholine_ce > 0.0 else 1.0
+    sux_t1 = (
+        succinylcholine_twitch_fraction(s.succinylcholine_ce, roc_ce=ce_t1)
+        if s.succinylcholine_ce > 0.0
+        else 1.0
+    )
     phase2_fade = _effective_phase2_fade(engine)
     phase2_t1 = phase2_fade ** (1.0 / TOF_FADE_EXPONENT) if phase2_fade < 1.0 else 1.0
     return roc_t1 * sux_t1 * phase2_t1
@@ -838,7 +913,11 @@ def central_muscle_strength(engine: SimulationEngine) -> float:
     else:
         roc_strength = 1.0
     sux_ce = succinylcholine_central_ce(engine)
-    sux_strength = succinylcholine_twitch_fraction(sux_ce, central=True) if sux_ce > 0.0 else 1.0
+    sux_strength = (
+        succinylcholine_twitch_fraction(sux_ce, central=True, roc_ce=ce_central, roc_ec50=engine.resp.c50_nmba)
+        if sux_ce > 0.0
+        else 1.0
+    )
     phase2_fade = _effective_phase2_fade(engine)
     phase2_central = phase2_fade ** 0.35 if phase2_fade < 1.0 else 1.0
     mg_strength = magnesium_muscle_strength(engine.hemo.effective_magnesium)
@@ -994,6 +1073,7 @@ def sync_pk_state(
         )
         state.hypnotic_response_ce = hypnotic_equivalent(
             prop_state.ce_response, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
+            noxious=True,
         )
 
 
@@ -1023,7 +1103,11 @@ def sync_neuromuscular_state(engine: SimulationEngine) -> None:
         if (ce_t1 > 1e-9 or neo_ce > 1e-9)
         else 1.0
     )
-    sux_t1 = succinylcholine_twitch_fraction(s.succinylcholine_ce) if s.succinylcholine_ce > 0.0 else 1.0
+    sux_t1 = (
+        succinylcholine_twitch_fraction(s.succinylcholine_ce, roc_ce=ce_t1)
+        if s.succinylcholine_ce > 0.0
+        else 1.0
+    )
     phase2_t1 = phase2_fade ** (1.0 / TOF_FADE_EXPONENT) if phase2_fade < 1.0 else 1.0
     dant_t1 = dantrolene_twitch_fraction(s.dantrolene_ce) if s.dantrolene_ce > 0.0 else 1.0
     mg_t1 = magnesium_muscle_strength(eff_mg)
@@ -1222,6 +1306,10 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
         state.cpb_cardioplegia_redose_due_s = st.cardioplegia_redose_due_s if is_cpb else 0.0
         state.cpb_cs_pressure = st.coronary_sinus_pressure_mmhg if is_cpb else 0.0
         state.cpb_myocardial_temp_c = effective_myocardial_temp_c(engine)
+        state.ecmo_outlet_temp_c = st.arterial_outlet_temp_c if st.heater_cooler_on else state.temp_c
+        state.ecmo_venous_suction_alarm = st.venous_suction_alarm
+        state.ecmo_rewarm_gradient_alarm = st.rewarming_gradient_alarm
+        state.post_cpb_vasoplegia = st.post_cpb_vasoplegia
         if ecmo.is_arterial_support:
             state.upper_sao2 = st.upper_body_sao2
             state.lower_sao2 = st.lower_body_sao2
@@ -1241,11 +1329,15 @@ def project_extracorporeal(engine: SimulationEngine) -> None:
             state.cpb_cardioplegia_protection = 0.0
             state.cpb_cardioplegia_redose_due_s = 0.0
             state.cpb_cs_pressure = 0.0
+            state.ecmo_venous_suction_alarm = False
+            state.ecmo_rewarm_gradient_alarm = False
         if state.cpb_cardioplegia_protocol != st.cardioplegia_protocol:
             state.cpb_cardioplegia_protocol = st.cardioplegia_protocol
         if state.cpb_cardioplegia_route != st.cardioplegia_route:
             state.cpb_cardioplegia_route = st.cardioplegia_route
         state.cpb_myocardial_temp_c = effective_myocardial_temp_c(engine)
+        state.ecmo_outlet_temp_c = state.temp_c
+        state.post_cpb_vasoplegia = st.post_cpb_vasoplegia
     if engine.resp.has_regional_arterial_pools:
         state.upper_sao2 = engine.resp.upper_arterial_gases[0]
         state.lower_sao2 = engine.resp.lower_arterial_gases[0]
@@ -1584,8 +1676,12 @@ def step_respiration(
     phase2_fade = _effective_phase2_fade(engine)
     phase2_central = phase2_fade ** 0.35 if phase2_fade < 1.0 else 1.0
     sux_central = succinylcholine_central_ce(engine)
-    sux_strength = succinylcholine_twitch_fraction(sux_central, central=True) if sux_central > 0.0 else 1.0
     ce_central = engine.tof_pd.ce_central
+    sux_strength = (
+        succinylcholine_twitch_fraction(sux_central, central=True, roc_ce=ce_central, roc_ec50=engine.resp.c50_nmba)
+        if sux_central > 0.0
+        else 1.0
+    )
     ce_roc_eff = (
         ce_central / engine.tof_pd.potentiation_factor(state.mac_sevo, state.mac_n2o, twitch=True)
         if ce_central > 0.0
@@ -1626,16 +1722,31 @@ def step_respiration(
         )
         else None
     )
+    if morph_resp > 0.0 or hydro_resp > 0.0 or morph_rr > 0.0 or hydro_rr > 0.0:
+        opioid_c50_factor = engine.resp._anesthetic_opioid_c50_factor(ce_prop_resp, state.mac_sevo)
+        morph_hydro_hvr = opioid_controller_fraction(morph_resp, hydro_resp)
+        morph_hydro_ctrl = (
+            morph_hydro_hvr
+            if opioid_c50_factor == 1.0
+            else opioid_controller_fraction(morph_resp, hydro_resp, c50_factor=opioid_c50_factor)
+        )
+        morph_hydro_rate = opioid_rate_fraction(
+            morph_rr, hydro_rr,
+            variability=engine.patient.variability.opioid_rate,
+            c50_factor=opioid_c50_factor,
+        )
+    else:
+        morph_hydro_hvr = 1.0
+        morph_hydro_ctrl = 1.0
+        morph_hydro_rate = 1.0
     resp_state = engine.resp.step(
         dt,
         ce_prop=ce_prop_resp,
         ce_remi=remi_resp,
         ce_fentanyl=fent_resp,
-        opioid_controller_fraction=opioid_controller_fraction(morph_resp, hydro_resp),
-        opioid_rate_fraction=opioid_rate_fraction(
-            morph_rr, hydro_rr,
-            variability=engine.patient.variability.opioid_rate,
-        ),
+        opioid_controller_fraction=morph_hydro_ctrl,
+        opioid_hvr_fraction=morph_hydro_hvr,
+        opioid_rate_fraction=morph_hydro_rate,
         mech_vent_mv=assisted_rr * assisted_vt_l,
         fio2=tracheal_fio2,
         ce_roc=ce_roc_eff,
@@ -1666,11 +1777,11 @@ def step_respiration(
         lung_volume_l=lung_volume_l,
         shunt_fraction=engine.aeration.shunt_fraction,
         temp_c=state.temp_c,
-        # Calibrated +1.0 cmH2O end-expiratory distension at ZEEP (tapering off by PEEP 5),
+        # Calibrated +1.8 cmH2O end-expiratory distension at ZEEP (tapering off by PEEP 5),
         # reflecting intrinsic ventilator PEEP (~2.5 cmH2O in Weingarten 2010).
         airway_pressure=(
             engine.resp_mech.peep
-            + 1.0 * supported_share * clamp01((5.0 - engine.resp_mech.peep) / 5.0)
+            + 1.8 * supported_share * clamp01((5.0 - engine.resp_mech.peep) / 5.0)
         ),
         # Brainstem drive persists until cerebral failure is nearly complete or CO2 narcosis is extreme.
         central_drive_fraction=engine.cerebral.respiratory_drive * engine.toxicity.respiratory_drive,
@@ -2100,6 +2211,12 @@ def step_coronary_from_state(
         coronary_hb = art_hb * (1.0 - rec.crystalloid_fraction)
         coronary_sao2 = float(ecmo.state.post_oxy_so2)
         coronary_po2 = float(ecmo.state.post_oxy_po2)
+    elif ecmo.is_arterial_support and hemo_state.pump_flow > 0.0:
+        coronary_po2 = float(ecmo.state.coronary_pao2)
+    elif engine.resp.has_regional_arterial_pools:
+        coronary_po2 = float(engine.resp.coronary_arterial_gases[1])
+    else:
+        coronary_po2 = float(engine.resp.state.p_arterial_o2)
     coronary = hemo.coronary
     before = (coronary.ischemia, coronary.shock_stunning, coronary.injury, coronary.energy_failure)
     coronary_temp = effective_myocardial_temp_c(engine)
@@ -2154,7 +2271,11 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
     engine._tol_current = tol_val
     cortical = engine.cerebral.cortical_function
     drug_bis = engine.bis.compute_bis(
-        state.hypnotic_ce, state.mac_sevo, state.ketamine_ce, state.opioid_ce, temp_c=state.temp_c,
+        bis_effective_hypnotic_ce(engine),
+        state.mac_sevo,
+        state.ketamine_ce,
+        state.opioid_ce,
+        temp_c=state.temp_c,
     )
     nx_scale = 1.0 - 0.55 * engine.neuraxial.unconsciousness
     raw_bis = drug_bis * cortical * nx_scale

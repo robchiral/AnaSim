@@ -760,8 +760,6 @@ def _format_report(
 
     _add_hemo_row("All", lambda r: True)
     _add_hemo_row("Strict pre-drug NIBP (<0 s)", lambda r: r["has_strict_pre_nibp"])
-    _add_hemo_row("No beta-blocker", lambda r: not r["drugs_bblocker"])
-    _add_hemo_row("Chronic beta-blocker", lambda r: r["drugs_bblocker"])
     _add_hemo_row("No chronic opioid", lambda r: not r["drugs_opioids"])
     _add_hemo_row("Chronic home opioid", lambda r: r["drugs_opioids"])
     _add_hemo_row("Age under 50", lambda r: r["age"] < 50)

@@ -48,8 +48,10 @@ Each call to `SimulationEngine.step()` runs these stages in order:
    hyperthermia, pneumothorax, embolism, and pneumoperitoneum, and apply their
    effects on metabolism, heat, chest-wall stiffness, lung collapse, and shunt.
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, glucose and
-   lactate metabolism, cardioplegia, coronary perfusion, hemodynamics and fluid
-   balance, cardiac rhythm, and regional arterial ECMO/CPB gas mixing.
+   lactate metabolism, cardioplegia, post-bypass vasoplegia, hemodynamics and
+   fluid balance (advancing coronary perfusion inside hemodynamic substeps),
+   temporary pacing and cardiac rhythm, and regional arterial ECMO/CPB gas
+   mixing.
 7. Update core temperature, refresh post-temperature respiratory gases and
    coagulation state, copy physiology outputs into `SimulationState`, and
    update cerebral oxygenation and function.
@@ -119,8 +121,9 @@ and locks treatment controls and the debrief. Open simulations also stop
 recording and disable treatment controls at irreversible arrest.
 
 [`clinical_actions.py`](../anasim/core/clinical_actions.py) checks intubation
-conditions and clinical safety warnings when learner actions are applied, and
-[`exam.py`](../anasim/core/exam.py) derives timestamped bedside physical exam
+conditions, blocking safety guardrails, and non-blocking clinical safety
+warnings when learner actions are applied, and [`exam.py`](../anasim/core/exam.py)
+derives timestamped bedside physical exam
 and focused ultrasound findings directly from live engine physiology for the
 Exam & labs tab and case debrief timeline. The
 [model guide](MODELS.md#cases-and-clinical-actions) describes case behavior,

@@ -32,6 +32,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Marx et al. (1970). *Br J Anaesth*. [Static compliance before and after vaginal delivery](https://pubmed.ncbi.nlm.nih.gov/5504452/).
 - Humphries et al. (2019). *J Matern Fetal Neonatal Med*. [Supine positioning and maternal hemodynamics in late pregnancy](https://pubmed.ncbi.nlm.nih.gov/29772936/).
 - Gin and Chan (1994). *Anesthesiology*. [Decreased isoflurane MAC in pregnant humans](https://pubmed.ncbi.nlm.nih.gov/7943833/).
+- Abbassi-Ghanavati et al. (2009). *Obstet Gynecol*. [Pregnancy and laboratory studies: a reference table for clinicians](https://pubmed.ncbi.nlm.nih.gov/19935037/).
 - Keir et al. (2020). *Hypertension*. [Age, sex, and resting muscle sympathetic nerve activity variability in healthy adults](https://pubmed.ncbi.nlm.nih.gov/32783757/).
 - Charkoudian et al. (2005). *J Physiol*. [Balance of sympathetic nerve activity, vascular resistance, and cardiac output in normotensive humans](https://pubmed.ncbi.nlm.nih.gov/16037092/).
 - Charkoudian et al. (2006). *J Physiol*. [Vascular adrenergic responsiveness and tonic sympathetic nerve activity in humans](https://pubmed.ncbi.nlm.nih.gov/16513672/).
@@ -87,6 +88,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Vuyk et al. (2009). *Anesth Analg*. [Midazolam reduces propofol clearance](https://pubmed.ncbi.nlm.nih.gov/19372331/).
 - Lichtenbelt et al. (2010). *Anesth Analg*. [Propofol reduces midazolam distribution and clearance](https://pubmed.ncbi.nlm.nih.gov/20435936/).
 - Short et al. (1992). *Br J Anaesth*. [Midazolam-propofol hypnotic synergy](https://pubmed.ncbi.nlm.nih.gov/1389820/).
+- Inagaki et al. (1993). *Anesth Analg*. [Midazolam reduction of halothane MAC in humans](https://pubmed.ncbi.nlm.nih.gov/8452276/).
+- Wilder-Smith et al. (2001). *Can J Anaesth*. [Midazolam premedication and propofol requirements across multiple anesthetic endpoints](https://pubmed.ncbi.nlm.nih.gov/11394510/).
+- Vuyk et al. (2004). *Anesthesiology*. [Bispectral index and responsiveness during propofol-midazolam sedation](https://pubmed.ncbi.nlm.nih.gov/14695741/).
 - Marty et al. (1986a). *Anesth Analg*. [Diazepam and midazolam effects on baroreflex control and sympathetic activity](https://pubmed.ncbi.nlm.nih.gov/2935050/).
 - Marty et al. (1986b). *Anesthesiology*. [Effects of midazolam on the coronary circulation in coronary artery disease](https://pubmed.ncbi.nlm.nih.gov/2936281/).
 - Forster et al. (1980). *Br J Anaesth*. [Intravenous midazolam as an induction agent in volunteers](https://pubmed.ncbi.nlm.nih.gov/6108124/).
@@ -150,8 +154,13 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Strum and Eger (1987). *Anesth Analg*. [Sevoflurane blood, saline, and oil partition coefficients](https://pubmed.ncbi.nlm.nih.gov/3605675/).
 - Yasuda et al. (1989). *Anesth Analg*. [Human tissue solubilities of sevoflurane, isoflurane, and halothane](https://pubmed.ncbi.nlm.nih.gov/2774233/).
 - Shiraishi and Ikeda (1990). *J Clin Anesth*. [Sevoflurane uptake and hepatic biotransformation in humans](https://pubmed.ncbi.nlm.nih.gov/2271202/).
+- Conzen et al. (1992). *Anesth Analg*. [Systemic and regional hemodynamics of isoflurane and sevoflurane in rats](https://pubmed.ncbi.nlm.nih.gov/1734802/).
+- Summers et al. (1996). *Clin Sci (Lond)*. [Subcutaneous abdominal adipose tissue blood flow and obesity](https://pubmed.ncbi.nlm.nih.gov/8976802/).
 - Mapleson (1996). *Br J Anaesth*. [Age-related MAC formula](https://pubmed.ncbi.nlm.nih.gov/8777094/).
+- Eger et al. (1997). *Anesthesiology*. [Recovery and kinetic characteristics of desflurane and sevoflurane after 8-h exposure](https://pubmed.ncbi.nlm.nih.gov/9316955/).
 - Nickalls and Mapleson (2003). *Br J Anaesth*. [Sevoflurane MAC](https://pubmed.ncbi.nlm.nih.gov/12878613/).
+- Eger and Saidman (2005). *Anesth Analg*. [Inhaled anesthetic uptake and intertissue diffusion to and from fat](https://pubmed.ncbi.nlm.nih.gov/15781517/).
+- Frayn and Karpe (2014). *Int J Obes (Lond)*. [Regulation of human subcutaneous adipose tissue blood flow](https://pubmed.ncbi.nlm.nih.gov/24166067/).
 - Yasuda et al. (1991). *Anesth Analg*. [Sevoflurane and isoflurane uptake and washout](https://pubmed.ncbi.nlm.nih.gov/1994760/).
 - Carpenter et al. (1986). *Anesth Analg*. [Inhaled anesthetic kinetics in humans](https://pubmed.ncbi.nlm.nih.gov/3706798/).
 - Lockwood et al. (1997). *Br J Anaesth*. [Effect of temperature on volatile anesthetic blood-gas solubility](https://pubmed.ncbi.nlm.nih.gov/9389273/).
@@ -161,6 +170,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 ## Anesthetic depth and responsiveness
 
 - Bouillon et al. (2004a). *Anesthesiology*. [Propofol-remifentanil interaction for hypnosis, BIS, and tolerance of laryngoscopy](https://pubmed.ncbi.nlm.nih.gov/15166553/).
+- Glass et al. (1997). *Anesthesiology*. [Bispectral analysis of sedation and memory during propofol, midazolam, isoflurane, and alfentanil](https://pubmed.ncbi.nlm.nih.gov/9105228/).
+- Hendrickx et al. (2008). *Anesth Analg*. [Anesthetic interactions producing hypnosis and immobility](https://pubmed.ncbi.nlm.nih.gov/18633028/).
 - Mertens et al. (2003). *Anesthesiology*. [Propofol-remifentanil interaction for laryngoscopy, surgery, and awakening](https://pubmed.ncbi.nlm.nih.gov/12883407/).
 - Manyam et al. (2006). *Anesthesiology*. [Sevoflurane-remifentanil response surface for sedation and analgesia](https://pubmed.ncbi.nlm.nih.gov/16871060/).
 - Hannivoort et al. (2016). *Br J Anaesth*. [Propofol-sevoflurane-remifentanil interaction for laryngoscopy](https://pubmed.ncbi.nlm.nih.gov/27106965/).
@@ -233,6 +244,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Meyhoff et al. (2009). *Anesth Analg*. [Ideal versus corrected body weight for rocuronium in obese patients](https://pubmed.ncbi.nlm.nih.gov/19690247/).
 - Roy et al. (2002). *Anesthesiology*. [Succinylcholine concentration-effect model](https://pubmed.ncbi.nlm.nih.gov/12411790/).
 - Kopman et al. (2003). *Anesthesiology*. [Succinylcholine dose, onset, and twitch recovery](https://pubmed.ncbi.nlm.nih.gov/14576537/).
+- Szalados et al. (1990). *Anesth Analg*. [Effect of d-tubocurarine pretreatment on succinylcholine dose-response](https://pubmed.ncbi.nlm.nih.gov/2363529/).
+- Kim et al. (2014). *Korean J Anesthesiol*. [Rocuronium pretreatment dose and succinylcholine onset time](https://pubmed.ncbi.nlm.nih.gov/25006369/).
 - Martyn and Richtsfeld (2006). *Anesthesiology*. [Succinylcholine-induced hyperkalemia](https://pubmed.ncbi.nlm.nih.gov/16394702/).
 - Chung and Rowbottom (1993). *Anaesthesia*. [Small-dose intravenous succinylcholine for laryngospasm](https://pubmed.ncbi.nlm.nih.gov/8460802/).
 - Lee (1975). *Br J Anaesth*. [Phase II dual block and train-of-four fade after succinylcholine](https://pubmed.ncbi.nlm.nih.gov/1201162/).
@@ -284,6 +297,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Grounds et al. (1985). *Anaesthesia*. [Hemodynamic effects of intravenous propofol versus thiopental induction](https://pubmed.ncbi.nlm.nih.gov/3876040/).
 - Morley et al. (2010). *Anesth Analg*. [Fasting, baseline pressure, and hypotension during propofol induction](https://pubmed.ncbi.nlm.nih.gov/20861421/).
 - Malan et al. (1995). *Anesthesiology*. [Sevoflurane cardiac output and vascular resistance in volunteers](https://pubmed.ncbi.nlm.nih.gov/7486177/).
+- Ebert and Kampine (1989). *Anesth Analg*. [Nitrous oxide augmentation of sympathetic outflow in humans](https://pubmed.ncbi.nlm.nih.gov/2782644/).
+- Ebert (1990). *Anesthesiology*. [Nitrous oxide effects on baroreflex control of heart rate and sympathetic nerve activity](https://pubmed.ncbi.nlm.nih.gov/2297118/).
 - Thwaites et al. (1997). *Br J Anaesth*. [Inhalation induction with sevoflurane versus intravenous propofol](https://pubmed.ncbi.nlm.nih.gov/9135350/).
 - Kirkbride et al. (2001). *Anesth Analg*. [Induction of anesthesia in the elderly with sevoflurane versus propofol](https://pubmed.ncbi.nlm.nih.gov/11682393/).
 - Rooke et al. (1996). *Anesth Analg*. [Hemodynamic effects of sevoflurane and isoflurane in patients with coronary artery disease and chronic hypertension](https://pubmed.ncbi.nlm.nih.gov/8638784/).
@@ -393,6 +408,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - DailyMed (2025). [Vasopressin injection prescribing information](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=971f9b1c-6094-4f80-920b-cb5d7e62950a).
 - Bauer et al. (2022). *Crit Care Explor*. [Arterial pH and hemodynamic response to vasopressin in septic shock](https://pubmed.ncbi.nlm.nih.gov/35156051/).
 - Ebert et al. (1986). *J Clin Invest*. [Vasopressin cardiac and cardiopulmonary baroreflex responses in humans](https://pubmed.ncbi.nlm.nih.gov/3514673/).
+- Tsuneyoshi et al. (2001). *Crit Care Med*. [Low-dose vasopressin in catecholamine-resistant septic shock](https://pubmed.ncbi.nlm.nih.gov/11373409/).
+- Patel et al. (2002). *Anesthesiology*. [Vasopressin versus norepinephrine in septic shock](https://pubmed.ncbi.nlm.nih.gov/11873030/).
+- Levy et al. (1997). *Intensive Care Med*. [Norepinephrine plus dobutamine versus epinephrine in septic shock](https://pubmed.ncbi.nlm.nih.gov/9083230/).
 - Kates and Leier (1978). *Clin Pharmacol Ther*. [Dobutamine PK in heart failure](https://pubmed.ncbi.nlm.nih.gov/699477/).
 - Daly et al. (1997). *Am J Cardiol*. [Dobutamine dose-concentration relationship](https://pubmed.ncbi.nlm.nih.gov/9165162/).
 - Magnani et al. (1977). *J Int Med Res*. [Dobutamine dose response](https://pubmed.ncbi.nlm.nih.gov/838109/).
@@ -420,6 +438,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Hinderling et al. (1985). *J Pharm Sci*. [Atropine PK](https://pubmed.ncbi.nlm.nih.gov/4032240/) and [peripheral-compartment PD](https://pubmed.ncbi.nlm.nih.gov/4032241/).
 - Yamaguchi et al. (1988). *Can J Anaesth*. [Atropine HR response during anesthesia](https://pubmed.ncbi.nlm.nih.gov/3168130/).
 - Horiguchi and Nishikawa (2002). *Anesth Analg*. [Atropine dose-response awake and during propofol anesthesia](https://pubmed.ncbi.nlm.nih.gov/12145057/).
+- Kimura et al. (2002). *J Anesth*. [Heart-rate responses to neostigmine and atropine under propofol versus isoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/14566492/).
+- Kanaya et al. (2003). *Anesthesiology*. [Differential effects of propofol and sevoflurane on heart rate variability](https://pubmed.ncbi.nlm.nih.gov/12502976/).
 - Ali-Melkkilä et al. (1993). *Acta Anaesthesiol Scand*. [Anticholinergic PK/PD review](https://pubmed.ncbi.nlm.nih.gov/8249551/).
 - Jose and Collison (1970). *Cardiovasc Res*. [Normal range and age dependence of intrinsic HR](https://pubmed.ncbi.nlm.nih.gov/4192616/).
 - Dauchot and Gravenstein (1971). *Clin Pharmacol Ther*. [Age dependence of ECG and HR responses to atropine](https://pubmed.ncbi.nlm.nih.gov/5554942/).
@@ -436,6 +456,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Idvall et al. (1979). *Br J Anaesth*. [Ketamine anesthesia and hemodynamics](https://pubmed.ncbi.nlm.nih.gov/526385/).
 - Tweed et al. (1972). *Anesthesiology*. [Circulatory responses to ketamine](https://pubmed.ncbi.nlm.nih.gov/4652778/).
 - Bovill and Dundee (1972). *Anaesthesia*. [Ketamine cardiovascular responses after atropine and adrenergic blockade](https://pubmed.ncbi.nlm.nih.gov/5041076/).
+- Traber and Wilson (1969). *Anesth Analg*. [Involvement of the sympathetic nervous system in the pressor response to ketamine](https://pubmed.ncbi.nlm.nih.gov/5251279/).
+- Chodoff (1972). *Anesth Analg*. [Evidence for central adrenergic action of ketamine](https://pubmed.ncbi.nlm.nih.gov/5062127/).
+- Stanley (1973). *Anesthesiology*. [Blood-pressure and pulse-rate responses to ketamine during general anesthesia](https://pubmed.ncbi.nlm.nih.gov/4761024/).
+- Bidwai et al. (1975). *Anesth Analg*. [Cardiovascular effects of ketamine during halothane and enflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/1237245/).
+- Guit et al. (1991). *Anaesthesia*. [Ketamine with propofol for total intravenous anesthesia](https://pubmed.ncbi.nlm.nih.gov/1996747/).
+- Hui et al. (1995). *Anesthesiology*. [Additive interactions between propofol and ketamine for anesthesia induction](https://pubmed.ncbi.nlm.nih.gov/7879932/).
 - Bålfors et al. (1983). *Anesth Analg*. [Droperidol and central hemodynamics after ketamine in atherosclerotic disease](https://pubmed.ncbi.nlm.nih.gov/6829922/).
 - Waxman et al. (1980). *Anesth Analg*. [Cardiovascular effects of ketamine induction in critically ill patients](https://pubmed.ncbi.nlm.nih.gov/7189381/).
 - Akine et al. (2001). *Auton Neurosci*. [Ketamine and propofol depress baroreflex sensitivity](https://pubmed.ncbi.nlm.nih.gov/11476280/).
@@ -473,6 +499,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Wetzel et al. (1985). *Anesth Analg*. [Hemodynamic responses to surgical incision in brain-dead organ donors](https://pubmed.ncbi.nlm.nih.gov/3882020/).
 - Pennefather et al. (1993). *Anaesthesia*. [Hemodynamic and catecholamine responses during organ retrieval in brain-dead donors](https://pubmed.ncbi.nlm.nih.gov/8285321/).
 - Pennefather et al. (1995). *Transplantation*. [Low-dose arginine vasopressin hemodynamics in brain-dead organ donors](https://pubmed.ncbi.nlm.nih.gov/7839429/).
+- Meyfroidt et al. (2019). *Intensive Care Med*. [Management of the brain-dead donor in the ICU](https://pubmed.ncbi.nlm.nih.gov/30741327/).
 - de Vries et al. (1998). *Anesth Analg*. [Cerebral oxygen uptake and EEG during defibrillation threshold testing](https://pubmed.ncbi.nlm.nih.gov/9661538/).
 - Brian (1998). *Anesthesiology*. [CO₂ and the cerebral circulation](https://pubmed.ncbi.nlm.nih.gov/9605698/).
 - Battisti-Charbonney et al. (2011). *J Physiol*. [Cerebrovascular response to CO₂ in humans](https://pubmed.ncbi.nlm.nih.gov/21521758/).
@@ -504,6 +531,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Greenberg et al. (1979). *Am Heart J*. [Role of atrial systole in left ventricular stroke volume across filling pressures](https://pubmed.ncbi.nlm.nih.gov/495426/).
 - Kudlicka et al. (2015). *J Transl Med*. [Ventricular effective refractory period during mild hypothermia in swine](https://pubmed.ncbi.nlm.nih.gov/25886318/).
 - Dietrichs et al. (2020). *Cardiovasc Res*. [Hypothermia effects on action potential duration and electrophysiology in rabbit hearts](https://pubmed.ncbi.nlm.nih.gov/32031595/).
+- Reade (2007). *Anaesthesia*. [Temporary epicardial pacing after cardiac surgery (Part 1)](https://pubmed.ncbi.nlm.nih.gov/17300304/) and [(Part 2)](https://pubmed.ncbi.nlm.nih.gov/17381573/).
+- Crossley et al. (2011). *Heart Rhythm*. [HRS/ASA expert consensus statement on perioperative management of cardiac implantable electronic devices](https://pubmed.ncbi.nlm.nih.gov/21722856/).
 - Mittal et al. (1999). *J Am Coll Cardiol*. [Rectilinear biphasic versus monophasic waveform defibrillation of ventricular fibrillation](https://pubmed.ncbi.nlm.nih.gov/10551711/).
 - Mittal et al. (2000). *Circulation*. [Rectilinear biphasic versus monophasic cardioversion of atrial fibrillation](https://pubmed.ncbi.nlm.nih.gov/10725288/).
 - Glover et al. (2008). *Heart*. [Biphasic escalating shock energy for atrial fibrillation cardioversion](https://pubmed.ncbi.nlm.nih.gov/17591649/).
@@ -568,6 +597,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Heinonen et al. (2015). *Basic Clin Pharmacol Toxicol*. [Lipid emulsion and lidocaine toxicity in volunteers](https://pubmed.ncbi.nlm.nih.gov/25207682/).
 - Dureau et al. (2016). *Anesthesiology*. [Intralipid effects on tolerated doses and peak concentrations of ropivacaine and levobupivacaine in volunteers](https://pubmed.ncbi.nlm.nih.gov/27404223/).
 - Kuo and Akpa (2013). *Anesthesiology*. [Human PBPK modeling of lipid emulsion partitioning in bupivacaine overdose](https://pubmed.ncbi.nlm.nih.gov/23459217/).
+- French et al. (2011). *Clin Toxicol (Phila)*. [Partition constant and volume of distribution as predictors of lipid rescue efficacy](https://pubmed.ncbi.nlm.nih.gov/21981684/).
 - Fettiplace et al. (2014). *Anesthesiology*. [Cardiotonic effect of lipid emulsion in cardiac toxicity](https://pubmed.ncbi.nlm.nih.gov/24496123/).
 - Hiller et al. (2009). *Anesthesiology*. [Epinephrine threshold effect during lipid resuscitation from bupivacaine overdose](https://pubmed.ncbi.nlm.nih.gov/19704251/).
 - Di Gregorio et al. (2009). *Crit Care Med*. [Lipid emulsion versus vasopressin and epinephrine in rat bupivacaine cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/19237909/).
@@ -579,6 +609,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Barker et al. (1989). *Anesthesiology*. [Effect of methemoglobinemia on two-wavelength pulse oximetry in dogs](https://pubmed.ncbi.nlm.nih.gov/2912291/).
 - Kessler et al. (1986). *Anesthesiology*. [Spurious pulse oximeter desaturation with intravenous methylene blue](https://pubmed.ncbi.nlm.nih.gov/3767045/).
 - Rong et al. (2019). *Anesth Analg*. [Rapid pulse oximetry drop after intraoperative methylene blue administration](https://pubmed.ncbi.nlm.nih.gov/31397700/).
+- Peter et al. (2000). *Eur J Clin Pharmacol*. [Pharmacokinetics and organ distribution of intravenous and oral methylene blue](https://pubmed.ncbi.nlm.nih.gov/10952480/).
+- Licker et al. (2008). *Anaesthesia*. [Effects of methylene blue on propofol requirement during anesthesia induction and surgery](https://pubmed.ncbi.nlm.nih.gov/18336484/).
+- Kirov et al. (2001). *Crit Care Med*. [Infusion of methylene blue in human septic shock](https://pubmed.ncbi.nlm.nih.gov/11588440/).
 
 ## Fluids
 
@@ -690,6 +723,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Goodman et al. (1987). *Br J Anaesth*. [Some ventilatory effects of propofol as sole anaesthetic agent](https://pubmed.ncbi.nlm.nih.gov/3122806/).
 - Blouin et al. (1991). *Anesthesiology*. [Time course of ventilatory depression following induction doses of propofol and thiopental](https://pubmed.ncbi.nlm.nih.gov/1741514/).
 - Ferguson and Drummond (2006). *Br J Anaesth*. [Fentanyl effects on breathing timing and tidal volume under sevoflurane](https://pubmed.ncbi.nlm.nih.gov/16449234/).
+- Dahan et al. (2001). *Anesthesiology*. [Interaction of subanesthetic sevoflurane and alfentanil on ventilatory control](https://pubmed.ncbi.nlm.nih.gov/11465624/).
 - Egan et al. (2004). *Br J Anaesth*. [Remifentanil bolus pharmacokinetics, respiratory safety, and age sensitivity](https://pubmed.ncbi.nlm.nih.gov/14970134/).
 - Blouin et al. (1993). *Anesthesiology*. [Propofol depresses hypoxic ventilatory response](https://pubmed.ncbi.nlm.nih.gov/8267192/).
 - Nieuwenhuijs et al. (2000). *Anesthesiology*. [Acute and sustained hypoxic responses during propofol sedation](https://pubmed.ncbi.nlm.nih.gov/10638898/).
@@ -698,6 +732,9 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Bailey et al. (1990). *Anesthesiology*. [Hypoxemia and apnea after sedation with midazolam and fentanyl](https://pubmed.ncbi.nlm.nih.gov/2122773/).
 - Dahan et al. (1998). *Anesthesiology*. [Morphine effects on ventilatory control in men and women](https://pubmed.ncbi.nlm.nih.gov/9579498/).
 - Knill and Gelb (1978). *Anesthesiology*. [Hypoxic and hypercapnic ventilatory responses during halothane](https://pubmed.ncbi.nlm.nih.gov/697078/).
+- Yacoub et al. (1976). *Anesthesiology*. [Depression of hypoxic ventilatory response by nitrous oxide](https://pubmed.ncbi.nlm.nih.gov/973689/).
+- Knill and Clement (1982). *Can Anaesth Soc J*. [Variable effects of anesthetics including nitrous oxide on hypoxic ventilatory response](https://pubmed.ncbi.nlm.nih.gov/6802469/).
+- Dahan and Ward (1994). *Br J Anaesth*. [Effects of 20% nitrous oxide on hypercapnic and sustained hypoxic ventilatory responses](https://pubmed.ncbi.nlm.nih.gov/8110542/).
 - Sarton et al. (1996). *Anesthesiology*. [Sevoflurane, stimulation, and hypoxic ventilatory response](https://pubmed.ncbi.nlm.nih.gov/8712445/).
 - Nieuwenhuijs et al. (2001). *Anesthesiology*. [Propofol effects on ventilatory control](https://pubmed.ncbi.nlm.nih.gov/11605929/).
 - Pandit et al. (1999). *Br J Anaesth*. [Sevoflurane and hypercapnic ventilatory response](https://pubmed.ncbi.nlm.nih.gov/10618930/).
@@ -822,6 +859,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - DailyMed (2024). [Ryanodex (dantrolene) prescribing information](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=8f7b3ac0-604d-4c78-b545-5e0f8ea3d698).
 - Flewellen et al. (1983). *Anesthesiology*. [Dantrolene dose response in awake man](https://pubmed.ncbi.nlm.nih.gov/6614536/).
 - Visoiu et al. (2014). *Anesth Analg*. [Anesthetic drugs and onset of malignant hyperthermia](https://pubmed.ncbi.nlm.nih.gov/24445637/).
+- Larach et al. (2010). *Anesth Analg*. [Clinical presentation, treatment, and complications of malignant hyperthermia in North America](https://pubmed.ncbi.nlm.nih.gov/20081135/).
 
 ## Ventilator waveforms
 
@@ -919,6 +957,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Bear et al. (2026). *ASAIO J*. [2025 ELSO consensus statement on nutrition therapy and lipid surveillance during adult ECMO](https://pubmed.ncbi.nlm.nih.gov/41588618/).
 - Richardson et al. (2021). *ASAIO J*. [ELSO interim guideline consensus statement on adult extracorporeal cardiopulmonary resuscitation](https://pubmed.ncbi.nlm.nih.gov/33627592/).
 - Bělohlávek et al. (2012). *Crit Care*. [Coronary and carotid perfusion during venoarterial ECMO in porcine cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/22424292/).
+- Engelman et al. (2015). *Ann Thorac Surg*. [STS/SCA/AmSECT guidelines for temperature management during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/26234862/).
+- Argenziano et al. (1998). *J Thorac Cardiovasc Surg*. [Predisposing factors and vasopressin treatment for vasodilatory shock after cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/9832689/).
+- Hajjar et al. (2017). *Anesthesiology*. [Vasopressin versus norepinephrine in vasoplegic shock after cardiac surgery (VANCS)](https://pubmed.ncbi.nlm.nih.gov/27841822/).
+- Leyh et al. (2003). *J Thorac Cardiovasc Surg*. [Methylene blue for norepinephrine-refractory vasoplegia after cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/12830064/).
+- Levin et al. (2004). *Ann Thorac Surg*. [Methylene blue for vasoplegic syndrome after cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/14759425/).
 
 ### Heparin, protamine, and hemostasis
 
@@ -949,6 +992,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Gertler et al. (2011). *J Cardiothorac Vasc Anesth*. [ROTEM and Multiplate validity at high heparin concentrations and protamine reversal in vitro](https://pubmed.ncbi.nlm.nih.gov/21315618/).
 - Baksaas-Aasen et al. (2021). *Intensive Care Med*. [Viscoelastic hemostatic assay augmented protocols in major trauma hemorrhage (ITACTIC)](https://pubmed.ncbi.nlm.nih.gov/33048195/).
 - Dirkmann et al. (2013). *J Trauma Acute Care Surg*. [Acidosis, hypothermia, and tranexamic acid effects on tPA-evoked ROTEM hyperfibrinolysis](https://pubmed.ncbi.nlm.nih.gov/23354242/).
+- Dowd et al. (2002). *Anesthesiology*. [Pharmacokinetics of tranexamic acid during cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/12151929/).
+- Grassin-Delyle et al. (2013). *Br J Anaesth*. [Population pharmacokinetics of tranexamic acid during adult cardiopulmonary bypass](https://pubmed.ncbi.nlm.nih.gov/23880099/).
+- Picetti et al. (2019). *Blood Coagul Fibrinolysis*. [Tranexamic acid concentration needed to inhibit fibrinolysis](https://pubmed.ncbi.nlm.nih.gov/30585835/).
+- Zufferey et al. (2021). *Anesthesiology*. [Model-based meta-analysis of tranexamic acid exposure, blood loss, and seizures in cardiac surgery](https://pubmed.ncbi.nlm.nih.gov/33316069/).
+- Schöchl et al. (2009). *J Trauma*. [Hyperfibrinolysis after major trauma and thrombelastometry lysis patterns](https://pubmed.ncbi.nlm.nih.gov/19590321/).
 
 ## Airway, thoracic, and embolic crises
 
@@ -964,6 +1012,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - McIntyre and Sasahara (1971). *Am J Cardiol*. [Hemodynamic response to acute pulmonary embolism without prior cardiopulmonary disease](https://pubmed.ncbi.nlm.nih.gov/5155756/).
 - Eriksson et al. (1989). *Chest*. [Alveolar dead space and arterial-to-end-tidal CO₂ gradient in pulmonary embolism](https://pubmed.ncbi.nlm.nih.gov/2752819/).
 - Marti et al. (2015). *Eur Heart J*. [Systemic thrombolytic therapy and major bleeding in acute pulmonary embolism](https://pubmed.ncbi.nlm.nih.gov/24917641/).
+- Dalla-Volta et al. (1992). *J Am Coll Cardiol*. [PAIMS 2: alteplase combined with heparin versus heparin in acute pulmonary embolism](https://pubmed.ncbi.nlm.nih.gov/1512328/).
+- Meneveau et al. (1998). *J Am Coll Cardiol*. [Two-hour streptokinase versus alteplase in acute massive pulmonary embolism](https://pubmed.ncbi.nlm.nih.gov/9562007/).
 - Mirski et al. (2007). *Anesthesiology*. [Diagnosis and treatment of vascular air embolism](https://pubmed.ncbi.nlm.nih.gov/17197859/).
 - Munson and Merrick (1966). *Anesthesiology*. [Nitrous oxide effect on lethal venous air embolism in rabbits](https://pubmed.ncbi.nlm.nih.gov/5924551/).
 
@@ -977,6 +1027,11 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Loring et al. (2014). *J Appl Physiol*. [Chest-wall versus lung elastance during pneumoperitoneum in obese adults](https://pubmed.ncbi.nlm.nih.gov/25213641/).
 - Tan et al. (1992). *Can J Anaesth*. [CO₂ absorption and gas exchange during pelvic laparoscopy](https://pubmed.ncbi.nlm.nih.gov/1394755/).
 - Mullett et al. (1993). *Anesth Analg*. [Pulmonary CO₂ elimination during intraperitoneal and extraperitoneal insufflation](https://pubmed.ncbi.nlm.nih.gov/8452278/).
+- Odeberg et al. (1994). *Acta Anaesthesiol Scand*. [Hemodynamic effects of pneumoperitoneum and posture during propofol anesthesia](https://pubmed.ncbi.nlm.nih.gov/8023669/).
+- Hirvonen et al. (2000). *Surg Endosc*. [Hemodynamic effects of anesthesia, head-up tilt, and carbon dioxide pneumoperitoneum](https://pubmed.ncbi.nlm.nih.gov/10741448/).
+- Kashtan et al. (1981). *J Surg Res*. [Hemodynamic effects of increased abdominal pressure in dogs](https://pubmed.ncbi.nlm.nih.gov/7230773/).
+- Takata et al. (1990). *J Appl Physiol*. [Effects of abdominal pressure on venous return and abdominal vascular zone conditions in dogs](https://pubmed.ncbi.nlm.nih.gov/2076989/).
+- Demyttenaere et al. (2007). *Surg Endosc*. [Effect of pneumoperitoneum on renal perfusion and function](https://pubmed.ncbi.nlm.nih.gov/17160650/).
 
 ## Neuraxial anesthesia
 
@@ -996,6 +1051,10 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Hirabayashi et al. (1995). *Br J Anaesth*. [Subarachnoid hyperbaric amethocaine spread across pregnancy trimesters](https://pubmed.ncbi.nlm.nih.gov/7734254/).
 - Lee et al. (2009b). *J Clin Anesth*. [Second-trimester hyperbaric bupivacaine spinal sensory spread in pregnancy](https://pubmed.ncbi.nlm.nih.gov/20006255/).
 - Kopp et al. (2026). *Reg Anesth Pain Med*. [ASRA 5th edition guidelines for regional anesthesia during antithrombotic or thrombolytic therapy](https://pubmed.ncbi.nlm.nih.gov/39880411/).
+- Liu et al. (1996). *Anesthesiology*. [Dose-response characteristics of spinal bupivacaine in volunteers](https://pubmed.ncbi.nlm.nih.gov/8873542/).
+- Langesæter et al. (2008). *Anesthesiology*. [Continuous invasive blood pressure and cardiac output monitoring during cesarean delivery](https://pubmed.ncbi.nlm.nih.gov/18946298/).
+- Dyer et al. (2009). *Anesthesiology*. [Ephedrine, phenylephrine, and oxytocin hemodynamics during spinal anesthesia for cesarean delivery](https://pubmed.ncbi.nlm.nih.gov/19741494/).
+- Ngan Kee et al. (2015). *Anesthesiology*. [Norepinephrine versus phenylephrine during spinal anesthesia for cesarean delivery](https://pubmed.ncbi.nlm.nih.gov/25635593/).
 
 ## Scenario guidance
 

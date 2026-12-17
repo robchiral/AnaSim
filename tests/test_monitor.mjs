@@ -142,6 +142,7 @@ function setupPage(t) {
     getComputedStyle: globalThis.getComputedStyle ?? (() => ({ getPropertyValue: () => "" })),
   });
   return {
+    root,
     elements,
     frames,
     drawFrame() {
@@ -293,23 +294,20 @@ test("monitor rounds integer numerics to nearest whole number", (t) => {
 });
 
 test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lane bounds", (t) => {
-  setupPage(t);
+  const { root } = setupPage(t);
   const drawnY = [];
-  const ctx = {
+  const ecgCanvas = root.querySelector('.wave[data-wave="ecg"] canvas');
+  ecgCanvas.clientWidth = 200;
+  ecgCanvas.clientHeight = 80;
+  ecgCanvas.width = 200;
+  ecgCanvas.height = 80;
+  ecgCanvas.getContext = () => ({
     setTransform() {}, clearRect() {}, beginPath() {}, stroke() {}, fillText() {},
     moveTo(_x, y) { drawnY.push(y); }, lineTo(_x, y) { drawnY.push(y); },
-  };
-  const canvas = { clientWidth: 200, clientHeight: 80, width: 200, height: 80, getContext: () => ctx };
-  globalThis.document.querySelectorAll = (selector) => {
-    if (selector === ".wave") {
-      return ["ecg", "pleth", "art", "co2", "paw", "flow"].map((name) => ({
-        dataset: { wave: name }, hidden: false, querySelector: () => canvas,
-      }));
-    }
-    return [];
-  };
+  });
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "#0f0" });
   const monitor = new Monitor(BASE_INFO);
+  assert.ok(root.querySelector('.wave[data-wave="cvp"]'), "index.html exposes the cvp waveform lane");
   const ecg = monitor.sweeps.ecg;
   ecg.resize();
   drawnY.length = 0;
@@ -321,19 +319,9 @@ test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lan
 });
 
 test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and prioritizes banner states", (t) => {
-  const { elements } = setupPage(t);
-  const hrClasses = new Set();
-  const hrTile = {
-    dataset: { alarm: "HR" },
-    classList: {
-      toggle(name, force) { force ? hrClasses.add(name) : hrClasses.delete(name); },
-    },
-  };
-  globalThis.document.querySelectorAll = (selector) => {
-    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
-    if (selector === ".monitor [data-alarm]") return [hrTile];
-    return [];
-  };
+  const { root, elements } = setupPage(t);
+  const hrTile = root.querySelector('.monitor [data-alarm="HR"]');
+  const hrClasses = hrTile.classList;
 
   // Explicit test thresholds decouple limit formatting from Python default values.
   const monitor = new Monitor({
@@ -359,14 +347,14 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
     ["Arrest", "CARDIAC ARREST"],
   ]) {
     monitor.updateAlarms({ [key]: "high", HR: "low" });
-    assert.equal(hrClasses.has("alarm-critical"), true);
-    assert.equal(hrClasses.has("alarm-high"), true);
+    assert.equal(hrClasses.contains("alarm-critical"), true);
+    assert.equal(hrClasses.contains("alarm-high"), true);
     assert.deepEqual(bannerChips(elements), { physiologic: [expected], technical: [] });
   }
 
   monitor.updateAlarms({}, { o2_connected: true }, false);
-  assert.equal(hrClasses.has("alarm-critical"), false);
-  assert.equal(hrClasses.has("alarm-high"), false);
+  assert.equal(hrClasses.contains("alarm-critical"), false);
+  assert.equal(hrClasses.contains("alarm-high"), false);
   assert.equal(banner.dataset.severity, "normal");
   assert.deepEqual(bannerChips(elements), { physiologic: [], technical: [] });
 
@@ -415,20 +403,14 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
 });
 
 test("apnea is a high-priority alarm with a timer that replaces the RR and EtCO2 alarms it causes", (t) => {
-  const { elements } = setupPage(t);
-  const rr = { dataset: { alarm: "RR" }, classes: new Set() };
-  rr.classList = { toggle(name, force) { force ? rr.classes.add(name) : rr.classes.delete(name); } };
-  globalThis.document.querySelectorAll = (selector) => {
-    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
-    if (selector === ".monitor [data-alarm]") return [rr];
-    return [];
-  };
+  const { root, elements } = setupPage(t);
+  const rr = root.querySelector('.monitor [data-alarm="RR"]');
   const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ RR: "low", EtCO2: "low" }, { o2_connected: true }, false, { spo2: 98, apnea_s: 14 });
   assert.deepEqual(bannerChips(elements).physiologic, ["RR LOW", "EtCO₂ LOW"]);
   monitor.updateAlarms({ RR: "low", EtCO2: "low", Apnea: "high" }, { o2_connected: true }, false, { spo2: 98, apnea_s: 25 });
   assert.deepEqual(bannerChips(elements).physiologic, ["APNEA 0:25"]);
-  assert.equal(rr.classes.has("alarm-critical"), true);
+  assert.equal(rr.classList.contains("alarm-critical"), true);
   const chip = elements.get("alarm-banner-text").children[0];
   const timer = chip.children.find((child) => child.className === "alarm-timer");
   assert.equal(timer.getAttribute("aria-hidden"), "true", "the timer is not announced every second");
@@ -659,31 +641,27 @@ test("alarm limits open from monitor values, convert display units, and apply th
 });
 
 test("monitor styles SpO2Desat and low FiO2 tiles as critical", (t) => {
-  const { elements } = setupPage(t);
-  const makeTile = (alarm) => {
-    const classes = new Set();
-    return {
-      classes,
-      el: {
-        dataset: { alarm },
-        classList: { toggle(name, force) { force ? classes.add(name) : classes.delete(name); } },
-      },
-    };
-  };
-  const spo2Tile = makeTile("SpO2");
-  const fio2Tile = makeTile("FiO2");
-  globalThis.document.querySelectorAll = (selector) => {
-    if (selector === ".monitor output") return [...elements.values()].filter((el) => el.tag === "output");
-    if (selector === ".monitor [data-alarm]") return [spo2Tile.el, fio2Tile.el];
-    return [];
-  };
+  const { root } = setupPage(t);
+  const spo2Tile = root.querySelector('.monitor [data-alarm="SpO2"]');
+  const fio2Tile = root.querySelector('.monitor [data-alarm="FiO2"]');
   const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ SpO2: "low", SpO2Desat: "low", FiO2: "low" }, { o2_connected: true }, false, { spo2: 81 });
-  assert.equal(spo2Tile.classes.has("alarm-critical"), true);
-  assert.equal(fio2Tile.classes.has("alarm-critical"), true);
+  assert.equal(spo2Tile.classList.contains("alarm-critical"), true);
+  assert.equal(fio2Tile.classList.contains("alarm-critical"), true);
   monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: 88 });
-  assert.equal(spo2Tile.classes.has("alarm-critical"), false);
-  assert.equal(spo2Tile.classes.has("alarm-low"), true);
+  assert.equal(spo2Tile.classList.contains("alarm-critical"), false);
+  assert.equal(spo2Tile.classList.contains("alarm-low"), true);
+  monitor.destroy();
+});
+
+test("monitor displays VenousSuction and RewarmGradient extracorporeal alarms", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  monitor.updateAlarms({ VenousSuction: "high", RewarmGradient: "high" }, { o2_connected: true }, false, { spo2: 98 });
+  const text = allChips(elements);
+  assert.match(text, /VENOUS SUCTION/i);
+  assert.match(text, /REWARM/i);
+  assert.equal(elements.get("alarm-banner").dataset.severity, "critical");
   monitor.destroy();
 });
 

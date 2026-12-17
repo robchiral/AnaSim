@@ -126,33 +126,6 @@ def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
             step_headless(eng, 2.0)
         pip_pneumo = float(eng.state.paw_peak)
 
-    # Decelerating-flow (PCV-VG) sensitivity for unrecorded-mode cases.
-    if vent_mode == "PCV-VG":
-        pip_open_pcvvg = pip_open
-        pip_pneumo_pcvvg = pip_pneumo
-    else:
-        eng_pc = SimulationEngine(
-            patient,
-            SimulationConfig(mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1),
-        )
-        eng_pc.start()
-        eng_pc.set_vent_settings(
-            rr=payload["rr"],
-            vt=payload["vt_ml"] / 1000.0,
-            peep=payload["peep"],
-            ie="1:2",
-            mode="PCV-VG",
-        )
-        for _ in range(60):
-            step_headless(eng_pc, 2.0)
-        pip_open_pcvvg = float(eng_pc.state.paw_peak)
-        pip_pneumo_pcvvg = pip_open_pcvvg
-        if payload["is_lap"]:
-            eng_pc.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
-            for _ in range(120):
-                step_headless(eng_pc, 2.0)
-            pip_pneumo_pcvvg = float(eng_pc.state.paw_peak)
-
     bmi = float(r["weight_kg"]) / ((float(r["height_cm"]) / 100.0) ** 2)
     return {
         "log_id": payload["log_id"],
@@ -166,8 +139,6 @@ def _eval_pip_case(payload: dict[str, Any]) -> dict[str, Any]:
         "pip_open": pip_open,
         "pplat_open": pplat_open,
         "pip_pneumo": pip_pneumo,
-        "pip_open_pcvvg": pip_open_pcvvg,
-        "pip_pneumo_pcvvg": pip_pneumo_pcvvg,
         "is_lap": payload["is_lap"],
         "is_supine": payload["is_supine"],
     }
@@ -353,7 +324,6 @@ def _run_pip_validation(
 
     open_groups: dict[str, Any] = {
         "All open supine": _summarize_group(open_res, "pip_open"),
-        "All open supine (PCV-VG sensitivity)": _summarize_group(open_res, "pip_open_pcvvg"),
     }
     for lbl, lo, hi in bmi_strata:
         sub = [x for x in open_res if lo <= x["bmi"] < hi]
@@ -362,7 +332,6 @@ def _run_pip_validation(
 
     lap_groups: dict[str, Any] = {
         "All laparoscopic (with pneumo 14 mmHg)": _summarize_group(lap_res, "pip_pneumo"),
-        "All laparoscopic (PCV-VG sensitivity)": _summarize_group(lap_res, "pip_pneumo_pcvvg"),
         "All laparoscopic (open baseline, no pneumo)": _summarize_group(lap_res, "pip_open"),
     }
     for lbl, lo, hi in bmi_strata:

@@ -236,17 +236,22 @@ def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> di
     baseline = held(fi, sample, 15.0)
     valid &= np.isfinite(baseline)
     patient = patient_for(case)
-    predictions = {co: np.interp(sample, grid, replay_sevo(patient, grid, inspired, vt, rr, co)) for co in (3.0, 5.0, 7.0)}
-    metrics = phase_metrics(sample, observed, predictions[5.0], baseline, valid, intervals)
+    co_bsa = max(2.5, 2.6 * patient.bsa)
+    co_specs = (("3.0", 3.0), ("bsa", co_bsa), ("5.0", 5.0), ("7.0", 7.0))
+    predictions = {
+        label: np.interp(sample, grid, replay_sevo(patient, grid, inspired, vt, rr, co))
+        for label, co in co_specs
+    }
+    metrics = phase_metrics(sample, observed, predictions["5.0"], baseline, valid, intervals)
     sensitivity = {
-        str(co): phase_metrics(sample, observed, prediction, baseline, valid, intervals)
-        for co, prediction in predictions.items()
+        label: phase_metrics(sample, observed, prediction, baseline, valid, intervals)
+        for label, prediction in predictions.items()
     }
     return dict(
         metrics=metrics,
         cardiac_output_sensitivity=sensitivity,
         valid_fraction=float(np.mean(valid)),
-        _trace=(sample, observed, predictions[5.0], valid, onset),
+        _trace=(sample, observed, predictions["5.0"], valid, onset),
         replay_start=float(start),
         replay_end=float(end),
         onset=onset,
@@ -420,7 +425,7 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             ("all", "washin", "maintenance", "washout"),
             [
                 "Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with PBW-based",
-                "anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min (with 3 and 7 L/min sensitivity runs), and",
+                "anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min (with BSA-scaled 2.6 L/min/m², 3 L/min, and 7 L/min sensitivity runs), and",
                 "fixed patient FRC. The comparator sets end-tidal concentration equal to recorded inspired concentration.",
             ],
         ),
@@ -466,13 +471,25 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             ]
             lines += _subgroup_table(rows, rng)
             if kind == "sevo":
-                lines += ["", "Cardiac output sensitivity (all-phase mean error, 95% CI):", ""]
-                lines += ["| Assumed CO (L/min) | Bias | MAE | RMSE |", "|---:|---|---|---|"]
-                for co in ("3.0", "5.0", "7.0"):
-                    sens = [r["cardiac_output_sensitivity"][co]["all"] for r in rows]
+                lines += ["", "Cardiac output sensitivity (all-phase and maintenance mean error, 95% CI):", ""]
+                lines += [
+                    "| Assumed CO (L/min) | All Bias | All MAE | Maint Bias | Maint MAE |",
+                    "|---|---:|---:|---:|---:|",
+                ]
+                for key, label in (("3.0", "3.0"), ("bsa", "2.6 x BSA"), ("5.0", "5.0"), ("7.0", "7.0")):
+                    if not all(key in r["cardiac_output_sensitivity"] for r in rows):
+                        continue
+                    sens_all = [r["cardiac_output_sensitivity"][key]["all"] for r in rows]
+                    sens_m = [
+                        r["cardiac_output_sensitivity"][key]["maintenance"]
+                        for r in rows
+                        if "maintenance" in r["cardiac_output_sensitivity"][key]
+                    ]
+                    m_bias = mean_ci([m["bias"] for m in sens_m], rng) if sens_m else "-"
+                    m_mae = mean_ci([m["mae"] for m in sens_m], rng) if sens_m else "-"
                     lines.append(
-                        f"| {co} | {mean_ci([m['bias'] for m in sens], rng)} "
-                        f"| {mean_ci([m['mae'] for m in sens], rng)} | {mean_ci([m['rmse'] for m in sens], rng)} |"
+                        f"| {label} | {mean_ci([m['bias'] for m in sens_all], rng)} "
+                        f"| {mean_ci([m['mae'] for m in sens_all], rng)} | {m_bias} | {m_mae} |"
                     )
         if group["exclusions"]:
             lines += ["", "Exclusions among screened cases:", ""]

@@ -53,6 +53,7 @@ class PacingStatus:
     wide_qrs: bool = False
     sv_multiplier: float = 1.0
     async_competition: bool = False
+    afib_tracked: bool = False
     discomfort_stress: float = 0.0  # 0-1 awake transcutaneous stimulation stress
 
 
@@ -65,14 +66,19 @@ class CardiacPacemaker:
         self.route: str = "transcutaneous"
         self.rate_bpm: float = 70.0
         self.output_ma: float = 0.0
+        # Reade 2007 (Parts 1 & 2): temporary epicardial DDD lacks automatic mode
+        # switch and tracks AFib up to the upper tracking rate (default 130 bpm).
+        self.upper_tracking_rate_bpm: float = 130.0
         self.status = PacingStatus()
         self._spike_elapsed_s: float = 0.0
+        self._unpaced_rate_bpm: float = 70.0
         self._silent_latched: bool = False
         self._smoothed_discomfort: float = 0.0
         self._smoothed_sv_mult: float = 1.0
         self._sv_transition_active: bool = False
         self._last_intrinsic_rhythm: RhythmType | None = None
         self._competition_threshold: float | None = None
+        self._competition_vulnerability: float = 0.0
 
     @property
     def is_on(self) -> bool:
@@ -89,6 +95,7 @@ class CardiacPacemaker:
         route: str | None = None,
         rate_bpm: float | None = None,
         output_ma: float | None = None,
+        upper_tracking_rate_bpm: float | None = None,
     ) -> None:
         """Validate and update pacemaker mode, route, rate, and output current."""
         new_route = self.route
@@ -120,12 +127,20 @@ class CardiacPacemaker:
             new_output = bounded_number("pacing output", output_ma, 0.0, max_ma, unit="mA")
         elif new_route != self.route:
             new_output = min(new_output, max_ma)
+        new_utr = self.upper_tracking_rate_bpm
+        if upper_tracking_rate_bpm is not None:
+            new_utr = bounded_number(
+                "upper tracking rate", upper_tracking_rate_bpm, 80.0, 180.0, unit="bpm",
+            )
+        self.upper_tracking_rate_bpm = new_utr
         self.route = new_route
         self.mode = new_mode
         self.rate_bpm = new_rate
         self.output_ma = new_output
+        self._unpaced_rate_bpm = new_rate
         if self.mode == "off":
             self._competition_threshold = None
+            self._competition_vulnerability = 0.0
             self.status = PacingStatus(
                 mode="off",
                 route=self.route,
@@ -319,7 +334,11 @@ class CardiacPacemaker:
             return self.status
 
         mode = self.mode
-        if math.isfinite(energy_failure + hyperkalemia_block + sodium_block + magnesium_block + lap + stimulus_tolerance):
+        if math.isfinite(
+            ischemia + hypoxia + energy_failure + hyperkalemia_block + sodium_block + magnesium_block + lap + stimulus_tolerance
+        ):
+            isch = clamp01(ischemia)
+            hyp = clamp01(hypoxia)
             ef = clamp01(energy_failure)
             hk = clamp01(hyperkalemia_block)
             sb = clamp01(sodium_block)
@@ -327,12 +346,15 @@ class CardiacPacemaker:
             lap_safe = float(lap)
             tol_safe = clamp01(stimulus_tolerance)
         else:
+            isch = clamp01(ischemia) if math.isfinite(ischemia) else 0.0
+            hyp = clamp01(hypoxia) if math.isfinite(hypoxia) else 0.0
             ef = clamp01(energy_failure) if math.isfinite(energy_failure) else 0.0
             hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else 0.0
             sb = clamp01(sodium_block) if math.isfinite(sodium_block) else 0.0
             mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else 0.0
             lap_safe = float(lap) if math.isfinite(lap) else 9.0
             tol_safe = clamp01(stimulus_tolerance) if math.isfinite(stimulus_tolerance) else 1.0
+        self._competition_vulnerability = max(isch, hyp, hk, sb, mg)
         max_block = max(ef, hk, sb, mg)
         # Hysteresis prevents step-rate capture chatter near the SILENT_BLOCK threshold
         # when rate-dependent Na+-channel block (e.g., severe bupivacaine LAST) shifts with HR.
@@ -353,9 +375,12 @@ class CardiacPacemaker:
         capture_div = max(2, math.ceil(self.rate_bpm / max_1to1)) if self.rate_bpm > max_1to1 else 1
         eff_paced_hr = self.rate_bpm / capture_div
 
+        av_conduction_block = max(hk, sb, mg, ef) >= 0.40
+        atrial_standstill = hk >= 0.55
         av_synchrony = (
             mode not in VENTRICULAR_MODES
             and intrinsic_rhythm != RhythmType.AFIB
+            and not atrial_standstill
         )
         discomfort_blend = (
             clamp01(self._smoothed_discomfort / 0.25) if self.route == "transcutaneous" else 0.0
@@ -364,16 +389,45 @@ class CardiacPacemaker:
             inhibit_margin = 2.0 + 3.0 * discomfort_blend
         else:
             inhibit_margin = -1e-6
-        inhibited = mode in DEMAND_MODES and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
+        # Reade 2007 Part 2: temporary epicardial DDD generators lack automatic mode switch,
+        # so atrial fibrillation is sensed on the atrial lead and tracked up to the UTR,
+        # except when severe hyperkalemic atrial standstill eliminates atrial electrical activity.
+        afib_tracked = bool(
+            mode == "ddd"
+            and intrinsic_rhythm == RhythmType.AFIB
+            and not electrically_silent
+            and not atrial_standstill
+        )
+        if afib_tracked:
+            utr_target = max(self.rate_bpm, self.upper_tracking_rate_bpm)
+            if utr_target > max_1to1:
+                capture_div = max(2, math.ceil(utr_target / max_1to1))
+                eff_paced_hr = min(utr_target / capture_div, max_1to1)
+            else:
+                capture_div = 1
+                eff_paced_hr = utr_target
+            self._unpaced_rate_bpm = utr_target
+        else:
+            self._unpaced_rate_bpm = self.rate_bpm
+        inhibited = (
+            mode in DEMAND_MODES
+            and not afib_tracked
+            and eff_intrinsic_hr >= self.rate_bpm + inhibit_margin
+        ) or (
+            afib_tracked and eff_intrinsic_hr >= eff_paced_hr + inhibit_margin
+        )
         delivering_spikes = (not inhibited) and self.output_ma > 0.0
 
-        av_conduction_block = max(hk, sb, mg) >= 0.40
         can_capture_chamber = (
             not electrically_silent
             and intrinsic_rhythm not in (RhythmType.VFIB, RhythmType.VTACH, RhythmType.SVT)
             and not (
                 mode == "aai"
-                and (intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE) or av_conduction_block)
+                and (
+                    intrinsic_rhythm in (RhythmType.AFIB, RhythmType.ASYSTOLE)
+                    or av_conduction_block
+                    or atrial_standstill
+                )
             )
         )
         suprathreshold = delivering_spikes and self.output_ma >= threshold
@@ -385,13 +439,14 @@ class CardiacPacemaker:
         else:
             overrides_rate = eff_paced_hr > eff_intrinsic_hr - 1e-6
         captured = bool(suprathreshold and can_capture_chamber and overrides_rate)
-        # Dual-chamber DOO overdrive well above intrinsic sinus rate (at 1:1 capture)
-        # suppresses competing native beats; VOO, under-driving DOO, exit-block DOO,
-        # or async spikes during SVT/VTACH compete and risk R-on-T VF.
+        # Dual-chamber DOO overdrive well above intrinsic sinus rate (at 1:1 capture with
+        # excitable atria) suppresses competing native beats; VOO, under-driving DOO,
+        # exit-block DOO, atrial standstill, or async spikes during SVT/VTACH compete.
         doo_overdrive = (
             mode == "doo"
             and captured
             and capture_div == 1
+            and not atrial_standstill
             and intrinsic_rhythm in (RhythmType.SINUS, RhythmType.SINUS_BRADY)
             and eff_paced_hr >= eff_intrinsic_hr + 10.0
         )
@@ -480,6 +535,7 @@ class CardiacPacemaker:
             wide_qrs=wide_qrs,
             sv_multiplier=sv_mult,
             async_competition=async_competition,
+            afib_tracked=bool(afib_tracked and captured),
             discomfort_stress=discomfort,
         )
         return self.status
@@ -488,14 +544,15 @@ class CardiacPacemaker:
         """Advance free-running pacer clock for non-captured spikes; returns count of spikes emitted."""
         if not math.isfinite(dt) or dt <= 0.0:
             return 0
+        unpaced_rate = self._unpaced_rate_bpm if self._unpaced_rate_bpm > 0.0 else self.rate_bpm
         if (
             not self.status.delivering_spikes
             or self.status.captured
-            or self.rate_bpm <= 0.0
+            or unpaced_rate <= 0.0
         ):
             self._spike_elapsed_s = 0.0
             return 0
-        period = 60.0 / self.rate_bpm
+        period = 60.0 / unpaced_rate
         self._spike_elapsed_s += dt
         eps = 1e-9 * max(1.0, period)
         if self._spike_elapsed_s + eps >= period:
@@ -527,9 +584,10 @@ class CardiacPacemaker:
         else:
             base = (-0.095,)
         ratio = max(1, self.status.capture_ratio)
-        if ratio <= 1 or self.rate_bpm <= 0.0:
+        pace_rate = self._unpaced_rate_bpm if self._unpaced_rate_bpm > 0.0 else self.rate_bpm
+        if ratio <= 1 or pace_rate <= 0.0:
             return base
-        pacer_period = 60.0 / self.rate_bpm
+        pacer_period = 60.0 / pace_rate
         offsets: list[float] = list(base)
         for k in range(1, ratio):
             shift = k * pacer_period
@@ -537,16 +595,39 @@ class CardiacPacemaker:
                 offsets.append(off + shift)
         return tuple(offsets)
 
-    def step_competition_vf(self, dt: float, rng) -> bool:
-        """Advance dt-invariant R-on-T VF hazard during competing asynchronous pacing."""
+    def step_competition_vf(
+        self,
+        dt: float,
+        rng,
+        *,
+        vulnerability: float | None = None,
+    ) -> bool:
+        """Advance dt-invariant R-on-T VF hazard during competing asynchronous pacing.
+
+        Crossley 2011 (HRS/ASA Expert Consensus) notes that competing asynchronous
+        pacing can rarely provoke ventricular arrhythmia, with greatest risk in
+        myocardial ischemia. AnaSim calibrates a small 0.0001/s baseline hazard
+        that ramps up under ischemia, hypoxia, hyperkalemia, or Na+-channel toxicity.
+        """
         if not math.isfinite(dt) or dt <= 0.0:
             return False
         if not self.status.async_competition:
             self._competition_threshold = None
             return False
+        vuln = (
+            clamp01(vulnerability)
+            if (vulnerability is not None and math.isfinite(vulnerability))
+            else self._competition_vulnerability
+        )
+        hazard_per_s = 0.0001 + 0.0149 * (vuln ** 1.2)
         if self._competition_threshold is None:
-            self._competition_threshold = float(rng.exponential(1.0))
-        self._competition_threshold -= 0.012 * dt
+            exp_fn = getattr(rng, "exponential", None)
+            if callable(exp_fn):
+                self._competition_threshold = float(exp_fn(1.0))
+            else:
+                u = clamp(float(rng.random()), 1e-12, 1.0 - 1e-12)
+                self._competition_threshold = -math.log(1.0 - u)
+        self._competition_threshold -= hazard_per_s * dt
         if self._competition_threshold <= 0.0:
             self._competition_threshold = None
             return True

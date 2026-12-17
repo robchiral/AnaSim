@@ -384,6 +384,7 @@ def test_dhca_18c_cpb_cooling_and_cold_lactate_clearance(engine_factory, advance
         config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=2, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
+    dhca.give_drug_bolus("heparin", 300.0 * dhca.patient.weight)
     dhca.start_cpb(blood_flow_l_min=4.5, water_target_c=18.0)
     dhca.set_vent_power(False)
     advance_time(dhca, 3600.0, dt=15.0, monitors=False)
@@ -636,3 +637,21 @@ def test_hypothermic_startup_rewarming_is_path_independent_for_thermal_and_respi
     advance_time(cold, 60.0, dt=1.0, monitors=False)
     advance_time(norm, 60.0, dt=1.0, monitors=False)
     assert abs(cold.resp._resting_pco2 - norm.resp._resting_pco2) < 0.5
+
+
+@pytest.mark.clinical
+def test_kurz_1993_neuraxial_blocks_lower_body_vasoconstriction(engine_factory, advance_time):
+    """Kurz 1993 / Matsukawa 1995b: spinal sympathectomy attenuates lower-body vasoconstriction
+    and accelerates core cooling in mildly hypothermic awake patients."""
+    eng_ctrl = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=11),
+        start=True,
+        age=40, weight=70, height=170, sex="male", baseline_temp=35.4,
+    )
+    eng_sp = copy.deepcopy(eng_ctrl)
+    eng_sp.give_spinal("bupivacaine", 12.5)
+    advance_time(eng_ctrl, 600.0, dt=5.0, monitors=False)
+    advance_time(eng_sp, 600.0, dt=5.0, monitors=False)
+
+    assert eng_sp.neuraxial.blocked_vasoconst_fraction > 0.3
+    assert eng_sp.state.temp_c < eng_ctrl.state.temp_c - 0.15

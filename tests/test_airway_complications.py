@@ -433,6 +433,7 @@ def test_partial_airway_patency_and_flow_limited_reopen_conserve_dry_gas_pressur
                 pk.v_vrg * pk.lambda_t_b_vrg * pk.state.p_vrg
                 + pk.v_mus * pk.lambda_t_b_mus * pk.state.p_mus
                 + pk.v_fat * pk.lambda_t_b_fat * pk.state.p_fat
+                + pk.v_pvf * pk.lambda_t_b_fat * pk.state.p_pvf
             )
             * stpd
         )
@@ -836,7 +837,7 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
 
     advance_time(engine, 6.0, dt=0.5, monitors=False)
     et_b1 = engine.state.display_etco2
-    assert 0.5 < et_b1 < 18.0
+    assert et_b1 == pytest.approx(18.0, abs=0.5)
     advance_time(engine, 5.0, dt=0.5, monitors=False)
     assert engine.state.display_etco2 < et_b1
     assert 0.5 < engine.state.etco2 < 12.0

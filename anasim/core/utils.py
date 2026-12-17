@@ -23,12 +23,15 @@ def clamp(value: float, low: float, high: float) -> float:
     return high if high > low else low
 
 
+_INF = math.inf
+
+
 def clamp_finite(value: float, low: float, high: float, default: float) -> float:
     """Clamp finite values into [low, high], falling back to default for NaN/inf."""
+    if -_INF < low <= value <= high < _INF:
+        return value
     if not (math.isfinite(value) and math.isfinite(low) and math.isfinite(high)):
         return default
-    if low <= value <= high:
-        return value
     if low > high:
         low, high = high, low
     return low if value < low else high

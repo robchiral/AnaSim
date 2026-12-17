@@ -1,8 +1,8 @@
 # Simulator comparisons
 
 These scripts compare AnaSim against two unmodified open-source Python
-anesthesia simulators with overlapping propofol, remifentanil, norepinephrine,
-and rocuronium models:
+anesthesia simulators with overlapping propofol, remifentanil, and
+norepinephrine models:
 
 - [PAS 2.0](https://github.com/AnesthesiaSimulation/Python_Anesthesia_Simulator)
   ([Aubouin-Pairault et al., 2023](https://doi.org/10.21105/joss.05480), commit `caab01b`)
@@ -62,7 +62,7 @@ the prospective clinical trials are out of sample for all simulators.
 | `compare_mover.py` | [results/compare_mover.md](results/compare_mover.md) | Out of sample | MOVER TIVA induction (including a no-midazolam subgroup) and isolated norepinephrine starts |
 | `compare_dose_i.py` | [results/compare_dose_i.md](results/compare_dose_i.md) | Out of sample | DOSE-I opioid-free propofol sedation MAP (strict `n = 65`, cuff `n = 96`, age strata, paired differences) and ECG HR (`n = 159`) |
 | `compare_vitaldb_tiva.py` | [results/compare_vitaldb_tiva.md](results/compare_vitaldb_tiva.md) | Two-tier | VitalDB TIVA induction and untreated open supine surgical hemodynamics across all six variants |
-| `compare_trials_and_perf.py` | [results/compare_trials_and_perf.md](results/compare_trials_and_perf.md) | Literature trials | Propofol-only trials (Claeys 1988, Morley 2010, Fairfield 1991, Robinson 1997, Sitsen 2021), remifentanil-only (Bolliger 2011), TIVA induction trials (Sjøen 2023, Sjøen 2024, Poterman 2017, Oh 2025; with Windkessel SAP nadirs), rocuronium `0.6 mg/kg` onset/duration, and 60-minute runtime |
+| `compare_trials_and_perf.py` | [results/compare_trials_and_perf.md](results/compare_trials_and_perf.md) | Literature trials | Propofol-only trials (Claeys 1988, Morley 2010, Fairfield 1991, Robinson 1997, Sitsen 2021), remifentanil-only (Bolliger 2011), TIVA induction trials (Sjøen 2023, Sjøen 2024, Poterman 2017, Oh 2025; with Windkessel SAP nadirs), and 60-minute runtime |
 | `iiv_vpc.py` | [results/iiv_vpc.json](results/iiv_vpc.json) | VitalDB and MOVER | Monte Carlo inter-patient variability (IIV) visual predictive checks on VitalDB and MOVER TIVA |
 
 ## Adapter notes

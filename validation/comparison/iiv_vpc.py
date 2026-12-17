@@ -68,8 +68,25 @@ def _set_residual_sd(sd: float) -> None:
     RESIDUAL_SD = sd
 
 
-def _with_residual(values: np.ndarray, seed: int) -> np.ndarray:
-    return values + np.random.default_rng(seed).normal(0.0, RESIDUAL_SD, len(values)) if RESIDUAL_SD > 0.0 else values
+def _with_residual(
+    values: np.ndarray,
+    seed: int,
+    *,
+    total_len: int | None = None,
+    mask: np.ndarray | None = None,
+) -> np.ndarray:
+    if RESIDUAL_SD <= 0.0:
+        return values
+    n_draws = len(values) if total_len is None else total_len
+    noise = np.random.default_rng(seed).normal(0.0, RESIDUAL_SD, n_draws)
+    if mask is not None:
+        noise = noise[mask]
+    return values + noise
+
+
+def _trim_grid_len(grid: np.ndarray, last_time: float) -> int:
+    """Shortest prefix length of ``grid`` covering ``last_time`` for backward-window interpolation."""
+    return min(len(grid), int(np.searchsorted(grid, last_time, side="left")) + 1)
 
 
 def _replay_induction_map(
@@ -148,45 +165,60 @@ def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], in
         patient = prep["patient"]
         grid = prep["grid"]
         u_prop, u_remi = prep["propofol_mg_s"], prep["remi_ug_s"]
+        seconds = times - onset
+        incision_rel = incision - onset
+        used_mask = (seconds < 600.0) | (seconds >= max(300.0, incision_rel - 600.0))
+        cid = int(case["caseid"])
+        if not used_mask.any():
+            return {"caseid": cid, "obs": {}, "typ": {}, "reps": [{} for _ in range(n_reps)]}
+        used_times = times[used_mask]
+        used_seconds = seconds[used_mask]
+        stop_len = _trim_grid_len(grid, float(np.max(used_times)))
+        sim_grid = grid[:stop_len]
+        sim_prop = u_prop[:stop_len - 1]
+        sim_remi = u_remi[:stop_len - 1]
         vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
         vent_prof = induction_ventilation_profile(
             tracks, onset, incision,
-            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
+            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=sim_grid, track_loader=load,
         )
         events = [(vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE))]
     except Excluded:
         return None
 
-    seconds = times - onset
-    incision_rel = incision - onset
-    obs_pct = 100.0 * (cuff_map / baseline_map - 1.0)
-    obs_win = _vitaldb_windows(seconds, obs_pct, incision_rel)
+    obs_pct = 100.0 * (cuff_map[used_mask] / baseline_map - 1.0)
+    obs_win = _vitaldb_windows(used_seconds, obs_pct, incision_rel)
 
     typ_map = run_hemodynamic_replay(
-        case, patient, grid, onset=onset, events=events,
-        propofol_mg_s=u_prop, remi_ug_s=u_remi, vent_schedule=vent_prof,
+        case, patient, sim_grid, onset=onset, events=events,
+        propofol_mg_s=sim_prop, remi_ug_s=sim_remi, vent_schedule=vent_prof,
         patient_variability=False, rng_seed=1,
     )[:, 0]
-    typ_cuff = cuff_model(times, grid, typ_map)
-    typ_win = _vitaldb_windows(seconds, 100.0 * (typ_cuff / baseline_map - 1.0), incision_rel)
+    typ_cuff = cuff_model(used_times, sim_grid, typ_map)
+    typ_win = _vitaldb_windows(used_seconds, 100.0 * (typ_cuff / baseline_map - 1.0), incision_rel)
 
-    cid = int(case["caseid"])
+    n_all_times = len(times)
     rep_wins: list[dict[str, float]] = []
     for rep in range(n_reps):
         pat_rep = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
         rep_map = run_hemodynamic_replay(
-            case, pat_rep, grid, onset=onset, events=events,
-            propofol_mg_s=u_prop, remi_ug_s=u_remi, vent_schedule=vent_prof,
+            case, pat_rep, sim_grid, onset=onset, events=events,
+            propofol_mg_s=sim_prop, remi_ug_s=sim_remi, vent_schedule=vent_prof,
             patient_variability=True, rng_seed=1000 * cid + rep + 1,
         )[:, 0]
-        rep_cuff = _with_residual(cuff_model(times, grid, rep_map), 7919 * cid + rep)
-        rep_wins.append(_vitaldb_windows(seconds, 100.0 * (rep_cuff / baseline_map - 1.0), incision_rel))
+        rep_cuff = _with_residual(
+            cuff_model(used_times, sim_grid, rep_map),
+            7919 * cid + rep,
+            total_len=n_all_times,
+            mask=used_mask,
+        )
+        rep_wins.append(_vitaldb_windows(used_seconds, 100.0 * (rep_cuff / baseline_map - 1.0), incision_rel))
 
     return {"caseid": cid, "obs": obs_win, "typ": typ_win, "reps": rep_wins}
 
 
-def _eval_mover_vpc_case(args: tuple[dict[str, Any], int]) -> dict[str, Any] | None:
-    payload, n_reps = args
+def _eval_mover_vpc_case(args: tuple[dict[str, Any], int, bool]) -> dict[str, Any] | None:
+    payload, n_reps, include_no_noise = args
     row = payload["row"]
     meds = payload["meds"]
     bp_t = np.asarray(payload["bp_t"], dtype=float)
@@ -212,11 +244,17 @@ def _eval_mover_vpc_case(args: tuple[dict[str, Any], int]) -> dict[str, Any] | N
 
     t_start = -120.0
     t_stop = float(np.ceil(t_eval_end / 5.0) * 5.0 + 10.0)
-    grid = np.arange(t_start, t_stop + 1.0, 1.0)
-    u_prop, u_remi = build_tiva_pulse_rates(grid[:-1], med_boluses, prop_inf_ev, remi_inf_ev, t_start=t_start)
+    full_grid = np.arange(t_start, t_stop + 1.0, 1.0)
+    u_prop_full, u_remi_full = build_tiva_pulse_rates(
+        full_grid[:-1], med_boluses, prop_inf_ev, remi_inf_ev, t_start=t_start,
+    )
 
     t_eval = bp_t[eval_mask]
     rec_map = bp_map[eval_mask]
+    stop_len = _trim_grid_len(full_grid, float(np.max(t_eval)))
+    grid = full_grid[:stop_len]
+    u_prop = u_prop_full[:stop_len - 1]
+    u_remi = u_remi_full[:stop_len - 1]
 
     def _cuff_sample(m_arr: np.ndarray) -> np.ndarray:
         return sample_mover_bp(t_eval, grid, m_arr, is_aline=is_aline)
@@ -242,6 +280,7 @@ def _eval_mover_vpc_case(args: tuple[dict[str, Any], int]) -> dict[str, Any] | N
 
     lid_hash = zlib.crc32(str(row["log_id"]).encode("utf-8")) % 100_000
     rep_wins: list[dict[str, float]] = []
+    rep_wins_no_noise: list[dict[str, float]] = []
     for rep in range(n_reps):
         pat_r = patient_from_mover(row, baseline_map=baseline_map, baseline_hr=baseline_hr, use_preop_labs=True)
         r_map = _replay_induction_map(
@@ -249,16 +288,27 @@ def _eval_mover_vpc_case(args: tuple[dict[str, Any], int]) -> dict[str, Any] | N
             vent_s=t_intub_s, intub_s=t_intub_s, fluid_ml_hr=150.0,
             variability=True, seed=1000 * lid_hash + rep + 1,
         )
-        rep_wins.append(_mover_wins(_with_residual(_cuff_sample(r_map), 7919 * lid_hash + rep)))
-    return {"log_id": row["log_id"], "obs": obs_win, "typ": typ_win, "reps": rep_wins}
+        sampled = _cuff_sample(r_map)
+        rep_wins.append(_mover_wins(_with_residual(sampled, 7919 * lid_hash + rep)))
+        if include_no_noise:
+            rep_wins_no_noise.append(_mover_wins(sampled))
+    out: dict[str, Any] = {"log_id": row["log_id"], "obs": obs_win, "typ": typ_win, "reps": rep_wins}
+    if include_no_noise:
+        out["reps_no_noise"] = rep_wins_no_noise
+    return out
 
 
-def _summarize_vpc(rows: list[dict[str, Any]], windows: tuple[str, ...]) -> dict[str, Any]:
+def _summarize_vpc(
+    rows: list[dict[str, Any]],
+    windows: tuple[str, ...],
+    *,
+    reps_key: str = "reps",
+) -> dict[str, Any]:
     out: dict[str, Any] = {"n_patients": len(rows), "windows": {}}
     for w in windows:
         obs_vals = np.array([r["obs"][w] for r in rows if w in r["obs"]], dtype=float)
         typ_vals = np.array([r["typ"][w] for r in rows if w in r["typ"]], dtype=float)
-        iiv_pool = np.array([rep[w] for r in rows for rep in r["reps"] if w in rep], dtype=float)
+        iiv_pool = np.array([rep[w] for r in rows for rep in r[reps_key] if w in rep], dtype=float)
         if not len(obs_vals):
             continue
         # Patient-level empirical coverage inside each patient's simulated IIV 5-95% and 25-75% range
@@ -268,7 +318,7 @@ def _summarize_vpc(rows: list[dict[str, Any]], windows: tuple[str, ...]) -> dict
         for r in rows:
             if w not in r["obs"]:
                 continue
-            r_vals = np.array([rep[w] for rep in r["reps"] if w in rep], dtype=float)
+            r_vals = np.array([rep[w] for rep in r[reps_key] if w in rep], dtype=float)
             if len(r_vals) < 5:
                 continue
             n_cov += 1
@@ -309,6 +359,12 @@ def main() -> None:
     parser.add_argument("--cohort", choices=("both", "vitaldb", "mover"), default="both")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--residual-sd", type=float, default=0.0, help="Per-reading residual error SD (mmHg)")
+    parser.add_argument(
+        "--mover-no-noise-output",
+        type=Path,
+        default=None,
+        help="Optional path to also write the zero-residual MOVER summary from the same simulated trajectories",
+    )
     args = parser.parse_args()
 
     out_path: Path = args.output
@@ -350,6 +406,7 @@ def main() -> None:
             arms=("tiva",),
             load_vent=False,
         )
+        include_no_noise = args.mover_no_noise_output is not None
         with ProcessPoolExecutor(
             max_workers=max(1, args.workers),
             initializer=_set_residual_sd,
@@ -357,12 +414,25 @@ def main() -> None:
         ) as pool:
             m_rows = [
                 r
-                for r in pool.map(_eval_mover_vpc_case, [(t, args.mover_reps) for t in m_tasks], chunksize=1)
+                for r in pool.map(
+                    _eval_mover_vpc_case,
+                    [(t, args.mover_reps, include_no_noise) for t in m_tasks],
+                    chunksize=1,
+                )
                 if r is not None
             ]
-        result["mover_tiva"] = _summarize_vpc(
-            m_rows, ("1-2 min", "2-5 min", "5-10 min", "lowest in 10 min"),
-        )
+        mover_windows = ("1-2 min", "2-5 min", "5-10 min", "lowest in 10 min")
+        result["mover_tiva"] = _summarize_vpc(m_rows, mover_windows)
+        if args.mover_no_noise_output is not None:
+            nn_path: Path = args.mover_no_noise_output
+            nn_path.parent.mkdir(parents=True, exist_ok=True)
+            nn_result: dict[str, Any] = json.loads(nn_path.read_text(encoding="utf-8")) if nn_path.exists() else {}
+            nn_result["generated"] = result["generated"]
+            nn_result["residual_sd"] = 0.0
+            nn_result["mover_reps"] = args.mover_reps
+            nn_result["mover_tiva"] = _summarize_vpc(m_rows, mover_windows, reps_key="reps_no_noise")
+            nn_path.write_text(json.dumps(nn_result, indent=2), encoding="utf-8")
+            print(f"Wrote {nn_path}")
 
     out_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Wrote {out_path}")

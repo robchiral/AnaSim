@@ -373,44 +373,142 @@ def test_ptc_reports_zero_under_succinylcholine_with_subthreshold_residual_rocur
     assert eng.nmb.reading.count == 0
 
 
-def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(engine_factory, advance_time):
+def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(advance_time):
     """Neuromuscular blockade suppresses LAST seizure EMG elevation and preserves 100% BIS SQI;
-    dantrolene lowers BIS EMG via peripheral twitch depression."""
-    def _emg_sqi(eng):
-        s = eng.state
-        return (
-            emg_power_db(s.twitch / 100.0, s.loc, shivering=s.shivering, seizure=s.seizure_activity),
-            signal_quality(
-                compressions=bool(eng.hemo.state.compressions),
-                shivering=s.shivering,
-                seizure=eng.toxicity.convulsion_intensity,
-            ),
-        )
+    dantrolene lowers BIS EMG via peripheral twitch depression (verified through WebSession)."""
+    from anasim.web import WebSession
 
-    unparalyzed = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
-    unparalyzed.trigger_last_crisis("bupivacaine", 120.0)
-    advance_time(unparalyzed, 20.0, dt=0.5)
-    assert unparalyzed.toxicity.seizure_activity > 0.3
+    def _emg_sqi(session: WebSession) -> tuple[float, float]:
+        vitals = session.snapshot()["vitals"]
+        return float(vitals["bis_emg"]), float(vitals["bis_sqi"])
+
+    unparalyzed = WebSession({"mode": "awake"})
+    unparalyzed.engine.start()
+    unparalyzed.engine.trigger_last_crisis("bupivacaine", 120.0)
+    advance_time(unparalyzed.engine, 20.0, dt=0.5)
+    assert unparalyzed.engine.toxicity.seizure_activity > 0.3
     emg_unpar, sqi_unpar = _emg_sqi(unparalyzed)
     assert emg_unpar > 45.0 and sqi_unpar < 95.0
 
-    paralyzed = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
-    paralyzed.set_airway_mode("ETT")
-    paralyzed.set_vent_power(True)
-    paralyzed.give_drug_bolus("roc", 100.0)
-    advance_time(paralyzed, 90.0, dt=1.0)
-    paralyzed.trigger_last_crisis("bupivacaine", 120.0)
-    advance_time(paralyzed, 20.0, dt=0.5)
-    assert paralyzed.toxicity.seizure_activity > 0.3
+    paralyzed = WebSession({"mode": "awake"})
+    paralyzed.engine.start()
+    paralyzed.engine.set_airway_mode("ETT")
+    paralyzed.engine.set_vent_power(True)
+    paralyzed.engine.give_drug_bolus("roc", 100.0)
+    advance_time(paralyzed.engine, 90.0, dt=1.0)
+    paralyzed.engine.trigger_last_crisis("bupivacaine", 120.0)
+    advance_time(paralyzed.engine, 20.0, dt=0.5)
+    assert paralyzed.engine.toxicity.seizure_activity > 0.3
     emg_par, sqi_par = _emg_sqi(paralyzed)
     assert emg_par <= 27.0
     assert emg_par < emg_unpar - 20.0
     assert sqi_par == pytest.approx(100.0, abs=0.05)
 
-    dantrolene = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
-    advance_time(dantrolene, 2.0, dt=0.5)
+    dantrolene = WebSession({"mode": "awake"})
+    dantrolene.engine.start()
+    advance_time(dantrolene.engine, 2.0, dt=0.5)
     emg_pre, _ = _emg_sqi(dantrolene)
-    dantrolene.give_drug_bolus("dantrolene", 2.5 * dantrolene.patient.weight)
-    advance_time(dantrolene, 120.0, dt=1.0)
+    dantrolene.engine.give_drug_bolus("dantrolene", 2.5 * dantrolene.engine.patient.weight)
+    advance_time(dantrolene.engine, 120.0, dt=1.0)
     emg_post, _ = _emg_sqi(dantrolene)
     assert emg_post < emg_pre - 5.0
+
+
+@pytest.mark.invariant
+def test_monitor_subsystems_nonfinite_guards_and_light_mode_parity(engine_factory, advance_time):
+    """NIBP, capnograph, arterial renderer, and SpO2 light mode reject/sanitize non-finite inputs
+    and preserve breath_index and multi-beat pulse rate accuracy."""
+    from anasim.monitors.arterial import (
+        ArterialWaveformConfig,
+        ArterialWaveformRenderer,
+    )
+    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
+    from anasim.monitors.nibp import NIBPMonitor
+
+    with pytest.raises(ValueError):
+        ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
+
+    nibp = NIBPMonitor()
+    nibp.trigger()
+    nibp.step(1.0, math.nan, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
+    nibp.step(25.0, 26.0, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
+    assert not nibp.measurement_failed and nibp.latest_reading is not None
+    assert nibp.latest_reading.timestamp is not None and math.isfinite(nibp.latest_reading.timestamp)
+
+    cap, ro = Capnograph(0.15), EtCO2Readout()
+    waves = step_capno_batch(
+        cap, ro,
+        [(math.nan, 0.1, 0.0, 0.0, 0.0), (0.5, 0.4, 0.0, 0.0, 0.0), (0.5, -0.4, 0.0, 0.0, 0.0)],
+        dt=1.0, substeps=2, port_share=1.0, end_tidal=38.0,
+    )
+    assert len(waves) == 2 and all(math.isfinite(w) for w in waves)
+
+    spo2_l = SpO2Monitor()
+    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0)
+    assert spo2_l.pulse_rate == pytest.approx(120.0, abs=1.0)
+    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, math.nan, 0.8, 1.0)
+    assert spo2_l.display_saturation is None or math.isfinite(spo2_l.display_saturation)
+    assert math.isfinite(spo2_l.step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, 1.5, 1.0))
+    spo2_r = SpO2Monitor()
+    spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
+    assert len(spo2_r._pulse_times) == 0
+
+    sync_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
+    advance_time(sync_eng, 12.0, dt=0.5, monitors=False)
+    sync_eng.step(0.1)
+    assert sync_eng.capno.breath_index == sync_eng.etco2_readout._last_breath_index
+    assert sync_eng.state.display_etco2 > 30.0
+    assert ArterialWaveformRenderer(40.0).seed(sync_eng.cardiac_cycle.current, math.nan, 70.0).pressure == 0.0
+
+
+@pytest.mark.invariant
+def test_capno_batch_gas_expiry_parity_subpicosecond_exhale_and_esophageal_resync(engine_factory, advance_time):
+    """step_capno_batch matches single-step gas timeout expiry, active sub-picosecond exhalation
+    slices do not flip exhaling, and light-to-full resync preserves esophageal EtCO2."""
+    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
+
+    c_ref, r_ref = Capnograph(0.15), EtCO2Readout()
+    c_bat, r_bat = Capnograph(0.15), EtCO2Readout()
+    gases = (80.0, 1.0, 0.0, 0.5)
+    for dt_s, dv in ((1.0, 0.5), (1.0, -0.5), (0.5, 0.0), (13.5, 0.0)):
+        v = c_ref.step(dt_s, dv, 40.0, 0.0)
+        r_ref.update(
+            dt_s, c_ref.exhaling, v, inhaled_l=c_ref._inhaled,
+            dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index, et_gases=gases,
+        )
+        step_capno_batch(
+            c_bat, r_bat, [(dt_s, dv, 0.0, 0.0, 0.0)], dt=dt_s, substeps=1,
+            end_tidal=40.0, obstruction=0.0, port_share=1.0, et_gases=gases,
+        )
+    for dt_s, dv in ((1.0, 0.0), (1.0, 0.5)):
+        v = c_ref.step(dt_s, dv, 40.0, 0.0)
+        r_ref.update(
+            dt_s, c_ref.exhaling, v, inhaled_l=c_ref._inhaled,
+            dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index, et_gases=gases,
+        )
+    step_capno_batch(
+        c_bat, r_bat, [(1.0, 0.0, 0.0, 0.0, 0.0), (1.0, 0.5, 0.0, 0.0, 0.0)],
+        dt=2.0, substeps=2, end_tidal=40.0, obstruction=0.0, port_share=1.0, et_gases=gases,
+    )
+    assert r_bat._gas_age_s == pytest.approx(r_ref._gas_age_s, abs=1e-9)
+    assert r_bat.gas_valid is False and r_ref.gas_valid is False
+
+    # Sub-picosecond active exhalation slice (0.5 L/s over 1e-13 s) keeps exhaling True.
+    c_sliver = Capnograph(0.15)
+    c_sliver.step(1.0, 0.5, 40.0, 0.0)
+    c_sliver.step(0.4, -0.2, 40.0, 0.0)
+    assert c_sliver.exhaling is True
+    c_sliver.step(1e-13, -5e-14, 40.0, 0.0)
+    assert c_sliver.exhaling is True
+
+    # Light-to-full monitor resync during esophageal intubation tracks continuous full-monitor EtCO2.
+    eng_es = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=47), start=True)
+    eng_ref = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=47), start=True)
+    eng_es.set_esophageal_intubation(True)
+    eng_ref.set_esophageal_intubation(True)
+    advance_time(eng_es, 20.0, dt=0.5, monitors=False)
+    advance_time(eng_ref, 20.0, dt=0.5, monitors=True)
+    eng_es.step(0.5)
+    eng_ref.step(0.5)
+    assert eng_es.state.etco2_signal_valid is True
+    assert eng_es.state.display_etco2 == pytest.approx(eng_ref.state.display_etco2, abs=0.3)

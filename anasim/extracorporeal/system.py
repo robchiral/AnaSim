@@ -100,6 +100,7 @@ class ExtracorporealSystem:
         self.sequestration = CircuitSequestration()
         self.cardioplegia = CardioplegiaController()
         self._last_pass: OxygenatorPassResult | None = None
+        self._cpb_elapsed_s: float = 0.0
 
     @property
     def is_active(self) -> bool:
@@ -258,6 +259,9 @@ class ExtracorporealSystem:
             )
             self.state.arterial_line_pressure_mmhg = 0.0
             self.state.arterial_line_high_alarm = False
+            self.state.venous_suction_alarm = False
+            self.state.arterial_outlet_temp_c = float(core_temp_c) if math.isfinite(core_temp_c) else 37.0
+            self.state.rewarming_gradient_alarm = False
             self._sync_cardioplegia_state()
         return fresh, prime
 
@@ -490,6 +494,7 @@ class ExtracorporealSystem:
     def stop(self, *, core_temp_c: float = 37.0) -> None:
         """Terminate extracorporeal support and reset flow and gas telemetry."""
         preserve_myo = self.cardioplegia.myocardial_temp_tracked
+        prev_vasoplegia = self.state.post_cpb_vasoplegia
         self._last_pass = None
         self.oxygenator._vv_warm_start = None
         self.sequestration.reset()
@@ -497,6 +502,8 @@ class ExtracorporealSystem:
         self.state = ExtracorporealState(
             membrane_area_m2=self.config.default_membrane_area_m2,
             myocardial_temp_c=self.cardioplegia.myocardial_temp_c,
+            arterial_outlet_temp_c=float(core_temp_c) if math.isfinite(core_temp_c) else 37.0,
+            post_cpb_vasoplegia=prev_vasoplegia,
         )
         self.oxygenator.area_m2 = self.config.default_membrane_area_m2
 
@@ -560,6 +567,7 @@ class ExtracorporealSystem:
         """Limit closed-circuit VV/VA ECMO pump flow for Guyton venous return and cannula suction."""
         st = self.state
         if not self.is_active or self.is_cpb:
+            st.venous_suction_alarm = False
             return st.blood_flow_l_min if self.is_active else 0.0
         min_bv = float(min_patient_blood_volume_ml) if math.isfinite(min_patient_blood_volume_ml) else 500.0
         pat_bv = float(patient_blood_volume_ml) if math.isfinite(patient_blood_volume_ml) else min_bv
@@ -573,12 +581,14 @@ class ExtracorporealSystem:
         cannula_cap_l_min = min(8.0, 6.0 * (10.0 ** ((m_ref - m_cur) / 1.75)))
         if vr_max_l_min is not None:
             vr_cap = max(0.0, float(vr_max_l_min)) if math.isfinite(vr_max_l_min) else 0.0
-            st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min, vr_cap) * vol_gate
+            unclotted = min(st.target_blood_flow_l_min, cannula_cap_l_min, vr_cap) * vol_gate
         else:
             stressed_safe = max(0.0, float(patient_stressed_vol_ml)) if math.isfinite(patient_stressed_vol_ml) else 0.0
             stress_gate = clamp01(stressed_safe / 200.0)
             drain_gate = min(vol_gate, stress_gate)
-            st.blood_flow_l_min = min(st.target_blood_flow_l_min, cannula_cap_l_min) * drain_gate
+            unclotted = min(st.target_blood_flow_l_min, cannula_cap_l_min) * drain_gate
+        st.venous_suction_alarm = st.target_blood_flow_l_min > 0.5 and unclotted < 0.85 * st.target_blood_flow_l_min
+        st.blood_flow_l_min = unclotted
         st.venous_drainage_l_min = st.blood_flow_l_min
         if self.is_va:
             st.effective_blood_flow_l_min = st.blood_flow_l_min
@@ -609,13 +619,6 @@ class ExtracorporealSystem:
         val = bounded_number("oxygenator sevoflurane", percent, 0.0, 8.0, unit="%")
         self.state.sweep_sevo_percent = val
         self._sync_zero_flow_outputs()
-
-    def set_membrane_area(self, area_m2: float) -> None:
-        if not self.is_active:
-            raise ValueError("Membrane area can only be adjusted during active support")
-        area = bounded_number("membrane area", area_m2, 0.2, 3.0, unit="m^2")
-        self.state.membrane_area_m2 = area
-        self.oxygenator.area_m2 = area
 
     def clear_last_pass(self) -> None:
         """Clear cached last oxygenator gas pass (e.g. when circuit flow stops)."""
@@ -675,7 +678,7 @@ class ExtracorporealSystem:
         arterial_map_mmhg: float,
         viscosity_ratio: float = 1.0,
     ) -> float:
-        """Compute arterial return line pressure from Sinard 1991 cannula M-number and flow."""
+        """Compute arterial return line pressure (Sinard 1991)."""
         st = self.state
         if not self.is_active or st.blood_flow_l_min <= 0.0:
             st.arterial_line_pressure_mmhg = 0.0
@@ -692,6 +695,41 @@ class ExtracorporealSystem:
         st.arterial_line_pressure_mmhg = back_p * flow_ramp + dp_cannula + dp_tubing
         st.arterial_line_high_alarm = st.arterial_line_pressure_mmhg > ARTERIAL_LINE_HIGH_MMHG
         return st.arterial_line_pressure_mmhg
+
+    @property
+    def vasoplegia_svr_factor(self) -> float:
+        """Post-CPB SIRS/nitric-oxide vasoplegia SVR multiplier (Leyh 2003: SVR <600 dyn*s*cm^-5)."""
+        sev = clamp01(self.state.post_cpb_vasoplegia)
+        return 1.0 - 0.42 * sev if sev > 0.0 else 1.0
+
+    def reset_vasoplegia(self) -> None:
+        """Clear cumulative CPB vasoplegia exposure and active post-CPB vasoplegia."""
+        self._cpb_elapsed_s = 0.0
+        self.state.post_cpb_vasoplegia = 0.0
+
+    def step_vasoplegia(self, dt: float, *, circulation: float = 1.0, active_cpb_risk: float = 0.0) -> float:
+        """Track cumulative CPB exposure and gradual post-CPB vasoplegia recovery (Leyh 2003; Levin 2004)."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            return self.state.post_cpb_vasoplegia
+        circ = clamp01(circulation) if math.isfinite(circulation) else 0.0
+        cpb_flow_frac = clamp01(self.state.blood_flow_l_min / 0.5) if self.is_cpb else 0.0
+        if cpb_flow_frac > 0.0:
+            prev_elapsed = self._cpb_elapsed_s
+            self._cpb_elapsed_s += dt * cpb_flow_frac
+            mid_elapsed = 0.5 * (prev_elapsed + self._cpb_elapsed_s)
+            # Prolonged CPB (>60 min) or explicit vasoplegia risk primes inflammatory vasoplegia.
+            dur_risk = clamp01((mid_elapsed - 3600.0) / 5400.0) * 0.45
+            target = clamp01(max(dur_risk, active_cpb_risk))
+            if target > self.state.post_cpb_vasoplegia:
+                self.state.post_cpb_vasoplegia += (target - self.state.post_cpb_vasoplegia) * (
+                    -math.expm1(-dt * cpb_flow_frac * max(0.2, circ) / 1800.0)
+                )
+        elif self.state.post_cpb_vasoplegia > 0.0 and circ > 0.0:
+            # Post-CPB vasoplegia resolves slowly over hours (tau ~4 h) unless treated with pressors/MB.
+            self.state.post_cpb_vasoplegia *= math.exp(-dt * circ / 14400.0)
+            if self.state.post_cpb_vasoplegia < 1e-4:
+                self.state.post_cpb_vasoplegia = 0.0
+        return self.state.post_cpb_vasoplegia
 
     def _sync_cardioplegia_state(self) -> None:
         cpg = self.cardioplegia
@@ -893,9 +931,23 @@ class ExtracorporealSystem:
         else:
             eff_flow = st.effective_blood_flow_l_min if self.is_vv else st.blood_flow_l_min
         if not self.is_active or not st.heater_cooler_on or eff_flow <= 1e-6 or not math.isfinite(core_temp_c):
+            st.arterial_outlet_temp_c = float(core_temp_c) if math.isfinite(core_temp_c) else st.arterial_outlet_temp_c
+            st.rewarming_gradient_alarm = False
             return 0.0
         # Water bath approaches target within safe gradient of core blood temperature.
         delta_t = clamp(st.water_target_c - core_temp_c, -self.config.hx_max_gradient_c, self.config.hx_max_gradient_c)
+        outlet_temp = core_temp_c + self.config.hx_effectiveness * delta_t
+        st.arterial_outlet_temp_c = outlet_temp
+        # Engelman 2015 CPB temperature guidelines: during active warming, cap arterial
+        # outlet <=37.0 °C (Class I) and arterial-venous rewarming gradient <=4.0 °C once
+        # arterial outlet >=30.0 °C (Class IIa); active cooling does not trigger rewarm alarms.
+        st.rewarming_gradient_alarm = bool(
+            delta_t > 0.0
+            and (
+                outlet_temp > 37.05
+                or (outlet_temp >= 30.0 and (outlet_temp - core_temp_c) > 4.05)
+            )
+        )
         return (eff_flow / 60.0) * _BLOOD_HEAT_CAP_J_PER_L_C * self.config.hx_effectiveness * delta_t
 
     def estimate_cpb_venous_drainage(
@@ -1012,7 +1064,6 @@ class ExtracorporealSystem:
 
     def step_gas_exchange(
         self,
-        dt: float,
         native_co_l_min: float,
         venous_co2_mmol_l: float,
         venous_o2_l_l: float,

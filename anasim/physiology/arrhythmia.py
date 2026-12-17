@@ -120,7 +120,8 @@ class ArrhythmiaModel:
              compressions: bool = False, hr: float | None = None,
              beta_block: float = 0.0, toxic_stress: float = 0.0,
              last_block: float = 0.0,
-             coronary_perfusion: float | None = None) -> RhythmType:
+             coronary_perfusion: float | None = None,
+             magnesium_mmol_l: float = 0.85) -> RhythmType:
         if not math.isfinite(dt) or dt <= 0.0:
             return rhythm
         if rhythm != self._rhythm:
@@ -197,10 +198,18 @@ class ArrhythmiaModel:
             # local anesthetic toxicity can still precipitate VT/VF in viable myocardium.
             toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
             toxic_onset = (1.0 / 240.0) * toxic_substrate
+            mg_val = float(magnesium_mmol_l) if math.isfinite(magnesium_mmol_l) else 0.85
+            # Hypomagnesemia (<0.65 mmol/L) raises ventricular arrhythmia susceptibility;
+            # therapeutic IV MgSO4 (1.5-2.5 mmol/L) stabilizes membrane excitability.
+            hypomag_mult = 1.0 + 1.2 * clamp01((0.65 - mg_val) / 0.35)
+            mg_stabilize = 1.0 - 0.35 * clamp01((mg_val - 1.2) / 1.2)
             electrolyte_thermal_onset = (
                 HYPERK_ONSET_RATE * hyperk**2 + HYPOTHERMIC_ONSET_RATE * hypotherm**2
             ) * viable
-            onset = max(ISCHEMIC_ONSET_RATE * substrate * drug_delivery, toxic_onset) + electrolyte_thermal_onset
+            onset = (
+                max(ISCHEMIC_ONSET_RATE * substrate * drug_delivery, toxic_onset) * hypomag_mult * mg_stabilize
+                + electrolyte_thermal_onset
+            )
             af_conversion = (
                 amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep * drug_delivery
                 if rhythm == RhythmType.AFIB and drug_delivery > 0.0 and hyperk_conv_keep > 0.0 else 0.0

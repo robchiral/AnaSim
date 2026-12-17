@@ -342,22 +342,23 @@ class BloodChemistry:
         self, co2: float, base: float, saturation: float, pco2: float, ph: float,
     ) -> tuple[bool, float, float, float]:
         """Lightweight single-compartment Newton step returning (converged, ph, pco2, plasma_hco3)."""
-        blood = self.evaluate(ph, pco2, saturation)
-        carbon_residual = blood.total_co2 - co2
-        base_residual = blood.buffer_base - base
-        if max(abs(carbon_residual), abs(base_residual)) < _CONTENT_TOLERANCE:
-            return True, ph, pco2, blood.plasma_bicarbonate
-        b_ph, b_p, c_ph, c_p = blood.base_ph, blood.base_co2, blood.content_ph, blood.content_co2
+        total_co2, buffer_base, b_ph, b_p, c_ph, c_p, bicarb_p = self._evaluate_newton(ph, pco2, saturation)
+        carbon_residual = total_co2 - co2
+        base_residual = buffer_base - base
+        if -_CONTENT_TOLERANCE < carbon_residual < _CONTENT_TOLERANCE and -_CONTENT_TOLERANCE < base_residual < _CONTENT_TOLERANCE:
+            return True, ph, pco2, bicarb_p
         determinant = b_ph * c_p - b_p * c_ph
         ph_change = (base_residual * c_p - carbon_residual * b_p) / determinant
         pressure_change = (carbon_residual * b_ph - base_residual * c_ph) / determinant
+        new_ph = ph - ph_change
+        new_pco2 = pco2 - pressure_change
+        if 5.0 <= new_ph <= 10.0 and new_pco2 > 0.0:
+            if -2e-6 < ph_change < 2e-6 and -2e-4 < pressure_change < 2e-4:
+                new_hco3 = _PLASMA_CO2_SOLUBILITY * new_pco2 * _EXP(_LN_10 * (new_ph - 6.1))
+                return True, new_ph, new_pco2, new_hco3
+            return False, new_ph, new_pco2, bicarb_p
         fraction = step_fraction(ph, ph_change, pco2, pressure_change)
-        new_ph = ph - fraction * ph_change
-        new_pco2 = pco2 - fraction * pressure_change
-        if fraction == 1.0 and abs(ph_change) < 2e-6 and abs(pressure_change) < 2e-4:
-            new_hco3 = _PLASMA_CO2_SOLUBILITY * new_pco2 * _EXP(_LN_10 * (new_ph - 6.1))
-            return True, new_ph, new_pco2, new_hco3
-        return False, new_ph, new_pco2, blood.plasma_bicarbonate
+        return False, ph - fraction * ph_change, pco2 - fraction * pressure_change, bicarb_p
 
     def solve_contents_fast(
         self, co2: float, base: float, saturation: float,
@@ -367,37 +368,153 @@ class BloodChemistry:
         sat = 0.0 if saturation <= 0.0 else (1.0 if saturation >= 1.0 else saturation)
         ph = _PH_RANGE[0] if ph < _PH_RANGE[0] else (_PH_RANGE[1] if ph > _PH_RANGE[1] else ph)
         ext_bufs = self.extracellular_buffers
+        eval_newton = self._evaluate_newton
+        if not extracellular_ratio:
+            for _ in range(24):
+                total_co2, buffer_base, b_ph, b_p, c_ph, c_p, _ = eval_newton(ph, pco2, sat)
+                carbon_residual = total_co2 - co2
+                base_residual = buffer_base - base
+                if -_CONTENT_TOLERANCE < carbon_residual < _CONTENT_TOLERANCE and -_CONTENT_TOLERANCE < base_residual < _CONTENT_TOLERANCE:
+                    return ph, pco2, total_co2, buffer_base
+                determinant = b_ph * c_p - b_p * c_ph
+                ph_change = (base_residual * c_p - carbon_residual * b_p) / determinant
+                pressure_change = (carbon_residual * b_ph - base_residual * c_ph) / determinant
+                new_ph = ph - ph_change
+                new_pco2 = pco2 - pressure_change
+                if 5.0 <= new_ph <= 10.0 and new_pco2 > 0.0:
+                    if -2e-6 < ph_change < 2e-6 and -2e-4 < pressure_change < 2e-4:
+                        fin_co2, fin_base, _, _, _, _, _ = eval_newton(new_ph, new_pco2, sat)
+                        return new_ph, new_pco2, fin_co2, fin_base
+                    ph, pco2 = new_ph, new_pco2
+                else:
+                    fraction = step_fraction(ph, ph_change, pco2, pressure_change)
+                    ph -= fraction * ph_change
+                    pco2 -= fraction * pressure_change
+            raise RuntimeError("Blood gas content solve did not converge")
+        blood_weight = 1.0 / (1.0 + extracellular_ratio)
+        fluid_weight = extracellular_ratio * blood_weight
         for _ in range(24):
-            blood = self.evaluate(ph, pco2, sat)
-            if not extracellular_ratio:
-                carbon_residual = blood.total_co2 - co2
-                base_residual = blood.buffer_base - base
-                if abs(carbon_residual) < _CONTENT_TOLERANCE and abs(base_residual) < _CONTENT_TOLERANCE:
-                    return ph, pco2, blood.total_co2, blood.buffer_base
-                b_ph, b_p, c_ph, c_p = blood.base_ph, blood.base_co2, blood.content_ph, blood.content_co2
-            else:
-                fluid_co2, fluid_base, fluid_ph, fluid_pco2 = extracellular_contents(ph, pco2, ext_bufs)
-                blood_weight = 1.0 / (1.0 + extracellular_ratio)
-                fluid_weight = extracellular_ratio * blood_weight
-                carbon_residual = blood_weight * (blood.total_co2 - co2) + fluid_weight * fluid_co2
-                base_residual = blood_weight * (blood.buffer_base - base) + fluid_weight * fluid_base
-                if abs(carbon_residual) < _CONTENT_TOLERANCE and abs(base_residual) < _CONTENT_TOLERANCE:
-                    return ph, pco2, blood.total_co2, blood.buffer_base
-                b_ph = blood_weight * blood.base_ph + fluid_weight * fluid_ph
-                b_p = blood_weight * blood.base_co2 + fluid_weight * fluid_pco2
-                c_ph = blood_weight * blood.content_ph + fluid_weight * _LN_10 * fluid_pco2 * pco2
-                c_p = blood_weight * blood.content_co2 + fluid_weight * fluid_co2 / pco2
+            total_co2, buffer_base, bb_ph, bb_p, cc_ph, cc_p, _ = eval_newton(ph, pco2, sat)
+            fluid_co2, fluid_base, fluid_ph, fluid_pco2 = extracellular_contents(ph, pco2, ext_bufs)
+            carbon_residual = blood_weight * (total_co2 - co2) + fluid_weight * fluid_co2
+            base_residual = blood_weight * (buffer_base - base) + fluid_weight * fluid_base
+            if -_CONTENT_TOLERANCE < carbon_residual < _CONTENT_TOLERANCE and -_CONTENT_TOLERANCE < base_residual < _CONTENT_TOLERANCE:
+                return ph, pco2, total_co2, buffer_base
+            b_ph = blood_weight * bb_ph + fluid_weight * fluid_ph
+            b_p = blood_weight * bb_p + fluid_weight * fluid_pco2
+            c_ph = blood_weight * cc_ph + fluid_weight * _LN_10 * fluid_pco2 * pco2
+            c_p = blood_weight * cc_p + fluid_weight * fluid_co2 / pco2
             determinant = b_ph * c_p - b_p * c_ph
             ph_change = (base_residual * c_p - carbon_residual * b_p) / determinant
             pressure_change = (carbon_residual * b_ph - base_residual * c_ph) / determinant
-            fraction = step_fraction(ph, ph_change, pco2, pressure_change)
-            new_ph = ph - fraction * ph_change
-            new_pco2 = pco2 - fraction * pressure_change
-            if fraction == 1.0 and abs(ph_change) < 2e-6 and abs(pressure_change) < 2e-4:
-                final_blood = self.evaluate(new_ph, new_pco2, sat)
-                return new_ph, new_pco2, final_blood.total_co2, final_blood.buffer_base
-            ph, pco2 = new_ph, new_pco2
+            new_ph = ph - ph_change
+            new_pco2 = pco2 - pressure_change
+            if 5.0 <= new_ph <= 10.0 and new_pco2 > 0.0:
+                if -2e-6 < ph_change < 2e-6 and -2e-4 < pressure_change < 2e-4:
+                    fin_co2, fin_base, _, _, _, _, _ = eval_newton(new_ph, new_pco2, sat)
+                    return new_ph, new_pco2, fin_co2, fin_base
+                ph, pco2 = new_ph, new_pco2
+            else:
+                fraction = step_fraction(ph, ph_change, pco2, pressure_change)
+                ph -= fraction * ph_change
+                pco2 -= fraction * pressure_change
         raise RuntimeError("Blood gas content solve did not converge")
+
+    def _evaluate_newton(
+        self, ph: float, pco2: float, saturation: float,
+    ) -> tuple[float, float, float, float, float, float, float]:
+        """Core Rees 2010 evaluation returning (total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, bicarb_plasma)."""
+        rbc_ph = 7.19 + 0.77 * (ph - 7.4) + 0.031 * (1.0 - saturation)
+        co2_plasma = _PLASMA_CO2_SOLUBILITY * pco2
+        co2_rbc = _RBC_CO2_SOLUBILITY * pco2
+        exp_fn = _EXP
+        plasma_ratio = exp_fn(_LN_10 * (ph - 6.1))
+        rbc_ratio = exp_fn(_LN_10 * (rbc_ph - 6.1))
+        bicarbonate_plasma = co2_plasma * plasma_ratio
+        bicarbonate_rbc = co2_rbc * rbc_ratio
+        if self._pb_fast and 5.0 <= ph < 10.0:
+            scaled = (ph - 5.0) * 250.0
+            idx = int(scaled)
+            t = scaled - idx
+            a0, a1, a2, a3, p0, p1, p2, p3 = _HERMITE_TABLE[idx]
+            alb = ((a3 * t + a2) * t + a1) * t + a0
+            alb_ph = ((3.0 * a3 * t + 2.0 * a2) * t + a1) * 250.0
+            pi = ((p3 * t + p2) * t + p1) * t + p0
+            pi_ph = ((3.0 * p3 * t + 2.0 * p2) * t + p1) * 250.0
+            pb_alb = self._pb_alb
+            pb_phos = self._pb_phos
+            weak_base = pb_alb * alb + pb_phos * pi
+            weak_ph = pb_alb * alb_ph + pb_phos * pi_ph
+        elif self.plasma_buffers is not None:
+            weak_base, weak_ph = self.plasma_buffers.contents(ph)
+        else:
+            weak_ratio = _PLASMA_BUFFER_RATIO / plasma_ratio
+            inv_weak = 1.0 / (1.0 + weak_ratio)
+            weak_base = self.plasma_buffer_mmol_l * inv_weak
+            weak_ph = _LN_10 * weak_base * weak_ratio * inv_weak
+        hb_rbc = self._hb_rbc
+        dissolved_rbc = co2_rbc * 0.001 * rbc_ratio
+        inv_rbc_ratio = 1.0 / rbc_ratio
+        oxy_hb = hb_rbc * saturation
+        oxy_proton = _OXY_AMINO_RATIO * inv_rbc_ratio
+        oxy_carbamino = dissolved_rbc * _OXY_CARBAMINO_RATIO
+        inv_oxy_den = 1.0 / (1.0 + oxy_proton + oxy_carbamino)
+        oxy_amino = oxy_hb * inv_oxy_den
+        oxy_carb = oxy_amino * oxy_carbamino
+        inv_oxy_p = 1.0 / (1.0 + oxy_proton)
+        oxy_side = oxy_hb * inv_oxy_p
+        deoxy_hb = hb_rbc * (1.0 - saturation)
+        deoxy_proton = _DEOXY_AMINO_RATIO * inv_rbc_ratio
+        deoxy_carbamino = dissolved_rbc * _DEOXY_CARBAMINO_RATIO
+        inv_deoxy_den = 1.0 / (1.0 + deoxy_proton + deoxy_carbamino)
+        deoxy_amino = deoxy_hb * inv_deoxy_den
+        deoxy_carb = deoxy_amino * deoxy_carbamino
+        inv_deoxy_p = 1.0 / (1.0 + deoxy_proton)
+        deoxy_side = deoxy_hb * inv_deoxy_p
+        amino_base = oxy_amino + deoxy_amino
+        carbamino = oxy_carb + deoxy_carb
+        side_chain_base = oxy_side + deoxy_side
+        oxy_carb_den = oxy_carb * inv_oxy_den
+        deoxy_carb_den = deoxy_carb * inv_deoxy_den
+        amino_ph = _RBC_PH_GRADIENT * (
+            oxy_amino * (oxy_proton - oxy_carbamino) * inv_oxy_den
+            + deoxy_amino * (deoxy_proton - deoxy_carbamino) * inv_deoxy_den
+        )
+        carb_base_term = oxy_carb_den * (1.0 + 2.0 * oxy_proton) + deoxy_carb_den * (1.0 + 2.0 * deoxy_proton)
+        carbamino_ph = _RBC_PH_GRADIENT * carb_base_term
+        side_chain_ph = _RBC_PH_GRADIENT * (
+            oxy_side * oxy_proton * inv_oxy_p + deoxy_side * deoxy_proton * inv_deoxy_p
+        )
+        inv_pco2 = 1.0 / pco2
+        carbamino_co2 = (
+            oxy_carb_den * (1.0 + oxy_proton) + deoxy_carb_den * (1.0 + deoxy_proton)
+        ) * inv_pco2
+        hct = self.hematocrit
+        plasma = self._plasma
+        buffer_base = (
+            plasma * (bicarbonate_plasma + weak_base)
+            + hct * (bicarbonate_rbc + 4.27 * side_chain_base + amino_base + 2.0 * carbamino)
+        )
+        total_co2 = (
+            plasma * (co2_plasma + bicarbonate_plasma)
+            + hct * (co2_rbc + bicarbonate_rbc + carbamino)
+        )
+        bicarb_p_ph = _LN_10 * bicarbonate_plasma
+        bicarb_r_ph = _RBC_PH_GRADIENT * bicarbonate_rbc
+        base_ph = (
+            plasma * (bicarb_p_ph + weak_ph)
+            + hct * (bicarb_r_ph + 4.27 * side_chain_ph + amino_ph + 2.0 * carbamino_ph)
+        )
+        base_co2 = (
+            plasma * (_PLASMA_CO2_SOLUBILITY * plasma_ratio)
+            + hct * (_RBC_CO2_SOLUBILITY * rbc_ratio + carb_base_term * inv_pco2)
+        )
+        content_ph = plasma * bicarb_p_ph + hct * (bicarb_r_ph + carbamino_ph)
+        content_co2 = (
+            plasma * (_PLASMA_CO2_SOLUBILITY * (1.0 + plasma_ratio))
+            + hct * (_RBC_CO2_SOLUBILITY * (1.0 + rbc_ratio) + carbamino_co2)
+        )
+        return total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, bicarbonate_plasma
 
     @staticmethod
     def _gas_inputs(pco2_mmhg: float, oxygen_saturation: float) -> tuple[float, float]:

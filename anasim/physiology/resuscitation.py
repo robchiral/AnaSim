@@ -336,14 +336,16 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
                   rng: np.random.Generator, hypoxia: float = 0.0,
                   perfusing: bool = True, energy_reserve: float = 1.0,
                   temp_c: float = 37.0, hyperkalemia_block: float = 0.0,
+                  sodium_block: float = 0.0,
                   energy_j: float = SHOCK_ENERGY_J, bmi: float = 24.0) -> RhythmType:
     """Return the rhythm after a discharge.
 
     A terminated arrhythmia becomes sinus rhythm, or transient post-shock
     asystole after prolonged pulseless arrest (Pierce 2015); whether an
     organized rhythm perfuses depends on the myocardium's energy state.
-    Deep hypothermia (<30.5 °C) and severe hyperkalemia sharply reduce electrical
-    conversion probability until the underlying cause is treated.
+    Deep hypothermia (<30.5 °C), severe hyperkalemia, and severe bupivacaine
+    Na+-channel block sharply reduce electrical conversion probability until
+    the underlying cause is treated.
     """
     if electrically_silent:
         return RhythmType.ASYSTOLE
@@ -356,7 +358,12 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
     depletion = max(ef, 0.8 * hypox)
     hypothermia_penalty = clamp01((30.5 - t_c) / 3.0)
     hyperk_penalty = clamp01((clamp01(hyperkalemia_block) - 0.40) / 0.45)
-    reversible_cause_scale = (1.0 - 0.90 * hypothermia_penalty) * (1.0 - 0.85 * hyperk_penalty)
+    sodium_penalty = clamp01((clamp01(sodium_block) - 0.35) / 0.50)
+    reversible_cause_scale = (
+        (1.0 - 0.90 * hypothermia_penalty)
+        * (1.0 - 0.85 * hyperk_penalty)
+        * (1.0 - 0.80 * sodium_penalty)
+    )
     if (
         not synchronized
         and rhythm != RhythmType.VFIB

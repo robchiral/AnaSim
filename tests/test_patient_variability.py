@@ -76,11 +76,13 @@ def test_tci_pumps_predict_with_the_typical_patient(engine_factory, advance_time
             ),
             start=True, **ADULT,
         )
+        engine.give_drug_bolus("roc", 0.6 * ADULT["weight"])
+        engine.set_drug_rate("roc", 10.0)
         engine.set_airway_mode("ETT")
         engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
         engine.set_vent_power(True)
         engine.enable_tci("propofol", 4.0)
-        advance_time(engine, 600.0, dt=2.0, monitors=False)
+        advance_time(engine, 600.0, dt=5.0, monitors=False)
         assert engine.prediction_model("propofol").state.ce == pytest.approx(4.0, rel=0.01)
         concentrations.append(engine.pk["propofol"].state.ce)
     typical, *sampled = concentrations

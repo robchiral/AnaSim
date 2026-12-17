@@ -1949,9 +1949,11 @@ class FlumazenilPK(MammillaryPK):
 class MethyleneBluePK(MammillaryPK):
     """Calibrated two-compartment IV methylene blue PK (mcg/mL, input mg).
 
-    Calibrated so a 1-2 mg/kg IV dose (Guay 2009) drives erythrocyte
-    NADPH-methemoglobin reductase clearance substantially over 1-2 h while
-    capturing transient plasma dye peak and multi-hour elimination.
+    Calibrated to Guay 2009 (1-2 mg/kg IV reducing methemoglobin over 1-2 h),
+    Peter 2000 (whole-blood multi-hour terminal elimination t1/2 ~5.25 h), and
+    Kirov 2001 (1 h plasma 1.18 +/- 0.68 mcg/mL after 2 mg/kg IV). Effect-site
+    equilibration (ke0 = 0.06 /min, t1/2 ~11.5 min) reflects tissue guanylate-
+    cyclase/CNS uptake across 15-60 min (Leyh 2003; Licker 2008).
     """
 
     def __init__(self, patient: Patient):
@@ -1964,9 +1966,39 @@ class MethyleneBluePK(MammillaryPK):
             v2=90.0 * lean_size,
             cl1=0.35 * (lean_size ** 0.75) * clearance_scale,
             cl2=1.1 * (lean_size ** 0.75),
-            ke0=0.35,
+            ke0=0.06,
             renal_fraction=renal_fraction,
             cl1_co_exponent=0.4,
+        )
+
+
+class TranexamicAcidPK(MammillaryPK):
+    """Two-compartment IV tranexamic acid PK (mg/L, input mg).
+
+    Anchored to Dowd 2002 Table 4 (80 kg adult V1 = 10.3 L, V2 = 8.5 L,
+    CL1 = 0.15 L/min, CL2 = 0.18 L/min; abstract misprints L/min as l/s) with
+    allometric exponents from Grassin-Delyle 2013 (volumes scale linearly,
+    clearances with size^0.75; published with total bodyweight, applied to lean
+    bodyweight here to avoid obesity inflation for this hydrophilic, ~95% renally
+    cleared antifibrinolytic).
+    """
+
+    def __init__(self, patient: Patient):
+        lean_size = _lean_weight_kg(patient) / 70.0
+        v1_base = 9.0 * lean_size
+        v1 = _pregnancy_v1(patient, v1_base)
+        v2 = v1_base * (0.018 / 0.021)
+        clearance_scale, renal_fraction = renal_capacity_scaling(
+            patient, 0.95, hepatic_fraction=0.05,
+        )
+        super().__init__(
+            v1=v1,
+            v2=v2,
+            cl1=0.126 * (lean_size ** 0.75) * clearance_scale,
+            cl2=0.162 * (lean_size ** 0.75),
+            ke0=0.50,
+            renal_fraction=renal_fraction,
+            cl1_co_exponent=0.2,
         )
 
 
@@ -2268,9 +2300,9 @@ class GlycopyrrolatePK(MammillaryPK):
     """Du 2025 three-compartment model at 61.3 kg (concentrations in ng/mL).
 
     About 70% of a dose is excreted unchanged in urine (Ali-Melkkilä 1993).
-    The published ke0 had 98.5% shrinkage; AnaSim uses 0.48 min^-1 so direct
-    cardioacceleration reaches ~50% of peak by 1-2 min and peaks near 4-5 min
-    (Ostheimer 1977 Group I; Mirakhur 1981 3.7 min peak), trailing atropine
+    The published ke0 had 98.5% shrinkage; AnaSim uses 0.30 min^-1 so direct
+    cardioacceleration builds gradually over 1-3 min and peaks near 4-5 min
+    (Ostheimer 1977 Group I; Mirakhur 1981 3.7 min mean peak), trailing atropine
     while preceding neostigmine's indirect muscarinic slowing.
     """
 
@@ -2285,7 +2317,7 @@ class GlycopyrrolatePK(MammillaryPK):
             cl2=6.54 / 60.0 * lean_size**0.75,
             v3=11.0 * lean_size,
             cl3=31.62 / 60.0 * lean_size**0.75,
-            ke0=0.48,
+            ke0=0.30,
         )
 
 
@@ -2295,7 +2327,7 @@ class NeostigminePK(MammillaryPK):
     Normal-renal Table 1 means: V1 0.37 L/kg, Vdss 1.40 L/kg (V2 1.03 L/kg),
     CL 16.7 mL/kg/min, t1/2_alpha 3.5 min, t1/2_beta 79.8 min. Anephric CL
     fell to 7.8 mL/kg/min (53% renal elimination; t1/2_beta 181 min).
-    Indirect cardiac muscarinic slowing (ke0 0.125 min^-1) lags direct M2
+    Indirect cardiac muscarinic slowing (ke0 0.115 min^-1) lags direct M2
     blockade by glycopyrrolate, producing the brief 1-3 min HR rise followed
     by return toward baseline during 5:1 co-administration (Ostheimer 1977;
     Cozanitis 1980; Mirakhur 1977), while slower ce_nmj 0.085 min^-1 governs
@@ -2312,7 +2344,7 @@ class NeostigminePK(MammillaryPK):
             renal_fraction=renal_fraction,
             v2=1.03 * lean_w,
             cl2=0.03924 * 70.0 * lean_flow,
-            ke0=0.125,
+            ke0=0.115,
             additional_effect_sites=(("ce_nmj", 0.085),),
             **_NO_CO_COVARIATE,
         )

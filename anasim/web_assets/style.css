@@ -1226,7 +1226,7 @@ kbd {
 }
 .param-row {
   display: grid;
-  grid-template-columns: minmax(208px, 1.5fr) minmax(116px, 0.8fr) minmax(100px, 0.7fr) minmax(198px, 1.1fr);
+  grid-template-columns: minmax(200px, 1.35fr) minmax(108px, 0.75fr) minmax(94px, 0.65fr) minmax(216px, 1.35fr);
   min-width: 0;
 }
 .param-row > * + * { border-left: 1px solid var(--monitor-subrule); }
@@ -1288,37 +1288,54 @@ kbd {
   text-overflow: ellipsis;
 }
 
-/* Gas analyzer: one table of end-tidal and inspired values with MAC beside it,
-   as on anesthesia gas monitors; end-tidal leads, inspired is secondary. */
+/* Gas analyzer: end-tidal and inspired values fill the tile with MAC docked
+   beside them on wide monitors (or below on narrow phones). */
 .gas-box {
   display: grid;
-  grid-template-columns: auto auto;
-  justify-content: start;
-  align-items: center;
-  column-gap: var(--sp-4);
+  grid-template-columns: minmax(0, 1fr) minmax(48px, 26%);
+  align-items: stretch;
+  column-gap: var(--sp-2);
   min-width: 0;
-  padding: 4px var(--sp-3);
+  padding: 6px var(--sp-3);
 }
-.gas-table { display: grid; row-gap: 1px; min-width: 0; }
-.gas-line {
+.gas-table {
   display: grid;
-  grid-template-columns: 32px 34px 28px minmax(0, 1fr);
-  align-items: end;
+  grid-template-columns: auto minmax(28px, 1fr) minmax(24px, 0.85fr) auto;
+  grid-template-rows: auto repeat(3, minmax(0, 1fr));
   column-gap: var(--sp-1);
+  row-gap: 1px;
+  min-width: 0;
+}
+.gas-line {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  align-content: center;
   color: var(--c);
-  line-height: 16px;
+  line-height: 17px;
   white-space: nowrap;
 }
-.gas-header { color: var(--text-dim); font-size: 10px; line-height: 11px; }
+.gas-header { align-content: start; color: var(--text-dim); font-size: var(--text-xs); line-height: 16px; }
 .gas-header > span:nth-child(n + 2) { text-align: right; }
 .gas-name { font-size: var(--text-sm); font-weight: 600; }
 .gas-line output { display: block; text-align: right; font-variant-numeric: tabular-nums; }
-.gas-et { font-size: 16px; font-weight: 500; }
+.gas-et { font-size: 17px; font-weight: 500; }
 .gas-fi { font-size: var(--text-sm); color: color-mix(in srgb, var(--c) 70%, var(--text-dim)); }
 .gas-limit { color: var(--limit-text); font-size: var(--text-xs); }
 .gas-limit:empty { display: none; }
-.gas-mac { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; color: var(--c); }
-.gas-mac output { font-size: var(--num-secondary); font-weight: 500; line-height: var(--h-compact); }
+.gas-mac {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 2px;
+  padding-left: var(--sp-2);
+  border-left: 1px solid var(--monitor-subrule);
+  color: var(--c);
+}
+.gas-mac .numeric-title { line-height: 16px; }
+.gas-mac output { font-size: 24px; font-weight: 500; line-height: 1; }
 
 /* Neuromuscular monitor: one card with the reading over its controls, like NIBP */
 .nmb-card {
@@ -1786,8 +1803,10 @@ kbd {
 .drug-card > summary:hover { background: var(--control); }
 .drug-card[open] > summary { color: var(--text); background: var(--panel-alt); }
 .drug-strength { color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
-.drug-card > summary > .drug-strength:last-child { margin-left: auto; text-align: right; }
+.drug-card > summary > .drug-strength,
 .drug-total { margin-left: auto; text-align: right; }
+.drug-card > summary > :is(.drug-strength, .drug-total):empty { display: none; }
+.drug-card > summary:has(> .drug-total:not(:empty)) > .drug-strength:not(.drug-total) { display: none; }
 .drug-controls { display: grid; gap: var(--control-gap); padding: var(--sp-1) 0 var(--sp-2); }
 .drug-controls .inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--control-gap); }
 .drug-controls .inputs.manual-rate { grid-template-columns: minmax(0, 1fr); }
@@ -2190,13 +2209,19 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
 @media (min-width: 901px) and (max-height: 860px) {
   .param-strip .numeric, .gas-box, .numeric-stack { padding-block: var(--sp-1); }
   .gas-table { row-gap: 0; }
+  .gas-header { line-height: 12px; }
+  .gas-line:not(.gas-header) { line-height: 16px; }
+  .gas-et { font-size: 16px; }
+  .gas-mac output { font-size: var(--num-secondary); }
   .nmb-card { padding-block: var(--sp-1); gap: 2px; }
   .nmb-bars { height: 26px; gap: 3px; }
   .nmb-bar { width: 8px; }
 }
 @media (min-width: 901px) and (min-height: 861px) {
-  .gas-line { line-height: 19px; }
-  .gas-et { font-size: 18px; }
+  .gas-line:not(.gas-header) { line-height: 20px; }
+  .gas-et { font-size: 19px; }
+  .gas-fi { font-size: var(--text-base); }
+  .gas-mac output { font-size: 26px; }
 }
 @media (min-width: 901px) and (max-height: 720px) {
   .monitor { --lane-min: 50px; }
@@ -2216,8 +2241,62 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
   .param-strip .bis { grid-area: bis; }
   .param-strip .temp { grid-area: temp; }
   .param-strip .gas-box { grid-area: gas; border-left: 0; border-top: 1px solid var(--monitor-subrule); }
-  .param-strip .nmb-card { grid-area: tof; border-top: 1px solid var(--monitor-subrule); }
+  .param-strip .nmb-card { grid-area: tof; border-left-color: var(--monitor-subrule); border-top: 1px solid var(--monitor-subrule); }
   .param-strip .numeric, .gas-box, .nmb-card { padding-inline: var(--sp-2); }
+  .param-strip .temp, .param-strip .nmb-card { padding-right: var(--scroll-pad, var(--sp-2)); }
+}
+
+/* Phone-width monitors: keep gases and neuromuscular monitoring on one row by
+   stacking MAC under the gas table and the neuromuscular display over its controls. */
+@container (max-width: 540px) {
+  .gas-box {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    row-gap: var(--sp-1);
+    padding-block: 6px;
+  }
+  .gas-table {
+    grid-template-columns: auto minmax(32px, 1fr) minmax(28px, 0.85fr) auto;
+    column-gap: var(--sp-1);
+  }
+  .gas-header { line-height: 14px; }
+  .gas-et { font-size: 16px; }
+  .gas-fi { font-size: var(--text-base); }
+  .gas-mac {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: baseline;
+    padding-left: 0;
+    padding-top: 5px;
+    border-left: 0;
+    border-top: 1px solid var(--monitor-subrule);
+  }
+  .gas-mac .numeric-title { line-height: 14px; }
+  .gas-mac output { font-size: 20px; line-height: 22px; }
+
+  .nmb-card {
+    align-content: space-between;
+    padding-block: 6px;
+  }
+  .nmb-display {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: end;
+    gap: 2px var(--sp-2);
+  }
+  .nmb-result { display: contents; }
+  #nmb-title { grid-column: 1; grid-row: 1; align-self: start; line-height: 14px; }
+  #nmb-value { grid-column: 1; grid-row: 2; font-size: 20px; line-height: 22px; }
+  .nmb-captions { grid-column: 2; grid-row: 1; margin-left: 0; align-self: start; justify-self: end; max-width: 100%; }
+  .nmb-bars { grid-column: 2; grid-row: 2; justify-self: end; height: 24px; gap: 3px; padding-bottom: 9px; }
+  .nmb-bar { width: 8px; }
+  .nmb-controls {
+    --control-height: 28px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .nmb-controls select,
+  .nmb-controls .btn { font-size: var(--text-sm); }
+  #nmb-measure { grid-column: 1 / -1; }
 }
 
 @media (max-width: 900px) {
@@ -2300,20 +2379,32 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
     box-shadow: none;
   }
   .workspace {
+    --scroll-pad: 14px;
     display: block;
+    overflow-x: hidden;
     overflow-y: auto;
     overflow-anchor: none;
+    scrollbar-width: thin;
     scroll-padding-block-start: var(--h-header);
     background: var(--panel);
+  }
+  .monitor-header,
+  .lane-numerics > :last-child,
+  .param-strip .nmb-card,
+  .scenario,
+  .clinical-feedback,
+  .tab-panel {
+    padding-right: var(--scroll-pad);
   }
   .controls { overflow: visible; border-top: 1px solid var(--monitor-rule); }
   .tabs {
     position: sticky;
     top: 0;
     z-index: 1;
+    padding-right: calc(var(--scroll-pad) - var(--sp-1));
   }
   .tab-panel { overflow: visible; }
-  #trends-dialog { inset: 0; width: 100vw; border-width: 0; }
+  #trends-dialog { inset: 0; width: 100%; border-width: 0; scrollbar-width: thin; }
 }
 
 @media (max-width: 720px) {
@@ -2343,7 +2434,7 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
   .case-summary-strip > div:nth-child(n + 3) { border-top: 1px solid var(--border); }
   .case-summary-strip > div:nth-child(3) { border-left: 0; }
 
-  .tab-panel, .scenario { padding-inline: var(--sp-2); }
+  .tab-panel, .scenario { padding-left: var(--sp-2); padding-right: var(--scroll-pad); }
   .silence-label { display: none; }
   .monitor-header { height: var(--h-ctrl); }
   #patient-info > span { display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -2351,8 +2442,8 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
   #session-patient-details:not(:empty)::before { content: none; }
 
   .monitor {
-    --numeric-width: clamp(174px, 46vw, 192px);
-    --sub-numeric-width: clamp(68px, 18vw, 80px);
+    --numeric-width: clamp(184px, 48.5vw, 206px);
+    --sub-numeric-width: clamp(80px, 21.5vw, 92px);
     --lane-min: 60px;
     --num-primary: 30px;
     --num-pressure: clamp(20px, 6vw, 24px);
@@ -2374,22 +2465,26 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
     grid-template-columns: 1fr 1fr;
     grid-template-rows: minmax(0, 1fr);
     gap: var(--sp-2);
+    padding-right: var(--scroll-pad);
   }
   .monitor-detail-toggle {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
+    padding: var(--sp-2) var(--scroll-pad) var(--sp-2) var(--sp-3);
     color: var(--text-secondary);
     font-size: var(--text-sm);
     font-weight: 500;
   }
   .numeric { padding: var(--sp-2); }
+  .lane-numerics > .numeric:first-child { padding-inline: 6px; }
   #ecg-scale { display: none; }
-  .lane-numerics > .numeric.compact { padding-inline: var(--sp-1); }
+  .wave[data-wave="ecg"] .wave-label { max-width: calc(100% - var(--sp-3)); }
+  .lane-numerics > .numeric.compact,
+  .numeric-stack { padding-left: var(--sp-1); padding-right: var(--scroll-pad); }
+  .lane-numerics > :last-child { padding-right: var(--scroll-pad); }
   .numeric-body { gap: var(--sp-1); }
-  #lim-st { display: none; }
-  .numeric-stack { padding-inline: var(--sp-1); }
+  #lim-st, #lim-mv { display: none; }
 
   .param-strip .numeric-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .param-strip .numeric-limits { order: 1; text-align: left; }
@@ -2402,10 +2497,6 @@ dialog p { color: var(--text-secondary); white-space: pre-line; }
   .session-brand .brand-mark { width: 22px; height: 22px; }
   .session-wordmark { display: none; }
   #patient-info { font-size: var(--text-sm); }
-}
-
-@media (max-width: 560px) {
-  .param-strip { grid-template-areas: "nibp bis temp" "gas gas gas" "tof tof tof"; }
 }
 
 @media (width < 500px) {

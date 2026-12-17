@@ -6,6 +6,7 @@ import pytest
 
 from anasim.core.runtime import stimulus_effects
 from anasim.core.state import AirwayType, SimulationConfig
+from anasim.physiology.neuraxial import NeuraxialModel
 
 
 @pytest.mark.clinical
@@ -64,9 +65,9 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     spinal.give_spinal("bupivacaine", 15.0, "hyperbaric")
     plain.give_epidural_bolus("bupivacaine", 15.0, 0.5, with_epinephrine=False)
     epi.give_epidural_bolus("bupivacaine", 15.0, 0.5, with_epinephrine=True)
-    advance_time(spinal, 840.0, dt=2.0, monitors=False)
-    advance_time(plain, 840.0, dt=2.0, monitors=False)
-    advance_time(epi, 840.0, dt=2.0, monitors=False)
+    advance_time(spinal, 840.0, dt=5.0, monitors=False)
+    advance_time(plain, 840.0, dt=5.0, monitors=False)
+    advance_time(epi, 840.0, dt=5.0, monitors=False)
 
     assert plain.neuraxial.sensory_level - plain.neuraxial.motor_level == pytest.approx(4.6, abs=0.2)
     assert plain.state.map > spinal.state.map + 3.0  # Gentler plain epidural hypotension than spinal (Ward 1965)
@@ -83,8 +84,8 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     blocked = copy.deepcopy(unblocked)
     blocked.give_epidural_bolus("bupivacaine", 15.0, 0.5)
     blocked.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
-    advance_time(unblocked, 600.0, dt=2.0, monitors=False)
-    advance_time(blocked, 600.0, dt=2.0, monitors=False)
+    advance_time(unblocked, 600.0, dt=5.0, monitors=False)
+    advance_time(blocked, 600.0, dt=5.0, monitors=False)
     m_u0, m_b0 = unblocked.state.map, blocked.state.map
     unblocked.start_disturbance("stim_sustained_surgery")
     blocked.start_disturbance("stim_sustained_surgery")
@@ -93,13 +94,14 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     assert (blocked.state.map - m_b0) < (unblocked.state.map - m_u0) - 5.0
 
     # Lidocaine epidural infusion is less potent than bupivacaine at matched concentration.
-    bupi_inf = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40)
-    lido_inf = copy.deepcopy(bupi_inf)
-    bupi_inf.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
-    lido_inf.set_epidural_infusion(10.0, drug="lidocaine", concentration_pct=0.125)
-    advance_time(bupi_inf, 1200.0, dt=2.0, monitors=False)
-    advance_time(lido_inf, 1200.0, dt=2.0, monitors=False)
-    assert bupi_inf.neuraxial.sensory_level > lido_inf.neuraxial.sensory_level + 2.0
+    bupi_nx = NeuraxialModel(age=40, weight_kg=70, height_cm=170)
+    lido_nx = NeuraxialModel(age=40, weight_kg=70, height_cm=170)
+    bupi_nx.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
+    lido_nx.set_epidural_infusion(10.0, drug="lidocaine", concentration_pct=0.125)
+    for _ in range(120):
+        bupi_nx.step(10.0)
+        lido_nx.step(10.0)
+    assert bupi_nx.sensory_level > lido_nx.sensory_level + 2.0
 
 
 @pytest.mark.clinical
@@ -581,3 +583,195 @@ def test_gestational_age_scales_neuraxial_spread_and_aortocaval_guidance(engine_
     scen = create_high_spinal()
     step = next(s for s in scen.steps if s.id == "FLUID_O2")
     assert "left" not in step.instruction_for(early_preg).lower()
+
+
+@pytest.mark.invariant
+def test_neuraxial_and_propofol_venous_pooling_overlap_invariants(engine_factory, advance_time):
+    """Neuraxial sympathetic block and propofol venous sympatholysis overlap sub-additively
+    on splanchnic/lower-body capacitance while keeping single-agent behavior exact,
+    monotonically non-increasing stressed volume, and C0 continuity across hemorrhage."""
+    import itertools
+
+    from anasim.patient.patient import Patient
+    from anasim.physiology.hemodynamics import HemodynamicModel
+
+    pt = Patient(age=40.0, weight=70.0, height=175.0, sex="male")
+
+    def _sv(nx_frac: float, prop_depth: float, bv_delta: float = 0.0, *, signed: bool = True) -> float:
+        hm = HemodynamicModel(pt)
+        if bv_delta != 0.0:
+            hm.add_volume(bv_delta)
+        hm._neuraxial_venous_pool_frac = nx_frac
+        hm._sympathetic_venous_depth = prop_depth
+        hm._prop_symp_venous_depth = prop_depth
+        return float(hm._calc_stressed_volume_impl(signed=signed))
+
+    v0 = _sv(0.0, 0.0)
+    v_nx = _sv(0.06, 0.0)
+    v_prop = _sv(0.0, 0.8)
+    v_both = _sv(0.06, 0.8)
+
+    drop_nx = v0 - v_nx
+    drop_prop = v0 - v_prop
+    drop_both = v0 - v_both
+    assert drop_nx > 0.0 and drop_prop > 0.0
+    # Sub-additive overlap: strictly larger than either alone, strictly smaller than linear sum.
+    assert max(drop_nx, drop_prop) < drop_both < drop_nx + drop_prop
+
+    # Monotonic non-increasing in both neuraxial pool fraction and propofol sympathetic depth.
+    nx_vals = [_sv(x, 0.7) for x in (0.0, 0.02, 0.04, 0.06, 0.09)]
+    prop_vals = [_sv(0.05, p) for p in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    assert all(a >= b for a, b in itertools.pairwise(nx_vals))
+    assert all(a >= b for a, b in itertools.pairwise(prop_vals))
+
+    # C0 continuity of signed stressed volume across progressive hemorrhage through 0.
+    bv_grid = [-50.0 * k for k in range(45)]
+    sv_grid = [_sv(0.06, 0.8, bv, signed=True) for bv in bv_grid]
+    assert sv_grid[0] > 0.0 and sv_grid[-1] < 0.0
+    for a, b in itertools.pairwise(sv_grid):
+        assert a >= b
+        assert a - b <= 55.0
+
+    # Engine-level: 15 mg hyperbaric bupivacaine during established TIVA lowers MAP without collapse.
+    tiva = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=175.0, sex="male",
+    )
+    advance_time(tiva, 300.0, dt=2.0, monitors=False)
+    map_before = tiva.state.map
+    tiva.give_spinal("bupivacaine", 15.0, "hyperbaric")
+    nadir_map = map_before
+    nadir_hr = tiva.state.hr
+    for _ in range(450):
+        advance_time(tiva, 2.0, dt=2.0, monitors=False)
+        nadir_map = min(nadir_map, tiva.state.map)
+        nadir_hr = min(nadir_hr, tiva.state.hr)
+    assert map_before - nadir_map > 8.0
+    assert nadir_map > 42.0 and nadir_hr > 42.0
+
+
+@pytest.mark.clinical
+def test_liu_1996_spinal_dose_dependent_regression_duration():
+    """Liu 1996 / Langesæter 2008: higher intrathecal bupivacaine doses prolong 2-dermatome
+    regression time and block duration rather than merely raising initial height."""
+    def _peak_and_two_seg_min(dose_mg: float) -> tuple[float, int]:
+        m = NeuraxialModel(age=35.0, height_cm=170.0, weight_kg=70.0)
+        m.give_spinal("bupivacaine", dose_mg)
+        peak = 0.0
+        peak_min = 0
+        two_seg_min: int | None = None
+        for minute in range(1, 301):
+            m.step(60.0)
+            lvl = m.sensory_level
+            if lvl > peak:
+                peak = lvl
+                peak_min = minute
+            elif two_seg_min is None and minute > peak_min and lvl <= peak - 2.0:
+                two_seg_min = minute
+        assert two_seg_min is not None
+        return peak, two_seg_min
+
+    peak_lo, reg_lo = _peak_and_two_seg_min(3.75)
+    peak_mid, reg_mid = _peak_and_two_seg_min(7.5)
+    peak_hi, reg_hi = _peak_and_two_seg_min(11.25)
+    assert peak_hi >= peak_mid > peak_lo > 0.0
+    assert reg_hi > reg_mid > reg_lo
+
+
+@pytest.mark.invariant
+def test_high_spinal_preserves_brain_death_monotonicity_and_blocks_noxious_surge():
+    """High spinal resting-tone withdrawal scales monotonically with brainstem viability
+    (zero HR/MAP drop in brain death), while axonal sympathetic blockade still blunts
+    noxious surgical surges."""
+    from anasim.patient.patient import Patient
+    from anasim.physiology.hemodynamics import HemodynamicModel
+
+    pt = Patient(age=40.0, weight=70.0, height=175.0, sex="male")
+    maps = []
+    hrs = []
+    for viability in (1.0, 0.5, 0.0):
+        m = HemodynamicModel(pt)
+        for _ in range(180):
+            st = m.step(
+                1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+                neuraxial_svr_factor=0.65,
+                neuraxial_venous_pool_frac=0.14,
+                neuraxial_symp_vasc_block=0.90,
+                neuraxial_cardioaccel_block=0.90,
+                neuraxial_vasomotor_frac=0.90,
+                brainstem_viability=viability,
+            )
+        maps.append(st.map)
+        hrs.append(st.hr)
+    assert maps[0] < maps[1] < maps[2]
+    assert hrs[0] < hrs[1] < hrs[2]
+
+    # Brain death (viability=0) baseline vs high spinal has zero resting HR/MAP drop.
+    bd_ctrl = HemodynamicModel(pt)
+    bd_spin = HemodynamicModel(pt)
+    for _ in range(180):
+        st_c = bd_ctrl.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, brainstem_viability=0.0)
+        st_s = bd_spin.step(
+            1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+            neuraxial_svr_factor=0.65,
+            neuraxial_venous_pool_frac=0.14,
+            neuraxial_symp_vasc_block=0.90,
+            neuraxial_cardioaccel_block=0.90,
+            neuraxial_vasomotor_frac=0.90,
+            brainstem_viability=0.0,
+        )
+    assert st_s.map == pytest.approx(st_c.map, abs=0.2)
+    assert st_s.hr == pytest.approx(st_c.hr, abs=0.2)
+
+
+def test_total_spinal_overdose_sustains_apnea_and_unconsciousness():
+    """Massive intrathecal overdose retains supra-ceiling CSF depot and sustains apnea past 45 min."""
+    model = NeuraxialModel(
+        age=32.0, height_cm=165.0, weight_kg=72.0, pregnant=True, gestational_age_weeks=39.0,
+    )
+    model.give_spinal("bupivacaine", 50.0, high_spinal=True)
+
+    for _ in range(60):
+        model.step(5.0)
+    assert model.respiratory_muscle_strength == 0.0
+    assert model.unconsciousness > 0.5
+
+    for _ in range(45):
+        model.step(60.0)
+    assert model.respiratory_muscle_strength == 0.0
+    assert model.unconsciousness > 0.5
+
+
+@pytest.mark.clinical
+def test_langesaeter_2008_dyer_2009_term_pregnancy_spinal_svr_and_t4_cesarean_threshold():
+    """Langesæter 2008 / Dyer 2009: term cesarean spinal produces ~35% SVR fall and requires >=T4."""
+    preg = NeuraxialModel(
+        age=30.0, height_cm=165.0, weight_kg=75.0, pregnant=True, gestational_age_weeks=39.0,
+    )
+    nonpreg = NeuraxialModel(age=30.0, height_cm=165.0, weight_kg=75.0, pregnant=False)
+
+    preg.give_spinal("bupivacaine", 10.0)
+    nonpreg.give_spinal("bupivacaine", 10.0)
+    for _ in range(60):
+        preg.step(10.0)
+        nonpreg.step(10.0)
+
+    assert preg.svr_factor < nonpreg.svr_factor
+    assert 0.55 <= preg.svr_factor <= 0.75
+
+    t6 = NeuraxialModel(age=30.0, pregnant=True, gestational_age_weeks=39.0)
+    t6._spinal_level = 17.0
+    assert t6.surgical_analgesia("lower_abdominal") < 0.5
+
+    t4 = NeuraxialModel(age=30.0, pregnant=True, gestational_age_weeks=39.0)
+    t4._spinal_level = 19.5
+    assert t4.surgical_analgesia("lower_abdominal") >= 0.90
+
+    # Lower-abdominal dermatomal requirement ramps smoothly from T6 (16 w) to T4 (28 w) without a cliff.
+    prev = 1.0
+    for ga in (15.5, 16.0, 16.01, 20.0, 24.0, 28.0):
+        nm = NeuraxialModel(age=30.0, pregnant=ga > 0.0, gestational_age_weeks=ga)
+        nm._spinal_level = 16.0
+        analgesia = nm.surgical_analgesia("lower_abdominal")
+        assert analgesia <= prev + 1e-9
+        prev = analgesia

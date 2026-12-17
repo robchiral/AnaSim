@@ -53,7 +53,12 @@ from validation.mover.mover_data import (
 from validation.mover.mover_data import (
     demographics_in_domain as mover_demographics_in_domain,
 )
-from validation.mover.mover_induction import apply_induction_vent_step
+from validation.mover.mover_induction import (
+    apply_induction_vent_step,
+    inspired_sevo_grid,
+)
+from validation.mover.mover_sevo_uptake import _simulate_sevo_case
+from validation.vitaldb.vitaldb_replay import RecordedSevo
 
 _HAS_EXTERNAL_SIMULATORS = (
     (PAS_SRC / "python_anesthesia_simulator").is_dir()
@@ -241,6 +246,36 @@ def test_mover_patient_construction_and_domain():
     assert p.creatinine_clearance_ml_min is not None and math.isfinite(p.creatinine_clearance_ml_min)
 
 
+def test_mover_sevo_timing_sensitivity_preserves_gaps_and_sample_times():
+    times = np.array([60.0, 120.0, 240.0, 300.0])
+    values = np.array([0.0, 4.0, 3.0, 1.0])
+    grid = np.arange(0.0, 361.0, 30.0)
+    held = inspired_sevo_grid(times, values, grid, interpolate=False)
+    np.testing.assert_array_equal(held, causal_hold(times, values, grid))
+    linear = inspired_sevo_grid(times, values, grid, interpolate=True)
+    np.testing.assert_array_equal(linear, [0, 0, 0, 2, 4, 4, 4, 4, 3, 2, 1, 1, 1])
+    single = inspired_sevo_grid(times[1:2], values[1:2], grid, interpolate=True)
+    np.testing.assert_array_equal(single, (grid >= 120) * 4)
+
+
+def test_recorded_sevo_updates_inspired_state_and_drives_uptake(engine_factory, advance_time):
+    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    engine.set_airway_mode("Mask")
+    engine.set_fgf(6.0, 0.0)
+    engine.give_drug_bolus("propofol", 150)
+    engine.give_drug_bolus("roc", 60)
+    advance_time(engine, 70, monitors=False)
+    source = RecordedSevo(engine)
+    source.fi_pct = 3.0
+    engine.set_bag_mask_ventilation(True, rr=12, vt=0.30, p_max=20)
+    advance_time(engine, 30, dt=0.5, monitors=False)
+    s = engine.state
+    lung = engine.pk_sevo.state.p_et * 100
+    assert s.fi_sevo == 3.0
+    assert 0 < s.et_sevo <= lung < s.fi_sevo
+    assert s.et_mac == pytest.approx(s.et_sevo / engine.pk_sevo.mac_age_monitor)
+
+
 def test_mover_causal_sevo_hold_and_vent_schedule():
     # Causal SEV In hold stays 0 before the first sample and steps without pre-sample ramping.
     grid = np.arange(0.0, 301.0, 1.0)
@@ -278,9 +313,28 @@ def test_mover_causal_sevo_hold_and_vent_schedule():
     vent_idle_peep = {**vent_no_peep, "peep": [5.0, 5.0, 5.0]}
     assert infer_telemetry_intubation_s(vent_idle_peep, charted_t_intub_s=180.0) == pytest.approx(300.0)
 
+    # Pre-intubation bagging with missing PIP Observed is inferred after induction apnea (t >= 60 s),
+    # whereas early spontaneous breaths (t < 60 s) and low finite PIP (< 8 cmH2O) are not treated as bagging.
+    vent_missing_pip = {
+        "t_s": [0.0, 60.0, 120.0, 180.0],
+        "exh_tv_l": [0.48, 0.45, 0.46, 0.50],
+        "set_tv_l": [float("nan"), float("nan"), float("nan"), 0.50],
+        "set_rr": [float("nan"), float("nan"), float("nan"), 12.0],
+        "mv_l_min": [5.8, 4.5, 5.0, 6.0],
+        "peep": [float("nan"), float("nan"), float("nan"), 5.0],
+        "pip": [float("nan"), float("nan"), 3.0, 17.0],
+        "etco2": [36.0, 34.0, 35.0, 36.0],
+        "o2_fgf": [6.0, 6.0, 6.0, 1.0],
+        "air_fgf": [0.0, 0.0, 0.0, 1.0],
+    }
+    sched_pip = build_induction_vent_schedule(vent_missing_pip, grid, t_intub_s=180.0, default_vt_l=0.45)
+    assert not sched_pip["bag_active"][30]
+    assert sched_pip["bag_active"][90]
+    assert not sched_pip["bag_active"][150]
+
 
 def test_mover_bag_mask_pause_opens_apl_valve(engine_factory):
-    """Stopping manual bag-mask ventilation before intubation opens the APL valve."""
+    """Manual bag-mask ventilation uses a two-hand mask seal and opens the APL valve when pausing."""
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     eng.set_airway_mode("Mask")
     eng.set_fgf(6.0, 0.0)
@@ -296,10 +350,37 @@ def test_mover_bag_mask_pause_opens_apl_valve(engine_factory):
     }
     state = {"intubated": False, "bag_key": (False, 0.0, 0.0), "vent_key": None, "fgf_key": None}
     apply_induction_vent_step(eng, sched, 0, 60.0, 180.0, state)
-    assert eng.bag_mask_active and eng.apl_cmh2o == pytest.approx(20.0)
+    assert eng.bag_mask_active and eng.airway_crisis.two_hand_mask and eng.apl_cmh2o == pytest.approx(20.0)
     apply_induction_vent_step(eng, sched, 1, 120.0, 180.0, state)
     assert not eng.bag_mask_active
+    assert not eng.airway_crisis.two_hand_mask
     assert eng.apl_cmh2o == pytest.approx(0.0)
+
+
+def test_mover_sevo_uptake_integrates_pre_onset_ramp():
+    """Replaying a 1-min MOVER sevoflurane case integrates the adjacent pre-t_on ramp rather than starting at zero."""
+    t_s = np.arange(0.0, 2401.0, 60.0)
+    fi_pct = np.where(t_s == 0.0, 0.0, 2.0)
+    et_pct = np.where(t_s == 0.0, 0.0, np.where(t_s == 60.0, 0.8, 1.6))
+    payload = {
+        "row": {
+            "log_id": "synthetic_ramp",
+            "age": 45.0,
+            "weight_kg": 75.0,
+            "height_cm": 175.0,
+            "sex": "male",
+            "bmi": 24.5,
+        },
+        "t_s": t_s.tolist(),
+        "fi_pct": fi_pct.tolist(),
+        "et_pct": et_pct.tolist(),
+        "vent": None,
+    }
+    res_with_prev = _simulate_sevo_case(payload)
+    # Without the pre-onset 0% sample at t=0, prediction starts at 0% at t_on=60 s and sits lower during uptake.
+    res_truncated = _simulate_sevo_case({**payload, "t_s": t_s[1:].tolist(), "fi_pct": fi_pct[1:].tolist(), "et_pct": et_pct[1:].tolist()})
+    assert res_with_prev is not None and res_truncated is not None
+    assert res_with_prev["uptake_bias"] > res_truncated["uptake_bias"] + 0.03
 
 
 # Cross-simulator comparison adapters ------------------------------------------

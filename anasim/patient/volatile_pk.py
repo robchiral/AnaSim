@@ -14,6 +14,12 @@ _UPPER_VRG_SHARE = 0.33
 _UPPER_MUS_SHARE = 0.13
 _UPPER_FAT_SHARE = 0.13
 
+# Resting cerebral perfusion per unit total brain volume (0.536 min^-1 = 53.6 mL/min/100 mL):
+# Davis and Mapleson 1981 Tables I and III list 741 mL/min across 1300 mL net parenchyma
+# plus 105 mL local cerebral blood (52.7 mL/min/100 mL total, 55 mL/min/100 g net tissue),
+# yielding sevoflurane brain equilibration t1/2 ~= 2.2 min before cortical EEG lag.
+_BRAIN_PERFUSION_PER_MIN = 0.536
+
 
 class _IntegrationResult(NamedTuple):
     p_alv: float
@@ -33,6 +39,7 @@ class _IntegrationResult(NamedTuple):
     metabolized_btps_l: float = 0.0
     p_ds: float = 0.0
     p_et: float = 0.0
+    p_pvf: float = 0.0
 
 
 @dataclass(slots=True)
@@ -53,12 +60,14 @@ class VolatileState:
     p_brain: float = 0.0  # Autoregulated brain compartment for MAC effect site
     p_mus: float = 0.0
     p_fat: float = 0.0
+    p_pvf: float = 0.0  # Perivisceral fat coupled to VRG by intertissue diffusion
     mac: float = 0.0  # Brain MAC: cerebral partial pressure over age-, pregnancy-, and temperature-adjusted MAC
 
 
 class VolatilePK:
-    """Physiologic inhaled-agent model with lung, VRG, muscle, and fat
-    compartments (Davis and Mapleson 1981; Yasuda 1991)."""
+    """Physiologic inhaled-agent model with lung, VRG, muscle, bulk fat, and
+    perivisceral intertissue-diffusion fat compartments (Davis and Mapleson 1981;
+    Yasuda 1991; Eger and Saidman 2005)."""
 
     def __init__(
         self,
@@ -86,20 +95,40 @@ class VolatilePK:
         # Temperature dependence of blood:gas solubility (Lockwood 1997: -4.5%/°C sevoflurane).
         self._lambda_temp_slope = 0.045 if name.lower().startswith("sevo") else 0.020
 
-        # Tissue volumes (L) and shares of cardiac output: lean organs scale
-        # with fat-free mass, while excess body mass expands the adipose depot.
+        # Tissue volumes (L) and shares of cardiac output: lean organs scale with
+        # fat-free mass (Davis and Mapleson 1981; Eger and Saidman 2005 Table 3),
+        # excess body mass expands the adipose depot, and perivisceral fat is split
+        # from total fat to receive VRG intertissue diffusion (Yasuda 1991 Table 5;
+        # Eger and Saidman 2005).
         male = self.patient.sex == "male"
         ffm_scale = (
             janmahasatian_ffm(self.patient.weight, self.patient.height, male)
             / janmahasatian_ffm(70.0, 170.0, True)
         )
         self._base_co = 5.0 * ffm_scale
-        self.v_vrg = 7.0 * ffm_scale
-        self.v_mus = 35.0 * ffm_scale
-        self.v_fat = max(3.0, 14.0 * ffm_scale + 0.8 * max(0.0, self.patient.weight - 70.0 * ffm_scale))
-        self.f_vrg_frac = 0.75
+        self.v_vrg = 6.0 * ffm_scale
+        self.v_mus = 33.0 * ffm_scale
+        v_fat_ref = 14.0 * ffm_scale
+        v_fat_total = max(3.0, v_fat_ref + 0.8 * max(0.0, self.patient.weight - 70.0 * ffm_scale))
+        visceral_scale = clamp(self.patient.bmi / 24.0, 0.70, 2.50) ** 0.75
+        self.v_pvf = min(0.30 * v_fat_total, 2.5 * ffm_scale * visceral_scale)
+        self.v_fat = max(1.5, v_fat_total - self.v_pvf)
+        # Blood-equivalent VRG-to-perivisceral-fat diffusive conductance (L/min):
+        # 10 mL/min per 100 mL perivisceral fat (Yasuda 1991 Table 5: 15 ± 9 mL/100 mL/min,
+        # 2.5 ± 0.6 L; Eger and Saidman 2005 Table 3: 12.6 mL/100 mL/min, 2.9 L).
+        self.d_pvf = 0.10 * self.v_pvf
+        # Resting bulk adipose blood flow: 2.4 mL/min per 100 mL at lean reference
+        # (Davis and Mapleson 1981 Table I; Yasuda 1991 Table 5), growing sublinearly
+        # as bulk fat expands (Summers 1996; Frayn and Karpe 2014).
+        q_fat_ref = 0.024 * v_fat_ref
+        q_fat_nom = q_fat_ref * ((self.v_fat / max(1.0, v_fat_ref)) ** 0.50)
+        self.f_fat_frac = clamp(
+            q_fat_nom / (self._base_co + max(0.0, q_fat_nom - q_fat_ref)),
+            0.025,
+            0.16,
+        )
         self.f_mus_frac = 0.19
-        self.f_fat_frac = 0.06
+        self.f_vrg_frac = 1.0 - self.f_mus_frac - self.f_fat_frac
         # Intrinsic hepatic blood clearance (L/min, well-stirred liver within VRG; Shiraishi and Ikeda 1990).
         self._hepatic_clearance_int = (
             max(0.0, float(hepatic_clearance_l_min)) * ffm_scale * self.patient.hepatic_function
@@ -119,12 +148,40 @@ class VolatilePK:
         self._lbg_temp_cache_val = self.lambda_b_g
 
     def flow_fractions(self, cardiac_output_l: float) -> tuple[float, float, float]:
-        """Organ CO shares; low CO shifts flow from muscle and fat toward VRG."""
+        """Organ CO shares; low-CO shock shifts flow from muscle and fat toward VRG.
+
+        Routine volatile anesthesia reduces CO by 15-30% while preserving skeletal
+        muscle flow share (rat skeletal-muscle data in Conzen 1992 Tables 1-3), so
+        peripheral vasoconstriction begins below 70% of resting CO rather than
+        immediately below 100%.
+        """
         co_ratio = clamp01(cardiac_output_l / max(0.5, self._base_co))
-        shift = 0.70 * clamp01((1.0 - co_ratio) / 0.65)
+        shift = 0.70 * clamp01((0.70 - co_ratio) / 0.40)
         f_mus = self.f_mus_frac * (1.0 - shift)
         f_fat = self.f_fat_frac * (1.0 - shift)
         return 1.0 - f_mus - f_fat, f_mus, f_fat
+
+    def brain_equilibration_rate_min(self, cardiac_output_l: float | None = None) -> float:
+        """Cerebral volatile equilibration rate constant k_brain (1/min).
+
+        Decoupled from lumped VRG volume because renal and splanchnic perfusion
+        exceed brain perfusion (Davis and Mapleson 1981 Table I). Cerebral
+        autoregulation preserves brain equilibration rate during moderate low-CO
+        shock so faster alveolar wash-in accelerates brain MAC.
+        """
+        q_co = self._base_co if cardiac_output_l is None else max(0.0, cardiac_output_l)
+        if q_co <= 0.0:
+            return 0.0
+        base_co = max(0.5, self._base_co)
+        co_ratio = q_co / base_co
+        if co_ratio >= 1.0:
+            perfusion_per_min = _BRAIN_PERFUSION_PER_MIN * co_ratio
+        else:
+            f_vrg, _, _ = self.flow_fractions(q_co)
+            autoreg = min(1.0, (co_ratio / 0.35) ** 0.75)
+            vrg_scaled = _BRAIN_PERFUSION_PER_MIN * co_ratio * (f_vrg / max(1e-6, self.f_vrg_frac))
+            perfusion_per_min = max(vrg_scaled, _BRAIN_PERFUSION_PER_MIN * autoreg)
+        return perfusion_per_min / self.lambda_t_b_vrg
 
     def mac_at_temp(self, temp_c: float = 37.0) -> float:
         """Age-, pregnancy-, and temperature-adjusted MAC (% atm).
@@ -293,18 +350,21 @@ class VolatilePK:
         p_brain = self.state.p_brain
         p_mus = self.state.p_mus
         p_fat = self.state.p_fat
+        p_pvf = self.state.p_pvf
         # Conserve dissolved body volatile mass when temperature alters solubility.
         # Lipid (fat) solubility varies roughly half as steeply with temperature as blood.
         lambda_bg_now = self.lambda_b_g_at_temp(temp_c)
         if temp_c != self._temp_c and lambda_bg_now > 0.0:
             sol_scale = self.lambda_b_g_at_temp(self._temp_c) / lambda_bg_now
+            sqrt_sol_scale = math.sqrt(sol_scale)
             p_art = clamp01(p_art * sol_scale)
             p_art_upper = clamp01(p_art_upper * sol_scale)
             p_art_lower = clamp01(p_art_lower * sol_scale)
             p_vrg = clamp01(p_vrg * sol_scale)
             p_brain = clamp01(p_brain * sol_scale)
             p_mus = clamp01(p_mus * sol_scale)
-            p_fat = clamp01(p_fat * math.sqrt(sol_scale))
+            p_fat = clamp01(p_fat * sqrt_sol_scale)
+            p_pvf = clamp01(p_pvf * sqrt_sol_scale)
         v_frc = self.frc
         net_btps_l = 0.0
         blood_uptake_btps_l = 0.0
@@ -391,9 +451,16 @@ class VolatilePK:
         # Fat solubility scales with sqrt(lambda_b_g), so fat:blood partition scales
         # inversely with sqrt(lambda_b_g) to conserve dissolved mass across temperature.
         fat_tb_scale = math.sqrt(self.lambda_b_g / lambda_bg_now) if lambda_bg_now > 0.0 else 1.0
+        fat_tb_now = self.lambda_t_b_fat * fat_tb_scale
         k_vrg = (q_vrg / self.v_vrg) / self.lambda_t_b_vrg
         k_mus = (q_mus / self.v_mus) / self.lambda_t_b_mus
-        k_fat = (q_fat / self.v_fat) / (self.lambda_t_b_fat * fat_tb_scale)
+        k_fat = (q_fat / self.v_fat) / fat_tb_now
+        if self.d_pvf > 0.0 and self.v_pvf > 0.0:
+            k_vrg_pvf = self.d_pvf / (self.v_vrg * self.lambda_t_b_vrg)
+            k_pvf_vrg = self.d_pvf / (self.v_pvf * fat_tb_now)
+        else:
+            k_vrg_pvf = 0.0
+            k_pvf_vrg = 0.0
         # Hepatic biotransformation (well-stirred liver ~36% of VRG flow; Shiraishi and Ikeda 1990).
         if self._hepatic_clearance_int > 0.0 and q_vrg > 0.0:
             q_hep = 0.36 * q_vrg
@@ -404,16 +471,7 @@ class VolatilePK:
         else:
             cl_hep = 0.0
             k_met = 0.0
-        # Cerebral autoregulation preserves brain equilibration rate during
-        # moderate low-CO shock so faster alveolar wash-in accelerates brain MAC.
-        if q_co <= 0.0:
-            k_brain = 0.0
-        elif q_co >= self._base_co:
-            k_brain = k_vrg
-        else:
-            co_ratio = q_co / max(0.5, self._base_co)
-            autoreg = min(1.0, (co_ratio / 0.35) ** 0.75)
-            k_brain = max(k_vrg, (self._base_co * self.f_vrg_frac * autoreg / self.v_vrg) / self.lambda_t_b_vrg)
+        k_brain = self.brain_equilibration_rate_min(q_co)
         # Update all compartments from the same pressures so agent is
         # conserved; substep so no Euler weight exceeds 0.05.
         alveolar_rate = (
@@ -429,11 +487,21 @@ class VolatilePK:
         )
         k_art = self._art_equilibration_rate_min(art_flow)
         art_rate_cap = min(k_art, 20.0) * clamp01((0.55 - art_flow) / 0.10) if art_flow > 0.0 else 0.0
-        fastest_rate = max(alveolar_rate, k_vrg + k_met, k_brain, k_mus, k_fat, art_rate_cap)
+        fastest_rate = max(
+            alveolar_rate,
+            k_vrg + k_met + k_vrg_pvf,
+            k_brain,
+            k_mus,
+            k_fat,
+            k_pvf_vrg,
+            art_rate_cap,
+        )
         substeps = max(1, min(100000, math.ceil(dt_min * fastest_rate / 0.05)))
         interval = dt_min / substeps
         k_vrg_dt = k_vrg * interval
         k_met_dt = k_met * interval
+        k_vrg_pvf_dt = k_vrg_pvf * interval
+        k_pvf_vrg_dt = k_pvf_vrg * interval
         cl_hep_lambda_dt = cl_hep * lambda_bg_now * interval
         k_brain_dt = k_brain * interval
         k_mus_dt = k_mus * interval
@@ -503,23 +571,35 @@ class VolatilePK:
                 p_art_vrg = _UPPER_VRG_SHARE * p_art_upper + (1.0 - _UPPER_VRG_SHARE) * p_art_lower
                 p_art_mus = _UPPER_MUS_SHARE * p_art_upper + (1.0 - _UPPER_MUS_SHARE) * p_art_lower
                 p_art_fat = _UPPER_FAT_SHARE * p_art_upper + (1.0 - _UPPER_FAT_SHARE) * p_art_lower
+                diff_vrg_pvf = p_vrg - p_pvf
                 if k_met_dt > 0.0:
                     metabolized_btps_l += cl_hep_lambda_dt * p_vrg
-                    p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_met_dt * p_vrg)
+                    p_vrg = max(
+                        0.0,
+                        p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_met_dt * p_vrg - k_vrg_pvf_dt * diff_vrg_pvf,
+                    )
                 else:
-                    p_vrg += k_vrg_dt * (p_art_vrg - p_vrg)
+                    p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art_vrg - p_vrg) - k_vrg_pvf_dt * diff_vrg_pvf)
                 p_brain += k_brain_dt * (p_art_upper - p_brain)
                 p_mus += k_mus_dt * (p_art_mus - p_mus)
                 p_fat += k_fat_dt * (p_art_fat - p_fat)
+                if k_pvf_vrg_dt > 0.0:
+                    p_pvf = max(0.0, p_pvf + k_pvf_vrg_dt * diff_vrg_pvf)
             else:
+                diff_vrg_pvf = p_vrg - p_pvf
                 if k_met_dt > 0.0:
                     metabolized_btps_l += cl_hep_lambda_dt * p_vrg
-                    p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art - p_vrg) - k_met_dt * p_vrg)
+                    p_vrg = max(
+                        0.0,
+                        p_vrg + k_vrg_dt * (p_art - p_vrg) - k_met_dt * p_vrg - k_vrg_pvf_dt * diff_vrg_pvf,
+                    )
                 else:
-                    p_vrg += k_vrg_dt * (p_art - p_vrg)
+                    p_vrg = max(0.0, p_vrg + k_vrg_dt * (p_art - p_vrg) - k_vrg_pvf_dt * diff_vrg_pvf)
                 p_brain += k_brain_dt * (p_art - p_brain)
                 p_mus += k_mus_dt * (p_art - p_mus)
                 p_fat += k_fat_dt * (p_art - p_fat)
+                if k_pvf_vrg_dt > 0.0:
+                    p_pvf = max(0.0, p_pvf + k_pvf_vrg_dt * diff_vrg_pvf)
         p_ven = f_vrg * p_vrg + f_mus * p_mus + f_fat * p_fat
         if v_frc > 0.0 and alveolar_vent > 0.0:
             va_ds_total = alveolar_vent / max(0.05, 1.0 - alv_ds)
@@ -540,7 +620,7 @@ class VolatilePK:
             exhaust_frac = clamp01(ecmo_fi_agent)
         return _IntegrationResult(
             p_alv, p_vrg, p_brain, p_mus, p_fat, p_ven, p_art, v_frc, net_btps_l, blood_uptake_btps_l,
-            exhaust_frac, p_art_upper, p_art_lower, p_pa_out, metabolized_btps_l, p_ds, p_et,
+            exhaust_frac, p_art_upper, p_art_lower, p_pa_out, metabolized_btps_l, p_ds, p_et, p_pvf,
         )
 
     def _is_empty(self) -> bool:
@@ -552,6 +632,7 @@ class VolatilePK:
             and s.p_brain == 0.0
             and s.p_mus == 0.0
             and s.p_fat == 0.0
+            and s.p_pvf == 0.0
         )
 
     def _zero_step(self, lung_volume_l: float | None = None) -> None:
@@ -642,6 +723,7 @@ class VolatilePK:
         state.p_brain = result.p_brain
         state.p_mus = result.p_mus
         state.p_fat = result.p_fat
+        state.p_pvf = result.p_pvf
         state.p_ven = result.p_ven
         state.p_art = result.p_art
         state.p_art_upper = result.p_art_upper

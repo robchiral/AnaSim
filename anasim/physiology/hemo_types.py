@@ -19,7 +19,6 @@ class HemoState:
     rhythm_type: RhythmType = RhythmType.SINUS
     tpr: float = 0.016
     sv_star: float = 82.2
-    hr_star: float = 56.0
     tde_sv: float = 7.4
     tde_hr: float = 6.7
     ce_sevo: float = 0.0

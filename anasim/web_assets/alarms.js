@@ -28,6 +28,8 @@ const LABELS = {
   ReservoirLow: "CPB reservoir",
   ArtLinePressure: "Art line pressure",
   CSPressure: "CS pressure",
+  VenousSuction: "Venous suction",
+  RewarmGradient: "Rewarm gradient",
 };
 
 const RHYTHM_ALARMS = [
@@ -41,12 +43,12 @@ const RHYTHM_KEYS = new Set(RHYTHM_ALARMS.map(([key]) => key));
 // Equipment and sensor (technical) alarms are listed apart from patient alarms.
 const TECHNICAL = new Set([
   "O2Supply", "O2Pipeline", "O2Cylinder", "AirPipeline", "AirCylinder", "N2OPipeline", "N2OCylinder",
-  "VentDrive", "ReservoirLow", "ArtLinePressure", "CSPressure",
+  "VentDrive", "ReservoirLow", "ArtLinePressure", "CSPressure", "VenousSuction", "RewarmGradient",
 ]);
 
 export const HIGH_PRIORITY_ALARMS = new Set([
   "Asystole", "VFIB", "VTACH", "Arrest", "SpO2Desat", "Apnea", "O2Supply", "O2Pipeline", "VentDrive",
-  "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure",
+  "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure", "VenousSuction", "RewarmGradient",
 ]);
 
 function alarmSide(raw) {
@@ -95,6 +97,8 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
       else add(key, "SpO₂ LOW", "medium");
     } else if (key === "ST") {
       add(key, "ST DEPRESSION", "medium");
+    } else if (key === "VenousSuction") {
+      add(key, "VENOUS SUCTION", "high", true);
     } else {
       add(key, `${LABELS[key] ?? key} ${side.toUpperCase()}`, HIGH_PRIORITY_ALARMS.has(key) ? "high" : "medium", TECHNICAL.has(key));
     }

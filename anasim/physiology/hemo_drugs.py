@@ -38,6 +38,91 @@ def saturate_alpha_svr(factor: float) -> float:
     return 1.0 + 2.4 * math.tanh((factor - 1.0) / 2.4)
 
 
+def saturate_total_pressor_svr(factor: float, knee: float = 3.10, cap: float = 4.30) -> float:
+    """Smooth vascular smooth-muscle ceiling above single-agent alpha-1/V1 pressor SVR.
+
+    Uncompressed below ``knee`` (above single-agent pressors and septic-shock NE +
+    vasopressin rescue; Tsuneyoshi 2001; Patel 2002) and strictly increasing everywhere.
+    """
+    if not math.isfinite(factor):
+        return cap if factor > 0.0 else 1.0
+    if factor <= knee or cap <= knee:
+        return max(0.0, factor)
+    span = cap - knee
+    return knee + span * math.tanh((factor - knee) / span)
+
+
+def combine_positive_gains(gains: tuple[float, ...], exponent: float) -> float:
+    """Sub-additive L_p combination of nonnegative gains preserving single-agent exactness."""
+    pos = [g for g in gains if g > 0.0 and math.isfinite(g)]
+    if not pos:
+        return 0.0
+    if len(pos) == 1 or exponent <= 1.0:
+        return sum(pos)
+    scale = max(pos)
+    return scale * (sum((g / scale) ** exponent for g in pos) ** (1.0 / exponent))
+
+
+def combine_saturating_gains(gains: tuple[float, ...], scale: float) -> float:
+    """Smooth hyperbolic-sine saturation of nonnegative gains: additive at low load,
+    saturating at high load, strictly increasing everywhere, and exact for one agent."""
+    count = 0
+    first = 0.0
+    total = 0.0
+    peak = 0.0
+    for g in gains:
+        if g > 0.0 and math.isfinite(g):
+            count += 1
+            if count == 1:
+                first = g
+                peak = g
+            else:
+                if g > peak:
+                    peak = g
+            total += g
+    if count == 0:
+        return 0.0
+    if count == 1:
+        return first
+    if scale <= 0.0 or not math.isfinite(scale):
+        return total
+    inv_scale = 1.0 / scale
+    if peak * inv_scale > 50.0:
+        exp_sum = 0.0
+        for g in gains:
+            if g > 0.0 and math.isfinite(g):
+                exp_sum += math.exp((g - peak) * inv_scale)
+        return peak + scale * math.log(exp_sum)
+    sinh_sum = 0.0
+    for g in gains:
+        if g > 0.0 and math.isfinite(g):
+            sinh_sum += math.sinh(g * inv_scale)
+    return scale * math.asinh(sinh_sum)
+
+
+def combine_saturating_factors(factors: tuple[float, ...], scale: float) -> float:
+    """Log-space hyperbolic-sine saturation of factors >= 1 preserving single-agent exactness."""
+    pos_count = 0
+    first_pos = 1.0
+    neg_prod = 1.0
+    for f in factors:
+        if not math.isfinite(f):
+            continue
+        if f > 1.0:
+            pos_count += 1
+            first_pos = f
+        elif f < 1.0:
+            neg_prod *= f if f > 0.0 else 0.0
+    if pos_count == 0:
+        return neg_prod
+    if pos_count == 1:
+        return neg_prod * first_pos
+    pos_logs = tuple(math.log(f) for f in factors if math.isfinite(f) and f > 1.0)
+    if scale <= 0.0 or not math.isfinite(scale):
+        return neg_prod * math.exp(sum(pos_logs))
+    return neg_prod * math.exp(combine_saturating_gains(pos_logs, scale))
+
+
 def calc_hr_sv_svr_effects(
     ce: float,
     c50: float,
@@ -74,6 +159,84 @@ def calc_phenyl_effects(
     return 1.0 + cfg.phenyl_emax_svr * alpha_gain * hill_function(ce, eff_c50, cfg.phenyl_gamma)
 
 
+def calc_nore_effects_split(
+    cfg: HemodynamicConfig,
+    ce_nore: float,
+    basal_nore_ce: float,
+    age_chronotropy: float,
+    beta1_dr: float = 1.0,
+    alpha_dr: float = 1.0,
+    anesthetic_depth: float = 0.0,
+    *,
+    nore_scale: float = 1.0,
+    hf_beta_hr: float = 1.0,
+    hf_beta_sv: float = 1.0,
+    preload_reserve: float = 1.0,
+    basal_preload_reserve: float | None = None,
+) -> tuple[float, float, float, float]:
+    """Return (delta HR, beta-1 SV factor, total SV factor, SVR factor) for norepinephrine.
+
+    Separating direct myocardial beta-1 inotropy from alpha-mediated anesthetic
+    venous-preload SV restoration lets stacked beta-1 agonists (e.g. dobutamine
+    added to norepinephrine in septic shock; Hernández 2013; Levy 1997) saturate
+    only on their shared beta-1 receptor pool while keeping single-agent NE exact.
+    """
+    if ce_nore <= 0.0:
+        return 0.0, 1.0, 1.0, 1.0
+    ce_n = _finite_nonneg(ce_nore)
+    if ce_n <= 0.0:
+        return 0.0, 1.0, 1.0, 1.0
+    basal_n = _finite_nonneg(basal_nore_ce)
+    depth = clamp01(anesthetic_depth)
+    n_scale = _finite_nonneg(nore_scale, 1.0)
+    exo_threshold = 1.35 * basal_n
+    basal_eff = max(0.0, min(ce_n, exo_threshold) - basal_n * (1.0 - depth)) * n_scale
+    exo_eff = max(0.0, ce_n - exo_threshold) * n_scale
+    if basal_eff <= 0.0 and exo_eff <= 0.0:
+        return 0.0, 1.0, 1.0, 1.0
+    age_c = _finite_nonneg(age_chronotropy, 1.0)
+    b1_dr = _finite_pos(beta1_dr, 1.0)
+    a_dr = _finite_pos(alpha_dr, 1.0)
+    hf_hr = _finite_nonneg(hf_beta_hr, 1.0)
+    hf_sv = _finite_nonneg(hf_beta_sv, 1.0)
+    pr = clamp01(preload_reserve)
+    basal_pr = pr if basal_preload_reserve is None else clamp01(basal_preload_reserve)
+
+    if basal_eff > 0.0:
+        basal_beta = hill_function(basal_eff / b1_dr, 25.0, 1.0)
+        basal_hr = 22.0 * basal_beta * age_c
+        basal_beta_sv = 0.95 * basal_beta
+        basal_anest_sv = 2.0 * basal_pr * depth * basal_beta
+        basal_svr = 1.40 * (1.0 + 0.45 * depth) * hill_function(basal_eff / a_dr, 15.5, 1.0)
+    else:
+        basal_hr = basal_beta_sv = basal_anest_sv = basal_svr = 0.0
+
+    if exo_eff > 0.0:
+        exo_beta = hill_function(exo_eff / b1_dr, cfg.nore_c50, 1.0)
+        # Apply HFrEF beta-1 receptor downregulation to exogenous NE above resting
+        # endogenous tone, preserving baseline sympathetic support and venous-return
+        # coupling (Hamzaoui 2010 Table 4: NE raises SVI +13% and CI +10% even at LVEF <= 45%).
+        eff_hf_sv = 1.0 - 0.15 * (1.0 - hf_sv)
+        exo_hr = cfg.nore_emax_hr * hf_hr * exo_beta * age_c
+        # Anesthetic SV restoration saturates at high doses to avoid supraphysiologic SV.
+        anest_hill = (
+            exo_beta
+            if exo_beta <= 0.42
+            else 0.42 + 0.18 * math.tanh((exo_beta - 0.42) / 0.18)
+        )
+        exo_beta_sv = cfg.nore_emax_sv * eff_hf_sv * exo_beta
+        exo_anest_sv = cfg.nore_anesthetic_sv_gain * pr * depth * anest_hill
+        alpha_hill = hill_function(exo_eff / a_dr, cfg.nore_c50_alpha, cfg.nore_gamma_alpha)
+        alpha_gain = 1.0 + cfg.nore_anesthetic_alpha_gain * depth
+        exo_svr = cfg.nore_emax_svr * alpha_gain * alpha_hill
+    else:
+        exo_hr = exo_beta_sv = exo_anest_sv = exo_svr = 0.0
+
+    beta1_sv_factor = 1.0 + basal_beta_sv + exo_beta_sv
+    total_sv_factor = beta1_sv_factor + basal_anest_sv + exo_anest_sv
+    return basal_hr + exo_hr, beta1_sv_factor, total_sv_factor, 1.0 + basal_svr + exo_svr
+
+
 def calc_nore_effects(
     cfg: HemodynamicConfig,
     ce_nore: float,
@@ -89,68 +252,22 @@ def calc_nore_effects(
     preload_reserve: float = 1.0,
     basal_preload_reserve: float | None = None,
 ) -> tuple[float, float, float]:
-    """Return direct chronotropy, stroke-volume factor, and vascular-resistance factor.
-
-    Reflex bradycardia comes from the baroreflex. Resting endogenous NE unmasked
-    during anesthesia (up to 1.35x resting basal to absorb Li 2024 propofol
-    clearance reduction) follows the baseline sympathetic response, while
-    exogenous NE above that threshold uses the steep alpha-1 curve (Joachim 2024)
-    and preload-reserve gating (de Keijzer 2026 / Maas 2013 vs volume-preloaded
-    Poterman 2015 / Vallée 2017 / Kindermans 2023).
-    """
-    if ce_nore <= 0.0:
-        return 0.0, 1.0, 1.0
-    ce_n = _finite_nonneg(ce_nore)
-    if ce_n <= 0.0:
-        return 0.0, 1.0, 1.0
-    basal_n = _finite_nonneg(basal_nore_ce)
-    depth = clamp01(anesthetic_depth)
-    n_scale = _finite_nonneg(nore_scale, 1.0)
-    exo_threshold = 1.35 * basal_n
-    basal_eff = max(0.0, min(ce_n, exo_threshold) - basal_n * (1.0 - depth)) * n_scale
-    exo_eff = max(0.0, ce_n - exo_threshold) * n_scale
-    if basal_eff <= 0.0 and exo_eff <= 0.0:
-        return 0.0, 1.0, 1.0
-    age_c = _finite_nonneg(age_chronotropy, 1.0)
-    b1_dr = _finite_pos(beta1_dr, 1.0)
-    a_dr = _finite_pos(alpha_dr, 1.0)
-    hf_hr = _finite_nonneg(hf_beta_hr, 1.0)
-    hf_sv = _finite_nonneg(hf_beta_sv, 1.0)
-    pr = clamp01(preload_reserve)
-    basal_pr = pr if basal_preload_reserve is None else clamp01(basal_preload_reserve)
-
-    if basal_eff > 0.0:
-        basal_beta = hill_function(basal_eff / b1_dr, 25.0, 1.0)
-        basal_hr = 22.0 * basal_beta * age_c
-        basal_sv = 0.95 * basal_beta + 2.0 * basal_pr * depth * basal_beta
-        basal_svr = 1.40 * (1.0 + 0.45 * depth) * hill_function(basal_eff / a_dr, 15.5, 1.0)
-    else:
-        basal_hr = basal_sv = basal_svr = 0.0
-
-    if exo_eff > 0.0:
-        exo_beta = hill_function(exo_eff / b1_dr, cfg.nore_c50, 1.0)
-        # Apply HFrEF beta-1 receptor downregulation to exogenous NE above resting
-        # endogenous tone, preserving baseline sympathetic support and venous-return
-        # coupling (Hamzaoui 2010 Table 4: NE raises SVI +13% and CI +10% even at LVEF <= 45%).
-        eff_hf_sv = 1.0 - 0.15 * (1.0 - hf_sv)
-        exo_hr = cfg.nore_emax_hr * hf_hr * exo_beta * age_c
-        # Anesthetic SV restoration saturates at high doses to avoid supraphysiologic SV.
-        anest_hill = (
-            exo_beta
-            if exo_beta <= 0.42
-            else 0.42 + 0.18 * math.tanh((exo_beta - 0.42) / 0.18)
-        )
-        exo_sv = (
-            cfg.nore_emax_sv * eff_hf_sv * exo_beta
-            + cfg.nore_anesthetic_sv_gain * pr * depth * anest_hill
-        )
-        alpha_hill = hill_function(exo_eff / a_dr, cfg.nore_c50_alpha, cfg.nore_gamma_alpha)
-        alpha_gain = 1.0 + cfg.nore_anesthetic_alpha_gain * depth
-        exo_svr = cfg.nore_emax_svr * alpha_gain * alpha_hill
-    else:
-        exo_hr = exo_sv = exo_svr = 0.0
-
-    return basal_hr + exo_hr, 1.0 + basal_sv + exo_sv, 1.0 + basal_svr + exo_svr
+    """Return direct chronotropy, stroke-volume factor, and vascular-resistance factor."""
+    delta_hr, _, total_sv, svr = calc_nore_effects_split(
+        cfg,
+        ce_nore,
+        basal_nore_ce,
+        age_chronotropy,
+        beta1_dr,
+        alpha_dr,
+        anesthetic_depth,
+        nore_scale=nore_scale,
+        hf_beta_hr=hf_beta_hr,
+        hf_beta_sv=hf_beta_sv,
+        preload_reserve=preload_reserve,
+        basal_preload_reserve=basal_preload_reserve,
+    )
+    return delta_hr, total_sv, svr
 
 
 def calc_epi_effects(
@@ -239,10 +356,19 @@ def compute_anesthetic_factors(
     *,
     adjunct_midaz: float = 0.0,
     adjunct_etom: float = 0.0,
+    eff_etom_tpr: float = 0.0,
+    eff_etom_sv: float = 0.0,
     brainstem_viability: float = 1.0,
 ) -> tuple[float, float, float]:
     """Compute combined anesthetic multipliers on TPR, SV, and HR (Su 2023)."""
-    if ce_prop <= 0.0 and ce_opioid <= 0.0 and ce_sevo <= 0.0 and ce_remi_vagal <= 0.0:
+    if (
+        ce_prop <= 0.0
+        and ce_opioid <= 0.0
+        and ce_sevo <= 0.0
+        and ce_remi_vagal <= 0.0
+        and eff_etom_tpr == 0.0
+        and eff_etom_sv == 0.0
+    ):
         return 1.0, 1.0, 1.0
     viability = clamp01(brainstem_viability)
     vagal_safe = clamp01(vagal)
@@ -286,12 +412,21 @@ def compute_anesthetic_factors(
 
     total_eff_tpr = _combine_negative_effects(eff_prop_tpr, eff_sevo_tpr, cfg.prop_sevo_overlap_p)
     total_eff_sv = _combine_negative_effects(eff_prop_sv, eff_sevo_sv, cfg.prop_sevo_overlap_p)
+    if eff_etom_tpr < 0.0 and math.isfinite(eff_etom_tpr):
+        total_eff_tpr = _combine_negative_effects(
+            total_eff_tpr, max(-0.95, eff_etom_tpr), cfg.etomidate_anesthetic_overlap_p
+        )
+    if eff_etom_sv < 0.0 and math.isfinite(eff_etom_sv):
+        total_eff_sv = _combine_negative_effects(
+            total_eff_sv, max(-0.95, eff_etom_sv), cfg.etomidate_anesthetic_overlap_p
+        )
 
     if cr > 0.0:
         eff_remi_tpr = cfg.emax_remi_tpr * hill_function(cr, cfg.ec50_remi_tpr, cfg.gamma_remi_tpr) * viability
         age_sv_ratio = emax_sv / cfg.emax_prop_sv_typ if cfg.emax_prop_sv_typ != 0.0 else 1.0
-        hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * age_sv_ratio * etom_adj)
-        hypnotic_hr_cp = max(cp, 0.45 * midaz_adj, etom_adj)
+        etom_opioid_adj = etom_adj * (1.0 - clamp01(cs) ** 2) if cs > 0.0 else etom_adj
+        hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * age_sv_ratio * etom_opioid_adj)
+        hypnotic_hr_cp = max(cp, 0.45 * midaz_adj, etom_opioid_adj)
         slope_sv = cfg.sl_remi_sv + (
             cfg.int_sv * hill_function(hypnotic_sv_cp, cfg.ec50_int_sv, 1.0) if hypnotic_sv_cp > 0.0 else 0.0
         )
@@ -345,6 +480,7 @@ def compute_receptor_blockade(
     age_antimuscarinic: float,
     ce_neostigmine: float = 0.0,
     brainstem_viability: float = 1.0,
+    ce_sevo: float = 0.0,
 ) -> ReceptorBlockade:
     """Compute competitive antagonist dose ratios, vagal block, and reflex shares."""
     if (
@@ -378,6 +514,7 @@ def compute_receptor_blockade(
     ce_amiodarone = 0.0 if ce_amiodarone == 0.0 else _finite_nonneg(ce_amiodarone)
     ce_amiodarone_hr = 0.0 if ce_amiodarone_hr == 0.0 else _finite_nonneg(ce_amiodarone_hr)
     ce_prop_cv = 0.0 if ce_prop_cv == 0.0 else _finite_nonneg(ce_prop_cv)
+    ce_sevo_pos = 0.0 if ce_sevo == 0.0 else _finite_nonneg(ce_sevo)
     ce_neostigmine = 0.0 if ce_neostigmine == 0.0 else _finite_nonneg(ce_neostigmine)
     age_chronotropy = clamp(float(age_chronotropy), 0.0, 2.0) if math.isfinite(age_chronotropy) else 1.0
     age_antimuscarinic = clamp(float(age_antimuscarinic), 0.0, 2.0) if math.isfinite(age_antimuscarinic) else 1.0
@@ -436,10 +573,16 @@ def compute_receptor_blockade(
         atropine = hill_function(ce_atropine, cfg.atropine_c50 * m2_ach_dr, cfg.atropine_gamma) if ce_atropine > 0.0 else 0.0
         vagal = 1.0 - (1.0 - glyco) * (1.0 - atropine)
         prop_vagal_scale = 1.0 / (1.0 + ce_prop_cv / cfg.atropine_propofol_cp50)
+        if ce_sevo_pos > 0.0:
+            sevo_ratio = min(ce_sevo_pos / cfg.atropine_sevo_mac50, 1e100)
+            sevo_vagal_scale = 1.0 / (1.0 + sevo_ratio * sevo_ratio)
+        else:
+            sevo_vagal_scale = 1.0
+        anest_vagal_scale = prop_vagal_scale * sevo_vagal_scale
         # Resting efferent vagal tone requires intact medullary parasympathetic nuclei
         # (Vaghadia 1986; Hüttemann 2000: atropine produces 0% HR rise in brain death).
-        atropine_hr = cfg.atropine_emax_hr * atropine * prop_vagal_scale * age_antimuscarinic * brainstem_viability
-        glyco_hr = cfg.glyco_emax_hr * glyco_chrono * prop_vagal_scale * age_antimuscarinic * brainstem_viability
+        atropine_hr = cfg.atropine_emax_hr * atropine * anest_vagal_scale * age_antimuscarinic * brainstem_viability
+        glyco_hr = cfg.glyco_emax_hr * glyco_chrono * anest_vagal_scale * age_antimuscarinic * brainstem_viability
         vagal_hr = max(glyco_hr, glyco_hr * (1.0 - atropine) + atropine_hr)
     else:
         vagal = vagal_hr = 0.0
@@ -478,7 +621,6 @@ def compute_step_ephedrine(
     dt_min: float,
     circulation: float,
     agonist_shift: float,
-    acidosis_factor: float,
     alpha_dr: float,
     beta1_dr: float,
     base_hr: float,

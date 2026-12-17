@@ -403,6 +403,8 @@ def test_pregnancy_changes_resting_gases_and_circulation_and_responds_to_positio
     assert 0.8 < pregnant.state.co / lateral.state.co < 0.95
     # Hemoglobin is the entered starting measurement, not diluted a second time.
     assert pregnant.state.hb_g_dl == pytest.approx(control.state.hb_g_dl, abs=0.05)
+    # Abbassi-Ghanavati 2009: third-trimester fibrinogen range 3.73-6.19 g/L (midpoint 4.9 g/L).
+    assert 4.4 <= pregnant.coagulation.state.fibrinogen_g_l <= 5.4
     before = pregnant.state.co
     pregnant.set_position("left_lateral")
     advance_time(pregnant, 60, monitors=False)

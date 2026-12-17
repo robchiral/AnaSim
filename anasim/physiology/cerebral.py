@@ -56,9 +56,11 @@ class CerebralModel:
         htn_excess = max(0.0, baseline_map - 90.0)
         self._ccp_shift = 0.25 * htn_excess
         self._cpp_span = max(1.0, (40.0 + 0.85 * htn_excess) - self._ccp_shift)
+        self._upper_cpp = 140.0 + 0.85 * htn_excess
         reference_hb = max(baseline_hb, 13.0 - 0.35 * max(0.0, 13.0 - baseline_hb))
         self._inv_ref_o2 = 1.0 / (reference_hb * 98.0)
         self.csf_paco2 = max(15.0, baseline_paco2)
+        self.icp_mmhg = 10.0
         self.tissue_oxygen = 1.0  # Share of normal
         self._electrical_oxygen = 1.0  # Lagged cortical electrical O2 (cannot drop faster than zero-flow arrest)
         self.dysfunction = 0.0
@@ -97,7 +99,8 @@ class CerebralModel:
         glucose_mg_dl = float(glucose_mg_dl) if math.isfinite(glucose_mg_dl) else 90.0
 
         self.csf_paco2 = pa_co2
-        outflow_pressure = max(10.0, venous_pressure)
+        self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury), 6.0, 45.0)
+        outflow_pressure = max(self.icp_mmhg, venous_pressure)
         cpp = map_mmhg - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
@@ -188,9 +191,20 @@ class CerebralModel:
         target_csf = clamp(pa_co2, 15.0, 200.0)
         if target_csf != self.csf_paco2:
             self.csf_paco2 += (target_csf - self.csf_paco2) * -math.expm1(-dt / self.CSF_ADAPTATION_TAU_S)
-        outflow_pressure = max(10.0, venous_pressure)
+        # Dynamic ICP (mmHg): baseline 10 mmHg, rising with acute (non-CSF-adapted)
+        # hypercapnic cerebral blood volume and postanoxic cytotoxic edema.
+        effective_paco2_icp = 40.0 + (pa_co2 - self.csf_paco2)
+        co2_icp = 6.0 * clamp01((max(10.0, effective_paco2_icp) - 45.0) / 45.0)
+        edema_icp = 14.0 * clamp01(self.cortical_injury)
+        target_icp = clamp(10.0 + co2_icp + edema_icp, 6.0, 45.0)
+        if target_icp != self.icp_mmhg:
+            icp_tau = 45.0 if target_icp > self.icp_mmhg else 120.0
+            self.icp_mmhg += (target_icp - self.icp_mmhg) * -math.expm1(-dt / icp_tau)
+        outflow_pressure = max(self.icp_mmhg, venous_pressure)
         cpp = map_mmhg - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
+        # Upper autoregulatory limit breakthrough (hypertensive encephalopathy / luxury hyperemia).
+        upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         cpr_cap = (
             clamp(flow_ceiling, 0.0, 2.0)
             if (flow_ceiling is not None and math.isfinite(flow_ceiling))
@@ -223,12 +237,12 @@ class CerebralModel:
         if effective_paco2 >= 40.0:
             cbf = min(2.0, base_cbf + 0.5 * resting_cbf * clamp01((effective_paco2 - 40.0) / 30.0) * dilator_reserve)
             supply = pressure * min(resting_cbf, cbf * oxygen)
-            cbf_actual = pressure * cbf
+            cbf_actual = pressure * cbf * upper_breakthrough
         else:
             hypocapnia = clamp01((40.0 - effective_paco2) / 20.0)
             cbf = base_cbf * (1.0 - 0.38 * hypocapnia)
             supply = min(pressure * min(resting_cbf, base_cbf * oxygen), cbf * oxygen)
-            cbf_actual = min(pressure * base_cbf, cbf)
+            cbf_actual = min(pressure * base_cbf, cbf) * upper_breakthrough
         if temp_c < 36.0:
             # Murkin 1987: hypothermic CO2 addition (pH-stat chemistry, raising 37 °C PaCO2
             # above alpha-stat normocapnia) uncouples CBF from CMRO2 (~1.5-2.2x higher CBF)

@@ -323,10 +323,17 @@ class ECGMonitor:
             * (1.0 - clamp01((mg - 0.55) / 0.40))
         )
         has_atrial_spike = any(-0.26 <= off <= -0.18 for off in pacing_spikes)
+        has_ventricular_spike = any(-0.14 <= off <= -0.05 for off in pacing_spikes)
         if paced_wide_qrs and not has_atrial_spike:
             # Ventricular-only (VVI/VOO) capture suppresses synchronized P waves.
             p_scale = 0.0
-        pr_shift_s = max(0.10 * clamp01(hyperk / 0.4), 0.14 * clamp01(mg / 0.50))
+        # Dual-chamber pacing (DDD/DOO) maintains a fixed electronic A-V delay
+        # regardless of intrinsic AV-nodal PR prolongation.
+        pr_shift_s = (
+            0.0
+            if (has_atrial_spike and has_ventricular_spike)
+            else max(0.10 * clamp01(hyperk / 0.4), 0.14 * clamp01(mg / 0.50))
+        )
         ischemic_wide = max(
             _ramp(conduction_failure, _QRS_WIDENING),
             clamp01(sodium_block),
@@ -405,8 +412,13 @@ class ECGMonitor:
                             next_min_t = low
                     elif high > curr_max_t:
                         curr_max_t = high
+            # Shift all pacing spikes uniformly ahead of the P-wave for atrial-only
+            # pacing (AAI, including N:1 exit-block spikes) so fixed-rate inter-spike
+            # intervals stay uniform while intrinsic AV conduction prolongs PR.
+            shift_aai = has_atrial_spike and not has_ventricular_spike
             for spike_offset in pacing_spikes:
-                spike_times.append(r_time + spike_offset)
+                adj_offset = spike_offset - pr_shift_s if shift_aai else spike_offset
+                spike_times.append(r_time + adj_offset)
         self._waves = waves
         self._waves_min_t = min_t
         self._waves_max_t = max_t

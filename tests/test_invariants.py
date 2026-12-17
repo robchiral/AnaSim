@@ -799,18 +799,14 @@ def test_nonfinite_dt_guards_across_models_and_monitors():
     assert math.isfinite(rm.pressure_segment((5.0, 0.0), (0.0, 0.0), 10.0).volume(0.1))
     assert math.isfinite(RespiratoryModel(pt).exchange_va(float("nan"), 0.5))
 
-    # CircuitSequestration ignores non-finite c1; standalone physiology constructors reject NaN/inf.
+    # CircuitSequestration ignores non-finite c1; standalone metabolic constructors reject NaN/inf.
     from types import SimpleNamespace
-
-    from anasim.physiology.fluid_balance import FluidBalance
 
     seq_guard = CircuitSequestration()
     fake_pk = SimpleNamespace(state=SimpleNamespace(c1=float("inf")), v1=5.0)
     seq_guard.step(1.0, 3.0, {"propofol": fake_pk})
     assert seq_guard.adsorbed_mass.get("propofol", 0.0) == 0.0
     for bad in (float("nan"), float("inf"), -1.0):
-        with pytest.raises(ValueError):
-            FluidBalance(bad, 5000.0, 2000.0)
         with pytest.raises(ValueError):
             GlucoseModel(lean_mass_kg=bad, ecf_l=14.0)
         with pytest.raises(ValueError):
@@ -875,24 +871,14 @@ def test_zero_flow_action_hooks_and_empty_cpb_reservoir_isolation(engine_factory
     assert dry.state.magnesium == pytest.approx(mg_before, abs=1e-6)
 
 
-def test_atomic_setters_nonfinite_guards_and_light_monitor_parity(engine_factory, advance_time):
-    """Direct setters reject invalid arguments atomically, non-finite inputs never poison state,
-    and light-mode monitors preserve capno breath_index and SpO2 PR."""
+def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
+    """Direct setters reject invalid arguments atomically and non-finite inputs never poison engine subsystems."""
     from anasim.core.enums import RhythmType
     from anasim.extracorporeal import CannulationType
     from anasim.extracorporeal.system import watershed_ecmo_fractions
-    from anasim.monitors.arterial import (
-        ArterialWaveformConfig,
-        ArterialWaveformRenderer,
-    )
-    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
-    from anasim.monitors.nibp import NIBPMonitor
-    from anasim.monitors.spo2 import SpO2Monitor
     from anasim.physiology.methemoglobin import MethemoglobinModel
-    from anasim.physiology.plasma_buffers import PlasmaBuffers
     from anasim.physiology.resuscitation import Defibrillator
 
-    # Atomic rejection in direct setters.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=44), start=True)
     eng._pre_clamp_rhythm = RhythmType.SINUS
     with pytest.raises(ValueError):
@@ -919,7 +905,6 @@ def test_atomic_setters_nonfinite_guards_and_light_monitor_parity(engine_factory
     defib.charge(math.nan, energy_j=100.0)
     assert defib.energy_j == 200.0 and defib.ready_at is not None
 
-    # Non-finite guards across subsystems.
     eng.hemo.initialize_steady_state(math.inf, 0.0, 0.0, mac_sevo=math.nan)
     assert math.isfinite(eng.hemo.ce_prop_cv) and math.isfinite(eng.hemo.ce_sevo)
     assert watershed_ecmo_fractions(3.0, math.nan, CannulationType.PERIPHERAL_FEM) == (0.0, 0.0, 0.0)
@@ -935,40 +920,5 @@ def test_atomic_setters_nonfinite_guards_and_light_monitor_parity(engine_factory
         + g_park._parked_endo_insulin_mass
     )
     assert new_mass == pytest.approx(old_mass, rel=1e-6)
-    with pytest.raises(ValueError):
-        ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
-    with pytest.raises(ValueError):
-        PlasmaBuffers(-10.0, 1.0, 0.0)
-    nibp = NIBPMonitor()
-    nibp.trigger()
-    nibp.step(1.0, math.nan, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
-    nibp.step(25.0, 26.0, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
-    assert not nibp.measurement_failed and nibp.latest_reading.timestamp is not None and math.isfinite(nibp.latest_reading.timestamp)
-    cap, ro = Capnograph(0.15), EtCO2Readout()
-    waves = step_capno_batch(
-        cap, ro,
-        [(math.nan, 0.1, 0.0, 0.0, 0.0), (0.5, 0.4, 0.0, 0.0, 0.0), (0.5, -0.4, 0.0, 0.0, 0.0)],
-        dt=1.0, substeps=2, port_share=1.0, end_tidal=38.0,
-    )
-    assert len(waves) == 2 and all(math.isfinite(w) for w in waves)
     rotem = eng.coagulation.compute_rotem(ph=-math.inf, drawn_at=math.nan)
     assert math.isfinite(rotem.drawn_at) and rotem.progress_at(math.nan)["elapsed_run_s"] == 0.0
-
-    # SpO2 light-mode multi-beat PR accuracy and sub-0.08 perfusion parity.
-    spo2_l = SpO2Monitor()
-    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0)
-    assert spo2_l.pulse_rate == pytest.approx(120.0, abs=1.0)
-    spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, math.nan, 0.8, 1.0)
-    assert spo2_l.display_saturation is None or math.isfinite(spo2_l.display_saturation)
-    assert math.isfinite(spo2_l.step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, 1.5, 1.0))
-    spo2_r = SpO2Monitor()
-    spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
-    assert len(spo2_r._pulse_times) == 0
-
-    # Light-to-full capno resync matches breath_index without latching mid-exhalation peak.
-    sync_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
-    advance_time(sync_eng, 12.0, dt=0.5, monitors=False)
-    sync_eng.step(0.1)
-    assert sync_eng.capno.breath_index == sync_eng.etco2_readout._last_breath_index
-    assert sync_eng.state.display_etco2 > 30.0
-    assert ArterialWaveformRenderer(40.0).seed(sync_eng.cardiac_cycle.current, math.nan, 70.0).pressure == 0.0

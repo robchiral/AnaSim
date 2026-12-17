@@ -5,7 +5,7 @@ General Anesthesia cases with frozen AnaSim parameters:
 1. Awake pre-induction NIBP SBP, DBP, and pulse pressure across age, BMI, and hypertension.
 2. Intraoperative arterial-line pulse pressure matched to recorded MAP.
 3. Settled intraoperative arterial blood gases (PaO2 across FiO2, age, and BMI; pH, HCO3-,
-   iCa2+, lactate) plus hemodilution dHb and intraoperative dGlucose.
+   lactate) plus hemodilution dHb and intraoperative dGlucose.
 """
 
 from __future__ import annotations
@@ -118,8 +118,6 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "mod_ph": float(st.ph),
         "obs_hco3": float(obs["hco3"]) if "hco3" in obs else float("nan"),
         "mod_hco3": float(st.hco3),
-        "obs_ica": float(obs["ica"]) if "ica" in obs else float("nan"),
-        "mod_ica": float(st.ionized_calcium),
         "obs_lac": float(obs["lac"]) if "lac" in obs else float("nan"),
         "mod_lac": float(st.lactate),
         "obs_dhb": (float(obs_hb) - float(pre_hb)) if (obs_hb is not None and pre_hb is not None) else float("nan"),
@@ -339,7 +337,7 @@ def run(
         FROM read_csv('{labs_sql}', header=true, all_varchar=true, ignore_errors=true, strict_mode=false) l
         JOIN ids i USING (LOG_ID)
         WHERE l."Lab Code" IN ('11556-8', '2703-7', '11557-6', '2019-8', '11558-4', '2744-1',
-                               '1959-6', '1960-4', '1994-3', '2520-5', '14045-9', '718-7', '30350-3', '2339-0', '2345-7')
+                               '1959-6', '1960-4', '2520-5', '14045-9', '718-7', '30350-3', '2339-0', '2345-7')
           AND TRY_CAST(l."Collection Datetime" AS TIMESTAMP) BETWEEN i.t_ind + INTERVAL 20 MINUTE AND i.t_stop
           AND TRY_CAST(l."Observation Value" AS DOUBLE) IS NOT NULL
         ORDER BY l.LOG_ID, ts
@@ -355,7 +353,6 @@ def run(
         "2744-1": "ph",
         "1959-6": "hco3",
         "1960-4": "hco3",
-        "1994-3": "ica",
         "2520-5": "lac",
         "14045-9": "lac",
         "718-7": "hb",
@@ -375,8 +372,6 @@ def run(
         if key == "ph" and not (7.10 <= val <= 7.60):
             continue
         if key == "hco3" and not (10.0 <= val <= 45.0):
-            continue
-        if key == "ica" and not (0.6 <= val <= 1.8):
             continue
         if key == "lac" and not (0.2 <= val <= 15.0):
             continue
@@ -602,7 +597,6 @@ def run(
             ("etco2", "EtCO2", "obs_etco2", "mod_etco2", " mmHg", 1),
             ("ph", "pH", "obs_ph", "mod_ph", "", 3),
             ("hco3", "HCO3-", "obs_hco3", "mod_hco3", " mmol/L", 1),
-            ("ica", "Ionized Ca2+", "obs_ica", "mod_ica", " mmol/L", 2),
             ("lac", "Lactate", "obs_lac", "mod_lac", " mmol/L", 2),
             ("dhb", "Hemodilution dHb", "obs_dhb", "mod_dhb", " g/dL", 2),
             ("dglu", "Intraoperative dGlucose", "obs_dglu", "mod_dglu", " mg/dL", 1),

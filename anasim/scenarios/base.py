@@ -778,7 +778,6 @@ def preroll_scenario(
         engine.defibrillator.ready_at = max(0.0, engine.defibrillator.ready_at - preroll_end_time)
     engine.defibrillator.last_shock = None
     engine._last_rosc_time = -math.inf
-    engine._last_crisis_started_at = 0.0
     engine._next_nibp_time = 0.0
     engine.nibp.reset()
     monitor_core.seed_nibp_reading(engine)
@@ -813,6 +812,12 @@ def preroll_scenario(
     engine.glucoses.clear()
     engine.exam_findings.clear()
     engine.magnesium_infused_g = 0.0
+    engine.txa_infused_mg = 0.0
+    engine._txa_bolus_mg = 0.0
+    engine._dantrolene_given_mg = 0.0
+    engine.methemoglobin.cumulative_mb_mg = 0.0
+    engine.toxicity.total_lipid_ml = 0.0
+    engine.neuraxial.last_check = None
     engine.coagulation.cumulative_protamine_mg = 0.0
     if reset_fluid_totals:
         engine.pending_infusions.clear()

@@ -60,17 +60,17 @@ def _vasoactive_given(engine) -> bool:
     boluses = engine.actions.since_event(
         "high_spinal",
         ACTION_DRUG_BOLUS,
-        labels=("atropine", "glyco", "ephedrine", "epi", "phenyl", "nore", "vaso"),
+        labels=("atropine", "glyco", "ephedrine", "epi", "nore", "vaso"),
     )
     infusions = engine.actions.since_event(
         "high_spinal",
         ACTION_INFUSION_RATE,
-        labels=("nore", "epi", "phenyl", "vaso"),
+        labels=("nore", "epi", "vaso"),
     )
     tci_targets = engine.actions.since_event(
         "high_spinal",
         ACTION_TCI_TARGET,
-        labels=("nore", "epi", "phenyl", "vaso"),
+        labels=("nore", "epi", "vaso"),
     )
     return any(r.amount > 0 for r in (*boluses, *infusions, *tci_targets))
 

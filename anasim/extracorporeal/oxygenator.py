@@ -19,6 +19,7 @@ from anasim.physiology.blood_chemistry import (
     Equilibrium,
 )
 from anasim.physiology.blood_gas_math import (
+    O2_EXP_DECAY,
     acid_base_p50,
     oxygen_content,
     resolve_blood_contents,
@@ -310,7 +311,7 @@ class MembraneOxygenator:
             log_fn = math.log
             for _ in range(48):
                 if po2_curr > 0.0:
-                    corr = 1.20 * exp_fn(-po2_curr * 0.015)
+                    corr = 1.20 * exp_fn(-po2_curr * O2_EXP_DECAY)
                     expn = 2.82 - corr
                     log_p_over_p50 = log_fn(po2_curr) - log_p50
                     log_r = -expn * log_p_over_p50
@@ -322,7 +323,7 @@ class MembraneOxygenator:
                         dsat_c = 0.0
                     else:
                         sat_c = 1.0 / (1.0 + exp_fn(log_r))
-                        r_sl = expn / po2_curr + 0.015 * corr * log_p_over_p50
+                        r_sl = expn / po2_curr + O2_EXP_DECAY * corr * log_p_over_p50
                         ds_raw = sat_c * (1.0 - sat_c) * r_sl
                         dsat_c = ds_raw if ds_raw > 0.0 else 0.0
                 else:

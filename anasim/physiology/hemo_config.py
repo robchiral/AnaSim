@@ -214,20 +214,25 @@ class HemodynamicConfig:
     propofol_sympathetic_pooling: float = 0.3
     propofol_sympathetic_half_time: float = 5.0
     propofol_sympathetic_cp: float = 3.0  # Plasma mcg/mL for full depth
+    # Sub-additive L_p overlap when neuraxial sympathetic block and propofol/adjunct
+    # central sympatholysis share splanchnic and lower-body venous capacitance.
+    neuraxial_venous_overlap_p: float = 1.6
     # Scales on midazolam's three cardiovascular routes (venous pooling added to propofol's,
     # resting sympathetic depression, and arterial vascular sympatholysis).
     midazolam_venous_scale: float = 1.0
     midazolam_symp_scale: float = 1.0
     midazolam_vascular_scale: float = 1.0
-    # Midazolam cardiovascular PD: flat at low premedication (10-80 ng/mL, Frölich 2011),
-    # saturating by 250-600 ng/mL (Sunzel 1988; Lebowitz 1982; Marty 1986a, 1986b). Arterial
-    # sympatholysis overlaps with propofol/sevoflurane; opioid-potentiated collapse
-    # emerges at high cardiac-anesthesia opioid concentrations (Heikkilä 1984; Samuelson 1981).
+    # Midazolam cardiovascular PD: flat at low premedication (10-80 ng/mL, Frölich 2011;
+    # Samuelson 1981), saturating by 250-600 ng/mL (Sunzel 1988; Lebowitz 1982;
+    # Marty 1986a, 1986b). Arterial sympatholysis overlaps with propofol/sevoflurane;
+    # opioid-potentiated collapse emerges at high cardiac-anesthesia fentanyl doses
+    # (Heikkilä 1984).
     midazolam_cv_c50: float = 115.0  # ng/mL
     midazolam_cv_gamma: float = 1.5
     midazolam_symp_tpr: float = 0.20
     midazolam_direct_tpr: float = 0.02
     midazolam_venous_gain: float = 0.55
+    midazolam_venous_overlap_p: float = 2.2
     midazolam_high_opioid_c50: float = 14.0  # ng/mL remifentanil equivalent
     midazolam_high_opioid_tpr: float = 0.14
     midazolam_high_opioid_pooling: float = 0.45
@@ -248,6 +253,7 @@ class HemodynamicConfig:
     etomidate_opioid_venous: float = 0.30
     etomidate_opioid_sv_equiv: float = 2.2  # propofol-equivalent Ce weight for opioid SV interaction
     etomidate_high_dose_sv: float = 0.14
+    etomidate_anesthetic_overlap_p: float = 4.0  # Strong sub-additive overlap with propofol/sevoflurane TPR and SV
     etomidate_age_sensitivity: float = 0.020  # fractional sensitivity gain per year above 45
     # Propofol's resistance effect and venous pooling scale with pre-induction
     # MAP around the reference (fractional gain per mmHg), since higher pressure
@@ -422,6 +428,17 @@ class HemodynamicConfig:
     vaso_gamma: float = 1.4
     vaso_emax_svr: float = 1.05
     vaso_emax_hr: float = -6.0
+    # Shared receptor ceilings when multiple vasoactive infusions are stacked:
+    # catecholamines share beta-1 inotropy/chronotropy saturation (additive at low-to-moderate
+    # occupancy as in Hernández 2013 and saturating at high combined load as in Levy 1997),
+    # NE and PE share splanchnic alpha-1 venous recruitment, and combined
+    # alpha-1 + V1 vasoconstriction compresses smoothly only above the single-agent
+    # range (leaving septic-shock vasopressin rescue uncompressed: Tsuneyoshi 2001; Patel 2002).
+    catechol_beta1_sv_scale: float = 0.28
+    catechol_beta1_hr_scale: float = 30.0
+    alpha_venous_overlap_p: float = 2.0
+    total_pressor_svr_knee: float = 3.10
+    total_pressor_svr_cap: float = 4.30
 
     # Dobutamine (ng/mL): Magnani 1977 (2.5-10 mcg/kg/min), Daly 1997 (5-30 mcg/kg/min,
     # 27-403 ng/mL, HR 76->120 bpm), Hernández 2013 (5 mcg/kg/min septic shock).
@@ -480,7 +497,7 @@ class HemodynamicConfig:
     # bradycardia, and raises the sinus bradycardia rate.
     glyco_c50: float = 2.5
     glyco_gamma: float = 2.0
-    glyco_hr_c50: float = 21.5
+    glyco_hr_c50: float = 18.5
     glyco_hr_gamma: float = 1.45
     glyco_emax_hr: float = 29.0
     glyco_brady_relief: float = 30.0  # bpm added to the 50 bpm sinus bradycardia rate
@@ -508,6 +525,12 @@ class HemodynamicConfig:
     atropine_gamma: float = 2.2
     atropine_emax_hr: float = 58.0
     atropine_propofol_cp50: float = 1.6
+    # Sevoflurane preserves cardiac vagal HF HRV across surgical depth (Kanaya 2003:
+    # intact through BIS 40, with a small non-significant dip near BIS 30) and keeps
+    # antimuscarinic HR rises larger than under propofol (isoflurane vs propofol in
+    # Kimura 2002 extended to sevoflurane; Yamaguchi 1988). Hill-2 with MAC50 = 2.6
+    # preserves vagal tone at 0.5-1.0 MAC and reaches 75% at 1.5 MAC.
+    atropine_sevo_mac50: float = 2.6
     unstim_sv_reservoir: float = 0.28
     unstim_sv_unload: float = 0.18
     unstim_sv_tau_s: float = 150.0
@@ -540,16 +563,27 @@ class HemodynamicConfig:
     # pressure still rose (Tweed 1972). Calibrated through the Kamp PK,
     # including an upward fast-baroreflex shift fitted to the pressor rises
     # after atropine and during pacing (Bovill and Dundee 1972; Tweed 1972).
-    # Adrenoceptor block reduces it (Bovill and Dundee 1972; Bålfors 1983), and
-    # anesthetic depth attenuates it here. HR rises by a fixed bpm: Bovill and
-    # Dundee 1972 found similar 17-18 bpm rises with or without atropine
-    # despite different pre-ketamine HR.
+    # Adrenoceptor block reduces it (Bovill and Dundee 1972; Bålfors 1983).
+    # Co-induction with propofol retains partial cardiostimulation to offset
+    # propofol hypotension (Guit 1991; Hui 1995), whereas established volatile,
+    # TIVA, or opioid general anesthesia blocks central sympathetic stimulation
+    # and unmasks mild direct myocardial depression (halothane/enflurane in Bidwai 1975,
+    # extended to sevoflurane; Stanley 1973; Waxman 1980). HR rises by a fixed bpm: Bovill and Dundee 1972 found
+    # similar 17-18 bpm rises with or without atropine despite different
+    # pre-ketamine HR.
     ketamine_c50: float = 2.0
     ketamine_gamma: float = 3.0
     ketamine_emax_hr: float = 24.0  # bpm; calibrated
     ketamine_emax_sv: float = 0.21
     ketamine_emax_svr: float = 0.085
     ketamine_baro_shift: float = 20.0  # mmHg; calibrated
+    ketamine_sevo_c50: float = 0.45  # Calibrated MAC for 50% blunting of central stimulation (Bidwai 1975 halothane/enflurane extended)
+    ketamine_sevo_gamma: float = 2.2
+    ketamine_prop_c50: float = 1.8  # mcg/mL equilibrated CV Ce (Guit 1991; Hui 1995)
+    ketamine_prop_gamma: float = 1.8
+    ketamine_opioid_c50: float = 2.2  # ng/mL remifentanil-equivalent CV Ce (Stanley 1973)
+    ketamine_opioid_gamma: float = 1.6
+    ketamine_ga_sv_loss: float = 0.20  # Unmasked direct negative inotropy under deep GA/sympatholysis
 
 
 DEFAULT_HEMO_CONFIG = HemodynamicConfig()

@@ -278,7 +278,6 @@ class RespiratoryModel:
         # is path-independent, while seeding the initial state at patient.baseline_temp.
         init_awake_metabolism = max(0.25, TEMP_METABOLIC_COEFFICIENT ** (37.0 - patient.baseline_temp))
         self._init_awake_metabolism = init_awake_metabolism
-        self._awake_metabolism = 1.0
         self._temp_c = patient.baseline_temp
         self._init_temp_vent_scale = self._hypothermic_vent_scale(patient.baseline_temp)
         self._pco2_temp_scale_now = self._temperature_pco2_scale(patient.baseline_temp)
@@ -330,15 +329,15 @@ class RespiratoryModel:
         self.low_vq_copd = 0.14 * patient.copd_severity
         # Basal PEEP-resistant low-V/Q dispersion under general anesthesia even in young
         # adults (Gunnarsson 1991 Table III nonzero low-V/Q at age 25; Pelosi 1999) plus
-        # age-related dependent airway closure matching Gunnarsson's 1.35 mmHg/yr A-a slope.
-        self.low_vq_anesthesia_base = 0.010
+        # age-related dependent airway closure matching Gunnarsson's Table III low-V/Q and A-a slope.
+        self.low_vq_anesthesia_base = 0.005
         self.low_vq_closure = 0.0024 * max(0.0, patient.age - 30.0)
         self.postoperative_closure = SURGICAL_SITE_CLOSURE[patient.surgical_site]
         self._anesthetized = 0.0  # Deepest unconsciousness so far; surgery follows it
-        # Calibrated airway opening pressure (6.4 cmH2O at BMI <= 25 and 8.4 at BMI 30;
-        # informed by Hedenstierna and Edmark 2015 6-8 cmH2O rule of thumb and Bergman and Tien 1983),
-        # so PEEP 5 opens ~78% of closure and PEEP 8 opens dependent small airways fully.
-        self.airway_opening_pressure = 6.4 + 0.4 * max(0.0, patient.bmi - 25.0)
+        # Calibrated airway opening pressure (6.0 cmH2O at BMI <= 25 and 8.0 at BMI 30;
+        # Hedenstierna and Edmark 2015 6-8 cmH2O rule of thumb and Bergman and Tien 1983),
+        # so PEEP 5 opens ~83% of closure in lean adults while obesity needs higher PEEP.
+        self.airway_opening_pressure = 6.0 + 0.4 * max(0.0, patient.bmi - 25.0)
         self._low_vq_units = (_LowVQUnit(self.LOW_VQ_RATIO), _LowVQUnit(self.COPD_VQ_RATIO))
         self._p50 = self._temperature_p50(patient.baseline_temp)
         self._temperature_p50_now = self._p50
@@ -1144,10 +1143,56 @@ class RespiratoryModel:
         )
         self._fluid_synced_for_step = False
         circ = clamp01(circulation)
+        transport = self.gas_transport
+        t_co2 = transport.co2
+        t_o2 = transport.oxygen
+        t_base = transport.base
+        temp_now = self._temp_c
+        fluids = self.fluids
+        dpg_1 = fluids.arterial_rbc_23dpg_fraction if fluids is not None else 1.0
+        dpg_2 = fluids.rbc_23dpg_fraction if fluids is not None else 1.0
+        changed = False
         if circ > 0.0:
-            self._resolve_blood_pool(1, self._arterial_hb_o2)
-        self._resolve_blood_pool(2, self._oxygen_hb)
-        self._publish_blood_gases()
+            hb_1 = self._arterial_hb_o2
+            cached_1 = self._blood_pool_cache[1]
+            if cached_1 is not None:
+                ck = cached_1[0]
+                need_1 = (
+                    ck[0] != self._chemistry_for_pool(1)
+                    or ck[5] != temp_now
+                    or ck[6] != dpg_1
+                    or ck[7] != self._arterial_methb_fraction
+                    or abs(t_co2[1] - ck[1]) > 1e-8
+                    or abs(t_o2[1] - ck[2]) > 1e-8
+                    or abs(t_base[1] - ck[3]) > 1e-8
+                    or abs(hb_1 - ck[4]) > 1e-8
+                )
+            else:
+                need_1 = True
+            if need_1:
+                self._resolve_blood_pool(1, hb_1)
+                changed = True
+        hb_2 = self._oxygen_hb
+        cached_2 = self._blood_pool_cache[2]
+        if cached_2 is not None:
+            ck = cached_2[0]
+            need_2 = (
+                ck[0] != self._chemistry_for_pool(2)
+                or ck[5] != temp_now
+                or ck[6] != dpg_2
+                or ck[7] != self._methb_fraction
+                or abs(t_co2[2] - ck[1]) > 1e-8
+                or abs(t_o2[2] - ck[2]) > 1e-8
+                or abs(t_base[2] - ck[3]) > 1e-8
+                or abs(hb_2 - ck[4]) > 1e-8
+            )
+        else:
+            need_2 = True
+        if need_2:
+            self._resolve_blood_pool(2, hb_2)
+            changed = True
+        if changed:
+            self._publish_blood_gases()
 
     def _sync_pool_temperature_fast(self, index: int, hb: float, old_temp: float, old_sol: float) -> bool:
         """Update (po2, sat, p50) via implicit Bohr/solubility shift for tiny temperature deltas.
@@ -2833,7 +2878,8 @@ class RespiratoryModel:
              methb_fraction: float = 0.0,
              arterial_methb_fraction: float | None = None,
              extracorporeal_flow_l_min: float | None = None,
-             naloxone_dr: float = 1.0) -> RespState:
+             naloxone_dr: float = 1.0,
+             opioid_hvr_fraction: float | None = None) -> RespState:
         """Advance ventilatory control and blood-lung gas exchange by dt seconds."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
@@ -3001,12 +3047,18 @@ class RespiratoryModel:
         ket_co2_shift = 2.0 * clamp01(max(0.0, ketamine_ce) / 2.2)
         self._central_drive_fraction = clamp01(central_drive_fraction * ket_bolus_keep)
 
-        # At Ce_prop=1 the opioid C50 is 0.84 * 1.6 ng/mL (Olofsen 2010).
-        # Interpolation to other propofol concentrations is a transfer assumption.
-        remi_c50 = self.c50_remi * (1.0 - 0.32 * max(0.0, ce_prop) / (1.0 + max(0.0, ce_prop)))
+        # At Ce_prop=1 the opioid C50 is 0.84 * 1.6 ng/mL (Olofsen 2010); sub-anesthetic
+        # sevoflurane shifts resting hypercapnic opioid C50 leftward too (Dahan 2001
+        # alfentanil-sevoflurane data extended across opioids).
+        remi_c50 = self.c50_remi * self._anesthetic_opioid_c50_factor(ce_prop, mac_sevo)
         baseline_gain = self.hcvr_slope_baseline / 2.2 * (0.42 / 7.2)
         gain = baseline_gain * prop_keep ** (self.prop_co2_gain_exponent - 1.0) * sevo_keep
         long_opioid_keep = clamp01(opioid_controller_fraction)
+        long_opioid_hvr = (
+            long_opioid_keep
+            if opioid_hvr_fraction is None
+            else (clamp01(float(opioid_hvr_fraction)) if math.isfinite(opioid_hvr_fraction) else long_opioid_keep)
+        )
         long_opioid_rate = clamp01(opioid_rate_fraction)
         # Above therapeutic opioid analgesia (long_opioid_keep < OPIOID_OVERDOSE_THRESHOLD),
         # morphine and hydromorphone shift the apneic threshold and flatten CO2 sensitivity.
@@ -3265,7 +3317,7 @@ class RespiratoryModel:
             )
             hypoxic_drive = opioid_reference * self._step_hypoxic_control(
                 sub_dt, ce_prop, mac_sevo, mac_n2o,
-                ce_remi=raw_opioid, long_opioid_keep=long_opioid_keep,
+                ce_remi=raw_opioid, long_opioid_keep=long_opioid_hvr,
                 pao2_override=pao2_for_hvr,
             )
             # Preserve higher neural recruitment during shallow/moderate partial
@@ -3444,7 +3496,6 @@ class RespiratoryModel:
                         extracorporeal.clear_last_pass()
                 else:
                     ecmo_res = extracorporeal.step_gas_exchange(
-                        sub_dt,
                         pulm_co,
                         transport.co2[2],
                         transport.oxygen[2],
@@ -4023,7 +4074,8 @@ class RespiratoryModel:
         pao2_override: float | None = None,
     ) -> float:
         """Hypoxic drive calibrated to Nieuwenhuijs 2000, Sarton 1996, Knill and Gelb 1978,
-        Weil 1975, Bailey 1990, and Dahan 1998.
+        Yacoub 1976, Knill and Clement 1982, Dahan and Ward 1994, Weil 1975, Bailey 1990,
+        and Dahan 1998.
 
         Timing and the surgical propofol cutoff are simulator approximations.
         """
@@ -4045,7 +4097,11 @@ class RespiratoryModel:
         prop_sedation_keep = 1.0 / (1.0 + max(0.0, ce_prop) / 1.1)
         prop_keep = prop_sedation_keep * clamp01((4.2 - ce_prop) / 1.7)
         sevo_keep = clamp01((0.95 - mac_sevo) / 0.45) / (1.0 + max(0.0, mac_sevo) / 0.23)
-        n2o_keep = 1.0 / (1.0 + max(0.0, mac_n2o) / 0.50)
+        # Nitrous oxide depresses HVR far less potently than halogenated agents at low
+        # sub-anesthetic doses (Dahan and Ward 1994 at 20% N2O; Knill and Clement 1982
+        # at 0.1 MAC) but depresses HVR substantially at 30-50%+ N2O (Yacoub 1976).
+        n2o_pos = max(0.0, mac_n2o)
+        n2o_keep = 1.0 / (1.0 + (n2o_pos / 0.42) ** 1.8) if n2o_pos > 0.0 else 1.0
         # Opioids depress HVR steeply (Weil 1975; sex-dependent for morphine in Dahan 1998;
         # midazolam-fentanyl hypoxemia/apnea in Bailey 1990).
         remi_hvr_keep = (
@@ -4101,15 +4157,30 @@ class RespiratoryModel:
         c50 = cls.FENTANYL_SHIFT_C50 * safe_ratio
         return cls.FENTANYL_SHIFT_MAX * hill_function(ce_fent, c50, 1.0)
 
+    @staticmethod
+    def _anesthetic_opioid_c50_factor(ce_prop: float, mac_sevo: float = 0.0) -> float:
+        """Anesthetic leftward shift of opioid respiratory C50 (Olofsen 2010; Dahan 2001).
+
+        Reduces identically to Olofsen 2010's propofol curve when mac_sevo == 0,
+        and extends Dahan 2001's sub-anesthetic sevoflurane + alfentanil potentiation
+        of resting hypercapnic depression across opioids while leaving hypoxic drive additive.
+        """
+        prop_pos = max(0.0, float(ce_prop)) if math.isfinite(ce_prop) else 0.0
+        sevo_pos = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
+        prop_red = 0.32 * prop_pos / (1.0 + prop_pos) if prop_pos > 0.0 else 0.0
+        sevo_red = 0.25 * sevo_pos / (0.15 + sevo_pos) if sevo_pos > 0.0 else 0.0
+        total_red = prop_red + sevo_red - (prop_red * sevo_red) / 0.32
+        return 1.0 - total_red
+
     def initialize_drug_effects(
         self, ce_prop: float, ce_remi: float, ce_fentanyl: float = 0.0,
-        unconscious: float | None = None,
+        unconscious: float | None = None, *, mac_sevo: float = 0.0,
     ) -> None:
         """Seed the signed ventilatory controller for a maintenance history."""
         ce_prop_pos = max(0.0, float(ce_prop)) if math.isfinite(ce_prop) else 0.0
         ce_remi_pos = max(0.0, float(ce_remi)) if math.isfinite(ce_remi) else 0.0
         ce_fent_pos = max(0.0, float(ce_fentanyl)) if math.isfinite(ce_fentanyl) else 0.0
-        remi_c50 = self.c50_remi * (1.0 - 0.32 * ce_prop_pos / (1.0 + ce_prop_pos))
+        remi_c50 = self.c50_remi * self._anesthetic_opioid_c50_factor(ce_prop_pos, mac_sevo)
         self._opioid_drive_fraction = 1.0 - 0.5 * ce_remi_pos / remi_c50
         self._remi_eff = ce_remi_pos
         self._fent_eff = ce_fent_pos

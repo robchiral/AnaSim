@@ -235,6 +235,7 @@ class ArterialWaveformRenderer:
         self._recovering_from_no_flow = False
         self._beat_pending = False
         self._pressure = 0.0
+        self._shape_mean_cache: tuple[float, float, float] | None = None
 
     def _diastolic_normalized_integral(self) -> float:
         cfg = self.config
@@ -293,7 +294,11 @@ class ArterialWaveformRenderer:
 
     def _shape_mean(self, rr_interval_s: float, hr: float) -> float:
         rr = float(rr_interval_s)
-        ejection_s = clamp(0.413 - 0.0016 * float(hr), 0.18, 0.36)
+        hr_f = float(hr)
+        cached = self._shape_mean_cache
+        if cached is not None and cached[0] == rr and cached[1] == hr_f:
+            return cached[2]
+        ejection_s = clamp(0.413 - 0.0016 * hr_f, 0.18, 0.36)
         notch_phase = clamp(ejection_s / rr, 0.25, 0.68)
         peak_phase = clamp(0.38 * notch_phase, 0.09, notch_phase - 0.06)
         dicrotic_phase = clamp(notch_phase + 0.055 / rr, notch_phase + 0.025, 0.78)
@@ -305,7 +310,9 @@ class ArterialWaveformRenderer:
             + 0.5 * (notch_height + dicrotic_height) * (dicrotic_phase - notch_phase)
             + dicrotic_height * self._diastolic_integral * (1.0 - dicrotic_phase)
         )
-        return clamp(area, 1e-6, 1.0 - 1e-6)
+        mean = clamp(area, 1e-6, 1.0 - 1e-6)
+        self._shape_mean_cache = (rr, hr_f, mean)
+        return mean
 
     def _steady_pp_and_shape(
         self,

@@ -17,22 +17,6 @@ const LIMITS = {
   Temp: { title: "Core temperature", unit: "°C", low: "Temp_min", high: "Temp_max", step: 0.1, digits: 1 },
 };
 
-const DEFAULT_RANGES = {
-  BIS_min: [0, 100], BIS_max: [0, 100],
-  MAP_min: [20, 200], MAP_max: [30, 250],
-  HR_min: [15, 250], HR_max: [20, 300],
-  ST_max: [0.05, 0.5],
-  SpO2_min: [50, 99], SpO2_max: [51, 100],
-  EtCO2_min: [5, 95], EtCO2_max: [10, 150],
-  RR_min: [0, 60],
-  Temp_min: [30, 41], Temp_max: [31, 43],
-  Ppeak_max: [10, 80],
-  MV_min: [0, 20],
-  VTe_min: [10, 100],
-  FiO2_min: [18, 100],
-  Apnea_max: [10, 60],
-};
-
 function formatBound(value, digits) {
   return digits ? Number(value).toFixed(digits) : String(Number(value.toFixed(6)));
 }
@@ -40,7 +24,7 @@ function formatBound(value, digits) {
 export class AlarmLimits {
   constructor(info, send, onChange) {
     this.thresholds = { ...(info.alarm_thresholds ?? {}) };
-    this.ranges = { ...DEFAULT_RANGES, ...(info.alarm_limit_ranges ?? {}) };
+    this.ranges = { ...(info.alarm_limit_ranges ?? {}) };
     this.send = send;
     this.onChange = onChange;
     this.disabled = false;
