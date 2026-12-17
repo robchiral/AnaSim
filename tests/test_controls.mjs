@@ -748,8 +748,14 @@ test("neuraxial controls update drug defaults, preserve epidural draft rate, and
   });
   assert.equal($("c-epidural-rate").value, "8");
   assert.equal($("c-epidural-stop").hidden, false);
+  assert.equal($("c-epidural-remove").hidden, false);
   assert.match($("neuraxial-summary").textContent, /T6.*8 mL\/hr/);
   assert.match($("c-neuraxial-readout").textContent, /2:00.*Sensory block to T5/);
+
+  await $("c-epidural-remove").onclick();
+  assert.deepEqual(sent.at(-1), ["neuraxial_epidural_catheter", { placed: false }]);
+  controls.syncNeuraxial({ active: true, sensory_label: "T6", epidural_catheter: false, epidural_rate: 0 });
+  assert.equal($("c-epidural-remove").hidden, true);
 });
 
 test("gas supply binds valve and drive commands and syncs cylinder and degraded supply states", async (t) => {
@@ -1215,8 +1221,21 @@ test("drug cards apply ISO 26825:2020 syringe-label classes", (t) => {
   assert.equal(controls.drugs.flumazenil.card.dataset.iso, "reversal-benzo");
   assert.equal(controls.drugs.neostigmine.card.dataset.iso, "reversal-nmba");
   assert.equal(controls.drugs.protamine.card.dataset.iso, "reversal-anticoag");
+  const txaSpec = BASE_INFO.drugs.find((d) => d.key === "txa");
+  assert.equal(controls.drugs.txa.card.dataset.iso, "misc");
+  assert.equal(controls.drugs.txa.bolus.value, String(txaSpec.default_bolus));
+  assert.equal(controls.drugs.txa.rate.max, String(txaSpec.max_rate));
   assert.equal(controls.drugs.lidocaine.card.dataset.iso, "local");
   assert.equal(controls.medicationRows.get("sugammadex").card.dataset.iso, "reversal-nmba");
+
+  const hemostasisGroup = controls.medicationGroups.find((g) => g.keys.includes("txa"));
+  assert.ok(hemostasisGroup);
+  assert.ok(hemostasisGroup.section.children.includes(controls.drugs.txa.card));
+  controls.el("drug-search").value = "antifibrinolytic";
+  controls.filterMedications();
+  assert.equal(controls.drugs.txa.card.hidden, false);
+  controls.el("drug-search").value = "";
+  controls.filterMedications();
 });
 
 test("N2O hypoxic guard badge tracks 3:1 O2 ratio without false positives on N2O brownout", (t) => {
@@ -1560,4 +1579,38 @@ test("manual breath honors sub-deliverable APL/mask floors and rigidity banner d
   controls.sync(makeState({ muscle_rigidity: false, chest_wall_rigidity: true }), 0);
   assert.match($("patient-observation").textContent, /Chest-wall rigidity/);
   assert.doesNotMatch($("patient-observation").textContent, /Generalized muscle rigidity/);
+});
+
+test("blocked lipid and defibrillator shock responses display clinical feedback without clearing UI", async (t) => {
+  const blockedFeedback = { level: "blocked", code: "test_block", message: "Blocked for safety." };
+  const { controls, $ } = setupControls(t, {
+    send: async (cmd, args) => {
+      if ((cmd === "fluid" && args?.kind === "lipid") || cmd === "lipid_rate" || cmd === "shock") {
+        return { feedback: blockedFeedback };
+      }
+      return {};
+    },
+  });
+  controls.sync(makeState({ defibrillator: DEFIB_STATES[2] }), 5);
+
+  await $("c-lipid-give").onclick();
+  assert.equal($("clinical-feedback").hidden, false);
+  assert.equal($("clinical-feedback").dataset.level, "blocked");
+  assert.equal($("clinical-feedback-text").textContent, "Blocked for safety.");
+
+  controls.showClinicalFeedback(null);
+  assert.equal($("clinical-feedback").hidden, true);
+  await $("c-shock").onclick();
+  assert.equal($("clinical-feedback").hidden, false);
+  assert.equal($("clinical-feedback-text").textContent, "Blocked for safety.");
+});
+
+test("neuraxial epidural remove handles null command response without throwing", async (t) => {
+  const { controls, $ } = setupControls(t, {
+    send: async (cmd) => (cmd === "neuraxial_epidural_catheter" ? null : {}),
+  });
+  controls.sync(makeState({ neuraxial: { epidural_catheter: true, epidural_rate_ml_hr: 8 } }), 5);
+  controls.epiduralRateDraft = true;
+  await $("c-epidural-remove").onclick();
+  assert.equal(controls.epiduralRateDraft, false);
 });

@@ -39,6 +39,9 @@ class Sweep {
     this.color = css(channel.color);
     this.labelColor = css("--text-dim");
     this.markerColor = css("--text-secondary");
+    this.dpr = 1;
+    this.gridCanvas = null;
+    this.gridKey = "";
     const size = Math.max(2, Math.round(channel.seconds / sampleInterval));
     this.data = new Float32Array(size).fill(NaN);
     // Pacer pulse markers, flagged when pacing is on.
@@ -65,6 +68,7 @@ class Sweep {
 
   resize() {
     const dpr = window.devicePixelRatio || 1;
+    this.dpr = dpr;
     const { clientWidth: w, clientHeight: h } = this.canvas;
     this.canvas.width = Math.max(1, Math.round(w * dpr));
     this.canvas.height = Math.max(1, Math.round(h * dpr));
@@ -209,22 +213,49 @@ class Sweep {
   }
 
   // A 1 mV calibration pulse in the left margin shows the current ECG gain.
-  drawCalibration(yOffset, yScale) {
-    const { ctx } = this;
+  drawCalibration(targetCtx, yOffset, yScale) {
     const y0 = Math.round(yOffset) + 0.5;
     const y1 = Math.round(yOffset + yScale) + 0.5;
-    ctx.strokeStyle = this.color;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(8, y0);
-    ctx.lineTo(13, y0);
-    ctx.lineTo(13, y1);
-    ctx.lineTo(23, y1);
-    ctx.lineTo(23, y0);
-    ctx.lineTo(28, y0);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    targetCtx.strokeStyle = this.color;
+    targetCtx.globalAlpha = 0.55;
+    targetCtx.lineWidth = 1.25;
+    targetCtx.beginPath();
+    targetCtx.moveTo(8, y0);
+    targetCtx.lineTo(13, y0);
+    targetCtx.lineTo(13, y1);
+    targetCtx.lineTo(23, y1);
+    targetCtx.lineTo(23, y0);
+    targetCtx.lineTo(28, y0);
+    targetCtx.stroke();
+    targetCtx.globalAlpha = 1;
+  }
+
+  drawBackdrop(targetCtx, width, height, lo, hi, yOffset, yScale) {
+    const { channel } = this;
+    if (channel.autoScale && channel !== CHANNELS.ecg) {
+      const ticks = lo < 0 ? [lo, 0, hi] : channel === CHANNELS.art ? [lo, (lo + hi) / 2, hi] : [lo, hi];
+      targetCtx.font = "10px system-ui, -apple-system, sans-serif";
+      targetCtx.textAlign = "right";
+      targetCtx.textBaseline = "middle";
+      let lastLabelY = -Infinity;
+      for (const t of ticks) {
+        const ty = Math.round(yOffset + t * yScale) + 0.5;
+        const isZeroLine = channel === CHANNELS.flow && t === 0;
+        targetCtx.strokeStyle = isZeroLine ? "rgba(215, 220, 226, 0.24)" : "rgba(200, 206, 214, 0.09)";
+        targetCtx.lineWidth = 1;
+        targetCtx.beginPath();
+        targetCtx.moveTo(AXIS_WIDTH - 3, ty);
+        targetCtx.lineTo(width - 4, ty);
+        targetCtx.stroke();
+        const labelY = Math.min(Math.max(ty, 7), height - 7);
+        // Skip crowding an intermediate zero label onto a nearby lower bound (e.g. Paw -2 and 0).
+        if (t === 0 && lo < 0 && Math.abs(labelY - lastLabelY) < 11) continue;
+        targetCtx.fillStyle = this.labelColor;
+        targetCtx.fillText(String(t), AXIS_WIDTH - 6, labelY);
+        lastLabelY = labelY;
+      }
+    }
+    if (channel.ecg) this.drawCalibration(targetCtx, yOffset, yScale);
   }
 
   draw() {
@@ -239,31 +270,36 @@ class Sweep {
     const yScale = -plotH / (hi - lo + 2 * pad);
     const yOffset = top + plotH - (lo - pad) * yScale;
 
-    if (channel.autoScale && channel !== CHANNELS.ecg) {
-      const ticks = lo < 0 ? [lo, 0, hi] : channel === CHANNELS.art ? [lo, (lo + hi) / 2, hi] : [lo, hi];
-      ctx.font = "10px system-ui, -apple-system, sans-serif";
-      ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      let lastLabelY = -Infinity;
-      for (const t of ticks) {
-        const ty = Math.round(yOffset + t * yScale) + 0.5;
-        const isZeroLine = channel === CHANNELS.flow && t === 0;
-        ctx.strokeStyle = isZeroLine ? "rgba(215, 220, 226, 0.24)" : "rgba(200, 206, 214, 0.09)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(AXIS_WIDTH - 3, ty);
-        ctx.lineTo(width - 4, ty);
-        ctx.stroke();
-        const labelY = Math.min(Math.max(ty, 7), height - 7);
-        // Skip crowding an intermediate zero label onto a nearby lower bound (e.g. Paw -2 and 0).
-        if (t === 0 && lo < 0 && Math.abs(labelY - lastLabelY) < 11) continue;
-        ctx.fillStyle = this.labelColor;
-        ctx.fillText(String(t), AXIS_WIDTH - 6, labelY);
-        lastLabelY = labelY;
+    const hasBackdrop = (channel.autoScale && channel !== CHANNELS.ecg) || channel.ecg;
+    if (hasBackdrop) {
+      if (typeof ctx.drawImage === "function" && typeof document !== "undefined" && typeof document.createElement === "function") {
+        const dpr = this.dpr || 1;
+        const key = `${width}|${height}|${dpr}|${lo}|${hi}|${this.labelColor}|${this.color}`;
+        if (this.gridKey !== key || !this.gridCanvas) {
+          const off = this.gridCanvas || document.createElement("canvas");
+          const offCtx = typeof off.getContext === "function" ? off.getContext("2d") : null;
+          if (offCtx && typeof offCtx.setTransform === "function") {
+            off.width = Math.max(1, Math.round(width * dpr));
+            off.height = Math.max(1, Math.round(height * dpr));
+            offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            offCtx.clearRect(0, 0, width, height);
+            this.drawBackdrop(offCtx, width, height, lo, hi, yOffset, yScale);
+            this.gridCanvas = off;
+            this.gridKey = key;
+          } else {
+            this.gridCanvas = null;
+            this.gridKey = "";
+          }
+        }
+        if (this.gridCanvas) {
+          ctx.drawImage(this.gridCanvas, 0, 0, width, height);
+        } else {
+          this.drawBackdrop(ctx, width, height, lo, hi, yOffset, yScale);
+        }
+      } else {
+        this.drawBackdrop(ctx, width, height, lo, hi, yOffset, yScale);
       }
     }
-
-    if (channel.ecg) this.drawCalibration(yOffset, yScale);
     const plotW = width - AXIS_WIDTH;
     const step = plotW / (data.length - 1);
     if (this.markers && this.pacerDetect) {

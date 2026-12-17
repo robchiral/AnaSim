@@ -26,9 +26,20 @@ def suppression_ratio(bis: float) -> float:
     return clamp(100.0 - 2.0 * bis, 40.0, 100.0)
 
 
-def emg_power_db(muscle_strength: float, unresponsiveness: float, *, shivering: float = 0.0, seizure: float = 0.0) -> float:
-    """Frontalis EMG power (dB): highest awake or shivering, lower under GA, floor (~26 dB) under NMB."""
-    tone = clamp01(muscle_strength)
+def emg_power_db(
+    muscle_strength: float,
+    unresponsiveness: float,
+    *,
+    shivering: float = 0.0,
+    seizure: float = 0.0,
+    brainstem_viability: float = 1.0,
+    temp_c: float = 37.0,
+) -> float:
+    """Frontalis EMG power (dB): highest awake or shivering, lower under GA, floor (~26 dB) under NMB, brain death, or DHCA."""
+    viability = clamp01(brainstem_viability) if math.isfinite(brainstem_viability) else 1.0
+    t_safe = float(temp_c) if math.isfinite(temp_c) else 37.0
+    cold_atten = clamp01((t_safe - 22.0) / 10.0)
+    tone = clamp01(muscle_strength) * viability * cold_atten
     arousal = 1.0 - clamp01(unresponsiveness)
     artifact = max(clamp01(shivering), clamp01(seizure))
     delta_db = tone * (7.5 + 16.0 * arousal + 22.0 * artifact)

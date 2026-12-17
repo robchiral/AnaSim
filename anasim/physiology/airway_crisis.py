@@ -42,7 +42,7 @@ ESOPHAGEAL_DEFAULT_CO2_MMHG = 18.0
 ESOPHAGEAL_CO2_BREATH_DECAY = 0.50
 ESOPHAGEAL_CO2_FLOOR_MMHG = 0.6
 
-TRAUMA_DECAY_TAU_S = 600.0
+TRAUMA_DECAY_TAU_S = 3600.0
 TRAUMA_MAX = 0.85
 # Mort 2004b: outside-OR complications climb steeply after >2 conventional attempts.
 _TRAUMA_STEPS = (0.08, 0.12, 0.18, 0.22)
@@ -55,7 +55,6 @@ class IntubationAttemptResult:
     view: str
     code: str | None = None
     message: str = ""
-    trauma_added: float = 0.0
 
 
 class AirwayCrisisModel:
@@ -140,7 +139,7 @@ class AirwayCrisisModel:
         self.laryngoscopy_attempts += 1
 
         if self.difficult_profile == "severe_cico":
-            trauma = self._add_attempt_trauma()
+            self._add_attempt_trauma()
             view = "Grade IV (severe edema)" if tech != "fiberoptic" else "Obscured glottis (FOI)"
             self.last_view = view
             return IntubationAttemptResult(
@@ -152,12 +151,25 @@ class AirwayCrisisModel:
                     f"{INTUBATION_TECHNIQUE_LABELS[tech]}: {view}; intubation failed. "
                     "Oxygenation is critical; prepare emergency front-of-neck airway (eFONA)."
                 ),
-                trauma_added=trauma,
             )
 
         if self.difficult_profile == "anterior_dl":
             if tech == "dl":
-                trauma = self._add_attempt_trauma()
+                if self.esophageal_armed:
+                    self.esophageal_armed = False
+                    gastric_co2 = ESOPHAGEAL_DEFAULT_CO2_MMHG if prior_mask_ventilation else 0.0
+                    self.activate_esophageal(gastric_co2_mmhg=gastric_co2, vent_breath_count=vent_breath_count)
+                    self.last_view = "Grade III"
+                    return IntubationAttemptResult(
+                        placed=True,
+                        esophageal=True,
+                        view="Grade III",
+                        message=(
+                            "Direct laryngoscopy: Grade III anterior view; tube passed blindly; "
+                            "confirm placement with capnography."
+                        ),
+                    )
+                self._add_attempt_trauma()
                 view = "Grade IV" if self.trauma_obstruction >= 0.35 else "Grade III"
                 self.last_view = view
                 return IntubationAttemptResult(
@@ -170,11 +182,10 @@ class AirwayCrisisModel:
                         "tube not placed. Reoxygenate by mask, call for help, and switch to VL + bougie, "
                         "flexible bronchoscopy, or SGA."
                     ),
-                    trauma_added=trauma,
                 )
             if tech == "vl":
                 if self.trauma_obstruction >= 0.35:
-                    trauma = self._add_attempt_trauma()
+                    self._add_attempt_trauma()
                     view = "Grade IIb (anterior + edema)"
                     self.last_view = view
                     return IntubationAttemptResult(
@@ -186,7 +197,6 @@ class AirwayCrisisModel:
                             "Video laryngoscopy: Grade IIb anterior view with airway edema; "
                             "tube could not pass anteriorly. Use VL + bougie, SGA, or fiberoptic."
                         ),
-                        trauma_added=trauma,
                     )
                 self.clear_esophageal()
                 self.esophageal_armed = False
@@ -199,7 +209,7 @@ class AirwayCrisisModel:
                 )
             if tech == "vl_bougie":
                 if self.trauma_obstruction >= 0.65:
-                    trauma = self._add_attempt_trauma()
+                    self._add_attempt_trauma()
                     view = "Grade III (severe trauma)"
                     self.last_view = view
                     return IntubationAttemptResult(
@@ -211,7 +221,6 @@ class AirwayCrisisModel:
                             "VL + bougie: severe airway edema/bleeding from repeated attempts; "
                             "rescue with SGA or emergency cricothyrotomy (eFONA)."
                         ),
-                        trauma_added=trauma,
                     )
                 self.clear_esophageal()
                 self.esophageal_armed = False
@@ -224,7 +233,7 @@ class AirwayCrisisModel:
                 )
             # fiberoptic
             if self.trauma_obstruction >= 0.55:
-                trauma = self._add_attempt_trauma()
+                self._add_attempt_trauma()
                 view = "Soiled view (FOI)"
                 self.last_view = view
                 return IntubationAttemptResult(
@@ -236,7 +245,6 @@ class AirwayCrisisModel:
                         "Flexible bronchoscopy: bleeding and edema from prior attempts obscure view; "
                         "rescue with SGA or eFONA."
                     ),
-                    trauma_added=trauma,
                 )
             self.clear_esophageal()
             self.esophageal_armed = False
@@ -321,9 +329,13 @@ class AirwayCrisisModel:
         if delta <= 0:
             return
         self._last_vent_breath_count = int(vent_breath_count)
+        prev_delivered = self.esophageal_breaths_delivered
         self.esophageal_breaths_delivered += delta
-        if self.esophageal_co2_mmhg > 0.0:
-            self.esophageal_co2_mmhg *= ESOPHAGEAL_CO2_BREATH_DECAY ** delta
+        # Preserve the initial gastric CO2 reading through the first exhaled breath,
+        # decaying on each subsequent breath (Grmec 2002: fades over 3-6 breaths).
+        decay_steps = max(0, self.esophageal_breaths_delivered - max(1, prev_delivered))
+        if self.esophageal_co2_mmhg > 0.0 and decay_steps > 0:
+            self.esophageal_co2_mmhg *= ESOPHAGEAL_CO2_BREATH_DECAY ** decay_steps
             if self.esophageal_co2_mmhg < ESOPHAGEAL_CO2_FLOOR_MMHG:
                 self.esophageal_co2_mmhg = 0.0
 

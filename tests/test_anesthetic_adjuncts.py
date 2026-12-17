@@ -714,3 +714,181 @@ def test_elderly_midazolam_propofol_bis_respects_eleveld_delay(engine_factory, a
     advance_time(ctrl, 90.0, dt=1.0, monitors=False)
     advance_time(prop, 90.0, dt=1.0, monitors=False)
     assert prop.state.bis < ctrl.state.bis - 30.0
+
+
+@pytest.mark.invariant
+def test_etomidate_overlaps_subadditively_during_tiva_and_balanced_maintenance(
+    engine_factory, advance_time,
+):
+    """During established TIVA or sevoflurane maintenance, a standard etomidate bolus
+    overlaps with existing propofol/sevoflurane cardiovascular depression rather than
+    stacking a large extra MAP drop, while preserving single-drug etomidate factors."""
+    from anasim.physiology.hemo_drugs import compute_anesthetic_factors
+
+    cfg = HemodynamicConfig()
+    f_prop = compute_anesthetic_factors(cfg, 3.0, 0.0, 0.0, 0.0, 1.0, -0.15)
+    f_etom = compute_anesthetic_factors(
+        cfg, 0.0, 0.0, 0.0, 0.0, 1.0, -0.15, eff_etom_tpr=-0.04, eff_etom_sv=-0.07,
+    )
+    f_both = compute_anesthetic_factors(
+        cfg, 3.0, 0.0, 0.0, 0.0, 1.0, -0.15, eff_etom_tpr=-0.04, eff_etom_sv=-0.07,
+    )
+    assert f_etom == pytest.approx((0.96, 0.93, 1.0))
+    assert f_prop[0] * f_etom[0] < f_both[0] <= f_prop[0]
+    assert f_prop[1] * f_etom[1] < f_both[1] <= f_prop[1]
+
+    def _max_map_and_bis_drop(age: float, maint_type: str, drug: str, dose_mg: float) -> tuple[float, float]:
+        base = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type=maint_type, rng_seed=1),
+            start=True, age=age, weight=70.0, height=170.0, sex="male",
+        )
+        advance_time(base, 60.0, dt=2.0, monitors=False)
+        ctrl = copy.deepcopy(base)
+        base.give_drug_bolus(drug, dose_mg)
+        worst_map = 0.0
+        worst_bis = 0.0
+        for _ in range(150):
+            advance_time(ctrl, 2.0, dt=2.0, monitors=False)
+            advance_time(base, 2.0, dt=2.0, monitors=False)
+            worst_map = min(worst_map, base.state.map - ctrl.state.map)
+            worst_bis = min(worst_bis, base.state.bis - ctrl.state.bis)
+        return worst_map, worst_bis
+
+    tiva_40_etom, tiva_40_bis = _max_map_and_bis_drop(40.0, "tiva", "etomidate", 20.0)
+    tiva_70_etom, tiva_70_bis = _max_map_and_bis_drop(70.0, "tiva", "etomidate", 20.0)
+    tiva_70_prop, _ = _max_map_and_bis_drop(70.0, "tiva", "propofol", 100.0)
+    bal_70_etom, bal_70_bis = _max_map_and_bis_drop(70.0, "balanced", "etomidate", 20.0)
+    assert tiva_40_bis < -5.0 and tiva_70_bis < -5.0 and bal_70_bis < -3.0
+    assert tiva_40_etom > -1.0
+    assert tiva_70_etom > -1.0
+    assert tiva_70_etom > tiva_70_prop + 1.5
+    assert bal_70_etom > -1.0
+
+
+@pytest.mark.invariant
+def test_midazolam_bolus_during_established_tiva_and_balanced_ga_bis_hemo_and_dt_invariance(
+    engine_factory, advance_time,
+):
+    """Adding 5 mg midazolam during established TIVA or balanced GA produces symmetric,
+    moderate BIS nadirs (Wilder-Smith 2001; Glass 1997), avoids duplicate central
+    sympatholysis under high-dose remifentanil, and stays dt-invariant."""
+    def _nadir(maint_type: str, age: float, *, high_remi: bool = False, dt: float = 2.0) -> tuple[float, float]:
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type=maint_type, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+            start=True, age=age, weight=70.0, height=170.0, sex="male",
+        )
+        if high_remi:
+            eng.set_drug_rate("remi", 0.40)
+        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        b0, m0 = eng.state.bis, eng.state.map
+        eng.give_drug_bolus("midazolam", 5.0)
+        bmin, mmin = b0, m0
+        steps = round(300.0 / dt)
+        for _ in range(steps):
+            advance_time(eng, dt, dt=dt, monitors=False)
+            bmin = min(bmin, eng.state.bis)
+            mmin = min(mmin, eng.state.map)
+        return bmin, mmin - m0
+
+    tiva_bis, tiva_dmap = _nadir("tiva", 40.0)
+    bal_bis, bal_dmap = _nadir("balanced", 40.0)
+    assert 30.0 <= tiva_bis <= 42.0
+    assert 29.0 <= bal_bis <= 40.0
+    assert abs(tiva_bis - bal_bis) < 5.0
+    assert tiva_dmap > -4.0 and bal_dmap > -4.5
+
+    # Elderly TIVA + high remifentanil avoids duplicate Heikkilä-style collapse.
+    _, hi_remi_dmap = _nadir("tiva", 70.0, high_remi=True)
+    assert hi_remi_dmap > -4.5
+
+    # dt-invariance across 0.25 s vs 2.0 s steps.
+    fine_bis, fine_dmap = _nadir("balanced", 40.0, dt=0.25)
+    assert fine_bis == pytest.approx(bal_bis, abs=1.0)
+    assert fine_dmap == pytest.approx(bal_dmap, abs=0.5)
+
+
+def _ketamine_delta_vs_ctrl(advance_time, base, dose_mg: float, window_s: int = 300) -> tuple[float, float, float, float]:
+    ctrl = copy.deepcopy(base)
+    test = copy.deepcopy(base)
+    test.give_drug_bolus("ketamine", dose_mg)
+    min_dmap = max_dmap = min_dhr = max_dhr = 0.0
+    for _ in range(window_s // 2):
+        advance_time(ctrl, 2.0, dt=2.0, monitors=False)
+        advance_time(test, 2.0, dt=2.0, monitors=False)
+        dmap = test.state.map - ctrl.state.map
+        dhr = test.state.hr - ctrl.state.hr
+        min_dmap = min(min_dmap, dmap)
+        max_dmap = max(max_dmap, dmap)
+        min_dhr = min(min_dhr, dhr)
+        max_dhr = max(max_dhr, dhr)
+    return min_dmap, max_dmap, min_dhr, max_dhr
+
+
+@pytest.mark.clinical
+def test_ketamine_blunted_under_established_volatile_and_tiva(engine_factory, advance_time):
+    """Established volatile or TIVA anesthesia abolishes ketamine's central sympathetic surge
+    and unmasks mild myocardial depression (halothane/enflurane in Bidwai 1975 extended to
+    sevoflurane; Stanley 1973)."""
+    sevo = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=175.0, sex="male",
+    )
+    sevo.set_drug_rate("remi", 0.0)
+    sevo.set_vaporizer(2.4)
+    advance_time(sevo, 900.0, dt=2.0, monitors=False)
+    s_min_m, s_max_m, _, s_max_hr = _ketamine_delta_vs_ctrl(advance_time, sevo, 140.0)
+    assert s_max_m < 2.0 and s_max_hr < 5.0
+    assert s_min_m < -2.0
+
+    tiva = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=175.0, sex="male",
+    )
+    advance_time(tiva, 300.0, dt=2.0, monitors=False)
+    t_min_m, t_max_m, _, t_max_hr = _ketamine_delta_vs_ctrl(advance_time, tiva, 105.0)
+    assert t_max_m < 2.0 and t_max_hr < 4.0
+    assert t_min_m < -1.5
+
+
+@pytest.mark.clinical
+def test_ketamine_blunted_under_high_spinal_sympathectomy(engine_factory, advance_time):
+    """High spinal sympathectomy abolishes ketamine's sympathetic surge and unmasks mild
+    myocardial depression (canine epidural in Traber and Wilson 1969; Chodoff 1972)."""
+    spinal = engine_factory(
+        config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=175.0, sex="male",
+    )
+    spinal.set_airway_mode("ETT")
+    spinal.set_vent_power(True)
+    spinal.give_spinal("bupivacaine", 15.0, high_spinal=True)
+    advance_time(spinal, 900.0, dt=2.0, monitors=False)
+    assert spinal.hemo._neuraxial_cardioaccel_block > 0.9
+    sp_min_m, sp_max_m, _, sp_max_hr = _ketamine_delta_vs_ctrl(advance_time, spinal, 105.0)
+    assert sp_max_m < 1.5 and sp_max_hr < 1.0
+    assert sp_min_m < -0.5
+
+
+@pytest.mark.clinical
+def test_ketamine_propofol_coinduction_offsets_early_hypotension(engine_factory, advance_time):
+    """Early propofol-ketamine co-induction offsets propofol's early MAP drop over 1-3 min
+    before propofol's cardiovascular compartment equilibrates (Guit 1991; Hui 1995)."""
+    base_ind = _awake(engine_factory, advance_time, age=40, weight=70.0, height=175.0, sex="male")
+    base_ind.set_airway_mode("ETT")
+    base_ind.set_vent_power(True)
+    prop_only = copy.deepcopy(base_ind)
+    coind = base_ind
+    prop_only.give_drug_bolus("propofol", 140.0)
+    coind.give_drug_bolus("ketamine", 70.0)
+    coind.give_drug_bolus("propofol", 140.0)
+    nadir_prop = prop_only.state.map
+    nadir_coind = coind.state.map
+    map_diff_120 = 0.0
+    for step in range(90):
+        advance_time(prop_only, 2.0, dt=2.0, monitors=False)
+        advance_time(coind, 2.0, dt=2.0, monitors=False)
+        nadir_prop = min(nadir_prop, prop_only.state.map)
+        nadir_coind = min(nadir_coind, coind.state.map)
+        if step == 59:
+            map_diff_120 = coind.state.map - prop_only.state.map
+    assert map_diff_120 > 4.0
+    assert nadir_coind > nadir_prop + 3.5

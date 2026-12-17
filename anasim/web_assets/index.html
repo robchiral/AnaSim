@@ -849,7 +849,7 @@
             <div class="bolus">
               <div class="bolus-field">
                 <div class="control-setting-head"><label for="c-lipid-bolus">Bolus (2.5 min)</label><span>mL</span></div>
-                <input id="c-lipid-bolus" type="number" min="1" max="3000" step="any" data-step="10" required>
+                <input id="c-lipid-bolus" type="number" min="1" max="1500" step="any" data-step="10" required>
               </div>
               <button type="button" class="btn" id="c-lipid-give">Give bolus</button>
             </div>
@@ -870,7 +870,7 @@
             <div class="bolus">
               <div class="bolus-field">
                 <div class="control-setting-head"><label for="c-magnesium-bolus">Bolus</label><span>g</span></div>
-                <input id="c-magnesium-bolus" type="number" min="0.5" max="30" step="0.5" value="2" required>
+                <input id="c-magnesium-bolus" type="number" min="0.5" max="10" step="0.5" value="2" required>
               </div>
               <button type="button" class="btn" id="c-magnesium-give">Give bolus</button>
             </div>
@@ -928,6 +928,7 @@
             <div class="action-row">
               <button type="button" class="btn outlined" id="c-neuraxial-check">Check block level</button>
               <button type="button" class="btn outlined" id="c-epidural-stop" hidden>Stop infusion</button>
+              <button type="button" class="btn outlined" id="c-epidural-remove" hidden>Remove catheter</button>
             </div>
             <p id="c-neuraxial-readout" class="action-feedback" role="status" hidden></p>
           </div>

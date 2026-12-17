@@ -478,3 +478,100 @@ def test_pd_drug_equivalents_handle_non_finite_inputs():
     assert crm.loss_of_response(0.0, math.inf) > 0.99
     p_inf, h_inf = crm.cardiovascular_response_fractions(math.inf, 0.0, intensity=1.25)
     assert 0.0 <= p_inf <= 1.0 and 0.0 <= h_inf <= 1.0
+
+
+@pytest.mark.invariant
+def test_combined_remi_fentanyl_cardiovascular_response_is_loewe_additive_and_monotonic():
+    """Splitting an equipotent opioid dose between remifentanil and fentanyl follows
+    the Loewe isobole without an infra-additive hump and stays monotonically non-increasing
+    in every drug."""
+    crm = ClinicalResponseModel(45.0)
+    r_max = 3.0
+    f_max = r_max / FENTANYL_REMI_POTENCY
+    for kw in (
+        dict(ce_prop=3.5, intensity=1.64),
+        dict(ce_prop=3.5, intensity=1.25),
+        dict(ce_prop=0.0, mac_sevo=1.0, intensity=1.64),
+    ):
+        p_r, h_r = crm.cardiovascular_response_fractions(ce_remi=r_max, ce_fentanyl=0.0, **kw)
+        p_f, h_f = crm.cardiovascular_response_fractions(ce_remi=0.0, ce_fentanyl=f_max, **kw)
+        p_lo, p_hi = min(p_r, p_f), max(p_r, p_f)
+        h_lo, h_hi = min(h_r, h_f), max(h_r, h_f)
+        for alpha in (0.75, 0.50, 0.25):
+            p_m, h_m = crm.cardiovascular_response_fractions(
+                ce_remi=alpha * r_max, ce_fentanyl=(1.0 - alpha) * f_max, **kw,
+            )
+            assert p_lo - 1e-6 <= p_m <= p_hi + 1e-6
+            assert h_lo - 1e-6 <= h_m <= h_hi + 1e-6
+    # Adding either opioid on top of the other always reduces or preserves survival fractions.
+    p_base, h_base = crm.cardiovascular_response_fractions(3.5, 1.5, ce_fentanyl=1.5, intensity=1.64)
+    p_more_r, h_more_r = crm.cardiovascular_response_fractions(3.5, 2.5, ce_fentanyl=1.5, intensity=1.64)
+    p_more_f, h_more_f = crm.cardiovascular_response_fractions(3.5, 1.5, ce_fentanyl=2.5, intensity=1.64)
+    p_more_p, h_more_p = crm.cardiovascular_response_fractions(5.5, 1.5, ce_fentanyl=1.5, intensity=1.64)
+    assert p_more_r < p_base and h_more_r < h_base
+    assert p_more_f < p_base and h_more_f < h_base
+    assert p_more_p <= p_base + 1e-9 and h_more_p <= h_base + 1e-9
+    # Extreme tiny-to-large opioid ratios stay strictly monotonic without bisection drift.
+    prev_p, prev_h = 1.0, 1.0
+    for r_tiny in (0.0, 1e-12, 1e-9, 1e-6, 1e-3, 1.0):
+        p_t, h_t = crm.cardiovascular_response_fractions(3.5, r_tiny, ce_fentanyl=1e-3, intensity=1.64)
+        assert p_t <= prev_p + 1e-12 and h_t <= prev_h + 1e-12
+        prev_p, prev_h = p_t, h_t
+
+
+@pytest.mark.clinical
+def test_midazolam_sevoflurane_mac_sparing_and_bis_eeg_synergy():
+    """Inagaki 1993 (n=50 women, age 23-50; halothane data extended to sevoflurane): serum
+    midazolam 134, 250, and 539 ng/mL reduces volatile MAC by 39.7%, 51.3%, and 70.5%
+    toward a sub-100% ceiling (Hendrickx 2008). Wilder-Smith 2001: premedication midazolam
+    lowers cumulative propofol ED50 to EEG burst suppression by ~20%."""
+    from anasim.patient.pd.anesthesia import (
+        hypnotic_equivalent,
+        midazolam_loss_of_response,
+    )
+
+    crm = ClinicalResponseModel(38.0)
+    mc50 = midazolam_loss_of_response(38.0)
+
+    def _mac50(midaz_ce: float) -> float:
+        def _tol(mac: float) -> float:
+            hyp = hypnotic_equivalent(
+                0.0, 0.0, midaz_ce, mc50, crm.noxious_age_factor, mac_sevo=mac, noxious=True,
+            )
+            return crm.tolerance(hyp, 0.0, mac_sevo=mac, intensity=crm._noxious_mac_scale)
+
+        lo, hi = 0.0, 3.0
+        for _ in range(36):
+            mid = 0.5 * (lo + hi)
+            if _tol(mid) >= 0.5:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    mac0 = _mac50(0.0)
+    r134 = 100.0 * (1.0 - _mac50(134.0) / mac0)
+    r250 = 100.0 * (1.0 - _mac50(250.0) / mac0)
+    r539 = 100.0 * (1.0 - _mac50(539.0) / mac0)
+    assert 30.0 <= r134 <= 45.0
+    assert 45.0 <= r250 <= 58.0
+    assert 65.0 <= r539 <= 78.0
+    assert r134 < r250 < r539
+    # Midazolam alone cannot abolish incision movement without a volatile or IV hypnotic.
+    solo_hyp = hypnotic_equivalent(0.0, 0.0, 2000.0, mc50, crm.noxious_age_factor, noxious=True)
+    assert crm.tolerance(solo_hyp, 0.0, mac_sevo=0.0, intensity=crm._noxious_mac_scale) < 0.25
+
+    # Midazolam-propofol BIS sparing calibrated ~16-24% at 50 ng/mL (Wilder-Smith 2001 measured
+    # cumulative propofol ED50 sparing for EEG burst suppression; Vuyk 2004 showed large BIS drops).
+    bis = BISModel(Patient(age=40.0, weight=70.0, height=170.0, sex="male"))
+    mc50_40 = midazolam_loss_of_response(40.0)
+    lo, hi = 0.0, 6.0
+    for _ in range(32):
+        mid = 0.5 * (lo + hi)
+        eff = hypnotic_equivalent(mid, 0.0, 50.0, mc50_40, bis.age_factor, bis=True)
+        if bis.compute_bis(eff) < 50.0:
+            hi = mid
+        else:
+            lo = mid
+    sparing_pct = 100.0 * (1.0 - 0.5 * (lo + hi) / bis.c50)
+    assert 15.0 <= sparing_pct <= 25.0

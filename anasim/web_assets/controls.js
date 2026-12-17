@@ -140,6 +140,7 @@ const ISO_DRUG_CLASS = {
   methylene_blue: "rescue",
   heparin: "anticoagulant",
   protamine: "reversal-anticoag",
+  txa: "misc",
   insulin: "rescue",
   d50w: "rescue",
   d10w: "rescue",
@@ -179,14 +180,14 @@ const medicationGroups = [
     keys: ["calcium_chloride", "sodium_bicarbonate", "magnesium_sulfate", "insulin", "d50w", "d10w"],
     open: false,
   },
-  { name: "Anticoagulation", keys: ["heparin", "protamine"], open: false },
+  { name: "Anticoagulation and hemostasis", keys: ["heparin", "protamine", "txa"], open: false },
   {
     name: "Reversal and rescue antidotes",
     keys: ["naloxone", "flumazenil", "dantrolene", "lipid", "methylene_blue"],
     open: false,
   },
 ];
-const neuraxialSearchText = "neuraxial anesthesia spinal epidural bupivacaine ropivacaine lidocaine block level";
+const neuraxialSearchText = "neuraxial anesthesia spinal epidural catheter bupivacaine ropivacaine lidocaine block level";
 const medicationSearchTerms = {
   neostigmine: "reversal anticholinesterase prostigmin",
   dantrolene: "malignant hyperthermia MH",
@@ -199,6 +200,7 @@ const medicationSearchTerms = {
   methylene_blue: "methemoglobinemia MetHb benzocaine prilocaine antidote",
   heparin: "UFH anticoagulation ACT CPB ECMO",
   protamine: "heparin reversal ACT CPB",
+  txa: "tranexamic acid antifibrinolytic hyperfibrinolysis bleeding hemorrhage ROTEM APTEM",
   insulin: "regular hyperglycemia hyperkalemia glucose diabetes",
   d50w: "dextrose 50% D50 D50W glucose hypoglycemia hyperkalemia 25 g",
   d10w: "dextrose 10% D10 D10W glucose hypoglycemia 10 g",
@@ -365,7 +367,7 @@ export class Controls {
         this.history = this.history.slice(-50);
         this.showMedicationHistory();
         this.showMedicationFeedback(result.medication);
-        if (result.medication.key === "heparin" || result.medication.key === "protamine") {
+        if (result.medication.key === "heparin" || result.medication.key === "protamine" || result.medication.key === "txa") {
           this.enableAutoModule("coag_labs");
         }
       }
@@ -797,6 +799,8 @@ export class Controls {
 
   buildDrugs(drugs) {
     this._dom.delete("c-dantrolene-total");
+    this._dom.delete("c-txa-total");
+    this._dom.delete("c-mb-total");
     const container = this.el("drug-cards");
     const lipid = $("lipid-controls");
     lipid.open = false;
@@ -877,12 +881,17 @@ export class Controls {
         give: allowBolus ? card.querySelector(".bolus .btn") : null,
         csht: card.querySelector(".csht"),
       };
-      if (spec.key === "dantrolene") {
+      if (spec.key === "dantrolene" || spec.key === "txa" || spec.key === "methylene_blue") {
+        const totalId = spec.key === "dantrolene"
+          ? "c-dantrolene-total"
+          : spec.key === "txa"
+            ? "c-txa-total"
+            : "c-mb-total";
         const total = document.createElement("span");
-        total.id = "c-dantrolene-total";
+        total.id = totalId;
         total.className = "drug-strength drug-total";
         card.querySelector("summary").append(total);
-        this._dom.set("c-dantrolene-total", total);
+        this._dom.set(totalId, total);
       }
 
       const key = spec.key;
@@ -1028,7 +1037,7 @@ export class Controls {
       strength: "8.4%, 1 mEq/mL",
       unit: "mEq",
       defaultValue: 50,
-      max: 500,
+      max: 200,
       onGive: (button, meq) => this.performAction(button, "sodium_bicarbonate", { meq }),
     });
     this.medicationRows.set("lipid", {
@@ -1200,7 +1209,7 @@ export class Controls {
       const result = await this.performAction(lipidGive, "fluid", {
         kind: "lipid", volume_ml: readNumber($("c-lipid-bolus")),
       });
-      if (this.destroyed || result === undefined || result.medication) return;
+      if (this.destroyed || result === undefined || result.medication || !result.fluid) return;
       setText($("c-lipid-feedback"), result.fluid.text);
       $("c-lipid-feedback").hidden = false;
     };
@@ -1253,7 +1262,9 @@ export class Controls {
         const isBlood = BLOOD_PRODUCT_KINDS.has(kind);
         if (isBlood) this.enableAutoModule("coag_labs");
         const feedback = (isBlood && $("blood-feedback")) ? $("blood-feedback") : $("fluid-feedback");
-        this.showTimedFeedback(isBlood ? "blood-feedback" : "fluid-feedback", feedback, result.fluid.text, 6000);
+        if (result.fluid?.text) {
+          this.showTimedFeedback(isBlood ? "blood-feedback" : "fluid-feedback", feedback, result.fluid.text, 6000);
+        }
       };
     }
     this.editSettings([$("c-maint")], () => this.send("maintenance_fluid", { ml_hr: readNumber($("c-maint")) }));
@@ -1314,8 +1325,10 @@ export class Controls {
     shock.onclick = async () => {
       const result = await this.performAction(shock, "shock", { synchronized: this.synchronized });
       if (this.destroyed || result === undefined) return;
-      shock.disabled = true;
-      this.showShockReceipt(result.shock);
+      if (result.shock) {
+        shock.disabled = true;
+        this.showShockReceipt(result.shock);
+      }
     };
   }
 
@@ -1471,6 +1484,7 @@ export class Controls {
   }
 
   showShockReceipt(receipt) {
+    if (!receipt) return;
     this.showTimedFeedback("shock-feedback", $("c-shock-feedback"), `${minutesSeconds(receipt.time)} ${receipt.text}`, 6000);
   }
 
@@ -1683,7 +1697,7 @@ export class Controls {
       "c-spinal-drug", "c-spinal-dose", "c-spinal-baricity", "c-spinal-give",
       "c-epidural-drug", "c-epidural-vol", "c-epidural-conc", "c-epidural-epi",
       "c-epidural-bolus", "c-epidural-rate", "c-epidural-rate-apply",
-      "c-epidural-stop", "c-neuraxial-check",
+      "c-epidural-stop", "c-epidural-remove", "c-neuraxial-check",
     ]) {
       const el = $(id);
       if (el) el.disabled = false;
@@ -1796,14 +1810,29 @@ export class Controls {
           drug,
           concentration_pct: drug === "lidocaine" ? 0.5 : drug === "ropivacaine" ? 0.2 : 0.125,
         });
-        if (!this.destroyed && result !== undefined) this.epiduralRateDraft = false;
+        if (!this.destroyed && result !== undefined && result?.feedback?.level !== "blocked") {
+          this.epiduralRateDraft = false;
+        }
       };
     }
     const epiStop = $("c-epidural-stop");
     if (epiStop) {
+      epiStop.hidden = true;
       epiStop.onclick = async () => {
         const result = await this.performAction(epiStop, "neuraxial_epidural_rate", { ml_hr: 0 });
-        if (!this.destroyed && result !== undefined) this.epiduralRateDraft = false;
+        if (!this.destroyed && result !== undefined && result?.feedback?.level !== "blocked") {
+          this.epiduralRateDraft = false;
+        }
+      };
+    }
+    const epiRemove = $("c-epidural-remove");
+    if (epiRemove) {
+      epiRemove.hidden = true;
+      epiRemove.onclick = async () => {
+        const result = await this.performAction(epiRemove, "neuraxial_epidural_catheter", { placed: false });
+        if (!this.destroyed && result !== undefined && result?.feedback?.level !== "blocked") {
+          this.epiduralRateDraft = false;
+        }
       };
     }
     const checkBtn = $("c-neuraxial-check");
@@ -1867,6 +1896,7 @@ export class Controls {
       }
     }
     setHidden(this.el("c-epidural-stop"), !(nx.epidural_rate > 0));
+    setHidden(this.el("c-epidural-remove"), !nx.epidural_catheter);
     if (nx.last_check && nx.last_check.time !== this.lastNeuraxialCheckTime) {
       this.lastNeuraxialCheckTime = nx.last_check.time;
       const readout = this.el("c-neuraxial-readout");
@@ -2047,10 +2077,21 @@ export class Controls {
       if ((ec.arterial_line_pressure ?? 0) > 0) {
         parts.push(`Line ${Math.round(ec.arterial_line_pressure)} mmHg${ec.arterial_line_high ? " (HIGH)" : ""}`);
       }
+      if (ec.heater_cooler_on && ec.outlet_temp_c !== undefined && ec.outlet_temp_c !== null) {
+        parts.push(`Outlet ${Number(ec.outlet_temp_c).toFixed(1)} °C${ec.rewarm_gradient ? " (HIGH)" : ""}`);
+      }
+      if (ec.venous_suction) parts.push("Venous suction");
       if ((isVV || isVA) && ec.pre_so2 !== undefined) parts.push(`Pre-O₂ SvO₂ ${Math.round(ec.pre_so2)}%`);
       if (isCPB) parts.push(`Reservoir ${Math.round(ec.reservoir_ml)} mL${ec.reservoir_low ? " (LOW)" : ""}`);
       setText(readout, parts.join(" · "));
-      setClass(readout, "ecmo-readout" + ((ec.reservoir_low || ec.arterial_line_high || ec.cs_high) ? " bad" : ""));
+      setClass(
+        readout,
+        "ecmo-readout" + (
+          (ec.reservoir_low || ec.arterial_line_high || ec.cs_high || ec.venous_suction || ec.rewarm_gradient)
+            ? " bad"
+            : ""
+        ),
+      );
     }
   }
 
@@ -2873,12 +2914,17 @@ export class Controls {
     setText(obsEl, observations.join("; "));
     setText(this.el("c-dantrolene-total"), c.dantrolene_total_mg > 0
       ? `${round(c.dantrolene_total_mg, 0)} mg given (${round(c.dantrolene_total_mg / this.weight, 1)} mg/kg)` : "");
+    setText(this.el("c-txa-total"), (c.txa_total_mg ?? 0) > 0
+      ? `${round(c.txa_total_mg, 0)} mg given` : "");
+    setText(this.el("c-mb-total"), (c.methylene_blue_total_mg ?? 0) > 0
+      ? `${round(c.methylene_blue_total_mg, 0)} mg given (${round(c.methylene_blue_total_mg / this.weight, 1)} mg/kg)` : "");
     setPressed(this.el("c-cooling"), c.surface_cooling, c.surface_cooling ? "Stop surface cooling" : "Start surface cooling");
     setValue(this.el("c-lipid-rate"), round(c.lipid.rate));
     setHidden(this.el("c-lipid-stop"), c.lipid.rate <= 0);
+    const lipidMax = c.lipid.max_ml ?? this.lipidMaximum;
     setText(this.el("c-lipid-total"), c.lipid.rate <= 0 && c.lipid.total_ml <= 0 ? ""
       : (c.lipid.rate > 0 ? `${round(c.lipid.rate)} mL/min, ` : "") + `${round(c.lipid.total_ml)} mL given`
-        + (c.lipid.total_ml > this.lipidMaximum ? "; exceeds 12 mL/kg" : ""));
+        + (c.lipid.total_ml > lipidMax ? "; exceeds 12 mL/kg" : ""));
     const mgRateEl = this.el("c-magnesium-rate");
     if (c.magnesium && mgRateEl) {
       setValue(mgRateEl, round(c.magnesium.rate));
@@ -2905,7 +2951,7 @@ export class Controls {
     this.syncAutoModule("neuraxial", Boolean(c.neuraxial?.active || c.neuraxial?.epidural_catheter));
     this.syncAutoModule("coag_labs", Boolean(
       c.hemorrhage?.active || c.protamine_reaction || c.extracorporeal?.active
-      || c.embolism?.thrombolysis || (c.drugs?.heparin?.rate ?? 0) > 0
+      || c.embolism?.thrombolysis || (c.drugs?.heparin?.rate ?? 0) > 0 || (c.drugs?.txa?.rate ?? 0) > 0
       || (this.acts?.length ?? 0) > 0 || (this.coagPanels?.length ?? 0) > 0 || (this.rotems?.length ?? 0) > 0,
     ));
     this.syncAutoModule("gas_supply", Boolean(

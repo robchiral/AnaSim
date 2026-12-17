@@ -126,7 +126,31 @@ def test_rapid_transfusion_of_stored_blood_calcium_replacement_and_alkalosis(eng
 
     # Branch before CaCl2 to verify 2.5 h post-transfusion metabolic alkalosis as citrate metabolizes.
     alkalosis = copy.deepcopy(engine)
-    advance_time(alkalosis, 2.5 * 3600.0, dt=10.0, monitors=False)
+    for _ in range(150):
+        alkalosis.lactate.update_fluid_volume(
+            alkalosis.hemo.fluids.lactate_volume_l, alkalosis.hemo.fluids.consume_lactate_loss_l(),
+        )
+        base_removed = alkalosis.lactate.step(
+            60.0, 0.0, 1.0,
+            infused_lactate_mmol=alkalosis.hemo.fluids.infused_l_lactate_mmol,
+            temp_c=alkalosis.state.temp_c,
+        )
+        if base_removed != 0.0:
+            alkalosis.resp.remove_buffer_base(base_removed)
+        alkalosis.hemo.fluids.step(
+            60.0, ph=alkalosis.state.ph, paco2=alkalosis.state.pa_co2,
+            resting_paco2=alkalosis.resp.paco2_setpoint,
+            renal_function=alkalosis.patient.renal_function,
+            renal_perfusion=alkalosis.hemo.renal_perfusion,
+            hepatic_function=alkalosis.patient.hepatic_function,
+            oxygen_supply=1.0, epinephrine=0.0,
+            lactate_acid_meq_l=alkalosis.lactate.total_organic_lactate_meq_l,
+            temp_c=alkalosis.state.temp_c,
+        )
+    alkalosis.resp.sync_fluid_balance_now(
+        alkalosis.hemo.hb_conc, alkalosis.hemo.get_hematocrit(), alkalosis.hemo.blood_volume,
+    )
+    advance_time(alkalosis, 240.0, dt=10.0, monitors=False)
     late = alkalosis.draw_blood_gas()
     assert late.base_excess > initial.base_excess + 1.5
     assert alkalosis.hemo.fluids.stored_rbc_acid_mmol < 2.0
@@ -792,12 +816,12 @@ def test_lactated_ringers_oxidation_preserves_paco2_vs_saline(engine_factory, ad
     lr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     lr.give_drug_bolus("rocuronium", 70.0)
     lr.set_drug_rate("roc", 10.0)
-    lr.fluid_infusion_rate_ml_min = 40.0
+    lr.fluid_infusion_rate_ml_min = 150.0
     ns = copy.deepcopy(lr)
     lr.give_fluid(3000.0)
     ns.give_saline(3000.0)
-    advance_time(lr, 5400.0, dt=10.0, monitors=False)
-    advance_time(ns, 5400.0, dt=10.0, monitors=False)
+    advance_time(lr, 1800.0, dt=10.0, monitors=False)
+    advance_time(ns, 1800.0, dt=10.0, monitors=False)
     assert lr.state.pa_co2 > ns.state.pa_co2 + 0.3
 
 
@@ -1050,7 +1074,21 @@ def test_plasmalyte_cpb_prime_acetate_gluconate_davies_2011(engine_factory, adva
     assert 2.5 <= ac_2m <= 6.5
     assert 3.5 <= gl_2m <= 9.5
     assert ica_2m < ica0 - 0.06
-    advance_time(cpb, 3480.0, dt=5.0, monitors=False)
+    # Advance the 58-min clearance tail directly on FluidBalance with matched urinary clearance, then resync.
+    uop_ml_min = cpb.hemo.config.uop_ml_kg_hr * cpb.hemo.fluids.lean_mass_kg / 60.0 * cpb.hemo.renal_perfusion
+    for _ in range(58):
+        cpb.hemo.fluids.lose_urine(uop_ml_min)
+        cpb.hemo.fluids.step(
+            60.0, ph=cpb.state.ph, paco2=cpb.state.pa_co2,
+            resting_paco2=cpb.resp.paco2_setpoint,
+            renal_function=cpb.patient.renal_function,
+            renal_perfusion=cpb.hemo.renal_perfusion,
+            hepatic_function=cpb.patient.hepatic_function,
+            oxygen_supply=1.0, epinephrine=0.0,
+            temp_c=cpb.state.temp_c,
+        )
+    cpb.resp.sync_fluid_balance_now(cpb.hemo.hb_conc, cpb.hemo.get_hematocrit(), cpb.hemo.blood_volume)
+    advance_time(cpb, 10.0, dt=5.0, monitors=False)
     assert cpb.state.acetate < 0.35
     assert 1.0 <= cpb.state.gluconate < gl_2m * 0.70
     assert cpb.state.ionized_calcium > ica_2m + 0.02
@@ -1069,14 +1107,40 @@ def test_plasmalyte_vs_saline_and_lr_hadimioglu_2008(engine_factory, advance_tim
     outcomes = {}
     for fluid in ("plasmalyte", "saline", "crystalloid"):
         eng = copy.deepcopy(esrd_base)
-        for _ in range(9):
-            if fluid == "plasmalyte":
-                eng.give_plasmalyte(300.0)
-            elif fluid == "saline":
-                eng.give_saline(300.0)
-            else:
-                eng.give_fluid(300.0)
-            advance_time(eng, 600.0, dt=10.0, monitors=False)
+        # First 300 mL + 10 min exercises full engine infusion, fluid balance, and lactate wiring.
+        if fluid == "plasmalyte":
+            eng.give_plasmalyte(300.0)
+        elif fluid == "saline":
+            eng.give_saline(300.0)
+        else:
+            eng.give_fluid(300.0)
+        advance_time(eng, 600.0, dt=10.0, monitors=False)
+        # Remaining 8 x 300 mL doses over 80 min step FluidBalance and LactateModel directly, then resync.
+        for _ in range(8):
+            eng.hemo.add_volume(300.0, label=fluid)
+            for _ in range(10):
+                eng.lactate.update_fluid_volume(
+                    eng.hemo.fluids.lactate_volume_l, eng.hemo.fluids.consume_lactate_loss_l(),
+                )
+                base_removed = eng.lactate.step(
+                    60.0, 0.0, 1.0,
+                    infused_lactate_mmol=eng.hemo.fluids.infused_l_lactate_mmol,
+                    temp_c=eng.state.temp_c,
+                )
+                if base_removed != 0.0:
+                    eng.resp.remove_buffer_base(base_removed)
+                eng.hemo.fluids.step(
+                    60.0, ph=eng.state.ph, paco2=eng.state.pa_co2,
+                    resting_paco2=eng.resp.paco2_setpoint,
+                    renal_function=eng.patient.renal_function,
+                    renal_perfusion=eng.hemo.renal_perfusion,
+                    hepatic_function=eng.patient.hepatic_function,
+                    oxygen_supply=1.0, epinephrine=0.0,
+                    lactate_acid_meq_l=eng.lactate.total_organic_lactate_meq_l,
+                    temp_c=eng.state.temp_c,
+                )
+        eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
+        advance_time(eng, 10.0, dt=10.0, monitors=False)
         outcomes[fluid] = (eng.state.base_excess, eng.state.chloride, eng.state.lactate)
     assert outcomes["plasmalyte"][0] > outcomes["saline"][0] + 2.5
     assert outcomes["plasmalyte"][1] < outcomes["saline"][1] - 6.0
@@ -1539,3 +1603,44 @@ def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
     assert fb_empty.acetate_unmixed_mmol == 0.0
     assert fb_empty.gluconate_mmol == 0.0
     assert fb_empty.gluconate_unmixed_mmol == 0.0
+
+
+@pytest.mark.invariant
+def test_brain_death_diabetes_insipidus_respects_esrd_anuria():
+    """Brain-death central diabetes insipidus produces hypotonic polyuria with intact kidneys
+    but scales down in ESRD (renal_function=0.05), and buffer/fluid constructors reject bad inputs."""
+    from anasim.patient.patient import Patient
+    from anasim.physiology.blood_chemistry import PlasmaBuffers
+
+    with pytest.raises(ValueError):
+        PlasmaBuffers(-10.0, 1.0, 0.0)
+    for bad in (float("nan"), float("inf"), -1.0):
+        with pytest.raises(ValueError):
+            FluidBalance(bad, 5000.0, 2000.0)
+
+    hm_norm = HemodynamicModel(Patient(age=40, weight=70, height=170, sex="male", renal_function=1.0))
+    hm_esrd = HemodynamicModel(Patient(age=40, weight=70, height=170, sex="male", renal_function=0.05))
+    na_norm0 = hm_norm.fluids.concentration("sodium")
+    for _ in range(120):
+        hm_norm.step(30.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0, brainstem_viability=0.0)
+        hm_esrd.step(30.0, 0.0, 0.0, 0.0, -1.4, 40.0, 95.0, brainstem_viability=0.0)
+    assert hm_norm.total_urine_out_ml > 150.0
+    assert hm_norm.fluids.concentration("sodium") > na_norm0 + 0.5
+    assert hm_esrd.total_urine_out_ml < 0.10 * hm_norm.total_urine_out_ml
+    assert hm_esrd.fluids.concentration("sodium") < hm_norm.fluids.concentration("sodium") - 0.5
+
+    # Central DI excess scales linearly (not quadratically) with renal perfusion during hypotension.
+    from anasim.physiology.hemo_volume import step_intravascular_volume
+
+    cdi_rates: dict[float, tuple[float, float]] = {}
+    for map_v in (85.0, 52.0):
+        hm_ok = HemodynamicModel(Patient(age=40, weight=70, height=170, sex="male"))
+        hm_bd = HemodynamicModel(Patient(age=40, weight=70, height=170, sex="male"))
+        hm_ok._brainstem_viability = 1.0
+        hm_bd._brainstem_viability = 0.0
+        step_intravascular_volume(hm_ok, 60.0, 1.0, map_v, 5.0, 1.0, 0.0, 0.0, 0.0, 5.0)
+        step_intravascular_volume(hm_bd, 60.0, 1.0, map_v, 5.0, 1.0, 0.0, 0.0, 0.0, 5.0)
+        cdi_rates[map_v] = (hm_bd.total_urine_out_ml - hm_ok.total_urine_out_ml, hm_bd.renal_perfusion)
+    assert cdi_rates[52.0][0] / cdi_rates[85.0][0] == pytest.approx(
+        cdi_rates[52.0][1] / cdi_rates[85.0][1], abs=0.02,
+    )

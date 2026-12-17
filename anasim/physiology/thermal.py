@@ -251,7 +251,7 @@ class ThermalModel:
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(depth_index)
         # 0.93/°C gives Q10 ~2.07; combined with 20% anesthetic depression, 20 °C VO2 is ~23%
         # of awake normothermic baseline (matching Fox 1982: 20 °C human CPB asymptote 35 vs
-        # 160 mL/min/m^2 normothermic composite, ~22%, apparent Q10 ~2.4); 0.12 floor preserves DHCA to 15-18 °C.
+        # 160 mL/min/m^2 normothermic animal composite, ~22%, apparent Q10 ~2.4); 0.12 floor preserves DHCA to 15-18 °C.
         metabolic_factor = max(0.12, metabolic_factor) * (1.0 + SHIVER_MAX_MULTIPLIER * safe_shiver)
         return depth_index, metabolic_factor
 
@@ -316,6 +316,7 @@ class ThermalModel:
                          neuraxial_redistribution_depth: float = 0.0,
                          neuraxial_vc_shift_c: float = 0.0,
                          neuraxial_sweat_shift_c: float = 0.0,
+                         neuraxial_vasoconst_block: float | None = None,
                          circulation: float | None = None,
                          brainstem_viability: float = 1.0) -> float:
         """Return core temperature after metabolic heat, environmental loss, and redistribution.
@@ -365,8 +366,21 @@ class ThermalModel:
         vasoconst_threshold = self.vasoconstriction_threshold(
             opioid_effect, neuraxial_vc_shift_c, sepsis_severity=sepsis_severity,
         )
+        # Neuraxial sympathectomy prevents vasoconstriction in blocked lower-body dermatomes,
+        # leaving only unblocked upper-body skin to constrict (Kurz 1993; Matsukawa 1995b).
+        nx_vc_block = (
+            clamp01(neuraxial_vasoconst_block)
+            if neuraxial_vasoconst_block is not None and math.isfinite(neuraxial_vasoconst_block)
+            else 0.55 * neuraxial_redistribution_depth
+        )
         if thermo_scale > 0.0 and temp_c < vasoconst_threshold:
-            vasoconst = clamp01(vasoconst_threshold - temp_c) * cold_vasoparesis(temp_c) * viability * perf_w
+            vasoconst = (
+                clamp01(vasoconst_threshold - temp_c)
+                * cold_vasoparesis(temp_c)
+                * viability
+                * perf_w
+                * (1.0 - nx_vc_block)
+            )
             cond_perf += (self._plateau_conductance - cond_perf) * vasoconst
         conductance = self._plateau_conductance + circ * (cond_perf - self._plateau_conductance)
         # Forced-air warming is modeled to shield 60% of BSA from room air while

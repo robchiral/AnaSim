@@ -55,6 +55,7 @@ from validation.vitaldb.vitaldb_replay import (
     CUFF_WINDOW_S,
     INTUBATION_PROFILE,
     STOP,
+    RecordedSevo,
     step_headless,
 )
 
@@ -355,6 +356,7 @@ def apply_induction_vent_step(
             peep = float(sched["vent_peep"][idx])
             o2 = float(sched["fgf_o2"][idx])
             air = float(sched["fgf_air"][idx])
+            eng.set_two_hand_mask(False)
             eng.set_airway_mode("ETT")
             eng.set_vent_settings(rr=rr, vt=vt, peep=peep, ie="1:2", mode="VCV")
             eng.set_vent_power(True)
@@ -371,11 +373,13 @@ def apply_induction_vent_step(
             key = (b_on, round(b_vt, 3), round(b_rr, 1)) if b_on else (False, 0.0, 0.0)
             if key != state["bag_key"]:
                 if b_on:
+                    eng.set_two_hand_mask(True)
                     eng.set_bag_mask_ventilation(True, rr=b_rr, vt=b_vt, p_max=20.0)
                 else:
                     # Open the APL valve when bagging pauses so FGF does not build
                     # inadvertent 20 cmH2O CPAP/Valsalva pressure against the mask.
                     eng.set_bag_mask_ventilation(False, p_max=0.0)
+                    eng.set_two_hand_mask(False)
                 state["bag_key"] = key
     else:
         vt = float(sched["vent_vt"][idx])
@@ -391,6 +395,20 @@ def apply_induction_vent_step(
         if f_key != state["fgf_key"]:
             eng.set_fgf(o2, air)
             state["fgf_key"] = f_key
+
+
+def inspired_sevo_grid(
+    times: np.ndarray, values: np.ndarray, grid: np.ndarray, *, interpolate: bool,
+) -> np.ndarray:
+    """Hold inspired sevoflurane or interpolate between adjacent one-minute readings."""
+    held = _causal_hold(times, values, grid)
+    if not interpolate or len(times) < 2:
+        return held
+    inside = np.flatnonzero((grid >= times[0]) & (grid < times[-1]))
+    left = np.searchsorted(times, grid[inside], side="right") - 1
+    adjacent = inside[np.diff(times)[left] <= 60.0]
+    held[adjacent] = np.interp(grid[adjacent], times, values)
+    return held
 
 
 def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -431,9 +449,8 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     prop_rate = _piecewise_rate(prop_inf_ev, grid)
     remi_rate = _piecewise_rate(remi_inf_ev, grid)
 
-    # Causal zero-order hold of 1-min SEV In onto grid (0 before first recorded sample).
     if len(sev_t) >= 1 and arm not in _TIVA_ARMS:
-        fi_sevo_pct = _causal_hold(sev_t, sev_in, grid, default=0.0)
+        fi_sevo_pct = _causal_hold(sev_t, sev_in, grid)
     else:
         fi_sevo_pct = np.zeros_like(grid)
 
@@ -467,22 +484,7 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         eng.set_airway_mode("Mask")
         eng.set_fgf(6.0, 0.0)
 
-        fi_state = {"now": 0.0}
-        if arm not in _TIVA_ARMS:
-            pk_preview = eng.pk_sevo.preview_exchange
-            pk_step = eng.pk_sevo.step
-
-            def sevo_preview(dt: float, _fi: float, va: float, co: float, *a: Any, **kw: Any) -> Any:
-                if "circuit_fi_agent" in kw:
-                    kw["circuit_fi_agent"] = fi_state["now"]
-                return pk_preview(dt, fi_state["now"], va, co, *a, **kw)
-
-            def sevo_step(dt: float, _fi: float, va: float, co: float, **kw: Any) -> Any:
-                return pk_step(dt, fi_state["now"], va, co, **kw)
-
-            eng.pk_sevo.preview_exchange = sevo_preview  # type: ignore[assignment,method-assign]
-            eng.pk_sevo.step = sevo_step  # type: ignore[assignment,method-assign]
-
+        sevo = RecordedSevo(eng) if arm not in _TIVA_ARMS else None
         pending = sorted(med_boluses, key=lambda x: x[0])
         v_state: dict[str, Any] = {
             "intubated": False,
@@ -505,7 +507,8 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
                 _, generic_name, dose = pending.pop(0)
                 eng.give_drug_bolus(generic_name, dose)
             apply_induction_vent_step(eng, use_sched, i - 1, now, use_intub_s, v_state)
-            fi_state["now"] = float(fi_sevo_pct[i - 1]) / 100.0
+            if sevo is not None:
+                sevo.fi_pct = float(fi_sevo_pct[i - 1])
             eng.infusion_rates["propofol"] = float(prop_rate[i - 1])
             eng.infusion_rates["remi"] = float(remi_rate[i - 1])
             step_headless(eng, float(dt))
@@ -532,6 +535,9 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
             b_map_use = float(np.clip(baseline_map + (baseline_map - m_at_pre) * 1.10, 55.0, 175.0))
             b_hr_use = float(np.clip(baseline_hr + (baseline_hr - h_at_pre) * 1.05, 40.0, 145.0))
 
+    # Both analyses use the same baseline before changing the inspired gas input.
+    if payload["interpolate_sevo"] and arm not in _TIVA_ARMS:
+        fi_sevo_pct = inspired_sevo_grid(sev_t, sev_in, grid, interpolate=True)
     mod_map, mod_hr, mod_etco2, mod_etsevo = _run_sim(b_map_use, b_hr_use)
 
     # Evaluate readings in [60 s, t_eval_end], retaining same-minute pressor-triggering readings (<=).
@@ -582,24 +588,40 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         if co2_mask.sum() >= 1:
             err_etco2 = np.interp(v_t[co2_mask], grid, mod_etco2) - v_co2[co2_mask]
 
-    # Same-case induction EtSevo evaluation over [60 s, t_eval_end] up to first pressor (<=).
-    etsevo_err_all = float("nan")
-    etsevo_mae_all = float("nan")
-    etsevo_err_5_10 = float("nan")
-    etsevo_mae_5_10 = float("nan")
-    if arm in ("sevo", "sevo_aline") and len(et_t):
-        et_mask = (et_t >= 60.0) & (et_t <= t_eval_end)
-        if first_pressor_s is not None:
-            et_mask &= et_t <= float(first_pressor_s)
-        if et_mask.any():
-            t_et_e = et_t[et_mask]
-            diff_et = np.interp(t_et_e, grid, mod_etsevo) - et_obs[et_mask]
-            etsevo_err_all = float(diff_et.mean())
-            etsevo_mae_all = float(np.abs(diff_et).mean())
-            m510 = t_et_e >= 270.0
-            if m510.any():
-                etsevo_err_5_10 = float(diff_et[m510].mean())
-                etsevo_mae_5_10 = float(np.abs(diff_et[m510]).mean())
+    # Match the gas readings through the first pressor, including that timestamp.
+    et_mask = (arm in ("sevo", "sevo_aline")) & (et_t >= 60.0) & (et_t <= t_eval_end)
+    if first_pressor_s is not None:
+        et_mask &= et_t <= float(first_pressor_s)
+    et_times = et_t[et_mask]
+    et_obs_eval = et_obs[et_mask]
+    et_errors = np.interp(et_times, grid, mod_etsevo) - et_obs_eval
+    et_vent_mask = et_obs_eval >= 0.1
+    if et_times.size and vent_data and vent_data.get("t_s"):
+        v_t = np.asarray(vent_data["t_s"], dtype=float)
+        v_co2 = np.asarray(vent_data["etco2"], dtype=float)
+        fin_co2 = np.isfinite(v_co2)
+        if fin_co2.any():
+            vt_co2 = v_t[fin_co2]
+            vv_co2 = v_co2[fin_co2]
+            idx_r = np.searchsorted(vt_co2, et_times, side="left")
+            idx_l = np.clip(idx_r - 1, 0, len(vt_co2) - 1)
+            idx_r = np.clip(idx_r, 0, len(vt_co2) - 1)
+            dl = np.abs(et_times - vt_co2[idx_l])
+            dr = np.abs(vt_co2[idx_r] - et_times)
+            nearest = np.where(dl <= dr, idx_l, idx_r)
+            near_dt = np.minimum(dl, dr)
+            et_vent_mask &= (near_dt > 30.0) | (vv_co2[nearest] >= 15.0)
+    et_metrics = {}
+    for prefix, mask_sub in (("etsevo", np.ones(len(et_times), dtype=bool)), ("etsevo_vent", et_vent_mask)):
+        t_sub = et_times[mask_sub]
+        e_sub = et_errors[mask_sub]
+        for suffix, errors in (
+            ("all", e_sub),
+            ("1_4", e_sub[t_sub < 270.0]),
+            ("5_10", e_sub[t_sub >= 270.0]),
+        ):
+            et_metrics[f"{prefix}_err_{suffix}"] = float(errors.mean()) if errors.size else float("nan")
+            et_metrics[f"{prefix}_mae_{suffix}"] = float(np.abs(errors).mean()) if errors.size else float("nan")
 
     # Non-overlapping window bins: [60, 120), [120, 300), [300, 600].
     window_specs = (
@@ -637,15 +659,21 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     telem_intub_s = infer_telemetry_intubation_s(vent_data, t_intub_s, t_max_s=max(600.0, t_eval_end))
     telem_map_err = float(err_map.mean())
     telem_map_err_stopped = float(err_map_stopped.mean())
+    telem_etsevo_err = et_metrics["etsevo_err_all"]
+    telem_etsevo_mae = et_metrics["etsevo_mae_all"]
     telem_window_err = dict(window_err)
     telem_window_err_stopped = dict(window_err_stopped)
     if telem_intub_s is not None and abs(telem_intub_s - t_intub_s) > 30.0:
         telem_sched = build_induction_vent_schedule(vent_data, grid, telem_intub_s, default_vt_l=default_vt)
-        t_mod_map, _, _, _ = _run_sim(b_map_use, b_hr_use, sched_use=telem_sched, intub_s_use=telem_intub_s)
+        t_mod_map, _, _, t_mod_etsevo = _run_sim(b_map_use, b_hr_use, sched_use=telem_sched, intub_s_use=telem_intub_s)
         t_pred_map = _sample_pred_map(t_mod_map)
         t_err = t_pred_map - rec_map
         telem_map_err = float(t_err.mean())
         telem_map_err_stopped = float(t_err[:stop_end].mean())
+        if et_times.size:
+            t_et_err = np.interp(et_times, grid, t_mod_etsevo) - et_obs_eval
+            telem_etsevo_err = float(t_et_err.mean())
+            telem_etsevo_mae = float(np.abs(t_et_err).mean())
         _, telem_window_err, telem_window_err_stopped = _window_metrics(t_pred_map)
 
     has_midaz = any(d == "Midazolam" for _, d, _ in med_boluses)
@@ -671,15 +699,14 @@ def _simulate_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         "mean_map_err_stopped": float(err_map_stopped.mean()),
         "telem_map_err": telem_map_err,
         "telem_map_err_stopped": telem_map_err_stopped,
+        "telem_etsevo_err": telem_etsevo_err,
+        "telem_etsevo_mae": telem_etsevo_mae,
         "telem_window_err": telem_window_err,
         "telem_window_err_stopped": telem_window_err_stopped,
         "mean_hr_err": float(err_hr.mean()) if len(err_hr) else float("nan"),
         "mean_etco2_err": float(err_etco2.mean()) if len(err_etco2) else float("nan"),
         "etco2_mae": float(np.abs(err_etco2).mean()) if len(err_etco2) else float("nan"),
-        "etsevo_err_all": etsevo_err_all,
-        "etsevo_mae_all": etsevo_mae_all,
-        "etsevo_err_5_10": etsevo_err_5_10,
-        "etsevo_mae_5_10": etsevo_mae_5_10,
+        **et_metrics,
         "has_pre_intub_bag": bool(vent_sched["bag_active"].any()),
         "has_rec_vent": bool(vent_data and vent_data.get("t_s")),
         "course": course,
@@ -744,11 +771,19 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
         extra_win = ""
         if t_25 and t_510:
             extra_win = f" (2-5 min {fmt_mean_ci(mean_ci(t_25))}; 5-10 min {fmt_mean_ci(mean_ci(t_510))})"
+        t_et_errs = [r["telem_etsevo_err"] for r in results if np.isfinite(r.get("telem_etsevo_err", float("nan")))]
+        t_et_maes = [r["telem_etsevo_mae"] for r in results if np.isfinite(r.get("telem_etsevo_mae", float("nan")))]
+        extra_et = ""
+        if len(t_et_errs) >= 3:
+            extra_et = (
+                f"; EtSevo bias {fmt_mean_ci(mean_ci(t_et_errs), digits=2)} % atm, "
+                f"MAE {fmt_mean_ci(mean_ci(t_et_maes), digits=2)} % atm"
+            )
         lines.extend(
             [
                 "",
                 f"Telemetry-aligned intubation sensitivity (shifted in {len(telem_shifted)}/{len(results)} cases, "
-                f"median shift {np.median(shifts):+.0f} s): MAP err all {t_all}, stop-rule {t_stp} mmHg{extra_win}.",
+                f"median shift {np.median(shifts):+.0f} s): MAP err all {t_all}, stop-rule {t_stp} mmHg{extra_win}{extra_et}.",
             ]
         )
 
@@ -765,13 +800,22 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
             ]
         )
 
-    et510_err = [r["etsevo_err_5_10"] for r in results if np.isfinite(r.get("etsevo_err_5_10", float("nan")))]
-    et510_mae = [r["etsevo_mae_5_10"] for r in results if np.isfinite(r.get("etsevo_mae_5_10", float("nan")))]
-    if len(et510_err) >= 3:
+    for suffix, label in (("all", "1-10"), ("1_4", "1-4"), ("5_10", "5-10")):
+        errors = [r[f"etsevo_err_{suffix}"] for r in results if np.isfinite(r[f"etsevo_err_{suffix}"])]
+        maes = [r[f"etsevo_mae_{suffix}"] for r in results if np.isfinite(r[f"etsevo_mae_{suffix}"])]
+        if len(errors) >= 3:
+            lines.append(
+                f"Same-case induction EtSevo ({label} min, n={len(errors)}): "
+                f"bias {fmt_mean_ci(mean_ci(errors), digits=2)} % atm, "
+                f"MAE {fmt_mean_ci(mean_ci(maes), digits=2)} % atm."
+            )
+    v_errs = [r["etsevo_vent_err_all"] for r in results if np.isfinite(r.get("etsevo_vent_err_all", float("nan")))]
+    v_maes = [r["etsevo_vent_mae_all"] for r in results if np.isfinite(r.get("etsevo_vent_mae_all", float("nan")))]
+    if len(v_errs) >= 3:
         lines.append(
-            f"Same-case induction EtSevo (5-10 min, n={len(et510_err)}): "
-            f"bias {fmt_mean_ci(mean_ci(et510_err), digits=2)} % atm, "
-            f"MAE {fmt_mean_ci(mean_ci(et510_mae), digits=2)} % atm."
+            f"Same-case induction EtSevo (ventilated samples >=0.1% and EtCO2>=15, 1-10 min, n={len(v_errs)}): "
+            f"bias {fmt_mean_ci(mean_ci(v_errs), digits=2)} % atm, "
+            f"MAE {fmt_mean_ci(mean_ci(v_maes), digits=2)} % atm."
         )
 
     lines.extend(
@@ -811,6 +855,7 @@ def collect_induction_tasks(
     arms: Collection[str] | None = None,
     exclude_ob: bool = False,
     load_vent: bool = True,
+    interpolate_sevo: bool = False,
 ) -> tuple[list[dict[str, Any]], int, int, Counter[str]]:
     """Screen and assemble standardized MOVER induction replay payloads across selected arms."""
     want_arms = set(arms) if arms is not None else set(DEFAULT_ARMS)
@@ -1022,6 +1067,7 @@ def collect_induction_tasks(
                 "hr_v": hr_v.tolist(),
                 "sev_t": sev_t.tolist(),
                 "sev_in": sev_in.tolist(),
+                "interpolate_sevo": interpolate_sevo,
                 "et_t": et_t.tolist(),
                 "et_obs": et_obs.tolist(),
                 "vent": vent,
@@ -1150,6 +1196,7 @@ def run(
     seed: int = 42,
     stem: str | None = None,
     dry_run: bool = False,
+    interpolate_sevo: bool = False,
 ) -> dict[str, Any]:
     selected_arms = tuple(arms) if arms is not None else DEFAULT_ARMS
     tasks, n_eligible, n_sevo_eligible, exclusions = collect_induction_tasks(
@@ -1162,6 +1209,7 @@ def run(
         include_sevo_aline="sevo_aline" in selected_arms,
         arms=selected_arms,
         exclude_ob=exclude_ob,
+        interpolate_sevo=interpolate_sevo,
     )
     if dry_run:
         summary_text, eval_counts = format_dry_run_summary(
@@ -1221,7 +1269,11 @@ def run(
         "Replays unique-patient adult General Anesthesia encounters (age 18-85, weight 50-200 kg,",
         "height 150-200 cm, BMI 18-60 kg/m², no CPB, OLV, LMA, ketamine, dexmedetomidine, isoflurane,",
         "desflurane, or N₂O) using exact MAR bolus/infusion timestamps (including pre-op midazolam),",
-        "recorded `Induction` and `Intubation` events, causal zero-order held 1-minute `SEV In`,",
+        "recorded `Induction` and `Intubation` events,",
+        (
+            "retrospective linear interpolation between consecutive 1-minute `SEV In` samples,"
+            if interpolate_sevo else "causal zero-order held 1-minute `SEV In`,"
+        ),
         "PIP-gated pre-intubation manual mask ventilation (`PIP Observed >= 8 cmH2O`) and causal",
         "post-intubation ventilator settings (`VT`, `RR`, `Set PEEP`, `O2`/`Air` FGF from `Extra`),",
         "pre-op hemoglobin and Cockcroft-Gault CrCl, and 1-minute arterial line or NIBP MAP, ECG HR,",
@@ -1256,6 +1308,7 @@ def run(
 
     summary_payload = {
         "generated": utc_date(),
+        "sevo_input": "interpolated" if interpolate_sevo else "held",
         "counts": {name: len(sub) for name, sub in active_groups},
         "arms": {
             name: {
@@ -1269,8 +1322,11 @@ def run(
                 "hr_err": mean_ci([r["mean_hr_err"] for r in sub if np.isfinite(r["mean_hr_err"])]),
                 "etco2_err": mean_ci([r["mean_etco2_err"] for r in sub if np.isfinite(r.get("mean_etco2_err", float("nan")))]),
                 "etco2_mae": mean_ci([r["etco2_mae"] for r in sub if np.isfinite(r.get("etco2_mae", float("nan")))]),
-                "etsevo_err_5_10": mean_ci([r["etsevo_err_5_10"] for r in sub if np.isfinite(r.get("etsevo_err_5_10", float("nan")))]),
-                "etsevo_mae_5_10": mean_ci([r["etsevo_mae_5_10"] for r in sub if np.isfinite(r.get("etsevo_mae_5_10", float("nan")))]),
+                **{
+                    f"etsevo_{metric}_{window}": mean_ci([r[f"etsevo_{metric}_{window}"] for r in sub])
+                    for window in ("all", "1_4", "5_10")
+                    for metric in ("err", "mae")
+                },
                 "n_pre_intub_bag": sum(1 for r in sub if r.get("has_pre_intub_bag")),
                 "window_err": {
                     k: mean_ci([r["window_err"][k] for r in sub if k in r["window_err"]])
@@ -1289,6 +1345,8 @@ def run(
         "exclusions": dict(exclusions),
     }
     out_stem = stem or ("mover_tiva_fentanyl" if selected_arms == ("tiva_fentanyl",) else "mover_induction")
+    if interpolate_sevo and not stem:
+        out_stem += "_interpolated"
     write_results(out_stem, lines, summary_payload, output_dir=output_dir)
     return summary_payload
 
@@ -1330,6 +1388,10 @@ def main() -> None:
         action="store_true",
         help="Exclude OB/uterine evacuation procedures (D&E, D&C) from the propofol-fentanyl TIVA arm.",
     )
+    parser.add_argument(
+        "--interpolate-sevo", action="store_true",
+        help="Retrospective sensitivity analysis using linear interpolation of adjacent inspired sevoflurane samples.",
+    )
     parser.add_argument("--stem", type=str, default=None, help="Output report filename stem (without extension).")
     parser.add_argument(
         "--dry-run",
@@ -1353,10 +1415,10 @@ def main() -> None:
         seed=args.seed,
         stem=args.stem,
         dry_run=args.dry_run,
+        interpolate_sevo=args.interpolate_sevo,
     )
     if not args.dry_run:
-        out_stem = args.stem or ("mover_tiva_fentanyl" if arms == ("tiva_fentanyl",) else "mover_induction")
-        print(f"Wrote {out_stem} report: counts={out['counts']}")
+        print(f"Wrote induction report for {out['sevo_input']} sevoflurane inputs: counts={out['counts']}")
 
 
 if __name__ == "__main__":

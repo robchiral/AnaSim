@@ -6,7 +6,7 @@ import math
 from typing import TYPE_CHECKING
 
 from anasim.core.constants import BLOOD_VOLUME_MIN
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp01, hill_function
 from anasim.patient.domain import bounded_number, finite_number
 
 if TYPE_CHECKING:
@@ -35,7 +35,6 @@ def add_volume(
     if amount_ml == 0:
         return
     prev_co = model._prev_co
-    prev_tde_sv = model.tde_sv
     if abs(amount_ml) > 10.0:
         model._prev_co = None
 
@@ -128,7 +127,11 @@ def add_volume(
 
     model.blood_volume = max(BLOOD_VOLUME_MIN, model.blood_volume)
     model._update_hb_conc()
-    if model.tde_sv != prev_tde_sv:
+    cached = model._cached_state
+    if cached is not None and (
+        abs(model.tde_sv - cached.tde_sv) > 1e-4
+        or abs(model.blood_volume - model._cached_state_bv) >= 1.0
+    ):
         model._cached_state = None
 
 
@@ -210,6 +213,24 @@ def step_intravascular_volume(
         plasma_volume = max(1e-6, (model.blood_volume - iso_vol) - active_rbc)
         model.crystalloid.central_ml *= max(0.0, 1.0 - urine_out_ml / plasma_volume)
         model.total_urine_out_ml += urine_out_ml
+    # Meyfroidt 2019: brain death causes central diabetes insipidus (hypotonic polyuria
+    # >2.5-3 mL/kg/h raising serum Na+) reversible with exogenous vasopressin/DDAVP.
+    if model._brainstem_viability < 0.25 and cfg.vol_clearance is None and circulation > 0.0:
+        cdi_drive = clamp01((0.25 - model._brainstem_viability) / 0.25)
+        vaso_adh_keep = 1.0 - hill_function(model._last_ce_vaso, 12.0, 1.5)
+        cdi_ml_min = (
+            (3.2 * model.fluids.lean_mass_kg / 60.0)
+            * cdi_drive
+            * vaso_adh_keep
+            * renal_factor
+        )
+        cdi_out_ml = min(cdi_ml_min * dt_min, max(0.0, blood_volume - minimum_blood_volume))
+        if cdi_out_ml > 0.0:
+            model.fluids.lose_free_water_urine(cdi_out_ml, solute_fraction=0.20)
+            plasma_volume = max(1e-6, (blood_volume - iso_vol) - active_rbc)
+            model.crystalloid.central_ml *= max(0.0, 1.0 - cdi_out_ml / plasma_volume)
+            blood_volume -= cdi_out_ml
+            model.total_urine_out_ml += cdi_out_ml
     if leak_rate_per_s > 0.0 and circulation > 0.0:
         # Capillary leak occurs across perfused patient microvasculature, not circuit tubing/reservoir.
         patient_bv = max(0.0, blood_volume - ext_vol)

@@ -1520,12 +1520,10 @@ def test_preroll_scenario_rewinds_timestamps_and_clears_pending_ec_heat(engine_f
     advance_time(eng, 10.0, dt=1.0, monitors=False)
     eng.defibrillate(synchronized=False)
     eng._last_rosc_time = 25.0
-    eng._last_crisis_started_at = 15.0
     eng.thermal.add_fluid_heat_j(100.0, 42.0, 37.0, is_blood=False, extracorporeal=True)
     preroll_scenario(eng, 10.0, dt=2.0, settle_s=2.0, sample_interval_s=5.0)
     assert eng.state.time == 0.0
     assert eng._last_rosc_time == -math.inf
-    assert eng._last_crisis_started_at == 0.0
     assert eng.defibrillator.last_shock is None
     assert eng.thermal._pending_ec_heat_j == 0.0
 
@@ -1624,14 +1622,15 @@ def test_va_ecmo_restart_preserves_harlequin_regional_blood_gases():
 
 
 def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit():
-    """Stopping CPB while cross-clamped and cardioplegia-arrested does not restore sinus rhythm
-    or credit separation/stability in cpb_weaning."""
+    """Attempting to stop CPB while cross-clamped and cardioplegia-arrested is blocked, keeps bypass
+    and asystole intact, denies weaning outcomes, and records the block in the debrief."""
     sess = WebSession({"scenario_id": "cpb_weaning", "practice_mode": "guided"})
     assert sess.case_run is not None
     sess.engine.start()
     res = sess.apply_command("extracorporeal_stop", {"reinfuse": False})
     assert res is not None and res["feedback"]["code"] == "cpb_stop_while_clamped"
-    assert sess.engine.hemo.rhythm_type == RhythmType.ASYSTOLE
+    assert res["feedback"]["level"] == "blocked"
+    assert sess.engine.extracorporeal.is_cpb is True
     assert sess.engine.state.rhythm_type == RhythmType.ASYSTOLE
 
     for _ in range(12):
@@ -1640,7 +1639,7 @@ def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit():
         sess.case_run.observe(0.5)
     debrief = sess.apply_command("case_finish", {})["debrief"]
     assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == []
-    assert any(ev["code"] == "cpb_stop_while_clamped" for ev in debrief["safety_events"])
+    assert any(ev["code"] == "cpb_stop_while_clamped" and ev["blocked"] is True for ev in debrief["safety_events"])
 
 
 def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
@@ -1850,9 +1849,9 @@ def test_preroll_refreshes_nibp_alarms_and_mh_ventilation_target_tapers_smoothly
 
 
 @pytest.mark.invariant
-def test_scenario_nan_guards_reusable_mh_phenotype_scaling_and_ecmo_flow_floor(engine_factory):
-    """Scenario checks fail safe on NaN, MH Scenario reuse prerolls without prepare(),
-    low-flow VA-ECMO does not satisfy PE arterial support, and phenotype setups avoid premature t=0 passes."""
+def test_scenario_nan_guards_and_ecmo_flow_floor(engine_factory):
+    """Scenario checks fail safe on NaN, reject sub-deliverable APL/VT floors,
+    and require adequate VA-ECMO flow before bypassing PE obstruction."""
     from anasim.scenarios.base import (
         _preroll_trend_point,
         neuromuscular_response,
@@ -1861,7 +1860,6 @@ def test_scenario_nan_guards_reusable_mh_phenotype_scaling_and_ecmo_flow_floor(e
     from anasim.scenarios.extracorporeal import _require_lung_rest
     from anasim.scenarios.thoracic_embolism import _check_embolism_stable
 
-    # NaN guards in base helpers and scenario requirements.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=36), start=True)
     eng.state.twitch = math.nan
     _, nm_val = neuromuscular_response(eng)
@@ -1870,13 +1868,11 @@ def test_scenario_nan_guards_reusable_mh_phenotype_scaling_and_ecmo_flow_floor(e
     pt = _preroll_trend_point(eng, -5.0, last_nibp=None)
     assert pt["net"] is None
 
-    # Sub-deliverable APL/VT floors rejected consistently.
     eng.set_apl_valve(0.2)
     assert not require_bag_mask_started(eng)[0]
     eng.set_vent_settings(mode="SIMV-VC", rr=10.0, vt=0.01, peep=5.0, ie="1:2")
     assert not _require_lung_rest(eng)[0]
 
-    # Low-flow VA-ECMO (< 2 L/min) must not bypass PE obstruction check.
     eng.start_va_ecmo(blood_flow_l_min=0.5, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
     ok_pe, _ = _check_embolism_stable(
         eng,
@@ -1890,7 +1886,10 @@ def test_scenario_nan_guards_reusable_mh_phenotype_scaling_and_ecmo_flow_floor(e
     )
     assert not ok_pe
 
-    # Reusing one MH Scenario across a fresh engine without prepare() still runs the MH preroll.
+
+@pytest.mark.invariant
+def test_reusable_mh_scenario_and_phenotype_scaled_case_starts(engine_factory):
+    """Reusing an MH Scenario prerolls cleanly without prepare(), and phenotype setups avoid premature t=0 passes."""
     mh_scen = create_malignant_hyperthermia()
     cfg = SimulationConfig(mode="steady_state", maint_type="balanced", disturbance_profile="stim_sustained_surgery")
     e1 = engine_factory(config=copy.deepcopy(cfg), start=True)
@@ -1899,7 +1898,6 @@ def test_scenario_nan_guards_reusable_mh_phenotype_scaling_and_ecmo_flow_floor(e
     mh_scen.events[0].apply(e2)
     assert e2.malignant_hyperthermia.severity > 0.30
 
-    # Phenotype-scaled starting states avoid premature passes on HFrEF Harlequin, heavy CPB weaning, and 85 yo DL.
     harl = WebSession({
         "scenario_id": "va_ecmo_harlequin", "age": 65, "weight": 70, "height": 170, "sex": "male", "heart_failure": "hfref",
     })
@@ -2002,9 +2000,9 @@ def test_vv_ecmo_lung_rest_vt_scales_with_predicted_body_weight():
     assert not _require_lung_rest(tall)[0]
 
 
-def test_mh_dantrolene_not_gated_behind_tiva_and_last_prioritizes_ventilation(advance_time):
-    from anasim.scenarios import create_last_crisis
-
+def test_mh_dantrolene_not_gated_behind_tiva_and_resolves_after_trigger_washout(advance_time):
+    """MH STOP_TRIGGERS does not require TIVA before dantrolene, and dantrolene resolves MH
+    cleanly once vaporizer is turned off despite slow muscle/adipose compartment washout."""
     mh = WebSession({"scenario_id": "malignant_hyperthermia"})
     assert mh.case_run is not None and mh.scenario is not None
     e = mh.engine
@@ -2020,6 +2018,27 @@ def test_mh_dantrolene_not_gated_behind_tiva_and_last_prioritizes_ventilation(ad
     assert stop_triggers.check_requirements(e)[0]
     assert not stabilize.check_requirements(e)[0]
 
+    # 2.5 mg/kg IV dantrolene suppresses established MH cleanly after vaporizer shutoff.
+    sev_before = e.malignant_hyperthermia.severity
+    e.give_drug_bolus("dantrolene", 2.5 * e.patient.weight)
+    advance_time(e, 300.0, dt=2.0, monitors=False)
+    assert sev_before > 0.30
+    assert e.malignant_hyperthermia.severity < 0.05
+
+
+def test_last_prioritizes_ventilation_and_cpb_weaning_step1_blocks_vf():
+    """LAST prioritizes ventilation before lipid rescue, and CPB weaning step 1 does not pass during VF."""
+    from anasim.scenarios import create_last_crisis
+
     last = create_last_crisis()
     ids = [step.id for step in last.steps]
     assert ids.index("AIRWAY_VENT") < ids.index("LIPID_RESCUE")
+
+    cpb = WebSession({"scenario_id": "cpb_weaning"})
+    assert cpb.scenario is not None
+    e = cpb.engine
+    e.state.temp_c = 36.8
+    e.set_cpb_cross_clamp(False)
+    e.set_rhythm("VFIB")
+    step1 = cpb.scenario.steps[0]
+    assert not step1.check_requirements(e)[0]

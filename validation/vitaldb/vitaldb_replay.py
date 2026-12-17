@@ -81,6 +81,7 @@ __all__ = [
     "SOURCE",
     "STOP",
     "VASOACTIVE",
+    "RecordedSevo",
     "amount",
     "apply_hemo_override",
     "course",
@@ -741,6 +742,33 @@ def prepare_anesthetic_replay(
     }
 
 
+class RecordedSevo:
+    """Drive volatile uptake and monitor inspired state with recorded inspired gas."""
+
+    def __init__(self, engine: SimulationEngine, *, fixed_co: float | None = None):
+        self.fi_pct = 0.0
+        pk = engine.pk_sevo
+        preview, step, commit = pk.preview_exchange, pk.step, pk.commit_integration
+
+        def sevo_preview(dt, _fi, va, co, *args, **kwargs):
+            fi = self.fi_pct / 100.0
+            if "circuit_fi_agent" in kwargs:
+                kwargs["circuit_fi_agent"] = fi
+            return preview(dt, fi, va, co if fixed_co is None else fixed_co, *args, **kwargs)
+
+        def sevo_step(dt, _fi, va, co, **kwargs):
+            return step(dt, self.fi_pct / 100.0, va, co if fixed_co is None else fixed_co, **kwargs)
+
+        def sevo_commit(result, dt, temp_c=37.0):
+            # The machine projects its own inspired concentration after preview.
+            commit(result, dt, temp_c=temp_c)
+            engine.state.fi_sevo = self.fi_pct
+
+        pk.preview_exchange = sevo_preview  # type: ignore[assignment,method-assign]
+        pk.step = sevo_step  # type: ignore[assignment,method-assign]
+        pk.commit_integration = sevo_commit  # type: ignore[method-assign]
+
+
 def run_hemodynamic_replay(
     case: dict[str, Any],
     patient: Patient,
@@ -783,21 +811,7 @@ def run_hemodynamic_replay(
     if forced_air_warming:
         engine.set_bair_hugger(38.0)
 
-    fi_state = {"now": 0.0}
-    if inspired_sevo is not None:
-        pk_preview = engine.pk_sevo.preview_exchange
-        pk_step = engine.pk_sevo.step
-
-        def sevo_preview(dt, _fi, va, co, *args, **kwargs):
-            if "circuit_fi_agent" in kwargs:
-                kwargs["circuit_fi_agent"] = fi_state["now"]
-            return pk_preview(dt, fi_state["now"], va, co, *args, **kwargs)
-
-        def sevo_step(dt, _fi, va, co, **kwargs):
-            return pk_step(dt, fi_state["now"], va, co, **kwargs)
-
-        engine.pk_sevo.preview_exchange = sevo_preview  # type: ignore[assignment,method-assign]
-        engine.pk_sevo.step = sevo_step  # type: ignore[assignment,method-assign]
+    sevo = RecordedSevo(engine) if inspired_sevo is not None else None
 
     colloid_ml_min = amount(case, "intraop_colloid") / duration_h / 60.0
     vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
@@ -902,8 +916,8 @@ def run_hemodynamic_replay(
         if colloid_ml_min and now >= next_colloid:
             engine.give_albumin(colloid_ml_min * 5.0)
             next_colloid += 300.0
-        if inspired_sevo is not None:
-            fi_state["now"] = float(inspired_sevo[i - 1]) / 100.0
+        if sevo is not None and inspired_sevo is not None:
+            sevo.fi_pct = float(inspired_sevo[i - 1])
         engine.infusion_rates["propofol"] = float(propofol_mg_s[i - 1])
         engine.infusion_rates["remi"] = float(remi_ug_s[i - 1])
         if vasopressor_ug_s:

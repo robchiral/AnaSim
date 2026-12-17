@@ -1082,7 +1082,7 @@ def test_positive_pressure_inspiration_augments_lv_stroke_volume(engine_factory,
             insp_sv.append(ppv.state.sv)
         elif ppv.state.paw <= ppv.vent.settings.peep + 0.5:
             exp_sv.append(ppv.state.sv)
-    assert sum(insp_sv) / len(insp_sv) >= sum(exp_sv) / len(exp_sv)
+    assert sum(insp_sv) / len(insp_sv) > sum(exp_sv) / len(exp_sv)
 
 
 def test_alpha_blockade_blunts_hypothermic_vasoconstrictor_tone():
@@ -1357,6 +1357,49 @@ def test_brain_death_abolishes_vasopressin_reflex_and_atropine_tone(engine_facto
     assert bd_bb.state.map == pytest.approx(bd_ctrl.state.map, abs=0.5)
 
 
+@pytest.mark.clinical
+def test_meyfroidt_2019_brain_death_vasoplegia_cdi_pupils_and_flat_bis(engine_factory, advance_time):
+    """Meyfroidt 2019 / Jose and Collison 1970: ventilated brain death produces neurogenic vasoplegia,
+    denervated intrinsic HR, vasopressin-reversible CDI hypernatremia, flat BIS, and fixed dilated pupils."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=16),
+        start=True,
+        age=40, weight=70, height=170, sex="male",
+    )
+    advance_time(eng, 10.0, dt=1.0, monitors=True)
+    map_awake = eng.state.map
+    na_before = eng.state.sodium
+
+    eng.set_airway_mode("ETT")
+    eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=5.0, ie="1:2")
+    eng.set_vent_power(True)
+    eng.cerebral.cortical_injury = 1.0
+    eng.cerebral.brainstem_injury = 1.0
+    eng.cerebral.o2_reserve = 0.0
+    eng.give_drug_bolus("fentanyl", 500.0)
+    advance_time(eng, 1800.0, dt=5.0, monitors=False)
+    advance_time(eng, 10.0, dt=1.0, monitors=True)
+
+    assert eng.state.map < map_awake - 10.0
+    assert 82.0 <= eng.state.hr <= 108.0
+    assert eng.state.sodium > na_before + 0.20
+    assert eng.state.bis == pytest.approx(0.0, abs=0.1)
+    assert eng.state.display_bis == pytest.approx(0.0, abs=0.1)
+    neuro = eng.perform_exam("neuro").summary.lower()
+    assert "dilated" in neuro
+    assert "pinpoint" not in neuro
+
+    uo_t0 = eng.hemo.total_urine_out_ml
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
+    uo_rate_before = eng.hemo.total_urine_out_ml - uo_t0
+    eng.set_drug_rate("vaso", 0.04)
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
+    uo_t1 = eng.hemo.total_urine_out_ml
+    advance_time(eng, 300.0, dt=5.0, monitors=False)
+    uo_rate_after = eng.hemo.total_urine_out_ml - uo_t1
+    assert uo_rate_after < uo_rate_before * 0.65
+
+
 @pytest.mark.invariant
 def test_last_pea_halts_slow_tone_windup(engine_factory, advance_time):
     """LAST PEA without CPR halts slow tone windup so ROSC avoids a large MAP overshoot."""
@@ -1437,6 +1480,7 @@ def test_bolliger_2011_lone_remifentanil_preserves_map_and_hr(engine_factory, ad
     m0, h0 = bol.state.map, bol.state.hr
     bol.enable_tci("remi", 2.0)
     advance_time(bol, 600.0, dt=5.0, monitors=False)
+    assert bol.state.opioid_ce > 1.7
     assert abs(bol.state.map / m0 - 1.0) < 0.08
     assert abs(bol.state.hr / h0 - 1.0) < 0.10
 
@@ -1690,15 +1734,21 @@ def test_propofol_induction_blunts_phenylephrine_reflex_bradycardia(engine_facto
     advance_time(awake, 20.0, dt=0.5, monitors=False)
     advance_time(prop, 20.0, dt=0.5, monitors=False)
     hr_a0, hr_p0 = awake.state.hr, prop.state.hr
+    map_a0, map_p0 = awake.state.map, prop.state.map
     awake.give_drug_bolus("phenyl", 100.0)
     prop.give_drug_bolus("phenyl", 100.0)
     min_a, min_p = hr_a0, hr_p0
+    max_map_a, max_map_p = map_a0, map_p0
     for _ in range(80):
         advance_time(awake, 0.5, dt=0.5, monitors=False)
         advance_time(prop, 0.5, dt=0.5, monitors=False)
         min_a = min(min_a, awake.state.hr)
         min_p = min(min_p, prop.state.hr)
-    assert (hr_p0 - min_p) < (hr_a0 - min_a)
+        max_map_a = max(max_map_a, awake.state.map)
+        max_map_p = max(max_map_p, prop.state.map)
+    assert max_map_a > map_a0 + 4.0 and max_map_p > map_p0 + 6.0
+    assert (hr_a0 - min_a) > 3.0
+    assert (hr_p0 - min_p) < (hr_a0 - min_a) - 1.5
 
 
 @pytest.mark.clinical
@@ -1952,3 +2002,48 @@ def test_post_fluid_electrolyte_and_osmotic_changes_refresh_hemo_and_pacing_same
     m1 = d50.state.map
     d50.step(0.01)
     assert abs(d50.state.map - m1) < 0.15
+
+
+@pytest.mark.invariant
+def test_sepsis_and_anaphylaxis_tachycardia_attenuated_in_brain_death():
+    """Brain death removes the central sympathetic component of septic and anaphylactic tachycardia
+    while retaining direct inflammatory/H2 SA-node chronotropy."""
+    pt = Patient(age=40, weight=70.0, height=175.0, sex="male")
+    for attr in ("sepsis_severity", "anaphylaxis_severity"):
+        intact_ctrl, intact_crisis = HemodynamicModel(pt), HemodynamicModel(pt)
+        bd_ctrl, bd_crisis = HemodynamicModel(pt), HemodynamicModel(pt)
+        setattr(intact_crisis, attr, 0.9)
+        setattr(bd_crisis, attr, 0.9)
+        for _ in range(180):
+            s_ic = intact_ctrl.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, brainstem_viability=1.0)
+            s_ix = intact_crisis.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, brainstem_viability=1.0)
+            s_bc = bd_ctrl.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, brainstem_viability=0.0)
+            s_bx = bd_crisis.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, brainstem_viability=0.0)
+        intact_rise = s_ix.hr - s_ic.hr
+        bd_rise = s_bx.hr - s_bc.hr
+        assert 2.0 < bd_rise < 0.6 * intact_rise
+
+
+@pytest.mark.invariant
+def test_methylene_blue_rescues_svr_in_combined_vasoplegia_and_micro_volume_invalidates_cache():
+    """Methylene blue lifts SVR above the floor even during combined distributive shock plus
+    post-CPB vasoplegia, and cumulative sub-milliliter volume changes invalidate cached HemoState."""
+    pt = Patient(age=40, weight=70.0, height=175.0, sex="male")
+    hm_ctrl, hm_mb = HemodynamicModel(pt), HemodynamicModel(pt)
+    for hm, mb_fac in ((hm_ctrl, 1.0), (hm_mb, 1.45)):
+        hm.step(
+            1.0, 0.0, 0.0, 0.0, 0.0, 40.0, 100.0,
+            mac_sevo=0.5, crisis_svr=-6000.0, extra_vasoplegia_svr_factor=0.58,
+            methylene_blue_svr_factor=mb_fac,
+        )
+    assert hm_mb.state.svr > hm_ctrl.state.svr + 2.0
+    assert hm_mb.state.map > hm_ctrl.state.map + 10.0
+
+    hm_vol = HemodynamicModel(pt)
+    hm_vol.add_volume(500.0)
+    _ = hm_vol.state
+    for _ in range(500):
+        hm_vol.add_volume(-0.4)
+    st_cached = hm_vol.state
+    hm_vol.invalidate_state_cache()
+    assert st_cached.map == pytest.approx(hm_vol.state.map, abs=0.05)

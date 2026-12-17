@@ -18,9 +18,14 @@ from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import finite_number
 
 PE_ONSET_TAU_S = 25.0
-PE_THROMBOLYSIS_TAU_S = 150.0
-PE_HEPARIN_LYSIS_TAU_S = 1800.0
-PE_RESIDUAL_AFTER_LYSIS = 0.08
+# Calibrated to Dalla-Volta 1992 (PAIMS 2) and Meneveau 1998: systemic alteplase
+# (100 mg over 2 h) achieves ~89% of its 2 h TPR reduction (-34% of -38%) within
+# the first hour with ~29 +/- 13% (SD) residual perfusion-scan defect at 36-48 h
+# (effective tau ~18-20 min under PE hypoperfusion), whereas heparin alone yields
+# minimal acute dissolution.
+PE_THROMBOLYSIS_TAU_S = 720.0
+PE_HEPARIN_LYSIS_TAU_S = 14400.0
+PE_RESIDUAL_AFTER_LYSIS = 0.18
 
 VAE_N2O_TAU_S = 20.0
 VAE_ASPIRATE_FRACTION = 0.45  # Multiorifice right-atrial catheter range 30-60% (Mirski 2007)
@@ -55,6 +60,12 @@ class PulmonaryEmbolismModel:
         self._vae_aspirate_cooldown_s: float = 0.0
         self.vae_n2o_factor: float = 1.0
         self._durant_active: bool = False
+        self._last_position: str = "supine"
+
+    @property
+    def thrombolysis_level(self) -> float:
+        """Circulating systemic thrombolytic activity (0-1), driving fibrinogenolysis and bleeding."""
+        return clamp01(self._thrombolysis_bleed_level)
 
     @property
     def thrombolysis_bleeding_multiplier(self) -> float:
@@ -68,13 +79,21 @@ class PulmonaryEmbolismModel:
 
     @property
     def vae_obstruction(self) -> float:
-        """Effective pulmonary vascular / RVOT obstruction from intravascular air (0-0.90)."""
+        """Effective pulmonary vascular / RVOT obstruction from intravascular air (0-0.90).
+
+        Durant left-lateral positioning relieves only the proximal right-atrial / RVOT
+        air-lock fraction; air already lodged distally in the pulmonary microvasculature
+        remains unaffected (Mirski 2007).
+        """
         if self.vae_air_ml <= 1e-4:
             return 0.0
         # Mirski 2007: ~3-5 mL/kg (~200-300 mL adult) causes severe RV air-lock / arrest.
         ref_lethal_ml = 3.5 * self.weight_kg
+        distal_ml = clamp(self._vae_distal_ml, 0.0, self.vae_air_ml)
+        proximal_ml = max(0.0, self.vae_air_ml - distal_ml)
         pos_mult = VAE_DURANT_RELIEF_MULT if self._durant_active else 1.0
-        return clamp((self.vae_effective_ml / ref_lethal_ml) * pos_mult * 0.92, 0.0, 0.90)
+        eff_weighted_ml = (proximal_ml * pos_mult + distal_ml) * self.vae_n2o_factor
+        return clamp((eff_weighted_ml / ref_lethal_ml) * 0.92, 0.0, 0.90)
 
     @property
     def total_obstruction(self) -> float:
@@ -225,11 +244,16 @@ class PulmonaryEmbolismModel:
         circulation: float = 1.0,
         pulmonary_circulation: float | None = None,
         pulmonary_ventilation: bool | float = True,
+        cvp_mmhg: float | None = None,
+        peep_cmh2o: float = 0.0,
     ) -> None:
         """Advance PE clot kinetics and VAE entrainment, N2O expansion, and washout."""
         if not math.isfinite(dt) or dt <= 0.0:
             return
-        self._durant_active = position == "left_lateral"
+        if position != self._last_position:
+            norm_pos = str(position).strip().lower()
+            self._last_position = norm_pos
+            self._durant_active = norm_pos == "left_lateral"
         if (
             self._vae_aspirate_cooldown_s <= 0.0
             and self._pending_thrombolysis_bleed <= 0.0
@@ -250,6 +274,15 @@ class PulmonaryEmbolismModel:
         vent_factor = clamp_finite(vent_raw, 0.0, 1.0, 0.0)
         heparin_safe = clamp_finite(heparin_u_ml, 0.0, 100.0, 0.0)
         o2_frac_safe = clamp_finite(alveolar_o2_fraction, 0.0, 1.0, 0.21)
+        # Hydrostatic entrainment gradient: raising CVP (directly or via PEEP-transmitted
+        # right-atrial pressure) reduces venous air suction; low/negative CVP increases it.
+        # Only add a PEEP proxy when measured CVP is unavailable to avoid double-counting PEEP.
+        if cvp_mmhg is not None and math.isfinite(cvp_mmhg):
+            eff_venous = clamp(float(cvp_mmhg), -4.0, 30.0)
+        else:
+            eff_venous = 5.0 + 0.40 * clamp_finite(peep_cmh2o, 0.0, 30.0, 0.0)
+        pos_head_mmhg = 13.0 if self._last_position != "left_lateral" else 11.0
+        entrainment_gradient_scale = clamp((pos_head_mmhg - eff_venous) / 8.0, 0.0, 1.25)
         substeps = max(1, math.ceil(dt / 1.0)) if (self._pending_thrombolysis and dt > 1.0) else 1
         h = dt / substeps
         for _ in range(substeps):
@@ -261,6 +294,7 @@ class PulmonaryEmbolismModel:
                 circ=circ,
                 pulm_circ=pulm_circ,
                 vent_factor=vent_factor,
+                entrainment_gradient_scale=entrainment_gradient_scale,
             )
 
     def _activate_pending_thrombolysis(self, est_thresh: float) -> None:
@@ -291,6 +325,7 @@ class PulmonaryEmbolismModel:
         circ: float,
         pulm_circ: float,
         vent_factor: float,
+        entrainment_gradient_scale: float = 1.0,
     ) -> None:
         if self._vae_aspirate_cooldown_s > 0.0:
             self._vae_aspirate_cooldown_s = max(0.0, self._vae_aspirate_cooldown_s - dt)
@@ -357,19 +392,26 @@ class PulmonaryEmbolismModel:
                     if self.pe_obstruction <= self.pe_target_obstruction + 1e-4:
                         self._pe_reducing_to_target = False
                 elif anticoag_eff > 0.0:
+                    # Single-order decay: pe_target_obstruction already decays at PE_HEPARIN_LYSIS_TAU_S,
+                    # so pe_obstruction tracks it directly without a cascaded second-order lag.
                     self.pe_obstruction += (
                         (self.pe_target_obstruction - self.pe_obstruction)
-                        * -math.expm1(-dt * pulm_circ * anticoag_eff / PE_HEPARIN_LYSIS_TAU_S)
+                        * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
                     )
             if self._pending_thrombolysis and pulm_circ > 0.0:
                 self._activate_pending_thrombolysis(est_thresh)
-        elif self.pe_obstruction > 0.0 and pulm_circ > 0.0:
-            self.pe_obstruction *= math.exp(-dt * pulm_circ / 600.0)
-            if self.pe_obstruction < 1e-4:
-                self.pe_obstruction = 0.0
-                self._pending_thrombolysis = False
-                self._thrombolysis_deferred_immature = False
-                self._thrombolysis_delivery = 0.0
+        elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0:
+            target_post = clamp(self.pe_target_obstruction, 0.0, 1.0)
+            tau_post = PE_THROMBOLYSIS_TAU_S if target_post > 0.0 else 600.0
+            self.pe_obstruction += (target_post - self.pe_obstruction) * -math.expm1(
+                -dt * pulm_circ / tau_post
+            )
+            if self.pe_obstruction < target_post + 1e-4:
+                self.pe_obstruction = target_post
+                if target_post <= 0.0:
+                    self._pending_thrombolysis = False
+                    self._thrombolysis_deferred_immature = False
+                    self._thrombolysis_delivery = 0.0
 
         # Venous air embolism kinetics (Munson and Merrick 1966; Mirski 2007).
         if self._pending_vae_bolus_ml > 0.0 and pulm_circ > 0.0:
@@ -380,8 +422,9 @@ class PulmonaryEmbolismModel:
                 self._pending_vae_bolus_ml = 0.0
             self.vae_air_ml = clamp(self.vae_air_ml + flush_bolus, 0.0, 600.0)
         if self.vae_active or self.vae_air_ml > 0.0:
-            # Surgical venous entrainment into the RV/PA requires active right-heart/pulmonary venous return.
-            entrainment_scale = clamp01(pulm_circ / 0.20)
+            # Surgical venous entrainment into the RV/PA requires active right-heart/pulmonary venous return
+            # and a subatmospheric venous hydrostatic gradient at the surgical site.
+            entrainment_scale = clamp01(pulm_circ / 0.20) * entrainment_gradient_scale
             inflow_ml_s = (self.vae_entrainment_ml_min / 60.0) * entrainment_scale if self.vae_active else 0.0
             if pulm_circ > 0.0 and vent_factor > 0.0:
                 # 100% O2 widens the N2 washout gradient across the alveolar membrane (Mirski 2007);

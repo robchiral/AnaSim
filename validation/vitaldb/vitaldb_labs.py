@@ -5,7 +5,7 @@ across retained TIVA and sevoflurane domain cases (no transfusion, EBL <= 500 mL
 1. Arterial PaO2 at recorded FiO2, PEEP, TV, RR, age, BMI, and preop Hb.
 2. Arterial-to-end-tidal CO2 gradient (PaCO2 - Primus/ETCO2) across age and surgical approach.
 3. Hemodilution Hb/Hct drop from preoperative Hb under recorded crystalloid, colloid, and EBL.
-4. Intraoperative acid-base (pH, HCO3-, lactate, iCa) and surgical stress glucose rise.
+4. Intraoperative acid-base (pH, HCO3-, lactate) and surgical stress glucose rise.
 """
 
 from __future__ import annotations
@@ -113,7 +113,6 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         obs_hct = panel.get("hct")
         obs_glu = panel.get("gluc")
         obs_lac = panel.get("lac")
-        obs_ica = panel.get("ica")
         if not (40.0 <= obs_po2 <= 650.0 and 20.0 <= obs_pco2 <= 75.0 and 7.10 <= obs_ph <= 7.60):
             raise Excluded("implausible ABG values")
 
@@ -190,7 +189,6 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         mod_hco3 = float(eng.state.hco3)
         mod_hb = float(eng.state.hb_g_dl)
         mod_glu = float(eng.state.glucose)
-        mod_ica = float(eng.state.ionized_calcium)
         mod_lac = float(eng.state.lactate)
     except Excluded as error:
         return {**row, "exclusion": str(error)}
@@ -216,8 +214,6 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
         "preop_glu": preop_glu,
         "obs_glu": obs_glu if (obs_glu is not None and 40.0 <= obs_glu <= 400.0) else None,
         "mod_glu": mod_glu,
-        "obs_ica": obs_ica if (obs_ica is not None and 0.6 <= obs_ica <= 1.6) else None,
-        "mod_ica": mod_ica,
         "obs_lac": obs_lac if (obs_lac is not None and 0.1 <= obs_lac <= 15.0) else None,
         "mod_lac": mod_lac,
     }
@@ -307,12 +303,6 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
             f"- **Intraoperative dGlucose** (intraop minus preop, n={len(glu_r)}): "
             f"recorded {mean_ci(obs_dg, rng, include_n=False)} vs "
             f"model {mean_ci(mod_dg, rng, include_n=False)} mg/dL."
-        )
-    ica_r = [r for r in rows if r.get("obs_ica") is not None]
-    if ica_r:
-        lines.append(
-            f"- **Ionized Ca2+** (n={len(ica_r)}): recorded {float(np.median([r['obs_ica'] for r in ica_r])):.2f} vs "
-            f"model {float(np.median([r['mod_ica'] for r in ica_r])):.2f} mmol/L."
         )
     lac_r = [r for r in rows if r.get("obs_lac") is not None]
     if lac_r:

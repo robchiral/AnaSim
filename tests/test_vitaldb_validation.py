@@ -447,7 +447,7 @@ def test_sevo_replay_washin_washout_and_missing_ventilation(comparison, case, mo
     tracks = {name: name for name in series}
     result = comparison.evaluate_sevo(case, tracks, 1.0)
     assert set(result["metrics"]) == {"all", "washin", "maintenance", "washout"}
-    assert set(result["cardiac_output_sensitivity"]) == {"3.0", "5.0", "7.0"}
+    assert set(result["cardiac_output_sensitivity"]) == {"3.0", "bsa", "5.0", "7.0"}
     sample, _observed, predicted, _valid, _onset = result["_trace"]
     assert 0.0 < predicted[-1] < predicted[np.searchsorted(sample, 1800)] < 2.0
     keep = (time < 800) | (time > 840)

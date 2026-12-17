@@ -1435,3 +1435,85 @@ def test_rocuronium_pk_handles_non_finite_temperature():
         roc.update_hemodynamics(1.0, 1.0, temp_c=bad_temp)
         assert math.isfinite(roc.cl1)
         assert roc.cl1 == pytest.approx(base_cl1, rel=1e-6)
+
+
+@pytest.mark.clinical
+def test_rocuronium_pretreatment_competitively_antagonizes_succinylcholine(engine_factory, advance_time):
+    """Szalados 1990 (n=60): d-tubocurarine pretreatment shifts succinylcholine ED50 right
+    by 1.81 +/- 0.24x (SEM; 95% CI 1.56-2.08) with parallel slope. Kim 2014 (n=100):
+    rocuronium 0.02-0.06 mg/kg 2 min before 1.5 mg/kg succinylcholine progressively delays
+    onset, while full intubating rocuronium still yields deep block."""
+    from anasim.patient.pd.nmba import succinylcholine_twitch_fraction
+
+    # Single-agent succinylcholine EC50 midpoint shifts rightward under sub-paralyzing rocuronium.
+    sux_alone = succinylcholine_twitch_fraction(0.84, roc_ce=0.0)
+    assert 0.45 <= sux_alone <= 0.55
+    assert succinylcholine_twitch_fraction(0.84, roc_ce=0.24) > sux_alone + 0.25
+
+    def _pk_min_twitch(roc_mg_kg: float, sux_mg_kg: float) -> float:
+        pt = Patient(age=40, weight=70.0, height=170.0, sex="male")
+        roc_pk = RocuroniumPK(pt)
+        tof = TOFModel(pt)
+        sux_pk = SuccinylcholinePK(pt)
+        if roc_mg_kg > 0.0:
+            roc_pk.state.c1 += (roc_mg_kg * 70.0) / roc_pk.v1
+        for _ in range(120):
+            roc_pk.step(1.0, 0.0)
+            tof.step_recovery(1.0, roc_pk)
+        sux_pk.state.c1 += (sux_mg_kg * 70.0) / sux_pk.v1
+        min_tw = 100.0
+        for _ in range(300):
+            roc_pk.step(1.0, 0.0)
+            tof.step_recovery(1.0, roc_pk)
+            sux_pk.step(1.0, 0.0)
+            roc_t1 = 1.0 - tof.twitch_block(tof.ce_t1, sux_ce=sux_pk.state.ce)
+            sux_t1 = succinylcholine_twitch_fraction(sux_pk.state.ce, roc_ce=tof.ce_t1)
+            min_tw = min(min_tw, 100.0 * roc_t1 * sux_t1)
+        return min_tw
+
+    def _ed50(roc_mg_kg: float) -> float:
+        lo, hi = 0.05, 1.0
+        for _ in range(16):
+            mid = 0.5 * (lo + hi)
+            if _pk_min_twitch(roc_mg_kg, mid) <= 50.0:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    ed50_ctrl = _ed50(0.0)
+    ed50_pre = _ed50(0.05)
+    assert 1.55 <= ed50_pre / ed50_ctrl <= 2.10
+
+    def _run(roc_mg_kg: float, sux_mg_kg: float) -> tuple[float, int | None, int | None]:
+        eng = engine_factory(
+            config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+            start=True, age=40, weight=70.0, height=170.0, sex="male",
+        )
+        if roc_mg_kg > 0.0:
+            eng.give_drug_bolus("roc", roc_mg_kg * 70.0)
+        advance_time(eng, 120.0, dt=1.0, monitors=False)
+        eng.give_drug_bolus("succinylcholine", sux_mg_kg * 70.0)
+        min_tw, onset_s, rec25_s = 100.0, None, None
+        for sec in range(1, 601):
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+            tw = eng.state.twitch
+            if tw < min_tw:
+                min_tw = tw
+            if onset_s is None and tw <= 5.0:
+                onset_s = sec
+            if onset_s is not None and rec25_s is None and tw >= 25.0:
+                rec25_s = sec
+        return min_tw, onset_s, rec25_s
+
+    _, on0, rec0 = _run(0.0, 1.5)
+    _, on3, rec3 = _run(0.03, 1.5)
+    _, on6, rec6 = _run(0.06, 1.5)
+    assert on0 is not None and on3 is not None and on6 is not None
+    assert on0 < on3 < on6
+    assert rec0 is not None and rec3 is not None and rec6 is not None
+    assert rec6 < rec3 < rec0
+
+    # Full intubating rocuronium still achieves complete neuromuscular block.
+    min_full, _, _ = _run(0.60, 1.5)
+    assert min_full < 1.0

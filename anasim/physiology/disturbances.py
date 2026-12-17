@@ -126,6 +126,9 @@ PROFILE_SPECS = {
     # Inada 1997; Jung 2012; Katoh 1999a; Albertin 2005) and a slower
     # unblocked vasoconstrictor plateau (Jung 2012 showed opioids block sustained HR
     # rise while SVR/MAP stay raised; VitalDB TIVA open supine +10.1 mmHg).
+    # The acute skin-incision phasic surge holds across the 5-min MAC-BAR window
+    # (Katoh 1999a; Albertin 2005) and adapts moderately over 5-15 min as tonic
+    # surgical vasoconstriction establishes.
     "stim_sustained_surgery": DisturbanceProfileSpec(
         label="Sustained surgery",
         sympathetic_intensity=1.25,
@@ -138,7 +141,8 @@ PROFILE_SPECS = {
                 [0.0, 0.0, 0.0, 0.0, 0.0],
                 [10.0, 4.0, 4.0, 0.85, 0.8],
                 [60.0, 8.0, 7.2, 1.60, 1.5],
-                [600.0, 8.0, 7.2, 1.60, 1.5],
+                [300.0, 8.0, 7.2, 1.60, 1.5],
+                [900.0, 8.0, 6.4, 1.00, 1.0],
             ]
         ),
     ),

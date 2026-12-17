@@ -42,7 +42,7 @@ def _setup_n2o_balanced(engine) -> None:
     engine.set_fgf(1.5, 0.0, 1.5)
     sevo_st = engine.pk_sevo.state
     scale = 0.62
-    for attr in ("p_alv", "p_ds", "p_et", "p_art", "p_art_upper", "p_art_lower", "p_ven", "p_vrg", "p_brain", "p_mus", "p_fat"):
+    for attr in ("p_alv", "p_ds", "p_et", "p_art", "p_art_upper", "p_art_lower", "p_ven", "p_vrg", "p_brain", "p_mus", "p_fat", "p_pvf"):
         setattr(sevo_st, attr, getattr(sevo_st, attr) * scale)
     sevo_st.mac *= scale
     engine.set_vaporizer(1.1)
@@ -57,7 +57,7 @@ def _setup_n2o_balanced(engine) -> None:
     n2o_st.p_alv = n2o_st.p_art = n2o_st.p_art_upper = n2o_st.p_art_lower = p_n2o
     n2o_st.p_ds = comp.fin2o
     n2o_st.p_et = p_n2o
-    n2o_st.p_ven = n2o_st.p_vrg = n2o_st.p_brain = n2o_st.p_mus = n2o_st.p_fat = p_n2o
+    n2o_st.p_ven = n2o_st.p_vrg = n2o_st.p_brain = n2o_st.p_mus = n2o_st.p_fat = n2o_st.p_pvf = p_n2o
     n2o_st.mac = p_n2o * 100.0 / engine.pk_n2o.mac_at_temp(engine.state.temp_c)
     engine.resp.equilibrate_oxygen(
         comp.fio2,
@@ -119,7 +119,7 @@ def _check_embolism_stable(
             g for g in engine.blood_gases
             if g.site in ("arterial", "right_radial")
             and g.drawn_at >= event_t0
-            and g.ready_at <= engine.state.time
+            and g.ready_at <= engine.state.time + 1e-6
         ]
         if not ready_abgs:
             missing.append("Confirm upper-body oxygenation with an arterial / right-radial ABG")

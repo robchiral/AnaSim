@@ -1,4 +1,4 @@
-"""Hazard checks for learner actions, including blocked airway attempts and non-blocking clinical safety advisories."""
+"""Hazard checks for learner actions, including blocked unsafe actions and non-blocking clinical safety advisories."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from anasim.core.action_log import (
     ACTION_SHOCK,
     ACTION_TCI_TARGET,
 )
+from anasim.core.drug_registry import DRUGS_BY_KEY
 from anasim.core.enums import PULSELESS_RHYTHMS, RhythmType
 from anasim.core.runtime import is_perfusing
 from anasim.core.state import AirwayType
@@ -70,6 +71,8 @@ def combine_feedback(*feedbacks: ActionFeedback | None) -> ActionFeedback | None
             flat.append(ActionFeedback(item.code, item.message, blocked=item.blocked))
     if not flat:
         return None
+    if any(item.blocked for item in flat):
+        flat = [item for item in flat if item.blocked]
     if len(flat) == 1:
         return flat[0]
     return ActionFeedback(
@@ -279,6 +282,12 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     # Removing an esophageal tube is always appropriate and never penalized.
     if engine.airway_crisis.esophageal_intubation:
         return None
+    if engine.state.airway_mode == AirwayType.FONA:
+        return ActionFeedback(
+            "fona_removal_blocked",
+            "Emergency surgical airway (eFONA) cannot be removed or replaced intraoperatively; maintain tube patency and await formal surgical conversion.",
+            blocked=True,
+        )
     # Recompute TOF and T1 from the PD model; a paused command can follow a dose.
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
@@ -293,12 +302,7 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     if unconscious >= 0.20 and extub_tol < 0.65:
         reasons.append("airway reflexes are reactive (Stage II)")
     if reasons:
-        if engine.state.airway_mode == AirwayType.SGA:
-            device = "SGA"
-        elif engine.state.airway_mode == AirwayType.FONA:
-            device = "Surgical airway"
-        else:
-            device = "Tube"
+        device = "SGA" if engine.state.airway_mode == AirwayType.SGA else "Tube"
         return ActionFeedback(
             "unsafe_airway_removal",
             f"{device} removed while {' and '.join(reasons)}. "
@@ -550,21 +554,63 @@ def check_drug_administration(
         ))
     if key == "methylene_blue":
         added_mg_kg = (amount / engine.patient.weight) if (amount is not None and amount > 0.0) else 0.0
-        if engine.methemoglobin.cumulative_mb_mg_kg + added_mg_kg > 7.0:
+        if engine.methemoglobin.cumulative_mb_mg_kg + added_mg_kg > 7.0 + 1e-9:
             warnings.append(ActionFeedback(
                 "methylene_blue_max_dose",
-                "Cumulative methylene blue exceeds 7 mg/kg and can paradoxically worsen methemoglobinemia.",
+                "Methylene blue held: cumulative dose exceeds 7 mg/kg (risk of paradoxical methemoglobinemia and serotonin toxicity).",
+                blocked=True,
+            ))
+    if key == "dantrolene":
+        limit_mg = 10.0 * max(1.0, engine.patient.weight)
+        total_dant = engine.dantrolene_total_mg
+        if (amount is not None and total_dant + amount > limit_mg + 1e-6) or (
+            amount is None and total_dant >= limit_mg - 1e-6
+        ):
+            warnings.append(ActionFeedback(
+                "dantrolene_max_dose",
+                f"Dantrolene held: cumulative dose exceeds the 10 mg/kg ({limit_mg:.0f} mg) MHAUS ceiling; reconsider the diagnosis if hypermetabolism persists.",
+                blocked=True,
+            ))
+    if key == "txa":
+        limit_mg = max(2000.0, min(4000.0, 50.0 * max(1.0, engine.patient.weight)))
+        total_txa = engine.txa_total_mg
+        if (amount is not None and total_txa + amount > limit_mg + 1e-6) or (
+            amount is None and total_txa >= limit_mg - 1e-6
+        ):
+            warnings.append(ActionFeedback(
+                "txa_max_dose",
+                f"Tranexamic acid held: cumulative dose exceeds the {limit_mg:.0f} mg ceiling (high-dose seizure risk).",
+                blocked=True,
             ))
     if key == "protamine" and engine.extracorporeal.is_active:
         warnings.append(ActionFeedback(
             "protamine_on_bypass",
-            "Protamine given during active extracorporeal circulation risks catastrophic circuit thrombosis.",
+            "Protamine held while extracorporeal circulation is running; separate from bypass before reversing heparin.",
+            blocked=True,
         ))
-    if key == "lipid" and engine.extracorporeal.is_active:
-        warnings.append(ActionFeedback(
-            "lipid_on_extracorporeal",
-            "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
-        ))
+    if key == "lipid":
+        # Neal 2018 Table 5: lean/ideal body weight basis (consistent with engine.toxicity.weight).
+        w = max(1.0, engine.toxicity.weight)
+        committed_ml_kg = (
+            engine.toxicity.cumulative_lipid_ml_kg
+            + sum(inf.remaining_ml for inf in engine.pending_infusions if inf.label == "lipid") / w
+        )
+        added_ml_kg = (amount / w) if (amount is not None and amount > 0.0) else 0.0
+        if (
+            engine.toxicity.lipid_overload
+            or committed_ml_kg >= 12.0 - 1e-6
+            or (added_ml_kg > 0.0 and committed_ml_kg + added_ml_kg > 12.0 + 1e-6)
+        ):
+            warnings.append(ActionFeedback(
+                "lipid_max_dose",
+                "20% lipid emulsion held: cumulative dose exceeds the ASRA 12 mL/kg ceiling (fat-overload, pancreatitis, and laboratory-interference risk).",
+                blocked=True,
+            ))
+        if engine.extracorporeal.is_active:
+            warnings.append(ActionFeedback(
+                "lipid_on_extracorporeal",
+                "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
+            ))
     if key == "insulin":
         if engine.glucose.arterial_glucose_mg_dl < 70.0:
             warnings.append(ActionFeedback(
@@ -610,29 +656,50 @@ def check_drug_administration(
                 "awake_neuromuscular_block",
                 "Neuromuscular blocker given without adequate hypnosis.",
             ))
+    spec = DRUGS_BY_KEY.get(key)
+    if spec is not None and spec.max_c1 is not None and key in engine.pk:
+        pk_model = engine.pk[key]
+        v1 = max(1e-6, float(pk_model.v1))
+        c1_now = max(0.0, float(pk_model.state.c1))
+        projected_c1 = c1_now + (amount * spec.bolus_model_scale / v1) if amount is not None else c1_now
+        if (amount is not None and projected_c1 > spec.max_c1) or (
+            amount is None and c1_now >= spec.max_c1
+        ):
+            warnings.append(ActionFeedback(
+                "drug_model_ceiling",
+                f"{spec.generic_name} held: plasma concentration would exceed the simulator's validated range.",
+                blocked=True,
+            ))
     return combine_feedback(*warnings)
 
 
 def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFeedback | None:
-    """Warn if CPB is started without therapeutic heparin anticoagulation (ACT < 400 s)."""
+    """Block CPB initiation without therapeutic heparin anticoagulation (ACT < 400 s)."""
     if mode == "cpb" and engine.coagulation.state.act_s < 400.0:
         return ActionFeedback(
             "cpb_low_act",
-            "Cardiopulmonary bypass initiated without therapeutic heparinization (ACT < 400 s); verify heparin dosing and ACT.",
+            "Perfusionist holds bypass: ACT is below 400 s. Give heparin and confirm therapeutic anticoagulation before going on CPB.",
+            blocked=True,
         )
     return None
 
 
 def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None:
-    """Warn if CPB is stopped while the aortic cross-clamp or cardioplegic arrest is active."""
-    if engine.extracorporeal.is_cpb and (
-        engine.extracorporeal.state.aortic_cross_clamp
-        or engine.extracorporeal.state.cardioplegia_arrest
-        or engine.extracorporeal.cardioplegia.protection >= 0.25
-    ):
+    """Block stopping CPB while the aortic cross-clamp or cardioplegic arrest is active,
+    and warn if substantial residual cardioplegic protection remains after unclamping."""
+    if not engine.extracorporeal.is_cpb:
+        return None
+    st = engine.extracorporeal.state
+    if st.aortic_cross_clamp or st.cardioplegia_arrest:
         return ActionFeedback(
             "cpb_stop_while_clamped",
-            "Cardiopulmonary bypass stopped while the aortic cross-clamp or cardioplegic arrest was still active; release the cross-clamp and confirm native cardiac recovery before separating.",
+            "Perfusionist holds separation: release the aortic cross-clamp and stop cardioplegia before coming off CPB.",
+            blocked=True,
+        )
+    if engine.extracorporeal.cardioplegia.protection >= 0.25:
+        return ActionFeedback(
+            "cpb_stop_while_clamped",
+            "Cardiopulmonary bypass stopped while substantial cardioplegic protection remained active; allow washout and confirm native cardiac recovery before separating.",
         )
     return None
 
@@ -640,7 +707,7 @@ def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None
 def check_neuraxial_coagulation(
     engine: SimulationEngine, *, action: str = "placement",
 ) -> ActionFeedback | None:
-    """Warn on neuraxial needle placement or catheter removal during anticoagulation or coagulopathy (ASRA 5th ed, Kopp 2026; plasma-heparin and ACT gates are simulator proxies for active UFH)."""
+    """Block neuraxial needle placement or catheter removal during anticoagulation or coagulopathy (ASRA 5th ed., Kopp 2026 for antithrombotics/INR/thrombolysis; plasma-heparin, ACT, platelet <70, and fibrinogen <1.5 gates are simulator safety cutoffs)."""
     coag = engine.coagulation.state
     emb = engine.embolism
     reasons = []
@@ -652,12 +719,15 @@ def check_neuraxial_coagulation(
         reasons.append(f"elevated INR ({coag.inr:.2f})")
     if coag.platelets_10e9_l < 70.0:
         reasons.append(f"severe thrombocytopenia ({coag.platelets_10e9_l:.0f} x 10⁹/L)")
+    if coag.fibrinogen_g_l < 1.5:
+        reasons.append(f"hypofibrinogenemia (fibrinogen {coag.fibrinogen_g_l:.2f} g/L)")
     if not reasons:
         return None
     verb = "catheter removal" if action == "removal" else "needle/catheter placement"
     return ActionFeedback(
         "neuraxial_coagulopathy",
-        f"Neuraxial {verb} during {', '.join(reasons)} carries high risk of spinal or epidural hematoma (ASRA guidelines).",
+        f"Neuraxial {verb} blocked during {', '.join(reasons)}: high risk of spinal or epidural hematoma (ASRA guidelines).",
+        blocked=True,
     )
 
 
@@ -719,6 +789,7 @@ def _induction_in_progress(engine: SimulationEngine) -> bool:
         midaz_c1,
         engine.midazolam_c50,
         engine.response.age_factor,
+        mac_sevo=engine.state.mac_sevo,
     )
     return engine.response.loss_of_response(
         hypnotic, opioid_eff,

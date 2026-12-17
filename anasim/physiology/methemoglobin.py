@@ -6,11 +6,19 @@ Grounded in:
   29-40% MetHb; rebound can occur 2.5-18 h post-methylene blue), prilocaine
   28.1% (peak up to 42%), and lidocaine 5.0%. Recommended methylene blue dosing
   is 1-2 mg/kg IV (maximum cumulative dose 7 mg/kg; excess paradoxically
-  oxidizes hemoglobin; transient false SpO2 dip noted in 5 patients), clearing
-  MetHb to <= 2% in 0.33-36.2 h vs 15-36 h untreated.
+  oxidizes hemoglobin; contraindicated/ineffective in G6PD deficiency; transient
+  false SpO2 dip noted in 5 patients), clearing MetHb to <= 2% in 0.33-36.2 h
+  vs 15-36 h untreated.
 - Barker 1989 (Anesthesiology 70:112-117; n=5 dogs): two-wavelength
   pulse oximetry optical bias plateauing near 85% (82-86%) at MetHb >= 30-35%
   despite normal PaO2, with linearly falling fractional SaO2 = FSaO2 * (1 - MetHb).
+- Peter 2000 (Eur J Clin Pharmacol 56:247-250; n=7): IV methylene blue PK
+  (triexponential blood clearance, terminal t1/2 ~5.25-6.6 h).
+- Leyh 2003 (J Thorac Cardiovasc Surg 125:1426-1431; n=54): IV methylene blue
+  2 mg/kg raises SVR ~40% (547 -> 766 dyn*s*cm^-5 at 1 h) in post-CPB vasoplegia.
+- Licker 2008 (Anaesthesia 63:352-357; n=11 vs 11): IV methylene blue 5 mg/kg
+  lowers propofol induction and maintenance requirements ~50% (~31-33% lower Ce
+  at matched BIS, ~14-20 pt BIS drop at matched propofol Ce).
 """
 
 from __future__ import annotations
@@ -48,6 +56,35 @@ _MB_EC50_UG_ML = 0.25
 MAX_METHYLENE_BLUE_MG_KG = 7.0
 
 
+def methylene_blue_vasoplegia_svr_factor(methylene_blue_ce: float, vasoplegia_severity: float = 1.0) -> float:
+    """Guanylate-cyclase inhibition SVR rescue multiplier from IV methylene blue (Leyh 2003; Kirov 2001).
+
+    In post-CPB / nitric-oxide vasoplegia, 2 mg/kg IV methylene blue (~1.0-1.9 mcg/mL
+    modeled effect-site concentration; Kirov 2001 1 h plasma 1.18 +/- 0.68 mcg/mL SD)
+    raises vasoplegic SVR by ~35-40% (Leyh 2003: 547 -> 766 dyn*s*cm^-5 at 1 h).
+    The 10% non-vasoplegic floor is a simulator calibration.
+    """
+    if not math.isfinite(methylene_blue_ce) or methylene_blue_ce <= 0.0:
+        return 1.0
+    vaso = clamp01(float(vasoplegia_severity)) if math.isfinite(vasoplegia_severity) else 0.0
+    effect = hill_function(methylene_blue_ce, 0.70, 1.5)
+    return 1.0 + (0.10 + 0.38 * vaso) * effect
+
+
+def methylene_blue_propofol_ec50_scale(methylene_blue_ce: float) -> float:
+    """Propofol effect-site EC50 multiplier from NO-cGMP inhibition by methylene blue (Licker 2008).
+
+    Licker 2008 gave 5 mg/kg IV pre-induction (without measuring plasma MB levels)
+    and observed ~50% lower propofol induction/maintenance doses and ~31-33% lower
+    predicted maintenance Ce at matched BIS (30-60). AnaSim maps this onto modeled
+    MB effect-site concentration (~2.5-3.5 mcg/mL at 5 mg/kg) with a calibrated
+    Hill curve yielding smaller sparing at 1-2 mg/kg.
+    """
+    if not math.isfinite(methylene_blue_ce) or methylene_blue_ce <= 0.0:
+        return 1.0
+    return clamp(1.0 - 0.38 * hill_function(methylene_blue_ce, 1.20, 1.4), 0.62, 1.0)
+
+
 class MethemoglobinModel:
     """Tracks arterial and systemic methemoglobin fraction and methylene blue rescue."""
 
@@ -59,6 +96,7 @@ class MethemoglobinModel:
         self._last_central_methb = 0.0
         self._circulation = 1.0
         self.oxidizer_load = 0.0
+        self._rebound_load = 0.0  # Secondary lipophilic mucosal/metabolite depot (Guay 2009: 2.5-18 h rebound)
         self._depot_tau_s = 1800.0
         self._conv_rate_per_min = 0.090
         self.trigger_agent = "none"
@@ -75,7 +113,7 @@ class MethemoglobinModel:
 
     @property
     def active(self) -> bool:
-        return self.methb_fraction >= 0.05 or self.oxidizer_load > 0.02
+        return self.methb_fraction >= 0.05 or self.oxidizer_load > 0.02 or self._rebound_load > 0.02
 
     @property
     def arterial_methb_fraction(self) -> float:
@@ -92,6 +130,7 @@ class MethemoglobinModel:
         self._last_central_methb = 0.0
         self._circulation = 1.0
         self.oxidizer_load = 0.0
+        self._rebound_load = 0.0
         self._depot_tau_s = 1800.0
         self._conv_rate_per_min = 0.090
         self.trigger_agent = "none"
@@ -246,6 +285,11 @@ class MethemoglobinModel:
                 self._depot_tau_s = tau_s
                 self._conv_rate_per_min = conv_rate
             self.oxidizer_load = new_load
+            # Secondary slow lipophilic/o-toluidine depot reproduces 2.5-18 h rebound MetHb
+            # after benzocaine or prilocaine once initial methylene blue clears (Guay 2009).
+            if agent_norm in ("benzocaine", "prilocaine"):
+                rebound_add = (0.14 if agent_norm == "benzocaine" else 0.18) * sev
+                self._rebound_load = clamp(self._rebound_load + rebound_add, 0.0, 0.9)
             # Immediate small mucosal absorption seed for topical benzocaine spray (perfusing only).
             if agent_norm == "benzocaine" and self._circulation > 0.0:
                 prev_central = self.methb_fraction
@@ -307,6 +351,7 @@ class MethemoglobinModel:
             self.methb_fraction <= 0.0
             and self._arterial_methb <= 0.0
             and self.oxidizer_load <= 0.0
+            and self._rebound_load <= 0.0
             and self._mb_optical_load_mg_kg <= 0.0
             and self._arterial_mb_optical_load <= 0.0
             and self._pending_mb_optical_load_mg_kg <= 0.0
@@ -347,21 +392,28 @@ class MethemoglobinModel:
         # Oxidizer depot absorption/conversion requires systemic perfusion.
         oxidation_rate = 0.0
         if self.oxidizer_load > 0.0 and circ > 0.0:
-            oxidation_rate = self._conv_rate_per_min * self.oxidizer_load * circ
+            oxidation_rate += self._conv_rate_per_min * self.oxidizer_load * circ
             self.oxidizer_load *= math.exp(-dt * circ / self._depot_tau_s)
             if self.oxidizer_load < 1e-4:
                 self.oxidizer_load = 0.0
-        # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009),
-        # ramping smoothly above 0.2 mcg/mL without a step cliff.
+        if self._rebound_load > 0.0 and circ > 0.0:
+            # Slow secondary absorption/o-toluidine oxidation (tau ~2.5 h) drives rebound MetHb (Guay 2009).
+            oxidation_rate += 0.0085 * self._rebound_load * circ
+            self._rebound_load *= math.exp(-dt * circ / 9000.0)
+            if self._rebound_load < 1e-4:
+                self._rebound_load = 0.0
+
+        # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009).
         mb_ce = methylene_blue_ce if math.isfinite(methylene_blue_ce) else 0.0
         excess_mb_mg_kg = max(0.0, self.cumulative_mb_mg_kg - MAX_METHYLENE_BLUE_MG_KG)
         if excess_mb_mg_kg > 0.0 and mb_ce > 0.2:
-            oxidation_rate += 0.004 * clamp(excess_mb_mg_kg / 3.0, 0.0, 2.0) * hill_function(
-                mb_ce - 0.2, 0.8, 1.5,
+            oxidation_rate += 0.022 * clamp(excess_mb_mg_kg / 1.5, 0.0, 2.5) * hill_function(
+                mb_ce - 0.2, 0.6, 1.5,
             ) * circ
 
-        # Smoothly taper NADPH-reductase benefit as cumulative dose exceeds the 7 mg/kg ceiling.
-        reductase_keep = 1.0 - clamp01(excess_mb_mg_kg / 3.0)
+        # Taper NADPH-reductase benefit smoothly over 7.0 -> 8.0 mg/kg so paradoxical oxidation
+        # dominates immediately above the 7 mg/kg clinical ceiling without a step cliff.
+        reductase_keep = 1.0 - clamp01(excess_mb_mg_kg / 1.0)
         mb_red = (
             _MB_REDUCTASE_MAX_PER_MIN
             * hill_function(max(0.0, mb_ce), _MB_EC50_UG_ML, 1.4)
@@ -381,7 +433,7 @@ class MethemoglobinModel:
                 0.0,
                 max_m,
             )
-        if self.methb_fraction < 1e-5 and self.oxidizer_load <= 0.0 and oxidation_rate <= 0.0:
+        if self.methb_fraction < 1e-5 and self.oxidizer_load <= 0.0 and self._rebound_load <= 0.0 and oxidation_rate <= 0.0:
             self.methb_fraction = 0.0
             self.trigger_agent = "none"
 

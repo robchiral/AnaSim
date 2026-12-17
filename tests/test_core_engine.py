@@ -95,6 +95,7 @@ def test_action_log_records_crisis_event_transitions(engine_factory, advance_tim
     ev.give_spinal("bupivacaine", 50.0)
     assert any(r.label == "high_spinal" for r in ev.actions.records if r.action == ACTION_EVENT_START)
 
+    ev.give_drug_bolus("heparin", 5000.0)
     ev.arm_protamine_reaction(True)
     ev.give_drug_bolus("protamine", 50.0)
     assert any(r.label == "protamine_reaction" for r in ev.actions.records if r.action == ACTION_EVENT_START)
@@ -259,7 +260,7 @@ def _as_tuple(effects) -> tuple[float, float, float, float]:
     [
         ("stim_intubation_pulse", [(0.0, 25.0, 50.0), (150.0, 180.0, 240.0), (295.0, 300.0, 305.0)]),
         ("stim_intubation_clinical", [(0.0, 25.0, 50.0), (150.0, 190.0, 240.0), (805.0, 810.0, 815.0)]),
-        ("stim_sustained_surgery", [(0.0, 10.0, 80.0), (50.0, 60.0, 70.0), (590.0, 600.0, 650.0)]),
+        ("stim_sustained_surgery", [(0.0, 10.0, 80.0), (50.0, 60.0, 70.0), (290.0, 300.0, 310.0), (890.0, 900.0, 950.0)]),
     ],
 )
 def test_average_retains_ramps_and_plateaus_across_step_boundaries(profile, intervals):
@@ -597,6 +598,7 @@ def test_infusion_rates_convert_the_prescribed_units(engine_factory):
         ("insulin", 3.6),
         ("naloxone", 3.6),
         ("flumazenil", 3.6),
+        ("txa", 3600.0),
     )
     # Each user rate is one model unit per second.
     assert {drug for drug, _ in rate_cases} == set(engine.infusion_rates)
@@ -869,13 +871,8 @@ def test_light_stepping_advances_shock_artifact_and_resyncs_capno_on_full_step(e
 
 
 @pytest.mark.invariant
-def test_stop_events_preserves_fever_hr_clears_last_violation_and_recorder_validates_dir(
-    engine_factory, advance_time,
-):
-    """stop_events keeps non-epinephrine febrile tachycardia intact and clears _last_propofol_cv_violation;
-    DataRecorder rejects empty or whitespace output_dir."""
-    from anasim.core.recorder import DataRecorder
-
+def test_stop_events_preserves_fever_hr_and_clears_last_violation(engine_factory):
+    """stop_events keeps non-epinephrine febrile tachycardia intact and clears _last_propofol_cv_violation."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=47), start=True)
     for _ in range(30):
         eng.state.temp_c = 40.0
@@ -892,15 +889,19 @@ def test_stop_events_preserves_fever_hr_clears_last_violation_and_recorder_valid
     eng.stop_last_crisis()
     assert eng._last_propofol_cv_violation is False
 
+
+def test_data_recorder_rejects_empty_or_whitespace_output_dir():
+    """DataRecorder rejects empty or whitespace output_dir."""
+    from anasim.core.recorder import DataRecorder
+
     for bad_dir in ("", "   "):
         with pytest.raises(ValueError, match="output_dir"):
             DataRecorder(bad_dir)
 
 
 @pytest.mark.invariant
-def test_paused_rhythm_neuraxial_peep_and_ecg_lead_updates_sync_immediately(engine_factory, advance_time):
-    """Paused VFIB clears PR/PI, paused stop_neuraxial syncs display_bis, paused PEEP rebase syncs CVP,
-    and paused set_ecg_lead updates ecg_voltage immediately."""
+def test_paused_rhythm_and_ecg_lead_updates_sync_immediately(engine_factory, advance_time):
+    """Paused VFIB clears PR/PI and paused set_ecg_lead updates ecg_voltage immediately."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=48), start=True)
     advance_time(eng, 8.0, dt=0.5)
     assert eng.state.pulse_rate > 30.0 and eng.state.perfusion_index > 0.0
@@ -908,27 +909,6 @@ def test_paused_rhythm_neuraxial_peep_and_ecg_lead_updates_sync_immediately(engi
     eng.set_rhythm("VFIB")
     assert eng.state.pulse_rate == 0.0 and eng.state.perfusion_index == 0.0
 
-    # Paused stop_neuraxial updates display_bis immediately.
-    hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=49), start=True)
-    hs.trigger_high_spinal()
-    advance_time(hs, 145.0, dt=5.0, monitors=False)
-    advance_time(hs, 10.0, dt=1.0, monitors=True)
-    assert hs.state.display_bis < 65.0
-    hs.stop()
-    hs.stop_neuraxial()
-    assert hs.state.display_bis == pytest.approx(hs.state.bis, abs=1.0)
-    assert hs.state.display_bis > 80.0
-
-    # Paused PEEP rebase updates state.cvp immediately.
-    peep_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50), start=True)
-    peep_e.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
-    advance_time(peep_e, 15.0, dt=0.5)
-    peep_e.stop()
-    peep_e.set_vent_power(False)
-    peep_e.set_airway_mode("None")
-    assert peep_e.state.cvp == pytest.approx(peep_e.hemo.state.venous_pressure, abs=1e-6)
-
-    # Paused set_ecg_lead updates ecg_voltage immediately at an R-wave peak.
     lead_e = engine_factory(config=SimulationConfig(mode="awake", dt=0.01, rng_seed=51), start=True)
     for _ in range(150):
         lead_e.step(0.01)
@@ -939,3 +919,45 @@ def test_paused_rhythm_neuraxial_peep_and_ecg_lead_updates_sync_immediately(engi
     lead_e.stop()
     lead_e.set_ecg_lead("V5")
     assert lead_e.state.ecg_voltage > v_ii * 1.25
+
+
+@pytest.mark.invariant
+def test_paused_neuraxial_and_peep_rebase_sync_immediately(engine_factory, advance_time):
+    """Paused stop_neuraxial syncs display_bis and paused PEEP rebase syncs CVP immediately."""
+    hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=49), start=True)
+    hs.trigger_high_spinal()
+    advance_time(hs, 145.0, dt=5.0, monitors=False)
+    advance_time(hs, 10.0, dt=1.0, monitors=True)
+    assert hs.state.display_bis < 65.0
+    hs.stop()
+    bis_before_stop = hs.state.display_bis
+    hs.stop_neuraxial()
+    assert hs.state.display_bis == pytest.approx(hs.state.bis, abs=1.0)
+    assert hs.state.display_bis > bis_before_stop + 25.0
+    assert hs.state.display_bis > 75.0
+
+    peep_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50), start=True)
+    peep_e.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
+    advance_time(peep_e, 15.0, dt=0.5)
+    peep_e.stop()
+    peep_e.set_vent_power(False)
+    peep_e.set_airway_mode("None")
+    assert peep_e.state.cvp == pytest.approx(peep_e.hemo.state.venous_pressure, abs=1e-6)
+
+
+@pytest.mark.invariant
+def test_cerebral_csf_adaptation_prevents_chronic_hypercapnia_icp_rise():
+    """Chronic CSF-adapted hypercapnia preserves baseline ICP whereas acute hypercapnia raises ICP."""
+    from anasim.physiology.cerebral import CerebralModel
+
+    chronic = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=65.0)
+    chronic.seed_steady_state(90.0, 14.0, 96.0, 65.0, 7.38)
+    for _ in range(30):
+        chronic.step(5.0, 90.0, 14.0, 96.0, 65.0, 7.38)
+    assert chronic.icp_mmhg == pytest.approx(10.0, abs=0.2)
+
+    acute = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=40.0)
+    acute.seed_steady_state(90.0, 14.0, 98.0, 40.0, 7.40)
+    for _ in range(30):
+        acute.step(5.0, 90.0, 14.0, 98.0, 65.0, 7.25)
+    assert acute.icp_mmhg > 12.0

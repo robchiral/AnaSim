@@ -41,8 +41,8 @@ dependency group (`duckdb`). Running any script builds a compact local Parquet
 index (cohort encounters and deduplicated IV medication events) under
 `validation/mover/.mover_cache/` via [`mover_data.py`](mover_data.py) and writes
 deidentified aggregate reports to `results/`. Analysis scripts accept
-`--workers N`; `mover_induction.py` also accepts `--arms tiva_fentanyl`,
-`--exclude-ob`, and `--dry-run`.
+`--workers N`. `mover_induction.py` also accepts `--arms tiva_fentanyl`,
+`--exclude-ob`, `--dry-run`, and `--interpolate-sevo`.
 
 ```bash
 python -m validation.mover.mover_data
@@ -76,5 +76,5 @@ and 95% confidence intervals.
 | `mover_vasopressors.py` | Evaluates isolated maintenance boluses under 1-minute invasive arterial MAP (phenylephrine 50/100/200 mcg, first vs repeat ephedrine 5/10 mg, norepinephrine infusion starts, esmolol, and labetalol) and 1-minute ECG HR across all general anesthesia cases for neostigmine plus glycopyrrolate (excluding active volatile washout) vs glycopyrrolate alone, driven by recorded pre-event ventilation |
 | `mover_sevo_uptake.py` | Replays 1-minute inspired against end-tidal sevoflurane through `VolatilePK` across BMI strata from under 25 to 35+ kg/m² using recorded time-varying ventilation and a fixed anesthetized cardiac index of 2.6 L/min/m² |
 | `mover_temperature.py` | Converts °F probes to °C across 30-, 60-, and 120-minute post-equilibration windows and BMI strata up to 40+ kg/m², separating core vs peripheral probe sites and documented active warming and fluid warmers across all flowsheet splits |
-| `mover_pulse_pressure_labs.py` | Evaluates awake cuff and MAP-matched arterial pulse pressure plus settled intraoperative ABGs across FiO₂, age, and BMI using recorded pre-ABG ventilation, alongside acid-base, ionized calcium, hemodilution Hb, and glucose |
+| `mover_pulse_pressure_labs.py` | Evaluates awake cuff and MAP-matched arterial pulse pressure plus settled intraoperative ABGs across FiO₂, age, and BMI using recorded pre-ABG ventilation, alongside acid-base, hemodilution Hb, and glucose |
 | `mover_mechanics_nmb.py` | Evaluates intraoperative peak inspiratory pressure across BMI in open supine and laparoscopic or robotic surgeries (using AnaSim's 14 mmHg CO₂ pneumoperitoneum model) and qualitative train-of-four (`TOF x/4`) spontaneous rocuronium recovery plus sugammadex and neostigmine reversal |

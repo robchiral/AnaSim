@@ -991,3 +991,66 @@ def test_epinephrine_bolus_under_tiva(engine_factory, advance_time):
         hr.append(engine.state.hr)
     assert 20.0 <= max(hr) - base_hr <= 40.0
     assert 30.0 <= max(sbp) - base_sbp <= 50.0
+
+
+@pytest.mark.clinical
+def test_stacked_catecholamines_saturate_beta1_preserve_beta2_and_cap_total_pressor_svr(
+    engine_factory, advance_time,
+):
+    """Stacked catecholamines saturate shared beta-1 inotropy/chronotropy (Levy 1997),
+    keep dobutamine beta-2 dilation outside alpha-1 saturation, leave septic-shock
+    vasopressin rescue uncompressed (Tsuneyoshi 2001; Patel 2002), and cap extreme
+    multi-pressor SVR smoothly."""
+    from anasim.physiology.hemo_drugs import (
+        combine_positive_gains,
+        combine_saturating_factors,
+        combine_saturating_gains,
+        saturate_total_pressor_svr,
+    )
+
+    assert combine_positive_gains((25.0, 0.0, 0.0), 2.0) == pytest.approx(25.0)
+    assert combine_saturating_gains((25.0, 0.0, 0.0), 30.0) == pytest.approx(25.0)
+    assert combine_saturating_factors((1.45, 1.0, 1.0), 0.28) == pytest.approx(1.45)
+    assert 1.45 < combine_saturating_factors((1.45, 1.25), 0.28) < 1.45 * 1.25
+    assert saturate_total_pressor_svr(2.9) == pytest.approx(2.9)
+    assert 3.10 < saturate_total_pressor_svr(4.5) < saturate_total_pressor_svr(7.0) < 4.30
+
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=40, weight=70.0, height=170.0, sex="male",
+    )
+    advance_time(base, 120.0, dt=2.0, monitors=False)
+
+    def _run_rates(template, rates):
+        eng = copy.deepcopy(template)
+        for key, rate in rates.items():
+            eng.set_drug_rate(key, rate)
+        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        return eng
+
+    epi = _run_rates(base, {"epi": 7.0})
+    epi_dobu = _run_rates(base, {"epi": 7.0, "dobu": 10.0})
+    assert epi_dobu.state.co > epi.state.co
+    assert epi_dobu.state.co < 10.6
+    assert epi_dobu.hemo.vasopressor_sv_factor < 1.70
+
+    ne = _run_rates(base, {"nore": 14.0})
+    ne_dobu = _run_rates(base, {"nore": 14.0, "dobu": 5.0})
+    assert ne_dobu.state.svr < ne.state.svr - 1.5
+    assert ne_dobu.state.co > ne.state.co + 0.25
+    assert ne_dobu.state.sv < 120.0
+
+    quad = _run_rates(base, {"nore": 20.0, "phenyl": 150.0, "epi": 14.0, "vaso": 0.04})
+    assert 140.0 < quad.state.map < 245.0
+
+    # Septic shock: vasopressin preserves strong V1 SVR/MAP rescue on top of NE (Tsuneyoshi 2001).
+    sep = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=2),
+        start=True, age=55, weight=70.0, height=170.0, sex="male",
+    )
+    sep.start_sepsis()
+    advance_time(sep, 1200.0, dt=2.0, monitors=False)
+    sep_ne = _run_rates(sep, {"nore": 0.25 * 70.0})
+    sep_ne_vaso = _run_rates(sep, {"nore": 0.25 * 70.0, "vaso": 0.04})
+    assert sep_ne_vaso.state.map > sep_ne.state.map + 15.0
+    assert sep_ne_vaso.state.svr > sep_ne.state.svr * 1.25

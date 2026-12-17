@@ -1589,3 +1589,57 @@ def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artif
     va_cpr.measure_nibp()
     advance_time(va_cpr, 25.0, dt=0.2)
     assert not va_cpr.state.nibp_measurement_failed
+
+
+@pytest.mark.clinical
+def test_crossley_2011_reade_2007_pacing_r_on_t_vulnerability_and_afib_utr():
+    """Crossley 2011 / Reade 2007: asynchronous R-on-T VF scales with myocardial vulnerability
+    and temporary DDD tracks AFib up to UTR (130 bpm)."""
+    p = CardiacPacemaker()
+
+    rng_h = np.random.default_rng(1)
+    rng_i = np.random.default_rng(1)
+    p.configure(route="epicardial", mode="VOO", rate_bpm=80.0, output_ma=10.0)
+    p.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=72.0)
+    vf_healthy = sum(p.step_competition_vf(1.0, rng_h, vulnerability=0.0) for _ in range(2000))
+    vf_ischemic = sum(p.step_competition_vf(1.0, rng_i, vulnerability=0.9) for _ in range(2000))
+    assert vf_ischemic >= 5
+    assert vf_ischemic > max(1, vf_healthy) * 5
+
+    p.configure(route="epicardial", mode="DDD", rate_bpm=70.0, output_ma=10.0, upper_tracking_rate_bpm=130.0)
+    st_afib = p.evaluate(intrinsic_rhythm=RhythmType.AFIB, intrinsic_hr=85.0)
+    assert st_afib.captured is True
+    assert st_afib.afib_tracked is True
+    assert st_afib.paced_hr == pytest.approx(130.0, abs=1.0)
+
+
+@pytest.mark.invariant
+def test_hyperkalemia_atrial_standstill_in_ddd_and_doo_pacing():
+    """Severe hyperkalemia causes atrial standstill in DDD/DOO modes while ventricular pacing still captures."""
+    p = CardiacPacemaker()
+    for mode in ("DDD", "DOO"):
+        p.configure(route="epicardial", mode=mode, rate_bpm=70.0, output_ma=10.0)
+        st_norm = p.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=45.0, hyperkalemia_block=0.0)
+        st_hk = p.evaluate(intrinsic_rhythm=RhythmType.SINUS, intrinsic_hr=45.0, hyperkalemia_block=0.80)
+        assert st_norm.captured is True and st_norm.av_synchrony is True
+        assert st_hk.captured is True and st_hk.av_synchrony is False
+
+
+@pytest.mark.clinical
+def test_coronary_lap_zero_flow_and_type2_mi():
+    """Elevated LAP reduces subendocardial perfusion reserve relative to normal LAP, and sustained
+    severe demand ischemia depletes myocardial energy reserve."""
+    cor_norm_lap = CoronaryModel(reserve=1.4, hr=70.0, map_mmhg=90.0, lap=8.0)
+    cor_high_lap = CoronaryModel(reserve=1.4, hr=70.0, map_mmhg=90.0, lap=22.0)
+    for step_idx in range(180):
+        cor_norm_lap.step(
+            dt=5.0, hr=135.0, sbp=85.0, dbp=42.0, lap=8.0,
+            hb=9.0, saturation=92.0, hypoxia=0.1,
+        )
+        cor_high_lap.step(
+            dt=5.0, hr=135.0, sbp=85.0, dbp=42.0, lap=22.0,
+            hb=9.0, saturation=92.0, hypoxia=0.1,
+        )
+        if step_idx == 29:
+            assert cor_high_lap.energy_reserve < cor_norm_lap.energy_reserve - 0.015
+    assert cor_high_lap.energy_reserve < 0.85

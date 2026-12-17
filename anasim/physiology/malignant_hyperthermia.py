@@ -1,7 +1,9 @@
 """Triggered skeletal muscle hypermetabolism and its suppression by dantrolene.
 
-The crisis time course and the dantrolene concentration for crisis control
-are calibrated to a teaching course.
+Clinical presentation and dantrolene dosing follow Larach 2010 (n=286 NAMHR
+cohort) and Glahn 2025; succinylcholine onset acceleration follows Visoiu 2014.
+Dantrolene skeletal muscle twitch depression without respiratory impairment
+follows Flewellen 1983.
 """
 
 import math
@@ -69,7 +71,8 @@ class MalignantHyperthermia:
         return self._susceptible
 
     def step(self, dt: float, *, sevo_mac: float, succinylcholine_cp: float,
-             dantrolene_ce: float, oxygen_supply: float = 1.0) -> None:
+             dantrolene_ce: float, oxygen_supply: float = 1.0,
+             muscle_sevo_mac: float | None = None) -> None:
         if not math.isfinite(dt) or dt <= 0.0:
             return
         if not self._active and not self._susceptible and self.severity == 0.0:
@@ -83,11 +86,14 @@ class MalignantHyperthermia:
                         self._anoxic_reserve = 1.0
             return
         sevo_mac = clamp_finite(sevo_mac, 0.0, 1e6, 0.0)
+        mus_mac = sevo_mac if muscle_sevo_mac is None else clamp_finite(muscle_sevo_mac, 0.0, 1e6, 0.0)
+        eff_sevo_mac = max(sevo_mac, mus_mac)
         succinylcholine_cp = clamp_finite(succinylcholine_cp, 0.0, 1e6, 0.0)
         dantrolene_ce = clamp_finite(dantrolene_ce, 0.0, 1e6, 0.0)
-        if not self._active and self._susceptible and (sevo_mac > 0.05 or succinylcholine_cp > 0.01):
-            self._active = True
-            self._controlled = False
+        if not self._active and self._susceptible:
+            if sevo_mac > 0.05 or succinylcholine_cp > 0.01:
+                self._active = True
+                self._controlled = False
         oxy = clamp01(oxygen_supply)
         if oxy < 0.15 and (self._active or self.severity > 0.0):
             # Finite skeletal-muscle anaerobic glycogen/ATP budget during complete zero-flow anoxia.
@@ -101,9 +107,10 @@ class MalignantHyperthermia:
             if self._anoxic_reserve > 1.0 - 1e-4:
                 self._anoxic_reserve = 1.0
         if self._active:
-            # Active volatile anesthetic (>0.25 MAC) and succinylcholine
-            # competitively oppose dantrolene at RyR1, preventing crisis control
-            # while triggering agents continue, without altering untreated onset.
+            # Active delivered/alveolar volatile anesthetic (>0.25 MAC) and succinylcholine
+            # competitively oppose dantrolene at RyR1 while ongoing trigger delivery continues;
+            # slow-washout residual muscle compartment vapor does not block dantrolene rescue
+            # once the vaporizer is off and alveolar/arterial vapor clears (Glahn 2025).
             inhibition = dantrolene_inhibition(sevo_mac, succinylcholine_cp, dantrolene_ce)
             if (
                 inhibition > 0.70
@@ -118,7 +125,7 @@ class MalignantHyperthermia:
                 self._suppression_dwell_s = 0.0
             # Trigger removal alone does not abort an established crisis, whereas
             # sustained full suppression after trigger elimination resolves without
-            # relapse despite trace post-washout adipose sevoflurane.
+            # relapse despite trace post-washout adipose/muscle sevoflurane.
             sevo_threshold = 0.05 if self._controlled else 0.001
             exposed = sevo_mac > sevo_threshold or succinylcholine_cp > 0.01
             if exposed:
@@ -128,8 +135,10 @@ class MalignantHyperthermia:
                 growth = 0.0
                 recovery = max(recovery, 1.0 / 180.0)
             else:
-                trigger_drive = clamp01(max(sevo_mac / 0.05, succinylcholine_cp / 0.05))
-                tau_on = 600.0 - 420.0 * trigger_drive
+                # Succinylcholine accelerates fulminant onset compared with volatile alone (Visoiu 2014).
+                sux_boost = 1.0 + 0.35 * clamp01(succinylcholine_cp / 0.02)
+                trigger_drive = clamp01(max(eff_sevo_mac / 0.05, succinylcholine_cp / 0.05))
+                tau_on = (600.0 - 420.0 * trigger_drive) / sux_boost
                 anoxic_gate = self._anoxic_reserve + (1.0 - self._anoxic_reserve) * clamp01((oxy - 0.15) / 0.15)
                 growth = (1.0 / tau_on) * (1.0 - inhibition) * anoxic_gate
         else:

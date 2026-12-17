@@ -161,6 +161,17 @@ _OBS_IDX_BY_M = {
 }
 for _arr in _OBS_IDX_BY_M.values():
     _arr.flags.writeable = False
+_OBS_IDX_CACHE: dict[tuple[int, int], np.ndarray] = {}
+
+
+def _obs_idx_for(n_comp: int, target_id: int) -> np.ndarray:
+    key = (n_comp, target_id)
+    arr = _OBS_IDX_CACHE.get(key)
+    if arr is None:
+        arr = np.array((*range(n_comp), target_id), dtype=np.intp)
+        arr.flags.writeable = False
+        _OBS_IDX_CACHE[key] = arr
+    return arr
 
 
 def _spectral_3comp(
@@ -418,12 +429,12 @@ def _mammillary_spectral(
 
 def _extract_mammillary_fast(
     pk_model, target_compartment: str,
-) -> tuple[int, int, int, bool, bool, int, int, tuple[tuple[float, ...], np.ndarray, np.ndarray]] | None:
-    """Bypass get_ss_matrices() and observability BFS for standard MammillaryPK models."""
+) -> tuple[int, int, int, np.ndarray, bool, bool, int, int, tuple[tuple[float, ...], np.ndarray, np.ndarray]] | None:
+    """Bypass get_ss_matrices() and observability BFS for standard MammillaryPK models (single or multi-effect-site)."""
     if not hasattr(pk_model, "_v1") or getattr(pk_model, "_ce_source_idx", -1) != 0:
         return None
     effect_sites = pk_model.effect_sites
-    if len(effect_sites) != 1 or effect_sites[0][0] != "ce":
+    if not effect_sites or effect_sites[-1][0] != "ce":
         return None
     if pk_model._pending_hemo is not None:
         pk_model._flush_hemodynamics()
@@ -442,9 +453,10 @@ def _extract_mammillary_fast(
     a10 = (cl2 * pk_model._inv_v2) / 60.0
     d1 = -a10
     want_ce = target_compartment == "effect_site"
-    n_state = 4 if has_v3 else 3
+    n_comp = 3 if has_v3 else 2
+    n_state = n_comp + len(effect_sites)
     target_id = (n_state - 1) if want_ce else 0
-    rate = effect_sites[0][1] * circ * pk_model._temp_dist_scale
+    rate = effect_sites[-1][1] * circ * pk_model._temp_dist_scale
     a_ce_0 = (rate * pk_model.effect_input_fraction) / 60.0
     d_ce = -rate / 60.0
     if has_v3:
@@ -464,7 +476,15 @@ def _extract_mammillary_fast(
             return None
         m = 3 if want_ce else 2
     reduced = m < n_state
-    return n_state, target_id, m, reduced, reduced, 0, target_id, spectral
+    if want_ce and len(effect_sites) > 1:
+        contiguous = False
+        obs_idx = _obs_idx_for(n_comp, target_id)
+        sub_target = n_comp
+    else:
+        contiguous = reduced
+        obs_idx = _OBS_IDX_BY_M[m]
+        sub_target = target_id
+    return n_state, target_id, m, obs_idx, reduced, contiguous, 0, sub_target, spectral
 
 
 def _spectral_discretize(
@@ -598,9 +618,9 @@ class TCIController:
         spectral: tuple[tuple[float, ...], np.ndarray, np.ndarray] | None
         fast = _extract_mammillary_fast(pk_model, self.target_compartment)
         if fast is not None:
-            self.n_state, self.target_id, m, reduced, contiguous, sub_c1, sub_target, spectral = fast
+            self.n_state, self.target_id, m, obs_idx, reduced, contiguous, sub_c1, sub_target, spectral = fast
             self._obs_m = m
-            self._obs_idx = _OBS_IDX_BY_M[m]
+            self._obs_idx = obs_idx
             self._obs_reduced = reduced
             self._obs_contiguous = contiguous
             A_sub: np.ndarray | None = None
@@ -740,7 +760,6 @@ class TCIController:
             cut = min(sub_pulse_steps, steps)
             if base_mask[cut:].any():
                 base_mask[:cut] = False
-        self._responsive = base_mask
 
         if extra > 0:
             # Cover any gap between PREDICTION_HORIZON_S and control_time for very long

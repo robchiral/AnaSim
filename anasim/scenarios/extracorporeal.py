@@ -7,6 +7,7 @@ from anasim.core.action_log import (
     ACTION_EXTRACORPOREAL,
     ACTION_INFUSION_RATE,
 )
+from anasim.core.enums import RhythmType
 from anasim.core.monitors import display_int
 from anasim.core.projection import ventilator_delivers_positive_pressure
 from anasim.extracorporeal import CannulationType
@@ -478,7 +479,7 @@ def _prepare_cpb_weaning(engine) -> None:
         water_target_c=water_target,
         bypass_alarm_mode=True,
     )
-    engine.set_cpb_cardioplegia(True)
+    engine.give_cardioplegia("buckberg", route="antegrade", phase="induction")
     engine.set_vent_power(False)
     preroll_scenario(engine, preroll_s, dt=2.0, settle_s=10.0, sample_interval_s=5.0)
 
@@ -496,6 +497,12 @@ def _require_rewarm_unclamp(engine) -> tuple[bool, str]:
                 msgs.append("Stop cardioplegia arrest")
             elif not st.aortic_cross_clamp:
                 msgs.append("Wait for cardioplegia washout")
+        elif not st.aortic_cross_clamp:
+            rhythm = engine.hemo.rhythm_type
+            if rhythm in (RhythmType.VFIB, RhythmType.VTACH):
+                msgs.append("Defibrillate reperfusion VF/VT to restore organized rhythm")
+            elif rhythm == RhythmType.ASYSTOLE and not engine.hemo.state.paced_capture:
+                msgs.append("Restore organized rhythm (pace or treat asystole)")
     temp_c = engine.state.temp_c
     if not math.isfinite(temp_c) or temp_c < 36.0:
         shown_temp = f"{temp_c:.1f}" if math.isfinite(temp_c) else "--"

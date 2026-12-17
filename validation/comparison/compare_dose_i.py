@@ -289,7 +289,6 @@ def _eval_dose_i_case(payload: dict[str, Any]) -> dict[str, Any]:
         "subject_id": subj["subject_id"],
         "has_map": has_map,
         "has_hr": has_hr,
-        "beta_blocker": bool(subj.get("drugs_bblocker")),
         "chronic_opioid": bool(subj.get("drugs_opioids")),
         "is_bronchoscopy": bool(subj.get("is_bronchoscopy")),
         "age": float(subj["age"]),
@@ -347,8 +346,6 @@ def _summarize_models(
 ) -> dict[str, Any]:
     map_rows = [r for r in rows if r["has_map"]]
     hr_rows = [r for r in rows if r["has_hr"]]
-    no_bb_map = [r for r in map_rows if not r["beta_blocker"]]
-    no_bb_hr = [r for r in hr_rows if not r["beta_blocker"]]
 
     summary: dict[str, Any] = {}
     paired: dict[str, Any] = {}
@@ -363,8 +360,6 @@ def _summarize_models(
         hr_all = np.array([r["models"][key]["hr_err"] for r in hr_rows], dtype=float)
         hr_mae = np.array([r["models"][key]["hr_mae"] for r in hr_rows], dtype=float)
         hr_map_sub = np.array([r["models"][key]["hr_err"] for r in map_rows if r["has_hr"]], dtype=float)
-        m_nobb = np.array([r["models"][key]["map_err_stop"] for r in no_bb_map], dtype=float)
-        hr_nobb = np.array([r["models"][key]["hr_err"] for r in no_bb_hr], dtype=float)
 
         wins: dict[str, Any] = {}
         for w in ("1-5 min", "5-10 min", "10-20 min", "during endoscopy", "post-endoscopy"):
@@ -396,11 +391,9 @@ def _summarize_models(
             "map_rmse_stop": list(bootstrap_ci(rmse_s, n_boot=2000, seed=seed)),
             "mdpe_stop": list(bootstrap_ci(mdpe_s, stat="median", n_boot=2000, seed=seed)),
             "mdape_stop": list(bootstrap_ci(mdape_s, stat="median", n_boot=2000, seed=seed)),
-            "no_beta_blocker_map_bias_stop": list(bootstrap_ci(m_nobb, n_boot=2000, seed=seed)),
             "hr_bias_all": list(bootstrap_ci(hr_all, n_boot=2000, seed=seed)),
             "hr_mae_all": list(bootstrap_ci(hr_mae, n_boot=2000, seed=seed)),
             "hr_bias_map_subset": list(bootstrap_ci(hr_map_sub, n_boot=2000, seed=seed)),
-            "no_beta_blocker_hr_bias": list(bootstrap_ci(hr_nobb, n_boot=2000, seed=seed)),
             "windows_stop": wins,
             "age_strata_stop": age_strata,
             "nadir_rec_pct_median": float(np.median([r["models"][key]["nadir_rec_pct"] for r in map_rows])),
@@ -415,8 +408,6 @@ def _summarize_models(
         "n_subjects": len(rows),
         "n_map": len(map_rows),
         "n_hr": len(hr_rows),
-        "n_no_beta_blocker_map": len(no_bb_map),
-        "n_no_beta_blocker_hr": len(no_bb_hr),
         "models": summary,
         "paired_vs_anasim_default": paired,
     }
@@ -497,16 +488,16 @@ def _build_markdown(out: dict[str, Any]) -> str:
 
     lines += [
         "",
-        f"## 2. ECG heart rate prediction (n={s['n_hr']}; no beta-blocker n={s['n_no_beta_blocker_hr']})",
+        f"## 2. ECG heart rate prediction (n={s['n_hr']})",
         "",
-        "| Simulator | HR bias, all (95% CI) | HR MAE, all (95% CI) | HR bias, no beta-blocker (95% CI) |",
-        "|---|---|---|---|",
+        "| Simulator | HR bias, all (95% CI) | HR MAE, all (95% CI) |",
+        "|---|---|---|",
     ]
     for key, label in DOSE_I_MODELS:
         m = s["models"][key]
         lines.append(
             f"| {label} | {_fmt_ci(m['hr_bias_all'], signed=True)} | "
-            f"{_fmt_ci(m['hr_mae_all'])} | {_fmt_ci(m['no_beta_blocker_hr_bias'], signed=True)} |"
+            f"{_fmt_ci(m['hr_mae_all'])} |"
         )
 
     if "cuff" in out:

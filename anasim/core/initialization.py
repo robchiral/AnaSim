@@ -90,6 +90,11 @@ def initialize_engine_state(engine: SimulationEngine) -> None:
         engine.hemo.fluids.plasma_l * 1000.0,
         engine.hemo.blood_volume,
     )
+    if engine.patient.gestational_age_weeks > 16.0:
+        # Abbassi-Ghanavati 2009: fibrinogen rises smoothly from non-pregnant (~3.2 g/L)
+        # through 2nd trimester (2.91-5.38 g/L) to 3rd trimester (3.73-6.19 g/L range; midpoint 4.9 g/L).
+        preg_frac = clamp01((engine.patient.gestational_age_weeks - 16.0) / 24.0)
+        engine.coagulation.configure_baseline(fibrinogen_g_l=3.2 + 1.7 * preg_frac)
 
 
 def _initialize_awake(engine: SimulationEngine) -> None:
@@ -368,11 +373,17 @@ def _seed_steady_state_subsystems(
             engine.infusion_rates[key] = _maintenance_rate(nom_model, target_ce) if keep_infusion else 0.0
             if keep_infusion and not engine.config.tci_enabled:
                 nominal_pk[key] = nom_model
+    initial_mac_sevo = (
+        targets.mac * engine.pk_sevo.mac_at_temp(engine.patient.baseline_temp) / engine.pk_sevo.mac_age
+        if profile.primary_hypnotic == "volatile"
+        else 0.0
+    )
     engine.resp.initialize_drug_effects(
         engine.pk["propofol"].state.ce_resp,
         engine.pk["remi"].state.ce_resp,
         engine.pk["fentanyl"].state.ce,
         unconscious=1.0,
+        mac_sevo=initial_mac_sevo,
     )
     remi_ce_init = engine.pk["remi"].state.ce
     fent_ce_init = engine.pk["fentanyl"].state.ce
@@ -386,11 +397,6 @@ def _seed_steady_state_subsystems(
     slow_opioid_ce = engine.pk["fentanyl"].state.ce * FENTANYL_REMI_POTENCY
     engine.pk_nore.update_propofol(prop_cp)
     engine.pk_nore.equilibrate_endogenous()
-    initial_mac_sevo = (
-        targets.mac * engine.pk_sevo.mac_at_temp(engine.patient.baseline_temp) / engine.pk_sevo.mac_age
-        if profile.primary_hypnotic == "volatile"
-        else 0.0
-    )
     peep_init = engine.vent.settings.peep
     pit_init = engine.hemo.config.pit_0 + CMH2O_TO_MMHG * engine.hemo.config.paw_transmission * (peep_init + 3.0)
     engine.hemo.initialize_steady_state(
@@ -544,13 +550,24 @@ def _seed_volatile_history(engine: SimulationEngine, target_mac: float, duration
         k_met = cl_hep / (pk.v_vrg * pk.lambda_t_b_vrg)
     else:
         k_met = 0.0
+    fat_tb_now = pk.lambda_t_b_fat * fat_tb_scale
     k_vrg = (q_vrg / pk.v_vrg) / pk.lambda_t_b_vrg
-    k_vrg_tot = k_vrg + k_met
-    vrg_eq = (k_vrg / k_vrg_tot) if k_vrg_tot > 0.0 else 1.0
-    state.p_vrg = p_art * vrg_eq * -math.expm1(-k_vrg_tot * duration_min)
+    k_vrg_pvf = (pk.d_pvf / (pk.v_vrg * pk.lambda_t_b_vrg)) if (pk.d_pvf > 0.0 and pk.v_pvf > 0.0) else 0.0
+    k_pvf = (pk.d_pvf / (pk.v_pvf * fat_tb_now)) if (pk.d_pvf > 0.0 and pk.v_pvf > 0.0) else 0.0
+    k_vrg_tot = k_vrg + k_met + k_vrg_pvf
+    if k_pvf > 0.0 and k_vrg_tot > 0.0:
+        pvf_inf = p_art * (k_vrg / max(1e-12, k_vrg + k_met))
+        k_pvf_eff = k_pvf * (k_vrg + k_met) / k_vrg_tot
+        state.p_pvf = pvf_inf * -math.expm1(-k_pvf_eff * duration_min)
+        vrg_target = (k_vrg * p_art + k_vrg_pvf * state.p_pvf) / k_vrg_tot
+        state.p_vrg = vrg_target * -math.expm1(-k_vrg_tot * duration_min)
+    else:
+        vrg_eq = (k_vrg / k_vrg_tot) if k_vrg_tot > 0.0 else 1.0
+        state.p_pvf = 0.0
+        state.p_vrg = p_art * vrg_eq * -math.expm1(-k_vrg_tot * duration_min)
     state.p_mus = p_art * -math.expm1(-(q_co * f_mus / pk.v_mus / pk.lambda_t_b_mus) * duration_min)
-    state.p_fat = p_art * -math.expm1(-(q_co * f_fat / pk.v_fat / (pk.lambda_t_b_fat * fat_tb_scale)) * duration_min)
-    state.p_brain = p_art * -math.expm1(-k_vrg * duration_min)
+    state.p_fat = p_art * -math.expm1(-(q_co * f_fat / pk.v_fat / fat_tb_now) * duration_min)
+    state.p_brain = p_art * -math.expm1(-pk.brain_equilibration_rate_min(q_co) * duration_min)
     state.p_ven = f_vrg * state.p_vrg + f_mus * state.p_mus + f_fat * state.p_fat
     state.p_alv = clamp01((p_art - shunt * state.p_ven) / max(0.1, 1.0 - shunt))
     state.p_art = (1.0 - shunt) * state.p_alv + shunt * state.p_ven
@@ -789,11 +806,13 @@ def _run_hidden_settle(
         temp_c=engine.state.temp_c,
         anesthetic_depth=clamp01(engine.thermal.depth_index),
         volatile_luxury=clamp01(engine.state.mac_sevo + 0.5 * engine.state.mac_n2o),
+        glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
     )
-    engine.cerebral.hypoglycemic_dysfunction = 0.0
     prop_bis, adj_bis, eto_bis, midaz_bis = projection_core.bis_hypnotic_inputs(engine)
     drug_bis = engine.bis.compute_bis(
-        engine.state.hypnotic_ce,
+        engine.bis._effective_hypnotic_ce(
+            prop_bis, adj_bis, eto_bis, midaz_bis, mac_sevo=engine.state.mac_sevo,
+        ),
         engine.state.mac_sevo,
         engine.state.ketamine_ce,
         engine.state.opioid_ce,

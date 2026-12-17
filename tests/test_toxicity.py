@@ -13,7 +13,14 @@ from anasim.monitors.ecg import ECGMonitor, displayed_rhythm
 from anasim.patient.pk_models import LidocainePK
 from anasim.physiology.arrhythmia import antiarrhythmic_effects
 from anasim.physiology.hemodynamics import HemodynamicModel
-from anasim.physiology.toxicity import LocalAnestheticToxicity
+from anasim.physiology.methemoglobin import (
+    MethemoglobinModel,
+    methylene_blue_propofol_ec50_scale,
+)
+from anasim.physiology.toxicity import (
+    LocalAnestheticToxicity,
+    french_2011_lipid_extraction,
+)
 
 
 def _step(tox, seconds=60, **changes):
@@ -1239,3 +1246,78 @@ def test_last_toxicity_washout_snaps_to_exact_zero():
     assert tox.conduction_block == 0.0
     assert tox.contractility_loss == 0.0
     assert tox.last_severity == 0.0
+
+
+@pytest.mark.clinical
+def test_hiller_2009_french_2011_last_epi_threshold_lipophilic_extraction_and_lipid_overload():
+    """Hiller 2009 / French 2011 (in vitro serum regression) / Neal 2021: small rescue epi
+    is spared while high-dose epi impairs LAST recovery, lipid extraction scales with
+    lipophilicity (amiodarone > fentanyl), and >12 mL/kg flags overload."""
+    assert french_2011_lipid_extraction("amiodarone") > french_2011_lipid_extraction("fentanyl") > 0.0
+
+    low_epi = LocalAnestheticToxicity(weight=70.0)
+    high_epi = LocalAnestheticToxicity(weight=70.0)
+    for model in (low_epi, high_epi):
+        model.add_lipid(150.0)
+    for _ in range(12):
+        _step(low_epi, seconds=5.0, bupivacaine_neuro_ce=2.5, bupivacaine_cv_ce=2.5, epi_ce=10.0)
+        _step(high_epi, seconds=5.0, bupivacaine_neuro_ce=2.5, bupivacaine_cv_ce=2.5, epi_ce=120.0)
+    assert high_epi.epi_last_harm > 0.4
+    assert low_epi.epi_last_harm == 0.0
+
+    low_epi.add_lipid(800.0)
+    assert low_epi.lipid_overload is True
+
+
+@pytest.mark.clinical
+def test_guay_2009_methemoglobin_high_dose_methylene_blue_oxidation():
+    """Guay 2009: therapeutic methylene blue (<=7 mg/kg) does not oxidize hemoglobin, whereas
+    cumulative doses above 7 mg/kg trigger paradoxical methemoglobinemia."""
+    ther = MethemoglobinModel(weight_kg=70.0)
+    over = MethemoglobinModel(weight_kg=70.0)
+    ther.record_methylene_blue_dose(140.0)  # 2 mg/kg (therapeutic)
+    over.record_methylene_blue_dose(600.0)  # 8.6 mg/kg (>7 mg/kg ceiling)
+    for _ in range(30):
+        ther.step(10.0, methylene_blue_ce=1.2)
+        over.step(10.0, methylene_blue_ce=4.0)
+    assert ther.methb_fraction == pytest.approx(0.0, abs=1e-6)
+    assert over.methb_fraction > 0.02
+
+
+@pytest.mark.clinical
+def test_licker_2008_methylene_blue_propofol_ec50_sparing_and_noxious_attenuation(
+    engine_factory, advance_time,
+):
+    """Licker 2008: 5 mg/kg IV methylene blue (plasma MB not measured in the trial) reduces
+    propofol requirement (~31-33% predicted maintenance Ce sparing at matched BIS) and
+    deepens propofol BIS/noxious suppression in live engine simulation."""
+    assert 0.65 <= methylene_blue_propofol_ec50_scale(3.0) <= 0.78
+    assert methylene_blue_propofol_ec50_scale(0.0) == pytest.approx(1.0)
+
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=19),
+        start=True, age=45.0, weight=70.0, height=175.0, sex="male",
+    )
+    advance_time(base, 60.0, dt=2.0, monitors=False)
+    ctrl = copy.deepcopy(base)
+    mb = copy.deepcopy(base)
+    mb.give_drug_bolus("methylene_blue", 5.0 * 70.0)
+    advance_time(ctrl, 300.0, dt=2.0, monitors=False)
+    advance_time(mb, 300.0, dt=2.0, monitors=False)
+    assert mb.state.bis < ctrl.state.bis - 6.0
+
+    # Noxious stimulus tolerance (TOL) increases under methylene blue propofol potentiation.
+    from anasim.core.projection import stimulus_tolerance
+
+    light = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=20),
+        start=True, age=45.0, weight=70.0, height=175.0, sex="male",
+    )
+    light.set_drug_rate("remi", 0.0)
+    advance_time(light, 300.0, dt=2.0, monitors=False)
+    light_ctrl = copy.deepcopy(light)
+    light_mb = copy.deepcopy(light)
+    light_mb.give_drug_bolus("methylene_blue", 5.0 * 70.0)
+    advance_time(light_ctrl, 240.0, dt=2.0, monitors=False)
+    advance_time(light_mb, 240.0, dt=2.0, monitors=False)
+    assert stimulus_tolerance(light_mb) > stimulus_tolerance(light_ctrl) + 0.10

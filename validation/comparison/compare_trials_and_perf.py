@@ -1,4 +1,4 @@
-"""Head-to-head prospective clinical trials, rocuronium NMB, and computational performance benchmark.
+"""Head-to-head prospective clinical trials and computational performance benchmark.
 
 Compares AnaSim (calibrated default & uncalibrated Su 2023 ablation), PAS 2.0 (Su & VitalDB),
 and AReS (as shipped & baseline/dt-corrected) on:
@@ -6,8 +6,7 @@ and AReS (as shipped & baseline/dt-corrected) on:
    invasive/serial BP: Claeys 1988, Morley 2010, Fairfield 1991, Robinson 1997 (125 and
    200 mcg/kg/min), Sitsen 2021, Bolliger 2011, Sjøen 2023, Sjøen 2024, Poterman 2017,
    and Oh 2025.
-2. Rocuronium 0.6 mg/kg onset and clinical duration (T1 >= 25%) against primary TIVA trials.
-3. Standardized 60-minute TIVA wall-clock execution speed and real-time factor.
+2. Standardized 60-minute TIVA wall-clock execution speed and real-time factor.
 """
 
 from __future__ import annotations
@@ -40,8 +39,6 @@ from validation.comparison.adapters import (  # noqa: E402
     RESULTS_DIR,
     SU_2023_HEMO_OVERRIDES,
     PatientSpec,
-    import_ares,
-    import_pas,
     replay_hemo_anasim,
     replay_hemo_ares,
     replay_hemo_pas,
@@ -434,100 +431,7 @@ def run_prospective_trials() -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# 2. Rocuronium 0.6 mg/kg NMB onset & clinical duration (AnaSim vs PAS vs AReS)
-# ---------------------------------------------------------------------------
-
-def run_rocuronium_benchmark() -> list[dict[str, Any]]:
-    """Compare rocuronium 0.6 mg/kg IV bolus onset & recovery under TIVA across simulators."""
-    spec = PatientSpec(age=45.0, height_cm=175.0, weight_kg=75.0, sex="male")
-    dose_mg = 0.6 * spec.weight_kg
-    dur_s = 5400
-    rows: list[dict[str, Any]] = []
-
-    eng = SimulationEngine(
-        spec.to_anasim_patient(),
-        SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1),
-    )
-    eng.start()
-    eng.give_drug_bolus("roc", dose_mg)
-    t_on, t_25, t_tof70, t_tof90 = None, None, None, None
-    max_ce = 0.0
-    for sec in range(1, dur_s + 1):
-        step_headless(eng, 1.0)
-        max_ce = max(max_ce, float(eng.state.roc_ce))
-        if t_on is None and eng.state.twitch <= 10.0:
-            t_on = sec
-        if sec > 300 and t_25 is None and eng.state.twitch >= 25.0:
-            t_25 = sec
-        if sec > 300 and t_tof70 is None and eng.state.tof >= 70.0:
-            t_tof70 = sec
-        if sec > 300 and t_tof90 is None and eng.state.tof >= 90.0:
-            t_tof90 = sec
-    rows.append({
-        "model": "AnaSim (Kleijn, TIVA)",
-        "output_type": "Continuous T1 & TOF (%)",
-        "max_ce_ug_ml": round(max_ce, 2),
-        "onset_s": t_on,
-        "dur_t25_min": round(t_25 / 60.0, 1) if t_25 else None,
-        "tof70_min": round(t_tof70 / 60.0, 1) if t_tof70 else None,
-        "tof90_min": round(t_tof90 / 60.0, 1) if t_tof90 else None,
-    })
-
-    pas = import_pas()
-    u_roc = np.zeros(dur_s, dtype=float)
-    u_roc[:5] = dose_mg / 5.0
-    for rmod in ("Wierda", "Szenohradszky"):
-        pk = pas["CompartmentModel"](spec.pas_char, spec.pas_lbm, drug="Rocuronium", model=rmod, ts=1.0)
-        tof_m = pas["TOF_model"](spec.pas_char, drug="Rocuronium", hill_model=rmod)
-        xr = pk.full_sim(u_roc)
-        t1 = tof_m.compute_tof(xr[3, :])
-        idx_on = np.flatnonzero(t1 <= 10.0)
-        idx_25 = np.flatnonzero((np.arange(dur_s) > 300) & (t1 >= 25.0))
-        idx_70 = np.flatnonzero((np.arange(dur_s) > 300) & (t1 >= 70.0))
-        idx_90 = np.flatnonzero((np.arange(dur_s) > 300) & (t1 >= 90.0))
-        rows.append({
-            "model": f"PAS 2.0 ({rmod})",
-            "output_type": "Continuous T1/T0 (%)",
-            "max_ce_ug_ml": round(float(xr[3].max()), 2),
-            "onset_s": int(idx_on[0]) if len(idx_on) else None,
-            "dur_t25_min": round(float(idx_25[0]) / 60.0, 1) if len(idx_25) else None,
-            "tof70_min": round(float(idx_70[0]) / 60.0, 1) if len(idx_70) else None,
-            "tof90_min": round(float(idx_90[0]) / 60.0, 1) if len(idx_90) else None,
-        })
-
-    ares = import_ares()
-    sim = ares["Simulator"]()
-    sim.init_simulation_from_data(
-        spec.ares_data,
-        t_sim=dur_s,
-        t_s=5,
-        opiates=False,
-        blood_sampling=ares["BloodSampling"].ARTERIAL,
-        pk_models={"prop": ares["Model"].ELEVELD, "remi": ares["Model"].MINTO, "rocu": ares["Model"].DAHE},
-        pd_models={"prop": ares["Model"].ELEVELD, "remi": ares["Model"].MINTO},
-        interaction=ares["Interaction"].NO_INTERACTION,
-        doh_measure=ares["DoHMeasure"].BIS,
-    )
-    for k in range(dur_s // 5):
-        sim.one_step_simulation(0.0, 0.0, 0.0, dose_mg / 5.0 if k == 0 else 0.0)
-    h = sim.get_patient_state_history()
-    p_deep = np.asarray(h["NMB_m1"]) + np.asarray(h["NMB_m2"]) + np.asarray(h["NMB_m3"])
-    deep_idx = np.flatnonzero(p_deep >= 0.5)
-    rows.append({
-        "model": "AReS (De Haes / Couto)",
-        "output_type": "Categorical P(m0..m3)",
-        "max_ce_ug_ml": round(float(np.max(h["ce_rocu"])), 2),
-        "onset_s": int(deep_idx[0]) if len(deep_idx) else None,
-        "dur_t25_min": round(float(deep_idx[-1]) / 60.0, 1) if len(deep_idx) else None,
-        "tof70_min": None,
-        "tof90_min": None,
-        "note": "P(deep+profound >= 0.5)",
-    })
-    return rows
-
-
-# ---------------------------------------------------------------------------
-# 3. Computational performance benchmark (60-min TIVA simulation)
+# 2. Computational performance benchmark (60-min TIVA simulation)
 # ---------------------------------------------------------------------------
 
 def run_performance_benchmark(repeats: int = 3) -> list[dict[str, Any]]:
@@ -581,12 +485,11 @@ def run_performance_benchmark(repeats: int = 3) -> list[dict[str, Any]]:
 
 def _render_report(
     trials: list[dict[str, Any]],
-    nmb_rows: list[dict[str, Any]],
     perf_rows: list[dict[str, Any]],
 ) -> tuple[str, dict[str, Any]]:
     date = datetime.now(UTC).strftime("%Y-%m-%d")
     lines = [
-        "# Head-to-head prospective clinical trials, NMB, and performance benchmark",
+        "# Head-to-head prospective clinical trials and performance benchmark",
         "",
         f"Generated {date}.",
         "",
@@ -627,25 +530,7 @@ def _render_report(
 
     lines += [
         "",
-        "## 2. Rocuronium 0.6 mg/kg (2x ED95) onset and clinical duration under TIVA",
-        "",
-        "Reference adult TIVA ranges: onset to T1 <= 10% ~60-90 s; clinical duration to T1 >= 25% ~30-42 min",
-        "(Wierda 1991; van Miert 1997; Lowry 1998).",
-        "",
-        "| Simulator / Model | Output | Peak Ce (ug/mL) | Onset <=10% (s) | Duration T1>=25% (min) | TOF>=70% (min) | TOF>=90% (min) |",
-        "|---|---|---:|---:|---:|---:|---:|",
-    ]
-    for r in nmb_rows:
-        on_s = str(r["onset_s"]) if r["onset_s"] is not None else "-"
-        d25 = f"{r['dur_t25_min']:.1f}" if r["dur_t25_min"] is not None else "-"
-        t70 = f"{r['tof70_min']:.1f}" if r["tof70_min"] is not None else "-"
-        t90 = f"{r['tof90_min']:.1f}" if r["tof90_min"] is not None else "-"
-        note = f" ({r['note']})" if r.get("note") else ""
-        lines.append(f"| {r['model']}{note} | {r['output_type']} | {r['max_ce_ug_ml']:.2f} | {on_s} | {d25} | {t70} | {t90} |")
-
-    lines += [
-        "",
-        "## 3. Computational performance (60-minute TIVA patient simulation)",
+        "## 2. Computational performance (60-minute TIVA patient simulation)",
         "",
         "| Simulator configuration | Wall-clock time (s) | Real-time factor (x) |",
         "|---|---:|---:|",
@@ -657,7 +542,6 @@ def _render_report(
     payload = {
         "generated": date,
         "prospective_trials": trials,
-        "rocuronium_nmb": nmb_rows,
         "performance": perf_rows,
     }
     return "\n".join(lines), payload
@@ -670,11 +554,10 @@ def main() -> None:
     args = parser.parse_args()
 
     trials = run_prospective_trials()
-    nmb_rows = run_rocuronium_benchmark()
     perf_rows = run_performance_benchmark(repeats=args.repeats)
 
     args.output.mkdir(parents=True, exist_ok=True)
-    md, payload = _render_report(trials, nmb_rows, perf_rows)
+    md, payload = _render_report(trials, perf_rows)
     (args.output / "compare_trials_and_perf.md").write_text(md, encoding="utf-8")
     (args.output / "compare_trials_and_perf.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(md)

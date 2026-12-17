@@ -64,9 +64,6 @@ class GlucoseState:
     arterial_glucose_mg_dl: float = 90.0  # Arterial/POC glucose; frozen during zero-flow arrest
     insulin_mu_l: float = 10.0  # Arterial plasma insulin (endogenous + exogenous), mU/L = µU/mL
     endogenous_insulin_mu_l: float = 10.0  # Endogenous plasma insulin, mU/L
-    hepatic_insulin_mu_l: float = 10.0  # Fast hepatic insulin pool, mU/L
-    remote_insulin_mu_l: float = 10.0  # Remote interstitial insulin pool, mU/L
-    glucagon_drive: float = 0.0  # Counterregulatory glucagon response above basal (0-1)
     hypoglycemic_epi_ng_ml: float = 0.0  # Endogenous hypoglycemic epinephrine surge (ng/mL)
     insulin_k_uptake: float = 0.0  # Insulin-mediated plasma K+ equilibrium shift (mmol/L) for FluidBalance
     glycosuria_mg_min: float = 0.0  # Urinary glucose excretion (mg/min)
@@ -264,8 +261,6 @@ class GlucoseModel:
             arterial_glucose_mg_dl=self.baseline_glucose_mg_dl,
             insulin_mu_l=self._init_insulin_mu_l,
             endogenous_insulin_mu_l=self._init_insulin_mu_l,
-            hepatic_insulin_mu_l=self._init_insulin_mu_l,
-            remote_insulin_mu_l=self._init_insulin_mu_l,
             egp_mg_kg_min=init_egp,
             rd_mg_kg_min=init_rd,
             glycosuria_mg_min=init_uge,
@@ -312,9 +307,6 @@ class GlucoseModel:
         st.arterial_glucose_mg_dl = self.baseline_glucose_mg_dl
         st.insulin_mu_l = self._init_insulin_mu_l
         st.endogenous_insulin_mu_l = self._init_insulin_mu_l
-        st.hepatic_insulin_mu_l = self._init_insulin_mu_l
-        st.remote_insulin_mu_l = self._init_insulin_mu_l
-        st.glucagon_drive = 0.0
         st.hypoglycemic_epi_ng_ml = 0.0
         st.insulin_k_uptake = 0.0
         st.glycosuria_mg_min = init_uge
@@ -936,9 +928,6 @@ class GlucoseModel:
         st.arterial_glucose_mg_dl = self._arterial_glucose_mg_dl
         st.endogenous_insulin_mu_l = self._endo_insulin_c1
         st.insulin_mu_l = self._arterial_insulin_mu_l
-        st.hepatic_insulin_mu_l = self._hepatic_insulin
-        st.remote_insulin_mu_l = self._remote_insulin
-        st.glucagon_drive = self._glucagon_drive
         st.hypoglycemic_epi_ng_ml = self._hypo_epi_ng_ml
         st.insulin_k_uptake = insulin_k_uptake
         st.glycosuria_mg_min = uge_mg_min

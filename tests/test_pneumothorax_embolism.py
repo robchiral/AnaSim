@@ -5,6 +5,8 @@ import copy
 import pytest
 
 from anasim.core.state import SimulationConfig
+from anasim.physiology.embolism import PulmonaryEmbolismModel
+from anasim.physiology.pneumoperitoneum import PneumoperitoneumModel
 
 
 @pytest.mark.clinical
@@ -125,17 +127,20 @@ def test_massive_pe_deadspace_etco2_drop_pvr_and_thrombolysis(engine_factory, ad
     assert engine.state.co < 0.72 * co0
     assert engine.state.map < map0 - 18.0
 
-    # Thrombolysis dissolves clot and restores pulmonary blood flow and EtCO2.
+    # Thrombolysis dissolves clot over clinical Dalla-Volta 1992 / Meneveau 1998 timescales
+    # (base tau = 12 min, effective ~18-20 min under PE hypoperfusion; substantial pulmonary
+    # hemodynamic recovery by 45-60 min).
     engine.give_thrombolysis()
-    advance_time(engine, 240.0, dt=1.0, monitors=False)
-    assert engine.state.pe_obstruction < 0.25
-    assert engine.state.etco2 > et0 - 8.0
-    assert engine.state.map > map0 - 10.0
+    advance_time(engine, 2700.0, dt=2.0, monitors=False)
+    assert engine.state.pe_obstruction < 0.30
+    assert engine.state.etco2 > et0 - 10.0
+    assert engine.state.map > map0 - 12.0
 
 
 def test_massive_pe_heparin_endogenous_lysis_and_early_thrombolysis_floor(engine_factory, advance_time):
-    """Therapeutic heparin drives slow endogenous PE lysis, and early thrombolysis below the
-    residual floor never grows clot obstruction upward."""
+    """Therapeutic heparin halts propagation with minimal acute dissolution (Dalla-Volta 1992
+    showed -0.4% Miller score at 2 h angiography on heparin alone) and slow multi-hour
+    endogenous lysis, while early thrombolysis never grows clot obstruction upward."""
     hep = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True,
     )
@@ -144,9 +149,30 @@ def test_massive_pe_heparin_endogenous_lysis_and_early_thrombolysis_floor(engine
     ctrl = copy.deepcopy(hep)
     obs_peak = hep.state.pe_obstruction
     hep.give_drug_bolus("heparin", 7000.0)
-    advance_time(hep, 600.0, dt=2.0, monitors=False)
-    advance_time(ctrl, 600.0, dt=2.0, monitors=False)
-    assert hep.state.pe_obstruction < obs_peak - 0.008
+    # Minimal acute lysis at 10 min (consistent with Dalla-Volta 1992 2 h heparin control);
+    # measurable slow endogenous lysis over subsequent hours.
+    advance_time(hep, 600.0, dt=5.0, monitors=False)
+    assert hep.state.pe_obstruction > obs_peak - 0.02
+    # Advance the multi-hour endogenous lysis tail on the coupled heparin/coagulation/PE submodels
+    # after verifying 10-min full-engine wiring, then resync through one engine step.
+    hep_pulm = max(0.0, hep.state.pulmonary_flow / max(1e-6, hep.hemo.base_co_l_min))
+    ctrl_pulm = max(0.0, ctrl.state.pulmonary_flow / max(1e-6, ctrl.hemo.base_co_l_min))
+    for _ in range(50):
+        hep.coagulation.step(
+            60.0, hep.pk["heparin"], hep.pk["protamine"],
+            temp_c=hep.state.temp_c, ph=hep.state.ph, hematocrit=hep.state.hct,
+            plasma_volume_ml=hep.hemo.fluids.active_plasma_l * 1000.0,
+            blood_volume_ml=hep.hemo.blood_volume,
+        )
+        hep.embolism.step(
+            60.0, heparin_u_ml=hep.coagulation.state.heparin_u_ml,
+            circulation=1.0, pulmonary_circulation=hep_pulm,
+        )
+    for _ in range(60):
+        ctrl.embolism.step(60.0, heparin_u_ml=0.0, circulation=1.0, pulmonary_circulation=ctrl_pulm)
+    advance_time(hep, 1.0, dt=1.0, monitors=False)
+    advance_time(ctrl, 1.0, dt=1.0, monitors=False)
+    assert hep.state.pe_obstruction < obs_peak - 0.01
     assert hep.state.pe_obstruction < ctrl.state.pe_obstruction - 0.015
 
     early = engine_factory(
@@ -344,7 +370,7 @@ def test_thrombolysis_makes_progress_at_small_dt():
     pe_fine.give_thrombolysis()
     for _ in range(12000):
         pe_fine.step(0.01)
-    assert pe_fine.pe_obstruction < obs0 - 0.05
+    assert pe_fine.pe_obstruction < obs0 - 0.012
 
 
 @pytest.mark.invariant
@@ -469,3 +495,112 @@ def test_zero_delivery_pcv_does_not_expand_pneumothorax_like_active_ppv(engine_f
     advance_time(ppv_eng, 10.0, dt=0.5, monitors=False)
     assert v_eng.pneumothorax.total_volume_l <= vol0 + 0.01
     assert ppv_eng.pneumothorax.total_volume_l > v_eng.pneumothorax.total_volume_l + 0.05
+
+
+@pytest.mark.clinical
+def test_takata_1990_kashtan_1981_pneumoperitoneum_zone_ii_vs_zone_iii_venous_return():
+    """Canine Takata 1990 / Kashtan 1981: Zone III hypervolemia preserves venous return while Zone II hypovolemia collapses it."""
+    p = PneumoperitoneumModel()
+    p.start(15.0)
+    for _ in range(60):
+        p.step(5.0)
+
+    mcfp_z3, r_z3 = p.venous_return_effects(mcfp_mmhg=16.0, rap_tm_mmhg=12.0)
+    mcfp_z2, r_z2 = p.venous_return_effects(mcfp_mmhg=6.0, rap_tm_mmhg=2.0)
+    assert r_z2 > r_z3
+    assert mcfp_z3 > mcfp_z2
+
+
+@pytest.mark.clinical
+def test_demyttenaere_2007_pneumoperitoneum_reversible_oliguria_and_vagal_bradycardia(engine_factory, advance_time):
+    """15 mmHg IAP reduces renal perfusion and urine output reversibly (animal RBF and
+    human/animal renal function review in Demyttenaere 2007); initial insufflation also
+    triggers a calibrated transient vagal HR dip blocked by atropine."""
+    p = PneumoperitoneumModel()
+    p.start(15.0)
+    p.step(5.0)
+    assert p.vagal_hr_delta_bpm < -2.0
+
+    for _ in range(60):
+        p.step(5.0)
+    assert p.renal_perfusion_factor < 0.70
+
+    p.stop()
+    for _ in range(60):
+        p.step(5.0)
+    assert p.renal_perfusion_factor > 0.95
+
+    # Paired insufflation vs sham control (both unblocked and atropinized).
+    base_raw = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=13), start=True)
+    advance_time(base_raw, 60.0, dt=1.0, monitors=False)
+    raw_sham = copy.deepcopy(base_raw)
+    raw_insuff = copy.deepcopy(base_raw)
+    raw_insuff.start_pneumoperitoneum(15.0)
+    advance_time(raw_sham, 15.0, dt=0.5, monitors=False)
+    advance_time(raw_insuff, 15.0, dt=0.5, monitors=False)
+    raw_insuff_dip = raw_insuff.state.hr - raw_sham.state.hr
+    assert raw_insuff_dip < -2.0
+
+    base_atr = copy.deepcopy(base_raw)
+    base_atr.give_drug_bolus("atropine", 1.0)
+    advance_time(base_atr, 60.0, dt=1.0, monitors=False)
+    atr_sham = copy.deepcopy(base_atr)
+    atr_insuff = copy.deepcopy(base_atr)
+    atr_insuff.start_pneumoperitoneum(15.0)
+    advance_time(atr_sham, 15.0, dt=0.5, monitors=False)
+    advance_time(atr_insuff, 15.0, dt=0.5, monitors=False)
+    atr_insuff_dip = atr_insuff.state.hr - atr_sham.state.hr
+    assert atr_insuff_dip > raw_insuff_dip + 1.5
+
+    # Sustained 15 mmHg IAP under propofol TIVA stays in Zone III (Odeberg 1994: MAP rises,
+    # modest CO drop) while reducing urine output (Demyttenaere 2007).
+    tiva_base = copy.deepcopy(base_raw)
+    tiva_insuff = copy.deepcopy(base_raw)
+    u_sham0 = tiva_base.state.urine_out_ml
+    u_insuff0 = tiva_insuff.state.urine_out_ml
+    tiva_insuff.start_pneumoperitoneum(15.0)
+    advance_time(tiva_base, 900.0, dt=2.0, monitors=False)
+    advance_time(tiva_insuff, 900.0, dt=2.0, monitors=False)
+    assert tiva_insuff.state.map > tiva_base.state.map + 8.0
+    assert tiva_insuff.state.co > 0.65 * tiva_base.state.co
+    assert (tiva_insuff.state.urine_out_ml - u_insuff0) < 0.75 * (tiva_base.state.urine_out_ml - u_sham0)
+
+
+@pytest.mark.invariant
+def test_embolism_zero_pulm_flow_thrombolysis_and_pneumo_vagal_dt_invariance():
+    """Systemic thrombolysis during zero pulmonary flow expires undelivered drug cleanly,
+    VAE PEEP fallback avoids double-counting CVP, and pneumoperitoneum vagal stretch is dt-invariant."""
+    pe = PulmonaryEmbolismModel()
+    pe.start_pe(0.65)
+    for _ in range(30):
+        pe.step(2.0, circulation=0.8, pulmonary_circulation=0.8)
+    pe.give_thrombolysis(circulation=0.8, pulmonary_circulation=0.0)
+    for _ in range(180):
+        pe.step(20.0, circulation=0.8, pulmonary_circulation=0.0)
+    assert pe.thrombolysis_active is False
+    assert pe.pe_obstruction > 0.50
+
+    p_fine = PneumoperitoneumModel()
+    p_coarse = PneumoperitoneumModel()
+    p_fine.start(15.0)
+    p_coarse.start(15.0)
+    for _ in range(20):
+        p_fine.step(0.5)
+    p_coarse.step(10.0)
+    assert p_coarse.vagal_hr_delta_bpm == pytest.approx(p_fine.vagal_hr_delta_bpm, abs=0.25)
+
+
+@pytest.mark.clinical
+def test_dalla_volta_1992_meneveau_1998_pe_thrombolysis_vs_heparin_lysis_kinetics():
+    """Dalla-Volta 1992 / Meneveau 1998: systemic alteplase dissolves PE far faster than heparin alone."""
+    pe_tpa = PulmonaryEmbolismModel()
+    pe_hep = PulmonaryEmbolismModel()
+    pe_tpa.start_pe(0.75)
+    pe_hep.start_pe(0.75)
+    pe_tpa.give_thrombolysis()
+
+    for _ in range(36):
+        pe_tpa.step(100.0, circulation=0.8, heparin_u_ml=0.0)
+        pe_hep.step(100.0, circulation=0.8, heparin_u_ml=0.5)
+    assert pe_tpa.pe_obstruction < 0.25
+    assert pe_hep.pe_obstruction > 0.50

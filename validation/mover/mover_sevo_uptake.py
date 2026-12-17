@@ -112,7 +112,11 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     # Replay on a 5-s step grid with piecewise-linear 1-min FiSevo.
-    grid = np.arange(t_on, t_end + 1.0, 5.0)
+    # Start one adjacent pre-onset sample earlier (up to 120 s) so the initial
+    # ramp into t_on is integrated rather than starting predicted EtSevo at 0.
+    t_prev = float(t_s[on_idx[0] - 1]) if on_idx[0] > 0 else t_on
+    t_start = t_prev if (0.0 < t_on - t_prev <= 120.0) else t_on
+    grid = np.arange(t_start, t_end + 1.0, 5.0)
     fi_grid = np.interp(grid, t_s, fi_pct, left=0.0, right=float(fi_pct[-1]))
 
     patient = patient_from_mover(row, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)

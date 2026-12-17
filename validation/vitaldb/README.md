@@ -60,7 +60,7 @@ and 95% confidence intervals.
 | `vitaldb_co.py` | [results/vitaldb_co.md](results/vitaldb_co.md) | Paired pre-incision to surgery CO, SV, and SVR against EV1000 and Vigileo |
 | `vitaldb_vasopressors.py` | [results/vitaldb_vasopressors.md](results/vitaldb_vasopressors.md) | Continuous norepinephrine and phenylephrine infusions and acute step-ups |
 | `vitaldb_laparoscopy.py` | [results/vitaldb_laparoscopy.md](results/vitaldb_laparoscopy.md) | Paired pre-incision to surgery compliance, EtCO₂, VCO₂ proxy, and untreated MAP in open vs laparoscopic or robotic surgery |
-| `vitaldb_labs.py` | [results/vitaldb_labs.md](results/vitaldb_labs.md) | Settled intraoperative ABGs, `PaCO2 - EtCO2`, acid-base, hemodilution Hb, glucose, iCa²⁺, and lactate |
+| `vitaldb_labs.py` | [results/vitaldb_labs.md](results/vitaldb_labs.md) | Settled intraoperative ABGs, `PaCO2 - EtCO2`, acid-base, hemodilution Hb, glucose, and lactate |
 | `vitaldb_temperature.py` | [results/vitaldb_temperature.md](results/vitaldb_temperature.md) | 30- and 60-minute post-equilibration core temperature trajectories across BMI, age, approach, and warming |
 
 ## Hemodynamics

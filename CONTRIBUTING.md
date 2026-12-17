@@ -82,12 +82,12 @@ python scripts/capture_demo.py
 
 ```bash
 python scripts/run_benchmarks.py --bench engine,tci,monitor --repeat 3
-node scripts/pyodide_bench.mjs
+node scripts/pyodide_tests.mjs tests/test_web.py tests/test_core_engine.py -q
 ```
 
 Add a workload that exercises the change if none exists. Compare timings,
-numerical results, and waveforms with the same seeds, settings, and step sizes.
-Report native Python and Pyodide timings separately. Use `--profile` to find
+numerical results, and waveforms with the same seeds, settings, and step sizes,
+and confirm Pyodide parity after engine or web changes. Use `--profile` to find
 slow functions, but measure timings without it.
 
 ## Documentation

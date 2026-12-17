@@ -14,15 +14,18 @@
 - Added hypokalemia and hypocalcemia ECG morphology changes.
 - Added transient optical pulse-oximetry desaturation after intravenous
   methylene blue.
-- Added heparin-specific ROTEM differentiation and acidemic hyperfibrinolysis.
+- Added tranexamic acid, heparin-specific ROTEM differentiation, and acidemic
+  or thrombolytic hyperfibrinolysis.
 - Added acute strong-ion equilibration for rapid fluid loads.
-- Added ASRA neuraxial anticoagulation warnings and calibrated gestational
-  neuraxial spread.
+- Added session blocking guardrails for unsafe bypass, anticoagulation, airway,
+  and cumulative-dose actions, an epidural catheter removal control, and
+  calibrated gestational neuraxial spread.
 - Calibrated BIS EMG responses for paralysis, sedation, and seizure artifact.
-- Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage, and
-  cardioplegia handling.
-- Improved respiratory, airway, and neuromuscular physiology across obesity,
-  laparoscopy, opioid reversal, and airway removal.
+- Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage,
+  post-bypass vasoplegia, rewarming and suction alarms, and cardioplegia
+  handling.
+- Improved respiratory, airway, anesthetic, and neuromuscular interactions
+  across obesity, laparoscopy, opioid reversal, and airway removal.
 - Added stimulation and responsiveness checks for eFONA, SGA, and oral-airway
   placement, and simplified difficult-airway controls.
 - Improved arterial pulse amplification, late-pregnancy insulin resistance, and

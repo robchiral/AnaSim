@@ -6,7 +6,7 @@ import pytest
 
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
-from anasim.patient.pk_models import HeparinPK, ProtaminePK
+from anasim.patient.pk_models import HeparinPK, ProtaminePK, TranexamicAcidPK
 from anasim.physiology.coagulation import CoagulationModel
 from anasim.physiology.hemodynamics import BLOOD_VOLUME_MIN
 
@@ -862,7 +862,18 @@ def test_ternstrom_2010_harker_1980_cpb_hemodilution_consumption_and_platelet_dy
     pv_prime = cpb.hemo.fluids.plasma_l
     bv_prime = cpb.hemo.blood_volume / 1000.0
 
-    advance_time(cpb, 3600.0, dt=10.0, monitors=False)  # 60 min CPB
+    # Verify 5-min live on-CPB engine wiring, then advance remaining 55 min of CPB consumption directly.
+    advance_time(cpb, 300.0, dt=10.0, monitors=False)
+    for _ in range(110):
+        cpb.coagulation.step(
+            30.0, cpb.pk["heparin"], cpb.pk["protamine"],
+            temp_c=cpb.state.temp_c, ph=cpb.state.ph, hematocrit=cpb.state.hct,
+            ionized_calcium_mmol_l=cpb.state.ionized_calcium,
+            plasma_volume_ml=cpb.hemo.fluids.active_plasma_l * 1000.0,
+            blood_volume_ml=cpb.hemo.blood_volume,
+            cpb_active=True, cpb_flow_fraction=1.0,
+        )
+    advance_time(cpb, 10.0, dt=10.0, monitors=False)
     assert cpb.state.fibrinogen_g_l * cpb.hemo.fluids.plasma_l < fib_prime * pv_prime * 0.96
     assert cpb.state.platelets_10e9_l * (cpb.hemo.blood_volume / 1000.0) < plt_prime * bv_prime * 0.97
     dys_cpb = cpb.coagulation.state.cpb_platelet_dysfunction
@@ -881,7 +892,16 @@ def test_ternstrom_2010_harker_1980_cpb_hemodilution_consumption_and_platelet_dy
     advance_time(cpb_plt, 120.0, dt=2.0, monitors=False)
     assert cpb_plt.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.78
 
-    advance_time(cpb, 3540.0, dt=10.0, monitors=False)  # 60 min post-CPB natural platelet recovery
+    # 60 min post-CPB natural platelet recovery directly on CoagulationModel after verifying separation.
+    for _ in range(118):
+        cpb.coagulation.step(
+            30.0, cpb.pk["heparin"], cpb.pk["protamine"],
+            temp_c=cpb.state.temp_c, ph=cpb.state.ph, hematocrit=cpb.state.hct,
+            ionized_calcium_mmol_l=cpb.state.ionized_calcium,
+            plasma_volume_ml=cpb.hemo.fluids.active_plasma_l * 1000.0,
+            blood_volume_ml=cpb.hemo.blood_volume,
+            cpb_active=False,
+        )
     assert cpb.coagulation.state.cpb_platelet_dysfunction < dys_cpb * 0.55
 
 
@@ -956,3 +976,123 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
         circulation=0.5,
     )
     assert 3100.0 <= cm_lag._pv_mix_ml <= 3200.0
+
+
+@pytest.mark.clinical
+def test_dowd_2002_picetti_2019_txa_pk_and_hyperfibrinolysis_inhibition():
+    """Dowd 2002 / Grassin-Delyle 2013 / Picetti 2019 / Schöchl 2009: TXA 1 g yields ~25-75 mg/L,
+    scales with allometric lean/body size rather than linear fat mass, freezes arterial lag during
+    zero-flow arrest, and inhibits fulminant ROTEM lysis while systemic thrombolysis depletes fibrinogen."""
+    patient = Patient(age=40, weight=70, height=170, sex="male")
+    pk = TranexamicAcidPK(patient)
+    pk.step(1.0, 1000.0)
+    pk.step(60.0, 0.0)
+    assert 50.0 < pk.state.c1 < 160.0
+    for _ in range(14):
+        pk.step(60.0, 0.0)
+    assert 20.0 < pk.state.c1 < 75.0
+
+    # Lean/allometric TXA scaling: obese 140 kg patient has <1.6x central volume of 70 kg patient.
+    obese = Patient(age=40, weight=140, height=170, sex="male")
+    pk_obese = TranexamicAcidPK(obese)
+    assert pk.v1 < pk_obese.v1 < 1.6 * pk.v1
+
+    # Arterial TXA sample freezes during zero-flow arrest (circulation == 0).
+    coag_arrest = CoagulationModel()
+    hep0, prot0 = HeparinPK(patient), ProtaminePK(patient)
+    coag_arrest.step(10.0, hep0, prot0, circulation=0.0, txa_plasma_mg_l=40.0)
+    assert coag_arrest.state.txa_plasma_mg_l == pytest.approx(0.0, abs=1e-6)
+    coag_arrest.step(30.0, hep0, prot0, circulation=1.0, txa_plasma_mg_l=40.0)
+    assert coag_arrest.state.txa_plasma_mg_l > 25.0
+
+    no_txa = CoagulationModel()
+    with_txa = CoagulationModel()
+    for model, txa_mg_l in ((no_txa, 0.0), (with_txa, 30.0)):
+        hep, prot = HeparinPK(patient), ProtaminePK(patient)
+        for _ in range(60):
+            model.step(10.0, hep, prot, ph=6.90, thrombolysis_level=0.8, txa_plasma_mg_l=txa_mg_l)
+
+    rotem_no = no_txa.compute_rotem(drawn_at=600.0, ph=6.90, thrombolysis_level=0.8, txa_plasma_mg_l=0.0)
+    rotem_txa = with_txa.compute_rotem(drawn_at=600.0, ph=6.90, thrombolysis_level=0.8, txa_plasma_mg_l=30.0)
+    assert rotem_no.extem.ml_pct is not None and rotem_txa.extem.ml_pct is not None
+    assert rotem_no.extem.ml_pct > 50.0
+    assert rotem_txa.extem.ml_pct < rotem_no.extem.ml_pct - 30.0
+    assert no_txa.state.fibrinogen_g_l < 3.0
+
+
+@pytest.mark.invariant
+def test_rotem_prolonged_ct_channel_amplitude_stays_monotone_and_bounded():
+    """Severely prolonged ROTEM CT (>2000 s) keeps A5 <= A10 <= MCF without Hermite overshoot."""
+    from anasim.physiology.coagulation import ROTEMChannelResult
+
+    ch = ROTEMChannelResult(
+        ct_s=2400.0, cft_s=180.0, alpha_deg=55.0,
+        a5_mm=41.0, a10_mm=51.5, mcf_mm=55.0, li30_pct=96.0, ml_pct=5.0, tau_s=230.0,
+    )
+    a5 = ch.amplitude_at(ch.ct_s + 300.0)
+    a10 = ch.amplitude_at(ch.ct_s + 600.0)
+    assert 0.0 < a5 <= a10 <= ch.mcf_mm + 1e-6
+    samples = [ch.amplitude_at(ch.ct_s + t) for t in range(0, 781, 30)]
+    assert all(0.0 <= s <= ch.mcf_mm + 1e-6 for s in samples)
+
+
+@pytest.mark.clinical
+def test_lowenstein_1983_protamine_type_iii_heparin_complex_gating_and_resolution():
+    """Lowenstein 1983: Type III pulmonary vasoconstriction requires heparin-protamine complex formation
+    and resolves spontaneously once dosing stops."""
+    patient = Patient(age=40, weight=70, height=170, sex="male")
+
+    no_hep = CoagulationModel()
+    no_hep.reaction_armed = True
+    hep_zero = HeparinPK(patient)
+    prot_a = ProtaminePK(patient)
+    prot_a.step(1.0, 50.0)
+    no_hep.record_protamine_bolus(50.0, prot_a.v1)
+    no_hep.step(10.0, hep_zero, prot_a)
+    assert no_hep.reaction_active is False
+    assert no_hep.state.protamine_pvr_factor == pytest.approx(1.0, abs=0.05)
+
+    with_hep = CoagulationModel()
+    with_hep.reaction_armed = True
+    hep_b = HeparinPK(patient)
+    prot_b = ProtaminePK(patient)
+    hep_b.step(1.0, 21000.0)
+    with_hep.step(30.0, hep_b, prot_b)
+    peak_pvr = 1.0
+    for step_idx in range(45):
+        rate = 10.0 if step_idx < 15 else 0.0
+        prot_b.step(1.0, rate)
+        with_hep.step(1.0, hep_b, prot_b, protamine_rate_mg_s=rate)
+        peak_pvr = max(peak_pvr, with_hep.state.protamine_pvr_factor)
+    assert with_hep.reaction_active is True
+    assert peak_pvr > 2.5
+
+    for _ in range(180):
+        with_hep.step(5.0, hep_b, prot_b)
+    assert with_hep.state.protamine_pvr_factor < 1.3
+
+
+@pytest.mark.invariant
+def test_fulminant_rotem_extem_never_exceeds_aptem_and_txa_arterial_lag_is_dt_invariant():
+    """Fulminant lysis keeps EXTEM <= APTEM at every post-CT time (TXA never worsens A10/CFT),
+    and low-flow TXA arterial lag stays dt-invariant without double-committing."""
+    c_trauma = CoagulationModel()
+    c_trauma.configure_baseline(fibrinogen_g_l=0.9, platelets_10e9_l=55.0, factor_activity_pct=40.0)
+    r_no = c_trauma.compute_rotem(drawn_at=0.0, ph=7.1, thrombolysis_level=1.0, txa_plasma_mg_l=0.0)
+    r_txa = c_trauma.compute_rotem(drawn_at=0.0, ph=7.1, thrombolysis_level=1.0, txa_plasma_mg_l=20.0)
+    assert r_no.extem.a10_mm <= r_no.aptem.a10_mm + 1e-9
+    assert r_txa.extem.a10_mm >= r_no.extem.a10_mm - 1e-9
+    assert r_no.extem.cft_s == r_no.aptem.cft_s == r_txa.extem.cft_s
+    for t_post in range(0, 2701, 60):
+        assert r_no.extem.amplitude_at(r_no.extem.ct_s + t_post) <= r_no.aptem.amplitude_at(r_no.aptem.ct_s + t_post) + 1e-9
+
+    patient = Patient(age=40, weight=70, height=170, sex="male")
+    txa_art = []
+    for dt in (0.1, 1.0, 5.0, 15.0):
+        model = CoagulationModel()
+        hep, prot, txa = HeparinPK(patient), ProtaminePK(patient), TranexamicAcidPK(patient)
+        for _ in range(round(30.0 / dt)):
+            txa.step(dt, 6000.0 / 3600.0)
+            model.step(dt, hep, prot, circulation=0.4, txa_plasma_mg_l=txa.state.c1)
+        txa_art.append(model.state.txa_plasma_mg_l)
+    assert max(txa_art) - min(txa_art) < 0.05

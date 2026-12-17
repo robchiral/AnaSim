@@ -44,6 +44,7 @@ def test_rejected_ventilator_updates_preserve_settings_and_gas_flows(awake_engin
         {"ie": "1:0"},
         {"vt": math.nan},
         {"fio2": math.inf},
+        {"fio2": 0.10},
         {"rr": -1},
         {"rr": None},
         {"mode": "SIMV"},
@@ -75,7 +76,6 @@ def test_rejected_ventilator_updates_preserve_settings_and_gas_flows(awake_engin
         lambda: VentSettings(peep=60.0),
         lambda: VentSettings(p_max=150.0),
         lambda: VentSettings(ie_ratio=20.0),
-        lambda: VentSettings(fio2=0.10),
     ):
         with pytest.raises(ValueError):
             bad_call()

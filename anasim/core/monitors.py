@@ -33,6 +33,7 @@ from anasim.physiology.resuscitation import (
 from .projection import (
     _effective_phase2_fade,
     arterial_static_pressure,
+    bis_effective_hypnotic_ce,
     bis_hypnotic_inputs,
     build_seeded_arterial_sample,
     cached_st_analyzable_scale,
@@ -462,8 +463,8 @@ def step_cardiac_monitors(
         * (1.0 - clamp01((magnesium_block - 0.55) / 0.40))
     )
     if hemo_state.paced_capture and pacemaker.atrial_capture:
-        atrial_cvp = True
-        atrial_cvp_scale = 1.0
+        atrial_cvp_scale = atrial_standstill_keep
+        atrial_cvp = atrial_cvp_scale > 0.0
     elif rhythm in _ATRIAL_RHYTHMS and not paced_wide and conduction_failure < JUNCTIONAL_FAILURE:
         atrial_cvp_scale = atrial_standstill_keep
         atrial_cvp = atrial_cvp_scale > 0.0
@@ -629,8 +630,8 @@ def step_cardiac_monitors(
                 else 0.0
             )
             if hemo_paced_capture and pacemaker.atrial_capture:
-                atrial_cvp = True
-                atrial_cvp_scale = 1.0
+                atrial_cvp_scale = atrial_standstill_keep
+                atrial_cvp = atrial_cvp_scale > 0.0
             elif new_rhythm in _ATRIAL_RHYTHMS and not paced_wide and conduction_failure < JUNCTIONAL_FAILURE:
                 atrial_cvp_scale = atrial_standstill_keep
                 atrial_cvp = atrial_cvp_scale > 0.0
@@ -784,12 +785,16 @@ def _step_nmb_monitor(engine: SimulationEngine, dt: float) -> None:
     state = engine.state
     nmb = engine.nmb
     if nmb.mode == "ptc":
-        sux_t1 = succinylcholine_twitch_fraction(state.succinylcholine_ce) if state.succinylcholine_ce > 0.0 else 1.0
+        ce_t1 = engine.tof_pd.ce_t1
+        sux_t1 = (
+            succinylcholine_twitch_fraction(state.succinylcholine_ce, roc_ce=ce_t1)
+            if state.succinylcholine_ce > 0.0
+            else 1.0
+        )
         phase2_fade = _effective_phase2_fade(engine)
         phase2_t1 = phase2_fade ** (1.0 / TOF_FADE_EXPONENT) if phase2_fade < 1.0 else 1.0
         dant_t1 = dantrolene_twitch_fraction(state.dantrolene_ce) if state.dantrolene_ce > 0.0 else 1.0
         mg_t1 = magnesium_muscle_strength(engine.hemo.effective_magnesium)
-        ce_t1 = engine.tof_pd.ce_t1
         muscle_sevo = engine.tof_pd.nmj_mac_sevo
         muscle_n2o = engine.tof_pd.nmj_mac_n2o
         deep_block_ratio = (
@@ -816,10 +821,14 @@ def _step_bis_display(engine: SimulationEngine, dt: float, bis_val: float) -> No
     decay_bis = math.exp(-dt / BIS_DISPLAY_TAU_S) if dt > 0.0 else 1.0
     bis_signal = engine.smooth_bis - engine._bis_noise
     bis_signal = decay_bis * bis_signal + (1.0 - decay_bis) * state.bis
-    engine._bis_noise = (
-        decay_bis * engine._bis_noise
-        + float(engine.rng.normal(0.0, BIS_NOISE_SD)) * math.sqrt(max(0.0, 1.0 - decay_bis * decay_bis))
-    )
+    if state.bis <= 0.05 and bis_signal <= 0.05:
+        engine._bis_noise = 0.0
+        bis_signal = 0.0
+    else:
+        engine._bis_noise = (
+            decay_bis * engine._bis_noise
+            + float(engine.rng.normal(0.0, BIS_NOISE_SD)) * math.sqrt(max(0.0, 1.0 - decay_bis * decay_bis))
+        )
     engine.smooth_bis = float(bis_signal + engine._bis_noise)
     state.display_bis = float(clamp(engine.smooth_bis, 0.0, 100.0))
 
@@ -847,22 +856,20 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
     engine.etco2_readout.resync_from_light()
     light_breath = getattr(engine, "_light_breath_state", None)
     engine._light_breath_state = None
-    if (
-        light_breath is not None
-        and _capno_sampling_possible(engine)
-        and not is_esophageal_intubation(engine)
-    ):
+    if light_breath is not None and _capno_sampling_possible(engine):
+        esoph = is_esophageal_intubation(engine)
         inspiring, insp_l, exp_l, b_t, et_pre = light_breath
-        port_share = delivered_fraction(engine) if circuit_connected(engine) else 0.0
+        port_share = 1.0 if esoph else (delivered_fraction(engine) if circuit_connected(engine) else 0.0)
         insp_port = max(0.0, insp_l * port_share)
         exp_port = max(0.0, exp_l * port_share)
         if insp_port > 1e-4:
             capno = engine.capno
             readout = engine.etco2_readout
-            obstruction = engine.airway_status.capno_obstruction
+            et_target = et_pre
+            obstruction = 0.55 if esoph else engine.airway_status.capno_obstruction
             cpr_osc = bool(hemo_state.compressions)
             insp_dt = max(0.1, min(b_t, 1.5)) if inspiring else max(0.5, min(b_t * 0.4, 1.5))
-            capno.step(insp_dt, insp_port, et_pre, obstruction, cpr_oscillating=cpr_osc)
+            capno.step(insp_dt, insp_port, et_target, obstruction, cpr_oscillating=cpr_osc)
             readout._insp_max_l = insp_port
             readout._inhale_dur_s = insp_dt
             readout._breath_was_full = insp_port > capno.dead_space
@@ -871,13 +878,14 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
                 n_exp = max(1, min(8, math.ceil(exp_port / 0.08)))
                 for _ in range(n_exp):
                     val = capno.step(
-                        exp_dt / n_exp, -exp_port / n_exp, et_pre, obstruction, cpr_oscillating=cpr_osc,
+                        exp_dt / n_exp, -exp_port / n_exp, et_target, obstruction, cpr_oscillating=cpr_osc,
                     )
                 readout._exhaling = True
                 readout._exhale_dur_s = exp_dt
                 readout._peak = max(0.0, float(val))
-                readout._peak_gases = readout.et_gases
-                readout._saw_exhale_gases = readout._has_gas_sample
+                if not esoph:
+                    readout._peak_gases = readout.et_gases
+                    readout._saw_exhale_gases = readout._has_gas_sample
             readout._last_breath_index = capno.breath_index
     airway_base = getattr(engine, "_light_airway_baseline", None)
     engine._light_airway_baseline = None
@@ -1066,7 +1074,11 @@ def _compute_alarm_values(
                     not engine._bis_anesthetized
                     and loc_val >= 0.80
                     and engine.bis.compute_bis(
-                        state.hypnotic_ce, mac_sevo, state.ketamine_ce, state.opioid_ce, temp_c=state.temp_c,
+                        bis_effective_hypnotic_ce(engine, mac_sevo),
+                        mac_sevo,
+                        state.ketamine_ce,
+                        state.opioid_ce,
+                        temp_c=state.temp_c,
                     ) < 65.0
                 )
                 bis_alarm = None if inducing_lag else bis_int
@@ -1117,7 +1129,7 @@ def _compute_alarm_values(
             if st_scale <= 0.01
             else display_tenths(max(0.0, state.st_depression_mv) * 10.0) / 10.0
         )
-    if bypass_silence or not sealed:
+    if bypass_silence or (not sealed and display_int(state.fio2 * 100.0) >= 18.0):
         fio2_alarm: float | None = None
     else:
         fio2_pct = display_int(state.fio2 * 100.0)
@@ -1175,6 +1187,10 @@ def _apply_instant_alarms(engine: SimulationEngine, bypass_silence: bool) -> Non
         state.alarms["ReservoirLow"] = {"low": True, "high": False}
     if engine.extracorporeal.is_active and engine.extracorporeal.state.arterial_line_high_alarm:
         state.alarms["ArtLinePressure"] = {"low": False, "high": True}
+    if engine.extracorporeal.is_active and engine.extracorporeal.state.venous_suction_alarm:
+        state.alarms["VenousSuction"] = {"low": True, "high": False}
+    if engine.extracorporeal.is_active and engine.extracorporeal.state.rewarming_gradient_alarm:
+        state.alarms["RewarmGradient"] = {"low": False, "high": True}
     if engine.extracorporeal.is_cpb and engine.extracorporeal.state.coronary_sinus_high_alarm:
         state.alarms["CSPressure"] = {"low": False, "high": True}
     gas_supply = engine.circuit.gas_supply

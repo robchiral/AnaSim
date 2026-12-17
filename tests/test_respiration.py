@@ -1393,3 +1393,171 @@ def test_post_apnea_reopening_with_low_vq_keeps_capillary_gas_bounded():
         assert math.isfinite(st.p_arterial_o2) and st.p_arterial_o2 >= 0.0
         assert math.isfinite(st.sao2) and 0.0 <= st.sao2 <= 100.0
         assert math.isfinite(st.pa_co2) and st.pa_co2 > 0.0
+
+
+@pytest.mark.clinical
+def test_sevoflurane_potentiates_hypercapnic_opioid_depression_while_hypoxic_drive_stays_additive():
+    """Dahan 2001 (n=9, clamped PETCO2 48.3 +/- 0.5 mmHg SEM): sub-anesthetic sevoflurane
+    and alfentanil (extended across opioids) synergistically depress resting hypercapnic
+    ventilation while hypoxic drive stays additive. Single-agent propofol C50 shift
+    (Olofsen 2010) remains unchanged."""
+    pt = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+    # Olofsen 2010 propofol-only C50 shift lowers opioid C50 and stacks further with sevoflurane.
+    prop_only_c50 = RespiratoryModel._anesthetic_opioid_c50_factor(1.0, 0.0)
+    assert 0.78 <= prop_only_c50 <= 0.90
+    assert RespiratoryModel._anesthetic_opioid_c50_factor(0.0, 0.25) < 0.88
+    assert RespiratoryModel._anesthetic_opioid_c50_factor(1.0, 0.25) < prop_only_c50
+
+    def _mv_at_48(mac_sevo: float, ce_remi: float) -> float:
+        rm = RespiratoryModel(pt)
+        rm.initialize_drug_effects(0.0, ce_remi, mac_sevo=mac_sevo)
+        for _ in range(240):
+            rm.state.pa_co2 = rm.state.p_alveolar_co2 = 48.0
+            rm.state.p_arterial_o2 = 200.0
+            st = rm.step(1.0, ce_prop=0.0, ce_remi=ce_remi, mac_sevo=mac_sevo, fio2=0.5)
+        return float(st.mv)
+
+    mv0 = _mv_at_48(0.0, 0.0)
+    f_sevo = _mv_at_48(0.25, 0.0) / mv0
+    f_remi = _mv_at_48(0.0, 1.0) / mv0
+    f_combo = _mv_at_48(0.25, 1.0) / mv0
+    # Combined hypercapnic ventilation falls strictly further than multiplicative additivity.
+    assert f_combo < f_sevo * f_remi - 0.03
+
+    # Hypoxic chemoreflex scaling remains multiplicative/additive without extra sevo-opioid HVR cross-term.
+    def _hvr(mac_sevo: float, ce_remi: float) -> float:
+        rm = RespiratoryModel(pt)
+        for _ in range(90):
+            d = rm._step_hypoxic_control(1.0, 0.0, mac_sevo, ce_remi=ce_remi, pao2_override=48.0)
+        return d
+
+    h0 = _hvr(0.0, 0.0)
+    assert (_hvr(0.10, 0.5) / h0) == pytest.approx((_hvr(0.10, 0.0) / h0) * (_hvr(0.0, 0.5) / h0), rel=1e-6)
+
+
+@pytest.mark.clinical
+def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_hvr(
+    engine_factory, advance_time,
+):
+    """Morphine and hydromorphone share anesthetic leftward C50 shifting for hypercapnic
+    control and rate (Olofsen 2010; Dahan 2001 alfentanil-sevoflurane extended) while
+    keeping Olofsen 2026 single-drug values exact at c50_factor=1.0 and hypoxic drive additive."""
+    from anasim.patient.pd.anesthesia import (
+        opioid_controller_fraction,
+        opioid_rate_fraction,
+    )
+
+    # Single-drug Olofsen 2026 identity and monotonicity in c50_factor.
+    for morph, hydro in ((12.0, 0.0), (0.0, 2.0), (8.0, 1.0)):
+        c_base = opioid_controller_fraction(morph, hydro)
+        r_base = opioid_rate_fraction(morph, hydro)
+        assert opioid_controller_fraction(morph, hydro, c50_factor=1.0) == pytest.approx(c_base, rel=1e-12)
+        assert opioid_rate_fraction(morph, hydro, c50_factor=1.0) == pytest.approx(r_base, rel=1e-12)
+        assert opioid_controller_fraction(morph, hydro, c50_factor=0.75) < c_base
+        assert opioid_rate_fraction(morph, hydro, c50_factor=0.75) < r_base
+        assert opioid_controller_fraction(morph, hydro, c50_factor=1.5) > c_base
+        assert opioid_rate_fraction(morph, hydro, c50_factor=1.5) > r_base
+
+    # Defensive non-finite / negative / boundary inputs.
+    assert opioid_controller_fraction(0.0, 0.0, c50_factor=0.5) == 1.0
+    assert opioid_rate_fraction(-5.0, float("nan"), c50_factor=0.5) == 1.0
+    assert opioid_controller_fraction(10.0, 0.0, c50_factor=float("nan")) == pytest.approx(
+        opioid_controller_fraction(10.0, 0.0, c50_factor=1.0), rel=1e-12,
+    )
+    assert opioid_controller_fraction(10.0, 0.0, c50_factor=-1.0) == pytest.approx(
+        opioid_controller_fraction(10.0, 0.0, c50_factor=0.2), rel=1e-12,
+    )
+    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("inf")) == pytest.approx(
+        opioid_rate_fraction(0.0, 2.0, c50_factor=1.0), rel=1e-12,
+    )
+
+    # Engine-level: sub-anesthetic sevoflurane and midazolam potentiate morphine hypercapnic depression
+    # beyond both morphine alone and each co-agent alone.
+    def _min_mv_after_morphine(*, mac_sevo: float = 0.0, midaz_mg: float = 0.0, give_morphine: bool = True) -> float:
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", rng_seed=1),
+            start=True, age=35.0, weight=70.0, height=175.0, sex="male",
+        )
+        if mac_sevo > 0.0:
+            eng.set_airway_mode("Mask")
+            eng.set_fgf(6.0, 4.0)
+            eng.set_vaporizer(mac_sevo * 2.1)
+            advance_time(eng, 300.0, dt=2.0, monitors=False)
+        if midaz_mg > 0.0:
+            eng.give_drug_bolus("midazolam", midaz_mg)
+            advance_time(eng, 60.0, dt=2.0, monitors=False)
+        if give_morphine:
+            eng.give_drug_bolus("morphine", 10.0)
+        min_mv = eng.state.mv
+        for _ in range(300):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+            min_mv = min(min_mv, eng.state.mv)
+        return float(min_mv)
+
+    mv_base = _min_mv_after_morphine(give_morphine=False)
+    mv_morph = _min_mv_after_morphine()
+    mv_sevo_only = _min_mv_after_morphine(mac_sevo=0.20, give_morphine=False)
+    mv_midaz_only = _min_mv_after_morphine(midaz_mg=5.0, give_morphine=False)
+    mv_morph_sevo = _min_mv_after_morphine(mac_sevo=0.20)
+    mv_morph_midaz = _min_mv_after_morphine(midaz_mg=5.0)
+    assert mv_morph < mv_base - 0.3
+    assert mv_morph_sevo < min(mv_morph, mv_sevo_only) - 0.15
+    assert mv_morph_midaz < min(mv_morph, mv_midaz_only) - 0.15
+    # Verify supra-additive drop relative to single-agent reductions.
+    assert (mv_base - mv_morph_sevo) > (mv_base - mv_morph) + (mv_base - mv_sevo_only)
+    assert (mv_base - mv_morph_midaz) > (mv_base - mv_morph) + (mv_base - mv_midaz_only)
+
+    # RespiratoryModel HVR stays unshifted when opioid_hvr_fraction is passed separately from shifted controller fraction.
+    pt = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+    c50_fac = RespiratoryModel._anesthetic_opioid_c50_factor(0.0, 0.25)
+    unshifted = opioid_controller_fraction(12.0, 0.0)
+    shifted = opioid_controller_fraction(12.0, 0.0, c50_factor=c50_fac)
+    assert shifted < unshifted
+
+    def _step_hvr_drive(hvr_frac: float | None) -> float:
+        rm = RespiratoryModel(pt)
+        for _ in range(120):
+            rm.state.pa_co2 = rm.state.p_alveolar_co2 = 40.0
+            rm.state.p_arterial_o2 = 48.0
+            st = rm.step(
+                1.0,
+                ce_prop=0.0,
+                ce_remi=0.0,
+                mac_sevo=0.25,
+                fio2=0.14,
+                opioid_controller_fraction=shifted,
+                opioid_hvr_fraction=hvr_frac,
+            )
+        return float(st.mv)
+
+    # Separating unshifted HVR from shifted hypercapnic controller avoids double-depressing hypoxic rescue.
+    assert _step_hvr_drive(unshifted) > _step_hvr_drive(None)
+
+
+@pytest.mark.clinical
+def test_nitrous_oxide_hypoxic_ventilatory_depression_matches_literature():
+    """N2O weakly depresses HVR at 0.1-0.2 MAC relative to halogenated volatiles
+    (Knill and Clement 1982; Dahan and Ward 1994 found no significant depression at 20% N2O)
+    and depresses HVR strongly at 30-50% N2O and higher concentrations (Yacoub 1976)."""
+    pt = Patient(age=35.0, weight=70.0, height=175.0, sex="male")
+
+    def _hvr(*, mac_n2o: float = 0.0, mac_sevo: float = 0.0) -> float:
+        rm = RespiratoryModel(pt)
+        for _ in range(90):
+            drive = rm._step_hypoxic_control(1.0, 0.0, mac_sevo, mac_n2o=mac_n2o, pao2_override=48.0)
+        return float(drive)
+
+    h0 = _hvr()
+    r_01 = _hvr(mac_n2o=0.10) / h0
+    r_02 = _hvr(mac_n2o=0.19) / h0
+    r_05 = _hvr(mac_n2o=0.48) / h0
+    r_07 = _hvr(mac_n2o=0.67) / h0
+    r_sevo_01 = _hvr(mac_sevo=0.10) / h0
+
+    assert 0.88 <= r_01 <= 0.96
+    assert r_01 > r_sevo_01 + 0.15  # Much weaker than halogenated 0.1 MAC (Knill and Clement 1982)
+    assert 0.72 <= r_02 <= 0.88     # Modest ~15-25% calibrated attenuation at 20% N2O (vs 0% in Dahan and Ward 1994)
+    assert 0.35 <= r_05 <= 0.52     # ~50% HVR reduction at 50% N2O (Yacoub 1976)
+    assert 0.22 <= r_07 <= 0.38     # Deeper HVR depression at 70% N2O (extrapolated above Yacoub 1976 30-50%)
+    assert r_01 > r_02 > r_05 > r_07
+    assert _hvr(mac_n2o=-0.2) == pytest.approx(h0, rel=1e-9)

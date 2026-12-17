@@ -512,3 +512,35 @@ def test_ecg_vulnerable_window_invalidates_on_kwargs_and_matches_afib_uncached()
         ref_v = ecg_ref.vulnerable_for_state(s)
         assert ecg_step.vulnerable_for_state(s) == ref_v
         assert ecg_raw.vulnerable_for_state(s) == ref_v
+
+
+@pytest.mark.invariant
+def test_pacing_spike_timing_during_afib_exit_block_ddd_and_aai_pr_prolongation():
+    """AFib-tracked exit-block spike_offsets_s uses upper tracking rate; DDD/DOO atrial spikes
+    precede P-waves under hypermagnesemia; AAI 2:1 exit-block spikes keep uniform intervals."""
+    from anasim.physiology.pacing import CardiacPacemaker
+
+    pm = CardiacPacemaker()
+    pm.configure(route="epicardial", mode="ddd", rate_bpm=70.0, output_ma=10.0, upper_tracking_rate_bpm=130.0)
+    pm.evaluate(intrinsic_rhythm=RhythmType.AFIB, intrinsic_hr=60.0, temp_c=25.0)
+    offs = pm.spike_offsets_s()
+    assert len(offs) == 2
+    assert (offs[1] - offs[0]) == pytest.approx(60.0 / 130.0, abs=1e-6)
+
+    ecg_ddd = ECGMonitor(np.random.default_rng(18))
+    ecg_ddd._place_beats_raw(
+        True, 0.8, RhythmType.SINUS, 0.0, 0.0, 4.0, 0.0, 0.45,
+        paced_wide_qrs=True, pacing_spikes=(-0.230, -0.095), ionized_calcium=1.2,
+    )
+    p_center = min(w[2] for w in ecg_ddd._waves if -0.4 < w[2] < -0.05)
+    a_spikes = [t for t in ecg_ddd._spike_times if -0.4 < t < -0.15]
+    assert len(a_spikes) > 0 and all(s < p_center for s in a_spikes)
+
+    ecg_aai = ECGMonitor(np.random.default_rng(19))
+    ecg_aai._place_beats_raw(
+        True, 2.0, RhythmType.SINUS, 0.0, 0.0, 4.0, 0.0, 0.45,
+        paced_wide_qrs=False, pacing_spikes=(-0.210, 0.790), ionized_calcium=1.2, previous_rr_s=2.0,
+    )
+    sp = sorted(t for t in ecg_aai._spike_times if -0.5 < t < 2.5)
+    diffs = [sp[i + 1] - sp[i] for i in range(len(sp) - 1)]
+    assert len(diffs) >= 2 and all(d == pytest.approx(1.0, abs=1e-6) for d in diffs)

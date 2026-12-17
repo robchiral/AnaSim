@@ -531,14 +531,22 @@ def test_cpb_prime_and_reservoir_update_glucose_immediately(engine_factory):
 
 
 @pytest.mark.invariant
-def test_hypoglycemic_steady_state_starts_without_settle_dysfunction(engine_factory):
-    """Hidden steady_state settle at baseline_glucose=40 leaves t=0 cerebral hypoglycemic_dysfunction at 0."""
+def test_hypoglycemic_steady_state_matches_awake_equilibrium(engine_factory):
+    """Hidden steady_state settle at baseline_glucose=40 seeds the same cerebral hypoglycemic_dysfunction as awake."""
     hypo_ss = engine_factory(
         config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
         start=False,
         baseline_glucose=40.0,
     )
-    assert hypo_ss.cerebral.hypoglycemic_dysfunction == 0.0
+    hypo_awake = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.5, rng_seed=3, maintenance_fluid_ml_hr=0.0),
+        start=False,
+        baseline_glucose=40.0,
+    )
+    assert hypo_ss.cerebral.hypoglycemic_dysfunction > 0.0
+    assert hypo_ss.cerebral.hypoglycemic_dysfunction == pytest.approx(
+        hypo_awake.cerebral.hypoglycemic_dysfunction, abs=1e-6,
+    )
 
 
 @pytest.mark.invariant

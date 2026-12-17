@@ -32,6 +32,11 @@ ROCURONIUM_TOF_EC50 = 0.93  # mg/L
 ROCURONIUM_TOF_HILL = 6.6
 ROCURONIUM_T1_EC50 = 1.08  # mg/L
 ROCURONIUM_T1_HILL = 5.8
+# Sub-paralyzing competitive nondepolarizing occupancy right-shifts Phase I
+# succinylcholine EC50 with parallel Hill slope (Szalados 1990 measured a
+# 1.81 +/- 0.24 SEM ED50 shift after 0.05 mg/kg d-tubocurarine, extended to
+# rocuronium; Kim 2014 measured progressive onset delay with priming).
+SUX_ROCURONIUM_ANTAGONISM = 2.6
 # Phase II succinylcholine fade-to-twitch coupling exponent.
 TOF_FADE_EXPONENT = 1.5
 # Neuromuscular-junction volatile equilibration half-times (min):
@@ -60,23 +65,42 @@ def _hill_survive(x: float, ec50: float, gamma: float) -> float:
     return 1.0 - hill_function(x, ec50, gamma)
 
 
-def succinylcholine_twitch_fraction(ce: float, *, central: bool = False) -> float:
+def succinylcholine_twitch_fraction(
+    ce: float,
+    *,
+    central: bool = False,
+    roc_ce: float = 0.0,
+    roc_ec50: float = ROCURONIUM_T1_EC50,
+) -> float:
     """Phase I twitch height, calibrated to Kopman 2003 Table 2 (mcg/mL).
 
     A twofold central EC50 calibrates earlier diaphragm/larynx recovery
-    (Dhonneur 1999). Phase I suppresses all four twitches without fade.
+    (Dhonneur 1999). Competitive nondepolarizing occupancy right-shifts
+    succinylcholine EC50 with parallel Hill slope (Szalados 1990; Kim 2014).
+    Phase I suppresses all four twitches without fade.
     """
     ec50 = 0.84 * (2.0 if central else 1.0)
+    if roc_ce > 0.0 and math.isfinite(roc_ce) and roc_ec50 > 0.0 and math.isfinite(roc_ec50):
+        ec50 *= 1.0 + SUX_ROCURONIUM_ANTAGONISM * (roc_ce / roc_ec50)
     return _hill_survive(ce, ec50, 4.0)
 
 
-def succinylcholine_laryngeal_spasm_factor(ce_central: float) -> float:
+def succinylcholine_laryngeal_spasm_factor(
+    ce_central: float,
+    *,
+    roc_ce: float = 0.0,
+    roc_ec50: float = 1.6,
+) -> float:
     """Residual laryngeal adductor spasm strength (0-1) under succinylcholine.
 
     Sub-intubating IV doses (0.1-0.3 mg/kg; Chung and Rowbottom 1993) relax glottic spasm
-    without paralyzing the diaphragm.
+    without paralyzing the diaphragm; competitive nondepolarizing occupancy right-shifts
+    succinylcholine EC50 consistently with succinylcholine_twitch_fraction().
     """
-    return _hill_survive(ce_central, 0.55, 2.2)
+    ec50 = 0.55
+    if roc_ce > 0.0 and math.isfinite(roc_ce) and roc_ec50 > 0.0 and math.isfinite(roc_ec50):
+        ec50 *= 1.0 + SUX_ROCURONIUM_ANTAGONISM * (roc_ce / roc_ec50)
+    return _hill_survive(ce_central, ec50, 2.2)
 
 
 def succinylcholine_phase2_tof_fraction(phase2_exposure: float) -> float:

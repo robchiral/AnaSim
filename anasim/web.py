@@ -358,6 +358,8 @@ def _num(value, digits=None):
         return None
     if digits == 0:
         return display_int(value)
+    if digits == 1:
+        return display_tenths(value)
     return round(value, digits) if digits is not None else value
 
 
@@ -445,22 +447,23 @@ def _exam_finding(finding: ExamFinding) -> dict:
 
 
 _DRUG_RATE_LIMITS: dict[str, float] = {
-    "propofol": 500.0,
-    "remi": 5.0,
+    "propofol": 300.0,
+    "remi": 2.0,
     "fentanyl": 1000.0,
     "morphine": 100.0,
     "hydromorphone": 20.0,
     "midazolam": 50.0,
     "roc": 50.0,
-    "nore": 500.0,
+    "nore": 100.0,
     "phenyl": 500.0,
-    "epi": 200.0,
-    "dobu": 100.0,
-    "milri": 5.0,
-    "esmolol": 1000.0,
-    "vaso": 1.0,
+    "epi": 100.0,
+    "dobu": 40.0,
+    "milri": 2.0,
+    "esmolol": 500.0,
+    "vaso": 0.2,
     "heparin": 10000.0,
     "protamine": 100.0,
+    "txa": 2000.0,
     "insulin": 50.0,
     "naloxone": 5.0,
     "flumazenil": 2.0,
@@ -1005,6 +1008,8 @@ class WebSession:
                 s.loc,
                 shivering=s.shivering,
                 seizure=s.seizure_activity,
+                brainstem_viability=engine.cerebral.brainstem_viability,
+                temp_c=s.temp_c,
             ), 0),
             "bis_sqi": _num(signal_quality(
                 compressions=bool(hemo_state.compressions),
@@ -1393,8 +1398,14 @@ class WebSession:
             "muscle_rigidity": bool(engine.malignant_hyperthermia.rigidity),
             "chest_wall_rigidity": bool(engine.opioid_toxicity.rigidity >= 0.30),
             "surface_cooling": engine.state.surface_cooling,
-            "dantrolene_total_mg": engine.actions.total(ACTION_DRUG_BOLUS, "dantrolene"),
-            "lipid": {"rate": engine.lipid_infusion_ml_min, "total_ml": engine.toxicity.total_lipid_ml},
+            "dantrolene_total_mg": engine.dantrolene_total_mg,
+            "txa_total_mg": engine.txa_total_mg,
+            "methylene_blue_total_mg": engine.methemoglobin.cumulative_mb_mg,
+            "lipid": {
+                "rate": engine.lipid_infusion_ml_min,
+                "total_ml": engine.toxicity.total_lipid_ml,
+                "max_ml": _num(12.0 * engine.toxicity.weight, 0),
+            },
             "magnesium": {
                 "rate": engine.magnesium_infusion_g_hr,
                 "total_g": engine.actions.total(ACTION_DRUG_BOLUS, "magnesium_sulfate") + engine.magnesium_infused_g,
@@ -1600,76 +1611,48 @@ class WebSession:
     def _extracorporeal_controls(self) -> dict:
         ec = self.engine.extracorporeal
         st = ec.state
-        if not ec.is_active:
-            return {
-                "mode": st.mode.value,
-                "active": False,
-                "cannulation": st.cannulation.value,
-                "blood_gas_strategy": st.blood_gas_strategy.value,
-                "target_flow": _num(st.target_blood_flow_l_min, 2),
-                "flow": 0.0,
-                "sweep": 0.0,
-                "fio2": _num(st.sweep_fio2 * 100.0, 0),
-                "fco2": _num(st.sweep_fco2 * 100.0, 1),
-                "sevo": 0.0,
-                "heater_cooler_on": bool(st.heater_cooler_on),
-                "water_target_c": _num(st.water_target_c, 1),
-                "venous_clamp": _num(st.venous_clamp_open * 100.0, 0),
-                "cross_clamp": False,
-                "cardioplegia": False,
-                "lv_vent": 0.0,
-                "bypass_alarm_mode": False,
-                "reservoir_ml": _num(st.reservoir_volume_ml, 0),
-                "reservoir_low": False,
-                "pre_so2": _num(st.pre_oxy_so2, 1),
-                "arterial_fr": int(st.arterial_cannula_fr),
-                "venous_fr": int(st.venous_cannula_fr),
-                "arterial_line_pressure": 0.0,
-                "arterial_line_high": False,
-                "cardioplegia_protocol": str(st.cardioplegia_protocol),
-                "cardioplegia_route": str(st.cardioplegia_route),
-                "cardioplegia_active": False,
-                "cardioplegia_protection": 0.0,
-                "cardioplegia_redose_due_s": 0.0,
-                "cardioplegia_breakthrough": False,
-                "cs_pressure": 0.0,
-                "cs_high": False,
-                "myocardial_temp_c": _num(effective_myocardial_temp_c(self.engine), 1),
-            }
+        active = ec.is_active
         return {
             "mode": st.mode.value,
-            "active": ec.is_active,
+            "active": active,
             "cannulation": st.cannulation.value,
             "blood_gas_strategy": st.blood_gas_strategy.value,
             "target_flow": _num(st.target_blood_flow_l_min, 2),
-            "flow": _num(st.blood_flow_l_min, 2),
-            "sweep": _num(st.sweep_gas_l_min, 2),
+            "flow": _num(st.blood_flow_l_min, 2) if active else 0.0,
+            "sweep": _num(st.sweep_gas_l_min, 2) if active else 0.0,
             "fio2": _num(st.sweep_fio2 * 100.0, 0),
             "fco2": _num(st.sweep_fco2 * 100.0, 1),
-            "sevo": _num(st.sweep_sevo_percent, 1),
+            "sevo": _num(st.sweep_sevo_percent, 1) if active else 0.0,
             "heater_cooler_on": bool(st.heater_cooler_on),
             "water_target_c": _num(st.water_target_c, 1),
             "venous_clamp": _num(st.venous_clamp_open * 100.0, 0),
-            "cross_clamp": bool(st.aortic_cross_clamp),
-            "cardioplegia": bool(st.cardioplegia_arrest),
-            "lv_vent": _num(st.lv_vent_l_min, 2),
-            "bypass_alarm_mode": bool(st.bypass_alarm_mode),
+            "cross_clamp": bool(st.aortic_cross_clamp) if active else False,
+            "cardioplegia": bool(st.cardioplegia_arrest) if active else False,
+            "lv_vent": _num(st.lv_vent_l_min, 2) if active else 0.0,
+            "bypass_alarm_mode": bool(st.bypass_alarm_mode) if active else False,
             "reservoir_ml": _num(st.reservoir_volume_ml, 0),
-            "reservoir_low": bool(st.reservoir_low_alarm),
+            "reservoir_low": bool(st.reservoir_low_alarm) if active else False,
             "pre_so2": _num(st.pre_oxy_so2, 1),
             "arterial_fr": int(st.arterial_cannula_fr),
             "venous_fr": int(st.venous_cannula_fr),
-            "arterial_line_pressure": _num(st.arterial_line_pressure_mmhg, 0),
-            "arterial_line_high": bool(st.arterial_line_high_alarm),
+            "arterial_line_pressure": _num(st.arterial_line_pressure_mmhg, 0) if active else 0.0,
+            "arterial_line_high": bool(st.arterial_line_high_alarm) if active else False,
             "cardioplegia_protocol": str(st.cardioplegia_protocol),
             "cardioplegia_route": str(st.cardioplegia_route),
-            "cardioplegia_active": bool(st.cardioplegia_active_infusion),
-            "cardioplegia_protection": _num(st.cardioplegia_protection * 100.0, 0),
-            "cardioplegia_redose_due_s": _num(st.cardioplegia_redose_due_s, 0),
-            "cardioplegia_breakthrough": bool(st.cardioplegia_breakthrough),
-            "cs_pressure": _num(st.coronary_sinus_pressure_mmhg, 0),
-            "cs_high": bool(st.coronary_sinus_high_alarm),
+            "cardioplegia_active": bool(st.cardioplegia_active_infusion) if active else False,
+            "cardioplegia_protection": _num(st.cardioplegia_protection * 100.0, 0) if active else 0.0,
+            "cardioplegia_redose_due_s": _num(st.cardioplegia_redose_due_s, 0) if active else 0.0,
+            "cardioplegia_breakthrough": bool(st.cardioplegia_breakthrough) if active else False,
+            "cs_pressure": _num(st.coronary_sinus_pressure_mmhg, 0) if active else 0.0,
+            "cs_high": bool(st.coronary_sinus_high_alarm) if active else False,
             "myocardial_temp_c": _num(effective_myocardial_temp_c(self.engine), 1),
+            "outlet_temp_c": _num(
+                st.arterial_outlet_temp_c if (active and st.heater_cooler_on) else self.engine.state.temp_c,
+                1,
+            ),
+            "venous_suction": bool(st.venous_suction_alarm) if active else False,
+            "rewarm_gradient": bool(st.rewarming_gradient_alarm) if active else False,
+            "post_cpb_vasoplegia": _num(st.post_cpb_vasoplegia, 2),
         }
 
     # --- Scenario -------------------------------------------------------
@@ -1792,6 +1775,8 @@ class WebSession:
         if technique is not None:
             if not isinstance(technique, str) or technique.strip().lower() not in _INTUBATION_TECHNIQUE_SET:
                 raise ValueError(f"Unsupported intubation technique: {technique!r}")
+        if self.engine.state.airway_mode == AirwayType.FONA and target != AirwayType.FONA:
+            return self._clinical_result(check_airway_removal(self.engine))
         if target == AirwayType.ETT:
             tech = (self._intubation_technique if technique is None else technique).strip().lower()
             self._intubation_technique = tech
@@ -1861,8 +1846,10 @@ class WebSession:
     def _cmd_neuraxial_spinal(
         self, drug: str = "bupivacaine", dose_mg: float = 12.5, baricity: str = "hyperbaric",
     ):
-        if not isinstance(drug, str):
-            raise ValueError(f"Unsupported spinal drug: {drug!r}")
+        if not isinstance(drug, str) or drug.strip().lower() not in ("bupivacaine", "ropivacaine", "lidocaine"):
+            raise ValueError(f"Unsupported neuraxial drug: {drug!r}")
+        if not isinstance(baricity, str) or baricity.strip().lower() not in ("hyperbaric", "isobaric", "hypobaric"):
+            raise ValueError(f"Unsupported baricity: {baricity!r}")
         drug_norm = drug.strip().lower()
         max_spinal_mg = 675.0 if drug_norm == "lidocaine" else (200.0 if drug_norm == "ropivacaine" else 150.0)
         dose = domain.bounded_number("spinal dose", dose_mg, 1.0, max_spinal_mg, unit="mg")
@@ -1870,6 +1857,8 @@ class WebSession:
             check_drug_administration(self.engine, drug_norm, amount=dose),
             check_neuraxial_coagulation(self.engine, action="placement"),
         )
+        if feedback is not None and feedback.blocked:
+            return self._clinical_result(feedback)
         self.engine.give_spinal(drug=drug, dose_mg=dose, baricity=baricity)
         text = f"Spinal {baricity} {drug} {dose:g} mg given"
         return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
@@ -1882,9 +1871,13 @@ class WebSession:
             if changed
             else None
         )
-        self.engine.place_epidural(placed_bool)
-        if feedback is not None:
+        if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
+        self.engine.place_epidural(placed_bool)
+        if changed:
+            text = "Epidural catheter placed" if placed_bool else "Epidural catheter removed"
+            return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
+        return self._clinical_result(None)
 
     def _cmd_neuraxial_epidural_bolus(
         self,
@@ -1893,9 +1886,11 @@ class WebSession:
         concentration_pct: float = 0.5,
         with_epinephrine: bool = False,
     ):
+        if not isinstance(drug, str) or drug.strip().lower() not in ("bupivacaine", "ropivacaine", "lidocaine"):
+            raise ValueError(f"Unsupported neuraxial drug: {drug!r}")
         with_epi = _require_bool("with_epinephrine", with_epinephrine)
         vol = domain.bounded_number("epidural bolus volume", volume_ml, 1.0, 30.0, unit="mL")
-        drug_norm = str(drug).strip().lower()
+        drug_norm = drug.strip().lower()
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
         conc = domain.bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         had_catheter = self.engine.neuraxial.epidural_catheter
@@ -1903,6 +1898,8 @@ class WebSession:
             check_drug_administration(self.engine, drug_norm, amount=vol * conc * 10.0),
             check_neuraxial_coagulation(self.engine, action="placement") if not had_catheter else None,
         )
+        if feedback is not None and feedback.blocked:
+            return self._clinical_result(feedback)
         self.engine.give_epidural_bolus(
             drug=drug,
             volume_ml=vol,
@@ -1921,8 +1918,8 @@ class WebSession:
         prev_drug = self.engine.neuraxial.epidural_infusion_drug
         prev_conc = self.engine.neuraxial.epidural_infusion_conc_pct
         eff_drug = prev_drug if drug is None else drug
-        if not isinstance(eff_drug, str):
-            raise ValueError(f"Unknown neuraxial drug: {eff_drug!r}")
+        if not isinstance(eff_drug, str) or eff_drug.strip().lower() not in ("bupivacaine", "ropivacaine", "lidocaine"):
+            raise ValueError(f"Unsupported neuraxial drug: {eff_drug!r}")
         eff_conc = prev_conc if concentration_pct is None else concentration_pct
         eff_drug_norm = eff_drug.strip().lower()
         max_conc = 2.0 if eff_drug_norm == "lidocaine" else 0.5
@@ -1941,6 +1938,8 @@ class WebSession:
             if rate > 0.0 and not had_catheter
             else None,
         )
+        if feedback is not None and feedback.blocked:
+            return self._clinical_result(feedback)
         self.engine.set_epidural_infusion(rate, drug=eff_drug, concentration_pct=conc)
         text = (
             f"Epidural infusion {rate:g} mL/hr ({conc:g}% {eff_drug})"
@@ -2127,12 +2126,18 @@ class WebSession:
     def _cmd_drug_rate(self, key: str, rate: float):
         spec = get_drug_spec(key)
         rate = domain.bounded_number("infusion rate", rate, 0.0, _max_display_rate(spec))
+        prev = self.engine.get_drug_state(key)
+        reducing = (not prev["is_tci"]) and prev["rate"] > 0.0 and 0.0 < rate < prev["rate"] - 1e-12
+        if spec.has_infusion and rate > 0.0 and not reducing:
+            pre_fb = check_drug_administration(self.engine, spec.key)
+            if pre_fb is not None and pre_fb.blocked:
+                return self._clinical_result(pre_fb)
         self.engine.set_drug_rate(key, rate)
         applied = self.engine.get_drug_state(key)["rate"]
         rate_per_s = self.engine.infusion_rates.get(spec.key, 0.0)
         feedback = (
             check_drug_administration(self.engine, spec.key, rate_per_s=rate_per_s)
-            if applied > 0.0
+            if applied > 0.0 and not reducing
             else None
         )
         text = f"{spec.generic_name} infusion {applied:g} {spec.rate_unit}" if applied else f"{spec.generic_name} infusion stopped"
@@ -2142,14 +2147,22 @@ class WebSession:
         if not self.engine.config.tci_enabled:
             raise ValueError("TCI is disabled for this session")
         spec = get_drug_spec(key)
+        if not spec.has_tci:
+            raise ValueError(f"{spec.generic_name} has no target-controlled infusion")
         if target is not None:
             upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
             target = domain.bounded_number("TCI target", target, 0.0, upper)
+        prev = self.engine.get_drug_state(key)
+        reducing = prev["is_tci"] and target is not None and 0.0 < target < prev["target"] - 1e-12
+        if target is not None and target > 0.0 and not reducing:
+            pre_fb = check_drug_administration(self.engine, spec.key, target=target)
+            if pre_fb is not None and pre_fb.blocked:
+                return self._clinical_result(pre_fb)
         self.engine.set_drug_target(key, target)
         applied = self.engine.get_drug_state(key)
         feedback = (
             check_drug_administration(self.engine, spec.key, target=applied["target"])
-            if applied["target"] > 0.0
+            if applied["target"] > 0.0 and not reducing
             else None
         )
         text = (
@@ -2166,13 +2179,15 @@ class WebSession:
         if amount <= 0:
             raise ValueError("Bolus amount must be positive and finite")
         feedback = check_drug_administration(self.engine, spec.key, amount=amount)
+        if feedback is not None and feedback.blocked:
+            return self._clinical_result(feedback)
         self.engine.give_drug_bolus(key, amount)
         return self._clinical_result(
             feedback, self._medication_receipt(spec.key, f"{spec.generic_name} {amount:g} {spec.bolus_unit} given"),
         )
 
     def _cmd_sugammadex(self, mg_per_kg: float):
-        mg_per_kg = domain.bounded_number("sugammadex dose", mg_per_kg, 0.0, 32.0, unit="mg/kg")
+        mg_per_kg = domain.bounded_number("sugammadex dose", mg_per_kg, 0.0, 16.0, unit="mg/kg")
         if mg_per_kg <= 0:
             raise ValueError("Sugammadex dose must be positive and finite")
         amount = mg_per_kg * self.engine.patient.weight
@@ -2183,7 +2198,7 @@ class WebSession:
         )
 
     def _cmd_calcium_chloride(self, mg: float):
-        dose = domain.bounded_number("calcium chloride dose", mg, 0.0, 10000.0, unit="mg")
+        dose = domain.bounded_number("calcium chloride dose", mg, 0.0, 3000.0, unit="mg")
         if dose <= 0:
             raise ValueError("Calcium chloride dose must be positive and finite")
         self.engine.give_calcium_chloride(dose)
@@ -2192,7 +2207,7 @@ class WebSession:
         )
 
     def _cmd_sodium_bicarbonate(self, meq: float):
-        dose = domain.bounded_number("sodium bicarbonate dose", meq, 0.0, 500.0, unit="mEq")
+        dose = domain.bounded_number("sodium bicarbonate dose", meq, 0.0, 200.0, unit="mEq")
         if dose <= 0:
             raise ValueError("Sodium bicarbonate dose must be positive and finite")
         feedback = check_drug_administration(self.engine, "sodium_bicarbonate")
@@ -2203,7 +2218,7 @@ class WebSession:
         )
 
     def _cmd_magnesium_sulfate(self, grams: float):
-        dose = domain.bounded_number("magnesium sulfate dose", grams, 0.0, 30.0, unit="g")
+        dose = domain.bounded_number("magnesium sulfate dose", grams, 0.0, 10.0, unit="g")
         if dose <= 0:
             raise ValueError("Magnesium sulfate dose must be positive and finite")
         feedback = check_drug_administration(self.engine, "magnesium_sulfate", amount=dose)
@@ -2232,7 +2247,7 @@ class WebSession:
     def _cmd_fluid(self, kind: str, volume_ml: float, storage_days: float | None = None):
         if not isinstance(kind, str) or kind not in FLUIDS:
             raise ValueError(f"Unknown fluid: {kind!r}")
-        max_volumes = {"d50w": 500.0, "d10w": 2000.0, "lipid": 3000.0}
+        max_volumes = {"d50w": 500.0, "d10w": 2000.0, "lipid": 1500.0}
         max_volume = max_volumes.get(kind, 5000.0)
         volume = domain.bounded_number("fluid volume", volume_ml, 0.0, max_volume, unit="mL")
         if volume <= 0:
@@ -2242,6 +2257,9 @@ class WebSession:
             if storage_days is not None
             else None
         )
+        lipid_feedback = check_drug_administration(self.engine, "lipid", amount=volume) if kind == "lipid" else None
+        if lipid_feedback is not None and lipid_feedback.blocked:
+            return self._clinical_result(lipid_feedback)
         method, label = FLUIDS[kind]
         if kind == "blood" and days is not None:
             self.engine.give_blood(volume, storage_days=days)
@@ -2256,18 +2274,24 @@ class WebSession:
                 text = f"{volume:g} mL {label} started"
         receipt = {"time": self.engine.state.time, "text": text}
         if kind in ("lipid", "d50w", "d10w"):
-            feedback = check_drug_administration(self.engine, "lipid", amount=volume) if kind == "lipid" else None
-            return self._clinical_result(feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
+            return self._clinical_result(lipid_feedback, {"fluid": receipt, **self._medication_receipt(kind, text)})
         self._add_timeline(self.engine.state.time, text)
         return {"fluid": receipt}
 
     def _cmd_lipid_rate(self, ml_min: float):
-        self.engine.set_lipid_infusion(ml_min)
+        rate = domain.bounded_number("lipid infusion", ml_min, 0.0, 200.0, unit="mL/min")
+        prev_rate = self.engine.lipid_infusion_ml_min
+        reducing = prev_rate > 0.0 and 0.0 < rate < prev_rate - 1e-12
+        if rate > 0.0 and not reducing:
+            pre_fb = check_drug_administration(self.engine, "lipid", rate_per_s=rate / 60.0)
+            if pre_fb is not None and pre_fb.blocked:
+                return self._clinical_result(pre_fb)
+        self.engine.set_lipid_infusion(rate)
         applied = self.engine.lipid_infusion_ml_min
         text = f"20% lipid infusion {applied:g} mL/min" if applied > 0 else "20% lipid infusion stopped"
         feedback = (
-            check_drug_administration(self.engine, "lipid", amount=applied)
-            if applied > 0.0
+            check_drug_administration(self.engine, "lipid", rate_per_s=applied / 60.0)
+            if applied > 0.0 and not reducing
             else None
         )
         return self._clinical_result(feedback, self._medication_receipt("lipid", text))
@@ -2432,7 +2456,18 @@ class WebSession:
             raise ValueError("Conflicting sweep_fio2 and fio2_percent values")
         if fco2_direct is not None and fco2_pct is not None and abs(fco2_direct - fco2_pct) > 1e-6:
             raise ValueError("Conflicting sweep_fco2 and fco2_percent values")
+        if "prime_label" in opts or "prime_hematocrit" in opts:
+            self.engine._resolve_prime_fluid(opts.get("prime_label", "crystalloid"), opts.get("prime_hematocrit"))
+        val_opts = {
+            k: v for k, v in opts.items()
+            if k not in ("prime_label", "prime_hematocrit", "heater_cooler_on", "bypass_alarm_mode")
+        }
+        self.engine.extracorporeal.validate_start(mode, **val_opts)
+        stop_fb = check_extracorporeal_stop(self.engine) if self.engine.extracorporeal.is_cpb else None
         low_act_fb = check_extracorporeal_start(self.engine, mode) if mode == "cpb" else None
+        pre_fb = combine_feedback(stop_fb, low_act_fb)
+        if pre_fb is not None and pre_fb.blocked:
+            return self._clinical_result(pre_fb)
         if mode == "vv_ecmo":
             self.engine.start_vv_ecmo(**opts)
         elif mode == "va_ecmo":
@@ -2444,7 +2479,7 @@ class WebSession:
             if float(opts.get("sweep_sevo_percent", 0.0)) > 0.0
             else None
         )
-        return self._clinical_result(combine_feedback(low_act_fb, vol_fb))
+        return self._clinical_result(combine_feedback(stop_fb, vol_fb))
 
     def _ecmo_gas_supported(self) -> bool:
         ec = self.engine.extracorporeal
@@ -2465,6 +2500,8 @@ class WebSession:
             reinfuse_res = _require_bool("reinfuse_reservoir", reinfuse_reservoir)
         was_ecmo_gas = self._ecmo_gas_supported()
         cpb_fb = check_extracorporeal_stop(self.engine)
+        if cpb_fb is not None and cpb_fb.blocked:
+            return self._clinical_result(cpb_fb)
         self.engine.stop_extracorporeal(reinfuse=reinfuse_flag, reinfuse_reservoir=reinfuse_res)
         vent_fb = (
             check_ventilation_withdrawal(self.engine)
@@ -2636,6 +2673,31 @@ class WebSession:
         flow_ml_min: float | None = None,
         temp_c: float | None = None,
     ):
+        from anasim.extracorporeal.cardioplegia import CARDIOPLEGIA_ROUTES
+
+        ecmo = self.engine.extracorporeal
+        if not ecmo.is_cpb:
+            raise ValueError("Cardioplegia can only be delivered during active CPB")
+        if ecmo.state.blood_flow_l_min <= 1e-6 and ecmo.state.venous_clamp_open <= 0.0:
+            raise ValueError("Cardioplegia cannot be delivered while CPB circuit is isolated")
+        rec = ecmo.cardioplegia.recipe(protocol, phase)
+        norm_route = str(route).strip().lower()
+        if norm_route not in CARDIOPLEGIA_ROUTES:
+            choices = ", ".join(CARDIOPLEGIA_ROUTES)
+            raise ValueError(f"Unsupported cardioplegia route {route!r}; choose one of: {choices}")
+        vol = rec.default_volume_ml if volume_ml is None else domain.bounded_number(
+            "cardioplegia volume", volume_ml, 50.0, 2000.0, unit="mL",
+        )
+        if flow_ml_min is not None:
+            domain.bounded_number("cardioplegia flow", flow_ml_min, 50.0, 500.0, unit="mL/min")
+        if temp_c is not None:
+            domain.bounded_number("cardioplegia temperature", temp_c, 4.0, 38.0, unit="°C")
+        feedback: ActionFeedback | None = None
+        if rec.delivered_lidocaine_mg_l > 0.0:
+            lido_mg = rec.delivered_lidocaine_mg_l * (vol / 1000.0)
+            feedback = check_drug_administration(self.engine, "lidocaine", amount=lido_mg)
+            if feedback is not None and feedback.blocked:
+                return self._clinical_result(feedback)
         self.engine.give_cardioplegia(
             protocol,
             route=route,
@@ -2644,20 +2706,11 @@ class WebSession:
             flow_ml_min=flow_ml_min,
             temp_c=temp_c,
         )
-        proto_norm = str(protocol).strip().lower()
-        proto_label = "del Nido" if proto_norm == "del_nido" else "Buckberg"
+        proto_label = "del Nido" if rec.protocol == "del_nido" else "Buckberg"
         text = f"{proto_label} {phase} ({route}) cardioplegia started"
         receipt = {"fluid": {"time": self.engine.state.time, "text": text}}
-        if proto_norm == "del_nido":
-            from anasim.extracorporeal.cardioplegia import CARDIOPLEGIA_RECIPES
-
-            phase_norm = str(phase).strip().lower()
-            recipe = CARDIOPLEGIA_RECIPES.get((proto_norm, phase_norm))
-            lido_mg_l = recipe.delivered_lidocaine_mg_l if recipe is not None else 98.0
-            lido_mg = lido_mg_l * (self.engine.extracorporeal.state.cardioplegia_remaining_ml / 1000.0)
-            feedback = check_drug_administration(self.engine, "lidocaine", amount=lido_mg)
-            if feedback is not None:
-                return self._clinical_result(feedback, receipt)
+        if feedback is not None:
+            return self._clinical_result(feedback, receipt)
         return receipt
 
     def _cmd_cardioplegia_stop(self):

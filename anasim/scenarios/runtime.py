@@ -78,6 +78,7 @@ SAFETY_REVIEW = {
     "awake_opa": "Insert an oropharyngeal airway only once the patient is unconscious.",
     "awake_fona": "Establish adequate anesthesia before performing a non-emergent surgical airway; reserve eFONA for CICO or failing oxygenation.",
     "fona_awareness": "Establish hypnosis when feasible before invasive airway procedures; neuromuscular block does not provide unconsciousness.",
+    "fona_removal_blocked": "Maintain an emergency surgical airway (eFONA) once placed and await formal surgical conversion rather than removing it intraoperatively.",
     "repeated_laryngoscopy": "Limit laryngoscopic attempts (≤ 3) to avoid airway edema, bleeding, and CICO.",
     "unnecessary_fona": "Reserve emergency surgical airway (eFONA) for CICO or failing oxygenation.",
     "opioid_rigidity_blocked": "Treat opioid-induced glottic rigidity with a neuromuscular blocker or naloxone before attempting intubation.",
@@ -88,7 +89,11 @@ SAFETY_REVIEW = {
     "high_dose_epi_in_last": "Use reduced epinephrine doses (≤ 1 mcg/kg) during LAST resuscitation.",
     "propofol_in_last_cv": "Avoid large propofol doses during LAST cardiovascular instability; treat seizures with benzodiazepines.",
     "magnesium_in_renal_impairment": "Monitor serum magnesium and reflexes closely or avoid magnesium sulfate in severe renal impairment.",
-    "methylene_blue_max_dose": "Keep cumulative methylene blue at or below 7 mg/kg to avoid paradoxical methemoglobinemia.",
+    "methylene_blue_max_dose": "Keep cumulative methylene blue at or below 7 mg/kg to avoid paradoxical methemoglobinemia and serotonin toxicity.",
+    "dantrolene_max_dose": "Reconsider the malignant hyperthermia diagnosis if hypermetabolism persists after 10 mg/kg cumulative dantrolene.",
+    "txa_max_dose": "Stay within cumulative tranexamic acid dosing ceilings (≤ 50 mg/kg, max 4 g) to avoid antifibrinolytic-induced seizures.",
+    "lipid_max_dose": "Keep cumulative 20% lipid emulsion at or below the ASRA 12 mL/kg upper limit.",
+    "drug_model_ceiling": "Stay within clinically realistic drug dosing ranges rather than stacking extreme repeat doses.",
     "sugammadex_unnecessary": "Confirm neuromuscular block depth before giving additional sugammadex; doses after TOF ratio ≥ 90% are unnecessary.",
     "sugammadex_dose_low": "Match sugammadex dose to block depth: use 4 mg/kg for deep block (TOF count < 2) and 2 mg/kg once TOF count ≥ 2.",
     "sugammadex_dose_high": "Match sugammadex dose to block depth: moderate block (TOF count ≥ 2) requires 2 mg/kg rather than urgent-reversal dosing.",
@@ -180,7 +185,12 @@ class CaseRun:
     def record_safety(self, feedback: ActionFeedback) -> None:
         if self.report is not None:
             return
-        self.safety.append({"time": self.elapsed, "code": feedback.code, "text": feedback.message})
+        self.safety.append({
+            "time": self.elapsed,
+            "code": feedback.code,
+            "text": feedback.message,
+            "blocked": bool(feedback.blocked),
+        })
 
     def act(self, action_id: str) -> None:
         if self.report is not None:

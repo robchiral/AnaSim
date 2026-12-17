@@ -153,6 +153,7 @@ class SimulationState:
     bupivacaine_ce: float = 0.0
     ropivacaine_ce: float = 0.0
     methylene_blue_ce: float = 0.0
+    txa_cp: float = 0.0  # Tranexamic acid plasma concentration (mg/L)
     amiodarone_ce: float = 0.0
     dantrolene_ce: float = 0.0
     # Combined drug effects: remifentanil-equivalent opioid (ng/mL) and
@@ -360,6 +361,10 @@ class SimulationState:
     cpb_cardioplegia_redose_due_s: float = 0.0
     cpb_cs_pressure: float = 0.0  # Retrograde coronary sinus pressure, mmHg
     cpb_myocardial_temp_c: float = 37.0
+    ecmo_outlet_temp_c: float = 37.0  # Circuit heat-exchanger arterial outlet temperature, °C
+    ecmo_venous_suction_alarm: bool = False  # Closed-circuit venous cannula chatter / suction
+    ecmo_rewarm_gradient_alarm: bool = False  # Engelman 2015 rewarming outlet/gradient limit exceeded
+    post_cpb_vasoplegia: float = 0.0  # Post-CPB SIRS/NO vasoplegia severity, 0-1
     upper_sao2: float = 98.0  # Upper-body / right-radial arterial saturation, %
     lower_sao2: float = 98.0  # Lower-body / femoral arterial saturation, %
 

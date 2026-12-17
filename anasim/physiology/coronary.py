@@ -92,17 +92,23 @@ class CoronaryModel:
 
     @staticmethod
     def _zero_flow_pressure(sbp_mmhg: float, lap: float, venous_pressure: float = 0.0) -> float:
-        """Coronary zero-flow back-pressure: 15-20 mmHg across perioperative
-        hypotension, falling toward zero in extreme shock (canine data in Jeremy 1986;
-        Nanto 2001). Above 25 mmHg LAP, a model calibration moderates further whole-wall
-        back-pressure rises to reflect preserved subepicardial perfusion, while right-atrial
-        venous_pressure remains an absolute coronary-sinus outflow floor.
+        """Coronary zero-flow back-pressure: ~19-20 mmHg at normal filling,
+        rising smoothly with LV diastolic wall tension (LAP 8-25 mmHg) and
+        falling toward zero in extreme shock (canine data in Jeremy 1986;
+        Nanto 2001). Above 25 mmHg LAP, a model calibration moderates further
+        whole-wall back-pressure rises to reflect preserved subepicardial
+        perfusion, while right-atrial venous_pressure remains an absolute
+        coronary-sinus outflow floor.
         """
         eff_lap = 25.0 + 0.60 * (lap - 25.0) if lap > 25.0 else lap
+        tissue_zf = (
+            min(19.5, 0.195 * sbp_mmhg + 5.8 * clamp01((sbp_mmhg - 45.0) / 30.0))
+            + 0.28 * max(0.0, eff_lap - 8.0)
+        )
         return max(
             venous_pressure,
             eff_lap,
-            min(20.0, 0.2 * sbp_mmhg + 6.0 * clamp01((sbp_mmhg - 45.0) / 30.0)),
+            tissue_zf,
         )
 
     @staticmethod
@@ -263,7 +269,12 @@ class CoronaryModel:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
                 pressure *= 1.0 - 0.55 * stenosis * stenosis_weight * (dbp_deficit ** 1.3)
         po2_val = clamp(float(po2), 0.0, 760.0) if (po2 is not None and math.isfinite(po2)) else None
-        oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05)
+        dissolved_excess_hb_eq = (
+            0.0031 * max(0.0, po2_val - 110.0) / 1.34
+            if po2_val is not None
+            else 0.0
+        )
+        oxygen = hb * clamp(saturation / 98.0, 0.0, 1.05) + dissolved_excess_hb_eq
         n_sub = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
         sub_dt = dt / n_sub
         for _ in range(n_sub):
@@ -345,7 +356,10 @@ class CoronaryModel:
             prev_reserve = self.energy_reserve
             dt_exhaust = 0.0
             if severity > 0.0 or prev_reserve < 1.0:
-                k_rec = (1.0 - severity) / 120.0
+                # Quadratic aerobic-recovery attenuation lets sustained severe demand ischemia
+                # (ischemia > 0.75, severity > 0.50) deplete ATP and cause Type 2 MI while
+                # preserving post-ROSC stunning recovery and exact 240 s zero-flow arrest depletion.
+                k_rec = ((1.0 - severity) ** 2) / 120.0
                 k_dep = severity * depletion_scale / 240.0
                 if k_rec > 1e-12:
                     r_eq = (k_rec - k_dep) / k_rec

@@ -44,7 +44,19 @@ from .hemo_drugs import (
     calc_nore_effects as _drug_calc_nore_effects,
 )
 from .hemo_drugs import (
+    calc_nore_effects_split as _drug_calc_nore_effects_split,
+)
+from .hemo_drugs import (
     calc_phenyl_effects as _drug_calc_phenyl_effects,
+)
+from .hemo_drugs import (
+    combine_positive_gains as _drug_combine_positive_gains,
+)
+from .hemo_drugs import (
+    combine_saturating_factors as _drug_combine_saturating_factors,
+)
+from .hemo_drugs import (
+    combine_saturating_gains as _drug_combine_saturating_gains,
 )
 from .hemo_drugs import (
     compute_anesthetic_factors as _drug_compute_anesthetic_factors,
@@ -60,6 +72,9 @@ from .hemo_drugs import (
 )
 from .hemo_drugs import (
     saturate_alpha_svr as _drug_saturate_alpha_svr,
+)
+from .hemo_drugs import (
+    saturate_total_pressor_svr as _drug_saturate_total_pressor_svr,
 )
 from .hemo_types import HemoState
 from .hemo_volume import (
@@ -136,6 +151,7 @@ class HemodynamicModel:
         self._supine_preload = -math.log(1.0 - (1.0 - loss) * (1.0 - math.exp(-2.0))) / 2.0 if loss else 1.0
         self._position_preload = self._supine_preload if self.position == "supine" else 1.0
         self._cached_state: HemoState | None = None
+        self._cached_state_bv: float = 0.0
 
         self.baseline_hb = patient.baseline_hb
         assert patient.baseline_hct is not None  # Patient derives it from hemoglobin when omitted.
@@ -453,6 +469,11 @@ class HemodynamicModel:
         self._pneumo_mcfp_add = 0.0
         self._pneumo_icp_add = 0.0
         self._pneumo_humoral_gain = 1.0
+        self._pneumo_renal_factor = 1.0
+        self._pneumo_vagal_hr_delta = 0.0
+        self._extra_vasoplegia_svr_factor = 1.0
+        self._mb_svr_factor = 1.0
+        self._last_ce_vaso = 0.0
         self._mil_pvr_factor = 1.0
         self._dobu_pvr_factor = 1.0
         self._neuraxial_svr_factor = 1.0
@@ -764,7 +785,7 @@ class HemodynamicModel:
             + self._neuraxial_venous_pool_frac
         ) * bv0
         recruited = self._endogenous_venous_recruitment()
-        shiver_recruit = 0.05 * bv0 * self._shiver_level * self._venous_tone
+        shiver_recruit = 0.05 * bv0 * self._shiver_level * self._reflex_alpha_tone
         net_endog = max(0.0, recruited + shiver_recruit - pooling)
         endog_exhaustion = clamp01((net_endog / bv0 - 0.045) / 0.105)
         bv_margin = clamp01((self.patient_blood_volume - min_unstressed) / (0.15 * bv0))
@@ -774,19 +795,22 @@ class HemodynamicModel:
         cfg = self.config
         sev = clamp01(self.sepsis_severity) if sepsis_sev is None else sepsis_sev
         bv0 = self.blood_volume_0
-        pooling = (
+        non_symp_pooling = (
             cfg.sepsis_pooling_fraction * sev
             + self._protamine_venous_pool_frac
-            + self._neuraxial_venous_pool_frac
         ) * bv0
+        nx_pool_ml = self._neuraxial_venous_pool_frac * bv0
         recruited = self._endogenous_venous_recruitment()
-        shiver_recruit = 0.05 * bv0 * self._shiver_level * self._venous_tone
+        shiver_recruit = 0.05 * bv0 * self._shiver_level * self._reflex_alpha_tone
         min_unstressed = cfg.min_unstressed_volume_fraction * bv0
-        effective_unstressed = max(min_unstressed, self.unstressed_volume + pooling - recruited - shiver_recruit)
+        base_unstressed = max(min_unstressed, self.unstressed_volume + non_symp_pooling - recruited - shiver_recruit)
+        effective_unstressed = max(
+            min_unstressed, self.unstressed_volume + non_symp_pooling + nx_pool_ml - recruited - shiver_recruit,
+        )
+        nx_effective_ml = max(0.0, effective_unstressed - base_unstressed)
         patient_bv = self.patient_blood_volume
-        raw_gap = patient_bv - effective_unstressed
-        if raw_gap > 0.0:
-            available = raw_gap
+        base_gap = patient_bv - base_unstressed
+        if base_gap > 0.0:
             viability = self._brainstem_viability
             base_symp_pool = (
                 cfg.propofol_sympathetic_pooling * self._sympathetic_venous_depth * self._sympathetic_gain * viability
@@ -806,12 +830,27 @@ class HemodynamicModel:
                     if self._epi_venous_alpha > 0.0
                     else 0.0
                 )
-                available -= total_symp_pool * (1.0 - epi_venous) * min(available, self._baseline_stressed_volume)
-            raw_stressed = available * self._venous_stressed_fraction + self._pressor_recruitment_ml
+                prop_symp_ml = total_symp_pool * (1.0 - epi_venous) * min(base_gap, self._baseline_stressed_volume)
+            else:
+                prop_symp_ml = 0.0
+            # Neuraxial sympathetic block and propofol/adjunct sympatholysis act on the same
+            # splanchnic and lower-body venous capacitance; combine sub-additively while
+            # preserving exact single-agent behavior when either pathway is absent.
+            if nx_effective_ml > 0.0 and prop_symp_ml > 0.0:
+                combined_symp_ml = _drug_combine_positive_gains(
+                    (nx_effective_ml, prop_symp_ml), cfg.neuraxial_venous_overlap_p,
+                )
+            else:
+                combined_symp_ml = nx_effective_ml + prop_symp_ml
+            available = base_gap - combined_symp_ml
+            if available > 0.0:
+                raw_stressed = available * self._venous_stressed_fraction + self._pressor_recruitment_ml
+            else:
+                raw_stressed = available + self._pressor_recruitment_ml
         else:
             # Venous pressor recruitment must overcome any unstressed-capacity deficit
             # continuously before generating positive stressed volume.
-            raw_stressed = raw_gap + self._pressor_recruitment_ml
+            raw_stressed = (patient_bv - effective_unstressed) + self._pressor_recruitment_ml
         signed_stressed = min(raw_stressed, patient_bv - min_unstressed)
         return signed_stressed if signed else max(0.0, signed_stressed)
 
@@ -889,7 +928,12 @@ class HemodynamicModel:
         # intact-reflex hemorrhage (porcine hemorrhage in Meybohm 2007; Maas 2013),
         # whereas sympathetic blockade preserves mobilizable capacitance above the
         # anatomical floor (canine data in Appleton 1985).
-        pressors_raw = nore_recruitment + phenyl_recruitment
+        if nore_recruitment > 0.0 and phenyl_recruitment > 0.0:
+            pressors_raw = _drug_combine_positive_gains(
+                (nore_recruitment, phenyl_recruitment), cfg.alpha_venous_overlap_p,
+            )
+        else:
+            pressors_raw = nore_recruitment + phenyl_recruitment
         if pressors_raw > 0.0 and pressor_gain > 0.0:
             vol_recruit_avail = self._venous_recruit_availability()
             recruitment = pressors_raw * pressor_gain * vol_recruit_avail - mil_pooling
@@ -941,6 +985,7 @@ class HemodynamicModel:
             * hypovol_oliguria
             * alpha_renal_vasoc
             * (1.0 - 0.12 * sepsis_sev)
+            * self._pneumo_renal_factor
         )
 
     def _crystalloid_elimination_factor(self, co_l_min: float, sepsis_sev: float) -> float:
@@ -957,7 +1002,7 @@ class HemodynamicModel:
         )
         eff_deficit = max(self._volume_deficit_fraction, non_cryst_deficit)
         hypovol_k10 = 1.0 - 0.80 * eff_deficit / (eff_deficit + 0.045)
-        return renal_co_factor * hypovol_k10 * (1.0 - 0.12 * sepsis_sev)
+        return renal_co_factor * hypovol_k10 * (1.0 - 0.12 * sepsis_sev) * self._pneumo_renal_factor
 
     def get_hematocrit(self) -> float:
         return clamp(self.active_red_cell_volume_ml / self.active_blood_volume_ml, 0.0, MAX_HEMATOCRIT)
@@ -1227,7 +1272,7 @@ class HemodynamicModel:
     def sync_blood_viscosity(self, temp_c: float = 37.0) -> None:
         """Recompute hematocrit/temperature blood viscosity TPR factor immediately."""
         new_visc = self._compute_blood_viscosity_tpr(self.arterial_hematocrit, temp_c)
-        if abs(new_visc - self._hct_viscosity_tpr) > 1e-12:
+        if abs(new_visc - self._hct_viscosity_tpr) > 1e-7:
             self._hct_viscosity_tpr = new_visc
             self.invalidate_state_cache()
 
@@ -1750,6 +1795,8 @@ class HemodynamicModel:
         *,
         adjunct_midaz: float = 0.0,
         adjunct_etom: float = 0.0,
+        eff_etom_tpr: float = 0.0,
+        eff_etom_sv: float = 0.0,
         brainstem_viability: float = 1.0,
     ) -> None:
         """Apply combined anesthetic effects on TPR, SV, and HR (Su 2023)."""
@@ -1764,6 +1811,8 @@ class HemodynamicModel:
             vagal=vagal,
             adjunct_midaz=adjunct_midaz,
             adjunct_etom=adjunct_etom,
+            eff_etom_tpr=eff_etom_tpr,
+            eff_etom_sv=eff_etom_sv,
             brainstem_viability=brainstem_viability,
         )
 
@@ -2025,6 +2074,8 @@ class HemodynamicModel:
             and rhythm is not RhythmType.VFIB
         )
         cpr_w = self._cpr_active_weight() if self._compressions else 0.0
+        cpb_vaso_sev = clamp01((1.0 - self._extra_vasoplegia_svr_factor) / 0.42)
+        cpb_pressor_keep = 1.0 - 0.65 * cpb_vaso_sev
         if pacing_active:
             current_hr = clamp(self._pacing_rate_bpm, HR_MIN, HR_MAX)
             reflex_tpr_factor = 1.0
@@ -2038,7 +2089,11 @@ class HemodynamicModel:
                 if blocked_hr > 0.0:
                     reflex_hr_base = max(hr_base + eff_crisis_hr + eff_dist_hr - reflex_hr - self.smoothed_epi_hr, HR_MIN)
                     anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - coronary.energy_failure)
-                    distributive_intact = (1.0 - sepsis_sev) * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+                    distributive_intact = (
+                (1.0 - sepsis_sev)
+                * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+                * cpb_pressor_keep
+            )
                     reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
                     reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
         else:
@@ -2060,7 +2115,11 @@ class HemodynamicModel:
                 # Blocked drug chronotropy must not dilute the vascular reflex.
                 reflex_hr_base = max(hr_base + eff_crisis_hr + eff_dist_hr - reflex_hr - self.smoothed_epi_hr, HR_MIN)
                 anoxic_intact = (1.0 - self.myocardial_hypoxia) * (1.0 - coronary.energy_failure)
-                distributive_intact = (1.0 - sepsis_sev) * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+                distributive_intact = (
+                (1.0 - sepsis_sev)
+                * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+                * cpb_pressor_keep
+            )
                 reflex_tpr_gain = self._reflex_alpha_tone * distributive_intact * self.acidosis_factor * anoxic_intact
                 reflex_tpr_factor = 1.0 + (blocked_hr / reflex_hr_base) * reflex_tpr_gain * (1.0 - cpr_w)
             current_hr = self._effective_beating_hr(current_hr)
@@ -2103,9 +2162,16 @@ class HemodynamicModel:
         # TPR floor scales with patient baseline TPR (~6 Wood units for reference adult).
         # Apply pneumoperitoneum SVR boost after distributive vasoplegia baseline so mechanical
         # compression + vasoplegia-blunted humoral tone do not over-amplify septic/anaphylactic SVR.
+        # Brainstem medullary failure (herniation / brain death) withdraws basal medullary
+        # sympathetic vasomotor tone (Meyfroidt 2019), causing neurogenic vasoplegia even
+        # when central anesthetic sympatholysis drops off.
+        medullary_fail = clamp01((0.35 - self._brainstem_viability) / 0.35)
+        brainstem_svr = 1.0 - 0.38 * medullary_fail
         endogenous_no_pneumo = (
             self.tpr_tone
             * self._drug_tpr
+            * brainstem_svr
+            * self._extra_vasoplegia_svr_factor
             * (1.0 - self.smoothed_baro_vasc)
             * reflex_tpr_factor
             * self._acidosis_vasodilation
@@ -2117,22 +2183,27 @@ class HemodynamicModel:
             * self._hct_viscosity_tpr
             * self._co2_tpr_factor
         )
+        baseline_vasc_tpr = max(self._tpr_floor, endogenous_no_pneumo + distributive_tpr_offset)
+        mb_tpr_add = (
+            baseline_vasc_tpr * (self._mb_svr_factor - 1.0)
+            if self._mb_svr_factor != 1.0
+            else 0.0
+        )
         if self._pneumo_svr_factor != 1.0:
             pneumo_eff_svr = 1.0 + (self._pneumo_svr_factor - 1.0) * (0.30 + 0.70 * self._pneumo_humoral_gain)
-            baseline_vasc_tpr = max(self._tpr_floor, endogenous_no_pneumo + distributive_tpr_offset)
             pneumo_tpr_add = baseline_vasc_tpr * (pneumo_eff_svr - 1.0)
         else:
             pneumo_tpr_add = 0.0
+        vasc_pre_rescue = max(
+            self._tpr_floor,
+            endogenous_no_pneumo
+            + self.delta_tpr_vasopressors
+            + (eff_crisis_svr + eff_dist_svr) / 1000.0
+            + distributive_tpr_offset,
+        )
         eff_tpr = max(
             self._tpr_floor,
-            (
-                endogenous_no_pneumo
-                + pneumo_tpr_add
-                + self.delta_tpr_vasopressors
-                + (eff_crisis_svr + eff_dist_svr) / 1000.0
-                + distributive_tpr_offset
-            )
-            * self._ca_tpr_factor,
+            (vasc_pre_rescue + mb_tpr_add + pneumo_tpr_add) * self._ca_tpr_factor,
         )
 
         rev_o2_loss = max(0.50 * coronary.ischemia, cfg.hypoxia_sv_depression * self.myocardial_hypoxia)
@@ -2646,7 +2717,6 @@ class HemodynamicModel:
             co=co,
             tpr=self.tpr_tone * self._drug_tpr,
             sv_star=self.sv_tone * self._drug_sv,
-            hr_star=self.hr_tone * self._drug_hr,
             tde_sv=self.tde_sv,
             tde_hr=self.tde_hr,
             ce_sevo=self.ce_sevo,
@@ -2675,6 +2745,7 @@ class HemodynamicModel:
         )
         if _cache:
             self._cached_state = result
+            self._cached_state_bv = self.blood_volume
             self._prev_co = result.co
             self._last_pulmonary_flow = result.pulmonary_flow
         return result
@@ -2800,13 +2871,19 @@ class HemodynamicModel:
     def sv_star(self) -> float:
         return self.sv_tone * self._drug_sv
 
-    @property
-    def hr_star(self) -> float:
-        return self.hr_tone * self._drug_hr
-
     def _calc_hr(self):
+        base_hr = self.hr_tone * self._drug_hr
+        if self._brainstem_viability < 0.50:
+            # Autonomically denervated heart shifts toward age-dependent intrinsic HR
+            # (Jose and Collison 1970: IHR = 118.1 - 0.57 * age; Meyfroidt 2019),
+            # while preserving direct SA-node slowing (e.g. amiodarone).
+            ihr = clamp(118.1 - 0.57 * self.patient.age, 75.0, 110.0)
+            ihr_eff = ihr * (1.0 - self.config.amiodarone_hr_reduction * self._amiodarone_hr_effect)
+            denervation = clamp01((0.50 - self._brainstem_viability) / 0.50)
+            base_hr += denervation * (ihr_eff - base_hr)
+        pneumo_vagal = self._pneumo_vagal_hr_delta * (1.0 - self._vagal_block)
         return (
-            self.hr_tone * self._drug_hr
+            base_hr
             + self.tde_hr
             + self.smoothed_chemo_hr
             + self.smoothed_baro_hr
@@ -2814,6 +2891,7 @@ class HemodynamicModel:
             + self._hemorrhage_fast_hr
             + self._anemia_hr_boost
             + self._neuraxial_hr_effect
+            + pneumo_vagal
         )
 
     def _hr_sv_factor(self, hr: float) -> float:
@@ -2861,6 +2939,10 @@ class HemodynamicModel:
              pneumo_rvr_factor: float = 1.0,
              pneumo_mcfp_add: float = 0.0,
              pneumo_icp_add: float = 0.0,
+             pneumo_renal_factor: float = 1.0,
+             pneumo_vagal_hr_delta: float = 0.0,
+             extra_vasoplegia_svr_factor: float = 1.0,
+             methylene_blue_svr_factor: float = 1.0,
              neuraxial_svr_factor: float = 1.0,
              neuraxial_venous_pool_frac: float = 0.0,
              neuraxial_symp_vasc_block: float = 0.0,
@@ -3029,15 +3111,37 @@ class HemodynamicModel:
         self._embolic_pvr_factor = clamp(float(embolic_pvr_factor), 1.0, 15.0)
         self._pneumo_svr_factor = clamp(float(pneumo_svr_factor), 1.0, 2.5)
         self._pneumo_pvr_factor = clamp(float(pneumo_pvr_factor), 1.0, 3.0)
-        self._pneumo_rvr_factor = clamp(float(pneumo_rvr_factor), 1.0, 2.5)
+        self._pneumo_rvr_factor = clamp(float(pneumo_rvr_factor), 1.0, 3.0)
         self._pneumo_mcfp_add = clamp(float(pneumo_mcfp_add), 0.0, 6.0)
         self._pneumo_icp_add = clamp(float(pneumo_icp_add), 0.0, 12.0)
+        self._pneumo_renal_factor = (
+            clamp(float(pneumo_renal_factor), 0.15, 1.0)
+            if math.isfinite(pneumo_renal_factor)
+            else 1.0
+        )
+        self._pneumo_vagal_hr_delta = (
+            clamp(float(pneumo_vagal_hr_delta), -35.0, 0.0)
+            if math.isfinite(pneumo_vagal_hr_delta)
+            else 0.0
+        )
+        self._extra_vasoplegia_svr_factor = (
+            clamp(float(extra_vasoplegia_svr_factor), 0.45, 1.0)
+            if math.isfinite(extra_vasoplegia_svr_factor)
+            else 1.0
+        )
+        self._mb_svr_factor = (
+            clamp(float(methylene_blue_svr_factor), 1.0, 1.55)
+            if math.isfinite(methylene_blue_svr_factor)
+            else 1.0
+        )
+        self._last_ce_vaso = max(0.0, float(ce_vaso)) if math.isfinite(ce_vaso) else 0.0
         # Neuraxial sympathectomy withdraws preganglionic thoracolumbar outflow,
-        # which requires intact brainstem vasomotor and cardioaccelerator drive.
+        # which requires intact brainstem vasomotor and cardioaccelerator drive,
+        # while spinal transmission-block fractions remain physical axonal barriers.
         self._neuraxial_svr_factor = 1.0 - (1.0 - clamp(float(neuraxial_svr_factor), 0.40, 1.0)) * viability
         self._neuraxial_venous_pool_frac = clamp(float(neuraxial_venous_pool_frac), 0.0, 0.20) * viability
-        self._neuraxial_symp_vasc_block = clamp01(float(neuraxial_symp_vasc_block)) * viability
-        self._neuraxial_cardioaccel_block = clamp01(float(neuraxial_cardioaccel_block)) * viability
+        self._neuraxial_symp_vasc_block = clamp01(float(neuraxial_symp_vasc_block))
+        self._neuraxial_cardioaccel_block = clamp01(float(neuraxial_cardioaccel_block))
         self._neuraxial_vasomotor_frac = clamp01(float(neuraxial_vasomotor_frac)) * viability
         shiver = clamp01(shivering)
         self._shiver_level = shiver
@@ -3109,6 +3213,7 @@ class HemodynamicModel:
                 self._age_antimuscarinic,
                 ce_neostigmine=ce_neostigmine,
                 brainstem_viability=viability,
+                ce_sevo=self.ce_sevo,
             )
         beta1_dr, beta2_dr, alpha_dr = blockade.beta1_dr, blockade.beta2_dr, blockade.alpha_dr
         self._beta_occupancy = beta_occ = blockade.beta_occ
@@ -3118,13 +3223,18 @@ class HemodynamicModel:
         amiodarone = blockade.amiodarone
         self._amiodarone_hr_effect = amiodarone_hr = blockade.amiodarone_hr
         beta_response = blockade.beta_response
-        sympathetic_hr_response = blockade.sympathetic_hr_response * (1.0 - 0.85 * self._neuraxial_cardioaccel_block)
+        cardioaccel_keep = 1.0 - 0.85 * self._neuraxial_cardioaccel_block
+        sympathetic_hr_response = blockade.sympathetic_hr_response * cardioaccel_keep
+        sympathetic_sv_response = beta_response * cardioaccel_keep
         alpha_response = blockade.alpha_response
         step_dist_hr = dist_hr * sympathetic_hr_response
-        step_dist_sv = dist_sv * beta_response
+        step_dist_sv = dist_sv * sympathetic_sv_response
         # Distributive vasoplegia blunts stimulation-driven vasoconstriction
-        # (vasopressin depletion in sepsis; partial alpha resistance in anaphylaxis).
+        # (vasopressin depletion in sepsis; partial alpha resistance in anaphylaxis
+        # and post-CPB vasoplegia per Argenziano 1998, Leyh 2003, Hajjar 2017).
         anaph_pressor_keep = 1.0 - clamp01(cfg.anaphylaxis_pressor_resistance * anaph_sev)
+        cpb_vaso_sev = clamp01((1.0 - self._extra_vasoplegia_svr_factor) / 0.42)
+        cpb_pressor_keep = 1.0 - clamp01(0.65 * cpb_vaso_sev)
         step_dist_svr = (
             0.0
             if dist_svr == 0.0
@@ -3133,6 +3243,7 @@ class HemodynamicModel:
                 * alpha_response
                 * (1.0 - sepsis_sev)
                 * anaph_pressor_keep
+                * cpb_pressor_keep
                 * (1.0 - self._neuraxial_symp_vasc_block)
             )
         )
@@ -3145,12 +3256,17 @@ class HemodynamicModel:
                 * alpha_response
                 * (1.0 - sepsis_sev)
                 * anaph_pressor_keep
+                * cpb_pressor_keep
                 * (1.0 - self._neuraxial_symp_vasc_block)
             )
         )
         self._reflex_alpha_tone = alpha_response * (1.0 - self._neuraxial_symp_vasc_block)
         self._venous_tone = self._reflex_alpha_tone * viability
-        pressor_gain = (1.0 - clamp01(cfg.sepsis_pressor_resistance * sepsis_sev)) * anaph_pressor_keep
+        pressor_gain = (
+            (1.0 - clamp01(cfg.sepsis_pressor_resistance * sepsis_sev))
+            * anaph_pressor_keep
+            * cpb_pressor_keep
+        )
         self._pneumo_humoral_gain = 0.35 + 0.65 * pressor_gain
         nore_scale = self.acidosis_factor / agonist_shift
         acidosis_efficacy = 1.0 - 0.50 * (1.0 - self.acidosis_factor)
@@ -3347,24 +3463,46 @@ class HemodynamicModel:
                 if (etom_fast_occ > 0.0 or etom_cv_occ > 0.0) and self.ce_opioid_cv > 0.0
                 else 0.0
             )
-            midaz_ven_depth = (
-                clamp01(cfg.midazolam_venous_scale * cfg.midazolam_venous_gain * midaz_cv_occ)
+            other_arterial_symp = (
+                clamp01(self.ce_sevo + max(ce_prop / 2.8, 0.75 * self._prop_symp_venous_depth))
                 if midaz_cv_occ > 0.0
                 else 0.0
             )
+            sevo_midaz_keep = 1.0 - 0.75 * (clamp01(self.ce_sevo) ** 1.5) if self.ce_sevo > 0.0 else 1.0
+            midaz_ven_depth = (
+                clamp01(cfg.midazolam_venous_scale * cfg.midazolam_venous_gain * midaz_cv_occ * sevo_midaz_keep)
+                if midaz_cv_occ > 0.0
+                else 0.0
+            )
+            sevo_etom_keep = 1.0 - clamp01(self.ce_sevo) ** 2 if self.ce_sevo > 0.0 else 1.0
             etom_ven_depth = (
-                cfg.etomidate_opioid_venous * self._etom_age_gain * etom_cv_occ * opioid_etom
+                cfg.etomidate_opioid_venous * self._etom_age_gain * etom_cv_occ * opioid_etom * sevo_etom_keep
                 if etom_cv_occ > 0.0 and opioid_etom > 0.0
                 else 0.0
             )
-            self._sympathetic_venous_depth = clamp01(
-                self._prop_symp_venous_depth + midaz_ven_depth + etom_ven_depth
-            )
+            prop_ven = self._prop_symp_venous_depth
+            if prop_ven > 0.0 and etom_ven_depth > 0.0:
+                p_ven = cfg.etomidate_anesthetic_overlap_p
+                prop_etom_ven = (prop_ven ** p_ven + etom_ven_depth ** p_ven) ** (1.0 / p_ven)
+            else:
+                prop_etom_ven = prop_ven + etom_ven_depth
+            if prop_etom_ven > 0.0 and midaz_ven_depth > 0.0:
+                p_midaz_ven = cfg.midazolam_venous_overlap_p
+                self._sympathetic_venous_depth = clamp01(
+                    (prop_etom_ven ** p_midaz_ven + midaz_ven_depth ** p_midaz_ven) ** (1.0 / p_midaz_ven)
+                )
+            else:
+                self._sympathetic_venous_depth = clamp01(prop_etom_ven + midaz_ven_depth)
+            # High-opioid midazolam hemodynamic collapse (Heikkilä 1984) reflects acute
+            # central sympatholysis when opioid anesthesia leaves sympathetic tone intact;
+            # established propofol or sevoflurane already withdraws most of that tone.
+            midaz_high_opioid_keep = 1.0 - 0.75 * other_arterial_symp
             self._midaz_high_opioid_pooling = (
                 cfg.midazolam_venous_scale
                 * cfg.midazolam_high_opioid_pooling
                 * midaz_cv_occ
                 * high_opioid_midaz
+                * midaz_high_opioid_keep
                 if midaz_cv_occ > 0.0 and high_opioid_midaz > 0.0
                 else 0.0
             )
@@ -3441,7 +3579,7 @@ class HemodynamicModel:
             # Resting sympathetic tone withdraws alongside actual cardiovascular
             # anesthetic depression (not raw propofol bolus Cp or etomidate).
             cv_symp_depth = clamp01(
-                self.ce_sevo + max(ce_prop / 4.0, self._sympathetic_venous_depth) + midaz_symp
+                self.ce_sevo + max(ce_prop / 4.0, self._prop_symp_venous_depth) + midaz_symp
             )
             resting_tone = 1.0 - cfg.sympathetic_anesthetic_depression * cv_symp_depth
             map_prev = self._prev_map
@@ -3478,51 +3616,72 @@ class HemodynamicModel:
             )
 
             vol_deficit = self._volume_deficit_fraction
-            if ce_prop <= 0.0 and self.ce_opioid_cv <= 0.0 and self.ce_sevo <= 0.0 and self._ce_opioid_vagal <= 0.0:
+            eff_etom_tpr = 0.0
+            eff_etom_sv = 0.0
+            if etom_fast_occ > 0.0 or etom_cv_occ > 0.0:
+                etom_art_occ = 0.5 * etom_fast_occ + 0.5 * etom_cv_occ
+                etom_arterial_overlap = clamp01(self.ce_sevo ** 2 + (ce_prop / 2.8) ** 3)
+                etom_tpr_drop = (
+                    cfg.etomidate_direct_tpr * etom_fast_occ
+                    + (
+                        cfg.etomidate_opioid_tpr
+                        * self._sympathetic_gain
+                        * self._etom_age_gain
+                        * opioid_etom
+                        * (1.0 - etom_arterial_overlap)
+                        * viability
+                    )
+                    * etom_art_occ
+                )
+                eff_etom_tpr = -min(0.6, etom_tpr_drop)
+                if cfg.etomidate_high_dose_sv > 0.0:
+                    etom_sv_ce = max(ce_etom_pos, self.ce_etom_cv)
+                    etom_hi_sv = hill_function(etom_sv_ce, 1.20, 4.0)
+                    eff_etom_sv = -cfg.etomidate_high_dose_sv * etom_hi_sv
+            if (
+                ce_prop <= 0.0
+                and self.ce_opioid_cv <= 0.0
+                and self.ce_sevo <= 0.0
+                and self._ce_opioid_vagal <= 0.0
+                and eff_etom_tpr == 0.0
+                and eff_etom_sv == 0.0
+            ):
                 self._drug_tpr = self._drug_sv = self._drug_hr = 1.0
             else:
                 self._update_anesthetic_factors(
                     ce_prop, self.ce_opioid_cv, self.ce_sevo, vagal,
                     adjunct_midaz=midaz_cv_occ, adjunct_etom=etom_cv_occ,
+                    eff_etom_tpr=eff_etom_tpr, eff_etom_sv=eff_etom_sv,
                     brainstem_viability=viability,
                 )
-            if midaz_cv_occ > 0.0 or etom_fast_occ > 0.0 or etom_cv_occ > 0.0:
-                other_arterial_symp = clamp01(
-                    self.ce_sevo + max(ce_prop / 2.8, 0.75 * self._prop_symp_venous_depth)
-                )
-                if midaz_cv_occ > 0.0:
-                    midaz_vasc = cfg.midazolam_vascular_scale * midaz_cv_occ
-                    # Central arterial sympatholysis overlaps with propofol and sevoflurane;
-                    # direct relaxation is minor and opioid-potentiated collapse requires high doses.
-                    midaz_tpr_drop = (
-                        cfg.midazolam_symp_tpr * self._sympathetic_gain * (1.0 - other_arterial_symp) * viability
-                        + cfg.midazolam_direct_tpr
-                        + cfg.midazolam_high_opioid_tpr * high_opioid_midaz * viability
-                    ) * midaz_vasc
-                    self._drug_tpr *= max(0.3, 1.0 - midaz_tpr_drop)
-                if etom_fast_occ > 0.0 or etom_cv_occ > 0.0:
-                    etom_art_occ = 0.5 * etom_fast_occ + 0.5 * etom_cv_occ
-                    etom_tpr_drop = (
-                        cfg.etomidate_direct_tpr * etom_fast_occ
-                        + (
-                            cfg.etomidate_opioid_tpr
-                            * self._sympathetic_gain
-                            * self._etom_age_gain
-                            * opioid_etom
-                            * (1.0 - other_arterial_symp)
-                            * viability
-                        )
-                        * etom_art_occ
-                    )
-                    self._drug_tpr *= max(0.4, 1.0 - etom_tpr_drop)
-                    if cfg.etomidate_high_dose_sv > 0.0:
-                        etom_sv_ce = max(ce_etom_pos, self.ce_etom_cv)
-                        etom_hi_sv = hill_function(etom_sv_ce, 1.20, 4.0)
-                        self._drug_sv *= 1.0 - cfg.etomidate_high_dose_sv * etom_hi_sv
+            if midaz_cv_occ > 0.0:
+                midaz_vasc = cfg.midazolam_vascular_scale * midaz_cv_occ
+                # Central arterial sympatholysis overlaps with propofol and sevoflurane
+                # (premedication hemodynamic stability in Wilder-Smith 2001); direct
+                # relaxation is minor and opioid-potentiated collapse requires high
+                # fentanyl-equivalent doses with remaining sympathetic tone (Heikkilä 1984).
+                midaz_tpr_drop = (
+                    cfg.midazolam_symp_tpr * self._sympathetic_gain * (1.0 - other_arterial_symp) * viability
+                    + cfg.midazolam_direct_tpr
+                    + cfg.midazolam_high_opioid_tpr * high_opioid_midaz * midaz_high_opioid_keep * viability
+                ) * midaz_vasc
+                self._drug_tpr *= max(0.3, 1.0 - midaz_tpr_drop)
             if mac_n2o > 0.0:
                 n2o_level = clamp(mac_n2o, 0.0, 1.5)
-                self._drug_tpr *= 1.0 + 0.09 * n2o_level * resting_tone * alpha_response * viability
-                self._drug_sv *= 1.0 - 0.08 * n2o_level
+                # N2O stimulates central sympathetic outflow (Ebert and Kampine 1989;
+                # Ebert 1990), preserving or modestly raising MAP and SVR when added to
+                # volatile anesthesia (Malan 1995), whereas high-dose opioids blunt this
+                # sympathetic activation and unmask mild myocardial depression.
+                n2o_opioid_keep = 1.0 / (1.0 + (self.ce_opioid_cv / 3.5) ** 1.5) if self.ce_opioid_cv > 0.0 else 1.0
+                n2o_symp = (
+                    (0.45 + 0.55 * resting_tone)
+                    * n2o_opioid_keep
+                    * self._reflex_alpha_tone
+                    * pressor_gain
+                    * viability
+                )
+                self._drug_tpr *= 1.0 + 0.22 * n2o_level * n2o_symp
+                self._drug_sv *= 1.0 - 0.07 * n2o_level
             if ce_amio_vasc > 0.0 or self._amiodarone_vasc_adapted != 0.0 or amiodarone > 0.0 or amiodarone_hr > 0.0:
                 self._amiodarone_vasc_adapted += (ce_amio_vasc - self._amiodarone_vasc_adapted) * (
                     -math.expm1(-60.0 * delivery_time / cfg.amiodarone_vasc_adaptation_s)
@@ -3644,7 +3803,30 @@ class HemodynamicModel:
                     clamp01((7.15 - ph_eff) / 0.20),
                     clamp01(1.0 - circulation),
                 )
-                ket_scale = resting_tone * (1.0 - ket_exhaustion) * viability
+                # Established volatile, propofol, opioid, or midazolam anesthesia suppresses
+                # ketamine's central sympathetic outflow (halothane/enflurane in Bidwai 1975
+                # extended to sevoflurane; Stanley 1973), while early propofol co-induction
+                # (lagged ce_prop_cv) retains offsetting tone (Guit 1991; Hui 1995). Deep
+                # central or neuraxial sympathetic block unmasks ketamine's direct negative
+                # inotropy (Bidwai 1975; Waxman 1980).
+                sevo_ket_keep = (
+                    1.0 - hill_function(self.ce_sevo, cfg.ketamine_sevo_c50, cfg.ketamine_sevo_gamma)
+                    if self.ce_sevo > 0.0
+                    else 1.0
+                )
+                prop_ket_keep = (
+                    1.0 - hill_function(self.ce_prop_cv, cfg.ketamine_prop_c50, cfg.ketamine_prop_gamma)
+                    if self.ce_prop_cv > 0.0
+                    else 1.0
+                )
+                opioid_ket_keep = (
+                    1.0 - hill_function(self.ce_opioid_cv, cfg.ketamine_opioid_c50, cfg.ketamine_opioid_gamma)
+                    if self.ce_opioid_cv > 0.0
+                    else 1.0
+                )
+                midaz_ket_keep = 1.0 - 0.55 * midaz_symp
+                ket_central_keep = sevo_ket_keep * prop_ket_keep * opioid_ket_keep * midaz_ket_keep
+                ket_scale = ket_central_keep * (1.0 - ket_exhaustion) * viability
                 ket_raw = hill_function(max(0.0, ce_ketamine), cfg.ketamine_c50, cfg.ketamine_gamma)
                 ketamine = ket_raw * ket_scale
                 ketamine_hr = (
@@ -3652,8 +3834,10 @@ class HemodynamicModel:
                     if ce_ketamine_hr is None
                     else hill_function(max(0.0, ce_ket_hr), cfg.ketamine_c50, cfg.ketamine_gamma) * ket_scale
                 )
+                ket_eff_cardiac = ket_central_keep * (1.0 - 0.85 * self._neuraxial_cardioaccel_block) * viability
+                ket_direct_unmask = clamp01((0.50 - ket_eff_cardiac) / 0.40)
             else:
-                ket_exhaustion = ket_raw = ketamine = ketamine_hr = 0.0
+                ket_exhaustion = ket_raw = ketamine = ketamine_hr = ket_direct_unmask = 0.0
             hr_base_before = self._calc_hr()
             sinus_est = clamp(hr_base_before + step_crisis_hr + step_dist_hr, HR_MIN, HR_MAX)
 
@@ -3676,7 +3860,11 @@ class HemodynamicModel:
             )
             tachycardia_depth = clamp01(tachy_base + self.ce_opioid_cv / cfg.opioid_reflex_ce)
             eff_tachy_depth = max(tachycardia_depth, hypo_tachy_depth)
-            distributive_intact = (1.0 - sepsis_sev) * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+            distributive_intact = (
+                (1.0 - sepsis_sev)
+                * (1.0 - clamp01((anaph_sev - 0.65) / 0.35))
+                * cpb_pressor_keep
+            )
             vasc_reflex_intact = alpha_response * distributive_intact * (1.0 - self._neuraxial_symp_vasc_block)
             sensed_error = map_prev - self._stim_map - self._baro_setpoint
             baro_vasc = 0.0
@@ -3812,12 +4000,21 @@ class HemodynamicModel:
                 or nore_scale <= 0.0
             ):
                 nore_preload_reserve = 1.0
-                nore_delta_hr, nore_sv_factor, nore_svr_factor = 0.0, 1.0, 1.0
+                nore_delta_hr, nore_beta1_sv, nore_sv_factor, nore_svr_factor = 0.0, 1.0, 1.0, 1.0
             else:
                 nore_preload_reserve, nore_basal_reserve = self._nore_preload_reserves()
-                nore_delta_hr, nore_sv_factor, nore_svr_factor = self._calc_nore_effects(
-                    ce_nore_raw, beta1_dr, alpha_dr, self._nore_anesthetic_depth,
-                    nore_scale=nore_scale, preload_reserve=nore_preload_reserve,
+                nore_delta_hr, nore_beta1_sv, nore_sv_factor, nore_svr_factor = _drug_calc_nore_effects_split(
+                    cfg,
+                    ce_nore_raw,
+                    self._basal_nore_ce,
+                    self._age_chronotropy,
+                    beta1_dr,
+                    alpha_dr,
+                    self._nore_anesthetic_depth,
+                    nore_scale=nore_scale,
+                    hf_beta_hr=self._hf_beta_hr,
+                    hf_beta_sv=self._hf_beta_sv,
+                    preload_reserve=nore_preload_reserve,
                     basal_preload_reserve=nore_basal_reserve,
                 )
             if ce_ephedrine_raw > 0.0 or self._ephedrine_tolerance_ce != 0.0:
@@ -3829,7 +4026,6 @@ class HemodynamicModel:
                     dt_min,
                     circulation,
                     agonist_shift,
-                    self.acidosis_factor,
                     alpha_dr,
                     beta1_dr,
                     self.base_hr,
@@ -3843,34 +4039,73 @@ class HemodynamicModel:
             else:
                 ephedrine_svr = ephedrine_sv = 1.0
                 ephedrine_hr = 0.0
-            catechol_chrono = self._epi_chrono_effect + nore_delta_hr + dobu_delta_hr + ephedrine_hr
-            catechol_sv = epi_sv_factor * nore_sv_factor * dobu_sv_factor * ephedrine_sv
+            if (
+                self._epi_chrono_effect == 0.0
+                and nore_delta_hr == 0.0
+                and dobu_delta_hr == 0.0
+                and ephedrine_hr == 0.0
+            ):
+                catechol_chrono = 0.0
+            else:
+                catechol_chrono = _drug_combine_saturating_gains(
+                    (self._epi_chrono_effect, nore_delta_hr, dobu_delta_hr, ephedrine_hr),
+                    cfg.catechol_beta1_hr_scale,
+                )
+            nore_anest_sv_factor = nore_sv_factor / nore_beta1_sv if nore_sv_factor > nore_beta1_sv else 1.0
+            if (
+                epi_sv_factor == 1.0
+                and nore_beta1_sv == 1.0
+                and dobu_sv_factor == 1.0
+                and ephedrine_sv == 1.0
+            ):
+                beta1_sv = 1.0
+            else:
+                beta1_sv = _drug_combine_saturating_factors(
+                    (epi_sv_factor, nore_beta1_sv, dobu_sv_factor, ephedrine_sv),
+                    cfg.catechol_beta1_sv_scale,
+                )
+            catechol_sv = beta1_sv * nore_anest_sv_factor
             # SVR, SV, and HR adrenoceptor responses share septic/anaphylactic blunting
             # (Bellissant and Annane 2000; Hernández 2013) and acidemic Emax depression (Schotola 2012).
-            raw_alpha_svr = (
-                epi_svr_factor * nore_svr_factor * phenyl_svr_factor * ephedrine_svr * dobu_svr_factor
-            )
+            # Alpha-1 vasoconstriction saturates on its shared vascular pool before beta-2
+            # vasodilation (dobutamine, low-dose epinephrine) acts in parallel.
+            epi_alpha_svr = epi_svr_factor if epi_svr_factor > 1.0 else 1.0
+            epi_beta2_svr = epi_svr_factor if epi_svr_factor < 1.0 else 1.0
+            raw_alpha_svr = epi_alpha_svr * nore_svr_factor * phenyl_svr_factor * ephedrine_svr
             sat_raw_alpha = raw_alpha_svr if 0.0 <= raw_alpha_svr <= 1.0 else _drug_saturate_alpha_svr(raw_alpha_svr)
-            catechol_svr_factor = sat_raw_alpha
             if catechol_gain < 1.0:
-                catechol_svr_factor = 1.0 + (catechol_svr_factor - 1.0) * catechol_gain
+                sat_raw_alpha = 1.0 + (sat_raw_alpha - 1.0) * catechol_gain
+                dobu_svr_eff = 1.0 + (dobu_svr_factor - 1.0) * catechol_gain
+                epi_beta2_eff = 1.0 + (epi_beta2_svr - 1.0) * catechol_gain
                 catechol_sv = 1.0 + (catechol_sv - 1.0) * catechol_gain
                 catechol_chrono *= catechol_gain
+            else:
+                dobu_svr_eff = dobu_svr_factor
+                epi_beta2_eff = epi_beta2_svr
+            pressor_svr_factor = _drug_saturate_total_pressor_svr(
+                sat_raw_alpha * vaso_svr_factor,
+                cfg.total_pressor_svr_knee,
+                cfg.total_pressor_svr_cap,
+            )
+            catechol_svr_factor = sat_raw_alpha
             self._adrenergic_chrono = max(0.0, catechol_chrono + mil_delta_hr)
 
             # Blockade removes resting sympathetic tone; vagal block removes vagal
-            # tone; ketamine adds sympathetic tone.
+            # tone; ketamine adds sympathetic tone through intact efferent pathways.
+            ket_cardiac_beta = beta_response * (1.0 - 0.85 * self._neuraxial_cardioaccel_block)
             combined_svr_factor = (
-                catechol_svr_factor *
-                vaso_svr_factor *
+                pressor_svr_factor *
+                dobu_svr_eff *
+                epi_beta2_eff *
                 mil_svr_factor *
                 shiver_svr_factor *
-                (1.0 + cfg.ketamine_emax_svr * ketamine * alpha_response) *
+                (1.0 + cfg.ketamine_emax_svr * ketamine * self._reflex_alpha_tone) *
                 (1.0 - 0.15 * ket_raw * ket_exhaustion)
             )
             agonist_sv = catechol_sv * mil_sv_factor * shiver_sv_factor
-            ket_sv = 1.0 + cfg.ketamine_emax_sv * ketamine * beta_response
-            ket_loss = 1.0 - 0.28 * ket_raw * ket_exhaustion
+            ket_sv = 1.0 + cfg.ketamine_emax_sv * ketamine * ket_cardiac_beta
+            ket_sv_dep = max(0.28 * ket_exhaustion, cfg.ketamine_ga_sv_loss * ket_direct_unmask)
+            ket_loss = 1.0 - ket_sv_dep * ket_raw
             pe_ex = max(0.0, phenyl_svr_factor - 1.0)
             if nore_svr_factor > 1.0:
                 nore_exo_gate = clamp01(
@@ -3967,16 +4202,19 @@ class HemodynamicModel:
             # sympathetic tone rather than anesthetic sympatholysis (Gold 1989).
             hr_star_now = self.hr_tone * self._drug_hr
             hr_resting_tone = (resting_tone + (1.0 - resting_tone) * clamp01((hr_star_now - 75.0) / 25.0)) * viability
+            anaph_hr_raw = (
+                cfg.anaphylaxis_hr_increase * (clamp01((anaph_sev - 0.55) / 0.45) ** 1.4)
+                if anaph_sev > 0.55
+                else 0.0
+            )
+            # Sepsis and anaphylaxis tachycardia combine central sympathetic drive
+            # (gated on brainstem viability) with a smaller direct inflammatory/H2 SA-node share.
+            inflam_hr_gate = 0.25 + 0.75 * viability
             combined_delta_hr = (
                 catechol_chrono + vaso_delta_hr + mil_delta_hr
                 + (
                     cfg.ketamine_emax_hr * ketamine_hr
-                    + cfg.sepsis_hr_increase * sepsis_sev
-                    + (
-                        cfg.anaphylaxis_hr_increase * (clamp01((anaph_sev - 0.55) / 0.45) ** 1.4)
-                        if anaph_sev > 0.55
-                        else 0.0
-                    )
+                    + (cfg.sepsis_hr_increase * sepsis_sev + anaph_hr_raw) * inflam_hr_gate
                 ) * sympathetic_hr_response
                 + shiver_hr
                 + self._hyperthermia_hr_add(temp_c, sepsis_sev)
@@ -4110,7 +4348,7 @@ class HemodynamicModel:
             rmap_fb_eff = 1.0 + (rmap_fb - 1.0) * viability
             tpr_fb = 1.0 + (rmap_fb_eff - 1.0) * symp_vasc_gate if rmap_fb_eff > 1.0 else rmap_fb_eff
             sv_fb = (
-                1.0 + (rmap_fb_eff - 1.0) * anoxic_intact * beta_response * pressor_gain
+                1.0 + (rmap_fb_eff - 1.0) * anoxic_intact * sympathetic_sv_response * pressor_gain
                 if rmap_fb_eff > 1.0
                 else rmap_fb_eff
             )
@@ -4197,7 +4435,7 @@ class HemodynamicModel:
                 * co2_symp_keep
                 * self._hf_anemia_reserve
                 * anoxic_intact
-                * beta_response
+                * sympathetic_sv_response
                 * pressor_gain
                 * (1.0 - self.toxic_contractility_loss)
                 * viability
@@ -4248,11 +4486,11 @@ class HemodynamicModel:
             if self._neuraxial_cardioaccel_block > 0.0 or self._neuraxial_vasomotor_frac > 0.0:
                 # High-spinal cardioaccelerator loss + preload-sensitive Bezold-Jarisch
                 # vagal bradycardia (Pollard 2001); reversible by atropine and preload.
-                # _neuraxial_cardioaccel_block and _neuraxial_vasomotor_frac already include viability.
+                # Resting cardioaccelerator tone and medullary vagal reflex require brainstem viability.
                 preload_drop = clamp01((0.72 - self._last_venous_preload) / 0.35)
-                cardio_drop = -10.0 * self._neuraxial_cardioaccel_block * resting_tone
+                cardio_drop = -10.0 * self._neuraxial_cardioaccel_block * viability * resting_tone
                 vagal_brady = -(
-                    34.0 * self._neuraxial_cardioaccel_block * (0.15 + 0.85 * preload_drop)
+                    34.0 * self._neuraxial_cardioaccel_block * viability * (0.15 + 0.85 * preload_drop)
                     + 24.0 * self._neuraxial_vasomotor_frac * (preload_drop ** 1.5)
                 ) * (1.0 - vagal)
                 neuraxial_hr_target = cardio_drop + vagal_brady

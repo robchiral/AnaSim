@@ -51,11 +51,11 @@ In Windows Command Prompt, use `python` in place of `python3` and activate with
   temperature, blood gases, ACT, coagulation panels, live ROTEM, blood glucose,
   fluid balance, trends, and alarms.
 - **Fluids, resuscitation, neuraxial, and extracorporeal support:**
-  Crystalloids, variable-age blood products, insulin and dextrose, heparin and
-  protamine, spinal and epidural anesthesia, VV and VA ECMO, cardiopulmonary
-  bypass with cardioplegia, variable-quality CPR, defibrillation and
-  cardioversion, temporary pacing, crisis antidotes (dantrolene, lipid emulsion,
-  methylene blue), and thermal management.
+  Crystalloids, variable-age blood products, insulin and dextrose, heparin,
+  protamine, and tranexamic acid, spinal and epidural anesthesia, VV and VA
+  ECMO, cardiopulmonary bypass with cardioplegia, variable-quality CPR,
+  defibrillation and cardioversion, temporary pacing, crisis antidotes
+  (dantrolene, lipid emulsion, methylene blue), and thermal management.
 - **Events and cases (21 scenarios):** Routine TIVA and balanced induction and
   emergence alongside airway, thoracic, circulatory, metabolic, and
   extracorporeal crises (including difficult airway, anaphylaxis, hemorrhage,
