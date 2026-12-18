@@ -1,6 +1,6 @@
 # VitalDB continuous vasopressor infusions
 
-Generated 2026-12-07.
+Generated 2026-12-18.
 
 ## Methods
 
@@ -17,13 +17,13 @@ Eligible candidates: 49. Retained: 26.
 
 | Drug | n | Median rate (mcg/kg/min) | MAP err WITH pressor (mmHg) | MAP err WITHOUT pressor (mmHg) | Modeled MAP gain (mmHg) | HR err WITH (bpm) | HR delta WITH-WITHOUT (bpm) |
 |---|---:|---:|---|---|---|---|---|
-| Norepinephrine | 11 | 0.021 | 16.6 (8.7 to 23.9) | 10.7 (3.1 to 17.2) | 5.9 (3.7 to 8.2) | -0.0 (-6.8 to 7.1) | 0.8 (0.2 to 1.2) |
-| Phenylephrine | 15 | 0.287 | 18.9 (11.5 to 27.0) | 11.0 (4.2 to 18.1) | 7.9 (5.1 to 10.8) | -0.1 (-8.1 to 7.2) | -0.7 (-1.1 to -0.4) |
+| Norepinephrine | 11 | 0.021 | 15.0 (7.3 to 22.0) | 9.2 (1.0 to 15.9) | 5.7 (3.6 to 8.0) | -0.2 (-6.6 to 6.4) | 0.7 (0.2 to 1.2) |
+| Phenylephrine | 15 | 0.287 | 17.9 (10.8 to 25.4) | 10.7 (3.9 to 17.6) | 7.1 (4.6 to 9.9) | -0.4 (-7.5 to 6.5) | -1.2 (-2.1 to -0.6) |
 
 ## Acute infusion step-ups (+2 to +5 min vs preceding 3 min)
 
-- **Norepinephrine** (7 step-ups, median +0.019 mcg/kg/min): recorded dMAP -9.6 (-21.4 to -1.2) vs model dMAP 5.6 (3.4 to 7.5) mmHg; recorded dHR -1.5 (-6.4 to 4.8) vs model dHR 0.4 (-0.3 to 1.1) bpm.
-- **Phenylephrine** (19 step-ups, median +0.284 mcg/kg/min): recorded dMAP -1.6 (-7.0 to 3.8) vs model dMAP 5.7 (3.3 to 7.9) mmHg; recorded dHR 4.3 (-1.6 to 12.9) vs model dHR -0.5 (-1.5 to 0.5) bpm.
+- **Norepinephrine** (7 step-ups, median +0.019 mcg/kg/min): recorded dMAP -9.6 (-21.4 to -1.2) vs model dMAP 5.3 (3.4 to 7.1) mmHg; recorded dHR -1.5 (-6.4 to 4.8) vs model dHR 0.4 (-0.2 to 1.1) bpm.
+- **Phenylephrine** (19 step-ups, median +0.284 mcg/kg/min): recorded dMAP -1.6 (-7.0 to 3.8) vs model dMAP 5.1 (3.0 to 7.0) mmHg; recorded dHR 4.3 (-1.6 to 12.9) vs model dHR -0.5 (-1.5 to 0.4) bpm.
 
 Exclusions:
 

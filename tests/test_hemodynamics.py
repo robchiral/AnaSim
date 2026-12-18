@@ -181,8 +181,9 @@ def test_sjoen_remifentanil_doses_give_the_same_induction_fall():
     """Sjøen 2024: remifentanil doses giving peak effect-site concentrations of 2,
     4, and 8 ng/mL with propofol 1.8 mg/kg lowered invasive SAP 30-32% (SD 6-7%),
     with no dose effect and no paradoxical SVR elevation across opioid doses.
-    These research inductions fall further than routine practice
-    (test_clinical_scenarios.py), so they bound the model within 2 SD.
+    Uses wide regression guards (±2 between-patient SD) for fast CI checks; the
+    statistical benchmark (SE + study discrepancy tau, with empirical arterial
+    noise) lives in validation/calibration/literature_runner.py.
     """
     results = [replay_sjoen(arm, dt=1.0) for arm in SJOEN_ARMS]
     falls = [res["sap"] for res in results]
@@ -197,7 +198,8 @@ def test_sjoen_remifentanil_doses_give_the_same_induction_fall():
 @pytest.mark.clinical
 def test_sjoen_doubled_propofol_deepens_the_induction_fall():
     """Sjøen 2023: propofol 1.4 or 2.7 mg/kg with remifentanil near 2 mcg/kg
-    lowered invasive SAP 31 ± 6.6% and 36 ± 7.3%, within 2 SD as above.
+    lowered invasive SAP 31 ± 6.6% and 36 ± 7.3%. Uses wide ±2 SD regression
+    guards here; formal z-score evaluation lives in literature_runner.py.
     """
     low, high = (replay_sjoen(arm, dt=1.0)["sap"] for arm in SJOEN_2023_ARMS)
     assert low == pytest.approx(SJOEN_2023_ARMS[0].sap_change, abs=2 * 6.6)
@@ -324,9 +326,9 @@ def test_poterman_high_dose_remifentanil_with_and_without_atropine():
     """Poterman 2017 Table 2: propofol Ce 2.5 mcg/mL and remifentanil Ce 8 ng/mL
     lowered MAP by a median 37 mmHg (IQR 31-41) and HR by 19 ± 11 bpm at 10 min.
     Methylatropine at induction (replayed with atropine) kept HR unchanged
-    (0 ± 13 bpm) and limited the MAP fall to 24 mmHg (IQR 21-40). The model's
-    HR fall is about half the observed mean. MAP is bounded within 2 SD (taking
-    SD as IQR / 1.35) and HR within 1 SD.
+    (0 ± 13 bpm) and limited the MAP fall to 24 mmHg (IQR 21-40). Uses wide
+    regression guards here (±2 SD for MAP taking SD ≈ IQR / 1.35, ±1 SD for HR);
+    formal z-score evaluation lives in validation/calibration/literature_runner.py.
     """
     results = {name: replay_poterman(arm) for name, arm in POTERMAN_ARMS.items()}
     for name, arm in POTERMAN_ARMS.items():
@@ -472,11 +474,10 @@ def test_steady_state_initialization_keeps_fast_and_slow_drug_effects(patient, p
 def test_ebert_sevoflurane_induction_and_steady_state():
     """Ebert 1995, volunteers aged 19-32 without stimulation: propofol 2 mg/kg
     lowered MAP 14% before mask sevoflurane began, and the fall reached 24-25%
-    by 4.5-9.5 minutes as end-tidal rose to 2.1% (Fig. 1). After intubation, MAP
-    was 24, 29, and 40% below awake 10 minutes after end-tidal reached 1, 2, and
-    3% (Fig. 4). These rested volunteers fall further than routine patients
-    (test_clinical_scenarios.py), so they bound the model within 2 SD, taking
-    the SD as 9 points from the figures' standard errors with 12 subjects.
+    by 4.5-9.5 minutes as end-tidal rose to 2.1% (Fig. 1). After intubation,
+    pixel-digitized Fig. 4 sevoflurane MAP was 21.2%, 27.2%, and 38.6% below
+    awake (92.5 mmHg) after 10 min at 1, 2, and 3% ET. Uses wide regression
+    guards here; formal z-score evaluation lives in literature_runner.py.
     """
     patient = Patient(age=25, weight=75, height=178, sex="male", baseline_map=92, baseline_hr=60)
     model = HemodynamicModel(patient)
@@ -505,8 +506,8 @@ def test_ebert_sevoflurane_induction_and_steady_state():
     figure1 = {110: 14, 150: 16, 210: 18, 270: 20, 330: 22, 390: 24, 570: 24, 630: 25, 690: 25}
     for second, fall in figure1.items():
         assert falls[second] == pytest.approx(fall, abs=2 * 9.0)
-    for second, fall in ((1920, 24), (3000, 29), (4080, 40)):
-        assert falls[second] == pytest.approx(fall, abs=2 * 9.0)
+    for second, target_fall in ((1920, 21.2), (3000, 27.2), (4080, 38.6)):
+        assert falls[second] == pytest.approx(target_fall, abs=2 * 9.0)
     assert falls[690] > falls[150] + 3.0  # Gradual fall on mask sevoflurane.
     assert falls[1920] < falls[3000] < falls[4080]
 

@@ -1,6 +1,6 @@
 # VitalDB anesthetic comparisons
 
-Generated 2026-12-07.
+Generated 2026-12-18.
 
 ## Methods
 
@@ -63,7 +63,7 @@ Exclusions among screened cases:
 ## Sevoflurane uptake
 
 Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with PBW-based
-dead space (2.2 mL/kg PBW), assumed cardiac output 5 L/min (with 3 and 7 L/min sensitivity runs), and
+anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min (with BSA-scaled 2.6 L/min/m², 3 L/min, and 7 L/min sensitivity runs), and
 fixed patient FRC. The comparator sets end-tidal concentration equal to recorded inspired concentration.
 
 Cases with the required tracks: 2290. After metadata rules: 2290.
@@ -71,32 +71,33 @@ Screened: 2290. Retained: 305 (all eligible).
 
 | Phase | Patients | Usable minutes | Bias (95% CI) | MAE (95% CI) | RMSE (95% CI) | Comparator MAE (95% CI) |
 |---|---:|---:|---|---|---|---|
-| all | 305 | 46436.0 | 0.06 (0.06 to 0.07) | 0.11 (0.10 to 0.11) | 0.17 (0.16 to 0.17) | 0.36 (0.35 to 0.37) |
-| washin | 305 | 2776.4 | -0.04 (-0.06 to -0.03) | 0.24 (0.23 to 0.26) | 0.42 (0.39 to 0.45) | 0.66 (0.63 to 0.68) |
-| maintenance | 305 | 41617.8 | 0.08 (0.07 to 0.08) | 0.10 (0.09 to 0.10) | 0.11 (0.11 to 0.12) | 0.33 (0.32 to 0.34) |
-| washout | 291 | 2036.6 | 0.02 (0.01 to 0.04) | 0.11 (0.11 to 0.12) | 0.14 (0.13 to 0.14) | 0.39 (0.38 to 0.41) |
+| all | 305 | 46436.0 | 0.01 (0.01 to 0.02) | 0.09 (0.08 to 0.09) | 0.15 (0.14 to 0.16) | 0.36 (0.35 to 0.37) |
+| washin | 305 | 2776.4 | -0.05 (-0.07 to -0.04) | 0.23 (0.22 to 0.25) | 0.42 (0.39 to 0.44) | 0.66 (0.63 to 0.68) |
+| maintenance | 305 | 41617.8 | 0.02 (0.02 to 0.03) | 0.07 (0.07 to 0.07) | 0.09 (0.08 to 0.09) | 0.33 (0.32 to 0.34) |
+| washout | 291 | 2036.6 | -0.02 (-0.03 to -0.01) | 0.11 (0.10 to 0.12) | 0.13 (0.12 to 0.14) | 0.39 (0.38 to 0.41) |
 
-Paired all-phase MAE difference, AnaSim minus comparator: -0.25 (-0.26 to -0.24).
+Paired all-phase MAE difference, AnaSim minus comparator: -0.27 (-0.28 to -0.26).
 AnaSim has lower MAE in 304 of 305 patients.
 Usable endpoint coverage: median 97.8% (IQR 96.2% to 98.7%) of the replay sampling interval.
 
 | Subgroup (all phases) | Patients | Bias (95% CI) | MAE (95% CI) | RMSE (95% CI) |
 |---|---:|---|---|---|
-| Legacy core (open supine, age ≤ 70, BMI ≤ 32) | 95 | 0.06 (0.05 to 0.07) | 0.11 (0.10 to 0.12) | 0.17 (0.15 to 0.18) |
-| Age under 45 | 64 | 0.05 (0.04 to 0.07) | 0.11 (0.10 to 0.12) | 0.18 (0.16 to 0.20) |
-| Age 45-59 | 122 | 0.07 (0.06 to 0.07) | 0.11 (0.10 to 0.12) | 0.16 (0.15 to 0.17) |
-| Age 60-69 | 72 | 0.07 (0.06 to 0.08) | 0.10 (0.10 to 0.11) | 0.16 (0.15 to 0.18) |
-| Age 70 and over | 47 | 0.07 (0.06 to 0.08) | 0.11 (0.10 to 0.12) | 0.16 (0.15 to 0.18) |
-| BMI under 30 | 293 | 0.06 (0.06 to 0.07) | 0.11 (0.10 to 0.11) | 0.16 (0.16 to 0.17) |
-| BMI 30 and over | 12 | 0.12 (0.10 to 0.14) | 0.15 (0.13 to 0.17) | 0.20 (0.18 to 0.22) |
+| Legacy core (open supine, age ≤ 70, BMI ≤ 32) | 95 | 0.01 (0.00 to 0.02) | 0.09 (0.08 to 0.09) | 0.15 (0.14 to 0.16) |
+| Age under 45 | 64 | -0.00 (-0.02 to 0.01) | 0.09 (0.08 to 0.10) | 0.17 (0.15 to 0.19) |
+| Age 45-59 | 122 | 0.01 (0.00 to 0.02) | 0.09 (0.08 to 0.09) | 0.14 (0.13 to 0.16) |
+| Age 60-69 | 72 | 0.02 (0.01 to 0.03) | 0.08 (0.07 to 0.09) | 0.15 (0.13 to 0.16) |
+| Age 70 and over | 47 | 0.03 (0.01 to 0.04) | 0.09 (0.08 to 0.09) | 0.15 (0.13 to 0.16) |
+| BMI under 30 | 293 | 0.01 (0.01 to 0.02) | 0.09 (0.08 to 0.09) | 0.15 (0.14 to 0.16) |
+| BMI 30 and over | 12 | 0.05 (0.02 to 0.07) | 0.10 (0.08 to 0.11) | 0.17 (0.14 to 0.19) |
 
-Cardiac output sensitivity (all-phase mean error, 95% CI):
+Cardiac output sensitivity (all-phase and maintenance mean error, 95% CI):
 
-| Assumed CO (L/min) | Bias | MAE | RMSE |
-|---:|---|---|---|
-| 3.0 | 0.15 (0.15 to 0.16) | 0.18 (0.18 to 0.19) | 0.22 (0.22 to 0.23) |
-| 5.0 | 0.06 (0.06 to 0.07) | 0.11 (0.10 to 0.11) | 0.17 (0.16 to 0.17) |
-| 7.0 | 0.02 (0.01 to 0.03) | 0.09 (0.09 to 0.10) | 0.16 (0.15 to 0.17) |
+| Assumed CO (L/min) | All Bias | All MAE | Maint Bias | Maint MAE |
+|---|---:|---:|---:|---:|
+| 3.0 | 0.08 (0.08 to 0.09) | 0.12 (0.12 to 0.13) | 0.10 (0.09 to 0.10) | 0.11 (0.10 to 0.11) |
+| 2.6 x BSA | 0.03 (0.02 to 0.04) | 0.09 (0.09 to 0.09) | 0.04 (0.03 to 0.05) | 0.07 (0.07 to 0.08) |
+| 5.0 | 0.01 (0.01 to 0.02) | 0.09 (0.08 to 0.09) | 0.02 (0.02 to 0.03) | 0.07 (0.07 to 0.07) |
+| 7.0 | -0.03 (-0.04 to -0.02) | 0.09 (0.09 to 0.09) | -0.03 (-0.03 to -0.02) | 0.08 (0.07 to 0.08) |
 
 Exclusions among screened cases:
 

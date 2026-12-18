@@ -20,7 +20,8 @@ from anasim.core import runtime as runtime_core
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
-from anasim.physiology import hemodynamics
+from anasim.patient.pd import anesthesia as anesthesia_pd
+from anasim.physiology import disturbances, hemodynamics
 from validation.vitaldb import vitaldb_data
 from validation.vitaldb.vitaldb_data import (
     CACHE,
@@ -101,6 +102,7 @@ __all__ = [
     "hemo_worker_init",
     "induction_only_mode",
     "induction_ventilation_profile",
+    "maint_open_supine_only",
     "mean_ci",
     "pre_induction",
     "prepare_anesthetic_replay",
@@ -362,11 +364,17 @@ def step_headless(engine: SimulationEngine, dt: float) -> None:
 
 
 _INDUCTION_ONLY = False
+_MAINT_OPEN_SUPINE_ONLY = False
 
 
 def induction_only_mode() -> bool:
     """Whether worker evaluation should stop at incision (used by pre-incision CV grid sweeps)."""
     return _INDUCTION_ONLY
+
+
+def maint_open_supine_only() -> bool:
+    """Whether worker evaluation restricts surgical maintenance replay to untreated open supine cases."""
+    return _MAINT_OPEN_SUPINE_ONLY
 
 
 def _load_optional_track(
@@ -935,16 +943,75 @@ def run_hemodynamic_replay(
 
 
 _ORIG_HEMO_INIT = hemodynamics.HemodynamicModel.__init__
+_ORIG_INTUB_CLINICAL = disturbances.PROFILE_SPECS["stim_intubation_clinical"]
+_ORIG_SURGERY_SPEC = disturbances.PROFILE_SPECS["stim_sustained_surgery"]
+_ORIG_ANESTH_ATTRS = {
+    "CV_OPIOID_HR_C50": anesthesia_pd.CV_OPIOID_HR_C50,
+    "CV_OPIOID_HR_PROP_ALPHA": anesthesia_pd.CV_OPIOID_HR_PROP_ALPHA,
+    "CV_OPIOID_HR_PROP_C50": anesthesia_pd.CV_OPIOID_HR_PROP_C50,
+}
+
+
+def _to_tuples(val: Any) -> Any:
+    if isinstance(val, list):
+        return tuple(_to_tuples(v) for v in val)
+    return val
+
+
+def _restore_module_overrides() -> None:
+    disturbances.PROFILE_SPECS["stim_intubation_clinical"] = _ORIG_INTUB_CLINICAL
+    disturbances.PROFILE_SPECS["stim_sustained_surgery"] = _ORIG_SURGERY_SPEC
+    for attr, orig in _ORIG_ANESTH_ATTRS.items():
+        setattr(anesthesia_pd, attr, orig)
 
 
 def apply_hemo_override(override: dict[str, Any] | None) -> None:
-    """Configure a process-local HemodynamicConfig override for replay sweeps."""
+    """Configure process-local HemodynamicConfig and stimulus/anesthesia constant overrides."""
+    _restore_module_overrides()
     if not override:
         hemodynamics.HemodynamicModel.__init__ = _ORIG_HEMO_INIT  # type: ignore[method-assign]
         return
 
+    hemo_fields: dict[str, Any] = {}
+    stretch = None
+    intensity = None
+    tonic_svr = None
+    for k, v in override.items():
+        if k == "_clinical_stretch":
+            stretch = float(v)
+        elif k == "_clinical_intensity":
+            intensity = float(v)
+        elif k == "_tonic_svr_fraction":
+            tonic_svr = float(v)
+        elif k == "_cv_opioid_hr_c50":
+            anesthesia_pd.CV_OPIOID_HR_C50 = float(v)
+        elif k == "_cv_opioid_hr_prop_alpha":
+            anesthesia_pd.CV_OPIOID_HR_PROP_ALPHA = float(v)
+        elif k == "_cv_opioid_hr_prop_c50":
+            anesthesia_pd.CV_OPIOID_HR_PROP_C50 = float(v)
+        else:
+            hemo_fields[k] = _to_tuples(v)
+
+    if stretch is not None or intensity is not None:
+        base_pts = disturbances.PROFILE_SPECS["stim_intubation_pulse"].points.copy()
+        s_val = disturbances.CLINICAL_STRETCH if stretch is None else stretch
+        i_val = disturbances.CLINICAL_INTENSITY if intensity is None else intensity
+        peak_t = 45.0
+        base_pts[:, 0] = np.where(base_pts[:, 0] > peak_t, peak_t + (base_pts[:, 0] - peak_t) * s_val, base_pts[:, 0])
+        disturbances.PROFILE_SPECS["stim_intubation_clinical"] = replace(
+            _ORIG_INTUB_CLINICAL, points=base_pts, sympathetic_intensity=i_val,
+        )
+    if tonic_svr is not None:
+        disturbances.PROFILE_SPECS["stim_sustained_surgery"] = replace(
+            _ORIG_SURGERY_SPEC, tonic_svr_fraction=tonic_svr,
+        )
+
+    if not hemo_fields:
+        hemodynamics.HemodynamicModel.__init__ = _ORIG_HEMO_INIT  # type: ignore[method-assign]
+        return
+
     def init(self, patient, config=None):
-        _ORIG_HEMO_INIT(self, patient, replace(config or hemodynamics.HemodynamicConfig(), **override))
+        _ORIG_HEMO_INIT(self, patient, replace(config or hemodynamics.HemodynamicConfig(), **hemo_fields))
 
     hemodynamics.HemodynamicModel.__init__ = init  # type: ignore[method-assign]
 
@@ -1319,9 +1386,15 @@ def hemo_period_line(rows: list[dict[str, Any]], rng: np.random.Generator) -> li
     ]
 
 
-def hemo_worker_init(override: dict[str, Any], cache: Path, induction_only: bool = False) -> None:
-    global _INDUCTION_ONLY
+def hemo_worker_init(
+    override: dict[str, Any],
+    cache: Path,
+    induction_only: bool = False,
+    maint_open_supine: bool = False,
+) -> None:
+    global _INDUCTION_ONLY, _MAINT_OPEN_SUPINE_ONLY
     _INDUCTION_ONLY = induction_only
+    _MAINT_OPEN_SUPINE_ONLY = maint_open_supine
     vitaldb_data.CACHE = cache
     apply_hemo_override(override)
 
@@ -1343,15 +1416,18 @@ def run_hemo_pool(
     cache: Path,
     *,
     induction_only: bool = False,
+    maint_open_supine: bool = False,
 ) -> list[dict[str, Any]]:
     if workers <= 1:
-        hemo_worker_init(override, cache, induction_only)
+        hemo_worker_init(override, cache, induction_only, maint_open_supine)
         return [evaluate_fn(item, dt) for item in pool]
     # Schedule longest cases first with chunksize=1 to avoid straggler workers.
     order = sorted(range(len(pool)), key=lambda idx: _case_duration_key(pool[idx]), reverse=True)
     ordered_pool = [pool[idx] for idx in order]
     with ProcessPoolExecutor(
-        workers, initializer=hemo_worker_init, initargs=(override, cache, induction_only),
+        workers,
+        initializer=hemo_worker_init,
+        initargs=(override, cache, induction_only, maint_open_supine),
     ) as executor:
         ordered_results = list(executor.map(evaluate_fn, ordered_pool, [dt] * len(ordered_pool), chunksize=1))
     results: list[dict[str, Any]] = [{}] * len(pool)
@@ -1380,17 +1456,35 @@ def run_hemo_cli(
     parser.add_argument("--dt", type=float, default=1.0)
     parser.add_argument("--cache", type=Path, default=CACHE)
     parser.add_argument("--output", type=Path, default=default_output)
+    parser.add_argument("--induction-only", action="store_true", help="Stop replay at incision (skip surgery)")
+    parser.add_argument("--maint-open-supine-only", action="store_true", help="Replay maintenance only for untreated open supine cases")
+    parser.add_argument("--retained-ids", type=Path, default=None, help="Optional JSON list (or result JSON) of caseids to replay")
     args = parser.parse_args()
     vitaldb_data.CACHE = args.cache
     override = json.loads(args.override)
     grid_spec = json.loads(args.cv_grid)
 
+    allowed_ids: set[int] | None = None
+    if args.retained_ids is not None:
+        raw_ids = json.loads(args.retained_ids.read_text(encoding="utf-8"))
+        if isinstance(raw_ids, dict) and "rows" in raw_ids:
+            allowed_ids = {int(r["caseid"]) for r in raw_ids["rows"]}
+            for r in raw_ids.get("exclusions", []):
+                if "maintenance_no_bis" in r:
+                    allowed_ids.add(int(r["caseid"]))
+        else:
+            allowed_ids = {int(x) for x in raw_ids}
+
     pool = [
         (case, trk)
         for case, trk in domain_cases(required_tracks, open_supine_only=False, cache=args.cache)
-        if eligible_fn(case, trk)
+        if eligible_fn(case, trk) and (allowed_ids is None or int(case["caseid"]) in allowed_ids)
     ]
-    results = run_hemo_pool(evaluate_fn, pool, args.dt, args.workers, override, args.cache)
+    results = run_hemo_pool(
+        evaluate_fn, pool, args.dt, args.workers, override, args.cache,
+        induction_only=args.induction_only,
+        maint_open_supine=args.maint_open_supine_only,
+    )
     rows = [r for r in results if "exclusion" not in r]
     exclusions = [r for r in results if "exclusion" in r]
     data: dict[str, Any] = dict(

@@ -1,6 +1,6 @@
 # VitalDB sevoflurane to BIS validation
 
-Generated 2026-12-07.
+Generated 2026-12-18.
 
 ## Methods
 
@@ -30,7 +30,7 @@ Eligible candidates: 1295. Retained: 1081 (635 with remifentanil, 446 without).
 
 ## Emergence / washout BIS
 
-Retained emergence traces: n=542. Bias: 1.9 (0.7 to 3.1); MAE: 11.5 (10.9 to 12.2) (comparator BIS=40 MAE: 24.5 (23.9 to 25.3)).
+Retained emergence traces: n=542. Bias: 2.0 (0.8 to 3.1); MAE: 11.5 (10.9 to 12.2) (comparator BIS=40 MAE: 24.5 (23.9 to 25.3)).
 
 Exclusions:
 

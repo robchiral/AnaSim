@@ -50,6 +50,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     hemo_summary_table_lines,
     induction_only_mode,
     induction_ventilation_profile,
+    maint_open_supine_only,
     mean_ci,
     pre_induction,
     procedure,
@@ -118,7 +119,10 @@ def prepare_tiva_case(
     measured = np.interp(check_grid[-1], *volume) - np.interp(check_grid[0], *volume)
     if abs(propofol_mg_full[-1] - propofol_mg_full[0] - 20.0 * measured) > 20.0 * max(0.5, 0.05 * measured):
         raise Excluded("infusion rate and volume disagree by more than five percent or 0.5 mL")
-    if induction_only and has_maintenance:
+    if has_maintenance and maint_open_supine_only():
+        if treated(case) or procedure(case) != "Open, supine":
+            has_maintenance = False
+    if (induction_only or not has_maintenance) and full_end > incision:
         has_maintenance = False
         grid = time_grid(max(start, onset - 60.0), incision, dt)
         propofol_mg = delivered_volume(rate, grid) * 20.0

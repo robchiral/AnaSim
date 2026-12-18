@@ -55,6 +55,8 @@
   cases.
 - Sped up simulation stepping, TCI control, monitor rendering, and Pyodide
   browser startup.
+- Added discrepancy-aware literature calibration benchmarks and signed
+  one-at-a-time hemodynamic sensitivity analysis.
 
 ## 26.12 - 2026-12-01
 

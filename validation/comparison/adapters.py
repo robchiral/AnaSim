@@ -496,6 +496,18 @@ def replay_hemo_anasim(
     dt: float = 1.0,
     hemo_overrides: dict[str, Any] | None = None,
     vent_start_s: float | None = 90.0,
+    airway_mode: str = "ETT",
+    peep: float = 5.0,
+    vent_rr: int = 12,
+    vent_vt_l: float | None = None,
+    vent_ie: str = "1:2",
+    fgf_o2: float = 1.0,
+    fgf_air: float = 1.0,
+    initial_fgf_o2: float = 6.0,
+    initial_fgf_air: float = 0.0,
+    preload_crystalloid_ml: float = 0.0,
+    preload_colloid_ml: float = 0.0,
+    preload_settle_s: float = 600.0,
     intub_s: float | None = None,
     surgery_start_s: float | None = None,
     surgery_end_s: float | None = None,
@@ -525,9 +537,20 @@ def replay_hemo_anasim(
             apply_hemo_override(None)
     eng.start()
     eng.set_airway_mode("Mask")
-    eng.set_fgf(6.0, 0.0)
+    eng.set_fgf(initial_fgf_o2, initial_fgf_air)
 
-    vt = min(0.6, 0.008 * pat.predicted_body_weight())
+    # Administer pre-induction IV preload before t=0 so baseline reflects the preloaded state
+    # while carrying the intravascular volume reserve into induction.
+    if preload_crystalloid_ml > 0.0 or preload_colloid_ml > 0.0:
+        if preload_crystalloid_ml > 0.0:
+            eng.give_fluid(preload_crystalloid_ml)
+        if preload_colloid_ml > 0.0:
+            eng.give_albumin(preload_colloid_ml)
+        settle_steps = max(1, round(preload_settle_s / dt))
+        for _ in range(settle_steps):
+            step_headless(eng, dt)
+
+    vt = vent_vt_l if vent_vt_l is not None else min(0.6, 0.008 * pat.predicted_body_weight())
     pending = sorted(extra_boluses or [], key=lambda x: x[0])
     vent_on = False
     intub_done = False
@@ -553,17 +576,17 @@ def replay_hemo_anasim(
             _, name, dose = pending.pop(0)
             eng.give_drug_bolus(name, dose)
         if not vent_on and vent_start_s is not None and now >= vent_start_s:
-            eng.set_airway_mode("ETT")
-            eng.set_vent_settings(rr=12, vt=vt, peep=5.0, ie="1:2", mode="VCV")
+            eng.set_airway_mode(airway_mode)
+            eng.set_vent_settings(rr=vent_rr, vt=vt, peep=peep, ie=vent_ie, mode="VCV")
             eng.set_vent_power(True)
-            eng.set_fgf(1.0, 1.0)
+            eng.set_fgf(fgf_o2, fgf_air)
             vent_on = True
         if not intub_done and intub_s is not None and now >= intub_s:
-            if not vent_on:
+            if not vent_on or eng.state.airway_mode.value != "ETT":
                 eng.set_airway_mode("ETT")
-                eng.set_vent_settings(rr=12, vt=vt, peep=5.0, ie="1:2", mode="VCV")
+                eng.set_vent_settings(rr=vent_rr, vt=vt, peep=peep, ie=vent_ie, mode="VCV")
                 eng.set_vent_power(True)
-                eng.set_fgf(1.0, 1.0)
+                eng.set_fgf(fgf_o2, fgf_air)
                 vent_on = True
             eng.start_disturbance(INTUBATION_PROFILE)
             intub_done = True

@@ -1,10 +1,10 @@
 # VitalDB ventilation comparisons
 
-Generated 2026-12-07.
+Generated 2026-12-18.
 
 These comparisons use 60 volume-control windows recorded on the Dräger Primus, from 1637 eligible
 unique-subject cases inside AnaSim's patient domain (general anesthesia, oral single-lumen tube, open surgery,
-supine; 53 fall inside the prior age ≤ 70 / BMI ≤ 32 subset). Each case contributes one steady window
+supine; 53 fall inside the legacy-core age ≤ 70 / BMI ≤ 32 subset). Each case contributes one steady window
 during surgery. Another 12 windows were skipped because breaths did not peak at end-flow and exhale at
 the set inspiratory time (pressure-regulated breaths) or gave implausible mechanics.
 Fitted values use all 60 windows and are evaluated out-of-fold via 5-fold patient-grouped
@@ -126,8 +126,8 @@ Recorded inspiratory resistance from the waveform end-of-flow drop versus `Patie
 
 | | Recordings | AnaSim |
 |---|---|---|
-| FiO₂ (%) | 35 (34–36) | 37.4 (36–38.1) |
-| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.59 (5.17–6.62) |
+| FiO₂ (%) | 35 (34–36) | 36.1 (34.8–36.8) |
+| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.77 (5.34–6.84) |
 
-Paired difference, AnaSim minus recorded: 0.121 (-0.531–1.03); mean absolute 0.88
+Paired difference, AnaSim minus recorded: 0.322 (-0.389–1.22); mean absolute 0.90
 percentage points (the Primus reports whole percent).

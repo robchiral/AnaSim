@@ -1,13 +1,14 @@
 # MOVER external validation: induction hemodynamics
 
-Generated 2026-12-07. Frozen AnaSim parameters (no refitting on MOVER).
+Generated 2026-12-18. Frozen AnaSim parameters (no refitting on MOVER).
 
 ## Methods
 
 Replays unique-patient adult General Anesthesia encounters (age 18-85, weight 50-200 kg,
 height 150-200 cm, BMI 18-60 kg/m², no CPB, OLV, LMA, ketamine, dexmedetomidine, isoflurane,
 desflurane, or N₂O) using exact MAR bolus/infusion timestamps (including pre-op midazolam),
-recorded `Induction` and `Intubation` events, causal zero-order held 1-minute `SEV In`,
+recorded `Induction` and `Intubation` events,
+causal zero-order held 1-minute `SEV In`,
 PIP-gated pre-intubation manual mask ventilation (`PIP Observed >= 8 cmH2O`) and causal
 post-intubation ventilator settings (`VT`, `RR`, `Set PEEP`, `O2`/`Air` FGF from `Extra`),
 pre-op hemoglobin and Cockcroft-Gault CrCl, and 1-minute arterial line or NIBP MAP, ECG HR,
@@ -24,152 +25,158 @@ Screened unique-MRN GA encounters with Induction + Intubation: 13229 (eligible S
 
 | Subgroup | n | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | HR err (bpm) |
 |---|---:|---|---|---|
-| All | 540 | -5.8 (-7.2 to -4.5) | -5.4 (-6.8 to -4.1) | -6.0 (-7.0 to -4.9) |
-| Pressor-free (<=11 min) | 446 | -7.5 (-8.7 to -6.2) | -7.0 (-8.3 to -5.7) | -6.9 (-7.8 to -5.8) |
-| Pressor-treated (censored <= first pressor) | 94 | 2.1 (-1.7 to 5.8) | 2.1 (-1.7 to 5.7) | -1.6 (-3.8 to 0.6) |
-| Age under 45 | 182 | -2.8 (-4.9 to -0.7) | -2.5 (-4.6 to -0.3) | -9.1 (-10.8 to -7.3) |
-| Age 45-59 | 139 | -7.0 (-9.8 to -4.5) | -7.0 (-9.8 to -4.6) | -5.4 (-7.1 to -3.6) |
-| Age 60-69 | 111 | -8.8 (-12.1 to -5.6) | -7.9 (-11.3 to -4.6) | -4.9 (-7.2 to -2.5) |
-| Age 70 and over | 108 | -6.5 (-9.7 to -3.0) | -6.0 (-9.4 to -2.3) | -2.7 (-4.6 to -0.9) |
-| BMI under 25 | 169 | -3.6 (-6.0 to -1.0) | -3.1 (-5.6 to -0.6) | -7.4 (-9.1 to -5.7) |
-| BMI 25-29.9 | 196 | -6.6 (-8.9 to -4.2) | -5.9 (-8.4 to -3.5) | -5.8 (-7.4 to -4.2) |
-| BMI 30-34.9 | 101 | -6.8 (-9.9 to -3.9) | -6.9 (-10.0 to -4.1) | -4.3 (-6.6 to -2.3) |
-| BMI 35 and over | 74 | -7.7 (-10.7 to -4.6) | -7.5 (-10.6 to -4.5) | -5.6 (-8.1 to -2.7) |
-| Normotensive (no HTN dx) | 435 | -5.7 (-7.2 to -4.2) | -5.3 (-6.8 to -3.7) | -6.3 (-7.4 to -5.3) |
-| Hypertensive (HTN dx) | 105 | -6.4 (-9.6 to -3.5) | -6.1 (-9.3 to -2.9) | -4.5 (-6.6 to -2.2) |
-| ASA 1-2 | 254 | -3.9 (-5.7 to -2.3) | -3.6 (-5.4 to -1.9) | -7.5 (-8.9 to -6.1) |
-| ASA 3+ | 286 | -7.5 (-9.3 to -5.7) | -7.1 (-9.0 to -5.2) | -4.6 (-6.2 to -3.3) |
-| No pre-op midazolam | 141 | -6.4 (-9.1 to -3.3) | -6.1 (-9.0 to -2.9) | -3.3 (-5.1 to -1.4) |
-| With pre-op midazolam | 399 | -5.6 (-7.3 to -4.2) | -5.2 (-6.9 to -3.7) | -6.9 (-8.2 to -5.8) |
-| Invasive A-line | 3 | -8.1 (-35.4 to 12.4) | -11.0 (-35.4 to 12.4) | -8.3 (-16.5 to 1.7) |
-| Non-invasive NIBP | 537 | -5.8 (-7.1 to -4.6) | -5.4 (-6.8 to -4.1) | -6.0 (-6.9 to -5.0) |
+| All | 540 | -3.7 (-5.1 to -2.3) | -3.3 (-4.7 to -1.9) | -4.4 (-5.4 to -3.4) |
+| Pressor-free (<=11 min) | 446 | -5.4 (-6.7 to -3.9) | -4.9 (-6.3 to -3.6) | -5.4 (-6.3 to -4.2) |
+| Pressor-treated (censored <= first pressor) | 94 | 4.4 (0.7 to 8.2) | 4.2 (0.3 to 8.0) | -0.1 (-2.3 to 2.2) |
+| Age under 45 | 182 | -0.5 (-2.7 to 1.7) | -0.2 (-2.4 to 2.1) | -7.3 (-9.0 to -5.5) |
+| Age 45-59 | 139 | -4.6 (-7.5 to -2.0) | -4.6 (-7.5 to -2.1) | -3.9 (-5.6 to -2.1) |
+| Age 60-69 | 111 | -6.5 (-9.9 to -3.3) | -5.7 (-9.2 to -2.6) | -3.5 (-5.9 to -1.1) |
+| Age 70 and over | 108 | -4.9 (-8.3 to -1.5) | -4.5 (-8.0 to -0.9) | -1.3 (-3.2 to 0.5) |
+| BMI under 25 | 169 | -1.4 (-3.8 to 1.4) | -1.0 (-3.4 to 1.6) | -5.7 (-7.4 to -3.9) |
+| BMI 25-29.9 | 196 | -4.4 (-6.8 to -2.1) | -3.8 (-6.4 to -1.4) | -4.4 (-6.0 to -2.8) |
+| BMI 30-34.9 | 101 | -4.7 (-7.9 to -1.7) | -4.8 (-8.0 to -1.9) | -2.7 (-5.1 to -0.8) |
+| BMI 35 and over | 74 | -5.5 (-8.6 to -2.3) | -5.4 (-8.5 to -2.3) | -4.1 (-6.6 to -1.3) |
+| Normotensive (no HTN dx) | 435 | -3.5 (-5.1 to -2.0) | -3.1 (-4.7 to -1.6) | -4.8 (-5.8 to -3.7) |
+| Hypertensive (HTN dx) | 105 | -4.4 (-7.6 to -1.3) | -4.1 (-7.4 to -0.9) | -3.0 (-5.1 to -0.8) |
+| ASA 1-2 | 254 | -1.5 (-3.4 to 0.3) | -1.2 (-3.1 to 0.6) | -5.8 (-7.2 to -4.5) |
+| ASA 3+ | 286 | -5.6 (-7.4 to -3.7) | -5.2 (-7.2 to -3.4) | -3.2 (-4.8 to -1.9) |
+| No pre-op midazolam | 141 | -5.3 (-8.1 to -2.2) | -5.0 (-7.9 to -1.8) | -2.0 (-3.9 to -0.2) |
+| With pre-op midazolam | 399 | -3.1 (-4.8 to -1.6) | -2.7 (-4.5 to -1.2) | -5.3 (-6.6 to -4.3) |
+| Invasive A-line | 3 | -6.4 (-34.4 to 15.3) | -9.6 (-34.4 to 15.3) | -7.5 (-15.3 to 2.9) |
+| Non-invasive NIBP | 537 | -3.7 (-5.0 to -2.4) | -3.3 (-4.7 to -2.0) | -4.4 (-5.4 to -3.4) |
 
-Telemetry-aligned intubation sensitivity (shifted in 392/540 cases, median shift +60 s): MAP err all -7.1 (-8.4 to -5.7), stop-rule -6.7 (-8.1 to -5.3) mmHg (2-5 min -7.3 (-9.1 to -5.5); 5-10 min -7.9 (-10.1 to -6.0)).
+Telemetry-aligned intubation sensitivity (shifted in 392/540 cases, median shift +60 s): MAP err all -5.0 (-6.4 to -3.6), stop-rule -4.7 (-6.2 to -3.3) mmHg (2-5 min -5.2 (-7.1 to -3.5); 5-10 min -5.3 (-7.6 to -3.4)); EtSevo bias -0.24 (-0.27 to -0.22) % atm, MAE 0.37 (0.34 to 0.40) % atm.
 
-Post-intubation EtCO2 (n=476): bias 2.8 (2.2 to 3.3) mmHg, MAE 5.7 (5.3 to 6.1) mmHg. Pre-intubation bag-mask ventilation recorded: 285/540 (52.8%).
-Same-case induction EtSevo (5-10 min, n=410): bias -0.15 (-0.18 to -0.12) % atm, MAE 0.35 (0.32 to 0.38) % atm.
+Post-intubation EtCO2 (n=476): bias 2.9 (2.3 to 3.4) mmHg, MAE 5.6 (5.2 to 6.1) mmHg. Pre-intubation bag-mask ventilation recorded: 287/540 (53.1%).
+Same-case induction EtSevo (1-10 min, n=514): bias -0.23 (-0.26 to -0.21) % atm, MAE 0.37 (0.34 to 0.40) % atm.
+Same-case induction EtSevo (1-4 min, n=473): bias -0.30 (-0.33 to -0.26) % atm, MAE 0.39 (0.36 to 0.43) % atm.
+Same-case induction EtSevo (5-10 min, n=410): bias -0.16 (-0.19 to -0.13) % atm, MAE 0.35 (0.32 to 0.37) % atm.
+Same-case induction EtSevo (ventilated samples >=0.1% and EtCO2>=15, 1-10 min, n=473): bias -0.40 (-0.43 to -0.37) % atm, MAE 0.50 (0.46 to 0.53) % atm.
 
 Time-course change in MAP from pre-induction (median, IQR) and window MAP error (model minus recorded):
 
 | Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |
 |---|---:|---|---|---|---|
-| 1-2 min | 146 | -2% (-8 to 3) | -10% (-13 to -7) | -4.6 (-6.9 to -2.3) | -4.6 (-6.9 to -2.3) |
-| 2-5 min | 445 | -7% (-19 to 3) | -14% (-20 to -3) | -5.8 (-7.7 to -4.1) | -5.7 (-7.4 to -4.0) |
-| 5-10 min | 356 | -7% (-18 to 5) | -13% (-19 to -7) | -7.4 (-9.4 to -5.5) | -7.7 (-9.9 to -5.6) |
-| lowest in 10 min | 540 | -14% (-24 to -4) | -18% (-23 to -11) | - | - |
-| post-intubation peak | 467 | -3% (-17 to 13) | -5% (-15 to 3) | -5.5 (-7.7 to -3.3) | - |
+| 1-2 min | 146 | -2% (-8 to 3) | -10% (-12 to -7) | -4.0 (-6.3 to -1.6) | -4.0 (-6.3 to -1.6) |
+| 2-5 min | 445 | -7% (-19 to 3) | -13% (-19 to 2) | -3.5 (-5.4 to -1.7) | -3.5 (-5.3 to -1.6) |
+| 5-10 min | 356 | -7% (-18 to 5) | -10% (-17 to -4) | -4.9 (-7.0 to -2.9) | -5.3 (-7.3 to -3.1) |
+| lowest in 10 min | 540 | -14% (-24 to -4) | -17% (-22 to -10) | - | - |
+| post-intubation peak | 467 | -3% (-17 to 13) | -1% (-12 to 8) | -1.8 (-4.0 to 0.5) | - |
 
 ## Propofol + Sevoflurane induction (all eligible pre-induction A-line cases) (n=59)
 
 | Subgroup | n | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | HR err (bpm) |
 |---|---:|---|---|---|
-| All | 59 | -4.6 (-8.8 to -1.3) | -4.0 (-7.4 to -0.8) | -0.5 (-2.9 to 1.9) |
-| Pressor-free (<=11 min) | 33 | -4.9 (-10.2 to 0.3) | -4.3 (-9.7 to 0.5) | -2.6 (-6.6 to 0.7) |
-| Pressor-treated (censored <= first pressor) | 26 | -4.3 (-9.4 to 0.5) | -3.6 (-7.8 to 0.6) | 2.3 (-1.0 to 5.6) |
-| Age under 45 | 12 | -3.3 (-13.7 to 5.4) | -4.2 (-14.2 to 4.6) | -2.7 (-8.3 to 2.8) |
-| Age 45-59 | 15 | -3.4 (-9.5 to 2.6) | -4.2 (-10.2 to 1.9) | -1.1 (-7.8 to 5.1) |
-| Age 60-69 | 16 | -9.7 (-18.3 to -2.1) | -4.9 (-11.9 to 1.1) | 0.9 (-3.3 to 4.9) |
-| Age 70 and over | 16 | -1.7 (-8.4 to 3.8) | -2.8 (-8.7 to 2.7) | 0.6 (-2.2 to 3.7) |
-| BMI under 25 | 20 | -0.8 (-6.0 to 4.4) | -2.6 (-7.6 to 2.1) | -0.6 (-7.3 to 4.6) |
-| BMI 25-29.9 | 18 | -5.2 (-11.6 to 1.5) | -2.4 (-7.6 to 3.0) | 2.1 (-1.5 to 5.7) |
-| BMI 30-34.9 | 11 | -14.9 (-25.8 to -4.1) | -11.0 (-23.1 to 0.3) | -4.3 (-7.7 to -0.7) |
-| BMI 35 and over | 10 | -0.2 (-7.4 to 6.6) | -2.0 (-8.4 to 4.0) | -0.5 (-7.1 to 4.8) |
-| Normotensive (no HTN dx) | 36 | -4.4 (-9.9 to 0.7) | -3.1 (-7.9 to 0.9) | 0.5 (-2.7 to 3.6) |
-| Hypertensive (HTN dx) | 23 | -5.0 (-10.1 to -0.5) | -5.4 (-10.0 to -0.8) | -1.9 (-6.1 to 1.7) |
-| ASA 1-2 | 4 | 1.2 (-12.7 to 15.1) | -1.5 (-12.7 to 13.5) | -3.3 (-6.8 to -0.3) |
-| ASA 3+ | 55 | -5.1 (-8.9 to -1.6) | -4.2 (-7.6 to -0.7) | -0.2 (-2.8 to 2.0) |
-| No pre-op midazolam | 21 | 1.7 (-3.2 to 6.1) | 0.2 (-4.3 to 4.6) | 0.1 (-4.0 to 3.7) |
-| With pre-op midazolam | 38 | -8.1 (-13.3 to -3.0) | -6.3 (-11.2 to -1.6) | -0.8 (-4.2 to 2.1) |
-| Invasive A-line | 59 | -4.6 (-8.8 to -1.3) | -4.0 (-7.4 to -0.8) | -0.5 (-2.9 to 1.9) |
+| All | 59 | -3.1 (-7.2 to 0.4) | -2.6 (-6.1 to 0.6) | 0.8 (-1.6 to 3.0) |
+| Pressor-free (<=11 min) | 33 | -3.2 (-8.6 to 2.3) | -2.7 (-8.2 to 2.1) | -1.1 (-5.1 to 2.2) |
+| Pressor-treated (censored <= first pressor) | 26 | -3.0 (-8.3 to 1.8) | -2.4 (-6.8 to 1.8) | 3.2 (0.1 to 6.2) |
+| Age under 45 | 12 | -1.9 (-12.5 to 7.3) | -3.0 (-13.2 to 6.5) | -1.7 (-7.2 to 3.7) |
+| Age 45-59 | 15 | -1.3 (-7.7 to 4.8) | -2.1 (-8.5 to 4.2) | 0.2 (-6.1 to 6.2) |
+| Age 60-69 | 16 | -8.6 (-17.3 to -0.8) | -3.9 (-10.9 to 1.9) | 1.9 (-2.4 to 5.7) |
+| Age 70 and over | 16 | -0.2 (-6.5 to 5.2) | -1.4 (-7.1 to 3.8) | 2.1 (-0.8 to 5.3) |
+| BMI under 25 | 20 | 0.5 (-4.8 to 5.7) | -1.4 (-6.5 to 3.6) | 0.5 (-5.8 to 5.5) |
+| BMI 25-29.9 | 18 | -3.9 (-10.6 to 3.0) | -1.3 (-6.7 to 4.0) | 3.3 (-0.1 to 6.6) |
+| BMI 30-34.9 | 11 | -13.2 (-24.6 to -1.4) | -9.3 (-21.5 to 2.5) | -3.1 (-6.6 to 0.5) |
+| BMI 35 and over | 10 | 2.2 (-5.3 to 8.9) | 0.1 (-6.4 to 6.3) | 0.9 (-5.8 to 6.4) |
+| Normotensive (no HTN dx) | 36 | -2.8 (-8.5 to 2.5) | -1.6 (-6.6 to 2.5) | 1.7 (-1.4 to 4.7) |
+| Hypertensive (HTN dx) | 23 | -3.5 (-8.8 to 1.0) | -4.1 (-8.8 to 0.5) | -0.7 (-4.8 to 2.8) |
+| ASA 1-2 | 4 | 3.1 (-12.2 to 18.4) | 0.1 (-12.2 to 17.2) | -1.8 (-5.4 to 1.2) |
+| ASA 3+ | 55 | -3.6 (-7.6 to 0.1) | -2.8 (-6.1 to 0.6) | 1.0 (-1.5 to 3.2) |
+| No pre-op midazolam | 21 | 2.7 (-2.3 to 7.1) | 1.1 (-3.4 to 5.4) | 1.4 (-2.9 to 4.9) |
+| With pre-op midazolam | 38 | -6.3 (-11.8 to -0.9) | -4.6 (-9.5 to 0.5) | 0.4 (-2.9 to 3.2) |
+| Invasive A-line | 59 | -3.1 (-7.2 to 0.4) | -2.6 (-6.1 to 0.6) | 0.8 (-1.6 to 3.0) |
 
-Telemetry-aligned intubation sensitivity (shifted in 40/59 cases, median shift +60 s): MAP err all -7.3 (-11.3 to -4.1), stop-rule -6.5 (-10.0 to -3.4) mmHg (2-5 min -9.0 (-13.9 to -4.8); 5-10 min -3.0 (-10.2 to 3.6)).
+Telemetry-aligned intubation sensitivity (shifted in 40/59 cases, median shift +60 s): MAP err all -6.1 (-10.0 to -2.7), stop-rule -5.3 (-8.9 to -2.1) mmHg (2-5 min -7.8 (-12.6 to -3.4); 5-10 min -1.1 (-8.3 to 5.7)); EtSevo bias -0.22 (-0.30 to -0.15) % atm, MAE 0.28 (0.21 to 0.37) % atm.
 
-Post-intubation EtCO2 (n=39): bias 4.4 (2.6 to 5.9) mmHg, MAE 5.7 (4.6 to 6.9) mmHg. Pre-intubation bag-mask ventilation recorded: 31/59 (52.5%).
-Same-case induction EtSevo (5-10 min, n=35): bias -0.16 (-0.23 to -0.10) % atm, MAE 0.28 (0.21 to 0.36) % atm.
+Post-intubation EtCO2 (n=39): bias 4.5 (2.7 to 6.0) mmHg, MAE 5.7 (4.6 to 6.9) mmHg. Pre-intubation bag-mask ventilation recorded: 32/59 (54.2%).
+Same-case induction EtSevo (1-10 min, n=53): bias -0.21 (-0.30 to -0.15) % atm, MAE 0.28 (0.21 to 0.37) % atm.
+Same-case induction EtSevo (1-4 min, n=50): bias -0.26 (-0.35 to -0.16) % atm, MAE 0.30 (0.20 to 0.39) % atm.
+Same-case induction EtSevo (5-10 min, n=35): bias -0.17 (-0.23 to -0.11) % atm, MAE 0.28 (0.21 to 0.36) % atm.
+Same-case induction EtSevo (ventilated samples >=0.1% and EtCO2>=15, 1-10 min, n=43): bias -0.39 (-0.48 to -0.31) % atm, MAE 0.44 (0.36 to 0.51) % atm.
 
 Time-course change in MAP from pre-induction (median, IQR) and window MAP error (model minus recorded):
 
 | Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |
 |---|---:|---|---|---|---|
-| 1-2 min | 55 | 0% (-6 to 6) | -11% (-14 to -7) | -9.6 (-13.5 to -6.0) | -9.6 (-13.5 to -6.0) |
-| 2-5 min | 55 | -10% (-20 to -0) | -15% (-21 to -7) | -5.0 (-10.2 to -0.1) | -3.8 (-8.1 to 0.6) |
-| 5-10 min | 35 | -12% (-22 to 2) | -13% (-18 to -6) | -0.8 (-8.1 to 6.3) | -3.3 (-10.5 to 4.7) |
-| lowest in 10 min | 59 | -22% (-30 to -10) | -21% (-26 to -14) | - | - |
-| post-intubation peak | 47 | 1% (-10 to 9) | 2% (-6 to 8) | -0.5 (-7.0 to 5.7) | - |
+| 1-2 min | 55 | 0% (-6 to 6) | -10% (-14 to -6) | -9.2 (-13.0 to -5.5) | -9.2 (-13.0 to -5.5) |
+| 2-5 min | 55 | -10% (-20 to -0) | -13% (-20 to -5) | -3.3 (-8.6 to 1.7) | -2.0 (-6.5 to 2.4) |
+| 5-10 min | 35 | -12% (-22 to 2) | -10% (-15 to -4) | 1.4 (-6.1 to 8.6) | -1.1 (-8.4 to 7.0) |
+| lowest in 10 min | 59 | -22% (-30 to -10) | -20% (-25 to -14) | - | - |
+| post-intubation peak | 47 | 1% (-10 to 9) | 7% (-2 to 14) | 3.6 (-3.3 to 9.8) | - |
 
 ## TIVA (Propofol + Remifentanil infusion) induction (n=49)
 
 | Subgroup | n | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | HR err (bpm) |
 |---|---:|---|---|---|
-| All | 49 | -9.9 (-15.4 to -4.1) | -9.6 (-15.2 to -3.7) | -6.0 (-9.2 to -3.2) |
-| Pressor-free (<=11 min) | 34 | -15.3 (-21.7 to -8.9) | -15.2 (-21.6 to -8.8) | -6.9 (-10.7 to -2.8) |
-| Pressor-treated (censored <= first pressor) | 15 | 2.4 (-7.6 to 13.0) | 2.9 (-7.1 to 13.7) | -3.8 (-7.3 to -0.2) |
-| Age under 45 | 11 | -2.9 (-13.2 to 6.6) | -2.8 (-13.0 to 6.7) | -7.2 (-16.6 to 1.3) |
-| Age 45-59 | 10 | -20.4 (-29.5 to -12.5) | -19.6 (-29.2 to -11.2) | -5.1 (-9.5 to -0.4) |
-| Age 60-69 | 14 | -11.2 (-23.8 to -0.4) | -11.2 (-23.8 to -0.4) | -5.4 (-9.9 to -0.7) |
-| Age 70 and over | 14 | -6.4 (-18.7 to 5.6) | -6.2 (-18.6 to 5.9) | -6.2 (-11.7 to -1.4) |
-| BMI under 25 | 17 | -2.7 (-12.5 to 7.5) | -2.2 (-12.1 to 8.2) | -8.4 (-12.5 to -4.0) |
-| BMI 25-29.9 | 18 | -16.8 (-24.9 to -9.0) | -16.5 (-24.9 to -8.6) | -5.3 (-8.6 to -1.9) |
-| BMI 30-34.9 | 12 | -9.4 (-19.4 to 4.0) | -9.5 (-19.5 to 4.0) | -3.1 (-9.0 to 3.6) |
-| Normotensive (no HTN dx) | 37 | -8.5 (-15.5 to -1.3) | -8.2 (-15.1 to -0.8) | -5.2 (-7.8 to -2.4) |
-| Hypertensive (HTN dx) | 12 | -14.0 (-23.5 to -4.8) | -14.0 (-23.5 to -4.8) | -8.3 (-15.9 to -1.6) |
-| ASA 1-2 | 18 | -17.2 (-24.9 to -9.7) | -16.6 (-24.3 to -8.8) | -10.8 (-14.8 to -6.6) |
-| ASA 3+ | 31 | -5.6 (-12.5 to 2.3) | -5.6 (-12.9 to 2.4) | -3.1 (-6.5 to 0.2) |
-| No pre-op midazolam | 20 | -7.7 (-17.7 to 2.5) | -7.7 (-17.5 to 2.4) | -5.7 (-10.0 to -1.2) |
-| With pre-op midazolam | 29 | -11.4 (-18.7 to -3.5) | -10.9 (-18.4 to -2.7) | -6.2 (-10.4 to -2.9) |
-| Non-invasive NIBP | 49 | -9.9 (-15.4 to -4.1) | -9.6 (-15.2 to -3.7) | -6.0 (-9.2 to -3.2) |
+| All | 49 | -7.2 (-13.0 to -1.7) | -7.0 (-12.8 to -1.4) | -4.7 (-8.0 to -2.1) |
+| Pressor-free (<=11 min) | 34 | -12.9 (-18.9 to -6.6) | -12.8 (-18.7 to -6.5) | -5.9 (-9.7 to -1.7) |
+| Pressor-treated (censored <= first pressor) | 15 | 5.8 (-3.1 to 15.9) | 5.9 (-3.3 to 15.9) | -2.2 (-5.7 to 1.4) |
+| Age under 45 | 11 | -0.1 (-9.8 to 8.9) | -0.4 (-10.0 to 8.5) | -6.3 (-16.1 to 2.6) |
+| Age 45-59 | 10 | -18.1 (-26.3 to -10.3) | -17.4 (-26.2 to -9.5) | -4.2 (-8.4 to 0.5) |
+| Age 60-69 | 14 | -8.9 (-21.2 to 1.6) | -8.9 (-21.2 to 1.6) | -4.3 (-8.7 to 0.5) |
+| Age 70 and over | 14 | -3.2 (-14.5 to 8.4) | -3.0 (-14.3 to 8.4) | -4.4 (-10.1 to 0.4) |
+| BMI under 25 | 17 | -0.3 (-9.7 to 9.6) | 0.0 (-9.1 to 9.8) | -7.3 (-11.5 to -3.1) |
+| BMI 25-29.9 | 18 | -14.0 (-22.5 to -5.7) | -13.8 (-22.5 to -5.5) | -3.9 (-7.3 to -0.6) |
+| BMI 30-34.9 | 12 | -6.4 (-15.3 to 6.2) | -6.6 (-15.5 to 5.8) | -1.8 (-7.7 to 5.1) |
+| Normotensive (no HTN dx) | 37 | -6.0 (-12.8 to 1.1) | -5.8 (-12.8 to 1.1) | -4.1 (-6.7 to -1.3) |
+| Hypertensive (HTN dx) | 12 | -10.8 (-19.3 to -2.5) | -10.8 (-19.3 to -2.5) | -6.8 (-14.2 to 0.3) |
+| ASA 1-2 | 18 | -14.4 (-21.4 to -7.7) | -14.0 (-21.2 to -7.4) | -9.6 (-13.7 to -5.7) |
+| ASA 3+ | 31 | -3.0 (-10.4 to 4.6) | -3.0 (-10.5 to 4.6) | -1.9 (-5.6 to 1.6) |
+| No pre-op midazolam | 20 | -7.4 (-17.4 to 2.5) | -7.5 (-17.2 to 2.2) | -4.9 (-9.2 to -0.3) |
+| With pre-op midazolam | 29 | -7.0 (-13.9 to 0.4) | -6.7 (-13.8 to 1.1) | -4.7 (-8.9 to -1.3) |
+| Non-invasive NIBP | 49 | -7.2 (-13.0 to -1.7) | -7.0 (-12.8 to -1.4) | -4.7 (-8.0 to -2.1) |
 
-Telemetry-aligned intubation sensitivity (shifted in 32/49 cases, median shift +60 s): MAP err all -11.2 (-16.7 to -5.0), stop-rule -10.8 (-16.4 to -4.8) mmHg (2-5 min -7.6 (-14.1 to -0.8); 5-10 min -17.3 (-24.2 to -10.5)).
+Telemetry-aligned intubation sensitivity (shifted in 32/49 cases, median shift +60 s): MAP err all -8.8 (-14.4 to -2.8), stop-rule -8.7 (-14.3 to -2.9) mmHg (2-5 min -5.8 (-12.2 to 1.3); 5-10 min -14.0 (-20.4 to -7.0)).
 
-Post-intubation EtCO2 (n=44): bias 2.5 (0.2 to 4.5) mmHg, MAE 6.1 (4.8 to 7.5) mmHg. Pre-intubation bag-mask ventilation recorded: 19/49 (38.8%).
+Post-intubation EtCO2 (n=44): bias 2.8 (0.6 to 4.8) mmHg, MAE 6.2 (4.9 to 7.6) mmHg. Pre-intubation bag-mask ventilation recorded: 20/49 (40.8%).
 
 Time-course change in MAP from pre-induction (median, IQR) and window MAP error (model minus recorded):
 
 | Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |
 |---|---:|---|---|---|---|
-| 1-2 min | 8 | -8% (-19 to -4) | -11% (-12 to -5) | 6.5 (-3.0 to 18.3) | 6.5 (-3.0 to 18.3) |
-| 2-5 min | 44 | -12% (-24 to 1) | -20% (-25 to -11) | -5.8 (-11.4 to 0.3) | -6.8 (-13.2 to -0.6) |
-| 5-10 min | 39 | -10% (-22 to 0) | -25% (-31 to -19) | -16.5 (-23.2 to -9.6) | -19.9 (-26.7 to -12.5) |
-| lowest in 10 min | 49 | -22% (-28 to -8) | -26% (-32 to -21) | - | - |
-| post-intubation peak | 40 | -7% (-22 to 5) | -14% (-22 to -7) | -7.1 (-14.7 to 0.3) | - |
+| 1-2 min | 8 | -8% (-19 to -4) | -10% (-12 to -4) | 6.7 (-2.6 to 18.4) | 6.7 (-2.6 to 18.4) |
+| 2-5 min | 44 | -12% (-24 to 1) | -17% (-24 to -8) | -3.2 (-9.2 to 2.8) | -4.2 (-10.7 to 1.9) |
+| 5-10 min | 39 | -10% (-22 to 0) | -22% (-28 to -17) | -13.6 (-20.2 to -6.7) | -17.1 (-23.8 to -10.0) |
+| lowest in 10 min | 49 | -22% (-28 to -8) | -23% (-30 to -19) | - | - |
+| post-intubation peak | 40 | -7% (-22 to 5) | -11% (-20 to -4) | -3.5 (-10.7 to 3.9) | - |
 
 ## Etomidate bolus induction (ASA 1-4) (n=48)
 
 | Subgroup | n | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | HR err (bpm) |
 |---|---:|---|---|---|
-| All | 48 | 1.0 (-2.5 to 5.1) | 1.5 (-2.2 to 5.4) | 1.8 (-1.5 to 4.9) |
-| Pressor-free (<=11 min) | 33 | 2.5 (-2.2 to 7.3) | 3.0 (-1.7 to 7.8) | 1.4 (-2.1 to 4.9) |
-| Pressor-treated (censored <= first pressor) | 15 | -2.2 (-8.8 to 3.9) | -1.9 (-8.7 to 4.5) | 2.8 (-1.9 to 7.7) |
-| Age under 45 | 13 | -0.9 (-5.0 to 3.6) | 0.3 (-4.2 to 5.0) | 0.9 (-5.8 to 8.4) |
-| Age 45-59 | 8 | 3.9 (-7.9 to 16.9) | 3.9 (-7.9 to 16.9) | 7.8 (4.3 to 12.0) |
-| Age 60-69 | 10 | 1.4 (-7.0 to 9.5) | 1.4 (-7.0 to 9.5) | -1.5 (-8.1 to 5.4) |
-| Age 70 and over | 17 | 1.0 (-5.8 to 7.0) | 1.2 (-5.6 to 7.4) | 1.7 (-1.5 to 4.7) |
-| BMI under 25 | 23 | -0.8 (-6.8 to 5.0) | -0.1 (-6.2 to 5.9) | -2.5 (-5.3 to 0.4) |
-| BMI 25-29.9 | 12 | 7.5 (1.6 to 13.4) | 7.5 (1.6 to 13.4) | 5.4 (-0.9 to 11.9) |
-| BMI 30-34.9 | 6 | -2.6 (-10.6 to 9.2) | -1.8 (-10.1 to 9.8) | 4.1 (-4.4 to 10.3) |
-| BMI 35 and over | 7 | -0.7 (-10.2 to 10.3) | -0.7 (-10.2 to 10.3) | 8.2 (2.4 to 16.0) |
-| Normotensive (no HTN dx) | 35 | 1.0 (-4.1 to 5.6) | 1.5 (-3.6 to 6.1) | 1.8 (-1.8 to 5.7) |
-| Hypertensive (HTN dx) | 13 | 1.1 (-5.0 to 8.2) | 1.5 (-4.8 to 8.7) | 1.9 (-2.3 to 5.3) |
-| ASA 1-2 | 5 | 0.6 (-5.1 to 8.0) | 1.6 (-3.3 to 8.2) | -7.2 (-14.7 to 0.9) |
-| ASA 3+ | 43 | 1.1 (-2.8 to 5.6) | 1.5 (-2.6 to 6.2) | 2.9 (0.0 to 5.8) |
-| No pre-op midazolam | 30 | -0.1 (-5.1 to 6.0) | 0.0 (-5.0 to 6.2) | 3.7 (0.2 to 7.4) |
-| With pre-op midazolam | 18 | 3.0 (-2.9 to 9.0) | 3.9 (-2.0 to 10.0) | -1.3 (-6.0 to 3.1) |
-| Invasive A-line | 19 | -1.4 (-6.9 to 3.9) | -0.3 (-6.1 to 5.6) | 1.5 (-3.2 to 6.2) |
-| Non-invasive NIBP | 29 | 2.7 (-3.0 to 8.5) | 2.7 (-3.0 to 8.5) | 2.1 (-1.7 to 5.5) |
+| All | 48 | 3.0 (-0.8 to 7.2) | 3.3 (-0.6 to 7.3) | 3.0 (-0.2 to 6.0) |
+| Pressor-free (<=11 min) | 33 | 4.8 (-0.1 to 9.7) | 5.2 (0.3 to 10.1) | 2.8 (-0.6 to 6.2) |
+| Pressor-treated (censored <= first pressor) | 15 | -1.0 (-7.8 to 5.3) | -0.7 (-7.7 to 5.9) | 3.5 (-0.9 to 8.5) |
+| Age under 45 | 13 | 0.5 (-4.0 to 5.0) | 1.3 (-3.2 to 5.9) | 2.0 (-4.4 to 9.4) |
+| Age 45-59 | 8 | 5.6 (-6.1 to 18.6) | 5.6 (-6.1 to 18.6) | 9.1 (5.5 to 13.5) |
+| Age 60-69 | 10 | 4.0 (-4.9 to 12.7) | 4.0 (-4.9 to 12.7) | -0.3 (-6.7 to 6.5) |
+| Age 70 and over | 17 | 3.1 (-3.8 to 9.5) | 3.4 (-3.7 to 9.9) | 2.9 (-0.2 to 5.5) |
+| BMI under 25 | 23 | 1.6 (-4.5 to 7.8) | 2.1 (-4.3 to 8.4) | -1.2 (-3.9 to 1.5) |
+| BMI 25-29.9 | 12 | 8.8 (3.0 to 14.9) | 8.8 (3.0 to 14.9) | 6.7 (0.3 to 13.3) |
+| BMI 30-34.9 | 6 | -0.6 (-9.9 to 13.0) | 0.0 (-9.3 to 13.3) | 5.0 (-3.2 to 11.1) |
+| BMI 35 and over | 7 | 0.9 (-8.9 to 12.3) | 0.9 (-8.9 to 12.3) | 8.9 (3.3 to 16.4) |
+| Normotensive (no HTN dx) | 35 | 3.2 (-2.1 to 7.8) | 3.5 (-1.7 to 8.2) | 3.1 (-0.5 to 6.9) |
+| Hypertensive (HTN dx) | 13 | 2.5 (-3.7 to 9.7) | 2.9 (-3.5 to 10.2) | 2.8 (-1.2 to 6.0) |
+| ASA 1-2 | 5 | 3.9 (-2.3 to 10.9) | 4.6 (-0.7 to 10.9) | -5.6 (-12.8 to 2.0) |
+| ASA 3+ | 43 | 2.9 (-1.2 to 7.7) | 3.2 (-0.9 to 8.1) | 4.0 (1.2 to 7.0) |
+| No pre-op midazolam | 30 | 1.8 (-3.3 to 8.1) | 2.0 (-3.2 to 8.3) | 4.7 (1.1 to 8.3) |
+| With pre-op midazolam | 18 | 5.0 (-1.0 to 11.4) | 5.6 (-0.5 to 11.8) | 0.1 (-4.2 to 4.2) |
+| Invasive A-line | 19 | 0.2 (-5.3 to 5.7) | 1.0 (-4.6 to 6.7) | 2.6 (-1.8 to 6.9) |
+| Non-invasive NIBP | 29 | 4.8 (-0.8 to 10.9) | 4.8 (-0.8 to 10.9) | 3.3 (-0.6 to 6.6) |
 
-Telemetry-aligned intubation sensitivity (shifted in 34/48 cases, median shift +60 s): MAP err all -0.9 (-4.3 to 3.1), stop-rule -0.4 (-3.8 to 3.7) mmHg (2-5 min -4.9 (-9.6 to -0.1); 5-10 min 3.8 (-3.4 to 11.5)).
+Telemetry-aligned intubation sensitivity (shifted in 34/48 cases, median shift +60 s): MAP err all 0.8 (-2.6 to 5.0), stop-rule 1.3 (-2.3 to 5.5) mmHg (2-5 min -3.4 (-8.2 to 1.8); 5-10 min 6.8 (-0.6 to 14.7)).
 
-Post-intubation EtCO2 (n=35): bias 2.3 (0.2 to 4.5) mmHg, MAE 6.2 (5.0 to 7.5) mmHg. Pre-intubation bag-mask ventilation recorded: 20/48 (41.7%).
+Post-intubation EtCO2 (n=35): bias 2.4 (0.2 to 4.6) mmHg, MAE 6.2 (5.0 to 7.6) mmHg. Pre-intubation bag-mask ventilation recorded: 20/48 (41.7%).
 
 Time-course change in MAP from pre-induction (median, IQR) and window MAP error (model minus recorded):
 
 | Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |
 |---|---:|---|---|---|---|
-| 1-2 min | 27 | 1% (-8 to 10) | -2% (-4 to 0) | -1.3 (-6.2 to 3.7) | -1.3 (-6.2 to 3.7) |
-| 2-5 min | 39 | 7% (-2 to 19) | 3% (-3 to 18) | -0.8 (-5.1 to 3.9) | -0.8 (-5.4 to 4.3) |
-| 5-10 min | 26 | 5% (-12 to 20) | 7% (-4 to 12) | 3.2 (-3.3 to 10.5) | 3.7 (-4.1 to 10.9) |
-| lowest in 10 min | 48 | -5% (-16 to 6) | -3% (-8 to -1) | - | - |
-| post-intubation peak | 38 | 17% (3 to 29) | 18% (12 to 28) | 3.9 (-1.5 to 9.9) | - |
+| 1-2 min | 27 | 1% (-8 to 10) | -1% (-3 to 0) | -1.0 (-5.8 to 3.9) | -1.0 (-5.8 to 3.9) |
+| 2-5 min | 39 | 7% (-2 to 19) | 4% (-2 to 23) | 1.7 (-2.7 to 6.6) | 1.6 (-3.2 to 7.0) |
+| 5-10 min | 26 | 5% (-12 to 20) | 11% (0 to 15) | 6.1 (-0.9 to 13.5) | 6.7 (-1.2 to 14.1) |
+| lowest in 10 min | 48 | -5% (-16 to 6) | -2% (-7 to 0) | - | - |
+| post-intubation peak | 38 | 17% (3 to 29) | 25% (17 to 33) | 8.1 (2.8 to 14.1) | - |
 
 ## Exclusions during candidate screening
 
