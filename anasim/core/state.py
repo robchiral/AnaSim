@@ -172,6 +172,7 @@ class SimulationState:
     labetalol_ce: float = 0.0
     glyco_ce: float = 0.0
     neostigmine_ce: float = 0.0
+    albuterol_ce: float = 0.0  # Inhaled airway effect-site concentration (effective MDI puffs)
 
     # Inhaled agents: concentrations in %; brain MAC is age-, pregnancy-, and temperature-adjusted, et_mac is age-adjusted only.
     fi_sevo: float = 0.0

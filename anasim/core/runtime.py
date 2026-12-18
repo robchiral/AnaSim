@@ -32,7 +32,11 @@ from anasim.machine.ventilator import (
     VOLUME_TARGETED,
 )
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG
-from anasim.patient.pd.anesthesia import LARYNGOSCOPY_INTENSITY, opioid_equivalent
+from anasim.patient.pd.anesthesia import (
+    EXTUBATION_INTENSITY,
+    _nonneg_drug_value,
+    opioid_equivalent,
+)
 from anasim.patient.pd.nmba import (
     magnesium_muscle_strength,
     succinylcholine_laryngeal_spasm_factor,
@@ -66,6 +70,8 @@ from .projection import (
     StepGasCache,
     _effective_phase2_fade,
     advance_tracheal_gas,
+    airway_reflex_hypnotic_ce,
+    airway_reflex_tolerance,
     arterial_perfusion_thresholds,
     assisted_positive_pressure,
     bis_hypnotic_inputs,
@@ -91,7 +97,7 @@ from .projection import (
     mask_leak,
     mask_seal_factor,
     naloxone_dose_ratio,
-    noxious_hypnotic_ce,
+    nociceptive_respiratory_drive,
     physical_compression_pressures,
     project_hemodynamics,
     project_runtime_physiology,
@@ -957,17 +963,26 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         pp.active
         or pp.iap_mmhg != 0.0
         or pp._humoral_tone != 0.0
+        or pp._catechol_tone != 0.0
         or pp._adaptation != 0.0
         or pp._co2_load_fraction != 0.0
         or pp._vagal_stretch != 0.0
     ):
-        pp.step(dt, circulation=circ, brainstem_viability=brainstem_viability)
+        pp_symp, _ = cardiovascular_response_fractions(engine, 1.25)
+        pneumo_site = (
+            "upper_abdominal"
+            if engine.patient.surgical_site == "upper_abdominal"
+            else "lower_abdominal"
+        )
+        pp_symp *= 1.0 - engine.neuraxial.surgical_analgesia(pneumo_site)
+        pp.step(dt, circulation=circ, brainstem_viability=brainstem_viability, sympathetic_keep=pp_symp)
     engine.aeration.chest_wall_stiffness = (
         mh.chest_wall_stiffness
         + engine.pneumothorax.chest_wall_stiffness_add
         + engine.opioid_toxicity.chest_wall_stiffness_add
     )
     engine.aeration.chest_wall_elastance_add = engine.pneumoperitoneum.chest_wall_elastance_add_cmh2o_l
+    engine.aeration.closing_pressure_add = engine.pneumoperitoneum.closing_pressure_add_cmh2o
     engine.aeration.pleural_collapse = engine.pneumothorax.lung_collapse_fraction
     engine.aeration.crisis_shunt = 1.0 - (
         (1.0 - engine.pneumothorax.shunt_fraction) * (1.0 - engine.embolism.extra_shunt)
@@ -1215,6 +1230,7 @@ def step_mechanics(
     aeration.unconscious = engine.state.loc
     aeration.bronchospasm = lung.bronchospasm
     aeration.lung_water = engine.hemo.lung_water_ml_kg
+    aeration.hpv_keep_factor = engine.hemo.hpv_keep_factor
     # Closed-airway O2 absorption collapse shrinks alveolar gas volume and drives absorption shunt.
     aeration.collapse_deficit = clamp01(
         engine.resp._apneic_gas_deficit_l / max(0.5, aeration.reference_volume)
@@ -1576,15 +1592,23 @@ def _eval_stimulus_contribution(
         cns_hr = 0.25 + 0.75 * brainstem_viability
     nx_keep = (
         1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site)
-        if is_surgical and spec.airway_stimulus_s <= 0.0
+        if is_surgical and spec.airway_stimulus_s <= 0.0 and not spec.cranial_reflex
         else 1.0
     )
-    tol_bis = (
-        engine._tol_current
-        if spec.airway_reflex_intensity == LARYNGOSCOPY_INTENSITY
-        else stimulus_tolerance(engine, spec.airway_reflex_intensity)
+    # Cortical BIS arousal tracks subcortical nociceptive-sympathetic attenuation
+    # rather than fast-site somatic movement tolerance (Guignard 2000: r^2 = 0.71
+    # with MAP across remifentanil 0-16 ng/mL; Hao 2025; Ryu 2018), is blunted by
+    # beta-adrenergic blockade (Menigaux 2002: esmolol cuts intubation dBIS ~80%),
+    # and vanishes under deep cortical burst suppression (Prop Ce >> 5.5 mcg/mL).
+    deep_hyp_eq = _nonneg_drug_value(engine.state.hypnotic_ce) + 3.0 * _nonneg_drug_value(engine.state.mac_sevo)
+    deep_excess = max(0.0, deep_hyp_eq - 5.5)
+    cortical_arousal_keep = (
+        1.0 / (1.0 + (min(deep_excess, 1e3) / 2.0) ** 4)
+        if deep_excess > 0.0
+        else 1.0
     )
-    bis = stimulus.bis * (1.0 - tol_bis) * nx_keep
+    beta_arousal_keep = 1.0 - 0.90 * clamp01(engine.hemo._beta_occupancy)
+    bis = stimulus.bis * hr * cortical_arousal_keep * beta_arousal_keep * nx_keep * brainstem_viability
     svr = (
         stimulus.svr * pressure * cns_pressure
         + spec.tonic_svr(t_rel + 0.5 * dt, 1000.0 * engine.hemo.tpr) * cns_pressure
@@ -1631,6 +1655,13 @@ def stimulus_effects(engine: SimulationEngine, dt: float) -> DisturbanceEffects:
         air_svr = max(air_svr, r)
         air_sv = max(air_sv, v)
         air_hr = max(air_hr, h)
+    if engine._ett_bucking > 1e-4:
+        # Emergence / Stage II tracheal tube bucking sympathetic surge (Lee 2011; Lee 2009a).
+        buck = engine._ett_bucking
+        p_b, h_b = cardiovascular_response_fractions(engine, EXTUBATION_INTENSITY)
+        air_svr = max(air_svr, 0.16 * buck * p_b * brainstem_viability)
+        air_sv = max(air_sv, 4.0 * buck * p_b * brainstem_viability)
+        air_hr = max(air_hr, 16.0 * buck * h_b * brainstem_viability)
     return DisturbanceEffects(
         bis=bis + air_bis,
         svr=svr + air_svr,
@@ -1747,7 +1778,11 @@ def step_disturbances(engine: SimulationEngine, dt: float) -> DisturbanceEffects
     sepsis = engine.sepsis
     if anaph.active or anaph.severity > 0.0 or sepsis.active or sepsis.severity > 0.0:
         circ_event = hemo.circulation_fraction()
-        hemo.anaphylaxis_severity = anaph.step(dt, circulation=circ_event)
+        anaph_dt = dt
+        if not anaph.active and anaph.severity > 0.0 and engine.state.epi_ce > 0.0:
+            epi_clear_boost = 1.0 + 0.35 * hill_function(engine.state.epi_ce / _beta2_dose_ratio(engine), 2.2, 1.5)
+            anaph_dt = dt * epi_clear_boost
+        hemo.anaphylaxis_severity = anaph.step(anaph_dt, circulation=circ_event)
         hemo.sepsis_severity = sepsis.step(dt, circulation=circ_event)
     else:
         hemo.anaphylaxis_severity = 0.0
@@ -2484,6 +2519,13 @@ def step_pk(
     txa_rate = rates.get("txa", 0.0)
     if txa_rate > 0.0:
         engine.txa_infused_mg += txa_rate * dt
+    alb_pk = engine.pk_albuterol
+    if alb_pk.has_mass():
+        alb_pk.circulation = engine.hemo.circulation_fraction(co_curr)
+        alb_pk.pulmonary_circulation = engine.hemo.circulation_fraction(engine.hemo.state.pulmonary_flow)
+        state.albuterol_ce = float(alb_pk.step(dt))
+    elif state.albuterol_ce != 0.0:
+        state.albuterol_ce = 0.0
     heparin_pk = engine._pk_heparin
     protamine_pk = engine._pk_protamine
     was_prot_rxn = engine.event_active("protamine_reaction")
@@ -2838,8 +2880,15 @@ def update_pk_covariates(engine: SimulationEngine, co_curr: float, *, dt: float 
 
 
 def _beta2_dose_ratio(engine: SimulationEngine) -> float:
+    cfg = engine.hemo.config
     labetalol_ce = engine.state.labetalol_ce
-    return 1.0 + labetalol_ce / engine.hemo.config.labetalol_kb_beta if labetalol_ce > 0.0 else 1.0
+    esmolol_ce = engine.state.esmolol_ce
+    dr = 1.0
+    if labetalol_ce > 0.0:
+        dr += labetalol_ce / cfg.labetalol_kb_beta
+    if esmolol_ce > 0.0:
+        dr += cfg.esmolol_beta2_selectivity * esmolol_ce / cfg.esmolol_kb
+    return dr
 
 
 def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
@@ -2931,11 +2980,7 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         if stim_active and drive_gate > 0.0:
             light_factor = 0.0
             for spec in active_airway_specs:
-                tol_i = (
-                    engine._tol_current
-                    if spec.airway_reflex_intensity == LARYNGOSCOPY_INTENSITY
-                    else stimulus_tolerance(engine, spec.airway_reflex_intensity)
-                )
+                tol_i = airway_reflex_tolerance(engine, spec.airway_reflex_intensity)
                 light_factor = max(light_factor, spec.airway_reflex_scale * clamp01(1.0 - tol_i))
             if extub_stim:
                 extub_tol = extubation_tolerance(engine)
@@ -2960,11 +3005,11 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
                 # clinical-response site (e.g. 0.5-0.8 mg/kg IV propofol rescue; pediatric series
                 # in Afshan 2002, case report in Nawfal and Baraka 2002) while preserving Stage II sensitivity.
                 rescue_tol = engine.response.tolerance(
-                    noxious_hypnotic_ce(engine),
+                    airway_reflex_hypnotic_ce(engine),
                     state.opioid_ce,
                     mac_sevo=state.mac_sevo,
                     mac_n2o=state.mac_n2o,
-                    ce_ketamine=state.ketamine_ce,
+                    ce_ketamine=0.0,
                     ce_lidocaine=state.lidocaine_ce,
                     intensity=0.32,
                 )
@@ -3050,10 +3095,71 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
             )
         )
 
-    bronch = 1.0 - (1.0 - engine.bronchospasm_manual) * (1.0 - engine.anaphylaxis.severity)
+    # Awake / Stage II emergence ETT bucking and coughing (Lee 2011; Minogue 2004; Lee 2009a):
+    # only activates during lightening/emergence after anesthesia while tracheally intubated,
+    # blunted by remifentanil, IV lidocaine, deeper anesthesia, or neuromuscular blockade.
+    is_tracheal_ett = state.airway_mode == AirwayType.ETT and not is_esophageal_intubation(engine)
+    if not is_tracheal_ett:
+        engine._ett_bucking = 0.0
+        engine._ett_was_anesthetized = False
+    else:
+        if state.loc >= 0.70:
+            engine._ett_was_anesthetized = True
+        buck_target = 0.0
+        if engine._ett_was_anesthetized and not state.cardiac_arrest and not engine.resp.state.apnea:
+            buck_drive = (
+                clamp01(engine.cerebral.brainstem_viability)
+                * clamp01(engine.hemo.circulation_fraction() / 0.25)
+                * clamp01((engine.resp.state.neural_rr - 1.0) / 4.0)
+                * clamp01((central_muscle_strength(engine) - 0.40) / 0.35)
+            )
+            if buck_drive > 0.0:
+                ett_tol = extubation_tolerance(engine)
+                # Require genuine Stage II lightening/emergence depth rather than steady
+                # Stage III opioid-free maintenance (e.g. propofol 100-125 mcg/kg/min at
+                # BIS ~45-55 and LoR > 0.60, where ett_tol dips below 0.55 without opioids).
+                emergence_gate = max(
+                    clamp01((state.bis - 62.0) / 10.0),
+                    clamp01((0.50 - state.loc) / 0.25),
+                )
+                if ett_tol < 0.55 and emergence_gate > 0.0:
+                    lido_cough_keep = (
+                        1.0 - 0.65 * hill_function(state.lidocaine_ce, 1.8, 2.0)
+                        if state.lidocaine_ce > 0.0
+                        else 1.0
+                    )
+                    buck_target = clamp01(
+                        ((0.55 - ett_tol) / 0.35) * emergence_gate * buck_drive * lido_cough_keep
+                    )
+        if buck_target != engine._ett_bucking and dt > 0.0:
+            buck_tau = 12.0 if buck_target > engine._ett_bucking else 8.0
+            engine._ett_bucking = clamp01(
+                engine._ett_bucking + (buck_target - engine._ett_bucking) * -math.expm1(-dt / buck_tau)
+            )
+            if buck_target == 0.0 and engine._ett_bucking < 1e-4:
+                engine._ett_bucking = 0.0
+
+    # Unopposed neostigmine M3 bronchospasm when antimuscarinic coverage is inadequate
+    # (Pratt 1988; Hazizaj 2006), amplified in COPD / reactive airways.
+    neo_m3_bronch = 0.0
+    if state.neostigmine_ce > 0.0:
+        unopposed_m3 = 1.0 - clamp01(engine.hemo._vagal_block)
+        if unopposed_m3 > 0.0:
+            neo_m3_bronch = (
+                (0.14 + 0.36 * engine.patient.copd_severity)
+                * hill_function(state.neostigmine_ce, 35.0, 1.5)
+                * unopposed_m3
+            )
+    bronch = (
+        1.0
+        - (1.0 - engine.bronchospasm_manual)
+        * (1.0 - engine.anaphylaxis.severity)
+        * (1.0 - neo_m3_bronch)
+    )
     if bronch > 0.0:
-        # Epinephrine relieves bronchospasm via beta-2 receptors (antagonized by
-        # non-selective labetalol); sevoflurane and ketamine add direct bronchodilation.
+        # Epinephrine and inhaled albuterol relieve bronchospasm via beta-2 receptors
+        # (antagonized by beta-2 blockade; Dhand 1996); alveolar sevoflurane (Goff 2000),
+        # ketamine, and severe-bronchospasm IV MgSO4 (Silverman 2002) add bronchodilation.
         beta2_dr = _beta2_dose_ratio(engine)
         epi_total = state.epi_ce + engine.neuraxial.absorbed_epi_ng_ml
         epi_dil = (
@@ -3062,9 +3168,28 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
             if epi_total > 0.0
             else 0.0
         )
-        sevo_dil = 0.28 * hill_function(state.mac_sevo, 0.8, 1.5) if state.mac_sevo > 0.0 else 0.0
+        albuterol_dil = (
+            0.62 * hill_function(state.albuterol_ce, 2.2 * beta2_dr, 1.4)
+            if state.albuterol_ce > 0.0
+            else 0.0
+        )
+        sevo_alv_mac = engine.pk_sevo.state.p_alv * 100.0 / max(0.2, engine.pk_sevo.mac_age)
+        sevo_dil = 0.56 * hill_function(sevo_alv_mac, 0.85, 1.4) if sevo_alv_mac > 0.0 else 0.0
         ket_dil = 0.32 * hill_function(state.ketamine_ce, 1.0, 1.5) if state.ketamine_ce > 0.0 else 0.0
-        bronchodilation = 1.0 - (1.0 - epi_dil) * (1.0 - sevo_dil) * (1.0 - ket_dil)
+        eff_mg = engine.hemo.effective_magnesium
+        mg_dil = (
+            0.28 * clamp01((bronch - 0.45) / 0.35) * hill_function(eff_mg - 1.1, 0.65, 1.8)
+            if bronch > 0.45 and eff_mg > 1.1
+            else 0.0
+        )
+        bronchodilation = (
+            1.0
+            - (1.0 - epi_dil)
+            * (1.0 - albuterol_dil)
+            * (1.0 - sevo_dil)
+            * (1.0 - ket_dil)
+            * (1.0 - mg_dil)
+        )
         bronch = clamp01(bronch * (1.0 - bronchodilation))
 
     # Pelosi 1999 Table 4: moderate PEEP reopens compressed small airways in obesity,
@@ -3109,8 +3234,9 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         if bronch > 0.0
         else 0.0
     )
+    r_buck = 12.0 * engine._ett_bucking if engine._ett_bucking > 1e-4 else 0.0
     engine.resp_mech.reference_resistance = base_r
-    engine.resp_mech.resistance = base_r + r_upper + r_bronch
+    engine.resp_mech.resistance = base_r + r_upper + r_bronch + r_buck
     engine.resp_mech.collapse_resistance = r_collapse
     engine.resp_mech.bronchospasm = bronch
     engine.resp_mech.bronch_resistance = r_bronch
@@ -3260,7 +3386,11 @@ def step_physiology(
             _, sub_hemo_pit = compute_pit_estimates(engine, sub_dt)
             sub_pits.append(sub_hemo_pit)
             resp_state = step_respiration(
-                engine, sub_dt, co_now, extracorporeal_flow_l_min=cpb_flow_override,
+                engine, sub_dt, co_now,
+                extracorporeal_flow_l_min=cpb_flow_override,
+                nociceptive_drive=nociceptive_respiratory_drive(
+                    engine, sub_dt, time_offset=sub_idx * sub_dt,
+                ),
             )
         engine._step_gas = None
         if collect_samples:
@@ -3318,11 +3448,31 @@ def step_physiology(
     hemo_pre = hemo.state
     beta2_dr = _beta2_dose_ratio(engine)
     dist_spec = engine.disturbances.spec if engine.disturbance_active else None
-    surg_stim = (
+    base_surg_stim = (
         1.0
         if dist_spec is not None and not dist_spec.finite
         else (0.5 if dist_spec is not None else 0.0)
     )
+    if base_surg_stim > 0.0:
+        # Neuraxial afferent block cuts intraoperative hyperglycemia by ~65-70% while
+        # leaving a residual humoral/cytokine stress floor (Lattermann 2002); high-dose
+        # opioid analgesia above routine doses (>3 ng/mL remi-equiv) further blunts
+        # endogenous glucose production (Schricker 2001) while routine GA preserves Schricker 2004.
+        is_somatic_surg = dist_spec is not None and dist_spec.airway_stimulus_s <= 0.0 and not dist_spec.cranial_reflex
+        nx_stress_keep = (
+            0.30 + 0.70 * (1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site))
+            if is_somatic_surg
+            else 1.0
+        )
+        op_ce_safe = _nonneg_drug_value(state.opioid_ce)
+        op_stress_keep = (
+            1.0 - 0.45 * hill_function(op_ce_safe - 3.0, 6.0, 1.5)
+            if op_ce_safe > 3.0
+            else 1.0
+        )
+        surg_stim = base_surg_stim * nx_stress_keep * op_stress_keep
+    else:
+        surg_stim = 0.0
     hem_shock = max(
         clamp01((hemo._volume_deficit_fraction - 0.12) / 0.28),
         clamp01((60.0 - hemo_pre.perfusion_map) / 28.0) * (1.0 - 0.35 * clamp01(engine.thermal.depth_index)),
@@ -3709,7 +3859,7 @@ def step_physiology(
         ce_esmolol=state.esmolol_ce,
         ce_labetalol=state.labetalol_ce,
         ce_glyco=state.glyco_ce,
-        ce_atropine=state.atropine_ce,
+        ce_atropine=state.atropine_ce + 0.088 * engine._pk_atropine.state.ce_hr,
         ce_ephedrine=state.ephedrine_ce,
         ce_neostigmine=state.neostigmine_ce,
         ce_amiodarone=state.amiodarone_ce,
@@ -3726,6 +3876,8 @@ def step_physiology(
         sao2=hemo_sao2,
         remifentanil_cp=hemo_remi_cp,
         ce_slow_opioid=hemo_slow_opioid,
+        morphine_histamine=engine._pk_morphine.histamine_level,
+        ce_albuterol_sys=engine.pk_albuterol.systemic_ce,
         ph=hemo_ph,
         ph_37=hemo_ph_37,
         ce_midazolam=effective_midazolam_ce(engine, state.midazolam_ce),
@@ -3783,13 +3935,15 @@ def step_physiology(
     else:
         renal_ph_37 = resp_state.ph_37
         renal_paco2_37 = resp_state.pa_co2_37
+    alb_sys = engine.pk_albuterol.systemic_ce
+    albuterol_k_equiv = 0.85 * hill_function(alb_sys, 15.0, 2.2) if alb_sys > 0.0 else 0.0
     osmotic_plasma_ml = hemo.fluids.step(
         dt, ph=resp_state.ph_37, paco2=resp_state.pa_co2_37, resting_paco2=engine.resp.paco2_setpoint,
         renal_function=engine.patient.renal_function,
         renal_clearance_factor=engine.patient.renal_clearance_factor,
         renal_perfusion=hemo.renal_perfusion,
         hepatic_function=engine.patient.hepatic_function, oxygen_supply=engine.resp.oxygen_supply_fraction,
-        epinephrine=(state.epi_ce + hypo_epi + neuraxial.absorbed_epi_ng_ml) / beta2_dr,
+        epinephrine=(state.epi_ce + hypo_epi + neuraxial.absorbed_epi_ng_ml + albuterol_k_equiv) / beta2_dr,
         succinylcholine_ce=state.succinylcholine_ce,
         mh_severity=engine.malignant_hyperthermia.severity * engine.malignant_hyperthermia.anoxic_reserve,
         circulation=fluid_circulation,
@@ -3898,6 +4052,8 @@ def step_physiology(
         last_block=last_non_lido_block,
         coronary_perfusion=coronary_perf_frac,
         magnesium_mmol_l=hemo.effective_magnesium,
+        potassium_mmol_l=hemo.fluids.arterial_potassium,
+        ionized_calcium_mmol_l=hemo.fluids.arterial_ionized_calcium(hemo_ph_37),
     )
     rhythm_changed = False
     if rhythm != hemo.rhythm_type:

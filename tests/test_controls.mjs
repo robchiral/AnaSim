@@ -1614,3 +1614,20 @@ test("neuraxial epidural remove handles null command response without throwing",
   await $("c-epidural-remove").onclick();
   assert.equal(controls.epiduralRateDraft, false);
 });
+
+test("albuterol MDI card renders in medications tab and submits puff dose", async (t) => {
+  const sent = [];
+  const { controls, $ } = setupControls(t, {
+    send: async (cmd, payload) => {
+      sent.push({ cmd, payload });
+      return { medication: { id: 1, time: 10, key: "albuterol", text: "Albuterol MDI 4 puffs given" } };
+    },
+  });
+  assert.ok(controls.medicationRows.has("albuterol"));
+  const card = controls.medicationRows.get("albuterol").card;
+  const giveBtn = card.querySelector("button");
+  await giveBtn.onclick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].cmd, "albuterol");
+  assert.equal(sent[0].payload.puffs, 4);
+});

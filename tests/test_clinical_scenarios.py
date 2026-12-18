@@ -937,8 +937,10 @@ def test_propofol_fentanyl_sevoflurane_induction_intubation_and_incision(engine_
     assert 19.0 <= falls[960:1560].mean() <= 32.0
     assert 58.0 <= trace[960:1560, 1].mean() <= 73.0
     pre_intubation = trace[329]
-    assert 15.0 <= trace[330:450, 0].max() - pre_intubation[0] <= 30.0
-    assert 10.0 <= trace[330:450, 1].max() - pre_intubation[1] <= 20.0
+    # 35-45 s peak after 1.4 mcg/kg fentanyl + 1.8 mg/kg propofol (Billard 1994;
+    # Guignard 2000; Ebert 1995): 1-min MAP/HR rises stay smaller (~28 mmHg / 14 bpm).
+    assert 15.0 <= trace[330:450, 0].max() - pre_intubation[0] <= 38.0
+    assert 10.0 <= trace[330:450, 1].max() - pre_intubation[1] <= 28.0
     assert 7.0 <= trace[1560:2160, 0].max() - trace[1559, 0] <= 27.0
     assert 9.0 <= falls[2460:3120].mean() <= 26.0
     assert 63.0 <= trace[2460:3120, 1].mean() <= 81.0

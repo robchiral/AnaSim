@@ -359,6 +359,7 @@ def compute_anesthetic_factors(
     eff_etom_tpr: float = 0.0,
     eff_etom_sv: float = 0.0,
     brainstem_viability: float = 1.0,
+    age_vagal_tone: float = 1.0,
 ) -> tuple[float, float, float]:
     """Compute combined anesthetic multipliers on TPR, SV, and HR (Su 2023)."""
     if (
@@ -372,6 +373,8 @@ def compute_anesthetic_factors(
         return 1.0, 1.0, 1.0
     viability = clamp01(brainstem_viability)
     vagal_safe = clamp01(vagal)
+    vagal_age = clamp(age_vagal_tone, 0.25, 1.50) if math.isfinite(age_vagal_tone) else 1.0
+    vagal_eff_scale = (1.0 - vagal_safe) * vagal_age
     symp_gain = clamp(sympathetic_gain, 0.0, 4.0) if math.isfinite(sympathetic_gain) else 1.0
     emax_sv = clamp(emax_prop_sv_age, -0.95, 0.0) if math.isfinite(emax_prop_sv_age) else cfg.emax_prop_sv_typ
     cp = 0.0 if ce_prop == 0.0 else _finite_nonneg(ce_prop)
@@ -423,9 +426,8 @@ def compute_anesthetic_factors(
 
     if cr > 0.0:
         eff_remi_tpr = cfg.emax_remi_tpr * hill_function(cr, cfg.ec50_remi_tpr, cfg.gamma_remi_tpr) * viability
-        age_sv_ratio = emax_sv / cfg.emax_prop_sv_typ if cfg.emax_prop_sv_typ != 0.0 else 1.0
         etom_opioid_adj = etom_adj * (1.0 - clamp01(cs) ** 2) if cs > 0.0 else etom_adj
-        hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * age_sv_ratio * etom_opioid_adj)
+        hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * etom_opioid_adj)
         hypnotic_hr_cp = max(cp, 0.45 * midaz_adj, etom_opioid_adj)
         slope_sv = cfg.sl_remi_sv + (
             cfg.int_sv * hill_function(hypnotic_sv_cp, cfg.ec50_int_sv, 1.0) if hypnotic_sv_cp > 0.0 else 0.0
@@ -436,7 +438,7 @@ def compute_anesthetic_factors(
         )
         eff_remi_hr = max(-0.9, min(0.0, slope_hr * cr))
         if eff_remi_hr < 0.0:
-            eff_remi_hr *= (1.0 - vagal_safe) * viability
+            eff_remi_hr *= vagal_eff_scale * viability
     else:
         eff_remi_tpr = eff_remi_sv = eff_remi_hr = 0.0
 
@@ -447,7 +449,7 @@ def compute_anesthetic_factors(
         if cr_vagal > 0.0
         else 0.0
     )
-    drug_hr = (1.0 + total_eff_hr) / max(0.05, 1.0 - eff_remi_hr) * (1.0 - remi_vagal * (1.0 - vagal_safe))
+    drug_hr = (1.0 + total_eff_hr) / max(0.05, 1.0 - eff_remi_hr) * (1.0 - min(0.45, remi_vagal * vagal_eff_scale))
     return drug_tpr, drug_sv, drug_hr
 
 
@@ -543,9 +545,10 @@ def compute_receptor_blockade(
             alpha_response=1.0,
         )
     if ce_esmolol > 0.0 or ce_labetalol > 0.0:
+        esmolol_beta = ce_esmolol / cfg.esmolol_kb
         labetalol_beta = ce_labetalol / cfg.labetalol_kb_beta
-        beta1_dr = 1.0 + ce_esmolol / cfg.esmolol_kb + labetalol_beta
-        beta2_dr = 1.0 + labetalol_beta
+        beta1_dr = 1.0 + esmolol_beta + labetalol_beta
+        beta2_dr = 1.0 + cfg.esmolol_beta2_selectivity * esmolol_beta + labetalol_beta
         alpha_dr = 1.0 + ce_labetalol / cfg.labetalol_kb_alpha
         beta_occ = 1.0 - 1.0 / beta1_dr
         alpha_occ = 1.0 - 1.0 / alpha_dr

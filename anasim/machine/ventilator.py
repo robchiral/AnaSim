@@ -404,6 +404,15 @@ class AnesthesiaVentilator:
             period = self._mandatory_period()
             if math.isfinite(period):
                 self._since_mandatory = min(self._since_mandatory, period)
+        elif (
+            self.settings.mode == "PSV"
+            and self._backup
+            and (
+                self.settings.rr < MIN_DELIVERABLE_RR
+                or self.settings.p_insp < MIN_DELIVERABLE_PRESSURE_CMH2O
+            )
+        ):
+            self._backup = False
 
     # --- Configuration of the active source --------------------------------
 

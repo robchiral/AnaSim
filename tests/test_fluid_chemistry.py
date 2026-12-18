@@ -1644,3 +1644,56 @@ def test_brain_death_diabetes_insipidus_respects_esrd_anuria():
     assert cdi_rates[52.0][0] / cdi_rates[85.0][0] == pytest.approx(
         cdi_rates[52.0][1] / cdi_rates[85.0][1], abs=0.02,
     )
+
+
+@pytest.mark.clinical
+def test_magnesium_potentiates_rocuronium_onset_duration_and_recurarization(engine_factory, advance_time):
+    """Czarnetzki 2010 / Fuchs-Buder 1995/1996: MgSO4 60 mg/kg accelerates rocuronium 0.6 mg/kg
+    onset and prolongs Dur25; MgSO4 40 mg/kg after recovery to TOF ~78% induces acute recurarization."""
+    from anasim.core.projection import nmba_twitch_fraction
+
+    ctrl = engine_factory(
+        config=SimulationConfig(mode="steady_state", rng_seed=1, maintenance_fluid_ml_hr=0.0), start=True,
+    )
+    mg = copy.deepcopy(ctrl)
+    mg.give_magnesium_sulfate(4.2)
+    advance_time(ctrl, 600.0, dt=2.0, monitors=False)
+    advance_time(mg, 600.0, dt=2.0, monitors=False)
+    ctrl.give_drug_bolus("roc", 42.0)
+    mg.give_drug_bolus("roc", 42.0)
+
+    on_c = on_m = d25_c = d25_m = None
+    for sec in range(1, 3601):
+        advance_time(ctrl, 1.0, dt=1.0, monitors=False)
+        advance_time(mg, 1.0, dt=1.0, monitors=False)
+        t1_c = 100.0 * nmba_twitch_fraction(ctrl)
+        t1_m = 100.0 * nmba_twitch_fraction(mg)
+        if on_c is None and t1_c < 5.0:
+            on_c = sec
+        if on_m is None and t1_m < 5.0:
+            on_m = sec
+        if on_c and d25_c is None and sec > on_c + 60 and t1_c >= 25.0:
+            d25_c = sec / 60.0
+        if on_m and d25_m is None and sec > on_m + 60 and t1_m >= 25.0:
+            d25_m = sec / 60.0
+    assert on_c is not None and on_m is not None and on_m < 0.75 * on_c
+    assert d25_c is not None and d25_m is not None and d25_m > d25_c + 6.0
+
+    rec = engine_factory(
+        config=SimulationConfig(mode="steady_state", rng_seed=1, maintenance_fluid_ml_hr=0.0), start=True,
+    )
+    rec.give_drug_bolus("roc", 42.0)
+    for _ in range(3600):
+        advance_time(rec, 2.0, dt=2.0, monitors=False)
+        if rec.state.time > 600.0 and rec.state.tof >= 78.0:
+            break
+    tof_pre = rec.state.tof
+    rec.give_magnesium_sulfate(2.8)
+    nadir = tof_pre
+    for _ in range(210):
+        advance_time(rec, 2.0, dt=2.0, monitors=False)
+        nadir = min(nadir, rec.state.tof)
+    assert nadir < tof_pre - 20.0
+    rec.give_calcium_chloride(1000.0)
+    advance_time(rec, 120.0, dt=2.0, monitors=False)
+    assert rec.state.tof > nadir + 15.0

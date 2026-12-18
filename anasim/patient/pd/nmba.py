@@ -637,10 +637,12 @@ class TOFModel:
             excess = mac_sevo - 1.0
             sevo_eff = 1.0 + 0.55 * excess / (1.0 + 0.35 * excess)
         # Hypermagnesemia inhibits presynaptic acetylcholine release and potentiates
-        # nondepolarizing NMBAs (Lu and Nightingale 2000), reversible by IV calcium.
+        # nondepolarizing NMBAs (Fuchs-Buder 1995/1996; Czarnetzki 2010; Lu and Nightingale 2000),
+        # reversible by IV calcium via effective_magnesium_mmol_l.
+        mg_ex = max(0.0, self.effective_magnesium_mmol_l - 1.05)
         mg_pot = (
-            1.0 - 0.45 * clamp01((self.effective_magnesium_mmol_l - 1.2) / 2.8)
-            if self.effective_magnesium_mmol_l > 1.2
+            1.0 - 0.62 * hill_function(mg_ex, 0.78, 1.6)
+            if mg_ex > 0.0
             else 1.0
         )
         n2o_eff = clamp01(mac_n2o) if math.isfinite(mac_n2o) else (1.0 if mac_n2o > 0.0 else 0.0)

@@ -1170,7 +1170,9 @@ def _compute_alarm_values(
     }
 
 
-_BYPASS_SILENCED_KEYS = ("HR", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2", "Apnea")
+_BYPASS_SILENCED_KEYS = (
+    "HR", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2", "Apnea", "ApneaBackup",
+)
 
 
 def _is_bypass_silence(engine: SimulationEngine) -> bool:
@@ -1231,6 +1233,14 @@ def _apply_instant_alarms(engine: SimulationEngine, bypass_silence: bool) -> Non
             and display_int(state.display_spo2) < desat_thresh
         ):
             state.alarms["SpO2Desat"] = {"low": True, "high": False}
+        if (
+            ventilator_active(engine)
+            and engine.vent.settings.mode == "PSV"
+            and engine.vent._backup
+            and engine.vent.settings.rr >= MIN_DELIVERABLE_RR
+            and engine.vent.settings.p_insp >= MIN_DELIVERABLE_PRESSURE_CMH2O
+        ):
+            state.alarms["ApneaBackup"] = {"low": True, "high": False}
 
 
 def refresh_instant_alarms(engine: SimulationEngine) -> None:

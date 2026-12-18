@@ -53,6 +53,7 @@ PracticeMode = Literal["guided", "independent"]
 
 SAFETY_REVIEW = {
     "awake_intubation": "Establish adequate anesthesia before attempting intubation.",
+    "airway_reflexes_intact": "Give a neuromuscular blocker or deepen airway-reflex suppression before non-paralyzed tracheal intubation.",
     "laryngospasm_blocked": "Treat severe laryngospasm before attempting tracheal intubation.",
     "intubation_awareness": "Neuromuscular block does not establish hypnosis.",
     "awake_neuromuscular_block": "Establish hypnosis before administering a neuromuscular blocker.",
@@ -342,6 +343,9 @@ def _describe(record: ActionRecord) -> str | None:
             return f"Sodium bicarbonate {amount:g} mEq given"
         if label == "magnesium_sulfate":
             return f"Magnesium sulfate {amount:g} g given"
+        if label == "albuterol":
+            puff_unit = "puff" if amount == 1 else "puffs"
+            return f"Albuterol MDI {amount:g} {puff_unit} given"
         spec = get_drug_spec(label)
         if action == ACTION_DRUG_BOLUS:
             return f"{spec.generic_name} {amount:g} {spec.bolus_unit} given"

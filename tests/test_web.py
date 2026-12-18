@@ -1897,3 +1897,23 @@ def test_build_web_strip_python_source_edge_cases_and_line_numbers():
             if isinstance(n, (ast.FunctionDef, ast.ClassDef))
         ]
         assert strip_lines == orig_lines
+
+
+def test_albuterol_command_delivers_mdi_and_logs_receipt():
+    session = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "steady_state"})
+    session.engine.config.dt = 1.0
+    session.engine.start()
+    session.engine.set_bronchospasm(0.8)
+    for _ in range(10):
+        session.step(1.0)
+    b0 = session.engine.state.bronchospasm
+    res = json.loads(session.command("albuterol", json.dumps({"puffs": 4})))
+    assert "Albuterol MDI 4 puffs given" in res["medication"]["text"]
+    for _ in range(240):
+        session.step(1.0)
+    assert session.engine.state.albuterol_ce > 0.5
+    assert session.engine.state.bronchospasm < b0 - 0.15
+    # Verify scenario action timeline describes albuterol without crashing.
+    from anasim.scenarios.runtime import _describe
+    albuterol_records = [r for r in session.engine.actions.records if r.label == "albuterol"]
+    assert albuterol_records and _describe(albuterol_records[-1]) == "Albuterol MDI 4 puffs given"

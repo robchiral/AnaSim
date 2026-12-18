@@ -464,3 +464,19 @@ def test_paused_airway_and_neuraxial_transitions_update_apnea_timer_and_alarm(en
     hs.stop_neuraxial()
     assert hs.state.apnea_s == 0.0
     assert "Apnea" not in hs.state.alarms
+
+
+def test_psv_apnea_backup_raises_and_clears_apnea_backup_alarm(engine_factory, advance_time):
+    """PSV apnea backup mode raises the instant ApneaBackup alarm and clears on switching away."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    eng.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_support=10.0, p_insp=15.0)
+    advance_time(eng, 30.0, dt=0.5, monitors=True)
+    assert eng.vent._backup is True
+    assert eng.state.alarms.get("ApneaBackup", {}).get("low") is True
+    eng.set_vent_settings(rr=0.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_support=10.0, p_insp=15.0)
+    advance_time(eng, 1.0, dt=0.5, monitors=True)
+    assert eng.vent._backup is False
+    assert "ApneaBackup" not in eng.state.alarms
+    eng.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    advance_time(eng, 2.0, dt=0.5, monitors=True)
+    assert "ApneaBackup" not in eng.state.alarms

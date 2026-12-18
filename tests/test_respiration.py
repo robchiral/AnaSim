@@ -1561,3 +1561,63 @@ def test_nitrous_oxide_hypoxic_ventilatory_depression_matches_literature():
     assert 0.22 <= r_07 <= 0.38     # Deeper HVR depression at 70% N2O (extrapolated above Yacoub 1976 30-50%)
     assert r_01 > r_02 > r_05 > r_07
     assert _hvr(mac_n2o=-0.2) == pytest.approx(h0, rel=1e-9)
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_nociceptive_respiratory_drive_stimulates_spontaneous_ventilation(engine_factory, advance_time):
+    """Eger 1972 (N=30), Borgbjerg 1996 (N=10), Sarton 1997 (N=8): surgical incision during
+    spontaneous volatile anesthesia raises RR and MV and lowers PaCO2 via chemoreflex-independent
+    tonic drive and leftward CO2 threshold shift; opioid blunts it, brain death zeroes it, and
+    dynamics are dt-invariant and finite on bad inputs."""
+    from anasim.core.projection import nociceptive_respiratory_drive
+
+    def _run(dt: float, *, remi_ce: float = 0.0) -> tuple[float, float, float, float, float, float]:
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", tci_enabled=True, dt=dt, rng_seed=1),
+            start=True, age=40.0, weight=70.0, height=175.0, sex="male",
+        )
+        eng.set_airway_mode("Mask")
+        eng.set_fgf(6.0, 4.0)
+        eng.set_vaporizer(2.2)
+        if remi_ce > 0.0:
+            eng.enable_tci("remi", remi_ce)
+        advance_time(eng, 600.0, dt=dt, monitors=False)
+        rr0, mv0, co2_0 = eng.state.rr, eng.state.mv, eng.state.pa_co2
+        eng.start_disturbance("stim_sustained_surgery")
+        advance_time(eng, 180.0, dt=dt, monitors=False)
+        return rr0, eng.state.rr, mv0, eng.state.mv, co2_0, eng.state.pa_co2
+
+    rr0, rr1, mv0, mv1, co2_0, co2_1 = _run(1.0)
+    _, rr1_f, _, mv1_f, _, co2_1_f = _run(0.2)
+    _, _, mv_op0, mv_op1, _, _ = _run(1.0, remi_ce=3.0)
+
+    assert rr1 > rr0 * 1.15
+    assert mv1 > mv0 * 1.15
+    assert co2_1 < co2_0 - 1.5
+    assert (mv_op1 - mv_op0) < 0.75 * (mv1 - mv0)
+    assert abs(rr1 - rr1_f) < 0.8 and abs(mv1 - mv1_f) < 0.3 and abs(co2_1 - co2_1_f) < 0.8
+
+    bd = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    bd.cerebral.anoxic_s = 700.0
+    bd.cerebral.cortical_injury = 1.0
+    bd.cerebral.brainstem_injury = 1.0
+    bd.start_disturbance("stim_sustained_surgery")
+    assert nociceptive_respiratory_drive(bd, 1.0) == 0.0
+
+    # Teardown clears latched _nociceptive_drive immediately and substepped dt=2.0 matches dt=0.2.
+    sub_vals = {}
+    for sub_dt in (0.2, 2.0):
+        se = engine_factory(config=SimulationConfig(mode="awake", dt=sub_dt, rng_seed=1), start=True)
+        se.start_disturbance("stim_sustained_surgery")
+        advance_time(se, 20.0, dt=sub_dt, monitors=False)
+        sub_vals[sub_dt] = se.resp._nociceptive_drive
+        if sub_dt == 2.0:
+            se.stop_events()
+            assert se.resp._nociceptive_drive == 0.0
+    assert abs(sub_vals[0.2] - sub_vals[2.0]) < 0.01
+
+    rm = RespiratoryModel(Patient())
+    for bad in (float("nan"), float("inf"), -2.0):
+        st = rm.step(1.0, ce_prop=0.0, ce_remi=0.0, nociceptive_drive=bad)
+        assert math.isfinite(st.mv) and math.isfinite(st.pa_co2)

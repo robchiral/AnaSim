@@ -1,5 +1,6 @@
 """Fixed anesthetic model endpoints and their integrated opioid behavior."""
 
+import math
 import random
 from itertools import pairwise
 
@@ -118,7 +119,7 @@ def test_deeper_iv_hypnosis_preserves_cardiovascular_stimulation(engine_factory)
 
 def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factory):
     outcomes = []
-    for remi_target in (0.0, 4.0):
+    for remi_target in (0.0, 4.0, 8.0):
         engine = engine_factory(
             config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=2), start=True,
         )
@@ -142,12 +143,15 @@ def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factor
             engine.state.time += 0.5
             peak = max(peak, engine.state.bis)
         outcomes.append((baseline, loc, tolerance, breathing, peak - baseline))
-    alone, combined = outcomes
-    assert combined[0] == pytest.approx(alone[0], abs=0.5)
-    assert combined[1] > alone[1] + 0.5
-    assert combined[2] > alone[2] + 0.5
-    assert combined[3] < alone[3]
-    assert combined[4] < 0.2 * alone[4]
+    alone, mid_opioid, high_opioid = outcomes
+    assert mid_opioid[0] == pytest.approx(alone[0], abs=0.5)
+    assert mid_opioid[1] > alone[1] + 0.5
+    assert mid_opioid[2] > alone[2] + 0.5
+    assert mid_opioid[3] < alone[3]
+    # Guignard 2000: remifentanil dose-dependently blunts intubation BIS arousal
+    # (~45-55% remaining at 4 ng/mL, <30% remaining by 8 ng/mL).
+    assert mid_opioid[4] < 0.65 * alone[4]
+    assert high_opioid[4] < 0.30 * alone[4]
 
 
 @pytest.mark.clinical
@@ -351,7 +355,7 @@ def test_sevoflurane_opioid_intubation_avoids_overblunting_and_matches_equipoten
     incision (intensity 1.25). At stronger intubation stimulation (intensity 1.64; Albertin
     2005; Takaki 2024), moderate sevoflurane plus remifentanil or fentanyl retains a clear
     hemodynamic response rather than collapsing to zero, and equipotent opioids match under
-    pure sevoflurane without double-counting Kazama's HR denominator.
+    pure sevoflurane without double-counting opioid pathways.
     """
     crm = ClinicalResponseModel(age=45.0)
     p_intub, h_intub = crm.cardiovascular_response_fractions(
@@ -458,8 +462,6 @@ def test_doufas_2004_propofol_clinical_response_site_scaling():
 @pytest.mark.invariant
 def test_pd_drug_equivalents_handle_non_finite_inputs():
     """Hypnotic/opioid equivalents and cardiovascular response fractions stay finite for NaN and +/-inf."""
-    import math
-
     from anasim.patient.pd.anesthesia import (
         ClinicalResponseModel,
         hypnotic_equivalent,
@@ -511,12 +513,17 @@ def test_combined_remi_fentanyl_cardiovascular_response_is_loewe_additive_and_mo
     assert p_more_r < p_base and h_more_r < h_base
     assert p_more_f < p_base and h_more_f < h_base
     assert p_more_p <= p_base + 1e-9 and h_more_p <= h_base + 1e-9
-    # Extreme tiny-to-large opioid ratios stay strictly monotonic without bisection drift.
+    # Extreme tiny-to-huge opioid ratios stay strictly monotonic without overflow.
     prev_p, prev_h = 1.0, 1.0
-    for r_tiny in (0.0, 1e-12, 1e-9, 1e-6, 1e-3, 1.0):
-        p_t, h_t = crm.cardiovascular_response_fractions(3.5, r_tiny, ce_fentanyl=1e-3, intensity=1.64)
+    for r_val in (0.0, 1e-12, 1e-9, 1e-6, 1e-3, 1.0, 1e20, 1e308, math.inf):
+        p_t, h_t = crm.cardiovascular_response_fractions(3.5, r_val, ce_fentanyl=1e-3, intensity=1.64)
         assert p_t <= prev_p + 1e-12 and h_t <= prev_h + 1e-12
         prev_p, prev_h = p_t, h_t
+    # Non-positive or non-finite sevoflurane_mac falls back safely without crashing.
+    for bad_mac in (0.0, -1.0, math.nan, math.inf):
+        bad_crm = ClinicalResponseModel(45.0, sevoflurane_mac=bad_mac)
+        pb, hb = bad_crm.cardiovascular_response_fractions(0.0, 0.0, mac_sevo=1.0, mac_n2o=0.5, intensity=1.25)
+        assert 0.0 <= pb <= 1.0 and 0.0 <= hb <= 1.0 and math.isfinite(pb) and math.isfinite(hb)
 
 
 @pytest.mark.clinical
@@ -561,17 +568,409 @@ def test_midazolam_sevoflurane_mac_sparing_and_bis_eeg_synergy():
     solo_hyp = hypnotic_equivalent(0.0, 0.0, 2000.0, mc50, crm.noxious_age_factor, noxious=True)
     assert crm.tolerance(solo_hyp, 0.0, mac_sevo=0.0, intensity=crm._noxious_mac_scale) < 0.25
 
-    # Midazolam-propofol BIS sparing calibrated ~16-24% at 50 ng/mL (Wilder-Smith 2001 measured
-    # cumulative propofol ED50 sparing for EEG burst suppression; Vuyk 2004 showed large BIS drops).
+    # Midazolam-propofol BIS sparing relative to solo propofol at BIS 50 (Wilder-Smith 2001
+    # measured ~20% cumulative propofol ED50 sparing to EEG burst suppression after 0.05 mg/kg
+    # premedication ~50-75 ng/mL; Vuyk 2004 showed large BIS drops in awake volunteers).
     bis = BISModel(Patient(age=40.0, weight=70.0, height=170.0, sex="male"))
-    mc50_40 = midazolam_loss_of_response(40.0)
-    lo, hi = 0.0, 6.0
-    for _ in range(32):
-        mid = 0.5 * (lo + hi)
-        eff = hypnotic_equivalent(mid, 0.0, 50.0, mc50_40, bis.age_factor, bis=True)
-        if bis.compute_bis(eff) < 50.0:
-            hi = mid
+
+    def _prop_for_bis50(midaz_ce: float) -> float:
+        lo, hi = 0.0, 6.0
+        for _ in range(36):
+            mid = 0.5 * (lo + hi)
+            eff = bis._effective_hypnotic_ce(mid, 0.0, 0.0, midaz_ce)
+            if bis.compute_bis(eff) < 50.0:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    prop_solo = _prop_for_bis50(0.0)
+    sparing_50 = 100.0 * (1.0 - _prop_for_bis50(50.0) / prop_solo)
+    sparing_75 = 100.0 * (1.0 - _prop_for_bis50(75.0) / prop_solo)
+    assert 11.0 <= sparing_50 <= 18.0
+    assert 17.0 <= sparing_75 <= 25.0
+    assert sparing_75 > sparing_50
+
+
+@pytest.mark.clinical
+def test_cardiovascular_stimulus_multi_drug_primary_trials():
+    """Unified cardiovascular stimulus attenuation across Guignard 2000, Jiang 2023,
+    Hao 2025, Kazama 1998b, Bi 2013, and Chen 2021."""
+    crm = ClinicalResponseModel(40.0)
+
+    # Guignard 2000 (Prop 4.0, Remi 0/2/4/8/16 ng/mL, intubation): smooth monotonic
+    # blunting with slower HR roll-off than MAP at 4-8 ng/mL.
+    g = [crm.cardiovascular_response_fractions(4.0, r, intensity=1.64) for r in (0.0, 2.0, 4.0, 8.0, 16.0)]
+    assert all(b[0] <= a[0] and b[1] <= a[1] for a, b in pairwise(g))
+    assert g[0] == (1.0, 1.0)
+    assert g[1][0] > 0.70 and g[1][1] > 0.55
+    assert 0.30 <= g[2][0] <= 0.60 and 0.30 <= g[2][1] <= 0.60
+    assert g[3][0] < 0.25 and g[3][1] > g[3][0]
+    assert g[4][0] < 0.05 and g[4][1] < 0.20
+
+    # Jiang 2023 (EC50 7.73 ng/mL) & Hao 2025 (EC50 6.53 ng/mL) etomidate intubation
+    # vs Albertin 2005 (EC50 5.0 ng/mL at Prop 3.4): propofol-free induction needs
+    # more remifentanil to reach the same pressure blunting.
+    p_eto_5, _ = crm.cardiovascular_response_fractions(0.0, 5.0, intensity=1.64)
+    p_eto_65, _ = crm.cardiovascular_response_fractions(0.0, 6.53, intensity=1.64)
+    p_eto_77, _ = crm.cardiovascular_response_fractions(0.0, 7.73, intensity=1.64)
+    p_prop_5, _ = crm.cardiovascular_response_fractions(3.4, 5.0, intensity=1.64)
+    assert p_eto_5 > p_prop_5 + 0.15
+    assert abs(p_eto_77 - p_prop_5) < 0.10
+    assert 0.30 <= p_eto_65 <= 0.55
+
+    # Kazama 1998b (skin incision): propofol alone does not blunt pressor surges,
+    # and Fent 5.3 alone matches Fent 3.6 + Prop 2.5 (~1.47x shift).
+    assert crm.cardiovascular_response_fractions(2.5, 0.0, intensity=1.25) == (1.0, 1.0)
+    p_f53, _ = crm.cardiovascular_response_fractions(0.0, 0.0, intensity=1.25, ce_fentanyl=5.3)
+    p_f36p25, _ = crm.cardiovascular_response_fractions(2.5, 0.0, intensity=1.25, ce_fentanyl=3.6)
+    assert abs(p_f53 - p_f36p25) < 0.10
+
+    # Chen 2021 (sevoflurane MAC-BAR with low-dose ketamine): bounded ~38-40% ceiling.
+    def _sevo_mac50(ce_ket: float, ce_remi: float = 0.0, intensity: float = 1.25) -> float:
+        lo, hi = 0.0, 6.0
+        for _ in range(36):
+            mid = 0.5 * (lo + hi)
+            if crm.cardiovascular_response_fractions(
+                0.0, ce_remi, mac_sevo=mid, ce_ketamine=ce_ket, intensity=intensity,
+            )[0] <= 0.5:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    mac0 = _sevo_mac50(0.0)
+    drop_low = 1.0 - _sevo_mac50(0.15) / mac0
+    drop_mid = 1.0 - _sevo_mac50(0.50) / mac0
+    drop_hi = 1.0 - _sevo_mac50(5.0) / mac0
+    assert 0.05 < drop_low < drop_mid <= drop_hi
+    assert 0.36 <= drop_hi <= 0.42
+
+    # Bi 2013 (laryngoscopy sevoflurane + remifentanil): monotonic MAC-BAR sparing
+    # (~65% at 2 ng/mL and ~75% at 4 ng/mL) without zeroing out at moderate remi.
+    intub_mac0 = _sevo_mac50(0.0, ce_remi=0.0, intensity=1.64)
+    intub_mac2 = _sevo_mac50(0.0, ce_remi=2.0, intensity=1.64)
+    intub_mac4 = _sevo_mac50(0.0, ce_remi=4.0, intensity=1.64)
+    assert intub_mac0 > intub_mac2 > intub_mac4 > 0.15 * intub_mac0
+    assert 0.30 * intub_mac0 < intub_mac2 < 0.55 * intub_mac0
+    assert intub_mac4 < 0.35 * intub_mac0
+
+    # Smooth multi-drug combinations avoid steep somatic-surface collapse.
+    p_tiva_sevo, _ = crm.cardiovascular_response_fractions(2.8, 2.5, mac_sevo=0.5, intensity=1.25)
+    assert p_tiva_sevo > 0.15
+    p_bal, _ = crm.cardiovascular_response_fractions(0.0, 0.0, mac_sevo=0.89, intensity=1.25, ce_fentanyl=1.2)
+    p_bal_ket, _ = crm.cardiovascular_response_fractions(
+        0.0, 0.0, mac_sevo=0.89, ce_ketamine=0.5, intensity=1.25, ce_fentanyl=1.2,
+    )
+    assert 0.15 < p_bal_ket < p_bal and (p_bal - p_bal_ket) < 0.25
+
+
+@pytest.mark.clinical
+def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_factory, advance_time):
+    """Guignard 2000 (N=50, Prop Ce 4.0 + Remi 0-16 ng/mL): intubation BIS arousal attenuates
+    monotonically with remifentanil. Menigaux 2002 (N=50, Prop Ce 4.0): esmolol 1 mg/kg +
+    250 mcg/kg/min cuts intubation dBIS by ~80%. Ryu 2018 (N=89): 1.0 MAC sevoflurane retains
+    modest noxious BIS arousal (~+5 BIS). Brain death eliminates BIS arousal."""
+    def _peak_dbis(
+        *,
+        prop_ce: float = 4.0,
+        remi_ce: float = 0.0,
+        sevo_pct: float = 0.0,
+        esmolol: bool = False,
+        profile: str = "stim_intubation_pulse",
+    ) -> float:
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
+            age=45.0, weight=70.0, height=170.0, sex="male",
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_power(True)
+        if sevo_pct > 0.0:
+            eng.set_fgf(6.0, 0.0)
+            eng.set_vaporizer(sevo_pct)
+            advance_time(eng, 900.0, dt=2.0, monitors=False)
         else:
-            lo = mid
-    sparing_pct = 100.0 * (1.0 - 0.5 * (lo + hi) / bis.c50)
-    assert 15.0 <= sparing_pct <= 25.0
+            eng.enable_tci("propofol", prop_ce)
+            if remi_ce > 0.0:
+                eng.enable_tci("remi", remi_ce)
+            advance_time(eng, 300.0, dt=2.0, monitors=False)
+        if esmolol:
+            eng.give_drug_bolus("esmolol", 70.0)
+            eng.set_drug_rate("esmolol", 70.0 * 0.25 * 60.0)
+            advance_time(eng, 180.0, dt=2.0, monitors=False)
+        base = eng.state.bis
+        eng.start_disturbance(profile)
+        peak = base
+        for _ in range(120):
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+            peak = max(peak, eng.state.bis)
+        return peak - base
+
+    dbis_0 = _peak_dbis(remi_ce=0.0)
+    dbis_2 = _peak_dbis(remi_ce=2.0)
+    dbis_4 = _peak_dbis(remi_ce=4.0)
+    dbis_8 = _peak_dbis(remi_ce=8.0)
+    dbis_esmo = _peak_dbis(remi_ce=0.0, esmolol=True)
+    dbis_sevo = _peak_dbis(prop_ce=0.0, sevo_pct=2.0, profile="stim_sustained_surgery")
+
+    assert 13.0 <= dbis_0 <= 22.0
+    assert dbis_0 > dbis_2 > dbis_4 > dbis_8 > 1.5
+    assert dbis_esmo < 0.30 * dbis_0
+    assert 2.0 <= dbis_sevo <= 9.0
+
+    bd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    bd.cerebral.anoxic_s = 700.0
+    bd.cerebral.cortical_injury = 1.0
+    bd.cerebral.brainstem_injury = 1.0
+    advance_time(bd, 60.0, dt=1.0, monitors=False)
+    bd.start_disturbance("stim_intubation_pulse")
+    advance_time(bd, 60.0, dt=1.0, monitors=False)
+    assert bd.state.bis < 0.5
+
+    inf_eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    inf_eng.start_disturbance("stim_intubation_pulse")
+    inf_eng.state.time += 40.0
+    inf_eng.state.hypnotic_ce = float("inf")
+    assert step_disturbances(inf_eng, 0.1).bis < 1e-6
+
+
+@pytest.mark.clinical
+def test_etomidate_bis_curve_bolus_nadirs_and_loc_ordering(engine_factory, advance_time):
+    """Kaneda 2011 (Table III: EC50_BIS 0.526 mcg/mL plasma ~= 0.475 whole blood,
+    gamma 2.25, floor 27.3), Lallemand 2003 (0.2-0.4 mg/kg boluses: eyelash loss
+    before BIS 50, flat nadirs ~37-41), Arden 1986 (age-invariant PD, no burst
+    suppression up to 1 mg/kg), and Möller Petrun & Kamenik 2013 (0.05 mg/kg/min
+    infusion to BIS 60 at 0.15 +/- 0.05 mg/kg, 179 +/- 55 s)."""
+    b25 = BISModel(Patient(age=25.0, weight=70.0, height=175.0, sex="male"))
+    b70 = BISModel(Patient(age=70.0, weight=70.0, height=175.0, sex="male"))
+    # Age-invariant etomidate BIS EC50 and Kaneda floor without early burst suppression.
+    e_half = b25.compute_bis(b25._effective_hypnotic_ce(0.0, 0.0, 0.475, 0.0))
+    assert e_half == pytest.approx(b70.compute_bis(b70._effective_hypnotic_ce(0.0, 0.0, 0.475, 0.0)), abs=1e-4)
+    assert 58.0 <= e_half <= 62.0
+    assert 37.0 <= b25.compute_bis(b25._effective_hypnotic_ce(0.0, 0.0, 0.90, 0.0)) <= 43.0
+    assert b25.compute_bis(b25._effective_hypnotic_ce(0.0, 0.0, 1.5, 0.0)) > 27.0
+
+    # Sub-hypnotic 0.15 mg/kg in a 40yo stays above surgical BIS without LOC/BIS inversion,
+    # while 0.2-0.4 mg/kg reach LOC before BIS 60 with flat nadirs matching Lallemand 2003.
+    sub = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40, weight=70)
+    sub.give_drug_bolus("etomidate", 0.15 * 70.0)
+    sub_min = sub.state.bis
+    for _ in range(180):
+        advance_time(sub, 1.0, dt=1.0, monitors=False)
+        sub_min = min(sub_min, sub.state.bis)
+    assert sub_min > 60.0
+
+    nadirs = {}
+    for dose_mg_kg in (0.2, 0.3, 0.4):
+        eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, age=40, weight=70)
+        eng.give_drug_bolus("etomidate", dose_mg_kg * 70.0)
+        t_loc = t_b60 = None
+        bmin = eng.state.bis
+        for sec in range(1, 241):
+            advance_time(eng, 1.0, dt=1.0, monitors=False)
+            bmin = min(bmin, eng.state.bis)
+            if t_loc is None and eng.state.loc >= 0.5:
+                t_loc = sec
+            if t_b60 is None and eng.state.bis <= 60.0:
+                t_b60 = sec
+        assert t_loc is not None and t_b60 is not None and t_loc < t_b60
+        nadirs[dose_mg_kg] = bmin
+    assert 48.0 <= nadirs[0.2] <= 58.0
+    assert 35.0 <= nadirs[0.3] <= 46.0
+    assert 30.0 <= nadirs[0.4] <= 40.0
+
+    # Möller Petrun & Kamenik 2013: 0.05 mg/kg/min etomidate infusion in 68yo after oral-equivalent
+    # midazolam premed (~35 ng/mL) and fentanyl 3 mcg/kg (ventilated to prevent opioid apnea hypoxia).
+    mp = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=68, weight=75.6, height=170, sex="male",
+    )
+    mp.set_airway_mode("ETT")
+    mp.set_vent_power(True)
+    mp.give_drug_bolus("midazolam", 2.5)
+    advance_time(mp, 1800.0, dt=5.0, monitors=False)
+    mp.give_drug_bolus("fentanyl", 3.0 * 75.6)
+    advance_time(mp, 60.0, dt=2.0, monitors=False)
+    t_hit = None
+    for sec in range(1, 361):
+        mp.give_drug_bolus("etomidate", 0.05 * 75.6 / 60.0)
+        advance_time(mp, 1.0, dt=1.0, monitors=False)
+        if mp.state.bis <= 60.0:
+            t_hit = sec
+            break
+    assert t_hit is not None and 125 <= t_hit <= 235
+    dose_hit = 0.05 * t_hit / 60.0
+    assert 0.10 <= dose_hit <= 0.20
+
+
+@pytest.mark.clinical
+def test_ketamine_bis_dose_response_and_background_depth_dependence(engine_factory, advance_time):
+    """Ketamine BIS response across Suzuki 1998 (solo flat), Faraoni 2009 / Sengupta 2011
+    (0.2 mg/kg minimal), Vereecke 2003 / Hirota 1999 (0.4 mg/kg + 1 mg/kg/h moderate),
+    Hans 2005 (0.5 mg/kg on 2% sevoflurane +13), Hayashi 2007 (1.0 mg/kg on propofol
+    median +21.4), and Sakai 1999 (co-induction raises BIS at LOC)."""
+    bis = BISModel(Patient(age=40.0, weight=70.0, height=170.0, sex="male"))
+
+    # Suzuki 1998: solo ketamine does not shift awake BIS at any concentration.
+    for ce_k in (0.1, 0.4, 0.8, 2.0, 10.0):
+        assert bis.compute_bis(0.0, 0.0, ce_k) == pytest.approx(bis.baseline, abs=1e-9)
+
+    # Depth-dependent shift at surgical propofol (BIS ~42) vs deep burst suppression (BIS ~15) vs flatline (0).
+    base_surg = bis.compute_bis(3.5, 0.0, 0.0)
+    d_02 = bis.compute_bis(3.5, 0.0, 0.30) - base_surg  # ~0.2 mg/kg peak (Faraoni 2009 / Sengupta 2011)
+    d_05 = bis.compute_bis(3.5, 0.0, 0.77) - base_surg  # ~0.5 mg/kg peak (Hans 2005)
+    d_10 = bis.compute_bis(3.5, 0.0, 1.55) - base_surg  # ~1.0 mg/kg peak (Hayashi 2007)
+    assert 0.5 <= d_02 <= 3.5
+    assert 10.0 <= d_05 <= 17.0
+    assert 17.0 <= d_10 <= 23.0
+    assert d_02 < d_05 < d_10
+
+    # Deep burst suppression attenuates the shift; electrocerebral silence stays at 0.
+    base_bs = bis.compute_bis(10.0, 0.0, 0.0)
+    assert base_bs < 16.0
+    assert 0.0 < bis.compute_bis(10.0, 0.0, 1.55) - base_bs < 9.0
+    assert bis.compute_bis(1e9, 0.0, 1.55) == 0.0
+
+    # Hans 2005: 0.5 mg/kg ketamine bolus during 2% sevoflurane raises BIS ~9-17 points.
+    sevo = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
+        start=True, age=45, weight=66.0, height=164.0, sex="female",
+    )
+    advance_time(sevo, 60.0, dt=1.0, monitors=False)
+    b0 = sevo.state.bis
+    sevo.give_drug_bolus("ketamine", 0.5 * 66.0)
+    peak_rise = 0.0
+    for _ in range(360):
+        advance_time(sevo, 1.0, dt=1.0, monitors=False)
+        peak_rise = max(peak_rise, sevo.state.bis - b0)
+    assert 9.0 <= peak_rise <= 17.0
+
+    # Sakai 1999: co-induction ketamine reduces propofol needed for LOC (raising BIS@LOC)
+    # and raises steady surgical BIS monotonically once Eleveld's propofol delay has cleared.
+    bis_at_loc = []
+    bis_steady = []
+    for k_dose in (0.0, 0.25, 0.50):
+        ind = engine_factory(
+            config=SimulationConfig(mode="awake", rng_seed=1),
+            start=True, age=38, weight=65.0, height=162.0, sex="female",
+        )
+        if k_dose > 0.0:
+            ind.give_drug_bolus("ketamine", k_dose * 65.0)
+            ind.set_drug_rate("ketamine", k_dose)
+            advance_time(ind, 60.0, dt=1.0, monitors=False)
+        ind.set_drug_rate("propofol", 500.0)
+        for _ in range(300):
+            advance_time(ind, 1.0, dt=1.0, monitors=False)
+            if ind.state.loc >= 0.5:
+                bis_at_loc.append(ind.state.bis)
+                break
+        # Continue propofol past Eleveld delay to surgical depth (Sakai 1999 deep INBMR arm).
+        advance_time(ind, 120.0, dt=2.0, monitors=False)
+        bis_steady.append(ind.state.bis)
+    assert len(bis_at_loc) == 3 and bis_at_loc[0] < bis_at_loc[1] < bis_at_loc[2]
+    assert bis_steady[0] < bis_steady[1] < bis_steady[2] and bis_steady[2] > bis_steady[0] + 10.0
+
+
+@pytest.mark.clinical
+def test_midazolam_solo_bis_curve_matches_glass_and_morse():
+    """Glass 1997 (n=10, age 29 +/- 8 yr: BIS50 70 at Cp50 270 ng/mL, BIS95 49, plateau ~46-50)
+    and Morse 2002 (0.075 mg/kg slow bolus drops BIS from ~95 to ~83)."""
+    b29 = BISModel(Patient(age=29.0, weight=70.0, height=175.0, sex="male"))
+    g270 = b29.compute_bis(b29._effective_hypnotic_ce(0.0, 0.0, 0.0, 270.0))
+    g400 = b29.compute_bis(b29._effective_hypnotic_ce(0.0, 0.0, 0.0, 400.0))
+    g600 = b29.compute_bis(b29._effective_hypnotic_ce(0.0, 0.0, 0.0, 600.0))
+    g_inf = b29.compute_bis(b29._effective_hypnotic_ce(0.0, 0.0, 0.0, 1e6))
+    assert 70.0 <= g270 <= 78.0
+    assert 60.0 <= g400 <= 71.0
+    assert 53.0 <= g600 <= 63.0
+    assert 47.0 <= g_inf <= 50.0
+    assert g270 > g400 > g600 > g_inf
+
+    b40 = BISModel(Patient(age=40.0, weight=70.0, height=170.0, sex="male"))
+    morse_bis = b40.compute_bis(b40._effective_hypnotic_ce(0.0, 0.0, 0.0, 154.0))
+    assert 79.0 <= morse_bis <= 86.0
+
+
+@pytest.mark.invariant
+def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
+    """BISModel stays monotonic across all six drugs (even with high ketamine), inverts
+    etomidate and midazolam accurately across IIV, and keeps non-finite inputs bounded."""
+    from anasim.patient.pd.anesthesia import MIDAZOLAM_BIS_PLATEAU
+    from anasim.patient.variability import PatientVariability, PropofolVariability
+
+    for ce50_mult in (0.1, 0.5, 1.0, 1.8, 5.0):
+        pt = Patient(age=50.0, weight=70.0, height=170.0, sex="male")
+        pt.variability = PatientVariability(propofol=PropofolVariability(ce50=ce50_mult))
+        bis = BISModel(pt)
+        for eto in (0.0, 0.2, 0.475, 1.0, 3.0):
+            eb = bis._etomidate_bis(eto)
+            assert bis.compute_bis(bis._effective_hypnotic_ce(0.0, 0.0, eto, 0.0)) == pytest.approx(eb, abs=1e-4)
+        for mid in (0.0, 50.0, 250.0, 600.0, 2000.0):
+            mb = bis._midazolam_bis(mid)
+            assert bis.compute_bis(bis._effective_hypnotic_ce(0.0, 0.0, 0.0, mid)) == pytest.approx(mb, abs=1e-4)
+        # Saturation stays exact at 0.0 even when c50 > 10 and inversion stays monotonic near 0.
+        assert bis.compute_bis(math.inf, 0.0, 1.55) == 0.0
+        assert bis.compute_bis(bis._effective_hypnotic_ce(0.0, 0.0, math.inf, 0.0)) == 0.0
+        prev_ce = 0.0
+        for target_b in (bis.baseline, 60.0, 1.0, 1e-12, 1e-320, 0.0):
+            ce_inv = bis._propofol_ce_for_bis(target_b)
+            assert math.isfinite(ce_inv) and ce_inv >= prev_ce
+            prev_ce = ce_inv
+
+    # Invalid variability.propofol.ce50 falls back safely without NaN or negative inversion.
+    for bad_sens in (math.nan, 0.0, -1.0, math.inf):
+        pt_bad = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+        pt_bad.variability = PatientVariability(propofol=PropofolVariability(ce50=bad_sens))
+        b_bad = BISModel(pt_bad)
+        assert math.isfinite(b_bad.c50) and b_bad.c50 > 0.0
+        assert 40.0 < b_bad.compute_bis(b_bad.c50) < 55.0
+        assert b_bad._propofol_ce_for_bis(50.0) > 0.0
+
+    rng = random.Random(2026)
+    bis = BISModel(Patient(age=45.0, weight=70.0, height=170.0, sex="male"))
+    for _ in range(200):
+        prop = rng.choice([0.0, rng.uniform(0.0, 10.0)])
+        sevo = rng.choice([0.0, rng.uniform(0.0, 2.5)])
+        eto = rng.choice([0.0, rng.uniform(0.0, 3.5)])
+        mid = rng.choice([0.0, rng.uniform(0.0, 1200.0)])
+        opi = rng.choice([0.0, rng.uniform(0.0, 25.0)])
+        ket = rng.choice([0.0, rng.uniform(0.0, 4.0), 50.0])
+
+        def _eval(p=prop, s=sevo, e=eto, m=mid, o=opi, k=ket) -> float:
+            return bis.compute_bis(bis._effective_hypnotic_ce(p, 0.0, e, m, s), s, k, o)
+
+        b0 = _eval()
+        for kw in (
+            dict(p=prop + rng.uniform(0.01, 2.0)),
+            dict(s=sevo + rng.uniform(0.01, 0.5)),
+            dict(e=eto + rng.uniform(0.01, 0.5)),
+            dict(m=mid + rng.uniform(1.0, 200.0)),
+            dict(o=opi + rng.uniform(0.1, 5.0)),
+        ):
+            assert _eval(**kw) <= b0 + 1e-7
+        assert _eval(k=ket + rng.uniform(0.01, 2.0)) >= b0 - 1e-9
+
+    for bad in (math.nan, math.inf, -math.inf, -1.0):
+        assert math.isfinite(bis._etomidate_bis(bad))
+        assert math.isfinite(bis._midazolam_bis(bad))
+        assert math.isfinite(bis._effective_hypnotic_ce(bad, bad, bad, bad, bad))
+        assert 0.0 <= bis.compute_bis(bad, bad, bad, bad, temp_c=bad) <= 100.0
+        tmp = BISModel(Patient(age=40.0))
+        tmp.initialize(bad, bad, ce_prop=bad, ce_etomidate=bad, ce_midazolam=bad, mac_sevo=bad, ce_ketamine=bad)
+        # Non-finite dt early-return guard AND positive-dt sanitization path.
+        for dt_val in (bad, 1.0):
+            stepped = tmp.step(dt_val, bad, bad, bad, bad, bad, bad, bad, ce_etomidate=bad, ce_midazolam=bad)
+            assert math.isfinite(stepped) and 0.0 <= stepped <= 100.0
+
+    # Positive-dt +inf drug inputs saturate BIS monotonically instead of dropping to awake baseline.
+    for kw, expected_bis in (
+        (dict(ce_prop=math.inf), 0.0),
+        (dict(ce_prop=0.0, ce_etomidate=math.inf), 0.0),
+        (dict(ce_prop=0.0, ce_midazolam=math.inf), MIDAZOLAM_BIS_PLATEAU),
+        (dict(ce_prop=0.0, mac_sevo=math.inf), 0.0),
+    ):
+        sat = BISModel(Patient(age=40.0))
+        out = sat.baseline
+        for _ in range(40):
+            out = sat.step(1.0, **kw)
+        assert out == pytest.approx(expected_bis, abs=1e-4)

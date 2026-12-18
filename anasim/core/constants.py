@@ -113,7 +113,11 @@ class ThermalTuning:
     anesthetized_conductance_w_per_c: float = 5.3
     redistribution_core_drop_c: float = 2.0  # At full depth
     redistribution_tau_s: float = 2800.0
-    bair_hugger_gain_w_per_c: float = 7.0
+    bair_hugger_gain_w_per_c: float = 10.6
+    # Saturates forced-air convective transfer across large air-to-core gradients so
+    # 38 °C maintenance matches draped OR balance while 43 °C avoids 3-hour overheating
+    # (Hynson 1992; Just 1993; Giesbrecht 1994).
+    bair_hugger_sat_delta_c: float = 3.5
     # Assumed; removes about 350 W at 39 °C, falling to zero at temp_min_c.
     surface_cooling_w_per_c: float = 25.0
     metabolic_reduction_max: float = 0.2

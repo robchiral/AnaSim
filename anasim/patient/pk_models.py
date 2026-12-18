@@ -19,7 +19,7 @@ from typing import TypedDict
 import numpy as np
 
 from anasim.core.numerics import expm
-from anasim.core.utils import clamp, clamp01, fill_response_rows
+from anasim.core.utils import clamp, clamp01, fill_response_rows, hill_function
 
 from .patient import Patient
 
@@ -1111,11 +1111,18 @@ class MorphinePK(MammillaryPK):
         self._m6g_normal = 0.0
         self._m6g_ce_actual = 0.0
         self._m6g_ce_normal = 0.0
+        self._histamine_adapted = 0.0
+        self._histamine_level = 0.0
 
     @property
     def m6g_excess_ce(self) -> float:
         """Excess active M6G effect-site concentration (morphine ng/mL equiv) in renal failure."""
         return max(0.0, self._m6g_ce_actual - self._m6g_ce_normal)
+
+    @property
+    def histamine_level(self) -> float:
+        """Normalized (0-1) rapid-bolus mast-cell histamine vasodilator mediator pool (Rosow 1982; Philbin 1981)."""
+        return self._histamine_level
 
     def has_mass(self) -> bool:
         s = self.state
@@ -1125,6 +1132,8 @@ class MorphinePK(MammillaryPK):
             or self._m6g_normal > 0.0
             or self._m6g_ce_actual > 0.0
             or self._m6g_ce_normal > 0.0
+            or self._histamine_adapted > 0.0
+            or self._histamine_level > 0.0
         )
 
     def remove_blood(self, volume_l: float, baseline_blood_volume_l: float) -> None:
@@ -1147,6 +1156,8 @@ class MorphinePK(MammillaryPK):
         self._m6g_normal = 0.0
         self._m6g_ce_actual = 0.0
         self._m6g_ce_normal = 0.0
+        self._histamine_adapted = 0.0
+        self._histamine_level = 0.0
 
     def _apply_hemodynamics(
         self, v_ratio: float, co_ratio: float, renal_perfusion: float = 1.0,
@@ -1238,6 +1249,26 @@ class MorphinePK(MammillaryPK):
                     self._m6g_ce_normal = 0.0
                 if self._m6g_ce_actual < 1e-12:
                     self._m6g_ce_actual = 0.0
+        if dt_sec > 0.0 and (state.c1 > 0.0 or self._histamine_adapted > 0.0 or self._histamine_level > 0.0):
+            # Rate- and dose-dependent mast-cell histamine release (Rosow 1982; Philbin 1981):
+            # rapid high-dose IV boluses or 1 mg/kg over 10 min surge above the adapted level,
+            # whereas routine 2-4 mg analgesic pushes or slow infusions release negligible histamine.
+            eff_dt = dt_sec * self.circulation
+            if eff_dt > 0.0:
+                c1 = max(0.0, state.c1)
+                self._histamine_adapted += (c1 - self._histamine_adapted) * -math.expm1(-eff_dt / 900.0)
+                surge = max(0.0, c1 - self._histamine_adapted)
+                if surge > 0.0:
+                    h_target = hill_function(surge, 750.0, 2.5)
+                else:
+                    h_target = 0.0
+                h_tau = 60.0 if h_target > self._histamine_level else 240.0
+                self._histamine_level += (h_target - self._histamine_level) * -math.expm1(-eff_dt / h_tau)
+                if c1 <= 1e-12:
+                    if self._histamine_adapted < 1e-12:
+                        self._histamine_adapted = 0.0
+                    if self._histamine_level < 1e-12:
+                        self._histamine_level = 0.0
         return state
 
     def simulate_decay(self, target_fraction: float = 0.5, max_seconds: int = 3600) -> float:
@@ -1300,12 +1331,16 @@ class HydromorphonePK(MammillaryPK):
 
 
 class AtropinePK(MammillaryPK):
-    """Hinderling 1985 I Table I means (CL 1.175 L/min, V1 19.1 L, k12 0.56 and
-    k21 0.0557 /min), in ng/mL.
+    """Hinderling 1985 I Table I plasma PK (CL 1.175 L/min, V1 19.1 L, k12 0.56 and
+    k21 0.0557 /min), in ng/mL, with two-phase SA-node bolus equilibration.
 
-    ke0 = k21 links HR to the peripheral compartment (part II). Lean-weight
-    scaling from the cohort's 72.3 kg mean and proportional
-    renal-capacity scaling of the 56.8% renal fraction are simulator assumptions.
+    ke0 = k21 links the sustained vagolytic compartment (`ce == c2`) to Hinderling's
+    peripheral tissue site (part II), while a fast arterial-access cardiac site
+    (`ce_hr`, 0.90 /min) reproduces the rapid 2-2.5 min IV bolus HR peak ahead of
+    glycopyrrolate (Mirakhur 1981; Ostheimer 1977) without losing 10-30 min vagal
+    blockade (Weissler 1957; Poterman 2017). Lean-weight scaling from the cohort's
+    72.3 kg mean and proportional renal-capacity scaling of the 56.8% renal
+    fraction are simulator assumptions.
     """
 
     def __init__(self, patient: Patient):
@@ -1314,7 +1349,13 @@ class AtropinePK(MammillaryPK):
         params["v1"] = _pregnancy_v1(patient, params["v1"])
         clearance_scale, renal_fraction = renal_capacity_scaling(patient, 0.568)
         params["cl1"] = 1.175 * lean_size**0.75 * clearance_scale
-        super().__init__(**params, ke0=0.0557, renal_fraction=renal_fraction, **_NO_CO_COVARIATE)
+        super().__init__(
+            **params,
+            ke0=0.0557,
+            additional_effect_sites=(("ce_hr", 0.90),),
+            renal_fraction=renal_fraction,
+            **_NO_CO_COVARIATE,
+        )
 
 
 class EphedrinePK(MammillaryPK):
@@ -2523,3 +2564,106 @@ class InsulinPK(MammillaryPK):
             cl1_co_exponent=0.5,
             distribution_co_exponent=0.5,
         )
+
+
+# Inhaled bronchodilators ------------------------------------------------------
+
+class AlbuterolPK:
+    """Inhaled MDI albuterol airway-depot and systemic spillover kinetics (Dhand 1996).
+
+    Units are effective delivered MDI puffs (1 puff = 90 mcg). Airway smooth-muscle
+    biophase (`ce`) rises rapidly to peak within ~4-5 min and persists >60 min
+    (half-life 90 min), while slower pulmonary-to-systemic absorption (`systemic_ce`,
+    perfusion-gated) produces beta-2 chronotropy, vasodilation, and mild hypokalemia
+    predominantly after high cumulative dosing (>=12-28 puffs).
+    """
+
+    _K_DEPOT_CLEAR_PER_MIN = math.log(2.0) / 90.0
+    _K_AIRWAY_EQ_PER_MIN = math.log(2.0) / 1.4
+    _K_SYS_ABSORB_PER_MIN = math.log(2.0) / 10.0
+    _K_SYS_ELIM_PER_MIN = math.log(2.0) / 180.0
+
+    def __init__(self, patient: Patient):
+        self._size_scale = 70.0 / max(30.0, _lean_weight_kg(patient))
+        self.lung_depot: float = 0.0
+        self._sys_depot: float = 0.0
+        self.ce: float = 0.0
+        self.systemic_ce: float = 0.0
+        self.circulation: float = 1.0
+        self.pulmonary_circulation: float = 1.0
+
+    def reset(self) -> None:
+        self.lung_depot = 0.0
+        self._sys_depot = 0.0
+        self.ce = 0.0
+        self.systemic_ce = 0.0
+        self.circulation = 1.0
+        self.pulmonary_circulation = 1.0
+
+    def has_mass(self) -> bool:
+        return (
+            self.lung_depot > 1e-9
+            or self._sys_depot > 1e-9
+            or self.ce > 1e-9
+            or self.systemic_ce > 1e-9
+        )
+
+    def deliver_puffs(self, puffs: float, *, delivery_efficiency: float = 1.0) -> float:
+        """Deposit MDI puffs into the bronchial depot; return effective puffs delivered."""
+        if not math.isfinite(puffs) or puffs <= 0.0 or not math.isfinite(delivery_efficiency):
+            return 0.0
+        eff = clamp01(delivery_efficiency)
+        delivered = puffs * eff
+        if delivered > 0.0:
+            self.lung_depot += delivered
+            self._sys_depot += delivered * self._size_scale
+        return delivered
+
+    def step(self, dt_sec: float) -> float:
+        """Advance airway biophase and systemic spillover by dt_sec; return airway Ce."""
+        if not math.isfinite(dt_sec) or dt_sec <= 0.0 or not self.has_mass():
+            return self.ce
+        dt_min = dt_sec / 60.0
+        sys_circ = clamp01(self.circulation)
+        pulm_circ = clamp01(self.pulmonary_circulation)
+        # Local airway equilibration proceeds via mucosal diffusion; bronchial depot
+        # clearance and systemic absorption require pulmonary capillary perfusion,
+        # while systemic clearance scales with systemic perfusion. Exact Bateman
+        # integration preserves dt-invariance for arbitrary step sizes.
+        k_clear = self._K_DEPOT_CLEAR_PER_MIN * (0.20 + 0.80 * pulm_circ)
+        k_eq = self._K_AIRWAY_EQ_PER_MIN
+        d0 = self.lung_depot
+        e_clear = math.exp(-k_clear * dt_min)
+        e_eq = math.exp(-k_eq * dt_min)
+        self.lung_depot = d0 * e_clear
+        if abs(k_eq - k_clear) > 1e-6:
+            self.ce = self.ce * e_eq + d0 * (k_eq / (k_eq - k_clear)) * (e_clear - e_eq)
+        else:
+            self.ce = (self.ce + d0 * k_eq * dt_min) * e_eq
+
+        k_abs = self._K_SYS_ABSORB_PER_MIN * pulm_circ
+        k_elim = self._K_SYS_ELIM_PER_MIN * sys_circ
+        s0 = self._sys_depot
+        if k_abs > 0.0 or k_elim > 0.0:
+            e_abs = math.exp(-k_abs * dt_min) if k_abs > 0.0 else 1.0
+            e_elim = math.exp(-k_elim * dt_min) if k_elim > 0.0 else 1.0
+            self._sys_depot = s0 * e_abs
+            if k_abs > 0.0:
+                if abs(k_abs - k_elim) > 1e-6:
+                    self.systemic_ce = (
+                        self.systemic_ce * e_elim
+                        + s0 * (k_abs / (k_abs - k_elim)) * (e_elim - e_abs)
+                    )
+                else:
+                    self.systemic_ce = (self.systemic_ce + s0 * k_abs * dt_min) * e_elim
+            else:
+                self.systemic_ce *= e_elim
+        if self.lung_depot < 1e-9:
+            self.lung_depot = 0.0
+        if self._sys_depot < 1e-9:
+            self._sys_depot = 0.0
+        if self.ce < 1e-9:
+            self.ce = 0.0
+        if self.systemic_ce < 1e-9:
+            self.systemic_ce = 0.0
+        return self.ce

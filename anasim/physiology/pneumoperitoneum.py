@@ -44,6 +44,7 @@ class PneumoperitoneumModel:
         self.target_iap_mmhg: float = 0.0
         self.iap_mmhg: float = 0.0
         self._humoral_tone: float = 0.0
+        self._catechol_tone: float = 0.0
         self._adaptation: float = 0.0
         self._co2_load_fraction: float = 0.0
         self._vagal_stretch: float = 0.0
@@ -54,13 +55,18 @@ class PneumoperitoneumModel:
 
     @property
     def svr_factor(self) -> float:
-        """Systemic vascular resistance multiplier from abdominal compression and vasopressin."""
-        if self.iap_mmhg <= 0.0 and self._humoral_tone <= 0.0:
+        """Systemic vascular resistance multiplier from abdominal compression, vasopressin, and catecholamines.
+
+        Joris 1998 (Study 2): clonidine sympatholysis abolished the norepinephrine surge
+        and halved epinephrine while leaving vasopressin unchanged, reducing the 5-min
+        pneumoperitoneum SVR rise from +745 to +394 dyn*s/cm^5 (-47%).
+        """
+        if self.iap_mmhg <= 0.0 and self._humoral_tone <= 0.0 and self._catechol_tone <= 0.0:
             return 1.0
-        drive = 0.30 * self._iap_norm + 0.70 * self._humoral_tone
+        drive = 0.30 * self._iap_norm + 0.35 * self._humoral_tone + 0.35 * self._catechol_tone
         if drive <= 1e-6:
             return 1.0
-        return 1.0 + 0.72 * drive * (1.0 - 0.18 * self._adaptation)
+        return 1.0 + 0.78 * drive * (1.0 - 0.18 * self._adaptation)
 
     @property
     def pvr_factor(self) -> float:
@@ -160,6 +166,13 @@ class PneumoperitoneumModel:
         return 9.2 * (self.iap_mmhg / 15.0)
 
     @property
+    def closing_pressure_add_cmh2o(self) -> float:
+        """Cranial diaphragmatic shift raising dependent airway closing pressure (Andersson 2005)."""
+        if self.iap_mmhg <= 1e-6:
+            return 0.0
+        return 3.0 * clamp01(self.iap_mmhg / DEFAULT_IAP_MMHG)
+
+    @property
     def alveolar_deadspace(self) -> float:
         """Parallel alveolar dead-space fraction widening the PaCO2-EtCO2 gradient."""
         if self.iap_mmhg <= 0.0:
@@ -189,16 +202,25 @@ class PneumoperitoneumModel:
         self.target_iap_mmhg = 0.0
         self.iap_mmhg = 0.0
         self._humoral_tone = 0.0
+        self._catechol_tone = 0.0
         self._adaptation = 0.0
         self._co2_load_fraction = 0.0
         self._vagal_stretch = 0.0
 
-    def step(self, dt: float, *, circulation: float = 1.0, brainstem_viability: float = 1.0) -> None:
+    def step(
+        self,
+        dt: float,
+        *,
+        circulation: float = 1.0,
+        brainstem_viability: float = 1.0,
+        sympathetic_keep: float = 1.0,
+    ) -> None:
         """Advance insufflation pressure, humoral SVR surge, and peritoneal CO2 absorption."""
         if (
             not self.active
             and self.iap_mmhg == 0.0
             and self._humoral_tone == 0.0
+            and self._catechol_tone == 0.0
             and self._adaptation == 0.0
             and self._co2_load_fraction == 0.0
             and self._vagal_stretch == 0.0
@@ -230,13 +252,21 @@ class PneumoperitoneumModel:
         iap_norm = self._iap_norm
         # Neurohumoral AVP and catecholamine release during pneumoperitoneum requires
         # intact hypothalamic/brainstem visceral-afferent pathways (Joris 1998; Melville 1985),
-        # while mechanical abdominal compression persists independently.
+        # while opioids, deep volatile MAC-BAR, ketamine, and neuraxial block attenuate the
+        # catecholamine limb without suppressing vasopressin (Joris 1998; Chen 2021).
+        symp_keep = clamp01(sympathetic_keep)
         humoral_target = iap_norm * viability
+        catechol_target = iap_norm * viability * symp_keep
         if circ > 0.0:
             h_tau = HUMORAL_ON_TAU_S if humoral_target > self._humoral_tone else HUMORAL_OFF_TAU_S
             self._humoral_tone += (humoral_target - self._humoral_tone) * -math.expm1(-dt * circ / h_tau)
             if humoral_target == 0.0 and self._humoral_tone < 1e-4:
                 self._humoral_tone = 0.0
+
+            cat_tau = HUMORAL_ON_TAU_S if catechol_target > self._catechol_tone else HUMORAL_OFF_TAU_S
+            self._catechol_tone += (catechol_target - self._catechol_tone) * -math.expm1(-dt * circ / cat_tau)
+            if catechol_target == 0.0 and self._catechol_tone < 1e-4:
+                self._catechol_tone = 0.0
 
             adapt_target = clamp01(iap_norm)
             a_tau = ADAPTATION_ON_TAU_S if adapt_target > self._adaptation else ADAPTATION_OFF_TAU_S

@@ -308,3 +308,65 @@ def test_fentanyl_hr_propofol_depth_scaling_and_surgical_stimulation_partition(e
     assert opioid_surg.hr < 0.5
     assert opioid_surg.svr > 1.5
     assert light_surg.svr > opioid_surg.svr
+
+
+@pytest.mark.clinical
+def test_etomidate_and_midazolam_preserve_surgical_pressor_tone_during_tiva(engine_factory, advance_time):
+    """Samuelson 1981, Stockham 1988, No 2015, Jiang 2023, and Hao 2025: etomidate and
+    midazolam neither blunt sympathetic pressor tone nor potentiate opioid/volatile MAC-BAR
+    suppression, while still providing sustained hypnosis for check_intubation."""
+    from anasim.core.projection import (
+        cardiovascular_hypnotic_ce,
+        cardiovascular_propofol_ce,
+        cardiovascular_response_fractions,
+    )
+
+    session = WebSession({"mode": "steady_state", "maint_type": "tiva"})
+    base = session.engine
+    base.start()
+    advance_time(base, 120.0, dt=1.0, monitors=False)
+
+    ctrl = copy.deepcopy(base)
+    eto = copy.deepcopy(base)
+    midaz = copy.deepcopy(base)
+    fent = copy.deepcopy(base)
+    eto.give_drug_bolus("etomidate", 20.0)
+    midaz.give_drug_bolus("midazolam", 2.0)
+    fent.give_drug_bolus("fentanyl", 100.0)
+    for eng in (ctrl, eto, midaz, fent):
+        advance_time(eng, 180.0, dt=1.0, monitors=False)
+
+    assert cardiovascular_propofol_ce(eto) == pytest.approx(eto._pk_propofol.state.ce, abs=1e-9)
+    assert cardiovascular_propofol_ce(midaz) == pytest.approx(midaz._pk_propofol.state.ce, abs=1e-9)
+    assert cardiovascular_hypnotic_ce(eto) > cardiovascular_propofol_ce(eto) + 1.0
+    assert cardiovascular_hypnotic_ce(midaz) > cardiovascular_propofol_ce(midaz) + 0.5
+    assert cardiovascular_response_fractions(eto, 1.25) == pytest.approx(
+        cardiovascular_response_fractions(ctrl, 1.25), abs=0.01,
+    )
+    assert cardiovascular_response_fractions(midaz, 1.25) == pytest.approx(
+        cardiovascular_response_fractions(ctrl, 1.25), abs=0.02,
+    )
+    assert abs(eto.state.map - ctrl.state.map) < 1.5
+    assert abs(midaz.state.map - ctrl.state.map) < 1.5
+    assert fent.state.map < ctrl.state.map - 2.5
+
+    # Etomidate alone satisfies check_intubation depth gating without entering CV stimulus
+    # potentiation (so etomidate + remi retains more intubation surge than propofol + remi).
+    from anasim.core.clinical_actions import check_intubation
+
+    ind = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    ind.give_drug_bolus("etomidate", 20.0)
+    ind.give_drug_bolus("roc", 42.0)
+    advance_time(ind, 90.0, dt=1.0, monitors=False)
+    assert cardiovascular_hypnotic_ce(ind) > 2.5
+    assert cardiovascular_propofol_ce(ind) == 0.0
+    assert check_intubation(ind) is None
+    ind.pk["remi"].state.ce = 4.0
+    eto_p, eto_h = cardiovascular_response_fractions(ind, 1.64)
+    prop_p, prop_h = ind.response.cardiovascular_response_fractions(3.4, 4.0, intensity=1.64)
+    assert (eto_p, eto_h) == ind.response.cardiovascular_response_fractions(0.0, 4.0, intensity=1.64)
+    assert eto_p > prop_p + 0.15 and eto_h >= prop_h
+
+    # Negative hypnotic_ce overrides clamp non-negatively in cardiovascular_propofol_ce.
+    ind.state.hypnotic_ce = -3.0
+    assert cardiovascular_propofol_ce(ind) == 0.0

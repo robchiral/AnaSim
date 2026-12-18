@@ -535,3 +535,77 @@ def test_succinylcholine_phase2_fade_and_neostigmine_interaction(engine_factory,
     advance_time(sux, 240.0, dt=2.0, monitors=False)
     assert ctrl.state.tof < 98.0
     assert sux.state.tof > ctrl.state.tof + 1.5
+
+
+@pytest.mark.clinical
+def test_morphine_rapid_bolus_histamine_hypotension_vs_slow_titration(engine_factory, advance_time):
+    """Rosow 1982 / Philbin 1981: rapid large-bolus morphine triggers mast-cell histamine SVR drop
+    and hypotension, whereas routine 10 mg bolus and slow divided dosing avoid severe surges."""
+    def _vented():
+        e = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+        e.set_airway_mode("ETT")
+        e.set_vent_power(True)
+        e.set_fgf(2.0, 2.0, 0.0)
+        advance_time(e, 30.0, dt=1.0, monitors=False)
+        return e
+
+    routine, rapid, slow = _vented(), _vented(), _vented()
+    routine.give_drug_bolus("morphine", 10.0)
+    advance_time(routine, 180.0, dt=1.0, monitors=False)
+
+    rapid.give_drug_bolus("morphine", 70.0)
+    advance_time(rapid, 180.0, dt=1.0, monitors=False)
+
+    for _ in range(20):
+        slow.give_drug_bolus("morphine", 3.5)
+        advance_time(slow, 60.0, dt=2.0, monitors=False)
+
+    assert routine._pk_morphine.histamine_level < 0.25
+    assert rapid._pk_morphine.histamine_level > 0.60
+    assert rapid.state.svr < routine.state.svr * 0.78
+    assert rapid.state.map < routine.state.map - 15.0
+    assert slow._pk_morphine.histamine_level < rapid._pk_morphine.histamine_level * 0.50
+    assert slow.state.map > rapid.state.map + 15.0
+
+
+@pytest.mark.clinical
+def test_albuterol_mdi_bronchodilation_and_high_dose_potassium_shift(engine_factory, advance_time):
+    """Dhand 1996: 4 puffs MDI albuterol relieves ventilated bronchospasm (plateauing by 8-12 puffs);
+    high-dose rescue puffs produce a mild beta-2 hypokalemic shift."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    base.set_bronchospasm(0.8)
+    advance_time(base, 30.0, dt=1.0, monitors=False)
+    b0 = base.state.bronchospasm
+
+    p4 = copy.deepcopy(base)
+    p12 = copy.deepcopy(base)
+    p4.give_albuterol(4.0)
+    p12.give_albuterol(12.0)
+    advance_time(p4, 300.0, dt=2.0, monitors=False)
+    advance_time(p12, 300.0, dt=2.0, monitors=False)
+    assert p4.state.bronchospasm < b0 - 0.15
+    assert p12.state.bronchospasm < p4.state.bronchospasm
+    assert (p4.state.bronchospasm - p12.state.bronchospasm) < (b0 - p4.state.bronchospasm)
+
+    k_eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    advance_time(k_eng, 60.0, dt=2.0, monitors=False)
+    k0 = k_eng.hemo.fluids.arterial_potassium
+    k_eng.give_albuterol(20.0)
+    advance_time(k_eng, 1800.0, dt=2.0, monitors=False)
+    assert -0.60 <= (k_eng.hemo.fluids.arterial_potassium - k0) <= -0.10
+
+    # Bateman dt-invariance and CPB zero-pulmonary-flow gating.
+    from anasim.patient.pk_models import AlbuterolPK
+    p_fine, p_coarse = AlbuterolPK(Patient()), AlbuterolPK(Patient())
+    p_fine.deliver_puffs(4.0)
+    p_coarse.deliver_puffs(4.0)
+    for _ in range(360):
+        p_fine.step(10.0)
+    p_coarse.step(3600.0)
+    assert p_coarse.ce == pytest.approx(p_fine.ce, rel=1e-6)
+    assert p_coarse.systemic_ce == pytest.approx(p_fine.systemic_ce, rel=1e-6)
+    p_cpb = AlbuterolPK(Patient())
+    p_cpb.deliver_puffs(4.0)
+    p_cpb.pulmonary_circulation = 0.0
+    p_cpb.step(600.0)
+    assert p_cpb.systemic_ce == 0.0

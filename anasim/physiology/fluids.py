@@ -48,6 +48,7 @@ class CrystalloidKinetics:
         self, dt_s: float, map_mmHg: float, age: float, elimination_scale: float,
         available_ml: float, *, urinary_elimination: bool = True,
         circulation: float = 1.0, mcfp_mmHg: float = 0.0,
+        baseline_map_mmHg: float = 81.3,
     ) -> tuple[float, float, float]:
         """Advance exact kinetics; return vascular change, urine, and sequestration (mL)."""
         if not math.isfinite(dt_s) or dt_s <= 0.0 or self.central_ml + self.interstitial_ml == 0.0:
@@ -79,7 +80,16 @@ class CrystalloidKinetics:
         # free water adds ADH-suppressed water diuresis above balanced crystalloid.
         dex = self.dextrose_fraction
         map_ratio = eff_map / 81.3
-        k12 = 0.0956 * (map_ratio ** 2.34) * flow_scale + k12_venous
+        # Ewaldsson and Hahn 2001 / Hahn 2021: capillary distribution (k12) falls
+        # with relative MAP below the patient's awake baseline during anesthesia,
+        # while urinary elimination (k10) stays anchored to Hahn 2017's 81.3 mmHg.
+        k12_ref = (
+            max(81.3, clamp(baseline_map_mmHg, 60.0, _HAHN_MAP_MAX_MMHG))
+            if math.isfinite(baseline_map_mmHg)
+            else 81.3
+        )
+        k12_map_ratio = eff_map / k12_ref
+        k12 = 0.0956 * (k12_map_ratio ** 2.34) * flow_scale + k12_venous
         k21 = 0.0506 * flow_scale
         kb = 0.0052 * flow_scale
         if urinary_elimination:

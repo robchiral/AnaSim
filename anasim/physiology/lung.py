@@ -147,6 +147,8 @@ class LungAeration:
         self.pleural_collapse = 0.0  # Unilateral lung collapse from pneumothorax, 0-0.50
         self.chest_wall_stiffness = 1.0
         self.chest_wall_elastance_add = 0.0  # Additive Ecw (cmH2O/L at 60 kg PBW), e.g. pneumoperitoneum
+        self.closing_pressure_add = 0.0  # Additive dependent airway closing pressure (cmH2O), e.g. pneumoperitoneum
+        self.hpv_keep_factor = 1.0  # Intact hypoxic pulmonary vasoconstriction fraction (0.25-1.0)
         self.pressure_transmission = 1.0
         self.pulmonary_circulation = 1.0  # Pulmonary perfusion fraction (0-1) governing gas absorption
         self.elapsed = 0.0
@@ -166,7 +168,14 @@ class LungAeration:
     def shunt_fraction(self) -> float:
         # Atelectatic and flooded units retain perfusion; closed-airway O2 absorption
         # collapse adds shunt once gas volume falls past closing capacity (~55% of FRC).
-        base_shunt = self.atelectasis_shunt * self.atelectatic + (1.0 - self.atelectatic) * self.flooded
+        # Volatile anesthetics and milrinone blunt hypoxic pulmonary vasoconstriction,
+        # increasing blood flow through atelectatic, flooded, and shunted lung units
+        # (Lumb and Slinger 2015; Beck 2001; Kellow 1995; Pruszkowski 2007).
+        hpv_keep = clamp(self.hpv_keep_factor, 0.25, 1.0) if math.isfinite(self.hpv_keep_factor) else 1.0
+        hpv_shunt_mult = 1.0 + 0.45 * (1.0 - hpv_keep)
+        base_shunt = (
+            self.atelectasis_shunt * self.atelectatic + (1.0 - self.atelectatic) * self.flooded
+        ) * hpv_shunt_mult
         if self.collapse_deficit > 0.36:
             eff_collapse = clamp01((clamp01(self.collapse_deficit) - 0.36) / 0.54)
             collapse_shunt = 0.55 * (eff_collapse ** 1.5)
@@ -174,13 +183,13 @@ class LungAeration:
         else:
             base_shunt = min(0.70, base_shunt)
         if self.bronch_absorption_shunt > 0.0:
-            bronch_shunt = clamp01(self.bronch_absorption_shunt)
+            bronch_shunt = clamp01(self.bronch_absorption_shunt * hpv_shunt_mult)
             base_shunt = min(0.75, base_shunt + (1.0 - base_shunt) * bronch_shunt)
         if self.crisis_shunt > 0.0:
             crisis = min(0.80, max(0.0, self.crisis_shunt))
             base_shunt = min(0.90, base_shunt + (1.0 - base_shunt) * crisis)
         if self.extra_shunt > 0.0:
-            extra = min(0.95, max(0.0, self.extra_shunt))
+            extra = min(0.95, max(0.0, self.extra_shunt * hpv_shunt_mult))
             return min(0.95, base_shunt + (1.0 - base_shunt) * extra)
         return base_shunt
 
@@ -225,12 +234,14 @@ class LungAeration:
         )
         s_open = self.SMALL_AIRWAY_OPEN_RATE * max(0.0, s_open_frac - 0.02) / 0.98
         s_awake = 0.015 * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
-        if pressure < self.small_airway_close_pressure and self.unconscious > 0.0:
+        closing_add = max(0.0, float(self.closing_pressure_add)) if math.isfinite(self.closing_pressure_add) else 0.0
+        eff_small_close = self.small_airway_close_pressure + 0.5 * closing_add
+        if pressure < eff_small_close and self.unconscious > 0.0:
             s_close = (
                 self.SMALL_AIRWAY_CLOSE_RATE
                 * self.unconscious
-                * (self.small_airway_close_pressure - pressure)
-                / self.small_airway_close_pressure
+                * (eff_small_close - pressure)
+                / eff_small_close
             )
         else:
             s_close = 0.0
@@ -257,12 +268,13 @@ class LungAeration:
         persistent_rate = self.persistent_clearance_rate * (1.0 - self.unconscious) * spont_w if spont_w > 0.0 else 0.0
         closed_max = self.max_atelectatic * self.unconscious
         pulm_circ = clamp01(self.pulmonary_circulation)
-        if pressure < self.closing_pressure and closed_max > 0.0 and pulm_circ > 0.0:
+        eff_closing_p = self.closing_pressure + closing_add
+        if pressure < eff_closing_p and closed_max > 0.0 and pulm_circ > 0.0:
             raw_absorption = (
                 self.ABSORPTION_RATE
                 * pulm_circ
                 * math.exp(-self.INERT_GAS_PROTECTION * self.inert_fraction)
-                * (self.closing_pressure - pressure) / self.closing_pressure
+                * (eff_closing_p - pressure) / eff_closing_p
             )
             absorption = raw_absorption if self.atelectatic < closed_max else 0.0
             absorption_p = raw_absorption if self.persistent_atelectatic < s * closed_max else 0.0

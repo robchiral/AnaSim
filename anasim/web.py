@@ -2235,6 +2235,17 @@ class WebSession:
         text = f"Magnesium sulfate infusion {applied:g} g/hr" if applied > 0 else "Magnesium sulfate infusion stopped"
         return self._clinical_result(feedback, self._medication_receipt("magnesium_sulfate", text))
 
+    def _cmd_albuterol(self, puffs: float = 4.0):
+        dose = domain.bounded_number("albuterol dose", puffs, 0.0, 32.0, unit="puffs")
+        if dose <= 0:
+            raise ValueError("Albuterol dose must be positive and finite")
+        self.engine.give_albuterol(dose)
+        unit = "puff" if dose == 1 else "puffs"
+        return self._clinical_result(
+            None,
+            self._medication_receipt("albuterol", f"Albuterol MDI {dose:g} {unit} given"),
+        )
+
     def _medication_receipt(self, key: str, text: str) -> dict:
         """Acknowledge a completed action and retain it across local page reloads."""
         self._medication_sequence += 1

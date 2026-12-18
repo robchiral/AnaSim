@@ -604,3 +604,58 @@ def test_dalla_volta_1992_meneveau_1998_pe_thrombolysis_vs_heparin_lysis_kinetic
         pe_hep.step(100.0, circulation=0.8, heparin_u_ml=0.5)
     assert pe_tpa.pe_obstruction < 0.25
     assert pe_hep.pe_obstruction > 0.50
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_pneumoperitoneum_svr_attenuated_by_opioid_and_neuraxial_sympatholysis(engine_factory, advance_time):
+    """Joris 1998 (Study 2), Chen 2021: sympathetic blunting (opioid or neuraxial block)
+    attenuates the catecholamine limb of pneumoperitoneum SVR rise while preserving vasopressin
+    and mechanical components; zero-flow freezes tone, stop_events resets it, and dt is invariant."""
+    sevo = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", tci_enabled=True, dt=1.0, rng_seed=1),
+        start=True, age=45.0, weight=70.0, height=175.0, sex="male", surgical_site="lower_abdominal",
+    )
+    sevo.set_drug_rate("remi", 0.0)
+    sevo.set_vaporizer(1.8)
+    advance_time(sevo, 600.0, dt=2.0, monitors=False)
+    remi = copy.deepcopy(sevo)
+    remi.enable_tci("remi", 4.0)
+    advance_time(remi, 300.0, dt=2.0, monitors=False)
+
+    s_svr0, r_svr0 = sevo.state.svr, remi.state.svr
+    sevo.start_pneumoperitoneum(14.0)
+    remi.start_pneumoperitoneum(14.0)
+    advance_time(sevo, 420.0, dt=2.0, monitors=False)
+    advance_time(remi, 420.0, dt=2.0, monitors=False)
+
+    sevo_pct = (sevo.state.svr - s_svr0) / s_svr0
+    remi_pct = (remi.state.svr - r_svr0) / r_svr0
+    assert 0.35 <= sevo_pct <= 0.85
+    assert 0.20 <= remi_pct < sevo_pct - 0.08
+    assert remi.pneumoperitoneum._catechol_tone < 0.50 * sevo.pneumoperitoneum._catechol_tone
+    assert remi.pneumoperitoneum._humoral_tone == pytest.approx(sevo.pneumoperitoneum._humoral_tone, abs=0.05)
+
+    sevo.stop_events()
+    assert sevo.pneumoperitoneum._catechol_tone == 0.0
+
+    p_fine, p_coarse = PneumoperitoneumModel(), PneumoperitoneumModel()
+    p_fine.start(14.0)
+    p_coarse.start(14.0)
+    for _ in range(3000):
+        p_fine.step(0.2, sympathetic_keep=0.35)
+    for _ in range(300):
+        p_coarse.step(2.0, sympathetic_keep=0.35)
+    assert p_coarse.svr_factor == pytest.approx(p_fine.svr_factor, abs=0.005)
+    h0, c0 = p_coarse._humoral_tone, p_coarse._catechol_tone
+    p_coarse.step(60.0, circulation=0.0, sympathetic_keep=0.0)
+    assert p_coarse._humoral_tone == h0 and p_coarse._catechol_tone == c0
+
+    low_sp = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    low_sp.set_airway_mode("ETT")
+    low_sp.set_vent_power(True)
+    low_sp.give_spinal("bupivacaine", 8.0)
+    advance_time(low_sp, 600.0, dt=2.0, monitors=False)
+    low_sp.start_pneumoperitoneum(14.0)
+    advance_time(low_sp, 300.0, dt=2.0, monitors=False)
+    assert low_sp.pneumoperitoneum._catechol_tone > 0.35

@@ -66,6 +66,7 @@ from anasim.patient.pd import (
 )
 from anasim.patient.pk_models import (
     ANESTHETIZED_OUTPUT,
+    AlbuterolPK,
     HeparinPK,
     MammillaryPK,
     MidazolamPK,
@@ -332,6 +333,8 @@ class SimulationEngine(DrugControllerMixin):
         self.airway_obstruction_manual = 0.0
         self.bronchospasm_manual = 0.0
         self.laryngospasm_severity = 0.0
+        self._ett_bucking = 0.0
+        self._ett_was_anesthetized = self.config.mode == "steady_state"
         self.airway_status = AirwayStatus()
         self._had_mask_ventilation = False
 
@@ -590,7 +593,12 @@ class SimulationEngine(DrugControllerMixin):
         self.bis = BISModel(self.patient)
         self.capno = Capnograph(self.resp.vd_deadspace)
         self.airway_sensor = AirwaySensor()
-        self.response = ClinicalResponseModel(self.patient.age, self.patient.variability.sevoflurane_mac)
+        self.response = ClinicalResponseModel(
+            self.patient.age,
+            self.patient.variability.sevoflurane_mac,
+            propofol_c50_factor=self.patient.pregnancy.propofol_c50_factor,
+        )
+        self.pk_albuterol = AlbuterolPK(self.patient)
         self.tof_pd = TOFModel(self.patient)
         if isinstance(self.pk, _PKDict):
             self.pk._owner = self
@@ -635,6 +643,7 @@ class SimulationEngine(DrugControllerMixin):
         assert isinstance(morphine, MorphinePK)
         self._pk_morphine = morphine
         self._pk_hydromorphone = pk["hydromorphone"]
+        self._pk_atropine = pk["atropine"]
         midazolam = pk["midazolam"]
         assert isinstance(midazolam, MidazolamPK)
         self._pk_midazolam = midazolam
@@ -896,6 +905,16 @@ class SimulationEngine(DrugControllerMixin):
         """Set continuous IV magnesium sulfate infusion rate in g/hr (0 to 10 g/hr)."""
         self.magnesium_infusion_g_hr = bounded_number("magnesium infusion", g_hr, 0.0, 10.0, unit="g/hr")
         self.actions.record(self.state.time, ACTION_MAGNESIUM_INFUSION, amount=self.magnesium_infusion_g_hr)
+
+    def give_albuterol(self, puffs: float = 4.0):
+        """Deliver inhaled MDI albuterol (90 mcg/puff, default 4 puffs; Dhand 1996)."""
+        dose_puffs = bounded_number("albuterol dose", puffs, 0.0, 32.0, unit="puffs")
+        if dose_puffs <= 0.0:
+            raise ValueError("albuterol dose must be greater than zero")
+        # Esophageal intubation prevents aerosol from reaching the tracheobronchial tree.
+        delivery_eff = 0.0 if projection_core.is_esophageal_intubation(self) else 1.0
+        self.pk_albuterol.deliver_puffs(dose_puffs, delivery_efficiency=delivery_eff)
+        self.actions.record(self.state.time, ACTION_DRUG_BOLUS, label="albuterol", amount=dose_puffs)
 
     def give_sodium_bicarbonate(self, meq: float = 50.0):
         """Queue 8.4% sodium bicarbonate (1 mEq/mL; 50 mEq = 50 mL) as a 100 mL/min IV push."""
@@ -1329,7 +1348,7 @@ class SimulationEngine(DrugControllerMixin):
             ce_esmolol=self.pk["esmolol"].state.ce,
             ce_labetalol=self.pk["labetalol"].state.ce,
             ce_glyco=self.pk["glyco"].state.ce,
-            ce_atropine=self.pk["atropine"].state.ce,
+            ce_atropine=self.pk["atropine"].state.ce + 0.088 * self._pk_atropine.state.ce_hr,
             ce_ephedrine=self.pk["ephedrine"].state.ce,
             ce_neostigmine=self.pk["neostigmine"].state.ce,
             ce_amiodarone=self.pk["amiodarone"].state.ce,
@@ -1346,6 +1365,8 @@ class SimulationEngine(DrugControllerMixin):
             sao2=hemo_sao2,
             remifentanil_cp=hemo_remi_cp,
             ce_slow_opioid=hemo_slow_opioid,
+            morphine_histamine=self._pk_morphine.histamine_level,
+            ce_albuterol_sys=self.pk_albuterol.systemic_ce,
             ph=hemo_ph,
             ph_37=hemo_ph_37,
             ce_midazolam=projection_core.effective_midazolam_ce(self, self.pk["midazolam"].state.ce),
@@ -1575,11 +1596,17 @@ class SimulationEngine(DrugControllerMixin):
         self.aeration.crisis_shunt = 0.0
         self.aeration.extra_shunt = 0.0
         self.aeration.bronch_absorption_shunt = 0.0
+        self.aeration.closing_pressure_add = 0.0
+        self.aeration.hpv_keep_factor = 1.0
         self.thermal.extra_heat_w = 0.0
         self._extubation_stimulus_until = 0.0
         self.airway_obstruction_manual = 0.0
         self.laryngospasm_severity = 0.0
         self.state.laryngospasm = 0.0
+        self._ett_bucking = 0.0
+        self._ett_was_anesthetized = self.config.mode == "steady_state"
+        self.pk_albuterol.reset()
+        self.state.albuterol_ce = 0.0
         self.bronchospasm_manual = 0.0
         self.resp_mech.bronchospasm = 0.0
         self.aeration.bronchospasm = 0.0
@@ -1710,6 +1737,8 @@ class SimulationEngine(DrugControllerMixin):
         self.intubation_start_time = None
         self._airway_stimuli.clear()
         self.bis.clear_disturbance_history()
+        self.resp._nociceptive_drive = 0.0
+        self.resp._resting_pco2 = None
         self.thermal.update_depth(
             self.state.temp_c,
             projection_core.thermal_hypnotic_ce(self),
@@ -1726,6 +1755,7 @@ class SimulationEngine(DrugControllerMixin):
         self.hemo._last_intrinsic_co = self.hemo.state.intrinsic_co
         self._sync_pulmonary_pressures(settle_pulmonary_transit=False)
         self._refresh_hemo_instant_effects()
+        self.aeration.hpv_keep_factor = self.hemo.hpv_keep_factor
         self._pk_hemo_scale_cache = None
         self._last_pk_circulation = None
         runtime_core.update_pk_covariates(self, self.hemo.state.co)
@@ -2105,6 +2135,7 @@ class SimulationEngine(DrugControllerMixin):
         self.hemo._last_intrinsic_co = self.hemo.state.intrinsic_co
         self._sync_pulmonary_pressures(settle_pulmonary_transit=False)
         self._refresh_hemo_instant_effects()
+        self.aeration.hpv_keep_factor = self.hemo.hpv_keep_factor
         self._pk_hemo_scale_cache = None
         runtime_core.update_pk_covariates(self, self.hemo.state.co)
         projection_core.sync_pk_state(self)
@@ -2489,7 +2520,12 @@ class SimulationEngine(DrugControllerMixin):
         self.airway_sensor.seed(0.0, 0.0, 0.0)
 
     def _has_active_stimulus(self) -> bool:
-        return self.disturbance_active or self.intubation_start_time is not None or bool(self._airway_stimuli)
+        return (
+            self.disturbance_active
+            or self.intubation_start_time is not None
+            or bool(self._airway_stimuli)
+            or self._ett_bucking > 1e-4
+        )
 
     def _start_airway_stimulus(self, profile: str, *, can_spasm: bool = True) -> None:
         self._airway_stimuli[profile] = (Disturbances(profile), self.state.time, can_spasm)
@@ -2668,8 +2704,17 @@ class SimulationEngine(DrugControllerMixin):
                     and projection_core.extubation_tolerance(self) < 0.65
                 ):
                     self._extubation_stimulus_until = self.state.time + 25.0
+                if (
+                    previous_mode == AirwayType.ETT
+                    and getattr(self, "_initialized", True)
+                    and not self.state.cardiac_arrest
+                    and self.hemo.circulation_fraction() > 0.0
+                    and self.cerebral.brainstem_viability > 0.0
+                ):
+                    self._start_airway_stimulus("stim_extubation_pulse", can_spasm=False)
         if self.state.airway_mode in (AirwayType.ETT, AirwayType.SGA, AirwayType.FONA):
             self._extubation_stimulus_until = min(self._extubation_stimulus_until, 0.0)
+            self._airway_stimuli.pop("stim_extubation_pulse", None)
             if self.airway_crisis.oral_airway:
                 self.set_oral_airway(False)
         if self.state.airway_mode != AirwayType.MASK:
@@ -2678,6 +2723,9 @@ class SimulationEngine(DrugControllerMixin):
         self.actions.record(
             self.state.time, ACTION_AIRWAY, label=self.state.airway_mode.value
         )
+        if self.state.airway_mode != AirwayType.ETT:
+            self._ett_bucking = 0.0
+            self._ett_was_anesthetized = False
         if projection_core.is_infraglottic_airway(self):
             self.laryngospasm_severity = 0.0
             self.state.laryngospasm = 0.0

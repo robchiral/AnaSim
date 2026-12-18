@@ -19,6 +19,7 @@ from anasim.patient.pd.anesthesia import (
     LARYNGOSCOPY_INTENSITY,
     PROPOFOL_LOC_TRANSFER,
     PROPOFOL_LOSS_OF_RESPONSE,
+    _nonneg_drug_value,
     hypothermia_narcosis_fraction,
     opioid_controller_fraction,
     opioid_rate_fraction,
@@ -560,7 +561,8 @@ def noxious_hypnotic_ce(engine: SimulationEngine) -> float:
             prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor, noxious=True,
         ))
     if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
-        return float(state.hypnotic_response_ce)
+        val = float(state.hypnotic_response_ce)
+        return val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
     prop_eff = (prop_ce / max(0.5, mb_prop_scale)) if prop_ce > 0.0 else 0.0
     if eto_ce <= 0.0 and midaz_ce <= 0.0:
         return float(prop_eff)
@@ -587,12 +589,68 @@ def stimulus_tolerance(
     return _combine_coma_tolerance(engine, drug_tol) if include_non_drug else clamp01(drug_tol)
 
 
+def airway_reflex_hypnotic_ce(engine: SimulationEngine) -> float:
+    """Upper-airway/laryngeal reflex propofol-equivalent Ce (excludes propofol-like etomidate reflex suppression).
+
+    Etomidate lacks propofol's pharyngeal and laryngeal reflex suppression
+    (Erhan 2003; Uzun 2007), while preserving direct test overrides of
+    state.hypnotic_response_ce.
+    """
+    state = engine.state
+    mb_prop_scale = (
+        methylene_blue_propofol_ec50_scale(state.methylene_blue_ce)
+        if state.methylene_blue_ce > 0.0
+        else 1.0
+    )
+    prop_ce = engine._pk_propofol.state.ce_response
+    eto_ce = engine._pk_etomidate.state.ce
+    midaz_ce = effective_midazolam_ce(engine)
+    if eto_ce <= 0.0 and midaz_ce <= 0.0:
+        expected_iv = prop_ce if prop_ce > 0.0 else 0.0
+    else:
+        expected_iv = float(hypnotic_equivalent(
+            prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor, noxious=True,
+        ))
+    if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
+        val = float(state.hypnotic_response_ce)
+        return val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
+    prop_eff = (prop_ce / max(0.5, mb_prop_scale)) if prop_ce > 0.0 else 0.0
+    if eto_ce <= 0.0 and midaz_ce <= 0.0:
+        return float(prop_eff)
+    return float(hypnotic_equivalent(
+        prop_eff, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
+        mac_sevo=state.mac_sevo, airway_reflex=True,
+    ))
+
+
+def airway_reflex_tolerance(
+    engine: SimulationEngine, intensity: float = LARYNGOSCOPY_INTENSITY, *, include_non_drug: bool = True,
+) -> float:
+    """Probability of suppressed upper-airway/glottic reflexes during instrumentation.
+
+    Excludes ketamine (which preserves pharyngeal/laryngeal reflexes) and caps
+    etomidate's airway-reflex suppression well below propofol (Erhan 2003; Uzun 2007).
+    """
+    state = engine.state
+    drug_tol = engine.response.tolerance(
+        airway_reflex_hypnotic_ce(engine),
+        state.opioid_ce,
+        mac_sevo=state.mac_sevo,
+        mac_n2o=state.mac_n2o,
+        ce_ketamine=0.0,
+        ce_lidocaine=state.lidocaine_ce,
+        intensity=intensity,
+    )
+    return _combine_coma_tolerance(engine, drug_tol) if include_non_drug else clamp01(drug_tol)
+
+
 def extubation_tolerance(engine: SimulationEngine) -> float:
     """Airway-reflex tolerance for smooth extubation (Inomata 1999; Lee 2009a).
 
     Uses the shallower of the fast clinical-response site and the steady BIS
-    site (unscaled by BIS age/ceiling) so neither an early propofol bolus spike
-    nor sluggish emergence washout masks reactive Stage II airway reflexes.
+    site (unscaled by BIS age/ceiling) with upper-airway reflex potency so
+    neither an early propofol bolus spike nor solo etomidate/ketamine masks
+    reactive Stage II airway reflexes.
     """
     state = engine.state
     mb_prop_scale = (
@@ -609,19 +667,65 @@ def extubation_tolerance(engine: SimulationEngine) -> float:
         engine.midazolam_c50,
         engine.response.noxious_age_factor,
         mac_sevo=state.mac_sevo,
-        noxious=True,
+        airway_reflex=True,
     ))
-    eff_hyp = min(noxious_hypnotic_ce(engine), steady_hyp)
+    eff_hyp = min(airway_reflex_hypnotic_ce(engine), steady_hyp)
     drug_tol = engine.response.tolerance(
         eff_hyp,
         state.opioid_ce,
         mac_sevo=state.mac_sevo,
         mac_n2o=state.mac_n2o,
-        ce_ketamine=state.ketamine_ce,
+        ce_ketamine=0.0,
         ce_lidocaine=state.lidocaine_ce,
         intensity=EXTUBATION_INTENSITY,
     )
     return _combine_coma_tolerance(engine, drug_tol)
+
+
+def nociceptive_respiratory_drive(
+    engine: SimulationEngine,
+    dt: float = 0.0,
+    *,
+    time_offset: float = 0.0,
+) -> float:
+    """Normalized drug- and neuraxial-attenuated somatic nociceptive ventilatory drive (0-1).
+
+    Acute surgical stimulation adds tonic ventilatory drive and shifts the CO2
+    response leftward under spontaneous breathing (Eger 1972; Borgbjerg 1996;
+    Sarton 1997), attenuated by opioids, deep volatiles, ketamine, lidocaine, and
+    neuraxial sensory block. Restricted to non-cranial somatic disturbances so
+    transient airway instrumentation or extubation pulses do not hyperventilate
+    the post-extubation airway or override deep-TIVA apnea.
+    """
+    if not engine.disturbance_active:
+        return 0.0
+    spec = engine.disturbances.spec
+    if spec is None or spec.airway_stimulus_s > 0.0 or spec.cranial_reflex:
+        return 0.0
+    viability = clamp01(engine.cerebral.brainstem_viability)
+    if viability <= 0.0:
+        return 0.0
+    t_rel = max(0.0, engine.state.time + max(0.0, time_offset) - engine.disturbance_start_time)
+    stim = (
+        engine.disturbances.compute_average(t_rel, t_rel + dt)
+        if dt > 0.0
+        else engine.disturbances.compute_dist(t_rel)
+    )
+    raw = clamp01(max(stim.bis / 8.0, stim.svr / 1.2, stim.hr / 14.0))
+    if raw <= 0.0:
+        return 0.0
+    pressure_frac, _ = cardiovascular_response_fractions(engine, spec.sympathetic_intensity)
+    nx_keep = 1.0 - engine.neuraxial.surgical_analgesia(engine.patient.surgical_site)
+    return clamp01(raw * pressure_frac * nx_keep * viability)
+
+
+def _expected_bis_hypnotic_ce(
+    engine: SimulationEngine, prop_ce: float, eto_ce: float, midaz_ce: float,
+) -> float:
+    """Expected BIS-site propofol-equivalent Ce matching sync_pk_state for override detection."""
+    if eto_ce <= 0.0 and midaz_ce <= 0.0:
+        return prop_ce if prop_ce > 0.0 else 0.0
+    return float(engine.bis._effective_hypnotic_ce(prop_ce, 0.0, eto_ce, midaz_ce))
 
 
 def bis_hypnotic_inputs(engine: SimulationEngine) -> tuple[float, float, float, float]:
@@ -635,15 +739,10 @@ def bis_hypnotic_inputs(engine: SimulationEngine) -> tuple[float, float, float, 
     prop_raw = engine._pk_propofol.state.ce
     eto_raw = engine._pk_etomidate.state.ce
     midaz_raw = effective_midazolam_ce(engine)
-    if eto_raw <= 0.0 and midaz_raw <= 0.0:
-        expected = prop_raw if prop_raw > 0.0 else 0.0
-    else:
-        expected = float(hypnotic_equivalent(
-            prop_raw, eto_raw, midaz_raw, engine.midazolam_c50, engine.bis.age_factor, bis=True,
-        ))
+    expected = _expected_bis_hypnotic_ce(engine, prop_raw, eto_raw, midaz_raw)
     hyp_ce = engine.state.hypnotic_ce
     if abs(hyp_ce - expected) > 1e-9:
-        return (hyp_ce if hyp_ce > 0.0 else 0.0), 0.0, 0.0, 0.0
+        return _nonneg_drug_value(hyp_ce), 0.0, 0.0, 0.0
     mb_prop_scale = (
         methylene_blue_propofol_ec50_scale(engine.state.methylene_blue_ce)
         if engine.state.methylene_blue_ce > 0.0
@@ -929,28 +1028,40 @@ def cardiovascular_hypnotic_ce(engine: SimulationEngine) -> float:
     prop_ce = engine._pk_propofol.state.ce
     eto_ce = engine._pk_etomidate.state.ce
     midaz_ce = effective_midazolam_ce(engine)
-    if eto_ce <= 0.0 and midaz_ce <= 0.0:
-        expected = prop_ce if prop_ce > 0.0 else 0.0
-        if abs(engine.state.hypnotic_ce - expected) > 1e-9:
-            return float(engine.state.hypnotic_ce)
-        return expected
-    bis_equiv = float(hypnotic_equivalent(
-        prop_ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.bis.age_factor, bis=True,
-    ))
-    if abs(engine.state.hypnotic_ce - bis_equiv) > 1e-9:
+    expected = _expected_bis_hypnotic_ce(engine, prop_ce, eto_ce, midaz_ce)
+    if abs(engine.state.hypnotic_ce - expected) > 1e-9:
         return float(engine.state.hypnotic_ce)
+    if eto_ce <= 0.0 and midaz_ce <= 0.0:
+        return expected
     return float(hypnotic_equivalent(prop_ce, eto_ce, midaz_ce, engine.midazolam_c50))
+
+
+def cardiovascular_propofol_ce(engine: SimulationEngine) -> float:
+    """Propofol Ce (mcg/mL) at the steady BIS site for cardiovascular stimulus attenuation.
+
+    Excludes etomidate and midazolam, which neither blunt sympathetic pressor responses
+    alone nor potentiate opioid or volatile MAC-BAR suppression (Samuelson 1981;
+    Stockham 1988; No 2015; Jiang 2023; Hao 2025). Preserves direct test overrides of
+    state.hypnotic_ce.
+    """
+    prop_ce = engine._pk_propofol.state.ce
+    eto_ce = engine._pk_etomidate.state.ce
+    midaz_ce = effective_midazolam_ce(engine)
+    expected = _expected_bis_hypnotic_ce(engine, prop_ce, eto_ce, midaz_ce)
+    if abs(engine.state.hypnotic_ce - expected) > 1e-9:
+        return engine.state.hypnotic_ce if engine.state.hypnotic_ce > 0.0 else 0.0
+    return prop_ce if prop_ce > 0.0 else 0.0
 
 
 def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float) -> tuple[float, float]:
     """Pressure and HR stimulus fractions, separate from movement and EEG arousal.
 
     The fractions are calibrated at steady propofol and sevoflurane exposures, so
-    propofol enters at its BIS effect site and sevoflurane enters at its slower
-    cardiovascular effect site (``hemo.ce_sevo``). Early after induction, the
-    faster clinical-response propofol site and alveolar/VRG sevoflurane rise well
-    ahead of cardiovascular equilibration and would otherwise block the intubation
-    response.
+    propofol enters at its BIS effect site (excluding etomidate and midazolam) and
+    sevoflurane enters at its slower cardiovascular effect site (``hemo.ce_sevo``).
+    Early after induction, the faster clinical-response propofol site and
+    alveolar/VRG sevoflurane rise well ahead of cardiovascular equilibration and
+    would otherwise block the intubation response.
     """
     state = engine.state
     nal_dr = naloxone_dose_ratio(engine)
@@ -963,11 +1074,12 @@ def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float
     )
     fent_ce = state.fentanyl_ce * inv_dr
     return engine.response.cardiovascular_response_fractions(
-        cardiovascular_hypnotic_ce(engine),
+        cardiovascular_propofol_ce(engine),
         opioid_eq,
         mac_sevo=engine.hemo.ce_sevo, mac_n2o=state.mac_n2o,
         ce_ketamine=state.ketamine_ce, ce_lidocaine=state.lidocaine_ce,
         intensity=intensity, ce_fentanyl=fent_ce,
+        magnesium_mmol_l=engine.hemo.effective_magnesium,
     )
 
 
@@ -1068,9 +1180,7 @@ def sync_pk_state(
         state.hypnotic_ce = prop_state.ce if prop_state.ce > 0.0 else 0.0
         state.hypnotic_response_ce = prop_state.ce_response if prop_state.ce_response > 0.0 else 0.0
     else:
-        state.hypnotic_ce = hypnotic_equivalent(
-            prop_state.ce, eto_ce, midaz_ce, engine.midazolam_c50, engine.bis.age_factor, bis=True,
-        )
+        state.hypnotic_ce = _expected_bis_hypnotic_ce(engine, prop_state.ce, eto_ce, midaz_ce)
         state.hypnotic_response_ce = hypnotic_equivalent(
             prop_state.ce_response, eto_ce, midaz_ce, engine.midazolam_c50, engine.response.noxious_age_factor,
             noxious=True,
@@ -1581,6 +1691,7 @@ def step_respiration(
     cardiac_output: float,
     *,
     extracorporeal_flow_l_min: float | None = None,
+    nociceptive_drive: float | None = None,
 ) -> RespState:
     """Advance the respiratory model; dt 0 evaluates the current state without advancing it."""
     state = engine.state
@@ -1806,6 +1917,11 @@ def step_respiration(
         arterial_methb_fraction=engine.methemoglobin.arterial_methb_fraction,
         extracorporeal_flow_l_min=extracorporeal_flow_l_min,
         naloxone_dr=nal_dr,
+        nociceptive_drive=(
+            nociceptive_respiratory_drive(engine, dt)
+            if nociceptive_drive is None
+            else nociceptive_drive
+        ),
     )
     if dt > 0.0:
         gas_vol = engine.resp.gas_volume_l

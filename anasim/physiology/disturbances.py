@@ -23,11 +23,11 @@ class DisturbanceEffects:
 class DisturbanceProfileSpec:
     """One time-varying stimulus and its lifecycle.
 
-    `sympathetic_intensity` is the Bouillon 2004a pre-opioid intensity that sets
-    how much drug blocks the HR and MAP response. At propofol 3.4 mcg/mL (BIS
-    40-50), remifentanil blocked a 15% rise in half of patients at 5.0 ng/mL
-    for intubation and 2.1 ng/mL for skin incision (Albertin 2005), giving 1.64
-    and 1.25. Laryngoscopy movement is 0.83.
+    `sympathetic_intensity` scales the drug concentration needed to blunt the
+    HR and MAP response. Anchored to Albertin 2005 (at propofol 3.4 mcg/mL,
+    remifentanil blocked a 15% rise in half of patients at 5.0 ng/mL for
+    intubation and 2.1 ng/mL for skin incision), tracheal intubation uses 1.64
+    and skin incision uses 1.25. Laryngoscopy movement uses 0.83.
     """
 
     label: str
@@ -90,11 +90,11 @@ PROFILE_SPECS = {
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],
-            [15.0, 7.2, 14.0, 0.18, 5.8],
-            [35.0, 11.5, 36.0, 0.25, 8.0],
-            [45.0, 12.0, 24.0, 0.46, 14.7],
-            [90.0, 7.2, 10.0, 0.28, 8.8],
-            [180.0, 3.0, 0.0, 0.115, 3.7],
+            [15.0, 10.8, 14.0, 0.18, 5.8],
+            [35.0, 17.2, 36.0, 0.25, 8.0],
+            [45.0, 18.0, 24.0, 0.46, 14.7],
+            [90.0, 10.8, 10.0, 0.28, 8.8],
+            [180.0, 4.5, 0.0, 0.115, 3.7],
             [300.0, 0.0, 0.0, 0.0, 0.0],
         ]),
     ),
@@ -114,11 +114,11 @@ PROFILE_SPECS = {
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],
-            [15.0, 7.2, 14.0, 0.18, 5.8],
-            [35.0, 11.5, 36.0, 0.25, 8.0],
-            [45.0, 12.0, 24.0, 0.46, 14.7],
-            [45.0 + 45.0 * CLINICAL_STRETCH, 7.2, 10.0, 0.28, 8.8],
-            [45.0 + 135.0 * CLINICAL_STRETCH, 3.0, 0.0, 0.115, 3.7],
+            [15.0, 10.8, 14.0, 0.18, 5.8],
+            [35.0, 17.2, 36.0, 0.25, 8.0],
+            [45.0, 18.0, 24.0, 0.46, 14.7],
+            [45.0 + 45.0 * CLINICAL_STRETCH, 10.8, 10.0, 0.28, 8.8],
+            [45.0 + 135.0 * CLINICAL_STRETCH, 4.5, 0.0, 0.115, 3.7],
             [45.0 + 255.0 * CLINICAL_STRETCH, 0.0, 0.0, 0.0, 0.0],
         ]),
     ),
@@ -160,11 +160,11 @@ PROFILE_SPECS = {
         points=np.array([
             # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
             [0.0, 0.0, 0.0, 0.0, 0.0],
-            [15.0, 7.2, 14.0, 0.18, 5.8],
-            [35.0, 11.5, 36.0, 0.25, 8.0],
-            [45.0, 12.0, 24.0, 0.46, 14.7],
-            [90.0, 7.2, 10.0, 0.28, 8.8],
-            [180.0, 3.0, 0.0, 0.115, 3.7],
+            [15.0, 10.8, 14.0, 0.18, 5.8],
+            [35.0, 17.2, 36.0, 0.25, 8.0],
+            [45.0, 18.0, 24.0, 0.46, 14.7],
+            [90.0, 10.8, 10.0, 0.28, 8.8],
+            [180.0, 4.5, 0.0, 0.115, 3.7],
             [300.0, 0.0, 0.0, 0.0, 0.0],
         ]),
     ),
@@ -194,7 +194,7 @@ PROFILE_SPECS = {
     ),
     # Guedel oral airway insertion produces a brief BP/HR rise under unopioided
     # propofol (Hickey 1990: peak 40-51 s, resolved by 60 s) that is strongly
-    # blunted by opioid + deep anesthesia (Kazama 1998) and carries lower
+    # blunted by opioid + deep anesthesia (Kazama 1998a) and carries lower
     # airway-reflex depth and laryngospasm incidence than LMA (Tanaka 1999;
     # Casati 1999).
     "stim_opa_pulse": DisturbanceProfileSpec(
@@ -214,6 +214,30 @@ PROFILE_SPECS = {
             [50.0, 3.0, 8.0, 0.09, 2.9],
             [65.0, 0.8, 1.5, 0.02, 0.6],
             [75.0, 0.0, 0.0, 0.0, 0.0],
+        ]),
+    ),
+    # Tracheal extubation elicits a transient sympathoadrenal surge over 1-5 min
+    # (Lowrie 1992: HR +22 bpm, MAP +7-10 mmHg; Shajar 1999: MAP +10 mmHg, HR +16 bpm;
+    # Nishina 1995: SBP +30%, DBP +34% unopioided, blunted by fentanyl 2 mcg/kg;
+    # Dyson 1990: esmolol 1.5 mg/kg attenuates HR and SBP; Lee 2009a: remifentanil
+    # Ce 1.5-2.1 ng/mL blunts emergence responses). Stage II laryngospasm uses the
+    # separate _extubation_stimulus_until window so awake extubation does not trigger spasm.
+    "stim_extubation_pulse": DisturbanceProfileSpec(
+        label="Tracheal extubation",
+        sympathetic_intensity=0.90,
+        finite=True,
+        airway_stimulus_s=0.0,
+        cranial_reflex=True,
+        user_selectable=False,
+        points=np.array([
+            # time, BIS, HR (bpm), SVR (Wood units), SV (mL)
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [15.0, 4.0, 12.0, 0.08, 2.2],
+            [45.0, 8.0, 22.0, 0.14, 4.0],
+            [90.0, 6.0, 17.0, 0.11, 3.2],
+            [150.0, 3.0, 10.0, 0.06, 1.8],
+            [240.0, 1.0, 4.0, 0.02, 0.6],
+            [300.0, 0.0, 0.0, 0.0, 0.0],
         ]),
     ),
 }

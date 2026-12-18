@@ -30,6 +30,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from anasim.core.engine import SimulationEngine  # noqa: E402
 from anasim.core.state import SimulationConfig  # noqa: E402
+from anasim.physiology.pneumoperitoneum import DEFAULT_IAP_MMHG  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
@@ -98,6 +99,8 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
     )
     load = functools.cache(numeric_track)
     try:
+        if case.get("department") == "Thoracic surgery":
+            raise Excluded("thoracic surgery / OLV")
         opstart, opend = float(case["opstart"]), float(case["opend"])
         anestart, aneend = float(case["anestart"]), float(case["aneend"])
         panels = _group_abg_panels(lab_entries, opstart, opend)
@@ -173,8 +176,16 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str], list[tuple[float, 
             eng.start_hemorrhage(bleed_rate)
 
         elapsed_s = float(np.clip(t_abg - anestart, 600.0, 7200.0))
+        incision_s = float(np.clip(opstart - anestart, 0.0, max(0.0, elapsed_s - 300.0)))
+        is_lap = case.get("approach") in ("Videoscopic", "Robotic")
+        surg_started = False
         steps = max(1, round(elapsed_s / 2.0))
-        for _ in range(steps):
+        for step_idx in range(steps):
+            if not surg_started and step_idx * 2.0 >= incision_s:
+                eng.start_disturbance("stim_sustained_surgery")
+                if is_lap:
+                    eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
+                surg_started = True
             if colloid_rate_min > 0.0:
                 eng.hemo.add_volume(colloid_rate_min * (2.0 / 60.0), label="colloid")
             step_headless(eng, 2.0)

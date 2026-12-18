@@ -270,6 +270,8 @@ def patient_from_case(
             scr = optional_float(case, "preop_cr")
             assert scr is not None
             kwargs["creatinine_clearance_ml_min"] = cockcroft_gault_crcl(age, weight, height, sex, scr)
+        if str(case.get("preop_dm") or "").strip() == "1":
+            kwargs["type2_diabetes"] = True
     return Patient(**kwargs)
 
 

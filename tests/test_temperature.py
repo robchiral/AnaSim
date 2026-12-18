@@ -655,3 +655,24 @@ def test_kurz_1993_neuraxial_blocks_lower_body_vasoconstriction(engine_factory, 
 
     assert eng_sp.neuraxial.blocked_vasoconst_fraction > 0.3
     assert eng_sp.state.temp_c < eng_ctrl.state.temp_c - 0.15
+
+
+@pytest.mark.clinical
+def test_bair_hugger_43c_maintains_normothermia_without_3h_overheating(engine_factory, advance_time):
+    """Hynson 1992 / Just 1993: active 43 °C forced-air warming during GA allows early redistribution
+    cooling then maintains normothermia (~36.2-37.3 °C at 3 h) without overheating above 37.6 °C."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True,
+    )
+    eng.set_airway_mode("ETT")
+    eng.set_vent_power(True)
+    eng.set_fgf(2.0, 2.0, 0.0)
+    eng.enable_tci("propofol", 3.5)
+    eng.set_bair_hugger(43.0)
+    advance_time(eng, 3600.0, dt=5.0, monitors=False)
+    t_1h = eng.state.temp_c
+    advance_time(eng, 7200.0, dt=5.0, monitors=False)
+    t_3h = eng.state.temp_c
+    assert 35.8 <= t_1h <= 36.6
+    assert 36.2 <= t_3h <= 37.3

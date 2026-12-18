@@ -796,6 +796,8 @@ def preroll_scenario(
             engine.disturbance_start_time = float(engine.disturbance_start_time) - preroll_end_time
     else:
         engine.disturbance_start_time = 0.0
+        engine.resp._nociceptive_drive = 0.0
+        engine.resp._resting_pco2 = None
     engine.intubation_start_time = None
     engine._airway_stimuli.clear()
     engine._extubation_stimulus_until = 0.0

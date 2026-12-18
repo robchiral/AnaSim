@@ -179,6 +179,9 @@ class RespiratoryModel:
     HYPOXIC_DECLINE_DELAY_S = 180.0
     HYPOXIC_DECLINE_TAU_S = 180.0
     HYPOXIC_RECOVERY_TAU_S = 1200.0  # Estimated; decline persists beyond 2 min of normoxia.
+    # Acute somatic/surgical nociception adds chemoreflex-independent tonic ventilatory
+    # drive and shifts the CO2 response leftward (Borgbjerg 1996; Sarton 1997; Eger 1972).
+    NOCICEPTIVE_DRIVE_TAU_S = 15.0
 
     def __init__(self, patient: Patient):
         self.patient = patient
@@ -204,6 +207,7 @@ class RespiratoryModel:
         self._hypoxic_drive = 0.0
         self._hypoxic_exposure_s = 0.0
         self._hypoxic_decline = 0.0
+        self._nociceptive_drive = 0.0
         # Olofsen's low-dose propofol background reduces opioid-controller gain
         # to 0.46. Interpolation to other concentrations is a transfer assumption.
         prop_keep_at_one = 1.0 - hill_function(1.0, self.c50_prop, self.gamma_prop)
@@ -2879,7 +2883,8 @@ class RespiratoryModel:
              arterial_methb_fraction: float | None = None,
              extracorporeal_flow_l_min: float | None = None,
              naloxone_dr: float = 1.0,
-             opioid_hvr_fraction: float | None = None) -> RespState:
+             opioid_hvr_fraction: float | None = None,
+             nociceptive_drive: float = 0.0) -> RespState:
         """Advance ventilatory control and blood-lung gas exchange by dt seconds."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
@@ -2893,7 +2898,7 @@ class RespiratoryModel:
             + central_drive_fraction + ketamine_cp + ketamine_ce + n2o_uptake_l_min
             + mech_supported_fraction + muscle_fatigue + embolic_alveolar_deadspace
             + ppv_alveolar_deadspace + exogenous_co2_ml_min + methb_fraction + naloxone_dr
-            + cardiac_output + shunt_fraction
+            + cardiac_output + shunt_fraction + nociceptive_drive
         ):
             if mech_vent_mv < 0.0:
                 mech_vent_mv = 0.0
@@ -2972,6 +2977,7 @@ class RespiratoryModel:
             nal_dr = max(1.0, float(naloxone_dr)) if math.isfinite(naloxone_dr) else 1.0
             cardiac_output = clamp(cardiac_output, 0.0, 60.0) if math.isfinite(cardiac_output) else 0.0
             shunt_fraction = clamp(shunt_fraction, 0.0, 0.95) if math.isfinite(shunt_fraction) else self.shunt_fraction
+            nociceptive_drive = float(nociceptive_drive) if math.isfinite(nociceptive_drive) else 0.0
         if hb_g_dl is not None and not math.isfinite(hb_g_dl):
             hb_g_dl = None
         if hematocrit is not None and not math.isfinite(hematocrit):
@@ -3040,6 +3046,8 @@ class RespiratoryModel:
         airway_patency = clamp01(airway_patency)
         ventilation_efficiency = clamp01(ventilation_efficiency)
         unconscious = clamp01(unconscious)
+        noc_target = clamp01(nociceptive_drive)
+        alpha_noc = -math.expm1(-sub_dt / self.NOCICEPTIVE_DRIVE_TAU_S) if sub_dt > 0.0 else 0.0
         # Rapid high-dose IV ketamine push (Cp > 6.5 mcg/mL under Kamp 2020 V1)
         # can cause brief central depression; steady-state ketamine shifts the
         # CO2 response rightward ~2 mmHg without flattening its slope (Bourke 1987).
@@ -3261,7 +3269,11 @@ class RespiratoryModel:
                 self._fent_eff += a_fnt * (ce_fent_pos - self._fent_eff)
                 self._fent_shift += a_fsh * (fent_shift_target - self._fent_shift)
                 self._apneic_unconscious += alpha_wake * (unconscious - self._apneic_unconscious)
+                self._nociceptive_drive += alpha_noc * (noc_target - self._nociceptive_drive)
+                if noc_target == 0.0 and self._nociceptive_drive < 1e-4:
+                    self._nociceptive_drive = 0.0
                 self._ventilatory_drive = opioid_reference * self._opioid_drive_fraction
+            noc_drive = self._nociceptive_drive
             eff_opioid = self._remi_eff + self.FENTANYL_RESP_POTENCY * self._fent_eff
             fent_shift = self._fent_shift
             sevo_rate = self._sevo_rate_factor(mac_sevo, mac_n2o, eff_opioid)
@@ -3335,6 +3347,7 @@ class RespiratoryModel:
                 sevo_rate=sevo_rate,
                 eff_opioid=eff_opioid, raw_opioid=raw_opioid, remi_c50_ratio=remi_c50_ratio,
                 apneic_unconscious=self._apneic_unconscious,
+                nociceptive_drive=noc_drive,
                 apply_apnea_cutoff=False,
             )
             effort_rr = neural_rr
@@ -4187,6 +4200,7 @@ class RespiratoryModel:
         self._fent_shift = self._fentanyl_shift_target(ce_fent_pos, remi_c50 / self.c50_remi)
         if unconscious is not None:
             self._apneic_unconscious = clamp01(unconscious)
+        self._nociceptive_drive = 0.0
         self._ventilatory_drive = self._opioid_drive_fraction
 
     def _solve_resting_pco2(
@@ -4347,6 +4361,7 @@ class RespiratoryModel:
         raw_opioid: float = 0.0,
         remi_c50_ratio: float = 1.0,
         apneic_unconscious: float | None = None,
+        nociceptive_drive: float = 0.0,
         apply_apnea_cutoff: bool = True,
     ) -> tuple[float, float, float]:
         """Convert normalized alveolar demand to a rate and tidal volume.
@@ -4358,13 +4373,15 @@ class RespiratoryModel:
         """
         pco2 *= self._metabolic_compensation
         controller = self._ventilatory_drive if controller is None else controller
+        noc = clamp01(nociceptive_drive)
+        noc_ctrl = 0.42 * noc * opioid_reference if noc > 0.0 else 0.0
         # The controller sets alveolar demand. The rate controller adds back the
         # morphine and hydromorphone share, which their own rate curve applies,
         # so it is not counted twice; remifentanil's rate effect is unchanged.
         rate_controller = max(
-            0.0, controller + opioid_reference * (1.0 - opioid_controller_fraction) + hypoxic_drive,
+            0.0, controller + opioid_reference * (1.0 - opioid_controller_fraction) + hypoxic_drive + noc_ctrl,
         )
-        controller = max(0.0, controller + hypoxic_drive)
+        controller = max(0.0, controller + hypoxic_drive + noc_ctrl)
         # Transfer the opioid controller as a fraction of its drug-free response
         # at the same CO2, then apply Bouillon's nonlinear alveolar response
         # flattened by fast-opioid hypercapnic slope depression (Babenco 2000).
@@ -4385,8 +4402,9 @@ class RespiratoryModel:
         base_co2_response = 1.0 if pco2 <= self.paco2_setpoint else (pco2 / self.paco2_setpoint) ** co2_exponent
         co2_response = 1.0 + (base_co2_response - 1.0) * opioid_slope_keep
         response_fraction = controller / opioid_reference * co2_response
+        noc_drive_mult = 1.0 + 0.30 * noc if noc > 0.0 else 1.0
         drive = min(self.MAX_ALVEOLAR_DRIVE,
-                    response_fraction * prop_keep * sevo_keep * self._metabolic_compensation)
+                    response_fraction * prop_keep * sevo_keep * self._metabolic_compensation * noc_drive_mult)
         hypercapnic_share = clamp01((pco2 - self.paco2_setpoint - 0.5) / 4.5)
         if hypercapnic_share > 0.0 and (eff_opioid > 0.0 or raw_opioid > 0.0):
             rc = min(1.0, rate_controller)
@@ -4410,6 +4428,8 @@ class RespiratoryModel:
             )
             rate_fraction += rate_add * min(1.0, 12.0 / max(1.0, self.rr_0))
         rate_fraction *= opioid_rate_fraction * (0.6 + 0.4 * clamp01(prop_keep / 0.22)) * sevo_rate
+        if noc > 0.0:
+            rate_fraction *= 1.0 + 0.30 * noc
         if opioid_controller_fraction < self.OPIOID_OVERDOSE_THRESHOLD:
             overdose_rate_scale = 1.0 - 0.85 * clamp01(
                 (self.OPIOID_OVERDOSE_THRESHOLD - opioid_controller_fraction) / 0.075
@@ -4447,9 +4467,9 @@ class RespiratoryModel:
             overdose_lift = clamp01((self.OPIOID_OVERDOSE_THRESHOLD - opioid_controller_fraction) / 0.04)
             resting = capped + (resting - capped) * overdose_lift
         below_resting = resting - pco2
-        # Active carotid-body hypoxic drive lowers the unconscious apneic threshold
-        # under light sedation without affecting normoxic (100% O2) or deep GA apnea.
-        eff_below_resting = max(0.0, below_resting - 9.0 * hypoxic_drive)
+        # Active carotid-body hypoxic drive and acute nociception lower the unconscious
+        # apneic threshold (Eger 1972; Sarton 1997; Borgbjerg 1996).
+        eff_below_resting = max(0.0, below_resting - 9.0 * hypoxic_drive - 5.0 * noc)
         wake_loss = unconscious if apneic_unconscious is None else apneic_unconscious
         if eff_below_resting > 0.0:
             kept = math.sqrt(1.0 - wake_loss * clamp01(eff_below_resting / self.APNEIC_GAP))

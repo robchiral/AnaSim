@@ -25,6 +25,40 @@ SEVO_BIS_BS_GAMMA = 4.0
 # Extra cortical-EEG equilibration lag beyond cerebral perfusion (VolatilePK t1/2 ~2.2 min)
 # so end-tidal sevoflurane to BIS t1/2 ke0 matches Olofsen and Dahan 1999 Table 2 (3.5 ± 2.0 min, mean ± SD).
 SEVO_BIS_EEG_TAU_S = 90.0
+# Etomidate BIS follows a sigmoid-Emax curve to a high-amplitude delta/theta
+# floor before late burst suppression (Kaneda 2011 Table III: plasma EC50_BIS
+# 0.526 mcg/mL ~= 0.475 mcg/mL whole blood via Arden 1986 Eq. 2, gamma 2.25,
+# E0 94.4, Emax drop 67.1 -> plateau 27.3; Lallemand 2003: 0.2-0.4 mg/kg
+# nadirs ~37-41; Arden 1986: age-invariant PD, no burst suppression up to
+# 1 mg/kg infusion).
+ETOMIDATE_BIS_C50 = 0.475  # mcg/mL whole blood
+ETOMIDATE_BIS_GAMMA = 2.25
+ETOMIDATE_BIS_PLATEAU = 27.3
+ETOMIDATE_BIS_BS_C50 = 3.2  # mcg/mL whole blood; calibrated above Arden 1986 range
+ETOMIDATE_BIS_BS_GAMMA = 4.0
+
+# Midazolam BIS approaches an EEG plateau above burst suppression because
+# benzodiazepines increase beta power without electrocerebral silence
+# (Glass 1997: BIS50 70 at Cp50 270 ng/mL, BIS95 49, plateau ~46-50;
+# Morse 2002: 0.075 mg/kg drops BIS from ~95 to ~83). C50 scales with
+# age-dependent midazolam potency (Albrecht 1999).
+MIDAZOLAM_BIS_C50_RATIO = 0.75
+MIDAZOLAM_BIS_GAMMA = 2.0
+MIDAZOLAM_BIS_PLATEAU = 48.0
+
+# Ketamine raises processed BIS during GABAergic anesthesia via cortical
+# beta/gamma activation without shifting awake baseline or deep flatline EEG
+# (Suzuki 1998: 0.1-0.5 mg/kg solo flat BIS; Faraoni 2009 and Sengupta 2011:
+# 0.2 mg/kg minimal/NS; Vereecke 2003 and Hirota 1999: 0.4 mg/kg + 1 mg/kg/h
+# +6 to +15; Hans 2005: 0.5 mg/kg on 2% sevoflurane +13; Hayashi 2007:
+# 1.0 mg/kg on propofol median +21.4; Maksimow 2006: cortical gamma persists
+# under neuromuscular block).
+KETAMINE_BIS_EMAX = 22.0
+KETAMINE_BIS_C50 = 0.65  # mcg/mL
+KETAMINE_BIS_GAMMA = 3.0
+KETAMINE_BIS_UPPER_SPAN = 50.0  # Ensures d(BIS)/d(drug_bis) >= 1 - 22/50 > 0
+KETAMINE_BIS_LOW_SPAN = 25.0
+
 OPIOID_NARCOSIS_THRESHOLD = 4.0  # ng/mL remifentanil-equivalent above analgesic range
 
 # Fentanyl counts as remifentanil at 1.37/1.67 of its concentration: a 50%
@@ -32,29 +66,46 @@ OPIOID_NARCOSIS_THRESHOLD = 4.0  # ng/mL remifentanil-equivalent above analgesic
 # ng/mL fentanyl (McEwan 1993).
 FENTANYL_REMI_POTENCY = 1.37 / 1.67
 
-# Fentanyl attenuation of the pressure response to stimulation, fitted to
-# Kazama 1997 Tables 2-3 (measured fentanyl concentrations, absolute intubation
-# SBP rises). The effect scales with propofol-equivalent depth; the C50 applies
-# at propofol 3.4 mcg/mL.
-FENTANYL_PRESSURE_C50 = 6.7
-FENTANYL_PRESSURE_GAMMA = 1.9
+# Continuous cardiovascular stimulus attenuation (separate from movement/EEG).
+# Three orthogonal pathways preserve Kazama 1997's finding that propofol alone
+# does not blunt stimulus-evoked BP/HR surges while unifying mu-opioids via
+# FENTANYL_REMI_POTENCY (Lang 1996; McEwan 1993) and excluding etomidate and
+# midazolam (Samuelson 1981; Stockham 1988; No 2015; Jiang 2023; Hao 2025).
+#
+# 1. Mu-opioid pathway with saturable propofol potentiation, calibrated across
+#    lone/etomidate intubation (Jiang 2023; Hao 2025), clinical propofol-opioid
+#    intubation (Guignard 2000; Albertin 2005; Billard 1994; Sawano 2013),
+#    skin incision (Kazama 1998b), and deep propofol-fentanyl intubation
+#    (Kazama 1997 Tables 2-3).
+CV_OPIOID_PRESSURE_C50 = 5.80  # ng/mL remi-equivalent at intubation (intensity 1.64)
+CV_OPIOID_PRESSURE_GAMMA = 1.95
+CV_OPIOID_PRESSURE_PROP_ALPHA = 2.75
+CV_OPIOID_PRESSURE_PROP_C50 = 16.0  # mcg/mL propofol
+CV_OPIOID_PRESSURE_INTENSITY_EXP = 2.15
 
-# Fentanyl attenuation of the HR response, fitted to Kazama 1997 Table 3
-# (propofol 7.9-32.6 mcg/mL) with saturating propofol-depth scaling so routine
-# clinical bolus inductions (2-4 mcg/mL propofol; Billard 1994; Sawano 2013;
-# VitalDB) retain realistic intubation tachycardia while deep propofol reproduces
-# Kazama's curve and pure sevoflurane matches Katoh 1999b and equipotent opioids.
-FENTANYL_HR_C50 = 1.15  # ng/mL
-FENTANYL_HR_GAMMA = 1.32
-FENTANYL_HR_PROP_C50 = 3.8  # mcg/mL
-FENTANYL_HR_PROP_GAMMA = 3.0
-FENTANYL_HR_LONE_FLOOR = 0.56
+CV_OPIOID_HR_C50 = 4.05  # ng/mL remi-equivalent at intubation (intensity 1.64)
+CV_OPIOID_HR_GAMMA = 1.40
+CV_OPIOID_HR_PROP_ALPHA = 3.35
+CV_OPIOID_HR_PROP_C50 = 6.8  # mcg/mL propofol
+CV_OPIOID_HR_PROP_GAMMA = 4.2
+CV_OPIOID_HR_INTENSITY_EXP = 3.4
 
-# Fentanyl lowers the sevoflurane concentration that blocks HR and MAP rises
-# to incision (MAC-BAR) by 50, 57, 83, and 92% at 0.78, 1, 3, and 6 ng/mL
-# (Katoh 1999a), which 1 / (1 + (C / 0.78)**1.14) reproduces.
-FENTANYL_MAC_BAR_C50 = 0.78  # ng/mL
-FENTANYL_MAC_BAR_GAMMA = 1.14
+# 2. Inhaled (volatile MAC-BAR + additive N2O) with bounded opioid and ketamine
+#    potency shifts, calibrated to Katoh 1999a, Albertin 2004, Bi 2013, Takaki 2024,
+#    and Chen 2021 (~38-40% saturating ketamine MAC-BAR ceiling).
+CV_INH_MAC_BAR_50 = 2.03  # Age-adjusted MAC at skin incision (intensity 1.25)
+CV_INH_GAMMA = 3.05
+CV_INH_INTENSITY_EXP = 1.68
+CV_SEVO_OPIOID_SHIFT_C50 = 0.72  # ng/mL remi-equivalent at incision
+CV_SEVO_OPIOID_SHIFT_GAMMA = 1.12
+CV_SEVO_OPIOID_SHIFT_MAX = 7.0  # Saturating opioid MAC-BAR shift (Katoh 1999a; Bi 2013)
+CV_SEVO_OPIOID_SHIFT_INTENSITY_EXP = 1.95
+
+# 3. Bounded NMDA antinociception for ketamine (Satsumae 2001; Chen 2021).
+CV_KETAMINE_C50 = 0.35  # mcg/mL
+CV_KETAMINE_GAMMA = 1.6
+CV_KETAMINE_DIRECT_EMAX = 0.20
+CV_KETAMINE_SEVO_SHIFT = 0.50  # With CV_KETAMINE_DIRECT_EMAX gives ~39.5% solo MAC-BAR ceiling (Chen 2021)
 
 # Eleveld-to-Bouillon 2004a propofol scale for loss of response, calibrated to BIS at
 # loss of response during stepped induction (Lysakowski 2009).
@@ -66,7 +117,6 @@ PROPOFOL_LOC_TRANSFER = 1.3
 # half the maximum. AnaSim calibrates the maximum.
 PROPOFOL_LOSS_OF_RESPONSE = 6.68 * 0.48
 MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT = 2.0 * PROPOFOL_LOSS_OF_RESPONSE
-MIDAZOLAM_BIS_MAX_PROPOFOL_EQUIVALENT = 0.85 * PROPOFOL_LOSS_OF_RESPONSE
 # Benzodiazepines alone cannot abolish movement to surgical incision (Inagaki 1993;
 # Hendrickx 2008), capping direct immobility below 1 MAC while volatile/propofol
 # GABA-A co-occupancy activates saturable allosteric synergy.
@@ -81,8 +131,7 @@ MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT = 1.25
 # an interaction coefficient of 1.364 hits P(LOC) = 0.50 at equal shares. The
 # propofol share is capped at loss of response, the endpoint Short measured.
 # EEG/BIS sparing is smaller than clinical-hypnosis synergy (~20% cumulative propofol
-# ED50 reduction to EEG burst suppression after premedication in Wilder-Smith 2001;
-# AnaSim caps midazolam EEG contribution consistently with Glass 1997's ceiling).
+# ED50 reduction to EEG burst suppression after premedication in Wilder-Smith 2001).
 MIDAZOLAM_PROPOFOL_SYNERGY = 1.364
 MIDAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 
@@ -94,6 +143,11 @@ MIDAZOLAM_PROPOFOL_BIS_SYNERGY = 0.25
 # volume and resting ventilation better than methohexital (review: Valk and Struys 2021).
 ETOMIDATE_LOSS_OF_RESPONSE = 0.50
 ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO = 2.0  # Calibrated independently of clinical response.
+# Etomidate lacks propofol's upper-airway and laryngeal reflex suppression
+# (Erhan 2003: 40% vs 93% acceptable non-paralyzed intubating conditions with
+# remifentanil 3 mcg/kg; Uzun 2007: 24% vs 64% good LMA insertion with
+# remifentanil), capping its airway-reflex propofol equivalent well below propofol.
+ETOMIDATE_AIRWAY_MAX_PROPOFOL_EQUIVALENT = 0.36 * PROPOFOL_LOSS_OF_RESPONSE
 
 # Ketamine (mcg/mL; Idvall 1979 reports umol/L): patients woke at 0.64 mcg/mL,
 # and 2.2 mcg/mL with 65% nitrous oxide (about 0.65 MAC) gave adequate surgical
@@ -116,9 +170,12 @@ OPA_INTENSITY = 0.52
 EXTUBATION_INTENSITY = 0.44
 
 # Lidocaine blunts stimulation without a baseline hypnotic or BIS effect
-# (Hans 2010; Altermatt 2012). The 4.2% attenuation per mcg/mL is calibrated
-# from human N2O / canine halothane data (Himes 1977) and intubation-response data.
+# (Hans 2010; Altermatt 2012). Somatic attenuation uses 4.2%/mcg/mL capped at 0.25
+# (human N2O / canine halothane in Himes 1977), while cardiovascular intubation
+# attenuation saturates around ~25% ceiling (Qi 2013 37-RCT meta-analysis:
+# MAP -2.72 to -4.24 mmHg, HR -3.77 to -4.28 bpm; Kindler 1996; Wilson 1991).
 LIDOCAINE_BLOCK_PER_MCG_ML = 0.042
+LIDOCAINE_CV_BLOCK_MAX = 0.25
 
 # Nitrous oxide is less than additive with sevoflurane for response to command.
 # Katoh 1997's logistic fit (Table 1) gives the 50% isobole s + n - k s n = 1
@@ -144,10 +201,10 @@ _LN2 = math.log(2.0)
 
 
 def _nonneg_drug_value(val: float) -> float:
-    """Sanitize a drug concentration/MAC: NaN or <=0 -> 0.0, +inf -> finite saturating ceiling."""
+    """Sanitize a drug concentration/MAC: NaN or <=0 -> 0.0, huge/+inf -> finite ceiling."""
     if math.isnan(val) or val <= 0.0:
         return 0.0
-    return 1e9 if math.isinf(val) else float(val)
+    return 1e9 if (math.isinf(val) or val >= 1e9) else float(val)
 
 
 def hypnotic_equivalent(
@@ -157,40 +214,41 @@ def hypnotic_equivalent(
     midazolam_c50: float,
     age_factor: float = 1.0,
     ventilation: bool = False,
-    bis: bool = False,
     *,
     mac_sevo: float = 0.0,
     noxious: bool = False,
+    airway_reflex: bool = False,
 ) -> float:
     """Propofol-equivalent Ce (mcg/mL) of propofol, etomidate, and midazolam (ng/mL).
 
     Etomidate and midazolam convert at the patient's propofol potency for the
     endpoint (`age_factor`), so they keep only their own age effects (Arden
     1986; Albrecht 1999). With `ventilation`, etomidate and midazolam use their
-    separate respiratory conversions. With `bis`, midazolam reflects its EEG beta
-    ceiling and modest propofol/volatile EEG synergy (Glass 1997; Wilder-Smith
-    2001). With `noxious`, midazolam caps direct immobility below 1 MAC while
-    retaining saturable volatile/propofol synergy (Inagaki 1993; Hendrickx 2008).
+    separate respiratory conversions. With `noxious`, midazolam caps direct
+    immobility below 1 MAC while retaining saturable volatile/propofol synergy
+    (Inagaki 1993; Hendrickx 2008). With `airway_reflex`, etomidate also caps
+    at a low upper-airway ceiling reflecting preserved laryngeal reflexes
+    (Erhan 2003; Uzun 2007).
     """
     age_f = age_factor if (math.isfinite(age_factor) and age_factor > 0.0) else 1.0
     loss_of_response = PROPOFOL_LOSS_OF_RESPONSE * age_f
     ce_eto_v = _nonneg_drug_value(ce_etomidate)
     if ce_eto_v > 0.0:
-        etomidate = (
-            ce_eto_v * ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO
-            if ventilation
-            else ce_eto_v * loss_of_response / ETOMIDATE_LOSS_OF_RESPONSE
-        )
+        if ventilation:
+            etomidate = ce_eto_v * ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO
+        elif airway_reflex:
+            eto_frac = 1.0 if math.isinf(ce_eto_v) else ce_eto_v / (ce_eto_v + ETOMIDATE_LOSS_OF_RESPONSE)
+            etomidate = ETOMIDATE_AIRWAY_MAX_PROPOFOL_EQUIVALENT * age_f * eto_frac
+        else:
+            etomidate = ce_eto_v * loss_of_response / ETOMIDATE_LOSS_OF_RESPONSE
     else:
         etomidate = 0.0
     ce_prop = _nonneg_drug_value(ce_prop) + etomidate
     if math.isnan(ce_midazolam) or ce_midazolam <= 0.0:
         return ce_prop
-    if bis:
-        midaz_max = MIDAZOLAM_BIS_MAX_PROPOFOL_EQUIVALENT
-    elif ventilation:
+    if ventilation:
         midaz_max = MIDAZOLAM_RESPIRATORY_MAX_PROPOFOL_EQUIVALENT
-    elif noxious:
+    elif noxious or airway_reflex:
         midaz_max = MIDAZOLAM_NOXIOUS_MAX_PROPOFOL_EQUIVALENT
     else:
         midaz_max = MIDAZOLAM_MAX_PROPOFOL_EQUIVALENT
@@ -204,8 +262,7 @@ def hypnotic_equivalent(
     sevo_val = _nonneg_drug_value(mac_sevo)
     sevo_share = sevo_val / (sevo_val + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo_val > 0.0 else 0.0
     gaba_share = 1.0 - (1.0 - propofol_share) * (1.0 - sevo_share)
-    synergy = MIDAZOLAM_PROPOFOL_BIS_SYNERGY if bis else MIDAZOLAM_PROPOFOL_SYNERGY
-    return ce_prop + midazolam * (1.0 + synergy * gaba_share)
+    return ce_prop + midazolam * (1.0 + MIDAZOLAM_PROPOFOL_SYNERGY * gaba_share)
 
 
 def opioid_equivalent(remi: float, fentanyl: float, morphine: float = 0.0, hydromorphone: float = 0.0) -> float:
@@ -289,8 +346,8 @@ def opioid_rate_fraction(
 
 
 class BISModel:
-    """Eleveld 2018 BIS with calibrated sevoflurane, ketamine, high-dose opioid,
-    and hypothermia adjustments.
+    """Eleveld 2018 BIS with calibrated sevoflurane, etomidate, midazolam,
+    ketamine, high-dose opioid, and hypothermia curves.
 
     Propofol uses Eleveld's age-dependent delay; non-propofol and arousal inputs
     use an age-independent monitor lag capped at 18 s (Pilge 2006), and
@@ -299,8 +356,11 @@ class BISModel:
 
     def __init__(self, patient: Patient):
         self.age_factor = math.exp(-0.00634837 * (patient.age - 35.0))
-        self.c50_typical = 3.079446890954557 * self.age_factor
-        self.c50 = self.c50_typical * patient.variability.propofol.ce50
+        preg_prop = patient.pregnancy.propofol_c50_factor
+        self.c50_typical = 3.079446890954557 * self.age_factor * preg_prop
+        raw_sens = float(patient.variability.propofol.ce50)
+        hyp_sens = raw_sens if (math.isfinite(raw_sens) and raw_sens > 0.0) else 1.0
+        self.c50 = self.c50_typical * hyp_sens
         self.baseline = 92.9824
         self.gamma_above = 1.4736185873429664
         self.gamma_below = 1.8939053122841638
@@ -308,16 +368,49 @@ class BISModel:
         self.monitor_delay = min(self.delay, 18.0)
         self.ischemia_delay = min(self.delay, 20.0)
         self.mac50 = SEVO_BIS_IC50_MAC
-        sevo_sens = patient.variability.propofol.ce50
-        self._sevo_mac50 = self.mac50 * sevo_sens
-        self._sevo_bs_c50 = SEVO_BIS_BS_C50 * sevo_sens
+        self._sevo_mac50 = self.mac50 * hyp_sens
+        self._sevo_bs_c50 = SEVO_BIS_BS_C50 * hyp_sens
         self._sevo_plateau = clamp(
             SEVO_BIS_PLATEAU_REF + SEVO_BIS_AGE_SLOPE * (patient.age - SEVO_BIS_AGE_REF),
             25.0,
             45.0,
         )
+        self._etomidate_c50 = ETOMIDATE_BIS_C50 * hyp_sens
+        self._etomidate_bs_c50 = ETOMIDATE_BIS_BS_C50 * hyp_sens
         self._midazolam_c50 = midazolam_loss_of_response(patient.age)
+        self._midazolam_bis_c50 = self._midazolam_c50 * MIDAZOLAM_BIS_C50_RATIO * hyp_sens
         self.initialize(self.baseline)
+
+    def _etomidate_bis(self, ce_etomidate: float) -> float:
+        """Etomidate BIS with Kaneda 2011 sigmoid-Emax floor and late supratherapeutic burst suppression."""
+        eto = _nonneg_drug_value(ce_etomidate)
+        if eto <= 0.0 or self._etomidate_c50 <= 0.0:
+            return self.baseline
+        ratio = eto / self._etomidate_c50
+        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+            return 0.0
+        osc_bis = ETOMIDATE_BIS_PLATEAU + (self.baseline - ETOMIDATE_BIS_PLATEAU) / (
+            1.0 + ratio**ETOMIDATE_BIS_GAMMA
+        )
+        bs_ratio = eto / self._etomidate_bs_c50
+        bs_keep = (
+            0.0
+            if bs_ratio > CONCENTRATION_RATIO_SATURATION * 1e6
+            else 1.0 / (1.0 + bs_ratio**ETOMIDATE_BIS_BS_GAMMA)
+        )
+        return osc_bis * bs_keep
+
+    def _midazolam_bis(self, ce_midazolam: float) -> float:
+        """Midazolam BIS with Glass 1997 / Morse 2002 ceiling above burst suppression."""
+        midaz = _nonneg_drug_value(ce_midazolam)
+        if midaz <= 0.0 or self._midazolam_bis_c50 <= 0.0:
+            return self.baseline
+        ratio = midaz / self._midazolam_bis_c50
+        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+            return MIDAZOLAM_BIS_PLATEAU
+        return MIDAZOLAM_BIS_PLATEAU + (self.baseline - MIDAZOLAM_BIS_PLATEAU) / (
+            1.0 + ratio**MIDAZOLAM_BIS_GAMMA
+        )
 
     def _effective_hypnotic_ce(
         self,
@@ -327,20 +420,22 @@ class BISModel:
         ce_midazolam: float = 0.0,
         mac_sevo: float = 0.0,
     ) -> float:
-        if ce_etomidate <= 0.0 and ce_midazolam <= 0.0:
-            return max(0.0, ce_prop) + max(0.0, ce_adjunct)
-        return (
-            hypnotic_equivalent(
-                ce_prop,
-                ce_etomidate,
-                ce_midazolam,
-                self._midazolam_c50,
-                self.age_factor,
-                bis=True,
-                mac_sevo=mac_sevo,
-            )
-            + max(0.0, ce_adjunct)
-        )
+        prop = _nonneg_drug_value(ce_prop)
+        adj = _nonneg_drug_value(ce_adjunct)
+        eto = _nonneg_drug_value(ce_etomidate)
+        midaz = _nonneg_drug_value(ce_midazolam)
+        if eto <= 0.0 and midaz <= 0.0:
+            return prop + adj
+        eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto)) if eto > 0.0 else 0.0
+        base_iv = prop + eto_peq
+        if midaz <= 0.0:
+            return base_iv + adj
+        midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
+        iv_share = min(base_iv / self.c50, 1.0) if self.c50 > 0.0 else 0.0
+        sevo = _nonneg_drug_value(mac_sevo)
+        sevo_share = sevo / (sevo + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo > 0.0 else 0.0
+        gaba_share = 1.0 - (1.0 - iv_share) * (1.0 - sevo_share)
+        return base_iv + midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share) + adj
 
     def initialize(
         self,
@@ -358,21 +453,23 @@ class BISModel:
     ) -> None:
         self._clock = 0.0
         self._prev_clock = 0.0
-        prop = max(0.0, ce_prop)
-        adj = max(0.0, ce_adjunct)
-        eto = max(0.0, ce_etomidate)
-        midaz = max(0.0, ce_midazolam)
-        sevo = max(0.0, mac_sevo)
-        ket = max(0.0, ce_ketamine)
-        opioid = max(0.0, ce_opioid)
+        prop = _nonneg_drug_value(ce_prop)
+        adj = _nonneg_drug_value(ce_adjunct)
+        eto = _nonneg_drug_value(ce_etomidate)
+        midaz = _nonneg_drug_value(ce_midazolam)
+        sevo = _nonneg_drug_value(mac_sevo)
+        ket = _nonneg_drug_value(ce_ketamine)
+        opioid = _nonneg_drug_value(ce_opioid)
+        safe_temp = float(temp_c) if math.isfinite(temp_c) else 37.0
+        safe_bis = float(bis) if math.isfinite(bis) else self.baseline
         self._prop_history: deque[tuple[float, float]] = deque([(0.0, prop)])
         self._sevo_eeg_mac = sevo
         eff_hyp = self._effective_hypnotic_ce(prop, adj, eto, midaz, sevo)
-        init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=temp_c)
+        init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=safe_temp)
         # Shared queue for all signals delayed by monitor_delay:
         # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset).
         self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float]] = deque(
-            [(0.0, adj, eto, midaz, sevo, ket, opioid, float(temp_c), 0.0, float(bis) - init_base)]
+            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, 0.0, safe_bis - init_base)]
         )
         cortical = clamp01(cortical_function)
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
@@ -380,15 +477,17 @@ class BISModel:
 
     def _propofol_bis(self, ce_prop: float) -> float:
         """Exact Eleveld 2018 BIS for propofol-equivalent Ce (mcg/mL)."""
-        if ce_prop <= 0.0 or self.c50 <= 0.0:
+        if ce_prop <= 0.0 or not math.isfinite(self.c50) or self.c50 <= 0.0:
             return self.baseline
+        if ce_prop >= 1e9:
+            return 0.0
         # NONMEM's smooth slope transition is on the concentration scale.
         switch = 1.0 / (1.0 + math.exp(-30.0 * max(-20.0, min(20.0, ce_prop - self.c50))))
         gamma = switch * self.gamma_above + (1.0 - switch) * self.gamma_below
         ratio = ce_prop / self.c50
         return (
             0.0
-            if ratio > CONCENTRATION_RATIO_SATURATION * 1e6
+            if ratio >= CONCENTRATION_RATIO_SATURATION * 1e6
             else self.baseline / (1.0 + ratio**gamma)
         )
 
@@ -412,16 +511,25 @@ class BISModel:
 
     def _propofol_ce_for_bis(self, target_bis: float) -> float:
         """Invert _propofol_bis(ce) = target_bis for ce >= 0."""
-        if target_bis >= self.baseline:
+        if (
+            math.isnan(target_bis)
+            or target_bis >= self.baseline
+            or not math.isfinite(self.c50)
+            or self.c50 <= 0.0
+        ):
             return 0.0
-        if target_bis <= 0.0 or self.c50 <= 0.0:
-            return self.c50 * CONCENTRATION_RATIO_SATURATION * 1e6
+        ce_sat = min(1e9, self.c50 * CONCENTRATION_RATIO_SATURATION * 1e6)
+        if target_bis <= 0.0:
+            return ce_sat
         odds = self.baseline / target_bis - 1.0
         gamma0 = self.gamma_above if target_bis < 0.5 * self.baseline else self.gamma_below
+        max_ratio = ce_sat / self.c50
+        if odds >= max_ratio**gamma0:
+            return ce_sat
         ce = self.c50 * (odds ** (1.0 / gamma0))
-        if abs(ce - self.c50) < 0.35:
-            lo = max(0.0, self.c50 - 0.35)
-            hi = self.c50 + 0.35
+        if abs(ce - self.c50) < 0.45:
+            lo = max(0.0, self.c50 - 0.45)
+            hi = self.c50 + 0.45
             for _ in range(28):
                 mid = 0.5 * (lo + hi)
                 if self._propofol_bis(mid) > target_bis:
@@ -429,7 +537,7 @@ class BISModel:
                 else:
                     hi = mid
             ce = 0.5 * (lo + hi)
-        return ce
+        return min(ce, ce_sat)
 
     def compute_bis(
         self,
@@ -439,8 +547,8 @@ class BISModel:
         ce_opioid: float = 0.0,
         temp_c: float = 37.0,
     ) -> float:
-        prop = max(0.0, ce_prop)
-        sevo = max(0.0, mac_sevo)
+        prop = _nonneg_drug_value(ce_prop)
+        sevo = _nonneg_drug_value(mac_sevo)
         if prop <= 0.0 and sevo <= 0.0:
             drug_bis = self.baseline
         elif sevo <= 0.0:
@@ -451,19 +559,20 @@ class BISModel:
             sevo_bis = self._sevoflurane_bis(sevo)
             drug_bis = self._propofol_bis(prop + self._propofol_ce_for_bis(sevo_bis))
         # Pure high-dose opioid EEG slowing above normal analgesic exposure.
-        opioid_excess = ce_opioid - OPIOID_NARCOSIS_THRESHOLD
+        opioid_excess = _nonneg_drug_value(ce_opioid) - OPIOID_NARCOSIS_THRESHOLD
         if opioid_excess > 0.0:
             drug_bis *= 1.0 - 0.38 * hill_function(opioid_excess, 8.0, 2.0)
-        if ce_ketamine > 0.0:
-            ket_effect = hill_function(ce_ketamine, 0.4, 1.5)
+        ket = _nonneg_drug_value(ce_ketamine)
+        if ket > 0.0:
+            ket_effect = hill_function(ket, KETAMINE_BIS_C50, KETAMINE_BIS_GAMMA)
             ket_shift = (
-                12.0
+                KETAMINE_BIS_EMAX
                 * ket_effect
-                * clamp01(drug_bis / 25.0)
-                * clamp01((self.baseline - drug_bis) / 25.0)
+                * (clamp01(drug_bis / KETAMINE_BIS_LOW_SPAN) ** 2)
+                * clamp01((self.baseline - drug_bis) / KETAMINE_BIS_UPPER_SPAN)
             )
             drug_bis = min(self.baseline, drug_bis + ket_shift)
-        if temp_c < 34.0:
+        if math.isfinite(temp_c) and temp_c < 34.0:
             # Hypothermia progressively slows cortical EEG activity below 34 °C
             # toward burst suppression (~24-27 °C) and electrocerebral silence
             # (~18-21 °C; Stecker 2001).
@@ -587,13 +696,17 @@ class BISModel:
             dist_in = float(disturbance_bis)
             cort_in = clamp01(cortical_function)
         else:
-            prop_in = max(0.0, ce_prop) if math.isfinite(ce_prop) else 0.0
-            sevo_in = max(0.0, mac_sevo) if math.isfinite(mac_sevo) else self._sevo_eeg_mac
-            adj_in = max(0.0, ce_adjunct) if math.isfinite(ce_adjunct) else 0.0
-            eto_in = max(0.0, ce_etomidate) if math.isfinite(ce_etomidate) else 0.0
-            midaz_in = max(0.0, ce_midazolam) if math.isfinite(ce_midazolam) else 0.0
-            ket_in = max(0.0, ce_ketamine) if math.isfinite(ce_ketamine) else 0.0
-            opioid_in = max(0.0, ce_opioid) if math.isfinite(ce_opioid) else 0.0
+            prop_in = _nonneg_drug_value(ce_prop)
+            sevo_in = (
+                self._sevo_eeg_mac
+                if math.isnan(mac_sevo)
+                else _nonneg_drug_value(mac_sevo)
+            )
+            adj_in = _nonneg_drug_value(ce_adjunct)
+            eto_in = _nonneg_drug_value(ce_etomidate)
+            midaz_in = _nonneg_drug_value(ce_midazolam)
+            ket_in = _nonneg_drug_value(ce_ketamine)
+            opioid_in = _nonneg_drug_value(ce_opioid)
             temp_in = float(temp_c) if math.isfinite(temp_c) else 37.0
             dist_in = float(disturbance_bis) if math.isfinite(disturbance_bis) else 0.0
             cort_in = clamp01(cortical_function) if math.isfinite(cortical_function) else self.cortical_function
@@ -680,15 +793,24 @@ class ClinicalResponseModel:
     approximations.
     """
 
-    def __init__(self, age: float, sevoflurane_mac: float = 1.0):
+    def __init__(self, age: float, sevoflurane_mac: float = 1.0, propofol_c50_factor: float = 1.0):
         # Heyse 2012 found one sevoflurane C50 shift for all clinical endpoints.
-        self.sevoflurane_mac = sevoflurane_mac
+        self.sevoflurane_mac = (
+            float(sevoflurane_mac)
+            if math.isfinite(sevoflurane_mac) and sevoflurane_mac > 0.0
+            else 1.0
+        )
+        prop_factor = (
+            clamp(float(propofol_c50_factor), 0.5, 2.0)
+            if math.isfinite(propofol_c50_factor) and propofol_c50_factor > 0.0
+            else 1.0
+        )
         # Schnider 1999 LOC Ce50 = 2.9 - 0.022 x age mcg/mL, scaled relative
         # to Bouillon's median age of 33.5. Noxious tolerance uses Eleveld's
         # gentler hypnotic age slope so elderly TIVA setup does not raise opioid targets.
         self.age_factor = (2.9 - 0.022 * age) / (2.9 - 0.022 * 33.5)
         self.noxious_age_factor = math.exp(-0.00634837 * (age - 33.5))
-        self.c50_prop = 6.68
+        self.c50_prop = 6.68 * prop_factor
         self.c50_remi = 1.01
         self.gamma_prop = 6.9
         self.gamma_remi = 0.72
@@ -784,15 +906,16 @@ class ClinicalResponseModel:
     def cardiovascular_response_fractions(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_lidocaine: float = 0.0,
-        *, intensity: float, ce_fentanyl: float = 0.0,
+        *, intensity: float, ce_fentanyl: float = 0.0, magnesium_mmol_l: float = 0.85,
     ) -> tuple[float, float]:
         """Pressure and HR fractions of the sympathetic stimulus left after drugs.
 
-        Kazama 1997: propofol alone lowers baseline BP without blunting the
-        stimulus-related rise, so IV hypnotics only potentiate the other drugs.
-        ce_remi excludes fentanyl, which has separate fits with propofol and
-        lowers the inhaled agents' requirement; other opioids use the Bouillon 2004a
-        surface.
+        Uses three smooth, intrinsically monotonic pathways separated from the
+        somatic/EEG response surface: (1) unified mu-opioid exposure with saturable
+        propofol potentiation (propofol alone leaves stimulus rises intact; Kazama 1997),
+        (2) volatile MAC-BAR plus additive N2O shifted by unified mu-opioid and
+        ketamine up to saturating ceilings (Daniel 1998; Katoh 1999a; Bi 2013; Chen 2021),
+        and (3) bounded ketamine NMDA antinociception plus lidocaine block.
         """
         ce_fentanyl = _nonneg_drug_value(ce_fentanyl)
         ce_remi = _nonneg_drug_value(ce_remi)
@@ -803,159 +926,85 @@ class ClinicalResponseModel:
         ce_lidocaine = _nonneg_drug_value(ce_lidocaine)
         if not math.isfinite(intensity) or intensity <= 0.0:
             return 1.0, 1.0
-        sevo_mac = max(0.0, mac_sevo) / self.sevoflurane_mac
-        base_prop_units = ce_prop_pos / self.c50_prop
-        ket_units = LARYNGOSCOPY_INTENSITY * ce_ket_pos / KETAMINE_MAC_EQUIVALENT * self.mac_reference / 2.59
-        mac_bar_c50 = FENTANYL_MAC_BAR_C50 * (max(0.5, intensity / 1.25) ** 5.0)
-        ket_analgesia = (
-            1.0 + 0.25 * (min(ce_ket_pos / 0.65, 1e100) ** 1.1)
-            if ce_ket_pos > 0.0
-            else 1.0
-        )
-        one_minus_lido = 1.0 - min(1.0, LIDOCAINE_BLOCK_PER_MCG_ML * max(0.0, ce_lidocaine))
-        if one_minus_lido <= 0.0:
-            return 0.0, 0.0
-        # Kazama 1997 fentanyl fits were calibrated at intubation intensity (1.64);
-        # milder stimuli (e.g. incision 1.25) require proportionally less fentanyl.
-        intensity_scale = clamp(intensity / 1.64, 0.5, 1.5)
-        fent_p_c50 = FENTANYL_PRESSURE_C50 * intensity_scale
-        fent_hr_c50 = FENTANYL_HR_C50 * intensity_scale
-        prop_ket_scale = ce_prop_pos / 3.4 + 1.2 * ce_ket_pos / KETAMINE_MAC_EQUIVALENT
-        prop_hr_depth = (
-            hill_function(ce_prop_pos, FENTANYL_HR_PROP_C50, FENTANYL_HR_PROP_GAMMA)
-            if ce_prop_pos > 0.0
+
+        lido_block = (
+            LIDOCAINE_CV_BLOCK_MAX * math.tanh(LIDOCAINE_BLOCK_PER_MCG_ML * ce_lidocaine / LIDOCAINE_CV_BLOCK_MAX)
+            if ce_lidocaine > 0.0
             else 0.0
         )
-        sevo_hr_weight = clamp01((sevo_mac - 0.10) / 0.30) if sevo_mac > 0.10 else 0.0
-        gm1 = self.gamma_prop - 1.0
+        one_minus_lido = 1.0 - lido_block
 
-        def _eval_opioid(remi_val: float, fent_val: float) -> tuple[float, float]:
-            # Daniel 1998: Katoh's volatile MAC-BAR opioid shift applies to volatile
-            # agents while N2O adds linearly (~0.55 MAC) without multiplying by shift.
-            # Katoh 1999a calibrated FENTANYL_MAC_BAR_C50 at skin incision (1.25);
-            # stronger stimuli like intubation (1.64) require much higher opioid
-            # concentrations to blunt volatile MAC-BAR (Albertin 2005; Takaki 2024).
-            remi_as_fent = remi_val / FENTANYL_REMI_POTENCY
-            effective_fent_mac_bar = fent_val + (remi_as_fent if sevo_mac > 0.0 else 0.0)
-            inhaled_shift = (
-                1.0 + (min(effective_fent_mac_bar, 8.0) / mac_bar_c50) ** FENTANYL_MAC_BAR_GAMMA
-                if effective_fent_mac_bar > 0.0 and sevo_mac > 0.0
+        # Exact Loewe additivity across mu-opioids in remifentanil equivalents (ng/mL).
+        op_eq = ce_remi + FENTANYL_REMI_POTENCY * ce_fentanyl
+        i_intub = clamp(intensity / 1.64, 0.35, 2.5)
+        i_inc = clamp(intensity / 1.25, 0.4, 2.5)
+
+        # Pathway 1: mu-opioid suppression with saturable propofol potentiation.
+        if op_eq > 0.0:
+            m_prop_p = (
+                1.0 + CV_OPIOID_PRESSURE_PROP_ALPHA * hill_function(
+                    ce_prop_pos, CV_OPIOID_PRESSURE_PROP_C50, 1.0,
+                )
+                if ce_prop_pos > 0.0
                 else 1.0
             )
-            opioid_boost = (
-                1.0 + min(remi_val / (self.c50_remi * intensity), 1e100) ** self.gamma_remi
-                if remi_val > 0.0
+            c50_op_p = CV_OPIOID_PRESSURE_C50 * (i_intub ** CV_OPIOID_PRESSURE_INTENSITY_EXP)
+            u_op_p = min(op_eq * m_prop_p / c50_op_p, 1e6)
+            s_op_p = math.exp(-min(700.0, _LN2 * (u_op_p ** CV_OPIOID_PRESSURE_GAMMA)))
+
+            m_prop_h = (
+                1.0 + CV_OPIOID_HR_PROP_ALPHA * hill_function(
+                    ce_prop_pos, CV_OPIOID_HR_PROP_C50, CV_OPIOID_HR_PROP_GAMMA,
+                )
+                if ce_prop_pos > 0.0
                 else 1.0
             )
-            inhaled_units = self._noxious_units(0.0, mac_sevo * inhaled_shift, mac_n2o, 0.0)
-            additive_scaled = (ket_units * opioid_boost + inhaled_units) * ket_analgesia / intensity
-            slope_boost = opioid_boost * ket_analgesia
-            prop_units = base_prop_units
-            prop_scaled = min(prop_units / intensity, 1e35)
-            if additive_scaled > 0.0 and prop_scaled > 0.0:
-                def _ratio_slope(x: float) -> float:
-                    xc = min(x, 1e35)
-                    xg1 = xc**gm1
-                    ux = min(slope_boost * xc + additive_scaled, 1e35)
-                    ug1 = ux**gm1
-                    return xg1 / (1.0 + xg1 * xc) - slope_boost * ug1 / (1.0 + ug1 * ux)
+            c50_op_h = CV_OPIOID_HR_C50 * (i_intub ** CV_OPIOID_HR_INTENSITY_EXP)
+            u_op_h = min(op_eq * m_prop_h / c50_op_h, 1e6)
+            s_op_h = 1.0 / (1.0 + (u_op_h ** CV_OPIOID_HR_GAMMA))
+        else:
+            s_op_p = 1.0
+            s_op_h = 1.0
 
-                if _ratio_slope(prop_scaled) > 0.0:
-                    lo, hi = 0.0, prop_scaled
-                    for _ in range(28):
-                        mid = 0.5 * (lo + hi)
-                        if _ratio_slope(mid) < 0.0:
-                            lo = mid
-                        else:
-                            hi = mid
-                    prop_scaled = 0.5 * (lo + hi)
-                    prop_units = prop_scaled * intensity
-            units = (prop_units + ket_units) * opioid_boost + inhaled_units
-            effect = self._effect(units, 0.0, intensity, ce_ketamine=ce_ket_pos)
-            baseline = self._effect(prop_units, 0.0, intensity)
-            # Ratio of survival probabilities, evaluated without subtracting near-one values.
-            if prop_units > 0.0 and (prop_units / intensity > 1e25 or units * ket_analgesia / intensity > 1e25):
-                unit_ratio = min(prop_units / max(1e-300, units * ket_analgesia), 1.0)
-                remaining = unit_ratio ** self.gamma_prop
-            else:
-                remaining = (1.0 + baseline) / (1.0 + effect)
-            fent_exposure = (
-                min(fent_val / fent_p_c50, 1e60) ** FENTANYL_PRESSURE_GAMMA
-                if fent_val > 0.0
-                else 0.0
-            )
-            p_main = (
-                remaining * math.exp(-min(700.0, _LN2 * fent_exposure * prop_ket_scale))
-                if fent_exposure > 0.0 and prop_ket_scale > 0.0
-                else remaining
-            )
-            # Monotonic direct-opioid ceilings so lone opioids blunt stimulation
-            # without distorting the calibrated propofol-remifentanil or
-            # sevoflurane MAC-BAR surfaces (Kazama 1997; Katoh 1999a; Albertin 2005).
-            lone_remi = (
-                1.0 / (1.0 + min(remi_val / (12.0 * intensity_scale), 1e60) ** 3.0)
-                if remi_val > 0.0
-                else 1.0
-            )
-            direct_fent_p = math.exp(-min(700.0, _LN2 * fent_exposure * 0.65)) if fent_exposure > 0.0 else 1.0
-            p_out = min(p_main, direct_fent_p * lone_remi)
-            # Kazama's fentanyl HR denominator applies alongside IV hypnotics and
-            # lone opioids; under volatile anesthesia, equipotent remifentanil (and
-            # morphine/hydromorphone mapped to remi) shares the same HR attenuation
-            # ceiling (Katoh 1999a, 1999b; Albertin 2004). Taking min(remaining, ...)
-            # keeps attenuation strictly monotonic across all seven drugs, avoids
-            # double-counting at incision, and matches equipotent opioids across
-            # incision and intubation under pure sevoflurane.
-            hr_opioid_sevo = fent_val + sevo_hr_weight * remi_as_fent
-            hr_denom = (
-                1.0
-                + FENTANYL_HR_LONE_FLOOR
-                * (min(hr_opioid_sevo / fent_hr_c50, 1e60) ** FENTANYL_HR_GAMMA if hr_opioid_sevo > 0.0 else 0.0)
-                + (1.0 - FENTANYL_HR_LONE_FLOOR)
-                * prop_hr_depth
-                * (min(fent_val / fent_hr_c50, 1e60) ** FENTANYL_HR_GAMMA if fent_val > 0.0 else 0.0)
-            )
-            h_out = min(remaining, lone_remi / hr_denom)
-            return p_out, h_out
+        ket_frac = hill_function(ce_ket_pos, CV_KETAMINE_C50, CV_KETAMINE_GAMMA) if ce_ket_pos > 0.0 else 0.0
 
-        # Single-opioid (or opioid-free) fast path preserves calibrated surfaces exactly.
-        if ce_remi <= 0.0 or ce_fentanyl <= 0.0:
-            p_val, h_val = _eval_opioid(ce_remi, ce_fentanyl)
-            return p_val * one_minus_lido, h_val * one_minus_lido
-
-        # Combined remifentanil + fentanyl: solve the exact Loewe additivity isobole
-        # f_R(R / lambda) = f_F(F / (1 - lambda)) for lambda in (0, 1). Because f_R and f_F
-        # are non-increasing in every drug, this preserves exact single-opioid limits,
-        # eliminates infra-additive humps on opioid splits, and stays strictly monotonic.
-        p_r_self, h_r_self = _eval_opioid(ce_remi, 0.0)
-        p_f_self, h_f_self = _eval_opioid(0.0, ce_fentanyl)
-
-        def _loewe_root(idx: int, bound: float) -> float:
-            if bound <= 0.0:
-                return 0.0
-            # Bisect on log-odds u = logit(lambda) so extreme opioid ratios remain
-            # resolved without 1 - lambda float cancellation.
-            r_cap = min(ce_remi, 1e9)
-            f_cap = min(ce_fentanyl, 1e9)
-            lo, hi = -60.0, 60.0
-            val_r = val_f = bound
-            for _ in range(48):
-                mid = 0.5 * (lo + hi)
-                r_scaled = min(r_cap * (1.0 + math.exp(-mid)), 1e9)
-                f_scaled = min(f_cap * (1.0 + math.exp(mid)), 1e9)
-                val_r = _eval_opioid(r_scaled, 0.0)[idx]
-                val_f = _eval_opioid(0.0, f_scaled)[idx]
-                if val_r < val_f:
-                    lo = mid
+        # Pathway 2: volatile MAC-BAR + additive N2O with shared bounded opioid/ketamine shift.
+        sevo_scale = (
+            self.sevoflurane_mac
+            if math.isfinite(self.sevoflurane_mac) and self.sevoflurane_mac > 0.0
+            else 1.0
+        )
+        sevo_mac = mac_sevo / sevo_scale if mac_sevo > 0.0 else 0.0
+        if sevo_mac > 0.0 or mac_n2o > 0.0:
+            if sevo_mac > 0.0 and (op_eq > 0.0 or ket_frac > 0.0):
+                if op_eq > 0.0:
+                    c50_sh = CV_SEVO_OPIOID_SHIFT_C50 * (i_inc ** CV_SEVO_OPIOID_SHIFT_INTENSITY_EXP)
+                    x_op = min(op_eq / c50_sh, 1e6) ** CV_SEVO_OPIOID_SHIFT_GAMMA
                 else:
-                    hi = mid
-                if abs(val_r - val_f) <= 1e-12:
-                    break
-            return min(bound, 0.5 * (val_r + val_f))
+                    x_op = 0.0
+                x_shift = x_op + CV_KETAMINE_SEVO_SHIFT * ket_frac
+                shift_tot = 1.0 + x_shift / (1.0 + x_shift / CV_SEVO_OPIOID_SHIFT_MAX)
+            else:
+                shift_tot = 1.0
+            mac_bar_50 = CV_INH_MAC_BAR_50 * (i_inc ** CV_INH_INTENSITY_EXP)
+            u_inh = min((sevo_mac * shift_tot + mac_n2o) / mac_bar_50, 1e6)
+            s_inh = math.exp(-min(700.0, _LN2 * (u_inh ** CV_INH_GAMMA)))
+        else:
+            s_inh = 1.0
 
-        pressure = _loewe_root(0, min(p_r_self, p_f_self)) * one_minus_lido
-        hr = _loewe_root(1, min(h_r_self, h_f_self)) * one_minus_lido
-        return pressure, hr
+        # Pathway 3: bounded NMDA antinociception for ketamine, lidocaine block,
+        # and magnesium sulfate inhibition of intubation catecholamine release
+        # (James 1989: 60 mg/kg -> serum Mg 2.95 mmol/L cuts intubation SBP rise ~63%
+        # and norepinephrine surge ~65%, with milder HR attenuation).
+        mg_val = float(magnesium_mmol_l) if math.isfinite(magnesium_mmol_l) else 0.85
+        if mg_val > 1.1:
+            mg_hill = hill_function(mg_val - 1.1, 0.95, 2.0)
+            mg_p_keep = 1.0 - 0.65 * mg_hill
+            mg_h_keep = 1.0 - 0.35 * mg_hill
+        else:
+            mg_p_keep = mg_h_keep = 1.0
+        shared = s_inh * (1.0 - CV_KETAMINE_DIRECT_EMAX * ket_frac) * one_minus_lido
+        return s_op_p * shared * mg_p_keep, s_op_h * shared * mg_h_keep
 
 
 __all__ = [

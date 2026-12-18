@@ -239,17 +239,29 @@ def test_airway_removal_and_stopping_ventilation_use_unassisted_breathing(advanc
 
 
 def test_intubation_uses_unscaled_cardiovascular_hypnotic_ce(engine_factory):
-    """check_intubation evaluates cardiovascular_hypnotic_ce without BIS age_factor or EEG ceiling artifacts."""
+    """check_intubation evaluates cardiovascular_hypnotic_ce without BIS EEG-curve or ceiling artifacts."""
     young = engine_factory(
         config=SimulationConfig(mode="awake"), start=True, age=20, weight=65, height=165, sex="female",
     )
     young.pk["etomidate"].state.ce = 0.255
     young.pk["succinylcholine"].state.ce = 5.0
     young.step(0.01)
-    assert young.state.hypnotic_ce > 1.75
-    assert cardiovascular_hypnotic_ce(young) < 1.65
+    assert young.state.hypnotic_ce < cardiovascular_hypnotic_ce(young) < 1.65
     feedback = check_intubation(young)
     assert feedback is not None and feedback.code == "intubation_awareness"
+
+    # Straddle ce_floor = 0.55 * bis.c50 so reading BIS-ceilinged state.hypnotic_ce
+    # would falsely flag awake_intubation while cardiovascular_hypnotic_ce passes
+    # sustained-hypnosis gating (blocked only by intact unparalyzed airway reflexes).
+    mid_straddle = engine_factory(
+        config=SimulationConfig(mode="awake"), start=True, age=25, weight=70, height=175, sex="male",
+    )
+    mid_straddle.pk["midazolam"].state.ce = 350.0
+    mid_straddle.step(0.01)
+    ce_floor = 0.55 * float(mid_straddle.bis.c50)
+    assert mid_straddle.state.hypnotic_ce < ce_floor < cardiovascular_hypnotic_ce(mid_straddle)
+    fb_straddle = check_intubation(mid_straddle)
+    assert fb_straddle is not None and fb_straddle.code == "airway_reflexes_intact"
 
     mid = engine_factory(
         config=SimulationConfig(mode="awake"), start=True, age=40, weight=70, height=175, sex="male",
@@ -257,7 +269,7 @@ def test_intubation_uses_unscaled_cardiovascular_hypnotic_ce(engine_factory):
     mid.pk["midazolam"].state.ce = 400.0
     mid.pk["succinylcholine"].state.ce = 5.0
     mid.step(0.01)
-    assert mid.state.hypnotic_ce < 1.5
+    assert mid.state.hypnotic_ce < 2.2
     assert cardiovascular_hypnotic_ce(mid) > 3.0
     assert check_intubation(mid) is None
 
@@ -838,3 +850,49 @@ def test_sugammadex_sux_wording_independent_intubation_note_and_blocked_laryngos
     assert fb_blk is not None and fb_blk.blocked
     advance_time(sp, 15.0, dt=0.5, monitors=False)
     assert sp.state.laryngospasm == 0.0
+
+
+@pytest.mark.clinical
+def test_non_paralyzed_intubation_requires_airway_reflex_suppression(engine_factory, advance_time):
+    """Erhan 2003, Woods and Allam 2005: etomidate or ketamine alone (or etomidate with routine fentanyl)
+    does not suppress laryngeal reflexes enough for non-paralyzed tracheal intubation, whereas
+    propofol or adequate neuromuscular blockade allows intubation."""
+    for drug, dose in (("etomidate", 21.0), ("ketamine", 140.0)):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+            start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+        )
+        eng.give_drug_bolus(drug, dose)
+        advance_time(eng, 60.0, dt=1.0, monitors=False)
+        fb = check_intubation(eng)
+        assert fb is not None and fb.blocked and fb.code == "airway_reflexes_intact"
+
+    etom_fent = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+    )
+    etom_fent.give_drug_bolus("fentanyl", 140.0)
+    advance_time(etom_fent, 120.0, dt=1.0, monitors=False)
+    etom_fent.give_drug_bolus("etomidate", 21.0)
+    advance_time(etom_fent, 60.0, dt=1.0, monitors=False)
+    fb_ef = check_intubation(etom_fent)
+    assert fb_ef is not None and fb_ef.blocked and fb_ef.code == "airway_reflexes_intact"
+
+    etom_roc = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+    )
+    etom_roc.give_drug_bolus("etomidate", 21.0)
+    etom_roc.give_drug_bolus("roc", 42.0)
+    advance_time(etom_roc, 90.0, dt=1.0, monitors=False)
+    assert check_intubation(etom_roc) is None
+
+    prop = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+    )
+    prop.give_drug_bolus("fentanyl", 140.0)
+    advance_time(prop, 120.0, dt=1.0, monitors=False)
+    prop.give_drug_bolus("propofol", 175.0)
+    advance_time(prop, 60.0, dt=1.0, monitors=False)
+    assert check_intubation(prop) is None

@@ -200,9 +200,9 @@ class GlucoseModel:
             1.0 + (0.6 if self.type2_diabetes else 1.8) * preg_ir
         )
 
-        # Calibrate resting hepatic EGP so normoglycemic/chronic-diabetic baselines start in
-        # equilibrium without baking acute non-diabetic hyperglycemia or severe glycosuria into EGP.
-        max_setpoint = 240.0 if self.type2_diabetes else 125.0
+        # Calibrate resting hepatic EGP so normoglycemic, stress-hyperglycemic, and
+        # chronic-diabetic baselines start in equilibrium without baking severe glycosuria into EGP.
+        max_setpoint = 240.0 if self.type2_diabetes else 180.0
         self._g_setpoint_mg_dl = clamp(self.baseline_glucose_mg_dl, 70.0, max_setpoint)
         rest_rd = self._compute_rd_mg_kg_min(
             self._g_setpoint_mg_dl,

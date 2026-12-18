@@ -226,9 +226,17 @@ def test_renal_glycosuria_and_osmotic_diuresis_healthy_vs_t2d(engine_factory, ad
 def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_rescue(engine_factory, advance_time):
     """Pramming 1988 / Mitrakou 1991 / Moore and Woollard 2005: IV insulin overdose causes severe
     hypoglycemia with neuroglycopenic cortical dysfunction and unresponsiveness that recovers on D10W or D50W."""
-    d10 = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), start=True)
+    def _advance_normokalemic(eng, total_s: float) -> None:
+        # Replete potassium as insulin shifts K+ intracellularly so the test isolates
+        # neuroglycopenia from hypokalemic VT/VF arrest (K+ < 3.2 mmol/L).
+        for _ in range(round(total_s / 10.0)):
+            advance_time(eng, 10.0, dt=10.0, monitors=False)
+            if eng.state.potassium < 3.5:
+                eng.hemo.fluids.add_kcl(3.0)
+
+    d10 = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1), start=True)
     d10.give_drug_bolus("insulin", 25.0)
-    advance_time(d10, 1500.0, dt=10.0, monitors=False)
+    _advance_normokalemic(d10, 1500.0)
     assert d10.state.glucose < 35.0
     assert d10.cerebral.hypoglycemic_dysfunction > 0.40
     assert d10.cerebral.cortical_function < 0.70
@@ -239,8 +247,8 @@ def test_neuroglycopenic_dysfunction_from_insulin_overdose_and_d10w_vs_d50w_resc
     d50.give_d50w(50.0)   # 25 g dextrose
     assert d10.actions.total(ACTION_FLUID, "d10w") == pytest.approx(100.0)
     assert d50.actions.total(ACTION_FLUID, "d50w") == pytest.approx(50.0)
-    advance_time(d10, 600.0, dt=10.0, monitors=False)
-    advance_time(d50, 600.0, dt=10.0, monitors=False)
+    _advance_normokalemic(d10, 600.0)
+    _advance_normokalemic(d50, 600.0)
 
     # Both reverse neuroglycopenia cleanly, while D10W avoids excessive rebound hyperglycemia (Moore and Woollard 2005).
     assert d10.cerebral.unresponsiveness < 0.25
@@ -791,3 +799,47 @@ def test_tanaka_2005_sevoflurane_blunts_glucose_stimulated_insulin(engine_factor
     suppression = 1.0 - peak_sevo_delta / max(1e-6, peak_awake_delta)
     assert 0.55 <= suppression <= 0.88
     assert sevo.state.glucose > awake.state.glucose + 10.0
+
+
+@pytest.mark.clinical
+def test_surgical_hyperglycemia_blunted_by_epidural_and_high_dose_opioid(engine_factory, advance_time):
+    """Lattermann 2002 (N=16 colorectal surgery: GA +40 vs GA+EDA +13 mg/dL, -68%);
+    Schricker 2001 (remifentanil-based anesthesia lowers surgical endogenous glucose production):
+    neuraxial analgesia and high-dose remifentanil attenuate intraoperative surgical hyperglycemia."""
+    ga = engine_factory(
+        config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=2.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=60.0, weight=70.0, height=170.0, sex="male", surgical_site="lower_abdominal",
+    )
+    eda = copy.deepcopy(ga)
+    eda.place_epidural()
+    eda.give_epidural_bolus("bupivacaine", 15.0)
+    eda.set_epidural_infusion(8.0)
+    advance_time(eda, 1500.0, dt=2.0, monitors=False)
+
+    hi_op = copy.deepcopy(ga)
+    hi_op.enable_tci("remi", 10.0)
+    advance_time(hi_op, 300.0, dt=2.0, monitors=False)
+
+    g0_ga, g0_eda, g0_op = ga.state.glucose, eda.state.glucose, hi_op.state.glucose
+    for eng in (ga, eda, hi_op):
+        eng.start_disturbance("stim_sustained_surgery")
+        advance_time(eng, 5400.0, dt=5.0, monitors=False)
+
+    d_ga = ga.state.glucose - g0_ga
+    d_eda = eda.state.glucose - g0_eda
+    d_op = hi_op.state.glucose - g0_op
+    assert d_ga > 18.0
+    assert d_eda < 0.65 * d_ga
+    assert d_op < 0.80 * d_ga
+
+
+@pytest.mark.clinical
+def test_non_diabetic_preop_stress_hyperglycemia_holds_baseline(engine_factory, advance_time):
+    """Preoperative stress hyperglycemia (160 mg/dL in non-diabetic adult) holds near baseline
+    during unstimulated anesthesia rather than artificially plunging toward 125 mg/dL."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        start=True, baseline_glucose=160.0,
+    )
+    advance_time(eng, 3600.0, dt=5.0, monitors=False)
+    assert 150.0 <= eng.state.glucose <= 170.0
