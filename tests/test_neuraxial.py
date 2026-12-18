@@ -775,3 +775,20 @@ def test_langesaeter_2008_dyer_2009_term_pregnancy_spinal_svr_and_t4_cesarean_th
         analgesia = nm.surgical_analgesia("lower_abdominal")
         assert analgesia <= prev + 1e-9
         prev = analgesia
+
+
+@pytest.mark.clinical
+def test_ob_spinal_phenylephrine_reflex_bradycardia_and_co_drop(engine_factory, advance_time):
+    """Dyer 2009 / Stewart 2010: prophylactic phenylephrine 100 mcg/min during cesarean spinal
+    anesthesia maintains MAP near baseline while lowering HR and maternal cardiac output."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+        age=30.0, weight=78.0, height=165.0, sex="female", gestational_age_weeks=39.0,
+    )
+    b_map, b_hr, b_co = eng.state.map, eng.state.hr, eng.state.co
+    eng.give_spinal("bupivacaine", 12.0)
+    eng.set_drug_rate("phenyl", 100.0)
+    advance_time(eng, 600.0, dt=1.0, monitors=False)
+    assert abs(eng.state.map - b_map) < 8.0
+    assert eng.state.hr < b_hr - 12.0
+    assert eng.state.co < b_co * 0.88

@@ -28,7 +28,9 @@ from .projection import (
     FLUMAZENIL_KB_NG_ML,
     NALOXONE_KB_NG_ML,
     _combine_coma_tolerance,
+    airway_reflex_tolerance,
     cardiovascular_hypnotic_ce,
+    cardiovascular_propofol_ce,
     central_muscle_strength,
     extubation_tolerance,
     is_arterial_mechanical_perfusing,
@@ -186,6 +188,20 @@ def check_intubation(engine: SimulationEngine) -> ActionFeedback | None:
             "Patient gags and resists; tube not placed.",
             blocked=True,
         )
+    if not in_arrest and not _deep_non_drug_coma(engine) and strength > 0.5:
+        ce_floor = 0.55 * max(0.5, float(engine.bis.c50))
+        airway_tol = airway_reflex_tolerance(engine, include_non_drug=False)
+        has_airway_suppression = (
+            cardiovascular_propofol_ce(engine) >= ce_floor
+            or engine.state.mac_sevo >= 1.5
+            or airway_tol >= 0.15
+        )
+        if not has_airway_suppression:
+            return ActionFeedback(
+                "airway_reflexes_intact",
+                "Vocal cords remain reactive without muscle relaxation or airway-reflex suppression; give a neuromuscular blocker or deepen anesthesia.",
+                blocked=True,
+            )
     if not in_arrest and unconscious < 0.5 and strength <= 0.5:
         return ActionFeedback(
             "intubation_awareness",

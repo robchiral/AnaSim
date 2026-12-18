@@ -651,7 +651,7 @@ def test_stage2_sga_and_fona_removal_triggers_extubation_stimulus(engine_factory
 @pytest.mark.clinical
 def test_sga_and_opa_pressor_attenuation_and_light_plane_laryngospasm(engine_factory, advance_time):
     """Under unopioided propofol (Hickey 1990; Wilson 1992), SGA and OPA elicit smaller, shorter
-    pressor/HR surges than ETT; deep opioid-propofol TIVA blunts both (Kazama 1998); light Stage II
+    pressor/HR surges than ETT; deep opioid-propofol TIVA blunts both (Kazama 1998a); light Stage II
     placement provokes laryngospasm (stronger for SGA than OPA; Tanaka 1999, Casati 1999), while
     aborted awake attempts elicit a brief pressor bump without glottic spasm."""
     base = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
@@ -691,7 +691,7 @@ def test_sga_and_opa_pressor_attenuation_and_light_plane_laryngospasm(engine_fac
     assert 8.0 < opa_map < sga_map and 8.0 < opa_hr < sga_hr < ett_hr
     assert sga_map_90 < 3.0 and opa_map_90 < 3.0 and ett_map_90 > 12.0
 
-    # Deep opioid-propofol TIVA strongly blunts OPA and SGA pressor surges (Kazama 1998).
+    # Deep opioid-propofol TIVA strongly blunts OPA and SGA pressor surges (Kazama 1998a).
     deep = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=1), start=True)
     deep.set_airway_mode("Mask")
     deep.set_fgf(8.0, 0.0)
@@ -954,3 +954,195 @@ def test_esophageal_intubation_keeps_pharyngeal_collapse_and_zero_initial_etco2(
     advance_time(eng, 10.0, dt=0.5, monitors=False)
     assert eng.airway_crisis.esophageal_breaths_delivered > 0
     assert eng.state.etco2 > 0.0
+
+
+@pytest.mark.clinical
+def test_etomidate_and_ketamine_preserve_airway_reflexes_for_sga(engine_factory, advance_time):
+    """Uzun 2007 (N=50, remifentanil + propofol 2.5 vs etomidate 0.3 mg/kg): propofol suppresses
+    supraglottic airway reflexes cleanly while etomidate and ketamine leave laryngeal reflexes
+    reactive and provoke SGA laryngospasm."""
+    def _peak_sga_spasm(drug: str, dose_mg: float, *, remi_bolus: float = 0.0) -> float:
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=0.5, rng_seed=3),
+            start=True, age=40.0, weight=70.0, height=170.0, sex="male",
+        )
+        if remi_bolus > 0.0:
+            eng.give_drug_bolus("remi", remi_bolus)
+            advance_time(eng, 30.0, dt=0.5, monitors=False)
+        eng.give_drug_bolus(drug, dose_mg)
+        advance_time(eng, 60.0, dt=0.5, monitors=False)
+        eng.attempt_sga()
+        peak = 0.0
+        for _ in range(40):
+            advance_time(eng, 0.5, dt=0.5, monitors=False)
+            peak = max(peak, eng.laryngospasm_severity)
+        return peak
+
+    prop_spasm = _peak_sga_spasm("propofol", 175.0, remi_bolus=35.0)
+    etom_spasm = _peak_sga_spasm("etomidate", 21.0, remi_bolus=35.0)
+    ket_spasm = _peak_sga_spasm("ketamine", 140.0)
+    assert prop_spasm < 0.15
+    assert etom_spasm > 0.45
+    assert ket_spasm > 0.45
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_tracheal_extubation_sympathoadrenal_surge_and_blunting(engine_factory, advance_time):
+    """Lowrie 1992, Shajar 1999, Nishina 1995, Dyson 1990, Lee 2009a: tracheal extubation elicits
+    a transient MAP/HR/BIS surge blunted by remifentanil, fentanyl, and esmolol; esophageal ETT
+    removal does not fire it, re-intubation clears it, and peaks stay dt-invariant."""
+    def _extub_peaks(*, remi_ce: float = 0.0, fent_mcg: float = 0.0, esmolol_mg: float = 0.0, dt: float = 1.0):
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", tci_enabled=True, dt=dt, rng_seed=1),
+            start=True, age=45.0, weight=70.0, height=170.0, sex="male",
+        )
+        eng.set_airway_mode("ETT")
+        eng.set_vent_power(False)
+        eng.enable_tci("propofol", 0.5)
+        if remi_ce > 0.0:
+            eng.enable_tci("remi", remi_ce)
+        advance_time(eng, 240.0, dt=2.0, monitors=False)
+        if fent_mcg > 0.0:
+            eng.give_drug_bolus("fentanyl", fent_mcg)
+            advance_time(eng, 180.0, dt=1.0, monitors=False)
+        if esmolol_mg > 0.0:
+            eng.give_drug_bolus("esmolol", esmolol_mg)
+            advance_time(eng, 90.0, dt=1.0, monitors=False)
+        m0, h0, b0 = eng.state.map, eng.state.hr, eng.state.bis
+        eng.set_airway_mode("Mask")
+        pm, ph, pb = m0, h0, b0
+        for _ in range(round(120.0 / dt)):
+            advance_time(eng, dt, dt=dt, monitors=False)
+            pm = max(pm, eng.state.map)
+            ph = max(ph, eng.state.hr)
+            pb = max(pb, eng.state.bis)
+        return pm - m0, ph - h0, pb - b0
+
+    dm0, dh0, db0 = _extub_peaks()
+    dm_remi, dh_remi, _ = _extub_peaks(remi_ce=1.5)
+    dm_fent, dh_fent, _ = _extub_peaks(fent_mcg=140.0)
+    dm_esmo, dh_esmo, _ = _extub_peaks(esmolol_mg=105.0)
+    dm_fine, dh_fine, _ = _extub_peaks(dt=0.2)
+
+    assert 12.0 <= dm0 <= 30.0 and 14.0 <= dh0 <= 26.0 and db0 >= 4.0
+    assert dm_remi < 0.55 * dm0 and dh_remi < 0.45 * dh0
+    assert dm_fent < 0.50 * dm0 and dh_fent < 0.40 * dh0
+    assert dm_esmo < 0.60 * dm0 and dh_esmo < 0.55 * dh0
+    assert abs(dm_fine - dm0) < 1.5 and abs(dh_fine - dh0) < 1.0
+
+    esoph = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    esoph.set_airway_mode("ETT")
+    esoph.set_esophageal_intubation(True)
+    esoph.set_airway_mode("Mask")
+    assert "stim_extubation_pulse" not in esoph._airway_stimuli
+
+    reint = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
+    reint.set_airway_mode("ETT")
+    reint.set_airway_mode("Mask")
+    assert "stim_extubation_pulse" in reint._airway_stimuli
+    reint.set_airway_mode("ETT")
+    assert "stim_extubation_pulse" not in reint._airway_stimuli
+
+    arrest = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    arrest.set_rhythm("VFIB")
+    advance_time(arrest, 15.0, dt=1.0, monitors=False)
+    arrest.set_airway_mode("Mask")
+    assert "stim_extubation_pulse" not in arrest._airway_stimuli
+
+
+@pytest.mark.clinical
+def test_unopposed_neostigmine_m3_bronchospasm_and_bronchodilators(engine_factory, advance_time):
+    """Pratt 1988 / Hazizaj 2006 / Goff 2000 / Dhand 1996 / Silverman 2002: unopposed neostigmine
+    raises airway resistance in COPD (prevented by glycopyrrolate and relieved by albuterol/sevoflurane);
+    IV MgSO4 relieves severe refractory bronchospasm while having no effect on mild bronchospasm."""
+    unopposed = engine_factory(
+        config=SimulationConfig(mode="steady_state", rng_seed=1), start=True, copd_severity=0.7,
+    )
+    advance_time(unopposed, 30.0, dt=1.0, monitors=False)
+    r0 = unopposed.resp_mech.resistance
+    paired = copy.deepcopy(unopposed)
+    unopposed.give_drug_bolus("neostigmine", 3.5)
+    paired.give_drug_bolus("glyco", 0.7)
+    paired.give_drug_bolus("neostigmine", 3.5)
+    advance_time(unopposed, 300.0, dt=2.0, monitors=False)
+    advance_time(paired, 300.0, dt=2.0, monitors=False)
+    assert unopposed.resp_mech.resistance > r0 + 3.0
+    assert paired.resp_mech.resistance < unopposed.resp_mech.resistance - 2.0
+
+    alb = copy.deepcopy(unopposed)
+    alb.give_albuterol(4.0)
+    advance_time(alb, 240.0, dt=2.0, monitors=False)
+    assert alb.resp_mech.resistance < unopposed.resp_mech.resistance - 1.0
+
+    mild = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    severe = copy.deepcopy(mild)
+    mild.set_bronchospasm(0.30)
+    severe.set_bronchospasm(0.85)
+    advance_time(mild, 30.0, dt=1.0, monitors=False)
+    advance_time(severe, 30.0, dt=1.0, monitors=False)
+    mild_b0, sev_b0 = mild.state.bronchospasm, severe.state.bronchospasm
+    mild.give_magnesium_sulfate(3.0)
+    severe.give_magnesium_sulfate(3.0)
+    advance_time(mild, 180.0, dt=2.0, monitors=False)
+    advance_time(severe, 180.0, dt=2.0, monitors=False)
+    assert mild.state.bronchospasm == pytest.approx(mild_b0, abs=1e-3)
+    assert severe.state.bronchospasm < sev_b0 - 0.08
+
+
+@pytest.mark.clinical
+def test_emergence_ett_bucking_and_remifentanil_lidocaine_suppression(engine_factory, advance_time):
+    """Lee 2011 / Minogue 2004 / Lee 2009a: emerging intubated patients develop ETT bucking
+    (airway resistance and sympathetic HR/MAP rise) suppressed by remifentanil, IV lidocaine,
+    or extubation, while un-anesthetized awake ETT setup does not spuriously buck."""
+    awake_setup = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    awake_setup.set_airway_mode("ETT")
+    awake_setup.set_vent_power(True)
+    advance_time(awake_setup, 120.0, dt=2.0, monitors=False)
+    assert awake_setup._ett_bucking == 0.0
+
+    base = engine_factory(config=SimulationConfig(mode="steady_state", tci_enabled=True, rng_seed=1), start=True)
+    base.set_drug_rate("propofol", 0.0)
+    base.set_drug_rate("remi", 0.0)
+    if "propofol" in base.tci:
+        base.disable_tci("propofol")
+    if "remi" in base.tci:
+        base.disable_tci("remi")
+    remi = copy.deepcopy(base)
+    remi.enable_tci("remi", 2.0)
+    lido = copy.deepcopy(base)
+    advance_time(base, 900.0, dt=2.0, monitors=False)
+    advance_time(remi, 900.0, dt=2.0, monitors=False)
+    advance_time(lido, 780.0, dt=2.0, monitors=False)
+    lido.give_drug_bolus("lidocaine", 105.0)
+    advance_time(lido, 120.0, dt=2.0, monitors=False)
+
+    assert base._ett_bucking > 0.65
+    assert base.resp_mech.resistance > remi.resp_mech.resistance + 6.0
+    assert remi._ett_bucking < 0.05
+    assert lido._ett_bucking < base._ett_bucking - 0.25
+    base.set_airway_mode("Mask")
+    assert base._ett_bucking == 0.0
+
+    # Steady opioid-free propofol maintenance (Robinson 1997 125 mcg/kg/min) should
+    # not spuriously trigger Stage II emergence bucking while BIS stays in surgical range.
+    maint = engine_factory(
+        age=22.0,
+        weight=74.0,
+        height=176.0,
+        sex="male",
+        baseline_map=85.0,
+        baseline_hr=64.0,
+        config=SimulationConfig(mode="awake", dt=1.0, concomitant_opioids=False, rng_seed=1),
+        start=True,
+    )
+    maint.infusion_rates["propofol"] = 2.5 * 74.0 / 30.0
+    advance_time(maint, 30.0, dt=1.0, monitors=False)
+    maint.infusion_rates["propofol"] = 0.125 * 74.0 / 60.0
+    advance_time(maint, 30.0, dt=1.0, monitors=False)
+    maint.set_airway_mode("ETT")
+    maint.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    maint.set_vent_power(True)
+    advance_time(maint, 1170.0, dt=1.0, monitors=False)
+    assert maint.state.bis < 58.0
+    assert maint._ett_bucking == 0.0

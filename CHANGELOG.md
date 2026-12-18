@@ -11,7 +11,7 @@
 - Added eCPR support for cardiac arrest and positive-pressure hemodynamic
   penalties during CPR.
 - Added hyperthermia cardiovascular and febrile thermoregulatory responses.
-- Added hypokalemia and hypocalcemia ECG morphology changes.
+- Added hypokalemia and hypocalcemia ECG morphology and arrhythmia responses.
 - Added transient optical pulse-oximetry desaturation after intravenous
   methylene blue.
 - Added tranexamic acid, heparin-specific ROTEM differentiation, and acidemic
@@ -21,13 +21,31 @@
   and cumulative-dose actions, an epidural catheter removal control, and
   calibrated gestational neuraxial spread.
 - Calibrated BIS EMG responses for paralysis, sedation, and seizure artifact.
+- Recalibrated etomidate, ketamine, and midazolam BIS responses across solo and
+  combined anesthesia.
 - Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage,
   post-bypass vasoplegia, rewarming and suction alarms, and cardioplegia
   handling.
 - Improved respiratory, airway, anesthetic, and neuromuscular interactions
   across obesity, laparoscopy, opioid reversal, and airway removal.
+- Unified multi-drug stimulation attenuation across opioids, hypnotics,
+  nitrous oxide, ketamine, lidocaine, and magnesium, excluding etomidate and
+  midazolam from pressor blunting.
+- Added tracheal extubation surges, emergence tube bucking, noxious BIS
+  arousal, nociceptive ventilatory drive, and airway-reflex gating for
+  etomidate and ketamine.
 - Added stimulation and responsiveness checks for eFONA, SGA, and oral-airway
   placement, and simplified difficult-airway controls.
+- Added inhaled albuterol, sevoflurane and magnesium bronchodilation, and
+  unopposed neostigmine bronchospasm.
+- Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
+  responses to blood gases, anesthetics, and vasoactive drugs.
+- Added magnesium neuromuscular potentiation, morphine histamine release,
+  hypoxic-hypercapnic chemoreflex synergy, laparoscopic atelectasis, pregnancy
+  propofol sensitivity, and an immediate PSV apnea-backup alarm.
+- Refined obstetric spinal phenylephrine, ephedrine tolerance, beta-blocker
+  selectivity, atropine onset, anaphylaxis plasma leak, crystalloid
+  distribution, forced-air warming, and non-diabetic glucose handling.
 - Improved arterial pulse amplification, late-pregnancy insulin resistance, and
   ESRD potassium handling.
 - Fixed fluid, solute, drug, and extracorporeal conservation edge cases.

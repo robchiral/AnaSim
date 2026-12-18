@@ -959,3 +959,37 @@ def test_high_pressure_recruitment_clears_bronchospasm_absorption_shunt(engine_f
     rec.set_vent_settings(mode="CPAP", rr=0.0, vt=0.5, peep=40.0, ie="1:2")
     advance_time(rec, 30.0, dt=1.0, monitors=False)
     assert rec.aeration.bronch_absorption_shunt < shunt_before * 0.75
+
+
+@pytest.mark.clinical
+def test_pneumoperitoneum_atelectasis_and_volatile_milrinone_hpv_shunt(engine_factory, advance_time):
+    """Andersson 2005 / Lumb and Slinger 2015 / Beck 2001 / Kellow 1995: 14 mmHg pneumoperitoneum
+    raises dependent airway closing pressure and absorption atelectasis at PEEP 5; high-MAC
+    sevoflurane and milrinone blunt HPV and raise venous admixture when parenchymal shunt exists."""
+    ctl = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    ctl.set_fgf(4.0, 0.0, 0.0)
+    ctl.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    lap = copy.deepcopy(ctl)
+    lap.start_pneumoperitoneum(14.0)
+    advance_time(ctl, 1800.0, dt=5.0, monitors=False)
+    advance_time(lap, 1800.0, dt=5.0, monitors=False)
+    assert lap.aeration.closing_pressure_add > 2.5
+    assert lap.aeration.atelectatic > ctl.aeration.atelectatic + 0.02
+
+    base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    base.set_fgf(4.0, 4.0, 0.0)
+    base.aeration.extra_shunt = 0.20
+    advance_time(base, 60.0, dt=2.0, monitors=False)
+    tiva = copy.deepcopy(base)
+    sevo = copy.deepcopy(base)
+    milri = copy.deepcopy(base)
+    sevo.set_vaporizer(6.0)
+    milri.give_drug_bolus("milri", 50.0 * 70.0)
+    milri.set_drug_rate("milri", 0.75)
+    advance_time(tiva, 720.0, dt=2.0, monitors=False)
+    advance_time(sevo, 720.0, dt=2.0, monitors=False)
+    advance_time(milri, 720.0, dt=2.0, monitors=False)
+    assert sevo.hemo.hpv_keep_factor < tiva.hemo.hpv_keep_factor - 0.15
+    assert milri.hemo.hpv_keep_factor < tiva.hemo.hpv_keep_factor - 0.10
+    assert sevo.aeration.shunt_fraction > tiva.aeration.shunt_fraction + 0.015
+    assert milri.aeration.shunt_fraction > tiva.aeration.shunt_fraction + 0.010

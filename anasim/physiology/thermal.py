@@ -383,8 +383,8 @@ class ThermalModel:
             )
             cond_perf += (self._plateau_conductance - cond_perf) * vasoconst
         conductance = self._plateau_conductance + circ * (cond_perf - self._plateau_conductance)
-        # Forced-air warming is modeled to shield 60% of BSA from room air while
-        # delivering convective heat (calibrated to full-body transfer in Giesbrecht 1994).
+        # Forced-air warming shields 60% of BSA from room air while delivering
+        # saturating convective heat (Hynson 1992; Just 1993; Giesbrecht 1994).
         warmer_active = warmer_target_c > 0.0
         exposed_fraction = 0.40 if warmer_active else 1.0
         heat_loss = conductance * exposed_fraction * (temp_c - tuning.ambient_temp_c)
@@ -430,11 +430,15 @@ class ThermalModel:
         else:
             redistribution_w = 0.0
 
-        warming = (
-            tuning.bair_hugger_gain_w_per_c * self._bsa_scale * (warmer_target_c - temp_c)
-            if warmer_active
-            else 0.0
-        )
+        if warmer_active:
+            warmer_dt = warmer_target_c - temp_c
+            sat_dt = tuning.bair_hugger_sat_delta_c
+            eff_warmer_dt = (
+                warmer_dt / (1.0 + abs(warmer_dt) / sat_dt) if sat_dt > 0.0 else warmer_dt
+            )
+            warming = tuning.bair_hugger_gain_w_per_c * self._bsa_scale * eff_warmer_dt
+        else:
+            warming = 0.0
         cooling = (
             tuning.surface_cooling_w_per_c * self._bsa_scale * max(0.0, temp_c - tuning.temp_min_c)
             if surface_cooling
@@ -560,7 +564,7 @@ class ThermalModel:
                 q_cp = k_cp * (t_1cpt - t_periph)
                 periph_env_loss = periph_cond * (t_periph - tuning.ambient_temp_c)
                 periph_warming = (
-                    1.45 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale * (warmer_target_c - t_periph)
+                    0.96 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale * (warmer_target_c - t_periph)
                     if warmer_active
                     else 0.0
                 )
@@ -594,7 +598,7 @@ class ThermalModel:
             # Forced-air warming heats peripheral tissues directly and strongly reduces
             # post-CPB afterdrop (Rajek 2000: 0.5 °C vs 1.2 °C passive insulation).
             periph_warming = (
-                1.45 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale * (warmer_target_c - t_periph)
+                0.96 * tuning.bair_hugger_gain_w_per_c * self._bsa_scale * (warmer_target_c - t_periph)
                 if warmer_active
                 else 0.0
             )

@@ -509,9 +509,10 @@ def test_ketamine_raises_ga_bis_and_depresses_catecholamine_depleted_shock(engin
 @pytest.mark.clinical
 def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_opioid(engine_factory, advance_time):
     """0.3 mg/kg midazolam preserves spontaneous breathing with moderate PaCO2 rise
-    (Marty 1986a, with nasal O2) and causes little core cooling (Kurz 1995b), while
-    AnaSim caps midazolam-only BIS above 65 and lowers MAP further when combined
-    with an opioid (consistent with midazolam-fentanyl hypotension in Heikkilä 1984).
+    (Marty 1986a, with nasal O2) and causes little core cooling (Kurz 1995b), lowers
+    BIS into Glass 1997's benzodiazepine hypnotic range above burst suppression
+    (BIS50 70, BIS95 49), and lowers MAP further when combined with an opioid
+    (consistent with midazolam-fentanyl hypotension in Heikkilä 1984).
     """
     midaz = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
@@ -522,7 +523,7 @@ def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_
         midaz.give_drug_bolus("midazolam", 0.3 * 72.0 / 15.0)
         advance_time(midaz, 4.0, dt=2.0, monitors=False)
     advance_time(midaz, 540, dt=2.0, monitors=False)
-    assert midaz.state.bis > 65.0
+    assert 48.0 < midaz.state.bis < 65.0
     assert midaz.state.rr > 8.0 and not midaz.state.apnea
     assert 42.0 < midaz.state.pa_co2 < 49.0 and midaz.state.spo2 > 90.0
 
@@ -892,3 +893,135 @@ def test_ketamine_propofol_coinduction_offsets_early_hypotension(engine_factory,
             map_diff_120 = coind.state.map - prop_only.state.map
     assert map_diff_120 > 4.0
     assert nadir_coind > nadir_prop + 3.5
+
+
+@pytest.mark.clinical
+def test_ketamine_hfref_blunts_pressor_and_drops_stroke_volume(engine_factory, advance_time):
+    """Spotoft 1979 (N=6 valvular heart disease, ketamine 2 mg/kg): MAP/HR still rise
+    less robustly than healthy controls while stroke volume falls and cardiac output stays
+    flat. Analgesic 0.5-1.0 mg/kg ketamine during routine TIVA/sevoflurane stays near-neutral."""
+    healthy = _awake(engine_factory, advance_time, age=50, weight=70.0, height=175.0, sex="male")
+    hfref = _awake(
+        engine_factory, advance_time, age=50, weight=70.0, height=175.0, sex="male", heart_failure="hfref",
+    )
+    h_ctrl, h_test = copy.deepcopy(healthy), copy.deepcopy(healthy)
+    f_ctrl, f_test = copy.deepcopy(hfref), copy.deepcopy(hfref)
+    h_test.give_drug_bolus("ketamine", 140.0)
+    f_test.give_drug_bolus("ketamine", 140.0)
+    h_max_map = f_max_map = 0.0
+    f_min_sv_rel = 0.0
+    for _ in range(150):
+        for eng in (h_ctrl, h_test, f_ctrl, f_test):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+        h_max_map = max(h_max_map, h_test.state.map - h_ctrl.state.map)
+        f_max_map = max(f_max_map, f_test.state.map - f_ctrl.state.map)
+        f_min_sv_rel = min(f_min_sv_rel, (f_test.state.sv - f_ctrl.state.sv) / max(1.0, f_ctrl.state.sv))
+    assert f_max_map < 0.65 * h_max_map
+    assert f_min_sv_rel < -0.04
+
+    tiva = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=45.0, weight=70.0, height=175.0, sex="male",
+    )
+    advance_time(tiva, 300.0, dt=2.0, monitors=False)
+    t_min_m, t_max_m, _, _ = _ketamine_delta_vs_ctrl(advance_time, tiva, 35.0)  # 0.5 mg/kg analgesic
+    assert -2.5 <= t_min_m <= t_max_m <= 2.5
+
+
+@pytest.mark.clinical
+def test_elderly_etomidate_high_opioid_matches_hao_and_weiss_bloom(engine_factory, advance_time):
+    """Hao 2025 (N=25, age 70.2 +/- 3.9, split etomidate 0.15+0.15 mg/kg + remi 6.53 ng/mL):
+    pre-intubation MAP falls ~22-25% without collapse. Weiss-Bloom 1992 (N=29 CABG, age 64-70,
+    fentanyl 2.5/5/10 mcg/kg + etomidate 0.3 mg/kg): pre-intubation MAP falls 14-27 mmHg."""
+    hao = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=70.0, weight=65.0, height=165.0, sex="male", baseline_map=105.0,
+    )
+    hao.set_airway_mode("ETT")
+    hao.set_vent_power(True)
+    hao.enable_tci("remi", 6.53)
+    advance_time(hao, 180.0, dt=2.0, monitors=False)
+    hao.give_drug_bolus("etomidate", 0.15 * 65.0)
+    advance_time(hao, 60.0, dt=2.0, monitors=False)
+    hao.give_drug_bolus("etomidate", 0.15 * 65.0)
+    advance_time(hao, 90.0, dt=2.0, monitors=False)
+    hao_drop_pct = 100.0 * (hao.state.map - 105.0) / 105.0
+    assert -28.0 <= hao_drop_pct <= -15.0
+    assert hao.state.map > 72.0
+
+    wb_drops = []
+    for fent_mcg_kg in (2.5, 5.0, 10.0):
+        wb = engine_factory(
+            config=SimulationConfig(mode="awake", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+            start=True, age=67.0, weight=75.0, height=172.0, sex="male", baseline_map=95.0,
+        )
+        wb.set_airway_mode("ETT")
+        wb.set_vent_power(True)
+        wb.give_drug_bolus("fentanyl", fent_mcg_kg * 75.0)
+        advance_time(wb, 180.0, dt=2.0, monitors=False)
+        wb.give_drug_bolus("etomidate", 0.3 * 75.0)
+        advance_time(wb, 120.0, dt=2.0, monitors=False)
+        wb_drops.append(wb.state.map - 95.0)
+    assert all(-32.0 <= d <= -10.0 for d in wb_drops)
+    assert wb_drops[2] <= wb_drops[0]
+
+
+@pytest.mark.clinical
+@pytest.mark.invariant
+def test_lidocaine_cv_attenuation_saturates_at_ceiling():
+    """Qi 2013 (37 RCTs, N=1429), Kindler 1996, Wilson 1991: IV lidocaine provides modest,
+    saturable (~25% ceiling) cardiovascular attenuation without collapsing intubation surges."""
+    from anasim.patient.pd.anesthesia import ClinicalResponseModel
+
+    crm = ClinicalResponseModel(45.0)
+    p0, h0 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=0.0, intensity=1.64)
+    p2, h2 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=2.0, intensity=1.64)
+    p6, h6 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=6.0, intensity=1.64)
+    p50, h50 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=50.0, intensity=1.64)
+    assert p0 > p2 > p6 > p50 >= 0.74 * p0
+    assert h0 > h2 > h6 > h50 >= 0.74 * h0
+    assert 0.06 <= 1.0 - p2 / p0 <= 0.12
+    for bad in (float("nan"), float("inf"), -3.0):
+        pb, hb = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=bad, intensity=1.64)
+        assert 0.0 <= pb <= 1.0 and 0.0 <= hb <= 1.0
+
+
+@pytest.mark.clinical
+def test_magnesium_sulfate_attenuates_intubation_pressor_surge(engine_factory, advance_time):
+    """James 1989: IV MgSO4 60 mg/kg strongly blunts intubation MAP/pressor rise with milder HR effect."""
+    base = _awake(engine_factory, advance_time)
+    mg = copy.deepcopy(base)
+    mg.give_magnesium_sulfate(0.06 * mg.patient.weight)
+    for eng in (base, mg):
+        advance_time(eng, 240.0, dt=2.0, monitors=False)
+        eng.give_drug_bolus("propofol", 140.0)
+        advance_time(eng, 90.0, dt=1.0, monitors=False)
+        eng.give_drug_bolus("roc", 0.6 * eng.patient.weight)
+        advance_time(eng, 90.0, dt=1.0, monitors=False)
+        eng.set_airway_mode("ETT")
+        eng.set_vent_power(True)
+    hr0, map0, _ = _measure_intubation_peak(base)
+    hr_mg, map_mg, _ = _measure_intubation_peak(mg)
+    assert map_mg < 0.72 * map0
+    assert (1.0 - map_mg / map0) > (1.0 - hr_mg / hr0)
+
+
+@pytest.mark.clinical
+def test_pregnancy_lowers_propofol_bis_and_loc_requirement(engine_factory, advance_time):
+    """Mongardon 2009 / Higuchi 2001: pregnancy modestly lowers propofol BIS and LOC requirement (~10%)."""
+    nonpreg = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
+        age=30.0, weight=70.0, height=165.0, sex="female",
+    )
+    preg = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
+        age=30.0, weight=70.0, height=165.0, sex="female", gestational_age_weeks=38.0,
+    )
+    for eng in (nonpreg, preg):
+        eng.set_airway_mode("ETT")
+        eng.set_vent_power(True)
+        eng.enable_tci("propofol", 2.8)
+        advance_time(eng, 600.0, dt=2.0, monitors=False)
+    assert preg.bis.c50 < nonpreg.bis.c50 * 0.94
+    assert preg.state.bis < nonpreg.state.bis - 2.0
+    assert preg.state.loc > nonpreg.state.loc + 0.05

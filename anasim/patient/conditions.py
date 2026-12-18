@@ -49,6 +49,7 @@ class PregnancyFactors:
     ph: float = 7.4
     supine_output_loss: float = 0.0
     mac_factor: float = 1.0
+    propofol_c50_factor: float = 1.0
     insulin_clearance: float = 1.0
     insulin_sensitivity: float = 1.0
 
@@ -104,6 +105,9 @@ def pregnancy_factors(gestational_age_weeks: float) -> PregnancyFactors:
         supine_output_loss=0.164 * compression,
         # Gin and Chan 1994: 28% lower isoflurane MAC at 8-12 wk; scaled to full effect by 14 wk and extended across volatiles through term.
         mac_factor=1.0 - 0.28 * early,
+        # Mongardon 2009 (-8.4% propofol Ce at LOC in early pregnancy) and Higuchi 2001
+        # (-5% venous C50, NS): modest pregnancy propofol PD sensitization offsetting V1 expansion.
+        propofol_c50_factor=1.0 - 0.085 * early - 0.015 * late,
         # Catalano 1998: insulin MCR rises +22% by 12-14 wk and +24% by 34-36 wk.
         insulin_clearance=1.0 + 0.22 * early + 0.02 * late,
         # Catalano 1991, 1992: clamp GIR/FFM falls 22% by 12-14 wk and 56% by 34-36 wk

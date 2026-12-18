@@ -67,8 +67,6 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     )
     eng.start()
     eng.set_bair_hugger(38.0)
-    if row.get("approach") == "Laparoscopic or robotic":
-        eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
     default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
     vt = float(payload.get("vt_l", default_vt))
     rr = float(payload.get("rr", 12.0))
@@ -83,8 +81,20 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     if qbl_ml > 0.0:
         eng.start_hemorrhage(qbl_ml / max(10.0, elapsed_s / 60.0))
 
-    steps = max(1, round(min(7200.0, max(600.0, elapsed_s)) / 2.0))
-    for _ in range(steps):
+    sim_s = min(7200.0, max(600.0, elapsed_s))
+    t_ready = row.get("t_ready")
+    t_ind = row.get("t_induction")
+    raw_surg_s = _sec_from(t_ready, t_ind) if (t_ready is not None and t_ind is not None) else 900.0
+    surg_start_s = float(np.clip(raw_surg_s, 0.0, max(0.0, sim_s - 300.0)))
+    is_lap = row.get("approach") == "Laparoscopic or robotic"
+    surg_started = False
+    steps = max(1, round(sim_s / 2.0))
+    for step_idx in range(steps):
+        if not surg_started and step_idx * 2.0 >= surg_start_s:
+            eng.start_disturbance("stim_sustained_surgery")
+            if is_lap:
+                eng.start_pneumoperitoneum(DEFAULT_IAP_MMHG)
+            surg_started = True
         step_headless(eng, 2.0)
         fgf_o2 = float(np.clip(fgf_o2 + 0.10 * (f_o2 - eng.state.fio2), 0.21, 1.0))
         air_l = 12.0 * max(0.0, (1.0 - fgf_o2) / 0.79)

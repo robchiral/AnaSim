@@ -147,6 +147,7 @@ def step_intravascular_volume(
     leak_rate_per_s: float,
     base_co: float,
     *,
+    anaph_leak_rate_per_s: float = 0.0,
     pulmonary_flow_prev: float | None = None,
     osmotic_diuresis_ml_min: float = 0.0,
     toxic_lung_water_ml_min: float = 0.0,
@@ -176,6 +177,7 @@ def step_intravascular_volume(
             urinary_elimination=cfg.vol_clearance is None,
             circulation=circulation,
             mcfp_mmHg=model._last_mcfp,
+            baseline_map_mmHg=model.patient.baseline_map,
         )
     else:
         fluid_change = fluid_urine = fluid_sequestration = 0.0
@@ -231,13 +233,35 @@ def step_intravascular_volume(
             model.crystalloid.central_ml *= max(0.0, 1.0 - cdi_out_ml / plasma_volume)
             blood_volume -= cdi_out_ml
             model.total_urine_out_ml += cdi_out_ml
-    if leak_rate_per_s > 0.0 and circulation > 0.0:
+    if anaph_sev <= 0.0 and model._anaphylaxis_leak_ml > 0.0:
+        model._anaphylaxis_leak_ml = 0.0
+    if (leak_rate_per_s > 0.0 or anaph_leak_rate_per_s > 0.0) and circulation > 0.0:
         # Capillary leak occurs across perfused patient microvasculature, not circuit tubing/reservoir.
         patient_bv = max(0.0, blood_volume - ext_vol)
-        leak_ml = patient_bv * -math.expm1(-leak_rate_per_s * circulation * sub_dt)
+        sepsis_leak_ml = (
+            patient_bv * -math.expm1(-leak_rate_per_s * circulation * sub_dt)
+            if leak_rate_per_s > 0.0
+            else 0.0
+        )
+        anaph_leak_ml = 0.0
+        if anaph_leak_rate_per_s > 0.0 and anaph_sev > 0.0:
+            # Fisher 1986: anaphylactic plasma extravasation approaches an ~35% BV
+            # ceiling as interstitial pressure rises rather than leaking without bound.
+            anaph_cap_ml = cfg.anaphylaxis_leak_cap_fraction * model.blood_volume_0
+            anaph_headroom = max(0.0, anaph_cap_ml - model._anaphylaxis_leak_ml)
+            if anaph_headroom > 0.0:
+                cap_taper = clamp01(anaph_headroom / max(1.0, 0.12 * model.blood_volume_0))
+                eff_anaph_rate = anaph_leak_rate_per_s * cap_taper
+                anaph_leak_ml = min(
+                    anaph_headroom,
+                    patient_bv * -math.expm1(-eff_anaph_rate * circulation * sub_dt),
+                )
+        leak_ml = sepsis_leak_ml + anaph_leak_ml
         available = max(0.0, blood_volume - minimum_blood_volume)
         actual_leak = min(leak_ml, available)
         if actual_leak > 0:
+            if leak_ml > 0.0 and anaph_leak_ml > 0.0:
+                model._anaphylaxis_leak_ml += actual_leak * (anaph_leak_ml / leak_ml)
             model.fluids.shift_water(-actual_leak, protein_fraction=1.0)
             active_plasma = max(1e-6, (blood_volume - iso_vol) - active_rbc)
             model.crystalloid.central_ml *= max(0.0, 1.0 - actual_leak / active_plasma)

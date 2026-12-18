@@ -566,3 +566,45 @@ def test_atropine_chronotropy_under_sevoflurane_vs_propofol_and_awake(engine_fac
     assert 12.0 < rises["tiva"] < 23.0
     assert 23.0 < rises["balanced"] < rises["awake"]
     assert rises["balanced"] > rises["tiva"] + 7.0
+
+
+@pytest.mark.clinical
+def test_atropine_peaks_faster_than_glycopyrrolate_with_sustained_block(engine_factory, advance_time):
+    """Mirakhur 1980 / Ostheimer 1977: IV atropine peaks ~2-3.5 min ahead of glycopyrrolate (~4-6 min)
+    while retaining sustained peripheral muscarinic block."""
+    atrop = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    glyco = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    atrop.give_drug_bolus("atropine", 0.6)
+    glyco.give_drug_bolus("glyco", 0.3)
+    a_hrs, g_hrs = [], []
+    for _ in range(600):
+        advance_time(atrop, 1.0, dt=1.0, monitors=False)
+        advance_time(glyco, 1.0, dt=1.0, monitors=False)
+        a_hrs.append(atrop.state.hr)
+        g_hrs.append(glyco.state.hr)
+    a_peak_min = a_hrs.index(max(a_hrs)) / 60.0
+    g_peak_min = g_hrs.index(max(g_hrs)) / 60.0
+    assert 1.5 <= a_peak_min <= 3.6
+    assert 3.8 <= g_peak_min <= 7.0
+    assert a_peak_min < g_peak_min - 1.0
+    assert atrop.state.hr > atrop.patient.baseline_hr + 12.0
+
+
+@pytest.mark.clinical
+def test_esmolol_preserves_beta2_bronchodilation_more_than_labetalol(engine_factory, advance_time):
+    """Hiatt 1985 / Turlapaty 1986: beta-1-selective esmolol spares beta-2 bronchodilation
+    relative to non-selective labetalol."""
+    esmo = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    labet = copy.deepcopy(esmo)
+    esmo.set_bronchospasm(0.8)
+    labet.set_bronchospasm(0.8)
+    esmo.give_drug_bolus("esmolol", 70.0)
+    esmo.set_drug_rate("esmolol", 150.0)
+    labet.give_drug_bolus("labetalol", 40.0)
+    advance_time(esmo, 120.0, dt=2.0, monitors=False)
+    advance_time(labet, 120.0, dt=2.0, monitors=False)
+    esmo.give_albuterol(4.0)
+    labet.give_albuterol(4.0)
+    advance_time(esmo, 240.0, dt=2.0, monitors=False)
+    advance_time(labet, 240.0, dt=2.0, monitors=False)
+    assert esmo.state.bronchospasm < labet.state.bronchospasm - 0.08

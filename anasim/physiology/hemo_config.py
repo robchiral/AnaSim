@@ -249,12 +249,12 @@ class HemodynamicConfig:
     etomidate_cv_gamma: float = 1.6
     etomidate_direct_tpr: float = 0.045
     etomidate_opioid_c50: float = 2.8  # ng/mL remifentanil equivalent
-    etomidate_opioid_tpr: float = 0.14
-    etomidate_opioid_venous: float = 0.30
-    etomidate_opioid_sv_equiv: float = 2.2  # propofol-equivalent Ce weight for opioid SV interaction
+    etomidate_opioid_tpr: float = 0.11
+    etomidate_opioid_venous: float = 0.24
+    etomidate_opioid_sv_equiv: float = 0.85  # propofol-equivalent Ce weight for opioid SV interaction
     etomidate_high_dose_sv: float = 0.14
     etomidate_anesthetic_overlap_p: float = 4.0  # Strong sub-additive overlap with propofol/sevoflurane TPR and SV
-    etomidate_age_sensitivity: float = 0.020  # fractional sensitivity gain per year above 45
+    etomidate_age_sensitivity: float = 0.016  # fractional sensitivity gain per year above 45
     # Propofol's resistance effect and venous pooling scale with pre-induction
     # MAP around the reference (fractional gain per mmHg), since higher pressure
     # reflects more sympathetic tone. The maximum MAP fall rose 0.44 points per
@@ -323,7 +323,12 @@ class HemodynamicConfig:
     paco2_set: float = 40.0
     pao2_set: float = 85.0
     g_hr_co2: float = 42.0  # Max awake hypercapnic HR drive (bpm)
-    g_hr_o2: float = 15.0
+    g_hr_o2: float = 34.0  # Max awake hypoxic HR drive (bpm; Kontos 1967; Somers 1989)
+    k_sv_o2: float = 0.24  # Max awake hypoxic sympathetic SV/inotropy gain (Kontos 1967)
+    k_tpr_o2_vaso: float = 0.28  # Direct peripheral hypoxic arteriolar dilation (Kontos 1967)
+    k_tpr_o2_symp: float = 0.14  # Awake hypoxic sympathetic vasoconstriction (Kontos 1967; Somers 1989)
+    chemo_synergy_tpr: float = 0.22  # Hypoxic-hypercapnic pressor synergy (Somers 1989)
+    chemo_synergy_hr: float = 10.0  # Hypoxic-hypercapnic HR synergy (bpm; Somers 1989)
     k_tpr_co2: float = 0.34  # Max direct peripheral CO2 vasodilation load
     k_tpr_co2_symp: float = 0.10  # Max awake chemoreflex alpha vasoconstriction
     k_tpr_co2_beta2: float = 0.22  # Max awake sympathoadrenal beta-2/metabolic dilation
@@ -357,8 +362,10 @@ class HemodynamicConfig:
 
     anaphylaxis_hr_increase: float = 24.0  # bpm; direct H2/endogenous sympathetic drive
     anaphylaxis_svr_drop_wood: float = 10.0
-    # Fisher 1986 inferred plasma escape up to 35% of blood volume within 10 min.
-    anaphylaxis_leak_fraction_per_min: float = 0.03
+    # Fisher 1986 inferred plasma escape up to ~35% of blood volume within 10-15 min,
+    # bounded asymptotically by interstitial pressure and capillary equilibrium.
+    anaphylaxis_leak_fraction_per_min: float = 0.036
+    anaphylaxis_leak_cap_fraction: float = 0.40
     # Full anaphylaxis blunts catecholamine vascular/cardiac efficacy while
     # right-shifting non-epinephrine agonists (1 + 1.7 = 2.7-fold) without
     # shifting epinephrine rightward into low-dose beta-2 dominance.
@@ -468,10 +475,11 @@ class HemodynamicConfig:
     # reflex, hemorrhage, and stimulation responses.
     # Esmolol (mcg/mL): effect-site competitive beta-1 potency paired
     # with de Bruijn 1987 Vc/t1/2_alpha and Flaherty 1989 CL/t1/2_beta (Wiest
-    # 1995 Table I), preserving 90% 5-min onset, 18-30 min offset (Wiest and Haney 2012),
-    # AFib rate/CO control, and competitive epinephrine attenuation while raising
-    # bolus peak effect.
-    esmolol_kb: float = 0.42
+    # 1995 Table I), calibrated across Gold 1989, Miller 1991, and Oxorn 1990,
+    # with partial beta-2 spillover at high bolus peaks (Hiatt 1985)
+    # so co-administered epinephrine does not collapse MAP into pure beta-2 dilation.
+    esmolol_kb: float = 0.44
+    esmolol_beta2_selectivity: float = 0.08
     # Labetalol (ng/mL) is about 7 times more potent at beta than alpha
     # receptors after IV dosing (Richards 1977: DR_beta 26.2, DR_alpha 3.8).
     # 50 mg lowered HR for 3 h but BP for under 30 min (Abernethy 1987).
@@ -497,7 +505,7 @@ class HemodynamicConfig:
     # bradycardia, and raises the sinus bradycardia rate.
     glyco_c50: float = 2.5
     glyco_gamma: float = 2.0
-    glyco_hr_c50: float = 18.5
+    glyco_hr_c50: float = 17.5
     glyco_hr_gamma: float = 1.45
     glyco_emax_hr: float = 29.0
     glyco_brady_relief: float = 30.0  # bpm added to the 50 bpm sinus bradycardia rate
@@ -509,19 +517,19 @@ class HemodynamicConfig:
     neostigmine_hr_c50: float = 28.0
     neostigmine_hr_gamma: float = 1.5
     neostigmine_emax_hr: float = 34.0
-    neostigmine_m2_shift_max: float = 6.4  # Maximal saturable ACh competitive shift at cardiac M2
+    neostigmine_m2_shift_max: float = 6.1  # Maximal saturable ACh competitive shift at cardiac M2
     neostigmine_vagal_block_fraction: float = 0.95  # Max M2 antagonism of neostigmine slowing
 
-    # Hinderling 1985 II tissue-linked response and Hill slope. Potency and
-    # maximum fit awake patients (Horiguchi and Nishikawa 2002) and Hinderling's
-    # infusions; halothane, enflurane, and opioid anesthesia leave the response
-    # largely intact (Yamaguchi 1988). Propofol (mcg/mL) limits the HR rise
-    # (Horiguchi and Nishikawa 2002) without reducing modeled vagal block.
-    # During unstimulated vagolytic tachycardia, central venous blood briefly
-    # supports filling before unloading over several minutes, whereas preload
-    # depletion removes that reserve (Weissler 1957; Berry 1959) and adrenergic
-    # drive restores stroke volume at fixed rate (Ross 1965).
-    atropine_c50: float = 1.80  # ng/mL
+    # Fast cardiac M2 bolus equilibration (Mirakhur 1981; Ostheimer 1977) with
+    # potency and ceiling fitted to awake and propofol dose-response (Horiguchi
+    # and Nishikawa 2002; Hinderling 1985 II); halothane, enflurane, and opioid
+    # anesthesia leave the response largely intact (Yamaguchi 1988). Propofol
+    # (mcg/mL) limits the HR rise (Horiguchi and Nishikawa 2002) without reducing
+    # modeled vagal block. During unstimulated vagolytic tachycardia, central
+    # venous blood briefly supports filling before unloading over several minutes,
+    # whereas preload depletion removes that reserve (Weissler 1957; Berry 1959)
+    # and adrenergic drive restores stroke volume at fixed rate (Ross 1965).
+    atropine_c50: float = 2.32  # ng/mL
     atropine_gamma: float = 2.2
     atropine_emax_hr: float = 58.0
     atropine_propofol_cp50: float = 1.6
@@ -552,8 +560,8 @@ class HemodynamicConfig:
     ephedrine_hr_slope: float = 0.00050
     ephedrine_emax_hr: float = 0.30
     ephedrine_tolerance_half_min: float = 15.0
-    ephedrine_tolerance_c50: float = 64.0
-    ephedrine_tolerance_gamma: float = 3.7
+    ephedrine_tolerance_c50: float = 70.0
+    ephedrine_tolerance_gamma: float = 3.2
     ephedrine_tolerance_max: float = 0.9
 
     # Ketamine (mcg/mL) raises central sympathetic outflow and depresses
@@ -577,9 +585,9 @@ class HemodynamicConfig:
     ketamine_emax_sv: float = 0.21
     ketamine_emax_svr: float = 0.085
     ketamine_baro_shift: float = 20.0  # mmHg; calibrated
-    ketamine_sevo_c50: float = 0.45  # Calibrated MAC for 50% blunting of central stimulation (Bidwai 1975 halothane/enflurane extended)
+    ketamine_sevo_c50: float = 0.48  # Calibrated MAC for 50% blunting of central stimulation (Bidwai 1975 halothane/enflurane extended)
     ketamine_sevo_gamma: float = 2.2
-    ketamine_prop_c50: float = 1.8  # mcg/mL equilibrated CV Ce (Guit 1991; Hui 1995)
+    ketamine_prop_c50: float = 1.9  # mcg/mL equilibrated CV Ce (Guit 1991; Hui 1995)
     ketamine_prop_gamma: float = 1.8
     ketamine_opioid_c50: float = 2.2  # ng/mL remifentanil-equivalent CV Ce (Stanley 1973)
     ketamine_opioid_gamma: float = 1.6

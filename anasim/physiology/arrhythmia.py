@@ -121,7 +121,9 @@ class ArrhythmiaModel:
              beta_block: float = 0.0, toxic_stress: float = 0.0,
              last_block: float = 0.0,
              coronary_perfusion: float | None = None,
-             magnesium_mmol_l: float = 0.85) -> RhythmType:
+             magnesium_mmol_l: float = 0.85,
+             potassium_mmol_l: float = 4.2,
+             ionized_calcium_mmol_l: float = 1.2) -> RhythmType:
         if not math.isfinite(dt) or dt <= 0.0:
             return rhythm
         if rhythm != self._rhythm:
@@ -145,11 +147,20 @@ class ArrhythmiaModel:
                 self._rhythm = rhythm
         if rhythm == RhythmType.VFIB or (rhythm == RhythmType.ASYSTOLE and not self._post_shock_asystole):
             return rhythm
+        # Hypokalemia (<3.2 mmol/L; Nordrehaug 1985; Goyal 2012) and severe hypocalcemia
+        # (<0.75 mmol/L; Laspina 2002) prolong repolarization and raise VT/VF risk,
+        # potentiated by hypomagnesemia and ischemia and stabilized by MgSO4.
+        k_val = float(potassium_mmol_l) if math.isfinite(potassium_mmol_l) else 4.2
+        ica_val = float(ionized_calcium_mmol_l) if math.isfinite(ionized_calcium_mmol_l) else 1.2
+        hypok = clamp01((3.2 - k_val) / 1.2) if k_val < 3.2 else 0.0
+        hypoca = clamp01((0.75 - ica_val) / 0.35) if ica_val < 0.75 else 0.0
         if (
             rhythm == RhythmType.SINUS
             and stress <= 0.6
             and hyperkalemia <= 0.0
             and hypothermia <= 0.0
+            and hypok <= 0.0
+            and hypoca <= 0.0
             and toxic_stress <= 0.75
             and self._post_shock_stress <= 0.0
         ):
@@ -182,7 +193,9 @@ class ArrhythmiaModel:
             events = (("recurrence", recurrence, RhythmType.VFIB),
                       ("escape", pacemaker / POST_SHOCK_ASYSTOLE_TAU_S, escape_target))
         elif rhythm == RhythmType.VTACH:
-            degeneration = VT_DEGENERATION_RATE * max(substrate, hyperk * viable, hypotherm * viable)
+            degeneration = VT_DEGENERATION_RATE * max(
+                substrate, hyperk * viable, hypotherm * viable, 0.75 * hypok * viable, 0.65 * hypoca * viable,
+            )
             # Drugs convert VT proportionally to coronary drug delivery, attenuated as potassium rises.
             conversion = (
                 max(lido * LIDOCAINE_VT_CONVERSION_RATE, amio * AMIODARONE_VT_CONVERSION_RATE)
@@ -206,9 +219,17 @@ class ArrhythmiaModel:
             electrolyte_thermal_onset = (
                 HYPERK_ONSET_RATE * hyperk**2 + HYPOTHERMIC_ONSET_RATE * hypotherm**2
             ) * viable
+            hypok_hypoca_onset = (
+                ((1.0 / 900.0) * (hypok ** 2) + (1.0 / 1200.0) * (hypoca ** 2))
+                * (1.0 + 1.5 * clamp01(ischemia / 0.5))
+                * hypomag_mult
+                * mg_stabilize
+                * viable
+            )
             onset = (
                 max(ISCHEMIC_ONSET_RATE * substrate * drug_delivery, toxic_onset) * hypomag_mult * mg_stabilize
                 + electrolyte_thermal_onset
+                + hypok_hypoca_onset
             )
             af_conversion = (
                 amio * AMIODARONE_AF_CONVERSION_RATE * hyperk_conv_keep * drug_delivery

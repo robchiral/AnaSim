@@ -370,3 +370,34 @@ def test_spontaneous_rhythm_transition_syncs_pacemaker(engine_factory):
         assert not eng.state.pacing_capture
     else:
         assert eng.pacemaker.status.async_competition or not eng.state.pacing_capture
+
+
+@pytest.mark.clinical
+def test_hypokalemia_and_severe_hypocalcemia_raise_vt_vf_risk_modulated_by_mg():
+    """Nordrehaug 1985 / Goyal 2012 / Laspina 2002: severe hypokalemia (<3.2 mmol/L) and severe
+    hypocalcemia (<0.75 mmol/L) trigger VT/VF hazard, worsened by hypomagnesemia and blunted by MgSO4."""
+    def _vt_fraction(*, k: float = 4.2, ica: float = 1.2, mg: float = 0.85, n: int = 80) -> float:
+        hits = 0
+        for seed in range(n):
+            model = ArrhythmiaModel(np.random.default_rng(1000 + seed))
+            rhythm = RhythmType.SINUS
+            for _ in range(180):
+                rhythm = model.step(
+                    5.0, rhythm, ischemia=0.0, hypoxia=0.0, energy_failure=0.0,
+                    electrically_silent=False, perfusing=True, lidocaine=0.0, amiodarone=0.0,
+                    magnesium_mmol_l=mg, potassium_mmol_l=k, ionized_calcium_mmol_l=ica,
+                )
+                if rhythm in (RhythmType.VTACH, RhythmType.VFIB):
+                    hits += 1
+                    break
+        return hits / n
+
+    assert _vt_fraction(k=4.2, ica=1.2) == 0.0
+    low_k = _vt_fraction(k=2.1, mg=0.85)
+    low_k_hypomag = _vt_fraction(k=2.1, mg=0.40)
+    low_k_mg_tx = _vt_fraction(k=2.1, mg=2.40)
+    low_ca = _vt_fraction(ica=0.45, mg=0.85)
+    assert low_k > 0.25
+    assert low_k_hypomag > low_k
+    assert low_k_mg_tx < low_k
+    assert low_ca > 0.15

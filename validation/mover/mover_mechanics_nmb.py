@@ -220,7 +220,15 @@ def _run_pip_validation(
         rec_vent_mode = max(sorted(set(mid_modes)), key=mid_modes.count) if mid_modes else ""
         if rec_vent_mode in ("Spont", "PSP"):
             continue
-        vent_mode = "PCV-VG" if rec_vent_mode == "PC" else "VCV"
+        mode_norm = rec_vent_mode.upper().replace("_", "-").strip()
+        is_decel_flow = (
+            mode_norm.startswith(("PC", "PRVC", "VC+", "APV", "AUTOFLOW", "PRESSURE"))
+            or "-PC" in mode_norm
+            or "PCV" in mode_norm
+            or "PRVC" in mode_norm
+            or "VG" in mode_norm
+        )
+        vent_mode = "PCV-VG" if is_decel_flow else "VCV"
 
         buckets: dict[str, list[float]] = {
             k: [] for k in ("Exhaled TV (ml)", "SET TV", "Set Resp Rate", "Set PEEP", "PIP Observed", "Expired Min Volume (MV)")

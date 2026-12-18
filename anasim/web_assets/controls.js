@@ -144,6 +144,7 @@ const ISO_DRUG_CLASS = {
   insulin: "rescue",
   d50w: "rescue",
   d10w: "rescue",
+  albuterol: "rescue",
 };
 // Four significant figures keep small rates visible without long decimals.
 const rateText = (value) => String(Number(value.toPrecision(4)));
@@ -183,7 +184,7 @@ const medicationGroups = [
   { name: "Anticoagulation and hemostasis", keys: ["heparin", "protamine", "txa"], open: false },
   {
     name: "Reversal and rescue antidotes",
-    keys: ["naloxone", "flumazenil", "dantrolene", "lipid", "methylene_blue"],
+    keys: ["albuterol", "naloxone", "flumazenil", "dantrolene", "lipid", "methylene_blue"],
     open: false,
   },
 ];
@@ -204,6 +205,7 @@ const medicationSearchTerms = {
   insulin: "regular hyperglycemia hyperkalemia glucose diabetes",
   d50w: "dextrose 50% D50 D50W glucose hypoglycemia hyperkalemia 25 g",
   d10w: "dextrose 10% D10 D10W glucose hypoglycemia 10 g",
+  albuterol: "salbutamol MDI inhaler bronchodilator bronchospasm asthma wheeze anaphylaxis beta2 puffs",
 };
 const halfTimeDrugs = ["propofol", "remi", "fentanyl"];
 
@@ -978,7 +980,7 @@ export class Controls {
     this.medicationRows.set("calcium_chloride", {
       card: calcium, name: `Calcium chloride ${medicationSearchTerms.calcium_chloride}`, feedback: calcium.querySelector(".medication-feedback"),
     });
-    const addBolusCard = ({ key, label, strength, unit, defaultValue, max, onGive }) => {
+    const addBolusCard = ({ key, label, strength, unit, defaultValue, max, step = null, onGive }) => {
       const card = document.createElement("details");
       card.className = "drug-card";
       card.dataset.iso = ISO_DRUG_CLASS[key] ?? "rescue";
@@ -1001,7 +1003,7 @@ export class Controls {
       const input = card.querySelector(".bolus-amount");
       const give = card.querySelector(".bolus .btn");
       input.value = String(defaultValue);
-      if (input.dataset) input.dataset.step = defaultValue >= 50 ? "10" : "5";
+      if (input.dataset) input.dataset.step = step ?? (defaultValue >= 50 ? "10" : "5");
       input.setAttribute("aria-label", `${label} bolus (${unit})`);
       give.onclick = () => {
         if (input.reportValidity && !input.reportValidity()) return;
@@ -1039,6 +1041,16 @@ export class Controls {
       defaultValue: 50,
       max: 200,
       onGive: (button, meq) => this.performAction(button, "sodium_bicarbonate", { meq }),
+    });
+    addBolusCard({
+      key: "albuterol",
+      label: "Albuterol",
+      strength: "MDI · 90 mcg/puff",
+      unit: "puffs",
+      defaultValue: 4,
+      max: 32,
+      step: "1",
+      onGive: (button, puffs) => this.performAction(button, "albuterol", { puffs }),
     });
     this.medicationRows.set("lipid", {
       card: lipid, name: `Lipid emulsion 20% ${medicationSearchTerms.lipid}`, feedback: $("c-lipid-feedback"),

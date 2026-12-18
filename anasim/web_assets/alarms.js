@@ -47,7 +47,7 @@ const TECHNICAL = new Set([
 ]);
 
 export const HIGH_PRIORITY_ALARMS = new Set([
-  "Asystole", "VFIB", "VTACH", "Arrest", "SpO2Desat", "Apnea", "O2Supply", "O2Pipeline", "VentDrive",
+  "Asystole", "VFIB", "VTACH", "Arrest", "SpO2Desat", "Apnea", "ApneaBackup", "O2Supply", "O2Pipeline", "VentDrive",
   "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure", "VenousSuction", "RewarmGradient",
 ]);
 
@@ -91,6 +91,8 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
     if (apnea && side === "low" && (key === "RR" || key === "EtCO2")) continue;
     if (key === "SpO2Desat") {
       add(key, "SpO₂ DESAT", "high");
+    } else if (key === "ApneaBackup") {
+      add(key, "APNEA BACKUP", "high");
     } else if (key === "SpO2" && side === "low") {
       if (desat) continue;
       if (signalLost) add(key, "SpO₂ NO SIGNAL", "medium", true);

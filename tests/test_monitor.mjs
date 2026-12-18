@@ -832,3 +832,12 @@ test("trends reset view and clear table rows across sessions and draw SpO2_max g
   assert.equal(elements.get("trend-table").querySelector("tbody").children.length, 0);
   trendsB.destroy();
 });
+
+test("monitor displays ApneaBackup as a high-priority alarm banner", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  monitor.updateAlarms({ ApneaBackup: { low: true, high: false } }, { o2_connected: true }, false, { spo2: 98 });
+  assert.match(allChips(elements), /APNEA BACKUP/);
+  assert.equal(elements.get("alarm-banner").dataset.severity, "critical");
+  monitor.destroy();
+});
