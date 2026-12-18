@@ -1,6 +1,6 @@
 # Head-to-head BIS comparison: AnaSim vs PAS 2.0 vs AReS (VitalDB TIVA)
 
-Generated 2026-12-07.
+Generated 2026-12-18.
 
 ## Methods
 
@@ -22,7 +22,7 @@ Screened domain candidates: 1969. Retained: **n=218**.
 
 | Model | Bias (BIS) | MAE (BIS) | RMSE (BIS) | MDPE (%) | MDAPE (%) | Wobble (%) | Divergence (%/h) |
 |---|---|---|---|---|---|---|---|
-| AnaSim (Eleveld + 15 s filter) | -6.55 (-7.67 to -5.37) | 11.09 (10.43 to 11.74) | 13.11 (12.47 to 13.76) | 16.7 (11.6 to 21.2) | 21.8 (19.9 to 24.1) | 12.7 (11.9 to 13.4) | -11.7 (-15.2 to -8.2) |
+| AnaSim (Eleveld + 2 s filter) | -6.55 (-7.67 to -5.37) | 11.09 (10.43 to 11.74) | 13.11 (12.47 to 13.76) | 16.7 (11.6 to 21.2) | 21.8 (19.9 to 24.1) | 12.7 (11.9 to 13.4) | -11.7 (-15.2 to -8.2) |
 | PAS 2.0 (Eleveld PK/PD) | -6.52 (-7.64 to -5.35) | 11.06 (10.40 to 11.72) | 13.08 (12.43 to 13.73) | 16.6 (11.7 to 21.1) | 21.9 (19.9 to 24.0) | 12.7 (11.9 to 13.4) | -11.6 (-14.9 to -8.1) |
 | PAS 2.0 (Eleveld PK + Bouillon BIS) | 5.42 (4.43 to 6.44) | 10.41 (9.90 to 10.91) | 12.08 (11.56 to 12.58) | -12.6 (-16.0 to -10.7) | 17.8 (16.3 to 19.2) | 9.5 (8.9 to 10.0) | -0.6 (-1.9 to 0.8) |
 | AReS (as shipped, t_s=5 s, Surface) | -19.24 (-20.26 to -18.19) | 19.57 (18.60 to 20.55) | 21.13 (20.19 to 22.06) | 76.0 (68.4 to 84.8) | 76.0 (68.4 to 84.8) | 21.2 (20.3 to 22.9) | -17.8 (-22.7 to -12.2) |
@@ -35,7 +35,7 @@ Screened domain candidates: 1969. Retained: **n=218**.
 
 | Model | Induction Bias / MAE | Maintenance Bias / MAE | Emergence Bias / MAE |
 |---|---|---|---|
-| AnaSim (Eleveld + 15 s filter) | -9.75 / 15.99 (n=201) | -5.71 / 9.72 (n=213) | -5.75 / 11.71 (n=124) |
+| AnaSim (Eleveld + 2 s filter) | -9.75 / 15.99 (n=201) | -5.71 / 9.72 (n=213) | -5.75 / 11.71 (n=124) |
 | PAS 2.0 (Eleveld PK/PD) | -9.87 / 15.93 (n=201) | -5.67 / 9.69 (n=213) | -5.71 / 11.69 (n=124) |
 | PAS 2.0 (Eleveld PK + Bouillon BIS) | -3.77 / 10.70 (n=201) | +6.65 / 9.89 (n=213) | +7.27 / 11.40 (n=124) |
 | AReS (as shipped, t_s=5 s, Surface) | -22.92 / 23.76 (n=201) | -18.93 / 19.01 (n=213) | -17.53 / 18.80 (n=124) |

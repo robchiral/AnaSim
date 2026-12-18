@@ -1,6 +1,6 @@
 # MOVER external validation: sevoflurane uptake and washout
 
-Generated 2026-12-07. Frozen AnaSim parameters (no refitting on MOVER).
+Generated 2026-12-18. Frozen AnaSim parameters (no refitting on MOVER).
 
 ## Methods
 
@@ -9,7 +9,7 @@ model against recorded end-tidal sevoflurane (`SEV ET`) across BMI-stratified un
 ASA 1-3 General Anesthesia cases without isoflurane, desflurane, or N₂O. Alveolar
 ventilation uses time-varying recorded `Exhaled TV (ml)`, `Expired Min Volume (MV)`,
 `SET TV`, and `Set Resp Rate` from `Extra` (235/235 cases; median
-VT 507 mL, RR 13.7/min, PBW-scaled anatomic and age/COPD alveolar dead
+VT 507 mL, RR 13.7/min, PBW-scaled anatomic and age-dependent PPV alveolar dead
 space; PBW fallback when unrecorded) with anesthetized cardiac index 2.6 L/min/m². Errors
 are predicted minus recorded (% atm).
 
@@ -19,16 +19,16 @@ Screened candidates: 1000. Retained: 235.
 
 | Subgroup | n | Recorded / Model EtSevo (%) | Maintenance bias (95% CI) | Maintenance MAE (95% CI) | Uptake 0-15m bias | Washout bias |
 |---|---:|---|---|---|---|---|
-| All patients | 235 | 1.80 / 1.86 | 0.09 (0.08 to 0.10) | 0.10 (0.10 to 0.11) | -0.11 (-0.13 to -0.09) | 0.04 (0.00 to 0.08) |
-| BMI under 25 | 57 | 1.80 / 1.93 | 0.07 (0.05 to 0.09) | 0.09 (0.08 to 0.10) | -0.12 (-0.16 to -0.09) | -0.02 (-0.07 to 0.02) |
-| BMI 25-29.9 | 53 | 1.70 / 1.77 | 0.09 (0.07 to 0.10) | 0.10 (0.09 to 0.11) | -0.11 (-0.15 to -0.08) | 0.10 (0.02 to 0.20) |
-| BMI 30-34.9 | 65 | 1.80 / 1.87 | 0.09 (0.08 to 0.10) | 0.10 (0.09 to 0.11) | -0.09 (-0.13 to -0.06) | 0.01 (-0.09 to 0.12) |
-| BMI 35 and over | 60 | 1.80 / 1.89 | 0.11 (0.10 to 0.13) | 0.12 (0.11 to 0.14) | -0.10 (-0.16 to -0.05) | 0.03 (-0.02 to 0.07) |
-| Age under 45 | 87 | 2.00 / 2.08 | 0.08 (0.07 to 0.09) | 0.10 (0.09 to 0.11) | -0.09 (-0.12 to -0.06) | -0.01 (-0.05 to 0.03) |
-| Age 45-64 | 84 | 1.70 / 1.85 | 0.10 (0.09 to 0.11) | 0.11 (0.10 to 0.12) | -0.11 (-0.15 to -0.07) | 0.03 (-0.02 to 0.08) |
-| Age 65 and over | 64 | 1.50 / 1.59 | 0.09 (0.08 to 0.11) | 0.10 (0.09 to 0.12) | -0.14 (-0.17 to -0.10) | 0.17 (0.08 to 0.28) |
-| Female | 130 | 1.80 / 1.87 | 0.10 (0.09 to 0.11) | 0.11 (0.11 to 0.12) | -0.07 (-0.10 to -0.05) | 0.00 (-0.04 to 0.04) |
-| Male | 105 | 1.80 / 1.85 | 0.07 (0.06 to 0.09) | 0.09 (0.08 to 0.10) | -0.15 (-0.18 to -0.12) | 0.10 (0.03 to 0.18) |
+| All patients | 235 | 1.80 / 1.77 | 0.01 (0.01 to 0.02) | 0.07 (0.07 to 0.07) | -0.10 (-0.12 to -0.08) | -0.02 (-0.05 to 0.02) |
+| BMI under 25 | 57 | 1.80 / 1.87 | 0.02 (0.01 to 0.04) | 0.07 (0.06 to 0.08) | -0.11 (-0.14 to -0.08) | -0.06 (-0.11 to -0.02) |
+| BMI 25-29.9 | 53 | 1.70 / 1.71 | 0.02 (0.01 to 0.04) | 0.07 (0.06 to 0.08) | -0.11 (-0.15 to -0.07) | 0.04 (-0.03 to 0.12) |
+| BMI 30-34.9 | 65 | 1.80 / 1.79 | 0.01 (-0.01 to 0.02) | 0.07 (0.06 to 0.08) | -0.09 (-0.12 to -0.05) | -0.03 (-0.12 to 0.05) |
+| BMI 35 and over | 60 | 1.80 / 1.79 | 0.01 (-0.01 to 0.02) | 0.07 (0.07 to 0.08) | -0.11 (-0.17 to -0.06) | -0.04 (-0.07 to -0.00) |
+| Age under 45 | 87 | 2.00 / 2.00 | -0.00 (-0.02 to 0.01) | 0.07 (0.07 to 0.08) | -0.09 (-0.12 to -0.06) | -0.06 (-0.09 to -0.03) |
+| Age 45-64 | 84 | 1.70 / 1.76 | 0.03 (0.02 to 0.04) | 0.07 (0.06 to 0.07) | -0.09 (-0.14 to -0.06) | -0.02 (-0.05 to 0.02) |
+| Age 65 and over | 64 | 1.50 / 1.52 | 0.02 (0.01 to 0.04) | 0.07 (0.06 to 0.08) | -0.13 (-0.17 to -0.10) | 0.08 (0.01 to 0.17) |
+| Female | 130 | 1.80 / 1.77 | 0.02 (0.01 to 0.03) | 0.07 (0.07 to 0.08) | -0.07 (-0.09 to -0.05) | -0.05 (-0.08 to -0.02) |
+| Male | 105 | 1.80 / 1.75 | 0.00 (-0.01 to 0.01) | 0.06 (0.06 to 0.07) | -0.14 (-0.17 to -0.11) | 0.04 (-0.01 to 0.10) |
 
 ## Exclusions
 

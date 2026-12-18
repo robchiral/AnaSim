@@ -1,11 +1,11 @@
 # VitalDB pulse pressure, SBP/DBP, and CVP
 
-Generated 2026-12-07.
+Generated 2026-12-18.
 
 ## Methods
 
 Compares awake pre-induction cuff SBP, DBP, and pulse pressure (NIBP_SBP - NIBP_DBP) across
-retained TIVA and sevoflurane cases against AnaSim's HemodynamicModel resting Windkessel/arterial
+retained TIVA and sevoflurane cases against AnaSim's ArterialWaveformRenderer resting Windkessel/arterial
 compliance curve (Franklin 1997; Langewouters 1984), and evaluates intraoperative invasive arterial
 pulse pressure (at matched MAP) and CVP during untreated surgery.
 
@@ -27,11 +27,11 @@ Candidate retained cases: 642. With valid pre-induction SBP/DBP: 512.
 
 | Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error, mmHg (95% CI) |
 |---|---:|---:|---:|---|
-| All untreated arterial | 45 | 56.0 | 46.9 | -11.3 (-15.6 to -6.8) |
-| Age under 60 | 24 | 52.0 | 40.6 | -12.3 (-17.6 to -7.5) |
-| Age 60 and over | 21 | 61.0 | 51.4 | -10.1 (-17.1 to -2.5) |
-| MAP under 75 mmHg | 5 | 47.0 | 37.2 | -12.8 (-28.7 to -0.9) |
-| MAP 75 mmHg and over | 40 | 58.0 | 48.0 | -11.1 (-15.6 to -6.5) |
+| All untreated arterial | 45 | 56.0 | 46.9 | -11.4 (-15.8 to -6.9) |
+| Age under 60 | 24 | 52.0 | 40.6 | -12.3 (-17.6 to -7.6) |
+| Age 60 and over | 21 | 61.0 | 51.3 | -10.3 (-17.4 to -2.7) |
+| MAP under 75 mmHg | 5 | 47.0 | 37.2 | -12.9 (-28.9 to -0.9) |
+| MAP 75 mmHg and over | 40 | 58.0 | 48.0 | -11.2 (-15.8 to -6.7) |
 
 ## Intraoperative CVP (untreated surgery)
 

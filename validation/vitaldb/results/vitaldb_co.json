@@ -1,6 +1,6 @@
 {
   "settings": {
-    "generated": "2026-12-07",
+    "generated": "2026-12-18",
     "dt": 1.0,
     "seed": 20261024,
     "override": {}
@@ -31,45 +31,45 @@
       "before_incision": {
         "map": {
           "observed": 73.0,
-          "predicted": 64.45311202144642
+          "predicted": 65.17921969666645
         },
         "hr": {
           "observed": 63.0,
-          "predicted": 62.083809323440576
+          "predicted": 62.11555705023236
         },
         "co": {
           "observed": 4.1,
-          "predicted": 3.8839455723234955
+          "predicted": 3.8942662875759373
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 62.54164239763753
+          "predicted": 62.67136090855408
         },
         "svr_wood": {
           "observed": 17.804878048780488,
-          "predicted": 16.687005783276113
+          "predicted": 16.826596883535647
         }
       },
       "surgery": {
         "map": {
           "observed": 81.0,
-          "predicted": 73.29043584746725
+          "predicted": 75.37791382218641
         },
         "hr": {
           "observed": 85.0,
-          "predicted": 61.108564760825836
+          "predicted": 61.68823728894238
         },
         "co": {
           "observed": 5.8,
-          "predicted": 4.0349474209041984
+          "predicted": 4.097996684801407
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 65.6094171539747
+          "predicted": 65.98058808627476
         },
         "svr_wood": {
           "observed": 14.074074074074073,
-          "predicted": 18.158875601469504
+          "predicted": 18.379388101207738
         }
       }
     },
@@ -97,45 +97,45 @@
       "before_incision": {
         "map": {
           "observed": 68.0,
-          "predicted": 76.20851843301725
+          "predicted": 77.06174640023255
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 62.10552182883349
+          "predicted": 63.352052809597225
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.24396230722218
+          "predicted": 3.297256318002993
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 52.24301602485495
+          "predicted": 52.076268444107576
         },
         "svr_wood": {
           "observed": 21.93548387096774,
-          "predicted": 23.504173849266493
+          "predicted": 23.373122109847962
         }
       },
       "surgery": {
         "map": {
           "observed": 118.0,
-          "predicted": 89.85182942781549
+          "predicted": 90.00524263914741
         },
         "hr": {
           "observed": 74.0,
-          "predicted": 58.70985378825968
+          "predicted": 60.0091779684432
         },
         "co": {
           "observed": 3.7,
-          "predicted": 3.1191697362923216
+          "predicted": 3.191240891208297
         },
         "sv": {
           "observed": 50.0,
-          "predicted": 53.06290878771774
+          "predicted": 53.07640982836854
         },
         "svr_wood": {
           "observed": 32.16216216216216,
-          "predicted": 28.766148306651786
+          "predicted": 28.238867797598978
         }
       }
     },
@@ -164,23 +164,23 @@
       "surgery": {
         "map": {
           "observed": 85.0,
-          "predicted": 84.32523804416007
+          "predicted": 79.91561809007679
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 97.63691168469622
+          "predicted": 96.2067636402988
         },
         "co": {
           "observed": 6.9,
-          "predicted": 4.660782198574941
+          "predicted": 4.559810818543218
         },
         "sv": {
           "observed": 86.0,
-          "predicted": 47.73586257547974
+          "predicted": 47.39594853803133
         },
         "svr_wood": {
           "observed": 12.686567164179104,
-          "predicted": 18.09250774900895
+          "predicted": 17.526081951708793
         }
       }
     },
@@ -208,45 +208,45 @@
       "before_incision": {
         "map": {
           "observed": 64.0,
-          "predicted": 77.45985875107651
+          "predicted": 78.00221612629845
         },
         "hr": {
           "observed": 78.0,
-          "predicted": 69.09478593478794
+          "predicted": 69.0757481898279
         },
         "co": {
           "observed": 5.0,
-          "predicted": 3.703043851013127
+          "predicted": 3.7443167692169275
         },
         "sv": {
           "observed": 62.0,
-          "predicted": 53.590428591808774
+          "predicted": 54.18707547715889
         },
         "svr_wood": {
           "observed": 12.97872340425532,
-          "predicted": 20.936182794084775
+          "predicted": 20.862012376350936
         }
       },
       "surgery": {
         "map": {
           "observed": 76.0,
-          "predicted": 88.75604896172973
+          "predicted": 90.51232406813762
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 67.53913020105085
+          "predicted": 67.87537334101123
         },
         "co": {
           "observed": 5.4,
-          "predicted": 3.7061738959515234
+          "predicted": 3.817539097246298
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 55.15771556168378
+          "predicted": 56.53110436130727
         },
         "svr_wood": {
           "observed": 13.852901484480432,
-          "predicted": 24.064534958180154
+          "predicted": 23.794977542952033
         }
       }
     },
@@ -274,45 +274,45 @@
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 82.02138221721813
+          "predicted": 82.58280446310798
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 60.26401383788932
+          "predicted": 60.234748993279055
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.662805010008481
+          "predicted": 3.695913876746029
         },
         "sv": {
           "observed": 57.0,
-          "predicted": 60.553093333103334
+          "predicted": 61.1210761869349
         },
         "svr_wood": {
           "observed": 17.87878787878788,
-          "predicted": 22.37314266735673
+          "predicted": 22.33494265361004
         }
       },
       "surgery": {
         "map": {
           "observed": 89.0,
-          "predicted": 90.62727410916992
+          "predicted": 92.43333735951276
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 57.05951229249397
+          "predicted": 57.522613495274
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.56499964599907
+          "predicted": 3.68101791670471
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 62.461856908922286
+          "predicted": 63.94506759835694
         },
         "svr_wood": {
           "observed": 30.511508951406654,
-          "predicted": 25.306815927006824
+          "predicted": 24.98537069226306
         }
       }
     },
@@ -340,45 +340,45 @@
       "before_incision": {
         "map": {
           "observed": 63.5,
-          "predicted": 73.81228682605732
+          "predicted": 75.16166922095304
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 63.03801332535082
+          "predicted": 65.13415640040722
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.9852013953321404
+          "predicted": 4.103802632278001
         },
         "sv": {
           "observed": 50.0,
-          "predicted": 63.21902274093392
+          "predicted": 63.00538843984453
         },
         "svr_wood": {
           "observed": 16.666666666666668,
-          "predicted": 18.52334348842553
+          "predicted": 18.315127762165822
         }
       },
       "surgery": {
         "map": {
           "observed": 70.0,
-          "predicted": 83.89801322953718
+          "predicted": 87.0274342481979
         },
         "hr": {
           "observed": 83.0,
-          "predicted": 61.38399755604475
+          "predicted": 64.21426094047104
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.9859018748655624
+          "predicted": 4.188643383635555
         },
         "sv": {
           "observed": 48.0,
-          "predicted": 65.04588996689577
+          "predicted": 65.31397949624161
         },
         "svr_wood": {
           "observed": 17.25,
-          "predicted": 21.28020825666816
+          "predicted": 21.035653910887994
         }
       }
     },
@@ -407,23 +407,23 @@
       "surgery": {
         "map": {
           "observed": 93.0,
-          "predicted": 91.15662445003811
+          "predicted": 92.6368750420533
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 82.93799883517775
+          "predicted": 83.32335687824728
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.6371972936878016
+          "predicted": 3.660849359207347
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 43.84460538098142
+          "predicted": 43.93497258996495
         },
         "svr_wood": {
           "observed": 20.217391304347828,
-          "predicted": 24.93722318617451
+          "predicted": 25.14874195022272
         }
       }
     },
@@ -451,45 +451,45 @@
       "before_incision": {
         "map": {
           "observed": 74.0,
-          "predicted": 84.73423285373028
+          "predicted": 85.36357395329215
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 89.8323067432594
+          "predicted": 89.80445148784665
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.3098672056247342
+          "predicted": 3.341552519465652
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 36.84676438557482
+          "predicted": 37.22552726613566
         },
         "svr_wood": {
           "observed": 20.555555555555554,
-          "predicted": 25.55370073362763
+          "predicted": 25.523416721826802
         }
       },
       "surgery": {
         "map": {
           "observed": 99.0,
-          "predicted": 97.59159072896347
+          "predicted": 99.5104773368908
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 86.3474101695762
+          "predicted": 86.70294443982854
         },
         "co": {
           "observed": 3.9,
-          "predicted": 3.3352791168188682
+          "predicted": 3.4229770202749767
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 38.59939656008756
+          "predicted": 39.4779313136443
         },
         "svr_wood": {
           "observed": 24.75,
-          "predicted": 29.335230959369408
+          "predicted": 29.00360667726665
         }
       }
     },
@@ -517,45 +517,45 @@
       "before_incision": {
         "map": {
           "observed": 74.0,
-          "predicted": 80.03846089750625
+          "predicted": 81.02941966695033
         },
         "hr": {
           "observed": 53.0,
-          "predicted": 65.97624868510849
+          "predicted": 66.4471495903373
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.8108425006363387
+          "predicted": 3.8805570949870996
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 57.78379749354947
+          "predicted": 58.38898213472439
         },
         "svr_wood": {
           "observed": 22.35294117647059,
-          "predicted": 21.05408082728323
+          "predicted": 20.93921401258538
         }
       },
       "surgery": {
         "map": {
           "observed": 91.5,
-          "predicted": 93.34303166218763
+          "predicted": 96.29546840562128
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 64.1380233059268
+          "predicted": 65.1477746546652
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.695008986452157
+          "predicted": 3.8589573072631174
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 57.628500056055
+          "predicted": 59.26529907323931
         },
         "svr_wood": {
           "observed": 27.575757575757578,
-          "predicted": 25.553397214525233
+          "predicted": 25.152068343685784
         }
       }
     },
@@ -584,23 +584,23 @@
       "surgery": {
         "map": {
           "observed": 81.0,
-          "predicted": 89.56058516859025
+          "predicted": 87.91241944181735
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 52.5474226562727
+          "predicted": 51.35535815106824
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.8642982260733936
+          "predicted": 3.9251304522794843
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 73.80326032236387
+          "predicted": 76.04990878314541
         },
         "svr_wood": {
           "observed": 24.242424242424242,
-          "predicted": 23.04839041537311
+          "predicted": 22.347788635383505
         }
       }
     },
@@ -628,45 +628,45 @@
       "before_incision": {
         "map": {
           "observed": 81.0,
-          "predicted": 87.63057297903345
+          "predicted": 88.73323011866238
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 58.15568294697829
+          "predicted": 58.18855659722017
         },
         "co": {
           "observed": 3.8,
-          "predicted": 4.003092748376913
+          "predicted": 4.0332354556342995
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 68.55088962482714
+          "predicted": 69.04303457316979
         },
         "svr_wood": {
           "observed": 21.08108108108108,
-          "predicted": 21.88179016419072
+          "predicted": 21.990531006411665
         }
       },
       "surgery": {
         "map": {
           "observed": 92.0,
-          "predicted": 94.51159228923567
+          "predicted": 95.21163312544155
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 56.95748727805438
+          "predicted": 57.036075522327074
         },
         "co": {
           "observed": 5.3,
-          "predicted": 4.377210774839051
+          "predicted": 4.378678471920425
         },
         "sv": {
           "observed": 81.0,
-          "predicted": 76.66290473323735
+          "predicted": 76.59213423789973
         },
         "svr_wood": {
           "observed": 17.758620689655174,
-          "predicted": 21.701889731155656
+          "predicted": 21.85863605924543
         }
       }
     },
@@ -694,45 +694,45 @@
       "before_incision": {
         "map": {
           "observed": 88.0,
-          "predicted": 82.55402829425515
+          "predicted": 83.6719364767307
         },
         "hr": {
           "observed": 74.0,
-          "predicted": 88.61626501130664
+          "predicted": 88.82075327310316
         },
         "co": {
           "observed": 6.5,
-          "predicted": 4.869105547290745
+          "predicted": 4.900880729906204
         },
         "sv": {
           "observed": 87.0,
-          "predicted": 55.06706661655119
+          "predicted": 55.21173409498614
         },
         "svr_wood": {
           "observed": 13.636363636363637,
-          "predicted": 16.943531845273284
+          "predicted": 17.04941936920688
         }
       },
       "surgery": {
         "map": {
           "observed": 84.0,
-          "predicted": 86.65716996003053
+          "predicted": 85.83623474836173
         },
         "hr": {
           "observed": 94.0,
-          "predicted": 86.56648090954332
+          "predicted": 86.45409072270807
         },
         "co": {
           "observed": 5.8,
-          "predicted": 4.996065265683743
+          "predicted": 4.982612700145252
         },
         "sv": {
           "observed": 62.0,
-          "predicted": 58.137934896385545
+          "predicted": 58.107953183945185
         },
         "svr_wood": {
           "observed": 14.0,
-          "predicted": 17.391323791688702
+          "predicted": 17.37421058054106
         }
       }
     },
@@ -760,45 +760,45 @@
       "before_incision": {
         "map": {
           "observed": 65.0,
-          "predicted": 66.5880635005594
+          "predicted": 67.24525951155003
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 69.37751105073556
+          "predicted": 69.41730370915243
         },
         "co": {
           "observed": 4.6,
-          "predicted": 4.336562089966806
+          "predicted": 4.351043059835115
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 62.66415362238364
+          "predicted": 62.83178215476575
         },
         "svr_wood": {
           "observed": 14.130434782608697,
-          "predicted": 15.322663490776119
+          "predicted": 15.419310686303707
         }
       },
       "surgery": {
         "map": {
           "observed": 86.0,
-          "predicted": 72.46516997482375
+          "predicted": 73.48155094276046
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 68.48608846616875
+          "predicted": 68.63053286949547
         },
         "co": {
           "observed": 4.2,
-          "predicted": 4.532220121265665
+          "predicted": 4.559909230059805
         },
         "sv": {
           "observed": 57.0,
-          "predicted": 66.15088629403886
+          "predicted": 66.39903514337558
         },
         "svr_wood": {
           "observed": 20.952380952380953,
-          "predicted": 16.007531382674753
+          "predicted": 16.1126541076583
         }
       }
     },
@@ -826,45 +826,45 @@
       "before_incision": {
         "map": {
           "observed": 66.0,
-          "predicted": 64.16134487205362
+          "predicted": 64.20225373225385
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 64.94529938849759
+          "predicted": 64.94625069008517
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.6938872832865632
+          "predicted": 3.695606024403268
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 56.848923319732776
+          "predicted": 56.88619973519868
         },
         "svr_wood": {
           "observed": 17.22222222222222,
-          "predicted": 17.345059916638952
+          "predicted": 17.344701459292686
         }
       },
       "surgery": {
         "map": {
           "observed": 71.0,
-          "predicted": 73.76117928710086
+          "predicted": 74.39858129788477
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 63.72309965099275
+          "predicted": 64.23876541846377
         },
         "co": {
           "observed": 7.3,
-          "predicted": 3.7057385066489523
+          "predicted": 3.7340612880725765
         },
         "sv": {
           "observed": 124.0,
-          "predicted": 58.34137538573355
+          "predicted": 58.31069549752117
         },
         "svr_wood": {
           "observed": 9.857142857142858,
-          "predicted": 19.888034614653254
+          "predicted": 19.91179274579209
         }
       }
     },
@@ -892,45 +892,45 @@
       "before_incision": {
         "map": {
           "observed": 67.0,
-          "predicted": 56.500161678103126
+          "predicted": 57.29579231508639
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 54.24227532207145
+          "predicted": 56.26821158594787
         },
         "co": {
           "observed": 6.6,
-          "predicted": 3.454972018530345
+          "predicted": 3.5246351274614383
         },
         "sv": {
           "observed": 110.5,
-          "predicted": 63.67257795696196
+          "predicted": 62.73166966684884
         },
         "svr_wood": {
           "observed": 10.151515151515152,
-          "predicted": 16.351821731997894
+          "predicted": 16.250837340380187
         }
       },
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 66.43837979713341
+          "predicted": 67.90403849622214
         },
         "hr": {
           "observed": 91.0,
-          "predicted": 53.86358660785248
+          "predicted": 56.40314026918846
         },
         "co": {
           "observed": 5.6,
-          "predicted": 3.4312369342225257
+          "predicted": 3.5188934399294833
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 63.75233336078517
+          "predicted": 62.43879945295297
         },
         "svr_wood": {
           "observed": 13.225806451612902,
-          "predicted": 19.44843430681537
+          "predicted": 19.358044424953814
         }
       }
     },
@@ -958,45 +958,45 @@
       "before_incision": {
         "map": {
           "observed": 63.0,
-          "predicted": 65.06304396327286
+          "predicted": 66.04066887543223
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 81.9488289096301
+          "predicted": 82.75711151365616
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.8698769397576473
+          "predicted": 3.8948691383506664
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 47.21981101873058
+          "predicted": 47.063859252281866
         },
         "svr_wood": {
           "observed": 18.529411764705884,
-          "predicted": 16.782619208257138
+          "predicted": 16.93901431334006
         }
       },
       "surgery": {
         "map": {
           "observed": 84.0,
-          "predicted": 71.87246793940565
+          "predicted": 72.94204156757297
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 76.11699944718026
+          "predicted": 77.46638622596541
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.871860573408564
+          "predicted": 3.9285944368300227
         },
         "sv": {
           "observed": 48.0,
-          "predicted": 50.61308911793268
+          "predicted": 50.175466120508126
         },
         "svr_wood": {
           "observed": 24.411764705882355,
-          "predicted": 18.505419247523967
+          "predicted": 18.58679066768394
         }
       }
     },
@@ -1024,45 +1024,45 @@
       "before_incision": {
         "map": {
           "observed": 70.0,
-          "predicted": 68.44015472938483
+          "predicted": 69.059951554738
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 53.10765319427265
+          "predicted": 53.13542909514831
         },
         "co": {
           "observed": 4.3,
-          "predicted": 3.6991468103831284
+          "predicted": 3.718812467695569
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 69.64631800236972
+          "predicted": 70.00144713269171
         },
         "svr_wood": {
           "observed": 16.046511627906977,
-          "predicted": 18.463641363810424
+          "predicted": 18.582453305143822
         }
       },
       "surgery": {
         "map": {
           "observed": 83.0,
-          "predicted": 75.1528299008072
+          "predicted": 75.6308597963083
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 52.95303342100385
+          "predicted": 53.00059896166985
         },
         "co": {
           "observed": 5.5,
-          "predicted": 3.902749323515736
+          "predicted": 3.9051626891159623
         },
         "sv": {
           "observed": 71.0,
-          "predicted": 72.95873015693226
+          "predicted": 72.90597065590353
         },
         "svr_wood": {
           "observed": 14.999999999999998,
-          "predicted": 19.351847296703507
+          "predicted": 19.470445793123183
         }
       }
     },
@@ -1091,23 +1091,23 @@
       "surgery": {
         "map": {
           "observed": 84.0,
-          "predicted": 59.340019752503686
+          "predicted": 60.41856947791653
         },
         "hr": {
           "observed": 104.0,
-          "predicted": 58.41900033818575
+          "predicted": 59.87070570253293
         },
         "co": {
           "observed": 5.6,
-          "predicted": 3.9961058919960144
+          "predicted": 4.045902174383038
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 68.38516164414669
+          "predicted": 67.61040073210617
         },
         "svr_wood": {
           "observed": 15.245901639344263,
-          "predicted": 14.920727004337419
+          "predicted": 14.96422401075418
         }
       }
     },
@@ -1136,23 +1136,23 @@
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 87.71151835194685
+          "predicted": 89.1920800717997
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 62.653044148894814
+          "predicted": 63.16455123733036
         },
         "co": {
           "observed": 4.2,
-          "predicted": 3.8333399103391788
+          "predicted": 3.9532662658932036
         },
         "sv": {
           "observed": 56.0,
-          "predicted": 61.30475085921735
+          "predicted": 62.72599438714283
         },
         "svr_wood": {
           "observed": 19.428571428571427,
-          "predicted": 22.89272296143101
+          "predicted": 22.593272554889772
         }
       }
     },
@@ -1180,45 +1180,45 @@
       "before_incision": {
         "map": {
           "observed": 85.5,
-          "predicted": 80.2497299606888
+          "predicted": 80.53678881567836
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 64.34677450918113
+          "predicted": 64.32883750512639
         },
         "co": {
           "observed": 7.1,
-          "predicted": 4.157268729959359
+          "predicted": 4.171448297074033
         },
         "sv": {
           "observed": 118.0,
-          "predicted": 64.65864840968791
+          "predicted": 64.93053440117374
         },
         "svr_wood": {
           "observed": 12.0,
-          "predicted": 19.351217512803593
+          "predicted": 19.336183596967075
         }
       },
       "surgery": {
         "map": {
           "observed": 96.0,
-          "predicted": 91.16237060509064
+          "predicted": 91.77427075973227
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 61.570054662545274
+          "predicted": 62.202167663503
         },
         "co": {
           "observed": 6.5,
-          "predicted": 3.9551751579437204
+          "predicted": 4.00244283077484
         },
         "sv": {
           "observed": 112.0,
-          "predicted": 64.3903311203718
+          "predicted": 64.50581525041005
         },
         "svr_wood": {
           "observed": 14.776119402985074,
-          "predicted": 23.044037173609805
+          "predicted": 22.953868008975082
         }
       }
     },
@@ -1246,45 +1246,45 @@
       "before_incision": {
         "map": {
           "observed": 72.0,
-          "predicted": 68.79668435588155
+          "predicted": 69.71042407319429
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 47.95602814304156
+          "predicted": 49.87686047414506
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.481604799977211
+          "predicted": 3.555598599982499
         },
         "sv": {
           "observed": 87.0,
-          "predicted": 72.68642099854043
+          "predicted": 71.31234861354429
         },
         "svr_wood": {
           "observed": 16.0,
-          "predicted": 19.72787820955452
+          "predicted": 19.588435239447445
         }
       },
       "surgery": {
         "map": {
           "observed": 77.0,
-          "predicted": 73.45814170863787
+          "predicted": 75.49689324142183
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 44.62845890321702
+          "predicted": 47.557340378120855
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.226722553612585
+          "predicted": 3.3454017644781393
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 72.35442356022243
+          "predicted": 70.37467450393613
         },
         "svr_wood": {
           "observed": 21.38888888888889,
-          "predicted": 22.757633947013634
+          "predicted": 22.57197923911631
         }
       }
     },
@@ -1313,23 +1313,23 @@
       "surgery": {
         "map": {
           "observed": 92.0,
-          "predicted": 78.02769191506222
+          "predicted": 78.5478355521928
         },
         "hr": {
           "observed": 82.0,
-          "predicted": 80.69028453393675
+          "predicted": 81.24410941455754
         },
         "co": {
           "observed": 6.4,
-          "predicted": 3.760261727615248
+          "predicted": 3.793068203265104
         },
         "sv": {
           "observed": 78.0,
-          "predicted": 46.84141787752184
+          "predicted": 46.93554420186518
         },
         "svr_wood": {
           "observed": 13.880597014925373,
-          "predicted": 20.72388110394673
+          "predicted": 20.699090740909387
         }
       }
     },
@@ -1357,45 +1357,45 @@
       "before_incision": {
         "map": {
           "observed": 65.0,
-          "predicted": 91.16073995212824
+          "predicted": 92.16349890357813
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 85.42109647702299
+          "predicted": 86.32111905198195
         },
         "co": {
           "observed": 5.7,
-          "predicted": 4.640867626273792
+          "predicted": 4.728789402531984
         },
         "sv": {
           "observed": 83.0,
-          "predicted": 54.42146816000388
+          "predicted": 54.69748772935249
         },
         "svr_wood": {
           "observed": 11.454545454545455,
-          "predicted": 19.67193729170392
+          "predicted": 19.508700210141495
         }
       },
       "surgery": {
         "map": {
           "observed": 77.0,
-          "predicted": 106.77508351134327
+          "predicted": 102.24479763699529
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 82.37371909153438
+          "predicted": 81.31684747125276
         },
         "co": {
           "observed": 5.6,
-          "predicted": 4.64005062146418
+          "predicted": 4.5433217188087
         },
         "sv": {
           "observed": 85.0,
-          "predicted": 56.34674877489954
+          "predicted": 55.8996855753237
         },
         "svr_wood": {
           "observed": 13.666666666666666,
-          "predicted": 22.996762648634334
+          "predicted": 22.46864429401502
         }
       }
     },
@@ -1423,45 +1423,45 @@
       "before_incision": {
         "map": {
           "observed": 73.0,
-          "predicted": 77.89396459914559
+          "predicted": 78.92110393004333
         },
         "hr": {
           "observed": 67.0,
-          "predicted": 72.84420737111432
+          "predicted": 74.39998541437657
         },
         "co": {
           "observed": 4.1,
-          "predicted": 3.3335623231381453
+          "predicted": 3.394815631201534
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 45.77124707032266
+          "predicted": 45.65182111876109
         },
         "svr_wood": {
           "observed": 17.902439024390244,
-          "predicted": 23.41670319003241
+          "predicted": 23.300710553051196
         }
       },
       "surgery": {
         "map": {
           "observed": 86.0,
-          "predicted": 86.49809207339408
+          "predicted": 88.71079500503004
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 69.19983184763993
+          "predicted": 71.41460200701289
         },
         "co": {
           "observed": 4.6,
-          "predicted": 3.3421027011185767
+          "predicted": 3.454668943539904
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 48.230064099620336
+          "predicted": 48.37084328240621
         },
         "svr_wood": {
           "observed": 18.91304347826087,
-          "predicted": 25.850019048577906
+          "predicted": 25.612017020007855
         }
       }
     },
@@ -1490,23 +1490,23 @@
       "surgery": {
         "map": {
           "observed": 101.0,
-          "predicted": 88.21174815267993
+          "predicted": 88.61398572793487
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 68.37745677473306
+          "predicted": 68.59504955595901
         },
         "co": {
           "observed": 5.8,
-          "predicted": 4.152490549456072
+          "predicted": 4.162641460572998
         },
         "sv": {
           "observed": 94.0,
-          "predicted": 60.76683433881039
+          "predicted": 60.73307531248339
         },
         "svr_wood": {
           "observed": 17.413793103448278,
-          "predicted": 21.304583804922608
+          "predicted": 21.323170609197746
         }
       }
     },
@@ -1534,45 +1534,45 @@
       "before_incision": {
         "map": {
           "observed": 70.0,
-          "predicted": 70.48669993774094
+          "predicted": 71.09088232797734
         },
         "hr": {
           "observed": 53.0,
-          "predicted": 63.617241667140284
+          "predicted": 63.77906352029085
         },
         "co": {
           "observed": 7.2,
-          "predicted": 4.597672534977402
+          "predicted": 4.611651304211406
         },
         "sv": {
           "observed": 135.0,
-          "predicted": 72.3638625370618
+          "predicted": 72.39134730802002
         },
         "svr_wood": {
           "observed": 9.714285714285714,
-          "predicted": 15.313920270591101
+          "predicted": 15.396250841785236
         }
       },
       "surgery": {
         "map": {
           "observed": 81.0,
-          "predicted": 71.49478222305521
+          "predicted": 72.11763757741267
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 60.54801071500277
+          "predicted": 60.61441023555174
         },
         "co": {
           "observed": 7.8,
-          "predicted": 4.460122619979879
+          "predicted": 4.464957293160997
         },
         "sv": {
           "observed": 113.0,
-          "predicted": 73.65504708769357
+          "predicted": 73.63779469914421
         },
         "svr_wood": {
           "observed": 10.491803278688526,
-          "predicted": 16.124814844150585
+          "predicted": 16.254609067370424
         }
       }
     },
@@ -1600,45 +1600,45 @@
       "before_incision": {
         "map": {
           "observed": 75.0,
-          "predicted": 77.70524230165245
+          "predicted": 79.02541428802476
         },
         "hr": {
           "observed": 53.0,
-          "predicted": 66.90040054986538
+          "predicted": 66.92155225683285
         },
         "co": {
           "observed": 4.4,
-          "predicted": 3.931064395774668
+          "predicted": 3.9501503716973394
         },
         "sv": {
           "observed": 83.0,
-          "predicted": 58.759959114777644
+          "predicted": 59.026586131073955
         },
         "svr_wood": {
           "observed": 17.27272727272727,
-          "predicted": 19.766551947951438
+          "predicted": 20.00506746886155
         }
       },
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 81.71341732618833
+          "predicted": 83.23197658815482
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 62.08634114431766
+          "predicted": 62.12809901211811
         },
         "co": {
           "observed": 4.2,
-          "predicted": 3.791712004573651
+          "predicted": 3.863714876246219
         },
         "sv": {
           "observed": 69.0,
-          "predicted": 61.11667219297166
+          "predicted": 62.195688278043946
         },
         "svr_wood": {
           "observed": 18.409090909090907,
-          "predicted": 21.469702626800117
+          "predicted": 21.461392091868653
         }
       }
     },
@@ -1667,23 +1667,23 @@
       "surgery": {
         "map": {
           "observed": 67.0,
-          "predicted": 83.04729729176329
+          "predicted": 83.76031033085525
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 70.89062401505589
+          "predicted": 71.44087665889882
         },
         "co": {
           "observed": 5.0,
-          "predicted": 4.208577972332783
+          "predicted": 4.244771794877584
         },
         "sv": {
           "observed": 69.0,
-          "predicted": 59.16280171525386
+          "predicted": 59.16146554078692
         },
         "svr_wood": {
           "observed": 13.2,
-          "predicted": 19.7845114750409
+          "predicted": 19.799830223384227
         }
       }
     },
@@ -1711,45 +1711,45 @@
       "before_incision": {
         "map": {
           "observed": 86.0,
-          "predicted": 100.9983676173472
+          "predicted": 102.63352498778866
         },
         "hr": {
           "observed": 81.0,
-          "predicted": 111.02087831733284
+          "predicted": 111.26782177338077
         },
         "co": {
           "observed": 3.7,
-          "predicted": 4.4090577138671465
+          "predicted": 4.433364921116391
         },
         "sv": {
           "observed": 45.0,
-          "predicted": 39.7285910780745
+          "predicted": 39.8569472604012
         },
         "svr_wood": {
           "observed": 23.333333333333332,
-          "predicted": 22.880130529508197
+          "predicted": 23.12729911886752
         }
       },
       "surgery": {
         "map": {
           "observed": 101.0,
-          "predicted": 115.90509945740727
+          "predicted": 117.97861195776589
         },
         "hr": {
           "observed": 83.0,
-          "predicted": 108.58078685919334
+          "predicted": 109.22456311507659
         },
         "co": {
           "observed": 4.3,
-          "predicted": 4.613209810575707
+          "predicted": 4.656374717352068
         },
         "sv": {
           "observed": 52.0,
-          "predicted": 42.37639630103201
+          "predicted": 42.71948041518735
         },
         "svr_wood": {
           "observed": 22.727272727272727,
-          "predicted": 25.16543196826955
+          "predicted": 25.328491268550408
         }
       }
     },
@@ -1777,45 +1777,45 @@
       "before_incision": {
         "map": {
           "observed": 73.0,
-          "predicted": 65.29878305122301
+          "predicted": 65.85349835218253
         },
         "hr": {
           "observed": 70.0,
-          "predicted": 69.98062607816485
+          "predicted": 70.11877186847107
         },
         "co": {
           "observed": 3.6,
-          "predicted": 4.034801755039695
+          "predicted": 4.048541955480356
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 57.55000907250908
+          "predicted": 57.659257444713816
         },
         "svr_wood": {
           "observed": 20.555555555555554,
-          "predicted": 16.254782659265235
+          "predicted": 16.33218477277511
         }
       },
       "surgery": {
         "map": {
           "observed": 97.0,
-          "predicted": 65.28755270168507
+          "predicted": 65.81387225625056
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 65.1786774126512
+          "predicted": 65.22115074453116
         },
         "co": {
           "observed": 3.4,
-          "predicted": 4.113843978089782
+          "predicted": 4.12887830928078
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 63.01472789488096
+          "predicted": 63.189556440051625
         },
         "svr_wood": {
           "observed": 29.375,
-          "predicted": 15.82763063021096
+          "predicted": 15.88448408259974
         }
       }
     },
@@ -1843,53 +1843,53 @@
       "before_incision": {
         "map": {
           "observed": 67.0,
-          "predicted": 70.99072568296039
+          "predicted": 71.99725046039066
         },
         "hr": {
           "observed": 43.0,
-          "predicted": 65.62355713104752
+          "predicted": 67.93309310339676
         },
         "co": {
           "observed": 3.4,
-          "predicted": 3.6859902733761523
+          "predicted": 3.7678343207789253
         },
         "sv": {
           "observed": 76.0,
-          "predicted": 56.1257657868912
+          "predicted": 55.459880446323
         },
         "svr_wood": {
           "observed": 20.0,
-          "predicted": 19.291989488546633
+          "predicted": 19.12482010536759
         },
         "ev1000_svr_dyn": {
           "observed": 1411.0,
-          "predicted": 1543.3588286562685
+          "predicted": 1529.9855028192417
         }
       },
       "surgery": {
         "map": {
           "observed": 91.5,
-          "predicted": 97.9373382885936
+          "predicted": 92.69816725947302
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 71.46405774886303
+          "predicted": 70.75435342336559
         },
         "co": {
           "observed": 3.9,
-          "predicted": 4.058729655650962
+          "predicted": 3.963653731176098
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 56.8607978139173
+          "predicted": 56.08606037620059
         },
         "svr_wood": {
           "observed": 23.25,
-          "predicted": 24.114537656402412
+          "predicted": 23.391266481753853
         },
         "ev1000_svr_dyn": {
           "observed": 1541.0,
-          "predicted": 1928.6078401240084
+          "predicted": 1871.8818419745076
         }
       }
     },
@@ -1917,45 +1917,45 @@
       "before_incision": {
         "map": {
           "observed": 61.0,
-          "predicted": 63.01660118672872
+          "predicted": 64.18730338891304
         },
         "hr": {
           "observed": 81.0,
-          "predicted": 69.96915984659165
+          "predicted": 73.69150716348273
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.5285002108290198
+          "predicted": 3.6284075205451183
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 50.4429199893595
+          "predicted": 49.254610377586836
         },
         "svr_wood": {
           "observed": 15.789473684210527,
-          "predicted": 17.840992630319604
+          "predicted": 17.659808237431097
         }
       },
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 88.07143934553429
+          "predicted": 80.84905741507528
         },
         "hr": {
           "observed": 82.0,
-          "predicted": 76.23194129218638
+          "predicted": 76.28228507873182
         },
         "co": {
           "observed": 3.0,
-          "predicted": 4.315878739261265
+          "predicted": 4.211276258552887
         },
         "sv": {
           "observed": 36.0,
-          "predicted": 56.58679201259463
+          "predicted": 55.171497361734815
         },
         "svr_wood": {
           "observed": 24.0,
-          "predicted": 20.38120051115634
+          "predicted": 19.18631499409623
         }
       }
     },
@@ -1983,45 +1983,45 @@
       "before_incision": {
         "map": {
           "observed": 84.0,
-          "predicted": 92.02866905973266
+          "predicted": 93.10799089375874
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 76.01678024749276
+          "predicted": 76.40818595390552
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.491550185239272
+          "predicted": 3.543599453847989
         },
         "sv": {
           "observed": 49.0,
-          "predicted": 45.83435747681828
+          "predicted": 46.30818821774851
         },
         "svr_wood": {
           "observed": 25.142857142857142,
-          "predicted": 26.369362138585565
+          "predicted": 26.27475285976643
         }
       },
       "surgery": {
         "map": {
           "observed": 95.0,
-          "predicted": 101.4896549248482
+          "predicted": 103.86406725147737
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 73.95752674636269
+          "predicted": 74.93419015578809
         },
         "co": {
           "observed": 3.3,
-          "predicted": 3.343465489274518
+          "predicted": 3.462738352120911
         },
         "sv": {
           "observed": 49.0,
-          "predicted": 45.60960170986905
+          "predicted": 46.64393523961607
         },
         "svr_wood": {
           "observed": 28.640552995391705,
-          "predicted": 30.33922869687908
+          "predicted": 30.006802239579567
         }
       }
     },
@@ -2050,23 +2050,23 @@
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 82.4404966316609
+          "predicted": 83.79947936258414
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 50.31141070568281
+          "predicted": 50.71642504486653
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.555922106432647
+          "predicted": 3.615205886024028
         },
         "sv": {
           "observed": 51.0,
-          "predicted": 70.94441371797802
+          "predicted": 71.25174960240318
         },
         "svr_wood": {
           "observed": 18.0,
-          "predicted": 23.168363079101045
+          "predicted": 23.201648563396482
         }
       }
     },
@@ -2094,45 +2094,45 @@
       "before_incision": {
         "map": {
           "observed": 71.0,
-          "predicted": 72.7059523583528
+          "predicted": 72.92671256425915
         },
         "hr": {
           "observed": 63.0,
-          "predicted": 61.96758664955091
+          "predicted": 61.95770683004455
         },
         "co": {
           "observed": 4.6,
-          "predicted": 4.062755640782425
+          "predicted": 4.078739946234066
         },
         "sv": {
           "observed": 72.0,
-          "predicted": 65.42765394452232
+          "predicted": 65.68022873292998
         },
         "svr_wood": {
           "observed": 14.782608695652176,
-          "predicted": 17.89210273156365
+          "predicted": 17.865448066050217
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 81.27112729889797
+          "predicted": 82.4792417931218
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 59.91059987011624
+          "predicted": 60.41630306152162
         },
         "co": {
           "observed": 6.3,
-          "predicted": 4.207521336854583
+          "predicted": 4.309320252565705
         },
         "sv": {
           "observed": 94.0,
-          "predicted": 70.1667533041026
+          "predicted": 71.3258015615131
         },
         "svr_wood": {
           "observed": 14.193548387096774,
-          "predicted": 19.143176451966347
+          "predicted": 18.98988861208715
         }
       }
     },
@@ -2160,45 +2160,45 @@
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 78.07700278995148
+          "predicted": 79.08459658981756
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 48.16526059422277
+          "predicted": 49.13432395363054
         },
         "co": {
           "observed": 3.1,
-          "predicted": 3.7653005842186493
+          "predicted": 3.8192424433994474
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 78.35928215237125
+          "predicted": 77.77504579831701
         },
         "svr_wood": {
           "observed": 19.285714285714285,
-          "predicted": 20.900971387666637
+          "predicted": 20.891435679014556
         }
       },
       "surgery": {
         "map": {
           "observed": 76.0,
-          "predicted": 83.83677843037421
+          "predicted": 84.851259322094
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 46.28715152873441
+          "predicted": 47.02205771518482
         },
         "co": {
           "observed": 3.8,
-          "predicted": 4.214320411304858
+          "predicted": 4.248706757633651
         },
         "sv": {
           "observed": 66.0,
-          "predicted": 91.25097580407684
+          "predicted": 90.44545152463053
         },
         "svr_wood": {
           "observed": 20.285714285714285,
-          "predicted": 19.94291722921468
+          "predicted": 20.035162216840284
         }
       }
     },
@@ -2226,45 +2226,45 @@
       "before_incision": {
         "map": {
           "observed": 79.0,
-          "predicted": 66.28246451784747
+          "predicted": 66.28332062315116
         },
         "hr": {
           "observed": 57.0,
-          "predicted": 77.63856915348157
+          "predicted": 77.64061242390885
         },
         "co": {
           "observed": 3.45,
-          "predicted": 3.8993432927577265
+          "predicted": 3.899429626924535
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 50.20997454649657
+          "predicted": 50.21038678503753
         },
         "svr_wood": {
           "observed": 22.899159663865547,
-          "predicted": 16.989355035430478
+          "predicted": 16.989216284253246
         }
       },
       "surgery": {
         "map": {
           "observed": 87.0,
-          "predicted": 77.55896530400751
+          "predicted": 77.29392227816984
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 76.9430880831637
+          "predicted": 77.33536392796434
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.9365171094678493
+          "predicted": 3.944085580714689
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 51.1804151962115
+          "predicted": 51.027268172384446
         },
         "svr_wood": {
           "observed": 27.272727272727273,
-          "predicted": 19.67095304213516
+          "predicted": 19.571200255755883
         }
       }
     },
@@ -2293,23 +2293,23 @@
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 86.51269794563083
+          "predicted": 86.718778789087
         },
         "hr": {
           "observed": 60.0,
-          "predicted": 60.93385448877289
+          "predicted": 61.16257970236641
         },
         "co": {
           "observed": 3.9,
-          "predicted": 3.781650175450241
+          "predicted": 3.8199935309948354
         },
         "sv": {
           "observed": 63.0,
-          "predicted": 62.05762776575218
+          "predicted": 62.43792132224059
         },
         "svr_wood": {
           "observed": 20.263157894736842,
-          "predicted": 22.808139616746825
+          "predicted": 22.629680014914726
         }
       }
     },
@@ -2337,45 +2337,45 @@
       "before_incision": {
         "map": {
           "observed": 85.0,
-          "predicted": 83.63143565441185
+          "predicted": 84.60488320373263
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 55.02710989848909
+          "predicted": 55.26560476249675
         },
         "co": {
           "observed": 6.6,
-          "predicted": 4.382349318224593
+          "predicted": 4.442262677002997
         },
         "sv": {
           "observed": 130.0,
-          "predicted": 79.52524757797113
+          "predicted": 80.27676449465605
         },
         "svr_wood": {
           "observed": 12.878787878787879,
-          "predicted": 19.126119269325493
+          "predicted": 19.10528390715835
         }
       },
       "surgery": {
         "map": {
           "observed": 73.0,
-          "predicted": 91.09383512593028
+          "predicted": 93.36006384732795
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 51.618101447719745
+          "predicted": 52.405317917572496
         },
         "co": {
           "observed": 5.8,
-          "predicted": 4.01523264521497
+          "predicted": 4.134498604029923
         },
         "sv": {
           "observed": 77.0,
-          "predicted": 77.6341234379298
+          "predicted": 78.78863749149556
         },
         "svr_wood": {
           "observed": 13.333333333333332,
-          "predicted": 22.56276255351997
+          "predicted": 22.454766554597793
         }
       }
     },
@@ -2403,45 +2403,45 @@
       "before_incision": {
         "map": {
           "observed": 80.0,
-          "predicted": 66.48848268102401
+          "predicted": 66.71128098976169
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 55.16459382127594
+          "predicted": 55.15455786872126
         },
         "co": {
           "observed": 5.9,
-          "predicted": 4.55110842044326
+          "predicted": 4.568433145711241
         },
         "sv": {
           "observed": 89.0,
-          "predicted": 82.6829414920636
+          "predicted": 83.02859346140885
         },
         "svr_wood": {
           "observed": 13.161893629456458,
-          "predicted": 14.468888004442285
+          "predicted": 14.466512502343463
         }
       },
       "surgery": {
         "map": {
           "observed": 74.0,
-          "predicted": 90.524525007189
+          "predicted": 90.19950258863979
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 60.01497206712989
+          "predicted": 59.080677424623815
         },
         "co": {
           "observed": 5.5,
-          "predicted": 5.093246409458213
+          "predicted": 5.126025049232578
         },
         "sv": {
           "observed": 78.0,
-          "predicted": 85.19052176230711
+          "predicted": 85.7514334481099
         },
         "svr_wood": {
           "observed": 13.606557377049182,
-          "predicted": 17.859554656853955
+          "predicted": 17.776458682624938
         }
       }
     },
@@ -2469,45 +2469,45 @@
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 68.4397462511348
+          "predicted": 68.60085024634951
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 56.76903678022802
+          "predicted": 56.76127687688331
         },
         "co": {
           "observed": 4.2,
-          "predicted": 3.771725145995052
+          "predicted": 3.783745267127957
         },
         "sv": {
           "observed": 73.0,
-          "predicted": 66.4145318575303
+          "predicted": 66.66392840568008
         },
         "svr_wood": {
           "observed": 14.047619047619047,
-          "predicted": 18.117644676875358
+          "predicted": 18.095416611250183
         }
       },
       "surgery": {
         "map": {
           "observed": 73.0,
-          "predicted": 96.55291538397952
+          "predicted": 88.32338450353201
         },
         "hr": {
           "observed": 70.0,
-          "predicted": 61.75709584285367
+          "predicted": 57.84662674833109
         },
         "co": {
           "observed": 5.2,
-          "predicted": 3.94838585697385
+          "predicted": 3.787007666082169
         },
         "sv": {
           "observed": 75.0,
-          "predicted": 64.20674414861293
+          "predicted": 65.61471967704935
         },
         "svr_wood": {
           "observed": 13.541666666666668,
-          "predicted": 24.448646076749394
+          "predicted": 23.23100701692291
         }
       }
     },
@@ -2535,45 +2535,45 @@
       "before_incision": {
         "map": {
           "observed": 72.0,
-          "predicted": 67.33002334973355
+          "predicted": 67.56653455882328
         },
         "hr": {
           "observed": 84.0,
-          "predicted": 69.92679677318995
+          "predicted": 69.92411882615417
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.1801524844382154
+          "predicted": 3.1888090971475886
         },
         "sv": {
           "observed": 37.0,
-          "predicted": 45.400773881833345
+          "predicted": 45.520832350646515
         },
         "svr_wood": {
           "observed": 22.8125,
-          "predicted": 21.229196384110466
+          "predicted": 21.212759832096616
         }
       },
       "surgery": {
         "map": {
           "observed": 98.0,
-          "predicted": 82.52952138575655
+          "predicted": 83.08745617750434
         },
         "hr": {
           "observed": 81.0,
-          "predicted": 68.78359418091452
+          "predicted": 69.12710181941964
         },
         "co": {
           "observed": 3.7,
-          "predicted": 3.266432166622042
+          "predicted": 3.300885442108646
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 47.53364818503641
+          "predicted": 47.73783251094582
         },
         "svr_wood": {
           "observed": 27.5,
-          "predicted": 25.259297120387664
+          "predicted": 25.16655394737654
         }
       }
     },
@@ -2601,49 +2601,49 @@
       "before_incision": {
         "map": {
           "observed": 70.0,
-          "predicted": 67.98577072186039
+          "predicted": 68.08532872350565
         },
         "hr": {
           "observed": 48.0,
-          "predicted": 43.157322587219184
+          "predicted": 43.154466064030274
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.7274126993814582
+          "predicted": 3.7342546373414445
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 86.37070263563328
+          "predicted": 86.52912452443805
         },
         "svr_wood": {
           "observed": 21.38888888888889,
-          "predicted": 18.26451448484641
+          "predicted": 18.257127834426303
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 76.29622014708357
+          "predicted": 77.0122624267259
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 41.40879871522607
+          "predicted": 41.94019210020505
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.5247082934991356
+          "predicted": 3.5599744051832993
         },
         "sv": {
           "observed": 75.0,
-          "predicted": 85.04776522872683
+          "predicted": 84.87297961596246
         },
         "svr_wood": {
           "observed": 23.4375,
-          "predicted": 21.65101176526739
+          "predicted": 21.64137062798129
         },
         "ev1000_svr_dyn": {
           "observed": 1698.0,
-          "predicted": 1732.0809371940904
+          "predicted": 1731.3096420365464
         }
       }
     },
@@ -2671,45 +2671,45 @@
       "before_incision": {
         "map": {
           "observed": 56.0,
-          "predicted": 65.36246879923368
+          "predicted": 66.02793789924326
         },
         "hr": {
           "observed": 62.0,
-          "predicted": 67.45791124081913
+          "predicted": 68.23979709806832
         },
         "co": {
           "observed": 4.35,
-          "predicted": 3.430753538525871
+          "predicted": 3.471964801640916
         },
         "sv": {
           "observed": 70.0,
-          "predicted": 50.86424536158648
+          "predicted": 50.86402812613089
         },
         "svr_wood": {
           "observed": 12.758985200845666,
-          "predicted": 19.04722734060325
+          "predicted": 19.00453224999243
         }
       },
       "surgery": {
         "map": {
           "observed": 103.0,
-          "predicted": 73.90701524791578
+          "predicted": 74.59996907521247
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 64.84324906589322
+          "predicted": 66.01599067596196
         },
         "co": {
           "observed": 6.1,
-          "predicted": 3.223851494380445
+          "predicted": 3.2679970297018244
         },
         "sv": {
           "observed": 78.0,
-          "predicted": 49.718468918578694
+          "predicted": 49.519255619481264
         },
         "svr_wood": {
           "observed": 16.885245901639344,
-          "predicted": 22.905078582097705
+          "predicted": 22.8036552809868
         }
       }
     },
@@ -2737,45 +2737,45 @@
       "before_incision": {
         "map": {
           "observed": 60.0,
-          "predicted": 99.87450402631033
+          "predicted": 101.52379712658497
         },
         "hr": {
           "observed": 48.0,
-          "predicted": 69.28760644417623
+          "predicted": 70.88259227313941
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.400630976304246
+          "predicted": 3.453420458816295
         },
         "sv": {
           "observed": 93.0,
-          "predicted": 48.997853133452615
+          "predicted": 48.655596570574716
         },
         "svr_wood": {
           "observed": 13.333333333333334,
-          "predicted": 29.443938049678522
+          "predicted": 29.456144565788108
         }
       },
       "surgery": {
         "map": {
           "observed": 80.0,
-          "predicted": 111.71212279478607
+          "predicted": 113.70316516126027
         },
         "hr": {
           "observed": 49.0,
-          "predicted": 68.98260605431466
+          "predicted": 70.51623438841688
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.6575841290185185
+          "predicted": 3.711624574720834
         },
         "sv": {
           "observed": 117.0,
-          "predicted": 52.78853014766378
+          "predicted": 52.505265484100036
         },
         "svr_wood": {
           "observed": 13.931498829039814,
-          "predicted": 30.62569342529582
+          "predicted": 30.78380873016248
         }
       }
     },
@@ -2803,45 +2803,45 @@
       "before_incision": {
         "map": {
           "observed": 79.5,
-          "predicted": 76.10158028021067
+          "predicted": 76.3994115244941
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 57.9595545144888
+          "predicted": 57.948218887360085
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.6081117970983234
+          "predicted": 3.62642194335058
         },
         "sv": {
           "observed": 59.0,
-          "predicted": 62.35631269623018
+          "predicted": 62.68013850269678
         },
         "svr_wood": {
           "observed": 24.558441558441558,
-          "predicted": 21.087342331128625
+          "predicted": 21.070694851659763
         }
       },
       "surgery": {
         "map": {
           "observed": 98.0,
-          "predicted": 84.41347678155292
+          "predicted": 84.98698236529835
         },
         "hr": {
           "observed": 55.0,
-          "predicted": 53.9699884099778
+          "predicted": 54.41680110589881
         },
         "co": {
           "observed": 3.7,
-          "predicted": 3.4092578903085027
+          "predicted": 3.4335190598914074
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 63.062106789616465
+          "predicted": 63.04713298084195
         },
         "svr_wood": {
           "observed": 25.348837209302328,
-          "predicted": 24.84078171645843
+          "predicted": 24.794234557186567
         }
       }
     },
@@ -2869,45 +2869,45 @@
       "before_incision": {
         "map": {
           "observed": 84.0,
-          "predicted": 64.49318182478804
+          "predicted": 65.53273236947503
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 59.4458740783757
+          "predicted": 60.36547409915089
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.5904406304547436
+          "predicted": 3.6359712147999206
         },
         "sv": {
           "observed": 42.5,
-          "predicted": 60.44657424009114
+          "predicted": 60.26963281276393
         },
         "svr_wood": {
           "observed": 25.26388888888889,
-          "predicted": 17.97241765255215
+          "predicted": 18.019717798165917
         }
       },
       "surgery": {
         "map": {
           "observed": 87.0,
-          "predicted": 69.04912731744301
+          "predicted": 70.1476075188387
         },
         "hr": {
           "observed": 68.0,
-          "predicted": 59.705833123185826
+          "predicted": 60.40692205869545
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.9766954495153115
+          "predicted": 4.0320600357271505
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 65.58260846175165
+          "predicted": 65.83396038415042
         },
         "svr_wood": {
           "observed": 23.529411764705884,
-          "predicted": 17.425132189399527
+          "predicted": 17.369415796313437
         }
       }
     },
@@ -2935,45 +2935,45 @@
       "before_incision": {
         "map": {
           "observed": 63.0,
-          "predicted": 80.1053523821727
+          "predicted": 81.15494917557749
         },
         "hr": {
           "observed": 43.0,
-          "predicted": 59.18996061786655
+          "predicted": 59.2060853368812
         },
         "co": {
           "observed": 3.5,
-          "predicted": 4.240194087834215
+          "predicted": 4.267801245674348
         },
         "sv": {
           "observed": 80.0,
-          "predicted": 71.54837514453752
+          "predicted": 71.99194213274197
         },
         "svr_wood": {
           "observed": 17.941176470588236,
-          "predicted": 18.962204890738178
+          "predicted": 19.080999839607692
         }
       },
       "surgery": {
         "map": {
           "observed": 72.0,
-          "predicted": 89.92027448393593
+          "predicted": 92.17187520881446
         },
         "hr": {
           "observed": 49.0,
-          "predicted": 59.9983731847299
+          "predicted": 60.68244927656754
         },
         "co": {
           "observed": 6.5,
-          "predicted": 4.568724920646414
+          "predicted": 4.616870041943508
         },
         "sv": {
           "observed": 126.0,
-          "predicted": 75.7287643770654
+          "predicted": 75.61418789731351
         },
         "svr_wood": {
           "observed": 11.029411764705882,
-          "predicted": 20.064070627267423
+          "predicted": 19.893981130626067
         }
       }
     },
@@ -3002,23 +3002,23 @@
       "surgery": {
         "map": {
           "observed": 85.0,
-          "predicted": 104.090137177562
+          "predicted": 102.85311892450609
         },
         "hr": {
           "observed": 100.0,
-          "predicted": 105.17632240079195
+          "predicted": 104.50846723694251
         },
         "co": {
           "observed": 4.3,
-          "predicted": 3.862775052191132
+          "predicted": 3.9027837582055587
         },
         "sv": {
           "observed": 42.0,
-          "predicted": 36.75027178432114
+          "predicted": 37.34964554003018
         },
         "svr_wood": {
           "observed": 19.743589743589745,
-          "predicted": 26.958159001408866
+          "predicted": 26.355261922503786
         }
       }
     },
@@ -3046,45 +3046,45 @@
       "before_incision": {
         "map": {
           "observed": 62.0,
-          "predicted": 75.76848918148777
+          "predicted": 76.15236854630759
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 63.240927745533135
+          "predicted": 63.939104583732096
         },
         "co": {
           "observed": 4.0,
-          "predicted": 3.7530761533921213
+          "predicted": 3.778098967277192
         },
         "sv": {
           "observed": 70.0,
-          "predicted": 59.34434519075522
+          "predicted": 59.075335335960084
         },
         "svr_wood": {
           "observed": 15.897435897435898,
-          "predicted": 20.19862126363671
+          "predicted": 20.158352306699953
         }
       },
       "surgery": {
         "map": {
           "observed": 75.0,
-          "predicted": 82.6014050102342
+          "predicted": 84.36456153880707
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 63.548536020969976
+          "predicted": 64.5031569017491
         },
         "co": {
           "observed": 3.6500000000000004,
-          "predicted": 3.833412328790847
+          "predicted": 3.871605340038308
         },
         "sv": {
           "observed": 69.0,
-          "predicted": 60.451041625662555
+          "predicted": 60.17489783658942
         },
         "svr_wood": {
           "observed": 20.27027027027027,
-          "predicted": 21.535980791723293
+          "predicted": 21.7497515721396
         }
       }
     },
@@ -3112,45 +3112,45 @@
       "before_incision": {
         "map": {
           "observed": 83.0,
-          "predicted": 68.17849583586508
+          "predicted": 68.25177516272925
         },
         "hr": {
           "observed": 52.0,
-          "predicted": 58.46845626484366
+          "predicted": 58.46743642717486
         },
         "co": {
           "observed": 5.25,
-          "predicted": 3.97613082187189
+          "predicted": 3.9829722063364326
         },
         "sv": {
           "observed": 100.5,
-          "predicted": 67.96883305637326
+          "predicted": 68.08979414088171
         },
         "svr_wood": {
           "observed": 15.754985754985753,
-          "predicted": 17.14860799387089
+          "predicted": 17.137107879269998
         }
       },
       "surgery": {
         "map": {
           "observed": 94.0,
-          "predicted": 77.1629941130369
+          "predicted": 77.92361504446586
         },
         "hr": {
           "observed": 56.0,
-          "predicted": 57.39863136204443
+          "predicted": 58.02274123004248
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.926453050633548
+          "predicted": 3.9689321649192952
         },
         "sv": {
           "observed": 55.0,
-          "predicted": 68.48790005576282
+          "predicted": 68.65986719731
         },
         "svr_wood": {
           "observed": 26.969696969696972,
-          "predicted": 19.664157179000995
+          "predicted": 19.652354413430572
         }
       }
     },
@@ -3178,53 +3178,53 @@
       "before_incision": {
         "map": {
           "observed": 63.0,
-          "predicted": 75.93124840389711
+          "predicted": 76.6432304789267
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 69.52489783053322
+          "predicted": 69.85734675688532
         },
         "co": {
           "observed": 5.6,
-          "predicted": 4.334496467515716
+          "predicted": 4.389891948350104
         },
         "sv": {
           "observed": 85.0,
-          "predicted": 62.286584682746536
+          "predicted": 62.7531570911425
         },
         "svr_wood": {
           "observed": 11.50997150997151,
-          "predicted": 17.480078431692103
+          "predicted": 17.42585990836863
         },
         "ev1000_svr_dyn": {
           "observed": 1012.0,
-          "predicted": 1384.2616101664803
+          "predicted": 1379.5493369705723
         }
       },
       "surgery": {
         "map": {
           "observed": 68.0,
-          "predicted": 87.21544030969343
+          "predicted": 90.56220368387775
         },
         "hr": {
           "observed": 72.0,
-          "predicted": 68.26050193646691
+          "predicted": 69.32095359720952
         },
         "co": {
           "observed": 6.1,
-          "predicted": 4.370795709522218
+          "predicted": 4.532835920850616
         },
         "sv": {
           "observed": 82.0,
-          "predicted": 63.69427876092814
+          "predicted": 65.08134701879801
         },
         "svr_wood": {
           "observed": 11.416040100250626,
-          "predicted": 20.241691367888794
+          "predicted": 20.129538919259407
         },
         "ev1000_svr_dyn": {
           "observed": 906.0,
-          "predicted": 1619.3352750505455
+          "predicted": 1610.3632007762565
         }
       }
     },
@@ -3252,45 +3252,45 @@
       "before_incision": {
         "map": {
           "observed": 65.0,
-          "predicted": 65.97032372006603
+          "predicted": 66.3415505030926
         },
         "hr": {
           "observed": 91.0,
-          "predicted": 99.0440813602231
+          "predicted": 99.10598221045717
         },
         "co": {
           "observed": 5.4,
-          "predicted": 3.9116077231731854
+          "predicted": 3.919908976539613
         },
         "sv": {
           "observed": 59.0,
-          "predicted": 39.70808602525719
+          "predicted": 39.74818703455344
         },
         "svr_wood": {
           "observed": 12.018518518518519,
-          "predicted": 16.791368261154382
+          "predicted": 16.854493123639173
         }
       },
       "surgery": {
         "map": {
           "observed": 75.0,
-          "predicted": 70.43672313621175
+          "predicted": 72.08524867817023
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 89.47854866818295
+          "predicted": 90.15391032457913
         },
         "co": {
           "observed": 4.7,
-          "predicted": 3.8013279146202934
+          "predicted": 3.8400516463966325
         },
         "sv": {
           "observed": 62.0,
-          "predicted": 42.50729049976461
+          "predicted": 42.59031253438041
         },
         "svr_wood": {
           "observed": 15.74468085106383,
-          "predicted": 18.54885228219669
+          "predicted": 18.790794710285418
         }
       }
     },
@@ -3318,45 +3318,45 @@
       "before_incision": {
         "map": {
           "observed": 88.0,
-          "predicted": 77.96901329786871
+          "predicted": 78.51089785119744
         },
         "hr": {
           "observed": 74.0,
-          "predicted": 70.01798405843218
+          "predicted": 69.98289289057115
         },
         "co": {
           "observed": 5.05,
-          "predicted": 3.8438254573733204
+          "predicted": 3.8944494663437
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 54.84920632905332
+          "predicted": 55.601661463438106
         },
         "svr_wood": {
           "observed": 17.42549019607843,
-          "predicted": 20.274115211854973
+          "predicted": 20.15223187713275
         }
       },
       "surgery": {
         "map": {
           "observed": 102.0,
-          "predicted": 89.97756076043046
+          "predicted": 91.46863290848806
         },
         "hr": {
           "observed": 79.0,
-          "predicted": 68.29944444992705
+          "predicted": 68.70373807597348
         },
         "co": {
           "observed": 5.3,
-          "predicted": 3.7205880811006495
+          "predicted": 3.838024408879595
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 54.52344064611361
+          "predicted": 55.78321165259309
         },
         "svr_wood": {
           "observed": 18.96551724137931,
-          "predicted": 24.18274028134064
+          "predicted": 23.837204751536724
         }
       }
     },
@@ -3384,45 +3384,45 @@
       "before_incision": {
         "map": {
           "observed": 77.0,
-          "predicted": 75.90482520173245
+          "predicted": 77.23460117052534
         },
         "hr": {
           "observed": 57.0,
-          "predicted": 62.52327145344128
+          "predicted": 64.42998453296302
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.497430567101942
+          "predicted": 3.583429639063599
         },
         "sv": {
           "observed": 61.0,
-          "predicted": 55.939350425292986
+          "predicted": 55.61257217389428
         },
         "svr_wood": {
           "observed": 21.97222222222222,
-          "predicted": 21.50862450073315
+          "predicted": 21.380440644076106
         }
       },
       "surgery": {
         "map": {
           "observed": 76.0,
-          "predicted": 94.80850822884358
+          "predicted": 94.41466248949092
         },
         "hr": {
           "observed": 77.0,
-          "predicted": 61.78799034906836
+          "predicted": 63.624461161993764
         },
         "co": {
           "observed": 5.8,
-          "predicted": 3.707436963442408
+          "predicted": 3.786377224387767
         },
         "sv": {
           "observed": 76.0,
-          "predicted": 59.99208138206024
+          "predicted": 59.577977164499536
         },
         "svr_wood": {
           "observed": 12.615384615384615,
-          "predicted": 25.866979604491046
+          "predicted": 25.27889829812189
         }
       }
     },
@@ -3450,45 +3450,45 @@
       "before_incision": {
         "map": {
           "observed": 69.0,
-          "predicted": 76.81669838987929
+          "predicted": 77.64862687104564
         },
         "hr": {
           "observed": 65.0,
-          "predicted": 57.93077956901155
+          "predicted": 58.34118398222745
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.8489100455611576
+          "predicted": 3.9210504633753547
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 66.3642138031004
+          "predicted": 67.14885971410936
         },
         "svr_wood": {
           "observed": 18.157894736842106,
-          "predicted": 19.931530189726345
+          "predicted": 19.76991999984059
         }
       },
       "surgery": {
         "map": {
           "observed": 95.5,
-          "predicted": 89.74303079384198
+          "predicted": 92.07447708588668
         },
         "hr": {
           "observed": 76.0,
-          "predicted": 54.577943255531956
+          "predicted": 55.3643626171155
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.6616135815505775
+          "predicted": 3.824338150596059
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 66.43781961281633
+          "predicted": 68.73182989824339
         },
         "svr_wood": {
           "observed": 27.17948717948718,
-          "predicted": 24.5491989702662
+          "predicted": 23.801597808890932
         }
       }
     },
@@ -3516,45 +3516,45 @@
       "before_incision": {
         "map": {
           "observed": 80.0,
-          "predicted": 58.808596306792026
+          "predicted": 59.22603843671972
         },
         "hr": {
           "observed": 82.0,
-          "predicted": 73.11808519425813
+          "predicted": 73.15705790057925
         },
         "co": {
           "observed": 3.8,
-          "predicted": 3.5133977625553134
+          "predicted": 3.519621099292495
         },
         "sv": {
           "observed": 46.5,
-          "predicted": 48.67016070704567
+          "predicted": 48.72396081340513
         },
         "svr_wood": {
           "observed": 21.38888888888889,
-          "predicted": 16.672081338545958
+          "predicted": 16.774066759340354
         }
       },
       "surgery": {
         "map": {
           "observed": 86.0,
-          "predicted": 67.11054001418994
+          "predicted": 67.86316757675736
         },
         "hr": {
           "observed": 89.0,
-          "predicted": 71.44364459615264
+          "predicted": 71.53019099743646
         },
         "co": {
           "observed": 4.5,
-          "predicted": 3.812117274870823
+          "predicted": 3.8174595643562594
         },
         "sv": {
           "observed": 50.0,
-          "predicted": 53.24220998716103
+          "predicted": 53.241502572505404
         },
         "svr_wood": {
           "observed": 19.183673469387752,
-          "predicted": 17.632755646437033
+          "predicted": 17.780271517952528
         }
       }
     },
@@ -3582,45 +3582,45 @@
       "before_incision": {
         "map": {
           "observed": 66.0,
-          "predicted": 83.93915549106373
+          "predicted": 85.58235375135654
         },
         "hr": {
           "observed": 55.0,
-          "predicted": 52.80265863646886
+          "predicted": 54.08935083817913
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.501146687025947
+          "predicted": 3.6039281797937797
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 66.33207460360589
+          "predicted": 66.6557084462367
         },
         "svr_wood": {
           "observed": 20.9375,
-          "predicted": 23.98504907191716
+          "predicted": 23.762827770163852
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 86.10497724319413
+          "predicted": 89.13085004960632
         },
         "hr": {
           "observed": 69.0,
-          "predicted": 50.68395279533269
+          "predicted": 52.61164880395298
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.3838085779560023
+          "predicted": 3.561677387243221
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 66.92718803380012
+          "predicted": 67.84464719966209
         },
         "svr_wood": {
           "observed": 25.365853658536587,
-          "predicted": 25.43941944114561
+          "predicted": 24.96049141587408
         }
       }
     },
@@ -3648,45 +3648,45 @@
       "before_incision": {
         "map": {
           "observed": 76.0,
-          "predicted": 73.37750345940832
+          "predicted": 73.86768995404717
         },
         "hr": {
           "observed": 90.0,
-          "predicted": 75.79908651547859
+          "predicted": 76.80805612131047
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.8884029524728967
+          "predicted": 3.9341076827186874
         },
         "sv": {
           "observed": 33.0,
-          "predicted": 51.28711611729082
+          "predicted": 51.19908717852171
         },
         "svr_wood": {
           "observed": 25.0,
-          "predicted": 18.882425164882896
+          "predicted": 18.764153541432172
         }
       },
       "surgery": {
         "map": {
           "observed": 90.0,
-          "predicted": 86.90334458402103
+          "predicted": 84.72270385596374
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 73.32028445228414
+          "predicted": 73.62376275956754
         },
         "co": {
           "observed": 2.95,
-          "predicted": 4.075279238248824
+          "predicted": 4.100853096309007
         },
         "sv": {
           "observed": 39.0,
-          "predicted": 54.87150297403606
+          "predicted": 55.11483359694124
         },
         "svr_wood": {
           "observed": 30.151515151515156,
-          "predicted": 21.46709584450583
+          "predicted": 20.768988756729406
         }
       }
     },
@@ -3714,45 +3714,45 @@
       "before_incision": {
         "map": {
           "observed": 69.0,
-          "predicted": 60.29033535056916
+          "predicted": 60.571779854913565
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 68.62969617411225
+          "predicted": 68.68136686668664
         },
         "co": {
           "observed": 3.5,
-          "predicted": 3.64539599905185
+          "predicted": 3.6519527810195545
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 53.130605952401126
+          "predicted": 53.19035203636142
         },
         "svr_wood": {
           "observed": 19.6969696969697,
-          "predicted": 16.5578627031366
+          "predicted": 16.602550015388257
         }
       },
       "surgery": {
         "map": {
           "observed": 79.0,
-          "predicted": 62.116722652605745
+          "predicted": 62.83170054316364
         },
         "hr": {
           "observed": 59.0,
-          "predicted": 63.14150252898144
+          "predicted": 63.22334184719092
         },
         "co": {
           "observed": 3.2,
-          "predicted": 3.7009629472568637
+          "predicted": 3.706941624843724
         },
         "sv": {
           "observed": 53.0,
-          "predicted": 58.31794410591955
+          "predicted": 58.32346458360811
         },
         "svr_wood": {
           "observed": 25.517241379310345,
-          "predicted": 16.89966158324315
+          "predicted": 17.00808616477848
         }
       }
     },
@@ -3780,45 +3780,45 @@
       "before_incision": {
         "map": {
           "observed": 79.0,
-          "predicted": 79.85700250723465
+          "predicted": 80.41195528356096
         },
         "hr": {
           "observed": 46.0,
-          "predicted": 46.43967350057744
+          "predicted": 46.41607781463313
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.4832974345393337
+          "predicted": 3.5218022579702097
         },
         "sv": {
           "observed": 65.0,
-          "predicted": 74.73544361674178
+          "predicted": 75.54127197497016
         },
         "svr_wood": {
           "observed": 26.064516129032256,
-          "predicted": 22.913934828728348
+          "predicted": 22.827502915373564
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 85.95474533559643
+          "predicted": 87.14151963124499
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 44.814506074661615
+          "predicted": 45.25350473175468
         },
         "co": {
           "observed": 2.4,
-          "predicted": 3.254427781264411
+          "predicted": 3.3271015439825162
         },
         "sv": {
           "observed": 47.0,
-          "predicted": 72.48141023679572
+          "predicted": 73.11767839423295
         },
         "svr_wood": {
           "observed": 37.083333333333336,
-          "predicted": 26.58955464717651
+          "predicted": 26.325778460067962
         }
       }
     },
@@ -3846,45 +3846,45 @@
       "before_incision": {
         "map": {
           "observed": 72.0,
-          "predicted": 79.10948661867927
+          "predicted": 80.61875340482163
         },
         "hr": {
           "observed": 61.0,
-          "predicted": 67.96885339646218
+          "predicted": 69.1081443665664
         },
         "co": {
           "observed": 3.6,
-          "predicted": 3.9111327347140277
+          "predicted": 3.9655630773008754
         },
         "sv": {
           "observed": 58.0,
-          "predicted": 57.56425460212226
+          "predicted": 57.33035635565997
         },
         "svr_wood": {
           "observed": 20.40915915915916,
-          "predicted": 20.17616218805728
+          "predicted": 20.300194884994117
         }
       },
       "surgery": {
         "map": {
           "observed": 88.0,
-          "predicted": 94.18330507234484
+          "predicted": 95.74652939749747
         },
         "hr": {
           "observed": 67.0,
-          "predicted": 67.66062524811835
+          "predicted": 68.80314103169104
         },
         "co": {
           "observed": 4.0,
-          "predicted": 4.091852526948847
+          "predicted": 4.157067154284627
         },
         "sv": {
           "observed": 60.0,
-          "predicted": 59.97189913225205
+          "predicted": 59.87344460411758
         },
         "svr_wood": {
           "observed": 21.578947368421055,
-          "predicted": 23.060817309327458
+          "predicted": 23.153354404601625
         }
       }
     },
@@ -3912,53 +3912,53 @@
       "before_incision": {
         "map": {
           "observed": 87.0,
-          "predicted": 79.88180901665353
+          "predicted": 80.43603478092277
         },
         "hr": {
           "observed": 51.0,
-          "predicted": 58.57070835491713
+          "predicted": 58.545269592824795
         },
         "co": {
           "observed": 3.0,
-          "predicted": 3.463917764353902
+          "predicted": 3.498883273036471
         },
         "sv": {
           "observed": 56.0,
-          "predicted": 59.09211200610475
+          "predicted": 59.73715908092672
         },
         "svr_wood": {
           "observed": 30.0,
-          "predicted": 23.10503370321508
+          "predicted": 23.031897098973122
         },
         "ev1000_svr_dyn": {
           "observed": 1939.0,
-          "predicted": 1848.4018672427396
+          "predicted": 1842.550943452712
         }
       },
       "surgery": {
         "map": {
           "observed": 106.0,
-          "predicted": 88.83272103523205
+          "predicted": 89.06512326151767
         },
         "hr": {
           "observed": 66.0,
-          "predicted": 57.79749299525939
+          "predicted": 57.87730608181451
         },
         "co": {
           "observed": 3.1,
-          "predicted": 3.428320435800403
+          "predicted": 3.464196789574513
         },
         "sv": {
           "observed": 48.0,
-          "predicted": 59.413965515523394
+          "predicted": 59.83821036620419
         },
         "svr_wood": {
           "observed": 34.0,
-          "predicted": 25.837787992048128
+          "predicted": 25.6162053162016
         },
         "ev1000_svr_dyn": {
           "observed": 2413.0,
-          "predicted": 2064.4760572324135
+          "predicted": 2047.9626270147314
         }
       }
     },
@@ -3986,45 +3986,45 @@
       "before_incision": {
         "map": {
           "observed": 72.5,
-          "predicted": 79.31007412106504
+          "predicted": 79.492772004232
         },
         "hr": {
           "observed": 67.5,
-          "predicted": 47.71531520254304
+          "predicted": 47.71066990147317
         },
         "co": {
           "observed": 4.6,
-          "predicted": 4.091832202619888
+          "predicted": 4.098346075925717
         },
         "sv": {
           "observed": 67.0,
-          "predicted": 84.90605302049352
+          "predicted": 85.109521297756
         },
         "svr_wood": {
           "observed": 15.625,
-          "predicted": 19.182845132556928
+          "predicted": 19.166065065970997
         }
       },
       "surgery": {
         "map": {
           "observed": 80.0,
-          "predicted": 82.63295081329908
+          "predicted": 84.14926374497253
         },
         "hr": {
           "observed": 63.0,
-          "predicted": 45.781040925591874
+          "predicted": 45.81008008689516
         },
         "co": {
           "observed": 4.4,
-          "predicted": 4.380143956120576
+          "predicted": 4.42948803652137
         },
         "sv": {
           "observed": 68.0,
-          "predicted": 94.84521411207929
+          "predicted": 95.97799159129463
         },
         "svr_wood": {
           "observed": 18.444444444444443,
-          "predicted": 18.808396285961237
+          "predicted": 18.92032622642073
         }
       }
     },
@@ -4052,45 +4052,45 @@
       "before_incision": {
         "map": {
           "observed": 103.0,
-          "predicted": 68.98754875299915
+          "predicted": 69.3095962973846
         },
         "hr": {
           "observed": 58.0,
-          "predicted": 49.85729871955244
+          "predicted": 49.86768600672199
         },
         "co": {
           "observed": 6.0,
-          "predicted": 3.7998416204873178
+          "predicted": 3.8224714858043125
         },
         "sv": {
           "observed": 102.0,
-          "predicted": 76.00977845570921
+          "predicted": 76.45767126294764
         },
         "svr_wood": {
           "observed": 17.833333333333332,
-          "predicted": 18.2318136514415
+          "predicted": 18.20074433832957
         }
       },
       "surgery": {
         "map": {
           "observed": 70.0,
-          "predicted": 80.36813671468506
+          "predicted": 81.87905729888323
         },
         "hr": {
           "observed": 75.0,
-          "predicted": 48.95031686044092
+          "predicted": 49.56952420528333
         },
         "co": {
           "observed": 5.8,
-          "predicted": 4.105026179264598
+          "predicted": 4.203067605531144
         },
         "sv": {
           "observed": 73.0,
-          "predicted": 83.8824858712577
+          "predicted": 84.83697424462707
         },
         "svr_wood": {
           "observed": 12.181818181818182,
-          "predicted": 19.641584189956575
+          "predicted": 19.43909048526197
         }
       }
     },
@@ -4119,23 +4119,23 @@
       "surgery": {
         "map": {
           "observed": 82.0,
-          "predicted": 120.49789610785945
+          "predicted": 114.49253476308637
         },
         "hr": {
           "observed": 94.0,
-          "predicted": 75.14721972167366
+          "predicted": 73.4845075102811
         },
         "co": {
           "observed": 3.9,
-          "predicted": 6.2504032399808205
+          "predicted": 6.076966803342358
         },
         "sv": {
           "observed": 44.0,
-          "predicted": 82.58338904491501
+          "predicted": 83.319069669241
         },
         "svr_wood": {
           "observed": 21.315789473684212,
-          "predicted": 19.253130253191607
+          "predicted": 18.614149252101118
         }
       }
     }

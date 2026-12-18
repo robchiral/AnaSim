@@ -1,6 +1,6 @@
 # MOVER external validation: pulse pressure and intraoperative ABGs/labs
 
-Generated 2026-12-07. Frozen AnaSim parameters (no refitting on MOVER).
+Generated 2026-12-18. Frozen AnaSim parameters (no refitting on MOVER).
 
 ## Awake pre-induction NIBP pulse pressure (model minus recorded)
 
@@ -20,11 +20,11 @@ Generated 2026-12-07. Frozen AnaSim parameters (no refitting on MOVER).
 
 | Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error (95% CI) |
 |---|---:|---:|---:|---|
-| All A-line | 500 | 53.0 | 53.7 | 0.5 (-1.0 to 2.0) |
+| All A-line | 500 | 53.0 | 53.6 | 0.4 (-1.1 to 1.9) |
 | Age under 60 | 220 | 48.0 | 45.2 | -3.3 (-5.2 to -1.2) |
-| Age 60 and over | 280 | 57.0 | 60.1 | 3.4 (1.6 to 5.5) |
-| MAP under 75 mmHg | 167 | 48.0 | 46.9 | -2.8 (-5.2 to -0.6) |
-| MAP 75 mmHg and over | 333 | 55.0 | 58.0 | 2.1 (0.2 to 4.0) |
+| Age 60 and over | 280 | 57.0 | 59.9 | 3.4 (1.5 to 5.4) |
+| MAP under 75 mmHg | 167 | 48.0 | 46.9 | -2.9 (-5.2 to -0.6) |
+| MAP 75 mmHg and over | 333 | 55.0 | 57.9 | 2.0 (0.2 to 3.9) |
 
 ## Intraoperative arterial oxygenation (PaO2, mmHg; model minus recorded)
 
@@ -32,28 +32,27 @@ Driven by recorded FiO2 (%) and pre-ABG ventilator settings from `Extra` (399/40
 
 | Subgroup | n | Median FiO2 (%) | Recorded PaO2 | Model PaO2 | Mean error (95% CI) |
 |---|---:|---:|---:|---:|---|
-| All ABGs | 400 | 46 | 180 | 167 | 10.2 (1.4 to 19.2) |
-| Age under 50 | 104 | 46 | 184 | 191 | 25.6 (4.5 to 50.0) |
-| Age 50-69 | 189 | 47 | 185 | 173 | 6.1 (-7.3 to 20.4) |
-| Age 70 and over | 107 | 46 | 166 | 157 | 2.6 (-12.0 to 17.3) |
-| BMI under 25 | 150 | 46 | 212 | 192 | -0.0 (-14.1 to 15.6) |
-| BMI 25-29.9 | 134 | 46 | 184 | 162 | 14.0 (-3.5 to 31.9) |
-| BMI 30-34.9 | 75 | 52 | 142 | 152 | 17.4 (-0.6 to 38.8) |
-| BMI 35 and over | 41 | 46 | 116 | 120 | 22.4 (-2.9 to 51.3) |
-| Open | 335 | 47 | 183 | 173 | 12.6 (2.4 to 23.2) |
-| Laparoscopic or robotic | 65 | 46 | 166 | 158 | -2.2 (-17.7 to 16.3) |
-| FiO2 <= 50% (routine) | 238 | 44 | 162 | 147 | -21.5 (-27.6 to -15.4) |
-| FiO2 > 50% (elevated) | 162 | 56 | 209 | 226 | 56.9 (40.0 to 73.4) |
+| All ABGs | 400 | 46 | 182 | 177 | 16.3 (7.9 to 25.4) |
+| Age under 50 | 104 | 46 | 184 | 195 | 29.2 (8.7 to 48.7) |
+| Age 50-69 | 189 | 47 | 186 | 179 | 12.2 (-0.7 to 26.1) |
+| Age 70 and over | 107 | 46 | 166 | 166 | 11.1 (-3.2 to 25.3) |
+| BMI under 25 | 150 | 46 | 213 | 197 | 4.0 (-9.6 to 17.7) |
+| BMI 25-29.9 | 134 | 46 | 184 | 168 | 19.8 (2.9 to 37.2) |
+| BMI 30-34.9 | 75 | 52 | 141 | 163 | 25.0 (7.3 to 45.9) |
+| BMI 35 and over | 41 | 46 | 116 | 130 | 34.0 (11.2 to 61.6) |
+| Open | 335 | 47 | 185 | 183 | 19.6 (10.0 to 29.9) |
+| Laparoscopic or robotic | 65 | 46 | 166 | 160 | -0.7 (-15.7 to 16.4) |
+| FiO2 <= 50% (routine) | 238 | 44 | 162 | 154 | -14.6 (-20.9 to -8.3) |
+| FiO2 > 50% (elevated) | 162 | 56 | 212 | 236 | 61.7 (45.1 to 77.4) |
 
 ## Intraoperative acid-base, hemodilution Hb, and glucose (median recorded vs model)
 
-- **PaCO2** (n=400): recorded 41.0 mmHg vs model 43.1 mmHg (err 1.2 (0.4 to 2.1))
-- **EtCO2** (n=398): recorded 35.0 mmHg vs model 37.6 mmHg (err 1.4 (0.7 to 2.2))
-- **pH** (n=400): recorded 7.390 vs model 7.372 (err 0.002 (-0.007 to 0.010))
-- **HCO3-** (n=400): recorded 25.0 mmol/L vs model 24.6 mmol/L (err -0.1 (-0.4 to 0.2))
-- **Ionized Ca2+** (n=400): recorded 1.14 mmol/L vs model 1.22 mmol/L (err 0.08 (0.07 to 0.09))
-- **Hemodilution dHb** (n=9): recorded -1.20 g/dL vs model -0.50 g/dL (err 0.61 (0.07 to 1.11))
-- **Intraoperative dGlucose** (n=188): recorded 1.0 mg/dL vs model -2.7 mg/dL (err -5.7 (-12.5 to 0.5))
+- **PaCO2** (n=400): recorded 41.0 mmHg vs model 41.8 mmHg (err -0.6 (-1.3 to 0.2))
+- **EtCO2** (n=398): recorded 35.0 mmHg vs model 36.5 mmHg (err 0.1 (-0.5 to 0.8))
+- **pH** (n=400): recorded 7.390 vs model 7.383 (err 0.015 (0.006 to 0.022))
+- **HCO3-** (n=400): recorded 25.0 mmol/L vs model 24.5 mmol/L (err -0.3 (-0.6 to 0.0))
+- **Hemodilution dHb** (n=9): recorded -1.20 g/dL vs model -0.42 g/dL (err 0.69 (0.17 to 1.16))
+- **Intraoperative dGlucose** (n=188): recorded 1.5 mg/dL vs model 9.8 mg/dL (err 6.9 (0.9 to 12.6))
 
 ## ABG Exclusions
 
