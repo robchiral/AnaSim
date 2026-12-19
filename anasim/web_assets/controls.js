@@ -109,6 +109,7 @@ const ISO_DRUG_CLASS = {
   etomidate: "induction",
   ketamine: "induction",
   midazolam: "benzo",
+  dexmedetomidine: "misc",
   fentanyl: "opioid",
   remi: "opioid",
   hydromorphone: "opioid",
@@ -171,7 +172,7 @@ const ventInputs = {
 // Presentation order stays fixed while medications are administered.
 // Routine OR groups open by default; specialty, metabolic, and rescue groups start collapsed.
 const medicationGroups = [
-  { name: "Anesthesia and sedation", keys: ["propofol", "etomidate", "ketamine", "midazolam"], open: true },
+  { name: "Anesthesia and sedation", keys: ["propofol", "etomidate", "ketamine", "midazolam", "dexmedetomidine"], open: true },
   { name: "Opioids", keys: ["fentanyl", "remi", "hydromorphone", "morphine"], open: true },
   { name: "Neuromuscular block and reversal", keys: ["roc", "succinylcholine", "sugammadex", "neostigmine"], open: true },
   { name: "Vasopressors and anticholinergics", keys: ["phenyl", "ephedrine", "nore", "epi", "vaso", "atropine", "glyco"], open: true },
@@ -190,6 +191,7 @@ const medicationGroups = [
 ];
 const neuraxialSearchText = "neuraxial anesthesia spinal epidural catheter bupivacaine ropivacaine lidocaine block level";
 const medicationSearchTerms = {
+  dexmedetomidine: "precedex dex alpha2 sedation shivering bradycardia",
   neostigmine: "reversal anticholinesterase prostigmin",
   dantrolene: "malignant hyperthermia MH",
   lipid: "local anesthetic systemic toxicity LAST bupivacaine ropivacaine",
@@ -207,7 +209,7 @@ const medicationSearchTerms = {
   d10w: "dextrose 10% D10 D10W glucose hypoglycemia 10 g",
   albuterol: "salbutamol MDI inhaler bronchodilator bronchospasm asthma wheeze anaphylaxis beta2 puffs",
 };
-const halfTimeDrugs = ["propofol", "remi", "fentanyl"];
+const halfTimeDrugs = ["propofol", "remi", "fentanyl", "dexmedetomidine"];
 
 const BLOOD_PRODUCT_KINDS = new Set(["blood", "ffp", "platelets", "cryoprecipitate"]);
 const VENOUS_UNFLAGGED_KEYS = new Set(["ph", "pa_co2", "pao2", "sao2"]);

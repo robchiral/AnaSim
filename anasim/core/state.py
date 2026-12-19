@@ -149,6 +149,8 @@ class SimulationState:
     midazolam_ce: float = 0.0
     etomidate_ce: float = 0.0
     ketamine_ce: float = 0.0
+    dexmedetomidine_ce: float = 0.0
+    dexmedetomidine_cp: float = 0.0
     lidocaine_ce: float = 0.0
     bupivacaine_ce: float = 0.0
     ropivacaine_ce: float = 0.0

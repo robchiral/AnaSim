@@ -493,11 +493,13 @@ def pulse_ox_target_spo2(engine: SimulationEngine) -> float:
 
 
 def loss_of_response(
-    engine: SimulationEngine, *, ketamine: bool = True, include_non_drug: bool = True,
+    engine: SimulationEngine, *, ketamine: bool = True, dexmedetomidine: bool = True,
+    include_non_drug: bool = True,
 ) -> float:
     """Probability of no response to shaking or shouting at the current effect sites.
 
-    Airway tone excludes ketamine, which preserves it.
+    Airway tone excludes ketamine, which preserves it; respiratory apneic-threshold
+    gating excludes dexmedetomidine, which preserves spontaneous drive.
     """
     state = engine.state
     mb_prop_scale = (
@@ -516,12 +518,14 @@ def loss_of_response(
             mac_sevo=state.mac_sevo,
         )
     )
+    dex_resp = engine._pk_dexmedetomidine.state.ce_response if dexmedetomidine else 0.0
     drug_response = engine.response.loss_of_response(
         hypnotic,
         state.opioid_ce,
         mac_sevo=state.mac_sevo,
         mac_n2o=state.mac_n2o,
         ce_ketamine=state.ketamine_ce if ketamine else 0.0,
+        ce_dex=dex_resp,
     )
     return _combine_coma_tolerance(engine, drug_response) if include_non_drug else clamp01(drug_response)
 
@@ -585,6 +589,7 @@ def stimulus_tolerance(
         ce_ketamine=state.ketamine_ce,
         ce_lidocaine=state.lidocaine_ce,
         intensity=intensity,
+        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
     )
     return _combine_coma_tolerance(engine, drug_tol) if include_non_drug else clamp01(drug_tol)
 
@@ -763,6 +768,8 @@ def bis_effective_hypnotic_ce(engine: SimulationEngine, mac_sevo: float | None =
     sevo_val = engine.state.mac_sevo if mac_sevo is None else mac_sevo
     return float(engine.bis._effective_hypnotic_ce(
         prop_bis, adj_bis, eto_bis, midaz_bis, mac_sevo=sevo_val,
+        ce_dex=engine.state.dexmedetomidine_ce, ce_opioid=engine.state.opioid_ce,
+        dex_relax=engine.bis._dex_relax,
     ))
 
 
@@ -1080,6 +1087,7 @@ def stimulus_response_fractions(engine: SimulationEngine, intensity: float) -> t
         ce_ketamine=state.ketamine_ce, ce_lidocaine=state.lidocaine_ce,
         intensity=intensity, ce_fentanyl=fent_ce,
         magnesium_mmol_l=engine.hemo.effective_magnesium,
+        ce_dex=engine._pk_dexmedetomidine.state.ce_cv,
     )
 
 
@@ -1890,7 +1898,11 @@ def step_respiration(
         blood_volume_ml=mix_bv_ml,
         cardiac_output=cardiac_output,
         metabolic_factor=max(0.12, engine.thermal.metabolic_factor),
-        unconscious=state.loc,
+        unconscious=(
+            loss_of_response(engine, dexmedetomidine=False)
+            if engine._pk_dexmedetomidine.state.ce_response > 0.0
+            else state.loc
+        ),
         lung_volume_l=lung_volume_l,
         shunt_fraction=engine.aeration.shunt_fraction,
         temp_c=state.temp_c,
@@ -1904,6 +1916,7 @@ def step_respiration(
         central_drive_fraction=engine.cerebral.respiratory_drive * engine.toxicity.respiratory_drive,
         ketamine_cp=engine._pk_ketamine.state.c1 * circ,
         ketamine_ce=state.ketamine_ce,
+        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
         mac_n2o=state.mac_n2o,
         n2o_uptake_l_min=agent_uptake,
         fin2=inspired_fn2,
@@ -2477,6 +2490,8 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
         ce_ketamine=state.ketamine_ce,
         ce_opioid=state.opioid_ce,
         temp_c=state.temp_c,
+        ce_dex=state.dexmedetomidine_ce,
+        dex_relax=engine.bis._dex_relax,
     )
     engine.smooth_bis = state.bis
     engine._bis_noise = 0.0
@@ -2492,7 +2507,12 @@ def sync_state_from_models(engine: SimulationEngine) -> None:
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
     state.shivering = float(engine.thermal.shiver_level)
-    engine.thermal.update_depth(state.temp_c, thermal_hypnotic_ce(engine), thermal_mac(engine))
+    engine.thermal.update_depth(
+        state.temp_c,
+        thermal_hypnotic_ce(engine),
+        thermal_mac(engine),
+        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
+    )
     engine.thermal.metabolic_factor *= engine.toxicity.metabolic_factor
     engine.thermal.metabolic_factor += (
         engine.malignant_hyperthermia.excess_metabolism

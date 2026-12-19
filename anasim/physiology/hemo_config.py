@@ -228,6 +228,25 @@ class HemodynamicConfig:
     # opioid-potentiated collapse emerges at high cardiac-anesthesia fentanyl doses
     # (Heikkilä 1984).
     midazolam_cv_c50: float = 115.0  # ng/mL
+
+    # Dexmedetomidine biphasic alpha-2A (central sympatholysis) and alpha-2B
+    # (peripheral vasoconstriction) hemodynamics: Ebert 2000, Bloor 1992,
+    # Talke 2003, Talke and Stapelfeldt 2006, Snapir 2006, Colin 2017b,
+    # Kunisawa 2009, Lawrence and De Lange 1997.
+    dex_symp_c50: float = 0.364  # ng/mL central alpha-2A sympatholysis (Colin 2017b EC50_Hypo)
+    dex_symp_tpr: float = 0.58  # Awake central arterial sympatholysis (vanishes under GA)
+    dex_symp_venous_gain: float = 0.55  # Sympatholytic venous pooling (overlaps GA venous tone)
+    dex_symp_feedback_suppression: float = 0.85  # Central NE suppression of tonic hypotensive MAP feedback
+    dex_symp_hr: float = 0.23  # Central sympatholytic resting HR slowing
+    dex_vagal_hr: float = 0.04  # Antimuscarinic-reversible vagal HR slowing (Lawrence and De Lange 1997)
+    dex_vagal_c50: float = 1.8  # ng/mL on fast chronotropic site (ce_hr)
+    dex_baro_brady_boost: float = 0.35  # Pressor baroreflex R-R slope potentiation (Ebert 2000 Fig. 8: +52% at 1.3 ng/mL)
+    dex_nore_depth: float = 0.55  # Endogenous NE withdrawal enhancing exogenous alpha-1 sensitivity
+    dex_vasc_c50: float = 2.95  # ng/mL peripheral alpha-2B vasoconstriction (ce_vasc; Colin 2017b EC50_Hyper 2.66)
+    dex_vasc_gamma: float = 1.80
+    dex_vasc_svr_emax: float = 1.92  # Direct smooth-muscle SVR gain (Ebert +67%, Snapir +59%, Bloor +100% bolus)
+    dex_vasc_venous_fraction: float = 0.48  # Alpha-2B venoconstriction (Ebert CVP +3.7, PCWP +5 mmHg)
+    dex_vasc_pvr_emax: float = 1.75  # Pulmonary vasoconstriction (Ebert PVR +155%, MPAP +44%)
     midazolam_cv_gamma: float = 1.5
     midazolam_symp_tpr: float = 0.20
     midazolam_direct_tpr: float = 0.02

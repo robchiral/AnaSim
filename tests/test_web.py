@@ -147,14 +147,17 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("drug_bolus", {"key": "propofol", "amount": float("nan")}, None),
     ("drug_bolus", {"key": "propofol", "amount": 600}, None),
     ("drug_bolus", {"key": "remi", "amount": 300}, None),
+    ("drug_bolus", {"key": "dexmedetomidine", "amount": 200}, None),
     ("drug_bolus", {"key": "atropine", "amount": 10}, None),
     ("drug_bolus", {"key": "glyco", "amount": 5}, None),
     ("drug_bolus", {"key": "dobu", "amount": 10000}, "has no bolus"),
     ("drug_rate", {"key": "propofol", "rate": 400}, None),
     ("drug_rate", {"key": "remi", "rate": 3.0}, None),
+    ("drug_rate", {"key": "dexmedetomidine", "rate": 10.0}, None),
     ("drug_rate", {"key": "nore", "rate": 150}, None),
     ("drug_rate", {"key": "vaso", "rate": 0.5}, None),
     ("drug_target", {"key": "propofol", "target": 25}, None),
+    ("drug_target", {"key": "dexmedetomidine", "target": 6.0}, None),
     ("sugammadex", {"mg_per_kg": 20}, None),
     ("calcium_chloride", {"mg": True}, "calcium chloride dose"),
     ("calcium_chloride", {"mg": 0}, "positive"),
@@ -1572,7 +1575,7 @@ def test_maintenance_starts_on_low_flow_air_o2_with_ui_tci_subset(maint_type):
     assert snap["vitals"]["rhythm"] == snap["controls"]["ecg_rhythm"]
     assert snap["vitals"]["st_depression_mv"] == pytest.approx(0.0)
     ui_tci_keys = {d["key"] for d in parse(maint.info())["drugs"] if d["tci_unit"] is not None}
-    assert ui_tci_keys == {"propofol", "remi", "fentanyl"}
+    assert ui_tci_keys == {"propofol", "remi", "fentanyl", "dexmedetomidine"}
 
 
 def test_extubation_to_mask_stops_ventilator_while_disconnect_keeps_it_running():

@@ -583,6 +583,7 @@ def test_infusion_rates_convert_the_prescribed_units(engine_factory):
         ("morphine", 3.6),
         ("hydromorphone", 3.6),
         ("ketamine", 3600.0 / engine.patient.weight),
+        ("dexmedetomidine", 3600.0 / engine.patient.weight),
         ("lidocaine", 3600.0 / engine.patient.weight),
         ("amiodarone", 60.0),
         ("nore", 60.0),

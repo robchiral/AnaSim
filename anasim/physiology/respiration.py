@@ -2884,7 +2884,8 @@ class RespiratoryModel:
              extracorporeal_flow_l_min: float | None = None,
              naloxone_dr: float = 1.0,
              opioid_hvr_fraction: float | None = None,
-             nociceptive_drive: float = 0.0) -> RespState:
+             nociceptive_drive: float = 0.0,
+             ce_dex: float = 0.0) -> RespState:
         """Advance ventilatory control and blood-lung gas exchange by dt seconds."""
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
@@ -3053,6 +3054,14 @@ class RespiratoryModel:
         # CO2 response rightward ~2 mmHg without flattening its slope (Bourke 1987).
         ket_bolus_keep = 1.0 / (1.0 + max(0.0, ketamine_cp - 6.5) / 5.0)
         ket_co2_shift = 2.0 * clamp01(max(0.0, ketamine_ce) / 2.2)
+        dex_pos = max(0.0, ce_dex) if math.isfinite(ce_dex) else 0.0
+        # Belleville 1992 / Hsu 2004 / Lodenius 2016: dexmedetomidine produces a
+        # modest sleep-like PaCO2 rise (+4-5 mmHg) and moderate HCVR slope
+        # attenuation (-18% at 0.66 ng/mL, up to -35% at higher doses) while
+        # preserving rhythmic drive and mildly raising RR at TCI concentrations.
+        dex_co2_shift = 4.5 * hill_function(dex_pos, 0.85, 1.2) if dex_pos > 0.0 else 0.0
+        dex_hcvr_keep = 1.0 - 0.35 * hill_function(dex_pos, 0.70, 1.2) if dex_pos > 0.0 else 1.0
+        dex_rate = 1.0 + 0.30 * hill_function(dex_pos, 1.5, 1.5) if dex_pos > 0.0 else 1.0
         self._central_drive_fraction = clamp01(central_drive_fraction * ket_bolus_keep)
 
         # At Ce_prop=1 the opioid C50 is 0.84 * 1.6 ng/mL (Olofsen 2010); sub-anesthetic
@@ -3060,7 +3069,7 @@ class RespiratoryModel:
         # alfentanil-sevoflurane data extended across opioids).
         remi_c50 = self.c50_remi * self._anesthetic_opioid_c50_factor(ce_prop, mac_sevo)
         baseline_gain = self.hcvr_slope_baseline / 2.2 * (0.42 / 7.2)
-        gain = baseline_gain * prop_keep ** (self.prop_co2_gain_exponent - 1.0) * sevo_keep
+        gain = baseline_gain * prop_keep ** (self.prop_co2_gain_exponent - 1.0) * sevo_keep * dex_hcvr_keep
         long_opioid_keep = clamp01(opioid_controller_fraction)
         long_opioid_hvr = (
             long_opioid_keep
@@ -3250,7 +3259,7 @@ class RespiratoryModel:
                     )
                 )
             )
-            eff_sensed_paco2 = max(10.0, sensed_paco2 - ket_co2_shift)
+            eff_sensed_paco2 = max(10.0, sensed_paco2 - ket_co2_shift - dex_co2_shift)
             co2_excess = max(0.0, eff_sensed_paco2 * self._metabolic_compensation - self.paco2_setpoint)
             opioid_reference = 1.0 + gain * co2_excess
             target_fraction = long_opioid_keep - remi_shift / opioid_reference
@@ -3330,7 +3339,7 @@ class RespiratoryModel:
             hypoxic_drive = opioid_reference * self._step_hypoxic_control(
                 sub_dt, ce_prop, mac_sevo, mac_n2o,
                 ce_remi=raw_opioid, long_opioid_keep=long_opioid_hvr,
-                pao2_override=pao2_for_hvr,
+                pao2_override=pao2_for_hvr, ce_dex=dex_pos,
             )
             # Preserve higher neural recruitment during shallow/moderate partial
             # block (>50% central strength) so weakened muscles load realistic TTdi
@@ -3349,6 +3358,8 @@ class RespiratoryModel:
                 apneic_unconscious=self._apneic_unconscious,
                 nociceptive_drive=noc_drive,
                 apply_apnea_cutoff=False,
+                dex_hcvr_keep=dex_hcvr_keep,
+                dex_rate=dex_rate,
             )
             effort_rr = neural_rr
             effort_vt = (
@@ -4085,6 +4096,7 @@ class RespiratoryModel:
         ce_remi: float = 0.0,
         long_opioid_keep: float = 1.0,
         pao2_override: float | None = None,
+        ce_dex: float = 0.0,
     ) -> float:
         """Hypoxic drive calibrated to Nieuwenhuijs 2000, Sarton 1996, Knill and Gelb 1978,
         Yacoub 1976, Knill and Clement 1982, Dahan and Ward 1994, Weil 1975, Bailey 1990,
@@ -4123,6 +4135,9 @@ class RespiratoryModel:
         )
         long_hvr_keep = clamp01(long_opioid_keep) ** 1.8
         opioid_hvr_keep = remi_hvr_keep * long_hvr_keep
+        # Lodenius 2016: dexmedetomidine 0.66 ng/mL depresses isocapnic HVR by 41%
+        # (matching propofol 1.26 mcg/mL at -47%).
+        dex_hvr_keep = 1.0 - hill_function(ce_dex, 0.90, 1.2) if ce_dex > 0.0 else 1.0
         if pressure < 60.0:
             previous = self._hypoxic_exposure_s
             new_exposure = previous + dt
@@ -4140,7 +4155,7 @@ class RespiratoryModel:
             self._hypoxic_exposure_s *= math.exp(-dt / 30.0)
             self._hypoxic_decline *= math.exp(-dt / recovery_tau)
         target = (
-            self.hypoxic_gain * deficit * prop_keep * sevo_keep * n2o_keep * opioid_hvr_keep
+            self.hypoxic_gain * deficit * prop_keep * sevo_keep * n2o_keep * opioid_hvr_keep * dex_hvr_keep
             * (1.0 - self._hypoxic_decline)
         )
         self._hypoxic_drive += (target - self._hypoxic_drive) * -math.expm1(-dt / self.HYPOXIC_TAU_S)
@@ -4363,6 +4378,8 @@ class RespiratoryModel:
         apneic_unconscious: float | None = None,
         nociceptive_drive: float = 0.0,
         apply_apnea_cutoff: bool = True,
+        dex_hcvr_keep: float = 1.0,
+        dex_rate: float = 1.0,
     ) -> tuple[float, float, float]:
         """Convert normalized alveolar demand to a rate and tidal volume.
 
@@ -4400,7 +4417,7 @@ class RespiratoryModel:
                 self.OPIOID_OVERDOSE_THRESHOLD - opioid_controller_fraction
             ) / self.OPIOID_OVERDOSE_THRESHOLD
         base_co2_response = 1.0 if pco2 <= self.paco2_setpoint else (pco2 / self.paco2_setpoint) ** co2_exponent
-        co2_response = 1.0 + (base_co2_response - 1.0) * opioid_slope_keep
+        co2_response = 1.0 + (base_co2_response - 1.0) * opioid_slope_keep * dex_hcvr_keep
         response_fraction = controller / opioid_reference * co2_response
         noc_drive_mult = 1.0 + 0.30 * noc if noc > 0.0 else 1.0
         drive = min(self.MAX_ALVEOLAR_DRIVE,
@@ -4427,7 +4444,7 @@ class RespiratoryModel:
                 + 0.3 * hypoxic_drive,
             )
             rate_fraction += rate_add * min(1.0, 12.0 / max(1.0, self.rr_0))
-        rate_fraction *= opioid_rate_fraction * (0.6 + 0.4 * clamp01(prop_keep / 0.22)) * sevo_rate
+        rate_fraction *= opioid_rate_fraction * (0.6 + 0.4 * clamp01(prop_keep / 0.22)) * sevo_rate * dex_rate
         if noc > 0.0:
             rate_fraction *= 1.0 + 0.30 * noc
         if opioid_controller_fraction < self.OPIOID_OVERDOSE_THRESHOLD:

@@ -124,6 +124,41 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Hannam et al. (2019). *Br J Anaesth*. [Hemodynamic profiles of etomidate versus propofol for induction](https://pubmed.ncbi.nlm.nih.gov/30686305/).
 - Choi et al. (1985). *Anesthesiology*. [Ventilatory effects of etomidate and methohexital](https://pubmed.ncbi.nlm.nih.gov/3920932/).
 
+### Dexmedetomidine
+
+- Hannivoort et al. (2015). *Anesthesiology*. [Arterial three-compartment dexmedetomidine PK and TCI](https://pubmed.ncbi.nlm.nih.gov/26068206/).
+- Morse et al. (2020). *J Clin Med*. [Allometric and fat-free-mass dexmedetomidine PK scaling](https://pubmed.ncbi.nlm.nih.gov/33126702/).
+- Dutta et al. (2000). *J Pharm Sci*. [Cardiac output effects on dexmedetomidine clearance](https://pubmed.ncbi.nlm.nih.gov/10737913/).
+- De Wolf et al. (2001). *Anesth Analg*. [Dexmedetomidine PK in severe renal impairment](https://pubmed.ncbi.nlm.nih.gov/11682398/).
+- Dyck et al. (1993). *Anesthesiology*. [Intravenous and intramuscular dexmedetomidine PK and hemodynamics](https://pubmed.ncbi.nlm.nih.gov/8098190/).
+- Weerink et al. (2017). *Clin Pharmacokinet*. [Clinical pharmacokinetics and pharmacodynamics of dexmedetomidine](https://pubmed.ncbi.nlm.nih.gov/28105598/).
+- Colin et al. (2017a). *Br J Anaesth*. [Dexmedetomidine BIS, sedation, and reversible stimulation arousal](https://pubmed.ncbi.nlm.nih.gov/28854538/).
+- Colin et al. (2017b). *Br J Anaesth*. [Biphasic dexmedetomidine hemodynamic PK/PD](https://pubmed.ncbi.nlm.nih.gov/28854543/).
+- Weerink et al. (2019). *Anesthesiology*. [Dexmedetomidine and remifentanil EEG and clinical tolerance interaction](https://pubmed.ncbi.nlm.nih.gov/31425170/).
+- Kasuya et al. (2009). *Anesth Analg*. [BIS versus sedation score under dexmedetomidine and propofol](https://pubmed.ncbi.nlm.nih.gov/19923507/).
+- Kaskinoro et al. (2011). *Br J Anaesth*. [BIS at loss of consciousness with dexmedetomidine, propofol, and sevoflurane](https://pubmed.ncbi.nlm.nih.gov/21733891/).
+- Dutta et al. (2001). *J Pharm Sci*. [Dexmedetomidine propofol sparing in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/11169534/).
+- Peden et al. (2001). *Anaesthesia*. [Dexmedetomidine reduction of propofol loss-of-consciousness dose](https://pubmed.ncbi.nlm.nih.gov/11350323/).
+- Le Guen et al. (2014). *Anesth Analg*. [Dexmedetomidine propofol sparing during BIS-guided anesthesia](https://pubmed.ncbi.nlm.nih.gov/24722260/).
+- Fragen and Fitzgerald (1999). *J Clin Anesth*. [Dexmedetomidine effect on pure sevoflurane MAC](https://pubmed.ncbi.nlm.nih.gov/10526824/).
+- Yuan et al. (2025). *Drug Des Devel Ther*. [Dexmedetomidine reduction of sevoflurane MAC-BAR](https://pubmed.ncbi.nlm.nih.gov/40661827/).
+- Ebert et al. (2000). *Anesthesiology*. [Concentration-dependent hemodynamic, baroreflex, and ventilatory effects of dexmedetomidine](https://pubmed.ncbi.nlm.nih.gov/10910487/).
+- Bloor et al. (1992). *Anesthesiology*. [Biphasic hemodynamic response to intravenous dexmedetomidine boluses](https://pubmed.ncbi.nlm.nih.gov/1361311/).
+- Talke et al. (2003). *Anesthesiology*. [Peripheral alpha-2B vasoconstriction during general anesthesia](https://pubmed.ncbi.nlm.nih.gov/12826844/).
+- Talke and Stapelfeldt (2006). *J Clin Monit Comput*. [Dexmedetomidine peripheral vasoconstriction and blood pressure under anesthesia](https://pubmed.ncbi.nlm.nih.gov/16841243/).
+- Snapir et al. (2006). *Anesthesiology*. [Low- and high-concentration dexmedetomidine cardiac and vascular hemodynamics](https://pubmed.ncbi.nlm.nih.gov/17065883/).
+- Lawrence and De Lange (1997). *Anaesthesia*. [Pre-induction dexmedetomidine intubation blunting and atropine reversal](https://pubmed.ncbi.nlm.nih.gov/9291757/).
+- Kunisawa et al. (2009). *J Clin Anesth*. [Dexmedetomidine induction blood-pressure support and intubation blunting](https://pubmed.ncbi.nlm.nih.gov/19464613/).
+- Güler et al. (2005). *Acta Anaesthesiol Scand*. [Dexmedetomidine attenuation of emergence coughing and extubation reflexes](https://pubmed.ncbi.nlm.nih.gov/16095449/).
+- Belleville et al. (1992). *Anesthesiology*. [Dexmedetomidine sedation, hypercapnic ventilation, and oxygen consumption](https://pubmed.ncbi.nlm.nih.gov/1361310/).
+- Hsu et al. (2004). *Anesthesiology*. [Dexmedetomidine versus remifentanil respiratory patterns](https://pubmed.ncbi.nlm.nih.gov/15505441/).
+- Lodenius et al. (2016). *Anesthesiology*. [Dexmedetomidine impairment of hypoxic ventilatory control](https://pubmed.ncbi.nlm.nih.gov/27483127/).
+- Lodenius et al. (2019). *Anesthesiology*. [Upper-airway collapsibility during dexmedetomidine and propofol sedation](https://pubmed.ncbi.nlm.nih.gov/31403974/).
+- Talke et al. (1997). *Anesthesiology*. [Dexmedetomidine vasoconstriction and shivering threshold shifts](https://pubmed.ncbi.nlm.nih.gov/9357885/).
+- Drummond et al. (2008). *Anesthesiology*. [Dexmedetomidine cerebral blood flow and metabolic coupling](https://pubmed.ncbi.nlm.nih.gov/18212567/).
+- Dallefeld et al. (2020). *Perfusion*. [Dexmedetomidine extraction by ECMO oxygenator circuits](https://pubmed.ncbi.nlm.nih.gov/31431126/).
+- Levänen et al. (1995). *Anesthesiology*. [Dexmedetomidine attenuation of ketamine cardiostimulation](https://pubmed.ncbi.nlm.nih.gov/7741286/).
+
 ### Local anesthetics
 
 - Foong et al. (2025). *Pharm Res*. [Lidocaine population PK in surgical patients](https://pubmed.ncbi.nlm.nih.gov/40021547/).

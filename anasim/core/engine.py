@@ -138,7 +138,7 @@ from anasim.physiology.resuscitation import (
     ShockResult,
     shock_outcome,
 )
-from anasim.physiology.thermal import ThermalModel
+from anasim.physiology.thermal import ThermalModel, dex_vasoconstriction_shift_c
 from anasim.physiology.toxicity import LocalAnestheticToxicity, OpioidToxicityModel
 
 if TYPE_CHECKING:
@@ -649,6 +649,7 @@ class SimulationEngine(DrugControllerMixin):
         self._pk_midazolam = midazolam
         self._pk_etomidate = pk["etomidate"]
         self._pk_ketamine = pk["ketamine"]
+        self._pk_dexmedetomidine = pk["dexmedetomidine"]
         self._pk_lidocaine = pk["lidocaine"]
         self._pk_bupivacaine = pk["bupivacaine"]
         self._pk_ropivacaine = pk["ropivacaine"]
@@ -1315,10 +1316,12 @@ class SimulationEngine(DrugControllerMixin):
             self.pk["hydromorphone"].state.ce,
         ) * inv_dr
         remi_thermo_eff = hill_function(opioid_ce_eff, self.resp.c50_remi, self.resp.gamma_remi)
+        dex_vc_shift = dex_vasoconstriction_shift_c(self._pk_dexmedetomidine.state.ce_response)
         vc_threshold_c = self.thermal.vasoconstriction_threshold(
             remi_thermo_eff,
             self.neuraxial.vasoconst_threshold_shift_c,
             sepsis_severity=self.sepsis.severity,
+            dex_vc_shift_c=dex_vc_shift,
         )
         sevo_mac_art = self.pk_sevo.state.p_art * 100.0 / self.pk_sevo.mac_age
         n2o_mac_art = self.pk_n2o.state.p_art * 100.0 / self.pk_n2o.mac_age
@@ -1359,6 +1362,9 @@ class SimulationEngine(DrugControllerMixin):
             cns_depression=self.toxicity.neural_depression,
             ce_ketamine=self.pk["ketamine"].state.ce_cv,
             ce_ketamine_hr=self.pk["ketamine"].state.ce_hr,
+            ce_dex_cv=self._pk_dexmedetomidine.state.ce_cv,
+            ce_dex_vasc=self._pk_dexmedetomidine.state.ce_vasc,
+            ce_dex_hr=self._pk_dexmedetomidine.state.ce_hr,
             temp_c=self.state.temp_c,
             myocardial_temp_c=projection_core.effective_myocardial_temp_c(self),
             peep_cmH2O=total_peep,
@@ -1441,6 +1447,7 @@ class SimulationEngine(DrugControllerMixin):
             ce_adjunct=adjunct_bis,
             ce_etomidate=eto_bis,
             ce_midazolam=midaz_bis,
+            ce_dex=state.dexmedetomidine_ce,
         )
         state.bis = float(bis_val)
         self.smooth_bis = float(bis_val)
@@ -1743,6 +1750,7 @@ class SimulationEngine(DrugControllerMixin):
             self.state.temp_c,
             projection_core.thermal_hypnotic_ce(self),
             projection_core.thermal_mac(self),
+            ce_dex=self._pk_dexmedetomidine.state.ce_response,
         )
         self.thermal.metabolic_factor *= self.toxicity.metabolic_factor
         self.thermal.metabolic_factor += (
@@ -2123,6 +2131,7 @@ class SimulationEngine(DrugControllerMixin):
             self.state.temp_c,
             projection_core.thermal_hypnotic_ce(self),
             projection_core.thermal_mac(self),
+            ce_dex=self._pk_dexmedetomidine.state.ce_response,
         )
         self.thermal.metabolic_factor *= self.toxicity.metabolic_factor
         self.thermal.metabolic_factor += (

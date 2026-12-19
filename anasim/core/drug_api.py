@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 # height, and sex alone, without variability, organ function, blood loss,
 # cardiac output, interactions, or hand boluses. Vasoactive TCI uses the
 # patient's model.
-POPULATION_TCI_DRUGS = ("propofol", "remi", "fentanyl", "roc")
+POPULATION_TCI_DRUGS = ("propofol", "remi", "fentanyl", "dexmedetomidine", "roc")
 
 
 class DrugControllerMixin:
