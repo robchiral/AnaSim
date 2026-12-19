@@ -3869,11 +3869,13 @@ class HemodynamicModel:
             self._last_central_hct = hct_central
             self._last_central_hb_conc = hb_central
             current_hct = self._arterial_hct
-            self._hct_viscosity_tpr = self._compute_blood_viscosity_tpr(current_hct, temp_c)
             normo_gate = clamp01((self.patient_blood_volume / max(1.0, self.blood_volume_0) - 0.80) / 0.15)
             hct_drop = clamp01((self._hct_ref - current_hct) / 0.12) * normo_gate * self._hf_anemia_reserve
             hb_drop = clamp01((self._hb_ref - self._arterial_hb_conc) / 4.0) * normo_gate * self._hf_anemia_reserve
-            self._anemia_sv_factor = 1.0 + 0.50 * hct_drop
+            # Acute normovolemic anemia lowers SVR via reduced viscosity and hypoxic
+            # metabolic vasodilation, letting CO rise without elevating MAP (Ickx 2000).
+            self._hct_viscosity_tpr = self._compute_blood_viscosity_tpr(current_hct, temp_c) * (1.0 - 0.22 * hct_drop)
+            self._anemia_sv_factor = 1.0 + 0.55 * hct_drop
             anemia_hr_target = 22.0 * hb_drop * (1.0 - 0.85 * anesthetic_depth) * sympathetic_hr_response * viability
 
             sevo_hpv_inhib = (

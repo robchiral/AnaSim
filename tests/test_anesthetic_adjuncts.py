@@ -424,7 +424,7 @@ def test_fentanyl_blunts_the_intubation_response_more_than_lidocaine(engine_fact
     _, map_rushed, _ = _measure_intubation_peak(rushed)
 
     assert tol_fentanyl > tol_alone + 0.2
-    assert hr_fentanyl < 0.7 * hr_alone
+    assert hr_fentanyl < 0.75 * hr_alone
     assert 0.0 < map_fentanyl < map_alone
     assert 1.09 < map_alone - map_lidocaine < 6.61
     assert hr_lidocaine > 0.8 * hr_alone

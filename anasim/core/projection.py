@@ -1053,8 +1053,8 @@ def cardiovascular_propofol_ce(engine: SimulationEngine) -> float:
     return prop_ce if prop_ce > 0.0 else 0.0
 
 
-def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float) -> tuple[float, float]:
-    """Pressure and HR stimulus fractions, separate from movement and EEG arousal.
+def stimulus_response_fractions(engine: SimulationEngine, intensity: float) -> tuple[float, float, float]:
+    """Pressure, HR, and cortical BIS-arousal stimulus fractions after drugs.
 
     The fractions are calibrated at steady propofol and sevoflurane exposures, so
     propofol enters at its BIS effect site (excluding etomidate and midazolam) and
@@ -1073,7 +1073,7 @@ def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float
         state.hydromorphone_ce * inv_dr,
     )
     fent_ce = state.fentanyl_ce * inv_dr
-    return engine.response.cardiovascular_response_fractions(
+    return engine.response.stimulus_response_fractions(
         cardiovascular_propofol_ce(engine),
         opioid_eq,
         mac_sevo=engine.hemo.ce_sevo, mac_n2o=state.mac_n2o,
@@ -1081,6 +1081,12 @@ def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float
         intensity=intensity, ce_fentanyl=fent_ce,
         magnesium_mmol_l=engine.hemo.effective_magnesium,
     )
+
+
+def cardiovascular_response_fractions(engine: SimulationEngine, intensity: float) -> tuple[float, float]:
+    """Pressure and HR stimulus fractions, separate from movement and EEG arousal."""
+    p, h, _ = stimulus_response_fractions(engine, intensity)
+    return p, h
 
 
 # Built-in floats keep public state JSON-serializable.
