@@ -1,0 +1,1322 @@
+{
+  "lit_pulse": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 0.8,
+      "map_5m_vs_awake": -3.8
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 47.0,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 16.2,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 40.5,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 11.9,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 33.9,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 7.7,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 18.6,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.1,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 3.0,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 41.2,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 8.0,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": -1.6,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 25.6,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 1.2,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 34.2,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 4.4,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": -3.9,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 20.9,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": -1.3,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 7.5,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": -8.4,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -12.9,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 2.6,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -10.9,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": -7.8,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -9.5,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -9.3,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 13.1,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -12.7,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 52.9,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": -8.8,
+        "map_5m_vs_awake": -11.7,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -11.0,
+        "map_5m_vs_awake": -13.8,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "plat_s10_p15": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 6.6,
+      "map_5m_vs_awake": 4.5
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 47.0,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 16.2,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 40.5,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 11.9,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 33.9,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 7.7,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 18.6,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.1,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 3.0,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 41.2,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 11.4,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 5.8,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 25.6,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 5.7,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 34.2,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 7.6,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 3.1,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 20.9,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 2.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 7.5,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": -6.4,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -7.9,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 2.6,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -8.2,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": -3.4,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -3.7,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -3.1,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 13.1,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -10.6,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 40.4,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": -5.3,
+        "map_5m_vs_awake": -5.6,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -8.0,
+        "map_5m_vs_awake": -8.2,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "plat_s10_p22": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 9.3,
+      "map_5m_vs_awake": 8.4
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 47.0,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 16.2,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 40.5,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 11.9,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 33.9,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 7.7,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 18.6,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.1,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 3.0,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 41.2,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 13.0,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 9.4,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 25.6,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 7.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 34.2,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 9.0,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 6.4,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 20.9,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 4.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 7.5,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": -5.5,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -5.6,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 2.6,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -6.9,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": -1.3,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -0.9,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -0.1,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 13.1,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -9.6,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 34.7,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": -3.7,
+        "map_5m_vs_awake": -2.7,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -6.7,
+        "map_5m_vs_awake": -5.6,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "plat_s15_p15": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 12.4,
+      "map_5m_vs_awake": 5.8
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 50.1,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 17.6,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 43.3,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 13.1,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 36.0,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 8.6,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 19.6,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.1,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 3.6,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 42.0,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 17.5,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 7.8,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 26.1,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 7.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 34.9,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 13.2,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 4.9,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 21.3,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 4.7,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 8.0,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": -2.6,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -6.6,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 2.8,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -6.9,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": -2.0,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -2.4,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -3.0,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 13.9,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -7.3,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 21.2,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": -0.8,
+        "map_5m_vs_awake": -4.3,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -3.7,
+        "map_5m_vs_awake": -6.9,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "plat_s15_p22": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 13.8,
+      "map_5m_vs_awake": 8.9
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 50.1,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 17.6,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 43.3,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 13.1,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 36.0,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 8.6,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 19.6,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.1,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 3.6,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 42.0,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 18.3,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 10.0,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 26.1,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 8.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 34.9,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 14.0,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 7.0,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 21.3,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 5.7,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 8.0,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": -2.2,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -5.2,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 2.8,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -6.3,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": -0.6,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -0.5,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -0.1,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 13.9,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -6.8,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 18.3,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": -0.0,
+        "map_5m_vs_awake": -2.3,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -3.0,
+        "map_5m_vs_awake": -5.1,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "stretch_20": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 13.8,
+      "map_5m_vs_awake": 2.0
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 51.7,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 18.3,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 44.7,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 13.7,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 37.0,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 9.0,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 20.1,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.2,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 3.8,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 42.4,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 19.8,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 7.1,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 26.3,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 7.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 35.3,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 15.4,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 4.3,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 21.5,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 4.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 8.2,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": -1.1,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -6.9,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 2.9,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -6.9,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": -0.7,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -4.1,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -9.3,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 14.3,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -6.2,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 14.7,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": 0.6,
+        "map_5m_vs_awake": -6.3,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -2.3,
+        "map_5m_vs_awake": -8.5,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "stretch_25": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 16.5,
+      "map_5m_vs_awake": 6.9
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 52.6,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 18.7,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 45.5,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 14.1,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 37.6,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 9.3,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 20.4,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 20.6,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 4.0,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 42.6,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 22.3,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 11.8,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 26.4,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 9.2,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 35.5,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 17.7,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 8.7,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 21.6,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 6.0,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 8.3,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": 0.4,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -3.9,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 3.0,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -6.1,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.0,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": 2.0,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": -0.6,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -8.0,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 14.6,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 18.8,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 15.8,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -4.9,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 8.0,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": 2.5,
+        "map_5m_vs_awake": -2.6,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": -0.5,
+        "map_5m_vs_awake": -5.1,
+        "returns_by_5m": true
+      }
+    ]
+  },
+  "stretch_30": {
+    "ebert_1992": {
+      "study": "Ebert 1992 (etomidate opioid-free, n=5)",
+      "awake_map": 97.3,
+      "pre_map": 94.0,
+      "peak_map": 141.7,
+      "dmap_vs_pre": 47.7,
+      "obs_dmap_vs_pre": 36.8,
+      "dhr_vs_pre": 35.1,
+      "obs_dhr_vs_pre": 32.8,
+      "map_3m_vs_awake": 18.4,
+      "map_5m_vs_awake": 10.2
+    },
+    "stockham_1988": [
+      {
+        "arm": "saline",
+        "fent_mcg": 0.0,
+        "dsbp_1m_vs_etom": 53.3,
+        "obs_dsbp_1m_vs_etom": 46.0,
+        "dsbp_max_vs_etom": 55.7,
+        "obs_dsbp_max_vs_etom": 47.0,
+        "dhr_1m_vs_etom": 19.0,
+        "obs_dhr_1m_vs_etom": 21.0
+      },
+      {
+        "arm": "fent_100",
+        "fent_mcg": 100.0,
+        "dsbp_1m_vs_etom": 46.1,
+        "obs_dsbp_1m_vs_etom": 36.0,
+        "dsbp_max_vs_etom": 47.7,
+        "obs_dsbp_max_vs_etom": 36.0,
+        "dhr_1m_vs_etom": 14.3,
+        "obs_dhr_1m_vs_etom": 17.0
+      },
+      {
+        "arm": "fent_250",
+        "fent_mcg": 250.0,
+        "dsbp_1m_vs_etom": 38.0,
+        "obs_dsbp_1m_vs_etom": 17.0,
+        "dsbp_max_vs_etom": 38.7,
+        "obs_dsbp_max_vs_etom": 25.0,
+        "dhr_1m_vs_etom": 9.5,
+        "obs_dhr_1m_vs_etom": 25.0
+      },
+      {
+        "arm": "fent_500",
+        "fent_mcg": 500.0,
+        "dsbp_1m_vs_etom": 20.6,
+        "obs_dsbp_1m_vs_etom": 8.0,
+        "dsbp_max_vs_etom": 21.5,
+        "obs_dsbp_max_vs_etom": 20.0,
+        "dhr_1m_vs_etom": 4.1,
+        "obs_dhr_1m_vs_etom": 10.0
+      }
+    ],
+    "ko_2013": [
+      {
+        "arm": "saline",
+        "bit_map_pct": -2.7,
+        "obs_bit_pct": -6.0,
+        "m1_map_pct": 42.8,
+        "obs_m1_pct": 44.0,
+        "m3_map_pct": 25.2,
+        "obs_m3_pct": 22.0,
+        "m5_map_pct": 15.0,
+        "obs_m5_pct": 7.0,
+        "m1_hr_pct": 26.5,
+        "obs_m1_hr_pct": 45.0,
+        "m3_hr_pct": 10.8,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "fent_1",
+        "bit_map_pct": -5.9,
+        "obs_bit_pct": -8.0,
+        "m1_map_pct": 35.7,
+        "obs_m1_pct": 38.0,
+        "m3_map_pct": 20.4,
+        "obs_m3_pct": 7.0,
+        "m5_map_pct": 11.7,
+        "obs_m5_pct": -8.0,
+        "m1_hr_pct": 21.7,
+        "obs_m1_hr_pct": 42.0,
+        "m3_hr_pct": 7.6,
+        "obs_m3_hr_pct": 22.0
+      },
+      {
+        "arm": "remi_1_01",
+        "bit_map_pct": -16.4,
+        "obs_bit_pct": -16.0,
+        "m1_map_pct": 8.4,
+        "obs_m1_pct": 6.0,
+        "m3_map_pct": 2.1,
+        "obs_m3_pct": -12.0,
+        "m5_map_pct": -1.8,
+        "obs_m5_pct": -20.0,
+        "m1_hr_pct": 3.1,
+        "obs_m1_hr_pct": 17.0,
+        "m3_hr_pct": -5.1,
+        "obs_m3_hr_pct": 3.0
+      }
+    ],
+    "moller_petrun_2013": {
+      "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+      "pre_pct": -13.1,
+      "obs_pre_pct": -13.3,
+      "peak_vs_pre": 31.1,
+      "obs_peak_vs_pre": 13.0,
+      "dhr_vs_pre": 18.6,
+      "obs_dhr_vs_pre": 6.0,
+      "map_4m_pct": 3.8,
+      "obs_map_4m_pct": -14.3,
+      "map_5m_pct": 1.7,
+      "obs_map_5m_pct": -18.2,
+      "map_10m_pct": -6.6,
+      "obs_map_10m_pct": -21.4
+    },
+    "jiang_2023": {
+      "study": "Jiang 2023 (remi Ce 7.66 + etom 0.3, age 30, n=25)",
+      "t2_pct": -17.2,
+      "obs_t2_pct": -16.5,
+      "dmap_1min_nibp": 14.7,
+      "dmap_cont_peak": 15.2,
+      "obs_dmap": 11.1,
+      "dhr_peak": 12.2,
+      "obs_dhr": 17.0
+    },
+    "hao_2025": {
+      "study": "Hao 2025 (remi Ce 6.58 + split etom 0.3 + sevo 1.5%, age 70, n=25)",
+      "t3_pct_vs_awake": -20.7,
+      "obs_t3_pct_vs_awake": -22.9,
+      "dmap_vs_t3": 19.5,
+      "obs_dmap_vs_t3": 15.2,
+      "dmap_vs_t2": 16.5,
+      "obs_dmap_vs_t2": 5.2,
+      "dhr_vs_t3": 10.5,
+      "obs_dhr_vs_t3": 14.9,
+      "map_3m_pct_vs_awake": -3.9,
+      "obs_map_3m_pct_vs_awake": -18.8,
+      "map_surge_decayed_3m_pct": 6.3,
+      "obs_surge_decayed_3m_pct": 72.0
+    },
+    "admissibility": [
+      {
+        "age": 40.0,
+        "awake_map": 90.0,
+        "pre_map": 75.6,
+        "peak_map": 107.3,
+        "dmap_vs_pre": 31.7,
+        "map_3m_vs_awake": 3.9,
+        "map_5m_vs_awake": -0.1,
+        "returns_by_5m": true
+      },
+      {
+        "age": 65.0,
+        "awake_map": 96.0,
+        "pre_map": 78.2,
+        "peak_map": 107.5,
+        "dmap_vs_pre": 29.3,
+        "map_3m_vs_awake": 0.7,
+        "map_5m_vs_awake": -2.8,
+        "returns_by_5m": true
+      }
+    ]
+  }
+}

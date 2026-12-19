@@ -946,9 +946,15 @@ _ORIG_HEMO_INIT = hemodynamics.HemodynamicModel.__init__
 _ORIG_INTUB_CLINICAL = disturbances.PROFILE_SPECS["stim_intubation_clinical"]
 _ORIG_SURGERY_SPEC = disturbances.PROFILE_SPECS["stim_sustained_surgery"]
 _ORIG_ANESTH_ATTRS = {
+    "CV_OPIOID_PRESSURE_C50": anesthesia_pd.CV_OPIOID_PRESSURE_C50,
+    "CV_OPIOID_PRESSURE_GAMMA": anesthesia_pd.CV_OPIOID_PRESSURE_GAMMA,
+    "CV_OPIOID_PRESSURE_PROP_ALPHA": anesthesia_pd.CV_OPIOID_PRESSURE_PROP_ALPHA,
+    "CV_OPIOID_PRESSURE_PROP_C50": anesthesia_pd.CV_OPIOID_PRESSURE_PROP_C50,
     "CV_OPIOID_HR_C50": anesthesia_pd.CV_OPIOID_HR_C50,
+    "CV_OPIOID_HR_GAMMA": anesthesia_pd.CV_OPIOID_HR_GAMMA,
     "CV_OPIOID_HR_PROP_ALPHA": anesthesia_pd.CV_OPIOID_HR_PROP_ALPHA,
     "CV_OPIOID_HR_PROP_C50": anesthesia_pd.CV_OPIOID_HR_PROP_C50,
+    "CV_OPIOID_HR_PROP_GAMMA": anesthesia_pd.CV_OPIOID_HR_PROP_GAMMA,
 }
 
 
@@ -974,32 +980,52 @@ def apply_hemo_override(override: dict[str, Any] | None) -> None:
 
     hemo_fields: dict[str, Any] = {}
     stretch = None
+    plateau = None
     intensity = None
     tonic_svr = None
     for k, v in override.items():
         if k == "_clinical_stretch":
             stretch = float(v)
+        elif k == "_clinical_plateau":
+            plateau = float(v)
         elif k == "_clinical_intensity":
             intensity = float(v)
         elif k == "_tonic_svr_fraction":
             tonic_svr = float(v)
+        elif k == "_cv_opioid_pressure_c50":
+            anesthesia_pd.CV_OPIOID_PRESSURE_C50 = float(v)
+        elif k == "_cv_opioid_pressure_gamma":
+            anesthesia_pd.CV_OPIOID_PRESSURE_GAMMA = float(v)
+        elif k == "_cv_opioid_pressure_prop_alpha":
+            anesthesia_pd.CV_OPIOID_PRESSURE_PROP_ALPHA = float(v)
+        elif k == "_cv_opioid_pressure_prop_c50":
+            anesthesia_pd.CV_OPIOID_PRESSURE_PROP_C50 = float(v)
         elif k == "_cv_opioid_hr_c50":
             anesthesia_pd.CV_OPIOID_HR_C50 = float(v)
+        elif k == "_cv_opioid_hr_gamma":
+            anesthesia_pd.CV_OPIOID_HR_GAMMA = float(v)
         elif k == "_cv_opioid_hr_prop_alpha":
             anesthesia_pd.CV_OPIOID_HR_PROP_ALPHA = float(v)
         elif k == "_cv_opioid_hr_prop_c50":
             anesthesia_pd.CV_OPIOID_HR_PROP_C50 = float(v)
+        elif k == "_cv_opioid_hr_prop_gamma":
+            anesthesia_pd.CV_OPIOID_HR_PROP_GAMMA = float(v)
         else:
             hemo_fields[k] = _to_tuples(v)
 
-    if stretch is not None or intensity is not None:
+    if stretch is not None or plateau is not None or intensity is not None:
         base_pts = disturbances.PROFILE_SPECS["stim_intubation_pulse"].points.copy()
         s_val = disturbances.CLINICAL_STRETCH if stretch is None else stretch
+        p_val = 0.0 if plateau is None else plateau
         i_val = disturbances.CLINICAL_INTENSITY if intensity is None else intensity
         peak_t = 45.0
         base_pts[:, 0] = np.where(base_pts[:, 0] > peak_t, peak_t + (base_pts[:, 0] - peak_t) * s_val, base_pts[:, 0])
+        if p_val > 0.0:
+            level = p_val * np.array([36.0, 0.46, 14.7])
+            after = base_pts[:, 0] >= peak_t + 45.0 * s_val
+            base_pts[after, 2:] = np.maximum(base_pts[after, 2:], level)
         disturbances.PROFILE_SPECS["stim_intubation_clinical"] = replace(
-            _ORIG_INTUB_CLINICAL, points=base_pts, sympathetic_intensity=i_val,
+            _ORIG_INTUB_CLINICAL, points=base_pts, finite=p_val <= 0.0, sympathetic_intensity=i_val,
         )
     if tonic_svr is not None:
         disturbances.PROFILE_SPECS["stim_sustained_surgery"] = replace(

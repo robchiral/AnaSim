@@ -217,6 +217,12 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
             median_error=float(np.median(model_hr - hr_value[window])),
             peak_error=peak(model_hr) - peak(hr_value[window]),
         )
+    pre_intub_end = min(float(vent_prof["intub_s"]), incision)
+    pre_win = (hr_time >= onset + 60.0) & (hr_time < pre_intub_end) & (hr_value >= 40) & (hr_value <= 160)
+    if pre_win.sum() >= 12:
+        summary["pre_intub_hr_error"] = float(np.median(np.interp(hr_time[pre_win], grid, predicted[:, 1]) - hr_value[pre_win]))
+    else:
+        summary["pre_intub_hr_error"] = None
     if has_maintenance:
         summary["before_incision"] = window_medians(tracks, grid, predicted, onset + 600.0, incision, track_loader=load)
         summary["maintenance"] = window_medians(tracks, grid, predicted, *maintenance, track_loader=load)

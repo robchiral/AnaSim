@@ -1,6 +1,6 @@
 # DOSE-I external validation: opioid-free propofol procedural sedation
 
-Generated 2026-12-18. Frozen AnaSim parameters (no refitting on DOSE-I).
+Generated 2026-12-19. Frozen AnaSim parameters (no refitting on DOSE-I).
 
 ## Methods
 

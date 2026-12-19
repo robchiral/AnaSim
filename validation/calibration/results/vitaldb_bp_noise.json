@@ -1,0 +1,198 @@
+{
+  "generated": "2026-12-18",
+  "cuff_vs_art_40s": {
+    "cohort": "retained VitalDB TIVA + Sevo cases with paired arterial lines",
+    "filters": {
+      "art_window_s": 40.0,
+      "min_samples": 15,
+      "min_pulse_pressure_mmhg": 15.0,
+      "max_art_std_mmhg": 3.0,
+      "max_art_ptp_mmhg": 10.0,
+      "max_art_step_jump_mmhg": 8.0,
+      "max_abs_err_mmhg": 40.0,
+      "outliers_rejected": 0
+    },
+    "combined": {
+      "n_patients": 57,
+      "n_pairs": 247,
+      "bias_mmhg": -3.7864335862718024,
+      "bias_ci95": [
+        -6.327375206478012,
+        -1.2407971299529406
+      ],
+      "between_patient_sd_mmhg": 9.277097802525423,
+      "between_patient_sd_ci95": [
+        6.7807040259998335,
+        11.079358328160843
+      ],
+      "within_patient_sd_mmhg": 6.016109406319765,
+      "within_patient_sd_ci95": [
+        4.908672235243928,
+        7.250860841061126
+      ],
+      "total_sd_mmhg": 11.057039207058605
+    },
+    "tiva_only": {
+      "n_patients": 39,
+      "n_pairs": 154,
+      "bias_mmhg": -4.102836047158545,
+      "bias_ci95": [
+        -6.509247678455665,
+        -1.614067019870835
+      ],
+      "between_patient_sd_mmhg": 7.234954551960142,
+      "between_patient_sd_ci95": [
+        5.261572721595452,
+        8.630126250396014
+      ],
+      "within_patient_sd_mmhg": 5.298768781325649,
+      "within_patient_sd_ci95": [
+        4.052865590740728,
+        6.792196830887052
+      ],
+      "total_sd_mmhg": 8.967804523230871
+    },
+    "sevo_only": {
+      "n_patients": 18,
+      "n_pairs": 93,
+      "bias_mmhg": -2.9154602125640605,
+      "bias_ci95": [
+        -9.346152032475207,
+        1.9036040046084561
+      ],
+      "between_patient_sd_mmhg": 12.567527304488012,
+      "between_patient_sd_ci95": [
+        7.743013067257047,
+        15.96743711107374
+      ],
+      "within_patient_sd_mmhg": 6.984193485532188,
+      "within_patient_sd_ci95": [
+        5.0134506570039425,
+        8.93249272415982
+      ],
+      "total_sd_mmhg": 14.377819764915749
+    },
+    "level_slope_60_110": {
+      "n_pairs": 230,
+      "ols_slope_per_mmhg": -0.20992808768225718,
+      "ols_bias_at_85_mmhg": -5.9239767901220794,
+      "within_patient_slope_per_mmhg": -0.14090376441950755,
+      "by_art_map_bin": {
+        "<70": {
+          "n_pairs": 38,
+          "mean_err_mmhg": -1.8757518796992476,
+          "sd_err_mmhg": 6.080770990060981
+        },
+        "70-85": {
+          "n_pairs": 114,
+          "mean_err_mmhg": -4.068483709273184,
+          "sd_err_mmhg": 9.61606908100859
+        },
+        "85-100": {
+          "n_pairs": 61,
+          "mean_err_mmhg": -6.993169398907105,
+          "sd_err_mmhg": 13.01107796263244
+        },
+        ">=100": {
+          "n_pairs": 34,
+          "mean_err_mmhg": -12.931652661064426,
+          "sd_err_mmhg": 13.67920772879829
+        }
+      }
+    }
+  },
+  "preinduction_cuff_crosscheck": {
+    "n_cases_with_repeated_preinduction_cuff": 143,
+    "n_consecutive_pairs": 320,
+    "mean_diff_mmhg": -0.575,
+    "sd_implied_within_mmhg": 5.4107463023680324,
+    "iqr_implied_within_mmhg": 5.7659694554676495
+  },
+  "arterial_sbp_noise_pre_incision": {
+    "n_segments": 57,
+    "seg_len_s": 360,
+    "bw_60s": {
+      "sbp_1s_sd_mmhg": 2.3313358114530875,
+      "sbp_2s_sd_mmhg": 2.319839089656419,
+      "sbp_2s_ar1_phi": 0.7740435835383243,
+      "sbp_10s_mean_sd_mmhg": 1.8850930335658498,
+      "sbp_50s_base_sd_mmhg": 0.7042182218822702,
+      "sjoen_pure_noise_nadir_mean_mmhg": -3.8797640924495305,
+      "sjoen_pure_noise_nadir_median_mmhg": -3.171850789748998,
+      "sjoen_pure_noise_nadir_sd_mmhg": 3.2981623115829337,
+      "sjoen_pure_noise_nadir_pct_of_130": -2.98443391726887,
+      "map_1min_avg_sd_mmhg": 0.4737848791617104
+    },
+    "bw_90s": {
+      "sbp_1s_sd_mmhg": 2.712806401605428,
+      "sbp_2s_sd_mmhg": 2.7018724095315183,
+      "sbp_2s_ar1_phi": 0.833250943732265,
+      "sbp_10s_mean_sd_mmhg": 2.2874771635797577,
+      "sbp_50s_base_sd_mmhg": 1.1721750741695767,
+      "sjoen_pure_noise_nadir_mean_mmhg": -4.499239273645046,
+      "sjoen_pure_noise_nadir_median_mmhg": -3.658598420551527,
+      "sjoen_pure_noise_nadir_sd_mmhg": 3.7033976640447674,
+      "sjoen_pure_noise_nadir_pct_of_130": -3.4609532874192666,
+      "map_1min_avg_sd_mmhg": 0.7779123621419314
+    },
+    "bw_120s": {
+      "sbp_1s_sd_mmhg": 3.015929484225668,
+      "sbp_2s_sd_mmhg": 3.005485993833984,
+      "sbp_2s_ar1_phi": 0.8654716845357829,
+      "sbp_10s_mean_sd_mmhg": 2.5990606146074704,
+      "sbp_50s_base_sd_mmhg": 1.6879842560840062,
+      "sjoen_pure_noise_nadir_mean_mmhg": -4.911066922691797,
+      "sjoen_pure_noise_nadir_median_mmhg": -3.946812795098564,
+      "sjoen_pure_noise_nadir_sd_mmhg": 4.0701328893883835,
+      "sjoen_pure_noise_nadir_pct_of_130": -3.7777437866859978,
+      "map_1min_avg_sd_mmhg": 1.032795744907094
+    }
+  },
+  "arterial_sbp_noise_maintenance": {
+    "n_segments": 146,
+    "seg_len_s": 360,
+    "bw_60s": {
+      "sbp_1s_sd_mmhg": 1.9315616593125329,
+      "sbp_2s_sd_mmhg": 1.9491092661522493,
+      "sbp_2s_ar1_phi": 0.6097402144696619,
+      "sbp_10s_mean_sd_mmhg": 1.4656900844008407,
+      "sbp_50s_base_sd_mmhg": 0.482097129956327,
+      "sjoen_pure_noise_nadir_mean_mmhg": -3.0703305855421035,
+      "sjoen_pure_noise_nadir_median_mmhg": -2.4900176708001442,
+      "sjoen_pure_noise_nadir_sd_mmhg": 2.3430657662433516,
+      "sjoen_pure_noise_nadir_pct_of_130": -2.3617927581093103,
+      "map_1min_avg_sd_mmhg": 0.3331353813834978
+    },
+    "bw_90s": {
+      "sbp_1s_sd_mmhg": 2.0802205458156156,
+      "sbp_2s_sd_mmhg": 2.0965752599956793,
+      "sbp_2s_ar1_phi": 0.6614984555866388,
+      "sbp_10s_mean_sd_mmhg": 1.643744196430294,
+      "sbp_50s_base_sd_mmhg": 0.6272707924264885,
+      "sjoen_pure_noise_nadir_mean_mmhg": -3.365023130185366,
+      "sjoen_pure_noise_nadir_median_mmhg": -2.7884905190971745,
+      "sjoen_pure_noise_nadir_sd_mmhg": 2.507715009423223,
+      "sjoen_pure_noise_nadir_pct_of_130": -2.58847933091182,
+      "map_1min_avg_sd_mmhg": 0.49339180600213234
+    },
+    "bw_120s": {
+      "sbp_1s_sd_mmhg": 2.168215254831749,
+      "sbp_2s_sd_mmhg": 2.183886223806327,
+      "sbp_2s_ar1_phi": 0.6876621366080087,
+      "sbp_10s_mean_sd_mmhg": 1.7494843879860287,
+      "sbp_50s_base_sd_mmhg": 0.7651981408705268,
+      "sjoen_pure_noise_nadir_mean_mmhg": -3.5165985390255248,
+      "sjoen_pure_noise_nadir_median_mmhg": -2.9316957475853513,
+      "sjoen_pure_noise_nadir_sd_mmhg": 2.571705799300645,
+      "sjoen_pure_noise_nadir_pct_of_130": -2.7050757992504035,
+      "map_1min_avg_sd_mmhg": 0.6141396847366855
+    }
+  },
+  "recommended_fixed_operators": {
+    "morley_cuff_reading_sd_mmhg": 6.016109406319765,
+    "morley_cuff_within_slope_per_mmhg": -0.14090376441950755,
+    "sjoen_primary_residual_source": "pre_incision_bw90",
+    "sjoen_primary_bandwidth_s": 90,
+    "sitsen_1min_art_map_sd_mmhg": 0.7779123621419314
+  }
+}

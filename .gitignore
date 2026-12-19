@@ -63,6 +63,8 @@ validation/dose_i/results/*.png
 validation/comparison/.external/
 validation/comparison/.venv/
 validation/comparison/results/*.png
+validation/calibration/results/vitaldb_fit/
+validation/calibration/results/sensitivity_quick.json
 recordings/
 .claude/
 /private/

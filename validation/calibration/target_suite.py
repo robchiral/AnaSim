@@ -8,7 +8,6 @@ J_sevo composite scores, and optionally records/checks a frozen baseline snapsho
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import math
 import os
@@ -31,9 +30,10 @@ from validation.vitaldb.vitaldb_replay import fit as fit_mixed  # noqa: E402
 TIVA_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_tiva.json"
 SEVO_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_sevo.json"
 CMP_VDB_JSON = REPO_ROOT / "validation" / "comparison" / "results" / "compare_vitaldb_tiva.json"
-INTUB_FIT_DIR = REPO_ROOT / "manuscript" / "data" / "vitaldb_fit"
-INTUB_CV_JSON = REPO_ROOT / "manuscript" / "data" / "vitaldb_intubation_cv.json"
-BASELINE_JSON = REPO_ROOT / "manuscript" / "data" / "target_suite_baseline.json"
+RESULTS_DIR = Path(__file__).resolve().parent / "results"
+INTUB_FIT_DIR = RESULTS_DIR / "vitaldb_fit"
+INTUB_CV_JSON = RESULTS_DIR / "vitaldb_intubation_cv.json"
+BASELINE_JSON = RESULTS_DIR / "target_suite_baseline.json"
 
 TAU_V = 2.0  # Discrepancy term for VitalDB targets (mmHg or bpm)
 
@@ -108,9 +108,10 @@ def extract_vitaldb_tiva_metrics(
             sg_rows, fixed_ses=[fast_se_from["subgroups"][sg_key][1]] if fast_se_from else None,
         )[0]
 
-    # HR 3-10 min untreated
+    # HR 3-10 min untreated + pre-intubation (60 s to intub) HR untreated
     hr_med_m, hr_med_se = _mean_se([r["hr"]["median_error"] for r in untreated if "hr" in r])
     hr_peak_m, hr_peak_se = _mean_se([r["hr"]["peak_error"] for r in untreated if "hr" in r])
+    pre_hr_m, pre_hr_se = _mean_se([r["pre_intub_hr_error"] for r in untreated if r.get("pre_intub_hr_error") is not None])
 
     # Surgery: untreated open supine (n=91) & laparoscopic rise (known miss)
     paired_open = [
@@ -163,6 +164,7 @@ def extract_vitaldb_tiva_metrics(
         "period_map": {k: [v[0], v[1]] for k, v in period_errs.items()},
         "hr_3_10m_median": [hr_med_m, hr_med_se],
         "hr_3_10m_peak30s": [hr_peak_m, hr_peak_se],
+        "hr_pre_intub": [pre_hr_m, pre_hr_se],
         "open_supine_n": len(paired_open),
         "open_supine_maint_map": [open_map_m, open_map_se],
         "open_supine_surg_rise_err": [open_rise_err_m, open_rise_err_se],
@@ -206,6 +208,9 @@ def extract_vitaldb_sevo_metrics(
     ext_all_m, ext_all_se = _mean_se([r["map_err"] for r in ext_rows])
     ext_open_m, ext_open_se = _mean_se([r["map_err"] for r in ext_rows if r["procedure"] == "Open, supine"])
     ext_other_m, ext_other_se = _mean_se([r["map_err"] for r in ext_rows if r["procedure"] == "Other positions"])
+    sevo_pre_hr_m, sevo_pre_hr_se = _mean_se([r["pre_intub_hr_error"] for r in untreated if r.get("pre_intub_hr_error") is not None])
+    sevo_hr_0_5_m, sevo_hr_0_5_se = _mean_se([r["hr_errors"][0] for r in untreated if r.get("hr_errors") and r["hr_errors"][0] is not None])
+    sevo_hr_5_10_m, sevo_hr_5_10_se = _mean_se([r["hr_errors"][1] for r in untreated if r.get("hr_errors") and len(r["hr_errors"]) > 1 and r["hr_errors"][1] is not None])
 
     j_vdb = float(
         (ind_m**2) / (ind_se**2 + TAU_V**2) + (ext_all_m**2) / (ext_all_se**2 + TAU_V**2)
@@ -218,6 +223,9 @@ def extract_vitaldb_sevo_metrics(
         "ext_maint_all_map": [ext_all_m, ext_all_se],
         "ext_maint_open_map": [ext_open_m, ext_open_se],
         "ext_maint_other_map": [ext_other_m, ext_other_se],
+        "hr_pre_intub": [sevo_pre_hr_m, sevo_pre_hr_se],
+        "hr_0_5m": [sevo_hr_0_5_m, sevo_hr_0_5_se],
+        "hr_5_10m": [sevo_hr_5_10_m, sevo_hr_5_10_se],
         "J_sevo_vitaldb": j_vdb,
     }
 
@@ -227,7 +235,7 @@ def extract_intubation_metrics(intub_path: Path) -> dict[str, Any] | None:
         return None
     data = json.loads(intub_path.read_text(encoding="utf-8"))
     if "rows" in data:
-        vif = importlib.import_module("manuscript.scripts.run_vitaldb_intubation_fit")
+        from validation.calibration import vitaldb_intubation_fit as vif
 
         rows = data["rows"]
         obj = float(vif.objective(rows))
@@ -296,8 +304,12 @@ def evaluate_suite(
     _add("VitalDB TIVA open-supine maint MAP", tiva_m["open_supine_maint_map"][0], abs(tiva_m["open_supine_maint_map"][0]) <= 3.0, "±3 mmHg")
     _add("VitalDB TIVA open-supine rise err", tiva_m["open_supine_surg_rise_err"][0], abs(tiva_m["open_supine_surg_rise_err"][0]) <= 3.0, "±3 mmHg")
     _add("VitalDB TIVA HR 3-10m untreated", tiva_m["hr_3_10m_median"][0], abs(tiva_m["hr_3_10m_median"][0]) <= 2.0, "±2 bpm")
+    if math.isfinite(tiva_m["hr_pre_intub"][0]):
+        _add("VitalDB TIVA pre-intub HR (60s-int)", tiva_m["hr_pre_intub"][0], abs(tiva_m["hr_pre_intub"][0]) <= 2.5, "±2.5 bpm")
     _add("VitalDB Sevo induction MAP", sevo_m["induction_map"][0], abs(sevo_m["induction_map"][0]) <= 2.5, "±2.5 mmHg")
     _add("VitalDB Sevo ext-maint MAP", sevo_m["ext_maint_all_map"][0], abs(sevo_m["ext_maint_all_map"][0]) <= 3.0, "±3 mmHg")
+    if math.isfinite(sevo_m["hr_pre_intub"][0]):
+        _add("VitalDB Sevo pre-intub HR (60s-int)", sevo_m["hr_pre_intub"][0], abs(sevo_m["hr_pre_intub"][0]) <= 3.0, "±3.0 bpm")
 
     base_untreated_sevo = baseline["vitaldb_sevo"]["untreated_induction_map"][0] if baseline else sevo_m["untreated_induction_map"][0]
     _add(
@@ -335,6 +347,7 @@ def evaluate_suite(
         "intubation": intub_m,
         "literature_tiva_summary": lit["tiva_summary"],
         "literature_sevo_summary": lit["sevo_summary"],
+        "co_sv_hr_summary": lit.get("co_sv_hr_summary"),
         "checks": checks,
         "known_misses": {
             "tiva_peak_30s_hr_err_bpm": round(tiva_m["hr_3_10m_peak30s"][0], 2),
@@ -372,7 +385,7 @@ def format_suite(res: dict[str, Any]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--run", action="store_true", help="Re-run VitalDB TIVA, Sevo, compare_vitaldb_tiva, and intubation fit first.")
-    ap.add_argument("--intub-name", default="current", help="Run name under manuscript/data/vitaldb_fit/ (falls back to vitaldb_intubation_cv.json).")
+    ap.add_argument("--intub-name", default="current", help="Run name under validation/calibration/results/vitaldb_fit/ (falls back to vitaldb_intubation_cv.json).")
     ap.add_argument("--intub-json", type=Path, default=None, help="Explicit intubation fit or CV JSON path.")
     ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 8))
     ap.add_argument("--save-baseline", action="store_true", help="Write frozen baseline JSON.")
@@ -389,7 +402,7 @@ def main() -> None:
         mech_json = json.dumps({"pulse": {"stretch": _dist.CLINICAL_STRETCH, "intensity": _dist.CLINICAL_INTENSITY}})
         subprocess.run(
             [
-                py, "manuscript/scripts/run_vitaldb_intubation_fit.py", "run",
+                py, "-m", "validation.calibration.vitaldb_intubation_fit", "run",
                 "--name", args.intub_name, "--mech", mech_json, "--workers", str(args.workers),
             ],
             check=True,
