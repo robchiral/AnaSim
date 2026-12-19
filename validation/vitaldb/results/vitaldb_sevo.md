@@ -1,6 +1,6 @@
 # VitalDB bolus induction with sevoflurane
 
-Generated 2026-12-18.
+Generated 2026-12-19.
 
 ## Methods
 
@@ -20,44 +20,44 @@ Eligible candidates: 993. Retained: 136 (80 with fentanyl, 51 with remifentanil)
 
 | Patients | n | Readings | Mean error, mmHg (95% CI) | Patient SD | Reading SD |
 |---|---:|---:|---|---:|---:|
-| All patients | 136 | 753 | -1.3 (-3.0 to 0.3) | 7.5 | 14.9 |
-| Legacy core (open supine, age ≤ 70, ASA 1-2, normotensive, BMI ≤ 32) | 29 | 168 | 0.5 (-2.6 to 3.1) | 6.0 | 14.3 |
-| Untreated | 57 | 388 | -3.7 (-6.0 to -1.0) | 7.5 | 15.6 |
-| Pressor-treated | 79 | 365 | 0.8 (-1.5 to 2.8) | 7.2 | 14.1 |
-| Normotensive | 100 | 607 | -2.4 (-4.5 to -0.5) | 7.7 | 15.4 |
-| Hypertensive | 36 | 146 | 2.3 (-0.6 to 5.5) | 5.6 | 12.6 |
-| ASA 1-2 | 128 | 717 | -1.4 (-3.4 to 0.3) | 7.6 | 15.1 |
-| ASA 3 | 8 | 36 | 2.0 (-2.9 to 6.4) | 2.9 | 11.6 |
-| BMI under 30 | 127 | 702 | -1.0 (-2.8 to 0.8) | 7.5 | 15.0 |
-| BMI 30 and over | 9 | 51 | -4.4 (-10.8 to 1.9) | 6.7 | 14.4 |
-| Open, supine | 45 | 261 | 0.9 (-1.4 to 3.5) | 5.6 | 14.4 |
-| Laparoscopic or robotic, supine | 43 | 215 | -1.9 (-5.0 to 1.4) | 7.5 | 15.1 |
-| Other positions | 48 | 277 | -2.9 (-6.0 to 0.3) | 8.5 | 15.2 |
-| Age under 45 | 23 | 129 | -1.1 (-5.2 to 3.2) | 6.8 | 14.5 |
-| Age 45-59 | 60 | 342 | -2.1 (-5.0 to 0.4) | 7.9 | 14.9 |
-| Age 60-69 | 36 | 183 | -2.4 (-5.8 to 0.8) | 7.0 | 15.5 |
-| Age 70 and over | 17 | 99 | 3.5 (-0.2 to 7.1) | 4.9 | 14.8 |
+| All patients | 136 | 753 | -1.0 (-2.7 to 0.6) | 7.5 | 14.9 |
+| Legacy core (open supine, age ≤ 70, ASA 1-2, normotensive, BMI ≤ 32) | 29 | 168 | 0.8 (-2.3 to 3.4) | 6.1 | 14.4 |
+| Untreated | 57 | 388 | -3.4 (-5.8 to -0.7) | 7.5 | 15.6 |
+| Pressor-treated | 79 | 365 | 1.1 (-1.2 to 3.1) | 7.2 | 14.1 |
+| Normotensive | 100 | 607 | -2.1 (-4.2 to -0.2) | 7.8 | 15.4 |
+| Hypertensive | 36 | 146 | 2.6 (-0.3 to 5.7) | 5.6 | 12.5 |
+| ASA 1-2 | 128 | 717 | -1.1 (-3.1 to 0.6) | 7.6 | 15.1 |
+| ASA 3 | 8 | 36 | 2.2 (-2.6 to 6.7) | 3.0 | 11.6 |
+| BMI under 30 | 127 | 702 | -0.8 (-2.5 to 1.1) | 7.5 | 15.0 |
+| BMI 30 and over | 9 | 51 | -4.1 (-10.6 to 2.2) | 6.7 | 14.3 |
+| Open, supine | 45 | 261 | 1.2 (-1.1 to 3.7) | 5.6 | 14.4 |
+| Laparoscopic or robotic, supine | 43 | 215 | -1.6 (-4.6 to 1.8) | 7.5 | 15.1 |
+| Other positions | 48 | 277 | -2.6 (-5.8 to 0.6) | 8.5 | 15.2 |
+| Age under 45 | 23 | 129 | -0.8 (-4.9 to 3.5) | 6.9 | 14.6 |
+| Age 45-59 | 60 | 342 | -1.8 (-4.7 to 0.7) | 8.0 | 14.8 |
+| Age 60-69 | 36 | 183 | -2.1 (-5.5 to 1.1) | 7.1 | 15.5 |
+| Age 70 and over | 17 | 99 | 3.7 (0.0 to 7.4) | 4.8 | 14.8 |
 
-By time after propofol, all patients: before 10 min -1.8 (-3.6 to -0.1); from 10 min 1.1 (-2.3 to 4.0) mmHg.
+By time after propofol, all patients: before 10 min -1.5 (-3.3 to 0.2); from 10 min 1.2 (-2.3 to 4.1) mmHg.
 
-5-fold stratified fold means: -1.7, 1.5, -0.7, -2.5, -3.1 mmHg (mean -1.3, SD 1.8).
+5-fold stratified fold means: -1.4, 1.8, -0.4, -2.3, -2.7 mmHg (mean -1.0, SD 1.8).
 
 Change in MAP from pre-induction, all readings without stopping, median (IQR):
 
 | Measure | Patients | Recorded | Model | Mean err, unstopped (mmHg) | Mean err, stop-rule (mmHg) |
 |---|---:|---|---|---|---|
-| 1-2 min | 86 | -17% (-25 to -6) | -16% (-19 to -12) | -1.4 (-4.1 to 1.6) | -1.5 (-5.1 to 1.3) |
-| 2-5 min | 123 | -15% (-25 to -5) | -15% (-20 to -6) | -1.8 (-4.8 to 1.1) | -1.3 (-4.0 to 1.6) |
-| 5-10 min | 94 | -16% (-27 to -4) | -16% (-19 to -10) | -0.5 (-4.2 to 3.2) | -2.6 (-7.0 to 2.0) |
-| 6-10 min | 90 | -22% (-29 to -8) | -16% (-19 to -11) | 0.8 (-2.8 to 4.5) | -1.4 (-6.5 to 3.2) |
-| lowest in 10 min | 136 | -29% (-36 to -20) | -21% (-26 to -17) | - | - |
+| 1-2 min | 86 | -17% (-25 to -6) | -15% (-18 to -12) | -1.0 (-3.7 to 2.0) | -1.1 (-4.8 to 1.6) |
+| 2-5 min | 123 | -15% (-25 to -5) | -15% (-20 to -6) | -1.4 (-4.4 to 1.5) | -0.9 (-3.5 to 2.0) |
+| 5-10 min | 94 | -16% (-27 to -4) | -16% (-19 to -10) | -0.3 (-3.9 to 3.4) | -2.3 (-6.8 to 2.3) |
+| 6-10 min | 90 | -22% (-29 to -8) | -16% (-19 to -11) | 1.1 (-2.6 to 4.7) | -1.2 (-6.3 to 3.4) |
+| lowest in 10 min | 136 | -29% (-36 to -20) | -20% (-26 to -17) | - | - |
 | 10 min before incision | 82 | -27% (-32 to -18) | -22% (-26 to -18) | - | - |
 
 End-tidal sevoflurane before incision, median: recorded 1.60%, model 1.61% (n=127).
 
 End-tidal sevoflurane surgery, median: recorded 1.90%, model 1.97% (n=124).
 
-ECG HR error (model minus recorded, per-patient medians, untreated): 0-5 min 1.1 (-0.9 to 3.2), n=57; 5-10 min -2.4 (-5.8 to 1.1), n=57; 10 min to incision 2.3 (-0.1 to 5.3), n=56 bpm.
+ECG HR error (model minus recorded, per-patient medians, untreated): 0-5 min 0.9 (-1.1 to 3.1), n=57; 5-10 min -2.7 (-6.1 to 0.8), n=57; 10 min to incision 2.2 (-0.2 to 5.1), n=56 bpm.
 
 ## Surgery
 
@@ -65,19 +65,19 @@ Primary cohort (untreated patients with BIS-timed induction, from 15 min after i
 
 | Procedure | n | MAP error, mmHg (95% CI) | HR error, bpm (95% CI) |
 |---|---:|---|---|
-| All untreated | 48 | -1.2 (-5.3 to 2.8) | 2.0 (-1.0 to 5.1) |
-| Open, supine | 16 | 5.4 (-1.7 to 12.4) | 6.7 (-0.6 to 13.1) |
-| Laparoscopic or robotic, supine | 7 | -2.5 (-8.6 to 5.8) | -3.6 (-8.1 to 0.6) |
-| Other positions | 25 | -5.1 (-11.3 to 1.0) | 0.5 (-3.5 to 4.1) |
+| All untreated | 48 | -1.2 (-5.2 to 2.9) | 1.7 (-1.3 to 4.8) |
+| Open, supine | 16 | 5.4 (-1.7 to 12.4) | 6.5 (-0.6 to 13.0) |
+| Laparoscopic or robotic, supine | 7 | -2.4 (-8.6 to 5.9) | -3.7 (-8.6 to 0.7) |
+| Other positions | 25 | -5.2 (-11.3 to 1.0) | 0.1 (-4.0 to 3.7) |
 
 Extended untreated surgery cohort (including cases without pre-induction BIS fall, replayed from pre-sevoflurane baseline; n=171, +123 added):
 
 | Procedure | n | MAP error, mmHg (95% CI) | HR error, bpm (95% CI) |
 |---|---:|---|---|
-| All untreated | 171 | -1.6 (-3.8 to 0.5) | 2.6 (0.6 to 4.4) |
-| Open, supine | 54 | 0.4 (-3.6 to 4.4) | 2.7 (-0.7 to 6.0) |
-| Laparoscopic or robotic, supine | 51 | -2.8 (-6.6 to 1.8) | -0.9 (-3.8 to 2.2) |
-| Other positions | 66 | -2.4 (-6.3 to 0.8) | 5.1 (1.9 to 8.5) |
+| All untreated | 171 | -1.6 (-3.8 to 0.5) | 2.2 (0.1 to 4.1) |
+| Open, supine | 54 | 0.4 (-3.6 to 4.5) | 2.5 (-0.9 to 5.9) |
+| Laparoscopic or robotic, supine | 51 | -2.8 (-6.6 to 1.8) | -1.5 (-4.3 to 1.7) |
+| Other positions | 66 | -2.4 (-6.3 to 0.8) | 4.7 (1.6 to 8.2) |
 
 Exclusions:
 

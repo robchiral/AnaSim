@@ -1,1 +1,1 @@
-"""Calibration support tools: empirical measurement noise, literature runner, target suite, and sensitivity."""
+"""Calibration support tools: empirical measurement noise, literature runner, intubation CV fit, target suite, and sensitivity."""

@@ -12,8 +12,8 @@ Model-free extraction used to freeze measurement-noise operators for nadir liter
    Sitsen 2021.
 
 Writes:
-  - manuscript/data/vitaldb_bp_noise.json
-  - manuscript/data/vitaldb_art_sbp_residuals.npz
+  - validation/calibration/results/vitaldb_bp_noise.json
+  - validation/calibration/results/vitaldb_art_sbp_residuals.npz
 """
 
 from __future__ import annotations
@@ -40,12 +40,12 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 )
 from validation.vitaldb.vitaldb_replay import CUFF_WINDOW_S, delivery, fit  # noqa: E402
 
-MANUSCRIPT_DATA = REPO_ROOT / "manuscript" / "data"
+RESULTS_DIR = Path(__file__).resolve().parent / "results"
 TIVA_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_tiva.json"
 SEVO_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_sevo.json"
 
-OUT_JSON = MANUSCRIPT_DATA / "vitaldb_bp_noise.json"
-OUT_NPZ = MANUSCRIPT_DATA / "vitaldb_art_sbp_residuals.npz"
+OUT_JSON = RESULTS_DIR / "vitaldb_bp_noise.json"
+OUT_NPZ = RESULTS_DIR / "vitaldb_art_sbp_residuals.npz"
 
 PAIR_TRACKS = (
     "Solar8000/NIBP_MBP",
@@ -547,7 +547,7 @@ def main() -> None:
         },
     }
 
-    MANUSCRIPT_DATA.mkdir(parents=True, exist_ok=True)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(json.dumps(sanitize_json(payload), indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
     npz_dict: dict[str, np.ndarray] = {}

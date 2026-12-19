@@ -340,6 +340,14 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
             float(np.median(np.interp(sample[valid], grid, predicted[:, 1]) - recorded[valid]))
             if valid.sum() >= 12 else None
         )
+    pre_end = min(float(vent_prof["intub_s"]), incision)
+    pre_sample = np.arange(onset + 60.0, pre_end, SAMPLE_SECONDS)
+    pre_rec = held(hr_track, pre_sample, 30.0) if len(pre_sample) else np.array([])
+    pre_valid = np.isfinite(pre_rec) & (pre_rec > 30) & (pre_rec < 160)
+    summary["pre_intub_hr_error"] = (
+        float(np.median(np.interp(pre_sample[pre_valid], grid, predicted[:, 1]) - pre_rec[pre_valid]))
+        if pre_valid.sum() >= 12 else None
+    )
     summary["maintenance"] = None
     if not induction_only_mode() and end - (incision + 900.0) >= 600.0:
         maint = window_medians(tracks, grid, predicted, incision + 900.0, end, track_loader=load)

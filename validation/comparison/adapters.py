@@ -66,6 +66,7 @@ SU_2023_TURNOVER_HALF_TIME_MIN = math.log(2.0) / 0.072
 SU_2023_HEMO_OVERRIDES: dict[str, Any] = {
     "fb": -0.661,
     "emax_prop_tpr": -0.778,
+    "ec50_prop_sv": 0.44,
     "emax_prop_sv_typ": -0.154,
     "age_emax_sv": 0.0333,
     "emax_remi_tpr": -1.0,

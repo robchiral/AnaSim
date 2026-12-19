@@ -153,8 +153,16 @@ def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[st
     }
 
 
-def run_prospective_trials(workers: int = 8) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-    """Replay all 29 TIVA arms across six simulators and all 8 sevoflurane endpoints for AnaSim."""
+def run_prospective_trials(
+    workers: int = 8,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, Any],
+    dict[str, Any],
+    list[dict[str, Any]],
+    dict[str, Any],
+]:
+    """Replay all TIVA arms across six simulators and all sevoflurane endpoints for AnaSim."""
     noise = load_vitaldb_noise()
     arms = build_tiva_arms()
     tasks = [(arm, noise) for arm in arms]
@@ -165,8 +173,9 @@ def run_prospective_trials(workers: int = 8) -> tuple[list[dict[str, Any]], dict
     else:
         trials = [_run_six_simulators_arm(t) for t in tasks]
 
-    tiva_summaries: dict[str, Any] = {}
-    for model_name in MODEL_ORDER:
+    map_trials = [tr for tr in trials if tr["metric_channel"].lower() == "map"]
+
+    def _summarize_subset(subset: list[dict[str, Any]], model_name: str) -> dict[str, Any]:
         flat_rows = [
             {
                 "weight": tr["weight"],
@@ -175,9 +184,19 @@ def run_prospective_trials(workers: int = 8) -> tuple[list[dict[str, Any]], dict
                 "se_pct": tr["se_pct"],
                 "model_pct": tr["results"][model_name]["model_pct"],
             }
-            for tr in trials
+            for tr in subset
         ]
-        tiva_summaries[model_name] = summarize_scored_rows(flat_rows, tau=TAU_PRIMARY)
+        return summarize_scored_rows(flat_rows, tau=TAU_PRIMARY)
+
+    # All-arms summaries (AnaSim outputs both MAP and SAP; PAS 2.0 and AReS are scored on MAP arms only).
+    tiva_summaries: dict[str, Any] = {}
+    tiva_map_summaries: dict[str, Any] = {}
+    for model_name in MODEL_ORDER:
+        tiva_map_summaries[model_name] = _summarize_subset(map_trials, model_name)
+        if model_name.startswith("AnaSim"):
+            tiva_summaries[model_name] = _summarize_subset(trials, model_name)
+        else:
+            tiva_summaries[model_name] = tiva_map_summaries[model_name]
 
     # Sevoflurane benchmark (AnaSim calibrated default vs Su 2023 reference)
     sevo_cal = run_sevo_studies_anasim(hemo_overrides=None)
@@ -216,7 +235,7 @@ def run_prospective_trials(workers: int = 8) -> tuple[list[dict[str, Any]], dict
         "AnaSim (default)": summarize_scored_rows(sevo_cal, tau=TAU_PRIMARY),
         "AnaSim (Su 2023)": summarize_scored_rows(sevo_ref, tau=TAU_PRIMARY),
     }
-    return trials, tiva_summaries, sevo_trials, sevo_summaries
+    return trials, tiva_summaries, tiva_map_summaries, sevo_trials, sevo_summaries
 
 
 # ---------------------------------------------------------------------------
@@ -275,24 +294,32 @@ def run_performance_benchmark(repeats: int = 3) -> list[dict[str, Any]]:
 def _render_report(
     trials: list[dict[str, Any]],
     tiva_summaries: dict[str, Any],
+    tiva_map_summaries: dict[str, Any],
     sevo_trials: list[dict[str, Any]],
     sevo_summaries: dict[str, Any],
     perf_rows: list[dict[str, Any]],
 ) -> tuple[str, dict[str, Any]]:
     date = datetime.now(UTC).strftime("%Y-%m-%d")
+    n_tiva_studies = len(dict.fromkeys(tr["study"] for tr in trials))
+    n_tiva_arms = len(trials)
+    map_trials = [tr for tr in trials if tr["metric_channel"].lower() == "map"]
+    n_map_studies = len(dict.fromkeys(tr["study"] for tr in map_trials))
+    n_map_arms = len(map_trials)
+    n_sevo_studies = len(dict.fromkeys(st["study"] for st in sevo_trials))
+    n_sevo_arms = len(sevo_trials)
     lines = [
         "# Head-to-head prospective clinical trials and performance benchmark",
         "",
         f"Generated {date}.",
         "",
-        "## 1. Controlled prospective TIVA trials (19 studies, 29 arms)",
+        f"## 1. Controlled prospective TIVA trials ({n_tiva_studies} studies, {n_tiva_arms} arms)",
         "",
         "All endpoints are expressed on a unified percentage-change-from-baseline scale with protocol-matched",
         "airway/PEEP, preloads, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient",
         "SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB ART_SBP residuals for Sjøen 2023/2024/2026 10-s/5-s",
         "nadirs). Discrepancy-aware standardized errors use `z = (model - obs) / sqrt(SE^2 + tau^2)` at `tau = 3`",
         "percentage points, with equal trial weight `w_i = 1 / k` across `k` arms per trial. PAS 2.0 and AReS",
-        "output MAP only and fall back to MAP on SAP-only trials.",
+        "output MAP only and are excluded from SAP-only studies in cross-simulator summaries.",
         "",
         "| Trial | n (w) | Observed | AnaSim (default) | AnaSim (Su 2023) | PAS (Su) | PAS (VitalDB) | AReS (shipped) | AReS (corrected) |",
         "|---|---:|---|---|---|---|---|---|---|",
@@ -303,20 +330,22 @@ def _render_report(
             r = tr["results"][m]
             v = r["model_pct"]
             z3 = r["z_tau3"]
-            tag = " (MAP)" if (tr["metric_channel"] == "sbp" and not r.get("channel_used_sbp", 1.0)) else ""
-            cells.append(f"{v:+.1f}%{tag} (z={z3:+.2f})")
+            if tr["metric_channel"] == "sbp" and not m.startswith("AnaSim"):
+                cells.append("—")
+            else:
+                cells.append(f"{v:+.1f}% (z={z3:+.2f})")
         lines.append(
             f"| {tr['name']} | {tr['n']} ({tr['weight']:.2f}) | {tr['observed']} | " + " | ".join(cells) + " |"
         )
 
     lines += [
         "",
-        "### Summary across 19 TIVA studies (29 arms, total study weight 19.0)",
+        f"### Summary across all {n_tiva_studies} TIVA studies ({n_tiva_arms} arms; AnaSim configurations)",
         "",
         "| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for m in MODEL_ORDER:
+    for m in ("AnaSim (default)", "AnaSim (Su 2023)"):
         s = tiva_summaries[m]
         lines.append(
             f"| {m} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
@@ -326,7 +355,22 @@ def _render_report(
 
     lines += [
         "",
-        "## 2. Controlled N2O-free sevoflurane trials (5 studies, 8 steady-state endpoints)",
+        f"### Summary across matched MAP-reporting TIVA studies ({n_map_studies} studies, {n_map_arms} arms; all simulators)",
+        "",
+        "| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for m in MODEL_ORDER:
+        s = tiva_map_summaries[m]
+        lines.append(
+            f"| {m} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
+            f"{s['tau_hat_mom']:.2f} | {s['weighted_mean_bias_pct']:+.2f} | "
+            f"{s['n_abs_z_le_2']}/{s['n_arms']} | {s['n_abs_z_le_3']}/{s['n_arms']} | {s['max_abs_z']:.2f} |"
+        )
+
+    lines += [
+        "",
+        f"## 2. Controlled N2O-free sevoflurane trials ({n_sevo_studies} studies, {n_sevo_arms} steady-state endpoints)",
         "",
         "| Trial | n (w) | Observed | AnaSim (default) | AnaSim (Su 2023) |",
         "|---|---:|---|---|---|",
@@ -369,6 +413,7 @@ def _render_report(
         "tau_primary": TAU_PRIMARY,
         "prospective_trials": trials,
         "tiva_summary": tiva_summaries,
+        "tiva_summary_map_arms": tiva_map_summaries,
         "sevoflurane_trials": sevo_trials,
         "sevoflurane_summary": sevo_summaries,
         "performance": perf_rows,
@@ -383,11 +428,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
 
-    trials, tiva_summaries, sevo_trials, sevo_summaries = run_prospective_trials(workers=args.workers)
+    trials, tiva_summaries, tiva_map_summaries, sevo_trials, sevo_summaries = run_prospective_trials(workers=args.workers)
     perf_rows = run_performance_benchmark(repeats=args.repeats)
 
     args.output.mkdir(parents=True, exist_ok=True)
-    md, payload = _render_report(trials, tiva_summaries, sevo_trials, sevo_summaries, perf_rows)
+    md, payload = _render_report(trials, tiva_summaries, tiva_map_summaries, sevo_trials, sevo_summaries, perf_rows)
     (args.output / "compare_trials_and_perf.md").write_text(md, encoding="utf-8")
     (args.output / "compare_trials_and_perf.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(md)

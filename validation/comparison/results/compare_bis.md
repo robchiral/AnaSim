@@ -1,6 +1,6 @@
 # Head-to-head BIS comparison: AnaSim vs PAS 2.0 vs AReS (VitalDB TIVA)
 
-Generated 2026-12-18.
+Generated 2026-12-19.
 
 ## Methods
 

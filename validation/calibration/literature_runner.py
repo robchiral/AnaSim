@@ -1,8 +1,8 @@
-"""Unified primary-literature benchmark runner (19 TIVA studies / 29 arms + 5 sevoflurane studies / 8 endpoints).
+"""Unified primary-literature benchmark runner (20 TIVA studies / 30 arms + 5 sevoflurane studies / 8 endpoints).
 
 Provides protocol-matched replays, frozen VitalDB measurement-noise operators, and discrepancy-aware scoring:
 - Exact protocol replays (airway mode, PEEP, preloads, TCI models, timing, crossover sequences).
-- Fixed VitalDB empirical measurement-noise operators (from manuscript/data/vitaldb_bp_noise.json
+- Fixed VitalDB empirical measurement-noise operators (from validation/calibration/results/vitaldb_bp_noise.json
   and vitaldb_art_sbp_residuals.npz) for Morley 2010 (1-min NIBP + cuff SD, single baseline),
   Sjøen 2023/2024/2026 (10-s window / 5-s slide + empirical detrended ART_SBP residuals),
   Sitsen 2021 (1-min arterial MAP averages), and Poterman 2017 (30-s running median at T10).
@@ -49,9 +49,9 @@ from validation.comparison.adapters import (  # noqa: E402
 from validation.stats import sanitize_json, utc_date  # noqa: E402
 from validation.vitaldb.vitaldb_replay import INTUBATION_PROFILE, step_headless  # noqa: E402
 
-MANUSCRIPT_DATA = REPO_ROOT / "manuscript" / "data"
-NOISE_JSON = MANUSCRIPT_DATA / "vitaldb_bp_noise.json"
-ART_NPZ = MANUSCRIPT_DATA / "vitaldb_art_sbp_residuals.npz"
+RESULTS_DIR = Path(__file__).resolve().parent / "results"
+NOISE_JSON = RESULTS_DIR / "vitaldb_bp_noise.json"
+ART_NPZ = RESULTS_DIR / "vitaldb_art_sbp_residuals.npz"
 
 TAU_PRIMARY = 3.0
 NOISE_DRAWS = 2000
@@ -315,7 +315,7 @@ def _baseline_map_for_sbp(age: float, height_cm: float, weight_kg: float, sex: s
 
 
 # ---------------------------------------------------------------------------
-# 3. Unified TIVA arm specifications (19 independent studies, 29 arms)
+# 3. Unified TIVA arm specifications (20 independent studies, 30 arms)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -365,7 +365,7 @@ class TivaArmSpec:
 
 @functools.lru_cache(maxsize=1)
 def _build_tiva_arms_cached() -> tuple[TivaArmSpec, ...]:
-    """Construct all 29 eligible primary-literature TIVA arms (19 studies, total weight = 19.0)."""
+    """Construct all 30 eligible primary-literature TIVA arms (20 studies, total weight = 20.0)."""
     arms: list[TivaArmSpec] = []
 
     # 1. Bolliger 2011 (remifentanil-only Minto Ce 2.0, n=12, w=1.0)
@@ -1019,11 +1019,49 @@ def _build_tiva_arms_cached() -> tuple[TivaArmSpec, ...]:
         eval_slice=slice(371, 373),
     ))
 
+    # 30. Nakasuji 2021 Group Y (n=28, w=1.0, age 30, 13M/15F, 64.3 kg; propofol 2 mg/kg bolus +
+    # simultaneous remifentanil 0.3 mcg/kg/min, Ringer's acetate 200 mL/h, two-hand mask vent PEEP 0
+    # RR 10 I:E 1:2 FiO2 1.0, 0/28 rescue, fixed 5-min pre-intubation MAP/CO/HR).
+    spec_nak = PatientSpec(age=30.0, height_cm=165.0, weight_kg=64.3, sex="female", baseline_map=83.0, baseline_hr=71.0)
+    u_p_nak = np.zeros(301, dtype=float)
+    u_p_nak[:20] = 2.0 * 64.3 / 20.0
+    u_r_nak = np.full(301, 0.3 * 64.3 / 60.0, dtype=float)
+    arms.append(TivaArmSpec(
+        arm_id="nakasuji_2021_young",
+        name="Nakasuji 2021 Group Y (propofol 2 mg/kg + remi 0.3, age 30)",
+        study="Nakasuji 2021",
+        group="prop_remi",
+        cluster="nakasuji_2021",
+        n=28,
+        weight=1.0,
+        endpoint_label="Pre-intub MAP at 5 min",
+        observed_str="-25.0% (83->62 mmHg, SD 11%, SE 2.08%)",
+        observed_pct=-25.0,
+        se_pct=11.0 / math.sqrt(28.0),
+        metric_channel="map",
+        operator="fixed_end",
+        spec=spec_nak,
+        u_prop=u_p_nak,
+        u_remi=u_r_nak,
+        concomitant_opioids=True,
+        vent_start_s=60.0,
+        airway_mode="Mask",
+        peep=0.0,
+        vent_rr=10,
+        vent_vt_l=0.50,
+        vent_ie="1:2",
+        fgf_o2=6.0,
+        fgf_air=0.0,
+        maintenance_fluid_ml_hr=200.0,
+        extra_boluses=((60.0, "roc", 0.7 * 64.3),),
+        eval_slice=slice(295, 301),
+    ))
+
     return tuple(arms)
 
 
 def build_tiva_arms() -> list[TivaArmSpec]:
-    """Return cached list of all 29 eligible primary-literature TIVA arms."""
+    """Return cached list of all 30 eligible primary-literature TIVA arms."""
     return list(_build_tiva_arms_cached())
 
 
@@ -1102,7 +1140,119 @@ def score_tiva_trace(
     out["model_val_mmhg"] = float(ref_chan * (1.0 + out["model_pct"] / 100.0))
     out["ref_mmhg"] = float(ref_chan)
     out["map_ref_mmhg"] = float(ref_map)
+
+    # Secondary hemodynamic channels (HR, CO, SV, SVR) using the arm's matching smooth endpoint operator.
+    if "hr" in res and "co" in res and "sv" in res:
+        hr_tr = np.asarray(res["hr"], dtype=float)
+        co_tr = np.asarray(res["co"], dtype=float)
+        sv_tr = np.asarray(res["sv"], dtype=float)
+        svr_tr = map_trace / np.maximum(co_tr, 1e-6)
+        b_sl = arm.baseline_slice
+        hr0 = float(np.mean(hr_tr[b_sl])) if b_sl is not None else float(hr_tr[0])
+        co0 = float(np.mean(co_tr[b_sl])) if b_sl is not None else float(co_tr[0])
+        sv0 = float(np.mean(sv_tr[b_sl])) if b_sl is not None else float(sv_tr[0])
+        svr0 = float(np.mean(svr_tr[b_sl])) if b_sl is not None else float(svr_tr[0])
+        if arm.operator == "sjoen_art":
+            es = arm.eval_slice
+            for key, tr_c, ref_c in (("hr", hr_tr, hr0), ("co", co_tr, co0), ("sv", sv_tr, sv0), ("svr", svr_tr, svr0)):
+                seg = tr_c[es]
+                win = np.convolve(seg, np.ones(10) / 10.0, mode="valid")[::5]
+                out[f"{key}_pct"] = float(100.0 * (float(np.min(win)) / max(ref_c, 1e-6) - 1.0))
+                if key == "svr":
+                    out["svr_last_pct"] = float(100.0 * (float(win[-1]) / max(ref_c, 1e-6) - 1.0))
+            out["hr_delta_bpm"] = float(hr0 * out["hr_pct"] / 100.0)
+        elif arm.operator == "poterman_median":
+            hr_v = float(np.median(hr_tr[arm.eval_slice]))
+            co_v = float(np.median(co_tr[arm.eval_slice]))
+            sv_v = float(np.median(sv_tr[arm.eval_slice]))
+            svr_v = float(np.median(svr_tr[arm.eval_slice]))
+            out["hr_pct"] = float(100.0 * (hr_v / max(hr0, 1e-6) - 1.0))
+            out["hr_delta_bpm"] = float(hr_v - hr0)
+            out["co_pct"] = float(100.0 * (co_v / max(co0, 1e-6) - 1.0))
+            out["sv_pct"] = float(100.0 * (sv_v / max(sv0, 1e-6) - 1.0))
+            out["svr_pct"] = float(100.0 * (svr_v / max(svr0, 1e-6) - 1.0))
+        elif arm.operator == "sitsen_1min":
+            n_min = len(co_tr) // 60
+            for key, tr_c, ref_c in (("hr", hr_tr, hr0), ("co", co_tr, co0), ("sv", sv_tr, sv0), ("svr", svr_tr, svr0)):
+                mins = tr_c[: n_min * 60].reshape(n_min, 60).mean(axis=1)
+                out[f"{key}_pct"] = float(100.0 * (float(np.min(mins)) / max(ref_c, 1e-6) - 1.0))
+            out["hr_delta_bpm"] = float(hr0 * out["hr_pct"] / 100.0)
+        elif arm.operator == "morley_nibp":
+            s_idx = np.arange(60, min(len(hr_tr), 901), 60)
+            out["hr_pct"] = float(100.0 * (float(np.min(hr_tr[s_idx])) / max(hr0, 1e-6) - 1.0))
+            out["hr_delta_bpm"] = float(float(np.min(hr_tr[s_idx])) - hr0)
+            out["co_pct"] = float(100.0 * (float(np.min(co_tr[s_idx])) / max(co0, 1e-6) - 1.0))
+            out["sv_pct"] = float(100.0 * (float(np.min(sv_tr[s_idx])) / max(sv0, 1e-6) - 1.0))
+            out["svr_pct"] = float(100.0 * (float(np.min(svr_tr[s_idx])) / max(svr0, 1e-6) - 1.0))
+        elif arm.operator == "robinson_crossover":
+            assert arm.crossover_eval_slice_primary is not None and arm.crossover_eval_slice_alt is not None
+            for key, tr_c, ref_c in (("hr", hr_tr, hr0), ("co", co_tr, co0), ("sv", sv_tr, sv0), ("svr", svr_tr, svr0)):
+                p1 = 100.0 * (float(np.mean(tr_c[arm.crossover_eval_slice_primary])) / max(ref_c, 1e-6) - 1.0)
+                if res_alt is not None and key in res_alt:
+                    alt_c = np.asarray(res_alt[key], dtype=float)
+                    p2 = 100.0 * (float(np.mean(alt_c[arm.crossover_eval_slice_alt])) / max(float(alt_c[0]), 1e-6) - 1.0)
+                    out[f"{key}_pct"] = float(0.5 * (p1 + p2))
+                else:
+                    out[f"{key}_pct"] = float(p1)
+            out["hr_delta_bpm"] = float(hr0 * out["hr_pct"] / 100.0)
+        elif arm.operator == "window_mean":
+            hr_v = float(np.mean(hr_tr[arm.eval_slice]))
+            co_v = float(np.mean(co_tr[arm.eval_slice]))
+            sv_v = float(np.mean(sv_tr[arm.eval_slice]))
+            svr_v = float(np.mean(svr_tr[arm.eval_slice]))
+            out["hr_pct"] = float(100.0 * (hr_v / max(hr0, 1e-6) - 1.0))
+            out["hr_delta_bpm"] = float(hr_v - hr0)
+            out["co_pct"] = float(100.0 * (co_v / max(co0, 1e-6) - 1.0))
+            out["sv_pct"] = float(100.0 * (sv_v / max(sv0, 1e-6) - 1.0))
+            out["svr_pct"] = float(100.0 * (svr_v / max(svr0, 1e-6) - 1.0))
+        else:
+            hr_v = float(hr_tr[arm.eval_slice][-1])
+            co_v = float(co_tr[arm.eval_slice][-1])
+            sv_v = float(sv_tr[arm.eval_slice][-1])
+            svr_v = float(svr_tr[arm.eval_slice][-1])
+            out["hr_pct"] = float(100.0 * (hr_v / max(hr0, 1e-6) - 1.0))
+            out["hr_delta_bpm"] = float(hr_v - hr0)
+            out["co_pct"] = float(100.0 * (co_v / max(co0, 1e-6) - 1.0))
+            out["sv_pct"] = float(100.0 * (sv_v / max(sv0, 1e-6) - 1.0))
+            out["svr_pct"] = float(100.0 * (svr_v / max(svr0, 1e-6) - 1.0))
     return out
+
+
+# Verified primary-PDF secondary CO/SV/HR/SVR benchmarks (% change from baseline).
+CO_SV_HR_BENCHMARKS: dict[str, dict[str, float]] = {
+    # Propofol + remifentanil
+    "sjoen_2023_low": {"hr_pct": -24.0, "sv_pct": -16.0, "co_pct": -35.0, "svr_pct": -20.0, "svr_last_pct": -3.7},
+    "sjoen_2023_high": {"hr_pct": -20.0, "sv_pct": -20.0, "co_pct": -32.0, "svr_pct": -31.0, "svr_last_pct": -13.0},
+    "sjoen_2024_low": {"hr_pct": -20.0, "sv_pct": -19.0, "co_pct": -32.0, "svr_pct": -24.0, "svr_last_pct": -0.9},
+    "sjoen_2024_med": {"hr_pct": -21.0, "sv_pct": -16.0, "co_pct": -32.0, "svr_pct": -27.0, "svr_last_pct": -7.1},
+    "sjoen_2024_high": {"hr_pct": -21.0, "sv_pct": -16.0, "co_pct": -32.0, "svr_pct": -28.0, "svr_last_pct": -7.4},
+    "sjoen_2026_placebo": {"hr_pct": -22.0, "sv_pct": -16.0, "co_pct": -34.0},
+    "poterman_2017": {"hr_pct": -23.1, "co_pct": -25.0, "sv_pct": -2.5},
+    "nakasuji_2021_young": {"hr_pct": -7.0, "co_pct": -15.0, "sv_pct": -8.6, "svr_pct": -12.0},
+    # Propofol-only
+    "carlier_1989": {"hr_pct": -4.4, "co_pct": -25.6, "sv_pct": -22.2},
+    "fairfield_1991": {"hr_pct": -8.5, "co_pct": -14.2, "sv_pct": -6.2},
+    "sawano_2013": {"hr_pct": -11.1, "co_pct": -28.1, "sv_pct": -18.2},
+    "claeys_1988": {"hr_pct": -1.4, "co_pct": -1.5, "sv_pct": -0.2, "svr_pct": -30.1},
+    "sitsen_2021": {"co_pct": -42.3},
+}
+
+
+def summarize_co_sv_hr(tiva_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare simulated vs primary-PDF CO, SV, HR, and SVR percentage changes across key trials."""
+    by_id = {r["arm_id"]: r for r in tiva_rows}
+    rows: list[dict[str, Any]] = []
+    for aid, obs in CO_SV_HR_BENCHMARKS.items():
+        if aid not in by_id:
+            continue
+        r = by_id[aid]
+        entry: dict[str, Any] = {"arm_id": aid, "study": r["study"], "group": r["group"]}
+        for k, obs_v in obs.items():
+            if k in r:
+                mod_v = float(r[k])
+                entry[k] = {"obs": obs_v, "mod": round(mod_v, 1), "err": round(mod_v - obs_v, 1)}
+        rows.append(entry)
+    return {"arms": rows}
 
 
 def _replay_tiva_anasim_arm(
@@ -1531,6 +1681,7 @@ def evaluate_anasim_literature(
         tiva_summary = summarize_scored_rows(tiva_rows, tau=TAU_PRIMARY)
         out["tiva_rows"] = tiva_rows
         out["tiva_summary"] = tiva_summary
+        out["co_sv_hr_summary"] = summarize_co_sv_hr(tiva_rows)
 
     if include_sevo:
         sevo_rows = run_sevo_studies_anasim(
@@ -1550,8 +1701,9 @@ def evaluate_anasim_literature(
 def format_literature_table(result: dict[str, Any], title: str = "AnaSim literature evaluation") -> str:
     lines = [f"=== {title} ==="]
     ts = result["tiva_summary"]
+    n_studies = round(ts["total_trial_weight"])
     lines.append(
-        f"TIVA (19 studies / {ts['n_arms']} arms): J_TIVA_lit={ts['J_lit']:.2f} "
+        f"TIVA ({n_studies} studies / {ts['n_arms']} arms): J_TIVA_lit={ts['J_lit']:.2f} "
         f"(per study {ts['J_lit_per_study']:.2f}, cluster-wt {ts['J_lit_cluster_per_cluster']:.2f}), "
         f"tau_hat={ts['tau_hat_mom']:.2f}%, bias={ts['weighted_mean_bias_pct']:+.2f}%, "
         f"|z|<=2: {ts['n_abs_z_le_2']}/{ts['n_arms']}, |z|<=3: {ts['n_abs_z_le_3']}/{ts['n_arms']}, "

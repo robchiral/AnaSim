@@ -16,7 +16,7 @@ Evaluates parameter identifiability and local optimality across the TIVA and sev
     With --merge-quick, reuses exact induction and literature outputs from sensitivity_quick.json
     and evaluates only the full-surgery maintenance subsets plus _tonic_svr_fraction.
 
-Writes manuscript/data/sensitivity_<mode>.json.
+Writes validation/calibration/results/sensitivity_<mode>.json.
 """
 
 from __future__ import annotations
@@ -36,6 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from anasim.patient.pd import anesthesia as anesthesia_pd  # noqa: E402
+from anasim.physiology import disturbances  # noqa: E402
 from anasim.physiology.hemo_config import HemodynamicConfig  # noqa: E402
 from validation.calibration.literature_runner import (  # noqa: E402
     TAU_PRIMARY,
@@ -96,7 +98,7 @@ def _run_pool_persistent(
 
 TIVA_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_tiva.json"
 SEVO_JSON = REPO_ROOT / "validation" / "vitaldb" / "results" / "vitaldb_sevo.json"
-MANUSCRIPT_DATA = REPO_ROOT / "manuscript" / "data"
+RESULTS_DIR = Path(__file__).resolve().parent / "results"
 
 
 @dataclass(frozen=True)
@@ -185,6 +187,7 @@ def build_param_specs() -> list[ParamSpec]:
         _pm25("opioid_cv_half_time", "Opioid CV t1/2", "tiva", cfg.opioid_cv_half_time),
         _pm25("opioid_cv_saturation", "Opioid CV saturation", "tiva", cfg.opioid_cv_saturation),
         _pm25("remi_vagal_hr", "Opioid vagal bradycardia", "tiva", cfg.remi_vagal_hr),
+        _pm25("remi_vagal_c50", "Opioid vagal EC50", "tiva", cfg.remi_vagal_c50),
         ParamSpec(
             key="hr_feedback_anesthetic_depression",
             label="Reflex tachycardia suppression",
@@ -195,9 +198,15 @@ def build_param_specs() -> list[ParamSpec]:
         ),
         _pm25("propofol_sympathetic_pooling", "Sympathetic venous pooling", "tiva", cfg.propofol_sympathetic_pooling),
         _pm25("propofol_baseline_sensitivity", "Baseline MAP sensitivity", "tiva", cfg.propofol_baseline_sensitivity),
-        _pm25("_clinical_stretch", "Intubation decay stretch", "tiva", 3.0),
-        _pm25("_clinical_intensity", "Intubation stimulus intensity", "tiva", 1.64),
-        _pm25("_tonic_svr_fraction", "Sustained surgery tonic SVR", "tiva", 0.155),
+        _pm25("_clinical_stretch", "Intubation decay stretch", "tiva", float(disturbances.CLINICAL_STRETCH)),
+        _pm25("_clinical_intensity", "Intubation stimulus intensity", "tiva", float(disturbances.CLINICAL_INTENSITY)),
+        _pm25("_cv_opioid_hr_c50", "Intubation opioid HR C50", "tiva", float(anesthesia_pd.CV_OPIOID_HR_C50)),
+        _pm25(
+            "_tonic_svr_fraction",
+            "Sustained surgery tonic SVR",
+            "tiva",
+            float(disturbances.PROFILE_SPECS["stim_sustained_surgery"].tonic_svr_fraction),
+        ),
     ]
 
     sevo_specs = [
@@ -447,6 +456,8 @@ def _tiva_guardrail_ok(base_res: dict[str, Any], cand_res: dict[str, Any]) -> bo
         return False
     if abs(vm["hr_3_10m_median"][0]) > 2.0:
         return False
+    if math.isfinite(vm["hr_pre_intub"][0]) and abs(vm["hr_pre_intub"][0]) > 2.5:
+        return False
     if math.isfinite(vm["open_supine_maint_map"][0]):
         if abs(vm["open_supine_maint_map"][0]) > 3.0 or abs(vm["open_supine_surg_rise_err"][0]) > 3.0:
             return False
@@ -496,7 +507,7 @@ def main() -> None:
         raise SystemExit("--merge-quick is only valid with --mode final")
 
     specs = build_param_specs()
-    out_path = args.out or (MANUSCRIPT_DATA / f"sensitivity_{args.mode}.json")
+    out_path = args.out or (RESULTS_DIR / f"sensitivity_{args.mode}.json")
     payload: dict[str, Any] = {"generated": utc_date(), "mode": args.mode}
 
     with ProcessPoolExecutor(max_workers=args.workers) as executor:
