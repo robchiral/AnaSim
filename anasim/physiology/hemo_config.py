@@ -96,7 +96,7 @@ class HemodynamicConfig:
     ec50_remi_tpr: float = 4.59
     # Garraza-Obaldia 2024 and Sjøen 2024 found modest direct opioid vasodilation
     # without paradoxical SVR elevation when combined with propofol.
-    emax_remi_tpr: float = -0.10
+    emax_remi_tpr: float = -0.07
     # Propofol pressure equilibration half-times (min) by age-group midpoint.
     # Young volunteers took 10-13 min (Jeleazcov 2015), longer than Kazama 1999's
     # estimates below 60; these values fit inductions without opioid (Ebert 1992,
@@ -117,14 +117,14 @@ class HemodynamicConfig:
     prop_tachy_gamma: float = 2.15
     prop_symp_c50: float = 0.55  # mcg/mL sympathetic MSNA / CO2 chemoreflex (Ebert 2005: -65% at ~1, -92% at ~2)
     prop_symp_gamma: float = 2.0
-    opioid_cv_half_time: float = 1.5
+    opioid_cv_half_time: float = 2.0
     # Antimuscarinic-reversible central vagal/sympatholytic bradycardia: stronger
     # for remifentanil than equianalgesic fentanyl (Komatsu 2007; Vettorello 2008;
     # Billard 1994; Kazama 1997; Stanley and Webster 1978; Poterman 2017; Sjøen 2024).
-    remi_vagal_hr: float = 0.075
-    remi_vagal_c50: float = 2.0  # ng/mL remifentanil-equivalent
+    remi_vagal_hr: float = 0.14
+    remi_vagal_c50: float = 3.8  # ng/mL remifentanil-equivalent
     slow_opioid_vagal_share: float = 0.45
-    opioid_cv_saturation: float = 2.5  # ng/mL remifentanil equivalent
+    opioid_cv_saturation: float = 2.75  # ng/mL remifentanil equivalent
     gamma_remi_tpr: float = 1.0
     # Direct opioid effects without propofol: no stroke-volume rise and
     # modest non-saturating HR component alongside central vagal bradycardia.
@@ -132,9 +132,9 @@ class HemodynamicConfig:
     sl_remi_sv: float = 0.0
     # Opioid interactions on resistance, HR, and stroke volume. Sjøen 2024 showed
     # adding remifentanil (2-8 ng/mL) to propofol does not raise SVR; shared
-    # sympatholysis ceiling (int_tpr = 0.52) preserves post-ROSC vasomotor tone while
+    # sympatholysis ceiling (int_tpr = 0.54) preserves post-ROSC vasomotor tone while
     # keeping induction SVR monotonically flat-to-lower across remifentanil doses.
-    int_tpr: float = 0.52
+    int_tpr: float = 0.54
     int_hr: float = -0.088
     ec50_int_hr: float = 2.0
     int_sv: float = -0.062

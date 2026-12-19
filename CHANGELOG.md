@@ -57,6 +57,12 @@
   browser startup.
 - Added discrepancy-aware literature calibration benchmarks and signed
   one-at-a-time hemodynamic sensitivity analysis.
+- Fixed a post-resuscitation stroke-volume overshoot ratchet in `tde_sv` and
+  guarded acute-anemia SVR and SV compensation against baseline anemia.
+- Recalibrated opioid cardiovascular lag, saturation, vagal bradycardia, and
+  propofol-opioid SVR interaction, decoupled cortical BIS arousal from
+  cardiovascular HR stimulus attenuation, and verified intubation decay scaling
+  against sustained-plateau profiles and six etomidate intubation trials.
 
 ## 26.12 - 2026-12-01
 

@@ -110,6 +110,7 @@ def add_volume(
                     dextrose=label in ("d5w", "d10w", "d50w"),
                 )
 
+        bv_before = model.blood_volume
         model.blood_volume += retained_ml
         model.fluids.infuse(amount_ml, retained_ml, hematocrit, label, storage_days=storage_days)
         if label == "bicarbonate" and amount_ml > 0.0:
@@ -121,9 +122,13 @@ def add_volume(
             model._hyperosmolar_load += delta_load * circ
             model._pending_hyperosmolar_load += delta_load * (1.0 - circ)
 
-        if retained_ml > 0 and not suppress_tde and model.patient.heart_failure != "hfref":
+        # Only net volume expansion above baseline blood volume drives transient
+        # hypervolemic tde_sv; deficit replacement already restores preload via
+        # Guyton venous return without double-counting stroke volume.
+        excess_ml = max(0.0, model.blood_volume - max(bv_before, model.blood_volume_0))
+        if excess_ml > 0.0 and not suppress_tde and model.patient.heart_failure != "hfref":
             reserve = 0.35 if model.patient.heart_failure == "hfpef" else 1.0
-            model.tde_sv += retained_ml * gain * reserve
+            model.tde_sv += excess_ml * gain * reserve
 
     model.blood_volume = max(BLOOD_VOLUME_MIN, model.blood_volume)
     model._update_hb_conc()

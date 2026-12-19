@@ -83,12 +83,22 @@ CV_OPIOID_PRESSURE_PROP_ALPHA = 2.75
 CV_OPIOID_PRESSURE_PROP_C50 = 16.0  # mcg/mL propofol
 CV_OPIOID_PRESSURE_INTENSITY_EXP = 2.15
 
-CV_OPIOID_HR_C50 = 4.05  # ng/mL remi-equivalent at intubation (intensity 1.64)
+CV_OPIOID_HR_C50 = 4.65  # ng/mL remi-equivalent at intubation (intensity 1.64; Ko 2013; Jiang 2023; Hao 2025)
 CV_OPIOID_HR_GAMMA = 1.40
-CV_OPIOID_HR_PROP_ALPHA = 3.35
+CV_OPIOID_HR_PROP_ALPHA = 3.99  # preserves Kazama 1997 deep-propofol HR ratio (1 + alpha) / C50
 CV_OPIOID_HR_PROP_C50 = 6.8  # mcg/mL propofol
 CV_OPIOID_HR_PROP_GAMMA = 4.2
 CV_OPIOID_HR_INTENSITY_EXP = 3.4
+
+# Separate subcortical nociceptive BIS-arousal attenuation anchored to Guignard 2000
+# (N=50, Prop Ce 4 + Remi 0-16 ng/mL: ~45-55% remaining at 4 ng/mL, <30% by 8 ng/mL)
+# so cardiovascular HR calibration stays decoupled from cortical EEG arousal.
+CV_OPIOID_BIS_C50 = 4.05
+CV_OPIOID_BIS_GAMMA = 1.40
+CV_OPIOID_BIS_PROP_ALPHA = 3.35
+CV_OPIOID_BIS_PROP_C50 = 6.8
+CV_OPIOID_BIS_PROP_GAMMA = 4.2
+CV_OPIOID_BIS_INTENSITY_EXP = 3.4
 
 # 2. Inhaled (volatile MAC-BAR + additive N2O) with bounded opioid and ketamine
 #    potency shifts, calibrated to Katoh 1999a, Albertin 2004, Bi 2013, Takaki 2024,
@@ -903,15 +913,15 @@ class ClinicalResponseModel:
         lidocaine_block = min(0.25, LIDOCAINE_BLOCK_PER_MCG_ML * max(0.0, ce_lidocaine))
         return 1.0 - (1.0 - tolerance) * (1.0 - lidocaine_block)
 
-    def cardiovascular_response_fractions(
+    def stimulus_response_fractions(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_lidocaine: float = 0.0,
         *, intensity: float, ce_fentanyl: float = 0.0, magnesium_mmol_l: float = 0.85,
-    ) -> tuple[float, float]:
-        """Pressure and HR fractions of the sympathetic stimulus left after drugs.
+    ) -> tuple[float, float, float]:
+        """Pressure, HR, and cortical BIS-arousal fractions of a stimulus left after drugs.
 
         Uses three smooth, intrinsically monotonic pathways separated from the
-        somatic/EEG response surface: (1) unified mu-opioid exposure with saturable
+        somatic response surface: (1) unified mu-opioid exposure with saturable
         propofol potentiation (propofol alone leaves stimulus rises intact; Kazama 1997),
         (2) volatile MAC-BAR plus additive N2O shifted by unified mu-opioid and
         ketamine up to saturating ceilings (Daniel 1998; Katoh 1999a; Bi 2013; Chen 2021),
@@ -925,7 +935,7 @@ class ClinicalResponseModel:
         mac_n2o = _nonneg_drug_value(mac_n2o)
         ce_lidocaine = _nonneg_drug_value(ce_lidocaine)
         if not math.isfinite(intensity) or intensity <= 0.0:
-            return 1.0, 1.0
+            return 1.0, 1.0, 1.0
 
         lido_block = (
             LIDOCAINE_CV_BLOCK_MAX * math.tanh(LIDOCAINE_BLOCK_PER_MCG_ML * ce_lidocaine / LIDOCAINE_CV_BLOCK_MAX)
@@ -962,9 +972,21 @@ class ClinicalResponseModel:
             c50_op_h = CV_OPIOID_HR_C50 * (i_intub ** CV_OPIOID_HR_INTENSITY_EXP)
             u_op_h = min(op_eq * m_prop_h / c50_op_h, 1e6)
             s_op_h = 1.0 / (1.0 + (u_op_h ** CV_OPIOID_HR_GAMMA))
+
+            m_prop_b = (
+                1.0 + CV_OPIOID_BIS_PROP_ALPHA * hill_function(
+                    ce_prop_pos, CV_OPIOID_BIS_PROP_C50, CV_OPIOID_BIS_PROP_GAMMA,
+                )
+                if ce_prop_pos > 0.0
+                else 1.0
+            )
+            c50_op_b = CV_OPIOID_BIS_C50 * (i_intub ** CV_OPIOID_BIS_INTENSITY_EXP)
+            u_op_b = min(op_eq * m_prop_b / c50_op_b, 1e6)
+            s_op_b = 1.0 / (1.0 + (u_op_b ** CV_OPIOID_BIS_GAMMA))
         else:
             s_op_p = 1.0
             s_op_h = 1.0
+            s_op_b = 1.0
 
         ket_frac = hill_function(ce_ket_pos, CV_KETAMINE_C50, CV_KETAMINE_GAMMA) if ce_ket_pos > 0.0 else 0.0
 
@@ -1004,7 +1026,20 @@ class ClinicalResponseModel:
         else:
             mg_p_keep = mg_h_keep = 1.0
         shared = s_inh * (1.0 - CV_KETAMINE_DIRECT_EMAX * ket_frac) * one_minus_lido
-        return s_op_p * shared * mg_p_keep, s_op_h * shared * mg_h_keep
+        return s_op_p * shared * mg_p_keep, s_op_h * shared * mg_h_keep, s_op_b * shared * mg_h_keep
+
+    def cardiovascular_response_fractions(
+        self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
+        mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_lidocaine: float = 0.0,
+        *, intensity: float, ce_fentanyl: float = 0.0, magnesium_mmol_l: float = 0.85,
+    ) -> tuple[float, float]:
+        """Pressure and HR fractions of the sympathetic stimulus left after drugs."""
+        p, h, _ = self.stimulus_response_fractions(
+            ce_prop, ce_remi, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
+            ce_ketamine=ce_ketamine, ce_lidocaine=ce_lidocaine,
+            intensity=intensity, ce_fentanyl=ce_fentanyl, magnesium_mmol_l=magnesium_mmol_l,
+        )
+        return p, h
 
 
 __all__ = [

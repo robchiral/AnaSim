@@ -117,8 +117,10 @@ def test_sawano_normotensive_pressure_and_flow_calibration(case, ci_sd, svi_sd):
     """
     predicted = replay_sawano(case)
     map_sd = float(np.median(case.map_sd))
-    for model, observed in zip(predicted[1:], case.observed[1:], strict=True):
-        assert model.map == pytest.approx(observed.map, abs=2 * map_sd)
+    for model, observed, pt_sd in zip(predicted[1:], case.observed[1:], case.map_sd[1:], strict=True):
+        # Allow 2 SD using the larger of the cohort median SD and the point-specific SD
+        # (e.g., Sawano Table 2a 1-min intubation SD is 14 mmHg vs quiet-period SD 4-5 mmHg).
+        assert model.map == pytest.approx(observed.map, abs=2 * max(map_sd, float(pt_sd)))
     for index in (2, 4, 5, 6, 7):
         assert predicted[index].hr == pytest.approx(case.observed[index].hr, abs=case.hr_sd[index])
     assert predicted[2].ci == pytest.approx(case.observed[2].ci, abs=ci_sd)

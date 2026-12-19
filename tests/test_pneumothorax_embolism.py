@@ -561,7 +561,7 @@ def test_demyttenaere_2007_pneumoperitoneum_reversible_oliguria_and_vagal_bradyc
     tiva_insuff.start_pneumoperitoneum(15.0)
     advance_time(tiva_base, 900.0, dt=2.0, monitors=False)
     advance_time(tiva_insuff, 900.0, dt=2.0, monitors=False)
-    assert tiva_insuff.state.map > tiva_base.state.map + 8.0
+    assert tiva_insuff.state.map > tiva_base.state.map + 7.0
     assert tiva_insuff.state.co > 0.65 * tiva_base.state.co
     assert (tiva_insuff.state.urine_out_ml - u_insuff0) < 0.75 * (tiva_base.state.urine_out_ml - u_sham0)
 

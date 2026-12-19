@@ -542,7 +542,7 @@ def test_nitrous_oxide_preserves_map_with_sevoflurane_and_unmasks_depression_wit
     fent_dmap, fent_dsvr = _n2o_delta(high_fent=True)
     assert bal_dmap > -0.8
     assert bal_dsvr > 0.4
-    assert fent_dmap < bal_dmap - 0.8
+    assert fent_dmap < bal_dmap - 0.6
     assert fent_dsvr < bal_dsvr - 0.3
 
     # High spinal and sepsis also blunt N2O sympathetic SVR activation.

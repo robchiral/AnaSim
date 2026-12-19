@@ -109,6 +109,7 @@ from .projection import (
     skeletal_muscle_sevo_mac,
     step_coronary_from_state,
     step_respiration,
+    stimulus_response_fractions,
     stimulus_tolerance,
     succinylcholine_central_ce,
     sync_inhaled_agents,
@@ -1580,7 +1581,7 @@ def _eval_stimulus_contribution(
     t_rel = max(0.0, engine.state.time - started)
     stimulus = disturbance.compute_average(t_rel, t_rel + dt)
     # Movement/EEG arousal and cardiovascular attenuation are separate endpoints.
-    pressure, hr = cardiovascular_response_fractions(engine, spec.sympathetic_intensity)
+    pressure, hr, bis_frac = stimulus_response_fractions(engine, spec.sympathetic_intensity)
     if spec.cranial_reflex:
         # Cranial nerve IX/X airway reflex requires intact brainstem.
         cns_pressure = brainstem_viability
@@ -1608,7 +1609,7 @@ def _eval_stimulus_contribution(
         else 1.0
     )
     beta_arousal_keep = 1.0 - 0.90 * clamp01(engine.hemo._beta_occupancy)
-    bis = stimulus.bis * hr * cortical_arousal_keep * beta_arousal_keep * nx_keep * brainstem_viability
+    bis = stimulus.bis * bis_frac * cortical_arousal_keep * beta_arousal_keep * nx_keep * brainstem_viability
     svr = (
         stimulus.svr * pressure * cns_pressure
         + spec.tonic_svr(t_rel + 0.5 * dt, 1000.0 * engine.hemo.tpr) * cns_pressure
