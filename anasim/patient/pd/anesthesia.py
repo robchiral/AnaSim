@@ -111,11 +111,48 @@ CV_SEVO_OPIOID_SHIFT_GAMMA = 1.12
 CV_SEVO_OPIOID_SHIFT_MAX = 7.0  # Saturating opioid MAC-BAR shift (Katoh 1999a; Bi 2013)
 CV_SEVO_OPIOID_SHIFT_INTENSITY_EXP = 1.95
 
-# 3. Bounded NMDA antinociception for ketamine (Satsumae 2001; Chen 2021).
+# 3. Bounded NMDA antinociception for ketamine (Satsumae 2001; Chen 2021)
+#    and central alpha-2 sympatholysis for dexmedetomidine (Yuan 2025 MAC-BAR
+#    -38% at 0.3 and -60% at 0.6 ng/mL; Ebert 2000; Lawrence and De Lange 1997; Kunisawa 2009).
 CV_KETAMINE_C50 = 0.35  # mcg/mL
 CV_KETAMINE_GAMMA = 1.6
 CV_KETAMINE_DIRECT_EMAX = 0.20
 CV_KETAMINE_SEVO_SHIFT = 0.50  # With CV_KETAMINE_DIRECT_EMAX gives ~39.5% solo MAC-BAR ceiling (Chen 2021)
+
+CV_DEX_C50 = 0.85  # ng/mL central alpha-2A sympatholytic site (ce_cv)
+CV_DEX_GAMMA = 1.4
+CV_DEX_PRESSURE_EMAX = 0.78
+CV_DEX_HR_EMAX = 0.58
+CV_DEX_BIS_EMAX = 0.35
+CV_DEX_OPIOID_SYNERGY = 1.8  # Spinal alpha-2 / mu-opioid intubation synergy (Kunisawa 2009; Lawrence and De Lange 1997)
+CV_DEX_OPIOID_C50 = 0.45
+CV_DEX_OPIOID_GAMMA = 1.3
+CV_DEX_SEVO_SHIFT = 2.0  # Yuan 2025: sevoflurane MAC-BAR -38% at 0.3, -60% at 0.6 ng/mL
+CV_DEX_SEVO_C50 = 0.52
+CV_DEX_SEVO_GAMMA = 1.5
+
+# Dexmedetomidine BIS and clinical sedation/sparing constants:
+# Colin 2017a (C50 2.63 ng/mL unstimulated; reversible stimulation shift +171%,
+# kin 0.130 min^-1), Kasuya 2009 (floor ~24.5 at OAA/S 1, 16-21.5 below propofol
+# at matched OAA/S), Kaskinoro 2011 (BIS 55.8 at 1.93 ng/mL), Weerink 2019
+# (TOSS 9.2, TOL 35 ng/mL, age slope -0.0481 yr^-1, zero remi synergy on clinical
+# tolerance but EEG synergy EC50_R 1.6 ng/mL, gamma 2.3), Dutta 2001, Peden 2001,
+# Le Guen 2014 (-23%/-29% propofol at BIS 50), and Fragen and Fitzgerald 1999 (-17% sevo MAC at 0.70).
+DEX_BIS_PLATEAU = 20.0
+DEX_BIS_C50 = 2.0
+DEX_BIS_GAMMA = 1.15
+DEX_BIS_AROUSAL_DELTA_C50 = 1.71
+DEX_BIS_RELAX_KIN_PER_S = 0.130 / 60.0
+DEX_BIS_SUBADDITIVE_P = 1.4
+DEX_TOSS_C50 = 6.0  # ng/mL at age 35 (Colin 2017a 4.1-6.0; Weerink 2019 9.2)
+DEX_TOL_C50 = 35.0  # ng/mL at age 35 (Weerink 2019)
+DEX_LOC_EMAX = 0.85
+DEX_AGE_SLOPE = -0.0481  # Weerink 2019 Eq. 4 (yr^-1, ref age 35)
+DEX_LOC_SPARING_MAX = 0.85
+DEX_LOC_SPARING_C50 = 0.50
+DEX_MAC_SPARING_MAX = 0.35
+DEX_MAC_SPARING_C50 = 0.75
+DEX_MAC_SPARING_GAMMA = 1.5
 
 # Eleveld-to-Bouillon 2004a propofol scale for loss of response, calibrated to BIS at
 # loss of response during stepped induction (Lysakowski 2009).
@@ -389,6 +426,8 @@ class BISModel:
         self._etomidate_bs_c50 = ETOMIDATE_BIS_BS_C50 * hyp_sens
         self._midazolam_c50 = midazolam_loss_of_response(patient.age)
         self._midazolam_bis_c50 = self._midazolam_c50 * MIDAZOLAM_BIS_C50_RATIO * hyp_sens
+        self._dex_bis_c50 = DEX_BIS_C50 * hyp_sens
+        self._dex_relax = 1.0
         self.initialize(self.baseline)
 
     def _etomidate_bis(self, ce_etomidate: float) -> float:
@@ -422,6 +461,25 @@ class BISModel:
             1.0 + ratio**MIDAZOLAM_BIS_GAMMA
         )
 
+    def _dexmedetomidine_bis(
+        self, ce_dex: float, ce_opioid: float = 0.0, dex_relax: float = 1.0,
+    ) -> float:
+        """Dexmedetomidine sleep-like BIS (Colin 2017a; Kasuya 2009; Weerink 2019)."""
+        dex = _nonneg_drug_value(ce_dex)
+        if dex <= 0.0 or self._dex_bis_c50 <= 0.0:
+            return self.baseline
+        relax = clamp01(dex_relax)
+        c50 = self._dex_bis_c50 * (1.0 + DEX_BIS_AROUSAL_DELTA_C50 * (1.0 - relax))
+        op = _nonneg_drug_value(ce_opioid)
+        # Weerink 2019: remifentanil deepens dexmedetomidine EEG (EC50_R 1.6, gamma 2.3).
+        op_mult = 1.0 + 3.0 * hill_function(op, 2.2, 2.3) if op > 0.0 else 1.0
+        ratio = (dex * op_mult) / c50
+        if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
+            return DEX_BIS_PLATEAU
+        return DEX_BIS_PLATEAU + (self.baseline - DEX_BIS_PLATEAU) / (
+            1.0 + ratio**DEX_BIS_GAMMA
+        )
+
     def _effective_hypnotic_ce(
         self,
         ce_prop: float,
@@ -429,23 +487,36 @@ class BISModel:
         ce_etomidate: float = 0.0,
         ce_midazolam: float = 0.0,
         mac_sevo: float = 0.0,
+        ce_dex: float = 0.0,
+        ce_opioid: float = 0.0,
+        dex_relax: float = 1.0,
     ) -> float:
         prop = _nonneg_drug_value(ce_prop)
         adj = _nonneg_drug_value(ce_adjunct)
         eto = _nonneg_drug_value(ce_etomidate)
         midaz = _nonneg_drug_value(ce_midazolam)
-        if eto <= 0.0 and midaz <= 0.0:
+        dex = _nonneg_drug_value(ce_dex)
+        if eto <= 0.0 and midaz <= 0.0 and dex <= 0.0:
             return prop + adj
         eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto)) if eto > 0.0 else 0.0
         base_iv = prop + eto_peq
-        if midaz <= 0.0:
-            return base_iv + adj
-        midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
-        iv_share = min(base_iv / self.c50, 1.0) if self.c50 > 0.0 else 0.0
-        sevo = _nonneg_drug_value(mac_sevo)
-        sevo_share = sevo / (sevo + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo > 0.0 else 0.0
-        gaba_share = 1.0 - (1.0 - iv_share) * (1.0 - sevo_share)
-        return base_iv + midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share) + adj
+        if midaz > 0.0:
+            midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
+            iv_share = min(base_iv / self.c50, 1.0) if self.c50 > 0.0 else 0.0
+            sevo = _nonneg_drug_value(mac_sevo)
+            sevo_share = sevo / (sevo + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo > 0.0 else 0.0
+            gaba_share = 1.0 - (1.0 - iv_share) * (1.0 - sevo_share)
+            base_iv += midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
+        if dex > 0.0:
+            dex_peq = self._propofol_ce_for_bis(
+                self._dexmedetomidine_bis(dex, ce_opioid=ce_opioid, dex_relax=dex_relax)
+            )
+            if base_iv <= 0.0:
+                base_iv = dex_peq
+            elif dex_peq > 0.0:
+                p = DEX_BIS_SUBADDITIVE_P
+                base_iv = (base_iv**p + dex_peq**p) ** (1.0 / p)
+        return base_iv + adj
 
     def initialize(
         self,
@@ -460,13 +531,18 @@ class BISModel:
         ce_ketamine: float = 0.0,
         ce_opioid: float = 0.0,
         temp_c: float = 37.0,
+        ce_dex: float = 0.0,
+        dex_relax: float = 1.0,
     ) -> None:
         self._clock = 0.0
         self._prev_clock = 0.0
+        relax = clamp01(dex_relax) if math.isfinite(dex_relax) else 1.0
+        self._dex_relax = relax
         prop = _nonneg_drug_value(ce_prop)
         adj = _nonneg_drug_value(ce_adjunct)
         eto = _nonneg_drug_value(ce_etomidate)
         midaz = _nonneg_drug_value(ce_midazolam)
+        dex = _nonneg_drug_value(ce_dex)
         sevo = _nonneg_drug_value(mac_sevo)
         ket = _nonneg_drug_value(ce_ketamine)
         opioid = _nonneg_drug_value(ce_opioid)
@@ -474,12 +550,14 @@ class BISModel:
         safe_bis = float(bis) if math.isfinite(bis) else self.baseline
         self._prop_history: deque[tuple[float, float]] = deque([(0.0, prop)])
         self._sevo_eeg_mac = sevo
-        eff_hyp = self._effective_hypnotic_ce(prop, adj, eto, midaz, sevo)
+        eff_hyp = self._effective_hypnotic_ce(
+            prop, adj, eto, midaz, sevo, ce_dex=dex, ce_opioid=opioid, dex_relax=relax,
+        )
         init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=safe_temp)
         # Shared queue for all signals delayed by monitor_delay:
-        # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset).
-        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float]] = deque(
-            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, 0.0, safe_bis - init_base)]
+        # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset, ce_dex, dex_relax).
+        self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float, float, float]] = deque(
+            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, 0.0, safe_bis - init_base, dex, relax)]
         )
         cortical = clamp01(cortical_function)
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
@@ -624,11 +702,11 @@ class BISModel:
 
     def _read_monitor_history(
         self, target: float,
-    ) -> tuple[float, float, float, float, float, float, float, float, float]:
+    ) -> tuple[float, float, float, float, float, float, float, float, float, float, float]:
         hist = self._monitor_history
         r0 = hist[0]
         if target <= r0[0] or len(hist) == 1:
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9]
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11]
         r1 = hist[1]
         if (
             r0[1] == r1[1]
@@ -640,8 +718,10 @@ class BISModel:
             and r0[7] == r1[7]
             and r0[8] == r1[8]
             and r0[9] == r1[9]
+            and r0[10] == r1[10]
+            and r0[11] == r1[11]
         ):
-            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9]
+            return r0[1], r0[2], r0[3], r0[4], r0[5], r0[6], r0[7], r0[8], r0[9], r0[10], r0[11]
         t0, t1 = r0[0], r1[0]
         w = (target - t0) / (t1 - t0) if t1 > t0 else 0.0
         return (
@@ -654,6 +734,8 @@ class BISModel:
             r0[7] + (r1[7] - r0[7]) * w,
             r0[8] + (r1[8] - r0[8]) * w,
             r0[9] + (r1[9] - r0[9]) * w,
+            r0[10] + (r1[10] - r0[10]) * w,
+            r0[11] + (r1[11] - r0[11]) * w,
         )
 
     def step(
@@ -661,6 +743,7 @@ class BISModel:
         ce_ketamine: float = 0.0, ce_opioid: float = 0.0, temp_c: float = 37.0,
         disturbance_bis: float = 0.0, *, ce_adjunct: float = 0.0,
         ce_etomidate: float = 0.0, ce_midazolam: float = 0.0,
+        ce_dex: float = 0.0,
     ) -> float:
         """Return the delayed BIS after dt seconds; cortical_function (0-1) scales it.
 
@@ -680,10 +763,13 @@ class BISModel:
                 p1 = p_hist[1]
                 pw = (p_target - p0[0]) / (p1[0] - p0[0]) if p1[0] > p0[0] else 0.0
                 d_prop = p0[1] + (p1[1] - p0[1]) * pw
-            d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = (
+            d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax = (
                 self._read_monitor_history(self._clock - self.monitor_delay)
             )
-            eff_hyp = self._effective_hypnotic_ce(d_prop, d_adjunct, d_eto, d_midaz, d_sevo)
+            eff_hyp = self._effective_hypnotic_ce(
+                d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
+                ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
+            )
             bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
             return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
         if dt > 0.0:
@@ -692,7 +778,7 @@ class BISModel:
         self._clock = clock
         prev_clock = self._prev_clock
         if math.isfinite(
-            ce_prop + mac_sevo + ce_adjunct + ce_etomidate + ce_midazolam
+            ce_prop + mac_sevo + ce_adjunct + ce_etomidate + ce_midazolam + ce_dex
             + ce_ketamine + ce_opioid + temp_c + disturbance_bis + cortical_function
         ):
             prop_in = ce_prop if ce_prop > 0.0 else 0.0
@@ -700,6 +786,7 @@ class BISModel:
             adj_in = ce_adjunct if ce_adjunct > 0.0 else 0.0
             eto_in = ce_etomidate if ce_etomidate > 0.0 else 0.0
             midaz_in = ce_midazolam if ce_midazolam > 0.0 else 0.0
+            dex_in = ce_dex if ce_dex > 0.0 else 0.0
             ket_in = ce_ketamine if ce_ketamine > 0.0 else 0.0
             opioid_in = ce_opioid if ce_opioid > 0.0 else 0.0
             temp_in = float(temp_c)
@@ -715,6 +802,7 @@ class BISModel:
             adj_in = _nonneg_drug_value(ce_adjunct)
             eto_in = _nonneg_drug_value(ce_etomidate)
             midaz_in = _nonneg_drug_value(ce_midazolam)
+            dex_in = _nonneg_drug_value(ce_dex)
             ket_in = _nonneg_drug_value(ce_ketamine)
             opioid_in = _nonneg_drug_value(ce_opioid)
             temp_in = float(temp_c) if math.isfinite(temp_c) else 37.0
@@ -723,6 +811,20 @@ class BISModel:
         d_prop = self._advance_delay_queue(self._prop_history, clock, prop_in, self.delay, prev_clock)
         if dt > 0.0 and sevo_in != self._sevo_eeg_mac:
             self._sevo_eeg_mac += -math.expm1(-dt / SEVO_BIS_EEG_TAU_S) * (sevo_in - self._sevo_eeg_mac)
+        # Colin 2017a: transient stimulation shifts dexmedetomidine BIS C50 rightward
+        # by +171% and relaxes back toward unstimulated sleep with kin = 0.130 min^-1.
+        if dt > 0.0 and (dex_in > 0.0 or self._dex_relax < 1.0):
+            if self._dex_relax < 1.0:
+                self._dex_relax += (1.0 - self._dex_relax) * -math.expm1(-dt * DEX_BIS_RELAX_KIN_PER_S)
+                if 1.0 - self._dex_relax < 1e-6:
+                    self._dex_relax = 1.0
+            if dex_in > 0.0 and dist_in > 0.0:
+                eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto_in)) if eto_in > 0.0 else 0.0
+                ga_suppress = clamp01((prop_in + eto_peq + 3.0 * self._sevo_eeg_mac) / 2.5)
+                arousal_reset = clamp01(dist_in / 8.0) * (1.0 - ga_suppress)
+                if arousal_reset > 0.0:
+                    self._dex_relax = min(self._dex_relax, 1.0 - arousal_reset)
+        relax_in = self._dex_relax
         hist = self._monitor_history
         sevo_eeg = self._sevo_eeg_mac
         if hist and hist[-1][0] == clock:
@@ -739,12 +841,14 @@ class BISModel:
                     or last[6] != opioid_in
                     or last[7] != temp_in
                     or last[8] != dist_in
+                    or last[10] != dex_in
+                    or last[11] != relax_in
                 )
             ):
-                hist[-1] = (prev_clock, last[1], last[2], last[3], last[4], last[5], last[6], last[7], last[8], last[9])
-                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9]))
+                hist[-1] = (prev_clock, last[1], last[2], last[3], last[4], last[5], last[6], last[7], last[8], last[9], last[10], last[11])
+                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in))
             else:
-                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9])
+                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, last[9], dex_in, relax_in)
         elif len(hist) >= 2:
             last = hist[-1]
             prev = hist[-2]
@@ -759,19 +863,24 @@ class BISModel:
                 and last[6] == opioid_in == prev[6]
                 and last[7] == temp_in == prev[7]
                 and last[8] == dist_in == prev[8]
+                and last[10] == dex_in == prev[10]
+                and last[11] == relax_in == prev[11]
             ):
-                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0)
+                hist[-1] = (clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in)
             else:
-                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0))
+                hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in))
         else:
-            hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0))
+            hist.append((clock, adj_in, eto_in, midaz_in, sevo_eeg, ket_in, opioid_in, temp_in, dist_in, 0.0, dex_in, relax_in))
         target = clock - self.monitor_delay
         while len(hist) > 1 and hist[1][0] <= target:
             hist.popleft()
-        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset = (
+        d_adjunct, d_eto, d_midaz, d_sevo, d_ket, d_opioid, d_temp, d_arousal, d_init_offset, d_dex, d_relax = (
             self._read_monitor_history(target)
         )
-        eff_hyp = self._effective_hypnotic_ce(d_prop, d_adjunct, d_eto, d_midaz, d_sevo)
+        eff_hyp = self._effective_hypnotic_ce(
+            d_prop, d_adjunct, d_eto, d_midaz, d_sevo,
+            ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
+        )
         bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
         self.cortical_function = self._advance_delay_queue(
             self._cortical_history, clock, cort_in, self.ischemia_delay, prev_clock,
@@ -780,8 +889,9 @@ class BISModel:
 
     def clear_disturbance_history(self) -> None:
         """Zero buffered arousal disturbance offsets across the monitor delay queue."""
+        self._dex_relax = 1.0
         self._monitor_history = deque(
-            (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 0.0, row[9])
+            (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 0.0, row[9], row[10], 1.0)
             for row in self._monitor_history
         )
 
@@ -820,6 +930,11 @@ class ClinicalResponseModel:
         # gentler hypnotic age slope so elderly TIVA setup does not raise opioid targets.
         self.age_factor = (2.9 - 0.022 * age) / (2.9 - 0.022 * 33.5)
         self.noxious_age_factor = math.exp(-0.00634837 * (age - 33.5))
+        # Weerink 2019 Eq. 4: strong age sensitivity on dexmedetomidine clinical tolerance
+        # (clamped beyond the studied 18-67 yr range).
+        self.dex_age_factor = clamp(
+            math.exp(DEX_AGE_SLOPE * (clamp(age, 18.0, 85.0) - 35.0)), 0.35, 1.8,
+        )
         self.c50_prop = 6.68 * prop_factor
         self.c50_remi = 1.01
         self.gamma_prop = 6.9
@@ -835,6 +950,7 @@ class ClinicalResponseModel:
 
     def _effect(
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
+        ce_dex: float = 0.0, *, dex_loc_mode: bool = False,
     ) -> float:
         if hypnotic_units <= 0.0 or not math.isfinite(intensity):
             return 0.0
@@ -850,25 +966,38 @@ class ClinicalResponseModel:
             ket_denom = 1.0 + 0.25 * (r_ket ** 1.1)
         else:
             ket_denom = 1.0
-        post_opioid = intensity / (opioid_denom * ket_denom)
+        if ce_dex > 0.0:
+            if dex_loc_mode:
+                dex_denom = 1.0 + DEX_LOC_SPARING_MAX * hill_function(ce_dex, DEX_LOC_SPARING_C50, 1.0)
+            else:
+                dex_denom = 1.0 + DEX_MAC_SPARING_MAX * hill_function(
+                    ce_dex, DEX_MAC_SPARING_C50, DEX_MAC_SPARING_GAMMA,
+                )
+        else:
+            dex_denom = 1.0
+        post_opioid = intensity / (opioid_denom * ket_denom * dex_denom)
         ratio = min(hypnotic_units / max(1e-300, post_opioid), 1e35)
         return ratio ** self.gamma_prop
 
     def _probability(
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
+        ce_dex: float = 0.0, *, dex_loc_mode: bool = False,
     ) -> float:
         if not math.isfinite(intensity):
             return 0.0
         if intensity <= 0.0:
             return 1.0
-        effect = self._effect(hypnotic_units, ce_remi, intensity, ce_ketamine=ce_ketamine)
+        effect = self._effect(
+            hypnotic_units, ce_remi, intensity, ce_ketamine=ce_ketamine,
+            ce_dex=ce_dex, dex_loc_mode=dex_loc_mode,
+        )
         # Increasing nonresponse matches the paper's surfaces. Its printed
         # equation 4 appears to reverse the probability with a complement.
         return effect / (1.0 + effect)
 
     def loss_of_response(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
-        mac_n2o: float = 0.0, ce_ketamine: float = 0.0,
+        mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_dex: float = 0.0,
     ) -> float:
         """Shaking/shouting nonresponse probability with endpoint-specific adjunct potency."""
         ce_prop = _nonneg_drug_value(ce_prop)
@@ -876,6 +1005,7 @@ class ClinicalResponseModel:
         mac_sevo = _nonneg_drug_value(mac_sevo)
         mac_n2o = _nonneg_drug_value(mac_n2o)
         ce_ketamine = _nonneg_drug_value(ce_ketamine)
+        ce_dex = _nonneg_drug_value(ce_dex)
         intensity = 0.48
         units = ce_prop * self._inv_c50_prop_age
         sevo_awake = mac_sevo * self._sevo_awake_scale
@@ -883,11 +1013,18 @@ class ClinicalResponseModel:
         interaction = N2O_SEVO_AWAKE_INTERACTION * min(sevo_awake, 1.0) * min(n2o_awake, 1.0)
         units += intensity * (sevo_awake + n2o_awake - interaction)
         units += intensity * ce_ketamine / KETAMINE_LOSS_OF_RESPONSE
-        p_base = self._probability(units, ce_remi, intensity)
+        p_base = self._probability(units, ce_remi, intensity, ce_dex=ce_dex, dex_loc_mode=True)
         # High-dose opioid narcosis above analgesic range (EC50 ~10 ng/mL remi-equiv).
         opioid_excess = max(0.0, ce_remi - OPIOID_NARCOSIS_THRESHOLD)
         p_opioid = hill_function(opioid_excess, 6.0, 2.2) if opioid_excess > 0.0 else 0.0
-        return 1.0 - (1.0 - p_base) * (1.0 - p_opioid)
+        # Solo dexmedetomidine TOSS (MOAA/S <= 1) is independent of remifentanil
+        # (Weerink 2019: zero remifentanil synergy on clinical stimulus tolerance).
+        p_dex = (
+            DEX_LOC_EMAX * hill_function(ce_dex, DEX_TOSS_C50 * self.dex_age_factor, 1.0)
+            if ce_dex > 0.0
+            else 0.0
+        )
+        return 1.0 - (1.0 - p_base) * (1.0 - p_opioid) * (1.0 - p_dex)
 
     def _noxious_units(self, ce_prop: float, mac_sevo: float, mac_n2o: float,
                        ce_ketamine: float) -> float:
@@ -902,35 +1039,46 @@ class ClinicalResponseModel:
     def tolerance(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_lidocaine: float = 0.0,
-        intensity: float = LARYNGOSCOPY_INTENSITY,
+        intensity: float = LARYNGOSCOPY_INTENSITY, ce_dex: float = 0.0,
     ) -> float:
         """Probability of no response to a stimulus; laryngoscopy by default."""
+        ce_dex = _nonneg_drug_value(ce_dex)
         units = self._noxious_units(ce_prop, mac_sevo, mac_n2o, ce_ketamine)
         lidocaine_sparing = min(0.30, 0.030 * max(0.0, ce_lidocaine))
         tolerance = self._probability(
-            units, ce_remi, intensity * (1.0 - lidocaine_sparing), ce_ketamine=ce_ketamine,
+            units, ce_remi, intensity * (1.0 - lidocaine_sparing),
+            ce_ketamine=ce_ketamine, ce_dex=ce_dex,
         )
         lidocaine_block = min(0.25, LIDOCAINE_BLOCK_PER_MCG_ML * max(0.0, ce_lidocaine))
-        return 1.0 - (1.0 - tolerance) * (1.0 - lidocaine_block)
+        dex_tol = (
+            hill_function(ce_dex, DEX_TOL_C50 * self.dex_age_factor, 1.0)
+            if ce_dex > 0.0
+            else 0.0
+        )
+        return 1.0 - (1.0 - tolerance) * (1.0 - lidocaine_block) * (1.0 - dex_tol)
 
     def stimulus_response_fractions(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_lidocaine: float = 0.0,
         *, intensity: float, ce_fentanyl: float = 0.0, magnesium_mmol_l: float = 0.85,
+        ce_dex: float = 0.0,
     ) -> tuple[float, float, float]:
         """Pressure, HR, and cortical BIS-arousal fractions of a stimulus left after drugs.
 
         Uses three smooth, intrinsically monotonic pathways separated from the
         somatic response surface: (1) unified mu-opioid exposure with saturable
         propofol potentiation (propofol alone leaves stimulus rises intact; Kazama 1997),
-        (2) volatile MAC-BAR plus additive N2O shifted by unified mu-opioid and
-        ketamine up to saturating ceilings (Daniel 1998; Katoh 1999a; Bi 2013; Chen 2021),
-        and (3) bounded ketamine NMDA antinociception plus lidocaine block.
+        (2) volatile MAC-BAR plus additive N2O shifted by unified mu-opioid,
+        ketamine, and dexmedetomidine up to saturating ceilings (Daniel 1998;
+        Katoh 1999a; Bi 2013; Chen 2021; Yuan 2025), and (3) bounded ketamine
+        NMDA antinociception, lidocaine block, magnesium, and central alpha-2
+        sympatholysis (dexmedetomidine: Ebert 2000; Lawrence and De Lange 1997; Kunisawa 2009).
         """
         ce_fentanyl = _nonneg_drug_value(ce_fentanyl)
         ce_remi = _nonneg_drug_value(ce_remi)
         ce_prop_pos = _nonneg_drug_value(ce_prop)
         ce_ket_pos = _nonneg_drug_value(ce_ketamine)
+        ce_dex_pos = _nonneg_drug_value(ce_dex)
         mac_sevo = _nonneg_drug_value(mac_sevo)
         mac_n2o = _nonneg_drug_value(mac_n2o)
         ce_lidocaine = _nonneg_drug_value(ce_lidocaine)
@@ -949,8 +1097,13 @@ class ClinicalResponseModel:
         i_intub = clamp(intensity / 1.64, 0.35, 2.5)
         i_inc = clamp(intensity / 1.25, 0.4, 2.5)
 
-        # Pathway 1: mu-opioid suppression with saturable propofol potentiation.
+        # Pathway 1: mu-opioid suppression with saturable propofol and alpha-2 potentiation.
         if op_eq > 0.0:
+            op_eff = (
+                op_eq * (1.0 + CV_DEX_OPIOID_SYNERGY * hill_function(ce_dex_pos, CV_DEX_OPIOID_C50, CV_DEX_OPIOID_GAMMA))
+                if ce_dex_pos > 0.0
+                else op_eq
+            )
             m_prop_p = (
                 1.0 + CV_OPIOID_PRESSURE_PROP_ALPHA * hill_function(
                     ce_prop_pos, CV_OPIOID_PRESSURE_PROP_C50, 1.0,
@@ -959,7 +1112,7 @@ class ClinicalResponseModel:
                 else 1.0
             )
             c50_op_p = CV_OPIOID_PRESSURE_C50 * (i_intub ** CV_OPIOID_PRESSURE_INTENSITY_EXP)
-            u_op_p = min(op_eq * m_prop_p / c50_op_p, 1e6)
+            u_op_p = min(op_eff * m_prop_p / c50_op_p, 1e6)
             s_op_p = math.exp(-min(700.0, _LN2 * (u_op_p ** CV_OPIOID_PRESSURE_GAMMA)))
 
             m_prop_h = (
@@ -970,7 +1123,7 @@ class ClinicalResponseModel:
                 else 1.0
             )
             c50_op_h = CV_OPIOID_HR_C50 * (i_intub ** CV_OPIOID_HR_INTENSITY_EXP)
-            u_op_h = min(op_eq * m_prop_h / c50_op_h, 1e6)
+            u_op_h = min(op_eff * m_prop_h / c50_op_h, 1e6)
             s_op_h = 1.0 / (1.0 + (u_op_h ** CV_OPIOID_HR_GAMMA))
 
             m_prop_b = (
@@ -981,7 +1134,7 @@ class ClinicalResponseModel:
                 else 1.0
             )
             c50_op_b = CV_OPIOID_BIS_C50 * (i_intub ** CV_OPIOID_BIS_INTENSITY_EXP)
-            u_op_b = min(op_eq * m_prop_b / c50_op_b, 1e6)
+            u_op_b = min(op_eff * m_prop_b / c50_op_b, 1e6)
             s_op_b = 1.0 / (1.0 + (u_op_b ** CV_OPIOID_BIS_GAMMA))
         else:
             s_op_p = 1.0
@@ -990,7 +1143,7 @@ class ClinicalResponseModel:
 
         ket_frac = hill_function(ce_ket_pos, CV_KETAMINE_C50, CV_KETAMINE_GAMMA) if ce_ket_pos > 0.0 else 0.0
 
-        # Pathway 2: volatile MAC-BAR + additive N2O with shared bounded opioid/ketamine shift.
+        # Pathway 2: volatile MAC-BAR + additive N2O with shared bounded opioid/ketamine/dex shift.
         sevo_scale = (
             self.sevoflurane_mac
             if math.isfinite(self.sevoflurane_mac) and self.sevoflurane_mac > 0.0
@@ -998,13 +1151,18 @@ class ClinicalResponseModel:
         )
         sevo_mac = mac_sevo / sevo_scale if mac_sevo > 0.0 else 0.0
         if sevo_mac > 0.0 or mac_n2o > 0.0:
-            if sevo_mac > 0.0 and (op_eq > 0.0 or ket_frac > 0.0):
+            if sevo_mac > 0.0 and (op_eq > 0.0 or ket_frac > 0.0 or ce_dex_pos > 0.0):
                 if op_eq > 0.0:
                     c50_sh = CV_SEVO_OPIOID_SHIFT_C50 * (i_inc ** CV_SEVO_OPIOID_SHIFT_INTENSITY_EXP)
                     x_op = min(op_eq / c50_sh, 1e6) ** CV_SEVO_OPIOID_SHIFT_GAMMA
                 else:
                     x_op = 0.0
-                x_shift = x_op + CV_KETAMINE_SEVO_SHIFT * ket_frac
+                x_dex = (
+                    CV_DEX_SEVO_SHIFT * hill_function(ce_dex_pos, CV_DEX_SEVO_C50, CV_DEX_SEVO_GAMMA)
+                    if ce_dex_pos > 0.0
+                    else 0.0
+                )
+                x_shift = x_op + CV_KETAMINE_SEVO_SHIFT * ket_frac + x_dex
                 shift_tot = 1.0 + x_shift / (1.0 + x_shift / CV_SEVO_OPIOID_SHIFT_MAX)
             else:
                 shift_tot = 1.0
@@ -1015,9 +1173,7 @@ class ClinicalResponseModel:
             s_inh = 1.0
 
         # Pathway 3: bounded NMDA antinociception for ketamine, lidocaine block,
-        # and magnesium sulfate inhibition of intubation catecholamine release
-        # (James 1989: 60 mg/kg -> serum Mg 2.95 mmol/L cuts intubation SBP rise ~63%
-        # and norepinephrine surge ~65%, with milder HR attenuation).
+        # magnesium catecholamine attenuation, and central alpha-2 sympatholysis.
         mg_val = float(magnesium_mmol_l) if math.isfinite(magnesium_mmol_l) else 0.85
         if mg_val > 1.1:
             mg_hill = hill_function(mg_val - 1.1, 0.95, 2.0)
@@ -1025,19 +1181,32 @@ class ClinicalResponseModel:
             mg_h_keep = 1.0 - 0.35 * mg_hill
         else:
             mg_p_keep = mg_h_keep = 1.0
+        if ce_dex_pos > 0.0:
+            dex_symp = hill_function(ce_dex_pos, CV_DEX_C50, CV_DEX_GAMMA)
+            dex_p_keep = 1.0 - CV_DEX_PRESSURE_EMAX * dex_symp
+            dex_h_keep = 1.0 - CV_DEX_HR_EMAX * dex_symp
+            dex_b_keep = 1.0 - CV_DEX_BIS_EMAX * dex_symp
+        else:
+            dex_p_keep = dex_h_keep = dex_b_keep = 1.0
         shared = s_inh * (1.0 - CV_KETAMINE_DIRECT_EMAX * ket_frac) * one_minus_lido
-        return s_op_p * shared * mg_p_keep, s_op_h * shared * mg_h_keep, s_op_b * shared * mg_h_keep
+        return (
+            s_op_p * shared * mg_p_keep * dex_p_keep,
+            s_op_h * shared * mg_h_keep * dex_h_keep,
+            s_op_b * shared * mg_h_keep * dex_b_keep,
+        )
 
     def cardiovascular_response_fractions(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_lidocaine: float = 0.0,
         *, intensity: float, ce_fentanyl: float = 0.0, magnesium_mmol_l: float = 0.85,
+        ce_dex: float = 0.0,
     ) -> tuple[float, float]:
         """Pressure and HR fractions of the sympathetic stimulus left after drugs."""
         p, h, _ = self.stimulus_response_fractions(
             ce_prop, ce_remi, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
             ce_ketamine=ce_ketamine, ce_lidocaine=ce_lidocaine,
-            intensity=intensity, ce_fentanyl=ce_fentanyl, magnesium_mmol_l=magnesium_mmol_l,
+            intensity=intensity, ce_fentanyl=ce_fentanyl,
+            magnesium_mmol_l=magnesium_mmol_l, ce_dex=ce_dex,
         )
         return p, h
 

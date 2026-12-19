@@ -15,8 +15,22 @@ from anasim.core.constants import (
     TEMP_METABOLIC_COEFFICIENT,
     ThermalTuning,
 )
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, hill_function
 from anasim.patient.patient import Patient
+
+
+def dex_vasoconstriction_shift_c(ce_dex_resp: float) -> float:
+    """Talke 1997: dexmedetomidine linear vasoconstriction threshold drop (-1.61 °C/(ng/mL), capped)."""
+    if not math.isfinite(ce_dex_resp) or ce_dex_resp <= 0.0:
+        return 0.0
+    return min(3.5, 1.61 * ce_dex_resp)
+
+
+def dex_shivering_shift_c(ce_dex_resp: float) -> float:
+    """Talke 1997: dexmedetomidine linear shivering threshold drop (-2.40 °C/(ng/mL), capped)."""
+    if not math.isfinite(ce_dex_resp) or ce_dex_resp <= 0.0:
+        return 0.0
+    return min(4.5, 2.40 * ce_dex_resp)
 
 
 def age_vasoconstriction_shift(age: float) -> float:
@@ -131,17 +145,20 @@ class ThermalModel:
         *,
         depth_index: float | None = None,
         sepsis_severity: float = 0.0,
+        dex_vc_shift_c: float = 0.0,
     ) -> float:
         """Central thermoregulatory vasoconstriction threshold (°C).
 
         General anesthesia shifts the threshold steeply (Sessler 2000; Ozaki 1997;
         Kurz 1995c), neuraxial block adds a modest ~0.4-0.5 °C shift (Kurz 1993),
-        and pyrogenic fever shifts the setpoint upward while partially offsetting
+        dexmedetomidine lowers it linearly at 1.61 °C/(ng/mL) (Talke 1997), and
+        pyrogenic fever shifts the setpoint upward while partially offsetting
         volatile vasoconstriction suppression (Lenhardt 1999).
         """
         ga_depth = clamp01(self.depth_index if depth_index is None else depth_index)
         sepsis = clamp01(sepsis_severity)
         ga_drop = (2.4 + self._age_vc_shift) * ga_depth * (1.0 - 0.35 * sepsis)
+        safe_dex_vc = clamp(float(dex_vc_shift_c), 0.0, 5.0) if math.isfinite(dex_vc_shift_c) else 0.0
         return (
             self._base_ref_temp
             + 1.6 * sepsis
@@ -149,6 +166,7 @@ class ThermalModel:
             - ga_drop
             - SHIVER_REMI_DROP_MAX * clamp01(opioid_effect)
             - max(0.0, neuraxial_vc_shift_c)
+            - safe_dex_vc
         )
 
     def shivering_threshold(
@@ -158,18 +176,22 @@ class ThermalModel:
         *,
         depth_index: float | None = None,
         sepsis_severity: float = 0.0,
+        dex_shiver_shift_c: float = 0.0,
     ) -> float:
-        """Central shivering threshold (°C; Kurz 1993, Ozaki 1994, Vassilieff 1995;
-        fever shift extrapolated from sweating/vasoconstriction in Lenhardt 1999)."""
+        """Central shivering threshold (°C; Kurz 1993, Ozaki 1994, Vassilieff 1995,
+        Talke 1997 dexmedetomidine -2.40 °C/(ng/mL); fever shift extrapolated from
+        sweating/vasoconstriction in Lenhardt 1999)."""
         ga_depth = clamp01(self.depth_index if depth_index is None else depth_index)
         sepsis = clamp01(sepsis_severity)
         base_shiver = self._base_ref_temp - (37.0 - SHIVER_BASE_THRESHOLD)
+        safe_dex_shiver = clamp(float(dex_shiver_shift_c), 0.0, 5.0) if math.isfinite(dex_shiver_shift_c) else 0.0
         return (
             base_shiver
             + 1.6 * sepsis
             - SHIVER_DEPTH_DROP_MAX * ga_depth
             - SHIVER_REMI_DROP_MAX * clamp01(opioid_effect)
             - max(0.0, neuraxial_shiver_shift_c)
+            - safe_dex_shiver
             - max(self._age_shiver_shift, self._age_vc_shift * ga_depth)
         )
 
@@ -191,12 +213,14 @@ class ThermalModel:
         neuraxial_muscle_keep: float,
         brainstem_viability: float,
         sepsis_severity: float,
+        dex_shiver_shift_c: float = 0.0,
     ) -> float:
         viability = clamp01(brainstem_viability)
         if perf_scale <= 0.0 or temp_c <= 31.0 or viability <= 0.0:
             return 0.0
         threshold = self.shivering_threshold(
             opioid_effect, neuraxial_shiver_shift_c, sepsis_severity=sepsis_severity,
+            dex_shiver_shift_c=dex_shiver_shift_c,
         )
         temp_deficit = max(0.0, threshold - temp_c)
         cold_drive = clamp01(temp_deficit / SHIVER_DELTA_FULL)
@@ -221,6 +245,7 @@ class ThermalModel:
         brainstem_viability: float = 1.0,
         circulation: float | None = None,
         sepsis_severity: float = 0.0,
+        dex_shiver_shift_c: float = 0.0,
     ) -> float:
         """Equilibrium shivering intensity (0-1) from cold, emergence, opioids, muscle strength, and perfusion."""
         perf_w = self._perfusion_weight(perfusing)
@@ -230,10 +255,12 @@ class ThermalModel:
         return self._target_shivering_scaled(
             temp_c, bis, opioid_effect, muscle_factor, unconscious, perf_scale,
             neuraxial_shiver_shift_c, neuraxial_muscle_keep, brainstem_viability, sepsis_severity,
+            dex_shiver_shift_c,
         )
 
     def depth_and_metabolism(
         self, temp_c: float, prop_ce: float, mac: float, shiver_level: float = 0.0,
+        *, ce_dex: float = 0.0,
     ) -> tuple[float, float]:
         """Return the anesthetic depth index and metabolic rate relative to baseline."""
         tuning = self.tuning
@@ -249,15 +276,20 @@ class ThermalModel:
         depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
         metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(depth_index)
+        if math.isfinite(ce_dex) and ce_dex > 0.0:
+            # Belleville 1992: 1-2 mcg/kg dexmedetomidine lowers VO2 ~17.5% at 60 min
+            # (overlapping sub-additively with GA metabolic suppression).
+            dex_met_drop = 0.16 * hill_function(ce_dex, 0.50, 1.2)
+            metabolic_factor *= 1.0 - dex_met_drop * (1.0 - clamp01(depth_index))
         # 0.93/°C gives Q10 ~2.07; combined with 20% anesthetic depression, 20 °C VO2 is ~23%
         # of awake normothermic baseline (matching Fox 1982: 20 °C human CPB asymptote 35 vs
         # 160 mL/min/m^2 normothermic animal composite, ~22%, apparent Q10 ~2.4); 0.12 floor preserves DHCA to 15-18 °C.
         metabolic_factor = max(0.12, metabolic_factor) * (1.0 + SHIVER_MAX_MULTIPLIER * safe_shiver)
         return depth_index, metabolic_factor
 
-    def update_depth(self, temp_c: float, prop_ce: float, mac: float) -> None:
+    def update_depth(self, temp_c: float, prop_ce: float, mac: float, *, ce_dex: float = 0.0) -> None:
         self.depth_index, self.metabolic_factor = self.depth_and_metabolism(
-            temp_c, prop_ce, mac, self.shiver_level
+            temp_c, prop_ce, mac, self.shiver_level, ce_dex=ce_dex,
         )
 
     def redistribution_target_j(self, depth_index: float) -> float:
@@ -282,6 +314,7 @@ class ThermalModel:
         brainstem_viability: float = 1.0,
         circulation: float | None = None,
         sepsis_severity: float = 0.0,
+        dex_shiver_shift_c: float = 0.0,
     ) -> float:
         """Advance shivering intensity (0-1) from cold, emergence, opioid effect, and muscle strength."""
         if not math.isfinite(dt) or dt <= 0.0:
@@ -291,6 +324,7 @@ class ThermalModel:
         target = self._target_shivering_scaled(
             temp_c, bis, opioid_effect, muscle_factor, unconscious, circ_eff,
             neuraxial_shiver_shift_c, neuraxial_muscle_keep, brainstem_viability, sepsis_severity,
+            dex_shiver_shift_c,
         )
         if target != self.shiver_level:
             if target > self.shiver_level:
@@ -318,7 +352,8 @@ class ThermalModel:
                          neuraxial_sweat_shift_c: float = 0.0,
                          neuraxial_vasoconst_block: float | None = None,
                          circulation: float | None = None,
-                         brainstem_viability: float = 1.0) -> float:
+                         brainstem_viability: float = 1.0,
+                         dex_vc_shift_c: float = 0.0) -> float:
         """Return core temperature after metabolic heat, environmental loss, and redistribution.
 
         A forced-air warmer target of 0 °C is off. When extracorporeal support
@@ -328,16 +363,20 @@ class ThermalModel:
         """
         if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(temp_c):
             return float(temp_c) if math.isfinite(temp_c) else self.baseline_temp
-        if math.isfinite(warmer_target_c + extracorporeal_heat_w + neuraxial_vc_shift_c + neuraxial_sweat_shift_c):
+        if math.isfinite(
+            warmer_target_c + extracorporeal_heat_w + neuraxial_vc_shift_c + neuraxial_sweat_shift_c + dex_vc_shift_c
+        ):
             warmer_target_c = clamp(warmer_target_c, 0.0, 45.0)
             extracorporeal_heat_w = clamp(extracorporeal_heat_w, -5000.0, 5000.0)
             neuraxial_vc_shift_c = clamp(neuraxial_vc_shift_c, -5.0, 5.0)
             neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, -5.0, 5.0)
+            dex_vc_shift_c = clamp(dex_vc_shift_c, 0.0, 5.0)
         else:
             warmer_target_c = clamp(warmer_target_c, 0.0, 45.0) if math.isfinite(warmer_target_c) else 0.0
             extracorporeal_heat_w = clamp(extracorporeal_heat_w, -5000.0, 5000.0) if math.isfinite(extracorporeal_heat_w) else 0.0
             neuraxial_vc_shift_c = clamp(neuraxial_vc_shift_c, -5.0, 5.0) if math.isfinite(neuraxial_vc_shift_c) else 0.0
             neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, -5.0, 5.0) if math.isfinite(neuraxial_sweat_shift_c) else 0.0
+            dex_vc_shift_c = clamp(dex_vc_shift_c, 0.0, 5.0) if math.isfinite(dex_vc_shift_c) else 0.0
         opioid_effect = clamp01(opioid_effect)
         sepsis_severity = clamp01(sepsis_severity)
         neuraxial_redistribution_depth = clamp01(neuraxial_redistribution_depth)
@@ -365,6 +404,7 @@ class ThermalModel:
         cond_perf = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * redist_depth
         vasoconst_threshold = self.vasoconstriction_threshold(
             opioid_effect, neuraxial_vc_shift_c, sepsis_severity=sepsis_severity,
+            dex_vc_shift_c=dex_vc_shift_c,
         )
         # Neuraxial sympathectomy prevents vasoconstriction in blocked lower-body dermatomes,
         # leaving only unblocked upper-body skin to constrict (Kurz 1993; Matsukawa 1995b).

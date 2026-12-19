@@ -453,6 +453,7 @@ _DRUG_RATE_LIMITS: dict[str, float] = {
     "morphine": 100.0,
     "hydromorphone": 20.0,
     "midazolam": 50.0,
+    "dexmedetomidine": 3.0,
     "roc": 50.0,
     "nore": 100.0,
     "phenyl": 500.0,
@@ -2905,8 +2906,11 @@ class WebSession:
         return report
 
     def _cmd_csht(self):
-        """Estimated context-sensitive half-times (min) for propofol, remifentanil, and fentanyl."""
-        return {key: _num(self.engine.get_predicted_csht(key), 1) for key in ("propofol", "remi", "fentanyl")}
+        """Estimated context-sensitive half-times (min) for propofol, remifentanil, fentanyl, and dexmedetomidine."""
+        return {
+            key: _num(self.engine.get_predicted_csht(key), 1)
+            for key in ("propofol", "remi", "fentanyl", "dexmedetomidine")
+        }
 
     def _cmd_alarm_limits(self, limits: dict):
         return {"alarm_thresholds": self.engine.alarms.set_limits(limits)}

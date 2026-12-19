@@ -812,6 +812,7 @@ def _run_hidden_settle(
     drug_bis = engine.bis.compute_bis(
         engine.bis._effective_hypnotic_ce(
             prop_bis, adj_bis, eto_bis, midaz_bis, mac_sevo=engine.state.mac_sevo,
+            ce_dex=engine.state.dexmedetomidine_ce, ce_opioid=engine.state.opioid_ce,
         ),
         engine.state.mac_sevo,
         engine.state.ketamine_ce,
@@ -831,6 +832,7 @@ def _run_hidden_settle(
         ce_ketamine=engine.state.ketamine_ce,
         ce_opioid=engine.state.opioid_ce,
         temp_c=engine.state.temp_c,
+        ce_dex=engine.state.dexmedetomidine_ce,
     )
     bis_stim = runtime_core.stimulus_effects(engine, 0.0).bis if engine.disturbance_active else 0.0
     bis_val = float(clamp((drug_bis + bis_stim) * eff_cortical, 0.0, 100.0))

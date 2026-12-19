@@ -6,9 +6,9 @@ Units: volumes L, clearances L/min, ke0 1/min, inputs in model units per
 second. Concentrations are µg/mL for propofol, etomidate, ketamine,
 lidocaine, bupivacaine, ropivacaine, amiodarone, dantrolene, rocuronium,
 succinylcholine, esmolol, protamine, and methylene blue, ng/mL for opioids,
-midazolam, naloxone, flumazenil, vasoactive drugs other than vasopressin,
-atropine, labetalol, glycopyrrolate, and neostigmine, mU/L for vasopressin
-and insulin, and U/L for heparin.
+midazolam, dexmedetomidine, naloxone, flumazenil, vasoactive drugs other than
+vasopressin, atropine, labetalol, glycopyrrolate, and neostigmine, mU/L for
+vasopressin and insulin, and U/L for heparin.
 """
 
 import math
@@ -41,6 +41,7 @@ class PKState:
     ce_neuro: float = 0.0  # Local anesthetic CNS exposure
     ce_central: float = 0.0  # Faster central/laryngeal effect site (succinylcholine)
     ce_nmj: float = 0.0  # Neuromuscular junction effect site (neostigmine)
+    ce_vasc: float = 0.0  # Peripheral vascular alpha-2B effect site (dexmedetomidine)
 
 
 def _pow(base: float, exp: float) -> float:
@@ -1673,6 +1674,53 @@ class KetaminePK(MammillaryPK):
             cl3=79.0 / 60.0 * lean_size**0.75,
             ke0=0.5,
             additional_effect_sites=(("ce_cv", math.log(2.0) / 2.28), ("ce_hr", math.log(2.0) / 0.7)),
+        )
+
+
+class DexmedetomidinePK(MammillaryPK):
+    """Hannivoort 2015 arterial three-compartment model (ng/mL) with Morse 2020 obesity scaling.
+
+    At 70 kg: V1 1.78, V2 30.3, V3 52.0 L; CL 0.686, Q2 2.98, Q3 0.602 L/min.
+    Non-obese adults (BMI <= 27) follow Hannivoort's allometric total-weight
+    equations verbatim; above BMI 27 clearances scale with lean weight
+    (F_fat,CL = 0) and volumes add adipose fraction F_fat,V = 0.293 (Morse 2020).
+    Clearance is ~95% hepatic with extraction ratio ~0.6-0.7 (cl1_co_exponent
+    0.65 matches Dutta 2000's 12% CL drop at 19% CO fall), preserved in renal
+    failure (De Wolf 2001), and reduced to ~53% in severe hepatic impairment
+    (Weerink 2017). Primary ce tracks BIS (Colin 2017a ke0 0.120 min^-1, t_peak
+    97 s); auxiliary sites track clinical sedation/MOAA/S (ce_response, 0.0428;
+    Colin 2017a), central alpha-2A sympatholysis (ce_cv, 0.032), rapid
+    chronotropy/vagal tone (ce_hr, 0.396; Colin 2017b), and peripheral alpha-2B
+    vasoconstriction (ce_vasc, 0.22; Talke 2003, Bloor 1992).
+    """
+
+    def __init__(self, patient: Patient):
+        lean_w = _lean_weight_kg(patient)
+        vol_w = lean_w + 0.293 * max(0.0, patient.weight - lean_w)
+        lean_size = lean_w / 70.0
+        vol_size = vol_w / 70.0
+        vd_hep = hepatic_vd_multiplier(patient, 1.25)
+        cl1 = (
+            0.686
+            * lean_size**0.75
+            * organ_clearance_scaler(patient, hepatic_fraction=0.95, renal_fraction=0.0)
+        )
+        super().__init__(
+            v1=_pregnancy_v1(patient, 1.78 * vol_size),
+            cl1=cl1,
+            v2=30.3 * vol_size * vd_hep,
+            cl2=2.98 * lean_size**0.75,
+            v3=52.0 * vol_size * vd_hep,
+            cl3=0.602 * lean_size**0.75,
+            ke0=0.120,
+            cl1_co_exponent=0.65,
+            renal_fraction=0.0,
+            additional_effect_sites=(
+                ("ce_response", 0.0428),
+                ("ce_cv", 0.032),
+                ("ce_hr", 0.396),
+                ("ce_vasc", 0.22),
+            ),
         )
 
 

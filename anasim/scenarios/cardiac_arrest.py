@@ -39,7 +39,8 @@ def _prepare_cardiac_arrest(engine) -> None:
 
 EVENT = "ventricular_fibrillation"
 _ANESTHETIC_INFUSIONS = (
-    "propofol", "remi", "fentanyl", "morphine", "hydromorphone", "midazolam", "ketamine", "etomidate",
+    "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
+    "midazolam", "ketamine", "etomidate", "dexmedetomidine",
 )
 
 

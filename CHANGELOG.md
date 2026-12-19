@@ -66,6 +66,8 @@
 - Added Nakasuji et al. (2021) to the TIVA literature benchmark, aligned
   `AnaSim (Su)` direct propofol SV potency to Su et al. (2023), and expanded
   one-at-a-time sensitivity analysis to 36 parameters.
+- Added dexmedetomidine with plasma and effect-site TCI, reversible
+  sedation, biphasic hemodynamics, and multi-organ pharmacology.
 
 ## 26.12 - 2026-12-01
 

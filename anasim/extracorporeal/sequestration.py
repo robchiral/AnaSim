@@ -47,6 +47,9 @@ SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     "fentanyl": SequestrationSpec(adsorption_cl_l_min=0.48, capacity_mass=350.0, coat_tau_s=14400.0),
     # Shekar 2012; Khurana 2023: strong ex-vivo midazolam sequestration (13% recovery at 24 h in Shekar 2012).
     "midazolam": SequestrationSpec(adsorption_cl_l_min=0.28, capacity_mass=18000.0, coat_tau_s=14400.0),
+    # Dallefeld 2020: Maquet Quadrox iD 1.8 m^2 PMP circuit 34% recovery at 24 h (66% extraction),
+    # non-saturating after a single 600 pg/mL bolus; scaled proportionally to Shekar 2012 benchmarks.
+    "dexmedetomidine": SequestrationSpec(adsorption_cl_l_min=0.15, capacity_mass=250.0, coat_tau_s=14400.0),
     # Lipophilic cardiac/anesthetic agents: calibrated extrapolations for PVC/PMP binding.
     "amiodarone": SequestrationSpec(adsorption_cl_l_min=0.18, capacity_mass=120.0, coat_tau_s=14400.0),
     "ketamine": SequestrationSpec(adsorption_cl_l_min=0.10, capacity_mass=60.0, coat_tau_s=14400.0),

@@ -934,6 +934,7 @@ def step_monitors(
         ce_adjunct=adjunct_bis,
         ce_etomidate=eto_bis,
         ce_midazolam=midaz_bis,
+        ce_dex=state.dexmedetomidine_ce,
     )
     substeps = waveform_substeps(dt)
     substep_dt = dt / substeps

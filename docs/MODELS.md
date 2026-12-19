@@ -116,6 +116,7 @@ its clinical actions.
 | Midazolam | Albrecht 1999, with age-dependent distribution and effect-site equilibration; clearance scales with hepatic function |
 | Etomidate | Arden 1986, with age-dependent central volume and clearance; clearance scales with hepatic function (Van Hamme 1978) |
 | Ketamine | Kamp 2020, with hepatic clearance scaling, a cardiac-output effect site (S-ketamine equilibration in Kamp 2021 applied to racemic ketamine), and a faster calibrated heart-rate effect site |
+| Dexmedetomidine | Hannivoort 2015 arterial three-compartment model, with lean-weight clearance and partial adipose volume scaling above BMI 27 (Morse 2020), cardiac-output clearance scaling (Dutta 2000), renal preservation (De Wolf 2001), hepatic impairment scaling (Weerink 2017), and separate BIS, sedation, sympatholytic, chronotropic, and vascular effect sites (Colin 2017a, 2017b; Talke 2003; Bloor 1992) |
 | Lidocaine, bupivacaine, and ropivacaine | Lidocaine uses Foong 2025 (cirrhosis enlarges volumes and lowers hepatic clearance; Thomson 1973). Bupivacaine and ropivacaine use the Olofsen 2008 arterial three-compartment model (levobupivacaine parameters applied to bupivacaine, consistent with Burm 1987, 1994, Lee 1989, and Emanuelsson 1997), with cirrhosis lowering clearance and expanding peripheral distribution volume (end-stage liver disease ropivacaine data in Jokinen 2007, extended to homologous bupivacaine); all three use biphasic epidural absorption pools slowed by co-administered epinephrine |
 | Naloxone, flumazenil, and methylene blue | Naloxone uses the Yassen 2007b arterial two-compartment model (consistent with Ngai 1976 and Dowling 2008); flumazenil uses a two-compartment model anchored to Roncari 1986 and Klotz and Kanto 1988; methylene blue uses a calibrated two-compartment model for methemoglobin reduction, propofol sparing, and vasoplegia rescue |
 | Amiodarone | Korth-Bradley 1996, with hepatic clearance scaling and separate effect sites for bolus vasodilation, contractility and rhythm conversion, and sinus slowing |
@@ -175,11 +176,12 @@ Clearance responds to organ function, circulation, temperature, and drug
 interactions:
 
 - Non-renal clearances for flow-dependent drugs (including fentanyl, lidocaine,
-  morphine, hydromorphone, etomidate, ketamine, naloxone, flumazenil, and
-  several vasoactive and local anesthetic agents) scale with cardiac output,
-  with fentanyl and lidocaine anchored to anesthetized output (Bae 2020; Foong
-  2025). Low-extraction hepatic drugs (midazolam, dantrolene, and amiodarone)
-  decline more gently as cardiac output falls.
+  morphine, hydromorphone, etomidate, ketamine, dexmedetomidine, naloxone,
+  flumazenil, and several vasoactive and local anesthetic agents) scale with
+  cardiac output, with fentanyl and lidocaine anchored to anesthetized output
+  (Bae 2020; Foong 2025) and dexmedetomidine following Dutta 2000. Low-extraction
+  hepatic drugs (midazolam, dantrolene, and amiodarone) decline more gently as
+  cardiac output falls.
 - Renal perfusion scales only the fraction of renal clearance remaining after
   chronic renal impairment.
 - Blood loss lowers propofol and remifentanil clearance based on swine
@@ -208,17 +210,18 @@ succinylcholine, and esmolol continues without flow.
 ## Target-controlled infusion
 
 Target-controlled infusion (TCI) varies infusion rates within pump limits to
-reach a predicted plasma or effect-site target. Propofol, remifentanil, and
-fentanyl support plasma or effect-site targeting, while rocuronium and
-vasoactive infusions target plasma concentration.
+reach a predicted plasma or effect-site target. Propofol, remifentanil,
+fentanyl, and dexmedetomidine support plasma or effect-site targeting, while
+rocuronium and vasoactive infusions target plasma concentration.
 
-As in clinical pumps, TCI for propofol, remifentanil, fentanyl, and rocuronium
-uses only age, weight, height, and sex. The pump prediction does not account
-for sampled patient variability, organ impairment, blood loss, low cardiac
-output, midazolam interactions, or sugammadex, so actual patient concentrations
-can drift away from the pump target. After major blood loss, for instance,
-actual propofol and remifentanil concentrations rise above the displayed
-target. Vasoactive TCI predicts from the patient's current PK state.
+As in clinical pumps, TCI for propofol, remifentanil, fentanyl,
+dexmedetomidine, and rocuronium uses only age, weight, height, and sex. The
+pump prediction does not account for sampled patient variability, organ
+impairment, blood loss, low cardiac output, midazolam interactions, or
+sugammadex, so actual patient concentrations can drift away from the pump
+target. After major blood loss, for instance, actual propofol and remifentanil
+concentrations rise above the displayed target. Vasoactive TCI predicts from
+the patient's current PK state.
 
 Population pump models ignore manual boluses, reset their drug history when
 restarted after a manual infusion, and retain their own history across a stop.
@@ -227,9 +230,9 @@ manual rate turns off TCI for that drug. When a session starts in steady-state
 maintenance, `tci_enabled` initializes either a 30-minute TCI pump history or
 manual infusions.
 
-Decrement times for propofol, remifentanil, and fentanyl come from the pump
-model while TCI or pump history is active, and otherwise from the patient's
-live PK model (including sessions with TCI disabled). Rocuronium decrement time
+Decrement times for propofol, remifentanil, fentanyl, and dexmedetomidine come
+from the pump model while TCI or pump history is active, and otherwise from the
+patient's live PK model (including sessions with TCI disabled). Rocuronium decrement time
 uses the patient's full PK and neuromuscular state, including hypothermia and
 sugammadex back-flux. Heparin and protamine decrement times simulate coupled
 nonlinear clearance and active plasma neutralization. Norepinephrine decrement
@@ -242,7 +245,7 @@ drive.
 
 | Endpoint | Model |
 |----------|-------|
-| Baseline BIS | Eleveld 2018 propofol response with age-dependent potency and delay, combined with calibrated sigmoid-Emax curves for sevoflurane (Olofsen and Dahan 1999; Purdon 2015; Ni 2019; Kreuzer 2020), etomidate (Kaneda 2011; Lallemand 2003; Arden 1986), and midazolam (Glass 1997; Morse 2002), a paradoxical ketamine shift during GABAergic anesthesia, and an age-independent monitor calculation lag (Pilge 2006) |
+| Baseline BIS | Eleveld 2018 propofol response with age-dependent potency and delay, combined with calibrated sigmoid-Emax curves for sevoflurane (Olofsen and Dahan 1999; Purdon 2015; Ni 2019; Kreuzer 2020), etomidate (Kaneda 2011; Lallemand 2003; Arden 1986), midazolam (Glass 1997; Morse 2002), and dexmedetomidine with reversible stimulation arousal (Colin 2017a; Kasuya 2009; Kaskinoro 2011), a paradoxical ketamine shift during GABAergic anesthesia, and an age-independent monitor calculation lag (Pilge 2006) |
 | Clinical responsiveness | Bouillon 2004a curves for shaking or shouting and for laryngoscopy, with the age effect from Schnider 1999, calibrated propofol scaling, and calibrated propofol clinical equilibration (`0.28/min` at 70 kg, scaled with Eleveld's BIS site; informed by BIS infusion-to-bolus ranges in Doufas 2004 and Struys 2007) |
 | Ventilatory depression | Bouillon 2004b propofol response combined with opioid and CO₂ control from Olofsen 2010 |
 
@@ -285,6 +288,18 @@ calibrated to be small at 0.2 mg/kg (Faraoni 2009; Sengupta 2011), moderate at
 +20 points at 1.0 mg/kg (Hayashi 2007), while tapering smoothly to zero at
 awake baseline and deep electrocerebral silence so BIS stays monotonic in every
 depressant hypnotic.
+
+Dexmedetomidine lowers BIS along a sleep-like curve approaching a plateau above
+burst suppression (Colin 2017a; Kasuya 2009; Kaskinoro 2011) while patients
+remain rousable at sedative concentrations (`loc` stays low with age-dependent
+sensitivity; Colin 2017a; Weerink 2019). Under sub-anesthetic background depth,
+noxious stimulation transiently shifts dexmedetomidine's BIS `EC₅₀` rightward
+before relaxing back toward unstimulated sleep (Colin 2017a). With
+remifentanil, dexmedetomidine deepens BIS without shifting solo clinical
+stimulus tolerance (Weerink 2019). Co-administered with propofol or
+sevoflurane, dexmedetomidine reduces hypnotic and BIS-50 propofol requirements
+(Dutta 2001; Peden 2001; Le Guen 2014) while lowering pure somatic sevoflurane
+MAC modestly (Fragen and Fitzgerald 1999).
 
 Lidocaine lowers anesthetic requirements (shown for nitrous oxide in humans and
 halothane in dogs in Himes 1977, and for propofol during stimulation in Hans
@@ -344,12 +359,15 @@ from skin incision to tracheal intubation preserves realistic surges under
 moderate sevoflurane plus an opioid (Katoh 1999b; Albertin 2005; Takaki 2024).
 Third, ketamine adds bounded direct NMDA antinociception (Satsumae 2001)
 alongside saturable intravenous lidocaine attenuation capped at 25% (Qi 2013;
-Kindler 1996; Wilson 1991), and therapeutic intravenous magnesium sulfate blunts
+Kindler 1996; Wilson 1991), therapeutic intravenous magnesium sulfate blunts
 intubation pressor and heart-rate surges through catecholamine suppression
-(James 1989). Emergence through Stage II light anesthesia with a tracheal tube
-in place and recovered neuromuscular transmission triggers tracheal-tube bucking
-and coughing with transient pressor and heart-rate surges that opioids and
-lidocaine attenuate (Lee 2011; Minogue 2004; Lee 2009a). Smooth tracheal extubation uses a lower
+(James 1989), and dexmedetomidine lowers sevoflurane MAC-BAR steeply (Yuan
+2025) while adding spinal alpha-2 to mu-opioid intubation blunting (Kunisawa
+2009; Lawrence and De Lange 1997). Emergence through Stage II light anesthesia
+with a tracheal tube in place and recovered neuromuscular transmission triggers
+tracheal-tube bucking and coughing with transient pressor and heart-rate surges
+that opioids, lidocaine, and dexmedetomidine attenuate (Lee 2011; Minogue 2004;
+Lee 2009a; Güler 2005). Smooth tracheal extubation uses a lower
 airway-reflex intensity than laryngoscopy (Inomata 1999; Lee 2009a), and
 removing a tracheal tube during active circulation elicits a transient 5-minute
 sympathoadrenal MAP, HR, and BIS surge that opioids and esmolol attenuate
@@ -612,6 +630,23 @@ background anesthetic rather than stacking an independent drop. Nitrous oxide st
 (Ebert and Kampine 1989; Ebert 1990), preserving blood pressure when added to
 sevoflurane anesthesia (Malan 1995), whereas high-dose opioids blunt this
 sympathetic activation and unmask mild direct myocardial depression.
+
+Dexmedetomidine produces a biphasic cardiovascular profile from separate central
+alpha-2A and peripheral alpha-2B pathways (Bloor 1992; Ebert 2000; Snapir 2006;
+Frölich 2011; Colin 2017b). Central alpha-2A sympatholysis lowers active
+arterial, venous, and resting cardiac sympathetic tone at low steady awake
+concentrations while preserving stroke volume and enhancing pressor baroreflex
+R-R interval slowing without depressing acute depressor tachycardia (Ebert
+2000). A faster antimuscarinic-reversible vagal component slows heart rate
+further; giving atropine during active peripheral vasoconstriction reverses
+bradycardia and unmasks a transient blood-pressure rebound (Lawrence and De
+Lange 1997). Direct peripheral alpha-2B agonism raises systemic vascular
+resistance, pulmonary vascular resistance, and venous filling pressure at high
+concentrations or during rapid boluses (Bloor 1992; Ebert 2000; Snapir 2006).
+Because central sympatholysis withdraws only existing sympathetic tone, general
+anesthesia unmasks pure peripheral alpha-2B pressor effects even at low
+concentrations (Talke 2003; Talke and Stapelfeldt 2006) and reduces induction
+blood-pressure drops during propofol-opioid co-induction (Kunisawa 2009).
 
 ### Reflexes
 
@@ -958,10 +993,10 @@ and vasodilation to match pressure rises after atropine and during pacing. Beta
 blockade leaves a pressor response, whereas alpha blockade reduces it, modeled
 on droperidol pretreatment (Bovill and Dundee 1972; Bålfors 1983).
 
-Established volatile, propofol, opioid, or midazolam anesthesia suppresses
-ketamine's central sympathetic outflow (halothane and enflurane in Bidwai 1975;
-opioid-N₂O in Stanley 1973; extended to sevoflurane, propofol, and midazolam in
-AnaSim), and high neuraxial sympathectomy blocks its vascular and
+Established volatile, propofol, opioid, midazolam, or dexmedetomidine
+anesthesia suppresses ketamine's central sympathetic outflow (halothane and
+enflurane in Bidwai 1975; opioid-N₂O in Stanley 1973; dexmedetomidine in
+Levänen 1995; extended to sevoflurane, propofol, and midazolam in AnaSim), and high neuraxial sympathectomy blocks its vascular and
 cardioaccelerator efferent pathways (canine epidural data in Traber and Wilson
 1969; C8 spinal-cord transection case report in Chodoff 1972); both unmask mild
 direct negative inotropy. During early propofol co-induction, ketamine retains
@@ -1034,8 +1069,8 @@ returns flow up to the current CO₂ ceiling (Brian 1998).
 Cerebral oxygen demand changes with core temperature down to 15 °C (Q10 of 2.3
 from adult deep hypothermic circulatory arrest measurements in McCullough 1999),
 anesthetic depth, and seizure activity, with flow-metabolism coupling raising
-blood flow when pressure and oxygen content allow. Propofol keeps cerebral blood
-flow coupled to metabolic demand, whereas sevoflurane adds modest luxury
+blood flow when pressure and oxygen content allow. Propofol and dexmedetomidine keep cerebral blood flow coupled to metabolic
+demand (Kaisti 2003; Drummond 2008), whereas sevoflurane adds modest luxury
 perfusion for a similar drop in oxygen consumption (Kaisti 2003); anesthetic
 suppression does not shift the cellular ischemic threshold itself (based on
 barbiturate focal-ischemia data in Astrup 1981). Hypothermia slows both acute
@@ -1671,7 +1706,14 @@ while preserving resting ventilation better than methohexital (Choi 1985) and
 better than propofol in the model. Sevoflurane causes rapid shallow breathing at
 surgical concentrations (Doi and Ikeda 1987) and leads to apnea near 2 MAC.
 Ketamine shifts the steady-state CO₂ response slightly (Bourke 1987), while
-rapid high-dose boluses briefly depress central drive. Hypocapnia and
+rapid high-dose boluses briefly depress central drive. Dexmedetomidine preserves
+spontaneous rhythmic breathing without central apnea across sedative
+concentrations while raising resting PaCO₂ mildly, attenuating hypercapnic
+sensitivity, and shifting toward slightly faster, shallower breaths (Belleville
+1992; Hsu 2004; Ebert 2000). Despite sparing central respiratory rhythm,
+dexmedetomidine depresses hypoxic ventilatory drive similarly to propofol
+(Lodenius 2016) and causes CPAP-reversible pharyngeal airway collapsibility at
+sedative concentrations (Lodenius 2019). Hypocapnia and
 neuromuscular block suppress respiratory effort, and rising CO₂ can restore
 breathing during opioid administration. Under anesthesia, the apneic threshold
 shifts alongside the drug-elevated resting PaCO₂ (Hickey 1971) as wakefulness
@@ -2021,7 +2063,9 @@ while lowering central vasoconstriction and shivering thresholds in tandem
 (spinal data in Kurz 1993; comparable epidural and spinal shifts in Ozaki
 1994), with a further drop in the shivering threshold in older adults (spinal
 data in Vassilieff 1995). Opioids lower both vasoconstriction and shivering thresholds (alfentanil data in
-Kurz 1995c, extended to opioids). First-hour
+Kurz 1995c, extended to opioids), and dexmedetomidine lowers vasoconstriction
+and shivering thresholds linearly without shifting sweating (Talke 1997) while
+reducing resting oxygen consumption (Belleville 1992). First-hour
 redistribution cooling is smaller in heavier patients because of their higher
 mass-to-surface ratio (Kurz 1995a).
 
@@ -2512,8 +2556,8 @@ keeps concentration continuous across separation). Hypothermia slows
 remifentanil and propofol clearance (Michelsen 2001; Leslie 1995) and lowers BIS
 below 34 °C toward burst suppression and silence (calibrated from 16-channel EEG
 burst-suppression and silence temperatures in Stecker 2001, omitting Mathew
-2001's linear -1.12 BIS/°C slope above 34 °C). Lipophilic sedatives and opioids
-(propofol, fentanyl, and midazolam; ex vivo Shekar 2012 and Khurana 2023;
+2001's linear -1.12 BIS/°C slope above 34 °C). Lipophilic sedatives and opioids (propofol, fentanyl, midazolam, and
+dexmedetomidine; ex vivo Shekar 2012, Khurana 2023, and Dallefeld 2020;
 clinical VV ECMO Morales Castro 2025) undergo saturable, irreversible circuit
 sequestration capped by circuit blood flow, extended by lipophilicity to
 amiodarone, ketamine, etomidate, and local anesthetics (lidocaine, bupivacaine,
@@ -2830,8 +2874,8 @@ scripted shortcuts. Requesting surgical source control in sepsis logs the
 action without clearing established vasoplegia, so fluid resuscitation and
 norepinephrine remain necessary. Malignant hyperthermia and balanced emergence
 start on routine low-flow air/oxygen maintenance so high-flow oxygen washout is
-mechanically required; malignant hyperthermia accepts non-triggering TIVA
-(propofol, midazolam, or ketamine) for maintenance, aligns surface cooling at
+mechanically required; malignant hyperthermia accepts non-triggering TIVA (propofol, midazolam,
+ketamine, or dexmedetomidine) for maintenance, aligns surface cooling at
 38 °C, and allows a brief grace window after dantrolene before flagging
 persistent crisis signs. Oxygen supply failure equilibrates baseline FiO₂ so
 the circuit low-FiO₂ alarm warns before arterial desaturation.

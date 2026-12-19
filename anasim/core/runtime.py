@@ -48,6 +48,10 @@ from anasim.physiology.blood_chemistry import plasma_bicarbonate, standard_base_
 from anasim.physiology.disturbances import DisturbanceEffects, Disturbances
 from anasim.physiology.hemo_volume import MAX_HEMATOCRIT
 from anasim.physiology.methemoglobin import methylene_blue_vasoplegia_svr_factor
+from anasim.physiology.thermal import (
+    dex_shivering_shift_c,
+    dex_vasoconstriction_shift_c,
+)
 from anasim.physiology.toxicity import SILENT_BLOCK
 
 from .monitors import (
@@ -185,6 +189,7 @@ def _step_monitors_light(
         ce_adjunct=adjunct_bis,
         ce_etomidate=eto_bis,
         ce_midazolam=midaz_bis,
+        ce_dex=state.dexmedetomidine_ce,
     )
     _step_bis_display(engine, dt, bis_val)
     loc_val = float(loss_of_response(engine))
@@ -633,7 +638,10 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         mg_g = engine.magnesium_infusion_g_hr * (dt / 3600.0)
         engine.magnesium_infused_g += mg_g
         hemo.fluids.give_magnesium_sulfate(mg_g * 4.05729, circulation=pre_circ, bolus_push_s=0.0)
-    engine.thermal.update_depth(state.temp_c, thermal_hypnotic_ce(engine), thermal_mac(engine))
+    engine.thermal.update_depth(
+        state.temp_c, thermal_hypnotic_ce(engine), thermal_mac(engine),
+        ce_dex=engine._pk_dexmedetomidine.state.ce_response,
+    )
     if (
         engine._has_active_stimulus()
         or (engine.pacemaker.is_on and engine.pacemaker.route == "transcutaneous")
@@ -1077,6 +1085,11 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         cerebral_paco2 = physiology.resp_state.pa_co2_37
         cerebral_ph = physiology.resp_state.ph_37
     cerebral_hb = float(engine.resp._arterial_hb)
+    dex_cmro2_depth = (
+        0.90 * hill_function(state.dexmedetomidine_ce, 0.65, 1.3)
+        if state.dexmedetomidine_ce > 0.0
+        else 0.0
+    )
     engine.cerebral.step(
         dt,
         cerebral_map,
@@ -1087,7 +1100,7 @@ def _step_simulation_once(engine: SimulationEngine, dt: float, *, update_monitor
         venous_pressure=hemo_state.venous_pressure,
         flow_ceiling=flow_ceiling,
         temp_c=state.temp_c,
-        anesthetic_depth=clamp01(engine.thermal.depth_index),
+        anesthetic_depth=max(clamp01(engine.thermal.depth_index), dex_cmro2_depth),
         metabolic_stress=clamp01(state.seizure_activity),
         volatile_luxury=clamp01(state.mac_sevo + 0.5 * state.mac_n2o),
         glucose_mg_dl=engine.glucose.arterial_glucose_mg_dl,
@@ -1502,6 +1515,7 @@ def update_shivering(engine: SimulationEngine, dt: float) -> None:
     circ = engine.hemo.circulation_fraction()
     perfusing_w = _thermal_perfusion_weight(engine, respect_arrest=True)
     brainstem_viability = engine.cerebral.brainstem_viability
+    dex_shiver_shift = dex_shivering_shift_c(engine._pk_dexmedetomidine.state.ce_response)
     state.shivering = float(
         engine.thermal.step_shivering(
             dt, state.temp_c, state.bis, remi_effect, muscle_factor,
@@ -1511,6 +1525,7 @@ def update_shivering(engine: SimulationEngine, dt: float) -> None:
             circulation=circ,
             brainstem_viability=brainstem_viability,
             sepsis_severity=engine.sepsis.severity,
+            dex_shiver_shift_c=dex_shiver_shift,
         )
     )
 
@@ -1546,6 +1561,7 @@ def step_temperature(
         else 0.0
     )
     brainstem_viability = engine.cerebral.brainstem_viability
+    dex_vc_shift = dex_vasoconstriction_shift_c(engine._pk_dexmedetomidine.state.ce_response)
     state.temp_c = float(engine.thermal.step_temperature(
         dt,
         state.temp_c,
@@ -1563,6 +1579,7 @@ def step_temperature(
         neuraxial_vasoconst_block=engine.neuraxial.blocked_vasoconst_fraction,
         circulation=engine.hemo.circulation_fraction(),
         brainstem_viability=brainstem_viability,
+        dex_vc_shift_c=dex_vc_shift,
     ))
 
 
@@ -3038,6 +3055,13 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
             relief = clamp01(splint_pressure / airway_tuning.collapse_relief_pressure)
             if relief < 1.0:
                 unconscious = loss_of_response(engine, ketamine=False)
+                dex_resp = engine._pk_dexmedetomidine.state.ce_response
+                if dex_resp > 0.0:
+                    # Lodenius 2019: pharyngeal Pcrit during dexmedetomidine (0.6-1.6 ng/mL)
+                    # matches light-to-moderate propofol despite preserved arousability.
+                    dex_airway_sed = 0.70 * hill_function(dex_resp, 1.0, 1.4)
+                    if dex_airway_sed > unconscious:
+                        unconscious = dex_airway_sed
                 nondepol_tone = engine.tof_pd.pharyngeal_tone_fraction(
                     engine.tof_pd.nmj_mac_sevo, engine.tof_pd.nmj_mac_n2o, sux_ce=sux_central,
                 )
@@ -3129,8 +3153,15 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
                         if state.lidocaine_ce > 0.0
                         else 1.0
                     )
+                    # Güler 2005: 0.5 mcg/kg dexmedetomidine 5 min before end of surgery
+                    # cuts emergence coughing from 63% to 30% (0% severe) without delaying extubation.
+                    dex_cough_keep = (
+                        1.0 - 0.55 * hill_function(state.dexmedetomidine_ce, 0.35, 1.5)
+                        if state.dexmedetomidine_ce > 0.0
+                        else 1.0
+                    )
                     buck_target = clamp01(
-                        ((0.55 - ett_tol) / 0.35) * emergence_gate * buck_drive * lido_cough_keep
+                        ((0.55 - ett_tol) / 0.35) * emergence_gate * buck_drive * lido_cough_keep * dex_cough_keep
                     )
         if buck_target != engine._ett_bucking and dt > 0.0:
             buck_tau = 12.0 if buck_target > engine._ett_bucking else 8.0
@@ -3793,10 +3824,12 @@ def step_physiology(
     # Plasma remifentanil and propofol (scaled by unbound fraction during CPB hemodilution)
     # reach hemodynamic effect sites inside the model; slower opioids enter at their own effect sites.
     remi_thermo_eff = hill_function(state.opioid_ce, engine.resp.c50_remi, engine.resp.gamma_remi)
+    dex_vc_shift = dex_vasoconstriction_shift_c(engine._pk_dexmedetomidine.state.ce_response)
     vc_threshold_c = engine.thermal.vasoconstriction_threshold(
         remi_thermo_eff,
         neuraxial.vasoconst_threshold_shift_c,
         sepsis_severity=engine.sepsis.severity,
+        dex_vc_shift_c=dex_vc_shift,
     )
     nal_dr = naloxone_dose_ratio(engine)
     inv_dr = 1.0 / nal_dr if nal_dr > 1.0 else 1.0
@@ -3822,6 +3855,7 @@ def step_physiology(
         coronary_hook = None
     amiodarone_state = engine._pk_amiodarone.state
     ketamine_state = engine._pk_ketamine.state
+    dex_state = engine._pk_dexmedetomidine.state
     if engine.pneumoperitoneum.iap_mmhg > 1e-6:
         pneumo_mcfp_add, pneumo_rvr_factor = engine.pneumoperitoneum.venous_return_effects(
             hemo._last_mcfp, hemo._last_rap_tm,
@@ -3871,6 +3905,9 @@ def step_physiology(
         cns_depression=engine.toxicity.neural_depression,
         ce_ketamine=ketamine_state.ce_cv,
         ce_ketamine_hr=ketamine_state.ce_hr,
+        ce_dex_cv=dex_state.ce_cv,
+        ce_dex_vasc=dex_state.ce_vasc,
+        ce_dex_hr=dex_state.ce_hr,
         temp_c=state.temp_c,
         myocardial_temp_c=effective_myocardial_temp_c(engine),
         peep_cmH2O=total_peep_effect,
