@@ -494,12 +494,15 @@ def pulse_ox_target_spo2(engine: SimulationEngine) -> float:
 
 def loss_of_response(
     engine: SimulationEngine, *, ketamine: bool = True, dexmedetomidine: bool = True,
-    include_non_drug: bool = True,
+    dex_sedation: bool = True, include_non_drug: bool = True,
 ) -> float:
     """Probability of no response to shaking or shouting at the current effect sites.
 
     Airway tone excludes ketamine, which preserves it; respiratory apneic-threshold
-    gating excludes dexmedetomidine, which preserves spontaneous drive.
+    gating excludes dexmedetomidine, which preserves spontaneous drive; GA hypnosis
+    and Stage II gates pass ``dex_sedation=False`` so rousable alpha-2 sedation is
+    not conflated with unrousable general anesthesia while keeping propofol/sevo
+    LOC sparing intact when primary hypnotics are present.
     """
     state = engine.state
     mb_prop_scale = (
@@ -526,6 +529,7 @@ def loss_of_response(
         mac_n2o=state.mac_n2o,
         ce_ketamine=state.ketamine_ce if ketamine else 0.0,
         ce_dex=dex_resp,
+        include_dex_sedation=dex_sedation,
     )
     return _combine_coma_tolerance(engine, drug_response) if include_non_drug else clamp01(drug_response)
 
@@ -850,7 +854,13 @@ def cpb_open_drainage_state(
     art_flow = max(0.0, float(art_flow_l_min))
     comm = clamp01(max(ecmo.state.venous_clamp_open, art_flow / 0.25, ven_drain / 0.25))
     open_drainage = comm > 0.0
-    reservoir_ml = max(0.0, float(ecmo.state.reservoir_volume_ml)) * comm if open_drainage else 0.0
+    # Exclude unmixed reservoir-side pending additions already omitted from extracorporeal_volume_ml
+    # so zero-flow reservoir additions cannot create phantom circulating patient blood volume.
+    pending_added_ml = sum(
+        vol for vol, _, _, _, src in engine._pending_cpb_reservoir_fluids if src != "tubing_prime"
+    )
+    effective_res_ml = max(0.0, float(ecmo.state.reservoir_volume_ml) - pending_added_ml)
+    reservoir_ml = effective_res_ml * comm if open_drainage else 0.0
     return open_drainage, reservoir_ml
 
 
@@ -2131,7 +2141,10 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
                 pulse_pressure_factor=hemo_state.pulse_pressure_factor,
                 static_pressure=arterial_static,
             )
-            return max(i_sbp, cpr_sbp), max(i_dbp, cpr_dbp)
+            pump_w = clamp01(float(hemo_state.pump_flow) / 0.5) if math.isfinite(hemo_state.pump_flow) else 0.0
+            dbp_blend = clamp01(max(hemo_state.cpr_weight, pump_w))
+            eff_cpr_dbp = i_dbp + dbp_blend * (cpr_dbp - i_dbp)
+            return max(i_sbp, cpr_sbp), max(i_dbp, eff_cpr_dbp)
         return cpr_sbp, cpr_dbp
     if hemo_state.pump_flow > 0.0 and (
         hemo_state.rhythm_type in PULSELESS_RHYTHMS or hemo_state.sv <= 0.0 or hemo_state.hr <= 0.0
@@ -2522,6 +2535,8 @@ def sync_state_from_models(engine: SimulationEngine) -> None:
     hemo_state = engine.hemo.state
     state.loc = float(loss_of_response(engine))
     resp_state = step_respiration(engine, 0.0, hemo_state.co)
+    # Sync inhaled end-tidal gases after step_respiration updates alveolar deadspace.
+    sync_inhaled_agents(engine)
     project_runtime_physiology(engine, build_snapshot_from_models(
         engine, hemo_state, resp_state, pit_estimate=compute_pit_estimate(engine, 0.0),
     ))

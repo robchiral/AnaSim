@@ -61,6 +61,7 @@ function setup(t) {
   t.mock.method(globalThis, "clearInterval", id => timers.delete(id));
   const audio = new MonitorAudio();
   audio.resetSession(0.05);
+  t.after(() => audio.resetSession(0.05));
   const notes = channel => contexts.flatMap(context => context.oscillators)
     .filter(note => note.envelope.destination === audio.channels[channel]);
   function advance(ms) {
@@ -424,4 +425,29 @@ test("semantic alarm escalations break silence and muted paused silence clears o
   assert.equal(audio.alarmsShowing(), true);
   assert.equal(audio.silence.hidden, false);
   assert.equal(notes("alarm").length, beforeSynth + 10);
+
+  // Suppressed child alarms (EtCO2/RR under Apnea, HR under VFIB, O2Pipeline under disconnected zero-flow O2Supply)
+  // must not break an active 2-minute silence.
+  const suppressionPairs = [
+    [{ alarms: { Apnea: "high" } }, { alarms: { Apnea: "high", EtCO2: "low", RR: "low" } }],
+    [{ alarms: { VFIB: "high" } }, { alarms: { VFIB: "high", HR: "low" } }],
+    [
+      { alarms: { O2Supply: "low" }, controls: o2Disc },
+      { alarms: { O2Supply: "low", O2Pipeline: "low" }, controls: o2Disc },
+    ],
+  ];
+  let tSup = 5.0;
+  for (const [initial, withChild] of suppressionPairs) {
+    audio.resetSession(0.05);
+    await audio.setEnabled(true);
+    audio.update(snap(tSup, initial));
+    audio.silence.onclick();
+    const mutedNotes = notes("alarm").length;
+    advance(500);
+    tSup += 0.5;
+    audio.update(snap(tSup, withChild));
+    assert.equal(audio.banner.dataset.silenced, "true", "suppressed child alarm must not break silence");
+    assert.equal(notes("alarm").length, mutedNotes, "suppressed child alarm must not replay audio burst");
+    tSup += 1.0;
+  }
 });

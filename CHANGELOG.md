@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- Updated the patient monitor with adjustable priority-coded alarms, apnea
-  detection, pulse rate, inspired CO₂, lead V5, and optional CVP.
+- Updated the patient monitor with adjustable priority-coded alarms, apnea and
+  PSV backup detection, pulse rate, inspired CO₂, lead V5, and optional CVP.
 - Reorganized the browser layout onto one screen with trend action markers, a
   record table, and keyboard shortcuts.
 - Added a clinical intubation stimulation profile and recalibrated anesthetic,
-  vasopressor, and induction-apnea responses.
+  opioid, vasopressor, and induction-apnea hemodynamic responses.
 - Added eCPR support for cardiac arrest and positive-pressure hemodynamic
   penalties during CPR.
 - Added hyperthermia cardiovascular and febrile thermoregulatory responses.
@@ -18,8 +18,9 @@
   or thrombolytic hyperfibrinolysis.
 - Added acute strong-ion equilibration for rapid fluid loads.
 - Added session blocking guardrails for unsafe bypass, anticoagulation, airway,
-  and cumulative-dose actions, an epidural catheter removal control, and
-  calibrated gestational neuraxial spread.
+  and cumulative-dose actions.
+- Added an epidural catheter removal control and calibrated gestational
+  neuraxial spread.
 - Calibrated BIS EMG responses for paralysis, sedation, and seizure artifact.
 - Recalibrated etomidate, ketamine, and midazolam BIS responses across solo and
   combined anesthesia.
@@ -28,12 +29,10 @@
   handling.
 - Improved respiratory, airway, anesthetic, and neuromuscular interactions
   across obesity, laparoscopy, opioid reversal, and airway removal.
-- Unified multi-drug stimulation attenuation across opioids, hypnotics,
-  nitrous oxide, ketamine, lidocaine, and magnesium, excluding etomidate and
-  midazolam from pressor blunting.
+- Unified multi-drug stimulation attenuation across opioids, hypnotics, and
+  adjuvants, and decoupled BIS arousal from cardiovascular heart-rate blunting.
 - Added tracheal extubation surges, emergence tube bucking, noxious BIS
-  arousal, nociceptive ventilatory drive, and airway-reflex gating for
-  etomidate and ketamine.
+  arousal, and nociceptive ventilatory drive.
 - Added stimulation and responsiveness checks for eFONA, SGA, and oral-airway
   placement, and simplified difficult-airway controls.
 - Added inhaled albuterol, sevoflurane and magnesium bronchodilation, and
@@ -41,33 +40,26 @@
 - Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
   responses to blood gases, anesthetics, and vasoactive drugs.
 - Added magnesium neuromuscular potentiation, morphine histamine release,
-  hypoxic-hypercapnic chemoreflex synergy, laparoscopic atelectasis, pregnancy
-  propofol sensitivity, and an immediate PSV apnea-backup alarm.
-- Refined obstetric spinal phenylephrine, ephedrine tolerance, beta-blocker
-  selectivity, atropine onset, anaphylaxis plasma leak, crystalloid
-  distribution, forced-air warming, and non-diabetic glucose handling.
+  hypoxic-hypercapnic chemoreflex synergy, laparoscopic atelectasis, and
+  pregnancy propofol sensitivity.
+- Refined vasopressor, beta-blocker, atropine, anaphylaxis, fluid-distribution,
+  forced-air warming, and non-diabetic glucose responses.
 - Improved arterial pulse amplification, late-pregnancy insulin resistance, and
   ESRD potassium handling.
-- Fixed fluid, solute, drug, and extracorporeal conservation edge cases.
+- Added dexmedetomidine with plasma and effect-site TCI, reversible sedation,
+  biphasic hemodynamics, and multi-organ pharmacology.
 - Improved bedside physical exam accuracy and preserved concurrent clinical
   safety warnings.
-- Fixed ventilator, monitor, alarm, startup, scenario, and browser-control edge
-  cases.
 - Sped up simulation stepping, TCI control, monitor rendering, and Pyodide
   browser startup.
-- Added discrepancy-aware literature calibration benchmarks and signed
+- Added discrepancy-aware literature calibration benchmarks and expanded signed
   one-at-a-time hemodynamic sensitivity analysis.
-- Fixed a post-resuscitation stroke-volume overshoot ratchet in `tde_sv` and
-  guarded acute-anemia SVR and SV compensation against baseline anemia.
-- Recalibrated opioid cardiovascular lag, saturation, vagal bradycardia, and
-  propofol-opioid SVR interaction, decoupled cortical BIS arousal from
-  cardiovascular HR stimulus attenuation, and verified intubation decay scaling
-  against sustained-plateau profiles and six etomidate intubation trials.
-- Added Nakasuji et al. (2021) to the TIVA literature benchmark, aligned
-  `AnaSim (Su)` direct propofol SV potency to Su et al. (2023), and expanded
-  one-at-a-time sensitivity analysis to 36 parameters.
-- Added dexmedetomidine with plasma and effect-site TCI, reversible
-  sedation, biphasic hemodynamics, and multi-organ pharmacology.
+- Fixed post-resuscitation stroke-volume overshoot and acute-anemia
+  compensation in chronically anemic patients.
+- Fixed fluid, solute, drug, extracorporeal, and step-size conservation edge
+  cases.
+- Fixed clinical, ventilator, monitor, alarm, startup, scenario, and
+  browser-control edge cases.
 
 ## 26.12 - 2026-12-01
 

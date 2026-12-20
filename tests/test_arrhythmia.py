@@ -374,8 +374,9 @@ def test_spontaneous_rhythm_transition_syncs_pacemaker(engine_factory):
 
 @pytest.mark.clinical
 def test_hypokalemia_and_severe_hypocalcemia_raise_vt_vf_risk_modulated_by_mg():
-    """Nordrehaug 1985 / Goyal 2012 / Laspina 2002: severe hypokalemia (<3.2 mmol/L) and severe
-    hypocalcemia (<0.75 mmol/L) trigger VT/VF hazard, worsened by hypomagnesemia and blunted by MgSO4."""
+    """Severe hypokalemia (<3.2 mmol/L AnaSim cutoff; clinical risk in Nordrehaug 1985 and Goyal 2012)
+    and severe hypocalcemia (<0.75 mmol/L AnaSim cutoff; citrate QTc prolongation in Laspina 2002)
+    trigger VT/VF hazard, worsened by hypomagnesemia and blunted by MgSO4."""
     def _vt_fraction(*, k: float = 4.2, ica: float = 1.2, mg: float = 0.85, n: int = 80) -> float:
         hits = 0
         for seed in range(n):

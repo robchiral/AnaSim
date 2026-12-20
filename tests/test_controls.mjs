@@ -8,9 +8,10 @@ import { MockElement, collectElementsById, parseFragment } from "./dom_harness.m
 
 const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
 
-const { info: BASE_INFO, controls: BASE_CONTROLS, defibStates: DEFIB_STATES } = JSON.parse(
+const { info: BASE_INFO, controls: BASE_CONTROLS, defibStates: DEFIB_STATES, rotemCases: ROTEM_CASES } = JSON.parse(
   execFileSync("python3", ["-B", "-c", `
 import json
+from anasim.physiology.coagulation import ROTEMChannelResult
 from anasim.web import WebSession
 s = WebSession(dict(age=40, weight=70, height=170, sex="male", mode="awake", tci_enabled=True))
 info = json.loads(s.info())
@@ -27,7 +28,27 @@ s.command("shock", '{"synchronized": true}')
 save()
 for _ in range(10): s.engine.step(0.1)
 save()
-print(json.dumps({"info": info, "controls": base_controls, "defibStates": defib_states}))
+cases = [
+    dict(name="normal", ct_s=58.0, cft_s=85.0, alpha_deg=72.0, a5_mm=48.0, a10_mm=56.0, mcf_mm=64.0, li30_pct=99.0, ml_pct=3.0, tau_s=210.0),
+    dict(name="hyperfibrinolysis", ct_s=80.0, cft_s=150.0, alpha_deg=60.0, a5_mm=34.0, a10_mm=43.0, mcf_mm=50.0, li30_pct=45.0, ml_pct=75.0, tau_s=260.0),
+    dict(name="prolonged_ct", ct_s=950.0, cft_s=240.0, alpha_deg=50.0, a5_mm=22.0, a10_mm=30.0, mcf_mm=42.0, li30_pct=60.0, ml_pct=55.0, tau_s=310.0),
+    dict(name="slow_clot", ct_s=120.0, cft_s=480.0, alpha_deg=35.0, a5_mm=15.0, a10_mm=24.0, mcf_mm=38.0, li30_pct=92.0, ml_pct=18.0, tau_s=520.0),
+]
+times = [0, 300, 600, 1200, 1800, 1980, 2100, 2700]
+rotem_cases = []
+for c in cases:
+    ch = ROTEMChannelResult(
+        ct_s=c["ct_s"], cft_s=c["cft_s"], alpha_deg=c["alpha_deg"],
+        a5_mm=c["a5_mm"], a10_mm=c["a10_mm"], mcf_mm=c["mcf_mm"],
+        li30_pct=c["li30_pct"], ml_pct=c["ml_pct"], tau_s=c["tau_s"],
+    )
+    samples = []
+    for t in times:
+        amp = ch.amplitude_at(float(t))
+        prog = ch.progress_at(float(t))
+        samples.append(dict(t=t, amp=amp, mcf_mm=prog["mcf_mm"], ml_pct=prog["ml_pct"]))
+    rotem_cases.append(dict(ch=c, samples=samples))
+print(json.dumps({"info": info, "controls": base_controls, "defibStates": defib_states, "rotemCases": rotem_cases}))
 `], { cwd: new URL("..", import.meta.url), encoding: "utf8" }),
 );
 
@@ -982,14 +1003,21 @@ test("airway adjunct buttons disable appropriately by airway mode", (t) => {
   assert.equal($("c-two-hand").disabled, true);
 });
 
-test("epidural concentration select caps bupivacaine at 0.5% and allows lidocaine up to 2%", (t) => {
-  const { $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
+test("epidural concentration limits and catheter removal handle drug options and null responses", async (t) => {
+  const { controls, $ } = setupControls(t, {
+    info: { modules: { neuraxial: true } },
+    send: async (cmd) => (cmd === "neuraxial_epidural_catheter" ? null : {}),
+  });
   $("c-epidural-drug").value = "bupivacaine";
   $("c-epidural-drug").onchange();
   assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 0.5);
   $("c-epidural-drug").value = "lidocaine";
   $("c-epidural-drug").onchange();
   assert.equal(Math.max(...$("c-epidural-conc").options.map((o) => Number(o.value))), 2.0);
+  controls.sync(makeState({ neuraxial: { epidural_catheter: true, epidural_rate: 8 } }), 5);
+  controls.epiduralRateDraft = true;
+  await $("c-epidural-remove").onclick();
+  assert.equal(controls.epiduralRateDraft, false);
 });
 
 test("completed heparinized ROTEM with flatlined INTEM retains heparin-effect summary", (t) => {
@@ -1010,16 +1038,6 @@ test("completed heparinized ROTEM with flatlined INTEM retains heparin-effect su
   assert.match($("rotem-summary").textContent, /0\.14 \(heparin effect\)/);
 });
 
-test("fgf_delivered takes precedence over nominal FGF settings in total flow display", (t) => {
-  const { controls, $ } = setupControls(t);
-  controls.sync(makeState({
-    fgf: { o2: 2, air: 0, n2o: 0 },
-    fgf_delivered: { o2: 12.0, air: 0.0, n2o: 0.0 },
-    o2_connected: true,
-  }), 0);
-  assert.equal($("c-total-fgf").textContent, "12.0 L/min");
-});
-
 test("infusion-only and zero-default bolus drug cards omit or leave bolus inputs non-required", (t) => {
   const { controls } = setupControls(t);
   const dobu = controls.drugs.dobu;
@@ -1030,8 +1048,14 @@ test("infusion-only and zero-default bolus drug cards omit or leave bolus inputs
   assert.equal(milri.bolus.required, false);
 });
 
-test("gas supply UI distinguishes flowing low pressure (pipeline or backup cylinder) vs zero-flow loss", (t) => {
+test("gas supply UI prioritizes delivered FGF and distinguishes low pressure from zero-flow loss", (t) => {
   const { controls, $ } = setupControls(t);
+  controls.sync(makeState({
+    fgf: { o2: 2, air: 0, n2o: 0 },
+    fgf_delivered: { o2: 12.0, air: 0.0, n2o: 0.0 },
+    o2_connected: true,
+  }), 0);
+  assert.equal($("c-total-fgf").textContent, "12.0 L/min");
   const baseGas = {
     air_pipeline: true, air_pipeline_psig: 50, air_cylinder_open: false, air_cylinder_psig: 1900,
     air_source: "pipeline", air_available: true, air_scale: 1.0,
@@ -1527,34 +1551,7 @@ test("bedside exam in Exam & labs submits domains, renders findings newest-first
 });
 
 test("JS ROTEM C1-Hermite amplitude and ML match Python coagulation.py across lysis and prolonged-CT curves", () => {
-  const pyCases = JSON.parse(
-    execFileSync("python3", ["-B", "-c", `
-import json
-from anasim.physiology.coagulation import ROTEMChannelResult
-cases = [
-    dict(name="normal", ct_s=58.0, cft_s=85.0, alpha_deg=72.0, a5_mm=48.0, a10_mm=56.0, mcf_mm=64.0, li30_pct=99.0, ml_pct=3.0, tau_s=210.0),
-    dict(name="hyperfibrinolysis", ct_s=80.0, cft_s=150.0, alpha_deg=60.0, a5_mm=34.0, a10_mm=43.0, mcf_mm=50.0, li30_pct=45.0, ml_pct=75.0, tau_s=260.0),
-    dict(name="prolonged_ct", ct_s=950.0, cft_s=240.0, alpha_deg=50.0, a5_mm=22.0, a10_mm=30.0, mcf_mm=42.0, li30_pct=60.0, ml_pct=55.0, tau_s=310.0),
-    dict(name="slow_clot", ct_s=120.0, cft_s=480.0, alpha_deg=35.0, a5_mm=15.0, a10_mm=24.0, mcf_mm=38.0, li30_pct=92.0, ml_pct=18.0, tau_s=520.0),
-]
-times = [0, 300, 600, 1200, 1800, 1980, 2100, 2700]
-out = []
-for c in cases:
-    ch = ROTEMChannelResult(
-        ct_s=c["ct_s"], cft_s=c["cft_s"], alpha_deg=c["alpha_deg"],
-        a5_mm=c["a5_mm"], a10_mm=c["a10_mm"], mcf_mm=c["mcf_mm"],
-        li30_pct=c["li30_pct"], ml_pct=c["ml_pct"], tau_s=c["tau_s"],
-    )
-    samples = []
-    for t in times:
-        amp = ch.amplitude_at(float(t))
-        prog = ch.progress_at(float(t))
-        samples.append(dict(t=t, amp=amp, mcf_mm=prog["mcf_mm"], ml_pct=prog["ml_pct"]))
-    out.append(dict(ch=c, samples=samples))
-print(json.dumps(out))
-`], { cwd: new URL("..", import.meta.url), encoding: "utf8" }),
-  );
-  for (const { ch, samples } of pyCases) {
+  for (const { ch, samples } of ROTEM_CASES) {
     for (const s of samples) {
       const jsAmp = rotemAmplitudeAt(ch, s.t);
       assert.ok(Math.abs(jsAmp - s.amp) < 1e-6, `${ch.name} t=${s.t}: js=${jsAmp} py=${s.amp}`);
@@ -1583,8 +1580,10 @@ test("manual breath honors sub-deliverable APL/mask floors and rigidity banner d
 
 test("blocked lipid and defibrillator shock responses display clinical feedback without clearing UI", async (t) => {
   const blockedFeedback = { level: "blocked", code: "test_block", message: "Blocked for safety." };
+  const sent = [];
   const { controls, $ } = setupControls(t, {
     send: async (cmd, args) => {
+      sent.push([cmd, args]);
       if ((cmd === "fluid" && args?.kind === "lipid") || cmd === "lipid_rate" || cmd === "shock") {
         return { feedback: blockedFeedback };
       }
@@ -1603,16 +1602,7 @@ test("blocked lipid and defibrillator shock responses display clinical feedback 
   await $("c-shock").onclick();
   assert.equal($("clinical-feedback").hidden, false);
   assert.equal($("clinical-feedback-text").textContent, "Blocked for safety.");
-});
-
-test("neuraxial epidural remove handles null command response without throwing", async (t) => {
-  const { controls, $ } = setupControls(t, {
-    send: async (cmd) => (cmd === "neuraxial_epidural_catheter" ? null : {}),
-  });
-  controls.sync(makeState({ neuraxial: { epidural_catheter: true, epidural_rate_ml_hr: 8 } }), 5);
-  controls.epiduralRateDraft = true;
-  await $("c-epidural-remove").onclick();
-  assert.equal(controls.epiduralRateDraft, false);
+  assert.deepEqual(sent.map(([cmd]) => cmd), ["fluid", "shock"]);
 });
 
 test("albuterol MDI card renders in medications tab and submits puff dose", async (t) => {

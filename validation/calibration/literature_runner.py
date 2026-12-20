@@ -1019,7 +1019,7 @@ def _build_tiva_arms_cached() -> tuple[TivaArmSpec, ...]:
         eval_slice=slice(371, 373),
     ))
 
-    # 30. Nakasuji 2021 Group Y (n=28, w=1.0, age 30, 13M/15F, 64.3 kg; propofol 2 mg/kg bolus +
+    # 30. Nakasuji and Nakasuji 2021 Group Y (n=28, w=1.0, age 30, 13M/15F, 64.3 kg; propofol 2 mg/kg bolus +
     # simultaneous remifentanil 0.3 mcg/kg/min, Ringer's acetate 200 mL/h, two-hand mask vent PEEP 0
     # RR 10 I:E 1:2 FiO2 1.0, 0/28 rescue, fixed 5-min pre-intubation MAP/CO/HR).
     spec_nak = PatientSpec(age=30.0, height_cm=165.0, weight_kg=64.3, sex="female", baseline_map=83.0, baseline_hr=71.0)
@@ -1660,7 +1660,7 @@ def evaluate_anasim_literature(
     malan_preload_ml: float = 0.0,
     executor: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
-    """Run all 29 TIVA arms (and optionally all 8 sevoflurane endpoints) for one AnaSim configuration."""
+    """Run all 30 TIVA arms (and optionally all 8 sevoflurane endpoints) for one AnaSim configuration."""
     out: dict[str, Any] = {
         "generated": utc_date(),
         "overrides": hemo_overrides or {},

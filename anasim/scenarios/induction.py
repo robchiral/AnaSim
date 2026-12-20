@@ -60,13 +60,13 @@ def _require_tiva_handover_depth(engine) -> tuple[bool, str]:
 
 
 def _maintained(engine) -> bool:
-    hypnotic_running = infusion_running(engine, "propofol", "etomidate", "ketamine", "midazolam")
+    hypnotic_running = infusion_running(engine, "propofol", "ketamine", "midazolam")
     volatile_delivering = (
         engine.circuit.vaporizer_on
         and engine.circuit.vaporizer_setting > 0.0
         and engine.circuit.fgf_total() > 0.0
     )
-    return (hypnotic_running or volatile_delivering) and loss_of_response(engine) > 0.9
+    return (hypnotic_running or volatile_delivering) and loss_of_response(engine, dex_sedation=False) > 0.9
 
 
 def _tracheal_placement_confirmed(engine) -> bool:
@@ -141,7 +141,8 @@ def _preoxygenate() -> ScenarioStep:
 
 def _require_loc(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
-    if loss_of_response(engine) >= 0.85 or (math.isfinite(bis) and bis < 65.0):
+    ga_loc = loss_of_response(engine, dex_sedation=False)
+    if ga_loc >= 0.85 or (math.isfinite(bis) and bis < 65.0 and ga_loc >= 0.15):
         return True, ""
     return False, "Awaiting loss of consciousness (check Neuro in Exam & labs)"
 

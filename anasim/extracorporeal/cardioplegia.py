@@ -358,17 +358,26 @@ class CardioplegiaController:
             self.breakthrough = False
             self.reperfusion_pending = False
 
+    def estimate_cs_pressure(self, *, viscosity_ratio: float = 1.0) -> float:
+        """Estimate retrograde coronary sinus pressure (mmHg) for current active infusion settings."""
+        if not self.active_infusion or self.infusion_stalled or self.route != "retrograde":
+            return 0.0
+        rec = self.recipe(self.protocol, self.phase)
+        visc_safe = clamp(float(viscosity_ratio), 0.2, 10.0) if math.isfinite(viscosity_ratio) else 1.0
+        eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
+        cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
+        return self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
+
     def step(
         self,
         dt: float,
         *,
         cross_clamped: bool,
         core_temp_c: float,
-        patient_k_meq_l: float,
-        patient_mg_mmol_l: float,
+        patient_k_meq_l: float = 4.0,
+        patient_mg_mmol_l: float = 0.9,
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
-        max_crystalloid_ml: float | None = None,
         max_delivered_ml: float | None = None,
         blood_supply_available: bool = True,
         coronary_perfusion: float = 1.0,
@@ -423,9 +432,6 @@ class CardioplegiaController:
             if blood_frac > 0.0 and not blood_supply_available:
                 delivered_ml = 0.0
             else:
-                if max_crystalloid_ml is not None and rec.crystalloid_fraction > 0.0:
-                    max_cryst = float(max_crystalloid_ml) if math.isfinite(max_crystalloid_ml) else 0.0
-                    delivered_ml = min(delivered_ml, max(0.0, max_cryst) / rec.crystalloid_fraction)
                 if max_delivered_ml is not None:
                     max_del = float(max_delivered_ml) if math.isfinite(max_delivered_ml) else 0.0
                     delivered_ml = min(delivered_ml, max(0.0, max_del))
@@ -444,12 +450,9 @@ class CardioplegiaController:
                 self._dose_recorded = True
                 self.dose_count += 1
                 self.doses_this_clamp += 1
-                self.last_protocol_used = rec.protocol
+                if not self.last_protocol_used:
+                    self.last_protocol_used = rec.protocol
                 self.reperfusion_pending = True
-                if self.route == "antegrade":
-                    self.had_antegrade_this_clamp = True
-                else:
-                    self.had_retrograde_this_clamp = True
 
             delivered_l = delivered_ml / 1000.0
             out.delivered_total_ml = delivered_ml
@@ -462,8 +465,6 @@ class CardioplegiaController:
             out.infusate_temp_c = self.temp_c
 
             self.total_crystalloid_ml += out.net_crystalloid_ml
-            if meaningful_dose:
-                self.time_since_dose_s = 0.0
 
             # Delivery pressure mechanics (Partington 1989; Ikonomidis 1994; Allen 1995).
             if delivered_ml >= unthrottled_ml - 1e-9:
@@ -490,8 +491,8 @@ class CardioplegiaController:
                 out.delivery_pressure_mmhg = cs_p
                 out.coronary_sinus_pressure_mmhg = cs_p
                 # Retrograde bypasses epicardial stenoses but underperfuses the RV free wall
-                # (Partington 1989; Allen 1995); warm retrograde requires >=200 mL/min to limit
-                # coronary venous acidosis (Ikonomidis 1994). Blend smoothly across 22-26 °C.
+                # (canine Partington 1989; human Allen 1995); warm retrograde requires >=200 mL/min
+                # to limit coronary venous acidosis (Ikonomidis 1994). Blend smoothly across 22-26 °C.
                 warm_blend = clamp01((self.temp_c - 22.0) / 4.0)
                 warm_cov = 0.84 * (0.72 + 0.28 * clamp01((realized_flow - 50.0) / 150.0))
                 base_cov = 0.90 + warm_blend * (warm_cov - 0.90)
@@ -511,6 +512,18 @@ class CardioplegiaController:
             self.protection = max(self.protection, min(1.0, self.protection + (target_prot - self.protection) * -math.expm1(-delivered_ml / 220.0)))
             if self.protection >= 0.25:
                 self._arrest_achieved = True
+            adequate_vol_ml = min(100.0, 0.25 * rec.default_volume_ml)
+            adequate_dose = self._dose_delivered_ml >= adequate_vol_ml and self.protection >= 0.25
+            if adequate_dose:
+                self.time_since_dose_s = 0.0
+                self.breakthrough = False
+                self.last_protocol_used = rec.protocol
+                if self.route == "antegrade":
+                    self.had_antegrade_this_clamp = True
+                else:
+                    self.had_retrograde_this_clamp = True
+            elif self.time_since_dose_s > 0.0:
+                self.time_since_dose_s *= math.exp(-delivered_ml / max(50.0, adequate_vol_ml))
             if rec.phase == "hot_shot":
                 # Retrograde-only warm reperfusion leaves RV free-wall O2 extraction elevated (Allen 1995);
                 # aerobic energy recovery requires oxygenated post-oxygenator perfusate.
@@ -521,8 +534,6 @@ class CardioplegiaController:
                 out.hot_shot_energy_boost = (
                     hot_shot_base * o2_avail * (delivered_ml / max(100.0, rec.default_volume_ml))
                 )
-            if meaningful_dose:
-                self.breakthrough = False
         else:
             self.last_cs_pressure_mmhg = 0.0
             # Passive ambient/mediastinal equilibration continues under cross-clamp regardless of hold/protection.

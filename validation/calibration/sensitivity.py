@@ -1,11 +1,12 @@
 """One-at-a-time (±25%) signed sensitivity analysis for AnaSim TIVA and sevoflurane calibration.
 
 Evaluates parameter identifiability and local optimality across the TIVA and sevoflurane suites:
-- Perturbs all 24 TIVA and surgical-stimulus parameters (splitting propofol age tables into
+- Perturbs all 26 TIVA and surgical-stimulus parameters (splitting propofol age tables into
   all-age baseline vs elderly excess above age 65, stepping boundary parameter
   hr_feedback_anesthetic_depression = 1.0 downward only to 0.75, stepping zero-valued
-  sl_remi_sv by ±0.03, and including CLINICAL_STRETCH, CLINICAL_INTENSITY, and
-  stim_sustained_surgery tonic_svr_fraction) plus all 10 sevoflurane and overlap parameters.
+  sl_remi_sv by ±0.03, and including CLINICAL_STRETCH, CLINICAL_INTENSITY,
+  CV_OPIOID_HR_C50, and stim_sustained_surgery tonic_svr_fraction) plus all 10 sevoflurane
+  and overlap parameters.
 - Outputs signed standardized shifts (delta / sqrt(SE^2 + tau^2) for literature arms,
   delta / sqrt(SE^2 + tau_V^2) for VitalDB targets, including Age >= 70 and HTN contrasts),
   plus J_TIVA and J_sevo local-optimality diagnostics.
@@ -112,7 +113,7 @@ class ParamSpec:
 
 
 def build_param_specs() -> list[ParamSpec]:
-    """Construct all 24 TIVA + 10 sevoflurane perturbation specifications from current defaults."""
+    """Construct all 26 TIVA + 10 sevoflurane perturbation specifications from current defaults."""
     cfg = HemodynamicConfig()
 
     def _pm25(key: str, label: str, domain: str, val: float, field: str | None = None) -> ParamSpec:
@@ -353,7 +354,7 @@ def _eval_sevo_config(
 ) -> dict[str, Any]:
     ov = override or {}
     lit = evaluate_anasim_literature(
-        hemo_overrides=ov or None, workers=5, include_tiva=False, include_sevo=True, executor=executor,
+        hemo_overrides=ov or None, workers=workers, include_tiva=False, include_sevo=True, executor=executor,
     )
     ind_only = mode == "quick"
     sevo_res = _run_pool_persistent(
@@ -380,9 +381,8 @@ def _eval_sevo_config(
 def _tiva_target_vector(res: dict[str, Any]) -> dict[str, tuple[float, float]]:
     """Return {target_name: (value, denominator)} for signed standardized shift heat map."""
     out: dict[str, tuple[float, float]] = {}
-    # Literature group averages + key individual trials
+    # Per-arm literature targets
     lr = res["lit_rows"]
-    # Selected representative literature columns + full per-arm map
     for aid, r in lr.items():
         out[f"lit:{aid}"] = (float(r["model_pct"]), math.hypot(float(r["se_pct"]), TAU_PRIMARY))
     vm = res["tiva_vdb"]

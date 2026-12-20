@@ -80,7 +80,7 @@ def _fluid_given(engine) -> bool:
         sum(
             r.amount
             for r in engine.actions.since_event(
-                "high_spinal", ACTION_FLUID, labels=("crystalloid", "plasmalyte", "saline", "albumin", "colloid", "blood"),
+                "high_spinal", ACTION_FLUID, labels=("crystalloid", "plasmalyte", "saline", "colloid", "blood"),
             )
         )
         >= 500.0
@@ -260,8 +260,9 @@ def create_high_spinal() -> Scenario:
                 instruction=(
                     "Start <b>Bag-mask</b> ventilation on 100% O₂ in Machine as breathing weakens.<br><br>"
                     "<i>Do not wait passively for brainstem coma if ventilation is failing: give a cardiostable "
-                    "induction dose (<b>etomidate</b> or <b>ketamine</b>) to intubate "
-                    "early, or continue bag-mask support if unconsciousness has already developed.</i>"
+                    "induction dose (<b>etomidate</b> or <b>ketamine</b>) with a neuromuscular blocker "
+                    "(<b>rocuronium</b> or <b>succinylcholine</b>) to intubate early, or continue bag-mask "
+                    "support if unconsciousness has already developed.</i>"
                 ),
                 check_requirements=check_assist_vent,
                 target_tab="Machine",

@@ -612,14 +612,15 @@ def test_light_monitor_parity_across_critical_states(engine_factory, advance_tim
         full = engine_factory(
             config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=5),
             start=True,
-            coronary_flow_reserve=1.6,
+            coronary_flow_reserve=1.1,
         )
         light = copy.deepcopy(full)
         for eng in (full, light):
             eng.set_rhythm(RhythmType.AFIB)
             eng.charge_defibrillator()
-        advance_time(full, 8.0, dt=0.5, monitors=True)
-        advance_time(light, 8.0, dt=0.5, monitors=False)
+        advance_time(full, 20.0, dt=0.5, monitors=True)
+        advance_time(light, 20.0, dt=0.5, monitors=False)
+        assert full.hemo.coronary.ischemia > 0.02
         full.defibrillate(synchronized=True)
         light.defibrillate(synchronized=True)
         advance_time(full, 5.0, dt=0.5, monitors=True)
@@ -634,6 +635,7 @@ def test_light_monitor_parity_across_critical_states(engine_factory, advance_tim
         full.hemo.coronary.injury = light.hemo.coronary.injury = 0.96
         advance_time(full, 1.0, dt=0.1, monitors=True)
         advance_time(light, 1.0, dt=0.1, monitors=False)
+        assert full._pulseless_s > 0.5
         assert abs(full._pulseless_s - light._pulseless_s) < 1e-6
         return
 
@@ -649,9 +651,8 @@ def test_light_monitor_parity_across_critical_states(engine_factory, advance_tim
         assert light.state.display_spo2 == pytest.approx(full.state.display_spo2, abs=0.5)
         assert light.state.display_bis == pytest.approx(full.state.display_bis, abs=0.2)
         assert set(light.state.alarms.keys()) == set(full.state.alarms.keys())
-        assert (light.nmb.reading is not None) == (full.nmb.reading is not None)
-        if full.nmb.reading is not None and light.nmb.reading is not None:
-            assert light.nmb.reading.count == full.nmb.reading.count
+        assert full.nmb.reading is not None and light.nmb.reading is not None
+        assert light.nmb.reading.count == full.nmb.reading.count
         assert light.rng.random() == pytest.approx(full.rng.random(), abs=1e-12)
         return
 
@@ -922,3 +923,190 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
     assert new_mass == pytest.approx(old_mass, rel=1e-6)
     rotem = eng.coagulation.compute_rotem(ph=-math.inf, drawn_at=math.nan)
     assert math.isfinite(rotem.drawn_at) and rotem.progress_at(math.nan)["elapsed_run_s"] == 0.0
+
+    # Additional direct-model crash, constructor-validation, and +inf sign-inversion guards.
+    from anasim.machine.gas_supply import GasSource
+    from anasim.monitors.cardiac_cycle import CardiacCycle
+    from anasim.monitors.spo2 import SpO2Monitor, pulse_ox_methemoglobin_spo2
+    from anasim.patient.patient import Patient
+    from anasim.patient.pd.anesthesia import ClinicalResponseModel
+    from anasim.patient.pd.nmba import TOFModel
+    from anasim.physiology.arrhythmia import antiarrhythmic_effects
+    from anasim.physiology.cerebral import CerebralModel
+    from anasim.physiology.coagulation import CoagulationModel
+    from anasim.physiology.embolism import PulmonaryEmbolismModel
+    from anasim.physiology.fluids import CrystalloidKinetics
+    from anasim.physiology.neuraxial import NeuraxialModel
+    from anasim.physiology.pacing import CardiacPacemaker
+    from anasim.physiology.plasma_buffers import PlasmaBuffers
+    from anasim.physiology.resp_mech import RespiratoryMechanics
+    from anasim.physiology.respiration import RespiratoryModel
+    from anasim.physiology.thermal import ThermalModel
+    from anasim.physiology.toxicity import LocalAnestheticToxicity
+
+    pt = Patient()
+    assert math.isfinite(RespiratoryModel(pt).step(1.0, 0.0, 0.0, 0.21, lung_volume_l=0.0).pa_co2)
+    assert math.isfinite(SpO2Monitor().step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, math.inf, 1.0))
+    for extreme_ph in (110.0, 500.0, -500.0):
+        c_buf = PlasmaBuffers(42.0, 1.1).contents(extreme_ph)
+        assert all(math.isfinite(x) for x in c_buf)
+    with pytest.raises(ValueError):
+        RespiratoryMechanics().sine_segment(math.nan, 0.5, 1.0)
+
+    with pytest.raises(ValueError):
+        CerebralModel(baseline_map=math.nan, baseline_hb=14.0)
+    with pytest.raises(ValueError):
+        NeuraxialModel(height_cm=math.inf)
+    with pytest.raises(ValueError):
+        CrystalloidKinetics(central_ml=math.nan)
+    with pytest.raises(ValueError):
+        GasSource("o2", 660.0, 1900.0, 500.0, pipeline_pressure_psig=math.nan)
+    with pytest.raises(ValueError):
+        PulmonaryEmbolismModel(reference_weight_kg=math.nan)
+    with pytest.raises(ValueError):
+        CoagulationModel(act_sensitivity_scale=math.inf)
+
+    # +inf inputs must saturate to upper bounds rather than collapsing to zero (sign inversion).
+    assert ClinicalResponseModel(age=40.0).tolerance(2.0, 0.0, intensity=math.inf) < 0.05
+    tof_inf = TOFModel(pt)
+    tof_inf._ce = 0.25
+    assert tof_inf.pharyngeal_tone_fraction(mac_sevo=math.inf) < tof_inf.pharyngeal_tone_fraction(mac_sevo=0.0)
+    assert tof_inf.compute_tof_from_ce(0.0, neostigmine_ce=1.0, sux_ce=math.inf) == pytest.approx(100.0)
+    assert tof_inf.twitch_block(0.0, neostigmine_ce=1.0, sux_ce=math.inf) == pytest.approx(0.0)
+    tof_inf._ce = 0.0
+    tof_inf.neostigmine_ce = 1.0
+    assert tof_inf.pharyngeal_tone_fraction(sux_ce=math.inf) == pytest.approx(1.0)
+    assert math.isfinite(ThermalModel(pt).vasoconstriction_threshold(neuraxial_vc_shift_c=math.inf))
+    assert antiarrhythmic_effects(3.0, 0.0, last_block=math.inf)[0] < antiarrhythmic_effects(3.0, 0.0, last_block=0.0)[0]
+    lat = LocalAnestheticToxicity(weight=70.0)
+    lat.step(
+        1.0, neural_ce=0.0, cardiac_ce=math.inf, ph=7.4, propofol_ce=0.0,
+        midazolam_ce=0.0, mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
+    )
+    assert lat.conduction_block > 0.5
+    assert CardiacPacemaker().capture_threshold_ma(ischemia=math.inf) > 10.0
+    assert pulse_ox_methemoglobin_spo2(math.inf, 0.0) >= 80.0
+    cyc = CardiacCycle()
+    sample = cyc.step(0.5, hr=math.inf, rhythm_type=RhythmType.SINUS)
+    assert sample.organized and math.isfinite(sample.measured_hr) and sample.measured_hr > 0.0
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["obstruction_release", "empty_reservoir", "volatile_washin", "last_collapse", "hyperosmolar", "pneumo_co2"],
+)
+def test_closed_circuit_o2_n2_conservation_and_fast_transient_dt_invariance(engine_factory, advance_time, case: str):
+    """Closed-circuit O2/N2 mass conservation survives obstruction release and empty-reservoir
+    contraction, and fast transients (LAST, volatile wash-in, hyperosmolar, pneumo)
+    converge across fine vs coarse dt."""
+    if case == "obstruction_release":
+        res_vols = []
+        for dt in (0.05, 1.0):
+            eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=81), start=True)
+            eng.set_fgf(0.0, 0.0, 0.0)
+            eng.set_airway_obstruction(1.0)
+            advance_time(eng, 120.0, dt=dt, monitors=False)
+            eng.set_airway_obstruction(0.0)
+            advance_time(eng, 30.0, dt=dt, monitors=False)
+            res_vols.append(eng.circuit.reservoir_volume)
+        assert abs(res_vols[0] - res_vols[1]) < 0.02
+    elif case == "empty_reservoir":
+        empty_res, empty_o2 = [], []
+        for dt in (0.05, 2.0):
+            empty = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=82), start=True)
+            empty.set_fgf(0.0, 0.0, 0.0)
+            empty.circuit.reservoir_volume = 0.0
+            advance_time(empty, 30.0, dt=dt, monitors=False)
+            empty_res.append(empty.circuit.reservoir_volume)
+            empty_o2.append(empty.resp.gas_transport.oxygen_l)
+        assert abs(empty_res[0] - empty_res[1]) < 0.01
+        assert abs(empty_o2[0] - empty_o2[1]) < 0.002
+    elif case == "volatile_washin":
+        sevos, n2os = [], []
+        for dt in (0.05, 2.0):
+            e = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=83), start=True)
+            e.set_fgf(4.0, 0.0, 6.0)
+            e.set_vaporizer(8.0)
+            advance_time(e, 40.0, dt=dt, monitors=False)
+            sevos.append(e.state.mac_sevo)
+            n2os.append(e.state.mac_n2o)
+        assert abs(sevos[0] - sevos[1]) / max(1e-6, sevos[0]) < 0.03
+        assert abs(n2os[0] - n2os[1]) / max(1e-6, n2os[0]) < 0.03
+    elif case == "last_collapse":
+        maps = []
+        for dt in (0.05, 2.0):
+            el = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=84), start=True)
+            el.trigger_last_crisis("bupivacaine", 150.0)
+            el.give_lipid_emulsion(150.0)
+            el.give_drug_bolus("epi", 100.0)
+            advance_time(el, 40.0, dt=dt, monitors=False)
+            maps.append(el.state.map)
+        assert abs(maps[0] - maps[1]) / max(10.0, maps[0]) < 0.04
+    elif case == "hyperosmolar":
+        osm_vals = []
+        for dt in (0.05, 2.0):
+            eb = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=85), start=True)
+            eb.give_sodium_bicarbonate(150.0)
+            advance_time(eb, 20.0, dt=dt, monitors=False)
+            osm_vals.append(eb.hemo._hyperosmolar_load)
+        assert osm_vals[0] > 1e-3
+        assert abs(osm_vals[0] - osm_vals[1]) / max(1e-3, osm_vals[0]) < 0.06
+    else:
+        from anasim.physiology.pneumoperitoneum import PneumoperitoneumModel
+
+        pneumo_co2 = []
+        for dt in (0.05, 2.0):
+            pm = PneumoperitoneumModel()
+            pm.start(iap_mmhg=15.0)
+            for _ in range(round(10.0 / dt)):
+                pm.step(dt, circulation=1.0)
+            pneumo_co2.append(pm.co2_absorption_ml_min(200.0))
+        assert abs(pneumo_co2[0] - pneumo_co2[1]) / max(1.0, pneumo_co2[0]) < 0.03
+
+
+def test_zero_dt_sync_idempotency_and_zero_flow_baro_setpoint(engine_factory, advance_time):
+    """Two-call sync_state_from_models is idempotent across inhaled/hemo/resp/glucose,
+    paused PEEP toggles do not drift EtCO2, and VFIB cache invalidation preserves _baro_setpoint."""
+    from anasim.core.projection import sync_state_from_models
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=86), start=True)
+    eng.set_fgf(2.0, 0.0, 4.0)
+    eng.set_vaporizer(2.0)
+    advance_time(eng, 30.0, dt=0.5, monitors=False)
+    sync_state_from_models(eng)
+    snap1 = (eng.state.et_sevo, eng.state.et_n2o, eng.state.et_mac, eng.state.map, eng.hemo.state.pvr)
+    sync_state_from_models(eng)
+    snap2 = (eng.state.et_sevo, eng.state.et_n2o, eng.state.et_mac, eng.state.map, eng.hemo.state.pvr)
+    assert snap2 == pytest.approx(snap1, abs=1e-4)
+
+    # sync_electrolyte_effects invalidates cached hemo state immediately.
+    orig_ca = eng.hemo.fluids.amounts["calcium"]
+    eng.hemo.fluids.amounts["calcium"] = orig_ca * 0.45
+    eng.hemo.sync_electrolyte_effects(7.40)
+    map_low_ca = eng.hemo.state.map
+    eng.hemo.fluids.amounts["calcium"] = orig_ca
+    eng.hemo.sync_electrolyte_effects(7.40)
+    assert eng.hemo.state.map > map_low_ca + 2.0
+
+    # Paused lung-volume / PEEP toggles (dt == 0) do not drift EtCO2 across 20 cycles.
+    eng.resp.step(0.0, 0.0, 0.0, eng.state.mv, fio2=0.5, lung_volume_l=2.2)
+    etco2_start = eng.resp.state.etco2
+    for i in range(20):
+        eng.resp.step(0.0, 0.0, 0.0, eng.state.mv, fio2=0.5, lung_volume_l=2.6 if i % 2 == 0 else 2.2)
+    assert eng.resp.state.etco2 == pytest.approx(etco2_start, abs=1e-6)
+
+    # GlucoseModel.sync_circulation refreshes public .state immediately.
+    g0 = eng.glucose.state.glucose_mg_dl
+    eng.hemo.fluids.glucose_mmol += 40.0
+    eng.glucose.sync_circulation(1.0)
+    assert eng.glucose.state.glucose_mg_dl > g0 + 30.0
+
+    # VFIB + cache invalidation must not drift _baro_setpoint.
+    vf = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=87), start=True)
+    vf.set_rhythm("VFIB")
+    advance_time(vf, 5.0, dt=1.0, monitors=False)
+    sp0 = vf.hemo._baro_setpoint
+    for _ in range(15):
+        vf.hemo.invalidate_state_cache()
+        advance_time(vf, 2.0, dt=1.0, monitors=False)
+    assert vf.hemo._baro_setpoint == pytest.approx(sp0, abs=1e-4)

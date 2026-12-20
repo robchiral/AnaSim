@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize
 
 from anasim.core import runtime as runtime_core
 from anasim.core.engine import SimulationEngine
@@ -1067,6 +1066,8 @@ def fit(stats: np.ndarray):
         residual_squares = (squares - 2.0 * mean * total + count * mean**2).sum(axis=1)
         quadratic = (residual_squares - between / (within + n * between) * residual**2) / within
         return 0.5 * np.sum((n - 1.0) * np.log(within) + np.log(within + n * between) + quadratic)
+
+    from scipy.optimize import minimize
 
     start = [*(total.sum(axis=0) / np.maximum(count.sum(axis=0), 1.0)), np.log(5.0), np.log(10.0)]
     result = minimize(negative_log_likelihood, start, method="L-BFGS-B")

@@ -198,14 +198,14 @@ class CardiacPacemaker:
             t_c = float(temp_c)
             be = float(base_excess)
         else:
-            isch = clamp01(ischemia) if math.isfinite(ischemia) else 0.0
-            hyp = clamp01(hypoxia) if math.isfinite(hypoxia) else 0.0
-            ef = clamp01(energy_failure) if math.isfinite(energy_failure) else 0.0
-            hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else 0.0
-            sb = clamp01(sodium_block) if math.isfinite(sodium_block) else 0.0
-            mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else 0.0
+            isch = clamp01(ischemia) if math.isfinite(ischemia) else (1.0 if ischemia > 0.0 else 0.0)
+            hyp = clamp01(hypoxia) if math.isfinite(hypoxia) else (1.0 if hypoxia > 0.0 else 0.0)
+            ef = clamp01(energy_failure) if math.isfinite(energy_failure) else (1.0 if energy_failure > 0.0 else 0.0)
+            hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else (1.0 if hyperkalemia_block > 0.0 else 0.0)
+            sb = clamp01(sodium_block) if math.isfinite(sodium_block) else (1.0 if sodium_block > 0.0 else 0.0)
+            mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else (1.0 if magnesium_block > 0.0 else 0.0)
             t_c = float(temp_c) if math.isfinite(temp_c) else 37.0
-            be = float(base_excess) if math.isfinite(base_excess) else 0.0
+            be = float(base_excess) if math.isfinite(base_excess) else (100.0 if (be_val := float(base_excess)) == math.inf or be_val == -math.inf else 0.0)
             if (
                 isch <= 0.0
                 and hyp <= 0.0

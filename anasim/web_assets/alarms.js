@@ -55,7 +55,7 @@ function alarmSide(raw) {
   return typeof raw === "string" ? raw : raw?.low ? "low" : raw?.high ? "high" : "";
 }
 
-export function o2SupplyState(controls) {
+function o2SupplyState(controls) {
   const disconnected = controls ? controls.o2_connected === false : false;
   const gs = controls?.gas_supply;
   const flowing = !disconnected
@@ -64,9 +64,56 @@ export function o2SupplyState(controls) {
   return { disconnected, flowing };
 }
 
+function isAlarmSuppressed(key, side, { rhythm = false, apnea = false, desat = false, o2Disconnected = false, o2Flowing = true } = {}) {
+  if (!side) return true;
+  if (key === "O2Pipeline" && o2Disconnected && !o2Flowing) return true;
+  if (key === "HR" && rhythm) return true;
+  if (apnea && side === "low" && (key === "RR" || key === "EtCO2")) return true;
+  if (key === "SpO2" && side === "low" && desat) return true;
+  return false;
+}
+
+const EMPTY_TILES = new Map();
+
+// Active alarm signatures after applying banner suppression rules so hidden child
+// alarms never cancel an active 2-minute audio silence.
+export function activeAlarmSignatures(alarms, { controls = null, vitals = null } = {}) {
+  const active = alarms ?? {};
+  const keys = Object.keys(active);
+  const o2Disconnected = controls ? controls.o2_connected === false : false;
+  if (keys.length === 0 && !o2Disconnected) return new Map();
+  const map = new Map();
+  const rhythm = Boolean(RHYTHM_ALARMS.find(([key]) => active[key]));
+  const apnea = Boolean(alarmSide(active.Apnea));
+  const desat = Boolean(active.SpO2Desat);
+  const o2 = o2SupplyState(controls);
+  const ctx = { rhythm, apnea, desat, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
+  for (const key of keys) {
+    const side = alarmSide(active[key]);
+    if (isAlarmSuppressed(key, side, ctx)) continue;
+    if (key === "SpO2" && side === "low") {
+      map.set(key, vitals?.spo2 === null ? "low:no_signal" : "low:hypoxia");
+    } else if (key === "O2Supply") {
+      map.set(key, o2.disconnected && !o2.flowing ? `${side}:disconnected` : `${side}:low`);
+    } else {
+      map.set(key, side);
+    }
+  }
+  if (o2.disconnected && !map.has("O2Supply")) {
+    map.set("O2Supply", o2.flowing ? "low:low" : "low:disconnected");
+  }
+  return map;
+}
+
 // Returns banner messages in priority order and the alarm state of each numeric tile.
 export function describeAlarms(alarms, { controls = null, vitals = null, arterialLine = true } = {}) {
   const active = alarms ?? {};
+  const keys = Object.keys(active);
+  const o2Disconnected = controls ? controls.o2_connected === false : false;
+  const nibpFailed = !arterialLine && Boolean(vitals?.nibp_failed);
+  if (keys.length === 0 && !o2Disconnected && !nibpFailed) {
+    return { messages: [], tiles: EMPTY_TILES, severity: "normal" };
+  }
   const messages = [];
   const add = (key, text, priority, technical = false, timer = "") => messages.push({ key, text, priority, technical, timer });
   const rhythm = RHYTHM_ALARMS.find(([key]) => active[key]);
@@ -74,27 +121,25 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
   const desat = Boolean(active.SpO2Desat);
   const signalLost = vitals?.spo2 === null;
   const o2 = o2SupplyState(controls);
+  const o2Supply = Boolean(alarmSide(active.O2Supply));
+  const ctx = { rhythm: Boolean(rhythm), apnea, desat, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
 
   if (rhythm) add(rhythm[0], rhythm[1], "high");
   if (apnea) add("Apnea", "APNEA", "high", false, minutesSeconds(vitals?.apnea_s ?? NaN));
   if (o2.disconnected) {
     add("O2Supply", o2.flowing ? "O₂ SUPPLY LOW" : "O₂ SUPPLY DISCONNECTED", "high", true);
-  } else if (alarmSide(active.O2Supply)) {
+  } else if (o2Supply) {
     add("O2Supply", "O₂ SUPPLY LOW", "high", true);
   }
-  for (const [key, raw] of Object.entries(active)) {
-    const side = alarmSide(raw);
+  for (const key of keys) {
+    const side = alarmSide(active[key]);
     if (!side || RHYTHM_KEYS.has(key) || key === "O2Supply" || key === "Apnea") continue;
-    if (key === "O2Pipeline" && o2.disconnected && !o2.flowing) continue;
-    if (key === "HR" && rhythm) continue;
-    // Apnea supersedes the rate and end-tidal alarms it causes.
-    if (apnea && side === "low" && (key === "RR" || key === "EtCO2")) continue;
+    if (isAlarmSuppressed(key, side, ctx)) continue;
     if (key === "SpO2Desat") {
       add(key, "SpO₂ DESAT", "high");
     } else if (key === "ApneaBackup") {
       add(key, "APNEA BACKUP", "high");
     } else if (key === "SpO2" && side === "low") {
-      if (desat) continue;
       if (signalLost) add(key, "SpO₂ NO SIGNAL", "medium", true);
       else add(key, "SpO₂ LOW", "medium");
     } else if (key === "ST") {
@@ -105,7 +150,7 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
       add(key, `${LABELS[key] ?? key} ${side.toUpperCase()}`, HIGH_PRIORITY_ALARMS.has(key) ? "high" : "medium", TECHNICAL.has(key));
     }
   }
-  if (!arterialLine && vitals?.nibp_failed) add("NIBP", "NIBP FAILED", "low", true);
+  if (nibpFailed) add("NIBP", "NIBP FAILED", "low", true);
   messages.sort((a, b) => RANK[b.priority] - RANK[a.priority]);
 
   const tiles = new Map();
@@ -114,7 +159,7 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
     const critical = (name === "HR" && Boolean(rhythm))
       || (name === "SpO2" && desat)
       || (name === "FiO2" && side === "low")
-      || (name === "RR" && apnea);
+      || (name === "RR" && (apnea || Boolean(active.ApneaBackup)));
     const inop = name === "SpO2" && side === "low" && signalLost && !desat;
     if (side || critical) tiles.set(name, { side: critical ? "high" : side, critical, inop });
   }

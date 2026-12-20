@@ -454,19 +454,29 @@ def test_osmotic_water_plasma_partitioning_and_hyperglycemic_diuresis_refill(eng
 
 
 @pytest.mark.invariant
-def test_hypotonic_d5w_preserves_blood_volume_and_arrest_pre_oxy_uses_live_glucose(engine_factory, advance_time):
-    """Hypotonic D5W preserves blood volume without ghost collapse, and arrest pre_oxy ABG reads live glucose."""
+def test_hypotonic_d5w_preserves_blood_volume(engine_factory, advance_time):
+    """Hypotonic D5W distributes into ICF while preserving blood volume without ghost collapse."""
     d5 = engine_factory(
         config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, baseline_glucose=90.0,
     )
     bv0 = d5.hemo.blood_volume
+    icf0 = d5.hemo.fluids.icf_l
     d5.fluid_infusion_rate_ml_min = 100.0
     d5.give_d5w(1500.0)
     advance_time(d5, 1800.0, dt=10.0, monitors=False)
+    assert d5.state.fluid_in_ml >= 1490.0
+    assert d5.hemo.fluids.icf_l > icf0 + 0.05
     assert d5.hemo.blood_volume > bv0 - 300.0
 
-    # Venous/circuit blood gas reads live glucose rather than frozen arterial glucose during arrest.
+
+@pytest.mark.invariant
+def test_arrest_pre_oxy_blood_gas_reads_live_glucose(engine_factory, advance_time):
+    """Venous/circuit blood gas reads live glucose rather than frozen arterial glucose during arrest."""
+    d5 = engine_factory(
+        config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, baseline_glucose=90.0,
+    )
     d5.start_va_ecmo(blood_flow_l_min=0.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
     d5.set_rhythm("ASYSTOLE")
     advance_time(d5, 5.0, dt=1.0, monitors=False)
@@ -766,13 +776,13 @@ def test_polonsky_1988_catalano_1998_insulin_clearance_scaling():
 
 
 @pytest.mark.invariant
-def test_glucose_zero_dt_step_syncs_glucose_and_endogenous_insulin(engine_factory):
+def test_glucose_zero_dt_step_syncs_glucose(engine_factory):
     """GlucoseModel.step(0.0) refreshes state.glucose_mg_dl alongside arterial_glucose_mg_dl."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=15), start=False)
-    eng.hemo.fluids.infuse(50.0, 0.0, 1.0, "d50w")
+    eng.hemo.fluids.infuse(50.0, 50.0, 0.0, "d50w")
     gs = eng.glucose.step(0.0, fluids=eng.hemo.fluids)
     assert gs.glucose_mg_dl == pytest.approx(gs.arterial_glucose_mg_dl, abs=1e-6)
-    assert gs.glucose_mg_dl > 90.5
+    assert gs.glucose_mg_dl > 200.0
 
 
 @pytest.mark.clinical
@@ -807,33 +817,60 @@ def test_surgical_hyperglycemia_blunted_by_epidural_and_high_dose_opioid(engine_
     Schricker 2001 (remifentanil-based anesthesia lowers surgical endogenous glucose production):
     neuraxial analgesia and high-dose remifentanil attenuate intraoperative surgical hyperglycemia."""
     ga = engine_factory(
-        config=SimulationConfig(mode="steady_state", tci_enabled=True, dt=2.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        config=SimulationConfig(mode="steady_state", tci_enabled=False, dt=2.0, maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True, age=60.0, weight=70.0, height=170.0, sex="male", surgical_site="lower_abdominal",
     )
     eda = copy.deepcopy(ga)
     eda.place_epidural()
     eda.give_epidural_bolus("bupivacaine", 15.0)
     eda.set_epidural_infusion(8.0)
-    advance_time(eda, 1500.0, dt=2.0, monitors=False)
+    for _ in range(150):
+        eda.neuraxial.step(10.0, circulation=1.0)
+    advance_time(eda, 60.0, dt=5.0, monitors=False)
 
     hi_op = copy.deepcopy(ga)
-    hi_op.enable_tci("remi", 10.0)
-    advance_time(hi_op, 300.0, dt=2.0, monitors=False)
+    hi_op.give_drug_bolus("remi", 140.0)
+    hi_op.set_drug_rate("remi", 0.40)
+    advance_time(hi_op, 180.0, dt=5.0, monitors=False)
 
     g0_ga, g0_eda, g0_op = ga.state.glucose, eda.state.glucose, hi_op.state.glucose
     for eng in (ga, eda, hi_op):
         eng.start_disturbance("stim_sustained_surgery")
-        advance_time(eng, 5400.0, dt=5.0, monitors=False)
+        # Verify full-engine surgical stimulation + analgesia wiring for 15 min, then continue directly to 90 min.
+        advance_time(eng, 900.0, dt=10.0, monitors=False)
+    assert eda.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min
+    assert hi_op.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min
 
-    d_ga = ga.state.glucose - g0_ga
-    d_eda = eda.state.glucose - g0_eda
-    d_op = hi_op.state.glucose - g0_op
+    from anasim.core.utils import hill_function
+
+    for eng in (ga, eda, hi_op):
+        fb = eng.hemo.fluids
+        gm = eng.glucose
+        nx_keep = 0.30 + 0.70 * (1.0 - eng.neuraxial.surgical_analgesia(eng.patient.surgical_site))
+        op_ce = max(0.0, eng.state.opioid_ce)
+        op_keep = 1.0 - 0.45 * hill_function(op_ce - 3.0, 6.0, 1.5) if op_ce > 3.0 else 1.0
+        stim = nx_keep * op_keep
+        for _ in range(75 * 6):
+            gs = gm.step(10.0, fluids=fb, surgical_stimulation=stim)
+            fb.step(
+                10.0, ph=eng.state.ph, paco2=eng.state.pa_co2, resting_paco2=40.0,
+                renal_function=eng.patient.renal_function,
+                renal_clearance_factor=eng.patient.renal_clearance_factor,
+                renal_perfusion=eng.hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0,
+                insulin_k_uptake=gs.insulin_k_uptake,
+            )
+
+    d_ga = ga.glucose.state.glucose_mg_dl - g0_ga
+    d_eda = eda.glucose.state.glucose_mg_dl - g0_eda
+    d_op = hi_op.glucose.state.glucose_mg_dl - g0_op
     assert d_ga > 18.0
     assert d_eda < 0.65 * d_ga
     assert d_op < 0.80 * d_ga
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
 def test_non_diabetic_preop_stress_hyperglycemia_holds_baseline(engine_factory, advance_time):
     """Preoperative stress hyperglycemia (160 mg/dL in non-diabetic adult) holds near baseline
     during unstimulated anesthesia rather than artificially plunging toward 125 mg/dL."""

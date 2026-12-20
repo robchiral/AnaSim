@@ -280,8 +280,10 @@ export class Trends {
       const right = width - 8;
       const top = 8;
       const bottom = height - 18;
-      const x = (time) => left + (time - start) / (end - start) * (right - left);
-      const y = (value) => bottom - (value - low) / (high - low) * (bottom - top);
+      const xScale = (right - left) / (end - start);
+      const yScale = (bottom - top) / (high - low);
+      const x = (time) => left + (time - start) * xScale;
+      const y = (value) => bottom - (value - low) * yScale;
       const digits = series.digits ?? 0;
 
       ctx.font = font;
@@ -364,13 +366,17 @@ export class Trends {
         }
         if (discrete) {
           if (time !== cuffTime) {
-            ctx.moveTo(x(time) + 2.5, y(value));
-            ctx.arc(x(time), y(value), 2.5, 0, Math.PI * 2);
+            const px = left + (time - start) * xScale;
+            const py = bottom - (value - low) * yScale;
+            ctx.moveTo(px + 2.5, py);
+            ctx.arc(px, py, 2.5, 0, Math.PI * 2);
             cuffTime = time;
           }
         } else {
-          if (connected) ctx.lineTo(x(time), y(value));
-          else ctx.moveTo(x(time), y(value));
+          const px = left + (time - start) * xScale;
+          const py = bottom - (value - low) * yScale;
+          if (connected) ctx.lineTo(px, py);
+          else ctx.moveTo(px, py);
           connected = true;
         }
       }
@@ -396,17 +402,28 @@ export class Trends {
     const interval = Number(this.window.value) <= 900 ? 60 : 300;
     const latestBucket = Math.floor(end / interval) * interval;
     const earliestBucket = Math.ceil(start / interval) * interval;
-    const lastSample = this.samples.at(-1);
-    const lastEvent = this.events.at(-1);
+    let latestIdx = this.samples.length - 1;
+    while (latestIdx >= 0 && this.samples[latestIdx].time > latestBucket + 0.5) latestIdx--;
+    const latestSampleTime = latestIdx >= 0 ? this.samples[latestIdx].time : "";
+    let eventCount = 0;
+    let firstEventTime = "";
+    let lastEventTime = "";
+    for (const entry of this.events) {
+      if (entry.time >= start && entry.time <= end) {
+        if (eventCount === 0) firstEventTime = entry.time;
+        lastEventTime = entry.time;
+        eventCount++;
+      }
+    }
     const lastNmb = this.nmbRows.at(-1);
-    const tableKey = `${earliestBucket}|${latestBucket}|${interval}|${this.samples.length}|${lastSample?.time ?? ""}|${this.events.length}|${lastEvent?.time ?? ""}|${this.nmbRows.length}|${lastNmb?.[0] ?? ""}`;
+    const tableKey = `${earliestBucket}|${latestBucket}|${interval}|${latestSampleTime}|${eventCount}|${firstEventTime}|${lastEventTime}|${this.nmbRows.length}|${lastNmb?.[0] ?? ""}`;
     if (tableKey === this._lastTableKey) return;
     this._lastTableKey = tableKey;
     const rows = [];
     const tof = this.nmbRows.filter((row) => usableNmb(row, "tof"));
-    let index = this.samples.length - 1;
+    let index = latestIdx;
     let tofIndex = tof.length - 1;
-    for (let t = Math.floor(end / interval) * interval; t >= start; t -= interval) {
+    for (let t = latestBucket; t >= start; t -= interval) {
       while (index >= 0 && this.samples[index].time > t + 0.5) index--;
       if (index < 0) break;
       // The latest TOF ratio within one row interval, as a cuff reading would be charted.

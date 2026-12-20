@@ -141,24 +141,112 @@ def test_ventilation_capnograph_helper_avoids_class_mutation():
     assert calibrated.co2 > default_capno.co2 > 0.0
 
 
-def test_sevo_and_tiva_expanded_eligibility():
-    from validation.vitaldb import vitaldb_sevo, vitaldb_tiva
+@pytest.mark.parametrize(
+    ("cohort", "case_overrides", "tracks", "expected"),
+    [
+        pytest.param(
+            "vitaldb_sevo",
+            {"weight": "115", "intraop_ppf": "180", "intraop_ftn": "100", "asa": "3", "preop_htn": "1"},
+            {"Primus/INSP_SEVO": "1"},
+            True,
+            id="sevo_expanded",
+        ),
+        pytest.param(
+            "vitaldb_tiva",
+            {"weight": "115", "intraop_ppf": "0", "intraop_ftn": "0", "asa": "3", "preop_htn": "1"},
+            {"Orchestra/RFTN20_RATE": "1"},
+            True,
+            id="tiva_expanded",
+        ),
+        pytest.param(
+            "vitaldb_co",
+            {},
+            {
+                "EV1000/CO": "1", "EV1000/SV": "2", "Solar8000/HR": "3", "Solar8000/NIBP_MBP": "4",
+                "Primus/INSP_SEVO": "5", "Primus/EXP_SEVO": "6", "Primus/FIN2O": "7",
+            },
+            True,
+            id="co_eligible",
+        ),
+        pytest.param(
+            "vitaldb_co",
+            {},
+            {
+                "EV1000/CO": "1", "EV1000/SV": "2", "Solar8000/HR": "3", "Solar8000/NIBP_MBP": "4",
+                "Primus/INSP_SEVO": "5", "Primus/EXP_SEVO": "6", "Primus/FIN2O": "7",
+                "Orchestra/NEPI_RATE": "8",
+            },
+            False,
+            id="co_excludes_pressor",
+        ),
+        pytest.param(
+            "vitaldb_vasopressors",
+            {},
+            {
+                "Orchestra/PHEN_RATE": "1", "Solar8000/ART_MBP": "2", "Solar8000/HR": "3",
+                "Solar8000/NIBP_MBP": "4", "Primus/INSP_SEVO": "5", "Primus/FIN2O": "6",
+            },
+            True,
+            id="vaso_single_pressor",
+        ),
+        pytest.param(
+            "vitaldb_vasopressors",
+            {"intraop_ppf": "0"},
+            {
+                "Orchestra/PHEN_RATE": "1", "Solar8000/ART_MBP": "2", "Solar8000/HR": "3",
+                "Solar8000/NIBP_MBP": "4", "Primus/INSP_SEVO": "5", "Primus/FIN2O": "6",
+            },
+            True,
+            id="vaso_no_ppf_bolus",
+        ),
+        pytest.param(
+            "vitaldb_vasopressors",
+            {},
+            {
+                "Orchestra/PHEN_RATE": "1", "Orchestra/NEPI_RATE": "7", "Solar8000/ART_MBP": "2",
+                "Solar8000/HR": "3", "Solar8000/NIBP_MBP": "4", "Primus/INSP_SEVO": "5",
+                "Primus/FIN2O": "6",
+            },
+            False,
+            id="vaso_excludes_dual_pressor",
+        ),
+        pytest.param(
+            "vitaldb_sevo_bis",
+            {},
+            {"Primus/EXP_SEVO": "1", "Primus/FIN2O": "2", "BIS/BIS": "3", "BIS/SQI": "4"},
+            True,
+            id="sevo_bis_eligible",
+        ),
+        pytest.param(
+            "vitaldb_sevo_bis",
+            {},
+            {
+                "Primus/EXP_SEVO": "1", "Primus/FIN2O": "2", "BIS/BIS": "3", "BIS/SQI": "4",
+                "Orchestra/PPF20_RATE": "5",
+            },
+            False,
+            id="sevo_bis_excludes_tiva",
+        ),
+    ],
+)
+def test_vitaldb_cohort_eligibility_screens(cohort, case_overrides, tracks, expected):
+    import importlib
 
+    mod = importlib.import_module(f"validation.vitaldb.{cohort}")
     base_case = {
-        "weight": "115",
-        "intraop_ppf": "180",
+        "weight": "70",
+        "intraop_ppf": "120",
         "intraop_ftn": "100",
         "intraop_mdz": "0",
         "intraop_epi": "0",
         "intraop_rbc": "0",
         "intraop_ffp": "0",
         "intraop_ebl": "200",
-        "asa": "3",
-        "preop_htn": "1",
+        "asa": "2",
+        "preop_htn": "0",
+        **case_overrides,
     }
-    assert vitaldb_sevo.eligible(base_case, {"Primus/INSP_SEVO": "1"})
-    tiva_case = {**base_case, "intraop_ppf": "0", "intraop_ftn": "0"}
-    assert vitaldb_tiva.eligible(tiva_case, {"Orchestra/RFTN20_RATE": "1"})
+    assert bool(mod.eligible(base_case, tracks)) is expected
 
 
 def test_hemodynamic_replay_injects_inspired_sevoflurane(engine_factory):
@@ -200,7 +288,6 @@ def test_hemodynamic_replay_injects_inspired_sevoflurane(engine_factory):
 
 
 def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
-    from validation.vitaldb import vitaldb_co, vitaldb_temperature, vitaldb_vasopressors
     from validation.vitaldb.vitaldb_data import patient_from_case
     from validation.vitaldb.vitaldb_replay import (
         run_hemodynamic_replay,
@@ -249,26 +336,11 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert "| Other positions | 3 | 2.0 (" in md
     assert "| -4.0 (" in md and "| 1.0 (" in md
 
-    # Eligibility screens for CO/SV and single-pressor cohorts.
-    sevo_case = dict(
-        weight="70", intraop_ppf="120", intraop_ftn="100", intraop_mdz="0",
-        intraop_epi="0", intraop_rbc="0", intraop_ffp="0", intraop_ebl="200",
-        asa="2", preop_htn="0",
-    )
-    co_tracks = {
-        "EV1000/CO": "1", "EV1000/SV": "2", "Solar8000/HR": "3", "Solar8000/NIBP_MBP": "4",
-        "Primus/INSP_SEVO": "5", "Primus/EXP_SEVO": "6", "Primus/FIN2O": "7",
-    }
-    assert vitaldb_co.eligible(sevo_case, co_tracks)
-    assert not vitaldb_co.eligible(sevo_case, {**co_tracks, "Orchestra/NEPI_RATE": "8"})
 
-    vaso_tracks = {
-        "Orchestra/PHEN_RATE": "1", "Solar8000/ART_MBP": "2", "Solar8000/HR": "3",
-        "Solar8000/NIBP_MBP": "4", "Primus/INSP_SEVO": "5", "Primus/FIN2O": "6",
-    }
-    assert vitaldb_vasopressors.eligible(sevo_case, vaso_tracks)
-    assert vitaldb_vasopressors.eligible({**sevo_case, "intraop_ppf": "0"}, vaso_tracks)
-    assert not vitaldb_vasopressors.eligible(sevo_case, {**vaso_tracks, "Orchestra/NEPI_RATE": "7"})
+def test_vitaldb_vasopressor_unwrapping_and_temperature_curve_helpers():
+    from validation.vitaldb import vitaldb_temperature, vitaldb_vasopressors
+    from validation.vitaldb.vitaldb_data import patient_from_case
+
     # Syringe-swap unwrapping accumulates genuine resets to zero while ignoring 16-bit rollover glitches.
     unwrapped_swap = vitaldb_vasopressors._unwrap_zero_resets(np.array([0.0, 25.0, 50.0, 0.0, 10.0]))
     assert unwrapped_swap[-1] == pytest.approx(60.0)
@@ -276,6 +348,7 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert unwrapped_glitch[-1] == pytest.approx(65.54)
 
     # Thermal curve helper cools less under active forced-air warming than unwarmed.
+    patient = patient_from_case(dict(age="50", weight="70", height="170", sex="M"))
     unw_d30, unw_d60 = vitaldb_temperature._simulate_thermal_curve(
         patient, t0=36.6, elapsed_since_ind_s=900.0, fluid_ml_hr=500.0, active_warming=False,
     )
@@ -286,27 +359,8 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert wrm_d60 > unw_d60 + 0.3
 
 
-def test_vitaldb_sevo_bis_laparoscopy_pp_and_labs_validators(tmp_path):
-    from validation.vitaldb import (
-        vitaldb_labs,
-        vitaldb_laparoscopy,
-        vitaldb_pulse_pressure,
-        vitaldb_sevo_bis,
-    )
-
-    sevo_case = dict(
-        caseid="1", subjectid="1", age="55", weight="70", height="170", sex="M",
-        asa="2", preop_htn="0", approach="Open", position="Supine",
-        anestart="300", aneend="3900", opstart="600", opend="3600",
-        intraop_ppf="120", intraop_ftn="100", intraop_mdz="0", intraop_epi="0",
-        intraop_rbc="0", intraop_ffp="0", intraop_ebl="200",
-    )
-    # Sevoflurane -> BIS screening requires Primus/EXP_SEVO, BIS/BIS, BIS/SQI, no TIVA pump.
-    bis_tracks = {
-        "Primus/EXP_SEVO": "1", "Primus/FIN2O": "2", "BIS/BIS": "3", "BIS/SQI": "4",
-    }
-    assert vitaldb_sevo_bis.eligible(sevo_case, bis_tracks)
-    assert not vitaldb_sevo_bis.eligible(sevo_case, {**bis_tracks, "Orchestra/PPF20_RATE": "5"})
+def test_vitaldb_laparoscopy_and_pulse_pressure_helpers():
+    from validation.vitaldb import vitaldb_laparoscopy, vitaldb_pulse_pressure
 
     # Laparoscopy window helper computes paired compliance and VCO2 proxy from synthetic tracks.
     t = np.arange(0.0, 4000.0, 5.0)
@@ -349,7 +403,17 @@ def test_vitaldb_sevo_bis_laparoscopy_pp_and_labs_validators(tmp_path):
     assert vitaldb_pulse_pressure._pre_induction_bp(bp_map, 600.0, narrow_tracks.__getitem__) is None
     assert vitaldb_pulse_pressure._pre_induction_bp({"Solar8000/HR": "Solar8000/HR"}, 600.0, bp_tracks.__getitem__) is None
 
-    # Intraop labs helpers filter and group ABG panels chronologically and reject missing/implausible panels.
+
+def test_vitaldb_labs_abg_panel_grouping_and_exclusions(tmp_path):
+    from validation.vitaldb import vitaldb_labs
+
+    sevo_case = dict(
+        caseid="1", subjectid="1", age="55", weight="70", height="170", sex="M",
+        asa="2", preop_htn="0", approach="Open", position="Supine",
+        anestart="300", aneend="3900", opstart="600", opend="3600",
+        intraop_ppf="120", intraop_ftn="100", intraop_mdz="0", intraop_epi="0",
+        intraop_rbc="0", intraop_ffp="0", intraop_ebl="200",
+    )
     labs_csv = tmp_path / "labs.csv"
     labs_csv.write_text(
         "caseid,dt,name,result\n"

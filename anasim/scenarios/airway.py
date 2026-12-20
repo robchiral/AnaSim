@@ -85,9 +85,14 @@ def _sugammadex_wakeup_met(engine) -> bool:
     s = engine.state
     resp = engine.resp.state
     anesthetics_stopped = (
-        not infusion_running(engine, "propofol")
-        and not infusion_running(engine, "remi")
+        not infusion_running(
+            engine,
+            "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
+            "midazolam", "ketamine", "dexmedetomidine",
+        )
         and (not engine.circuit.vaporizer_on or engine.circuit.vaporizer_setting < 0.1)
+        and engine.circuit.fgf_n2o < 0.1
+        and not (engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent >= 0.1)
     )
     awake = math.isfinite(s.loc) and s.loc < 0.20
     min_vt_ml = 5.0 * engine.patient.predicted_body_weight()

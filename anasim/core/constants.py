@@ -116,7 +116,7 @@ class ThermalTuning:
     bair_hugger_gain_w_per_c: float = 10.6
     # Saturates forced-air convective transfer across large air-to-core gradients so
     # 38 °C maintenance matches draped OR balance while 43 °C avoids 3-hour overheating
-    # (Hynson 1992; Just 1993; Giesbrecht 1994).
+    # (Hynson and Sessler 1992; Just 1993; Giesbrecht 1994).
     bair_hugger_sat_delta_c: float = 3.5
     # Assumed; removes about 350 W at 39 °C, falling to zero at temp_min_c.
     surface_cooling_w_per_c: float = 25.0
@@ -125,3 +125,6 @@ class ThermalTuning:
     specific_heat_j_kg_k: float = 3470.0
     temp_min_c: float = 25.0
     temp_max_c: float = 42.0
+
+
+CPB_REPERFUSION_FLOW_L_MIN = 0.20  # Minimum arterial pump flow to trigger post-unclamp reperfusion rhythm roll

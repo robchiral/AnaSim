@@ -38,6 +38,8 @@ class PulmonaryEmbolismModel:
     """Combined model for massive PE and venous air embolism (VAE)."""
 
     def __init__(self, reference_weight_kg: float = 70.0) -> None:
+        if isinstance(reference_weight_kg, bool) or not math.isfinite(float(reference_weight_kg)) or float(reference_weight_kg) <= 0.0:
+            raise ValueError("reference_weight_kg must be finite and positive")
         # Scale central RV/PA air capacity with lean/reference weight rather than adipose mass.
         self.weight_kg = clamp(float(reference_weight_kg), 40.0, 110.0)
         # PE state
@@ -190,6 +192,8 @@ class PulmonaryEmbolismModel:
         """Start continuous surgical venous air entrainment with an optional initial bolus."""
         rate = clamp(finite_number("VAE entrainment rate", rate_ml_min), 0.0, 300.0)
         bolus = finite_number("VAE initial bolus", initial_bolus_ml)
+        if bolus < 0.0:
+            raise ValueError("VAE initial bolus must be non-negative")
         pulm_circ = clamp_finite(pulmonary_circulation, 0.0, 1.0, 0.0)
         if self.vae_air_ml <= 1e-4:
             self.vae_n2o_factor = 1.0
@@ -384,7 +388,7 @@ class PulmonaryEmbolismModel:
                     (self.pe_target_obstruction - self.pe_obstruction) * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)
                 )
             elif self.pe_obstruction > self.pe_target_obstruction and pulm_circ > 0.0:
-                if getattr(self, "_pe_reducing_to_target", False):
+                if self._pe_reducing_to_target:
                     self.pe_obstruction += (
                         (self.pe_target_obstruction - self.pe_obstruction)
                         * -math.expm1(-dt * pulm_circ / PE_ONSET_TAU_S)

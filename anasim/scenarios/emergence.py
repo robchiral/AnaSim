@@ -74,10 +74,10 @@ def _prepare_emergence(maint_type: Literal["balanced", "tiva"], minutes: int):
         roc, tof = engine.pk["roc"], engine.tof_pd
         mac_sevo, mac_n2o = engine.pk_sevo.state.mac, engine.pk_n2o.state.mac
         roc.state.c1 += ROCURONIUM_DOSE_MG_KG * rocuronium_adjusted_weight(engine.patient) / roc.v1
-        for _ in range(minutes * 60):
-            roc.step(1.0, 0.0)
-            tof.step_volatile_equilibration(1.0, mac_sevo, mac_n2o)
-            tof.step_recovery(1.0, roc, tof.nmj_mac_sevo, tof.nmj_mac_n2o)
+        for _ in range(minutes * 12):
+            roc.step(5.0, 0.0)
+            tof.step_volatile_equilibration(5.0, mac_sevo, mac_n2o)
+            tof.step_recovery(5.0, roc, tof.nmj_mac_sevo, tof.nmj_mac_n2o)
         sync_pk_state(engine)
     return prepare
 
@@ -213,7 +213,7 @@ def _require_extubation_readiness(engine) -> tuple[bool, str]:
     block_recovered, block_message = _require_confirmed_block_recovery(engine)
     spo2 = monitor_value(engine, "spo2")
     oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
-    loc = engine.state.loc
+    loc = loss_of_response(engine, dex_sedation=False) if engine._pk_dexmedetomidine.state.ce_response > 0.0 else engine.state.loc
     awake = math.isfinite(loc) and loc < 0.20
     msgs = []
     if not awake:
@@ -250,7 +250,8 @@ def _require_recovery_breathing(engine) -> tuple[bool, str]:
     volume_ok = math.isfinite(engine.state.vt) and engine.state.vt > minimum_vt
     spo2 = monitor_value(engine, "spo2")
     oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
-    awake = math.isfinite(engine.state.loc) and engine.state.loc < 0.20
+    loc = loss_of_response(engine, dex_sedation=False) if engine._pk_dexmedetomidine.state.ce_response > 0.0 else engine.state.loc
+    awake = math.isfinite(loc) and loc < 0.20
     msgs = []
     if not awake:
         msgs.append("Continue monitoring wakefulness (check Neuro exam)")
@@ -282,12 +283,13 @@ def _require_tube_removed(engine) -> tuple[bool, str]:
 
 
 def _extubated_and_breathing(engine) -> bool:
+    loc = loss_of_response(engine, dex_sedation=False) if engine._pk_dexmedetomidine.state.ce_response > 0.0 else engine.state.loc
     return (
         engine.state.airway_mode in (AirwayType.MASK, AirwayType.NONE)
         and not engine.resp.state.apnea
         and not (assisted_positive_pressure(engine) or engine.bag_mask_active)
-        and math.isfinite(engine.state.loc)
-        and engine.state.loc < 0.20
+        and math.isfinite(loc)
+        and loc < 0.20
     )
 
 

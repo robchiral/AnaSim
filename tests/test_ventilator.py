@@ -573,7 +573,7 @@ def test_volume_guarantee_restores_tidal_volume_three_cmh2o_per_breath(awake_eng
     assert engine.state.vt == pytest.approx(450.0, rel=0.02)
 
     engine.resp_mech.reference_compliance /= 2.0
-    started = breaths(engine, 60.0)
+    started = breaths(engine, 60.0, dt=0.5)
     peaks = [peak for _, peak, _ in started]
     assert started[1][2] < 300.0
     assert max(b - a for a, b in itertools.pairwise(peaks)) <= 3.0 + 1e-9
@@ -1179,7 +1179,8 @@ def test_interposed_spontaneous_breaths_preserve_va_ppeak_and_etco2(engine_facto
         assert mh.state.va > 1.0
         if not math.isnan(mh.state.paw_plat):
             assert mh.state.paw_peak >= mh.state.paw_plat - 0.1
-        assert not mh.state.alarms.get("EtCO2", {}).get("low")
+        assert mh.state.alarms["EtCO2"]["high"] is True
+        assert mh.state.alarms["EtCO2"]["low"] is False
 
 
 def test_apnea_clears_stale_vte_and_obstructed_subthreshold_breaths_do_not_merge():
@@ -1239,7 +1240,7 @@ def test_manual_bag_squeeze_caps_ti_and_synchronizes_with_spontaneous_breathing(
     spont.set_bag_mask_ventilation(True, rr=10.0, vt=0.25, p_max=20.0)
     min_paw = math.inf
     for _ in range(200):
-        spont.step(0.05)
+        advance_time(spont, 0.05, dt=0.05, monitors=False)
         min_paw = min(min_paw, spont.vent.paw)
     assert min_paw >= -2.0
     assert spont.state.vt > 420.0 and spont.state.mv > 4.5
@@ -1733,7 +1734,7 @@ def test_airway_sensor_empty_batch_decays_smoothly():
 
 @pytest.mark.invariant
 @pytest.mark.parametrize("mode", ["PSV", "SIMV-VC", "SIMV-PC", "SIMV-VG"])
-def test_o2_flush_during_ps_breath_handles_flow_segment_dflow(engine_factory, mode):
+def test_o2_flush_during_ps_breath_handles_flow_segment_dflow(engine_factory, advance_time, mode):
     """O2 flush handoff into FlowSegment during PS inspiration does not crash across PS-capable modes."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=44), start=True)
     eng.set_airway_mode("ETT")
@@ -1741,13 +1742,12 @@ def test_o2_flush_during_ps_breath_handles_flow_segment_dflow(engine_factory, mo
     eng.set_vent_power(True)
     flushed = False
     for _ in range(200):
-        eng.step(0.05)
+        advance_time(eng, 0.05, dt=0.05, monitors=False)
         b = eng.vent._breath
         if not flushed and b is not None and b.inspiring and b.kind == "PS":
             eng.trigger_o2_flush(2.0)
             flushed = True
-            for _ in range(50):
-                eng.step(0.05)
+            advance_time(eng, 2.5, dt=0.05, monitors=False)
             break
     assert flushed
     assert math.isfinite(eng.state.paw_peak) and eng.state.paw_peak > 5.0
@@ -1768,7 +1768,7 @@ def test_copd_auto_peep_pressure_inspiration_unlimits_smoothly(engine_factory, a
     saw_insp = False
     saw_above_recoil = False
     for _ in range(400):
-        eng.step(0.01)
+        advance_time(eng, 0.01, dt=0.01, monitors=False)
         b = eng.vent._breath
         if b is not None and b.inspiring and b.t <= 0.30:
             saw_insp = True
@@ -1784,7 +1784,7 @@ def test_spontaneous_breathing_during_cpr_retains_ventilation_and_etco2(engine_f
     """Spontaneous breaths during active compressions retain physiologic RR, VT, and valid EtCO2."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=46), start=True)
     eng.set_airway_mode("Mask")
-    advance_time(eng, 15.0, dt=0.5)
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
     eng.set_chest_compressions(True)
     advance_time(eng, 25.0, dt=0.5)
     assert 9.0 <= eng.state.rr <= 18.0
@@ -1880,8 +1880,10 @@ def test_slow_spontaneous_bradypnea_preserves_ventilation_readout():
     assert vent_b.monitors.rr_total > 1.5 and vent_b.monitors.mv_exp > 0.5
 
 
-def test_deliver_manual_breath_ignores_subfloor_apl_and_unsealed_mask(engine_factory):
-    """deliver_manual_breath ignores sub-deliverable APL (< 0.5 cmH2O) and unsealed masks."""
+def test_deliver_manual_breath_ignores_subfloor_apl_and_unsealed_mask(engine_factory, advance_time):
+    """deliver_manual_breath ignores sub-deliverable APL (< 0.5 cmH2O) and unsealed masks,
+    never credits passive FRC deflation as VTe/VA when 0 mL is inspired, and stays monotonic
+    across Mask APL 10-40 cmH2O."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.1, rng_seed=51), start=True)
     eng.set_airway_mode("Mask")
     eng.set_apl_valve(0.2)
@@ -1892,3 +1894,50 @@ def test_deliver_manual_breath_ignores_subfloor_apl_and_unsealed_mask(engine_fac
     eng.set_mask_seal(0.0)
     eng.deliver_manual_breath()
     assert len(eng.actions.records) == before_n and not eng._manual_breath_requested
+
+    # Equilibrated APL CPAP: 0 mL inspired on manual breath must credit 0 mL TVe / 0 VA.
+    ap = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=52), start=True)
+    ap.set_vent_power(False)
+    ap.set_airway_mode("ETT")
+    ap.give_drug_bolus("roc", 100.0)
+    ap.set_apl_valve(20.0)
+    ap.set_fgf(6.0, 0.0)
+    advance_time(ap, 90.0, dt=0.5, monitors=False)
+    pco2_pre = ap.state.pa_co2
+    ap.deliver_manual_breath()
+    advance_time(ap, 6.0, dt=0.25, monitors=False)
+    assert ap.vent.monitors.tv_exp < 5.0
+    assert ap.state.pa_co2 >= pco2_pre - 0.1
+
+    # ETT manual breath TVe stays non-decreasing across APL 10..40 cmH2O, and Mask+OPA has no APL 30->40 TVe drop.
+    ett_tves = []
+    for apl in (10.0, 20.0, 30.0, 40.0):
+        m = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=53), start=True)
+        m.set_vent_power(False)
+        m.set_airway_mode("ETT")
+        m.give_drug_bolus("roc", 100.0)
+        m.set_apl_valve(0.0)
+        advance_time(m, 30.0, dt=0.5, monitors=False)
+        m.set_apl_valve(apl)
+        m.deliver_manual_breath()
+        advance_time(m, 6.0, dt=0.25, monitors=False)
+        ett_tves.append(m.vent.monitors.tv_exp)
+    assert ett_tves[0] > 200.0
+    assert ett_tves[1] >= ett_tves[0] - 1.0
+    assert ett_tves[3] >= ett_tves[2] - 1.0
+
+    mask_tves = []
+    for apl in (30.0, 40.0):
+        mm = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.25, rng_seed=53), start=True)
+        mm.set_vent_power(False)
+        mm.set_airway_mode("Mask")
+        mm.set_oral_airway(True)
+        mm.give_drug_bolus("roc", 100.0)
+        mm.set_apl_valve(0.0)
+        advance_time(mm, 30.0, dt=0.5, monitors=False)
+        mm.set_apl_valve(apl)
+        mm.deliver_manual_breath()
+        advance_time(mm, 6.0, dt=0.25, monitors=False)
+        mask_tves.append(mm.vent.monitors.tv_exp)
+    assert mask_tves[0] > 300.0
+    assert mask_tves[1] >= mask_tves[0] - 1.0

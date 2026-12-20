@@ -48,7 +48,7 @@ def antiarrhythmic_effects(
     """
     lido = max(0.0, float(lidocaine)) if math.isfinite(lidocaine) else (1e9 if lidocaine > 0.0 else 0.0)
     amio = max(0.0, float(amiodarone)) if math.isfinite(amiodarone) else (1e9 if amiodarone > 0.0 else 0.0)
-    lb = clamp01(last_block) if math.isfinite(last_block) else 0.0
+    lb = clamp01(last_block) if math.isfinite(last_block) else (1.0 if last_block > 0.0 else 0.0)
     last_suppress = 1.0 - clamp01((lb - 0.05) / 0.15)
     therapeutic_lido = (
         lido / (lido + LIDOCAINE_C50) * (1.0 - clamp01((lido - 6.0) / 9.0)) * last_suppress
@@ -148,8 +148,9 @@ class ArrhythmiaModel:
         if rhythm == RhythmType.VFIB or (rhythm == RhythmType.ASYSTOLE and not self._post_shock_asystole):
             return rhythm
         # Hypokalemia (<3.2 mmol/L; Nordrehaug 1985; Goyal 2012) and severe hypocalcemia
-        # (<0.75 mmol/L; Laspina 2002) prolong repolarization and raise VT/VF risk,
-        # potentiated by hypomagnesemia and ischemia and stabilized by MgSO4.
+        # (<0.75 mmol/L calibrated threshold; citrate QTc prolongation in Laspina 2002)
+        # prolong repolarization and raise VT/VF risk, potentiated by hypomagnesemia
+        # and ischemia and stabilized by MgSO4.
         k_val = float(potassium_mmol_l) if math.isfinite(potassium_mmol_l) else 4.2
         ica_val = float(ionized_calcium_mmol_l) if math.isfinite(ionized_calcium_mmol_l) else 1.2
         hypok = clamp01((3.2 - k_val) / 1.2) if k_val < 3.2 else 0.0

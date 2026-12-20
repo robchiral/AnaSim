@@ -407,6 +407,9 @@ def test_in_vivo_alveolar_co2_mass_balance_across_temperature(patient_factory):
 def test_fractional_venous_buffer_base_removal_respects_chemistry_floor(patient):
     """Fractional venous_only buffer-base removal clamps all pools above the chemistry floor."""
     rm_base = RespiratoryModel(patient)
+    base0 = list(rm_base.gas_transport.base)
     rm_base.remove_buffer_base(5000.0, venous_only=0.2)
     st_base = rm_base.step(1.0, 0.0, 0.0, 0.0, fio2=0.21, fin2=0.79, cardiac_output=5.0)
     assert math.isfinite(st_base.ph_37) and math.isfinite(st_base.p_arterial_o2)
+    assert 5.0 <= st_base.ph_37 < 6.0
+    assert all(0.0 < b < b0 for b, b0 in zip(rm_base.gas_transport.base, base0, strict=True))

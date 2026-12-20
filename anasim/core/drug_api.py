@@ -28,6 +28,14 @@ if TYPE_CHECKING:
 # cardiac output, interactions, or hand boluses. Vasoactive TCI uses the
 # patient's model.
 POPULATION_TCI_DRUGS = ("propofol", "remi", "fentanyl", "dexmedetomidine", "roc")
+# Hannivoort 2015 dexmedetomidine PK was fitted in awake volunteers (CO = 1.0);
+# the other population TCI models were fitted during anesthesia (ANESTHETIZED_OUTPUT).
+AWAKE_POPULATION_TCI_DRUGS = frozenset({"dexmedetomidine"})
+
+
+def population_tci_reference_co(key: str) -> float:
+    """Return reference cardiac-output ratio for a population TCI pump model."""
+    return 1.0 if key in AWAKE_POPULATION_TCI_DRUGS else ANESTHETIZED_OUTPUT
 
 
 class DrugControllerMixin:
@@ -99,7 +107,7 @@ class DrugControllerMixin:
         if spec.key in self._pump_needs_reset:
             self._pump_needs_reset.discard(spec.key)
             self.pump_pk[spec.key].reset()
-            self.pump_pk[spec.key].update_hemodynamics(1.0, ANESTHETIZED_OUTPUT)
+            self.pump_pk[spec.key].update_hemodynamics(1.0, population_tci_reference_co(spec.key))
         pk_model = self.prediction_model(spec.key)
         controller = self.tci.get(spec.key)
         if controller is None or controller.target_compartment != target_compartment:

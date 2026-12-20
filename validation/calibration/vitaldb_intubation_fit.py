@@ -152,7 +152,8 @@ def worker_init(mech: dict[str, Any], cache: Path, anchor_interval: float) -> No
         vs.induction_ventilation_profile = vt.induction_ventilation_profile = _vent_profile
     vs.numeric_track = _track_loader
     vr.hemo_worker_init(mech.get("hemo", {}), cache, True)
-    # The empty mechanism ({}) is the literature pulse, so screening starts from AnaSim 26.12.
+    # An empty mechanism ({}) builds the unstretched literature pulse (stim_intubation_pulse)
+    # as the screening baseline.
     disturbances.PROFILE_SPECS["stim_intubation_mod"] = build_pulse(**mech.get("pulse", {}))
     SimulationEngine.start_disturbance = _start_disturbance  # type: ignore[method-assign]
     if mech.get("record_resp"):
@@ -340,15 +341,12 @@ def cv(names: list[str], folds: int = 5) -> dict[str, Any]:
     ref = [keyed[names[0]][k] for k in common]
     splits = kfold_splits(ref, n_folds=folds, seed=20261024, group_key=lambda r: r["subjectid"], strata=lambda r: (r["cohort"], r["treated"]))
     choices: list[str] = []
-    oof: dict[str, list[dict[str, Any]]] = {n: [] for n in names}
     oof_sel: list[dict[str, Any]] = []
     for tr, va in splits:
         scores = {n: objective([keyed[n][common[i]] for i in tr]) for n in names}
         best = min(scores, key=scores.__getitem__)
         choices.append(best)
         oof_sel += [keyed[best][common[i]] for i in va]
-        for n in names:
-            oof[n] += [keyed[n][common[i]] for i in va]
     return {
         "n_cases": len(common),
         "fold_choices": choices,

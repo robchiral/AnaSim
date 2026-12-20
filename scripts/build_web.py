@@ -186,6 +186,7 @@ def build(
     document = index.read_text()
     preload_tags = (
         '  <meta name="anasim-backend" content="pyodide">\n'
+        '  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>\n'
         '  <link rel="preload" href="build.json" as="fetch" crossorigin>\n'
         f'  <link rel="preload" href="{name}" as="fetch" crossorigin>\n'
         '  <link rel="modulepreload" href="app.js">\n'
@@ -201,7 +202,6 @@ def build(
         '  <link rel="modulepreload" href="settings.js">\n'
         '  <link rel="modulepreload" href="stepping.js">\n'
         '  <link rel="modulepreload" href="trends.js">\n'
-        '  <link rel="modulepreload" href="worker.js">\n'
         '  <script type="module" src="app.js"></script>'
     )
     document = document.replace('  <script type="module" src="app.js"></script>', preload_tags, 1)

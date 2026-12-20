@@ -61,9 +61,21 @@ def pulse_ox_methemoglobin_spo2(
     dip (Kessler 1986; Rong 2019). Reduces identically to functional_sao2_pct
     when MetHb and dye dip are zero.
     """
-    sat = clamp(functional_sao2_pct, 0.0, 100.0) if math.isfinite(functional_sao2_pct) else 0.0
-    m = clamp(methb_fraction, 0.0, 0.90) if math.isfinite(methb_fraction) else 0.0
-    dip = max(0.0, mb_optical_dip) if math.isfinite(mb_optical_dip) else 0.0
+    sat = (
+        clamp(functional_sao2_pct, 0.0, 100.0)
+        if math.isfinite(functional_sao2_pct)
+        else (100.0 if functional_sao2_pct > 0.0 else 0.0)
+    )
+    m = (
+        clamp(methb_fraction, 0.0, 0.90)
+        if math.isfinite(methb_fraction)
+        else (0.90 if methb_fraction > 0.0 else 0.0)
+    )
+    dip = (
+        max(0.0, mb_optical_dip)
+        if math.isfinite(mb_optical_dip)
+        else (100.0 if mb_optical_dip > 0.0 else 0.0)
+    )
     if m <= 0.0 and dip <= 0.0:
         return sat
     if m <= 0.0:
@@ -107,6 +119,7 @@ class SpO2Monitor:
         self._beat_perf = 1.0
         self._beat_rr_s: float | None = None
         self._beat_pending = False
+        self._pending_pulse_t: float | None = None
         self._has_pulse = False
         self._transit_dt = -1.0
         self._transit_tau = -1.0
@@ -157,6 +170,7 @@ class SpO2Monitor:
         self._beat_perf = 0.0
         self._beat_rr_s = None
         self._beat_pending = False
+        self._pending_pulse_t = None
         self._has_pulse = False
 
     def seed_pulses(
@@ -198,6 +212,7 @@ class SpO2Monitor:
         self._beat_perf = perf
         self._beat_rr_s = rr_s
         self._beat_pending = el < delay_s
+        self._pending_pulse_t = (self._clock + (delay_s - el)) if self._beat_pending else None
         self._has_pulse = True
 
     def step_light(
@@ -213,6 +228,7 @@ class SpO2Monitor:
         delay_scale: float,
         *,
         cpr_artifact: bool = False,
+        beat_events: list[tuple[float, float, float]] | None = None,
     ) -> float:
         """Advance SpO2 transit, acquisition, PR, and PI over a coarse light-mode step without waveform subsampling."""
         if not math.isfinite(dt) or dt < 0.0:
@@ -224,7 +240,12 @@ class SpO2Monitor:
         )
         perf = clamp01(float(perf)) if math.isfinite(perf) else 0.0
         delay_scale = float(delay_scale) if math.isfinite(delay_scale) else 1.0
-        stroke_fraction = clamp01(float(stroke_fraction)) if math.isfinite(stroke_fraction) else 0.0
+        stroke_fraction = max(0.0, float(stroke_fraction)) if math.isfinite(stroke_fraction) else 0.0
+        safe_beats = (
+            int(beats_in_step)
+            if (not isinstance(beats_in_step, bool) and math.isfinite(beats_in_step) and beats_in_step > 0)
+            else 0
+        )
         if self._transit is None:
             self._transit = [target, target, target, target]
         if self.display_saturation is None:
@@ -234,31 +255,33 @@ class SpO2Monitor:
         t_start = self._clock
         self._clock += dt
         usable = organized and perf >= 0.08 and not cpr_artifact
-        if organized and perf > 0.0 and not cpr_artifact:
-            n_sub = max(1, math.ceil(dt / 0.25))
-            sub_dt = dt / n_sub
-            transit = self._transit
-            if not (
-                transit[0] == target
-                and transit[1] == target
-                and transit[2] == target
-                and transit[3] == target
-            ):
-                ds = delay_scale if delay_scale > 0.5 else 0.5
-                eff_delay = clamp(self.transport_delay_s * ds, 0.0, 120.0)
+        n_sub = max(1, math.ceil(dt / 0.25))
+        sub_dt = dt / n_sub
+        transit = self._transit
+        ds = delay_scale if delay_scale > 0.5 else 0.5
+        eff_delay = clamp(self.transport_delay_s * ds, 0.0, 120.0)
+        use_transit = organized and perf > 0.0 and not cpr_artifact
+        if use_transit and eff_delay > 0.0:
+            stage_tau = eff_delay * 0.25
+            if sub_dt != self._transit_dt or stage_tau != self._transit_tau:
+                self._transit_dt = sub_dt
+                self._transit_tau = stage_tau
+                z = sub_dt / stage_tau
+                decay = math.exp(-z)
+                c1 = decay * z
+                c2 = 0.5 * c1 * z
+                c3 = c2 * z / 3.0
+                self._transit_coeffs = (decay, c1, c2, c3)
+        if not usable:
+            if use_transit:
                 if eff_delay <= 0.0:
                     transit[0] = transit[1] = transit[2] = transit[3] = target
-                else:
-                    stage_tau = eff_delay * 0.25
-                    if sub_dt != self._transit_dt or stage_tau != self._transit_tau:
-                        self._transit_dt = sub_dt
-                        self._transit_tau = stage_tau
-                        z = sub_dt / stage_tau
-                        decay = math.exp(-z)
-                        c1 = decay * z
-                        c2 = 0.5 * c1 * z
-                        c3 = c2 * z / 3.0
-                        self._transit_coeffs = (decay, c1, c2, c3)
+                elif not (
+                    transit[0] == target
+                    and transit[1] == target
+                    and transit[2] == target
+                    and transit[3] == target
+                ):
                     c0, c1, c2, c3 = self._transit_coeffs
                     for _ in range(n_sub):
                         u0 = transit[0] - target
@@ -269,7 +292,6 @@ class SpO2Monitor:
                         transit[1] = target + c0 * u1 + c1 * u0
                         transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
                         transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
-        if not usable:
             self.signal_valid = False
             self._valid_beats = 0
             self._valid_s = 0.0
@@ -278,53 +300,131 @@ class SpO2Monitor:
                 self.clear_pulses()
             else:
                 self._beat_pending = False
+                self._pending_pulse_t = None
                 while self._pulse_times and self._clock - self._pulse_times[0] >= _PULSE_WINDOW_S:
                     self._pulse_times.popleft()
                 if not self._pulse_times:
                     self.perfusion_index = 0.0
             return self.display_saturation
-        if rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
+
+        if beat_events is not None:
+            if self._beat_pending:
+                prev_rr = self._beat_rr_s if (self._beat_rr_s is not None and self._beat_rr_s > 0.0) else rr_interval_s
+                if self._pending_pulse_t is not None:
+                    t_pend = self._pending_pulse_t
+                elif prev_rr > 0.0 and math.isfinite(prev_rr):
+                    prev_delay = min(self.peripheral_delay_s, 0.5 * prev_rr)
+                    el_start = (float(elapsed_s) - dt) % prev_rr if math.isfinite(elapsed_s) else 0.0
+                    t_pend = t_start + max(0.0, prev_delay - el_start)
+                else:
+                    t_pend = t_start
+                if t_pend <= self._clock + 1e-12:
+                    t_reg = min(t_pend, self._clock)
+                    if not self._pulse_times or t_reg > self._pulse_times[-1] + 1e-6:
+                        self._register_pulse(self._beat_amplitude, perf, timestamp=t_reg)
+                    self._beat_pending = False
+                    self._pending_pulse_t = None
+            for b_off, b_rr, b_stroke in beat_events:
+                b_delay = min(self.peripheral_delay_s, 0.5 * b_rr) if (b_rr > 0.0 and math.isfinite(b_rr)) else self.peripheral_delay_s
+                t_pulse = t_start + b_off + b_delay
+                b_amp = max(0.0, float(b_stroke)) if math.isfinite(b_stroke) else 0.0
+                if t_pulse <= self._clock + 1e-12:
+                    t_reg = min(t_pulse, self._clock)
+                    if not self._pulse_times or t_reg > self._pulse_times[-1] + 1e-6:
+                        self._register_pulse(b_amp, perf, timestamp=t_reg)
+                    self._beat_pending = False
+                    self._pending_pulse_t = None
+                else:
+                    self._beat_pending = True
+                    self._pending_pulse_t = t_pulse
+                self._beat_amplitude = b_amp
+                self._beat_perf = perf
+                if b_rr > 0.0 and math.isfinite(b_rr):
+                    self._beat_rr_s = b_rr
+                self._has_pulse = True
+            if not beat_events and rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
+                self._beat_amplitude = stroke_fraction
+                self._beat_perf = perf
+                self._beat_rr_s = rr_interval_s
+                self._has_pulse = True
+        elif rr_interval_s > 0.0 and math.isfinite(rr_interval_s):
             delay_s = min(self.peripheral_delay_s, 0.5 * rr_interval_s)
             el = float(elapsed_s) % rr_interval_s if math.isfinite(elapsed_s) else 0.0
             next_pending = el < delay_s
-            n_pulses = max(0, int(beats_in_step) + (1 if self._beat_pending else 0) - (1 if next_pending else 0))
+            n_pulses = max(0, safe_beats + (1 if self._beat_pending else 0) - (1 if next_pending else 0))
             if n_pulses > 0:
                 if not next_pending:
                     last_pulse = clamp(self._clock - (el - delay_s), t_start + 1e-6, self._clock)
                 else:
                     prev_rr = self._beat_rr_s if (self._beat_rr_s is not None and self._beat_rr_s > 0.0) else rr_interval_s
                     last_pulse = clamp(self._clock - el - max(0.0, prev_rr - delay_s), t_start + 1e-6, self._clock)
+                step_rr = (
+                    min(rr_interval_s, max(1e-3, (last_pulse - t_start - 1e-3) / (n_pulses - 1)))
+                    if n_pulses > 1
+                    else rr_interval_s
+                )
                 for idx in range(n_pulses - 1, -1, -1):
-                    t_b = last_pulse - idx * rr_interval_s
+                    t_b = last_pulse - idx * step_rr
                     if not self._pulse_times or t_b > self._pulse_times[-1] + 1e-6:
                         self._register_pulse(stroke_fraction, perf, timestamp=t_b)
             self._beat_amplitude = stroke_fraction
             self._beat_perf = perf
             self._beat_rr_s = rr_interval_s
             self._beat_pending = next_pending
+            self._pending_pulse_t = (self._clock + (delay_s - el)) if next_pending else None
             self._has_pulse = True
-        if not self.signal_valid:
-            self._valid_s += dt
-            self._valid_beats += max(0, int(beats_in_step))
-            if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
-                self.signal_valid = True
-                self._transit = [min(val, target) for val in self._transit]
-            else:
-                return self.display_saturation
-        finger_sat = self._transit[3]
-        rem_dt = dt
-        if self._reacquire_s > 0.0:
-            re_dt = min(rem_dt, self._reacquire_s)
-            self._reacquire_s = max(0.0, self._reacquire_s - re_dt)
-            self.display_saturation += (-math.expm1(-re_dt / _REACQUIRE_TAU_S)) * (
-                finger_sat - self.display_saturation
-            )
-            rem_dt -= re_dt
-        if rem_dt > 0.0 and finger_sat != self.display_saturation:
-            tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
-            self.display_saturation += (-math.expm1(-rem_dt / tau)) * (
-                finger_sat - self.display_saturation
-            )
+
+        norm_tau = self.response_tau_s * (1.0 + 2.0 * (1.0 - perf))
+        beat_idx_cursor = 0
+        n_events = len(beat_events) if beat_events is not None else 0
+        prev_cum_beats = 0
+        for sub_i in range(n_sub):
+            if eff_delay <= 0.0:
+                transit[0] = transit[1] = transit[2] = transit[3] = target
+            elif not (
+                transit[0] == target
+                and transit[1] == target
+                and transit[2] == target
+                and transit[3] == target
+            ):
+                c0, c1, c2, c3 = self._transit_coeffs
+                u0 = transit[0] - target
+                u1 = transit[1] - target
+                u2 = transit[2] - target
+                u3 = transit[3] - target
+                transit[0] = target + c0 * u0
+                transit[1] = target + c0 * u1 + c1 * u0
+                transit[2] = target + c0 * u2 + c1 * u1 + c2 * u0
+                transit[3] = target + c0 * u3 + c1 * u2 + c2 * u1 + c3 * u0
+            if not self.signal_valid:
+                self._valid_s += sub_dt
+                if beat_events is not None:
+                    sub_end = (sub_i + 1) * sub_dt + 1e-12
+                    while beat_idx_cursor < n_events and beat_events[beat_idx_cursor][0] <= sub_end:
+                        self._valid_beats += 1
+                        beat_idx_cursor += 1
+                else:
+                    cum_beats = round(safe_beats * (sub_i + 1) / n_sub)
+                    self._valid_beats += max(0, cum_beats - prev_cum_beats)
+                    prev_cum_beats = cum_beats
+                if (self._valid_beats >= 2 and self._valid_s >= 1.2) or self._valid_s >= 2.5:
+                    self.signal_valid = True
+                    self._transit = transit = [min(val, target) for val in transit]
+                else:
+                    continue
+            finger_sat = transit[3]
+            rem_sub = sub_dt
+            if self._reacquire_s > 0.0:
+                re_dt = min(rem_sub, self._reacquire_s)
+                self._reacquire_s = max(0.0, self._reacquire_s - re_dt)
+                self.display_saturation += (-math.expm1(-re_dt / _REACQUIRE_TAU_S)) * (
+                    finger_sat - self.display_saturation
+                )
+                rem_sub -= re_dt
+            if rem_sub > 0.0 and finger_sat != self.display_saturation:
+                self.display_saturation += (-math.expm1(-rem_sub / norm_tau)) * (
+                    finger_sat - self.display_saturation
+                )
         return self.display_saturation
 
     def reset_delay(self, saturation: float) -> None:
@@ -367,6 +467,7 @@ class SpO2Monitor:
                 delay_s = p_delay
             if beat_started:
                 self._beat_pending = True
+                self._pending_pulse_t = None
             beat_rr = self._beat_rr_s
             if beat_rr is None or (self._beat_pending and elapsed_s >= delay_s):
                 if self._beat_pending and perf >= 0.08:
@@ -375,6 +476,7 @@ class SpO2Monitor:
                 self._beat_perf = perf
                 self._beat_rr_s = beat_rr = rr_interval_s
                 self._beat_pending = False
+                self._pending_pulse_t = None
             if not self._has_pulse and elapsed_s >= delay_s:
                 self._has_pulse = True
 

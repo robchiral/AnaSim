@@ -74,7 +74,7 @@ def display_int(value: float) -> float:
     """Round to the whole-number value shown on the patient monitor."""
     if not math.isfinite(value):
         return value
-    return float(math.floor(round(value, 1) + 0.5))
+    return float(math.floor(display_tenths(value) + 0.5))
 
 
 def display_tenths(value: float) -> float:
@@ -280,6 +280,81 @@ def compute_capno_value(
         readout.et_gases if (readout.gas_valid and not esophageal) else (0.0, 0.0, 0.0, 0.0)
     )
     return waves
+
+
+def compute_capno_light(
+    engine: SimulationEngine,
+    resp_state,
+    dt: float,
+    *,
+    cpr_oscillating: bool = False,
+    port_share: float | None = None,
+) -> float:
+    """Advance live capnograph and EtCO2 readout from coarse ventilator volume intervals."""
+    state = engine.state
+    readout = engine.etco2_readout
+    esophageal = is_esophageal_intubation(engine)
+    et_gases = None if esophageal else (state.et_o2, state.et_sevo, state.et_n2o, state.et_mac)
+    if not _capno_sampling_possible(engine, esophageal=esophageal):
+        engine.capno.reset()
+        sealed_y = circuit_connected(engine)
+        mask_off = state.airway_mode == AirwayType.MASK and effective_mask_seal(engine) < 0.05
+        disconnected = (not sealed_y) or mask_off
+        readout.interrupt(
+            dt,
+            disconnected=disconnected,
+            idle_airway=disconnected and not (engine.vent.is_on or engine.bag_mask_active),
+        )
+        co2_val = 0.0
+    else:
+        capno = engine.capno
+        airway = engine.airway_status
+        end_tidal = engine.airway_crisis.esophageal_co2_mmhg if esophageal else resp_state.etco2
+        obstruction = 0.55 if esophageal else airway.capno_obstruction
+        if esophageal:
+            port_share = 1.0
+        elif port_share is None:
+            port_share = delivered_fraction(engine)
+        mandatory_period = engine.vent.mandatory_period_s
+        expected_period_s: float | None = (
+            mandatory_period
+            if mandatory_period is not None
+            else (60.0 / resp_state.rr if resp_state.rr > 0.0 else None)
+        )
+        deltas: list[tuple[float, float]] | tuple[tuple[float, float], ...] = engine.vent.flow_deltas or ((dt, 0.0),)
+        capno_step = capno.step
+        readout_update = readout.update
+        dead_space = capno.dead_space
+        for duration, raw_change in deltas:
+            if duration <= 0.0:
+                continue
+            value = capno_step(
+                duration,
+                raw_change * port_share,
+                end_tidal,
+                obstruction=obstruction,
+                cpr_oscillating=cpr_oscillating,
+            )
+            readout_update(
+                duration,
+                capno.exhaling,
+                value,
+                inhaled_l=capno._inhaled,
+                dead_space_l=dead_space,
+                breath_index=capno.breath_index,
+                et_gases=et_gases,
+                expected_period_s=expected_period_s,
+                cpr_oscillating=cpr_oscillating,
+                accept_decaying=esophageal,
+            )
+        co2_val = float(capno.co2)
+    state.capno_co2 = co2_val
+    state.display_etco2 = float(readout.value)
+    state.etco2_signal_valid = readout.valid
+    state.et_o2, state.et_sevo, state.et_n2o, state.et_mac = (
+        readout.et_gases if (readout.gas_valid and not esophageal) else (0.0, 0.0, 0.0, 0.0)
+    )
+    return co2_val
 
 
 def _peripheral_perfusion(
@@ -525,7 +600,8 @@ def step_cardiac_monitors(
             cc_org = cardiac_cycle._organized
             cc_rr = cardiac_cycle._rr_interval_s
             if cc_org:
-                cc_elapsed = ((cardiac_cycle._elapsed_s / cc_rr) % 1.0) * cc_rr
+                raw_el = cardiac_cycle._elapsed_s
+                cc_elapsed = raw_el if 0.0 <= raw_el < cc_rr else ((raw_el / cc_rr) % 1.0) * cc_rr
                 cc_stroke = cardiac_cycle._stroke_fraction
                 cc_meas_hr = cardiac_cycle._measured_hr
             else:
@@ -851,42 +927,6 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
             )
     else:
         engine.spo2_mon.clear_pulses()
-    engine.capno.reset()
-    engine.capno.breath_index = engine.etco2_readout._last_breath_index
-    engine.etco2_readout.resync_from_light()
-    light_breath = getattr(engine, "_light_breath_state", None)
-    engine._light_breath_state = None
-    if light_breath is not None and _capno_sampling_possible(engine):
-        esoph = is_esophageal_intubation(engine)
-        inspiring, insp_l, exp_l, b_t, et_pre = light_breath
-        port_share = 1.0 if esoph else (delivered_fraction(engine) if circuit_connected(engine) else 0.0)
-        insp_port = max(0.0, insp_l * port_share)
-        exp_port = max(0.0, exp_l * port_share)
-        if insp_port > 1e-4:
-            capno = engine.capno
-            readout = engine.etco2_readout
-            et_target = et_pre
-            obstruction = 0.55 if esoph else engine.airway_status.capno_obstruction
-            cpr_osc = bool(hemo_state.compressions)
-            insp_dt = max(0.1, min(b_t, 1.5)) if inspiring else max(0.5, min(b_t * 0.4, 1.5))
-            capno.step(insp_dt, insp_port, et_target, obstruction, cpr_oscillating=cpr_osc)
-            readout._insp_max_l = insp_port
-            readout._inhale_dur_s = insp_dt
-            readout._breath_was_full = insp_port > capno.dead_space
-            if not inspiring and exp_port > 1e-4:
-                exp_dt = max(0.1, b_t - insp_dt)
-                n_exp = max(1, min(8, math.ceil(exp_port / 0.08)))
-                for _ in range(n_exp):
-                    val = capno.step(
-                        exp_dt / n_exp, -exp_port / n_exp, et_target, obstruction, cpr_oscillating=cpr_osc,
-                    )
-                readout._exhaling = True
-                readout._exhale_dur_s = exp_dt
-                readout._peak = max(0.0, float(val))
-                if not esoph:
-                    readout._peak_gases = readout.et_gases
-                    readout._saw_exhale_gases = readout._has_gas_sample
-            readout._last_breath_index = capno.breath_index
     airway_base = getattr(engine, "_light_airway_baseline", None)
     engine._light_airway_baseline = None
     if airway_base is not None:
@@ -951,7 +991,6 @@ def step_monitors(
     capno_waves = compute_capno_value(
         engine, resp_state, dt, substeps, cpr_oscillating=bool(hemo_state.compressions), port_share=kept,
     )
-    engine._light_capno_breath = engine.vent.breath_count
 
     update_nibp(engine, dt, engine.hemo.state)
     _step_nmb_monitor(engine, dt)
@@ -1038,8 +1077,18 @@ def _compute_alarm_values(
             delivered = vent.monitors.tv_exp_mandatory * scale
             vte_percent = None if not math.isfinite(delivered) else 100.0 * display_int(delivered) / vent.settings.tv
     if update_bis_latch:
-        if state.display_bis < 65.0:
-            engine._bis_anesthetized = True
+        if not engine._bis_anesthetized and state.display_bis < 65.0:
+            if (
+                mac_sevo > 0.15
+                or state.mac_n2o > 0.15
+                or state.hypnotic_ce > 0.3
+                or engine._pk_propofol.state.ce > 0.3
+                or engine._pk_etomidate.state.ce > 0.05
+                or engine._pk_midazolam.state.ce > 40.0
+                or state.ketamine_ce > 0.3
+                or loss_of_response(engine, dex_sedation=False) >= 0.20
+            ):
+                engine._bis_anesthetized = True
         elif not sealed and state.display_bis >= 80.0:
             engine._bis_anesthetized = False
     bis_int = display_int(state.display_bis)

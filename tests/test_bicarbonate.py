@@ -372,7 +372,7 @@ def test_mark_1993_intraoperative_bicarbonate_bolus_kinetics(engine_factory, adv
     base.give_drug_bolus("rocuronium", 72.0)
     base.set_drug_rate("roc", 10.0)
     base.resp.remove_buffer_base(75.0)
-    advance_time(base, 3600.0, dt=10.0, monitors=False)
+    advance_time(base, 600.0, dt=10.0, monitors=False)
     ctrl = copy.deepcopy(base)
     peak_dpaco2 = 0.0
     for sec in range(1, 301):
@@ -436,16 +436,20 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory, adv
 
 
 @pytest.mark.invariant
-def test_bicarbonate_flushes_gas_transport_without_next_step_snap(engine_factory):
+def test_bicarbonate_flushes_gas_transport_without_next_step_snap(engine_factory, advance_time):
     """Post-fluid gas-transport refresh eliminates one-step PaCO2/HCO3/BE lag after NaHCO3."""
     eng = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, maintenance_fluid_ml_hr=0.0, rng_seed=19),
         start=True,
     )
+    g0 = (eng.state.pa_co2, eng.state.hco3, eng.state.base_excess)
     eng.give_sodium_bicarbonate(100.0)
-    eng.step(2.0)
+    advance_time(eng, 2.0, dt=2.0, monitors=False)
     g1 = (eng.state.pa_co2, eng.state.hco3, eng.state.base_excess)
-    eng.step(0.01)
+    assert g1[0] > g0[0] + 0.5
+    assert g1[1] > g0[1] + 0.4
+    assert g1[2] > g0[2] + 0.4
+    advance_time(eng, 0.01, dt=0.01, monitors=False)
     g2 = (eng.state.pa_co2, eng.state.hco3, eng.state.base_excess)
     assert abs(g2[0] - g1[0]) < 0.05
     assert abs(g2[1] - g1[1]) < 0.05

@@ -95,7 +95,7 @@ how the models represent these patient conditions.
 | `fluid_warmer_enabled` | `false` | Warm infused intravenous fluids and packed red cells to 37 °C |
 | `maintenance_fluid_ml_hr` | `null` | Maintenance fluid rate in mL/hr, 0 to 5000; `null` uses 1 mL/kg/hr |
 | `sevoflurane_enabled` | `true` | Enable the sevoflurane vaporizer; `"balanced"` requires `true` |
-| `disturbance_profile` | `null` | `"stim_intubation_pulse"`, `"stim_intubation_clinical"`, `"stim_sustained_surgery"`, or `null` (internal airway pulses `"stim_fona_pulse"`, `"stim_sga_pulse"`, and `"stim_opa_pulse"` are also accepted) |
+| `disturbance_profile` | `null` | `"stim_intubation_pulse"`, `"stim_intubation_clinical"`, `"stim_sustained_surgery"`, or `null` (internal airway pulses `"stim_fona_pulse"`, `"stim_sga_pulse"`, `"stim_opa_pulse"`, and `"stim_extubation_pulse"` are also accepted) |
 
 ## Recordings
 
@@ -163,6 +163,7 @@ waveform samples, spaced 10 ms apart or less at any `dt`.
 | `set_mask_seal(seal)` | Takes a fraction from 0 (open) to 1 (tight seal), whereas the browser shows percent |
 | `set_vaporizer(percent)` | Sets the sevoflurane dial as a percentage |
 | `give_drug_bolus(drug_name, amount)` | Gives a bolus in the [registry's units](../anasim/core/drug_registry.py) (dobutamine is infusion-only), or `"sugammadex"` in mg |
+| `give_albuterol(puffs=4.0)` | Delivers inhaled MDI albuterol (90 mcg/puff, `0 < puffs <= 32`), scaled by airway patency, mask seal, and inspiratory flow |
 | `set_drug_rate(key, rate_user_unit)` | Uses the [registry's units](../anasim/core/drug_registry.py). Weight-based rates (propofol, remifentanil, dexmedetomidine, rocuronium, dobutamine, milrinone, esmolol, ketamine, and lidocaine) use total body weight; other infusion rates are not weight-scaled |
 | `enable_tci(drug, target, mode="effect_site")` | Requires `tci_enabled=True`; a target of 0 stops TCI |
 | `set_drug_target(key, target)` | Preserves the active plasma or effect-site mode; `None` or `0` stops TCI |

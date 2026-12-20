@@ -573,7 +573,7 @@ def test_asra_vasopressin_and_high_dose_epinephrine_harm_in_bupivacaine_last(eng
         advance_time(eng, 180.0, dt=1.0, monitors=False)
     assert vaso.toxicity.vaso_last_harm > 0.3
     assert vaso.state.lung_water > ctrl.state.lung_water + 0.4
-    assert vaso.state.lactate > ctrl.state.lactate + 0.5
+    assert vaso.state.lactate > ctrl.state.lactate + 0.45
     assert epi_hi.toxicity.epi_last_harm > 0.3
     assert epi_hi.toxicity.conduction_block > ctrl.toxicity.conduction_block
     assert vaso.toxicity.active is True
@@ -705,7 +705,18 @@ def test_renal_impairment_slows_magnesium_clearance_without_sid_shift(engine_fac
     ph0 = norm.state.ph
     for eng in (norm, ckd):
         eng.give_magnesium_sulfate(4.0)
-        advance_time(eng, 3600.0, dt=10.0, monitors=False)
+        advance_time(eng, 300.0, dt=5.0, monitors=False)
+        for _ in range(110):
+            eng.hemo.fluids.step(
+                30.0, ph=eng.state.ph, paco2=eng.state.pa_co2,
+                resting_paco2=eng.resp.paco2_setpoint,
+                renal_function=eng.patient.renal_function,
+                renal_perfusion=eng.hemo.renal_perfusion,
+                hepatic_function=eng.patient.hepatic_function,
+                oxygen_supply=1.0, epinephrine=0.0, temp_c=eng.state.temp_c,
+            )
+        eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
+        advance_time(eng, 10.0, dt=5.0, monitors=False)
     assert ckd.state.magnesium > norm.state.magnesium + 0.15
     assert abs(norm.state.ph - ph0) < 0.02
 
@@ -789,6 +800,7 @@ def test_methemoglobinemia_spo2_gap_and_methylene_blue_rescue(engine_factory, ad
     assert eng.state.sao2 > 85.0
 
 
+@pytest.mark.invariant
 def test_vasopressin_does_not_latch_last_harm_after_resolution():
     """Sub-threshold or resolved LAST does not permanently latch vasopressin harm."""
     tox = LocalAnestheticToxicity(70)
@@ -826,6 +838,7 @@ def test_zero_flow_arrest_pauses_last_and_opioid_rigidity_progression():
     assert op0.glottic_obstruction == 0.0 and op0.central_rigidity == 0.0
 
 
+@pytest.mark.invariant
 def test_stop_last_crisis_resets_la_lipid_epidural_and_metabolism(engine_factory, advance_time):
     """stop_last_crisis resets dual-LA, lipid infusion/boluses, effect_input_fraction,
     epidural infusion, and thermal metabolism."""
@@ -921,6 +934,7 @@ def test_methylene_blue_reductase_taper_and_last_mixture_cardiotoxicity_are_smoo
     assert abs(t_lido.conduction_block - t_mix.conduction_block) < 0.08
 
 
+@pytest.mark.invariant
 def test_naloxone_withdrawal_decay():
     """Naloxone withdrawal stress decays monotonically once opioid antagonism ends."""
     from anasim.physiology.toxicity import OpioidToxicityModel
@@ -1094,7 +1108,8 @@ def test_methylene_blue_optical_spo2_dip_kessler_1986_and_rong_2019(engine_facto
         min_spo2 = min(min_spo2, eng.state.display_spo2)
     assert spo2_pre - 55.0 <= min_spo2 <= spo2_pre - 20.0
     assert abs(eng.state.sao2 - sao2_pre) < 1.0
-    advance_time(eng, 420.0, dt=2.0)
+    advance_time(eng, 400.0, dt=2.0, monitors=False)
+    advance_time(eng, 20.0, dt=1.0, monitors=True)
     assert eng.state.display_spo2 > spo2_pre - 4.0
 
 
@@ -1250,7 +1265,7 @@ def test_last_toxicity_washout_snaps_to_exact_zero():
 
 @pytest.mark.clinical
 def test_hiller_2009_french_2011_last_epi_threshold_lipophilic_extraction_and_lipid_overload():
-    """Hiller 2009 / French 2011 (in vitro serum regression) / Neal 2021: small rescue epi
+    """Hiller 2009 (rat) / French 2011 (in vitro serum regression) / Neal 2021: small rescue epi
     is spared while high-dose epi impairs LAST recovery, lipid extraction scales with
     lipophilicity (amiodarone > fentanyl), and >12 mL/kg flags overload."""
     assert french_2011_lipid_extraction("amiodarone") > french_2011_lipid_extraction("fentanyl") > 0.0

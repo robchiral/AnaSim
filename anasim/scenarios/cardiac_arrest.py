@@ -40,7 +40,7 @@ def _prepare_cardiac_arrest(engine) -> None:
 EVENT = "ventricular_fibrillation"
 _ANESTHETIC_INFUSIONS = (
     "propofol", "remi", "fentanyl", "morphine", "hydromorphone",
-    "midazolam", "ketamine", "etomidate", "dexmedetomidine",
+    "midazolam", "ketamine", "dexmedetomidine",
 )
 
 
@@ -77,10 +77,11 @@ def _start(engine) -> None:
 def _anesthetics_stopped(engine) -> tuple[bool, str]:
     running_iv = infusion_running(engine, *_ANESTHETIC_INFUSIONS)
     volatile_on = engine.circuit.vaporizer_on and engine.circuit.vaporizer_setting > 0.0
+    n2o_on = engine.circuit.fgf_n2o > 0.0
     ecmo_volatile = engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent > 0.0
-    if not running_iv and not volatile_on and not ecmo_volatile:
+    if not running_iv and not volatile_on and not n2o_on and not ecmo_volatile:
         return True, ""
-    return False, "Stop all anesthetic infusions and volatile agents"
+    return False, "Stop all anesthetic infusions and inhaled agents"
 
 
 def _onset(engine) -> float | None:

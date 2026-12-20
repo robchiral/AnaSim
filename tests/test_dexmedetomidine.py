@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import math
 
 import pytest
@@ -15,6 +16,7 @@ from anasim.extracorporeal.sequestration import (
 )
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import DexmedetomidinePK
+from anasim.physiology.hemodynamics import HemodynamicModel
 from anasim.physiology.respiration import RespiratoryModel
 from anasim.physiology.thermal import (
     dex_shivering_shift_c,
@@ -51,8 +53,23 @@ def _settle_dex_steady(
     advance_time(engine, probe_s, dt=dt, monitors=False)
     for attr in ("c1", "c2", "c3", "ce", "ce_response", "ce_cv", "ce_hr", "ce_vasc"):
         setattr(pk.state, attr, target_ng_ml)
+    rem_s = settle_s - probe_s
+    if rem_s > 240.0 and target_ng_ml <= 2.0 and engine.state.propofol_ce == 0.0 and engine.state.mac == 0.0:
+        # Fast-forward baroreflex setpoint adaptation directly on HemodynamicModel before final coupled settle.
+        fast_s = rem_s - 240.0
+        n_fast = int(fast_s // 10.0)
+        co_ref = max(0.5, engine.hemo.base_co_l_min)
+        for _ in range(n_fast):
+            st = engine.hemo.step(
+                10.0, 0.0, 0.0, 0.25, -2.0, engine.state.pa_co2, engine.state.pao2,
+                ce_dex_cv=target_ng_ml, ce_dex_vasc=target_ng_ml, ce_dex_hr=target_ng_ml,
+            )
+            pk.update_hemodynamics(1.0, st.co / co_ref)
+        rem_s -= n_fast * 10.0
+    for attr in ("c1", "c2", "c3", "ce", "ce_response", "ce_cv", "ce_hr", "ce_vasc"):
+        setattr(pk.state, attr, target_ng_ml)
     engine.infusion_rates["dexmedetomidine"] = target_ng_ml * pk.cl1 / 60.0
-    advance_time(engine, settle_s - probe_s, dt=dt, monitors=False)
+    advance_time(engine, rem_s, dt=max(dt, 10.0) if rem_s > 600.0 else dt, monitors=False)
 
 
 def _bisect(fn, target: float, hi: float = 6.0, *, increasing: bool = True) -> float:
@@ -66,7 +83,8 @@ def _bisect(fn, target: float, hi: float = 6.0, *, increasing: bool = True) -> f
     return 0.5 * (lo + hi)
 
 
-def test_dexmedetomidine_pk_covariates_bolus_and_co_clearance(engine_factory, advance_time):
+@pytest.mark.clinical
+def test_dexmedetomidine_pk_covariates_bolus_and_co_clearance():
     """Hannivoort 2015 distribution and 4 h CSHT, Bloor 1992 2 mcg/kg bolus Cp at 10 and 60 min,
     Morse 2020 obese lean-weight clearance, Dutta 2000 cardiac-output feedback, De Wolf 2001 renal
     preservation, and Weerink 2017 severe hepatic impairment (53% CL).
@@ -89,15 +107,28 @@ def test_dexmedetomidine_pk_covariates_bolus_and_co_clearance(engine_factory, ad
             break
     assert 40.0 <= t_half_min <= 62.0
 
-    # Bloor 1992: 2 mcg/kg over 2 min -> Cp ~2.35 ng/mL at 10 min, ~0.60 ng/mL at 60 min.
-    eng = _awake(engine_factory, advance_time, age=24, weight=75, height=177, sex="male")
-    eng.infusion_rates["dexmedetomidine"] = 2.0 * 75.0 / 120.0
-    advance_time(eng, 120.0, dt=1.0, monitors=False)
-    eng.infusion_rates["dexmedetomidine"] = 0.0
-    advance_time(eng, 10.0 * 60.0, dt=2.0, monitors=False)
-    assert 1.4 <= eng.state.dexmedetomidine_cp <= 3.0
-    advance_time(eng, 50.0 * 60.0, dt=5.0, monitors=False)
-    assert 0.45 <= eng.state.dexmedetomidine_cp <= 0.85
+    # Bloor 1992: 2 mcg/kg over 2 min -> Cp ~2.35 ng/mL at 10 min, ~0.60 ng/mL at 60 min (coupled with CO feedback).
+    bloor_pat = Patient(age=24, weight=75, height=177, sex="male")
+    pk_bloor = DexmedetomidinePK(bloor_pat)
+    hemo_bloor = HemodynamicModel(bloor_pat)
+    co0 = hemo_bloor.state.co
+    for _ in range(120):
+        st = hemo_bloor.step(
+            1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0,
+            ce_dex_cv=pk_bloor.state.ce_cv, ce_dex_vasc=pk_bloor.state.ce_vasc, ce_dex_hr=pk_bloor.state.ce_hr,
+        )
+        pk_bloor.update_hemodynamics(1.0, st.co / co0)
+        pk_bloor.step(1.0, 2.0 * 75.0 / 120.0)
+    for sec in range(1, 60 * 60 + 1):
+        st = hemo_bloor.step(
+            1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0,
+            ce_dex_cv=pk_bloor.state.ce_cv, ce_dex_vasc=pk_bloor.state.ce_vasc, ce_dex_hr=pk_bloor.state.ce_hr,
+        )
+        pk_bloor.update_hemodynamics(1.0, st.co / co0)
+        pk_bloor.step(1.0, 0.0)
+        if sec == 10 * 60:
+            assert 1.4 <= pk_bloor.state.c1 <= 3.0
+    assert 0.45 <= pk_bloor.state.c1 <= 0.85
 
     # Obese adult (BMI 39): clearance scales with lean weight rather than TBW^0.75.
     obese = DexmedetomidinePK(Patient(age=40, weight=120, height=175, sex="male"))
@@ -119,9 +150,12 @@ def test_dexmedetomidine_pk_covariates_bolus_and_co_clearance(engine_factory, ad
 
 @pytest.mark.parametrize("mode", ["plasma", "effect_site"])
 def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, mode):
-    """TCI tracks 1.0 ng/mL cleanly in plasma and effect-site modes with physiological CSHT."""
+    """TCI tracks 1.0 ng/mL cleanly in plasma and effect-site modes with physiological CSHT
+    and uses awake reference clearances (no 0.82 GA cardiac-output bias)."""
     eng = _awake(engine_factory, advance_time, age=35, weight=70, height=175)
     eng.enable_tci("dexmedetomidine", 1.0, mode=mode)
+    ref_pk = DexmedetomidinePK(eng.patient)
+    assert eng.tci["dexmedetomidine"].pk_model.cl1 == pytest.approx(ref_pk.cl1, rel=1e-6)
     peak_ce = 0.0
     for _ in range(30):
         advance_time(eng, 60.0, dt=2.0, monitors=False)
@@ -132,8 +166,9 @@ def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, mod
     assert 8.0 <= csht <= 65.0
 
 
+@pytest.mark.clinical
 def test_dexmedetomidine_ecmo_sequestration_dallefeld():
-    """Dallefeld 2020: fresh 1.8 m^2 PMP ECMO circuit extracts dexmedetomidine and passivates by 12 h."""
+    """Dallefeld 2020 (ex vivo): fresh 1.8 m^2 PMP ECMO circuit extracts dexmedetomidine, with AnaSim circuit-age passivation by 12 h."""
     assert "dexmedetomidine" in SEQUESTRATION_SPECS
     pk = DexmedetomidinePK(Patient(age=40, weight=70, height=175, sex="male"))
     seq = CircuitSequestration()
@@ -205,9 +240,21 @@ def test_dexmedetomidine_biphasic_bolus_and_atropine_rebound(engine_factory, adv
         if sec <= 180:
             min_hr_early = min(min_hr_early, eng_bol.state.hr)
     nadir_map = eng_bol.state.map
-    for _ in range(70):
+    # Advance coupled full engine 15 min past peak, then fast-forward PK+hemo through the 140-min washout nadir.
+    for _ in range(8):
         advance_time(eng_bol, 120.0, dt=4.0, monitors=False)
         nadir_map = min(nadir_map, eng_bol.state.map)
+    pk_b = eng_bol.pk["dexmedetomidine"]
+    hemo_b = eng_bol.hemo
+    co_ref = max(0.5, hemo_b.base_co_l_min)
+    for _ in range(62 * 12):
+        st = hemo_b.step(
+            10.0, 0.0, 0.0, 0.25, -2.0, eng_bol.state.pa_co2, eng_bol.state.pao2,
+            ce_dex_cv=pk_b.state.ce_cv, ce_dex_vasc=pk_b.state.ce_vasc, ce_dex_hr=pk_b.state.ce_hr,
+        )
+        pk_b.update_hemodynamics(1.0, st.co / max(0.5, co_ref))
+        pk_b.step(10.0, 0.0)
+        nadir_map = min(nadir_map, st.map)
     assert 0.14 <= (peak_map / base_map - 1.0) <= 0.34
     assert -0.32 <= (nadir_map / base_map - 1.0) <= -0.15
     assert (min_hr_early / base_hr - 1.0) <= -0.18
@@ -262,6 +309,19 @@ def test_dexmedetomidine_baroreflex_dissociation_ebert(engine_factory, advance_t
     _settle_dex_steady(eng_dex, advance_time, 1.3, settle_s=1800.0, dt=5.0)
     slope1 = _pressor_rr_slope(eng_dex)
     assert slope1 / max(1e-6, slope0) >= 1.25
+
+    # Steady-setpoint pressor dRR/dMAP rises monotonically across low-to-high ce_dex_cv (0 -> 1.3).
+    unit_slopes = []
+    for ce in (0.0, 0.064, 0.2, 0.364, 1.3):
+        h = copy.deepcopy(base_eng.hemo)
+        for _ in range(240):
+            s0 = h.step(10.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=ce, ce_dex_vasc=ce, ce_dex_hr=ce)
+        for _ in range(60):
+            h._baro_setpoint = s0.map - 25.0
+            h._prev_map = s0.map
+            s2 = h.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=ce, ce_dex_vasc=ce, ce_dex_hr=ce)
+        unit_slopes.append((60000.0 / s2.hr - 60000.0 / s0.hr) / 25.0)
+    assert all(b > a for a, b in itertools.pairwise(unit_slopes))
 
     eng_hem = copy.deepcopy(base_eng)
     _settle_dex_steady(eng_hem, advance_time, 1.0, settle_s=1800.0, dt=5.0)
@@ -707,7 +767,7 @@ def test_dexmedetomidine_arrest_isolation_dt_invariance_and_continuity(engine_fa
     assert e_coarse.state.hr == pytest.approx(e_fine.state.hr, rel=0.01)
     assert e_coarse.state.bis == pytest.approx(e_fine.state.bis, rel=0.01)
 
-    # Baroreflex HR continuity at ce_dex_cv -> 0+ during phenylephrine pressor elevation.
+    # Baroreflex HR continuity at ce_dex_cv -> 0+ and across sensed_error == 0.
     e_baro = _awake(engine_factory, advance_time, age=35, weight=70, height=175)
     e_baro.give_drug_bolus("phenyl", 500.0)
     advance_time(e_baro, 30.0, dt=1.0, monitors=False)
@@ -715,6 +775,28 @@ def test_dexmedetomidine_arrest_isolation_dt_invariance_and_continuity(engine_fa
     h0 = e_baro.hemo.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_phenyl=e_baro.state.phenyl_ce, ce_dex_cv=0.0)
     h1 = e_baro_eps.hemo.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_phenyl=e_baro_eps.state.phenyl_ce, ce_dex_cv=1e-12)
     assert abs(h1.hr - h0.hr) < 1e-6
+
+    pe_hrs = []
+    for err in (-1e-4, 1e-4):
+        h = copy.deepcopy(e_baro.hemo)
+        h.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_phenyl=0.4, ce_dex_cv=1.3, ce_dex_vasc=1.3, ce_dex_hr=1.3)
+        h._baro_setpoint = h._prev_map - err
+        h._stim_map = 0.0
+        h.smoothed_baro_hr = 0.0
+        h.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_phenyl=0.4, ce_dex_cv=1.3, ce_dex_vasc=1.3, ce_dex_hr=1.3)
+        pe_hrs.append(h.smoothed_baro_hr)
+    assert abs(pe_hrs[1] - pe_hrs[0]) < 0.05
+
+    low_hr_baro = []
+    for ce in (0.0, 1e-9):
+        h = HemodynamicModel(Patient(age=30, weight=70, height=175, sex="male", baseline_hr=42.0, baseline_map=90.0))
+        h._prev_map = 145.0
+        h._baro_setpoint = 90.0
+        h._stim_map = 0.0
+        h.smoothed_baro_hr = 0.0
+        h.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=ce, ce_dex_vasc=ce, ce_dex_hr=ce)
+        low_hr_baro.append(h.smoothed_baro_hr)
+    assert abs(low_hr_baro[1] - low_hr_baro[0]) < 1e-4
 
 
 @pytest.mark.invariant
@@ -755,3 +837,140 @@ def test_dexmedetomidine_paused_sync_teardown_and_nonfinite_guards(engine_factor
         vc = eng.thermal.vasoconstriction_threshold(dex_vc_shift_c=val)
         sh = eng.thermal.shivering_threshold(dex_shiver_shift_c=val)
         assert all(math.isfinite(x) for x in (b, loc, tol, *sf, hs.map, hs.hr, rs.pa_co2, hvr, td, tm, vc, sh))
+
+
+@pytest.mark.clinical
+def test_dexmedetomidine_bis_ga_sparing_symmetry_and_midazolam_arousal(engine_factory):
+    """GA dexmedetomidine-opioid BIS-50 sparing stays in clinical bounds (Le Guen 2014; Ohtani 2008),
+    iso-BIS propofol and sevoflurane combine symmetrically with dexmedetomidine, and deep
+    midazolam suppresses dexmedetomidine arousal rebound."""
+    from anasim.patient.pd.anesthesia import BISModel
+
+    pat = Patient(age=40, weight=70, height=175, sex="male")
+    bis = BISModel(pat)
+
+    # Under remifentanil 4.0 ng/mL, dex 0.5-0.8 ng/mL produces clinical sparing (~15-42%), not 60-98%.
+    base_prop_50 = _bisect(lambda c: bis.step(0.0, c, ce_opioid=4.0), 50.0, hi=8.0, increasing=False)
+    dex05_prop_50 = _bisect(
+        lambda c: bis.step(0.0, c, ce_opioid=4.0, ce_dex=0.5), 50.0, hi=8.0, increasing=False,
+    )
+    dex08_prop_50 = _bisect(
+        lambda c: bis.step(0.0, c, ce_opioid=4.0, ce_dex=0.8), 50.0, hi=8.0, increasing=False,
+    )
+    sparing_05 = 1.0 - dex05_prop_50 / base_prop_50
+    sparing_08 = 1.0 - dex08_prop_50 / base_prop_50
+    assert 0.12 <= sparing_05 <= 0.35
+    assert 0.18 <= sparing_08 <= 0.45
+
+    # Solo remifentanil + low-dose dex (no propofol/sevo) stays above surgical GA depth.
+    assert bis.step(0.0, 0.0, ce_opioid=4.0, ce_dex=0.8) > 55.0
+
+    # Iso-BIS propofol vs sevoflurane combine symmetrically with dexmedetomidine.
+    def _steady_bis(ce_prop: float = 0.0, mac_sevo: float = 0.0, ce_dex: float = 0.0) -> float:
+        return bis.compute_bis(
+            bis._effective_hypnotic_ce(ce_prop, mac_sevo=mac_sevo, ce_dex=ce_dex),
+            mac_sevo=mac_sevo,
+        )
+
+    sevo_iso = _bisect(lambda m: _steady_bis(mac_sevo=m), 50.0, hi=3.0, increasing=False)
+    prop_iso = _bisect(lambda c: _steady_bis(ce_prop=c), 50.0, hi=8.0, increasing=False)
+    assert 0.5 < sevo_iso < 1.0
+    assert 2.0 < prop_iso < 3.5
+    bis_prop_dex = _steady_bis(ce_prop=prop_iso, ce_dex=1.0)
+    bis_sevo_dex = _steady_bis(mac_sevo=sevo_iso, ce_dex=1.0)
+    assert 30.0 < bis_prop_dex < 46.0
+    assert abs(bis_prop_dex - bis_sevo_dex) < 1.5
+
+    # Deep midazolam suppresses dexmedetomidine arousal reset during noxious stimulation.
+    bis.step(1.0, 0.0, ce_midazolam=400.0, ce_dex=1.0, disturbance_bis=8.0)
+    assert bis._dex_relax >= 0.75
+    bis_deep = BISModel(pat)
+    bis_deep.step(1.0, 0.0, ce_midazolam=800.0, ce_dex=1.0, disturbance_bis=8.0)
+    assert bis_deep._dex_relax >= 0.99
+
+
+@pytest.mark.invariant
+def test_dexmedetomidine_cooperative_guardrails_and_no_false_bis_high_alarm(
+    engine_factory, advance_time,
+):
+    """Solo dexmedetomidine stays cooperative without Stage II extubation laryngospasm,
+    false BIS HIGH awareness alarms, or OPA/NMBA guardrail bypasses."""
+    from anasim.core.clinical_actions import (
+        check_drug_administration,
+        check_oral_airway,
+    )
+
+    eng = _awake(engine_factory, advance_time, age=40, weight=70, height=175)
+    eng.set_airway_mode("ETT")
+    eng.set_vent_power(True)
+    _settle_dex_steady(eng, advance_time, 2.0, settle_s=120.0)
+    fb_opa = check_oral_airway(eng)
+    assert fb_opa is not None and fb_opa.blocked
+    fb_roc = check_drug_administration(eng, "roc", amount=50.0)
+    assert fb_roc is not None and fb_roc.code == "awake_neuromuscular_block"
+    eng.set_airway_mode("Mask")
+    eng.set_vent_power(False)
+    advance_time(eng, 20.0, dt=1.0, monitors=False)
+    assert eng.state.laryngospasm == 0.0
+
+    # Deep solo dex sedation (display_bis < 65) waking above 70 must not latch a false BIS HIGH alarm.
+    sp = _awake(engine_factory, advance_time, age=40, weight=70, height=175)
+    sp.give_spinal("bupivacaine", 12.5)
+    _settle_dex_steady(sp, advance_time, 2.5, settle_s=120.0)
+    advance_time(sp, 30.0, dt=1.0, monitors=True)
+    assert sp.state.display_bis < 65.0
+    assert not sp._bis_anesthetized
+    sp.set_drug_rate("dexmedetomidine", 0.0)
+    for attr in ("c1", "c2", "c3", "ce", "ce_response", "ce_cv", "ce_hr", "ce_vasc"):
+        setattr(sp.pk["dexmedetomidine"].state, attr, 0.0)
+    advance_time(sp, 45.0, dt=1.0, monitors=True)
+    assert sp.state.display_bis > 70.0
+    assert not sp.state.alarms.get("BIS", {}).get("high")
+
+
+@pytest.mark.invariant
+def test_dexmedetomidine_neuraxial_acidosis_resp_cache_and_vv_ecmo_dt(
+    engine_factory, advance_time,
+):
+    """Neuraxial block attenuates central dex sympatholysis while preserving alpha-2B; acidemia blunts
+    alpha-2B constriction (rat skeletal-muscle microvessels in McGillivray-Anderson and Faber 1990);
+    resting PaCO2 tracks dex/ketamine; VV-ECMO sequestration stays dt-invariant."""
+    h_ctrl = _awake(engine_factory, advance_time, age=40, weight=70, height=175).hemo
+    h_nx = copy.deepcopy(h_ctrl)
+    nx_kw = {"neuraxial_symp_vasc_block": 0.85, "neuraxial_cardioaccel_block": 0.60, "neuraxial_venous_pool_frac": 0.10}
+    s_ctrl_0 = h_ctrl.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.0, ce_dex_vasc=0.0)
+    s_ctrl_lo = h_ctrl.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.4, ce_dex_vasc=0.4)
+    s_nx_0 = h_nx.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.0, ce_dex_vasc=0.0, **nx_kw)
+    s_nx_lo = h_nx.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.4, ce_dex_vasc=0.4, **nx_kw)
+    s_nx_hi = h_nx.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=5.0, ce_dex_vasc=5.0, **nx_kw)
+    ctrl_drop = (s_ctrl_0.svr - s_ctrl_lo.svr) / s_ctrl_0.svr
+    nx_drop = (s_nx_0.svr - s_nx_lo.svr) / s_nx_0.svr
+    assert nx_drop < 0.45 * ctrl_drop
+    assert s_nx_hi.svr > s_nx_0.svr * 1.25
+
+    h_acid = copy.deepcopy(h_ctrl)
+    s_norm_hi = h_ctrl.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ph=7.40, ce_dex_cv=5.0, ce_dex_vasc=5.0)
+    s_acid_hi = h_acid.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ph=7.05, ce_dex_cv=5.0, ce_dex_vasc=5.0)
+    assert s_acid_hi.svr < s_norm_hi.svr * 0.90
+
+    resp = RespiratoryModel(Patient(age=40, weight=70, height=175, sex="male"))
+    resp.step(2.0, 3.0, 0.0, 0.21, ce_dex=0.0, ketamine_ce=0.0)
+    r0 = resp._resting_pco2
+    resp.step(2.0, 3.0, 0.0, 0.21, ce_dex=2.0, ketamine_ce=0.0)
+    r_dex = resp._resting_pco2
+    resp.step(2.0, 3.0, 0.0, 0.21, ce_dex=0.0, ketamine_ce=2.2)
+    r_ket = resp._resting_pco2
+    assert r0 is not None and r_dex is not None and r_ket is not None
+    assert r_dex != pytest.approx(r0, abs=0.5)
+    assert r_ket < r0 - 0.1
+
+    ecmo_base = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True,
+    )
+    ecmo_base.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    e_fine = copy.deepcopy(ecmo_base)
+    e_coarse = copy.deepcopy(ecmo_base)
+    for ed, dt in ((e_fine, 0.05), (e_coarse, 2.0)):
+        ed.give_drug_bolus("dexmedetomidine", 70.0)
+        advance_time(ed, 60.0, dt=dt, monitors=False)
+    assert e_coarse.state.dexmedetomidine_cp == pytest.approx(e_fine.state.dexmedetomidine_cp, rel=0.01)

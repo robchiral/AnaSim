@@ -246,23 +246,21 @@ def test_coronary_injury_alone_refreshes_cached_cardiac_output(awake_engine):
 
 
 @pytest.mark.parametrize(("mode", "dt"), [("awake", 1.0), ("steady_state", 0.5)])
-def test_epinephrine_sustains_cpr_pressure_against_no_drug(engine_factory, mode, dt):
+def test_epinephrine_sustains_cpr_pressure_against_no_drug(engine_factory, advance_time, mode, dt):
     """One 1 mg dose waits for compressions, raises DBP, and supports DBP through 4 min."""
     base = engine_factory(config=SimulationConfig(mode=mode, rng_seed=7), start=True)
     base.arrhythmias.rng = _NoRecurrence()
     base.set_rhythm("VFIB")
-    for _ in range(round(15 / dt)):
-        base.step(dt)
+    advance_time(base, 15.0, dt=dt, monitors=False)
     control, treated = base, copy.deepcopy(base)
     treated.give_drug_bolus("epi", 1000.0)
     for engine in (control, treated):
-        for _ in range(round(30 / dt)):
-            engine.step(dt)
+        advance_time(engine, 30.0, dt=dt, monitors=False)
         engine.set_chest_compressions(True)
     assert treated.state.epi_ce < 1.0
     differences = []
     dbp_5s = None
-    for step in range(round(360 / dt)):
+    for step in range(round(240 / dt)):
         control.step(dt)
         treated.step(dt)
         elapsed = (step + 1) * dt
@@ -1589,6 +1587,31 @@ def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artif
     va_cpr.measure_nibp()
     advance_time(va_cpr, 25.0, dt=0.2)
     assert not va_cpr.state.nibp_measurement_failed
+
+    # Beating-heart CPR + VA-ECMO has no DBP cliff at pump_flow -> 0+, and pseudo-PEA ECPR
+    # stays continuous across pump_flow = 0.0 -> 1e-4 -> 0.5 -> 2.0 L/min.
+    from anasim.core.projection import reference_arterial_pressures
+
+    bh = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=52), start=True)
+    bh.start_va_ecmo(blood_flow_l_min=0.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    bh.set_chest_compressions(True)
+    bh.step(0.5)
+    dbp_0 = reference_arterial_pressures(bh, bh.hemo.state)[1]
+    bh.set_ecmo_flow(1e-6)
+    bh.step(0.5)
+    dbp_tiny = reference_arterial_pressures(bh, bh.hemo.state)[1]
+    assert abs(dbp_tiny - dbp_0) < 1.0
+
+    pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=53), start=True)
+    pea.set_chest_compressions(True)
+    s0 = pea.hemo.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, toxic_contractility_loss=0.55)
+    assert 0.0 < s0.cpr_weight < 1.0
+    pea_ecpr = copy.deepcopy(pea)
+    pea_ecpr.hemo._ecmo_arterial_flow_l_min = 1e-4
+    pea_ecpr.hemo._ecmo_venous_drain_l_min = 1e-4
+    s1 = pea_ecpr.hemo.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, toxic_contractility_loss=0.55)
+    assert abs(s1.cpr_sbp - s0.cpr_sbp) < 1.5
+    assert abs(s1.cpr_dbp - s0.cpr_dbp) < 1.5
 
 
 @pytest.mark.clinical

@@ -87,8 +87,13 @@ class NeuraxialModel:
         height_cm: float = 170.0,
         weight_kg: float = 70.0,
     ) -> None:
+        for name, val in (("age", age), ("height_cm", height_cm), ("weight_kg", weight_kg)):
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+        if isinstance(gestational_age_weeks, bool) or not math.isfinite(float(gestational_age_weeks)) or float(gestational_age_weeks) < 0.0:
+            raise ValueError("gestational_age_weeks must be finite and non-negative")
         self.age = float(age)
-        ga = float(gestational_age_weeks) if math.isfinite(gestational_age_weeks) else 0.0
+        ga = float(gestational_age_weeks)
         if ga <= 0.0 and pregnant:
             ga = 39.0
         self.gestational_age_weeks = clamp(ga, 0.0, 42.0)
@@ -768,6 +773,8 @@ class NeuraxialModel:
 
     def clear(self) -> None:
         self.epidural_infusion_ml_hr = 0.0
+        self.epidural_infusion_conc_pct = 0.125
+        self.epidural_infusion_drug = "bupivacaine"
         for d in NEURAXIAL_DRUGS:
             self._spinal_depots[d] = 0.0
             self._spinal_levels[d] = 0.0

@@ -707,7 +707,7 @@ class ExtracorporealSystem:
         self._cpb_elapsed_s = 0.0
         self.state.post_cpb_vasoplegia = 0.0
 
-    def step_vasoplegia(self, dt: float, *, circulation: float = 1.0, active_cpb_risk: float = 0.0) -> float:
+    def step_vasoplegia(self, dt: float, *, circulation: float = 1.0) -> float:
         """Track cumulative CPB exposure and gradual post-CPB vasoplegia recovery (Leyh 2003; Levin 2004)."""
         if not math.isfinite(dt) or dt <= 0.0:
             return self.state.post_cpb_vasoplegia
@@ -717,9 +717,8 @@ class ExtracorporealSystem:
             prev_elapsed = self._cpb_elapsed_s
             self._cpb_elapsed_s += dt * cpb_flow_frac
             mid_elapsed = 0.5 * (prev_elapsed + self._cpb_elapsed_s)
-            # Prolonged CPB (>60 min) or explicit vasoplegia risk primes inflammatory vasoplegia.
-            dur_risk = clamp01((mid_elapsed - 3600.0) / 5400.0) * 0.45
-            target = clamp01(max(dur_risk, active_cpb_risk))
+            # Prolonged CPB (>60 min) primes inflammatory vasoplegia.
+            target = clamp01((mid_elapsed - 3600.0) / 5400.0) * 0.45
             if target > self.state.post_cpb_vasoplegia:
                 self.state.post_cpb_vasoplegia += (target - self.state.post_cpb_vasoplegia) * (
                     -math.expm1(-dt * cpb_flow_frac * max(0.2, circ) / 1800.0)
@@ -748,10 +747,37 @@ class ExtracorporealSystem:
         st.myocardial_temp_c = cpg.myocardial_temp_c
         st.cardioplegia_arrest = bool(cpg.arrest_maintained)
 
+    def sync_paused_cardioplegia(
+        self, *, isolated: bool = False, viscosity_ratio: float = 1.0,
+    ) -> None:
+        """Refresh paused cardioplegia stall state and retrograde CS pressure after flow/clamp/reservoir changes."""
+        if not self.is_cpb:
+            return
+        cpg = self.cardioplegia
+        if cpg.active_infusion and cpg.remaining_ml > 1e-6:
+            rec = cpg.recipe(cpg.protocol, cpg.phase)
+            blood_frac = 1.0 - rec.crystalloid_fraction
+            blood_avail, max_delivered = self.cardioplegia_delivery_limits(
+                blood_frac, rec.crystalloid_fraction, isolated=isolated,
+            )
+            can_infuse = (blood_frac <= 0.0 or blood_avail) and (
+                max_delivered is None or max_delivered > 1e-6
+            )
+            cpg.infusion_stalled = not can_infuse
+            cpg.last_cs_pressure_mmhg = (
+                cpg.estimate_cs_pressure(viscosity_ratio=viscosity_ratio)
+                if can_infuse and cpg.route == "retrograde"
+                else 0.0
+            )
+        else:
+            cpg.infusion_stalled = False
+            cpg.last_cs_pressure_mmhg = 0.0
+        self._sync_cardioplegia_state()
+
     def set_aortic_cross_clamp(self, clamped: bool) -> None:
         clamped = bool(clamped)
-        if clamped and not self.is_cpb:
-            raise ValueError("Aortic cross-clamp can only be applied during active CPB")
+        if not self.is_cpb:
+            raise ValueError("Aortic cross-clamp can only be adjusted during active CPB")
         self.state.aortic_cross_clamp = clamped
         if not clamped:
             self.cardioplegia.stop_infusion()
@@ -767,8 +793,8 @@ class ExtracorporealSystem:
 
     def set_cardioplegia_arrest(self, arrested: bool) -> None:
         arrested = bool(arrested)
-        if arrested and not self.is_cpb:
-            raise ValueError("Cardioplegia arrest can only be started during active CPB")
+        if not self.is_cpb:
+            raise ValueError("Cardioplegia arrest can only be adjusted during active CPB")
         if arrested and not self.state.aortic_cross_clamp:
             self.state.aortic_cross_clamp = True
         self.cardioplegia.set_manual_hold(arrested)
@@ -781,6 +807,7 @@ class ExtracorporealSystem:
         *,
         mean_pump_flow_l_min: float | None = None,
         isolated: bool = False,
+        dt_s: float | None = None,
     ) -> tuple[bool, float | None]:
         """Compute aligned (blood_supply_available, max_delivered_ml) for CPB cardioplegia.
 
@@ -803,16 +830,19 @@ class ExtracorporealSystem:
         net_res_per_ml = return_frac - bf
         max_delivered: float | None = None
         if bf > 0.0:
+            supply_l_min = max(pump_flow, return_frac * max(0.0, float(st.venous_drainage_l_min)))
+            eff_supply_l_min = supply_l_min + 0.5 * clamp01(res_ml / 20.0)
+            if dt_s is not None and math.isfinite(dt_s) and dt_s > 0.0:
+                max_by_supply = (eff_supply_l_min * 1000.0 * (dt_s / 60.0)) / bf
+            else:
+                max_by_supply = (eff_supply_l_min * 1000.0) / bf
             if net_res_per_ml < -1e-9:
                 blood_avail = res_ml > 1e-6
-                max_by_blood = res_ml / (-net_res_per_ml)
+                max_by_blood = min(res_ml / (-net_res_per_ml), max_by_supply)
                 max_delivered = max_by_blood if max_delivered is None else min(max_delivered, max_by_blood)
             else:
-                blood_avail = (
-                    res_ml > 1e-6
-                    or pump_flow > 0.05
-                    or (return_frac > 0.0 and st.venous_drainage_l_min > 0.05)
-                )
+                blood_avail = eff_supply_l_min > 1e-6
+                max_delivered = max_by_supply if max_delivered is None else min(max_delivered, max_by_supply)
         else:
             blood_avail = True
         if net_res_per_ml > 1e-9:
@@ -861,6 +891,8 @@ class ExtracorporealSystem:
 
     def stop_cardioplegia(self) -> None:
         """Stop an active cardioplegia infusion without releasing aortic cross-clamp."""
+        if not self.is_cpb:
+            raise ValueError("Cardioplegia can only be stopped during active CPB")
         self.cardioplegia.stop_infusion()
         self._sync_cardioplegia_state()
 
@@ -869,11 +901,10 @@ class ExtracorporealSystem:
         dt: float,
         *,
         core_temp_c: float,
-        patient_k_meq_l: float,
-        patient_mg_mmol_l: float,
+        patient_k_meq_l: float = 4.0,
+        patient_mg_mmol_l: float = 0.9,
         coronary_flow_reserve: float = 3.5,
         viscosity_ratio: float = 1.0,
-        max_crystalloid_ml: float | None = None,
         max_delivered_ml: float | None = None,
         blood_supply_available: bool = True,
         coronary_perfusion: float = 1.0,
@@ -888,7 +919,6 @@ class ExtracorporealSystem:
             patient_mg_mmol_l=patient_mg_mmol_l,
             coronary_flow_reserve=coronary_flow_reserve,
             viscosity_ratio=viscosity_ratio,
-            max_crystalloid_ml=max_crystalloid_ml,
             max_delivered_ml=max_delivered_ml,
             blood_supply_available=blood_supply_available,
             coronary_perfusion=coronary_perfusion,
@@ -910,7 +940,7 @@ class ExtracorporealSystem:
 
     def set_bypass_alarm_mode(self, enabled: bool) -> None:
         enabled = bool(enabled)
-        if enabled and not self.is_arterial_support:
+        if not self.is_arterial_support:
             raise ValueError("Bypass alarm mode requires active VA ECMO or CPB")
         self.state.bypass_alarm_mode = enabled
 

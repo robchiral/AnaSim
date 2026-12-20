@@ -512,3 +512,22 @@ def test_capno_batch_gas_expiry_parity_subpicosecond_exhale_and_esophageal_resyn
     eng_ref.step(0.5)
     assert eng_es.state.etco2_signal_valid is True
     assert eng_es.state.display_etco2 == pytest.approx(eng_ref.state.display_etco2, abs=0.3)
+
+    # Light-vs-full parity for AFIB SpO2 PR (dt = 2.0 s) and active CPR capnography.
+    af_l = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=48), start=True)
+    af_f = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=48), start=True)
+    for eng in (af_l, af_f):
+        eng.set_rhythm("AFIB")
+    advance_time(af_l, 20.0, dt=2.0, monitors=False)
+    advance_time(af_f, 20.0, dt=0.05, monitors=True)
+    assert af_l.state.pulse_rate == pytest.approx(af_f.state.pulse_rate, abs=6.0)
+
+    cpr_l = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=49), start=True)
+    cpr_f = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=49), start=True)
+    for eng in (cpr_l, cpr_f):
+        eng.set_rhythm("VFIB")
+        eng.set_chest_compressions(True)
+    advance_time(cpr_l, 25.0, dt=0.5, monitors=False)
+    advance_time(cpr_f, 25.0, dt=0.5, monitors=True)
+    assert cpr_l.state.display_etco2 == pytest.approx(cpr_f.state.display_etco2, abs=1.0)
+    assert abs(cpr_l.state.apnea_s - cpr_f.state.apnea_s) < 1.0

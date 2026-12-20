@@ -130,10 +130,18 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     )
     infusions = engine.actions.since_event(
         "last_crisis", ACTION_INFUSION_RATE, ACTION_TCI_TARGET,
-        labels=("vaso", "esmolol", "lidocaine", "bupivacaine", "ropivacaine", "flumazenil"),
+        labels=("vaso", "esmolol", "lidocaine", "flumazenil"),
     )
     neuraxial = engine.actions.since_event("last_crisis", ACTION_NEURAXIAL)
     if any(r.amount > 0.0 for r in (*boluses, *infusions)):
+        return False
+    # Also reject pre-existing contraindicated infusions left running during LAST.
+    if any(
+        engine.infusion_rates.get(key, 0.0) > 1e-9 or (key in engine.tci and engine.tci[key].target > 1e-9)
+        for key in ("vaso", "esmolol", "lidocaine", "flumazenil")
+    ):
+        return False
+    if engine.neuraxial.epidural_infusion_ml_hr > 1e-9:
         return False
     if any(
         r.amount > 0.0 and r.label.startswith(("spinal:", "epidural_bolus:", "epidural_rate:"))
@@ -150,8 +158,12 @@ def _contraindicated_drugs_avoided(engine) -> bool:
     epi_rates = engine.actions.since_event("last_crisis", ACTION_INFUSION_RATE, labels=("epi",))
     if any(is_high_dose_epi_in_last(weight_kg, rate_mcg_min=r.amount) for r in epi_rates):
         return False
+    if is_high_dose_epi_in_last(weight_kg, rate_mcg_min=engine.infusion_rates.get("epi", 0.0) * 60.0):
+        return False
     epi_targets = engine.actions.since_event("last_crisis", ACTION_TCI_TARGET, labels=("epi",))
     if any(is_high_dose_epi_in_last(weight_kg, target_ng_ml=r.amount) for r in epi_targets):
+        return False
+    if "epi" in engine.tci and is_high_dose_epi_in_last(weight_kg, target_ng_ml=engine.tci["epi"].target):
         return False
     return not engine._last_propofol_cv_violation
 

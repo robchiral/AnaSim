@@ -240,7 +240,7 @@ class HemodynamicConfig:
     dex_symp_hr: float = 0.23  # Central sympatholytic resting HR slowing
     dex_vagal_hr: float = 0.04  # Antimuscarinic-reversible vagal HR slowing (Lawrence and De Lange 1997)
     dex_vagal_c50: float = 1.8  # ng/mL on fast chronotropic site (ce_hr)
-    dex_baro_brady_boost: float = 0.35  # Pressor baroreflex R-R slope potentiation (Ebert 2000 Fig. 8: +52% at 1.3 ng/mL)
+    dex_baro_brady_boost: float = 0.60  # Pressor baroreflex R-R slope potentiation (Ebert 2000 Fig. 8: +52% at 1.3 ng/mL)
     dex_nore_depth: float = 0.55  # Endogenous NE withdrawal enhancing exogenous alpha-1 sensitivity
     dex_vasc_c50: float = 2.95  # ng/mL peripheral alpha-2B vasoconstriction (ce_vasc; Colin 2017b EC50_Hyper 2.66)
     dex_vasc_gamma: float = 1.80

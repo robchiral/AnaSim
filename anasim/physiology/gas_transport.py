@@ -11,7 +11,6 @@ from typing import NamedTuple
 from .blood_chemistry import (
     MOLAR_GAS_VOLUME_STPD_L_MMOL,
     BloodChemistry,
-    Equilibrium,
     extracellular_contents,
 )
 from .plasma_buffers import PlasmaBuffers
@@ -216,37 +215,52 @@ class GasTransport:
         base_val: float,
         ph_guess: float,
         warm: tuple[float, float, float, float, float] | None,
-    ) -> tuple[Equilibrium, float, float]:
-        """Solve tissue-capillary pH at fixed PCO2 and buffer base, clamped to [5.0, 10.0]."""
-        eval_fn = chemistry.evaluate
-        ph_g = ph_guess
-        if warm is not None and warm[0] == ph_g:
-            ph_pred = ph_g + warm[3] * (pco2 - warm[1]) + warm[4] * (base_val - warm[2])
-            ph_g = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
-        blood = eval_fn(ph_g, pco2, saturation)
-        ph_ch = (base_val - blood.buffer_base) / blood.base_ph
+    ) -> tuple[float, float, float, float, float, float, float]:
+        """Solve tissue-capillary pH at fixed PCO2 and buffer base, clamped to [5.0, 10.0].
+
+        Returns (total_co2, base_ph, base_co2, content_ph, content_co2, ph_ch, new_ph).
+        """
+        eval_fn = chemistry._evaluate_newton
+        ph_cur = ph_guess
+        if warm is not None and warm[0] == ph_cur:
+            ph_pred = ph_cur + warm[3] * (pco2 - warm[1]) + warm[4] * (base_val - warm[2])
+            ph_cur = 5.0 if ph_pred < 5.0 else (10.0 if ph_pred > 10.0 else ph_pred)
+        total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, _ = eval_fn(ph_cur, pco2, saturation)
+        ph_ch = (base_val - buffer_base) / base_ph
         if abs(ph_ch) > 1e-5:
-            next_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
-            blood = eval_fn(next_ph, pco2, saturation)
-            ph_ch = (base_val - blood.buffer_base) / blood.base_ph
+            ph_cur = 5.0 if ph_cur + ph_ch < 5.0 else (10.0 if ph_cur + ph_ch > 10.0 else ph_cur + ph_ch)
+            total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, _ = eval_fn(ph_cur, pco2, saturation)
+            ph_ch = (base_val - buffer_base) / base_ph
             if abs(ph_ch) > 1e-5:
                 if ph_ch > 0.0:
-                    hi = blood if blood.ph >= 10.0 else eval_fn(10.0, pco2, saturation)
-                    if base_val >= hi.buffer_base:
-                        blood = hi
+                    if ph_cur < 10.0:
+                        hi = eval_fn(10.0, pco2, saturation)
                     else:
-                        next_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
+                        hi = (total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, 0.0)
+                    if base_val >= hi[1]:
+                        total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, _ = hi
+                        ph_cur = 10.0
+                    else:
+                        next_ph = 5.0 if ph_cur + ph_ch < 5.0 else (10.0 if ph_cur + ph_ch > 10.0 else ph_cur + ph_ch)
                         blood = chemistry.solve(pco2, saturation, base_val, next_ph)
+                        total_co2, base_ph, base_co2 = blood.total_co2, blood.base_ph, blood.base_co2
+                        content_ph, content_co2, ph_cur = blood.content_ph, blood.content_co2, blood.ph
                 else:
-                    lo = blood if blood.ph <= 5.0 else eval_fn(5.0, pco2, saturation)
-                    if base_val <= lo.buffer_base:
-                        blood = lo
+                    if ph_cur > 5.0:
+                        lo = eval_fn(5.0, pco2, saturation)
                     else:
-                        next_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
+                        lo = (total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, 0.0)
+                    if base_val <= lo[1]:
+                        total_co2, buffer_base, base_ph, base_co2, content_ph, content_co2, _ = lo
+                        ph_cur = 5.0
+                    else:
+                        next_ph = 5.0 if ph_cur + ph_ch < 5.0 else (10.0 if ph_cur + ph_ch > 10.0 else ph_cur + ph_ch)
                         blood = chemistry.solve(pco2, saturation, base_val, next_ph)
+                        total_co2, base_ph, base_co2 = blood.total_co2, blood.base_ph, blood.base_co2
+                        content_ph, content_co2, ph_cur = blood.content_ph, blood.content_co2, blood.ph
                 ph_ch = 0.0
-        new_ph = 5.0 if blood.ph + ph_ch < 5.0 else (10.0 if blood.ph + ph_ch > 10.0 else blood.ph + ph_ch)
-        return blood, ph_ch, new_ph
+        new_ph = 5.0 if ph_cur + ph_ch < 5.0 else (10.0 if ph_cur + ph_ch > 10.0 else ph_cur + ph_ch)
+        return total_co2, base_ph, base_co2, content_ph, content_co2, ph_ch, new_ph
 
     def prepare(
         self,
@@ -275,27 +289,27 @@ class GasTransport:
         t_warm = self._tissue_warm
 
         pco2_0 = max(1e-4, t_co2[0] / caps[0])
-        blood0, ph_ch0, new_ph0 = self._solve_tissue_blood(
+        t_co2_0, bph_0, bco2_0, cph_0, cco2_0, ph_ch0, new_ph0 = self._solve_tissue_blood(
             chemistry, pco2_0, saturation, base_cap, t_ph[0], t_warm[0],
         )
         t_ph[0] = new_ph0
-        inv_bph0 = 1.0 / blood0.base_ph
-        t_warm[0] = (new_ph0, pco2_0, base_cap, -blood0.base_co2 * inv_bph0, inv_bph0)
+        inv_bph0 = 1.0 / bph_0
+        t_warm[0] = (new_ph0, pco2_0, base_cap, -bco2_0 * inv_bph0, inv_bph0)
         rel0 = (
-            blood0.total_co2 + blood0.content_ph * ph_ch0,
-            max(1e-6, blood0.content_co2 - blood0.content_ph * blood0.base_co2 * inv_bph0),
+            t_co2_0 + cph_0 * ph_ch0,
+            max(1e-6, cco2_0 - cph_0 * bco2_0 * inv_bph0),
         )
 
         pco2_1 = max(1e-4, t_co2[1] / caps[1])
-        blood1, ph_ch1, new_ph1 = self._solve_tissue_blood(
+        t_co2_1, bph_1, bco2_1, cph_1, cco2_1, ph_ch1, new_ph1 = self._solve_tissue_blood(
             chemistry, pco2_1, saturation, base_cap, t_ph[1], t_warm[1],
         )
         t_ph[1] = new_ph1
-        inv_bph1 = 1.0 / blood1.base_ph
-        t_warm[1] = (new_ph1, pco2_1, base_cap, -blood1.base_co2 * inv_bph1, inv_bph1)
+        inv_bph1 = 1.0 / bph_1
+        t_warm[1] = (new_ph1, pco2_1, base_cap, -bco2_1 * inv_bph1, inv_bph1)
         rel1 = (
-            blood1.total_co2 + blood1.content_ph * ph_ch1,
-            max(1e-6, blood1.content_co2 - blood1.content_ph * blood1.base_co2 * inv_bph1),
+            t_co2_1 + cph_1 * ph_ch1,
+            max(1e-6, cco2_1 - cph_1 * bco2_1 * inv_bph1),
         )
 
         carbon = self._plan(

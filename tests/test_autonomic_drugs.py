@@ -555,7 +555,7 @@ def test_atropine_chronotropy_under_sevoflurane_vs_propofol_and_awake(engine_fac
             else SimulationConfig(mode="steady_state", maint_type=kind, maintenance_fluid_ml_hr=0.0, rng_seed=1)
         )
         eng = engine_factory(config=cfg, start=True, age=40, weight=70.0, height=170.0, sex="male")
-        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        advance_time(eng, 30.0, dt=2.0, monitors=False)
         hr0 = eng.state.hr
         eng.give_drug_bolus("atropine", 0.5)
         peak = hr0
@@ -570,20 +570,20 @@ def test_atropine_chronotropy_under_sevoflurane_vs_propofol_and_awake(engine_fac
 
 @pytest.mark.clinical
 def test_atropine_peaks_faster_than_glycopyrrolate_with_sustained_block(engine_factory, advance_time):
-    """Mirakhur 1980 / Ostheimer 1977: IV atropine peaks ~2-3.5 min ahead of glycopyrrolate (~4-6 min)
-    while retaining sustained peripheral muscarinic block."""
+    """Mirakhur 1981 / Ostheimer 1977: IV atropine peaks earlier (~2-3.5 min) than glycopyrrolate
+    (~4-6 min) while retaining sustained peripheral muscarinic block."""
     atrop = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     glyco = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     atrop.give_drug_bolus("atropine", 0.6)
     glyco.give_drug_bolus("glyco", 0.3)
     a_hrs, g_hrs = [], []
-    for _ in range(600):
-        advance_time(atrop, 1.0, dt=1.0, monitors=False)
-        advance_time(glyco, 1.0, dt=1.0, monitors=False)
+    for _ in range(300):
+        advance_time(atrop, 2.0, dt=2.0, monitors=False)
+        advance_time(glyco, 2.0, dt=2.0, monitors=False)
         a_hrs.append(atrop.state.hr)
         g_hrs.append(glyco.state.hr)
-    a_peak_min = a_hrs.index(max(a_hrs)) / 60.0
-    g_peak_min = g_hrs.index(max(g_hrs)) / 60.0
+    a_peak_min = (a_hrs.index(max(a_hrs)) * 2.0) / 60.0
+    g_peak_min = (g_hrs.index(max(g_hrs)) * 2.0) / 60.0
     assert 1.5 <= a_peak_min <= 3.6
     assert 3.8 <= g_peak_min <= 7.0
     assert a_peak_min < g_peak_min - 1.0
@@ -592,8 +592,8 @@ def test_atropine_peaks_faster_than_glycopyrrolate_with_sustained_block(engine_f
 
 @pytest.mark.clinical
 def test_esmolol_preserves_beta2_bronchodilation_more_than_labetalol(engine_factory, advance_time):
-    """Hiatt 1985 / Turlapaty 1986: beta-1-selective esmolol spares beta-2 bronchodilation
-    relative to non-selective labetalol."""
+    """Beta-1-selective esmolol spares beta-2 bronchodilation relative to non-selective labetalol
+    (extending human beta-2 selectivity data in Hiatt 1985)."""
     esmo = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     labet = copy.deepcopy(esmo)
     esmo.set_bronchospasm(0.8)

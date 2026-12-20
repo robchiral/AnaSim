@@ -95,9 +95,15 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     sync_pk_state(engine)
     state = engine.state
     unconscious = loss_of_response(engine)
+    ga_unconscious = loss_of_response(engine, dex_sedation=False)
     drug_unconscious = loss_of_response(engine, include_non_drug=False)
+    ga_drug_unconscious = loss_of_response(engine, include_non_drug=False, dex_sedation=False)
     hypo_narcosis = hypothermia_narcosis_fraction(state.temp_c)
     extub_tol = extubation_tolerance(engine)
+    cereb = engine.cerebral
+    anoxic_unresp = 1.0 - (1.0 - cereb.dysfunction) * (1.0 - cereb.cortical_injury) * cereb.brainstem_viability
+    hypo_gly = cereb.hypoglycemic_dysfunction
+    co2_narc = cereb.co2_narcosis
 
     nmba_t1 = nmba_twitch_fraction(engine)
     tof_frac = (float(state.tof) / 100.0) if math.isfinite(state.tof) else 1.0
@@ -130,7 +136,7 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         if engine.neuraxial.respiratory_muscle_strength < 0.55:
             parts.append("failing diaphragmatic effort")
     elif unconscious >= 0.85:
-        if drug_unconscious >= 0.50:
+        if ga_drug_unconscious >= 0.50:
             if extub_tol >= 0.65:
                 parts.append("unresponsive (surgical plane); eyelash & airway reflexes absent")
             else:
@@ -138,12 +144,21 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
                 status = "caution"
         else:
             status = "critical"
-            if engine.cerebral.unresponsiveness >= 0.50:
+            if anoxic_unresp >= 0.50 and anoxic_unresp >= max(hypo_gly, co2_narc):
+                parts.append("unresponsive (cerebral/anoxic coma); eyelash reflex absent")
+            elif hypo_gly >= 0.50 and hypo_gly >= co2_narc:
+                parts.append("unresponsive (severe hypoglycemia; diaphoretic, check glucose); eyelash reflex absent")
+            elif co2_narc >= 0.50:
+                parts.append("unresponsive (hypercapnic narcosis; check ventilation/ABG); eyelash reflex absent")
+            elif cereb.unresponsiveness >= 0.50:
                 parts.append("unresponsive (cerebral/anoxic coma); eyelash reflex absent")
             elif hypo_narcosis >= 0.50:
                 parts.append("unresponsive (hypothermic coma); eyelash reflex absent")
             elif engine.toxicity.unresponsiveness >= 0.50:
                 parts.append("unresponsive (LAST CNS depression); eyelash reflex absent")
+            elif drug_unconscious >= 0.50:
+                status = "caution"
+                parts.append("deeply sedated (dexmedetomidine); sluggish response to voice")
             else:
                 parts.append("unresponsive (non-anesthetic coma); eyelash reflex absent")
         if nmba_paralyzed:
@@ -159,28 +174,45 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
             parts.append("diminished/absent DTRs (hypermagnesemia)")
     elif paralyzed:
         if nmba_paralyzed:
-            if unconscious < 0.20:
-                parts.append("no motor response (masked by deep NMB; awake plane — check depth & TOF)")
+            if ga_unconscious < 0.20:
+                parts.append("no motor response (masked by deep NMB; awake plane - check depth & TOF)")
             else:
-                parts.append("no motor response (masked by deep NMB; light/Stage II plane — check TOF)")
+                parts.append("no motor response (masked by deep NMB; light/Stage II plane - check TOF)")
         else:
             parts.append("no motor response; absent DTRs (severe hypermagnesemia)")
         status = "critical"
     elif unconscious >= 0.20:
-        if drug_unconscious >= 0.20:
+        if ga_drug_unconscious >= 0.20:
             parts.append("semiconscious (Stage II); sluggish to voice, gag/cough risk")
+            status = "caution"
+        elif drug_unconscious >= 0.20:
+            parts.append("rousable sleep-like sedation (dexmedetomidine); opens eyes to voice, follows commands, airway reflexes intact")
         elif hypo_narcosis >= 0.15:
             parts.append("obtunded, lethargic (hypothermia); sluggish to voice")
-        elif engine.cerebral.unresponsiveness >= 0.15:
+            status = "caution"
+        elif anoxic_unresp >= 0.15 and anoxic_unresp >= max(hypo_gly, co2_narc):
             parts.append("obtunded, drowsy (cerebral hypoperfusion); sluggish to voice")
+            status = "caution"
+        elif hypo_gly >= 0.15 and hypo_gly >= co2_narc:
+            parts.append("obtunded, diaphoretic (hypoglycemia; check glucose); sluggish to voice")
+            status = "caution"
+        elif co2_narc >= 0.15:
+            parts.append("obtunded, somnolent (hypercapnic narcosis; check ventilation/ABG); sluggish to voice")
+            status = "caution"
+        elif cereb.unresponsiveness >= 0.15:
+            parts.append("obtunded, drowsy (cerebral hypoperfusion); sluggish to voice")
+            status = "caution"
         else:
             parts.append("obtunded; sluggish to voice")
-        status = "caution"
+            status = "caution"
         if weak_nmb:
+            status = _elevate(status, "caution")
             parts.append("weak grip (residual NMB)")
         if hypermag_weak:
+            status = _elevate(status, "caution")
             parts.append("absent DTRs, generalized weakness (hypermagnesemia)")
         elif hypermag_dtr_loss:
+            status = _elevate(status, "caution")
             parts.append("diminished/absent DTRs (hypermagnesemia)")
     elif unconscious >= 0.05:
         parts.append("awake, drowsy; opens eyes & follows commands; airway reflexes intact")
@@ -209,7 +241,8 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         circulating
         and not state.cardiac_arrest
         and not state.convulsions
-        and unconscious < 0.50
+        and ga_unconscious < 0.50
+        and unconscious < 0.85
         and not paralyzed
         and engine.neuraxial.unconsciousness < 0.50
     )
@@ -270,6 +303,11 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             parts.append("spontaneous native chest rise despite misplaced tube; no circuit breath sounds")
         else:
             parts.append("apneic; no rise or breath sounds")
+        if ptx_tension:
+            if ptx.pleural_pressure_mmhg >= 10.0:
+                parts.append("right hyperresonance, tracheal deviation; distended neck veins")
+            else:
+                parts.append("right hyperresonance")
     elif ptx_tension:
         status = "critical"
         if any_vent:
@@ -457,11 +495,23 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
             else "strong, regular pulses"
         )
 
+    bv_ratio = _patient_bv_ratio(engine)
+    cold_hypoperfused = (
+        state.cardiac_arrest
+        or (not pump_flow and (co_ratio < 0.59 or bv_ratio < 0.85))
+        or svr_ratio >= 1.55
+        or (state.map < 55.0 and svr_ratio >= 0.72)
+    )
+
     # High-signal cutaneous and systemic findings first.
     anaphylaxis_skin = engine.anaphylaxis.severity >= 0.25
     if anaphylaxis_skin:
         status = _elevate(status, "critical" if engine.anaphylaxis.severity >= 0.50 else "caution")
-        parts.append("flushing, urticaria, facial angioedema")
+        parts.append(
+            "urticaria, facial angioedema"
+            if cold_hypoperfused
+            else "flushing, urticaria, facial angioedema"
+        )
 
     harlequin_cyanosis = (
         (ec.is_arterial_support or engine.resp.has_regional_arterial_pools)
@@ -482,13 +532,6 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         status = "critical"
         parts.append("central cyanosis")
 
-    bv_ratio = _patient_bv_ratio(engine)
-    cold_hypoperfused = (
-        state.cardiac_arrest
-        or (not pump_flow and (co_ratio < 0.59 or bv_ratio < 0.85))
-        or svr_ratio >= 1.55
-        or (state.map < 55.0 and svr_ratio >= 0.72)
-    )
     mh_rigidity = bool(engine.malignant_hyperthermia.rigidity)
     mh_hot = engine.malignant_hyperthermia.severity >= 0.20 and state.temp_c >= 38.0
     mh_diaphoretic = engine.malignant_hyperthermia.severity >= 0.35 and state.temp_c < 38.0
@@ -503,6 +546,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
 
     hypothermic = state.temp_c < 35.5
     severe_hypothermic = state.temp_c < 34.0
+    febrile = state.temp_c >= 38.0 and not mh_hot
     if cold_hypoperfused:
         status = _elevate(status, "caution")
         if mh_hot or mh_diaphoretic:
@@ -519,9 +563,17 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         if state.map < 55.0:
             parts.append("poor perfusion" if anaphylaxis_skin else "warm, vasodilated; poor perfusion")
         elif engine.sepsis.severity >= 0.30 or ec.state.post_cpb_vasoplegia >= 0.30:
-            parts.append("warm, flushed; flash cap refill (<1 s)")
+            parts.append("febrile, flushed; flash cap refill (<1 s)" if febrile else "warm, flushed; flash cap refill (<1 s)")
+            if febrile:
+                status = _elevate(status, "caution")
+        elif febrile:
+            status = _elevate(status, "caution")
+            parts.append("febrile, warm skin; cap refill <2 s")
         elif not anaphylaxis_skin and not mh_hot and not mh_diaphoretic:
             parts.append("warm; cap refill <2 s")
+    elif febrile:
+        status = _elevate(status, "caution")
+        parts.append("febrile, warm skin; cap refill <2 s")
     elif not mh_hot and not mh_diaphoretic:
         parts.append("warm; cap refill <2 s")
 
@@ -567,19 +619,46 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
         engine.coagulation.reaction_severity >= 0.25
         or engine.coagulation.state.protamine_pvr_factor >= 1.8
     )
+    has_embolic_or_rv = False
     if emb.vae_obstruction >= 0.20 or emb.vae_effective_ml >= 20.0:
         status = "critical"
+        has_embolic_or_rv = True
         parts.append(f"Doppler roar; RA/RV air bubbles & RV dilation ({echo_tag})")
     elif emb.vae_obstruction >= 0.05 or emb.vae_air_ml >= 3.0:
         status = _elevate(status, "caution")
+        has_embolic_or_rv = True
         parts.append(f"intermittent Doppler air signals; small RA bubbles ({echo_tag})")
-    elif emb.pe_obstruction >= 0.25 or prot_rxn_phys:
+    if emb.pe_obstruction >= 0.25 or prot_rxn_phys:
         status = "critical"
+        has_embolic_or_rv = True
         note = f"acute RV dilation/hypokinesis, D-shaped LV, underfilled LV ({echo_tag})"
         if prot_rxn_phys:
             note += "; acute pulmonary hypertension"
         parts.append(note)
-    elif ec.is_cpb:
+
+    def _arrest_motion_clause(suffix: str = "") -> str:
+        if rhythm == RhythmType.VFIB:
+            base = "fibrillatory ventricular motion; no forward ejection"
+        elif rhythm == RhythmType.VTACH:
+            base = "rapid ineffective ventricular motion; no forward ejection"
+        elif rhythm == RhythmType.ASYSTOLE:
+            base = "cardiac standstill; no forward ejection"
+        else:
+            base = "profound electromechanical dissociation; no forward ejection"
+        return f"{base}{suffix}"
+
+    depressed_lv = (
+        state.myocardial_ischemia >= 0.25
+        or hemo.coronary.shock_stunning >= 0.25
+        or hemo.coronary.injury >= 0.25
+        or hemo.myocardial_hypoxia >= 0.25
+        or engine.toxicity.contractility_loss >= 0.25
+        or state.ionized_calcium < 0.80
+        or state.ph < 7.15
+        or (engine.patient.heart_failure == "hfref" and co_ratio < 0.75)
+    )
+
+    if ec.is_cpb:
         st = ec.state
         if st.cardioplegia_arrest:
             parts.append(
@@ -589,6 +668,9 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             )
         elif st.aortic_cross_clamp:
             parts.append("decompressed ventricles on CPB (cross-clamp on)")
+        elif state.cardiac_arrest or not engine.spontaneous_circulation:
+            status = "critical"
+            parts.append(_arrest_motion_clause(f" on CPB ({echo_tag})"))
         else:
             if _pulse_pressure(engine) >= 25.0 and state.intrinsic_co >= 0.37 * base_co and bv_ratio >= 0.85:
                 parts.append(f"de-aired, good biventricular ejection on CPB ({echo_tag})")
@@ -596,6 +678,9 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
                 status = _elevate(status, "caution")
                 parts.append(f"underfilled/recovering ventricles on CPB ({echo_tag})")
     elif ec.is_va:
+        if state.cardiac_arrest or not engine.spontaneous_circulation:
+            status = "critical"
+            parts.append(_arrest_motion_clause(f" on VA ECMO ({echo_tag})"))
         if _pulse_pressure(engine) < 10.0:
             status = _elevate(status, "caution")
             parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")
@@ -603,14 +688,7 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
             parts.append(f"aortic valve opening with native LV ejection on VA ECMO ({echo_tag})")
     elif state.cardiac_arrest or not engine.spontaneous_circulation:
         status = "critical"
-        if rhythm == RhythmType.VFIB:
-            parts.append("fibrillatory ventricular motion; no forward ejection")
-        elif rhythm == RhythmType.VTACH:
-            parts.append("rapid ineffective ventricular motion; no forward ejection")
-        elif rhythm == RhythmType.ASYSTOLE:
-            parts.append("cardiac standstill; no forward ejection")
-        else:
-            parts.append("profound electromechanical dissociation; no forward ejection")
+        parts.append(_arrest_motion_clause())
     elif rhythm == RhythmType.VTACH:
         status = _elevate(status, "critical" if state.map < 65.0 else "caution")
         parts.append("rapid ventricular rhythm; poor filling and forward output")
@@ -620,30 +698,38 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
     else:
         if bv_ratio < 0.85 and state.lap < 7.5:
             status = _elevate(status, "caution")
-            parts.append(
-                "underfilled hyperdynamic LV; small end-diastolic cavity"
-                if assisted_positive_pressure(engine)
-                else "underfilled hyperdynamic LV; collapsible IVC"
-            )
+            if depressed_lv:
+                status = _elevate(status, "critical" if state.map < 65.0 else "caution")
+                parts.append(
+                    "underfilled LV; small end-diastolic cavity"
+                    if assisted_positive_pressure(engine)
+                    else "underfilled LV; collapsible IVC"
+                )
+                parts.append("depressed LV contractility")
+                if state.myocardial_ischemia >= 0.25:
+                    parts.append("regional wall motion abnormality")
+            else:
+                parts.append(
+                    "underfilled hyperdynamic LV; small end-diastolic cavity"
+                    if assisted_positive_pressure(engine)
+                    else "underfilled hyperdynamic LV; collapsible IVC"
+                )
         elif (engine.sepsis.severity >= 0.35 or ec.state.post_cpb_vasoplegia >= 0.30) and svr_ratio < 0.72:
-            if state.map < 65.0:
-                status = _elevate(status, "caution")
-            parts.append("hyperdynamic LV with vasoplegia")
-        elif (
-            state.myocardial_ischemia >= 0.25
-            or hemo.coronary.shock_stunning >= 0.25
-            or hemo.coronary.injury >= 0.25
-            or hemo.myocardial_hypoxia >= 0.25
-            or engine.toxicity.contractility_loss >= 0.25
-            or state.ionized_calcium < 0.80
-            or state.ph < 7.15
-            or (engine.patient.heart_failure == "hfref" and co_ratio < 0.75)
-        ):
+            if depressed_lv:
+                status = _elevate(status, "critical" if state.map < 65.0 else "caution")
+                parts.append("vasoplegia with depressed LV contractility")
+                if state.myocardial_ischemia >= 0.25:
+                    parts.append("regional wall motion abnormality")
+            else:
+                if state.map < 65.0:
+                    status = _elevate(status, "caution")
+                parts.append("hyperdynamic LV with vasoplegia")
+        elif depressed_lv:
             status = _elevate(status, "critical" if state.map < 65.0 else "caution")
             parts.append("depressed LV contractility")
             if state.myocardial_ischemia >= 0.25:
                 parts.append("regional wall motion abnormality")
-        else:
+        elif not has_embolic_or_rv:
             hfpef = engine.patient.heart_failure == "hfpef"
             if hemo_state.paced_capture:
                 rhythm_note = "regular paced rhythm"
@@ -684,23 +770,32 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
 def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
+    state = engine.state
     circulating = _is_circulating(engine)
     unconscious = loss_of_response(engine)
-    drug_unconscious = loss_of_response(engine, include_non_drug=False)
-    if engine.state.cardiac_arrest or not circulating:
+    ga_drug_unconscious = loss_of_response(engine, include_non_drug=False, dex_sedation=False)
+    nmba_t1 = nmba_twitch_fraction(engine)
+    tof_frac = (float(state.tof) / 100.0) if math.isfinite(state.tof) else 1.0
+    mg_strength = magnesium_muscle_strength(float(engine.hemo.effective_magnesium))
+    nmba_paralyzed = nmba_t1 < 0.25
+    mg_paralyzed = mg_strength < 0.25
+    weak_nmb = (not nmba_paralyzed) and (nmba_t1 < 0.90 or tof_frac < 0.90)
+    hypermag_weak = (not mg_paralyzed) and mg_strength < 0.90
+
+    if state.cardiac_arrest or not circulating:
         parts = ["sensory/motor level not testable during cardiac arrest"]
         status: ExamStatus = "critical"
-        ts = float(engine.state.time)
+        ts = float(state.time)
     elif unconscious >= 0.85 and engine.neuraxial.unconsciousness < 0.50:
-        if drug_unconscious >= 0.50:
+        if ga_drug_unconscious >= 0.50:
             parts = ["sensory/motor level not testable under general anesthesia"]
             status = "normal"
         else:
             parts = ["sensory/motor level not testable (unresponsive)"]
             status = "caution"
-        ts = float(engine.state.time)
+        ts = float(state.time)
     else:
-        check = engine.neuraxial.check_level(engine.state.time)
+        check = engine.neuraxial.check_level(state.time)
         engine._sync_neuraxial_state()
         ts = float(check.time)
         status = "normal"
@@ -709,16 +804,36 @@ def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
         elif check.sensory_level >= 19.0:
             status = "caution"
 
-        if check.sensory_level < 0.5:
-            parts = ["no active block (Bromage 0)"]
-        elif check.sensory_level >= 27.5:
-            parts = [f"total spinal ({check.sensory_label}); apnea & loss of consciousness"]
-        elif check.sensory_level >= 23.0:
-            parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}); respiratory risk"]
-        elif check.sensory_level >= 19.0:
-            parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}); cardioaccelerator block"]
+        if nmba_paralyzed or mg_paralyzed:
+            cause = "neuromuscular block" if nmba_paralyzed else "severe hypermagnesemia"
+            status = _elevate(status, "critical")
+            if check.sensory_level < 0.5:
+                parts = [f"no sensory block; motor/Bromage untestable ({cause})"]
+            elif check.sensory_level >= 27.5:
+                parts = [f"total spinal ({check.sensory_label}); motor/Bromage masked by {cause}"]
+            elif check.sensory_level >= 23.0:
+                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause}); respiratory risk"]
+            elif check.sensory_level >= 19.0:
+                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause}); cardioaccelerator block"]
+            else:
+                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause})"]
         else:
-            parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage})"]
+            if check.sensory_level < 0.5:
+                parts = ["no active block (Bromage 0)"]
+            elif check.sensory_level >= 27.5:
+                parts = [f"total spinal ({check.sensory_label}); apnea & loss of consciousness"]
+            elif check.sensory_level >= 23.0:
+                parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}); respiratory risk"]
+            elif check.sensory_level >= 19.0:
+                parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}); cardioaccelerator block"]
+            else:
+                parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage})"]
+            if weak_nmb:
+                status = _elevate(status, "caution")
+                parts.append("motor exam confounded by residual NMB")
+            if hypermag_weak:
+                status = _elevate(status, "caution")
+                parts.append("motor exam confounded by hypermagnesemia weakness")
 
     if engine.neuraxial.epidural_catheter:
         if engine.neuraxial.epidural_infusion_ml_hr > 0.0:

@@ -1,5 +1,5 @@
 // Optional monitor tones, driven by the displayed pleth and alarm flags.
-import { HIGH_PRIORITY_ALARMS, o2SupplyState } from "./alarms.js";
+import { activeAlarmSignatures, HIGH_PRIORITY_ALARMS } from "./alarms.js";
 import { $, minutesSeconds, setText } from "./display.js";
 
 const PULSE_GAP_S = 0.25;
@@ -87,7 +87,6 @@ export class MonitorAudio {
       await this.context.resume();
       if (!this.enabled) return;
       this.clearSilenceTimer();
-      if (this.timer === null) this.timer = setInterval(() => this.refresh(), 100);
       this.nextAlarm = 0;
       this.lastAlarmHighPriority = false;
       this.refresh();
@@ -104,28 +103,28 @@ export class MonitorAudio {
   }
 
   alarmSignatures(snap) {
-    const map = new Map();
-    if (!snap) return map;
-    const o2 = o2SupplyState(snap.controls);
-    for (const [name, side] of Object.entries(snap.alarms ?? {})) {
-      if (name === "SpO2" && side === "low") {
-        map.set(name, snap.vitals?.spo2 === null ? "low:no_signal" : "low:hypoxia");
-      } else if (name === "O2Supply") {
-        map.set(name, o2.disconnected && !o2.flowing ? `${side}:disconnected` : `${side}:low`);
-      } else {
-        map.set(name, side);
-      }
-    }
-    if (o2.disconnected && !map.has("O2Supply")) {
-      map.set("O2Supply", o2.flowing ? "low:low" : "low:disconnected");
-    }
-    return map;
+    if (!snap) return new Map();
+    return activeAlarmSignatures(snap.alarms, { controls: snap.controls, vitals: snap.vitals });
   }
 
   clearSilenceTimer() {
     if (this.silenceTimer !== null) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
+    }
+  }
+
+  syncPollingTimer(wallNow, sigs) {
+    const needPoll = this.enabled && (
+      this.notes.size > 0
+      || wallNow < this.silencedUntil
+      || (this.playing(wallNow) && sigs !== null && sigs.size > 0)
+    );
+    if (needPoll) {
+      if (this.timer === null) this.timer = setInterval(() => this.refresh(), 100);
+    } else if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
     }
   }
 
@@ -162,6 +161,10 @@ export class MonitorAudio {
     this.lastPulse = -Infinity;
     this.nextAlarm = 0;
     this.lastAlarmHighPriority = false;
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
     this.stopNotes();
     this.syncControls();
   }
@@ -239,12 +242,13 @@ export class MonitorAudio {
     } else if (wallNow >= this.silencedUntil && this.silencedAlarms.size > 0) {
       this.silencedAlarms.clear();
     }
-    this.syncSilenceTimer(wallNow);
-    this.syncControls(wallNow, sigs);
     if (!this.playing(wallNow)) {
       this.stopNotes();
       this.nextAlarm = 0;
       this.lastAlarmHighPriority = false;
+      this.syncPollingTimer(wallNow, sigs);
+      this.syncSilenceTimer(wallNow);
+      this.syncControls(wallNow, sigs);
       return;
     }
     const alarmKeys = sigs ? [...sigs.keys()] : [];
@@ -254,6 +258,9 @@ export class MonitorAudio {
       this.stopNotes("alarm");
       this.nextAlarm = 0;
       this.lastAlarmHighPriority = false;
+      this.syncPollingTimer(wallNow, sigs);
+      this.syncSilenceTimer(wallNow);
+      this.syncControls(wallNow, sigs);
       return;
     }
     const highPriority = alarmKeys.some((name) => HIGH_PRIORITY_ALARMS.has(name));
@@ -275,6 +282,9 @@ export class MonitorAudio {
       }
       this.lastAlarmHighPriority = highPriority;
     }
+    this.syncPollingTimer(wallNow, sigs);
+    this.syncSilenceTimer(wallNow);
+    this.syncControls(wallNow, sigs);
   }
 
   // Alarms can be acknowledged without sound; acknowledgment also stops the visual flashing.

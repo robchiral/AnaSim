@@ -387,7 +387,7 @@ def compute_anesthetic_factors(
         cr = cfg.opioid_cv_saturation * math.tanh(cr / cfg.opioid_cv_saturation)
 
     # Central sympatholytic anesthetic-opioid interaction requires intact brainstem outflow.
-    remi_int_term = cfg.int_tpr * hill_function(cr, cfg.ec50_remi_tpr, 1.0) * viability if cr > 0.0 else 0.0
+    remi_int_term = cfg.int_tpr * (cr / (cfg.ec50_remi_tpr + cr)) * viability if cr > 0.0 else 0.0
     if cp > 0.0:
         # Propofol combines direct vascular smooth-muscle relaxation (~35%) with
         # central sympatholysis (~65%, Ebert 2005).
@@ -395,7 +395,7 @@ def compute_anesthetic_factors(
         eff_prop_tpr = (cfg.emax_prop_tpr * symp_gain * prop_symp_scale + remi_int_term) * hill_function(
             cp, cfg.ec50_prop_tpr, cfg.gamma_prop
         )
-        eff_prop_sv = emax_sv * hill_function(cp, cfg.ec50_prop_sv, 1.0)
+        eff_prop_sv = emax_sv * (cp / (cfg.ec50_prop_sv + cp))
     else:
         eff_prop_tpr = eff_prop_sv = 0.0
 
@@ -408,8 +408,8 @@ def compute_anesthetic_factors(
             (cfg.sevo_emax_tpr * sevo_symp_scale + cfg.sevo_opioid_tpr_overlap * remi_int_term)
             * hill_function(cs, cfg.sevo_ec50_tpr, cfg.sevo_gamma_tpr)
         )
-        eff_sevo_sv = cfg.sevo_emax_sv * hill_function(cs, cfg.sevo_ec50_sv, 1.0)
-        total_eff_hr = cfg.sevo_emax_hr * hill_function(cs, cfg.sevo_ec50_hr, 1.0)
+        eff_sevo_sv = cfg.sevo_emax_sv * (cs / (cfg.sevo_ec50_sv + cs))
+        total_eff_hr = cfg.sevo_emax_hr * (cs / (cfg.sevo_ec50_hr + cs))
     else:
         eff_sevo_tpr = eff_sevo_sv = total_eff_hr = 0.0
 
@@ -430,11 +430,11 @@ def compute_anesthetic_factors(
         hypnotic_sv_cp = max(cp, cfg.etomidate_opioid_sv_equiv * etom_opioid_adj)
         hypnotic_hr_cp = max(cp, 0.45 * midaz_adj, etom_opioid_adj)
         slope_sv = cfg.sl_remi_sv + (
-            cfg.int_sv * hill_function(hypnotic_sv_cp, cfg.ec50_int_sv, 1.0) if hypnotic_sv_cp > 0.0 else 0.0
+            cfg.int_sv * (hypnotic_sv_cp / (cfg.ec50_int_sv + hypnotic_sv_cp)) if hypnotic_sv_cp > 0.0 else 0.0
         )
         eff_remi_sv = min(0.0, slope_sv * cr) * viability
         slope_hr = cfg.sl_remi_hr + (
-            cfg.int_hr * hill_function(hypnotic_hr_cp, cfg.ec50_int_hr, 1.0) if hypnotic_hr_cp > 0.0 else 0.0
+            cfg.int_hr * (hypnotic_hr_cp / (cfg.ec50_int_hr + hypnotic_hr_cp)) if hypnotic_hr_cp > 0.0 else 0.0
         )
         eff_remi_hr = max(-0.9, min(0.0, slope_hr * cr))
         if eff_remi_hr < 0.0:
@@ -445,7 +445,7 @@ def compute_anesthetic_factors(
     drug_tpr = (1.0 + total_eff_tpr) / max(0.05, 1.0 - eff_remi_tpr)
     drug_sv = (1.0 + total_eff_sv) / max(0.05, 1.0 - eff_remi_sv)
     remi_vagal = (
-        cfg.remi_vagal_hr * hill_function(cr_vagal, cfg.remi_vagal_c50, 1.0) * viability
+        cfg.remi_vagal_hr * (cr_vagal / (cfg.remi_vagal_c50 + cr_vagal)) * viability
         if cr_vagal > 0.0
         else 0.0
     )

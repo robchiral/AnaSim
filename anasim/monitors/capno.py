@@ -90,7 +90,11 @@ class Capnograph:
         if not (0.0 < dt < math.inf) or not (-math.inf < volume_change < math.inf):
             return self.co2
         end_tidal = float(end_tidal) if math.isfinite(end_tidal) else 0.0
-        obstruction = max(0.0, min(1.0, float(obstruction))) if math.isfinite(obstruction) else 0.0
+        obstruction = (
+            max(0.0, min(1.0, float(obstruction)))
+            if math.isfinite(obstruction)
+            else (1.0 if obstruction > 0.0 else 0.0)
+        )
         exhaled = -volume_change
         passive_creep = (
             0.0 < exhaled <= self.PASSIVE_CREEP_L_S * dt
@@ -320,15 +324,6 @@ class EtCO2Readout:
                 break
         return count
 
-    def record_measured_breath(self, value: float, *, count: int = 1) -> None:
-        """Record completed exhalation peak(s) during lightweight monitor-free stepping."""
-        if not math.isfinite(value) or value <= 1.0 or count <= 0:
-            self._breath_peaks.clear()
-            return
-        n = min(int(count), self._breath_peaks.maxlen or int(count))
-        for _ in range(n):
-            self._breath_peaks.append(float(value))
-
     @property
     def gas_valid(self) -> bool:
         """Whether end-tidal O2/volatile/N2O/MAC readings have a fresh completed breath."""
@@ -490,24 +485,6 @@ class EtCO2Readout:
         self._saw_exhale_gases = False
         self._ever_sampled = True
         self._had_exhalation_peak = True
-
-    def resync_from_light(self) -> None:
-        """Clear in-progress waveform peak accumulators when resuming full waveform rendering."""
-        self._peak = 0.0
-        self._peak_gases = (0.0, 0.0, 0.0, 0.0)
-        self._exhaling = False
-        self._exhale_dur_s = 0.0
-        self._breath_was_full = False
-        self._had_shallow_insp = False
-        self._insp_max_l = 0.0
-        self._inhale_dur_s = 0.0
-        self._latched = False
-        self._had_exhalation_peak = self._has_sample
-        self._saw_exhale_gases = False
-        self._recent_peaks.clear()
-        self._latched_breath_index = None
-        self._last_full_breath_clock = None
-        self._consecutive_low_peaks = 0
 
     def update(
         self,
@@ -1212,20 +1189,29 @@ def step_capno_batch(
                     if inhaled_r > r_insp_max_l:
                         r_insp_max_l = inhaled_r
             r_exhaling = exhaling_r
-            if not (r_has_sample and r_age_s <= eff_timeout) or not (
-                r_has_gas_sample and r_gas_age_s <= eff_timeout
+            sample_expired = not (r_has_sample and r_age_s <= eff_timeout)
+            gas_expired = not (r_has_gas_sample and r_gas_age_s <= eff_timeout)
+            if sample_expired and (
+                r_value != 0.0
+                or r_breath_was_full
+                or r_had_shallow_insp
+                or readout._recent_peaks
+                or readout._breath_peaks
+                or readout._last_full_breath_clock is not None
+                or readout._consecutive_low_peaks != 0
             ):
-                readout._effective_timeout_s = r_eff_timeout
-                readout._has_sample = r_has_sample
-                readout._age_s = r_age_s
-                readout._has_gas_sample = r_has_gas_sample
-                readout._gas_age_s = r_gas_age_s
-                readout._breath_was_full = r_breath_was_full
-                readout._had_shallow_insp = r_had_shallow_insp
-                readout._expire()
-                r_value = readout.value
-                r_breath_was_full = readout._breath_was_full
-                r_had_shallow_insp = readout._had_shallow_insp
+                r_value = 0.0
+                readout.value = 0.0
+                if readout._recent_peaks:
+                    readout._recent_peaks.clear()
+                if readout._breath_peaks:
+                    readout._breath_peaks.clear()
+                readout._last_full_breath_clock = None
+                readout._consecutive_low_peaks = 0
+                r_breath_was_full = False
+                r_had_shallow_insp = False
+            if gas_expired and readout.et_gases != (0.0, 0.0, 0.0, 0.0):
+                readout.et_gases = (0.0, 0.0, 0.0, 0.0)
 
         elapsed += d
         if max_hold > 0 and elapsed >= next_t:

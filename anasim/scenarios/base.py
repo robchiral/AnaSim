@@ -23,7 +23,7 @@ from anasim.core.action_log import (
 )
 from anasim.core.constants import MIN_DT_S
 from anasim.core.enums import RhythmType
-from anasim.core.monitors import display_int
+from anasim.core.monitors import display_int, display_tenths
 from anasim.core.projection import (
     assisted_positive_pressure,
     is_esophageal_intubation,
@@ -664,22 +664,22 @@ def _preroll_trend_point(
     state = engine.state
     arterial = engine.config.arterial_line_enabled
     if arterial:
-        map_val = round(float(state.art_map), 1) if math.isfinite(state.art_map) else None
+        map_val = display_tenths(float(state.art_map)) if math.isfinite(state.art_map) else None
         map_time: float | None = round(rel_time, 3)
     elif last_nibp is not None:
-        map_val = round(last_nibp[0], 1) if math.isfinite(last_nibp[0]) else None
+        map_val = display_tenths(last_nibp[0]) if math.isfinite(last_nibp[0]) else None
         map_time = round(last_nibp[1], 3)
     else:
         map_val = None
         map_time = None
-    etco2 = round(float(state.display_etco2), 1) if (state.etco2_signal_valid and math.isfinite(state.display_etco2)) else None
+    etco2 = display_tenths(float(state.display_etco2)) if (state.etco2_signal_valid and math.isfinite(state.display_etco2)) else None
     hr = (
         None
         if engine.hemo.state.rhythm_type == RhythmType.VFIB
-        else (round(float(state.display_hr), 1) if math.isfinite(state.display_hr) else None)
+        else (display_tenths(float(state.display_hr)) if math.isfinite(state.display_hr) else None)
     )
-    bis = round(float(state.display_bis), 1) if math.isfinite(state.display_bis) else None
-    spo2 = round(float(state.display_spo2), 1) if (state.spo2_signal_valid and math.isfinite(state.display_spo2)) else None
+    bis = display_tenths(float(state.display_bis)) if math.isfinite(state.display_bis) else None
+    spo2 = display_tenths(float(state.display_spo2)) if (state.spo2_signal_valid and math.isfinite(state.display_spo2)) else None
     exhaled = (state.etco2_signal_valid or engine.etco2_readout.gas_valid) and not state.esophageal_intubation
     return {
         "time": round(rel_time, 3),
@@ -689,9 +689,9 @@ def _preroll_trend_point(
         "map": map_val,
         "map_time": map_time,
         "spo2": spo2,
-        "temp": round(float(state.temp_c), 2) if math.isfinite(state.temp_c) else None,
+        "temp": display_tenths(float(state.temp_c)) if math.isfinite(state.temp_c) else None,
         "mac": round(float(state.et_mac), 2) if (exhaled and math.isfinite(state.et_mac)) else None,
-        "net": round(float(state.net_fluid_ml)) if math.isfinite(state.net_fluid_ml) else None,
+        "net": display_int(float(state.net_fluid_ml)) if math.isfinite(state.net_fluid_ml) else None,
     }
 
 
@@ -805,7 +805,6 @@ def preroll_scenario(
     engine.compressions_started_at = None
     engine._pulseless_s = 0.0
     engine.vent.breath_count = 0
-    engine._light_capno_breath = 0
     engine.airway_crisis._last_vent_breath_count = 0
     engine.blood_gases.clear()
     engine.acts.clear()

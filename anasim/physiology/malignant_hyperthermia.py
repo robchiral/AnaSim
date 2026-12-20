@@ -12,7 +12,7 @@ from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function
 
 
 def dantrolene_twitch_fraction(concentration: float) -> float:
-    """Remaining twitch height without TOF fade (mcg/mL).
+    """Remaining twitch height fraction (0.25-1.0) without TOF fade; concentration in mcg/mL.
 
     Flewellen 1983: twitch depression in volunteers reached a 75% plateau at
     about 2.4 mg/kg, while ventilation was unchanged, so respiratory muscles

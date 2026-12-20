@@ -1,11 +1,11 @@
-"""Etomidate intubation hemodynamic literature benchmarks (Item B).
+"""Etomidate intubation hemodynamic literature benchmarks.
 
 Evaluates AnaSim against six primary-PDF etomidate intubation trials plus the
 40/65 yr post-intubation return-to-baseline admissibility check:
 - Ebert 1992 (n=5 radial A-line, opioid-free etomidate 0.3 mg/kg + 15 mcg/kg/min)
 - Stockham 1988 (n=60 ASA I-II, 4 arms of n=15: 0/100/250/500 mcg fentanyl + etomidate 0.3 mg/kg)
 - Ko 2013 (n=90 elderly ASA I-II, 3 arms of n=30: saline / fentanyl 1.0 mcg/kg / remi 1.0+0.1 + etom 0.2 mg/kg, 1-5 min)
-- Moller Petrun 2013 (n=23 ASA III radial A-line, fentanyl 3 mcg/kg + etomidate 0.15 mg/kg + sevo 1%)
+- Möller Petrun and Kamenik 2013 (n=23 ASA III radial A-line, fentanyl 3 mcg/kg + etomidate 0.15 mg/kg + sevo 1%)
 - Jiang 2023 (n=25 age 30 1-min NIBP, Minto remi Ce 7.66 ng/mL + etomidate 0.3 mg/kg + sevo 2%)
 - Hao 2025 (n=25 age 70 radial A-line, 0% rescue, Minto remi Ce 6.58 ng/mL + split etomidate 0.15+0.15 + sevo 1.5%)
 """
@@ -40,11 +40,9 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
 def _make_engine(
     spec: PatientSpec,
     *,
-    hemo_overrides: dict[str, Any] | None = None,
     concomitant_opioids: bool = True,
     dt: float = 1.0,
 ) -> SimulationEngine:
-    del hemo_overrides  # Applied across the full evaluation in evaluate_etomidate_intubation.
     pat = spec.to_anasim_patient()
     eng = SimulationEngine(
         pat,
@@ -64,13 +62,10 @@ def _start_intub(eng: SimulationEngine, pulse_override: dict[str, Any] | None) -
         eng.start_disturbance(INTUBATION_PROFILE)
 
 
-def _run_ebert_1992(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> dict[str, Any]:
+def _run_ebert_1992(pulse_override: dict[str, Any] | None) -> dict[str, Any]:
     """Ebert 1992 etomidate arm (n=5 intubated, healthy men age 41, 79 kg, 176 cm, opioid-free)."""
     spec = PatientSpec(age=41.0, height_cm=176.0, weight_kg=79.0, sex="male", baseline_map=93.1, baseline_hr=62.1)
-    eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=False)
+    eng = _make_engine(spec, concomitant_opioids=False)
     eng.give_fluid(790.0)
     for _ in range(600):
         step_headless(eng, 1.0)
@@ -114,20 +109,17 @@ def _run_ebert_1992(
     }
 
 
-def _run_moller_petrun_2013(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """Moller Petrun 2013 etomidate arm (n=23 ASA III, med 68 yr, fent 3 mcg/kg + etom 0.15 mg/kg + sevo 1%)."""
+def _run_moller_petrun_2013(pulse_override: dict[str, Any] | None) -> dict[str, Any]:
+    """Möller Petrun and Kamenik 2013 etomidate arm (n=23 ASA III, med 68 yr, fent 3 mcg/kg + etom 0.15 mg/kg + sevo 1%)."""
     spec = PatientSpec(age=68.0, height_cm=170.4, weight_kg=75.6, sex="male", baseline_map=98.0, baseline_hr=68.0)
-    eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=True)
+    eng = _make_engine(spec, concomitant_opioids=True)
     eng.give_fluid(756.0)
     for _ in range(600):
         step_headless(eng, 1.0)
     awake_map = float(eng.state.map)
 
-    # Oral midazolam premed (~2 mg IV-equivalent pre-induction) + fentanyl 3 mcg/kg at t=60 s +
-    # etomidate 0.05 mg/kg/min for 180 s starting t=180 s + roc at t=322 s + intub at t=409 s.
+    # Oral midazolam premed (0.1 mg/kg PO, modeled as 1.5 mg IV pre-induction) + fentanyl 3 mcg/kg at t=60 s +
+    # etomidate 0.05 mg/kg/min for 180 s starting t=180 s + roc at t=322 s + intub at t=410 s.
     eng.give_drug_bolus("midazolam", 1.5)
     for sec in range(410):
         if sec == 60:
@@ -170,13 +162,10 @@ def _run_moller_petrun_2013(
     }
 
 
-def _run_jiang_2023(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> dict[str, Any]:
+def _run_jiang_2023(pulse_override: dict[str, Any] | None) -> dict[str, Any]:
     """Jiang 2023 (n=25, age 30.1, Minto remi Ce 7.66 ng/mL + etomidate 0.3 mg/kg + sevo 2%)."""
     spec = PatientSpec(age=30.1, height_cm=164.6, weight_kg=60.8, sex="female", baseline_map=84.3, baseline_hr=75.8)
-    eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=True)
+    eng = _make_engine(spec, concomitant_opioids=True)
     awake_map = float(eng.state.map)
     u_r = minto_ce_tci_rates(spec, [(0, 7.66)], 500)
 
@@ -223,13 +212,10 @@ def _run_jiang_2023(
     }
 
 
-def _run_hao_2025(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> dict[str, Any]:
+def _run_hao_2025(pulse_override: dict[str, Any] | None) -> dict[str, Any]:
     """Hao 2025 (n=25, age 70.2, continuous A-line, 0% rescue, remi Ce 6.58 + split etom 0.15+0.15 + sevo 1.5%)."""
     spec = PatientSpec(age=70.2, height_cm=163.8, weight_kg=64.9, sex="male", baseline_map=105.6, baseline_hr=73.6)
-    eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=True)
+    eng = _make_engine(spec, concomitant_opioids=True)
     eng.give_fluid(325.0)
     for _ in range(300):
         step_headless(eng, 1.0)
@@ -283,15 +269,12 @@ def _run_hao_2025(
     }
 
 
-def _run_admissibility_check(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> list[dict[str, Any]]:
+def _run_admissibility_check(pulse_override: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Standard clinical etomidate intubation check (ages 40 & 65: fent 2 mcg/kg + midaz 2 mg + etom 0.3 mg/kg)."""
     rows = []
     for age, bmap, bhr in ((40.0, 90.0, 72.0), (65.0, 96.0, 70.0)):
         spec = PatientSpec(age=age, height_cm=172.0, weight_kg=72.0, sex="male", baseline_map=bmap, baseline_hr=bhr)
-        eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=True)
+        eng = _make_engine(spec, concomitant_opioids=True)
         awake_map = float(eng.state.map)
         eng.give_drug_bolus("midazolam", 2.0)
         eng.give_drug_bolus("fentanyl", 2.0 * 72.0)
@@ -325,10 +308,7 @@ def _run_admissibility_check(
     return rows
 
 
-def _run_stockham_1988(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> list[dict[str, Any]]:
+def _run_stockham_1988(pulse_override: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Stockham 1988 (n=60 ASA I-II, 4 arms of n=15: 0/100/250/500 mcg fentanyl + etomidate 0.3 mg/kg)."""
     arms = (
         # (label, fent_mcg, base_sbp, base_hr, obs_1m_dsbp_vs_etom, obs_max_dsbp_vs_etom, obs_1m_dhr_vs_etom)
@@ -344,7 +324,7 @@ def _run_stockham_1988(
             age=51.0, height_cm=168.0, weight_kg=68.0, sex="male",
             baseline_map=round(base_sbp * 0.71, 1), baseline_hr=base_hr,
         )
-        eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=fent_mcg > 0.0)
+        eng = _make_engine(spec, concomitant_opioids=fent_mcg > 0.0)
         if fent_mcg > 0.0:
             eng.give_drug_bolus("fentanyl", fent_mcg)
         for sec in range(360):
@@ -378,10 +358,7 @@ def _run_stockham_1988(
     return rows
 
 
-def _run_ko_2013(
-    hemo_overrides: dict[str, Any] | None,
-    pulse_override: dict[str, Any] | None,
-) -> list[dict[str, Any]]:
+def _run_ko_2013(pulse_override: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Ko 2013 (Korean J Anesthesiol, n=90 elderly ASA I-II, 0% premed/HTN/beta-blockers, 3 arms of n=30)."""
     arms = (
         ("saline", "none", 69.6, 159.1, 59.1, 98.2, 76.3,
@@ -394,7 +371,7 @@ def _run_ko_2013(
     rows = []
     for label, opioid, age, height, weight, bmap, bhr, obs_map, obs_hr in arms:
         spec = PatientSpec(age=age, height_cm=height, weight_kg=weight, sex="male", baseline_map=bmap, baseline_hr=bhr)
-        eng = _make_engine(spec, hemo_overrides=hemo_overrides, concomitant_opioids=opioid != "none")
+        eng = _make_engine(spec, concomitant_opioids=opioid != "none")
         awake_map = float(eng.state.map)
         awake_hr = float(eng.state.hr)
         # t=0: opioid over 30 s (fent 1.0 mcg/kg or remi 1.0 mcg/kg + 0.1 mcg/kg/min);
@@ -459,13 +436,13 @@ def evaluate_etomidate_intubation(
         apply_hemo_override(hemo_overrides)
     try:
         return {
-            "ebert_1992": _run_ebert_1992(hemo_overrides, pulse_override),
-            "stockham_1988": _run_stockham_1988(hemo_overrides, pulse_override),
-            "ko_2013": _run_ko_2013(hemo_overrides, pulse_override),
-            "moller_petrun_2013": _run_moller_petrun_2013(hemo_overrides, pulse_override),
-            "jiang_2023": _run_jiang_2023(hemo_overrides, pulse_override),
-            "hao_2025": _run_hao_2025(hemo_overrides, pulse_override),
-            "admissibility": _run_admissibility_check(hemo_overrides, pulse_override),
+            "ebert_1992": _run_ebert_1992(pulse_override),
+            "stockham_1988": _run_stockham_1988(pulse_override),
+            "ko_2013": _run_ko_2013(pulse_override),
+            "moller_petrun_2013": _run_moller_petrun_2013(pulse_override),
+            "jiang_2023": _run_jiang_2023(pulse_override),
+            "hao_2025": _run_hao_2025(pulse_override),
+            "admissibility": _run_admissibility_check(pulse_override),
         }
     finally:
         if hemo_overrides is not None:

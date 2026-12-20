@@ -239,7 +239,6 @@ def test_web_session_patient_exam_command_info_and_debrief_timeline():
     assert any(t.startswith("Neuraxial exam:") for t in texts)
 
 
-@pytest.mark.clinical
 def test_exam_neuro_respiratory_and_hypothermia_distinctions(engine_factory, advance_time):
     """Bedside exam flags 84-89% TOF fade as residual NMB, labels hypermagnesemia distinctly,
     gates wheeze/stridor on airflow, and reflects hypothermia skin and neuro exam."""
@@ -278,7 +277,6 @@ def test_exam_neuro_respiratory_and_hypothermia_distinctions(engine_factory, adv
     assert "stage ii" not in cold.perform_exam("neuro").summary.lower()
 
 
-@pytest.mark.clinical
 def test_exam_rigidity_paced_afib_and_ecmo_cpb_perfusion_distinctions(engine_factory, advance_time):
     """Bedside exam separates MH vs opioid rigidity, reports paced AFib as regular,
     indexes CO/SVR/BV to patient size, and distinguishes VV-ECMO hypovolemia vs warm full-flow CPB."""
@@ -290,7 +288,7 @@ def test_exam_rigidity_paced_afib_and_ecmo_cpb_perfusion_distinctions(engine_fac
     af = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=16), start=True)
     af.set_rhythm("AFIB")
     af.set_pacing(mode="vvi", route="epicardial", rate_bpm=140.0, output_ma=15.0)
-    af.step(0.5)
+    advance_time(af, 0.5, dt=0.5, monitors=False)
     assert af.hemo.state.paced_capture
     assert "irregularly irregular" not in af.perform_exam("circulation").summary.lower()
     assert "irregularly irregular" not in af.perform_exam("cardiac").summary.lower()
@@ -318,9 +316,102 @@ def test_exam_rigidity_paced_afib_and_ecmo_cpb_perfusion_distinctions(engine_fac
     # Tension PTX tracheal-deviation threshold (>=10 mmHg) stays consistent between ventilated and apneic states.
     ptx = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=20), start=True)
     ptx.start_pneumothorax(severity=1.0, initial_volume_l=1.6)
-    ptx.step(0.5)
+    advance_time(ptx, 0.5, dt=0.5, monitors=False)
     assert 6.0 <= ptx.pneumothorax.pleural_pressure_mmhg < 10.0
     assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()
     ptx.set_vent_power(False)
-    ptx.step(0.5)
+    advance_time(ptx, 0.5, dt=0.5, monitors=False)
     assert "tracheal deviation" not in ptx.perform_exam("chest").summary.lower()
+
+
+def test_exam_multi_etiology_cardiac_neuro_neuraxial_chest_and_circulation(engine_factory, advance_time):
+    """Multi-etiology cardiac exams never mask arrest or severe ischemia; neuro separates
+    hypoglycemia, hypercapnia, and cooperative dex sedation; neuraxial flags NMB paralysis;
+    chest composes tension PTX + esophageal intubation; circulation flags non-MH fever."""
+    # 1. Cardiac: VAE + VFIB and unclamped CPB + VFIB stay critical and report arrest.
+    vae = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=21), start=True)
+    vae.start_venous_air_embolism(rate_ml_min=10.0, initial_bolus_ml=5.0)
+    vae.set_rhythm("VFIB")
+    advance_time(vae, 16.0, dt=1.0, monitors=False)
+    vae_card = vae.perform_exam("cardiac")
+    assert vae_card.status == "critical"
+    assert "fibrillat" in vae_card.summary.lower() or "no forward" in vae_card.summary.lower()
+
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=22), start=True)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    cpb.set_rhythm("VFIB")
+    advance_time(cpb, 16.0, dt=1.0, monitors=False)
+    cpb_card = cpb.perform_exam("cardiac")
+    assert cpb_card.status == "critical"
+    assert "fibrillat" in cpb_card.summary.lower() or "no forward" in cpb_card.summary.lower()
+
+    # Hemorrhage + severe myocardial ischemia surfaces depressed LV / RWMA rather than hyperdynamic LV.
+    isch = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=23),
+        start=True,
+        coronary_flow_reserve=1.0,
+    )
+    isch.hemo.add_volume(-1200.0)
+    advance_time(isch, 5.0, dt=1.0, monitors=False)
+    isch.state.myocardial_ischemia = 0.75
+    isch_card = isch.perform_exam("cardiac")
+    assert "hyperdynamic" not in isch_card.summary.lower()
+    assert "rwma" in isch_card.summary.lower() or "depressed" in isch_card.summary.lower()
+
+    # 2. Neuro: normoxic hypoglycemia, acute hypercapnia, and solo dex sedation are labeled distinctly.
+    hypo = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=24), start=True)
+    hypo.state.glucose = 28.0
+    hypo.state.map = 92.0
+    hypo.cerebral.hypoglycemic_dysfunction = 0.65
+    hypo_neuro = hypo.perform_exam("neuro").summary.lower()
+    assert "hypoglyc" in hypo_neuro and "hypoperfusion" not in hypo_neuro
+
+    co2 = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=25), start=True)
+    co2.state.pa_co2 = 95.0
+    co2.state.map = 92.0
+    co2.cerebral.co2_narcosis = 0.70
+    co2_neuro = co2.perform_exam("neuro").summary.lower()
+    assert "hypercapn" in co2_neuro or "co2" in co2_neuro
+    assert "hypoperfusion" not in co2_neuro
+
+    dex = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=26), start=True)
+    pk_d = dex.pk["dexmedetomidine"]
+    for attr in ("c1", "c2", "c3", "ce", "ce_response"):
+        setattr(pk_d.state, attr, 2.0)
+    advance_time(dex, 5.0, dt=1.0, monitors=False)
+    dex_neuro = dex.perform_exam("neuro").summary.lower()
+    assert "stage ii" not in dex_neuro
+    assert "sedat" in dex_neuro or "rousable" in dex_neuro
+
+    # 3. Neuraxial: awake NMB paralysis flags neuromuscular block rather than Bromage 0.
+    par = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=27), start=True)
+    par.give_drug_bolus("roc", 50.0)
+    advance_time(par, 90.0, dt=1.0, monitors=False)
+    par_nx = par.perform_exam("neuraxial")
+    assert "bromage 0" not in par_nx.summary.lower()
+    assert "neuromuscular" in par_nx.summary.lower() or "paraly" in par_nx.summary.lower()
+
+    # 4. Chest: esophageal intubation does not mask tension pneumothorax signs.
+    both = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=28), start=True)
+    both.set_esophageal_intubation(True)
+    both.start_pneumothorax(severity=1.0, initial_volume_l=2.4)
+    advance_time(both, 10.0, dt=1.0, monitors=False)
+    both_chest = both.perform_exam("chest").summary.lower()
+    assert "esophageal" in both_chest or "gastric" in both_chest or "epigastric" in both_chest
+    assert "hyperreson" in both_chest or "tracheal deviation" in both_chest
+
+    # 5. Circulation: non-MH fever flags febrile skin; anaphylaxis + hemorrhage avoids flushing + pale conflict.
+    feb = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=29), start=True, baseline_temp=39.6)
+    feb_circ = feb.perform_exam("circulation")
+    assert feb_circ.status != "normal"
+    assert "febrile" in feb_circ.summary.lower() or "hot" in feb_circ.summary.lower()
+
+    ana = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=30), start=True)
+    ana.start_anaphylaxis()
+    ana.hemo.add_volume(-1500.0)
+    advance_time(ana, 60.0, dt=1.0, monitors=False)
+    assert ana.anaphylaxis.severity >= 0.25
+    ana_circ = ana.perform_exam("circulation").summary.lower()
+    assert "urticaria" in ana_circ
+    assert "pale" in ana_circ
+    assert "flushing" not in ana_circ

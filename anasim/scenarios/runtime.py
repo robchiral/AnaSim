@@ -186,12 +186,13 @@ class CaseRun:
     def record_safety(self, feedback: ActionFeedback) -> None:
         if self.report is not None:
             return
-        self.safety.append({
-            "time": self.elapsed,
-            "code": feedback.code,
-            "text": feedback.message,
-            "blocked": bool(feedback.blocked),
-        })
+        for item in feedback.all_items():
+            self.safety.append({
+                "time": self.elapsed,
+                "code": item.code,
+                "text": item.message,
+                "blocked": bool(item.blocked),
+            })
 
     def act(self, action_id: str) -> None:
         if self.report is not None:

@@ -107,7 +107,6 @@ def fill_response_rows(rows: np.ndarray, transition: np.ndarray, target: int) ->
             advance = advance @ advance
 
 
-_INF = math.inf
 _EXP = math.exp
 _EXPM1 = math.expm1
 _LOG = math.log
@@ -229,11 +228,13 @@ def advance_arterial_lag(
                 k_dt_rem = k_dt * (1.0 - t_star_frac)
                 mean_rem = -_EXPM1(-k_dt_rem) / k_dt_rem if k_dt_rem > 1e-12 else 1.0 - 0.5 * k_dt_rem
                 lag_after = -(1.0 - circ) * dc_rem * mean_rem
-                return central_after if abs(lag_after) < 1e-12 else central_after + lag_after
+                lag_tol = max(1e-15, 1e-12 * max(abs(central_after), abs(lag_before), abs(dc)))
+                return central_after if abs(lag_after) < lag_tol else central_after + lag_after
         decay = _EXP(-k_dt) if k_dt <= 700.0 else 0.0
         mean_decay = -_EXPM1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt
         lag_after = lag_before * decay - dc * mean_decay
-        return central_after if abs(lag_after) < 1e-12 else central_after + lag_after
+        lag_tol = max(1e-15, 1e-12 * max(abs(central_after), abs(lag_before), abs(dc)))
+        return central_after if abs(lag_after) < lag_tol else central_after + lag_after
 
     decay = _EXP(-k_dt) if k_dt <= 700.0 else 0.0
     if circ >= 1.0:
@@ -241,6 +242,7 @@ def advance_arterial_lag(
     else:
         mean_decay = -_EXPM1(-k_dt) / k_dt if k_dt > 1e-12 else 1.0 - 0.5 * k_dt
         lag_after = lag_before * decay - (1.0 - circ) * dc * mean_decay
-    if abs(lag_after) < 1e-12:
+    lag_tol = max(1e-15, 1e-12 * max(abs(central_after), abs(lag_before), abs(dc)))
+    if abs(lag_after) < lag_tol:
         lag_after = 0.0
     return central_after + lag_after

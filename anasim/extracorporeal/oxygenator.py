@@ -72,13 +72,6 @@ def recirculation_fraction(
     ratio = min(qb / native_co_l_min, 1e6)
     k = _RECIRC_GEOM.get(cannulation, 0.28)
     raw = 1.0 - 1.0 / (1.0 + k * (ratio ** 1.30) + 0.12 * (ratio ** 3.0))
-    # Physical ceiling: non-recirculated flow cannot exceed native venous return.
-    if ratio > 0.90:
-        min_r = 1.0 - 0.95 / ratio
-        if min_r > raw:
-            excess = min_r - raw
-            raw = min_r - 0.02 * math.exp(-excess / 0.02)
-            raw = max(raw, 1.0 - 0.99 / ratio)
     return clamp(raw, 0.0, 1.0)
 
 
@@ -806,15 +799,20 @@ class MembraneOxygenator:
             co2_post = venous_co2_mmol_l
             o2_post = venous_o2_l_l
         final_state: tuple[float, float, float, float, float, float, float] | None = None
+        next_s1: tuple[float, float, float, float, float, float, float] | None = None
         for _ in range(60):
-            try:
-                s1 = _eval_contents(co2_post, o2_post)
-            except (ValueError, RuntimeError):
-                if (co2_post, o2_post) != (venous_co2_mmol_l, venous_o2_l_l):
-                    co2_post, o2_post = venous_co2_mmol_l, venous_o2_l_l
+            if next_s1 is not None:
+                s1 = next_s1
+                next_s1 = None
+            else:
+                try:
                     s1 = _eval_contents(co2_post, o2_post)
-                else:
-                    raise
+                except (ValueError, RuntimeError):
+                    if (co2_post, o2_post) != (venous_co2_mmol_l, venous_o2_l_l):
+                        co2_post, o2_post = venous_co2_mmol_l, venous_o2_l_l
+                        s1 = _eval_contents(co2_post, o2_post)
+                    else:
+                        raise
             c1, o1 = s1[2], s1[3]
             if abs(c1 - co2_post) < 1e-7 and abs(o1 - o2_post) < 1e-8:
                 final_state = s1
@@ -858,7 +856,8 @@ class MembraneOxygenator:
                         break
                     res_cand = abs(c_out - co2_cand) + 10.0 * abs(o_out - o2_cand)
                     if res_cand <= res_picard:
-                        co2_post, o2_post = c_out, o_out
+                        co2_post, o2_post = co2_cand, o2_cand
+                        next_s1 = s_cand
                         final_state = s_cand
                         accepted = True
                         break

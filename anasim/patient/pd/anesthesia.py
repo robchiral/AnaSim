@@ -83,7 +83,7 @@ CV_OPIOID_PRESSURE_PROP_ALPHA = 2.75
 CV_OPIOID_PRESSURE_PROP_C50 = 16.0  # mcg/mL propofol
 CV_OPIOID_PRESSURE_INTENSITY_EXP = 2.15
 
-CV_OPIOID_HR_C50 = 4.65  # ng/mL remi-equivalent at intubation (intensity 1.64; Ko 2013; Jiang 2023; Hao 2025)
+CV_OPIOID_HR_C50 = 4.65  # ng/mL remi-equivalent at intubation (intensity 1.64; Jiang 2023; Hao 2025)
 CV_OPIOID_HR_GAMMA = 1.40
 CV_OPIOID_HR_PROP_ALPHA = 3.99  # preserves Kazama 1997 deep-propofol HR ratio (1 + alpha) / C50
 CV_OPIOID_HR_PROP_C50 = 6.8  # mcg/mL propofol
@@ -284,7 +284,7 @@ def hypnotic_equivalent(
         if ventilation:
             etomidate = ce_eto_v * ETOMIDATE_RESPIRATORY_PROPOFOL_RATIO
         elif airway_reflex:
-            eto_frac = 1.0 if math.isinf(ce_eto_v) else ce_eto_v / (ce_eto_v + ETOMIDATE_LOSS_OF_RESPONSE)
+            eto_frac = ce_eto_v / (ce_eto_v + ETOMIDATE_LOSS_OF_RESPONSE)
             etomidate = ETOMIDATE_AIRWAY_MAX_PROPOFOL_EQUIVALENT * age_f * eto_frac
         else:
             etomidate = ce_eto_v * loss_of_response / ETOMIDATE_LOSS_OF_RESPONSE
@@ -471,8 +471,8 @@ class BISModel:
         relax = clamp01(dex_relax)
         c50 = self._dex_bis_c50 * (1.0 + DEX_BIS_AROUSAL_DELTA_C50 * (1.0 - relax))
         op = _nonneg_drug_value(ce_opioid)
-        # Weerink 2019: remifentanil deepens dexmedetomidine EEG (EC50_R 1.6, gamma 2.3).
-        op_mult = 1.0 + 3.0 * hill_function(op, 2.2, 2.3) if op > 0.0 else 1.0
+        # Weerink 2019: remifentanil deepens solo dexmedetomidine EEG (gamma 2.3).
+        op_mult = 1.0 + 1.5 * hill_function(op, 2.2, 2.3) if op > 0.0 else 1.0
         ratio = (dex * op_mult) / c50
         if ratio > CONCENTRATION_RATIO_SATURATION * 1e6:
             return DEX_BIS_PLATEAU
@@ -500,22 +500,43 @@ class BISModel:
             return prop + adj
         eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto)) if eto > 0.0 else 0.0
         base_iv = prop + eto_peq
+        sevo = _nonneg_drug_value(mac_sevo)
         if midaz > 0.0:
             midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz))
             iv_share = min(base_iv / self.c50, 1.0) if self.c50 > 0.0 else 0.0
-            sevo = _nonneg_drug_value(mac_sevo)
             sevo_share = sevo / (sevo + MIDAZOLAM_SEVO_SYNERGY_MAC50) if sevo > 0.0 else 0.0
             gaba_share = 1.0 - (1.0 - iv_share) * (1.0 - sevo_share)
             base_iv += midaz_peq * (1.0 + MIDAZOLAM_PROPOFOL_BIS_SYNERGY * gaba_share)
         if dex > 0.0:
-            dex_peq = self._propofol_ce_for_bis(
-                self._dexmedetomidine_bis(dex, ce_opioid=ce_opioid, dex_relax=dex_relax)
+            # Combine dexmedetomidine symmetrically across IV hypnotics and sevoflurane
+            # (Ohtani 2008: ~27-30% BIS-45 sparing for both; Le Guen 2014: -29% propofol
+            # with remifentanil) while preserving solo dex+opioid EEG deepening (Weerink 2019)
+            # and global monotonicity across all hypnotic and opioid concentrations.
+            sevo_peq = self._propofol_ce_for_bis(self._sevoflurane_bis(sevo)) if sevo > 0.0 else 0.0
+            primary_ga = base_iv + sevo_peq
+            dex_base_peq = self._propofol_ce_for_bis(
+                self._dexmedetomidine_bis(dex, ce_opioid=0.0, dex_relax=dex_relax)
             )
-            if base_iv <= 0.0:
-                base_iv = dex_peq
-            elif dex_peq > 0.0:
+            dex_op_peq = (
+                self._propofol_ce_for_bis(
+                    self._dexmedetomidine_bis(dex, ce_opioid=ce_opioid, dex_relax=dex_relax)
+                )
+                if _nonneg_drug_value(ce_opioid) > 0.0
+                else dex_base_peq
+            )
+            if primary_ga <= 0.0:
+                base_iv = dex_op_peq
+            elif dex_base_peq > 0.0 or dex_op_peq > 0.0:
                 p = DEX_BIS_SUBADDITIVE_P
-                base_iv = (base_iv**p + dex_peq**p) ** (1.0 / p)
+                if dex_base_peq > 0.0:
+                    scale = max(primary_ga, dex_base_peq)
+                    ga_plus_dex = scale * (
+                        (primary_ga / scale) ** p + (dex_base_peq / scale) ** p
+                    ) ** (1.0 / p)
+                else:
+                    ga_plus_dex = primary_ga
+                combined = max(ga_plus_dex, dex_op_peq)
+                base_iv = max(base_iv, combined - sevo_peq)
         return base_iv + adj
 
     def initialize(
@@ -820,7 +841,8 @@ class BISModel:
                     self._dex_relax = 1.0
             if dex_in > 0.0 and dist_in > 0.0:
                 eto_peq = self._propofol_ce_for_bis(self._etomidate_bis(eto_in)) if eto_in > 0.0 else 0.0
-                ga_suppress = clamp01((prop_in + eto_peq + 3.0 * self._sevo_eeg_mac) / 2.5)
+                midaz_peq = self._propofol_ce_for_bis(self._midazolam_bis(midaz_in)) if midaz_in > 0.0 else 0.0
+                ga_suppress = clamp01((prop_in + eto_peq + midaz_peq + 3.0 * self._sevo_eeg_mac) / 2.5)
                 arousal_reset = clamp01(dist_in / 8.0) * (1.0 - ga_suppress)
                 if arousal_reset > 0.0:
                     self._dex_relax = min(self._dex_relax, 1.0 - arousal_reset)
@@ -998,6 +1020,7 @@ class ClinicalResponseModel:
     def loss_of_response(
         self, ce_prop: float, ce_remi: float, mac_sevo: float = 0.0,
         mac_n2o: float = 0.0, ce_ketamine: float = 0.0, ce_dex: float = 0.0,
+        *, include_dex_sedation: bool = True,
     ) -> float:
         """Shaking/shouting nonresponse probability with endpoint-specific adjunct potency."""
         ce_prop = _nonneg_drug_value(ce_prop)
@@ -1021,7 +1044,7 @@ class ClinicalResponseModel:
         # (Weerink 2019: zero remifentanil synergy on clinical stimulus tolerance).
         p_dex = (
             DEX_LOC_EMAX * hill_function(ce_dex, DEX_TOSS_C50 * self.dex_age_factor, 1.0)
-            if ce_dex > 0.0
+            if include_dex_sedation and ce_dex > 0.0
             else 0.0
         )
         return 1.0 - (1.0 - p_base) * (1.0 - p_opioid) * (1.0 - p_dex)
@@ -1042,6 +1065,8 @@ class ClinicalResponseModel:
         intensity: float = LARYNGOSCOPY_INTENSITY, ce_dex: float = 0.0,
     ) -> float:
         """Probability of no response to a stimulus; laryngoscopy by default."""
+        if not math.isfinite(intensity):
+            return 0.0
         ce_dex = _nonneg_drug_value(ce_dex)
         units = self._noxious_units(ce_prop, mac_sevo, mac_n2o, ce_ketamine)
         lidocaine_sparing = min(0.30, 0.030 * max(0.0, ce_lidocaine))

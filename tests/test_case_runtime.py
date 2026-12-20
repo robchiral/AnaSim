@@ -1,5 +1,6 @@
 """Case events and debriefs must work independently of instructional progression."""
 
+import copy
 import json
 
 import numpy as np
@@ -363,6 +364,7 @@ def test_instructor_commands_cannot_change_a_case_and_case_actions_require_the_e
         "disturbance_profile": {"profile": None},
         "oxygen_supply": {"connected": False},
         "gas_pipeline": {"gas": "o2", "connected": False},
+        "vent_drive": {"mode": "electric"},
     }
     assert set(event_args) == set(EVENT_COMMANDS)
     for name in sorted(EVENT_COMMANDS):
@@ -427,28 +429,29 @@ def test_cardiac_arrest_ends_the_case_with_a_debrief():
     assert snap["scenario"]["debrief"]["reason"] == "cardiac_arrest"
 
 
-@pytest.mark.parametrize("delay", [None, 0, 5])
-def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief(advance_web_session, delay):
+def test_cardiac_arrest_rosc_without_epinephrine_fails_epinephrine_debrief(advance_web_session):
     """A dose after the successful shock is late even when the clock has not advanced."""
-    ca = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
-    ce = ca.engine
+    base = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
+    ce = base.engine
     ce._shock_rng = np.random.default_rng(0)
     ce.arrhythmias.rng = np.random.default_rng(0)
-    advance_web_session(ca, 32.0)
-    command(ca, "compressions", active=True)
+    advance_web_session(base, 32.0)
+    command(base, "compressions", active=True)
     for _ in range(3):
-        command(ca, "charge_defibrillator")
-        advance_web_session(ca, 5.0)
-        command(ca, "shock", synchronized=False)
-    command(ca, "compressions", active=False)
+        command(base, "charge_defibrillator")
+        advance_web_session(base, 5.0)
+        command(base, "shock", synchronized=False)
+    command(base, "compressions", active=False)
     assert ce.spontaneous_circulation
-    advance_web_session(ca, 5.0 if delay is None else delay)
-    if delay is not None:
-        command(ca, "drug_bolus", key="epi", amount=1000)
-    debrief = command(ca, "case_finish")["debrief"]
-    outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
-    assert outcomes["rosc"] is True and outcomes["epinephrine"] is False
-    assert any(ev["code"] == "epinephrine_after_rosc" for ev in debrief["safety_events"]) == (delay is not None)
+    for delay in (None, 0, 5):
+        ca = copy.deepcopy(base)
+        advance_web_session(ca, 5.0 if delay is None else delay)
+        if delay is not None:
+            command(ca, "drug_bolus", key="epi", amount=1000)
+        debrief = command(ca, "case_finish")["debrief"]
+        outcomes = {o["id"]: o["achieved"] for o in debrief["outcomes"]}
+        assert outcomes["rosc"] is True and outcomes["epinephrine"] is False
+        assert any(ev["code"] == "epinephrine_after_rosc" for ev in debrief["safety_events"]) == (delay is not None)
 
 
 def test_last_cancelled_infusions_do_not_count_as_treatment(advance_web_session):
@@ -503,28 +506,24 @@ def test_mh_trigger_remains_active_with_oxygenator_sevo(advance_web_session):
 
 def test_cardiac_arrest_stacked_vs_spaced_shocks_safety_event(advance_web_session):
     """Stacking unsynchronized shocks in cardiac arrest logs stacked_shocks; spacing >= 60 s does not."""
-    ca_stack = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
-    ca_stack.engine.config.dt = 0.5
-    ca_stack.engine._shock_rng = np.random.default_rng(0)
-    ca_stack.engine.arrhythmias.rng = np.random.default_rng(0)
-    advance_web_session(ca_stack, 32.0)
-    command(ca_stack, "compressions", active=True)
-    for _ in range(2):
-        command(ca_stack, "charge_defibrillator")
-        advance_web_session(ca_stack, 5.0)
-        command(ca_stack, "shock", synchronized=False)
+    base = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
+    base.engine.config.dt = 0.5
+    base.engine._shock_rng = np.random.default_rng(0)
+    base.engine.arrhythmias.rng = np.random.default_rng(0)
+    advance_web_session(base, 32.0)
+    command(base, "compressions", active=True)
+    command(base, "charge_defibrillator")
+    advance_web_session(base, 5.0)
+    command(base, "shock", synchronized=False)
+
+    ca_stack = copy.deepcopy(base)
+    command(ca_stack, "charge_defibrillator")
+    advance_web_session(ca_stack, 5.0)
+    command(ca_stack, "shock", synchronized=False)
     debrief_stack = command(ca_stack, "case_finish")["debrief"]
     assert any(ev["code"] == "stacked_shocks" for ev in debrief_stack["safety_events"])
 
-    ca_paced = WebSession({"scenario_id": "cardiac_arrest", "practice_mode": "independent"})
-    ca_paced.engine.config.dt = 0.5
-    ca_paced.engine._shock_rng = np.random.default_rng(0)
-    ca_paced.engine.arrhythmias.rng = np.random.default_rng(0)
-    advance_web_session(ca_paced, 32.0)
-    command(ca_paced, "compressions", active=True)
-    command(ca_paced, "charge_defibrillator")
-    advance_web_session(ca_paced, 5.0)
-    command(ca_paced, "shock", synchronized=False)
+    ca_paced = copy.deepcopy(base)
     advance_web_session(ca_paced, 65.0)
     command(ca_paced, "charge_defibrillator")
     advance_web_session(ca_paced, 5.0)
@@ -533,7 +532,7 @@ def test_cardiac_arrest_stacked_vs_spaced_shocks_safety_event(advance_web_sessio
     assert not any(ev["code"] == "stacked_shocks" for ev in debrief_paced["safety_events"])
 
 
-def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists():
+def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists(advance_time):
     """Pre-failure high O2 earns no recovery credit; post-backup O2 recovery milestone persists."""
     ox = WebSession({"scenario_id": "oxygen_supply_failure", "practice_mode": "independent"})
     assert ox.case_run is not None
@@ -541,12 +540,12 @@ def test_oxygen_supply_recovery_milestone_ignores_pre_failure_o2_and_persists():
     ox.engine.set_fgf(10.0, 0.0, 0.0)
     for _ in range(5):
         ox.case_run.before_step()
-        ox.engine.step(1.0)
+        advance_time(ox.engine, 1.0, dt=1.0, monitors=False)
         ox.case_run.observe(1.0, force=True)
     assert ox.engine.circuit.composition.fio2 > 0.40 and "oxygen" not in ox.case_run.achieved_at
     for _ in range(30):
         ox.case_run.before_step()
-        ox.engine.step(1.0)
+        advance_time(ox.engine, 1.0, dt=1.0, monitors=False)
         ox.case_run.observe(1.0, force=True)
     assert not ox.engine.circuit.oxygen_supply_connected and "oxygen" not in ox.case_run.achieved_at
     ox.engine.set_oxygen_supply_connected(True)
@@ -767,25 +766,29 @@ def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit
 
 
 @pytest.mark.parametrize("mg_per_kg", [4, 16])
-def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(mg_per_kg):
+def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time, mg_per_kg):
     """ASA 2022 independent pathway accepts 4 or 16 mg/kg sugammadex reversal + wake-up as a valid resolution."""
     session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
-    session.engine.config.dt = 0.5
+    assert session.case_run is not None
+    session.engine.config.dt = 1.0
     command(session, "run", running=True)
-    command(session, "speed", value=20)
     command(session, "airway", mode="ETT", technique="dl")
     command(session, "oral_airway", placed=True)
     command(session, "two_hand_mask", active=True)
     command(session, "drug_rate", key="propofol", rate=0)
     command(session, "sugammadex", mg_per_kg=mg_per_kg)
-    for _ in range(200):
-        session.advance(0.25)
+    for _ in range(500):
+        session.case_run.before_step()
+        advance_time(session.engine, 2.0, dt=2.0, monitors=False)
+        session.case_run.observe(2.0)
         if session.engine.state.tof >= 95.0 and session.engine.state.display_bis > 72.0:
             break
     command(session, "bag_mask", active=False)
     min_vt_ml = 5.0 * session.engine.patient.predicted_body_weight()
-    for _ in range(160):
-        session.advance(0.25)
+    for _ in range(400):
+        session.case_run.before_step()
+        advance_time(session.engine, 2.0, dt=2.0, monitors=False)
+        session.case_run.observe(2.0)
         s = session.engine.state
         resp = session.engine.resp.state
         if (
@@ -896,7 +899,29 @@ def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
         session.step(0.1)
     command(session, "vaporizer", percent=0)
     command(session, "drug_bolus", key="succinylcholine", amount=100)
+
+    # CaseRun.record_safety preserves every item in a composite feedback, and locked cases reject IV local anesthetics.
+    from anasim.core.clinical_actions import ActionFeedback, combine_feedback
+
+    assert session.case_run is not None
+    combo = combine_feedback(
+        ActionFeedback(code="first_issue", message="First", blocked=False),
+        ActionFeedback(code="second_issue", message="Second", blocked=False),
+    )
+    assert combo is not None
+    session.case_run.record_safety(combo)
+    codes = {s["code"] for s in session.case_run.safety}
+    assert {"first_issue", "second_issue"}.issubset(codes)
+    with pytest.raises(ValueError):
+        command(session, "drug_bolus", key="bupivacaine", amount=150)
+
     report = command(session, "case_finish")["debrief"]
     outcomes = {o["id"]: o["achieved"] for o in report["outcomes"]}
     assert outcomes["triggers"] is False
     assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])
+
+    # Action timeline description handles albuterol MDI records cleanly.
+    from anasim.core.action_log import ActionRecord
+    from anasim.scenarios.runtime import _describe
+
+    assert _describe(ActionRecord(time=10.0, action="drug_bolus", label="albuterol", amount=4.0)) == "Albuterol MDI 4 puffs given"

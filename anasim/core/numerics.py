@@ -165,7 +165,8 @@ def expm(a: np.ndarray) -> np.ndarray:
         eye = np.eye(n, dtype=float)
     work = arr
     work_norm1 = norm1
-    scale_factor = 1.0
+    scale_mant = 1.0
+    scale_exp = 0
     if norm1 > _PADE3_THETA:
         mu = float(diag.sum()) / n
         if mu != 0.0 and abs(mu) <= 300.0:
@@ -175,16 +176,17 @@ def expm(a: np.ndarray) -> np.ndarray:
             if shifted_norm1 < norm1 and shifted_norm1 <= 300.0:
                 work = shifted
                 work_norm1 = shifted_norm1
-                scale_factor = math.exp(mu)
+                scale_mant, scale_exp = math.frexp(math.exp(mu))
 
     def _unbalance(mat: np.ndarray) -> np.ndarray:
+        scaled = mat * scale_mant if scale_mant != 1.0 else mat
         if bal_exps is None:
-            return mat
+            return np.ldexp(scaled, scale_exp) if scale_exp != 0 else scaled
         exp_arr = np.asarray(bal_exps, dtype=np.int64)
-        return np.ldexp(mat, exp_arr[:, None] - exp_arr[None, :])
+        return np.ldexp(scaled, (exp_arr[:, None] - exp_arr[None, :]) + scale_exp)
 
     if work_norm1 == 0.0:
-        return _unbalance(eye * scale_factor)
+        return _unbalance(eye)
 
     for degree, theta, b in _PADE_LOWER:
         if work_norm1 <= theta:
@@ -207,7 +209,7 @@ def expm(a: np.ndarray) -> np.ndarray:
                 a8 = a4 @ a4
                 v = b[8] * a8 + b[6] * a6 + b[4] * a4 + b[2] * a2 + b[0] * eye
                 u = work @ (b[9] * a8 + b[7] * a6 + b[5] * a4 + b[3] * a2 + b[1] * eye)
-            return _unbalance(np.linalg.solve(v - u, v + u) * scale_factor)
+            return _unbalance(np.linalg.solve(v - u, v + u))
 
     s = max(0, math.ceil(math.log2(work_norm1 / _PADE13_THETA)))
     a_s = work * math.ldexp(1.0, -s) if s > 0 else work
@@ -248,7 +250,7 @@ def expm(a: np.ndarray) -> np.ndarray:
         if not np.all(np.isfinite(x)):
             break
     out = x if x is not None else (eye + r)
-    return _unbalance(out * scale_factor)
+    return _unbalance(out)
 
 
 def brentq(
@@ -261,6 +263,8 @@ def brentq(
     maxiter: int = 100,
 ) -> float:
     """Find a root of scalar f in [a, b] using Brent's bracketed method (Brent 1973)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        raise ValueError("brentq bracket endpoints must be finite numbers")
     xa = float(a)
     xb = float(b)
     if not (math.isfinite(xa) and math.isfinite(xb)):
@@ -382,7 +386,7 @@ def minimize_bounded(
     finite_span = np.where(np.isfinite(span_all), span_all, 1.0)
     bound_tol = np.where(
         np.isfinite(span_all),
-        np.minimum(1e-12 * np.maximum(1.0, finite_span), 0.1 * finite_span),
+        np.minimum(1e-12 * np.maximum(1.0, finite_span), 1e-6 * finite_span),
         1e-12,
     )
 
@@ -392,7 +396,12 @@ def minimize_bounded(
             span = hi[i] - lo[i]
             if span <= 0.0:
                 continue
-            step = min(eps * max(1.0, abs(float(pt[i]))), 0.5 * span) if math.isfinite(span) else eps * max(1.0, abs(float(pt[i])))
+            scale_pt = max(1.0, abs(float(pt[i])))
+            if math.isfinite(span):
+                step = min(eps * scale_pt, 1e-3 * span)
+                step = max(step, min(1e-14 * scale_pt, 0.25 * span))
+            else:
+                step = eps * scale_pt
             if pt[i] + step <= hi[i]:
                 trial = pt.copy()
                 trial[i] = pt[i] + step
@@ -421,8 +430,6 @@ def minimize_bounded(
         pg = np.where(free, g, 0.0)
         return pg, free
 
-    if not np.all(np.isfinite(x)):
-        return x
     fx = float(f(x))
     if not math.isfinite(fx):
         return x
@@ -448,7 +455,25 @@ def minimize_bounded(
         # Backtracking Armijo line search along the projected path; retry steepest descent once.
         improved = False
         for attempt in range(2):
+            # Cap initial alpha at the farthest active box face so narrow bounds do not exhaust
+            # backtracking steps evaluating identical clipped corner points.
             alpha = 1.0
+            max_box_alpha = 0.0
+            all_finite_faces = True
+            for i in range(n):
+                di = float(direction[i])
+                if di > 0.0:
+                    if math.isfinite(hi[i]):
+                        max_box_alpha = max(max_box_alpha, (float(hi[i]) - float(x[i])) / di)
+                    else:
+                        all_finite_faces = False
+                elif di < 0.0:
+                    if math.isfinite(lo[i]):
+                        max_box_alpha = max(max_box_alpha, (float(lo[i]) - float(x[i])) / di)
+                    else:
+                        all_finite_faces = False
+            if all_finite_faces and max_box_alpha > 0.0:
+                alpha = min(1.0, max_box_alpha)
             for _ in range(45):
                 x_new = np.clip(x + alpha * direction, lo, hi)
                 step_vec = x_new - x
