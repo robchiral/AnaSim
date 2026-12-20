@@ -2,8 +2,8 @@
 
 Compares AnaSim (calibrated default & uncalibrated Su 2023 reference), PAS 2.0 (Su & VitalDB),
 and AReS (as shipped & baseline/dt-corrected) on:
-1. All 19 eligible primary-literature TIVA studies (29 arms: 2 remifentanil-only, 11 propofol-only,
-   6 propofol + remifentanil) using protocol-matched replays, frozen VitalDB measurement-noise
+1. All 20 eligible primary-literature TIVA studies (2 remifentanil-only [3 arms],
+   11 propofol-only [15 arms], 7 propofol + remifentanil [12 arms]; 30 arms total) using protocol-matched replays, frozen VitalDB measurement-noise
    operators, trial-level weighting (w_i = 1 / k), continuous discrepancy-aware z statistics
    (tau = 3 primary; tau = 0 and 5 sensitivity), and weighted method-of-moments residual tau_hat.
 2. All 5 eligible N2O-free sevoflurane volunteer studies (8 non-redundant steady-state endpoints)

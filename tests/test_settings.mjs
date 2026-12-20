@@ -222,7 +222,8 @@ test("arrow keys and the wheel step number fields by their own increment, snap t
     root.dispatchEvent(key);
     assert.equal(field.value, "10");
   } finally {
-    globalThis.document = saved;
+    if (saved === undefined) delete globalThis.document;
+    else globalThis.document = saved;
   }
 });
 

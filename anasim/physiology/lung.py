@@ -153,6 +153,8 @@ class LungAeration:
         self.pulmonary_circulation = 1.0  # Pulmonary perfusion fraction (0-1) governing gas absorption
         self.elapsed = 0.0
         self.pressure_area = 0.0
+        self._open_comp_cache_key: tuple[float, float, float, float, float] | None = None
+        self._open_comp_cache_val: float = 0.0
 
     @property
     def aerated(self) -> float:
@@ -354,12 +356,19 @@ class LungAeration:
     @property
     def _open_compliance(self) -> float:
         """Baseline respiratory-system compliance before external chest-wall stiffening, L/cmH2O."""
+        key = (self.recruited, self.flooded, self.pleural_collapse, self.small_airway_open, self.reference_compliance)
+        if key == self._open_comp_cache_key:
+            return self._open_comp_cache_val
         non_dense = (1.0 - self.flooded) * (1.0 - clamp01(self.pleural_collapse))
         if non_dense <= 0.0:
-            return 0.0
-        dense_scale = ((self.recruited / self.REFERENCE_RECRUITED) ** 0.45) * non_dense
-        low_p_scale = 1.0 - self.small_airway_compliance_weight * (1.0 - self.small_airway_open)
-        return self.reference_compliance * self.baseline_chest_wall_stiffness * dense_scale * low_p_scale
+            val = 0.0
+        else:
+            dense_scale = ((self.recruited / self.REFERENCE_RECRUITED) ** 0.45) * non_dense
+            low_p_scale = 1.0 - self.small_airway_compliance_weight * (1.0 - self.small_airway_open)
+            val = self.reference_compliance * self.baseline_chest_wall_stiffness * dense_scale * low_p_scale
+        self._open_comp_cache_key = key
+        self._open_comp_cache_val = val
+        return val
 
     @property
     def effective_chest_wall_stiffness(self) -> float:

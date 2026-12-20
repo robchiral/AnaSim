@@ -31,38 +31,72 @@ function splitTopLevel(str, delimiter) {
   return out;
 }
 
-function matchesSimpleSelector(el, sel) {
+const SELECTOR_CACHE = new Map();
+
+function compileSimpleSelector(sel) {
   const isMatch = /^:is\((.*)\)$/i.exec(sel);
   if (isMatch) {
-    return splitTopLevel(isMatch[1], ",").some((sub) => matchesSimpleSelector(el, sub));
+    return { any: splitTopLevel(isMatch[1], ",").map(compileSimpleSelector) };
   }
   const m = /^([a-z0-9-]+)?((?:#[\w-]+|\.[\w-]+|\[[\w-]+(?:=["']?[^"'\]]*["']?)?\])*)$/i.exec(sel);
-  if (!m) return false;
-  if (m[1] && el.tag !== m[1].toLowerCase()) return false;
-  const rest = m[2];
-  for (const part of rest.matchAll(/#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]/g)) {
-    if (part[1] && el.id !== part[1]) return false;
-    if (part[2] && !el.classList.contains(part[2])) return false;
-    if (part[3]) {
-      if (!(part[3] in el.attrs)) return false;
-      if (part[4] !== undefined && el.attrs[part[3]] !== part[4]) return false;
-    }
+  if (!m) return null;
+  const tag = m[1] ? m[1].toLowerCase() : null;
+  let id = null;
+  const classes = [];
+  const attrs = [];
+  for (const part of m[2].matchAll(/#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]/g)) {
+    if (part[1]) id = part[1];
+    else if (part[2]) classes.push(part[2]);
+    else if (part[3]) attrs.push([part[3], part[4]]);
+  }
+  return { tag, id, classes, attrs };
+}
+
+function matchCompiledSimple(el, spec) {
+  if (!spec) return false;
+  if (spec.any) return spec.any.some((sub) => matchCompiledSimple(el, sub));
+  if (spec.tag && el.tag !== spec.tag) return false;
+  if (spec.id && el.id !== spec.id) return false;
+  for (let i = 0; i < spec.classes.length; i++) {
+    if (!el.classList.contains(spec.classes[i])) return false;
+  }
+  for (let i = 0; i < spec.attrs.length; i++) {
+    const [name, val] = spec.attrs[i];
+    if (!(name in el.attrs)) return false;
+    if (val !== undefined && el.attrs[name] !== val) return false;
   }
   return true;
 }
 
+function compileSelector(selector) {
+  let compiled = SELECTOR_CACHE.get(selector);
+  if (!compiled) {
+    compiled = splitTopLevel(selector, ",").map((group) =>
+      splitTopLevel(group, " ").map(compileSimpleSelector)
+    );
+    SELECTOR_CACHE.set(selector, compiled);
+  }
+  return compiled;
+}
+
 function matchesSelector(el, selector) {
-  return splitTopLevel(selector, ",").some((group) => {
-    const parts = splitTopLevel(group, " ");
-    if (!parts.length || !matchesSimpleSelector(el, parts.at(-1))) return false;
+  const groups = compileSelector(selector);
+  for (let g = 0; g < groups.length; g++) {
+    const parts = groups[g];
+    if (!parts.length || !matchCompiledSimple(el, parts[parts.length - 1])) continue;
     let cur = el.parentElement;
+    let matched = true;
     for (let i = parts.length - 2; i >= 0; i--) {
-      while (cur && !matchesSimpleSelector(cur, parts[i])) cur = cur.parentElement;
-      if (!cur) return false;
+      while (cur && !matchCompiledSimple(cur, parts[i])) cur = cur.parentElement;
+      if (!cur) {
+        matched = false;
+        break;
+      }
       cur = cur.parentElement;
     }
-    return true;
-  });
+    if (matched) return true;
+  }
+  return false;
 }
 
 export class MockElement extends EventTarget {

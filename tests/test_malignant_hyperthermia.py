@@ -95,7 +95,7 @@ def test_cooling_and_hyperventilation_do_not_replace_dantrolene(engine_factory, 
         engine.set_surface_cooling(True)
     if treatment == "dantrolene":
         engine.give_drug_bolus("dantrolene", 2.5 * weight)
-    _run(engine, 600, dt=1.0)
+    _run(engine, 600, dt=2.0)
     if treatment == "dantrolene":
         assert engine.malignant_hyperthermia.severity < 0.05
         assert engine.state.pa_co2 < peak_co2 and engine.state.hr < peak_hr
@@ -156,7 +156,7 @@ def test_dantrolene_dose_controls_mh_remission_vs_relapse(
 ):
     """Full-dose dantrolene (2.5 mg/kg) sustains remission after washout until trigger re-exposure,
     whereas subtherapeutic dosing (1.0 mg/kg) relapses."""
-    engine = _warmed_mh_engine(engine_factory, weight=70.0, warmup_s=120.0)
+    engine = _warmed_mh_engine(engine_factory, weight=70.0, warmup_s=180.0)
     engine.set_vaporizer(0)
     engine.set_fgf(10, 0)
     engine.set_drug_rate("propofol", 100)
@@ -214,8 +214,8 @@ def test_continuous_sevoflurane_opposes_dantrolene_mh_control(engine_factory, ad
     sevo_off.set_vaporizer(0.0)
     sevo_off.set_fgf(10.0, 0.0)
     sevo_off.give_drug_bolus("dantrolene", 2.5 * sevo_off.patient.weight)
-    advance_time(sevo_on, 900.0, dt=2.0, monitors=False)
-    advance_time(sevo_off, 900.0, dt=2.0, monitors=False)
+    advance_time(sevo_on, 900.0, dt=5.0, monitors=False)
+    advance_time(sevo_off, 900.0, dt=5.0, monitors=False)
     assert sevo_on.malignant_hyperthermia.severity > 0.30
     assert sevo_off.malignant_hyperthermia.severity < 0.05
 

@@ -160,7 +160,7 @@ class NeuromuscularMonitor:
                 # Around Ce/EC50 ~ 1.6 (T1 just disappearing) PTC is ~12-15;
                 # above ~3.5x EC50 (intense block) PTC reaches 0.
                 frac = clamp01((3.5 - self._deep_block_ratio) / 2.0) * self._ptc_scale
-                ptc = round(PTC_MAX_COUNT * frac)
+                ptc = math.floor(PTC_MAX_COUNT * frac + 0.5)
             else:
                 ptc = 0
             responses = tuple(1.0 if i < ptc else 0.0 for i in range(4))

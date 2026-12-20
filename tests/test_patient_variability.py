@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 from anasim.core.engine import SimulationEngine
-from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pd import ClinicalResponseModel
@@ -42,8 +41,7 @@ def _bolus_induction(seed, engine_factory, advance_time):
             engine.set_airway_mode("ETT")
             engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
-        step_simulation(engine, 2.0, update_monitors=False)
-        engine.state.time = round(engine.state.time + 2.0, 9)
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
         if onset is None and engine.state.bis < 60.0:
             onset = second
         lowest = min(lowest, engine.state.map)
@@ -99,6 +97,7 @@ def test_sampled_opioid_c25_reduces_engine_rate_by_one_quarter(engine_factory, d
     assert engine.state.rr == pytest.approx(0.75 * engine.patient.baseline_rr, abs=0.02)
 
 
+@pytest.mark.clinical
 def test_sampled_bolus_inductions_vary_within_clinical_limits(engine_factory, advance_time):
     """Propofol 2 mg/kg after fentanyl in 20 sampled adults. A few slow responders
     need more propofol. Pressure falls stay within routine practice (VitalDB TIVA
@@ -158,7 +157,7 @@ def test_sampled_patients_split_at_sevoflurane_mac_bar(sevo, fewest, most):
 
 def test_sevoflurane_bis_preserves_interindividual_sensitivity_spread():
     """Individual hypnotic sensitivity shifts BIS during volatile-only exposure."""
-    base = sample_variability(1)
+    base = TYPICAL
     sensitive, resistant = Patient(**ADULT), Patient(**ADULT)
     sensitive.variability = replace(base, propofol=replace(base.propofol, ce50=0.7))
     resistant.variability = replace(base, propofol=replace(base.propofol, ce50=1.4))
@@ -166,11 +165,11 @@ def test_sevoflurane_bis_preserves_interindividual_sensitivity_spread():
 
 
 def test_resting_sympathetic_tone_and_preop_volume_bsv_bounds():
-    """Keir 2020 / Charkoudian 2005-2006 / Jacob 2008 / Bundgaard-Nielsen 2010:
+    """Keir 2020 / Charkoudian 2005, 2006 / Jacob 2008 / Bundgaard-Nielsen 2010:
     resting sympathetic tone creates a reciprocal resting TPR-CO trade-off while
     leaving baseline MAP invariant, and preoperative functional volume variability
     shifts resting stressed volume without triggering acute hemorrhage deficits."""
-    base = sample_variability(1)
+    base = TYPICAL
     low_symp, high_symp = Patient(**ADULT), Patient(**ADULT)
     low_symp.variability = replace(
         base, hemodynamics=replace(base.hemodynamics, resting_sympathetic_tone=0.75, preop_volume_fraction=1.0),

@@ -1,5 +1,6 @@
 """Fixed anesthetic model endpoints and their integrated opioid behavior."""
 
+import copy
 import math
 import random
 from itertools import pairwise
@@ -18,6 +19,7 @@ from anasim.patient.pd.anesthesia import (
 )
 
 
+@pytest.mark.clinical
 def test_published_response_thresholds_and_bis_delay():
     # Bouillon 2004a Bayesian table at the cohort's median age: 50% no response
     # with propofol alone.
@@ -84,6 +86,7 @@ def test_cardiovascular_response_fractions_monotonic_across_all_seven_drugs():
             assert h1 <= h0 + 1e-12
 
 
+@pytest.mark.clinical
 def test_deeper_iv_hypnosis_preserves_cardiovascular_stimulation(engine_factory):
     """Kazama 1997: propofol alone does not change the BP or HR rise to
     stimulation. Opioids, volatiles, and lidocaine still blunt it in AnaSim.
@@ -117,30 +120,31 @@ def test_deeper_iv_hypnosis_preserves_cardiovascular_stimulation(engine_factory)
     assert 0.0 < lidocaine.svr < deeper.svr
 
 
-def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factory):
+@pytest.mark.clinical
+def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factory, advance_time):
+    base_engine = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=2), start=True,
+    )
+    base_engine.set_airway_mode("ETT")
+    base_engine.set_vent_power(True)
+    # Keep propofol below the calibrated LOC midpoint so the added opioid
+    # response can be resolved without saturating both probabilities.
+    base_engine.enable_tci("propofol", 2.0)
+    advance_time(base_engine, 480.0, dt=2.0, monitors=False)
+
     outcomes = []
     for remi_target in (0.0, 4.0, 8.0):
-        engine = engine_factory(
-            config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=2), start=True,
-        )
-        engine.set_airway_mode("ETT")
-        engine.set_vent_power(True)
-        # Keep propofol below the calibrated LOC midpoint so the added opioid
-        # response can be resolved without saturating both probabilities.
-        engine.enable_tci("propofol", 2.0)
+        engine = copy.deepcopy(base_engine)
         if remi_target:
             engine.enable_tci("remi", remi_target)
-        for _ in range(240):
-            step_simulation(engine, 2.0, update_monitors=False)
-            engine.state.time += 2.0
+            advance_time(engine, 240.0, dt=2.0, monitors=False)
         baseline = engine.state.bis
         loc, tolerance = engine.state.loc, engine.state.tol
         breathing = engine.resp.state.mv
         engine.start_disturbance("stim_intubation_pulse")
         peak = baseline
-        for _ in range(100):
-            step_simulation(engine, 0.5, update_monitors=False)
-            engine.state.time += 0.5
+        for _ in range(50):
+            advance_time(engine, 1.0, dt=1.0, monitors=False)
             peak = max(peak, engine.state.bis)
         outcomes.append((baseline, loc, tolerance, breathing, peak - baseline))
     alone, mid_opioid, high_opioid = outcomes
@@ -671,6 +675,15 @@ def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_fac
     monotonically with remifentanil. Menigaux 2002 (N=50, Prop Ce 4.0): esmolol 1 mg/kg +
     250 mcg/kg/min cuts intubation dBIS by ~80%. Ryu 2018 (N=89): 1.0 MAC sevoflurane retains
     modest noxious BIS arousal (~+5 BIS). Brain death eliminates BIS arousal."""
+    prop_base = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
+        age=45.0, weight=70.0, height=170.0, sex="male",
+    )
+    prop_base.set_airway_mode("ETT")
+    prop_base.set_vent_power(True)
+    prop_base.enable_tci("propofol", 4.0)
+    advance_time(prop_base, 300.0, dt=2.0, monitors=False)
+
     def _peak_dbis(
         *,
         prop_ce: float = 4.0,
@@ -679,30 +692,30 @@ def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_fac
         esmolol: bool = False,
         profile: str = "stim_intubation_pulse",
     ) -> float:
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
-            age=45.0, weight=70.0, height=170.0, sex="male",
-        )
-        eng.set_airway_mode("ETT")
-        eng.set_vent_power(True)
         if sevo_pct > 0.0:
+            eng = engine_factory(
+                config=SimulationConfig(mode="awake", tci_enabled=False, rng_seed=1), start=True,
+                age=45.0, weight=70.0, height=170.0, sex="male",
+            )
+            eng.set_airway_mode("ETT")
+            eng.set_vent_power(True)
             eng.set_fgf(6.0, 0.0)
             eng.set_vaporizer(sevo_pct)
-            advance_time(eng, 900.0, dt=2.0, monitors=False)
+            advance_time(eng, 900.0, dt=5.0, monitors=False)
         else:
-            eng.enable_tci("propofol", prop_ce)
+            eng = copy.deepcopy(prop_base)
             if remi_ce > 0.0:
                 eng.enable_tci("remi", remi_ce)
-            advance_time(eng, 300.0, dt=2.0, monitors=False)
+                advance_time(eng, 180.0, dt=2.0, monitors=False)
         if esmolol:
             eng.give_drug_bolus("esmolol", 70.0)
-            eng.set_drug_rate("esmolol", 70.0 * 0.25 * 60.0)
+            eng.set_drug_rate("esmolol", 250.0)
             advance_time(eng, 180.0, dt=2.0, monitors=False)
         base = eng.state.bis
         eng.start_disturbance(profile)
         peak = base
-        for _ in range(120):
-            advance_time(eng, 1.0, dt=1.0, monitors=False)
+        for _ in range(60):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
             peak = max(peak, eng.state.bis)
         return peak - base
 
@@ -739,7 +752,7 @@ def test_etomidate_bis_curve_bolus_nadirs_and_loc_ordering(engine_factory, advan
     """Kaneda 2011 (Table III: EC50_BIS 0.526 mcg/mL plasma ~= 0.475 whole blood,
     gamma 2.25, floor 27.3), Lallemand 2003 (0.2-0.4 mg/kg boluses: eyelash loss
     before BIS 50, flat nadirs ~37-41), Arden 1986 (age-invariant PD, no burst
-    suppression up to 1 mg/kg), and Möller Petrun & Kamenik 2013 (0.05 mg/kg/min
+    suppression up to 1 mg/kg), and Möller Petrun and Kamenik 2013 (0.05 mg/kg/min
     infusion to BIS 60 at 0.15 +/- 0.05 mg/kg, 179 +/- 55 s)."""
     b25 = BISModel(Patient(age=25.0, weight=70.0, height=175.0, sex="male"))
     b70 = BISModel(Patient(age=70.0, weight=70.0, height=175.0, sex="male"))
@@ -779,7 +792,7 @@ def test_etomidate_bis_curve_bolus_nadirs_and_loc_ordering(engine_factory, advan
     assert 35.0 <= nadirs[0.3] <= 46.0
     assert 30.0 <= nadirs[0.4] <= 40.0
 
-    # Möller Petrun & Kamenik 2013: 0.05 mg/kg/min etomidate infusion in 68yo after oral-equivalent
+    # Möller Petrun and Kamenik 2013: 0.05 mg/kg/min etomidate infusion in 68yo after oral-equivalent
     # midazolam premed (~35 ng/mL) and fentanyl 3 mcg/kg (ventilated to prevent opioid apnea hypoxia).
     mp = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
@@ -788,7 +801,10 @@ def test_etomidate_bis_curve_bolus_nadirs_and_loc_ordering(engine_factory, advan
     mp.set_airway_mode("ETT")
     mp.set_vent_power(True)
     mp.give_drug_bolus("midazolam", 2.5)
-    advance_time(mp, 1800.0, dt=5.0, monitors=False)
+    midaz_pk = mp.pk["midazolam"]
+    for _ in range(168):
+        midaz_pk.step(10.0, 0.0)
+    advance_time(mp, 120.0, dt=5.0, monitors=False)
     mp.give_drug_bolus("fentanyl", 3.0 * 75.6)
     advance_time(mp, 60.0, dt=2.0, monitors=False)
     t_hit = None
@@ -806,9 +822,8 @@ def test_etomidate_bis_curve_bolus_nadirs_and_loc_ordering(engine_factory, advan
 @pytest.mark.clinical
 def test_ketamine_bis_dose_response_and_background_depth_dependence(engine_factory, advance_time):
     """Ketamine BIS response across Suzuki 1998 (solo flat), Faraoni 2009 / Sengupta 2011
-    (0.2 mg/kg minimal), Vereecke 2003 / Hirota 1999 (0.4 mg/kg + 1 mg/kg/h moderate),
-    Hans 2005 (0.5 mg/kg on 2% sevoflurane +13), Hayashi 2007 (1.0 mg/kg on propofol
-    median +21.4), and Sakai 1999 (co-induction raises BIS at LOC)."""
+    (0.2 mg/kg minimal), Hans 2005 (0.5 mg/kg on 2% sevoflurane +13), Hayashi 2007 (1.0 mg/kg
+    on propofol median +21.4), and Sakai 1999 (co-induction raises BIS at LOC)."""
     bis = BISModel(Patient(age=40.0, weight=70.0, height=170.0, sex="male"))
 
     # Suzuki 1998: solo ketamine does not shift awake BIS at any concentration.

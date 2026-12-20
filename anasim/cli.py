@@ -44,7 +44,11 @@ def build_models_from_config(config_data: dict) -> tuple[Patient, SimulationConf
 
 def _format_status_vitals(state, arterial_line_enabled: bool) -> tuple[str, str, str]:
     """Return formatted (HR, MAP, SpO2) strings for headless CLI output."""
-    hr_text = "--" if state.rhythm_type == RhythmType.VFIB else f"{state.display_hr:.1f}"
+    hr_text = (
+        "--"
+        if (state.rhythm_type == RhythmType.VFIB or not math.isfinite(state.display_hr))
+        else f"{state.display_hr:.1f}"
+    )
     _, _, map_val = state.monitored_blood_pressure(arterial_line_enabled)
     map_valid = (
         math.isfinite(map_val)
@@ -56,7 +60,11 @@ def _format_status_vitals(state, arterial_line_enabled: bool) -> tuple[str, str,
         )
     )
     map_text = f"{map_val:.1f}" if map_valid else "--"
-    spo2_text = f"{state.display_spo2:.1f}" if state.spo2_signal_valid else "--"
+    spo2_text = (
+        f"{state.display_spo2:.1f}"
+        if (state.spo2_signal_valid and math.isfinite(state.display_spo2))
+        else "--"
+    )
     return hr_text, map_text, spo2_text
 
 
@@ -109,7 +117,7 @@ def run_headless(args):
             raise
         engine.stop()
         engine.stop_recording()
-    except RecordingError as error:
+    except (RecordingError, ValueError) as error:
         print(f"Recording failed: {error}", file=sys.stderr)
         raise SystemExit(1) from error
 

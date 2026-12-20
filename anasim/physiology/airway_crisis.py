@@ -332,7 +332,7 @@ class AirwayCrisisModel:
         prev_delivered = self.esophageal_breaths_delivered
         self.esophageal_breaths_delivered += delta
         # Preserve the initial gastric CO2 reading through the first exhaled breath,
-        # decaying on each subsequent breath (Grmec 2002: fades over 3-6 breaths).
+        # decaying on each subsequent breath (Linko 1983; Chrimes 2022: washes out within a few breaths).
         decay_steps = max(0, self.esophageal_breaths_delivered - max(1, prev_delivered))
         if self.esophageal_co2_mmhg > 0.0 and decay_steps > 0:
             self.esophageal_co2_mmhg *= ESOPHAGEAL_CO2_BREATH_DECAY ** decay_steps

@@ -30,6 +30,7 @@ NONPULSATILE_MAP_WINDOW_S = 2.0
 _PULSE_ALLOWANCE_S = 1.5
 _MAP_SLICE_S = 0.1
 _INF = math.inf
+_EXP = math.exp
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,10 +210,15 @@ class ArterialWaveformRenderer:
             self.config.compliance_ref_ml_mmhg * structural_factor * size_factor
         )
         cfg = self.config
+        self._em_delay_s = cfg.electromechanical_delay_s
+        self._w_fast = cfg.diastolic_fast_weight
+        self._w_slow = 1.0 - self._w_fast
+        self._neg_k_fast = -cfg.diastolic_fast_rate
+        self._neg_k_slow = -cfg.diastolic_slow_rate
         # Unnormalized decay at the end of diastole.
         self._diastolic_end = (
-            cfg.diastolic_fast_weight * math.exp(-cfg.diastolic_fast_rate)
-            + (1.0 - cfg.diastolic_fast_weight) * math.exp(-cfg.diastolic_slow_rate)
+            self._w_fast * _EXP(self._neg_k_fast)
+            + self._w_slow * _EXP(self._neg_k_slow)
         )
         self._inv_diastolic_norm = 1.0 / (1.0 - self._diastolic_end)
         self._diastolic_integral = self._diastolic_normalized_integral()
@@ -462,7 +468,7 @@ class ArterialWaveformRenderer:
         self._start_beat_raw(sample.rr_interval_s, sample.stroke_fraction, max(0.0, float(static_pressure)))
 
     def _waveform_pressure_at(self, elapsed_s: float) -> float:
-        delay_s = self.config.electromechanical_delay_s
+        delay_s = self._em_delay_s
         if self._beat_pending:
             phase = (self._beat_rr_s - delay_s + elapsed_s) / self._beat_rr_s
         else:
@@ -485,12 +491,7 @@ class ArterialWaveformRenderer:
             p = self._foot_pressure + self._pulse_pressure * s_val
             return p if p > 0.0 else 0.0
         u = (phase - shape.dicrotic_phase) * shape.inv_diastolic_span
-        cfg = self.config
-        w_fast = cfg.diastolic_fast_weight
-        raw = (
-            w_fast * math.exp(-cfg.diastolic_fast_rate * u)
-            + (1.0 - w_fast) * math.exp(-cfg.diastolic_slow_rate * u)
-        )
+        raw = self._w_fast * _EXP(self._neg_k_fast * u) + self._w_slow * _EXP(self._neg_k_slow * u)
         decay = (raw - self._diastolic_end) * self._inv_diastolic_norm
         if decay <= 0.0:
             decay = 0.0

@@ -228,7 +228,7 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
             low = mid + 1
     rates = sjoen_delivery(arm, float(low), dt)
     if rates[:, 0].sum() * dt / arm.weight < arm.propofol_mg_kg:
-        raise StopIteration
+        raise RuntimeError(f"Sjoen delivery did not reach target propofol dose {arm.propofol_mg_kg} mg/kg")
     engine = SimulationEngine(Patient(age=arm.age, weight=arm.weight, height=arm.height, sex="female",
                                       baseline_map=(130.0 + 2.0 * 75.0) / 3.0, baseline_hr=68.0),
                               SimulationConfig(mode="awake", rng_seed=4))
@@ -236,11 +236,13 @@ def replay_sjoen(arm: SjoenArm, dt: float = 0.5) -> dict[str, float]:
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
     samples = []
+    intubated = False
     for index, (propofol, remifentanil) in enumerate(rates):
-        if index * dt == 210.0:
+        if not intubated and index * dt >= 210.0 - 1e-9:
             engine.set_airway_mode("ETT")
             engine.set_vent_settings(rr=12, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
+            intubated = True
         engine.infusion_rates["propofol"], engine.infusion_rates["remi"] = propofol, remifentanil
         _step_physiology(engine, dt)
         state = engine.state
@@ -339,18 +341,24 @@ def replay_poterman(arm: PotermanArm, dt: float = 1.0) -> tuple[float, float]:
         engine.give_drug_bolus("atropine", arm.atropine_mg)
     engine.enable_tci("propofol", 2.5)
     engine.enable_tci("remi", 8.0)
+    intubated = False
+    stimulated = False
     for index in range(round(600.0 / dt)):
         time = index * dt
-        if time == 90.0:
+        if not intubated and time >= 90.0 - 1e-9:
             engine.set_airway_mode("ETT")
             engine.set_vent_settings(rr=12, vt=0.008 * arm.weight, peep=5.0, ie="1:2", mode="VCV")
             engine.set_vent_power(True)
-        if time == 240.0:
+            intubated = True
+        if not stimulated and time >= 240.0 - 1e-9:
             engine.start_disturbance("stim_intubation_pulse")
+            stimulated = True
         _step_physiology(engine, dt)
     return engine.state.map - map_t0, engine.state.hr - hr_t0
 
-def replay_sawano(case: SawanoCase, loading_dose_mg_kg: float = 0.0) -> tuple[IndexedReading, ...]:
+def replay_sawano(
+    case: SawanoCase, loading_dose_mg_kg: float = 0.0, dt: float = 0.5,
+) -> tuple[IndexedReading, ...]:
     """Full-engine replay of the normotensive cohorts in Sawano 2013.
 
     Plasma-targeted Eleveld TCI stands in for the unspecified study TCI model.
@@ -384,7 +392,8 @@ def replay_sawano(case: SawanoCase, loading_dose_mg_kg: float = 0.0) -> tuple[In
 
     readings = [reading()]
     rocuronium_given = False
-    dt = 0.5
+    intubated = False
+    next_reading_idx = 1
     for index in range(round(SAWANO_TIMES[-1] / dt)):
         time = index * dt
         if not rocuronium_given and engine.state.loc >= 0.5:
@@ -392,12 +401,15 @@ def replay_sawano(case: SawanoCase, loading_dose_mg_kg: float = 0.0) -> tuple[In
             rocuronium_given = True
         if case.fentanyl and 120.0 <= time < 125.0:
             engine.give_drug_bolus("fentanyl", case.fentanyl * patient.weight * dt / 5.0)
-        if time == 240.0:
+        if not intubated and time >= 240.0 - 1e-9:
             engine.start_disturbance("stim_intubation_pulse")
             engine.set_fgf(3.0, 3.0)
+            intubated = True
         _step_physiology(engine, dt)
-        if time + dt in SAWANO_TIMES[1:]:
+        t_after = (index + 1) * dt
+        while next_reading_idx < len(SAWANO_TIMES) and t_after >= SAWANO_TIMES[next_reading_idx] - 1e-9:
             readings.append(reading())
+            next_reading_idx += 1
     return tuple(readings)
 
 

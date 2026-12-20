@@ -44,6 +44,8 @@ class NIBPMonitor:
         self.is_cycling = False
         self.is_inflating = False
         self.cuff_pressure = 0.0
+        self.measurement_failed = False
+        self.failed_timestamp = None
         self._reset_sweep()
 
     def trigger(self) -> None:

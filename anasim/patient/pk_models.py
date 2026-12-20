@@ -3,12 +3,12 @@
 Sources are cited on each model and in docs/REFERENCES.md.
 
 Units: volumes L, clearances L/min, ke0 1/min, inputs in model units per
-second. Concentrations are µg/mL for propofol, etomidate, ketamine,
+second. Concentrations are µg/mL (mg/L) for propofol, etomidate, ketamine,
 lidocaine, bupivacaine, ropivacaine, amiodarone, dantrolene, rocuronium,
-succinylcholine, esmolol, protamine, and methylene blue, ng/mL for opioids,
-midazolam, dexmedetomidine, naloxone, flumazenil, vasoactive drugs other than
-vasopressin, atropine, labetalol, glycopyrrolate, and neostigmine, mU/L for
-vasopressin and insulin, and U/L for heparin.
+succinylcholine, esmolol, protamine, methylene blue, and tranexamic acid,
+ng/mL for opioids, midazolam, dexmedetomidine, naloxone, flumazenil,
+vasoactive drugs other than vasopressin, atropine, labetalol, glycopyrrolate,
+and neostigmine, mU/L for vasopressin and insulin, and U/L for heparin.
 """
 
 import math
@@ -32,11 +32,11 @@ class PKState:
     c2: float = 0.0  # Fast peripheral
     c3: float = 0.0  # Slow peripheral
     ce: float = 0.0  # Effect site
-    ce_response: float = 0.0  # Propofol clinical response
+    ce_response: float = 0.0  # Clinical response / sedation (propofol, dexmedetomidine)
     ce_resp: float = 0.0  # Respiratory depression
     ce_rr: float = 0.0  # Morphine/hydromorphone respiratory rate
     ce_cv: float = 0.0  # Cardiovascular effect
-    ce_hr: float = 0.0  # Ketamine and amiodarone chronotropy
+    ce_hr: float = 0.0  # Chronotropy (atropine, ketamine, dexmedetomidine, amiodarone)
     ce_transit: float = 0.0  # Transit before the primary effect site
     ce_neuro: float = 0.0  # Local anesthetic CNS exposure
     ce_central: float = 0.0  # Faster central/laryngeal effect site (succinylcholine)
@@ -412,7 +412,7 @@ class MammillaryPK:
             input_rate_per_sec = 0.0
         if self.basal_input_rate > 0.0:
             input_rate_per_sec += self.effective_basal_input_rate
-        if not (input_rate_per_sec or s.c1 or s.ce or s.c2 or s.c3 or self.has_mass()):
+        if not (input_rate_per_sec or s.c1 or s.ce or s.c2 or s.c3 or (not self._single_site and self.has_mass())):
             return s  # Skip drugs with no input or residual concentration.
         if self._pending_hemo is not None:
             self._flush_hemodynamics()
@@ -2639,6 +2639,8 @@ class AlbuterolPK:
         self.systemic_ce: float = 0.0
         self.circulation: float = 1.0
         self.pulmonary_circulation: float = 1.0
+        self._v_scale: float = 1.0
+        self._parked_sys_mass: float = 0.0
 
     def reset(self) -> None:
         self.lung_depot = 0.0
@@ -2647,6 +2649,66 @@ class AlbuterolPK:
         self.systemic_ce = 0.0
         self.circulation = 1.0
         self.pulmonary_circulation = 1.0
+        self._v_scale = 1.0
+        self._parked_sys_mass = 0.0
+
+    def remove_blood(self, lost_l: float, base_bv_l: float) -> None:
+        """Remove systemic albuterol proportionally during blood loss or circuit discard."""
+        if (
+            self.systemic_ce <= 0.0
+            or not math.isfinite(lost_l)
+            or lost_l <= 0.0
+            or not math.isfinite(base_bv_l)
+            or base_bv_l <= 0.0
+        ):
+            return
+        frac = clamp01(lost_l / max(1e-3, base_bv_l * self._v_scale))
+        self.systemic_ce *= 1.0 - frac
+        if self.systemic_ce < 1e-9:
+            self.systemic_ce = 0.0
+
+    def update_blood_volume(
+        self,
+        v_ratio: float,
+        *,
+        park: bool = False,
+        unpark: bool = False,
+        iso_frac: float = 0.0,
+    ) -> None:
+        """Dilute, park, or unpark systemic albuterol across blood-volume and CPB isolation changes."""
+        new_v = clamp(v_ratio, 0.1, 2.5) if math.isfinite(v_ratio) else self._v_scale
+        old_v = self._v_scale
+        if unpark:
+            mass = self.systemic_ce * old_v + self._parked_sys_mass
+            self._parked_sys_mass = 0.0
+            self._v_scale = new_v
+            self.systemic_ce = mass / new_v
+        elif park:
+            mass = self.systemic_ce * old_v
+            if old_v > new_v:
+                self._parked_sys_mass = self.systemic_ce * (old_v - new_v)
+                self._v_scale = new_v
+            elif iso_frac > 0.0:
+                frac = clamp01(iso_frac)
+                self._parked_sys_mass = mass * frac
+                self._v_scale = new_v
+                self.systemic_ce = (mass * (1.0 - frac)) / new_v
+            else:
+                self._v_scale = new_v
+                self.systemic_ce = mass / new_v
+        elif abs(new_v - old_v) > 1e-9:
+            self.systemic_ce *= old_v / new_v
+            self._v_scale = new_v
+        if self.systemic_ce < 1e-9:
+            self.systemic_ce = 0.0
+
+    def discard_parked_circuit(self, discard_frac: float) -> None:
+        """Discard a fraction of parked isolated-CPB systemic albuterol mass."""
+        if not math.isfinite(discard_frac) or discard_frac <= 0.0:
+            return
+        self._parked_sys_mass *= 1.0 - clamp01(discard_frac)
+        if self._parked_sys_mass < 1e-12:
+            self._parked_sys_mass = 0.0
 
     def has_mass(self) -> bool:
         return (
@@ -2697,13 +2759,14 @@ class AlbuterolPK:
             e_elim = math.exp(-k_elim * dt_min) if k_elim > 0.0 else 1.0
             self._sys_depot = s0 * e_abs
             if k_abs > 0.0:
+                s0_eff = s0 / self._v_scale
                 if abs(k_abs - k_elim) > 1e-6:
                     self.systemic_ce = (
                         self.systemic_ce * e_elim
-                        + s0 * (k_abs / (k_abs - k_elim)) * (e_elim - e_abs)
+                        + s0_eff * (k_abs / (k_abs - k_elim)) * (e_elim - e_abs)
                     )
                 else:
-                    self.systemic_ce = (self.systemic_ce + s0 * k_abs * dt_min) * e_elim
+                    self.systemic_ce = (self.systemic_ce + s0_eff * k_abs * dt_min) * e_elim
             else:
                 self.systemic_ce *= e_elim
         if self.lung_depot < 1e-9:

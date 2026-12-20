@@ -140,6 +140,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Dutta et al. (2001). *J Pharm Sci*. [Dexmedetomidine propofol sparing in healthy volunteers](https://pubmed.ncbi.nlm.nih.gov/11169534/).
 - Peden et al. (2001). *Anaesthesia*. [Dexmedetomidine reduction of propofol loss-of-consciousness dose](https://pubmed.ncbi.nlm.nih.gov/11350323/).
 - Le Guen et al. (2014). *Anesth Analg*. [Dexmedetomidine propofol sparing during BIS-guided anesthesia](https://pubmed.ncbi.nlm.nih.gov/24722260/).
+- Ohtani et al. (2008). *Anesth Analg*. [Recovery profiles and BIS-guided propofol and sevoflurane sparing with dexmedetomidine](https://pubmed.ncbi.nlm.nih.gov/19020132/).
+- Kaya et al. (2010). *Can J Anaesth*. [Intravenous dexmedetomidine during bupivacaine spinal anesthesia](https://pubmed.ncbi.nlm.nih.gov/20039221/).
 - Fragen and Fitzgerald (1999). *J Clin Anesth*. [Dexmedetomidine effect on pure sevoflurane MAC](https://pubmed.ncbi.nlm.nih.gov/10526824/).
 - Yuan et al. (2025). *Drug Des Devel Ther*. [Dexmedetomidine reduction of sevoflurane MAC-BAR](https://pubmed.ncbi.nlm.nih.gov/40661827/).
 - Ebert et al. (2000). *Anesthesiology*. [Concentration-dependent hemodynamic, baroreflex, and ventilatory effects of dexmedetomidine](https://pubmed.ncbi.nlm.nih.gov/10910487/).
@@ -182,13 +184,6 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Tam et al. (1987). *Anesth Analg*. [Lidocaine timing before intubation](https://pubmed.ncbi.nlm.nih.gov/3631567/).
 - Okuda et al. (1990). *J Anesth*. [Lidocaine plasma concentration and timing before intubation](https://pubmed.ncbi.nlm.nih.gov/15236000/).
 
-## Drug timing and TCI performance
-
-- Hughes et al. (1992). *Anesthesiology*. [Propofol context-sensitive half-time](https://pubmed.ncbi.nlm.nih.gov/1539843/).
-- Egan et al. (1993). *Anesthesiology*. [Remifentanil context-sensitive half-time](https://pubmed.ncbi.nlm.nih.gov/7902032/).
-- Kapila et al. (1995). *Anesthesiology*. [Remifentanil offset and ventilation recovery](https://pubmed.ncbi.nlm.nih.gov/7486182/).
-- Shafer and Gregg (1992). *J Pharmacokinet Biopharm*. [Effect-site and plasma-targeted TCI](https://pubmed.ncbi.nlm.nih.gov/1629794/).
-
 ## Inhaled anesthetics
 
 - Davis and Mapleson (1981). *Br J Anaesth*. [Physiological model of inhaled anesthetics](https://pubmed.ncbi.nlm.nih.gov/7225273/).
@@ -207,6 +202,13 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Lockwood et al. (1997). *Br J Anaesth*. [Effect of temperature on volatile anesthetic blood-gas solubility](https://pubmed.ncbi.nlm.nih.gov/9389273/).
 - Vitez et al. (1974). *Anesthesiology*. [Effects of hypothermia on halothane and isoflurane MAC in the rat](https://pubmed.ncbi.nlm.nih.gov/4151813/).
 - Katoh et al. (1997). *Br J Anaesth*. [Sevoflurane-nitrous oxide interaction at awakening](https://pubmed.ncbi.nlm.nih.gov/9389264/).
+
+## Drug timing and TCI performance
+
+- Hughes et al. (1992). *Anesthesiology*. [Propofol context-sensitive half-time](https://pubmed.ncbi.nlm.nih.gov/1539843/).
+- Egan et al. (1993). *Anesthesiology*. [Remifentanil context-sensitive half-time](https://pubmed.ncbi.nlm.nih.gov/7902032/).
+- Kapila et al. (1995). *Anesthesiology*. [Remifentanil offset and ventilation recovery](https://pubmed.ncbi.nlm.nih.gov/7486182/).
+- Shafer and Gregg (1992). *J Pharmacokinet Biopharm*. [Effect-site and plasma-targeted TCI](https://pubmed.ncbi.nlm.nih.gov/1629794/).
 
 ## Anesthetic depth and responsiveness
 
@@ -237,7 +239,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Maksimow et al. (2006). *Clin Neurophysiol*. [High-frequency EEG activity and spectral entropy during S-ketamine anesthesia](https://pubmed.ncbi.nlm.nih.gov/16807101/).
 - Hayashi et al. (2007). *Br J Anaesth*. [Ketamine shift of the EEG alpha-spindle bicoherence peak during propofol anesthesia](https://pubmed.ncbi.nlm.nih.gov/17621599/).
 - Faraoni et al. (2009). *Br J Anaesth*. [Ketamine effect on bispectral index during stable propofol-remifentanil anesthesia](https://pubmed.ncbi.nlm.nih.gov/19189986/).
-- Sengupta et al. (2011). *Middle East J Anesthesiol*. [Effect of ketamine on bispectral index during propofol-fentanyl anesthesia](https://pubmed.ncbi.nlm.nih.gov/22428494/).
+- Sengupta et al. (2011). *Middle East J Anaesthesiol*. [Effect of ketamine on bispectral index during propofol-fentanyl anesthesia](https://pubmed.ncbi.nlm.nih.gov/22428494/).
 - Pilge et al. (2006). *Anesthesiology*. [Calculation time delay of BIS and EEG depth-of-anesthesia indices](https://pubmed.ncbi.nlm.nih.gov/16508396/).
 - Stecker et al. (2001). *Ann Thorac Surg*. [EEG and evoked potentials during deep hypothermic circulatory arrest](https://pubmed.ncbi.nlm.nih.gov/11216734/).
 
@@ -423,6 +425,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Brown et al. (2004). *Emerg Med J*. [IV epinephrine and rapid saline for sting anaphylaxis](https://pubmed.ncbi.nlm.nih.gov/14988337/).
 - Schotola et al. (2012). *Crit Care*. [Acidosis and the adrenergic response of human failing myocardium](https://pubmed.ncbi.nlm.nih.gov/22889236/).
 - Teplinsky et al. (1990). *Am J Physiol*. [Canine left ventricular mechanics and hemodynamics during lactic acidosis](https://pubmed.ncbi.nlm.nih.gov/2331007/).
+- McGillivray-Anderson and Faber (1990). *Circ Res*. [Acidosis effects on microvascular alpha-1 and alpha-2 vasoconstriction](https://pubmed.ncbi.nlm.nih.gov/1971536/).
 - Meybohm et al. (2007). *J Trauma*. [Norepinephrine and vasopressin during severe hemorrhage](https://pubmed.ncbi.nlm.nih.gov/17414341/).
 - Maas et al. (2013). *Crit Care Med*. [Preload dependence of norepinephrine cardiac output responses](https://pubmed.ncbi.nlm.nih.gov/23128382/).
 - Appleton et al. (1985). *J Pharmacol Exp Ther*. [Alpha-1 adrenergic control of the venous circulation in intact dogs](https://pubmed.ncbi.nlm.nih.gov/2861278/).
@@ -738,7 +741,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Bennett-Guerrero et al. (2007). *Proc Natl Acad Sci U S A*. [Evolution of adverse changes in stored red blood cells](https://pubmed.ncbi.nlm.nih.gov/17940021/).
 - Valeri and Collins (1971). *J Appl Physiol*. [Physiologic effects of 2,3-DPG-depleted red cells with high oxygen affinity](https://pubmed.ncbi.nlm.nih.gov/5123658/).
 - Schumacker et al. (1987). *J Appl Physiol*. [Effects of decreased hemoglobin P₅₀ on critical oxygen delivery and extraction](https://pubmed.ncbi.nlm.nih.gov/3597253/).
-- Ewalenko et al. (1986). *Crit Care Med*. [Composition and citrate content of fresh frozen plasma](https://pubmed.ncbi.nlm.nih.gov/3943320/).
+- Ewalenko et al. (1986). *Crit Care Med*. [Electrolyte, acid-base, and protein composition of fresh frozen plasma](https://pubmed.ncbi.nlm.nih.gov/3943320/).
 - Dzik and Kirkley (1988). *Transfus Med Rev*. [Citrate toxicity during massive blood transfusion](https://pubmed.ncbi.nlm.nih.gov/2980082/).
 - Giancarelli et al. (2016). *J Surg Res*. [Hypocalcemia in trauma patients receiving massive transfusion](https://pubmed.ncbi.nlm.nih.gov/27083965/).
 - Byerly et al. (2020). *World J Surg*. [Transfusion-related hypocalcemia after trauma](https://pubmed.ncbi.nlm.nih.gov/32734451/).
@@ -1085,6 +1088,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Horrow (1985). *Anesth Analg*. [Review of protamine toxicity and hemodynamic reactions](https://pubmed.ncbi.nlm.nih.gov/3883848/).
 - Lowenstein et al. (1983). *Anesthesiology*. [Catastrophic pulmonary vasoconstriction during protamine reversal](https://pubmed.ncbi.nlm.nih.gov/6638558/).
 - Hiippala et al. (1995). *Anesth Analg*. [Hemostatic factors and replacement of major blood loss with plasma-poor red cell concentrates](https://pubmed.ncbi.nlm.nih.gov/7542432/).
+- Chowdhury et al. (2004). *Br J Haematol*. [Coagulation factor increments after standard and 30 mL/kg fresh frozen plasma](https://pubmed.ncbi.nlm.nih.gov/15015971/).
 - Ruttmann et al. (2002). *Br J Anaesth*. [Crystalloid and colloid hemodilution effects on coagulation in vascular surgery](https://pubmed.ncbi.nlm.nih.gov/12378657/).
 - Mittermayr et al. (2007). *Anesth Analg*. [Hemostatic changes after crystalloid or colloid loading in spine surgery](https://pubmed.ncbi.nlm.nih.gov/17898365/).
 - Martini et al. (2005). *J Trauma*. [Independent and combined effects of acidosis and hypothermia on coagulation and bleeding in swine](https://pubmed.ncbi.nlm.nih.gov/15920416/).

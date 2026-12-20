@@ -150,7 +150,7 @@ class TestNIBP:
 
 
 class TestCapnography:
-    def test_obstruction_keeps_impedance_effort_and_expires_end_tidal_reading(self, awake_engine):
+    def test_obstruction_keeps_impedance_effort_and_expires_end_tidal_reading(self, awake_engine, advance_time):
         engine = awake_engine
         engine.set_airway_mode("ETT")
         for _ in range(60):
@@ -173,8 +173,8 @@ class TestCapnography:
         assert engine.state.vt == engine.state.mv == engine.state.va == 0.0
         effort_before_block = engine.resp_mech.effort.amplitude
         engine.give_drug_bolus("roc", 0.8 * engine.patient.weight)
-        for _ in range(240):
-            engine.step(0.5)
+        advance_time(engine, 120.0, dt=2.0, monitors=False)
+        engine.step(0.5)
         # Residual diaphragm contractions are physically capped by remaining muscle capacity.
         assert engine.resp.state.muscle_factor < 0.2
         assert engine.resp_mech.effort.amplitude < effort_before_block
@@ -281,15 +281,15 @@ class TestCapnography:
         engine.set_vent_power(False)
         assert self._capnogram_rate(engine) == pytest.approx(engine.state.rr, abs=2.0)
 
-    def test_psv_apnea_backup_restores_ventilation_and_capnography(self, awake_engine):
+    def test_psv_apnea_backup_restores_ventilation_and_capnography(self, awake_engine, advance_time):
         engine = awake_engine
         engine.set_airway_mode("ETT")
         # This pressure and duration provide adequate ventilation for the backup scenario.
         engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=10.0, t_insp=1.7)
         engine.set_vent_power(True)
         engine.give_drug_bolus("Rocuronium", 0.8 * engine.patient.weight)
-        for _ in range(300):
-            engine.step(0.5)
+        advance_time(engine, 130.0, dt=2.0, monitors=False)
+        advance_time(engine, 20.0, dt=0.5, monitors=True)
         assert engine.resp.state.apnea
         assert engine.state.mv > 5.0
         assert engine.state.etco2_signal_valid
@@ -314,7 +314,7 @@ class TestCapnography:
         engine = engine_factory(config=SimulationConfig(mode="awake", dt=0.1, rng_seed=1), start=True)
         engine.give_drug_bolus("propofol", 200.0)
         engine.give_drug_bolus("roc", 70.0)
-        advance_time(engine, 90.0, dt=1.0)
+        advance_time(engine, 90.0, dt=2.0, monitors=False)
 
         engine.set_airway_mode("ETT")
         engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
@@ -370,7 +370,7 @@ class TestCapnography:
             slow.step(0.5)
             assert slow.state.etco2_signal_valid
             assert slow.state.display_etco2 > 30.0
-            assert not slow.state.alarms.get("EtCO2", {}).get("low")
+            assert "EtCO2" not in slow.state.alarms
 
     @pytest.mark.invariant
     def test_arrest_etco2_washout_is_monotonic_and_preserves_et_gases(self, engine_factory):
@@ -610,3 +610,10 @@ def test_nibp_regular_vvi_paced_afib_does_not_latch_afib_artifact(engine_factory
     assert eng.hemo.state.paced_capture is True
     assert eng.nibp._saw_afib is False
     assert unpaced.nibp._saw_afib is True
+
+    # NIBPMonitor.reset() clears failure flags and timestamp cleanly.
+    unpaced.nibp.measurement_failed = True
+    unpaced.nibp.failed_timestamp = 123.0
+    unpaced.nibp.reset()
+    assert unpaced.nibp.measurement_failed is False
+    assert unpaced.nibp.failed_timestamp is None

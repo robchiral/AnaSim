@@ -736,7 +736,6 @@ def run(
                     f"ephedrine_{int(dose)}_repeat",
                 )
 
-    # Sustained +6-8 min MAP comparison for phenylephrine vs ephedrine
     lines.extend(["", "## Sustained +6 to +8 min dMAP (phenylephrine vs ephedrine)", ""])
     for arm_key, label in (("phenylephrine", "Phenylephrine"), ("ephedrine", "Ephedrine")):
         sub = [r for r in results if r["arm"] == arm_key and np.isfinite(r["rec_late_dmap"])]

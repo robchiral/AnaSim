@@ -30,6 +30,7 @@ def test_default_command_launches_the_local_browser_server(monkeypatch):
     assert calls == [{"port": 8765, "open_browser": False, "recordings_dir": "output"}]
 
 
+@pytest.mark.invariant
 def test_config_builder_rejects_invalid_documents(tmp_path, capsys):
     invalid_documents: tuple[tuple[Any, str], ...] = (
         ([], "JSON object"),
@@ -235,6 +236,7 @@ def test_deepcopy_during_active_recording_and_json_alarm_serialization(awake_eng
     assert isinstance(parsed_alarms, dict) and parsed_alarms.get("Temp") == {"low": False, "high": True}
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("interval", [float("nan"), -1.0])
 def test_recorder_rejects_invalid_sample_interval(tmp_path, interval):
     with pytest.raises(ValueError, match="sample_interval_sec"):
@@ -310,3 +312,24 @@ def test_cli_headless_flushes_csv_row_on_remainder_step_arrest(engine_factory, t
     assert float(rows[0]["time"]) == pytest.approx(0.5, abs=1e-6)
     assert float(rows[-1]["time"]) == pytest.approx(0.8, abs=1e-6)
     assert rows[-1]["cardiac_arrest"] in ("True", "1")
+
+
+def test_cli_blank_record_dir_exits_cleanly_and_nonfinite_vitals_render_dashes(capsys):
+    """Blank --record-dir exits cleanly with status 1, and non-finite HR/SpO2 format as '--'."""
+    from anasim.cli import _format_status_vitals
+    from anasim.core.state import SimulationState
+
+    with pytest.raises(SystemExit) as err:
+        run_headless(SimpleNamespace(
+            config=None, duration=0.1, record=True, record_dir="   ", record_interval=1.0,
+        ))
+    assert err.value.code == 1
+    assert "Recording failed:" in capsys.readouterr().err
+
+    st = SimulationState()
+    st.display_hr = float("nan")
+    st.art_map = float("nan")
+    st.display_spo2 = float("inf")
+    st.spo2_signal_valid = True
+    hr_text, map_text, spo2_text = _format_status_vitals(st, True)
+    assert (hr_text, map_text, spo2_text) == ("--", "--", "--")

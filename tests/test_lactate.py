@@ -15,7 +15,7 @@ from anasim.physiology.respiration import RespiratoryModel
 _RINGERS = FLUID_COMPOSITIONS["crystalloid"]
 L_LACTATE_MMOL_L = _RINGERS.lactate * _RINGERS.l_lactate_fraction
 
-# Dunham 1991, Tables 1-2: O2 debt at 30 and 60 min (mL/kg) and lactate rise
+# Dunham 1991 (canine), Tables 1-2: O2 debt at 30 and 60 min (mL/kg) and lactate rise
 # at 60 and 140 min (mmol/L). ANAEROBIC_PER_O2 was fitted to these groups.
 DUNHAM = (
     (31.7, 58.6, 4.3, 0.3),

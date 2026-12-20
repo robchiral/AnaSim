@@ -108,7 +108,7 @@ def _responsiveness(engine: SimulationEngine) -> tuple[float, float]:
     # Commands can arrive while paused or immediately after another drug action.
     sync_pk_state(engine)
     sync_inhaled_agents(engine)
-    return loss_of_response(engine), stimulus_tolerance(engine)
+    return loss_of_response(engine, dex_sedation=False), stimulus_tolerance(engine)
 
 
 def _in_arrest(engine: SimulationEngine) -> bool:
@@ -123,11 +123,11 @@ def _in_arrest(engine: SimulationEngine) -> bool:
 
 
 def _drug_responsiveness(engine: SimulationEngine) -> tuple[float, float]:
-    """Return drug-only (loss_of_response, stimulus_tolerance), excluding all non-drug impairment."""
+    """Return drug-only GA (loss_of_response, stimulus_tolerance), excluding non-drug coma and rousable dexmedetomidine sedation."""
     sync_pk_state(engine)
     sync_inhaled_agents(engine)
     return (
-        loss_of_response(engine, include_non_drug=False),
+        loss_of_response(engine, dex_sedation=False, include_non_drug=False),
         stimulus_tolerance(engine, include_non_drug=False),
     )
 
@@ -159,7 +159,7 @@ def _airway_responsiveness(engine: SimulationEngine) -> tuple[float, float, floa
     """Sync PK/volatiles once and return (unconscious, drug_unconscious, drug_tolerance)."""
     sync_pk_state(engine)
     sync_inhaled_agents(engine)
-    drug_unconscious = loss_of_response(engine, include_non_drug=False)
+    drug_unconscious = loss_of_response(engine, dex_sedation=False, include_non_drug=False)
     unconscious = _combine_coma_tolerance(engine, drug_unconscious)
     drug_tolerance = stimulus_tolerance(engine, include_non_drug=False)
     return unconscious, drug_unconscious, drug_tolerance
@@ -307,7 +307,7 @@ def check_airway_removal(engine: SimulationEngine) -> ActionFeedback | None:
     # Recompute TOF and T1 from the PD model; a paused command can follow a dose.
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
-    unconscious = loss_of_response(engine)
+    unconscious = loss_of_response(engine, dex_sedation=False)
     extub_tol = extubation_tolerance(engine)
     reasons = []
     if engine.resp.state.apnea:
@@ -690,14 +690,26 @@ def check_drug_administration(
 
 
 def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFeedback | None:
-    """Block CPB initiation without therapeutic heparin anticoagulation (ACT < 400 s)."""
+    """Enforce anticoagulation and infusion safety checks before initiating CPB or ECMO."""
+    warnings: list[ActionFeedback] = []
     if mode == "cpb" and engine.coagulation.state.act_s < 400.0:
-        return ActionFeedback(
+        warnings.append(ActionFeedback(
             "cpb_low_act",
             "Perfusionist holds bypass: ACT is below 400 s. Give heparin and confirm therapeutic anticoagulation before going on CPB.",
             blocked=True,
-        )
-    return None
+        ))
+    if engine.infusion_rates.get("protamine", 0.0) > 1e-9:
+        warnings.append(ActionFeedback(
+            "protamine_on_bypass",
+            "Perfusionist holds bypass: stop the active protamine infusion before starting extracorporeal circulation.",
+            blocked=True,
+        ))
+    if engine.lipid_infusion_ml_min > 1e-9 or any(inf.label == "lipid" for inf in engine.pending_infusions):
+        warnings.append(ActionFeedback(
+            "lipid_on_extracorporeal",
+            "Concurrent 20% lipid emulsion during extracorporeal circulation risks lipid agglutination, oxygenator fouling, and circuit thrombosis (especially >10 mL/kg cumulative); prefer a separate IV line and monitor circuit pressures, ACT, and plasma triglycerides.",
+        ))
+    return combine_feedback(*warnings)
 
 
 def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None:

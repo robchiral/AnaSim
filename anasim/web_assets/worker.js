@@ -121,7 +121,10 @@ function tick() {
   const now = performance.now();
   const realDt = (now - lastTick) / 1000;
   lastTick = now;
-  if (snapshot(realDt)) timer = setTimeout(tick, TICK_MS);
+  if (snapshot(realDt)) {
+    const elapsed = performance.now() - now;
+    timer = setTimeout(tick, Math.max(0, TICK_MS - elapsed));
+  }
 }
 
 async function create(params) {

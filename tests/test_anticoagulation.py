@@ -142,22 +142,22 @@ def test_butterworth_2002_protamine_clearance_and_teoh_2004_heparin_rebound():
 @pytest.mark.clinical
 def test_mochizuki_1998_excess_protamine_prolongs_act(engine_factory, advance_time):
     """Mochizuki 1998 (in vitro): excess free protamine (>1.3:1) paradoxically prolongs ACT."""
-    eng = _steady_engine(engine_factory, dt=0.5)
+    eng = _steady_engine(engine_factory, dt=2.0)
     eng.give_drug_bolus("heparin", 15000.0)  # 150 mg protamine equivalent
-    advance_time(eng, 120.0, dt=0.5, monitors=False)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
     assert eng.state.act_s > 380.0
 
     # Appropriate slow neutralization (~150 mg over 10 min) normalizes ACT
     eng.set_drug_rate("protamine", 15.0)
-    advance_time(eng, 600.0, dt=0.5, monitors=False)
+    advance_time(eng, 600.0, dt=2.0, monitors=False)
     eng.set_drug_rate("protamine", 0.0)
-    advance_time(eng, 120.0, dt=0.5, monitors=False)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
     act_neutralized = eng.state.act_s
     assert act_neutralized <= 135.0
 
     # Excess protamine (additional 200 mg) prolongs ACT despite zero free heparin
     eng.give_drug_bolus("protamine", 200.0)
-    advance_time(eng, 60.0, dt=0.5, monitors=False)
+    advance_time(eng, 60.0, dt=2.0, monitors=False)
     assert eng.state.heparin_u_ml < 0.05
     assert eng.state.protamine_ug_ml > 20.0
     assert eng.state.act_s > act_neutralized + 30.0
@@ -168,9 +168,9 @@ def test_horrow_1985_rate_dependent_type1_hypotension_vs_slow_infusion(engine_fa
     """Horrow 1985: slow protamine infusion preserves MAP,
     whereas a rapid IV bolus causes acute Type I vasodilation and hypotension.
     """
-    slow = _steady_engine(engine_factory, dt=0.5)
+    slow = _steady_engine(engine_factory, dt=1.0)
     slow.give_drug_bolus("heparin", 15000.0)
-    advance_time(slow, 120.0, dt=0.5, monitors=False)
+    advance_time(slow, 120.0, dt=2.0, monitors=False)
     fast = copy.deepcopy(slow)
     map_base_slow = slow.state.map
     map_base_fast = fast.state.map
@@ -178,16 +178,16 @@ def test_horrow_1985_rate_dependent_type1_hypotension_vs_slow_infusion(engine_fa
     # Slow infusion: 15 mg/min over 10 min (150 mg total)
     slow.set_drug_rate("protamine", 15.0)
     min_map_slow = map_base_slow
-    for _ in range(1200):
-        advance_time(slow, 0.5, dt=0.5, monitors=False)
+    for _ in range(300):
+        advance_time(slow, 2.0, dt=2.0, monitors=False)
         min_map_slow = min(min_map_slow, slow.state.map)
 
     # Rapid IV bolus: 200 mg push
     fast.give_drug_bolus("protamine", 200.0)
     min_map_fast = map_base_fast
     min_svr_factor = 1.0
-    for _ in range(240):
-        advance_time(fast, 0.5, dt=0.5, monitors=False)
+    for _ in range(120):
+        advance_time(fast, 1.0, dt=1.0, monitors=False)
         min_map_fast = min(min_map_fast, fast.state.map)
         min_svr_factor = min(min_svr_factor, fast.coagulation.state.protamine_svr_factor)
 
@@ -196,7 +196,7 @@ def test_horrow_1985_rate_dependent_type1_hypotension_vs_slow_infusion(engine_fa
     assert (map_base_fast - min_map_fast) > 12.0
 
     # Recovers toward baseline over 6 minutes
-    advance_time(fast, 360.0, dt=0.5, monitors=False)
+    advance_time(fast, 360.0, dt=2.0, monitors=False)
     assert fast.state.map > min_map_fast + 8.0
 
 
@@ -205,9 +205,9 @@ def test_lowenstein_1983_type3_catastrophic_pulmonary_vasoconstriction(engine_fa
     """Lowenstein 1983: Type III protamine reaction triggers severe PVR surge,
     acute RV failure (high RAP, low CO, low EtCO2), and hypotension.
     """
-    eng = _steady_engine(engine_factory, dt=0.5)
+    eng = _steady_engine(engine_factory, dt=2.0)
     eng.give_drug_bolus("heparin", 15000.0)
-    advance_time(eng, 60.0, dt=0.5, monitors=False)
+    advance_time(eng, 60.0, dt=2.0, monitors=False)
     base_pvr = eng.hemo.state.pvr
     base_rap = eng.hemo.state.rap
     base_co = eng.state.co
@@ -217,7 +217,7 @@ def test_lowenstein_1983_type3_catastrophic_pulmonary_vasoconstriction(engine_fa
     # Arm reaction so it triggers automatically upon protamine delivery
     eng.arm_protamine_reaction(True)
     eng.set_drug_rate("protamine", 15.0)
-    advance_time(eng, 120.0, dt=0.5, monitors=False)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
 
     assert eng.state.protamine_reaction is True
     assert eng.hemo.state.pvr > base_pvr * 3.0
@@ -229,7 +229,7 @@ def test_lowenstein_1983_type3_catastrophic_pulmonary_vasoconstriction(engine_fa
     # Stopping the reaction restores PVR and cardiac output
     eng.set_drug_rate("protamine", 0.0)
     eng.stop_protamine_reaction()
-    advance_time(eng, 480.0, dt=0.5, monitors=False)
+    advance_time(eng, 480.0, dt=2.0, monitors=False)
     assert eng.state.protamine_reaction is False
     assert eng.hemo.state.pvr < base_pvr * 1.4
     assert eng.state.co > base_co * 0.85
@@ -283,7 +283,6 @@ def test_hiippala_1995_dilutional_coagulopathy_milestones_and_lethal_triad(engin
     assert mult_triad > mult_dil + 0.25
 
 
-@pytest.mark.clinical
 def test_targeted_blood_products_and_coag_panel_turnaround(engine_factory, advance_time):
     """Cryoprecipitate, FFP, and platelets selectively restore fibrinogen, INR, and platelets,
     and measure_coag_panel posts results after a 120 s turnaround."""
@@ -929,12 +928,12 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
     )
     acid.hemo.fluids.base_meq -= 180.0
     acid.resp.sync_fluid_balance_now(acid.hemo.hb_conc, acid.hemo.get_hematocrit(), acid.hemo.blood_volume)
-    acid.step(2.0)
+    advance_time(acid, 2.0, dt=2.0, monitors=False)
     assert acid.coagulation.state.bleeding_multiplier > 1.1
     acid.give_sodium_bicarbonate(100.0)
-    acid.step(2.0)
+    advance_time(acid, 2.0, dt=2.0, monitors=False)
     bm1 = acid.coagulation.state.bleeding_multiplier
-    acid.step(0.01)
+    advance_time(acid, 0.01, dt=0.01, monitors=False)
     assert abs(acid.coagulation.state.bleeding_multiplier - bm1) < 0.002
 
     cpg = engine_factory(
@@ -946,10 +945,10 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
     cpg.set_cpb_cross_clamp(True)
     fib_pre = cpg.state.fibrinogen_g_l
     cpg.give_cardioplegia("del_nido")
-    cpg.step(2.0)
+    advance_time(cpg, 2.0, dt=2.0, monitors=False)
     fib1 = cpg.state.fibrinogen_g_l
     assert fib1 < fib_pre
-    cpg.step(0.01)
+    advance_time(cpg, 0.01, dt=0.01, monitors=False)
     assert cpg.state.fibrinogen_g_l == pytest.approx(fib1, abs=0.01)
 
     pt = Patient()
@@ -980,9 +979,10 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
 
 @pytest.mark.clinical
 def test_dowd_2002_picetti_2019_txa_pk_and_hyperfibrinolysis_inhibition():
-    """Dowd 2002 / Grassin-Delyle 2013 / Picetti 2019 / Schöchl 2009: TXA 1 g yields ~25-75 mg/L,
-    scales with allometric lean/body size rather than linear fat mass, freezes arterial lag during
-    zero-flow arrest, and inhibits fulminant ROTEM lysis while systemic thrombolysis depletes fibrinogen."""
+    """Dowd 2002 / Grassin-Delyle 2013 (PK and allometric scaling), Picetti 2019 (in vitro
+    fibrinolysis review), Schöchl 2009 (fulminant ROTEM lysis), and Dalla-Volta 1992 / Meneveau
+    1998 (systemic thrombolysis fibrinogen depletion): TXA 1 g yields ~25-75 mg/L, freezes arterial
+    lag during zero-flow arrest (AnaSim invariant), and inhibits fulminant ROTEM lysis."""
     patient = Patient(age=40, weight=70, height=170, sex="male")
     pk = TranexamicAcidPK(patient)
     pk.step(1.0, 1000.0)
@@ -1070,6 +1070,51 @@ def test_lowenstein_1983_protamine_type_iii_heparin_complex_gating_and_resolutio
     for _ in range(180):
         with_hep.step(5.0, hep_b, prot_b)
     assert with_hep.state.protamine_pvr_factor < 1.3
+
+    # Protamine Type III reaction stays dt-invariant across dt = 0.1 vs 2.0 s.
+    pvr_end = []
+    for dt in (0.1, 2.0):
+        cm = CoagulationModel()
+        cm.reaction_armed = True
+        hb, pb = HeparinPK(patient), ProtaminePK(patient)
+        hb.step(1.0, 21000.0)
+        cm.step(30.0, hb, pb)
+        for _ in range(round(10.0 / dt)):
+            pb.step(dt, 10.0)
+            cm.step(dt, hb, pb, protamine_rate_mg_s=10.0)
+        pvr_end.append(cm.state.protamine_pvr_factor)
+    assert pvr_end[0] > 1.5
+    assert abs(pvr_end[0] - pvr_end[1]) < 0.05
+
+
+@pytest.mark.invariant
+def test_ffp_factor_retention_and_sync_circulation_state(engine_factory, advance_time):
+    """FFP with 90% factor activity (ICU dosing basis in Chowdhury 2004) cannot concentrate factors
+    above 100% or drop INR below 1.0 in a low-urine adult (renal_function=0.05), and
+    CoagulationModel.sync_circulation refreshes state.act_s."""
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=19, maintenance_fluid_ml_hr=0.0),
+        start=True,
+        renal_function=0.05,
+    )
+    eng.blood_infusion_rate_ml_min = 1000.0
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
+    eng.give_ffp(1000.0)
+    advance_time(eng, 60.0, dt=1.0, monitors=False)
+    assert eng.state.blood_in_ml > 950.0
+    assert eng.coagulation.state.factor_activity_pct <= 100.05
+    assert eng.coagulation.state.inr >= 0.995
+
+    # sync_circulation refreshes public .state immediately when heparin/protamine changes while paused.
+    patient = Patient(age=40, weight=70, height=175, sex="male")
+    cm = CoagulationModel()
+    hep, prot = HeparinPK(patient), ProtaminePK(patient)
+    hep.step(1.0, 21000.0)
+    cm.step(30.0, hep, prot, circulation=1.0)
+    assert cm.state.act_s > 350.0
+    hep.state.c1 *= 0.2
+    cm.sync_circulation(1.0, hep, prot, plasma_volume_ml=3000.0)
+    assert cm.state.act_s < 250.0
 
 
 @pytest.mark.invariant

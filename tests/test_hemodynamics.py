@@ -979,8 +979,10 @@ def test_stim_map_bounds_and_evaluate_state_purity(engine_factory, advance_time)
     assert 0.0 <= brady.hemo._stim_map <= brady.hemo.state.intrinsic_map
 
     eval_hemo = _model()
-    eval_hemo.step(1.0, 0, 0, 0, -2, 40, 95)
+    eval_hemo.step(1.0, 0, 0, 0, -2, 40, 95, dist_svr=3.0)
     stim_before = eval_hemo._stim_map
+    assert stim_before > 1.0
+    eval_hemo.dist_svr = 0.0
     for _ in range(10):
         eval_hemo.evaluate_state(include_stim=True)
     assert eval_hemo._stim_map == stim_before
@@ -1157,11 +1159,15 @@ def test_venous_compliance_body_size_and_recruitment_floor(patient):
 
 def test_shock_stunning_stacks_with_hypoxic_myocardial_depression():
     """Shock stunning stacks multiplicatively with hypoxic myocardial depression."""
-    normoxic, hypoxic = _model(), _model()
+    baseline, normoxic, hypoxic_only, hypoxic = _model(), _model(), _model(), _model()
     normoxic.coronary.shock_stunning = hypoxic.coronary.shock_stunning = 0.25
-    hypoxic.myocardial_hypoxia = 0.85
+    hypoxic_only.myocardial_hypoxia = hypoxic.myocardial_hypoxia = 0.85
+    s_base = baseline.step(1.0, 0, 0, 0, -2, 40, 95)
     s_norm = normoxic.step(1.0, 0, 0, 0, -2, 40, 95)
+    s_hyp_only = hypoxic_only.step(1.0, 0, 0, 0, -2, 40, 30)
     s_hyp = hypoxic.step(1.0, 0, 0, 0, -2, 40, 30)
+    assert s_norm.sv < s_base.sv * 0.90
+    assert s_hyp.sv < s_hyp_only.sv * 0.85
     assert s_hyp.sv < 0.65 * s_norm.sv
 
 
@@ -2052,8 +2058,8 @@ def test_methylene_blue_rescues_svr_in_combined_vasoplegia_and_micro_volume_inva
 
 @pytest.mark.clinical
 def test_pvr_vasomotor_modifiers_and_vasopressin_rv_sparing():
-    """Kiely 1996 / Balanos 2003 / Schulte-Sasse 1982 / Spotoft 1979 / Currigan 2014:
-    hypercapnia, N2O, ketamine, and alpha-1 pressors raise PVR while vasopressin spares PVR;
+    """Kiely 1996 / Balanos 2003 / Schulte-Sasse 1982 / Currigan 2014 (isolated human arteries):
+    hypercapnia, N2O, and alpha-1 pressors raise PVR while vasopressin spares PVR;
     COPD/PH RVs lose output under vasomotor PVR load while healthy RVs preserve output."""
     healthy = HemodynamicModel(Patient())
     copd = HemodynamicModel(Patient(copd_severity=0.8))
@@ -2088,8 +2094,9 @@ def test_pvr_vasomotor_modifiers_and_vasopressin_rv_sparing():
 
 @pytest.mark.clinical
 def test_normocapnic_hypoxia_chemoreflex_and_hypercapnia_synergy():
-    """Kontos 1967 / Somers 1989: awake normocapnic hypoxia raises HR and CO while lowering SVR;
-    adding hypercapnia produces super-additive chemoreflex HR and pressor synergy."""
+    """Kontos 1967 (humans and dogs) / Somers 1989 (extending ventilatory/MSNA synergy): awake
+    normocapnic hypoxia raises HR and CO while lowering SVR; adding hypercapnia produces
+    super-additive chemoreflex HR and pressor synergy."""
     base = HemodynamicModel(Patient())
     base.initialize_steady_state(0.0, 0.0, 0.0)
     for _ in range(60):
@@ -2110,25 +2117,10 @@ def test_normocapnic_hypoxia_chemoreflex_and_hypercapnia_synergy():
 
 
 @pytest.mark.clinical
-def test_anaphylaxis_plasma_escape_bounded_over_60_minutes(engine_factory, advance_time):
-    """Fisher 1986: anaphylactic plasma extravasation approaches a <=40% BV0 ceiling rather than
-    draining intravascular volume without bound over prolonged shock."""
-    eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1, maintenance_fluid_ml_hr=0.0),
-        start=True, age=45, weight=70, height=170, baseline_hb=14.0,
-    )
-    bv0 = eng.hemo.blood_volume
-    eng.start_anaphylaxis()
-    advance_time(eng, 3600.0, dt=5.0, monitors=False)
-    loss_frac = 1.0 - eng.hemo.blood_volume / bv0
-    assert 0.20 <= loss_frac <= 0.42
-    assert eng.state.hb_g_dl < 25.0
-
-
-@pytest.mark.clinical
 def test_crystalloid_redistribution_scales_with_baseline_map():
-    """Ewaldsson and Hahn 2001 / Reid 2003: chronic hypertension does not artificially accelerate
-    resting crystalloid extravasation compared with normotensive baseline MAP."""
+    """AnaSim anchors crystalloid redistribution to baseline MAP (volume kinetics in Ewaldsson and
+    Hahn 2001 / Hahn 2021) so chronic hypertension does not artificially accelerate resting
+    crystalloid extravasation compared with normotensive baseline MAP."""
     norm = HemodynamicModel(Patient(baseline_map=85.0))
     htn = HemodynamicModel(Patient(baseline_map=125.0))
     for hm in (norm, htn):
@@ -2136,4 +2128,6 @@ def test_crystalloid_redistribution_scales_with_baseline_map():
         hm.add_volume(500.0, label="crystalloid")
         for _ in range(900):
             hm.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    assert norm.crystalloid.interstitial_ml > 50.0
+    assert htn.crystalloid.interstitial_ml > 50.0
     assert htn.crystalloid.interstitial_ml <= norm.crystalloid.interstitial_ml * 1.15

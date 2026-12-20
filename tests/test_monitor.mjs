@@ -455,7 +455,9 @@ test("monitor shows pulse rate, perfusion index, inspired CO2, CVP, BIS suppress
   assert.equal(elements.get("v-pr").textContent, "--");
   assert.equal(elements.get("v-nibp-status").textContent, "Cuff 140");
   monitor.destroy();
+});
 
+test("CVP lane stays hidden without a central line", (t) => {
   setupPage(t);
   const plain = new Monitor(BASE_INFO);
   assert.equal(globalThis.document.getElementById("cvp-lane").hidden, true, "CVP needs a central line");
@@ -640,8 +642,8 @@ test("alarm limits open from monitor values, convert display units, and apply th
   monitor.destroy();
 });
 
-test("monitor styles SpO2Desat and low FiO2 tiles as critical", (t) => {
-  const { root } = setupPage(t);
+test("monitor styles critical SpO2/FiO2, extracorporeal, and ApneaBackup alarms", (t) => {
+  const { root, elements } = setupPage(t);
   const spo2Tile = root.querySelector('.monitor [data-alarm="SpO2"]');
   const fio2Tile = root.querySelector('.monitor [data-alarm="FiO2"]');
   const monitor = new Monitor(BASE_INFO);
@@ -651,16 +653,15 @@ test("monitor styles SpO2Desat and low FiO2 tiles as critical", (t) => {
   monitor.updateAlarms({ SpO2: "low" }, { o2_connected: true }, false, { spo2: 88 });
   assert.equal(spo2Tile.classList.contains("alarm-critical"), false);
   assert.equal(spo2Tile.classList.contains("alarm-low"), true);
-  monitor.destroy();
-});
 
-test("monitor displays VenousSuction and RewarmGradient extracorporeal alarms", (t) => {
-  const { elements } = setupPage(t);
-  const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ VenousSuction: "high", RewarmGradient: "high" }, { o2_connected: true }, false, { spo2: 98 });
   const text = allChips(elements);
   assert.match(text, /VENOUS SUCTION/i);
   assert.match(text, /REWARM/i);
+  assert.equal(elements.get("alarm-banner").dataset.severity, "critical");
+
+  monitor.updateAlarms({ ApneaBackup: "low" }, { o2_connected: true }, false, { spo2: 98 });
+  assert.match(allChips(elements), /APNEA BACKUP/);
   assert.equal(elements.get("alarm-banner").dataset.severity, "critical");
   monitor.destroy();
 });
@@ -717,18 +718,12 @@ test("neuromuscular display floors T1 percentage to match readiness gate", (t) =
   assert.equal(elements.get("nmb-detail").textContent, "T1 89%");
 });
 
-test("monitor formats blood I/O and avoids negative zero on near-zero net fluid", (t) => {
+test("monitor formats blood I/O, rhythm badge, ST limits, ST numerics, and ST alarm banner", (t) => {
   const { elements } = setupPage(t);
   const monitor = new Monitor(BASE_INFO);
   monitor.updateNumerics(makeSnapshot({ net_fluid: -0.2, fluid_in: 500, blood_in: 600 }).vitals);
   assert.equal(elements.get("v-net").textContent, "+0 mL");
   assert.match(elements.get("v-io").textContent, /Blood\u00a0600/);
-  monitor.destroy();
-});
-
-test("monitor formats rhythm badge, ST limits, ST numerics, and ST alarm banner", (t) => {
-  const { elements } = setupPage(t);
-  const monitor = new Monitor(BASE_INFO);
   monitor.populateLimits({ ...BASE_INFO.alarm_thresholds, ST_max: 0.1 });
   assert.equal(elements.get("lim-st").textContent, "≤1.0");
   monitor.updateNumerics(makeSnapshot({
@@ -831,13 +826,4 @@ test("trends reset view and clear table rows across sessions and draw SpO2_max g
   assert.equal(elements.get("trend-table").hidden, true);
   assert.equal(elements.get("trend-table").querySelector("tbody").children.length, 0);
   trendsB.destroy();
-});
-
-test("monitor displays ApneaBackup as a high-priority alarm banner", (t) => {
-  const { elements } = setupPage(t);
-  const monitor = new Monitor(BASE_INFO);
-  monitor.updateAlarms({ ApneaBackup: { low: true, high: false } }, { o2_connected: true }, false, { spo2: 98 });
-  assert.match(allChips(elements), /APNEA BACKUP/);
-  assert.equal(elements.get("alarm-banner").dataset.severity, "critical");
-  monitor.destroy();
 });

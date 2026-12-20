@@ -60,6 +60,7 @@ def _first_second(trace, condition, start=0):
     return start + int(hits[0]) if hits.size else None
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("model_type", [RemifentanilPKEleveld, SuccinylcholinePK, EsmololPK])
 def test_local_esterase_metabolism_continues_without_delivering_drug_to_tissue(patient, model_type):
     model = model_type(patient)
@@ -1405,6 +1406,7 @@ def test_cronnelly_1979_jones_2008_and_kaufhold_2016_neostigmine_reversal(engine
     assert minimal_40 < 5.0
 
 
+@pytest.mark.invariant
 def test_tof_reset_preserves_cached_pk_references(engine_factory):
     """TOFModel.reset keeps cached sugammadex and complex PK references registered on the engine."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
@@ -1485,25 +1487,33 @@ def test_rocuronium_pretreatment_competitively_antagonizes_succinylcholine(engin
     ed50_pre = _ed50(0.05)
     assert 1.55 <= ed50_pre / ed50_ctrl <= 2.10
 
-    def _run(roc_mg_kg: float, sux_mg_kg: float) -> tuple[float, int | None, int | None]:
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
-            start=True, age=40, weight=70.0, height=170.0, sex="male",
-        )
+    base_eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", maintenance_fluid_ml_hr=0.0, rng_seed=1),
+        start=True, age=40, weight=70.0, height=170.0, sex="male",
+    )
+
+    def _run(roc_mg_kg: float, sux_mg_kg: float, *, stop_on_deep: bool = False) -> tuple[float, float | None, float | None]:
+        eng = copy.deepcopy(base_eng)
         if roc_mg_kg > 0.0:
             eng.give_drug_bolus("roc", roc_mg_kg * 70.0)
-        advance_time(eng, 120.0, dt=1.0, monitors=False)
+        advance_time(eng, 120.0, dt=2.0, monitors=False)
         eng.give_drug_bolus("succinylcholine", sux_mg_kg * 70.0)
         min_tw, onset_s, rec25_s = 100.0, None, None
-        for sec in range(1, 601):
-            advance_time(eng, 1.0, dt=1.0, monitors=False)
+        elapsed = 0.0
+        while elapsed < 600.0:
+            step_dt = 1.0 if onset_s is None else 5.0
+            advance_time(eng, step_dt, dt=step_dt, monitors=False)
+            elapsed += step_dt
             tw = eng.state.twitch
             if tw < min_tw:
                 min_tw = tw
+            if stop_on_deep and min_tw < 1.0:
+                break
             if onset_s is None and tw <= 5.0:
-                onset_s = sec
+                onset_s = elapsed
             if onset_s is not None and rec25_s is None and tw >= 25.0:
-                rec25_s = sec
+                rec25_s = elapsed
+                break
         return min_tw, onset_s, rec25_s
 
     _, on0, rec0 = _run(0.0, 1.5)
@@ -1515,5 +1525,5 @@ def test_rocuronium_pretreatment_competitively_antagonizes_succinylcholine(engin
     assert rec6 < rec3 < rec0
 
     # Full intubating rocuronium still achieves complete neuromuscular block.
-    min_full, _, _ = _run(0.60, 1.5)
+    min_full, _, _ = _run(0.60, 1.5, stop_on_deep=True)
     assert min_full < 1.0

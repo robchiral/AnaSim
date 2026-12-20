@@ -59,6 +59,19 @@ class GasSource:
     last_available_fraction: float = 1.0
 
     def __post_init__(self) -> None:
+        for name in ("cylinder_capacity_l", "cylinder_full_psig", "regulator_psig"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+            setattr(self, name, float(val))
+        for name in ("cylinder_low_psig", "liquid_exhaustion_l", "pipeline_pressure_psig"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
+            setattr(self, name, float(val))
+        if isinstance(self.cylinder_volume_l, bool) or not math.isfinite(float(self.cylinder_volume_l)):
+            raise ValueError("cylinder_volume_l must be finite")
+        self.cylinder_volume_l = float(self.cylinder_volume_l)
         if self.cylinder_volume_l < 0.0:
             self.cylinder_volume_l = self.cylinder_capacity_l
 

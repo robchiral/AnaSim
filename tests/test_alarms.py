@@ -1,7 +1,7 @@
 import pytest
 
 from anasim.core.enums import RhythmType
-from anasim.core.monitors import display_tenths
+from anasim.core.monitors import display_int, display_tenths
 from anasim.core.state import SimulationConfig
 from anasim.monitors.alarms import AlarmSystem
 
@@ -71,6 +71,7 @@ def test_pregnancy_adapts_low_etco2_alarm_limit(engine_factory, advance_time):
     )
     assert gravid.alarms.thresholds["EtCO2_min"] <= 26.0
     advance_time(gravid, 15.0, dt=1.0)
+    assert gravid.state.display_etco2 < 30.0
     assert "EtCO2" not in gravid.state.alarms
 
 
@@ -244,14 +245,6 @@ def test_separate_pipeline_and_cylinder_supply_alarms(engine_factory):
     assert "O2Supply" not in engine.state.alarms
 
 
-@pytest.mark.invariant
-def test_display_tenths_matches_half_up_rounding():
-    """display_tenths rounds half-up at tenth boundaries to match JS toFixed(1)."""
-    assert display_tenths(35.95) == 36.0
-    assert display_tenths(36.05) == 36.1
-    assert display_tenths(35.94) == 35.9
-
-
 def test_nibp_failure_map_alarm_rules(engine_factory, advance_time):
     """Normotensive AFib and bypass-silenced CPB cuff failures avoid false MAP LOW alarms,
     while hypotensive NIBP failure without an arterial line raises MAP LOW."""
@@ -422,6 +415,7 @@ def test_impedance_apnea_alarm_without_an_airway(engine_factory, advance_time):
     assert eng.state.apnea_s > 20.0 and eng.state.alarms["Apnea"]["high"] is True
 
 
+@pytest.mark.invariant
 def test_alarm_limits_are_validated_before_they_apply():
     """Adjusted limits stay inside clinical bounds and keep low limits below high limits."""
     alarms = AlarmSystem()
@@ -472,7 +466,7 @@ def test_psv_apnea_backup_raises_and_clears_apnea_backup_alarm(engine_factory, a
     eng.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_support=10.0, p_insp=15.0)
     advance_time(eng, 30.0, dt=0.5, monitors=True)
     assert eng.vent._backup is True
-    assert eng.state.alarms.get("ApneaBackup", {}).get("low") is True
+    assert eng.state.alarms["ApneaBackup"]["low"] is True
     eng.set_vent_settings(rr=0.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_support=10.0, p_insp=15.0)
     advance_time(eng, 1.0, dt=0.5, monitors=True)
     assert eng.vent._backup is False
@@ -480,3 +474,15 @@ def test_psv_apnea_backup_raises_and_clears_apnea_backup_alarm(engine_factory, a
     eng.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     advance_time(eng, 2.0, dt=0.5, monitors=True)
     assert "ApneaBackup" not in eng.state.alarms
+
+
+@pytest.mark.invariant
+def test_display_int_and_display_tenths_match_js_half_up_rounding():
+    """display_int uses display_tenths (half-up) so Python alarms match JS Math.round(_num(x, 1))."""
+    for n in range(0, 301):
+        val = n + 0.45
+        assert display_int(val) == n + 1
+    assert display_tenths(35.95) == 36.0
+    assert display_tenths(36.05) == 36.1
+    assert display_tenths(35.94) == 35.9
+    assert display_tenths(38.05) == pytest.approx(38.1, abs=1e-9)

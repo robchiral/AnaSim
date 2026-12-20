@@ -30,15 +30,16 @@ const whole = (value) => (value === null || value === undefined ? "--" : String(
 const fixed = (value, digits) => (value === null || value === undefined ? "--" : value.toFixed(digits));
 
 class Sweep {
-  constructor(container, channel, sampleInterval) {
+  constructor(container, channel, sampleInterval, style = null) {
     this.canvas = container.querySelector("canvas");
     this.ctx = this.canvas.getContext("2d");
     this.channel = channel;
     this.range = [...channel.range];
     this.shrinkSamples = 0;
-    this.color = css(channel.color);
-    this.labelColor = css("--text-dim");
-    this.markerColor = css("--text-secondary");
+    const read = style ? (name) => style.getPropertyValue(name).trim() : css;
+    this.color = read(channel.color);
+    this.labelColor = read("--text-dim");
+    this.markerColor = read("--text-secondary");
     this.dpr = 1;
     this.gridCanvas = null;
     this.gridKey = "";
@@ -522,12 +523,12 @@ class Loops {
     }
     this.ranges = desired;
     this.newBreath = false;
-    const traces = (x, y) => [
-      this.previous && { xs: this.previous[x], ys: this.previous[y], alpha: 0.30 },
-      current && { xs: current[x], ys: current[y], alpha: 1, head: true },
-    ].filter(Boolean);
-    plotLoop(pv, traces("paw", "volume"), desired.pressure, desired.volume, "cmH₂O", "mL", "--paw");
-    plotLoop(fv, traces("volume", "flow"), desired.volume, desired.flow, "mL", "L/min", "--flow");
+    const prevPv = this.previous && { xs: this.previous.paw, ys: this.previous.volume, alpha: 0.30 };
+    const curPv = current && { xs: current.paw, ys: current.volume, alpha: 1, head: true };
+    const prevFv = this.previous && { xs: this.previous.volume, ys: this.previous.flow, alpha: 0.30 };
+    const curFv = current && { xs: current.volume, ys: current.flow, alpha: 1, head: true };
+    plotLoop(pv, prevPv, curPv, this.previous, desired.pressure, desired.volume, "cmH₂O", "mL", "--paw");
+    plotLoop(fv, prevFv, curFv, this.previous, desired.volume, desired.flow, "mL", "L/min", "--flow");
   }
 }
 
@@ -538,7 +539,88 @@ function niceCeil(value, step) {
 const LOOP_PADDING = 0.04;
 const loopColors = {};
 
-function plotLoop(surface, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
+function strokeLoopTrace(ctx, trace, xOffset, xScale, yOffset, yScale) {
+  const { xs, ys, alpha, head } = trace;
+  if (xs.length < 2) return;
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  let inSegment = false;
+  let lastValid = -1;
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      inSegment = false;
+      continue;
+    }
+    const px = xOffset + x * xScale;
+    const py = yOffset + y * yScale;
+    if (!inSegment) {
+      ctx.moveTo(px, py);
+      inSegment = true;
+    } else {
+      ctx.lineTo(px, py);
+    }
+    lastValid = i;
+  }
+  ctx.stroke();
+  if (head && lastValid >= 0) {
+    ctx.beginPath();
+    ctx.arc(xOffset + xs[lastValid] * xScale, yOffset + ys[lastValid] * yScale, 2.5, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+}
+
+function drawLoopBackdrop(
+  targetCtx, w, h, left, right, top, bottom, x0, x1, y0, y1,
+  xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
+) {
+  // Subtle calibrated reference frame.
+  targetCtx.globalAlpha = 1;
+  targetCtx.strokeStyle = "rgba(200, 206, 214, 0.09)";
+  targetCtx.lineWidth = 1;
+  targetCtx.beginPath();
+  targetCtx.rect(left + 0.5, top + 0.5, right - left - 1, bottom - top - 1);
+  targetCtx.moveTo(left, Math.round((top + bottom) / 2) + 0.5);
+  targetCtx.lineTo(right, Math.round((top + bottom) / 2) + 0.5);
+  targetCtx.moveTo(Math.round((left + right) / 2) + 0.5, top);
+  targetCtx.lineTo(Math.round((left + right) / 2) + 0.5, bottom);
+  targetCtx.stroke();
+
+  // Prominent zero axes.
+  targetCtx.strokeStyle = "rgba(215, 220, 226, 0.24)";
+  targetCtx.beginPath();
+  targetCtx.moveTo(Math.round(xOffset) + 0.5, top);
+  targetCtx.lineTo(Math.round(xOffset) + 0.5, bottom);
+  targetCtx.moveTo(left, Math.round(yOffset) + 0.5);
+  targetCtx.lineTo(right, Math.round(yOffset) + 0.5);
+  targetCtx.stroke();
+
+  targetCtx.fillStyle = loopColors.label;
+  targetCtx.font = "10px system-ui, -apple-system, sans-serif";
+  targetCtx.textAlign = "right";
+  targetCtx.textBaseline = "bottom";
+  targetCtx.fillText(`${x1} ${xUnit}`, right, h - 1);
+  targetCtx.textAlign = "left";
+  targetCtx.fillText(String(x0), left, h - 1);
+  targetCtx.textBaseline = "top";
+  targetCtx.fillText(`${y1} ${yUnit}`, left, 1);
+  if (y0 < 0) targetCtx.fillText(String(y0), 2, bottom - 10);
+
+  if (prevTrace) {
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.rect(left, top, right - left, bottom - top);
+    targetCtx.clip();
+    targetCtx.strokeStyle = targetCtx.fillStyle = traceColor;
+    targetCtx.lineWidth = 1.7;
+    targetCtx.lineJoin = "round";
+    strokeLoopTrace(targetCtx, prevTrace, xOffset, xScale, yOffset, yScale);
+    targetCtx.restore();
+  }
+}
+
+function plotLoop(surface, prevTrace, curTrace, prevRef, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
   const { canvas } = surface;
   if (!canvas) return;
   let w = surface.width, h = surface.height, dpr = surface.dpr;
@@ -565,76 +647,55 @@ function plotLoop(surface, traces, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
   const yScale = -(bottom - top) / (y1 - y0 + 2 * yPad);
   const yOffset = bottom + (yPad - y0) * yScale;
 
-  // Subtle calibrated reference frame.
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = "rgba(200, 206, 214, 0.09)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.rect(left + 0.5, top + 0.5, right - left - 1, bottom - top - 1);
-  ctx.moveTo(left, Math.round((top + bottom) / 2) + 0.5);
-  ctx.lineTo(right, Math.round((top + bottom) / 2) + 0.5);
-  ctx.moveTo(Math.round((left + right) / 2) + 0.5, top);
-  ctx.lineTo(Math.round((left + right) / 2) + 0.5, bottom);
-  ctx.stroke();
-
-  // Prominent zero axes.
-  ctx.strokeStyle = "rgba(215, 220, 226, 0.24)";
-  ctx.beginPath();
-  ctx.moveTo(Math.round(xOffset) + 0.5, top);
-  ctx.lineTo(Math.round(xOffset) + 0.5, bottom);
-  ctx.moveTo(left, Math.round(yOffset) + 0.5);
-  ctx.lineTo(right, Math.round(yOffset) + 0.5);
-  ctx.stroke();
-
-  ctx.fillStyle = loopColors.label;
-  ctx.font = "10px system-ui, -apple-system, sans-serif";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "bottom";
-  ctx.fillText(`${x1} ${xUnit}`, right, h - 1);
-  ctx.textAlign = "left";
-  ctx.fillText(String(x0), left, h - 1);
-  ctx.textBaseline = "top";
-  ctx.fillText(`${y1} ${yUnit}`, left, 1);
-  if (y0 < 0) ctx.fillText(String(y0), 2, bottom - 10);
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(left, top, right - left, bottom - top);
-  ctx.clip();
-  ctx.strokeStyle = ctx.fillStyle = traceColor;
-  ctx.lineWidth = 1.7;
-  ctx.lineJoin = "round";
-  for (const { xs, ys, alpha, head } of traces) {
-    if (xs.length < 2) continue;
-    ctx.globalAlpha = alpha;
-    ctx.beginPath();
-    let inSegment = false;
-    let lastValid = -1;
-    for (let i = 0; i < xs.length; i++) {
-      const x = xs[i];
-      const y = ys[i];
-      if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        inSegment = false;
-        continue;
-      }
-      const px = xOffset + x * xScale;
-      const py = yOffset + y * yScale;
-      if (!inSegment) {
-        ctx.moveTo(px, py);
-        inSegment = true;
+  if (typeof ctx.drawImage === "function" && typeof document !== "undefined" && typeof document.createElement === "function") {
+    const key = `${w}|${h}|${dpr}|${x0}|${x1}|${y0}|${y1}|${traceColor}`;
+    if (surface.bgKey !== key || surface.bgPrev !== prevRef || !surface.bgCanvas) {
+      const off = surface.bgCanvas || document.createElement("canvas");
+      const offCtx = typeof off.getContext === "function" ? off.getContext("2d") : null;
+      if (offCtx && typeof offCtx.setTransform === "function") {
+        off.width = Math.max(1, Math.round(w * dpr));
+        off.height = Math.max(1, Math.round(h * dpr));
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.clearRect(0, 0, w, h);
+        drawLoopBackdrop(
+          offCtx, w, h, left, right, top, bottom, x0, x1, y0, y1,
+          xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
+        );
+        surface.bgCanvas = off;
+        surface.bgKey = key;
+        surface.bgPrev = prevRef;
       } else {
-        ctx.lineTo(px, py);
+        surface.bgCanvas = null;
+        surface.bgKey = "";
+        surface.bgPrev = null;
       }
-      lastValid = i;
     }
-    ctx.stroke();
-    if (head && lastValid >= 0) {
-      ctx.beginPath();
-      ctx.arc(xOffset + xs[lastValid] * xScale, yOffset + ys[lastValid] * yScale, 2.5, 0, 2 * Math.PI);
-      ctx.fill();
+    if (surface.bgCanvas) {
+      ctx.drawImage(surface.bgCanvas, 0, 0, w, h);
+    } else {
+      drawLoopBackdrop(
+        ctx, w, h, left, right, top, bottom, x0, x1, y0, y1,
+        xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
+      );
     }
+  } else {
+    drawLoopBackdrop(
+      ctx, w, h, left, right, top, bottom, x0, x1, y0, y1,
+      xOffset, xScale, yOffset, yScale, xUnit, yUnit, traceColor, prevTrace,
+    );
   }
-  ctx.restore();
+
+  if (curTrace) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, right - left, bottom - top);
+    ctx.clip();
+    ctx.strokeStyle = ctx.fillStyle = traceColor;
+    ctx.lineWidth = 1.7;
+    ctx.lineJoin = "round";
+    strokeLoopTrace(ctx, curTrace, xOffset, xScale, yOffset, yScale);
+    ctx.restore();
+  }
 }
 
 function formatLimitPair(minVal, maxVal, digits = 0) {
@@ -676,10 +737,11 @@ export class Monitor {
     const body = document.querySelector(".monitor-body");
     body.style.setProperty("--lane-count", lanes.length);
     body.style.setProperty("--respiratory-start", lanes.length - 2);
+    const rootStyle = getComputedStyle(document.documentElement);
     for (const container of document.querySelectorAll(".wave")) {
       const name = container.dataset.wave;
       container.hidden = (name === "art" && !this.arterialLine) || (name === "cvp" && !this.centralLine);
-      if (!container.hidden) this.sweeps[name] = new Sweep(container, CHANNELS[name], info.sample_interval);
+      if (!container.hidden) this.sweeps[name] = new Sweep(container, CHANNELS[name], info.sample_interval, rootStyle);
     }
     this.sweepNames = Object.keys(this.sweeps);
     document.querySelector("#n-nibp").dataset.alarm = this.arterialLine ? "" : "MAP";

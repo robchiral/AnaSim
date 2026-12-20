@@ -38,7 +38,6 @@ class RespiratoryMechanics:
             raise ValueError("resistance must be greater than zero")
         if max_inspiratory_pressure < 0.0:
             raise ValueError("max_inspiratory_pressure must be nonnegative")
-        self.compliance = compliance
         self.resistance = resistance
         self.reference_resistance = resistance  # Before acute airway obstruction.
         self.collapse_resistance = 0.0  # Passive inspiratory pharyngeal Starling collapse
@@ -48,10 +47,12 @@ class RespiratoryMechanics:
         self.chronic_resistance = 0.0  # COPD resistance that narrows with deflation
         self.aeration = aeration
         self.peep = 0.0
-        self.volume_offset = 0.0  # Shift of the static curve relative to the initial relaxed volume
         if aeration is not None:
             self.compliance = aeration.static_compliance
             self.volume_offset = aeration.relaxed_volume - aeration.reference_volume
+        else:
+            self.compliance = compliance
+            self.volume_offset = 0.0  # Shift of the static curve relative to the initial relaxed volume
         # Healthy anesthetized adults: viscoelastic compliance 4x static
         # compliance, time constant 0.82 s (Jonson 1993).
         self.viscoelastic_ratio = 0.25  # E2 / static elastance
@@ -64,6 +65,10 @@ class RespiratoryMechanics:
         self._time_triggered_fraction = 0.0
         self.p2 = 0.0  # cmH2O
         self.effort = PatientEffort(max_inspiratory_pressure=max_inspiratory_pressure)
+        self._pseg_eigen_cache: dict[
+            tuple[float, float, float, float],
+            tuple[float, float, float, float, float, float, float, float, float],
+        ] = {}
 
     def note_volume(self, volume: float) -> None:
         """Record the lowest lung volume reached during the current expiratory phase."""
@@ -305,8 +310,6 @@ class FlowSegment:
 
     __slots__ = (
         "asymptote",
-        "cpr0",
-        "cpr1",
         "e2",
         "elastance",
         "last_exp",
@@ -337,9 +340,8 @@ class FlowSegment:
         self.v0, self.p20 = lung.volume, lung.p2
         self.q = q
         self.recoil_offset = recoil_offset
-        self.cpr0, self.cpr1 = cpr_pressure
-        self.m0 = pmus[0] - recoil_offset - self.cpr0
-        self.m1 = pmus[1] - self.cpr1
+        self.m0 = pmus[0] - recoil_offset - cpr_pressure[0]
+        self.m1 = pmus[1] - cpr_pressure[1]
         base_elastance = 1.0 / lung.compliance
         self.elastance = base_elastance if elastance is None else elastance
         self.e2 = lung.viscoelastic_ratio * base_elastance
@@ -401,9 +403,6 @@ class FlowSegment:
         p2_area = self.tau * (self.e2 * dv - (self.p2(t) - self.p20))
         return self.elastance * self._volume_area(t) + self.recoil_offset * t + p2_area
 
-    def commit(self, t: float) -> None:
-        self.lung.volume, self.lung.p2 = self.volume(t), self.p2(t)
-
 
 class SineSegment(FlowSegment):
     """Flow (V/2) w sin(w u), w = pi/duration, where u is time since the flow began."""
@@ -428,9 +427,19 @@ class SineSegment(FlowSegment):
             elastance=elastance, airway_resistance=airway_resistance,
             recoil_offset=recoil_offset, cpr_pressure=cpr_pressure,
         )
-        self.w = math.pi / duration
-        self.amplitude = 0.5 * volume
-        self.u0 = start
+        if (
+            isinstance(volume, bool)
+            or isinstance(duration, bool)
+            or isinstance(start, bool)
+            or not math.isfinite(float(volume))
+            or not math.isfinite(float(duration))
+            or not math.isfinite(float(start))
+            or float(duration) <= 0.0
+        ):
+            raise ValueError("SineSegment volume, duration (> 0), and start must be finite")
+        self.w = math.pi / float(duration)
+        self.amplitude = 0.5 * float(volume)
+        self.u0 = float(start)
         # P2 = offset exp(-t/tau) + gain F(u), with F the particular solution for sin(w u).
         self.gain = self.e2 * self.amplitude * self.w
         self.offset = self.p20 - self.gain * self._forced(start)
@@ -490,7 +499,6 @@ class PressureSegment:
         "lung",
         "p0",
         "p1",
-        "p20",
         "pp",
         "pv",
         "recoil_offset",
@@ -519,7 +527,8 @@ class PressureSegment:
         cpr_pressure: tuple[float, float] = (0.0, 0.0),
     ):
         self.lung = lung
-        self.v0, self.p20 = lung.volume, lung.p2
+        v0 = self.v0 = lung.volume
+        p20 = lung.p2
         self.p0, self.p1 = pressure
         self.recoil_offset = recoil_offset
         self.d0 = self.p0 + pmus[0] - recoil_offset - cpr_pressure[0]
@@ -531,20 +540,34 @@ class PressureSegment:
         e2 = lung.viscoelastic_ratio * base_elastance
         r_aw = lung.resistance if airway_resistance is None else airway_resistance
         rt = self.rt = r_aw + series_resistance
-        a11, a12 = -e / rt, -1.0 / rt
-        a21, a22 = -e2 * e / rt, -e2 / rt - 1.0 / tau
-        s = self.s = 0.5 * (a11 + a22)
-        determinant = e / (rt * tau)
-        w = self.w = math.sqrt(max(0.0, s * s - determinant))
-        self._spw = s + w
-        self._smw = s - w
-        self._half_inv_w = 0.5 / w if w > 0.0 else 0.0
+        eigen_key = (e, e2, tau, rt)
+        eigen_cache = lung._pseg_eigen_cache
+        cached = eigen_cache.get(eigen_key)
+        if cached is not None:
+            a11, a12, a21, a22, s, w, spw, smw, half_inv_w = cached
+        else:
+            a11, a12 = -e / rt, -1.0 / rt
+            a21, a22 = -e2 * e / rt, -e2 / rt - 1.0 / tau
+            s = 0.5 * (a11 + a22)
+            determinant = e / (rt * tau)
+            w = math.sqrt(max(0.0, s * s - determinant))
+            spw = s + w
+            smw = s - w
+            half_inv_w = 0.5 / w if w > 0.0 else 0.0
+            if len(eigen_cache) >= 8:
+                eigen_cache.clear()
+            eigen_cache[eigen_key] = (a11, a12, a21, a22, s, w, spw, smw, half_inv_w)
+        self.s = s
+        self.w = w
+        self._spw = spw
+        self._smw = smw
+        self._half_inv_w = half_inv_w
         # Slow drive changes leave V lagging by (R + R2) / E behind D/E.
         self.slope = self.d1 / e
         self.pv = self.d0 / e - (rt + e2 * tau) * self.d1 / (e * e)
         self.pp = e2 * tau * self.d1 / e
-        y1 = self.y1 = self.v0 - self.pv
-        y2 = self.y2 = self.p20 - self.pp
+        y1 = self.y1 = v0 - self.pv
+        y2 = self.y2 = p20 - self.pp
         z1 = self.z1 = a11 * y1 + a12 * y2
         z2 = a21 * y1 + a22 * y2
         az1 = self.az1 = a11 * z1 + a12 * z2
@@ -553,7 +576,7 @@ class PressureSegment:
         self.gy2 = z2 - s * y2
         self.gz1 = az1 - s * z1
         self.gaz1 = a11 * az1 + a12 * az2 - s * az1
-        self.start = (self.v0, self.p20, z1 + self.slope, az1)
+        self.start = (v0, p20, z1 + self.slope, az1)
         self.last_t: float | None = None
         self.last: tuple[float, float, float, float] | None = None
 
@@ -635,10 +658,6 @@ class PressureSegment:
     def distending_area(self, t: float) -> float:
         vol = self.start[0] if t == 0.0 else (self.last[0] if (t == self.last_t and self.last is not None) else self._evaluate(t)[0])
         return (self.d0 + self.recoil_offset) * t + 0.5 * self.d1 * t * t - self.rt * (vol - self.v0)
-
-    def commit(self, t: float) -> None:
-        ev = self.start if t == 0.0 else (self.last if (t == self.last_t and self.last is not None) else self._evaluate(t))
-        self.lung.volume, self.lung.p2 = ev[0], ev[1]
 
 
 class ExpiratorySegment(PressureSegment):

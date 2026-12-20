@@ -99,7 +99,7 @@ def bis_drop_time(
     *,
     track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] = numeric_track,
 ) -> float:
-    """When BIS first stays below 60 for 30 s after at least 2 min at 70 or more; zero BIS is missing."""
+    """When BIS first stays below 60 for 30 s after >= 90 s (18/24 5-s samples) at 70 or more in the preceding 2 min; zero BIS is missing."""
     time, value = track_loader(tracks["BIS/BIS"])
     bis = time[value > 0], value[value > 0]
     if len(bis[0]) < 2:

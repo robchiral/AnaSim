@@ -27,7 +27,8 @@ _TABLE_INV_H = _TABLE_STEPS / (_TABLE_MAX_PH - _TABLE_MIN_PH)
 
 def _exact_buffer_coefficients(ph: float) -> tuple[float, float, float, float]:
     """Exact albumin charge per g and phosphate charge per mmol, with pH derivatives."""
-    x = math.exp(_LN10 * ph)
+    ph_safe = max(-20.0, min(40.0, float(ph)))
+    x = math.exp(_LN10 * ph_safe)
     charge = _ACID_TOTAL
     deriv = 0.0
     for count, constant in _FIXED_SITES:
@@ -168,7 +169,13 @@ class PlasmaBuffers:
                 self.albumin_g_l * albumin + self.phosphate_mmol_l * phosphate,
                 self.albumin_g_l * albumin_ph + self.phosphate_mmol_l * phosphate_ph,
             )
-        cellular = 1.0 / (1.0 + math.exp(_LN10 * (_CELLULAR_PK - ph)))
+        exponent = _LN10 * (_CELLULAR_PK - ph)
+        if exponent >= 700.0:
+            cellular = 0.0
+        elif exponent <= -700.0:
+            cellular = 1.0
+        else:
+            cellular = 1.0 / (1.0 + math.exp(exponent))
         return (self.albumin_g_l * albumin + self.phosphate_mmol_l * phosphate
                 + self.cellular_mmol_l * cellular,
                 self.albumin_g_l * albumin_ph + self.phosphate_mmol_l * phosphate_ph

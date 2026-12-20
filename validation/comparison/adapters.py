@@ -35,8 +35,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy import signal
-from scipy.integrate import solve_ivp
 
 from anasim.core.engine import SimulationEngine
 from anasim.core.monitors import BIS_DISPLAY_TAU_S
@@ -141,7 +139,7 @@ class PatientSpec:
 
 
 def import_pas() -> dict[str, Any]:
-    """Import PAS 2.0 core model classes directly (avoiding upstream PR #52 __init__ break)."""
+    """Import PAS 2.0 core model classes directly, bypassing PAS's broken top-level __init__."""
     if not (PAS_SRC / "python_anesthesia_simulator").is_dir():
         raise FileNotFoundError(f"PAS source not found at {PAS_SRC}")
     if "python_anesthesia_simulator" not in sys.modules:
@@ -376,6 +374,8 @@ def _ares_bis_exact_1s(
     pk_r = ares["Pharmacokinetic"].create(Drug.REMIFENTANIL, rmod, **kwargs)
     pd_doh = ares["PharmacodynamicDoH"](model_prop=Model.ELEVELD, model_remi=rmod, **kwargs)
 
+    from scipy import signal
+
     _, cp_p, _ = signal.lsim(pk_p.ss, np.asarray(u_prop_mg_s, dtype=float), t)
     cp_p = np.maximum(cp_p, 0.0)
     _, ce_p, _ = signal.lsim(pd_doh.pd_prop_ce, cp_p, t)
@@ -464,6 +464,8 @@ def replay_bis_ares(
     )
     # AReS BIS has no feedback from hemodynamics; call Patient's exact PK and DoH
     # methods on t_step = np.arange(0, t_s, 1) to match one_step_simulation without solve_ivp.
+    from scipy import signal
+
     pat = sim._current_patient
     t_step = np.arange(0, t_s, 1)
     bis_chunks = []
@@ -778,6 +780,9 @@ def _ares_hemo_corrected_1s(
     pk_p = ares["Pharmacokinetic"].create(Drug.PROPOFOL, Model.ELEVELD, **kwargs)
     pk_r = ares["Pharmacokinetic"].create(Drug.REMIFENTANIL, rmod, **kwargs)
     pk_n = ares["Pharmacokinetic"].create(Drug.NOREPINEPHRINE, Model.JOACHIM, **kwargs)
+
+    from scipy import signal
+    from scipy.integrate import solve_ivp
 
     _, cp_p, _ = signal.lsim(pk_p.ss, np.asarray(u_prop_mg_s, dtype=float), t)
     _, cp_r, _ = signal.lsim(pk_r.ss, np.asarray(u_remi_ug_s, dtype=float), t)

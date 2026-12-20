@@ -358,7 +358,6 @@ def test_calcium_inotropy_and_citrate_hypotension_reversal(engine_factory, advan
     assert citrate.state.ionized_calcium > 1.10 and citrate.state.map > hypoca_map + 20.0
 
 
-@pytest.mark.clinical
 def test_calcium_antagonizes_hyperkalemic_conduction_block(engine_factory, advance_time):
     """IV CaCl2 antagonizes hyperkalemic myocardial conduction block and restores HR."""
     hyperk = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
@@ -445,6 +444,7 @@ def test_lipid_emulsion_free_water_distributes_across_tbw(engine_factory, advanc
     lipid.give_lipid_emulsion(105.0)
     lipid.set_lipid_infusion(17.5)
     advance_time(lipid, 180.0, dt=2.0, monitors=False)
+    assert lipid.state.fluid_in_ml > 140.0
     assert lipid.state.sodium == pytest.approx(na_0, abs=0.7)
     assert lipid.hemo.total_third_space_ml < 30.0
 
@@ -501,18 +501,18 @@ def test_citrate_clearance_and_massive_transfusion_calcium_and_acid_base_rebound
         age=52.0, weight=70.0, height=170.0, sex="male", baseline_hb=12.5, start=True,
     )
     base_ica = engine.state.ionized_calcium
-    rate_ml_step = 2.0 * 60.0 * 70.0 / 3600.0
+    rate_ml_step = 5.0 * 60.0 * 70.0 / 3600.0
     for phase in ("transfusion", "post_transfusion"):
-        for step_idx in range(1350):
+        for step_idx in range(540):
             if phase == "transfusion":
                 engine.hemo.add_volume(-rate_ml_step)
                 engine.hemo.add_volume(rate_ml_step, hematocrit=0.55, label="blood")
-            if step_idx % 15 == 0:
+            if step_idx % 6 == 0:
                 settings = engine.vent.settings
                 deadspace = engine.resp.vd_deadspace
                 vt = deadspace + (settings.tv / 1000.0 - deadspace) * engine.state.pa_co2 / 40.0
                 engine.set_vent_settings(rr=settings.rr, vt=vt, peep=settings.peep, ie="1:2", mode="VCV")
-            advance_time(engine, 2.0, dt=2.0, monitors=False)
+            advance_time(engine, 5.0, dt=5.0, monitors=False)
         if phase == "transfusion":
             peak_cit = engine.hemo.fluids.citrate_mmol / engine.hemo.fluids.citrate_volume_l
             peak_ica = engine.state.ionized_calcium
@@ -1488,7 +1488,7 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
     resp.attach_fluid_balance(hemo.fluids, hemo.config.donor_mchc_g_dl)
     resp.baseline_co_l_min = hemo.base_co_l_min
     lactate = LactateModel(patient.weight, patient.hepatic_function)
-    dt = 2.0
+    dt = 10.0
     for step_idx in range(round(6 * 3600 / dt)):
         if step_idx * dt < 3600:
             hemo.add_volume(2000.0 / 3600.0 * dt, label=fluid)
@@ -1648,8 +1648,9 @@ def test_brain_death_diabetes_insipidus_respects_esrd_anuria():
 
 @pytest.mark.clinical
 def test_magnesium_potentiates_rocuronium_onset_duration_and_recurarization(engine_factory, advance_time):
-    """Czarnetzki 2010 / Fuchs-Buder 1995/1996: MgSO4 60 mg/kg accelerates rocuronium 0.6 mg/kg
-    onset and prolongs Dur25; MgSO4 40 mg/kg after recovery to TOF ~78% induces acute recurarization."""
+    """Czarnetzki 2010 / Fuchs-Buder 1995 / Fuchs-Buder and Tassonyi 1996 (vecuronium extended to
+    rocuronium): MgSO4 60 mg/kg accelerates rocuronium 0.6 mg/kg onset and prolongs Dur25;
+    MgSO4 40 mg/kg after recovery to TOF ~78% induces acute recurarization."""
     from anasim.core.projection import nmba_twitch_fraction
 
     ctrl = engine_factory(
@@ -1663,37 +1664,38 @@ def test_magnesium_potentiates_rocuronium_onset_duration_and_recurarization(engi
     mg.give_drug_bolus("roc", 42.0)
 
     on_c = on_m = d25_c = d25_m = None
-    for sec in range(1, 3601):
-        advance_time(ctrl, 1.0, dt=1.0, monitors=False)
-        advance_time(mg, 1.0, dt=1.0, monitors=False)
+    elapsed = 0.0
+    while elapsed < 3600.0 and (d25_c is None or d25_m is None):
+        step_dt = 1.0 if (on_c is None or on_m is None) else 5.0
+        advance_time(ctrl, step_dt, dt=step_dt, monitors=False)
+        advance_time(mg, step_dt, dt=step_dt, monitors=False)
+        elapsed += step_dt
         t1_c = 100.0 * nmba_twitch_fraction(ctrl)
         t1_m = 100.0 * nmba_twitch_fraction(mg)
         if on_c is None and t1_c < 5.0:
-            on_c = sec
+            on_c = elapsed
         if on_m is None and t1_m < 5.0:
-            on_m = sec
-        if on_c and d25_c is None and sec > on_c + 60 and t1_c >= 25.0:
-            d25_c = sec / 60.0
-        if on_m and d25_m is None and sec > on_m + 60 and t1_m >= 25.0:
-            d25_m = sec / 60.0
+            on_m = elapsed
+        if on_c and d25_c is None and elapsed > on_c + 60.0 and t1_c >= 25.0:
+            d25_c = elapsed / 60.0
+        if on_m and d25_m is None and elapsed > on_m + 60.0 and t1_m >= 25.0:
+            d25_m = elapsed / 60.0
     assert on_c is not None and on_m is not None and on_m < 0.75 * on_c
     assert d25_c is not None and d25_m is not None and d25_m > d25_c + 6.0
 
-    rec = engine_factory(
-        config=SimulationConfig(mode="steady_state", rng_seed=1, maintenance_fluid_ml_hr=0.0), start=True,
-    )
-    rec.give_drug_bolus("roc", 42.0)
-    for _ in range(3600):
-        advance_time(rec, 2.0, dt=2.0, monitors=False)
-        if rec.state.time > 600.0 and rec.state.tof >= 78.0:
+    # Continue the untreated rocuronium arm to spontaneous TOF >= 78% before giving MgSO4 40 mg/kg.
+    for _ in range(720):
+        if ctrl.state.tof >= 78.0:
             break
-    tof_pre = rec.state.tof
-    rec.give_magnesium_sulfate(2.8)
+        advance_time(ctrl, 5.0, dt=5.0, monitors=False)
+    assert ctrl.state.tof >= 78.0
+    tof_pre = ctrl.state.tof
+    ctrl.give_magnesium_sulfate(2.8)
     nadir = tof_pre
     for _ in range(210):
-        advance_time(rec, 2.0, dt=2.0, monitors=False)
-        nadir = min(nadir, rec.state.tof)
+        advance_time(ctrl, 2.0, dt=2.0, monitors=False)
+        nadir = min(nadir, ctrl.state.tof)
     assert nadir < tof_pre - 20.0
-    rec.give_calcium_chloride(1000.0)
-    advance_time(rec, 120.0, dt=2.0, monitors=False)
-    assert rec.state.tof > nadir + 15.0
+    ctrl.give_calcium_chloride(1000.0)
+    advance_time(ctrl, 120.0, dt=2.0, monitors=False)
+    assert ctrl.state.tof > nadir + 15.0

@@ -156,12 +156,12 @@ class CoronaryModel:
             cardioplegia_protection = clamp01(cardioplegia_protection)
             temp_c = clamp(temp_c, 15.0, 42.0)
         else:
-            hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 0.0
-            lap = clamp(lap, 0.0, 100.0) if math.isfinite(lap) else 8.0
-            hb = clamp(hb, 0.0, 30.0) if math.isfinite(hb) else 14.0
-            saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else 98.0
-            venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else 13.0
-            cardioplegia_protection = clamp01(cardioplegia_protection) if math.isfinite(cardioplegia_protection) else 1.0
+            hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else (400.0 if hr > 0.0 else 0.0)
+            lap = clamp(lap, 0.0, 100.0) if math.isfinite(lap) else (100.0 if lap > 0.0 else 8.0)
+            hb = clamp(hb, 0.0, 30.0) if math.isfinite(hb) else (30.0 if hb > 0.0 else 14.0)
+            saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else (100.0 if saturation > 0.0 else 98.0)
+            venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else (100.0 if venous_pressure > 0.0 else 13.0)
+            cardioplegia_protection = clamp01(cardioplegia_protection) if math.isfinite(cardioplegia_protection) else (1.0 if cardioplegia_protection > 0.0 else 0.0)
             temp_c = clamp(temp_c, 15.0, 42.0) if math.isfinite(temp_c) else 37.0
         hypoxia = clamp01(hypoxia)
         sbp_val = self._nonneg_pressure(sbp, self._last_sbp)
@@ -379,8 +379,6 @@ class CoronaryModel:
                         elif k_dep > 0.0:
                             dt_exhaust = clamp(sub_dt - prev_reserve / k_dep, 0.0, sub_dt)
                     self.energy_reserve = clamp01(r_next)
-            elif prev_reserve <= 0.0:
-                dt_exhaust = sub_dt
             if dt_exhaust > 0.0:
                 self.injury = min(1.0, self.injury + dt_exhaust * severity * depletion_scale / INJURY_TIME_S)
             if dt_exhaust > 0.0 and dt_exhaust < sub_dt:

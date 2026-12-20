@@ -213,6 +213,8 @@ class TOFModel:
         self._temp_c = self.patient.baseline_temp
         self.nmj_mac_sevo = 0.0
         self.nmj_mac_n2o = 0.0
+        self._pot_cache_key: tuple[float, float, float, float, float] | None = None
+        self._pot_cache_vals: tuple[float, float] = (1.0, 1.0)
 
     def seed_volatile_equilibration(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> None:
         """Initialize equilibrated NMJ volatile exposure (e.g., steady-state anesthesia)."""
@@ -623,6 +625,11 @@ class TOFModel:
     ) -> float:
         """Relative NMBA EC50 multiplier under volatile, N2O, hypothermia, hypermagnesemia, and neostigmine."""
         t = self._temp_c
+        eff_mg = self.effective_magnesium_mmol_l
+        eff_neo = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
+        cache_key = (mac_sevo, mac_n2o, t, eff_mg, eff_neo)
+        if cache_key == self._pot_cache_key:
+            return self._pot_cache_vals[1] if twitch else self._pot_cache_vals[0]
         # Extrapolated from vecuronium (Caldwell 2000, 34.0-38.0 °C): C50 is unchanged
         # in mild hypothermia (prolongation comes from slower clearance and ke0).
         # Below 32.5 °C, calibrated from 25-28 °C hypothermic CPB data (Smeulers 1995).
@@ -637,27 +644,29 @@ class TOFModel:
             excess = mac_sevo - 1.0
             sevo_eff = 1.0 + 0.55 * excess / (1.0 + 0.35 * excess)
         # Hypermagnesemia inhibits presynaptic acetylcholine release and potentiates
-        # nondepolarizing NMBAs (Fuchs-Buder 1995/1996; Czarnetzki 2010; Lu and Nightingale 2000),
+        # nondepolarizing NMBAs (Fuchs-Buder 1995; Fuchs-Buder and Tassonyi 1996; Czarnetzki 2010; Lu and Nightingale 2000),
         # reversible by IV calcium via effective_magnesium_mmol_l.
-        mg_ex = max(0.0, self.effective_magnesium_mmol_l - 1.05)
+        mg_ex = max(0.0, eff_mg - 1.05)
         mg_pot = (
             1.0 - 0.62 * hill_function(mg_ex, 0.78, 1.6)
             if mg_ex > 0.0
             else 1.0
         )
         n2o_eff = clamp01(mac_n2o) if math.isfinite(mac_n2o) else (1.0 if mac_n2o > 0.0 else 0.0)
-        sevo_red = self.sevo_t1_ec50_reduction if twitch else self.sevo_ec50_reduction
-        factor = (
-            max(0.25, 1.0 - sevo_red * sevo_eff)
-            * (1.0 - (1.0 - self.f_n2o) * n2o_eff)
-            * temp_ec50
-            * mg_pot
-        )
-        base_pot = clamp(factor, 0.12, 1.0)
-        neo_occ = self._neostigmine_occupancy(neostigmine_ce)
+        shared = (1.0 - (1.0 - self.f_n2o) * n2o_eff) * temp_ec50 * mg_pot
+        base_tof = clamp(max(0.25, 1.0 - self.sevo_ec50_reduction * sevo_eff) * shared, 0.12, 1.0)
+        base_t1 = clamp(max(0.25, 1.0 - self.sevo_t1_ec50_reduction * sevo_eff) * shared, 0.12, 1.0)
+        neo_occ = self._neostigmine_occupancy(eff_neo)
         if neo_occ > 0.0:
-            return base_pot * (1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ)
-        return base_pot
+            neo_shift = 1.0 + NEOSTIGMINE_EC50_MAX_SHIFT * neo_occ
+            val_tof = base_tof * neo_shift
+            val_t1 = base_t1 * neo_shift
+        else:
+            val_tof = base_tof
+            val_t1 = base_t1
+        self._pot_cache_key = cache_key
+        self._pot_cache_vals = (val_tof, val_t1)
+        return val_t1 if twitch else val_tof
 
     def _ec50(self, mac_sevo: float, mac_n2o: float, *, neostigmine_ce: float | None = None) -> float:
         return ROCURONIUM_TOF_EC50 * self.potentiation_factor(mac_sevo, mac_n2o, neostigmine_ce=neostigmine_ce)
@@ -694,7 +703,7 @@ class TOFModel:
         """TOF ratio (%) at the adductor pollicis."""
         sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
         n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
-        sux = sux_ce if math.isfinite(sux_ce) else 0.0
+        sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
         neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
         neo_occ = self._neostigmine_occupancy(neo_arg)
         if not math.isfinite(ce):
@@ -731,7 +740,7 @@ class TOFModel:
         """Fractional T1 depression at the adductor pollicis."""
         sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
         n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
-        sux = sux_ce if math.isfinite(sux_ce) else 0.0
+        sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
         neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
         neo_occ = self._neostigmine_occupancy(neo_arg)
         if not math.isfinite(ce):
@@ -771,10 +780,10 @@ class TOFModel:
             and self.effective_magnesium_mmol_l <= 3.8
         ):
             return 1.0
-        sevo = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
-        n2o = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
-        sux = max(0.0, float(sux_ce)) if math.isfinite(sux_ce) else 0.0
-        eff_ce = max(0.0, float(self.ce)) if math.isfinite(self.ce) else 0.0
+        sevo = max(0.0, float(mac_sevo)) if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
+        n2o = max(0.0, float(mac_n2o)) if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
+        sux = max(0.0, float(sux_ce)) if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
+        eff_ce = max(0.0, float(self.ce)) if (math.isfinite(self.ce) or self.ce > 0.0) else 0.0
         tof = self.compute_tof_from_ce(eff_ce, sevo, n2o, sux_ce=sux) / 100.0
         if tof >= 0.98:
             reduction = 0.16 * (1.0 - tof) / 0.02

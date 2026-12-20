@@ -598,22 +598,28 @@ function normalizeStepText(text) {
   return text.replace(/\s+/g, " ").trim().toLowerCase().replace(/\.$/, "");
 }
 
+const scenarioEls = {
+  status: $("step-status"),
+  next: $("step-next"),
+  target: $("step-target"),
+  instruction: $("step-instruction"),
+  title: $("step-title"),
+  count: $("scenario-count"),
+};
+
 function updateScenario(step) {
   casePanel.update(step);
   if (step.mode === "independent" || step.complete) return;
   const total = info.scenario.total;
-  const status = $("step-status");
-  const next = $("step-next");
-  const target = $("step-target");
-  const instructionEl = $("step-instruction");
-  setText($("step-title"), step.title);
+  const { status, next, target, instruction: instructionEl, title, count } = scenarioEls;
+  setText(title, step.title);
   // Instructions are authored in anasim/scenarios with simple <b>, <i>, and <br> markup.
   if (instructionEl.dataset.instruction !== step.instruction) {
     instructionEl.innerHTML = step.instruction;
     instructionEl.dataset.instruction = step.instruction;
     instructionEl.dataset.normalizedInstruction = normalizeStepText(instructionEl.textContent);
   }
-  setText($("scenario-count"), `Step ${step.index + 1} of ${total}`);
+  setText(count, `Step ${step.index + 1} of ${total}`);
   setHidden(target, !step.target_tab || controls.currentTab === step.target_tab);
   if (step.target_tab) {
     const tab = controls.tabs.find((button) => button.dataset.tab === step.target_tab);

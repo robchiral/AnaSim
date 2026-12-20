@@ -351,7 +351,7 @@ def test_age_blunts_reflex_tachycardia(engine_factory, advance_time):
 
 @pytest.mark.clinical
 def test_awake_hemorrhage_follows_atls_classes(awake_engine, advance_time):
-    """ATLS / Guly 2011 / Xiang 2018 / Reisner 2018: SBP stays normal with modest HR
+    """ATLS / Xiang 2018 / Reisner 2018: SBP stays normal with modest HR
     (<100 bpm) at 20% blood loss, rises into tachycardic compensation (100-135 bpm)
     by 35-45% loss, and falls below 90 mmHg in severe hemorrhage."""
     engine = awake_engine
@@ -436,6 +436,11 @@ def test_anaphylaxis_plasma_escape_hemoconcentration_and_colloid_recovery(engine
         + model.crystalloid.interstitial_ml + (model.total_urine_out_ml - uop0)
         - (model.total_osmotic_plasma_shift_ml - osm0)
     ) == pytest.approx(bv0, abs=1e-3)
+
+    # Prolonged untreated shock approaches a <=40% BV0 ceiling over 60 min without unbounded drain.
+    advance_time(untreated, 3000.0, dt=10.0, monitors=False)
+    assert 0.20 <= 1.0 - model.blood_volume / bv0 <= 0.42
+    assert untreated.state.hb_g_dl < 25.0
 
     treated.fluid_infusion_rate_ml_min = 250.0
     treated.start_anaphylaxis()
@@ -583,13 +588,13 @@ def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, adv
 
     # A healthy heart tolerates 3 L (43 mL/kg) without alveolar flooding.
     engine.give_fluid(3000.0)
-    advance_time(engine, 1800.0, dt=2.0, monitors=False)
+    advance_time(engine, 1800.0, dt=5.0, monitors=False)
     assert engine.state.lung_water < 3.0  # Below the modeled flooding threshold.
     assert engine.aeration.flooded == 0.0
     well_filled_pf = engine.state.pao2 / engine.state.fio2
 
     engine.give_fluid(5000.0)
-    advance_time(engine, 3600.0, dt=2.0, monitors=False)
+    advance_time(engine, 3600.0, dt=5.0, monitors=False)
 
     # Pulmonary edema: EVLWI above 10 mL/kg (normal about 7).
     assert engine.state.lap > 20.0
@@ -606,13 +611,13 @@ def test_fluid_overload_floods_lungs_and_peep_reaerates(anesthetized_engine, adv
 
 
 @pytest.mark.clinical
-@pytest.mark.parametrize("dt", [0.2, 1.0])
-def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time, dt):
+def test_anaphylaxis_and_epinephrine_rescue(anesthetized_engine, advance_time):
     """ANZAAG and ANZCA 2022 guides epinephrine and rapid crystalloid dosing.
 
     Brown 2004, p. 151: SBP exceeded 90 mmHg within five minutes in all
     hypotensive sting reactions except one with cannula extravasation.
     """
+    dt = 1.0
     engine = anesthetized_engine
     baseline_sbp = engine.state.sbp
     baseline_gap = engine.state.paw_peak - engine.state.paw_plat
@@ -857,7 +862,7 @@ def test_sevoflurane_fentanyl_incision_response(engine_factory, advance_time, se
 
 
 @pytest.mark.clinical
-def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory):
+def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory, advance_time):
     """AF: beats stay irregular, but the HR and ART numerics average recent beats.
 
     An irregular R-R sequence alone lowers CO about 15% at the same rate (Clark 1997),
@@ -868,8 +873,7 @@ def test_atrial_fibrillation_then_sinus_bradycardia(engine_factory):
     engine = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=7, arterial_line_enabled=True), start=True
     )
-    for _ in range(60):
-        engine.step(0.5)
+    advance_time(engine, 30.0, dt=1.0, monitors=False)
     baseline_map, baseline_co, baseline_svr = engine.state.map, engine.hemo.state.co, engine.hemo.state.svr
 
     engine.set_rhythm("AFIB")

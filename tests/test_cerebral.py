@@ -354,6 +354,7 @@ def test_sync_monitor_baselines_seeds_bis_from_cerebral_dysfunction(engine_facto
     assert eng.bis.cortical_function == pytest.approx(eng.cerebral.cortical_function, rel=1e-9)
 
 
+@pytest.mark.invariant
 def test_late_brief_hypotension_does_not_inherit_resolved_arrest_stunning():
     """Decaying ischemic_stunning_s prevents a late brief hypotensive dip from triggering prolonged coma."""
     recovered = CerebralModel(baseline_hb=13.5, baseline_paco2=40.0)
@@ -420,3 +421,39 @@ def test_mccullough_1999_dhca_cerebral_protection(engine_factory, advance_time):
     advance_time(dhca, 900.0, dt=10.0, monitors=False)
     assert dhca.state.temp_c <= 18.5
     assert dhca.cerebral.cortical_injury < 0.05
+
+
+@pytest.mark.invariant
+def test_cerebral_csf_adaptation_prevents_chronic_hypercapnia_icp_rise():
+    """Chronic CSF-adapted hypercapnia preserves baseline ICP whereas acute hypercapnia raises ICP,
+    and hypercapnic_coma_s + anoxic_s stay dt-invariant across dt = 0.05 vs 2.0 s."""
+    chronic = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=65.0)
+    chronic.seed_steady_state(90.0, 14.0, 96.0, 65.0, 7.38)
+    for _ in range(30):
+        chronic.step(5.0, 90.0, 14.0, 96.0, 65.0, 7.38)
+    assert chronic.icp_mmhg == pytest.approx(10.0, abs=0.2)
+
+    acute = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=40.0)
+    acute.seed_steady_state(90.0, 14.0, 98.0, 40.0, 7.40)
+    for _ in range(30):
+        acute.step(5.0, 90.0, 14.0, 98.0, 65.0, 7.25)
+    assert acute.icp_mmhg > 12.0
+
+    htn = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=40.0)
+    htn.seed_steady_state(175.0, 14.0, 98.0, 40.0, 7.40)
+    cbf_seeded = htn.last_cbf_ratio
+    htn.step(0.5, 175.0, 14.0, 98.0, 40.0, 7.40)
+    assert htn.last_cbf_ratio == pytest.approx(cbf_seeded, abs=0.03)
+
+    comas, anoxics = [], []
+    for dt in (0.05, 2.0):
+        cm = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=40.0)
+        cm.seed_steady_state(90.0, 14.0, 98.0, 40.0, 7.40)
+        for _ in range(round(60.0 / dt)):
+            cm.step(dt, 25.0, 14.0, 50.0, 110.0, 7.10)
+        comas.append(cm.hypercapnic_coma_s)
+        anoxics.append(cm.anoxic_s)
+    assert comas[0] > 10.0
+    assert anoxics[0] > 1.0
+    assert abs(comas[0] - comas[1]) / max(1.0, comas[0]) < 0.03
+    assert abs(anoxics[0] - anoxics[1]) / max(1.0, anoxics[0]) < 0.03

@@ -252,12 +252,11 @@ class Disturbances:
     """Surgical stimulation profile, timed in seconds from when it starts."""
 
     def __init__(self, dist_profile: str | None = None):
-        self.spec = None
-        self._plateau = DisturbanceEffects()
-        self._times: tuple[float, ...] = ()
-        self._rows: tuple[tuple[float, float, float, float], ...] = ()
-
         if dist_profile is None:
+            self.spec = None
+            self._plateau = DisturbanceEffects()
+            self._times: tuple[float, ...] = ()
+            self._rows: tuple[tuple[float, float, float, float], ...] = ()
             return
         if not isinstance(dist_profile, str) or dist_profile not in PROFILE_SPECS:
             choices = ", ".join(PROFILE_SPECS)

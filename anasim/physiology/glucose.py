@@ -646,7 +646,12 @@ class GlucoseModel:
         exo_insulin_cp: float | None = None,
     ) -> None:
         """Commit unstepped central glucose and insulin changes under the prior circulation before updating."""
-        self._sync_circulation_and_pool(circulation, fluids, exo_insulin_cp=exo_insulin_cp)
+        _, _, _, live_g = self._sync_circulation_and_pool(circulation, fluids, exo_insulin_cp=exo_insulin_cp)
+        st = self.state
+        st.glucose_mg_dl = live_g
+        st.arterial_glucose_mg_dl = self._arterial_glucose_mg_dl
+        st.endogenous_insulin_mu_l = self._endo_insulin_c1
+        st.insulin_mu_l = self._arterial_insulin_mu_l
 
     def step(
         self,

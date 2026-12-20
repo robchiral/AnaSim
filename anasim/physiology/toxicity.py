@@ -436,14 +436,14 @@ class LocalAnestheticToxicity:
             ropi_cv = 0.0 if ropivacaine_cv_ce <= 0.0 else (1e6 if ropivacaine_cv_ce > 1e6 else ropivacaine_cv_ce)
             hr = clamp(hr, 0.0, 400.0)
         else:
-            circ = clamp01(circulation) if math.isfinite(circulation) else 0.0
-            lido_neuro = max(0.0, min(neural_ce, 1e6)) if math.isfinite(neural_ce) else 0.0
-            lido_cv = max(0.0, min(cardiac_ce, 1e6)) if math.isfinite(cardiac_ce) else 0.0
-            bupi_neuro = max(0.0, min(bupivacaine_neuro_ce, 1e6)) if math.isfinite(bupivacaine_neuro_ce) else 0.0
-            bupi_cv = max(0.0, min(bupivacaine_cv_ce, 1e6)) if math.isfinite(bupivacaine_cv_ce) else 0.0
-            ropi_neuro = max(0.0, min(ropivacaine_neuro_ce, 1e6)) if math.isfinite(ropivacaine_neuro_ce) else 0.0
-            ropi_cv = max(0.0, min(ropivacaine_cv_ce, 1e6)) if math.isfinite(ropivacaine_cv_ce) else 0.0
-            hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else 70.0
+            circ = clamp01(circulation) if math.isfinite(circulation) else (1.0 if circulation > 0.0 else 0.0)
+            lido_neuro = max(0.0, min(neural_ce, 1e6)) if math.isfinite(neural_ce) else (1e6 if neural_ce > 0.0 else 0.0)
+            lido_cv = max(0.0, min(cardiac_ce, 1e6)) if math.isfinite(cardiac_ce) else (1e6 if cardiac_ce > 0.0 else 0.0)
+            bupi_neuro = max(0.0, min(bupivacaine_neuro_ce, 1e6)) if math.isfinite(bupivacaine_neuro_ce) else (1e6 if bupivacaine_neuro_ce > 0.0 else 0.0)
+            bupi_cv = max(0.0, min(bupivacaine_cv_ce, 1e6)) if math.isfinite(bupivacaine_cv_ce) else (1e6 if bupivacaine_cv_ce > 0.0 else 0.0)
+            ropi_neuro = max(0.0, min(ropivacaine_neuro_ce, 1e6)) if math.isfinite(ropivacaine_neuro_ce) else (1e6 if ropivacaine_neuro_ce > 0.0 else 0.0)
+            ropi_cv = max(0.0, min(ropivacaine_cv_ce, 1e6)) if math.isfinite(ropivacaine_cv_ce) else (1e6 if ropivacaine_cv_ce > 0.0 else 0.0)
+            hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else (400.0 if hr > 0.0 else 70.0)
         if self._rate_hr is None:
             self._rate_hr = hr
         if (

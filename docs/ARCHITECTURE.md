@@ -44,14 +44,13 @@ Each call to `SimulationEngine.step()` runs these stages in order:
 4. Update airway complications, the vaporizer, and the breathing circuit.
 5. Advance lipid emulsion, inhaled anesthetic uptake, intravenous drugs,
    neuromuscular block, anticoagulation, and circuit drug sequestration. Then
-   advance local-anesthetic and opioid toxicity, methemoglobinemia, malignant
-   hyperthermia, pneumothorax, embolism, and pneumoperitoneum, and apply their
-   effects on metabolism, heat, chest-wall stiffness, lung collapse, and shunt.
-6. Advance respiratory mechanics, lung and oxygenator gas exchange, glucose and
-   lactate metabolism, cardioplegia, post-bypass vasoplegia, hemodynamics and
-   fluid balance (advancing coronary perfusion inside hemodynamic substeps),
-   temporary pacing and cardiac rhythm, and regional arterial ECMO/CPB gas
-   mixing.
+   step active drug-toxicity, hypermetabolic, thoracic, embolic, and
+   laparoscopic crisis models and apply their metabolic, mechanical, and shunt
+   effects.
+6. Advance respiratory mechanics, lung and oxygenator gas exchange, metabolic
+   models, cardioplegia, post-bypass vasoplegia, coupled hemodynamics, coronary
+   perfusion, and fluid balance, temporary pacing and cardiac rhythm, and
+   regional arterial ECMO/CPB gas mixing.
 7. Update core temperature, refresh post-temperature respiratory gases and
    coagulation state, copy physiology outputs into `SimulationState`, and
    update cerebral oxygenation and function.

@@ -73,8 +73,10 @@ class LactateModel:
             raise ValueError("weight_kg must be positive and hepatic_function non-negative")
         self._lean_mass_kg = weight_kg if lean_mass_kg is None else float(lean_mass_kg)
         self.volume_l = DISTRIBUTION_L_PER_KG * self._lean_mass_kg if volume_l is None else float(volume_l)
+        self._base_volume_l = self.volume_l
         self.hepatic_function = hepatic_function
         self.km_mmol = CLEARANCE_KM_MMOL_L * self.volume_l
+        self._base_km_mmol = self.km_mmol
         self.vmax_mmol_min = CLEARANCE_L_KG_MIN * self._lean_mass_kg * (CLEARANCE_KM_MMOL_L + RESTING_MMOL_L)
         self.basal_mmol_min = CLEARANCE_L_KG_MIN * self._lean_mass_kg * RESTING_MMOL_L
         capacity = self.vmax_mmol_min * (1.0 - HEPATIC_SHARE + HEPATIC_SHARE * hepatic_function)
@@ -118,6 +120,8 @@ class LactateModel:
 
     def reset(self, *, delivered_mmol: float = 0.0) -> None:
         """Reset lactate pools and cumulative acid load back to resting baseline."""
+        self.volume_l = self._base_volume_l
+        self.km_mmol = self._base_km_mmol
         self.resting_mmol = self._resting_conc * self.volume_l
         self._resting_pool_mmol = self.resting_mmol
         self.endogenous_mmol = self.resting_mmol

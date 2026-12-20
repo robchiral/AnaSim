@@ -34,6 +34,7 @@ class LocalServer(ThreadingHTTPServer):
         self.prefix = f"/{secrets.token_urlsafe(24)}/"
         super().__init__(("127.0.0.1", port), LocalHandler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
+        self.host = urlsplit(self.origin).netloc
         self.url = self.origin + self.prefix
 
     def service_actions(self):
@@ -159,7 +160,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             pass
 
     def route(self):
-        if self.headers.get("Host") != urlsplit(self.server.origin).netloc:
+        if self.headers.get("Host") != self.server.host:
             return None
         path = urlsplit(self.path).path
         if not path.startswith(self.server.prefix):

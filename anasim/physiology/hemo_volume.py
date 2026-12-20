@@ -67,15 +67,15 @@ def add_volume(
         if hematocrit > 0:
             model.total_blood_in_ml += amount_ml
             blood_ret = cfg.blood_retention_fraction if retention_fraction is None else clamp01(retention_fraction)
-            retained_ml = amount_ml * blood_ret
+            donor_red_cells_ml = amount_ml * hematocrit
+            supernatant_ml = max(0.0, amount_ml - donor_red_cells_ml) * blood_ret
+            retained_ml = donor_red_cells_ml + supernatant_ml
             model.total_third_space_ml += max(0.0, amount_ml - retained_ml)
-            donor_red_cells_ml = hematocrit * retained_ml
             model.red_cell_volume_ml += donor_red_cells_ml
             # Donor MCHC is independent of the recipient's Hb/Hct ratio.
             model.hb_mass += donor_red_cells_ml * cfg.donor_mchc_g_dl / 100.0
             # Route protein-free SAGM supernatant through crystalloid kinetics while
             # keeping donor red cells 100% intravascular.
-            supernatant_ml = max(0.0, retained_ml - donor_red_cells_ml)
             if supernatant_ml > 0.0:
                 model.crystalloid.infuse(supernatant_ml, saline=False)
         else:
@@ -160,7 +160,8 @@ def step_intravascular_volume(
     """Advance crystalloid kinetics, urine, capillary leak, refill, and lung water."""
     cfg = model.config
     model.renal_perfusion = model._compute_renal_perfusion(map_prev, co_prev, sepsis_sev)
-    renal_factor = model.renal_perfusion * model.patient.renal_clearance_factor
+    renal_cl = model._renal_clearance_factor
+    renal_factor = model.renal_perfusion * renal_cl
     # Keep plasma losses within the hematocrit represented by the chemistry model.
     ext_vol = max(0.0, model.extracorporeal_volume_ml)
     iso_vol = model._isolated_cpb_vol_ml
@@ -169,7 +170,7 @@ def step_intravascular_volume(
     minimum_blood_volume = max(BLOOD_VOLUME_MIN + ext_vol, iso_vol + active_rbc / MAX_HEMATOCRIT)
     if model.crystalloid.central_ml > 0.0 or model.crystalloid.interstitial_ml > 0.0:
         cryst_elim_scale = (
-            model.patient.renal_clearance_factor
+            renal_cl
             * cfg.crystalloid_renal_scale
             * model._crystalloid_elimination_factor(co_prev, sepsis_sev)
         )
@@ -190,9 +191,6 @@ def step_intravascular_volume(
     fluid_shift = fluid_change + fluid_urine
     if fluid_shift != 0.0:
         model.fluids.shift_water(fluid_shift)
-    if fluid_urine > 0.0:
-        model.fluids.lose_urine(fluid_urine)
-        model.total_urine_out_ml += fluid_urine
     if fluid_sequestration != 0.0:
         model.total_third_space_ml += fluid_sequestration
     # On open-reservoir CPB, drained blood in the venous reservoir remains part of
@@ -208,18 +206,22 @@ def step_intravascular_volume(
         hypervol_diuresis = 1.0 + 1.8 * clamp01((vol_excess_r - 0.12) / 0.25)
         urine_ml_min = cfg.uop_ml_kg_hr * model.fluids.lean_mass_kg / 60.0 * hypervol_diuresis
     osmotic_ml_min = (
-        max(0.0, osmotic_diuresis_ml_min) if (cfg.vol_clearance is None and circulation > 0.0) else 0.0
+        max(0.0, osmotic_diuresis_ml_min) * clamp01(circulation / 0.05)
+        if (cfg.vol_clearance is None and circulation > 0.0)
+        else 0.0
     )
     urine_out_ml = min(
         (urine_ml_min * renal_factor + osmotic_ml_min) * dt_min,
         max(0.0, model.blood_volume - minimum_blood_volume),
     )
     blood_volume = model.blood_volume - urine_out_ml
-    if urine_out_ml > 0:
-        model.fluids.lose_urine(urine_out_ml)
+    total_urine_step = fluid_urine + urine_out_ml
+    if total_urine_step > 0.0:
+        model.fluids.lose_urine(total_urine_step)
+        model.total_urine_out_ml += total_urine_step
+    if urine_out_ml > 0.0:
         plasma_volume = max(1e-6, (model.blood_volume - iso_vol) - active_rbc)
         model.crystalloid.central_ml *= max(0.0, 1.0 - urine_out_ml / plasma_volume)
-        model.total_urine_out_ml += urine_out_ml
     # Meyfroidt 2019: brain death causes central diabetes insipidus (hypotonic polyuria
     # >2.5-3 mL/kg/h raising serum Na+) reversible with exogenous vasopressin/DDAVP.
     if model._brainstem_viability < 0.25 and cfg.vol_clearance is None and circulation > 0.0:

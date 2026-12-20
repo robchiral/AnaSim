@@ -76,6 +76,12 @@ class KineticVariability:
     q3: float = 1.0
     ke0: float = 1.0
 
+    def __post_init__(self) -> None:
+        for name in ("v1", "v2", "v3", "cl", "q2", "q3", "ke0"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+
 
 @dataclass(frozen=True, slots=True)
 class PropofolVariability(KineticVariability):
@@ -98,6 +104,18 @@ class HemodynamicVariability:
     resting_sympathetic_tone: float = 1.0
     preop_volume_fraction: float = 1.0
 
+    def __post_init__(self) -> None:
+        for name in ("propofol_tpr_c50", "sevoflurane_tpr_c50", "resting_sympathetic_tone", "preop_volume_fraction"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+        if (
+            isinstance(self.opioid_tpr_emax, bool)
+            or not math.isfinite(float(self.opioid_tpr_emax))
+            or float(self.opioid_tpr_emax) < 0.0
+        ):
+            raise ValueError("opioid_tpr_emax must be finite and non-negative")
+
 
 @dataclass(frozen=True, slots=True)
 class OpioidRateVariability:
@@ -106,6 +124,12 @@ class OpioidRateVariability:
     half_time: float = 1.0
     c25: float = 1.0
     gamma: float = 1.0
+
+    def __post_init__(self) -> None:
+        for name in ("half_time", "c25", "gamma"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +142,14 @@ class PatientVariability:
     # Multiplier on sevoflurane MAC and MAC-awake. Its BIS effect varies with the
     # propofol BIS C50.
     sevoflurane_mac: float = 1.0
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.sevoflurane_mac, bool)
+            or not math.isfinite(float(self.sevoflurane_mac))
+            or float(self.sevoflurane_mac) <= 0.0
+        ):
+            raise ValueError("sevoflurane_mac must be finite and positive")
 
 
 TYPICAL = PatientVariability()

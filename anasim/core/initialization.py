@@ -754,6 +754,7 @@ def _run_hidden_settle(
         nore_hr_settle
         + engine.hemo._hyperthermia_hr_add(engine.state.temp_c, engine.sepsis.severity)
     )
+    engine.hemo._smoothed_epi_only_hr = 0.0
     engine.hemo._epi_beta2_effect = 0.0
     engine.hemo._epi_venous_alpha = 0.0
     engine.hemo._epi_pulse_factor = 1.0

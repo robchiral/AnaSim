@@ -4,11 +4,13 @@ import json
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
 from anasim.local import DISCONNECT_SECONDS, LocalServer
+
+OPENER = build_opener(ProxyHandler({}))
 
 
 @pytest.fixture
@@ -27,14 +29,14 @@ def server(tmp_path):
 def request(server, kind, *, client="browser", **fields):
     body = json.dumps({"type": kind, "client": client, **fields}).encode()
     req = Request(server.url + "api", body, {"Content-Type": "application/json", "Origin": server.origin})
-    with urlopen(req, timeout=5) as response:
+    with OPENER.open(req, timeout=5) as response:
         return json.load(response)
 
 
 def test_native_session_recovers_waveforms_controls_and_recording(server, tmp_path):
-    with urlopen(server.url) as page:
+    with OPENER.open(server.url) as page:
         assert b"app.js" in page.read()
-    with urlopen(server.url + "runtime.json") as runtime:
+    with OPENER.open(server.url + "runtime.json") as runtime:
         assert json.load(runtime) == {"backend": "native"}
     assert request(server, "init")[0]["type"] == "ready"
     request(server, "create", params={"mode": "awake"})
@@ -122,5 +124,5 @@ def test_local_server_rejects_cross_origin_and_unscoped_requests(server):
         (Request(server.url + "../pyproject.toml"), 404),
     ):
         with pytest.raises(HTTPError) as err:
-            urlopen(req, timeout=3)
+            OPENER.open(req, timeout=3)
         assert err.value.code == expected_status

@@ -228,6 +228,7 @@ class AnesthesiaVentilator:
         self._measured: MeasuredBreath | None = None
         self._since_measured = 0.0
         self.samples = []  # Resolved (dt, dV L, Paw, flow L/min, absolute volume L).
+        self.flow_deltas: list[tuple[float, float]] = []  # Coarse (dt, dV L) intervals when collect_samples=False.
         self.muscle_pressure_area = 0.0
         self.capped_muscle_pressure_area = 0.0
         self.alveolar_pressure_area = 0.0
@@ -579,6 +580,7 @@ class AnesthesiaVentilator:
         if not math.isfinite(dt) or dt <= 0.0:
             return
         self.samples.clear()
+        self.flow_deltas.clear()
         self.muscle_pressure_area = 0.0
         self.capped_muscle_pressure_area = 0.0
         self.alveolar_pressure_area = 0.0
@@ -1011,6 +1013,8 @@ class AnesthesiaVentilator:
         # During CPR, oscillatory back-and-forth flow inflates cumulative
         # expired sums; use net excursion from end of inspiration (human cadaver study in Orlob 2021).
         vte = max(0.0, b.net_insp_end - b.net_volume) if b.cpr_oscillating else b.expired
+        if b.kind == "MANUAL" or (not b.cpr_oscillating and b.inspired < MIN_EXPIRATION_L):
+            vte = min(vte, b.inspired)
         period = self.mandatory_period_s
         if b.mandatory:
             self._mandatory_paw_peak = b.paw_peak
@@ -2350,7 +2354,10 @@ class AnesthesiaVentilator:
             and self._measured.kind == "MANUAL"
             and not self._measured.inspiring
             and self._since_exhalation >= 2.0 - 1e-12
-            and self._measured.expired >= MIN_EXPIRATION_L
+            and (
+                self._measured.expired >= MIN_EXPIRATION_L
+                or self._measured.inspired < MIN_EXPIRATION_L
+            )
             and (
                 (lung.elastic_pressure < 0.2 if self._cpr_active else abs(lung.elastic_pressure) < 0.2)
                 or (self._since_exhalation >= 4.0 - 1e-12 and abs(segment.flow(t)) * 60.0 < 0.05)
@@ -2358,7 +2365,7 @@ class AnesthesiaVentilator:
         ):
             provisional = not self._recent
             counted = self._finish(lung, push_recent=provisional, count_breath=True)
-            self._manual_settled = counted
+            self._manual_settled = counted or self._measured.inspired < MIN_EXPIRATION_L
             self._recent_provisional = counted and provisional
 
     def _on_trigger(self, lung) -> None:
@@ -2588,13 +2595,10 @@ class AnesthesiaVentilator:
                         measured.room_inspired += change * room_frac
                 else:
                     measured.expired -= change
-                    pmus_m = lung.effort.pmus()
-                    spont_cpr_active = (
-                        self._cpr_active
-                        and measured.kind == "SPONT"
-                        and measured.inspiring
-                        and (pmus_m[0] > 0.0 or pmus_m[1] > 0.0)
-                    )
+                    spont_cpr_active = False
+                    if self._cpr_active and measured.kind == "SPONT" and measured.inspiring:
+                        pmus_m = lung.effort.pmus()
+                        spont_cpr_active = pmus_m[0] > 0.0 or pmus_m[1] > 0.0
                     if not ((self._cpr_active and b is not None and b.inspiring) or spont_cpr_active):
                         measured.inspiring = False
                 if b is not None and b.inspiring and b.kind != "SPONT":
@@ -2635,6 +2639,21 @@ class AnesthesiaVentilator:
                             volume, _, _ = seg_sample(u)
                         samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
                         previous_volume = volume
+            else:
+                span = end - start
+                if abs(change) > 0.02 and span > 0.08:
+                    n_c = min(32, math.ceil(span / 0.08))
+                    c_dt = span / n_c
+                    prev_v = vol_start
+                    is_final = end == t
+                    fd_append = self.flow_deltas.append
+                    seg_vol = segment.volume
+                    for i in range(1, n_c + 1):
+                        v_cur = vt if (i == n_c and is_final) else seg_vol(start + i * c_dt)
+                        fd_append((c_dt, v_cur - prev_v))
+                        prev_v = v_cur
+                else:
+                    self.flow_deltas.append((span, change))
         if measured is not None:
             if isinstance(segment, PressureSegment) and segment.p1 == 0.0 and segment.rs == 0.0:
                 peak_paw = segment.p0

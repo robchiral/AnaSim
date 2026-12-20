@@ -41,8 +41,11 @@ def _endurance_minutes(
 
 
 def _rest(muscle: RespiratoryFatigue, seconds: int) -> None:
-    for _ in range(seconds):
-        muscle.step(1.0, 0.0)
+    remaining = float(seconds)
+    while remaining > 0.0:
+        dt = min(60.0, remaining)
+        muscle.step(dt, 0.0)
+        remaining -= dt
 
 
 @pytest.mark.clinical
@@ -264,7 +267,7 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
     advance_time(engine, 60.0, dt=1.0, monitors=False)
 
     engine.set_airway_obstruction(0.62)
-    advance_time(engine, 1500.0, dt=0.5, monitors=False)  # 25 min obstructed hypercapnic effort on O2
+    advance_time(engine, 1500.0, dt=2.0, monitors=False)  # 25 min obstructed hypercapnic effort on O2
     muscle = engine.resp_mech.effort.muscle
     tired = muscle.fatigue
     assert muscle.load > 0.15 and tired > 0.07
@@ -272,7 +275,7 @@ def test_obstructed_breathing_fatigues_and_pressure_support_restores_acute_capac
 
     engine.set_airway_obstruction(0.0)
     engine.set_vent_settings(rr=0.0, vt=0.0, peep=5.0, p_support=12.0, ie="1:2", mode="PSV")
-    advance_time(engine, 900.0, dt=0.5, monitors=False)  # 15 min PSV rescue
+    advance_time(engine, 900.0, dt=2.0, monitors=False)  # 15 min PSV rescue
     assert muscle.load < 0.05
     assert muscle.fast_fatigue < 0.01
     assert 0.01 < muscle.fatigue < 0.4 * tired

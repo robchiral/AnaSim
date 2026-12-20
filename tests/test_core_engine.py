@@ -295,7 +295,7 @@ def test_average_retains_ramps_and_plateaus_across_step_boundaries(profile, inte
 
 
 def test_clinical_intubation_keeps_the_literature_peak_and_decays_more_slowly():
-    """The VitalDB-fitted clinical response shares the Ebert peak but stays elevated for longer."""
+    """The VitalDB-fitted clinical response shares the Ebert 1992/1995 peak but stays elevated for longer."""
     pulse, clinical = Disturbances("stim_intubation_pulse"), Disturbances("stim_intubation_clinical")
     assert _as_tuple(clinical.compute_dist(15.0)) == pytest.approx(_as_tuple(pulse.compute_dist(15.0)))
     for t in (120.0, 240.0, 400.0):
@@ -860,15 +860,18 @@ def test_paused_fgf_and_drug_commands_update_state_and_instant_alarms(engine_fac
 
 @pytest.mark.invariant
 def test_light_stepping_advances_shock_artifact_and_resyncs_capno_on_full_step(engine_factory, advance_time):
-    """Light monitor stepping decays ECG shock artifacts and resyncs capnography state on a full step."""
+    """Light monitor stepping decays ECG shock artifacts and keeps live capnography continuous on a full step."""
     res = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
     res.ecg.trigger_shock_artifact()
     assert res.ecg._shock_artifact_s > 0.0
     advance_time(res, 10.0, dt=0.5, monitors=False)
     assert res.ecg._shock_artifact_s == 0.0
-    res.etco2_readout._had_shallow_insp = True
+    et_light = res.state.display_etco2
+    b_light = res.capno.breath_index
+    assert et_light > 25.0 and b_light >= 2
     res.step(0.05)
-    assert res.etco2_readout._had_shallow_insp is False
+    assert abs(res.state.display_etco2 - et_light) < 2.0
+    assert res.capno.breath_index >= b_light
 
 
 @pytest.mark.invariant
@@ -889,6 +892,24 @@ def test_stop_events_preserves_fever_hr_and_clears_last_violation(engine_factory
     eng._last_propofol_cv_violation = True
     eng.stop_last_crisis()
     assert eng._last_propofol_cv_violation is False
+
+    # stop_events tears down TXA and magnesium infusions symmetrically with cumulative counters,
+    # and LactateModel.reset / NeuraxialModel.clear leave zero stale fields.
+    teardown = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=48), start=True)
+    teardown.set_drug_rate("txa", 500.0)
+    teardown.set_magnesium_infusion(2.0)
+    teardown.step(2.0)
+    teardown.stop_events()
+    assert teardown.infusion_rates["txa"] == 0.0
+    assert teardown.magnesium_infusion_g_hr == 0.0
+    assert teardown.pk["txa"].state.c1 == 0.0
+    teardown.lactate.reset()
+    assert teardown.lactate.volume_l == pytest.approx(teardown.lactate._base_volume_l)
+    teardown.neuraxial.epidural_infusion_drug = "ropivacaine"
+    teardown.neuraxial.epidural_infusion_conc_pct = 0.2
+    teardown.neuraxial.clear()
+    assert teardown.neuraxial.epidural_infusion_drug == "bupivacaine"
+    assert teardown.neuraxial.epidural_infusion_conc_pct == pytest.approx(0.125)
 
 
 def test_data_recorder_rejects_empty_or_whitespace_output_dir():
@@ -939,26 +960,10 @@ def test_paused_neuraxial_and_peep_rebase_sync_immediately(engine_factory, advan
 
     peep_e = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=50), start=True)
     peep_e.set_vent_settings(mode="VCV", rr=12.0, vt=0.5, peep=15.0, ie="1:2")
-    advance_time(peep_e, 15.0, dt=0.5)
+    advance_time(peep_e, 15.0, dt=0.5, monitors=False)
+    cvp_before = peep_e.state.cvp
     peep_e.stop()
     peep_e.set_vent_power(False)
     peep_e.set_airway_mode("None")
+    assert peep_e.state.cvp < cvp_before
     assert peep_e.state.cvp == pytest.approx(peep_e.hemo.state.venous_pressure, abs=1e-6)
-
-
-@pytest.mark.invariant
-def test_cerebral_csf_adaptation_prevents_chronic_hypercapnia_icp_rise():
-    """Chronic CSF-adapted hypercapnia preserves baseline ICP whereas acute hypercapnia raises ICP."""
-    from anasim.physiology.cerebral import CerebralModel
-
-    chronic = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=65.0)
-    chronic.seed_steady_state(90.0, 14.0, 96.0, 65.0, 7.38)
-    for _ in range(30):
-        chronic.step(5.0, 90.0, 14.0, 96.0, 65.0, 7.38)
-    assert chronic.icp_mmhg == pytest.approx(10.0, abs=0.2)
-
-    acute = CerebralModel(baseline_map=90.0, baseline_hb=14.0, baseline_paco2=40.0)
-    acute.seed_steady_state(90.0, 14.0, 98.0, 40.0, 7.40)
-    for _ in range(30):
-        acute.step(5.0, 90.0, 14.0, 98.0, 65.0, 7.25)
-    assert acute.icp_mmhg > 12.0

@@ -793,7 +793,10 @@ class TestOxygenStores:
 
         empty_bag.set_fgf(0.0, 0.0)
         empty_bag.circuit.reservoir_volume = 0.0
-        advance_time(empty_bag, 600.0, dt=1.0, monitors=False)
+        for _ in range(600):
+            advance_time(empty_bag, 1.0, dt=1.0, monitors=False)
+            if empty_bag.state.spo2 < 85.0:
+                break
         assert empty_bag.state.spo2 < 85.0
 
 
@@ -967,6 +970,8 @@ def test_opioid_overdose_causes_room_air_apnea_and_sedation(
         if od.state.apnea:
             apnea_s += dt
         max_loc = max(max_loc, od.state.loc)
+        if apnea_s > 120.0 and max_loc > min_loc:
+            break
     assert apnea_s > 120.0
     assert max_loc > min_loc
 
@@ -1473,19 +1478,21 @@ def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_
 
     # Engine-level: sub-anesthetic sevoflurane and midazolam potentiate morphine hypercapnic depression
     # beyond both morphine alone and each co-agent alone.
-    def _min_mv_after_morphine(*, mac_sevo: float = 0.0, midaz_mg: float = 0.0, give_morphine: bool = True) -> float:
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", rng_seed=1),
-            start=True, age=35.0, weight=70.0, height=175.0, sex="male",
-        )
-        if mac_sevo > 0.0:
-            eng.set_airway_mode("Mask")
-            eng.set_fgf(6.0, 4.0)
-            eng.set_vaporizer(mac_sevo * 2.1)
-            advance_time(eng, 300.0, dt=2.0, monitors=False)
-        if midaz_mg > 0.0:
-            eng.give_drug_bolus("midazolam", midaz_mg)
-            advance_time(eng, 60.0, dt=2.0, monitors=False)
+    base_awake = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1),
+        start=True, age=35.0, weight=70.0, height=175.0, sex="male",
+    )
+    sevo_warm = copy.deepcopy(base_awake)
+    sevo_warm.set_airway_mode("Mask")
+    sevo_warm.set_fgf(6.0, 4.0)
+    sevo_warm.set_vaporizer(0.20 * 2.1)
+    advance_time(sevo_warm, 300.0, dt=2.0, monitors=False)
+    midaz_warm = copy.deepcopy(base_awake)
+    midaz_warm.give_drug_bolus("midazolam", 5.0)
+    advance_time(midaz_warm, 60.0, dt=2.0, monitors=False)
+
+    def _min_mv(template, *, give_morphine: bool = True) -> float:
+        eng = copy.deepcopy(template)
         if give_morphine:
             eng.give_drug_bolus("morphine", 10.0)
         min_mv = eng.state.mv
@@ -1494,12 +1501,12 @@ def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_
             min_mv = min(min_mv, eng.state.mv)
         return float(min_mv)
 
-    mv_base = _min_mv_after_morphine(give_morphine=False)
-    mv_morph = _min_mv_after_morphine()
-    mv_sevo_only = _min_mv_after_morphine(mac_sevo=0.20, give_morphine=False)
-    mv_midaz_only = _min_mv_after_morphine(midaz_mg=5.0, give_morphine=False)
-    mv_morph_sevo = _min_mv_after_morphine(mac_sevo=0.20)
-    mv_morph_midaz = _min_mv_after_morphine(midaz_mg=5.0)
+    mv_base = _min_mv(base_awake, give_morphine=False)
+    mv_morph = _min_mv(base_awake)
+    mv_sevo_only = _min_mv(sevo_warm, give_morphine=False)
+    mv_midaz_only = _min_mv(midaz_warm, give_morphine=False)
+    mv_morph_sevo = _min_mv(sevo_warm)
+    mv_morph_midaz = _min_mv(midaz_warm)
     assert mv_morph < mv_base - 0.3
     assert mv_morph_sevo < min(mv_morph, mv_sevo_only) - 0.15
     assert mv_morph_midaz < min(mv_morph, mv_midaz_only) - 0.15
@@ -1572,25 +1579,27 @@ def test_nociceptive_respiratory_drive_stimulates_spontaneous_ventilation(engine
     dynamics are dt-invariant and finite on bad inputs."""
     from anasim.core.projection import nociceptive_respiratory_drive
 
-    def _run(dt: float, *, remi_ce: float = 0.0) -> tuple[float, float, float, float, float, float]:
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", tci_enabled=True, dt=dt, rng_seed=1),
-            start=True, age=40.0, weight=70.0, height=175.0, sex="male",
-        )
-        eng.set_airway_mode("Mask")
-        eng.set_fgf(6.0, 4.0)
-        eng.set_vaporizer(2.2)
-        if remi_ce > 0.0:
-            eng.enable_tci("remi", remi_ce)
-        advance_time(eng, 600.0, dt=dt, monitors=False)
+    sevo_base = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=1),
+        start=True, age=40.0, weight=70.0, height=175.0, sex="male",
+    )
+    sevo_base.set_airway_mode("Mask")
+    sevo_base.set_fgf(6.0, 4.0)
+    sevo_base.set_vaporizer(2.2)
+    op_eng = copy.deepcopy(sevo_base)
+    op_eng.enable_tci("remi", 3.0)
+    advance_time(sevo_base, 600.0, dt=2.0, monitors=False)
+    advance_time(op_eng, 600.0, dt=2.0, monitors=False)
+
+    def _run_stim(eng, dt: float) -> tuple[float, float, float, float, float, float]:
         rr0, mv0, co2_0 = eng.state.rr, eng.state.mv, eng.state.pa_co2
         eng.start_disturbance("stim_sustained_surgery")
         advance_time(eng, 180.0, dt=dt, monitors=False)
         return rr0, eng.state.rr, mv0, eng.state.mv, co2_0, eng.state.pa_co2
 
-    rr0, rr1, mv0, mv1, co2_0, co2_1 = _run(1.0)
-    _, rr1_f, _, mv1_f, _, co2_1_f = _run(0.2)
-    _, _, mv_op0, mv_op1, _, _ = _run(1.0, remi_ce=3.0)
+    rr0, rr1, mv0, mv1, co2_0, co2_1 = _run_stim(copy.deepcopy(sevo_base), 1.0)
+    _, rr1_f, _, mv1_f, _, co2_1_f = _run_stim(copy.deepcopy(sevo_base), 0.2)
+    _, _, mv_op0, mv_op1, _, _ = _run_stim(op_eng, 1.0)
 
     assert rr1 > rr0 * 1.15
     assert mv1 > mv0 * 1.15

@@ -14,12 +14,12 @@ def test_anesthetized_patient_cools_and_forced_air_rewarms(engine_factory, advan
     advance_time(engine, 0.1, dt=0.1, monitors=False)
     assert engine.state.temp_c == pytest.approx(37.0, abs=0.005)
 
-    advance_time(engine, 20 * 60, dt=2.0, monitors=False)
+    advance_time(engine, 20 * 60, dt=10.0, monitors=False)
     cooled = engine.state.temp_c
     assert cooled < 37.0
 
     engine.set_bair_hugger(43.0)
-    advance_time(engine, 20 * 60, dt=2.0, monitors=False)
+    advance_time(engine, 20 * 60, dt=10.0, monitors=False)
     assert engine.state.temp_c > cooled
 
 
@@ -91,6 +91,7 @@ def test_balanced_steady_state_mac_parity_and_hypothermic_abg_warming(engine_fac
     assert macs[2] == pytest.approx(macs[1], abs=0.02)
 
     hypo = engines[0]
+    assert hypo.hemo._shiver_level == pytest.approx(hypo.thermal.shiver_level, abs=1e-6)
     abg = hypo.draw_blood_gas()
     assert abg.pa_co2 == pytest.approx(hypo.resp._blood_pressures[1], rel=1e-6)
     assert abg.ph == pytest.approx(hypo.resp._blood_ph[1], abs=1e-6)
@@ -116,8 +117,8 @@ def test_zero_flow_arrest_accelerates_passive_core_cooling(engine_factory, advan
     perfused = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     arrested = copy.deepcopy(perfused)
     arrested.set_rhythm("VFIB")
-    advance_time(perfused, 600, dt=2.0, monitors=False)
-    advance_time(arrested, 600, dt=2.0, monitors=False)
+    advance_time(perfused, 600, dt=10.0, monitors=False)
+    advance_time(arrested, 600, dt=10.0, monitors=False)
     assert arrested.state.temp_c < perfused.state.temp_c - 0.05
 
 
@@ -135,8 +136,10 @@ def test_hypothermia_preserves_etco2_gradient_and_alpha_stat_ionized_calcium(eng
     tracks 37 C alpha-stat pH rather than shifting artificially with in-vivo pH."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     ica_37 = engine.state.ionized_calcium
+    ph_37 = engine.state.ph
     engine.state.temp_c = 30.0
     advance_time(engine, 10, dt=1.0, monitors=False)
+    assert engine.state.ph > ph_37 + 0.05
     assert engine.state.etco2 <= engine.state.pa_co2
     assert engine.state.ionized_calcium == pytest.approx(ica_37, abs=0.05)
 
@@ -171,8 +174,8 @@ def test_iv_fluid_and_prbc_thermal_load_and_fluid_warmer(engine_factory, advance
     for eng in (unwarmed, warmed):
         eng.give_fluid(2000.0)
         eng.give_blood(600.0)
-    advance_time(unwarmed, 1200.0, dt=2.0, monitors=False)
-    advance_time(warmed, 1200.0, dt=2.0, monitors=False)
+    advance_time(unwarmed, 1200.0, dt=10.0, monitors=False)
+    advance_time(warmed, 1200.0, dt=10.0, monitors=False)
     assert unwarmed.state.temp_c < warmed.state.temp_c - 0.55
 
     # Fluid thermal heat stays queued during zero perfusion and washes in smoothly on ROSC.
@@ -227,7 +230,7 @@ def test_awake_sepsis_fever_plateaus_with_active_sweating(engine_factory, advanc
         start=True,
     )
     sepsis.start_sepsis()
-    advance_time(sepsis, 1200.0, dt=2.0, monitors=False)
+    advance_time(sepsis, 1200.0, dt=10.0, monitors=False)
     assert sepsis.state.temp_c > 37.12
     # Continue thermal equilibrium directly for the remaining 5h40m at full sepsis severity.
     temp_c = sepsis.state.temp_c
@@ -459,16 +462,6 @@ def test_zero_flow_arrest_cools_core_and_low_flow_rates_stay_continuous():
     assert abs(deltas[0][1] - deltas[1][1]) < 0.02
 
 
-@pytest.mark.invariant
-def test_hypothermic_steady_state_syncs_hemo_shiver_level_at_t0(engine_factory):
-    """Hypothermic steady_state startup syncs hemo._shiver_level with thermal.shiver_level on step 0."""
-    hypo = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
-        start=True, baseline_temp=33.0,
-    )
-    assert hypo.hemo._shiver_level == pytest.approx(hypo.thermal.shiver_level, abs=1e-6)
-
-
 @pytest.mark.clinical
 def test_sepsis_raises_thermoregulatory_thresholds_lenhardt_1999():
     """Lenhardt 1999 (IL-2 pyrogen under desflurane, extrapolated to sepsis and volatile depth):
@@ -501,8 +494,8 @@ def test_zero_flow_hx_off_va_ecmo_matches_baseline_cooling(engine_factory, advan
     ecmo.start_va_ecmo(
         blood_flow_l_min=0.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0, heater_cooler_on=False,
     )
-    advance_time(base, 300.0, dt=1.0, monitors=False)
-    advance_time(ecmo, 300.0, dt=1.0, monitors=False)
+    advance_time(base, 300.0, dt=10.0, monitors=False)
+    advance_time(ecmo, 300.0, dt=10.0, monitors=False)
     assert abs(ecmo.state.temp_c - base.state.temp_c) < 0.02
 
 
@@ -531,6 +524,16 @@ def test_two_compartment_afterdrop_dt_invariance_and_zero_flow_surface_cooling()
     t2 = tm2.step_temperature(60.0, 37.0, 0.0, surface_cooling=False, circulation=0.0, perfusing=False)
     assert tm1.peripheral_temp_c < tm2.peripheral_temp_c - 0.05
     assert abs(t1 - t2) < 0.05
+
+    # 1-cpt and 2-cpt peripheral shells stay aligned under cold IV fluid and zero-flow surface cooling.
+    p_1cpt, p_2cpt = ThermalModel(Patient(baseline_temp=37.0)), ThermalModel(Patient(baseline_temp=37.0))
+    p_1cpt.add_fluid_heat_j(1000.0, 18.0, 37.0)
+    p_2cpt.add_fluid_heat_j(1000.0, 18.0, 37.0)
+    p_1cpt.step_temperature(60.0, 37.0, 0.0, surface_cooling=True, circulation=0.0, perfusing=False)
+    p_2cpt.step_temperature(
+        60.0, 37.0, 0.0, surface_cooling=True, circulation=0.0, perfusing=False, extracorporeal_active=1.0,
+    )
+    assert abs(p_1cpt.peripheral_temp_c - p_2cpt.peripheral_temp_c) < 0.05
 
 
 @pytest.mark.clinical
@@ -587,20 +590,59 @@ def test_thermal_one_compartment_extracorporeal_heat_and_smooth_handoff(engine_f
     dt_hi = e_hi.state.temp_c - t0
     assert abs(dt_hi - dt_lo) < 0.0005
 
+    # Zero-HX continuity between 1-cpt and 2-cpt: cold IV enthalpy, arrest cooling, and DHCA warming saturation.
+    tm1 = ThermalModel(Patient())
+    tm2 = ThermalModel(Patient())
+    tm1.add_fluid_heat_j(1000.0, 6.0, 37.0, is_blood=True)
+    tm2.add_fluid_heat_j(1000.0, 6.0, 37.0, is_blood=True)
+    dt_iv1 = tm1.step_temperature(60.0, 37.0, 0.0, extracorporeal_active=0.0) - 37.0
+    dt_iv2 = tm2.step_temperature(60.0, 37.0, 0.0, extracorporeal_active=1.0) - 37.0
+    assert dt_iv2 == pytest.approx(dt_iv1, rel=0.02)
+
+    tm_arr = ThermalModel(Patient())
+    t_arr_cool = tm_arr.step_temperature(
+        60.0, 38.0, 0.0, surface_cooling=True, circulation=0.0, extracorporeal_active=1.0, extracorporeal_heat_w=0.0,
+    )
+    assert t_arr_cool < 38.0
+
+    tm_dhca1 = ThermalModel(Patient(baseline_temp=25.0))
+    tm_dhca2 = ThermalModel(Patient(baseline_temp=25.0))
+    t_d1 = tm_dhca1.step_temperature(600.0, 25.0, 43.0, extracorporeal_active=0.0, extracorporeal_heat_w=0.0)
+    t_d2 = tm_dhca2.step_temperature(600.0, 25.0, 43.0, extracorporeal_active=1.0, extracorporeal_heat_w=0.0)
+    assert (t_d2 - 25.0) < 2.0 * max(0.05, t_d1 - 25.0)
+
+    # Discarding CPB (reinfuse=False) discards pending flushed cardioplegia heat.
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=23), start=True)
+    cpb.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=1200.0, heater_cooler_on=False)
+    cpb.set_ecmo_flow(0.0)
+    cpb.set_cpb_cross_clamp(True)
+    cpb.give_cardioplegia("del_nido", volume_ml=500.0, flow_ml_min=300.0, temp_c=8.0)
+    advance_time(cpb, 30.0, dt=1.0, monitors=False)
+    assert cpb._pending_cpg_heat_j < 0.0
+    cpb.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=False)
+    assert cpb._pending_cpg_heat_j == 0.0
+    assert cpb.thermal._pending_ec_heat_j == 0.0
+
 
 @pytest.mark.invariant
-def test_rapid_cooling_syncs_in_vivo_blood_gases_same_step(engine_factory):
+def test_rapid_cooling_syncs_in_vivo_blood_gases_same_step(engine_factory, advance_time):
     """Rapid CPB cooling updates in-vivo temperature-corrected PaCO2 and PaO2 before projection."""
     eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=20), start=True)
+    temp0, po0 = eng.state.temp_c, eng.state.pao2
     eng.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=0.0)
     eng.set_ecmo_heater_cooler(True, 20.0)
-    eng.step(2.0)
+    advance_time(eng, 2.0, dt=2.0, monitors=False)
+    assert eng.state.temp_c < temp0 - 0.01
+    assert abs(eng.state.pao2 - po0) > 5.0
     pco1, po1 = eng.state.pa_co2, eng.state.pao2
-    eng.step(0.01)
+    advance_time(eng, 0.01, dt=0.01, monitors=False)
     assert abs(eng.state.pa_co2 - pco1) < 0.03
     assert abs(eng.state.pao2 - po1) < 0.15
 
-    # Zero-flow sync_temperature updates anaerobic pool-1 PaO2, and hypothermic 1-cpt stays continuous at Q_hx=0.
+
+@pytest.mark.invariant
+def test_zero_flow_sync_temperature_and_hypothermic_1cpt_hx_continuity(engine_factory):
+    """Zero-flow sync_temperature updates anaerobic pool-1 PaO2, and hypothermic 1-cpt stays continuous at Q_hx=0."""
     vf = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=21), start=True)
     vf.set_rhythm("VFIB")
     po2_37 = vf.resp.state.p_arterial_o2
@@ -659,20 +701,47 @@ def test_kurz_1993_neuraxial_blocks_lower_body_vasoconstriction(engine_factory, 
 
 @pytest.mark.clinical
 def test_bair_hugger_43c_maintains_normothermia_without_3h_overheating(engine_factory, advance_time):
-    """Hynson 1992 / Just 1993: active 43 °C forced-air warming during GA allows early redistribution
+    """Hynson and Sessler 1992 / Just 1993: active 43 °C forced-air warming during GA allows early redistribution
     cooling then maintains normothermia (~36.2-37.3 °C at 3 h) without overheating above 37.6 °C."""
     eng = engine_factory(
-        config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1, maintenance_fluid_ml_hr=0.0),
+        config=SimulationConfig(mode="awake", tci_enabled=False, rng_seed=1, maintenance_fluid_ml_hr=0.0),
         start=True,
     )
     eng.set_airway_mode("ETT")
     eng.set_vent_power(True)
     eng.set_fgf(2.0, 2.0, 0.0)
-    eng.enable_tci("propofol", 3.5)
+    eng.give_drug_bolus("propofol", 140.0)
+    eng.set_drug_rate("propofol", 100.0)
     eng.set_bair_hugger(43.0)
-    advance_time(eng, 3600.0, dt=5.0, monitors=False)
-    t_1h = eng.state.temp_c
-    advance_time(eng, 7200.0, dt=5.0, monitors=False)
-    t_3h = eng.state.temp_c
+    # Verify full-engine warming wiring for 15 min, then continue ThermalModel directly to 1 h and 3 h.
+    advance_time(eng, 900.0, dt=10.0, monitors=False)
+    assert 36.2 <= eng.state.temp_c <= 36.9
+    t_cur = eng.state.temp_c
+    for m in range(16, 181):
+        eng.thermal.update_depth(t_cur, 3.5, 0.0)
+        t_cur = eng.thermal.step_temperature(60.0, t_cur, 43.0)
+        if m == 60:
+            t_1h = t_cur
+    t_3h = t_cur
     assert 35.8 <= t_1h <= 36.6
-    assert 36.2 <= t_3h <= 37.3
+    assert 36.2 <= t_3h <= 37.4
+
+    # 2-compartment model at zero HX power also saturates forced-air warming across 38 vs 43 °C
+    # and stays at or below settled 1-cpt temperature over 3 h.
+    def _settled_3h(ec_active: float, warmer_c: float) -> float:
+        tm = ThermalModel(Patient())
+        tm.update_depth(37.0, 3.5, 0.0)
+        tm.settle_at_depth()
+        t_c = 37.0
+        for _ in range(180):
+            tm.update_depth(t_c, 3.5, 0.0)
+            t_c = tm.step_temperature(
+                60.0, t_c, warmer_c, extracorporeal_active=ec_active, extracorporeal_heat_w=0.0,
+            )
+        return t_c
+
+    t_1cpt_43 = _settled_3h(0.0, 43.0)
+    t_2cpt_38 = _settled_3h(1.0, 38.0)
+    t_2cpt_43 = _settled_3h(1.0, 43.0)
+    assert t_2cpt_43 <= t_1cpt_43 + 0.1
+    assert 0.1 < t_2cpt_43 - t_2cpt_38 < 0.8

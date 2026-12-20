@@ -51,6 +51,16 @@ class CerebralModel:
     CO2_RECOVERY_MAX_TAU_S = 1800.0
 
     def __init__(self, baseline_hb: float, baseline_paco2: float = 40.0, baseline_map: float = 90.0):
+        for name, val in (
+            ("baseline_hb", baseline_hb),
+            ("baseline_paco2", baseline_paco2),
+            ("baseline_map", baseline_map),
+        ):
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+        baseline_hb = float(baseline_hb)
+        baseline_paco2 = float(baseline_paco2)
+        baseline_map = float(baseline_map)
         self.baseline_hb = baseline_hb
         self.baseline_map = baseline_map
         htn_excess = max(0.0, baseline_map - 90.0)
@@ -103,6 +113,7 @@ class CerebralModel:
         outflow_pressure = max(self.icp_mmhg, venous_pressure)
         cpp = map_mmhg - outflow_pressure
         pressure = clamp01((cpp - self._ccp_shift) / self._cpp_span)
+        upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2
         temp_q10 = 2.3 ** ((clamp(temp_c, 15.0, 42.0) - 37.0) / 10.0) if temp_c != 37.0 else 1.0
         cmro2 = max(0.15, max(0.15, temp_q10) * (1.0 - 0.35 * clamp01(anesthetic_depth)))
@@ -111,7 +122,7 @@ class CerebralModel:
         hypoxic_cbf = min(2.0, resting_cbf * min(1.5, 1.0 + 1.5 * max(0.0, 1.0 - oxygen) * dilator_reserve))
         base_cbf = max(resting_cbf, hypoxic_cbf)
         cbf = min(2.0, base_cbf)
-        cbf_actual = pressure * cbf
+        cbf_actual = pressure * cbf * upper_breakthrough
         if temp_c < 36.0:
             hypo_blend = clamp01((36.0 - temp_c) / 6.0)
             pco2_excess = clamp01((max(10.0, pa_co2) - 46.0) / 14.0)
@@ -272,9 +283,9 @@ class CerebralModel:
         # collapses cortical function, LOC, or BIS faster than untreated zero-flow arrest.
         elec_target = min(supply_ratio, cpr_cap * oxygen) if cpr_cap is not None else supply_ratio
         n_sub = (
-            max(1, math.ceil(dt / 1.0))
+            max(1, math.ceil(dt / 0.25))
             if (
-                dt > 1.0
+                dt > 0.25
                 and (
                     supply_ratio < 0.42
                     or self.tissue_oxygen < 0.42
@@ -378,29 +389,32 @@ class CerebralModel:
             or self.co2_narcosis >= 0.5
             or self.hypercapnic_coma_s > 0.0
         ):
-            prolonged = (
-                clamp01((self.hypercapnic_coma_s - self.PROLONGED_NARCOSIS_ONSET_S) / self.PROLONGED_NARCOSIS_SPAN_S)
-                if self.hypercapnic_coma_s > self.PROLONGED_NARCOSIS_ONSET_S
-                else 0.0
-            )
-            recovery_tau = self.CO2_RESPONSE_TAU_S + (self.CO2_RECOVERY_MAX_TAU_S - self.CO2_RESPONSE_TAU_S) * prolonged
-            if target_co2 != self.co2_narcosis:
-                co2_tau = self.CO2_RESPONSE_TAU_S if target_co2 >= self.co2_narcosis else recovery_tau
-                self.co2_narcosis += (target_co2 - self.co2_narcosis) * -math.expm1(-dt / co2_tau)
-            if self.co2_narcosis >= 0.5 and target_co2 >= 0.5:
-                self.hypercapnic_coma_s = min(
-                    self.PROLONGED_NARCOSIS_ONSET_S + self.PROLONGED_NARCOSIS_SPAN_S,
-                    self.hypercapnic_coma_s + dt * clamp01((self.co2_narcosis - 0.5) / 0.3),
+            n_co2 = max(1, math.ceil(dt / 0.25)) if dt > 0.25 else 1
+            co2_sub_dt = dt / n_co2
+            for _ in range(n_co2):
+                prolonged = (
+                    clamp01((self.hypercapnic_coma_s - self.PROLONGED_NARCOSIS_ONSET_S) / self.PROLONGED_NARCOSIS_SPAN_S)
+                    if self.hypercapnic_coma_s > self.PROLONGED_NARCOSIS_ONSET_S
+                    else 0.0
                 )
-            elif target_co2 < 0.5 and self.hypercapnic_coma_s > 0.0:
-                self.hypercapnic_coma_s *= math.exp(-dt / (2.0 * self.CO2_RECOVERY_MAX_TAU_S))
-            # Deeper hypercapnic coma depresses medullary breathing toward shallow
-            # hypoventilation (Westlake 1955; Sieker and Hickam 1956).
-            if target_resp_dep != self.co2_respiratory_depression:
-                resp_tau = self.CO2_RESPONSE_TAU_S if target_resp_dep >= self.co2_respiratory_depression else recovery_tau
-                self.co2_respiratory_depression += (
-                    (target_resp_dep - self.co2_respiratory_depression) * -math.expm1(-dt / resp_tau)
-                )
+                recovery_tau = self.CO2_RESPONSE_TAU_S + (self.CO2_RECOVERY_MAX_TAU_S - self.CO2_RESPONSE_TAU_S) * prolonged
+                if target_co2 != self.co2_narcosis:
+                    co2_tau = self.CO2_RESPONSE_TAU_S if target_co2 >= self.co2_narcosis else recovery_tau
+                    self.co2_narcosis += (target_co2 - self.co2_narcosis) * -math.expm1(-co2_sub_dt / co2_tau)
+                if self.co2_narcosis >= 0.5 and target_co2 >= 0.5:
+                    self.hypercapnic_coma_s = min(
+                        self.PROLONGED_NARCOSIS_ONSET_S + self.PROLONGED_NARCOSIS_SPAN_S,
+                        self.hypercapnic_coma_s + co2_sub_dt * clamp01((self.co2_narcosis - 0.5) / 0.3),
+                    )
+                elif target_co2 < 0.5 and self.hypercapnic_coma_s > 0.0:
+                    self.hypercapnic_coma_s *= math.exp(-co2_sub_dt / (2.0 * self.CO2_RECOVERY_MAX_TAU_S))
+                # Deeper hypercapnic coma depresses medullary breathing toward shallow
+                # hypoventilation (Westlake 1955; Sieker and Hickam 1956).
+                if target_resp_dep != self.co2_respiratory_depression:
+                    resp_tau = self.CO2_RESPONSE_TAU_S if target_resp_dep >= self.co2_respiratory_depression else recovery_tau
+                    self.co2_respiratory_depression += (
+                        (target_resp_dep - self.co2_respiratory_depression) * -math.expm1(-co2_sub_dt / resp_tau)
+                    )
         # Reversible neuroglycopenic cortical slowing and coma below a calibrated 42 mg/dL
         # threshold (awake T1DM EEG slowing at median 36 mg/dL, nadir 25 mg/dL in Pramming 1988;
         # cognitive dysfunction near 43-49 mg/dL in Mitrakou 1991; 120 s / 300 s onset/recovery

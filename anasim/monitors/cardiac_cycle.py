@@ -92,6 +92,7 @@ class CardiacCycle:
         self._agonal_spread = 0.0
         self._paced_capture = False
         self._last_beats_started = 0
+        self._last_beat_events: list[tuple[float, float, float]] = []
         self._last_hr = -1.0
         self._last_hr_mean_rr = self._rr_interval_s
         self._last_cond_failure = -1.0
@@ -169,7 +170,7 @@ class CardiacCycle:
     def _restart(
         self, hr: float, rhythm_type: RhythmType, *, paced_capture: bool = False,
     ) -> CardiacCycleSample:
-        safe_hr = min(400.0, float(hr)) if math.isfinite(hr) else 0.0
+        safe_hr = min(400.0, float(hr)) if math.isfinite(hr) else (400.0 if hr > 0.0 else 0.0)
         self._initialized = True
         self._rhythm_type = rhythm_type
         self._paced_capture = bool(paced_capture)
@@ -257,12 +258,15 @@ class CardiacCycle:
         organized = rhythm_org and hr > 0.0
         seeded_beat = False
         self._last_beats_started = 0
+        if self._last_beat_events:
+            self._last_beat_events.clear()
         if not self._initialized or rhythm_type is not self._rhythm_type or organized != self._organized:
             # An organized rhythm change keeps the monitor's rate history.
             self._restart(hr, rhythm_type, paced_capture=paced)
             if not self._organized:
                 return False
             seeded_beat = True
+            self._last_beat_events.append((0.0, self._rr_interval_s, self._stroke_fraction))
 
         if not organized:
             return False
@@ -300,6 +304,7 @@ class CardiacCycle:
                 completed_rr, rhythm_type, paced_capture=paced,
             )
             self._rr_interval_s = self._next_rr(hr, rhythm_type, paced_capture=paced)
+            self._last_beat_events.append((dt - self._elapsed_s, self._rr_interval_s, self._stroke_fraction))
             beat_started = True
             beats_started += 1
         self._last_beats_started = beats_started
@@ -328,8 +333,12 @@ class CardiacCycle:
         """Advance the beat clock and report any beat boundaries crossed."""
         if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("cardiac cycle dt must be finite and greater than zero")
-        hr = min(400.0, float(hr)) if math.isfinite(hr) else 0.0
-        conduction_failure = conduction_failure if math.isfinite(conduction_failure) else 0.0
+        hr = min(400.0, float(hr)) if math.isfinite(hr) else (400.0 if hr > 0.0 else 0.0)
+        conduction_failure = (
+            conduction_failure
+            if math.isfinite(conduction_failure)
+            else (1.0 if conduction_failure > 0.0 else 0.0)
+        )
         beat_started = self._step_internal(dt, hr, rhythm_type, conduction_failure, bool(paced_capture))
         return self._sample(beat_started=beat_started)
 

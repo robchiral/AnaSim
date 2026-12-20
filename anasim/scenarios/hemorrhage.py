@@ -1,6 +1,6 @@
 """Intraoperative hemorrhage and hypovolemic shock scenario."""
 
-from anasim.core.action_log import ACTION_FLUID
+from anasim.core.action_log import ACTION_FLUID, ActionLog
 
 from .base import (
     CRISIS_BRIEFING,
@@ -35,6 +35,7 @@ def _prepare_hemorrhage(engine) -> None:
         engine, _PREROLL_S, dt=2.0, settle_s=15.0, sample_interval_s=5.0, preserve_blood_out=True,
     )
     engine.stop_hemorrhage()
+    engine.actions = ActionLog()
 
 
 def _require_volume_replacement(engine) -> tuple[bool, str]:

@@ -35,6 +35,18 @@ class CrystalloidKinetics:
     _cached_age: float = field(default=-1.0, init=False, repr=False, compare=False)
     _cached_age_factor: float = field(default=1.0, init=False, repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        for name in ("central_ml", "interstitial_ml"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
+            setattr(self, name, float(val))
+        for name in ("saline_fraction", "dextrose_fraction"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not math.isfinite(float(val)) or not (0.0 <= float(val) <= 1.0):
+                raise ValueError(f"{name} must be finite and between 0 and 1")
+            setattr(self, name, float(val))
+
     def infuse(self, volume_ml: float, saline: bool, *, dextrose: bool = False) -> None:
         if not math.isfinite(volume_ml) or volume_ml <= 0.0:
             return

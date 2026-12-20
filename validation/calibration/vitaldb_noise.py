@@ -215,13 +215,12 @@ def _extract_preinduction_cuff_pairs(
 ) -> dict[str, Any]:
     """Cross-check within-patient cuff SD from repeated pre-induction NIBP readings."""
     diffs: list[float] = []
-    per_patient_within: list[np.ndarray] = []
     n_cases = 0
     for cid in case_ids:
         tm = trks.get(cid, {})
         if "Solar8000/NIBP_MBP" not in tm or not is_track_cached(tm["Solar8000/NIBP_MBP"]):
             continue
-        # Determine propofol onset from Orchestra/PPF20_RATE when present; otherwise use first 15 min.
+        # Determine propofol onset from Orchestra/PPF20_RATE; skip cases without a valid delivery onset.
         onset: float | None = None
         if "Orchestra/PPF20_RATE" in tm and is_track_cached(tm["Orchestra/PPF20_RATE"]):
             try:
@@ -240,7 +239,6 @@ def _extract_preinduction_cuff_pairs(
             continue
         n_cases += 1
         arr = np.asarray(keep_v, dtype=float)
-        per_patient_within.append(arr)
         for k in range(len(arr) - 1):
             if 45.0 <= keep_t[k + 1] - keep_t[k] <= 600.0:
                 d = float(arr[k + 1] - arr[k])
@@ -385,7 +383,7 @@ def _analyze_arterial_residuals(
         arrays[f"sbp_res_bw{bw}"] = sbp_res.astype(np.float32)
         arrays[f"map_res_bw{bw}"] = map_res.astype(np.float32)
 
-        # 2-s subsampled AR(1) and AR(2) diagnostics (Solar8000 native 2-s cadence)
+        # 2-s subsampled AR(1) diagnostic (Solar8000 native 2-s cadence)
         r2 = sbp_res[:, ::2]
         sd_1s = float(np.std(sbp_res))
         sd_2s = float(np.std(r2))
@@ -405,7 +403,6 @@ def _analyze_arterial_residuals(
         map_1min = map_res[:, 60:360].reshape(len(map_res), 5, 60).mean(axis=2)
         map_1min_sd = float(np.std(map_1min))
 
-        # Compare against naive i.i.d. 10-s white noise of same 10-s SD (to verify autocorrelation impact)
         summary[f"bw_{bw}s"] = {
             "sbp_1s_sd_mmhg": sd_1s,
             "sbp_2s_sd_mmhg": sd_2s,
@@ -434,7 +431,6 @@ def main() -> None:
     # 1. Cuff error decomposition on retained TIVA + Sevo cases with paired arterial lines
     per_pat_art: list[np.ndarray] = []
     per_pat_err: list[np.ndarray] = []
-    per_pat_cid: list[int] = []
     per_pat_cohort: list[str] = []
     total_outliers = 0
 
@@ -450,7 +446,6 @@ def main() -> None:
         if len(e) > 0:
             per_pat_art.append(a)
             per_pat_err.append(e)
-            per_pat_cid.append(cid)
             per_pat_cohort.append("tiva" if cid in set(tiva_ids) else "sevo")
 
     cuff_all = _fit_random_effects_ci(per_pat_err)

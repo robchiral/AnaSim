@@ -3,9 +3,9 @@
 Calibrated to invasive human laparoscopy hemodynamics (Joris 1993, 14 mmHg CO2
 pneumoperitoneum: MAP +35%, SVR +65%, PVR +90%, CI -20%, RAP +6 mmHg, plateau
 Paw +6-7 cmH2O), volume-dependent abdominal Starling-resistor venous return
-(Takata 1990 Zone II/III diaphragmatic IVC collapse; Kashtan 1981 hypovolemic
-CO -53%, normovolemic -17%, hypervolemic +50%), IAP-dependent renal perfusion
-and oliguria (Demyttenaere 2007: ~60-64% UO drop at 12-15 mmHg, ~75-80% at
+(canine data in Takata 1990 Zone II/III diaphragmatic IVC collapse; Kashtan 1981
+hypovolemic CO -53%, normovolemic -17%, hypervolemic +50%), IAP-dependent renal
+perfusion and oliguria (human/animal review in Demyttenaere 2007: ~60-64% UO drop at 12-15 mmHg, ~75-80% at
 20 mmHg), additive chest-wall elastance mechanics (Fahy 1995; Sprung 2002;
 Loring 2014: +9.2 cmH2O/L chest-wall elastance at 15 mmHg IAP and PEEP 7
 without changing lung elastance), intraperitoneal CO2 absorption kinetics (Tan
@@ -81,24 +81,9 @@ class PneumoperitoneumModel:
         return 0.14 * self.iap_mmhg
 
     @property
-    def mcfp_add_mmhg(self) -> float:
-        """Splanchnic venous compression raising abdominal MCFP up to the IVC-collapse threshold (mmHg)."""
-        if self.iap_mmhg <= 0.0:
-            return 0.0
-        return 0.18 * min(self.iap_mmhg, DEFAULT_IAP_MMHG)
-
-    @property
     def intracavitary_pressure_add_mmhg(self) -> float:
         """Extracardiac thoracic pressure transmitted equally to measured RAP and PCWP/LAP (mmHg)."""
         return 0.32 * self.iap_mmhg
-
-    @property
-    def rvr_factor(self) -> float:
-        """Inferior vena caval / abdominal venous return resistance multiplier (normovolemic reference)."""
-        if self.iap_mmhg <= 1e-6:
-            return 1.0
-        high_iap = max(0.0, self.iap_mmhg - 12.0) / 10.0
-        return 1.0 + 0.08 * self._iap_norm + 0.42 * (high_iap ** 1.5)
 
     def venous_return_effects(
         self,
@@ -231,9 +216,11 @@ class PneumoperitoneumModel:
         target = self.target_iap_mmhg if self.active else 0.0
         circ = clamp01(circulation)
         viability = clamp01(brainstem_viability)
-        # Substep active insufflation/vagal stretch so saturating d_iap_rate stays dt-invariant
-        # and never chatters when stretch_drive crosses _vagal_stretch.
-        substeps = max(1, math.ceil(dt / 0.5)) if (dt > 0.5 and (target > self.iap_mmhg + 1e-4 or self._vagal_stretch > 1e-4)) else 1
+        # Substep while IAP or vagal stretch is changing so d_iap_rate, humoral tone,
+        # adaptation, and CO2 load stay dt-invariant across coarse steps.
+        symp_keep = clamp01(sympathetic_keep)
+        need_sub = abs(target - self.iap_mmhg) > 1e-4 or self._vagal_stretch > 1e-4
+        substeps = max(1, math.ceil(dt / 0.5)) if (dt > 0.5 and need_sub) else 1
         h = dt / substeps
         for _ in range(substeps):
             prev_iap = self.iap_mmhg
@@ -249,33 +236,32 @@ class PneumoperitoneumModel:
                 self._vagal_stretch += (stretch_drive - self._vagal_stretch) * -math.expm1(-h / v_tau)
                 if stretch_drive == 0.0 and self._vagal_stretch < 1e-4:
                     self._vagal_stretch = 0.0
-        iap_norm = self._iap_norm
-        # Neurohumoral AVP and catecholamine release during pneumoperitoneum requires
-        # intact hypothalamic/brainstem visceral-afferent pathways (Joris 1998; Melville 1985),
-        # while opioids, deep volatile MAC-BAR, ketamine, and neuraxial block attenuate the
-        # catecholamine limb without suppressing vasopressin (Joris 1998; Chen 2021).
-        symp_keep = clamp01(sympathetic_keep)
-        humoral_target = iap_norm * viability
-        catechol_target = iap_norm * viability * symp_keep
-        if circ > 0.0:
-            h_tau = HUMORAL_ON_TAU_S if humoral_target > self._humoral_tone else HUMORAL_OFF_TAU_S
-            self._humoral_tone += (humoral_target - self._humoral_tone) * -math.expm1(-dt * circ / h_tau)
-            if humoral_target == 0.0 and self._humoral_tone < 1e-4:
-                self._humoral_tone = 0.0
+            if circ > 0.0:
+                iap_norm = self._iap_norm
+                # Neurohumoral AVP and catecholamine release during pneumoperitoneum requires
+                # intact hypothalamic/brainstem visceral-afferent pathways (Joris 1998; Melville 1985),
+                # while opioids, deep volatile MAC-BAR, ketamine, and neuraxial block attenuate the
+                # catecholamine limb without suppressing vasopressin (Joris 1998; Chen 2021).
+                humoral_target = iap_norm * viability
+                catechol_target = iap_norm * viability * symp_keep
+                h_tau = HUMORAL_ON_TAU_S if humoral_target > self._humoral_tone else HUMORAL_OFF_TAU_S
+                self._humoral_tone += (humoral_target - self._humoral_tone) * -math.expm1(-h * circ / h_tau)
+                if humoral_target == 0.0 and self._humoral_tone < 1e-4:
+                    self._humoral_tone = 0.0
 
-            cat_tau = HUMORAL_ON_TAU_S if catechol_target > self._catechol_tone else HUMORAL_OFF_TAU_S
-            self._catechol_tone += (catechol_target - self._catechol_tone) * -math.expm1(-dt * circ / cat_tau)
-            if catechol_target == 0.0 and self._catechol_tone < 1e-4:
-                self._catechol_tone = 0.0
+                cat_tau = HUMORAL_ON_TAU_S if catechol_target > self._catechol_tone else HUMORAL_OFF_TAU_S
+                self._catechol_tone += (catechol_target - self._catechol_tone) * -math.expm1(-h * circ / cat_tau)
+                if catechol_target == 0.0 and self._catechol_tone < 1e-4:
+                    self._catechol_tone = 0.0
 
-            adapt_target = clamp01(iap_norm)
-            a_tau = ADAPTATION_ON_TAU_S if adapt_target > self._adaptation else ADAPTATION_OFF_TAU_S
-            self._adaptation += (adapt_target - self._adaptation) * -math.expm1(-dt * circ / a_tau)
-            if adapt_target == 0.0 and self._adaptation < 1e-4:
-                self._adaptation = 0.0
+                adapt_target = clamp01(iap_norm)
+                a_tau = ADAPTATION_ON_TAU_S if adapt_target > self._adaptation else ADAPTATION_OFF_TAU_S
+                self._adaptation += (adapt_target - self._adaptation) * -math.expm1(-h * circ / a_tau)
+                if adapt_target == 0.0 and self._adaptation < 1e-4:
+                    self._adaptation = 0.0
 
-            co2_target = min(1.35, iap_norm ** 0.70) if iap_norm > 0.0 else 0.0
-            c_tau = CO2_ABSORB_ON_TAU_S if co2_target > self._co2_load_fraction else CO2_ABSORB_OFF_TAU_S
-            self._co2_load_fraction += (co2_target - self._co2_load_fraction) * -math.expm1(-dt * circ / c_tau)
-            if co2_target == 0.0 and self._co2_load_fraction < 1e-4:
-                self._co2_load_fraction = 0.0
+                co2_target = min(1.35, iap_norm ** 0.70) if iap_norm > 0.0 else 0.0
+                c_tau = CO2_ABSORB_ON_TAU_S if co2_target > self._co2_load_fraction else CO2_ABSORB_OFF_TAU_S
+                self._co2_load_fraction += (co2_target - self._co2_load_fraction) * -math.expm1(-h * circ / c_tau)
+                if co2_target == 0.0 and self._co2_load_fraction < 1e-4:
+                    self._co2_load_fraction = 0.0

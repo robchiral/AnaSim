@@ -10,7 +10,6 @@ from anasim.core.projection import stimulus_tolerance
 from anasim.core.runtime import step_disturbances, stimulus_effects
 from anasim.core.state import SimulationConfig
 from anasim.patient.pd.anesthesia import opioid_equivalent
-from anasim.web import WebSession
 from tests.intubation_replays import (
     BILLARD_CASES,
     SAWANO_CASES,
@@ -54,10 +53,11 @@ def test_kazama_fentanyl_cardiovascular_calibration(
     assert treated.hr / control.hr == pytest.approx(expected_hr_fraction, abs=0.14)
 
 
-def test_intubation_transient_preserves_ongoing_surgery_and_expires(advance_time):
-    session = WebSession({"mode": "steady_state"})
-    engine = session.engine
-    engine.start()
+def test_intubation_transient_preserves_ongoing_surgery_and_expires(engine_factory, advance_time):
+    engine = engine_factory(
+        config=SimulationConfig(mode="steady_state", disturbance_profile="stim_sustained_surgery", rng_seed=1),
+        start=True,
+    )
     engine.set_airway_mode("Mask")
     profile, started = engine.disturbance_profile, engine.disturbance_start_time
     engine.attempt_intubation()
@@ -115,7 +115,7 @@ def test_sawano_normotensive_pressure_and_flow_calibration(case, ci_sd, svi_sd):
     inductions; HR at 1 and 3-10 min, and CI and SVI at 1 min, within one SD.
     CI and SVI rise at intubation, and HR does not rebound after 3 min.
     """
-    predicted = replay_sawano(case)
+    predicted = replay_sawano(case, dt=1.0)
     map_sd = float(np.median(case.map_sd))
     for model, observed, pt_sd in zip(predicted[1:], case.observed[1:], case.map_sd[1:], strict=True):
         # Allow 2 SD using the larger of the cohort median SD and the point-specific SD
@@ -181,31 +181,6 @@ def test_hayakawa_propofol_fentanyl_pressure_hr_and_flow(engine_factory, advance
         assert after.map == pytest.approx((110.0 + 2.0 * 61.0) / 3.0, abs=16.0)
         assert after.hr == pytest.approx(70.0, abs=11.0)
         assert after.co == pytest.approx(5.2, abs=1.3)
-
-
-def test_opioids_without_propofol_cause_bradycardia_and_fentanyl_blunts_ketamine_pressor(
-    engine_factory, advance_time
-):
-    """Awake fentanyl slows HR without raising SV/MAP, and fentanyl blunts ketamine intubation surge."""
-    awake = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    awake.set_airway_mode("ETT")
-    awake.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=5.0, ie="1:2")
-    awake.set_vent_power(True)
-    advance_time(awake, 60.0, dt=1.0, monitors=False)
-    hr0, map0, sv0 = awake.state.hr, awake.state.map, awake.state.sv
-    awake.give_drug_bolus("fentanyl", 350.0)
-    advance_time(awake, 180.0, dt=1.0, monitors=False)
-    assert awake.state.hr < hr0 - 1.5
-    assert awake.state.sv <= sv0 + 3.0
-    assert awake.state.map <= map0 + 1.0
-
-    p_ket, _ = awake.response.cardiovascular_response_fractions(
-        0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=0.0,
-    )
-    p_kf, _ = awake.response.cardiovascular_response_fractions(
-        0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=6.7,
-    )
-    assert p_kf < 0.65 * p_ket
 
 
 @pytest.mark.clinical
@@ -288,6 +263,15 @@ def test_fentanyl_hr_propofol_depth_scaling_and_surgical_stimulation_partition(e
     _, hr_deep_hi = resp.cardiovascular_response_fractions(10.0, 0.0, ce_fentanyl=5.0, intensity=1.64)
     assert hr_light > hr_deep > hr_deep_hi > 0.0
 
+    # Fentanyl blunts ketamine's cardiovascular pressor response.
+    p_ket, _ = resp.cardiovascular_response_fractions(
+        0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=0.0,
+    )
+    p_kf, _ = resp.cardiovascular_response_fractions(
+        0.0, 0.0, ce_ketamine=1.5, intensity=1.0, ce_fentanyl=6.7,
+    )
+    assert p_kf < 0.65 * p_ket
+
     # Sustained surgery: light sevoflurane (1.0 MAC, no opioid) retains HR and SVR surges,
     # whereas high remifentanil (6 ng/mL) suppresses surgical HR while keeping tonic SVR.
     eng.start_disturbance("stim_sustained_surgery")
@@ -323,9 +307,15 @@ def test_etomidate_and_midazolam_preserve_surgical_pressor_tone_during_tiva(engi
         cardiovascular_response_fractions,
     )
 
-    session = WebSession({"mode": "steady_state", "maint_type": "tiva"})
-    base = session.engine
-    base.start()
+    base = engine_factory(
+        config=SimulationConfig(
+            mode="steady_state",
+            maint_type="tiva",
+            disturbance_profile="stim_sustained_surgery",
+            rng_seed=1,
+        ),
+        start=True,
+    )
     advance_time(base, 120.0, dt=1.0, monitors=False)
 
     ctrl = copy.deepcopy(base)

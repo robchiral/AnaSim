@@ -492,14 +492,21 @@ def _spectral_discretize(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate exact (exp(A*dt), int_0^dt exp(A*s) B ds) from flattened spectral projectors."""
     m = len(lams)
-    exp_w = np.fromiter(
-        (math.exp(lam * dt) if lam * dt > -745.0 else 0.0 for lam in lams),
-        dtype=float,
-        count=m,
-    )
-    phi_w = np.fromiter((_phi1(lam * dt) * dt for lam in lams), dtype=float, count=m)
-    A_d = (exp_w @ P_flat).reshape(m, m)
-    B_d = (phi_w @ PB).reshape(m, 1)
+    exp_list = [0.0] * m
+    phi_list = [0.0] * m
+    exp_fn = math.exp
+    expm1_fn = math.expm1
+    for i, lam in enumerate(lams):
+        x = lam * dt
+        exp_list[i] = exp_fn(x) if x > -745.0 else 0.0
+        if abs(x) < 1e-6:
+            phi_list[i] = (1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))) * dt
+        elif x > -745.0:
+            phi_list[i] = (expm1_fn(x) / x) * dt
+        else:
+            phi_list[i] = (-1.0 / x) * dt
+    A_d = (np.asarray(exp_list, dtype=float) @ P_flat).reshape(m, m)
+    B_d = (np.asarray(phi_list, dtype=float) @ PB).reshape(m, 1)
     return A_d, B_d
 
 

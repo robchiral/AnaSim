@@ -163,6 +163,27 @@ def test_expm_extreme_offdiagonal_scaling_matches_reference():
     ref_j = scipy_expm(a_jordan)
     np.testing.assert_allclose(got_j, ref_j, rtol=1e-7, atol=1e-12)
 
+    # Negative-trace balanced matrix must not prematurely underflow to 0.0 before unbalancing.
+    a_bal = np.array([[-300.0, 1e12, 0.0], [0.0, -300.0, 1e12], [0.0, 0.0, -300.0]])
+    got_b = expm(a_bal)
+    ref_b = scipy_expm(a_bal)
+    assert got_b[0, 2] > 0.0
+    np.testing.assert_allclose(got_b, ref_b, rtol=1e-6, atol=0.0)
+
+    # Narrow box constraints (span <= 1e-8) still locate interior optima without boundary trapping.
+    for span in (1e-8, 1e-12):
+        target = 1.0 + 0.4 * span
+
+        def _narrow_obj(x: np.ndarray, t: float = target, s: float = span) -> float:
+            return float(((x[0] - t) / s) ** 2)
+
+        x_narrow = minimize_bounded(
+            _narrow_obj,
+            [1.0 + 0.1 * span],
+            [(1.0, 1.0 + span)],
+        )
+        assert abs(x_narrow[0] - target) < 0.05 * span
+
 
 @pytest.mark.invariant
 def test_solver_nan_guards_and_arterial_lag_dt_invariance():
@@ -172,6 +193,8 @@ def test_solver_nan_guards_and_arterial_lag_dt_invariance():
 
     with pytest.raises(ValueError):
         brentq(lambda x: x - 1.0, float("nan"), 2.0)
+    with pytest.raises(ValueError):
+        brentq(lambda x: x - 0.5, False, True)
     with pytest.raises(ValueError):
         brentq(lambda x: float("nan") if x > 0.5 else x - 1.0, 0.0, 2.0)
     assert brentq(lambda x: x - 1.25, 0.0, 2.0, rtol=1e-15) == pytest.approx(1.25, abs=1e-12)
@@ -183,13 +206,19 @@ def test_solver_nan_guards_and_arterial_lag_dt_invariance():
     )
     assert math.isfinite(x_nan[0]) and x_nan[0] == pytest.approx(0.8, abs=1e-4)
 
-    # Exact closed-form arterial transit lag matches across fine vs coarse dt.
+    # Exact closed-form arterial transit lag matches across fine vs coarse dt (including 1e-10 ramps).
     val_fine = 0.0
     for _ in range(10):
         val_fine = advance_arterial_lag(val_fine, 10.0, 10.0, 0.5, 0.8, 8.0)
     val_coarse = advance_arterial_lag(0.0, 10.0, 10.0, 5.0, 0.8, 8.0)
     assert val_fine == pytest.approx(val_coarse, rel=1e-12, abs=1e-12)
     assert 0.0 < val_fine < 10.0
+
+    tiny_fine = 0.0
+    for i in range(20):
+        tiny_fine = advance_arterial_lag(tiny_fine, i * 1e-10 / 20.0, (i + 1) * 1e-10 / 20.0, 0.1, 0.01, 8.0)
+    tiny_coarse = advance_arterial_lag(0.0, 0.0, 1e-10, 2.0, 0.01, 8.0)
+    assert tiny_fine == pytest.approx(tiny_coarse, rel=1e-3)
 
     # Zero circulation freezes arterial state across instantaneous central steps.
     assert commit_arterial_step(4.0, 4.0, 7.0, circulation=0.0) == pytest.approx(4.0)

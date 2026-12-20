@@ -21,6 +21,7 @@ from anasim.patient.pk_models import (
 )
 
 
+@pytest.mark.invariant
 def test_effect_site_tci_infuses_through_arrest(engine_factory, advance_time):
     """The pump does not detect arrest. Propofol pools in plasma and reaches the
     effect site once compressions restore flow."""
@@ -211,7 +212,7 @@ class TestEngineTCI:
             step_simulation(engine, 2.0, update_monitors=False)
             engine.state.time += 2.0
         engine.stop_hemorrhage()
-        advance_time(engine, 1800.0, dt=2.0, monitors=False)
+        advance_time(engine, 600.0, dt=2.0, monitors=False)
         for key, target in targets.items():
             assert engine.prediction_model(key).state.ce == pytest.approx(target, rel=0.02)
             assert engine.pk[key].state.ce > 1.2 * target

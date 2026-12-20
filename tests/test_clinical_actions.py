@@ -210,11 +210,12 @@ def test_airway_removal_and_stopping_ventilation_use_unassisted_breathing(advanc
     assert disconnected["feedback"]["code"] == "ventilation_stopped"
     assert not engine.bag_mask_active
 
-    # Removing an airway on spontaneous CPAP does not emit a false ventilation_stopped warning.
+    # Removing a mask on spontaneous CPAP does not emit a false ventilation_stopped warning.
     cpap = WebSession({"mode": "steady_state"})
+    command(cpap, "airway", mode="Mask")
     command(cpap, "vent", mode="CPAP", peep=5)
     res_rm = command(cpap, "airway", mode="None")
-    assert res_rm is None or res_rm.get("feedback") is None or res_rm["feedback"]["code"] != "ventilation_stopped"
+    assert res_rm is None
 
     # Paralyzed VCV -> CPAP and bag APL/p_max -> 0 emit ventilation_stopped; CPAP power-off stays silent.
     par = WebSession({"mode": "steady_state"})
@@ -223,7 +224,7 @@ def test_airway_removal_and_stopping_ventilation_use_unassisted_breathing(advanc
     res_cpap = command(par, "vent", mode="CPAP", peep=5)
     assert res_cpap["feedback"]["code"] == "ventilation_stopped"
     res_off = command(par, "vent_power", on=False)
-    assert res_off is None or res_off.get("feedback") is None or res_off["feedback"]["code"] != "ventilation_stopped"
+    assert res_off == {"feedback": None}
 
     command(par, "apl", cmh2o=20)
     command(par, "bag_mask", active=True)
@@ -296,9 +297,9 @@ def test_drug_administration_arrest_exemption_and_succinylcholine_contraindicati
 def test_sub_mac_volatile_blocks_unparalyzed_intubation_and_light_sedation_warns_awareness(
     engine_factory,
 ):
-    """Kimura 1994 (n=86, MAC_EI = 4.52% = 2.86x MAC): 0.45 MAC sevoflurane blocks unparalyzed
-    intubation whereas deep volatile anesthesia (>= 1.6 MAC) permits placement; light sedation
-    with paralysis warns of awareness."""
+    """0.45 MAC sevoflurane blocks unparalyzed intubation (Kimura 1994: n=86, MAC_EI = 4.52%),
+    whereas AnaSim's deep-volatile gate (>= 1.6 MAC) permits placement and light sedation with
+    paralysis warns of awareness."""
     sevo = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     sevo.pk_sevo.state.p_brain = sevo.pk_sevo.state.p_alv = 0.45 * sevo.pk_sevo.mac_age / 100.0
     sevo.pk_sevo.state.mac = 0.45
@@ -896,3 +897,50 @@ def test_non_paralyzed_intubation_requires_airway_reflex_suppression(engine_fact
     prop.give_drug_bolus("propofol", 175.0)
     advance_time(prop, 60.0, dt=1.0, monitors=False)
     assert check_intubation(prop) is None
+
+
+def test_reverse_order_protamine_bypass_and_direct_fona_removal_guards(engine_factory, advance_time):
+    """Pre-started protamine blocks extracorporeal start across CPB/VA/VV, pre-started lipid warns,
+    and direct attempt_intubation / attempt_sga cannot silently overwrite an active FONA airway."""
+    from anasim.core.state import AirwayType
+
+    for mode in ("cpb", "va_ecmo", "vv_ecmo"):
+        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=31), start=True)
+        eng.give_drug_bolus("heparin", 25000.0)
+        advance_time(eng, 10.0, dt=1.0, monitors=False)
+        eng.set_drug_rate("protamine", 30.0)
+        fb = check_extracorporeal_start(eng, mode=mode)
+        assert fb is not None and fb.blocked and fb.code == "protamine_on_bypass"
+
+    lip = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=32), start=True)
+    lip.give_drug_bolus("heparin", 25000.0)
+    advance_time(lip, 10.0, dt=1.0, monitors=False)
+    lip.set_lipid_infusion(15.0)
+    fb_lip = check_extracorporeal_start(lip, mode="cpb")
+    assert fb_lip is not None and not fb_lip.blocked and fb_lip.code == "lipid_on_extracorporeal"
+
+    fona = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=33), start=True)
+    fona.perform_fona()
+    assert fona.state.airway_mode == AirwayType.FONA
+    fb_int = fona.attempt_intubation("dl")
+    fb_sga = fona.attempt_sga()
+    assert fb_int is not None and fb_int.blocked and fb_int.code == "fona_removal_blocked"
+    assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "fona_removal_blocked"
+    assert fona.state.airway_mode == AirwayType.FONA
+
+
+@pytest.mark.invariant
+def test_continuous_txa_and_lipid_infusions_autostop_at_cumulative_ceilings(advance_time):
+    """Continuous TXA and 20% lipid infusions auto-stop cleanly when reaching their cumulative ceilings."""
+    s_auto = WebSession({"age": 40, "weight": 70, "height": 170, "sex": "male", "mode": "awake"})
+    s_auto.engine.start()
+    s_auto.engine.toxicity.add_lipid(700.0)
+    command(s_auto, "drug_bolus", key="txa", amount=2000)
+    command(s_auto, "drug_bolus", key="txa", amount=1450)
+    command(s_auto, "drug_rate", key="txa", rate=2000)
+    command(s_auto, "lipid_rate", ml_min=200)
+    advance_time(s_auto.engine, 150.0, dt=5.0, monitors=False)
+    assert s_auto.engine.lipid_infusion_ml_min == 0.0
+    assert s_auto.engine.toxicity.total_lipid_ml == pytest.approx(12.0 * 70.0, abs=1.0)
+    assert s_auto.engine.infusion_rates["txa"] == 0.0
+    assert s_auto.engine.txa_total_mg == pytest.approx(3500.0, abs=5.0)

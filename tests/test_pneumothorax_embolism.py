@@ -352,6 +352,7 @@ def test_thrombolysis_requires_pulmonary_blood_flow_and_clears_systemically(engi
     pe_part.give_thrombolysis(circulation=1.0, pulmonary_circulation=0.0)
     for _ in range(4500):
         pe_part.step(1.0, circulation=1.0, pulmonary_circulation=0.0)
+    assert pe_part.thrombolysis_active is False
     for _ in range(1800):
         pe_part.step(1.0, circulation=1.0, pulmonary_circulation=1.0)
     assert pe_part.pe_active and pe_part.pe_obstruction > 0.55
@@ -567,18 +568,22 @@ def test_demyttenaere_2007_pneumoperitoneum_reversible_oliguria_and_vagal_bradyc
 
 
 @pytest.mark.invariant
-def test_embolism_zero_pulm_flow_thrombolysis_and_pneumo_vagal_dt_invariance():
-    """Systemic thrombolysis during zero pulmonary flow expires undelivered drug cleanly,
-    VAE PEEP fallback avoids double-counting CVP, and pneumoperitoneum vagal stretch is dt-invariant."""
-    pe = PulmonaryEmbolismModel()
-    pe.start_pe(0.65)
-    for _ in range(30):
-        pe.step(2.0, circulation=0.8, pulmonary_circulation=0.8)
-    pe.give_thrombolysis(circulation=0.8, pulmonary_circulation=0.0)
-    for _ in range(180):
-        pe.step(20.0, circulation=0.8, pulmonary_circulation=0.0)
-    assert pe.thrombolysis_active is False
-    assert pe.pe_obstruction > 0.50
+def test_vae_peep_fallback_avoids_double_counting_cvp_and_pneumo_vagal_dt_invariance():
+    """VAE CVP overrides PEEP without double-counting, PEEP acts as fallback when CVP is None,
+    and pneumoperitoneum vagal stretch is dt-invariant."""
+    vae_cvp_lo = PulmonaryEmbolismModel()
+    vae_cvp_hi = PulmonaryEmbolismModel()
+    vae_fb_lo = PulmonaryEmbolismModel()
+    vae_fb_hi = PulmonaryEmbolismModel()
+    for m in (vae_cvp_lo, vae_cvp_hi, vae_fb_lo, vae_fb_hi):
+        m.start_vae(rate_ml_min=30.0)
+    for _ in range(20):
+        vae_cvp_lo.step(1.0, cvp_mmhg=8.0, peep_cmh2o=0.0, circulation=1.0)
+        vae_cvp_hi.step(1.0, cvp_mmhg=8.0, peep_cmh2o=15.0, circulation=1.0)
+        vae_fb_lo.step(1.0, cvp_mmhg=None, peep_cmh2o=0.0, circulation=1.0)
+        vae_fb_hi.step(1.0, cvp_mmhg=None, peep_cmh2o=15.0, circulation=1.0)
+    assert vae_cvp_hi.vae_air_ml == pytest.approx(vae_cvp_lo.vae_air_ml, rel=1e-6)
+    assert vae_fb_hi.vae_air_ml < vae_fb_lo.vae_air_ml * 0.90
 
     p_fine = PneumoperitoneumModel()
     p_coarse = PneumoperitoneumModel()
@@ -609,9 +614,10 @@ def test_dalla_volta_1992_meneveau_1998_pe_thrombolysis_vs_heparin_lysis_kinetic
 @pytest.mark.clinical
 @pytest.mark.invariant
 def test_pneumoperitoneum_svr_attenuated_by_opioid_and_neuraxial_sympatholysis(engine_factory, advance_time):
-    """Joris 1998 (Study 2), Chen 2021: sympathetic blunting (opioid or neuraxial block)
-    attenuates the catecholamine limb of pneumoperitoneum SVR rise while preserving vasopressin
-    and mechanical components; zero-flow freezes tone, stop_events resets it, and dt is invariant."""
+    """Sympathetic blunting (opioid or neuraxial block; extending clonidine sympatholysis in
+    Joris 1998 Study 2 and ketamine MAC-BAR reduction in Chen 2021) attenuates the catecholamine
+    limb of pneumoperitoneum SVR rise while preserving vasopressin and mechanical components;
+    stop_events resets tone."""
     sevo = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", tci_enabled=True, dt=1.0, rng_seed=1),
         start=True, age=45.0, weight=70.0, height=175.0, sex="male", surgical_site="lower_abdominal",
@@ -639,6 +645,34 @@ def test_pneumoperitoneum_svr_attenuated_by_opioid_and_neuraxial_sympatholysis(e
     sevo.stop_events()
     assert sevo.pneumoperitoneum._catechol_tone == 0.0
 
+    # Thoracic epidural attenuates pneumoperitoneum SVR rise whereas low lumbar spinal spares it.
+    low_sp = engine_factory(
+        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, surgical_site="lower_abdominal",
+    )
+    low_sp.set_airway_mode("ETT")
+    low_sp.set_vent_power(True)
+    hi_eda = copy.deepcopy(low_sp)
+    low_sp.give_spinal("bupivacaine", 8.0)
+    hi_eda.place_epidural(True)
+    hi_eda.give_epidural_bolus("bupivacaine", 18.0, 0.5)
+    for _ in range(60):
+        low_sp.neuraxial.step(10.0, circulation=1.0)
+        hi_eda.neuraxial.step(10.0, circulation=1.0)
+    advance_time(low_sp, 60.0, dt=2.0, monitors=False)
+    advance_time(hi_eda, 60.0, dt=2.0, monitors=False)
+    low_svr0, hi_svr0 = low_sp.state.svr, hi_eda.state.svr
+    low_sp.start_pneumoperitoneum(14.0)
+    hi_eda.start_pneumoperitoneum(14.0)
+    advance_time(low_sp, 300.0, dt=2.0, monitors=False)
+    advance_time(hi_eda, 300.0, dt=2.0, monitors=False)
+    assert low_sp.pneumoperitoneum._catechol_tone > 0.35
+    assert hi_eda.pneumoperitoneum._catechol_tone < 0.50 * low_sp.pneumoperitoneum._catechol_tone
+    assert (hi_eda.state.svr / hi_svr0 - 1.0) < (low_sp.state.svr / low_svr0 - 1.0) - 0.05
+
+
+@pytest.mark.invariant
+def test_pneumoperitoneum_svr_dt_invariance_and_zero_flow_freeze():
+    """Pneumoperitoneum SVR tone is dt-invariant and freezes at zero circulation."""
     p_fine, p_coarse = PneumoperitoneumModel(), PneumoperitoneumModel()
     p_fine.start(14.0)
     p_coarse.start(14.0)
@@ -650,12 +684,3 @@ def test_pneumoperitoneum_svr_attenuated_by_opioid_and_neuraxial_sympatholysis(e
     h0, c0 = p_coarse._humoral_tone, p_coarse._catechol_tone
     p_coarse.step(60.0, circulation=0.0, sympathetic_keep=0.0)
     assert p_coarse._humoral_tone == h0 and p_coarse._catechol_tone == c0
-
-    low_sp = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True)
-    low_sp.set_airway_mode("ETT")
-    low_sp.set_vent_power(True)
-    low_sp.give_spinal("bupivacaine", 8.0)
-    advance_time(low_sp, 600.0, dt=2.0, monitors=False)
-    low_sp.start_pneumoperitoneum(14.0)
-    advance_time(low_sp, 300.0, dt=2.0, monitors=False)
-    assert low_sp.pneumoperitoneum._catechol_tone > 0.35

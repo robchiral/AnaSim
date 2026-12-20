@@ -163,7 +163,7 @@ def create_malignant_hyperthermia() -> Scenario:
         return False, f"Minute ventilation: {shown_mv:.1f}/{shown_target:.1f}+ L/min"
 
     propofol = require_infusion_started(
-        "propofol", "midazolam", "ketamine", "dexmedetomidine",
+        "propofol", "midazolam", "ketamine",
         fail_message="Start propofol (or non-triggering TIVA)",
         event_name="malignant_hyperthermia",
     )

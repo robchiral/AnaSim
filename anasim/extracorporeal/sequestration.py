@@ -3,8 +3,8 @@
 Parameterized against:
 - Shekar 2012: 24 h ex-vivo whole-blood ECMO recovery (fentanyl 3%,
   midazolam 13%, morphine 103%).
-- Khurana 2023: ex-vivo ECMO sequestration of lipophilic sedatives and opioids
-  (propofol, fentanyl, midazolam).
+- Khurana 2023: saturable ex-vivo ECMO circuit adsorption of propofol
+  (bolus depletion followed by >80% recovery during and after continuous infusion).
 - Morales Castro 2025: in-vivo adult VV ECMO (n = 11) propofol and fentanyl
   clearance increases on ECMO initiation and plateaus after ~8 hours as binding
   sites saturate.
@@ -38,14 +38,14 @@ class SequestrationSpec:
 
 # Model mass units (c1 * V1):
 # - mcg/mL * L = mg (propofol, amiodarone, ketamine, etomidate, lidocaine, bupivacaine, ropivacaine)
-# - ng/mL * L = mcg (fentanyl, midazolam)
+# - ng/mL * L = mcg (fentanyl, midazolam, dexmedetomidine)
 SEQUESTRATION_SPECS: dict[str, SequestrationSpec] = {
     # Khurana 2023: rapid ex-vivo propofol adsorption;
     # Morales Castro 2025: transient in-vivo clearance surge plateauing ~8 h.
     "propofol": SequestrationSpec(adsorption_cl_l_min=0.42, capacity_mass=180.0, coat_tau_s=12000.0),
     # Shekar 2012: fentanyl 3% recovery at 24 h ex vivo; Morales Castro 2025 in-vivo surge.
     "fentanyl": SequestrationSpec(adsorption_cl_l_min=0.48, capacity_mass=350.0, coat_tau_s=14400.0),
-    # Shekar 2012; Khurana 2023: strong ex-vivo midazolam sequestration (13% recovery at 24 h in Shekar 2012).
+    # Shekar 2012: strong ex-vivo midazolam sequestration (13% recovery at 24 h).
     "midazolam": SequestrationSpec(adsorption_cl_l_min=0.28, capacity_mass=18000.0, coat_tau_s=14400.0),
     # Dallefeld 2020: Maquet Quadrox iD 1.8 m^2 PMP circuit 34% recovery at 24 h (66% extraction),
     # non-saturating after a single 600 pg/mL bolus; scaled proportionally to Shekar 2012 benchmarks.

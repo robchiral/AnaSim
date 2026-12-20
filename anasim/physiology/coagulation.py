@@ -296,6 +296,8 @@ class CoagulationModel:
     BINDING_RATE_L_MG_MIN = 0.45
 
     def __init__(self, *, act_sensitivity_scale: float = 1.0) -> None:
+        if isinstance(act_sensitivity_scale, bool) or not math.isfinite(float(act_sensitivity_scale)) or float(act_sensitivity_scale) <= 0.0:
+            raise ValueError("act_sensitivity_scale must be finite and positive")
         self.baseline_act_s = BASELINE_ACT_S
         self.act_sensitivity_scale = max(0.35, float(act_sensitivity_scale))
         self._baseline_fibrinogen_g_l: float = BASELINE_FIBRINOGEN_G_L
@@ -337,6 +339,8 @@ class CoagulationModel:
         self._last_temp_c: float = 37.0
         self._last_ph: float = 7.4
         self._last_ica: float = 1.2
+        self._last_hct: float = 0.42
+        self._last_baseline_hct: float = 0.42
         self._hemostasis_key: tuple[float, ...] | None = None
 
     def reset(self) -> None:
@@ -665,6 +669,20 @@ class CoagulationModel:
                 )
             self._last_central_txa_mg_l = txa_now
         self._circulation = clamp01(circulation) if math.isfinite(circulation) else self._circulation
+        st = self.state
+        if (
+            abs(st.heparin_u_ml - self._arterial_hep_u_ml) > 1e-12
+            or abs(st.protamine_ug_ml - self._arterial_prot_ug_ml) > 1e-12
+        ):
+            st.heparin_u_ml = self._arterial_hep_u_ml
+            st.protamine_ug_ml = self._arterial_prot_ug_ml
+            st.act_s = self.compute_act(
+                st.heparin_u_ml,
+                st.protamine_ug_ml,
+                temp_c=self._last_temp_c,
+                hematocrit=self._last_hct,
+                baseline_hct=self._last_baseline_hct,
+            )
 
     def record_hemodilution(
         self,
@@ -819,10 +837,11 @@ class CoagulationModel:
         bv_mix_post = bv_mix_pre + eff_ret
         st = self.state
         if label == "ffp":
-            # Clotting-factor macromolecules stay intravascular across the infused volume
-            # (~90% thawed donor activity, ~2.5 g/L fibrinogen).
-            st.fibrinogen_g_l = min(8.0, (st.fibrinogen_g_l * pv_mix_pre + 2.5 * volume_ml) / pv_mix_post)
-            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv_mix_pre + 90.0 * volume_ml) / pv_mix_post)
+            # Retained plasma volume carries donor clotting factors (~90% thawed activity,
+            # ~2.5 g/L fibrinogen; Chowdhury 2004), keeping intravascular factor concentration
+            # consistent with FluidBalance colloid retention.
+            st.fibrinogen_g_l = min(8.0, (st.fibrinogen_g_l * pv_mix_pre + 2.5 * eff_ret) / pv_mix_post)
+            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv_mix_pre + 90.0 * eff_ret) / pv_mix_post)
             st.platelets_10e9_l = max(10.0, st.platelets_10e9_l * bv_mix_pre / bv_mix_post)
         elif label == "platelets":
             # One 250 mL apheresis unit delivers ~175 x 10^9 circulating platelets (+35 x 10^9/L in 5 L blood).
@@ -832,8 +851,8 @@ class CoagulationModel:
             if st.cpb_platelet_dysfunction > 0.0:
                 # Fresh transfused platelets restore hemostatic function proportionally (Harker 1980).
                 st.cpb_platelet_dysfunction *= (plt_pre * bv_mix_pre) / max(1e-6, plt_pre * bv_mix_pre + plt_mass)
-            st.fibrinogen_g_l = min(8.0, (st.fibrinogen_g_l * pv_mix_pre + 2.2 * volume_ml) / pv_mix_post)
-            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv_mix_pre + 80.0 * volume_ml) / pv_mix_post)
+            st.fibrinogen_g_l = min(8.0, (st.fibrinogen_g_l * pv_mix_pre + 2.2 * eff_ret) / pv_mix_post)
+            st.factor_activity_pct = min(130.0, (st.factor_activity_pct * pv_mix_pre + 80.0 * eff_ret) / pv_mix_post)
         elif label == "cryoprecipitate":
             # One 100 mL adult 10-unit pool supplies ~1.8 g fibrinogen (~18 g/L; 340 kDa intravascular
             # macromolecule) plus FVIII/vWF/FXIII, with negligible PT/INR factors and no platelets.
@@ -969,15 +988,15 @@ class CoagulationModel:
         self._last_ph = p_h
         self._last_ica = ica
         key = (
-            st.act_s,
-            st.fibrinogen_g_l,
-            st.platelets_10e9_l,
-            st.factor_activity_pct,
-            st.cpb_platelet_dysfunction,
-            self._last_lysis,
-            t_c,
-            p_h,
-            ica,
+            round(st.act_s, 3),
+            round(st.fibrinogen_g_l, 4),
+            round(st.platelets_10e9_l, 2),
+            round(st.factor_activity_pct, 3),
+            round(st.cpb_platelet_dysfunction, 4),
+            round(self._last_lysis, 4),
+            round(t_c, 3),
+            round(p_h, 4),
+            round(ica, 4),
         )
         if key != self._hemostasis_key:
             st.inr = self._compute_inr(st.factor_activity_pct, st.fibrinogen_g_l)
@@ -1006,15 +1025,15 @@ class CoagulationModel:
             st.act_s, temp_c=t_c, ph=p_h, ionized_calcium_mmol_l=ica,
         )
         self._hemostasis_key = (
-            st.act_s,
-            st.fibrinogen_g_l,
-            st.platelets_10e9_l,
-            st.factor_activity_pct,
-            st.cpb_platelet_dysfunction,
-            self._last_lysis,
-            t_c,
-            p_h,
-            ica,
+            round(st.act_s, 3),
+            round(st.fibrinogen_g_l, 4),
+            round(st.platelets_10e9_l, 2),
+            round(st.factor_activity_pct, 3),
+            round(st.cpb_platelet_dysfunction, 4),
+            round(self._last_lysis, 4),
+            round(t_c, 3),
+            round(p_h, 4),
+            round(ica, 4),
         )
 
     def compute_act(
@@ -1720,13 +1739,16 @@ class CoagulationModel:
             self._update_hemostasis_outputs(st, temp_c, ph, ionized_calcium_mmol_l)
             return st
 
-        # Substep when both heparin and protamine are interacting so PK and second-order binding stay dt-invariant.
+        # Substep when heparin/protamine interact or a protamine reaction can trigger/evolve
+        # so PK, second-order binding, and Type III reaction dynamics stay dt-invariant.
+        self._last_hct = hematocrit
+        self._last_baseline_hct = baseline_hct
         interacting = has_hep and has_prot
-        substeps = max(1, math.ceil(dt / 0.25)) if (interacting and dt > 0.25) else 1
+        need_substep = interacting or self.reaction_armed or self.reaction_active or self.reaction_severity > 1e-4
+        substeps = max(1, math.ceil(dt / 0.25)) if (need_substep and dt > 0.25) else 1
         h = dt / substeps
         h_min = h / 60.0
 
-        max_inst_complex_rate = 0.0
         for _ in range(substeps):
             if has_hep:
                 heparin_pk.update_nonlinear_clearance()
@@ -1768,10 +1790,9 @@ class CoagulationModel:
                     protamine_pk.state.c1 = max(0.0, protamine_pk.state.c1 - d_mg / v_prot)
                     bound_this_substep = d_mg
 
+            inst_complex_rate = 0.0
             if h > 0.0:
                 inst_complex_rate = bound_this_substep / h_min
-                if inst_complex_rate > max_inst_complex_rate:
-                    max_inst_complex_rate = inst_complex_rate
                 tau_c = 15.0 if inst_complex_rate > self._complex_rate_mg_min else 90.0
                 self._complex_rate_mg_min += (inst_complex_rate - self._complex_rate_mg_min) * (
                     -math.expm1(-h * circ / tau_c)
@@ -1779,41 +1800,41 @@ class CoagulationModel:
                 if self._complex_rate_mg_min < 1e-5 and inst_complex_rate <= 0.0:
                     self._complex_rate_mg_min = 0.0
 
-        has_heparin_complex = (
-            heparin_pk.state.c1 > 50.0
-            or self._arterial_hep_u_ml > 0.05
-            or self._complex_rate_mg_min > 0.1
-        )
-        if self.reaction_armed and has_heparin_complex and (
-            self._vaso_exposure_ug_ml > 0.15
-            or protamine_pk.state.c1 * circ > 0.5
-        ):
-            self.reaction_active = True
-            self.reaction_armed = False
-            self._reaction_quiet_s = 0.0
+            has_heparin_complex = (
+                heparin_pk.state.c1 > 50.0
+                or self._arterial_hep_u_ml > 0.05
+                or self._complex_rate_mg_min > 0.1
+            )
+            if self.reaction_armed and has_heparin_complex and (
+                self._vaso_exposure_ug_ml > 0.15
+                or protamine_pk.state.c1 * circ > 0.5
+            ):
+                self.reaction_active = True
+                self.reaction_armed = False
+                self._reaction_quiet_s = 0.0
 
-        # Catastrophic Type III pulmonary vasoconstriction dynamics (Lowenstein 1983).
-        # Stopping protamine allows thromboxane-mediated PVR surge to begin resolving
-        # spontaneously once circulating protamine and complex formation clear (~5-20 min).
-        if dt > 0.0:
-            if self.reaction_active:
-                if protamine_rate_mg_s <= 0.0 and max_inst_complex_rate < 0.5:
-                    self._reaction_quiet_s += dt * circ
-                    if self._reaction_quiet_s >= 300.0:
-                        self.reaction_active = False
+            # Catastrophic Type III pulmonary vasoconstriction dynamics (Lowenstein 1983).
+            # Stopping protamine allows thromboxane-mediated PVR surge to begin resolving
+            # spontaneously once circulating protamine and complex formation clear (~5-20 min).
+            if h > 0.0:
+                if self.reaction_active:
+                    if protamine_rate_mg_s <= 0.0 and inst_complex_rate < 0.5:
+                        self._reaction_quiet_s += h * circ
+                        if self._reaction_quiet_s >= 300.0:
+                            self.reaction_active = False
+                            self._reaction_quiet_s = 0.0
+                    else:
                         self._reaction_quiet_s = 0.0
                 else:
                     self._reaction_quiet_s = 0.0
-            else:
-                self._reaction_quiet_s = 0.0
-            target_sev = 1.0 if self.reaction_active else 0.0
-            if target_sev != self.reaction_severity:
-                tau_r = 25.0 if target_sev > self.reaction_severity else 180.0
-                self.reaction_severity += (target_sev - self.reaction_severity) * (
-                    -math.expm1(-dt * circ / tau_r)
-                )
-                if self.reaction_severity < 1e-4 and not self.reaction_active:
-                    self.reaction_severity = 0.0
+                target_sev = 1.0 if self.reaction_active else 0.0
+                if target_sev != self.reaction_severity:
+                    tau_r = 25.0 if target_sev > self.reaction_severity else 180.0
+                    self.reaction_severity += (target_sev - self.reaction_severity) * (
+                        -math.expm1(-h * circ / tau_r)
+                    )
+                    if self.reaction_severity < 1e-4 and not self.reaction_active:
+                        self.reaction_severity = 0.0
 
         hep_u_ml = max(0.0, heparin_pk.state.c1 / 1000.0)
         prot_ug_ml = max(0.0, protamine_pk.state.c1)

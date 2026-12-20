@@ -250,12 +250,12 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
         advance_time(model, 90.0, dt=1.0, monitors=False)
     assert sevo_n2o.state.et_sevo > sevo_air.state.et_sevo + 0.08
 
-    for model, fgf in ((wash_air, (2.0, 0.0, 6.0)), (ctrl_air, (0.5, 7.5, 0.0))):
+    for model, fgf, warmup_s in ((wash_air, (2.0, 0.0, 6.0), 600.0), (ctrl_air, (0.5, 7.5, 0.0), 60.0)):
         model.set_airway_mode("ETT")
         model.set_vent_settings(rr=10, vt=0.45, peep=5.0, ie="1:2", mode="VCV")
         model.set_vent_power(True)
         model.set_fgf(fgf[0], fgf[1], n2o_l_min=fgf[2])
-        advance_time(model, 600.0, dt=2.0, monitors=False)
+        advance_time(model, warmup_s, dt=5.0, monitors=False)
     wash_o2 = copy.deepcopy(wash_air)
     apneic = copy.deepcopy(wash_air)
     blocked_wash = copy.deepcopy(wash_air)
@@ -400,8 +400,8 @@ def test_alveolar_deadspace_mixes_end_tidal_volatile_without_altering_uptake(eng
         eng.set_fgf(6.0, 0.0)
         eng.set_vaporizer(4.0)
         eng.give_drug_bolus("propofol", 140.0)
-    advance_time(ctrl, 120.0, dt=1.0)
-    advance_time(pe, 120.0, dt=1.0)
+    advance_time(ctrl, 120.0, dt=1.0, monitors=False)
+    advance_time(pe, 120.0, dt=1.0, monitors=False)
     ctrl_gap = ctrl.state.et_sevo - ctrl.pk_sevo.state.p_alv * 100.0
     pe_gap = pe.state.et_sevo - pe.pk_sevo.state.p_alv * 100.0
     assert ctrl_gap > 0.10
@@ -427,7 +427,7 @@ def test_malan_1995_sevoflurane_lowers_co_before_steep_svr_drop(engine_factory, 
     eng.set_vent_power(True)
     eng.set_fgf(6.0, 0.0)
     eng.set_vaporizer(2.5)
-    advance_time(eng, 900.0, dt=1.0, monitors=False)
+    advance_time(eng, 900.0, dt=2.0, monitors=False)
     co_ratio_1mac = eng.state.co / co0
     svr_ratio_1mac = eng.state.svr / svr0
     assert 0.65 <= co_ratio_1mac <= 0.90

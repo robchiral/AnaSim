@@ -11,7 +11,6 @@ import copy
 
 import pytest
 
-from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 
 pytestmark = pytest.mark.clinical
@@ -57,12 +56,12 @@ def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory,
     with high RAP induces RV overdistension and septal-shift LV filling depression."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
     eng.start_pulmonary_embolism(obstruction=0.55)
-    advance_time(eng, 120.0, dt=1.0, monitors=False)
-    pvr_pre = eng.hemo._calc_pvr_factor(eng.state.pao2, eng.resp_mech.peep)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
+    pvr_pre = eng.hemo.state.pvr
     eng.give_drug_bolus("milri", 50.0 * eng.patient.weight)
     eng.set_drug_rate("milri", 0.5)
-    advance_time(eng, 900.0, dt=1.0, monitors=False)
-    pvr_post = eng.hemo._calc_pvr_factor(eng.state.pao2, eng.resp_mech.peep)
+    advance_time(eng, 900.0, dt=2.0, monitors=False)
+    pvr_post = eng.hemo.state.pvr
     drop_frac = 1.0 - pvr_post / pvr_pre
     assert 0.12 <= drop_frac <= 0.45
 
@@ -77,7 +76,7 @@ def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory,
     assert eng_rv.state.sv < sv_before
 
 
-def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engine_factory):
+def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engine_factory, advance_time):
     """Thwaites 1997 (n=102, age ~59, 66.7% N2O): 8% sevoflurane induction dropped MAP less than
     propofol 167 mg over 57 s (-8.5% vs -20.3% at 2 min; -7.7% vs -21.8% at 3 min).
     Kirkbride 2001 (n=45 elderly >75 yr, 50% N2O): 6-min MAP drop was 34 +/- 7% (SD) with propofol
@@ -95,20 +94,16 @@ def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engi
         eng.set_fgf(o2_l, 0.0, n2o_l)
         if arm == "propofol":
             bolus = 167.0 if age < 70 else 180.0
-            for sec in range(duration_s):
-                if sec < 60:
-                    eng.give_drug_bolus("propofol", bolus / 60.0)
-                elif sec == 60:
-                    eng.set_vaporizer(2.0 if age < 70 else 1.5)
-                step_simulation(eng, 1.0, update_monitors=False)
-                eng.state.time += 1.0
+            for _ in range(60):
+                eng.give_drug_bolus("propofol", bolus / 60.0)
+                advance_time(eng, 1.0, dt=1.0, monitors=False)
+            eng.set_vaporizer(2.0 if age < 70 else 1.5)
+            advance_time(eng, float(duration_s - 60), dt=2.0, monitors=False)
         else:
             eng.set_vaporizer(8.0)
-            for sec in range(duration_s):
-                if sec == 120:
-                    eng.set_vaporizer(2.0 if age < 70 else 1.5)
-                step_simulation(eng, 1.0, update_monitors=False)
-                eng.state.time += 1.0
+            advance_time(eng, 120.0, dt=2.0, monitors=False)
+            eng.set_vaporizer(2.0 if age < 70 else 1.5)
+            advance_time(eng, float(duration_s - 120), dt=2.0, monitors=False)
         return (map0 - eng.state.map) / map0
 
     thw_prop = _run_induction(age=59.0, weight=73.0, n2o_l=4.0, o2_l=2.0, arm="propofol", duration_s=180)
@@ -124,7 +119,7 @@ def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engi
     assert kirk_prop - kirk_sevo >= 0.08
 
 
-def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_factory):
+def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_factory, advance_time):
     """Reich 2005 (n=4,096): severe post-induction hypotension rises with age >= 50 (OR 2.25)
     and propofol vs etomidate (OR 3.94).
     Schonberger 2022 (N=319,948 >= 65 yr, mean age 73): MAP fell 31.0 +/- 17.9 mmHg (NIBP) and
@@ -144,10 +139,9 @@ def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_fa
         eng.give_drug_bolus(agent, dose_mg_kg * 75.0)
         min_0_5 = m0
         min_5_10 = m0
-        for sec in range(1, 601):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
-            if sec <= 300:
+        for step_idx in range(1, 301):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+            if step_idx <= 150:
                 min_0_5 = min(min_0_5, eng.state.map)
             else:
                 min_5_10 = min(min_5_10, eng.state.map)
@@ -165,7 +159,7 @@ def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_fa
     assert eld_eto_late < 15.0 and eld_eto_late < 0.45 * eld_17_late
 
 
-def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory):
+def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory, advance_time):
     """Kanaya 2002 (n=30, 0.1 mg/kg IV ephedrine): propofol anesthesia enhances the
     pressor response compared with awake and 2% sevoflurane states."""
     rises = {}
@@ -185,15 +179,12 @@ def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory
                 eng.set_vaporizer(2.3)
             else:
                 eng.infusion_rates["propofol"] = 0.100 * 58.0 / 60.0
-            for _ in range(180):
-                step_simulation(eng, 2.0, update_monitors=False)
-                eng.state.time += 2.0
+            advance_time(eng, 360.0, dt=2.0, monitors=False)
         m0 = eng.state.map
         eng.give_drug_bolus("ephedrine", 0.1 * 58.0)
         peak = m0
-        for _ in range(300):
-            step_simulation(eng, 1.0, update_monitors=False)
-            eng.state.time += 1.0
+        for _ in range(150):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
             peak = max(peak, eng.state.map)
         rises[arm] = peak - m0
 
@@ -215,7 +206,7 @@ def test_jardin_1985b_and_ghignone_1984_massive_pe_inotropes_and_pressors(engine
         advance_time(model, 240.0, dt=1.0, monitors=False)
     assert pe_dobu.state.co > pe_ctrl.state.co * 1.15
     assert pe_dobu.state.sv > pe_ctrl.state.sv * 1.10
-    assert pe_dobu.hemo._last_pvr < pe_ctrl.hemo._last_pvr * 0.90
+    assert pe_dobu.hemo.state.pvr < pe_ctrl.hemo.state.pvr * 0.90
     assert pe_dobu.hemo._last_rap_tm < pe_ctrl.hemo._last_rap_tm
     assert pe_ne.state.map > pe_ctrl.state.map + 10.0
     assert pe_ne.state.co > pe_ctrl.state.co * 1.10

@@ -1,6 +1,7 @@
 """Fentanyl, midazolam, etomidate, ketamine, and lidocaine through the engine; docstrings cite each bound."""
 
 import copy
+from typing import Any
 
 import pytest
 
@@ -738,13 +739,20 @@ def test_etomidate_overlaps_subadditively_during_tiva_and_balanced_maintenance(
     assert f_prop[0] * f_etom[0] < f_both[0] <= f_prop[0]
     assert f_prop[1] * f_etom[1] < f_both[1] <= f_prop[1]
 
+    base_cache: dict[tuple[float, str], Any] = {}
+
     def _max_map_and_bis_drop(age: float, maint_type: str, drug: str, dose_mg: float) -> tuple[float, float]:
-        base = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type=maint_type, rng_seed=1),
-            start=True, age=age, weight=70.0, height=170.0, sex="male",
-        )
-        advance_time(base, 60.0, dt=2.0, monitors=False)
-        ctrl = copy.deepcopy(base)
+        key = (age, maint_type)
+        cached = base_cache.get(key)
+        if cached is None:
+            cached = engine_factory(
+                config=SimulationConfig(mode="steady_state", maint_type=maint_type, rng_seed=1),
+                start=True, age=age, weight=70.0, height=170.0, sex="male",
+            )
+            advance_time(cached, 60.0, dt=2.0, monitors=False)
+            base_cache[key] = cached
+        base = copy.deepcopy(cached)
+        ctrl = copy.deepcopy(cached)
         base.give_drug_bolus(drug, dose_mg)
         worst_map = 0.0
         worst_bis = 0.0
@@ -766,6 +774,7 @@ def test_etomidate_overlaps_subadditively_during_tiva_and_balanced_maintenance(
     assert bal_70_etom > -1.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_midazolam_bolus_during_established_tiva_and_balanced_ga_bis_hemo_and_dt_invariance(
     engine_factory, advance_time,
@@ -773,14 +782,21 @@ def test_midazolam_bolus_during_established_tiva_and_balanced_ga_bis_hemo_and_dt
     """Adding 5 mg midazolam during established TIVA or balanced GA produces symmetric,
     moderate BIS nadirs (Wilder-Smith 2001; Glass 1997), avoids duplicate central
     sympatholysis under high-dose remifentanil, and stays dt-invariant."""
+    warmed: dict[tuple[str, float, bool], Any] = {}
+
     def _nadir(maint_type: str, age: float, *, high_remi: bool = False, dt: float = 2.0) -> tuple[float, float]:
-        eng = engine_factory(
-            config=SimulationConfig(mode="steady_state", maint_type=maint_type, maintenance_fluid_ml_hr=0.0, rng_seed=1),
-            start=True, age=age, weight=70.0, height=170.0, sex="male",
-        )
-        if high_remi:
-            eng.set_drug_rate("remi", 0.40)
-        advance_time(eng, 300.0, dt=2.0, monitors=False)
+        key = (maint_type, age, high_remi)
+        cached = warmed.get(key)
+        if cached is None:
+            cached = engine_factory(
+                config=SimulationConfig(mode="steady_state", maint_type=maint_type, maintenance_fluid_ml_hr=0.0, rng_seed=1),
+                start=True, age=age, weight=70.0, height=170.0, sex="male",
+            )
+            if high_remi:
+                cached.set_drug_rate("remi", 0.40)
+            advance_time(cached, 300.0, dt=2.0, monitors=False)
+            warmed[key] = cached
+        eng = copy.deepcopy(cached)
         b0, m0 = eng.state.bis, eng.state.map
         eng.give_drug_bolus("midazolam", 5.0)
         bmin, mmin = b0, m0
@@ -836,7 +852,7 @@ def test_ketamine_blunted_under_established_volatile_and_tiva(engine_factory, ad
     )
     sevo.set_drug_rate("remi", 0.0)
     sevo.set_vaporizer(2.4)
-    advance_time(sevo, 900.0, dt=2.0, monitors=False)
+    advance_time(sevo, 900.0, dt=5.0, monitors=False)
     s_min_m, s_max_m, _, s_max_hr = _ketamine_delta_vs_ctrl(advance_time, sevo, 140.0)
     assert s_max_m < 2.0 and s_max_hr < 5.0
     assert s_min_m < -2.0
@@ -897,9 +913,9 @@ def test_ketamine_propofol_coinduction_offsets_early_hypotension(engine_factory,
 
 @pytest.mark.clinical
 def test_ketamine_hfref_blunts_pressor_and_drops_stroke_volume(engine_factory, advance_time):
-    """Spotoft 1979 (N=6 valvular heart disease, ketamine 2 mg/kg): MAP/HR still rise
-    less robustly than healthy controls while stroke volume falls and cardiac output stays
-    flat. Analgesic 0.5-1.0 mg/kg ketamine during routine TIVA/sevoflurane stays near-neutral."""
+    """Spotoft 1979 (N=6 valvular heart disease, ketamine 2 mg/kg): HFrEF blunts the MAP
+    pressor rise relative to healthy controls while stroke volume drops; analgesic 0.5 mg/kg
+    ketamine during steady-state TIVA stays near-neutral."""
     healthy = _awake(engine_factory, advance_time, age=50, weight=70.0, height=175.0, sex="male")
     hfref = _awake(
         engine_factory, advance_time, age=50, weight=70.0, height=175.0, sex="male", heart_failure="hfref",
@@ -931,7 +947,7 @@ def test_ketamine_hfref_blunts_pressor_and_drops_stroke_volume(engine_factory, a
 @pytest.mark.clinical
 def test_elderly_etomidate_high_opioid_matches_hao_and_weiss_bloom(engine_factory, advance_time):
     """Hao 2025 (N=25, age 70.2 +/- 3.9, split etomidate 0.15+0.15 mg/kg + remi 6.53 ng/mL):
-    pre-intubation MAP falls ~22-25% without collapse. Weiss-Bloom 1992 (N=29 CABG, age 64-70,
+    pre-intubation MAP falls ~22-25% without collapse. Weiss-Bloom and Reich 1992 (N=29 CABG, age 64-70,
     fentanyl 2.5/5/10 mcg/kg + etomidate 0.3 mg/kg): pre-intubation MAP falls 14-27 mmHg."""
     hao = engine_factory(
         config=SimulationConfig(mode="awake", tci_enabled=True, maintenance_fluid_ml_hr=0.0, rng_seed=1),

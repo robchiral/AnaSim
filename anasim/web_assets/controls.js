@@ -6,6 +6,7 @@ import { SettingsEditor } from "./settings.js";
 const editors = new WeakMap();
 const MIN_DELIVERABLE_PRESSURE_CMH2O = 0.5;
 const MIN_DELIVERABLE_TV_ML = 20;
+const ECMO_MODE_LABELS = { vv_ecmo: "VV ECMO", va_ecmo: "VA ECMO", cpb: "CPB" };
 
 function bagBreathBlocked(c) {
   const maskUnsealed = c.airway === "Mask" && Number(c.mask_seal ?? 100) <= 0;
@@ -1479,9 +1480,12 @@ export class Controls {
         : 100;
       setFill(chargeBar, fill.toFixed(0));
     }
-    setText(this.el("c-defibrillator-status"), status === "charging"
+    const statusText = status === "charging"
       ? `Charging, ${Math.ceil(Math.max(0, defibrillator.charge_remaining - 1e-6))} s remaining`
-      : { idle: "Not charged", ready: `Ready, ${energy} J`, waiting_for_r: "Waiting for an R wave" }[status]);
+      : status === "idle" ? "Not charged"
+      : status === "ready" ? `Ready, ${energy} J`
+      : "Waiting for an R wave";
+    setText(this.el("c-defibrillator-status"), statusText);
     setText(this.el("c-charge"), status === "idle" ? "Charge" : "Disarm");
     const shockBtn = this.el("c-shock");
     if (shockBtn.dataset?.actionBusy !== "true") {
@@ -1984,11 +1988,10 @@ export class Controls {
     const module = this.el("ecmo-module");
     if (!module || !ec) return;
     const active = Boolean(ec.active);
-    const modeLabels = { vv_ecmo: "VV ECMO", va_ecmo: "VA ECMO", cpb: "CPB" };
     const summary = this.el("ecmo-summary");
     if (summary) {
       setHidden(summary, !active);
-      if (active) setText(summary, `${modeLabels[ec.mode] ?? ec.mode} · ${ec.flow.toFixed(1)} L/min`);
+      if (active) setText(summary, `${ECMO_MODE_LABELS[ec.mode] ?? ec.mode} · ${ec.flow.toFixed(1)} L/min`);
     }
     if (active && !this.ecmoWasActive) module.open = true;
     this.ecmoWasActive = active;
@@ -2084,7 +2087,7 @@ export class Controls {
     const readout = this.el("ecmo-readout");
     if (readout) {
       const parts = [
-        `${modeLabels[ec.mode] ?? ec.mode} ${ec.flow.toFixed(2)} L/min`,
+        `${ECMO_MODE_LABELS[ec.mode] ?? ec.mode} ${ec.flow.toFixed(2)} L/min`,
         `Sweep ${ec.sweep.toFixed(1)} L/min`,
         `FiO₂ ${Math.round(ec.fio2)}%`,
       ];

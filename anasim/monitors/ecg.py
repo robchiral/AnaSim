@@ -30,6 +30,7 @@ JUNCTIONAL_FAILURE = 0.5
 IDIOVENTRICULAR_FAILURE = 0.65  # QRS reaches 120 ms
 _COMPRESSION_ARTIFACT_MV = 0.6
 _INF = math.inf
+_EXP = math.exp
 
 # Displayed leads. V5 scales lead II's P, q, R, s, and T(-U) waves in 3-component
 # q-R-s morphologies toward typical lateral precordial voltages (teaching calibration). Ischemic ST
@@ -586,7 +587,7 @@ class ECGMonitor:
         if self._waves_min_t < elapsed_s < self._waves_max_t and not (
             self._tp_gap_start <= elapsed_s <= self._tp_gap_end
         ):
-            _exp = math.exp
+            _exp = _EXP
             for low, high, center, amplitude, neg_half_inv_var in self._waves:
                 if low < elapsed_s < high:
                     offset = elapsed_s - center
@@ -650,7 +651,7 @@ class ECGMonitor:
         if self._waves_min_t < elapsed_s < self._waves_max_t and not (
             self._tp_gap_start <= elapsed_s <= self._tp_gap_end
         ):
-            _exp = math.exp
+            _exp = _EXP
             for low, high, center, amplitude, neg_half_inv_var in self._waves:
                 if low < elapsed_s < high:
                     offset = elapsed_s - center

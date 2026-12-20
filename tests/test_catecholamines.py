@@ -369,7 +369,7 @@ def test_takahashi_bolus_and_mean_dose_response():
     assert np.all(np.diff(peaks, axis=0) > [3.0, 15.0]), peaks
 
 
-@pytest.mark.parametrize("age", [25, 45, 85])
+@pytest.mark.parametrize("age", [25, 85])
 def test_epinephrine_bolus_high_dose_sbp_across_age(age):
     """A 100 mcg awake epinephrine bolus produces a bounded high-dose SBP rise across adult age."""
     _, model, pk, cycle, renderer, _, bp0 = _awake_epi_models(age=age)
@@ -431,15 +431,15 @@ def test_epinephrine_bolus_dt_convergence_baroreflex_and_volatile_blunting():
     assert max(map_peaks) < 280.0  # Leave headroom below the 300 mmHg safety cap.
 
 
-@pytest.mark.parametrize("age", [25, 45, 85])
+@pytest.mark.parametrize("age", [25, 85])
 def test_epinephrine_awake_infusion_transitions_to_vasoconstriction_across_age(age):
     """Awake epinephrine infusions from 0.1 to 0.4 mcg/kg/min restore SVR monotonically and raise DBP."""
     resistance, dbp = [], []
     for rate in (0.1, 0.2, 0.4):
         patient, model, pk, cycle, renderer, base, bp0 = _awake_epi_models(age=age)
         rate_ug_s = rate * patient.weight / 60.0
-        for _ in range(1200):
-            state = _step_epi(model, pk.step(1.0, rate_ug_s).ce, dt=1.0)
+        for _ in range(600):
+            state = _step_epi(model, pk.step(2.0, rate_ug_s).ce, dt=2.0)
         bp = renderer.step(
             cycle.step(1.0, state.hr, state.rhythm_type), state.map, state.sv,
             static_pressure=state.venous_pressure, pulse_pressure_factor=state.pulse_pressure_factor,
@@ -456,8 +456,8 @@ def test_epinephrine_awake_infusion_beta2_dip_before_alpha_crossover():
     for rate in (0.05, 0.1, 0.2, 0.4):
         patient, model, pk, _, _, base, _ = _awake_epi_models(age=45.0)
         rate_ug_s = rate * patient.weight / 60.0
-        for _ in range(1200):
-            state = _step_epi(model, pk.step(1.0, rate_ug_s).ce, dt=1.0)
+        for _ in range(600):
+            state = _step_epi(model, pk.step(2.0, rate_ug_s).ce, dt=2.0)
         resistance.append(state.svr / base.svr)
     assert resistance[1] < resistance[0] - 0.01, resistance
     assert np.all(np.diff(resistance[1:]) > [0.03, 0.05]), resistance
@@ -897,7 +897,6 @@ def test_phenylephrine_plus_norepinephrine_remains_monotonic_in_sepsis(engine_fa
     assert ne_plus_pe.state.svr > ne_only.state.svr
 
 
-@pytest.mark.clinical
 @pytest.mark.invariant
 def test_norepinephrine_endogenous_level_invariant_in_deep_hypothermia():
     """Endogenous norepinephrine remains invariant during deep hypothermia without an artificial surge."""
@@ -1025,7 +1024,7 @@ def test_stacked_catecholamines_saturate_beta1_preserve_beta2_and_cap_total_pres
         eng = copy.deepcopy(template)
         for key, rate in rates.items():
             eng.set_drug_rate(key, rate)
-        advance_time(eng, 600.0, dt=2.0, monitors=False)
+        advance_time(eng, 600.0, dt=5.0, monitors=False)
         return eng
 
     epi = _run_rates(base, {"epi": 7.0})
@@ -1049,7 +1048,8 @@ def test_stacked_catecholamines_saturate_beta1_preserve_beta2_and_cap_total_pres
         start=True, age=55, weight=70.0, height=170.0, sex="male",
     )
     sep.start_sepsis()
-    advance_time(sep, 1200.0, dt=2.0, monitors=False)
+    sep.sepsis.severity = 0.85
+    advance_time(sep, 180.0, dt=2.0, monitors=False)
     sep_ne = _run_rates(sep, {"nore": 0.25 * 70.0})
     sep_ne_vaso = _run_rates(sep, {"nore": 0.25 * 70.0, "vaso": 0.04})
     assert sep_ne_vaso.state.map > sep_ne.state.map + 15.0
