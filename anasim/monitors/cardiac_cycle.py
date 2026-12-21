@@ -331,7 +331,7 @@ class CardiacCycle:
         paced_capture: bool = False,
     ) -> CardiacCycleSample:
         """Advance the beat clock and report any beat boundaries crossed."""
-        if not math.isfinite(dt) or dt <= 0.0:
+        if isinstance(dt, bool) or not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("cardiac cycle dt must be finite and greater than zero")
         hr = min(400.0, float(hr)) if math.isfinite(hr) else (400.0 if hr > 0.0 else 0.0)
         conduction_failure = (
@@ -347,7 +347,7 @@ class CompressionClock:
     """Chest compression timing for arterial pressure pulses and ECG compression artifact."""
 
     def __init__(self, rate: float = COMPRESSION_RATE):
-        if not math.isfinite(rate) or rate <= 0.0:
+        if isinstance(rate, bool) or not math.isfinite(rate) or rate <= 0.0:
             raise ValueError("CompressionClock rate must be finite and greater than zero")
         self.rate = max(30.0, min(300.0, float(rate)))
         self.period_s = 60.0 / self.rate
@@ -355,7 +355,7 @@ class CompressionClock:
         self.active = False
 
     def set_rate(self, rate: float) -> None:
-        if not math.isfinite(rate) or rate <= 0.0:
+        if isinstance(rate, bool) or not math.isfinite(rate) or rate <= 0.0:
             return
         new_rate = max(30.0, min(300.0, float(rate)))
         if new_rate != self.rate:

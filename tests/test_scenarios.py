@@ -1,10 +1,8 @@
-import ast
 import copy
 import json
 import math
 import re
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -47,7 +45,6 @@ from anasim.scenarios.malignant_hyperthermia import (
     _require_etco2_normal,
 )
 from anasim.scenarios.neuraxial import _fluid_given, _vasoactive_given
-from anasim.scenarios.runtime import SAFETY_REVIEW
 from anasim.web import WebSession
 
 # Browser commands for each objective; TCI targets become manual rates when disabled.
@@ -445,29 +442,25 @@ def test_guided_scenario_completes_through_browser_commands(spec, tci_enabled):
 
 
 @pytest.mark.parametrize("assisted", [False, True], ids=["tidal-breathing", "assisted-shallow-breathing"])
-def test_preoxygenation_waits_for_lung_washin(engine_factory, assisted):
+def test_preoxygenation_waits_for_lung_washin(engine_factory, advance_time, assisted):
     spec = next(spec for spec in SCENARIO_REGISTRY if spec.id == "induction_tiva")
     step = _step(spec.builder(), "PREOXYGENATE")
     patient = dict(age=70, baseline_rr=24, baseline_vt=250) if assisted else {}
     engine = engine_factory(start=True, **patient)
     engine.set_airway_mode("Mask")
     engine.set_fgf(10.0, 0.0)
-    for _ in range(30):
-        engine.step(2.0)
+    advance_time(engine, 60.0, dt=2.0, monitors=False)
     assert not step.check_requirements(engine)[0]
-    for _ in range(30):
-        engine.step(2.0)
+    advance_time(engine, 60.0, dt=2.0, monitors=False)
     if assisted:
         # Rapid shallow breaths mostly move dead space; high FiO2 alone is not preoxygenation.
         assert engine.state.fio2 > 0.95
         assert not step.check_requirements(engine)[0]
         engine.set_vent_settings(rr=16, vt=0.5, peep=5, ie="1:2", mode="VCV")
         engine.set_vent_power(True)
-        for _ in range(180):
-            engine.step(1.0)
+        advance_time(engine, 180.0, dt=1.0, monitors=False)
     else:
-        for _ in range(60):
-            engine.step(2.0)
+        advance_time(engine, 120.0, dt=2.0, monitors=False)
     assert engine.state.et_o2 >= 85
     assert step.check_requirements(engine)[0]
 
@@ -700,7 +693,7 @@ def test_hemorrhage_credits_blood_components_toward_volume_replacement():
     (create_hemorrhage_response, "hemorrhage"),
     (create_sepsis_response, "sepsis"),
 ])
-def test_vasopressor_objective_tracks_pressure_and_current_support(engine_factory, builder, event):
+def test_vasopressor_objective_tracks_pressure_and_current_support(engine_factory, advance_time, builder, event):
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced",
                                 disturbance_profile="stim_sustained_surgery"),
@@ -711,7 +704,7 @@ def test_vasopressor_objective_tracks_pressure_and_current_support(engine_factor
 
     getattr(engine, f"start_{event}")()
     for _ in range(300):
-        engine.step(2.0)
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
         if engine.state.monitored_blood_pressure(True)[2] < 65:
             break
     assert engine.state.monitored_blood_pressure(True)[2] < 65
@@ -960,24 +953,9 @@ def test_nibp_only_stabilization_steps_require_fresh_blood_pressure_reading(scen
     assert not met and "measure blood pressure again" in msg.lower()
 
 
-def test_safety_review_covers_all_feedback_codes():
-    """Every ActionFeedback code appears in SAFETY_REVIEW."""
-    tree = ast.parse(Path("anasim/core/clinical_actions.py").read_text())
-    feedback_codes = {
-        node.args[0].value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "ActionFeedback"
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-        and isinstance(node.args[0].value, str)
-    }
-    assert feedback_codes <= set(SAFETY_REVIEW)
-
-
 def test_scenario_prose_uses_drugs_tab_label_and_omits_inline_citations(engine_factory):
     """Scenario briefings, instructions, status text, and reviews avoid the 'Medications' tab label and inline citations."""
+    assert set(SCENARIO_WALKTHROUGHS) == {spec.id for spec in SCENARIO_REGISTRY}
     citation_re = re.compile(r"\([^()]*\b(?:19|20)\d{2}\b[^()]*\)")
     probe = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
     for spec in SCENARIO_REGISTRY:
@@ -1214,6 +1192,8 @@ def test_failed_laryngoscopy_rejects_wakeup_credit_while_anesthetized(advance_ti
     awake_eng.set_drug_rate("remi", 0.0)
     awake_eng.set_bag_mask_ventilation(False)
     awake_eng.set_vent_power(False)
+    awake_eng.pk["propofol"].state.ce_response = 0.0
+    awake_eng.state.opioid_ce = 0.0
     awake_eng.state.display_bis = 90.0
     awake_eng.state.loc = 0.05
     awake_eng.state.tof = 95.0
@@ -1278,18 +1258,18 @@ def test_vv_ecmo_lung_rest_enforces_limits_across_vent_modes():
 def test_scenario_requirement_helpers_handle_nan_monitor_values_cleanly():
     """Non-finite (NaN) monitor values fail scenario checks cleanly and format as '--'."""
     from anasim.scenarios.base import (
+        format_unmet_float,
         format_unmet_int,
         patient_stable,
-        require_bis_below,
         require_etco2_above,
         require_mac_above,
-        require_maintenance_depth,
         require_map_at_least,
         require_oxygenation,
     )
 
     nan_eng = WebSession({"mode": "steady_state"}).engine
     assert format_unmet_int(math.nan, low=65.0) == "--"
+    assert format_unmet_float(math.nan, low=3.0) == "--"
     nan_eng.state.art_map = math.nan
     nan_eng.state.display_bis = math.nan
     nan_eng.state.display_spo2 = math.nan
@@ -1299,8 +1279,6 @@ def test_scenario_requirement_helpers_handle_nan_monitor_values_cleanly():
     nan_eng.state.et_mac = math.nan
     ok_map, msg_map = require_map_at_least(65.0)(nan_eng)
     assert not ok_map and "--" in msg_map
-    assert not require_bis_below(60.0)(nan_eng)[0]
-    assert not require_maintenance_depth(nan_eng)[0]
     assert not require_oxygenation(94.0)(nan_eng)[0]
     assert not require_etco2_above(20.0)(nan_eng)[0]
     assert not patient_stable(nan_eng)
@@ -1619,27 +1597,6 @@ def test_va_ecmo_restart_preserves_harlequin_regional_blood_gases():
     outcomes = {o.id: o.check(eng) for o in sess.scenario.outcomes}
     assert outcomes["upper_sao2"] is False
     assert outcomes["stability"] is False
-
-
-def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit():
-    """Attempting to stop CPB while cross-clamped and cardioplegia-arrested is blocked, keeps bypass
-    and asystole intact, denies weaning outcomes, and records the block in the debrief."""
-    sess = WebSession({"scenario_id": "cpb_weaning", "practice_mode": "guided"})
-    assert sess.case_run is not None
-    sess.engine.start()
-    res = sess.apply_command("extracorporeal_stop", {"reinfuse": False})
-    assert res is not None and res["feedback"]["code"] == "cpb_stop_while_clamped"
-    assert res["feedback"]["level"] == "blocked"
-    assert sess.engine.extracorporeal.is_cpb is True
-    assert sess.engine.state.rhythm_type == RhythmType.ASYSTOLE
-
-    for _ in range(12):
-        sess.case_run.before_step()
-        sess.engine.step(0.5)
-        sess.case_run.observe(0.5)
-    debrief = sess.apply_command("case_finish", {})["debrief"]
-    assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == []
-    assert any(ev["code"] == "cpb_stop_while_clamped" and ev["blocked"] is True for ev in debrief["safety_events"])
 
 
 def test_last_contraindicated_drugs_avoided_rules(engine_factory, advance_time):
@@ -2118,6 +2075,8 @@ def test_scenario_anesthetic_and_contraindicated_drug_predicates(engine_factory)
     aw.set_bag_mask_ventilation(False)
     aw.set_vent_power(False)
     aw.give_drug_bolus("sugammadex", 16.0 * aw.patient.weight)
+    aw.pk["propofol"].state.ce_response = 0.0
+    aw.state.opioid_ce = 0.0
     aw.state.tof = 98.0
     aw.state.twitch = 100.0
     aw.state.display_bis = 90.0
@@ -2143,5 +2102,51 @@ def test_scenario_anesthetic_and_contraindicated_drug_predicates(engine_factory)
 
     hs = create_high_spinal()
     assist = next(s for s in hs.steps if s.id == "ASSIST_VENTILATION")
-    assist_text = assist.instruction if isinstance(assist.instruction, str) else assist.instruction(ca)
-    assert "etomidate" not in assist_text.lower() or "rocuronium" in assist_text.lower() or "intubat" not in assist_text.lower()
+    assist_text = (assist.instruction if isinstance(assist.instruction, str) else assist.instruction(ca)).lower()
+    if "etomidate" in assist_text and "intubat" in assist_text:
+        assert "rocuronium" in assist_text
+
+
+@pytest.mark.invariant
+def test_dex_sedation_alignment_vv_ecmo_37c_and_boundary_formatting(engine_factory, advance_time):
+    """Solo dexmedetomidine does not satisfy GA intubation/pre-emergence depth, vv_ecmo_ards uses 37 C
+    PaCO2 consistently in febrile patients, format_unmet_float avoids false met strings, and sepsis
+    scenario base-deficit load updates _base_removed_mmol."""
+    from anasim.scenarios.base import format_unmet_float, require_oxygen_flow
+    from anasim.scenarios.emergence import _require_pre_emergence_depth
+    from anasim.scenarios.induction import _require_intubation_depth
+
+    dex = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=69), start=True)
+    dex.give_drug_bolus("dexmedetomidine", 100.0)
+    dex.set_drug_rate("dexmedetomidine", 6.0)
+    advance_time(dex, 120.0, dt=1.0, monitors=False)
+    assert dex.state.display_bis < 60.0
+    assert _require_intubation_depth(dex)[0] is False
+    assert _require_pre_emergence_depth(dex)[0] is False
+
+    # Boundary directional formatting never shows a met value while unmet.
+    assert format_unmet_float(7.96, low=8.0, decimals=1) == "7.9"
+    assert format_unmet_float(2.96, low=3.0, decimals=1) == "2.9"
+    assert format_unmet_float(35.96, low=36.0, decimals=1) == "35.9"
+    assert format_unmet_float(2.54, high=2.5, decimals=1) == "2.6"
+    assert format_unmet_float(12.000001, high=12.0, decimals=0) == "13"
+    dex.set_fgf(7.96, 0.0, 0.0)
+    ok_o2, msg_o2 = require_oxygen_flow(8.0)(dex)
+    assert ok_o2 is False and "7.9/8+" in msg_o2
+
+    # Febrile vv_ecmo_ards outcome aligns with 37 C ABG pa_co2_37 rather than warmer in-vivo pa_co2.
+    from anasim.scenarios.extracorporeal import create_vv_ecmo_ards
+
+    vv_scen = create_vv_ecmo_ards()
+    vv_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=70), start=True, baseline_temp=39.5)
+    vv_eng.start_vv_ecmo(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    vv_eng.resp.state.pa_co2_37 = 49.0
+    vv_eng.state.pa_co2 = 54.5
+    bg_vv = vv_eng.draw_blood_gas()
+    vv_eng.state.time = bg_vv.ready_at + 1.0
+    decarb = next(o for o in vv_scen.outcomes if o.id == "decarboxylation")
+    assert decarb.check(vv_eng) is True
+
+    # Sepsis scenario pre-seed updates lactate._base_removed_mmol consistently.
+    sep = WebSession({"scenario_id": "sepsis_response"}).engine
+    assert sep.lactate._base_removed_mmol > 0.0

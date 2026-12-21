@@ -4,26 +4,36 @@ import math
 from collections import deque
 
 from anasim.core.constants import CONCENTRATION_RATIO_SATURATION
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function
 from anasim.patient.patient import Patient
 from anasim.patient.variability import TYPICAL, OpioidRateVariability
 
 # Sevoflurane BIS follows an inhibitory sigmoid-Emax curve to an oscillatory
-# surgical plateau around 0.75-1.3 MAC before deep burst suppression
-# (Olofsen and Dahan 1999 Table 2 and Fig. 5: IC50 1.14% ~= 0.56 MAC at age 42,
-# BIS ~47 at 0.75 MAC, ~40-41 at 1 MAC [Kanazawa 2017; Ryu 2018], ~30-35 at
-# 1.5 MAC [Paraskeva 2005]). Older adults display higher processed BIS values
-# at equal age-adjusted MAC (~+0.9 to +1.6 BIS/decade) because EEG power falls
-# and the 1/f spectral slope flattens with age (Purdon 2015; Ni 2019; Kreuzer 2020).
-SEVO_BIS_IC50_MAC = 0.54
-SEVO_BIS_GAMMA = 3.8
+# surgical plateau across ~0.85-1.6 MAC before sharp deep burst suppression.
+# On the Nickalls and Mapleson 2003 MAC40 = 1.80% scale (MAC = 1.78% at age 42),
+# Olofsen and Dahan 1999 Table 2 and Fig. 5 give IC50 1.14% (0.64 MAC at
+# Emin 22.8, shifting to 0.60 MAC at the 36.0 oscillatory plateau), gamma 4.5,
+# BIS ~46 at 1.5% (0.84 MAC), ~41 at 1.8% (1.0 MAC; Kanazawa 2017 median 41
+# across ages; Ryu 2018 median 37 pre- / 41 post-stimulation), and ~35 at 3.0%
+# (1.69 MAC; Paraskeva 2005 mean 29-32 at age 30, 3.0% = 1.57 MAC). Older
+# adults show higher BIS at equal age-adjusted MAC (~+0.9 to +1.6 BIS/decade;
+# Purdon 2015; Ni 2019; Kreuzer 2020). Because the BIS algorithm stays flat
+# while burst-suppression ratio is below 40% before dropping linearly toward 0
+# (Bruhn 2000 for propofol; Ellerkmann 2004 Fig. 4B for sevoflurane), deep
+# burst-suppression roll-off uses a steep Hill transition centered at 2.4 MAC
+# (~4.3% at age 42; Soehle 2008).
+SEVO_BIS_IC50_MAC = 0.60
+SEVO_BIS_GAMMA = 4.5
 SEVO_BIS_PLATEAU_REF = 36.0  # Oscillatory surgical plateau at reference age 45 yr
 SEVO_BIS_AGE_REF = 45.0
 SEVO_BIS_AGE_SLOPE = 0.13  # BIS per year of age at equal age-adjusted MAC
 SEVO_BIS_BS_C50 = 2.4  # Age-adjusted MAC for 50% deep burst-suppression roll-off
-SEVO_BIS_BS_GAMMA = 4.0
-# Extra cortical-EEG equilibration lag beyond cerebral perfusion (VolatilePK t1/2 ~2.2 min)
-# so end-tidal sevoflurane to BIS t1/2 ke0 matches Olofsen and Dahan 1999 Table 2 (3.5 ± 2.0 min, mean ± SD).
+SEVO_BIS_BS_GAMMA = 8.0
+# Extra cortical-EEG equilibration lag beyond cerebral perfusion (VolatilePK
+# t1/2 ~2.2 min) and the 18 s monitor calculation lag so combined end-tidal
+# sevoflurane-to-BIS equilibration (equivalent 1-exp ke0 ~0.194 min^-1, t1/2
+# ~3.6 min, mean transit time ~5.0 min) matches Olofsen and Dahan 1999 Table 2
+# (t1/2 ke0 3.5 ± 2.0 min, mean ± SD) and Soehle 2008 NONMEM (ke0 0.20 min^-1).
 SEVO_BIS_EEG_TAU_S = 90.0
 # Etomidate BIS follows a sigmoid-Emax curve to a high-amplitude delta/theta
 # floor before late burst suppression (Kaneda 2011 Table III: plasma EC50_BIS
@@ -233,7 +243,7 @@ N2O_SEVO_AWAKE_INTERACTION = 0.135 * (11.06 / 0.1677) / 16.653
 
 def hypothermia_narcosis_fraction(temp_c: float) -> float:
     """Loss of consciousness (0-1) from direct hypothermic cerebral depression below 33 °C."""
-    if temp_c >= 33.0:
+    if math.isnan(temp_c) or temp_c >= 33.0:
         return 0.0
     return clamp01((33.0 - temp_c) / 5.5) ** 1.6
 
@@ -356,7 +366,7 @@ def opioid_controller_fraction(
     hydro_v = _nonneg_drug_value(hydromorphone)
     if morph_v <= 0.0 and hydro_v <= 0.0:
         return 1.0
-    scale = clamp(float(c50_factor), 0.2, 10.0) if math.isfinite(c50_factor) else 1.0
+    scale = clamp_finite(float(c50_factor), 0.2, 10.0, 1.0)
     units = 0.0
     if morph_v > 0.0:
         units += (morph_v / (5.5 * scale / 0.616)) ** (0.72 / 1.04)
@@ -382,7 +392,7 @@ def opioid_rate_fraction(
     hydro_v = _nonneg_drug_value(hydromorphone)
     if morph_v <= 0.0 and hydro_v <= 0.0:
         return 1.0
-    scale = clamp(float(c50_factor), 0.2, 10.0) if math.isfinite(c50_factor) else 1.0
+    scale = clamp_finite(float(c50_factor), 0.2, 10.0, 1.0)
     c25, gamma = 7.7 * variability.c25 * scale, 0.43 * variability.gamma
     units = 0.0
     if morph_v > 0.0:
@@ -554,10 +564,11 @@ class BISModel:
         temp_c: float = 37.0,
         ce_dex: float = 0.0,
         dex_relax: float = 1.0,
+        disturbance_bis: float = 0.0,
     ) -> None:
         self._clock = 0.0
         self._prev_clock = 0.0
-        relax = clamp01(dex_relax) if math.isfinite(dex_relax) else 1.0
+        relax = clamp_finite(float(dex_relax), 0.0, 1.0, 1.0)
         self._dex_relax = relax
         prop = _nonneg_drug_value(ce_prop)
         adj = _nonneg_drug_value(ce_adjunct)
@@ -567,7 +578,7 @@ class BISModel:
         sevo = _nonneg_drug_value(mac_sevo)
         ket = _nonneg_drug_value(ce_ketamine)
         opioid = _nonneg_drug_value(ce_opioid)
-        safe_temp = float(temp_c) if math.isfinite(temp_c) else 37.0
+        safe_temp = clamp_finite(float(temp_c), 18.0, 45.0, 37.0)
         safe_bis = float(bis) if math.isfinite(bis) else self.baseline
         self._prop_history: deque[tuple[float, float]] = deque([(0.0, prop)])
         self._sevo_eeg_mac = sevo
@@ -575,10 +586,11 @@ class BISModel:
             prop, adj, eto, midaz, sevo, ce_dex=dex, ce_opioid=opioid, dex_relax=relax,
         )
         init_base = self.compute_bis(eff_hyp, sevo, ket, opioid, temp_c=safe_temp)
+        safe_arousal = clamp_finite(float(disturbance_bis), -100.0, 100.0, 0.0)
         # Shared queue for all signals delayed by monitor_delay:
         # (clock, ce_adjunct, ce_etomidate, ce_midazolam, mac_sevo, ce_ketamine, ce_opioid, temp_c, arousal, init_offset, ce_dex, dex_relax).
         self._monitor_history: deque[tuple[float, float, float, float, float, float, float, float, float, float, float, float]] = deque(
-            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, 0.0, safe_bis - init_base, dex, relax)]
+            [(0.0, adj, eto, midaz, sevo, ket, opioid, safe_temp, safe_arousal, safe_bis - init_base, dex, relax)]
         )
         cortical = clamp01(cortical_function)
         self._cortical_history: deque[tuple[float, float]] = deque([(0.0, cortical)])
@@ -648,6 +660,15 @@ class BISModel:
             ce = 0.5 * (lo + hi)
         return min(ce, ce_sat)
 
+    @staticmethod
+    def _hypothermia_eeg_keep(temp_c: float) -> float:
+        """Fractional cortical EEG activity preserved below 34 °C (Stecker 2001)."""
+        if math.isnan(temp_c) or temp_c >= 34.0:
+            return 1.0
+        moderate = 0.55 * (clamp01((34.0 - temp_c) / 9.0) ** 1.3)
+        deep = 0.45 * clamp01((25.0 - temp_c) / 7.0)
+        return max(0.0, 1.0 - moderate - deep)
+
     def compute_bis(
         self,
         ce_prop: float,
@@ -681,13 +702,12 @@ class BISModel:
                 * clamp01((self.baseline - drug_bis) / KETAMINE_BIS_UPPER_SPAN)
             )
             drug_bis = min(self.baseline, drug_bis + ket_shift)
-        if math.isfinite(temp_c) and temp_c < 34.0:
+        hypo_keep = self._hypothermia_eeg_keep(temp_c)
+        if hypo_keep < 1.0:
             # Hypothermia progressively slows cortical EEG activity below 34 °C
             # toward burst suppression (~24-27 °C) and electrocerebral silence
             # (~18-21 °C; Stecker 2001).
-            moderate = 0.55 * (clamp01((34.0 - temp_c) / 9.0) ** 1.3)
-            deep = 0.45 * clamp01((25.0 - temp_c) / 7.0)
-            drug_bis *= max(0.0, 1.0 - moderate - deep)
+            drug_bis *= hypo_keep
         return drug_bis
 
     @staticmethod
@@ -792,7 +812,8 @@ class BISModel:
                 ce_dex=d_dex, ce_opioid=d_opioid, dex_relax=d_relax,
             )
             bis = self.compute_bis(eff_hyp, d_sevo, d_ket, d_opioid, temp_c=d_temp) + d_init_offset
-            return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
+            arousal = d_arousal * self._hypothermia_eeg_keep(d_temp) if d_arousal > 0.0 else d_arousal
+            return max(0.0, min(100.0, (bis + arousal) * self.cortical_function))
         if dt > 0.0:
             self._prev_clock = self._clock
         clock = self._clock + dt
@@ -826,9 +847,9 @@ class BISModel:
             dex_in = _nonneg_drug_value(ce_dex)
             ket_in = _nonneg_drug_value(ce_ketamine)
             opioid_in = _nonneg_drug_value(ce_opioid)
-            temp_in = float(temp_c) if math.isfinite(temp_c) else 37.0
-            dist_in = float(disturbance_bis) if math.isfinite(disturbance_bis) else 0.0
-            cort_in = clamp01(cortical_function) if math.isfinite(cortical_function) else self.cortical_function
+            temp_in = clamp_finite(float(temp_c), 18.0, 45.0, 37.0)
+            dist_in = clamp_finite(float(disturbance_bis), -100.0, 100.0, 0.0)
+            cort_in = clamp_finite(float(cortical_function), 0.0, 1.0, self.cortical_function)
         d_prop = self._advance_delay_queue(self._prop_history, clock, prop_in, self.delay, prev_clock)
         if dt > 0.0 and sevo_in != self._sevo_eeg_mac:
             self._sevo_eeg_mac += -math.expm1(-dt / SEVO_BIS_EEG_TAU_S) * (sevo_in - self._sevo_eeg_mac)
@@ -907,7 +928,8 @@ class BISModel:
         self.cortical_function = self._advance_delay_queue(
             self._cortical_history, clock, cort_in, self.ischemia_delay, prev_clock,
         )
-        return max(0.0, min(100.0, (bis + d_arousal) * self.cortical_function))
+        arousal = d_arousal * self._hypothermia_eeg_keep(d_temp) if d_arousal > 0.0 else d_arousal
+        return max(0.0, min(100.0, (bis + arousal) * self.cortical_function))
 
     def clear_disturbance_history(self) -> None:
         """Zero buffered arousal disturbance offsets across the monitor delay queue."""
@@ -950,12 +972,13 @@ class ClinicalResponseModel:
         # Schnider 1999 LOC Ce50 = 2.9 - 0.022 x age mcg/mL, scaled relative
         # to Bouillon's median age of 33.5. Noxious tolerance uses Eleveld's
         # gentler hypnotic age slope so elderly TIVA setup does not raise opioid targets.
-        self.age_factor = (2.9 - 0.022 * age) / (2.9 - 0.022 * 33.5)
-        self.noxious_age_factor = math.exp(-0.00634837 * (age - 33.5))
+        safe_age = clamp_finite(float(age), 18.0, 110.0, 40.0)
+        self.age_factor = (2.9 - 0.022 * safe_age) / (2.9 - 0.022 * 33.5)
+        self.noxious_age_factor = math.exp(-0.00634837 * (safe_age - 33.5))
         # Weerink 2019 Eq. 4: strong age sensitivity on dexmedetomidine clinical tolerance
         # (clamped beyond the studied 18-67 yr range).
         self.dex_age_factor = clamp(
-            math.exp(DEX_AGE_SLOPE * (clamp(age, 18.0, 85.0) - 35.0)), 0.35, 1.8,
+            math.exp(DEX_AGE_SLOPE * (clamp(safe_age, 18.0, 85.0) - 35.0)), 0.35, 1.8,
         )
         self.c50_prop = 6.68 * prop_factor
         self.c50_remi = 1.01
@@ -1005,10 +1028,12 @@ class ClinicalResponseModel:
         self, hypnotic_units: float, ce_remi: float, intensity: float, ce_ketamine: float = 0.0,
         ce_dex: float = 0.0, *, dex_loc_mode: bool = False,
     ) -> float:
-        if not math.isfinite(intensity):
+        if math.isnan(intensity):
             return 0.0
         if intensity <= 0.0:
             return 1.0
+        if not math.isfinite(intensity):
+            return 0.0
         effect = self._effect(
             hypnotic_units, ce_remi, intensity, ce_ketamine=ce_ketamine,
             ce_dex=ce_dex, dex_loc_mode=dex_loc_mode,
@@ -1065,8 +1090,10 @@ class ClinicalResponseModel:
         intensity: float = LARYNGOSCOPY_INTENSITY, ce_dex: float = 0.0,
     ) -> float:
         """Probability of no response to a stimulus; laryngoscopy by default."""
-        if not math.isfinite(intensity):
+        if math.isnan(intensity):
             return 0.0
+        if intensity <= 0.0:
+            return 1.0
         ce_dex = _nonneg_drug_value(ce_dex)
         units = self._noxious_units(ce_prop, mac_sevo, mac_n2o, ce_ketamine)
         lidocaine_sparing = min(0.30, 0.030 * max(0.0, ce_lidocaine))
@@ -1107,7 +1134,7 @@ class ClinicalResponseModel:
         mac_sevo = _nonneg_drug_value(mac_sevo)
         mac_n2o = _nonneg_drug_value(mac_n2o)
         ce_lidocaine = _nonneg_drug_value(ce_lidocaine)
-        if not math.isfinite(intensity) or intensity <= 0.0:
+        if math.isnan(intensity) or intensity <= 0.0:
             return 1.0, 1.0, 1.0
 
         lido_block = (
@@ -1199,7 +1226,7 @@ class ClinicalResponseModel:
 
         # Pathway 3: bounded NMDA antinociception for ketamine, lidocaine block,
         # magnesium catecholamine attenuation, and central alpha-2 sympatholysis.
-        mg_val = float(magnesium_mmol_l) if math.isfinite(magnesium_mmol_l) else 0.85
+        mg_val = clamp_finite(float(magnesium_mmol_l), 0.0, 1e6, 0.85)
         if mg_val > 1.1:
             mg_hill = hill_function(mg_val - 1.1, 0.95, 2.0)
             mg_p_keep = 1.0 - 0.65 * mg_hill

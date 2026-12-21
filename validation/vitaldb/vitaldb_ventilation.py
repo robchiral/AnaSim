@@ -771,8 +771,10 @@ def engine_eto2_gap(w: dict[str, Any]) -> tuple[float, float]:
     o2 = min(2.0, max(0.0, (2.0 * fresh - 0.42) / 0.79))
     engine.set_fgf(o2, 2.0 - o2, 0.0)
     engine.circuit.equilibrate(uptake)
-    for _ in range(6000):
-        engine.step(0.1)
+    from validation.vitaldb.vitaldb_replay import step_headless
+
+    for _ in range(1200):
+        step_headless(engine, 0.5)
     return engine.state.fio2 * 100, engine.state.fio2 * 100 - engine.state.et_o2
 
 

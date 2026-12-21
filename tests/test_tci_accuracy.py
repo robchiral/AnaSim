@@ -250,6 +250,7 @@ class TestEngineTCI:
         assert engine.state.bis < 60.0
         assert engine.state.loc > 0.90
 
+    @pytest.mark.invariant
     def test_plasma_controller_does_not_bolus_after_resync(self, engine_factory, advance_time):
         """Resyncing to live PK state must not trigger max-rate boluses."""
         engine = engine_factory(config=SimulationConfig(mode="steady_state", tci_enabled=True), start=True)
@@ -319,6 +320,7 @@ class TestEngineTCI:
         engine.enable_tci("propofol", 3.0)
         assert self._peak_propofol_ce(engine, 300) < 1.03 * 3.0
 
+    @pytest.mark.invariant
     def test_steady_state_tci_smooth_maintenance_and_obese_targets(self, engine_factory, advance_time):
         """Maintenance TCI holds nonzero infusion rates without bang-bang oscillation,
         including in obese steady-state startup and rocuronium/phenylephrine TCI.
@@ -424,6 +426,7 @@ def test_controller_rebuilds_on_pk_drift(patient):
     assert nore_ctrl.sync_from_pk_model(pk_nore) is True
 
 
+@pytest.mark.invariant
 def test_manual_csht_uses_live_pk_without_polluting_pump_pk(engine_factory, advance_time):
     """Manual boluses and infusions report CSHT from live PK without polluting population pump_pk."""
     manual = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=False, rng_seed=1), start=True)

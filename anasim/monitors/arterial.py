@@ -8,7 +8,7 @@ from typing import NamedTuple
 import numpy as np
 
 from anasim.core.numerics import expm
-from anasim.core.utils import clamp
+from anasim.core.utils import clamp, clamp_finite
 from anasim.patient.domain import finite_number
 from anasim.physiology.resuscitation import (
     compression_mean_pressure,
@@ -72,12 +72,41 @@ class ArterialWaveformConfig:
     diastolic_slow_rate: float = 1.5
 
     def __post_init__(self) -> None:
-        if not math.isfinite(self.compliance_pressure_ref_mmhg) or self.compliance_pressure_ref_mmhg <= 0.0:
-            raise ValueError("compliance_pressure_ref_mmhg must be positive and finite")
-        if not math.isfinite(self.compliance_pressure_exponent) or self.compliance_pressure_exponent < 0.0:
-            raise ValueError("compliance_pressure_exponent must be non-negative and finite")
-        if not math.isfinite(self.compliance_ref_ml_mmhg) or self.compliance_ref_ml_mmhg <= 0.0:
+        if finite_number("compliance_ref_ml_mmhg", self.compliance_ref_ml_mmhg) <= 0.0:
             raise ValueError("compliance_ref_ml_mmhg must be positive and finite")
+        finite_number("compliance_age_ref", self.compliance_age_ref)
+        finite_number("compliance_age_slope", self.compliance_age_slope)
+        age_min = finite_number("compliance_age_min_factor", self.compliance_age_min_factor)
+        age_max = finite_number("compliance_age_max_factor", self.compliance_age_max_factor)
+        if not (0.0 < age_min <= age_max):
+            raise ValueError("arterial compliance age factors are invalid")
+        if finite_number("compliance_pressure_ref_mmhg", self.compliance_pressure_ref_mmhg) <= 0.0:
+            raise ValueError("compliance_pressure_ref_mmhg must be positive and finite")
+        if finite_number("compliance_pressure_exponent", self.compliance_pressure_exponent) < 0.0:
+            raise ValueError("compliance_pressure_exponent must be non-negative and finite")
+        if finite_number("compliance_bmi_ref_kg_m2", self.compliance_bmi_ref_kg_m2) <= 0.0:
+            raise ValueError("compliance_bmi_ref_kg_m2 must be greater than zero")
+        if finite_number("compliance_htn_map_ref_mmhg", self.compliance_htn_map_ref_mmhg) <= 0.0:
+            raise ValueError("compliance_htn_map_ref_mmhg must be greater than zero")
+        if finite_number("compliance_htn_exponent", self.compliance_htn_exponent) < 0.0:
+            raise ValueError("compliance_htn_exponent cannot be negative")
+        htn_min = finite_number("compliance_htn_min_factor", self.compliance_htn_min_factor)
+        if not (0.0 < htn_min <= 1.0):
+            raise ValueError("compliance_htn_min_factor must be in (0, 1]")
+        if finite_number("electromechanical_delay_s", self.electromechanical_delay_s) < 0.0:
+            raise ValueError("electromechanical_delay_s cannot be negative")
+        notch = finite_number("notch_height", self.notch_height)
+        dicrotic = finite_number("dicrotic_peak_height", self.dicrotic_peak_height)
+        if not (0.0 <= notch <= dicrotic <= 1.0):
+            raise ValueError("dicrotic landmark heights are invalid")
+        fast_w = finite_number("diastolic_fast_weight", self.diastolic_fast_weight)
+        if not (0.0 <= fast_w <= 1.0):
+            raise ValueError("diastolic_fast_weight must be between zero and one")
+        if (
+            finite_number("diastolic_fast_rate", self.diastolic_fast_rate) <= 0.0
+            or finite_number("diastolic_slow_rate", self.diastolic_slow_rate) <= 0.0
+        ):
+            raise ValueError("diastolic decay rates must be greater than zero")
 
 
 class ArterialPressureSample(NamedTuple):
@@ -114,64 +143,9 @@ class ArterialWaveformRenderer:
         baseline_map: float | None = None,
     ):
         self.config = ArterialWaveformConfig() if config is None else config
-        if not (math.isfinite(self.config.compliance_ref_ml_mmhg) and self.config.compliance_ref_ml_mmhg > 0.0):
-            raise ValueError("compliance_ref_ml_mmhg must be greater than zero")
-        if not (
-            math.isfinite(self.config.compliance_pressure_ref_mmhg)
-            and self.config.compliance_pressure_ref_mmhg > 0.0
-        ):
-            raise ValueError("compliance_pressure_ref_mmhg must be greater than zero")
-        if not (
-            math.isfinite(self.config.compliance_pressure_exponent)
-            and self.config.compliance_pressure_exponent >= 0.0
-        ):
-            raise ValueError("compliance_pressure_exponent cannot be negative")
-        if not (
-            math.isfinite(self.config.compliance_age_min_factor)
-            and math.isfinite(self.config.compliance_age_max_factor)
-            and 0.0
-            < self.config.compliance_age_min_factor
-            <= self.config.compliance_age_max_factor
-        ):
-            raise ValueError("arterial compliance age factors are invalid")
-        if not (math.isfinite(self.config.compliance_bmi_ref_kg_m2) and self.config.compliance_bmi_ref_kg_m2 > 0.0):
-            raise ValueError("compliance_bmi_ref_kg_m2 must be greater than zero")
-        if not (
-            math.isfinite(self.config.compliance_htn_map_ref_mmhg)
-            and self.config.compliance_htn_map_ref_mmhg > 0.0
-        ):
-            raise ValueError("compliance_htn_map_ref_mmhg must be greater than zero")
-        if not (math.isfinite(self.config.compliance_htn_exponent) and self.config.compliance_htn_exponent >= 0.0):
-            raise ValueError("compliance_htn_exponent cannot be negative")
-        if not (
-            math.isfinite(self.config.compliance_htn_min_factor)
-            and 0.0 < self.config.compliance_htn_min_factor <= 1.0
-        ):
-            raise ValueError("compliance_htn_min_factor must be in (0, 1]")
-        if not (math.isfinite(self.config.electromechanical_delay_s) and self.config.electromechanical_delay_s >= 0.0):
-            raise ValueError("electromechanical_delay_s cannot be negative")
-        if not (
-            math.isfinite(self.config.diastolic_fast_weight)
-            and 0.0 <= self.config.diastolic_fast_weight <= 1.0
-        ):
-            raise ValueError("diastolic_fast_weight must be between zero and one")
-        if not (
-            math.isfinite(self.config.diastolic_fast_rate)
-            and math.isfinite(self.config.diastolic_slow_rate)
-            and self.config.diastolic_fast_rate > 0.0
-            and self.config.diastolic_slow_rate > 0.0
-        ):
-            raise ValueError("diastolic decay rates must be greater than zero")
-        if not (
-            math.isfinite(self.config.notch_height)
-            and math.isfinite(self.config.dicrotic_peak_height)
-            and 0.0
-            <= self.config.notch_height
-            <= self.config.dicrotic_peak_height
-            <= 1.0
-        ):
-            raise ValueError("dicrotic landmark heights are invalid")
-        safe_age = float(age) if math.isfinite(age) else self.config.compliance_age_ref
+        if not isinstance(self.config, ArterialWaveformConfig):
+            raise TypeError("config must be an ArterialWaveformConfig instance")
+        safe_age = clamp_finite(age, 0.0, 200.0, self.config.compliance_age_ref)
         age_factor = 1.0 - self.config.compliance_age_slope * (
             safe_age - self.config.compliance_age_ref
         )
@@ -180,31 +154,27 @@ class ArterialWaveformRenderer:
             self.config.compliance_age_min_factor,
             self.config.compliance_age_max_factor,
         )
-        safe_bsa = float(bsa) if math.isfinite(bsa) else 1.8
-        effective_bsa = max(0.5, safe_bsa)
-        if (
-            bmi is not None
-            and math.isfinite(bmi)
-            and float(bmi) > self.config.compliance_bmi_ref_kg_m2
-        ):
-            effective_bsa *= (self.config.compliance_bmi_ref_kg_m2 / float(bmi)) ** 0.425
+        safe_bsa = clamp_finite(bsa, 0.5, 10.0, 1.8)
+        effective_bsa = safe_bsa
+        if bmi is not None and not math.isnan(bmi):
+            safe_bmi = clamp_finite(bmi, 5.0, 200.0, self.config.compliance_bmi_ref_kg_m2)
+            if safe_bmi > self.config.compliance_bmi_ref_kg_m2:
+                effective_bsa *= (self.config.compliance_bmi_ref_kg_m2 / safe_bmi) ** 0.425
         size_factor = max(0.5, effective_bsa) / 1.8
         # Structural arterial elastance (1 / C) adds chronic hypertensive collagen
         # stiffening in parallel with age-related stiffening (Reference Values for
         # Arterial Stiffness' Collaboration 2010, Tables 5-6: fractional BP stiffening tapers with age).
         htn_elastance = 0.0
-        if (
-            baseline_map is not None
-            and math.isfinite(baseline_map)
-            and float(baseline_map) > self.config.compliance_htn_map_ref_mmhg
-        ):
-            max_htn_elastance = (1.0 / self.config.compliance_htn_min_factor) - 1.0
-            htn_elastance = min(
-                max_htn_elastance,
-                (float(baseline_map) / self.config.compliance_htn_map_ref_mmhg)
-                ** self.config.compliance_htn_exponent
-                - 1.0,
-            )
+        if baseline_map is not None and not math.isnan(baseline_map):
+            safe_bmap = clamp_finite(baseline_map, 20.0, 300.0, self.config.compliance_htn_map_ref_mmhg)
+            if safe_bmap > self.config.compliance_htn_map_ref_mmhg:
+                max_htn_elastance = (1.0 / self.config.compliance_htn_min_factor) - 1.0
+                htn_elastance = min(
+                    max_htn_elastance,
+                    (safe_bmap / self.config.compliance_htn_map_ref_mmhg)
+                    ** self.config.compliance_htn_exponent
+                    - 1.0,
+                )
         structural_factor = 1.0 / ((1.0 / age_factor) + htn_elastance)
         self.arterial_compliance = (
             self.config.compliance_ref_ml_mmhg * structural_factor * size_factor
@@ -289,8 +259,8 @@ class ArterialWaveformRenderer:
     def compliance_at(self, mean_pressure: float) -> float:
         """Arterial compliance (mL/mmHg) at a mean pressure."""
         cfg = self.config
-        safe_p = float(mean_pressure) if -_INF < mean_pressure < _INF else cfg.compliance_pressure_ref_mmhg
-        ratio = cfg.compliance_pressure_ref_mmhg / (safe_p if safe_p > 20.0 else 20.0)
+        safe_p = clamp_finite(mean_pressure, 20.0, 1000.0, cfg.compliance_pressure_ref_mmhg)
+        ratio = cfg.compliance_pressure_ref_mmhg / safe_p
         exp = cfg.compliance_pressure_exponent
         return self.arterial_compliance * (math.sqrt(ratio) if exp == 0.5 else ratio**exp)
 
@@ -333,7 +303,7 @@ class ArterialWaveformRenderer:
         mean_frac = self._shape_mean(60.0 / hr_f, hr_f)
         compliance = self.compliance_at(max(mean_pressure, floor_p))
         requested_pp = float(stroke_volume_ml) * float(pulse_pressure_factor) / compliance
-        pp_budget = max(0.0, mean_pressure - floor_p) + 0.05 * min(mean_pressure, floor_p)
+        pp_budget = max(0.0, mean_pressure - floor_p) + 0.01 * min(mean_pressure, floor_p, 10.0)
         return min(requested_pp, pp_budget / mean_frac), mean_frac
 
     def reference_pulse_pressure(
@@ -346,15 +316,15 @@ class ArterialWaveformRenderer:
         static_pressure: float = 0.0,
     ) -> float:
         """Expected steady pulse pressure (mmHg) matching _update_reference()."""
-        if not (math.isfinite(map_value) and math.isfinite(stroke_volume_ml) and math.isfinite(hr)):
+        mean_pressure = clamp_finite(map_value, 0.0, 1e4, 0.0)
+        sv_ml = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
+        hr_val = clamp_finite(hr, 0.0, 400.0, 0.0)
+        if mean_pressure <= 0.0 or sv_ml <= 0.0 or hr_val <= 0.0:
             return 0.0
-        mean_pressure = max(0.0, float(map_value))
-        if mean_pressure <= 0.0 or stroke_volume_ml <= 0.0 or hr <= 0.0:
-            return 0.0
-        floor_p = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
-        ppf = max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
+        floor_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
+        ppf = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
         pp, _ = self._steady_pp_and_shape(
-            mean_pressure, floor_p, stroke_volume_ml, hr, ppf,
+            mean_pressure, floor_p, sv_ml, hr_val, ppf,
         )
         return pp
 
@@ -368,15 +338,15 @@ class ArterialWaveformRenderer:
         static_pressure: float = 0.0,
     ) -> tuple[float, float]:
         """Expected steady (systolic, diastolic) pressures (mmHg) matching _update_reference()."""
-        floor_p = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
-        if not (math.isfinite(map_value) and math.isfinite(stroke_volume_ml) and math.isfinite(hr)):
+        floor_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
+        mean_pressure = clamp_finite(map_value, 0.0, 1e4, 0.0)
+        sv_ml = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
+        hr_val = clamp_finite(hr, 0.0, 400.0, 0.0)
+        if mean_pressure <= 0.0 or sv_ml <= 0.0 or hr_val <= 0.0:
             return floor_p, floor_p
-        mean_pressure = max(0.0, float(map_value))
-        if mean_pressure <= 0.0 or stroke_volume_ml <= 0.0 or hr <= 0.0:
-            return floor_p, floor_p
-        ppf = max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
+        ppf = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
         pp, shape_mean = self._steady_pp_and_shape(
-            mean_pressure, floor_p, stroke_volume_ml, hr, ppf,
+            mean_pressure, floor_p, sv_ml, hr_val, ppf,
         )
         diastolic = max(floor_p, mean_pressure - pp * shape_mean)
         return diastolic + pp, diastolic
@@ -399,7 +369,7 @@ class ArterialWaveformRenderer:
         shape = self._build_shape(rr_interval_s, measured_hr)
         compliance = self.compliance_at(max(mean_pressure, floor_p))
         requested_pp = stroke_volume_ml * pulse_pressure_factor / compliance
-        pp_budget = max(0.0, mean_pressure - floor_p) + 0.05 * min(mean_pressure, floor_p)
+        pp_budget = max(0.0, mean_pressure - floor_p) + 0.01 * min(mean_pressure, floor_p, 10.0)
         self._reference_pp = min(requested_pp, pp_budget / shape.mean)
         self._diastolic = max(floor_p, mean_pressure - self._reference_pp * shape.mean)
         self._mean_pressure = self._diastolic + self._reference_pp * shape.mean
@@ -522,10 +492,10 @@ class ArterialWaveformRenderer:
         self._end_pressure = 0.0
         self._windkessel_offset = 0.0
         self._beat_pending = False
-        static_p = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
-        map_v = max(0.0, float(map_value)) if math.isfinite(map_value) else 0.0
-        sv_v = max(0.0, float(stroke_volume_ml)) if math.isfinite(stroke_volume_ml) else 0.0
-        pp_f = max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
+        static_p = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
+        map_v = clamp_finite(map_value, 0.0, 1e4, 0.0)
+        sv_v = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
+        pp_f = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
         self._pressure = static_p
         if not sample.organized or map_v <= 0.0 or sv_v <= 0.0:
             return self.step(
@@ -621,14 +591,12 @@ class ArterialWaveformRenderer:
         pulse_pressure_factor: float = 1.0,
     ) -> ArterialPressureSample:
         """Render the beat; without pulsatile flow, pressure runs off to static_pressure over dt."""
-        if not math.isfinite(dt) or dt < 0.0:
+        if isinstance(dt, bool) or not math.isfinite(dt) or dt < 0.0:
             return ArterialPressureSample(self._pressure, self._systolic, self._diastolic, self._mean_pressure)
-        static_pressure = max(0.0, float(static_pressure)) if math.isfinite(static_pressure) else 0.0
-        map_value = max(0.0, float(map_value)) if math.isfinite(map_value) else 0.0
-        stroke_volume_ml = max(0.0, float(stroke_volume_ml)) if math.isfinite(stroke_volume_ml) else 0.0
-        pulse_pressure_factor = (
-            max(0.0, float(pulse_pressure_factor)) if math.isfinite(pulse_pressure_factor) else 1.0
-        )
+        static_pressure = clamp_finite(static_pressure, 0.0, 1e4, 0.0)
+        map_value = clamp_finite(map_value, 0.0, 1e4, 0.0)
+        stroke_volume_ml = clamp_finite(stroke_volume_ml, 0.0, 1e4, 0.0)
+        pulse_pressure_factor = clamp_finite(pulse_pressure_factor, 0.0, 100.0, 1.0)
         p, sbp, dbp, mean_p = self.step_raw(
             sample.organized, sample.beat_started, sample.elapsed_s,
             sample.rr_interval_s, sample.mean_rr_s, sample.measured_hr, sample.stroke_fraction,
@@ -638,9 +606,9 @@ class ArterialWaveformRenderer:
 
     def step_compressions(self, sample: CardiacCycleSample, systolic: float, diastolic: float) -> ArterialPressureSample:
         """Render a compression pulse over the relaxation pressure between compressions."""
-        phase = clamp(float(sample.phase), 0.0, 1.0) if math.isfinite(sample.phase) else 0.0
-        dbp_safe = max(0.0, float(diastolic)) if math.isfinite(diastolic) else max(0.0, self._pressure)
-        sbp_safe = max(dbp_safe, float(systolic)) if math.isfinite(systolic) else dbp_safe
+        phase = clamp_finite(sample.phase, 0.0, 1.0, 0.0)
+        dbp_safe = clamp_finite(diastolic, 0.0, 1e4, max(0.0, self._pressure))
+        sbp_safe = max(dbp_safe, clamp_finite(systolic, 0.0, 1e4, dbp_safe))
         pressure = compression_waveform_pressure(phase, sbp_safe, dbp_safe)
         # Stopping compressions releases pressure to the relaxation level.
         self._pressure = dbp_safe
@@ -715,6 +683,7 @@ class ArterialLineMonitor:
         self._since_last_pulse_s = 0.0
         self._pulsatile_rr_s = 0.0
         self._early_pulse_active = False
+        self._awaiting_first_beat = False
         self._latest_sbp = math.nan
         self._latest_dbp = math.nan
         self._latest_map = 0.0
@@ -752,7 +721,13 @@ class ArterialLineMonitor:
         self._last_coeffs = coefficients
         return coefficients
 
-    def seed(self, sample: ArterialPressureSample) -> ArterialPressureSample:
+    def seed(
+        self,
+        sample: ArterialPressureSample,
+        *,
+        mid_beat: bool = False,
+        rr_interval_s: float = 0.0,
+    ) -> ArterialPressureSample:
         raw_p = float(sample.pressure)
         raw_pressure = raw_p if math.isfinite(raw_p) else 0.0
         pressure = max(0.0, raw_pressure)
@@ -784,11 +759,14 @@ class ArterialLineMonitor:
             self._latest_dbp = max(0.0, float(sample.diastolic))
             self._latest_map = clamp(mean, self._latest_dbp, self._latest_sbp)
             self._since_last_pulse_s = 0.0
+            if math.isfinite(rr_interval_s) and rr_interval_s > 0.0:
+                self._pulsatile_rr_s = float(rr_interval_s)
         else:
             self._latest_sbp = math.nan
             self._latest_dbp = math.nan
             self._latest_map = max(0.0, mean)
             self._since_last_pulse_s = MAX_PULSE_TIMEOUT_S
+        self._awaiting_first_beat = bool(mid_beat) and pulsatile
         self._initialized = True
         return self.reading
 
@@ -925,40 +903,46 @@ class ArterialLineMonitor:
         self._since_last_pulse_s += dt
 
         if not organized:
+            self._awaiting_first_beat = False
             self._reset_beat(pressure)
             self._clear_pending()
             self._pulsatile_rr_s = 0.0
         else:
-            if beat_started:
+            if self._awaiting_first_beat:
+                if beat_started:
+                    self._awaiting_first_beat = False
+                    self._reset_beat(prev_p)
+            elif beat_started:
                 self._complete_beat(rr_interval_s)
                 self._reset_beat(prev_p)
-            self._beat_integral += step_integral
-            self._beat_duration += dt
-            if pressure < self._running_min:
-                self._running_min = pressure
-            if pressure > self._running_max:
-                self._running_max = pressure
-            if not self._pulse_confirmed:
-                upstroke = pressure - self._running_min
-                if upstroke > self._best_upstroke:
-                    self._best_upstroke = upstroke
-                    self._upstroke_sbp = pressure
-                    self._best_downstroke = 0.0
-                elif self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG:
-                    downstroke = self._upstroke_sbp - pressure
-                    if downstroke > self._best_downstroke:
-                        self._best_downstroke = downstroke
-                    if self._best_downstroke >= min(MIN_PULSE_PRESSURE_MMHG, 0.25 * self._best_upstroke):
-                        self._pulse_confirmed = True
-                        self._since_last_pulse_s = 0.0
-                        self._pulsatile_rr_s = rr_interval_s
-                        if self._latest_sbp != self._latest_sbp:
-                            self._early_pulse_active = True
+            if not self._awaiting_first_beat:
+                self._beat_integral += step_integral
+                self._beat_duration += dt
+                if pressure < self._running_min:
+                    self._running_min = pressure
+                if pressure > self._running_max:
+                    self._running_max = pressure
+                if not self._pulse_confirmed:
+                    upstroke = pressure - self._running_min
+                    if upstroke > self._best_upstroke:
+                        self._best_upstroke = upstroke
+                        self._upstroke_sbp = pressure
+                        self._best_downstroke = 0.0
+                    elif self._best_upstroke >= MIN_PULSE_PRESSURE_MMHG:
+                        downstroke = self._upstroke_sbp - pressure
+                        if downstroke > self._best_downstroke:
+                            self._best_downstroke = downstroke
+                        if self._best_downstroke >= min(MIN_PULSE_PRESSURE_MMHG, 0.25 * self._best_upstroke):
+                            self._pulse_confirmed = True
+                            self._since_last_pulse_s = 0.0
+                            self._pulsatile_rr_s = rr_interval_s
+                            if self._latest_sbp != self._latest_sbp:
+                                self._early_pulse_active = True
 
-            if self._early_pulse_active and self._beat_duration > 0.0:
-                self._latest_sbp = self._running_max
-                self._latest_dbp = self._running_min
-                self._latest_map = self._beat_integral / self._beat_duration
+                if self._early_pulse_active and self._beat_duration > 0.0:
+                    self._latest_sbp = self._running_max
+                    self._latest_dbp = self._running_min
+                    self._latest_map = self._beat_integral / self._beat_duration
 
         pulsatile_rr = self._pulsatile_rr_s
         if organized and pulsatile_rr > 0.0:
@@ -996,7 +980,7 @@ class ArterialLineMonitor:
         sample: ArterialPressureSample,
     ) -> None:
         """Advance the filter and beat numerics without building a reading."""
-        if dt <= 0.0 or not math.isfinite(dt):
+        if isinstance(dt, bool) or dt <= 0.0 or not math.isfinite(dt):
             raise ValueError("arterial line dt must be finite and greater than zero")
         if not self._initialized:
             raise RuntimeError("arterial line must be seeded before stepping")

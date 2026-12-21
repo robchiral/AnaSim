@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp01, clamp_finite, saturate_nonneg
 from anasim.patient.domain import bounded_number
 
 GAS_NAMES = ("o2", "air", "n2o")
@@ -189,10 +189,8 @@ class GasSource:
 
     def consume(self, dt: float, flow_l_min: float, drive_l_min: float = 0.0) -> tuple[float, float]:
         """Withdraw gas over dt seconds; return actually delivered (flow_l_min, drive_l_min)."""
-        flow = float(flow_l_min)
-        flow = flow if (flow > 0.0 and math.isfinite(flow)) else 0.0
-        drive = float(drive_l_min)
-        drive = drive if (drive > 0.0 and math.isfinite(drive)) else 0.0
+        flow = saturate_nonneg(float(flow_l_min), 1e4)
+        drive = saturate_nonneg(float(drive_l_min), 1e4)
         total = flow + drive
         pipe_p = self.pipeline_pressure_psig if (self.pipeline_connected and self.pipeline_pressure_psig > 0.0) else 0.0
         cyl_p = (
@@ -235,7 +233,7 @@ class GasSource:
 
         # Phase 1: cylinder supplies full flow + drive while above both failsafe cutoff and pipeline switchover.
         v_phase1_floor = max(v_cutoff, v_pipe)
-        if vol > v_phase1_floor and rem_min > 0.0:
+        if self.regulator_psig >= FAILSAFE_CUTOFF_PSIG and vol > v_phase1_floor and rem_min > 0.0:
             t_to_floor = (vol - v_phase1_floor) / total
             if t_to_floor <= rem_min:
                 t_p1 = t_to_floor
@@ -247,6 +245,17 @@ class GasSource:
             t_above += t_p1
             delivered_flow_l += flow * t_p1
             delivered_drive_l += drive * t_p1
+        elif self.regulator_psig < FAILSAFE_CUTOFF_PSIG and flow > 0.0 and rem_min > 0.0:
+            # Degraded regulator below failsafe cutoff: no drive gas; flow caps at regulator scale down to v_reg.
+            v_reg = max(v_pipe, ref_vol * (max(0.0, self.regulator_psig) / full_psig))
+            if vol > v_reg:
+                reg_flow = flow * math.sqrt(clamp01(self.regulator_psig / FAILSAFE_CUTOFF_PSIG))
+                if reg_flow > 0.0:
+                    t_to_reg = (vol - v_reg) / reg_flow
+                    t_reg = min(rem_min, t_to_reg)
+                    vol = v_reg if t_to_reg <= rem_min else (vol - reg_flow * t_reg)
+                    delivered_flow_l += reg_flow * t_reg
+                    rem_min -= t_reg
 
         # If a degraded pipeline sits at or above FAILSAFE_CUTOFF_PSIG, it takes over cleanly at v_pipe.
         if rem_min > 0.0 and pipe_p >= FAILSAFE_CUTOFF_PSIG and vol <= v_pipe + 1e-12:
@@ -380,24 +389,27 @@ class GasSupplySystem:
         Per breath: DG = max(0, VT - FGF * t_I) + C_circuit_vent * PIP,
         with calibrated C_circuit_vent = 5 mL/cmH2O.
         """
-        if not vent_is_on or mode == "CPAP" or not math.isfinite(rr) or rr <= 0.0:
+        if not vent_is_on or mode == "CPAP" or math.isnan(rr) or rr <= 0.0:
             return 0.0
-        period = 60.0 / rr
+        rr_safe = clamp_finite(float(rr), 0.0, 200.0, 0.0)
+        if rr_safe <= 0.0:
+            return 0.0
+        period = 60.0 / rr_safe
         if mode.startswith("SIMV") or mode == "PSV":
-            t_insp_safe = max(0.0, float(t_insp)) if math.isfinite(t_insp) else 1.0
+            t_insp_safe = clamp_finite(float(t_insp), 0.0, 0.8 * period, 1.0)
             t_i = min(t_insp_safe, 0.8 * period)
         else:
-            ie_safe = max(0.05, float(ie_ratio)) if math.isfinite(ie_ratio) else 0.5
+            ie_safe = clamp_finite(float(ie_ratio), 0.05, 20.0, 0.5)
             t_i = period * ie_safe / (1.0 + ie_safe)
-        eff_vt_l = max(0.0, float(vt_l)) if math.isfinite(vt_l) else 0.0
+        eff_vt_l = saturate_nonneg(float(vt_l), 10.0)
         if mv_supported_l_min is not None:
-            mv_safe = max(0.0, float(mv_supported_l_min)) if math.isfinite(mv_supported_l_min) else 0.0
-            eff_vt_l = mv_safe / rr
-        fgf_safe = max(0.0, float(fgf_l_min)) if math.isfinite(fgf_l_min) else 0.0
-        pip_safe = max(0.0, float(pip_cmh2o)) if math.isfinite(pip_cmh2o) else 0.0
+            mv_safe = saturate_nonneg(float(mv_supported_l_min), 200.0)
+            eff_vt_l = mv_safe / rr_safe
+        fgf_safe = saturate_nonneg(float(fgf_l_min), 1e4)
+        pip_safe = saturate_nonneg(float(pip_cmh2o), 150.0)
         fgf_insp_l = fgf_safe * (t_i / 60.0)
         dg_breath_l = max(0.0, eff_vt_l - fgf_insp_l) + CIRCUIT_VENT_COMPLIANCE_L_CMH2O * pip_safe
-        return max(0.0, dg_breath_l * rr)
+        return max(0.0, dg_breath_l * rr_safe)
 
     @staticmethod
     def _consume_with_failover(
@@ -433,16 +445,11 @@ class GasSupplySystem:
         drive_demand_l_min: float = 0.0,
     ) -> tuple[float, float, float, float]:
         """Consume supplied gases over dt; return delivered (o2_fgf, o2_flush, air_fgf, n2o_fgf)."""
-        o2_fgf_f = float(o2_fgf)
-        o2_flush_f = float(o2_flush)
-        air_fgf_f = float(air_fgf)
-        n2o_fgf_f = float(n2o_fgf)
-        drive_f = float(drive_demand_l_min)
-        req_o2_fgf = max(0.0, o2_fgf_f) if math.isfinite(o2_fgf_f) else 0.0
-        req_o2_flush = max(0.0, o2_flush_f) if math.isfinite(o2_flush_f) else 0.0
-        req_air_fgf = max(0.0, air_fgf_f) if math.isfinite(air_fgf_f) else 0.0
-        req_n2o_fgf = max(0.0, n2o_fgf_f) if math.isfinite(n2o_fgf_f) else 0.0
-        req_drive = max(0.0, drive_f) if math.isfinite(drive_f) else 0.0
+        req_o2_fgf = saturate_nonneg(float(o2_fgf), 1e4)
+        req_o2_flush = saturate_nonneg(float(o2_flush), 1e4)
+        req_air_fgf = saturate_nonneg(float(air_fgf), 1e4)
+        req_n2o_fgf = saturate_nonneg(float(n2o_fgf), 1e4)
+        req_drive = saturate_nonneg(float(drive_demand_l_min), 1e4)
 
         drive_src, drive_ok = self.resolve_drive_gas()
         drive_req = req_drive if drive_ok and drive_src in ("o2", "air") else 0.0

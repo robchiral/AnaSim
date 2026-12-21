@@ -178,9 +178,11 @@ def test_cerebrovascular_co2_reactivity_hypoxia_protection_and_csf_adaptation():
 
     # Severe hypotension makes flow pressure-limited despite hypocapnia (Brian 1998 Table 1).
     low_map_hypocap, low_map_normocap = CerebralModel(13.5), CerebralModel(13.5)
-    low_map_hypocap.step(120.0, 34.0, 13.5, 98.0, 20.0, 7.55)
-    low_map_normocap.step(120.0, 34.0, 13.5, 98.0, 40.0, 7.40)
+    low_map_hypocap.step(120.0, 30.0, 13.5, 98.0, 20.0, 7.55)
+    low_map_normocap.step(120.0, 30.0, 13.5, 98.0, 40.0, 7.40)
+    assert low_map_normocap.dysfunction > 0.30
     assert low_map_hypocap.dysfunction == pytest.approx(low_map_normocap.dysfunction, abs=1e-4)
+    assert low_map_hypocap.last_cbf_ratio == pytest.approx(low_map_normocap.last_cbf_ratio, abs=1e-4)
 
     # Sustained hypocapnia adapts CSF bicarbonate over hours, and chronic retainers start adapted.
     adapted = CerebralModel(13.5)

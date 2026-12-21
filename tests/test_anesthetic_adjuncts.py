@@ -300,6 +300,7 @@ def test_midazolam_sedates_more_with_age_and_potentiates_propofol(engine_factory
     engine = _awake(engine_factory, advance_time)
     engine.give_drug_bolus("midazolam", 2.0)
     advance_time(engine, 180, dt=2.0, monitors=False)
+    assert engine.state.midazolam_ce > 20.0
     assert engine.state.loc < 0.05
     assert engine.state.bis > 85.0
 
@@ -815,7 +816,8 @@ def test_midazolam_bolus_during_established_tiva_and_balanced_ga_bis_hemo_and_dt
     assert tiva_dmap > -4.0 and bal_dmap > -4.5
 
     # Elderly TIVA + high remifentanil avoids duplicate Heikkilä-style collapse.
-    _, hi_remi_dmap = _nadir("tiva", 70.0, high_remi=True)
+    hi_remi_bis, hi_remi_dmap = _nadir("tiva", 70.0, high_remi=True)
+    assert hi_remi_bis < 45.0
     assert hi_remi_dmap > -4.5
 
     # dt-invariance across 0.25 s vs 2.0 s steps.

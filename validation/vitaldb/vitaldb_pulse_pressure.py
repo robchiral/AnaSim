@@ -42,7 +42,6 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     SAMPLE_SECONDS,
-    delivery,
     mean_ci,
     report_footer,
     report_header,
@@ -94,7 +93,13 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         onset = anestart
         if is_tiva:
             try:
-                _r, _v, _rm, _rn, _s, _e, onset, _st = delivery(tracks, track_loader=load)
+                rate = load(tracks["Orchestra/PPF20_RATE"])
+                if rate[1][0] == 0 and not np.any((rate[1] < 0) | (rate[1] > 1500)):
+                    active = np.flatnonzero(rate[1] > 0.1)
+                    if len(active):
+                        cand_onset = float(rate[0][active[0]])
+                        if cand_onset - rate[0][0] >= 30.0:
+                            onset = cand_onset
             except Excluded:
                 onset = anestart
         bp0 = _pre_induction_bp(tracks, onset, load)

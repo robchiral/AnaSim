@@ -15,22 +15,24 @@ from anasim.core.constants import (
     TEMP_METABOLIC_COEFFICIENT,
     ThermalTuning,
 )
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import clamp, clamp01, clamp_finite, hill_function
 from anasim.patient.patient import Patient
 
 
 def dex_vasoconstriction_shift_c(ce_dex_resp: float) -> float:
     """Talke 1997: dexmedetomidine linear vasoconstriction threshold drop (-1.61 °C/(ng/mL), capped)."""
-    if not math.isfinite(ce_dex_resp) or ce_dex_resp <= 0.0:
+    val = clamp_finite(ce_dex_resp, 0.0, 1e6, 0.0)
+    if val <= 0.0:
         return 0.0
-    return min(3.5, 1.61 * ce_dex_resp)
+    return min(3.5, 1.61 * val)
 
 
 def dex_shivering_shift_c(ce_dex_resp: float) -> float:
     """Talke 1997: dexmedetomidine linear shivering threshold drop (-2.40 °C/(ng/mL), capped)."""
-    if not math.isfinite(ce_dex_resp) or ce_dex_resp <= 0.0:
+    val = clamp_finite(ce_dex_resp, 0.0, 1e6, 0.0)
+    if val <= 0.0:
         return 0.0
-    return min(4.5, 2.40 * ce_dex_resp)
+    return min(4.5, 2.40 * val)
 
 
 def age_vasoconstriction_shift(age: float) -> float:
@@ -133,7 +135,7 @@ class ThermalModel:
 
     def scale_pending_extracorporeal_heat(self, keep_fraction: float) -> None:
         """Scale unmixed extracorporeal fluid heat on partial or complete circuit discard."""
-        keep = clamp01(keep_fraction) if math.isfinite(keep_fraction) else 0.0
+        keep = clamp_finite(keep_fraction, 0.0, 1.0, 0.0)
         self._pending_ec_heat_j *= keep
         if abs(self._pending_ec_heat_j) < 1.0:
             self._pending_ec_heat_j = 0.0
@@ -158,8 +160,8 @@ class ThermalModel:
         ga_depth = clamp01(self.depth_index if depth_index is None else depth_index)
         sepsis = clamp01(sepsis_severity)
         ga_drop = (2.4 + self._age_vc_shift) * ga_depth * (1.0 - 0.35 * sepsis)
-        safe_nx_vc = clamp(float(neuraxial_vc_shift_c), 0.0, 5.0) if math.isfinite(neuraxial_vc_shift_c) else 0.0
-        safe_dex_vc = clamp(float(dex_vc_shift_c), 0.0, 5.0) if math.isfinite(dex_vc_shift_c) else 0.0
+        safe_nx_vc = clamp_finite(neuraxial_vc_shift_c, 0.0, 5.0, 0.0)
+        safe_dex_vc = clamp_finite(dex_vc_shift_c, 0.0, 5.0, 0.0)
         return (
             self._base_ref_temp
             + 1.6 * sepsis
@@ -185,12 +187,8 @@ class ThermalModel:
         ga_depth = clamp01(self.depth_index if depth_index is None else depth_index)
         sepsis = clamp01(sepsis_severity)
         base_shiver = self._base_ref_temp - (37.0 - SHIVER_BASE_THRESHOLD)
-        safe_nx_shiver = (
-            clamp(float(neuraxial_shiver_shift_c), 0.0, 5.0)
-            if math.isfinite(neuraxial_shiver_shift_c)
-            else 0.0
-        )
-        safe_dex_shiver = clamp(float(dex_shiver_shift_c), 0.0, 5.0) if math.isfinite(dex_shiver_shift_c) else 0.0
+        safe_nx_shiver = clamp_finite(neuraxial_shiver_shift_c, 0.0, 5.0, 0.0)
+        safe_dex_shiver = clamp_finite(dex_shiver_shift_c, 0.0, 5.0, 0.0)
         return (
             base_shiver
             + 1.6 * sepsis
@@ -205,7 +203,7 @@ class ThermalModel:
     def _perfusion_weight(perfusing: bool | float) -> float:
         if isinstance(perfusing, bool):
             return 1.0 if perfusing else 0.0
-        return clamp01(float(perfusing)) if math.isfinite(perfusing) else 0.0
+        return clamp_finite(perfusing, 0.0, 1.0, 0.0)
 
     def _target_shivering_scaled(
         self,
@@ -275,17 +273,18 @@ class ThermalModel:
             safe_prop = prop_ce if prop_ce > 0.0 else 0.0
             safe_mac = mac if mac > 0.0 else 0.0
         else:
-            safe_temp = clamp(temp_c, 10.0, 45.0) if math.isfinite(temp_c) else 37.0
-            safe_prop = max(0.0, prop_ce) if math.isfinite(prop_ce) else 0.0
-            safe_mac = max(0.0, mac) if math.isfinite(mac) else 0.0
+            safe_temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
+            safe_prop = clamp_finite(prop_ce, 0.0, 1e6, 0.0)
+            safe_mac = clamp_finite(mac, 0.0, 1e6, 0.0)
         safe_shiver = clamp01(shiver_level)
         depth_index = safe_mac + safe_prop / tuning.depth_propofol_scale
         metabolic_factor = TEMP_METABOLIC_COEFFICIENT ** (37.0 - safe_temp) if safe_temp != 37.0 else 1.0
         metabolic_factor *= 1.0 - tuning.metabolic_reduction_max * clamp01(depth_index)
-        if math.isfinite(ce_dex) and ce_dex > 0.0:
+        dex_safe = clamp_finite(ce_dex, 0.0, 1e6, 0.0)
+        if dex_safe > 0.0:
             # Belleville 1992: 1-2 mcg/kg dexmedetomidine lowers VO2 ~17.5% at 60 min
             # (overlapping sub-additively with GA metabolic suppression).
-            dex_met_drop = 0.16 * hill_function(ce_dex, 0.50, 1.2)
+            dex_met_drop = 0.16 * hill_function(dex_safe, 0.50, 1.2)
             metabolic_factor *= 1.0 - dex_met_drop * (1.0 - clamp01(depth_index))
         # 0.93/°C gives Q10 ~2.07; combined with 20% anesthetic depression, 20 °C VO2 is ~23%
         # of awake normothermic baseline (matching Fox 1982: 20 °C human CPB asymptote 35 vs
@@ -378,11 +377,11 @@ class ThermalModel:
             neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, -5.0, 5.0)
             dex_vc_shift_c = clamp(dex_vc_shift_c, 0.0, 5.0)
         else:
-            warmer_target_c = clamp(warmer_target_c, 0.0, 45.0) if math.isfinite(warmer_target_c) else 0.0
-            extracorporeal_heat_w = clamp(extracorporeal_heat_w, -5000.0, 5000.0) if math.isfinite(extracorporeal_heat_w) else 0.0
-            neuraxial_vc_shift_c = clamp(neuraxial_vc_shift_c, -5.0, 5.0) if math.isfinite(neuraxial_vc_shift_c) else 0.0
-            neuraxial_sweat_shift_c = clamp(neuraxial_sweat_shift_c, -5.0, 5.0) if math.isfinite(neuraxial_sweat_shift_c) else 0.0
-            dex_vc_shift_c = clamp(dex_vc_shift_c, 0.0, 5.0) if math.isfinite(dex_vc_shift_c) else 0.0
+            warmer_target_c = clamp_finite(warmer_target_c, 0.0, 45.0, 0.0)
+            extracorporeal_heat_w = clamp_finite(extracorporeal_heat_w, -5000.0, 5000.0, 0.0)
+            neuraxial_vc_shift_c = clamp_finite(neuraxial_vc_shift_c, -5.0, 5.0, 0.0)
+            neuraxial_sweat_shift_c = clamp_finite(neuraxial_sweat_shift_c, -5.0, 5.0, 0.0)
+            dex_vc_shift_c = clamp_finite(dex_vc_shift_c, 0.0, 5.0, 0.0)
         opioid_effect = clamp01(opioid_effect)
         sepsis_severity = clamp01(sepsis_severity)
         neuraxial_redistribution_depth = clamp01(neuraxial_redistribution_depth)
@@ -415,8 +414,8 @@ class ThermalModel:
         # Neuraxial sympathectomy prevents vasoconstriction in blocked lower-body dermatomes,
         # leaving only unblocked upper-body skin to constrict (Kurz 1993; Matsukawa 1995b).
         nx_vc_block = (
-            clamp01(neuraxial_vasoconst_block)
-            if neuraxial_vasoconst_block is not None and math.isfinite(neuraxial_vasoconst_block)
+            clamp_finite(neuraxial_vasoconst_block, 0.0, 1.0, 0.55 * neuraxial_redistribution_depth)
+            if neuraxial_vasoconst_block is not None
             else 0.55 * neuraxial_redistribution_depth
         )
         if thermo_scale > 0.0 and temp_c < vasoconst_threshold:
@@ -441,11 +440,7 @@ class ThermalModel:
         sweating_w = 0.0
         if thermo_scale > 0.0:
             febrile_setpoint = self._base_ref_temp + 1.8 * sepsis_severity
-            safe_nx_sweat = (
-                clamp(float(neuraxial_sweat_shift_c), 0.0, 5.0)
-                if math.isfinite(neuraxial_sweat_shift_c)
-                else 0.0
-            )
+            safe_nx_sweat = clamp_finite(neuraxial_sweat_shift_c, 0.0, 5.0, 0.0)
             sweat_threshold = febrile_setpoint + 0.25 + 1.2 * ga_depth + safe_nx_sweat
             if temp_c > sweat_threshold:
                 sweating_w = (

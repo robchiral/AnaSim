@@ -89,8 +89,13 @@ def run_headless(args):
     try:
         try:
             if args.record:
-                engine.start_recording(output_dir=args.record_dir, sample_interval_sec=args.record_interval)
+                try:
+                    engine.start_recording(output_dir=args.record_dir, sample_interval_sec=args.record_interval)
+                except ValueError as error:
+                    raise RecordingError(str(error)) from error
             engine.start()
+            if steps == 0 and args.duration < MIN_DT_S and engine.recorder and engine.recorder.is_recording:
+                engine.recorder.log(engine.state, force=True)
             for i in range(steps):
                 engine.step(sim_config.dt)
                 if engine.irreversible_arrest:
@@ -117,7 +122,7 @@ def run_headless(args):
             raise
         engine.stop()
         engine.stop_recording()
-    except (RecordingError, ValueError) as error:
+    except RecordingError as error:
         print(f"Recording failed: {error}", file=sys.stderr)
         raise SystemExit(1) from error
 

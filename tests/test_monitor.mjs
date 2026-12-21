@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { AlarmLimits } from "../anasim/web_assets/limits.js";
 import { Monitor } from "../anasim/web_assets/monitor.js";
 import { NeuromuscularDisplay } from "../anasim/web_assets/neuromuscular.js";
 import { Trends } from "../anasim/web_assets/trends.js";
-import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
+import { MockElement, createIndexDocument, resolvePython } from "./dom_harness.mjs";
 
-const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
-
-const PY_FIXTURES = JSON.parse(execFileSync("python3", ["-B", "-c", `
+const PY_FIXTURES = JSON.parse(execFileSync(resolvePython(), ["-B", "-c", `
 import json
 from anasim.monitors.neuromuscular import NeuromuscularMonitor
 from anasim.web import WebSession
@@ -49,21 +46,27 @@ print(json.dumps({"info": info, "snapshots": snapshots, "cpr": cpr, "stopped": s
 `], { cwd: new URL("..", import.meta.url), encoding: "utf8" }));
 
 const BASE_INFO = {
-  arterial_line: true, sample_interval: 0.01, nmb_history: [],
-  alarm_thresholds: PY_FIXTURES.info.alarm_thresholds,
-  alarm_limit_ranges: PY_FIXTURES.info.alarm_limit_ranges,
-  patient: {
-    age: 40, sex: "male", weight: 70, renal_status: "Normal", hepatic_status: "Normal",
-    coronary_flow_reserve: 5, heart_failure: "none", surgical_site: "other",
-  },
+  ...structuredClone(PY_FIXTURES.info),
+  arterial_line: true,
+  sample_interval: 0.01,
+  clock_start: null,
+  nmb_history: [],
+  trends: [],
 };
 
 function makeSnapshot(vitals = {}) {
+  const base = structuredClone(PY_FIXTURES.snapshots[0]);
   return {
-    time: 1.0, ended: false, loop: [], alarms: {}, nmb_trend: [],
+    ...base,
+    time: 1.0,
+    ended: false,
+    loop: [],
+    alarms: {},
+    nmb_trend: [],
     waves: { ecg: [], pleth: [], art: [], co2: [], paw: [], flow: [] },
     nmb: { mode: "tof", reading: null, measuring: false, next: null, baseline: 1, repeat: 0, wait: 0 },
     vitals: {
+      ...base.vitals,
       hr: 70, st_depression_mv: 0, spo2: 98, art: [120, 80, 93], nibp: [120, 80, 93],
       nibp_age: 0, nibp_failed: false, nibp_cuff: null,
       etco2: 38, rr: 12, rr_source: "co2", bis: 45, temp: 37.0,
@@ -109,9 +112,7 @@ function makeCanvasContext() {
 }
 
 function setupPage(t) {
-  const root = new MockElement("#document");
-  root.replaceChildren(...parseFragment(INDEX_HTML));
-  const elements = collectElementsById(root);
+  const { root, elements } = createIndexDocument();
   for (const canvas of root.querySelectorAll("canvas")) {
     canvas.clientWidth = 200;
     canvas.clientHeight = 60;
@@ -125,7 +126,11 @@ function setupPage(t) {
       getElementById: (id) => elements.get(id) ?? null,
       querySelector: (selector) => root.querySelector(selector),
       querySelectorAll: (selector) => root.querySelectorAll(selector),
-      createElement: (tag) => new MockElement(tag),
+      createElement: (tag) => {
+        const el = new MockElement(tag);
+        if (tag === "canvas") el.getContext = () => makeCanvasContext();
+        return el;
+      },
     },
     window: { devicePixelRatio: 1 },
     ResizeObserver: class {
@@ -826,4 +831,61 @@ test("trends reset view and clear table rows across sessions and draw SpO2_max g
   assert.equal(elements.get("trend-table").hidden, true);
   assert.equal(elements.get("trend-table").querySelector("tbody").children.length, 0);
   trendsB.destroy();
+});
+
+test("incremental Sweep.draw redraws full cleared slice width across dense respiratory sweeps", (t) => {
+  setupPage(t);
+  const monitor = new Monitor({ ...BASE_INFO, sample_interval: 0.01 });
+  const co2Sweep = monitor.sweeps.co2;
+  // Dense 20 s sweep at 100 Hz (2000 samples across 700 px -> ~0.33 px/sample).
+  const width = 736;
+  const height = 120;
+  co2Sweep.canvas.clientWidth = width;
+  co2Sweep.canvas.clientHeight = height;
+
+  const slices = [];
+  let activeSlice = null;
+  const ctx = {
+    ...makeCanvasContext(),
+    save() {},
+    restore() { activeSlice = null; },
+    rect(x, _y, w) { activeSlice = { x0: x, x1: x + w, xs: [] }; slices.push(activeSlice); },
+    clip() {},
+    clearRect() {},
+    drawImage() {},
+    beginPath() {},
+    moveTo(x) { if (activeSlice) activeSlice.xs.push(x); },
+    lineTo(x) { if (activeSlice) activeSlice.xs.push(x); },
+    stroke() {},
+    arc() {},
+    fill() {},
+    setTransform() {},
+  };
+  co2Sweep.ctx = ctx;
+  co2Sweep.resize();
+  // Seed an initial filled buffer across the entire sweep so both sides of every slice have real data.
+  co2Sweep.write(new Array(1990).fill(35));
+  co2Sweep.draw();
+  slices.length = 0;
+
+  // Incremental 5-sample ticks (50 ms at 100 Hz, crossing wrap-around at index 0) advance ~1.7 px per tick while clearing +-3 px.
+  const step = (width - 36) / (co2Sweep.data.length - 1);
+  for (let tick = 0; tick < 10; tick++) {
+    slices.length = 0;
+    co2Sweep.write([35, 35, 35, 35, 35]);
+    co2Sweep.draw();
+    assert.ok(slices.length >= 1, "expected incremental clip slices");
+    for (const sl of slices) {
+      // Every non-NaN sample whose x lies inside the cleared rect [x0, x1] must be stroked.
+      const iMin = Math.max(0, Math.floor((sl.x0 - 36) / step));
+      const iMax = Math.min(co2Sweep.data.length - 1, Math.ceil((sl.x1 - 36) / step));
+      const drawn = new Set(sl.xs.map((x) => Math.round((x - 36) / step)));
+      for (let idx = iMin; idx <= iMax; idx++) {
+        if (!Number.isNaN(co2Sweep.data[idx])) {
+          assert.ok(drawn.has(idx), `cleared sample ${idx} inside [${sl.x0}, ${sl.x1}] was not redrawn`);
+        }
+      }
+    }
+  }
+  monitor.destroy();
 });

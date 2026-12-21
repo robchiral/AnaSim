@@ -12,11 +12,19 @@ from .hemo_config import HemodynamicConfig
 
 
 def _finite_nonneg(value: float, fallback: float = 0.0) -> float:
-    return max(0.0, float(value)) if math.isfinite(value) else fallback
+    if math.isnan(value):
+        return fallback
+    if math.isinf(value):
+        return 1e9 if value > 0.0 else 0.0
+    return max(0.0, float(value))
 
 
 def _finite_pos(value: float, fallback: float = 1.0, low: float = 1e-6) -> float:
-    return max(low, float(value)) if math.isfinite(value) else fallback
+    if math.isnan(value):
+        return fallback
+    if math.isinf(value):
+        return 1e9 if value > 0.0 else low
+    return max(low, float(value))
 
 
 def interpolate_piecewise(x: float, points: tuple[tuple[float, float], ...]) -> float:
@@ -119,8 +127,8 @@ def combine_saturating_factors(factors: tuple[float, ...], scale: float) -> floa
         return neg_prod * first_pos
     pos_logs = tuple(math.log(f) for f in factors if math.isfinite(f) and f > 1.0)
     if scale <= 0.0 or not math.isfinite(scale):
-        return neg_prod * math.exp(sum(pos_logs))
-    return neg_prod * math.exp(combine_saturating_gains(pos_logs, scale))
+        return neg_prod * math.exp(min(700.0, sum(pos_logs)))
+    return neg_prod * math.exp(min(700.0, combine_saturating_gains(pos_logs, scale)))
 
 
 def calc_hr_sv_svr_effects(

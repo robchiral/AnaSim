@@ -18,6 +18,13 @@ COPD_SEVERITY_RANGE = (0.0, 1.0)
 GESTATIONAL_AGE_RANGE_WEEKS = (4.0, 40.0)  # 0 means no pregnancy
 
 
+def require_bool(name: str, value: Any) -> bool:
+    """Return a strict bool or reject non-boolean values."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+
 def finite_number(name: str, value: Any) -> float:
     """Return a finite float or reject the input with a field-specific error."""
     if isinstance(value, bool):

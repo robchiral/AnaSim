@@ -1,4 +1,4 @@
-"""Tests for heparin and protamine PK/PD, ACT, heparin rebound, and protamine reactions."""
+"""Tests for heparin and protamine PK/PD, ACT, protamine reactions, dilutional coagulopathy, blood products, ROTEM, and TXA."""
 
 import copy
 
@@ -955,10 +955,11 @@ def test_coagulation_post_physiology_refresh_and_zero_flow_continuity(engine_fac
     c0, c1 = CoagulationModel(), CoagulationModel()
     h0, p0 = HeparinPK(pt), ProtaminePK(pt)
     h1, p1 = HeparinPK(pt), ProtaminePK(pt)
-    h0.state.c1 = h1.state.c1 = 2.0
-    s0 = c0.step(1.0, h0, p0, circulation=0.0)
-    s1 = c1.step(1.0, h1, p1, circulation=1e-6)
-    assert abs(s1.act_s - s0.act_s) < 0.1
+    h0.state.c1 = h1.state.c1 = 2000.0  # 2.0 U/mL in HeparinPK's U/L units
+    act0 = c0.step(1.0, h0, p0, circulation=0.0).act_s
+    act1 = c1.step(1.0, h1, p1, circulation=1e-6).act_s
+    assert abs(act1 - act0) < 0.1
+    assert c0.step(30.0, h0, p0, circulation=1.0).act_s > act0 + 100.0
 
     # refresh_post_physiology preserves convex-hull monotonicity when lagged above pv_eff.
     cm_lag = CoagulationModel()

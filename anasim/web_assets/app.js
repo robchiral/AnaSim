@@ -1,13 +1,32 @@
 // Page controller: loading, setup, and the running session.
 import { $, clockTime, setHidden, setText } from "./display.js";
-import { Controls } from "./controls.js";
-import { Monitor } from "./monitor.js";
 import { MonitorAudio } from "./audio.js";
-import { Trends } from "./trends.js";
-import { AlarmLimits } from "./limits.js";
 import { enableNumberStepping } from "./stepping.js";
 import { connect } from "./transport.js";
-import { CasePanel } from "./case.js";
+
+// Session UI modules load in parallel with Pyodide worker startup rather than blocking it.
+let sessionUiPromise = null;
+function loadSessionUi() {
+  if (!sessionUiPromise) {
+    sessionUiPromise = Promise.all([
+      import("./controls.js"),
+      import("./monitor.js"),
+      import("./trends.js"),
+      import("./limits.js"),
+      import("./case.js"),
+    ]).then(([ctrlMod, monMod, trMod, limMod, caseMod]) => ({
+      Controls: ctrlMod.Controls,
+      Monitor: monMod.Monitor,
+      Trends: trMod.Trends,
+      AlarmLimits: limMod.AlarmLimits,
+      CasePanel: caseMod.CasePanel,
+    })).catch((error) => {
+      sessionUiPromise = null;
+      throw error;
+    });
+  }
+  return sessionUiPromise;
+}
 
 let transport;
 const audio = new MonitorAudio();
@@ -41,6 +60,9 @@ let casePanel = null;
 let trends = null;
 let limits = null;
 let last = null;
+let lastControls = null;
+let sessionStartChain = Promise.resolve();
+let sessionGen = 0;
 let arrestShown = false;
 let lastStepStatusKey = null;
 let lastClockSecond = -1;
@@ -106,14 +128,29 @@ function onMessage({ data }) {
       buildSetup();
       show("setup");
       break;
-    case "created":
-      startSession(data.info);
+    case "created": {
+      const gen = ++sessionGen;
+      destroySessionUi();
+      sessionStartChain = startSession(data.info, gen).catch((error) => {
+        if (gen === sessionGen) {
+          onMessage({ data: { type: "error", message: String(error?.message || error) } });
+        }
+      });
       break;
+    }
     case "create_error":
       setupError(data.message);
       break;
     case "tick":
-      onTick(data.snap);
+      if (monitor && controls) {
+        onTick(data.snap);
+      } else {
+        const pendingSnap = data.snap;
+        const gen = sessionGen;
+        sessionStartChain.then(() => {
+          if (gen === sessionGen && monitor && controls) onTick(pendingSnap);
+        });
+      }
       break;
     case "result": {
       const request = pending.get(data.id);
@@ -468,16 +505,30 @@ function setupError(message) {
 
 // --- Session ------------------------------------------------------------
 
-function startSession(sessionInfo) {
-  info = sessionInfo;
-  syncMonitorDetails();
-  audio.resetSession(info.sample_interval);
+function destroySessionUi() {
+  clearInterval(cshtTimer);
+  cshtTimer = null;
   monitor?.destroy();
   controls?.destroy();
   casePanel?.destroy();
   trends?.destroy();
   limits?.destroy();
+  monitor = null;
+  controls = null;
+  casePanel = null;
+  trends = null;
+  limits = null;
   last = null;
+  lastControls = null;
+}
+
+async function startSession(sessionInfo, gen) {
+  const { Controls, Monitor, Trends, AlarmLimits, CasePanel } = await loadSessionUi();
+  if (gen !== sessionGen) return;
+  info = sessionInfo;
+  syncMonitorDetails();
+  audio.resetSession(info.sample_interval);
+  destroySessionUi();
   arrestShown = false;
   lastStepStatusKey = null;
   delete $("step-instruction").dataset.instruction;
@@ -528,10 +579,18 @@ function refreshCsht() {
 }
 
 function onTick(snap) {
+  const controlsChanged = snap.controls !== null && snap.controls !== undefined;
+  if (controlsChanged) lastControls = snap.controls;
+  else if (lastControls) snap.controls = lastControls;
   last = snap;
   audio.update(snap);
   monitor.update(snap);
-  controls.sync(snap.controls, snap.time, snap.ended || Boolean(snap.scenario?.complete), snap.alarms, snap.arrest_reason);
+  const ended = snap.ended || Boolean(snap.scenario?.complete);
+  if (controlsChanged || !controls.syncTick) {
+    controls.sync(snap.controls, snap.time, ended, snap.alarms, snap.arrest_reason);
+  } else {
+    controls.syncTick(snap.time, ended, snap.alarms, snap.arrest_reason);
+  }
   trends.update(snap);
   updateBar(snap);
   if (info.scenario) updateScenario(snap.scenario);
@@ -867,6 +926,7 @@ function alertDialog(title, text) {
 
 try {
   transport = await connect(onMessage);
+  loadSessionUi().catch(() => {});
 } catch (error) {
   onMessage({ data: { type: "load_error", message: error.message } });
 }

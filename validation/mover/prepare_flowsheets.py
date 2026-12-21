@@ -237,8 +237,8 @@ def extract_flowsheet_subsets(
                 f"WHERE FLO_DISPLAY_NAME IN ({cat_names_sql}) AND split_name = '{split}' "
                 f"ORDER BY LOG_ID, FLO_DISPLAY_NAME, RECORDED_TIME"
             )
-            n = int(con.execute(f"SELECT COUNT(*) FROM ({query})").fetchone()[0])
             con.execute(f"COPY ({query}) TO '{out_sql}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+            n = int(con.execute(f"SELECT COUNT(*) FROM read_parquet('{out_sql}')").fetchone()[0])
             counts[cat][split] = n
     return counts
 

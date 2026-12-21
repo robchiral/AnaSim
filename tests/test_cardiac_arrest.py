@@ -1564,7 +1564,7 @@ def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artif
     cad.set_chest_compressions(True, recoil=0.2)
     advance_time(cad, 5.0, dt=0.5, monitors=False)
     advance_time(cad_ctrl, 5.0, dt=0.5, monitors=False)
-    assert cad.hemo._cpr_active_weight() == 0.0
+    assert cad.hemo.state.cpr_weight == 0.0
     assert cad.hemo.state.venous_pressure == pytest.approx(cad.hemo.state.rap, abs=1e-6)
     assert cad.hemo.coronary.supply_demand_ratio == pytest.approx(
         cad_ctrl.hemo.coronary.supply_demand_ratio, abs=0.05,
@@ -1589,7 +1589,7 @@ def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artif
     assert not va_cpr.state.nibp_measurement_failed
 
     # Beating-heart CPR + VA-ECMO has no DBP cliff at pump_flow -> 0+, and pseudo-PEA ECPR
-    # stays continuous across pump_flow = 0.0 -> 1e-4 -> 0.5 -> 2.0 L/min.
+    # stays continuous across pump_flow = 0.0 -> 1e-4 L/min.
     from anasim.core.projection import reference_arterial_pressures
 
     bh = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=52), start=True)
@@ -1604,12 +1604,16 @@ def test_beating_heart_compressions_preserve_hemodynamics_and_flag_monitor_artif
 
     pea = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=53), start=True)
     pea.set_chest_compressions(True)
+    pea_ecpr = copy.deepcopy(pea)
     s0 = pea.hemo.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, toxic_contractility_loss=0.55)
     assert 0.0 < s0.cpr_weight < 1.0
-    pea_ecpr = copy.deepcopy(pea)
-    pea_ecpr.hemo._ecmo_arterial_flow_l_min = 1e-4
-    pea_ecpr.hemo._ecmo_venous_drain_l_min = 1e-4
-    s1 = pea_ecpr.hemo.step(0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, toxic_contractility_loss=0.55)
+    s1 = pea_ecpr.hemo.step(
+        0.5, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0,
+        toxic_contractility_loss=0.55,
+        ecmo_arterial_flow_l_min=1e-4,
+        ecmo_venous_drain_l_min=1e-4,
+    )
+    assert s1.pump_flow == pytest.approx(1e-4)
     assert abs(s1.cpr_sbp - s0.cpr_sbp) < 1.5
     assert abs(s1.cpr_dbp - s0.cpr_dbp) < 1.5
 
@@ -1666,3 +1670,62 @@ def test_coronary_lap_zero_flow_and_type2_mi():
         if step_idx == 29:
             assert cor_high_lap.energy_reserve < cor_norm_lap.energy_reserve - 0.015
     assert cor_high_lap.energy_reserve < 0.85
+
+
+@pytest.mark.invariant
+def test_beating_heart_cpr_continuity_and_thermal_cerebral_blending(engine_factory, advance_time):
+    """Beating-heart CPR does not inflate arterial MAP, _thermal_perfusion_weight varies smoothly
+    across CO = 0.30 L/min, and cerebral perfusion pressure transitions continuously at cpr_weight -> 0+."""
+    from anasim.core.runtime import _thermal_perfusion_weight
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=54), start=True)
+    advance_time(eng, 5.0, dt=0.05)
+    map_base = eng.state.art_map
+    eng.set_chest_compressions(True)
+    advance_time(eng, 5.0, dt=0.05)
+    assert abs(eng.state.art_map - map_base) < 6.0
+
+    # _thermal_perfusion_weight is continuous across the CO = 0.30 L/min pulseless boundary.
+    t_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=55), start=True)
+    hs = t_eng.hemo.state
+    hs.hr = 80.0
+    hs.map = 35.0
+    hs.co = 0.301
+    hs.sv = hs.co * 1000.0 / hs.hr
+    w_hi = _thermal_perfusion_weight(t_eng)
+    hs.co = 0.300
+    hs.sv = hs.co * 1000.0 / hs.hr
+    w_lo = _thermal_perfusion_weight(t_eng)
+    assert abs(w_hi - w_lo) < 0.05
+
+    # Cerebral perfusion stays continuous across tiny vs zero cpr_weight during low-CO CPR.
+    c0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=56), start=True)
+    c0.hemo.add_volume(-1800.0)
+    advance_time(c0, 10.0, dt=0.5, monitors=False)
+    c1 = copy.deepcopy(c0)
+    c1.set_chest_compressions(True)
+    advance_time(c0, 0.5, dt=0.5, monitors=False)
+    advance_time(c1, 0.5, dt=0.5, monitors=False)
+    assert 0.0 <= c1.hemo.state.cpr_weight < 0.25
+    assert abs(c1.cerebral.last_cbf_ratio - c0.cerebral.last_cbf_ratio) < 0.10
+
+
+@pytest.mark.invariant
+def test_pacemaker_off_mode_decays_discomfort_and_resets_on_none_dt(engine_factory, advance_time):
+    """Turning off transcutaneous pacing decays residual discomfort and dt=None clears it immediately."""
+    from anasim.core.runtime import evaluate_and_apply_pacemaker
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=59), start=True)
+    eng.set_pacing(mode="vvi", rate_bpm=90.0, output_ma=40.0, route="transcutaneous")
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
+    before = eng.pacemaker._smoothed_discomfort
+    assert before > 0.20
+
+    eng.set_pacing(mode="off")
+    for _ in range(5):
+        evaluate_and_apply_pacemaker(eng, dt=1.0, base_excess=0.0)
+    after = eng.pacemaker._smoothed_discomfort
+    assert 0.0 < after < before - 0.02
+
+    evaluate_and_apply_pacemaker(eng, dt=None, base_excess=0.0)
+    assert eng.pacemaker._smoothed_discomfort == 0.0

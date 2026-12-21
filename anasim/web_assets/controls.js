@@ -2919,6 +2919,42 @@ export class Controls {
     setText(this.el("clinical-feedback-text"), feedback?.message ?? "");
   }
 
+  syncTick(time, ended = false, alarms = null, arrestReason = null) {
+    const c = this.state;
+    if (!c) return;
+    const isEnded = Boolean(ended);
+    const urgentAlarm = Boolean(
+      alarms?.Arrest || alarms?.Asystole || alarms?.VFIB || alarms?.VTACH || arrestReason,
+    );
+    if (isEnded !== this.ended || (urgentAlarm && !this.resusWasUrgent)) {
+      this.sync(c, time, isEnded, alarms, arrestReason);
+      return;
+    }
+    if (!urgentAlarm) this.resusWasUrgent = false;
+    const prevTime = this.time;
+    this.time = time;
+    if (c.compressions?.active) {
+      const compStatus = this.el("c-compressions-status");
+      if (compStatus) setText(compStatus, `Compressing for ${minutesSeconds(time - c.compressions.since)}`);
+      const resusSummary = this.el("resus-summary");
+      if (resusSummary) {
+        const defibStatus = c.defibrillator?.status ?? "idle";
+        const rParts = [`CPR ${minutesSeconds(time - c.compressions.since)}`];
+        if (defibStatus === "charging") rParts.push("Charging");
+        else if (defibStatus === "ready") rParts.push(`Ready ${c.defibrillator?.energy_j ?? 200} J`);
+        else if (defibStatus === "waiting_for_r") rParts.push("Sync wait");
+        setHidden(resusSummary, false);
+        setText(resusSummary, rParts.join(" · "));
+      }
+    }
+    const hasPending = (list) => list?.some?.((item) => item.ready_at > prevTime - 1e-6) ?? false;
+    if (hasPending(this.bloodGases)) this.showBloodGases(false);
+    if (hasPending(this.acts)) this.showActs(false);
+    if (hasPending(this.coagPanels)) this.showCoagPanels(false);
+    if (this.currentTab === "Labs" && hasPending(this.rotems)) this.showRotems(false);
+    if (hasPending(this.glucoses)) this.showGlucoses(false);
+  }
+
   sync(c, time, ended = false, alarms = null, arrestReason = null) {
     this.state = c;
     this.ended = Boolean(ended);

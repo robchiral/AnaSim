@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import bounded_number
 
 CARDIOPLEGIA_PROTOCOLS = ("buckberg", "del_nido")
@@ -68,20 +68,21 @@ def sinard_pressure_drop_mmhg(
     density_g_ml: float = _BLOOD_DENSITY_G_ML,
 ) -> float:
     """Pressure drop (mmHg) across an extracorporeal cannula (Sinard 1991 Eq. 4)."""
-    if not (
-        math.isfinite(flow_ml_min)
-        and math.isfinite(m_number)
-        and math.isfinite(viscosity_ratio)
-        and math.isfinite(density_g_ml)
+    if (
+        math.isnan(flow_ml_min)
+        or math.isnan(m_number)
+        or math.isnan(viscosity_ratio)
+        or math.isnan(density_g_ml)
     ):
         return 0.0
-    q = max(0.0, float(flow_ml_min))
+    q = clamp_finite(flow_ml_min, 0.0, 1e6, 0.0)
     if q <= 1e-6:
         return 0.0
-    mu = max(0.007, _REFERENCE_VISCOSITY_POISE * max(0.25, float(viscosity_ratio)))
-    rho = max(0.1, float(density_g_ml))
+    m_safe = clamp_finite(m_number, -20.0, 20.0, 0.0)
+    mu = max(0.007, _REFERENCE_VISCOSITY_POISE * clamp_finite(viscosity_ratio, 0.25, 1e4, 1.0))
+    rho = clamp_finite(density_g_ml, 0.1, 100.0, _BLOOD_DENSITY_G_ML)
     return (
-        (10.0 ** float(m_number))
+        (10.0 ** m_safe)
         / 7.161e6
         * (mu ** 0.25)
         * (q ** 1.75)
@@ -264,8 +265,8 @@ class CardioplegiaController:
         """Advance passive and coronary-perfused myocardial rewarming toward core temperature."""
         if not math.isfinite(dt) or dt <= 0.0:
             return self.myocardial_temp_c
-        core_t = clamp(core_temp_c, 10.0, 44.0) if math.isfinite(core_temp_c) else self.myocardial_temp_c
-        perf = clamp01(coronary_perfusion) if math.isfinite(coronary_perfusion) else 0.0
+        core_t = clamp_finite(core_temp_c, 10.0, 44.0, self.myocardial_temp_c)
+        perf = clamp_finite(coronary_perfusion, 0.0, 1.0, 0.0)
         rewarm_rate = perf / 30.0 + (1.0 - perf) / 1800.0
         self.myocardial_temp_c += (core_t - self.myocardial_temp_c) * -math.expm1(-dt * rewarm_rate)
         if abs(self.myocardial_temp_c - core_t) <= 0.01:
@@ -325,7 +326,7 @@ class CardioplegiaController:
         self._dose_delivered_ml = 0.0
         self.protection_window_s = rec.protection_window_s
         # Preview initial CS pressure with patient viscosity so paused readouts match step 1.
-        visc_safe = clamp(float(viscosity_ratio), 0.2, 10.0) if math.isfinite(viscosity_ratio) else 1.0
+        visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
         eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
         if norm_route == "antegrade" or not can_infuse:
             self.last_cs_pressure_mmhg = 0.0
@@ -363,7 +364,7 @@ class CardioplegiaController:
         if not self.active_infusion or self.infusion_stalled or self.route != "retrograde":
             return 0.0
         rec = self.recipe(self.protocol, self.phase)
-        visc_safe = clamp(float(viscosity_ratio), 0.2, 10.0) if math.isfinite(viscosity_ratio) else 1.0
+        visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
         eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
         cold_cs_scale = 1.0 - 0.35 * clamp01((self.temp_c - 10.0) / 27.0)
         return self.flow_ml_min * 0.145 * (0.75 + 0.25 * max(0.4, eff_visc)) * cold_cs_scale
@@ -415,6 +416,7 @@ class CardioplegiaController:
                 self.had_antegrade_this_clamp = False
                 self.had_retrograde_this_clamp = False
                 self.reperfusion_pending = False
+                self.last_protocol_used = ""
             if self.protection <= 0.0:
                 self.time_since_dose_s = 0.0
             return out
@@ -433,8 +435,8 @@ class CardioplegiaController:
                 delivered_ml = 0.0
             else:
                 if max_delivered_ml is not None:
-                    max_del = float(max_delivered_ml) if math.isfinite(max_delivered_ml) else 0.0
-                    delivered_ml = min(delivered_ml, max(0.0, max_del))
+                    max_del = clamp_finite(max_delivered_ml, 0.0, 1e9, 0.0)
+                    delivered_ml = min(delivered_ml, max_del)
             self.infusion_stalled = delivered_ml <= 1e-9
         else:
             self.infusion_stalled = False
@@ -450,7 +452,7 @@ class CardioplegiaController:
                 self._dose_recorded = True
                 self.dose_count += 1
                 self.doses_this_clamp += 1
-                if not self.last_protocol_used:
+                if not self.last_protocol_used or self.doses_this_clamp == 1:
                     self.last_protocol_used = rec.protocol
                 self.reperfusion_pending = True
 
@@ -471,7 +473,7 @@ class CardioplegiaController:
                 realized_flow = self.flow_ml_min
             else:
                 realized_flow = min(self.flow_ml_min, delivered_ml / (dt / 60.0))
-            visc_safe = clamp(float(viscosity_ratio), 0.2, 10.0) if math.isfinite(viscosity_ratio) else 1.0
+            visc_safe = clamp_finite(viscosity_ratio, 0.2, 10.0, 1.0)
             eff_visc = visc_safe * (1.0 - 0.35 * rec.crystalloid_fraction)
             if self.route == "antegrade":
                 # Aortic root pressure ~70-100 mmHg at 250 mL/min; rises modestly with CAD stenosis.
@@ -527,7 +529,7 @@ class CardioplegiaController:
             if rec.phase == "hot_shot":
                 # Retrograde-only warm reperfusion leaves RV free-wall O2 extraction elevated (Allen 1995);
                 # aerobic energy recovery requires oxygenated post-oxygenator perfusate.
-                o2_avail = clamp01(oxygen_availability) if math.isfinite(oxygen_availability) else 0.0
+                o2_avail = clamp_finite(oxygen_availability, 0.0, 1.0, 0.0)
                 hot_shot_base = (
                     0.13 if (self.route == "retrograde" and not self.had_antegrade_this_clamp) else 0.18
                 )

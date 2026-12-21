@@ -157,7 +157,8 @@ def test_dexmedetomidine_tci_tracking_and_csht(engine_factory, advance_time, mod
     ref_pk = DexmedetomidinePK(eng.patient)
     assert eng.tci["dexmedetomidine"].pk_model.cl1 == pytest.approx(ref_pk.cl1, rel=1e-6)
     peak_ce = 0.0
-    for _ in range(30):
+    duration_min = 12 if mode == "effect_site" else 30
+    for _ in range(duration_min):
         advance_time(eng, 60.0, dt=2.0, monitors=False)
         peak_ce = max(peak_ce, eng.state.dexmedetomidine_ce)
     assert 0.85 <= eng.state.dexmedetomidine_ce <= 1.25
@@ -336,14 +337,13 @@ def test_dexmedetomidine_unmasks_alpha2b_pressor_under_ga(engine_factory, advanc
     """Talke 2003 / Talke and Stapelfeldt 2006: under GA where sympathetic tone is suppressed,
     dexmedetomidine raises blood pressure via peripheral alpha-2B vasoconstriction without tachycardia.
     """
-    eng = _awake(engine_factory, advance_time, age=26, weight=68, height=173)
-    eng.set_airway_mode("ETT")
-    eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-    eng.set_vent_power(True)
-    eng.set_fgf(2.0, 2.0)
+    eng = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=True, rng_seed=3),
+        start=True, age=26, weight=68, height=173, sex="male",
+    )
     eng.enable_tci("propofol", 3.5, mode="effect_site")
     eng.enable_tci("remi", 3.0, mode="effect_site")
-    advance_time(eng, 15.0 * 60.0, dt=2.0, monitors=False)
+    advance_time(eng, 2.0 * 60.0, dt=2.0, monitors=False)
     pre_sbp, pre_map, pre_hr = eng.state.sbp, eng.state.map, eng.state.hr
     _settle_dex_steady(eng, advance_time, 1.2)
     assert eng.state.sbp - pre_sbp >= 8.0
@@ -395,7 +395,7 @@ def test_dexmedetomidine_bis_curve_arousal_age_loc_and_remi_dissociation(engine_
         advance_time(eng_2, 1.0, dt=1.0, monitors=False)
         bis_peak = max(bis_peak, eng_2.state.bis)
     eng_2.stop_disturbance()
-    advance_time(eng_2, 15.0 * 60.0, dt=2.0, monitors=False)
+    advance_time(eng_2, 5.0 * 60.0, dt=2.0, monitors=False)
     assert bis_peak - bis_quiet >= 12.0
     assert bis_peak - eng_2.state.bis >= 10.0
 
@@ -469,10 +469,19 @@ def test_dexmedetomidine_intubation_blunting_kunisawa_and_lawrence(engine_factor
     def _run_kunisawa(with_dex: bool) -> tuple[float, float, float]:
         eng = copy.deepcopy(base_k)
         if with_dex:
-            eng.infusion_rates["dexmedetomidine"] = 1.0 * 58.0 / 600.0
-            advance_time(eng, 600.0, dt=2.0, monitors=False)
+            pk = eng.pk["dexmedetomidine"]
+            co_ref = max(0.5, eng.hemo.base_co_l_min)
+            # Fast-forward the 10-min load and first 12 min of infusion via PK+hemo, then settle full engine for 3 min.
+            for rate_ug_s, steps_10s in ((1.0 * 58.0 / 600.0, 60), (0.7 * 58.0 / 3600.0, 72)):
+                for _ in range(steps_10s):
+                    pk.step(10.0, rate_ug_s)
+                    st = eng.hemo.step(
+                        10.0, 0.0, 0.0, 0.25, -2.0, eng.state.pa_co2, eng.state.pao2,
+                        ce_dex_cv=pk.state.ce_cv, ce_dex_vasc=pk.state.ce_vasc, ce_dex_hr=pk.state.ce_hr,
+                    )
+                    pk.update_hemodynamics(1.0, st.co / co_ref)
             eng.set_drug_rate("dexmedetomidine", 0.7)
-            advance_time(eng, 900.0, dt=2.0, monitors=False)
+            advance_time(eng, 180.0, dt=2.0, monitors=False)
         pre_ind_sbp = eng.state.sbp
         eng.enable_tci("fentanyl", 2.0, mode="effect_site")
         advance_time(eng, 300.0, dt=2.0, monitors=False)
@@ -538,13 +547,15 @@ def test_dexmedetomidine_extubation_blunting_guler(engine_factory, advance_time)
     """Güler 2005: 0.5 mcg/kg dexmedetomidine 5 min before sevoflurane discontinuation blunts
     extubation SBP surge and ETT coughing/bucking during emergence.
     """
-    warm = _awake(engine_factory, advance_time, age=68, weight=70, height=170, sex="male")
-    warm.set_airway_mode("ETT")
-    warm.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-    warm.set_vent_power(True)
+    warm = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=3),
+        start=True, age=68, weight=70, height=170, sex="male",
+    )
+    warm.set_drug_rate("fentanyl", 0.0)
+    warm.pk["fentanyl"].reset()
     warm.set_fgf(2.0, 2.0)
     warm.set_vaporizer(2.0)
-    advance_time(warm, 20.0 * 60.0, dt=4.0, monitors=False)
+    advance_time(warm, 2.0 * 60.0, dt=2.0, monitors=False)
 
     def _run_emerge(with_dex: bool) -> tuple[float, float]:
         eng = copy.deepcopy(warm)
@@ -817,10 +828,15 @@ def test_dexmedetomidine_paused_sync_teardown_and_nonfinite_guards(engine_factor
     eng.stop_events()
     assert abs(eng.thermal.metabolic_factor - met_pre) < 1e-4
 
-    # dt == 0 must not latch _dex_relax; deep etomidate suppresses dex arousal reset.
-    bis_m = engine_factory(config=SimulationConfig(mode="awake", rng_seed=3), start=True).bis
+    # dt == 0 must not latch _dex_relax; unopposed stimulation drops it while deep etomidate suppresses reset.
+    from anasim.patient.pd.anesthesia import BISModel
+
+    bis_m = BISModel(Patient(age=35, weight=70, height=175, sex="male"))
     bis_m.step(0.0, 0.0, ce_dex=1.9, disturbance_bis=8.0)
     assert bis_m._dex_relax == 1.0
+    bis_ctrl = BISModel(Patient(age=35, weight=70, height=175, sex="male"))
+    bis_ctrl.step(1.0, 0.0, ce_dex=1.5, disturbance_bis=8.0)
+    assert bis_ctrl._dex_relax < 0.1
     bis_m.step(1.0, 0.0, ce_etomidate=0.6, ce_dex=1.5, disturbance_bis=8.0)
     assert bis_m._dex_relax >= 0.99
 
@@ -831,7 +847,7 @@ def test_dexmedetomidine_paused_sync_teardown_and_nonfinite_guards(engine_factor
         tol = eng.response.tolerance(0.0, 0.0, ce_dex=val)
         sf = eng.response.stimulus_response_fractions(0.0, 0.0, intensity=1.25, ce_dex=val)
         hs = eng.hemo.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=val, ce_dex_vasc=val, ce_dex_hr=val)
-        rs = eng.resp.step(1.0, 0.0, 0.0, 0.21, ce_dex=val)
+        rs = eng.resp.step(1.0, 0.0, 0.0, fio2=0.21, ce_dex=val)
         hvr = eng.resp._step_hypoxic_control(1.0, 0.0, 0.0, 0.0, pao2_override=45.0, ce_dex=val)
         td, tm = eng.thermal.depth_and_metabolism(37.0, 0.0, 0.0, ce_dex=val)
         vc = eng.thermal.vasoconstriction_threshold(dex_vc_shift_c=val)
@@ -840,7 +856,7 @@ def test_dexmedetomidine_paused_sync_teardown_and_nonfinite_guards(engine_factor
 
 
 @pytest.mark.clinical
-def test_dexmedetomidine_bis_ga_sparing_symmetry_and_midazolam_arousal(engine_factory):
+def test_dexmedetomidine_bis_ga_sparing_symmetry_and_midazolam_arousal():
     """GA dexmedetomidine-opioid BIS-50 sparing stays in clinical bounds (Le Guen 2014; Ohtani 2008),
     iso-BIS propofol and sevoflurane combine symmetrically with dexmedetomidine, and deep
     midazolam suppresses dexmedetomidine arousal rebound."""
@@ -882,8 +898,11 @@ def test_dexmedetomidine_bis_ga_sparing_symmetry_and_midazolam_arousal(engine_fa
     assert abs(bis_prop_dex - bis_sevo_dex) < 1.5
 
     # Deep midazolam suppresses dexmedetomidine arousal reset during noxious stimulation.
+    bis_unopp = BISModel(pat)
+    bis_unopp.step(1.0, 0.0, ce_dex=1.0, disturbance_bis=8.0)
+    assert bis_unopp._dex_relax < 0.1
     bis.step(1.0, 0.0, ce_midazolam=400.0, ce_dex=1.0, disturbance_bis=8.0)
-    assert bis._dex_relax >= 0.75
+    assert 0.75 <= bis._dex_relax < 0.95
     bis_deep = BISModel(pat)
     bis_deep.step(1.0, 0.0, ce_midazolam=800.0, ce_dex=1.0, disturbance_bis=8.0)
     assert bis_deep._dex_relax >= 0.99
@@ -935,14 +954,22 @@ def test_dexmedetomidine_neuraxial_acidosis_resp_cache_and_vv_ecmo_dt(
     """Neuraxial block attenuates central dex sympatholysis while preserving alpha-2B; acidemia blunts
     alpha-2B constriction (rat skeletal-muscle microvessels in McGillivray-Anderson and Faber 1990);
     resting PaCO2 tracks dex/ketamine; VV-ECMO sequestration stays dt-invariant."""
-    h_ctrl = _awake(engine_factory, advance_time, age=40, weight=70, height=175).hemo
+    h_ctrl = HemodynamicModel(Patient(age=40, weight=70, height=175, sex="male"))
     h_nx = copy.deepcopy(h_ctrl)
-    nx_kw = {"neuraxial_symp_vasc_block": 0.85, "neuraxial_cardioaccel_block": 0.60, "neuraxial_venous_pool_frac": 0.10}
     s_ctrl_0 = h_ctrl.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.0, ce_dex_vasc=0.0)
     s_ctrl_lo = h_ctrl.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.4, ce_dex_vasc=0.4)
-    s_nx_0 = h_nx.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.0, ce_dex_vasc=0.0, **nx_kw)
-    s_nx_lo = h_nx.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.4, ce_dex_vasc=0.4, **nx_kw)
-    s_nx_hi = h_nx.step(1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=5.0, ce_dex_vasc=5.0, **nx_kw)
+    s_nx_0 = h_nx.step(
+        1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.0, ce_dex_vasc=0.0,
+        neuraxial_symp_vasc_block=0.85, neuraxial_cardioaccel_block=0.60, neuraxial_venous_pool_frac=0.10,
+    )
+    s_nx_lo = h_nx.step(
+        1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=0.4, ce_dex_vasc=0.4,
+        neuraxial_symp_vasc_block=0.85, neuraxial_cardioaccel_block=0.60, neuraxial_venous_pool_frac=0.10,
+    )
+    s_nx_hi = h_nx.step(
+        1.0, 0.0, 0.0, 0.25, -2.0, 40.0, 95.0, ce_dex_cv=5.0, ce_dex_vasc=5.0,
+        neuraxial_symp_vasc_block=0.85, neuraxial_cardioaccel_block=0.60, neuraxial_venous_pool_frac=0.10,
+    )
     ctrl_drop = (s_ctrl_0.svr - s_ctrl_lo.svr) / s_ctrl_0.svr
     nx_drop = (s_nx_0.svr - s_nx_lo.svr) / s_nx_0.svr
     assert nx_drop < 0.45 * ctrl_drop
@@ -954,14 +981,14 @@ def test_dexmedetomidine_neuraxial_acidosis_resp_cache_and_vv_ecmo_dt(
     assert s_acid_hi.svr < s_norm_hi.svr * 0.90
 
     resp = RespiratoryModel(Patient(age=40, weight=70, height=175, sex="male"))
-    resp.step(2.0, 3.0, 0.0, 0.21, ce_dex=0.0, ketamine_ce=0.0)
+    resp.step(2.0, 3.0, 0.0, fio2=0.21, ce_dex=0.0, ketamine_ce=0.0)
     r0 = resp._resting_pco2
-    resp.step(2.0, 3.0, 0.0, 0.21, ce_dex=2.0, ketamine_ce=0.0)
+    resp.step(2.0, 3.0, 0.0, fio2=0.21, ce_dex=2.0, ketamine_ce=0.0)
     r_dex = resp._resting_pco2
-    resp.step(2.0, 3.0, 0.0, 0.21, ce_dex=0.0, ketamine_ce=2.2)
+    resp.step(2.0, 3.0, 0.0, fio2=0.21, ce_dex=0.0, ketamine_ce=2.2)
     r_ket = resp._resting_pco2
     assert r0 is not None and r_dex is not None and r_ket is not None
-    assert r_dex != pytest.approx(r0, abs=0.5)
+    assert r_dex > r0 + 0.5
     assert r_ket < r0 - 0.1
 
     ecmo_base = engine_factory(

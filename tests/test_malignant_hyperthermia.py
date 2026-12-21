@@ -161,7 +161,7 @@ def test_dantrolene_dose_controls_mh_remission_vs_relapse(
     engine.set_fgf(10, 0)
     engine.set_drug_rate("propofol", 100)
     engine.give_drug_bolus("dantrolene", dose_mg_kg * engine.patient.weight)
-    advance_time(engine, 2100.0, dt=5.0, monitors=False)
+    advance_time(engine, 2100.0 if sustains_remission else 1200.0, dt=5.0, monitors=False)
 
     if not sustains_remission:
         assert engine.malignant_hyperthermia.active is True
@@ -214,8 +214,8 @@ def test_continuous_sevoflurane_opposes_dantrolene_mh_control(engine_factory, ad
     sevo_off.set_vaporizer(0.0)
     sevo_off.set_fgf(10.0, 0.0)
     sevo_off.give_drug_bolus("dantrolene", 2.5 * sevo_off.patient.weight)
-    advance_time(sevo_on, 900.0, dt=5.0, monitors=False)
-    advance_time(sevo_off, 900.0, dt=5.0, monitors=False)
+    advance_time(sevo_on, 450.0, dt=5.0, monitors=False)
+    advance_time(sevo_off, 450.0, dt=5.0, monitors=False)
     assert sevo_on.malignant_hyperthermia.severity > 0.30
     assert sevo_off.malignant_hyperthermia.severity < 0.05
 

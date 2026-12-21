@@ -3,6 +3,8 @@
 const TICK_MS = 50;
 const WAVE_CHANNELS = ["ecg", "pleth", "co2", "art", "paw", "flow", "cvp"];
 const EMPTY_WAVES = { ecg: [], pleth: [], co2: [], art: [], paw: [], flow: [], cvp: [] };
+// Build script inlines package/pyodide URLs here to eliminate a build.json fetch round-trip.
+const INLINED_BUILD = null;
 
 let pyodide = null;
 let webModule = null;
@@ -50,7 +52,7 @@ function startRuntimePreload(numpyPromise = null) {
 async function load() {
   post({ type: "load_progress", stage: 1, label: "Loading runtime" });
   const fetchOpts = { mode: "cors", credentials: "same-origin" };
-  const build = await (await fetchOk("build.json", { cache: "no-cache", ...fetchOpts })).json();
+  const build = INLINED_BUILD ?? await (await fetchOk("build.json", { cache: "no-cache", ...fetchOpts })).json();
   const archivePromise = fetchOk(build.package, fetchOpts).then((response) => response.arrayBuffer());
   archivePromise.catch(() => {});
   const { loadPyodide } = await import(`${build.pyodide}pyodide.mjs`);

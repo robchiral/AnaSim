@@ -146,7 +146,7 @@ def _run_moller_petrun_2013(pulse_override: dict[str, Any] | None) -> dict[str, 
     peak_map = max(maps[:180])
     peak_hr = max(hrs[:180])
     return {
-        "study": "Moller Petrun 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
+        "study": "Möller Petrun and Kamenik 2013 (fent 3 + etom 0.15 + sevo 1%, n=23)",
         "pre_pct": round(100.0 * (pre_map / awake_map - 1.0), 1),
         "obs_pre_pct": -13.3,
         "peak_vs_pre": round(peak_map - pre_map, 1),

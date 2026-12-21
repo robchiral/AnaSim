@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from anasim.core.enums import RhythmType
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp01, clamp_finite
 
 VENTRICULAR_RHYTHMS = frozenset({RhythmType.VTACH, RhythmType.VFIB})
 # mcg/mL. Lidocaine's label gives 1.5-6 mcg/mL. Amiodarone's C50 is calibrated
@@ -151,8 +151,8 @@ class ArrhythmiaModel:
         # (<0.75 mmol/L calibrated threshold; citrate QTc prolongation in Laspina 2002)
         # prolong repolarization and raise VT/VF risk, potentiated by hypomagnesemia
         # and ischemia and stabilized by MgSO4.
-        k_val = float(potassium_mmol_l) if math.isfinite(potassium_mmol_l) else 4.2
-        ica_val = float(ionized_calcium_mmol_l) if math.isfinite(ionized_calcium_mmol_l) else 1.2
+        k_val = clamp_finite(float(potassium_mmol_l), 0.0, 20.0, 4.2)
+        ica_val = clamp_finite(float(ionized_calcium_mmol_l), 0.0, 5.0, 1.2)
         hypok = clamp01((3.2 - k_val) / 1.2) if k_val < 3.2 else 0.0
         hypoca = clamp01((0.75 - ica_val) / 0.35) if ica_val < 0.75 else 0.0
         if (
@@ -212,7 +212,7 @@ class ArrhythmiaModel:
             # local anesthetic toxicity can still precipitate VT/VF in viable myocardium.
             toxic_substrate = clamp01((toxic_stress - 0.75) / 0.25) * viable
             toxic_onset = (1.0 / 240.0) * toxic_substrate
-            mg_val = float(magnesium_mmol_l) if math.isfinite(magnesium_mmol_l) else 0.85
+            mg_val = clamp_finite(float(magnesium_mmol_l), 0.0, 20.0, 0.85)
             # Hypomagnesemia (<0.65 mmol/L) raises ventricular arrhythmia susceptibility;
             # therapeutic IV MgSO4 (1.5-2.5 mmol/L) stabilizes membrane excitability.
             hypomag_mult = 1.0 + 1.2 * clamp01((0.65 - mg_val) / 0.35)

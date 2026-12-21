@@ -132,16 +132,15 @@ def test_elevated_lactate_clears_more_slowly_than_resting_turnover():
 @pytest.mark.invariant
 def test_ringers_first_step_and_zero_duration_preserve_the_dose():
     model = LactateModel(70.0)
-    assert model.step(0.0, 0.0, 1.0, infused_lactate_mmol=7.0) == 0.0
+    dose = 0.5 * L_LACTATE_MMOL_L
+    assert model.step(0.0, 0.0, 1.0, infused_lactate_mmol=dose) == 0.0
     assert model.concentration == pytest.approx(0.9)
-    acid = model.step(1.0, 0.0, 1.0, infused_lactate_mmol=7.0)
-    assert model.infused_mmol + model.cleared_infused_mmol == pytest.approx(
-        0.5 * L_LACTATE_MMOL_L, abs=1e-10,
-    )
+    acid = model.step(1.0, 0.0, 1.0, infused_lactate_mmol=dose)
+    assert model.infused_mmol + model.cleared_infused_mmol == pytest.approx(dose, abs=1e-10)
     # Sodium lactate adds no proton; its metabolism returns buffer base.
     assert acid < 0.0
     for _ in range(3600):
-        acid += model.step(1.0, 0.0, 1.0, infused_lactate_mmol=7.0)
+        acid += model.step(1.0, 0.0, 1.0, infused_lactate_mmol=dose)
     assert acid == pytest.approx(model.base_removed_mmol, abs=1e-9)
 
 
@@ -231,12 +230,27 @@ def test_mixed_lactate_sources_match_an_independent_ode_solution():
 
     reference = solve_ivp(balance, (0.0, 60.0), [model.resting_mmol, 0.0], rtol=1e-10, atol=1e-12)
     assert reference.success
+    dose = 0.5 * L_LACTATE_MMOL_L
     base_removed = 0.0
     for seconds in range(1, 3601):
-        base_removed += model.step(1.0, 0.1 / 60.0, 1.0, infused_lactate_mmol=7.0 * seconds / 3600.0)
+        base_removed += model.step(1.0, 0.1 / 60.0, 1.0, infused_lactate_mmol=dose * seconds / 3600.0)
     assert (model.endogenous_mmol, model.infused_mmol) == pytest.approx(reference.y[:, -1], abs=1e-5)
-    assert model.infused_mmol + model.cleared_infused_mmol == pytest.approx(7.0, abs=1e-9)
+    assert model.infused_mmol + model.cleared_infused_mmol == pytest.approx(dose, abs=1e-9)
     assert base_removed == pytest.approx(model.base_removed_mmol, abs=1e-9)
+
+
+def test_deep_hypothermia_slows_lactate_clearance_below_28c():
+    """Deep hypothermia (18 C) slows endogenous lactate clearance relative to 28 C."""
+    c_28 = LactateModel(70.0)
+    c_28.endogenous_mmol = 4.0 * c_28.volume_l
+    c_28._arterial_conc = 4.0
+    c_18 = LactateModel(70.0)
+    c_18.endogenous_mmol = 4.0 * c_18.volume_l
+    c_18._arterial_conc = 4.0
+    for _ in range(300):
+        c_28.step(1.0, 0.0, 1.0, temp_c=28.0)
+        c_18.step(1.0, 0.0, 1.0, temp_c=18.0)
+    assert c_18.concentration > c_28.concentration + 0.05
 
 
 @pytest.mark.invariant

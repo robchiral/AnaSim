@@ -20,7 +20,6 @@ class HemoState:
     tpr: float = 0.016
     sv_star: float = 82.2
     tde_sv: float = 7.4
-    tde_hr: float = 6.7
     ce_sevo: float = 0.0
     mcfp: float = 0.0
     rap: float = 0.0

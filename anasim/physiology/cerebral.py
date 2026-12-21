@@ -15,7 +15,7 @@ post-ROSC cortical recovery while partial recovery remains possible beyond 5 min
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.physiology.blood_gas_math import temperature_pco2_scale
 
 
@@ -99,14 +99,14 @@ class CerebralModel:
         glucose_mg_dl: float = 90.0,
     ) -> None:
         """Seed baseline CBF ratio and adapted CSF PaCO2 without advancing anoxic timers."""
-        pa_co2 = clamp(pa_co2, 15.0, 200.0) if math.isfinite(pa_co2) else self.csf_paco2
-        map_mmhg = float(map_mmhg) if math.isfinite(map_mmhg) else self.baseline_map
-        venous_pressure = float(venous_pressure) if math.isfinite(venous_pressure) else 10.0
-        hb = max(0.0, float(hb)) if math.isfinite(hb) else self.baseline_hb
-        saturation = max(0.0, float(saturation)) if math.isfinite(saturation) else 98.0
-        ph = float(ph) if math.isfinite(ph) else 7.4
-        temp_c = float(temp_c) if math.isfinite(temp_c) else 37.0
-        glucose_mg_dl = float(glucose_mg_dl) if math.isfinite(glucose_mg_dl) else 90.0
+        pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
+        map_mmhg = clamp_finite(float(map_mmhg), 0.0, 300.0, self.baseline_map)
+        venous_pressure = clamp_finite(float(venous_pressure), 0.0, 100.0, 10.0)
+        hb = clamp_finite(float(hb), 0.0, 30.0, self.baseline_hb)
+        saturation = clamp_finite(float(saturation), 0.0, 100.0, 98.0)
+        ph = clamp_finite(float(ph), 6.2, 8.0, 7.4)
+        temp_c = clamp_finite(float(temp_c), 15.0, 42.0, 37.0)
+        glucose_mg_dl = clamp_finite(float(glucose_mg_dl), 0.0, 2000.0, 90.0)
 
         self.csf_paco2 = pa_co2
         self.icp_mmhg = clamp(10.0 + 14.0 * clamp01(self.cortical_injury), 6.0, 45.0)
@@ -180,22 +180,14 @@ class CerebralModel:
         if not math.isfinite(dt) or dt <= 0.0:
             return
         if not math.isfinite(pa_co2 + map_mmhg + venous_pressure + hb + saturation + ph + temp_c + glucose_mg_dl):
-            if not math.isfinite(pa_co2):
-                pa_co2 = self.csf_paco2
-            if not math.isfinite(map_mmhg):
-                map_mmhg = 0.0
-            if not math.isfinite(venous_pressure):
-                venous_pressure = 10.0
-            if not math.isfinite(hb):
-                hb = 0.0
-            if not math.isfinite(saturation):
-                saturation = 0.0
-            if not math.isfinite(ph):
-                ph = 7.4
-            if not math.isfinite(temp_c):
-                temp_c = 37.0
-            if not math.isfinite(glucose_mg_dl):
-                glucose_mg_dl = 90.0
+            pa_co2 = clamp_finite(float(pa_co2), 15.0, 200.0, self.csf_paco2)
+            map_mmhg = clamp_finite(float(map_mmhg), 0.0, 300.0, 0.0)
+            venous_pressure = clamp_finite(float(venous_pressure), 0.0, 100.0, 10.0)
+            hb = clamp_finite(float(hb), 0.0, 30.0, 0.0)
+            saturation = clamp_finite(float(saturation), 0.0, 100.0, 0.0)
+            ph = clamp_finite(float(ph), 6.2, 8.0, 7.4)
+            temp_c = clamp_finite(float(temp_c), 15.0, 42.0, 37.0)
+            glucose_mg_dl = clamp_finite(float(glucose_mg_dl), 0.0, 2000.0, 90.0)
         # Normal supply is maintained above CPP 40 mmHg (MAP 50 at ICP 10 mmHg),
         # shifted rightward in chronic hypertension. Elevated venous outflow
         # pressure reduces CPP without adding phantom gain.
@@ -217,8 +209,8 @@ class CerebralModel:
         # Upper autoregulatory limit breakthrough (hypertensive encephalopathy / luxury hyperemia).
         upper_breakthrough = 1.0 + 0.55 * clamp01((cpp - self._upper_cpp) / 40.0)
         cpr_cap = (
-            clamp(flow_ceiling, 0.0, 2.0)
-            if (flow_ceiling is not None and math.isfinite(flow_ceiling))
+            clamp_finite(float(flow_ceiling), 0.0, 2.0, 0.0)
+            if (flow_ceiling is not None and not math.isnan(flow_ceiling))
             else None
         )
         oxygen = max(0.0, hb * saturation) * self._inv_ref_o2

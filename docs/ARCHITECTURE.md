@@ -147,12 +147,14 @@ while paused.
 
 The hosted app runs Python and NumPy inside a Pyodide web worker, and stopping
 a recording triggers a CSV download. On load, `worker.js` imports `anasim.web`
-and posts the setup catalog immediately while NumPy and `preload_runtime()`
-finish loading in the background before session creation. During playback, the
-worker calls `advance_packed()` and `take_wave_buffer()` to transfer the seven
-waveform channels as a contiguous `float32` `ArrayBuffer` instead of JSON lists.
-Snapshots also carry learner actions for the trends timeline, without hidden
-case events.
+and posts the setup catalog immediately while NumPy, `preload_runtime()`, and
+the lazy-loaded session UI modules in `app.js` finish loading in the background
+before session creation. During playback, the worker calls `advance_packed()`
+and `take_wave_buffer()` to transfer the seven waveform channels as a contiguous
+`float32` `ArrayBuffer` instead of JSON lists, omits unchanged `controls`
+payloads from packed snapshots, and renders waveform sweeps incrementally on the
+canvas in `monitor.js`. Snapshots also carry learner actions for the trends
+timeline, without hidden case events.
 [`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
 [pages.yml](../.github/workflows/pages.yml) publishes it.
 

@@ -375,7 +375,7 @@ class VolatilePK:
             airway_change = (
                 target_frc - v_frc
                 if exhaled_volume_change_l is None or not math.isfinite(exhaled_volume_change_l)
-                else clamp(exhaled_volume_change_l, -20.0, 20.0)
+                else clamp(exhaled_volume_change_l, -v_frc, 20.0)
             )
             if airway_change > 0.0:
                 net_btps_l += circuit_share * airway_change * branch_fi
@@ -483,7 +483,7 @@ class VolatilePK:
         art_flow = (
             (q_pulm if v_frc > 0.0 else q_co)
             if standard_path
-            else (q_co if ecmo_is_arterial else q_pulm)
+            else q_co
         )
         k_art = self._art_equilibration_rate_min(art_flow)
         art_rate_cap = min(k_art, 20.0) * clamp01((0.55 - art_flow) / 0.10) if art_flow > 0.0 else 0.0
@@ -515,6 +515,9 @@ class VolatilePK:
         metabolized_btps_l = 0.0
         f_ecmo = clamp01(q_ecmo / q_co) if (ecmo_active and not ecmo_is_arterial and q_co > 1e-6) else 0.0
         one_minus_f_ecmo = 1.0 - f_ecmo
+        non_art_pulm_share = (
+            clamp01(q_pulm / q_co) if (not standard_path and not ecmo_is_arterial and q_co > 0.0) else 1.0
+        )
         in_flux_const = (alveolar_vent + concentrating_inflow) * fi_agent
         out_rate = alveolar_vent + washout_outflow
         branch_in_const = (alveolar_vent + concentrating_inflow) * branch_fi
@@ -564,9 +567,14 @@ class VolatilePK:
                         p_art_lower += (p_lo_target - p_art_lower) * art_lag
                 else:
                     if art_lag > 0.0:
-                        p_art += (p_lv - p_art) * art_lag
-                        p_art_upper += (p_lv - p_art_upper) * art_lag
-                        p_art_lower += (p_lv - p_art_lower) * art_lag
+                        p_art_target = (
+                            non_art_pulm_share * p_lv + (1.0 - non_art_pulm_share) * p_pa
+                            if non_art_pulm_share < 1.0
+                            else p_lv
+                        )
+                        p_art += (p_art_target - p_art) * art_lag
+                        p_art_upper += (p_art_target - p_art_upper) * art_lag
+                        p_art_lower += (p_art_target - p_art_lower) * art_lag
             if regional_va or abs(p_art_upper - p_art_lower) > 1e-9:
                 p_art_vrg = _UPPER_VRG_SHARE * p_art_upper + (1.0 - _UPPER_VRG_SHARE) * p_art_lower
                 p_art_mus = _UPPER_MUS_SHARE * p_art_upper + (1.0 - _UPPER_MUS_SHARE) * p_art_lower

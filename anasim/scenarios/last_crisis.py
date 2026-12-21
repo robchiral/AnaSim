@@ -33,8 +33,9 @@ from .base import (
     format_unmet_int,
     full_cpb_bypass,
     is_circulating,
-    monitor_value,
     patient_stable,
+    require_ecmo_monitored_map,
+    require_ecmo_upper_oxygenation,
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
@@ -264,23 +265,6 @@ def create_last_crisis() -> Scenario:
             and not engine.hemo.compressions
         )
 
-    def _check_ecmo_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
-        s = engine.state
-        nonpulsatile = engine.hemo.state.sv <= 0.0 or (s.sbp - s.dbp) < 8.0
-        if not engine.config.arterial_line_enabled:
-            if nonpulsatile and s.nibp_measurement_failed:
-                if not math.isfinite(s.map) or s.map < threshold:
-                    return False, f"MAP: {format_unmet_int(s.map, low=threshold)}/{threshold:.0f}+"
-                return True, ""
-            if s.nibp_measurement_failed or s.nibp_timestamp is None or s.time - s.nibp_timestamp > 60.0:
-                return False, "Measure blood pressure again"
-        map_val = monitor_value(engine, "map")
-        if not math.isfinite(map_val) or map_val < threshold:
-            return False, f"MAP: {format_unmet_int(map_val, low=threshold)}/{threshold:.0f}+"
-        if not math.isfinite(s.map) or s.map < threshold:
-            return False, "Reassess blood pressure and perfusion"
-        return True, ""
-
     def check_stable(engine) -> tuple[bool, str]:
         if not _crisis_matured(engine):
             return False, "Await LAST onset"
@@ -293,22 +277,17 @@ def create_last_crisis() -> Scenario:
             missing.append("Continue lipid rescue and oxygenation until wide-complex block resolves")
         if not _ventilation_or_breathing(engine):
             missing.append("Maintain assisted ventilation or spontaneous breathing")
-        map_ok, map_msg = _check_ecmo_map(engine, 65.0) if ecmo_rescue else require_map_at_least(65.0)(engine)
+        map_ok, map_msg = (
+            require_ecmo_monitored_map(engine, 65.0)
+            if ecmo_rescue
+            else require_map_at_least(65.0)(engine)
+        )
         if not map_ok:
             missing.append(map_msg)
         if ecmo_rescue and not engine.state.spo2_signal_valid:
-            starts = engine.actions.since_case(ACTION_EVENT_START, labels=("last_crisis",))
-            event_t0 = starts[-1].time if starts else 0.0
-            ready_abgs = [
-                g for g in engine.blood_gases
-                if g.site in ("arterial", "right_radial")
-                and g.drawn_at >= event_t0
-                and g.ready_at <= engine.state.time + 1e-6
-            ]
-            if not ready_abgs:
-                missing.append("Confirm upper-body oxygenation with an arterial / right-radial ABG")
-            elif not math.isfinite(ready_abgs[-1].sao2) or ready_abgs[-1].sao2 < 94.0:
-                missing.append(f"ABG SaO₂: {format_unmet_int(ready_abgs[-1].sao2, low=94.0)}/94%+")
+            abg_ok, abg_msg = require_ecmo_upper_oxygenation(engine, 94.0, event_name="last_crisis")
+            if not abg_ok:
+                missing.append(abg_msg)
         else:
             spo2_ok, spo2_msg = require_oxygenation(94.0)(engine)
             if not spo2_ok:

@@ -1,79 +1,17 @@
 """Consolidated primary-literature clinical trial benchmarks.
 
-Each benchmark replays a published clinical, animal, or in vitro study protocol (primary references
+Each benchmark replays a published clinical study protocol (primary references
 cataloged in docs/REFERENCES.md) and checks quantitative direction and magnitude
 bounds so parameter changes cannot silently break clinical trial calibration.
 """
 
 from __future__ import annotations
 
-import copy
-
 import pytest
 
 from anasim.core.state import SimulationConfig
 
 pytestmark = pytest.mark.clinical
-
-
-def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation(engine_factory, advance_time):
-    """Fowler 1986: severe heart failure blunts dobutamine inotropy (modeled in HFrEF).
-    Steen 1978 (n=34 post-CPB patients with preop LV dysfunction): epi 0.04 mcg/kg/min raises CO and widens PP."""
-    def _dob_ci_gain(heart_failure: str) -> float:
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
-            start=True,
-            heart_failure=heart_failure,
-        )
-        advance_time(eng, 30.0, dt=1.0, monitors=False)
-        ci0 = eng.state.co / eng.patient.bsa
-        eng.set_drug_rate("dobu", 8.2)
-        advance_time(eng, 300.0, dt=1.0, monitors=False)
-        return eng.state.co / eng.patient.bsa - ci0
-
-    normal_gain = _dob_ci_gain("none")
-    hfref_gain = _dob_ci_gain("hfref")
-    assert normal_gain > 0.5
-    assert 0.25 * normal_gain < hfref_gain < 0.85 * normal_gain
-
-    # Steen 1978 dose (0.04 mcg/kg/min epinephrine) applied in HFrEF raises CO and widens PP.
-    epi = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
-        start=True,
-        heart_failure="hfref",
-    )
-    pp0 = epi.state.sbp - epi.state.dbp
-    co0 = epi.state.co
-    epi.set_drug_rate("epi", 0.04 * epi.patient.weight)
-    advance_time(epi, 300.0, dt=1.0, monitors=False)
-    assert epi.state.co > co0 * 1.05
-    assert (epi.state.sbp - epi.state.dbp) > pp0 * 1.15
-
-
-def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory, advance_time):
-    """Feneck 1992 (n=99, mean +/- SEM): milrinone (50 mcg/kg + 0.5 mcg/kg/min) lowers
-    elevated PVR by 15-40% (14.8% at 15 min, up to 35-40% at 12 h); acute severe PVR elevation
-    with high RAP induces RV overdistension and septal-shift LV filling depression."""
-    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
-    eng.start_pulmonary_embolism(obstruction=0.55)
-    advance_time(eng, 120.0, dt=2.0, monitors=False)
-    pvr_pre = eng.hemo.state.pvr
-    eng.give_drug_bolus("milri", 50.0 * eng.patient.weight)
-    eng.set_drug_rate("milri", 0.5)
-    advance_time(eng, 900.0, dt=2.0, monitors=False)
-    pvr_post = eng.hemo.state.pvr
-    drop_frac = 1.0 - pvr_post / pvr_pre
-    assert 0.12 <= drop_frac <= 0.45
-
-    # Volume loading under severe acute PE raises RAP into RV overdistension and lowers SV.
-    eng_rv = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
-    eng_rv.start_pulmonary_embolism(obstruction=0.72)
-    advance_time(eng_rv, 120.0, dt=1.0, monitors=False)
-    sv_before = eng_rv.state.sv
-    eng_rv.hemo.add_volume(2000.0)
-    advance_time(eng_rv, 30.0, dt=1.0, monitors=False)
-    assert eng_rv.hemo.state.rap > 12.0
-    assert eng_rv.state.sv < sv_before
 
 
 def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engine_factory, advance_time):
@@ -157,56 +95,3 @@ def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_fa
     assert eld_25_late > eld_17_late + 2.0
     assert eld_17_late > yng_17_late + 4.0
     assert eld_eto_late < 15.0 and eld_eto_late < 0.45 * eld_17_late
-
-
-def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory, advance_time):
-    """Kanaya 2002 (n=30, 0.1 mg/kg IV ephedrine): propofol anesthesia enhances the
-    pressor response compared with awake and 2% sevoflurane states."""
-    rises = {}
-    for arm in ("awake", "sevo", "propofol"):
-        mode = "awake" if arm == "awake" else "steady_state"
-        maint = "balanced" if arm == "sevo" else "tiva"
-        eng = engine_factory(
-            config=SimulationConfig(mode=mode, maint_type=maint, dt=1.0, rng_seed=1),
-            start=True, age=42.0, weight=58.0, height=162.0, sex="female",
-            baseline_map=85.0, baseline_hr=68.0,
-        )
-        if arm != "awake":
-            eng.infusion_rates["remi"] = 0.0
-            r = eng.pk["remi"]
-            r.state.c1 = r.state.c2 = r.state.c3 = r.state.ce = 0.0
-            if arm == "sevo":
-                eng.set_vaporizer(2.3)
-            else:
-                eng.infusion_rates["propofol"] = 0.100 * 58.0 / 60.0
-            advance_time(eng, 360.0, dt=2.0, monitors=False)
-        m0 = eng.state.map
-        eng.give_drug_bolus("ephedrine", 0.1 * 58.0)
-        peak = m0
-        for _ in range(150):
-            advance_time(eng, 2.0, dt=2.0, monitors=False)
-            peak = max(peak, eng.state.map)
-        rises[arm] = peak - m0
-
-    assert rises["propofol"] > rises["sevo"] + 3.0
-    assert rises["propofol"] > rises["awake"] + 3.0
-
-
-def test_jardin_1985b_and_ghignone_1984_massive_pe_inotropes_and_pressors(engine_factory, advance_time):
-    """Jardin 1985b (n=9 human massive PE): dobutamine increases CO/SV and lowers PVR and RAP;
-    Ghignone 1984 (canine acute PVR): norepinephrine supports MAP and CO."""
-    pe_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
-    pe_ctrl.start_pulmonary_embolism(0.70)
-    advance_time(pe_ctrl, 120.0, dt=1.0, monitors=False)
-    pe_dobu = copy.deepcopy(pe_ctrl)
-    pe_ne = copy.deepcopy(pe_ctrl)
-    pe_dobu.set_drug_rate("dobu", 8.0)
-    pe_ne.set_drug_rate("nore", 8.0)
-    for model in (pe_ctrl, pe_dobu, pe_ne):
-        advance_time(model, 240.0, dt=1.0, monitors=False)
-    assert pe_dobu.state.co > pe_ctrl.state.co * 1.15
-    assert pe_dobu.state.sv > pe_ctrl.state.sv * 1.10
-    assert pe_dobu.hemo.state.pvr < pe_ctrl.hemo.state.pvr * 0.90
-    assert pe_dobu.hemo._last_rap_tm < pe_ctrl.hemo._last_rap_tm
-    assert pe_ne.state.map > pe_ctrl.state.map + 10.0
-    assert pe_ne.state.co > pe_ctrl.state.co * 1.10

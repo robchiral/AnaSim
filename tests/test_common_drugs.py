@@ -1,4 +1,4 @@
-"""Atropine, ephedrine, succinylcholine, morphine, and hydromorphone against published protocols."""
+"""Atropine, ephedrine, succinylcholine, morphine, hydromorphone, and albuterol against published protocols."""
 
 import copy
 import math

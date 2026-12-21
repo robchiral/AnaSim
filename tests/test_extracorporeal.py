@@ -241,17 +241,17 @@ def test_palmer_2016_recirculation_and_arrest_zero_delivery(engine_factory, adva
     assert recirculation_fraction(4.0, 0.0, CannulationType.FEM_JUG) == pytest.approx(1.0)
 
     e_dl = _ards_engine(engine_factory)
-    e_ff = _ards_engine(engine_factory)
+    e_ff = copy.deepcopy(e_dl)
     e_dl.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=4.0, sweep_fio2=1.0, cannulation="dual_lumen")
     e_ff.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=4.0, sweep_fio2=1.0, cannulation="fem_fem")
-    advance_time(e_dl, 180.0, dt=0.25, monitors=False)
-    advance_time(e_ff, 180.0, dt=0.25, monitors=False)
+    advance_time(e_dl, 180.0, dt=1.0, monitors=False)
+    advance_time(e_ff, 180.0, dt=1.0, monitors=False)
     assert e_ff.state.ecmo_recirculation > e_dl.state.ecmo_recirculation + 0.12
     assert e_dl.state.pao2 > e_ff.state.pao2 + 8.0
 
     # Cardiac arrest (CO=0): VV ECMO delivers zero net systemic O2.
     e_dl.set_rhythm("ASYSTOLE")
-    advance_time(e_dl, 5.0, dt=0.25, monitors=False)
+    advance_time(e_dl, 5.0, dt=1.0, monitors=False)
     assert e_dl.state.ecmo_recirculation == pytest.approx(1.0)
     assert e_dl.state.ecmo_o2_transfer == pytest.approx(0.0, abs=1e-6)
 
@@ -262,17 +262,17 @@ def test_mauri_2016_respiratory_drive_unloading(engine_factory, advance_time):
     engine = _vent_engine(
         engine_factory,
         patient_kw={"age": 50, "weight": 70, "height": 175, "sex": "male"},
-        mode="awake", dt=0.25, seed=7, ards_shunt=0.45,
+        mode="awake", dt=1.0, seed=7, ards_shunt=0.45,
     )
     engine.set_vent_settings(rr=6.0, vt=0.45, peep=8.0, ie="1:2", mode="PSV", p_support=8.0, fio2=0.60)
     engine.start_vv_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=0.5, sweep_fio2=1.0)
-    advance_time(engine, 180.0, dt=0.25, monitors=False)
+    advance_time(engine, 180.0, dt=1.0, monitors=False)
     paco2_low = engine.state.pa_co2
     rr_low = engine.resp.state.neural_rr
     mv_low = engine.resp.state.rr * engine.resp.state.vt / 1000.0
 
     engine.set_ecmo_sweep(7.0)
-    advance_time(engine, 240.0, dt=0.25, monitors=False)
+    advance_time(engine, 240.0, dt=1.0, monitors=False)
     mv_high = engine.resp.state.rr * engine.resp.state.vt / 1000.0
     assert engine.state.pa_co2 < paco2_low - 3.0
     assert mv_high < mv_low * 0.75
@@ -330,9 +330,9 @@ def test_prasser_2008_pmp_vs_microporous_sevoflurane_washout(engine_factory, adv
             blood_flow_l_min=4.5, sweep_gas_l_min=4.0, sweep_fio2=1.0,
             membrane_type=membrane, prime_volume_ml=0.0,
         )
-        advance_time(eng, 30.0, dt=0.5, monitors=False)
+        advance_time(eng, 30.0, dt=1.0, monitors=False)
         early_exhaust = eng.extracorporeal.state.exhaust_sevo_percent
-        advance_time(eng, 1770.0, dt=10.0, monitors=False)
+        advance_time(eng, 600.0, dt=10.0, monitors=False)
         return eng.pk_sevo.state.p_art * 100.0, early_exhaust
 
     art_pmp, exh_pmp = _washout(MembraneType.PMP)
@@ -382,16 +382,16 @@ def test_ostadal_donker_va_ecmo_flow_step_and_lv_unloading(engine_factory, advan
     LV venting, inotropes, and volume unloading reduce LAP and relieve LV distension.
     """
     eng = _cardiogenic_shock_engine(engine_factory)
-    advance_time(eng, 30.0, dt=0.25, monitors=False)
+    advance_time(eng, 30.0, dt=1.0, monitors=False)
     base_map = eng.state.map
     base_sv = eng.state.sv
 
     eng.start_va_ecmo(blood_flow_l_min=1.5, sweep_gas_l_min=3.0, sweep_fio2=1.0, prime_volume_ml=0.0)
-    advance_time(eng, 90.0, dt=0.25, monitors=False)
+    advance_time(eng, 90.0, dt=1.0, monitors=False)
     s_low = eng.get_latest_state()
 
     eng.set_ecmo_flow(4.5)
-    advance_time(eng, 180.0, dt=0.25, monitors=False)
+    advance_time(eng, 180.0, dt=1.0, monitors=False)
     s_high = eng.get_latest_state()
     assert s_high.map > s_low.map + 12.0
     assert s_high.map > base_map + 10.0
@@ -408,20 +408,20 @@ def test_ostadal_donker_va_ecmo_flow_step_and_lv_unloading(engine_factory, advan
     eng_wean = copy.deepcopy(high_base)
     sv_at_45 = eng_wean.state.sv
     eng_wean.set_ecmo_flow(1.5)
-    advance_time(eng_wean, 120.0, dt=0.25, monitors=False)
+    advance_time(eng_wean, 120.0, dt=1.0, monitors=False)
     assert eng_wean.state.sv > sv_at_45 + 4.0
 
     # LV venting (Donker 2019) directly unloads LAP at constant VA flow.
     lap_before_vent = eng.state.lap
     eng.set_ecmo_lv_vent(1.5)
-    advance_time(eng, 120.0, dt=0.25, monitors=False)
+    advance_time(eng, 120.0, dt=1.0, monitors=False)
     assert eng.state.lap < lap_before_vent - 3.0
 
     # Inotrope unloading (dobutamine) improves native SV and lowers LAP at high VA flow.
     eng_ino = copy.deepcopy(high_base)
     lap_pre_ino, sv_pre_ino = eng_ino.state.lap, eng_ino.state.sv
     eng_ino.set_drug_rate("dobu", 10.0)
-    advance_time(eng_ino, 240.0, dt=0.25, monitors=False)
+    advance_time(eng_ino, 240.0, dt=1.0, monitors=False)
     assert eng_ino.state.sv > sv_pre_ino + 3.0
     assert eng_ino.state.lap < lap_pre_ino - 1.5
 
@@ -429,7 +429,7 @@ def test_ostadal_donker_va_ecmo_flow_step_and_lv_unloading(engine_factory, advan
     eng_vol = high_base
     lap_pre_vol = eng_vol.state.lap
     eng_vol.hemo.add_volume(-700.0)
-    advance_time(eng_vol, 120.0, dt=0.25, monitors=False)
+    advance_time(eng_vol, 120.0, dt=1.0, monitors=False)
     assert eng_vol.state.lap < lap_pre_vol - 2.0
 
 
@@ -439,17 +439,19 @@ def test_stevens_2017_harlequin_differential_oxygenation(engine_factory, advance
     causes right-radial, cerebral, and coronary desaturation while femoral blood stays hyperoxic;
     central VA ECMO eliminates the upper-lower gradient.
     """
+    base_harl = _vent_engine(
+        engine_factory,
+        patient_kw={"age": 50, "weight": 75, "height": 175, "sex": "male", "baseline_hb": 11.0},
+        dt=1.0, seed=33, arterial_line=True, rr=10.0, vt=0.35, peep=5.0, fio2=0.25, ards_shunt=0.75,
+    )
+
     def _run(cannulation: str) -> SimulationEngine:
-        eng = _vent_engine(
-            engine_factory,
-            patient_kw={"age": 50, "weight": 75, "height": 175, "sex": "male", "baseline_hb": 11.0},
-            dt=0.25, seed=33, arterial_line=True, rr=10.0, vt=0.35, peep=5.0, fio2=0.25, ards_shunt=0.75,
-        )
+        eng = copy.deepcopy(base_harl)
         eng.start_va_ecmo(
             blood_flow_l_min=3.2, sweep_gas_l_min=4.0, sweep_fio2=1.0,
             cannulation=cannulation, prime_volume_ml=0.0,
         )
-        advance_time(eng, 180.0, dt=0.25, monitors=False)
+        advance_time(eng, 180.0, dt=1.0, monitors=False)
         return eng
 
     periph = _run("peripheral_fem")
@@ -546,9 +548,9 @@ def test_magder_1998_cpb_venous_drainage_cross_clamp_alarms_and_weaning(engine_f
     """Magder and De Varennes 1998 passive stressed-volume drainage, cardioplegia cross-clamp,
     bypass alarm suppression, low-reservoir safety, and weaning off CPB.
     """
-    eng = _cpb_engine(engine_factory, dt=0.25)
+    eng = _cpb_engine(engine_factory, dt=1.0)
     eng.set_continuous_fluid_rate(0.0)
-    advance_time(eng, 10.0, dt=0.25)
+    advance_time(eng, 10.0, dt=1.0, monitors=False)
     pat_bv_pre = eng.hemo.patient_blood_volume
     rbc_pre = eng.hemo.red_cell_volume_ml
 
@@ -558,7 +560,7 @@ def test_magder_1998_cpb_venous_drainage_cross_clamp_alarms_and_weaning(engine_f
         venous_clamp_open=1.0, bypass_alarm_mode=True,
     )
     eng.set_vent_power(False)
-    advance_time(eng, 90.0, dt=0.25)
+    advance_time(eng, 90.0, dt=1.0, monitors=False)
 
     drained_ml = pat_bv_pre - eng.hemo.patient_blood_volume
     assert 800.0 <= drained_ml <= 2000.0
@@ -570,7 +572,8 @@ def test_magder_1998_cpb_venous_drainage_cross_clamp_alarms_and_weaning(engine_f
 
     eng.set_cpb_cardioplegia(True)
     eng.set_ecmo_heater_cooler(True, 28.0)
-    advance_time(eng, 60.0, dt=0.25)
+    advance_time(eng, 55.0, dt=1.0, monitors=False)
+    advance_time(eng, 5.0, dt=0.5, monitors=True)
     s_clamp = eng.get_latest_state()
     assert s_clamp.cpb_cross_clamp
     assert s_clamp.hr == 0.0 and s_clamp.sv == 0.0 and s_clamp.intrinsic_co == 0.0
@@ -589,23 +592,24 @@ def test_magder_1998_cpb_venous_drainage_cross_clamp_alarms_and_weaning(engine_f
     eng.set_vent_power(True)
     eng.set_cpb_venous_clamp(0.0)
     eng.set_ecmo_flow(2.0)
-    advance_time(eng, 45.0, dt=0.25)
+    advance_time(eng, 45.0, dt=1.0, monitors=False)
     assert eng.hemo.patient_blood_volume > pat_bv_pre - 500.0
     assert eng.state.cpb_reservoir_ml < 1100.0
     assert eng.state.intrinsic_co > 1.5
 
     # Low-reservoir safety alarm and reservoir fluid replenishment.
-    advance_time(eng, 45.0, dt=0.25)
+    advance_time(eng, 40.0, dt=1.0, monitors=False)
+    advance_time(eng, 5.0, dt=0.5, monitors=True)
     assert eng.extracorporeal.state.reservoir_low_alarm
     assert "ReservoirLow" in eng.state.alarms
     eng.add_cpb_reservoir_fluid(600.0, kind="crystalloid")
-    advance_time(eng, 2.0, dt=0.25)
+    advance_time(eng, 2.0, dt=0.5, monitors=True)
     assert eng.state.cpb_reservoir_ml > 450.0
     assert not eng.extracorporeal.state.reservoir_low_alarm
 
     eng.set_bypass_alarm_mode(False)
     eng.stop_extracorporeal(reinfuse=False)
-    advance_time(eng, 20.0, dt=0.25)
+    advance_time(eng, 20.0, dt=1.0, monitors=False)
     assert eng.state.ecmo_mode == "none"
     assert eng.state.pump_flow == 0.0
     assert eng.state.co > 2.5 and eng.state.map > 50.0
@@ -670,6 +674,7 @@ def test_rajek_2000_cpb_cooling_rewarming_and_postbypass_afterdrop(engine_factor
                 break
         t_wean = eng.state.temp_c
         grad_wean = t_wean - eng.thermal.peripheral_temp_c
+        eng.set_cpb_cardioplegia(False)
         eng.set_cpb_cross_clamp(False)
         eng.set_rhythm(RhythmType.SINUS)
         eng.set_vent_power(True)
@@ -681,6 +686,8 @@ def test_rajek_2000_cpb_cooling_rewarming_and_postbypass_afterdrop(engine_factor
                 t_nadir = eng.state.temp_c
             elif eng.state.temp_c > t_nadir + 0.05:
                 break
+        assert not eng.state.cardiac_arrest
+        assert eng.state.co > 2.5
         return t_cooled, grad_wean, t_wean - t_nadir
 
     cooled_p, grad_p, drop_passive = _run_cpb_thermal(use_bair_hugger=False)
@@ -728,18 +735,17 @@ def test_cpb_pk_pd_and_sweep_sevoflurane(engine_factory, advance_time):
     """Hiraoka 2004 / Dawson 1997 (propofol unbound fraction and post-CPB albumin restoration),
     Michelsen 2001 (remifentanil hypothermia), and Mathew 2001 (hypothermic BIS drop).
     """
-    warm = _cpb_engine(engine_factory, dt=0.5, sevo=False)
-    cold = _cpb_engine(engine_factory, dt=0.5, sevo=False)
-    for eng in (warm, cold):
-        eng.set_drug_rate("propofol", 100.0)
-        eng.set_drug_rate("remi", 0.15)
-        eng.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1600.0, water_target_c=37.0)
-        eng.set_cpb_cardioplegia(True)
+    warm = _cpb_engine(engine_factory, dt=2.0, sevo=False)
+    warm.set_drug_rate("propofol", 100.0)
+    warm.set_drug_rate("remi", 0.15)
+    warm.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1600.0, water_target_c=37.0)
+    warm.set_cpb_cardioplegia(True)
+    cold = copy.deepcopy(warm)
     warm.state.temp_c = 37.0
     cold.state.temp_c = 28.0
     cold.set_ecmo_heater_cooler(True, 28.0)
-    advance_time(warm, 600.0, dt=0.5, monitors=False)
-    advance_time(cold, 600.0, dt=0.5, monitors=False)
+    advance_time(warm, 600.0, dt=2.0, monitors=False)
+    advance_time(cold, 600.0, dt=2.0, monitors=False)
 
     assert warm.state.albumin_g_l < 36.0
     assert warm.pk["propofol"].effect_input_fraction > 1.15
@@ -750,15 +756,15 @@ def test_cpb_pk_pd_and_sweep_sevoflurane(engine_factory, advance_time):
     # without discontinuities and lowers unbound effect_input_fraction when
     # albumin is restored (Hiraoka 2004; Dawson 1997 constant-infusion context).
     warm.set_cpb_cardioplegia(False)
-    advance_time(warm, 60.0, dt=0.5, monitors=False)
+    advance_time(warm, 60.0, dt=2.0, monitors=False)
     cp_before = warm.state.propofol_cp
     fu_before = warm.pk["propofol"].effect_input_fraction
     warm.stop_extracorporeal(reinfuse_reservoir=True)
-    advance_time(warm, 1.0, dt=0.5, monitors=False)
+    advance_time(warm, 1.0, dt=1.0, monitors=False)
     assert warm.state.propofol_cp == pytest.approx(cp_before, rel=0.05)
     assert abs(warm.pk["propofol"].effect_input_fraction - fu_before) < 0.05
     warm.give_albumin(500.0)
-    advance_time(warm, 300.0, dt=0.5, monitors=False)
+    advance_time(warm, 300.0, dt=2.0, monitors=False)
     assert warm.pk["propofol"].effect_input_fraction < fu_before - 0.05
 
 
@@ -1256,24 +1262,22 @@ def test_oxygenator_volatile_permeability_and_va_ecmo_watershed(engine_factory, 
     assert volatile_membrane_conductance(MembraneType.PMP, math.nan, math.nan) == 0.0
 
     # 1. 2% sweep sevoflurane on CPB (PPL) vs central VA-ECMO (PMP) (Prasser 2008; isoflurane in Wiesenack 2002 / Philipp 2002).
-    cpb_ppl = _cpb_engine(engine_factory, dt=0.5, sevo=True)
-    cpb_ppl.set_vaporizer(0.0)
-    cpb_ppl.set_vent_power(False)
+    pre_bypass = _cpb_engine(engine_factory, dt=1.0, sevo=True)
+    pre_bypass.set_vaporizer(0.0)
+    pre_bypass.set_vent_power(False)
+    cpb_ppl = copy.deepcopy(pre_bypass)
     cpb_ppl.give_drug_bolus("heparin", 21000.0)
-    advance_time(cpb_ppl, 30.0, dt=0.5, monitors=False)
     cpb_ppl.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=4.0, prime_volume_ml=0.0, sweep_sevo_percent=2.0)
-    advance_time(cpb_ppl, 900.0, dt=1.0, monitors=False)
+    advance_time(cpb_ppl, 900.0, dt=5.0, monitors=False)
 
-    ecmo_pmp = _cpb_engine(engine_factory, dt=0.5, sevo=True)
-    ecmo_pmp.set_vaporizer(0.0)
-    ecmo_pmp.set_vent_power(False)
+    ecmo_pmp = pre_bypass
     ecmo_pmp.start_va_ecmo(
         blood_flow_l_min=4.5, sweep_gas_l_min=4.0, prime_volume_ml=0.0,
         cannulation="central", sweep_sevo_percent=2.0,
     )
     fb_pmp = check_ecmo_volatile(ecmo_pmp, 2.0)
     assert fb_pmp is not None and fb_pmp.code == "pmp_volatile_delivery" and not fb_pmp.blocked
-    advance_time(ecmo_pmp, 900.0, dt=1.0, monitors=False)
+    advance_time(ecmo_pmp, 900.0, dt=5.0, monitors=False)
 
     assert cpb_ppl.pk_sevo.state.p_art > 0.012
     assert cpb_ppl.state.mac_sevo > 0.65
@@ -2372,7 +2376,7 @@ def test_clamped_cpb_reservoir_reinfusion_preserves_patient_solutes(engine_facto
     glu_before = eng.glucose.state.arterial_glucose_mg_dl
     eng.add_cpb_reservoir_fluid(500.0, kind="crystalloid")
     eng.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
-    assert 0.5 * hep_before <= eng.pk["heparin"].state.c1 <= hep_before + 1e-6
+    assert 0.5 * hep_before <= eng.pk["heparin"].state.c1 < hep_before
     assert abs(eng.lactate.arterial_concentration - lac_before) < 0.25
     assert abs(eng.glucose.state.arterial_glucose_mg_dl - glu_before) < 12.0
 
@@ -2619,10 +2623,9 @@ def test_va_ecmo_pump_onset_and_nonpulsatile_coronary_hr_continuity():
     for _ in range(30):
         h0.step(1.0, 2.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     he = copy.deepcopy(h0)
-    h0._ecmo_arterial_flow_l_min = 0.0
-    he._ecmo_arterial_flow_l_min = 1e-6
-    s0 = h0.step(1.0, 2.0, 0.0, 0.0, -2.0, 40.0, 95.0)
-    se = he.step(1.0, 2.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    s0 = h0.step(1.0, 2.0, 0.0, 0.0, -2.0, 40.0, 95.0, ecmo_arterial_flow_l_min=0.0)
+    se = he.step(1.0, 2.0, 0.0, 0.0, -2.0, 40.0, 95.0, ecmo_arterial_flow_l_min=1e-6)
+    assert se.pump_flow == pytest.approx(1e-6)
     assert abs(se.map - s0.map) < 0.05
     assert abs(se.lap - s0.lap) < 0.05
     assert abs(he._pulmonary_congestion_ml - h0._pulmonary_congestion_ml) < 0.05
@@ -3006,14 +3009,9 @@ def test_vv_ecmo_reverse_o2_transfer_preserves_capillary_po2_floor(engine_factor
     assert vv.resp._blood_po2[0] >= min(vv.resp.state.p_alveolar_o2, vv.extracorporeal.state.post_oxy_po2) - 1.0
 
 
-@pytest.mark.invariant
-def test_cardioplegia_del_nido_k_peak_throttled_pressure_and_acellular_atp(engine_factory, advance_time):
-    """CPB del Nido induction keeps arterial K+ within clinical bounds (Mick 2015), throttled
-    cardioplegia scales delivery pressure to actual flow, and hyperoxic acellular cardioplegia
-    preserves coronary ATP."""
-    from anasim.extracorporeal.cardioplegia import CardioplegiaController
-    from anasim.physiology.coronary import CoronaryModel
-
+@pytest.mark.clinical
+def test_mick_2015_del_nido_cardioplegia_k_peak(engine_factory, advance_time):
+    """CPB del Nido induction keeps arterial K+ within clinical bounds (Mick 2015)."""
     cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=70), start=True)
     cpb.give_drug_bolus("heparin", 300.0 * cpb.patient.weight)
     cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=1400.0)
@@ -3024,6 +3022,14 @@ def test_cardioplegia_del_nido_k_peak_throttled_pressure_and_acellular_atp(engin
         advance_time(cpb, 2.0, dt=1.0, monitors=False)
         peak_k = max(peak_k, cpb.state.potassium)
     assert 4.2 < peak_k < 6.0
+
+
+@pytest.mark.invariant
+def test_cardioplegia_throttled_pressure_and_acellular_atp():
+    """Throttled cardioplegia scales delivery pressure to actual flow and hyperoxic acellular
+    cardioplegia preserves coronary ATP."""
+    from anasim.extracorporeal.cardioplegia import CardioplegiaController
+    from anasim.physiology.coronary import CoronaryModel
 
     cpg_ctrl = CardioplegiaController()
     cpg_ctrl.start_dose("buckberg", route="antegrade", phase="induction", volume_ml=50.0, flow_ml_min=250.0)
@@ -3141,3 +3147,49 @@ def test_ecmo_running_arterial_line_pressure_and_oxygenator_zero_gradient(engine
         sweep_fco2=pv_co2 / 713.0,
     )
     assert abs(res.co2_removal_l_min) < 0.02
+
+
+@pytest.mark.invariant
+def test_ecmo_abg_watershed_fio2_cardioplegia_reclamp_and_flag_validation(engine_factory, advance_time):
+    """draw_blood_gas reports watershed-weighted FiO2/PF ratio continuously across sweep -> 0,
+    CPB reclamp with residual protection in (0.20, 0.25) avoids false breakthrough, and
+    ExtracorporealSystem rejects non-bool flags."""
+    from anasim.extracorporeal.cardioplegia import CardioplegiaController
+    from anasim.extracorporeal.system import ExtracorporealSystem
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=64), start=True)
+    eng.set_fgf(0.4, 1.6, 0.0)
+    advance_time(eng, 20.0, dt=1.0, monitors=False)
+    eng.start_va_ecmo(
+        blood_flow_l_min=4.0, sweep_gas_l_min=3.0, sweep_fio2=1.0,
+        cannulation="peripheral_fem", prime_volume_ml=0.0,
+    )
+    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    bg_hi = eng.draw_blood_gas("femoral")
+    bg_up = eng.draw_blood_gas("right_radial")
+    assert bg_hi.fio2 > bg_up.fio2
+    assert bg_hi.fio2 > 0.50 and bg_hi.pao2 / bg_hi.fio2 > 100.0
+
+    # Zero sweep gas transitions FiO2 continuously without snapping to sweep_fio2.
+    eng0 = copy.deepcopy(eng)
+    eng0.set_ecmo_sweep(0.0)
+    eng_tiny = copy.deepcopy(eng)
+    eng_tiny.set_ecmo_sweep(1e-4)
+    assert abs(eng_tiny.draw_blood_gas("femoral").fio2 - eng0.draw_blood_gas("femoral").fio2) < 0.01
+
+    # Re-clamping with protection in (0.20, 0.25) does not trigger immediate false breakthrough.
+    cpg = CardioplegiaController()
+    cpg.start_dose("del_nido", route="antegrade", phase="induction", volume_ml=1000.0, flow_ml_min=300.0)
+    cpg.step(200.0, cross_clamped=True, core_temp_c=32.0)
+    cpg.protection = 0.22
+    cpg.step(1.0, cross_clamped=False, core_temp_c=36.0)
+    cpg.step(1.0, cross_clamped=True, core_temp_c=36.0)
+    assert cpg.breakthrough is False
+
+    ec = ExtracorporealSystem()
+    with pytest.raises(ValueError):
+        ec.start_cpb(blood_flow_l_min=4.0, heater_cooler_on="false")  # type: ignore[arg-type]
+    ec.start_cpb(blood_flow_l_min=4.0)
+    for fn in (ec.set_heater_cooler, ec.set_aortic_cross_clamp, ec.set_cardioplegia_arrest, ec.set_bypass_alarm_mode):
+        with pytest.raises(ValueError):
+            fn("false")  # type: ignore[arg-type]

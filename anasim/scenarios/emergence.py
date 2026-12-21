@@ -106,9 +106,10 @@ def _assess_instruction_for(is_balanced: bool):
 def _require_pre_emergence_depth(engine) -> tuple[bool, str]:
     """Allow closure-lightened surgical depth (BIS 40-65 or clinical unresponsiveness)."""
     bis = monitor_value(engine, "bis")
-    if math.isfinite(bis) and 40.0 <= bis <= 65.0:
+    ga_loc = loss_of_response(engine, dex_sedation=False)
+    if math.isfinite(bis) and 40.0 <= bis <= 65.0 and ga_loc >= 0.20:
         return True, ""
-    if loss_of_response(engine) >= 0.85 and (not math.isfinite(bis) or bis >= 35.0):
+    if ga_loc >= 0.85 and (not math.isfinite(bis) or bis >= 35.0):
         return True, ""
     shown_bis = format_unmet_int(bis, low=40.0, high=65.0)
     return False, f"BIS: {shown_bis}/40-65"
@@ -145,7 +146,8 @@ def _require_awakening(engine) -> tuple[bool, str]:
     """Check that the patient is emerging (arousing or BIS > 70) and breathing spontaneously."""
     bis = monitor_value(engine, "bis")
     rr = engine.resp.state.rr
-    emerging = (math.isfinite(bis) and bis > 70.0) or (math.isfinite(engine.state.loc) and engine.state.loc < 0.85)
+    ga_loc = loss_of_response(engine, dex_sedation=False)
+    emerging = (math.isfinite(bis) and bis > 70.0) or (math.isfinite(ga_loc) and ga_loc < 0.85)
     msgs = []
     if not emerging:
         msgs.append(f"Awaiting emergence (BIS: {format_unmet_int(bis, low=70)}/70+ or check Neuro exam)")

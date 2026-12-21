@@ -48,6 +48,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     course_table,
     cv_grid_lines,
     cv_stability_lines,
+    format_vent_note,
     hemo_period_line,
     hemo_subgroup_rows,
     hemo_summary_table_lines,
@@ -368,19 +369,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     override = [f"Model override: `{json.dumps(settings['override'])}`.", ""] if settings.get("override") else []
     n_hb = sum(1 for r in rows if r.get("has_preop_hb"))
     n_cr = sum(1 for r in rows if r.get("has_preop_cr"))
-    bag_vals = [r["bag_s_rel"] for r in rows if r.get("bag_s_rel") is not None]
-    ett_vals = [r["ett_s_rel"] for r in rows if r.get("ett_s_rel") is not None]
-    peep_vals = [r["initial_peep"] for r in rows if r.get("initial_peep") is not None]
-    n_primus_ett = sum(1 for r in rows if r.get("ett_source") in ("primus_set", "primus_tv"))
-    vent_note = (
-        f"Pre-intubation bag-mask ventilation starts from Primus airway pressure/TV (median {np.median(bag_vals):.0f} s, "
-        f"n={len(bag_vals)}/{len(rows)}), pausing for laryngoscopy/intubation stimulation 30 s before ETT mechanical "
-        f"ventilation with recorded VT, RR, and PEEP (median PEEP {np.median(peep_vals):.0f} cmH2O) starts at Primus "
-        f"ventilator onset (median {np.median(ett_vals):.0f} s, Primus-detected in {n_primus_ett}/{len(rows)}; "
-        f"fallback {INTUBATION_S:.0f} s)."
-        if ett_vals and bag_vals and peep_vals
-        else f"Intubation stimulation and ETT mechanical ventilation start {INTUBATION_S / 60:.1f} minutes after propofol."
-    )
+    vent_note = format_vent_note(rows, fallback_intubation_s=INTUBATION_S)
     lines = report_header("VitalDB bolus induction with sevoflurane", settings) + override + [
         "## Methods", "",
         f"Propofol runs over 20 s, starting {BIS_LAG_S:.0f} s after the time at which model BIS would first fall below",

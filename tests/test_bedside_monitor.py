@@ -331,7 +331,7 @@ def test_ptc_mode_timing_and_lockout(engine_factory, advance_time):
 
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     engine.give_drug_bolus("rocuronium", 35.0)
-    advance_time(engine, 120.0, dt=2.0)
+    advance_time(engine, 120.0, dt=2.0, monitors=False)
     engine.nmb.set_mode("ptc", engine.state.time)
     advance_time(engine, 65.0, dt=1.0)
     reading = engine.nmb.reading
@@ -363,9 +363,9 @@ def test_ptc_reports_zero_under_succinylcholine_with_subthreshold_residual_rocur
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     # Seed tiny residual rocuronium (below 95% block) and paralyze with succinylcholine.
     eng.give_drug_bolus("roc", 5.0)
-    advance_time(eng, 60.0, dt=0.5)
+    advance_time(eng, 60.0, dt=2.0, monitors=False)
     eng.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(eng, 45.0, dt=0.5)
+    advance_time(eng, 45.0, dt=1.0, monitors=False)
     eng.nmb.set_mode("ptc", eng.state.time)
     advance_time(eng, 65.0, dt=0.5)
     assert eng.nmb.reading is not None
@@ -531,3 +531,71 @@ def test_capno_batch_gas_expiry_parity_subpicosecond_exhale_and_esophageal_resyn
     advance_time(cpr_f, 25.0, dt=0.5, monitors=True)
     assert cpr_l.state.display_etco2 == pytest.approx(cpr_f.state.display_etco2, abs=1.0)
     assert abs(cpr_l.state.apnea_s - cpr_f.state.apnea_s) < 1.0
+
+
+@pytest.mark.invariant
+def test_tracked_dict_ior_spo2_delay_reset_and_light_resync_pulses(engine_factory, advance_time):
+    """_TrackedDict |= marks dirty, MetHb stop during arrest resets SpO2 transit delay,
+    and light-to-full monitor resync right after ROSC does not fabricate pulse history."""
+    from anasim.monitors.alarms import _TrackedDict
+
+    td = _TrackedDict({"a": 1})
+    v0 = td._version
+    td |= {"b": 2}
+    assert td._version > v0 and td["b"] == 2
+
+    # Stopping MetHb during pulseless arrest flushes stale optical transit delay immediately.
+    mh = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=57), start=True)
+    mh.trigger_methemoglobinemia("benzocaine", severity=0.4)
+    advance_time(mh, 110.0, dt=5.0, monitors=False)
+    advance_time(mh, 10.0, dt=1.0, monitors=True)
+    mh.set_rhythm("VFIB")
+    advance_time(mh, 20.0, dt=0.5, monitors=True)
+    assert not mh.state.spo2_signal_valid
+    mh.stop_methemoglobinemia()
+    assert all(v == pytest.approx(mh.state.sao2, abs=1.0) for v in mh.spo2_mon._transit)
+
+    # Light-to-full resync right after ROSC does not fabricate 8 s of historical pulses.
+    import copy
+
+    rosc_f = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=58), start=True)
+    rosc_f.set_rhythm("ASYSTOLE")
+    advance_time(rosc_f, 15.0, dt=0.5, monitors=True)
+    rosc_l = copy.deepcopy(rosc_f)
+    rosc_f.set_rhythm("SINUS")
+    rosc_l.set_rhythm("SINUS")
+    advance_time(rosc_f, 0.5, dt=0.1, monitors=True)
+    advance_time(rosc_l, 0.4, dt=0.1, monitors=False)
+    rosc_l.step(0.1)
+    assert len(rosc_l.spo2_mon._pulse_times) <= len(rosc_f.spo2_mon._pulse_times) + 2
+
+
+@pytest.mark.invariant
+def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt():
+    """SpO2Monitor.step_light matches step() on delay_scale <= 0 and rejects bool dt."""
+    from anasim.monitors.cardiac_cycle import CardiacCycleSample
+    from anasim.monitors.spo2 import SpO2Monitor
+    from anasim.physiology.arrhythmia import RhythmType
+
+    full, light = SpO2Monitor(), SpO2Monitor()
+    cyc = CardiacCycleSample(
+        phase=0.0,
+        beat_started=True,
+        rr_interval_s=0.8,
+        mean_rr_s=0.8,
+        stroke_fraction=1.0,
+        measured_hr=75.0,
+        display_hr=75.0,
+        organized=True,
+        rhythm_type=RhythmType.SINUS,
+        elapsed_s=0.0,
+    )
+    for _ in range(10):
+        full.step(1.0, cyc, 98.0, 1.0)
+        light.step_light(1.0, True, 1, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+    for _ in range(15):
+        full.step(1.0, cyc, 80.0, 1.0, delay_scale=0.0)
+        light.step_light(1.0, True, 1, 0.0, 0.8, 1.0, 80.0, 1.0, 0.0)
+    assert light.display_saturation == pytest.approx(full.display_saturation, abs=0.25)
+    with pytest.raises(ValueError):
+        light.step_light(True, True, 1, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)

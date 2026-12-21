@@ -178,30 +178,37 @@ def build(
     check_output_dir(out)
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(ROOT / "anasim" / "web_assets", out)
+    shutil.copytree(
+        ROOT / "anasim" / "web_assets",
+        out,
+        ignore=shutil.ignore_patterns("runtime.json"),
+    )
     data = package_zip()
     name = f"anasim-{hashlib.sha256(data).hexdigest()[:12]}.zip"
     (out / name).write_bytes(data)
+    pyodide_url = f"https://cdn.jsdelivr.net/pyodide/v{PYODIDE_VERSION}/full/"
+    worker_path = out / "worker.js"
+    worker_src = worker_path.read_text(encoding="utf-8")
+    inlined_build = json.dumps({"package": name, "pyodide": pyodide_url}, separators=(",", ":"))
+    assert "const INLINED_BUILD = null;" in worker_src
+    worker_path.write_text(
+        worker_src.replace("const INLINED_BUILD = null;", f"const INLINED_BUILD = {inlined_build};", 1),
+        encoding="utf-8",
+    )
     index = out / "index.html"
     document = index.read_text()
     preload_tags = (
         '  <meta name="anasim-backend" content="pyodide">\n'
-        '  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>\n'
-        '  <link rel="preload" href="build.json" as="fetch" crossorigin>\n'
         f'  <link rel="preload" href="{name}" as="fetch" crossorigin>\n'
+        f'  <link rel="preload" href="{pyodide_url}pyodide.mjs" as="script" crossorigin>\n'
+        f'  <link rel="preload" href="{pyodide_url}pyodide.asm.wasm" as="fetch" crossorigin>\n'
         '  <link rel="modulepreload" href="app.js">\n'
+        '  <link rel="modulepreload" href="worker.js">\n'
         '  <link rel="modulepreload" href="transport.js">\n'
         '  <link rel="modulepreload" href="display.js">\n'
         '  <link rel="modulepreload" href="alarms.js">\n'
         '  <link rel="modulepreload" href="audio.js">\n'
-        '  <link rel="modulepreload" href="case.js">\n'
-        '  <link rel="modulepreload" href="controls.js">\n'
-        '  <link rel="modulepreload" href="limits.js">\n'
-        '  <link rel="modulepreload" href="monitor.js">\n'
-        '  <link rel="modulepreload" href="neuromuscular.js">\n'
-        '  <link rel="modulepreload" href="settings.js">\n'
         '  <link rel="modulepreload" href="stepping.js">\n'
-        '  <link rel="modulepreload" href="trends.js">\n'
         '  <script type="module" src="app.js"></script>'
     )
     document = document.replace('  <script type="module" src="app.js"></script>', preload_tags, 1)
@@ -229,7 +236,7 @@ def build(
     (out / "build.json").write_text(json.dumps({
         "version": version.group(1),
         "package": name,
-        "pyodide": f"https://cdn.jsdelivr.net/pyodide/v{PYODIDE_VERSION}/full/",
+        "pyodide": pyodide_url,
     }, indent=2) + "\n")
     # GitHub Pages would otherwise run Jekyll over the site.
     (out / ".nojekyll").touch()

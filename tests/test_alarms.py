@@ -307,6 +307,7 @@ def test_alarm_system_in_place_delay_mutation_takes_effect_immediately():
     assert alarms.update({"MAP": 50.0}, dt=0.5)["MAP"]["low"] is True
 
 
+@pytest.mark.invariant
 def test_zero_delay_startup_alarm_fires_at_t0(engine_factory):
     """A patient starting hypotensive immediately activates the 0-delay MAP low alarm at t=0."""
     cfg = SimulationConfig(mode="awake", dt=0.5, rng_seed=39)
@@ -452,7 +453,8 @@ def test_paused_airway_and_neuraxial_transitions_update_apnea_timer_and_alarm(en
 
     hs = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=48), start=True)
     hs.trigger_high_spinal()
-    advance_time(hs, 155.0, dt=1.0)
+    advance_time(hs, 120.0, dt=2.0, monitors=False)
+    advance_time(hs, 35.0, dt=1.0, monitors=True)
     assert hs.state.apnea_s >= 20.0 and hs.state.alarms["Apnea"]["high"] is True
     hs.stop()
     hs.stop_neuraxial()

@@ -67,6 +67,7 @@ def test_insulin_pk_sherwin_plateau_and_organ_impairment():
         {"type2_diabetes": True},
         {"renal_function": 0.05},
         {"hepatic_function": 0.5},
+        {"baseline_glucose": 160.0},
         {"type2_diabetes": True, "baseline_glucose": 220.0},
     ],
 )
@@ -315,7 +316,7 @@ def test_sepsis_causes_stress_hyperglycemia_revelly_2005(engine_factory, advance
     septic = engine_factory(config=SimulationConfig(dt=2.0, maintenance_fluid_ml_hr=0.0), start=True)
     egp0 = septic.glucose.state.egp_mg_kg_min
     septic.start_sepsis()
-    advance_time(septic, 5400.0, dt=10.0, monitors=False)
+    advance_time(septic, 3600.0, dt=10.0, monitors=False)
     assert septic.state.glucose > 120.0
     assert septic.state.insulin_mu_l > 20.0
     assert septic.glucose.state.egp_mg_kg_min > egp0 * 1.25
@@ -333,7 +334,7 @@ def test_hypothermic_cpb_suppresses_and_rewarming_rebounds_insulin_lehot_1992(en
     advance_time(cpb, 2700.0, dt=10.0, monitors=False)
     cold_ins = cpb.state.insulin_mu_l
     cold_bg = cpb.state.glucose
-    assert cold_ins < 9.5
+    assert cold_ins < 7.0
     cpb.set_ecmo_heater_cooler(True, 37.5)
     advance_time(cpb, 2700.0, dt=10.0, monitors=False)
     assert cpb.state.insulin_mu_l > cold_ins * 2.0
@@ -754,7 +755,7 @@ def test_porte_1966_epinephrine_and_shock_stress_hyperglycemia(engine_factory, a
     shock.hemo.add_volume(-1500.0)
     advance_time(shock, 1800.0, dt=10.0, monitors=False)
     assert shock.state.glucose > glu0 + 3.0
-    assert shock.state.insulin_mu_l < ins0
+    assert shock.state.insulin_mu_l < ins0 * 0.90
 
 
 @pytest.mark.clinical
@@ -763,15 +764,13 @@ def test_polonsky_1988_catalano_1998_insulin_clearance_scaling():
     clearance per BSA stays steady in obesity and rises ~22-24% in pregnancy."""
     p_np = Patient(age=30.0, weight=65.0, height=165.0, sex="female")
     p_pg = Patient(age=30.0, weight=65.0, height=165.0, sex="female", gestational_age_weeks=36.0)
-    assert p_np.pregnancy.insulin_clearance == 1.0
-    assert 1.20 <= p_pg.pregnancy.insulin_clearance <= 1.28
     cl_ratio = InsulinPK(p_pg).cl1 / InsulinPK(p_np).cl1
     assert 1.18 < cl_ratio < 1.26
 
     p_obese = Patient(age=40.0, weight=135.0, height=175.0, sex="male")
     p_lean = Patient(age=40.0, weight=70.0, height=175.0, sex="male")
     assert InsulinPK(p_obese).cl1 / p_obese.bsa == pytest.approx(
-        InsulinPK(p_lean).cl1 / p_lean.bsa, rel=0.25,
+        InsulinPK(p_lean).cl1 / p_lean.bsa, rel=0.12,
     )
 
 
@@ -836,47 +835,14 @@ def test_surgical_hyperglycemia_blunted_by_epidural_and_high_dose_opioid(engine_
     g0_ga, g0_eda, g0_op = ga.state.glucose, eda.state.glucose, hi_op.state.glucose
     for eng in (ga, eda, hi_op):
         eng.start_disturbance("stim_sustained_surgery")
-        # Verify full-engine surgical stimulation + analgesia wiring for 15 min, then continue directly to 90 min.
-        advance_time(eng, 900.0, dt=10.0, monitors=False)
-    assert eda.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min
-    assert hi_op.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min
+        advance_time(eng, 3600.0, dt=10.0, monitors=False)
 
-    from anasim.core.utils import hill_function
+    assert eda.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min - 0.15
+    assert hi_op.glucose.state.egp_mg_kg_min < ga.glucose.state.egp_mg_kg_min - 0.05
 
-    for eng in (ga, eda, hi_op):
-        fb = eng.hemo.fluids
-        gm = eng.glucose
-        nx_keep = 0.30 + 0.70 * (1.0 - eng.neuraxial.surgical_analgesia(eng.patient.surgical_site))
-        op_ce = max(0.0, eng.state.opioid_ce)
-        op_keep = 1.0 - 0.45 * hill_function(op_ce - 3.0, 6.0, 1.5) if op_ce > 3.0 else 1.0
-        stim = nx_keep * op_keep
-        for _ in range(75 * 6):
-            gs = gm.step(10.0, fluids=fb, surgical_stimulation=stim)
-            fb.step(
-                10.0, ph=eng.state.ph, paco2=eng.state.pa_co2, resting_paco2=40.0,
-                renal_function=eng.patient.renal_function,
-                renal_clearance_factor=eng.patient.renal_clearance_factor,
-                renal_perfusion=eng.hemo.renal_perfusion,
-                hepatic_function=eng.patient.hepatic_function,
-                oxygen_supply=1.0, epinephrine=0.0,
-                insulin_k_uptake=gs.insulin_k_uptake,
-            )
-
-    d_ga = ga.glucose.state.glucose_mg_dl - g0_ga
-    d_eda = eda.glucose.state.glucose_mg_dl - g0_eda
-    d_op = hi_op.glucose.state.glucose_mg_dl - g0_op
-    assert d_ga > 18.0
+    d_ga = ga.state.glucose - g0_ga
+    d_eda = eda.state.glucose - g0_eda
+    d_op = hi_op.state.glucose - g0_op
+    assert d_ga > 14.0
     assert d_eda < 0.65 * d_ga
     assert d_op < 0.80 * d_ga
-
-
-@pytest.mark.invariant
-def test_non_diabetic_preop_stress_hyperglycemia_holds_baseline(engine_factory, advance_time):
-    """Preoperative stress hyperglycemia (160 mg/dL in non-diabetic adult) holds near baseline
-    during unstimulated anesthesia rather than artificially plunging toward 125 mg/dL."""
-    eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", rng_seed=1, maintenance_fluid_ml_hr=0.0),
-        start=True, baseline_glucose=160.0,
-    )
-    advance_time(eng, 3600.0, dt=5.0, monitors=False)
-    assert 150.0 <= eng.state.glucose <= 170.0

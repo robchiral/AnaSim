@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import json
 import math
 import random
@@ -28,9 +29,11 @@ REPO_ROOT = ROOT.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from anasim.core.engine import SimulationEngine  # noqa: E402
 from anasim.core.monitors import BIS_DISPLAY_TAU_S  # noqa: E402
-from anasim.core.state import SimulationConfig  # noqa: E402
+from anasim.patient.pd import BISModel  # noqa: E402
+from anasim.patient.pk_models import PropofolPKEleveld  # noqa: E402
+from anasim.patient.volatile_pk import VolatilePK  # noqa: E402
+from anasim.physiology.respiration import RespiratoryModel  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
@@ -100,8 +103,8 @@ def patient_for(case: dict[str, Any]):
 
 def replay_propofol(patient, grid: np.ndarray, volume: np.ndarray) -> np.ndarray:
     """Replay PPF20 (20 mg/mL; PK input mg/s, Ce mcg/mL) and return smoothed BIS."""
-    engine = SimulationEngine(patient, SimulationConfig(mode="awake", concomitant_opioids=True))
-    pk, bis = engine.pk["propofol"], engine.bis
+    pk = PropofolPKEleveld(patient, concomitant_opioids=True)
+    bis = BISModel(patient)
     predicted = np.empty(len(grid))
     smooth = predicted[0] = bis.baseline
     for i, dt in enumerate(np.diff(grid), start=1):
@@ -114,10 +117,20 @@ def replay_propofol(patient, grid: np.ndarray, volume: np.ndarray) -> np.ndarray
 
 def replay_sevo(patient, grid: np.ndarray, inspired: np.ndarray, tidal_volume: np.ndarray, rr: np.ndarray, cardiac_output: float) -> np.ndarray:
     """Use production uptake parameters, patient FRC, and PBW-based plus PPV alveolar dead space."""
-    engine = SimulationEngine(patient, SimulationConfig(mode="awake"))
-    pk = engine.pk_sevo
-    dead_space = 1000.0 * engine.resp.vd_deadspace  # mL.
-    alv_ds = 1.0 - (1.0 - engine.resp.copd_alveolar_deadspace) * (1.0 - engine.resp.ppv_alveolar_deadspace)
+    resp = RespiratoryModel(patient)
+    pk = VolatilePK(
+        patient,
+        "Sevoflurane",
+        lambda_b_g=0.686,
+        lambda_t_b_vrg=1.70,
+        mac_40=1.80,
+        lambda_t_b_mus=3.13,
+        lambda_t_b_fat=47.5,
+        hepatic_clearance_l_min=0.055,
+    )
+    pk.frc = resp.gas_volume_l
+    dead_space = 1000.0 * resp.vd_deadspace  # mL.
+    alv_ds = 1.0 - (1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace)
     va = rr * np.maximum(0.0, tidal_volume - dead_space) / 1000.0 * (1.0 - alv_ds)
     predicted = np.zeros(len(grid))
     for i, dt in enumerate(np.diff(grid), start=1):
@@ -147,14 +160,15 @@ def phase_metrics(time, observed, predicted, baseline, valid, intervals):
 
 
 def evaluate_tiva(case: dict[str, Any], tracks: dict[str, str], dt: float) -> dict[str, Any]:
+    load = functools.cache(numeric_track)
     rate, volume, _remi, _remi_name, start, end, onset, stop = delivery(
         tracks,
         max_gap_s=5.0,
         require_gas_before_onset=True,
-        track_loader=numeric_track,
+        track_loader=load,
     )
-    bis_series = numeric_track(tracks["BIS/BIS"])
-    sqi_series = numeric_track(tracks["BIS/SQI"])
+    bis_series = load(tracks["BIS/BIS"])
+    sqi_series = load(tracks["BIS/SQI"])
     end = min(end, float(bis_series[0][-1]), float(sqi_series[0][-1]))
     if end - onset < 900:
         raise Excluded("short replay interval")
@@ -192,14 +206,15 @@ def evaluate_tiva(case: dict[str, Any], tracks: dict[str, str], dt: float) -> di
 
 
 def evaluate_sevo(case: dict[str, Any], tracks: dict[str, str], dt: float) -> dict[str, Any]:
-    series = {"Primus/INSP_SEVO": numeric_track(tracks["Primus/INSP_SEVO"])}
+    load = functools.cache(numeric_track)
+    series = {"Primus/INSP_SEVO": load(tracks["Primus/INSP_SEVO"])}
     fi = series["Primus/INSP_SEVO"]
     if fi[1][0] > 0.1 or np.max(fi[1]) < 1:
         raise Excluded("sevoflurane exposure already present or insufficient exposure")
     if np.any((fi[1] < 0) | (fi[1] > 8)):
         raise Excluded("inspired sevoflurane outside zero to eight percent")
     for name in SEVO_TRACKS[1:]:
-        series[name] = numeric_track(tracks[name])
+        series[name] = load(tracks[name])
     if series["Primus/EXP_SEVO"][1][0] > 0.1:
         raise Excluded("expired sevoflurane already present at recording start")
     if np.max(series["Primus/FIN2O"][1]) > 1:

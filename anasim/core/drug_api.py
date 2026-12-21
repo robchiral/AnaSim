@@ -101,15 +101,24 @@ class DrugControllerMixin:
             target_compartment = TCIMode(mode).value
         upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
         target = bounded_number("target", target, 0.0, upper)
+        if target < 1e-9:
+            target = 0.0
         if target == 0.0:
             self.disable_tci(spec.key)
+            return
+        controller = self.tci.get(spec.key)
+        if (
+            controller is not None
+            and controller.target_compartment == target_compartment
+            and abs(controller.target - target) <= 1e-12
+            and spec.key not in self._pump_needs_reset
+        ):
             return
         if spec.key in self._pump_needs_reset:
             self._pump_needs_reset.discard(spec.key)
             self.pump_pk[spec.key].reset()
             self.pump_pk[spec.key].update_hemodynamics(1.0, population_tci_reference_co(spec.key))
         pk_model = self.prediction_model(spec.key)
-        controller = self.tci.get(spec.key)
         if controller is None or controller.target_compartment != target_compartment:
             # Waveform-rate controller updates add cost without improving control.
             sampling_time = max(self.config.dt, 0.1)
@@ -150,6 +159,8 @@ class DrugControllerMixin:
             raise _unavailable(spec, "target-controlled infusion")
         if not self.config.tci_enabled and spec.key not in self.tci:
             raise ValueError("TCI is disabled for this session")
+        if spec.key not in self.tci and self.infusion_rates.get(spec.key, 0.0) == 0.0:
+            return
         self.tci.pop(spec.key, None)
         self._tci_accumulators.pop(spec.key, None)
         self.infusion_rates[spec.key] = 0.0
@@ -174,6 +185,13 @@ class DrugControllerMixin:
         if not (0.0 <= internal_rate <= MAX_INFUSION_RATE_INTERNAL):
             raise ValueError(f"{spec.generic_name} infusion rate exceeds supported range")
         was_tci = spec.key in self.tci
+        current_rate = self.infusion_rates.get(spec.key, 0.0)
+        if (
+            not was_tci
+            and (current_rate == 0.0) == (internal_rate == 0.0)
+            and abs(current_rate - internal_rate) <= 1e-12
+        ):
+            return
         if was_tci:
             self.disable_tci(spec.key)
         if rate > 0.0 and spec.key in self.pump_pk:
@@ -199,6 +217,8 @@ class DrugControllerMixin:
         val = finite_number("target", target)
         if val < 0.0:
             raise ValueError("target must not be negative")
+        if val < 1e-9:
+            val = 0.0
         if val == 0.0:
             self.disable_tci(spec.key)
         else:

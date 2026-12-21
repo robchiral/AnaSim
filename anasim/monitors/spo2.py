@@ -3,7 +3,7 @@ from collections import deque
 
 import numpy as np
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp_finite
 
 from .cardiac_cycle import CardiacCycleSample
 
@@ -98,15 +98,15 @@ class SpO2Monitor:
         peripheral_delay_s: float = 0.18,
         transport_delay_s: float = 6.5,
     ):
-        self.response_tau_s = response_tau_s
-        self.peripheral_delay_s = peripheral_delay_s
-        self.transport_delay_s = transport_delay_s
-        if not math.isfinite(self.response_tau_s) or self.response_tau_s <= 0.0:
+        if isinstance(response_tau_s, bool) or not math.isfinite(response_tau_s) or response_tau_s <= 0.0:
             raise ValueError("response_tau_s must be finite and greater than zero")
-        if not math.isfinite(self.peripheral_delay_s) or self.peripheral_delay_s < 0.0:
+        if isinstance(peripheral_delay_s, bool) or not math.isfinite(peripheral_delay_s) or peripheral_delay_s < 0.0:
             raise ValueError("peripheral_delay_s must be finite and non-negative")
-        if not math.isfinite(self.transport_delay_s) or self.transport_delay_s < 0.0:
+        if isinstance(transport_delay_s, bool) or not math.isfinite(transport_delay_s) or transport_delay_s < 0.0:
             raise ValueError("transport_delay_s must be finite and non-negative")
+        self.response_tau_s = float(response_tau_s)
+        self.peripheral_delay_s = float(peripheral_delay_s)
+        self.transport_delay_s = float(transport_delay_s)
         self.display_saturation: float | None = None
         self.signal_valid = True
         self._reacquire_s = 0.0
@@ -183,18 +183,19 @@ class SpO2Monitor:
     ) -> None:
         """Seed pulse-rate history and perfusion index from a steady organized pulsatile rhythm."""
         self._pulse_times.clear()
-        amplitude = stroke_fraction * perf
+        hr_safe = clamp_finite(hr_bpm, 0.0, 400.0, 0.0)
+        perf_safe = clamp_finite(perf, 0.0, 1.0, 0.0)
+        stroke_safe = clamp_finite(stroke_fraction, 0.0, 10.0, 0.0)
+        amplitude = stroke_safe * perf_safe
         if (
-            not math.isfinite(hr_bpm)
-            or hr_bpm <= 0.0
-            or not math.isfinite(perf)
-            or perf < 0.08
-            or stroke_fraction < _PULSE_MIN_STROKE
+            hr_safe <= 0.0
+            or perf_safe < 0.08
+            or stroke_safe < _PULSE_MIN_STROKE
             or amplitude < _PULSE_MIN_AMPLITUDE
         ):
             self.clear_pulses()
             return
-        rr_s = 60.0 / hr_bpm
+        rr_s = 60.0 / hr_safe
         delay_s = min(self.peripheral_delay_s, 0.5 * rr_s)
         el = float(elapsed_s) % rr_s if math.isfinite(elapsed_s) else 0.0
         last_t = self._clock - (el - delay_s if el >= delay_s else el + rr_s - delay_s)
@@ -208,8 +209,8 @@ class SpO2Monitor:
             self._pulse_times.append(last_t - rr_s)
             self._pulse_times.append(last_t)
         self.perfusion_index = PERFUSION_INDEX_REF_PCT * amplitude
-        self._beat_amplitude = stroke_fraction
-        self._beat_perf = perf
+        self._beat_amplitude = stroke_safe
+        self._beat_perf = perf_safe
         self._beat_rr_s = rr_s
         self._beat_pending = el < delay_s
         self._pending_pulse_t = (self._clock + (delay_s - el)) if self._beat_pending else None
@@ -231,16 +232,18 @@ class SpO2Monitor:
         beat_events: list[tuple[float, float, float]] | None = None,
     ) -> float:
         """Advance SpO2 transit, acquisition, PR, and PI over a coarse light-mode step without waveform subsampling."""
+        if isinstance(dt, bool):
+            raise ValueError("SpO2 monitor dt must be finite and greater than zero")
         if not math.isfinite(dt) or dt < 0.0:
             return float(self.display_saturation) if self.display_saturation is not None else 0.0
-        target = (
-            clamp(float(target), 0.0, 100.0)
-            if math.isfinite(target)
-            else (float(self.display_saturation) if self.display_saturation is not None else 98.0)
-        )
-        perf = clamp01(float(perf)) if math.isfinite(perf) else 0.0
-        delay_scale = float(delay_scale) if math.isfinite(delay_scale) else 1.0
-        stroke_fraction = max(0.0, float(stroke_fraction)) if math.isfinite(stroke_fraction) else 0.0
+        fallback_sat = float(self.display_saturation) if self.display_saturation is not None else 98.0
+        target = clamp_finite(target, 0.0, 100.0, fallback_sat)
+        perf = clamp_finite(perf, 0.0, 1.0, 0.0)
+        if isinstance(delay_scale, bool) or math.isnan(delay_scale) or delay_scale <= 0.0:
+            delay_scale = 1.0
+        elif not math.isfinite(delay_scale) or delay_scale > 1000.0:
+            delay_scale = 1000.0
+        stroke_fraction = clamp_finite(stroke_fraction, 0.0, 10.0, 0.0)
         safe_beats = (
             int(beats_in_step)
             if (not isinstance(beats_in_step, bool) and math.isfinite(beats_in_step) and beats_in_step > 0)
@@ -589,14 +592,16 @@ class SpO2Monitor:
         delay_scale: float = 1.0,
     ) -> tuple[float, float]:
         """Return (pleth voltage, displayed saturation %)."""
-        if dt <= 0.0 or not math.isfinite(dt):
+        if isinstance(dt, bool) or dt <= 0.0 or not math.isfinite(dt):
             raise ValueError("SpO2 monitor dt must be finite and greater than zero")
 
-        perf = clamp(float(perfusion), 0.0, 1.0) if math.isfinite(perfusion) else 0.0
+        perf = clamp_finite(perfusion, 0.0, 1.0, 0.0)
         fallback_sat = self.display_saturation if self.display_saturation is not None else 0.0
-        target = clamp(float(saturation), 0.0, 100.0) if math.isfinite(saturation) else fallback_sat
-        if not math.isfinite(delay_scale) or delay_scale <= 0.0:
+        target = clamp_finite(saturation, 0.0, 100.0, fallback_sat)
+        if math.isnan(delay_scale) or delay_scale <= 0.0:
             delay_scale = 1.0
+        elif not math.isfinite(delay_scale):
+            delay_scale = 1000.0
         return self.step_raw(
             dt, cycle.organized, cycle.beat_started, cycle.elapsed_s,
             cycle.rr_interval_s, cycle.stroke_fraction, target, perf, delay_scale,

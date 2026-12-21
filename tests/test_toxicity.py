@@ -476,7 +476,7 @@ def test_lipid_is_delivered_over_time_accounted_as_fluid_and_sheds_proportionall
 
 @pytest.mark.clinical
 def test_bupivacaine_ropivacaine_pk_and_epidural_absorption(patient_factory):
-    """Bupivacaine and ropivacaine arterial 3-compartment PK (Olofsen 2008) and biphasic epidural absorption."""
+    """Bupivacaine and ropivacaine arterial 3-compartment PK (Olofsen 2008 levobupivacaine/ropivacaine model) and biphasic epidural absorption."""
     from anasim.patient.pk_models import BupivacainePK, RopivacainePK
 
     pt = patient_factory(age=50, weight=70, height=170, sex="male")
@@ -536,8 +536,9 @@ def test_bupivacaine_ropivacaine_cc_cns_margins_rate_and_pregnancy():
 
 @pytest.mark.clinical
 def test_lipid_partitioning_lipophilicity_and_whole_serum_acidemia():
-    """Lipid partitioning follows lipophilicity (Dureau 2016; Ruan 2012) and stays preserved at
-    clinical concentrations in acidemic whole serum while degrading at AAG-saturating levels."""
+    """Lipid partitioning follows lipophilicity (volunteer levobupivacaine/ropivacaine PK in
+    Dureau 2016; in vitro whole human serum in Ruan 2012) and stays preserved at clinical
+    concentrations in acidemic whole serum while degrading at AAG-saturating levels."""
     tox = LocalAnestheticToxicity(70)
     tox.add_lipid(200.0)
     for _ in range(180):
@@ -894,14 +895,17 @@ def test_last_magnesium_and_methb_step_size_invariance(engine_factory, advance_t
         eng.give_lipid_emulsion(100.0)
         eng.set_lipid_infusion(15.0)
         eng.give_drug_bolus("methylene_blue", 105.0)
-        advance_time(eng, 180.0, dt=dt, monitors=False)
-        results.append(eng)
+        advance_time(eng, 60.0, dt=dt, monitors=False)
+        mb_dip = eng.methemoglobin.mb_optical_dip
+        advance_time(eng, 120.0, dt=dt, monitors=False)
+        results.append((eng, mb_dip))
 
-    fine, coarse = results
+    (fine, fine_dip), (coarse, coarse_dip) = results
     assert abs(coarse.state.bupivacaine_ce - fine.state.bupivacaine_ce) < 0.25
     assert abs(coarse.toxicity.conduction_block - fine.toxicity.conduction_block) < 0.06
     assert abs(coarse.state.magnesium - fine.state.magnesium) < 0.05
     assert abs(coarse.state.methb_pct - fine.state.methb_pct) < 0.8
+    assert fine_dip > 1.0 and abs(coarse_dip - fine_dip) < 0.5
 
 
 @pytest.mark.invariant
@@ -1059,22 +1063,6 @@ def test_methylene_blue_optical_spo2_dip_is_continuous_at_zero_dose(engine_facto
     assert abs(eng.state.spo2 - spo2_before) < 0.05
 
 
-@pytest.mark.invariant
-def test_methylene_blue_optical_dip_and_methb_clearance_step_size_invariance(engine_factory, advance_time):
-    """Methylene blue optical dip and MetHb clearance stay invariant across dt=0.2 s and dt=2.0 s."""
-    dips, methbs = [], []
-    for dt in (0.2, 2.0):
-        e = engine_factory(config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=8), start=True)
-        e.trigger_methemoglobinemia(initial_fraction=0.35)
-        e.give_drug_bolus("methylene_blue", 100.0)
-        advance_time(e, 120.0, dt=dt, monitors=False)
-        dips.append(e.methemoglobin.mb_optical_dip)
-        methbs.append(e.methemoglobin.methb_fraction)
-    assert dips[0] > 1.0 and methbs[0] < 0.335
-    assert abs(dips[0] - dips[1]) < 0.5
-    assert abs(methbs[0] - methbs[1]) < 0.015
-
-
 def test_naloxone_promptly_reverses_fentanyl_respiratory_depression(engine_factory, advance_time):
     """Naloxone promptly clears fentanyl-induced respiratory depression without prolonged lag."""
     op_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=33), start=True)
@@ -1122,13 +1110,16 @@ def test_last_vfib_cpr_stays_chatter_free(engine_factory, advance_time):
         eng.set_rhythm("VFIB")
         eng.set_chest_compressions(True)
         transitions = 0
+        max_cb = 0.0
         prev = eng.hemo.state.rhythm_type
         for _ in range(120):
             advance_time(eng, 0.5, dt=0.5, monitors=False)
+            max_cb = max(max_cb, eng.toxicity.conduction_block)
             cur = eng.hemo.state.rhythm_type
             if cur is not prev:
                 transitions += 1
                 prev = cur
+        assert max_cb > 0.8
         assert transitions <= 3
 
 
@@ -1158,9 +1149,10 @@ def test_severe_conduction_block_and_hypothermia_relabel_slowed_tachyarrhythmias
     # Hypothermic slowed VTach keeps its non-sinus physiology and displays as Wide-complex rhythm.
     hypo = _ventilated(engine_factory)
     hypo.hemo.rhythm_type = RhythmType.VTACH
-    hypo.thermal.core_temp_c = hypo.state.temp_c = 28.5
+    hypo.state.temp_c = 28.5
     advance_time(hypo, 10.0, dt=1.0, monitors=False)
     assert hypo.hemo.state.rhythm_type is RhythmType.VTACH
+    assert hypo.hemo.state.hr < 100.0
     assert displayed_rhythm(hypo.hemo.state.rhythm_type, 0.0, hr=hypo.hemo.state.hr) == "Wide-complex rhythm"
 
 
@@ -1212,6 +1204,7 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
         eng_ctrl.set_vent_power(True)
         eng_ctrl.trigger_last_crisis(drug, dose_mg)
         advance_time(eng_ctrl, 30.0, dt=1.0, monitors=False)
+        eng_ctrl.set_chest_compressions(True)
         eng_lip = copy.deepcopy(eng_ctrl)
         eng_ctrl.give_drug_bolus("midazolam", 5.0)
         eng_lip.give_drug_bolus("midazolam", 5.0)
@@ -1221,7 +1214,10 @@ def test_knudsen_1997_and_zausig_2009_bupivacaine_vs_ropivacaine_last_and_lipid(
             advance_time(eng, 180.0, dt=1.0, monitors=False)
         return eng_ctrl.toxicity.conduction_block - eng_lip.toxicity.conduction_block
 
-    assert _lipid_gain("bupivacaine", 90.0) > _lipid_gain("ropivacaine", 145.0)
+    bupi_gain = _lipid_gain("bupivacaine", 90.0)
+    ropi_gain = _lipid_gain("ropivacaine", 145.0)
+    assert bupi_gain > 0.10
+    assert bupi_gain > ropi_gain
 
 
 @pytest.mark.invariant

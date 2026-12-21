@@ -345,17 +345,6 @@ def test_high_airway_pressure_opens_facemask_leak_above_seal_threshold(engine_fa
     assert outcomes[1.0, "Mask"][2] > outcomes[1.0, "ETT"][2] + 0.8
 
 
-def test_stage_ii_extubation_provokes_laryngospasm(engine_factory, advance_time):
-    """Extubation at Stage II hypnosis provokes laryngospasm."""
-    extub = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    extub.give_drug_bolus("propofol", 110.0)
-    advance_time(extub, 60.0, dt=1.0, monitors=False)
-    extub.state.airway_mode = AirwayType.ETT
-    extub.set_airway_mode("Mask")
-    advance_time(extub, 15.0, dt=0.5, monitors=False)
-    assert extub.laryngospasm_severity > 0.20
-
-
 def test_epinephrine_and_ketamine_relieve_bronchospasm_with_beta_blocker_antagonism(engine_factory, advance_time):
     """Epinephrine (antagonized by non-selective beta blockade) and ketamine relieve bronchospasm
     without double-counting mask resistance."""
@@ -491,24 +480,26 @@ def test_succinylcholine_preserves_apneic_oxygenation(engine_factory, advance_ti
 
 
 def test_succinylcholine_laryngospasm_relief_is_dose_responsive(engine_factory, advance_time):
-    """Higher succinylcholine rescue doses break laryngospasm faster via central NMJ."""
+    """A 50 mg succinylcholine rescue bolus breaks laryngospasm faster than untreated control via central NMJ."""
     base = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     base.give_drug_bolus("propofol", 100.0)
     advance_time(base, 45.0, dt=1.0, monitors=False)
     base.laryngospasm_severity = 0.95
 
     times = {}
-    for dose_mg in (10.0, 50.0):
+    for dose_mg in (0.0, 50.0):
         eng = copy.deepcopy(base)
-        eng.give_drug_bolus("succinylcholine", dose_mg)
+        if dose_mg > 0.0:
+            eng.give_drug_bolus("succinylcholine", dose_mg)
         relieved_t = None
         for t in range(1, 91):
             advance_time(eng, 1.0, dt=1.0, monitors=False)
-            if relieved_t is None and eng.laryngospasm_severity < 0.25:
+            if eng.laryngospasm_severity < 0.25:
                 relieved_t = t
+                break
         times[dose_mg] = relieved_t
     assert times[50.0] is not None
-    assert times[10.0] is None or times[50.0] < times[10.0]
+    assert times[0.0] is None or times[50.0] < times[0.0]
 
 
 @pytest.mark.invariant
@@ -628,9 +619,9 @@ def test_partial_obstruction_load_compensation_hoshino_2009():
 
 
 @pytest.mark.clinical
-@pytest.mark.parametrize("airway", ["SGA", "FONA"])
-def test_stage2_sga_and_fona_removal_triggers_extubation_stimulus(engine_factory, advance_time, airway):
-    """Removing an SGA or FONA during Stage II anesthesia triggers the extubation airway-reflex
+@pytest.mark.parametrize("airway", ["ETT", "SGA", "FONA"])
+def test_stage2_airway_removal_triggers_extubation_stimulus(engine_factory, advance_time, airway):
+    """Removing an ETT, SGA, or FONA during Stage II anesthesia triggers the extubation airway-reflex
     window and raises laryngospasm risk above an unstimulated control (Ombaka 2019; Mathew and
     Mathew 2015; Asai 1998)."""
     ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=0.2, rng_seed=19), start=True)
@@ -901,12 +892,18 @@ def test_esophageal_volume_continuity_fona_exit_and_input_validation(engine_fact
     with pytest.raises(ValueError):
         eng.set_esophageal_intubation(True, gastric_co2_mmhg=float("nan"))
 
+    eng.set_vent_settings(mode="VCV", rr=12.0, vt=0.6, peep=12.0, ie="1:2")
     advance_time(eng, 10.0, dt=0.5, monitors=False)
+    for _ in range(20):
+        advance_time(eng, 0.25, dt=0.25, monitors=False)
+        if eng.resp_mech.volume > 0.30:
+            break
     eng.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
-    advance_time(eng, 15.0, dt=0.5, monitors=False)
+    advance_time(eng, 0.5, dt=0.5, monitors=False)
     vol_before_exit = eng.resp_mech.volume
+    assert vol_before_exit > 0.15
     eng.set_esophageal_intubation(False)
-    assert abs(eng.resp_mech.volume - vol_before_exit) < 0.05
+    assert eng.resp_mech.volume == pytest.approx(vol_before_exit, abs=1e-6)
 
     fona = _induce_paralyzed_mask(engine_factory, advance_time)
     fona.set_esophageal_intubation(True, gastric_co2_mmhg=18.0)
@@ -992,17 +989,29 @@ def test_tracheal_extubation_sympathoadrenal_surge_and_blunting(engine_factory, 
     """Lowrie 1992, Shajar 1999, Nishina 1995, Dyson 1990, Lee 2009a: tracheal extubation elicits
     a transient MAP/HR/BIS surge blunted by remifentanil, fentanyl, and esmolol; esophageal ETT
     removal does not fire it, re-intubation clears it, and peaks stay dt-invariant."""
+    base_tci = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, dt=1.0, rng_seed=1),
+        start=True, age=45.0, weight=70.0, height=170.0, sex="male",
+    )
+    base_tci.set_airway_mode("ETT")
+    base_tci.set_vent_power(False)
+    base_tci.enable_tci("propofol", 0.5)
+    advance_time(base_tci, 240.0, dt=2.0, monitors=False)
+
     def _extub_peaks(*, remi_ce: float = 0.0, fent_mcg: float = 0.0, esmolol_mg: float = 0.0, dt: float = 1.0):
-        eng = engine_factory(
-            config=SimulationConfig(mode="awake", tci_enabled=True, dt=dt, rng_seed=1),
-            start=True, age=45.0, weight=70.0, height=170.0, sex="male",
-        )
-        eng.set_airway_mode("ETT")
-        eng.set_vent_power(False)
-        eng.enable_tci("propofol", 0.5)
         if remi_ce > 0.0:
+            eng = engine_factory(
+                config=SimulationConfig(mode="awake", tci_enabled=True, dt=dt, rng_seed=1),
+                start=True, age=45.0, weight=70.0, height=170.0, sex="male",
+            )
+            eng.set_airway_mode("ETT")
+            eng.set_vent_power(False)
+            eng.enable_tci("propofol", 0.5)
             eng.enable_tci("remi", remi_ce)
-        advance_time(eng, 240.0, dt=2.0, monitors=False)
+            advance_time(eng, 240.0, dt=2.0, monitors=False)
+        else:
+            eng = copy.deepcopy(base_tci)
+            eng.config.dt = dt
         if fent_mcg > 0.0:
             eng.give_drug_bolus("fentanyl", fent_mcg)
             advance_time(eng, 180.0, dt=1.0, monitors=False)

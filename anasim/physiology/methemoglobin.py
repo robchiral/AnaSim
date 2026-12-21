@@ -29,8 +29,10 @@ from anasim.core.utils import (
     advance_arterial_lag,
     clamp,
     clamp01,
+    clamp_finite,
     commit_arterial_step,
     hill_function,
+    saturate_nonneg,
 )
 from anasim.patient.domain import finite_number
 
@@ -64,10 +66,11 @@ def methylene_blue_vasoplegia_svr_factor(methylene_blue_ce: float, vasoplegia_se
     raises vasoplegic SVR by ~35-40% (Leyh 2003: 547 -> 766 dyn*s*cm^-5 at 1 h).
     The 10% non-vasoplegic floor is a simulator calibration.
     """
-    if not math.isfinite(methylene_blue_ce) or methylene_blue_ce <= 0.0:
+    mb = saturate_nonneg(float(methylene_blue_ce), 1e6)
+    if mb <= 0.0:
         return 1.0
-    vaso = clamp01(float(vasoplegia_severity)) if math.isfinite(vasoplegia_severity) else 0.0
-    effect = hill_function(methylene_blue_ce, 0.70, 1.5)
+    vaso = clamp_finite(float(vasoplegia_severity), 0.0, 1.0, 0.0)
+    effect = hill_function(mb, 0.70, 1.5)
     return 1.0 + (0.10 + 0.38 * vaso) * effect
 
 
@@ -80,9 +83,10 @@ def methylene_blue_propofol_ec50_scale(methylene_blue_ce: float) -> float:
     MB effect-site concentration (~2.5-3.5 mcg/mL at 5 mg/kg) with a calibrated
     Hill curve yielding smaller sparing at 1-2 mg/kg.
     """
-    if not math.isfinite(methylene_blue_ce) or methylene_blue_ce <= 0.0:
+    mb = saturate_nonneg(float(methylene_blue_ce), 1e6)
+    if mb <= 0.0:
         return 1.0
-    return clamp(1.0 - 0.38 * hill_function(methylene_blue_ce, 1.20, 1.4), 0.62, 1.0)
+    return clamp(1.0 - 0.38 * hill_function(mb, 1.20, 1.4), 0.62, 1.0)
 
 
 class MethemoglobinModel:
@@ -199,7 +203,7 @@ class MethemoglobinModel:
     def unpark_circuit_blood(self, active_rbc_ml: float, active_plasma_ml: float = 0.0) -> None:
         """Re-blend remaining parked CPB circuit MetHb RBCs and optical dye concentration into active blood."""
         parked_rbc = max(0.0, self._parked_rbc_ml)
-        active_rbc = max(0.0, float(active_rbc_ml)) if math.isfinite(active_rbc_ml) else 0.0
+        active_rbc = saturate_nonneg(float(active_rbc_ml), 1e7)
         total_rbc = active_rbc + parked_rbc
         if parked_rbc > 1e-6 and total_rbc > 1e-6:
             prev_central = self.methb_fraction
@@ -215,7 +219,7 @@ class MethemoglobinModel:
             )
             self._last_central_methb = self.methb_fraction
         parked_plasma = max(0.0, self._parked_plasma_ml)
-        active_plasma = max(0.0, float(active_plasma_ml)) if math.isfinite(active_plasma_ml) else 0.0
+        active_plasma = saturate_nonneg(float(active_plasma_ml), 1e7)
         total_plasma = active_plasma + parked_plasma
         if parked_plasma > 1e-6 and total_plasma > 1e-6:
             prev_load = self._mb_optical_load_mg_kg
@@ -249,11 +253,13 @@ class MethemoglobinModel:
                 f"Unsupported methemoglobinemia agent {agent!r}; choose benzocaine, prilocaine, or lidocaine"
             )
         sev = clamp(finite_number("severity", severity), 0.1, 2.5)
-        frac = (
-            clamp(finite_number("initial_fraction", initial_fraction), 0.0, 0.80)
-            if initial_fraction is not None
-            else None
-        )
+        if initial_fraction is not None:
+            raw_frac = finite_number("initial_fraction", initial_fraction)
+            if raw_frac <= 0.0:
+                raise ValueError("initial_fraction must be positive")
+            frac: float | None = clamp(raw_frac, 0.0, 0.80)
+        else:
+            frac = None
         base_load, tau_s, conv_rate = _AGENT_PARAMS[agent_norm]
         if circulation is not None:
             self.sync_circulation(circulation)
@@ -404,7 +410,7 @@ class MethemoglobinModel:
                 self._rebound_load = 0.0
 
         # Paradoxical oxidation when cumulative methylene blue exceeds 7 mg/kg (Guay 2009).
-        mb_ce = methylene_blue_ce if math.isfinite(methylene_blue_ce) else 0.0
+        mb_ce = saturate_nonneg(float(methylene_blue_ce), 1e6)
         excess_mb_mg_kg = max(0.0, self.cumulative_mb_mg_kg - MAX_METHYLENE_BLUE_MG_KG)
         if excess_mb_mg_kg > 0.0 and mb_ce > 0.2:
             oxidation_rate += 0.022 * clamp(excess_mb_mg_kg / 1.5, 0.0, 2.5) * hill_function(

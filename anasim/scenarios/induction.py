@@ -78,7 +78,7 @@ def _tracheal_placement_confirmed(engine) -> bool:
 
 OUTCOMES = (
     CaseOutcome("preoxygenation", "Preoxygenation established",
-                lambda engine: loss_of_response(engine) < 0.5 and require_preoxygenation(engine)[0],
+                lambda engine: loss_of_response(engine, dex_sedation=False) < 0.5 and require_preoxygenation(engine)[0],
                 "Establish an oxygen reserve before induction and airway instrumentation.", milestone=True),
     CaseOutcome("airway", "Tracheal ventilation established", _tracheal_placement_confirmed,
                 "Confirm tube placement with sustained capnography and adequate ventilation."),
@@ -89,7 +89,7 @@ OUTCOMES = (
         when=lambda engine: (
             tracheal_ventilation_confirmed(engine)
             or _maintained(engine)
-            or loss_of_response(engine) >= 0.5
+            or loss_of_response(engine, dex_sedation=False) >= 0.5
         ),
     ),
 )
@@ -216,7 +216,8 @@ def _give_rocuronium() -> ScenarioStep:
 
 def _require_intubation_depth(engine) -> tuple[bool, str]:
     bis = monitor_value(engine, "bis")
-    if loss_of_response(engine) >= 0.90 or (math.isfinite(bis) and bis < 60.0):
+    ga_loc = loss_of_response(engine, dex_sedation=False)
+    if ga_loc >= 0.90 or (math.isfinite(bis) and bis < 60.0 and ga_loc >= 0.15):
         return True, ""
     return False, "Deepen hypnosis before intubation (check Neuro in Exam & labs)"
 

@@ -48,9 +48,14 @@ class Sweep {
     // Pacer pulse markers, flagged when pacing is on.
     this.markers = channel.ecg ? new Uint8Array(size) : null;
     this.pacerDetect = false;
+    this._lastPacerDetect = false;
     this.onScale = null;
     this.gap = Math.min(size - 1, Math.max(1, Math.round(GAP_FRACTION * size)));
     this.writeIndex = 0;
+    this.fullRedraw = true;
+    this.dirtyStart = 0;
+    this.dirtyCount = 0;
+    this.prevHeadIndex = -1;
     if (channel.autoScale && channel.autoScale !== "expand") {
       this.blockSize = Math.max(1, Math.ceil(size / SCALE_BLOCKS));
       const blockCount = Math.ceil(size / this.blockSize);
@@ -76,10 +81,12 @@ class Sweep {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.width = w;
     this.height = h;
+    this.fullRedraw = true;
     this.draw();
   }
 
   write(values) {
+    if (!values.length) return;
     const size = this.data.length;
     const start = this.writeIndex;
     const { data, markers } = this;
@@ -103,6 +110,17 @@ class Sweep {
       if (markers) markers[(end + i) % size] = 0;
     }
     this.writeIndex = end % size;
+    if (values.length + this.gap >= size) {
+      this.fullRedraw = true;
+    } else if (!this.fullRedraw) {
+      if (this.dirtyCount === 0) {
+        this.dirtyStart = start;
+        this.dirtyCount = values.length;
+      } else {
+        this.dirtyCount += values.length;
+        if (this.dirtyCount + this.gap >= size) this.fullRedraw = true;
+      }
+    }
     if (this.blockDirty) {
       const span = Math.min(size, values.length + this.gap);
       if (span >= size) {
@@ -199,6 +217,7 @@ class Sweep {
       // New excursions must fit even while older, larger values remain visible.
       this.range = [Math.min(range[0], desired[0]), Math.max(range[1], desired[1])];
       this.shrinkSamples = 0;
+      this.fullRedraw = true;
       this.onScale?.(this.range);
     } else if (channel.autoScale !== "expand" && desired[1] - desired[0] <= 0.75 * (range[1] - range[0])) {
       // Shrink after a full sweep of simulation samples with headroom.
@@ -206,6 +225,7 @@ class Sweep {
       if (this.shrinkSamples >= data.length) {
         this.range = desired;
         this.shrinkSamples = 0;
+        this.fullRedraw = true;
         this.onScale?.(this.range);
       }
     } else {
@@ -262,7 +282,10 @@ class Sweep {
   draw() {
     const { ctx, width, height, channel, data } = this;
     if (!width || !height) return;
-    ctx.clearRect(0, 0, width, height);
+    if (this.pacerDetect !== this._lastPacerDetect) {
+      this._lastPacerDetect = this.pacerDetect;
+      this.fullRedraw = true;
+    }
     const [lo, hi] = this.range;
     const pad = (hi - lo) * 0.03;
     const top = 22;
@@ -287,70 +310,138 @@ class Sweep {
             this.drawBackdrop(offCtx, width, height, lo, hi, yOffset, yScale);
             this.gridCanvas = off;
             this.gridKey = key;
+            this.fullRedraw = true;
           } else {
             this.gridCanvas = null;
             this.gridKey = "";
+            this.fullRedraw = true;
           }
         }
-        if (this.gridCanvas) {
-          ctx.drawImage(this.gridCanvas, 0, 0, width, height);
-        } else {
-          this.drawBackdrop(ctx, width, height, lo, hi, yOffset, yScale);
+      }
+    }
+    const size = data.length;
+    const plotW = width - AXIS_WIDTH;
+    const step = plotW / (size - 1);
+    const headIndex = (this.writeIndex - 1 + size) % size;
+
+    const strokeRange = (iStart, iEnd) => {
+      if (this.markers && this.pacerDetect) {
+        ctx.strokeStyle = this.markerColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const markTop = top;
+        const markBottom = top + 0.45 * plotH;
+        for (let i = iStart; i <= iEnd; i++) {
+          if (!this.markers[i]) continue;
+          const px = Math.round(AXIS_WIDTH + i * step) + 0.5;
+          ctx.moveTo(px, markTop);
+          ctx.lineTo(px, markBottom);
         }
+        ctx.stroke();
+      }
+      ctx.strokeStyle = this.color;
+      ctx.lineWidth = 1.75;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      let pen = false;
+      const traceStart = Math.max(0, iStart - 1);
+      const traceEnd = Math.min(size - 1, iEnd + 1);
+      for (let i = traceStart; i <= traceEnd; i++) {
+        const val = data[i];
+        if (Number.isNaN(val)) {
+          pen = false;
+          continue;
+        }
+        const px = AXIS_WIDTH + i * step;
+        let py = yOffset + val * yScale;
+        if (py < top) py = top;
+        else if (py > bottom) py = bottom;
+        if (pen) ctx.lineTo(px, py);
+        else ctx.moveTo(px, py);
+        pen = true;
+      }
+      ctx.stroke();
+    };
+
+    const drawHead = () => {
+      const headVal = data[headIndex];
+      if (ctx.arc && ctx.fill && !Number.isNaN(headVal)) {
+        const hx = AXIS_WIDTH + headIndex * step;
+        let hy = yOffset + headVal * yScale;
+        if (hy < top) hy = top;
+        else if (hy > bottom) hy = bottom;
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    const canIncremental = (
+      !this.fullRedraw
+      && plotW > 0
+      && step > 0
+      && typeof ctx.save === "function"
+      && typeof ctx.restore === "function"
+      && typeof ctx.rect === "function"
+      && typeof ctx.clip === "function"
+      && (!hasBackdrop || this.gridCanvas)
+    );
+    if (canIncremental) {
+      if (this.dirtyCount === 0) return;
+      const drawMargin = Math.max(2, Math.ceil(3 / step));
+      const drawSlice = (i0, i1) => {
+        const x0 = Math.max(AXIS_WIDTH - 3, Math.floor(AXIS_WIDTH + i0 * step) - 3);
+        const x1 = Math.min(width, Math.ceil(AXIS_WIDTH + i1 * step) + 3);
+        if (x1 <= x0) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x0, 0, x1 - x0, height);
+        ctx.clip();
+        ctx.clearRect(x0, 0, x1 - x0, height);
+        if (hasBackdrop && this.gridCanvas) {
+          ctx.drawImage(this.gridCanvas, 0, 0, width, height);
+        }
+        const drawStart = Math.max(0, Math.floor((x0 - AXIS_WIDTH) / step) - drawMargin);
+        const drawEnd = Math.min(size - 1, Math.ceil((x1 - AXIS_WIDTH) / step) + drawMargin);
+        strokeRange(drawStart, drawEnd);
+        ctx.restore();
+      };
+      const s0 = (this.dirtyStart - 2 + size) % size;
+      const span = this.dirtyCount + this.gap + 3;
+      const ranges = [];
+      if (s0 + span <= size) {
+        ranges.push([s0, s0 + span - 1]);
+      } else {
+        ranges.push([s0, size - 1]);
+        ranges.push([0, (s0 + span - 1) % size]);
+      }
+      if (
+        this.prevHeadIndex >= 0
+        && !ranges.some(([a, b]) => this.prevHeadIndex >= a && this.prevHeadIndex <= b)
+      ) {
+        drawSlice(this.prevHeadIndex, this.prevHeadIndex);
+      }
+      for (const [a, b] of ranges) drawSlice(a, b);
+      drawHead();
+      this.prevHeadIndex = headIndex;
+      this.dirtyCount = 0;
+      return;
+    }
+
+    ctx.clearRect(0, 0, width, height);
+    if (hasBackdrop) {
+      if (this.gridCanvas) {
+        ctx.drawImage(this.gridCanvas, 0, 0, width, height);
       } else {
         this.drawBackdrop(ctx, width, height, lo, hi, yOffset, yScale);
       }
     }
-    const plotW = width - AXIS_WIDTH;
-    const step = plotW / (data.length - 1);
-    if (this.markers && this.pacerDetect) {
-      ctx.strokeStyle = this.markerColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      const markTop = top;
-      const markBottom = top + 0.45 * plotH;
-      for (let i = 0; i < data.length; i++) {
-        if (!this.markers[i]) continue;
-        const px = Math.round(AXIS_WIDTH + i * step) + 0.5;
-        ctx.moveTo(px, markTop);
-        ctx.lineTo(px, markBottom);
-      }
-      ctx.stroke();
-    }
-    ctx.strokeStyle = this.color;
-    ctx.lineWidth = 1.75;
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    let pen = false;
-    for (let i = 0; i < data.length; i++) {
-      const val = data[i];
-      if (Number.isNaN(val)) {
-        pen = false;
-        continue;
-      }
-      const px = AXIS_WIDTH + i * step;
-      let py = yOffset + val * yScale;
-      if (py < top) py = top;
-      else if (py > bottom) py = bottom;
-      if (pen) ctx.lineTo(px, py);
-      else ctx.moveTo(px, py);
-      pen = true;
-    }
-    ctx.stroke();
-
-    // Crisp write-head dot just before the sweep erase bar.
-    const headIndex = (this.writeIndex - 1 + data.length) % data.length;
-    const headVal = data[headIndex];
-    if (ctx.arc && ctx.fill && !Number.isNaN(headVal)) {
-      const hx = AXIS_WIDTH + headIndex * step;
-      let hy = yOffset + headVal * yScale;
-      if (hy < top) hy = top;
-      else if (hy > bottom) hy = bottom;
-      ctx.fillStyle = this.color;
-      ctx.beginPath();
-      ctx.arc(hx, hy, 1.9, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    strokeRange(0, size - 1);
+    drawHead();
+    this.fullRedraw = false;
+    this.dirtyCount = 0;
+    this.prevHeadIndex = headIndex;
   }
 }
 

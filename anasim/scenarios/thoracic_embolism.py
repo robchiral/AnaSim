@@ -11,7 +11,10 @@ from anasim.core.action_log import (
     ACTION_INFUSION_RATE,
     ACTION_TCI_TARGET,
 )
-from anasim.core.projection import assisted_positive_pressure
+from anasim.core.projection import (
+    assisted_positive_pressure,
+    is_arterial_mechanical_perfusing,
+)
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -29,6 +32,8 @@ from .base import (
     is_circulating,
     monitor_value,
     patient_stable,
+    require_ecmo_monitored_map,
+    require_ecmo_upper_oxygenation,
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
@@ -85,7 +90,13 @@ def _setup_embolism_fio2(engine) -> None:
 
 def _arterial_ecmo_support(engine) -> bool:
     flow = engine.extracorporeal.state.blood_flow_l_min
-    return engine.extracorporeal.is_arterial_support and math.isfinite(flow) and flow >= 2.0
+    return (
+        not engine.state.cardiac_arrest
+        and not engine.hemo.compressions
+        and is_arterial_mechanical_perfusing(engine)
+        and math.isfinite(flow)
+        and flow >= 2.0
+    )
 
 
 def _check_embolism_stable(
@@ -113,18 +124,9 @@ def _check_embolism_stable(
     if not map_ok:
         missing.append(map_msg)
     if arterial_support and not engine.state.spo2_signal_valid:
-        starts = engine.actions.since_case(ACTION_EVENT_START, labels=(event_name,))
-        event_t0 = starts[-1].time if starts else 0.0
-        ready_abgs = [
-            g for g in engine.blood_gases
-            if g.site in ("arterial", "right_radial")
-            and g.drawn_at >= event_t0
-            and g.ready_at <= engine.state.time + 1e-6
-        ]
-        if not ready_abgs:
-            missing.append("Confirm upper-body oxygenation with an arterial / right-radial ABG")
-        elif not math.isfinite(ready_abgs[-1].sao2) or ready_abgs[-1].sao2 < 92.0:
-            missing.append(f"ABG SaO₂: {format_unmet_int(ready_abgs[-1].sao2, low=92.0)}/92%+")
+        abg_ok, abg_msg = require_ecmo_upper_oxygenation(engine, 92.0, event_name=event_name)
+        if not abg_ok:
+            missing.append(abg_msg)
     else:
         spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
         if not spo2_ok:
@@ -160,22 +162,7 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
 def _require_monitored_map_ecmo(engine, threshold: float = 65.0) -> tuple[bool, str]:
     if not _arterial_ecmo_support(engine):
         return require_map_at_least(threshold)(engine)
-    s = engine.state
-    nonpulsatile_va = engine.hemo.state.sv <= 0.0 or (s.sbp - s.dbp) < 8.0
-    if not engine.config.arterial_line_enabled:
-        if nonpulsatile_va and s.nibp_measurement_failed:
-            # Oscillometric NIBP cannot detect nonpulsatile VA ECMO flow; fall back to arterial perfusion MAP.
-            if not math.isfinite(s.map) or s.map < threshold:
-                return False, f"MAP: {format_unmet_int(s.map, low=threshold)}/{threshold:.0f}+"
-            return True, ""
-        if s.nibp_measurement_failed or s.nibp_timestamp is None or s.time - s.nibp_timestamp > 60.0:
-            return False, "Measure blood pressure again"
-    map_val = monitor_value(engine, "map")
-    if not math.isfinite(map_val) or map_val < threshold:
-        return False, f"MAP: {format_unmet_int(map_val, low=threshold)}/{threshold:.0f}+"
-    if not math.isfinite(s.map) or s.map < threshold:
-        return False, "Reassess blood pressure and perfusion"
-    return True, ""
+    return require_ecmo_monitored_map(engine, threshold)
 
 
 def _ptx_decompressed(engine) -> bool:

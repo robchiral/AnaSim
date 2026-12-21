@@ -412,6 +412,7 @@ def test_reversible_protein_free_water_shift_and_calcium_chloride_acid_load(pati
     assert fluids.base_meq < base_0 - 1.0
 
 
+@pytest.mark.invariant
 def test_rapid_saline_resuscitation_lowers_ph_monotonically(engine_factory, advance_time):
     """Rapid 0.9% saline lowers pH monotonically without transient alkalemia."""
     saline = engine_factory(
@@ -570,15 +571,15 @@ def test_intraoperative_crystalloid_loading_matches_ewaldsson_hahn_dilution_and_
                 oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
             )
 
-        for _ in range(300):
-            step_coupled(2.0, 2.0)
+        for _ in range(60):
+            step_coupled(10.0, 2.0)
         uop_0 = hemo.total_urine_out_ml
         pv_0 = hemo.fluids.plasma_l
         seq_0 = hemo.total_third_space_ml
         na_0 = hemo.fluids.concentration("sodium")
         infused = 25.0 * weight
         dil_30 = 0.0
-        dt = 2.0
+        dt = 10.0
         for step_idx in range(round(9000 / dt)):
             cp_opioid = 2.5 if step_idx * dt in range(1800, 3600) or step_idx * dt in range(4500, 6300) else 1.5
             if step_idx * dt < 1800:
@@ -619,7 +620,7 @@ def test_severe_acidosis_base_partition_and_transfusion_compartment_electroneutr
     ph_before = prbc.state.ph
     prbc.hemo.add_volume(600.0, hematocrit=0.60, label="blood")
     advance_time(prbc, 0.1, dt=0.1, monitors=False)
-    assert prbc.state.ph <= ph_before + 0.01
+    assert ph_before - 0.25 < prbc.state.ph < ph_before - 0.02
 
     acid.set_vent_settings(rr=24, vt=0.65, peep=5.0, ie="1:2", mode="VCV")
     for _ in range(40):
@@ -674,6 +675,7 @@ def test_severe_hypertension_caps_crystalloid_k10_urine_rate():
     assert urine_high_scale < 30.0
 
 
+@pytest.mark.invariant
 def test_acidemia_does_not_mask_hyperkalemia_membrane_block(engine_factory):
     """Acidemia dissociates calcium without stabilizing membranes against K+, and low-flow
     arterial_ionized_calcium stays pH-consistent without inflating the resting-pH membrane threshold."""
@@ -1107,41 +1109,16 @@ def test_plasmalyte_vs_saline_and_lr_hadimioglu_2008(engine_factory, advance_tim
     outcomes = {}
     for fluid in ("plasmalyte", "saline", "crystalloid"):
         eng = copy.deepcopy(esrd_base)
-        # First 300 mL + 10 min exercises full engine infusion, fluid balance, and lactate wiring.
-        if fluid == "plasmalyte":
-            eng.give_plasmalyte(300.0)
-        elif fluid == "saline":
-            eng.give_saline(300.0)
-        else:
-            eng.give_fluid(300.0)
-        advance_time(eng, 600.0, dt=10.0, monitors=False)
-        # Remaining 8 x 300 mL doses over 80 min step FluidBalance and LactateModel directly, then resync.
-        for _ in range(8):
-            eng.hemo.add_volume(300.0, label=fluid)
-            for _ in range(10):
-                eng.lactate.update_fluid_volume(
-                    eng.hemo.fluids.lactate_volume_l, eng.hemo.fluids.consume_lactate_loss_l(),
-                )
-                base_removed = eng.lactate.step(
-                    60.0, 0.0, 1.0,
-                    infused_lactate_mmol=eng.hemo.fluids.infused_l_lactate_mmol,
-                    temp_c=eng.state.temp_c,
-                )
-                if base_removed != 0.0:
-                    eng.resp.remove_buffer_base(base_removed)
-                eng.hemo.fluids.step(
-                    60.0, ph=eng.state.ph, paco2=eng.state.pa_co2,
-                    resting_paco2=eng.resp.paco2_setpoint,
-                    renal_function=eng.patient.renal_function,
-                    renal_perfusion=eng.hemo.renal_perfusion,
-                    hepatic_function=eng.patient.hepatic_function,
-                    oxygen_supply=1.0, epinephrine=0.0,
-                    lactate_acid_meq_l=eng.lactate.total_organic_lactate_meq_l,
-                    temp_c=eng.state.temp_c,
-                )
-        eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
-        advance_time(eng, 10.0, dt=10.0, monitors=False)
+        for _ in range(9):
+            if fluid == "plasmalyte":
+                eng.give_plasmalyte(300.0)
+            elif fluid == "saline":
+                eng.give_saline(300.0)
+            else:
+                eng.give_fluid(300.0)
+            advance_time(eng, 600.0, dt=10.0, monitors=False)
         outcomes[fluid] = (eng.state.base_excess, eng.state.chloride, eng.state.lactate)
+    assert outcomes["plasmalyte"][0] > -2.0
     assert outcomes["plasmalyte"][0] > outcomes["saline"][0] + 2.5
     assert outcomes["plasmalyte"][1] < outcomes["saline"][1] - 6.0
     assert outcomes["plasmalyte"][2] < outcomes["crystalloid"][2] - 0.3

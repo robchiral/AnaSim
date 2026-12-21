@@ -464,6 +464,7 @@ def test_epinephrine_awake_infusion_beta2_dip_before_alpha_crossover():
     assert resistance[-1] > 0.85
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize(
     ("propofol", "remifentanil", "steady_state", "min_at_05"),
     [
@@ -836,7 +837,7 @@ def test_ko_2020_phenylephrine_infusion_and_bolus_potency_parity(engine_factory,
     ko_base = engine_factory(
         config=SimulationConfig(
             mode="steady_state", maint_type="balanced", dt=2.0, rng_seed=1,
-            tci_enabled=True, maintenance_fluid_ml_hr=0.0,
+            maintenance_fluid_ml_hr=0.0,
         ),
         start=True, age=56, weight=64, height=162, sex="female",
     )

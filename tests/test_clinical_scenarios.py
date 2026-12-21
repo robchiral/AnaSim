@@ -229,11 +229,6 @@ def test_class_iii_hemorrhage_and_blood_rescue(anesthetized_engine, advance_time
     # restricted-resuscitation target until bleeding is controlled.
     assert engine.state.map >= 60.0
     assert engine.state.map > shock_map + 30.0
-    # The same guideline adds norepinephrine if volume replacement leaves
-    # SBP below target.
-    if engine.state.sbp < 80.0:
-        engine.set_drug_rate("nore", 8.0)
-        advance_time(engine, 300.0, dt=2.0, monitors=False)
     assert engine.state.sbp >= 80.0
 
 
@@ -483,7 +478,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
     )
     engine.set_vent_settings(mode="VCV", vt=0.45, rr=20, peep=6, ie="1:2")
     engine.start_sepsis()
-    advance_time(engine, 900.0, dt=1.0, monitors=False)
+    advance_time(engine, 900.0, dt=2.0, monitors=False)
 
     bsa = engine.patient.bsa
     pre_map = engine.state.map
@@ -495,7 +490,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
     assert pre_map < 62.0
 
     engine.set_drug_rate("nore", 0.24 * 75.0)
-    advance_time(engine, 600.0, dt=1.0, monitors=False)
+    advance_time(engine, 600.0, dt=2.0, monitors=False)
     mid_map = engine.state.map
     mid_hr = engine.state.hr
     mid_ci = engine.state.co / bsa
@@ -512,7 +507,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
 
     # Carelli 2026: doubling NE raises MAP, CVP, and SV even in reduced LVEF.
     engine.set_drug_rate("nore", 0.50 * 75.0)
-    advance_time(engine, 600.0, dt=1.0, monitors=False)
+    advance_time(engine, 600.0, dt=2.0, monitors=False)
     hi_map = engine.state.map
     hi_ci = engine.state.co / bsa
     hi_sv = engine.state.sv
@@ -526,7 +521,7 @@ def test_septic_shock_norepinephrine_preload_output_and_weaning(engine_factory, 
 
     # Persichini 2012: weaning NE reduces MAP, MCFP, RAP, and CI together.
     engine.set_drug_rate("nore", 0.19 * 75.0)
-    advance_time(engine, 600.0, dt=1.0, monitors=False)
+    advance_time(engine, 600.0, dt=2.0, monitors=False)
     assert engine.state.map < hi_map - 10.0
     assert engine.hemo.state.mcfp < hi_mcfp - 0.5
     assert engine.hemo.state.rap < hi_rap - 0.15
@@ -780,18 +775,22 @@ def test_remifentanil_blunts_the_pressor_response(engine_factory, advance_time, 
     2.1 ng/mL for skin incision. Blocking movement takes far less (Bouillon 2004a).
     Surgery's unblocked tone is calibrated separately and removed here.
     """
+    base = engine_factory(
+        config=SimulationConfig(mode="steady_state", tci_enabled=True, rng_seed=5), start=True,
+        age=53, weight=67, height=166, sex="female",
+    )
+    base.give_drug_bolus("roc", 67.0)
+    base.set_drug_rate("roc", 10.0)
+    base.enable_tci("propofol", 3.4)
+    base.enable_tci("remi", 0.0)
+    advance_time(base, 900.0, dt=5.0, monitors=False)
     monkeypatch.setitem(PROFILE_SPECS, profile, replace(PROFILE_SPECS[profile], tonic_svr_fraction=0.0))
 
     def peak_map_rise(remi_target: float) -> float:
-        engine = engine_factory(
-            config=SimulationConfig(mode="steady_state", tci_enabled=True, rng_seed=5), start=True,
-            age=53, weight=67, height=166, sex="female",
-        )
-        engine.give_drug_bolus("roc", 67.0)
-        engine.set_drug_rate("roc", 10.0)
-        engine.enable_tci("propofol", 3.4)
-        engine.enable_tci("remi", remi_target)
-        advance_time(engine, 900.0, dt=5.0, monitors=False)
+        engine = copy.deepcopy(base)
+        if remi_target > 0.0:
+            engine.enable_tci("remi", remi_target)
+            advance_time(engine, 360.0, dt=5.0, monitors=False)
         baseline = engine.state.map
         engine.set_auto_laryngospasm(False)
         engine.start_disturbance(profile)
@@ -839,17 +838,10 @@ def test_sevoflurane_fentanyl_incision_response(engine_factory, advance_time, se
         engine.enable_tci("fentanyl", fentanyl, mode="plasma")
     engine.set_fgf(3.0, 3.0, 0.0)
     vaporizer = sevo
-    for minute in range(40):
+    for _ in range(40):
         engine.set_vaporizer(vaporizer)
         advance_time(engine, 60.0, dt=10.0, monitors=False)
         vaporizer = min(8.0, max(0.0, vaporizer + 0.8 * (sevo - engine.state.et_sevo)))
-        if (
-            minute >= 14
-            and abs(engine.state.et_sevo - sevo) < 0.03
-            and abs(engine.pk_sevo.state.p_vrg * 100.0 - sevo) < 0.05
-            and (not fentanyl or abs(engine.state.fentanyl_ce - fentanyl) < 0.05)
-        ):
-            break
     assert engine.state.et_sevo == pytest.approx(sevo, abs=0.05)
     hr, pressure = engine.state.hr, engine.state.map
     engine.start_disturbance("stim_sustained_surgery")

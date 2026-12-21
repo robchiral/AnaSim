@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 
 from anasim.core.constants import CMH2O_TO_MMHG
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import finite_number
 
 # Eger and Saidman 1965 (canine pleural cavity, 68-78% N2O): 50% end-tidal N2O
@@ -161,18 +161,18 @@ class PneumothoraxModel:
                 self.n2o_volume_l = 0.0
             return
 
-        mean_paw = mean_paw_cmh2o if math.isfinite(mean_paw_cmh2o) else 0.0
-        peep = peep_cmh2o if math.isfinite(peep_cmh2o) else 0.0
+        mean_paw = clamp_finite(float(mean_paw_cmh2o), -50.0, 150.0, 0.0)
+        peep = clamp_finite(float(peep_cmh2o), 0.0, 80.0, 0.0)
         peak_paw = (
             None
             if peak_paw_cmh2o is None
-            else (float(peak_paw_cmh2o) if math.isfinite(peak_paw_cmh2o) else 0.0)
+            else clamp_finite(float(peak_paw_cmh2o), 0.0, 150.0, 0.0)
         )
-        patency = clamp01(airway_patency) if math.isfinite(airway_patency) else 0.0
+        patency = clamp_finite(float(airway_patency), 0.0, 1.0, 0.0)
         pat_gate = clamp01(patency / 0.15)
-        f_n2o_alv = clamp(p_alv_n2o if math.isfinite(p_alv_n2o) else 0.0, 0.0, 0.85)
+        f_n2o_alv = clamp_finite(float(p_alv_n2o), 0.0, 0.85, 0.0)
         raw_blood_n2o = p_alv_n2o if p_art_n2o is None else p_art_n2o
-        f_n2o_blood = clamp(raw_blood_n2o if math.isfinite(raw_blood_n2o) else 0.0, 0.0, 0.85)
+        f_n2o_blood = clamp_finite(float(raw_blood_n2o), 0.0, 0.85, 0.0)
         if self.active:
             substeps = max(1, math.ceil(dt / 0.5))
             sub_dt = dt / substeps
@@ -207,7 +207,7 @@ class PneumothoraxModel:
 
         # Blood-borne N2O diffuses into or out of closed pleural spaces toward Dalton equilibrium
         # V_n2o_eq = V_air * F_art_N2O / (1 - F_art_N2O) (Eger and Saidman 1965); halts at zero circulation.
-        circ = clamp01(circulation) if math.isfinite(circulation) else 0.0
+        circ = clamp_finite(float(circulation), 0.0, 1.0, 0.0)
         if circ > 0.0 and (self.air_volume_l > 1e-5 or self.n2o_volume_l > 1e-5):
             target_n2o = self.air_volume_l * f_n2o_blood / max(0.15, 1.0 - f_n2o_blood)
             alpha = -math.expm1(-dt * circ / N2O_PLEURAL_TAU_S)

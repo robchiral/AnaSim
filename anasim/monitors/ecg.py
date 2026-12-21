@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from anasim.core.enums import RhythmType
-from anasim.core.utils import clamp01
+from anasim.core.utils import clamp01, clamp_finite
 from anasim.physiology.toxicity import SILENT_BLOCK
 
 from .cardiac_cycle import AGONAL_FAILURE, CardiacCycleSample
@@ -59,7 +59,7 @@ def _t_wave(
 ) -> tuple[float, float]:
     """T-wave peak after the R peak and its width, s."""
     # Fridericia QT; the T peak sits about 60% of the way through it, after the QRS.
-    rr = max(0.12, min(10.0, preceding_rr_s)) if math.isfinite(preceding_rr_s) else 0.8
+    rr = clamp_finite(preceding_rr_s, 0.12, 10.0, 0.8)
     rr_cbrt = rr ** (1.0 / 3.0)
     qt = _QTC_S * rr_cbrt
     peak = 0.62 * qt + (_stretch(wide) - 1.0) * _J_POINT_S
@@ -151,7 +151,7 @@ class _Morphology:
             # Calibrated peak ~95 ms past T end, crossing U/T = 1 near K = 2.57 mEq/L in sinus rhythm.
             u_amp = 0.14 * (hypok ** 1.1) * (1.0 - qrs_wide)
             if u_amp > 1e-6:
-                rr = max(0.12, min(10.0, preceding_rr_s)) if math.isfinite(preceding_rr_s) else 0.8
+                rr = clamp_finite(preceding_rr_s, 0.12, 10.0, 0.8)
                 u_peak = min(peak + 1.8 * width + 0.095, max(peak + 1.5 * width, rr - 0.22))
                 result = result + ((u_peak, u_amp, 1.15 * width),)
         return result
@@ -308,8 +308,8 @@ class ECGMonitor:
         morphology = _MORPHOLOGIES[rhythm_type]
         hyperk = 0.0 if rhythm_type == RhythmType.VTACH else clamp01(hyperkalemia_block)
         mg = 0.0 if rhythm_type == RhythmType.VTACH else clamp01(magnesium_block)
-        k_safe = potassium if math.isfinite(potassium) else 4.0
-        ica_safe = ionized_calcium if math.isfinite(ionized_calcium) else 1.20
+        k_safe = clamp_finite(potassium, 0.0, 20.0, 4.0)
+        ica_safe = clamp_finite(ionized_calcium, 0.0, 10.0, 1.20)
         hypok = 0.0 if rhythm_type == RhythmType.VTACH else clamp01((3.5 - k_safe) / 1.5)
         # Teaching calibration bounded by Surawicz 1967 (pure hypocalcemic QTc <= 140%
         # of baseline) and human citrate-apheresis QTc excursions in Laspina 2002.
@@ -457,7 +457,7 @@ class ECGMonitor:
         mg = 0.0 if cycle.rhythm_type == RhythmType.VTACH else clamp01(magnesium_block)
         cond_safe = clamp01(conduction_failure)
         sod_safe = clamp01(sodium_block)
-        ica_safe = ionized_calcium if math.isfinite(ionized_calcium) else 1.20
+        ica_safe = clamp_finite(ionized_calcium, 0.0, 10.0, 1.20)
         rr_for_t = (
             cycle.previous_rr_s
             if (cycle.previous_rr_s is not None and math.isfinite(cycle.previous_rr_s) and cycle.previous_rr_s > 0.0)
@@ -561,13 +561,17 @@ class ECGMonitor:
             val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
             return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
 
-        rr_changed = abs(rr_interval_s - self._rr_s[2]) > 1e-6 or (
-            previous_rr_s is not None
-            and 0.0 < previous_rr_s < _INF
-            and abs(previous_rr_s - self._rr_s[1]) > 1e-6
-        )
-        if beat_started or rhythm_type is not self._rhythm or rr_changed or (
-            paced_wide_qrs is not self._last_paced_wide
+        if (
+            beat_started
+            or rhythm_type is not self._rhythm
+            or paced_wide_qrs is not self._last_paced_wide
+            or (rr_interval_s != self._rr_s[2] and abs(rr_interval_s - self._rr_s[2]) > 1e-6)
+            or (
+                previous_rr_s is not None
+                and previous_rr_s != self._rr_s[1]
+                and 0.0 < previous_rr_s < _INF
+                and abs(previous_rr_s - self._rr_s[1]) > 1e-6
+            )
             or (pacing_spikes is not self._last_pacing_spikes and pacing_spikes != self._last_pacing_spikes)
         ):
             self._last_paced_wide = paced_wide_qrs
@@ -599,7 +603,7 @@ class ECGMonitor:
             for s_center in self._spike_times:
                 if t_low <= s_center < t_high:
                     val += 1.45
-        safe_st = st_depression_mv if 0.0 < st_depression_mv < _INF else 0.0
+        safe_st = clamp_finite(st_depression_mv, 0.0, 100.0, 0.0)
         total_st_mv = safe_st + self._hypok_st_mv
         if total_st_mv > 0.0:
             val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
@@ -636,7 +640,7 @@ class ECGMonitor:
             False,
             cycle.rr_interval_s,
             rhythm_type,
-            conduction_failure if math.isfinite(conduction_failure) else 0.0,
+            clamp_finite(conduction_failure, 0.0, 1.0, 0.0),
             sodium_block,
             potassium,
             hyperkalemia_block,
@@ -656,7 +660,7 @@ class ECGMonitor:
                 if low < elapsed_s < high:
                     offset = elapsed_s - center
                     val += amplitude * _exp(neg_half_inv_var * offset * offset)
-        safe_st = st_depression_mv if 0.0 < st_depression_mv < _INF else 0.0
+        safe_st = clamp_finite(st_depression_mv, 0.0, 100.0, 0.0)
         total_st_mv = safe_st + self._hypok_st_mv
         if total_st_mv > 0.0:
             val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)

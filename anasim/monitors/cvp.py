@@ -82,19 +82,18 @@ def cvp_pressure(
     global _LAST_GEOM_KEY, _LAST_GEOM_VAL
     mean = float(mean_mmhg) if -_INF < mean_mmhg < _INF else 0.0
     comp = float(compression_pulse) if (0.0 < compression_pulse < _INF) else 0.0
-    if comp > 0.0:
-        return mean + COMPRESSION_TRANSMISSION * comp
+    comp_add = COMPRESSION_TRANSMISSION * comp
     if -_INF < mechanical_scale < _INF:
         mech = 0.0 if mechanical_scale <= 0.0 else (1.0 if mechanical_scale >= 1.0 else float(mechanical_scale))
     else:
-        mech = 0.0
+        mech = 1.0 if mechanical_scale > 0.0 else 0.0
     if (
         not organized
         or mech <= 0.0
         or not (-_INF < elapsed_s < _INF)
         or not (0.0 < rr_interval_s < _INF)
     ):
-        return mean
+        return mean + comp_add
     rr_curr = float(rr_interval_s)
     rr_prev = (
         float(preceding_rr_s)
@@ -146,5 +145,5 @@ def cvp_pressure(
             a_sum += _A_AMP * _EXP(_A_COEFF * da2 * da2)
         wave += a_weight * a_sum
     # Subtract analytical periodic cycle mean so fast HR does not drift mean CVP upward.
-    val = mean + scale * (wave - mean_offset)
+    val = mean + scale * (wave - mean_offset) + comp_add
     return val if val > -5.0 else -5.0

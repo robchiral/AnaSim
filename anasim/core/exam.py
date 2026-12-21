@@ -12,6 +12,7 @@ from anasim.core.projection import (
     central_muscle_strength,
     effective_mask_seal,
     extubation_tolerance,
+    is_arterial_mechanical_perfusing,
     is_infraglottic_airway,
     loss_of_response,
     nmba_twitch_fraction,
@@ -19,6 +20,7 @@ from anasim.core.projection import (
     sync_pk_state,
 )
 from anasim.core.state import AirwayType
+from anasim.core.utils import clamp_finite
 from anasim.patient.pd.anesthesia import hypothermia_narcosis_fraction
 from anasim.patient.pd.nmba import magnesium_muscle_strength
 
@@ -56,8 +58,11 @@ def _effective_sao2(engine: SimulationEngine) -> float:
 
 
 def _pulse_pressure(engine: SimulationEngine) -> float:
-    diff = engine.state.sbp - engine.state.dbp
-    return max(0.0, float(diff)) if math.isfinite(diff) else 0.0
+    sbp = engine.state.sbp
+    dbp = engine.state.dbp
+    if math.isnan(sbp) or math.isnan(dbp):
+        return 0.0
+    return clamp_finite(sbp - dbp, 0.0, 500.0, 0.0)
 
 
 def _patient_bv_ratio(engine: SimulationEngine) -> float:
@@ -70,10 +75,7 @@ def _patient_bv_ratio(engine: SimulationEngine) -> float:
 
 
 def _is_circulating(engine: SimulationEngine) -> bool:
-    return (
-        engine.spontaneous_circulation
-        or (engine.extracorporeal.is_arterial_support and engine.extracorporeal.state.blood_flow_l_min >= 1.0)
-    )
+    return engine.spontaneous_circulation or is_arterial_mechanical_perfusing(engine)
 
 
 def _elevate(current: ExamStatus, level: ExamStatus) -> ExamStatus:
@@ -106,7 +108,7 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     co2_narc = cereb.co2_narcosis
 
     nmba_t1 = nmba_twitch_fraction(engine)
-    tof_frac = (float(state.tof) / 100.0) if math.isfinite(state.tof) else 1.0
+    tof_frac = clamp_finite(state.tof, 0.0, 100.0, 100.0) / 100.0
     mg_mmol = float(engine.hemo.effective_magnesium)
     mg_strength = magnesium_muscle_strength(mg_mmol)
     nmba_paralyzed = nmba_t1 < 0.25
@@ -176,6 +178,8 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         if nmba_paralyzed:
             if ga_unconscious < 0.20:
                 parts.append("no motor response (masked by deep NMB; awake plane - check depth & TOF)")
+            elif ga_drug_unconscious < 0.15:
+                parts.append("no motor response (masked by deep NMB; non-anesthetic encephalopathy - check TOF & causes)")
             else:
                 parts.append("no motor response (masked by deep NMB; light/Stage II plane - check TOF)")
         else:
@@ -276,8 +280,8 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
     state = engine.state
     infraglottic = is_infraglottic_airway(engine)
     assisted = assisted_positive_pressure(engine)
-    spont_rr = float(engine.resp.state.rr) if math.isfinite(engine.resp.state.rr) else 0.0
-    effort_rr = float(engine.resp.state.effort_rr) if math.isfinite(engine.resp.state.effort_rr) else 0.0
+    spont_rr = clamp_finite(engine.resp.state.rr, 0.0, 120.0, 0.0)
+    effort_rr = clamp_finite(engine.resp.state.effort_rr, 0.0, 120.0, 0.0)
     spont = not engine.resp.state.apnea and spont_rr > 2.0
     spont_effort = effort_rr > 2.0
     any_vent = assisted or spont
@@ -349,9 +353,9 @@ def _exam_chest(engine: SimulationEngine) -> ExamFinding:
             parts.append("bilateral expiratory wheezing; prolonged expiration")
     elif not any_vent:
         ec = engine.extracorporeal
-        if ec.is_cpb:
+        if ec.is_cpb and ec.state.blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5:
             parts.append("no rise (ventilation paused on CPB)")
-        elif ec.is_active and ec.state.effective_blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5:
+        elif ec.is_active and not ec.is_cpb and ec.state.effective_blood_flow_l_min >= 1.5 and ec.state.sweep_gas_l_min >= 0.5:
             parts.append("no rise (lung-rest apnea on ECMO)")
         else:
             status = "critical"
@@ -451,12 +455,12 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
     sv_ratio = float(state.sv) / base_sv
 
     pp = _pulse_pressure(engine)
-    pump_flow = ec.is_arterial_support and ec.state.blood_flow_l_min >= 1.0
-    nonpulsatile_support = pump_flow and pp < 12.0
+    pump_flow = is_arterial_mechanical_perfusing(engine, hemo_state)
+    nonpulsatile_support = pump_flow and not hemo.compressions and pp < 12.0
     irregular = hemo.rhythm_type == RhythmType.AFIB and not hemo_state.paced_capture
     vasoplegic = (not pump_flow) and svr_ratio < 0.72 and co_ratio >= 0.72
 
-    if state.cardiac_arrest or (not engine.spontaneous_circulation and not pump_flow):
+    if state.cardiac_arrest or (not engine.spontaneous_circulation and (not pump_flow or hemo.compressions)):
         status = "critical"
         parts.append(
             "compression pulse only (no spontaneous pulse)"
@@ -522,7 +526,7 @@ def _exam_circulation(engine: SimulationEngine) -> ExamFinding:
         parts.append("differential cyanosis (head/right hand cyanotic, legs pink)")
     # Methemoglobin cyanosis tracks absolute MetHb >= 1.5 g/dL (not solely % in severe anemia)
     # and is reported independently of Harlequin differential cyanosis.
-    hb_val = float(state.hb_g_dl) if math.isfinite(state.hb_g_dl) else 13.5
+    hb_val = clamp_finite(state.hb_g_dl, 0.0, 30.0, 13.5)
     methb_g_dl = hb_val * max(0.0, float(state.methb_pct)) / 100.0
     methb_cyanosis = methb_g_dl >= 1.5 or (hb_val >= 10.0 and state.methb_pct >= 12.0)
     if methb_cyanosis:
@@ -681,7 +685,8 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
         if state.cardiac_arrest or not engine.spontaneous_circulation:
             status = "critical"
             parts.append(_arrest_motion_clause(f" on VA ECMO ({echo_tag})"))
-        if _pulse_pressure(engine) < 10.0:
+            parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")
+        elif _pulse_pressure(engine) < 10.0:
             status = _elevate(status, "caution")
             parts.append(f"aortic valve closed; minimal native ejection, LV distension risk ({echo_tag})")
         else:
@@ -775,7 +780,7 @@ def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
     unconscious = loss_of_response(engine)
     ga_drug_unconscious = loss_of_response(engine, include_non_drug=False, dex_sedation=False)
     nmba_t1 = nmba_twitch_fraction(engine)
-    tof_frac = (float(state.tof) / 100.0) if math.isfinite(state.tof) else 1.0
+    tof_frac = clamp_finite(state.tof, 0.0, 100.0, 100.0) / 100.0
     mg_strength = magnesium_muscle_strength(float(engine.hemo.effective_magnesium))
     nmba_paralyzed = nmba_t1 < 0.25
     mg_paralyzed = mg_strength < 0.25

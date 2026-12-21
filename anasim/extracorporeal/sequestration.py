@@ -84,18 +84,15 @@ class CircuitSequestration:
         active: bool = True,
     ) -> None:
         """Remove adsorbed drug from central PK compartments while conserving circuit mass."""
-        if (
-            not active
-            or not math.isfinite(dt)
-            or dt <= 0.0
-            or not math.isfinite(blood_flow_l_min)
-            or blood_flow_l_min <= 0.0
-        ):
+        if not active or not math.isfinite(dt) or dt <= 0.0 or math.isnan(blood_flow_l_min):
             return
-        self.circuit_age_s += dt * clamp01(blood_flow_l_min / 0.25)
+        q_flow = clamp_finite(blood_flow_l_min, 0.0, 100.0, 0.0)
+        if q_flow <= 0.0:
+            return
+        self.circuit_age_s += dt * clamp01(q_flow / 0.25)
         area_m2 = clamp_finite(float(membrane_area_m2), 0.0, 20.0, 1.8)
         area_scale = clamp01(area_m2 / 1.8) if area_m2 < 1.8 else (area_m2 / 1.8) ** 0.7
-        flow_scale = (min(blood_flow_l_min, 7.0) / 4.0) ** 0.35
+        flow_scale = (min(q_flow, 7.0) / 4.0) ** 0.35
         dt_min = dt / 60.0
         for key, spec in SEQUESTRATION_SPECS.items():
             model = pk_models.get(key)
@@ -115,7 +112,7 @@ class CircuitSequestration:
             passivation = math.exp(-self.circuit_age_s / spec.coat_tau_s)
             # Single-pass adsorption clearance cannot exceed circuit blood flow (<=100% extraction).
             eff_cl = min(
-                blood_flow_l_min,
+                q_flow,
                 spec.adsorption_cl_l_min * area_scale * flow_scale * headroom * passivation,
             )
             if eff_cl <= 1e-9:

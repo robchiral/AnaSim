@@ -40,6 +40,9 @@ from anasim.core.engine import SimulationEngine
 from anasim.core.monitors import BIS_DISPLAY_TAU_S
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient as AnaPatient
+from anasim.patient.pd import BISModel
+from anasim.patient.pk_models import PropofolPKEleveld
+from validation.stats import mean_ci as _stats_mean_ci
 from validation.vitaldb.vitaldb_replay import (
     INTUBATION_PROFILE,
     apply_hemo_override,
@@ -248,19 +251,7 @@ def bootstrap_ci(
     seed: int = 20261128,
 ) -> tuple[float, float, float]:
     """Patient-level percentile bootstrap point estimate and 95% CI."""
-    arr = np.asarray(values, dtype=float)
-    arr = arr[np.isfinite(arr)]
-    if len(arr) == 0:
-        return float("nan"), float("nan"), float("nan")
-    fn = np.mean if stat == "mean" else np.median
-    pt = float(fn(arr))
-    if len(arr) == 1:
-        return pt, pt, pt
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, len(arr), size=(n_boot, len(arr)))
-    boots = fn(arr[idx], axis=1)
-    lo, hi = np.percentile(boots, [2.5, 97.5])
-    return pt, float(lo), float(hi)
+    return _stats_mean_ci(values, n_boot=n_boot, seed=seed, stat=stat)
 
 
 def fmt_ci(pt: float, lo: float, hi: float, digits: int = 2) -> str:
@@ -282,11 +273,9 @@ def replay_bis_anasim(
 ) -> np.ndarray:
     """AnaSim Eleveld propofol PK + BIS with 2 s display filter (matching vitaldb_anesthetics.py)."""
     n = len(u_prop_mg_s)
-    eng = SimulationEngine(
-        spec.to_anasim_patient(),
-        SimulationConfig(mode="awake", concomitant_opioids=concomitant_opioids, rng_seed=1),
-    )
-    pk, bis = eng.pk["propofol"], eng.bis
+    patient = spec.to_anasim_patient()
+    pk = PropofolPKEleveld(patient, concomitant_opioids=concomitant_opioids)
+    bis = BISModel(patient)
     out = np.empty(n, dtype=float)
     smooth = out[0] = float(bis.baseline)
     alpha = -math.expm1(-dt / BIS_DISPLAY_TAU_S)

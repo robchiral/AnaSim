@@ -1,7 +1,7 @@
 import math
 from dataclasses import dataclass
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.machine.gas_supply import GasSupplySystem
 from anasim.patient.domain import finite_number
 
@@ -123,21 +123,21 @@ class CircleSystem:
 
     def equilibrate(self, uptake_o2: float, fi_agent: float | None = None) -> None:
         """Set steady composition at the supplied agent fraction (or vaporizer steady state) and zero N2O uptake."""
-        if not math.isfinite(uptake_o2):
-            raise ValueError("uptake_o2 must be finite")
+        uptake_o2 = finite_number("uptake_o2", uptake_o2)
         total_fgf = self.fgf_total()
         net_o2 = self.delivered_o2_flow() + 0.21 * self.delivered_air_flow() - uptake_o2
         if total_fgf <= uptake_o2 or net_o2 < 0.0:
             raise ValueError("Circuit equilibrium requires enough oxygen flow and positive spill")
         if fi_agent is None:
-            fg_agent = self.vaporizer_setting / 100.0 if self.vaporizer_on else 0.0
+            fg_agent = clamp_finite(float(self.vaporizer_setting), 0.0, 99.0, 0.0) / 100.0 if self.vaporizer_on else 0.0
             vapor_flow = total_fgf * fg_agent / (1.0 - fg_agent) if fg_agent > 0.0 else 0.0
             spill = total_fgf + vapor_flow - uptake_o2
             resolved_fi_agent = vapor_flow / spill if spill > 0.0 else 0.0
         else:
-            if not math.isfinite(fi_agent) or not (0.0 <= fi_agent < 1.0):
+            fi_agent = finite_number("fi_agent", fi_agent)
+            if not (0.0 <= fi_agent < 1.0):
                 raise ValueError("fi_agent must be finite and in [0, 1)")
-            resolved_fi_agent = float(fi_agent)
+            resolved_fi_agent = fi_agent
             # Carrier gases occupy 1-Fi_agent of the spill flow. Agent uptake is
             # implicit in the requested Fi_agent, which may differ from the dial.
             spill = (total_fgf - uptake_o2) / (1.0 - resolved_fi_agent)
@@ -169,12 +169,20 @@ class CircleSystem:
         """
         if not math.isfinite(dt) or dt <= 0.0:
             return
-        uptake_o2 = clamp(uptake_o2, -1e4, 1e4) if math.isfinite(uptake_o2) else 0.0
-        uptake_agent = clamp(uptake_agent, -1e4, 1e4) if math.isfinite(uptake_agent) else 0.0
-        uptake_n2o = clamp(uptake_n2o, -1e4, 1e4) if math.isfinite(uptake_n2o) else 0.0
-        uptake_n2 = clamp(uptake_n2, -1e4, 1e4) if math.isfinite(uptake_n2) else 0.0
-        leak_l_min = clamp(leak_l_min, 0.0, 1e4) if math.isfinite(leak_l_min) else 0.0
-        drive_gas_l_min = clamp(drive_gas_l_min, 0.0, 1e4) if math.isfinite(drive_gas_l_min) else 0.0
+        if math.isfinite(uptake_o2 + uptake_agent + uptake_n2o + uptake_n2 + leak_l_min + drive_gas_l_min):
+            uptake_o2 = -1e4 if uptake_o2 < -1e4 else (1e4 if uptake_o2 > 1e4 else uptake_o2)
+            uptake_agent = -1e4 if uptake_agent < -1e4 else (1e4 if uptake_agent > 1e4 else uptake_agent)
+            uptake_n2o = -1e4 if uptake_n2o < -1e4 else (1e4 if uptake_n2o > 1e4 else uptake_n2o)
+            uptake_n2 = -1e4 if uptake_n2 < -1e4 else (1e4 if uptake_n2 > 1e4 else uptake_n2)
+            leak_l_min = 0.0 if leak_l_min < 0.0 else (1e4 if leak_l_min > 1e4 else leak_l_min)
+            drive_gas_l_min = 0.0 if drive_gas_l_min < 0.0 else (1e4 if drive_gas_l_min > 1e4 else drive_gas_l_min)
+        else:
+            uptake_o2 = clamp_finite(uptake_o2, -1e4, 1e4, 0.0)
+            uptake_agent = clamp_finite(uptake_agent, -1e4, 1e4, 0.0)
+            uptake_n2o = clamp_finite(uptake_n2o, -1e4, 1e4, 0.0)
+            uptake_n2 = clamp_finite(uptake_n2, -1e4, 1e4, 0.0)
+            leak_l_min = clamp_finite(leak_l_min, 0.0, 1e4, 0.0)
+            drive_gas_l_min = clamp_finite(drive_gas_l_min, 0.0, 1e4, 0.0)
         delivered_o2, delivered_flush, delivered_air, delivered_n2o = self.gas_supply.step(
             dt,
             o2_fgf=self.fgf_o2,
@@ -194,7 +202,7 @@ class CircleSystem:
         else:
             # The dial specifies vapor as a fraction of carrier plus added vapor.
             # O2 flush bypasses the vaporizer and dilutes circuit agent and N2O.
-            fg_agent = self.vaporizer_setting / 100.0 if self.vaporizer_on else 0.0
+            fg_agent = clamp_finite(float(self.vaporizer_setting), 0.0, 99.0, 0.0) / 100.0 if self.vaporizer_on else 0.0
         vapor_flow = total_fgf * fg_agent / (1.0 - fg_agent) if fg_agent > 0.0 else 0.0
         dt_min = dt / 60.0
         prev_reservoir = self.reservoir_volume
@@ -205,6 +213,28 @@ class CircleSystem:
             else (math.inf if prev_reservoir > 0.0 else 0.0)
         )
         self.deliverable_flow_l_min = total_fgf + delivered_flush + vapor_flow + reservoir_rate
+        o2_flow = delivered_o2 + delivered_flush + 0.21 * delivered_air
+        n2_flow = 0.79 * delivered_air
+        eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - prev_reservoir))
+        if dt_min > 0.0:
+            inv_dt_vol = eff_volume / dt_min
+            comp = self.composition
+            if uptake_o2 > 0.0:
+                max_o2 = o2_flow + comp.fio2 * inv_dt_vol
+                if uptake_o2 > max_o2:
+                    uptake_o2 = max_o2
+            if uptake_agent > 0.0:
+                max_agent = vapor_flow + comp.fi_agent * inv_dt_vol
+                if uptake_agent > max_agent:
+                    uptake_agent = max_agent
+            if uptake_n2o > 0.0:
+                max_n2o = delivered_n2o + comp.fin2o * inv_dt_vol
+                if uptake_n2o > max_n2o:
+                    uptake_n2o = max_n2o
+            if uptake_n2 > 0.0:
+                max_n2 = n2_flow + comp.fin2 * inv_dt_vol
+                if uptake_n2 > max_n2:
+                    uptake_n2 = max_n2
         avail = (
             self.deliverable_flow_l_min
             - min(0.0, uptake_o2)
@@ -251,8 +281,6 @@ class CircleSystem:
         )
         spill = spill_bulk - bypassed_n2
         total_vent = spill + leak_l_min
-        o2_flow = delivered_o2 + delivered_flush + 0.21 * delivered_air
-        eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - prev_reservoir))
         next_eff_volume = max(1e-6, self.volume - (self.reservoir_capacity - self.reservoir_volume))
         eff_change_rate = (next_eff_volume - eff_volume) / dt_min if dt_min > 0.0 else 0.0
         outflow = total_vent + eff_change_rate

@@ -27,14 +27,23 @@ _INF = math.inf
 
 
 def clamp_finite(value: float, low: float, high: float, default: float) -> float:
-    """Clamp finite values into [low, high], falling back to default for NaN/inf."""
+    """Clamp values into [low, high], saturating ±inf to bounds and mapping NaN to default."""
     if -_INF < low <= value <= high < _INF:
         return value
-    if not (math.isfinite(value) and math.isfinite(low) and math.isfinite(high)):
+    if math.isnan(value) or not (math.isfinite(low) and math.isfinite(high)):
         return default
     if low > high:
         low, high = high, low
     return low if value < low else high
+
+
+def saturate_nonneg(value: float, high: float = 1e9) -> float:
+    """Clamp values into [0, high], saturating +inf to high and mapping <=0, -inf, or NaN to 0."""
+    if 0.0 <= value <= high:
+        return value
+    if value > high:
+        return high
+    return 0.0
 
 
 def clamp01(value: float) -> float:
@@ -115,9 +124,12 @@ _LOG = math.log
 def hill_function(c: float, c50: float, gamma: float) -> float:
     """Fractional effect (c/c50)^gamma / (1 + (c/c50)^gamma), in [0, 1].
 
-    Returns 0 for non-positive or non-finite inputs and saturates monotonically without overflow.
+    Returns 0 for non-positive or NaN inputs, saturates c = +inf to 1.0 when c50 and gamma are
+    finite and positive, and saturates monotonically without overflow.
     """
     if not (0.0 < c < _INF and 0.0 < c50 < _INF and 0.0 < gamma < _INF):
+        if c == _INF and 0.0 < c50 < _INF and 0.0 < gamma < _INF:
+            return 1.0
         return 0.0
     if gamma == 1.0:
         ratio = c / c50
@@ -212,6 +224,16 @@ def advance_arterial_lag(
         return arterial
     dc = central_after - central_before
     lag_before = arterial - central_before
+    if not (math.isfinite(dc) and math.isfinite(lag_before)):
+        scaled = advance_arterial_lag(
+            0.5 * arterial, 0.5 * central_before, 0.5 * central_after, dt, circulation, tau_s
+        )
+        res = 2.0 * scaled
+        if math.isfinite(res):
+            return res
+        lo = min(arterial, central_before, central_after)
+        hi = max(arterial, central_before, central_after)
+        return lo if res < lo else hi
     k_dt = (dt * circ) / tau_s
     if dc * lag_before > 0.0:
         # Central moves toward arterial: integrate pure relaxation until exact crossing (if any).

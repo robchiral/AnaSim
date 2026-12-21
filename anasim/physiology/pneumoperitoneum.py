@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import finite_number
 
 DEFAULT_IAP_MMHG = 14.0
@@ -101,8 +101,8 @@ class PneumoperitoneumModel:
         """
         if self.iap_mmhg <= 1e-6:
             return 0.0, 1.0
-        mcfp = max(0.0, float(mcfp_mmhg)) if math.isfinite(mcfp_mmhg) else 9.0
-        rap = max(0.0, float(rap_tm_mmhg)) if math.isfinite(rap_tm_mmhg) else 3.0
+        mcfp = clamp_finite(float(mcfp_mmhg), 0.0, 100.0, 9.0)
+        rap = clamp_finite(float(rap_tm_mmhg), 0.0, 100.0, 3.0)
         # Abdominal IVC collapse threshold relative to IAP: normovolemic propofol TIVA
         # (mcfp ~8.3 mmHg -> ivc_p ~7.1 mmHg) stays Zone III at 11-14 mmHg IAP (Odeberg 1994),
         # while hypovolemia or over-insufflation (>16 mmHg) enters Zone II (canine Takata 1990).
@@ -166,9 +166,10 @@ class PneumoperitoneumModel:
 
     def co2_absorption_ml_min(self, baseline_vco2_ml_min: float) -> float:
         """Exogenous peritoneal CO2 load entering venous blood (mL/min STPD)."""
-        if self._co2_load_fraction <= 1e-6 or baseline_vco2_ml_min <= 0.0:
+        vco2 = clamp_finite(float(baseline_vco2_ml_min), 0.0, 5000.0, 0.0)
+        if self._co2_load_fraction <= 1e-6 or vco2 <= 0.0:
             return 0.0
-        return 0.30 * baseline_vco2_ml_min * self._co2_load_fraction
+        return 0.30 * vco2 * self._co2_load_fraction
 
     def start(self, iap_mmhg: float = DEFAULT_IAP_MMHG) -> None:
         """Begin or update laparoscopic CO2 insufflation at the target IAP (mmHg)."""

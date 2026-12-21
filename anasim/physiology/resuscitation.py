@@ -97,12 +97,9 @@ def compression_quality_factors(
     """
     if rate == COMPRESSION_RATE and depth_cm == COMPRESSION_DEPTH_CM and recoil == COMPRESSION_RECOIL:
         return 1.0, 1.0, 0.0
-    r_raw = float(rate)
-    d_raw = float(depth_cm)
-    rec_raw = float(recoil)
-    r = clamp(r_raw if math.isfinite(r_raw) else COMPRESSION_RATE, *COMPRESSION_RATE_RANGE)
-    d = clamp(d_raw if math.isfinite(d_raw) else COMPRESSION_DEPTH_CM, *COMPRESSION_DEPTH_RANGE_CM)
-    rec = clamp(rec_raw if math.isfinite(rec_raw) else COMPRESSION_RECOIL, *COMPRESSION_RECOIL_RANGE)
+    r = clamp_finite(float(rate), *COMPRESSION_RATE_RANGE, COMPRESSION_RATE)
+    d = clamp_finite(float(depth_cm), *COMPRESSION_DEPTH_RANGE_CM, COMPRESSION_DEPTH_CM)
+    rec = clamp_finite(float(recoil), *COMPRESSION_RECOIL_RANGE, COMPRESSION_RECOIL)
     leaning = 1.0 - rec
 
     if r <= COMPRESSION_RATE:
@@ -141,11 +138,11 @@ def compression_pressures(
     Incomplete chest-wall recoil raises diastolic right-atrial back-pressure (leaning_rap)
     while reducing aortic relaxation pressure and CPP (porcine Yannopoulos 2005; Zuercher 2010).
     """
-    perf = float(perfusion_pressure) if math.isfinite(perfusion_pressure) else 0.0
-    vp = float(venous_pressure) if math.isfinite(venous_pressure) else 0.0
-    lean = float(leaning_rap) if math.isfinite(leaning_rap) else 0.0
-    fill = clamp01(filling_factor) if math.isfinite(filling_factor) else 0.0
-    pscale = max(0.0, float(pulse_scale)) if math.isfinite(pulse_scale) else 0.0
+    perf = clamp_finite(float(perfusion_pressure), 0.0, 300.0, 0.0)
+    vp = clamp_finite(float(venous_pressure), 0.0, 100.0, 0.0)
+    lean = clamp_finite(float(leaning_rap), 0.0, 100.0, 0.0)
+    fill = clamp_finite(float(filling_factor), 0.0, 1.0, 0.0)
+    pscale = clamp_finite(float(pulse_scale), 0.0, 10.0, 0.0)
     net_perfusion = max(0.0, perf - max(0.0, lean))
     relaxation = max(0.0, vp) + net_perfusion
     pulse = COMPRESSION_PULSE_MMHG * fill * pscale
@@ -182,10 +179,10 @@ def compression_pressure_drive(
     Piecewise-linearized half-sine pulse across COMPRESSION_DUTY of the cycle so
     exact respiratory segments stay dt-invariant and phase-locked to compressions.
     """
-    rate_safe = float(rate) if math.isfinite(rate) else COMPRESSION_RATE
-    depth_safe = float(depth_cm) if math.isfinite(depth_cm) else COMPRESSION_DEPTH_CM
-    recoil_safe = float(recoil) if math.isfinite(recoil) else COMPRESSION_RECOIL
-    period_s = 60.0 / clamp(rate_safe, *COMPRESSION_RATE_RANGE)
+    rate_safe = clamp_finite(float(rate), *COMPRESSION_RATE_RANGE, COMPRESSION_RATE)
+    depth_safe = clamp_finite(float(depth_cm), *COMPRESSION_DEPTH_RANGE_CM, COMPRESSION_DEPTH_CM)
+    recoil_safe = clamp_finite(float(recoil), *COMPRESSION_RECOIL_RANGE, COMPRESSION_RECOIL)
+    period_s = 60.0 / rate_safe
     t = (elapsed_s % period_s) if math.isfinite(elapsed_s) else 0.0
     if t >= period_s - 1e-12:
         t = 0.0
@@ -272,11 +269,10 @@ class Defibrillator:
 def _biphasic_energy_scale(rhythm: RhythmType, energy_j: float, bmi: float) -> float:
     """Energy- and impedance-dependent conversion efficacy relative to 200 J at BMI <= 25."""
     e_raw = float(energy_j)
-    if not math.isfinite(e_raw) or e_raw <= 0.0:
+    if math.isnan(e_raw) or e_raw <= 0.0:
         return 0.0
     e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
-    bmi_f = float(bmi)
-    excess_bmi = max(0.0, clamp(bmi_f, 10.0, 80.0) - 25.0) if math.isfinite(bmi_f) else 0.0
+    excess_bmi = max(0.0, clamp_finite(float(bmi), 10.0, 80.0, 25.0) - 25.0)
     if rhythm == RhythmType.VFIB:
         # Mittal 1999: rectilinear biphasic high efficacy from 120-200 J, minimal BMI penalty above 120 J;
         # sub-100 J energies drop sharply. Normalized to 1.0 at (200 J, BMI <= 25).
@@ -321,11 +317,10 @@ def _r_on_t_probability(energy_j: float, bmi: float = 24.0) -> float:
     biphasic) markedly reduce VF induction.
     """
     e_raw = float(energy_j)
-    if not math.isfinite(e_raw) or e_raw <= 0.0:
+    if math.isnan(e_raw) or e_raw <= 0.0:
         return 0.0
     e = clamp(e_raw, *SHOCK_ENERGY_RANGE_J)
-    bmi_f = float(bmi)
-    excess_bmi = max(0.0, clamp(bmi_f, 10.0, 80.0) - 25.0) if math.isfinite(bmi_f) else 0.0
+    excess_bmi = max(0.0, clamp_finite(float(bmi), 10.0, 80.0, 25.0) - 25.0)
     eff_e = e / (1.0 + 0.015 * excess_bmi)
     ulv_fall = 1.0 / (1.0 + math.exp((eff_e - 125.0) / 25.0))
     return R_ON_T_PROBABILITY * (0.08 + 0.92 * ulv_fall)
@@ -353,8 +348,8 @@ def shock_outcome(rhythm: RhythmType, *, synchronized: bool, energy_failure: flo
         return rhythm
     ef = clamp01(energy_failure)
     hypox = clamp01(hypoxia)
-    e_res = clamp01(energy_reserve) if math.isfinite(energy_reserve) else 1.0
-    t_c = temp_c if math.isfinite(temp_c) else 37.0
+    e_res = clamp_finite(float(energy_reserve), 0.0, 1.0, 1.0)
+    t_c = clamp_finite(float(temp_c), 15.0, 42.0, 37.0)
     depletion = max(ef, 0.8 * hypox)
     hypothermia_penalty = clamp01((30.5 - t_c) / 3.0)
     hyperk_penalty = clamp01((clamp01(hyperkalemia_block) - 0.40) / 0.45)

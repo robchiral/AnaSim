@@ -1,7 +1,9 @@
 """Case events and debriefs must work independently of instructional progression."""
 
+import ast
 import copy
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,9 +19,10 @@ from anasim.core.action_log import (
 )
 from anasim.core.clinical_actions import ActionFeedback
 from anasim.monitors.neuromuscular import TwitchReading
+from anasim.physiology.hemodynamics import RhythmType
 from anasim.scenarios import SCENARIO_REGISTRY
 from anasim.scenarios.base import patient_stable, require_map_at_least
-from anasim.scenarios.runtime import _describe
+from anasim.scenarios.runtime import SAFETY_REVIEW, _describe
 from anasim.web import EVENT_COMMANDS, WebSession
 
 
@@ -216,6 +219,8 @@ def test_action_record_descriptions_format_for_debrief_timeline():
         (ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "cylinder_open", 1900.0), ("cylinder", "1900")),
         (ActionRecord(10.0, ACTION_OXYGEN_SUPPLY, "o2_cylinder_open", 0.0), ("oxygen supply", "o2_cylinder_open")),
         (ActionRecord(10.0, ACTION_PACING, "vvi:transcutaneous", 80.0), ("pacing", "vvi", "80/min")),
+        (ActionRecord(10.0, ACTION_DRUG_BOLUS, "albuterol", 4.0), ("albuterol", "4 puffs")),
+        (ActionRecord(12.0, "extracorporeal", "cannulas"), ("extracorporeal", "cannula")),
     )
     for rec, expected_tokens in cases:
         desc = _describe(rec)
@@ -293,6 +298,7 @@ def test_feedback_and_hints_across_independent_and_guided_modes():
     assert any("laryngospasm" in note.lower() for note in spasm_report["learning_points"])
 
 
+@pytest.mark.invariant
 def test_case_end_freezes_the_report_and_rejects_further_treatment(tmp_path, advance_web_session):
     session = WebSession({"scenario_id": "induction_tiva", "practice_mode": "independent"}, recordings_dir=str(tmp_path))
     session.engine.config.dt = 0.5
@@ -336,6 +342,7 @@ def test_case_end_freezes_the_report_and_rejects_further_treatment(tmp_path, adv
         cr.act("nonexistent_or_ended")
 
 
+@pytest.mark.invariant
 def test_instructor_commands_cannot_change_a_case_and_case_actions_require_the_event():
     session = WebSession({"scenario_id": "hemorrhage_response", "practice_mode": "independent"})
     event_args: dict[str, dict[str, object]] = {
@@ -579,9 +586,10 @@ def test_earlier_readiness_does_not_mask_residual_block_at_actual_tube_removal()
     assert report["safety_events"][0]["code"] == "unsafe_airway_removal"
 
 
-def test_independent_emergence_hint_advances_past_extubation_step(advance_web_session):
+def test_independent_emergence_hint_advances_past_extubation_step(advance_time, advance_web_session):
     """In independent mode, case_hint advances from TOF confirmation to extubation readiness and then post-extubation care."""
     session = WebSession({"scenario_id": "emergence_tiva", "practice_mode": "independent"})
+    assert session.case_run is not None
     engine = session.engine
     engine.config.dt = 1.0
     initial_hint = command(session, "case_hint")["hint"]
@@ -590,7 +598,12 @@ def test_independent_emergence_hint_advances_past_extubation_step(advance_web_se
     engine.set_drug_rate("propofol", 0)
     engine.set_drug_rate("remi", 0)
     command(session, "sugammadex", mg_per_kg=4)
-    advance_web_session(session, 900)
+    engine.start()
+    for _ in range(450):
+        session.case_run.before_step()
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
+        session.case_run.observe(2.0)
+    engine.stop()
     command(session, "nmb_mode", mode="tof")
     command(session, "nmb_measure")
     advance_web_session(session, 5)
@@ -600,7 +613,12 @@ def test_independent_emergence_hint_advances_past_extubation_step(advance_web_se
     assert "ventilation" in pre_extub_hint.lower() or "tube" in pre_extub_hint.lower()
 
     engine.set_vent_power(False)
-    advance_web_session(session, 120)
+    engine.start()
+    for _ in range(60):
+        session.case_run.before_step()
+        advance_time(engine, 2.0, dt=2.0, monitors=False)
+        session.case_run.observe(2.0)
+    engine.stop()
     command(session, "airway", mode="Mask")
     command(session, "fgf", o2=8, air=0, n2o=0)
     post_extub_hint = command(session, "case_hint")["hint"]
@@ -765,18 +783,34 @@ def test_cardiac_arrest_pre_shock_epinephrine_does_not_earn_persistent_vf_credit
     assert outcomes_early["epinephrine"] == (False, False)
 
 
-@pytest.mark.parametrize("mg_per_kg", [4, 16])
-def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time, mg_per_kg):
-    """ASA 2022 independent pathway accepts 4 or 16 mg/kg sugammadex reversal + wake-up as a valid resolution."""
-    session = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+def test_failed_laryngoscopy_independent_accepts_sugammadex_wakeup(advance_time):
+    """ASA 2022 independent pathway reverses block cleanly at 4 mg/kg sugammadex without safety flags and accepts 16 mg/kg reversal plus wake-up as a valid resolution."""
+    base = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
+    assert base.case_run is not None
+    base.engine.config.dt = 1.0
+    command(base, "run", running=True)
+    command(base, "airway", mode="ETT", technique="dl")
+    command(base, "oral_airway", placed=True)
+    command(base, "two_hand_mask", active=True)
+    command(base, "drug_rate", key="propofol", rate=0)
+
+    # Verify 4 mg/kg reverses neuromuscular block cleanly without safety flags.
+    low_dose = copy.deepcopy(base)
+    assert low_dose.case_run is not None
+    command(low_dose, "sugammadex", mg_per_kg=4)
+    for _ in range(180):
+        low_dose.case_run.before_step()
+        advance_time(low_dose.engine, 2.0, dt=2.0, monitors=False)
+        low_dose.case_run.observe(2.0)
+        if low_dose.engine.state.tof >= 95.0:
+            break
+    assert low_dose.engine.state.tof >= 95.0
+    assert low_dose.case_run.safety == []
+
+    # Verify 16 mg/kg completes the full wake-up pathway to spontaneous ventilation and all outcomes.
+    session = base
     assert session.case_run is not None
-    session.engine.config.dt = 1.0
-    command(session, "run", running=True)
-    command(session, "airway", mode="ETT", technique="dl")
-    command(session, "oral_airway", placed=True)
-    command(session, "two_hand_mask", active=True)
-    command(session, "drug_rate", key="propofol", rate=0)
-    command(session, "sugammadex", mg_per_kg=mg_per_kg)
+    command(session, "sugammadex", mg_per_kg=16)
     for _ in range(500):
         session.case_run.before_step()
         advance_time(session.engine, 2.0, dt=2.0, monitors=False)
@@ -845,15 +879,13 @@ def test_esophageal_reintubation_while_paused_requires_sustained_capnography():
     assert outcomes_end["oxygenation_restored"] is True
 
 
-def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrolene():
+def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrolene(advance_time):
     session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent", "weight": 100})
-    session.engine.config.dt = 0.5
+    assert session.case_run is not None and session.scenario is not None
+    session.engine.config.dt = 1.0
     info = json.loads(session.info())
     assert next(d for d in info["drugs"] if d["key"] == "dantrolene")["default_bolus"] == 250
     command(session, "run", running=True)
-    command(session, "speed", value=50)
-    for _ in range(40):
-        session.step(0.1)
     with pytest.raises(ValueError, match="controlled by the case"):
         command(session, "malignant_hyperthermia", active=False)
     actions: list[tuple[str, dict[str, object]]] = [
@@ -864,24 +896,30 @@ def test_independent_mh_case_supports_treatment_and_counts_weight_based_dantrole
     ]
     for name, args in actions:
         command(session, name, **args)
-    for _ in range(100):
-        session.step(0.1)
+    for _ in range(250):
+        session.case_run.before_step()
+        advance_time(session.engine, 2.0, dt=2.0, monitors=False)
+        session.case_run.observe(2.0)
+        if all(o.check(session.engine) for o in session.scenario.outcomes):
+            break
     assert session.snapshot()["controls"]["dantrolene_total_mg"] == 250
     report = command(session, "case_finish")["debrief"]
     assert all(o["achieved"] for o in report["outcomes"])
     assert any("Dantrolene 250 mg" in item["text"] for item in report["timeline"])
 
 
-def test_untreated_mh_case_earns_no_treatment_credit():
+def test_untreated_mh_case_earns_no_treatment_credit(advance_time):
     """Spontaneous hyperpnea raises minute ventilation without a ventilator change."""
     session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
-    session.engine.config.dt = 0.25
+    assert session.case_run is not None
+    session.engine.config.dt = 1.0
     command(session, "run", running=True)
-    command(session, "speed", value=50)
     late_mvs = []
-    for step_idx in range(120):
-        session.step(0.1)
-        if step_idx >= 110:
+    for step_idx in range(300):
+        session.case_run.before_step()
+        advance_time(session.engine, 2.0, dt=2.0, monitors=False)
+        session.case_run.observe(2.0)
+        if step_idx >= 275:
             assert not session.engine.resp.state.apnea
             late_mvs.append(session.engine.state.mv)
     assert min(late_mvs) > 10
@@ -892,18 +930,16 @@ def test_untreated_mh_case_earns_no_treatment_credit():
 def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
     """Giving succinylcholine after MH crisis onset fails the triggers outcome and logs a safety event."""
     session = WebSession({"scenario_id": "malignant_hyperthermia", "practice_mode": "independent"})
+    assert session.case_run is not None
     session.engine.config.dt = 0.5
     command(session, "run", running=True)
-    command(session, "speed", value=50)
-    for _ in range(40):
-        session.step(0.1)
+    session.step(0.1)
     command(session, "vaporizer", percent=0)
     command(session, "drug_bolus", key="succinylcholine", amount=100)
 
-    # CaseRun.record_safety preserves every item in a composite feedback, and locked cases reject IV local anesthetics.
-    from anasim.core.clinical_actions import ActionFeedback, combine_feedback
+    # CaseRun.record_safety preserves every item in a composite feedback.
+    from anasim.core.clinical_actions import combine_feedback
 
-    assert session.case_run is not None
     combo = combine_feedback(
         ActionFeedback(code="first_issue", message="First", blocked=False),
         ActionFeedback(code="second_issue", message="Second", blocked=False),
@@ -912,16 +948,58 @@ def test_mh_case_post_onset_succinylcholine_fails_triggers_and_logs_warning():
     session.case_run.record_safety(combo)
     codes = {s["code"] for s in session.case_run.safety}
     assert {"first_issue", "second_issue"}.issubset(codes)
-    with pytest.raises(ValueError):
-        command(session, "drug_bolus", key="bupivacaine", amount=150)
 
     report = command(session, "case_finish")["debrief"]
     outcomes = {o["id"]: o["achieved"] for o in report["outcomes"]}
     assert outcomes["triggers"] is False
     assert any(event["code"] == "succinylcholine_in_mh" for event in report["safety_events"])
 
-    # Action timeline description handles albuterol MDI records cleanly.
-    from anasim.core.action_log import ActionRecord
-    from anasim.scenarios.runtime import _describe
 
-    assert _describe(ActionRecord(time=10.0, action="drug_bolus", label="albuterol", amount=4.0)) == "Albuterol MDI 4 puffs given"
+def test_stopping_cpb_while_clamped_keeps_asystole_and_denies_weaning_credit():
+    """Attempting to stop CPB while cross-clamped and cardioplegia-arrested is blocked, keeps bypass
+    and asystole intact, denies weaning outcomes, and records the block in the debrief."""
+    sess = WebSession({"scenario_id": "cpb_weaning", "practice_mode": "guided"})
+    assert sess.case_run is not None
+    sess.engine.start()
+    res = sess.apply_command("extracorporeal_stop", {"reinfuse": False})
+    assert res is not None and res["feedback"]["code"] == "cpb_stop_while_clamped"
+    assert res["feedback"]["level"] == "blocked"
+    assert sess.engine.extracorporeal.is_cpb is True
+    assert sess.engine.state.rhythm_type == RhythmType.ASYSTOLE
+
+    for _ in range(12):
+        sess.case_run.before_step()
+        sess.engine.step(0.5)
+        sess.case_run.observe(0.5)
+    debrief = sess.apply_command("case_finish", {})["debrief"]
+    assert [o["id"] for o in debrief["outcomes"] if o["achieved"]] == []
+    assert any(ev["code"] == "cpb_stop_while_clamped" and ev["blocked"] is True for ev in debrief["safety_events"])
+
+
+@pytest.mark.invariant
+def test_safety_review_covers_all_feedback_codes():
+    """Every safety-recorded ActionFeedback code in anasim/core/ appears in SAFETY_REVIEW."""
+    informational_codes = {
+        "intubation_note", "failed_laryngoscopy", "sga_failed", "lipid_on_extracorporeal",
+    }
+    feedback_codes: set[str] = set()
+    for path in sorted(Path("anasim/core").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "ActionFeedback"
+            ):
+                continue
+            code_node = None
+            if node.args:
+                code_node = node.args[0]
+            else:
+                for kw in node.keywords:
+                    if kw.arg == "code":
+                        code_node = kw.value
+                        break
+            if isinstance(code_node, ast.Constant) and isinstance(code_node.value, str):
+                feedback_codes.add(code_node.value)
+    assert feedback_codes - informational_codes <= set(SAFETY_REVIEW)

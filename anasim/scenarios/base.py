@@ -164,7 +164,7 @@ def _fgf_preox_state(engine, *, min_o2: float = 8.0) -> tuple[bool, str]:
         return True, ""
     msgs = []
     if not o2_ok:
-        msgs.append(f"Delivered O₂: {round(delivered_o2, 1):g}/{min_o2:g}+ L/min")
+        msgs.append(f"Delivered O₂: {format_unmet_float(delivered_o2, low=min_o2, strip=True)}/{min_o2:g}+ L/min")
     if not air_ok:
         msgs.append(f"Air: {round(engine.circuit.fgf_air, 1):g}/0 L/min")
     if not n2o_ok:
@@ -179,7 +179,7 @@ def require_oxygen_flow(min_o2: float = 8.0) -> Requirement:
         delivered_o2 = circuit.delivered_o2_flow()
         messages = []
         if not delivered_o2 >= min_o2:
-            messages.append(f"O₂ flow: {round(delivered_o2, 1):g}/{min_o2:g}+ L/min")
+            messages.append(f"O₂ flow: {format_unmet_float(delivered_o2, low=min_o2, strip=True)}/{min_o2:g}+ L/min")
         if not circuit.fgf_air <= 0.1:
             messages.append("Set air to 0 L/min")
         if not circuit.fgf_n2o <= 0.1:
@@ -241,6 +241,31 @@ def format_unmet_int(
     if high is not None and (low is None or value >= high):
         shown = max(shown, int(display_int(high)) + 1)
     return shown
+
+
+def format_unmet_float(
+    value: float,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+    decimals: int = 1,
+    strip: bool = False,
+) -> str:
+    """Format an unmet float value with directional rounding so it stays visibly outside passing bounds."""
+    if not math.isfinite(value):
+        return "--"
+    scale = 10 ** decimals
+    eps = 1e-12
+    if low is not None and (high is None or value < low):
+        shown_scaled = min(math.floor(value * scale + 0.5 + eps), math.ceil(low * scale - eps) - 1)
+    elif high is not None and (low is None or value > high):
+        shown_scaled = max(math.floor(value * scale + 0.5 + eps), math.floor(high * scale + eps) + 1)
+    else:
+        shown_scaled = math.floor(value * scale + 0.5 + eps)
+    shown = shown_scaled / scale
+    if strip:
+        return f"{shown:.{decimals}f}".rstrip("0").rstrip(".")
+    return f"{shown:.{decimals}f}"
 
 
 def join_messages(messages) -> str:
@@ -470,22 +495,6 @@ def require_map_at_least(threshold: float = 65) -> Requirement:
             return False, "Reassess blood pressure and perfusion"
         return True, ""
     return check
-
-
-def require_bis_below(threshold: float) -> Requirement:
-    def check(engine) -> tuple[bool, str]:
-        bis = monitor_value(engine, "bis")
-        met = math.isfinite(bis) and bis < threshold
-        shown_bis: int | str = "--" if not math.isfinite(bis) else max(int(display_int(bis)), round(threshold))
-        return met, "" if met else f"BIS: {shown_bis}/<{threshold:.0f}"
-    return check
-
-
-def require_maintenance_depth(engine) -> tuple[bool, str]:
-    bis = monitor_value(engine, "bis")
-    met = math.isfinite(bis) and 40 <= bis <= 60
-    shown_bis = format_unmet_int(bis, low=40, high=60)
-    return met, "" if met else f"BIS: {shown_bis}/40-60"
 
 
 def require_oxygenation(min_spo2: float = 94.0) -> Requirement:
@@ -917,7 +926,10 @@ def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
     state = engine.state
     if (
         allow_va_ecmo
-        and engine.extracorporeal.is_arterial_support
+        and not state.cardiac_arrest
+        and not state.chest_compressions
+        and not engine.hemo.compressions
+        and projection_core.is_arterial_mechanical_perfusing(engine)
         and engine.extracorporeal.state.blood_flow_l_min >= 2.0
     ):
         return True
@@ -927,6 +939,53 @@ def is_circulating(engine, *, allow_va_ecmo: bool = False) -> bool:
         and not engine.hemo.compressions
         and engine.spontaneous_circulation
     )
+
+
+def require_ecmo_monitored_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
+    """Require MAP >= threshold during arterial ECMO/CPB support, allowing nonpulsatile NIBP fallback."""
+    s = engine.state
+    nonpulsatile = engine.hemo.state.sv <= 0.0 or (s.sbp - s.dbp) < 8.0
+    if not engine.config.arterial_line_enabled:
+        if nonpulsatile and s.nibp_measurement_failed:
+            if not math.isfinite(s.map) or s.map < threshold:
+                return False, f"MAP: {format_unmet_int(s.map, low=threshold)}/{threshold:.0f}+"
+            return True, ""
+        if s.nibp_measurement_failed or s.nibp_timestamp is None or s.time - s.nibp_timestamp > 60.0:
+            return False, _STALE_BP_MESSAGE
+    map_val = monitor_value(engine, "map")
+    if not math.isfinite(map_val):
+        return False, "Reassess blood pressure (NIBP unavailable)"
+    if map_val < threshold:
+        return False, f"MAP: {format_unmet_int(map_val, low=threshold)}/{threshold:.0f}+"
+    if not math.isfinite(s.map) or s.map < threshold:
+        return False, "Reassess blood pressure and perfusion"
+    return True, ""
+
+
+def require_ecmo_upper_oxygenation(
+    engine,
+    min_sao2: float,
+    *,
+    event_name: str | None = None,
+) -> tuple[bool, str]:
+    """Require upper-body oxygenation >= min_sao2 via arterial/right-radial ABG when nonpulsatile."""
+    if event_name is not None:
+        starts = engine.actions.since_case(ACTION_EVENT_START, labels=(event_name,))
+        since = starts[-1].time if starts else 0.0
+    else:
+        since = 0.0
+    ready_abgs = [
+        g for g in engine.blood_gases
+        if g.site in ("arterial", "right_radial")
+        and g.drawn_at >= since - 1e-6
+        and g.ready_at <= engine.state.time + 1e-6
+    ]
+    if not ready_abgs:
+        return False, "Confirm upper-body oxygenation with an arterial / right-radial ABG"
+    sao2_val = ready_abgs[-1].sao2
+    if not math.isfinite(sao2_val) or sao2_val < min_sao2:
+        return False, f"ABG SaO₂: {format_unmet_int(sao2_val, low=min_sao2)}/{min_sao2:.0f}%+"
+    return True, ""
 
 
 def effective_sao2(engine) -> float:

@@ -240,7 +240,7 @@ def test_copd_controlled_oxygen_response(engine_factory, advance_time):
 
     o2_flow_28 = 15.0 * (0.28 - 0.21) / 0.79
     exac.set_fgf(o2_flow_28, 15.0 - o2_flow_28)
-    advance_time(exac, 2400, dt=5.0, monitors=False)
+    advance_time(exac, 1500, dt=5.0, monitors=False)
     assert 48.0 < air_pao2 < 60.0 and air_paco2 > 45.0
     assert 68.0 < exac.state.pao2 < 82.0
     assert 4.0 < exac.resp.state.pv_o2 - air_pvo2 < 9.0
@@ -790,3 +790,38 @@ def test_pregnancy_factors_rejects_bool_and_non_numeric_gestational_age():
     for invalid in (True, False, "39", object()):
         with pytest.raises(ValueError):
             pregnancy_factors(invalid)  # type: ignore[arg-type]
+
+
+@pytest.mark.clinical
+def test_fowler_1986_and_steen_1978_hfref_beta1_downregulation(engine_factory, advance_time):
+    """Fowler 1986: severe heart failure blunts dobutamine inotropy (modeled in HFrEF).
+    Steen 1978 (n=34 post-CPB patients with preop LV dysfunction): epi 0.04 mcg/kg/min raises CO and widens PP."""
+    def _dob_ci_gain(heart_failure: str) -> float:
+        eng = engine_factory(
+            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+            start=True,
+            heart_failure=heart_failure,
+        )
+        advance_time(eng, 30.0, dt=1.0, monitors=False)
+        ci0 = eng.state.co / eng.patient.bsa
+        eng.set_drug_rate("dobu", 8.2)
+        advance_time(eng, 300.0, dt=1.0, monitors=False)
+        return eng.state.co / eng.patient.bsa - ci0
+
+    normal_gain = _dob_ci_gain("none")
+    hfref_gain = _dob_ci_gain("hfref")
+    assert normal_gain > 0.5
+    assert 0.25 * normal_gain < hfref_gain < 0.85 * normal_gain
+
+    # Steen 1978 dose (0.04 mcg/kg/min epinephrine) applied in HFrEF raises CO and widens PP.
+    epi = engine_factory(
+        config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1),
+        start=True,
+        heart_failure="hfref",
+    )
+    pp0 = epi.state.sbp - epi.state.dbp
+    co0 = epi.state.co
+    epi.set_drug_rate("epi", 0.04 * epi.patient.weight)
+    advance_time(epi, 300.0, dt=1.0, monitors=False)
+    assert epi.state.co > co0 * 1.05
+    assert (epi.state.sbp - epi.state.dbp) > pp0 * 1.15

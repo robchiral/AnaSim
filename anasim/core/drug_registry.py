@@ -326,7 +326,7 @@ DRUG_REGISTRY = (
         tci_unit="ng/mL",
         tci_range=(0.0, 4.0),
         fixed_tci_mode=None,
-        # Clinical Hannivoort/Colin TCI cap (6 mcg/kg/h) limits acute pressor spikes.
+        # 6 mcg/kg/h TCI cap (steps 1-4 ng/mL in Hannivoort 2015 and Colin 2017a, 2017b) limits acute pressor spikes.
         max_rate=MaxRatePolicy(MaxRateBasis.PER_KG_HOUR, 6.0),
         max_bolus=100.0,
         max_c1=150.0,

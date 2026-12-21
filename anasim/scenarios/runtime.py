@@ -41,6 +41,7 @@ from anasim.core.action_log import (
     ActionRecord,
 )
 from anasim.core.drug_registry import get_drug_spec
+from anasim.core.projection import is_arterial_mechanical_perfusing
 from anasim.core.state import AirwayType
 
 from .base import CaseOutcome, Scenario, effective_sao2
@@ -146,7 +147,6 @@ class CaseRun:
         if self.report is not None:
             return
         state = self.engine.state
-        ec = self.engine.extracorporeal
         eff_sao2 = effective_sao2(self.engine)
         cur_map = float(state.map)
         if math.isfinite(cur_map):
@@ -155,7 +155,7 @@ class CaseRun:
             self.lowest_spo2 = min(self.lowest_spo2, eff_sao2)
         unperfused = (
             (not math.isfinite(cur_map) or cur_map < 65.0)
-            or not (self.engine.spontaneous_circulation or ((ec.is_va or ec.is_cpb) and ec.state.blood_flow_l_min >= 1.0))
+            or not (self.engine.spontaneous_circulation or is_arterial_mechanical_perfusing(self.engine))
         )
         self.hypotension_s += dt if unperfused else 0.0
         self.hypoxemia_s += dt if (not math.isfinite(eff_sao2) or eff_sao2 < 90.0) else 0.0
@@ -434,6 +434,7 @@ def _describe(record: ActionRecord) -> str | None:
             "sevo": f"Oxygenator sevoflurane {amount:g}%",
             "heater_cooler": f"Heater-cooler {amount:g} °C" if amount > 0 else "Heater-cooler off",
             "venous_clamp": f"CPB venous line {amount * 100.0:.0f}% open",
+            "cannulas": "Extracorporeal cannula sizes updated",
             "cross_clamp_on": "Aortic cross-clamp applied",
             "cross_clamp_off": "Aortic cross-clamp released",
             "cardioplegia_on": "Cardioplegia arrest started",

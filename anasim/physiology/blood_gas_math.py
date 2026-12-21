@@ -95,9 +95,9 @@ def acid_base_p50(
     ph_factor = 26.8 + delta_ph * (-25.535 + delta_ph * (10.646 - 1.764 * delta_ph))
     co2_factor = 26.8 + delta_co2 * (0.1273 + 0.0001083 * delta_co2)
     p50 = t_p50 * ph_factor * co2_factor * _INV_P50_STD_SQ
-    if dpg_fraction < 1.0 and math.isfinite(dpg_fraction):
+    if not math.isnan(dpg_fraction) and dpg_fraction < 1.0:
         p50 *= 1.0 - 0.28 * (1.0 - (0.0 if dpg_fraction <= 0.0 else dpg_fraction))
-    if methb_fraction > 0.0 and math.isfinite(methb_fraction):
+    if not math.isnan(methb_fraction) and methb_fraction > 0.0:
         p50 *= 1.0 - 0.55 * (0.70 if methb_fraction >= 0.70 else methb_fraction)
     return p50 if p50 > 0.5 else 0.5
 
@@ -107,7 +107,7 @@ def saturation_at_p50(pao2: float, p50: float) -> float:
     if not (0.0 < p50 < _INF):
         raise ValueError("p50 must be positive and finite")
     if not (0.0 < pao2 < _INF):
-        return 0.0
+        return 1.0 if pao2 == _INF else 0.0
     exponent = 2.82 - 1.20 * _EXP(-pao2 * O2_EXP_DECAY)
     log_ratio = -exponent * _LOG(pao2 / p50)
     if log_ratio >= 700.0:
@@ -122,7 +122,7 @@ def saturation_gradient(pao2: float, p50: float) -> tuple[float, float]:
     if not (0.0 < p50 < _INF):
         raise ValueError("p50 must be positive and finite")
     if not (0.0 < pao2 < _INF):
-        return 0.0, 0.0
+        return (1.0, 0.0) if pao2 == _INF else (0.0, 0.0)
     correction = 1.20 * _EXP(-pao2 * O2_EXP_DECAY)
     exponent = 2.82 - correction
     exponent_derivative = O2_EXP_DECAY * correction
@@ -145,9 +145,11 @@ def oxygen_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """STPD L O2 per L blood and derivative per mmHg."""
-    p = pressure if (0.0 < pressure < _INF) else 0.0
-    h = hb if (0.0 < hb < _INF) else 0.0
+    h = hb if (0.0 < hb < _INF) else (1e6 if hb == _INF else 0.0)
     s = solubility if (0.0 <= solubility < _INF) else 0.0
+    if pressure == _INF:
+        return O2_PER_HB * h, s
+    p = pressure if (0.0 < pressure < _INF) else 0.0
     saturation, derivative = saturation_gradient(p, p50)
     return O2_PER_HB * h * saturation + s * p, O2_PER_HB * h * derivative + s
 
@@ -314,7 +316,7 @@ def resolve_blood_contents(
                 if abs_dp50 > 1e-11 * p50:
                     shifted = (
                         _bohr_shift_update(po2, sat, p50, new_p50, hb_g_dl, sol)
-                        if abs_dp50 <= 1e-5 * p50
+                        if abs_dp50 <= 1e-4 * p50
                         else None
                     )
                     p50 = new_p50
@@ -330,9 +332,18 @@ def resolve_blood_contents(
                 ph, pco2, temp_c,
                 temp_p50=t_p50, pco2_scale=c_scale, dpg_fraction=dpg_fraction, methb_fraction=methb_fraction,
             )
-            if abs(new_p50 - p50) > 1e-11 * p50:
+            abs_dp50 = abs(new_p50 - p50)
+            if abs_dp50 > 1e-11 * p50:
+                shifted = (
+                    _bohr_shift_update(po2, sat, p50, new_p50, hb_g_dl, sol)
+                    if abs_dp50 <= 1e-4 * p50
+                    else None
+                )
                 p50 = new_p50
-                po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
+                if shifted is not None:
+                    po2, sat = shifted
+                else:
+                    po2, sat = po2_and_sat_from_content(o2_l_l, hb_g_dl, p50, po2, solubility=sol)
             else:
                 p50 = new_p50
     else:

@@ -36,20 +36,63 @@ def mean_ci(
     *,
     n_boot: int = 500,
     seed: int = 0,
+    rng: np.random.Generator | None = None,
+    stat: str = "mean",
 ) -> tuple[float, float, float]:
-    """Mean and percentile bootstrap 95% CI."""
+    """Point estimate (mean or median) and percentile bootstrap 95% CI."""
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     if len(arr) == 0:
         return (math.nan, math.nan, math.nan)
-    mean = float(arr.mean())
+    fn = np.mean if stat == "mean" else np.median
+    pt = float(fn(arr))
     if len(arr) == 1:
-        return (mean, mean, mean)
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, len(arr), size=(n_boot, len(arr)))
-    boots = arr[idx].mean(axis=1)
+        return (pt, pt, pt)
+    gen = np.random.default_rng(seed) if rng is None else rng
+    idx = gen.integers(0, len(arr), size=(n_boot, len(arr)))
+    boots = fn(arr[idx], axis=1)
     lo, hi = np.percentile(boots, [2.5, 97.5])
-    return (mean, float(lo), float(hi))
+    return (pt, float(lo), float(hi))
+
+
+def simulate_thermal_response(
+    patient: Any,
+    *,
+    t0: float,
+    elapsed_since_ind_s: float,
+    fluid_ml_hr: float,
+    active_warming: bool,
+    fluid_temp_c: float = 22.0,
+    horizons_min: Sequence[int] = (30, 60),
+) -> tuple[float, ...]:
+    """Advance ThermalModel from induction through t_eq and return temperature deltas at each horizon."""
+    from anasim.physiology.thermal import ThermalModel
+
+    patient.baseline_temp = t0
+    model = ThermalModel(patient)
+    warmer_target = 38.0 if active_warming else 0.0
+    dt = 10.0
+    temp = t0
+    for _ in range(max(0, round(elapsed_since_ind_s / dt))):
+        model.update_depth(temp, prop_ce=0.0, mac=1.0)
+        if fluid_ml_hr > 0.0:
+            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, fluid_temp_c, temp)
+        temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
+
+    # Re-anchor at recorded equilibrated probe temperature while retaining redistribution state.
+    temp = t0
+    step_targets = {int(h * 6): idx for idx, h in enumerate(horizons_min)}
+    max_step = max(step_targets, default=0)
+    deltas = [0.0] * len(horizons_min)
+    for step in range(1, max_step + 1):
+        model.update_depth(temp, prop_ce=0.0, mac=1.0)
+        if fluid_ml_hr > 0.0:
+            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, fluid_temp_c, temp)
+        temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
+        out_idx = step_targets.get(step)
+        if out_idx is not None:
+            deltas[out_idx] = float(temp - t0)
+    return tuple(deltas)
 
 
 def median_iqr(values: Sequence[float] | np.ndarray) -> tuple[float, float, float]:

@@ -89,12 +89,23 @@ def test_tci_pumps_predict_with_the_typical_patient(engine_factory, advance_time
     assert all(2.8 < ce < 5.2 for ce in sampled)
 
 
-@pytest.mark.parametrize(("drug", "c25"), [("morphine", 7.7 / 0.518), ("hydromorphone", 7.7 * 0.518)])
-def test_sampled_opioid_c25_reduces_engine_rate_by_one_quarter(engine_factory, drug, c25):
-    engine = engine_factory(config=SimulationConfig(patient_variability=True, rng_seed=3), start=True, **ADULT)
-    engine.pk[drug].state.ce_rr = c25 * engine.patient.variability.opioid_rate.c25
-    engine.step(0.1)
-    assert engine.state.rr == pytest.approx(0.75 * engine.patient.baseline_rr, abs=0.02)
+@pytest.mark.parametrize("drug", ["morphine", "hydromorphone"])
+def test_sampled_opioid_c25_scales_engine_respiratory_rate_depression(engine_factory, drug):
+    typical = engine_factory(config=SimulationConfig(patient_variability=False, rng_seed=3), start=True, **ADULT)
+    sampled = engine_factory(config=SimulationConfig(patient_variability=True, rng_seed=3), start=True, **ADULT)
+    scale = sampled.patient.variability.opioid_rate.c25
+    assert abs(scale - 1.0) > 0.05
+    base_ce = 10.0 if drug == "morphine" else 3.0
+    typical.pk[drug].state.ce_rr = base_ce
+    sampled.pk[drug].state.ce_rr = base_ce * scale
+    typical.step(0.1)
+    sampled.step(0.1)
+    assert typical.state.rr < typical.patient.baseline_rr - 1.0
+    unscaled = engine_factory(config=SimulationConfig(patient_variability=True, rng_seed=3), start=True, **ADULT)
+    unscaled.pk[drug].state.ce_rr = base_ce
+    unscaled.step(0.1)
+    assert abs(unscaled.state.rr - typical.state.rr) > 0.25
+    assert abs(sampled.state.rr - typical.state.rr) < 0.5 * abs(unscaled.state.rr - typical.state.rr)
 
 
 @pytest.mark.clinical

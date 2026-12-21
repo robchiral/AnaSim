@@ -68,7 +68,7 @@ def test_domain_corner_resting_stability(mode: str, label: str, overrides: dict[
     cfg = SimulationConfig(mode=mode, dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0)
     engine = engine_factory(config=cfg, start=True, **overrides)
     lac0 = engine.state.lactate
-    advance_time(engine, 300.0, dt=1.0, monitors=False)
+    advance_time(engine, 300.0, dt=5.0, monitors=False)
     _assert_finite_state(engine)
     s = engine.state
     assert not s.cardiac_arrest, f"{label} ({mode}) arrested at rest"
@@ -328,7 +328,7 @@ def test_composite_scenarios_are_step_size_invariant(
             advance_time(eng, 120.0, dt=dt, monitors=False)
         elif scenario_name == "pneumoperitoneum_pcv_low_cfr":
             eng = engine_factory(
-                config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=31),
+                config=SimulationConfig(mode="steady_state", dt=dt, rng_seed=31),
                 start=True,
                 coronary_flow_reserve=1.0,
             )
@@ -525,10 +525,10 @@ def test_blood_gas_warming_monotonicity_methb_bound_and_37c_continuity(engine_fa
     for site in ("arterial", "right_radial", "femoral", "pre_oxy", "post_oxy"):
         bg = va.draw_blood_gas(site)
         assert bg.sao2 + bg.methb_pct <= 100.15, f"{site} SaO2+MetHb > 100%"
-    assert va.draw_blood_gas("arterial").sao2 <= va.extracorporeal.state.upper_body_sao2 + 0.15
-    assert va.draw_blood_gas("femoral").sao2 <= va.extracorporeal.state.lower_body_sao2 + 0.15
-    assert va.draw_blood_gas("pre_oxy").sao2 <= va.extracorporeal.state.pre_oxy_so2 + 0.15
-    assert va.draw_blood_gas("post_oxy").sao2 <= va.extracorporeal.state.post_oxy_so2 + 0.15
+    assert va.draw_blood_gas("arterial").sao2 <= va.extracorporeal.state.upper_body_sao2 + 1e-6
+    assert va.draw_blood_gas("femoral").sao2 <= va.extracorporeal.state.lower_body_sao2 + 1e-6
+    assert va.draw_blood_gas("pre_oxy").sao2 < va.extracorporeal.state.pre_oxy_so2 - 0.10
+    assert va.draw_blood_gas("post_oxy").sao2 <= va.extracorporeal.state.post_oxy_so2 + 1e-6
 
     so2_around_37 = []
     for temp in (36.999, 37.0, 37.001):
@@ -751,8 +751,10 @@ def test_nonfinite_dt_guards_across_models_and_monitors():
         with pytest.raises(ValueError):
             spo2.step(bad_dt, sample, 98.0, 1.0)
         assert math.isfinite(art.step(sample, 80.0, 70.0, dt=bad_dt).pressure)
+        nmb.set_repeat(10.0, 0.0)
         nmb.step(bad_dt, 1.0, 1.0)
         assert nmb.reading is None or math.isfinite(nmb.reading.count)
+        assert nmb._next_start is None or math.isfinite(nmb._next_start)
         assert all(math.isfinite(v) for v in aw.step(bad_dt, 5.0, 0.0, 0.0))
         v_delta, _, _ = cryst.step(bad_dt, 80.0, 40.0, 1.0, 500.0)
         assert math.isfinite(v_delta)
@@ -806,7 +808,7 @@ def test_nonfinite_dt_guards_across_models_and_monitors():
     seq_guard = CircuitSequestration()
     fake_pk = SimpleNamespace(state=SimpleNamespace(c1=float("inf")), v1=5.0)
     seq_guard.step(1.0, 3.0, {"propofol": fake_pk})
-    assert seq_guard.adsorbed_mass.get("propofol", 0.0) == 0.0
+    assert seq_guard.adsorbed_mass == {}
     for bad in (float("nan"), float("inf"), -1.0):
         with pytest.raises(ValueError):
             GlucoseModel(lean_mass_kg=bad, ecf_l=14.0)
@@ -945,7 +947,7 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
     from anasim.physiology.toxicity import LocalAnestheticToxicity
 
     pt = Patient()
-    assert math.isfinite(RespiratoryModel(pt).step(1.0, 0.0, 0.0, 0.21, lung_volume_l=0.0).pa_co2)
+    assert math.isfinite(RespiratoryModel(pt).step(1.0, 0.0, 0.0, fio2=0.21, lung_volume_l=0.0).pa_co2)
     assert math.isfinite(SpO2Monitor().step_light(1.0, True, 1, 0.5, 0.5, 1.0, 98.0, math.inf, 1.0))
     for extreme_ph in (110.0, 500.0, -500.0):
         c_buf = PlasmaBuffers(42.0, 1.1).contents(extreme_ph)
@@ -967,14 +969,14 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
         CoagulationModel(act_sensitivity_scale=math.inf)
 
     # +inf inputs must saturate to upper bounds rather than collapsing to zero (sign inversion).
-    assert ClinicalResponseModel(age=40.0).tolerance(2.0, 0.0, intensity=math.inf) < 0.05
+    assert ClinicalResponseModel(age=40.0).tolerance(4.0, 4.0, intensity=math.inf) < 0.05
     tof_inf = TOFModel(pt)
     tof_inf._ce = 0.25
     assert tof_inf.pharyngeal_tone_fraction(mac_sevo=math.inf) < tof_inf.pharyngeal_tone_fraction(mac_sevo=0.0)
-    assert tof_inf.compute_tof_from_ce(0.0, neostigmine_ce=1.0, sux_ce=math.inf) == pytest.approx(100.0)
-    assert tof_inf.twitch_block(0.0, neostigmine_ce=1.0, sux_ce=math.inf) == pytest.approx(0.0)
+    assert tof_inf.compute_tof_from_ce(0.0, neostigmine_ce=100.0, sux_ce=math.inf) == pytest.approx(100.0)
+    assert tof_inf.twitch_block(0.0, neostigmine_ce=100.0, sux_ce=math.inf) == pytest.approx(0.0)
     tof_inf._ce = 0.0
-    tof_inf.neostigmine_ce = 1.0
+    tof_inf.neostigmine_ce = 100.0
     assert tof_inf.pharyngeal_tone_fraction(sux_ce=math.inf) == pytest.approx(1.0)
     assert math.isfinite(ThermalModel(pt).vasoconstriction_threshold(neuraxial_vc_shift_c=math.inf))
     assert antiarrhythmic_effects(3.0, 0.0, last_block=math.inf)[0] < antiarrhythmic_effects(3.0, 0.0, last_block=0.0)[0]
@@ -983,9 +985,9 @@ def test_atomic_setters_and_cross_subsystem_nonfinite_guards(engine_factory):
         1.0, neural_ce=0.0, cardiac_ce=math.inf, ph=7.4, propofol_ce=0.0,
         midazolam_ce=0.0, mac_sevo=0.0, motor_strength=1.0, cortical_function=1.0,
     )
-    assert lat.conduction_block > 0.5
-    assert CardiacPacemaker().capture_threshold_ma(ischemia=math.inf) > 10.0
-    assert pulse_ox_methemoglobin_spo2(math.inf, 0.0) >= 80.0
+    assert 0.5 < lat.conduction_block <= 1.0
+    assert 10.0 < CardiacPacemaker().capture_threshold_ma(ischemia=math.inf) < 200.0
+    assert 80.0 <= pulse_ox_methemoglobin_spo2(math.inf, 0.0) <= 100.0
     cyc = CardiacCycle()
     sample = cyc.step(0.5, hr=math.inf, rhythm_type=RhythmType.SINUS)
     assert sample.organized and math.isfinite(sample.measured_hr) and sample.measured_hr > 0.0

@@ -243,6 +243,14 @@ def test_recorder_rejects_invalid_sample_interval(tmp_path, interval):
         DataRecorder(output_dir=str(tmp_path), sample_interval_sec=interval)
 
 
+@pytest.mark.invariant
+@pytest.mark.parametrize("bad_dir", ["", "   "])
+def test_data_recorder_rejects_empty_or_whitespace_output_dir(bad_dir):
+    """DataRecorder rejects empty or whitespace-only output_dir."""
+    with pytest.raises(ValueError, match="output_dir"):
+        DataRecorder(output_dir=bad_dir)
+
+
 def test_cli_headless_writes_final_arrest_row_on_irreversible_arrest(tmp_path, monkeypatch):
     """Headless CLI flushes the final irreversible-arrest row between intervals without duplicating boundary rows."""
     orig_start = SimulationEngine.start
@@ -314,11 +322,9 @@ def test_cli_headless_flushes_csv_row_on_remainder_step_arrest(engine_factory, t
     assert rows[-1]["cardiac_arrest"] in ("True", "1")
 
 
-def test_cli_blank_record_dir_exits_cleanly_and_nonfinite_vitals_render_dashes(capsys):
-    """Blank --record-dir exits cleanly with status 1, and non-finite HR/SpO2 format as '--'."""
-    from anasim.cli import _format_status_vitals
-    from anasim.core.state import SimulationState
-
+@pytest.mark.invariant
+def test_cli_blank_record_dir_exits_cleanly(capsys):
+    """Blank --record-dir exits cleanly with status 1."""
     with pytest.raises(SystemExit) as err:
         run_headless(SimpleNamespace(
             config=None, duration=0.1, record=True, record_dir="   ", record_interval=1.0,
@@ -326,10 +332,29 @@ def test_cli_blank_record_dir_exits_cleanly_and_nonfinite_vitals_render_dashes(c
     assert err.value.code == 1
     assert "Recording failed:" in capsys.readouterr().err
 
+
+@pytest.mark.invariant
+def test_cli_nonfinite_vitals_render_dashes():
+    """Non-finite HR, MAP, and SpO2 values format as '--' in CLI status output."""
+    from anasim.cli import _format_status_vitals
+    from anasim.core.state import SimulationState
+
     st = SimulationState()
     st.display_hr = float("nan")
     st.art_map = float("nan")
     st.display_spo2 = float("inf")
     st.spo2_signal_valid = True
-    hr_text, map_text, spo2_text = _format_status_vitals(st, True)
-    assert (hr_text, map_text, spo2_text) == ("--", "--", "--")
+    assert _format_status_vitals(st, True) == ("--", "--", "--")
+
+
+def test_cli_zero_duration_record_logs_initial_row(tmp_path):
+    """CLI --duration 0 --record logs the initial t=0 state row."""
+    run_headless(SimpleNamespace(
+        config=None, duration=0.0, record=True, record_dir=str(tmp_path), record_interval=1.0,
+    ))
+    csvs = list(tmp_path.glob("*.csv"))
+    assert len(csvs) == 1
+    with open(csvs[0], newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 1
+    assert float(rows[0]["time"]) == pytest.approx(0.0, abs=1e-9)

@@ -281,8 +281,8 @@ class PulmonaryEmbolismModel:
         # Hydrostatic entrainment gradient: raising CVP (directly or via PEEP-transmitted
         # right-atrial pressure) reduces venous air suction; low/negative CVP increases it.
         # Only add a PEEP proxy when measured CVP is unavailable to avoid double-counting PEEP.
-        if cvp_mmhg is not None and math.isfinite(cvp_mmhg):
-            eff_venous = clamp(float(cvp_mmhg), -4.0, 30.0)
+        if cvp_mmhg is not None and not math.isnan(cvp_mmhg):
+            eff_venous = clamp_finite(float(cvp_mmhg), -4.0, 30.0, 5.0)
         else:
             eff_venous = 5.0 + 0.40 * clamp_finite(peep_cmh2o, 0.0, 30.0, 0.0)
         pos_head_mmhg = 13.0 if self._last_position != "left_lateral" else 11.0

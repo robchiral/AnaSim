@@ -137,6 +137,30 @@ def _eval_abg_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _eval_aline_pp_job(job: tuple[dict[str, Any], float, float, float, float, float]) -> dict[str, Any]:
+    row, base_map, base_hr, obs_map, obs_hr, obs_pp = job
+    # Mirror vitaldb_pulse_pressure.py: evaluate AnaSim's arterial compliance model at
+    # recorded intraoperative MAP/HR and anesthetized steady-state SV.
+    patient = patient_from_mover(row, baseline_map=base_map, baseline_hr=base_hr, use_preop_labs=False)
+    eng = SimulationEngine(patient, SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
+    eng.start()
+    mod_sbp, mod_dbp = eng.arterial_waveform.reference_pressures(
+        obs_map,
+        eng.hemo.state.sv,
+        obs_hr,
+        pulse_pressure_factor=eng.hemo.state.pulse_pressure_factor,
+        static_pressure=eng.hemo.state.venous_pressure,
+    )
+    mod_pp = float(mod_sbp - mod_dbp)
+    return {
+        "age": float(row["age"]),
+        "obs_map": obs_map,
+        "obs_pp": obs_pp,
+        "mod_pp": mod_pp,
+        "pp_err": mod_pp - obs_pp,
+    }
+
+
 def _evaluate_pulse_pressure(
     cohort: list[dict[str, Any]],
     *,
@@ -144,6 +168,7 @@ def _evaluate_pulse_pressure(
     max_nibp: int,
     max_aline: int,
     seed: int,
+    workers: int = 1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rng = np.random.default_rng(seed)
     perm = rng.permutation(len(cohort))
@@ -218,9 +243,9 @@ def _evaluate_pulse_pressure(
             }
         )
 
-    aline_res: list[dict[str, Any]] = []
+    aline_jobs: list[tuple[dict[str, Any], float, float, float, float, float]] = []
     for row in aline_cands:
-        if len(aline_res) >= max_aline:
+        if len(aline_jobs) >= max_aline:
             break
         lid = row["log_id"]
         t_ind = row["t_induction"]
@@ -282,28 +307,13 @@ def _evaluate_pulse_pressure(
         base_map = pre_maps[-1][1] if pre_maps else float(np.clip(obs_map / 0.80, 70.0, 150.0))
         base_hr = float(np.median(pre_hrs)) if pre_hrs else 72.0
         obs_hr = float(np.median(intra_hrs)) if intra_hrs else base_hr
-        # Mirror vitaldb_pulse_pressure.py: evaluate AnaSim's arterial compliance model at
-        # recorded intraoperative MAP/HR and anesthetized steady-state SV.
-        patient = patient_from_mover(row, baseline_map=base_map, baseline_hr=base_hr, use_preop_labs=False)
-        eng = SimulationEngine(patient, SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1))
-        eng.start()
-        mod_sbp, mod_dbp = eng.arterial_waveform.reference_pressures(
-            obs_map,
-            eng.hemo.state.sv,
-            obs_hr,
-            pulse_pressure_factor=eng.hemo.state.pulse_pressure_factor,
-            static_pressure=eng.hemo.state.venous_pressure,
-        )
-        mod_pp = float(mod_sbp - mod_dbp)
-        aline_res.append(
-            {
-                "age": float(row["age"]),
-                "obs_map": obs_map,
-                "obs_pp": obs_pp,
-                "mod_pp": mod_pp,
-                "pp_err": mod_pp - obs_pp,
-            }
-        )
+        aline_jobs.append((row, base_map, base_hr, obs_map, obs_hr, obs_pp))
+
+    if workers > 1 and len(aline_jobs) > 1:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            aline_res = list(ex.map(_eval_aline_pp_job, aline_jobs, chunksize=8))
+    else:
+        aline_res = [_eval_aline_pp_job(job) for job in aline_jobs]
     return awake_res, aline_res
 
 
@@ -324,7 +334,12 @@ def run(
         where="has_cpb = 0 AND has_olv = 0 AND asa <= 3 AND t_induction IS NOT NULL",
     )
     awake_pp, aline_pp = _evaluate_pulse_pressure(
-        cohort, mover_dir=mover_dir, max_nibp=max_nibp, max_aline=max_aline, seed=seed
+        cohort,
+        mover_dir=mover_dir,
+        max_nibp=max_nibp,
+        max_aline=max_aline,
+        seed=seed,
+        workers=max(1, workers),
     )
 
     # Part B: Intraoperative arterial blood gases (A-line non-CPB non-OLV cases)
@@ -332,10 +347,16 @@ def run(
     abg_by_id = {r["log_id"]: r for r in abg_cohort}
 
     con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids (LOG_ID VARCHAR, t_ind TIMESTAMP, t_stop TIMESTAMP)")
-    con.executemany(
-        "INSERT INTO ids VALUES (?, ?, ?)",
-        [(r["log_id"], r["t_induction"], r["t_an_stop"]) for r in abg_cohort],
+    con.execute(
+        "CREATE TEMP TABLE ids AS SELECT "
+        "unnest(?::VARCHAR[]) AS LOG_ID, "
+        "unnest(?::TIMESTAMP[]) AS t_ind, "
+        "unnest(?::TIMESTAMP[]) AS t_stop",
+        [
+            [r["log_id"] for r in abg_cohort],
+            [r["t_induction"] for r in abg_cohort],
+            [r["t_an_stop"] for r in abg_cohort],
+        ],
     )
     from validation.mover.mover_data import _emr_csv
 

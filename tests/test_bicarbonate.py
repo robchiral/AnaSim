@@ -167,10 +167,12 @@ def test_bicarbonate_bolus_stable_during_floor_clamped_acidosis(engine_factory, 
     for _ in range(25):
         acid.resp.remove_buffer_base(40.0)
         advance_time(acid, 1.0, dt=1.0, monitors=False)
-    assert acid.resp._unbuffered_acid_meq > 20.0
+    debt_before = acid.resp._unbuffered_acid_meq
+    assert debt_before > 20.0
     acid.hemo.add_volume(50.0, label="bicarbonate")
     advance_time(acid, 1.0, dt=1.0, monitors=False)
     assert math.isfinite(acid.state.ph) and 5.0 <= acid.state.ph <= 7.8
+    assert acid.resp._unbuffered_acid_meq < debt_before - 20.0
 
 
 @pytest.mark.invariant
@@ -409,26 +411,10 @@ def test_blumberg_1988_esrd_hyperkalemia_bicarbonate_minimal(engine_factory, adv
     esrd.hemo.fluids.cell_k_mmol *= scale
     advance_time(esrd, 60.0, dt=5.0, monitors=False)
     ctrl = copy.deepcopy(esrd)
-    # First 10 min (40 mEq) exercises full engine wiring; remaining 50 min (200 mEq) steps FluidBalance directly.
-    for _ in range(60):
-        esrd.hemo.add_volume(40.0 / 60.0, label="bicarbonate")
+    for _ in range(360):
+        esrd.hemo.add_volume(240.0 / 360.0, label="bicarbonate")
         advance_time(esrd, 10.0, dt=10.0, monitors=False)
         advance_time(ctrl, 10.0, dt=10.0, monitors=False)
-    for _ in range(50):
-        esrd.hemo.add_volume(4.0, label="bicarbonate")
-        for eng in (esrd, ctrl):
-            eng.hemo.fluids.step(
-                60.0, ph=eng.state.ph, paco2=eng.state.pa_co2,
-                resting_paco2=eng.resp.paco2_setpoint,
-                renal_function=eng.patient.renal_function,
-                renal_perfusion=eng.hemo.renal_perfusion,
-                hepatic_function=eng.patient.hepatic_function,
-                oxygen_supply=1.0, epinephrine=0.0,
-                temp_c=eng.state.temp_c,
-            )
-    for eng in (esrd, ctrl):
-        eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
-        advance_time(eng, 60.0, dt=10.0, monitors=False)
     assert esrd.state.ph > ctrl.state.ph + 0.07
     assert esrd.state.hco3 > ctrl.state.hco3 + 9.0
     assert esrd.state.sodium > ctrl.state.sodium + 3.5

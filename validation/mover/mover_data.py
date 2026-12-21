@@ -671,8 +671,7 @@ def load_meds_for_logs(
         return {}
     _, meds_path = ensure_cache(mover_dir, cache_dir)
     con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids (log_id VARCHAR)")
-    con.executemany("INSERT INTO ids VALUES (?)", [(lid,) for lid in log_ids])
+    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS log_id", [list(log_ids)])
     cur = con.execute(
         f"""
         SELECT m.log_id, m.ts, m.drug, m.kind, m.val, m.unit, m.action
@@ -729,8 +728,7 @@ def load_flowsheet_subset(
             f"strict_mode=false, union_by_name=true)"
         )
     con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids (LOG_ID VARCHAR)")
-    con.executemany("INSERT INTO ids VALUES (?)", [(lid,) for lid in log_ids])
+    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     name_filter = ""
     if display_names:
         quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
@@ -776,8 +774,7 @@ def find_log_ids_with_display_names(
             f"strict_mode=false, union_by_name=true)"
         )
     con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids (LOG_ID VARCHAR)")
-    con.executemany("INSERT INTO ids VALUES (?)", [(lid,) for lid in log_ids])
+    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
     rows = con.execute(
         f"""
@@ -829,8 +826,7 @@ def load_flowsheet_values_all_splits(
             f"strict_mode=false, union_by_name=true)"
         )
     con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids (LOG_ID VARCHAR)")
-    con.executemany("INSERT INTO ids VALUES (?)", [(lid,) for lid in log_ids])
+    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
     rows = con.execute(
         f"""

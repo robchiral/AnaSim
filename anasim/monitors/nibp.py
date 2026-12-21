@@ -18,9 +18,9 @@ class NIBPMonitor:
     """Simulate an oscillometric NIBP cuff."""
 
     def __init__(self, interval_min: float = 5.0, rng=None):
-        if not math.isfinite(interval_min) or interval_min <= 0.0:
+        if isinstance(interval_min, bool) or not math.isfinite(interval_min) or interval_min <= 0.0:
             raise ValueError("interval_min must be finite and greater than zero")
-        self.interval = interval_min * 60.0
+        self.interval = float(interval_min) * 60.0
         self.is_cycling = False
         self.is_inflating = False
         self.cuff_pressure = 0.0
@@ -79,7 +79,7 @@ class NIBPMonitor:
         paced_capture: bool = False,
     ) -> float:
         """Advance a cuff cycle; current_time is the end of the step."""
-        if not math.isfinite(dt) or dt <= 0.0:
+        if isinstance(dt, bool) or not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("NIBP monitor dt must be greater than zero")
 
         if not self.is_cycling:

@@ -1,4 +1,4 @@
-"""Esmolol, labetalol, and glycopyrrolate through the engine and circulation; docstrings cite each bound."""
+"""Esmolol, labetalol, glycopyrrolate, atropine, ephedrine, milrinone, and neostigmine through the engine and circulation; docstrings cite each bound."""
 
 import copy
 
@@ -126,9 +126,10 @@ def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory, 
     Competitive beta-1 block shifts the epinephrine chronotropy curve right.
     """
     base_engine = _tiva(engine_factory)
-    # Let remifentanil wash out once, then branch for control vs esmolol.
+    # Clear remifentanil and settle once, then branch for control vs esmolol.
     base_engine.set_drug_rate("remi", 0.0)
-    advance_time(base_engine, 900, dt=2.0, monitors=False)
+    base_engine.pk["remi"].reset()
+    advance_time(base_engine, 120, dt=2.0, monitors=False)
 
     responses = {}
     for esmolol_mg in (0.0, 70.0):
@@ -310,6 +311,7 @@ def test_atropine_chronotropic_response_declines_with_age(engine_factory, advanc
     assert (elderly.state.hr - elderly.patient.baseline_hr) < 0.78 * young_rise
 
 
+@pytest.mark.invariant
 def test_beta_blockers_do_not_spike_map_under_induction_drugs(engine_factory, advance_time):
     """Esmolol and labetalol do not paradoxically raise MAP during propofol or etomidate induction."""
     for hypnotic, h_dose, blockers in (
@@ -608,3 +610,37 @@ def test_esmolol_preserves_beta2_bronchodilation_more_than_labetalol(engine_fact
     advance_time(esmo, 240.0, dt=2.0, monitors=False)
     advance_time(labet, 240.0, dt=2.0, monitors=False)
     assert esmo.state.bronchospasm < labet.state.bronchospasm - 0.08
+
+
+@pytest.mark.clinical
+def test_kanaya_2002_propofol_enhances_ephedrine_over_sevoflurane(engine_factory, advance_time):
+    """Kanaya 2002 (n=30, 0.1 mg/kg IV ephedrine): propofol anesthesia enhances the
+    pressor response compared with awake and 2% sevoflurane states."""
+    rises = {}
+    for arm in ("awake", "sevo", "propofol"):
+        mode = "awake" if arm == "awake" else "steady_state"
+        maint = "balanced" if arm == "sevo" else "tiva"
+        eng = engine_factory(
+            config=SimulationConfig(mode=mode, maint_type=maint, dt=1.0, rng_seed=1),
+            start=True, age=42.0, weight=58.0, height=162.0, sex="female",
+            baseline_map=85.0, baseline_hr=68.0,
+        )
+        if arm != "awake":
+            eng.infusion_rates["remi"] = 0.0
+            r = eng.pk["remi"]
+            r.state.c1 = r.state.c2 = r.state.c3 = r.state.ce = 0.0
+            if arm == "sevo":
+                eng.set_vaporizer(2.3)
+            else:
+                eng.infusion_rates["propofol"] = 0.100 * 58.0 / 60.0
+            advance_time(eng, 360.0, dt=2.0, monitors=False)
+        m0 = eng.state.map
+        eng.give_drug_bolus("ephedrine", 0.1 * 58.0)
+        peak = m0
+        for _ in range(150):
+            advance_time(eng, 2.0, dt=2.0, monitors=False)
+            peak = max(peak, eng.state.map)
+        rises[arm] = peak - m0
+
+    assert rises["propofol"] > rises["sevo"] + 3.0
+    assert rises["propofol"] > rises["awake"] + 3.0

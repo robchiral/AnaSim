@@ -64,28 +64,19 @@ def recirculation_fraction(
     native venous return so mass conservation holds even when pump flow exceeds CO,
     and reaches 1.0 when native cardiac output stops (no net systemic delivery).
     """
-    if not math.isfinite(blood_flow_l_min) or blood_flow_l_min <= 1e-6:
+    if math.isnan(blood_flow_l_min) or blood_flow_l_min <= 1e-6:
         return 0.0
-    if not math.isfinite(native_co_l_min) or native_co_l_min <= 1e-6:
+    if math.isnan(native_co_l_min) or native_co_l_min <= 1e-6:
         return 1.0
+    if math.isinf(blood_flow_l_min):
+        return 1.0 if not math.isinf(native_co_l_min) else 0.5
+    if math.isinf(native_co_l_min):
+        return 0.0
     qb = blood_flow_l_min
     ratio = min(qb / native_co_l_min, 1e6)
     k = _RECIRC_GEOM.get(cannulation, 0.28)
     raw = 1.0 - 1.0 / (1.0 + k * (ratio ** 1.30) + 0.12 * (ratio ** 3.0))
     return clamp(raw, 0.0, 1.0)
-
-
-def volatile_membrane_permeability(membrane_type: MembraneType) -> float:
-    """Relative volatile anesthetic transfer permeability (Wiesenack 2002; Prasser 2008).
-
-    Microporous polypropylene CPB oxygenators equilibrate volatile agents rapidly
-    through gas-filled pores; plasma-tight PMP diffusion membranes impose a solid
-    0.05 um barrier with roughly 10-fold lower in-vivo uptake (Wiesenack 2002;
-    Philipp 2002) and ~3-fold higher 30-60 min wash-out retention (Prasser 2008).
-    """
-    if membrane_type == MembraneType.MICROPOROUS:
-        return 1.0
-    return 0.009
 
 
 def volatile_membrane_conductance(
@@ -101,14 +92,12 @@ def volatile_membrane_conductance(
     (Wiesenack 2002), ~40-50% 30-60 min sevoflurane wash-out retention (Prasser 2008),
     and nonzero ex-vivo PMP loop transfer across 1-10 L/min sweep (Morales Castro 2026).
     """
-    area_raw = float(area_m2)
-    if not math.isfinite(area_raw) or area_raw <= 0.0:
+    area = clamp_finite(area_m2, 0.0, 10.0, 0.0)
+    if area <= 0.0:
         return 0.0
-    area = min(10.0, area_raw)
     if membrane_type == MembraneType.MICROPOROUS:
         return 10.0 * area
-    sweep_raw = float(sweep_gas_l_min)
-    sweep = 3.0 if not math.isfinite(sweep_raw) else clamp(sweep_raw, 0.1, 16.0)
+    sweep = clamp_finite(sweep_gas_l_min, 0.1, 16.0, 3.0)
     sweep_scale = clamp((sweep / 3.0) ** 0.25, 0.65, 1.40)
     return 0.090 * area * sweep_scale
 
@@ -407,35 +396,35 @@ class MembraneOxygenator:
             + temp_c
             + dpg_fraction
         ):
-            qb = float(blood_flow_l_min) if blood_flow_l_min > 0.0 else 0.0
-            qs = float(sweep_gas_l_min) if sweep_gas_l_min > 0.0 else 0.0
+            qb = clamp(float(blood_flow_l_min), 0.0, 100.0)
+            qs = clamp(float(sweep_gas_l_min), 0.0, 100.0)
             sweep_fio2 = clamp(float(sweep_fio2), 0.0, 1.0)
             sweep_fco2 = clamp(float(sweep_fco2), 0.0, 0.2)
-            co2_in_mmol_l = float(co2_in_mmol_l) if co2_in_mmol_l > 0.01 else 0.01
-            o2_in_l_l = float(o2_in_l_l) if o2_in_l_l > 0.0 else 0.0
-            base_in_meq_l = float(base_in_meq_l)
+            co2_in_mmol_l = clamp(float(co2_in_mmol_l), 0.01, 500.0)
+            o2_in_l_l = clamp(float(o2_in_l_l), 0.0, 2.0)
+            base_in_meq_l = clamp(float(base_in_meq_l), -200.0, 500.0)
             methb = clamp(float(methb_fraction), 0.0, 0.85)
             frac_scale = 1.0 - methb
-            hb_o2 = (float(hb_g_dl) if hb_g_dl > 0.0 else 0.0) * frac_scale
+            hb_o2 = clamp(float(hb_g_dl), 0.0, 30.0) * frac_scale
             temp_c = clamp(float(temp_c), 10.0, 45.0)
             dpg_fraction = clamp01(float(dpg_fraction))
         else:
-            qb = max(0.0, float(blood_flow_l_min)) if math.isfinite(blood_flow_l_min) else 0.0
-            qs = max(0.0, float(sweep_gas_l_min)) if math.isfinite(sweep_gas_l_min) else 0.0
-            sweep_fio2 = clamp(float(sweep_fio2), 0.0, 1.0) if math.isfinite(sweep_fio2) else 0.21
-            sweep_fco2 = clamp(float(sweep_fco2), 0.0, 0.2) if math.isfinite(sweep_fco2) else 0.0
-            co2_in_mmol_l = max(0.01, float(co2_in_mmol_l)) if math.isfinite(co2_in_mmol_l) else 22.0
-            o2_in_l_l = max(0.0, float(o2_in_l_l)) if math.isfinite(o2_in_l_l) else 0.15
-            base_in_meq_l = float(base_in_meq_l) if math.isfinite(base_in_meq_l) else 48.0
-            methb = clamp(float(methb_fraction), 0.0, 0.85) if math.isfinite(methb_fraction) else 0.0
+            qb = clamp_finite(blood_flow_l_min, 0.0, 100.0, 0.0)
+            qs = clamp_finite(sweep_gas_l_min, 0.0, 100.0, 0.0)
+            sweep_fio2 = clamp_finite(sweep_fio2, 0.0, 1.0, 0.21)
+            sweep_fco2 = clamp_finite(sweep_fco2, 0.0, 0.2, 0.0)
+            co2_in_mmol_l = clamp_finite(co2_in_mmol_l, 0.01, 500.0, 22.0)
+            o2_in_l_l = clamp_finite(o2_in_l_l, 0.0, 2.0, 0.15)
+            base_in_meq_l = clamp_finite(base_in_meq_l, -200.0, 500.0, 48.0)
+            methb = clamp_finite(methb_fraction, 0.0, 0.85, 0.0)
             frac_scale = 1.0 - methb
-            hb_o2 = (max(0.0, float(hb_g_dl)) if math.isfinite(hb_g_dl) else 0.0) * frac_scale
-            temp_c = clamp(float(temp_c), 10.0, 45.0) if math.isfinite(temp_c) else 37.0
-            dpg_fraction = clamp01(float(dpg_fraction)) if math.isfinite(dpg_fraction) else 1.0
+            hb_o2 = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale
+            temp_c = clamp_finite(temp_c, 10.0, 45.0, 37.0)
+            dpg_fraction = clamp_finite(dpg_fraction, 0.0, 1.0, 1.0)
         area = (
             self.area_m2
-            if area_m2 is None or not math.isfinite(area_m2)
-            else max(0.2, float(area_m2))
+            if area_m2 is None or math.isnan(area_m2)
+            else clamp_finite(area_m2, 0.2, 10.0, self.area_m2)
         )
         temp_p50_now = temperature_p50(temp_c) if _temp_p50 is None else _temp_p50
         pco2_scale = temperature_pco2_scale(temp_c) if _pco2_scale is None else _pco2_scale
@@ -478,7 +467,7 @@ class MembraneOxygenator:
 
         # Intrinsic + transit-time shunt rises smoothly above the oxygenator's rated flow.
         rated_flow = _RATED_FLOW_PER_M2 * area
-        overload = max(0.0, qb / max(0.5, rated_flow) - 1.0)
+        overload = clamp(qb / max(0.5, rated_flow) - 1.0, 0.0, 100.0)
         shunt = clamp(_BASE_MEMBRANE_SHUNT + 0.08 * (overload ** 1.4), 0.0, 0.35)
         qb_eff = qb * (1.0 - shunt)
 
@@ -589,21 +578,18 @@ class MembraneOxygenator:
         Returns (pass_result, recirculation_fraction).
         """
         recirc = recirculation_fraction(blood_flow_l_min, native_co_l_min, cannulation)
-        temp_c = clamp(float(temp_c), 10.0, 45.0) if math.isfinite(temp_c) else 37.0
-        venous_co2_mmol_l = max(0.0, float(venous_co2_mmol_l)) if math.isfinite(venous_co2_mmol_l) else 22.0
-        venous_o2_l_l = max(0.0, float(venous_o2_l_l)) if math.isfinite(venous_o2_l_l) else 0.14
+        qb_clamped = clamp_finite(blood_flow_l_min, 0.0, 100.0, 0.0)
+        qs_clamped = clamp_finite(sweep_gas_l_min, 0.0, 100.0, 0.0)
+        temp_c = clamp_finite(temp_c, 10.0, 45.0, 37.0)
+        venous_co2_mmol_l = clamp_finite(venous_co2_mmol_l, 0.01, 500.0, 22.0)
+        venous_o2_l_l = clamp_finite(venous_o2_l_l, 0.0, 2.0, 0.14)
         if recirc >= 1.0 - 1e-9:
             # Zero native venous return yields zero net patient O2/CO2 transfer; with active
             # blood and sweep flow, the recirculating loop equilibrates with sweep gas.
-            if (
-                not math.isfinite(blood_flow_l_min)
-                or blood_flow_l_min <= 1e-6
-                or not math.isfinite(sweep_gas_l_min)
-                or sweep_gas_l_min <= 1e-6
-            ):
+            if qb_clamped <= 1e-6 or qs_clamped <= 1e-6:
                 result = self.solve_pass(
                     0.0,
-                    sweep_gas_l_min,
+                    qs_clamped,
                     sweep_fio2,
                     venous_co2_mmol_l,
                     venous_o2_l_l,
@@ -620,13 +606,13 @@ class MembraneOxygenator:
                     methb_fraction=methb_fraction,
                 )
                 return result, 1.0
-            fco2_eq = clamp(float(sweep_fco2), 0.0, 0.2) if math.isfinite(sweep_fco2) else 0.0
-            fio2_eq = clamp(float(sweep_fio2), 0.0, max(0.0, 1.0 - fco2_eq)) if math.isfinite(sweep_fio2) else 0.21
-            methb_eq = clamp(float(methb_fraction), 0.0, 0.85) if math.isfinite(methb_fraction) else 0.0
+            fco2_eq = clamp_finite(sweep_fco2, 0.0, 0.2, 0.0)
+            fio2_eq = clamp_finite(sweep_fio2, 0.0, max(0.0, 1.0 - fco2_eq), 0.21)
+            methb_eq = clamp_finite(methb_fraction, 0.0, 0.85, 0.0)
             frac_scale_eq = 1.0 - methb_eq
-            hb_o2_eq = (max(0.0, float(hb_g_dl)) if math.isfinite(hb_g_dl) else 0.0) * frac_scale_eq
-            dpg_eq = clamp01(float(dpg_fraction)) if math.isfinite(dpg_fraction) else 1.0
-            base_eq = float(base_meq_l) if math.isfinite(base_meq_l) else 48.0
+            hb_o2_eq = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale_eq
+            dpg_eq = clamp_finite(dpg_fraction, 0.0, 1.0, 1.0)
+            base_eq = clamp_finite(base_meq_l, -200.0, 500.0, 48.0)
             temp_p50_eq = temperature_p50(temp_c)
             pco2_scale_eq = temperature_pco2_scale(temp_c)
             o2_sol_eq = temperature_o2_solubility(temp_c)
@@ -714,22 +700,22 @@ class MembraneOxygenator:
         pco2_scale_vv = temperature_pco2_scale(temp_c)
         o2_sol_vv = temperature_o2_solubility(temp_c)
 
-        qb = float(blood_flow_l_min)
-        qs = float(sweep_gas_l_min)
-        sweep_fio2_vv = clamp(float(sweep_fio2), 0.0, 1.0) if math.isfinite(sweep_fio2) else 0.21
-        sweep_fco2_vv = clamp(float(sweep_fco2), 0.0, 0.2) if math.isfinite(sweep_fco2) else 0.0
-        base_in_vv = float(base_meq_l) if math.isfinite(base_meq_l) else 48.0
+        qb = qb_clamped
+        qs = qs_clamped
+        sweep_fio2_vv = clamp_finite(sweep_fio2, 0.0, 1.0, 0.21)
+        sweep_fco2_vv = clamp_finite(sweep_fco2, 0.0, 0.2, 0.0)
+        base_in_vv = clamp_finite(base_meq_l, -200.0, 500.0, 48.0)
         area_vv = (
             self.area_m2
-            if area_m2 is None or not math.isfinite(area_m2)
-            else max(0.2, float(area_m2))
+            if area_m2 is None or math.isnan(area_m2)
+            else clamp_finite(area_m2, 0.2, 10.0, self.area_m2)
         )
-        methb_vv = clamp(float(methb_fraction), 0.0, 0.85) if math.isfinite(methb_fraction) else 0.0
+        methb_vv = clamp_finite(methb_fraction, 0.0, 0.85, 0.0)
         frac_scale_vv = 1.0 - methb_vv
-        hb_o2_vv = (max(0.0, float(hb_g_dl)) if math.isfinite(hb_g_dl) else 0.0) * frac_scale_vv
-        dpg_vv = clamp01(float(dpg_fraction)) if math.isfinite(dpg_fraction) else 1.0
+        hb_o2_vv = clamp_finite(hb_g_dl, 0.0, 30.0, 0.0) * frac_scale_vv
+        dpg_vv = clamp_finite(dpg_fraction, 0.0, 1.0, 1.0)
         rated_flow = _RATED_FLOW_PER_M2 * area_vv
-        overload = max(0.0, qb / max(0.5, rated_flow) - 1.0)
+        overload = clamp(qb / max(0.5, rated_flow) - 1.0, 0.0, 100.0)
         shunt = clamp(_BASE_MEMBRANE_SHUNT + 0.08 * (overload ** 1.4), 0.0, 0.35)
         one_minus_shunt = 1.0 - shunt
         qb_eff = qb * one_minus_shunt

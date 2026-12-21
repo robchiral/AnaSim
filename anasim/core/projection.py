@@ -34,6 +34,7 @@ from anasim.physiology.airway_crisis import ESOPHAGEAL_RETURN_FRACTION
 from anasim.physiology.malignant_hyperthermia import dantrolene_twitch_fraction
 from anasim.physiology.methemoglobin import methylene_blue_propofol_ec50_scale
 from anasim.physiology.resuscitation import (
+    COMPRESSION_DUTY,
     compression_mean_pressure,
     compression_pressures,
     compression_quality_factors,
@@ -44,7 +45,9 @@ from anasim.physiology.toxicity import FLUMAZENIL_KB_NG_ML, NALOXONE_KB_NG_ML
 from .constants import CMH2O_TO_MMHG
 from .enums import PULSELESS_RHYTHMS, RhythmType
 from .state import AirwayType, SimulationState
-from .utils import clamp, clamp01
+from .utils import clamp, clamp01, clamp_finite
+
+_COMP_MEAN_FRAC = 2.0 * COMPRESSION_DUTY / math.pi
 
 if TYPE_CHECKING:
     from anasim.monitors.arterial import ArterialPressureSample
@@ -777,6 +780,93 @@ def bis_effective_hypnotic_ce(engine: SimulationEngine, mac_sevo: float | None =
     ))
 
 
+def depth_monitor_inputs(
+    engine: SimulationEngine, mac_sevo: float,
+) -> tuple[tuple[float, float, float, float], float, float]:
+    """Compute (bis_hypnotic_inputs, loss_of_response, stimulus_tolerance) in one shared state pass."""
+    state = engine.state
+    prop_state = engine._pk_propofol.state
+    prop_raw = prop_state.ce
+    prop_resp = prop_state.ce_response
+    eto_raw = engine._pk_etomidate.state.ce
+    midaz_raw = effective_midazolam_ce(engine)
+    mb_ce = state.methylene_blue_ce
+    mb_prop_scale = methylene_blue_propofol_ec50_scale(mb_ce) if mb_ce > 0.0 else 1.0
+    mb_div = mb_prop_scale if mb_prop_scale > 0.5 else 0.5
+
+    expected_bis = _expected_bis_hypnotic_ce(engine, prop_raw, eto_raw, midaz_raw)
+    hyp_ce = state.hypnotic_ce
+    if abs(hyp_ce - expected_bis) > 1e-9:
+        bis_inputs = (_nonneg_drug_value(hyp_ce), 0.0, 0.0, 0.0)
+    else:
+        bis_inputs = (
+            (prop_raw / mb_div) if prop_raw > 0.0 else 0.0,
+            0.0,
+            eto_raw if eto_raw > 0.0 else 0.0,
+            midaz_raw if midaz_raw > 0.0 else 0.0,
+        )
+
+    resp_model = engine.response
+    opioid_ce = state.opioid_ce
+    mac_n2o = state.mac_n2o
+    ket_ce = state.ketamine_ce
+    dex_resp = engine._pk_dexmedetomidine.state.ce_response
+    no_adj = eto_raw <= 0.0 and midaz_raw <= 0.0
+
+    prop_loc = PROPOFOL_LOC_TRANSFER * prop_resp / mb_div
+    loc_hyp = (
+        (prop_loc if prop_loc > 0.0 else 0.0)
+        if no_adj
+        else hypnotic_equivalent(
+            prop_loc, eto_raw, midaz_raw, engine.midazolam_c50, resp_model.age_factor,
+            mac_sevo=mac_sevo,
+        )
+    )
+    drug_loc = resp_model.loss_of_response(
+        loc_hyp, opioid_ce, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
+        ce_ketamine=ket_ce, ce_dex=dex_resp, include_dex_sedation=True,
+    )
+
+    if (mac_sevo <= 0.0 or midaz_raw <= 0.0) and mb_prop_scale >= 1.0 - 1e-9:
+        nox_hyp = float(state.hypnotic_response_ce)
+    else:
+        expected_iv = (
+            (prop_resp if prop_resp > 0.0 else 0.0)
+            if no_adj
+            else float(hypnotic_equivalent(
+                prop_resp, eto_raw, midaz_raw, engine.midazolam_c50, resp_model.noxious_age_factor, noxious=True,
+            ))
+        )
+        if abs(state.hypnotic_response_ce - expected_iv) > 1e-9:
+            val = float(state.hypnotic_response_ce)
+            nox_hyp = val if math.isfinite(val) and val > 0.0 else (1e9 if val > 0.0 else 0.0)
+        else:
+            prop_eff = (prop_resp / mb_div) if prop_resp > 0.0 else 0.0
+            nox_hyp = (
+                float(prop_eff)
+                if no_adj
+                else float(hypnotic_equivalent(
+                    prop_eff, eto_raw, midaz_raw, engine.midazolam_c50, resp_model.noxious_age_factor,
+                    mac_sevo=mac_sevo, noxious=True,
+                ))
+            )
+    drug_tol = resp_model.tolerance(
+        nox_hyp, opioid_ce, mac_sevo=mac_sevo, mac_n2o=mac_n2o,
+        ce_ketamine=ket_ce, ce_lidocaine=state.lidocaine_ce,
+        intensity=LARYNGOSCOPY_INTENSITY, ce_dex=dex_resp,
+    )
+
+    coma_keep = (
+        (1.0 - engine.cerebral.unresponsiveness)
+        * (1.0 - engine.toxicity.unresponsiveness)
+        * (1.0 - engine.neuraxial.unconsciousness)
+        * (1.0 - hypothermia_narcosis_fraction(state.temp_c))
+    )
+    loc_val = clamp01(1.0 - (1.0 - clamp01(drug_loc)) * coma_keep)
+    tol_val = clamp01(1.0 - (1.0 - clamp01(drug_tol)) * coma_keep)
+    return bis_inputs, loc_val, tol_val
+
+
 def thermal_hypnotic_ce(engine: SimulationEngine) -> float:
     """Propofol-equivalent Ce (mcg/mL) for thermoregulation and redistribution.
 
@@ -862,6 +952,32 @@ def cpb_open_drainage_state(
     effective_res_ml = max(0.0, float(ecmo.state.reservoir_volume_ml) - pending_added_ml)
     reservoir_ml = effective_res_ml * comm if open_drainage else 0.0
     return open_drainage, reservoir_ml
+
+
+def blood_viscosity_ratio(engine: SimulationEngine) -> float:
+    """Relative blood viscosity from hematocrit and core temperature."""
+    return math.exp(2.2 * (engine.hemo.get_hematocrit() - 0.41)) * (
+        1.0 + 0.025 * max(0.0, 37.0 - engine.state.temp_c)
+    )
+
+
+def arterial_ph_and_ica(engine: SimulationEngine, bed: str = "upper") -> tuple[float, float]:
+    """Return (arterial pH at 37 C, arterial ionized calcium mmol/L) for the requested bed."""
+    ecmo = engine.extracorporeal
+    if ecmo.is_arterial_support:
+        st = ecmo.state
+        ph = float(
+            st.coronary_ph_37 if bed == "coronary"
+            else (st.lower_body_ph_37 if bed == "lower" else st.upper_body_ph_37)
+        )
+    elif engine.resp.has_regional_arterial_pools:
+        ph = float(
+            engine.resp.coronary_arterial_gases[3] if bed == "coronary"
+            else (engine.resp.lower_arterial_gases[3] if bed == "lower" else engine.resp.upper_arterial_gases[3])
+        )
+    else:
+        ph = float(engine.resp.state.ph_37)
+    return ph, engine.hemo.fluids.arterial_ionized_calcium(ph)
 
 
 def regional_arterial_gases(
@@ -1342,9 +1458,10 @@ def arterial_static_pressure(hemo_state: HemoState) -> float:
     """Non-pulsatile arterial pressure floor (mmHg), continuous across low mechanical pump flow."""
     if hemo_state.pump_flow > 0.0:
         p_perf = clamp(hemo_state.pump_flow * hemo_state.svr, 0.0, 300.0)
+        vp = max(0.0, float(hemo_state.venous_pressure))
         p_lumen = clamp(
-            p_perf + hemo_state.venous_pressure * math.exp(-p_perf / 25.0),
-            hemo_state.venous_pressure,
+            vp + (p_perf * p_perf) / (p_perf + vp) if (p_perf + vp) > 0.0 else 0.0,
+            vp,
             300.0,
         )
         return float(max(p_lumen, hemo_state.nonpulsatile_map))
@@ -1562,8 +1679,7 @@ def _project_respiratory_observables(engine: SimulationEngine, snapshot: Physiol
     state.sodium = fluids.arterial_sodium
     state.potassium = fluids.arterial_potassium
     state.chloride = fluids.arterial_chloride
-    upper_ph_37 = regional_arterial_gases(engine, "upper")[3]
-    state.ionized_calcium = fluids.arterial_ionized_calcium(upper_ph_37)
+    _, state.ionized_calcium = arterial_ph_and_ica(engine, "upper")
     state.magnesium = fluids.arterial_magnesium
     state.glucose = engine.glucose.arterial_glucose_mg_dl
     state.albumin_g_l = fluids.arterial_plasma_albumin_g_l
@@ -2077,9 +2193,9 @@ def physical_compression_pressures(
     _, pulse_mult, rap_leaning_add = compression_quality_factors(
         engine.hemo.cpr_rate, engine.hemo.cpr_depth_cm, engine.hemo.cpr_recoil,
     )
-    p_map = clamp(float(hemo_state.map), 0.0, 300.0) if math.isfinite(hemo_state.map) else 0.0
-    vp = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
-    pump_w = clamp01(float(hemo_state.pump_flow) / 0.5) if math.isfinite(hemo_state.pump_flow) else 0.0
+    p_map = clamp_finite(hemo_state.map, 0.0, 300.0, 0.0)
+    vp = clamp_finite(hemo_state.venous_pressure, 0.0, 300.0, 0.0)
+    pump_w = clamp_finite(hemo_state.pump_flow, 0.0, 0.5, 0.0) / 0.5
     cvp_floor = 26.0 * pulse_mult * pump_w
     if engine.extracorporeal.state.aortic_cross_clamp:
         return p_map, p_map, cvp_floor, False
@@ -2088,8 +2204,8 @@ def physical_compression_pressures(
     mech_dbp = p_map
     if unclamped_pump:
         art_span = pump_w * max(10.0, 22.0 * pulse_mult * max(0.35, clamp01(engine.hemo.cpr_filling_factor)))
-        mech_sbp = clamp(p_map + 0.65 * art_span, 0.0, 300.0)
-        mech_dbp = clamp(max(vp, p_map - 0.35 * art_span), 0.0, mech_sbp)
+        mech_dbp = clamp(max(vp, p_map - _COMP_MEAN_FRAC * art_span), 0.0, p_map)
+        mech_sbp = clamp(mech_dbp + art_span, mech_dbp, 300.0)
     if hemo_state.cpr_weight > 0.0:
         cpr_sbp = float(hemo_state.cpr_sbp)
         cpr_dbp = float(hemo_state.cpr_dbp)
@@ -2108,6 +2224,33 @@ def physical_compression_pressures(
     if unclamped_pump:
         return mech_sbp, mech_dbp, max(max(0.0, mech_sbp - mech_dbp), cvp_floor), True
     return p_map, p_map, 0.0, False
+
+
+def combine_beating_heart_compression_sample(
+    intrinsic_art: ArterialPressureSample,
+    comp_p: float,
+    compression_sbp: float,
+    compression_dbp: float,
+    compression_mean: float,
+    cpr_weight: float,
+    venous_pressure: float,
+) -> ArterialPressureSample:
+    """Combine native arterial beat and thoracic compression pressure smoothly across cpr_weight."""
+    from anasim.monitors.arterial import ArterialPressureSample
+
+    cpr_w = clamp01(cpr_weight)
+    vp = clamp_finite(venous_pressure, 0.0, 300.0, 0.0)
+    i_sbp = compression_sbp if not math.isfinite(intrinsic_art.systolic) else intrinsic_art.systolic
+    i_dbp = compression_dbp if not math.isfinite(intrinsic_art.diastolic) else intrinsic_art.diastolic
+    add_p = max(vp, intrinsic_art.pressure + (comp_p - compression_mean))
+    env_p = max(intrinsic_art.pressure, comp_p)
+    pressure = add_p + cpr_w * (env_p - add_p)
+    art_sbp = max(i_sbp, compression_sbp)
+    add_dbp = min(i_dbp, compression_dbp)
+    env_dbp = max(i_dbp, compression_dbp)
+    art_mean = intrinsic_art.mean + cpr_w * max(0.0, compression_mean - intrinsic_art.mean)
+    art_dbp = min(art_mean, add_dbp + cpr_w * (env_dbp - add_dbp))
+    return ArterialPressureSample(float(pressure), float(art_sbp), float(art_dbp), float(art_mean))
 
 
 def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState) -> tuple[float, float]:
@@ -2141,10 +2284,10 @@ def reference_arterial_pressures(engine: SimulationEngine, hemo_state: HemoState
                 pulse_pressure_factor=hemo_state.pulse_pressure_factor,
                 static_pressure=arterial_static,
             )
-            pump_w = clamp01(float(hemo_state.pump_flow) / 0.5) if math.isfinite(hemo_state.pump_flow) else 0.0
-            dbp_blend = clamp01(max(hemo_state.cpr_weight, pump_w))
-            eff_cpr_dbp = i_dbp + dbp_blend * (cpr_dbp - i_dbp)
-            return max(i_sbp, cpr_sbp), max(i_dbp, eff_cpr_dbp)
+            cpr_w = clamp01(hemo_state.cpr_weight)
+            add_dbp = min(i_dbp, cpr_dbp)
+            env_dbp = max(i_dbp, cpr_dbp)
+            return max(i_sbp, cpr_sbp), add_dbp + cpr_w * (env_dbp - add_dbp)
         return cpr_sbp, cpr_dbp
     if hemo_state.pump_flow > 0.0 and (
         hemo_state.rhythm_type in PULSELESS_RHYTHMS or hemo_state.sv <= 0.0 or hemo_state.hr <= 0.0
@@ -2172,7 +2315,6 @@ def build_seeded_arterial_sample(
     sv_ml: float | None = None,
 ):
     """Build a seeded ArterialPressureSample honoring beating-heart + CPR envelopment."""
-    from anasim.monitors.arterial import ArterialPressureSample
 
     comp_press = physical_compression_pressures(engine, hemo_state)
     if comp_press is not None and comp_press[3]:
@@ -2206,13 +2348,14 @@ def build_seeded_arterial_sample(
             )
             comp_p = compression_waveform_pressure(comp_sample.phase, cpr_sbp, cpr_dbp)
             comp_mean = compression_mean_pressure(cpr_sbp, cpr_dbp)
-            art_sbp = cpr_sbp if not math.isfinite(intrinsic_art.systolic) else max(intrinsic_art.systolic, cpr_sbp)
-            art_dbp = cpr_dbp if not math.isfinite(intrinsic_art.diastolic) else max(intrinsic_art.diastolic, cpr_dbp)
-            return ArterialPressureSample(
-                float(max(intrinsic_art.pressure, comp_p)),
-                float(art_sbp),
-                float(art_dbp),
-                float(max(intrinsic_art.mean, comp_mean)),
+            return combine_beating_heart_compression_sample(
+                intrinsic_art,
+                comp_p,
+                cpr_sbp,
+                cpr_dbp,
+                comp_mean,
+                hemo_state.cpr_weight,
+                hemo_state.venous_pressure,
             )
         return engine.arterial_waveform.step_compressions(comp_sample, cpr_sbp, cpr_dbp)
     if not hemo_state.compressions:
@@ -2271,12 +2414,14 @@ def step_coronary_from_state(
         aortic_cross_clamp = ecmo.state.aortic_cross_clamp
         cardioplegia_arrest = ecmo.state.cardioplegia_arrest
         if not aortic_cross_clamp and hemo_state.pump_flow > 0.0:
-            nonpulsatile_weight = clamp01(hemo_state.pump_flow / 0.75)
+            cpr_ramp = clamp01(hemo_state.cpr_weight) if not cardioplegia_arrest else 0.0
+            np_denom = 0.75 - 0.50 * cpr_ramp
+            nonpulsatile_weight = clamp01(hemo_state.pump_flow / np_denom)
     elif engine.resp.has_regional_arterial_pools:
         coronary_sao2 = float(engine.resp.coronary_arterial_gases[0])
     cpr_driving = hemo_state.cpr_weight > 0.0 and not aortic_cross_clamp and not cardioplegia_arrest
     np_sbp = max(ref_sbp, hemo_state.map)
-    np_dbp = max(ref_dbp, hemo_state.nonpulsatile_map if hemo_state.sv <= 0.0 else ref_dbp)
+    np_dbp = max(ref_dbp, hemo_state.map, hemo_state.nonpulsatile_map) if hemo_state.sv <= 0.0 else ref_dbp
     pulseless_native = hemo_state.rhythm_type in PULSELESS_RHYTHMS or hemo_state.co <= 0.0
     base_sbp = hemo_state.venous_pressure if pulseless_native else ref_sbp
     base_dbp = hemo_state.venous_pressure if pulseless_native else ref_dbp
@@ -2426,12 +2571,9 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
         temp_c=state.temp_c,
     )
     nx_scale = 1.0 - 0.55 * engine.neuraxial.unconsciousness
-    raw_bis = drug_bis * cortical * nx_scale
-    bis_val = clamp(
-        raw_bis + runtime_core.stimulus_effects(engine, 0.0).bis * cortical * nx_scale,
-        0.0,
-        100.0,
-    )
+    stim_bis = runtime_core.stimulus_effects(engine, 0.0).bis
+    arousal = stim_bis * engine.bis._hypothermia_eeg_keep(state.temp_c) if stim_bis > 0.0 else stim_bis
+    bis_val = clamp((drug_bis + arousal) * cortical * nx_scale, 0.0, 100.0)
     hemo_state = engine.hemo.state
     cardiac_sample = seed_arterial_monitors(
         engine, hemo_state, hr=state.hr, map_mmhg=state.map, sv_ml=state.sv,
@@ -2462,7 +2604,7 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
     temp_factor = clamp(1.0 - 0.14 * max(0.0, 36.0 - state.temp_c), 0.12, 1.0)
     perf_init, _ = monitor_core._peripheral_perfusion(hemo_state, base_co, base_svr, temp_factor)
     pp_init = state.sbp - state.dbp
-    pp_gate = clamp01((pp_init - MIN_PULSE_PRESSURE_MMHG) / 4.0) if math.isfinite(pp_init) else 0.0
+    pp_gate = clamp01((clamp_finite(pp_init, 0.0, 1e4, 0.0) - MIN_PULSE_PRESSURE_MMHG) / 4.0)
     eff_compressions = bool(hemo_state.compressions)
     co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
     spo2_perf = (
@@ -2473,12 +2615,12 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
     spo2_usable = cardiac_sample.organized and spo2_perf >= 0.08 and not eff_compressions
     engine.spo2_mon.signal_valid = spo2_usable
     state.spo2_signal_valid = spo2_usable
+    spo2_src = pulse_ox_target_spo2(engine)
+    engine.spo2_mon.reset_delay(float(spo2_src))
     if state.spo2_signal_valid:
-        spo2_src = pulse_ox_target_spo2(engine)
         state.spo2 = float(spo2_src)
         state.display_spo2 = float(spo2_src)
         engine.spo2_mon.display_saturation = float(spo2_src)
-        engine.spo2_mon.reset_delay(float(spo2_src))
         engine.spo2_mon.seed_pulses(
             cardiac_sample.display_hr,
             spo2_perf,
@@ -2505,6 +2647,7 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
         temp_c=state.temp_c,
         ce_dex=state.dexmedetomidine_ce,
         dex_relax=engine.bis._dex_relax,
+        disturbance_bis=stim_bis,
     )
     engine.smooth_bis = state.bis
     engine._bis_noise = 0.0

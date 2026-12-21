@@ -24,6 +24,9 @@ import numpy as np
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
 from anasim.monitors.neuromuscular import DETECTION_THRESHOLD
+from anasim.patient.pd import TOFModel
+from anasim.patient.pk_models import NeostigminePK, RocuroniumPK
+from anasim.patient.volatile_pk import VolatilePK
 from anasim.physiology.pneumoperitoneum import DEFAULT_IAP_MMHG
 from validation.mover.mover_data import (
     CACHE_DIR,
@@ -84,8 +87,7 @@ def _other_nmba_log_ids(mover_dir: Path, log_ids: list[str]) -> set[str]:
     except FileNotFoundError:
         return set()
     con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids (LOG_ID VARCHAR)")
-    con.executemany("INSERT INTO ids VALUES (?)", [(lid,) for lid in log_ids])
+    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     sql_path = str(meds_csv).replace("'", "''")
     rows = con.execute(
         f"""
@@ -382,19 +384,21 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
     first_roc_mg_kg = float(payload["first_roc_mg_kg"])
 
     patient = patient_from_mover(r, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)
-    eng = SimulationEngine(patient, SimulationConfig(mode="awake", dt=1.0, rng_seed=1))
-    eng.start()
-    roc_pk = eng.pk["roc"]
-    neo_pk = eng.pk["neostigmine"]
-    tof_pd = eng.tof_pd
-    mac_age = eng.pk_sevo.mac_age
+    roc_pk = RocuroniumPK(patient)
+    neo_pk = NeostigminePK(patient)
+    tof_pd = TOFModel(patient)
+    mac_age = VolatilePK(
+        patient,
+        "Sevoflurane",
+        lambda_b_g=0.686,
+        lambda_t_b_vrg=1.70,
+        mac_40=1.80,
+    ).mac_age
 
     # Parallel unpotentiated (mac_sevo=0) copy for spontaneous recovery sensitivity check.
-    eng0 = SimulationEngine(patient, SimulationConfig(mode="awake", dt=1.0, rng_seed=1))
-    eng0.start()
-    roc0 = eng0.pk["roc"]
-    neo0 = eng0.pk["neostigmine"]
-    tof0 = eng0.tof_pd
+    roc0 = RocuroniumPK(patient)
+    neo0 = NeostigminePK(patient)
+    tof0 = TOFModel(patient)
 
     def sevo_mac_at(t_s: float) -> float:
         if g_sec.size == 0:
@@ -447,9 +451,17 @@ def _eval_tof_case(payload: dict[str, Any]) -> dict[str, Any]:
             cur_t += step
             dt_rem -= step
 
-        if kind in ("rocuronium", "sugammadex", "neostigmine"):
-            eng.give_drug_bolus(kind, float(val))
-            eng0.give_drug_bolus(kind, float(val))
+        if kind == "sugammadex":
+            tof_pd.give_sugammadex(float(val))
+            tof0.give_sugammadex(float(val))
+        elif kind == "rocuronium":
+            dose = float(val)
+            roc_pk.state.c1 += dose / roc_pk.v1
+            roc0.state.c1 += dose / roc0.v1
+        elif kind == "neostigmine":
+            dose = float(val) * 1000.0
+            neo_pk.state.c1 += dose / neo_pk.v1
+            neo0.state.c1 += dose / neo0.v1
         elif kind == "obs":
             mac_now = tof_pd.nmj_mac_sevo
             pred_c, _ = _model_tof_count(tof_pd, mac_now, neo_pk.state.ce_nmj)

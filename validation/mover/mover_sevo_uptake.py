@@ -15,8 +15,8 @@ from typing import Any
 
 import numpy as np
 
-from anasim.core.engine import SimulationEngine
-from anasim.core.state import SimulationConfig
+from anasim.patient.volatile_pk import VolatilePK
+from anasim.physiology.respiration import RespiratoryModel
 from validation.mover.mover_data import (
     CACHE_DIR,
     DEFAULT_MOVER_DIR,
@@ -120,16 +120,26 @@ def _simulate_sevo_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     fi_grid = np.interp(grid, t_s, fi_pct, left=0.0, right=float(fi_pct[-1]))
 
     patient = patient_from_mover(row, baseline_map=90.0, baseline_hr=70.0, use_preop_labs=True)
-    engine = SimulationEngine(patient, SimulationConfig(mode="awake"))
-    pk = engine.pk_sevo
+    resp = RespiratoryModel(patient)
+    pk = VolatilePK(
+        patient,
+        "Sevoflurane",
+        lambda_b_g=0.686,
+        lambda_t_b_vrg=1.70,
+        mac_40=1.80,
+        lambda_t_b_mus=3.13,
+        lambda_t_b_fat=47.5,
+        hepatic_clearance_l_min=0.055,
+    )
+    pk.frc = resp.gas_volume_l
     default_vt = min(0.60, 0.008 * patient.predicted_body_weight())
-    alv_eff = (1.0 - engine.resp.copd_alveolar_deadspace) * (1.0 - engine.resp.ppv_alveolar_deadspace)
+    alv_eff = (1.0 - resp.copd_alveolar_deadspace) * (1.0 - resp.ppv_alveolar_deadspace)
     alv_ds = 1.0 - alv_eff
     va_grid, has_rec_vent, med_vt_l, med_rr = _build_va_grid(
         payload.get("vent"),
         grid,
         default_vt_l=default_vt,
-        vd_deadspace=engine.resp.vd_deadspace,
+        vd_deadspace=resp.vd_deadspace,
         alveolar_eff=alv_eff,
     )
     co_l_min = max(2.5, 2.6 * patient.bsa)

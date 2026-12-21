@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 const VOID_TAGS = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input",
   "link", "meta", "param", "source", "track", "wbr",
@@ -150,10 +153,6 @@ export class MockElement extends EventTarget {
       deleteProperty: (_, prop) => { delete this.attrs[toDataAttr(prop)]; return true; },
       has: (_, prop) => typeof prop === "string" && toDataAttr(prop) in this.attrs,
     });
-  }
-
-  get attributes() {
-    return this.attrs;
   }
 
   get value() {
@@ -313,6 +312,19 @@ export class MockElement extends EventTarget {
   select() {}
 
   reportValidity() {
+    if (this.disabled) return true;
+    const raw = String(this.value ?? "").trim();
+    if (this.required && raw === "") return false;
+    if (this.type === "number" && raw !== "") {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return false;
+      if (this.min !== "" && this.min !== undefined && Number.isFinite(Number(this.min)) && n < Number(this.min)) {
+        return false;
+      }
+      if (this.max !== "" && this.max !== undefined && Number.isFinite(Number(this.max)) && n > Number(this.max)) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -362,4 +374,19 @@ export function collectElementsById(root) {
   };
   walk(root);
   return map;
+}
+
+const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
+
+export function createIndexDocument() {
+  const root = new MockElement("#document");
+  root.replaceChildren(...parseFragment(INDEX_HTML));
+  const elements = collectElementsById(root);
+  return { root, elements };
+}
+
+export function resolvePython() {
+  if (process.env.PYTHON) return process.env.PYTHON;
+  const venv = fileURLToPath(new URL("../.venv/bin/python", import.meta.url));
+  return existsSync(venv) ? venv : "python3";
 }

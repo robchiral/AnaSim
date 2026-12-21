@@ -169,6 +169,7 @@ def test_low_dose_propofol_promotes_transient_remifentanil_apnea(patient):
 
 
 @pytest.mark.clinical
+@pytest.mark.invariant
 def test_hypoxic_response_declines_with_sustained_exposure_and_propofol():
     """Nieuwenhuijs 2000: fractional responses to pulsed and sustained hypoxia."""
     def run_challenge(propofol: float, dt: float = 1.0):
@@ -198,7 +199,7 @@ def test_hypoxic_response_declines_with_sustained_exposure_and_propofol():
 
     responses = {propofol: run_challenge(propofol, dt=1.0) for propofol in (0.0, 0.6)}
     assert responses[0.6][0] / responses[0.0][0] == pytest.approx(0.5, abs=0.1)
-    assert run_challenge(0.6, dt=0.1) == pytest.approx(responses[0.6], rel=0.005)
+    assert run_challenge(0.6, dt=0.2) == pytest.approx(responses[0.6], rel=0.005)
 
     # Repeated 3-min challenges generate no sustained ventilatory decline.
     model = RespiratoryModel(Patient(age=24))
@@ -345,9 +346,9 @@ def test_apneic_co2_accumulation_and_ventilated_recovery(patient_factory):
 
 def _ventilated(patient, seconds, **inputs):
     model = RespiratoryModel(patient)
-    for _ in range(round(seconds / 0.1)):
+    for _ in range(round(seconds)):
         state = model.step(
-            0.1, ce_prop=0.0, ce_remi=0.0, mech_vent_mv=6.0, mech_rr=12.0, mech_vt_l=0.5,
+            1.0, ce_prop=0.0, ce_remi=0.0, mech_vent_mv=6.0, mech_rr=12.0, mech_vt_l=0.5,
             measured_breaths=True,
             **inputs,
         )
@@ -919,18 +920,21 @@ def test_oxygen_exchange_preview_anoxic_floor_and_haldane_equilibration(patient)
 
 @pytest.mark.invariant
 def test_apneic_tracheal_fio2_washin_is_smooth_across_trace_circuit_nitrogen(engine_factory, advance_time):
-    """Trace nitrogen in an O2-flushed circuit does not create a discontinuous wash-in cliff."""
+    """Trace nitrogen in an O2-flushed circuit does not create a discontinuous wash-in cliff during apnea."""
+    base = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    base.set_airway_mode("ETT")
+    base.give_drug_bolus("roc", 70.0)
+    base.set_fgf(10.0, 0.0)
+    advance_time(base, 90.0, dt=2.0, monitors=False)
+    assert base.resp.state.apnea and base.state.va == 0.0
     deltas = []
     for fin2 in (0.0005, 0.002):
-        eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-        eng.set_airway_mode("ETT")
-        eng.give_drug_bolus("roc", 70.0)
-        eng.set_fgf(10.0, 0.0)
+        eng = copy.deepcopy(base)
         eng.circuit.composition.fio2 = 1.0 - fin2
         eng.circuit.composition.fin2 = fin2
-        eng.resp.state.apnea = True
         eng._tracheal_fio2 = 0.21
         advance_time(eng, 1.0, dt=1.0, monitors=False)
+        assert eng.resp.state.apnea and eng.state.va == 0.0
         deltas.append(eng._tracheal_fio2 - 0.21)
     assert deltas[0] > 0.0 and deltas[1] > 0.0
     assert deltas[0] / deltas[1] < 2.0
@@ -1308,16 +1312,19 @@ def test_zero_dt_step_preserves_pulmonary_methb_idempotently():
     rm0 = RespiratoryModel(Patient())
     rm0.step(1.0, 0.0, 0.0, 0.0, methb_fraction=0.25)
     mh_before = rm0._pulm_methb_fraction
+    assert mh_before > 0.1
     rm0.step(0.0, 0.0, 0.0, 0.0, methb_fraction=0.0)
     assert rm0._pulm_methb_fraction == pytest.approx(mh_before)
 
 
 @pytest.mark.invariant
 def test_extreme_direct_api_blood_volume_and_co_stay_finite():
-    """Extreme direct-API blood volume and non-finite cardiac output remain finite."""
+    """Extreme direct-API blood volume and non-finite cardiac output remain finite and bounded."""
     rm_ext = RespiratoryModel(Patient())
     st_ext = rm_ext.step(1.0, 0.0, 0.0, 0.0, cardiac_output=float("inf"), blood_volume_ml=1e-16)
-    assert math.isfinite(st_ext.p_arterial_o2) and math.isfinite(st_ext.pa_co2) and math.isfinite(st_ext.sao2)
+    assert math.isfinite(st_ext.p_arterial_o2) and st_ext.p_arterial_o2 >= 0.0
+    assert math.isfinite(st_ext.pa_co2) and st_ext.pa_co2 >= 0.0
+    assert 0.0 <= st_ext.sao2 <= 100.0
 
 
 @pytest.mark.clinical
@@ -1472,8 +1479,11 @@ def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_
     assert opioid_controller_fraction(10.0, 0.0, c50_factor=-1.0) == pytest.approx(
         opioid_controller_fraction(10.0, 0.0, c50_factor=0.2), rel=1e-12,
     )
-    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("inf")) == pytest.approx(
+    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("nan")) == pytest.approx(
         opioid_rate_fraction(0.0, 2.0, c50_factor=1.0), rel=1e-12,
+    )
+    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("inf")) == pytest.approx(
+        opioid_rate_fraction(0.0, 2.0, c50_factor=10.0), rel=1e-12,
     )
 
     # Engine-level: sub-anesthetic sevoflurane and midazolam potentiate morphine hypercapnic depression
@@ -1501,7 +1511,7 @@ def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_
             min_mv = min(min_mv, eng.state.mv)
         return float(min_mv)
 
-    mv_base = _min_mv(base_awake, give_morphine=False)
+    mv_base = float(base_awake.state.mv)
     mv_morph = _min_mv(base_awake)
     mv_sevo_only = _min_mv(sevo_warm, give_morphine=False)
     mv_midaz_only = _min_mv(midaz_warm, give_morphine=False)

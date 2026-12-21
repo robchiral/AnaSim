@@ -46,6 +46,7 @@ def _prepare_septic_patient(engine) -> None:
     engine.hemo.invalidate_state_cache()
     lactate_mmol = _PRE_LACTATE_ADD_MMOL_L * engine.lactate.volume_l
     engine.lactate.endogenous_mmol += lactate_mmol
+    engine.lactate._base_removed_mmol += lactate_mmol
     engine.resp.remove_buffer_base(lactate_mmol)
     engine.sepsis.severity = _PRE_SEPSIS_SEVERITY
     engine.sepsis.active = True

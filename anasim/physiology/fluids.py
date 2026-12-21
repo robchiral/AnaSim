@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass, field
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 
 # Saline's urinary elimination relative to Ringer's, fitted to Reid 2003: 2 L over 1 h gave
 # median 6 h urine of 450 mL after saline and 1000 mL after Hartmann's.
@@ -65,8 +65,6 @@ class CrystalloidKinetics:
         """Advance exact kinetics; return vascular change, urine, and sequestration (mL)."""
         if not math.isfinite(dt_s) or dt_s <= 0.0 or self.central_ml + self.interstitial_ml == 0.0:
             return 0.0, 0.0, 0.0
-        # Distribution slows with arterial pressure, as at anesthesia induction
-        # (Hahn 2021: exponent 2.34), around Hahn 2017's reference pressure.
         # During low-flow/arrest states with elevated venous filling pressure (MCFP),
         # venous/capillary hydrostatic filtration continues to extravasate crystalloid.
         flow_scale = clamp01(circulation)
@@ -77,11 +75,11 @@ class CrystalloidKinetics:
             safe_elim = clamp(elimination_scale, 0.0, 20.0)
             safe_avail = clamp(available_ml, 0.0, 1e6)
         else:
-            eff_map = clamp(map_mmHg, 0.0, _HAHN_MAP_MAX_MMHG) if math.isfinite(map_mmHg) else 0.0
-            safe_mcfp = clamp(mcfp_mmHg, 0.0, 100.0) if math.isfinite(mcfp_mmHg) else 0.0
-            safe_age = clamp(age, 1.0, 120.0) if math.isfinite(age) else 40.0
-            safe_elim = clamp(elimination_scale, 0.0, 20.0) if math.isfinite(elimination_scale) else 1.0
-            safe_avail = clamp(available_ml, 0.0, 1e6) if math.isfinite(available_ml) else 0.0
+            eff_map = clamp_finite(map_mmHg, 0.0, _HAHN_MAP_MAX_MMHG, 0.0)
+            safe_mcfp = clamp_finite(mcfp_mmHg, 0.0, 100.0, 0.0)
+            safe_age = clamp_finite(age, 1.0, 120.0, 40.0)
+            safe_elim = clamp_finite(elimination_scale, 0.0, 20.0, 1.0)
+            safe_avail = clamp_finite(available_ml, 0.0, 1e6, 0.0)
         k12_venous = (
             0.018 * clamp01((safe_mcfp - 8.0) / 10.0) * clamp01((60.0 - eff_map) / 40.0)
             if safe_mcfp > 8.0 and eff_map < 60.0
@@ -92,14 +90,11 @@ class CrystalloidKinetics:
         # free water adds ADH-suppressed water diuresis above balanced crystalloid.
         dex = self.dextrose_fraction
         map_ratio = eff_map / 81.3
-        # Ewaldsson and Hahn 2001 / Hahn 2021: capillary distribution (k12) falls
-        # with relative MAP below the patient's awake baseline during anesthesia,
-        # while urinary elimination (k10) stays anchored to Hahn 2017's 81.3 mmHg.
-        k12_ref = (
-            max(81.3, clamp(baseline_map_mmHg, 60.0, _HAHN_MAP_MAX_MMHG))
-            if math.isfinite(baseline_map_mmHg)
-            else 81.3
-        )
+        # Ewaldsson and Hahn 2001 / Hahn 2021: capillary distribution (k12,
+        # exponent 2.34) falls with relative MAP below the patient's awake
+        # baseline during anesthesia (floored at 81.3 mmHg), while urinary
+        # elimination (k10) stays anchored to Hahn 2017's 81.3 mmHg.
+        k12_ref = max(81.3, clamp_finite(baseline_map_mmHg, 60.0, _HAHN_MAP_MAX_MMHG, 81.3))
         k12_map_ratio = eff_map / k12_ref
         k12 = 0.0956 * (k12_map_ratio ** 2.34) * flow_scale + k12_venous
         k21 = 0.0506 * flow_scale

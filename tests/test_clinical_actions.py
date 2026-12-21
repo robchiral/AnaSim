@@ -155,7 +155,7 @@ def test_light_sedation_non_hypnotics_and_laryngospasm_block_intubation(engine_f
     ket.give_drug_bolus("ketamine", 30.0)
     advance_time(ket, 60.0, dt=1.0, monitors=False)
     fb_ket = check_intubation(ket)
-    assert fb_ket is not None and fb_ket.blocked
+    assert fb_ket is not None and fb_ket.blocked and fb_ket.code == "awake_intubation"
 
     spasm = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     spasm.give_drug_bolus("propofol", 140.0)
@@ -221,6 +221,7 @@ def test_airway_removal_and_stopping_ventilation_use_unassisted_breathing(advanc
     par = WebSession({"mode": "steady_state"})
     par.engine.give_drug_bolus("roc", 70.0)
     advance_web_session(par, 30)
+    sga = copy.deepcopy(par)
     res_cpap = command(par, "vent", mode="CPAP", peep=5)
     assert res_cpap["feedback"]["code"] == "ventilation_stopped"
     res_off = command(par, "vent_power", on=False)
@@ -233,9 +234,6 @@ def test_airway_removal_and_stopping_ventilation_use_unassisted_breathing(advanc
     assert command(par, "bag_settings", rr=12, tv=500, p_max=0)["feedback"]["code"] == "ventilation_stopped"
 
     # Switching ETT -> SGA while paralyzed preserves unsafe_airway_removal feedback.
-    sga = WebSession({"mode": "steady_state"})
-    sga.engine.give_drug_bolus("roc", 70.0)
-    advance_web_session(sga, 30)
     assert command(sga, "airway", mode="SGA")["feedback"]["code"] == "unsafe_airway_removal"
 
 
@@ -293,7 +291,6 @@ def test_drug_administration_arrest_exemption_and_succinylcholine_contraindicati
     assert fb_k is not None and fb_k.code == "succinylcholine_in_hyperkalemia"
 
 
-@pytest.mark.clinical
 def test_sub_mac_volatile_blocks_unparalyzed_intubation_and_light_sedation_warns_awareness(
     engine_factory,
 ):
@@ -334,12 +331,14 @@ def test_awake_va_ecmo_vf_warns_shock_while_responsive(engine_factory, advance_t
 def test_oral_airway_allowed_in_deep_non_drug_coma(engine_factory):
     """Deep non-drug coma from severe hypercapnia or cortical injury accepts an oral airway without gagging."""
     coma = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
-    assert check_oral_airway(coma) is not None
+    fb_coma = check_oral_airway(coma)
+    assert fb_coma is not None and fb_coma.blocked and fb_coma.code == "awake_opa"
     coma.cerebral.co2_narcosis = 0.95
     assert check_oral_airway(coma) is None
 
     anoxic = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
-    assert check_oral_airway(anoxic) is not None
+    fb_anoxic = check_oral_airway(anoxic)
+    assert fb_anoxic is not None and fb_anoxic.blocked and fb_anoxic.code == "awake_opa"
     anoxic.cerebral.cortical_injury = 0.90
     assert check_oral_airway(anoxic) is None
 
@@ -650,8 +649,9 @@ def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
     assert check_drug_administration(eng, "txa", amount=1000.0) is None
     fb_txa = check_drug_administration(eng, "txa", amount=2000.0)
     assert fb_txa is not None and fb_txa.code == "txa_max_dose" and fb_txa.blocked
+    eng.give_drug_bolus("txa", 1450.0)
     eng.set_drug_rate("txa", 2000.0)
-    advance_time(eng, 2700.0, dt=15.0, monitors=False)
+    advance_time(eng, 100.0, dt=5.0, monitors=False)
     fb_txa_rate = check_drug_administration(eng, "txa")
     assert fb_txa_rate is not None and fb_txa_rate.code == "txa_max_dose" and fb_txa_rate.blocked
 
@@ -681,7 +681,6 @@ def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
     assert fb_ceil is not None and fb_ceil.code == "drug_model_ceiling" and fb_ceil.blocked
 
 
-@pytest.mark.clinical
 def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_factory, advance_time):
     """eFONA blocks non-emergent awake placement, warns on inadequate hypnosis in emergencies or
     paralysis with a strong pressor/BIS surge, attenuates under deep anesthesia, produces no surge
@@ -706,8 +705,8 @@ def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_fac
     assert cico_awake.state.airway_mode.value == "FONA"
     peak_dhr = peak_dmap = peak_dbis = 0.0
     for _ in range(90):
-        cico_awake.step(0.5)
-        cico_ctrl.step(0.5)
+        advance_time(cico_awake, 0.5, dt=0.5, monitors=False)
+        advance_time(cico_ctrl, 0.5, dt=0.5, monitors=False)
         peak_dhr = max(peak_dhr, cico_awake.state.hr - cico_ctrl.state.hr)
         peak_dmap = max(peak_dmap, cico_awake.state.map - cico_ctrl.state.map)
         peak_dbis = max(peak_dbis, cico_awake.state.bis - cico_ctrl.state.bis)
@@ -805,7 +804,8 @@ def test_age_and_weight_scaled_safety_thresholds(engine_factory):
 
     old.trigger_last_crisis("bupivacaine", 50.0)
     old.toxicity.conduction_block = 0.40
-    assert check_drug_administration(old, "propofol", amount=49.0) is not None
+    fb_last_prop = check_drug_administration(old, "propofol", amount=49.0)
+    assert fb_last_prop is not None and fb_last_prop.code == "propofol_in_last_cv"
     obese = engine_factory(
         config=SimulationConfig(mode="awake", dt=0.5, rng_seed=23),
         start=True, age=40, weight=180.0, height=180.0, sex="male",

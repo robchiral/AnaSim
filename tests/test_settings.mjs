@@ -2,41 +2,41 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SettingsEditor } from "../anasim/web_assets/settings.js";
+import { MockElement } from "./dom_harness.mjs";
 
-class Field extends EventTarget {
-  type = "number";
-  value = "";
-  disabled = false;
-  classList = { toggle() {} };
-  reportValidity() { return this.value !== "" && Number(this.value) >= 0; }
-  edit(value) {
-    this.value = value;
-    this.dispatchEvent(new Event("input"));
-  }
-  key(key) {
+function makeField({ min = "0", max, step, dataStep, value = "", required = true } = {}) {
+  const field = new MockElement("input");
+  field.setAttribute("type", "number");
+  if (min !== undefined) field.setAttribute("min", String(min));
+  if (max !== undefined) field.setAttribute("max", String(max));
+  if (step !== undefined) field.setAttribute("step", String(step));
+  if (dataStep !== undefined) field.dataset.step = String(dataStep);
+  if (required) field.setAttribute("required", "");
+  if (value !== "") field.value = String(value);
+  field.key = (key) => {
     const event = new Event("keydown", { cancelable: true });
     event.key = key;
-    this.dispatchEvent(event);
-  }
+    field.dispatchEvent(event);
+  };
+  return field;
 }
 
 function setupDom(t) {
   const saved = globalThis.document;
   globalThis.document = {
-    createElement: () => ({ children: [{}, {}], remove() {} }),
+    createElement: (tag) => new MockElement(tag),
   };
   t.after(() => {
     if (saved === undefined) delete globalThis.document;
     else globalThis.document = saved;
   });
-  return { append() {} };
+  return new MockElement("div");
 }
 
 test("drafts survive snapshots and blur; Escape restores the latest accepted settings", async (t) => {
   const container = setupDom(t);
-  const rate = new Field();
-  const peep = new Field();
-  Object.assign(rate, { step: "25", dataset: {} });
+  const rate = makeField({ step: "25" });
+  const peep = makeField();
   let commands = 0;
   const editor = new SettingsEditor(container, [rate, peep], async () => { commands++; return true; });
   assert.equal(rate.step, "any");
@@ -71,7 +71,7 @@ test("drafts survive snapshots and blur; Escape restores the latest accepted set
 
 test("pending Apply is single-flight and a rejected command retains the draft", async (t) => {
   const container = setupDom(t);
-  const target = new Field();
+  const target = makeField();
   let resolve;
   let commands = 0;
   const editor = new SettingsEditor(container, [target], () => {
@@ -102,8 +102,7 @@ test("pending Apply is single-flight and a rejected command retains the draft", 
 
 test("destroy during in-flight submit restores field disabled state for next session and ignores late resolve", async (t) => {
   const container = setupDom(t);
-  const target = new Field();
-  target.dataset = {};
+  const target = makeField();
   let resolve;
   const editor = new SettingsEditor(container, [target], () => new Promise(done => { resolve = done; }));
   editor.sync(target, 3);
@@ -169,8 +168,8 @@ test("NativeTransport create failure emits create_error instead of generic error
 
 test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is true", (t) => {
   const container = setupDom(t);
-  const target = new Field();
-  target.dataset = { caseFrozen: "true" };
+  const target = makeField();
+  target.dataset.caseFrozen = "true";
   const editor = new SettingsEditor(container, [target], async () => true);
   editor.sync(target, 3);
   target.edit("4");
@@ -182,8 +181,7 @@ test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is
 
 test("arrow keys and the wheel step number fields by their own increment, snap to it, and respect limits", async () => {
   const { enableNumberStepping, nudgeNumber } = await import("../anasim/web_assets/stepping.js");
-  const field = new Field();
-  Object.assign(field, { min: "0", max: "15", dataset: { step: "0.5" } });
+  const field = makeField({ min: "0", max: "15", dataStep: "0.5" });
   let inputs = 0;
   field.addEventListener("input", () => inputs++);
   field.value = "6.3";
@@ -231,22 +229,19 @@ test("nudgeNumber preserves fractional min/max bounds and scales step=any fields
   const { nudgeNumber } = await import("../anasim/web_assets/stepping.js");
 
   // Clamping to min=0.001 keeps full precision instead of rounding down to "0".
-  const bolus = new Field();
-  Object.assign(bolus, { min: "0.001", max: "1000", value: "0.05", dataset: { step: "0.1" } });
+  const bolus = makeField({ min: "0.001", max: "1000", value: "0.05", dataStep: "0.1" });
   nudgeNumber(bolus, -1);
   assert.equal(bolus.value, "0.001");
   nudgeNumber(bolus, 1);
   assert.equal(bolus.value, "0.1");
 
   // step="any" micro-dose fields infer a fine fractional step instead of jumping by 1.
-  const micro = new Field();
-  Object.assign(micro, { min: "0", max: "1", value: "0.03", dataset: {}, getAttribute: () => "any" });
+  const micro = makeField({ min: "0", max: "1", value: "0.03", step: "any" });
   nudgeNumber(micro, 1);
   assert.equal(micro.value, "0.035");
 
   // Fractional max < 1 never shrinks or overflows on ArrowUp.
-  const frac = new Field();
-  Object.assign(frac, { min: "0", max: "0.4", value: "0.4", dataset: {}, getAttribute: () => "any" });
+  const frac = makeField({ min: "0", max: "0.4", value: "0.4", step: "any" });
   nudgeNumber(frac, 1);
   assert.equal(frac.value, "0.4");
   nudgeNumber(frac, -1);

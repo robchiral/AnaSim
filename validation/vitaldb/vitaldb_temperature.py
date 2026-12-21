@@ -24,7 +24,7 @@ REPO_ROOT = ROOT.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from anasim.physiology.thermal import ThermalModel  # noqa: E402
+from validation.stats import simulate_thermal_response  # noqa: E402
 from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
@@ -52,29 +52,14 @@ def _simulate_thermal_curve(
     active_warming: bool,
 ) -> tuple[float, float]:
     """Advance ThermalModel from induction through t_eq + 60 min; return (d30, d60) from t_eq."""
-    patient.baseline_temp = t0
-    model = ThermalModel(patient)
-    warmer_target = 38.0 if active_warming else 0.0
-    dt = 10.0
-    pre_steps = max(0, round(elapsed_since_ind_s / dt))
-    temp = t0
-    for _ in range(pre_steps):
-        model.update_depth(temp, prop_ce=0.0, mac=1.0)
-        if fluid_ml_hr > 0.0:
-            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, 22.0, temp)
-        temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
-    # Re-anchor at recorded equilibrated probe temperature while preserving redistribution progress.
-    temp = t0
-    d30 = d60 = 0.0
-    for step in range(1, 361):  # 360 * 10 s = 60 min
-        model.update_depth(temp, prop_ce=0.0, mac=1.0)
-        if fluid_ml_hr > 0.0:
-            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, 22.0, temp)
-        temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
-        if step == 180:
-            d30 = temp - t0
-        elif step == 360:
-            d60 = temp - t0
+    d30, d60 = simulate_thermal_response(
+        patient,
+        t0=t0,
+        elapsed_since_ind_s=elapsed_since_ind_s,
+        fluid_ml_hr=fluid_ml_hr,
+        active_warming=active_warming,
+        horizons_min=(30, 60),
+    )
     return float(d30), float(d60)
 
 

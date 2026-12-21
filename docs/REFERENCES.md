@@ -228,6 +228,8 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Ryu et al. (2018). *Anesthesiology*. [BIS and surgical pleth index during stimulation](https://pubmed.ncbi.nlm.nih.gov/29509579/).
 - Paraskeva et al. (2005). *J Clin Anesth*. [Sevoflurane and BIS](https://pubmed.ncbi.nlm.nih.gov/16427526/).
 - Olofsen and Dahan (1999). *Anesthesiology*. [Dynamic relationship between end-tidal sevoflurane and isoflurane and BIS](https://pubmed.ncbi.nlm.nih.gov/10319783/).
+- Ellerkmann et al. (2004). *Anesthesiology*. [Spectral entropy and BIS during sevoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/15564933/).
+- Soehle et al. (2008). *Anesthesiology*. [BIS and patient state index during sevoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/18946290/).
 - Purdon et al. (2015). *Br J Anaesth*. [Age-dependent changes in the EEG during propofol and sevoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/26174300/).
 - Ni et al. (2019). *Br J Anaesth*. [Higher age-adjusted MAC and higher BIS values in older patients](https://pubmed.ncbi.nlm.nih.gov/31279479/).
 - Kreuzer et al. (2020). *Anesthesiology*. [Age-related spectral and entropic EEG changes during sevoflurane anesthesia](https://pubmed.ncbi.nlm.nih.gov/32108685/).
@@ -682,7 +684,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Knudsen et al. (1997). *Br J Anaesth*. [Central nervous and cardiovascular effects of IV ropivacaine and bupivacaine in volunteers](https://pubmed.ncbi.nlm.nih.gov/9175963/).
 - Clarkson and Hondeghem (1985). *Anesthesiology*. [Fast block and slow diastolic recovery of cardiac sodium channels by bupivacaine](https://pubmed.ncbi.nlm.nih.gov/2580463/).
 - Feldman et al. (1989). *Anesth Analg*. [Comparative systemic toxicity of IV ropivacaine, bupivacaine, and lidocaine in conscious dogs](https://pubmed.ncbi.nlm.nih.gov/2511782/).
-- Reiz et al. (1989). *Acta Anaesthesiol Scand*. [Intracoronary cardiotoxicity of racemic ropivacaine, bupivacaine, and lidocaine in pigs](https://pubmed.ncbi.nlm.nih.gov/2922986/).
+- Reiz et al. (1989). *Acta Anaesthesiol Scand*. [Intracoronary cardiotoxicity of S-ropivacaine, bupivacaine, and lidocaine in pigs](https://pubmed.ncbi.nlm.nih.gov/2922986/).
 - Morishima et al. (1985). *Anesthesiology*. [Bupivacaine toxicity in pregnant and nonpregnant ewes](https://pubmed.ncbi.nlm.nih.gov/4025863/).
 - Santos et al. (1995). *Anesthesiology*. [Blinded comparison of ropivacaine and bupivacaine toxicity in pregnant and nonpregnant ewes](https://pubmed.ncbi.nlm.nih.gov/7879941/).
 - McNamara et al. (1981). *Anesth Analg*. [Human serum protein binding and pH effects on lidocaine free fraction](https://pubmed.ncbi.nlm.nih.gov/6165258/).

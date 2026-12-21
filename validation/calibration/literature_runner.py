@@ -276,6 +276,20 @@ def minto_ce_tci_rates(
     )
 
 
+def _find_first_switch(lo: int, hi: int, predicate) -> int:
+    """Binary search the smallest integer s in [lo, hi) satisfying a monotone predicate."""
+    left, right = lo, hi
+    while left < right:
+        mid = (left + right) // 2
+        if predicate(mid):
+            right = mid
+        else:
+            left = mid + 1
+    if left >= hi:
+        raise StopIteration
+    return left
+
+
 def sjoen_2026_delivery(age: float, weight: float, height: float, propofol_mg_kg: float = 1.79) -> np.ndarray:
     """Sjøen 2026 placebo arm: 150 s at 1/1, then propofol 6->2 mcg/mL and remi 8->5 ng/mL at LOC (435 s)."""
     lbm = 1.07 * weight - 148.0 * (weight / height) ** 2
@@ -296,7 +310,7 @@ def sjoen_2026_delivery(age: float, weight: float, height: float, propofol_mg_kg
             out[sec, 1] = remi.step(rt)
         return out
 
-    sw = next(s for s in range(5, 280) if _run(s)[:, 0].sum() / weight >= propofol_mg_kg)
+    sw = _find_first_switch(5, 280, lambda s: _run(s)[:, 0].sum() / weight >= propofol_mg_kg)
     return _run(sw)
 
 
@@ -863,7 +877,12 @@ def _build_tiva_arms_cached() -> tuple[TivaArmSpec, ...]:
         (SJOEN_2023_ARMS[1], "sjoen_2023_high", "Sjøen 2023 high-dose (propofol 2.7 mg/kg + remi, age 36)", 31, 139.0, 64.0, -36.0, 1.31),
     )
     for arm, aid, aname, n_arm, sbp0, hr0, obs_pct, se_pct in sjoen23_meta:
-        sw = next(float(s) for s in range(5, 300) if sjoen_delivery(arm, s, 1.0)[:, 0].sum() / arm.weight >= arm.propofol_mg_kg)
+        sw = float(
+            _find_first_switch(
+                5, 300,
+                lambda s, _arm=arm: sjoen_delivery(_arm, s, 1.0)[:, 0].sum() / _arm.weight >= _arm.propofol_mg_kg,
+            )
+        )
         rates = sjoen_delivery(arm, sw, 1.0)
         bmap = _baseline_map_for_sbp(arm.age, arm.height, arm.weight, "female", sbp0, hr0)
         spec_s = PatientSpec(age=arm.age, height_cm=arm.height, weight_kg=arm.weight, sex="female", baseline_map=bmap, baseline_hr=hr0)
@@ -899,7 +918,12 @@ def _build_tiva_arms_cached() -> tuple[TivaArmSpec, ...]:
         (SJOEN_ARMS[2], "sjoen_2024_high", "Sjøen 2024 high-remi (propofol 1.8 mg/kg + remi Ce 8, age 35)", 30, 138.0, 64.0, -32.0, 1.17),
     )
     for arm, aid, aname, n_arm, sbp0, hr0, obs_pct, se_pct in sjoen24_meta:
-        sw = next(float(s) for s in range(5, 300) if sjoen_delivery(arm, s, 1.0)[:, 0].sum() / arm.weight >= arm.propofol_mg_kg)
+        sw = float(
+            _find_first_switch(
+                5, 300,
+                lambda s, _arm=arm: sjoen_delivery(_arm, s, 1.0)[:, 0].sum() / _arm.weight >= _arm.propofol_mg_kg,
+            )
+        )
         rates = sjoen_delivery(arm, sw, 1.0)
         bmap = _baseline_map_for_sbp(arm.age, arm.height, arm.weight, "female", sbp0, hr0)
         spec_s = PatientSpec(age=arm.age, height_cm=arm.height, weight_kg=arm.weight, sex="female", baseline_map=bmap, baseline_hr=hr0)

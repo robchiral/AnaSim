@@ -1433,11 +1433,15 @@ def test_sync_unstim_rate_accounts_for_disturbance_hr():
     """Paused sync_unstim_rate accounts for active disturbance HR during pacing."""
     m = _model()
     m.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
-    m.dist_hr = 25.0
-    m._pacing_captured = True
-    m._pacing_rate_bpm = 95.0
-    m.sync_unstim_rate()
+    m_ctrl = copy.deepcopy(m)
+    for hm, dist_hr in ((m, 25.0), (m_ctrl, 0.0)):
+        hm.dist_hr = dist_hr
+        hm._pacing_captured = True
+        hm._pacing_rate_bpm = 95.0
+        hm._unstim_rate = 0.5
+        hm.sync_unstim_rate()
     assert m._unstim_rate < 0.15
+    assert m_ctrl._unstim_rate > 0.25
 
 
 @pytest.mark.invariant
@@ -1853,7 +1857,7 @@ def test_zero_flow_arrest_freezes_arterial_hb_and_hct_until_rosc(engine_factory,
     assert arrest.state.hct < hct_before - 0.03
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
 def test_brainstem_loss_gates_sympatholytics_and_thermal_redistribution(engine_factory, advance_time):
     """Zero brainstem viability eliminates central sympatholytic MAP drops (midazolam, high spinal)
     and neuraxial thermal redistribution."""
@@ -1948,12 +1952,16 @@ def test_stressed_volume_continuity_and_dhca_baroreflex_hold():
     dhca = _model()
     dhca.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
     sp0 = dhca._baro_setpoint
-    dhca._ecmo_arterial_flow_l_min = 0.0
-    dhca._aortic_cross_clamp = True
-    dhca._cardioplegia_arrest = True
     dhca.rhythm_type = RhythmType.ASYSTOLE
     for _ in range(120):
-        dhca.step(5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, temp_c=18.0)
+        dhca.step(
+            5.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+            temp_c=18.0,
+            ecmo_arterial_flow_l_min=0.0,
+            aortic_cross_clamp=True,
+            cardioplegia_arrest=True,
+        )
+    assert dhca._aortic_cross_clamp and dhca._cardioplegia_arrest
     assert dhca._baro_setpoint == pytest.approx(sp0, abs=1e-9)
 
 
@@ -2067,14 +2075,14 @@ def test_pvr_vasomotor_modifiers_and_vasopressin_rv_sparing():
         hm.initialize_steady_state(0.0, 0.0, 0.0)
         for _ in range(60):
             hm.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
-    pvr0_h, co0_h = healthy._last_pvr, healthy.state.co
-    pvr0_c, co0_c = copd._last_pvr, copd.state.co
+    pvr0_h, co0_h = healthy.state.pvr, healthy.state.co
+    pvr0_c, co0_c = copd.state.pvr, copd.state.co
 
     for _ in range(120):
         healthy.step(1.0, 0.0, 0.0, 0.0, -2.0, 55.0, 95.0, mac_n2o=0.67)
         copd.step(1.0, 0.0, 0.0, 0.0, -2.0, 55.0, 95.0, mac_n2o=0.67)
-    assert healthy._last_pvr > pvr0_h * 1.35
-    assert copd._last_pvr > pvr0_c * 1.55
+    assert healthy.state.pvr > pvr0_h * 1.35
+    assert copd.state.pvr > pvr0_c * 1.55
     assert healthy.state.co >= co0_h * 0.95
     assert copd.state.co / co0_c < healthy.state.co / co0_h - 0.05
 
@@ -2084,12 +2092,12 @@ def test_pvr_vasomotor_modifiers_and_vasopressin_rv_sparing():
         hm.initialize_steady_state(0.0, 0.0, 0.0)
         for _ in range(60):
             hm.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
-    pvr_base = hm_ne._last_pvr
+    pvr_base = hm_ne.state.pvr
     for _ in range(120):
         hm_ne.step(1.0, 0.0, 0.0, 15.0, -2.0, 40.0, 95.0)
         hm_va.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_vaso=120.0)
-    assert hm_ne._last_pvr > pvr_base * 1.10
-    assert hm_va._last_pvr == pytest.approx(pvr_base, rel=0.02)
+    assert hm_ne.state.pvr > pvr_base * 1.10
+    assert hm_va.state.pvr == pytest.approx(pvr_base, rel=0.02)
 
 
 @pytest.mark.clinical

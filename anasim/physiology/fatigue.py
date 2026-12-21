@@ -63,11 +63,13 @@ class RespiratoryFatigue:
         ):
             return
         reference = self.max_pressure * self.muscle_strength
-        load = (
-            max(0.0, pressure_area) * max(1.0, load_scale) / (dt * reference)
-            if reference > 0.0
-            else 0.0
-        )
+        if reference > 0.0:
+            denom = dt * reference
+            num = max(0.0, pressure_area) * max(1.0, load_scale)
+            raw_load = (num / denom) if (denom > 0.0 and math.isfinite(num)) else 1e3
+            load = min(1e3, raw_load) if math.isfinite(raw_load) else 1e3
+        else:
+            load = 0.0
         oxygen = clamp01(self.oxygen_fraction)
         sustainable = self.SUSTAINABLE_LOAD * oxygen
         n_sub = max(1, math.ceil(dt / 1.0)) if (dt > 1.0 and abs(load - self.load) > 1e-6) else 1
@@ -77,7 +79,7 @@ class RespiratoryFatigue:
             prev_load = self.load
             self.load = prev_load + (load - prev_load) * alpha_load
             load_mid = 0.5 * (prev_load + self.load)
-            excess = max(0.0, load_mid - sustainable) / self.SUSTAINABLE_LOAD
+            excess = min(1e3, max(0.0, load_mid - sustainable) / self.SUSTAINABLE_LOAD)
             loss = excess ** self.EXCESS_EXPONENT / self.LOSS_TIME_S if excess > 0.0 else 0.0
             rest = clamp01(1.0 - load_mid / sustainable) if sustainable > 0.0 else 0.0
             self.fast_fatigue = self._advance(self.fast_fatigue, sub_dt, loss, oxygen * rest / self.FAST_RECOVERY_S)

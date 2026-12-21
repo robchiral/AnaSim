@@ -55,8 +55,10 @@ _SPINAL_DEPOT_CEILING = 54.0
 
 def dermatome_label(level: float) -> str:
     """Return clinical dermatome label for a continuous block height (0-30)."""
-    if not math.isfinite(level) or level < 0.5:
+    if math.isnan(level) or level < 0.5:
         return "None"
+    if not math.isfinite(level):
+        return _DERMATOME_NAMES[-1]
     idx = int(clamp(round(level), 1, len(_DERMATOME_NAMES) - 1))
     return _DERMATOME_NAMES[idx]
 
@@ -123,7 +125,7 @@ class NeuraxialModel:
             "bupivacaine": 8200.0, "ropivacaine": 6600.0, "lidocaine": 3400.0,
         }
         self._spinal_depot: float = 0.0       # Residual subarachnoid drug pool (level units)
-        self._spinal_level: float = 0.0       # Established spinal sensory height (0-30)
+        self._spinal_level: float = 0.0       # Established spinal sensory height (0-54 internal ceiling; clamped to 0-30 on sensory_level)
 
         self._epidural_depots: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
         self._epidural_levels: dict[str, float] = {d: 0.0 for d in NEURAXIAL_DRUGS}
@@ -136,7 +138,7 @@ class NeuraxialModel:
             "bupivacaine": 4800.0, "ropivacaine": 4200.0, "lidocaine": 2400.0,
         }
         self._epidural_depot: float = 0.0     # Epidural space drug pool (level units)
-        self._epidural_level: float = 0.0     # Established epidural sensory height (0-30)
+        self._epidural_level: float = 0.0     # Established epidural sensory height (0-27.5)
         self._epidural_density: float = 0.0   # Block density (0.20-0.65) relative to spinal (1.0)
 
         # Systemically absorbed epinephrine from 1:200,000 epidural solutions (Ward 1965).
@@ -703,7 +705,7 @@ class NeuraxialModel:
                 f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
             )
         rate = bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
-        if rate < 1e-6:
+        if rate < 1e-9:
             rate = 0.0
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
         conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
