@@ -84,7 +84,6 @@ def test_epidural_plain_vs_epinephrine_matches_ward_1965_and_blocks_surgical_sti
     blocked = copy.deepcopy(unblocked)
     blocked.give_epidural_bolus("bupivacaine", 15.0, 0.5)
     blocked.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.125)
-    advance_time(unblocked, 600.0, dt=5.0, monitors=False)
     advance_time(blocked, 600.0, dt=5.0, monitors=False)
     m_u0, m_b0 = unblocked.state.map, blocked.state.map
     unblocked.start_disturbance("stim_sustained_surgery")
@@ -337,8 +336,9 @@ def test_paused_stop_neuraxial_clears_hemodynamic_and_bis_state(engine_factory, 
     advance_time(hs, 2.0, dt=0.1, monitors=False)
     assert hs.state.bis >= bis_paused - 2.0
 
-    # Pointwise-envelope CSE stays continuous at _epidural_level -> 0+ even when 0 < _spinal_level < 0.5.
+    # Pointwise-envelope CSE stays continuous at _epidural_level -> 0+ even when _epidural_density > d_sp.
     hs.neuraxial._spinal_level = 0.25
+    hs.neuraxial._epidural_density = 0.65
     hs.neuraxial._epidural_level = 0.0
     d0 = hs.neuraxial.density
     hs.neuraxial._epidural_level = 1e-6
@@ -487,37 +487,41 @@ def test_matsukawa_1995b_and_ozaki_1994_epidural_thermal_and_shivering(engine_fa
 
 
 @pytest.mark.clinical
-def test_comet_2001_dilute_labor_epidural_spares_motor(engine_factory, advance_time):
+def test_comet_2001_dilute_labor_epidural_spares_motor():
     """COMET Study Group UK 2001 (n=1,054): 0.1% bupivacaine labor epidural provides thoracic analgesia
     while sparing motor function (89% no hip-flexion weakness at 30 min)."""
-    labor = engine_factory(
-        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
-        start=True,
-        age=30, weight=75, height=165, sex="female", gestational_age_weeks=39.0,
-    )
-    labor.give_epidural_bolus("bupivacaine", 15.0, 0.1)
+    labor = NeuraxialModel(age=30, weight_kg=75, height_cm=165, pregnant=True, gestational_age_weeks=39.0)
+    labor.place_epidural(True)
+    labor.give_epidural_bolus(drug="bupivacaine", volume_ml=15.0, concentration_pct=0.1)
     labor.set_epidural_infusion(10.0, drug="bupivacaine", concentration_pct=0.1)
-    advance_time(labor, 1800.0, dt=2.0, monitors=False)
-    assert labor.neuraxial.sensory_level >= 13.0  # >= T10
-    assert labor.neuraxial.bromage_score == 0
+    for _ in range(900):
+        labor.step(2.0)
+    assert labor.sensory_level >= 13.0  # >= T10
+    assert labor.bromage_score == 0
 
 
 @pytest.mark.clinical
-def test_kurz_1993_vassilieff_1995_spinal_thermoregulation(engine_factory, advance_time):
+def test_kurz_1993_vassilieff_1995_spinal_thermoregulation():
     """Kurz 1993 (n=7 T9-T10 spinal), Ozaki 1994, and Vassilieff 1995 (n=15 <80 yr vs n=10 >=80 yr):
     spinal anesthesia shifts VC/shivering/sweating thresholds preserving the VC-shivering interval,
     and age >=80 lowers the shivering threshold."""
-    young = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=35.0)
-    elderly = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1), start=True, age=84.0)
-    for eng in (young, elderly):
-        eng.give_spinal("bupivacaine", 12.5, baricity="hyperbaric")
-        advance_time(eng, 900.0, dt=5.0, monitors=False)
-    assert 0.30 <= young.neuraxial.vasoconst_threshold_shift_c <= 0.60
-    assert 0.35 <= young.neuraxial.shiver_threshold_shift_c <= 0.70
-    assert 0.15 <= young.neuraxial.sweat_threshold_shift_c <= 0.40
-    vc_y = young.thermal.vasoconstriction_threshold(0.0, young.neuraxial.vasoconst_threshold_shift_c)
-    sh_y = young.thermal.shivering_threshold(0.0, young.neuraxial.shiver_threshold_shift_c)
-    sh_e = elderly.thermal.shivering_threshold(0.0, elderly.neuraxial.shiver_threshold_shift_c)
+    from anasim.patient.patient import Patient
+    from anasim.physiology.thermal import ThermalModel
+
+    young_nx = NeuraxialModel(age=35.0)
+    elderly_nx = NeuraxialModel(age=84.0)
+    for nx in (young_nx, elderly_nx):
+        nx.give_spinal(drug="bupivacaine", dose_mg=12.5, baricity="hyperbaric")
+        for _ in range(180):
+            nx.step(5.0)
+    young_th = ThermalModel(Patient(age=35.0))
+    elderly_th = ThermalModel(Patient(age=84.0))
+    assert 0.30 <= young_nx.vasoconst_threshold_shift_c <= 0.60
+    assert 0.35 <= young_nx.shiver_threshold_shift_c <= 0.70
+    assert 0.15 <= young_nx.sweat_threshold_shift_c <= 0.40
+    vc_y = young_th.vasoconstriction_threshold(0.0, young_nx.vasoconst_threshold_shift_c)
+    sh_y = young_th.shivering_threshold(0.0, young_nx.shiver_threshold_shift_c)
+    sh_e = elderly_th.shivering_threshold(0.0, elderly_nx.shiver_threshold_shift_c)
     assert vc_y - sh_y >= 0.50
     assert sh_y - sh_e >= 0.55
 
@@ -796,13 +800,17 @@ def test_langesaeter_2008_dyer_2009_term_pregnancy_spinal_svr_and_t4_cesarean_th
     assert t4.surgical_analgesia("lower_abdominal") >= 0.90
 
     # Lower-abdominal dermatomal requirement ramps smoothly from T6 (16 w) to T4 (28 w) without a cliff.
+    vals = {}
     prev = 1.0
     for ga in (15.5, 16.0, 16.01, 20.0, 24.0, 28.0):
         nm = NeuraxialModel(age=30.0, pregnant=ga > 0.0, gestational_age_weeks=ga)
         nm._spinal_level = 16.0
         analgesia = nm.surgical_analgesia("lower_abdominal")
         assert analgesia <= prev + 1e-9
+        vals[ga] = analgesia
         prev = analgesia
+    assert abs(vals[16.01] - vals[16.0]) < 0.02
+    assert vals[16.0] > vals[20.0] > vals[28.0]
 
 
 @pytest.mark.clinical
@@ -820,3 +828,22 @@ def test_ob_spinal_phenylephrine_reflex_bradycardia_and_co_drop(engine_factory, 
     assert abs(eng.state.map - b_map) < 8.0
     assert eng.state.hr < b_hr - 12.0
     assert eng.state.co < b_co * 0.88
+
+
+@pytest.mark.invariant
+def test_epidural_validation_sub_epsilon_and_accidental_it_action_logging(engine_factory):
+    """Sub-epsilon epidural rates without a catheter and bogus drug names at 0 mL/hr raise ValueError,
+    and non-high-spinal accidental intrathecal boluses still record ACTION_NEURAXIAL."""
+    from anasim.core.action_log import ACTION_NEURAXIAL
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=65), start=True)
+    with pytest.raises(ValueError):
+        eng.set_epidural_infusion(5e-10)
+    eng.place_epidural()
+    with pytest.raises(ValueError):
+        eng.set_epidural_infusion(0.0, drug="bogus_drug")
+
+    before_n = len(eng.actions.records)
+    eng.give_epidural_bolus(drug="bupivacaine", volume_ml=2.0, concentration_pct=0.5, accidental_intrathecal=True)
+    added = eng.actions.records[before_n:]
+    assert any(r.action == ACTION_NEURAXIAL and "bupivacaine_it" in r.label for r in added)

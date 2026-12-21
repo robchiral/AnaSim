@@ -32,14 +32,16 @@ from anasim.physiology.resuscitation import (
 
 from .projection import (
     _effective_phase2_fade,
+    arterial_ph_and_ica,
     arterial_static_pressure,
     bis_effective_hypnotic_ce,
-    bis_hypnotic_inputs,
     build_seeded_arterial_sample,
     cached_st_analyzable_scale,
     central_muscle_strength,
     circuit_connected,
+    combine_beating_heart_compression_sample,
     delivered_fraction,
+    depth_monitor_inputs,
     displayed_rr,
     effective_mask_seal,
     is_arterial_mechanical_perfusing,
@@ -52,12 +54,10 @@ from .projection import (
     project_arterial,
     project_hemodynamics,
     pulse_ox_target_spo2,
-    regional_arterial_gases,
-    stimulus_tolerance,
     ventilator_active,
 )
 from .state import AirwayType, WaveformSample
-from .utils import clamp, clamp01
+from .utils import clamp, clamp01, clamp_finite
 
 if TYPE_CHECKING:
     from .engine import SimulationEngine
@@ -72,6 +72,8 @@ _ATRIAL_RHYTHMS = (RhythmType.SINUS, RhythmType.SINUS_BRADY)
 
 def display_int(value: float) -> float:
     """Round to the whole-number value shown on the patient monitor."""
+    if 0.0 <= value < 1e14:
+        return float((int(value * 10.0 + 0.5 + 1e-12) + 5) // 10)
     if not math.isfinite(value):
         return value
     return float(math.floor(display_tenths(value) + 0.5))
@@ -79,6 +81,8 @@ def display_int(value: float) -> float:
 
 def display_tenths(value: float) -> float:
     """Round to one decimal place (half away from zero), matching JS toFixed(1)."""
+    if 0.0 <= value < 1e14:
+        return int(value * 10.0 + 0.5 + 1e-12) / 10.0
     if not math.isfinite(value):
         return value
     scaled = value * 10.0
@@ -362,14 +366,16 @@ def _peripheral_perfusion(
     *, cold_delay_factor: float | None = None,
 ) -> tuple[float, float]:
     """Return (pleth perfusion 0-1, SpO2 circulatory transit delay scale)."""
-    co_ratio = hemo_state.co / base_co
-    svr_ratio = hemo_state.svr / base_svr
-    vaso_factor = 1.0 / (1.0 + max(0.0, svr_ratio - 1.0) ** 1.4 * 1.4)
-    map_factor = clamp01((hemo_state.map - 12.0) / 10.0) * (0.35 + 0.65 * clamp01((hemo_state.map - 20.0) / 40.0))
-    perfusion = clamp(co_ratio, 0.0, 1.0) * vaso_factor * temp_factor * map_factor
+    co_ratio = clamp_finite(hemo_state.co / base_co, 0.0, 10.0, 0.0)
+    svr_excess = clamp_finite(hemo_state.svr / base_svr - 1.0, 0.0, 1e4, 0.0)
+    vaso_factor = 1.0 / (1.0 + svr_excess ** 1.4 * 1.4)
+    map_val = clamp_finite(hemo_state.map, 0.0, 300.0, 0.0)
+    map_factor = clamp01((map_val - 12.0) / 10.0) * (0.35 + 0.65 * clamp01((map_val - 20.0) / 40.0))
+    perfusion = (1.0 if co_ratio > 1.0 else co_ratio) * vaso_factor * temp_factor * map_factor
     delay_temp = temp_factor if cold_delay_factor is None else cold_delay_factor
+    co_delay = 0.15 if co_ratio < 0.15 else (1.5 if co_ratio > 1.5 else co_ratio)
     delay_scale = clamp(
-        1.0 / max(0.08, clamp(co_ratio, 0.15, 1.5) * vaso_factor * delay_temp),
+        1.0 / max(0.08, co_delay * vaso_factor * delay_temp),
         0.75,
         12.0,
     )
@@ -378,15 +384,16 @@ def _peripheral_perfusion(
 
 def _cold_delay_factor(temp_c: float) -> float:
     """Calibrated cold vasoconstriction delay on finger SpO2 transit (MacLeod 2005)."""
-    return max(0.10, 1.0 / (1.0 + 0.85 * max(0.0, 36.5 - temp_c) ** 1.35))
+    cold_drop = clamp_finite(36.5 - temp_c, 0.0, 50.0, 0.0)
+    return max(0.10, 1.0 / (1.0 + 0.85 * cold_drop ** 1.35))
 
 
-def _has_deliverable_mandatory_backup(engine: SimulationEngine) -> bool:
+def _has_deliverable_mandatory_backup(engine: SimulationEngine, *, vent_active: bool | None = None) -> bool:
     """Whether the ventilator can deliver mandatory or PSV apnea-backup breaths above RR_min."""
     vent = engine.vent
     mode = vent.settings.mode
     if (
-        not ventilator_active(engine)
+        not (ventilator_active(engine) if vent_active is None else vent_active)
         or not circuit_connected(engine)
         or is_esophageal_intubation(engine)
         or engine.airway_status.patency <= 0.0
@@ -413,11 +420,7 @@ def spo2_perfusion_and_delay_for_state(
     co_gate = clamp01((hemo_state.intrinsic_co - 0.05) / 0.35)
     if hemo_state.compressions or co_gate <= 0.0:
         return 0.0, delay_scale
-    pp_gate = (
-        clamp01((pulse_pressure - MIN_PULSE_PRESSURE_MMHG) / 4.0)
-        if math.isfinite(pulse_pressure)
-        else 0.0
-    )
+    pp_gate = clamp01((clamp_finite(pulse_pressure, 0.0, 1e4, 0.0) - MIN_PULSE_PRESSURE_MMHG) / 4.0)
     if pp_gate <= 0.0:
         return 0.0, delay_scale
     return perfusion * pp_gate * co_gate, delay_scale
@@ -506,8 +509,7 @@ def step_cardiac_monitors(
     potassium = engine.hemo.effective_potassium
     hyperk_block = engine.hemo.hyperkalemia_block
     magnesium_block = engine.hemo.magnesium_block
-    coronary_ph = regional_arterial_gases(engine, "coronary")[3]
-    ionized_calcium = engine.hemo.fluids.arterial_ionized_calcium(coronary_ph)
+    _, ionized_calcium = arterial_ph_and_ica(engine, "coronary")
     start_time = engine.state.time
     paced_wide = hemo_state.paced_capture and pacemaker.status.wide_qrs
     pacing_spikes = pacemaker.spike_offsets_s() if hemo_state.paced_capture else ()
@@ -548,7 +550,6 @@ def step_cardiac_monitors(
         atrial_cvp_scale = 0.0
 
     waves_append = waves.append
-    isfinite = math.isfinite
     hemo_hr = hemo_state.hr
     hemo_map = hemo_state.map
     hemo_sv = hemo_state.sv
@@ -563,17 +564,21 @@ def step_cardiac_monitors(
     ):
         if not art_line._initialized:
             raise RuntimeError("arterial line must be seeded before stepping")
-        safe_hr = min(400.0, float(hemo_hr)) if isfinite(hemo_hr) else 0.0
-        safe_cond = conduction_failure if isfinite(conduction_failure) else 0.0
-        safe_st = st_depression if (isfinite(st_depression) and st_depression > 0.0) else 0.0
+        safe_hr = clamp_finite(hemo_hr, 0.0, 400.0, 0.0)
+        safe_cond = clamp_finite(conduction_failure, 0.0, 1.0, 0.0)
+        safe_st = clamp_finite(st_depression, 0.0, 100.0, 0.0)
         paced_flag = bool(hemo_paced_capture)
-        safe_map = max(0.0, float(hemo_map)) if isfinite(hemo_map) else 0.0
-        safe_sv = max(0.0, float(hemo_sv)) if isfinite(hemo_sv) else 0.0
-        safe_pp_factor = max(0.0, float(hemo_pp_factor)) if isfinite(hemo_pp_factor) else 1.0
-        safe_static = max(0.0, float(arterial_static)) if isfinite(arterial_static) else 0.0
+        safe_map = clamp_finite(hemo_map, 0.0, 1e4, 0.0)
+        safe_sv = clamp_finite(hemo_sv, 0.0, 1e4, 0.0)
+        safe_pp_factor = clamp_finite(hemo_pp_factor, 0.0, 100.0, 1.0)
+        safe_static = clamp_finite(arterial_static, 0.0, 1e4, 0.0)
         fallback_sat = spo2_mon.display_saturation if spo2_mon.display_saturation is not None else 0.0
-        safe_sao2 = clamp(float(sao2), 0.0, 100.0) if isfinite(sao2) else fallback_sat
-        safe_delay = spo2_delay_scale if (isfinite(spo2_delay_scale) and spo2_delay_scale > 0.0) else 1.0
+        safe_sao2 = clamp_finite(sao2, 0.0, 100.0, fallback_sat)
+        safe_delay = (
+            1.0
+            if math.isnan(spo2_delay_scale) or spo2_delay_scale <= 0.0
+            else clamp_finite(spo2_delay_scale, 0.5, 1000.0, 1.0)
+        )
         art_coeffs = art_line._coefficients(substep_dt)
         batch_ecg_noise: list[float] | None = (
             ecg_mon.rng.random(substeps).tolist()
@@ -757,25 +762,25 @@ def step_cardiac_monitors(
                     pulse_pressure_factor=hemo_pp_factor,
                 )
                 comp_p = compression_waveform_pressure(comp_sample.phase, compression_sbp, compression_dbp)
-                if compression_mean > intrinsic_art.mean:
+                if hemo_state.cpr_weight > 0.0 and compression_mean > intrinsic_art.mean:
                     art_waveform.note_compression_baseline(compression_dbp)
-                art_sbp = (
-                    compression_sbp
-                    if not isfinite(intrinsic_art.systolic)
-                    else max(intrinsic_art.systolic, compression_sbp)
+                arterial_sample = combine_beating_heart_compression_sample(
+                    intrinsic_art,
+                    comp_p,
+                    compression_sbp,
+                    compression_dbp,
+                    compression_mean,
+                    hemo_state.cpr_weight,
+                    hemo_state.venous_pressure,
                 )
-                art_dbp = (
-                    compression_dbp
-                    if not isfinite(intrinsic_art.diastolic)
-                    else max(intrinsic_art.diastolic, compression_dbp)
+                native_dominant = (
+                    (
+                        hemo_state.cpr_weight <= 0.0
+                        and (intrinsic_art.systolic - intrinsic_art.diastolic) >= MIN_PULSE_PRESSURE_MMHG
+                    )
+                    or (hemo_state.cpr_weight > 0.0 and intrinsic_art.mean >= compression_mean)
                 )
-                arterial_sample = ArterialPressureSample(
-                    float(max(intrinsic_art.pressure, comp_p)),
-                    float(art_sbp),
-                    float(art_dbp),
-                    float(max(intrinsic_art.mean, compression_mean)),
-                )
-                pulse_sample = cardiac_sample if intrinsic_art.mean >= compression_mean else comp_sample
+                pulse_sample = cardiac_sample if native_dominant else comp_sample
             else:
                 pulse_sample = comp_sample
                 arterial_sample = art_waveform.step_compressions(
@@ -815,11 +820,7 @@ def step_cardiac_monitors(
                 last_sbp = s_sbp
                 last_dbp = s_dbp
                 pulse_pressure = s_sbp - s_dbp
-                pp_gate = (
-                    clamp01((pulse_pressure - MIN_PULSE_PRESSURE_MMHG) / 4.0)
-                    if isfinite(pulse_pressure)
-                    else 0.0
-                )
+                pp_gate = clamp01((clamp_finite(pulse_pressure, 0.0, 1e4, 0.0) - MIN_PULSE_PRESSURE_MMHG) / 4.0)
                 spo2_perfusion = perfusion_co * pp_gate
         else:
             spo2_perfusion = 0.0
@@ -913,19 +914,31 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
     """Re-synchronize stateful waveform monitors after lightweight monitor-free stepping."""
     cardiac_sample = engine.cardiac_cycle.current
     arterial_sample = build_seeded_arterial_sample(engine, hemo_state, cardiac_sample)
-    project_arterial(engine.state, arterial_sample, engine.art_line.seed(arterial_sample))
+    project_arterial(
+        engine.state,
+        arterial_sample,
+        engine.art_line.seed(
+            arterial_sample,
+            mid_beat=cardiac_sample.elapsed_s > 0.0,
+            rr_interval_s=cardiac_sample.rr_interval_s,
+        ),
+    )
     pp = arterial_sample.systolic - arterial_sample.diastolic
     spo2_perf = spo2_perfusion_for_state(engine, hemo_state, pp)
     spo2_usable = cardiac_sample.organized and spo2_perf >= 0.08 and not hemo_state.compressions
     if spo2_usable:
-        if len(engine.spo2_mon._pulse_times) < 2 and cardiac_sample.display_hr > 0.0:
+        if (
+            engine.spo2_mon.signal_valid
+            and len(engine.spo2_mon._pulse_times) < 2
+            and cardiac_sample.display_hr > 0.0
+        ):
             engine.spo2_mon.seed_pulses(
                 cardiac_sample.display_hr,
                 spo2_perf,
                 stroke_fraction=cardiac_sample.stroke_fraction,
                 elapsed_s=cardiac_sample.elapsed_s,
             )
-    else:
+    elif not cardiac_sample.organized or hemo_state.compressions:
         engine.spo2_mon.clear_pulses()
     airway_base = getattr(engine, "_light_airway_baseline", None)
     engine._light_airway_baseline = None
@@ -961,7 +974,7 @@ def step_monitors(
     state = engine.state
     mac_sevo = engine.pk_sevo.state.mac
     state.respiratory_fatigue = float(engine.resp_mech.effort.muscle.fatigue)
-    prop_bis, adjunct_bis, eto_bis, midaz_bis = bis_hypnotic_inputs(engine)
+    (prop_bis, adjunct_bis, eto_bis, midaz_bis), loc_val, tol_val = depth_monitor_inputs(engine, mac_sevo)
     bis_val = engine.bis.step(
         dt,
         prop_bis,
@@ -978,8 +991,7 @@ def step_monitors(
     )
     substeps = waveform_substeps(dt)
     substep_dt = dt / substeps
-    loc_val = loss_of_response(engine)
-    engine._tol_current = stimulus_tolerance(engine)
+    engine._tol_current = tol_val
     # On peripheral VA ECMO, standard pre-ductal (right-hand/forehead) pulse oximetry
     # monitors upper-body oxygenation so Harlequin desaturation is detected immediately.
     # Under methemoglobinemia, two-wavelength pulse oximetry pulls toward ~85% (canine data: Barker 1989).
@@ -1014,6 +1026,7 @@ def step_monitors(
     state.tol = engine._tol_current
     state.display_spo2 = state.spo2
     vent = engine.vent
+    vent_active = ventilator_active(engine)
     bypass_silence = _is_bypass_silence(engine)
     update_apnea_timer(engine, dt)
     alarm_values = _compute_alarm_values(
@@ -1023,9 +1036,10 @@ def step_monitors(
         mac_sevo=mac_sevo,
         bypass_silence=bypass_silence,
         update_bis_latch=True,
+        vent_active=vent_active,
     )
     state.alarms = engine.alarms.update(alarm_values, dt=dt)
-    _apply_instant_alarms(engine, bypass_silence)
+    _apply_instant_alarms(engine, bypass_silence, vent_active=vent_active)
     start, breath = state.time, vent.breath_count
     ws_new = tuple.__new__
     out_append = engine.output_buffer.append
@@ -1058,10 +1072,13 @@ def _compute_alarm_values(
     mac_sevo: float,
     bypass_silence: bool,
     update_bis_latch: bool = True,
+    vent_active: bool | None = None,
 ) -> dict[str, float | None]:
     """Compute alarm-monitor inputs shared by live stepping and paused alarm refreshes."""
     state = engine.state
     vent = engine.vent
+    if vent_active is None:
+        vent_active = ventilator_active(engine)
     vte_percent = None
     # Volume-targeted breaths alarm when they deliver less than the set VT.
     if (
@@ -1070,7 +1087,7 @@ def _compute_alarm_values(
         and vent.settings.tv >= MIN_DELIVERABLE_TV_ML
         and vent.settings.rr >= MIN_DELIVERABLE_RR
     ):
-        if not sealed or not ventilator_active(engine):
+        if not sealed or not vent_active:
             vte_percent = 0.0
         else:
             scale = ESOPHAGEAL_RETURN_FRACTION if is_esophageal_intubation(engine) else (1.0 - mask_leak(engine))
@@ -1198,26 +1215,29 @@ def _compute_alarm_values(
             fio2_alarm = None if washing_in else fio2_pct
         else:
             fio2_alarm = fio2_pct
-    return {
-        "BIS": bis_alarm,
-        "MAP": map_alarm,
-        "HR": None if bypass_silence else display_int(state.display_hr),
-        "ST": st_alarm,
-        "EtCO2": None if bypass_silence else etco2_alarm,
-        "RR": None if bypass_silence else (
-            display_int(displayed_rr(engine))
-            if not _has_deliverable_mandatory_backup(engine)
-            else None
-        ),
-        "Temp": display_tenths(state.temp_c),
-        "SpO2": None if bypass_silence else (display_int(state.display_spo2) if state.spo2_signal_valid else 0.0),
-        "Ppeak": None if bypass_silence else ppeak_alarm,
-        # The ventilator measures only gas returning through the circuit.
-        "MV": None if bypass_silence else ((display_tenths(state.mv) if sealed else 0.0) if vent.is_on else None),
-        "VTe": None if bypass_silence else vte_percent,
-        "FiO2": fio2_alarm,
-        "Apnea": None if bypass_silence else display_int(state.apnea_s),
-    }
+    vals = getattr(engine, "_alarm_values", None)
+    if vals is None:
+        vals = {}
+        engine._alarm_values = vals
+    vals["BIS"] = bis_alarm
+    vals["MAP"] = map_alarm
+    vals["HR"] = None if bypass_silence else display_int(state.display_hr)
+    vals["ST"] = st_alarm
+    vals["EtCO2"] = None if bypass_silence else etco2_alarm
+    vals["RR"] = None if bypass_silence else (
+        display_int(displayed_rr(engine))
+        if not _has_deliverable_mandatory_backup(engine, vent_active=vent_active)
+        else None
+    )
+    vals["Temp"] = display_tenths(state.temp_c)
+    vals["SpO2"] = None if bypass_silence else (display_int(state.display_spo2) if state.spo2_signal_valid else 0.0)
+    vals["Ppeak"] = None if bypass_silence else ppeak_alarm
+    # The ventilator measures only gas returning through the circuit.
+    vals["MV"] = None if bypass_silence else ((display_tenths(state.mv) if sealed else 0.0) if vent.is_on else None)
+    vals["VTe"] = None if bypass_silence else vte_percent
+    vals["FiO2"] = fio2_alarm
+    vals["Apnea"] = None if bypass_silence else display_int(state.apnea_s)
+    return vals
 
 
 _BYPASS_SILENCED_KEYS = (
@@ -1233,7 +1253,9 @@ def _is_bypass_silence(engine: SimulationEngine) -> bool:
     )
 
 
-def _apply_instant_alarms(engine: SimulationEngine, bypass_silence: bool) -> None:
+def _apply_instant_alarms(
+    engine: SimulationEngine, bypass_silence: bool, *, vent_active: bool | None = None,
+) -> None:
     state = engine.state
     if engine.extracorporeal.is_cpb and engine.extracorporeal.state.reservoir_low_alarm:
         state.alarms["ReservoirLow"] = {"low": True, "high": False}
@@ -1284,7 +1306,7 @@ def _apply_instant_alarms(engine: SimulationEngine, bypass_silence: bool) -> Non
         ):
             state.alarms["SpO2Desat"] = {"low": True, "high": False}
         if (
-            ventilator_active(engine)
+            (ventilator_active(engine) if vent_active is None else vent_active)
             and engine.vent.settings.mode == "PSV"
             and engine.vent._backup
             and engine.vent.settings.rr >= MIN_DELIVERABLE_RR
@@ -1300,6 +1322,7 @@ def refresh_instant_alarms(engine: SimulationEngine) -> None:
     state = engine.state
     bypass_silence = _is_bypass_silence(engine)
     sealed = circuit_connected(engine)
+    vent_active = ventilator_active(engine)
     values = _compute_alarm_values(
         engine,
         sealed=sealed,
@@ -1307,9 +1330,10 @@ def refresh_instant_alarms(engine: SimulationEngine) -> None:
         mac_sevo=state.mac_sevo,
         bypass_silence=bypass_silence,
         update_bis_latch=False,
+        vent_active=vent_active,
     )
     state.alarms = engine.alarms.update(values, dt=0.0)
     if bypass_silence:
         for key in _BYPASS_SILENCED_KEYS:
             state.alarms.pop(key, None)
-    _apply_instant_alarms(engine, bypass_silence)
+    _apply_instant_alarms(engine, bypass_silence, vent_active=vent_active)

@@ -3,7 +3,7 @@
 import math
 
 from anasim.core.constants import TEMP_METABOLIC_COEFFICIENT
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 
 from .resuscitation import COMPRESSION_DUTY
 
@@ -117,7 +117,7 @@ class CoronaryModel:
 
     @staticmethod
     def _nonneg_pressure(value: float, fallback: float = 0.0) -> float:
-        return fallback if not math.isfinite(value) else max(0.0, value)
+        return clamp_finite(float(value), 0.0, 1e6, fallback)
 
     def step(self, dt: float, hr: float, sbp: float, dbp: float, lap: float,
              hb: float, saturation: float, hypoxia: float = 0.0, *,
@@ -156,13 +156,13 @@ class CoronaryModel:
             cardioplegia_protection = clamp01(cardioplegia_protection)
             temp_c = clamp(temp_c, 15.0, 42.0)
         else:
-            hr = clamp(hr, 0.0, 400.0) if math.isfinite(hr) else (400.0 if hr > 0.0 else 0.0)
-            lap = clamp(lap, 0.0, 100.0) if math.isfinite(lap) else (100.0 if lap > 0.0 else 8.0)
-            hb = clamp(hb, 0.0, 30.0) if math.isfinite(hb) else (30.0 if hb > 0.0 else 14.0)
-            saturation = clamp(saturation, 0.0, 100.0) if math.isfinite(saturation) else (100.0 if saturation > 0.0 else 98.0)
-            venous_pressure = clamp(venous_pressure, 0.0, 100.0) if math.isfinite(venous_pressure) else (100.0 if venous_pressure > 0.0 else 13.0)
-            cardioplegia_protection = clamp01(cardioplegia_protection) if math.isfinite(cardioplegia_protection) else (1.0 if cardioplegia_protection > 0.0 else 0.0)
-            temp_c = clamp(temp_c, 15.0, 42.0) if math.isfinite(temp_c) else 37.0
+            hr = clamp_finite(hr, 0.0, 400.0, 0.0)
+            lap = clamp_finite(lap, 0.0, 100.0, 8.0)
+            hb = clamp_finite(hb, 0.0, 30.0, 14.0)
+            saturation = clamp_finite(saturation, 0.0, 100.0, 98.0)
+            venous_pressure = clamp_finite(venous_pressure, 0.0, 100.0, 13.0)
+            cardioplegia_protection = clamp_finite(cardioplegia_protection, 0.0, 1.0, 0.0)
+            temp_c = clamp_finite(temp_c, 15.0, 42.0, 37.0)
         hypoxia = clamp01(hypoxia)
         sbp_val = self._nonneg_pressure(sbp, self._last_sbp)
         dbp_val = self._nonneg_pressure(dbp, self._last_dbp)
@@ -172,8 +172,8 @@ class CoronaryModel:
         # Chitwood 1979 (canine K+-arrested LV): MVO2 falls down to 15 °C (reported Q10 = 2.1).
         temp_q10 = clamp(TEMP_METABOLIC_COEFFICIENT ** (37.0 - temp_c), 0.17, 1.50) if temp_c != 37.0 else 1.0
         ecpr_w = (
-            clamp01(cpr_weight)
-            if (compressions and cpr_weight is not None and math.isfinite(cpr_weight))
+            clamp_finite(float(cpr_weight), 0.0, 1.0, 0.0)
+            if (compressions and cpr_weight is not None and not math.isnan(cpr_weight))
             else None
         )
         cpr_eff = (ecpr_w > 0.0) if ecpr_w is not None else compressions
@@ -194,7 +194,7 @@ class CoronaryModel:
             fever_work_scale = 0.75 + 0.25 * max(1.0, temp_q10)
             demand = max(work * fever_work_scale, (0.35 + 0.30 * activation_hr) * temp_q10)
         if nonpulsatile_weight is not None:
-            np_w = clamp01(nonpulsatile_weight) if math.isfinite(nonpulsatile_weight) else 0.0
+            np_w = clamp_finite(float(nonpulsatile_weight), 0.0, 1.0, 0.0)
         else:
             np_w = 1.0 if nonpulsatile_perfusion else 0.0
         if aortic_cross_clamp:
@@ -208,7 +208,14 @@ class CoronaryModel:
             pressure = max(0.0, dbp_val - back_pressure)
         else:
             base_bp = self._zero_flow_pressure(sbp_val, lap, venous_pressure)
-            pulseless_blend = clamp01((4.95 - (sbp_val - dbp_val)) / 1.65)
+            # Only intrinsic cardiac pulsation reduces zero-flow closing pressure; compression
+            # waves transmitted during VF, asystole, or PEA do not represent a beating heart.
+            intrinsic_pp = (
+                0.0
+                if (fibrillating or hr <= 0.0 or (intrinsic_sbp is not None and active_sbp <= dbp_val))
+                else max(0.0, active_sbp - dbp_val)
+            )
+            pulseless_blend = clamp01((4.95 - intrinsic_pp) / 1.65)
             native_bp = base_bp + pulseless_blend * max(0.0, dbp_val - base_bp)
             native_df = self._diastolic_fraction(hr)
             native_p = max(0.0, dbp_val - native_bp)
@@ -221,8 +228,8 @@ class CoronaryModel:
                 # low-flow ischemia in Bělohlávek 2012). Flaccid asystole retains diastolic conductance
                 # but still requires aortic pressure above zero-flow closing pressure.
                 if fibrillating:
-                    np_bp = max(lap, venous_pressure + 12.8, 23.0 + 0.50 * lap)
-                    np_df = 0.27
+                    np_bp = max(lap, venous_pressure + 12.8, 20.0 + 0.55 * max(0.0, lap - 6.0))
+                    np_df = 0.265
                 else:
                     # Zero-flow closing pressure exceeds venous/RA pressure across flaccid
                     # diastole and pulseless PEA (canine long-diastole data in Bellamy 1978
@@ -238,12 +245,8 @@ class CoronaryModel:
             if ecpr_w is not None:
                 # Smooth ECPR handoff between chest-compression back-pressure/duty and
                 # blended mechanical/native aortic-root perfusion.
-                if fibrillating and np_w > 0.0:
-                    cpr_bp = max(lap, venous_pressure + 12.8, 20.0 + 0.50 * np_w * max(0.0, lap - 8.2))
-                    cpr_df = (1.0 - COMPRESSION_DUTY) - 0.55 * np_w * ((1.0 - COMPRESSION_DUTY) - np_df)
-                else:
-                    cpr_bp = max(lap, venous_pressure + 12.8, 20.0)
-                    cpr_df = 1.0 - COMPRESSION_DUTY
+                cpr_bp = max(lap, venous_pressure + 12.8, 20.0)
+                cpr_df = 1.0 - COMPRESSION_DUTY
                 cpr_p = max(0.0, dbp_val - cpr_bp)
                 if np_w > 0.0:
                     non_cpr_df = native_df + np_w * (np_df - native_df)
@@ -268,7 +271,7 @@ class CoronaryModel:
             if dbp_val < dbp_knee:
                 dbp_deficit = clamp01((dbp_knee - dbp_val) / 25.0)
                 pressure *= 1.0 - 0.55 * stenosis * stenosis_weight * (dbp_deficit ** 1.3)
-        po2_val = clamp(float(po2), 0.0, 760.0) if (po2 is not None and math.isfinite(po2)) else None
+        po2_val = clamp_finite(float(po2), 0.0, 760.0, 0.0) if (po2 is not None and not math.isnan(po2)) else None
         dissolved_excess_hb_eq = (
             0.0031 * max(0.0, po2_val - 110.0) / 1.34
             if po2_val is not None

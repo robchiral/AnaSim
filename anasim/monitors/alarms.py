@@ -105,6 +105,11 @@ class _TrackedDict(dict):
             self._version += 1
         return super().setdefault(key, default)
 
+    def __ior__(self, other):  # type: ignore[misc]
+        super().__ior__(other)
+        self._version += 1
+        return self
+
 
 class AlarmSystem:
     """Threshold alarms that sound once a limit violation persists for its delay."""

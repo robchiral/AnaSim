@@ -1,5 +1,7 @@
 import math
 
+from anasim.core.utils import clamp_finite
+
 
 class AirwaySensor:
     """Airway pressure, flow, and volume as the ventilator display shows them.
@@ -9,7 +11,7 @@ class AirwaySensor:
     """
 
     def __init__(self, tau_s: float = 0.02):
-        if not math.isfinite(tau_s) or tau_s <= 0.0:
+        if isinstance(tau_s, bool) or not math.isfinite(tau_s) or tau_s <= 0.0:
             raise ValueError("AirwaySensor tau_s must be finite and greater than zero")
         self.tau_s = float(tau_s)
         self._last_key = (-1.0, -1.0)
@@ -81,10 +83,8 @@ class AirwaySensor:
         decay = self._last_decay
         _exp = math.exp
         _inf = math.inf
-        if not math.isfinite(seal_scale):
-            seal_scale = 0.0
-        if not math.isfinite(kept):
-            kept = 0.0
+        seal_scale = clamp_finite(seal_scale, 0.0, 1.0, 0.0)
+        kept = clamp_finite(kept, 0.0, 1.0, 0.0)
         if not math.isfinite(substep_dt) or substep_dt <= 0.0:
             substep_dt = 1.0
         airway_wave = (s2_0, s2_1, s2_2)

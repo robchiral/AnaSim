@@ -693,7 +693,9 @@ def _run_hidden_settle(
             else runtime_core.stimulus_effects(engine, step_dt)
         )
         physiology = runtime_core.step_physiology(
-            engine, step_dt, stimulus, collect_samples=collect_capno,
+            engine, step_dt, stimulus,
+            collect_samples=collect_capno,
+            record_flow_deltas=collect_capno,
         )
         projection_core.project_runtime_physiology(engine, physiology)
         hemo_state = physiology.hemo_state

@@ -386,7 +386,7 @@ class GlucoseModel:
         iso_frac: float = 0.0,
     ) -> None:
         """Rescale endogenous insulin central volume across hemodilution, contraction, and CPB parking."""
-        v_r = clamp(float(v_ratio), 0.1, 10.0) if math.isfinite(v_ratio) else 1.0
+        v_r = clamp_finite(v_ratio, 0.1, 10.0, 1.0)
         bv_l = (
             None
             if baseline_blood_volume_l is None
@@ -679,7 +679,7 @@ class GlucoseModel:
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
         circ = clamp01(circulation)
-        exo_ins = clamp(float(exo_insulin_cp), 0.0, 1e6) if math.isfinite(exo_insulin_cp) else 0.0
+        exo_ins = clamp_finite(exo_insulin_cp, 0.0, 1e6, 0.0)
         prev_circ = self._circulation
         active_fluids, ecf_l, glucose_mmol, g_before = self._sync_circulation_and_pool(circ, fluids)
         total_ins_pre = self._endo_insulin_c1 + exo_ins
@@ -720,16 +720,16 @@ class GlucoseModel:
             co_ratio_safe = clamp(co_ratio, 0.1, 10.0)
             renal_perf_safe = clamp(renal_perfusion, 0.0, 2.0)
         else:
-            clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
-            beta2_dr = clamp(float(beta2_dose_ratio), 1.0, 1e6) if math.isfinite(beta2_dose_ratio) else 1.0
-            exo_epi = clamp(float(exo_epinephrine_ng_ml), 0.0, 1e6) if math.isfinite(exo_epinephrine_ng_ml) else 0.0
-            mac_sevo_safe = clamp(mac_sevo, 0.0, 20.0) if math.isfinite(mac_sevo) else 0.0
-            co_ratio_safe = clamp(co_ratio, 0.1, 10.0) if math.isfinite(co_ratio) else 1.0
-            renal_perf_safe = clamp(renal_perfusion, 0.0, 2.0) if math.isfinite(renal_perfusion) else 1.0
+            clamped_t = clamp_finite(temp_c, 18.0, 42.0, 37.0)
+            beta2_dr = clamp_finite(beta2_dose_ratio, 1.0, 1e6, 1.0)
+            exo_epi = clamp_finite(exo_epinephrine_ng_ml, 0.0, 1e6, 0.0)
+            mac_sevo_safe = clamp_finite(mac_sevo, 0.0, 20.0, 0.0)
+            co_ratio_safe = clamp_finite(co_ratio, 0.1, 10.0, 1.0)
+            renal_perf_safe = clamp_finite(renal_perfusion, 0.0, 2.0, 1.0)
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0
         sepsis = clamp01(sepsis_severity)
         viability = clamp01(brainstem_viability)
-        urine_gate = clamp01(urine_output_gate) if math.isfinite(urine_output_gate) else 1.0
+        urine_gate = clamp_finite(urine_output_gate, 0.0, 1.0, 1.0)
         oxy_supply = clamp01(oxygen_supply)
         shock = clamp01(shock_stress) * viability
         non_septic_shock = shock * (1.0 - 0.75 * sepsis)

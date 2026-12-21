@@ -228,12 +228,13 @@ class AnesthesiaVentilator:
         self._measured: MeasuredBreath | None = None
         self._since_measured = 0.0
         self.samples = []  # Resolved (dt, dV L, Paw, flow L/min, absolute volume L).
-        self.flow_deltas: list[tuple[float, float]] = []  # Coarse (dt, dV L) intervals when collect_samples=False.
+        self.flow_deltas: list[tuple[float, float]] = []  # Coarse (dt, dV L) intervals when collect_samples=False and record_flow_deltas=True.
         self.muscle_pressure_area = 0.0
         self.capped_muscle_pressure_area = 0.0
         self.alveolar_pressure_area = 0.0
         self._effort_cap = 20.0
         self._collect_samples = False
+        self._record_flow_deltas = True
         self._paw_end = 0.0
         self._current = None  # (segment, time) valid at the end of the step
         self._since_mandatory = 0.0  # Synchronized modes (SIMV, bag) retain time advanced by an early trigger
@@ -567,13 +568,14 @@ class AnesthesiaVentilator:
              cpr_active: bool = False,
              cpr_rate: float = COMPRESSION_RATE,
              cpr_depth_cm: float = COMPRESSION_DEPTH_CM,
-             cpr_recoil: float = COMPRESSION_RECOIL) -> None:
+             cpr_recoil: float = COMPRESSION_RECOIL,
+             record_flow_deltas: bool = True) -> None:
         """Advance dt seconds.
 
         source is "vent", "bag", "spontaneous" (breathing through the circuit),
         or None when the airway is disconnected and the machine measures nothing.
         """
-        if bag_p_max != self._bag_p_max and bag_p_max != math.inf:
+        if isinstance(bag_p_max, bool) or (bag_p_max != self._bag_p_max and bag_p_max != math.inf):
             bag_p_max = finite_number("bag_p_max", bag_p_max)
             if bag_p_max < 0.0:
                 raise ValueError("bag_p_max must be nonnegative")
@@ -586,6 +588,7 @@ class AnesthesiaVentilator:
         self.alveolar_pressure_area = 0.0
         self._effort_cap = max(0.0, float(effort_cap)) if math.isfinite(effort_cap) else 20.0
         self._collect_samples = collect_samples
+        self._record_flow_deltas = record_flow_deltas
         new_cpr = bool(cpr_active)
         if new_cpr or self._cpr_active:
             new_cpr_rate = clamp_finite(cpr_rate, 0.0, 300.0, COMPRESSION_RATE)
@@ -1952,12 +1955,13 @@ class AnesthesiaVentilator:
         peep = self._peep()
         peep_eff = self._eff_baseline or 0.0
         aeration = lung.aeration
-        need_alveolar = self._source in ("vent", "bag") or peep_eff > 0.0 or self.manual_breath_active
         transmission = clamp01(aeration.pressure_transmission) if aeration is not None else 1.0
         positive_pressure_breath = (
-            (b is not None and b.inspiring and b.kind != "SPONT")
+            self.manual_breath_active
+            or (b is not None and b.inspiring and b.kind != "SPONT")
             or (self._measured is not None and self._measured.kind != "SPONT")
         )
+        need_alveolar = positive_pressure_breath or peep_eff > 0.0
         # Compute end-of-segment values while t is cached in segment before _measure probes interior points.
         raw_distending = segment.distending_area(t) if (need_alveolar or aeration is not None) else 0.0
         if isinstance(segment, PressureSegment):
@@ -2001,15 +2005,26 @@ class AnesthesiaVentilator:
             self._measured.pmus_area += max(0.0, pmus_seg_area)
             if b is not None and b.kind != "SPONT" and (not b.depleted or self._active_vent_flush() > 0.0):
                 self._measured.support_area += max(0.0, seg_area)
-        if need_alveolar:
-            dist_palv = raw_distending * transmission if positive_pressure_breath else raw_distending
+        if positive_pressure_breath:
+            dist_palv = raw_distending * transmission
             self.alveolar_pressure_area += max(0.0, peep_eff * t + dist_palv - pmus_seg_area)
-        elif (
-            lung.expiratory_obstruction > 0.0
-            and lung._prev_ee_excess_l is not None
-            and lung._prev_ee_excess_l > 0.5 * lung.compliance
-        ):
-            self.alveolar_pressure_area += (lung._prev_ee_excess_l / lung.compliance) * t
+        else:
+            # Blend spontaneous intra-breath AC recoil smoothly across PEEP 0 -> 2 cmH2O so
+            # atmospheric spontaneous breathing (OFF APL=0 or CPAP PEEP=0) does not rectify
+            # zero-mean expiratory recoil into phantom positive alveolar pressure.
+            spont_area = (
+                max(0.0, peep_eff * t + clamp01(peep_eff / 2.0) * (raw_distending - pmus_seg_area))
+                if peep_eff > 0.0
+                else 0.0
+            )
+            if (
+                lung.expiratory_obstruction > 0.0
+                and lung._prev_ee_excess_l is not None
+                and lung._prev_ee_excess_l > 0.5 * lung.compliance
+            ):
+                auto_peep_area = (lung._prev_ee_excess_l / lung.compliance) * t
+                spont_area = max(spont_area, auto_peep_area)
+            self.alveolar_pressure_area += spont_area
         lung.volume, lung.p2 = end_v, end_p2
         self._paw_end = max(MIN_CIRCUIT_PAW, raw_paw_end) if self._source is not None else raw_paw_end
         if effort.clock < effort.ti:
@@ -2639,7 +2654,7 @@ class AnesthesiaVentilator:
                             volume, _, _ = seg_sample(u)
                         samples_append((step_dt, volume - previous_volume, 0.0, 0.0, 0.0))
                         previous_volume = volume
-            else:
+            elif self._record_flow_deltas:
                 span = end - start
                 if abs(change) > 0.02 and span > 0.08:
                     n_c = min(32, math.ceil(span / 0.08))

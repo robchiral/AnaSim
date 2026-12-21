@@ -27,14 +27,13 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from anasim.patient.domain import (  # noqa: E402
-    AGE_RANGE_YEARS,
-    BMI_RANGE_KG_M2,
     CREATININE_CLEARANCE_RANGE_ML_MIN,
-    HEIGHT_RANGE_CM,
     HEMOGLOBIN_RANGE_G_DL,
-    WEIGHT_RANGE_KG,
 )
 from anasim.patient.patient import Patient  # noqa: E402
+from validation.stats import demographics_in_domain as _demographics_in_domain  # noqa: E402
+
+_DUCKDB_LOCAL = threading.local()
 
 CACHE = ROOT / ".vitaldb_cache"
 DEFAULT_WORKERS = os.cpu_count() or 8
@@ -102,8 +101,68 @@ def prefetch_tracks(tids: Iterable[str], *, workers: int = 16, cache: Path | Non
     return len(missing)
 
 
+_ORIG_FETCH = fetch
+
+
+def _duckdb_conn():
+    con = getattr(_DUCKDB_LOCAL, "con", None)
+    if con is not None:
+        return con
+    try:
+        import duckdb
+    except ImportError:
+        _DUCKDB_LOCAL.con = False
+        return False
+    con = duckdb.connect()
+    _DUCKDB_LOCAL.con = con
+    return con
+
+
+def _load_track_duckdb(path: Path, wave: bool) -> tuple[np.ndarray, np.ndarray] | None:
+    con = _duckdb_conn()
+    if con is False or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as fh:
+            comp = "gzip" if fh.read(2) == b"\x1f\x8b" else "none"
+        sql_path = str(path).replace("'", "''")
+        res = con.execute(
+            f"SELECT t, v FROM read_csv('{sql_path}', delim=',', header=true, auto_detect=false, "
+            f"compression='{comp}', columns={{'t':'DOUBLE','v':'DOUBLE'}}, null_padding=true, nullstr='')"
+        ).fetchnumpy()
+    except Exception:
+        return None
+    t_raw = res["t"]
+    v_raw = res["v"]
+    t_missing = np.ma.getmaskarray(t_raw)
+    v_missing = np.ma.getmaskarray(v_raw)
+    t_arr = np.ma.filled(t_raw, np.nan).astype(float, copy=False)
+    v_arr = np.ma.filled(v_raw, np.nan).astype(float, copy=False)
+    if not wave:
+        ok = (~t_missing) & (~v_missing)
+        return t_arr[ok], v_arr[ok]
+    has_t = ~t_missing
+    if not np.any(has_t):
+        return np.array([], dtype=float), np.array([], dtype=float)
+    first = int(np.argmax(has_t))
+    t_sub = t_arr[first:]
+    v_sub = v_arr[first:]
+    has_sub = has_t[first:]
+    v_ok = ~v_missing[first:]
+    idx = np.arange(len(t_sub))
+    seg_start = np.maximum.accumulate(np.where(has_sub, idx, 0))
+    t_filled = t_sub[seg_start] + (idx - seg_start) * WAVE_DT
+    return t_filled[v_ok], v_sub[v_ok]
+
+
 def load_track(tid: str, wave: bool = False, *, cache: Path | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Waveform rows carry a time only at segment starts; numeric rows always do."""
+    cache_dir = CACHE if cache is None else cache
+    path = cache_dir / f"{tid}.csv"
+    if fetch is _ORIG_FETCH and path.is_file():
+        fast = _load_track_duckdb(path, wave)
+        if fast is not None:
+            return fast
     times, values = [], []
     t = None
     lines = iter(fetch(f"{tid}.csv", f"{API}/{tid}", cache=cache).splitlines())
@@ -201,16 +260,6 @@ def cockcroft_gault_crcl(age: float, weight: float, height: float, sex: str, scr
     return float(min(hi, max(lo, crcl)))
 
 
-def _demographics_in_domain(age: float, weight: float, height: float) -> bool:
-    bmi = weight / (height / 100.0) ** 2
-    return (
-        AGE_RANGE_YEARS[0] <= age <= AGE_RANGE_YEARS[1]
-        and WEIGHT_RANGE_KG[0] <= weight <= WEIGHT_RANGE_KG[1]
-        and HEIGHT_RANGE_CM[0] <= height <= HEIGHT_RANGE_CM[1]
-        and BMI_RANGE_KG_M2[0] <= bmi <= BMI_RANGE_KG_M2[1]
-    )
-
-
 def has_plausible_creatinine(case: dict[str, Any]) -> bool:
     """True when recorded preop creatinine lies inside the plausible mg/dL bounds."""
     scr = optional_float(case, "preop_cr")
@@ -241,7 +290,7 @@ def patient_from_case(
     baseline_hr: float = 70.0,
     use_preop_labs: bool = True,
 ) -> Patient:
-    """Construct an AnaSim Patient from a VitalDB case row, wiring preop Hb and CrCl when valid."""
+    """Construct an AnaSim Patient from a VitalDB case row, wiring preop Hb, CrCl, and type 2 diabetes when recorded."""
     if case.get("sex") not in ("M", "F"):
         raise Excluded("missing patient sex")
     age = optional_float(case, "age")
@@ -329,8 +378,12 @@ def _load_catalog(
 ) -> tuple[dict[int, dict[str, str]], tuple[dict[str, str], ...]]:
     del trks_mtime, cases_mtime
     tracks: dict[int, dict[str, str]] = {}
-    for row in csv.DictReader(io.StringIO(fetch("trks.csv", f"{API}/trks", cache=cache_dir))):
-        tracks.setdefault(int(row["caseid"]), {})[row["tname"]] = row["tid"]
+    reader = csv.reader(io.StringIO(fetch("trks.csv", f"{API}/trks", cache=cache_dir)))
+    header = next(reader, None)
+    if header:
+        case_i, name_i, tid_i = header.index("caseid"), header.index("tname"), header.index("tid")
+        for row in reader:
+            tracks.setdefault(int(row[case_i]), {})[row[name_i]] = row[tid_i]
     all_cases = tuple(sorted(
         csv.DictReader(io.StringIO(fetch("cases.csv", f"{API}/cases", cache=cache_dir))),
         key=lambda row: int(row["caseid"]),

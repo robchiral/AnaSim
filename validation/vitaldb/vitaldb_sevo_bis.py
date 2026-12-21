@@ -77,7 +77,16 @@ def replay_sevo_bis(
     remi_ug_s: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Replay EtSevo (%) into VolatilePK brain MAC and BISModel; return (bis_smooth, brain_mac)."""
-    vpk = VolatilePK(patient, "Sevoflurane", 0.65, 1.7, 2.05)
+    vpk = VolatilePK(
+        patient,
+        "Sevoflurane",
+        lambda_b_g=0.686,
+        lambda_t_b_vrg=1.70,
+        mac_40=1.80,
+        lambda_t_b_mus=3.13,
+        lambda_t_b_fat=47.5,
+        hepatic_clearance_l_min=0.055,
+    )
     bis_model = BISModel(patient)
     remi_pk = RemifentanilPKEleveld(patient) if remi_ug_s is not None else None
     # Match VolatilePK resting cerebral equilibration rate (1/s).

@@ -53,7 +53,12 @@ _RBC_PH_995_BASE = 7.19 + 0.77 * (9.95 - 7.4)
 def plasma_bicarbonate(ph: float, pco2: float) -> float:
     if not (math.isfinite(ph) and math.isfinite(pco2)) or pco2 < 0.0:
         raise ValueError("ph and pco2 must be finite with non-negative pco2")
-    return _PLASMA_CO2_SOLUBILITY * pco2 * _EXP(_LN_10 * (ph - 6.1))
+    arg = _LN_10 * (ph - 6.1)
+    if arg > 600.0:
+        arg = 600.0
+    elif arg < -600.0:
+        arg = -600.0
+    return _PLASMA_CO2_SOLUBILITY * pco2 * _EXP(arg)
 
 
 def plasma_ph(bicarbonate: float, pco2: float) -> float:
@@ -155,7 +160,12 @@ def extracellular_contents(ph: float, pco2: float,
         if not (math.isfinite(ph) and math.isfinite(pco2) and pco2 > 0.0):
             raise ValueError("ph must be finite and pco2 must be positive and finite")
     dissolved = _PLASMA_CO2_SOLUBILITY * pco2
-    plasma_ratio = _EXP(_LN_10 * (ph - 6.1))
+    p_arg = _LN_10 * (ph - 6.1)
+    if p_arg > 600.0:
+        p_arg = 600.0
+    elif p_arg < -600.0:
+        p_arg = -600.0
+    plasma_ratio = _EXP(p_arg)
     bicarbonate = dissolved * plasma_ratio
     if buffers is None:
         ratio = _PLASMA_BUFFER_RATIO / plasma_ratio
@@ -428,8 +438,14 @@ class BloodChemistry:
         co2_plasma = _PLASMA_CO2_SOLUBILITY * pco2
         co2_rbc = _RBC_CO2_SOLUBILITY * pco2
         exp_fn = _EXP
-        plasma_ratio = exp_fn(_LN_10 * (ph - 6.1))
-        rbc_ratio = exp_fn(_LN_10 * (rbc_ph - 6.1))
+        if -200.0 <= ph <= 200.0:
+            plasma_ratio = exp_fn(_LN_10 * (ph - 6.1))
+            rbc_ratio = exp_fn(_LN_10 * (rbc_ph - 6.1))
+        else:
+            p_arg = _LN_10 * (ph - 6.1)
+            r_arg = _LN_10 * (rbc_ph - 6.1)
+            plasma_ratio = exp_fn(-600.0 if p_arg < -600.0 else (600.0 if p_arg > 600.0 else p_arg))
+            rbc_ratio = exp_fn(-600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg))
         bicarbonate_plasma = co2_plasma * plasma_ratio
         bicarbonate_rbc = co2_rbc * rbc_ratio
         if self._pb_fast and 5.0 <= ph < 10.0:
@@ -531,8 +547,14 @@ class BloodChemistry:
         co2_plasma = _PLASMA_CO2_SOLUBILITY * pco2
         co2_rbc = _RBC_CO2_SOLUBILITY * pco2
         exp_fn = _EXP
-        plasma_ratio = exp_fn(_LN_10 * (ph - 6.1))
-        rbc_ratio = exp_fn(_LN_10 * (rbc_ph - 6.1))
+        if -200.0 <= ph <= 200.0:
+            plasma_ratio = exp_fn(_LN_10 * (ph - 6.1))
+            rbc_ratio = exp_fn(_LN_10 * (rbc_ph - 6.1))
+        else:
+            p_arg = _LN_10 * (ph - 6.1)
+            r_arg = _LN_10 * (rbc_ph - 6.1)
+            plasma_ratio = exp_fn(-600.0 if p_arg < -600.0 else (600.0 if p_arg > 600.0 else p_arg))
+            rbc_ratio = exp_fn(-600.0 if r_arg < -600.0 else (600.0 if r_arg > 600.0 else r_arg))
         bicarbonate_plasma = co2_plasma * plasma_ratio
         bicarbonate_rbc = co2_rbc * rbc_ratio
         if self._pb_fast and 5.0 <= ph < 10.0:

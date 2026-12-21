@@ -195,6 +195,7 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
 
     # Mid-step synchronized conversion projects post-shock HR and MAP immediately.
     svt = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
+    svt._shock_rng = shock_succeeds
     svt.set_rhythm("SVT")
     advance_time(svt, 5.0, dt=0.5)
     svt.charge_defibrillator()
@@ -203,6 +204,7 @@ def test_synchronized_shocks_wait_for_r_waves_cannot_fire_twice_and_project_stat
     for _ in range(5):
         svt.step(0.5)
         if svt.defibrillator.last_shock is not None:
+            assert svt.hemo.rhythm_type == RhythmType.SINUS
             assert svt.state.hr == pytest.approx(svt.hemo.state.hr, abs=1e-6)
             assert svt.state.map == pytest.approx(svt.hemo.state.map, abs=1e-6)
             break

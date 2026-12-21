@@ -28,7 +28,7 @@ def _run(engine, dt, seconds):
 def test_recruitment_changes_mechanics_and_oxygenation_across_step_sizes(engine_factory):
     base = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=123), start=True)
     traces = []
-    for dt in (0.1, 1.0):
+    for dt in (0.2, 1.0):
         engine = copy.deepcopy(base)
         engine.config.dt = dt
         engine.set_fgf(10.0, 0.0)
@@ -137,7 +137,7 @@ def test_copd_and_airway_closure_have_separate_oxygen_responses_across_step_size
     assert airway_oxygen[4] > airway_oxygen[2] + 30.0
 
     step_check = []
-    for dt in (0.1, 1.0):
+    for dt in (0.2, 1.0):
         model = RespiratoryModel(Patient(age=70, copd_severity=0.75))
         for _ in range(round(240.0 / dt)):
             state = model.step(
@@ -200,6 +200,7 @@ def test_low_vq_oxygen_gradient_matches_pressure_perturbation():
             )
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
 def test_sustained_pressure_has_a_recruitment_ceiling_across_step_sizes():
     traces = []

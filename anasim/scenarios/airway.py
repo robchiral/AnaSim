@@ -7,6 +7,7 @@ from anasim.core.projection import (
     assisted_positive_pressure,
     circuit_connected,
     effective_mask_seal,
+    loss_of_response,
 )
 from anasim.core.state import AirwayType
 from anasim.patient.pk_models import rocuronium_adjusted_weight
@@ -94,7 +95,8 @@ def _sugammadex_wakeup_met(engine) -> bool:
         and engine.circuit.fgf_n2o < 0.1
         and not (engine.extracorporeal.is_active and engine.extracorporeal.state.sweep_sevo_percent >= 0.1)
     )
-    awake = math.isfinite(s.loc) and s.loc < 0.20
+    ga_loc = loss_of_response(engine, dex_sedation=False)
+    awake = math.isfinite(ga_loc) and ga_loc < 0.20
     min_vt_ml = 5.0 * engine.patient.predicted_body_weight()
     breathing = (
         not assisted_positive_pressure(engine)

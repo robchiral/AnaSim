@@ -1376,7 +1376,7 @@ def main() -> None:
         "--arms",
         type=str,
         default=None,
-        help="Comma-separated arms from sevo,sevo_aline,tiva,tiva_fentanyl,etomidate (or 'all'). Default keeps the original 4 arms.",
+        help="Comma-separated arms from sevo,sevo_aline,tiva,tiva_fentanyl,etomidate (or 'all'). Default runs sevo, sevo_aline, tiva, and etomidate.",
     )
     parser.add_argument(
         "--include-tiva-fentanyl",

@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 
 from anasim.core.enums import RhythmType
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 from anasim.patient.domain import bounded_number
 from anasim.physiology.toxicity import SILENT_BLOCK
 
@@ -61,7 +61,7 @@ class CardiacPacemaker:
     """Temporary external pacemaker supporting transcutaneous and epicardial modes."""
 
     def __init__(self, bmi: float = 24.0) -> None:
-        self.bmi = max(12.0, float(bmi)) if math.isfinite(bmi) else 24.0
+        self.bmi = clamp_finite(float(bmi), 12.0, 80.0, 24.0)
         self.mode: str = "off"
         self.route: str = "transcutaneous"
         self.rate_bpm: float = 70.0
@@ -79,6 +79,7 @@ class CardiacPacemaker:
         self._last_intrinsic_rhythm: RhythmType | None = None
         self._competition_threshold: float | None = None
         self._competition_vulnerability: float = 0.0
+        self._last_off_threshold_key: tuple[object, ...] | None = None
 
     @property
     def is_on(self) -> bool:
@@ -138,6 +139,7 @@ class CardiacPacemaker:
         self.rate_bpm = new_rate
         self.output_ma = new_output
         self._unpaced_rate_bpm = new_rate
+        self._last_off_threshold_key = None
         if self.mode == "off":
             self._competition_threshold = None
             self._competition_vulnerability = 0.0
@@ -204,7 +206,7 @@ class CardiacPacemaker:
             hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else (1.0 if hyperkalemia_block > 0.0 else 0.0)
             sb = clamp01(sodium_block) if math.isfinite(sodium_block) else (1.0 if sodium_block > 0.0 else 0.0)
             mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else (1.0 if magnesium_block > 0.0 else 0.0)
-            t_c = float(temp_c) if math.isfinite(temp_c) else 37.0
+            t_c = clamp_finite(float(temp_c), 15.0, 42.0, 37.0)
             be = float(base_excess) if math.isfinite(base_excess) else (100.0 if (be_val := float(base_excess)) == math.inf or be_val == -math.inf else 0.0)
             if (
                 isch <= 0.0
@@ -243,7 +245,7 @@ class CardiacPacemaker:
         porcine ventricular ERP (+47% from 38.7 to 32 °C; Kudlicka 2015) and isolated rabbit
         APD90 (136% at 31 °C, 242% at 17 °C; Dietrichs 2020) as animal extrapolations.
         """
-        t = clamp(float(temp_c), 15.0, 37.0) if math.isfinite(temp_c) else 37.0
+        t = clamp_finite(float(temp_c), 15.0, 37.0, 37.0)
         erp_ms = 260.0 * (1.0 + 0.075 * max(0.0, 37.0 - t))
         return 60000.0 / erp_ms
 
@@ -267,7 +269,7 @@ class CardiacPacemaker:
         dt: float | None = None,
     ) -> PacingStatus:
         """Evaluate sensing, capture, AV synchrony SV modifier, and transcutaneous discomfort."""
-        base_sv = clamp(float(unpaced_sv_mult), 0.1, 1.5) if math.isfinite(unpaced_sv_mult) else 1.0
+        base_sv = clamp_finite(float(unpaced_sv_mult), 0.1, 1.5, 1.0)
         threshold = self.capture_threshold_ma(
             ischemia=ischemia,
             hypoxia=hypoxia,
@@ -312,15 +314,13 @@ class CardiacPacemaker:
             self._last_intrinsic_rhythm = intrinsic_rhythm
             discomfort = self._smoothed_discomfort
             st = self.status
-            if (
-                st.mode == "off"
-                and st.route == self.route
-                and st.rate_bpm == self.rate_bpm
-                and st.output_ma == self.output_ma
-                and st.threshold_ma == threshold
-                and st.discomfort_stress == discomfort
-                and st.sv_multiplier == self._smoothed_sv_mult
-            ):
+            if st.mode == "off":
+                st.route = self.route
+                st.rate_bpm = self.rate_bpm
+                st.output_ma = self.output_ma
+                st.threshold_ma = threshold
+                st.discomfort_stress = discomfort
+                st.sv_multiplier = self._smoothed_sv_mult
                 return st
             self.status = PacingStatus(
                 mode="off",
@@ -346,14 +346,14 @@ class CardiacPacemaker:
             lap_safe = float(lap)
             tol_safe = clamp01(stimulus_tolerance)
         else:
-            isch = clamp01(ischemia) if math.isfinite(ischemia) else 0.0
-            hyp = clamp01(hypoxia) if math.isfinite(hypoxia) else 0.0
-            ef = clamp01(energy_failure) if math.isfinite(energy_failure) else 0.0
-            hk = clamp01(hyperkalemia_block) if math.isfinite(hyperkalemia_block) else 0.0
-            sb = clamp01(sodium_block) if math.isfinite(sodium_block) else 0.0
-            mg = clamp01(magnesium_block) if math.isfinite(magnesium_block) else 0.0
-            lap_safe = float(lap) if math.isfinite(lap) else 9.0
-            tol_safe = clamp01(stimulus_tolerance) if math.isfinite(stimulus_tolerance) else 1.0
+            isch = clamp_finite(float(ischemia), 0.0, 1.0, 0.0)
+            hyp = clamp_finite(float(hypoxia), 0.0, 1.0, 0.0)
+            ef = clamp_finite(float(energy_failure), 0.0, 1.0, 0.0)
+            hk = clamp_finite(float(hyperkalemia_block), 0.0, 1.0, 0.0)
+            sb = clamp_finite(float(sodium_block), 0.0, 1.0, 0.0)
+            mg = clamp_finite(float(magnesium_block), 0.0, 1.0, 0.0)
+            lap_safe = clamp_finite(float(lap), 0.0, 100.0, 9.0)
+            tol_safe = clamp_finite(float(stimulus_tolerance), 0.0, 1.0, 1.0)
         self._competition_vulnerability = max(isch, hyp, hk, sb, mg)
         max_block = max(ef, hk, sb, mg)
         # Hysteresis prevents step-rate capture chatter near the SILENT_BLOCK threshold

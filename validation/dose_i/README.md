@@ -59,7 +59,8 @@ reflect the 30 to 40 s oscillometric cuff cycle.
 
 DOSE-I does not log supplemental oxygen flow rates or EtCO₂, and baseline SpO₂
 (median 100%) reflects routine nasal-cannula oxygen. Replays default to
-spontaneous breathing on an open mask with zero CPAP (`p_max = 0`) and
-`--fio2 0.35`. Because DOSE-I records raw EEG and 40 pEEG features rather than
+spontaneous breathing on an open mask with zero CPAP (`p_max = 0`),
+`--fio2 0.35`, and clinical positioning (left lateral for GI endoscopy, supine
+for bronchoscopy). Because DOSE-I records raw EEG and 40 pEEG features rather than
 proprietary Medtronic BIS, the script scores `SimulationState.loc` directly
 against bedside `MOAA/S <= 1` and first `SOC = 0` onset time.

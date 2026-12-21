@@ -15,7 +15,6 @@ from typing import Any
 
 import numpy as np
 
-from anasim.physiology.thermal import ThermalModel
 from validation.mover.mover_data import (
     CACHE_DIR,
     DEFAULT_MOVER_DIR,
@@ -38,6 +37,7 @@ from validation.mover.mover_data import (
 from validation.mover.mover_data import (
     sec_from as _sec_from,
 )
+from validation.stats import simulate_thermal_response
 
 
 def _simulate_thermal(
@@ -50,31 +50,15 @@ def _simulate_thermal(
     fluid_temp_c: float = 22.0,
 ) -> tuple[float, float, float]:
     """Return modeled `(d30, d60, d120)` °C change from equilibrated starting temperature `t0`."""
-    patient.baseline_temp = t0
-    model = ThermalModel(patient)
-    warmer_target = 38.0 if active_warming else 0.0
-    dt = 10.0
-    temp = t0
-    for _ in range(max(0, round(elapsed_since_ind_s / dt))):
-        model.update_depth(temp, prop_ce=0.0, mac=1.0)
-        if fluid_ml_hr > 0.0:
-            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, fluid_temp_c, temp)
-        temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
-
-    # Re-anchor at recorded equilibrated temperature while retaining redistribution state.
-    temp = t0
-    d30 = d60 = d120 = 0.0
-    for step in range(1, 721):  # 720 * 10 s = 120 min
-        model.update_depth(temp, prop_ce=0.0, mac=1.0)
-        if fluid_ml_hr > 0.0:
-            model.add_fluid_heat_j(fluid_ml_hr * dt / 3600.0, fluid_temp_c, temp)
-        temp = model.step_temperature(dt, temp, warmer_target, perfusing=True)
-        if step == 180:
-            d30 = temp - t0
-        elif step == 360:
-            d60 = temp - t0
-        elif step == 720:
-            d120 = temp - t0
+    d30, d60, d120 = simulate_thermal_response(
+        patient,
+        t0=t0,
+        elapsed_since_ind_s=elapsed_since_ind_s,
+        fluid_ml_hr=fluid_ml_hr,
+        active_warming=active_warming,
+        fluid_temp_c=fluid_temp_c,
+        horizons_min=(30, 60, 120),
+    )
     return float(d30), float(d60), float(d120)
 
 

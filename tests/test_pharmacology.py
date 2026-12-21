@@ -130,6 +130,7 @@ def test_propofol_half_time_is_context_sensitive(patient):
     assert four_hours > two_hours
 
 
+@pytest.mark.invariant
 def test_decay_prediction_preserves_basal_input_and_reports_first_crossing(patient):
     model = MammillaryPK(v1=1.0, cl1=1.0, ke0=1.0, basal_input_rate=1.0 / 60.0)
     model.state.c1 = model.state.ce = 3.0
@@ -271,7 +272,7 @@ def test_organ_impairment_scales_pk():
     assert HydromorphonePK(impaired).cl1 < 0.55 * HydromorphonePK(normal).cl1
     assert MorphinePK(renal).cl1 / m_norm.cl1 < HydromorphonePK(renal).cl1 / HydromorphonePK(normal).cl1
     assert FentanylPK(impaired).cl1 < FentanylPK(normal).cl1
-    assert FentanylPK(obese).v1 < 1.9 * FentanylPK(normal).v1
+    assert FentanylPK(normal).v1 < FentanylPK(obese).v1 < 1.9 * FentanylPK(normal).v1
     assert RocuroniumPK(impaired).cl1 < 0.65 * RocuroniumPK(normal).cl1
 
     f_lean = FentanylPK(Patient(age=40, weight=68.5, height=170.0, sex="female"))
@@ -713,10 +714,10 @@ def test_obesity_lean_pk_scaling_prevents_200kg_underdosing_and_extreme_clearanc
     """Lean-weight scaling (Ingrande and Lemmens 2010) prevents 200 kg supraphysiologic clearances and induction failure."""
     p70 = Patient(age=40, weight=70, height=175, sex="male")
     p200 = Patient(age=40, weight=200, height=185, sex="male")
-    assert EtomidatePK(p200).cl1 < 2.8
-    assert LabetalolPK(p200).cl1 < 2.3
-    assert KetaminePK(p200).cl1 < 2.4
-    assert AtropinePK(p200).v1 < 1.9 * AtropinePK(p70).v1
+    assert EtomidatePK(p70).cl1 < EtomidatePK(p200).cl1 < 2.8
+    assert LabetalolPK(p70).cl1 < LabetalolPK(p200).cl1 < 2.3
+    assert KetaminePK(p70).cl1 < KetaminePK(p200).cl1 < 2.4
+    assert AtropinePK(p70).v1 < AtropinePK(p200).v1 < 1.9 * AtropinePK(p70).v1
 
     eto = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
@@ -879,7 +880,7 @@ def test_remifentanil_obese_deep_volume_stays_bounded():
 
 @pytest.mark.clinical
 def test_olofsen_bupivacaine_and_ropivacaine_age_scaling():
-    """Olofsen 2008 Table 3: aging lowers bupivacaine and ropivacaine CL and V3 while expanding V2."""
+    """Olofsen 2008 Table 3 (levobupivacaine and ropivacaine, applied to bupivacaine): aging lowers CL and V3 while expanding V2."""
     p30 = Patient(age=30, weight=70, height=170, sex="male")
     p80 = Patient(age=80, weight=70, height=170, sex="male")
     for cls in (BupivacainePK, RopivacainePK):
@@ -1415,6 +1416,7 @@ def test_tof_reset_preserves_cached_pk_references(engine_factory):
     assert eng.tof_pd.complex in eng._pk_all_models
 
 
+@pytest.mark.invariant
 def test_m6g_sync_reflects_and_clears_morphine_ce(engine_factory):
     """sync_pk_state surfaces M6G effect-site concentration in morphine_ce and zeroes it on reset."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)

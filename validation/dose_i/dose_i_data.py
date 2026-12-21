@@ -507,8 +507,7 @@ def load_numerics(
     if subject_ids is not None:
         if not subject_ids:
             return {}
-        con.execute("CREATE TEMP TABLE ids (subject_id VARCHAR)")
-        con.executemany("INSERT INTO ids VALUES (?)", [(sid,) for sid in subject_ids])
+        con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS subject_id", [list(subject_ids)])
         sql = (
             f"SELECT n.* FROM read_parquet('{paths['numerics']!s}') n "
             f"SEMI JOIN ids USING (subject_id) ORDER BY n.subject_id, n.t_s"
@@ -543,8 +542,7 @@ def load_events(
     if subject_ids is not None:
         if not subject_ids:
             return {}
-        con.execute("CREATE TEMP TABLE ids (subject_id VARCHAR)")
-        con.executemany("INSERT INTO ids VALUES (?)", [(sid,) for sid in subject_ids])
+        con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS subject_id", [list(subject_ids)])
         sql = (
             f"SELECT e.subject_id, e.t_s, e.kind, e.value_num, e.value_str "
             f"FROM read_parquet('{paths['events']!s}') e "

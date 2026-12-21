@@ -89,6 +89,11 @@ class PropofolVariability(KineticVariability):
 
     ce50: float = 1.0
 
+    def __post_init__(self) -> None:
+        KineticVariability.__post_init__(self)
+        if isinstance(self.ce50, bool) or not math.isfinite(float(self.ce50)) or float(self.ce50) <= 0.0:
+            raise ValueError("ce50 must be finite and positive")
+
 
 @dataclass(frozen=True, slots=True)
 class HemodynamicVariability:

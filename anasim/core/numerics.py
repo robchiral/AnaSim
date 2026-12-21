@@ -237,18 +237,35 @@ def expm(a: np.ndarray) -> np.ndarray:
     # catastrophic cancellation of exp(lam) - 1 rounding to -1.0 on stiff negative modes.
     r = np.linalg.solve(v - u, 2.0 * u)
     x: np.ndarray | None = None
-    for _ in range(s):
+    for step_idx in range(s):
         if x is None:
             if float(np.min(np.diagonal(r))) < -0.5:
                 x = eye + r
             else:
-                r = 2.0 * r + r @ r
-                if not np.all(np.isfinite(r)):
+                with np.errstate(over="ignore", invalid="ignore"):
+                    r_next = 2.0 * r + r @ r
+                if not np.all(np.isfinite(r_next)):
+                    x = eye + r
+                else:
+                    r = r_next
+                    continue
+        with np.errstate(over="ignore", invalid="ignore"):
+            x_next = x @ x
+        if not np.all(np.isfinite(x_next)):
+            # Preserve exact zeros on decoupled/triangular blocks while finishing remaining
+            # squarings so finite blocks are not left under-squared at exp(A / 2^k).
+            x_work = x
+            for _ in range(s - step_idx):
+                nz = x_work != 0.0
+                zero_mask = ~(nz @ nz)
+                with np.errstate(over="ignore", invalid="ignore"):
+                    prod = x_work @ x_work
+                x_work = np.where(zero_mask, 0.0, prod)
+                if np.any(np.isnan(x_work)):
                     break
-                continue
-        x = x @ x
-        if not np.all(np.isfinite(x)):
+                x = x_work
             break
+        x = x_next
     out = x if x is not None else (eye + r)
     return _unbalance(out)
 
@@ -290,23 +307,27 @@ def brentq(
     xc = xa
     fc = fa
     d = xb - xa
+    if not math.isfinite(d):
+        d = 0.5 * xb - 0.5 * xa
     e = d
     for _ in range(maxiter):
         if (fb > 0.0 and fc > 0.0) or (fb < 0.0 and fc < 0.0):
             xc = xa
             fc = fa
             d = xb - xa
+            if not math.isfinite(d):
+                d = 0.5 * xb - 0.5 * xa
             e = d
         if abs(fc) < abs(fb):
             xa, xb, xc = xb, xc, xb
             fa, fb, fc = fb, fc, fb
 
         tol = 0.5 * xtol + eff_rtol * abs(xb)
-        xm = 0.5 * (xc - xb)
+        xm = 0.5 * xc - 0.5 * xb
         if abs(xm) <= tol or fb == 0.0:
             return xb
 
-        if abs(e) >= tol and abs(fa) > abs(fb):
+        if abs(e) >= tol and abs(fa) > abs(fb) and math.isfinite(xb - xa):
             s = fb / fa
             if xa == xc:
                 p = 2.0 * xm * s
@@ -320,7 +341,7 @@ def brentq(
                 q = -q
             else:
                 p = -p
-            if 2.0 * p < min(3.0 * xm * q - abs(tol * q), abs(e * q)):
+            if math.isfinite(p) and math.isfinite(q) and q != 0.0 and 2.0 * p < min(3.0 * xm * q - abs(tol * q), abs(e * q)):
                 e = d
                 d = p / q
             else:
@@ -362,13 +383,27 @@ def minimize_bounded(
         raise ValueError("eps must be positive and finite")
     if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter <= 0:
         raise ValueError("maxiter must be a positive integer")
-    x0_arr = np.asarray(x0, dtype=float)
+    if isinstance(x0, np.ndarray):
+        if x0.dtype == np.bool_:
+            raise ValueError("x0 must not contain boolean values")
+        x0_arr = np.asarray(x0, dtype=float)
+    else:
+        if any(isinstance(v, (bool, np.bool_)) for v in x0):
+            raise ValueError("x0 must not contain boolean values")
+        x0_arr = np.asarray(x0, dtype=float)
     if x0_arr.ndim != 1:
         raise ValueError("x0 must be a 1D sequence")
     if len(bounds) != x0_arr.size:
         raise ValueError("x0 and bounds must have the same length")
-    lo = np.array([float(b[0]) for b in bounds], dtype=float)
-    hi = np.array([float(b[1]) for b in bounds], dtype=float)
+    lo_vals: list[float] = []
+    hi_vals: list[float] = []
+    for b in bounds:
+        if len(b) != 2 or isinstance(b[0], (bool, np.bool_)) or isinstance(b[1], (bool, np.bool_)):
+            raise ValueError("bounds must be (low, high) numeric pairs without booleans")
+        lo_vals.append(float(b[0]))
+        hi_vals.append(float(b[1]))
+    lo = np.array(lo_vals, dtype=float)
+    hi = np.array(hi_vals, dtype=float)
     if np.any(np.isnan(x0_arr)) or np.any(np.isnan(lo)) or np.any(np.isnan(hi)):
         raise ValueError("x0 and bounds must not contain NaN")
     if np.any(lo > hi):

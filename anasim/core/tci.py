@@ -40,9 +40,10 @@ def _discretize_augmented(A: np.ndarray, B: np.ndarray, dt: float) -> np.ndarray
     if n == 1:
         a = float(A[0, 0]) * dt
         b = float(B[0, 0])
-        ea = math.exp(a)
-        b_term = _phi1(a) * dt * b
-        return np.array([[ea, b_term], [0.0, 1.0]], dtype=float)
+        if a < 700.0:
+            ea = math.exp(a) if a > -745.0 else 0.0
+            b_term = _phi1(a) * dt * b
+            return np.array([[ea, b_term], [0.0, 1.0]], dtype=float)
     if n == 2 and B.shape[1] == 1:
         a = float(A[0, 0]) * dt
         b = float(A[0, 1]) * dt
@@ -174,6 +175,31 @@ def _obs_idx_for(n_comp: int, target_id: int) -> np.ndarray:
     return arr
 
 
+_COARSE_T_600 = np.arange(0, 600, 24, dtype=float)[:, None]
+_COARSE_T_600.flags.writeable = False
+_FINE_T_24 = np.arange(1, 25, dtype=float)[:, None]
+_FINE_T_24.flags.writeable = False
+
+
+def _phi_spectral(lam: float, dt: float) -> float:
+    x = lam * dt
+    if abs(x) < 1e-6:
+        return (1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))) * dt
+    if x > -745.0:
+        return (math.expm1(x) / x) * dt
+    return (-1.0 / x) * dt
+
+
+def _spectral_exp_steps(lams_arr: np.ndarray, steps: int) -> np.ndarray:
+    """Compute E[k, j] = exp((k + 1) * PREDICTION_GRID_S * lams[j]) for k = 0..steps-1."""
+    if steps == 600 and PREDICTION_GRID_S == 1.0:
+        ec = np.exp(_COARSE_T_600 * lams_arr)
+        ef = np.exp(_FINE_T_24 * lams_arr)
+        return (ec[:, None, :] * ef[None, :, :]).reshape(600, lams_arr.size)
+    t_grid = np.arange(1, steps + 1, dtype=float)[:, None] * PREDICTION_GRID_S
+    return np.exp(t_grid * lams_arr)
+
+
 def _spectral_3comp(
     d0: float,
     d1: float,
@@ -187,8 +213,8 @@ def _spectral_3comp(
     d3: float = 0.0,
     *,
     has_ce: bool = False,
-) -> tuple[tuple[float, ...], np.ndarray, np.ndarray] | None:
-    """Closed-form real spectral decomposition for 3-compartment mammillary PK (+ optional Ce)."""
+) -> tuple[tuple[float, ...], np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Closed-form real spectral projectors (c1 and target rows only) for 3-compartment PK (+ optional Ce)."""
     if b0 <= 0.0 or a01 <= 0.0 or a10 <= 0.0 or a02 <= 0.0 or a20 <= 0.0:
         return None
     if has_ce and (a30 <= 0.0 or d3 >= 0.0):
@@ -197,8 +223,8 @@ def _spectral_3comp(
     g2_sq = a02 * a20
     g1 = math.sqrt(g1_sq)
     g2 = math.sqrt(g2_sq)
-    s1 = math.sqrt(a10 / a01)
-    s2 = math.sqrt(a20 / a02)
+    inv_s1 = math.sqrt(a01 / a10)
+    inv_s2 = math.sqrt(a02 / a20)
     q = (d0 + d1 + d2) / 3.0
     r0, r1, r2 = d0 - q, d1 - q, d2 - q
     p_coeff = -0.5 * (r0 * r0 + r1 * r1 + r2 * r2) - g1_sq - g2_sq
@@ -230,6 +256,8 @@ def _spectral_3comp(
             lam -= step
             if abs(step) <= 1e-15 * max(1e-12, abs(lam)):
                 break
+        if lam >= -1e-9:
+            return None
         lams[k] = lam
     scale = max(1e-12, abs(d0), abs(d1), abs(d2), g1, g2)
     if (
@@ -238,10 +266,11 @@ def _spectral_3comp(
         or abs(lams[1] - lams[2]) < 1e-6 * scale
     ):
         return None
-    inv_s1 = 1.0 / s1
-    inv_s2 = 1.0 / s2
-    rows: list[list[float]] = []
-    pb_rows: list[list[float]] = []
+    m = 4 if has_ce else 3
+    p_c1 = np.empty((m, m), dtype=float)
+    pb_c1 = np.empty(m, dtype=float)
+    p_target = np.empty((m, m), dtype=float) if has_ce else p_c1
+    pb_target = np.empty(m, dtype=float) if has_ce else pb_c1
     ce_sum0 = ce_sum1 = ce_sum2 = 0.0
     max_entry = 0.0
     for k in range(3):
@@ -253,24 +282,16 @@ def _spectral_3comp(
         u1 = g1 / dm1
         u2 = g2 / dm2
         inv_n2 = 1.0 / (1.0 + u1 * u1 + u2 * u2)
-        v0 = inv_n2
-        v1 = u1 * inv_n2
-        v2 = u2 * inv_n2
-        p00 = v0
-        p01 = v1 * inv_s1
-        p02 = v2 * inv_s2
-        p10 = s1 * v1
-        p11 = u1 * v1
-        p12 = s1 * u1 * v2 * inv_s2
-        p20 = s2 * v2
-        p21 = s2 * u2 * v1 * inv_s1
-        p22 = u2 * v2
-        m_k = max(
-            abs(p00), abs(p01), abs(p02),
-            abs(p10), abs(p11), abs(p12),
-            abs(p20), abs(p21), abs(p22),
-        )
+        p00 = inv_n2
+        p01 = u1 * inv_n2 * inv_s1
+        p02 = u2 * inv_n2 * inv_s2
+        m_k = max(abs(p00), abs(p01), abs(p02))
+        p_c1[k, 0] = p00
+        p_c1[k, 1] = p01
+        p_c1[k, 2] = p02
+        pb_c1[k] = p00 * b0
         if has_ce:
+            p_c1[k, 3] = 0.0
             diff_ce = lam - d3
             if abs(diff_ce) < 1e-4 * max(1e-9, abs(lam), abs(d3)):
                 return None
@@ -282,31 +303,28 @@ def _spectral_3comp(
             ce_sum1 += p31
             ce_sum2 += p32
             m_k = max(m_k, abs(p30), abs(p31), abs(p32))
-            rows.append([
-                p00, p01, p02, 0.0,
-                p10, p11, p12, 0.0,
-                p20, p21, p22, 0.0,
-                p30, p31, p32, 0.0,
-            ])
-            pb_rows.append([p00 * b0, p10 * b0, p20 * b0, p30 * b0])
-        else:
-            rows.append([p00, p01, p02, p10, p11, p12, p20, p21, p22])
-            pb_rows.append([p00 * b0, p10 * b0, p20 * b0])
+            p_target[k, 0] = p30
+            p_target[k, 1] = p31
+            p_target[k, 2] = p32
+            p_target[k, 3] = 0.0
+            pb_target[k] = p30 * b0
         if m_k > max_entry:
             max_entry = m_k
     if has_ce:
-        rows.append([
-            0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.0,
-            -ce_sum0, -ce_sum1, -ce_sum2, 1.0,
-        ])
-        pb_rows.append([0.0, 0.0, 0.0, -ce_sum0 * b0])
+        if d3 >= -1e-9:
+            return None
+        p_c1[3, :] = 0.0
+        pb_c1[3] = 0.0
+        p_target[3, 0] = -ce_sum0
+        p_target[3, 1] = -ce_sum1
+        p_target[3, 2] = -ce_sum2
+        p_target[3, 3] = 1.0
+        pb_target[3] = -ce_sum0 * b0
         max_entry = max(max_entry, abs(ce_sum0), abs(ce_sum1), abs(ce_sum2), 1.0)
         lams.append(d3)
     if max_entry > 1e4:
         return None
-    return tuple(lams), np.array(rows, dtype=float), np.array(pb_rows, dtype=float)
+    return tuple(lams), p_c1, p_target, pb_c1, pb_target
 
 
 def _spectral_2comp(
@@ -319,11 +337,11 @@ def _spectral_2comp(
     d2: float = 0.0,
     *,
     has_ce: bool = False,
-) -> tuple[tuple[float, ...], np.ndarray, np.ndarray] | None:
-    """Closed-form real spectral decomposition for 2-compartment mammillary PK (+ optional Ce)."""
+) -> tuple[tuple[float, ...], np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Closed-form real spectral projectors (c1 and target rows only) for 2-compartment PK (+ optional Ce)."""
     if b0 <= 0.0 or a01 <= 0.0 or a10 <= 0.0:
         return None
-    if has_ce and (a20 <= 0.0 or d2 >= 0.0):
+    if has_ce and (a20 <= 0.0 or d2 >= -1e-9):
         return None
     diff = d0 - d1
     bc = a01 * a10
@@ -333,6 +351,8 @@ def _spectral_2comp(
     delta = math.sqrt(disc)
     l0 = 0.5 * (d0 + d1 + delta)
     l1 = 0.5 * (d0 + d1 - delta)
+    if l0 >= -1e-9 or l1 >= -1e-9:
+        return None
     if diff >= 0.0:
         u = 0.5 * (diff + delta)
         p0_00 = u / delta
@@ -346,15 +366,9 @@ def _spectral_2comp(
     if not has_ce:
         if max(abs(p0_00), abs(p1_00), abs(p0_01), abs(p0_10)) > 1e4:
             return None
-        P_flat = np.array([
-            [p0_00, p0_01, p0_10, p1_00],
-            [p1_00, -p0_01, -p0_10, p0_00],
-        ], dtype=float)
-        PB = np.array([
-            [p0_00 * b0, p0_10 * b0],
-            [p1_00 * b0, -p0_10 * b0],
-        ], dtype=float)
-        return (l0, l1), P_flat, PB
+        p_c1 = np.array([[p0_00, p0_01], [p1_00, -p0_01]], dtype=float)
+        pb_c1 = np.array([p0_00 * b0, p1_00 * b0], dtype=float)
+        return (l0, l1), p_c1, p_c1, pb_c1, pb_c1
     if (
         abs(l0 - d2) < 1e-4 * max(1e-9, abs(l0), abs(d2))
         or abs(l1 - d2) < 1e-4 * max(1e-9, abs(l1), abs(d2))
@@ -370,25 +384,19 @@ def _spectral_2comp(
         abs(p0_20), abs(p0_21), abs(p1_20), abs(p1_21), abs(p2_20), abs(p2_21),
     ) > 1e4:
         return None
-    P_flat = np.array([
-        [p0_00, p0_01, 0.0, p0_10, p1_00, 0.0, p0_20, p0_21, 0.0],
-        [p1_00, -p0_01, 0.0, -p0_10, p0_00, 0.0, p1_20, p1_21, 0.0],
-        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, p2_20, p2_21, 1.0],
-    ], dtype=float)
-    PB = np.array([
-        [p0_00 * b0, p0_10 * b0, p0_20 * b0],
-        [p1_00 * b0, -p0_10 * b0, p1_20 * b0],
-        [0.0, 0.0, p2_20 * b0],
-    ], dtype=float)
-    return (l0, l1, d2), P_flat, PB
+    p_c1 = np.array([[p0_00, p0_01, 0.0], [p1_00, -p0_01, 0.0], [0.0, 0.0, 0.0]], dtype=float)
+    p_target = np.array([[p0_20, p0_21, 0.0], [p1_20, p1_21, 0.0], [p2_20, p2_21, 1.0]], dtype=float)
+    pb_c1 = np.array([p0_00 * b0, p1_00 * b0, 0.0], dtype=float)
+    pb_target = np.array([p0_20 * b0, p1_20 * b0, p2_20 * b0], dtype=float)
+    return (l0, l1, d2), p_c1, p_target, pb_c1, pb_target
 
 
 def _mammillary_spectral(
-    A: np.ndarray, B: np.ndarray,
-) -> tuple[tuple[float, ...], np.ndarray, np.ndarray] | None:
-    """Closed-form real spectral decomposition for 2-, 3-, or 4-state mammillary PK (+ Ce)."""
+    A: np.ndarray, B: np.ndarray, sub_c1: int = 0, sub_target: int = 0,
+) -> tuple[tuple[float, ...], np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Closed-form real spectral projectors for 2- or 3-compartment mammillary PK (+ optional Ce)."""
     m = A.shape[0]
-    if m not in (2, 3, 4) or B.shape[1] != 1:
+    if m not in (2, 3, 4) or B.shape[1] != 1 or sub_c1 != 0:
         return None
     b0 = float(B[0, 0])
     if b0 <= 0.0:
@@ -397,11 +405,15 @@ def _mammillary_spectral(
         if float(B[idx, 0]) != 0.0:
             return None
     if m == 2:
+        if sub_target != 0:
+            return None
         return _spectral_2comp(
             float(A[0, 0]), float(A[1, 1]), float(A[0, 1]), float(A[1, 0]), b0, has_ce=False,
         )
     if m == 4 or (float(A[0, 2]) > 0.0 and float(A[2, 0]) > 0.0):
         has_ce = m == 4
+        if sub_target != (3 if has_ce else 0):
+            return None
         if has_ce:
             if (
                 float(A[0, 3]) != 0.0 or float(A[1, 3]) != 0.0 or float(A[2, 3]) != 0.0
@@ -419,7 +431,7 @@ def _mammillary_spectral(
             float(A[0, 1]), float(A[1, 0]), float(A[0, 2]), float(A[2, 0]),
             b0, a30, d3, has_ce=has_ce,
         )
-    if float(A[0, 2]) != 0.0 or float(A[1, 2]) != 0.0 or float(A[2, 1]) != 0.0:
+    if sub_target != 2 or float(A[0, 2]) != 0.0 or float(A[1, 2]) != 0.0 or float(A[2, 1]) != 0.0:
         return None
     return _spectral_2comp(
         float(A[0, 0]), float(A[1, 1]), float(A[0, 1]), float(A[1, 0]),
@@ -429,7 +441,7 @@ def _mammillary_spectral(
 
 def _extract_mammillary_fast(
     pk_model, target_compartment: str,
-) -> tuple[int, int, int, np.ndarray, bool, bool, int, int, tuple[tuple[float, ...], np.ndarray, np.ndarray]] | None:
+) -> tuple[int, int, int, np.ndarray, bool, bool, int, int, tuple[tuple[float, ...], np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None:
     """Bypass get_ss_matrices() and observability BFS for standard MammillaryPK models (single or multi-effect-site)."""
     if not hasattr(pk_model, "_v1") or getattr(pk_model, "_ce_source_idx", -1) != 0:
         return None
@@ -485,29 +497,6 @@ def _extract_mammillary_fast(
         obs_idx = _OBS_IDX_BY_M[m]
         sub_target = target_id
     return n_state, target_id, m, obs_idx, reduced, contiguous, 0, sub_target, spectral
-
-
-def _spectral_discretize(
-    lams: tuple[float, ...], P_flat: np.ndarray, PB: np.ndarray, dt: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate exact (exp(A*dt), int_0^dt exp(A*s) B ds) from flattened spectral projectors."""
-    m = len(lams)
-    exp_list = [0.0] * m
-    phi_list = [0.0] * m
-    exp_fn = math.exp
-    expm1_fn = math.expm1
-    for i, lam in enumerate(lams):
-        x = lam * dt
-        exp_list[i] = exp_fn(x) if x > -745.0 else 0.0
-        if abs(x) < 1e-6:
-            phi_list[i] = (1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))) * dt
-        elif x > -745.0:
-            phi_list[i] = (expm1_fn(x) / x) * dt
-        else:
-            phi_list[i] = (-1.0 / x) * dt
-    A_d = (np.asarray(exp_list, dtype=float) @ P_flat).reshape(m, m)
-    B_d = (np.asarray(phi_list, dtype=float) @ PB).reshape(m, 1)
-    return A_d, B_d
 
 
 def _pk_signature(pk_model) -> tuple[float, ...]:
@@ -602,13 +591,14 @@ class TCIController:
 
     @property
     def _free_response(self) -> np.ndarray:
+        base = self._free_base_E @ self._resp_P_target if self._resp_P_target is not None else self._free_base
         if not self._obs_reduced:
-            return self._free_base
+            return base
         full = np.zeros((self._predictions, self.n_state), dtype=float)
         if self._obs_contiguous:
-            full[:, : self._obs_m] = self._free_base
+            full[:, : self._obs_m] = base
         else:
-            full[:, self._obs_idx] = self._free_base
+            full[:, self._obs_idx] = base
         return full
 
     @property
@@ -622,7 +612,7 @@ class TCIController:
         return self._basal_base
 
     def _load_pk_model(self, pk_model, signature: tuple[float, ...] | None = None) -> None:
-        spectral: tuple[tuple[float, ...], np.ndarray, np.ndarray] | None
+        spectral: tuple[tuple[float, ...], np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None
         fast = _extract_mammillary_fast(pk_model, self.target_compartment)
         if fast is not None:
             self.n_state, self.target_id, m, obs_idx, reduced, contiguous, sub_c1, sub_target, spectral = fast
@@ -654,7 +644,7 @@ class TCIController:
             else:
                 A_sub = A
                 B_sub = B
-            spectral = _mammillary_spectral(A_sub, B_sub) if m in (2, 3, 4) else None
+            spectral = _mammillary_spectral(A_sub, B_sub, sub_c1, sub_target) if m in (2, 3, 4) else None
         steps = int(PREDICTION_HORIZON_S / PREDICTION_GRID_S)
         pulse_steps = math.floor(self.control_time / PREDICTION_GRID_S)
         partial_time = self.control_time - pulse_steps * PREDICTION_GRID_S
@@ -670,16 +660,112 @@ class TCIController:
         total = predictions + extra
 
         self.basal_input_rate = pk_model.effective_basal_input_rate
-        free_all = np.empty((total, m), dtype=float)
         unit_all = np.zeros(total, dtype=float)
         basal_all = np.zeros(total, dtype=float) if self.basal_input_rate else None
-        response = free_all[:steps]
+        self._resp_P_target: np.ndarray | None = None
 
         if spectral is not None:
-            lams, P_spec, PB_spec = spectral
-            A_grid, B_grid = _spectral_discretize(lams, P_spec, PB_spec, PREDICTION_GRID_S)
-            fill_response_rows(response, A_grid, sub_target)
+            lams, p_c1, p_target, pb_c1, pb_target = spectral
+            lams_arr = np.asarray(lams, dtype=float)
+            self._resp_P_target = p_target
+            E_all = np.empty((total, m), dtype=float)
+            E_steps = _spectral_exp_steps(lams_arr, steps)
+            E_all[:steps] = E_steps
+
+            exp_stop = np.array(
+                [math.exp(lam * self.control_time) if lam * self.control_time > -745.0 else 0.0 for lam in lams],
+                dtype=float,
+            )
+            phi_stop = np.array([_phi_spectral(lam, self.control_time) for lam in lams], dtype=float)
+            w_stop = pb_target * phi_stop
+
+            self._stop_c1_free = exp_stop @ p_c1
+            self._stop_c1_unit = float(phi_stop @ pb_c1)
+            self._stop_c1_basal = self._stop_c1_unit * self.basal_input_rate
+            self._stop_target_free = exp_stop @ p_target
+            self._stop_target_unit = float(w_stop.sum())
+            self._stop_target_basal = self._stop_target_unit * self.basal_input_rate
+
+            # Compute unit pulse response directly in spectral coordinates without impulse/cumsum.
+            w_pre = pb_target / lams_arr
+            w_pre_sum = float(w_pre.sum())
+            k = min(pulse_steps, steps)
+            unit = unit_all[:steps]
+            if k > 0:
+                unit[:k] = E_steps[:k] @ w_pre - w_pre_sum
+            if k < steps:
+                if has_partial:
+                    exp_rem = np.array(
+                        [
+                            math.exp(lam * (PREDICTION_GRID_S - partial_time))
+                            if lam * (PREDICTION_GRID_S - partial_time) > -745.0
+                            else 0.0
+                            for lam in lams
+                        ],
+                        dtype=float,
+                    )
+                    w_post_partial = w_stop * exp_rem
+                    unit[k] = float(w_post_partial.sum())
+                    if k + 1 < steps:
+                        unit[k + 1:] = E_steps[: steps - k - 1] @ w_post_partial
+                else:
+                    unit[k:] = E_steps[: steps - k] @ w_stop
+
+            cs_basal: np.ndarray | None = None
+            if basal_all is not None:
+                cs_basal = E_steps @ w_pre - w_pre_sum
+                basal_all[:steps] = cs_basal * self.basal_input_rate
+
+            if has_partial:
+                E_all[steps] = exp_stop
+                unit_all[steps] = self._stop_target_unit
+                if basal_all is not None:
+                    basal_all[steps] = self._stop_target_basal
+
+            self._free_base_E = E_all[:predictions]
+            self._free_base = E_all[:0]
+            self._unit_base = unit_all[:predictions]
+            self._basal_base = basal_all[:predictions] if basal_all is not None else None
+
+            base_max = float(self._unit_base.max())
+            full_mask = np.empty(total, dtype=bool)
+            base_mask = full_mask[:predictions]
+            np.greater(self._unit_base, 1e-6 * base_max, out=base_mask)
+            sub_pulse_steps = pulse_steps if has_partial else pulse_steps - 1
+            if self.target_compartment == "effect_site" and sub_pulse_steps > 0 and self.control_time <= 20.0:
+                cut = min(sub_pulse_steps, steps)
+                if base_mask[cut:].any():
+                    base_mask[:cut] = False
+
+            if extra > 0:
+                unit_scale = base_max
+                row_idx = predictions
+                if mid_count > 0:
+                    stride = 10
+                    t_mids = np.arange(steps + stride, pulse_steps, stride, dtype=float) * PREDICTION_GRID_S
+                    E_mid = np.exp(t_mids[:, None] * lams_arr)
+                    E_all[row_idx : row_idx + mid_count] = E_mid
+                    u_mid = E_mid @ w_pre - w_pre_sum
+                    unit_all[row_idx : row_idx + mid_count] = u_mid
+                    if basal_all is not None:
+                        basal_all[row_idx : row_idx + mid_count] = u_mid * self.basal_input_rate
+                    row_idx += mid_count
+                    unit_scale = max(unit_scale, float(u_mid.max()))
+                if post_count > 0:
+                    E_post = E_steps[post_start:steps]
+                    E_all[row_idx:total] = E_post * exp_stop
+                    post_unit = E_post @ w_stop
+                    unit_all[row_idx:total] = post_unit
+                    if basal_all is not None:
+                        assert cs_basal is not None
+                        basal_all[row_idx:total] = (post_unit + cs_basal[post_start:steps]) * self.basal_input_rate
+                    unit_scale = max(unit_scale, float(post_unit.max()))
+                np.greater(unit_all[predictions:total], 1e-6 * unit_scale, out=full_mask[predictions:total])
+
+            free_all = E_all
         else:
+            free_all = np.empty((total, m), dtype=float)
+            response = free_all[:steps]
             assert A_sub is not None and B_sub is not None
             M_grid = _discretize_augmented(A_sub, B_sub, PREDICTION_GRID_S)
             A_grid = M_grid[:m, :m]
@@ -689,48 +775,33 @@ class TCIController:
             else:
                 fill_response_rows(response, A_grid, sub_target)
 
-        # The pump pulse sums the impulse response C A^k B over its active steps.
-        impulse = np.empty(steps, dtype=float)
-        impulse[0] = B_grid[sub_target, 0]
-        if steps > 1:
-            impulse[1:] = response[:-1] @ B_grid[:, 0]
-        unit = unit_all[:steps]
-        cs: np.ndarray | None = None
-        if pulse_steps:
-            cs = np.cumsum(impulse)
-            k = min(pulse_steps, steps)
-            unit[:] = cs
-            if k < steps:
-                unit[k:] -= cs[:-k]
-        M_partial: np.ndarray | None = None
-        if has_partial:
-            if spectral is not None:
-                lams, P_spec, PB_spec = spectral
-                _, B_partial = _spectral_discretize(lams, P_spec, PB_spec, partial_time)
-                if pulse_steps < steps:
-                    A_rem, _ = _spectral_discretize(lams, P_spec, PB_spec, PREDICTION_GRID_S - partial_time)
-                    partial_input = A_rem @ B_partial
-                    unit[pulse_steps] += partial_input[sub_target, 0]
-                    if pulse_steps + 1 < steps:
-                        unit[pulse_steps + 1:] += response[:steps - pulse_steps - 1] @ partial_input[:, 0]
-            else:
-                assert A_sub is not None and B_sub is not None
+            # The pump pulse sums the impulse response C A^k B over its active steps.
+            impulse = np.empty(steps, dtype=float)
+            impulse[0] = B_grid[sub_target, 0]
+            if steps > 1:
+                impulse[1:] = response[:-1] @ B_grid[:, 0]
+            unit = unit_all[:steps]
+            cs: np.ndarray | None = None
+            if pulse_steps:
+                cs = np.cumsum(impulse)
+                k = min(pulse_steps, steps)
+                unit[:] = cs
+                if k < steps:
+                    unit[k:] -= cs[:-k]
+            M_partial: np.ndarray | None = None
+            if has_partial:
                 M_partial = _discretize_augmented(A_sub, B_sub, partial_time)
                 if pulse_steps < steps:
                     B_partial = M_partial[:m, m:]
                     partial_input = expm(A_sub * (PREDICTION_GRID_S - partial_time)) @ B_partial
                     unit[pulse_steps] += partial_input[sub_target, 0]
                     if pulse_steps + 1 < steps:
-                        unit[pulse_steps + 1:] += response[:steps - pulse_steps - 1] @ partial_input[:, 0]
-        if basal_all is not None:
-            if cs is None:
-                cs = np.cumsum(impulse)
-            basal_all[:steps] = cs * self.basal_input_rate
+                        unit[pulse_steps + 1:] += response[: steps - pulse_steps - 1] @ partial_input[:, 0]
+            if basal_all is not None:
+                if cs is None:
+                    cs = np.cumsum(impulse)
+                basal_all[:steps] = cs * self.basal_input_rate
 
-        if spectral is not None:
-            lams, P_spec, PB_spec = spectral
-            A_stop, B_stop = _spectral_discretize(lams, P_spec, PB_spec, self.control_time)
-        else:
             if M_partial is not None:
                 M_stop = M_partial @ _mat_pow(M_grid, pulse_steps) if pulse_steps > 0 else M_partial
             else:
@@ -738,55 +809,42 @@ class TCIController:
             A_stop = M_stop[:m, :m]
             B_stop = M_stop[:m, m:]
 
-        self._stop_c1_free = A_stop[sub_c1]
-        self._stop_c1_unit = float(B_stop[sub_c1, 0])
-        self._stop_c1_basal = self._stop_c1_unit * self.basal_input_rate
-        self._stop_target_free = A_stop[sub_target]
-        self._stop_target_unit = float(B_stop[sub_target, 0])
-        self._stop_target_basal = self._stop_target_unit * self.basal_input_rate
+            self._stop_c1_free = A_stop[sub_c1]
+            self._stop_c1_unit = float(B_stop[sub_c1, 0])
+            self._stop_c1_basal = self._stop_c1_unit * self.basal_input_rate
+            self._stop_target_free = A_stop[sub_target]
+            self._stop_target_unit = float(B_stop[sub_target, 0])
+            self._stop_target_basal = self._stop_target_unit * self.basal_input_rate
 
-        if has_partial:
-            # A plasma peak at pump stop can lie between the one-second grid points.
-            free_all[steps] = self._stop_target_free
-            unit_all[steps] = self._stop_target_unit
-            if basal_all is not None:
-                basal_all[steps] = self._stop_target_basal
+            if has_partial:
+                # A plasma peak at pump stop can lie between the one-second grid points.
+                free_all[steps] = self._stop_target_free
+                unit_all[steps] = self._stop_target_unit
+                if basal_all is not None:
+                    basal_all[steps] = self._stop_target_basal
 
-        self._free_base = free_all[:predictions]
-        self._unit_base = unit_all[:predictions]
-        self._basal_base = basal_all[:predictions] if basal_all is not None else None
+            self._free_base = free_all[:predictions]
+            self._free_base_E = free_all[:0]
+            self._unit_base = unit_all[:predictions]
+            self._basal_base = basal_all[:predictions] if basal_all is not None else None
 
-        base_max = float(self._unit_base.max())
-        full_mask = np.empty(total, dtype=bool)
-        base_mask = full_mask[:predictions]
-        np.greater(self._unit_base, 1e-6 * base_max, out=base_mask)
-        sub_pulse_steps = pulse_steps if has_partial else pulse_steps - 1
-        if self.target_compartment == "effect_site" and sub_pulse_steps > 0 and self.control_time <= 20.0:
-            # Effect-site peaks occur at or after pump stop; ignoring sub-pulse
-            # decay steps prevents 1e-4 concentration noise from zeroing a 10 s step.
-            cut = min(sub_pulse_steps, steps)
-            if base_mask[cut:].any():
-                base_mask[:cut] = False
+            base_max = float(self._unit_base.max())
+            full_mask = np.empty(total, dtype=bool)
+            base_mask = full_mask[:predictions]
+            np.greater(self._unit_base, 1e-6 * base_max, out=base_mask)
+            sub_pulse_steps = pulse_steps if has_partial else pulse_steps - 1
+            if self.target_compartment == "effect_site" and sub_pulse_steps > 0 and self.control_time <= 20.0:
+                # Effect-site peaks occur at or after pump stop; ignoring sub-pulse
+                # decay steps prevents 1e-4 concentration noise from zeroing a 10 s step.
+                cut = min(sub_pulse_steps, steps)
+                if base_mask[cut:].any():
+                    base_mask[:cut] = False
 
-        if extra > 0:
-            # Cover any gap between PREDICTION_HORIZON_S and control_time for very long
-            # control_time pulses, plus full post-stop decay up to PREDICTION_HORIZON_S
-            # so slow effect-site drugs (e.g., rocuronium) never overshoot after pump stop.
-            unit_scale = base_max
-            row_idx = predictions
-            if mid_count > 0:
-                stride = 10
-                if spectral is not None:
-                    lams, P_spec, PB_spec = spectral
-                    for t_mid in range(steps + stride, pulse_steps, stride):
-                        A_c, B_c = _spectral_discretize(lams, P_spec, PB_spec, float(t_mid) * PREDICTION_GRID_S)
-                        u_val = float(B_c[sub_target, 0])
-                        free_all[row_idx] = A_c[sub_target]
-                        unit_all[row_idx] = u_val
-                        if basal_all is not None:
-                            basal_all[row_idx] = u_val * self.basal_input_rate
-                        row_idx += 1
-                else:
+            if extra > 0:
+                unit_scale = base_max
+                row_idx = predictions
+                if mid_count > 0:
+                    stride = 10
                     M_stride = _mat_pow(M_grid, stride)
                     M_cur = _mat_pow(M_grid, steps)
                     for _t in range(steps + stride, pulse_steps, stride):
@@ -799,18 +857,18 @@ class TCIController:
                         if basal_all is not None:
                             basal_all[row_idx] = u_val * self.basal_input_rate
                         row_idx += 1
-                unit_scale = max(unit_scale, float(unit_all[predictions:row_idx].max()))
-            if post_count > 0:
-                post_resp = response[post_start:steps]
-                post_unit = post_resp @ B_stop[:, 0]
-                np.matmul(post_resp, A_stop, out=free_all[row_idx:total])
-                unit_all[row_idx:total] = post_unit
-                if basal_all is not None:
-                    if cs is None:
-                        cs = np.cumsum(impulse)
-                    basal_all[row_idx:total] = (post_unit + cs[post_start:steps]) * self.basal_input_rate
-                unit_scale = max(unit_scale, float(post_unit.max()))
-            np.greater(unit_all[predictions:total], 1e-6 * unit_scale, out=full_mask[predictions:total])
+                    unit_scale = max(unit_scale, float(unit_all[predictions:row_idx].max()))
+                if post_count > 0:
+                    post_resp = response[post_start:steps]
+                    post_unit = post_resp @ B_stop[:, 0]
+                    np.matmul(post_resp, A_stop, out=free_all[row_idx:total])
+                    unit_all[row_idx:total] = post_unit
+                    if basal_all is not None:
+                        if cs is None:
+                            cs = np.cumsum(impulse)
+                        basal_all[row_idx:total] = (post_unit + cs[post_start:steps]) * self.basal_input_rate
+                    unit_scale = max(unit_scale, float(post_unit.max()))
+                np.greater(unit_all[predictions:total], 1e-6 * unit_scale, out=full_mask[predictions:total])
 
         sub_full = np.zeros(total, dtype=bool)
         if self.target_compartment == "effect_site" and sub_pulse_steps > 0 and self.control_time > 20.0:
@@ -880,7 +938,10 @@ class TCIController:
             x = x_full[: self._obs_m]
         else:
             x = x_full[self._obs_idx]
-        free = self._resp_free @ x
+        if self._resp_P_target is not None:
+            free = self._resp_free @ (self._resp_P_target @ x)
+        else:
+            free = self._resp_free @ x
         if self._resp_basal is not None:
             free = free + self._resp_basal
         u_pulse = max(0.0, float(np.min((self.target - free) * self._inv_resp_unit)))
@@ -922,20 +983,24 @@ class TCIController:
 
     def recompute(self, sim_time: float) -> float:
         """Force an immediate control-rate update at sim_time."""
-        if not math.isfinite(sim_time):
+        if isinstance(sim_time, bool) or not math.isfinite(sim_time):
             return self.infusion_rate
-        self._time = sim_time
-        self._next_update = sim_time
-        return self.step(sim_time=sim_time)
+        self._time = float(sim_time)
+        self._next_update = self._time
+        return self.step(sim_time=self._time)
 
     def step(self, target: float | None = None, sim_time: float | None = None) -> float:
         """Advance one sampling interval and return the infusion rate (model units/s)."""
         if sim_time is not None:
+            if isinstance(sim_time, bool):
+                raise ValueError("sim_time must be a number")
             if not math.isfinite(sim_time):
                 return self.infusion_rate
-            self._time = sim_time
-        if target is not None and target != self.target:
-            self.set_target(target)
+            self._time = float(sim_time)
+        if target is not None:
+            clean_target = max(0.0, finite_number("target", target))
+            if clean_target != self.target:
+                self.set_target(clean_target)
         time_eps = 1e-9 * max(1.0, abs(self._time))
         if self._time + time_eps >= self._next_update:
             if self.target <= 0.0:

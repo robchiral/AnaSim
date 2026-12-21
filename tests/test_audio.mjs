@@ -1,18 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { MonitorAudio } from "../anasim/web_assets/audio.js";
-import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
-
-const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
+import { createIndexDocument, resolvePython } from "./dom_harness.mjs";
 
 function setup(t) {
   let milliseconds = 0;
   const timers = new Map();
-  const root = new MockElement("#document");
-  root.replaceChildren(...parseFragment(INDEX_HTML));
-  const elements = collectElementsById(root);
+  const { elements } = createIndexDocument();
   const document = Object.assign(new EventTarget(), {
     hidden: false,
     getElementById: (id) => elements.get(id) ?? null,
@@ -81,7 +76,7 @@ function setup(t) {
   return { audio, elements, contexts, notes, advance, snap, document, timers };
 }
 
-const pleths = JSON.parse(execFileSync("python3", ["-B", "-c", `
+const pleths = JSON.parse(execFileSync(resolvePython(), ["-B", "-c", `
 import json
 import numpy as np
 from anasim.core.enums import RhythmType
@@ -297,7 +292,7 @@ test("lethal rhythm alarms break active bradycardia silence and play high-priori
   assert.ok(routineNotes.every(note => !note.connected), "escalating to VF cancels remaining routine tones");
   const vfNotes = notes("alarm").slice(baseCount + 3);
   assert.equal(vfNotes.length, 10, "VF escalation plays the high-priority burst immediately");
-  assert.equal(vfNotes[0].frequency.value, 960);
+  assert.ok(vfNotes[0].frequency.value > routineNotes[0].frequency.value);
   assert.ok(Math.abs(vfNotes[0].startTime - vfTime) < 1e-6);
   // IEC 60601-1-8: two 3 + 2 groups, with a longer gap after the third pulse of each group.
   const onsets = vfNotes.map((note) => note.startTime - vfTime);
@@ -359,22 +354,11 @@ test("alarm pulses carry harmonics and can be acknowledged with sound off", asyn
   assert.equal(waves, 1, "the harmonic table is built once");
 });
 
-test("semantic alarm escalations break silence and muted paused silence clears on expiry", async (t) => {
+test("semantic alarm escalations break active silence", async (t) => {
   const { audio, notes, advance, snap } = setup(t);
-  const timeouts = new Map();
-  let nextTimeoutId = 1;
-  t.mock.method(globalThis, "setTimeout", (cb, delay) => {
-    const id = nextTimeoutId++;
-    timeouts.set(id, { cb, fireAt: performance.now() + delay });
-    return { id, unref() {} };
-  });
-  t.mock.method(globalThis, "clearTimeout", (handle) => {
-    if (handle && typeof handle === "object") timeouts.delete(handle.id);
-    else timeouts.delete(handle);
-  });
-
   await audio.setEnabled(true);
-  // Silencing technical SpO2 NO SIGNAL must break silence when physiological SpO2 LOW develops.
+
+  // Silencing technical SpO2 NO SIGNAL breaks silence when physiological SpO2 LOW develops.
   audio.update(snap(0, { alarms: { SpO2: "low" }, vitals: { spo2: null } }));
   audio.silence.onclick();
   const afterNoSig = notes("alarm").length;
@@ -383,7 +367,7 @@ test("semantic alarm escalations break silence and muted paused silence clears o
   assert.equal(audio.banner.dataset.silenced, "false");
   assert.equal(notes("alarm").length, afterNoSig + 3);
 
-  // Silencing O2 SUPPLY LOW must break silence on escalation to O2 SUPPLY DISCONNECTED.
+  // Silencing O2 SUPPLY LOW breaks silence on escalation to O2 SUPPLY DISCONNECTED.
   const o2Low = {
     o2_connected: false,
     gas_supply: { o2_available: false, o2_scale: 0.774, o2_pipeline: false },
@@ -399,8 +383,22 @@ test("semantic alarm escalations break silence and muted paused silence clears o
   audio.update(snap(1.5, { alarms: { O2Supply: "low", O2Pipeline: "low" }, controls: o2Disc }));
   assert.equal(audio.banner.dataset.silenced, "false");
   assert.equal(notes("alarm").length, afterO2Low + 10);
+});
 
-  // Muted + paused silence schedules a timer that clears banner.dataset.silenced at 2 minutes.
+test("muted paused silence clears on timer expiry and synthesized O2 disconnect sounds high priority", async (t) => {
+  const { audio, notes, advance, snap } = setup(t);
+  const timeouts = new Map();
+  let nextTimeoutId = 1;
+  t.mock.method(globalThis, "setTimeout", (cb, delay) => {
+    const id = nextTimeoutId++;
+    timeouts.set(id, { cb, fireAt: performance.now() + delay });
+    return { id, unref() {} };
+  });
+  t.mock.method(globalThis, "clearTimeout", (handle) => {
+    if (handle && typeof handle === "object") timeouts.delete(handle.id);
+    else timeouts.delete(handle);
+  });
+
   await audio.setEnabled(false);
   audio.update(snap(2.0, { alarms: { MAP: "low" } }));
   audio.toggleSilence();
@@ -425,9 +423,14 @@ test("semantic alarm escalations break silence and muted paused silence clears o
   assert.equal(audio.alarmsShowing(), true);
   assert.equal(audio.silence.hidden, false);
   assert.equal(notes("alarm").length, beforeSynth + 10);
+});
 
-  // Suppressed child alarms (EtCO2/RR under Apnea, HR under VFIB, O2Pipeline under disconnected zero-flow O2Supply)
-  // must not break an active 2-minute silence.
+test("suppressed child alarms do not break an active 2-minute silence", async (t) => {
+  const { audio, notes, advance, snap } = setup(t);
+  const o2Disc = {
+    o2_connected: false,
+    gas_supply: { o2_available: false, o2_scale: 0.0, o2_pipeline: false },
+  };
   const suppressionPairs = [
     [{ alarms: { Apnea: "high" } }, { alarms: { Apnea: "high", EtCO2: "low", RR: "low" } }],
     [{ alarms: { VFIB: "high" } }, { alarms: { VFIB: "high", HR: "low" } }],

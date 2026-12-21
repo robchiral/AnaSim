@@ -92,7 +92,7 @@ how the models represent these patient conditions.
 | `patient_variability` | `false` | Sample individual drug kinetics and responses; `rng_seed` fixes the sampled patient |
 | `arterial_line_enabled` | `true` | Display continuous arterial pressure |
 | `central_line_enabled` | `false` | Display the central venous pressure (CVP) waveform; mean `cvp` is always recorded |
-| `fluid_warmer_enabled` | `false` | Warm infused intravenous fluids and packed red cells to 37 °C |
+| `fluid_warmer_enabled` | `false` | Warm infused intravenous fluids, packed red cells, and FFP to 37 °C (excludes platelets and cryoprecipitate) |
 | `maintenance_fluid_ml_hr` | `null` | Maintenance fluid rate in mL/hr, 0 to 5000; `null` uses 1 mL/kg/hr |
 | `sevoflurane_enabled` | `true` | Enable the sevoflurane vaporizer; `"balanced"` requires `true` |
 | `disturbance_profile` | `null` | `"stim_intubation_pulse"`, `"stim_intubation_clinical"`, `"stim_sustained_surgery"`, or `null` (internal airway pulses `"stim_fona_pulse"`, `"stim_sga_pulse"`, `"stim_opa_pulse"`, and `"stim_extubation_pulse"` are also accepted) |
@@ -155,7 +155,7 @@ waveform samples, spaced 10 ms apart or less at any `dt`.
 |--------|-------|
 | `set_vent_settings(rr, vt, peep, ie, mode, ...)` | Takes tidal volume `vt` in liters, whereas `Patient.baseline_vt` takes mL |
 | `set_vent_power(True)` | Starts the ventilator after you apply its settings |
-| `set_bag_mask_ventilation(True, rr, vt, p_max)` | Starts bag ventilation. Optional settings are rate (1 to 40 breaths/min), tidal volume (0.05 to 1.2 L), and APL pressure limit (0 to 70 cmH₂O); omitted settings keep their current values |
+| `set_bag_mask_ventilation(True, rr=None, vt=None, p_max=None)` | Starts bag ventilation. Optional settings are rate (1 to 40 breaths/min), tidal volume (0.05 to 1.2 L), and APL pressure limit (0 to 70 cmH₂O); omitted settings keep their current values |
 | `deliver_manual_breath()` | Queues one manual squeeze at the current bag tidal volume and APL setting; requires a connected airway (with non-zero mask seal on facemask), APL at least 0.5 cmH₂O, and both the ventilator and continuous bagging off |
 | `set_apl_valve(cmh2o)` | Sets the APL valve for bag ventilation and spontaneous breathing (0 to 70 cmH₂O; default 0, fully open) |
 | `trigger_o2_flush(duration_s=1.5)` | Delivers 45 L/min pure O₂ bypassing the vaporizer for 0.1 to 10 s; delivers flow only while O₂ supply is active |

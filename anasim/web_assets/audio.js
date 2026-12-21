@@ -223,6 +223,26 @@ export class MonitorAudio {
   }
 
   refresh(wallNow = performance.now()) {
+    if (!this.enabled && this.silencedUntil === 0) {
+      if (this.notes.size > 0) this.stopNotes();
+      if (this.timer !== null) {
+        clearInterval(this.timer);
+        this.timer = null;
+      }
+      if (this.silencedAlarms.size > 0) this.silencedAlarms.clear();
+      if (this.silenceTimer !== null) this.clearSilenceTimer();
+      this.nextAlarm = 0;
+      this.lastAlarmHighPriority = false;
+      const snap = this.snapshot;
+      const mayHaveAlarm = Boolean(
+        snap?.running
+        && !snap.ended
+        && wallNow - this.receivedAt < STALE_MS
+        && (snap.controls?.o2_connected === false || (snap.alarms && Object.keys(snap.alarms).length > 0)),
+      );
+      this.syncControls(wallNow, mayHaveAlarm ? null : new Map());
+      return;
+    }
     const sigs = this.snapshot ? this.alarmSignatures(this.snapshot) : null;
     if (sigs && wallNow < this.silencedUntil) {
       for (const name of HIGH_PRIORITY_ALARMS) {

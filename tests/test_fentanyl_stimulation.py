@@ -88,7 +88,7 @@ def test_billard_bolus_pressure_and_hr_calibration():
     errors = []
     for dose in (0.0, 2.0, 4.0):
         cohorts = [case for case in BILLARD_CASES if case.fentanyl == dose]
-        readings = [replay_billard(case) for case in cohorts]
+        readings = [replay_billard(case, dt=0.5) for case in cohorts]
         pressure_rises.append(float(np.mean([after.sbp - before.sbp for before, after in readings])))
         for case, (before, after) in zip(cohorts, readings, strict=True):
             errors.append((before.sbp - case.pre_sbp,

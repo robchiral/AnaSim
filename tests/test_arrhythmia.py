@@ -73,7 +73,7 @@ def test_vt_conversion_matches_somberg_and_scheinman_protocols(patient_factory):
     """Somberg 2002: immediate VT termination was 78% on amiodarone vs 27% on
     lidocaine (67% vs 9% alive and VT-free at 1 h). Scheinman 1995: median
     conversion was 0.85 h (51 min) at 1000 mg/24 h vs 0.94 h at 125 mg/24 h
-    (1.42 vs 3.11 h pooled with Kowey, P = 0.15); AnaSim separates the two doses.
+    (1.42 vs 3.11 h in the pooled companion trial, P = 0.15); AnaSim separates the two doses.
     """
     def two_boluses(mg: float, maintenance_mg_min: float):
         return lambda s: maintenance_mg_min / 60.0 + (mg / 120.0 if s <= 120 or 600 < s <= 720 else 0.0)
@@ -153,6 +153,7 @@ def test_antiarrhythmic_does_not_guarantee_freedom_from_rearrest():
     assert len(times) == 2 and times[0] == times[1]
 
 
+@pytest.mark.invariant
 def test_adding_vt_conversion_cannot_advance_the_degeneration_clock():
     horizon = 180
     stats: dict[float, tuple[int, list[float]]] = {}
@@ -316,14 +317,18 @@ def test_post_shock_asystole_incidence_duration_and_competing_refibrillation():
 
 def test_engine_projects_automatic_rhythm_changes_to_ecg_and_circulation(engine_factory):
     engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    co0 = engine.state.co
     engine.hemo.coronary.ischemia = 1
     engine.arrhythmias._rhythm = RhythmType.SINUS
     engine.arrhythmias._remaining["onset"] = 0
     engine.step(0.01)
     assert engine.hemo.rhythm_type in (RhythmType.VFIB, RhythmType.VTACH)
     assert engine.cardiac_cycle.current.rhythm_type == engine.hemo.rhythm_type
+    assert engine.state.rhythm_type == engine.hemo.rhythm_type
+    assert engine.state.co < co0
 
 
+@pytest.mark.invariant
 def test_post_shock_escape_preserves_positive_remaining_recurrence_hazard():
     """Winning an escape event during post-shock asystole restores unelapsed recurrence hazard."""
     model = ArrhythmiaModel(np.random.default_rng(1))
@@ -343,15 +348,29 @@ def test_post_shock_escape_preserves_positive_remaining_recurrence_hazard():
 
 @pytest.mark.invariant
 def test_exhausted_hyperkalemia_suppresses_vf_onset():
-    """Severely energy-exhausted myocardium does not initiate hyperkalemic VT or VF."""
-    model = ArrhythmiaModel(np.random.default_rng(7))
+    """Severely energy-exhausted myocardium does not initiate hyperkalemic VT or VF,
+    whereas viable myocardium reliably triggers hyperkalemic VT/VF."""
+    viable = ArrhythmiaModel(np.random.default_rng(7))
+    r_v = RhythmType.SINUS
     for _ in range(300):
-        r = model.step(
-            1.0, RhythmType.ASYSTOLE, ischemia=1.0, hypoxia=1.0,
+        r_v = viable.step(
+            1.0, r_v, ischemia=0.0, hypoxia=0.0,
+            energy_failure=0.0, electrically_silent=False, perfusing=True,
+            lidocaine=0.0, amiodarone=0.0, hyperkalemia=1.0, energy_reserve=1.0,
+        )
+        if r_v in (RhythmType.VTACH, RhythmType.VFIB):
+            break
+    assert r_v in (RhythmType.VTACH, RhythmType.VFIB)
+
+    exhausted = ArrhythmiaModel(np.random.default_rng(7))
+    r_e = RhythmType.SINUS
+    for _ in range(300):
+        r_e = exhausted.step(
+            1.0, r_e, ischemia=1.0, hypoxia=1.0,
             energy_failure=1.0, electrically_silent=False, perfusing=False,
             lidocaine=0.0, amiodarone=0.0, hyperkalemia=1.0, energy_reserve=0.0,
         )
-        assert r == RhythmType.ASYSTOLE
+        assert r_e not in (RhythmType.VTACH, RhythmType.VFIB)
 
 
 @pytest.mark.invariant

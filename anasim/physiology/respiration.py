@@ -2,7 +2,13 @@ import math
 from dataclasses import dataclass
 
 from anasim.core.constants import RR_APNEA_THRESHOLD, TEMP_METABOLIC_COEFFICIENT, VT_MIN
-from anasim.core.utils import clamp, clamp01, hill_function
+from anasim.core.utils import (
+    clamp,
+    clamp01,
+    clamp_finite,
+    hill_function,
+    saturate_nonneg,
+)
 from anasim.patient.conditions import SURGICAL_SITE_CLOSURE
 from anasim.patient.patient import Patient
 from anasim.patient.pd.nmba import ROCURONIUM_T1_EC50
@@ -385,7 +391,6 @@ class RespiratoryModel:
         self._alpha_sub_dt: float = -1.0
         self._alpha_cache: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
         self._fluid_synced_for_step: bool = False
-        self._last_fluid_sync_key: tuple | None = None
         self._synced_fluid_alb: float = 0.0
         self._synced_fluid_pi: float = 0.0
         self._extracellular_ph: float = patient.pregnancy.ph - 0.04
@@ -491,7 +496,7 @@ class RespiratoryModel:
         self._plasma_buffers = fluids.plasma_buffers
         self._extracellular_buffers = fluids.interstitial_buffers
         self._pulm_alb = float(fluids.plasma_albumin_g_l)
-        self._pulm_pi = float(fluids.concentration("phosphate"))
+        self._pulm_pi = float(fluids.amounts["phosphate"] / fluids.active_ecf_l)
         self._set_blood_composition(self.baseline_hb, self.baseline_hct)
         self.gas_transport = GasTransport(
             self.patient.weight, self.baseline_blood_volume_ml / 1000.0,
@@ -684,47 +689,6 @@ class RespiratoryModel:
             self._unpark_circuit_blood()
         park_after = target_iso_l > 1e-9 and self._parked_circuit_vol_l <= 1e-9
         parked_vol = self._parked_circuit_vol_l
-        if (
-            parked_vol == 0.0
-            and not park_after
-            and fluids._blood_sync.is_empty()
-            and fluids._running_blood_base_meq is None
-            and fluids.bicarbonate_excreted_mmol == self._urine_carbon_applied
-            and fluids.metabolized_organic_carbon_mmol == self._organic_carbon_applied
-        ):
-            pi_conc_chk = float(fluids.concentration("phosphate"))
-            p_alb_chk = float(fluids.plasma_albumin_g_l)
-            if self._pulm_alb == p_alb_chk and self._pulm_pi == pi_conc_chk:
-                sync_key = (
-                    hb,
-                    hct,
-                    total_bv_l,
-                    fluids.interstitial_l,
-                    fluids.base_meq,
-                    p_alb_chk,
-                    pi_conc_chk,
-                    fluids.interstitial_albumin_g,
-                    fluids.cell_buffer_mmol,
-                    self._methb_fraction,
-                    self._arterial_methb_fraction,
-                    self._pulm_methb_fraction,
-                    venous_only,
-                    no_pulm_flow,
-                    transport.blood_volume,
-                    transport.extracellular_volume,
-                    transport.co2[0],
-                    transport.co2[1],
-                    transport.co2[2],
-                    transport.base[0],
-                    transport.base[1],
-                    transport.base[2],
-                    transport.hb[0],
-                    transport.hb[1],
-                    transport.hb[2],
-                )
-                if sync_key == self._last_fluid_sync_key:
-                    self._fluid_synced_for_step = True
-                    return
         parked_co2 = parked_vol * self._parked_circuit_co2
         parked_base = parked_vol * self._parked_circuit_base
         old_volumes = transport.volumes
@@ -736,97 +700,115 @@ class RespiratoryModel:
         old_total_co2 = old_carbon + parked_co2 + transport.extracellular_co2
         old_total_base = transport.base_meq + parked_base
 
-        sync = fluids.consume_blood_sync()
-        keep_0 = clamp01(sync.retention_factor)
-        bleed_frac_0 = 1.0 - keep_0
-
-        transfused_rbc_co2 = (
-            sync.transfused_rbc_co2_mmol
-            if sync.transfused_rbc_co2_mmol > 0.0
-            else sync.transfused_cells_l * self._donor_rbc_co2
-        )
-        retained_rbc_co2 = (
-            sync.retained_rbc_co2_mmol
-            if sync.retained_rbc_co2_mmol > 0.0 or sync.transfused_rbc_co2_mmol > 0.0
-            else sync.retained_cells_l * self._donor_rbc_co2
-        )
-        bled_rbc_co2 = max(0.0, transfused_rbc_co2 - retained_rbc_co2)
-        added_carbon = transfused_rbc_co2 + sync.carbon_mmol
-        blood_infuse_carbon = retained_rbc_co2 + sync.blood_carbon_retained_mmol
-        bled_infuse_carbon = (
-            bled_rbc_co2
-            + max(0.0, sync.blood_carbon_in_mmol - sync.blood_carbon_retained_mmol)
-        )
-        blood_infuse_base = sync.blood_base_retained_meq
-        bled_infuse_base = sync.blood_base_in_meq - blood_infuse_base
-
+        pi_conc = float(fluids.amounts["phosphate"] / fluids.active_ecf_l)
+        p_alb = float(fluids.plasma_albumin_g_l)
         urine_carbon = fluids.bicarbonate_excreted_mmol - self._urine_carbon_applied
         self._urine_carbon_applied = fluids.bicarbonate_excreted_mmol
         organic_carbon = fluids.metabolized_organic_carbon_mmol - self._organic_carbon_applied
         self._organic_carbon_applied = fluids.metabolized_organic_carbon_mmol
         plasma_share = self._plasma_share()
-        if organic_carbon != 0.0:
-            added_carbon += organic_carbon
-            blood_infuse_carbon += plasma_share * organic_carbon
 
-        pi_conc = float(fluids.concentration("phosphate"))
-        p_alb = float(fluids.plasma_albumin_g_l)
-
-        need_blood_uf = (
-            sync.water_shift_total_l < 0.0
-            or sync.water_shift_retained_l < 0.0
-            or sync.blood_urine_l > 0.0
-        )
-        need_ext_uf = (
-            sync.water_shift_total_l > 0.0
-            or sync.albumin_shift_total_g != 0.0
-            or sync.water_shift_retained_l > 0.0
-            or sync.albumin_shift_retained_g != 0.0
-        )
-        if need_blood_uf:
-            ph_b = self._blood_ph[2]
-            pco2_b = self._blood_pressures[2]
-            alb_b, pi_b = buffer_bases(ph_b)
-            bicarb_b = plasma_bicarbonate(ph_b, pco2_b)
-            uf_co2_b = _PLASMA_CO2_SOLUBILITY * pco2_b + bicarb_b
-            uf_base_b = bicarb_b + pi_conc * pi_b
+        if fluids._blood_sync.is_empty():
+            fluids._running_blood_base_meq = None
+            keep_0 = 1.0
+            bleed_frac_0 = 0.0
+            retained_cells_l = 0.0
+            added_carbon = organic_carbon
+            blood_infuse_carbon = plasma_share * organic_carbon if organic_carbon != 0.0 else 0.0
+            blood_infuse_base = 0.0
+            bled_infuse_base = 0.0
+            infuse_base_meq = 0.0
+            s_ret = 0.0
+            shift_co2 = 0.0
+            shift_base = 0.0
+            lost_carbon = urine_carbon
+            bleed_base = 0.0
+            urine_base = 0.0
         else:
-            uf_co2_b = uf_base_b = alb_b = 0.0
-        if need_ext_uf:
-            ext_ph, ext_pco2 = self._solve_extracellular_state()
-            alb_e, pi_e = buffer_bases(ext_ph)
-            bicarb_e = plasma_bicarbonate(ext_ph, ext_pco2)
-            uf_co2_e = _PLASMA_CO2_SOLUBILITY * ext_pco2 + bicarb_e
-            uf_base_e = bicarb_e + pi_conc * pi_e
-        else:
-            uf_co2_e = uf_base_e = alb_e = 0.0
+            sync = fluids.consume_blood_sync()
+            keep_0 = clamp01(sync.retention_factor)
+            bleed_frac_0 = 1.0 - keep_0
+            retained_cells_l = sync.retained_cells_l
+            infuse_base_meq = sync.infuse_base_meq
 
-        s_tot = sync.water_shift_total_l
-        a_tot = sync.albumin_shift_total_g
-        if s_tot < 0.0:
-            shift_co2_total = s_tot * uf_co2_b
-            shift_base_total = s_tot * uf_base_b + a_tot * alb_b
-        elif s_tot > 0.0 or a_tot != 0.0:
-            shift_co2_total = s_tot * uf_co2_e
-            shift_base_total = s_tot * uf_base_e + a_tot * alb_e
-        else:
-            shift_co2_total = shift_base_total = 0.0
+            transfused_rbc_co2 = (
+                sync.transfused_rbc_co2_mmol
+                if sync.transfused_rbc_co2_mmol > 0.0
+                else sync.transfused_cells_l * self._donor_rbc_co2
+            )
+            retained_rbc_co2 = (
+                sync.retained_rbc_co2_mmol
+                if sync.retained_rbc_co2_mmol > 0.0 or sync.transfused_rbc_co2_mmol > 0.0
+                else sync.retained_cells_l * self._donor_rbc_co2
+            )
+            bled_rbc_co2 = max(0.0, transfused_rbc_co2 - retained_rbc_co2)
+            added_carbon = transfused_rbc_co2 + sync.carbon_mmol
+            blood_infuse_carbon = retained_rbc_co2 + sync.blood_carbon_retained_mmol
+            bled_infuse_carbon = (
+                bled_rbc_co2
+                + max(0.0, sync.blood_carbon_in_mmol - sync.blood_carbon_retained_mmol)
+            )
+            blood_infuse_base = sync.blood_base_retained_meq
+            bled_infuse_base = sync.blood_base_in_meq - blood_infuse_base
+            if organic_carbon != 0.0:
+                added_carbon += organic_carbon
+                blood_infuse_carbon += plasma_share * organic_carbon
 
-        s_ret = sync.water_shift_retained_l
-        a_ret = sync.albumin_shift_retained_g
-        if s_ret < 0.0:
-            shift_co2 = s_ret * uf_co2_b
-            shift_base = s_ret * uf_base_b + a_ret * alb_b
-        elif s_ret > 0.0 or a_ret != 0.0:
-            shift_co2 = s_ret * uf_co2_e
-            shift_base = s_ret * uf_base_e + a_ret * alb_e
-        else:
-            shift_co2 = shift_base = 0.0
+            need_blood_uf = (
+                sync.water_shift_total_l < 0.0
+                or sync.water_shift_retained_l < 0.0
+                or sync.blood_urine_l > 0.0
+            )
+            need_ext_uf = (
+                sync.water_shift_total_l > 0.0
+                or sync.albumin_shift_total_g != 0.0
+                or sync.water_shift_retained_l > 0.0
+                or sync.albumin_shift_retained_g != 0.0
+            )
+            if need_blood_uf:
+                ph_b = self._blood_ph[2]
+                pco2_b = self._blood_pressures[2]
+                alb_b, pi_b = buffer_bases(ph_b)
+                bicarb_b = plasma_bicarbonate(ph_b, pco2_b)
+                uf_co2_b = _PLASMA_CO2_SOLUBILITY * pco2_b + bicarb_b
+                uf_base_b = bicarb_b + pi_conc * pi_b
+            else:
+                uf_co2_b = uf_base_b = alb_b = 0.0
+            if need_ext_uf:
+                ext_ph, ext_pco2 = self._solve_extracellular_state()
+                alb_e, pi_e = buffer_bases(ext_ph)
+                bicarb_e = plasma_bicarbonate(ext_ph, ext_pco2)
+                uf_co2_e = _PLASMA_CO2_SOLUBILITY * ext_pco2 + bicarb_e
+                uf_base_e = bicarb_e + pi_conc * pi_e
+            else:
+                uf_co2_e = uf_base_e = alb_e = 0.0
 
-        lost_carbon = bleed_frac_0 * old_carbon + bled_infuse_carbon + (shift_co2_total - shift_co2) + urine_carbon
-        bleed_base = bleed_frac_0 * old_blood_base + bled_infuse_base + (shift_base_total - shift_base)
-        fluids.base_meq += sync.bled_base_est_meq - bleed_base
-        urine_base = sync.blood_urine_l * uf_base_b
+            s_tot = sync.water_shift_total_l
+            a_tot = sync.albumin_shift_total_g
+            if s_tot < 0.0:
+                shift_co2_total = s_tot * uf_co2_b
+                shift_base_total = s_tot * uf_base_b + a_tot * alb_b
+            elif s_tot > 0.0 or a_tot != 0.0:
+                shift_co2_total = s_tot * uf_co2_e
+                shift_base_total = s_tot * uf_base_e + a_tot * alb_e
+            else:
+                shift_co2_total = shift_base_total = 0.0
+
+            s_ret = sync.water_shift_retained_l
+            a_ret = sync.albumin_shift_retained_g
+            if s_ret < 0.0:
+                shift_co2 = s_ret * uf_co2_b
+                shift_base = s_ret * uf_base_b + a_ret * alb_b
+            elif s_ret > 0.0 or a_ret != 0.0:
+                shift_co2 = s_ret * uf_co2_e
+                shift_base = s_ret * uf_base_e + a_ret * alb_e
+            else:
+                shift_co2 = shift_base = 0.0
+
+            lost_carbon = bleed_frac_0 * old_carbon + bled_infuse_carbon + (shift_co2_total - shift_co2) + urine_carbon
+            bleed_base = bleed_frac_0 * old_blood_base + bled_infuse_base + (shift_base_total - shift_base)
+            fluids.base_meq += sync.bled_base_est_meq - bleed_base
+            urine_base = sync.blood_urine_l * uf_base_b
 
         ov0, ov1, ov2 = old_volumes
         amt_o2_0 = ov0 * o2_0
@@ -836,9 +818,9 @@ class RespiratoryModel:
             amt_o2_0 *= keep_0
             amt_o2_1 *= keep_0
             amt_o2_2 *= keep_0
-        if sync.retained_cells_l > 0.0:
+        if retained_cells_l > 0.0:
             donor_o2_per_l = _O2_PER_HB * self._donor_mchc_g_dl * STORED_BLOOD_SO2 + _O2_SOLUBILITY * 30.0
-            amt_o2_2 += sync.retained_cells_l * donor_o2_per_l
+            amt_o2_2 += retained_cells_l * donor_o2_per_l
         if s_ret < 0.0:
             lost_dissolved_o2 = -s_ret * self._o2_solubility_now * self._blood_po2[2]
             amt_o2_2 = max(0.0, amt_o2_2 - lost_dissolved_o2)
@@ -861,9 +843,9 @@ class RespiratoryModel:
             max(0.5 * new_vol, total_target_co2 - parked_co2 - 0.5 * fluids.interstitial_l),
         )
         net_global_base_delta = fluids.base_meq - old_total_base
-        ecf_metabolic_delta = net_global_base_delta - (sync.infuse_base_meq - bleed_base)
+        ecf_metabolic_delta = net_global_base_delta - (infuse_base_meq - bleed_base)
         infuse_base_for_blood = blood_infuse_base
-        retained_infuse_base = max(0.0, sync.infuse_base_meq - bled_infuse_base)
+        retained_infuse_base = max(0.0, infuse_base_meq - bled_infuse_base)
         if self._unbuffered_acid_meq > 0.0 and retained_infuse_base > 0.0:
             repaid = min(self._unbuffered_acid_meq, retained_infuse_base)
             self._unbuffered_acid_meq -= repaid
@@ -1140,37 +1122,6 @@ class RespiratoryModel:
             self._park_circuit_blood(target_iso_l)
             parked_vol = self._parked_circuit_vol_l
             parked_base = parked_vol * self._parked_circuit_base
-            self._last_fluid_sync_key = None
-        elif parked_vol == 0.0 and self._pulm_alb == p_alb and self._pulm_pi == pi_conc:
-            self._last_fluid_sync_key = (
-                hb,
-                hct,
-                total_bv_l,
-                fluids.interstitial_l,
-                fluids.base_meq,
-                p_alb,
-                pi_conc,
-                fluids.interstitial_albumin_g,
-                fluids.cell_buffer_mmol,
-                self._methb_fraction,
-                self._arterial_methb_fraction,
-                self._pulm_methb_fraction,
-                venous_only,
-                no_pulm_flow,
-                transport.blood_volume,
-                transport.extracellular_volume,
-                transport.co2[0],
-                transport.co2[1],
-                transport.co2[2],
-                transport.base[0],
-                transport.base[1],
-                transport.base[2],
-                transport.hb[0],
-                transport.hb[1],
-                transport.hb[2],
-            )
-        else:
-            self._last_fluid_sync_key = None
         fluids.blood_base_meq_l = transport.blood_amount(transport.base) / transport.blood_volume
 
     def sync_fluid_balance_now(
@@ -1263,10 +1214,20 @@ class RespiratoryModel:
             methb = self._methb_fraction
             dpg = self.fluids.rbc_23dpg_fraction if self.fluids is not None else 1.0
         cached = self._blood_pool_cache[index]
+        if cached is None:
+            return False
         transport = self.gas_transport
         chem = self._chemistry_for_pool(index)
-        if cached is None or cached[0] != (
-            chem, transport.co2[index], transport.oxygen[index], transport.base[index], hb, old_temp, dpg, methb,
+        ck = cached[0]
+        if (
+            ck[0] != chem
+            or ck[5] != old_temp
+            or ck[6] != dpg
+            or ck[7] != methb
+            or abs(transport.co2[index] - ck[1]) > 1e-5
+            or abs(transport.oxygen[index] - ck[2]) > 1e-6
+            or abs(transport.base[index] - ck[3]) > 1e-5
+            or abs(hb - ck[4]) > 1e-4
         ):
             return False
         new_p50 = self._acid_base_p50(
@@ -1297,16 +1258,16 @@ class RespiratoryModel:
         self._blood_p50[index] = new_p50
         self._blood_p50_env[index] = (self._temp_c, dpg, methb)
         self._blood_pool_cache[index] = (
-            (chem, transport.co2[index], transport.oxygen[index], transport.base[index], hb, self._temp_c, dpg, methb),
+            (chem, ck[1], ck[2], ck[3], ck[4], self._temp_c, dpg, methb),
             (self._blood_pressures[index], self._blood_ph[index], new_po2, new_sat, new_p50, self._blood_hco3[index]),
         )
         return True
 
     def sync_temperature(self, temp_c: float, *, circulation: float = 1.0) -> None:
         """Refresh in-vivo temperature-corrected blood gases without advancing lung exchange."""
-        if not math.isfinite(temp_c):
+        if math.isnan(temp_c):
             return
-        new_t = clamp(float(temp_c), 12.0, 44.0)
+        new_t = clamp_finite(temp_c, 12.0, 44.0, self._temp_c)
         if abs(new_t - self._temp_c) <= 1e-12:
             return
         old_temp = self._temp_c
@@ -1415,22 +1376,22 @@ class RespiratoryModel:
         shunt_fraction: float | None = None,
     ) -> None:
         """Seed lung and blood oxygen after an explicitly equilibrated exposure."""
-        if not math.isfinite(fio2):
+        if math.isnan(fio2):
             return
-        fio2 = clamp01(fio2)
-        unconscious = clamp01(unconscious) if math.isfinite(unconscious) else 0.0
-        airway_pressure = clamp(airway_pressure, -20.0, 100.0) if math.isfinite(airway_pressure) else 0.0
-        if shunt_fraction is not None and math.isfinite(shunt_fraction):
-            self.shunt_fraction = clamp(shunt_fraction, 0.0, 0.95)
+        fio2 = clamp_finite(fio2, 0.0, 1.0, 0.21)
+        unconscious = clamp_finite(unconscious, 0.0, 1.0, 0.0)
+        airway_pressure = clamp_finite(airway_pressure, -20.0, 100.0, 0.0)
+        if shunt_fraction is not None and not math.isnan(shunt_fraction):
+            self.shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, self.shunt_fraction)
         self._set_low_vq(unconscious, airway_pressure)
         self.state.p_alveolar_o2 = max(
             0.0,
             fio2 * self._atm_dry - self.state.p_alveolar_co2 * (fio2 + (1.0 - fio2) / self.rq),
         )
-        if fin2 is None or not math.isfinite(fin2):
+        if fin2 is None or math.isnan(fin2):
             self.alveolar_fn2 = clamp01(1.0 - (self.state.p_alveolar_o2 + self.state.p_alveolar_co2) / self._atm_dry)
         else:
-            self.alveolar_fn2 = clamp01(fin2)
+            self.alveolar_fn2 = clamp_finite(fin2, 0.0, 1.0, 0.0)
         hb = self._oxygen_hb
         extraction = self.vco2 / self.rq / 1000.0 / self.baseline_co_l_min
         shunt = self.shunt_fraction
@@ -2167,6 +2128,32 @@ class RespiratoryModel:
         self, *, venous_only: bool = False, exclude_pulmonary: bool = False,
     ) -> None:
         """Keep blood and interstitial buffer base above the pH 5.05 solver floor, tracking excess acid."""
+        if self._unbuffered_acid_meq == 0.0:
+            b_ph = self._blood_ph
+            ext_ph = self._extracellular_ph
+            if 6.0 <= ext_ph <= 8.5 and 6.0 <= b_ph[0] <= 8.5 and 6.0 <= b_ph[1] <= 8.5 and 6.0 <= b_ph[2] <= 8.5:
+                transport = self.gas_transport
+                tb = transport.base
+                tc = transport.co2
+                blim = 0.90 * self._max_blood_nonbicarb
+                bv = transport.blood_volume
+                ev = transport.extracellular_volume
+                if (
+                    bv > 0.0
+                    and ev > 0.0
+                    and 10.0 <= tb[0] <= 100.0
+                    and tb[0] <= tc[0] + blim
+                    and 10.0 <= tb[1] <= 100.0
+                    and tb[1] <= tc[1] + blim
+                    and 10.0 <= tb[2] <= 100.0
+                    and tb[2] <= tc[2] + blim
+                ):
+                    ext_b = transport.extracellular_base
+                    if (
+                        10.0 * ev <= ext_b <= 100.0 * ev
+                        and ext_b <= transport.extracellular_co2 + 0.90 * self._max_ext_nonbicarb * ev
+                    ):
+                        return
         transport = self.gas_transport
         b_ph = self._blood_ph
         t_base = transport.base
@@ -2297,7 +2284,7 @@ class RespiratoryModel:
                         self._unbuffered_acid_meq += unbuffered
                         if self.fluids is not None:
                             self.fluids.base_meq += unbuffered
-        # Symmetric upper-pH ceiling guard so extreme direct alkalosis stays within BloodChemistry._PH_RANGE.
+        # Symmetric upper-pH ceiling guard so extreme direct alkalosis stays within blood_chemistry._PH_RANGE.
         if near_ceiling:
             pco2_low = max(0.1, min(10.0, *self._blood_pressures))
             pco2_ext_low = max(0.1, min(10.0, self._extracellular_pco2))
@@ -2490,9 +2477,9 @@ class RespiratoryModel:
             ecmo_safe = 0.0 if ecmo_flow < 0.0 else (60.0 if ecmo_flow > 60.0 else ecmo_flow)
             alv_vent = alveolar_vent_l_min
         else:
-            co_safe = clamp(cardiac_output, 0.0, 60.0) if math.isfinite(cardiac_output) else 0.0
-            ecmo_safe = clamp(ecmo_flow, 0.0, 60.0) if math.isfinite(ecmo_flow) else 0.0
-            alv_vent = alveolar_vent_l_min if math.isfinite(alveolar_vent_l_min) else 0.0
+            co_safe = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
+            ecmo_safe = clamp_finite(ecmo_flow, 0.0, 60.0, 0.0)
+            alv_vent = clamp_finite(alveolar_vent_l_min, 0.0, 200.0, 0.0)
         flow_ref = co_safe if co_safe >= ecmo_safe else ecmo_safe
         if flow_ref > 0.0:
             vp, va, vv = self.gas_transport.volumes
@@ -2569,10 +2556,10 @@ class RespiratoryModel:
 
     def exchange_va(self, alveolar_ventilation: float, vq_mismatch: float) -> float:
         """Return effective alveolar ventilation matching step(), including residual V/Q and zone-1 losses."""
-        if not math.isfinite(alveolar_ventilation) or alveolar_ventilation <= 0.0:
+        va = clamp_finite(alveolar_ventilation, 0.0, 200.0, 0.0)
+        if va <= 0.0:
             return 0.0
-        va = float(alveolar_ventilation)
-        vq = clamp01(float(vq_mismatch)) if math.isfinite(vq_mismatch) else 0.0
+        vq = clamp_finite(vq_mismatch, 0.0, 1.0, 0.0)
         if self.state.va > 1e-9:
             return va * self._last_va_ratio
         return self.effective_va(va, vq)
@@ -2619,22 +2606,22 @@ class RespiratoryModel:
         alveolar_vent_l_min: float | None = None,
     ) -> float:
         """Net O2 transport from inspired gas into the lung and blood stores, STPD L/min."""
-        if not math.isfinite(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
+        if math.isnan(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
             return 0.0
         patency = clamp01(airway_patency)
-        fio2 = clamp01(float(fio2)) if math.isfinite(fio2) else 0.0
-        alveolar_ventilation = clamp(float(alveolar_ventilation), 0.0, 200.0) if math.isfinite(alveolar_ventilation) else 0.0
-        vq_mismatch = clamp01(float(vq_mismatch)) if math.isfinite(vq_mismatch) else 0.0
-        n2o_uptake_l_min = clamp(float(n2o_uptake_l_min), -1e4, 1e4) if math.isfinite(n2o_uptake_l_min) else 0.0
-        cardiac_output = clamp(float(cardiac_output), 0.0, 60.0) if math.isfinite(cardiac_output) else 0.0
-        shunt_fraction = clamp(float(shunt_fraction), 0.0, 0.95) if math.isfinite(shunt_fraction) else 0.0
-        ecmo_flow = clamp(float(ecmo_flow), 0.0, 60.0) if math.isfinite(ecmo_flow) else 0.0
+        fio2 = clamp_finite(fio2, 0.0, 1.0, 0.0)
+        alveolar_ventilation = clamp_finite(alveolar_ventilation, 0.0, 200.0, 0.0)
+        vq_mismatch = clamp_finite(vq_mismatch, 0.0, 1.0, 0.0)
+        n2o_uptake_l_min = clamp_finite(n2o_uptake_l_min, -1e4, 1e4, 0.0)
+        cardiac_output = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
+        shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, 0.0)
+        ecmo_flow = clamp_finite(ecmo_flow, 0.0, 60.0, 0.0)
         if apneic_flow_limit_l_min is not None and not math.isfinite(apneic_flow_limit_l_min):
             apneic_flow_limit_l_min = None
         if lung_volume_l is not None:
             lung_volume_l = max(0.10, float(lung_volume_l)) if math.isfinite(lung_volume_l) else None
         if effective_va_l_min is not None:
-            effective_va_l_min = clamp(float(effective_va_l_min), 0.0, 200.0) if math.isfinite(effective_va_l_min) else 0.0
+            effective_va_l_min = clamp_finite(effective_va_l_min, 0.0, 200.0, 0.0)
         ventilation = (
             max(0.0, effective_va_l_min)
             if effective_va_l_min is not None
@@ -2754,22 +2741,22 @@ class RespiratoryModel:
         alveolar_vent_l_min: float | None = None,
     ) -> float:
         """Net N2 transport from inspired gas into the lung gas store, STPD L/min."""
-        if not math.isfinite(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
+        if math.isnan(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
             return 0.0
         patency = clamp01(airway_patency)
-        target_fn2 = clamp01(float(target_fn2)) if math.isfinite(target_fn2) else 0.0
-        alveolar_ventilation = clamp(float(alveolar_ventilation), 0.0, 200.0) if math.isfinite(alveolar_ventilation) else 0.0
-        vq_mismatch = clamp01(float(vq_mismatch)) if math.isfinite(vq_mismatch) else 0.0
-        n2o_uptake_l_min = clamp(float(n2o_uptake_l_min), -1e4, 1e4) if math.isfinite(n2o_uptake_l_min) else 0.0
-        cardiac_output = clamp(float(cardiac_output), 0.0, 60.0) if math.isfinite(cardiac_output) else 0.0
-        shunt_fraction = clamp(float(shunt_fraction), 0.0, 0.95) if math.isfinite(shunt_fraction) else 0.0
-        ecmo_flow = clamp(float(ecmo_flow), 0.0, 60.0) if math.isfinite(ecmo_flow) else 0.0
+        target_fn2 = clamp_finite(target_fn2, 0.0, 1.0, 0.0)
+        alveolar_ventilation = clamp_finite(alveolar_ventilation, 0.0, 200.0, 0.0)
+        vq_mismatch = clamp_finite(vq_mismatch, 0.0, 1.0, 0.0)
+        n2o_uptake_l_min = clamp_finite(n2o_uptake_l_min, -1e4, 1e4, 0.0)
+        cardiac_output = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
+        shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, 0.0)
+        ecmo_flow = clamp_finite(ecmo_flow, 0.0, 60.0, 0.0)
         if apneic_flow_limit_l_min is not None and not math.isfinite(apneic_flow_limit_l_min):
             apneic_flow_limit_l_min = None
         if lung_volume_l is not None:
             lung_volume_l = max(0.10, float(lung_volume_l)) if math.isfinite(lung_volume_l) else None
         if effective_va_l_min is not None:
-            effective_va_l_min = clamp(float(effective_va_l_min), 0.0, 200.0) if math.isfinite(effective_va_l_min) else 0.0
+            effective_va_l_min = clamp_finite(effective_va_l_min, 0.0, 200.0, 0.0)
         ventilation = (
             max(0.0, effective_va_l_min)
             if effective_va_l_min is not None
@@ -2888,32 +2875,24 @@ class RespiratoryModel:
         force_all_pools: bool = False,
     ) -> None:
         """Synchronize methemoglobin fraction and functional blood O2 content immediately (including paused)."""
-        methb = (
-            clamp(float(methb_fraction), 0.0, 0.85)
-            if math.isfinite(methb_fraction)
-            else self._methb_fraction
-        )
+        methb = clamp_finite(methb_fraction, 0.0, 0.85, self._methb_fraction)
         art_methb = (
             methb
             if arterial_methb_fraction is None
-            else (
-                clamp(float(arterial_methb_fraction), 0.0, 0.85)
-                if math.isfinite(arterial_methb_fraction)
-                else self._arterial_methb_fraction
-            )
+            else clamp_finite(arterial_methb_fraction, 0.0, 0.85, self._arterial_methb_fraction)
         )
         self._methb_fraction = methb
         self._arterial_methb_fraction = art_methb
         hb = (
             self.baseline_hb
-            if (hb_g_dl is None or not math.isfinite(hb_g_dl))
-            else clamp(float(hb_g_dl), 1.0, 25.0)
+            if (hb_g_dl is None or math.isnan(hb_g_dl))
+            else clamp_finite(hb_g_dl, 1.0, 25.0, self.baseline_hb)
         )
-        cardiac_output = clamp(float(cardiac_output), 0.0, 60.0) if math.isfinite(cardiac_output) else 0.0
+        cardiac_output = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
         pulm_co = (
             cardiac_output
             if pulmonary_flow is None
-            else (clamp(float(pulmonary_flow), 0.0, 60.0) if math.isfinite(pulmonary_flow) else 0.0)
+            else clamp_finite(pulmonary_flow, 0.0, 60.0, 0.0)
         )
         transport = self.gas_transport
         if force_all_pools or self.fluids is None:
@@ -2993,7 +2972,11 @@ class RespiratoryModel:
             new_p_hb_o2 = self._parked_circuit_hb * (1.0 - methb)
             if abs(new_p_hb_o2 - old_p_hb_o2) > 1e-12 or abs(methb - old_p_methb) > 1e-12:
                 alb_p = self.fluids.plasma_albumin_g_l if self.fluids is not None else 42.0
-                phos_p = self.fluids.concentration("phosphate") if self.fluids is not None else 1.15
+                phos_p = (
+                    self.fluids.amounts["phosphate"] / self.fluids.active_ecf_l
+                    if self.fluids is not None
+                    else 1.15
+                )
                 dpg_p = self.fluids._parked_dpg if self.fluids is not None else 1.0
                 parked_chem = self._chemistry_for_composition(self._parked_circuit_hb, alb_p, phos_p)
                 pco2_p, ph_p, po2_p, _, _, _ = _blood_resolve_contents(
@@ -3062,27 +3045,63 @@ class RespiratoryModel:
             + ppv_alveolar_deadspace + exogenous_co2_ml_min + methb_fraction + naloxone_dr
             + cardiac_output + shunt_fraction + nociceptive_drive
         ):
+            if ce_prop > 1e6:
+                ce_prop = 1e6
+            if ce_remi > 1e6:
+                ce_remi = 1e6
+            if ce_fentanyl > 1e6:
+                ce_fentanyl = 1e6
             if mech_vent_mv < 0.0:
                 mech_vent_mv = 0.0
+            elif mech_vent_mv > 200.0:
+                mech_vent_mv = 200.0
             if fio2 < 0.0:
                 fio2 = 0.0
             elif fio2 > 1.0:
                 fio2 = 1.0
             if ce_roc < 0.0:
                 ce_roc = 0.0
+            elif ce_roc > 1e6:
+                ce_roc = 1e6
             if mac_sevo < 0.0:
                 mac_sevo = 0.0
+            elif mac_sevo > 1e6:
+                mac_sevo = 1e6
             if mac_n2o < 0.0:
                 mac_n2o = 0.0
+            elif mac_n2o > 1e6:
+                mac_n2o = 1e6
             if mech_rr < 0.0:
                 mech_rr = 0.0
+            elif mech_rr > 200.0:
+                mech_rr = 200.0
             if mech_vt_l < 0.0:
                 mech_vt_l = 0.0
+            elif mech_vt_l > 10.0:
+                mech_vt_l = 10.0
+            if metabolic_factor > 20.0:
+                metabolic_factor = 20.0
+            if airway_pressure < -50.0:
+                airway_pressure = -50.0
+            elif airway_pressure > 150.0:
+                airway_pressure = 150.0
+            if ketamine_cp > 1e6:
+                ketamine_cp = 1e6
+            if ketamine_ce > 1e6:
+                ketamine_ce = 1e6
+            if n2o_uptake_l_min < -1e4:
+                n2o_uptake_l_min = -1e4
+            elif n2o_uptake_l_min > 1e4:
+                n2o_uptake_l_min = 1e4
+            if exogenous_co2_ml_min < 0.0:
+                exogenous_co2_ml_min = 0.0
+            elif exogenous_co2_ml_min > 5000.0:
+                exogenous_co2_ml_min = 5000.0
             if temp_c < 12.0:
                 temp_c = 12.0
             elif temp_c > 44.0:
                 temp_c = 44.0
-            nal_dr = 1.0 if naloxone_dr < 1.0 else float(naloxone_dr)
+            nal_dr = 1.0 if naloxone_dr < 1.0 else (1e6 if naloxone_dr > 1e6 else float(naloxone_dr))
             if cardiac_output < 0.0:
                 cardiac_output = 0.0
             elif cardiac_output > 60.0:
@@ -3092,73 +3111,59 @@ class RespiratoryModel:
             elif shunt_fraction > 0.95:
                 shunt_fraction = 0.95
         else:
-            ce_prop = float(ce_prop) if math.isfinite(ce_prop) else 0.0
-            ce_remi = float(ce_remi) if math.isfinite(ce_remi) else 0.0
-            ce_fentanyl = float(ce_fentanyl) if math.isfinite(ce_fentanyl) else 0.0
-            mech_vent_mv = max(0.0, float(mech_vent_mv)) if math.isfinite(mech_vent_mv) else 0.0
-            fio2 = clamp(float(fio2), 0.0, 1.0) if math.isfinite(fio2) else 0.21
-            ce_roc = max(0.0, float(ce_roc)) if math.isfinite(ce_roc) else 0.0
-            mac_sevo = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
-            mac_n2o = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
-            mech_rr = max(0.0, float(mech_rr)) if math.isfinite(mech_rr) else 0.0
-            mech_vt_l = max(0.0, float(mech_vt_l)) if math.isfinite(mech_vt_l) else 0.0
-            airway_patency = float(airway_patency) if math.isfinite(airway_patency) else 1.0
-            ventilation_efficiency = float(ventilation_efficiency) if math.isfinite(ventilation_efficiency) else 1.0
-            vq_mismatch = float(vq_mismatch) if math.isfinite(vq_mismatch) else 0.0
-            metabolic_factor = float(metabolic_factor) if math.isfinite(metabolic_factor) else 1.0
-            unconscious = float(unconscious) if math.isfinite(unconscious) else 0.0
-            temp_c = clamp(float(temp_c), 12.0, 44.0) if math.isfinite(temp_c) else self._temp_c
-            opioid_controller_fraction = (
-                float(opioid_controller_fraction) if math.isfinite(opioid_controller_fraction) else 1.0
-            )
-            neuromuscular_strength = (
-                float(neuromuscular_strength) if math.isfinite(neuromuscular_strength) else 1.0
-            )
-            opioid_rate_fraction = float(opioid_rate_fraction) if math.isfinite(opioid_rate_fraction) else 1.0
-            airway_pressure = float(airway_pressure) if math.isfinite(airway_pressure) else 0.0
-            central_drive_fraction = (
-                float(central_drive_fraction) if math.isfinite(central_drive_fraction) else 1.0
-            )
-            ketamine_cp = float(ketamine_cp) if math.isfinite(ketamine_cp) else 0.0
-            ketamine_ce = float(ketamine_ce) if math.isfinite(ketamine_ce) else 0.0
-            n2o_uptake_l_min = float(n2o_uptake_l_min) if math.isfinite(n2o_uptake_l_min) else 0.0
-            mech_supported_fraction = (
-                float(mech_supported_fraction) if math.isfinite(mech_supported_fraction) else 1.0
-            )
-            muscle_fatigue = float(muscle_fatigue) if math.isfinite(muscle_fatigue) else 0.0
-            embolic_alveolar_deadspace = (
-                float(embolic_alveolar_deadspace) if math.isfinite(embolic_alveolar_deadspace) else 0.0
-            )
-            ppv_alveolar_deadspace = (
-                float(ppv_alveolar_deadspace) if math.isfinite(ppv_alveolar_deadspace) else 0.0
-            )
-            exogenous_co2_ml_min = (
-                float(exogenous_co2_ml_min) if math.isfinite(exogenous_co2_ml_min) else 0.0
-            )
-            methb_fraction = float(methb_fraction) if math.isfinite(methb_fraction) else self._methb_fraction
-            nal_dr = max(1.0, float(naloxone_dr)) if math.isfinite(naloxone_dr) else 1.0
-            cardiac_output = clamp(cardiac_output, 0.0, 60.0) if math.isfinite(cardiac_output) else 0.0
-            shunt_fraction = clamp(shunt_fraction, 0.0, 0.95) if math.isfinite(shunt_fraction) else self.shunt_fraction
-            nociceptive_drive = float(nociceptive_drive) if math.isfinite(nociceptive_drive) else 0.0
-        if hb_g_dl is not None and not math.isfinite(hb_g_dl):
-            hb_g_dl = None
-        if hematocrit is not None and not math.isfinite(hematocrit):
-            hematocrit = None
+            ce_prop = clamp_finite(ce_prop, 0.0, 1e6, 0.0)
+            ce_remi = clamp_finite(ce_remi, 0.0, 1e6, 0.0)
+            ce_fentanyl = clamp_finite(ce_fentanyl, 0.0, 1e6, 0.0)
+            mech_vent_mv = clamp_finite(mech_vent_mv, 0.0, 200.0, 0.0)
+            fio2 = clamp_finite(fio2, 0.0, 1.0, 0.21)
+            ce_roc = clamp_finite(ce_roc, 0.0, 1e6, 0.0)
+            mac_sevo = clamp_finite(mac_sevo, 0.0, 1e6, 0.0)
+            mac_n2o = clamp_finite(mac_n2o, 0.0, 1e6, 0.0)
+            mech_rr = clamp_finite(mech_rr, 0.0, 200.0, 0.0)
+            mech_vt_l = clamp_finite(mech_vt_l, 0.0, 10.0, 0.0)
+            airway_patency = clamp_finite(airway_patency, 0.0, 1.0, 1.0)
+            ventilation_efficiency = clamp_finite(ventilation_efficiency, 0.0, 1.0, 1.0)
+            vq_mismatch = clamp_finite(vq_mismatch, 0.0, 1.0, 0.0)
+            metabolic_factor = clamp_finite(metabolic_factor, 0.1, 20.0, 1.0)
+            unconscious = clamp_finite(unconscious, 0.0, 1.0, 0.0)
+            temp_c = clamp_finite(temp_c, 12.0, 44.0, self._temp_c)
+            opioid_controller_fraction = clamp_finite(opioid_controller_fraction, 0.0, 1.0, 1.0)
+            neuromuscular_strength = clamp_finite(neuromuscular_strength, 0.0, 1.0, 1.0)
+            opioid_rate_fraction = clamp_finite(opioid_rate_fraction, 0.0, 1.0, 1.0)
+            airway_pressure = clamp_finite(airway_pressure, -50.0, 150.0, 0.0)
+            central_drive_fraction = clamp_finite(central_drive_fraction, 0.0, 1.0, 1.0)
+            ketamine_cp = clamp_finite(ketamine_cp, 0.0, 1e6, 0.0)
+            ketamine_ce = clamp_finite(ketamine_ce, 0.0, 1e6, 0.0)
+            n2o_uptake_l_min = clamp_finite(n2o_uptake_l_min, -1e4, 1e4, 0.0)
+            mech_supported_fraction = clamp_finite(mech_supported_fraction, 0.0, 1.0, 1.0)
+            muscle_fatigue = clamp_finite(muscle_fatigue, 0.0, 1.0, 0.0)
+            embolic_alveolar_deadspace = clamp_finite(embolic_alveolar_deadspace, 0.0, 1.0, 0.0)
+            ppv_alveolar_deadspace = clamp_finite(ppv_alveolar_deadspace, 0.0, 1.0, 0.0)
+            exogenous_co2_ml_min = clamp_finite(exogenous_co2_ml_min, 0.0, 5000.0, 0.0)
+            methb_fraction = clamp_finite(methb_fraction, 0.0, 0.85, self._methb_fraction)
+            nal_dr = clamp_finite(naloxone_dr, 1.0, 1e6, 1.0)
+            cardiac_output = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
+            shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, self.shunt_fraction)
+            nociceptive_drive = clamp_finite(nociceptive_drive, 0.0, 1.0, 0.0)
+        if hb_g_dl is not None:
+            hb_g_dl = None if math.isnan(hb_g_dl) else clamp_finite(hb_g_dl, 1.0, 25.0, self.baseline_hb)
+        if hematocrit is not None:
+            hematocrit = None if math.isnan(hematocrit) else clamp_finite(hematocrit, 0.03, 0.75, self.baseline_hct)
         if lung_volume_l is not None:
             lung_volume_l = max(0.10, float(lung_volume_l)) if math.isfinite(lung_volume_l) else None
-        if fin2 is not None and not math.isfinite(fin2):
-            fin2 = None
+        if fin2 is not None:
+            fin2 = None if math.isnan(fin2) else clamp_finite(fin2, 0.0, 1.0, 0.0)
         if apneic_flow_limit_l_min is not None and not math.isfinite(apneic_flow_limit_l_min):
             apneic_flow_limit_l_min = None
-        if mech_va_l_min is not None and not math.isfinite(mech_va_l_min):
-            mech_va_l_min = None
-        if arterial_methb_fraction is not None and not math.isfinite(arterial_methb_fraction):
-            arterial_methb_fraction = self._arterial_methb_fraction
-        if pulmonary_flow is not None and not math.isfinite(pulmonary_flow):
-            pulmonary_flow = 0.0
+        if mech_va_l_min is not None:
+            mech_va_l_min = None if math.isnan(mech_va_l_min) else clamp_finite(mech_va_l_min, 0.0, 200.0, 0.0)
+        if arterial_methb_fraction is not None:
+            arterial_methb_fraction = clamp_finite(arterial_methb_fraction, 0.0, 0.85, self._arterial_methb_fraction)
+        if pulmonary_flow is not None:
+            pulmonary_flow = clamp_finite(pulmonary_flow, 0.0, 60.0, 0.0)
         transport = self.gas_transport
         raw_bv = self.baseline_blood_volume_ml if blood_volume_ml is None else blood_volume_ml
-        blood_volume = clamp(raw_bv, 200.0, 20000.0) if math.isfinite(raw_bv) else self.baseline_blood_volume_ml
+        blood_volume = clamp_finite(raw_bv, 200.0, 20000.0, self.baseline_blood_volume_ml)
         if self.fluids is None or abs(transport.blood_volume - blood_volume / 1000.0) > 1e-9:
             transport.resize_blood(blood_volume / 1000.0)
         ecmo_active = extracorporeal is not None and extracorporeal.is_active
@@ -3171,7 +3176,7 @@ class RespiratoryModel:
             if ecmo_active
             else 0.0
         )
-        ecmo_flow_ref = clamp(raw_ecmo_flow, 0.0, 60.0) if math.isfinite(raw_ecmo_flow) else 0.0
+        ecmo_flow_ref = clamp_finite(raw_ecmo_flow, 0.0, 60.0, 0.0)
         pulm_co = cardiac_output if pulmonary_flow is None else clamp(pulmonary_flow, 0.0, 60.0)
         vent_cfl_est = max(
             mech_vent_mv,
@@ -3214,7 +3219,7 @@ class RespiratoryModel:
         # CO2 response rightward ~2 mmHg without flattening its slope (Bourke 1987).
         ket_bolus_keep = 1.0 / (1.0 + max(0.0, ketamine_cp - 6.5) / 5.0)
         ket_co2_shift = 2.0 * clamp01(max(0.0, ketamine_ce) / 2.2)
-        dex_pos = max(0.0, ce_dex) if math.isfinite(ce_dex) else 0.0
+        dex_pos = clamp_finite(ce_dex, 0.0, 1e6, 0.0)
         # Belleville 1992 / Hsu 2004 / Lodenius 2016: dexmedetomidine produces a
         # modest sleep-like PaCO2 rise (+4-5 mmHg) and moderate HCVR slope
         # attenuation (-18% at 0.66 ng/mL, up to -35% at higher doses) while
@@ -3234,7 +3239,7 @@ class RespiratoryModel:
         long_opioid_hvr = (
             long_opioid_keep
             if opioid_hvr_fraction is None
-            else (clamp01(float(opioid_hvr_fraction)) if math.isfinite(opioid_hvr_fraction) else long_opioid_keep)
+            else clamp_finite(opioid_hvr_fraction, 0.0, 1.0, long_opioid_keep)
         )
         long_opioid_rate = clamp01(opioid_rate_fraction)
         # Above therapeutic opioid analgesia (long_opioid_keep < OPIOID_OVERDOSE_THRESHOLD),
@@ -3291,7 +3296,7 @@ class RespiratoryModel:
                     pi_ven = self._synced_fluid_pi
                 else:
                     alb_ven = float(self.fluids.plasma_albumin_g_l)
-                    pi_ven = float(self.fluids.concentration("phosphate"))
+                    pi_ven = float(self.fluids.amounts["phosphate"] / self.fluids.active_ecf_l)
                 self._pulm_alb = (
                     alb_ven if self._pulm_alb is None else alb_ven + (self._pulm_alb - alb_ven) * pulm_decay
                 )
@@ -3722,10 +3727,17 @@ class RespiratoryModel:
                         blood_flow_override_l_min=extracorporeal_flow_l_min,
                     )
                     if ecmo_res is not None and ecmo_flow_ref < 0.05:
-                        # Blend outlet PO2/SO2 telemetry smoothly across ultra-low flow to avoid a cliff at 1e-6 L/min.
+                        # Blend outlet telemetry and cached pass smoothly across ultra-low flow to avoid a cliff at 1e-6 L/min.
                         q_blend = clamp01(ecmo_flow_ref / 0.05)
                         ecmo_st.post_oxy_po2 = ecmo_st.pre_oxy_po2 + q_blend * (ecmo_res.post_po2 - ecmo_st.pre_oxy_po2)
                         ecmo_st.post_oxy_so2 = ecmo_st.pre_oxy_so2 + q_blend * (ecmo_res.post_so2 - ecmo_st.pre_oxy_so2)
+                        extracorporeal.blend_last_pass_for_low_flow(
+                            q_blend,
+                            ecmo_res.pre_pco2_37,
+                            ecmo_res.pre_ph_37,
+                            ecmo_st.pre_oxy_po2,
+                            ecmo_st.pre_oxy_so2,
+                        )
                 if ecmo_res is not None and sub_dt > 0.0:
                     ecmo_o2_step = ecmo_res.o2_transfer_l_min * sub_dt / 60.0
                     ecmo_co2_step = -ecmo_res.co2_removal_l_min * sub_dt / 60.0 / _CO2_L_PER_MMOL
@@ -4403,7 +4415,7 @@ class RespiratoryModel:
         """Saturating mu-opioid respiratory shift (Yassen 2007a, Gelberg 2012, Naguib 2005)."""
         if not math.isfinite(ce_fent) or ce_fent <= 0.0:
             return cls.FENTANYL_SHIFT_MAX if ce_fent == math.inf else 0.0
-        safe_ratio = clamp(float(remi_c50_ratio), 0.2, 1e6) if math.isfinite(remi_c50_ratio) else 1.0
+        safe_ratio = clamp_finite(remi_c50_ratio, 0.2, 1e6, 1.0)
         c50 = cls.FENTANYL_SHIFT_C50 * safe_ratio
         return cls.FENTANYL_SHIFT_MAX * hill_function(ce_fent, c50, 1.0)
 
@@ -4415,8 +4427,8 @@ class RespiratoryModel:
         and extends Dahan 2001's sub-anesthetic sevoflurane + alfentanil potentiation
         of resting hypercapnic depression across opioids while leaving hypoxic drive additive.
         """
-        prop_pos = max(0.0, float(ce_prop)) if math.isfinite(ce_prop) else 0.0
-        sevo_pos = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
+        prop_pos = saturate_nonneg(ce_prop, 1e6)
+        sevo_pos = saturate_nonneg(mac_sevo, 1e6)
         prop_red = 0.32 * prop_pos / (1.0 + prop_pos) if prop_pos > 0.0 else 0.0
         sevo_red = 0.25 * sevo_pos / (0.15 + sevo_pos) if sevo_pos > 0.0 else 0.0
         total_red = prop_red + sevo_red - (prop_red * sevo_red) / 0.32
@@ -4427,9 +4439,9 @@ class RespiratoryModel:
         unconscious: float | None = None, *, mac_sevo: float = 0.0,
     ) -> None:
         """Seed the signed ventilatory controller for a maintenance history."""
-        ce_prop_pos = max(0.0, float(ce_prop)) if math.isfinite(ce_prop) else 0.0
-        ce_remi_pos = max(0.0, float(ce_remi)) if math.isfinite(ce_remi) else 0.0
-        ce_fent_pos = max(0.0, float(ce_fentanyl)) if math.isfinite(ce_fentanyl) else 0.0
+        ce_prop_pos = saturate_nonneg(ce_prop, 1e6)
+        ce_remi_pos = saturate_nonneg(ce_remi, 1e6)
+        ce_fent_pos = saturate_nonneg(ce_fentanyl, 1e6)
         remi_c50 = self.c50_remi * self._anesthetic_opioid_c50_factor(ce_prop_pos, mac_sevo)
         self._opioid_drive_fraction = 1.0 - 0.5 * ce_remi_pos / remi_c50
         self._remi_eff = ce_remi_pos
@@ -4641,7 +4653,8 @@ class RespiratoryModel:
             co2_exponent *= 1.0 - 0.65 * (
                 self.OPIOID_OVERDOSE_THRESHOLD - opioid_controller_fraction
             ) / self.OPIOID_OVERDOSE_THRESHOLD
-        base_co2_response = 1.0 if pco2 <= self.paco2_setpoint else (pco2 / self.paco2_setpoint) ** co2_exponent
+        pco2_ratio = min(pco2 / self.paco2_setpoint, 100.0) if pco2 > self.paco2_setpoint else 1.0
+        base_co2_response = 1.0 if pco2 <= self.paco2_setpoint else pco2_ratio ** co2_exponent
         co2_response = 1.0 + (base_co2_response - 1.0) * opioid_slope_keep * dex_hcvr_keep
         response_fraction = controller / opioid_reference * co2_response
         noc_drive_mult = 1.0 + 0.30 * noc if noc > 0.0 else 1.0

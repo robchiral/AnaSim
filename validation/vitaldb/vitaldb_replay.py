@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -21,6 +22,8 @@ from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pd import anesthesia as anesthesia_pd
 from anasim.physiology import disturbances, hemodynamics
+from validation.stats import fmt_mean_ci as _fmt_mean_ci
+from validation.stats import mean_ci as _stats_mean_ci
 from validation.vitaldb import vitaldb_data
 from validation.vitaldb.vitaldb_data import (
     CACHE,
@@ -1056,22 +1059,53 @@ def fit(stats: np.ndarray):
     Errors are normal with a patient-level offset and independent reading
     noise, so a patient's covariance is compound symmetric.
     """
-    count, total, squares = stats[..., 0], stats[..., 1], stats[..., 2]
+    count = np.asarray(stats[..., 0], dtype=float)
+    total = np.asarray(stats[..., 1], dtype=float)
+    squares = np.asarray(stats[..., 2], dtype=float)
     n = count.sum(axis=1)
-    periods = stats.shape[1]
+    n_obs = float(n.sum())
+    periods = count.shape[1]
+    c_col = count.sum(axis=0)
+    t_col = total.sum(axis=0)
+    t_row = total.sum(axis=1)
+    total_sq = float(squares.sum())
+    pos = c_col > 0.0
+    c_pos = count[:, pos] if np.any(pos) else np.empty((len(n), 0), dtype=float)
+    c_diag = np.diag(c_col[pos]) if np.any(pos) else np.empty((0, 0), dtype=float)
 
-    def negative_log_likelihood(params):
-        mean, within, between = params[:periods], np.exp(2.0 * params[-2]), np.exp(2.0 * params[-1])
-        residual = (total - count * mean).sum(axis=1)
-        residual_squares = (squares - 2.0 * mean * total + count * mean**2).sum(axis=1)
-        quadratic = (residual_squares - between / (within + n * between) * residual**2) / within
-        return 0.5 * np.sum((n - 1.0) * np.log(within) + np.log(within + n * between) + quadratic)
+    def _eval_rho(rho: float) -> tuple[float, np.ndarray, float]:
+        a = rho / (1.0 + n * rho) if rho > 0.0 else np.zeros_like(n)
+        mean = np.zeros(periods, dtype=float)
+        if c_pos.shape[1] == 1:
+            p_idx = int(np.flatnonzero(pos)[0])
+            col = c_pos[:, 0]
+            denom = float(c_col[p_idx] - np.dot(a, col * col))
+            mean[p_idx] = (float(t_col[p_idx] - np.dot(a, col * t_row))) / denom if denom > 0.0 else 0.0
+        elif c_pos.shape[1] > 1:
+            mat = c_diag - (c_pos.T * a) @ c_pos
+            rhs = t_col[pos] - (c_pos.T * a) @ t_row
+            mean[pos] = np.linalg.solve(mat, rhs)
+        residual = t_row - count @ mean
+        residual_sq = total_sq - 2.0 * float(np.dot(mean, t_col)) + float(np.dot(mean * mean, c_col))
+        q_num = max(1e-30, residual_sq - float(np.dot(a, residual * residual)))
+        within = q_num / max(1.0, n_obs)
+        nll = 0.5 * (n_obs * math.log(within) + float(np.sum(np.log1p(n * rho))) + n_obs)
+        return nll, mean, within
 
-    from scipy.optimize import minimize
+    from scipy.optimize import minimize_scalar
 
-    start = [*(total.sum(axis=0) / np.maximum(count.sum(axis=0), 1.0)), np.log(5.0), np.log(10.0)]
-    result = minimize(negative_log_likelihood, start, method="L-BFGS-B")
-    return result.x[:periods], float(np.exp(result.x[-1])), float(np.exp(result.x[-2]))
+    result = minimize_scalar(
+        lambda log_rho: _eval_rho(math.exp(log_rho))[0],
+        bounds=(-20.0, 20.0),
+        method="bounded",
+        options={"xatol": 1e-8},
+    )
+    best_rho = math.exp(float(result.x))
+    best_nll, best_mean, best_within = _eval_rho(best_rho)
+    zero_nll, zero_mean, zero_within = _eval_rho(0.0)
+    if zero_nll < best_nll:
+        best_rho, best_mean, best_within = 0.0, zero_mean, zero_within
+    return best_mean, float(math.sqrt(best_rho * best_within)), float(math.sqrt(best_within))
 
 
 def estimate(rows, rule, by_period, rng):
@@ -1223,10 +1257,26 @@ def hemo_subgroup_rows(rows: list[dict[str, Any]], *, legacy_label: str) -> list
 
 def mean_ci(values, rng, *, n_boot: int = BOOTSTRAP, digits: int = 1, include_n: bool = True) -> str:
     arr = np.asarray(values, dtype=float)
-    boot = np.mean(rng.choice(arr, size=(n_boot, len(arr)), replace=True), axis=1)
-    low, high = np.percentile(boot, [2.5, 97.5])
-    text = f"{arr.mean():.{digits}f} ({low:.{digits}f} to {high:.{digits}f})"
+    triple = _stats_mean_ci(arr, n_boot=n_boot, rng=rng)
+    text = _fmt_mean_ci(triple, digits=digits)
     return f"{text}, n={len(arr)}" if include_n else text
+
+
+def format_vent_note(rows: Sequence[dict[str, Any]], *, fallback_intubation_s: float) -> str:
+    """Format the shared induction bag-mask and ETT ventilator summary sentence."""
+    bag_vals = [r["bag_s_rel"] for r in rows if r.get("bag_s_rel") is not None]
+    ett_vals = [r["ett_s_rel"] for r in rows if r.get("ett_s_rel") is not None]
+    peep_vals = [r["initial_peep"] for r in rows if r.get("initial_peep") is not None]
+    n_primus_ett = sum(1 for r in rows if r.get("ett_source") in ("primus_set", "primus_tv"))
+    if ett_vals and bag_vals and peep_vals:
+        return (
+            f"Pre-intubation bag-mask ventilation starts from Primus airway pressure/TV (median {np.median(bag_vals):.0f} s, "
+            f"n={len(bag_vals)}/{len(rows)}), pausing for laryngoscopy/intubation stimulation 30 s before ETT mechanical "
+            f"ventilation with recorded VT, RR, and PEEP (median PEEP {np.median(peep_vals):.0f} cmH2O) starts at Primus "
+            f"ventilator onset (median {np.median(ett_vals):.0f} s, Primus-detected in {n_primus_ett}/{len(rows)}; "
+            f"fallback {fallback_intubation_s:.0f} s)."
+        )
+    return f"Intubation stimulation and ETT mechanical ventilation start {fallback_intubation_s / 60:.1f} minutes after propofol."
 
 
 def report_header(title: str, settings: dict[str, Any]) -> list[str]:

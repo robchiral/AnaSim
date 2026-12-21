@@ -9,7 +9,7 @@ from anasim.core.state import SimulationConfig
 from anasim.web import WebSession
 
 
-def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_factory):
+def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_factory, advance_time):
     eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     awake = eng.perform_exam("neuro")
     assert awake.domain == "neuro"
@@ -19,8 +19,7 @@ def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_f
 
     # Induce to surgical depth.
     eng.give_drug_bolus("propofol", 180.0)
-    for _ in range(30):
-        eng.step(2.0)
+    advance_time(eng, 60.0, dt=2.0, monitors=False)
     deep = eng.perform_exam("neuro")
     assert "unresponsive" in deep.summary.lower()
     assert "eyelash" in deep.summary.lower()
@@ -37,8 +36,7 @@ def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_f
     # Paralysis while light triggers critical masking warning and does not claim command following.
     eng.pk_sevo.state.mac = eng.state.mac_sevo = 0.0
     eng.give_drug_bolus("roc", 50.0)
-    for _ in range(45):
-        eng.step(2.0)
+    advance_time(eng, 90.0, dt=2.0, monitors=False)
     paralyzed_awake = eng.perform_exam("neuro")
     assert paralyzed_awake.status == "critical"
     assert "masked" in paralyzed_awake.summary.lower()
@@ -54,7 +52,7 @@ def test_neuro_exam_tracks_awake_surgical_stage_ii_paralysis_and_crises(engine_f
         eng.perform_exam("invalid_domain")
 
 
-def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(engine_factory):
+def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(engine_factory, advance_time):
     eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     normal = eng.perform_exam("chest")
     assert normal.status == "normal"
@@ -69,8 +67,7 @@ def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(e
 
     # Tension pneumothorax.
     eng.start_pneumothorax(severity=1.0, initial_volume_l=1.4)
-    for _ in range(15):
-        eng.step(2.0)
+    advance_time(eng, 30.0, dt=2.0, monitors=False)
     ptx = eng.perform_exam("chest")
     assert ptx.status == "critical"
     assert "absent right breath sounds" in ptx.summary.lower()
@@ -108,7 +105,7 @@ def test_chest_exam_detects_esophageal_ptx_bronchospasm_laryngospasm_and_edema(e
     assert "bucking/coughing on surgical airway" in fona_light.summary.lower()
 
 
-def test_circulation_and_cardiac_exams_reflect_arrest_shock_harlequin_vae_pe_and_mh(engine_factory):
+def test_circulation_and_cardiac_exams_reflect_arrest_shock_harlequin_vae_pe_and_mh(engine_factory, advance_time):
     # Arrest pulse check & echo.
     eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     eng.set_rhythm("VFIB")
@@ -168,8 +165,7 @@ def test_circulation_and_cardiac_exams_reflect_arrest_shock_harlequin_vae_pe_and
 
     pe = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     pe.start_pulmonary_embolism(obstruction=0.62)
-    for _ in range(15):
-        pe.step(2.0)
+    advance_time(pe, 30.0, dt=2.0, monitors=False)
     card_pe = pe.perform_exam("cardiac")
     assert card_pe.status == "critical"
     assert "rv dilation" in card_pe.summary.lower()
@@ -415,3 +411,35 @@ def test_exam_multi_etiology_cardiac_neuro_neuraxial_chest_and_circulation(engin
     assert "urticaria" in ana_circ
     assert "pale" in ana_circ
     assert "flushing" not in ana_circ
+
+
+@pytest.mark.invariant
+def test_exam_cpb_chest_va_ecmo_cpr_and_non_drug_encephalopathy(engine_factory, advance_time):
+    """Chest exam flags low CPB flow/sweep when ventilation is paused, VA-ECMO/CPB arrest+CPR reports
+    no native ejection or normal pulse, and paralyzed hypothermic encephalopathy avoids Stage II label."""
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=66), start=True)
+    cpb.give_drug_bolus("heparin", 25000.0)
+    cpb.start_cpb(blood_flow_l_min=0.5, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
+    cpb.set_vent_power(False)
+    advance_time(cpb, 2.0, dt=0.5, monitors=False)
+    chest = cpb.perform_exam("chest")
+    assert chest.status != "normal"
+
+    va = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=67), start=True)
+    va.set_rhythm("VFIB")
+    va.start_va_ecmo(blood_flow_l_min=3.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    va.set_chest_compressions(True)
+    advance_time(va, 5.0, dt=0.5, monitors=False)
+    circ = va.perform_exam("circulation")
+    card = va.perform_exam("cardiac")
+    assert circ.status != "normal" and "strong, regular" not in circ.summary.lower()
+    assert "aortic valve opening" not in card.summary.lower()
+
+    hypo = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=68), start=True)
+    hypo.state.temp_c = 29.0
+    hypo.thermal.core_temp_c = 29.0
+    hypo.give_drug_bolus("roc", 80.0)
+    advance_time(hypo, 90.0, dt=1.0, monitors=False)
+    neuro = hypo.perform_exam("neuro").summary.lower()
+    assert "stage ii" not in neuro
+    assert "non-anesthetic" in neuro or "encephalopathy" in neuro or "coma" in neuro

@@ -5,7 +5,14 @@ import math
 import numpy as np
 
 from anasim.core.numerics import expm
-from anasim.core.utils import clamp, clamp01, fill_response_rows, hill_function
+from anasim.core.utils import (
+    clamp,
+    clamp01,
+    clamp_finite,
+    fill_response_rows,
+    hill_function,
+    saturate_nonneg,
+)
 from anasim.patient.patient import Patient
 from anasim.patient.pk_models import (
     MammillaryPK,
@@ -80,7 +87,9 @@ def succinylcholine_twitch_fraction(
     Phase I suppresses all four twitches without fade.
     """
     ec50 = 0.84 * (2.0 if central else 1.0)
-    if roc_ce > 0.0 and math.isfinite(roc_ce) and roc_ec50 > 0.0 and math.isfinite(roc_ec50):
+    if roc_ce > 0.0 and roc_ec50 > 0.0 and math.isfinite(roc_ec50):
+        if math.isinf(roc_ce):
+            return 0.0 if (math.isinf(ce) and ce > 0.0) else 1.0
         ec50 *= 1.0 + SUX_ROCURONIUM_ANTAGONISM * (roc_ce / roc_ec50)
     return _hill_survive(ce, ec50, 4.0)
 
@@ -98,7 +107,9 @@ def succinylcholine_laryngeal_spasm_factor(
     succinylcholine EC50 consistently with succinylcholine_twitch_fraction().
     """
     ec50 = 0.55
-    if roc_ce > 0.0 and math.isfinite(roc_ce) and roc_ec50 > 0.0 and math.isfinite(roc_ec50):
+    if roc_ce > 0.0 and roc_ec50 > 0.0 and math.isfinite(roc_ec50):
+        if math.isinf(roc_ce):
+            return 0.0 if (math.isinf(ce_central) and ce_central > 0.0) else 1.0
         ec50 *= 1.0 + SUX_ROCURONIUM_ANTAGONISM * (roc_ce / roc_ec50)
     return _hill_survive(ce_central, ec50, 2.2)
 
@@ -218,8 +229,8 @@ class TOFModel:
 
     def seed_volatile_equilibration(self, mac_sevo: float = 0.0, mac_n2o: float = 0.0) -> None:
         """Initialize equilibrated NMJ volatile exposure (e.g., steady-state anesthesia)."""
-        self.nmj_mac_sevo = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
-        self.nmj_mac_n2o = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
+        self.nmj_mac_sevo = saturate_nonneg(float(mac_sevo), 100.0)
+        self.nmj_mac_n2o = saturate_nonneg(float(mac_n2o), 100.0)
 
     def step_volatile_equilibration(
         self,
@@ -234,11 +245,11 @@ class TOFModel:
             return
         if not math.isfinite(dt_sec) or dt_sec <= 0.0:
             return
-        circ = max(0.0, float(circulation)) if math.isfinite(circulation) else 0.0
+        circ = saturate_nonneg(float(circulation), 10.0)
         if circ <= 0.0:
             return
-        sevo_in = max(0.0, float(mac_sevo)) if math.isfinite(mac_sevo) else 0.0
-        n2o_in = max(0.0, float(mac_n2o)) if math.isfinite(mac_n2o) else 0.0
+        sevo_in = saturate_nonneg(float(mac_sevo), 100.0)
+        n2o_in = saturate_nonneg(float(mac_n2o), 100.0)
         if sevo_in == self.nmj_mac_sevo and n2o_in == self.nmj_mac_n2o:
             return
         dt_min = (dt_sec / 60.0) * circ
@@ -499,8 +510,8 @@ class TOFModel:
         """Advance binding and the effect sites after the rocuronium PK step; return TOF %."""
         if neostigmine_ce is not None:
             neo_val = float(neostigmine_ce)
-            if math.isfinite(neo_val):
-                self.neostigmine_ce = max(0.0, min(neo_val, 1e6))
+            if not math.isnan(neo_val):
+                self.neostigmine_ce = saturate_nonneg(neo_val, 1e6)
         if not math.isfinite(dt_sec) or dt_sec <= 0.0:
             return self.compute_tof_from_ce(self.ce, mac_sevo, mac_n2o)
         sugammadex, complex_ = self.sugammadex, self.complex
@@ -586,7 +597,7 @@ class TOFModel:
         """Association k1 Croc Csug and dissociation k2 Ccplx in the sugammadex central volume."""
         to_um = 1000.0 / MW_ROCURONIUM
         fastest = SUGAMMADEX_K1_PER_UM_MIN * max(s_c1 * v_sug / v_roc, r_c1 * to_um) + SUGAMMADEX_K2_PER_MIN
-        substeps = max(1, math.ceil(dt_min * fastest / 0.05))
+        substeps = max(1, min(50000, math.ceil(dt_min * fastest / 0.05)))
         h = dt_min / substeps
         for _ in range(substeps):
             free_roc_um = r_c1 * to_um
@@ -610,7 +621,7 @@ class TOFModel:
 
     def _neostigmine_occupancy(self, neostigmine_ce: float | None = None) -> float:
         raw = self.neostigmine_ce if neostigmine_ce is None else neostigmine_ce
-        ce = max(0.0, float(raw)) if math.isfinite(raw) else 0.0
+        ce = saturate_nonneg(float(raw), 1e6)
         if ce <= 1e-9:
             return 0.0
         return hill_function(ce, NEOSTIGMINE_REVERSAL_C50, NEOSTIGMINE_REVERSAL_GAMMA)
@@ -646,7 +657,8 @@ class TOFModel:
         # Hypermagnesemia inhibits presynaptic acetylcholine release and potentiates
         # nondepolarizing NMBAs (Fuchs-Buder 1995; Fuchs-Buder and Tassonyi 1996; Czarnetzki 2010; Lu and Nightingale 2000),
         # reversible by IV calcium via effective_magnesium_mmol_l.
-        mg_ex = max(0.0, eff_mg - 1.05)
+        mg_val = clamp_finite(float(eff_mg), 0.0, 1e6, 0.8)
+        mg_ex = max(0.0, mg_val - 1.05)
         mg_pot = (
             1.0 - 0.62 * hill_function(mg_ex, 0.78, 1.6)
             if mg_ex > 0.0
@@ -704,7 +716,7 @@ class TOFModel:
         sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
         n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
         sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
-        neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
+        neo_arg = None if neostigmine_ce is None else saturate_nonneg(float(neostigmine_ce), 1e6)
         neo_occ = self._neostigmine_occupancy(neo_arg)
         if not math.isfinite(ce):
             roc_tof = 0.0 if ce > 0.0 else 1.0
@@ -741,7 +753,7 @@ class TOFModel:
         sevo = mac_sevo if (math.isfinite(mac_sevo) or mac_sevo > 0.0) else 0.0
         n2o = mac_n2o if (math.isfinite(mac_n2o) or mac_n2o > 0.0) else 0.0
         sux = sux_ce if (math.isfinite(sux_ce) or sux_ce > 0.0) else 0.0
-        neo_arg = neostigmine_ce if (neostigmine_ce is None or math.isfinite(neostigmine_ce)) else 0.0
+        neo_arg = None if neostigmine_ce is None else saturate_nonneg(float(neostigmine_ce), 1e6)
         neo_occ = self._neostigmine_occupancy(neo_arg)
         if not math.isfinite(ce):
             roc_t1 = 0.0 if ce > 0.0 else 1.0

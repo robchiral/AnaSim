@@ -2,7 +2,7 @@
 
 import math
 
-from anasim.core.utils import clamp, clamp01
+from anasim.core.utils import clamp, clamp01, clamp_finite
 
 # Burst suppression dominates the index once SR reaches 40%, where BIS is
 # about 50 - SR/2 (Bruhn 2000); between BIS 40 and 30 suppression ramps in.
@@ -19,8 +19,10 @@ EMG_MAX_DB = 60.0
 
 def suppression_ratio(bis: float) -> float:
     """Percent of the last 63 s with a suppressed (isoelectric) EEG implied by the displayed BIS."""
-    if not math.isfinite(bis) or bis >= _SR_ONSET_BIS:
+    if math.isnan(bis) or bis >= _SR_ONSET_BIS:
         return 0.0
+    if bis <= 0.0:
+        return 100.0
     if bis > _SR_DOMINANT_BIS:
         return 40.0 * (_SR_ONSET_BIS - bis) / (_SR_ONSET_BIS - _SR_DOMINANT_BIS)
     return clamp(100.0 - 2.0 * bis, 40.0, 100.0)
@@ -36,8 +38,8 @@ def emg_power_db(
     temp_c: float = 37.0,
 ) -> float:
     """Frontalis EMG power (dB): highest awake or shivering, lower under GA, floor (~26 dB) under NMB, brain death, or DHCA."""
-    viability = clamp01(brainstem_viability) if math.isfinite(brainstem_viability) else 1.0
-    t_safe = float(temp_c) if math.isfinite(temp_c) else 37.0
+    viability = clamp_finite(brainstem_viability, 0.0, 1.0, 1.0)
+    t_safe = clamp_finite(temp_c, 18.0, 45.0, 37.0)
     cold_atten = clamp01((t_safe - 22.0) / 10.0)
     tone = clamp01(muscle_strength) * viability * cold_atten
     arousal = 1.0 - clamp01(unresponsiveness)

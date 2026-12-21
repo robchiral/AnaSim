@@ -85,6 +85,7 @@ def test_high_ventilation_and_flow_substepping_preserves_volatile_uptake(patient
     assert coarse.state.p_vrg == pytest.approx(fine.state.p_vrg, rel=0.005)
 
 
+@pytest.mark.invariant
 def test_volatile_pk_sex_ffm_scaling_and_zero_lung_volume_guard(patient_factory):
     """Male fat-free mass yields larger vessel-rich volume than a matched female,
     and zero lung_volume_l integrates without ZeroDivisionError.
@@ -158,6 +159,7 @@ def test_fat_partition_temperature_cycle_conserves_volatile_mass():
     assert m_rewarm == pytest.approx(m0, rel=1e-3)
 
 
+@pytest.mark.invariant
 def test_vv_ecmo_volatile_exchange_keeps_pressures_bounded():
     """High-flow VV ECMO sweep exchange clears volatile relative to no-ECMO control and stays bounded."""
     vpk = VolatilePK(Patient(), "Sevoflurane", lambda_b_g=0.65)
@@ -177,13 +179,15 @@ def test_vv_ecmo_volatile_exchange_keeps_pressures_bounded():
 @pytest.mark.clinical
 def test_n2o_washin_deepens_hypnosis_and_neuromuscular_block(engine_factory, advance_time):
     """N2O wash-in deepens hypnosis and potentiates partial nondepolarizing block less strongly than equipotent sevoflurane (calibrated from vecuronium in Fiset 1991)."""
+    base = engine_factory(config=SimulationConfig(mode="awake", rng_seed=123), start=True)
+    base.set_airway_mode("Mask")
+    base.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    base.set_vent_power(True)
+    advance_time(base, 30.0, dt=1.0, monitors=False)
+
     endpoints = []
     for n2o_flow in (0.0, 8.0):
-        engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=123), start=True)
-        engine.set_airway_mode("Mask")
-        engine.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-        engine.set_vent_power(True)
-        advance_time(engine, 30.0, dt=1.0, monitors=False)
+        engine = copy.deepcopy(base)
         engine.give_drug_bolus("roc", 0.15 * engine.patient.weight)
         engine.set_fgf(2.0, 0.0, n2o_l_min=n2o_flow)
         advance_time(engine, 300.0, dt=1.0, monitors=False)

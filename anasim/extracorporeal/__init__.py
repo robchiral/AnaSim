@@ -13,7 +13,6 @@ from .oxygenator import (
     MembraneOxygenator,
     recirculation_fraction,
     volatile_membrane_conductance,
-    volatile_membrane_permeability,
 )
 from .sequestration import SEQUESTRATION_SPECS, CircuitSequestration, SequestrationSpec
 from .system import ExtracorporealSystem, watershed_ecmo_fractions
@@ -49,6 +48,5 @@ __all__ = [
     "recirculation_fraction",
     "sinard_pressure_drop_mmhg",
     "volatile_membrane_conductance",
-    "volatile_membrane_permeability",
     "watershed_ecmo_fractions",
 ]

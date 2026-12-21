@@ -285,7 +285,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
             </summary>
             <div class="session-menu">
-              <div class="sound-settings" id="sound-options">
+              <div class="sound-settings">
                 <div class="session-menu-title">Monitor volume</div>
                 <div class="sound-volumes" role="group" aria-label="Sound volume">
                   <label class="sound-volume" for="pulse-volume"><span>Pulse</span><input type="range" id="pulse-volume" min="0" max="100" step="5" value="35"><output id="pulse-volume-value" for="pulse-volume">35%</output></label>
@@ -302,7 +302,7 @@
       <div class="monitor-body">
         <div class="monitor-lane">
           <div class="wave" data-wave="ecg">
-            <canvas role="img" aria-label="ECG waveform" id="ecg-canvas"></canvas>
+            <canvas role="img" aria-label="ECG waveform"></canvas>
             <span class="wave-label ecg"><button type="button" class="lead-button" id="ecg-lead" title="Switch ECG lead (L)" aria-label="ECG lead II, switch lead">ECG II</button> <output id="v-rhythm" class="rhythm-badge"></output></span>
             <span class="sweep-label" id="ecg-scale">25 mm/s</span>
           </div>
@@ -1095,7 +1095,7 @@
                       <button type="button" class="btn toggle t-warning" id="c-cpb-cross-clamp" aria-pressed="false">Apply aortic cross-clamp</button>
                       <button type="button" class="btn toggle t-warning" id="c-cpb-cardioplegia" aria-pressed="false">Start cardioplegia</button>
                     </div>
-                    <div class="vent-settings" id="c-cpg-settings">
+                    <div class="vent-settings">
                       <div class="control-setting"><div class="control-setting-head"><label for="c-cpg-protocol">Cardioplegia</label></div><select id="c-cpg-protocol"><option value="buckberg">Buckberg 4:1</option><option value="del_nido">del Nido 1:4</option></select></div>
                       <div class="control-setting"><div class="control-setting-head"><label for="c-cpg-route">Route</label></div><select id="c-cpg-route"><option value="antegrade">Antegrade</option><option value="retrograde">Retrograde CS</option></select></div>
                       <div class="control-setting span-full"><div class="control-setting-head"><label for="c-cpg-phase">Dose phase</label></div><select id="c-cpg-phase"><option value="induction">Induction</option><option value="maintenance">Maintenance</option><option value="hot_shot">Warm hot-shot</option></select></div>
@@ -1391,7 +1391,7 @@
     <p class="setup-error" id="limits-error" role="alert" hidden></p>
     <div class="dialog-buttons">
       <button type="button" class="btn outlined" id="limits-cancel">Cancel</button>
-      <button type="submit" class="btn primary" id="limits-apply">Apply</button>
+      <button type="submit" class="btn primary">Apply</button>
     </div>
   </form>
 </dialog>

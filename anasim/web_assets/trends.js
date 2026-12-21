@@ -54,6 +54,8 @@ export class Trends {
     this.nmbMode = "tof";
     this.time = this.samples.at(-1)?.time ?? 0;
     this.frame = null;
+    this._drawTimer = null;
+    this._lastDrawAt = -Infinity;
     this.palette = null;
     this.view = "graph";
     this.canvases = [...this.dialog.querySelectorAll("canvas")];
@@ -83,7 +85,7 @@ export class Trends {
     this.table.querySelector?.("tbody")?.replaceChildren?.();
     this._lastTableKey = null;
     this.setView("graph");
-    this.window.addEventListener("change", () => this.requestDraw(), { signal });
+    this.window.addEventListener("change", () => this.requestDraw(true), { signal });
     for (const canvas of this.canvases) {
       canvas.addEventListener("mousemove", (event) => this.showMarker(canvas, event), { signal });
     }
@@ -92,7 +94,7 @@ export class Trends {
         const { width, height } = entry.contentRect ?? {};
         if (entry.target && width && height) this.sizes.set(entry.target, [width, height]);
       }
-      this.requestDraw();
+      this.requestDraw(true);
     });
     for (const canvas of this.canvases) this.observer.observe(canvas);
   }
@@ -110,7 +112,7 @@ export class Trends {
     // A non-modal panel keeps the monitor visible and live.
     this.dialog.show();
     this.trigger.setAttribute("aria-expanded", "true");
-    this.requestDraw();
+    this.requestDraw(true);
   }
 
   close() {
@@ -118,6 +120,10 @@ export class Trends {
     this.dialog.close();
     this.trigger.setAttribute("aria-expanded", "false");
     this.trigger.focus({ preventScroll: true });
+    if (this._drawTimer !== null) {
+      clearTimeout(this._drawTimer);
+      this._drawTimer = null;
+    }
   }
 
   setView(view) {
@@ -126,12 +132,12 @@ export class Trends {
     this.graphs.hidden = view !== "graph";
     this.legend.hidden = view !== "graph";
     this.table.hidden = view !== "table";
-    this.requestDraw();
+    this.requestDraw(true);
   }
 
   setThresholds(thresholds) {
     this.thresholds = thresholds;
-    this.requestDraw();
+    this.requestDraw(true);
   }
 
   destroy() {
@@ -145,6 +151,10 @@ export class Trends {
     this.table.hidden = true;
     this.trigger.setAttribute("aria-expanded", "false");
     if (this.frame !== null) cancelAnimationFrame(this.frame);
+    if (this._drawTimer !== null) {
+      clearTimeout(this._drawTimer);
+      this._drawTimer = null;
+    }
   }
 
   update(snap) {
@@ -183,11 +193,31 @@ export class Trends {
     return this.nmbRows.filter((row) => usableNmb(row, this.nmbMode)).map(([time, , nmb]) => ({ time, nmb }));
   }
 
-  requestDraw() {
-    if (!this.dialog.open || this.frame !== null) return;
+  requestDraw(immediate = false) {
+    if (!this.dialog.open) return;
+    if (immediate && this._drawTimer !== null) {
+      clearTimeout(this._drawTimer);
+      this._drawTimer = null;
+    }
+    if (this.frame !== null) return;
+    const minIntervalMs = 200;
+    const elapsed = performance.now() - this._lastDrawAt;
+    if (!immediate && elapsed < minIntervalMs) {
+      if (this._drawTimer === null) {
+        this._drawTimer = setTimeout(() => {
+          this._drawTimer = null;
+          this.requestDraw(true);
+        }, Math.max(0, minIntervalMs - elapsed));
+        if (typeof this._drawTimer?.unref === "function") this._drawTimer.unref();
+      }
+      return;
+    }
     this.frame = requestAnimationFrame(() => {
       this.frame = null;
-      if (this.dialog.open) this.draw();
+      if (this.dialog.open) {
+        this._lastDrawAt = performance.now();
+        this.draw();
+      }
     });
   }
 

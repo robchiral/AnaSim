@@ -193,10 +193,13 @@ def test_reference_pulse_pressure_matches_rendered_beat():
 def test_stopping_pea_compressions_runs_off_from_diastolic_baseline(engine_factory, advance_time):
     """Stopping PEA chest compressions runs off smoothly from the compression diastolic baseline."""
     pea = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    pea.hemo.add_volume(-2000.0)
+    pea.hemo.sv_tone = 0.0
+    pea.hemo.kin_sv = 0.0
     advance_time(pea, 30.0, dt=1.0, monitors=False)
+    assert pea.state.cardiac_arrest
     pea.set_chest_compressions(True)
     advance_time(pea, 5.0, dt=0.5)
+    assert pea.hemo.state.cpr_weight > 0.5
     dbp_before = pea.state.art_dbp
     pea.set_chest_compressions(False)
     pea.step(0.01)
@@ -531,3 +534,35 @@ def test_light_to_full_arterial_resync_preserves_beating_heart_cpr_envelope(engi
     assert math.isfinite(eng.state.art_pressure)
     assert eng.state.art_pressure >= min(eng.state.dbp, eng.hemo.state.cpr_dbp, art_before) - 10.0
     assert eng.state.art_pressure <= max(eng.state.sbp, eng.hemo.state.cpr_sbp, art_before) + 15.0
+
+
+@pytest.mark.invariant
+def test_arterial_light_mode_cpb_bp_order_and_mid_beat_seed(engine_factory, advance_time):
+    """Low-flow cross-clamped CPB preserves sbp >= map >= dbp in light mode across organized rhythms,
+    ArterialWaveformRenderer limits static-floor mean overshoot, and mid_beat seed holds the beat."""
+    renderer = ArterialWaveformRenderer(age=40)
+    for mean_p, static_p in ((70.0, 70.0), (70.0, 68.0)):
+        sbp, dbp = renderer.reference_pressures(mean_p, 50.0, 75.0, static_pressure=static_p)
+        pp, shape_mean = renderer._steady_pp_and_shape(mean_p, static_p, 50.0, 75.0, 1.0)
+        assert dbp + pp * shape_mean <= mean_p + 0.15
+        assert dbp <= mean_p <= sbp
+
+    for rhythm in ("SINUS", "VTACH"):
+        cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
+        cpb.give_drug_bolus("heparin", 25000.0)
+        cpb.start_cpb(blood_flow_l_min=0.6, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
+        cpb.set_cpb_cross_clamp(True)
+        cpb.set_rhythm(rhythm)
+        advance_time(cpb, 5.0, dt=0.5, monitors=False)
+        assert cpb.state.dbp <= cpb.state.map + 1e-6 <= cpb.state.sbp + 1e-6
+
+    cycle = CardiacCycle(np.random.default_rng(11))
+    beat = cycle.seed(70.0, RhythmType.SINUS)
+    art = renderer.seed(beat, 85.0, 70.0, static_pressure=8.0)
+    mon = ArterialLineMonitor()
+    mon.seed(art, mid_beat=True)
+    # Advancing a short partial slice (0.1 s < 1 beat) holds the seeded systolic/diastolic values.
+    beat_next = cycle.step(0.1, 70.0, RhythmType.SINUS)
+    art_next = renderer.step(beat_next, 85.0, 70.0, dt=0.1, static_pressure=8.0)
+    read_next = mon.step(0.1, beat_next, art_next)
+    assert math.isfinite(read_next.systolic) and read_next.systolic > read_next.diastolic

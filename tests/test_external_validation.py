@@ -243,7 +243,7 @@ def test_mover_patient_construction_and_domain():
     assert p.type2_diabetes is True
     assert p.baseline_hb == pytest.approx(12.8)
     assert p.baseline_glucose == pytest.approx(165.0)
-    assert p.creatinine_clearance_ml_min is not None and math.isfinite(p.creatinine_clearance_ml_min)
+    assert p.creatinine_clearance_ml_min is not None and 60.0 < p.creatinine_clearance_ml_min < 100.0
 
 
 def test_mover_sevo_timing_sensitivity_preserves_gaps_and_sample_times():

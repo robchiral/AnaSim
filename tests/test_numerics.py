@@ -41,6 +41,7 @@ def test_anasim_runtime_has_no_scipy_imports():
     assert '"scipy"' not in worker_js and "'scipy'" not in worker_js
 
 
+@pytest.mark.invariant
 def test_expm_matches_scipy_across_scales_and_pk_matrices():
     """Pure-NumPy Pade [13/13] expm matches scipy.linalg.expm across norms, stiffness, and PK systems."""
     assert expm(np.empty((0, 0))).shape == (0, 0)
@@ -90,6 +91,7 @@ def test_expm_matches_scipy_across_scales_and_pk_matrices():
         np.testing.assert_allclose(expm(a_mat * 30.0), scipy_expm(a_mat * 30.0), rtol=1e-13, atol=1e-14)
 
 
+@pytest.mark.invariant
 def test_brentq_matches_scipy_and_checks_brackets():
     """Brent root finder matches scipy.optimize.brentq and validates brackets cleanly."""
     cases = [
@@ -111,6 +113,7 @@ def test_brentq_matches_scipy_and_checks_brackets():
         brentq(lambda x: x - 0.5, 0.0, 10.0, maxiter=1)
 
 
+@pytest.mark.invariant
 def test_minimize_bounded_matches_lbfgsb_on_interior_and_bound_optima():
     """Projected BFGS matches L-BFGS-B for smooth 2D interior and box-constrained problems."""
     def bowl(x: np.ndarray) -> float:
@@ -128,6 +131,7 @@ def test_minimize_bounded_matches_lbfgsb_on_interior_and_bound_optima():
     np.testing.assert_allclose(got_c, ref_c, atol=1e-7)
 
 
+@pytest.mark.invariant
 def test_expm_large_trace_and_minimize_bounded_edge_cases():
     """expm guards huge trace shifts against overflow; minimize_bounded handles n=0, large scales, and negative minima."""
     a_big = np.array([[-500.0, 1.0], [0.0, -500.0]])
@@ -150,6 +154,7 @@ def test_expm_large_trace_and_minimize_bounded_edge_cases():
     assert x_hi[0] == pytest.approx(1.25e5, rel=1e-5)
 
 
+@pytest.mark.invariant
 def test_expm_extreme_offdiagonal_scaling_matches_reference():
     """_balance_pow2 accurately balances extreme 1e12 off-diagonal scaling without diagonal drift."""
     a_ext = np.array([[-1.0, 1e12, 0.0], [1e-12, -2.0, 1e8], [0.0, 1e-8, -3.0]])
@@ -188,7 +193,7 @@ def test_expm_extreme_offdiagonal_scaling_matches_reference():
 @pytest.mark.invariant
 def test_solver_nan_guards_and_arterial_lag_dt_invariance():
     """brentq/minimize_bounded reject or avoid NaN poisoning, advance_arterial_lag is dt-invariant,
-    and commit_arterial_step freezes arterial values at zero circulation."""
+    commit_arterial_step freezes arterial values at zero circulation, and expm overflow squaring stays safe at N >= 256."""
     from anasim.core.utils import advance_arterial_lag, commit_arterial_step
 
     with pytest.raises(ValueError):
@@ -205,6 +210,17 @@ def test_solver_nan_guards_and_arterial_lag_dt_invariance():
         [(0.0, 2.0)],
     )
     assert math.isfinite(x_nan[0]) and x_nan[0] == pytest.approx(0.8, abs=1e-4)
+
+    for bad_x0, bad_bounds in (
+        ([True], [(0.0, 2.0)]),
+        ([0.5], [(False, 2.0)]),
+        ([float("nan")], [(0.0, 2.0)]),
+        ([float("inf")], [(0.0, float("inf"))]),
+        ([0.5], [(float("inf"), float("inf"))]),
+        ([0.5], [(2.0, 1.0)]),
+    ):
+        with pytest.raises(ValueError):
+            minimize_bounded(lambda x: float(x[0] ** 2), bad_x0, bad_bounds)
 
     # Exact closed-form arterial transit lag matches across fine vs coarse dt (including 1e-10 ramps).
     val_fine = 0.0
@@ -223,3 +239,9 @@ def test_solver_nan_guards_and_arterial_lag_dt_invariance():
     # Zero circulation freezes arterial state across instantaneous central steps.
     assert commit_arterial_step(4.0, 4.0, 7.0, circulation=0.0) == pytest.approx(4.0)
     assert commit_arterial_step(4.0, 4.0, 7.0, circulation=1.0) == pytest.approx(7.0)
+
+    # Overflow squaring keeps non-zero entries at N >= 256 without int8 wrap-around.
+    big = np.full((256, 256), 0.01)
+    big[0, 0] = 800.0
+    exp_big = expm(big)
+    assert not np.any(exp_big == 0.0) and np.isinf(exp_big[0, 0])

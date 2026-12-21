@@ -16,7 +16,13 @@ isomer; the fluid balance model handles D-lactate and the other ions.
 
 import math
 
-from anasim.core.utils import advance_arterial_lag, clamp, clamp01, commit_arterial_step
+from anasim.core.utils import (
+    advance_arterial_lag,
+    clamp,
+    clamp01,
+    clamp_finite,
+    commit_arterial_step,
+)
 
 from .blood_chemistry import MOLAR_GAS_VOLUME_STPD_L_MMOL
 
@@ -195,11 +201,34 @@ class LactateModel:
             commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
         )
 
-    def sync_circulation(self, circulation: float) -> None:
-        """Update circulation state immediately (e.g. arrest or ECMO/CPB transition while paused)."""
-        if not math.isfinite(circulation):
+    def sync_circulation(
+        self,
+        circulation: float,
+        *,
+        volume_l: float | None = None,
+        lost_plasma_l: float = 0.0,
+        infused_lactate_mmol: float | None = None,
+    ) -> None:
+        """Commit pending fluid volume/infusion deltas under prior circulation, then update circulation."""
+        if volume_l is not None:
+            if infused_lactate_mmol is not None:
+                self.sync_volume_and_infusion(volume_l, lost_plasma_l, infused_lactate_mmol)
+            else:
+                self.update_fluid_volume(volume_l, lost_plasma_l)
+        elif infused_lactate_mmol is not None and math.isfinite(infused_lactate_mmol):
+            inf_in = float(infused_lactate_mmol)
+            infused = max(0.0, inf_in - self._delivered_mmol)
+            self._delivered_mmol = max(self._delivered_mmol, inf_in)
+            if infused > 0.0:
+                c_before = self.concentration
+                self.infused_mmol += infused
+                self._arterial_conc = max(
+                    0.0,
+                    commit_arterial_step(self._arterial_conc, c_before, self.concentration, self._circulation),
+                )
+        if math.isnan(circulation):
             return
-        self._circulation = clamp01(circulation)
+        self._circulation = clamp_finite(circulation, 0.0, 1.0, self._circulation)
 
     def sync_volume_and_infusion(
         self, volume_l: float, lost_plasma_l: float, infused_lactate_mmol: float,
@@ -298,10 +327,10 @@ class LactateModel:
             extra_safe = clamp(extra_rate_mmol_kg_min, 0.0, 1e3)
         else:
             inf_in = float(infused_lactate_mmol) if math.isfinite(infused_lactate_mmol) else self._delivered_mmol
-            clamped_t = clamp(temp_c, 18.0, 42.0) if math.isfinite(temp_c) else 37.0
-            epi_safe = clamp(epinephrine_ng_ml, 0.0, 1e6) if math.isfinite(epinephrine_ng_ml) else 0.0
-            o2_def = clamp(oxygen_deficit_l, 0.0, 1e4) if math.isfinite(oxygen_deficit_l) else 0.0
-            extra_safe = clamp(extra_rate_mmol_kg_min, 0.0, 1e3) if math.isfinite(extra_rate_mmol_kg_min) else 0.0
+            clamped_t = clamp_finite(temp_c, 18.0, 42.0, 37.0)
+            epi_safe = clamp_finite(epinephrine_ng_ml, 0.0, 1e6, 0.0)
+            o2_def = clamp_finite(oxygen_deficit_l, 0.0, 1e4, 0.0)
+            extra_safe = clamp_finite(extra_rate_mmol_kg_min, 0.0, 1e3, 0.0)
         infused = max(0.0, inf_in - self._delivered_mmol)
         self._delivered_mmol = max(self._delivered_mmol, inf_in)
         temp_q10 = 2.0 ** ((clamped_t - 37.0) / 10.0) if clamped_t != 37.0 else 1.0

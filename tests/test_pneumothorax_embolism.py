@@ -1,4 +1,4 @@
-"""Quantitative physiology tests for tension pneumothorax, massive PE, and VAE."""
+"""Quantitative physiology tests for tension pneumothorax, massive PE, VAE, and pneumoperitoneum."""
 
 import copy
 
@@ -137,6 +137,7 @@ def test_massive_pe_deadspace_etco2_drop_pvr_and_thrombolysis(engine_factory, ad
     assert engine.state.map > map0 - 12.0
 
 
+@pytest.mark.clinical
 def test_massive_pe_heparin_endogenous_lysis_and_early_thrombolysis_floor(engine_factory, advance_time):
     """Therapeutic heparin halts propagation with minimal acute dissolution (Dalla-Volta 1992
     showed -0.4% Miller score at 2 h angiography on heparin alone) and slow multi-hour
@@ -265,6 +266,7 @@ def test_pneumothorax_and_embolism_step_size_invariance(engine_factory, advance_
     assert a[4] == pytest.approx(b[4], abs=1.5)
 
 
+@pytest.mark.invariant
 def test_crisis_starters_reject_non_finite_inputs(engine_factory):
     """Pneumothorax and VAE starters reject non-finite volumes, and pneumothorax respects MAX_PLEURAL_VOLUME_L."""
     from anasim.physiology.pneumothorax import MAX_PLEURAL_VOLUME_L, PneumothoraxModel
@@ -334,8 +336,6 @@ def test_airway_obstruction_gates_ppv_pneumothorax_expansion(engine_factory, adv
 @pytest.mark.invariant
 def test_thrombolysis_requires_pulmonary_blood_flow_and_clears_systemically(engine_factory, advance_time):
     """Thrombolysis produces zero PE lysis at zero pulmonary circulation and clears systemically during prolonged arrest."""
-    from anasim.physiology.embolism import PulmonaryEmbolismModel
-
     pe0 = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
     pe0.start_pulmonary_embolism(0.65)
     advance_time(pe0, 30.0, dt=1.0, monitors=False)
@@ -343,7 +343,7 @@ def test_thrombolysis_requires_pulmonary_blood_flow_and_clears_systemically(engi
     obs_before = pe0.embolism.pe_obstruction
     pe0.give_thrombolysis()
     advance_time(pe0, 30.0, dt=1.0, monitors=False)
-    assert pe0.embolism.pe_obstruction >= obs_before - 0.01
+    assert pe0.embolism.pe_obstruction == pytest.approx(obs_before, abs=1e-9)
 
     pe_part = PulmonaryEmbolismModel()
     pe_part.start_pe(0.70)
@@ -361,8 +361,6 @@ def test_thrombolysis_requires_pulmonary_blood_flow_and_clears_systemically(engi
 @pytest.mark.invariant
 def test_thrombolysis_makes_progress_at_small_dt():
     """Thrombolysis makes normal progress without stalling under fine step sizes (dt = 0.01 s)."""
-    from anasim.physiology.embolism import PulmonaryEmbolismModel
-
     pe_fine = PulmonaryEmbolismModel()
     pe_fine.start_pe(0.60)
     for _ in range(1000):
@@ -391,7 +389,7 @@ def test_vae_air_entrainment_requires_pulmonary_blood_flow(engine_factory, advan
     assert vae_arrest.embolism.vae_air_ml < 1.0
 
 
-@pytest.mark.clinical
+@pytest.mark.invariant
 def test_pneumoperitoneum_humoral_svr_surge_gates_on_brainstem_viability(engine_factory, advance_time):
     """Pneumoperitoneum humoral SVR surge (Joris 1998; Melville 1985) gates on brainstem viability in AnaSim."""
     intact = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=3), start=True)
@@ -684,3 +682,51 @@ def test_pneumoperitoneum_svr_dt_invariance_and_zero_flow_freeze():
     h0, c0 = p_coarse._humoral_tone, p_coarse._catechol_tone
     p_coarse.step(60.0, circulation=0.0, sympathetic_keep=0.0)
     assert p_coarse._humoral_tone == h0 and p_coarse._catechol_tone == c0
+
+
+@pytest.mark.clinical
+def test_feneck_1992_milrinone_pvr_reduction_and_rv_septal_shift(engine_factory, advance_time):
+    """Feneck 1992 (n=99, mean +/- SEM): milrinone (50 mcg/kg + 0.5 mcg/kg/min) lowers
+    elevated PVR by 15-40% (14.8% at 15 min, up to 35-40% at 12 h); acute severe PVR elevation
+    with high RAP induces RV overdistension and septal-shift LV filling depression."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
+    eng.start_pulmonary_embolism(obstruction=0.55)
+    advance_time(eng, 120.0, dt=2.0, monitors=False)
+    pvr_pre = eng.hemo.state.pvr
+    eng.give_drug_bolus("milri", 50.0 * eng.patient.weight)
+    eng.set_drug_rate("milri", 0.5)
+    advance_time(eng, 900.0, dt=2.0, monitors=False)
+    pvr_post = eng.hemo.state.pvr
+    drop_frac = 1.0 - pvr_post / pvr_pre
+    assert 0.12 <= drop_frac <= 0.45
+
+    # Volume loading under severe acute PE raises RAP into RV overdistension and lowers SV.
+    eng_rv = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=2), start=True)
+    eng_rv.start_pulmonary_embolism(obstruction=0.72)
+    advance_time(eng_rv, 120.0, dt=1.0, monitors=False)
+    sv_before = eng_rv.state.sv
+    eng_rv.hemo.add_volume(2000.0)
+    advance_time(eng_rv, 30.0, dt=1.0, monitors=False)
+    assert eng_rv.hemo.state.rap > 12.0
+    assert eng_rv.state.sv < sv_before
+
+
+@pytest.mark.clinical
+def test_jardin_1985b_and_ghignone_1984_massive_pe_inotropes_and_pressors(engine_factory, advance_time):
+    """Jardin 1985b (n=9 human massive PE): dobutamine increases CO/SV and lowers PVR and RAP;
+    Ghignone 1984 (canine acute PVR): norepinephrine supports MAP and CO."""
+    pe_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=1), start=True)
+    pe_ctrl.start_pulmonary_embolism(0.70)
+    advance_time(pe_ctrl, 120.0, dt=1.0, monitors=False)
+    pe_dobu = copy.deepcopy(pe_ctrl)
+    pe_ne = copy.deepcopy(pe_ctrl)
+    pe_dobu.set_drug_rate("dobu", 8.0)
+    pe_ne.set_drug_rate("nore", 8.0)
+    for model in (pe_ctrl, pe_dobu, pe_ne):
+        advance_time(model, 240.0, dt=1.0, monitors=False)
+    assert pe_dobu.state.co > pe_ctrl.state.co * 1.15
+    assert pe_dobu.state.sv > pe_ctrl.state.sv * 1.10
+    assert pe_dobu.hemo.state.pvr < pe_ctrl.hemo.state.pvr * 0.90
+    assert pe_dobu.hemo.state.rap < pe_ctrl.hemo.state.rap
+    assert pe_ne.state.map > pe_ctrl.state.map + 10.0
+    assert pe_ne.state.co > pe_ctrl.state.co * 1.10

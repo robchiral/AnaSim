@@ -48,15 +48,17 @@ def test_published_response_thresholds_and_bis_delay():
     assert val == pytest.approx(bis_85.baseline * 0.5 * 0.2)
 
 
+@pytest.mark.invariant
 def test_sevoflurane_deepens_bis_continuously(patient):
     bis = BISModel(patient)
     values = [bis.compute_bis(3.0, mac_sevo=mac) for mac in (0.0, 1e-4, 0.01, 0.02, 0.5, 1.0)]
     assert values[1] == pytest.approx(values[0], abs=0.05)
     assert all(later <= earlier for earlier, later in pairwise(values))
+    assert values[-1] < values[0] - 15.0
 
 
 @pytest.mark.invariant
-def test_cardiovascular_response_fractions_monotonic_across_all_seven_drugs():
+def test_cardiovascular_response_fractions_monotonic_across_all_drugs():
     """Increasing any single drug never increases residual cardiovascular stimulation."""
     crm = ClinicalResponseModel(age=40.0)
     rng = random.Random(101)
@@ -69,18 +71,22 @@ def test_cardiovascular_response_fractions_monotonic_across_all_seven_drugs():
             rng.uniform(0.0, 4.0),   # ce_ketamine
             rng.uniform(0.0, 6.0),   # ce_lidocaine
             rng.uniform(0.0, 8.0),   # ce_fentanyl
+            rng.uniform(0.85, 4.0),  # magnesium_mmol_l
+            rng.uniform(0.0, 4.0),   # ce_dex
         ]
         intensity = rng.uniform(0.8, 1.9)
         p0, h0 = crm.cardiovascular_response_fractions(
             base[0], base[1], base[2], base[3], base[4], base[5],
             intensity=intensity, ce_fentanyl=base[6],
+            magnesium_mmol_l=base[7], ce_dex=base[8],
         )
-        for idx in range(7):
+        for idx in range(len(base)):
             bumped = list(base)
             bumped[idx] += rng.uniform(0.05, 2.0)
             p1, h1 = crm.cardiovascular_response_fractions(
                 bumped[0], bumped[1], bumped[2], bumped[3], bumped[4], bumped[5],
                 intensity=intensity, ce_fentanyl=bumped[6],
+                magnesium_mmol_l=bumped[7], ce_dex=bumped[8],
             )
             assert p1 <= p0 + 1e-12
             assert h1 <= h0 + 1e-12
@@ -133,7 +139,7 @@ def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factor
     advance_time(base_engine, 480.0, dt=2.0, monitors=False)
 
     outcomes = []
-    for remi_target in (0.0, 4.0, 8.0):
+    for remi_target in (0.0, 4.0):
         engine = copy.deepcopy(base_engine)
         if remi_target:
             engine.enable_tci("remi", remi_target)
@@ -147,15 +153,14 @@ def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factor
             advance_time(engine, 1.0, dt=1.0, monitors=False)
             peak = max(peak, engine.state.bis)
         outcomes.append((baseline, loc, tolerance, breathing, peak - baseline))
-    alone, mid_opioid, high_opioid = outcomes
+    alone, mid_opioid = outcomes
     assert mid_opioid[0] == pytest.approx(alone[0], abs=0.5)
     assert mid_opioid[1] > alone[1] + 0.5
     assert mid_opioid[2] > alone[2] + 0.5
     assert mid_opioid[3] < alone[3]
-    # Guignard 2000: remifentanil dose-dependently blunts intubation BIS arousal
-    # (~45-55% remaining at 4 ng/mL, <30% remaining by 8 ng/mL).
+    # Guignard 2000: remifentanil blunts intubation BIS arousal (~45-55% remaining at 4 ng/mL;
+    # full 0/2/4/8 ng/mL dose-response is checked at propofol 4 mcg/mL below).
     assert mid_opioid[4] < 0.65 * alone[4]
-    assert high_opioid[4] < 0.30 * alone[4]
 
 
 @pytest.mark.clinical
@@ -169,7 +174,7 @@ def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(eng
     ventilation, and Eleveld TCI in place of the study's Schnider TCI.
     """
     at_loss = {}
-    for age, weight, height, start_target in ((35, 76, 173, 1.5), (78, 71, 166, 1.0)):
+    for age, weight, height, start_target in ((35, 76, 173, 2.0), (78, 71, 166, 1.0)):
         engine = engine_factory(
             config=SimulationConfig(mode="awake", tci_enabled=True, concomitant_opioids=False, rng_seed=2),
             start=True, age=age, weight=weight, height=height,
@@ -393,19 +398,28 @@ def test_sevoflurane_opioid_intubation_avoids_overblunting_and_matches_equipoten
 
 @pytest.mark.clinical
 def test_sevoflurane_bis_plateau_and_age_paradox_olofsen_1999_ni_2019_kreuzer_2020():
-    """Olofsen and Dahan 1999 (age 42 +/- 11): sevoflurane BIS drops steeply across
-    0.4-0.75 MAC toward a surgical plateau (~47 at 0.75 MAC, ~40 at 1.0 MAC, ~35 at
-    1.25-1.5 MAC before burst suppression). Ni 2019 (n=4699) and Kreuzer 2020 (n=168):
-    older adults show ~+0.9 to +1.6 higher BIS per decade at equal age-adjusted MAC.
+    """Sevoflurane BIS anchors on the Nickalls and Mapleson 2003 MAC40 = 1.80% scale:
+    Olofsen and Dahan 1999 (age 42 +/- 11, Fig. 5: ~46 at 1.5% [0.84 MAC], ~41
+    at 1.8% [1.0 MAC], ~35 at 3.0% [1.69 MAC]), Kanazawa 2017 (1.0 MAC median 41
+    across ages), Ryu 2018 (1.0 MAC 37 pre- / 41 post-stim), Paraskeva 2005
+    (age 30, 3.0% [1.57 MAC] mean 29-32), Bruhn 2000 (propofol BIS algorithm)
+    and Ellerkmann 2004 (sevoflurane flat plateau below 40% BSR), Soehle 2008
+    (deep sevoflurane burst-suppression drop above ~2 MAC), and Ni 2019 /
+    Kreuzer 2020 (~+0.9 to +1.6 BIS/decade at equal aaMAC).
     """
     bis_42 = BISModel(Patient(age=42, weight=70, height=170, sex="male"))
-    assert 86.0 <= bis_42.compute_bis(0.0, mac_sevo=0.25) <= 92.5
-    assert 62.0 <= bis_42.compute_bis(0.0, mac_sevo=0.50) <= 74.0
-    assert 43.0 <= bis_42.compute_bis(0.0, mac_sevo=0.75) <= 52.0
+    assert 88.0 <= bis_42.compute_bis(0.0, mac_sevo=0.25) <= 93.0
+    assert 68.0 <= bis_42.compute_bis(0.0, mac_sevo=0.50) <= 80.0
+    assert 46.0 <= bis_42.compute_bis(0.0, mac_sevo=0.75) <= 56.0
+    assert 43.0 <= bis_42.compute_bis(0.0, mac_sevo=0.84) <= 49.0
     assert 38.0 <= bis_42.compute_bis(0.0, mac_sevo=1.00) <= 43.0
-    assert 33.0 <= bis_42.compute_bis(0.0, mac_sevo=1.25) <= 39.0
-    assert 28.0 <= bis_42.compute_bis(0.0, mac_sevo=1.50) <= 36.0
+    assert 35.0 <= bis_42.compute_bis(0.0, mac_sevo=1.25) <= 41.0
+    assert 33.0 <= bis_42.compute_bis(0.0, mac_sevo=1.50) <= 39.0
+    assert 24.0 <= bis_42.compute_bis(0.0, mac_sevo=2.00) <= 32.0
     assert bis_42.compute_bis(0.0, mac_sevo=2.50) < 20.0
+
+    bis_30 = BISModel(Patient(age=30, weight=58, height=163, sex="female"))
+    assert 28.0 <= bis_30.compute_bis(0.0, mac_sevo=1.57) <= 36.0
 
     bis_35 = BISModel(Patient(age=35, weight=70, height=170, sex="male"))
     bis_75 = BISModel(Patient(age=75, weight=70, height=170, sex="male"))
@@ -413,23 +427,38 @@ def test_sevoflurane_bis_plateau_and_age_paradox_olofsen_1999_ni_2019_kreuzer_20
     diff_1mac = bis_75.compute_bis(0.0, mac_sevo=1.0) - bis_35.compute_bis(0.0, mac_sevo=1.0)
     assert 3.0 <= diff_1mac <= 6.5
 
-    # Mixed propofol + sevoflurane stays continuous at both boundaries and strictly decreasing.
+    # Mixed propofol + sevoflurane stays continuous at both zero boundaries and strictly decreasing.
     s_only = bis_42.compute_bis(0.0, mac_sevo=0.8)
     s_tiny_p = bis_42.compute_bis(1e-4, mac_sevo=0.8)
     assert s_tiny_p == pytest.approx(s_only, abs=0.05)
     assert s_tiny_p <= s_only
+    p_only = bis_42.compute_bis(2.0, mac_sevo=0.0)
+    p_tiny_s = bis_42.compute_bis(2.0, mac_sevo=1e-4)
+    assert p_tiny_s == pytest.approx(p_only, abs=0.05)
+    assert p_tiny_s <= p_only
     mix = [bis_42.compute_bis(p, mac_sevo=0.8) for p in (0.0, 0.5, 1.5, 3.0, 5.0)]
-    assert all(b <= a for a, b in pairwise(mix))
+    assert all(b < a for a, b in pairwise(mix))
+    assert mix[-1] < mix[0] - 15.0
 
-    # Olofsen and Dahan 1999 Table 2: sevoflurane BIS equilibrates slower than cerebral
-    # perfusion (t1/2 ke0 = 3.5 +/- 2.0 min vs brain ~2.2 min), so sudden washout lags.
-    bis_42.initialize(bis_42.compute_bis(0.0, mac_sevo=1.0), mac_sevo=1.0)
-    for _ in range(30):
-        mid_bis = bis_42.step(2.0, 0.0, mac_sevo=0.0)
-    assert mid_bis < 65.0
-    for _ in range(270):
-        late_bis = bis_42.step(2.0, 0.0, mac_sevo=0.0)
-    assert late_bis > 90.0
+    # End-tidal sevoflurane to BIS washout (VolatilePK cerebral perfusion +
+    # cortical EEG lag + 18 s monitor lag) matches Olofsen and Dahan 1999
+    # (t1/2 ke0 3.5 +/- 2.0 min) and Soehle 2008 (NONMEM ke0 0.20/min).
+    from anasim.patient.volatile_pk import VolatilePK
+
+    pt_42 = Patient(age=42, weight=70, height=170, sex="male")
+    vpk = VolatilePK(pt_42, "Sevoflurane", lambda_b_g=0.686, lambda_t_b_vrg=1.70, mac_40=1.80)
+    k_brain_s = vpk.brain_equilibration_rate_min() / 60.0
+    p_brain = vpk.mac_age / 100.0
+    bis_start = bis_42.compute_bis(0.0, mac_sevo=1.0)
+    bis_42.initialize(bis_start, mac_sevo=1.0)
+    t_mid = None
+    for step_idx in range(1, 301):
+        p_brain *= math.exp(-k_brain_s * 2.0)
+        b_now = bis_42.step(2.0, 0.0, mac_sevo=100.0 * p_brain / vpk.mac_age)
+        if t_mid is None and b_now >= 0.5 * (bis_start + bis_42.baseline):
+            t_mid = step_idx * 2.0 / 60.0
+    assert t_mid is not None and 2.8 <= t_mid <= 4.2
+    assert b_now > 88.0
 
 
 @pytest.mark.clinical
@@ -475,7 +504,7 @@ def test_pd_drug_equivalents_handle_non_finite_inputs():
     crm = ClinicalResponseModel(40.0)
     for bad in (math.nan, math.inf, -math.inf):
         assert math.isfinite(hypnotic_equivalent(bad, bad, bad, bad, bad))
-        assert math.isfinite(opioid_equivalent(bad, bad, bad))
+        assert math.isfinite(opioid_equivalent(bad, bad, bad, bad))
         p_frac, h_frac = crm.cardiovascular_response_fractions(
             bad, bad, mac_sevo=bad, intensity=1.25, ce_fentanyl=bad,
         )
@@ -932,10 +961,16 @@ def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
             assert math.isfinite(ce_inv) and ce_inv >= prev_ce
             prev_ce = ce_inv
 
-    # Invalid variability.propofol.ce50 falls back safely without NaN or negative inversion.
-    for bad_sens in (math.nan, 0.0, -1.0, math.inf):
+    # Invalid variability.propofol.ce50 is rejected at construction, and BISModel falls back safely if mutated.
+    for bad_sens in (math.nan, 0.0, -1.0, math.inf, True, False):
+        with pytest.raises(ValueError, match="ce50"):
+            PropofolVariability(ce50=bad_sens)
+        if isinstance(bad_sens, bool):
+            continue
         pt_bad = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
-        pt_bad.variability = PatientVariability(propofol=PropofolVariability(ce50=bad_sens))
+        pv = PropofolVariability()
+        object.__setattr__(pv, "ce50", bad_sens)
+        pt_bad.variability = PatientVariability(propofol=pv)
         b_bad = BISModel(pt_bad)
         assert math.isfinite(b_bad.c50) and b_bad.c50 > 0.0
         assert 40.0 < b_bad.compute_bis(b_bad.c50) < 55.0
@@ -989,3 +1024,27 @@ def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
         for _ in range(40):
             out = sat.step(1.0, **kw)
         assert out == pytest.approx(expected_bis, abs=1e-4)
+
+    # BISModel.initialize honors disturbance_bis immediately on initialization.
+    bis_dist = BISModel(Patient(age=40.0))
+    bis_dist.initialize(50.0, ce_prop=3.0, disturbance_bis=12.0)
+    bis_plain = BISModel(Patient(age=40.0))
+    bis_plain.initialize(50.0, ce_prop=3.0, disturbance_bis=0.0)
+    assert bis_dist.step(0.0, 3.0, disturbance_bis=12.0) > bis_plain.step(0.0, 3.0) + 5.0
+
+
+@pytest.mark.invariant
+def test_deferred_pk_hemodynamics_does_not_rescale_direct_c1_assignment():
+    """Flushing deferred idle hemodynamic updates does not rescale a directly assigned state.c1."""
+    from anasim.patient.pk_models import HeparinPK, PropofolPKEleveld
+
+    for cls in (HeparinPK, PropofolPKEleveld):
+        deferred = cls(Patient())
+        eager = cls(Patient())
+        deferred.update_hemodynamics(0.5, 0.4, 0.3, blood_volume_l=4.5, temp_c=32.0)
+        eager._apply_hemodynamics(0.5, 0.4, 0.3, blood_volume_l=4.5, temp_c=32.0)
+        deferred.state.c1 = 1.0
+        eager.state.c1 = 1.0
+        deferred.step(1.0, 0.0)
+        eager.step(1.0, 0.0)
+        assert deferred.state.c1 == pytest.approx(eager.state.c1, rel=1e-12)

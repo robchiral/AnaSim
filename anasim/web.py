@@ -272,9 +272,9 @@ _AIRWAY_EVENTS = {
     "FONA": "Front-of-neck airway placed",
 }
 _EXTRACORPOREAL_EVENTS = {
-    "vv_ecmo": "VV ECMO started",
-    "va_ecmo": "VA ECMO started",
-    "cpb": "Bypass started",
+    "start_vv_ecmo": "VV ECMO started",
+    "start_va_ecmo": "VA ECMO started",
+    "start_cpb": "Bypass started",
     "stop": "Extracorporeal support stopped",
 }
 # Fluid kind: (engine method, receipt label).
@@ -633,6 +633,8 @@ class WebSession:
         self._co2_last_time = -math.inf
         self._timeline: deque[dict] = deque(maxlen=TIMELINE_LENGTH)
         self._timeline_new: list[dict] = []
+        self._last_controls_sent: dict | None = None
+        self._controls_dirty = True
 
         self.scenario: Scenario | None = None
         self.case_run: CaseRun | None = None
@@ -886,6 +888,14 @@ class WebSession:
         rhythm = self._displayed_rhythm()
         self._sync_timeline()
         timeline, self._timeline_new = self._timeline_new, []
+        controls_data = self._controls(rhythm=rhythm)
+        if binary_waves and not self._controls_dirty and controls_data == self._last_controls_sent:
+            controls_payload: dict | None = None
+        else:
+            controls_payload = controls_data
+            if binary_waves:
+                self._last_controls_sent = controls_data
+                self._controls_dirty = False
         return {
             "time": _num(state.time, 3),
             "running": self.engine.running,
@@ -909,7 +919,7 @@ class WebSession:
             },
             "waves": waves,
             "loop": self._take_loop(),
-            "controls": self._controls(rhythm=rhythm),
+            "controls": controls_payload,
             "scenario": self._scenario_state(),
         }
 
@@ -1056,6 +1066,7 @@ class WebSession:
         """Resend the retained sweep and loops in the next snapshot, for a reloaded page."""
         self._last_wave_time = -math.inf
         self._loop_replay = True
+        self._controls_dirty = True
 
     def _collect_new_samples(self) -> list[WaveformSample]:
         buffer = self.engine.output_buffer
@@ -1476,7 +1487,6 @@ class WebSession:
                 "air_pipeline_psig": _num(circuit.gas_supply.air.effective_pipeline_psig, 0),
                 "air_cylinder_open": circuit.gas_supply.air.cylinder_valve_open,
                 "air_cylinder_psig": _num(circuit.gas_supply.air.cylinder_pressure_psig, 0),
-                "air_cylinder_l": _num(circuit.gas_supply.air.cylinder_volume_l, 0),
                 "air_source": circuit.gas_supply.air.active_source,
                 "air_available": circuit.gas_supply.air.available,
                 "air_scale": _num(circuit.gas_supply.air.delivery_scale, 3),
@@ -1484,7 +1494,6 @@ class WebSession:
                 "n2o_pipeline_psig": _num(circuit.gas_supply.n2o.effective_pipeline_psig, 0),
                 "n2o_cylinder_open": circuit.gas_supply.n2o.cylinder_valve_open,
                 "n2o_cylinder_psig": _num(circuit.gas_supply.n2o.cylinder_pressure_psig, 0),
-                "n2o_cylinder_l": _num(circuit.gas_supply.n2o.cylinder_volume_l, 0),
                 "n2o_source": circuit.gas_supply.n2o.active_source,
                 "n2o_available": circuit.gas_supply.n2o.available,
                 "n2o_scale": _num(circuit.gas_supply.n2o.delivery_scale, 3),
@@ -1618,7 +1627,6 @@ class WebSession:
                 "active": engine.neuraxial.active,
                 "mode": engine.neuraxial.last_mode,
                 "sensory_label": engine.neuraxial.sensory_label,
-                "motor_label": engine.neuraxial.motor_label,
                 "bromage": engine.neuraxial.bromage_score,
                 "epidural_catheter": engine.neuraxial.epidural_catheter,
                 "epidural_rate": _num(engine.neuraxial.epidural_infusion_ml_hr, 1),
@@ -1627,7 +1635,6 @@ class WebSession:
                 "last_check": None if engine.neuraxial.last_check is None else {
                     "time": _num(engine.neuraxial.last_check.time, 1),
                     "sensory_label": engine.neuraxial.last_check.sensory_label,
-                    "motor_label": engine.neuraxial.last_check.motor_label,
                     "bromage": engine.neuraxial.last_check.bromage,
                     "note": engine.neuraxial.last_check.note,
                 },
@@ -1775,6 +1782,7 @@ class WebSession:
             except TypeError as exc:
                 raise ValueError(f"Invalid arguments for command {name!r}: {exc}") from exc
             result = handler(*bound.args, **bound.kwargs)
+        self._controls_dirty = True
         if not self.engine.running and name not in ("run", "speed", "record", "dismiss_feedback"):
             refresh_instant_alarms(self.engine)
         if self.case_run is not None:
@@ -1853,8 +1861,14 @@ class WebSession:
         return self._clinical_result(self.engine.perform_fona())
 
     def _cmd_chest_decompress(self):
+        was_ptx = (
+            self.engine.pneumothorax.active
+            or self.engine.pneumothorax.total_volume_l > 1e-6
+            or self.engine.pneumothorax.pleural_pressure_mmhg > 0.1
+        )
         self.engine.decompress_pneumothorax()
-        return {"procedure": {"time": self.engine.state.time, "text": "Chest decompression performed"}}
+        text = "Chest decompression performed" if was_ptx else "Needle thoracostomy performed (no pneumothorax present)"
+        return {"procedure": {"time": self.engine.state.time, "text": text}}
 
     def _cmd_vae_aspirate(self):
         removed = self.engine.aspirate_vae_air()
@@ -1875,6 +1889,7 @@ class WebSession:
         drug_norm = _validate_neuraxial_drug(drug)
         if not isinstance(baricity, str) or baricity.strip().lower() not in _NEURAXIAL_BARICITIES:
             raise ValueError(f"Unsupported baricity: {baricity!r}")
+        baricity_norm = baricity.strip().lower()
         max_spinal_mg = 675.0 if drug_norm == "lidocaine" else (200.0 if drug_norm == "ropivacaine" else 150.0)
         dose = domain.bounded_number("spinal dose", dose_mg, 1.0, max_spinal_mg, unit="mg")
         feedback = combine_feedback(
@@ -1883,8 +1898,8 @@ class WebSession:
         )
         if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
-        self.engine.give_spinal(drug=drug, dose_mg=dose, baricity=baricity)
-        text = f"Spinal {baricity} {drug} {dose:g} mg given"
+        self.engine.give_spinal(drug=drug_norm, dose_mg=dose, baricity=baricity_norm)
+        text = f"Spinal {baricity_norm} {drug_norm} {dose:g} mg given"
         return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
 
     def _cmd_neuraxial_epidural_catheter(self, placed: bool = True):
@@ -1923,13 +1938,13 @@ class WebSession:
         if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
         self.engine.give_epidural_bolus(
-            drug=drug,
+            drug=drug_norm,
             volume_ml=vol,
             concentration_pct=conc,
             with_epinephrine=with_epi,
         )
         epi_str = " + 1:200k epi" if with_epi else ""
-        text = f"Epidural {vol:g} mL {conc:g}% {drug}{epi_str}"
+        text = f"Epidural {vol:g} mL {conc:g}% {drug_norm}{epi_str}"
         return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
 
     def _cmd_neuraxial_epidural_rate(
@@ -1962,12 +1977,15 @@ class WebSession:
         )
         if feedback is not None and feedback.blocked:
             return self._clinical_result(feedback)
-        if rate <= 0.0 and had_catheter and prev_rate <= 0.0:
+        if had_catheter and abs(rate - prev_rate) <= 1e-12 and (
+            rate <= 0.0
+            or (eff_drug_norm == prev_drug.strip().lower() and abs(conc - prev_conc) <= 1e-12)
+        ):
             return self._clinical_result(None)
-        self.engine.set_epidural_infusion(rate, drug=eff_drug, concentration_pct=conc)
+        self.engine.set_epidural_infusion(rate, drug=eff_drug_norm, concentration_pct=conc)
         applied = self.engine.neuraxial.epidural_infusion_ml_hr
         text = (
-            f"Epidural infusion {applied:g} mL/hr ({conc:g}% {eff_drug})"
+            f"Epidural infusion {applied:g} mL/hr ({conc:g}% {eff_drug_norm})"
             if applied > 0
             else "Epidural infusion stopped"
         )
@@ -1979,7 +1997,6 @@ class WebSession:
             "neuraxial_check": {
                 "time": _num(check.time, 1),
                 "sensory_label": check.sensory_label,
-                "motor_label": check.motor_label,
                 "bromage": check.bromage,
                 "note": check.note,
             },
@@ -2162,6 +2179,8 @@ class WebSession:
         if rate < 1e-9:
             rate = 0.0
         prev = self.engine.get_drug_state(key)
+        if not prev["is_tci"] and abs(prev["rate"] - rate) <= 1e-12:
+            return self._clinical_result(None)
         reducing = (not prev["is_tci"]) and prev["rate"] > 0.0 and 0.0 < rate < prev["rate"] - 1e-12
         if spec.has_infusion and rate > 0.0:
             pre_fb = check_drug_administration(self.engine, spec.key)
@@ -2187,7 +2206,13 @@ class WebSession:
         if target is not None:
             upper = spec.tci_range[1] if spec.tci_range is not None else 1000.0
             target = domain.bounded_number("TCI target", target, 0.0, upper)
+            if target < 1e-9:
+                target = 0.0
         prev = self.engine.get_drug_state(key)
+        if (target is None or target == 0.0) and not prev["is_tci"] and prev["rate"] == 0.0:
+            return self._clinical_result(None)
+        if target is not None and target > 0.0 and prev["is_tci"] and abs(prev["target"] - target) <= 1e-12:
+            return self._clinical_result(None)
         reducing = prev["is_tci"] and target is not None and 0.0 < target < prev["target"] - 1e-12
         if target is not None and target > 0.0 and not reducing:
             pre_fb = check_drug_administration(self.engine, spec.key, target=target)
@@ -2267,7 +2292,7 @@ class WebSession:
         prev_rate = self.engine.magnesium_infusion_g_hr
         self.engine.set_magnesium_infusion(g_hr)
         applied = self.engine.magnesium_infusion_g_hr
-        if applied <= 0.0 and prev_rate <= 0.0:
+        if abs(applied - prev_rate) <= 1e-12:
             return self._clinical_result(None)
         feedback = check_drug_administration(self.engine, "magnesium_sulfate") if applied > 0.0 else None
         text = f"Magnesium sulfate infusion {applied:g} g/hr" if applied > 0 else "Magnesium sulfate infusion stopped"
@@ -2337,7 +2362,7 @@ class WebSession:
                 return self._clinical_result(pre_fb)
         self.engine.set_lipid_infusion(rate)
         applied = self.engine.lipid_infusion_ml_min
-        if applied <= 0.0 and prev_rate <= 0.0:
+        if abs(applied - prev_rate) <= 1e-12:
             return self._clinical_result(None)
         text = f"20% lipid infusion {applied:g} mL/min" if applied > 0 else "20% lipid infusion stopped"
         feedback = (

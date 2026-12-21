@@ -93,9 +93,9 @@ class GasTransport:
     def set_volumes(self, pulmonary: float, arterial: float, venous: float) -> None:
         if not (math.isfinite(pulmonary) and math.isfinite(arterial) and math.isfinite(venous)):
             raise ValueError("Blood gas transport requires positive pool volumes")
-        total = pulmonary + arterial + venous
-        if total <= 0.0 or pulmonary < 0.0 or arterial < 0.0 or venous <= 0.0:
+        if pulmonary <= 0.0 or arterial <= 0.0 or venous <= 0.0:
             raise ValueError("Blood gas transport requires positive pool volumes")
+        total = pulmonary + arterial + venous
         self._blood_volume = total
         self.volumes = (pulmonary, arterial, venous)
 
@@ -277,9 +277,25 @@ class GasTransport:
         art_o2_delta: float = 0.0,
     ) -> tuple[TransportPlan, TransportPlan, float]:
         """Crank-Nicolson advection, coupled to the pulmonary gas equilibrium."""
-        minutes = seconds / 60.0
-        flow = (cardiac_output if cardiac_output > 0.0 else 0.0) * minutes * 0.5
-        pulm_half = None if pulmonary_co is None else min(flow, max(0.0, pulmonary_co) * minutes * 0.5)
+        sec = seconds if (math.isfinite(seconds) and seconds > 0.0) else 0.0
+        minutes = sec / 60.0
+        co_safe = cardiac_output if (math.isfinite(cardiac_output) and cardiac_output > 0.0) else 0.0
+        flow = co_safe * minutes * 0.5
+        if pulmonary_co is None:
+            pulm_half = None
+        else:
+            pco_safe = pulmonary_co if (math.isfinite(pulmonary_co) and pulmonary_co > 0.0) else 0.0
+            pulm_half = min(flow, pco_safe * minutes * 0.5)
+        shunt = 0.0 if (math.isnan(shunt) or shunt <= 0.0) else (0.99 if shunt >= 0.99 else shunt)
+        saturation = 0.0 if (math.isnan(saturation) or saturation <= 0.0) else (1.0 if saturation >= 1.0 else saturation)
+        if not math.isfinite(production_l_min):
+            production_l_min = 0.0
+        if not math.isfinite(consumption_l_min):
+            consumption_l_min = 0.0
+        if not math.isfinite(art_co2_delta):
+            art_co2_delta = 0.0
+        if not math.isfinite(art_o2_delta):
+            art_o2_delta = 0.0
         # Blood perfusing systemic tissue capillaries enters with arterial buffer base;
         # downstream IV base enters the venous pool after capillary exchange.
         base_cap = self.base[1]

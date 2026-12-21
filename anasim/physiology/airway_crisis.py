@@ -52,7 +52,6 @@ _TRAUMA_STEPS = (0.08, 0.12, 0.18, 0.22)
 class IntubationAttemptResult:
     placed: bool
     esophageal: bool
-    view: str
     code: str | None = None
     message: str = ""
 
@@ -145,7 +144,6 @@ class AirwayCrisisModel:
             return IntubationAttemptResult(
                 placed=False,
                 esophageal=False,
-                view=view,
                 code="failed_laryngoscopy",
                 message=(
                     f"{INTUBATION_TECHNIQUE_LABELS[tech]}: {view}; intubation failed. "
@@ -163,7 +161,6 @@ class AirwayCrisisModel:
                     return IntubationAttemptResult(
                         placed=True,
                         esophageal=True,
-                        view="Grade III",
                         message=(
                             "Direct laryngoscopy: Grade III anterior view; tube passed blindly; "
                             "confirm placement with capnography."
@@ -175,7 +172,6 @@ class AirwayCrisisModel:
                 return IntubationAttemptResult(
                     placed=False,
                     esophageal=False,
-                    view=view,
                     code="failed_laryngoscopy",
                     message=(
                         f"Direct laryngoscopy: Cormack-Lehane {view} (anterior glottis not seen); "
@@ -191,7 +187,6 @@ class AirwayCrisisModel:
                     return IntubationAttemptResult(
                         placed=False,
                         esophageal=False,
-                        view=view,
                         code="failed_laryngoscopy",
                         message=(
                             "Video laryngoscopy: Grade IIb anterior view with airway edema; "
@@ -204,7 +199,6 @@ class AirwayCrisisModel:
                 return IntubationAttemptResult(
                     placed=True,
                     esophageal=False,
-                    view="Grade IIa",
                     message="Video laryngoscopy: Grade IIa view; tracheal tube placed.",
                 )
             if tech == "vl_bougie":
@@ -215,7 +209,6 @@ class AirwayCrisisModel:
                     return IntubationAttemptResult(
                         placed=False,
                         esophageal=False,
-                        view=view,
                         code="failed_laryngoscopy",
                         message=(
                             "VL + bougie: severe airway edema/bleeding from repeated attempts; "
@@ -228,7 +221,6 @@ class AirwayCrisisModel:
                 return IntubationAttemptResult(
                     placed=True,
                     esophageal=False,
-                    view="Grade IIa",
                     message="VL + bougie: Grade IIa anterior view; bougie guided tracheal tube placement.",
                 )
             # fiberoptic
@@ -239,7 +231,6 @@ class AirwayCrisisModel:
                 return IntubationAttemptResult(
                     placed=False,
                     esophageal=False,
-                    view=view,
                     code="failed_laryngoscopy",
                     message=(
                         "Flexible bronchoscopy: bleeding and edema from prior attempts obscure view; "
@@ -252,7 +243,6 @@ class AirwayCrisisModel:
             return IntubationAttemptResult(
                 placed=True,
                 esophageal=False,
-                view="Glottis visualized (FOI)",
                 message="Flexible bronchoscopy: vocal cords and tracheal rings confirmed; tube placed.",
             )
 
@@ -265,7 +255,6 @@ class AirwayCrisisModel:
             return IntubationAttemptResult(
                 placed=True,
                 esophageal=True,
-                view="Grade III",
                 message="Direct laryngoscopy: Grade III view; tube passed blindly; confirm with capnography.",
             )
 
@@ -279,7 +268,6 @@ class AirwayCrisisModel:
         return IntubationAttemptResult(
             placed=True,
             esophageal=False,
-            view=view,
             message="",
         )
 

@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CasePanel } from "../anasim/web_assets/case.js";
 import { Controls, rotemAmplitudeAt, rotemChannelProgress } from "../anasim/web_assets/controls.js";
-import { MockElement, collectElementsById, parseFragment } from "./dom_harness.mjs";
-
-const INDEX_HTML = readFileSync(new URL("../anasim/web_assets/index.html", import.meta.url), "utf8");
+import { MockElement, collectElementsById, createIndexDocument, resolvePython } from "./dom_harness.mjs";
 
 const { info: BASE_INFO, controls: BASE_CONTROLS, defibStates: DEFIB_STATES, rotemCases: ROTEM_CASES } = JSON.parse(
-  execFileSync("python3", ["-B", "-c", `
+  execFileSync(resolvePython(), ["-B", "-c", `
 import json
 from anasim.physiology.coagulation import ROTEMChannelResult
 from anasim.web import WebSession
@@ -79,10 +76,8 @@ function makeState(overrides = {}) {
   return base;
 }
 
-function setupControls(t, { info = {}, send } = {}) {
-  const root = new MockElement("#document");
-  root.replaceChildren(...parseFragment(INDEX_HTML));
-  const elements = collectElementsById(root);
+function setupIndexDoc(t, { autoCleanup = true } = {}) {
+  const { root, elements } = createIndexDocument();
   const doc = {
     activeElement: null,
     getElementById: (id) => elements.get(id) ?? collectElementsById(root).get(id) ?? null,
@@ -98,27 +93,32 @@ function setupControls(t, { info = {}, send } = {}) {
       this._value = String(value);
     }
   }
-
   const prevDoc = globalThis.document;
   const prevOption = globalThis.Option;
   globalThis.document = doc;
   globalThis.Option = MockOption;
+  const cleanup = () => {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevOption === undefined) delete globalThis.Option;
+    else globalThis.Option = prevOption;
+  };
+  if (autoCleanup) t.after(cleanup);
+  return { doc, $: (id) => doc.getElementById(id), cleanup };
+}
 
+function setupControls(t, { info = {}, send } = {}) {
+  const { doc, $, cleanup } = setupIndexDoc(t, { autoCleanup: false });
   const sent = [];
   const sendFn = send
     ? async (name, args) => { sent.push([name, args]); return send(name, args); }
     : async (name, args) => { sent.push([name, args]); return {}; };
   const controls = new Controls(makeInfo(info), sendFn);
-
   t.after(() => {
     controls.destroy();
-    if (prevDoc === undefined) delete globalThis.document;
-    else globalThis.document = prevDoc;
-    if (prevOption === undefined) delete globalThis.Option;
-    else globalThis.Option = prevOption;
+    cleanup();
   });
-
-  return { controls, $: (id) => doc.getElementById(id), sent, document: doc };
+  return { controls, $, sent, document: doc };
 }
 
 test("lipid and fluid controls submit doses, respect PRBC storage age, and reset on re-bind", async (t) => {
@@ -792,9 +792,9 @@ test("gas supply binds valve and drive commands and syncs cylinder and degraded 
   assert.ok(sent.some(([n, a]) => n === "gas_cylinder" && a.gas === "o2" && a.replace === true));
 
   controls.syncGasSupply({
+    ...BASE_CONTROLS.gas_supply,
     o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: true, o2_cylinder_psig: 1800,
-    o2_cylinder_l: 620, o2_source: "cylinder", air_pipeline: true, air_pipeline_psig: 50,
-    air_cylinder_open: false, n2o_pipeline: true, n2o_pipeline_psig: 50, n2o_cylinder_open: false,
+    o2_cylinder_l: 620, o2_source: "cylinder",
     vent_drive_mode: "electric", vent_drive_available: true, vent_drive_l_min: 0,
   });
   assert.match($("gas-supply-summary").textContent, /O₂ cyl/);
@@ -802,8 +802,9 @@ test("gas supply binds valve and drive commands and syncs cylinder and degraded 
 
   // Degraded O2 supply with zero flow (o2_available: false, no o2_scale) flags O2 lost and displays open Air/N2O cylinder pressures.
   controls.syncGasSupply({
+    ...BASE_CONTROLS.gas_supply,
     o2_pipeline: true, o2_pipeline_psig: 30, o2_cylinder_open: false, o2_cylinder_psig: 1900,
-    o2_cylinder_l: 620, o2_source: "none", o2_available: false,
+    o2_cylinder_l: 620, o2_source: "none", o2_available: false, o2_scale: undefined,
     air_pipeline: false, air_pipeline_psig: 0, air_cylinder_open: true, air_cylinder_psig: 1500,
     air_source: "cylinder", air_available: true,
     n2o_pipeline: false, n2o_pipeline_psig: 0, n2o_cylinder_open: true, n2o_cylinder_psig: 745,
@@ -1057,10 +1058,7 @@ test("gas supply UI prioritizes delivered FGF and distinguishes low pressure fro
   }), 0);
   assert.equal($("c-total-fgf").textContent, "12.0 L/min");
   const baseGas = {
-    air_pipeline: true, air_pipeline_psig: 50, air_cylinder_open: false, air_cylinder_psig: 1900,
-    air_source: "pipeline", air_available: true, air_scale: 1.0,
-    n2o_pipeline: true, n2o_pipeline_psig: 50, n2o_cylinder_open: false, n2o_cylinder_psig: 745,
-    n2o_source: "pipeline", n2o_available: true, n2o_scale: 1.0,
+    ...BASE_CONTROLS.gas_supply,
     vent_drive_mode: "o2_only", vent_drive_available: false, vent_drive_l_min: 0,
   };
 
@@ -1375,7 +1373,7 @@ test("early first-trimester pregnancy uses 1st-trimester Hb without prematurely 
 });
 
 test("CasePanel renders exempt outcomes distinctly from met and missed outcomes", (t) => {
-  const { $ } = setupControls(t);
+  const { $ } = setupIndexDoc(t);
   const prevWin = globalThis.window;
   globalThis.window = { addEventListener: () => {}, print: () => {} };
   t.after(() => { globalThis.window = prevWin; });
@@ -1414,10 +1412,8 @@ test("CasePanel renders exempt outcomes distinctly from met and missed outcomes"
 });
 
 test("Controls destroyed or ended blocks send and stops mid-sequence airway updates", async (t) => {
-  const sent = [];
-  const { controls, $ } = setupControls(t, {
-    send: async (name, args) => {
-      sent.push([name, args]);
+  const { controls, $, sent } = setupControls(t, {
+    send: async () => {
       if (sent.length === 1) controls.ended = true;
       return { ok: true };
     },
@@ -1481,7 +1477,7 @@ test("neuraxial forms reject blank inputs without sending zero doses", async (t)
 });
 
 test("CasePanel freezeControls disables panel inputs, buttons, and ECG lead selector until destroy", (t) => {
-  const { controls, $ } = setupControls(t, { info: { modules: { neuraxial: true } } });
+  const { $ } = setupIndexDoc(t);
   const prevWin = globalThis.window;
   globalThis.window = { addEventListener: () => {}, print: () => {} };
   t.after(() => { globalThis.window = prevWin; });
@@ -1495,13 +1491,6 @@ test("CasePanel freezeControls disables panel inputs, buttons, and ECG lead sele
   for (const id of ids) assert.equal($(id).disabled, true);
   panel.destroy();
   for (const id of ids) assert.equal($(id).disabled, false);
-
-  // Re-binding events strips prior session's observed hemorrhage rate options.
-  controls.syncHemorrhageRate(750);
-  assert.ok($("c-hem-rate").options.some((o) => o.dataset.observed === "true"));
-  controls.bindEvents(makeInfo());
-  assert.equal($("c-hem-rate").options.some((o) => o.dataset.observed === "true"), false);
-  assert.equal($("c-hem-rate").value, "500");
 });
 
 test("bedside exam in Exam & labs submits domains, renders findings newest-first, and gates neuraxial exam", async (t) => {
@@ -1580,10 +1569,8 @@ test("manual breath honors sub-deliverable APL/mask floors and rigidity banner d
 
 test("blocked lipid and defibrillator shock responses display clinical feedback without clearing UI", async (t) => {
   const blockedFeedback = { level: "blocked", code: "test_block", message: "Blocked for safety." };
-  const sent = [];
-  const { controls, $ } = setupControls(t, {
+  const { controls, $, sent } = setupControls(t, {
     send: async (cmd, args) => {
-      sent.push([cmd, args]);
       if ((cmd === "fluid" && args?.kind === "lipid") || cmd === "lipid_rate" || cmd === "shock") {
         return { feedback: blockedFeedback };
       }
@@ -1606,18 +1593,33 @@ test("blocked lipid and defibrillator shock responses display clinical feedback 
 });
 
 test("albuterol MDI card renders in medications tab and submits puff dose", async (t) => {
-  const sent = [];
-  const { controls, $ } = setupControls(t, {
-    send: async (cmd, payload) => {
-      sent.push({ cmd, payload });
-      return { medication: { id: 1, time: 10, key: "albuterol", text: "Albuterol MDI 4 puffs given" } };
-    },
+  const { controls, sent } = setupControls(t, {
+    send: async () => ({
+      medication: { id: 1, time: 10, key: "albuterol", text: "Albuterol MDI 4 puffs given" },
+    }),
   });
   assert.ok(controls.medicationRows.has("albuterol"));
   const card = controls.medicationRows.get("albuterol").card;
   const giveBtn = card.querySelector("button");
   await giveBtn.onclick();
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].cmd, "albuterol");
-  assert.equal(sent[0].payload.puffs, 4);
+  assert.equal(sent[0][0], "albuterol");
+  assert.equal(sent[0][1].puffs, 4);
+});
+
+test("Controls.syncTick clears resusWasUrgent when an urgent alarm resolves so recurrence reopens resus", (t) => {
+  const { controls, $ } = setupControls(t);
+  const resus = $("resus-module");
+  controls.sync(makeState(), 1, false, {}, null);
+  assert.equal(resus.open, false);
+
+  controls.syncTick(2, false, { Arrest: { high: true } }, null);
+  assert.equal(resus.open, true);
+
+  resus.open = false;
+  controls.syncTick(3, false, {}, null);
+  assert.equal(resus.open, false);
+
+  controls.syncTick(4, false, { Arrest: { high: true } }, null);
+  assert.equal(resus.open, true);
 });

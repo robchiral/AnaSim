@@ -95,11 +95,11 @@ def is_large_propofol_in_last(
     """Return whether a propofol dose exceeds conservative cardiovascular limits during LAST."""
     weight = max(1.0, float(engine.patient.weight))
     c50 = max(0.5, float(engine.bis.c50))
-    if bolus_mg is not None and math.isfinite(bolus_mg) and bolus_mg >= 0.70 * weight - 1e-9:
+    if bolus_mg is not None and not math.isnan(bolus_mg) and bolus_mg >= 0.70 * weight - 1e-9:
         return True
-    if rate_mcg_kg_min is not None and math.isfinite(rate_mcg_kg_min) and rate_mcg_kg_min >= 75.0 - 1e-9:
+    if rate_mcg_kg_min is not None and not math.isnan(rate_mcg_kg_min) and rate_mcg_kg_min >= 75.0 - 1e-9:
         return True
-    if target_ug_ml is not None and math.isfinite(target_ug_ml) and target_ug_ml >= 0.60 * c50 - 1e-9:
+    if target_ug_ml is not None and not math.isnan(target_ug_ml) and target_ug_ml >= 0.60 * c50 - 1e-9:
         return True
     return False
 
@@ -388,15 +388,15 @@ def is_high_dose_epi_in_last(
 ) -> bool:
     """Return whether an epinephrine dose exceeds LAST limits (> 1 mcg/kg bolus, > 0.25 mcg/kg/min infusion, or > 5 ng/mL TCI)."""
     w = max(1.0, float(weight_kg))
-    if bolus_mcg is not None and math.isfinite(bolus_mcg) and bolus_mcg > LAST_MAX_EPI_BOLUS_MCG_KG * w + 1e-9:
+    if bolus_mcg is not None and not math.isnan(bolus_mcg) and bolus_mcg > LAST_MAX_EPI_BOLUS_MCG_KG * w + 1e-9:
         return True
     if (
         rate_mcg_min is not None
-        and math.isfinite(rate_mcg_min)
+        and not math.isnan(rate_mcg_min)
         and rate_mcg_min > LAST_MAX_EPI_RATE_MCG_KG_MIN * w + 1e-9
     ):
         return True
-    if target_ng_ml is not None and math.isfinite(target_ng_ml) and target_ng_ml > LAST_MAX_EPI_TCI_NG_ML + 1e-9:
+    if target_ng_ml is not None and not math.isnan(target_ng_ml) and target_ng_ml > LAST_MAX_EPI_TCI_NG_ML + 1e-9:
         return True
     return False
 
@@ -713,8 +713,7 @@ def check_extracorporeal_start(engine: SimulationEngine, mode: str) -> ActionFee
 
 
 def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None:
-    """Block stopping CPB while the aortic cross-clamp or cardioplegic arrest is active,
-    and warn if substantial residual cardioplegic protection remains after unclamping."""
+    """Block stopping CPB while the aortic cross-clamp or cardioplegic arrest is active, or warn if protection persists."""
     if not engine.extracorporeal.is_cpb:
         return None
     st = engine.extracorporeal.state
@@ -724,10 +723,10 @@ def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None
             "Perfusionist holds separation: release the aortic cross-clamp and stop cardioplegia before coming off CPB.",
             blocked=True,
         )
-    if engine.extracorporeal.cardioplegia.protection >= 0.25:
+    if engine.extracorporeal.cardioplegia.protection > 0.05:
         return ActionFeedback(
             "cpb_stop_while_clamped",
-            "Cardiopulmonary bypass stopped while substantial cardioplegic protection remained active; allow washout and confirm native cardiac recovery before separating.",
+            "Residual cardioplegic arrest is still washing out after cross-clamp release; wait for cardiac electrical recovery before separating from CPB.",
         )
     return None
 

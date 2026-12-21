@@ -155,6 +155,8 @@ class LungAeration:
         self.pressure_area = 0.0
         self._open_comp_cache_key: tuple[float, float, float, float, float] | None = None
         self._open_comp_cache_val: float = 0.0
+        self._static_mech_cache_key: tuple[float, float, float, float, float] | None = None
+        self._static_mech_cache_val: tuple[float, float] = (0.0, 0.05)
 
     @property
     def aerated(self) -> float:
@@ -173,7 +175,11 @@ class LungAeration:
         # Volatile anesthetics and milrinone blunt hypoxic pulmonary vasoconstriction,
         # increasing blood flow through atelectatic, flooded, and shunted lung units
         # (Lumb and Slinger 2015; Beck 2001; Kellow 1995; Pruszkowski 2007).
-        hpv_keep = clamp(self.hpv_keep_factor, 0.25, 1.0) if math.isfinite(self.hpv_keep_factor) else 1.0
+        hpv_keep = (
+            clamp(self.hpv_keep_factor, 0.25, 1.0)
+            if not math.isnan(self.hpv_keep_factor)
+            else 1.0
+        )
         hpv_shunt_mult = 1.0 + 0.45 * (1.0 - hpv_keep)
         base_shunt = (
             self.atelectasis_shunt * self.atelectatic + (1.0 - self.atelectatic) * self.flooded
@@ -373,13 +379,18 @@ class LungAeration:
     @property
     def effective_chest_wall_stiffness(self) -> float:
         """Total elastance ratio combining baseline, multiplicative, and additive chest-wall elastance."""
-        base_stiff = max(0.2, self.chest_wall_stiffness) * self.baseline_chest_wall_stiffness
-        if self.chest_wall_elastance_add <= 0.0:
-            return base_stiff
+        cw_s = self.chest_wall_stiffness
+        base_stiff = (max(0.2, cw_s) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
+        ecw_add = self.chest_wall_elastance_add
+        if not (0.0 < ecw_add < math.inf):
+            if math.isinf(ecw_add) and ecw_add > 0.0:
+                ecw_add = 1e4
+            else:
+                return base_stiff
         c_open = self._open_compliance
         if c_open <= 0.0:
             return base_stiff
-        return base_stiff + c_open * self.chest_wall_elastance_add * self._lean_elastance_scale
+        return base_stiff + c_open * ecw_add * self._lean_elastance_scale
 
     @property
     def static_compliance(self) -> float:
@@ -387,35 +398,51 @@ class LungAeration:
         c_open = self._open_compliance
         if c_open <= 0.0:
             return 0.0
-        base_stiff = max(0.2, self.chest_wall_stiffness) * self.baseline_chest_wall_stiffness
-        if self.chest_wall_elastance_add <= 0.0:
-            return c_open / base_stiff
-        return c_open / (base_stiff + c_open * self.chest_wall_elastance_add * self._lean_elastance_scale)
+        cw_s = self.chest_wall_stiffness
+        base_stiff = (max(0.2, cw_s) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
+        ecw_add = self.chest_wall_elastance_add
+        if not (0.0 < ecw_add < math.inf):
+            if math.isinf(ecw_add) and ecw_add > 0.0:
+                ecw_add = 1e4
+            else:
+                return c_open / base_stiff
+        return c_open / (base_stiff + c_open * ecw_add * self._lean_elastance_scale)
 
     def static_mechanics(self, volume: float) -> tuple[float, float]:
         """Static recoil and tangent compliance at an absolute gas volume (L)."""
         raw_c_open = self._open_compliance
+        relaxed = self.relaxed_volume
+        cw_s = self.chest_wall_stiffness
+        ecw_add = self.chest_wall_elastance_add
+        cache_key = (raw_c_open, relaxed, cw_s, ecw_add, volume)
+        if cache_key == self._static_mech_cache_key:
+            return self._static_mech_cache_val
         if raw_c_open <= 0.0:
             compliance = 1e-4
             c_open = 1e-4
         else:
-            base_stiff = max(0.2, self.chest_wall_stiffness) * self.baseline_chest_wall_stiffness
-            stiff = (
-                base_stiff
-                if self.chest_wall_elastance_add <= 0.0
-                else base_stiff + raw_c_open * self.chest_wall_elastance_add * self._lean_elastance_scale
-            )
+            base_stiff = (max(0.2, cw_s) if math.isfinite(cw_s) else 1.0) * self.baseline_chest_wall_stiffness
+            if not (0.0 < ecw_add < math.inf):
+                stiff = (
+                    base_stiff + raw_c_open * 1e4 * self._lean_elastance_scale
+                    if (math.isinf(ecw_add) and ecw_add > 0.0)
+                    else base_stiff
+                )
+            else:
+                stiff = base_stiff + raw_c_open * ecw_add * self._lean_elastance_scale
             static_c = raw_c_open / stiff
             compliance = static_c if static_c > 1e-4 else 1e-4
             c_open = raw_c_open if raw_c_open > compliance else compliance
-        relaxed = self.relaxed_volume
         vol = volume if math.isfinite(volume) else relaxed
         dv = vol - relaxed
         inflation = dv / compliance
         if inflation < -15.0:
             neg_headroom = 20.0
             recoil = -15.0 - neg_headroom * math.tanh((-15.0 - inflation) / neg_headroom)
-            return recoil, compliance
+            res = (recoil, compliance)
+            self._static_mech_cache_key = cache_key
+            self._static_mech_cache_val = res
+            return res
         # Alveolar overdistension stiffening depends on transpulmonary/lung inflation
         # rather than chest-wall or pneumoperitoneum elastance (Loring 2014).
         lung_inflation = dv / c_open
@@ -429,11 +456,17 @@ class LungAeration:
         raw_elastance = (1.0 / compliance) + cubic_slope
         r20 = 36.0 + (20.0 ** 3) / 1400.0
         if raw_recoil <= r20:
-            return raw_recoil, max(1e-4, 1.0 / raw_elastance)
+            res = (raw_recoil, max(1e-4, 1.0 / raw_elastance))
+            self._static_mech_cache_key = cache_key
+            self._static_mech_cache_val = res
+            return res
         # Bound trapped-gas recoil smoothly under severe collapse/flooding so static
         # recoil cannot diverge while maintaining stiff tangent compliance.
         headroom = 65.0 - r20
         recoil = r20 + headroom * math.tanh((raw_recoil - r20) / headroom)
         cap_excess = min(excess, 40.0)
         elastance = (1.0 / compliance) + (3.0 * cap_excess * cap_excess / 1400.0) / c_open
-        return recoil, max(1e-4, 1.0 / elastance)
+        res = (recoil, max(1e-4, 1.0 / elastance))
+        self._static_mech_cache_key = cache_key
+        self._static_mech_cache_val = res
+        return res

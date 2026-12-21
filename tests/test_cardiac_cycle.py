@@ -284,7 +284,7 @@ def test_zero_hr_ecg_flatlines_without_stale_qrs():
 
 
 def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory, advance_time):
-    """CPR invalidates numeric SpO2, and 28 C hypothermia plus phenylephrine drops pleth."""
+    """CPR invalidates numeric SpO2, and 30 C hypothermia plus phenylephrine drops pleth."""
     cpr = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     cpr.set_rhythm("VFIB")
     cpr.set_chest_compressions(True)
@@ -293,8 +293,10 @@ def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory,
     assert cpr.state.spo2 == 0.0
 
     cold_vaso = engine_factory(
-        config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=28.0,
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=30.0,
     )
+    advance_time(cold_vaso, 5.0, dt=0.5)
+    assert cold_vaso.state.spo2_signal_valid
     cold_vaso.give_drug_bolus("phenyl", 1000.0)
     advance_time(cold_vaso, 45.0, dt=0.5)
     assert not cold_vaso.state.spo2_signal_valid

@@ -167,7 +167,7 @@ def create_high_spinal() -> Scenario:
         if is_esophageal_intubation(engine) or not (circuit_connected(engine) and assisted_positive_pressure(engine)):
             missing.append("Start 100% O₂ bag-mask ventilation")
         nx_unconc = engine.neuraxial.unconsciousness
-        drug_lor = loss_of_response(engine, include_non_drug=False)
+        drug_lor = loss_of_response(engine, include_non_drug=False, dex_sedation=False)
         if (not math.isfinite(nx_unconc) or nx_unconc < 0.8) and (not math.isfinite(drug_lor) or drug_lor < 0.5):
             missing.append("Support ventilation and give cardiostable amnesia/induction for early intubation, or bridge until loss of consciousness")
         return not missing, "; ".join(missing)

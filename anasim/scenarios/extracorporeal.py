@@ -9,7 +9,10 @@ from anasim.core.action_log import (
 )
 from anasim.core.enums import RhythmType
 from anasim.core.monitors import display_int
-from anasim.core.projection import ventilator_delivers_positive_pressure
+from anasim.core.projection import (
+    is_arterial_mechanical_perfusing,
+    ventilator_delivers_positive_pressure,
+)
 from anasim.extracorporeal import CannulationType
 from anasim.machine.ventilator import (
     MIN_DELIVERABLE_PRESSURE_CMH2O,
@@ -22,13 +25,14 @@ from .base import (
     Scenario,
     ScenarioStep,
     equilibrate_maintenance_fio2,
+    format_unmet_float,
     format_unmet_int,
     full_cpb_bypass,
     infusion_running,
     join_messages,
-    monitor_value,
     preroll_scenario,
     require_all,
+    require_ecmo_monitored_map,
     require_etco2_above,
     require_map_at_least,
     require_oxygenation,
@@ -51,17 +55,12 @@ def _latest_blood_gas(engine, *, since: float = -1.0, sites: tuple[str, ...] | N
 
 def _ecmo_perfused_map(engine, threshold: float = 65.0) -> tuple[bool, str]:
     """Require MAP >= threshold while either native beats or arterial pump flow perfuses."""
-    ec = engine.extracorporeal
-    if ec.is_arterial_support and ec.state.blood_flow_l_min >= 1.0:
-        map_val = monitor_value(engine, "map")
-        if not math.isfinite(map_val):
-            return False, "Reassess blood pressure (NIBP unavailable)"
-        if map_val < threshold:
-            shown = format_unmet_int(map_val, low=threshold)
-            return False, f"MAP: {shown}/{threshold:.0f}+"
-        if not math.isfinite(engine.state.map) or engine.state.map < threshold:
-            return False, "Reassess blood pressure and perfusion"
-        return True, ""
+    if (
+        not engine.state.cardiac_arrest
+        and not engine.hemo.compressions
+        and is_arterial_mechanical_perfusing(engine)
+    ):
+        return require_ecmo_monitored_map(engine, threshold)
     return require_map_at_least(threshold)(engine)
 
 
@@ -96,10 +95,10 @@ def _require_vv_started(engine) -> tuple[bool, str]:
     flow = ec.state.blood_flow_l_min
     sweep = ec.state.sweep_gas_l_min
     if not math.isfinite(flow) or flow < 3.0:
-        shown_flow = f"{flow:.1f}" if math.isfinite(flow) else "--"
+        shown_flow = format_unmet_float(flow, low=3.0)
         msgs.append(f"Blood flow: {shown_flow}/3.0+ L/min")
     if not math.isfinite(sweep) or sweep < 2.0:
-        shown_sweep = f"{sweep:.1f}" if math.isfinite(sweep) else "--"
+        shown_sweep = format_unmet_float(sweep, low=2.0)
         msgs.append(f"Sweep gas: {shown_sweep}/2.0+ L/min")
     return not msgs, join_messages(msgs)
 
@@ -126,26 +125,26 @@ def _require_lung_rest(engine) -> tuple[bool, str]:
         if not math.isfinite(rr) or rr < MIN_DELIVERABLE_RR:
             msgs.append("Set a positive ventilator respiratory rate (4-12/min)")
         elif rr > 12.0:
-            msgs.append(f"Ventilator RR: {rr:g}/≤12/min (lung rest)")
+            msgs.append(f"Ventilator RR: {format_unmet_float(rr, high=12.0, strip=True)}/≤12/min (lung rest)")
     elif not math.isfinite(rr) or rr > 12.0:
-        shown_rr = f"{rr:g}" if math.isfinite(rr) else "--"
+        shown_rr = format_unmet_float(rr, high=12.0, strip=True)
         msgs.append(f"Ventilator RR: {shown_rr}/≤12/min (lung rest)")
     max_vt_ml = _vv_lung_rest_max_vt_ml(engine)
     if settings.mode in ("VCV", "PCV-VG", "SIMV-VC", "SIMV-VG"):
         if not math.isfinite(tv) or tv < MIN_DELIVERABLE_TV_ML:
             msgs.append(f"Set a positive tidal volume (≤{max_vt_ml:.0f} mL)")
         elif tv > max_vt_ml:
-            msgs.append(f"Ventilator VT: {tv:.0f}/≤{max_vt_ml:.0f} mL (lung rest)")
+            msgs.append(f"Ventilator VT: {format_unmet_int(tv, high=max_vt_ml)}/≤{max_vt_ml:.0f} mL (lung rest)")
     if settings.mode in ("PCV", "SIMV-PC") or (settings.mode == "PSV" and math.isfinite(rr) and rr >= MIN_DELIVERABLE_RR):
         if not math.isfinite(p_insp) or p_insp < MIN_DELIVERABLE_PRESSURE_CMH2O:
             msgs.append("Set a positive inspiratory pressure (≤15 cmH₂O)")
         elif p_insp > 15.0:
-            msgs.append(f"Inspiratory pressure: {p_insp:g}/≤15 cmH₂O (lung rest)")
+            msgs.append(f"Inspiratory pressure: {format_unmet_float(p_insp, high=15.0, strip=True)}/≤15 cmH₂O (lung rest)")
     if settings.mode in ("SIMV-VC", "SIMV-VG", "SIMV-PC", "PSV"):
         if settings.mode == "PSV" and (not math.isfinite(p_support) or p_support < MIN_DELIVERABLE_PRESSURE_CMH2O):
             msgs.append("Set positive pressure support (≤15 cmH₂O)")
         elif not math.isfinite(p_support) or p_support > 15.0:
-            shown_ps = f"{p_support:g}" if math.isfinite(p_support) else "--"
+            shown_ps = format_unmet_float(p_support, high=15.0, strip=True)
             msgs.append(f"Pressure support: {shown_ps}/≤15 cmH₂O (lung rest)")
     return not msgs, join_messages(msgs)
 
@@ -159,7 +158,7 @@ def _require_vv_abg_confirmed(engine) -> tuple[bool, str]:
     if latest.ready_at > engine.state.time + 1e-6:
         return False, "Wait for the ABG result in Exam & labs"
     if not math.isfinite(latest.pa_co2) or latest.pa_co2 > 50.0:
-        shown_co2 = f"{latest.pa_co2:.0f}" if math.isfinite(latest.pa_co2) else "--"
+        shown_co2 = format_unmet_int(latest.pa_co2, high=50.0)
         return False, f"Latest ABG PaCO₂: {shown_co2}/≤50 mmHg; increase sweep gas and recheck ABG"
     return True, ""
 
@@ -262,7 +261,7 @@ def create_vv_ecmo_ards() -> Scenario:
                 lambda engine: (
                     bool(engine.actions.since_case(ACTION_EXTRACORPOREAL, labels=("start_vv_ecmo",)))
                     and _require_vv_abg_confirmed(engine)[0]
-                    and engine.state.pa_co2 <= 50.0
+                    and engine.resp.state.pa_co2_37 <= 50.0
                 ),
                 "Verify PaCO₂ ≤ 50 mmHg on an arterial blood gas and titrate sweep gas gradually to avoid rapid PaCO₂ shifts.",
             ),
@@ -337,10 +336,10 @@ def _require_upper_oxygenation(engine) -> tuple[bool, str]:
         msgs.append(f"Circuit FiO₂: {format_unmet_int(engine.circuit.composition.fio2 * 100.0, low=80)}%/80%+")
     spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
     if not spo2_ok:
-        ec = engine.extracorporeal
         nonpulsatile_va = (
-            ec.is_arterial_support
-            and ec.state.blood_flow_l_min >= 1.0
+            not engine.state.cardiac_arrest
+            and not engine.hemo.compressions
+            and is_arterial_mechanical_perfusing(engine)
             and not engine.state.spo2_signal_valid
         )
         if nonpulsatile_va:
@@ -366,9 +365,8 @@ def _require_harlequin_ventilation(engine) -> tuple[bool, str]:
 
 def _va_harlequin_stable(engine) -> bool:
     state = engine.state
-    ec = engine.extracorporeal
-    perfused = engine.spontaneous_circulation or (ec.is_arterial_support and ec.state.blood_flow_l_min >= 1.0)
-    return not state.cardiac_arrest and perfused and state.upper_sao2 >= 92.0 and state.map >= 65.0
+    perfused = engine.spontaneous_circulation or is_arterial_mechanical_perfusing(engine)
+    return not state.cardiac_arrest and not engine.hemo.compressions and perfused and state.upper_sao2 >= 92.0 and state.map >= 65.0
 
 
 def create_va_ecmo_harlequin() -> Scenario:
@@ -505,7 +503,7 @@ def _require_rewarm_unclamp(engine) -> tuple[bool, str]:
                 msgs.append("Restore organized rhythm (pace or treat asystole)")
     temp_c = engine.state.temp_c
     if not math.isfinite(temp_c) or temp_c < 36.0:
-        shown_temp = f"{temp_c:.1f}" if math.isfinite(temp_c) else "--"
+        shown_temp = format_unmet_float(temp_c, low=36.0)
         msgs.append(f"Core temperature: {shown_temp}/36.0+ °C")
     return not msgs, join_messages(msgs)
 
@@ -522,7 +520,7 @@ def _require_ventilate_and_fill(engine) -> tuple[bool, str]:
         if not math.isfinite(st.venous_clamp_open) or st.venous_clamp_open > 0.25:
             msgs.append("Clamp the CPB venous line (≤25% open) to fill the heart")
         if not math.isfinite(st.blood_flow_l_min) or st.blood_flow_l_min > 2.5:
-            shown_flow = f"{st.blood_flow_l_min:.1f}" if math.isfinite(st.blood_flow_l_min) else "--"
+            shown_flow = format_unmet_float(st.blood_flow_l_min, high=2.5)
             msgs.append(f"Reduce CPB flow: {shown_flow}/≤2.5 L/min")
     raw_pp = engine.state.art_sbp - engine.state.art_dbp
     pulse_pressure = max(0.0, raw_pp) if math.isfinite(raw_pp) else math.nan
@@ -776,7 +774,7 @@ def _require_post_protamine_act(engine) -> tuple[bool, str]:
     if latest.ready_at > engine.state.time + 1e-6:
         return False, "Wait for the confirmatory ACT result in Exam & labs"
     if not math.isfinite(latest.act_s) or latest.act_s > 150.0:
-        shown_act = f"{latest.act_s:.0f}" if math.isfinite(latest.act_s) else "--"
+        shown_act = format_unmet_int(latest.act_s, high=150.0)
         return (
             False,
             f"Latest measured ACT: {shown_act}/≤150 s; reassess protamine dosing and recheck ACT",

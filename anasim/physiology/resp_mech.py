@@ -4,7 +4,7 @@ import math
 from bisect import bisect_right
 from typing import TYPE_CHECKING
 
-from anasim.core.utils import clamp
+from anasim.core.utils import clamp_finite
 from anasim.patient.domain import finite_number
 
 from .fatigue import RespiratoryFatigue
@@ -36,8 +36,8 @@ class RespiratoryMechanics:
             raise ValueError("compliance must be greater than zero")
         if resistance <= 0.0:
             raise ValueError("resistance must be greater than zero")
-        if max_inspiratory_pressure < 0.0:
-            raise ValueError("max_inspiratory_pressure must be nonnegative")
+        if max_inspiratory_pressure <= 0.0:
+            raise ValueError("max_inspiratory_pressure must be greater than zero")
         self.resistance = resistance
         self.reference_resistance = resistance  # Before acute airway obstruction.
         self.collapse_resistance = 0.0  # Passive inspiratory pharyngeal Starling collapse
@@ -102,8 +102,14 @@ class RespiratoryMechanics:
         return applied
 
     def _clamp_absorption(self) -> float:
-        self._unrefilled_absorption_l = min(self._unrefilled_absorption_l, max(0.0, -self.volume))
-        return self._unrefilled_absorption_l
+        cur = self._unrefilled_absorption_l
+        if cur <= 0.0:
+            return 0.0
+        cap = -self.volume if self.volume < 0.0 else 0.0
+        if cur > cap:
+            self._unrefilled_absorption_l = cap
+            return cap
+        return cur
 
     def _absolute_volume(self, peep: float) -> float:
         assert self.aeration is not None
@@ -788,8 +794,8 @@ class PatientEffort:
 
     def set_drive(self, rr: float, vt_l: float) -> None:
         """Rate and unassisted volume for the breaths that follow."""
-        self.rr = clamp(float(rr), 0.0, 200.0) if math.isfinite(rr) else 0.0
-        self.target_vt = clamp(float(vt_l), 0.0, 5.0) if math.isfinite(vt_l) else 0.0
+        self.rr = clamp_finite(float(rr), 0.0, 200.0, 0.0)
+        self.target_vt = clamp_finite(float(vt_l), 0.0, 5.0, 0.0)
 
     def note_assistance(self, dt: float, pressure_area: float) -> None:
         """Accumulate delivered airway pressure above PEEP during contraction."""
