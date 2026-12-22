@@ -462,8 +462,10 @@ test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and
   assert.equal($("c-cpb-alarm-mode").hidden, false);
   assert.equal($("c-cpb-alarm-mode").getAttribute("aria-pressed"), "true");
   assert.equal($("c-abg-site-row").hidden, false);
-  assert.match($("ecmo-readout").textContent, /VA ECMO 4\.00 L\/min/);
-  assert.match($("ecmo-readout").textContent, /72%/);
+  const readings = () => $("ecmo-readout").children.map((cell) => [...cell.children].map((part) => part.textContent).join(" "));
+  assert.ok(readings().some((text) => /SvO₂ 72/.test(text)));
+  controls.syncExtracorporeal({ ...vaState, arterial_line_pressure: 320, arterial_line_high: true });
+  assert.ok(readings().some((text) => /Line high 320/.test(text)));
 
   // VA ECMO diff submission sends only changed lv_vent.
   $("c-ecmo-lv-vent").edit("0.8");
@@ -559,37 +561,27 @@ test("labs format site-tagged ABGs and apply rounded H/L flags for ABG, ACT, glu
   controls.acts = [{ drawn_at: 10, ready_at: 70, act_s: 150.4 }];
   await $("c-act").onclick();
   assert.equal(sent.at(-1)[0], "act");
-  const actRows = $("act-results").querySelector("table").tBodies[0].children;
-  assert.equal(actRows.length, 2);
-  assert.equal(actRows[0].children[1].textContent, "512");
-  assert.equal(actRows[0].children[1].className, "abg-high");
-  assert.equal(actRows[1].children[1].textContent, "150");
-  assert.equal(actRows[1].children[1].className, "");
+  const labRow = (id, index = 0) => $(id).querySelector("table").tBodies[0].children[index].children;
+  const act = labRow("act-results");
+  assert.deepEqual([act[1].textContent, act[2].textContent, act[3].textContent], ["≤150", "512", "150"]);
+  assert.deepEqual([act[2].className, act[3].className], ["abg-high", ""]);
 
   // Point-of-care glucose flags >180 high and <70 low, newest first.
   controls.glucoses = [{ drawn_at: 10, ready_at: 20, glucose: 54 }];
   await $("c-glucose").onclick();
   assert.equal(sent.at(-1)[0], "glucose");
-  const glucRows = $("glucose-results").querySelector("table").tBodies[0].children;
-  assert.equal(glucRows.length, 2);
-  assert.equal(glucRows[0].children[1].textContent, "215");
-  assert.equal(glucRows[0].children[1].className, "abg-high");
-  assert.equal(glucRows[0].children[1].querySelector(".abg-flag").textContent, "H");
-  assert.equal(glucRows[1].children[1].textContent, "54");
-  assert.equal(glucRows[1].children[1].className, "abg-low");
-  assert.equal(glucRows[1].children[1].querySelector(".abg-flag").textContent, "L");
+  const gluc = labRow("glucose-results");
+  assert.deepEqual([gluc[2].textContent, gluc[3].textContent], ["215", "54"]);
+  assert.deepEqual([gluc[2].className, gluc[3].className], ["abg-high", "abg-low"]);
+  assert.equal(gluc[2].querySelector(".abg-flag").textContent, "H");
 
   // Coagulation panel cutoffs: INR 0.9-1.2, Fib 2.0-4.0, Plt 150-400.
   controls.coagPanels = [{ drawn_at: 0, ready_at: 60, inr: 1.25, fibrinogen_g_l: 1.8, platelets_10e9_l: 140 }];
   await $("c-coag-panel").onclick();
   assert.equal(sent.at(-1)[0], "coag_panel");
-  const [normalRow, abnormalRow] = $("coag-results").querySelector("table").tBodies[0].children;
-  assert.equal(normalRow.children[1].className, "");
-  assert.equal(normalRow.children[2].className, "");
-  assert.equal(normalRow.children[3].className, "");
-  assert.equal(abnormalRow.children[1].className, "abg-high");
-  assert.equal(abnormalRow.children[2].className, "abg-low");
-  assert.equal(abnormalRow.children[3].className, "abg-low");
+  const coag = [0, 1, 2].map((index) => labRow("coag-results", index));
+  assert.deepEqual(coag.map((row) => row[2].className), ["", "", ""]);
+  assert.deepEqual(coag.map((row) => row[3].className), ["abg-high", "abg-low", "abg-low"]);
 });
 
 test("ROTEM streams progressively from preparing through CT, A5, A10, and APTEM completion", (t) => {
@@ -624,6 +616,19 @@ test("ROTEM streams progressively from preparing through CT, A5, A10, and APTEM 
   const midRows = $("rotem-results").querySelector("table").tBodies[0].children;
   assert.equal(midRows[0].children[4].textContent, "48");
   assert.equal(midRows[0].children[5].textContent, "…");
+  // A clot still growing shows a preliminary MCF below range without calling it low.
+  assert.match(midRows[0].children[6].textContent, /^\*5\d$/);
+  assert.equal($("rotem-summary").hidden, true);
+  assert.match($("rotem-pending").textContent, /Drawn 1:40 · 6:40 \/ 45:00/);
+  assert.equal(midRows[0].children[6].className, "");
+
+  rotemSample.fibtem.mcf_mm = 6;
+  controls.time = 1900; // Past the peak: MCF is final and flagged, ML is still preliminary.
+  controls.showRotems();
+  const peakRows = $("rotem-results").querySelector("table").tBodies[0].children;
+  assert.equal(peakRows[0].children[6].textContent, "64");
+  assert.equal(peakRows[3].children[6].className, "abg-low");
+  assert.match(peakRows[0].children[7].textContent, /^\*/);
 
   controls.time = 2900; // Complete: all metrics and APTEM row populated.
   controls.showRotems();
@@ -701,8 +706,8 @@ test("airway tools and crisis procedures bind, reset on re-bind, and sync state"
 test("neuraxial controls update drug defaults, preserve epidural draft rate, and sync block readouts", async (t) => {
   const { controls, $, sent } = setupControls(t, {
     send: async (name) => (
-      name === "neuraxial_check_level"
-        ? { neuraxial_check: { time: 90, note: "Sensory block to T6 (motor T9, Bromage 3)." } }
+      name === "patient_exam"
+        ? { exam: { time: 90, domain: "neuraxial", title: "Neuraxial", summary: "Sensory T6, motor T9 (Bromage 3)", status: "normal" } }
         : {}
     ),
   });
@@ -731,7 +736,8 @@ test("neuraxial controls update drug defaults, preserve epidural draft rate, and
   $("c-epidural-rate").oninput();
   controls.syncNeuraxial({ active: false, epidural_catheter: false, epidural_rate: 0 });
   assert.equal($("c-epidural-rate").value, "12");
-  controls.syncNeuraxial({ active: true, sensory_label: "T6", epidural_catheter: true, epidural_rate: 8 });
+  controls.syncNeuraxial({ active: true, last_check: null, epidural_catheter: true, epidural_rate: 8 });
+  assert.match($("neuraxial-summary").textContent, /Level not checked/);
   assert.equal($("c-epidural-rate").value, "12");
   controls.syncNeuraxial({ active: false, epidural_catheter: false, epidural_rate: 0 });
   assert.equal($("c-epidural-rate").value, "0");
@@ -748,24 +754,22 @@ test("neuraxial controls update drug defaults, preserve epidural draft rate, and
     ["neuraxial_spinal", { drug: "lidocaine", dose_mg: 50, baricity: "hyperbaric" }],
     ["neuraxial_epidural_bolus", { drug: "lidocaine", volume_ml: 10, concentration_pct: 2, with_epinephrine: true }],
     ["neuraxial_epidural_rate", { ml_hr: 10, drug: "lidocaine", concentration_pct: 0.5 }],
-    ["neuraxial_check_level", undefined],
+    ["patient_exam", { domain: "neuraxial" }],
   ]);
   assert.equal($("c-neuraxial-readout").hidden, false);
-  assert.match($("c-neuraxial-readout").textContent, /1:30.*Sensory block to T6/);
+  assert.match($("c-neuraxial-readout").textContent, /1:30 Sensory T6/);
 
   controls.syncNeuraxial({
-    active: true, sensory_label: "T6", epidural_catheter: true, epidural_rate: 8,
-    last_check: { time: 120, note: "Sensory block to T5 (motor T8, Bromage 3)." },
+    active: true, epidural_catheter: true, epidural_rate: 8, last_check: { time: 90, sensory_label: "T6" },
   });
   assert.equal($("c-epidural-rate").value, "8");
   assert.equal($("c-epidural-stop").hidden, false);
   assert.equal($("c-epidural-remove").hidden, false);
-  assert.match($("neuraxial-summary").textContent, /T6.*8 mL\/hr/);
-  assert.match($("c-neuraxial-readout").textContent, /2:00.*Sensory block to T5/);
+  assert.match($("neuraxial-summary").textContent, /Last level T6.*8 mL\/hr/);
 
   await $("c-epidural-remove").onclick();
   assert.deepEqual(sent.at(-1), ["neuraxial_epidural_catheter", { placed: false }]);
-  controls.syncNeuraxial({ active: true, sensory_label: "T6", epidural_catheter: false, epidural_rate: 0 });
+  controls.syncNeuraxial({ active: true, last_check: null, epidural_catheter: false, epidural_rate: 0 });
   assert.equal($("c-epidural-remove").hidden, true);
 });
 
@@ -784,17 +788,21 @@ test("gas supply binds valve and drive commands and syncs cylinder and degraded 
   controls.syncGasSupply({
     ...BASE_CONTROLS.gas_supply,
     o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: true, o2_cylinder_psig: 1800,
-    o2_cylinder_l: 620, o2_source: "cylinder",
+    o2_source: "cylinder",
     vent_drive_mode: "electric", vent_drive_available: true, vent_drive_l_min: 0,
   });
   assert.match($("gas-supply-summary").textContent, /O₂ cyl/);
-  assert.match($("c-gas-supply-readout").textContent, /Cyl 1800 psig/);
+  assert.equal($("c-o2-pipe-psig").textContent, "0");
+  assert.equal($("c-o2-pipe-psig").className, "bad");
+  assert.equal($("c-o2-cyl-psig").textContent, "1800");
+  assert.equal($("c-o2-cyl-psig").className, "in-use");
+  assert.equal($("c-o2-cyl-valve").getAttribute("aria-label"), "Close O₂ cylinder");
 
-  // Degraded O2 supply with zero flow (o2_available: false, no o2_scale) flags O2 lost and displays open Air/N2O cylinder pressures.
+  // Degraded O2 supply with zero flow (o2_available: false, no o2_scale) flags O2 lost and shows the Air/N2O cylinder pressures.
   controls.syncGasSupply({
     ...BASE_CONTROLS.gas_supply,
     o2_pipeline: true, o2_pipeline_psig: 30, o2_cylinder_open: false, o2_cylinder_psig: 1900,
-    o2_cylinder_l: 620, o2_source: "none", o2_available: false, o2_scale: undefined,
+    o2_source: "none", o2_available: false, o2_scale: undefined,
     air_pipeline: false, air_pipeline_psig: 0, air_cylinder_open: true, air_cylinder_psig: 1500,
     air_source: "cylinder", air_available: true,
     n2o_pipeline: false, n2o_pipeline_psig: 0, n2o_cylinder_open: true, n2o_cylinder_psig: 745,
@@ -804,8 +812,8 @@ test("gas supply binds valve and drive commands and syncs cylinder and degraded 
   assert.match($("gas-supply-summary").textContent, /O₂ lost/);
   assert.match($("gas-supply-summary").textContent, /Air cyl/);
   assert.match($("gas-supply-summary").textContent, /N₂O cyl/);
-  assert.match($("c-gas-supply-readout").textContent, /Air 0 \/ cyl 1500 psig/);
-  assert.match($("c-gas-supply-readout").textContent, /N₂O 0 \/ cyl 745 psig/);
+  assert.equal($("c-air-cyl-psig").textContent, "1500");
+  assert.equal($("c-n2o-cyl-psig").textContent, "745");
 });
 
 test("temporary pacemaker binds commands and enforces transcutaneous vs epicardial route limits", async (t) => {
@@ -1025,7 +1033,7 @@ test("completed heparinized ROTEM with flatlined INTEM retains heparin-effect su
   controls.rotemRenderKey = null;
   controls.time = 3000;
   controls.showRotems();
-  assert.match($("rotem-summary").textContent, /0\.14 \(heparin effect\)/);
+  assert.match($("rotem-summary").textContent, /Heparin effect .*0\.14/);
 });
 
 test("infusion-only and zero-default bolus drug cards omit or leave bolus inputs non-required", (t) => {

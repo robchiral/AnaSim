@@ -3,6 +3,12 @@ import { activeAlarmSignatures, HIGH_PRIORITY_ALARMS } from "./alarms.js";
 import { $, minutesSeconds, setText } from "./display.js";
 
 const PULSE_GAP_S = 0.25;
+// Small Web Audio lookahead absorbs 50 ms tick quantization so beats play at
+// their modeled spacing; pulses arriving later than MAX_PULSE_LAG_S are dropped
+// instead of bunching into the next beat as a double burst.
+const PULSE_LOOKAHEAD_S = 0.04;
+const MAX_PULSE_LAG_S = 0.15;
+const CLOCK_ADAPT_MIN_S = 0.05;
 // IEC 60601-1-8 bursts: high priority is 3 + 2 pulses twice (10 pulses), medium is 3 pulses.
 const HIGH_PRIORITY_BURST = [0, 0.18, 0.36, 0.72, 0.9, 1.5, 1.68, 1.86, 2.22, 2.4];
 const HIGH_PRIORITY_PULSE_S = 0.1;
@@ -67,6 +73,7 @@ export class MonitorAudio {
     if (!enabled) {
       clearInterval(this.timer);
       this.timer = null;
+      this.resetPulseTracker(this.snapshot?.time ?? -Infinity);
       this.stopNotes();
       this.syncSilenceTimer();
       return;
@@ -152,13 +159,39 @@ export class MonitorAudio {
     this.stopPlayback();
   }
 
-  stopPlayback() {
-    this.snapshot = null;
+  resetWaveState() {
     this.previous = null;
     this.peak = 0;
     this.rising = false;
-    this.lastSampleTime = -Infinity;
+  }
+
+  resetPulseTracker(lastSampleTime = -Infinity) {
+    this.resetWaveState();
+    this.lastSampleTime = lastSampleTime;
+    this.clockSim = null;
+    this.clockAudio = null;
+    this.clockSpeed = null;
+    this.clockRate = null;
+    this.lastClockSim = null;
+    this.lastClockAudio = null;
+    this.clockLate = false;
+  }
+
+  anchorClock(simTime, audioTime, speed) {
+    this.clockSim = simTime;
+    this.clockAudio = audioTime;
+    this.clockSpeed = speed;
+    this.clockRate = speed;
+    this.lastClockSim = simTime;
+    this.lastClockAudio = audioTime;
+    this.clockLate = false;
+  }
+
+  stopPlayback() {
+    this.snapshot = null;
+    this.resetPulseTracker();
     this.lastPulse = -Infinity;
+    this.prevPulse = -Infinity;
     this.nextAlarm = 0;
     this.lastAlarmHighPriority = false;
     if (this.timer !== null) {
@@ -176,32 +209,56 @@ export class MonitorAudio {
     this.receivedAt = wallNow;
     this.refresh(wallNow);
     if (!this.playing(wallNow) || snap.vitals.spo2 === null) {
-      this.previous = null;
-      this.peak = 0;
-      this.rising = false;
-      this.lastSampleTime = snap.time;
+      this.resetPulseTracker(snap.time);
       this.stopNotes("pulse");
       return;
     }
 
+    const now = this.context.currentTime;
+    const speed = snap.speed > 0 && Number.isFinite(snap.speed) ? snap.speed : 1;
+    if (previousTime === undefined) {
+      // Skip replayed sweeps on the first snapshot; anchor the live clock here.
+      this.resetWaveState();
+      this.lastSampleTime = snap.time;
+      this.anchorClock(snap.time, now, speed);
+      return;
+    }
+
+    if (this.clockAudio === null || this.clockSpeed !== speed || snap.time < this.lastClockSim) {
+      this.anchorClock(snap.time, now, speed);
+    }
+
+    let snapSlip = 0;
+    let expectedSnap = this.clockAudio;
+    const simAdvanced = snap.time > this.lastClockSim;
+    if (simAdvanced) {
+      expectedSnap = this.clockAudio + (snap.time - this.clockSim) / this.clockRate;
+      snapSlip = now - expectedSnap;
+      if (snapSlip <= 0) {
+        // Snap down to live before scheduling so queued ticks never push pulses into the future.
+        this.anchorClock(snap.time, now, speed);
+        expectedSnap = now;
+        snapSlip = 0;
+      }
+    }
+
     const values = snap.waves.pleth;
-    let pulse = false;
+    const staleCutoff = snap.time - STALE_MS / 1000 * speed;
+    let pulseTime = null;
     for (let i = 0; i < values.length; i++) {
       const time = snap.time - (values.length - 1 - i) * this.sampleInterval;
       // Replayed sweeps and delayed batches must not produce old pulse tones.
-      if (previousTime === undefined || time <= this.lastSampleTime + 1e-6 ||
-          time < snap.time - STALE_MS / 1000 * snap.speed) continue;
+      if (time <= this.lastSampleTime + 1e-6 || time < staleCutoff) continue;
       const value = values[i];
       if (!Number.isFinite(value)) {
-        this.previous = null;
-        this.rising = false;
+        this.resetWaveState();
         this.lastSampleTime = time;
         continue;
       }
-      if (time - this.lastSampleTime > this.sampleInterval * 1.5) this.previous = null;
+      if (time - this.lastSampleTime > this.sampleInterval * 1.5) this.resetWaveState();
       // The trough must be below the dicrotic notch before another upstroke counts.
       if (this.previous !== null && value > this.previous && !this.rising && this.previous < this.peak * 0.35) {
-        pulse = true;
+        pulseTime = time;
         this.peak = value;
       }
       this.rising = this.previous !== null && value > this.previous;
@@ -209,11 +266,42 @@ export class MonitorAudio {
       this.previous = value;
       this.lastSampleTime = time;
     }
-    const now = this.context.currentTime;
-    if (pulse && Number(this.sliders.pulse.value) > 0 && now - this.lastPulse >= PULSE_GAP_S) {
-      const saturation = Math.min(100, Math.max(50, snap.vitals.spo2));
-      this.tone("pulse", 450 * 2 ** ((saturation - 90) / 30), now, 0.12);
-      this.lastPulse = now;
+
+    if (pulseTime !== null && Number(this.sliders.pulse.value) > 0) {
+      const expectedAudio = this.clockAudio + (pulseTime - this.clockSim) / this.clockRate;
+      const pulseLag = now - expectedAudio;
+      if (pulseLag <= MAX_PULSE_LAG_S) {
+        const startTime = Math.max(now, expectedAudio + PULSE_LOOKAHEAD_S);
+        if (startTime - this.lastPulse >= PULSE_GAP_S) {
+          const saturation = Math.min(100, Math.max(50, snap.vitals.spo2));
+          this.tone("pulse", 450 * 2 ** ((saturation - 90) / 30), startTime, 0.12);
+          this.prevPulse = this.lastPulse;
+          this.lastPulse = startTime;
+        }
+      }
+    }
+
+    if (simAdvanced) {
+      if (snapSlip > 0) {
+        const wallElapsed = Math.max(0, now - this.lastClockAudio);
+        if (snapSlip <= CLOCK_ADAPT_MIN_S) {
+          this.clockSim = snap.time;
+          this.clockAudio = expectedSnap + Math.min(snapSlip, 0.2 * wallElapsed);
+          this.clockLate = false;
+        } else {
+          // Hold the anchor on the first sudden stall so queued ticks cannot pull it
+          // forward; adapt on subsequent ticks once real wall time confirms steady lag.
+          if (this.clockLate && wallElapsed > 0) {
+            const measuredRate = (snap.time - this.lastClockSim) / wallElapsed;
+            this.clockSim = snap.time;
+            this.clockAudio = expectedSnap + Math.min(snapSlip, 2 * wallElapsed);
+            this.clockRate += 0.5 * (Math.min(speed, Math.max(0.05, measuredRate)) - this.clockRate);
+          }
+          this.clockLate = true;
+        }
+      }
+      this.lastClockSim = snap.time;
+      this.lastClockAudio = now;
     }
   }
 
@@ -377,6 +465,9 @@ export class MonitorAudio {
       // Disconnect immediately, including notes scheduled later in an alarm burst.
       oscillator.disconnect();
       this.notes.delete(oscillator);
+    }
+    if ((!channel || channel === "pulse") && this.context && this.lastPulse > this.context.currentTime) {
+      this.lastPulse = this.prevPulse;
     }
   }
 }

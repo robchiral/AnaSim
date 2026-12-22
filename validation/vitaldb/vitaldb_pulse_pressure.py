@@ -193,15 +193,12 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
 def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
-    lines = report_header("VitalDB pulse pressure, SBP/DBP, and CVP", settings) + [
-        "## Methods", "",
-        "Compares awake pre-induction cuff SBP, DBP, and pulse pressure (NIBP_SBP - NIBP_DBP) across",
-        "retained TIVA and sevoflurane cases against AnaSim's ArterialWaveformRenderer resting Windkessel/arterial",
-        "compliance curve (Franklin 1997; Langewouters 1984), and evaluates intraoperative invasive arterial",
-        "pulse pressure (at matched MAP) and CVP during untreated surgery.", "",
-        f"Candidate retained cases: {data['eligible']}. With valid pre-induction SBP/DBP: {len(rows)}.", "",
-        "## Awake pre-induction pulse pressure (model minus recorded)", "",
-        "| Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error, mmHg (95% CI) | SBP error (mmHg) | DBP error (mmHg) |",
+    lines = report_header("VitalDB pulse pressure, SAP/DAP, and CVP", settings) + [
+        "Awake pre-induction cuff SAP, DAP, and PP against `ArterialWaveformRenderer` resting arterial compliance, plus MAP- and HR-matched intraoperative arterial catheter PP and CVP during surgery without vasoactive drugs. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
+        "",
+        f"Candidate retained cases: {data['eligible']}. With valid pre-induction SAP/DAP: {len(rows)}.", "",
+        "## Awake pre-induction pulse pressure (predicted minus measured)", "",
+        "| Subgroup | n | Measured PP (mmHg) | Predicted PP (mmHg) | PP error, mmHg (95% CI) | SAP error (mmHg) | DAP error (mmHg) |",
         "|---|---:|---:|---:|---|---|---|",
     ]
     groups = [
@@ -231,12 +228,12 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     art = [r for r in rows if r.get("intraop")]
     if art:
         lines += [
-            "", "## Intraoperative invasive arterial pulse pressure (untreated surgery, MAP-matched)", "",
-            "| Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error, mmHg (95% CI) |",
+            "", "## Intraoperative arterial catheter pulse pressure (without vasoactive drugs, MAP- and HR-matched)", "",
+            "| Subgroup | n | Measured PP (mmHg) | Predicted PP (mmHg) | PP error, mmHg (95% CI) |",
             "|---|---:|---:|---:|---|",
         ]
         for label, g in [
-            ("All untreated arterial", art),
+            ("All arterial without vasoactive drugs", art),
             ("Age under 60", [r for r in art if r["age"] < 60]),
             ("Age 60 and over", [r for r in art if r["age"] >= 60]),
             ("MAP under 75 mmHg", [r for r in art if r["intraop"]["obs_map"] < 75.0]),
@@ -257,9 +254,9 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         mod_c = float(np.median([c["predicted"] for c in cvps]))
         err_c = [c["predicted"] - c["observed"] for c in cvps]
         lines += [
-            "", "## Intraoperative CVP (untreated surgery)", "",
-            f"n={len(cvps)}: median recorded {obs_c:.1f} vs model RAP {mod_c:.1f} mmHg "
-            f"(error {mean_ci(err_c, rng, include_n=False)} mmHg).",
+            "", "## Intraoperative CVP (without vasoactive drugs)", "",
+            f"n={len(cvps)}: median measured {obs_c:.1f} vs predicted RAP {mod_c:.1f} mmHg, "
+            f"mean error {mean_ci(err_c, rng, include_n=False)} mmHg.",
         ]
 
     return "\n".join(lines + report_footer(data["exclusions"]))

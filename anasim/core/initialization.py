@@ -204,6 +204,7 @@ def _initialize_steady_state(engine: SimulationEngine) -> None:
     targets = _solve_startup_targets(engine, profile, nominal_patient=nominal_patient)
 
     engine.state.airway_mode = AirwayType.ETT
+    runtime_core.update_airway_complications(engine, 0.0)
     engine.resp.state.apnea = True
     _configure_controlled_ventilation(engine, targets)
     nominal_pk, seeded_tci = _seed_steady_state_subsystems(
@@ -684,6 +685,7 @@ def _run_hidden_settle(
                     if ref_model is not engine.pk[key]:
                         ref_model.step(step_dt, rate)
         fi_sevo, fi_n2o = runtime_core.step_machine(engine, step_dt)
+        runtime_core.update_airway_complications(engine, 0.0)
         runtime_core.step_pk(engine, step_dt, fi_sevo, fi_n2o, engine.state.co)
         engine._tol_current = projection_core.stimulus_tolerance(engine)
         spec = engine.disturbances.spec

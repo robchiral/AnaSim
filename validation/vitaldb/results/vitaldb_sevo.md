@@ -2,28 +2,16 @@
 
 Generated 2026-12-19.
 
-## Methods
-
-Propofol runs over 20 s, starting 30 s after the time at which model BIS would first fall below
-60 when recorded BIS does. Fentanyl is given 2 minutes earlier. Recorded inspired sevoflurane and remifentanil
-pumps are replayed, with sustained surgical stimulation from incision. Pre-intubation bag-mask ventilation starts from Primus airway pressure/TV (median 95 s, n=124/136), pausing for laryngoscopy/intubation stimulation 30 s before ETT mechanical ventilation with recorded VT, RR, and PEEP (median PEEP 5 cmH2O) starts at Primus ventilator onset (median 202 s, Primus-detected in 136/136; fallback 210 s).
-Eligibility covers all unique-subject oral single-lumen general anesthetics inside AnaSim's
-patient domain (ASA 1-3, normotensive and hypertensive), wiring recorded preop hemoglobin (134/136)
-and Cockcroft-Gault CrCl (135/136).
-
-From propofol to incision, each cuff reading is compared with model MAP averaged over the 40 s
-before the reading appears. A patient's readings stop at the first one with MAP below 65 mmHg, SBP below 90, or
-HR below 45. A likelihood fit with a patient offset and reading noise gives the mean error (model minus recorded),
-with 95% intervals from 500 patient bootstrap resamples.
+20-s propofol bolus inferred from measured BIS shifted +30 s, with fentanyl 2 min earlier and recorded inspired sevoflurane and remifentanil across ASA 1-3 cases, passing preop Hb (134/136), CrCl (135/136), and type 2 diabetes status. Pre-intubation bag-mask ventilation starts once Primus plateau pressure reaches 8 cmH₂O and TV reaches 150 mL, median 95 s in 124/136 cases, and pauses for laryngoscopy stimulation 30 s before mechanical ventilator onset. ETT ventilation replays recorded VT, RR, and PEEP, median 5 cmH₂O, starting at Primus ventilator onset, median 202 s, detected in 136/136 cases with a 210 s fallback. Pre-incision cuff MAP uses the preceding 40-s mean and stops at `MAP < 65`, `SAP < 90`, or `HR < 45`. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.
 
 Eligible candidates: 993. Retained: 136 (80 with fentanyl, 51 with remifentanil).
 
 | Patients | n | Readings | Mean error, mmHg (95% CI) | Patient SD | Reading SD |
 |---|---:|---:|---|---:|---:|
 | All patients | 136 | 753 | -1.0 (-2.7 to 0.6) | 7.5 | 14.9 |
-| Legacy core (open supine, age ≤ 70, ASA 1-2, normotensive, BMI ≤ 32) | 29 | 168 | 0.8 (-2.3 to 3.4) | 6.1 | 14.4 |
-| Untreated | 57 | 388 | -3.4 (-5.8 to -0.7) | 7.5 | 15.6 |
-| Pressor-treated | 79 | 365 | 1.1 (-1.2 to 3.1) | 7.2 | 14.1 |
+| Legacy core (open supine, age ≤ 70, weight ≤ 100 kg, ASA 1-2, normotensive, BMI ≤ 32) | 29 | 168 | 0.8 (-2.3 to 3.4) | 6.1 | 14.4 |
+| No vasoactive drug | 57 | 388 | -3.4 (-5.8 to -0.7) | 7.5 | 15.6 |
+| Vasoactive-treated | 79 | 365 | 1.1 (-1.2 to 3.1) | 7.2 | 14.1 |
 | Normotensive | 100 | 607 | -2.1 (-4.2 to -0.2) | 7.8 | 15.4 |
 | Hypertensive | 36 | 146 | 2.6 (-0.3 to 5.7) | 5.6 | 12.5 |
 | ASA 1-2 | 128 | 717 | -1.1 (-3.1 to 0.6) | 7.6 | 15.1 |
@@ -40,11 +28,11 @@ Eligible candidates: 993. Retained: 136 (80 with fentanyl, 51 with remifentanil)
 
 By time after propofol, all patients: before 10 min -1.5 (-3.3 to 0.2); from 10 min 1.2 (-2.3 to 4.1) mmHg.
 
-5-fold stratified fold means: -1.4, 1.8, -0.4, -2.3, -2.7 mmHg (mean -1.0, SD 1.8).
+Fivefold stratified fold means: -1.4, 1.8, -0.4, -2.3, -2.7 mmHg (mean -1.0, SD 1.8).
 
 Change in MAP from pre-induction, all readings without stopping, median (IQR):
 
-| Measure | Patients | Recorded | Model | Mean err, unstopped (mmHg) | Mean err, stop-rule (mmHg) |
+| Measure | Patients | Measured | Predicted | Mean err, unstopped (mmHg) | Mean err, stopping rule (mmHg) |
 |---|---:|---|---|---|---|
 | 1-2 min | 86 | -17% (-25 to -6) | -15% (-18 to -12) | -1.0 (-3.7 to 2.0) | -1.1 (-4.8 to 1.6) |
 | 2-5 min | 123 | -15% (-25 to -5) | -15% (-20 to -6) | -1.4 (-4.4 to 1.5) | -0.9 (-3.5 to 2.0) |
@@ -53,45 +41,32 @@ Change in MAP from pre-induction, all readings without stopping, median (IQR):
 | lowest in 10 min | 136 | -29% (-36 to -20) | -20% (-26 to -17) | - | - |
 | 10 min before incision | 82 | -27% (-32 to -18) | -22% (-26 to -18) | - | - |
 
-End-tidal sevoflurane before incision, median: recorded 1.60%, model 1.61% (n=127).
+End-tidal sevoflurane before incision, median: measured 1.60 vol%, predicted 1.61 vol% (n=127).
 
-End-tidal sevoflurane surgery, median: recorded 1.90%, model 1.97% (n=124).
+End-tidal sevoflurane surgery, median: measured 1.90 vol%, predicted 1.97 vol% (n=124).
 
-ECG HR error (model minus recorded, per-patient medians, untreated): 0-5 min 0.9 (-1.1 to 3.1), n=57; 5-10 min -2.7 (-6.1 to 0.8), n=57; 10 min to incision 2.2 (-0.2 to 5.1), n=56 bpm.
+ECG HR error (predicted minus measured, per-patient medians, without vasoactive drugs): 0-5 min 0.9 (-1.1 to 3.1), n=57; 5-10 min -2.7 (-6.1 to 0.8), n=57; 10 min to incision 2.2 (-0.2 to 5.1), n=56 bpm.
 
 ## Surgery
 
-Primary cohort (untreated patients with BIS-timed induction, from 15 min after incision to end of surgery; arterial MAP used when recorded):
+Primary cohort: patients without vasoactive drugs and with BIS-timed induction, from 15 min after incision to the end of surgery. Arterial catheter MAP is used when recorded:
 
 | Procedure | n | MAP error, mmHg (95% CI) | HR error, bpm (95% CI) |
 |---|---:|---|---|
-| All untreated | 48 | -1.2 (-5.2 to 2.9) | 1.7 (-1.3 to 4.8) |
+| All without vasoactive drugs | 48 | -1.2 (-5.2 to 2.9) | 1.7 (-1.3 to 4.8) |
 | Open, supine | 16 | 5.4 (-1.7 to 12.4) | 6.5 (-0.6 to 13.0) |
 | Laparoscopic or robotic, supine | 7 | -2.4 (-8.6 to 5.9) | -3.7 (-8.6 to 0.7) |
 | Other positions | 25 | -5.2 (-11.3 to 1.0) | 0.1 (-4.0 to 3.7) |
 
-Extended untreated surgery cohort (including cases without pre-induction BIS fall, replayed from pre-sevoflurane baseline; n=171, +123 added):
+Extended surgery cohort without vasoactive drugs: adds cases that have a BIS track without a pre-induction BIS fall, replayed from pre-sevoflurane baseline (n=171, +123 added):
 
 | Procedure | n | MAP error, mmHg (95% CI) | HR error, bpm (95% CI) |
 |---|---:|---|---|
-| All untreated | 171 | -1.6 (-3.8 to 0.5) | 2.2 (0.1 to 4.1) |
+| All without vasoactive drugs | 171 | -1.6 (-3.8 to 0.5) | 2.2 (0.1 to 4.1) |
 | Open, supine | 54 | 0.4 (-3.6 to 4.5) | 2.5 (-0.9 to 5.9) |
 | Laparoscopic or robotic, supine | 51 | -2.8 (-6.6 to 1.8) | -1.5 (-4.3 to 1.7) |
 | Other positions | 66 | -2.4 (-6.3 to 0.8) | 4.7 (1.6 to 8.2) |
 
-Exclusions:
+Exclusions: delivery replay outside recorded interval: 84; incomplete input history: 203; insufficient HR before induction: 1; insufficient or invalid sevoflurane: 3; less than five minutes from induction to incision: 7; model BIS does not fall below 60: 10; nitrous oxide exposure: 6; no BIS fall from awake values: 493; no cuff MAP within 15 minutes before induction: 20; no valid BIS: 25; sevoflurane before induction: 5.
 
-- delivery replay outside recorded interval: 84
-- incomplete input history: 203
-- insufficient HR before induction: 1
-- insufficient or invalid sevoflurane: 3
-- less than five minutes from induction to incision: 7
-- model BIS does not fall below 60: 10
-- nitrous oxide exposure: 6
-- no BIS fall from awake values: 493
-- no cuff MAP within 15 minutes before induction: 20
-- no valid BIS: 25
-- sevoflurane before induction: 5
-
-Source: [Lee et al., Scientific Data, 2022](https://doi.org/10.1038/s41597-022-01411-5). VitalDB data are used under CC BY-NC-SA 4.0
-and its data use agreement.
+Source: [VitalDB](https://doi.org/10.1038/s41597-022-01411-5), Lee et al., *Scientific Data* 2022, CC BY 4.0.

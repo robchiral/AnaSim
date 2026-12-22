@@ -293,16 +293,11 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
     lines = report_header("VitalDB continuous vasopressor infusions", settings) + [
-        "## Methods", "",
-        "Replays eligible unique-subject domain cases (ASA 1-4, no RBC/FFP transfusion, EBL <= 1500 mL)",
-        "receiving a single continuous Orchestra norepinephrine (20 mcg/mL) or phenylephrine (100 mcg/mL)",
-        "infusion with invasive arterial MAP (Solar8000/ART_MBP) and ECG HR. Each case is run both with",
-        "the recorded pump infusion and as a zero-pressor counterfactual. Steady-state errors reflect",
-        "confounding by indication because pressors are started and titrated upward in patients who are",
-        "already more hypotensive than typical population predictions.", "",
+        "Single continuous Orchestra norepinephrine at 20 µg/mL or phenylephrine at 100 µg/mL with arterial catheter MAP and ECG HR in ASA 1-4 cases without RBC/FFP transfusion or EBL over 1500 mL. Replays pair recorded infusions with no-vasopressor counterfactuals because steady-state errors are confounded by indication. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs (event-level CIs across patients for step-ups).",
+        "",
         f"Eligible candidates: {data['eligible']}. Retained: {len(rows)}.", "",
-        "## Active infusion steady state (model minus recorded)", "",
-        "| Drug | n | Median rate (mcg/kg/min) | MAP err WITH pressor (mmHg) | MAP err WITHOUT pressor (mmHg) | Modeled MAP gain (mmHg) | HR err WITH (bpm) | HR delta WITH-WITHOUT (bpm) |",
+        "## Active infusion steady state (predicted minus measured)", "",
+        "| Drug | n | Median rate (µg/kg/min) | MAP err WITH vasopressor (mmHg) | MAP err WITHOUT vasopressor (mmHg) | Predicted MAP gain (mmHg) | HR err WITH (bpm) | HR delta WITH-WITHOUT (bpm) |",
         "|---|---:|---:|---|---|---|---|---|",
     ]
     for drug, label in (("nore", "Norepinephrine"), ("phenyl", "Phenylephrine")):
@@ -330,11 +325,11 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         any_steps = True
         med_d = float(np.median([s["delta_ug_kg_min"] for s in steps]))
         lines.append(
-            f"- **{label}** ({len(steps)} step-ups, median +{med_d:.3f} mcg/kg/min): "
-            f"recorded dMAP {mean_ci([s['obs_dmap'] for s in steps], rng, include_n=False)} vs "
-            f"model dMAP {mean_ci([s['mod_dmap'] for s in steps], rng, include_n=False)} mmHg; "
-            f"recorded dHR {mean_ci([s['obs_dhr'] for s in steps], rng, include_n=False)} vs "
-            f"model dHR {mean_ci([s['mod_dhr'] for s in steps], rng, include_n=False)} bpm."
+            f"- **{label}** ({len(steps)} step-ups, median +{med_d:.3f} µg/kg/min): "
+            f"measured dMAP {mean_ci([s['obs_dmap'] for s in steps], rng, include_n=False)} vs "
+            f"predicted dMAP {mean_ci([s['mod_dmap'] for s in steps], rng, include_n=False)} mmHg; "
+            f"measured dHR {mean_ci([s['obs_dhr'] for s in steps], rng, include_n=False)} vs "
+            f"predicted dHR {mean_ci([s['mod_dhr'] for s in steps], rng, include_n=False)} bpm."
         )
     if not any_steps:
         lines.append("No isolated step-ups met the 3-minute quiet-baseline criteria.")

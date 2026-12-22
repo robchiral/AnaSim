@@ -374,7 +374,8 @@ intubation pressor and heart-rate surges through catecholamine suppression
 2025) while adding spinal alpha-2 to mu-opioid intubation blunting (Kunisawa
 2009; Lawrence and De Lange 1997). Emergence through Stage II light anesthesia
 with a tracheal tube in place and recovered neuromuscular transmission triggers
-tracheal-tube bucking and coughing with transient pressor and heart-rate surges
+tracheal-tube bucking and coughing with active expiratory pressure surges that
+spike airway pressure alongside transient pressor and heart-rate surges
 that opioids, lidocaine, and dexmedetomidine attenuate (IV lidocaine versus
 remifentanil in Lee 2011; topical laryngotracheal lidocaine in Minogue 2004;
 remifentanil in Lee 2009a; dexmedetomidine in Güler 2005). Smooth tracheal extubation uses a lower
@@ -1975,15 +1976,28 @@ clinical analyzers, sitting near 0 mmol/L in nonpregnant adults and around
 ## Respiratory mechanics and aeration
 
 The [mechanics model](../anasim/physiology/resp_mech.py) combines airway
-resistance, compliance, tissue viscoelasticity (Jonson 1993; D'Angelo 1991),
-and inspiratory muscle pressure, scaled to body size (anesthetized paralyzed
-obesity data in Pelosi 1998 and Behazin 2010), term pregnancy chest-wall
-stiffening with preserved lung compliance (Gee 1967; Marx 1970), and calibrated
-lung conditions. Alveolar pressure (including trapped auto-PEEP during severe
-expiratory obstruction, rather than proximal pressure behind an obstructed
-airway) transmits to the pleural space in proportion to chest-wall-to-total
-elastance (Jardin 1985a), setting the intrathoracic pressure transmitted to
-venous return.
+resistance, compliance, tissue viscoelasticity (Jonson 1993; D'Angelo 1991,
+keeping viscoelastic-to-static elastance proportional while prolonging the
+relaxation time constant during parenchymal ARDS shunt or alveolar flooding per
+Eissa 1991),
+and inspiratory and active expiratory muscle pressure, scaled to body size
+(anesthetized paralyzed obesity data in Pelosi 1998 and Behazin 2010), term
+pregnancy chest-wall stiffening with preserved lung compliance (Gee 1967; Marx
+1970), and calibrated lung conditions. Intrinsic airway resistance combines with
+device-specific linear and flow-dependent quadratic Rohrer resistance across
+endotracheal tubes, supraglottic airways, and small-lumen cricothyrotomy
+cannulas, with higher inspiratory than expiratory turbulent pressure
+drop across tracheal tubes that balances rising late-expiratory intrinsic
+time constants during passive deflation (Wright 1989; Guttmann 1993, 1995).
+Compared with an endotracheal tube, a supraglottic airway lowers inspiratory
+resistance and peak airway pressure (paralyzed LMA versus ETT data in Berry
+1999) while retaining a calibrated expiratory glottic resistance across the
+unbypassed vocal cords, and extrathoracic tube resistance remains downstream of
+intrathoracic equal-pressure-point flow limitation. Alveolar pressure (including
+trapped auto-PEEP during severe expiratory obstruction, rather than proximal
+pressure behind an obstructed airway) transmits to the pleural space in
+proportion to chest-wall-to-total elastance (Jardin 1985a), setting the
+intrathoracic pressure transmitted to venous return.
 
 Ventilator assistance lowers inspiratory muscle effort, though intrinsic PEEP
 remains a calibrated inspiratory threshold load on patient-triggered breaths
@@ -2422,11 +2436,24 @@ breaths. Pressure-volume and flow-volume loops use synchronized pressure, flow,
 and volume and clear when the airway disconnects. Plateau pressure is reported
 only during an inspiratory pause with negligible flow and relaxed respiratory
 muscles. Displayed PEEP reflects airway pressure, while intrinsic PEEP affects
-plateau pressure and residual flow.
+plateau pressure and residual flow. During slow passive expiration,
+end-expiratory pauses, and zero-flow inspiratory holds on a sealed airway,
+pulsatile native pulmonary blood flow adds cardiac-synchronous airway flow,
+pressure, and late-expiratory capnogram oscillations (calibrated to closed-chest
+baseline and cardiopulmonary-bypass weaning pulsatile pulmonary blood flow data
+in Tusman 2009) that disappear during pulseless arrest, nonpulsatile bypass,
+chest compressions, or esophageal intubation.
 
-[Capnography](../anasim/monitors/capno.py) models dead-space transit time and
-analyzer delay. Phase III upslope scales with EtCO₂ across breaths and steepens
-with obstructive airway disease (Yaron 1996), a rolling peak window holds
+[Capnography](../anasim/monitors/capno.py) models dead-space transit time,
+Y-piece sampling-port reversal washout, ongoing expiratory alveolar CO₂ rise
+(DuBois 1952), and analyzer delay. Obstructive airway
+disease widens the Phase II transition and steepens the Phase III upslope, which
+also scales with EtCO₂ across breaths (Yaron 1996); reversible dependent
+small-airway closure (Verscheure 2016) and late pregnancy (Bhavani-Shankar 1992)
+add milder physiological Phase III steepening, and term pregnancy narrows the
+baseline PaCO₂-to-EtCO₂ gradient (Bhavani-Shankar 1992). Sub-dead-space
+diaphragmatic clefts in late Phase III rebound across a narrow airway front, a
+rolling peak window holds
 full-breath readings across shallow interposed breaths, shallow sub-dead-space
 breaths refresh the trace without reporting false full-breath readings, and the
 no-breath timeout extends automatically at slow rates. End-tidal oxygen and
@@ -2673,7 +2700,9 @@ Alongside the 2-minute coagulation panel, Exam & labs provides live-streaming
 rotational thromboelastometry (ROTEM: EXTEM, INTEM, HEPTEM, FIBTEM, APTEM; 60 s
 prep, 45 min live run) that progressively posts CT, CFT, alpha angle, A5, A10,
 live MCF, and live ML along a smooth unimodal curve so slow non-lytic clots
-never report false hyperfibrinolysis. Clot firmness combines additive fibrin and
+never report false hyperfibrinolysis. As on the ROTEM delta, an asterisk marks
+preliminary MCF and ML, and a low MCF is flagged only once the clot stops
+growing. Clot firmness combines additive fibrin and
 platelet shear elasticity at 37 °C (Whiting and DiNardo 2014; Schöchl 2010;
 pediatric correlation in Haas 2012; cardiac-surgery thresholds in Weber 2012;
 trauma VHA guidance in Baksaas-Aasen 2021). The five channels distinguish
@@ -2726,9 +2755,10 @@ rather than the lungs, leaving alveolar ventilation at zero and returning only a
 small passive expired volume to spirometry (calibrated to the low passive return
 of 35 to 46 mL, up to 13% of delivered tidal volume, measured in surgical
 patients in Sum-Ping 1989). If prior mask ventilation insufflated expired gas
-into the stomach, initial breaths show attenuated, rapidly decaying capnography
-that washes out below 7.5 mmHg within a few breaths (Linko 1983; PUMA consensus
-in Chrimes 2022); without prior mask ventilation, exhaled CO₂ is zero from the
+into the stomach, initial breaths show attenuated, monotonically decaying
+capnography from the first breath that washes out below 7.5 mmHg within a few
+breaths (Linko 1983; Bhavani-Shankar 1992; PUMA consensus in Chrimes 2022);
+without prior mask ventilation, exhaled CO₂ is zero from the
 first breath. Because a preoxygenated lung holds oxygen for minutes before pulse
 oximetry falls, capnography and returned tidal volume are the primary detection
 cues, and immediate removal of an esophageal tube incurs no extubation safety

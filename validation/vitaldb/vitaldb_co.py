@@ -225,26 +225,22 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     untreated = [r for r in rows if not r["treated"]]
     paired = [r for r in untreated if r.get("before_incision") and r.get("surgery")]
     lines = report_header("VitalDB cardiac output, stroke volume, and SVR", settings) + [
-        "## Methods", "",
-        "Replays all eligible unique-subject domain cases (ASA 1-3, no vasoactive infusions or transfusion,",
-        "EBL <= 500 mL) recording EV1000 or Vigileo continuous CO and SV. Because pulse-contour CO monitors",
-        "are uncalibrated and typically placed after induction, the primary endpoint is the paired percentage",
-        "change from the pre-incision window to surgery (>= 15 min after incision) in untreated patients.",
-        "Derived SVR uses MAP / CO (Wood units) alongside EV1000 SVR when recorded.", "",
+        "EV1000 and Vigileo continuous CO and SV replays in ASA 1-3 cases without vasoactive infusions, transfusion, or EBL over 500 mL. Because pulse contour CO is uncalibrated, the primary endpoint is the mean paired pre-incision to surgery percentage change at least 15 min after incision; derived SVR uses MAP / CO in Wood units. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
+        "",
         f"Eligible candidates: {data['eligible']}. Retained: {len(rows)} "
         f"(TIVA: {sum(r['modality'] == 'TIVA' for r in rows)}, "
         f"Sevoflurane: {sum(r['modality'] == 'Sevoflurane' for r in rows)}; "
-        f"untreated: {len(untreated)}, paired pre-incision + surgery: {len(paired)}).", "",
+        f"without vasoactive drugs: {len(untreated)}, paired pre-incision and surgery: {len(paired)}).", "",
     ]
 
     if paired:
         lines += [
-            "## Pre-incision to surgery relative changes (untreated, paired)", "",
-            "| Subgroup | n | dMAP rec / mod (%) | dHR rec / mod (%) | dCO rec / mod (%) | dSV rec / mod (%) | dSVR rec / mod (%) |",
+            "## Pre-incision to surgery mean relative changes (without vasoactive drugs, paired)", "",
+            "| Subgroup | n | dMAP meas / pred (%) | dHR meas / pred (%) | dCO meas / pred (%) | dSV meas / pred (%) | dSVR meas / pred (%) |",
             "|---|---:|---|---|---|---|---|",
         ]
         groups = [
-            ("All paired untreated", paired),
+            ("All paired without vasoactive drugs", paired),
             ("TIVA, all", [r for r in paired if r["modality"] == "TIVA"]),
             ("TIVA, Open supine", [r for r in paired if r["modality"] == "TIVA" and r["procedure"] == "Open, supine"]),
             ("TIVA, Laparoscopic/robotic supine", [r for r in paired if r["modality"] == "TIVA" and r["procedure"] == "Laparoscopic or robotic, supine"]),
@@ -271,18 +267,18 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
                     for r in open_tiva
                 ]
                 lines.append(
-                    f"Open supine TIVA {unit_label} % change error (model minus recorded): {mean_ci(err, rng)} percentage points."
+                    f"Open supine TIVA {unit_label} % change error (predicted minus measured): {mean_ci(err, rng)} percentage points."
                 )
 
     if untreated:
         lines += [
             "",
-            "## Steady-state surgery medians (untreated; uncalibrated pulse-contour absolute values)", "",
-            "| Subgroup | n | CO rec / mod (L/min) | SV rec / mod (mL) | MAP/CO rec / mod (Wood) | MAP err (mmHg) |",
+            "## Steady-state surgery medians (without vasoactive drugs; uncalibrated pulse contour values)", "",
+            "| Subgroup | n | CO meas / pred (L/min) | SV meas / pred (mL) | MAP/CO meas / pred (Wood) | MAP err (mmHg) |",
             "|---|---:|---|---|---|---|",
         ]
         for label, g in [
-            ("All untreated", untreated),
+            ("All without vasoactive drugs", untreated),
             ("TIVA, Open supine", [r for r in untreated if r["modality"] == "TIVA" and r["procedure"] == "Open, supine"]),
             ("TIVA, Laparoscopic/robotic supine", [r for r in untreated if r["modality"] == "TIVA" and r["procedure"] == "Laparoscopic or robotic, supine"]),
             ("TIVA, Other positions", [r for r in untreated if r["modality"] == "TIVA" and r["procedure"] == "Other positions"]),
@@ -308,8 +304,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         mod_svr = [r["surgery"]["ev1000_svr_dyn"]["predicted"] for r in ev_svr]
         lines += [
             "",
-            f"EV1000 direct SVR during surgery (untreated, n={len(ev_svr)}): median recorded "
-            f"{np.median(rec_svr):.0f} vs model {np.median(mod_svr):.0f} dyn*s/cm^5.",
+            f"EV1000 direct SVR during surgery (without vasoactive drugs, n={len(ev_svr)}): median measured "
+            f"{np.median(rec_svr):.0f} vs predicted {np.median(mod_svr):.0f} dyn*s/cm^5.",
         ]
 
     lines += report_footer(data["exclusions"])

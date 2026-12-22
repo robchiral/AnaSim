@@ -298,12 +298,12 @@ def course_table(rows, group="", rng: np.random.Generator | None = None):
     ]
     if has_win_err:
         lines += [
-            "| Measure | Patients | Recorded | Model | Mean err, unstopped (mmHg) | Mean err, stop-rule (mmHg) |",
+            "| Measure | Patients | Measured | Predicted | Mean err, unstopped (mmHg) | Mean err, stopping rule (mmHg) |",
             "|---|---:|---|---|---|---|",
         ]
     else:
         lines += [
-            "| Measure | Patients | Recorded | Model |",
+            "| Measure | Patients | Measured | Predicted |",
             "|---|---:|---|---|",
         ]
     names = tuple(name for name, _, _ in COURSE) + ("lowest in 10 min", "10 min before incision")
@@ -1237,8 +1237,8 @@ def hemo_subgroup_rows(rows: list[dict[str, Any]], *, legacy_label: str) -> list
     return [
         ("All patients", rows),
         (legacy_label, [r for r in rows if r.get("legacy_core")]),
-        ("Untreated", [r for r in rows if not r["treated"]]),
-        ("Pressor-treated", [r for r in rows if r["treated"]]),
+        ("No vasoactive drug", [r for r in rows if not r["treated"]]),
+        ("Vasoactive-treated", [r for r in rows if r["treated"]]),
         ("Normotensive", [r for r in rows if not r.get("hypertensive")]),
         ("Hypertensive", [r for r in rows if r.get("hypertensive")]),
         ("ASA 1-2", [r for r in rows if r.get("asa") in ("1", "2")]),
@@ -1270,11 +1270,11 @@ def format_vent_note(rows: Sequence[dict[str, Any]], *, fallback_intubation_s: f
     n_primus_ett = sum(1 for r in rows if r.get("ett_source") in ("primus_set", "primus_tv"))
     if ett_vals and bag_vals and peep_vals:
         return (
-            f"Pre-intubation bag-mask ventilation starts from Primus airway pressure/TV (median {np.median(bag_vals):.0f} s, "
-            f"n={len(bag_vals)}/{len(rows)}), pausing for laryngoscopy/intubation stimulation 30 s before ETT mechanical "
-            f"ventilation with recorded VT, RR, and PEEP (median PEEP {np.median(peep_vals):.0f} cmH2O) starts at Primus "
-            f"ventilator onset (median {np.median(ett_vals):.0f} s, Primus-detected in {n_primus_ett}/{len(rows)}; "
-            f"fallback {fallback_intubation_s:.0f} s)."
+            f"Pre-intubation bag-mask ventilation starts once Primus plateau pressure reaches 8 cmH₂O and TV reaches 150 mL, "
+            f"median {np.median(bag_vals):.0f} s in {len(bag_vals)}/{len(rows)} cases, and pauses for laryngoscopy stimulation "
+            f"30 s before mechanical ventilator onset. ETT ventilation replays recorded VT, RR, and PEEP, median "
+            f"{np.median(peep_vals):.0f} cmH₂O, starting at Primus ventilator onset, median {np.median(ett_vals):.0f} s, "
+            f"detected in {n_primus_ett}/{len(rows)} cases with a {fallback_intubation_s:.0f} s fallback."
         )
     return f"Intubation stimulation and ETT mechanical ventilation start {fallback_intubation_s / 60:.1f} minutes after propofol."
 
@@ -1287,9 +1287,10 @@ def cv_stability_lines(stability: dict[str, Any] | None) -> list[str]:
     if not stability:
         return []
     fold_str = ", ".join(f"{m:.1f}" for m in stability["fold_means"])
+    fold_prefix = "Fivefold" if stability["n_folds"] == 5 else f"{stability['n_folds']}-fold"
     return [
         "",
-        f"{stability['n_folds']}-fold stratified fold means: {fold_str} mmHg "
+        f"{fold_prefix} stratified fold means: {fold_str} mmHg "
         f"(mean {stability['mean']:.1f}, SD {stability['sd']:.1f}).",
     ]
 
@@ -1297,11 +1298,12 @@ def cv_stability_lines(stability: dict[str, Any] | None) -> list[str]:
 def cv_grid_lines(cv_grid: dict[str, Any] | None) -> list[str]:
     if not cv_grid:
         return []
+    fold_prefix = "Fivefold" if cv_grid["n_folds"] == 5 else f"{cv_grid['n_folds']}-fold"
     return [
         "",
         "## Cross-validated parameter grid",
         "",
-        f"{cv_grid['n_folds']}-fold out-of-fold MAP error across {cv_grid['n_cases']} patients: "
+        f"{fold_prefix} out-of-fold MAP error across {cv_grid['n_cases']} patients: "
         f"{cv_grid['oof_mean']:.1f} ({cv_grid['oof_ci'][0]:.1f} to {cv_grid['oof_ci'][1]:.1f}) mmHg "
         f"(patient SD {cv_grid['oof_patient_sd']:.1f}, reading SD {cv_grid['oof_reading_sd']:.1f}).",
         f"Best full-cohort candidate: `{json.dumps(cv_grid['best_full']['override'])}` "
@@ -1317,17 +1319,15 @@ def cv_grid_lines(cv_grid: dict[str, Any] | None) -> list[str]:
 
 
 def report_footer(exclusions: list[dict[str, Any]]) -> list[str]:
-    lines = ["", "Exclusions:", ""]
-    lines.extend(
-        f"- {reason}: {count}" for reason, count in sorted(Counter(r["exclusion"] for r in exclusions).items())
-    )
-    lines += [
+    counts = sorted(Counter(r["exclusion"] for r in exclusions).items())
+    exc_line = "Exclusions: " + ("; ".join(f"{reason}: {count}" for reason, count in counts) if counts else "none") + "."
+    return [
         "",
-        f"Source: [Lee et al., Scientific Data, 2022]({SOURCE}). VitalDB data are used under CC BY-NC-SA 4.0",
-        "and its data use agreement.",
+        exc_line,
+        "",
+        f"Source: [VitalDB]({SOURCE}), Lee et al., *Scientific Data* 2022, CC BY 4.0.",
         "",
     ]
-    return lines
 
 
 def score_cuff_summary(
@@ -1380,7 +1380,7 @@ def surgery_subgroup_table_lines(
 ) -> list[str]:
     """Render untreated surgery MAP/HR errors (and optional pre-incision-to-surgery MAP rise) by procedure."""
     groups = [
-        ("All untreated", list(rows)),
+        ("All without vasoactive drugs", list(rows)),
         ("Open, supine", [r for r in rows if r.get("procedure") == "Open, supine"]),
         (
             "Laparoscopic or robotic, supine",
@@ -1390,7 +1390,7 @@ def surgery_subgroup_table_lines(
     ]
     if with_rise:
         lines = [
-            "| Procedure | n | MAP error, mmHg (95% CI) | HR error, bpm (95% CI) | Recorded rise, mmHg | Model rise, mmHg |",
+            "| Procedure | n | MAP error, mmHg (95% CI) | HR error, bpm (95% CI) | Measured rise, mmHg | Predicted rise, mmHg |",
             "|---|---:|---|---|---|---|",
         ]
     else:

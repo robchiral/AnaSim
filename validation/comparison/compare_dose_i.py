@@ -58,11 +58,11 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
 )
 
 DOSE_I_MODELS: list[tuple[str, str]] = [
-    ("anasim_default", "AnaSim (default, VitalDB-cal)"),
+    ("anasim_default", "AnaSim (calibrated)"),
     ("pas_vitaldb", "PAS 2.0 (VitalDB)"),
-    ("anasim_su", "AnaSim (Su 2023 uncalibrated)"),
-    ("pas_su", "PAS 2.0 (Su 2023)"),
-    ("ares_shipped", "AReS (as shipped, t_s=5 s)"),
+    ("anasim_su", "AnaSim (Su)"),
+    ("pas_su", "PAS 2.0 (Su)"),
+    ("ares_shipped", "AReS (as released, t_s=5 s)"),
     ("ares_corrected", "AReS (anchored-base, exact 1 s)"),
 ]
 
@@ -426,21 +426,11 @@ def _build_markdown(out: dict[str, Any]) -> str:
     lines = [
         "# Head-to-head external simulator comparison on DOSE-I (opioid-free propofol sedation)",
         "",
-        f"Generated {out['generated']}. Out-of-sample for all six simulator configurations.",
+        f"Generated {out['generated']}. External evaluation for all six configurations, replaying identical 10-s propofol bolus pulses with no opioids, intubation, or surgical stimulation and excluding `PARA`. Primary MAP uses the last pre-drug cuff reading at `t < 0 s` across n={s['n_map']} subjects under both without-stopping and `MAP < 65`, `SAP < 90`, or `HR < 45` stopping-rule scoring; ECG HR uses n={s['n_hr']}. Errors are predicted minus measured with 2,000-resample patient bootstrap 95% CIs.",
         "",
-        "## Methods",
+        f"## 1. Opioid-free propofol MAP prediction (strict pre-drug cuff, n={s['n_map']})",
         "",
-        "Replays identical propofol bolus trajectories (10-s pulses, zero opioids, no intubation",
-        "or surgical disturbance) across adult endoscopic and bronchoscopic sedation recordings",
-        "inside AnaSim's patient domain (excluding propofol extravasation `PARA`). Primary MAP",
-        f"evaluation uses strict pre-drug NIBP (`t < 0 s`, n={s['n_map']}; VitalDB stopping rule",
-        "`MAP < 65`, `SBP < 90`, or `HR < 45` plus unstopped sensitivity). ECG HR is evaluated",
-        f"across all subjects with pre-drug HR (n={s['n_hr']}). Confidence intervals use 2,000",
-        "patient-level percentile bootstrap resamples.",
-        "",
-        f"## 1. Opioid-free propofol MAP prediction (strict pre-drug NIBP, n={s['n_map']})",
-        "",
-        "| Simulator | Stop-rule bias (95% CI) | Unstopped bias (95% CI) | Stop-rule MAE (95% CI) | 1-5 min | 5-10 min | 10-20 min | Med. nadir rec / mod |",
+        "| Simulator | Stopping-rule bias (95% CI) | Unstopped bias (95% CI) | Stopping-rule MAE (95% CI) | 1-5 min | 5-10 min | 10-20 min | Med. nadir meas / pred |",
         "|---|---|---|---|---:|---:|---:|---|",
     ]
     for key, label in DOSE_I_MODELS:
@@ -457,7 +447,7 @@ def _build_markdown(out: dict[str, Any]) -> str:
 
     lines += [
         "",
-        "### Age-stratified stop-rule MAP bias (mmHg, strict pre-drug NIBP)",
+        "### Age-stratified stopping-rule MAP bias (mmHg, strict pre-drug cuff)",
         "",
         "| Simulator | Age < 50 | Age 50-69 | Age >= 70 |",
         "|---|---|---|---|",
@@ -471,9 +461,9 @@ def _build_markdown(out: dict[str, Any]) -> str:
 
     lines += [
         "",
-        "### Paired patient-level differences vs AnaSim (default, VitalDB-cal; comparator minus AnaSim)",
+        "### Paired patient-level differences vs AnaSim (calibrated; comparator minus AnaSim)",
         "",
-        "| Comparator | Stop-rule |bias| diff (95% CI) | Stop-rule MAE diff (95% CI) | Unstopped |bias| diff (95% CI) |",
+        "| Comparator | Stopping-rule \\|bias\\| diff (95% CI) | Stopping-rule MAE diff (95% CI) | Unstopped \\|bias\\| diff (95% CI) |",
         "|---|---|---|---|",
     ]
     for key, label in DOSE_I_MODELS:
@@ -504,9 +494,9 @@ def _build_markdown(out: dict[str, Any]) -> str:
         c = out["cuff"]
         lines += [
             "",
-            f"## 3. Cuff-window baseline sensitivity (`t <= +30 s`, n={c['n_map']})",
+            f"## 3. Cuff-window baseline sensitivity (last reading `t <= +30 s`, n={c['n_map']})",
             "",
-            "| Simulator | Stop-rule bias (95% CI) | Unstopped bias (95% CI) | Stop-rule MAE (95% CI) |",
+            "| Simulator | Stopping-rule bias (95% CI) | Unstopped bias (95% CI) | Stopping-rule MAE (95% CI) |",
             "|---|---|---|---|",
         ]
         for key, label in DOSE_I_MODELS:

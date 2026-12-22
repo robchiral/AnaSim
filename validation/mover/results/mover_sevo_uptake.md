@@ -1,23 +1,12 @@
-# MOVER external validation: sevoflurane uptake and washout
+# MOVER external evaluation: sevoflurane uptake and washout
 
-Generated 2026-12-18. Frozen AnaSim parameters (no refitting on MOVER).
-
-## Methods
-
-Replays 1-minute recorded inspired sevoflurane (`SEV In`) through AnaSim's `VolatilePK`
-model against recorded end-tidal sevoflurane (`SEV ET`) across BMI-stratified unique-MRN
-ASA 1-3 General Anesthesia cases without isoflurane, desflurane, or N₂O. Alveolar
-ventilation uses time-varying recorded `Exhaled TV (ml)`, `Expired Min Volume (MV)`,
-`SET TV`, and `Set Resp Rate` from `Extra` (235/235 cases; median
-VT 507 mL, RR 13.7/min, PBW-scaled anatomic and age-dependent PPV alveolar dead
-space; PBW fallback when unrecorded) with anesthetized cardiac index 2.6 L/min/m². Errors
-are predicted minus recorded (% atm).
+Generated 2026-12-18. External `VolatilePK` evaluation with fixed AnaSim parameters across BMI-stratified non-CPB, non-OLV, non-LMA ASA 1-3 cases without isoflurane, desflurane, or N₂O. Uses linearly interpolated 1-min `SEV In` vs `SEV ET`, recorded ventilation in 235/235 cases (median VT 507 mL and RR 13.7/min), and a fixed cardiac index of 2.6 L/min/m². Errors are predicted minus measured in vol% with 500-resample patient bootstrap 95% CIs.
 
 Screened candidates: 1000. Retained: 235.
 
-## Maintenance and overall EtSevo error (% atm)
+## End-tidal sevoflurane error (vol%)
 
-| Subgroup | n | Recorded / Model EtSevo (%) | Maintenance bias (95% CI) | Maintenance MAE (95% CI) | Uptake 0-15m bias | Washout bias |
+| Subgroup | n | Measured / Predicted EtSevo (vol%) | Maintenance bias (95% CI) | Maintenance MAE (95% CI) | Uptake 0-15m bias | Washout bias |
 |---|---:|---|---|---|---|---|
 | All patients | 235 | 1.80 / 1.77 | 0.01 (0.01 to 0.02) | 0.07 (0.07 to 0.07) | -0.10 (-0.12 to -0.08) | -0.02 (-0.05 to 0.02) |
 | BMI under 25 | 57 | 1.80 / 1.87 | 0.02 (0.01 to 0.04) | 0.07 (0.06 to 0.08) | -0.11 (-0.14 to -0.08) | -0.06 (-0.11 to -0.02) |
@@ -30,11 +19,6 @@ Screened candidates: 1000. Retained: 235.
 | Female | 130 | 1.80 / 1.77 | 0.02 (0.01 to 0.03) | 0.07 (0.07 to 0.08) | -0.07 (-0.09 to -0.05) | -0.05 (-0.08 to -0.02) |
 | Male | 105 | 1.80 / 1.75 | 0.00 (-0.01 to 0.01) | 0.06 (0.06 to 0.07) | -0.14 (-0.17 to -0.11) | 0.04 (-0.01 to 0.10) |
 
-## Exclusions
-
-- gas recording gap over 5 min: 434
-- insufficient sevoflurane administration: 9
-- isoflurane, desflurane, or nitrous oxide exposure: 193
-- less than 30 paired 1-min SEV In/ET samples: 118
+Exclusions: gas recording gap over 5 min: 434; insufficient sevoflurane administration: 9; isoflurane, desflurane, or nitrous oxide exposure: 193; less than 30 paired 1-min SEV In/ET samples: 118.
 
 Source: [Samad et al., JAMIA Open, 2023](https://pubmed.ncbi.nlm.nih.gov/37860605/) (MOVER EPIC dataset, UCI Health, 2017-2022, DOI 10.1093/jamiaopen/ooad084).

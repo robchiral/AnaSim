@@ -551,6 +551,7 @@ def _run_tof_validation(
     cohort: list[dict[str, Any]],
     *,
     mover_dir: Path,
+    cache_dir: Path = CACHE_DIR,
     max_cases: int,
     workers: int,
 ) -> dict[str, Any]:
@@ -570,7 +571,7 @@ def _run_tof_validation(
     # Take a deterministic pool large enough to yield `max_cases` pure-rocuronium cases after exclusions.
     pool_ids = tof_cases[: int(max_cases * 1.6)]
     other_nmba = _other_nmba_log_ids(mover_dir, pool_ids)
-    meds_map = load_meds_for_logs(pool_ids, mover_dir=mover_dir)
+    meds_map = load_meds_for_logs(pool_ids, mover_dir=mover_dir, cache_dir=cache_dir)
     gas_map = load_flowsheet_subset("Gas", pool_ids, ["SEV ET"], mover_dir=mover_dir)
 
     jobs: list[dict[str, Any]] = []
@@ -682,24 +683,31 @@ def _run_tof_validation(
     }
 
 
+_LAP_DISPLAY_LABELS = {
+    "All laparoscopic (with pneumo 14 mmHg)": "All laparoscopic (14 mmHg pneumoperitoneum)",
+    "All laparoscopic (open baseline, no pneumo)": "All laparoscopic (open baseline, no pneumoperitoneum)",
+}
+
+
 def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
     lines = [
-        "# MOVER external validation: respiratory mechanics (PIP) and neuromuscular block (TOF)",
+        "# MOVER external evaluation: respiratory mechanics (PIP) and neuromuscular block (TOF)",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on MOVER).",
+        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
         "",
-        "## 1. Intraoperative peak inspiratory pressure (PIP Observed, cmH2O)",
+        "## 1. Intraoperative peak inspiratory pressure (PIP Observed, cmH₂O)",
         "",
-        "Unique-MRN non-CPB/non-OLV/non-LMA/non-COPD adult General Anesthesia cases driven by mid-case",
-        "median recorded `Exhaled TV (ml)` / `SET TV`, `Set Resp Rate`, and `Set PEEP` under AnaSim",
-        f"VCV (or PCV-VG when recorded Vent Mode is PC; I:E 1:2): open supine (n={pip_res['n_open_supine']}) and",
-        f"laparoscopic/robotic (n={pip_res['n_laparoscopic']}, modeled with CO2 pneumoperitoneum at",
-        f"IAP {pip_res['iap_mmhg']:.0f} mmHg). Recorded laparoscopic minus open-supine PIP shift:",
-        f"**{pip_res['lap_minus_open_obs_cmh2o']:+.1f} cmH2O** vs modeled **{pip_res['lap_minus_open_mod_cmh2o']:+.1f} cmH2O**.",
+        (
+            "Unique-MRN ASA 1-4 adult general anesthesia cases of at least 40 min, excluding CPB, OLV, LMA, COPD, and spontaneous or pressure-support ventilation (`Spont`/`PSP`). "
+            "Each case is driven by mid-case median measured `Exhaled TV (ml)` (or `SET TV`), `Set Resp Rate` (or `Expired Min Volume / VT`), and `Set PEEP` under AnaSim VCV, "
+            "or PCV-VG when the recorded mode is pressure-targeted, at I:E 1:2. "
+            f"Cohorts: open supine (n={pip_res['n_open_supine']}) and laparoscopic or robotic (n={pip_res['n_laparoscopic']}), modeled with CO2 pneumoperitoneum at {pip_res['iap_mmhg']:.0f} mmHg IAP. "
+            f"Measured laparoscopic minus open-supine PIP shift: **{pip_res['lap_minus_open_obs_cmh2o']:+.1f} cmH₂O** vs predicted **{pip_res['lap_minus_open_mod_cmh2o']:+.1f} cmH₂O**."
+        ),
         "",
         "### Open supine across BMI strata",
         "",
-        "| Subgroup | n | Recorded PIP med (mean) | Model PIP med (mean) | Bias (95% CI) | MAE (95% CI) | r |",
+        "| Subgroup | n | Measured PIP med (mean) | Predicted PIP med (mean) | Bias (95% CI) | MAE (95% CI) | r |",
         "|---|---:|---:|---:|---|---|---:|",
     ]
     for lbl, g in pip_res["open_supine"].items():
@@ -710,14 +718,15 @@ def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
         )
     lines += [
         "",
-        "### Laparoscopic / robotic (with 14 mmHg CO2 pneumoperitoneum)",
+        "### Laparoscopic or robotic (14 mmHg CO2 pneumoperitoneum)",
         "",
-        "| Subgroup | n | Recorded PIP med (mean) | Model PIP med (mean) | Bias (95% CI) | MAE (95% CI) | r |",
+        "| Subgroup | n | Measured PIP med (mean) | Predicted PIP med (mean) | Bias (95% CI) | MAE (95% CI) | r |",
         "|---|---:|---:|---:|---|---|---:|",
     ]
     for lbl, g in pip_res["laparoscopic"].items():
+        disp_lbl = _LAP_DISPLAY_LABELS.get(lbl, lbl)
         lines.append(
-            f"| {lbl} | {g['n']} | {g['obs_med']:.1f} ({g['obs_mean']:.1f}) | "
+            f"| {disp_lbl} | {g['n']} | {g['obs_med']:.1f} ({g['obs_mean']:.1f}) | "
             f"{g['mod_med']:.1f} ({g['mod_mean']:.1f}) | {fmt_mean_ci(tuple(g['bias_ci']), 1)} | "
             f"{fmt_mean_ci(tuple(g['mae_ci']), 1)} | {g['r']:.2f} |"
         )
@@ -727,16 +736,18 @@ def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
         "",
         "## 2. Intraoperative neuromuscular block and reversal (`TOF (x / 4)`)",
         "",
-        "Unique-MRN non-CPB pure-rocuronium adult GA cases with >=3 valid `TOF (x / 4)` rows",
-        f"(n={tof_res['n_cases']} cases, {tof_res['n_obs']} observations; median initial rocuronium",
-        f"{tof_res['median_first_roc_mg_kg']:.2f} mg/kg; sugammadex n={tof_res['n_sugammadex_cases']},",
-        f"neostigmine n={tof_res['n_neostigmine_cases']}). Patient-clustered overall TOF count:",
-        f"recorded {ov['obs_mean']:.2f} vs AnaSim {ov['pred_mean']:.2f} (bias {fmt_mean_ci(tuple(ov['bias_ci']), 2)},",
-        f"MAE {fmt_mean_ci(tuple(ov['mae_ci']), 2)}, exact {ov['exact_pct']:.1f}%, within 1 twitch {ov['within1_pct']:.1f}%).",
+        (
+            f"Unique-MRN non-CPB adult general anesthesia cases given rocuronium as the sole neuromuscular blocker, with at least 3 valid `TOF (x / 4)` rows: "
+            f"n={tof_res['n_cases']} cases, {tof_res['n_obs']} observations, median initial rocuronium {tof_res['median_first_roc_mg_kg']:.2f} mg/kg, "
+            f"sugammadex n={tof_res['n_sugammadex_cases']}, neostigmine n={tof_res['n_neostigmine_cases']}. "
+            f"Patient-clustered overall train-of-four (TOF) count: measured {ov['obs_mean']:.2f} vs predicted {ov['pred_mean']:.2f}, "
+            f"bias {fmt_mean_ci(tuple(ov['bias_ci']), 2)}, MAE {fmt_mean_ci(tuple(ov['mae_ci']), 2)}, "
+            f"exact match {ov['exact_pct']:.1f}%, within 1 twitch {ov['within1_pct']:.1f}%."
+        ),
         "",
         "### Sugammadex reversal (patient-clustered)",
         "",
-        "| Window relative to dose | Cases (obs) | Rec mean (TOF 4/4 %) | Model mean (TOF 4/4 %) | Bias (95% CI) | MAE (95% CI) |",
+        "| Window relative to dose | Cases (obs) | Measured mean (TOF 4/4 %) | Predicted mean (TOF 4/4 %) | Bias (95% CI) | MAE (95% CI) |",
         "|---|---:|---|---|---|---|",
     ]
     for lbl, g in tof_res["sugammadex_reversal"].items():
@@ -749,7 +760,7 @@ def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
         "",
         "### Neostigmine reversal (patient-clustered)",
         "",
-        "| Window relative to dose | Cases (obs) | Rec mean (TOF 4/4 %) | Model mean (TOF 4/4 %) | Bias (95% CI) | MAE (95% CI) |",
+        "| Window relative to dose | Cases (obs) | Measured mean (TOF 4/4 %) | Predicted mean (TOF 4/4 %) | Bias (95% CI) | MAE (95% CI) |",
         "|---|---:|---|---|---|---|",
     ]
     for lbl, g in tof_res["neostigmine_reversal"].items():
@@ -760,9 +771,9 @@ def _render_md(pip_res: dict[str, Any], tof_res: dict[str, Any]) -> str:
         )
     lines += [
         "",
-        "### Spontaneous recovery after single rocuronium bolus (before any reversal)",
+        "### Spontaneous recovery after a single rocuronium bolus (before any reversal)",
         "",
-        "| Time post-bolus | Cases (obs) | Rec mean (TOF 0 / 4 %) | AnaSim + sevo (TOF 0 / 4 %) | AnaSim no-sevo sens. | Bias + sevo (95% CI) |",
+        "| Time post-bolus | Cases (obs) | Measured mean (TOF 0 / 4 %) | AnaSim + sevo (TOF 0 / 4 %) | AnaSim no-sevo sensitivity | Bias + sevo (95% CI) |",
         "|---|---:|---|---|---|---|",
     ]
     for lbl, g in tof_res["spontaneous_single_bolus"].items():
@@ -800,6 +811,7 @@ def main() -> None:
     tof_res = _run_tof_validation(
         cohort,
         mover_dir=args.mover_dir,
+        cache_dir=args.cache_dir,
         max_cases=args.max_tof_cases,
         workers=args.workers,
     )

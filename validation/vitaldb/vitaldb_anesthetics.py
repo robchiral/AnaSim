@@ -372,9 +372,9 @@ def mean_ci(values, rng) -> str:
     return _replay_mean_ci(values, rng, n_boot=2000, digits=2, include_n=False)
 
 
-def _subgroup_table(rows: list[dict[str, Any]], rng) -> list[str]:
+def _subgroup_table(rows: list[dict[str, Any]], rng, *, unit: str = "") -> list[str]:
     groups = [
-        ("Legacy core (open supine, age ≤ 70, BMI ≤ 32)", [r for r in rows if r.get("legacy_core")]),
+        ("Legacy core (open supine, age ≤ 70, weight ≤ 100 kg, BMI ≤ 32)", [r for r in rows if r.get("legacy_core")]),
         ("Age under 45", [r for r in rows if r["age"] < 45]),
         ("Age 45-59", [r for r in rows if 45 <= r["age"] < 60]),
         ("Age 60-69", [r for r in rows if 60 <= r["age"] < 70]),
@@ -382,9 +382,10 @@ def _subgroup_table(rows: list[dict[str, Any]], rng) -> list[str]:
         ("BMI under 30", [r for r in rows if r["bmi"] < 30.0]),
         ("BMI 30 and over", [r for r in rows if r["bmi"] >= 30.0]),
     ]
+    u = f"{unit}, " if unit else ""
     lines = [
         "",
-        "| Subgroup (all phases) | Patients | Bias (95% CI) | MAE (95% CI) | RMSE (95% CI) |",
+        f"| Subgroup (all phases) | Patients | Bias ({u}95% CI) | MAE ({u}95% CI) | RMSE ({u}95% CI) |",
         "|---|---:|---|---|---|",
     ]
     added = 0
@@ -404,21 +405,7 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
     lines = [
         "# VitalDB anesthetic comparisons",
         "",
-        f"Generated {settings['generated']}.",
-        "",
-        "## Methods",
-        "",
-        "These comparisons test the anesthetic models in isolation across all eligible unique-subject recordings",
-        "inside AnaSim's supported domain (general anesthesia, oral single-lumen tube, age 18 to 85 years, weight",
-        "50 to 200 kg, height 150 to 200 cm, BMI 18 to 60 kg/m²), passing preoperative hemoglobin and Cockcroft-Gault",
-        "creatinine clearance when recorded. The models use AnaSim's standard parameters, which were not tuned to",
-        "these recordings. The replay fits no individual calibrations or time shifts, and predicted BIS does not",
-        "start from the observed BIS.",
-        "",
-        f"Each cohort includes at most one case per patient, and seed {seed} fixes candidate ordering.",
-        f"The replay step is {settings['dt']:g} s, and endpoints are sampled every {SAMPLE_SECONDS:g} s. Each reported phase",
-        "needs at least one usable minute, and each case needs ten usable minutes in total. Errors are predicted minus",
-        "measured, with 95% intervals from 2,000 patient bootstrap resamples.",
+        f"Generated {settings['generated']}. Unfitted isolated replays at {settings['dt']:g}-s steps sampled every {SAMPLE_SECONDS:g} s, requiring at least 10 usable minutes per case with seed {seed}. Errors are predicted minus measured with 2,000-resample patient bootstrap 95% CIs.",
     ]
     rng = np.random.default_rng(seed)
 
@@ -427,10 +414,11 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             "tiva",
             "Propofol and BIS",
             ("all", "induction", "maintenance", "emergence"),
+            "",
             [
-                "Propofol delivery comes from `PPF20_RATE` (20 mg/mL), integrated in mL and checked against cumulative",
-                "`PPF20_VOL` (with syringe-change counter resets unwrapped) within 5% or 0.5 mL. Delivery gaps over 5 s,",
-                "supplemental propofol/midazolam/fentanyl boluses, dexmedetomidine pumps, volatile or N₂O exposure, and",
+                "Propofol delivery comes from `PPF20_RATE` (20 mg/mL), integrated in mL and checked against cumulative "
+                "`PPF20_VOL` (with syringe-change counter resets unwrapped) within 5% or 0.5 mL. Delivery gaps over 5 s, "
+                "supplemental propofol/midazolam/fentanyl boluses, dexmedetomidine pumps, volatile or N₂O exposure, and "
                 "BIS samples with SQI below 90 are excluded. The comparator is a constant BIS of 40.",
             ],
         ),
@@ -438,15 +426,17 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             "sevo",
             "Sevoflurane uptake",
             ("all", "washin", "maintenance", "washout"),
+            "vol%",
             [
-                "Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with PBW-based",
-                "anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min (with BSA-scaled 2.6 L/min/m², 3 L/min, and 7 L/min sensitivity runs), and",
-                "fixed patient FRC. The comparator sets end-tidal concentration equal to recorded inspired concentration.",
+                "Recorded inspired sevoflurane, tidal volume, and respiratory rate drive `VolatilePK` with PBW-based "
+                "anatomic dead space (2.2 mL/kg PBW), age-dependent PPV alveolar dead space, assumed cardiac output 5 L/min "
+                "(plus BSA-scaled `max(2.5, 2.6 * BSA)` L/min, 3 L/min, and 7 L/min sensitivity runs), and fixed patient FRC. "
+                "The comparator sets end-tidal concentration equal to recorded inspired concentration.",
             ],
         ),
     )
 
-    for kind, heading, phases, intro in sections:
+    for kind, heading, phases, unit, intro in sections:
         group = data.get(kind)
         if not group:
             continue
@@ -459,8 +449,9 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
             "",
         ]
         if rows:
+            u = f"{unit}, " if unit else ""
             lines += [
-                "| Phase | Patients | Usable minutes | Bias (95% CI) | MAE (95% CI) | RMSE (95% CI) | Comparator MAE (95% CI) |",
+                f"| Phase | Patients | Usable minutes | Bias ({u}95% CI) | MAE ({u}95% CI) | RMSE ({u}95% CI) | Comparator MAE ({u}95% CI) |",
                 "|---|---:|---:|---|---|---|---|",
             ]
             for phase in phases:
@@ -484,14 +475,14 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
                 f"AnaSim has lower MAE in {better} of {len(rows)} patients.",
                 f"Usable endpoint coverage: median {cov[1]:.1f}% (IQR {cov[0]:.1f}% to {cov[2]:.1f}%) of the replay sampling interval.",
             ]
-            lines += _subgroup_table(rows, rng)
+            lines += _subgroup_table(rows, rng, unit=unit)
             if kind == "sevo":
-                lines += ["", "Cardiac output sensitivity (all-phase and maintenance mean error, 95% CI):", ""]
+                lines += ["", "Cardiac output sensitivity (all-phase and maintenance mean error in vol%, 95% CI):", ""]
                 lines += [
-                    "| Assumed CO (L/min) | All Bias | All MAE | Maint Bias | Maint MAE |",
+                    "| Assumed CO (L/min) | All Bias (vol%) | All MAE (vol%) | Maint Bias (vol%) | Maint MAE (vol%) |",
                     "|---|---:|---:|---:|---:|",
                 ]
-                for key, label in (("3.0", "3.0"), ("bsa", "2.6 x BSA"), ("5.0", "5.0"), ("7.0", "7.0")):
+                for key, label in (("3.0", "3.0"), ("bsa", "max(2.5, 2.6 x BSA)"), ("5.0", "5.0"), ("7.0", "7.0")):
                     if not all(key in r["cardiac_output_sensitivity"] for r in rows):
                         continue
                     sens_all = [r["cardiac_output_sensitivity"][key]["all"] for r in rows]
@@ -507,24 +498,15 @@ def report(data: dict[str, Any], settings: dict[str, Any], seed: int) -> str:
                         f"| {mean_ci([m['mae'] for m in sens_all], rng)} | {m_bias} | {m_mae} |"
                     )
         if group["exclusions"]:
-            lines += ["", "Exclusions among screened cases:", ""]
-            lines += [
-                f"- {reason}: {count}"
-                for reason, count in sorted(Counter(r["exclusion"] for r in group["exclusions"]).items())
-            ]
+            counts = sorted(Counter(r["exclusion"] for r in group["exclusions"]).items())
+            lines += ["", "Exclusions: " + "; ".join(f"{reason}: {count}" for reason, count in counts) + "."]
         if group["requested"] and len(rows) < group["requested"]:
             lines += ["", "The requested sample was not reached, so the table reports all eligible patients found."]
 
     lines += [
         "",
-        "## Scope and artifacts",
-        "",
-        "These comparisons evaluate individual anesthetic models against VitalDB development recordings.",
-        "Per-patient errors, track identifiers, and exclusions are in `vitaldb_anesthetics.json` and",
-        "`vitaldb_anesthetics_cases.csv`.",
-        "",
-        f"Source: [Lee et al., Scientific Data, 2022]({SOURCE}). VitalDB data are used under CC BY-NC-SA 4.0",
-        "and its data use agreement.",
+        "Per-patient outputs: `vitaldb_anesthetics.json`, `vitaldb_anesthetics_cases.csv`. "
+        f"Source: [VitalDB]({SOURCE}), Lee et al., *Scientific Data* 2022, CC BY 4.0.",
         "",
     ]
     return "\n".join(lines)

@@ -40,6 +40,9 @@ class RespiratoryMechanics:
             raise ValueError("max_inspiratory_pressure must be greater than zero")
         self.resistance = resistance
         self.reference_resistance = resistance  # Before acute airway obstruction.
+        self.tube_k2_insp = 0.0  # Rohrer quadratic inspiratory coefficient, cmH2O/(L/s)^2
+        self.tube_k2_exp = 0.0  # Rohrer quadratic expiratory coefficient, cmH2O/(L/s)^2
+        self.glottic_exp_resistance = 0.0  # Intact-glottis expiratory laryngeal braking, cmH2O/(L/s)
         self.collapse_resistance = 0.0  # Passive inspiratory pharyngeal Starling collapse
         self.bronchospasm = 0.0
         self.bronch_resistance = 0.0
@@ -56,7 +59,8 @@ class RespiratoryMechanics:
         # Healthy anesthetized adults: viscoelastic compliance 4x static
         # compliance, time constant 0.82 s (Jonson 1993).
         self.viscoelastic_ratio = 0.25  # E2 / static elastance
-        self.viscoelastic_tau = 0.82  # s
+        self._base_viscoelastic_tau = 0.82  # s
+        self.viscoelastic_tau = self._base_viscoelastic_tau  # s
         self.volume = 0.0  # L
         self._unrefilled_absorption_l = 0.0  # L BTPS subatmospheric gas loss awaiting refill
         self._prev_ee_excess_l: float | None = None
@@ -135,6 +139,7 @@ class RespiratoryMechanics:
         volume = compliance * (recoil - peep)
         shift = volume - self.volume
         self.compliance, self.volume = compliance, volume
+        self.sync_viscoelastic_tau()
         self.volume_offset = absolute - aeration.reference_volume - compliance * peep - volume
         self._clamp_absorption()
         if cpr_active:
@@ -144,6 +149,17 @@ class RespiratoryMechanics:
             self._exp_trough_vol += shift
         self.effort.shift_volume_reference(shift)
         return shift
+
+    def sync_viscoelastic_tau(self) -> None:
+        """Update viscoelastic stress-relaxation time constant from parenchymal lung injury."""
+        if self.aeration is None:
+            self.viscoelastic_tau = self._base_viscoelastic_tau
+            return
+        # Eissa 1991 (n=8 ARDS vs n=16 normals): E2/Est stays ~constant (0.34 vs 0.31),
+        # while tau2 ~doubles in ARDS (2.56 vs 1.31 s, P < 0.0001) and correlates with
+        # parenchymal shunt Qs/QT (P < 0.02), not Est alone.
+        injury = min(1.0, max(0.0, self.aeration.extra_shunt / 0.35, self.aeration.flooded / 0.50))
+        self.viscoelastic_tau = self._base_viscoelastic_tau * (1.0 + 0.95 * injury)
 
     def note_end_expiration(self, peep: float, *, settled: bool = False, cpr_active: bool = False) -> None:
         if self.aeration is None or not math.isfinite(peep):
@@ -198,6 +214,29 @@ class RespiratoryMechanics:
         """Static recoil pressure above PEEP, as an end-expiratory hold measures it."""
         return self.volume / self.compliance
 
+    def inspiratory_drop(self, flow: float) -> float:
+        """Resistive airway and device pressure drop (cmH2O) for signed flow (L/s)."""
+        k2 = self.tube_k2_insp if flow >= 0.0 else self.tube_k2_exp
+        return (self.resistance + k2 * abs(flow)) * flow
+
+    def configure_airway_device(self, mode: str = "ETT", *, sex: str = "male") -> None:
+        """Set adult Rohrer quadratic device coefficients (K2I, K2E) in cmH2O/(L/s)^2."""
+        key = mode.strip().upper()
+        sex_key = sex.strip().lower()
+        if key == "ETT":
+            if sex_key == "male":
+                self.tube_k2_insp, self.tube_k2_exp = 2.4, 2.0
+            elif sex_key == "female":
+                self.tube_k2_insp, self.tube_k2_exp = 3.2, 2.7
+            else:
+                self.tube_k2_insp, self.tube_k2_exp = 2.8, 2.35
+        elif key == "SGA":
+            self.tube_k2_insp, self.tube_k2_exp = 0.8, 0.8
+        elif key == "FONA":
+            self.tube_k2_insp, self.tube_k2_exp = 7.9, 6.8
+        else:
+            self.tube_k2_insp, self.tube_k2_exp = 0.0, 0.0
+
     def flow_segment(
         self,
         flow: float,
@@ -246,14 +285,18 @@ class RespiratoryMechanics:
         cpr_pressure: tuple[float, float] = (0.0, 0.0),
     ) -> "PressureSegment":
         """Pressure p0 + p1 t applied through series_resistance, such as a circuit limb."""
-        if airway_resistance is None and self.collapse_resistance > 0.0:
+        if airway_resistance is None and (self.collapse_resistance > 0.0 or self.glottic_exp_resistance > 0.0):
             recoil = self.elastic_pressure + self.p2
             if pressure[0] + pmus[0] - cpr_pressure[0] < recoil:
                 # Positive intrapharyngeal expiratory pressure splints passive soft-tissue
-                # pharyngeal collapse open (Starling resistor; Eastwood 2005; Hillman 2009).
-                airway_resistance = max(
-                    self.reference_resistance,
-                    self.resistance - 0.85 * self.collapse_resistance,
+                # pharyngeal collapse open (Starling resistor; Eastwood 2005; Hillman 2009),
+                # while an unbypassed glottis retains expiratory adductor braking.
+                airway_resistance = (
+                    max(
+                        self.reference_resistance,
+                        self.resistance - 0.85 * self.collapse_resistance,
+                    )
+                    + self.glottic_exp_resistance
                 )
         return PressureSegment(
             self, pressure, pmus, series_resistance,
@@ -272,6 +315,7 @@ class RespiratoryMechanics:
         series_resistance,
         *,
         extra_resistance: float = 0.0,
+        tube_resistance: float = 0.0,
         cpr_pressure: float = 0.0,
         static_recoil: float | None = None,
     ) -> tuple[float, float, bool]:
@@ -291,20 +335,23 @@ class RespiratoryMechanics:
         else:
             scale = 10.0 * self.compliance
         exp_r_diff = self.resistance - 0.85 * self.collapse_resistance
-        exp_base_r = self.reference_resistance if self.reference_resistance >= exp_r_diff else exp_r_diff
+        exp_base_r = (
+            self.reference_resistance if self.reference_resistance >= exp_r_diff else exp_r_diff
+        ) + self.glottic_exp_resistance
         denom = 1.0 + (inflation / scale if inflation > 0.0 else 0.0)
-        resistance = (
+        intrathoracic_r = (
             exp_base_r
             + extra_resistance
             + 2.0 * (self.bronch_resistance + self.chronic_resistance) / (denom * denom)
         )
+        resistance = intrathoracic_r + tube_resistance
         obst = self.expiratory_obstruction
-        ceiling_resistance = resistance * (1.0 + 0.75 * obst * obst)
+        ceiling_resistance = intrathoracic_r * (1.0 + 0.75 * obst * obst)
         recoil = (self.volume / self.compliance if static_recoil is None else static_recoil) + self.p2
         free_flow = (pressure[0] + pmus[0] - cpr_pressure - recoil) / (resistance + series_resistance)
         if free_flow >= 0.0:
             # Effort or chest recoil can draw gas through the open circuit before a trigger.
-            return self.resistance + extra_resistance, ceiling_resistance, False
+            return self.resistance + extra_resistance + tube_resistance, ceiling_resistance, False
         collapse_offset = 5.0 * (1.0 - 0.8 * obst)
         raw_ceiling = (self.peep + recoil + collapse_offset) / ceiling_resistance
         limited = free_flow < -(raw_ceiling if raw_ceiling > 0.0 else 0.0)
@@ -351,7 +398,11 @@ class FlowSegment:
         base_elastance = 1.0 / lung.compliance
         self.elastance = base_elastance if elastance is None else elastance
         self.e2 = lung.viscoelastic_ratio * base_elastance
-        self.resistance = lung.resistance if airway_resistance is None else airway_resistance
+        if airway_resistance is None:
+            k2 = lung.tube_k2_insp if q >= 0.0 else lung.tube_k2_exp
+            self.resistance = lung.resistance + k2 * abs(q)
+        else:
+            self.resistance = airway_resistance
         self.tau = lung.viscoelastic_tau
         self.asymptote = self.e2 * q * self.tau
         self.last_t: float | None = None
@@ -413,7 +464,7 @@ class FlowSegment:
 class SineSegment(FlowSegment):
     """Flow (V/2) w sin(w u), w = pi/duration, where u is time since the flow began."""
 
-    __slots__ = ("amplitude", "gain", "offset", "u0", "w")
+    __slots__ = ("amplitude", "gain", "offset", "tube_k2", "u0", "w")
 
     def __init__(
         self,
@@ -443,9 +494,15 @@ class SineSegment(FlowSegment):
             or float(duration) <= 0.0
         ):
             raise ValueError("SineSegment volume, duration (> 0), and start must be finite")
+        vol_f = float(volume)
         self.w = math.pi / float(duration)
-        self.amplitude = 0.5 * float(volume)
+        self.amplitude = 0.5 * vol_f
         self.u0 = float(start)
+        self.tube_k2 = (
+            (lung.tube_k2_insp if vol_f >= 0.0 else lung.tube_k2_exp)
+            if airway_resistance is None
+            else 0.0
+        )
         # P2 = offset exp(-t/tau) + gain F(u), with F the particular solution for sin(w u).
         self.gain = self.e2 * self.amplitude * self.w
         self.offset = self.p20 - self.gain * self._forced(start)
@@ -467,11 +524,32 @@ class SineSegment(FlowSegment):
     def p2(self, t: float) -> float:
         return self.offset * self._exp(t) + self.gain * self._forced(self.u0 + t)
 
+    def paw(self, t: float) -> float:
+        flow = self.flow(t)
+        r_eff = self.resistance + self.tube_k2 * abs(flow)
+        return r_eff * flow + self.elastance * self.volume(t) + self.p2(t) - self.m0 - self.m1 * t
+
+    def sample(self, t: float) -> tuple[float, float, float]:
+        volume, flow = self.volume(t), self.flow(t)
+        r_eff = self.resistance + self.tube_k2 * abs(flow)
+        paw = r_eff * flow + self.elastance * volume + self.p2(t) - self.m0 - self.m1 * t
+        return volume, flow, paw
+
     def dpaw(self, t: float) -> float:
         flow = self.flow(t)
         dflow = self.dflow(t)
         dp2 = self.e2 * flow - self.p2(t) / self.tau
-        return self.resistance * dflow + self.elastance * flow + dp2 - self.m1
+        return (self.resistance + 2.0 * self.tube_k2 * abs(flow)) * dflow + self.elastance * flow + dp2 - self.m1
+
+    def area(self, t: float) -> float:
+        base_area = super().area(t)
+        if self.tube_k2 == 0.0 or t == 0.0:
+            return base_area
+        u0, u1 = self.u0, self.u0 + t
+        aw = self.amplitude * self.w
+        sign_a = 1.0 if self.amplitude >= 0.0 else -1.0
+        sin2_int = 0.5 * t - 0.25 * (math.sin(2.0 * self.w * u1) - math.sin(2.0 * self.w * u0)) / self.w
+        return base_area + sign_a * self.tube_k2 * (aw * aw) * sin2_int
 
     def _volume_area(self, t: float) -> float:
         u0, u1 = self.u0, self.u0 + t
@@ -779,9 +857,11 @@ class PatientEffort:
         self.clock = 0.0  # s since this breath began
         self.period = math.inf
         self.ti = self.release = 0.0
+        self._active_end = 0.0
         self.support_pressure = 0.0  # Mean delivered pressure above PEEP during the previous contraction
         self._assistance_area = self._assistance_time = 0.0
         self.unconscious = 0.0  # 0 awake, 1 unconscious; interpolates inflation feedback
+        self.bucking = 0.0  # 0-1 Stage II emergence tracheal tube coughing/bucking intensity
         self._waiting = False  # The next breath is due, but the lungs are still inflated
         self._wait_end = math.inf  # Clock time at which it begins regardless
         self._trough = 0.0  # L, lowest lung volume since this breath began
@@ -838,7 +918,7 @@ class PatientEffort:
         if self.rr > 0.0:
             desired_period = 60.0 / self.rr
             if self.period > desired_period and math.isfinite(self.period):
-                min_period = max(self.ti + self.release, self.clock)
+                min_period = max(self._active_end, self.clock)
                 new_period = max(min_period, desired_period)
                 if new_period < self.period:
                     self.period = new_period
@@ -887,6 +967,7 @@ class PatientEffort:
         self._values = self._values[:kept + 1] + (value,)
         self._unit_clock = -1.0
         self._relax(value)
+        self._append_bucking_cough()
 
     def onset_volume(self) -> float | None:
         """Lung volume (L above relaxed volume) below which a waiting breath begins."""
@@ -924,6 +1005,7 @@ class PatientEffort:
             self.clock, self.period, self.amplitude = 0.0, math.inf, 0.0
             self._load_scale = 1.0
             self.ti = self.release = 0.0
+            self._active_end = 0.0
             self._knots, self._values = (math.inf,), (0.0, 0.0)
             self.support_pressure = 0.0
             return
@@ -956,6 +1038,8 @@ class PatientEffort:
         rate = 1.0 / lung.viscoelastic_tau
         gain = lung.viscoelastic_ratio * elastance * 0.5 * w_sine / (rate * rate + w_sine * w_sine)
         r_tot = self._effective_effort_resistance(lung) + series_resistance
+        eff_vt = unloading * self.target_vt
+        k2_unit = lung.tube_k2_insp * eff_vt
         sin_fn = math.sin
         cos_fn = math.cos
         exp_fn = math.exp
@@ -969,7 +1053,7 @@ class PatientEffort:
             flow = 0.5 * w_sine * sin_wt
             volume = 0.5 * (1.0 - cos_wt)
             p2 = gain * (rate * sin_wt - w_sine * cos_wt + w_sine * exp_fn(-rate * t_i))
-            rising.append(r_tot * flow + elastance * volume + p2)
+            rising.append((r_tot + k2_unit * flow) * flow + elastance * volume + p2)
             if i > 0:
                 knots_list.append(t_i)
         peak = max(rising)
@@ -978,7 +1062,7 @@ class PatientEffort:
         # Relaxation continues the final slope, so flow reverses smoothly.
         self._release_slope = max(-3.0, n * self.RELEASE_FRACTION * (rising[-1] - rising[-2]) / rising[-1])
         self._relax(self._values[-1])
-        requested = unloading * self.target_vt / self._unit_volume(lung, series_resistance)
+        requested = eff_vt / self._unit_volume(lung, series_resistance, eff_vt=eff_vt)
         recoil_ee = (
             lung.aeration.static_mechanics(lung._absolute_volume(lung.peep) + lung._clamp_absorption())[0]
             if lung.aeration is not None
@@ -999,6 +1083,7 @@ class PatientEffort:
             if self.amplitude > 1e-6 and self.muscle.fatigue > 0.0
             else 1.0
         )
+        self._append_bucking_cough()
 
     def _relax(self, value: float) -> None:
         """Append relaxation from a unit value at Ti to zero over the release time.
@@ -1012,9 +1097,58 @@ class PatientEffort:
             steps = [i / n for i in range(1, n + 1)]
             self._knots += tuple(self.ti + rel * s for s in steps)
             self._values += tuple(value * (1.0 - s) ** 2 * (1.0 + (2.0 + m) * s) for s in steps)
+        self._active_end = self._knots[-1] if self._knots else 0.0
         if not self._knots or self.period > self._knots[-1] + 1e-12:
             self._knots += (self.period,)
             self._values += (0.0,)
+
+    def _append_bucking_cough(self) -> None:
+        """Append an active expiratory abdominal cough surge (Pmus < 0) during Stage II ETT bucking."""
+        if self.bucking <= 1e-3 or self.amplitude <= 1e-3 or not math.isfinite(self.period):
+            return
+        knots = self._knots
+        values = self._values
+        if knots and abs(knots[-1] - self.period) <= 1e-12 and abs(values[-1]) <= 1e-12:
+            knots = knots[:-1]
+            values = values[:-1]
+        t_rel_end = knots[-1] if knots else 0.0
+        rem_exp = self.period - t_rel_end
+        if rem_exp < 0.40:
+            return
+        cough_cmh2o = 18.0 * clamp_finite(self.bucking, 0.0, 1.0, 0.0) * min(
+            1.0, self.muscle.available_pressure / 45.0,
+        )
+        if cough_cmh2o <= 0.1:
+            return
+        unit_cough = -min(4.0, cough_cmh2o / self.amplitude)
+        latency = min(0.06, 0.12 * rem_exp)
+        t_onset = t_rel_end + latency
+        dur = min(0.42, 0.72 * (self.period - t_onset))
+        if dur < 0.22:
+            return
+        extra_k: list[float] = []
+        extra_v: list[float] = []
+        if latency > 1e-6:
+            extra_k.append(t_onset)
+            extra_v.append(0.0)
+        n_cough = 12
+        for k in range(1, n_cough + 1):
+            s = k / n_cough
+            if k == n_cough:
+                shape = 0.0
+            elif s <= 0.35:
+                shape = 0.5 * (1.0 - math.cos(math.pi * s / 0.35))
+            else:
+                shape = 0.5 * (1.0 + math.cos(math.pi * (s - 0.35) / 0.65))
+            extra_k.append(t_onset + dur * s)
+            extra_v.append(unit_cough * shape)
+        self._active_end = extra_k[-1]
+        if self.period > extra_k[-1] + 1e-12:
+            extra_k.append(self.period)
+            extra_v.append(0.0)
+        self._knots = knots + tuple(extra_k)
+        self._values = values + tuple(extra_v)
+        self._unit_clock = -1.0
 
     @staticmethod
     def _effective_effort_resistance(lung: RespiratoryMechanics) -> float:
@@ -1025,9 +1159,17 @@ class PatientEffort:
         total_comp = min(30.0, 0.45 * max(0.0, acute_added - 66.0))
         return lung.reference_resistance + max(upper_comp, total_comp)
 
-    def _unit_volume(self, lung: RespiratoryMechanics, series_resistance: float) -> float:
+    def _unit_volume(
+        self,
+        lung: RespiratoryMechanics,
+        series_resistance: float,
+        *,
+        eff_vt: float = 0.0,
+    ) -> float:
         """Peak volume from rest for a unit amplitude, breathing at the baseline pressure."""
         r_aw = self._effective_effort_resistance(lung)
+        if lung.tube_k2_insp > 0.0 and eff_vt > 0.0 and self.ti > 1e-6:
+            r_aw += (4.0 / 3.0) * lung.tube_k2_insp * eff_vt / self.ti
         e = 1.0 / lung.compliance
         tau = lung.viscoelastic_tau
         e2 = lung.viscoelastic_ratio * e

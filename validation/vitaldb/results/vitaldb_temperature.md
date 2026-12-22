@@ -2,16 +2,11 @@
 
 Generated 2026-12-18.
 
-## Methods
-
-Compares recorded Solar8000/BT changes 30 and 60 minutes after probe equilibration
-(5 min after first reading >= 35.5 C) across retained TIVA and sevoflurane cases
-against AnaSim's ThermalModel both without and with active forced-air warming
-(warming status is not logged in VitalDB).
+Measured `Solar8000/BT` cohort mean changes 30 and 60 min after equilibration, starting 5 min after the first reading >= 35.5 °C, against `ThermalModel` unwarmed and forced-air warmed bounds. Warming status is unlogged in VitalDB.
 
 Eligible retained cases with BT track: 637. Retained with 60-min curve: 360.
 
-| Subgroup | n | Recorded d60, C (95% CI) | Unwarmed model d60 (C) | Forced-air model d60 (C) | Recorded d30 (C) |
+| Subgroup | n | Measured mean d60, °C (95% CI) | Unwarmed predicted mean d60 (°C) | Forced-air predicted mean d60 (°C) | Measured mean d30 (°C) |
 |---|---:|---|---|---|---|
 | All cases | 360 | -0.24 (-0.27 to -0.21) | -1.25 | -0.32 | -0.17 |
 | BMI under 22 | 104 | -0.27 (-0.34 to -0.22) | -1.41 | -0.41 | -0.19 |
@@ -23,13 +18,8 @@ Eligible retained cases with BT track: 637. Retained with 60-min curve: 360.
 | Open | 249 | -0.24 (-0.28 to -0.21) | -1.26 | -0.33 | -0.18 |
 | Videoscopic or robotic | 111 | -0.24 (-0.30 to -0.18) | -1.23 | -0.29 | -0.14 |
 
-Median equilibrated starting core temperature: 36.30 C. Share of patients within [unwarmed, forced-air warmed] +/- 0.1 C at 60 min: 182/360 (51%).
+Median equilibrated starting core temperature: 36.30 °C. Share of patients within [unwarmed, forced-air warmed] ± 0.1 °C at 60 min: 182/360 (51%).
 
-Exclusions:
+Exclusions: initial core temperature outside 35.5-38.0 C: 9; less than 60 min post-equilibration temperature data: 251; probe never reached 35.5 C: 17.
 
-- initial core temperature outside 35.5-38.0 C: 9
-- less than 60 min post-equilibration temperature data: 251
-- probe never reached 35.5 C: 17
-
-Source: [Lee et al., Scientific Data, 2022](https://doi.org/10.1038/s41597-022-01411-5). VitalDB data are used under CC BY-NC-SA 4.0
-and its data use agreement.
+Source: [VitalDB](https://doi.org/10.1038/s41597-022-01411-5), Lee et al., *Scientific Data* 2022, CC BY 4.0.

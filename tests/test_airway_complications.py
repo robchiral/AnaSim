@@ -829,8 +829,11 @@ def test_esophageal_intubation_decaying_co2_low_vte_desaturation_and_puma_remova
     advance_time(engine, 6.0, dt=0.5, monitors=False)
     et_b1 = engine.state.display_etco2
     assert 12.0 <= et_b1 <= 18.5
-    advance_time(engine, 10.0, dt=0.5, monitors=False)
-    assert engine.state.display_etco2 < et_b1
+    advance_time(engine, 5.0, dt=0.5, monitors=False)
+    et_b2 = engine.state.display_etco2
+    assert 4.0 <= et_b2 < et_b1  # Strictly monotonic washout from breath 1 (Linko 1983; Bhavani-Shankar 1992)
+    advance_time(engine, 5.0, dt=0.5, monitors=False)
+    assert engine.state.display_etco2 < et_b2
     assert 0.5 < engine.state.etco2 < 12.0
     assert "FiO2" not in engine.state.alarms
     assert engine.state.fio2 > 0.85

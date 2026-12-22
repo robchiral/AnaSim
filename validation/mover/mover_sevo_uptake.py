@@ -294,26 +294,15 @@ def run(
     med_vt = float(np.median([r["med_vt_ml"] for r in results])) if results else 0.0
     med_rr = float(np.median([r["med_rr"] for r in results])) if results else 0.0
     lines = [
-        "# MOVER external validation: sevoflurane uptake and washout",
+        "# MOVER external evaluation: sevoflurane uptake and washout",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on MOVER).",
-        "",
-        "## Methods",
-        "",
-        "Replays 1-minute recorded inspired sevoflurane (`SEV In`) through AnaSim's `VolatilePK`",
-        "model against recorded end-tidal sevoflurane (`SEV ET`) across BMI-stratified unique-MRN",
-        "ASA 1-3 General Anesthesia cases without isoflurane, desflurane, or N₂O. Alveolar",
-        "ventilation uses time-varying recorded `Exhaled TV (ml)`, `Expired Min Volume (MV)`,",
-        f"`SET TV`, and `Set Resp Rate` from `Extra` ({n_rec_vent}/{len(results)} cases; median",
-        f"VT {med_vt:.0f} mL, RR {med_rr:.1f}/min, PBW-scaled anatomic and age-dependent PPV alveolar dead",
-        "space; PBW fallback when unrecorded) with anesthetized cardiac index 2.6 L/min/m². Errors",
-        "are predicted minus recorded (% atm).",
+        f"Generated {utc_date()}. External `VolatilePK` evaluation with fixed AnaSim parameters across BMI-stratified non-CPB, non-OLV, non-LMA ASA 1-3 cases without isoflurane, desflurane, or N₂O. Uses linearly interpolated 1-min `SEV In` vs `SEV ET`, recorded ventilation in {n_rec_vent}/{len(results)} cases (median VT {med_vt:.0f} mL and RR {med_rr:.1f}/min), and a fixed cardiac index of 2.6 L/min/m². Errors are predicted minus measured in vol% with 500-resample patient bootstrap 95% CIs.",
         "",
         f"Screened candidates: {len(sampled)}. Retained: {len(results)}.",
         "",
-        "## Maintenance and overall EtSevo error (% atm)",
+        "## End-tidal sevoflurane error (vol%)",
         "",
-        "| Subgroup | n | Recorded / Model EtSevo (%) | Maintenance bias (95% CI) | Maintenance MAE (95% CI) | Uptake 0-15m bias | Washout bias |",
+        "| Subgroup | n | Measured / Predicted EtSevo (vol%) | Maintenance bias (95% CI) | Maintenance MAE (95% CI) | Uptake 0-15m bias | Washout bias |",
         "|---|---:|---|---|---|---|---|",
     ]
 
@@ -359,10 +348,8 @@ def run(
         if stat is not None:
             summary_groups[label] = stat
 
-    lines.extend(["", "## Exclusions", ""])
-    for reason, cnt in sorted(exclusions.items()):
-        lines.append(f"- {reason}: {cnt}")
-    lines.extend(["", SOURCE])
+    exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
+    lines.extend(["", f"Exclusions: {exc_text}.", "", SOURCE])
 
     payload = {"generated": utc_date(), "retained": len(results), "groups": summary_groups, "exclusions": dict(exclusions)}
     write_results("mover_sevo_uptake", lines, payload, output_dir=output_dir)

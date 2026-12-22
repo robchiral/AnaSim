@@ -752,23 +752,34 @@
         <details class="control-drawer" id="gas-supply-module">
           <summary><span>Gas supply</span><output id="gas-supply-summary" hidden></output></summary>
           <div class="drawer-body">
-            <p id="c-gas-supply-readout" class="ecmo-readout"></p>
+            <div class="gas-supply-grid">
+              <span class="gas-supply-head">psig</span>
+              <span class="gas-supply-head">Pipeline</span>
+              <span class="gas-supply-head">Cylinder</span>
+              <span class="gas-supply-name">O₂</span>
+              <output id="c-o2-pipe-psig" aria-label="O₂ pipeline pressure, psig">--</output>
+              <output id="c-o2-cyl-psig" aria-label="O₂ cylinder pressure, psig">--</output>
+              <button type="button" class="btn toggle" id="c-o2-cyl-valve" aria-label="Open O₂ cylinder" aria-pressed="false">Open</button>
+              <button type="button" class="btn outlined" id="c-o2-cyl-replace" aria-label="Replace O₂ cylinder">Replace</button>
+              <span class="gas-supply-name">Air</span>
+              <output id="c-air-pipe-psig" aria-label="Air pipeline pressure, psig">--</output>
+              <output id="c-air-cyl-psig" aria-label="Air cylinder pressure, psig">--</output>
+              <button type="button" class="btn toggle" id="c-air-cyl-valve" aria-label="Open Air cylinder" aria-pressed="false">Open</button>
+              <button type="button" class="btn outlined" id="c-air-cyl-replace" aria-label="Replace Air cylinder">Replace</button>
+              <span class="gas-supply-name">N₂O</span>
+              <output id="c-n2o-pipe-psig" aria-label="N₂O pipeline pressure, psig">--</output>
+              <output id="c-n2o-cyl-psig" aria-label="N₂O cylinder pressure, psig">--</output>
+              <button type="button" class="btn toggle" id="c-n2o-cyl-valve" aria-label="Open N₂O cylinder" aria-pressed="false">Open</button>
+              <button type="button" class="btn outlined" id="c-n2o-cyl-replace" aria-label="Replace N₂O cylinder">Replace</button>
+            </div>
             <div class="control-setting">
-              <div class="control-setting-head"><label for="c-vent-drive">Ventilator drive gas</label></div>
+              <div class="control-setting-head"><label for="c-vent-drive">Ventilator drive gas</label><span id="c-vent-drive-flow"></span></div>
               <select id="c-vent-drive">
                 <option value="o2">Pneumatic O₂ (Air backup)</option>
                 <option value="o2_only">Pneumatic O₂ only</option>
                 <option value="air">Pneumatic Air (O₂ backup)</option>
                 <option value="electric">Electric piston / turbine</option>
               </select>
-            </div>
-            <div class="toggle-grid">
-              <button type="button" class="btn toggle" id="c-o2-cyl-valve" aria-pressed="false">Open O₂ cylinder</button>
-              <button type="button" class="btn outlined" id="c-o2-cyl-replace">Replace O₂ cylinder</button>
-              <button type="button" class="btn toggle" id="c-air-cyl-valve" aria-pressed="false">Open Air cylinder</button>
-              <button type="button" class="btn outlined" id="c-air-cyl-replace">Replace Air cylinder</button>
-              <button type="button" class="btn toggle" id="c-n2o-cyl-valve" aria-pressed="false">Open N₂O cylinder</button>
-              <button type="button" class="btn outlined" id="c-n2o-cyl-replace">Replace N₂O cylinder</button>
             </div>
           </div>
         </details>
@@ -1018,7 +1029,7 @@
                   <option value="voo">VOO (async)</option>
                   <option value="aai">AAI (atrial)</option>
                   <option value="ddd">DDD (dual)</option>
-                  <option value="doo">DOO (dual async)</option>
+                  <option value="doo">DOO (async)</option>
                 </select>
               </div>
               <div class="control-setting">
@@ -1045,19 +1056,20 @@
               <button type="button" class="btn fluid-key" data-ecmo-start="cpb"><span>CPB</span><small>Open reservoir</small></button>
             </div>
             <div id="ecmo-active-panel" class="ecmo-active-panel" hidden>
-              <p id="ecmo-readout" class="ecmo-readout"></p>
+              <dl id="ecmo-readout" class="ecmo-readout"></dl>
+              <p id="ecmo-suction" class="ecmo-warning" hidden>Venous suction</p>
               <div class="vent-settings" id="c-ecmo-settings">
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-flow">Blood flow</label><span>L/min</span></div><input id="c-ecmo-flow" type="number" min="0" max="8" step="0.25"></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-sweep">Sweep gas</label><span>L/min</span></div><input id="c-ecmo-sweep" type="number" min="0" max="15" step="0.5"></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-fio2">Sweep FiO₂</label><span>%</span></div><input id="c-ecmo-fio2" type="number" min="21" max="100" step="5" data-integer-step="true"></div>
                 <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-water">Water target</label><span>°C</span></div><input id="c-ecmo-water" type="number" min="18" max="38.5" step="0.5"></div>
-                <div class="control-setting span-full" id="ecmo-lv-vent-row" hidden><div class="control-setting-head"><label for="c-ecmo-lv-vent">LV vent</label><span>L/min</span></div><input id="c-ecmo-lv-vent" type="number" min="0" max="3" step="0.25"></div>
+                <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-art-fr">Art cannula</label><span>Fr</span></div><input id="c-ecmo-art-fr" type="number" min="15" max="24" step="1" data-integer-step="true"></div>
+                <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-ven-fr">Ven cannula</label><span>Fr</span></div><input id="c-ecmo-ven-fr" type="number" min="20" max="36" step="1" data-integer-step="true"></div>
+                <div class="control-setting" id="ecmo-lv-vent-row" hidden><div class="control-setting-head"><label for="c-ecmo-lv-vent">LV vent</label><span>L/min</span></div><input id="c-ecmo-lv-vent" type="number" min="0" max="3" step="0.25"></div>
                 <div class="control-setting" id="ecmo-sevo-row" hidden><div class="control-setting-head"><label for="c-ecmo-sevo">Oxy sevo</label><span>%</span></div><input id="c-ecmo-sevo" type="number" min="0" max="8" step="0.2"></div>
                 <div class="control-setting" id="ecmo-venous-row" hidden><div class="control-setting-head"><label for="c-ecmo-venous-clamp">Venous line</label><span>% open</span></div><input id="c-ecmo-venous-clamp" type="number" min="0" max="100" step="10" data-integer-step="true"></div>
                 <div class="control-setting" id="ecmo-fco2-row" hidden><div class="control-setting-head"><label for="c-ecmo-fco2">Sweep CO₂</label><span>%</span></div><input id="c-ecmo-fco2" type="number" min="0" max="10" step="0.5"></div>
-                <div class="control-setting" id="ecmo-bg-row" hidden><div class="control-setting-head"><label for="c-ecmo-bg-strategy">Blood gas</label></div><select id="c-ecmo-bg-strategy"><option value="alpha_stat">Alpha-stat</option><option value="ph_stat">pH-stat</option></select></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-art-fr">Art cannula</label><span>Fr</span></div><input id="c-ecmo-art-fr" type="number" min="15" max="24" step="1" data-integer-step="true"></div>
-                <div class="control-setting"><div class="control-setting-head"><label for="c-ecmo-ven-fr">Ven cannula</label><span>Fr</span></div><input id="c-ecmo-ven-fr" type="number" min="20" max="36" step="1" data-integer-step="true"></div>
+                <div class="control-setting span-full" id="ecmo-bg-row" hidden><div class="control-setting-head"><label for="c-ecmo-bg-strategy">Blood gas</label></div><select id="c-ecmo-bg-strategy"><option value="alpha_stat">Alpha-stat</option><option value="ph_stat">pH-stat</option></select></div>
               </div>
               <div class="ecmo-actions">
                 <button type="button" class="btn toggle t-ok full" id="c-ecmo-hc" aria-pressed="true">Heater-cooler: On</button>
@@ -1078,7 +1090,8 @@
                       <button type="button" class="btn outlined" id="c-cpg-give">Give cardioplegia</button>
                       <button type="button" class="btn outlined" id="c-cpg-stop" hidden>Stop dose</button>
                     </div>
-                    <p id="c-cpg-readout" class="dim small" hidden></p>
+                    <dl id="c-cpg-readout" class="ecmo-readout" hidden></dl>
+                    <p id="c-cpg-breakthrough" class="ecmo-warning" hidden>Electrical breakthrough</p>
                   </div>
                   <div class="drawer-subsection">
                     <span class="subsection-title">CPB reservoir</span>
@@ -1146,62 +1159,79 @@
         <p id="labs-empty" class="dim small">No lab samples drawn yet.</p>
 
         <section class="lab-card" id="abg-card" aria-labelledby="abg-title" hidden>
-          <h2 id="abg-title">Arterial blood gas</h2>
-          <p id="abg-pending" class="action-feedback" hidden></p>
+          <div class="lab-head">
+            <h2 id="abg-title">Arterial blood gas</h2>
+            <span id="abg-pending" class="lab-status" hidden></span>
+          </div>
           <div id="abg-results" class="abg-results" hidden>
             <table>
-              <caption>37 °C (or temp-corrected pH-stat) · H/L outside adult reference range.</caption>
-              <thead><tr><th scope="col">Analyte</th><th scope="col">Ref</th></tr></thead>
+              <thead></thead>
               <tbody></tbody>
             </table>
           </div>
         </section>
 
         <section class="lab-card" id="rotem-card" aria-labelledby="rotem-title" hidden>
-          <h2 id="rotem-title">ROTEM (viscoelastic)</h2>
-          <p id="rotem-pending" class="action-feedback" hidden></p>
+          <div class="lab-head">
+            <h2 id="rotem-title">ROTEM</h2>
+            <span id="rotem-pending" class="lab-status" hidden></span>
+          </div>
           <div id="rotem-results" class="abg-results rotem-results" hidden>
-            <p id="rotem-summary" class="rotem-summary"></p>
+            <p id="rotem-summary" class="rotem-summary" hidden></p>
             <div id="rotem-traces" class="rotem-traces"></div>
             <table>
-              <caption>Live trace (45 min run): EXTEM CT 35–80 s · INTEM/HEPTEM CT 100–240 s · EXTEM A5 34–55 / A10 43–65 / MCF 53–72 mm · FIBTEM A10 7–23 / MCF 9–25 mm · ML ≤15%.</caption>
-              <thead><tr><th scope="col">Assay</th><th scope="col">CT (s)</th><th scope="col">CFT (s)</th><th scope="col">α (°)</th><th scope="col">A5</th><th scope="col">A10</th><th scope="col">MCF</th><th scope="col">ML (%)</th></tr></thead>
+              <thead><tr><th scope="col">Assay</th><th scope="col" title="Clotting time (s)">CT</th><th scope="col" title="Clot formation time (s)">CFT</th><th scope="col" title="Alpha angle (°)">α</th><th scope="col" title="Amplitude 5 min after CT (mm)">A5</th><th scope="col" title="Amplitude 10 min after CT (mm)">A10</th><th scope="col" title="Maximum clot firmness (mm)">MCF</th><th scope="col" title="Maximum lysis (%)">ML</th></tr></thead>
               <tbody></tbody>
             </table>
+            <details class="rotem-ranges">
+              <summary><span>Reference ranges</span><span id="rotem-preliminary" hidden>* Preliminary</span></summary>
+              <table>
+                <thead><tr><th scope="col">Assay</th><th scope="col">CT s</th><th scope="col">A5 mm</th><th scope="col">A10 mm</th><th scope="col">MCF mm</th><th scope="col">ML %</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">EXTEM</th><td>35–80</td><td>34–55</td><td>43–65</td><td>53–72</td><td>≤15</td></tr>
+                  <tr><th scope="row">INTEM</th><td>100–240</td><td>34–55</td><td>43–65</td><td>53–72</td><td>≤15</td></tr>
+                  <tr><th scope="row">HEPTEM</th><td>100–240</td><td>34–55</td><td>43–65</td><td>53–72</td><td>≤15</td></tr>
+                  <tr><th scope="row">FIBTEM</th><td>—</td><td>6–21</td><td>7–23</td><td>9–25</td><td>≤15</td></tr>
+                </tbody>
+              </table>
+            </details>
           </div>
         </section>
 
         <section class="lab-card" id="act-card" aria-labelledby="act-title" hidden>
-          <h2 id="act-title">Activated clotting time</h2>
-          <p id="act-pending" class="action-feedback" hidden></p>
+          <div class="lab-head">
+            <h2 id="act-title">Activated clotting time</h2>
+            <span id="act-pending" class="lab-status" hidden></span>
+          </div>
           <div id="act-results" class="abg-results" hidden>
             <table>
-              <caption>Baseline 110–130 s · ECMO 180–220 s · CPB ≥480 s.</caption>
-              <thead><tr><th scope="col">Drawn</th><th scope="col">ACT (s)</th></tr></thead>
+              <thead></thead>
               <tbody></tbody>
             </table>
           </div>
         </section>
 
         <section class="lab-card" id="coag-card" aria-labelledby="coag-title" hidden>
-          <h2 id="coag-title">Coagulation panel</h2>
-          <p id="coag-pending" class="action-feedback" hidden></p>
+          <div class="lab-head">
+            <h2 id="coag-title">Coagulation panel</h2>
+            <span id="coag-pending" class="lab-status" hidden></span>
+          </div>
           <div id="coag-results" class="abg-results" hidden>
             <table>
-              <caption>INR 0.9–1.2 · Fibrinogen 2.0–4.0 g/L · Platelets 150–400 ×10⁹/L.</caption>
-              <thead><tr><th scope="col">Drawn</th><th scope="col">INR</th><th scope="col">Fib (g/L)</th><th scope="col">Plt (×10⁹/L)</th></tr></thead>
+              <thead></thead>
               <tbody></tbody>
             </table>
           </div>
         </section>
 
         <section class="lab-card" id="glucose-card" aria-labelledby="glucose-title" hidden>
-          <h2 id="glucose-title">Point-of-care glucose</h2>
-          <p id="glucose-pending" class="action-feedback" hidden></p>
+          <div class="lab-head">
+            <h2 id="glucose-title">Point-of-care glucose</h2>
+            <span id="glucose-pending" class="lab-status" hidden></span>
+          </div>
           <div id="glucose-results" class="abg-results" hidden>
             <table>
-              <caption>Normal fasting 70–100 · OR target 140–180 · Low &lt;70 mg/dL.</caption>
-              <thead><tr><th scope="col">Drawn</th><th scope="col">Glucose (mg/dL)</th></tr></thead>
+              <thead></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -1212,14 +1242,17 @@
         <details class="event-section" data-event="circulation">
           <summary><span>Shock and rhythm</span><output hidden></output></summary>
           <div class="event-controls">
-            <div class="inline">
-              <select id="c-hem-rate" aria-label="Bleeding rate">
-                <option value="500">Mild (500 mL/min)</option>
-                <option value="800">Moderate (800 mL/min)</option>
-                <option value="1000">Brisk (1000 mL/min)</option>
-                <option value="2000">Severe (2000 mL/min)</option>
-                <option value="4000">Massive (4000 mL/min)</option>
-              </select>
+            <div class="inline-action-field">
+              <div class="control-setting">
+                <div class="control-setting-head"><label for="c-hem-rate">Bleeding rate</label><span>mL/min</span></div>
+                <select id="c-hem-rate">
+                  <option value="500">Mild (500)</option>
+                  <option value="800">Moderate (800)</option>
+                  <option value="1000">Brisk (1000)</option>
+                  <option value="2000">Severe (2000)</option>
+                  <option value="4000">Massive (4000)</option>
+                </select>
+              </div>
               <button type="button" class="btn toggle t-danger" id="c-hemorrhage" aria-pressed="false">Start bleeding</button>
             </div>
             <div class="control-setting">
@@ -1234,12 +1267,15 @@
               <button type="button" class="btn toggle t-danger" id="c-vae" aria-pressed="false">Venous air embolism</button>
               <button type="button" class="btn toggle t-danger" id="c-high-spinal" aria-pressed="false">High spinal</button>
             </div>
-            <div class="inline">
-              <select id="c-last-drug" aria-label="LAST local anesthetic, intravenous dose">
-                <option value="bupivacaine">Bupivacaine 100 mg</option>
-                <option value="ropivacaine">Ropivacaine 150 mg</option>
-                <option value="lidocaine">Lidocaine 500 mg</option>
-              </select>
+            <div class="inline-action-field">
+              <div class="control-setting">
+                <div class="control-setting-head"><label for="c-last-drug">Local anesthetic</label><span>IV</span></div>
+                <select id="c-last-drug">
+                  <option value="bupivacaine">Bupivacaine 100 mg</option>
+                  <option value="ropivacaine">Ropivacaine 150 mg</option>
+                  <option value="lidocaine">Lidocaine 500 mg</option>
+                </select>
+              </div>
               <button type="button" class="btn toggle t-danger" id="c-last-crisis" aria-pressed="false">Start LAST</button>
             </div>
           </div>
@@ -1250,12 +1286,15 @@
           <div class="event-controls">
             <button type="button" class="btn toggle t-danger full" id="c-mh" aria-pressed="false">Malignant hyperthermia</button>
             <p class="dim small">Requires sevoflurane or recent succinylcholine.</p>
-            <div class="inline">
-              <select id="c-methb-agent" aria-label="Methemoglobinemia agent">
-                <option value="benzocaine">Benzocaine spray</option>
-                <option value="prilocaine">Prilocaine</option>
-                <option value="lidocaine">Lidocaine</option>
-              </select>
+            <div class="inline-action-field">
+              <div class="control-setting">
+                <div class="control-setting-head"><label for="c-methb-agent">Methemoglobin cause</label></div>
+                <select id="c-methb-agent">
+                  <option value="benzocaine">Benzocaine spray</option>
+                  <option value="prilocaine">Prilocaine</option>
+                  <option value="lidocaine">Lidocaine</option>
+                </select>
+              </div>
               <button type="button" class="btn toggle t-warning" id="c-methb" aria-pressed="false">Start MetHb</button>
             </div>
           </div>
@@ -1292,18 +1331,24 @@
         <details class="event-section" data-event="stimulation">
           <summary><span>Surgery</span><output hidden></output></summary>
           <div class="event-controls">
-            <div class="inline">
-              <select id="c-disturbance" aria-label="Stimulation profile"><option value="">Off</option></select>
+            <div class="inline-action-field">
+              <div class="control-setting">
+                <div class="control-setting-head"><label for="c-disturbance">Stimulus</label></div>
+                <select id="c-disturbance"><option value="">Off</option></select>
+              </div>
               <button type="button" class="btn toggle t-warning" id="c-disturb" aria-pressed="false" disabled>Start stimulation</button>
             </div>
-            <div class="inline">
-              <select id="c-pneumo-iap" aria-label="CO₂ insufflation pressure">
-                <option value="10">10 mmHg</option>
-                <option value="12">12 mmHg</option>
-                <option value="14" selected>14 mmHg</option>
-                <option value="15">15 mmHg</option>
-                <option value="18">18 mmHg</option>
-              </select>
+            <div class="inline-action-field">
+              <div class="control-setting">
+                <div class="control-setting-head"><label for="c-pneumo-iap">Abdominal pressure</label><span>mmHg</span></div>
+                <select id="c-pneumo-iap">
+                  <option value="10">10</option>
+                  <option value="12">12</option>
+                  <option value="14" selected>14</option>
+                  <option value="15">15</option>
+                  <option value="18">18</option>
+                </select>
+              </div>
               <button type="button" class="btn toggle t-warning" id="c-pneumoperitoneum" aria-pressed="false">Insufflate CO₂</button>
             </div>
           </div>
@@ -1312,11 +1357,12 @@
         <details class="event-section" data-event="equipment">
           <summary><span>Equipment faults</span><output hidden></output></summary>
           <div class="event-controls">
-            <button type="button" class="btn toggle t-danger full" id="c-o2-supply" aria-pressed="false">Disconnect O₂ supply</button>
-            <div class="toggle-grid">
-              <button type="button" class="btn toggle t-danger" id="c-o2-pipeline" aria-pressed="false">Cut O₂ pipeline</button>
-              <button type="button" class="btn toggle t-warning" id="c-air-pipeline" aria-pressed="false">Cut Air pipeline</button>
-              <button type="button" class="btn toggle t-warning" id="c-n2o-pipeline" aria-pressed="false">Cut N₂O pipeline</button>
+            <button type="button" class="btn toggle t-danger full" id="c-o2-supply" aria-pressed="false">Lose all O₂ supply</button>
+            <span class="subsection-title">Pipelines</span>
+            <div class="toggle-grid pipeline-faults">
+              <button type="button" class="btn toggle t-danger" id="c-o2-pipeline" aria-pressed="false">Cut O₂</button>
+              <button type="button" class="btn toggle t-warning" id="c-air-pipeline" aria-pressed="false">Cut Air</button>
+              <button type="button" class="btn toggle t-warning" id="c-n2o-pipeline" aria-pressed="false">Cut N₂O</button>
             </div>
           </div>
         </details>

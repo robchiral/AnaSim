@@ -677,6 +677,60 @@ test("loop scales ignore one small effort, narrow after several, and make little
   monitor.destroy();
 });
 
+test("spirometry loop plot frame uses full canvas width and caps portrait height near 1:1", (t) => {
+  const { elements } = setupPage(t);
+  const rects = [];
+  const pvCanvas = elements.get("loop-pv");
+  pvCanvas.clientWidth = 150;
+  pvCanvas.clientHeight = 260;
+  pvCanvas.getContext = () => ({
+    ...makeCanvasContext(),
+    rect(x, y, w, h) { rects.push({ x, y, w, h }); },
+  });
+  const fvCanvas = elements.get("loop-fv");
+  const fvLabels = [];
+  let fvRect = null;
+  fvCanvas.getContext = () => ({
+    ...makeCanvasContext(),
+    rect(x, y, w, h) { if (!fvRect) fvRect = { x, y, w, h }; },
+    fillText(text, x, y) { fvLabels.push({ text, x, y }); },
+  });
+  const monitor = new Monitor(BASE_INFO);
+  const loops = monitor.loops;
+  loops.update([{ breath: 1, paw: [5, 18, 5], flow: [0, 30, -30], volume: [0, 500, 0] }]);
+  loops.draw();
+  const frame = rects[0];
+  assert.ok(frame && frame.w >= 138, `expected near-full plot width, got ${frame?.w}`);
+  assert.ok(frame.h <= Math.round(frame.w * 1.06), `expected portrait frame capped near 1:1, got ${frame.w}x${frame.h}`);
+
+  // Compact/narrow canvases avoid overflowing labels, negative y0 clears x=0 axis, and DPR changes resize backing store.
+  fvLabels.length = 0;
+  fvRect = null;
+  fvCanvas.clientWidth = 80;
+  fvCanvas.clientHeight = 40;
+  loops.resize();
+  loops.dirty = true;
+  loops.draw();
+  assert.equal(fvLabels.length, 0, "tiny loop canvas omits labels instead of overflowing");
+  assert.ok(fvRect && fvRect.x + fvRect.w <= 80 && fvRect.y + fvRect.h <= 40);
+
+  // Wider canvas with negative volume floor shifts negative y0 clear of the x=0 zero axis and updates DPR.
+  fvLabels.length = 0;
+  fvCanvas.clientWidth = 140;
+  fvCanvas.clientHeight = 140;
+  loops.resize();
+  loops.update([{ breath: 2, paw: [5, 18, 5], flow: [0, 30, -35], volume: [-40, 500, 0] }]);
+  window.devicePixelRatio = 2;
+  loops.dirty = true;
+  loops.draw();
+  assert.equal(fvCanvas.width, 280, "DPR change updates backing store width without ResizeObserver");
+  assert.equal(fvCanvas.height, 280, "DPR change updates backing store height without ResizeObserver");
+  const negY = fvLabels.find((l) => l.text === "-40");
+  assert.ok(negY && negY.x > 16, `expected negative y0 label shifted clear of x=0 axis, got ${JSON.stringify(negY)}`);
+  window.devicePixelRatio = 1;
+  monitor.destroy();
+});
+
 test("trends render negative pre-case history at session start", (t) => {
   const { elements } = setupPage(t);
   const dialog = elements.get("trends-dialog");

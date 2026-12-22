@@ -980,9 +980,14 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Lee et al. (2022). *Sci Data*. [VitalDB waveforms and numerics](https://pubmed.ncbi.nlm.nih.gov/35676300/).
 - Jonson et al. (1993). *J Appl Physiol*. [Human tissue viscoelasticity](https://pubmed.ncbi.nlm.nih.gov/8376259/).
 - D'Angelo et al. (1991). *J Appl Physiol*. [Pulmonary and chest-wall mechanics in anesthetized paralyzed humans](https://pubmed.ncbi.nlm.nih.gov/1885455/).
+- Eissa et al. (1991). *J Appl Physiol*. [Viscoelastic behavior of the respiratory system in adult respiratory distress syndrome](https://pubmed.ncbi.nlm.nih.gov/1885468/).
 - Pelosi et al. (1998). *Anesth Analg*. [Body mass index, FRC, and compliance under anesthesia](https://pubmed.ncbi.nlm.nih.gov/9728848/).
 - Behazin et al. (2010). *J Appl Physiol*. [Respiratory restriction and pleural pressures in morbid obesity](https://pubmed.ncbi.nlm.nih.gov/19910329/).
 - Lourens et al. (2000). *Intensive Care Med*. [Expiratory time constants in mechanically ventilated COPD patients](https://pubmed.ncbi.nlm.nih.gov/11193266/).
+- Wright et al. (1989). *Am Rev Respir Dis*. [In vitro versus in vivo endotracheal tube airflow resistance](https://pubmed.ncbi.nlm.nih.gov/2751156/).
+- Guttmann et al. (1993). *Anesthesiology*. [Intratracheal pressure and endotracheal tube resistance in intubated patients](https://pubmed.ncbi.nlm.nih.gov/8363076/).
+- Guttmann et al. (1995). *Eur Respir J*. [Time-constant and volume relationship of passive expiration in ventilated ARDS patients](https://pubmed.ncbi.nlm.nih.gov/7744177/).
+- Berry et al. (1999). *Anesthesiology*. [Pulmonary airway resistance with the endotracheal tube versus laryngeal mask airway](https://pubmed.ncbi.nlm.nih.gov/9952143/).
 - Jardin et al. (1985a). *Chest*. [Airway-to-pleural pressure transmission and lung and chest-wall compliance](https://pubmed.ncbi.nlm.nih.gov/3902386/).
 - Dräger. [Evita 4 SW 4.n instructions for use](https://www.draeger.com/Content/Documents/Content/IfU_Evita_4_SW_4.n_EN_9039485.pdf).
 - Szpisjak et al. (2008). *Anesth Analg*. [Pneumatic anesthesia ventilator drive-gas consumption from backup oxygen cylinders](https://pubmed.ncbi.nlm.nih.gov/19020137/).
@@ -1000,8 +1005,12 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Russell et al. (1990). *Can J Anaesth*. [Arterial to end-tidal CO₂ gradient during postoperative support](https://pubmed.ncbi.nlm.nih.gov/2115404/).
 - Luján et al. (2008). *Med Sci Monit*. [Arterial to end-tidal CO₂ gradient in airway obstruction](https://pubmed.ncbi.nlm.nih.gov/18758420/).
 - Yaron et al. (1996). *Ann Emerg Med*. [Capnographic slope and airway obstruction in asthma](https://pubmed.ncbi.nlm.nih.gov/8839525/).
+- DuBois et al. (1952). *J Appl Physiol*. [Alveolar CO₂ during the respiratory cycle](https://pubmed.ncbi.nlm.nih.gov/14907569/).
+- Bhavani-Shankar et al. (1992). *Can J Anaesth*. [Capnometry and anaesthesia](https://pubmed.ncbi.nlm.nih.gov/1643689/).
+- Verscheure et al. (2016). *Crit Care*. [Volumetric capnography: lessons from the past and current clinical applications](https://doi.org/10.1186/s13054-016-1377-3).
 - Blanch et al. (1999). *Eur Respir J*. [Volumetric capnography and Phase III slope in acute lung injury](https://pubmed.ncbi.nlm.nih.gov/10414403/).
 - Kim et al. (2019). *Am J Emerg Med*. [Arterial to end-tidal CO₂ gap after cardiac arrest](https://pubmed.ncbi.nlm.nih.gov/29685358/).
+- Tusman et al. (2009). *Respir Physiol Neurobiol*. [Pulmonary blood flow generation of cardiogenic oscillations](https://pubmed.ncbi.nlm.nih.gov/19439200/).
 - MacLeod et al. (2005). *Anaesthesia*. [Finger pulse-oximeter desaturation delay during mild hypothermia](https://pubmed.ncbi.nlm.nih.gov/15601275/).
 - Lima et al. (2002). *Crit Care Med*. [Peripheral perfusion index from the pulse oximetry signal](https://pubmed.ncbi.nlm.nih.gov/12072670/).
 - Xu et al. (2021). *Resuscitation*. [Pulse oximetry plethysmography during cardiopulmonary resuscitation and return of spontaneous circulation](https://pubmed.ncbi.nlm.nih.gov/34624410/).

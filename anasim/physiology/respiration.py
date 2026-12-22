@@ -3630,8 +3630,12 @@ class RespiratoryModel:
             # age-related PPV dead-space widening (Fletcher and Jonson 1984) and COPD add above that baseline.
             vd_vt_ref = 0.30 + 0.70 * min(0.10, ppv_alv_ds)
             vd_vt_excess = max(0.0, vd_vt - vd_vt_ref + perfusion_excess)
+            # Term pregnancy narrows the baseline (a-ET)PCO2 gradient as higher CO
+            # and steeper Phase III bring PETCO2 close to PaCO2 (Bhavani-Shankar 1992).
+            preg_late = clamp01((self.patient.gestational_age_weeks - 13.0) / 24.0)
+            base_grad = 4.0 - 2.5 * preg_late
             etco2_gradient = min(
-                20.0, 4.0 + 15.0 * vd_vt_excess + 8.0 * vq_mismatch + 6.0 * (1.0 - ventilation_efficiency)
+                20.0, base_grad + 15.0 * vd_vt_excess + 8.0 * vq_mismatch + 6.0 * (1.0 - ventilation_efficiency)
             )
             # Mitochondrial respiration continues down to a PO2 near 1 mmHg.
             lung_supply = clamp01(state.p_alveolar_o2)

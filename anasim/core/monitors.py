@@ -480,6 +480,8 @@ def step_cardiac_monitors(
     dt: float,
     hemo_state,
     sao2: float,
+    *,
+    phases_out: list[tuple[float, float]] | None = None,
 ) -> tuple[CardiacCycleSample, list[tuple[float, float, float, float]]]:
     """Advance beat-synchronous monitors; return the last beat sample and (ECG, pleth, ART, CVP) per waveform sample."""
     if not math.isfinite(dt) or dt <= 0.0:
@@ -657,6 +659,8 @@ def step_cardiac_monitors(
                 else venous_mean
             )
             waves_append((ecg_voltage, pleth, filt_p, cvp_val))
+            if phases_out is not None:
+                phases_out.append((cc_elapsed / cc_rr, cc_rr) if (cc_org and cc_rr > 1e-6) else (-1.0, 0.0))
         cardiac_sample = cardiac_cycle._sample(beat_started=beat_started)
         arterial_sample = ArterialPressureSample(art_p, art_sbp, art_dbp, art_mean)
         state = engine.state
@@ -858,6 +862,12 @@ def step_cardiac_monitors(
         else:
             cvp_val = venous_mean
         waves_append((ecg_voltage, pleth, art_line._previous_pressure, cvp_val))
+        if phases_out is not None:
+            phases_out.append(
+                (cardiac_sample.elapsed_s / cardiac_sample.rr_interval_s, cardiac_sample.rr_interval_s)
+                if (cardiac_sample.organized and cardiac_sample.rr_interval_s > 1e-6)
+                else (-1.0, 0.0)
+            )
 
     state = engine.state
     state.spo2_signal_valid = spo2_mon.signal_valid
@@ -969,6 +979,9 @@ def _resync_monitors_from_light(engine: SimulationEngine, hemo_state) -> None:
         )
     else:
         engine.airway_sensor.seed(engine.state.paw, engine.state.flow, engine.state.volume)
+    engine._cos_prev_vol_l = 0.0
+    engine._cos_quiet_s = 0.0
+    engine._cos_co2_frac = 0.0
     engine.ecg.invalidate_cached_window()
 
 
@@ -1008,10 +1021,37 @@ def step_monitors(
     # monitors upper-body oxygenation so Harlequin desaturation is detected immediately.
     # Under methemoglobinemia, two-wavelength pulse oximetry pulls toward ~85% (canine data: Barker 1989).
     spo2_sao2 = pulse_ox_target_spo2(engine)
-    cardiac_sample, cardiac_waves = step_cardiac_monitors(engine, dt, hemo_state, spo2_sao2)
     sealed = circuit_connected(engine)
     seal_scale = mask_seal_factor(engine)
     kept = delivered_fraction(engine) if sealed else 0.0
+    cos_allowed = (
+        sealed
+        and seal_scale > 1e-3
+        and kept > 1e-3
+        and not hemo_state.compressions
+        and hemo_state.rhythm_type not in PULSELESS_RHYTHMS
+        and not is_esophageal_intubation(engine)
+    )
+    pulsatile_pbf = (
+        min(max(0.0, float(hemo_state.intrinsic_co)), max(0.0, float(hemo_state.pulmonary_flow)))
+        if cos_allowed
+        else 0.0
+    )
+    cos_phases: list[tuple[float, float]] | None = (
+        []
+        if (
+            cos_allowed
+            and (
+                pulsatile_pbf > 0.05
+                or getattr(engine, "_cos_prev_vol_l", 0.0) != 0.0
+                or getattr(engine, "_cos_co2_frac", 0.0) != 0.0
+            )
+        )
+        else None
+    )
+    cardiac_sample, cardiac_waves = step_cardiac_monitors(
+        engine, dt, hemo_state, spo2_sao2, phases_out=cos_phases,
+    )
     capno_waves = compute_capno_value(
         engine, resp_state, dt, substeps, cpr_oscillating=bool(hemo_state.compressions), port_share=kept,
     )
@@ -1027,6 +1067,89 @@ def step_monitors(
         substeps=substeps,
         substep_dt=substep_dt,
     )
+    vent_active = ventilator_active(engine)
+    if cos_phases is not None and len(cos_phases) == substeps and substep_dt > 1e-9:
+        # Pulsatile pulmonary blood flow displaces intrathoracic alveolar gas to
+        # superimpose strictly zero-mean cardiogenic volume/flow and pressure
+        # oscillations during low-flow passive expiration and inspiratory holds
+        # (Tusman 2009: ~2.14 L/min and ~0.9 cmH2O peak-to-peak).
+        base_co_ref = max(2.0, float(engine.hemo.base_co_l_min))
+        pbf_frac = clamp(pulsatile_pbf / base_co_ref, 0.0, 1.35) * seal_scale
+        eff_peep = (engine.vent.monitors.peep if vent_active else engine._apl_pressure) * seal_scale
+        allow_ihold = vent_active and engine.vent.settings.mode in ("VCV", "SIMV-VC")
+        prev_v_cos = getattr(engine, "_cos_prev_vol_l", 0.0)
+        quiet_s = getattr(engine, "_cos_quiet_s", 0.0)
+        cos_co2_frac = getattr(engine, "_cos_co2_frac", 0.0)
+        inv_sub_dt_60 = 60.0 / substep_dt
+        decay_track = math.exp(-substep_dt / 0.025)
+        decay_release = math.exp(-substep_dt / 0.12)
+        decay_co2_active = math.exp(-substep_dt / 0.11)
+        decay_co2_release = math.exp(-substep_dt / 0.04)
+        inv_2pi = 1.0 / (2.0 * math.pi)
+        inv_4pi = 1.0 / (4.0 * math.pi)
+        for idx in range(substeps):
+            paw_i, flow_i, vol_i = airway_waves[idx]
+            phi, rr_s = cos_phases[idx]
+            if -0.65 <= flow_i <= 0.02 and abs(paw_i - eff_peep) <= 0.09:
+                quiet_s += substep_dt
+            else:
+                quiet_s = 0.0
+            if pbf_frac > 0.0 and phi >= 0.0 and rr_s > 0.1:
+                ang = 2.0 * math.pi * phi
+                w_phi = 0.78 * math.sin(ang) + 0.28 * math.sin(2.0 * ang)
+                exp_gate = clamp01((quiet_s - 0.12) / 0.18)
+                ihold_gate = (
+                    clamp01((paw_i - (eff_peep + 2.5)) / 1.5) * math.exp(-(flow_i / 0.45) ** 2)
+                    if allow_ihold
+                    else 0.0
+                )
+                if exp_gate > 0.0:
+                    # Analytic zero-mean periodic integral of w_phi so volume oscillates
+                    # symmetrically around vol_i (~+/-2.5 mL) with zero DC drift.
+                    v_shape = -(0.78 * inv_2pi) * math.cos(ang) - (0.28 * inv_4pi) * math.cos(2.0 * ang)
+                    rr_eff = clamp(rr_s, 0.35, 1.5)
+                    v_target = (1.16 / 60.0) * rr_eff * pbf_frac * kept * exp_gate * v_shape
+                    v_next = v_target + (prev_v_cos - v_target) * decay_track
+                else:
+                    v_next = prev_v_cos * decay_release
+                    if abs(v_next) < 1e-9:
+                        v_next = 0.0
+                dflow = (v_next - prev_v_cos) * inv_sub_dt_60
+                prev_v_cos = v_next
+                paw_press_gate = clamp01(paw_i / 1.5) * exp_gate + ihold_gate
+                dpaw = 0.48 * pbf_frac * paw_press_gate * w_phi
+                airway_waves[idx] = (paw_i + dpaw, flow_i + dflow, vol_i + v_next)
+                if exp_gate > 0.0 and capno_waves[idx] > 5.0:
+                    co2_target = 0.095 * pbf_frac * kept * exp_gate * clamp01(0.5 * (1.0 + w_phi))
+                    cos_co2_frac = co2_target + (cos_co2_frac - co2_target) * decay_co2_active
+                else:
+                    cos_co2_frac *= decay_co2_release
+                    if cos_co2_frac < 1e-6:
+                        cos_co2_frac = 0.0
+                if cos_co2_frac > 0.0 and capno_waves[idx] > 2.0:
+                    capno_waves[idx] *= 1.0 - cos_co2_frac
+            else:
+                if prev_v_cos != 0.0:
+                    v_next = prev_v_cos * decay_release
+                    if abs(v_next) < 1e-9:
+                        v_next = 0.0
+                    dflow = (v_next - prev_v_cos) * inv_sub_dt_60
+                    prev_v_cos = v_next
+                    airway_waves[idx] = (paw_i, flow_i + dflow, vol_i + v_next)
+                if cos_co2_frac != 0.0:
+                    cos_co2_frac *= decay_co2_release
+                    if cos_co2_frac < 1e-6:
+                        cos_co2_frac = 0.0
+                    elif capno_waves[idx] > 2.0:
+                        capno_waves[idx] *= 1.0 - cos_co2_frac
+        engine._cos_prev_vol_l = prev_v_cos
+        engine._cos_quiet_s = quiet_s
+        engine._cos_co2_frac = cos_co2_frac
+        airway_wave = airway_waves[-1]
+    else:
+        engine._cos_prev_vol_l = 0.0
+        engine._cos_quiet_s = 0.0
+        engine._cos_co2_frac = 0.0
     paw_w, flow_w, vol_w = airway_wave
     state.paw, state.flow, state.volume = paw_w, flow_w, vol_w
     _step_bis_display(engine, dt, bis_val)
@@ -1038,7 +1161,6 @@ def step_monitors(
     state.tol = engine._tol_current
     state.display_spo2 = state.spo2
     vent = engine.vent
-    vent_active = ventilator_active(engine)
     bypass_silence = _is_bypass_silence(engine)
     update_apnea_timer(engine, dt)
     alarm_values = _compute_alarm_values(

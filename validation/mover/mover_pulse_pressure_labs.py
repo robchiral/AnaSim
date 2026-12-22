@@ -520,13 +520,13 @@ def run(
                 abg_res.append(res)
 
     lines = [
-        "# MOVER external validation: pulse pressure and intraoperative ABGs/labs",
+        "# MOVER external evaluation: pulse pressure and intraoperative ABGs and labs",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on MOVER).",
+        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters across non-CPB, non-OLV ASA 1-3 cases. Medians are reported alongside mean predicted minus measured errors with 500-resample patient bootstrap 95% CIs.",
         "",
-        "## Awake pre-induction NIBP pulse pressure (model minus recorded)",
+        "## Awake pre-induction cuff pulse pressure (predicted minus measured)",
         "",
-        "| Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error (95% CI) | SBP error | DBP error |",
+        "| Subgroup | n | Measured PP (mmHg) | Predicted PP (mmHg) | PP error (95% CI) | SAP error | DAP error |",
         "|---|---:|---:|---:|---|---|---|",
     ]
     awake_groups: dict[str, Any] = {}
@@ -557,15 +557,15 @@ def run(
     lines.extend(
         [
             "",
-            "## Intraoperative invasive arterial pulse pressure (MAP-matched)",
+            "## Intraoperative arterial catheter pulse pressure (MAP-matched, median PP >= 15 mmHg)",
             "",
-            "| Subgroup | n | Recorded PP (mmHg) | Model PP (mmHg) | PP error (95% CI) |",
+            "| Subgroup | n | Measured PP (mmHg) | Predicted PP (mmHg) | PP error (95% CI) |",
             "|---|---:|---:|---:|---|",
         ]
     )
     aline_groups: dict[str, Any] = {}
     for label, sub in (
-        ("All A-line", aline_pp),
+        ("All arterial catheter", aline_pp),
         ("Age under 60", [r for r in aline_pp if r["age"] < 60]),
         ("Age 60 and over", [r for r in aline_pp if r["age"] >= 60]),
         ("MAP under 75 mmHg", [r for r in aline_pp if r["obs_map"] < 75]),
@@ -586,13 +586,13 @@ def run(
     lines.extend(
         [
             "",
-            "## Intraoperative arterial oxygenation (PaO2, mmHg; model minus recorded)",
+            "## Intraoperative arterial oxygenation (PaO2, mmHg; predicted minus measured)",
             "",
-            f"Driven by recorded FiO2 (%) and pre-ABG ventilator settings from `Extra` "
-            f"({n_rec_vent}/{len(abg_res)} cases; median VT {med_vt_ml:.0f} mL, RR {med_rr:.1f}/min, PEEP {med_peep:.1f} cmH2O; "
-            f"PBW fallback when unrecorded).",
+            f"Settled ABGs at least 20 min after induction without RBC transfusion or QBL > 500 mL, driven by recorded FiO2 (`[-10, +1] min`) and steady-state ventilator settings (`[-15, +1] min`) from `Extra` "
+            f"({n_rec_vent}/{len(abg_res)} cases; median VT {med_vt_ml:.0f} mL, RR {med_rr:.1f}/min, PEEP {med_peep:.1f} cmH₂O; "
+            f"PBW fallback when unrecorded; 14 mmHg CO₂ pneumoperitoneum for laparoscopic cases).",
             "",
-            "| Subgroup | n | Median FiO2 (%) | Recorded PaO2 | Model PaO2 | Mean error (95% CI) |",
+            "| Subgroup | n | Median FiO2 (%) | Measured PaO2 | Predicted PaO2 | Mean error (95% CI) |",
             "|---|---:|---:|---:|---:|---|",
         ]
     )
@@ -620,7 +620,7 @@ def run(
         lines.append(f"| {label} | {len(sub)} | {f_med:.0f} | {rec_p:.0f} | {mod_p:.0f} | {fmt_mean_ci(err_ci)} |")
         abg_groups[label] = {"n": len(sub), "rec_po2": rec_p, "mod_po2": mod_p, "po2_err_ci": err_ci}
 
-    lines.extend(["", "## Intraoperative acid-base, hemodilution Hb, and glucose (median recorded vs model)", ""])
+    lines.extend(["", "## Intraoperative acid-base, hemodilution Hb, and glucose (median measured vs predicted)", ""])
     chem_summary: dict[str, Any] = {}
     if abg_res:
         for key, label, obs_k, mod_k, unit, digits in (
@@ -639,15 +639,13 @@ def run(
             m_med = float(np.median([r[mod_k] for r in sub]))
             e_ci = mean_ci([r[mod_k] - r[obs_k] for r in sub], seed=seed)
             lines.append(
-                f"- **{label}** (n={len(sub)}): recorded {r_med:.{digits}f}{unit} vs model "
+                f"- **{label}** (n={len(sub)}): measured {r_med:.{digits}f}{unit} vs predicted "
                 f"{m_med:.{digits}f}{unit} (err {fmt_mean_ci(e_ci, digits=digits)})"
             )
             chem_summary[key] = {"n": len(sub), "rec_med": r_med, "mod_med": m_med, "err_ci": e_ci}
 
-    lines.extend(["", "## ABG Exclusions", ""])
-    for reason, cnt in sorted(exclusions.items()):
-        lines.append(f"- {reason}: {cnt}")
-    lines.extend(["", SOURCE])
+    exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
+    lines.extend(["", f"ABG exclusions: {exc_text}.", "", SOURCE])
 
     payload = {
         "generated": utc_date(),

@@ -452,6 +452,9 @@ class SimulationEngine(DrugControllerMixin):
         self._last_crisis_drug = None
         self._last_crisis_elapsed_s = 0.0
         self._light_airway_baseline: tuple[float, float, float] | None = None
+        self._cos_prev_vol_l = 0.0
+        self._cos_quiet_s = 0.0
+        self._cos_co2_frac = 0.0
         self._impedance_apnea_s = 0.0
         self._last_propofol_cv_violation = False
         self._applied_inter_prop_cp = -1.0
@@ -631,10 +634,11 @@ class SimulationEngine(DrugControllerMixin):
         else:
             self.aeration = LungAeration(self.patient)
         self.resp_mech = RespiratoryMechanics(
-            resistance=self.patient.airway_resistance(),
+            resistance=self.patient.intrinsic_airway_resistance(),
             aeration=self.aeration,
             max_inspiratory_pressure=self.patient.max_inspiratory_pressure(),
         )
+        self.resp_mech.configure_airway_device(self.state.airway_mode.value, sex=self.patient.sex)
         self.resp_mech.chronic_obstruction = self.patient.copd_severity
         self.resp_mech.chronic_resistance = COPD_EXPIRATORY_RESISTANCE * self.patient.copd_severity
         self._base_airway_resistance = self.resp_mech.resistance
@@ -1921,6 +1925,7 @@ class SimulationEngine(DrugControllerMixin):
         shift = new_vol - mech.volume
         mech.compliance = tangent
         mech.volume = new_vol
+        mech.sync_viscoelastic_tau()
         mech.volume_offset = new_abs - aeration.reference_volume - tangent * peep - new_vol
         mech._clamp_absorption()
         aeration.frc = max(0.2, aeration.relaxed_volume + new_comp * peep)
@@ -2678,6 +2683,9 @@ class SimulationEngine(DrugControllerMixin):
         self.capno.reset()
         self.etco2_readout.reset()
         self._light_airway_baseline = None
+        self._cos_prev_vol_l = 0.0
+        self._cos_quiet_s = 0.0
+        self._cos_co2_frac = 0.0
         self.state.capno_co2 = 0.0
         self.state.display_etco2 = 0.0
         self.state.etco2_signal_valid = False
@@ -2942,6 +2950,7 @@ class SimulationEngine(DrugControllerMixin):
     def set_ards_shunt(self, fraction: float):
         """Set additional pulmonary right-to-left shunt (0-0.90) for ARDS/ECMO scenarios."""
         self.aeration.extra_shunt = bounded_number("ARDS shunt", fraction, 0.0, 0.90)
+        self.resp_mech.sync_viscoelastic_tau()
         self._sync_paused_respiratory_projection()
 
     def _refresh_extracorporeal_gases_now(self, *, force_pass: bool = False) -> None:

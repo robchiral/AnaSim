@@ -71,12 +71,12 @@ from validation.vitaldb.vitaldb_tiva import (  # noqa: E402
 )
 
 MODEL_SPECS: list[tuple[str, str, str]] = [
-    ("anasim_default", "AnaSim (default, calibrated)", "VitalDB-calibrated"),
-    ("pas_vitaldb", "PAS 2.0 (VitalDB + VitalDB dist)", "VitalDB-calibrated"),
-    ("anasim_su", "AnaSim (Su 2023 uncalibrated)", "Literature-only"),
-    ("pas_su", "PAS 2.0 (Su 2023)", "Literature-only"),
-    ("ares_shipped", "AReS (as shipped, t_s=5 s)", "Literature-only"),
-    ("ares_corrected", "AReS (anchored-base, exact 1 s)", "Literature-only"),
+    ("anasim_default", "AnaSim (calibrated)", "VitalDB-calibrated"),
+    ("pas_vitaldb", "PAS 2.0 (VitalDB)", "VitalDB-calibrated"),
+    ("anasim_su", "AnaSim (Su)", "Volunteer parameters"),
+    ("pas_su", "PAS 2.0 (Su)", "Volunteer parameters"),
+    ("ares_shipped", "AReS (as released, t_s=5 s)", "Volunteer parameters"),
+    ("ares_corrected", "AReS (anchored-base, exact 1 s)", "Volunteer parameters"),
 ]
 
 
@@ -313,20 +313,11 @@ def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligibl
     lines = [
         "# Head-to-head VitalDB TIVA hemodynamic comparison: AnaSim vs PAS 2.0 vs AReS",
         "",
-        f"Generated {date}.",
+        f"Generated {date}. Identical propofol and remifentanil pump delivery across {len(rows)} of {eligible_count} eligible VitalDB TIVA cases. Because PAS 2.0 and AReS omit ventilation and fluid inputs, AnaSim uses simplified ventilation, fluid, and blood-loss inputs and models with an intubation response use a fixed 4-min intubation time (explaining differences from full VitalDB replays in `vitaldb_tiva.md`). Results separate VitalDB-calibrated and volunteer-parameter tiers; external comparisons are in `compare_mover.md`, `compare_dose_i.md`, and `compare_bis.md`.",
         "",
-        "## Methods & Calibration Provenance",
+        "## Propofol to incision (stopping-rule MAP error, predicted minus measured)",
         "",
-        "Replays identical recorded propofol and remifentanil pump delivery across all eligible unique-subject",
-        f"VitalDB TIVA cases (n={len(rows)} of {eligible_count} domain candidates) with recorded pre-induction cuff MAP",
-        "and HR. Because **both AnaSim (default) and PAS 2.0 (`VitalDB`) were calibrated on VitalDB**, results are",
-        "grouped into a **VitalDB-calibrated development tier** and an **uncalibrated literature-only tier**",
-        "(including AnaSim with Su 2023 uncalibrated hemodynamic overrides). Pure out-of-sample external comparison",
-        "is evaluated separately on MOVER (`compare_mover.md`).",
-        "",
-        "## Propofol to incision (stop-rule censored MAP error, model minus recorded)",
-        "",
-        "| Tier | Model | MAP error (mmHg, 95% CI) | MAE (mmHg) | RMSE (mmHg) | MDPE (%) | MDAPE (%) | Untreated HR err (bpm) |",
+        "| Tier | Model | MAP error (mmHg, 95% CI) | MAE (mmHg) | RMSE (mmHg) | MDPE (%) | MDAPE (%) | No-vasoactive HR err (bpm) |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for key, label, tier in MODEL_SPECS:
@@ -351,7 +342,7 @@ def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligibl
     first_key = next(iter(models_summary))
     c_rec = models_summary[first_key]["course_med_pct"]
     lines.append(
-        "| **Recorded (VitalDB)** | "
+        "| **Measured (VitalDB)** | "
         + " | ".join(f"{c_rec[k][0]:.0f}%" if k in c_rec else "-" for k in ("1-2 min", "2-5 min", "lowest in 10 min", "10 min before incision"))
         + " |"
     )
@@ -365,9 +356,9 @@ def _render_report(rows: list[dict[str, Any]], exclusions: Counter[str], eligibl
             + " |"
         )
 
-    lines += ["", "## Untreated open supine surgical maintenance", ""]
+    lines += ["", "## Open supine surgical maintenance without vasoactive drugs", ""]
     lines += [
-        "| Tier | Model | n | Surgery MAP err (mmHg) | Surgery HR err (bpm) | Recorded / Model surgical rise (mmHg) |",
+        "| Tier | Model | n | Surgery MAP err (mmHg) | Surgery HR err (bpm) | Measured / Predicted surgical rise (mmHg) |",
         "|---|---|---:|---|---|---|",
     ]
     for key, label, tier in MODEL_SPECS:

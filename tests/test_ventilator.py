@@ -1329,9 +1329,30 @@ def test_patient_effort_rapid_rr_surge_keeps_knots_monotonic():
     for _ in range(40):
         effort.advance(0.05, lung, 0.0)
         assert list(effort._knots) == sorted(effort._knots)
+        assert effort._knots[-1] <= effort.period + 1e-12
         assert effort.time_to_break() >= 0.0
         pressure, slope = effort.pmus()
         assert math.isfinite(pressure) and math.isfinite(slope)
+
+    # Active bucking cough knots appended after ti + release must stay within period across dt sizes on RR surge.
+    end_states = []
+    for dt_s in (0.01, 0.25):
+        lung_b = RespiratoryMechanics(compliance=0.05, resistance=9.0)
+        lung_b.configure_airway_device("ETT", sex="male")
+        eff_b = lung_b.effort
+        eff_b.bucking = 0.85
+        eff_b.set_drive(10.0, 0.5)
+        eff_b.start(lung_b, 0.0)
+        vent_b = AnesthesiaVentilator()
+        for step_i in range(round(3.0 / dt_s)):
+            if step_i * dt_s >= 0.50 - 1e-9:
+                eff_b.set_drive(40.0, 0.45)
+            vent_b.step(dt_s, lung_b, "spontaneous")
+            assert list(eff_b._knots) == sorted(eff_b._knots)
+            assert eff_b._knots[-1] <= eff_b.period + 1e-12
+            assert eff_b.time_to_break() >= 0.0
+        end_states.append((lung_b.volume, lung_b.p2, eff_b.clock))
+    assert end_states[1] == pytest.approx(end_states[0], rel=1e-6, abs=1e-6)
 
 
 def test_pmax_caps_pcv_and_psv_inspiratory_pressure(engine_factory, advance_time):
@@ -1940,3 +1961,213 @@ def test_deliver_manual_breath_ignores_subfloor_apl_and_unsealed_mask(engine_fac
         mask_tves.append(mm.vent.monitors.tv_exp)
     assert mask_tves[0] > 300.0
     assert mask_tves[1] >= mask_tves[0] - 1.0
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("mode", ["VCV", "PCV"])
+def test_rohrer_device_resistance_matches_numerical_ode_and_dt_invariance(mode):
+    """Rohrer quadratic ETT resistance matches high-order ODE integration and stays dt-invariant."""
+    from scipy.integrate import solve_ivp
+
+    # 1. Verify SineSegment closed-form area(t) and dpaw(t) with active Rohrer tube_k2.
+    sine_lung = RespiratoryMechanics(compliance=0.05, resistance=8.5)
+    sine_lung.configure_airway_device("ETT", sex="female")
+    seg = sine_lung.sine_segment(0.55, 1.4, 0.15, (1.5, -0.8))
+    t_span = 0.9
+    n_q = 2000
+    h_q = t_span / n_q
+    quad_area = h_q * (
+        0.5 * (seg.paw(0.0) + seg.paw(t_span))
+        + sum(seg.paw(i * h_q) for i in range(1, n_q))
+    )
+    assert seg.area(t_span) == pytest.approx(quad_area, rel=1e-6)
+    eps = 1e-6
+    num_dpaw = (seg.paw(0.4 + eps) - seg.paw(0.4 - eps)) / (2.0 * eps)
+    assert seg.dpaw(0.4) == pytest.approx(num_dpaw, rel=1e-6)
+
+    # 2. Verify VCV/PCV + passive expiration against DOP853 and across dt = 0.01, 0.1, 1.0 s.
+    endpoints = []
+    for dt in (0.01, 0.1, 1.0):
+        lung = RespiratoryMechanics(compliance=0.048, resistance=8.0)
+        lung.configure_airway_device("ETT", sex="female")
+        vent = AnesthesiaVentilator()
+        vent.is_on = True
+        vent.update_settings(mode=mode, rr=12.0, tv=520.0, peep=0.0, p_insp=14.0, ie="1:2", pause=10.0)
+        for _ in range(round(20.0 / dt)):
+            vent.step(dt, lung, "vent")
+        endpoints.append((lung.volume, lung.p2, vent.monitors.tv_exp, vent.monitors.paw_peak))
+    for ep in endpoints[1:]:
+        assert ep == pytest.approx(endpoints[0], abs=1e-7)
+
+    # Check single passive expiration from V0 = 0.50 L at PEEP 0 (pure ETT Rohrer + CIRCUIT_RESISTANCE) against DOP853.
+    lung_ode = RespiratoryMechanics(compliance=0.05, resistance=7.5)
+    lung_ode.configure_airway_device("ETT", sex="female")
+    lung_ode.volume = 0.50
+    lung_ode.p2 = 1.2
+    vent_ode = AnesthesiaVentilator()
+    vent_ode.is_on = True
+    vent_ode.update_settings(mode="CPAP", rr=0.0, peep=0.0, p_support=0.0)
+    for _ in range(20):
+        vent_ode.step(0.1, lung_ode, "vent")
+
+    e1 = 1.0 / 0.05
+    e2 = 0.25 * e1
+    tau2 = 0.82
+    r_lin = 7.5 + 1.0  # airway + CIRCUIT_RESISTANCE
+    k2_e = lung_ode.tube_k2_exp
+
+    def rhs(_t, y):
+        v, p2 = y
+        recoil = e1 * v + p2
+        if recoil >= 0.0:
+            q = 2.0 * recoil / (r_lin + math.sqrt(r_lin * r_lin + 4.0 * k2_e * recoil))
+            flow = -q
+        else:
+            flow = -recoil / r_lin
+        return [flow, e2 * flow - p2 / tau2]
+
+    sol = solve_ivp(rhs, (0.0, 2.0), [0.50, 1.2], method="DOP853", rtol=1e-10, atol=1e-12)
+    assert lung_ode.volume == pytest.approx(float(sol.y[0, -1]), abs=8e-4)
+    assert lung_ode.p2 == pytest.approx(float(sol.y[1, -1]), abs=1.5e-2)
+
+
+@pytest.mark.clinical
+def test_sga_lowers_inspiratory_pip_and_resistance_relative_to_ett_berry_1999(
+    patient_factory, engine_factory, advance_time,
+):
+    """Paralyzed square-wave VCV yields lower PIP and inspiratory resistance on SGA than ETT (Berry 1999)."""
+    p_m = patient_factory(age=40, weight=70, height=175, sex="male")
+    p_f = patient_factory(age=40, weight=62, height=163, sex="female")
+    assert p_f.device_rohrer_k2("ETT")[0] > p_m.device_rohrer_k2("ETT")[0]
+    assert p_m.airway_resistance(0.45, "SGA") < p_m.airway_resistance(0.45, "ETT") - 2.5
+
+    pips: dict[str, list[float]] = {"SGA": [], "ETT": []}
+    for dev in ("SGA", "ETT"):
+        for vt_ml_kg, rr_iso in ((5.0, 21.0), (10.0, 11.0), (15.0, 7.5)):
+            eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=7), start=True)
+            eng.give_drug_bolus("roc", 0.9 * eng.patient.weight)
+            eng.set_airway_mode(dev)
+            eng.set_vent_settings(
+                mode="VCV", rr=rr_iso, vt=(vt_ml_kg * eng.patient.weight) / 1000.0,
+                peep=5.0, ie="1:2", pause=10.0, p_max=50.0,
+            )
+            eng.set_vent_power(True)
+            advance_time(eng, 45.0, dt=0.5, monitors=False)
+            pips[dev].append(eng.state.paw_peak)
+    for pip_sga, pip_ett in zip(pips["SGA"], pips["ETT"], strict=True):
+        assert pip_ett > pip_sga + 1.5
+
+    # SGA glottic expiratory braking (4.0 cmH2O/(L/s)) must apply in both passive and driven expiratory paths.
+    exp_vols = []
+    for glottic_r in (0.0, 4.0):
+        lung_sga = RespiratoryMechanics(compliance=0.05, resistance=6.0)
+        lung_sga.configure_airway_device("SGA", sex="male")
+        lung_sga.glottic_exp_resistance = glottic_r
+        lung_sga.volume = 0.50
+        vent_sga = AnesthesiaVentilator()
+        vent_sga.is_on = True
+        vent_sga.update_settings(mode="PCV", rr=12.0, tv=500.0, peep=5.0, p_insp=10.0, ie="1:2")
+        # Direct driven expiratory segment (pressure below elastic recoil) plus passive expiration.
+        seg = vent_sga._driven_segment(lung_sga, (0.0, 0.0), (0.0, 0.0))
+        v_driven, _ = seg.state(0.25)
+        vent_sga.step(0.25, lung_sga, "spontaneous", spontaneous_peep=5.0)
+        exp_vols.append((v_driven, lung_sga.volume))
+    assert exp_vols[1][0] > exp_vols[0][0] + 0.03
+    assert exp_vols[1][1] > exp_vols[0][1] + 0.02
+
+
+@pytest.mark.invariant
+def test_emergence_bucking_produces_expiratory_cough_surges_across_step_sizes():
+    """Active bucking appends dt-invariant expiratory cough pulses without reducing inspiratory PTP."""
+    results = []
+    for buck in (0.0, 0.85):
+        by_dt = []
+        for dt in (0.01, 0.1, 0.5):
+            lung = RespiratoryMechanics(compliance=0.05, resistance=9.0)
+            lung.configure_airway_device("ETT", sex="male")
+            lung.effort.bucking = buck
+            lung.effort.set_drive(14.0, 0.48)
+            vent = AnesthesiaVentilator()
+            vent.is_on = True
+            vent.update_settings(mode="CPAP", rr=0.0, peep=5.0, p_support=0.0)
+            ptp_insp = 0.0
+            alv_area = 0.0
+            min_flow = 0.0
+            for _ in range(round(15.0 / dt)):
+                vent.step(dt, lung, "vent", collect_samples=(dt == 0.1))
+                ptp_insp += vent.muscle_pressure_area
+                alv_area += vent.alveolar_pressure_area
+                if dt == 0.1 and vent.samples:
+                    min_flow = min(min_flow, *(s[3] for s in vent.samples))
+            by_dt.append((lung.volume, lung.p2, ptp_insp, alv_area, min_flow))
+        for row in by_dt[1:]:
+            assert row[:3] == pytest.approx(by_dt[0][:3], rel=1e-7, abs=1e-7)
+            assert row[3] == pytest.approx(by_dt[0][3], rel=1e-5, abs=1e-4)
+        results.append(by_dt[1])
+    quiet, bucking = results
+    assert bucking[2] == pytest.approx(quiet[2], rel=0.03)  # Inspiratory PTP preserved (>= 0)
+    assert bucking[3] > quiet[3] + 2.5  # Cough raises intrathoracic alveolar pressure-time integral
+    assert bucking[4] < quiet[4] - 12.0  # Forceful expiratory cough flow surge
+
+    # In PSV, releasing a negative expiratory cough must not auto-trigger phantom breaths.
+    psv_results = []
+    for buck in (0.0, 0.85):
+        lung_psv = RespiratoryMechanics(compliance=0.05, resistance=9.0)
+        lung_psv.configure_airway_device("ETT", sex="male")
+        lung_psv.effort.bucking = buck
+        lung_psv.effort.set_drive(14.0, 0.48)
+        vent_psv = AnesthesiaVentilator()
+        vent_psv.is_on = True
+        vent_psv.update_settings(mode="PSV", rr=0.0, tv=500.0, peep=5.0, p_support=6.0, ie="1:2", p_max=40.0)
+        for _ in range(400):
+            vent_psv.step(0.05, lung_psv, "vent")
+        psv_results.append((vent_psv.monitors.rr_total, vent_psv.monitors.tv_exp))
+    assert psv_results[1][0] == pytest.approx(psv_results[0][0], abs=0.5)
+    assert psv_results[1][1] == pytest.approx(psv_results[0][1], rel=0.08)
+
+    # Spontaneous cough alveolar_pressure_area stays continuous across PEEP = 0 -> 0.01 cmH2O.
+    areas = []
+    for peep_val in (0.0, 0.01):
+        lung_c = RespiratoryMechanics(compliance=0.05, resistance=9.0)
+        lung_c.configure_airway_device("ETT", sex="male")
+        lung_c.effort.bucking = 0.85
+        lung_c.effort.set_drive(14.0, 0.48)
+        vent_c = AnesthesiaVentilator()
+        area_tot = 0.0
+        for _ in range(120):
+            vent_c.step(0.05, lung_c, "spontaneous", spontaneous_peep=peep_val)
+            area_tot += vent_c.alveolar_pressure_area
+        areas.append(area_tot)
+    assert areas[1] >= areas[0] - 0.1 and areas[1] > 1.5
+
+
+def test_patient_airway_resistance_matches_runtime_for_fona(engine_factory):
+    """Patient.airway_resistance(..., 'FONA') matches live runtime resistance at 0.38 L/s."""
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=True)
+    eng.set_airway_mode("FONA")
+    eng.step(0.1)
+    r_runtime = eng.resp_mech.resistance + eng.resp_mech.tube_k2_insp * 0.38
+    assert eng.patient.airway_resistance(0.38, "FONA") == pytest.approx(r_runtime, abs=1e-6)
+
+
+@pytest.mark.clinical
+def test_ards_parenchymal_injury_prolongs_viscoelastic_tau_without_affecting_normal_lungs(engine_factory, advance_time):
+    """Parenchymal ARDS shunt prolongs viscoelastic tau2 (~1.95x; Eissa 1991) while stiff chest wall alone keeps 0.82 s."""
+    cw_only = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=True)
+    ards = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=True)
+    cw_only.aeration.chest_wall_stiffness = 1.8
+    ards.aeration.chest_wall_stiffness = 1.8
+    ards.aeration.extra_shunt = 0.35
+    for eng in (cw_only, ards):
+        eng.set_vent_settings(rr=12.0, vt=0.5, peep=10.0, ie="1:2", mode="VCV", pause=30.0)
+        advance_time(eng, 15.0, dt=0.1, monitors=False)
+    assert cw_only.resp_mech.viscoelastic_tau == pytest.approx(0.82, abs=1e-6)
+    assert ards.resp_mech.viscoelastic_tau == pytest.approx(0.82 * 1.95, abs=0.02)
+    assert ards.resp_mech.viscoelastic_ratio == pytest.approx(cw_only.resp_mech.viscoelastic_ratio, abs=1e-9)
+
+    # Paused set_ards_shunt() and stop_events() update viscoelastic_tau immediately.
+    paused = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=1), start=False)
+    paused.set_ards_shunt(0.35)
+    assert paused.resp_mech.viscoelastic_tau == pytest.approx(0.82 * 1.95, abs=1e-6)
+    paused.stop_events()
+    assert paused.resp_mech.viscoelastic_tau == pytest.approx(0.82, abs=1e-6)

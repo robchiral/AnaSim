@@ -63,6 +63,15 @@ MODEL_ORDER = (
     "AReS (corrected)",
 )
 
+DISPLAY_LABELS = {
+    "AnaSim (default)": "AnaSim (calibrated)",
+    "AnaSim (Su 2023)": "AnaSim (Su)",
+    "PAS (Su)": "PAS 2.0 (Su)",
+    "PAS (VitalDB)": "PAS 2.0 (VitalDB)",
+    "AReS (shipped)": "AReS (as released)",
+    "AReS (corrected)": "AReS (corrected)",
+}
+
 
 def _run_six_simulators_arm(task: tuple[TivaArmSpec, dict[str, Any]]) -> dict[str, Any]:
     """Run one TivaArmSpec across all six simulator configurations using identical schedules and operators."""
@@ -286,7 +295,7 @@ def run_performance_benchmark(repeats: int = 3) -> list[dict[str, Any]]:
     results.append({"simulator": "PAS 2.0 (PK + Su hemo full_sim, dt=1 s)", "wall_s": sec, "rtf": rtf})
 
     sec, rtf = _bench(lambda: replay_hemo_ares(spec, u_p, u_r, u_nore_ug_s=u_n, dt=1.0, mode="as_shipped", t_s=5))
-    results.append({"simulator": "AReS (as shipped Simulator, t_s=5 s)", "wall_s": sec, "rtf": rtf})
+    results.append({"simulator": "AReS (as released Simulator, t_s=5 s)", "wall_s": sec, "rtf": rtf})
 
     return results
 
@@ -308,20 +317,13 @@ def _render_report(
     n_sevo_studies = len(dict.fromkeys(st["study"] for st in sevo_trials))
     n_sevo_arms = len(sevo_trials)
     lines = [
-        "# Head-to-head prospective clinical trials and performance benchmark",
+        "# Head-to-head published clinical studies and performance benchmark",
         "",
-        f"Generated {date}.",
+        f"Generated {date}. These 20 TIVA studies (30 arms) and 5 N₂O-free sevoflurane studies (8 endpoints) served as calibration constraints for AnaSim (calibrated). All endpoints are expressed as percentage change from baseline with protocol-matched airway, PEEP, fluid preload, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB `ART_SBP` residuals for Sjøen 2023, 2024, and 2026 nadirs). Discrepancy-adjusted standardized errors use `z = (predicted - measured) / sqrt(SE^2 + tau^2)` at `tau = 3` percentage points, with equal study weight `w_i = 1 / k` across `k` arms per study. PAS 2.0 and AReS output MAP only and are omitted from SAP-only arms.",
         "",
-        f"## 1. Controlled prospective TIVA trials ({n_tiva_studies} studies, {n_tiva_arms} arms)",
+        f"## 1. Published TIVA clinical studies ({n_tiva_studies} studies, {n_tiva_arms} arms)",
         "",
-        "All endpoints are expressed on a unified percentage-change-from-baseline scale with protocol-matched",
-        "airway/PEEP, preloads, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient",
-        "SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB ART_SBP residuals for Sjøen 2023/2024/2026 10-s/5-s",
-        "nadirs). Discrepancy-aware standardized errors use `z = (model - obs) / sqrt(SE^2 + tau^2)` at `tau = 3`",
-        "percentage points, with equal trial weight `w_i = 1 / k` across `k` arms per trial. PAS 2.0 and AReS",
-        "output MAP only and are excluded from SAP-only studies in cross-simulator summaries.",
-        "",
-        "| Trial | n (w) | Observed | AnaSim (default) | AnaSim (Su 2023) | PAS (Su) | PAS (VitalDB) | AReS (shipped) | AReS (corrected) |",
+        "| Study | n (w) | Reported | AnaSim (calibrated) | AnaSim (Su) | PAS 2.0 (Su) | PAS 2.0 (VitalDB) | AReS (as released) | AReS (corrected) |",
         "|---|---:|---|---|---|---|---|---|---|",
     ]
     for tr in trials:
@@ -342,13 +344,13 @@ def _render_report(
         "",
         f"### Summary across all {n_tiva_studies} TIVA studies ({n_tiva_arms} arms; AnaSim configurations)",
         "",
-        "| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |",
+        "| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \\|z\\|<=2 | \\|z\\|<=3 | max \\|z\\| |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for m in ("AnaSim (default)", "AnaSim (Su 2023)"):
         s = tiva_summaries[m]
         lines.append(
-            f"| {m} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
+            f"| {DISPLAY_LABELS[m]} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
             f"{s['tau_hat_mom']:.2f} | {s['weighted_mean_bias_pct']:+.2f} | "
             f"{s['n_abs_z_le_2']}/{s['n_arms']} | {s['n_abs_z_le_3']}/{s['n_arms']} | {s['max_abs_z']:.2f} |"
         )
@@ -357,22 +359,22 @@ def _render_report(
         "",
         f"### Summary across matched MAP-reporting TIVA studies ({n_map_studies} studies, {n_map_arms} arms; all simulators)",
         "",
-        "| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |",
+        "| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \\|z\\|<=2 | \\|z\\|<=3 | max \\|z\\| |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for m in MODEL_ORDER:
         s = tiva_map_summaries[m]
         lines.append(
-            f"| {m} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
+            f"| {DISPLAY_LABELS[m]} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
             f"{s['tau_hat_mom']:.2f} | {s['weighted_mean_bias_pct']:+.2f} | "
             f"{s['n_abs_z_le_2']}/{s['n_arms']} | {s['n_abs_z_le_3']}/{s['n_arms']} | {s['max_abs_z']:.2f} |"
         )
 
     lines += [
         "",
-        f"## 2. Controlled N2O-free sevoflurane trials ({n_sevo_studies} studies, {n_sevo_arms} steady-state endpoints)",
+        f"## 2. Published N₂O-free sevoflurane studies ({n_sevo_studies} studies, {n_sevo_arms} steady-state endpoints)",
         "",
-        "| Trial | n (w) | Observed | AnaSim (default) | AnaSim (Su 2023) |",
+        "| Study | n (w) | Reported | AnaSim (calibrated) | AnaSim (Su) |",
         "|---|---:|---|---|---|",
     ]
     for st in sevo_trials:
@@ -386,13 +388,13 @@ def _render_report(
 
     lines += [
         "",
-        "| Simulator | J_sevo_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |",
+        "| Simulator | J_sevo_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \\|z\\|<=2 | \\|z\\|<=3 | max \\|z\\| |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for m in ("AnaSim (default)", "AnaSim (Su 2023)"):
         s = sevo_summaries[m]
         lines.append(
-            f"| {m} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
+            f"| {DISPLAY_LABELS[m]} | {s['J_lit']:.2f} | {s['J_lit_per_study']:.2f} | {s['J_lit_cluster_per_cluster']:.2f} | "
             f"{s['tau_hat_mom']:.2f} | {s['weighted_mean_bias_pct']:+.2f} | "
             f"{s['n_abs_z_le_2']}/{s['n_arms']} | {s['n_abs_z_le_3']}/{s['n_arms']} | {s['max_abs_z']:.2f} |"
         )
@@ -405,7 +407,8 @@ def _render_report(
         "|---|---:|---:|",
     ]
     for r in perf_rows:
-        lines.append(f"| {r['simulator']} | {r['wall_s']:.3f} | {r['rtf']:.0f}x |")
+        sim_label = r["simulator"].replace("as shipped", "as released")
+        lines.append(f"| {sim_label} | {r['wall_s']:.3f} | {r['rtf']:.0f}x |")
     lines.append("")
 
     payload = sanitize_json({

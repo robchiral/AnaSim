@@ -1282,7 +1282,11 @@ class WebSession:
                 first_boundary = loop_pending[0]
                 inspired_l = sample.volume - first_boundary.volume
                 vent_advanced = sample.breath != loop_vent_breath
-                if vent_advanced or (not loop_has_exhaled and inspired_l >= 0.015) or inspired_l >= 0.060:
+                if (
+                    (vent_advanced and (inspired_l >= 0.005 or sample.flow >= 1.5))
+                    or (not loop_has_exhaled and inspired_l >= 0.015)
+                    or inspired_l >= 0.060
+                ):
                     boundary = first_boundary._replace(breath=sample.breath)
                     start_loop(boundary, promote_previous=loop_has_exhaled)
                     pending = loop_pending[1:]
@@ -1459,7 +1463,6 @@ class WebSession:
                 "o2_pipeline_psig": _num(circuit.gas_supply.o2.effective_pipeline_psig, 0),
                 "o2_cylinder_open": circuit.gas_supply.o2.cylinder_valve_open,
                 "o2_cylinder_psig": _num(circuit.gas_supply.o2.cylinder_pressure_psig, 0),
-                "o2_cylinder_l": _num(circuit.gas_supply.o2.cylinder_volume_l, 0),
                 "o2_source": circuit.gas_supply.o2.active_source,
                 "o2_available": circuit.gas_supply.o2.available,
                 "o2_scale": _num(circuit.gas_supply.o2.delivery_scale, 3),
@@ -1605,8 +1608,6 @@ class WebSession:
             "neuraxial": {
                 "active": engine.neuraxial.active,
                 "mode": engine.neuraxial.last_mode,
-                "sensory_label": engine.neuraxial.sensory_label,
-                "bromage": engine.neuraxial.bromage_score,
                 "epidural_catheter": engine.neuraxial.epidural_catheter,
                 "epidural_rate": _num(engine.neuraxial.epidural_infusion_ml_hr, 1),
                 "epidural_drug": engine.neuraxial.epidural_infusion_drug,
@@ -1614,8 +1615,6 @@ class WebSession:
                 "last_check": None if engine.neuraxial.last_check is None else {
                     "time": _num(engine.neuraxial.last_check.time, 1),
                     "sensory_label": engine.neuraxial.last_check.sensory_label,
-                    "bromage": engine.neuraxial.last_check.bromage,
-                    "note": engine.neuraxial.last_check.note,
                 },
             },
         }
@@ -1984,17 +1983,6 @@ class WebSession:
             else "Epidural infusion stopped"
         )
         return self._clinical_result(feedback, self._medication_receipt("neuraxial", text))
-
-    def _cmd_neuraxial_check_level(self):
-        check = self.engine.check_neuraxial_level()
-        return {
-            "neuraxial_check": {
-                "time": _num(check.time, 1),
-                "sensory_label": check.sensory_label,
-                "bromage": check.bromage,
-                "note": check.note,
-            },
-        }
 
     def _cmd_neuraxial_clear(self):
         self.engine.stop_neuraxial()

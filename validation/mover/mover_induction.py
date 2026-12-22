@@ -721,7 +721,7 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
     lines = [
         f"## {title} (n={len(results)})",
         "",
-        "| Subgroup | n | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | HR err (bpm) |",
+        "| Subgroup | n | MAP err, all (mmHg) | MAP err, stopping rule (mmHg) | HR err (bpm) |",
         "|---|---:|---|---|---|",
     ]
 
@@ -734,8 +734,8 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
         lines.append(f"| {label} | {len(sub)} | {m_all} | {m_stp} | {h_err} |")
 
     add_row("All", results)
-    add_row("Pressor-free (<=11 min)", [r for r in results if r["pressor_free"]])
-    add_row("Pressor-treated (censored <= first pressor)", [r for r in results if not r["pressor_free"]])
+    add_row("No vasoactive drug (<=11 min)", [r for r in results if r["pressor_free"]])
+    add_row("Vasoactive-treated (censored <= first vasoactive drug)", [r for r in results if not r["pressor_free"]])
     add_row("Age under 45", [r for r in results if r["age"] < 45])
     add_row("Age 45-59", [r for r in results if 45 <= r["age"] < 60])
     add_row("Age 60-69", [r for r in results if 60 <= r["age"] < 70])
@@ -750,8 +750,8 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
     add_row("ASA 3+", [r for r in results if r["asa"] >= 3])
     add_row("No pre-op midazolam", [r for r in results if not r["has_midaz"]])
     add_row("With pre-op midazolam", [r for r in results if r["has_midaz"]])
-    add_row("Invasive A-line", [r for r in results if r["is_aline"]])
-    add_row("Non-invasive NIBP", [r for r in results if not r["is_aline"]])
+    add_row("Arterial catheter", [r for r in results if r["is_aline"]])
+    add_row("Oscillometric cuff", [r for r in results if not r["is_aline"]])
     if results[0].get("arm") == "tiva_fentanyl":
         add_row("Non-OB / non-uterine procedures", [r for r in results if not r.get("is_ob")])
         add_row("OB / uterine (D&E, D&C)", [r for r in results if r.get("is_ob")])
@@ -776,14 +776,14 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
         extra_et = ""
         if len(t_et_errs) >= 3:
             extra_et = (
-                f"; EtSevo bias {fmt_mean_ci(mean_ci(t_et_errs), digits=2)} % atm, "
-                f"MAE {fmt_mean_ci(mean_ci(t_et_maes), digits=2)} % atm"
+                f"; EtSevo bias {fmt_mean_ci(mean_ci(t_et_errs), digits=2)} vol%, "
+                f"MAE {fmt_mean_ci(mean_ci(t_et_maes), digits=2)} vol%"
             )
         lines.extend(
             [
                 "",
                 f"Telemetry-aligned intubation sensitivity (shifted in {len(telem_shifted)}/{len(results)} cases, "
-                f"median shift {np.median(shifts):+.0f} s): MAP err all {t_all}, stop-rule {t_stp} mmHg{extra_win}{extra_et}.",
+                f"median shift {np.median(shifts):+.0f} s): MAP err all {t_all}, stopping rule {t_stp} mmHg{extra_win}{extra_et}.",
             ]
         )
 
@@ -806,24 +806,24 @@ def _arm_summary_lines(title: str, results: list[dict[str, Any]]) -> list[str]:
         if len(errors) >= 3:
             lines.append(
                 f"Same-case induction EtSevo ({label} min, n={len(errors)}): "
-                f"bias {fmt_mean_ci(mean_ci(errors), digits=2)} % atm, "
-                f"MAE {fmt_mean_ci(mean_ci(maes), digits=2)} % atm."
+                f"bias {fmt_mean_ci(mean_ci(errors), digits=2)} vol%, "
+                f"MAE {fmt_mean_ci(mean_ci(maes), digits=2)} vol%."
             )
     v_errs = [r["etsevo_vent_err_all"] for r in results if np.isfinite(r.get("etsevo_vent_err_all", float("nan")))]
     v_maes = [r["etsevo_vent_mae_all"] for r in results if np.isfinite(r.get("etsevo_vent_mae_all", float("nan")))]
     if len(v_errs) >= 3:
         lines.append(
-            f"Same-case induction EtSevo (ventilated samples >=0.1% and EtCO2>=15, 1-10 min, n={len(v_errs)}): "
-            f"bias {fmt_mean_ci(mean_ci(v_errs), digits=2)} % atm, "
-            f"MAE {fmt_mean_ci(mean_ci(v_maes), digits=2)} % atm."
+            f"Same-case induction EtSevo (EtSevo >= 0.1 vol% and nearby EtCO2 >= 15 mmHg when present, 1-10 min, n={len(v_errs)}): "
+            f"bias {fmt_mean_ci(mean_ci(v_errs), digits=2)} vol%, "
+            f"MAE {fmt_mean_ci(mean_ci(v_maes), digits=2)} vol%."
         )
 
     lines.extend(
         [
             "",
-            "Time-course change in MAP from pre-induction (median, IQR) and window MAP error (model minus recorded):",
+            "Time-course change in MAP from pre-induction (median, IQR) and window MAP error (predicted minus measured):",
             "",
-            "| Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |",
+            "| Window | n | Measured dMAP (%) | Predicted dMAP (%) | MAP err, all (mmHg) | MAP err, stopping rule (mmHg) |",
             "|---|---:|---|---|---|---|",
         ]
     )
@@ -1249,9 +1249,9 @@ def run(
     n_sevo_treated = len(sevo_main) - n_sevo_free
     eval_bits: list[str] = []
     if "sevo" in selected_arms:
-        eval_bits.append(f"Sevoflurane random cohort {len(sevo_main)} ({n_sevo_free} pressor-free, {n_sevo_treated} pressor-censored)")
+        eval_bits.append(f"Sevoflurane random cohort {len(sevo_main)} ({n_sevo_free} without vasoactive drugs, {n_sevo_treated} vasoactive-censored)")
     if "sevo_aline" in selected_arms:
-        eval_bits.append(f"Sevoflurane all pre-induction A-line {len(sevo_aline_all)}")
+        eval_bits.append(f"Sevoflurane all pre-induction arterial catheter {len(sevo_aline_all)}")
     if "tiva" in selected_arms:
         eval_bits.append(f"TIVA {len(tiva_res)}")
     if "tiva_fentanyl" in selected_arms:
@@ -1260,29 +1260,9 @@ def run(
         eval_bits.append(f"Etomidate {len(etom_res)}")
 
     lines = [
-        "# MOVER external validation: induction hemodynamics",
+        "# MOVER external evaluation: induction hemodynamics",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on MOVER).",
-        "",
-        "## Methods",
-        "",
-        "Replays unique-patient adult General Anesthesia encounters (age 18-85, weight 50-200 kg,",
-        "height 150-200 cm, BMI 18-60 kg/m², no CPB, OLV, LMA, ketamine, dexmedetomidine, isoflurane,",
-        "desflurane, or N₂O) using exact MAR bolus/infusion timestamps (including pre-op midazolam),",
-        "recorded `Induction` and `Intubation` events,",
-        (
-            "retrospective linear interpolation between consecutive 1-minute `SEV In` samples,"
-            if interpolate_sevo else "causal zero-order held 1-minute `SEV In`,"
-        ),
-        "PIP-gated pre-intubation manual mask ventilation (`PIP Observed >= 8 cmH2O`) and causal",
-        "post-intubation ventilator settings (`VT`, `RR`, `Set PEEP`, `O2`/`Air` FGF from `Extra`),",
-        "pre-op hemoglobin and Cockcroft-Gault CrCl, and 1-minute arterial line or NIBP MAP, ECG HR,",
-        "and `ETCO2`. Primary Propofol + Sevoflurane sampling draws uniformly from all eligible cases",
-        "without conditioning on future pressor use, evaluating readings from `+1` to `+10 min`",
-        "post-induction up to `Anesthesia Ready` and through the first vasoactive drug timestamp (`<=`),",
-        "alongside VitalDB's stop rule (`MAP < 65`, `SBP < 90`, or `HR < 45`). All remaining eligible",
-        "Sevoflurane encounters with pre-induction invasive arterial lines are evaluated in a dedicated",
-        "A-line section.",
+        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters, excluding CPB, OLV, LMA, ketamine, dexmedetomidine, isoflurane, desflurane, and N₂O. Uses exact MAR timestamps, recorded induction and intubation events, {'linearly interpolated' if interpolate_sevo else 'causal zero-order held'} 1-min `SEV In`, bag-mask ventilation when airway pressure (`>= 8 cmH₂O`) and exhaled flow indicate positive-pressure breaths (or flow alone after 60 s when PIP is absent), and causal ventilator and FGF settings. Scores `+1` to `+10 min` through `Anesthesia Ready` (bounded to 2-10 min; 10 min when missing) and first vasoactive drug, alongside the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
         "",
         f"Screened unique-MRN GA encounters with Induction + Intubation: {n_eligible} "
         f"(eligible Sevoflurane pool: {n_sevo_eligible}). "
@@ -1290,8 +1270,8 @@ def run(
         "",
     ]
     arm_specs: list[tuple[str, str, list[dict[str, Any]]]] = [
-        ("sevo", "Propofol + Sevoflurane induction (unbiased cohort, censored at first pressor)", sevo_main),
-        ("sevo_aline", "Propofol + Sevoflurane induction (all eligible pre-induction A-line cases)", sevo_aline_all),
+        ("sevo", "Propofol + Sevoflurane induction (random cohort, censored at first vasoactive drug)", sevo_main),
+        ("sevo_aline", "Propofol + Sevoflurane induction (all eligible pre-induction arterial catheter cases)", sevo_aline_all),
         ("tiva", "TIVA (Propofol + Remifentanil infusion) induction", tiva_res),
         ("tiva_fentanyl", "TIVA (Propofol infusion + Fentanyl bolus, no Remifentanil) induction", tiva_fent_res),
         ("etomidate", "Etomidate bolus induction (ASA 1-4)", etom_res),
@@ -1301,10 +1281,8 @@ def run(
         if name in selected_arms:
             lines.extend(_arm_summary_lines(title, sub))
 
-    lines.extend(["## Exclusions during candidate screening", ""])
-    for reason, cnt in sorted(exclusions.items()):
-        lines.append(f"- {reason}: {cnt}")
-    lines.extend(["", SOURCE])
+    exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
+    lines.extend([f"Exclusions: {exc_text}.", "", SOURCE])
 
     summary_payload = {
         "generated": utc_date(),

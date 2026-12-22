@@ -231,24 +231,16 @@ def run(
     n_fa = sum(1 for r in results if r["has_forced_air"])
     n_fw = sum(1 for r in results if r["has_fluid_warmer"])
     lines = [
-        "# MOVER external validation: intraoperative core temperature",
+        "# MOVER external evaluation: intraoperative core temperature",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on MOVER).",
+        f"Generated {utc_date()}. External `ThermalModel` evaluation with fixed AnaSim parameters across non-CPB ASA 1-3 cases lasting at least 80 min. Compares predicted and measured 60-min temperature changes after equilibration, starting 5 min after the first reading >= 35.5 °C, alongside measured 30- and 120-min means. Stratified by documented warming and probe site: esophageal, nasal, bladder, core, or rectal vs any other charted site. Bias is predicted minus measured with 500-resample patient bootstrap 95% CIs.",
         "",
-        "## Methods",
-        "",
-        "Compares recorded `Temp` (converted from °F to °C) changes 30, 60, and 120 minutes after",
-        "probe equilibration (5 min after first reading >= 35.5 °C) across unique-MRN non-CPB",
-        "General Anesthesia cases against AnaSim's `ThermalModel`. Uses documented `Active warming device`",
-        "and `Fluid Warmer` status (`Extra` across all splits) plus `Temp Source` probe-site stratification",
-        "(Core: Esophageal, Nasal, Bladder, Core, Rectal; Peripheral: Temporal Artery, Axillary, Oral, Tympanic).",
-        "",
-        f"Screened long-case candidates: {len(sampled)}. Retained with >= 60 min curve: {len(results)} "
+        f"Sampled long-case candidates: {len(sampled)} (capped at 800 valid tasks). Retained with >= 60 min curve: {len(results)} "
         f"(verified core probe: {n_core}; forced-air warming: {n_fa}; fluid warmer: {n_fw}).",
         "",
         "## 60-minute post-equilibration core temperature change (°C)",
         "",
-        "| Subgroup | n | Recorded d60 (95% CI) | Matched-warming model d60 | Matched bias (95% CI) | Unwarmed / Forced-air d60 | Recorded d30 | Recorded d120 (n) |",
+        "| Subgroup | n | Measured d60 (95% CI) | Matched-warming pred d60 | Matched bias (95% CI) | Unwarmed / Forced-air d60 | Measured d30 | Measured d120 (n) |",
         "|---|---:|---|---|---|---|---|---|",
     ]
 
@@ -317,10 +309,8 @@ def run(
             ]
         )
 
-    lines.extend(["", "## Exclusions", ""])
-    for reason, cnt in sorted(exclusions.items()):
-        lines.append(f"- {reason}: {cnt}")
-    lines.extend(["", SOURCE])
+    exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
+    lines.extend(["", f"Exclusions: {exc_text}.", "", SOURCE])
 
     payload = {"generated": utc_date(), "retained": len(results), "groups": summary_groups, "exclusions": dict(exclusions)}
     write_results("mover_temperature", lines, payload, output_dir=output_dir)

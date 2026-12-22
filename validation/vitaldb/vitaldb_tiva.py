@@ -234,24 +234,14 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
     untreated = [r for r in rows if not r["treated"]]
-    groups = hemo_subgroup_rows(rows, legacy_label="Legacy core (GenSurg, ASA 1-2, normotensive, BMI ≤ 32)")
+    groups = hemo_subgroup_rows(rows, legacy_label="Legacy core (general surgery, ASA 1-2, normotensive, weight ≤ 100 kg, BMI ≤ 32)")
     override = [f"Model override: `{json.dumps(settings['override'])}`.", ""] if settings.get("override") else []
     n_hb = sum(1 for r in rows if r.get("has_preop_hb"))
     n_cr = sum(1 for r in rows if r.get("has_preop_cr"))
     vent_note = format_vent_note(rows, fallback_intubation_s=INTUBATION_S)
     lines = report_header("VitalDB TIVA hemodynamics", settings) + override + [
-        "## Methods", "",
-        "Recorded propofol and remifentanil pump delivery drives the full engine across all eligible unique-subject",
-        "oral single-lumen general anesthetics inside AnaSim's patient domain (ASA 1-3, normotensive and hypertensive).",
-        "Each patient starts from their last cuff MAP within 15 minutes before propofol, preceding 2-minute median HR,",
-        f"and recorded preoperative hemoglobin ({n_hb}/{len(rows)}) and Cockcroft-Gault CrCl ({n_cr}/{len(rows)}).",
-        f"{vent_note} Recorded crystalloid, colloid, and blood loss run over surgery",
-        "with sustained stimulation; positioning and pneumoperitoneum are not modeled.", "",
-        f"From propofol to incision, each cuff reading is compared with model MAP averaged over the {CUFF_WINDOW_S:.0f} s",
-        "before the reading appears. A patient's readings stop at the first one with MAP below 65 mmHg, SBP below 90, or",
-        "HR below 45 (sensitivity analysis: 70, 100, and 45), so later treatment cannot bias the fit. A likelihood fit",
-        "with a patient offset and reading noise gives the mean error (model minus recorded), with 95% intervals from",
-        f"{BOOTSTRAP} patient bootstrap resamples.", "",
+        f"Propofol-remifentanil pump replays across ASA 1-3 cases, passing recorded preop Hb ({n_hb}/{len(rows)}), CrCl ({n_cr}/{len(rows)}), and type 2 diabetes status; positioning and pneumoperitoneum are not modeled. {vent_note} Pre-incision cuff MAP uses the preceding {CUFF_WINDOW_S:.0f}-s mean and stops at `MAP < 65`, `SAP < 90`, or `HR < 45` (sensitivity 70, 100, and 45). Errors are predicted minus measured with {BOOTSTRAP}-resample patient bootstrap 95% CIs.",
+        "",
         f"Eligible candidates: {data['eligible']}. Retained: {len(rows)}.", "",
         "## From propofol to incision", "",
         *hemo_summary_table_lines(groups, rng),
@@ -261,7 +251,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         lines += ["", f"Sensitivity stopping rule, all patients: {mean:.1f} ({low:.1f} to {high:.1f}) mmHg."]
         lines += hemo_period_line(rows, rng)
         [(mean, low, high)], _, _, _ = estimate(rows, "posting", False, rng)
-        lines += ["", f"Compared with model MAP when each reading appears, all patients: {mean:.1f} ({low:.1f} to {high:.1f}) mmHg."]
+        lines += ["", f"Compared with predicted MAP when each reading appears, all patients: {mean:.1f} ({low:.1f} to {high:.1f}) mmHg."]
         lines += cv_stability_lines(data.get("cv_stability"))
         lines += course_table(rows, rng=rng)
         lines += course_table([r for r in rows if r["age"] >= 70], ", patients aged 70 and over", rng=rng)
@@ -269,7 +259,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     if hr:
         lines += [
             "",
-            f"ECG HR error 3-10 minutes after propofol, untreated: per-patient median "
+            f"ECG HR error 3-10 minutes after propofol, without vasoactive drugs: per-patient median "
             f"{mean_ci([h['median_error'] for h in hr], rng)}; highest 30-s median "
             f"{mean_ci([h['peak_error'] for h in hr], rng)} bpm.",
         ]
@@ -279,8 +269,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
             "",
             "## Surgery",
             "",
-            "Untreated patients, from 15 minutes after incision to the end of surgery (arterial MAP used when recorded; "
-            "rise is from the last 10 minutes before incision to surgery):",
+            "Patients without vasoactive drugs, from 15 minutes after incision to the end of surgery. Arterial catheter MAP is used "
+            "when recorded, and the rise compares surgery against the window from 10 minutes after propofol onset to incision:",
             "",
             *surgery_subgroup_table_lines(paired, rng, with_rise=True),
         ]

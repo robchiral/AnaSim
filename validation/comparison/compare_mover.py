@@ -58,11 +58,11 @@ from validation.mover.mover_vasopressors import (  # noqa: E402
 from validation.vitaldb.vitaldb_replay import STOP, step_headless  # noqa: E402
 
 TIVA_MODELS: list[tuple[str, str]] = [
-    ("anasim_default", "AnaSim (default, VitalDB-cal)"),
-    ("pas_vitaldb", "PAS 2.0 (VitalDB + VitalDB dist)"),
-    ("anasim_su", "AnaSim (Su 2023 uncalibrated)"),
-    ("pas_su", "PAS 2.0 (Su 2023)"),
-    ("ares_shipped", "AReS (as shipped, t_s=5 s)"),
+    ("anasim_default", "AnaSim (calibrated)"),
+    ("pas_vitaldb", "PAS 2.0 (VitalDB)"),
+    ("anasim_su", "AnaSim (Su)"),
+    ("pas_su", "PAS 2.0 (Su)"),
+    ("ares_shipped", "AReS (as released, t_s=5 s)"),
     ("ares_corrected", "AReS (anchored-base, exact 1 s)"),
 ]
 
@@ -70,7 +70,7 @@ NORE_MODELS: list[tuple[str, str]] = [
     ("anasim", "AnaSim (Li PK + mechanistic alpha/beta)"),
     ("pas_beloeil", "PAS 2.0 (Beloeil PK/PD)"),
     ("pas_li", "PAS 2.0 (Li PK + Beloeil PD)"),
-    ("ares_shipped", "AReS (Joachim, as shipped t_s=5 s)"),
+    ("ares_shipped", "AReS (Joachim, as released, t_s=5 s)"),
     ("ares_corrected", "AReS (Joachim, anchored-base exact 1 s)"),
 ]
 
@@ -396,20 +396,13 @@ def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, An
         ],
     }
     lines = [
-        "# External out-of-sample head-to-head comparison on MOVER (UCI Health)",
+        "# External head-to-head comparison on MOVER (UCI Health)",
         "",
-        f"Generated {date}.",
+        f"Generated {date}. External evaluation for AnaSim, PAS 2.0, and AReS with identical demographics, pre-induction MAP and HR, and MAR propofol and remifentanil delivery (20-s bolus pulses without midazolam or fentanyl, censored at first vasoactive drug and under the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule). Errors are predicted minus measured with 1,000-resample patient bootstrap 95% CIs.",
         "",
-        "## Methods",
+        f"## 1. MOVER TIVA induction (propofol + remifentanil, n={len(tiva_rows)})",
         "",
-        "Strict out-of-sample comparison on UCI Health EPIC recordings (**neither AnaSim, PAS 2.0, nor AReS",
-        "was trained or calibrated on MOVER**). All simulators receive identical patient demographics,",
-        "recorded pre-induction MAP and HR, and exact MAR propofol/remifentanil/norepinephrine delivery.",
-        "Errors are model minus recorded with 1,000-resample patient bootstrap 95% CIs.",
-        "",
-        f"## 1. MOVER TIVA Induction (propofol + remifentanil, n={len(tiva_rows)})",
-        "",
-        "| Model | Stop-rule MAP err (mmHg) | MAE (mmHg) | RMSE (mmHg) | MDPE (%) | MDAPE (%) | 1-2 min | 2-5 min | 5-10 min | HR err (bpm) |",
+        "| Model | Stopping-rule MAP err (mmHg) | MAE (mmHg) | RMSE (mmHg) | MDPE (%) | MDAPE (%) | 1-2 min | 2-5 min | 5-10 min | HR err (bpm) |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for key, label in TIVA_MODELS:
@@ -445,9 +438,9 @@ def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, An
     no_midaz = [r for r in tiva_rows if not r["has_midaz"]]
     lines += [
         "",
-        f"### Subgroup without pre-op midazolam (pure propofol + remifentanil, n={len(no_midaz)})",
+        f"### Subgroup without preoperative midazolam (propofol and remifentanil only, n={len(no_midaz)})",
         "",
-        "| Model | Stop-rule MAP err (mmHg) | MAE (mmHg) | 2-5 min (mmHg) | 5-10 min (mmHg) | HR err (bpm) |",
+        "| Model | Stopping-rule MAP err (mmHg) | MAE (mmHg) | 2-5 min (mmHg) | 5-10 min (mmHg) | HR err (bpm) |",
         "|---|---|---|---|---|---|",
     ]
     for key, label in TIVA_MODELS:
@@ -469,12 +462,13 @@ def _render_report(tiva_rows: list[dict[str, Any]], nore_rows: list[dict[str, An
 
     lines += [
         "",
-        f"## 2. MOVER Isolated Norepinephrine Infusion Starts (1-min invasive A-line, n={len(nore_rows)}, median {med_rate:.1f} mcg/min)",
+        f"## 2. MOVER isolated norepinephrine infusion starts (1-min arterial catheter, n={len(nore_rows)}, median {med_rate:.1f} µg/min)",
         "",
-        f"Recorded median response: Peak dMAP (+1 to +4 min) **{rec_peak_med:+.1f} mmHg**, "
-        f"Late dMAP (+6 to +8 min) **{rec_late_med:+.1f} mmHg**, Peak dHR **{rec_hr_med:+.1f} bpm**.",
+        "AnaSim starts settled at maintenance end-tidal sevoflurane; PAS 2.0 and AReS omit inhaled anesthetics and run from an unanesthetized baseline. "
+        f"Measured median response: Peak dMAP (+1 to +4 min) **{rec_peak_med:+.1f} mmHg**, "
+        f"Late dMAP (+6 to +8 min) **{rec_late_med:+.1f} mmHg**, Peak dHR (+1 to +5 min nadir) **{rec_hr_med:+.1f} bpm**.",
         "",
-        "| Model | Peak dMAP mod (mmHg) | Peak dMAP err (95% CI) | Peak MAE (mmHg) | Late dMAP mod (mmHg) | Late dMAP err (95% CI) | Peak dHR mod (bpm) |",
+        "| Model | Peak dMAP pred (mmHg) | Peak dMAP err (95% CI) | Peak MAE (mmHg) | Late dMAP pred (mmHg) | Late dMAP err (95% CI) | Peak dHR pred (bpm) |",
         "|---|---:|---|---|---:|---|---:|",
     ]
     for key, label in NORE_MODELS:
