@@ -57,6 +57,11 @@ export class CasePanel {
     this.elReview = $("case-review");
     this.elCount = $("scenario-count");
     this.elActions = $("case-actions");
+    this.elPanel = $("scenario");
+    this.elCollapse = $("case-collapse");
+    this.stepIndex = null;
+    this.setCollapsed(false);
+    this.elCollapse.onclick = () => this.setCollapsed(!this.collapsed);
     this.elReviewDialog = $("case-review-dialog");
     this.elReviewContent = $("case-review-content");
     let restoreTimeline = null;
@@ -96,6 +101,13 @@ export class CasePanel {
     this.frozen = false;
   }
 
+  setCollapsed(collapsed) {
+    this.collapsed = collapsed;
+    if (collapsed) this.elPanel.dataset.collapsed = "true";
+    else delete this.elPanel.dataset.collapsed;
+    this.elCollapse.setAttribute("aria-expanded", String(!collapsed));
+  }
+
   freezeControls() {
     if (this.frozen) return;
     this.frozen = true;
@@ -104,7 +116,7 @@ export class CasePanel {
     if (limitsDialog?.open) limitsDialog.close();
     const monitorEl = document.querySelector?.(".monitor");
     if (monitorEl?.dataset) monitorEl.dataset.caseFrozen = "true";
-    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #ecg-lead, #speed, .speed-preset, #record')) {
+    for (const control of document.querySelectorAll('[data-panel] :is(input, select, button), #case-actions button, #case-hint, #case-end, #step-next, #nmb-measure, #nmb-mode, #nmb-repeat, #measure-nibp, #c-nibp-interval, #ecg-lead, .speed-preset, #record')) {
       if (!this.disabledControls.has(control)) {
         this.disabledControls.set(control, control.dataset?.actionBusy === "true" ? false : control.disabled);
       }
@@ -115,6 +127,12 @@ export class CasePanel {
 
   update(state) {
     const independent = state.mode === "independent";
+    // A new step always opens with its instructions showing.
+    if (state.index !== this.stepIndex) {
+      this.stepIndex = state.index;
+      this.setCollapsed(false);
+    }
+    setHidden(this.elCollapse, state.complete);
     setHidden(this.elGuide, independent || state.complete);
     setHidden(this.elNavigation, independent || state.complete);
     setHidden(this.elBriefing, !independent || state.complete);

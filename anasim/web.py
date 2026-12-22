@@ -242,13 +242,6 @@ CONFIG_FIELDS = (
     "fluid_warmer_enabled",
     "patient_variability",
 )
-UI_MODULE_FIELDS = (
-    "extracorporeal_enabled",
-    "neuraxial_enabled",
-    "coag_labs_enabled",
-    "gas_supply_enabled",
-    "crisis_procedures_enabled",
-)
 
 SPEED_RANGE = (0.1, 50.0)
 STEP_S = 0.05  # The engine still samples waveforms every 10 ms.
@@ -326,7 +319,7 @@ EVENT_COMMANDS = frozenset({
     "oxygen_supply", "gas_pipeline", "vent_drive",
 })
 # Commands still accepted after a case ends.
-ENDED_CASE_COMMANDS = frozenset({"csht", "dismiss_feedback", "case_finish"})
+ENDED_CASE_COMMANDS = frozenset({"dismiss_feedback", "case_finish"})
 
 LoopPoint = tuple[float | None, float | None, float | None]  # Paw, flow, volume above breath start
 
@@ -343,7 +336,7 @@ def catalog_data() -> dict:
                 "category": spec.category if spec.category is not None else ("crisis" if spec.surgery else "routine"),
                 "start_mode": spec.start_mode,
                 "maint_type": spec.maint_type,
-                "modules": list(spec.modules),
+                "central_line": spec.central_line,
             }
             for spec in SCENARIO_REGISTRY
         ],
@@ -537,7 +530,7 @@ class WebSession:
             raise ValueError("Session settings must be a dict")
         params = dict(params)
         unknown = (
-            set(params) - set(PATIENT_FIELDS) - set(CONFIG_FIELDS) - set(UI_MODULE_FIELDS)
+            set(params) - set(PATIENT_FIELDS) - set(CONFIG_FIELDS)
             - {"scenario_id", "practice_mode"}
         )
         if unknown:
@@ -569,26 +562,11 @@ class WebSession:
                 raise ValueError(f"Unknown maint_type: {params['maint_type']!r}")
             spec = SCENARIOS[scenario_id]
             params.update(mode=spec.start_mode, maint_type=spec.maint_type)
+            if spec.central_line:
+                params["central_line_enabled"] = True
 
         patient = Patient(**{key: params[key] for key in PATIENT_FIELDS if key in params})
         config = SimulationConfig(dt=STEP_S, **{key: params[key] for key in CONFIG_FIELDS if key in params})
-        spec_modules = set(spec.modules) if spec is not None else set()
-        for mod_field in UI_MODULE_FIELDS:
-            if mod_field in params:
-                _require_bool(mod_field, params[mod_field])
-        self._ui_modules: dict[str, bool] = {
-            "extracorporeal": bool(params.get("extracorporeal_enabled", False)) or "extracorporeal" in spec_modules,
-            "neuraxial": (
-                bool(params.get("neuraxial_enabled", False))
-                or "neuraxial" in spec_modules
-                or patient.gestational_age_weeks > 0
-            ),
-            "coag_labs": bool(params.get("coag_labs_enabled", False)) or "coag_labs" in spec_modules,
-            "gas_supply": bool(params.get("gas_supply_enabled", False)) or "gas_supply" in spec_modules,
-            "crisis_procedures": (
-                bool(params.get("crisis_procedures_enabled", False)) or "crisis_procedures" in spec_modules
-            ),
-        }
         # Maintenance starts during surgery unless a scenario, such as emergence, says otherwise.
         surgery = spec.surgery if spec is not None else config.mode == "steady_state"
         if surgery:
@@ -693,12 +671,10 @@ class WebSession:
             "central_line": engine.config.central_line_enabled,
             "ecg_lead": engine.ecg.lead,
             "clock_start": self._clock_start,
-            "modules": dict(self._ui_modules),
             "alarm_thresholds": dict(engine.alarms.thresholds),
             "alarm_limit_ranges": {key: list(bounds) for key, bounds in LIMIT_RANGES.items()},
             "recordings_dir": self._get_recordings_dir() if self.retain_recordings else None,
             "sample_interval": engine.waveform_interval,
-            "speed_range": SPEED_RANGE,
             "drugs": [
                 {
                     "key": spec.key,
@@ -1007,7 +983,7 @@ class WebSession:
             "pr": _num(s.pulse_rate, 1) if s.spo2_signal_valid and s.pulse_rate > 0.0 else None,
             "pi": _num(s.perfusion_index, 2) if s.spo2_signal_valid and s.perfusion_index > 0.0 else None,
             "art": [_num(s.art_sbp, 1), _num(s.art_dbp, 1), _num(s.art_map, 1)],
-            "cvp": _num(s.cvp, 1),
+            "cvp": _num(s.display_cvp, 1),
             "nibp": None if (s.nibp_timestamp is None or s.nibp_measurement_failed) else [
                 _num(s.nibp_sys, 1), _num(s.nibp_dia, 1), _num(s.nibp_map, 1)
             ],
@@ -1448,6 +1424,10 @@ class WebSession:
         return {
             "airway": engine.state.airway_mode.value,
             "mask_seal": engine.mask_seal * 100.0,
+            "lines": {
+                "arterial": engine.config.arterial_line_enabled,
+                "central": engine.config.central_line_enabled,
+            },
             "clinical_feedback": self._clinical_feedback,
             "convulsions": engine.state.convulsions,
             "muscle_rigidity": bool(engine.malignant_hyperthermia.rigidity),
@@ -1502,7 +1482,6 @@ class WebSession:
                 "vent_drive_l_min": _num(circuit.gas_supply.last_drive_gas_l_min, 1),
             },
             "o2_flush": engine._o2_flush_remaining_s > 0.0,
-            "circuit_fio2": _num(circuit.composition.fio2, 4),
             "vaporizer": engine.vaporizer.state.setting,
             "vaporizer_level": round(engine.vaporizer.state.level, 1),
             "bag_mask": engine.bag_mask_active,
@@ -1870,7 +1849,22 @@ class WebSession:
         text = "Chest decompression performed" if was_ptx else "Needle thoracostomy performed (no pneumothorax present)"
         return {"procedure": {"time": self.engine.state.time, "text": text}}
 
+    def _cmd_arterial_line(self, placed: bool):
+        self._set_line("arterial_line_enabled", "Arterial line", placed)
+
+    def _cmd_central_line(self, placed: bool):
+        self._set_line("central_line_enabled", "Central line", placed)
+
+    def _set_line(self, field: str, label: str, placed: bool) -> None:
+        config = self.engine.config
+        if _require_bool("placed", placed) == getattr(config, field):
+            return
+        setattr(config, field, placed)
+        self._add_timeline(self.engine.state.time, f"{label} {'placed' if placed else 'removed'}")
+
     def _cmd_vae_aspirate(self):
+        if not self.engine.config.central_line_enabled:
+            raise ValueError("Place a central line before aspirating air")
         removed = self.engine.aspirate_vae_air()
         text = (
             f"Aspirated {removed:.0f} mL air from CVC"
@@ -2966,13 +2960,6 @@ class WebSession:
         if download is not None:
             self._download = download
         return report
-
-    def _cmd_csht(self):
-        """Estimated context-sensitive half-times (min) for propofol, remifentanil, fentanyl, and dexmedetomidine."""
-        return {
-            key: _num(self.engine.get_predicted_csht(key), 1)
-            for key in ("propofol", "remi", "fentanyl", "dexmedetomidine")
-        }
 
     def _cmd_alarm_limits(self, limits: dict):
         return {"alarm_thresholds": self.engine.alarms.set_limits(limits)}

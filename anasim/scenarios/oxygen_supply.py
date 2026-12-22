@@ -80,7 +80,7 @@ def _require_oxygen_recovery(engine) -> tuple[bool, str]:
     if not engine.circuit.oxygen_supply_connected:
         messages.append("Connect backup oxygen")
     if not fio2_ok:
-        messages.append(f"Circuit FiO₂: {format_unmet_int(fio2 * 100, low=50)}%/50%+")
+        messages.append(f"FiO₂: {format_unmet_int(fio2 * 100, low=50)}%/50%+")
     return False, join_messages(messages)
 
 
@@ -108,7 +108,7 @@ def create_oxygen_supply_failure() -> Scenario:
                         "Restore oxygen delivery using a verified backup source."),
             CaseOutcome("oxygen", "Circuit oxygen concentration recovered",
                         _oxygen_outcome_recovered,
-                        "Verify delivered oxygen at the circuit analyzer after changing the supply.",
+                        "Verify delivered oxygen at the gas analyzer after changing the supply.",
                         milestone=True),
             CaseOutcome("ventilation", "Tracheal ventilation maintained",
                         lambda engine: _o2_failure_occurred(engine) and tracheal_ventilation_confirmed(engine),
@@ -121,7 +121,7 @@ def create_oxygen_supply_failure() -> Scenario:
         steps=[
             create_observe_step(
                 "disconnected", ACTION_OXYGEN_SUPPLY,
-                "Watch circuit FiO₂ and SpO₂. Circuit FiO₂ drops before pulse oximetry changes.",
+                "Watch FiO₂ and SpO₂. FiO₂ drops before pulse oximetry changes.",
             ),
             ScenarioStep(
                 id="CONNECT_BACKUP_OXYGEN",
@@ -150,7 +150,7 @@ def create_oxygen_supply_failure() -> Scenario:
                 id="CONFIRM_RECOVERY",
                 title="Confirm oxygen recovery",
                 instruction=(
-                    "Continue ventilation until circuit <b>FiO₂ ≥ 50%</b> and <b>SpO₂ ≥ 94%</b>.<br><br>"
+                    "Continue ventilation until <b>FiO₂ ≥ 50%</b> and <b>SpO₂ ≥ 94%</b>.<br><br>"
                     "<i>Keep O₂ flow low (0.5-2 L/min) once recovered to conserve cylinder oxygen while "
                     "arranging a replacement supply.</i>"
                 ),

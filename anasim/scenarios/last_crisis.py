@@ -247,7 +247,7 @@ def create_last_crisis() -> Scenario:
         o2_ok, o2_msg = require_oxygen_flow(6.0)(engine)
         missing = []
         if not _airway_supported(engine):
-            missing.append("Assist ventilation (Bag-mask, SGA, or Tracheal tube on ventilator)")
+            missing.append("Assist ventilation (bag-mask, SGA, or tracheal tube on ventilator)")
         if not o2_ok:
             missing.append(o2_msg)
         return not missing, "; ".join(missing)
@@ -352,7 +352,7 @@ def create_last_crisis() -> Scenario:
                 id="AIRWAY_VENT",
                 title="Assist ventilation and prevent acidosis",
                 instruction=(
-                    "Assist ventilation on <b>100% O₂</b> (<b>Bag-mask</b>, <b>SGA</b>, or <b>Tracheal tube</b>) "
+                    "Assist ventilation on <b>100% O₂</b> (<b>Start bag ventilation</b> by <b>Facemask</b> or <b>SGA</b>, or place a <b>Tracheal tube</b>) "
                     "before or alongside lipid rescue.<br><br>"
                     "<i>Hypoxemia and acidemia worsen bupivacaine cardiotoxicity and impair lipid binding.</i>"
                 ),

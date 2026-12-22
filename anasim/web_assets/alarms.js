@@ -36,8 +36,10 @@ const RHYTHM_ALARMS = [
   ["Asystole", "ASYSTOLE"],
   ["VFIB", "VFIB"],
   ["VTACH", "VTACH"],
-  ["Arrest", "CARDIAC ARREST"],
 ];
+// High-priority forms of a low alarm, which replace it in the banner.
+const EXTREME_ALARMS = { HR: ["HRExtreme", "EXTREME BRADY"], MAP: ["MAPExtreme", "MAP EXTREME LOW"], SpO2: ["SpO2Desat", "SpO₂ DESAT"] };
+const EXTREME_TEXT = new Map(Object.values(EXTREME_ALARMS));
 const RHYTHM_KEYS = new Set(RHYTHM_ALARMS.map(([key]) => key));
 
 // Equipment and sensor (technical) alarms are listed apart from patient alarms.
@@ -47,7 +49,7 @@ const TECHNICAL = new Set([
 ]);
 
 export const HIGH_PRIORITY_ALARMS = new Set([
-  "Asystole", "VFIB", "VTACH", "Arrest", "SpO2Desat", "Apnea", "ApneaBackup", "O2Supply", "O2Pipeline", "VentDrive",
+  "Asystole", "VFIB", "VTACH", "HRExtreme", "MAPExtreme", "SpO2Desat", "Apnea", "ApneaBackup", "O2Supply", "O2Pipeline", "VentDrive",
   "FiO2", "ReservoirLow", "ArtLinePressure", "CSPressure", "VenousSuction", "RewarmGradient",
 ]);
 
@@ -64,12 +66,12 @@ function o2SupplyState(controls) {
   return { disconnected, flowing };
 }
 
-function isAlarmSuppressed(key, side, { rhythm = false, apnea = false, desat = false, o2Disconnected = false, o2Flowing = true } = {}) {
+function isAlarmSuppressed(key, side, active, { rhythm = false, apnea = false, o2Disconnected = false, o2Flowing = true } = {}) {
   if (!side) return true;
   if (key === "O2Pipeline" && o2Disconnected && !o2Flowing) return true;
-  if (key === "HR" && rhythm) return true;
+  if ((key === "HR" || key === "HRExtreme") && rhythm) return true;
   if (apnea && side === "low" && (key === "RR" || key === "EtCO2")) return true;
-  if (key === "SpO2" && side === "low" && desat) return true;
+  if (side === "low" && active[EXTREME_ALARMS[key]?.[0]]) return true;
   return false;
 }
 
@@ -85,12 +87,11 @@ export function activeAlarmSignatures(alarms, { controls = null, vitals = null }
   const map = new Map();
   const rhythm = Boolean(RHYTHM_ALARMS.find(([key]) => active[key]));
   const apnea = Boolean(alarmSide(active.Apnea));
-  const desat = Boolean(active.SpO2Desat);
   const o2 = o2SupplyState(controls);
-  const ctx = { rhythm, apnea, desat, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
+  const ctx = { rhythm, apnea, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
   for (const key of keys) {
     const side = alarmSide(active[key]);
-    if (isAlarmSuppressed(key, side, ctx)) continue;
+    if (isAlarmSuppressed(key, side, active, ctx)) continue;
     if (key === "SpO2" && side === "low") {
       map.set(key, vitals?.spo2 === null ? "low:no_signal" : "low:hypoxia");
     } else if (key === "O2Supply") {
@@ -122,7 +123,7 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
   const signalLost = vitals?.spo2 === null;
   const o2 = o2SupplyState(controls);
   const o2Supply = Boolean(alarmSide(active.O2Supply));
-  const ctx = { rhythm: Boolean(rhythm), apnea, desat, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
+  const ctx = { rhythm: Boolean(rhythm), apnea, o2Disconnected: o2.disconnected, o2Flowing: o2.flowing };
 
   if (rhythm) add(rhythm[0], rhythm[1], "high");
   if (apnea) add("Apnea", "APNEA", "high", false, minutesSeconds(vitals?.apnea_s ?? NaN));
@@ -134,9 +135,9 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
   for (const key of keys) {
     const side = alarmSide(active[key]);
     if (!side || RHYTHM_KEYS.has(key) || key === "O2Supply" || key === "Apnea") continue;
-    if (isAlarmSuppressed(key, side, ctx)) continue;
-    if (key === "SpO2Desat") {
-      add(key, "SpO₂ DESAT", "high");
+    if (isAlarmSuppressed(key, side, active, ctx)) continue;
+    if (EXTREME_TEXT.has(key)) {
+      add(key, EXTREME_TEXT.get(key), "high");
     } else if (key === "ApneaBackup") {
       add(key, "APNEA BACKUP", "high");
     } else if (key === "SpO2" && side === "low") {
@@ -157,7 +158,7 @@ export function describeAlarms(alarms, { controls = null, vitals = null, arteria
   for (const name of Object.keys(LABELS)) {
     const side = alarmSide(active[name]);
     const critical = (name === "HR" && Boolean(rhythm))
-      || (name === "SpO2" && desat)
+      || Boolean(active[EXTREME_ALARMS[name]?.[0]])
       || (name === "FiO2" && side === "low")
       || (name === "RR" && (apnea || Boolean(active.ApneaBackup)));
     const inop = name === "SpO2" && side === "low" && signalLost && !desat;

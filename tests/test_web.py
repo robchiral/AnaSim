@@ -155,6 +155,8 @@ INVALID_COMMANDS: list[tuple[str, dict[str, Any], str | None]] = [
     ("oxygen_supply", {"connected": "true"}, "boolean"),
     ("hemorrhage", {"active": "false"}, "boolean"),
     ("neuraxial_epidural_catheter", {"placed": 0}, "boolean"),
+    ("arterial_line", {"placed": 1}, "boolean"),
+    ("central_line", {"placed": "true"}, "boolean"),
     ("hemorrhage", {"active": False, "rate_ml_min": -50.0}, None),
     ("pneumothorax", {"active": False, "severity": 99.0}, None),
     ("pulmonary_embolism", {"active": False, "obstruction": 2.0}, None),
@@ -1247,8 +1249,8 @@ def test_cpb_act_gate_and_protamine_bypass_blocks():
     assert parse(session.advance(0.0))["controls"]["protamine_reaction"] is False
 
 
-def test_txa_plasmalyte_rotem_and_optional_ui_modules_round_trip():
-    """TXA dosing, Plasma-Lyte fluids, progressive ROTEM, PMP volatile warning, and optional modules round-trip."""
+def test_txa_plasmalyte_and_rotem_round_trip():
+    """TXA dosing, Plasma-Lyte fluids, progressive ROTEM, and PMP volatile warning round-trip."""
     session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": True})
     cmd(session, "run", running=True)
     cmd(session, "drug_bolus", key="heparin", amount=21000)
@@ -1279,23 +1281,6 @@ def test_txa_plasmalyte_rotem_and_optional_ui_modules_round_trip():
     res_pl = cmd(session, "cpb_reservoir_fluid", volume_ml=500, kind="plasmalyte")
     assert "Plasma-Lyte" in res_pl["fluid"]["text"]
     cmd(session, "extracorporeal_stop", reinfuse=False)
-
-    assert parse(session.info())["modules"] == {
-        "extracorporeal": False,
-        "neuraxial": False,
-        "coag_labs": False,
-        "gas_supply": False,
-        "crisis_procedures": False,
-    }
-    custom = WebSession({**PATIENT, "mode": "awake", "extracorporeal_enabled": True, "coag_labs_enabled": True})
-    assert parse(custom.info())["modules"]["extracorporeal"] is True
-    assert parse(custom.info())["modules"]["coag_labs"] is True
-    o2_case = WebSession({**PATIENT, "scenario_id": "oxygen_supply_failure"})
-    assert parse(o2_case.info())["modules"]["gas_supply"] is True
-    cpb_spec = next(spec for spec in SCENARIO_REGISTRY if spec.id == "cpb_weaning")
-    assert {"extracorporeal", "coag_labs"} <= set(cpb_spec.modules)
-    ob = WebSession({**PATIENT, "sex": "female", "gestational_age_weeks": 36, "mode": "awake"})
-    assert parse(ob.info())["modules"]["neuraxial"] is True
 
 
 # --- Airway Crises, Thoracic/Embolism Events, and Neuraxial ----------------
@@ -1368,6 +1353,9 @@ def test_airway_crisis_and_thoracic_embolism_commands_round_trip():
 
     cmd(session, "venous_air_embolism", active=True)
     assert parse(session.advance(0.0))["controls"]["embolism"]["vae_active"] is True
+    with pytest.raises(ValueError, match="central line"):
+        cmd(session, "vae_aspirate")
+    cmd(session, "central_line", placed=True)
     vae_res = cmd(session, "vae_aspirate")
     assert "CVC" in vae_res["procedure"]["text"]
     cmd(session, "venous_air_embolism", active=False)
@@ -1650,6 +1638,45 @@ def test_nibp_interval_controls_auto_cycling_and_manual_mode():
 
 
 # --- Bedside Monitor Readouts, Alarm Limits, ECG Leads, and Timeline -------------
+
+
+@pytest.mark.parametrize("scenario_id, rise_mmhg", [("tension_pneumothorax", 5.0), ("venous_air_embolism", 1.5)])
+def test_obstructive_shock_cases_show_a_steadily_rising_cvp_from_the_line_in_place(scenario_id, rise_mmhg):
+    session = WebSession({**PATIENT, "scenario_id": scenario_id, "central_line_enabled": False})
+    assert parse(session.info())["central_line"] is True
+    cmd(session, "run", running=True)
+    cvp = [snap["vitals"]["cvp"] for snap in run_seconds(session, 120)]
+    assert cvp[-1] > cvp[0] + rise_mmhg
+    # Ventilation swings venous pressure by over 10 mmHg here, but the number stays readable.
+    breath = cvp[-10:]
+    assert max(breath) - min(breath) < 5.0
+
+
+def test_lines_placed_mid_session_take_over_and_hand_back_the_blood_pressure_source():
+    session = WebSession({**PATIENT, "mode": "steady_state", "arterial_line_enabled": False})
+    cmd(session, "run", running=True)
+    before = run_seconds(session, 60)[-1]
+    assert before["controls"]["lines"] == {"arterial": False, "central": False}
+    assert before["trends"][-1]["map_time"] < before["trends"][-1]["time"]
+
+    cmd(session, "arterial_line", placed=True)
+    cmd(session, "central_line", placed=True)
+    cmd(session, "central_line", placed=True)
+    # The patient changes between cuff cycles, so only the arterial line sees it.
+    session.engine.set_rhythm("VFIB")
+    snaps = run_seconds(session, 20)
+    texts = [entry["text"] for snap in snaps for entry in snap["timeline"]]
+    assert texts.count("Arterial line placed") == 1 and texts.count("Central line placed") == 1
+    last = snaps[-1]
+    assert last["controls"]["lines"] == {"arterial": True, "central": True}
+    assert last["trends"][-1]["map"] == last["vitals"]["art"][2] < 40
+    assert last["alarms"]["MAP"] == "low" and "MAPExtreme" in last["alarms"]
+    assert parse(session.info())["arterial_line"] is True
+
+    cmd(session, "arterial_line", placed=False)
+    after = run_seconds(session, 3)[-1]
+    assert after["trends"][-1]["map_time"] is None or after["trends"][-1]["map_time"] < after["trends"][-1]["time"]
+    assert "MAPExtreme" not in after["alarms"]
 
 
 def test_snapshot_carries_bedside_readouts_and_central_venous_waveform():

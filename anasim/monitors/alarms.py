@@ -19,6 +19,18 @@ THRESHOLDS = {
     "Apnea_max": 20,  # Seconds without a detected breath
 }
 
+# Extreme alarms follow the adjustable low limit by a fixed offset down to 40 (20 /min and
+# 40 /min on Philips IntelliVue HR; 50 mmHg MAP at default limits, calibrated near the
+# <50-55 mmHg acute organ-risk range reviewed in Wesselink 2018).
+EXTREME_LOW_OFFSETS = {"HR": 20.0, "MAP": 10.0}
+EXTREME_LOW_FLOOR = 40.0
+
+
+def extreme_low_limit(name: str, low_limit: float) -> float:
+    """Return the high-priority limit below a low HR (/min) or MAP (mmHg) limit."""
+    return min(low_limit, max(low_limit - EXTREME_LOW_OFFSETS[name], EXTREME_LOW_FLOOR))
+
+
 # Bounds for limits adjusted on the monitor.
 LIMIT_RANGES = {
     "BIS_min": (0.0, 100.0), "BIS_max": (0.0, 100.0),

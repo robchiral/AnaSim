@@ -229,7 +229,7 @@ def _require_extubation_readiness(engine) -> tuple[bool, str]:
         msgs.append(f"Spontaneous RR: {format_unmet_int(shown_rr, low=8)}/8+")
     if not volume_ok:
         shown_min_vt = int(display_int(minimum_vt))
-        msgs.append(f"Exhaled VT: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
+        msgs.append(f"VTe: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
     if not block_recovered:
         msgs.append(block_message)
     if not oxygenated:
@@ -262,7 +262,7 @@ def _require_recovery_breathing(engine) -> tuple[bool, str]:
         msgs.append(f"Spontaneous RR: {format_unmet_int(shown_rr, low=8)}/8+")
     if not volume_ok:
         shown_min_vt = int(display_int(minimum_vt))
-        msgs.append(f"Exhaled VT: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
+        msgs.append(f"VTe: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
     if not oxygenated:
         msgs.append(
             f"SpO₂: {format_unmet_int(spo2, low=94.0)}%/94%+"
@@ -391,7 +391,7 @@ def create_emergence(maint_type: Literal["balanced", "tiva"] = "balanced") -> Sc
                 "Stop the ventilator (or switch to <b>CPAP</b>) while keeping the tracheal tube in place, "
                 "and be ready to assist breathing. Confirm the patient <b>opens eyes and follows commands</b> "
                 "on <b>Exam & labs → Neuro</b> (past Stage II), with spontaneous <b>RR > 8/min</b>, "
-                "exhaled <b>VT > 5 mL/kg predicted body weight</b>, <b>TOF ratio ≥ 90%</b>, and <b>SpO₂ ≥ 94%</b>.<br><br>"
+                "<b>VTe > 5 mL/kg predicted body weight</b>, <b>TOF ratio ≥ 90%</b>, and <b>SpO₂ ≥ 94%</b>.<br><br>"
                 "<i>Do not rely on a fixed BIS cutoff: awake patients often extubate with BIS in the 70s, "
                 "while older adults or patients given opioids can still be in Stage II with BIS > 80.</i>"
             ),

@@ -81,7 +81,7 @@ monitor measurements.
 
 Monitors derive displayed readings from physiological values by applying sensor
 dynamics, sampling intervals, and averaging. Pressure displays and case
-objectives follow whichever blood pressure monitor is configured, arterial line
+objectives follow whichever blood pressure monitor is in use, arterial line
 or noninvasive cuff (NIBP). CSV recordings capture both underlying physiology
 and monitor measurements. Every field and its units are defined in `state.py`.
 

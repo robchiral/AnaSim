@@ -1014,6 +1014,7 @@ activated clotting time; ARDS, acute respiratory distress syndrome.
 - Surawicz (1967). *Am Heart J*. [Relationship between the electrocardiogram and serum electrolytes](https://pubmed.ncbi.nlm.nih.gov/5338052/).
 - Laspina et al. (2002). *Transfusion*. [QTc prolongation during citrate plateletpheresis in healthy donors](https://pubmed.ncbi.nlm.nih.gov/12375663/).
 - Sandau et al. (2017). *Circulation*. [AHA practice standards for electrocardiographic monitoring in hospital settings](https://pubmed.ncbi.nlm.nih.gov/28974521/).
+- Wesselink et al. (2018). *Br J Anaesth*. [Intraoperative hypotension and postoperative outcomes: systematic review](https://pubmed.ncbi.nlm.nih.gov/30236233/).
 
 ## Extracorporeal support
 

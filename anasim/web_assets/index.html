@@ -13,6 +13,14 @@
 </head>
 <body>
 
+<section id="small-screen" class="screen">
+  <div class="loading-card" role="alert">
+    <h1 class="brand"><span class="brand-mark" aria-hidden="true"></span>AnaSim</h1>
+    <p>AnaSim needs a larger screen. Use a computer, or a tablet turned sideways.</p>
+    <p class="loading-status">On a computer, widen the window or zoom out.</p>
+  </div>
+</section>
+
 <section id="loading" class="screen">
   <div class="loading-card">
     <h1 class="brand"><span class="brand-mark" aria-hidden="true"></span>AnaSim</h1>
@@ -37,7 +45,7 @@
     </header>
 
     <div class="setup-panels">
-      <section class="setup-col setup-session" aria-label="Session">
+      <section class="setup-col" aria-label="Session">
         <fieldset id="initial-state">
           <legend>Starting state</legend>
           <div class="state-cards">
@@ -61,14 +69,7 @@
 
         <div id="case-fields" hidden>
           <section class="case-picker" aria-labelledby="case-picker-title">
-            <div class="case-header">
-              <h2 id="case-picker-title">Case</h2>
-              <div class="segmented case-filter" id="case-filter" role="group" aria-label="Filter cases">
-                <button type="button" data-category="all" aria-pressed="true">All</button>
-                <button type="button" data-category="routine" aria-pressed="false">Routine</button>
-                <button type="button" data-category="crisis" aria-pressed="false">Crisis</button>
-              </div>
-            </div>
+            <h2 id="case-picker-title">Case</h2>
             <div id="case-browser" class="case-browser"></div>
             <p id="case-summary" class="case-summary"></p>
           </section>
@@ -80,6 +81,21 @@
             </div>
           </fieldset>
         </div>
+
+        <fieldset class="setup-options">
+          <legend>Lines in place</legend>
+          <label class="choice" title="Show the arterial pressure waveform and continuous pressure values. A line can also be placed during the session.">
+            <input type="checkbox" name="arterial_line_enabled" checked> Arterial line (ART)</label>
+          <label class="choice" title="Show the central venous pressure waveform and value. A line can also be placed during the session.">
+            <input type="checkbox" name="central_line_enabled"> Central line (CVP)</label>
+        </fieldset>
+        <fieldset class="setup-options">
+          <legend>Drugs</legend>
+          <label class="choice" title="Use target controls and TCI maintenance starts. Manual rates remain available.">
+            <input type="checkbox" name="tci_enabled"> Target-controlled infusion (TCI)</label>
+          <label class="choice" title="Propofol kinetics, BIS sensitivity, and blood pressure sensitivity to propofol and opioids vary as in published patient studies. Off gives the typical patient.">
+            <input type="checkbox" name="patient_variability"> Individual drug response</label>
+        </fieldset>
       </section>
 
       <section class="setup-col setup-patient" aria-label="Patient">
@@ -177,33 +193,6 @@
       </section>
     </div>
 
-    <div class="setup-bottom">
-      <div class="setup-col setup-options-col">
-        <fieldset id="setup-options">
-          <legend>Monitoring and drugs</legend>
-          <label class="choice" title="Show the arterial pressure waveform and continuous pressure values.">
-            <input type="checkbox" name="arterial_line_enabled" checked> Arterial line (ART)</label>
-          <label class="choice" title="Show the central venous pressure waveform and value.">
-            <input type="checkbox" name="central_line_enabled"> Central line (CVP)</label>
-          <label class="choice" title="Use target controls and TCI maintenance starts. Manual rates remain available.">
-            <input type="checkbox" name="tci_enabled"> Target-controlled infusion (TCI)</label>
-          <label class="choice" title="Propofol kinetics, BIS sensitivity, and blood pressure sensitivity to propofol and opioids vary as in published patient studies. Off gives the typical patient.">
-            <input type="checkbox" name="patient_variability"> Individual drug response</label>
-        </fieldset>
-      </div>
-      <div class="setup-col setup-modules-col">
-        <fieldset id="setup-modules">
-          <legend>Specialty modules <span class="legend-unit" id="setup-modules-note"></span></legend>
-          <label class="choice" title="Show VV/VA ECMO, cardiopulmonary bypass, cardioplegia, and epicardial pacing controls.">
-            <input type="checkbox" name="extracorporeal_enabled"> Extracorporeal and epicardial pacing</label>
-          <label class="choice" title="Show spinal and epidural anesthesia controls (enabled automatically for obstetric and neuraxial cases).">
-            <input type="checkbox" name="neuraxial_enabled"> Neuraxial anesthesia</label>
-          <label class="choice" title="Show ACT, coagulation panel, and ROTEM viscoelastic testing in the Exam &amp; labs tab (enabled automatically during bleeding, heparin, or cardiac cases).">
-            <input type="checkbox" name="coag_labs_enabled"> Coagulation and ROTEM labs</label>
-        </fieldset>
-      </div>
-    </div>
-
     <p id="setup-error" class="setup-error" role="alert" hidden></p>
 
     <footer class="setup-footer">
@@ -222,9 +211,8 @@
 <div id="app" hidden>
   <header class="session-bar" aria-label="Session controls">
     <div class="session-identity">
-      <span class="brand session-brand"><span class="brand-mark" aria-hidden="true"></span><span class="session-wordmark">AnaSim</span></span>
+      <span class="brand session-brand"><span class="brand-mark" aria-hidden="true"></span>AnaSim</span>
       <span id="patient-info"><span id="session-patient-summary"></span><span id="session-patient-details"></span></span>
-      <span id="recording-status" class="recording-status" role="status" hidden>REC</span>
     </div>
     <div class="clock">
       <output id="clock-time" aria-label="Simulated time of day" title="Simulated time of day">--:--</output>
@@ -232,32 +220,14 @@
       <span class="status" id="status"></span>
     </div>
     <div class="session-controls">
-      <button type="button" class="btn" id="session-tools-toggle" aria-label="Session actions" title="Session actions" aria-controls="session-tools" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
-      </button>
       <button type="button" class="btn primary" id="run" title="Start or pause (Space)">Start</button>
       <div class="segmented speed-controls" role="group" aria-label="Simulation speed">
         <button type="button" class="speed-preset" data-speed="1" aria-pressed="true">1×</button>
         <button type="button" class="speed-preset" data-speed="2" aria-pressed="false">2×</button>
         <button type="button" class="speed-preset" data-speed="5" aria-pressed="false">5×</button>
         <button type="button" class="speed-preset" data-speed="10" aria-pressed="false">10×</button>
-        <label class="unit-input" title="Custom simulation speed"><input type="number" id="speed" inputmode="decimal" aria-label="Simulation speed multiplier" min="0.1" max="50" step="0.1" value="1"><span aria-hidden="true">×</span></label>
       </div>
-      <div class="session-tools" id="session-tools">
-        <details id="equipment-menu" class="toolbar-dropdown">
-          <summary class="btn outlined small">Modules<svg class="dropdown-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></summary>
-          <div class="session-menu equipment-menu">
-            <div class="session-menu-title">Workspace modules</div>
-            <div class="equipment-options">
-              <label class="choice"><input type="checkbox" id="m-extracorporeal" data-module="extracorporeal"> Extracorporeal and epicardial pacing</label>
-              <label class="choice"><input type="checkbox" id="m-neuraxial" data-module="neuraxial"> Neuraxial anesthesia</label>
-              <label class="choice"><input type="checkbox" id="m-coag-labs" data-module="coag_labs"> Coagulation and ROTEM labs</label>
-              <label class="choice"><input type="checkbox" id="m-gas-supply" data-module="gas_supply"> Gas supply and cylinders</label>
-              <label class="choice"><input type="checkbox" id="m-crisis-procedures" data-module="crisis_procedures"> Crisis procedures</label>
-            </div>
-            <button type="button" class="menu-link" id="show-shortcuts" aria-haspopup="dialog" aria-controls="shortcuts-dialog">Keyboard shortcuts <kbd>?</kbd></button>
-          </div>
-        </details>
+      <div class="session-tools">
         <button type="button" class="btn toggle small" id="record" aria-pressed="false">Record</button>
         <button type="button" class="btn outlined small" id="new-session">New session</button>
       </div>
@@ -281,24 +251,23 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-6 4H2v6h3l6 4Z"/><path class="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path class="sound-muted" d="m16 9 6 6m0-6-6 6"/></svg>
           </button>
           <details id="session-options" class="toolbar-dropdown">
-            <summary class="btn outlined icon-button" aria-label="Monitor audio volume" title="Monitor audio volume">
+            <summary class="btn outlined icon-button" aria-label="Monitor options" title="Monitor options">
               <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
             </summary>
             <div class="session-menu">
-              <div class="sound-settings">
-                <div class="session-menu-title">Monitor volume</div>
-                <div class="sound-volumes" role="group" aria-label="Sound volume">
-                  <label class="sound-volume" for="pulse-volume"><span>Pulse</span><input type="range" id="pulse-volume" min="0" max="100" step="5" value="35"><output id="pulse-volume-value" for="pulse-volume">35%</output></label>
-                  <label class="sound-volume" for="alarm-volume"><span>Alarms</span><input type="range" id="alarm-volume" min="0" max="100" step="5" value="45"><output id="alarm-volume-value" for="alarm-volume">45%</output></label>
-                </div>
+              <div class="session-menu-title">Monitor volume</div>
+              <div class="sound-volumes" role="group" aria-label="Sound volume">
+                <label class="sound-volume" for="pulse-volume"><span>Pulse</span><input type="range" id="pulse-volume" min="0" max="100" step="5" value="35"><output id="pulse-volume-value" for="pulse-volume">35%</output></label>
+                <label class="sound-volume" for="alarm-volume"><span>Alarms</span><input type="range" id="alarm-volume" min="0" max="100" step="5" value="45"><output id="alarm-volume-value" for="alarm-volume">45%</output></label>
               </div>
               <p id="sound-status" class="sound-status" role="status" hidden></p>
+              <button type="button" class="menu-link" id="show-shortcuts" aria-haspopup="dialog" aria-controls="shortcuts-dialog">Keyboard shortcuts <kbd>?</kbd></button>
             </div>
           </details>
-          <button type="button" class="btn small outlined" id="show-trends" aria-haspopup="dialog" aria-controls="trends-dialog" aria-expanded="false" title="Trends (T)">Trends</button>
         </div>
       </div>
 
+      <div class="monitor-screen">
       <div class="monitor-body">
         <div class="monitor-lane">
           <div class="wave" data-wave="ecg">
@@ -311,9 +280,8 @@
               <div class="numeric-head">
                 <span class="numeric-title">HR</span>
                 <span class="numeric-unit">/min</span>
-              </div>
+              <span class="numeric-limits" id="lim-hr"></span></div>
               <div class="numeric-body">
-                <span class="numeric-limits" id="lim-hr"></span>
                 <output id="v-hr">--</output>
               </div>
             </div>
@@ -321,9 +289,8 @@
               <div class="numeric-head">
                 <span class="numeric-title" id="v-st-title">ST-II</span>
                 <span class="numeric-unit">mm</span>
-              </div>
+              <span class="numeric-limits" id="lim-st"></span></div>
               <div class="numeric-body">
-                <span class="numeric-limits" id="lim-st"></span>
                 <output id="v-st">--</output>
               </div>
             </div>
@@ -344,9 +311,8 @@
               <output id="v-art">--/--</output>
             </div>
             <div class="numeric compact">
-              <div class="numeric-head"><span class="numeric-title">MAP</span></div>
+              <div class="numeric-head"><span class="numeric-title">MAP</span><span class="numeric-limits" id="lim-map"></span></div>
               <div class="numeric-body">
-                <span class="numeric-limits" id="lim-map"></span>
                 <output id="v-art-map">--</output>
               </div>
             </div>
@@ -379,9 +345,8 @@
               <div class="numeric-head">
                 <span class="numeric-title">SpO₂</span>
                 <span class="numeric-unit" id="v-spo2-unit">%</span>
-              </div>
+              <span class="numeric-limits" id="lim-spo2"></span></div>
               <div class="numeric-body">
-                <span class="numeric-limits" id="lim-spo2"></span>
                 <output id="v-spo2">--</output>
               </div>
             </div>
@@ -395,7 +360,7 @@
           </div>
         </div>
 
-        <div class="monitor-lane respiratory-lane">
+        <div class="monitor-lane">
           <div class="wave" data-wave="co2">
             <canvas role="img" aria-label="Carbon dioxide waveform"></canvas>
             <span class="wave-label co2">CO₂ <span class="wave-unit">mmHg</span></span>
@@ -405,11 +370,10 @@
             <div class="numeric big co2" data-alarm="EtCO2">
               <div class="numeric-head">
                 <span class="numeric-title">EtCO₂</span>
-                <span class="numeric-aux" title="Inspired CO₂, the capnogram minimum">Fi <output id="v-fico2">--</output></span>
                 <span class="numeric-unit">mmHg</span>
-              </div>
+                <span class="numeric-aux" title="Inspired CO₂, the capnogram minimum">Fi <output id="v-fico2">--</output></span>
+              <span class="numeric-limits" id="lim-etco2"></span></div>
               <div class="numeric-body">
-                <span class="numeric-limits" id="lim-etco2"></span>
                 <output id="v-etco2">--</output>
               </div>
             </div>
@@ -417,142 +381,53 @@
               <div class="numeric-head">
                 <span class="numeric-title" id="v-rr-title">RR</span>
                 <span class="numeric-unit">/min</span>
-              </div>
+              <span class="numeric-limits" id="lim-rr"></span></div>
               <div class="numeric-body">
-                <span class="numeric-limits" id="lim-rr"></span>
                 <output id="v-rr">--</output>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="monitor-lane respiratory-lane">
-          <div class="wave" data-wave="paw">
-            <canvas role="img" aria-label="Airway pressure waveform, 20 second sweep"></canvas>
-            <span class="wave-label paw">Paw <span class="wave-unit">cmH₂O</span></span>
-          </div>
-          <div class="lane-numerics">
-            <div class="numeric big paw" data-alarm="Ppeak">
-              <div class="numeric-head">
-                <span class="numeric-title">Ppeak</span>
-                <span class="numeric-unit">cmH₂O</span>
-              </div>
-              <div class="numeric-body">
-                <span class="numeric-limits" id="lim-ppeak"></span>
-                <output id="v-ppeak">--</output>
-              </div>
-            </div>
-            <div class="numeric-stack paw" title="Plateau, end-expiratory, and mean airway pressure, cmH₂O">
-              <div class="numeric compact"><div class="numeric-head"><span class="numeric-title">Pplat</span></div><output id="v-pplat">--</output></div>
-              <div class="numeric compact"><div class="numeric-head"><span class="numeric-title">PEEP</span></div><output id="v-peep">--</output></div>
-              <div class="numeric compact"><div class="numeric-head"><span class="numeric-title">Pmean</span></div><output id="v-pmean">--</output></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="monitor-lane respiratory-lane">
-          <div class="wave" data-wave="flow">
-            <canvas role="img" aria-label="Respiratory flow waveform, 20 second sweep"></canvas>
-            <span class="wave-label flow">Flow <span class="wave-unit">L/min</span></span>
-          </div>
-          <div class="lane-numerics">
-            <div class="numeric big flow" data-alarm="VTe">
-              <div class="numeric-head">
-                <span class="numeric-title">VTe</span>
-                <span class="numeric-unit">mL</span>
-              </div>
-              <div class="numeric-body">
-                <span class="numeric-limits" id="lim-vte"></span>
-                <output id="v-vte">--</output>
-              </div>
-            </div>
-            <div class="numeric-stack flow">
-              <div class="numeric compact" data-alarm="MV" title="Minute volume, L/min">
-                <div class="numeric-head"><span class="numeric-title">MV</span></div>
-                <div class="numeric-body">
-                  <span class="numeric-limits" id="lim-mv"></span>
-                  <output id="v-mv">--</output>
-                </div>
-              </div>
-              <div class="numeric compact" title="Dynamic compliance, mL/cmH₂O"><div class="numeric-head"><span class="numeric-title">Cdyn</span></div><output id="v-cdyn">--</output></div>
-            </div>
-          </div>
-        </div>
-
-        <details class="respiratory-loops" id="respiratory-loops" open>
-          <summary class="monitor-detail-toggle">Spirometry loops</summary>
-          <div class="respiratory-loop-plots">
-            <figure><figcaption>Pressure-volume</figcaption><canvas id="loop-pv" role="img" aria-label="Pressure-volume loop, current and previous breaths"></canvas></figure>
-            <figure><figcaption>Flow-volume</figcaption><canvas id="loop-fv" role="img" aria-label="Flow-volume loop, current and previous breaths"></canvas></figure>
-          </div>
-        </details>
       </div>
 
       <div class="param-strip">
-        <div class="param-row">
-          <div class="numeric compact" id="n-nibp">
-            <div class="numeric-head nibp-head">
-              <span class="numeric-title">NIBP <span class="numeric-unit">mmHg</span></span>
-              <div class="nibp-actions">
-                <select id="c-nibp-interval" class="nibp-interval" aria-label="NIBP cycle interval" title="Automatic cuff cycle interval">
-                  <option value="0">Manual</option>
-                  <option value="60">1m</option>
-                  <option value="120">2m</option>
-                  <option value="180">3m</option>
-                  <option value="300" selected>5m</option>
-                  <option value="600">10m</option>
-                </select>
-                <button type="button" class="btn small" id="measure-nibp" aria-label="Measure noninvasive blood pressure now" title="Measure NIBP now (N)">Start</button>
-              </div>
-            </div>
-            <div class="numeric-body">
-              <span class="numeric-limits" id="lim-nibp-map"></span>
-              <output id="v-nibp">--/-- (--)</output>
-            </div>
-            <output id="v-nibp-status" class="measurement-status"></output>
-          </div>
-          <div class="numeric compact bis" data-alarm="BIS">
-            <div class="numeric-head"><span class="numeric-title">BIS</span><span class="numeric-unit" title="Suppression ratio, % of the last 63 s">SR <output id="v-bis-sr">--</output></span></div>
-            <div class="numeric-body">
-              <span class="numeric-limits" id="lim-bis"></span>
-              <output id="v-bis">--</output>
-              <span class="bis-bars" aria-hidden="true">
-                <span class="mini-bar" title="Signal quality index"><i id="v-bis-sqi"></i><span>SQI</span></span>
-                <span class="mini-bar" title="EMG power, 30-55 dB"><i id="v-bis-emg"></i><span>EMG</span></span>
-              </span>
+        <div class="numeric compact" id="n-nibp">
+          <div class="numeric-head">
+            <span class="numeric-title">NIBP <span class="numeric-unit">mmHg</span></span>
+            <div class="nibp-actions">
+              <select id="c-nibp-interval" class="nibp-interval" aria-label="NIBP cycle interval" title="Automatic cuff cycle interval">
+                <option value="0">Manual</option>
+                <option value="60">1 min</option>
+                <option value="120">2 min</option>
+                <option value="180">3 min</option>
+                <option value="300" selected>5 min</option>
+                <option value="600">10 min</option>
+              </select>
+              <button type="button" class="btn small" id="measure-nibp" aria-label="Measure noninvasive blood pressure now" title="Measure NIBP now (N)">Start</button>
             </div>
           </div>
-          <div class="numeric compact temp" data-alarm="Temp">
-            <div class="numeric-head"><span class="numeric-title" title="Core temperature">Tcore</span><span class="numeric-unit">°C</span></div>
-            <div class="numeric-body">
-              <span class="numeric-limits" id="lim-temp"></span>
-              <output id="v-temp">--</output>
-            </div>
+          <div class="numeric-body">
+            <span class="numeric-limits" id="lim-nibp-map"></span>
+            <output id="v-nibp">--/--</output>
+            <output id="v-nibp-map" class="nibp-map" aria-label="NIBP mean">(--)</output>
           </div>
-          <div class="gas-box" role="group" aria-label="Gas analyzer, percent">
-            <div class="gas-table">
-              <div class="gas-line gas-header" aria-hidden="true"><span>%</span><span>Et</span><span>Fi</span></div>
-              <div class="gas-line gas-o2" data-alarm="FiO2">
-                <span class="gas-name">O₂</span>
-                <output id="v-eto2" class="gas-et" aria-label="End-tidal oxygen, percent">--</output>
-                <output id="v-fio2" class="gas-fi" aria-label="Inspired oxygen, percent">--</output>
-                <span class="gas-limit" id="lim-fio2" title="Inspired oxygen alarm limit"></span>
-              </div>
-              <div class="gas-line gas-n2o">
-                <span class="gas-name">N₂O</span>
-                <output id="v-et-n2o" class="gas-et" aria-label="End-tidal nitrous oxide, percent">--</output>
-                <output id="v-fi-n2o" class="gas-fi" aria-label="Inspired nitrous oxide, percent">--</output>
-              </div>
-              <div class="gas-line gas-sevo">
-                <span class="gas-name">Sevo</span>
-                <output id="v-et-sevo" class="gas-et" aria-label="End-tidal sevoflurane, percent">--</output>
-                <output id="v-fi-sevo" class="gas-fi" aria-label="Inspired sevoflurane, percent">--</output>
-              </div>
-            </div>
-            <div class="gas-mac gas-sevo" title="End-tidal minimum alveolar concentration">
-              <span class="numeric-title">MAC</span>
-              <output id="v-mac">--</output>
-            </div>
+          <output id="v-nibp-status" class="measurement-status"></output>
+        </div>
+        <div class="numeric compact bis" data-alarm="BIS">
+          <div class="numeric-head"><span class="numeric-title">BIS</span><span class="numeric-unit" title="Suppression ratio, % of the last 63 s">SR <output id="v-bis-sr">--</output></span><span class="numeric-limits" id="lim-bis"></span></div>
+          <div class="numeric-body">
+            <output id="v-bis">--</output>
+            <span class="bis-bars" aria-hidden="true">
+              <span class="mini-bar" title="Signal quality index"><i id="v-bis-sqi"></i><span>SQI</span></span>
+              <span class="mini-bar" title="EMG power, 30-55 dB"><i id="v-bis-emg"></i><span>EMG</span></span>
+            </span>
+          </div>
+        </div>
+        <div class="numeric compact temp" data-alarm="Temp">
+          <div class="numeric-head"><span class="numeric-title" title="Core temperature">Tcore</span><span class="numeric-unit">°C</span><span class="numeric-limits" id="lim-temp"></span></div>
+          <div class="numeric-body">
+            <output id="v-temp">--</output>
           </div>
         </div>
         <section class="nmb-card" aria-label="Neuromuscular monitor">
@@ -574,10 +449,106 @@
           </div>
           <div class="nmb-controls">
             <select id="nmb-mode" aria-label="Stimulation" title="TOF measures fade (T4/T1). Single twitch measures T1 relative to baseline. PTC counts post-tetanic twitches (0-15) during deep block."><option value="tof">TOF</option><option value="single">Single</option><option value="ptc">PTC</option></select>
-            <select id="nmb-repeat" aria-label="Repeat interval" title="Automatic stimulation interval"><option value="0">Manual</option><option value="10">10 s</option><option value="20" selected>20 s</option><option value="30">30 s</option><option value="60">60 s</option></select>
-            <button type="button" class="btn small" id="nmb-measure" aria-label="Measure neuromuscular response">Stimulate</button>
+            <select id="nmb-repeat" aria-label="Repeat interval" title="Automatic stimulation interval"><option value="0">Off</option><option value="10">10 s</option><option value="20" selected>20 s</option><option value="30">30 s</option><option value="60">60 s</option></select>
+            <button type="button" class="btn small" id="nmb-measure" aria-label="Measure neuromuscular response" title="Stimulate now">Start</button>
           </div>
         </section>
+      </div>
+
+      <section class="machine" aria-label="Anesthesia machine monitor">
+        <div class="machine-bar">
+          <div class="gas-head" aria-hidden="true"><span>%</span><span>Et</span><span>Fi</span></div>
+          <div class="gas-box" role="group" aria-label="Gas analyzer, percent">
+            <div class="gas-cell gas-o2" data-alarm="FiO2">
+              <span class="gas-name">O₂</span>
+              <output id="v-eto2" class="gas-et" aria-label="End-tidal oxygen, percent">--</output>
+              <span class="gas-fi"><output id="v-fio2" aria-label="Inspired oxygen, percent">--</output> <span class="gas-limit" id="lim-fio2" title="Inspired oxygen alarm limit"></span></span>
+            </div>
+            <div class="gas-cell gas-n2o">
+              <span class="gas-name">N₂O</span>
+              <output id="v-et-n2o" class="gas-et" aria-label="End-tidal nitrous oxide, percent">--</output>
+              <span class="gas-fi"><output id="v-fi-n2o" aria-label="Inspired nitrous oxide, percent">--</output></span>
+            </div>
+            <div class="gas-cell gas-sevo">
+              <span class="gas-name">Sevo</span>
+              <output id="v-et-sevo" class="gas-et" aria-label="End-tidal sevoflurane, percent">--</output>
+              <span class="gas-fi"><output id="v-fi-sevo" aria-label="Inspired sevoflurane, percent">--</output></span>
+            </div>
+          </div>
+          <div class="gas-cell gas-mac gas-sevo" title="End-tidal minimum alveolar concentration">
+            <span class="gas-name">MAC</span>
+            <output id="v-mac">--</output>
+          </div>
+        </div>
+        <div class="machine-body">
+          <div class="machine-views">
+            <div class="segmented" id="machine-view" role="group" aria-label="Machine side panel">
+              <button type="button" class="waveforms-view" data-view="waveforms" aria-pressed="false" title="Show airway pressure and flow waveforms">Waveforms</button>
+              <button type="button" data-view="loops" aria-pressed="true" title="Show or hide spirometry loops">Loops</button>
+              <button type="button" data-view="trends" aria-pressed="false" title="Show or hide short trends (T)">Trends</button>
+            </div>
+            <button type="button" class="icon-button" id="show-trends" aria-haspopup="dialog" aria-controls="trends-dialog" aria-expanded="false" aria-label="All trends and record table" title="Open all trends and the record table"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
+          </div>
+        <div class="monitor-lane">
+          <div class="wave" data-wave="paw">
+            <canvas role="img" aria-label="Airway pressure waveform, 20 second sweep"></canvas>
+            <span class="wave-label paw">Paw <span class="wave-unit">cmH₂O</span></span>
+          </div>
+          <div class="lane-numerics">
+            <div class="numeric big paw" data-alarm="Ppeak">
+              <div class="numeric-head">
+                <span class="numeric-title">Ppeak</span>
+                <span class="numeric-unit">cmH₂O</span>
+              <span class="numeric-limits" id="lim-ppeak"></span></div>
+              <div class="numeric-body">
+                <output id="v-ppeak">--</output>
+              </div>
+            </div>
+            <div class="numeric-stack paw" title="Plateau, end-expiratory, and mean airway pressure, cmH₂O">
+              <div class="numeric compact"><div class="numeric-head"><span class="numeric-title">Pplat</span></div><output id="v-pplat">--</output></div>
+              <div class="numeric compact"><div class="numeric-head"><span class="numeric-title">PEEP</span></div><output id="v-peep">--</output></div>
+              <div class="numeric compact"><div class="numeric-head"><span class="numeric-title">Pmean</span></div><output id="v-pmean">--</output></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="monitor-lane">
+          <div class="wave" data-wave="flow">
+            <canvas role="img" aria-label="Respiratory flow waveform, 20 second sweep"></canvas>
+            <span class="wave-label flow">Flow <span class="wave-unit">L/min</span></span>
+          </div>
+          <div class="lane-numerics">
+            <div class="numeric big flow" data-alarm="VTe">
+              <div class="numeric-head">
+                <span class="numeric-title">VTe</span>
+                <span class="numeric-unit">mL</span>
+              <span class="numeric-limits" id="lim-vte"></span></div>
+              <div class="numeric-body">
+                <output id="v-vte">--</output>
+              </div>
+            </div>
+            <div class="numeric-stack flow">
+              <div class="numeric compact" data-alarm="MV" title="Minute volume, L/min">
+                <div class="numeric-head"><span class="numeric-title">MV</span><span class="numeric-limits" id="lim-mv"></span></div>
+                <output id="v-mv">--</output>
+              </div>
+              <div class="numeric compact" title="Dynamic compliance, mL/cmH₂O"><div class="numeric-head"><span class="numeric-title">Cdyn</span></div><output id="v-cdyn">--</output></div>
+            </div>
+          </div>
+        </div>
+
+          <div class="machine-side" id="machine-loops">
+            <figure><figcaption>Pressure-volume</figcaption><canvas id="loop-pv" role="img" aria-label="Pressure-volume loop, current and previous breaths"></canvas></figure>
+            <figure><figcaption>Flow-volume</figcaption><canvas id="loop-fv" role="img" aria-label="Flow-volume loop, current and previous breaths"></canvas></figure>
+          </div>
+          <div class="machine-side" id="machine-trends" hidden>
+            <figure><figcaption>HR</figcaption><canvas data-trend="hr" role="img" aria-label="Heart rate trend"></canvas></figure>
+            <figure><figcaption id="quick-map-label">ART MAP</figcaption><canvas data-trend="map" role="img" aria-label="Mean arterial pressure trend"></canvas></figure>
+            <figure><figcaption>SpO₂</figcaption><canvas data-trend="spo2" role="img" aria-label="Oxygen saturation trend"></canvas></figure>
+            <figure><figcaption>EtCO₂</figcaption><canvas data-trend="etco2" role="img" aria-label="End-tidal carbon dioxide trend"></canvas></figure>
+          </div>
+        </div>
+      </section>
       </div>
     </section>
 
@@ -586,6 +557,7 @@
         <div class="scenario-head">
           <span class="scenario-name" id="scenario-name"></span>
           <span class="scenario-count" id="scenario-count"></span>
+          <button type="button" class="btn icon-button" id="case-collapse" aria-expanded="true" aria-label="Case instructions" title="Hide or show instructions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
         </div>
         <p id="case-briefing" hidden></p>
         <p id="case-observation" class="case-observation" role="status" hidden></p>
@@ -771,7 +743,6 @@
           <div class="gas-delivery-footer">
             <div class="circuit-oxygen">
               <span>Total <output id="c-total-fgf">0.0 L/min</output></span>
-              <span>Circuit FiO₂ <output id="c-fio2" class="fio2">21%</output></span>
               <span class="vap-status">Vaporizer <output id="c-vap-level">--</output><button type="button" class="btn outlined vap-refill-btn" id="c-vap-refill" hidden>Refill</button></span>
             </div>
             <button type="button" class="btn toggle" id="c-o2-flush" aria-pressed="false" title="Deliver 45 L/min pure O₂ bypassing the vaporizer to refill the bag or flush the circuit.">O₂ flush</button>
@@ -804,7 +775,7 @@
 
         <details class="control-drawer" id="temperature-module">
           <summary><span>Temperature</span><output id="temperature-summary" hidden></output></summary>
-          <div class="drawer-body temperature-controls">
+          <div class="drawer-body">
             <div class="control-setting">
               <div class="control-setting-head"><label for="c-bair">Forced-air warmer</label></div>
               <select id="c-bair">
@@ -878,7 +849,7 @@
           </div>
         </details>
         <div id="drug-cards"></div>
-        <details class="control-drawer neuraxial-drawer" id="neuraxial-module">
+        <details class="control-drawer" id="neuraxial-module">
           <summary><span>Neuraxial anesthesia</span><output id="neuraxial-summary" hidden></output></summary>
           <div class="drawer-body">
             <div class="drawer-subsection">
@@ -959,7 +930,7 @@
           <p id="fluid-feedback" class="action-feedback" role="status" hidden></p>
         </fieldset>
 
-        <fieldset class="group blood-group">
+        <fieldset class="group">
           <legend>Blood products</legend>
           <div class="fluid-grid">
             <button type="button" class="btn fluid-key" data-fluid="blood" data-volume="300"><span>PRBC</span><small>300 mL</small></button>
@@ -979,23 +950,26 @@
           <p id="blood-feedback" class="action-feedback" role="status" hidden></p>
         </fieldset>
 
-        <details class="control-drawer resus-drawer" id="resus-module">
+        <fieldset class="group">
+          <legend>Lines</legend>
+          <div class="toggle-grid">
+            <button type="button" class="btn toggle" id="c-arterial-line" aria-pressed="false">Place arterial line</button>
+            <button type="button" class="btn toggle" id="c-central-line" aria-pressed="false">Place central line</button>
+          </div>
+        </fieldset>
+
+        <details class="control-drawer" id="resus-module">
           <summary><span>CPR and defibrillator</span><output id="resus-summary" hidden></output></summary>
           <div class="drawer-body resus-stack">
             <section class="action-section" aria-labelledby="compressions-title">
-              <h2 id="compressions-title">Chest compressions <span class="legend-unit" id="c-cpr-summary">110/min · 5.5 cm</span></h2>
+              <h2 id="compressions-title">Chest compressions</h2>
               <button type="button" class="btn toggle t-danger" id="c-compressions" aria-pressed="false">Start compressions</button>
               <p id="c-compressions-status" class="action-feedback cpr-timer" hidden></p>
-              <details class="control-drawer" id="cpr-quality-module">
-                <summary><span>CPR quality</span></summary>
-                <div class="drawer-body">
-                  <div class="vent-settings" id="c-cpr-settings">
-                    <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-rate">Rate</label><span>/min</span></div><input id="c-cpr-rate" type="number" min="60" max="160" step="5" value="110" data-integer-step="true"></div>
-                    <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-depth">Depth</label><span>cm</span></div><input id="c-cpr-depth" type="number" min="2" max="7" step="0.5" value="5.5"></div>
-                    <div class="control-setting span-full"><div class="control-setting-head"><label for="c-cpr-recoil">Full recoil</label><span>%</span></div><input id="c-cpr-recoil" type="number" min="0" max="100" step="10" value="100" data-integer-step="true"></div>
-                  </div>
-                </div>
-              </details>
+              <div class="vent-settings" id="c-cpr-settings">
+                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-rate">Rate</label><span>/min</span></div><input id="c-cpr-rate" type="number" min="60" max="160" step="5" value="110" data-integer-step="true"></div>
+                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-depth">Depth</label><span>cm</span></div><input id="c-cpr-depth" type="number" min="2" max="7" step="0.5" value="5.5"></div>
+                <div class="control-setting"><div class="control-setting-head"><label for="c-cpr-recoil">Full recoil</label><span>%</span></div><input id="c-cpr-recoil" type="number" min="0" max="100" step="10" value="100" data-integer-step="true"></div>
+              </div>
             </section>
 
             <fieldset class="group defib-section" id="defib-module" data-status="idle">
@@ -1005,7 +979,7 @@
                 <button type="button" data-value="true" aria-pressed="false">Synchronized</button>
               </div>
               <div class="control-setting">
-                <div class="control-setting-head"><label for="c-defib-energy">Shock energy</label><span>J</span></div>
+                <div class="control-setting-head"><label for="c-defib-energy">Shock energy</label></div>
                 <select id="c-defib-energy">
                   <option value="50">50 J (SVT / AFL)</option>
                   <option value="100">100 J (VT / AF)</option>
@@ -1143,12 +1117,12 @@
             <button type="button" class="btn outlined" id="c-exam-chest" data-exam="chest">Chest</button>
             <button type="button" class="btn outlined" id="c-exam-circulation" data-exam="circulation">Pulse &amp; skin</button>
             <button type="button" class="btn outlined" id="c-exam-cardiac" data-exam="cardiac">Heart &amp; echo</button>
-            <button type="button" class="btn outlined span-full" id="c-exam-neuraxial" data-exam="neuraxial" hidden>Neuraxial</button>
+            <button type="button" class="btn outlined span-full" id="c-exam-neuraxial" data-exam="neuraxial">Neuraxial</button>
           </div>
           <ol id="exam-results" class="exam-log" role="log" aria-live="polite" hidden></ol>
         </fieldset>
 
-        <fieldset class="group labs-order-group">
+        <fieldset class="group">
           <legend>Order labs</legend>
           <div class="labs-order-grid">
             <button type="button" class="btn outlined" id="c-abg">Blood gas (ABG)</button>
@@ -1236,7 +1210,7 @@
 
       <div class="tab-panel" id="panel-events" data-panel="Events" role="tabpanel" aria-labelledby="tab-events" hidden>
         <details class="event-section" data-event="circulation">
-          <summary><span>Circulation</span><output hidden></output></summary>
+          <summary><span>Shock and rhythm</span><output hidden></output></summary>
           <div class="event-controls">
             <div class="inline">
               <select id="c-hem-rate" aria-label="Bleeding rate">
@@ -1308,8 +1282,8 @@
               </select>
             </div>
             <div class="toggle-grid">
-              <button type="button" class="btn toggle t-warning" id="c-arm-esophageal" aria-pressed="false">Arm esophageal tube</button>
-              <button type="button" class="btn toggle t-danger" id="c-esophageal-now" aria-pressed="false">Tube into esophagus</button>
+              <button type="button" class="btn toggle t-warning" id="c-arm-esophageal" aria-pressed="false">Next intubation esophageal</button>
+              <button type="button" class="btn toggle t-danger" id="c-esophageal-now" aria-pressed="false">Move tube to esophagus</button>
             </div>
             <button type="button" class="btn toggle t-danger full" id="c-pneumothorax" aria-pressed="false">Tension pneumothorax</button>
           </div>
@@ -1351,7 +1325,7 @@
   </main>
 </div>
 
-<dialog id="trends-dialog" class="trends-panel" aria-labelledby="trends-title">
+<dialog id="trends-dialog" aria-labelledby="trends-title">
   <header class="trends-head">
     <h2 id="trends-title">Trends</h2>
     <div class="segmented trend-view" role="group" aria-label="Trend view">
@@ -1378,7 +1352,7 @@
   <p class="trend-legend" id="trend-legend">Dashed lines mark logged actions. Hover a line for details.</p>
   <div class="trend-table-wrap" id="trend-table" hidden>
     <table>
-      <thead><tr><th scope="col">Time</th><th scope="col">HR</th><th scope="col" id="trend-table-map">MAP</th><th scope="col">SpO₂</th><th scope="col">EtCO₂</th><th scope="col">BIS</th><th scope="col">T</th><th scope="col">MAC</th><th scope="col" title="Net fluid balance, mL">Net</th><th scope="col" title="Latest TOF ratio, %">TOF</th></tr></thead>
+      <thead><tr><th scope="col">Time</th><th scope="col">HR</th><th scope="col">MAP</th><th scope="col">SpO₂</th><th scope="col">EtCO₂</th><th scope="col">BIS</th><th scope="col">T</th><th scope="col">MAC</th><th scope="col" title="Net fluid balance, mL">Net</th><th scope="col" title="Latest TOF ratio, %">TOF</th></tr></thead>
       <tbody></tbody>
     </table>
   </div>

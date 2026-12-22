@@ -374,7 +374,7 @@ def create_induction_tiva() -> Scenario:
                 "<i>Lidocaine 50-100 mg IV (1-1.5 mg/kg) beforehand reduces injection pain.</i>"
             ),
             tci_instruction=(
-                "Start propofol <b>TCI 4 µg/mL</b> (lower in older or hypotensive patients) and titrate to response. "
+                "Start propofol <b>TCI 4 mcg/mL</b> (lower in older or hypotensive patients) and titrate to response. "
                 "TCI delivers the loading dose automatically, or you can use a manual bolus and infusion."
             ),
             check_requirements=_require_propofol_induction,
@@ -399,7 +399,7 @@ def create_induction_tiva() -> Scenario:
                 "Keep propofol and remifentanil running, with <b>BIS 40-60</b> and <b>MAP ≥ 65 mmHg</b>. "
                 "Reduce fresh gas to <b>2 L/min</b> in Machine (for example, O₂ 1 L/min and air 1 L/min "
                 "to limit absorption atelectasis).<br><br>"
-                "<i>Typical targets: propofol 3-4 µg/mL, remifentanil 2-4 ng/mL.</i>"
+                "<i>Typical targets: propofol 3-4 mcg/mL, remifentanil 2-4 ng/mL.</i>"
             ),
             check_requirements=require_all(
                 require_infusion_running("propofol", "Propofol infusion not running"),

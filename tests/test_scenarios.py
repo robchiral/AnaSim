@@ -402,7 +402,7 @@ def test_guided_scenario_completes_through_browser_commands(spec, tci_enabled):
             uses_tci_guidance = tci_enabled and step["id"] in {"START_ANALGESIA", "INDUCE"}
             assert ("TCI" in step["instruction"]) is uses_tci_guidance
             if not tci_enabled:
-                assert "µg/mL" not in step["instruction"] and "ng/mL" not in step["instruction"]
+                assert "mcg/mL" not in step["instruction"] and "ng/mL" not in step["instruction"]
         ran_cmd = False
         for name, args in pending.pop(step["id"], []):
             ran_cmd = True

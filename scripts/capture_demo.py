@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 from anasim.local import LocalServer  # noqa: E402
 
 VIEWPORT = {"width": 1440, "height": 810}
-SPEED = 30
+SPEED = 10
 # Pauses, in real seconds, so each click is visible before the next.
 SETTLE_S = 0.4
 NAVIGATE_S = 0.5
@@ -34,7 +34,9 @@ END_HOLD_S = 2.0
 # A fading ring at each click, since screenshots do not show the pointer.
 CLICK_MARKER = """
 addEventListener("pointerdown", (event) => {
+  for (const prev of document.querySelectorAll(".click-ring")) prev.remove();
   const ring = document.createElement("div");
+  ring.className = "click-ring";
   Object.assign(ring.style, {
     position: "fixed", left: `${event.clientX - 18}px`, top: `${event.clientY - 18}px`,
     width: "36px", height: "36px", borderRadius: "50%", border: "3px solid #FFD54A",
@@ -112,7 +114,6 @@ ACTIONS = {
     "SET_FGF_PREOX": preoxygenate,
     "START_ANALGESIA": lambda page: start_infusion(page, "Remifentanil", 0.15),
     "INDUCE": induce,
-    "CONFIRM_LOC": lambda page: page.click("#c-exam-neuro"),
     "GIVE_NMB": lambda page: give_bolus(page, "Rocuronium", 50),
     "MASK_VENTILATE": mask_ventilate,
     "INTUBATE": lambda page: page.click('#c-airway [data-value="ETT"]'),
@@ -136,10 +137,10 @@ def start_session(page, url):
     page.check('input[name="scenario_id"][value="induction_tiva"]')
     page.click("#setup-start")
     page.wait_for_selector("#app", state="visible")
-    enter(page.locator("#speed"), SPEED)
+    page.click(f'.speed-preset[data-speed="{SPEED}"]')
     page.click("#run")
-    # Fill the waveform sweep so the first frame, shown while the GIF loads, is complete.
-    page.wait_for_timeout(1000)
+    # Fill the 20-second waveform sweeps so the first frame, shown while the GIF loads, is complete.
+    page.wait_for_timeout(2000)
 
 
 def record(server, page, fps, max_duration):
@@ -180,6 +181,8 @@ def record(server, page, fps, max_duration):
             phase, phase_start = "wait", now
         elif phase == "wait":
             if page.is_enabled("#step-next"):
+                if step.id == "CONFIRM_LOC":
+                    page.click("#c-exam-neuro")
                 phase, phase_start = "continue", now
             elif (
                 step.id == "MAINTENANCE"
@@ -214,7 +217,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "docs" / "images" / "anasim_demo.gif")
     parser.add_argument("--width", type=int, default=1200, help="GIF width in pixels")
     parser.add_argument("--fps", type=int, default=8)
-    parser.add_argument("--max-duration", type=float, default=60.0, help="Capture time limit in seconds")
+    parser.add_argument("--max-duration", type=float, default=90.0, help="Capture time limit in seconds")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as recordings, LocalServer(recordings_dir=recordings) as server:

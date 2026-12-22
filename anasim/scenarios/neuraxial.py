@@ -258,7 +258,7 @@ def create_high_spinal() -> Scenario:
                 id="ASSIST_VENTILATION",
                 title="Assist ventilation and prepare airway control",
                 instruction=(
-                    "Start <b>Bag-mask</b> ventilation on 100% O₂ in Machine as breathing weakens.<br><br>"
+                    "Select <b>Start bag ventilation</b> in Machine on 100% O₂ as breathing weakens.<br><br>"
                     "<i>Do not wait passively for brainstem coma if ventilation is failing: give a cardiostable "
                     "induction dose (<b>etomidate</b> or <b>ketamine</b>) with a neuromuscular blocker "
                     "(<b>rocuronium</b> or <b>succinylcholine</b>) to intubate early, or continue bag-mask "

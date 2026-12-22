@@ -398,54 +398,44 @@ test("medications tab builds specialty bolus cards and filters/restores groups a
   $("drug-search").value = "";
   controls.filterMedications();
   assert.equal(controls.medicationRows.get("d50w").card.hidden, false);
-  assert.equal($("neuraxial-module").hidden, true);
+  assert.equal($("neuraxial-module").hidden, false);
   assert.equal($("neuraxial-module").open, false);
   assert.equal(rescueGroup.section.open, false);
 });
 
-test("optional workspace modules start hidden, toggle via Modules menu, auto-reveal on active states, and collapse manual vent", (t) => {
+test("every control section is available from the start, and starting the ventilator folds manual ventilation", (t) => {
   const { controls, $ } = setupControls(t);
-
-  // Routine session starts with specialty modules hidden; transcutaneous pacing stays available.
   for (const id of [
-    "ecmo-module", "neuraxial-module", "gas-supply-module",
-    "crisis-procedures-module", "c-act", "c-coag-panel", "c-rotem",
+    "ecmo-module", "neuraxial-module", "gas-supply-module", "crisis-procedures-module", "pacemaker-module",
+    "c-act", "c-coag-panel", "c-rotem", "c-exam-neuraxial",
   ]) {
-    assert.equal($(id).hidden, true, `${id} starts hidden`);
+    assert.equal(Boolean($(id).hidden), false, `${id} is shown`);
   }
-  assert.equal($("pacemaker-module").hidden, false);
-  const epiRouteOpt = Array.from($("c-pace-route").options).find((o) => o.value === "epicardial");
-  assert.equal(epiRouteOpt.disabled, true);
+  const epicardial = Array.from($("c-pace-route").options).find((option) => option.value === "epicardial");
+  assert.equal(Boolean(epicardial.disabled), false);
 
-  // Live toggle in Modules menu reveals and hides extracorporeal + ACT + epicardial pacing controls.
-  $("m-extracorporeal").checked = true;
-  $("m-extracorporeal").onchange();
-  assert.equal($("ecmo-module").hidden, false);
-  assert.equal($("pacemaker-module").hidden, false);
-  assert.equal(epiRouteOpt.disabled, false);
-  assert.equal($("c-act").hidden, false);
-  $("m-extracorporeal").checked = false;
-  $("m-extracorporeal").onchange();
-  assert.equal($("ecmo-module").hidden, true);
-  assert.equal(epiRouteOpt.disabled, true);
-  assert.equal($("c-act").hidden, true);
-
-  // Clinical triggers auto-reveal matching modules, and vent.on collapses manual ventilation.
   controls.sync(makeState({ vent: { ...BASE_CONTROLS.vent, on: false } }), 10);
   assert.equal($("manual-vent-module").open, true);
-  controls.sync(makeState({
-    vent: { ...BASE_CONTROLS.vent, on: true },
-    hemorrhage: { active: true, rate: 500 },
-    pneumothorax: { active: true, decompressed: false },
-    neuraxial: { active: true, epidural_catheter: false },
-    gas_supply: { o2_pipeline: false, o2_pipeline_psig: 0, o2_cylinder_open: true },
-  }), 20);
+  controls.sync(makeState({ vent: { ...BASE_CONTROLS.vent, on: true } }), 20);
   assert.equal($("manual-vent-module").open, false);
-  assert.equal($("c-rotem").hidden, false);
-  assert.equal($("c-coag-panel").hidden, false);
-  assert.equal($("crisis-procedures-module").hidden, false);
-  assert.equal($("neuraxial-module").hidden, false);
-  assert.equal($("gas-supply-module").hidden, false);
+});
+
+test("lines are placed and removed during the session, and air aspiration needs a central line", async (t) => {
+  const { controls, $, sent } = setupControls(t);
+  const sync = (lines, time) => {
+    controls.state = makeState({ lines });
+    controls.sync(controls.state, time);
+  };
+  sync({ arterial: true, central: false }, 1);
+  assert.equal($("c-arterial-line").textContent, "Remove arterial line");
+  assert.equal($("c-central-line").textContent, "Place central line");
+  assert.equal($("c-vae-aspirate").disabled, true);
+  await $("c-central-line").onclick();
+  await $("c-arterial-line").onclick();
+  assert.deepEqual(sent, [["central_line", { placed: true }], ["arterial_line", { placed: false }]]);
+  sync({ arterial: false, central: true }, 2);
+  assert.equal($("c-central-line").textContent, "Remove central line");
+  assert.equal($("c-vae-aspirate").disabled, false);
 });
 
 test("extracorporeal controls gate mode fields, submit SettingsEditor diffs, and sync cardioplegia selects", async (t) => {
@@ -980,14 +970,13 @@ test("ventilator Pmax stays visible across pressure modes with PEEP bounds and i
   assert.equal($("c-ecmo-fio2").step, "1");
 });
 
-test("PEA and Arrest alarms auto-open resuscitation module without shockable rhythm text", (t) => {
+test("the resuscitation module opens by itself for arrest rhythms but not for pulseless electrical activity", (t) => {
   const { controls, $ } = setupControls(t);
   $("resus-module").open = false;
-  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, { Arrest: "high" }, null);
-  assert.equal($("resus-module").open, true);
-  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, {}, null);
-  $("resus-module").open = false;
-  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, {}, "Pulseless electrical activity");
+  controls.sync(makeState({ ecg_rhythm: "Sinus rhythm" }), 0, false, { MAP: "low", MAPExtreme: "low" });
+  controls.syncTick(1, false, { MAP: "low", MAPExtreme: "low" });
+  assert.equal($("resus-module").open, false);
+  controls.syncTick(2, false, { VFIB: "high" });
   assert.equal($("resus-module").open, true);
 });
 
@@ -1493,9 +1482,8 @@ test("CasePanel freezeControls disables panel inputs, buttons, and ECG lead sele
   for (const id of ids) assert.equal($(id).disabled, false);
 });
 
-test("bedside exam in Exam & labs submits domains, renders findings newest-first, and gates neuraxial exam", async (t) => {
-  const { controls, $, sent } = setupControls(t, {
-    info: { modules: { neuraxial: false } },
+test("bedside exam in Exam & labs submits domains, and renders findings newest-first", async (t) => {
+  const { $, sent } = setupControls(t, {
     send: async (name, args) => {
       if (name === "patient_exam") {
         return {
@@ -1518,7 +1506,6 @@ test("bedside exam in Exam & labs submits domains, renders findings newest-first
   assert.equal($("c-exam-circulation").textContent, "Pulse & skin");
   assert.equal($("c-exam-cardiac").textContent, "Heart & echo");
   assert.equal($("c-exam-neuraxial").textContent, "Neuraxial");
-  assert.equal($("c-exam-neuraxial").hidden, true);
   assert.equal($("exam-results").hidden, true);
 
   await $("c-exam-neuro").onclick();
@@ -1534,9 +1521,6 @@ test("bedside exam in Exam & labs submits domains, renders findings newest-first
   assert.equal(firstRow.dataset.status, "critical");
   assert.equal(firstRow.querySelector(".exam-log-domain").textContent, "Chest:");
   assert.match(firstRow.querySelector(".exam-log-text").textContent, /Absent right breath sounds/);
-
-  controls.enableAutoModule("neuraxial");
-  assert.equal($("c-exam-neuraxial").hidden, false);
 });
 
 test("JS ROTEM C1-Hermite amplitude and ML match Python coagulation.py across lysis and prolonged-CT curves", () => {
@@ -1610,16 +1594,16 @@ test("albuterol MDI card renders in medications tab and submits puff dose", asyn
 test("Controls.syncTick clears resusWasUrgent when an urgent alarm resolves so recurrence reopens resus", (t) => {
   const { controls, $ } = setupControls(t);
   const resus = $("resus-module");
-  controls.sync(makeState(), 1, false, {}, null);
+  controls.sync(makeState(), 1, false, {});
   assert.equal(resus.open, false);
 
-  controls.syncTick(2, false, { Arrest: { high: true } }, null);
+  controls.syncTick(2, false, { Asystole: { high: true } });
   assert.equal(resus.open, true);
 
   resus.open = false;
-  controls.syncTick(3, false, {}, null);
+  controls.syncTick(3, false, {});
   assert.equal(resus.open, false);
 
-  controls.syncTick(4, false, { Arrest: { high: true } }, null);
+  controls.syncTick(4, false, { Asystole: { high: true } });
   assert.equal(resus.open, true);
 });

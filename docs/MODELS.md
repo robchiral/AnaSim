@@ -2256,11 +2256,14 @@ pressure to compensate for leaks.
 
 Optional monitor audio plays plethysmograph pulse tones and active alarms.
 Alarm silence lasts 2 minutes of real time and ends early if a new alarm sounds
-or an active alarm flips between low and high limits. Lethal rhythm and arrest
-alarms (Asystole, VFIB, VTACH, and Arrest) highlight the HR tile red and show
-the rhythm name in the monitor alarm banner (leaving numeric HR blank during
-ventricular fibrillation). Pulse-oximetry alarms follow IEC 60601-1-8 and ISO
-80601-2-61 priority tiers: valid-signal readings below the low limit (default
+or an active alarm flips between low and high limits. Lethal rhythm alarms
+(Asystole, VFIB, and VTACH; PEA has no rhythm alarm) highlight the HR tile red
+and show the rhythm name in the monitor alarm banner (leaving numeric HR blank
+during ventricular fibrillation). HR and measured MAP escalate to red
+high-priority alarms (`HRExtreme` and `MAPExtreme`) 20 /min and 10 mmHg below
+their low limits down to a floor of 40 (50 mmHg MAP by default, calibrated near
+Wesselink 2018). Pulse-oximetry
+alarms follow IEC 60601-1-8 and ISO 80601-2-61 priority tiers: valid-signal readings below the low limit (default
 90%) and signal loss (`SpO₂ NO SIGNAL`) trigger yellow medium-priority alarms,
 while severe valid-signal desaturation below `min(85%, SpO2_min)` (`SpO2Desat`)
 escalates to a red high-priority alarm and tile highlight. Along with `SpO2Desat`,
@@ -2270,7 +2273,7 @@ lost ventilator drive gas (`VentDrive`), CPB low reservoir (`ReservoirLow`),
 venous suction (`VenousSuction`), excessive rewarming gradient
 (`RewarmGradient`), and high bypass line pressures (`ArtLinePressure`,
 `CSPressure`), lethal rhythm
-and arrest alarms break prior silence, re-break silence if they recur after
+and extreme-low alarms break prior silence, re-break silence if they recur after
 clearing, and sound a faster, higher-pitched cadence. Core temperature alarms outside 35.5 to
 38.0 °C. Peak airway pressure alarms above 40 cmH₂O, when a pressure-limited ventilator
 breath hits `min(40, Pmax)` before delivering target volume, when the O₂ flush
@@ -2298,9 +2301,9 @@ narrow complexes toward lateral precordial voltages (teaching calibration); ST
 depression is not lead-specific, so both leads show the same ST.
 
 With `central_line_enabled`, the CVP waveform adds a, c, and v waves and x and y
-descents to mean right atrial pressure (teaching calibration). The a wave
-disappears without organized atrial activity, and compressions transmit 80% of
-each pulse.
+descents to mean right atrial pressure (teaching calibration), with a 6-second
+averaged numeric readout (`display_cvp`). The a wave disappears without
+organized atrial activity, and compressions transmit 80% of each pulse.
 
 The arterial waveform reflects MAP, stroke volume, non-obese body surface area,
 peripheral systolic wave-reflection amplification (McEniery 2005),

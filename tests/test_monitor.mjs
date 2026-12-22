@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { AlarmLimits } from "../anasim/web_assets/limits.js";
+import { CasePanel } from "../anasim/web_assets/case.js";
 import { Monitor } from "../anasim/web_assets/monitor.js";
 import { NeuromuscularDisplay } from "../anasim/web_assets/neuromuscular.js";
 import { Trends } from "../anasim/web_assets/trends.js";
@@ -54,10 +55,11 @@ const BASE_INFO = {
   trends: [],
 };
 
-function makeSnapshot(vitals = {}) {
+function makeSnapshot(vitals = {}, lines = { arterial: true, central: false }) {
   const base = structuredClone(PY_FIXTURES.snapshots[0]);
   return {
     ...base,
+    controls: { ...base.controls, lines },
     time: 1.0,
     ended: false,
     loop: [],
@@ -208,7 +210,7 @@ test("monitor blanks arterial systolic and diastolic numerics while retaining st
   assert.deepEqual(stopped.vitals.art.slice(0, 2), [null, null]);
   assert.equal(elements.get("v-art").textContent, "--/--");
   assert.match(elements.get("v-art-map").textContent, /^\d+$/);
-  assert.equal(elements.get("n-art").classList.contains("alarm-low"), true);
+  assert.equal(elements.get("n-art").classList.contains("alarm-critical"), true);
   monitor.destroy();
 });
 
@@ -222,7 +224,7 @@ test("monitor coalesces updates and redraws resized loops while paused without a
   monitor.nmb.update = () => {};
   let draws = 0;
   monitor.sweeps.ecg = {
-    write() {}, draw() { draws++; }, observer: { disconnect() {} }, ctx: { clearRect() {} },
+    write() {}, draw() { draws++; }, destroy() {},
   };
   const snap = makeSnapshot();
   monitor.update(snap);
@@ -325,7 +327,7 @@ test("ecg sweep autoscales large CPR artifact and clamps drawn points inside lan
 
 test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and prioritizes banner states", (t) => {
   const { root, elements } = setupPage(t);
-  const hrTile = root.querySelector('.monitor [data-alarm="HR"]');
+  const hrTile = root.querySelector('[data-alarm="HR"]');
   const hrClasses = hrTile.classList;
 
   // Explicit test thresholds decouple limit formatting from Python default values.
@@ -336,11 +338,11 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
       SpO2_min: 92, SpO2_max: 100, Ppeak_max: 35, MV_min: 3.5, FiO2_min: 25,
     },
   });
-  assert.equal(elements.get("lim-hr").textContent, "115\n50");
-  assert.equal(elements.get("lim-map").textContent, "105\n65");
-  assert.equal(elements.get("lim-spo2").textContent, "100\n92");
-  assert.equal(elements.get("lim-ppeak").textContent, "35");
-  assert.equal(elements.get("lim-mv").textContent, "3.5");
+  assert.equal(elements.get("lim-hr").textContent, "50–115");
+  assert.equal(elements.get("lim-map").textContent, "65–105");
+  assert.equal(elements.get("lim-spo2").textContent, "92–100");
+  assert.equal(elements.get("lim-ppeak").textContent, "≤35");
+  assert.equal(elements.get("lim-mv").textContent, "≥3.5");
   assert.equal(elements.get("lim-fio2").textContent, "≥25");
 
   const banner = elements.get("alarm-banner");
@@ -349,7 +351,6 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
     ["Asystole", "ASYSTOLE"],
     ["VFIB", "VFIB"],
     ["VTACH", "VTACH"],
-    ["Arrest", "CARDIAC ARREST"],
   ]) {
     monitor.updateAlarms({ [key]: "high", HR: "low" });
     assert.equal(hrClasses.contains("alarm-critical"), true);
@@ -395,10 +396,9 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
   );
   assert.equal(banner.dataset.severity, "critical");
   assert.deepEqual(bannerChips(elements), {
-    physiologic: ["ASYSTOLE", "MAP LOW", "EtCO₂ LOW", "+2"],
+    physiologic: ["ASYSTOLE", "MAP LOW", "EtCO₂ LOW", "Temp LOW", "BIS HIGH"],
     technical: ["SpO₂ NO SIGNAL"],
   });
-  assert.equal(elements.get("alarm-banner-text").children.at(-1).title, "Temp LOW · BIS HIGH");
   assert.equal(banner.title, "ASYSTOLE · SpO₂ NO SIGNAL · MAP LOW · EtCO₂ LOW · Temp LOW · BIS HIGH");
 
   monitor.updateAlarms({}, { o2_connected: true }, true);
@@ -407,9 +407,83 @@ test("monitor formats alarm limits, highlights lethal rhythms on HR tile, and pr
   monitor.destroy();
 });
 
+test("alarm chips fill the banner and collapse into a count only when they do not fit", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  const banner = elements.get("alarm-banner");
+  const chipCount = () => Object.values(bannerChips(elements)).flat().length;
+  banner.clientWidth = 400;
+  Object.defineProperty(banner, "scrollWidth", { get: () => chipCount() * 100 });
+  monitor.updateAlarms(
+    { Asystole: "high", SpO2: "low", MAP: "low", EtCO2: "low", Temp: "low", BIS: "high" },
+    { o2_connected: true }, false, { spo2: null },
+  );
+  assert.deepEqual(bannerChips(elements), {
+    physiologic: ["ASYSTOLE", "MAP LOW", "+3"], technical: ["SpO₂ NO SIGNAL"],
+  });
+  assert.equal(elements.get("alarm-banner-text").children.at(-1).title, "EtCO₂ LOW · Temp LOW · BIS HIGH");
+  banner.clientWidth = 900;
+  monitor.bannerObserver.callback();
+  assert.equal(bannerChips(elements).physiologic.length, 5, "a wider banner shows the hidden alarms");
+  monitor.destroy();
+});
+
+test("extreme HR and MAP replace the low alarm with a high-priority one", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  monitor.updateAlarms({ HR: "low", HRExtreme: "low", MAP: "low", MAPExtreme: "low" }, { o2_connected: true });
+  assert.deepEqual(bannerChips(elements).physiologic, ["EXTREME BRADY", "MAP EXTREME LOW"]);
+  assert.equal(elements.get("n-art").classList.contains("alarm-critical"), true);
+  monitor.updateAlarms({ Asystole: "high", HR: "low", HRExtreme: "low" }, { o2_connected: true });
+  assert.deepEqual(bannerChips(elements).physiologic, ["ASYSTOLE"]);
+  monitor.destroy();
+});
+
+test("without an arterial line the NIBP tile carries the MAP alarm and blanks after a failed cycle", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor({ ...BASE_INFO, arterial_line: false });
+  assert.equal(elements.get("n-nibp").dataset.alarm, "MAP");
+  monitor.update(makeSnapshot({ nibp: null, nibp_failed: true }));
+  assert.equal(elements.get("v-nibp").textContent, "--/--");
+  monitor.update(makeSnapshot({ nibp: [90, 50, 63] }));
+  assert.equal(elements.get("v-nibp").textContent, "90/50");
+  assert.equal(elements.get("v-nibp-map").textContent, "(63)");
+  monitor.destroy();
+});
+
+test("short trends draw on the machine display while the full trends stay closed", (t) => {
+  const { elements } = setupPage(t);
+  dialogMethods(elements.get("trends-dialog"));
+  const trends = new Trends(BASE_INFO);
+  let drawn = [];
+  trends.drawGraphs = (canvases) => { drawn = canvases.map((canvas) => canvas.dataset.trend); };
+  trends.draw();
+  assert.deepEqual(drawn, []);
+  elements.get("machine-trends").hidden = false;
+  trends.draw();
+  assert.deepEqual(drawn, ["hr", "map", "spo2", "etco2"]);
+  trends.destroy();
+});
+
+test("case instructions collapse on request and reopen at the next step", (t) => {
+  const { elements } = setupPage(t);
+  globalThis.window.addEventListener = () => {};
+  dialogMethods(elements.get("case-review-dialog"));
+  const panel = new CasePanel(async () => ({}), () => {});
+  const step = (index) => ({ index, mode: "guided", complete: false, briefing: "", observations: [], hint: null, actions: [] });
+  panel.update(step(0));
+  elements.get("case-collapse").onclick();
+  panel.update(step(0));
+  assert.equal(elements.get("scenario").dataset.collapsed, "true");
+  assert.equal(elements.get("case-collapse").getAttribute("aria-expanded"), "false");
+  panel.update(step(1));
+  assert.equal(elements.get("scenario").dataset.collapsed, undefined);
+  panel.destroy();
+});
+
 test("apnea is a high-priority alarm with a timer that replaces the RR and EtCO2 alarms it causes", (t) => {
   const { root, elements } = setupPage(t);
-  const rr = root.querySelector('.monitor [data-alarm="RR"]');
+  const rr = root.querySelector('[data-alarm="RR"]');
   const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ RR: "low", EtCO2: "low" }, { o2_connected: true }, false, { spo2: 98, apnea_s: 14 });
   assert.deepEqual(bannerChips(elements).physiologic, ["RR LOW", "EtCO₂ LOW"]);
@@ -445,7 +519,7 @@ test("monitor shows pulse rate, perfusion index, inspired CO2, CVP, BIS suppress
     ...makeSnapshot({
       pr: 64.4, pi: 1.36, fi_co2: 0, cvp: 7.6, bis_sr: 12, bis_sqi: 100, bis_emg: 42,
       nibp_age: 90, nibp_next: 210,
-    }),
+    }, { arterial: true, central: true }),
     time: 600,
   });
   assert.equal(elements.get("v-pr").textContent, "64");
@@ -469,6 +543,37 @@ test("CVP lane stays hidden without a central line", (t) => {
   plain.destroy();
 });
 
+test("placing or removing a line during the session changes the lanes, traces, and MAP alarm source", (t) => {
+  const { elements } = setupPage(t);
+  const monitor = new Monitor({ ...BASE_INFO, arterial_line: false });
+  let changes = 0;
+  monitor.onLinesChanged = () => { changes++; };
+  const update = (lines, waves = {}) => {
+    const snap = makeSnapshot({ cvp: 6 }, lines);
+    monitor.update({ ...snap, waves: { ...snap.waves, ...waves } });
+  };
+  const ecg = Array(300).fill(0);
+  update({ arterial: false, central: false }, { ecg });
+  assert.equal(changes, 0);
+  assert.equal(monitor.sweeps.art, undefined);
+  assert.equal(elements.get("n-nibp").dataset.alarm, "MAP");
+
+  update({ arterial: true, central: true }, { ecg: [0], art: [90], cvp: [6] });
+  assert.equal(changes, 1);
+  assert.equal(elements.get("art-lane").hidden, false);
+  assert.equal(elements.get("cvp-lane").hidden, false);
+  assert.equal(elements.get("n-nibp").dataset.alarm, "");
+  assert.equal(elements.get("n-art").dataset.alarm, "MAP");
+  assert.equal(elements.get("v-cvp").textContent, "6");
+  assert.equal(monitor.sweeps.art.writeIndex, monitor.sweeps.ecg.writeIndex, "the new trace sweeps with the ECG");
+
+  update({ arterial: false, central: true });
+  assert.equal(monitor.sweeps.art, undefined);
+  assert.equal(elements.get("art-lane").hidden, true);
+  assert.equal(elements.get("n-nibp").dataset.alarm, "MAP");
+  monitor.destroy();
+});
+
 test("ECG lead selection relabels the trace and ST, and the scale label tracks gain", (t) => {
   const { elements } = setupPage(t);
   const monitor = new Monitor({ ...BASE_INFO, ecg_lead: "II" });
@@ -481,6 +586,38 @@ test("ECG lead selection relabels the trace and ST, and the scale label tracks g
   monitor.sweeps.ecg.write([-1.4, 2.4]);
   assert.equal(elements.get("ecg-scale").textContent, "25 mm/s · ×0.5");
   monitor.destroy();
+});
+
+test("trace scales widen at once, hold near a boundary, and narrow again after a transient", (t) => {
+  setupPage(t);
+  const { sweeps } = new Monitor({ ...BASE_INFO, central_line: true });
+  const sweepOf = (sweep, lo, hi) => sweep.write(Array.from({ length: sweep.data.length }, (_, i) => (i % 40 < 12 ? hi : lo)));
+  const { art, cvp, paw, flow } = sweeps;
+
+  sweepOf(art, 70, 120);
+  assert.deepEqual(art.range, [0, 150]);
+  art.write([155]);
+  assert.deepEqual(art.range, [0, 200], "a hypertensive beat fits immediately");
+  sweepOf(art, 80, 146);
+  sweepOf(art, 80, 146);
+  assert.deepEqual(art.range, [0, 200], "146 mmHg is too close to 150 to narrow");
+  sweepOf(art, 70, 120);
+  sweepOf(art, 70, 120);
+  assert.deepEqual(art.range, [0, 150]);
+
+  // Compressions, then return of circulation.
+  sweepOf(cvp, 7, 39);
+  assert.deepEqual(cvp.range, [0, 45]);
+  sweepOf(cvp, 4, 9);
+  sweepOf(cvp, 4, 9);
+  assert.deepEqual(cvp.range, [0, 15]);
+
+  sweepOf(paw, -0.8, 18.5);
+  assert.deepEqual(paw.range, [0, 20], "trigger dips do not add a negative scale");
+  paw.write([-6, 41]);
+  assert.deepEqual(paw.range, [-5, 60]);
+  sweepOf(flow, -56, 20);
+  assert.deepEqual(flow.range, [-60, 60]);
 });
 
 test("pacer spikes are marked only while pacing is on", (t) => {
@@ -513,6 +650,30 @@ test("spirometry loops stop tracing an apneic open breath so volume drift cannot
   loops.update([drift]);
   loops.draw();
   assert.deepEqual(loops.ranges.volume, [0, 500], "the drifting open breath is not drawn");
+  loops.update([{ breath: 4, ...breath(160) }]);
+  loops.draw();
+  assert.deepEqual(loops.ranges.volume, [0, 500], "nor kept as the previous loop");
+  monitor.destroy();
+});
+
+test("loop scales ignore one small effort, narrow after several, and make little room below zero volume", (t) => {
+  setupPage(t);
+  const monitor = new Monitor(BASE_INFO);
+  const loops = monitor.loops;
+  let count = 0;
+  const breathe = (paw, volume, end = 0) => {
+    loops.update([{ breath: ++count, paw: [5, paw, 5], flow: [0, 35, -35], volume: [0, volume, end] }]);
+    loops.draw();
+  };
+  breathe(26, 500);
+  breathe(7, 80);
+  breathe(7, 80);
+  assert.deepEqual([loops.ranges.pressure, loops.ranges.volume], [[0, 30], [0, 500]]);
+  breathe(7, 80);
+  breathe(7, 80);
+  assert.deepEqual([loops.ranges.pressure, loops.ranges.volume], [[0, 10], [0, 250]]);
+  breathe(26, 500, -34);
+  assert.deepEqual(loops.ranges.volume, [-50, 500]);
   monitor.destroy();
 });
 
@@ -548,6 +709,34 @@ test("trends render negative pre-case history at session start", (t) => {
   trends.samples = [];
   trends.update({ time: 1, trends: [{ time: 1, hr: 72, etco2: 38, bis: 50, map: 82, map_time: 1 }] });
   assert.equal(trends.samples.length, 1);
+  trends.destroy();
+});
+
+test("the MAP trend shows cuff readings as points and arterial line readings as a line", (t) => {
+  const { elements } = setupPage(t);
+  const dialog = elements.get("trends-dialog");
+  dialogMethods(dialog);
+  let points = 0, segments = 0;
+  const canvas = dialog.querySelector('[data-trend="map"]');
+  canvas.clientWidth = 240;
+  canvas.clientHeight = 100;
+  const sample = (time, map_time) => ({ time, map: 80, map_time });
+  const cuff = [10, 20, 30, 40].map((time) => sample(time, time < 30 ? 5 : 25));
+  const trends = new Trends({ ...BASE_INFO, arterial_line: false, trends: cuff });
+  assert.equal(elements.get("trend-map-label").textContent, "NIBP MAP");
+  trends.update({ time: 70, trends: [50, 60, 70].map((time) => sample(time, time)), controls: { lines: { arterial: true } } });
+  assert.equal(elements.get("trend-map-label").textContent, "ART MAP");
+  let gridDone = false;
+  canvas.getContext = () => ({
+    ...makeCanvasContext(),
+    arc() { points++; },
+    set lineWidth(width) { gridDone = width > 1; },
+    lineTo() { if (gridDone) segments++; },
+  });
+  trends.contexts.clear();
+  trends.drawGraphs([canvas]);
+  assert.equal(points, 2, "one point per cuff reading");
+  assert.equal(segments, 2, "the line starts with the first arterial sample");
   trends.destroy();
 });
 
@@ -649,8 +838,8 @@ test("alarm limits open from monitor values, convert display units, and apply th
 
 test("monitor styles critical SpO2/FiO2, extracorporeal, and ApneaBackup alarms", (t) => {
   const { root, elements } = setupPage(t);
-  const spo2Tile = root.querySelector('.monitor [data-alarm="SpO2"]');
-  const fio2Tile = root.querySelector('.monitor [data-alarm="FiO2"]');
+  const spo2Tile = root.querySelector('[data-alarm="SpO2"]');
+  const fio2Tile = root.querySelector('[data-alarm="FiO2"]');
   const monitor = new Monitor(BASE_INFO);
   monitor.updateAlarms({ SpO2: "low", SpO2Desat: "low", FiO2: "low" }, { o2_connected: true }, false, { spo2: 81 });
   assert.equal(spo2Tile.classList.contains("alarm-critical"), true);

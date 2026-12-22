@@ -28,29 +28,37 @@ function loadSessionUi() {
   return sessionUiPromise;
 }
 
+// Narrower screens cannot show the monitor and its controls together.
+const smallScreen = window.matchMedia("screen and (max-width: 999px)");
+
 let transport;
 const audio = new MonitorAudio();
 enableNumberStepping(document);
-const narrowWorkspace = window.matchMedia("(max-width: 900px)");
 const workspace = $("workspace");
-const toolsToggle = $("session-tools-toggle");
-const sessionTools = $("session-tools");
-const speed = $("speed");
 const speedPresets = [...document.querySelectorAll(".speed-preset")];
 const audioOptions = $("session-options");
-const appScreen = $("app");
 const runBtn = $("run");
 const statusEl = $("status");
 const recordBtn = $("record");
-const recordingStatus = $("recording-status");
 const clockEl = $("clock");
 const clockTimeEl = $("clock-time");
-const compactMonitor = window.matchMedia("(max-width: 720px)");
-function syncMonitorDetails() {
-  $("respiratory-loops").open = !compactMonitor.matches;
+const machineViews = [...$("machine-view").querySelectorAll("button")];
+// Loops or short trends sit beside the machine waveforms, or replace them on a small screen.
+const singlePanel = window.matchMedia("screen and (max-width: 1230px)");
+let machineView = "waveforms";
+function setMachineView(view) {
+  machineView = view;
+  $("machine-loops").hidden = view !== "loops";
+  $("machine-trends").hidden = view !== "trends";
+  for (const button of machineViews) button.setAttribute("aria-pressed", String(button.dataset.view === view));
 }
-compactMonitor.addEventListener("change", syncMonitorDetails);
-syncMonitorDetails();
+for (const button of machineViews) {
+  button.onclick = () => setMachineView(machineView === button.dataset.view ? "waveforms" : button.dataset.view);
+}
+setMachineView(singlePanel.matches ? "waveforms" : "loops");
+singlePanel.addEventListener("change", () => {
+  if (!singlePanel.matches && machineView === "waveforms") setMachineView("loops");
+});
 
 let catalog = null;
 let info = null;
@@ -67,15 +75,12 @@ let arrestShown = false;
 let lastStepStatusKey = null;
 let lastClockSecond = -1;
 let lastClockStart = null;
-let cshtTimer = null;
 const pending = new Map();
 let nextId = 1;
 
 function show(screen) {
   const wasHidden = $(screen).hidden;
   audioOptions.open = false;
-  if ($("equipment-menu")) $("equipment-menu").open = false;
-  setToolsOpen(false);
   if (screen !== "app") {
     if (trends) trends.close();
     else $("trends-dialog").close();
@@ -86,11 +91,6 @@ function show(screen) {
     window.scrollTo(0, 0);
     $(screen === "setup" ? "setup-title" : "run").focus({ preventScroll: true });
   }
-}
-
-function setToolsOpen(open) {
-  if (open) audioOptions.open = false;
-  toolsToggle.setAttribute("aria-expanded", String(open));
 }
 
 function send(name, args = {}) {
@@ -164,7 +164,6 @@ function onMessage({ data }) {
       audio.resetSession(info?.sample_interval);
       for (const request of pending.values()) request.reject(data.message);
       pending.clear();
-      clearInterval(cshtTimer);
       if (controls) controls.ended = true;
       if (last) {
         last = { ...last, running: false, ended: true, recording: false };
@@ -228,7 +227,6 @@ function buildCaseBrowser(scenarios) {
     if (!matching.length) continue;
     const section = document.createElement("div");
     section.className = "case-group";
-    section.dataset.category = group.key;
     const heading = document.createElement("div");
     heading.className = "case-group-title";
     heading.textContent = group.title;
@@ -274,24 +272,15 @@ function buildSetup() {
   }
   buildCaseBrowser(catalog.scenarios);
 
-  const openModules = {
-    extracorporeal_enabled: Boolean(form.elements.extracorporeal_enabled?.checked),
-    neuraxial_enabled: Boolean(form.elements.neuraxial_enabled?.checked),
-    coag_labs_enabled: Boolean(form.elements.coag_labs_enabled?.checked),
-  };
-  for (const key of Object.keys(openModules)) {
-    const input = form.elements[key];
-    if (!input) continue;
-    input.addEventListener("change", () => {
-      if (form.elements.session.value !== "case") openModules[key] = input.checked;
-    });
-  }
-
   const syncMaintenance = () => {
     $("maintenance-row").hidden = form.elements.mode.value !== "steady_state";
   };
   for (const radio of form.elements.mode) radio.onchange = syncMaintenance;
   syncMaintenance();
+
+  const centralLine = form.elements.central_line_enabled;
+  let centralLineChoice = centralLine.checked;
+  centralLine.addEventListener("change", () => { centralLineChoice = centralLine.checked; });
 
   // Cases set their own starting state; open simulation asks for it.
   const syncSession = () => {
@@ -302,41 +291,13 @@ function buildSetup() {
     const selectedId = form.elements.scenario_id.value;
     const scenario = catalog.scenarios.find((s) => s.id === selectedId) ?? catalog.scenarios[0];
     if (scenario) setText($("case-summary"), scenario.summary);
-    const modNote = $("setup-modules-note");
-    if (modNote) setText(modNote, isCase ? "Auto-enabled by case" : "");
-    if (isCase && scenario) {
-      const mods = new Set(scenario.modules ?? []);
-      if (form.elements.extracorporeal_enabled) form.elements.extracorporeal_enabled.checked = mods.has("extracorporeal");
-      if (form.elements.neuraxial_enabled) form.elements.neuraxial_enabled.checked = mods.has("neuraxial") || form.elements.pregnant.checked;
-      if (form.elements.coag_labs_enabled) form.elements.coag_labs_enabled.checked = mods.has("coag_labs");
-    } else {
-      if (form.elements.extracorporeal_enabled) form.elements.extracorporeal_enabled.checked = openModules.extracorporeal_enabled;
-      if (form.elements.neuraxial_enabled) form.elements.neuraxial_enabled.checked = openModules.neuraxial_enabled || form.elements.pregnant.checked;
-      if (form.elements.coag_labs_enabled) form.elements.coag_labs_enabled.checked = openModules.coag_labs_enabled;
-    }
+    const lineInPlace = isCase && Boolean(scenario?.central_line);
+    centralLine.checked = lineInPlace || centralLineChoice;
+    centralLine.disabled = lineInPlace;
   };
   for (const radio of form.elements.session) radio.onchange = syncSession;
   $("case-browser").addEventListener("change", syncSession);
 
-  const filterButtons = [...document.querySelectorAll("#case-filter button")];
-  for (const button of filterButtons) {
-    button.onclick = () => {
-      const category = button.dataset.category;
-      for (const b of filterButtons) b.setAttribute("aria-pressed", String(b === button));
-      const groups = [...$("case-browser").querySelectorAll(".case-group")];
-      for (const group of groups) {
-        group.hidden = category !== "all" && group.dataset.category !== category;
-        const title = group.querySelector(".case-group-title");
-        if (title) title.hidden = category !== "all";
-      }
-      const checked = $("case-browser").querySelector('input[name="scenario_id"]:checked');
-      if (!checked || checked.closest(".case-group")?.hidden) {
-        const firstVisible = $("case-browser").querySelector('.case-group:not([hidden]) input[name="scenario_id"]');
-        if (firstVisible) firstVisible.checked = true;
-      }
-      syncSession();
-    };
-  }
   syncSession();
 
   const syncPregnancy = () => {
@@ -353,15 +314,6 @@ function buildSetup() {
     }
     $("gestation-row").hidden = !pregnant;
     $("position-row").hidden = !pregnant;
-    if (form.elements.neuraxial_enabled) {
-      if (pregnant) {
-        form.elements.neuraxial_enabled.checked = true;
-      } else if (form.elements.session.value !== "case") {
-        form.elements.neuraxial_enabled.checked = openModules.neuraxial_enabled;
-      } else {
-        syncSession();
-      }
-    }
   };
   form.elements.sex.onchange = syncPregnancy;
   form.elements.pregnant.onchange = syncPregnancy;
@@ -482,9 +434,6 @@ function readSetup(form) {
   params.central_line_enabled = f.central_line_enabled.checked;
   params.tci_enabled = f.tci_enabled.checked;
   params.patient_variability = f.patient_variability.checked;
-  if (f.extracorporeal_enabled) params.extracorporeal_enabled = f.extracorporeal_enabled.checked;
-  if (f.neuraxial_enabled) params.neuraxial_enabled = f.neuraxial_enabled.checked;
-  if (f.coag_labs_enabled) params.coag_labs_enabled = f.coag_labs_enabled.checked;
   if (f.session.value === "case") {
     params.scenario_id = f.scenario_id.value;
     params.practice_mode = f.guidance.value;
@@ -506,8 +455,6 @@ function setupError(message) {
 // --- Session ------------------------------------------------------------
 
 function destroySessionUi() {
-  clearInterval(cshtTimer);
-  cshtTimer = null;
   monitor?.destroy();
   controls?.destroy();
   casePanel?.destroy();
@@ -526,7 +473,6 @@ async function startSession(sessionInfo, gen) {
   const { Controls, Monitor, Trends, AlarmLimits, CasePanel } = await loadSessionUi();
   if (gen !== sessionGen) return;
   info = sessionInfo;
-  syncMonitorDetails();
   audio.resetSession(info.sample_interval);
   destroySessionUi();
   arrestShown = false;
@@ -547,20 +493,10 @@ async function startSession(sessionInfo, gen) {
     monitor.populateLimits(thresholds);
     trends.setThresholds(thresholds);
   });
-  controls.onViewChanged = (tabChanged) => {
+  monitor.onLinesChanged = () => limits.syncTiles();
+  controls.onViewChanged = () => {
     if (last?.scenario) updateScenario(last.scenario);
-    if (tabChanged && narrowWorkspace.matches) {
-      const panel = workspace.querySelector(".tab-panel:not([hidden])");
-      const tabsEdge = workspace.getBoundingClientRect().top + controls.tabList.offsetHeight;
-      if (panel.getBoundingClientRect().top < tabsEdge) panel.scrollIntoView({ block: "start" });
-    }
   };
-  controls.onMedicationsShown = refreshCsht;
-  clearInterval(cshtTimer);
-  cshtTimer = setInterval(refreshCsht, 5000);
-
-  [speed.min, speed.max] = info.speed_range;
-  speed.value = "1";
   $("record").title = info.recordings_dir
     ? `Record time-series data to a CSV file in ${info.recordings_dir}.`
     : "Record time-series data and download it as CSV when you stop.";
@@ -568,14 +504,6 @@ async function startSession(sessionInfo, gen) {
   const scenario = info.scenario;
   $("scenario").hidden = !scenario;
   if (scenario) $("scenario-name").textContent = scenario.name;
-}
-
-function refreshCsht() {
-  const current = controls;
-  if (appScreen.hidden || !last?.running || !current || current.destroyed || current.ended || !current.needsCsht()) return;
-  send("csht").then((values) => {
-    if (controls === current && !current.destroyed) current.showCsht(values);
-  }).catch(() => {});
 }
 
 function onTick(snap) {
@@ -587,9 +515,9 @@ function onTick(snap) {
   monitor.update(snap);
   const ended = snap.ended || Boolean(snap.scenario?.complete);
   if (controlsChanged || !controls.syncTick) {
-    controls.sync(snap.controls, snap.time, ended, snap.alarms, snap.arrest_reason);
+    controls.sync(snap.controls, snap.time, ended, snap.alarms);
   } else {
-    controls.syncTick(snap.time, ended, snap.alarms, snap.arrest_reason);
+    controls.syncTick(snap.time, ended, snap.alarms);
   }
   trends.update(snap);
   updateBar(snap);
@@ -625,9 +553,6 @@ function updateBar(snap) {
   const runClass = `btn ${variant}`;
   if (runBtn.className !== runClass) runBtn.className = runClass;
   if (runBtn.disabled !== snap.ended) runBtn.disabled = snap.ended;
-  const speedText = String(snap.speed);
-  if (document.activeElement !== speed && speed.value !== speedText) speed.value = speedText;
-  if (speed.disabled !== snap.ended) speed.disabled = snap.ended;
   for (const preset of speedPresets) {
     const pressed = String(Number(preset.dataset.speed) === snap.speed);
     if (preset.getAttribute("aria-pressed") !== pressed) preset.setAttribute("aria-pressed", pressed);
@@ -639,8 +564,6 @@ function updateBar(snap) {
   const recStr = String(snap.recording);
   if (recordBtn.getAttribute("aria-pressed") !== recStr) recordBtn.setAttribute("aria-pressed", recStr);
   setText(recordBtn, snap.recording ? "Stop recording" : "Record");
-  const recHidden = !snap.recording;
-  if (recordingStatus.hidden !== recHidden) recordingStatus.hidden = recHidden;
 
   const total = Math.floor(snap.time);
   const clockStart = info?.clock_start ?? null;
@@ -716,81 +639,32 @@ function switchEcgLead() {
   });
 }
 $("ecg-lead").onclick = switchEcgLead;
-if ($("c-nibp-interval")) {
-  $("c-nibp-interval").onchange = () => command("nibp_interval", { seconds: Number($("c-nibp-interval").value) });
-}
+$("c-nibp-interval").onchange = () => command("nibp_interval", { seconds: Number($("c-nibp-interval").value) });
 $("nmb-mode").onchange = () => command("nmb_mode", { mode: $("nmb-mode").value });
 $("nmb-repeat").onchange = () => command("nmb_repeat", { seconds: Number($("nmb-repeat").value) });
 $("nmb-measure").onclick = () => command("nmb_measure");
-speed.onchange = () => {
-  const raw = Number(speed.value);
-  const candidate = speed.value.trim() !== "" && Number.isFinite(raw) ? raw : 1;
-  const value = Math.min(Math.max(candidate, Number(speed.min)), Number(speed.max));
-  speed.value = String(value);
-  command("speed", { value });
-};
-speed.onkeydown = (event) => {
-  if (event.key === "Enter") speed.blur();
-};
 for (const preset of speedPresets) {
-  preset.onclick = () => {
-    const value = Number(preset.dataset.speed);
-    speed.value = String(value);
-    command("speed", { value });
-  };
+  preset.onclick = () => command("speed", { value: Number(preset.dataset.speed) });
 }
 $("record").onclick = async () => {
   audioOptions.open = false;
-  if (narrowWorkspace.matches) toolsToggle.focus();
-  setToolsOpen(false);
   if (!last) return;
   const result = await command("record", { active: !last.recording });
   if (result && result.csv) download(result.filename, result.csv);
 };
 $("new-session").onclick = () => {
   audioOptions.open = false;
-  setToolsOpen(false);
   newSession();
 };
-toolsToggle.onclick = () => {
-  const open = toolsToggle.getAttribute("aria-expanded") !== "true";
-  setToolsOpen(open);
-  if (open) $("record").focus();
-};
-document.addEventListener("focusin", (event) => {
-  if (event.target !== toolsToggle && !sessionTools.contains(event.target)) setToolsOpen(false);
-});
-narrowWorkspace.addEventListener("change", () => setToolsOpen(false));
-sessionTools.parentElement.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || toolsToggle.getAttribute("aria-expanded") !== "true") return;
-  setToolsOpen(false);
-  toolsToggle.focus();
-});
-const equipmentMenu = $("equipment-menu");
 document.addEventListener("pointerdown", (event) => {
   if (!audioOptions.contains(event.target)) audioOptions.open = false;
-  if (equipmentMenu && !equipmentMenu.contains(event.target)) equipmentMenu.open = false;
-  if (!toolsToggle.contains(event.target) && !sessionTools.contains(event.target)) setToolsOpen(false);
 });
-audioOptions.querySelector("summary").onclick = () => {
-  setToolsOpen(false);
-  if (equipmentMenu) equipmentMenu.open = false;
-};
 audioOptions.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !audioOptions.open) return;
   event.preventDefault();
   audioOptions.open = false;
   audioOptions.querySelector("summary").focus();
 });
-if (equipmentMenu) {
-  equipmentMenu.querySelector("summary").onclick = () => { audioOptions.open = false; };
-  equipmentMenu.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !equipmentMenu.open) return;
-    event.preventDefault();
-    equipmentMenu.open = false;
-    equipmentMenu.querySelector("summary").focus();
-  });
-}
 
 // --- Keyboard shortcuts -----------------------------------------------
 
@@ -800,7 +674,7 @@ const SHORTCUTS = [
   [["N"], "Measure NIBP"],
   [["S"], "Silence alarms for 2 minutes"],
   [["M"], "Sound on or off"],
-  [["T"], "Show or hide trends"],
+  [["T"], "Switch between loops and trends"],
   [["L"], "Switch ECG lead (II or V5)"],
   [["B"], "Give one bag breath"],
   [["↑", "↓"], "Step a focused number (Shift: 10 steps)"],
@@ -821,8 +695,7 @@ function buildShortcutList() {
 buildShortcutList();
 
 function showShortcuts() {
-  if (equipmentMenu) equipmentMenu.open = false;
-  setToolsOpen(false);
+  audioOptions.open = false;
   if (!$("shortcuts-dialog").open) $("shortcuts-dialog").showModal();
 }
 $("show-shortcuts").onclick = showShortcuts;
@@ -850,7 +723,7 @@ document.addEventListener("keydown", (event) => {
     case "n": click("measure-nibp"); break;
     case "s": audio.toggleSilence(); break;
     case "m": if (!$("sound-toggle").disabled) audio.setEnabled(!audio.enabled); break;
-    case "t": trends?.toggle(); break;
+    case "t": setMachineView(machineView === "trends" ? "loops" : "trends"); break;
     case "l": switchEcgLead(); break;
     case "b": click("c-bag-breath"); break;
     case "?": showShortcuts(); break;
@@ -922,6 +795,14 @@ function confirmDialog(title, text, buttons) {
 
 function alertDialog(title, text) {
   return confirmDialog(title, text, [["OK", "primary"]]);
+}
+
+smallScreen.addEventListener("change", () => {
+  if (smallScreen.matches && last?.running) command("run", { running: false });
+});
+// Nothing is downloaded until the screen is large enough.
+while (smallScreen.matches) {
+  await new Promise((resolve) => smallScreen.addEventListener("change", resolve, { once: true }));
 }
 
 try {

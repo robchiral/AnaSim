@@ -2587,6 +2587,7 @@ def sync_monitor_baselines(engine: SimulationEngine) -> None:
     state.ecg_voltage = state.pleth_voltage = 0.0
     state.display_hr = float(cardiac_sample.display_hr)
     state.display_bis = float(bis_val)
+    state.display_cvp = float(state.cvp)
     if capno_ok:
         engine.etco2_readout.seed(
             state.etco2,
