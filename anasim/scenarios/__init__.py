@@ -45,7 +45,7 @@ class ScenarioSpec:
     builder: Callable[[], Scenario]
     surgery: bool = False  # Starts with sustained surgical stimulation in progress
     category: Literal["routine", "crisis"] | None = None  # Defaults to crisis when surgery=True
-    modules: tuple[str, ...] = ()  # Optional UI modules enabled automatically for this case
+    central_line: bool = False  # Case starts with a central line in place
 
 
 def _lazy_builder(module: str, attr: str, *args: object) -> Callable[[], Scenario]:
@@ -133,7 +133,6 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("oxygen_supply", "create_oxygen_supply_failure"),
         surgery=True,
-        modules=("gas_supply",),
     ),
     ScenarioSpec(
         "hemorrhage_response",
@@ -143,7 +142,6 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("hemorrhage", "create_hemorrhage_response"),
         surgery=True,
-        modules=("coag_labs",),
     ),
     ScenarioSpec(
         "anaphylaxis_response",
@@ -180,7 +178,6 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("cardiac_arrest", "create_cardiac_arrest"),
         surgery=True,
-        modules=("extracorporeal",),
     ),
     ScenarioSpec(
         "failed_laryngoscopy",
@@ -208,7 +205,7 @@ SCENARIO_REGISTRY = (
         "balanced",
         _lazy_builder("thoracic_embolism", "create_tension_pneumothorax"),
         surgery=True,
-        modules=("crisis_procedures",),
+        central_line=True,
     ),
     ScenarioSpec(
         "venous_air_embolism",
@@ -218,7 +215,7 @@ SCENARIO_REGISTRY = (
         "balanced",
         _lazy_builder("thoracic_embolism", "create_venous_air_embolism"),
         surgery=True,
-        modules=("crisis_procedures",),
+        central_line=True,
     ),
     ScenarioSpec(
         "pulmonary_embolism",
@@ -228,7 +225,6 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("thoracic_embolism", "create_pulmonary_embolism"),
         surgery=True,
-        modules=("crisis_procedures", "coag_labs", "extracorporeal"),
     ),
     ScenarioSpec(
         "high_spinal",
@@ -238,7 +234,6 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("neuraxial", "create_high_spinal"),
         category="crisis",
-        modules=("neuraxial",),
     ),
     ScenarioSpec(
         "last_crisis",
@@ -248,7 +243,6 @@ SCENARIO_REGISTRY = (
         "tiva",
         _lazy_builder("last_crisis", "create_last_crisis"),
         category="crisis",
-        modules=("neuraxial",),
     ),
     ScenarioSpec(
         "vv_ecmo_ards",
@@ -257,7 +251,6 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_vv_ecmo_ards"),
-        modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
         "va_ecmo_harlequin",
@@ -266,7 +259,6 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_va_ecmo_harlequin"),
-        modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
         "cpb_weaning",
@@ -275,7 +267,6 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_cpb_weaning"),
-        modules=("extracorporeal", "coag_labs"),
     ),
     ScenarioSpec(
         "protamine_reversal",
@@ -284,7 +275,6 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_protamine_reversal"),
-        modules=("extracorporeal", "coag_labs"),
     ),
 )
 

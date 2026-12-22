@@ -1239,7 +1239,7 @@ def test_ecpr_preserves_perfusion_and_zero_pump_flow_re_enables_arrest_alarms(
 
     eng.set_ecmo_flow(0.0)
     advance_time(eng, 10.0, dt=0.5)
-    assert "Asystole" in eng.state.alarms or "VFIB" in eng.state.alarms or "Arrest" in eng.state.alarms
+    assert "Asystole" in eng.state.alarms or "VFIB" in eng.state.alarms
 
 
 @pytest.mark.clinical

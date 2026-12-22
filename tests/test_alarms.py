@@ -1,9 +1,9 @@
 import pytest
 
 from anasim.core.enums import RhythmType
-from anasim.core.monitors import display_int, display_tenths
+from anasim.core.monitors import display_int, display_tenths, refresh_instant_alarms
 from anasim.core.state import SimulationConfig
-from anasim.monitors.alarms import AlarmSystem
+from anasim.monitors.alarms import AlarmSystem, extreme_low_limit
 
 
 @pytest.mark.invariant
@@ -168,17 +168,51 @@ def test_lethal_rhythm_alarms_and_st_blanking(engine_factory, advance_time):
     assert engine.state.st_depression_mv == 0.0
 
 
-def test_pea_arrest_alarm_toggles_without_lag(engine_factory):
-    """PEA Arrest alarm toggles on the exact step cardiac_arrest changes."""
+def test_pea_raises_extreme_pressure_alarm_without_naming_arrest(engine_factory):
+    """PEA alarms on the measured pressure, since a monitor with an organized ECG cannot diagnose arrest."""
     pea = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     pea.hemo.coronary.injury = 0.99
     pea.hemo.add_volume(-2500.0)
     for _ in range(30):
         pea.step(1.0)
-        assert ("Arrest" in pea.state.alarms) == pea.state.cardiac_arrest
         if pea.state.cardiac_arrest:
             break
-    assert pea.state.cardiac_arrest is True and pea.state.alarms["Arrest"]["high"] is True
+    pea.step(1.0)
+    assert pea.state.cardiac_arrest is True
+    assert "Arrest" not in pea.state.alarms
+    assert pea.state.alarms["MAP"]["low"] is True and pea.state.alarms["MAPExtreme"]["low"] is True
+
+
+def test_extreme_low_alarms_follow_adjusted_limits_and_skip_failed_cuff_cycles(engine_factory):
+    """Extreme HR and MAP alarms follow the low limit, no lower than 40, and need a reading."""
+    assert [extreme_low_limit("HR", limit) for limit in (90.0, 45.0, 30.0)] == [70.0, 40.0, 30.0]
+    assert [extreme_low_limit("MAP", limit) for limit in (75.0, 60.0, 45.0, 30.0)] == [65.0, 50.0, 40.0, 30.0]
+
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    engine.state.art_map, engine.state.display_hr = 52.0, 42.0
+    refresh_instant_alarms(engine)
+    assert "MAP" in engine.state.alarms and "MAPExtreme" not in engine.state.alarms
+    assert "HR" in engine.state.alarms and "HRExtreme" not in engine.state.alarms
+    engine.state.art_map, engine.state.display_hr = 48.0, 39.0
+    refresh_instant_alarms(engine)
+    assert "MAPExtreme" in engine.state.alarms and "HRExtreme" in engine.state.alarms
+
+    cuff = engine_factory(
+        config=SimulationConfig(mode="steady_state", arterial_line_enabled=False, rng_seed=1), start=True,
+    )
+    cuff.state.nibp_map = 35.0
+    refresh_instant_alarms(cuff)
+    assert "MAPExtreme" in cuff.state.alarms
+    cuff.state.nibp_measurement_failed, cuff.state.map = True, 20.0
+    refresh_instant_alarms(cuff)
+    assert "MAP" in cuff.state.alarms and "MAPExtreme" not in cuff.state.alarms
+
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, bypass_alarm_mode=True)
+    cpb.set_rhythm("ASYSTOLE")
+    cpb.state.art_map = 42.0
+    refresh_instant_alarms(cpb)
+    assert "Asystole" not in cpb.state.alarms and "MAPExtreme" in cpb.state.alarms
 
 
 def test_disconnect_fires_vte_without_room_air_fio2_alarm(engine_factory, advance_time):

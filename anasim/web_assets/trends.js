@@ -11,11 +11,11 @@ const WINDOW_S = 1800;
 const SERIES = {
   hr: { color: "--ecg", range: [30, 150], step: 10, minKey: "HR_min", maxKey: "HR_max" },
   map: { color: "--abp", range: [40, 120], step: 10, minKey: "MAP_min", maxKey: "MAP_max" },
-  spo2: { color: "--spo2", range: [85, 100], step: 5, minKey: "SpO2_min", maxKey: "SpO2_max" },
+  spo2: { color: "--spo2", range: [80, 100], step: 10, minKey: "SpO2_min", maxKey: "SpO2_max" },
   etco2: { color: "--co2", range: [0, 60], step: 10, minKey: "EtCO2_min", maxKey: "EtCO2_max" },
   bis: { color: "--bis", range: [0, 100], step: 10, minKey: "BIS_min", maxKey: "BIS_max" },
   temp: { color: "--temp", range: [35, 38], step: 0.5, digits: 1, minKey: "Temp_min", maxKey: "Temp_max" },
-  mac: { color: "--gas-sevo", range: [0, 1.5], step: 0.5, digits: 1 },
+  mac: { color: "--gas-sevo", range: [0, 2], step: 1, digits: 1 },
 };
 // Neuromuscular readings follow the stimulation mode in use; TOF marks 90% recovery.
 const NMB_SERIES = {
@@ -27,6 +27,8 @@ const TABLE_COLUMNS = ["hr", "map", "spo2", "etco2", "bis", "temp", "mac", "net"
 // Charted only in the table, as on an anesthesia record.
 const TABLE_ONLY = { net: { digits: 0, signed: true } };
 const MARKER_HIT_PX = 5;
+const MIN_WIDTH_FOR_MIDDLE_LABEL_PX = 120;
+const MIN_HEIGHT_FOR_MIDDLE_LABEL_PX = 30;
 
 const formatValue = (key, value) => {
   if (!Number.isFinite(value)) return "--";
@@ -43,11 +45,9 @@ export class Trends {
     this.dialog = document.getElementById("trends-dialog");
     this.window = document.getElementById("trend-window");
     this.window.value = "900";
-    this.arterial = info.arterial_line;
     this.thresholds = info.alarm_thresholds ?? {};
     this.clockStart = info.clock_start ?? null;
-    document.getElementById("trend-map-label").textContent = this.arterial ? "ART MAP" : "NIBP MAP";
-    document.getElementById("trend-table-map").textContent = this.arterial ? "MAP" : "NIBP";
+    this.setArterialLine(info.arterial_line);
     this.samples = [...(info.trends ?? [])];
     this.events = [...(info.timeline ?? [])];
     this.nmbRows = [...(info.nmb_history ?? [])];
@@ -59,6 +59,9 @@ export class Trends {
     this.palette = null;
     this.view = "graph";
     this.canvases = [...this.dialog.querySelectorAll("canvas")];
+    // Short trends on the machine display stay visible beside the controls.
+    this.quickPanel = document.getElementById("machine-trends");
+    this.quickCanvases = [...this.quickPanel.querySelectorAll("canvas")];
     this.contexts = new Map();
     this.markers = new Map();
     this.sizes = new Map();
@@ -86,7 +89,8 @@ export class Trends {
     this._lastTableKey = null;
     this.setView("graph");
     this.window.addEventListener("change", () => this.requestDraw(true), { signal });
-    for (const canvas of this.canvases) {
+    const allCanvases = [...this.canvases, ...this.quickCanvases];
+    for (const canvas of allCanvases) {
       canvas.addEventListener("mousemove", (event) => this.showMarker(canvas, event), { signal });
     }
     this.observer = new ResizeObserver((entries) => {
@@ -96,11 +100,23 @@ export class Trends {
       }
       this.requestDraw(true);
     });
-    for (const canvas of this.canvases) this.observer.observe(canvas);
+    for (const canvas of allCanvases) this.observer.observe(canvas);
+  }
+
+  setArterialLine(arterial) {
+    if (arterial === this.arterial) return;
+    this.arterial = arterial;
+    for (const id of ["trend-map-label", "quick-map-label"]) {
+      document.getElementById(id).textContent = arterial ? "ART MAP" : "NIBP MAP";
+    }
   }
 
   get isOpen() {
     return Boolean(this.dialog.open);
+  }
+
+  get isShowing() {
+    return this.isOpen || !this.quickPanel.hidden;
   }
 
   toggle() {
@@ -159,6 +175,7 @@ export class Trends {
 
   update(snap) {
     this.time = snap.time;
+    if (snap.controls?.lines) this.setArterialLine(snap.controls.lines.arterial);
     for (const sample of snap.trends) {
       if (!this.samples.length || sample.time > this.samples.at(-1).time) this.samples.push(sample);
     }
@@ -194,7 +211,7 @@ export class Trends {
   }
 
   requestDraw(immediate = false) {
-    if (!this.dialog.open) return;
+    if (!this.isShowing) return;
     if (immediate && this._drawTimer !== null) {
       clearTimeout(this._drawTimer);
       this._drawTimer = null;
@@ -214,7 +231,7 @@ export class Trends {
     }
     this.frame = requestAnimationFrame(() => {
       this.frame = null;
-      if (this.dialog.open) {
+      if (this.isShowing) {
         this._lastDrawAt = performance.now();
         this.draw();
       }
@@ -245,11 +262,13 @@ export class Trends {
   }
 
   draw() {
+    if (!this.quickPanel.hidden) this.drawGraphs(this.quickCanvases);
+    if (!this.isOpen) return;
     if (this.view === "table") this.drawTable();
-    else this.drawGraphs();
+    else this.drawGraphs(this.canvases);
   }
 
-  drawGraphs() {
+  drawGraphs(canvases) {
     if (!this.palette) {
       const style = getComputedStyle(document.documentElement);
       const read = (name) => style.getPropertyValue(name).trim();
@@ -265,14 +284,17 @@ export class Trends {
     const samples = startIdx ? this.samples.slice(startIdx) : this.samples;
     const events = this.events.filter((entry) => entry.time >= start && entry.time <= end);
     const nmbSeries = NMB_SERIES[this.nmbMode] ?? NMB_SERIES.tof;
-    const nmbPoints = this.nmbPoints();
-    this.nmbLabel.textContent = nmbSeries.label;
-    this.nmbUnit.textContent = nmbSeries.unit;
-    for (const canvas of this.canvases) {
+    let nmbPoints = null;
+    for (const canvas of canvases) {
       const key = canvas.dataset.trend;
       const nmb = key === "nmb";
       const series = nmb ? nmbSeries : SERIES[key];
       if (!series) continue;
+      if (nmb) {
+        this.nmbLabel.textContent = nmbSeries.label;
+        this.nmbUnit.textContent = nmbSeries.unit;
+        nmbPoints ??= this.nmbPoints();
+      }
       const cached = this.sizes.get(canvas);
       const width = cached?.[0] || canvas.clientWidth;
       const height = cached?.[1] || canvas.clientHeight;
@@ -288,17 +310,17 @@ export class Trends {
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      // Cuff MAP and neuromuscular readings are discrete points with their own times.
-      const discrete = nmb || (key === "map" && !this.arterial);
+      // Neuromuscular and cuff readings are points. A cuff reading keeps its own time, earlier
+      // than the sample's, so MAP can change source when an arterial line is placed or removed.
       const rows = nmb ? nmbPoints : samples;
       const valueKey = nmb ? "nmb" : key;
-      const timeKey = discrete && !nmb ? "map_time" : "time";
+      const timeKey = key === "map" ? "map_time" : "time";
       const step = series.step;
       let [min, max] = series.range;
       let count = 0, lastSample;
       for (const sample of rows) {
         if (!Number.isFinite(sample[valueKey])) continue;
-        if (discrete && !(Number.isFinite(sample[timeKey]) && sample[timeKey] >= start && sample[timeKey] <= end)) continue;
+        if (!(Number.isFinite(sample[timeKey]) && sample[timeKey] >= start && sample[timeKey] <= end)) continue;
         min = Math.min(min, sample[valueKey]);
         max = Math.max(max, sample[valueKey]);
         count++;
@@ -321,7 +343,8 @@ export class Trends {
       ctx.strokeStyle = color("--monitor-rule");
       ctx.fillStyle = color("--text-dim");
       ctx.textAlign = "right";
-      for (const value of [low, (low + high) / 2, high]) {
+      const gridValues = bottom - top >= MIN_HEIGHT_FOR_MIDDLE_LABEL_PX ? [low, (low + high) / 2, high] : [low, high];
+      for (const value of gridValues) {
         const py = Math.round(y(value)) + 0.5;
         ctx.beginPath();
         ctx.moveTo(left, py);
@@ -376,13 +399,14 @@ export class Trends {
       const middle = Math.round((start + end) / 120) * 60;
       const labels = [[start, "left"], [end, "right"]];
       const clearance = (end - start) / 4;
-      if (middle - start >= clearance && end - middle >= clearance) labels.push([middle, "center"]);
+      const roomForMiddle = right - left >= MIN_WIDTH_FOR_MIDDLE_LABEL_PX;
+      if (roomForMiddle && middle - start >= clearance && end - middle >= clearance) labels.push([middle, "center"]);
       for (const [time, alignment] of labels) {
         ctx.textAlign = alignment;
         ctx.fillText(this.timeLabel(time), x(time), height - 5);
       }
       let connected = false;
-      let cuffTime = null;
+      const points = [];
       ctx.strokeStyle = color(series.color);
       ctx.fillStyle = color(series.color);
       ctx.lineWidth = 1.7;
@@ -394,27 +418,25 @@ export class Trends {
           connected = false;
           continue;
         }
-        if (discrete) {
-          if (time !== cuffTime) {
-            const px = left + (time - start) * xScale;
-            const py = bottom - (value - low) * yScale;
-            ctx.moveTo(px + 2.5, py);
-            ctx.arc(px, py, 2.5, 0, Math.PI * 2);
-            cuffTime = time;
-          }
+        const px = left + (time - start) * xScale;
+        const py = bottom - (value - low) * yScale;
+        if (nmb || time !== sample.time) {
+          if (time !== points.at(-1)?.[0]) points.push([time, px, py]);
+          connected = false;
         } else {
-          const px = left + (time - start) * xScale;
-          const py = bottom - (value - low) * yScale;
           if (connected) ctx.lineTo(px, py);
           else ctx.moveTo(px, py);
           connected = true;
         }
       }
-      if (discrete) ctx.fill();
-      else ctx.stroke();
-      if (!discrete && count === 1) {
+      ctx.stroke();
+      if (count === 1 && !points.length) points.push([lastSample[timeKey], x(lastSample[timeKey]), y(lastSample[valueKey])]);
+      if (points.length) {
         ctx.beginPath();
-        ctx.arc(x(lastSample.time), y(lastSample[valueKey]), 2.5, 0, Math.PI * 2);
+        for (const [, px, py] of points) {
+          ctx.moveTo(px + 2.5, py);
+          ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
       if (!count) {

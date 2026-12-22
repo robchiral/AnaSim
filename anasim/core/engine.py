@@ -1379,7 +1379,6 @@ class SimulationEngine(DrugControllerMixin):
             self._pulseless_s = 0.0
             self.state.cardiac_arrest = False
             self.state.arrest_reason = ""
-            self.state.alarms.pop("Arrest", None)
 
     def _refresh_hemo_instant_effects(self) -> None:
         """Re-evaluate instantaneous hemodynamic caches (dt=0) using full blockade and crisis scaling."""
@@ -1639,7 +1638,7 @@ class SimulationEngine(DrugControllerMixin):
             peep_rebased = True
         if peep_rebased and not self.running and not esophageal:
             self._sync_pulmonary_pressures()
-            self.state.cvp = float(self.hemo.state.venous_pressure)
+            self.state.cvp = self.state.display_cvp = float(self.hemo.state.venous_pressure)
         self.circuit.gas_supply.last_drive_gas_l_min = runtime_core.compute_ventilator_drive_demand(
             self, vent_on=vent_on, connected_circuit=connected,
         )
@@ -4245,7 +4244,6 @@ class SimulationEngine(DrugControllerMixin):
             self._pulseless_s = 0.0
             self.state.cardiac_arrest = False
             self.state.arrest_reason = ""
-            self.state.alarms.pop("Arrest", None)
         circ = self.hemo.circulation_fraction(hemo_state.co)
         runtime_core.sync_all_circulation(self, circ)
         runtime_core.update_pk_covariates(self, hemo_state.co)
@@ -4305,6 +4303,7 @@ class SimulationEngine(DrugControllerMixin):
             self.state.display_hr = 0.0
         if should_reseed:
             cardiac_sample = projection_core.seed_arterial_monitors(self, hemo_state)
+            self.state.display_cvp = float(self.state.cvp)
             if not pulseless_now:
                 self.state.display_hr = float(cardiac_sample.display_hr)
             pp = self.state.art_sbp - self.state.art_dbp

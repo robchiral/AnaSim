@@ -6,15 +6,24 @@ import { NeuromuscularDisplay } from "./neuromuscular.js";
 // Slower respiratory sweeps show several breaths.
 const CARDIAC_SWEEP_S = 10;
 const RESPIRATORY_SWEEP_S = 20;
+const PAW_TOPS = [10, 20, 30, 40, 60, 80, 100];
+const PAW_BOTTOMS = [0, 5, 10, 20, 40, 60];
+const FLOW_EXTENTS = [20, 40, 60, 80, 100, 120, 150, 200];
+// Each trace steps through fixed scales: tops above zero and bottoms below it.
+// ART starts at the Philips IntelliVue adult default of 150 mmHg. CVP and CO2 start at
+// 15 and 60 mmHg rather than its 30 and 40, so normal venous waves are readable and
+// an EtCO2 in the 40s does not change the scale.
 const CHANNELS = {
-  ecg: { color: "--ecg", range: [-0.5, 1.5], autoScale: "ecg", scaleStep: 0.5, seconds: CARDIAC_SWEEP_S, ecg: true },
-  pleth: { color: "--spo2", range: [-0.1, 1.4], seconds: CARDIAC_SWEEP_S },
-  art: { color: "--abp", range: [0, 200], autoScale: "expand", scaleStep: 50, seconds: CARDIAC_SWEEP_S },
-  cvp: { color: "--cvp", range: [0, 15], autoScale: "expand", scaleStep: 5, seconds: CARDIAC_SWEEP_S },
-  co2: { color: "--co2", range: [0, 60], autoScale: "expand", scaleStep: 20, seconds: RESPIRATORY_SWEEP_S },
-  paw: { color: "--paw", range: [-5, 40], autoScale: "pressure", seconds: RESPIRATORY_SWEEP_S },
+  ecg: { color: "--ecg", range: [-0.5, 1.5], tops: [1.5, 2, 2.5, 3, 4, 5], bottoms: [0.5, 1, 1.5, 2, 3, 4, 5], seconds: CARDIAC_SWEEP_S, ecg: true },
+  // Amplitude follows perfusion, so the gain does not rise to hide a weak pulse.
+  pleth: { color: "--spo2", range: [0, 1.1], tops: [1.1, 1.5, 2], bottoms: [0], seconds: CARDIAC_SWEEP_S },
+  art: { color: "--abp", range: [0, 150], tops: [150, 200, 250, 300], bottoms: [0, 50], seconds: CARDIAC_SWEEP_S, axis: true },
+  cvp: { color: "--cvp", range: [0, 15], tops: [15, 30, 45, 60, 90, 120], bottoms: [0, 5, 10, 20, 40], seconds: CARDIAC_SWEEP_S, axis: true },
+  co2: { color: "--co2", range: [0, 60], tops: [60, 80, 100, 120, 150], bottoms: [0], seconds: RESPIRATORY_SWEEP_S, axis: true },
+  // Dips under 1 cmH2O below zero stay within the lane margin.
+  paw: { color: "--paw", range: [0, 20], tops: PAW_TOPS, bottoms: PAW_BOTTOMS, slack: 1, seconds: RESPIRATORY_SWEEP_S, axis: true },
   // Symmetric flow bounds keep zero centered and incomplete exhalation visible.
-  flow: { color: "--flow", range: [-90, 90], autoScale: "flow", seconds: RESPIRATORY_SWEEP_S },
+  flow: { color: "--flow", range: [-40, 40], tops: FLOW_EXTENTS, symmetric: true, seconds: RESPIRATORY_SWEEP_S, axis: true },
 };
 const AXIS_WIDTH = 36;
 const GAP_FRACTION = 0.016;
@@ -22,8 +31,6 @@ const SCALE_BLOCKS = 40;
 const ECG_DEFAULT_SPAN_MV = CHANNELS.ecg.range[1] - CHANNELS.ecg.range[0];
 // A pacer spike is a single-sample impulse far steeper than any QRS slope.
 const PACER_SPIKE_MV = 0.9;
-const MAX_PHYSIOLOGIC_CHIPS = 3;
-const MAX_TECHNICAL_CHIPS = 2;
 
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const whole = (value) => (value === null || value === undefined ? "--" : String(Math.round(value)));
@@ -35,7 +42,7 @@ class Sweep {
     this.ctx = this.canvas.getContext("2d");
     this.channel = channel;
     this.range = [...channel.range];
-    this.shrinkSamples = 0;
+    this.heldSamples = 0;
     const read = style ? (name) => style.getPropertyValue(name).trim() : css;
     this.color = read(channel.color);
     this.labelColor = read("--text-dim");
@@ -56,18 +63,11 @@ class Sweep {
     this.dirtyStart = 0;
     this.dirtyCount = 0;
     this.prevHeadIndex = -1;
-    if (channel.autoScale && channel.autoScale !== "expand") {
-      this.blockSize = Math.max(1, Math.ceil(size / SCALE_BLOCKS));
-      const blockCount = Math.ceil(size / this.blockSize);
-      this.blockMin = new Float32Array(blockCount).fill(Infinity);
-      this.blockMax = new Float32Array(blockCount).fill(-Infinity);
-      this.blockDirty = new Uint8Array(blockCount);
-    } else {
-      this.blockSize = 0;
-      this.blockMin = null;
-      this.blockMax = null;
-      this.blockDirty = null;
-    }
+    this.blockSize = Math.max(1, Math.ceil(size / SCALE_BLOCKS));
+    const blockCount = Math.ceil(size / this.blockSize);
+    this.blockMin = new Float32Array(blockCount).fill(Infinity);
+    this.blockMax = new Float32Array(blockCount).fill(-Infinity);
+    this.blockDirty = new Uint8Array(blockCount);
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(container);
   }
@@ -83,6 +83,11 @@ class Sweep {
     this.height = h;
     this.fullRedraw = true;
     this.draw();
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    this.ctx.clearRect(0, 0, this.width, this.height);
   }
 
   write(values) {
@@ -121,116 +126,74 @@ class Sweep {
         if (this.dirtyCount + this.gap >= size) this.fullRedraw = true;
       }
     }
-    if (this.blockDirty) {
-      const span = Math.min(size, values.length + this.gap);
-      if (span >= size) {
-        this.blockDirty.fill(1);
-      } else if (span > 0) {
-        const blockSize = this.blockSize;
-        const dirty = this.blockDirty;
-        const firstEnd = start + span;
-        if (firstEnd <= size) {
-          const b0 = Math.floor(start / blockSize);
-          const b1 = Math.floor((firstEnd - 1) / blockSize);
-          for (let b = b0; b <= b1; b++) dirty[b] = 1;
-        } else {
-          const b0 = Math.floor(start / blockSize);
-          for (let b = b0; b < dirty.length; b++) dirty[b] = 1;
-          const b1 = Math.floor((firstEnd - size - 1) / blockSize);
-          for (let b = 0; b <= b1; b++) dirty[b] = 1;
-        }
+    const span = Math.min(size, values.length + this.gap);
+    if (span >= size) {
+      this.blockDirty.fill(1);
+    } else {
+      const { blockSize, blockDirty: dirty } = this;
+      const first = Math.floor(start / blockSize);
+      const last = Math.floor(((start + span - 1) % size) / blockSize);
+      if (start + span <= size) {
+        dirty.fill(1, first, last + 1);
+      } else {
+        dirty.fill(1, first);
+        dirty.fill(1, 0, last + 1);
       }
     }
     this.updateScale(values);
   }
 
   updateScale(values) {
-    const samples = values.length;
     const { channel, data, range } = this;
-    if (!channel.autoScale || !samples) return;
     let lo = Infinity, hi = -Infinity;
-    for (let i = 0; i < samples; i++) {
-      const value = values[i];
-      if (value !== null && Number.isFinite(value)) {
-        if (value < lo) lo = value;
-        if (value > hi) hi = value;
-      }
+    for (const value of values) {
+      if (value === null || !Number.isFinite(value)) continue;
+      if (value < lo) lo = value;
+      if (value > hi) hi = value;
     }
-    if (channel.autoScale !== "expand") {
-      // Skip scanning the full ring buffer when the display is already at its floor
-      // and new samples fit inside the current bounds.
-      const atMinSpan = (
-        (channel.autoScale === "flow" && range[0] >= -20 && range[1] <= 20)
-        || (channel.autoScale === "pressure" && range[0] >= -2 && range[1] <= 5)
-        || (channel.autoScale === "ecg" && range[0] >= channel.range[0] && range[1] <= channel.range[1])
-      );
-      if (atMinSpan && lo >= range[0] && hi <= range[1]) {
-        this.shrinkSamples = 0;
-        return;
-      }
-      lo = Infinity;
-      hi = -Infinity;
-      const { blockSize, blockMin, blockMax, blockDirty } = this;
-      const size = data.length;
-      for (let b = 0; b < blockMin.length; b++) {
-        if (blockDirty[b]) {
-          const bStart = b * blockSize;
-          const bEnd = Math.min(size, bStart + blockSize);
-          let bLo = Infinity;
-          let bHi = -Infinity;
-          for (let i = bStart; i < bEnd; i++) {
-            const value = data[i];
-            if (Number.isFinite(value)) {
-              if (value < bLo) bLo = value;
-              if (value > bHi) bHi = value;
-            }
-          }
-          blockMin[b] = bLo;
-          blockMax[b] = bHi;
-          blockDirty[b] = 0;
+    this.heldSamples += values.length;
+    // Skip scanning the sweep when the smallest scale already fits the new samples.
+    const minBottom = channel.symmetric ? channel.tops[0] : channel.bottoms[0];
+    const atMinimum = range[1] === channel.tops[0] && range[0] === -minBottom;
+    if (atMinimum && lo >= range[0] && hi <= range[1]) return;
+    const { blockSize, blockMin, blockMax, blockDirty } = this;
+    lo = Infinity;
+    hi = -Infinity;
+    for (let b = 0; b < blockMin.length; b++) {
+      if (blockDirty[b]) {
+        const bEnd = Math.min(data.length, (b + 1) * blockSize);
+        let bLo = Infinity;
+        let bHi = -Infinity;
+        for (let i = b * blockSize; i < bEnd; i++) {
+          const value = data[i];
+          if (value < bLo) bLo = value;
+          if (value > bHi) bHi = value;
         }
-        const bLo = blockMin[b];
-        const bHi = blockMax[b];
-        if (bLo < lo) lo = bLo;
-        if (bHi > hi) hi = bHi;
+        blockMin[b] = bLo;
+        blockMax[b] = bHi;
+        blockDirty[b] = 0;
       }
+      if (blockMin[b] < lo) lo = blockMin[b];
+      if (blockMax[b] > hi) hi = blockMax[b];
     }
-    if (lo === Infinity) {
-      this.shrinkSamples = 0;
-      return;
-    }
+    if (lo === Infinity) return;
 
-    let desired;
-    if (channel.autoScale === "flow") {
-      const extent = niceCeil(Math.max(20, -lo, hi), 10);
-      desired = [-extent, extent];
-    } else if (channel.autoScale === "pressure") {
-      const extent = Math.max(5, -lo, hi);
-      const step = extent <= 10 ? 1 : extent <= 20 ? 2 : 5;
-      desired = [-niceCeil(Math.max(2, -lo), step), niceCeil(Math.max(5, hi), step)];
+    // New excursions must fit at once; the scale narrows only after it has held for a sweep.
+    const mayShrink = this.heldSamples >= data.length;
+    let next;
+    if (channel.symmetric) {
+      const extent = fitScale(Math.max(-lo, hi), range[1], channel.tops, mayShrink);
+      next = [-extent, extent];
     } else {
-      desired = [Math.min(channel.range[0], -niceCeil(-lo, channel.scaleStep)),
-                 Math.max(channel.range[1], niceCeil(hi, channel.scaleStep))];
+      const below = Math.max(0, -lo - (channel.slack ?? 0));
+      next = [-fitScale(below, -range[0], channel.bottoms, mayShrink), fitScale(hi, range[1], channel.tops, mayShrink)];
     }
-
-    if (desired[0] < range[0] || desired[1] > range[1]) {
-      // New excursions must fit even while older, larger values remain visible.
-      this.range = [Math.min(range[0], desired[0]), Math.max(range[1], desired[1])];
-      this.shrinkSamples = 0;
-      this.fullRedraw = true;
-      this.onScale?.(this.range);
-    } else if (channel.autoScale !== "expand" && desired[1] - desired[0] <= 0.75 * (range[1] - range[0])) {
-      // Shrink after a full sweep of simulation samples with headroom.
-      this.shrinkSamples += samples;
-      if (this.shrinkSamples >= data.length) {
-        this.range = desired;
-        this.shrinkSamples = 0;
-        this.fullRedraw = true;
-        this.onScale?.(this.range);
-      }
-    } else {
-      this.shrinkSamples = 0;
-    }
+    if (next[0] === range[0] && next[1] === range[1]) return;
+    // -0 would print as a label.
+    this.range = [next[0] || 0, next[1]];
+    this.heldSamples = 0;
+    this.fullRedraw = true;
+    this.onScale?.(this.range);
   }
 
   // A 1 mV calibration pulse in the left margin shows the current ECG gain.
@@ -253,8 +216,8 @@ class Sweep {
 
   drawBackdrop(targetCtx, width, height, lo, hi, yOffset, yScale) {
     const { channel } = this;
-    if (channel.autoScale && channel !== CHANNELS.ecg) {
-      const ticks = lo < 0 ? [lo, 0, hi] : channel === CHANNELS.art ? [lo, (lo + hi) / 2, hi] : [lo, hi];
+    if (channel.axis) {
+      const ticks = lo < 0 ? [lo, 0, hi] : hi % 2 ? [lo, hi] : [lo, hi / 2, hi];
       targetCtx.font = "10px system-ui, -apple-system, sans-serif";
       targetCtx.textAlign = "right";
       targetCtx.textBaseline = "middle";
@@ -294,7 +257,7 @@ class Sweep {
     const yScale = -plotH / (hi - lo + 2 * pad);
     const yOffset = top + plotH - (lo - pad) * yScale;
 
-    const hasBackdrop = (channel.autoScale && channel !== CHANNELS.ecg) || channel.ecg;
+    const hasBackdrop = channel.axis || channel.ecg;
     if (hasBackdrop) {
       if (typeof ctx.drawImage === "function" && typeof document !== "undefined" && typeof document.createElement === "function") {
         const dpr = this.dpr || 1;
@@ -450,11 +413,14 @@ const LOOP_KEYS = ["paw", "flow", "volume"];
 const LOOP_MAX_POINTS = 700; // One sweep of an open breath during apnea
 // Points arrive every 0.03 s; a breath still open after 15 s is apnea, not a loop.
 const LOOP_APNEA_POINTS = 500;
+// The scale fits several breaths, so a small patient effort between ventilator breaths
+// does not shrink it.
+const LOOP_SCALE_BREATHS = 4;
 
 class Loops {
   constructor(onResize) {
     this.canvases = ["loop-pv", "loop-fv"].map((id) => document.getElementById(id));
-    this.details = document.getElementById("respiratory-loops");
+    this.panel = document.getElementById("machine-loops");
     this.surfaces = this.canvases.map((canvas) => ({
       canvas,
       ctx: canvas?.getContext?.("2d") ?? null,
@@ -464,25 +430,17 @@ class Loops {
     }));
     this.previous = null;
     this.current = null;
+    this.recent = [];
     this.ranges = null;
     this.newBreath = true;
     this.dirty = true;
-    this.listeners = new AbortController();
+    // Showing the panel also resizes its canvases, which redraws the loops.
     this.observer = new ResizeObserver(() => {
       this.resize();
       this.dirty = true;
       onResize();
     });
     for (const canvas of this.canvases) this.observer.observe(canvas);
-    if (this.details?.addEventListener) {
-      this.details.addEventListener("toggle", () => {
-        if (this.details.open) {
-          this.resize();
-          this.dirty = true;
-          onResize();
-        }
-      }, { signal: this.listeners.signal });
-    }
   }
 
   resize() {
@@ -502,7 +460,6 @@ class Loops {
   }
 
   destroy() {
-    this.listeners.abort();
     this.observer.disconnect();
   }
 
@@ -511,13 +468,20 @@ class Loops {
       if (run.reset) {
         this.previous = null;
         this.current = null;
+        this.recent = [];
         this.ranges = null;
         this.newBreath = true;
         this.dirty = true;
         continue;
       }
       if (run.breath !== this.current?.breath) {
-        if (this.current?.paw.length > 1) this.previous = this.current;
+        const points = this.current?.paw.length ?? 0;
+        if (points > 1 && points <= LOOP_APNEA_POINTS) {
+          this.previous = this.current;
+          const { minVolume, maxVolume, minPressure, maxPressure, flowExtent } = this.current;
+          this.recent.push({ minVolume, maxVolume, minPressure, maxPressure, flowExtent });
+          if (this.recent.length >= LOOP_SCALE_BREATHS) this.recent.shift();
+        }
         this.current = {
           breath: run.breath,
           paw: [],
@@ -526,8 +490,8 @@ class Loops {
           minVolume: 0,
           maxVolume: 250,
           minPressure: 0,
-          maxPressure: 2,
-          flowExtent: 10,
+          maxPressure: 0,
+          flowExtent: 0,
         };
         this.newBreath = true;
       }
@@ -542,7 +506,7 @@ class Loops {
         }
       }
       if (trimmed) {
-        let minV = 0, maxV = 250, minP = 0, maxP = 2, maxF = 10;
+        let minV = 0, maxV = 250, minP = 0, maxP = 0, maxF = 0;
         const { volume, paw, flow } = cur;
         for (let i = 0; i < volume.length; i++) {
           const v = volume[i];
@@ -577,7 +541,7 @@ class Loops {
   }
 
   draw() {
-    if (this.details?.open === false) return;
+    if (this.panel.hidden) return;
     const [pv, fv] = this.surfaces;
     // Volume drifts without breath boundaries, so an apneic open breath is not drawn.
     const apneic = (this.current?.paw.length ?? 0) > LOOP_APNEA_POINTS;
@@ -586,8 +550,8 @@ class Loops {
       this.newBreath = true;
     }
     const current = apneic ? null : this.current;
-    let minVolume = 0, maxVolume = 250, minPressure = 0, maxPressure = 2, flowExtent = 10;
-    for (const loop of [this.previous, current]) {
+    let minVolume = 0, maxVolume = 250, minPressure = 0, maxPressure = 0, flowExtent = 0;
+    for (const loop of [...this.recent, current]) {
       if (!loop) continue;
       if (loop.minVolume < minVolume) minVolume = loop.minVolume;
       if (loop.maxVolume > maxVolume) maxVolume = loop.maxVolume;
@@ -595,23 +559,21 @@ class Loops {
       if (loop.maxPressure > maxPressure) maxPressure = loop.maxPressure;
       if (loop.flowExtent > flowExtent) flowExtent = loop.flowExtent;
     }
-    maxVolume = niceCeil(maxVolume, 250);
+    // A breath just over a step, such as 505 mL, stays within the plot padding.
+    maxVolume = niceCeil(maxVolume * 0.97, 250);
     // Plot padding covers small excursions below the breath's starting volume.
     // Larger changes, such as an effort during mandatory expiration, need a negative scale.
-    const volumeFloor = minVolume >= -LOOP_PADDING * maxVolume ? 0 : -niceCeil(-minVolume, 250);
-    const pressureExtent = Math.max(-minPressure, maxPressure);
-    const pressureStep = pressureExtent <= 5 ? 1 : pressureExtent <= 20 ? 2 : 5;
-    const minPaw = -niceCeil(-minPressure, pressureStep);
-    const maxPaw = niceCeil(maxPressure, pressureStep);
-    const maxFlow = niceCeil(flowExtent, 10);
-    const desired = { pressure: [minPaw, maxPaw], volume: [volumeFloor, maxVolume], flow: [-maxFlow, maxFlow] };
-    // Expand immediately; shrink on a new breath using both retained loops.
-    for (const key of Object.keys(desired)) {
-      if (this.ranges && !this.newBreath) {
-        desired[key] = [Math.min(this.ranges[key][0], desired[key][0]),
-                        Math.max(this.ranges[key][1], desired[key][1])];
-      }
-    }
+    const volumeFloor = minVolume >= -LOOP_PADDING * maxVolume ? 0 : -niceCeil(-minVolume, minVolume < -100 ? 250 : 50);
+    // Expand immediately; shrink on a new breath using the recent breaths.
+    const held = this.ranges;
+    const mayShrink = this.newBreath;
+    const minPaw = -fitScale(Math.max(0, -minPressure - CHANNELS.paw.slack), -(held?.pressure[0] ?? 0), PAW_BOTTOMS, mayShrink) || 0;
+    const maxPaw = fitScale(maxPressure, held?.pressure[1] ?? 0, PAW_TOPS, mayShrink);
+    const maxFlow = fitScale(flowExtent, held?.flow[1] ?? 0, FLOW_EXTENTS, mayShrink);
+    const volume = held && !mayShrink
+      ? [Math.min(held.volume[0], volumeFloor), Math.max(held.volume[1], maxVolume)]
+      : [volumeFloor, maxVolume];
+    const desired = { pressure: [minPaw, maxPaw], volume, flow: [-maxFlow, maxFlow] };
     this.ranges = desired;
     this.newBreath = false;
     const prevPv = this.previous && { xs: this.previous.paw, ys: this.previous.volume, alpha: 0.30 };
@@ -625,6 +587,15 @@ class Loops {
 
 function niceCeil(value, step) {
   return Math.ceil(value / step) * step;
+}
+
+// Smallest listed scale that fits. Narrowing needs 10% of headroom, so a value near a
+// boundary does not flip the scale back and forth.
+function fitScale(value, current, scales, mayShrink) {
+  const pick = (target) => scales.find((scale) => scale >= target) ?? niceCeil(target, scales.at(-1));
+  const needed = pick(value);
+  if (needed >= current) return needed;
+  return mayShrink ? Math.min(current, pick(1.1 * value)) : current;
 }
 
 const LOOP_PADDING = 0.04;
@@ -791,9 +762,9 @@ function plotLoop(surface, prevTrace, curTrace, prevRef, [x0, x1], [y0, y1], xUn
 
 function formatLimitPair(minVal, maxVal, digits = 0) {
   const fmt = (num) => (digits ? Number(num).toFixed(digits) : String(Math.round(num)));
-  if (minVal !== undefined && maxVal !== undefined) return `${fmt(maxVal)}\n${fmt(minVal)}`;
-  if (maxVal !== undefined) return fmt(maxVal);
-  if (minVal !== undefined) return fmt(minVal);
+  if (minVal !== undefined && maxVal !== undefined) return `${fmt(minVal)}–${fmt(maxVal)}`;
+  if (maxVal !== undefined) return `≤${fmt(maxVal)}`;
+  if (minVal !== undefined) return `≥${fmt(minVal)}`;
   return "";
 }
 
@@ -812,31 +783,13 @@ function makeChip(className, text, title = "") {
 
 export class Monitor {
   constructor(info) {
-    this.arterialLine = info.arterial_line;
-    this.centralLine = Boolean(info.central_line);
     this.clockStart = info.clock_start ?? null;
     this.time = 0;
     this.dirty = false;
     this.frame = null;
     this.sweeps = {};
-
-    const arterialLane = document.getElementById("art-lane");
-    arterialLane.hidden = !this.arterialLine;
-    document.getElementById("cvp-lane").hidden = !this.centralLine;
-    const lanes = [...document.querySelectorAll(".monitor-lane")].filter((lane) => !lane.hidden);
-    lanes.forEach((lane, index) => lane.style.setProperty("--lane", index + 1));
-    const body = document.querySelector(".monitor-body");
-    body.style.setProperty("--lane-count", lanes.length);
-    body.style.setProperty("--respiratory-start", lanes.length - 2);
-    const rootStyle = getComputedStyle(document.documentElement);
-    for (const container of document.querySelectorAll(".wave")) {
-      const name = container.dataset.wave;
-      container.hidden = (name === "art" && !this.arterialLine) || (name === "cvp" && !this.centralLine);
-      if (!container.hidden) this.sweeps[name] = new Sweep(container, CHANNELS[name], info.sample_interval, rootStyle);
-    }
-    this.sweepNames = Object.keys(this.sweeps);
-    document.querySelector("#n-nibp").dataset.alarm = this.arterialLine ? "" : "MAP";
-    document.querySelector("#n-art").dataset.alarm = this.arterialLine ? "MAP" : "";
+    this.sampleInterval = info.sample_interval;
+    this.setLines(info.arterial_line, Boolean(info.central_line));
 
     const p = info.patient;
     const sexTag = p.sex === "female" ? "F" : "M";
@@ -861,6 +814,9 @@ export class Monitor {
     this.alarmBannerText = document.getElementById("alarm-banner-text");
     this.alarmBannerInop = document.getElementById("alarm-banner-inop");
     this._alarmTimers = new Map();
+    this._alarmMessages = [];
+    this.bannerObserver = new ResizeObserver(() => this.renderAlarmChips());
+    if (this.alarmBanner) this.bannerObserver.observe(this.alarmBanner);
     this.measureNibpBtn = document.getElementById("measure-nibp");
     this.leadButton = document.getElementById("ecg-lead");
     this.ecgScale = document.getElementById("ecg-scale");
@@ -872,6 +828,43 @@ export class Monitor {
     this.loops = new Loops(() => this.requestDraw());
     this.nmb = new NeuromuscularDisplay();
     this.requestDraw();
+  }
+
+  // Lines can be placed or removed during a session.
+  setLines(arterial, central) {
+    if (arterial === this.arterialLine && central === this.centralLine) return;
+    this.arterialLine = arterial;
+    this.centralLine = central;
+    document.getElementById("art-lane").hidden = !arterial;
+    document.getElementById("cvp-lane").hidden = !central;
+    for (const selector of [".monitor-body", ".machine-body"]) {
+      const body = document.querySelector(selector);
+      const lanes = [...body.querySelectorAll(".monitor-lane")].filter((lane) => !lane.hidden);
+      lanes.forEach((lane, index) => lane.style.setProperty("--lane", index + 1));
+      body.style.setProperty("--lane-count", lanes.length);
+      if (selector === ".monitor-body") body.parentElement.style.setProperty("--patient-rows", `${lanes.length}fr`);
+    }
+    const rootStyle = getComputedStyle(document.documentElement);
+    for (const container of document.querySelectorAll(".wave")) {
+      const name = container.dataset.wave;
+      container.hidden = (name === "art" && !arterial) || (name === "cvp" && !central);
+      if (container.hidden) {
+        this.sweeps[name]?.destroy();
+        delete this.sweeps[name];
+      } else if (!this.sweeps[name]) {
+        this.sweeps[name] = new Sweep(container, CHANNELS[name], this.sampleInterval, rootStyle);
+        // A new trace joins the cardiac sweep where the others are.
+        if (name !== "ecg" && CHANNELS[name].seconds === CHANNELS.ecg.seconds) {
+          this.sweeps[name].writeIndex = this.sweeps.ecg?.writeIndex ?? 0;
+        }
+      }
+    }
+    this.sweepNames = Object.keys(this.sweeps);
+    // The MAP alarm follows the arterial line when there is one, otherwise the cuff.
+    document.getElementById("n-nibp").dataset.alarm = arterial ? "" : "MAP";
+    document.querySelector("#n-art").dataset.alarm = arterial ? "MAP" : "";
+    this._lastAlarmKey = null;
+    this.onLinesChanged?.();
   }
 
   setLead(lead) {
@@ -913,16 +906,15 @@ export class Monitor {
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.frame = null;
     this.loops.destroy();
-    for (const name of this.sweepNames) {
-      const sweep = this.sweeps[name];
-      sweep.observer.disconnect();
-      sweep.ctx.clearRect(0, 0, sweep.width, sweep.height);
-    }
+    this.bannerObserver.disconnect();
+    for (const name of this.sweepNames) this.sweeps[name].destroy();
   }
 
   update(snap) {
     const waves = snap.waves;
     this.time = snap.time;
+    const lines = snap.controls?.lines;
+    if (lines) this.setLines(lines.arterial, lines.central);
     if (this.sweeps.ecg) this.sweeps.ecg.pacerDetect = (snap.controls?.pacemaker?.mode ?? "off") !== "off";
     if (waves.ecg.length) {
       for (const name of this.sweepNames) this.sweeps[name].write(waves[name] ?? []);
@@ -962,6 +954,13 @@ export class Monitor {
     if (this.fields[id]) setText(this.fields[id], text);
   }
 
+  // Pressures fill their tile, so readings like 200/110 need a smaller size.
+  setPressure(id, [systolic, diastolic]) {
+    const text = `${whole(systolic)}/${whole(diastolic)}`;
+    this.set(id, text);
+    this.fields[id]?.classList.toggle("long", text.length > 6);
+  }
+
   nibpStatus(v) {
     if (v.nibp_cuff !== null && v.nibp_cuff !== undefined) return `Cuff ${whole(v.nibp_cuff)}`;
     const parts = [];
@@ -972,7 +971,7 @@ export class Monitor {
       parts.push(v.nibp_failed ? `Failed ${taken}` : taken);
     }
     if (v.nibp_next !== null && v.nibp_next !== undefined) parts.push(`next ${minutesSeconds(v.nibp_next)}`);
-    // Reading time over countdown, two short lines beside the value.
+    // Reading time over countdown, two short lines beside the mean.
     return parts.join("\n");
   }
 
@@ -990,14 +989,16 @@ export class Monitor {
     this.set("v-pr", whole(v.pr));
     this.set("v-pi", v.pi === null || v.pi === undefined ? "--" : v.pi.toFixed(v.pi < 10 ? 1 : 0));
     if (this.arterialLine) {
-      this.set("v-art", `${whole(v.art[0])}/${whole(v.art[1])}`);
+      this.setPressure("v-art", v.art);
       this.set("v-art-map", whole(v.art[2]));
     }
     if (this.centralLine) this.set("v-cvp", whole(v.cvp));
     if (v.nibp === null) {
-      this.set("v-nibp", "--/-- (--)");
+      this.set("v-nibp", "--/--");
+      this.set("v-nibp-map", "(--)");
     } else {
-      this.set("v-nibp", `${whole(v.nibp[0])}/${whole(v.nibp[1])} (${whole(v.nibp[2])})`);
+      this.setPressure("v-nibp", v.nibp);
+      this.set("v-nibp-map", `(${whole(v.nibp[2])})`);
     }
     const nibpKey = v.nibp_cuff !== null && v.nibp_cuff !== undefined
       ? `c:${Math.round(v.nibp_cuff)}`
@@ -1068,7 +1069,6 @@ export class Monitor {
       return;
     }
     this._lastAlarmKey = alarmKey;
-    this._alarmTimers.clear();
 
     for (const box of this.alarmBoxes) {
       const tile = box.dataset.alarm ? tiles.get(box.dataset.alarm) : undefined;
@@ -1084,30 +1084,58 @@ export class Monitor {
     if (this.alarmBanner.title !== nextTitle) this.alarmBanner.title = nextTitle;
     const nextSeverity = messages.length ? severity : ended ? "ended" : "normal";
     if (this.alarmBanner.dataset.severity !== nextSeverity) this.alarmBanner.dataset.severity = nextSeverity;
-    const render = (container, list, limit) => {
-      const chips = list.slice(0, limit).map((message) => {
-        const chip = makeChip("alarm-msg", message.text);
-        chip.dataset.priority = message.priority;
-        chip.append(makeChip("sr-only", `, ${PRIORITY_NAMES[message.priority]}`));
-        if (message.timer) {
-          // The timer stays out of the live region so it is not announced every second.
-          const timer = makeChip("alarm-timer", ` ${message.timer}`);
-          timer.setAttribute("aria-hidden", "true");
-          chip.append(timer);
-          this._alarmTimers.set(message.key, timer);
-        }
-        return chip;
-      });
-      const hidden = list.slice(limit);
-      if (hidden.length) {
-        const more = makeChip("alarm-more", `+${hidden.length}`, hidden.map(messageLabel).join(" · "));
-        more.setAttribute("aria-label", `${hidden.length} more ${hidden.length === 1 ? "alarm" : "alarms"}`);
-        chips.push(more);
-      }
-      container.replaceChildren(...chips);
+    this._alarmMessages = messages;
+    this._alarmEnded = ended;
+    this.renderAlarmChips();
+  }
+
+  // Show as many alarms as the banner has room for, then count the rest.
+  renderAlarmChips() {
+    const patient = this._alarmMessages.filter((message) => !message.technical);
+    const technical = this._alarmMessages.filter((message) => message.technical);
+    if (!this._alarmMessages.length) {
+      this.alarmBannerText.replaceChildren(...(this._alarmEnded ? [makeChip("alarm-ended", "Session ended")] : []));
+      this.alarmBannerInop.replaceChildren();
+      return;
+    }
+    let patientCount = patient.length;
+    let technicalCount = technical.length;
+    const render = () => {
+      this._alarmTimers.clear();
+      this.renderChips(this.alarmBannerText, patient, patientCount);
+      this.renderChips(this.alarmBannerInop, technical, technicalCount);
     };
-    render(this.alarmBannerText, messages.filter((message) => !message.technical), MAX_PHYSIOLOGIC_CHIPS);
-    render(this.alarmBannerInop, messages.filter((message) => message.technical), MAX_TECHNICAL_CHIPS);
-    if (!messages.length && ended) this.alarmBannerText.replaceChildren(makeChip("alarm-ended", "Session ended"));
+    delete this.alarmBanner.dataset.tight;
+    render();
+    while (this.alarmBanner.scrollWidth > this.alarmBanner.clientWidth && (patientCount > 1 || technicalCount > 1)) {
+      if (patientCount > 2 || technicalCount <= 1) patientCount--;
+      else technicalCount--;
+      render();
+    }
+    // One alarm of each kind may still be too wide on a narrow monitor, so their text shortens.
+    if (this.alarmBanner.scrollWidth > this.alarmBanner.clientWidth) this.alarmBanner.dataset.tight = "true";
+  }
+
+  renderChips(container, list, limit) {
+    const chips = list.slice(0, limit).map((message) => {
+      const chip = makeChip("alarm-msg", message.text);
+      chip.dataset.priority = message.priority;
+      chip.append(makeChip("sr-only", `, ${PRIORITY_NAMES[message.priority]}`));
+      if (message.timer) {
+        // The timer stays out of the live region so it is not announced every second.
+        const timer = makeChip("alarm-timer", ` ${message.timer}`);
+        timer.setAttribute("aria-hidden", "true");
+        chip.append(timer);
+        this._alarmTimers.set(message.key, timer);
+      }
+      return chip;
+    });
+    const hidden = list.slice(limit);
+    if (hidden.length) {
+      const more = makeChip("alarm-more", `+${hidden.length}`, hidden.map(messageLabel).join(" · "));
+      more.setAttribute("aria-label", `${hidden.length} more ${hidden.length === 1 ? "alarm" : "alarms"}`);
+      chips.push(more);
+    }
+    container.replaceChildren(...chips);
   }
 }

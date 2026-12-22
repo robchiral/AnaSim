@@ -304,6 +304,7 @@ class SimulationState:
     # Left atrial and central venous (right atrial) pressures (mmHg); lung water above normal (mL/kg PBW).
     lap: float = 9.0
     cvp: float = 5.0
+    display_cvp: float = 5.0  # Averaged over respiration, as a bedside monitor shows it
     myocardial_ischemia: float = 0.0  # Reversible supply-demand depression, 0-1
     coronary_supply_demand_ratio: float = 5.0  # Available maximal supply / estimated demand
     st_depression_mv: float = 0.0  # Illustrative ECG signal, not a lead-specific prediction

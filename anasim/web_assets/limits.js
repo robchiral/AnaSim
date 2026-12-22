@@ -67,7 +67,7 @@ export class AlarmLimits {
     this.syncTiles();
   }
 
-  // Values with limits act as buttons; the MAP source follows the configured monitor.
+  // Values with limits act as buttons; MAP moves between the arterial line and the cuff.
   syncTiles() {
     for (const tile of this.monitor.querySelectorAll("[data-alarm]")) {
       const spec = LIMITS[tile.dataset.alarm];

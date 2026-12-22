@@ -6,6 +6,8 @@
   detection, lead V5, and optional CVP.
 - Updated the browser layout onto one screen with trend action markers, a
   record table, and keyboard shortcuts.
+- Improved the workspace layout with separate patient and machine displays,
+  in-session line placement, and extreme-low HR and MAP alarms.
 - Added bedside physical exam and focused ultrasound assessments derived from
   live physiology.
 - Added a clinical intubation stimulation profile and recalibrated anesthetic

@@ -62,6 +62,7 @@ from .monitors import (
     _project_pulse_oximetry,
     _step_bis_display,
     _step_nmb_monitor,
+    average_cvp,
     compute_capno_light,
     spo2_perfusion_and_delay_for_state,
     step_monitors,
@@ -289,6 +290,8 @@ def _step_monitors_light(
     )
     state.art_sbp = sbp_val if art_pulsatile else math.nan
     state.art_dbp = dbp_val if art_pulsatile else math.nan
+    venous_mean = float(hemo_state.venous_pressure) if math.isfinite(hemo_state.venous_pressure) else 0.0
+    average_cvp(state, venous_mean, dt)
     connected = circuit_connected(engine)
     kept = delivered_fraction(engine) if connected else 0.0
     compute_capno_light(
@@ -4407,7 +4410,6 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
         engine._pulseless_s = 0.0
         state.cardiac_arrest = False
         state.arrest_reason = ""
-        state.alarms.pop("Arrest", None)
         return
     rhythm = hemo_state.rhythm_type
     # Use deterministic intrinsic reference pulse pressure rather than monitor
@@ -4450,7 +4452,6 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
             engine._record_circulation_restored(float(state.time) + dt)
         state.cardiac_arrest = False
         state.arrest_reason = ""
-        state.alarms.pop("Arrest", None)
         return
     if engine._pulseless_s < ARREST_CONFIRM_S:
         return
@@ -4466,8 +4467,6 @@ def check_cardiac_arrest(engine: SimulationEngine, dt: float) -> None:
     changed = not state.cardiac_arrest or state.arrest_reason != reason
     state.cardiac_arrest = True
     state.arrest_reason = reason
-    if rhythm not in (RhythmType.ASYSTOLE, RhythmType.VFIB, RhythmType.VTACH):
-        state.alarms["Arrest"] = {"low": False, "high": True}
     if changed:
         import logging
 

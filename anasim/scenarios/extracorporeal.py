@@ -134,7 +134,7 @@ def _require_lung_rest(engine) -> tuple[bool, str]:
         if not math.isfinite(tv) or tv < MIN_DELIVERABLE_TV_ML:
             msgs.append(f"Set a positive tidal volume (≤{max_vt_ml:.0f} mL)")
         elif tv > max_vt_ml:
-            msgs.append(f"Ventilator VT: {format_unmet_int(tv, high=max_vt_ml)}/≤{max_vt_ml:.0f} mL (lung rest)")
+            msgs.append(f"Ventilator Vt: {format_unmet_int(tv, high=max_vt_ml)}/≤{max_vt_ml:.0f} mL (lung rest)")
     if settings.mode in ("PCV", "SIMV-PC") or (settings.mode == "PSV" and math.isfinite(rr) and rr >= MIN_DELIVERABLE_RR):
         if not math.isfinite(p_insp) or p_insp < MIN_DELIVERABLE_PRESSURE_CMH2O:
             msgs.append("Set a positive inspiratory pressure (≤15 cmH₂O)")
@@ -203,7 +203,7 @@ def create_vv_ecmo_ards() -> Scenario:
                     "Titrate <b>blood flow</b> (watch inline <b>Pre-O₂ SvO₂</b> for recirculation) and <b>sweep gas</b> "
                     "to <b>SpO₂ ≥ 88%</b>, using low-dose <b>norepinephrine</b> if needed for <b>MAP ≥ 65 mmHg</b>.<br><br>"
                     "Switch the ventilator in <b>Machine</b> to <b>lung-rest settings</b>: <b>RR ≤ 12/min</b>, "
-                    f"<b>VT ≤ {_vv_lung_rest_max_vt_ml(engine):.0f} mL</b> (~4–4.5 mL/kg predicted body weight, or low driving pressure), "
+                    f"<b>Vt ≤ {_vv_lung_rest_max_vt_ml(engine):.0f} mL</b> (~4–4.5 mL/kg predicted body weight, or low driving pressure), "
                     "PEEP ~10 cmH₂O, and FiO₂ ≤ 50% as tolerated."
                 ),
                 check_requirements=require_all(
@@ -333,7 +333,7 @@ def _require_upper_oxygenation(engine) -> tuple[bool, str]:
     escalated = _harlequin_escalated(engine)
     fio2_ok = escalated or engine.circuit.composition.fio2 >= 0.80
     if not fio2_ok:
-        msgs.append(f"Circuit FiO₂: {format_unmet_int(engine.circuit.composition.fio2 * 100.0, low=80)}%/80%+")
+        msgs.append(f"FiO₂: {format_unmet_int(engine.circuit.composition.fio2 * 100.0, low=80)}%/80%+")
     spo2_ok, spo2_msg = require_oxygenation(92.0)(engine)
     if not spo2_ok:
         nonpulsatile_va = (
@@ -514,14 +514,14 @@ def _require_ventilate_and_fill(engine) -> tuple[bool, str]:
         msgs.append("Restart mechanical ventilation")
     fio2 = engine.circuit.composition.fio2
     if not math.isfinite(fio2) or fio2 < 0.70:
-        msgs.append(f"Circuit FiO₂: {format_unmet_int(fio2 * 100.0, low=70)}%/70%+")
+        msgs.append(f"FiO₂: {format_unmet_int(fio2 * 100.0, low=70)}%/70%+")
     if engine.extracorporeal.is_cpb:
         st = engine.extracorporeal.state
         if not math.isfinite(st.venous_clamp_open) or st.venous_clamp_open > 0.25:
             msgs.append("Clamp the CPB venous line (≤25% open) to fill the heart")
         if not math.isfinite(st.blood_flow_l_min) or st.blood_flow_l_min > 2.5:
             shown_flow = format_unmet_float(st.blood_flow_l_min, high=2.5)
-            msgs.append(f"Reduce CPB flow: {shown_flow}/≤2.5 L/min")
+            msgs.append(f"Reduce blood flow: {shown_flow}/≤2.5 L/min")
     raw_pp = engine.state.art_sbp - engine.state.art_dbp
     pulse_pressure = max(0.0, raw_pp) if math.isfinite(raw_pp) else math.nan
     if not math.isfinite(pulse_pressure) or pulse_pressure < 25.0:
@@ -607,7 +607,7 @@ def create_cpb_weaning() -> Scenario:
                 title="Resume ventilation and fill the heart",
                 instruction=(
                     "In <b>Machine</b>, set <b>100% O₂</b>, recruit the lungs, and <b>start the ventilator</b>.<br><br>"
-                    "In <b>Circulation → Extracorporeal support</b>, step <b>CPB flow</b> down toward <b>2.0 L/min</b> "
+                    "In <b>Circulation → Extracorporeal support</b>, step <b>Blood flow</b> down toward <b>2.0 L/min</b> "
                     "and restrict the <b>venous line (0-10% open)</b> while watching reservoir volume until "
                     "<b>pulse pressure ≥ 25 mmHg</b> and <b>EtCO₂ > 20 mmHg</b>."
                 ),
@@ -618,7 +618,7 @@ def create_cpb_weaning() -> Scenario:
                 id="SEPARATE_FROM_CPB",
                 title="Separate from bypass",
                 instruction=(
-                    "Turn off <b>bypass alarm mode</b> and click <b>Stop support</b> in <b>Circulation</b>. "
+                    "Turn off <b>bypass alarm mode</b> and select <b>Stop support</b> in <b>Circulation</b>. "
                     "Support <b>MAP ≥ 65 mmHg</b>, <b>SpO₂ ≥ 92%</b>, and <b>EtCO₂ > 25 mmHg</b> with norepinephrine "
                     "or inotropes (epinephrine, dobutamine, milrinone) guided by <b>Heart & echo</b> (Exam & labs).<br><br>"
                     "<i>Confirm cardiotomy pump suckers are off before giving protamine.</i>"
@@ -851,7 +851,7 @@ def create_protamine_reversal() -> Scenario:
                 "confirmatory_act",
                 "ACT normalization confirmed",
                 lambda engine: _require_post_protamine_act(engine)[0],
-                "Stop protamine and confirm a repeat Lab ACT ≤ 150 s.",
+                "Stop protamine and confirm a repeat ACT ≤ 150 s.",
             ),
             stability_outcome(
                 "Maintain blood pressure and oxygenation during protamine reversal.",

@@ -11,6 +11,7 @@ from anasim.machine.ventilator import (
     MIN_DELIVERABLE_TV_ML,
     VOLUME_TARGETED,
 )
+from anasim.monitors.alarms import extreme_low_limit
 from anasim.monitors.arterial import MIN_PULSE_PRESSURE_MMHG, ArterialPressureSample
 from anasim.monitors.capno import step_capno_batch
 from anasim.monitors.cardiac_cycle import CardiacCycleSample
@@ -61,10 +62,12 @@ from .utils import clamp, clamp01, clamp_finite
 
 if TYPE_CHECKING:
     from .engine import SimulationEngine
+    from .state import SimulationState
 
 WAVEFORM_MAX_INTERVAL_S = 0.01
 BIS_NOISE_SD = 0.2
 BIS_DISPLAY_TAU_S = 2.0
+CVP_AVERAGING_S = 6.0
 # Thoracic impedance detects no breathing below this rate (breaths/min).
 APNEA_IMPEDANCE_RR = 1.0
 _ATRIAL_RHYTHMS = (RhythmType.SINUS, RhythmType.SINUS_BRADY)
@@ -465,6 +468,13 @@ def update_apnea_timer(engine: SimulationEngine, dt: float) -> None:
     state.apnea_s = float(engine._impedance_apnea_s)
 
 
+def average_cvp(state: SimulationState, venous_mean: float, dt: float) -> None:
+    """Average the CVP reading across breaths so ventilation does not swing the number."""
+    if math.isfinite(state.display_cvp):
+        venous_mean = state.display_cvp + (venous_mean - state.display_cvp) * -math.expm1(-dt / CVP_AVERAGING_S)
+    state.display_cvp = venous_mean
+
+
 def step_cardiac_monitors(
     engine: SimulationEngine,
     dt: float,
@@ -654,6 +664,7 @@ def step_cardiac_monitors(
         state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
         _project_pulse_oximetry(state, spo2_mon)
         project_arterial(state, arterial_sample, art_line.reading)
+        average_cvp(state, venous_mean, dt)
         state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
         return cardiac_sample, waves
 
@@ -853,6 +864,7 @@ def step_cardiac_monitors(
     state.ecg_voltage, state.pleth_voltage, _, _ = waves[-1]
     _project_pulse_oximetry(state, spo2_mon)
     project_arterial(state, arterial_sample, art_line.reading)
+    average_cvp(state, venous_mean, dt)
     state.spo2 = float(spo2_val) if state.spo2_signal_valid else 0.0
     return cardiac_sample, waves
 
@@ -1241,7 +1253,7 @@ def _compute_alarm_values(
 
 
 _BYPASS_SILENCED_KEYS = (
-    "HR", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2", "Apnea", "ApneaBackup",
+    "HR", "HRExtreme", "ST", "EtCO2", "RR", "SpO2", "SpO2Desat", "Ppeak", "MV", "VTe", "FiO2", "Apnea", "ApneaBackup",
 )
 
 
@@ -1251,6 +1263,10 @@ def _is_bypass_silence(engine: SimulationEngine) -> bool:
         and engine.extracorporeal.state.bypass_alarm_mode
         and is_arterial_mechanical_perfusing(engine)
     )
+
+
+def _low_alarm(state: SimulationState, name: str) -> bool:
+    return bool(state.alarms.get(name, {}).get("low"))
 
 
 def _apply_instant_alarms(
@@ -1284,6 +1300,15 @@ def _apply_instant_alarms(
         state.alarms["N2OCylinder"] = {"low": True, "high": False}
     if engine.vent.is_on and not gas_supply.vent_drive_available:
         state.alarms["VentDrive"] = {"low": True, "high": False}
+    # A failed cuff cycle has no pressure to grade, so its MAP alarm stays medium priority.
+    arterial_line = engine.config.arterial_line_enabled
+    if (
+        _low_alarm(state, "MAP")
+        and (arterial_line or not state.nibp_measurement_failed)
+        and display_int(state.art_map if arterial_line else state.nibp_map)
+        < extreme_low_limit("MAP", engine.alarms.thresholds["MAP_min"])
+    ):
+        state.alarms["MAPExtreme"] = {"low": True, "high": False}
     rhythm = engine.hemo.state.rhythm_type
     if not bypass_silence:
         if rhythm == RhythmType.ASYSTOLE:
@@ -1292,8 +1317,10 @@ def _apply_instant_alarms(
             state.alarms["VFIB"] = {"low": False, "high": True}
         elif rhythm == RhythmType.VTACH:
             state.alarms["VTACH"] = {"low": False, "high": True}
-        elif state.cardiac_arrest:
-            state.alarms["Arrest"] = {"low": False, "high": True}
+        elif _low_alarm(state, "HR") and display_int(state.display_hr) < extreme_low_limit(
+            "HR", engine.alarms.thresholds["HR_min"]
+        ):
+            state.alarms["HRExtreme"] = {"low": True, "high": False}
         # IEC 60601-1-8 / ISO 80601-2-61: severe valid-signal hypoxemia (< min(85%, SpO2_min))
         # escalates to high-priority SpO2Desat; moderate SpO2 low (85-89%) and probe loss stay medium.
         spo2_alarm = state.alarms.get("SpO2")
