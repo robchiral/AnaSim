@@ -1,30 +1,37 @@
-# VitalDB comparisons
+# VitalDB calibration and development evaluations
 
-These scripts compare AnaSim against
-[VitalDB](https://doi.org/10.1038/s41597-022-01411-5) recordings (Lee et al.,
-*Scientific Data*, 2022), used under CC BY-NC-SA 4.0 and the VitalDB data use
-agreement for model development and calibration.
+Calibration and development evaluations against
+[VitalDB](https://doi.org/10.1038/s41597-022-01411-5) (Seoul National
+University Hospital, Korea; Lee et al., *Scientific Data*, 2022), used under
+CC BY 4.0 and the VitalDB Data Use Agreement. Hemodynamic, intubation, and
+ventilation mechanics parameters were calibrated to VitalDB and published
+clinical studies; the remaining scripts evaluate uncalibrated outcomes in the
+development database.
 
-Each script screens unique adult subjects with an oral single-lumen tracheal
-tube under general anesthesia inside AnaSim's
-[input limits](../../docs/CLI_USAGE.md#fields), passes recorded preoperative
-hemoglobin and Cockcroft-Gault creatinine clearance into `Patient`, and reports
-model-minus-recorded errors. The compliance, anesthetic, TIVA, and sevoflurane
-reports retain a legacy-core subgroup row.
+Scripts screen unique adult single-lumen oral tracheal-tube general anesthetics
+within AnaSim's [input limits](../../docs/CLI_USAGE.md#fields), pass recorded
+preoperative hemoglobin, Cockcroft-Gault creatinine clearance, and diabetes
+history into `Patient`, and report predicted minus measured errors where model
+predictions are compared against clinical recordings.
 
 ## Run
 
-Run from the repository root after completing the
-[contributor setup](../../CONTRIBUTING.md#setup) with the `validation`
-dependency group (`duckdb`, `matplotlib`, and `scipy`). Uncached tracks download
-into `validation/vitaldb/.vitaldb_cache/`. Shared loaders and replay helpers
-live in [`vitaldb_data.py`](vitaldb_data.py) and
-[`vitaldb_replay.py`](vitaldb_replay.py). CPU-bound scripts accept
-`--workers N`.
+Run from the repository root with the `validation` dependency group defined in
+[`pyproject.toml`](../../pyproject.toml) (`duckdb`, `matplotlib`, `scipy`).
+Downloaded tracks cache under `validation/vitaldb/.vitaldb_cache/`. Shared
+loaders and replay helpers live in [`vitaldb_data.py`](vitaldb_data.py) and
+[`vitaldb_replay.py`](vitaldb_replay.py).
+
+All scripts except `vitaldb_peep.py` accept `--workers N`; `--help` lists
+script-specific options such as `--dt`, cohort caps, `--override`, `--cv-grid`,
+and figure flags. Run `vitaldb_tiva.py` and `vitaldb_sevo.py` before
+`vitaldb_pulse_pressure.py`, `vitaldb_laparoscopy.py`, `vitaldb_labs.py`, and
+`vitaldb_temperature.py`, which reuse their retained case lists.
+`vitaldb_labs.py` also requires `labs.csv` in `validation/vitaldb/.vitaldb_cache/`.
 
 ```bash
 python -m validation.vitaldb.vitaldb_ventilation
-python -m validation.vitaldb.vitaldb_peep
+python -m validation.vitaldb.vitaldb_peep          # pass --fetch to download new PEEP-step tracks
 python -m validation.vitaldb.vitaldb_anesthetics
 python -m validation.vitaldb.vitaldb_sevo_bis
 python -m validation.vitaldb.vitaldb_tiva
@@ -37,64 +44,41 @@ python -m validation.vitaldb.vitaldb_labs
 python -m validation.vitaldb.vitaldb_temperature
 ```
 
-`vitaldb_peep.py` reads cached tracks by default; pass `--fetch` to screen PEEP
-settings and download tracks for candidate step cases. Pass `--help` to any
-script for cache/output paths, cohort caps (`--cases 0`, `--pcv-cases 0`,
-`--tiva-cases`, `--sevo-cases`), `--cohorts`, `--dt`, and figure flags
-(`--figure` or `--figures`, requiring Matplotlib).
-
 ## Reports
-
-Generated reports in `results/` hold the current cohort counts, summary tables,
-and 95% confidence intervals.
 
 | Script | Report | Scope |
 |--------|--------|-------|
-| `vitaldb_ventilation.py` | [results/vitaldb_ventilation.md](results/vitaldb_ventilation.md) | Circuit resistance, sensor lag, PCV pressure rise, capnography, VCV airway resistance by BMI and PFT, 5-fold patient-grouped supine compliance CV, PEEP aeration, and EtO₂ |
+| `vitaldb_ventilation.py` | [results/vitaldb_ventilation.md](results/vitaldb_ventilation.md) | Circuit resistance, airway sensor lag, PCV rise, capnography, airway resistance, fivefold supine compliance CV, PEEP aeration, and EtO₂ |
 | `vitaldb_peep.py` | [results/vitaldb_peep.json](results/vitaldb_peep.json) | Pre-incision PEEP step audit and `LungAeration` / `RespiratoryMechanics` replay |
-| `vitaldb_anesthetics.py` | [results/vitaldb_anesthetics.md](results/vitaldb_anesthetics.md) | Propofol-to-BIS and inspired-to-end-tidal sevoflurane uptake (unfitted) |
-| `vitaldb_sevo_bis.py` | [results/vitaldb_sevo_bis.md](results/vitaldb_sevo_bis.md) | End-tidal sevoflurane (with optional remifentanil) to BIS during maintenance and emergence (unfitted) |
+| `vitaldb_anesthetics.py` | [results/vitaldb_anesthetics.md](results/vitaldb_anesthetics.md) | Uncalibrated propofol-to-BIS and inspired-to-end-tidal sevoflurane uptake |
+| `vitaldb_sevo_bis.py` | [results/vitaldb_sevo_bis.md](results/vitaldb_sevo_bis.md) | Uncalibrated end-tidal sevoflurane with optional remifentanil to BIS in maintenance and emergence |
 | `vitaldb_tiva.py` | [results/vitaldb_tiva.md](results/vitaldb_tiva.md) | Propofol-remifentanil TIVA induction and surgical hemodynamics |
 | `vitaldb_sevo.py` | [results/vitaldb_sevo.md](results/vitaldb_sevo.md) | Propofol bolus induction and sevoflurane surgical hemodynamics |
-| `vitaldb_pulse_pressure.py` | [results/vitaldb_pulse_pressure.md](results/vitaldb_pulse_pressure.md) | Awake cuff SBP/DBP/pulse pressure, MAP-matched intraoperative arterial pulse pressure, and CVP |
-| `vitaldb_co.py` | [results/vitaldb_co.md](results/vitaldb_co.md) | Paired pre-incision to surgery CO, SV, and SVR against EV1000 and Vigileo |
-| `vitaldb_vasopressors.py` | [results/vitaldb_vasopressors.md](results/vitaldb_vasopressors.md) | Continuous norepinephrine and phenylephrine infusions and acute step-ups |
-| `vitaldb_laparoscopy.py` | [results/vitaldb_laparoscopy.md](results/vitaldb_laparoscopy.md) | Paired pre-incision to surgery compliance, EtCO₂, VCO₂ proxy, and untreated MAP in open vs laparoscopic or robotic surgery |
+| `vitaldb_pulse_pressure.py` | [results/vitaldb_pulse_pressure.md](results/vitaldb_pulse_pressure.md) | Awake cuff and intraoperative MAP- and HR-matched arterial catheter pulse pressure, plus CVP |
+| `vitaldb_co.py` | [results/vitaldb_co.md](results/vitaldb_co.md) | Paired pre-incision to surgery CO, SV, and SVR against EV1000 and Vigileo pulse contour monitors |
+| `vitaldb_vasopressors.py` | [results/vitaldb_vasopressors.md](results/vitaldb_vasopressors.md) | Continuous norepinephrine and phenylephrine infusions and acute rate step-ups |
+| `vitaldb_laparoscopy.py` | [results/vitaldb_laparoscopy.md](results/vitaldb_laparoscopy.md) | Empirical open vs laparoscopic or robotic compliance, EtCO₂, VCO₂ proxy, and MAP |
 | `vitaldb_labs.py` | [results/vitaldb_labs.md](results/vitaldb_labs.md) | Settled intraoperative ABGs, `PaCO2 - EtCO2`, acid-base, hemodilution Hb, glucose, and lactate |
-| `vitaldb_temperature.py` | [results/vitaldb_temperature.md](results/vitaldb_temperature.md) | 30- and 60-minute post-equilibration core temperature trajectories across BMI, age, approach, and warming |
+| `vitaldb_temperature.py` | [results/vitaldb_temperature.md](results/vitaldb_temperature.md) | 30- and 60-minute core temperature changes across BMI, age, and surgical approach against unwarmed and forced-air bounds |
 
-## Hemodynamics
+## Notes
 
-`vitaldb_tiva.py` and `vitaldb_sevo.py` drive the full engine across ASA 1 to 3
-patients (normotensive and hypertensive) using recorded drug delivery, fluids,
-blood loss, pre-induction cuff MAP and HR, and intubation and surgical
-stimulation. Positioning and pneumoperitoneum are not modeled in these two
-replays.
-
-`vitaldb_tiva.py` replays propofol-remifentanil cases, including treated
-patients during induction. From propofol to incision, each cuff reading is
-compared with model MAP averaged over the preceding 40 seconds and stops at the
-first reading that could prompt treatment (MAP below 65 mmHg, SBP below 90 mmHg,
-or HR below 45 bpm). `vitaldb_sevo.py` replays bolus propofol with fentanyl
-(when given), remifentanil (when present), and inspired sevoflurane; bolus
-propofol onset is inferred from recorded BIS and shifted 30 seconds later to
-match the TIVA BIS lag.
-
-Both scripts fetch missing Dräger Primus ventilator tracks on demand so results
-do not depend on prior cache contents. They run causal pre-intubation bag-mask
-ventilation, a 30-second laryngoscopy pause with intubation stimulation, and
-causal post-intubation mechanical ventilation (fallback ventilator onset 240 s in
-TIVA and 210 s in sevoflurane). Both stratify untreated surgical maintenance by
-procedure and position (`Open, supine`, `Laparoscopic or robotic, supine`, and
-`Other positions`), fit a patient-offset likelihood model with 5-fold
-cross-validation and patient bootstrap 95% intervals, and accept `--override`
-and `--cv-grid` for sweeps. `vitaldb_sevo.py` also reports an extended untreated
-surgery cohort retaining cases without a pre-induction BIS fall.
-
-## Interpretation notes
-
-| Script | Note |
-|--------|------|
-| `vitaldb_anesthetics.py` | Unwraps syringe-change volume resets and writes Markdown, per-patient CSV errors, and JSON metadata. Reports per-patient mean absolute BIS error rather than published MDAPE, so values are not directly comparable across filtering schemes |
-| `vitaldb_co.py` | EV1000 and Vigileo are uncalibrated pulse-contour monitors, so paired pre-incision to surgery relative changes are the main comparison alongside steady-state medians |
-| `vitaldb_vasopressors.py` | Replays continuous norepinephrine (`20 mcg/mL`) and phenylephrine (`100 mcg/mL`) infusions with invasive arterial MAP against zero-pressor counterfactuals and acute rate step-ups, because steady-state pressor intervals are confounded by indication |
+- **TIVA and sevoflurane hemodynamics**: Both scripts drive the full engine
+  across ASA 1 to 3 cases with recorded drugs, fluids, blood loss, causal
+  airway and ventilator timing, and surgical stimulation, without modeling
+  positioning or pneumoperitoneum. Primary pre-incision cuff MAP analyses apply
+  a stopping rule that retains the first reading with `MAP < 65 mmHg`,
+  `SAP < 90 mmHg`, or `HR < 45 bpm` and excludes later readings. Both scripts
+  accept `--override` and `--cv-grid`; `vitaldb_co.py` and
+  `vitaldb_vasopressors.py` also accept `--override`. `vitaldb_sevo.py` infers
+  propofol bolus onset from recorded BIS shifted 30 s later and also evaluates
+  an extended surgery cohort without pre-induction BIS gating among cases with
+  a `BIS/BIS` track.
+- **`vitaldb_anesthetics.py`**: Unwraps syringe-change volume resets, writes
+  per-patient CSV and JSON outputs alongside Markdown, and reports per-patient
+  MAE rather than Varvel MDAPE.
+- **`vitaldb_co.py`**: EV1000 and Vigileo are uncalibrated pulse contour
+  monitors, so paired pre-incision to surgery percentage changes are primary.
+- **`vitaldb_vasopressors.py`**: Steady-state vasopressor intervals are
+  confounded by indication, so replays pair recorded infusions with
+  no-vasopressor counterfactuals and acute rate step-ups.

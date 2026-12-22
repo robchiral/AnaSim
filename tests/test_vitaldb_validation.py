@@ -330,7 +330,7 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
         {"procedure": "Other positions", "maintenance": {"map": 2.5, "hr": 1.5}},
     ]
     md = "\n".join(surgery_subgroup_table_lines(rows, np.random.default_rng(1)))
-    assert "| All untreated | 9 | -1.2 (" in md
+    assert "| All without vasoactive drugs | 9 | -1.2 (" in md
     assert "| Open, supine | 3 | 0.3 (" in md
     assert "| Laparoscopic or robotic, supine | 3 | -6.0 (" in md
     assert "| Other positions | 3 | 2.0 (" in md

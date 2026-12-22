@@ -617,3 +617,233 @@ def test_nibp_regular_vvi_paced_afib_does_not_latch_afib_artifact(engine_factory
     unpaced.nibp.reset()
     assert unpaced.nibp.measurement_failed is False
     assert unpaced.nibp.failed_timestamp is None
+
+
+@pytest.mark.invariant
+def test_capno_sub_deadspace_washout_and_obstructive_phase_ii_batch_parity():
+    """Capnograph.step and step_capno_batch match across sub-dead-space reversals and obstructive Phase II widening."""
+    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
+
+    # 1. Exact step vs step_capno_batch parity across exhalation, tiny 2 mL puff, 45 mL curare cleft, and re-exhalation.
+    schedule = (
+        [(0.01, 0.005)] * 100   # 0.50 L inspiration
+        + [(0.01, -0.004)] * 70  # 0.28 L exhalation onto plateau
+        + [(0.01, 0.001)] * 2    # 2 mL micro-reversal (smooth port wash, non-zero sample)
+        + [(0.01, -0.003)] * 20  # resume plateau
+        + [(0.01, 0.003)] * 15   # 45 mL curare-cleft effort (< 150 mL dead space)
+        + [(0.01, -0.004)] * 45  # finish exhalation back to plateau
+    )
+    for obst in (0.0, 0.75):
+        c_step = Capnograph(0.15)
+        r_step = EtCO2Readout()
+        c_batch = Capnograph(0.15)
+        r_batch = EtCO2Readout()
+        step_vals = []
+        batch_vals = []
+        for dt_s, dv in schedule:
+            val = c_step.step(dt_s, dv, 38.0, obstruction=obst)
+            r_step.update(dt_s, exhaling=c_step.exhaling, co2=val, inhaled_l=c_step.inhaled_l,
+                          dead_space_l=c_step.dead_space, breath_index=c_step.breath_index)
+            step_vals.append(val)
+            b_out = step_capno_batch(
+                c_batch, r_batch, [(dt_s, dv, 0.0, 0.0, 0.0)],
+                dt=dt_s, substeps=1, port_share=1.0, end_tidal=38.0, obstruction=obst,
+            )
+            batch_vals.append(b_out[0])
+        assert batch_vals == pytest.approx(step_vals, abs=1e-11)
+        assert r_batch.value == pytest.approx(r_step.value, abs=1e-11)
+
+    # 2. Obstructive Phase II widening prolongs 10-90% capnogram upstroke ("shark-fin" rounding).
+    rise_times = []
+    for obst in (0.0, 0.85):
+        cap = Capnograph(0.15)
+        for _ in range(100):
+            cap.step(0.01, 0.005, 40.0, obstruction=obst)
+        trace = [cap.step(0.01, -0.0025, 40.0, obstruction=obst) for _ in range(200)]
+        hi = max(trace)
+        t10 = next(i * 0.01 for i, v in enumerate(trace) if v >= 0.10 * hi)
+        t90 = next(i * 0.01 for i, v in enumerate(trace) if v >= 0.90 * hi)
+        rise_times.append(t90 - t10)
+    assert rise_times[1] > rise_times[0] + 0.12
+
+
+@pytest.mark.clinical
+def test_cardiogenic_oscillations_scale_with_pulsatile_pbf_and_preserve_light_step_parity(
+    engine_factory, advance_time,
+):
+    """Late-expiratory cardiogenic flow/pressure oscillations match Tusman 2009 (~2 L/min, ~0.9 cmH2O p-p),
+    vanish in pulseless arrest, and preserve physiological parity against update_monitors=False."""
+    import copy
+
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.01, rng_seed=21), start=True)
+    eng.give_drug_bolus("roc", 0.9 * eng.patient.weight)
+    eng.set_vent_settings(mode="VCV", rr=8.0, vt=0.50, peep=5.0, ie="1:3", pause=20.0)
+    eng.set_vent_power(True)
+    advance_time(eng, 30.0, dt=0.5, monitors=False)
+    advance_time(eng, 7.5, dt=0.05, monitors=True)
+
+    # Clone before 15 s window to verify monitor-only COS does not alter underlying physiology.
+    eng_light = copy.deepcopy(eng)
+    late_exp_flows = []
+    late_exp_paws = []
+    late_exp_cos_vols = []
+    ihold_paws = []
+    onset_flows = []
+    vol0, prev_f = eng.state.volume, eng.state.flow
+    was_inspiring = eng.vent.inspiring
+    integrated_v = 0.0
+    for _ in range(1500):
+        eng.step(0.01)
+        b = eng.vent._breath
+        f = eng.state.flow
+        integrated_v += 0.01 * 0.5 * (prev_f + f) / 60.0
+        prev_f = f
+        if eng.vent.inspiring and not was_inspiring:
+            onset_flows.append(f)
+        was_inspiring = eng.vent.inspiring
+        if not eng.vent.inspiring and eng.vent._since_exhalation > 3.8:
+            late_exp_flows.append(f)
+            late_exp_paws.append(eng.state.paw)
+            late_exp_cos_vols.append(eng._cos_prev_vol_l)
+        elif b is not None and b.inspiring and b.kind == "VC" and b.t > b.flow_end + 0.12:
+            ihold_paws.append(eng.state.paw)
+
+    advance_time(eng_light, 15.0, dt=0.01, monitors=False)
+    assert eng.state.pa_co2 == pytest.approx(eng_light.state.pa_co2, abs=1e-11)
+    assert eng.state.pao2 == pytest.approx(eng_light.state.pao2, abs=1e-11)
+    assert eng.state.map == pytest.approx(eng_light.state.map, abs=1e-11)
+    assert integrated_v == pytest.approx(eng.state.volume - vol0, abs=0.002)
+    # Strictly zero-mean COS volume displacement (no negative DC drift or breath-onset discharge spike).
+    assert abs(sum(late_exp_cos_vols) / len(late_exp_cos_vols)) < 0.001
+    assert max(abs(v) for v in late_exp_cos_vols) < 0.006
+    assert onset_flows and max(onset_flows) < 28.0
+
+    cos_flow_pp = max(late_exp_flows) - min(late_exp_flows)
+    cos_paw_exp_pp = max(late_exp_paws) - min(late_exp_paws)
+    cos_paw_ihold_pp = max(ihold_paws) - min(ihold_paws)
+    assert 0.9 < cos_flow_pp < 2.6
+    assert 0.5 < cos_paw_exp_pp < 1.3
+    assert 0.5 < cos_paw_ihold_pp < 1.3
+
+    # Partial facemask seal (0.80) scales eff_peep with seal_scale so COS remains active.
+    mask_eng = copy.deepcopy(eng)
+    mask_eng.set_airway_mode("Mask")
+    mask_eng.set_mask_seal(0.80)
+    advance_time(mask_eng, 8.0, dt=0.05, monitors=True)
+    mask_flows = []
+    for _ in range(750):
+        mask_eng.step(0.01)
+        if not mask_eng.vent.inspiring and mask_eng.vent._since_exhalation > 3.8:
+            mask_flows.append(mask_eng.state.flow)
+    assert max(mask_flows) - min(mask_flows) > 0.4
+
+    # Esophageal intubation immediately zeroes COS state with no phantom discharge.
+    esoph_eng = copy.deepcopy(eng)
+    esoph_eng._cos_prev_vol_l = 0.0025
+    esoph_eng._cos_co2_frac = 0.06
+    esoph_eng.set_esophageal_intubation(True)
+    assert esoph_eng._cos_prev_vol_l == 0.0
+    assert esoph_eng._cos_co2_frac == 0.0
+    esoph_eng.step(0.01)
+    assert esoph_eng._cos_prev_vol_l == 0.0
+    assert esoph_eng._cos_co2_frac == 0.0
+
+    # Pulseless VFIB eliminates cardiogenic oscillations, leaving strictly monotonic passive decay.
+    sinus_diffs = [late_exp_flows[i + 1] - late_exp_flows[i] for i in range(len(late_exp_flows) - 1)]
+    sinus_reversals = sum(
+        1 for i in range(len(sinus_diffs) - 1) if sinus_diffs[i] * sinus_diffs[i + 1] < -1e-9
+    )
+    assert sinus_reversals >= 4
+
+    eng.set_rhythm("VFIB")
+    advance_time(eng, 8.0, dt=0.05, monitors=True)
+    arrest_flows = []
+    for _ in range(750):
+        eng.step(0.01)
+        if not eng.vent.inspiring and eng.vent._since_exhalation > 4.2:
+            arrest_flows.append(eng.state.flow)
+    assert all(arrest_flows[i + 1] >= arrest_flows[i] - 1e-7 for i in range(len(arrest_flows) - 1))
+
+
+@pytest.mark.clinical
+def test_late_phase_iii_curare_cleft_rebounds_cleanly_to_plateau():
+    """A sub-dead-space late Phase III diaphragmatic cleft dips crisply and rebounds back to EtCO2."""
+    capno = Capnograph(0.15)
+    dt = 0.01
+    cleft_trace = []
+    for breath in range(2):
+        for _ in range(120):
+            capno.step(dt, 0.50 / 120.0, 38.0)
+        for _ in range(20):
+            capno.step(dt, 0.0, 38.0)
+        v_rem = 0.50
+        for k in range(460):
+            tk = k * dt
+            if breath == 1 and 2.20 <= tk < 2.60:
+                q = (0.055 * math.pi / (2.0 * 0.40)) * math.sin(math.pi * (tk - 2.20) / 0.40)
+                dv = q * dt
+                v_rem += dv
+            else:
+                dv = -(v_rem / 0.65) * dt
+                v_rem = max(0.0, v_rem + dv)
+            val = capno.step(dt, dv, 38.0)
+            if breath == 1:
+                cleft_trace.append(val)
+    pre_cleft = max(cleft_trace[150:220])
+    cleft_nadir = min(cleft_trace[220:360])
+    rebound_peak = max(cleft_trace[340:])
+    assert pre_cleft > 36.0
+    assert cleft_nadir < 10.0
+    assert rebound_peak > 36.0
+    # After cleft gas finishes re-exhaling, cleft mode clears automatically instead of latching.
+    assert capno._cleft_reentry_rem == 0.0
+
+    # Sustained shallow breathing (VT <= dead_space, Ti = 0.9 s) does not latch cleft mode.
+    shallow = Capnograph(0.15)
+    for _ in range(100):
+        shallow.step(dt, 0.005, 38.0, obstruction=0.7)
+    for _ in range(150):
+        shallow.step(dt, -0.003, 38.0, obstruction=0.7)
+    for _ in range(3):
+        for _ in range(90):  # 0.9 s shallow inspiration of 90 mL (< 150 mL dead space)
+            shallow.step(dt, 0.001, 38.0, obstruction=0.7)
+        for _ in range(120):
+            shallow.step(dt, -0.00075, 38.0, obstruction=0.7)
+            assert shallow._cleft_reentry_rem == 0.0
+
+
+@pytest.mark.clinical
+def test_closure_and_pregnancy_phase_iii_slope_and_pregnancy_aet_gradient(engine_factory, advance_time):
+    """Dependent small-airway closure steepens Phase III reversibly with PEEP (Verscheure 2016),
+    and term pregnancy steepens Phase III while narrowing the (a-ET)PCO2 gap (Bhavani-Shankar 1992)."""
+    lean = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1), start=True)
+    lean.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    advance_time(lean, 60.0, dt=1.0, monitors=False)
+    assert lean.airway_status.capno_obstruction < 0.01
+
+    obese = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
+        start=True, weight=122.0, height=170.0,
+    )
+    obese.set_vent_settings(rr=12.0, vt=0.5, peep=0.0, ie="1:2", mode="VCV")
+    advance_time(obese, 150.0, dt=1.0, monitors=False)
+    zeep_obs = obese.airway_status.capno_obstruction
+    assert zeep_obs > 0.10
+    obese.set_vent_settings(rr=12.0, vt=0.5, peep=10.0, ie="1:2", mode="VCV")
+    advance_time(obese, 90.0, dt=1.0, monitors=False)
+    assert obese.airway_status.capno_obstruction < 0.02
+
+    ctrl_f = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
+        start=True, sex="female", weight=65.0, height=165.0,
+    )
+    preg = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
+        start=True, sex="female", weight=78.0, height=165.0,
+        gestational_age_weeks=38.0, position="left_lateral",
+    )
+    for eng in (ctrl_f, preg):
+        eng.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        advance_time(eng, 120.0, dt=1.0, monitors=False)
+    assert preg.airway_status.capno_obstruction > 0.10
+    assert (preg.state.pa_co2 - preg.state.etco2) < (ctrl_f.state.pa_co2 - ctrl_f.state.etco2) - 1.5

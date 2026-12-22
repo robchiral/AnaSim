@@ -1,0 +1,97 @@
+{
+  "generated_utc": "2026-12-22",
+  "n_paired_recordings": 145,
+  "cohort_waterfall": {
+    "eligible_passive": 21,
+    "spontaneous_weaning_only": 53,
+    "disconnected_or_short": 33,
+    "hfnc_continuous_flow": 30,
+    "controlled_rejected_passivity": 8
+  },
+  "n_eligible_recordings": 21,
+  "n_windows": 24,
+  "n_vcv": 19,
+  "n_pcv": 5,
+  "rejection_counts": {
+    "active_spont_rr": 58,
+    "disconnected_or_short": 24,
+    "hfnc_continuous_flow": 30,
+    "expiratory_cough_or_effort": 1,
+    "pressure_range": 2,
+    "short_or_gapped": 9
+  },
+  "production_summary": {
+    "paw_rmse_whole_med_iqr": [
+      1.1178200079535618,
+      0.7991034250325635,
+      1.219842369185448
+    ],
+    "paw_rmse_exp_med_iqr": [
+      0.7045246714454944,
+      0.5951664265358536,
+      0.8010766635045199
+    ],
+    "flow_rmse_whole_med_iqr": [
+      0.05647898766335751,
+      0.048883602338320224,
+      0.06794417731924884
+    ],
+    "flow_rmse_exp_med_iqr": [
+      0.04476384133821383,
+      0.03549987037937166,
+      0.05246219645803336
+    ],
+    "rec_tau_e_mean_ms": [
+      574.7887398853566,
+      519.2948314314674,
+      673.625672654263
+    ],
+    "sim_tau_e_mean_ms": [
+      560.1980417806496,
+      470.6987423086009,
+      635.1027330050374
+    ],
+    "rec_tau_s5_s1": [
+      0.8930140502990778,
+      0.6137585321183239,
+      1.582865897115814
+    ],
+    "sim_tau_s5_s1": [
+      1.0700256289672392,
+      1.0329797539691796,
+      1.1342738123009095
+    ]
+  },
+  "servo_valve_summary": {
+    "paw_rmse_whole_med_iqr": [
+      1.135021277317611,
+      0.8583094194020461,
+      1.221536277490444
+    ],
+    "paw_rmse_exp_med_iqr": [
+      0.8028366442769341,
+      0.5517736486293838,
+      0.8861947007122922
+    ],
+    "flow_rmse_whole_med_iqr": [
+      0.06595671224024799,
+      0.06202336560062465,
+      0.07795101943084709
+    ],
+    "flow_rmse_exp_med_iqr": [
+      0.06028440532155452,
+      0.052987434365062897,
+      0.06815012925867635
+    ],
+    "sim_tau_e_mean_ms": [
+      469.21385409152856,
+      388.0166767723103,
+      532.272910258942
+    ],
+    "sim_tau_s5_s1": [
+      1.4086509941802006,
+      1.3406194756444656,
+      1.5638194562541077
+    ]
+  }
+}

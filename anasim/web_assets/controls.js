@@ -84,7 +84,7 @@ const signed = (value) => {
   const text = value.toFixed(1);
   return Number(text) > 0 ? `+${text}` : Number(text) === 0 ? "0.0" : text;
 };
-// Blood gas report rows: label, unit, field, formatter, adult reference range, [low, high].
+// Lab report rows: label, unit, field, formatter, adult reference range, [low, high].
 const bloodGasRows = [
   ["pH", "", "ph", (value) => value.toFixed(2), "7.35–7.45", 7.35, 7.45],
   ["PaCO₂", "mmHg", "pa_co2", (value) => value.toFixed(0), "35–45", 35, 45],
@@ -103,6 +103,13 @@ const bloodGasRows = [
   ["Hb", "g/dL", "hb", (value) => value.toFixed(1), "12.0–17.5", 12.0, 17.5],
   ["FiO₂", "%", "fio2", (value) => (value * 100).toFixed(0), "—", null, null],
 ];
+const actRows = [["ACT", "s", "act_s", (value) => value.toFixed(0), "≤150", null, 150]];
+const coagRows = [
+  ["INR", "", "inr", (value) => value.toFixed(2), "0.9–1.2", 0.9, 1.2],
+  ["Fibrinogen", "g/L", "fibrinogen_g_l", (value) => value.toFixed(2), "2.0–4.0", 2.0, 4.0],
+  ["Platelets", "×10⁹/L", "platelets_10e9_l", (value) => value.toFixed(0), "150–400", 150, 400],
+];
+const glucoseRows = [["Glucose", "mg/dL", "glucose", (value) => value.toFixed(0), "70–180", 70, 180]];
 
 // ISO 26825:2020 syringe-label drug color categories (with AnaSim rescue accent).
 const ISO_DRUG_CLASS = {
@@ -307,7 +314,7 @@ export function rotemChannelProgress(ch, elapsedRunS) {
     return { ct: null, cft: null, alpha: null, a5: null, a10: null, mcf: null, ml: null, flatline: false };
   }
   if (mcf < 2 || ch.tau_s == null) {
-    return { ct, cft: null, alpha: null, a5: 0, a10: 0, mcf: 0, ml: null, flatline: true };
+    return { ct, cft: null, alpha: null, a5: 0, a10: 0, mcf: 0, mcfFinal: true, ml: null, flatline: true };
   }
   const endPost = Math.max(780, ROTEM_RUN_DURATION_S - ct);
   const tPost = Math.min(endPost, elapsedRunS - ct);
@@ -332,6 +339,7 @@ export function rotemChannelProgress(ch, elapsedRunS) {
     a5: a5Val,
     a10: a10Val,
     mcf: mcfLive,
+    mcfFinal: tPost >= tPeak,
     ml: mlLive,
     flatline: false,
   };
@@ -701,26 +709,24 @@ export class Controls {
       setHidden(summary, tags.length === 0);
       setText(summary, tags.join(" · "));
     }
-    const readout = this.el("c-gas-supply-readout");
-    if (readout) {
-      const parts = [
-        `O₂ Pipe ${Math.round(gs.o2_pipeline_psig ?? 0)} psig`,
-        `Cyl ${Math.round(gs.o2_cylinder_psig ?? 0)} psig (${Math.round(gs.o2_cylinder_l ?? 0)} L)`,
-        `Air ${Math.round(gs.air_pipeline_psig ?? 0)}`
-          + (gs.air_cylinder_open ? ` / cyl ${Math.round(gs.air_cylinder_psig ?? 0)} psig` : ""),
-        `N₂O ${Math.round(gs.n2o_pipeline_psig ?? 0)}`
-          + (gs.n2o_cylinder_open ? ` / cyl ${Math.round(gs.n2o_cylinder_psig ?? 0)} psig` : ""),
-      ];
-      if ((gs.vent_drive_l_min ?? 0) > 0) parts.push(`Drive ${gs.vent_drive_l_min.toFixed(1)} L/min`);
-      setText(readout, parts.join(" · "));
-      const anyFault = !o2PipeOk || !o2Avail || !airPipeOk || !airAvail || !n2oPipeOk || !n2oAvail || !gs.vent_drive_available;
-      setClass(readout, "ecmo-readout" + (anyFault ? " bad" : ""));
+    for (const [gas, pipeOk, avail] of [["o2", o2PipeOk, o2Avail], ["air", airPipeOk, airAvail], ["n2o", n2oPipeOk, n2oAvail]]) {
+      const source = gs[`${gas}_source`];
+      const pipe = this.el(`c-${gas}-pipe-psig`);
+      setText(pipe, String(Math.round(gs[`${gas}_pipeline_psig`] ?? 0)));
+      setClass(pipe, !pipeOk ? "bad" : source === "pipeline" ? "in-use" : "");
+      const cylinder = this.el(`c-${gas}-cyl-psig`);
+      setText(cylinder, String(Math.round(gs[`${gas}_cylinder_psig`] ?? 0)));
+      setClass(cylinder, source !== "cylinder" ? "" : avail ? "in-use" : "bad");
     }
+    const driveFlow = gs.vent_drive_l_min ?? 0;
+    setText(this.el("c-vent-drive-flow"), driveFlow > 0 ? `${driveFlow.toFixed(1)} L/min` : "");
     const drive = this.el("c-vent-drive");
     if (drive && gs.vent_drive_mode) setValue(drive, gs.vent_drive_mode);
     for (const [gas, label, valve] of this.gasCylEntries ?? []) {
       const open = Boolean(gs[`${gas}_cylinder_open`]);
-      setPressed(valve, open, open ? `Close ${label} cylinder` : `Open ${label} cylinder`);
+      setPressed(valve, open, open ? "Close" : "Open");
+      const name = `${open ? "Close" : "Open"} ${label} cylinder`;
+      if (valve.getAttribute("aria-label") !== name) valve.setAttribute("aria-label", name);
     }
   }
 
@@ -904,7 +910,7 @@ export class Controls {
     this.medicationRows.set("calcium_chloride", {
       card: calcium, name: `Calcium chloride ${medicationSearchTerms.calcium_chloride}`, feedback: calcium.querySelector(".medication-feedback"),
     });
-    const addBolusCard = ({ key, label, strength, unit, defaultValue, max, step = null, onGive }) => {
+    const addBolusCard = ({ key, label, strength, unit, defaultValue, max, step = null, doseLabel = "Bolus", giveLabel = "Give bolus", onGive }) => {
       const card = document.createElement("details");
       card.className = "drug-card";
       card.dataset.iso = ISO_DRUG_CLASS[key] ?? "rescue";
@@ -914,10 +920,10 @@ export class Controls {
         <div class="drug-controls">
           <div class="bolus">
             <div class="bolus-field">
-              <div class="control-setting-head"><label for="${inputId}">Bolus</label><span class="bolus-unit"></span></div>
+              <div class="control-setting-head"><label for="${inputId}">${doseLabel}</label><span class="bolus-unit"></span></div>
               <input id="${inputId}" class="bolus-amount" type="number" min="0.001" max="${max}" step="any" required>
             </div>
-            <button type="button" class="btn">Give bolus</button>
+            <button type="button" class="btn">${giveLabel}</button>
           </div>
           <p class="medication-feedback" role="status" hidden></p>
         </div>`;
@@ -928,7 +934,7 @@ export class Controls {
       const give = card.querySelector(".bolus .btn");
       input.value = String(defaultValue);
       if (input.dataset) input.dataset.step = step ?? (defaultValue >= 50 ? "10" : "5");
-      input.setAttribute("aria-label", `${label} bolus (${unit})`);
+      input.setAttribute("aria-label", `${label} ${doseLabel.toLowerCase()} (${unit})`);
       give.onclick = () => {
         if (input.reportValidity && !input.reportValidity()) return;
         return onGive(give, readNumber(input));
@@ -974,6 +980,8 @@ export class Controls {
       defaultValue: 4,
       max: 32,
       step: "1",
+      doseLabel: "Dose",
+      giveLabel: "Give puffs",
       onGive: (button, puffs) => this.performAction(button, "albuterol", { puffs }),
     });
     this.medicationRows.set("lipid", {
@@ -1593,7 +1601,6 @@ export class Controls {
     if (!module) return;
     module.open = false;
     module.ontoggle = () => this.onViewChanged?.();
-    this.lastNeuraxialCheckTime = null;
     this.epiduralRateDraft = false;
     this.hadNeuraxial = false;
     clearTimeout(this.feedbackTimers?.get("neuraxial"));
@@ -1615,7 +1622,6 @@ export class Controls {
     const epiConc = $("c-epidural-conc");
     const epiCheck = $("c-epidural-epi");
     const epiRate = $("c-epidural-rate");
-    const readout = $("c-neuraxial-readout");
     const summary = $("neuraxial-summary");
     if (spinalDrug) spinalDrug.value = "bupivacaine";
     if (spinalDose) spinalDose.value = "12.5";
@@ -1628,10 +1634,7 @@ export class Controls {
       epiRate.value = "0";
       epiRate.oninput = () => { this.epiduralRateDraft = true; };
     }
-    if (readout) {
-      readout.hidden = true;
-      setText(readout, "");
-    }
+    this.showNeuraxialFinding();
     if (summary) {
       summary.hidden = true;
       setText(summary, "");
@@ -1742,17 +1745,7 @@ export class Controls {
     }
     const checkBtn = $("c-neuraxial-check");
     if (checkBtn) {
-      checkBtn.onclick = async () => {
-        const result = await this.performAction(checkBtn, "neuraxial_check_level");
-        if (this.destroyed || !result?.neuraxial_check) return;
-        this.lastNeuraxialCheckTime = result.neuraxial_check.time;
-        clearTimeout(this.feedbackTimers?.get("neuraxial"));
-        this.feedbackTimers?.delete("neuraxial");
-        if (readout) {
-          setText(readout, `${minutesSeconds(result.neuraxial_check.time)} ${result.neuraxial_check.note}`);
-          readout.hidden = false;
-        }
-      };
+      checkBtn.onclick = () => this.performExam(checkBtn, "neuraxial");
     }
   }
 
@@ -1762,7 +1755,7 @@ export class Controls {
     const summary = this.el("neuraxial-summary");
     if (summary) {
       const parts = [];
-      if (nx.active) parts.push(`Sensory ${nx.sensory_label}`);
+      if (nx.active) parts.push(nx.last_check ? `Last level ${nx.last_check.sensory_label}` : "Level not checked");
       if (nx.epidural_rate > 0) {
         const drugStr = nx.epidural_drug
           ? ` (${nx.epidural_conc != null ? `${nx.epidural_conc}% ` : ""}${nx.epidural_drug})`
@@ -1802,25 +1795,6 @@ export class Controls {
     }
     setHidden(this.el("c-epidural-stop"), !(nx.epidural_rate > 0));
     setHidden(this.el("c-epidural-remove"), !nx.epidural_catheter);
-    if (nx.last_check && nx.last_check.time !== this.lastNeuraxialCheckTime) {
-      this.lastNeuraxialCheckTime = nx.last_check.time;
-      const readout = this.el("c-neuraxial-readout");
-      if (readout) {
-        clearTimeout(this.feedbackTimers?.get("neuraxial"));
-        this.feedbackTimers?.delete("neuraxial");
-        setText(readout, `${minutesSeconds(nx.last_check.time)} ${nx.last_check.note}`);
-        setHidden(readout, false);
-      }
-    } else if (!nx.last_check && this.lastNeuraxialCheckTime !== null) {
-      this.lastNeuraxialCheckTime = null;
-      const readout = this.el("c-neuraxial-readout");
-      if (readout) {
-        clearTimeout(this.feedbackTimers?.get("neuraxial"));
-        this.feedbackTimers?.delete("neuraxial");
-        setHidden(readout, true);
-        setText(readout, "");
-      }
-    }
   }
 
   bindCrisisProcedures() {
@@ -1955,64 +1929,79 @@ export class Controls {
         if (cpgRoute && ec.cardioplegia_route) setValue(cpgRoute, ec.cardioplegia_route);
         this.cpgSynced = true;
       }
-      const cpgReadout = this.el("c-cpg-readout");
-      if (cpgReadout) {
-        const showCpg = Boolean(ec.cross_clamp || ec.cardioplegia || ec.cardioplegia_active || (ec.cardioplegia_protection ?? 0) > 0);
-        setHidden(cpgReadout, !showCpg);
-        if (showCpg) {
-          const cpgParts = [
-            `Protection ${Math.round(ec.cardioplegia_protection ?? 0)}%`,
-            `Myo ${(ec.myocardial_temp_c ?? 37).toFixed(1)} °C`,
-          ];
-          if ((ec.cardioplegia_redose_due_s ?? 0) > 0) cpgParts.push(`Redose ${minutesSeconds(ec.cardioplegia_redose_due_s)}`);
-          if ((ec.cs_pressure ?? 0) > 0) cpgParts.push(`CS ${Math.round(ec.cs_pressure)} mmHg${ec.cs_high ? " (HIGH)" : ""}`);
-          if (ec.cardioplegia_breakthrough) cpgParts.push("Electrical breakthrough");
-          setText(cpgReadout, cpgParts.join(" · "));
-        }
+      const showCpg = Boolean(ec.cross_clamp || ec.cardioplegia || ec.cardioplegia_active || (ec.cardioplegia_protection ?? 0) > 0);
+      const cpgReadings = [];
+      if (showCpg) {
+        cpgReadings.push(["Protection", Math.round(ec.cardioplegia_protection ?? 0), "%"]);
+        cpgReadings.push(["Myocardium", (ec.myocardial_temp_c ?? 37).toFixed(1), "°C"]);
+        if ((ec.cardioplegia_redose_due_s ?? 0) > 0) cpgReadings.push(["Redose in", minutesSeconds(ec.cardioplegia_redose_due_s), ""]);
+        if ((ec.cs_pressure ?? 0) > 0) cpgReadings.push([ec.cs_high ? "CS high" : "CS pressure", Math.round(ec.cs_pressure), "mmHg", ec.cs_high]);
       }
+      this.showReadings(this.el("c-cpg-readout"), cpgReadings);
+      setHidden(this.el("c-cpg-breakthrough"), !(showCpg && ec.cardioplegia_breakthrough));
     }
-    const readout = this.el("ecmo-readout");
-    if (readout) {
-      const parts = [
-        `${ECMO_MODE_LABELS[ec.mode] ?? ec.mode} ${ec.flow.toFixed(2)} L/min`,
-        `Sweep ${ec.sweep.toFixed(1)} L/min`,
-        `FiO₂ ${Math.round(ec.fio2)}%`,
-      ];
-      if ((ec.arterial_line_pressure ?? 0) > 0) {
-        parts.push(`Line ${Math.round(ec.arterial_line_pressure)} mmHg${ec.arterial_line_high ? " (HIGH)" : ""}`);
-      }
-      if (ec.heater_cooler_on && ec.outlet_temp_c !== undefined && ec.outlet_temp_c !== null) {
-        parts.push(`Outlet ${Number(ec.outlet_temp_c).toFixed(1)} °C${ec.rewarm_gradient ? " (HIGH)" : ""}`);
-      }
-      if (ec.venous_suction) parts.push("Venous suction");
-      if ((isVV || isVA) && ec.pre_so2 !== undefined) parts.push(`Pre-O₂ SvO₂ ${Math.round(ec.pre_so2)}%`);
-      if (isCPB) parts.push(`Reservoir ${Math.round(ec.reservoir_ml)} mL${ec.reservoir_low ? " (LOW)" : ""}`);
-      setText(readout, parts.join(" · "));
-      setClass(
-        readout,
-        "ecmo-readout" + (
-          (ec.reservoir_low || ec.arterial_line_high || ec.cs_high || ec.venous_suction || ec.rewarm_gradient)
-            ? " bad"
-            : ""
-        ),
-      );
+    const readings = [];
+    if ((ec.arterial_line_pressure ?? 0) > 0) {
+      readings.push([ec.arterial_line_high ? "Line high" : "Line pressure", Math.round(ec.arterial_line_pressure), "mmHg", ec.arterial_line_high]);
     }
+    if (ec.heater_cooler_on && ec.outlet_temp_c !== undefined && ec.outlet_temp_c !== null) {
+      readings.push([ec.rewarm_gradient ? "Outlet high" : "Outlet temp", Number(ec.outlet_temp_c).toFixed(1), "°C", ec.rewarm_gradient]);
+    }
+    if ((isVV || isVA) && ec.pre_so2 !== undefined) readings.push(["Pre-O₂ SvO₂", Math.round(ec.pre_so2), "%"]);
+    if (isCPB) readings.push([ec.reservoir_low ? "Reservoir low" : "Reservoir", Math.round(ec.reservoir_ml), "mL", ec.reservoir_low]);
+    this.showReadings(this.el("ecmo-readout"), readings);
+    setHidden(this.el("ecmo-suction"), !ec.venous_suction);
+  }
+
+  showReadings(container, readings) {
+    if (!container) return;
+    const key = JSON.stringify(readings);
+    if (container._readings === key) return;
+    container._readings = key;
+    setHidden(container, readings.length === 0);
+    container.replaceChildren(...readings.map(([label, value, unit, bad]) => {
+      const cell = document.createElement("div");
+      const name = document.createElement("dt");
+      name.textContent = label;
+      const reading = document.createElement("dd");
+      reading.textContent = String(value);
+      if (bad) reading.className = "bad";
+      if (unit) {
+        const small = document.createElement("small");
+        small.textContent = ` ${unit}`;
+        reading.append(small);
+      }
+      cell.append(name, reading);
+      return cell;
+    }));
   }
 
   // --- Labs ---------------------------------------------------------
 
   bindExam() {
     for (const button of document.querySelectorAll("#panel-labs [data-exam]")) {
-      button.onclick = async () => {
-        const domain = button.dataset.exam;
-        const result = await this.performAction(button, "patient_exam", { domain });
-        if (this.destroyed || !result?.exam) return;
-        this.examFindings.push(result.exam);
-        this.examFindings = this.examFindings.slice(-24);
-        this.showExamFindings();
-      };
+      button.onclick = () => this.performExam(button, button.dataset.exam);
     }
     this.showExamFindings();
+  }
+
+  async performExam(button, domain) {
+    const result = await this.performAction(button, "patient_exam", { domain });
+    if (this.destroyed || !result?.exam) return;
+    this.examFindings.push(result.exam);
+    this.examFindings = this.examFindings.slice(-24);
+    this.showExamFindings();
+    if (domain === "neuraxial") this.showNeuraxialFinding();
+  }
+
+  showNeuraxialFinding() {
+    const readout = $("c-neuraxial-readout");
+    if (!readout) return;
+    clearTimeout(this.feedbackTimers?.get("neuraxial"));
+    this.feedbackTimers?.delete("neuraxial");
+    const finding = this.examFindings?.findLast((item) => item.domain === "neuraxial");
+    setText(readout, finding ? `${minutesSeconds(finding.time)} ${finding.summary}` : "");
+    setHidden(readout, !finding);
   }
 
   showExamFindings() {
@@ -2024,7 +2013,7 @@ export class Controls {
       container.replaceChildren();
       return;
     }
-    const newest = [...items].reverse();
+    const newest = items.slice(-8).reverse();
     container.replaceChildren(...newest.map((finding) => {
       const li = document.createElement("li");
       if (finding.status && finding.status !== "normal") {
@@ -2122,13 +2111,52 @@ export class Controls {
     setHidden(this.el("labs-empty"), mask !== 0);
   }
 
-  syncPendingLabStatus(status, items, readyCount, runningLabel = "running") {
+  syncPendingLabStatus(status, items, readyCount) {
     const pending = items.length - readyCount;
     setHidden(status, pending === 0);
     if (pending > 0) {
       const next = minutesSeconds(Math.ceil(items[readyCount].ready_at - this.time));
-      setText(status, pending === 1 ? `Result in ${next}` : `${pending} samples ${runningLabel}; next result in ${next}`);
+      setText(status, pending === 1 ? `Result in ${next}` : `${pending} pending · next ${next}`);
     }
+  }
+
+  renderLabTable(table, rows, newest, { columnTag = () => "", unflagged = () => false } = {}) {
+    const cell = (tag, text, scope) => {
+      const element = document.createElement(tag);
+      if (scope) element.scope = scope;
+      element.textContent = text;
+      return element;
+    };
+    const header = document.createElement("tr");
+    header.append(
+      cell("th", "Analyte", "col"),
+      cell("th", "Ref", "col"),
+      ...newest.map((result) => cell("th", `${minutesSeconds(result.drawn_at)}${columnTag(result)}`, "col")),
+    );
+    table.tHead.replaceChildren(header);
+    table.tBodies[0].replaceChildren(...rows.map(([label, unit, key, format, refLabel, low, high]) => {
+      const row = document.createElement("tr");
+      const name = cell("th", label, "row");
+      if (unit) {
+        const span = cell("span", unit);
+        span.className = "unit";
+        name.append(span);
+      }
+      const refCell = cell("td", refLabel);
+      refCell.className = "abg-ref";
+      const strictHigh = refLabel.startsWith("<");
+      row.append(name, refCell, ...newest.map((result) => {
+        const raw = result[key];
+        if (raw === null || raw === undefined) return cell("td", "—");
+        const shown = format(raw);
+        const value = Number(shown);
+        const flag = unflagged(result, key) ? ""
+          : low !== null && value < low ? "L"
+          : high !== null && (strictHigh ? value >= high : value > high) ? "H" : "";
+        return this.makeFlaggedCell(shown, flag);
+      }));
+      return row;
+    }));
   }
 
   makeFlaggedCell(text, flag = "", pending = false) {
@@ -2163,26 +2191,7 @@ export class Controls {
     const table = container.querySelector?.("table");
     if (!table) return;
     const ready = this.coagPanels.filter((result) => result.ready_at <= this.time);
-    const newest = ready.reverse();
-    table.tBodies[0].replaceChildren(...newest.map((result) => {
-      const row = document.createElement("tr");
-      const timeCell = document.createElement("th");
-      timeCell.scope = "row";
-      timeCell.textContent = minutesSeconds(result.drawn_at);
-      const inrText = result.inr == null ? "—" : result.inr.toFixed(2);
-      const fibText = result.fibrinogen_g_l == null ? "—" : result.fibrinogen_g_l.toFixed(2);
-      const pltText = result.platelets_10e9_l == null ? "—" : String(Math.round(result.platelets_10e9_l));
-      const inrDisp = result.inr == null ? null : Number(inrText);
-      const fibDisp = result.fibrinogen_g_l == null ? null : Number(fibText);
-      const pltDisp = result.platelets_10e9_l == null ? null : Number(pltText);
-      row.append(
-        timeCell,
-        this.makeFlaggedCell(inrText, inrDisp != null ? (inrDisp > 1.2 ? "H" : inrDisp < 0.9 ? "L" : "") : ""),
-        this.makeFlaggedCell(fibText, fibDisp != null ? (fibDisp < 2.0 ? "L" : fibDisp > 4.0 ? "H" : "") : ""),
-        this.makeFlaggedCell(pltText, pltDisp != null ? (pltDisp < 150 ? "L" : pltDisp > 400 ? "H" : "") : ""),
-      );
-      return row;
-    }));
+    this.renderLabTable(table, coagRows, ready.reverse());
   }
 
   showRotems(syncVisibility = true) {
@@ -2207,16 +2216,16 @@ export class Controls {
     const elapsedRunS = latest ? Math.min(ROTEM_RUN_DURATION_S, Math.max(0, this.time - startOf(latest))) : 0;
     const isRunning = latest ? this.time < completeOf(latest) : false;
 
+    const progress = latest
+      ? [`Drawn ${minutesSeconds(latest.drawn_at)}`, isRunning ? `${minutesSeconds(Math.floor(elapsedRunS))} / 45:00` : "Complete"]
+      : [];
     if (preparing > 0) {
       const nextPrep = minutesSeconds(Math.ceil(startOf(this.rotems[started.length]) - this.time));
-      setText(status, preparing === 1 ? `Preparing sample (${nextPrep})` : `${preparing} samples preparing (${nextPrep})`);
-      setHidden(status, false);
-    } else if (isRunning) {
-      setText(status, `Streaming live · ${minutesSeconds(Math.floor(elapsedRunS))} / 45:00`);
-      setHidden(status, false);
-    } else {
-      setHidden(status, true);
+      progress.push(preparing === 1 ? `Preparing ${nextPrep}` : `${preparing} preparing ${nextPrep}`);
     }
+    setText(status, progress.join(" · "));
+    setHidden(status, false);
+    setHidden(this.el("rotem-preliminary"), !isRunning);
 
     setHidden(container, latest === null);
     if (latest === null) {
@@ -2239,21 +2248,17 @@ export class Controls {
     if (summary) {
       const hasRatio = hepProg.ct != null && !hepProg.flatline && inProg.ct != null && inProg.ct > 0;
       const ratio = hasRatio ? hepProg.ct / inProg.ct : null;
-      const ratioText = ratio == null ? (isRunning && !hepProg.flatline && !inProg.flatline ? "…" : "—") : ratio.toFixed(2);
       const pendingHepEffect = (
         hepProg.ct != null && !hepProg.flatline && inProg.ct == null
         && elapsedRunS > Math.max(240, hepProg.ct / 0.8)
       );
-      const ratioDisp = ratio == null ? null : Number(ratioText);
-      const inCtDisp = inProg.ct == null ? null : Math.round(inProg.ct);
-      const hepFlag = (
-        (ratioDisp != null && ratioDisp < 0.8 && inCtDisp != null && inCtDisp > 240) || pendingHepEffect
-          ? " (heparin effect)"
-          : ""
-      );
-      const lysisFlag = exLysis ? " · hyperfibrinolysis" : "";
-      const phase = isRunning ? `Running ${minutesSeconds(Math.floor(elapsedRunS))}` : "Complete";
-      setText(summary, `Drawn ${minutesSeconds(latest.drawn_at)} · ${phase} · HEPTEM/INTEM CT ${ratioText}${hepFlag}${lysisFlag}`);
+      const heparinEffect = pendingHepEffect
+        || (ratio != null && Number(ratio.toFixed(2)) < 0.8 && Math.round(inProg.ct) > 240);
+      const notes = [];
+      if (heparinEffect) notes.push(`Heparin effect${ratio == null ? "" : ` (HEPTEM/INTEM CT ${ratio.toFixed(2)})`}`);
+      if (exLysis) notes.push("Hyperfibrinolysis");
+      setText(summary, notes.join(" · "));
+      setHidden(summary, notes.length === 0);
     }
 
     const traces = this.el("rotem-traces");
@@ -2275,6 +2280,7 @@ export class Controls {
           head.textContent = label;
           const svg = document.createElementNS(svgNS, "svg");
           svg.setAttribute("viewBox", "0 0 120 44");
+          svg.setAttribute("preserveAspectRatio", "none");
           svg.setAttribute("aria-hidden", "true");
           const axis = document.createElementNS(svgNS, "line");
           axis.setAttribute("x1", "0");
@@ -2299,19 +2305,14 @@ export class Controls {
           flatLine.setAttribute("y2", String(midY));
           flatLine.setAttribute("stroke", accent);
           flatLine.setAttribute("stroke-width", "1.4");
-          const cursor = document.createElementNS(svgNS, "line");
-          cursor.setAttribute("y1", "2");
-          cursor.setAttribute("y2", "42");
-          cursor.setAttribute("class", "rotem-playhead");
           svg.append(axis);
           card.append(head, svg);
-          return { card, svg, axis, baseLine, poly, flatLine, cursor, mode: "empty", hasBase: false, hasCursor: false };
+          return { card, svg, axis, baseLine, poly, flatLine, mode: "empty", hasBase: false };
         });
         traces.replaceChildren(...this.rotemTraceViews.map((v) => v.card));
       }
       const maxX = Math.min(120, (elapsedRunS / ROTEM_RUN_DURATION_S) * 120);
       const maxXStr = maxX.toFixed(1);
-      const wantCursor = elapsedRunS > 0 && isRunning && maxX > 0 && maxX < 120;
       for (let idx = 0; idx < traceSpecs.length; idx += 1) {
         const ch = traceSpecs[idx][1];
         const view = this.rotemTraceViews[idx];
@@ -2346,21 +2347,15 @@ export class Controls {
             wantMode = "flat";
             view.flatLine.setAttribute("x2", maxXStr);
           }
-          if (wantCursor) {
-            view.cursor.setAttribute("x1", maxXStr);
-            view.cursor.setAttribute("x2", maxXStr);
-          }
         }
-        if (wantMode !== view.mode || wantBase !== view.hasBase || wantCursor !== view.hasCursor) {
+        if (wantMode !== view.mode || wantBase !== view.hasBase) {
           const children = [view.axis];
           if (wantBase) children.push(view.baseLine);
           if (wantMode === "clot") children.push(view.poly);
           else if (wantMode === "flat") children.push(view.flatLine);
-          if (wantCursor) children.push(view.cursor);
           view.svg.replaceChildren(...children);
           view.mode = wantMode;
           view.hasBase = wantBase;
-          view.hasCursor = wantCursor;
         }
       }
     }
@@ -2378,6 +2373,7 @@ export class Controls {
         key: "APTEM", p: apProg, ctLow: 35, ctHigh: 80, a5Low: 34, a5High: 55, a10Low: 43, a10High: 65, mcfLow: 53, mcfHigh: 72,
       });
     }
+    // ROTEM delta marks preliminary results with an asterisk (sample report, Ohio State procedure POC-13 rev 10).
     const pendingMark = isRunning ? "…" : "—";
     const rowSpecs = channels.map(({ key, p, ctLow, ctHigh, a5Low, a5High, a10Low, a10High, mcfLow, mcfHigh }) => {
       const ctDisp = p.ct != null ? Math.round(p.ct) : null;
@@ -2388,7 +2384,8 @@ export class Controls {
       const ctFlag = (ctDisp != null && ctHigh != null) ? (ctDisp > ctHigh ? "H" : ctDisp < ctLow ? "L" : "") : "";
       const a5Flag = a5Disp != null ? (a5Disp < a5Low ? "L" : a5Disp > a5High ? "H" : "") : "";
       const a10Flag = a10Disp != null ? (a10Disp < a10Low ? "L" : a10Disp > a10High ? "H" : "") : "";
-      const mcfFlag = mcfDisp != null ? (mcfDisp < mcfLow ? "L" : mcfDisp > mcfHigh ? "H" : "") : "";
+      const mcfLowSettled = p.mcfFinal || !isRunning;
+      const mcfFlag = mcfDisp != null ? (mcfDisp > mcfHigh ? "H" : mcfDisp < mcfLow && mcfLowSettled ? "L" : "") : "";
       const mlFlag = mlDisp != null && mlDisp > 15 ? "H" : "";
       const cftText = p.cft != null ? String(Math.round(p.cft)) : (p.flatline || p.cftSettled ? "—" : pendingMark);
       return [
@@ -2398,8 +2395,8 @@ export class Controls {
         [p.alpha == null ? (p.flatline ? "—" : pendingMark) : String(Math.round(p.alpha)), "", p.alpha == null && !p.flatline && isRunning],
         [a5Disp == null ? pendingMark : String(a5Disp), a5Flag, a5Disp == null && isRunning],
         [a10Disp == null ? pendingMark : String(a10Disp), a10Flag, a10Disp == null && isRunning],
-        [mcfDisp == null ? pendingMark : String(mcfDisp), mcfFlag, mcfDisp == null && isRunning],
-        [mlDisp == null ? (p.flatline ? "—" : pendingMark) : String(mlDisp), mlFlag, mlDisp == null && !p.flatline && isRunning],
+        [mcfDisp == null ? pendingMark : `${p.mcfFinal ? "" : "*"}${mcfDisp}`, mcfFlag, mcfDisp == null && isRunning],
+        [mlDisp == null ? (p.flatline ? "—" : pendingMark) : `${isRunning ? "*" : ""}${mlDisp}`, mlFlag, mlDisp == null && !p.flatline && isRunning],
       ];
     });
     const tableKey = JSON.stringify(rowSpecs);
@@ -2433,22 +2430,7 @@ export class Controls {
     const table = container.querySelector?.("table");
     if (!table) return;
     const ready = this.glucoses.filter((result) => result.ready_at <= this.time);
-    const newest = ready.reverse();
-    table.tBodies[0].replaceChildren(...newest.map((result) => {
-      const row = document.createElement("tr");
-      const timeCell = document.createElement("th");
-      timeCell.scope = "row";
-      timeCell.textContent = minutesSeconds(result.drawn_at);
-      let valCell;
-      if (result.glucose === null || result.glucose === undefined) {
-        valCell = this.makeFlaggedCell("—");
-      } else {
-        const rounded = Math.round(result.glucose);
-        valCell = this.makeFlaggedCell(String(rounded), rounded < 70 ? "L" : rounded > 180 ? "H" : "");
-      }
-      row.append(timeCell, valCell);
-      return row;
-    }));
+    this.renderLabTable(table, glucoseRows, ready.reverse());
   }
 
   showActs(syncVisibility = true) {
@@ -2469,25 +2451,7 @@ export class Controls {
     const table = container.querySelector?.("table");
     if (!table) return;
     const ready = this.acts.filter((result) => result.ready_at <= this.time);
-    const newest = ready.reverse();
-    table.tBodies[0].replaceChildren(...newest.map((result) => {
-      const row = document.createElement("tr");
-      const timeCell = document.createElement("th");
-      timeCell.scope = "row";
-      timeCell.textContent = minutesSeconds(result.drawn_at);
-      const valCell = document.createElement("td");
-      if (result.act_s === null) {
-        valCell.textContent = "—";
-      } else {
-        const roundedAct = Math.round(result.act_s);
-        valCell.textContent = String(roundedAct);
-        if (roundedAct > 150) {
-          valCell.className = "abg-high";
-        }
-      }
-      row.append(timeCell, valCell);
-      return row;
-    }));
+    this.renderLabTable(table, actRows, ready.reverse());
   }
 
   // Results post at their ready time on the simulation clock.
@@ -2498,37 +2462,19 @@ export class Controls {
     for (let i = 0; i < this.bloodGases.length; i++) {
       if (this.bloodGases[i].ready_at <= this.time) readyCount += 1;
     }
-    this.syncPendingLabStatus(this.el("abg-pending"), this.bloodGases, readyCount, "in analysis");
+    this.syncPendingLabStatus(this.el("abg-pending"), this.bloodGases, readyCount);
     if (readyCount === this.shownBloodGases) return;
     this.shownBloodGases = readyCount;
     const abgResults = this.el("abg-results");
     setHidden(abgResults, readyCount === 0);
     const ready = this.bloodGases.filter((result) => result.ready_at <= this.time);
     const newest = ready.reverse();
-    const cell = (tag, text, scope) => {
-      const element = document.createElement(tag);
-      if (scope) element.scope = scope;
-      element.textContent = text;
-      return element;
-    };
     const table = $("abg-results").querySelector("table");
     const hasNonArterial = newest.some((r) => r.site === "pre_oxy" || r.site === "post_oxy");
     const hasVenous = newest.some((r) => r.site === "pre_oxy");
     const abgTitle = $("abg-title");
     if (abgTitle) setText(abgTitle, hasNonArterial ? "Blood gas" : "Arterial blood gas");
-    const caption = table.querySelector?.("caption");
     const pregGas = this.gestationalAgeWeeks >= 12;
-    if (caption) {
-      const pop = pregGas
-        ? "pregnancy"
-        : this.gestationalAgeWeeks > 0
-          ? "adult (1st-trimester Hb)"
-          : "adult";
-      setText(
-        caption,
-        `37 °C (or temp-corrected pH-stat) · H/L outside ${pop} arterial reference range${hasVenous ? " (venous gas values unflagged)" : ""}.`,
-      );
-    }
     const pregOverrides = this.gestationalAgeWeeks > 0 ? {
       ...(pregGas ? {
         ph: ["7.39–7.45", 7.39, 7.45],
@@ -2549,52 +2495,19 @@ export class Controls {
       pre_oxy: "Pre",
       post_oxy: "Post",
     };
-    const header = document.createElement("tr");
-    header.append(
-      cell("th", "Analyte", "col"),
-      cell("th", "Ref", "col"),
-      ...newest.map((result) => {
-        const tag = result.site && siteTags[result.site] ? ` (${siteTags[result.site]})` : "";
-        const tempTag = (result.report_temp_c != null && Math.abs(result.report_temp_c - 37) >= 0.2)
+    const rows = bloodGasRows.map(([label, unit, key, format, ...ref]) => (
+      [venousLabels?.[key] ?? label, unit, key, format, ...(pregOverrides?.[key] ?? ref)]
+    ));
+    this.renderLabTable(table, rows, newest, {
+      columnTag: (result) => {
+        const site = siteTags[result.site] ? ` (${siteTags[result.site]})` : "";
+        const temp = result.report_temp_c != null && Math.abs(result.report_temp_c - 37) >= 0.2
           ? ` ${result.report_temp_c.toFixed(1)}°C`
           : "";
-        return cell("th", `${minutesSeconds(result.drawn_at)}${tag}${tempTag}`, "col");
-      }),
-    );
-    table.tHead.replaceChildren(header);
-    table.tBodies[0].replaceChildren(...bloodGasRows.map(([baseLabel, unit, key, format, baseRef, baseLow, baseHigh]) => {
-      const label = venousLabels?.[key] ?? baseLabel;
-      const [refLabel, low, high] = pregOverrides?.[key] ?? [baseRef, baseLow, baseHigh];
-      const row = document.createElement("tr");
-      const name = cell("th", label, "row");
-      if (unit) {
-        const span = cell("span", unit);
-        span.className = "unit";
-        name.append(span);
-      }
-      const refCell = cell("td", refLabel);
-      refCell.className = "abg-ref";
-      const strictHigh = refLabel.startsWith("<");
-      row.append(name, refCell, ...newest.map((result) => {
-        const raw = result[key];
-        if (raw === null || raw === undefined) return cell("td", "—");
-        const shown = format(raw);
-        const value = Number(shown);
-        const td = cell("td", shown);
-        const suppressFlag = result.site === "pre_oxy" && VENOUS_UNFLAGGED_KEYS.has(key);
-        const flag = suppressFlag ? ""
-          : low !== null && value < low ? "L"
-          : high !== null && (strictHigh ? value >= high : value > high) ? "H" : "";
-        if (flag) {
-          td.className = flag === "H" ? "abg-high" : "abg-low";
-          const badge = cell("span", flag);
-          badge.className = "abg-flag";
-          td.append(badge);
-        }
-        return td;
-      }));
-      return row;
-    }));
+        return site + temp;
+      },
+      unflagged: (result, key) => result.site === "pre_oxy" && VENOUS_UNFLAGGED_KEYS.has(key),
+    });
   }
 
   // --- Events -------------------------------------------------------
@@ -2755,7 +2668,7 @@ export class Controls {
       const observed = select.querySelector?.("option[data-observed]");
       if (observed && observed.value !== text) observed.remove();
       if (!Array.from(select.options).some(option => option.value === text)) {
-        const option = new Option(`${rate} mL/min`, text);
+        const option = new Option(String(rate), text);
         option.disabled = true;
         option.dataset.observed = "true";
         select.add(option);
@@ -2941,7 +2854,7 @@ export class Controls {
     setPressed(
       this.el("c-o2-supply"),
       !c.o2_connected,
-      c.o2_connected ? "Disconnect O₂ supply" : o2LowPressure ? "Restore O₂ supply" : "Connect backup O₂",
+      c.o2_connected ? "Lose all O₂ supply" : o2LowPressure ? "Restore O₂ supply" : "Connect backup O₂",
     );
     setValue(this.el("c-vap"), round(c.vaporizer));
     setFill(this.el("vap-bar"), Math.min(100, Math.max(0, (c.vaporizer / 8) * 100)).toFixed(0));
@@ -3277,14 +3190,14 @@ export class Controls {
     if (c.pneumoperitoneum?.active) stim.push(`IAP ${round(c.pneumoperitoneum.iap, 0)} mmHg`);
     this.syncEventSection("stimulation", stim, Boolean(c.pneumoperitoneum?.active));
     const equip = [];
-    if (!o2Available) equip.push("O₂ supply disconnected");
+    if (!o2Available) equip.push("O₂ supply lost");
     else if (!c.o2_connected) equip.push("O₂ supply low");
     if (c.gas_supply) {
       for (const [gas, label, pipeBtn] of this.gasPipeEntries ?? []) {
         const pipeConnected = Boolean(c.gas_supply[`${gas}_pipeline`]);
         const psig = c.gas_supply[`${gas}_pipeline_psig`];
         const pipeOk = pipeConnected && (psig === undefined || psig >= 35);
-        if (pipeBtn) setPressed(pipeBtn, !pipeOk, pipeOk ? `Cut ${label} pipeline` : `Restore ${label} pipeline`);
+        if (pipeBtn) setPressed(pipeBtn, !pipeOk, pipeOk ? `Cut ${label}` : `Restore ${label}`);
         if (!pipeConnected) {
           if (!(gas === "o2" && !o2Available)) equip.push(`${label} pipeline cut`);
         } else if (psig !== undefined && psig < 35) {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added Rohrer airway-device resistance, emergence cough waveforms, parenchymal
+  ARDS viscoelastic relaxation, refined capnogram morphology, and pulsatile cardiogenic respiratory oscillations.
 - Updated the patient monitor with adjustable priority-coded alarms, apnea
   detection, lead V5, and optional CVP.
 - Updated the browser layout onto one screen with trend action markers, a

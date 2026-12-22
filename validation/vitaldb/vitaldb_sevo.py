@@ -364,24 +364,15 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rows = data["rows"]
     untreated = [r for r in rows if not r["treated"]]
     groups = hemo_subgroup_rows(
-        rows, legacy_label="Legacy core (open supine, age ≤ 70, ASA 1-2, normotensive, BMI ≤ 32)",
+        rows, legacy_label="Legacy core (open supine, age ≤ 70, weight ≤ 100 kg, ASA 1-2, normotensive, BMI ≤ 32)",
     )
     override = [f"Model override: `{json.dumps(settings['override'])}`.", ""] if settings.get("override") else []
     n_hb = sum(1 for r in rows if r.get("has_preop_hb"))
     n_cr = sum(1 for r in rows if r.get("has_preop_cr"))
     vent_note = format_vent_note(rows, fallback_intubation_s=INTUBATION_S)
     lines = report_header("VitalDB bolus induction with sevoflurane", settings) + override + [
-        "## Methods", "",
-        f"Propofol runs over 20 s, starting {BIS_LAG_S:.0f} s after the time at which model BIS would first fall below",
-        "60 when recorded BIS does. Fentanyl is given 2 minutes earlier. Recorded inspired sevoflurane and remifentanil",
-        f"pumps are replayed, with sustained surgical stimulation from incision. {vent_note}",
-        "Eligibility covers all unique-subject oral single-lumen general anesthetics inside AnaSim's",
-        f"patient domain (ASA 1-3, normotensive and hypertensive), wiring recorded preop hemoglobin ({n_hb}/{len(rows)})",
-        f"and Cockcroft-Gault CrCl ({n_cr}/{len(rows)}).", "",
-        f"From propofol to incision, each cuff reading is compared with model MAP averaged over the {CUFF_WINDOW_S:.0f} s",
-        "before the reading appears. A patient's readings stop at the first one with MAP below 65 mmHg, SBP below 90, or",
-        "HR below 45. A likelihood fit with a patient offset and reading noise gives the mean error (model minus recorded),",
-        f"with 95% intervals from {BOOTSTRAP} patient bootstrap resamples.", "",
+        f"20-s propofol bolus inferred from measured BIS shifted +{BIS_LAG_S:.0f} s, with fentanyl 2 min earlier and recorded inspired sevoflurane and remifentanil across ASA 1-3 cases, passing preop Hb ({n_hb}/{len(rows)}), CrCl ({n_cr}/{len(rows)}), and type 2 diabetes status. {vent_note} Pre-incision cuff MAP uses the preceding {CUFF_WINDOW_S:.0f}-s mean and stops at `MAP < 65`, `SAP < 90`, or `HR < 45`. Errors are predicted minus measured with {BOOTSTRAP}-resample patient bootstrap 95% CIs.",
+        "",
         f"Eligible candidates: {data['eligible']}. Retained: {len(rows)} ({sum(r['fentanyl'] for r in rows)} with fentanyl, "
         f"{sum(r['remifentanil'] for r in rows)} with remifentanil).", "",
         *hemo_summary_table_lines(groups, rng),
@@ -395,8 +386,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
             if len(pairs):
                 lines += [
                     "",
-                    f"End-tidal sevoflurane {name}, median: recorded {np.median(pairs[:, 0]):.2f}%, model "
-                    f"{np.median(pairs[:, 1]):.2f}% (n={len(pairs)}).",
+                    f"End-tidal sevoflurane {name}, median: measured {np.median(pairs[:, 0]):.2f} vol%, predicted "
+                    f"{np.median(pairs[:, 1]):.2f} vol% (n={len(pairs)}).",
                 ]
     hr_lines = []
     for index, name in enumerate(("0-5 min", "5-10 min", "10 min to incision")):
@@ -404,7 +395,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         if values:
             hr_lines.append(f"{name} {mean_ci(values, rng)}")
     if hr_lines:
-        lines += ["", "ECG HR error (model minus recorded, per-patient medians, untreated): " + "; ".join(hr_lines) + " bpm."]
+        lines += ["", "ECG HR error (predicted minus measured, per-patient medians, without vasoactive drugs): " + "; ".join(hr_lines) + " bpm."]
     maint_rows = [r for r in untreated if r.get("maintenance")]
     extra_maint_rows = [
         r["maintenance_no_bis"]
@@ -416,8 +407,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
             "",
             "## Surgery",
             "",
-            "Primary cohort (untreated patients with BIS-timed induction, from 15 min after incision to end of surgery; "
-            "arterial MAP used when recorded):",
+            "Primary cohort: patients without vasoactive drugs and with BIS-timed induction, from 15 min after incision to the end of surgery. "
+            "Arterial catheter MAP is used when recorded:",
             "",
             *surgery_subgroup_table_lines(maint_rows, rng, with_rise=False),
         ]
@@ -425,8 +416,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         combined = maint_rows + extra_maint_rows
         lines += [
             "",
-            "Extended untreated surgery cohort (including cases without pre-induction BIS fall, replayed from pre-sevoflurane "
-            f"baseline; n={len(combined)}, +{len(extra_maint_rows)} added):",
+            "Extended surgery cohort without vasoactive drugs: adds cases that have a BIS track without a pre-induction BIS fall, replayed from pre-sevoflurane "
+            f"baseline (n={len(combined)}, +{len(extra_maint_rows)} added):",
             "",
             *surgery_subgroup_table_lines(combined, rng, with_rise=False),
         ]

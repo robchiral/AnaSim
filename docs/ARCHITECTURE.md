@@ -167,10 +167,14 @@ cases in native Python and in Pyodide. The intubation hemodynamic benchmark can
 also be run directly with `python -m tests.intubation_replays` (pass
 `--sensitivity` for loading-history checks).
 
-External-dataset scripts live under `validation/`:
-[VitalDB comparisons](../validation/vitaldb/README.md) evaluate the development
-cohorts across anesthetic, respiratory, hemodynamic, laboratory, and thermal
-endpoints, [MOVER](../validation/mover/README.md) and
-[DOSE-I](../validation/dose_i/README.md) evaluate frozen parameters out of
-sample, and [simulator comparisons](../validation/comparison/README.md)
-benchmark AnaSim against PAS 2.0 and AReS.
+Clinical evaluation and calibration scripts live under `validation/`:
+[VitalDB](../validation/vitaldb/README.md) and the
+[hemodynamic calibration suite](../validation/calibration/README.md) cover
+development calibration and uncalibrated VitalDB outcomes across anesthetic,
+respiratory, hemodynamic, laboratory, and thermal endpoints;
+[MOVER](../validation/mover/README.md),
+[DOSE-I](../validation/dose_i/README.md), and
+[Barcelona SICU](../validation/barcelona/README.md) provide external
+evaluations with fixed parameters; and
+[simulator comparisons](../validation/comparison/README.md) benchmark AnaSim
+against PAS 2.0 and AReS.

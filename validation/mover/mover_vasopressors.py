@@ -649,22 +649,13 @@ def run(
                 results.append(res)
 
     lines = [
-        "# MOVER external validation: acute vasopressor, beta-blocker, and reversal responses",
+        "# MOVER external evaluation: acute vasoactive, beta-blocker, and reversal responses",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on MOVER).",
+        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters. Screens isolated maintenance events at least 15 min after induction (>= 20 min and >= 5 min before extubation for neostigmine reversal) with no competing drug within ±5 min (±3 min for competing boluses on norepinephrine starts), a stable -3 to -1 min baseline, and at most one event per patient per arm. Scored against 1-min arterial catheter MAP (pulse pressure >= 12 mmHg) for vasopressors and beta-blockers and 1-min HR (ECG with pulse fallback) for reversal; dMAP uses +1 to +4 min peak for vasopressors, +1 to +6 min nadir for beta-blockers, and +1 to +5 min mean for glycopyrrolate and reversal. Medians are reported alongside mean predicted minus measured errors with 500-resample patient bootstrap 95% CIs.",
         "",
-        "## Methods",
+        "## Acute response summary (measured vs predicted)",
         "",
-        "Screens settled intraoperative maintenance episodes (>= 15 min after Induction, no competing",
-        "vasoactive, autonomic, or anesthetic bolus within ±5 min, stable pre-event baseline over",
-        "-3 to -1 min) with 1-minute invasive arterial MAP (`MAP-ART A-line`) for vasopressors and",
-        "beta-blockers, and 1-minute ECG HR across all General Anesthesia cases for neostigmine +",
-        "glycopyrrolate versus glycopyrrolate alone. At most one isolated event per unique patient per",
-        "drug arm is evaluated.",
-        "",
-        "## Acute response summary (recorded vs model)",
-        "",
-        "| Arm | n | Median dose | Pre-event MAP / HR | Peak dMAP rec / mod (mmHg) | dMAP err (95% CI) | Peak/early dHR rec / mod (bpm) | Late dHR +4-8m rec / mod (bpm) |",
+        "| Arm | n | Median dose | Pre-event MAP / HR | dMAP meas / pred (mmHg) | dMAP err (95% CI) | Peak/early dHR meas / pred (bpm) | Late dHR +4-8m meas / pred (bpm) |",
         "|---|---:|---|---|---|---|---|---|",
     ]
 
@@ -719,7 +710,7 @@ def run(
         if arm_key == "phenylephrine":
             for dose in (50.0, 100.0, 200.0):
                 emit_row(
-                    f"  Phenylephrine {int(dose)} mcg",
+                    f"  Phenylephrine {int(dose)} µg",
                     [r for r in sub if r["dose_val"] == dose],
                     f"phenylephrine_{int(dose)}",
                 )
@@ -742,12 +733,10 @@ def run(
         if sub:
             rec_s = fmt_med_iqr(median_iqr([r["rec_late_dmap"] for r in sub]), suffix=" mmHg")
             mod_s = fmt_med_iqr(median_iqr([r["mod_late_dmap"] for r in sub]), suffix=" mmHg")
-            lines.append(f"- **{label}** (n={len(sub)}): recorded {rec_s} vs model {mod_s}")
+            lines.append(f"- **{label}** (n={len(sub)}): measured {rec_s} vs predicted {mod_s}")
 
-    lines.extend(["", "## Exclusions", ""])
-    for reason, cnt in sorted(exclusions.items()):
-        lines.append(f"- {reason}: {cnt}")
-    lines.extend(["", SOURCE])
+    exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
+    lines.extend(["", f"Exclusions: {exc_text}.", "", SOURCE])
 
     payload = {
         "generated": utc_date(),

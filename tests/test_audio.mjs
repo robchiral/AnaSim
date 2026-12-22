@@ -76,13 +76,13 @@ function setup(t) {
   return { audio, elements, contexts, notes, advance, snap, document, timers };
 }
 
-const pleths = JSON.parse(execFileSync(resolvePython(), ["-B", "-c", `
+const audioFixtures = JSON.parse(execFileSync(resolvePython(), ["-B", "-c", `
 import json
 import numpy as np
 from anasim.core.enums import RhythmType
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.monitors.spo2 import SpO2Monitor
-result = []
+subsampled = []
 for rhythm, hr, perfusion in [(RhythmType.SINUS, 70, 1), (RhythmType.AFIB, 95, .12)]:
     cycle = CardiacCycle(rng=np.random.default_rng(7))
     monitor = SpO2Monitor()
@@ -95,9 +95,18 @@ for rhythm, hr, perfusion in [(RhythmType.SINUS, 70, 1), (RhythmType.AFIB, 95, .
             beats.append(time + monitor.peripheral_delay_s)
         if index % 5 == 0:
             samples.append([time, value])
-    result.append({"samples": samples, "beats": [time for time in beats if 1 < time < 9.5]})
-print(json.dumps(result))
+    subsampled.append({"samples": samples, "beats": [time for time in beats if 1 < time < 9.5]})
+full_rate = {}
+for hr, seconds in [(75, 10), (50, 10)]:
+    cycle = CardiacCycle(rng=np.random.default_rng(7))
+    monitor = SpO2Monitor()
+    full_rate[str(hr)] = [
+        round(monitor.step(.01, cycle.step(.01, hr, RhythmType.SINUS), 98, perfusion=1.0)[0], 4)
+        for _ in range(seconds * 100)
+    ]
+print(json.dumps({"subsampled": subsampled, "full_rate": full_rate}))
 `], { cwd: new URL("..", import.meta.url), encoding: "utf8" }));
+const pleths = audioFixtures.subsampled;
 
 test("sound starts off and follows modeled pulses, including low-perfusion AF and the dicrotic notch", async t => {
   const { audio, contexts, notes, advance, snap } = setup(t);
@@ -453,4 +462,93 @@ test("suppressed child alarms do not break an active 2-minute silence", async (t
     assert.equal(notes("alarm").length, mutedNotes, "suppressed child alarm must not replay audio burst");
     tSup += 1.0;
   }
+});
+
+test("delayed ticks and poll stalls drop stale beats without double bursts while lagging playback adapts", async (t) => {
+  const { audio, notes, advance, snap } = setup(t);
+  await audio.setEnabled(true);
+  const pleth75 = audioFixtures.full_rate["75"]; // RR = 0.80 s at 100 Hz
+
+  // Queued 50 ms worker ticks draining after a 450 ms main-thread stall.
+  audio.resetSession(0.01);
+  const startQueued = notes("pulse").length;
+  audio.update(snap(0));
+  const queue = [];
+  for (let tick = 0; tick < pleth75.length / 5; tick++) {
+    const simTime = Number(((tick + 1) * 0.05).toFixed(4));
+    queue.push(snap(simTime, { waves: { pleth: pleth75.slice(tick * 5, (tick + 1) * 5) } }));
+    advance(50);
+    if (simTime >= 4.0 && simTime < 4.45) continue;
+    while (queue.length) audio.update(queue.shift());
+  }
+  const queuedTimes = notes("pulse").slice(startQueued).map((note) => note.startTime);
+  const queuedGaps = queuedTimes.slice(1).map((time, idx) => time - queuedTimes[idx]);
+  assert.ok(queuedTimes.length >= 10);
+  assert.ok(Math.min(...queuedGaps) >= 0.68, `queued stall compressed beat spacing (${Math.min(...queuedGaps)})`);
+
+  // Single delayed poll batch containing 450 ms of samples.
+  audio.resetSession(0.01);
+  const startPoll = notes("pulse").length;
+  audio.update(snap(0));
+  let cursor = 0;
+  for (let tick = 0; tick < pleth75.length / 5; tick++) {
+    advance(50);
+    if (tick >= 80 && tick < 88) continue;
+    const endIdx = (tick + 1) * 5;
+    audio.update(snap(Number((endIdx * 0.01).toFixed(4)), { waves: { pleth: pleth75.slice(cursor, endIdx) } }));
+    cursor = endIdx;
+  }
+  const pollTimes = notes("pulse").slice(startPoll).map((note) => note.startTime);
+  const pollGaps = pollTimes.slice(1).map((time, idx) => time - pollTimes[idx]);
+  assert.ok(pollTimes.length >= 10);
+  assert.ok(Math.min(...pollGaps) >= 0.68, `poll stall compressed beat spacing (${Math.min(...pollGaps)})`);
+
+  // Steadily lagging fast playback (10x requested, 2x achieved) adapts instead of silencing pulses.
+  audio.resetSession(0.01);
+  const startLag = notes("pulse").length;
+  audio.update(snap(0, { speed: 10 }));
+  for (let i = 0; i + 40 <= pleth75.length; i += 40) {
+    advance(200);
+    audio.update(snap(Number(((i + 40) * 0.01).toFixed(4)), {
+      speed: 10, waves: { pleth: pleth75.slice(i, i + 40) },
+    }));
+  }
+  const lagTimes = notes("pulse").slice(startLag).map((note) => note.startTime);
+  assert.ok(lagTimes.length >= 9, `lagging playback dropped pulses (${lagTimes.length})`);
+  lagTimes.slice(1).forEach((time, i) => assert.ok(time - lagTimes[i] >= 0.25));
+});
+
+test("sample-anchored scheduling keeps fast cadence uniform and resets peak across sample gaps", async (t) => {
+  const { audio, notes, advance, snap } = setup(t);
+  await audio.setEnabled(true);
+
+  // 5x speed at HR 50 (0.240 s wall, just under 0.25 s cooldown) keeps steady 0.48 s spacing.
+  const pleth50 = audioFixtures.full_rate["50"];
+  audio.resetSession(0.01);
+  const startFast = notes("pulse").length;
+  audio.update(snap(0, { speed: 5 }));
+  for (let i = 0; i + 25 <= pleth50.length; i += 25) {
+    advance(50);
+    audio.update(snap(Number(((i + 25) * 0.01).toFixed(4)), {
+      speed: 5, waves: { pleth: pleth50.slice(i, i + 25) },
+    }));
+  }
+  const fastTimes = notes("pulse").slice(startFast).map((note) => note.startTime);
+  const fastGaps = fastTimes.slice(1).map((time, i) => time - fastTimes[i]);
+  assert.ok(fastGaps.length >= 3);
+  fastGaps.forEach((gap) => assert.ok(Math.abs(gap - 0.48) < 0.02, `expected steady 0.48 s cadence, got ${gap}`));
+
+  // Sample gap + perfusion drop resuming before a smaller beat's dicrotic notch must not false-trigger.
+  audio.resetSession(0.05);
+  const startGap = notes("pulse").length;
+  audio.update(snap(0));
+  advance(250);
+  audio.update(snap(0.25, { waves: { pleth: [1, 0.5, 0, 0.2, 1.0] } }));
+  assert.equal(notes("pulse").length, startGap + 1);
+  advance(1500);
+  audio.update(snap(1.75, { waves: { pleth: [0.196, 0.204, 0.15, 0.05] } }));
+  assert.equal(notes("pulse").length, startGap + 1, "post-gap dicrotic notch must not inherit pre-gap peak");
+  advance(250);
+  audio.update(snap(2.0, { waves: { pleth: [0.02, 0.0, 0.08, 0.3, 0.4] } }));
+  assert.equal(notes("pulse").length, startGap + 2, "next real upstroke after the gap triggers normally");
 });

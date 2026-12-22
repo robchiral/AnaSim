@@ -19,13 +19,19 @@ class Capnograph:
     # in acute asthma (Yaron 1996).
     ANALYZER_TAU = 0.12  # s, each of two first-order stages
     PHASE_II_VOLUME = 0.10  # L, spread of path dead spaces
+    PHASE_II_CLEFT_VOLUME = 0.005  # L, cylindrical airway-front re-entry spread after a sub-dead-space cleft
     PHASE_III_SLOPE = 15.0  # mmHg/L at normal alveolar PCO2
+    PHASE_III_TIME_DEFICIT = 0.55  # mmHg; early-to-late alveolar CO2 excretion rise (DuBois 1952)
+    PHASE_III_TIME_OBS_DEFICIT = 5.5  # mmHg; added slow-compartment rise during expiratory obstruction
+    PHASE_III_TIME_TAU = 0.80  # s; normal alveolar progression time constant
+    PHASE_III_TIME_OBS_TAU = 1.35  # s; slow-compartment progression time constant during obstruction
     PHASE_III_REF_ETCO2 = 38.0  # mmHg; slope scales proportionally below normal PCO2
     MIN_FLOW_L_S = 0.002  # L/s (0.12 L/min); analyzer no-flow floor
     PASSIVE_CREEP_L_S = 0.015  # L/s (0.9 L/min); post-expiratory apneic drift
     # Calibrated Y-piece washout volume and conducting-airway oscillatory mixing
     # parameters for CPR flow reversals (Deakin 2007; Grieco 2019; Lesimple 2022).
-    PORT_WASH_VOL = 0.007  # L
+    PORT_WASH_VOL = 0.007  # L; turbulent CPR port washout volume
+    PORT_WASH_LAMINAR_VOL = 0.0025  # L; laminar sub-dead-space Y-piece tee washout volume
     STREAM_MIX_VOL = 0.45  # L
     STREAM_FRESH_FRAC = 0.25
 
@@ -54,6 +60,8 @@ class Capnograph:
         self._window: deque[list[float]] = deque()  # Recently exhaled gas, Y-piece end first
         self._window_volume = self._window_co2 = 0.0  # L and L x mmHg
         self._exhaled_alveolar = 0.0
+        self._exhale_t = 0.0
+        self._cleft_reentry_rem = 0.0
         self._breath_volume = 0.0  # Inspired volume of the current breath, L.
         self._inhaled = 0.0
         self._inhale_dur_s = 0.0
@@ -111,6 +119,8 @@ class Capnograph:
                 # Fresh gas reached the alveoli, so this is a new exhalation.
                 self._breath_volume = self._inhaled
                 self._exhaled_alveolar = 0.0
+                self._exhale_t = 0.0
+                self._cleft_reentry_rem = 0.0
                 self.breath_index += 1
                 self._inhaled = 0.0
                 self._inhale_dur_s = 0.0
@@ -121,19 +131,38 @@ class Capnograph:
                 if self._inhaled <= 1e-9:
                     self._inhale_dur_s = 0.0
             else:
-                # A small effort interrupts this expiration. Its returning gas
-                # must not advance the alveolar concentration profile twice.
+                # A brief sub-dead-space cleft interrupts this expiration. Its
+                # returning gas crosses a narrow front only until the cleft volume clears.
+                if (
+                    0.0 < self._inhaled <= 0.75 * self.dead_space
+                    and self._inhale_dur_s <= 0.65
+                    and self._exhaled_alveolar > self.dead_space
+                    and self._no_flow_s <= 1.5
+                ):
+                    self._cleft_reentry_rem = self._inhaled + self.PHASE_II_CLEFT_VOLUME
                 self._exhaled_alveolar = max(0.0, self._exhaled_alveolar - self._inhaled)
                 self._inhaled = 0.0
                 self._inhale_dur_s = 0.0
             slope_scale = min(1.0, max(0.0, end_tidal) / self.PHASE_III_REF_ETCO2)
             slope = self.PHASE_III_SLOPE * slope_scale * (1.0 + 3.5 * obstruction)
             # Allow for transit through dead space, using this inspiration's
-            # volume. Bound the source concentration at the current endpoint.
+            # volume, plus ongoing alveolar CO2 excretion over exhalation time.
             leaving = self._exhaled_alveolar + 0.5 * exhaled
             remaining = max(0.0, self._breath_volume - leaving - self.dead_space)
-            pco2 = max(0.0, end_tidal - slope * remaining)
+            t_mid = self._exhale_t + 0.5 * dt
+            time_drop = slope_scale * (
+                self.PHASE_III_TIME_DEFICIT * math.exp(-t_mid / self.PHASE_III_TIME_TAU)
+                + (
+                    self.PHASE_III_TIME_OBS_DEFICIT
+                    * obstruction
+                    * math.exp(-t_mid / self.PHASE_III_TIME_OBS_TAU)
+                    if obstruction > 0.0
+                    else 0.0
+                )
+            )
+            pco2 = max(0.0, end_tidal - slope * remaining - time_drop)
             self._exhaled_alveolar += exhaled
+            self._exhale_t = min(60.0, self._exhale_t + dt)
             col = self._column
             win = self._window
             self._push(col, exhaled, pco2, right=True)
@@ -149,7 +178,13 @@ class Capnograph:
                 rem -= part
                 if slug[0] <= 1e-12:
                     col.popleft()
-            excess = self._window_volume - self.PHASE_II_VOLUME
+            cleft_active = self._cleft_reentry_rem > 0.0 and not cpr_oscillating
+            if cleft_active:
+                self._cleft_reentry_rem = max(0.0, self._cleft_reentry_rem - exhaled)
+            eff_phase_ii_vol = (
+                self.PHASE_II_CLEFT_VOLUME if cleft_active else self.PHASE_II_VOLUME
+            ) * (1.0 + 1.4 * obstruction)
+            excess = self._window_volume - eff_phase_ii_vol
             if excess > 0.0:
                 while excess > 1e-12 and win:
                     slug = win[0]
@@ -172,8 +207,8 @@ class Capnograph:
             if cpr_oscillating:
                 self._exhaled_alveolar = max(0.0, self._exhaled_alveolar - inhaled)
             col = self._column
-            if not cpr_oscillating or self._is_fresh_breath(cpr_oscillating):
-                # Laminar inspiration or full breath beyond CPR recoil flushes the column cleanly.
+            if self._is_fresh_breath(cpr_oscillating):
+                # Sustained inspiration past dead space flushes the column cleanly.
                 if cpr_oscillating and not was_fresh:
                     col.clear()
                     col.append([self._col_len, 0.0])
@@ -186,17 +221,21 @@ class Capnograph:
                 self._reentry_co2 = 0.0
                 sample = 0.0
             else:
-                # Rapid CPR decompression reversal (below fresh-breath threshold: <= 1.35 * dead_space and < 0.45 s):
-                # fresh gas washes the Y-piece port proportionally to inward volume, while oscillatory
-                # mixing preserves CO2 return on the subsequent compression stroke.
-                xw = inhaled / self.PORT_WASH_VOL
+                # Sub-dead-space inward flow (curare cleft, pre-trigger draw, or CPR recoil):
+                # fresh circuit gas washes the Y-piece port proportionally to inward volume over PORT_WASH_VOL.
+                wash_vol = self.PORT_WASH_VOL if cpr_oscillating else self.PORT_WASH_LAMINAR_VOL
+                xw = inhaled / wash_vol
                 avg_wash = -math.expm1(-xw) / xw if xw > 1e-6 else 1.0 - 0.5 * xw
                 sample = self._port_co2 * avg_wash
                 self._port_co2 *= math.exp(-xw)
-                xm = inhaled / self.STREAM_MIX_VOL
-                avg_mix = -math.expm1(-xm) / xm if xm > 1e-6 else 1.0 - 0.5 * xm
-                c_enter = (1.0 - self.STREAM_FRESH_FRAC) * self._reentry_co2 * avg_mix
-                self._reentry_co2 *= math.exp(-xm)
+                if cpr_oscillating:
+                    xm = inhaled / self.STREAM_MIX_VOL
+                    avg_mix = -math.expm1(-xm) / xm if xm > 1e-6 else 1.0 - 0.5 * xm
+                    c_enter = (1.0 - self.STREAM_FRESH_FRAC) * self._reentry_co2 * avg_mix
+                    self._reentry_co2 *= math.exp(-xm)
+                else:
+                    c_enter = 0.0
+                    self._reentry_co2 = 0.0
                 if not (len(col) == 1 and col[0][1] == 0.0 and c_enter == 0.0):
                     self._shift_column_inward(col, inhaled, c_enter)
                 if self._window:
@@ -204,6 +243,7 @@ class Capnograph:
                 self._window_volume = self._window_co2 = 0.0
         else:
             if self._no_flow_s > 1.5:
+                self._cleft_reentry_rem = 0.0
                 if dt != self._last_noflow_dt:
                     self._last_noflow_dt = dt
                     self._last_noflow_decay = math.exp(-dt / 1.8)
@@ -710,12 +750,17 @@ def step_capno_batch(
     obstruction_val = clamp_finite(obstruction, 0.0, 1.0, 0.0)
     slope_scale = min(1.0, end_tidal_val / capno.PHASE_III_REF_ETCO2)
     slope = capno.PHASE_III_SLOPE * slope_scale * (1.0 + 3.5 * obstruction_val)
+    time_def_base = capno.PHASE_III_TIME_DEFICIT * slope_scale
+    time_def_obs = capno.PHASE_III_TIME_OBS_DEFICIT * obstruction_val * slope_scale
+    inv_time_tau = 1.0 / capno.PHASE_III_TIME_TAU
+    inv_time_obs_tau = 1.0 / capno.PHASE_III_TIME_OBS_TAU
     dead_space = capno.dead_space
-    phase_ii_vol = capno.PHASE_II_VOLUME
+    phase_ii_vol = capno.PHASE_II_VOLUME * (1.0 + 1.4 * obstruction_val)
+    phase_ii_cleft_vol = capno.PHASE_II_CLEFT_VOLUME * (1.0 + 1.4 * obstruction_val)
     min_flow_rate = capno.MIN_FLOW_L_S
     passive_creep_rate = capno.PASSIVE_CREEP_L_S
     analyzer_tau = capno.ANALYZER_TAU
-    port_wash_vol = capno.PORT_WASH_VOL
+    port_wash_vol = capno.PORT_WASH_VOL if cpr_oscillating else capno.PORT_WASH_LAMINAR_VOL
     stream_mix_vol = capno.STREAM_MIX_VOL
     stream_keep_frac = 1.0 - capno.STREAM_FRESH_FRAC
 
@@ -750,32 +795,40 @@ def step_capno_batch(
     next_t = substep_dt - 1e-9
     max_hold = substeps - 1
 
-    # Coalesce adjacent same-sign sub-samples per output bin when not oscillating under CPR.
+    # Coalesce adjacent flow-class-matched sub-samples per output bin when not oscillating under CPR.
     work_items: list[tuple[float, float]] | None = None
     if not cpr_oscillating:
         work_items = []
         work_append = work_items.append
         acc_d = 0.0
         acc_c = 0.0
-        acc_sign = 2
+        acc_cls = 9
         bin_end = substep_dt
         tot_t = 0.0
         for duration, change, _, _, _ in samples:
             if not (0.0 < duration < _inf and -_inf < change < _inf):
                 continue
-            sign = 1 if change > 0.0 else (-1 if change < 0.0 else 0)
-            if acc_d > 0.0 and (sign != acc_sign or tot_t + duration > bin_end + 1e-9):
+            rate = -change * port_share / duration
+            if rate > passive_creep_rate:
+                cls = 2
+            elif rate > min_flow_rate:
+                cls = 1
+            elif rate < -min_flow_rate:
+                cls = -2
+            else:
+                cls = 0
+            if acc_d > 0.0 and (cls != acc_cls or tot_t + duration > bin_end + 1e-9):
                 work_append((acc_d, acc_c))
                 acc_d = duration
                 acc_c = change
-                acc_sign = sign
+                acc_cls = cls
                 while bin_end <= tot_t + 1e-9:
                     bin_end += substep_dt
             else:
                 acc_d += duration
                 acc_c += change
-                if acc_sign == 2:
-                    acc_sign = sign
+                if acc_cls == 9:
+                    acc_cls = cls
             tot_t += duration
         if acc_d > 0.0:
             work_append((acc_d, acc_c))
@@ -785,6 +838,8 @@ def step_capno_batch(
     c_inhaled = capno._inhaled
     c_inhale_dur_s = capno._inhale_dur_s
     c_exhaled_alv = capno._exhaled_alveolar
+    c_exhale_t = capno._exhale_t
+    c_cleft_rem = capno._cleft_reentry_rem
     c_breath_vol = capno._breath_volume
     c_breath_idx = capno.breath_index
     c_exhaling = capno.exhaling
@@ -846,6 +901,8 @@ def step_capno_batch(
                 if is_fresh:
                     c_breath_vol = c_inhaled
                     c_exhaled_alv = 0.0
+                    c_exhale_t = 0.0
+                    c_cleft_rem = 0.0
                     c_breath_idx += 1
                     c_inhaled = 0.0
                     c_inhale_dur_s = 0.0
@@ -855,6 +912,13 @@ def step_capno_batch(
                     if c_inhaled <= 1e-9:
                         c_inhale_dur_s = 0.0
                 else:
+                    if (
+                        0.0 < c_inhaled <= 0.75 * dead_space
+                        and c_inhale_dur_s <= 0.65
+                        and c_exhaled_alv > dead_space
+                        and c_no_flow_s <= 1.5
+                    ):
+                        c_cleft_rem = c_inhaled + capno.PHASE_II_CLEFT_VOLUME
                     exh_alv = c_exhaled_alv - c_inhaled
                     c_exhaled_alv = exh_alv if exh_alv > 0.0 else 0.0
                     c_inhaled = 0.0
@@ -863,10 +927,17 @@ def step_capno_batch(
                 remaining = c_breath_vol - leaving - dead_space
                 if remaining < 0.0:
                     remaining = 0.0
-                pco2 = end_tidal_val - slope * remaining
+                t_mid = c_exhale_t + 0.5 * d
+                time_drop = time_def_base * _exp(-t_mid * inv_time_tau)
+                if time_def_obs > 0.0:
+                    time_drop += time_def_obs * _exp(-t_mid * inv_time_obs_tau)
+                pco2 = end_tidal_val - slope * remaining - time_drop
                 if pco2 < 0.0:
                     pco2 = 0.0
                 c_exhaled_alv += exhaled
+                c_exhale_t = c_exhale_t + d
+                if c_exhale_t > 60.0:
+                    c_exhale_t = 60.0
                 if col:
                     end_c = col[-1]
                     diff_c = end_c[1] - pco2
@@ -896,7 +967,12 @@ def step_capno_batch(
                     rem -= part
                     if slug[0] <= 1e-12:
                         col.popleft()
-                excess = c_win_vol - phase_ii_vol
+                cleft_active = c_cleft_rem > 0.0 and not cpr_oscillating
+                if cleft_active:
+                    rem_cleft = c_cleft_rem - exhaled
+                    c_cleft_rem = rem_cleft if rem_cleft > 0.0 else 0.0
+                eff_p2 = phase_ii_cleft_vol if cleft_active else phase_ii_vol
+                excess = c_win_vol - eff_p2
                 if excess > 0.0:
                     while excess > 1e-12 and win:
                         slug = win[0]
@@ -928,7 +1004,7 @@ def step_capno_batch(
                     inh_after > dead_space
                     and (not cpr_oscillating or inh_after > dead_space_cpr or c_inhale_dur_s >= 0.45)
                 )
-                if not cpr_oscillating or now_fresh:
+                if now_fresh:
                     if cpr_oscillating and not was_fresh:
                         col.clear()
                         col.append([c_col_len, 0.0])
@@ -945,10 +1021,14 @@ def step_capno_batch(
                     avg_wash = -_expm1(-xw) / xw if xw > 1e-6 else 1.0 - 0.5 * xw
                     sample = c_port_co2 * avg_wash
                     c_port_co2 *= _exp(-xw)
-                    xm = inhaled / stream_mix_vol
-                    avg_mix = -_expm1(-xm) / xm if xm > 1e-6 else 1.0 - 0.5 * xm
-                    c_enter = stream_keep_frac * c_reentry_co2 * avg_mix
-                    c_reentry_co2 *= _exp(-xm)
+                    if cpr_oscillating:
+                        xm = inhaled / stream_mix_vol
+                        avg_mix = -_expm1(-xm) / xm if xm > 1e-6 else 1.0 - 0.5 * xm
+                        c_enter = stream_keep_frac * c_reentry_co2 * avg_mix
+                        c_reentry_co2 *= _exp(-xm)
+                    else:
+                        c_enter = 0.0
+                        c_reentry_co2 = 0.0
                     if not (len(col) == 1 and col[0][1] == 0.0 and c_enter == 0.0):
                         shift_inward(col, inhaled, c_enter)
                     if win:
@@ -956,6 +1036,7 @@ def step_capno_batch(
                     c_win_vol = c_win_co2 = 0.0
             else:
                 if c_no_flow_s > 1.5:
+                    c_cleft_rem = 0.0
                     if d != last_nf_dt:
                         last_nf_dt = d
                         last_nf_decay = _exp(-d / 1.8)
@@ -1262,6 +1343,8 @@ def step_capno_batch(
     capno._inhaled = c_inhaled
     capno._inhale_dur_s = c_inhale_dur_s
     capno._exhaled_alveolar = c_exhaled_alv
+    capno._exhale_t = c_exhale_t
+    capno._cleft_reentry_rem = c_cleft_rem
     capno._breath_volume = c_breath_vol
     capno.breath_index = c_breath_idx
     capno.exhaling = c_exhaling

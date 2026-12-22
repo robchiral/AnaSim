@@ -1,31 +1,19 @@
 # VitalDB ventilation comparisons
 
-Generated 2026-12-18.
-
-These comparisons use 60 volume-control windows recorded on the Dräger Primus, from 1637 eligible
-unique-subject cases inside AnaSim's patient domain (general anesthesia, oral single-lumen tube, open surgery,
-supine; 53 fall inside the legacy-core age ≤ 70 / BMI ≤ 32 subset). Each case contributes one steady window
-during surgery. Another 12 windows were skipped because breaths did not peak at end-flow and exhale at
-the set inspiratory time (pressure-regulated breaths) or gave implausible mechanics.
-Fitted values use all 60 windows and are evaluated out-of-fold via 5-fold patient-grouped
-cross-validation. Values are median (IQR).
-
-Source: VitalDB (Lee et al., *Scientific Data*, 2022), used under CC BY-NC-SA 4.0 and its data use agreement.
+Generated 2026-12-22. 60 steady intraoperative Dräger Primus VCV windows from 1637 eligible supine open-surgery cases, with 53 in the legacy-core subset and 12 skipped for non-VCV shape or implausible mechanics. Parameters are fitted on all 60 windows and scored out-of-fold via fivefold patient-grouped CV; values are median (IQR).
 
 ## Settings
 
-| Setting | Recordings | AnaSim default |
+| Setting | Measured | AnaSim default |
 |---|---|---|
 | Inspiratory pause (% of Ti) | 10 (10–10) | 10 |
 | Pmax (cmH₂O) | 40.8 (40.8–40.8) | 40 |
 
-## Mechanics from the recorded airway pressure
+## Mechanics from recorded airway pressure
 
-Each case's resistance and compliance are set so that AnaSim's breath has the recorded end-of-flow
-drop and plateau. The other quantities are then predictions. Tissue viscoelasticity uses Jonson 1993
-(viscoelastic compliance four times static compliance, time constant 0.82 s) without fitting.
+R and C are matched to each case's end-of-flow drop and plateau; unfitted tissue viscoelasticity uses Jonson 1993 (`C_ve = 4 C_st`, `tau = 0.82 s`).
 
-| Quantity | Recordings | Single compartment | With tissue viscoelasticity |
+| Quantity | Measured | Single compartment | With tissue viscoelasticity |
 |---|---|---|---|
 | Resistance from end-of-flow drop (cmH₂O/(L/s)) | 9.58 (8.59–11.7) | matched | matched |
 | Plateau compliance (mL/cmH₂O) | 45.9 (35.2–56) | matched | matched |
@@ -41,7 +29,7 @@ Circuit limb resistance fitted on all windows (whole-breath RMSE): 1 0.425, 1.5 
 
 Airway sensor time constant fitted on all windows (transition RMSE): 10 ms 0.90, 15 ms 0.76, 20 ms 0.67, 25 ms 0.72, 30 ms 0.75, 40 ms 0.85. Best 20 ms; CV stability: 20 ms (4/5 folds), 25 ms (1/5 folds); AnaSim uses 20 ms.
 
-| Segment (5-fold out-of-fold, n=60) | Single compartment | With tissue viscoelasticity |
+| Segment (fivefold out-of-fold, n=60) | Single compartment (20 ms lag) | With tissue viscoelasticity (out-of-fold lag) |
 |---|---|---|
 | onset | 0.59 | 0.59 |
 | ramp | 0.43 | 0.34 |
@@ -54,41 +42,28 @@ Tissue viscoelasticity lowered whole-breath RMSE in 41 of 60 out-of-fold windows
 
 ## Pressure-control rise
 
-10-90% Paw rise of 40 recorded pressure-control breaths: 0.249 (0.213–0.283) s.
-AnaSim through the airway sensor: 0.15 s ramp 0.136 s, 0.2 s ramp 0.170 s, 0.25 s ramp 0.207 s, 0.3 s ramp 0.244 s, 0.35 s ramp 0.283 s. AnaSim uses a 0.28 s ramp.
+10-90% Paw rise of 40 recorded pressure-control breaths: 0.249 (0.213–0.283) s. AnaSim through the airway sensor: 0.15 s ramp 0.136 s, 0.2 s ramp 0.170 s, 0.25 s ramp 0.207 s, 0.3 s ramp 0.244 s, 0.35 s ramp 0.283 s. AnaSim uses a 0.28 s ramp.
 
 ## Capnogram shape
 
-Features come from the CO₂ track alone. Each capnograph parameter was fitted in turn on all windows
-to the one feature that it sets (median absolute error): ANALYZER_TAU 0.08: 0.153, 0.09: 0.120, 0.1: 0.087, 0.11: 0.053, 0.12: 0.031, 0.13: 0.038, 0.14: 0.065, 0.15: 0.091, 0.16: 0.120 (best 0.12); PHASE_II_VOLUME 0.05: 0.070, 0.075: 0.068, 0.1: 0.071, 0.125: 0.075, 0.15: 0.083, 0.175: 0.084, 0.2: 0.089, 0.25: 0.092 (best 0.075); PHASE_III_SLOPE 5: 1.893, 10: 1.313, 15: 0.805, 20: 1.006, 25: 1.055, 30: 1.302 (best 15).
-CV stability (5 folds): ANALYZER_TAU: 0.12 (4/5 folds), 0.13 (1/5 folds); PHASE_II_VOLUME: 0.075 (3/5 folds), 0.05 (2/5 folds); PHASE_III_SLOPE: 15 (5/5 folds).
-AnaSim uses ANALYZER_TAU 0.12 s, PHASE_II_VOLUME 0.1 L,
-and PHASE_III_SLOPE 15 mmHg/L. The out-of-fold check below uses each
-fold's training-fitted values and AnaSim's PBW-based series dead space (2.2 mL/kg PBW, unfitted).
+Features come from the CO₂ track alone. Each capnograph parameter was fitted in turn on all windows to the one feature that it sets (median absolute error): ANALYZER_TAU 0.08: 0.153, 0.09: 0.119, 0.1: 0.086, 0.11: 0.052, 0.12: 0.031, 0.13: 0.038, 0.14: 0.065, 0.15: 0.091, 0.16: 0.120 (best 0.12); PHASE_II_VOLUME 0.05: 0.072, 0.075: 0.074, 0.1: 0.076, 0.125: 0.080, 0.15: 0.085, 0.175: 0.087, 0.2: 0.087, 0.25: 0.097 (best 0.05); PHASE_III_SLOPE 5: 1.727, 10: 1.065, 15: 0.849, 20: 0.911, 25: 1.092, 30: 1.353 (best 15). CV stability (5 folds): ANALYZER_TAU: 0.12 (4/5 folds), 0.13 (1/5 folds); PHASE_II_VOLUME: 0.05 (3/5 folds), 0.125 (1/5 folds), 0.075 (1/5 folds); PHASE_III_SLOPE: 15 (5/5 folds). AnaSim uses ANALYZER_TAU 0.12 s, PHASE_II_VOLUME 0.1 L, and PHASE_III_SLOPE 15 mmHg/L. The out-of-fold check below uses each fold's training-fitted values and AnaSim's PBW-based series dead space (2.2 mL/kg PBW, unfitted).
 
-| Feature (5-fold out-of-fold, n=60) | Recordings | AnaSim | Paired difference |
+| Feature (fivefold out-of-fold, n=60) | Measured | Predicted | Paired difference |
 |---|---|---|---|
-| Fall 90-10% (s) | 0.423 (0.393–0.466) | 0.403 (0.403–0.403) | -0.012 (-0.0626–0.0179) |
-| Rise 10-90% (s) | 0.544 (0.495–0.613) | 0.507 (0.484–0.584) | -0.0176 (-0.0982–0.0522) |
-| Share of breath above 50% | 0.595 (0.574–0.614) | 0.606 (0.594–0.62) | 0.011 (-0.00171–0.0256) |
-| Phase III slope (% of plateau/s) | 3.14 (2.38–4.18) | 2.61 (1.88–3.35) | -0.569 (-1.55–0.134) |
+| Fall 90-10% (s) | 0.423 (0.393–0.466) | 0.404 (0.404–0.404) | -0.0112 (-0.0618–0.0185) |
+| Rise 10-90% (s) | 0.544 (0.495–0.613) | 0.514 (0.492–0.601) | 0.00099 (-0.0909–0.0691) |
+| Share of breath above 50% | 0.595 (0.574–0.614) | 0.608 (0.595–0.62) | 0.0121 (0.000198–0.0287) |
+| Phase III slope (% of plateau/s) | 3.14 (2.38–4.18) | 2.76 (1.94–3.53) | -0.393 (-1.29–0.313) |
 
 ## Compliance by patient
 
-Plateau compliance TV/(Pplat - PEEP) before incision in 2602 supine cases from numeric tracks:
-PEEP 0-2 32.8 (28–37.8), PEEP 4-6 47.7 (40.6–55.3) mL/cmH₂O.
+Plateau compliance TV/(Pplat - PEEP) before incision in 2602 supine cases from numeric tracks: PEEP 0-2 32.8 (28–37.8), PEEP 4-6 47.7 (40.6–55.3) mL/cmH₂O.
 
-log C = a + b log(PBW/60) + c (BMI - 23) + d PEEP over all cases (bootstrap 95% CI):
-b = 0.69 (0.64 to 0.74), c = -0.0230 (-0.0256 to -0.0209) per kg/m²,
-d = 0.072 (0.068 to 0.074) per cmH₂O. C at PBW 60 kg, BMI 23, PEEP 5:
-48.4 mL/cmH₂O. Age adds -0.0012 per year.
+log C = a + b log(PBW/60) + c (BMI - 23) + d PEEP over all cases (bootstrap 95% CI): b = 0.69 (0.64 to 0.74), c = -0.0230 (-0.0256 to -0.0209) per kg/m², d = 0.072 (0.068 to 0.074) per cmH₂O. C at PBW 60 kg, BMI 23, PEEP 5: 48.4 mL/cmH₂O. Age adds -0.0012 per year.
 
-5-fold out-of-fold cases at PEEP 4-6 (n = 1013), mean absolute error in mL/cmH₂O:
-constant 8.68, body-size fit 7.45,
-AnaSim 7.57 (median bias -1.84).
-AnaSim's default patient: static 54.8, plateau 48.8 mL/cmH₂O.
+Fivefold out-of-fold cases at PEEP 4-6 (n = 1013), mean absolute error in mL/cmH₂O: constant 8.68, body-size fit 7.45, AnaSim 7.57 (median bias -1.84). AnaSim's default patient: static 54.8, plateau 48.8 mL/cmH₂O.
 
-| Compliance subgroup (PEEP 4-6) | n | Recorded (mL/cmH₂O) | AnaSim MAE | AnaSim median bias |
+| Compliance subgroup (PEEP 4-6) | n | Measured (mL/cmH₂O) | AnaSim MAE | AnaSim median bias |
 |---|---:|---|---:|---:|
 | Legacy core (open supine, age ≤ 70, BMI ≤ 32) | 397 | 46.3 (39.8–53.9) | 7.64 | -1.07 |
 | BMI under 30 | 956 | 48.3 (41.3–55.9) | 7.73 | -2.00 |
@@ -98,36 +73,36 @@ AnaSim's default patient: static 54.8, plateau 48.8 mL/cmH₂O.
 
 ### Settled `LungAeration` compliance and driving pressure across PEEP
 
-Each supine case is settled for 5 min at its recorded pre-incision PEEP and tidal volume through
-`LungAeration` and `RespiratoryMechanics` (unfitted against PEEP 0-2).
+Each supine case is settled for 5 min at its recorded pre-incision PEEP and tidal volume through `LungAeration` and `RespiratoryMechanics` (unfitted against PEEP 0-2).
 
-| Subgroup | n | Recorded C (mL/cmH₂O) | AnaSim C (mL/cmH₂O) | C MAE | C bias | Recorded ΔP (cmH₂O) | AnaSim ΔP (cmH₂O) | ΔP bias |
+| Subgroup | n | Measured C (mL/cmH₂O) | Predicted C (mL/cmH₂O) | C MAE | C bias | Measured ΔP (cmH₂O) | Predicted ΔP (cmH₂O) | ΔP bias |
 |---|---:|---|---|---:|---:|---|---|---:|
 | PEEP 0-2 cmH₂O (all) | 1533 | 32.8 (28–37.8) | 32.8 (29.5–35.7) | 4.04 | -0.19 | 11.2 (10.2–13.3) | 11.5 (10.6–12.5) | +0.12 |
-| PEEP 4-6 cmH₂O (all) | 1013 | 47.7 (40.6–55.3) | 45.8 (41.3–49.7) | 7.50 | -1.90 | 10.2 (8.16–11.2) | 10.2 (9.3–11.3) | +0.48 |
+| PEEP 4-6 cmH₂O (all) | 1013 | 47.7 (40.6–55.3) | 45.8 (41.3–49.7) | 7.50 | -1.90 | 10.2 (8.16–11.2) | 10.2 (9.3–11.3) | +0.49 |
 | PEEP 0-2, BMI >= 30 | 66 | 25.2 (22–29.1) | 25.8 (23.6–28.4) | 3.12 | +1.23 | 15.3 (13.3–16.3) | 14.3 (12.9–15.9) | -0.67 |
-| PEEP 4-6, BMI >= 30 | 57 | 36.2 (32.1–42.6) | 35.2 (33.4–38.6) | 4.77 | -1.25 | 13.3 (11.2–15.3) | 13.8 (12.2–15.1) | +0.51 |
-| PEEP 4-6, PFT Normal | 838 | 47.8 (40.8–55.4) | 45 (40.5–49.3) | 7.30 | -2.53 | 10.2 (8.16–11.2) | 10.3 (9.38–11.5) | +0.57 |
-| PEEP 4-6, PFT Obstructive | 126 | 48.7 (42.1–57.7) | 48.6 (45.6–51.8) | 8.58 | -1.31 | 9.18 (8.16–11.2) | 9.72 (8.84–10.6) | +0.23 |
+| PEEP 4-6, BMI >= 30 | 57 | 36.2 (32.1–42.6) | 35.2 (33.4–38.6) | 4.77 | -1.27 | 13.3 (11.2–15.3) | 13.8 (12.2–15.1) | +0.52 |
+| PEEP 4-6, PFT Normal | 838 | 47.8 (40.8–55.4) | 45 (40.5–49.2) | 7.30 | -2.54 | 10.2 (8.16–11.2) | 10.3 (9.39–11.5) | +0.57 |
+| PEEP 4-6, PFT Obstructive | 126 | 48.7 (42.1–57.7) | 48.6 (45.6–51.8) | 8.58 | -1.30 | 9.18 (8.16–11.2) | 9.73 (8.83–10.6) | +0.23 |
 
 ## Airway resistance by patient (VCV waveform cohort)
 
-Recorded inspiratory resistance from the waveform end-of-flow drop versus `Patient.airway_resistance()`.
+Measured inspiratory resistance from the waveform end-of-flow drop versus `Patient.airway_resistance()`.
 
-| Resistance subgroup | n | Recorded R (cmH₂O/(L/s)) | AnaSim R (cmH₂O/(L/s)) | MAE | Median bias |
+| Resistance subgroup | n | Measured R (cmH₂O/(L/s)) | Predicted R (cmH₂O/(L/s)) | MAE | Median bias |
 |---|---:|---|---|---:|---:|
-| All VCV windows | 60 | 9.58 (8.59–11.7) | 10 (10–10) | 1.95 | +0.42 |
-| BMI under 30 | 56 | 9.45 (8.56–11.4) | 10 (10–10) | 1.95 | +0.55 |
-| BMI 30 and over | 4 | 11.8 (11.2–12.9) | 10.7 (10.4–10.9) | 1.98 | -0.97 |
-| PFT Normal | 52 | 9.74 (8.56–11.7) | 10 (10–10) | 2.03 | +0.26 |
-| PFT Obstructive | 6 | 9.21 (8.99–9.57) | 10 (10–10) | 1.14 | +0.79 |
+| All VCV windows | 60 | 9.58 (8.59–11.7) | 10.3 (9.96–10.3) | 1.94 | +0.55 |
+| BMI under 30 | 56 | 9.45 (8.56–11.4) | 10.3 (9.96–10.3) | 1.94 | +0.61 |
+| BMI 30 and over | 4 | 11.8 (11.2–12.9) | 10.8 (10.7–11) | 1.92 | -0.70 |
+| PFT Normal | 52 | 9.74 (8.56–11.7) | 10.3 (9.96–10.3) | 2.03 | +0.52 |
+| PFT Obstructive | 6 | 9.21 (8.99–9.57) | 9.96 (9.96–9.96) | 1.06 | +0.75 |
 
 ## End-tidal O₂
 
-| | Recordings | AnaSim |
+| | Measured | Predicted |
 |---|---|---|
-| FiO₂ (%) | 35 (34–36) | 36.1 (34.8–36.8) |
-| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.77 (5.34–6.84) |
+| FiO₂ (%) | 35 (34–36) | 36.1 (34.7–36.8) |
+| FiO₂ - EtO₂ (%) | 6 (5–6) | 5.76 (5.33–6.84) |
 
-Paired difference, AnaSim minus recorded: 0.322 (-0.389–1.22); mean absolute 0.90
-percentage points (the Primus reports whole percent).
+Paired difference, predicted minus measured: 0.319 (-0.399–1.21); mean absolute 0.90 percentage points (the Primus reports whole percent).
+
+Source: [VitalDB](https://doi.org/10.1038/s41597-022-01411-5), Lee et al., *Scientific Data* 2022, CC BY 4.0.

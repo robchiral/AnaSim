@@ -234,9 +234,44 @@ class Patient:
             frc *= (11.97 * math.exp(-0.096 * self.bmi) + 0.46) / (11.97 * math.exp(-0.096 * 32.0) + 0.46)
         return frc * (1.0 + self.copd_severity) * self.pregnancy.frc
 
-    def airway_resistance(self) -> float:
-        """Airway and tube resistance, cmH2O/(L/s); the BMI slope above 32 follows Pelosi 1998."""
+    def intrinsic_airway_resistance(self) -> float:
+        """Patent native upper- and lower-airway linear resistance (K1), cmH2O/(L/s).
+
+        Supraglottic airways bypass nasal/pharyngeal resistance and avoid narrow-lumen
+        endotracheal tube turbulence and tracheal reflex bronchomotor tone (Berry 1999;
+        Wright 1989; Guttmann 1993; Jonson 1993); the BMI slope above 32 follows Pelosi 1998.
+        """
         return 10.0 + 0.23 * max(0.0, self.bmi - 32.0) + COPD_RESISTANCE * self.copd_severity
+
+    def device_rohrer_k2(self, airway: str = "ETT") -> tuple[float, float]:
+        """Inspiratory and expiratory Rohrer quadratic device coefficients (K2I, K2E), cmH2O/(L/s)^2.
+
+        Anchored to Wright 1989 Table 1 dynamic two-term Rohrer fits (8.0-8.5 mm ID
+        male, 7.0-7.5 mm ID female, 6.0 mm ID cricothyrotomy) with Guttmann 1993
+        inspiratory-to-expiratory expansion asymmetry and Berry 1999 LMA measurements.
+        Native unintubated airways (NONE, MASK) have no artificial tube (0.0, 0.0).
+        """
+        mode = airway.strip().upper()
+        if mode == "ETT":
+            return (2.4, 2.0) if self.sex == "male" else (3.2, 2.7)
+        if mode == "SGA":
+            return (0.8, 0.8)
+        if mode == "FONA":
+            return (7.9, 6.8)
+        return (0.0, 0.0)
+
+    def airway_resistance(self, flow_l_s: float = 0.38, airway: str = "ETT") -> float:
+        """Effective inspiratory airway and device resistance at flow_l_s, cmH2O/(L/s)."""
+        mode = airway.strip().upper()
+        r_lin = self.intrinsic_airway_resistance()
+        if mode == "ETT":
+            r_lin = max(1.0, r_lin - 0.95)
+        elif mode == "SGA":
+            r_lin = max(1.0, r_lin - 4.5)
+        elif mode == "FONA":
+            r_lin = max(1.0, r_lin) + 3.0
+        k2_insp, _ = self.device_rohrer_k2(mode)
+        return r_lin + k2_insp * abs(flow_l_s)
 
     def max_inspiratory_pressure(self) -> float:
         """Unfatigued maximal inspiratory pressure from FRC (cmH2O).

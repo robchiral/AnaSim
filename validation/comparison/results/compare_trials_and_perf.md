@@ -1,17 +1,10 @@
-# Head-to-head prospective clinical trials and performance benchmark
+# Head-to-head published clinical studies and performance benchmark
 
-Generated 2026-12-19.
+Generated 2026-12-19. These 20 TIVA studies (30 arms) and 5 N₂O-free sevoflurane studies (8 endpoints) served as calibration constraints for AnaSim (calibrated). All endpoints are expressed as percentage change from baseline with protocol-matched airway, PEEP, fluid preload, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB `ART_SBP` residuals for Sjøen 2023, 2024, and 2026 nadirs). Discrepancy-adjusted standardized errors use `z = (predicted - measured) / sqrt(SE^2 + tau^2)` at `tau = 3` percentage points, with equal study weight `w_i = 1 / k` across `k` arms per study. PAS 2.0 and AReS output MAP only and are omitted from SAP-only arms.
 
-## 1. Controlled prospective TIVA trials (20 studies, 30 arms)
+## 1. Published TIVA clinical studies (20 studies, 30 arms)
 
-All endpoints are expressed on a unified percentage-change-from-baseline scale with protocol-matched
-airway/PEEP, preloads, TCI models, and empirical VitalDB measurement-noise operators (cuff within-patient
-SD 6.02 mmHg for Morley 2010; detrended 90-s VitalDB ART_SBP residuals for Sjøen 2023/2024/2026 10-s/5-s
-nadirs). Discrepancy-aware standardized errors use `z = (model - obs) / sqrt(SE^2 + tau^2)` at `tau = 3`
-percentage points, with equal trial weight `w_i = 1 / k` across `k` arms per trial. PAS 2.0 and AReS
-output MAP only and are excluded from SAP-only studies in cross-simulator summaries.
-
-| Trial | n (w) | Observed | AnaSim (default) | AnaSim (Su 2023) | PAS (Su) | PAS (VitalDB) | AReS (shipped) | AReS (corrected) |
+| Study | n (w) | Reported | AnaSim (calibrated) | AnaSim (Su) | PAS 2.0 (Su) | PAS 2.0 (VitalDB) | AReS (as released) | AReS (corrected) |
 |---|---:|---|---|---|---|---|---|---|
 | Bolliger 2011 (remifentanil-only Minto Ce 2.0 ng/mL, age 26) | 12 (1.00) | +3.8% (79->82 mmHg, SE 4.2%) | +1.3% (z=-0.49) | -2.6% (z=-1.24) | -4.6% (z=-1.62) | -5.2% (z=-1.74) | +10.0% (z=+1.20) | -4.8% (z=-1.66) |
 | Noseir 2003 (remifentanil-only Study 2 normocapnic 2 ng/mL, age 24) | 7 (0.50) | -2.5% (88.2->86.0 mmHg, SE 4.4%) | -4.3% (z=-0.33) | -9.7% (z=-1.35) | -4.8% (z=-0.42) | -5.4% (z=-0.54) | -1.0% (z=+0.29) | -4.6% (z=-0.40) |
@@ -46,25 +39,25 @@ output MAP only and are excluded from SAP-only studies in cross-simulator summar
 
 ### Summary across all 20 TIVA studies (30 arms; AnaSim configurations)
 
-| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |
+| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \|z\|<=2 | \|z\|<=3 | max \|z\| |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| AnaSim (default) | 49.35 | 2.47 | 2.36 | 5.23 | +2.65 | 21/30 | 30/30 | 2.94 |
-| AnaSim (Su 2023) | 109.68 | 5.48 | 6.29 | 8.06 | -5.80 | 21/30 | 27/30 | 6.90 |
+| AnaSim (calibrated) | 49.35 | 2.47 | 2.36 | 5.23 | +2.65 | 21/30 | 30/30 | 2.94 |
+| AnaSim (Su) | 109.68 | 5.48 | 6.29 | 8.06 | -5.80 | 21/30 | 27/30 | 6.90 |
 
 ### Summary across matched MAP-reporting TIVA studies (13 studies, 17 arms; all simulators)
 
-| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |
+| Simulator | J_TIVA_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \|z\|<=2 | \|z\|<=3 | max \|z\| |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| AnaSim (default) | 29.29 | 2.25 | 2.42 | 5.21 | +3.02 | 14/17 | 17/17 | 2.64 |
-| AnaSim (Su 2023) | 88.83 | 6.83 | 7.29 | 8.76 | -5.80 | 13/17 | 14/17 | 6.90 |
-| PAS (Su) | 57.94 | 4.46 | 4.79 | 6.98 | -2.85 | 12/17 | 15/17 | 4.34 |
-| PAS (VitalDB) | 91.24 | 7.02 | 7.48 | 11.01 | +6.63 | 12/17 | 14/17 | 5.28 |
-| AReS (shipped) | 56.61 | 4.35 | 4.67 | 7.20 | +2.53 | 15/17 | 15/17 | 4.78 |
+| AnaSim (calibrated) | 29.29 | 2.25 | 2.42 | 5.21 | +3.02 | 14/17 | 17/17 | 2.64 |
+| AnaSim (Su) | 88.83 | 6.83 | 7.29 | 8.76 | -5.80 | 13/17 | 14/17 | 6.90 |
+| PAS 2.0 (Su) | 57.94 | 4.46 | 4.79 | 6.98 | -2.85 | 12/17 | 15/17 | 4.34 |
+| PAS 2.0 (VitalDB) | 91.24 | 7.02 | 7.48 | 11.01 | +6.63 | 12/17 | 14/17 | 5.28 |
+| AReS (as released) | 56.61 | 4.35 | 4.67 | 7.20 | +2.53 | 15/17 | 15/17 | 4.78 |
 | AReS (corrected) | 40.95 | 3.15 | 3.41 | 6.16 | +0.26 | 12/17 | 16/17 | 3.26 |
 
-## 2. Controlled N2O-free sevoflurane trials (5 studies, 8 steady-state endpoints)
+## 2. Published N₂O-free sevoflurane studies (5 studies, 8 steady-state endpoints)
 
-| Trial | n (w) | Observed | AnaSim (default) | AnaSim (Su 2023) |
+| Study | n (w) | Reported | AnaSim (calibrated) | AnaSim (Su) |
 |---|---:|---|---|---|
 | Malan 1995 (sevoflurane 1.0 MAC / 2.05% ET, age 26) | 7 (0.50) | -30.4% (92->64 mmHg, SE 2.2%) | -24.0% (z=+1.72, ET 2.06%) | -22.0% (z=+2.25, ET 2.06%) |
 | Malan 1995 (sevoflurane 1.5 MAC / 3.075% ET, age 26) | 7 (0.50) | -37.6% (92->57.4 mmHg, SE 2.2%) | -33.0% (z=+1.23, ET 3.08%) | -28.7% (z=+2.39, ET 3.08%) |
@@ -75,10 +68,10 @@ output MAP only and are excluded from SAP-only studies in cross-simulator summar
 | Nagasaki 2001 (sevoflurane 2.00% ET 20 min, age 23) | 10 (1.00) | -26.2% (126->93 mmHg, SE 1.51%) | -24.2% (z=+0.59, ET 2.01%) | -23.9% (z=+0.67, ET 2.01%) |
 | Umehara 2006 (sevoflurane 2.00% ET 30 min, age 24) | 11 (1.00) | -17.8% (118->97 mmHg, SE 1.02%) | -24.2% (z=-2.02, ET 2.00%) | -24.1% (z=-1.99, ET 2.00%) |
 
-| Simulator | J_sevo_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | |z|<=2 | |z|<=3 | max |z| |
+| Simulator | J_sevo_lit (tau=3) | Per study | Cluster-wt / cluster | tau_hat (%) | Bias (%) | \|z\|<=2 | \|z\|<=3 | max \|z\| |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| AnaSim (default) | 8.16 | 1.63 | 1.68 | 4.06 | +1.55 | 7/8 | 8/8 | 2.02 |
-| AnaSim (Su 2023) | 12.80 | 2.56 | 3.22 | 5.63 | +2.78 | 5/8 | 8/8 | 2.39 |
+| AnaSim (calibrated) | 8.16 | 1.63 | 1.68 | 4.06 | +1.55 | 7/8 | 8/8 | 2.02 |
+| AnaSim (Su) | 12.80 | 2.56 | 3.22 | 5.63 | +2.78 | 5/8 | 8/8 | 2.39 |
 
 ## 3. Computational performance (60-minute TIVA patient simulation)
 
@@ -87,4 +80,4 @@ output MAP only and are excluded from SAP-only studies in cross-simulator summar
 | AnaSim (full multi-system engine, headless, dt=1 s) | 4.229 | 851x |
 | AnaSim (full engine + 100 Hz monitor waveforms, dt=1 s) | 6.338 | 568x |
 | PAS 2.0 (PK + Su hemo full_sim, dt=1 s) | 1.214 | 2966x |
-| AReS (as shipped Simulator, t_s=5 s) | 0.742 | 4853x |
+| AReS (as released Simulator, t_s=5 s) | 0.742 | 4853x |

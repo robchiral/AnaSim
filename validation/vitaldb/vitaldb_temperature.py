@@ -125,13 +125,10 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
     lines = report_header("VitalDB intraoperative core temperature", settings) + [
-        "## Methods", "",
-        "Compares recorded Solar8000/BT changes 30 and 60 minutes after probe equilibration",
-        "(5 min after first reading >= 35.5 C) across retained TIVA and sevoflurane cases",
-        "against AnaSim's ThermalModel both without and with active forced-air warming",
-        "(warming status is not logged in VitalDB).", "",
+        "Measured `Solar8000/BT` cohort mean changes 30 and 60 min after equilibration, starting 5 min after the first reading >= 35.5 °C, against `ThermalModel` unwarmed and forced-air warmed bounds. Warming status is unlogged in VitalDB.",
+        "",
         f"Eligible retained cases with BT track: {data['eligible']}. Retained with 60-min curve: {len(rows)}.", "",
-        "| Subgroup | n | Recorded d60, C (95% CI) | Unwarmed model d60 (C) | Forced-air model d60 (C) | Recorded d30 (C) |",
+        "| Subgroup | n | Measured mean d60, °C (95% CI) | Unwarmed predicted mean d60 (°C) | Forced-air predicted mean d60 (°C) | Measured mean d30 (°C) |",
         "|---|---:|---|---|---|---|",
     ]
     groups = [
@@ -161,8 +158,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         )
         lines += [
             "",
-            f"Median equilibrated starting core temperature: {np.median([r['t0'] for r in rows]):.2f} C. "
-            f"Share of patients within [unwarmed, forced-air warmed] +/- 0.1 C at 60 min: "
+            f"Median equilibrated starting core temperature: {np.median([r['t0'] for r in rows]):.2f} °C. "
+            f"Share of patients within [unwarmed, forced-air warmed] ± 0.1 °C at 60 min: "
             f"{inside}/{len(rows)} ({100.0 * inside / len(rows):.0f}%).",
         ]
     lines += report_footer(data["exclusions"])

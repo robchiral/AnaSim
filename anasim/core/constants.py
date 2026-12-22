@@ -65,7 +65,7 @@ class AirwayTuning:
     laryngospasm_tau_off: float = 8.0
     # Added resistance at full severity, cmH2O/(L/s).
     upper_resistance_gain: float = 40.0
-    bronch_resistance_gain: float = 21.0
+    bronch_resistance_gain: float = 20.1
     # Epinephrine bronchodilation (Larsson 1985); C50 and maximum are calibrated.
     epi_bronchodilation_c50: float = 1.0  # ng/mL
     epi_bronchodilation_max: float = 0.9

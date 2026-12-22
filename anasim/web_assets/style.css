@@ -855,7 +855,7 @@ kbd {
   --numeric-width: clamp(160px, 11.5vw, 210px);
   --sub-numeric-width: clamp(82px, 5.6vw, 98px);
   --num-sub: clamp(20px, 1.8vw, 30px);
-  --side-width: clamp(250px, 19vw, 400px);
+  --side-width: clamp(300px, 23vw, 480px);
   --lane-min: 70px;
   display: flex;
   flex-direction: column;
@@ -1236,6 +1236,7 @@ kbd {
   border-left: 1px solid var(--monitor-rule);
 }
 .machine-side figure { margin: 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#machine-loops { gap: var(--sp-1) 6px; padding: 24px 6px var(--sp-1); }
 .machine-side canvas { width: 100%; display: block; flex: 1; height: 0; min-height: 0; }
 .machine-side figcaption { color: var(--text-dim); font-size: var(--text-xs); line-height: 16px; }
 
@@ -1848,16 +1849,28 @@ kbd {
 .ecmo-actions,
 .ecmo-cpb-controls { display: grid; gap: var(--control-gap); }
 .ecmo-stop-btn { margin-top: var(--sp-1); }
-.ecmo-readout {
-  margin: 0;
-  padding: var(--sp-2);
-  background: var(--well);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
+.ecmo-readout { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--sp-2); margin: 0; }
+.ecmo-readout dt { color: var(--text-dim); font-size: var(--text-xs); white-space: nowrap; }
+.ecmo-readout dd { margin: 0; font-size: var(--text-value); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ecmo-readout dd small { color: var(--text-dim); font-size: var(--text-xs); }
+.ecmo-readout dd.bad,
+.ecmo-warning { color: var(--danger-soft); }
+.ecmo-warning { margin: 0; font-size: var(--text-sm); font-weight: 600; }
+#ecmo-lv-vent-row[hidden] + #ecmo-sevo-row { grid-column: 1 / -1; }
+.gas-supply-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 72px 76px;
+  align-items: center;
+  gap: var(--control-gap);
 }
-.ecmo-readout.bad { border-color: var(--danger); color: var(--danger-soft); font-weight: 600; }
+.gas-supply-head { color: var(--text-dim); font-size: var(--text-xs); text-align: right; }
+.gas-supply-head:first-child { grid-column: 1; text-align: left; }
+.gas-supply-name { grid-column: 1; color: var(--text-secondary); font-size: var(--text-base); font-weight: 500; }
+.gas-supply-grid output { color: var(--text-dim); font-size: var(--text-value); font-variant-numeric: tabular-nums; text-align: right; }
+.gas-supply-grid output.in-use { color: var(--text); }
+.gas-supply-grid output.bad { color: var(--danger-soft); }
+.gas-supply-grid .btn { padding: 0 var(--sp-1); }
+.gas-supply-grid .btn.toggle { margin-left: var(--sp-2); }
 
 /* --- Bedside exam & labs ------------------------------------------ */
 
@@ -1865,9 +1878,6 @@ kbd {
   list-style: none;
   margin: var(--sp-2) 0 0;
   padding: 0;
-  max-height: 200px;
-  overflow-y: auto;
-  scrollbar-width: thin;
 }
 .exam-log li {
   display: grid;
@@ -1902,9 +1912,10 @@ kbd {
 .labs-order-grid .span-full { grid-column: 1 / -1; }
 .abg-results { overflow-x: auto; scrollbar-width: thin; }
 .abg-results table { min-width: 100%; border-collapse: collapse; font-size: var(--text-base); }
-.abg-results caption { caption-side: bottom; padding-top: var(--sp-2); color: var(--text-dim); font-size: var(--text-sm); text-align: left; }
 .abg-results th,
 .abg-results td { padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--border-subtle); text-align: right; white-space: nowrap; }
+.rotem-results th,
+.rotem-results td { padding-inline: 2px; }
 .abg-results thead th { color: var(--text-dim); font-weight: 500; }
 .abg-results tbody th { position: sticky; left: 0; padding-left: 0; background: var(--panel); color: var(--text-secondary); font-weight: 500; text-align: left; }
 .abg-results thead th:first-child { position: sticky; left: 0; padding-left: 0; background: var(--panel); text-align: left; }
@@ -1913,13 +1924,19 @@ kbd {
 .abg-high { color: var(--danger-soft); font-weight: 600; }
 .abg-low { color: var(--warning); font-weight: 600; }
 .abg-flag { margin-left: var(--sp-1); font-size: var(--text-xs); font-weight: 600; }
-.rotem-summary { margin: 0 0 var(--sp-2); color: var(--text-dim); font-size: var(--text-sm); }
-.rotem-traces { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-1); margin-bottom: var(--sp-2); }
-.rotem-trace { background: var(--well); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-1) var(--sp-2); }
-.rotem-trace-label { display: block; font-size: var(--text-xs); color: var(--text-dim); margin-bottom: 2px; }
-.rotem-trace svg { display: block; width: 100%; height: 36px; }
+.lab-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+.lab-status,
+.rotem-ranges > summary { color: var(--text-dim); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.rotem-summary { margin: 0 0 var(--sp-2); color: var(--warning); font-size: var(--text-sm); }
+.rotem-traces { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-1); margin-bottom: var(--sp-1); }
+.rotem-trace { background: var(--well); border-radius: var(--radius); padding: var(--sp-1) 6px; }
+.rotem-trace-label { display: block; font-size: var(--text-xs); color: var(--text-dim); }
+.rotem-trace svg { display: block; width: 100%; height: 44px; }
+.rotem-trace svg * { vector-effect: non-scaling-stroke; }
 .rotem-axis { stroke: var(--border-subtle); stroke-width: 1; }
-.rotem-playhead { stroke: var(--text-dim); stroke-width: 1; stroke-dasharray: 2 2; }
+.rotem-ranges > summary { display: flex; justify-content: space-between; padding: var(--sp-2) 0 0; cursor: pointer; }
+.rotem-ranges > summary > span:first-child { text-decoration: underline; text-underline-offset: 2px; }
+.rotem-ranges table { margin-top: var(--sp-1); font-size: var(--text-sm); }
 .rotem-pending-val { color: var(--text-dim); }
 
 /* --- Events ------------------------------------------------------- */
@@ -1953,8 +1970,9 @@ kbd {
 }
 .event-section[data-active="true"] > summary > output { grid-column: 2; color: var(--warning); }
 .event-controls { display: grid; gap: var(--sp-2); padding: var(--sp-1) 0 var(--sp-2); }
-.event-controls > .inline { grid-template-columns: minmax(0, 1fr) 152px; }
-.event-controls > .inline > .btn { padding-inline: var(--sp-2); }
+.event-controls > .inline-action-field { grid-template-columns: minmax(0, 1fr) 136px; }
+.event-controls > .inline-action-field > .btn { padding-inline: var(--sp-2); }
+.pipeline-faults { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 /* --- Scenario panel ----------------------------------------------- */
 

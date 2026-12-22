@@ -226,16 +226,13 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
 def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
-    lines = report_header("VitalDB sevoflurane to BIS validation", settings) + [
-        "## Methods", "",
-        "Replays recorded end-tidal sevoflurane (Primus/EXP_SEVO) through VolatilePK cerebral equilibration",
-        "and optional remifentanil infusions through RemifentanilPKEleveld into BISModel without fitting",
-        "parameters or offsets. Evaluates surgical maintenance (>= 15 min after incision to opend, SQI >= 90,",
-        "EtSevo >= 0.4%) and post-surgery washout against recorded BIS/BIS and a constant BIS=40 comparator.", "",
+    lines = report_header("VitalDB sevoflurane to BIS evaluation", settings) + [
+        "Unfitted replay of recorded `EXP_SEVO` and optional remifentanil infusions into `BISModel` during surgical maintenance from 15 min after incision with SQI >= 90 and EtSevo >= 0.4 vol%, plus emergence washout against a constant BIS=40 comparator. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
+        "",
         f"Eligible candidates: {data['eligible']}. Retained: {len(rows)} "
         f"({sum(1 for r in rows if r['has_remi'])} with remifentanil, {sum(1 for r in rows if not r['has_remi'])} without).", "",
-        "## Surgical maintenance BIS (predicted minus recorded)", "",
-        "| Subgroup | n | Median EtMAC | Recorded / Model BIS | Bias (95% CI) | MAE (95% CI) | Comparator MAE (BIS=40) |",
+        "## Surgical maintenance BIS (predicted minus measured)", "",
+        "| Subgroup | n | Median brain MAC | Measured / Predicted BIS | Bias (95% CI) | MAE (95% CI) | Comparator MAE (BIS=40) |",
         "|---|---:|---:|---|---|---|---|",
     ]
     groups = [
@@ -248,9 +245,9 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         ("Age 70 and over", [r for r in rows if r["age"] >= 70]),
         ("BMI under 30", [r for r in rows if r["bmi"] < 30]),
         ("BMI 30 and over", [r for r in rows if r["bmi"] >= 30]),
-        ("EtMAC under 0.85", [r for r in rows if r["median_mac"] < 0.85]),
-        ("EtMAC 0.85-1.05", [r for r in rows if 0.85 <= r["median_mac"] < 1.05]),
-        ("EtMAC 1.05 and over", [r for r in rows if r["median_mac"] >= 1.05]),
+        ("Brain MAC under 0.85", [r for r in rows if r["median_mac"] < 0.85]),
+        ("Brain MAC 0.85-1.05", [r for r in rows if 0.85 <= r["median_mac"] < 1.05]),
+        ("Brain MAC 1.05 and over", [r for r in rows if r["median_mac"] >= 1.05]),
     ]
     for label, g in groups:
         if len(g) < 3:

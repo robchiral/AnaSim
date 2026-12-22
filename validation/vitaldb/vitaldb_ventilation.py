@@ -13,7 +13,7 @@ Calibration parameters are evaluated with patient-grouped k-fold cross-validatio
 (reporting out-of-fold metrics and per-fold stability) and fitted on 100% of
 collected VitalDB windows.
 
-Data: VitalDB (Lee 2022; CC BY-NC-SA 4.0 with a data use
+Data: VitalDB (Lee 2022; CC BY 4.0 with a data use
 agreement). Tracks download on first use into validation/vitaldb/.vitaldb_cache.
 
     python -m validation.vitaldb.vitaldb_ventilation [--cases 60] [--compliance-cases 0] [--folds 5]
@@ -56,6 +56,7 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     CM_PER_MBAR,
     DEFAULT_WORKERS,
+    SOURCE,
     WAVE_DT,
     domain_cases,
     is_legacy_core,
@@ -931,35 +932,25 @@ def main() -> None:
     improved = sum(v < s for s, v in zip(single_all["whole"], viscous_oof["whole"], strict=True))
     settings = ventilator.VentSettings()
     n_legacy = sum(1 for w in cases if is_legacy_core(w["case"]))
+    fold_adj = "fivefold" if args.folds == 5 else f"{args.folds}-fold"
+    fold_cap = "Fivefold" if args.folds == 5 else f"{args.folds}-fold"
     lines = [
         "# VitalDB ventilation comparisons",
         "",
-        f"Generated {datetime.now(UTC).date().isoformat()}.",
-        "",
-        f"These comparisons use {len(cases)} volume-control windows recorded on the Dräger Primus, from {len(candidates)} eligible",
-        "unique-subject cases inside AnaSim's patient domain (general anesthesia, oral single-lumen tube, open surgery,",
-        f"supine; {n_legacy} fall inside the legacy-core age ≤ 70 / BMI ≤ 32 subset). Each case contributes one steady window",
-        f"during surgery. Another {rejected} windows were skipped because breaths did not peak at end-flow and exhale at",
-        "the set inspiratory time (pressure-regulated breaths) or gave implausible mechanics.",
-        f"Fitted values use all {len(cases)} windows and are evaluated out-of-fold via {args.folds}-fold patient-grouped",
-        "cross-validation. Values are median (IQR).",
-        "",
-        "Source: VitalDB (Lee et al., *Scientific Data*, 2022), used under CC BY-NC-SA 4.0 and its data use agreement.",
+        f"Generated {datetime.now(UTC).date().isoformat()}. {len(cases)} steady intraoperative Dräger Primus VCV windows from {len(candidates)} eligible supine open-surgery cases, with {n_legacy} in the legacy-core subset and {rejected} skipped for non-VCV shape or implausible mechanics. Parameters are fitted on all {len(cases)} windows and scored out-of-fold via {fold_adj} patient-grouped CV; values are median (IQR).",
         "",
         "## Settings",
         "",
-        "| Setting | Recordings | AnaSim default |",
+        "| Setting | Measured | AnaSim default |",
         "|---|---|---|",
         f"| Inspiratory pause (% of Ti) | {quartiles([w['SET_INSP_PAUSE'] for w in cases])} | {settings.pause:g} |",
         f"| Pmax (cmH₂O) | {quartiles([w['SET_PIP'] * CM_PER_MBAR for w in cases])} | {settings.p_max:g} |",
         "",
-        "## Mechanics from the recorded airway pressure",
+        "## Mechanics from recorded airway pressure",
         "",
-        "Each case's resistance and compliance are set so that AnaSim's breath has the recorded end-of-flow",
-        "drop and plateau. The other quantities are then predictions. Tissue viscoelasticity uses Jonson 1993",
-        "(viscoelastic compliance four times static compliance, time constant 0.82 s) without fitting.",
+        "R and C are matched to each case's end-of-flow drop and plateau; unfitted tissue viscoelasticity uses Jonson 1993 (`C_ve = 4 C_st`, `tau = 0.82 s`).",
         "",
-        "| Quantity | Recordings | Single compartment | With tissue viscoelasticity |",
+        "| Quantity | Measured | Single compartment | With tissue viscoelasticity |",
         "|---|---|---|---|",
         f"| Resistance from end-of-flow drop (cmH₂O/(L/s)) | {quartiles([f['r'] for f in feats])} | matched | matched |",
         f"| Plateau compliance (mL/cmH₂O) | {quartiles([f['c'] for f in feats])} | matched | matched |",
@@ -985,7 +976,7 @@ def main() -> None:
         + f". Best {1000 * min(sensor_grid, key=lambda k: sensor_grid[k]):g} ms; CV stability: "
         + f"{_fold_stability([1000 * t for t in sensor_fold_choices], 'ms')}; AnaSim uses {1000 * production_tau:g} ms.",
         "",
-        f"| Segment ({args.folds}-fold out-of-fold, n={len(cases)}) | Single compartment | With tissue viscoelasticity |",
+        f"| Segment ({fold_adj} out-of-fold, n={len(cases)}) | Single compartment ({1000 * production_tau:g} ms lag) | With tissue viscoelasticity (out-of-fold lag) |",
         "|---|---|---|",
         *(f"| {k} | {median(single_all[k]):.2f} | {median(viscous_oof[k]):.2f} |" for k in (*SEGMENTS, "whole")),
         "",
@@ -993,28 +984,28 @@ def main() -> None:
         "",
         "## Pressure-control rise",
         "",
-        f"10-90% Paw rise of {len(pcv_recorded)} recorded pressure-control breaths: {quartiles(pcv_recorded)} s.",
+        f"10-90% Paw rise of {len(pcv_recorded)} recorded pressure-control breaths: {quartiles(pcv_recorded)} s. "
         "AnaSim through the airway sensor: "
         + ", ".join(f"{k:g} s ramp {v:.3f} s" for k, v in pcv_simulated.items())
         + f". AnaSim uses a {production_rise:g} s ramp.",
         "",
         "## Capnogram shape",
         "",
-        "Features come from the CO₂ track alone. Each capnograph parameter was fitted in turn on all windows",
+        "Features come from the CO₂ track alone. Each capnograph parameter was fitted in turn on all windows "
         "to the one feature that it sets (median absolute error): "
         + "; ".join(
             f"{name} " + ", ".join(f"{k:g}: {v:.3f}" for k, v in grid.items()) + f" (best {full_capno_params[name]:g})"
             for name, grid in capno_grids.items()
         )
-        + ".",
+        + ". "
         f"CV stability ({args.folds} folds): "
         + "; ".join(f"{name}: {_fold_stability(choices)}" for name, choices in capno_fold_choices.items())
-        + ".",
-        f"AnaSim uses ANALYZER_TAU {production_capno['ANALYZER_TAU']:g} s, PHASE_II_VOLUME {production_capno['PHASE_II_VOLUME']:g} L,",
-        f"and PHASE_III_SLOPE {production_capno['PHASE_III_SLOPE']:g} mmHg/L. The out-of-fold check below uses each",
+        + ". "
+        f"AnaSim uses ANALYZER_TAU {production_capno['ANALYZER_TAU']:g} s, PHASE_II_VOLUME {production_capno['PHASE_II_VOLUME']:g} L, "
+        f"and PHASE_III_SLOPE {production_capno['PHASE_III_SLOPE']:g} mmHg/L. The out-of-fold check below uses each "
         "fold's training-fitted values and AnaSim's PBW-based series dead space (2.2 mL/kg PBW, unfitted).",
         "",
-        f"| Feature ({args.folds}-fold out-of-fold, n={len(cases)}) | Recordings | AnaSim | Paired difference |",
+        f"| Feature ({fold_adj} out-of-fold, n={len(cases)}) | Measured | Predicted | Paired difference |",
         "|---|---|---|---|",
         *(
             f"| {label} | {quartiles([w['capnogram'][key] for w in cases])} | "
@@ -1030,25 +1021,25 @@ def main() -> None:
         "",
         "## Compliance by patient",
         "",
-        f"Plateau compliance TV/(Pplat - PEEP) before incision in {compliance['n']} supine cases from numeric tracks:",
+        f"Plateau compliance TV/(Pplat - PEEP) before incision in {compliance['n']} supine cases from numeric tracks: "
         f"PEEP 0-2 {quartiles(compliance['by_peep']['0-2'])}, PEEP 4-6 {quartiles(compliance['by_peep']['4-6'])}"
         " mL/cmH₂O.",
         "",
-        "log C = a + b log(PBW/60) + c (BMI - 23) + d PEEP over all cases (bootstrap 95% CI):",
-        f"b = {beta[1]:.2f} ({ci[0][1]:.2f} to {ci[1][1]:.2f}), c = {beta[2]:.4f} ({ci[0][2]:.4f} to {ci[1][2]:.4f}) per kg/m²,",
-        f"d = {beta[3]:.3f} ({ci[0][3]:.3f} to {ci[1][3]:.3f}) per cmH₂O. C at PBW 60 kg, BMI 23, PEEP 5:",
+        "log C = a + b log(PBW/60) + c (BMI - 23) + d PEEP over all cases (bootstrap 95% CI): "
+        f"b = {beta[1]:.2f} ({ci[0][1]:.2f} to {ci[1][1]:.2f}), c = {beta[2]:.4f} ({ci[0][2]:.4f} to {ci[1][2]:.4f}) per kg/m², "
+        f"d = {beta[3]:.3f} ({ci[0][3]:.3f} to {ci[1][3]:.3f}) per cmH₂O. C at PBW 60 kg, BMI 23, PEEP 5: "
         f"{math.exp(beta[0] + 5 * beta[3]):.1f} mL/cmH₂O. Age adds {compliance['age_beta']:.4f} per year.",
         "",
-        f"{args.folds}-fold out-of-fold cases at PEEP 4-6 (n = {compliance['oof_peep5_n']}), mean absolute error in mL/cmH₂O:",
-        f"constant {compliance['mae']['constant']:.2f}, body-size fit {compliance['mae']['scaled']:.2f},",
-        f"AnaSim {compliance['mae']['anasim']:.2f} (median bias {compliance['anasim_bias']:+.2f}).",
+        f"{fold_cap} out-of-fold cases at PEEP 4-6 (n = {compliance['oof_peep5_n']}), mean absolute error in mL/cmH₂O: "
+        f"constant {compliance['mae']['constant']:.2f}, body-size fit {compliance['mae']['scaled']:.2f}, "
+        f"AnaSim {compliance['mae']['anasim']:.2f} (median bias {compliance['anasim_bias']:+.2f}). "
         f"AnaSim's default patient: static {1000 * default.respiratory_compliance():.1f}, plateau "
         f"{anasim_plateau_compliance(default, 500):.1f} mL/cmH₂O.",
         "",
     ]
     if compliance["subgroups"]:
         lines += [
-            "| Compliance subgroup (PEEP 4-6) | n | Recorded (mL/cmH₂O) | AnaSim MAE | AnaSim median bias |",
+            "| Compliance subgroup (PEEP 4-6) | n | Measured (mL/cmH₂O) | AnaSim MAE | AnaSim median bias |",
             "|---|---:|---|---:|---:|",
             *(
                 f"| {label} | {sg['n']} | {quartiles(sg['recorded'])} | {sg['anasim_mae']:.2f} | {sg['anasim_bias']:+.2f} |"
@@ -1060,10 +1051,10 @@ def main() -> None:
         lines += [
             "### Settled `LungAeration` compliance and driving pressure across PEEP",
             "",
-            "Each supine case is settled for 5 min at its recorded pre-incision PEEP and tidal volume through",
+            "Each supine case is settled for 5 min at its recorded pre-incision PEEP and tidal volume through "
             "`LungAeration` and `RespiratoryMechanics` (unfitted against PEEP 0-2).",
             "",
-            "| Subgroup | n | Recorded C (mL/cmH₂O) | AnaSim C (mL/cmH₂O) | C MAE | C bias | Recorded ΔP (cmH₂O) | AnaSim ΔP (cmH₂O) | ΔP bias |",
+            "| Subgroup | n | Measured C (mL/cmH₂O) | Predicted C (mL/cmH₂O) | C MAE | C bias | Measured ΔP (cmH₂O) | Predicted ΔP (cmH₂O) | ΔP bias |",
             "|---|---:|---|---|---:|---:|---|---|---:|",
             *(
                 f"| {label} | {sg['n']} | {quartiles(sg['rec_c'])} | {quartiles(sg['sim_c'])} | "
@@ -1097,9 +1088,9 @@ def main() -> None:
         lines += [
             "## Airway resistance by patient (VCV waveform cohort)",
             "",
-            "Recorded inspiratory resistance from the waveform end-of-flow drop versus `Patient.airway_resistance()`.",
+            "Measured inspiratory resistance from the waveform end-of-flow drop versus `Patient.airway_resistance()`.",
             "",
-            "| Resistance subgroup | n | Recorded R (cmH₂O/(L/s)) | AnaSim R (cmH₂O/(L/s)) | MAE | Median bias |",
+            "| Resistance subgroup | n | Measured R (cmH₂O/(L/s)) | Predicted R (cmH₂O/(L/s)) | MAE | Median bias |",
             "|---|---:|---|---|---:|---:|",
             *(
                 f"| {label} | {n} | {rec_q} | {sim_q} | {mae:.2f} | {bias:+.2f} |"
@@ -1110,13 +1101,15 @@ def main() -> None:
     lines += [
         "## End-tidal O₂",
         "",
-        "| | Recordings | AnaSim |",
+        "| | Measured | Predicted |",
         "|---|---|---|",
         f"| FiO₂ (%) | {quartiles([w['FIO2'] for w in cases])} | {quartiles(fio2_sim)} |",
         f"| FiO₂ - EtO₂ (%) | {quartiles(gap_real)} | {quartiles(gap_sim)} |",
         "",
-        f"Paired difference, AnaSim minus recorded: {quartiles(paired)}; mean absolute {np.mean(np.abs(paired)):.2f}",
+        f"Paired difference, predicted minus measured: {quartiles(paired)}; mean absolute {np.mean(np.abs(paired)):.2f} "
         "percentage points (the Primus reports whole percent).",
+        "",
+        f"Source: [VitalDB]({SOURCE}), Lee et al., *Scientific Data* 2022, CC BY 4.0.",
         "",
     ]
     args.output.mkdir(parents=True, exist_ok=True)

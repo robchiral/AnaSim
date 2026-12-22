@@ -1,29 +1,15 @@
-# DOSE-I external validation: opioid-free propofol procedural sedation
+# DOSE-I external evaluation: opioid-free propofol procedural sedation
 
-Generated 2026-12-19. Frozen AnaSim parameters (no refitting on DOSE-I).
+Generated 2026-12-19. External evaluation with fixed AnaSim parameters, open-mask spontaneous breathing at FiO2 0.35 with zero CPAP, left lateral decubitus for GI endoscopy and supine for bronchoscopy/EBUS, instantaneous propofol boluses, and `strict` cuff baseline. Cuff readings are compared against the preceding 40-s predicted MAP mean both without stopping and under the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule; `P(LOC)` (`SimulationState.loc`) is scored against `MOAA/S <= 1` and `SOC = 0`. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.
 
-## Methods
+Total DOSE-I records: 171. Eligible in-domain no-PARA subjects: 160. Evaluated: cuff MAP 65, HR 159, RR 160, SpO2 159.
 
-Replays adult gastrointestinal and bronchoscopic procedural sedation recordings inside AnaSim's
-supported domain (age 18-85, weight 50-200 kg, height 150-200 cm, BMI 18-60 kg/m², excluding
-propofol extravasation `PARA`) using recorded propofol bolus timestamps (`concomitant_opioids=False`,
-`sevoflurane_enabled=False`, spontaneous breathing on assumed FiO2=0.35 with zero CPAP,
-positioning=left lateral decubitus for GI endoscopy and supine for bronchoscopy/EBUS, bolus duration=0 s, endoscopy stimulus=`none`,
-baseline NIBP criterion=`strict`, observed baseline RR=True).
-NIBP readings are compared against model MAP averaged over the preceding 40 s cuff window,
-both unstopped and censored at VitalDB's stop rule (`MAP < 65`, `SBP < 90`, or `HR < 45`).
-EtCO2 and proprietary Medtronic BIS are not recorded in DOSE-I; clinical sedation depth is
-evaluated via `SimulationState.loc` against bedside MOAA/S <= 1 and SOC = 0 transitions.
+## Hemodynamics: cuff MAP and ECG HR (MAP n=65, HR n=159)
 
-Total DOSE-I records: 171. Eligible in-domain no-PARA subjects: 160.
-Evaluated: NIBP MAP 65, HR 159, RR 160, SpO2 159.
-
-## Hemodynamics: NIBP MAP and ECG HR (MAP n=65, HR n=159)
-
-| Subgroup | n (MAP) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | SBP err (mmHg) | n (HR) | HR err (bpm) |
+| Subgroup | n (MAP) | MAP err, all (mmHg) | MAP err, stopping rule (mmHg) | SAP err (mmHg) | n (HR) | HR err (bpm) |
 |---|---:|---|---|---|---:|---|
 | All | 65 | -2.2 (-5.5 to 1.0) | -2.4 (-5.5 to 0.6) | -6.8 (-11.2 to -2.5) | 159 | 6.2 (4.6 to 7.7) |
-| Strict pre-drug NIBP (<0 s) | 65 | -2.2 (-5.5 to 1.0) | -2.4 (-5.5 to 0.6) | -6.8 (-11.2 to -2.5) | 65 | 6.9 (4.7 to 9.2) |
+| Strict pre-drug cuff (<0 s) | 65 | -2.2 (-5.5 to 1.0) | -2.4 (-5.5 to 0.6) | -6.8 (-11.2 to -2.5) | 65 | 6.9 (4.7 to 9.2) |
 | No chronic opioid | 60 | -2.0 (-5.3 to 1.0) | -1.9 (-5.3 to 1.4) | -7.0 (-11.6 to -2.7) | 147 | 6.5 (4.8 to 8.1) |
 | Chronic home opioid | 5 | -4.4 (-14.1 to 5.2) | -8.1 (-16.9 to 1.2) | -4.4 (-20.2 to 11.6) | 12 | 1.9 (-2.8 to 6.0) |
 | Age under 50 | 12 | 3.4 (-2.8 to 9.5) | 2.7 (-3.2 to 8.7) | -1.9 (-9.1 to 6.6) | 37 | 6.0 (2.6 to 9.6) |
@@ -38,9 +24,9 @@ Evaluated: NIBP MAP 65, HR 159, RR 160, SpO2 159.
 | GI endoscopy | 52 | -1.4 (-5.1 to 2.1) | -1.4 (-4.9 to 2.2) | -6.4 (-11.0 to -1.6) | 133 | 7.0 (5.4 to 8.6) |
 | Bronchoscopy / EBUS | 13 | -5.7 (-10.3 to -1.1) | -6.5 (-11.6 to -2.1) | -8.8 (-15.0 to -2.3) | 26 | 2.3 (-0.6 to 5.3) |
 
-Time-course change in MAP from baseline (median, IQR) and window MAP error (model minus recorded):
+Time-course change in MAP from baseline (median, IQR) and window MAP error (predicted minus measured):
 
-| Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |
+| Window | n | Measured dMAP (%) | Predicted dMAP (%) | MAP err, all (mmHg) | MAP err, stopping rule (mmHg) |
 |---|---:|---|---|---|---|
 | pre-endoscopy | 14 | -11% (-16 to -5) | -5% (-6 to -3) | 6.1 (-0.1 to 12.1) | 6.1 (-0.1 to 12.1) |
 | 1-5 min | 65 | -6% (-16 to 9) | -10% (-12 to -7) | -5.7 (-10.9 to -1.1) | -5.6 (-10.8 to -1.0) |
@@ -54,10 +40,10 @@ Time-course change in MAP from baseline (median, IQR) and window MAP error (mode
 ## Sedation depth: P(LOC) vs MOAA/S <= 1 and SOC transitions (n=160)
 
 - Pooled AUROC (`SimulationState.loc` vs `MOAA/S <= 1`, 6648 assessments): 0.754
-- Subject-level Brier score: 0.238 (0.218 to 0.258) | calibration bias (pred - obs): 0.151 (0.112 to 0.189)
-- First LOC onset error (model `loc >= 0.5` minus recorded `SOC = 0`, n=159): -38.6 (-59.1 to -19.7) s (median -21 s (-67 to 17))
+- Subject-level Brier score: 0.238 (0.218 to 0.258) | calibration bias (predicted minus observed): 0.151 (0.112 to 0.189)
+- First LOC onset error (predicted `loc >= 0.5` minus measured `SOC = 0`, n=159): -38.6 (-59.1 to -19.7) s (median -21 s (-67 to 17))
 
-| MOAA/S level | Subjects | Mean model P(LOC) | Mean model BIS |
+| MOAA/S level | Subjects | Mean predicted P(LOC) | Mean predicted BIS |
 |---|---:|---|---|
 | MOAA/S 5 | 156 | 0.21 (0.18 to 0.25) | 72.0 (70.4 to 73.8) |
 | MOAA/S 4 | 160 | 0.39 (0.35 to 0.43) | 70.0 (68.4 to 71.4) |
@@ -67,12 +53,9 @@ Time-course change in MAP from baseline (median, IQR) and window MAP error (mode
 
 ## Spontaneous ventilation and oxygenation (RR n=160, SpO2 n=159)
 
-- RR error (model minus ECG-derived RR): -0.4 (-0.9 to 0.3) /min; delta-from-baseline RR error: -0.4 (-0.9 to 0.3) /min.
-- SpO2 error (model at FiO2=0.35 minus recorded): -0.9 (-1.3 to -0.5) %; 1st-percentile SpO2 median observed 93.6% (87.8 to 96.7) vs model 92.2% (89.3 to 94.0).
+- RR error (predicted minus ECG-derived RR): -0.4 (-0.9 to 0.3) /min; delta-from-baseline RR error: -0.4 (-0.9 to 0.3) /min.
+- SpO2 error (predicted at FiO2=0.35 minus measured): -0.9 (-1.3 to -0.5) %; 1st-percentile SpO2 median measured 93.6% (87.8 to 96.7) vs predicted 92.2% (89.3 to 94.0).
 
-## Exclusions during cohort screening
-
-- outside AnaSim adult patient domain: 9
-- propofol extravasation (PARA): 2
+Exclusions: outside AnaSim adult patient domain: 9; propofol extravasation (PARA): 2.
 
 Source: Garbe et al., DOSE-I: A Multimodal Biosignal Dataset of Procedural Sedation for Endoscopy ([Zenodo DOI 10.5281/zenodo.18483292](https://doi.org/10.5281/zenodo.18483292); technical report [arXiv:2607.02570](https://arxiv.org/abs/2607.02570); AIME 2026).

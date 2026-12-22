@@ -234,13 +234,11 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     rng = np.random.default_rng(settings["seed"])
     rows = data["rows"]
     lines = report_header("VitalDB intraoperative ABGs, hemodilution, and glucose", settings) + [
-        "## Methods", "",
-        "Evaluates the first settled intraoperative ABG/chemistry panel (>= 5 min after incision)",
-        "across retained TIVA and sevoflurane cases (no RBC/FFP transfusion, EBL <= 500 mL) using",
-        "recorded FiO2, PEEP, TV, RR, preop Hb/glucose, crystalloid/colloid, and EBL.", "",
+        "First settled intraoperative ABG and chemistry panel at least 5 min after incision, excluding thoracic surgery and one-lung ventilation, RBC/FFP transfusion, and EBL over 500 mL. Driven by recorded FiO2, PEEP, TV, RR, preop Hb and glucose, fluids, and EBL. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
+        "",
         f"Retained TIVA/Sevo candidates with lab rows: {data['eligible']}. Analyzed with valid ABG + vent: {len(rows)}.", "",
-        "## Oxygenation (PaO2, mmHg; model minus recorded)", "",
-        "| Subgroup | n | Median FiO2 (%) | Recorded PaO2 | Model PaO2 | Mean error, mmHg (95% CI) |",
+        "## Oxygenation (PaO2, mmHg; predicted minus measured)", "",
+        "| Subgroup | n | Median FiO2 (%) | Measured PaO2 | Predicted PaO2 | Mean error, mmHg (95% CI) |",
         "|---|---:|---:|---:|---:|---|",
     ]
     for label, g in [
@@ -250,8 +248,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         ("Age 70 and over", [r for r in rows if r["age"] >= 70]),
         ("BMI under 25", [r for r in rows if r["bmi"] < 25]),
         ("BMI 25 and over", [r for r in rows if r["bmi"] >= 25]),
-        ("PEEP <= 2 cmH2O", [r for r in rows if r["peep"] <= 2.0]),
-        ("PEEP >= 4 cmH2O", [r for r in rows if r["peep"] >= 4.0]),
+        ("PEEP <= 2 cmH₂O", [r for r in rows if r["peep"] <= 2.0]),
+        ("PEEP >= 4 cmH₂O", [r for r in rows if r["peep"] >= 4.0]),
         ("FiO2 <= 50% (routine)", [r for r in rows if r["fio2"] <= 50.0]),
         ("FiO2 > 50% (elevated)", [r for r in rows if r["fio2"] > 50.0]),
     ]:
@@ -266,7 +264,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
 
     lines += [
         "", "## PaCO2 - EtCO2 gradient (mmHg)", "",
-        "| Subgroup | n | Recorded gradient | Model gradient | Error (95% CI) |",
+        "| Subgroup | n | Measured gradient | Predicted gradient | Error (95% CI) |",
         "|---|---:|---:|---:|---|",
     ]
     for label, g in [
@@ -284,18 +282,18 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
             f"{mean_ci([r['mod_grad_co2'] - r['obs_grad_co2'] for r in g], rng, include_n=False)} |"
         )
 
-    lines += ["", "## Acid-base, hemodilution Hb, and glucose (median recorded vs model)", ""]
+    lines += ["", "## Acid-base, hemodilution Hb, and glucose", ""]
     lines.append(
-        f"- **pH** (n={len(rows)}): recorded {float(np.median([r['obs_ph'] for r in rows])):.3f} vs "
-        f"model {float(np.median([r['mod_ph'] for r in rows])):.3f} "
-        f"(error {mean_ci([r['mod_ph'] - r['obs_ph'] for r in rows], rng, include_n=False)})."
+        f"- **pH** (n={len(rows)}): median measured {float(np.median([r['obs_ph'] for r in rows])):.3f} vs "
+        f"predicted {float(np.median([r['mod_ph'] for r in rows])):.3f}, "
+        f"mean error {mean_ci([r['mod_ph'] - r['obs_ph'] for r in rows], rng, digits=3, include_n=False)}."
     )
     hco3_r = [r for r in rows if r.get("obs_hco3") is not None]
     if hco3_r:
         lines.append(
-            f"- **HCO3-** (n={len(hco3_r)}): recorded {float(np.median([r['obs_hco3'] for r in hco3_r])):.1f} vs "
-            f"model {float(np.median([r['mod_hco3'] for r in hco3_r])):.1f} mmol/L "
-            f"(error {mean_ci([r['mod_hco3'] - r['obs_hco3'] for r in hco3_r], rng, include_n=False)})."
+            f"- **HCO3-** (n={len(hco3_r)}): median measured {float(np.median([r['obs_hco3'] for r in hco3_r])):.1f} vs "
+            f"predicted {float(np.median([r['mod_hco3'] for r in hco3_r])):.1f} mmol/L, "
+            f"mean error {mean_ci([r['mod_hco3'] - r['obs_hco3'] for r in hco3_r], rng, include_n=False)}."
         )
     hb_r = [r for r in rows if r.get("preop_hb") is not None and r.get("obs_hb_est") is not None]
     if hb_r:
@@ -303,8 +301,8 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         mod_dhb = [r["mod_hb"] - r["preop_hb"] for r in hb_r]
         lines.append(
             f"- **Hemodilution dHb** (Hct/3 minus preop Hb, n={len(hb_r)}): "
-            f"recorded {mean_ci(obs_dhb, rng, include_n=False)} vs "
-            f"model {mean_ci(mod_dhb, rng, include_n=False)} g/dL."
+            f"mean measured {mean_ci(obs_dhb, rng, include_n=False)} vs "
+            f"predicted {mean_ci(mod_dhb, rng, include_n=False)} g/dL."
         )
     glu_r = [r for r in rows if r.get("preop_glu") is not None and r.get("obs_glu") is not None]
     if glu_r:
@@ -312,14 +310,14 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
         mod_dg = [r["mod_glu"] - r["preop_glu"] for r in glu_r]
         lines.append(
             f"- **Intraoperative dGlucose** (intraop minus preop, n={len(glu_r)}): "
-            f"recorded {mean_ci(obs_dg, rng, include_n=False)} vs "
-            f"model {mean_ci(mod_dg, rng, include_n=False)} mg/dL."
+            f"mean measured {mean_ci(obs_dg, rng, include_n=False)} vs "
+            f"predicted {mean_ci(mod_dg, rng, include_n=False)} mg/dL."
         )
     lac_r = [r for r in rows if r.get("obs_lac") is not None]
     if lac_r:
         lines.append(
-            f"- **Lactate** (n={len(lac_r)}): recorded {float(np.median([r['obs_lac'] for r in lac_r])):.2f} vs "
-            f"model {float(np.median([r['mod_lac'] for r in lac_r])):.2f} mmol/L."
+            f"- **Lactate** (n={len(lac_r)}): median measured {float(np.median([r['obs_lac'] for r in lac_r])):.2f} vs "
+            f"predicted {float(np.median([r['mod_lac'] for r in lac_r])):.2f} mmol/L."
         )
 
     return "\n".join(lines + report_footer(data["exclusions"]))

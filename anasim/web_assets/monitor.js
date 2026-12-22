@@ -658,16 +658,24 @@ function drawLoopBackdrop(
   targetCtx.lineTo(right, Math.round(yOffset) + 0.5);
   targetCtx.stroke();
 
-  targetCtx.fillStyle = loopColors.label;
-  targetCtx.font = "10px system-ui, -apple-system, sans-serif";
-  targetCtx.textAlign = "right";
-  targetCtx.textBaseline = "bottom";
-  targetCtx.fillText(`${x1} ${xUnit}`, right, h - 1);
-  targetCtx.textAlign = "left";
-  targetCtx.fillText(String(x0), left, h - 1);
-  targetCtx.textBaseline = "top";
-  targetCtx.fillText(`${y1} ${yUnit}`, left, 1);
-  if (y0 < 0) targetCtx.fillText(String(y0), 2, bottom - 10);
+  if (right - left >= 32 && bottom - top >= 24 && top >= 12 && h - bottom >= 13) {
+    targetCtx.fillStyle = loopColors.label;
+    targetCtx.font = "10px system-ui, -apple-system, sans-serif";
+    targetCtx.textAlign = "right";
+    targetCtx.textBaseline = "top";
+    targetCtx.fillText(`${x1} ${xUnit}`, right, bottom + 2);
+    if (right - left >= 92) {
+      targetCtx.textAlign = "left";
+      targetCtx.fillText(String(x0), left, bottom + 2);
+    }
+    targetCtx.textAlign = "left";
+    targetCtx.textBaseline = "bottom";
+    targetCtx.fillText(`${y1} ${yUnit}`, left, top - 2);
+    if (y0 < 0 && bottom - top >= 36) {
+      const y0X = xOffset >= left + 4 && xOffset <= left + 30 ? Math.round(xOffset) + 4 : left + 3;
+      targetCtx.fillText(String(y0), y0X, bottom - 2);
+    }
+  }
 
   if (prevTrace) {
     targetCtx.save();
@@ -685,11 +693,12 @@ function drawLoopBackdrop(
 function plotLoop(surface, prevTrace, curTrace, prevRef, [x0, x1], [y0, y1], xUnit, yUnit, traceVar) {
   const { canvas } = surface;
   if (!canvas) return;
+  const curDpr = window.devicePixelRatio || 1;
   let w = surface.width, h = surface.height, dpr = surface.dpr;
-  if (!w || !h) {
-    dpr = window.devicePixelRatio || 1;
-    w = canvas.clientWidth;
-    h = canvas.clientHeight;
+  if (!w || !h || dpr !== curDpr) {
+    dpr = curDpr;
+    w = w || canvas.clientWidth;
+    h = h || canvas.clientHeight;
     if (!w || !h) return;
     surface.width = w;
     surface.height = h;
@@ -697,12 +706,22 @@ function plotLoop(surface, prevTrace, curTrace, prevRef, [x0, x1], [y0, y1], xUn
     const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
     if (canvas.width !== pw || canvas.height !== ph) [canvas.width, canvas.height] = [pw, ph];
   }
-  loopColors.label ??= css("--text-dim");
-  const traceColor = (loopColors[traceVar] ??= css(traceVar) || "#DCE4EC");
+  loopColors.label ||= css("--text-dim") || "#9BA3AE";
+  const traceColor = (loopColors[traceVar] ||= css(traceVar) || "#DCE4EC");
   const ctx = (surface.ctx ??= canvas.getContext("2d"));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const left = 28, right = w - 8, top = 16, bottom = h - 18;
+  const padX = Math.min(4, Math.floor(w / 6));
+  const left = padX, right = Math.max(left + 1, w - padX);
+  const compact = h < 54 || right - left < 32;
+  const labelTop = compact ? padX : 14;
+  const labelBottom = compact ? padX : 16;
+  const availH = Math.max(1, h - labelTop - labelBottom);
+  // Keep spirometry loops near a clinical 1:1 frame so compliance slopes and
+  // expiratory scalloping do not pinch vertically on taller monitors.
+  const plotH = Math.min(availH, Math.max(1, Math.round((right - left) * 1.05)));
+  const top = labelTop + Math.floor((availH - plotH) / 2);
+  const bottom = top + plotH;
   const xPad = LOOP_PADDING * (x1 - x0), yPad = LOOP_PADDING * (y1 - y0);
   const xScale = (right - left) / (x1 - x0 + 2 * xPad);
   const xOffset = left + (xPad - x0) * xScale;

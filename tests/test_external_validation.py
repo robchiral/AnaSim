@@ -498,3 +498,148 @@ def test_ares_intubation_and_incision_stimuli_modes():
         assert float(np.max(res["map"][240:360] - base["map"][240:360])) > 1.0
         assert float(np.max(res["map"][600:720] - base["map"][600:720])) > 1.0
         assert 40.0 < res["map"][-1] < 130.0
+
+
+def test_barcelona_vital_stream_parser_and_five_slice_time_constants(tmp_path):
+    """Verify multi-member gzip .vital parsing and Guttmann 1995 5-slice expiratory time constants."""
+    import gzip
+    import struct
+
+    from validation.barcelona.barcelona_data import (
+        PKT_REC,
+        PKT_TRKINFO,
+        RECTYPE_NUM,
+        RECTYPE_WAV,
+        VitalStreamParser,
+        load_cached_session,
+        save_cached_session,
+    )
+    from validation.barcelona.barcelona_ventilation import (
+        compute_expiratory_time_constants,
+    )
+
+    fmt_float = 1
+    fmt_short = 5
+
+    def _cstr(text: str) -> bytes:
+        raw = text.encode("utf-8")
+        return struct.pack("<I", len(raw)) + raw
+
+    def _pkt(ptype: int, payload: bytes) -> bytes:
+        return struct.pack("<BI", ptype, len(payload)) + payload
+
+    def _trkinfo(
+        tid: int, rectype: int, fmt: int, name: str, unit: str, srate: float, gain: float = 1.0, offset: float = 0.0,
+    ) -> bytes:
+        body = (
+            struct.pack("<HBB", tid, rectype, fmt)
+            + _cstr(name)
+            + _cstr(unit)
+            + struct.pack("<ffIfddBI", 0.0, 100.0, 0, srate, float(gain), float(offset), 0, 0)
+        )
+        return _pkt(PKT_TRKINFO, body)
+
+    def _wav_rec(tid: int, dt_start: float, fmt: int, vals) -> bytes:
+        arr_b = np.asarray(vals, dtype="<f4" if fmt == fmt_float else "<i2").tobytes()
+        body = struct.pack("<HdHI", 10, dt_start, tid, len(vals)) + arr_b
+        return _pkt(PKT_REC, body)
+
+    def _num_rec(tid: int, dt_t: float, val: float) -> bytes:
+        body = struct.pack("<HdHf", 10, dt_t, tid, val)
+        return _pkt(PKT_REC, body)
+
+    file_hdr = b"VITA" + struct.pack("<IH", 3, 10) + (b"\x00" * 10)
+    p1 = (
+        file_hdr
+        + _trkinfo(1, RECTYPE_WAV, fmt_float, "AWP_WAV", "cmH2O", 125.0)
+        + _trkinfo(2, RECTYPE_WAV, fmt_short, "FLOW_WAV", "L/min", 125.0, gain=0.1, offset=-5.0)
+        + _trkinfo(3, RECTYPE_WAV, fmt_float, "ECG_II", "mV", 500.0)  # Ignored non-target high-rate track
+        + _trkinfo(4, RECTYPE_NUM, fmt_float, "PEEP_CMH2O", "cmH2O", 0.0)
+        + _wav_rec(1, 1000.0, fmt_float, [5.0, 12.5, 18.0, 5.2])
+    )
+    p2 = (
+        _wav_rec(2, 1000.0, fmt_short, [50, 350, -250, 50])  # -> [0.0, 30.0, -30.0, 0.0] L/min
+        + _wav_rec(3, 1000.0, fmt_float, np.zeros(200, dtype=np.float32))
+        + _num_rec(4, 1000.0, 5.0)
+    )
+    gz_stream = gzip.compress(p1) + gzip.compress(p2)
+
+    parser = VitalStreamParser()
+    for off in range(0, len(gz_stream), 37):
+        assert parser.feed(gz_stream[off : off + 37])
+    parsed = parser.finalize_session()
+    assert set(parsed["waveforms"]) == {"AWP_WAV", "FLOW_WAV"}
+    np.testing.assert_allclose(parsed["waveforms"]["AWP_WAV"]["values"], [5.0, 12.5, 18.0, 5.2], atol=1e-5)
+    np.testing.assert_allclose(parsed["waveforms"]["FLOW_WAV"]["values"], [0.0, 30.0, -30.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(parsed["numerics"]["PEEP_CMH2O"]["v"], [5.0], atol=1e-5)
+
+    npz_file = save_cached_session("vitals/00/sess.vital", parsed, cache_dir=tmp_path)
+    reloaded = load_cached_session(npz_file)
+    assert reloaded["rel_path"] == "vitals/00/sess.vital"
+    np.testing.assert_allclose(reloaded["waveforms"]["FLOW_WAV"]["values"], [0.0, 30.0, -30.0, 0.0], atol=1e-5)
+
+    # Analytical single-compartment RC = 0.50 s passive expiration gives 500 ms across all 5 Guttmann slices.
+    dt = 1.0 / 125.0
+    t = np.arange(0.0, 3.0, dt)
+    tau_true = 0.50
+    q_exp_lin = -(1.0 * np.exp(-t / tau_true))  # L/s (negative = expiration)
+    m_lin = compute_expiratory_time_constants(q_exp_lin, dt)
+    for k in range(1, 6):
+        assert m_lin[f"tau_e_s{k}_ms"] == pytest.approx(500.0, rel=0.02)
+    assert m_lin["tau_e_s5_s1_ratio"] == pytest.approx(1.0, abs=0.02)
+
+    # Nonlinear Rohrer quadratic resistance slows early high-flow Slice 1 relative to late low-flow Slice 5.
+    v = 0.55
+    c_l, r_l, k2_l = 0.05, 8.0, 4.0
+    q_rohrer = []
+    for _ in t:
+        recoil = v / c_l
+        q = 2.0 * recoil / (r_l + math.sqrt(r_l * r_l + 4.0 * k2_l * recoil)) if recoil > 0.0 else 0.0
+        q_rohrer.append(-q)
+        v = max(0.0, v - q * dt)
+    m_nl = compute_expiratory_time_constants(np.asarray(q_rohrer), dt)
+    assert m_nl["tau_e_s1_ms"] > m_nl["tau_e_s5_ms"] + 40.0
+    assert m_nl["tau_e_s5_s1_ratio"] < 0.90
+
+    # Trailing zero-flow pause samples must not distort Slice 5 tauE or inflate R^2.
+    q_with_pause = np.concatenate([q_exp_lin, np.zeros(80)])
+    m_pause = compute_expiratory_time_constants(q_with_pause, dt)
+    for k in range(1, 6):
+        assert m_pause[f"tau_e_s{k}_ms"] == pytest.approx(500.0, rel=0.02)
+
+    # _capnogram_metrics recovers identical Phase III slope across arbitrary cyclic phase shifts.
+    from validation.barcelona.barcelona_ventilation import (
+        _capnogram_metrics,
+        screen_session,
+    )
+
+    n_b = 375  # 3.0 s breath at 125 Hz
+    tb = np.arange(n_b) * dt
+    co2_b = np.full(n_b, 12.0)
+    # 0.20 s linear rise, 1.80 s linear Phase III (+4%/s of 40-unit amplitude = +1.6/s), 0.10 s fall
+    rise_m = (tb >= 0.50) & (tb < 0.70)
+    plat_m = (tb >= 0.70) & (tb < 2.50)
+    fall_m = (tb >= 2.50) & (tb < 2.60)
+    co2_b[rise_m] = 12.0 + 38.0 * (tb[rise_m] - 0.50) / 0.20
+    co2_b[plat_m] = 50.0 + 1.6 * (tb[plat_m] - 0.70)
+    co2_b[fall_m] = (50.0 + 1.6 * 1.80) * (1.0 - (tb[fall_m] - 2.50) / 0.10) + 12.0 * ((tb[fall_m] - 2.50) / 0.10)
+    base_m = _capnogram_metrics(co2_b, dt)
+    assert base_m is not None
+    for shift in (0, 60, 175, 290):
+        rot_m = _capnogram_metrics(np.roll(co2_b, shift), dt)
+        assert rot_m is not None
+        assert rot_m["slope_pct_s"] == pytest.approx(base_m["slope_pct_s"], abs=0.05)
+        assert rot_m["rise_s"] == pytest.approx(base_m["rise_s"], abs=0.01)
+        assert rot_m["fall_s"] == pytest.approx(base_m["fall_s"], abs=0.01)
+
+    # screen_session must not crash if AWP_WAV and FLOW_WAV have unequal lengths.
+    unequal_parsed = {
+        **parsed,
+        "waveforms": {
+            "AWP_WAV": {**parsed["waveforms"]["FLOW_WAV"], "name": "AWP_WAV", "unit": "cmH2O", "values": np.full(200, 10.0, dtype=np.float32), "t0": np.array([0.0]), "lengths": np.array([200], dtype=np.int64)},
+            "FLOW_WAV": {**parsed["waveforms"]["FLOW_WAV"], "values": np.full(150, 0.0, dtype=np.float32), "t0": np.array([0.0]), "lengths": np.array([150], dtype=np.int64)},
+        },
+    }
+    unequal_npz = save_cached_session("vitals/00/unequal.vital", unequal_parsed, cache_dir=tmp_path)
+    screened = screen_session(unequal_npz)
+    assert screened["category"] == "disconnected_or_short"

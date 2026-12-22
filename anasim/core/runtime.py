@@ -1130,6 +1130,7 @@ def _manual_breath_delta_p(lung, vt_l: float, ti_s: float) -> float:
         return 0.0
     c = max(0.005, lung.compliance)
     r = max(0.0, lung.resistance)
+    k2 = max(0.0, lung.tube_k2_insp)
     w = math.pi / ti_s
     elastance = 1.0 / c
     tau = max(1e-3, lung.viscoelastic_tau)
@@ -1142,7 +1143,7 @@ def _manual_breath_delta_p(lung, vt_l: float, ti_s: float) -> float:
         flow = 0.5 * w * math.sin(wt)
         vol = 0.5 * (1.0 - math.cos(wt))
         p2 = gain * (rate * math.sin(wt) - w * math.cos(wt) + w * math.exp(-rate * t))
-        paw = r * flow + elastance * vol + p2
+        paw = (r + k2 * vt_l * flow) * flow + elastance * vol + p2
         if paw > peak:
             peak = paw
     return vt_l * peak
@@ -1256,6 +1257,7 @@ def step_mechanics(
     if absorbed_btps > 0.0 and (not assisted_positive_pressure(engine) or bellows_empty):
         engine.vent.absorb_lung_gas(absorbed_btps, lung)
     lung.effort.unconscious = engine.state.loc
+    lung.effort.bucking = engine._ett_bucking
     lung.effort.muscle.muscle_strength = (
         central_muscle_strength(engine)
         * engine.malignant_hyperthermia.respiratory_excursion_fraction
@@ -3324,12 +3326,27 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
 
     # Pelosi 1999 Table 4: moderate PEEP reopens compressed small airways in obesity,
     # relieving ~55% of Pelosi 1998's ZEEP obesity resistance excess above BMI 32.
+    # ETT and SGA bypass nasal/pharyngeal resistance; SGA also avoids narrow-tube and
+    # tracheal reflex bronchomotor resistance (Berry 1999 Table 2; Guttmann 1993).
     obesity_r_relief = (
         0.55 * 0.23 * max(0.0, engine.patient.bmi - 32.0) * engine.aeration.small_airway_open
     )
-    base_r = max(1.0, engine._base_airway_resistance - obesity_r_relief) + (
+    if state.airway_mode == AirwayType.ETT:
+        device_lin_offset = -0.95
+        glottic_exp_r = 0.0
+    elif state.airway_mode == AirwayType.SGA:
+        device_lin_offset = -4.5
+        glottic_exp_r = 4.0
+    else:
+        device_lin_offset = 0.0
+        glottic_exp_r = 0.0
+    base_r = max(1.0, engine._base_airway_resistance - obesity_r_relief + device_lin_offset) + (
         airway_tuning.fona_resistance_add if state.airway_mode == AirwayType.FONA else 0.0
     )
+    k2_i, k2_e = engine.patient.device_rohrer_k2(state.airway_mode.value)
+    engine.resp_mech.tube_k2_insp = k2_i
+    engine.resp_mech.tube_k2_exp = k2_e
+    engine.resp_mech.glottic_exp_resistance = glottic_exp_r
     # Resistance diverges as the airway closes. The finite denominator keeps
     # the exact mechanics solver conditioned at complete occlusion.
     r_upper = (
@@ -3379,9 +3396,16 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
         airway_tuning.vent_efficiency_min,
         1.0,
     )
+    # Dependent small-airway closure (reversible with PEEP/recruitment; Verscheure 2016)
+    # and late pregnancy (reduced FRC / closing capacity; Bhavani-Shankar 1992) add mild
+    # physiological Phase III slope without mimicking severe obstructive shark-finning.
+    closure_capno = 0.18 * (1.0 - engine.aeration.small_airway_open)
+    preg_late = clamp01((engine.patient.gestational_age_weeks - 13.0) / 24.0)
     capno_obs = clamp01(
         airway_tuning.capno_obstruction_upper_weight * upper_obstruction
         + airway_tuning.capno_obstruction_bronch_weight * engine.resp_mech.expiratory_obstruction
+        + closure_capno
+        + 0.15 * preg_late
     )
     vq_mis = clamp01(
         airway_tuning.vq_mismatch_bronch_weight * bronch

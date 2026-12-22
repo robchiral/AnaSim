@@ -1,20 +1,12 @@
-# MOVER external validation: intraoperative core temperature
+# MOVER external evaluation: intraoperative core temperature
 
-Generated 2026-12-18. Frozen AnaSim parameters (no refitting on MOVER).
+Generated 2026-12-18. External `ThermalModel` evaluation with fixed AnaSim parameters across non-CPB ASA 1-3 cases lasting at least 80 min. Compares predicted and measured 60-min temperature changes after equilibration, starting 5 min after the first reading >= 35.5 °C, alongside measured 30- and 120-min means. Stratified by documented warming and probe site: esophageal, nasal, bladder, core, or rectal vs any other charted site. Bias is predicted minus measured with 500-resample patient bootstrap 95% CIs.
 
-## Methods
-
-Compares recorded `Temp` (converted from °F to °C) changes 30, 60, and 120 minutes after
-probe equilibration (5 min after first reading >= 35.5 °C) across unique-MRN non-CPB
-General Anesthesia cases against AnaSim's `ThermalModel`. Uses documented `Active warming device`
-and `Fluid Warmer` status (`Extra` across all splits) plus `Temp Source` probe-site stratification
-(Core: Esophageal, Nasal, Bladder, Core, Rectal; Peripheral: Temporal Artery, Axillary, Oral, Tympanic).
-
-Screened long-case candidates: 1600. Retained with >= 60 min curve: 613 (verified core probe: 381; forced-air warming: 551; fluid warmer: 246).
+Sampled long-case candidates: 1600 (capped at 800 valid tasks). Retained with >= 60 min curve: 613 (verified core probe: 381; forced-air warming: 551; fluid warmer: 246).
 
 ## 60-minute post-equilibration core temperature change (°C)
 
-| Subgroup | n | Recorded d60 (95% CI) | Matched-warming model d60 | Matched bias (95% CI) | Unwarmed / Forced-air d60 | Recorded d30 | Recorded d120 (n) |
+| Subgroup | n | Measured d60 (95% CI) | Matched-warming pred d60 | Matched bias (95% CI) | Unwarmed / Forced-air d60 | Measured d30 | Measured d120 (n) |
 |---|---:|---|---|---|---|---|---|
 | All cases | 613 | -0.14 (-0.18 to -0.10) | -0.41 | -0.27 (-0.31 to -0.22) | -1.23 / -0.35 | -0.18 | +0.02 (389) |
 | Core probe (all) | 381 | -0.13 (-0.18 to -0.08) | -0.37 | -0.24 (-0.30 to -0.19) | -1.24 / -0.37 | -0.20 | +0.00 (226) |
@@ -37,9 +29,6 @@ Screened long-case candidates: 1600. Retained with >= 60 min curve: 613 (verifie
 
 Median equilibrated starting core temperature: 36.11 °C. Share within [unwarmed, forced-air warmed] ± 0.1 °C at 60 min: 38.7% (237/613).
 
-## Exclusions
-
-- insufficient valid temperature readings: 182
-- temperature span under 70 min: 22
+Exclusions: insufficient valid temperature readings: 182; temperature span under 70 min: 22.
 
 Source: [Samad et al., JAMIA Open, 2023](https://pubmed.ncbi.nlm.nih.gov/37860605/) (MOVER EPIC dataset, UCI Health, 2017-2022, DOI 10.1093/jamiaopen/ooad084).

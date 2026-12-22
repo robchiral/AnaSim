@@ -721,29 +721,16 @@ def _format_report(
     )
 
     lines = [
-        "# DOSE-I external validation: opioid-free propofol procedural sedation",
+        "# DOSE-I external evaluation: opioid-free propofol procedural sedation",
         "",
-        f"Generated {utc_date()}. Frozen AnaSim parameters (no refitting on DOSE-I).",
+        f"Generated {utc_date()}. External evaluation with fixed AnaSim parameters, open-mask spontaneous breathing at FiO2 {fio2:.2f} with zero CPAP, {pos_desc}, instantaneous propofol boluses, and `{baseline_window}` cuff baseline. Cuff readings are compared against the preceding 40-s predicted MAP mean both without stopping and under the `MAP < 65`, `SAP < 90`, or `HR < 45` stopping rule; `P(LOC)` (`SimulationState.loc`) is scored against `MOAA/S <= 1` and `SOC = 0`. Errors are predicted minus measured with 500-resample patient bootstrap 95% CIs.",
         "",
-        "## Methods",
+        f"Total DOSE-I records: {n_total}. Eligible in-domain no-PARA subjects: {len(results)}. "
+        f"Evaluated: cuff MAP {len(map_res)}, HR {len(hr_res)}, RR {len(rr_res)}, SpO2 {len(sp_res)}.",
         "",
-        "Replays adult gastrointestinal and bronchoscopic procedural sedation recordings inside AnaSim's",
-        "supported domain (age 18-85, weight 50-200 kg, height 150-200 cm, BMI 18-60 kg/m², excluding",
-        "propofol extravasation `PARA`) using recorded propofol bolus timestamps (`concomitant_opioids=False`,",
-        f"`sevoflurane_enabled=False`, spontaneous breathing on assumed FiO2={fio2:.2f} with zero CPAP,",
-        f"positioning={pos_desc}, bolus duration={bolus_dur_s:.0f} s, endoscopy stimulus=`{endoscopy_stimulus}`,",
-        f"baseline NIBP criterion=`{baseline_window}`, observed baseline RR={use_observed_baseline_rr}).",
-        "NIBP readings are compared against model MAP averaged over the preceding 40 s cuff window,",
-        "both unstopped and censored at VitalDB's stop rule (`MAP < 65`, `SBP < 90`, or `HR < 45`).",
-        "EtCO2 and proprietary Medtronic BIS are not recorded in DOSE-I; clinical sedation depth is",
-        "evaluated via `SimulationState.loc` against bedside MOAA/S <= 1 and SOC = 0 transitions.",
+        f"## Hemodynamics: cuff MAP and ECG HR (MAP n={len(map_res)}, HR n={len(hr_res)})",
         "",
-        f"Total DOSE-I records: {n_total}. Eligible in-domain no-PARA subjects: {len(results)}.",
-        f"Evaluated: NIBP MAP {len(map_res)}, HR {len(hr_res)}, RR {len(rr_res)}, SpO2 {len(sp_res)}.",
-        "",
-        f"## Hemodynamics: NIBP MAP and ECG HR (MAP n={len(map_res)}, HR n={len(hr_res)})",
-        "",
-        "| Subgroup | n (MAP) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) | SBP err (mmHg) | n (HR) | HR err (bpm) |",
+        "| Subgroup | n (MAP) | MAP err, all (mmHg) | MAP err, stopping rule (mmHg) | SAP err (mmHg) | n (HR) | HR err (bpm) |",
         "|---|---:|---|---|---|---:|---|",
     ]
 
@@ -759,7 +746,7 @@ def _format_report(
         lines.append(f"| {label} | {len(m_sub)} | {m_all} | {m_stp} | {s_all} | {len(h_sub)} | {h_all} |")
 
     _add_hemo_row("All", lambda r: True)
-    _add_hemo_row("Strict pre-drug NIBP (<0 s)", lambda r: r["has_strict_pre_nibp"])
+    _add_hemo_row("Strict pre-drug cuff (<0 s)", lambda r: r["has_strict_pre_nibp"])
     _add_hemo_row("No chronic opioid", lambda r: not r["drugs_opioids"])
     _add_hemo_row("Chronic home opioid", lambda r: r["drugs_opioids"])
     _add_hemo_row("Age under 50", lambda r: r["age"] < 50)
@@ -777,9 +764,9 @@ def _format_report(
     lines.extend(
         [
             "",
-            "Time-course change in MAP from baseline (median, IQR) and window MAP error (model minus recorded):",
+            "Time-course change in MAP from baseline (median, IQR) and window MAP error (predicted minus measured):",
             "",
-            "| Window | n | Recorded dMAP (%) | Model dMAP (%) | MAP err, all (mmHg) | MAP err, stop-rule (mmHg) |",
+            "| Window | n | Measured dMAP (%) | Predicted dMAP (%) | MAP err, all (mmHg) | MAP err, stopping rule (mmHg) |",
             "|---|---:|---|---|---|---|",
         ]
     )
@@ -820,10 +807,10 @@ def _format_report(
             f"## Sedation depth: P(LOC) vs MOAA/S <= 1 and SOC transitions (n={len(results)})",
             "",
             f"- Pooled AUROC (`SimulationState.loc` vs `MOAA/S <= 1`, {len(all_pairs)} assessments): {auroc_loc:.3f}" if math.isfinite(auroc_loc) else "- Pooled AUROC: -",
-            f"- Subject-level Brier score: {fmt_mean_ci(mean_ci(brier_vals), digits=3)} | calibration bias (pred - obs): {fmt_mean_ci(mean_ci(cal_vals), digits=3)}",
-            f"- First LOC onset error (model `loc >= 0.5` minus recorded `SOC = 0`, n={len(onset_errs)}): {fmt_mean_ci(mean_ci(onset_errs), digits=1)} s (median {fmt_med_iqr(median_iqr(onset_errs), digits=0, suffix=' s')})",
+            f"- Subject-level Brier score: {fmt_mean_ci(mean_ci(brier_vals), digits=3)} | calibration bias (predicted minus observed): {fmt_mean_ci(mean_ci(cal_vals), digits=3)}",
+            f"- First LOC onset error (predicted `loc >= 0.5` minus measured `SOC = 0`, n={len(onset_errs)}): {fmt_mean_ci(mean_ci(onset_errs), digits=1)} s (median {fmt_med_iqr(median_iqr(onset_errs), digits=0, suffix=' s')})",
             "",
-            "| MOAA/S level | Subjects | Mean model P(LOC) | Mean model BIS |",
+            "| MOAA/S level | Subjects | Mean predicted P(LOC) | Mean predicted BIS |",
             "|---|---:|---|---|",
         ]
     )
@@ -847,17 +834,13 @@ def _format_report(
             "",
             f"## Spontaneous ventilation and oxygenation (RR n={len(rr_res)}, SpO2 n={len(sp_res)})",
             "",
-            f"- RR error (model minus ECG-derived RR): {fmt_mean_ci(mean_ci(rr_errs))} /min; delta-from-baseline RR error: {fmt_mean_ci(mean_ci(drr_errs))} /min.",
-            f"- SpO2 error (model at FiO2={fio2:.2f} minus recorded): {fmt_mean_ci(mean_ci(sp_errs))} %; "
-            f"1st-percentile SpO2 median observed {fmt_med_iqr(median_iqr(sp_nadir_obs), 1, '%')} vs model {fmt_med_iqr(median_iqr(sp_nadir_mod), 1, '%')}.",
-            "",
-            "## Exclusions during cohort screening",
-            "",
+            f"- RR error (predicted minus ECG-derived RR): {fmt_mean_ci(mean_ci(rr_errs))} /min; delta-from-baseline RR error: {fmt_mean_ci(mean_ci(drr_errs))} /min.",
+            f"- SpO2 error (predicted at FiO2={fio2:.2f} minus measured): {fmt_mean_ci(mean_ci(sp_errs))} %; "
+            f"1st-percentile SpO2 median measured {fmt_med_iqr(median_iqr(sp_nadir_obs), 1, '%')} vs predicted {fmt_med_iqr(median_iqr(sp_nadir_mod), 1, '%')}.",
         ]
     )
-    for reason, cnt in sorted(exclusions.items()):
-        lines.append(f"- {reason}: {cnt}")
-    lines.extend(["", SOURCE])
+    exc_text = "; ".join(f"{reason}: {cnt}" for reason, cnt in sorted(exclusions.items()))
+    lines.extend(["", f"Exclusions: {exc_text}.", "", SOURCE])
 
     payload = {
         "generated": utc_date(),

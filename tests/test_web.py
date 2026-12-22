@@ -1368,9 +1368,11 @@ def test_neuraxial_commands_round_trip():
     sp = cmd(awake, "neuraxial_spinal", drug="bupivacaine", dose_mg=12.5, baricity="hyperbaric")
     assert "Spinal hyperbaric bupivacaine 12.5 mg" in sp["medication"]["text"]
     _step_session_engine(awake, 180, dt=5.0, monitors=False)
-    chk = cmd(awake, "neuraxial_check_level")["neuraxial_check"]
-    assert chk["sensory_label"] != "None"
-    assert parse(awake.advance(0.0))["controls"]["neuraxial"]["last_check"]["sensory_label"] == chk["sensory_label"]
+    block = parse(awake.advance(0.0))["controls"]["neuraxial"]
+    assert block["last_check"] is None and "sensory_label" not in block
+    finding = cmd(awake, "patient_exam", domain="neuraxial")["exam"]["summary"]
+    level = parse(awake.advance(0.0))["controls"]["neuraxial"]["last_check"]["sensory_label"]
+    assert level != "None" and level in finding
     cmd(awake, "neuraxial_clear")
     assert parse(awake.advance(0.0))["controls"]["neuraxial"]["active"] is False
 

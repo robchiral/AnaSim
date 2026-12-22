@@ -138,14 +138,12 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
     open_r = [r for r in rows if r["approach"] == "Open"]
     lap_r = [r for r in rows if r["approach"] in ("Videoscopic", "Robotic")]
     lines = report_header("VitalDB supine open versus laparoscopic pneumoperitoneum", settings) + [
-        "## Methods", "",
-        "Compares paired pre-incision (10 min before opstart) to mid-surgery (20-60 min after opstart)",
-        "changes in Primus compliance, EtCO2, minute ventilation, alveolar CO2 elimination",
-        "proxy (VA * EtCO2 / 0.863), and untreated MAP between supine Open and supine Videoscopic/Robotic cases.", "",
+        "Paired pre-incision to mid-surgery changes, comparing the 10 min before incision against 20 to 60 min after incision (ending at least 5 min before surgery end), in Primus compliance, EtCO2, minute ventilation, VCO2 proxy `VA * EtCO2 / 0.863`, and MAP without vasoactive drugs across supine open vs laparoscopic or robotic cases.",
+        "",
         f"Supine retained candidates: {data['eligible']}. Paired complete: {len(rows)} "
         f"(Open: {len(open_r)}, Laparoscopic/Robotic: {len(lap_r)}).", "",
         "## Paired pre-incision to surgery changes", "",
-        "| Group | n | dCompliance % (95% CI) | dEtCO2 mmHg (95% CI) | dVCO2 % (95% CI) | dMV % (95% CI) | dMAP mmHg (untreated) |",
+        "| Group | n | dCompliance % (95% CI) | dEtCO2 mmHg (95% CI) | dVCO2 % (95% CI) | dMV % (95% CI) | dMAP mmHg (no vasoactive drug) |",
         "|---|---:|---|---|---|---|---|",
     ]
     for label, g in [("Open, supine", open_r), ("Laparoscopic/Robotic, supine", lap_r)]:
@@ -182,7 +180,7 @@ def report(data: dict[str, Any], settings: dict[str, Any]) -> str:
             f"- Compliance change: **{diff_c:+.1f}%** (laparoscopic minus open)",
             f"- Alveolar CO2 elimination proxy (VCO2): **{diff_vco2:+.1f}%**",
             f"- EtCO2 rise: **{diff_et:+.1f} mmHg**",
-            f"- Untreated MAP rise: **{diff_map:+.1f} mmHg**",
+            f"- MAP rise without vasoactive drugs: **{diff_map:+.1f} mmHg**",
         ]
 
     return "\n".join(lines + report_footer(data["exclusions"]))

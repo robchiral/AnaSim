@@ -317,13 +317,12 @@ class AirwayCrisisModel:
         if delta <= 0:
             return
         self._last_vent_breath_count = int(vent_breath_count)
-        prev_delivered = self.esophageal_breaths_delivered
         self.esophageal_breaths_delivered += delta
-        # Preserve the initial gastric CO2 reading through the first exhaled breath,
-        # decaying on each subsequent breath (Linko 1983; Chrimes 2022: washes out within a few breaths).
-        decay_steps = max(0, self.esophageal_breaths_delivered - max(1, prev_delivered))
-        if self.esophageal_co2_mmhg > 0.0 and decay_steps > 0:
-            self.esophageal_co2_mmhg *= ESOPHAGEAL_CO2_BREATH_DECAY ** decay_steps
+        # vent_breath_count increments when each breath completes, so Breath 1 already
+        # exhaled at the initial gastric CO2 and each completed breath washes it out
+        # monotonically (Linko 1983; Bhavani-Shankar 1992; Chrimes 2022).
+        if self.esophageal_co2_mmhg > 0.0:
+            self.esophageal_co2_mmhg *= ESOPHAGEAL_CO2_BREATH_DECAY ** delta
             if self.esophageal_co2_mmhg < ESOPHAGEAL_CO2_FLOOR_MMHG:
                 self.esophageal_co2_mmhg = 0.0
 
