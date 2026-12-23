@@ -22,8 +22,7 @@ from anasim.core.action_log import (
     ActionLog,
 )
 from anasim.core.constants import MIN_DT_S
-from anasim.core.enums import RhythmType
-from anasim.core.monitors import display_int, display_tenths
+from anasim.core.monitors import build_trend_point, display_int
 from anasim.core.projection import (
     assisted_positive_pressure,
     is_esophageal_intubation,
@@ -102,6 +101,24 @@ class CaseAction:
     apply: Callable[["SimulationEngine"], None]
     available: Condition
     completed_label: str
+
+
+@dataclass
+class CrisisPhase:
+    """Tracks delayed crisis onset and learner visibility across scenario events."""
+
+    started: bool = False
+    visible: bool = False
+
+    def reset(self) -> None:
+        self.started = False
+        self.visible = False
+
+    def mark_started(self, _engine=None) -> None:
+        self.started = True
+
+    def mark_visible(self, _engine=None) -> None:
+        self.visible = True
 
 
 @dataclass
@@ -670,38 +687,7 @@ def _preroll_trend_point(
     last_nibp: tuple[float, float] | None,
 ) -> dict:
     """Format one pre-case trend point matching WebSession._sample_trends()."""
-    state = engine.state
-    arterial = engine.config.arterial_line_enabled
-    if arterial:
-        map_val = display_tenths(float(state.art_map)) if math.isfinite(state.art_map) else None
-        map_time: float | None = round(rel_time, 3)
-    elif last_nibp is not None:
-        map_val = display_tenths(last_nibp[0]) if math.isfinite(last_nibp[0]) else None
-        map_time = round(last_nibp[1], 3)
-    else:
-        map_val = None
-        map_time = None
-    etco2 = display_tenths(float(state.display_etco2)) if (state.etco2_signal_valid and math.isfinite(state.display_etco2)) else None
-    hr = (
-        None
-        if engine.hemo.state.rhythm_type == RhythmType.VFIB
-        else (display_tenths(float(state.display_hr)) if math.isfinite(state.display_hr) else None)
-    )
-    bis = display_tenths(float(state.display_bis)) if math.isfinite(state.display_bis) else None
-    spo2 = display_tenths(float(state.display_spo2)) if (state.spo2_signal_valid and math.isfinite(state.display_spo2)) else None
-    exhaled = (state.etco2_signal_valid or engine.etco2_readout.gas_valid) and not state.esophageal_intubation
-    return {
-        "time": round(rel_time, 3),
-        "hr": hr,
-        "etco2": etco2,
-        "bis": bis,
-        "map": map_val,
-        "map_time": map_time,
-        "spo2": spo2,
-        "temp": display_tenths(float(state.temp_c)) if math.isfinite(state.temp_c) else None,
-        "mac": round(float(state.et_mac), 2) if (exhaled and math.isfinite(state.et_mac)) else None,
-        "net": display_int(float(state.net_fluid_ml)) if math.isfinite(state.net_fluid_ml) else None,
-    }
+    return build_trend_point(engine, rel_time, nibp_override=last_nibp)
 
 
 def preroll_scenario(

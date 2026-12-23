@@ -1994,3 +1994,65 @@ def test_tci_noop_idempotency_and_neuraxial_receipt_normalization():
     nx = WebSession({**PATIENT, "mode": "awake"})
     res_sp = cmd(nx, "neuraxial_spinal", drug=" Bupivacaine ", dose_mg=10.0, baricity=" HYPERBARIC ")
     assert "hyperbaric bupivacaine" in res_sp["medication"]["text"]
+
+
+@pytest.mark.invariant
+def test_web_12h_limit_and_binary_csv_download_lifecycle():
+    """web_catalog matches web.catalog, packed commands stage binary CSV buffers, and 12h cap ends sessions cleanly."""
+    from anasim.core.constants import MAX_SIMULATION_TIME_S
+    from anasim.scenarios import SCENARIO_REGISTRY
+    from anasim.web import catalog
+    from anasim.web_catalog import catalog as light_catalog
+
+    assert light_catalog() == catalog()
+
+    # Manual packed stop stages UTF-8 CSV memoryview once and clears it on take_download_buffer().
+    sess = WebSession({**PATIENT, "mode": "awake"})
+    sess.apply_command("run", {"running": True})
+    sess.apply_command("record", {"active": True})
+    for _ in range(6):
+        sess.advance_packed(0.2)
+    desc = json.loads(sess.command_packed("record", json.dumps({"active": False})))
+    assert desc is not None and desc["binary"] is True and desc["filename"].endswith(".csv")
+    buf = sess.take_download_buffer()
+    assert buf is not None and bytes(buf).decode("utf-8").startswith("time,")
+    assert sess.take_download_buffer() is None
+
+    # Open session hitting 12h limit ends with time_limit, auto-stops recording, and blocks resume.
+    sess.apply_command("record", {"active": True})
+    sess.engine.state.time = MAX_SIMULATION_TIME_S - 0.04
+    snap = json.loads(sess.advance_packed(0.05))
+    assert snap["ended"] is True and snap["end_reason"] == "time_limit" and snap["running"] is False
+    assert snap["download"] is not None and snap["download"]["binary"] is True
+    end_buf = sess.take_download_buffer()
+    assert end_buf is not None
+    last_row = bytes(end_buf).decode("utf-8").strip().splitlines()[-1]
+    assert float(last_row.split(",")[0]) == pytest.approx(MAX_SIMULATION_TIME_S)
+    with pytest.raises(ValueError):
+        sess.apply_command("run", {"running": True})
+    sess.close()
+
+    # Active case hitting 12h limit finishes with debrief reason="time_limit"; late case_finish keeps it.
+    case_sess = WebSession({"scenario_id": SCENARIO_REGISTRY[0].id, "practice_mode": "guided"})
+    case_sess.apply_command("run", {"running": True})
+    case_sess.engine.state.time = MAX_SIMULATION_TIME_S - 0.04
+    case_sess.step(0.05)
+    case_snap = case_sess.snapshot()
+    assert case_snap["ended"] is True and case_snap["end_reason"] == "time_limit"
+    assert case_snap["scenario"]["debrief"]["reason"] == "time_limit"
+    case_sess.apply_command("case_finish", {})
+    assert case_sess.snapshot()["end_reason"] == "time_limit"
+    case_sess.close()
+
+    # Reversible cardiac arrest hitting 12h limit reports end_reason="time_limit" (not cardiac_arrest).
+    rev_sess = WebSession({**PATIENT, "mode": "awake"})
+    rev_sess.apply_command("run", {"running": True})
+    rev_sess.engine.set_rhythm("VFIB")
+    _step_session_engine(rev_sess, 20.0, dt=2.0, monitors=False)
+    assert rev_sess.engine.state.cardiac_arrest and not rev_sess.engine.irreversible_arrest
+    rev_sess.engine.state.time = MAX_SIMULATION_TIME_S - 0.04
+    rev_sess.step(0.05)
+    rev_snap = rev_sess.snapshot()
+    assert rev_snap["ended"] is True and rev_snap["end_reason"] == "time_limit"
+    assert rev_snap["arrest_reason"] is not None
+    rev_sess.close()

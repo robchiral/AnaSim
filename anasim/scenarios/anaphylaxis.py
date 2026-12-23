@@ -7,6 +7,7 @@ from .base import (
     CaseAction,
     CaseEvent,
     CaseOutcome,
+    CrisisPhase,
     Requirement,
     Scenario,
     ScenarioStep,
@@ -68,13 +69,11 @@ def _require_epinephrine_started() -> Requirement:
 def create_anaphylaxis_scenario() -> Scenario:
     baseline_map = 90.0
     baseline_ppeak = 18.0
-    onset_started = False
-    crisis_visible = False
+    phase = CrisisPhase()
 
     def prepare(engine) -> None:
-        nonlocal baseline_map, baseline_ppeak, onset_started, crisis_visible
-        onset_started = False
-        crisis_visible = False
+        nonlocal baseline_map, baseline_ppeak
+        phase.reset()
         # Deliver 1000 mL crystalloid over ~4 min so rapid resuscitation alongside
         # IV epinephrine boluses avoids extreme overshoot hypertension.
         engine.fluid_infusion_rate_ml_min = 250.0
@@ -88,13 +87,12 @@ def create_anaphylaxis_scenario() -> Scenario:
         engine.alarms.thresholds["Ppeak_max"] = min(40, max(34, round(baseline_ppeak + 14)))
 
     def start(engine) -> None:
-        nonlocal onset_started
-        onset_started = True
+        phase.mark_started()
         engine.anaphylaxis.onset_rate = 1.0 / 45.0
         engine.start_anaphylaxis()
 
     def crisis_apparent(engine) -> bool:
-        if not onset_started:
+        if not phase.started:
             return False
         if engine.anaphylaxis.severity >= 0.90:
             return True
@@ -105,13 +103,8 @@ def create_anaphylaxis_scenario() -> Scenario:
             or engine.state.paw_peak >= baseline_ppeak + 6.0
         )
 
-    def mark_visible(_engine) -> None:
-        nonlocal crisis_visible
-        crisis_visible = True
-
     def stop_trigger(engine) -> None:
-        nonlocal crisis_visible
-        crisis_visible = True
+        phase.mark_visible()
         engine.stop_anaphylaxis()
 
     def _require_crisis_subsided(engine) -> tuple[bool, str]:
@@ -128,7 +121,7 @@ def create_anaphylaxis_scenario() -> Scenario:
     steps = [
         create_observe_step(
             "anaphylaxis",
-            check=lambda _engine: (crisis_visible, ""),
+            check=lambda _engine: (phase.visible, ""),
         ),
         ScenarioStep(
             id="EPINEPHRINE",
@@ -179,7 +172,7 @@ def create_anaphylaxis_scenario() -> Scenario:
             CaseEvent(
                 "anaphylaxis", _ANAPHYLAXIS_ONSET_S,
                 "Shortly after starting an intraoperative antibiotic infusion, blood pressure falls and airway pressure rises.",
-                mark_visible,
+                phase.mark_visible,
                 when=crisis_apparent,
             ),
         ),
@@ -187,7 +180,7 @@ def create_anaphylaxis_scenario() -> Scenario:
             "stop_trigger", "Stop suspected trigger",
             stop_trigger,
             lambda engine: engine.anaphylaxis.active and (
-                crisis_visible or crisis_apparent(engine) or epinephrine(engine)[0]
+                phase.visible or crisis_apparent(engine) or epinephrine(engine)[0]
             ),
             completed_label="Suspected trigger stopped",
         ),),
@@ -197,7 +190,7 @@ def create_anaphylaxis_scenario() -> Scenario:
             CaseOutcome("bronchospasm", "Bronchospasm improved",
                         lambda engine: (
                             action_taken_in_case(engine, ACTION_EVENT_START, "anaphylaxis")
-                            and (crisis_visible or crisis_apparent(engine) or not engine.anaphylaxis.active)
+                            and (phase.visible or crisis_apparent(engine) or not engine.anaphylaxis.active)
                             and _require_bronchospasm_improved(engine)[0]
                         ),
                         "Reassess airway pressure and ventilation after treating bronchospasm."),

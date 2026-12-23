@@ -37,7 +37,7 @@ function startRuntimePreload(numpyPromise = null) {
     const loadNumpy = numpyPromise ?? pyodide.loadPackage(["numpy"], { messageCallback: () => {} });
     const pending = loadNumpy
       .then(() => {
-        webModule.preload_runtime();
+        webModule = pyodide.pyimport("anasim.web");
         runtimeLoaded = true;
       })
       .catch((error) => {
@@ -62,8 +62,12 @@ async function load() {
   numpyPromise.catch(() => {});
   await pyodide.unpackArchive(await archivePromise, "zip");
   post({ type: "load_progress", stage: 3, label: "Preparing simulator" });
-  webModule = pyodide.pyimport("anasim.web");
-  post({ type: "ready", catalog: JSON.parse(webModule.catalog()) });
+  const catalogModule = pyodide.pyimport("anasim.web_catalog");
+  try {
+    post({ type: "ready", catalog: JSON.parse(catalogModule.catalog()) });
+  } finally {
+    catalogModule.destroy();
+  }
   // Finish loading numpy and warming the engine runtime while the user is on Setup.
   startRuntimePreload(numpyPromise).catch(() => {});
 }
@@ -81,10 +85,35 @@ function closeSession() {
   }
 }
 
+function takeDownloadBytes() {
+  const proxy = session.take_download_buffer();
+  if (!proxy) return null;
+  try {
+    const view = proxy.getBuffer("u8");
+    try {
+      return new Uint8Array(view.data);
+    } finally {
+      view.release();
+    }
+  } finally {
+    proxy.destroy();
+  }
+}
+
 // Post a snapshot; only running sessions need another timer tick.
 function snapshot(realDt) {
   try {
     const snap = JSON.parse(session.advance_packed(realDt));
+    const transfer = [];
+    if (snap.download?.binary) {
+      const bytes = takeDownloadBytes();
+      if (bytes) {
+        snap.download = { filename: snap.download.filename, bytes };
+        transfer.push(bytes.buffer);
+      } else {
+        snap.download = null;
+      }
+    }
     const waveProxy = session.take_wave_buffer();
     if (waveProxy) {
       let flat;
@@ -105,11 +134,11 @@ function snapshot(realDt) {
         waves[WAVE_CHANNELS[i]] = flat.subarray(i * n, (i + 1) * n);
       }
       snap.waves = waves;
-      post({ type: "tick", snap }, [flat.buffer]);
+      transfer.push(flat.buffer);
     } else {
       snap.waves = EMPTY_WAVES;
-      post({ type: "tick", snap });
     }
+    post({ type: "tick", snap }, transfer.length ? transfer : undefined);
     return snap.running;
   } catch (error) {
     closeSession();
@@ -163,8 +192,18 @@ async function handleMessage(data) {
       return;
     }
     try {
-      const value = JSON.parse(session.command(data.name, JSON.stringify(data.args || {})));
-      post({ type: "result", id: data.id, value });
+      let value = JSON.parse(session.command_packed(data.name, JSON.stringify(data.args || {})));
+      if (value?.binary) {
+        const bytes = takeDownloadBytes();
+        if (bytes) {
+          value = { filename: value.filename, bytes };
+          post({ type: "result", id: data.id, value }, [bytes.buffer]);
+        } else {
+          post({ type: "result", id: data.id, value: null });
+        }
+      } else {
+        post({ type: "result", id: data.id, value });
+      }
     } catch (error) {
       post({ type: "result", id: data.id, error: describe(error) });
       return;

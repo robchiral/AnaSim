@@ -21,6 +21,7 @@ from .base import (
     CaseAction,
     CaseEvent,
     CaseOutcome,
+    CrisisPhase,
     Scenario,
     ScenarioStep,
     action_taken_in_case,
@@ -189,36 +190,27 @@ def _pressor_used(engine, event_name: str) -> bool:
 def create_tension_pneumothorax() -> Scenario:
     baseline_ppeak = 18.0
     baseline_map = 80.0
-    ptx_started = False
-    ptx_visible = False
+    phase = CrisisPhase()
 
     def prepare(engine) -> None:
-        nonlocal baseline_ppeak, baseline_map, ptx_started, ptx_visible
-        ptx_started = False
-        ptx_visible = False
+        nonlocal baseline_ppeak, baseline_map
+        phase.reset()
         _setup_n2o_balanced(engine)
         baseline_ppeak = float(engine.state.paw_peak)
         baseline_map = float(engine.state.map)
 
     def start_ptx(engine) -> None:
-        nonlocal ptx_started
-        ptx_started = True
+        phase.mark_started()
         engine.start_pneumothorax(severity=0.95, initial_volume_l=0.75)
 
     def ptx_apparent(engine) -> bool:
-        if not ptx_started:
-            return False
-        return (
+        return phase.started and (
             engine.pneumothorax.pleural_pressure_mmhg >= 6.5
             and (
                 engine.state.paw_peak >= baseline_ppeak + 6.0
                 or engine.state.map < baseline_map - 10.0
             )
         )
-
-    def mark_ptx_visible(_engine) -> None:
-        nonlocal ptx_visible
-        ptx_visible = True
 
     def check_decompressed(engine) -> tuple[bool, str]:
         met = _ptx_decompressed(engine)
@@ -263,13 +255,13 @@ def create_tension_pneumothorax() -> Scenario:
                     "Peak and plateau airway pressures are climbing sharply with a narrow Ppeak-Pplat gap, "
                     "and blood pressure is falling."
                 ),
-                apply=mark_ptx_visible,
+                apply=phase.mark_visible,
             ),
         ),
         steps=[
             create_observe_step(
                 "pneumothorax",
-                check=lambda e: (ptx_visible or _ptx_decompressed(e), ""),
+                check=lambda e: (phase.visible or _ptx_decompressed(e), ""),
             ),
             ScenarioStep(
                 id="STOP_N2O_100_O2",
@@ -346,28 +338,18 @@ def _vae_stopped(engine) -> bool:
 
 
 def create_venous_air_embolism() -> Scenario:
-    vae_started = False
-    vae_visible = False
+    phase = CrisisPhase()
 
     def prepare(engine) -> None:
-        nonlocal vae_started, vae_visible
-        vae_started = False
-        vae_visible = False
+        phase.reset()
         _setup_embolism_fio2(engine)
 
     def start_vae(engine) -> None:
-        nonlocal vae_started
-        vae_started = True
+        phase.mark_started()
         engine.start_venous_air_embolism(rate_ml_min=95.0, initial_bolus_ml=25.0)
 
     def vae_apparent(engine) -> bool:
-        if not vae_started:
-            return False
-        return engine.embolism.vae_obstruction >= 0.30
-
-    def mark_vae_visible(_engine) -> None:
-        nonlocal vae_visible
-        vae_visible = True
+        return phase.started and engine.embolism.vae_obstruction >= 0.30
 
     def check_source_stopped(engine) -> tuple[bool, str]:
         met = _vae_stopped(engine)
@@ -419,7 +401,7 @@ def create_venous_air_embolism() -> Scenario:
                     "Precordial Doppler develops a loud turbulent 'washing-machine' roar. "
                     "EtCO₂ plunges abruptly while arterial blood pressure falls."
                 ),
-                apply=mark_vae_visible,
+                apply=phase.mark_visible,
             ),
         ),
         actions=(
@@ -428,7 +410,7 @@ def create_venous_air_embolism() -> Scenario:
                 label="Alert surgeon: flood field & lower head",
                 completed_label="Surgeon flooded field & lowered head",
                 available=lambda e: e.embolism.vae_active and (
-                    vae_visible or vae_apparent(e) or _vae_aspirated(e) or _vae_o2_after_onset(e)
+                    phase.visible or vae_apparent(e) or _vae_aspirated(e) or _vae_o2_after_onset(e)
                 ),
                 apply=lambda e: e.stop_venous_air_embolism(),
             ),
@@ -436,7 +418,7 @@ def create_venous_air_embolism() -> Scenario:
         steps=[
             create_observe_step(
                 "venous_air_embolism",
-                check=lambda e: (vae_visible or _vae_stopped(e), ""),
+                check=lambda e: (phase.visible or _vae_stopped(e), ""),
             ),
             ScenarioStep(
                 id="O2_100_VAE",
@@ -491,7 +473,7 @@ def create_venous_air_embolism() -> Scenario:
                 label="Delivered 100% O₂ (with air and N₂O off)",
                 check=lambda e: (
                     action_taken_in_case(e, ACTION_EVENT_START, "venous_air_embolism")
-                    and (vae_visible or vae_apparent(e) or _vae_o2_after_onset(e))
+                    and (phase.visible or vae_apparent(e) or _vae_o2_after_onset(e))
                     and require_oxygen_flow(8.0)(e)[0]
                 ),
                 review="Deliver 100% O₂ (with air and N₂O off) immediately to accelerate nitrogen washout and prevent bubble expansion.",
@@ -573,28 +555,18 @@ def _pe_reperfused(engine) -> bool:
 
 
 def create_pulmonary_embolism() -> Scenario:
-    pe_started = False
-    pe_visible = False
+    phase = CrisisPhase()
 
     def prepare(engine) -> None:
-        nonlocal pe_started, pe_visible
-        pe_started = False
-        pe_visible = False
+        phase.reset()
         _setup_embolism_fio2(engine)
 
     def start_pe(engine) -> None:
-        nonlocal pe_started
-        pe_started = True
+        phase.mark_started()
         engine.start_pulmonary_embolism(obstruction=0.62)
 
     def pe_apparent(engine) -> bool:
-        if not pe_started:
-            return False
-        return engine.embolism.pe_obstruction >= 0.45
-
-    def mark_pe_visible(_engine) -> None:
-        nonlocal pe_visible
-        pe_visible = True
+        return phase.started and engine.embolism.pe_obstruction >= 0.45
 
     def check_rv_support(engine) -> tuple[bool, str]:
         va_ok = (
@@ -647,13 +619,13 @@ def create_pulmonary_embolism() -> Scenario:
                     "Moments after tourniquet release, EtCO₂ plunges with a flat capnogram plateau, "
                     "peak airway pressure stays normal, SpO₂ falls, and obstructive shock develops."
                 ),
-                apply=mark_pe_visible,
+                apply=phase.mark_visible,
             ),
         ),
         steps=[
             create_observe_step(
                 "pulmonary_embolism",
-                check=lambda e: (pe_visible or _pe_reperfused(e), ""),
+                check=lambda e: (phase.visible or _pe_reperfused(e), ""),
             ),
             ScenarioStep(
                 id="FIO2_100_PE",

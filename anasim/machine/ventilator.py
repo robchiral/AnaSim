@@ -1462,18 +1462,31 @@ class AnesthesiaVentilator:
             return _cpr_driven((b.p_start + slope * b.t, slope), starvation)
         return _cpr_driven((b.target, 0.0), starvation)
 
-    @staticmethod
-    def _expiratory_knot(since_exhalation: float, base: float) -> tuple[int, float]:
-        """Adaptive dt-invariant knot index and next boundary time for obstructed expiration."""
-        t = since_exhalation + 1e-12
+    _KNOT_HORIZON_S = 60.0
+
+    @classmethod
+    def _adaptive_knot(cls, clock: float, base: float) -> tuple[int, float, float]:
+        """Adaptive dt-invariant knot (index, knot_start_s, next_knot_s), capped past _KNOT_HORIZON_S."""
+        t = clock + 1e-12
         if t < 0.40:
             k = math.floor(t / base)
-            return k, min(0.40, (k + 1) * base)
+            t0 = k * base
+            return k, t0, min(0.40, t0 + base)
         if t < 1.20:
             k2 = math.floor((t - 0.40) / 0.05)
-            return 20 + k2, min(1.20, 0.40 + (k2 + 1) * 0.05)
-        k3 = math.floor((t - 1.20) / 0.10)
-        return 36 + k3, 1.20 + (k3 + 1) * 0.10
+            t0 = 0.40 + k2 * 0.05
+            return 20 + k2, t0, min(1.20, t0 + 0.05)
+        if t < cls._KNOT_HORIZON_S:
+            k3 = math.floor((t - 1.20) / 0.10)
+            t0 = 1.20 + k3 * 0.10
+            return 36 + k3, t0, min(cls._KNOT_HORIZON_S, t0 + 0.10)
+        return -1, cls._KNOT_HORIZON_S, math.inf
+
+    @classmethod
+    def _expiratory_knot(cls, since_exhalation: float, base: float) -> tuple[int, float]:
+        """Adaptive dt-invariant knot index and next boundary time for obstructed expiration."""
+        idx, _, next_t = cls._adaptive_knot(since_exhalation, base)
+        return idx, next_t
 
     def _segment(
         self,
@@ -1502,14 +1515,15 @@ class AnesthesiaVentilator:
                 return self._driven_segment(lung, (0.0, 0.0), pmus, r_insp)
             if lung.expiratory_obstruction > 0.0:
                 knot, _ = self._expiratory_knot(self._since_exhalation, lung.EXPIRATORY_INTERVAL)
-                if self._expiration is None or self._expiration[0] != knot:
+                if knot >= 0 and self._expiration is not None and self._expiration[0] == knot:
+                    _, offset, valve, parameters = self._expiration
+                else:
                     self._valve = None
                     offset, valve, r_tube = self._expiratory_nonlinear_terms(lung, pmus[0])
                     parameters = lung.expiration_parameters(
                         (offset, 0.0), pmus, rs + valve, tube_resistance=r_tube,
                     )
-                    self._expiration = (knot, offset, valve, parameters)
-                _, offset, valve, parameters = self._expiration
+                    self._expiration = (knot, offset, valve, parameters) if knot >= 0 else None
                 return ExpiratorySegment(lung, (offset, 0.0), pmus, rs + valve, parameters)
             offset, valve, r_tube = self._expiratory_nonlinear_terms(lung, pmus[0])
             r_aw_exp: float | None = None
@@ -1617,21 +1631,10 @@ class AnesthesiaVentilator:
             return self._driven_segment(lung, (b.p_start + slope * b.t, slope), pmus, starvation)
         return self._driven_segment(lung, (b.target, 0.0), pmus, starvation)
 
-    @staticmethod
-    def _driven_rohrer_knot(clock: float) -> tuple[int, float, float]:
+    @classmethod
+    def _driven_rohrer_knot(cls, clock: float) -> tuple[int, float, float]:
         """Physical dt-invariant knot (index, knot_start_s, next_knot_s) for pressure-driven Rohrer resistance."""
-        t = clock + 1e-12
-        if t < 0.40:
-            k = math.floor(t / 0.02)
-            t0 = k * 0.02
-            return k, t0, min(0.40, t0 + 0.02)
-        if t < 1.20:
-            k2 = math.floor((t - 0.40) / 0.05)
-            t0 = 0.40 + k2 * 0.05
-            return 20 + k2, t0, min(1.20, t0 + 0.05)
-        k3 = math.floor((t - 1.20) / 0.10)
-        t0 = 1.20 + k3 * 0.10
-        return 36 + k3, t0, t0 + 0.10
+        return cls._adaptive_knot(clock, 0.02)
 
     def _driven_rohrer_resistance(self, lung, pressure, pmus, series_resistance: float) -> float:
         """Midpoint secant Rohrer device resistance (cmH2O/(L/s)) cached on fixed physical knots."""
@@ -1646,11 +1649,11 @@ class AnesthesiaVentilator:
             clock = self._since_exhalation
         idx, t0, t1 = self._driven_rohrer_knot(clock)
         key = (insp, idx)
-        if self._driven_rohrer is not None and self._driven_rohrer[0] == key:
+        if idx >= 0 and self._driven_rohrer is not None and self._driven_rohrer[0] == key:
             return self._driven_rohrer[1]
         recoil = lung.elastic_pressure + lung.p2
         dp0 = pressure[0] + pmus[0] - recoil
-        hk = max(0.0, t1 - max(t0, clock))
+        hk = max(0.0, t1 - max(t0, clock)) if math.isfinite(t1) else 0.0
         dp_mid = dp0 + 0.5 * (pressure[1] + pmus[1]) * hk
         if abs(dp_mid) <= 1e-9:
             r_tube = 0.0
@@ -1681,7 +1684,7 @@ class AnesthesiaVentilator:
                 dp_eff = max(0.0, dp_mag * math.exp(-0.5 * lam * hk))
                 q_mid = 2.0 * dp_eff / (r_tot + math.sqrt(r_tot * r_tot + 4.0 * k2 * dp_eff)) if dp_eff > 0.0 else 0.0
                 r_tube = k2 * q_mid
-        self._driven_rohrer = (key, r_tube)
+        self._driven_rohrer = (key, r_tube) if idx >= 0 else None
         return r_tube
 
     def _driven_segment(self, lung, pressure, pmus, series_resistance=0.0):
@@ -1709,13 +1712,16 @@ class AnesthesiaVentilator:
         else:
             insp = False
             exp_clock = self._since_exhalation
-        knot = ("drive", insp, self._expiratory_knot(exp_clock, lung.EXPIRATORY_INTERVAL)[0])
-        if self._expiration is None or self._expiration[0] != knot:
+        exp_idx, _ = self._expiratory_knot(exp_clock, lung.EXPIRATORY_INTERVAL)
+        knot = ("drive", insp, exp_idx)
+        if exp_idx >= 0 and self._expiration is not None and self._expiration[0] == knot:
+            parameters = self._expiration[3]
+        else:
             parameters = lung.expiration_parameters(
                 pressure, pmus, series_resistance, tube_resistance=r_tube,
             )
-            self._expiration = (knot, 0.0, 0.0, parameters)
-        return ExpiratorySegment(lung, pressure, pmus, series_resistance, self._expiration[3])
+            self._expiration = (knot, 0.0, 0.0, parameters) if exp_idx >= 0 else None
+        return ExpiratorySegment(lung, pressure, pmus, series_resistance, parameters)
 
     def _valve_coefficient(self) -> float:
         return PEEP_VALVE * min(self._peep(), PEEP_VALVE_FULL) / PEEP_VALVE_FULL
@@ -1773,11 +1779,6 @@ class AnesthesiaVentilator:
             self._valve = (knot, -k_v * q * q, 2.0 * k_v * q, r_tube)
         return self._valve[1], self._valve[2], self._valve[3]
 
-    def _valve_tangent(self, lung, pmus: float) -> tuple[float, float]:
-        """(Pressure offset, resistance) of the PEEP valve's drop k Q^2, linearized at the latest knot."""
-        offset, valve_r, _ = self._expiratory_nonlinear_terms(lung, pmus)
-        return offset, valve_r
-
     def _boundary(self) -> float:
         """Time to the next scheduled change of segment."""
         b = self._breath
@@ -1805,9 +1806,10 @@ class AnesthesiaVentilator:
                 )
             ):
                 _, _, next_rohrer_t = self._driven_rohrer_knot(bt)
-                dt = next_rohrer_t - bt
-                if dt > 1e-12:
-                    best = dt if best is None or dt < best else best
+                if math.isfinite(next_rohrer_t):
+                    dt = next_rohrer_t - bt
+                    if dt > 1e-12:
+                        best = dt if best is None or dt < best else best
             return 0.0 if best is None else best
         period = self._mandatory_period()
         mode = self.settings.mode
@@ -1847,9 +1849,10 @@ class AnesthesiaVentilator:
             )
         ):
             _, _, next_rohrer_t = self._driven_rohrer_knot(self._since_exhalation)
-            dt = next_rohrer_t - self._since_exhalation
-            if dt > 1e-12 and dt < best:
-                best = dt
+            if math.isfinite(next_rohrer_t):
+                dt = next_rohrer_t - self._since_exhalation
+                if dt > 1e-12 and dt < best:
+                    best = dt
         if self._valve_coefficient() + (self._lung.tube_k2_exp if self._lung is not None else 0.0) > 0.0:
             knot = self._valve_knot_index()
             if knot < len(VALVE_KNOTS):
@@ -1893,7 +1896,8 @@ class AnesthesiaVentilator:
                                       or (b.kind in ("VC", "MANUAL") and b.limited)):
             exp_clock = b.t if (b is not None and b.inspiring) else self._since_exhalation
             _, next_knot_t = self._expiratory_knot(exp_clock, lung.EXPIRATORY_INTERVAL)
-            h = min(h, next_knot_t - exp_clock)
+            if math.isfinite(next_knot_t):
+                h = min(h, next_knot_t - exp_clock)
         pmus = effort.pmus()
         # A fresh spontaneous effort discards any already-exhaled sub-threshold
         # unassisted breath so obstructed shallow efforts never merge into one VTe.

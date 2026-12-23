@@ -358,3 +358,19 @@ def test_cli_zero_duration_record_logs_initial_row(tmp_path):
         rows = list(csv.DictReader(f))
     assert len(rows) == 1
     assert float(rows[0]["time"]) == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.invariant
+def test_cli_enforces_12h_max_duration(monkeypatch, capsys):
+    """CLI --duration matches the 12-hour MAX_SIMULATION_TIME_S cap and rejects longer runs."""
+    import sys
+
+    from anasim.cli import MAX_HEADLESS_DURATION_S, main
+    from anasim.core.constants import MAX_SIMULATION_TIME_S
+
+    assert MAX_HEADLESS_DURATION_S == MAX_SIMULATION_TIME_S == 43200.0
+    monkeypatch.setattr(sys, "argv", ["anasim", "--headless", "--duration", str(int(MAX_SIMULATION_TIME_S) + 1)])
+    with pytest.raises(SystemExit) as err:
+        main()
+    assert err.value.code != 0
+    assert "duration" in capsys.readouterr().err.lower()

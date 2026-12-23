@@ -132,6 +132,8 @@ from .projection import (
 from .state import AirwayStatus, AirwayType
 
 if TYPE_CHECKING:
+    from anasim.physiology.hemodynamics import HemoState
+
     from .engine import SimulationEngine
 
 # Mean airway pressure is smoothed before it sets intrathoracic pressure, while
@@ -3430,6 +3432,247 @@ def update_airway_complications(engine: SimulationEngine, dt: float) -> None:
     state.laryngospasm = engine.laryngospasm_severity
 
 
+def _drain_pending(
+    pending: float,
+    new_val: float,
+    flush: float,
+    new_keep: float,
+    eps: float,
+    *,
+    non_negative: bool = True,
+) -> tuple[float, float]:
+    """Exponentially flush a pending cardioplegia pool plus newly deferred input."""
+    delta = pending * flush + new_val * (1.0 - new_keep)
+    rem = pending * (1.0 - flush) + new_val * new_keep
+    if non_negative and rem < 0.0:
+        rem = 0.0
+    if abs(rem) < eps:
+        delta += rem
+        rem = 0.0
+    return delta, rem
+
+
+def _flush_pending_cpg(
+    engine: SimulationEngine,
+    dt: float,
+    cpg_circ: float,
+    new_k: float = 0.0,
+    new_mg: float = 0.0,
+    new_lido: float = 0.0,
+    new_heat_j: float = 0.0,
+) -> None:
+    """Drain deferred cardioplegia K+, Mg2+, lidocaine, and heat into circulation."""
+    if cpg_circ > 0.0 and dt > 0.0:
+        hemo = engine.hemo
+        k_dt = dt * cpg_circ / 10.0
+        flush = -math.expm1(-k_dt)
+        new_keep = (flush / k_dt) if k_dt > 1e-12 else (1.0 - 0.5 * k_dt)
+        if engine._pending_cpg_k_meq > 0.0 or new_k > 0.0:
+            dk, engine._pending_cpg_k_meq = _drain_pending(
+                engine._pending_cpg_k_meq, new_k, flush, new_keep, 1e-6,
+            )
+            if dk > 0.0:
+                hemo.fluids.add_kcl(dk)
+        if engine._pending_cpg_mg_mmol > 0.0 or new_mg > 0.0:
+            dmg, engine._pending_cpg_mg_mmol = _drain_pending(
+                engine._pending_cpg_mg_mmol, new_mg, flush, new_keep, 1e-6,
+            )
+            if dmg > 0.0:
+                hemo.fluids.give_magnesium_sulfate(dmg, circulation=cpg_circ, bolus_push_s=0.0)
+        if engine._pending_cpg_lido_mg > 0.0 or new_lido > 0.0:
+            dl, engine._pending_cpg_lido_mg = _drain_pending(
+                engine._pending_cpg_lido_mg, new_lido, flush, new_keep, 1e-6,
+            )
+            if dl > 0.0:
+                _apply_late_lidocaine_c1_increment(engine, dl, dt, cpg_circ)
+        if engine._pending_cpg_heat_j != 0.0 or new_heat_j != 0.0:
+            dh, engine._pending_cpg_heat_j = _drain_pending(
+                engine._pending_cpg_heat_j, new_heat_j, flush, new_keep, 1.0, non_negative=False,
+            )
+            if dh != 0.0:
+                engine.thermal._pending_ec_heat_j += dh
+    elif new_k > 0.0 or new_mg > 0.0 or new_lido > 0.0 or new_heat_j != 0.0:
+        engine._pending_cpg_k_meq += new_k
+        engine._pending_cpg_mg_mmol += new_mg
+        engine._pending_cpg_lido_mg += new_lido
+        engine._pending_cpg_heat_j += new_heat_j
+
+
+def step_hemodynamics_from_engine(
+    engine: SimulationEngine,
+    dt: float,
+    *,
+    pit: float,
+    dist_hr: float,
+    dist_sv: float,
+    dist_svr: float,
+    pace_discomfort: float,
+    mac_sevo: float,
+    mac_n2o: float,
+    hypo_epi_cv: float,
+    total_peep: float,
+    ecmo_art_flow: float,
+    ecmo_ven_drain: float | None,
+    hemo_paco2: float,
+    hemo_pao2: float,
+    hemo_sao2: float,
+    hemo_ph: float,
+    hemo_ph_37: float,
+    vc_threshold_c: float,
+    nal_dr: float,
+    hemo_remi_cp: float,
+    hemo_slow_opioid: float,
+    shivering: float,
+    osmotic_diuresis_ml_min: float = 0.0,
+    brainstem_viability: float | None = None,
+    pit_series: list[float] | None = None,
+    on_substep: _CoronarySubstepHook | None = None,
+    from_pk: bool = False,
+) -> HemoState:
+    """Invoke ``engine.hemo.step`` with the full drug, crisis, extracorporeal, and reflex inputs."""
+    hemo = engine.hemo
+    ecmo = engine.extracorporeal
+    ecmo_art = ecmo.is_arterial_support
+    neuraxial = engine.neuraxial
+    cpb_open_drainage, cpb_reservoir_ml = cpb_open_drainage_state(
+        engine, ecmo_art_flow, ecmo_ven_drain,
+    )
+    hemo.post_shock_asystole = engine.arrhythmias.post_shock_asystole
+    amiodarone_state = engine._pk_amiodarone.state
+    ketamine_state = engine._pk_ketamine.state
+    dex_state = engine._pk_dexmedetomidine.state
+    if engine.pneumoperitoneum.iap_mmhg > 1e-6:
+        pneumo_mcfp_add, pneumo_rvr_factor = engine.pneumoperitoneum.venous_return_effects(
+            hemo._last_mcfp, hemo._last_rap_tm,
+        )
+    else:
+        pneumo_mcfp_add = 0.0
+        pneumo_rvr_factor = 1.0
+    if from_pk:
+        pk = engine.pk
+        prop_cp, nore_ce = pk["propofol"].state.c1, engine.pk_nore.state.ce
+        epi_ce, phenyl_ce, vaso_ce = pk["epi"].state.ce, pk["phenyl"].state.ce, pk["vaso"].state.ce
+        dobu_ce, mil_ce, esmolol_ce = pk["dobu"].state.ce, pk["milri"].state.ce, pk["esmolol"].state.ce
+        labetalol_ce, glyco_ce, atropine_ce = pk["labetalol"].state.ce, pk["glyco"].state.ce, pk["atropine"].state.ce
+        ephedrine_ce, neostigmine_ce = pk["ephedrine"].state.ce, pk["neostigmine"].state.ce
+        amiodarone_ce, midazolam_ce = amiodarone_state.ce, pk["midazolam"].state.ce
+        etomidate_ce, mb_ce = pk["etomidate"].state.ce, pk["methylene_blue"].state.ce
+    else:
+        state = engine.state
+        prop_cp, nore_ce = state.propofol_cp, state.nore_ce
+        epi_ce, phenyl_ce, vaso_ce = state.epi_ce, state.phenyl_ce, state.vaso_ce
+        dobu_ce, mil_ce, esmolol_ce = state.dobu_ce, state.mil_ce, state.esmolol_ce
+        labetalol_ce, glyco_ce, atropine_ce = state.labetalol_ce, state.glyco_ce, state.atropine_ce
+        ephedrine_ce, neostigmine_ce = state.ephedrine_ce, state.neostigmine_ce
+        amiodarone_ce, midazolam_ce = state.amiodarone_ce, state.midazolam_ce
+        etomidate_ce, mb_ce = state.etomidate_ce, state.methylene_blue_ce
+    return hemo.step(
+        dt,
+        prop_cp * engine._pk_propofol.effect_input_fraction,
+        hemo_remi_cp,
+        nore_ce,
+        pit=pit,
+        paco2=hemo_paco2,
+        pao2=hemo_pao2,
+        dist_hr=dist_hr,
+        dist_sv=dist_sv,
+        dist_svr=dist_svr,
+        crisis_hr=(
+            engine.malignant_hyperthermia.heart_rate_increase
+            + engine.toxicity.heart_rate_increase
+            + engine.opioid_toxicity.heart_rate_increase
+            + 18.0 * pace_discomfort
+        ),
+        crisis_svr=(
+            engine.toxicity.svr_increase
+            + engine.opioid_toxicity.svr_increase
+            + 2.5 * pace_discomfort
+        ),
+        mac_sevo=mac_sevo,
+        ce_epi=epi_ce + hypo_epi_cv + neuraxial.absorbed_epi_ng_ml,
+        ce_phenyl=phenyl_ce,
+        ce_vaso=vaso_ce,
+        ce_dobu=dobu_ce,
+        ce_mil=mil_ce,
+        ce_esmolol=esmolol_ce,
+        ce_labetalol=labetalol_ce,
+        ce_glyco=glyco_ce,
+        ce_atropine=atropine_ce + 0.088 * engine._pk_atropine.state.ce_hr,
+        ce_ephedrine=ephedrine_ce,
+        ce_neostigmine=neostigmine_ce,
+        ce_amiodarone=amiodarone_ce,
+        ce_amiodarone_vasc=amiodarone_state.ce_cv,
+        ce_amiodarone_hr=amiodarone_state.ce_hr,
+        sodium_block=engine.toxicity.conduction_block,
+        toxic_contractility_loss=engine.toxicity.contractility_loss,
+        cns_depression=engine.toxicity.neural_depression,
+        ce_ketamine=ketamine_state.ce_cv,
+        ce_ketamine_hr=ketamine_state.ce_hr,
+        ce_dex_cv=dex_state.ce_cv,
+        ce_dex_vasc=dex_state.ce_vasc,
+        ce_dex_hr=dex_state.ce_hr,
+        temp_c=engine.state.temp_c,
+        myocardial_temp_c=effective_myocardial_temp_c(engine),
+        peep_cmH2O=total_peep,
+        sao2=hemo_sao2,
+        remifentanil_cp=hemo_remi_cp,
+        ce_slow_opioid=hemo_slow_opioid,
+        morphine_histamine=engine._pk_morphine.histamine_level,
+        ce_albuterol_sys=engine.pk_albuterol.systemic_ce,
+        ph=hemo_ph,
+        ph_37=hemo_ph_37,
+        ce_midazolam=effective_midazolam_ce(engine, midazolam_ce),
+        ce_etomidate=etomidate_ce,
+        mac_n2o=mac_n2o,
+        shivering=shivering,
+        ecmo_arterial_flow_l_min=ecmo_art_flow,
+        ecmo_venous_drain_l_min=ecmo_ven_drain,
+        lv_vent_l_min=ecmo.state.lv_vent_l_min if ecmo_art else 0.0,
+        aortic_cross_clamp=ecmo.state.aortic_cross_clamp if ecmo_art else False,
+        cardioplegia_arrest=ecmo.state.cardioplegia_arrest if ecmo_art else False,
+        cpb_open_drainage=cpb_open_drainage,
+        cpb_reservoir_ml=cpb_reservoir_ml,
+        protamine_svr_factor=engine.coagulation.state.protamine_svr_factor,
+        protamine_venous_pool_frac=engine.coagulation.state.protamine_venous_pool_frac,
+        protamine_pvr_factor=engine.coagulation.state.protamine_pvr_factor,
+        embolic_pvr_factor=engine.embolism.pvr_factor,
+        pneumo_svr_factor=engine.pneumoperitoneum.svr_factor,
+        pneumo_pvr_factor=engine.pneumoperitoneum.pvr_factor,
+        pneumo_rvr_factor=pneumo_rvr_factor,
+        pneumo_mcfp_add=pneumo_mcfp_add,
+        pneumo_icp_add=engine.pneumoperitoneum.intracavitary_pressure_add_mmhg,
+        pneumo_renal_factor=engine.pneumoperitoneum.renal_perfusion_factor,
+        pneumo_vagal_hr_delta=engine.pneumoperitoneum.vagal_hr_delta_bpm,
+        extra_vasoplegia_svr_factor=ecmo.vasoplegia_svr_factor,
+        methylene_blue_svr_factor=(
+            methylene_blue_vasoplegia_svr_factor(
+                mb_ce,
+                vasoplegia_severity=clamp01(
+                    max(engine.sepsis.severity, engine.anaphylaxis.severity, ecmo.state.post_cpb_vasoplegia),
+                ),
+            )
+            if mb_ce > 0.0
+            else 1.0
+        ),
+        neuraxial_svr_factor=neuraxial.svr_factor,
+        neuraxial_venous_pool_frac=neuraxial.venous_pool_fraction,
+        neuraxial_symp_vasc_block=neuraxial.symp_vasc_block,
+        neuraxial_cardioaccel_block=neuraxial.cardioaccelerator_block,
+        neuraxial_vasomotor_frac=neuraxial.effective_vasomotor_fraction,
+        osmotic_diuresis_ml_min=osmotic_diuresis_ml_min,
+        vasoconstriction_threshold_c=vc_threshold_c,
+        toxic_lung_water_ml_min=engine.toxicity.vaso_lung_water_ml_min,
+        pit_series=pit_series,
+        brainstem_viability=(
+            engine.cerebral.brainstem_viability
+            if brainstem_viability is None
+            else brainstem_viability
+        ),
+        naloxone_dr=nal_dr,
+        on_substep=on_substep,
+    )
+
+
 def step_physiology(
     engine: SimulationEngine,
     dt: float,
@@ -3819,53 +4062,10 @@ def step_physiology(
                 new_pend_heat_j = (
                     cpg_out.delivered_total_ml * defer_frac * 4.186 * (cpg_out.infusate_temp_c - state.temp_c)
                 )
-        if cpg_circ > 0.0 and dt > 0.0:
-            k_dt = dt * cpg_circ / 10.0
-            flush = -math.expm1(-k_dt)
-            new_keep = (flush / k_dt) if k_dt > 1e-12 else (1.0 - 0.5 * k_dt)
-            if engine._pending_cpg_k_meq > 0.0 or new_pend_k > 0.0:
-                dk = engine._pending_cpg_k_meq * flush + new_pend_k * (1.0 - new_keep)
-                engine._pending_cpg_k_meq = max(
-                    0.0, engine._pending_cpg_k_meq * (1.0 - flush) + new_pend_k * new_keep,
-                )
-                if engine._pending_cpg_k_meq < 1e-6:
-                    dk += engine._pending_cpg_k_meq
-                    engine._pending_cpg_k_meq = 0.0
-                if dk > 0.0:
-                    hemo.fluids.add_kcl(dk)
-            if engine._pending_cpg_mg_mmol > 0.0 or new_pend_mg > 0.0:
-                dmg = engine._pending_cpg_mg_mmol * flush + new_pend_mg * (1.0 - new_keep)
-                engine._pending_cpg_mg_mmol = max(
-                    0.0, engine._pending_cpg_mg_mmol * (1.0 - flush) + new_pend_mg * new_keep,
-                )
-                if engine._pending_cpg_mg_mmol < 1e-6:
-                    dmg += engine._pending_cpg_mg_mmol
-                    engine._pending_cpg_mg_mmol = 0.0
-                if dmg > 0.0:
-                    hemo.fluids.give_magnesium_sulfate(dmg, circulation=cpg_circ, bolus_push_s=0.0)
-            if engine._pending_cpg_lido_mg > 0.0 or new_pend_lido > 0.0:
-                dl = engine._pending_cpg_lido_mg * flush + new_pend_lido * (1.0 - new_keep)
-                engine._pending_cpg_lido_mg = max(
-                    0.0, engine._pending_cpg_lido_mg * (1.0 - flush) + new_pend_lido * new_keep,
-                )
-                if engine._pending_cpg_lido_mg < 1e-6:
-                    dl += engine._pending_cpg_lido_mg
-                    engine._pending_cpg_lido_mg = 0.0
-                if dl > 0.0:
-                    _apply_late_lidocaine_c1_increment(engine, dl, dt, cpg_circ)
-            if engine._pending_cpg_heat_j != 0.0 or new_pend_heat_j != 0.0:
-                dh = engine._pending_cpg_heat_j * flush + new_pend_heat_j * (1.0 - new_keep)
-                engine._pending_cpg_heat_j = engine._pending_cpg_heat_j * (1.0 - flush) + new_pend_heat_j * new_keep
-                if abs(engine._pending_cpg_heat_j) < 1.0:
-                    dh += engine._pending_cpg_heat_j
-                    engine._pending_cpg_heat_j = 0.0
-                if dh != 0.0:
-                    engine.thermal._pending_ec_heat_j += dh
-        elif new_pend_k > 0.0 or new_pend_mg > 0.0 or new_pend_lido > 0.0 or new_pend_heat_j != 0.0:
-            engine._pending_cpg_k_meq += new_pend_k
-            engine._pending_cpg_mg_mmol += new_pend_mg
-            engine._pending_cpg_lido_mg += new_pend_lido
-            engine._pending_cpg_heat_j += new_pend_heat_j
+        _flush_pending_cpg(
+            engine, dt, cpg_circ,
+            new_k=new_pend_k, new_mg=new_pend_mg, new_lido=new_pend_lido, new_heat_j=new_pend_heat_j,
+        )
         if cpg_out.hot_shot_energy_boost > 0.0:
             hemo.coronary.energy_reserve = clamp01(hemo.coronary.energy_reserve + cpg_out.hot_shot_energy_boost)
     elif (
@@ -3875,37 +4075,7 @@ def step_physiology(
         or engine._pending_cpg_heat_j != 0.0
     ) and dt > 0.0:
         # Drain residual cardioplegia K+/Mg2+/lidocaine/heat smoothly into circulation after weaning off CPB.
-        cpg_circ = hemo.circulation_fraction(co_now)
-        if cpg_circ > 0.0:
-            flush = -math.expm1(-dt * cpg_circ / 10.0)
-            if engine._pending_cpg_k_meq > 0.0:
-                dk = engine._pending_cpg_k_meq * flush
-                engine._pending_cpg_k_meq = max(0.0, engine._pending_cpg_k_meq - dk)
-                if engine._pending_cpg_k_meq < 1e-6:
-                    dk += engine._pending_cpg_k_meq
-                    engine._pending_cpg_k_meq = 0.0
-                hemo.fluids.add_kcl(dk)
-            if engine._pending_cpg_mg_mmol > 0.0:
-                dmg = engine._pending_cpg_mg_mmol * flush
-                engine._pending_cpg_mg_mmol = max(0.0, engine._pending_cpg_mg_mmol - dmg)
-                if engine._pending_cpg_mg_mmol < 1e-6:
-                    dmg += engine._pending_cpg_mg_mmol
-                    engine._pending_cpg_mg_mmol = 0.0
-                hemo.fluids.give_magnesium_sulfate(dmg, circulation=cpg_circ, bolus_push_s=0.0)
-            if engine._pending_cpg_lido_mg > 0.0:
-                dl = engine._pending_cpg_lido_mg * flush
-                engine._pending_cpg_lido_mg = max(0.0, engine._pending_cpg_lido_mg - dl)
-                if engine._pending_cpg_lido_mg < 1e-6:
-                    dl += engine._pending_cpg_lido_mg
-                    engine._pending_cpg_lido_mg = 0.0
-                _apply_late_lidocaine_c1_increment(engine, dl, dt, cpg_circ)
-            if engine._pending_cpg_heat_j != 0.0:
-                dh = engine._pending_cpg_heat_j * flush
-                engine._pending_cpg_heat_j -= dh
-                if abs(engine._pending_cpg_heat_j) < 1.0:
-                    dh += engine._pending_cpg_heat_j
-                    engine._pending_cpg_heat_j = 0.0
-                engine.thermal._pending_ec_heat_j += dh
+        _flush_pending_cpg(engine, dt, hemo.circulation_fraction(co_now))
 
     if not ecmo_cpb and ecmo.cardioplegia.myocardial_temp_tracked:
         coronary_perf = clamp01(max(0.0, hemo_pre.co) / 0.5)
@@ -3951,10 +4121,6 @@ def step_physiology(
         cor_paco2_37 = resp_state.pa_co2_37
         hemo_ph_37 = resp_state.ph_37
     hemo_ph = hemo_ph_37 + (resp_state.ph - resp_state.ph_37)
-    cpb_open_drainage, cpb_reservoir_ml = cpb_open_drainage_state(
-        engine, ecmo_art_flow, ecmo_ven_drain,
-    )
-    hemo.post_shock_asystole = engine.arrhythmias.post_shock_asystole
     # Plasma remifentanil and propofol (scaled by unbound fraction during CPB hemodilution)
     # reach hemodynamic effect sites inside the model; slower opioids enter at their own effect sites.
     remi_thermo_eff = hill_function(state.opioid_ce, engine.resp.c50_remi, engine.resp.gamma_remi)
@@ -3979,7 +4145,6 @@ def step_physiology(
     else:
         pace_be = resp_state.base_excess
     pace_status = evaluate_and_apply_pacemaker(engine, dt, base_excess=pace_be)
-    pace_discomfort = pace_status.discomfort_stress
     coronary_hook: _CoronarySubstepHook | None
     if dt > 0.0:
         hook = engine._coronary_substep_hook
@@ -3987,115 +4152,33 @@ def step_physiology(
         coronary_hook = hook
     else:
         coronary_hook = None
-    amiodarone_state = engine._pk_amiodarone.state
-    ketamine_state = engine._pk_ketamine.state
-    dex_state = engine._pk_dexmedetomidine.state
-    if engine.pneumoperitoneum.iap_mmhg > 1e-6:
-        pneumo_mcfp_add, pneumo_rvr_factor = engine.pneumoperitoneum.venous_return_effects(
-            hemo._last_mcfp, hemo._last_rap_tm,
-        )
-    else:
-        pneumo_mcfp_add = 0.0
-        pneumo_rvr_factor = 1.0
-    hemo_state = engine.hemo.step(
+    hemo_state = step_hemodynamics_from_engine(
+        engine,
         dt,
-        state.propofol_cp * engine._pk_propofol.effect_input_fraction,
-        hemo_remi_cp,
-        state.nore_ce,
         pit=hemo_pit,
-        paco2=hemo_paco2,
-        pao2=hemo_pao2,
         dist_hr=disturbances.hr,
         dist_sv=disturbances.sv,
         dist_svr=disturbances.svr,
-        crisis_hr=(
-            engine.malignant_hyperthermia.heart_rate_increase
-            + engine.toxicity.heart_rate_increase
-            + engine.opioid_toxicity.heart_rate_increase
-            + 18.0 * pace_discomfort
-        ),
-        crisis_svr=(
-            engine.toxicity.svr_increase
-            + engine.opioid_toxicity.svr_increase
-            + 2.5 * pace_discomfort
-        ),
+        pace_discomfort=pace_status.discomfort_stress,
         mac_sevo=mac_sevo,
-        ce_epi=state.epi_ce + hypo_epi_cv + neuraxial.absorbed_epi_ng_ml,
-        ce_phenyl=state.phenyl_ce,
-        ce_vaso=state.vaso_ce,
-        ce_dobu=state.dobu_ce,
-        ce_mil=state.mil_ce,
-        ce_esmolol=state.esmolol_ce,
-        ce_labetalol=state.labetalol_ce,
-        ce_glyco=state.glyco_ce,
-        ce_atropine=state.atropine_ce + 0.088 * engine._pk_atropine.state.ce_hr,
-        ce_ephedrine=state.ephedrine_ce,
-        ce_neostigmine=state.neostigmine_ce,
-        ce_amiodarone=state.amiodarone_ce,
-        ce_amiodarone_vasc=amiodarone_state.ce_cv,
-        ce_amiodarone_hr=amiodarone_state.ce_hr,
-        sodium_block=engine.toxicity.conduction_block,
-        toxic_contractility_loss=engine.toxicity.contractility_loss,
-        cns_depression=engine.toxicity.neural_depression,
-        ce_ketamine=ketamine_state.ce_cv,
-        ce_ketamine_hr=ketamine_state.ce_hr,
-        ce_dex_cv=dex_state.ce_cv,
-        ce_dex_vasc=dex_state.ce_vasc,
-        ce_dex_hr=dex_state.ce_hr,
-        temp_c=state.temp_c,
-        myocardial_temp_c=effective_myocardial_temp_c(engine),
-        peep_cmH2O=total_peep_effect,
-        sao2=hemo_sao2,
-        remifentanil_cp=hemo_remi_cp,
-        ce_slow_opioid=hemo_slow_opioid,
-        morphine_histamine=engine._pk_morphine.histamine_level,
-        ce_albuterol_sys=engine.pk_albuterol.systemic_ce,
-        ph=hemo_ph,
-        ph_37=hemo_ph_37,
-        ce_midazolam=effective_midazolam_ce(engine, state.midazolam_ce),
-        ce_etomidate=state.etomidate_ce,
         mac_n2o=mac_n2o,
+        hypo_epi_cv=hypo_epi_cv,
+        total_peep=total_peep_effect,
+        ecmo_art_flow=ecmo_art_flow,
+        ecmo_ven_drain=ecmo_ven_drain,
+        hemo_paco2=hemo_paco2,
+        hemo_pao2=hemo_pao2,
+        hemo_sao2=hemo_sao2,
+        hemo_ph=hemo_ph,
+        hemo_ph_37=hemo_ph_37,
+        vc_threshold_c=vc_threshold_c,
+        nal_dr=nal_dr,
+        hemo_remi_cp=hemo_remi_cp,
+        hemo_slow_opioid=hemo_slow_opioid,
         shivering=state.shivering,
-        ecmo_arterial_flow_l_min=ecmo_art_flow,
-        ecmo_venous_drain_l_min=ecmo_ven_drain,
-        lv_vent_l_min=ecmo.state.lv_vent_l_min if ecmo_art else 0.0,
-        aortic_cross_clamp=ecmo.state.aortic_cross_clamp if ecmo_art else False,
-        cardioplegia_arrest=ecmo.state.cardioplegia_arrest if ecmo_art else False,
-        cpb_open_drainage=cpb_open_drainage,
-        cpb_reservoir_ml=cpb_reservoir_ml,
-        protamine_svr_factor=engine.coagulation.state.protamine_svr_factor,
-        protamine_venous_pool_frac=engine.coagulation.state.protamine_venous_pool_frac,
-        protamine_pvr_factor=engine.coagulation.state.protamine_pvr_factor,
-        embolic_pvr_factor=engine.embolism.pvr_factor,
-        pneumo_svr_factor=engine.pneumoperitoneum.svr_factor,
-        pneumo_pvr_factor=engine.pneumoperitoneum.pvr_factor,
-        pneumo_rvr_factor=pneumo_rvr_factor,
-        pneumo_mcfp_add=pneumo_mcfp_add,
-        pneumo_icp_add=engine.pneumoperitoneum.intracavitary_pressure_add_mmhg,
-        pneumo_renal_factor=engine.pneumoperitoneum.renal_perfusion_factor,
-        pneumo_vagal_hr_delta=engine.pneumoperitoneum.vagal_hr_delta_bpm,
-        extra_vasoplegia_svr_factor=ecmo.vasoplegia_svr_factor,
-        methylene_blue_svr_factor=(
-            methylene_blue_vasoplegia_svr_factor(
-                state.methylene_blue_ce,
-                vasoplegia_severity=clamp01(
-                    max(engine.sepsis.severity, engine.anaphylaxis.severity, ecmo.state.post_cpb_vasoplegia),
-                ),
-            )
-            if state.methylene_blue_ce > 0.0
-            else 1.0
-        ),
-        neuraxial_svr_factor=neuraxial.svr_factor,
-        neuraxial_venous_pool_frac=neuraxial.venous_pool_fraction,
-        neuraxial_symp_vasc_block=neuraxial.symp_vasc_block,
-        neuraxial_cardioaccel_block=neuraxial.cardioaccelerator_block,
-        neuraxial_vasomotor_frac=neuraxial.effective_vasomotor_fraction,
         osmotic_diuresis_ml_min=glucose_state.osmotic_diuresis_ml_min,
-        vasoconstriction_threshold_c=vc_threshold_c,
-        toxic_lung_water_ml_min=engine.toxicity.vaso_lung_water_ml_min,
-        pit_series=hemo_pits,
         brainstem_viability=brainstem_viability,
-        naloxone_dr=nal_dr,
+        pit_series=hemo_pits,
         on_substep=coronary_hook,
     )
     fluid_circulation = hemo.circulation_fraction(hemo_state.co)

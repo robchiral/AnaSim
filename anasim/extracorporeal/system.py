@@ -265,6 +265,52 @@ class ExtracorporealSystem:
             self._sync_cardioplegia_state()
         return fresh, prime
 
+    def _resolve_mode_defaults(
+        self,
+        mode: str,
+        *,
+        cannulation: CannulationType | str | None = None,
+        blood_gas_strategy: BloodGasManagement | str = BloodGasManagement.ALPHA_STAT,
+        initial_reservoir_ml: float = 800.0,
+        arterial_cannula_fr: int | None = None,
+        venous_cannula_fr: int | None = None,
+    ) -> tuple[ExtracorporealMode, CannulationType, float, float, int, int, BloodGasManagement | None, float]:
+        if mode == "vv_ecmo":
+            cann = self._parse_cannulation(
+                CannulationType.FEM_JUG if cannulation is None else cannulation,
+                allowed=(CannulationType.FEM_JUG, CannulationType.FEM_FEM, CannulationType.DUAL_LUMEN),
+            )
+            return (
+                ExtracorporealMode.VV_ECMO, cann, self.config.ecmo_prime_volume_ml, 2500.0,
+                19 if arterial_cannula_fr is None else arterial_cannula_fr,
+                24 if venous_cannula_fr is None else venous_cannula_fr,
+                None, 0.0,
+            )
+        if mode == "va_ecmo":
+            cann = self._parse_cannulation(
+                CannulationType.PERIPHERAL_FEM if cannulation is None else cannulation,
+                allowed=(CannulationType.PERIPHERAL_FEM, CannulationType.CENTRAL),
+            )
+            def_art = DEFAULT_ARTERIAL_CANNULA_FR if cann is CannulationType.CENTRAL else 19
+            def_ven = 28 if cann is CannulationType.CENTRAL else 24
+            return (
+                ExtracorporealMode.VA_ECMO, cann, self.config.ecmo_prime_volume_ml, 2500.0,
+                def_art if arterial_cannula_fr is None else arterial_cannula_fr,
+                def_ven if venous_cannula_fr is None else venous_cannula_fr,
+                None, 0.0,
+            )
+        if mode == "cpb":
+            strategy = self._parse_bg_strategy(blood_gas_strategy)
+            max_cpb_vol = min(3000.0, self.config.cpb_reservoir_max_ml)
+            res_init = bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, max_cpb_vol, unit="mL")
+            return (
+                ExtracorporealMode.CPB, CannulationType.CENTRAL, self.config.cpb_prime_volume_ml, max_cpb_vol,
+                DEFAULT_ARTERIAL_CANNULA_FR if arterial_cannula_fr is None else arterial_cannula_fr,
+                DEFAULT_VENOUS_CANNULA_FR if venous_cannula_fr is None else venous_cannula_fr,
+                strategy, res_init,
+            )
+        raise ValueError(f"Unknown extracorporeal mode: {mode!r}")
+
     def validate_start(
         self,
         mode: str,
@@ -287,28 +333,14 @@ class ExtracorporealSystem:
         venous_cannula_fr: int | None = None,
     ) -> None:
         """Validate session start parameters atomically before stopping or mutating an active circuit."""
-        if mode == "vv_ecmo":
-            self._parse_cannulation(
-                CannulationType.FEM_JUG if cannulation is None else cannulation,
-                allowed=(CannulationType.FEM_JUG, CannulationType.FEM_FEM, CannulationType.DUAL_LUMEN),
-            )
-            def_prime, max_prime, def_art, def_ven = self.config.ecmo_prime_volume_ml, 2500.0, 19, 24
-        elif mode == "va_ecmo":
-            cann = self._parse_cannulation(
-                CannulationType.PERIPHERAL_FEM if cannulation is None else cannulation,
-                allowed=(CannulationType.PERIPHERAL_FEM, CannulationType.CENTRAL),
-            )
-            def_prime, max_prime = self.config.ecmo_prime_volume_ml, 2500.0
-            def_art = DEFAULT_ARTERIAL_CANNULA_FR if cann is CannulationType.CENTRAL else 19
-            def_ven = 28 if cann is CannulationType.CENTRAL else 24
-        elif mode == "cpb":
-            self._parse_bg_strategy(blood_gas_strategy)
-            max_cpb_vol = min(3000.0, self.config.cpb_reservoir_max_ml)
-            bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, max_cpb_vol, unit="mL")
-            def_prime, max_prime = self.config.cpb_prime_volume_ml, max_cpb_vol
-            def_art, def_ven = DEFAULT_ARTERIAL_CANNULA_FR, DEFAULT_VENOUS_CANNULA_FR
-        else:
-            raise ValueError(f"Unknown extracorporeal mode: {mode!r}")
+        _, _, def_prime, max_prime, art_fr, ven_fr, _, _ = self._resolve_mode_defaults(
+            mode,
+            cannulation=cannulation,
+            blood_gas_strategy=blood_gas_strategy,
+            initial_reservoir_ml=initial_reservoir_ml,
+            arterial_cannula_fr=arterial_cannula_fr,
+            venous_cannula_fr=venous_cannula_fr,
+        )
         self._validate_session_params(
             membrane_type=membrane_type,
             membrane_area_m2=membrane_area_m2,
@@ -319,13 +351,22 @@ class ExtracorporealSystem:
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
             water_target_c=water_target_c,
-            arterial_cannula_fr=def_art if arterial_cannula_fr is None else arterial_cannula_fr,
-            venous_cannula_fr=def_ven if venous_cannula_fr is None else venous_cannula_fr,
+            arterial_cannula_fr=art_fr,
+            venous_cannula_fr=ven_fr,
             sweep_sevo_percent=sweep_sevo_percent,
             lv_vent_l_min=lv_vent_l_min,
             sweep_fco2=sweep_fco2,
             venous_clamp_open=venous_clamp_open,
         )
+
+    def _finish_ecmo_session(self, fresh: bool, prime: float) -> float:
+        st = self.state
+        st.reservoir_volume_ml = 0.0
+        st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
+        if fresh:
+            st.primed_volume_ml = prime
+            return prime
+        return 0.0
 
     def start_vv_ecmo(
         self,
@@ -345,34 +386,19 @@ class ExtracorporealSystem:
         core_temp_c: float = 37.0,
     ) -> float:
         """Initiate VV ECMO and return prime volume (mL) to mix into circulating volume."""
-        cann = self._parse_cannulation(cannulation, allowed=(
-            CannulationType.FEM_JUG, CannulationType.FEM_FEM, CannulationType.DUAL_LUMEN,
-        ))
-        fresh, prime = self._begin_session(
-            ExtracorporealMode.VV_ECMO,
-            cannulation=cann,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
-            default_prime_ml=self.config.ecmo_prime_volume_ml,
-            max_prime_ml=2500.0,
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            heater_cooler_on=heater_cooler_on,
-            water_target_c=water_target_c,
-            arterial_cannula_fr=19 if arterial_cannula_fr is None else arterial_cannula_fr,
-            venous_cannula_fr=24 if venous_cannula_fr is None else venous_cannula_fr,
-            sweep_sevo_percent=sweep_sevo_percent,
-            core_temp_c=core_temp_c,
+        ec_mode, cann, def_prime, max_prime, art_fr, ven_fr, _, _ = self._resolve_mode_defaults(
+            "vv_ecmo", cannulation=cannulation,
+            arterial_cannula_fr=arterial_cannula_fr, venous_cannula_fr=venous_cannula_fr,
         )
-        st = self.state
-        st.reservoir_volume_ml = 0.0
-        st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
-        if fresh:
-            st.primed_volume_ml = prime
-            return prime
-        return 0.0
+        fresh, prime = self._begin_session(
+            ec_mode, cannulation=cann, membrane_type=membrane_type, membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml, default_prime_ml=def_prime, max_prime_ml=max_prime,
+            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min, sweep_fio2=sweep_fio2,
+            heater_cooler_on=heater_cooler_on, water_target_c=water_target_c,
+            arterial_cannula_fr=art_fr, venous_cannula_fr=ven_fr,
+            sweep_sevo_percent=sweep_sevo_percent, core_temp_c=core_temp_c,
+        )
+        return self._finish_ecmo_session(fresh, prime)
 
     def start_va_ecmo(
         self,
@@ -393,37 +419,19 @@ class ExtracorporealSystem:
         core_temp_c: float = 37.0,
     ) -> float:
         """Initiate VA ECMO and return prime volume (mL) to mix into circulating volume."""
-        cann = self._parse_cannulation(cannulation, allowed=(
-            CannulationType.PERIPHERAL_FEM, CannulationType.CENTRAL,
-        ))
-        def_art = DEFAULT_ARTERIAL_CANNULA_FR if cann is CannulationType.CENTRAL else 19
-        def_ven = 28 if cann is CannulationType.CENTRAL else 24
-        fresh, prime = self._begin_session(
-            ExtracorporealMode.VA_ECMO,
-            cannulation=cann,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
-            default_prime_ml=self.config.ecmo_prime_volume_ml,
-            max_prime_ml=2500.0,
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            heater_cooler_on=heater_cooler_on,
-            water_target_c=water_target_c,
-            arterial_cannula_fr=def_art if arterial_cannula_fr is None else arterial_cannula_fr,
-            venous_cannula_fr=def_ven if venous_cannula_fr is None else venous_cannula_fr,
-            sweep_sevo_percent=sweep_sevo_percent,
-            lv_vent_l_min=lv_vent_l_min,
-            core_temp_c=core_temp_c,
+        ec_mode, cann, def_prime, max_prime, art_fr, ven_fr, _, _ = self._resolve_mode_defaults(
+            "va_ecmo", cannulation=cannulation,
+            arterial_cannula_fr=arterial_cannula_fr, venous_cannula_fr=venous_cannula_fr,
         )
-        st = self.state
-        st.reservoir_volume_ml = 0.0
-        st.aortic_cross_clamp = st.cardioplegia_arrest = st.bypass_alarm_mode = st.reservoir_low_alarm = False
-        if fresh:
-            st.primed_volume_ml = prime
-            return prime
-        return 0.0
+        fresh, prime = self._begin_session(
+            ec_mode, cannulation=cann, membrane_type=membrane_type, membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml, default_prime_ml=def_prime, max_prime_ml=max_prime,
+            blood_flow_l_min=blood_flow_l_min, sweep_gas_l_min=sweep_gas_l_min, sweep_fio2=sweep_fio2,
+            heater_cooler_on=heater_cooler_on, water_target_c=water_target_c,
+            arterial_cannula_fr=art_fr, venous_cannula_fr=ven_fr,
+            sweep_sevo_percent=sweep_sevo_percent, lv_vent_l_min=lv_vent_l_min, core_temp_c=core_temp_c,
+        )
+        return self._finish_ecmo_session(fresh, prime)
 
     def start_cpb(
         self,
@@ -451,25 +459,30 @@ class ExtracorporealSystem:
 
         Returns the prime volume (mL) mixed into the patient+circuit pool on initiation.
         """
-        strategy = self._parse_bg_strategy(blood_gas_strategy)
+        ec_mode, cann, def_prime, max_prime, art_fr, ven_fr, strategy, res_init = self._resolve_mode_defaults(
+            "cpb",
+            blood_gas_strategy=blood_gas_strategy,
+            initial_reservoir_ml=initial_reservoir_ml,
+            arterial_cannula_fr=arterial_cannula_fr,
+            venous_cannula_fr=venous_cannula_fr,
+        )
+        assert strategy is not None
         bypass_mode = require_bool("bypass_alarm_mode", bypass_alarm_mode)
-        max_cpb_vol = min(3000.0, self.config.cpb_reservoir_max_ml)
-        res_init = bounded_number("initial reservoir volume", initial_reservoir_ml, 0.0, max_cpb_vol, unit="mL")
         fresh, prime = self._begin_session(
-            ExtracorporealMode.CPB,
-            cannulation=CannulationType.CENTRAL,
+            ec_mode,
+            cannulation=cann,
             membrane_type=membrane_type,
             membrane_area_m2=membrane_area_m2,
             prime_volume_ml=prime_volume_ml,
-            default_prime_ml=self.config.cpb_prime_volume_ml,
-            max_prime_ml=max_cpb_vol,
+            default_prime_ml=def_prime,
+            max_prime_ml=max_prime,
             blood_flow_l_min=blood_flow_l_min,
             sweep_gas_l_min=sweep_gas_l_min,
             sweep_fio2=sweep_fio2,
             heater_cooler_on=heater_cooler_on,
             water_target_c=water_target_c,
-            arterial_cannula_fr=DEFAULT_ARTERIAL_CANNULA_FR if arterial_cannula_fr is None else arterial_cannula_fr,
-            venous_cannula_fr=DEFAULT_VENOUS_CANNULA_FR if venous_cannula_fr is None else venous_cannula_fr,
+            arterial_cannula_fr=art_fr,
+            venous_cannula_fr=ven_fr,
             sweep_sevo_percent=sweep_sevo_percent,
             lv_vent_l_min=lv_vent_l_min,
             sweep_fco2=sweep_fco2,

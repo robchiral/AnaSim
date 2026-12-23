@@ -188,6 +188,8 @@ export class CasePanel {
     const content = [];
     if (report.reason === "cardiac_arrest") {
       content.push(node("p", "The case ended at irreversible cardiac arrest.", "case-arrest-banner"));
+    } else if (report.reason === "time_limit") {
+      content.push(node("p", "The case ended at the 12-hour simulation limit.", "case-arrest-banner"));
     }
 
     const { physiology } = report;

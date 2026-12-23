@@ -5,214 +5,116 @@ The Pyodide worker and the local server (`anasim.local`) both use `WebSession`.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
 from collections import deque
 from time import time as _wall_time
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import ClassVar, Literal
+
+import numpy as np
 
 from anasim import __version__
-from anasim.core.constants import RecordingError
+from anasim.core.action_log import (
+    ACTION_AIRWAY,
+    ACTION_COMPRESSIONS,
+    ACTION_DRUG_BOLUS,
+    ACTION_EXTRACORPOREAL,
+    ACTION_SHOCK,
+    ACTION_VENTILATION,
+    ActionRecord,
+)
+from anasim.core.clinical_actions import (
+    ActionFeedback,
+    check_airway_removal,
+    check_drug_administration,
+    check_ecmo_volatile,
+    check_extracorporeal_start,
+    check_extracorporeal_stop,
+    check_neuraxial_coagulation,
+    check_ventilation_withdrawal,
+    check_volatile_in_mh,
+    combine_feedback,
+)
+from anasim.core.constants import MAX_SIMULATION_TIME_S, MIN_DT_S, RecordingError
+from anasim.core.drug_registry import get_drug_spec
+from anasim.core.engine import SimulationEngine
+from anasim.core.enums import RhythmType
+from anasim.core.exam import ExamFinding
+from anasim.core.monitors import (
+    build_trend_point,
+    display_int,
+    display_tenths,
+    refresh_instant_alarms,
+)
+from anasim.core.projection import (
+    assisted_positive_pressure,
+    cached_st_analyzable_scale,
+    circuit_connected,
+    displayed_rr,
+    effective_myocardial_temp_c,
+    ventilator_active,
+)
+from anasim.core.state import (
+    CONFIG_CHOICES,
+    AirwayType,
+    SimulationConfig,
+    WaveformSample,
+)
+from anasim.core.utils import clamp01
+from anasim.core.utils import require_bool as _require_bool
+from anasim.extracorporeal import BloodGasManagement
+from anasim.monitors.alarms import LIMIT_RANGES
+from anasim.monitors.bis_display import (
+    emg_power_db,
+    signal_quality,
+    suppression_ratio,
+)
+from anasim.monitors.blood_gas import BloodGasResult
+from anasim.monitors.ecg import displayed_rhythm
 from anasim.patient import domain
+from anasim.patient.patient import Patient
+from anasim.physiology.airway_crisis import INTUBATION_TECHNIQUES
+from anasim.physiology.coagulation import (
+    ACTResult,
+    CoagPanelResult,
+    ROTEMChannelResult,
+    ROTEMResult,
+)
+from anasim.physiology.disturbances import list_disturbance_profiles
+from anasim.physiology.fluid_balance import PRBC_STORAGE_DAYS_RANGE
+from anasim.physiology.glucose import GlucoseResult
+from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
+from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
+from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
 from anasim.scenarios import SCENARIO_REGISTRY
+from anasim.scenarios.base import Scenario
+from anasim.scenarios.runtime import CaseRun
+from anasim.web_catalog import catalog, catalog_data
 
-if TYPE_CHECKING:
-    import inspect
-
-    import numpy as np
-
-    from anasim.core.action_log import (
-        ACTION_AIRWAY,
-        ACTION_COMPRESSIONS,
-        ACTION_DRUG_BOLUS,
-        ACTION_EXTRACORPOREAL,
-        ACTION_SHOCK,
-        ACTION_VENTILATION,
-        ActionRecord,
-    )
-    from anasim.core.clinical_actions import (
-        ActionFeedback,
-        check_airway_removal,
-        check_drug_administration,
-        check_ecmo_volatile,
-        check_extracorporeal_start,
-        check_extracorporeal_stop,
-        check_neuraxial_coagulation,
-        check_ventilation_withdrawal,
-        check_volatile_in_mh,
-        combine_feedback,
-    )
-    from anasim.core.drug_registry import get_drug_spec
-    from anasim.core.engine import SimulationEngine
-    from anasim.core.enums import RhythmType
-    from anasim.core.exam import ExamFinding
-    from anasim.core.monitors import display_int, display_tenths, refresh_instant_alarms
-    from anasim.core.projection import (
-        assisted_positive_pressure,
-        cached_st_analyzable_scale,
-        circuit_connected,
-        displayed_rr,
-        effective_myocardial_temp_c,
-        ventilator_active,
-    )
-    from anasim.core.state import (
-        CONFIG_CHOICES,
-        AirwayType,
-        SimulationConfig,
-        WaveformSample,
-    )
-    from anasim.core.utils import clamp01
-    from anasim.core.utils import require_bool as _require_bool
-    from anasim.extracorporeal import BloodGasManagement
-    from anasim.monitors.alarms import LIMIT_RANGES
-    from anasim.monitors.bis_display import (
-        emg_power_db,
-        signal_quality,
-        suppression_ratio,
-    )
-    from anasim.monitors.blood_gas import BloodGasResult
-    from anasim.monitors.ecg import displayed_rhythm
-    from anasim.patient.patient import Patient
-    from anasim.physiology.coagulation import (
-        ACTResult,
-        CoagPanelResult,
-        ROTEMChannelResult,
-        ROTEMResult,
-    )
-    from anasim.physiology.disturbances import list_disturbance_profiles
-    from anasim.physiology.fluid_balance import PRBC_STORAGE_DAYS_RANGE
-    from anasim.physiology.glucose import GlucoseResult
-    from anasim.physiology.methemoglobin import METHEMOGLOBIN_AGENTS
-    from anasim.physiology.pneumoperitoneum import MAX_IAP_MMHG, MIN_IAP_MMHG
-    from anasim.physiology.resuscitation import SHOCK_ENERGY_J, ShockResult
-    from anasim.scenarios.base import Scenario
-    from anasim.scenarios.runtime import CaseRun
-
-_RUNTIME_LOADED = False
-_INTUBATION_TECHNIQUE_SET: frozenset[str] = frozenset()
+_INTUBATION_TECHNIQUE_SET: frozenset[str] = frozenset(INTUBATION_TECHNIQUES)
 
 
 def preload_runtime() -> None:
-    """Import simulation engine and physiology modules on first session creation."""
-    global _RUNTIME_LOADED, _INTUBATION_TECHNIQUE_SET
-    if _RUNTIME_LOADED:
-        return
-    import numpy as np_mod
-
-    from anasim.core import action_log as _action_log
-    from anasim.core import clinical_actions as _clinical_actions
-    from anasim.core import drug_registry as _drug_registry
-    from anasim.core import engine as _engine
-    from anasim.core import enums as _enums
-    from anasim.core import exam as _exam
-    from anasim.core import monitors as _monitors
-    from anasim.core import projection as _projection
-    from anasim.core import state as _state
-    from anasim.core import utils as _utils
-    from anasim.extracorporeal import BloodGasManagement as _BloodGasManagement
-    from anasim.monitors import alarms as _alarms_mod
-    from anasim.monitors import bis_display as _bis_display
-    from anasim.monitors import blood_gas as _blood_gas_mod
-    from anasim.monitors import ecg as _ecg_mod
-    from anasim.patient import patient as _patient_mod
-    from anasim.physiology import airway_crisis as _airway_crisis
-    from anasim.physiology import coagulation as _coagulation
-    from anasim.physiology import disturbances as _disturbances
-    from anasim.physiology import fluid_balance as _fluid_balance
-    from anasim.physiology import glucose as _glucose_mod
-    from anasim.physiology import methemoglobin as _methemoglobin
-    from anasim.physiology import pneumoperitoneum as _pneumoperitoneum
-    from anasim.physiology import resuscitation as _resuscitation
-    from anasim.scenarios import base as _scenarios_base
-    from anasim.scenarios import runtime as _scenarios_runtime
-
-    g = globals()
-    runtime_exports = {
-        "np": np_mod,
-        "ACTION_AIRWAY": _action_log.ACTION_AIRWAY,
-        "ACTION_COMPRESSIONS": _action_log.ACTION_COMPRESSIONS,
-        "ACTION_DRUG_BOLUS": _action_log.ACTION_DRUG_BOLUS,
-        "ACTION_EXTRACORPOREAL": _action_log.ACTION_EXTRACORPOREAL,
-        "ACTION_SHOCK": _action_log.ACTION_SHOCK,
-        "ACTION_VENTILATION": _action_log.ACTION_VENTILATION,
-        "ActionRecord": _action_log.ActionRecord,
-        "ActionFeedback": _clinical_actions.ActionFeedback,
-        "check_airway_removal": _clinical_actions.check_airway_removal,
-        "check_drug_administration": _clinical_actions.check_drug_administration,
-        "check_ecmo_volatile": _clinical_actions.check_ecmo_volatile,
-        "check_extracorporeal_start": _clinical_actions.check_extracorporeal_start,
-        "check_extracorporeal_stop": _clinical_actions.check_extracorporeal_stop,
-        "check_neuraxial_coagulation": _clinical_actions.check_neuraxial_coagulation,
-        "check_ventilation_withdrawal": _clinical_actions.check_ventilation_withdrawal,
-        "check_volatile_in_mh": _clinical_actions.check_volatile_in_mh,
-        "combine_feedback": _clinical_actions.combine_feedback,
-        "get_drug_spec": _drug_registry.get_drug_spec,
-        "SimulationEngine": _engine.SimulationEngine,
-        "RhythmType": _enums.RhythmType,
-        "ExamFinding": _exam.ExamFinding,
-        "display_int": _monitors.display_int,
-        "display_tenths": _monitors.display_tenths,
-        "refresh_instant_alarms": _monitors.refresh_instant_alarms,
-        "assisted_positive_pressure": _projection.assisted_positive_pressure,
-        "cached_st_analyzable_scale": _projection.cached_st_analyzable_scale,
-        "circuit_connected": _projection.circuit_connected,
-        "displayed_rr": _projection.displayed_rr,
-        "effective_myocardial_temp_c": _projection.effective_myocardial_temp_c,
-        "ventilator_active": _projection.ventilator_active,
-        "CONFIG_CHOICES": _state.CONFIG_CHOICES,
-        "AirwayType": _state.AirwayType,
-        "SimulationConfig": _state.SimulationConfig,
-        "WaveformSample": _state.WaveformSample,
-        "clamp01": _utils.clamp01,
-        "_require_bool": _utils.require_bool,
-        "BloodGasManagement": _BloodGasManagement,
-        "BloodGasResult": _blood_gas_mod.BloodGasResult,
-        "LIMIT_RANGES": _alarms_mod.LIMIT_RANGES,
-        "emg_power_db": _bis_display.emg_power_db,
-        "signal_quality": _bis_display.signal_quality,
-        "suppression_ratio": _bis_display.suppression_ratio,
-        "displayed_rhythm": _ecg_mod.displayed_rhythm,
-        "Patient": _patient_mod.Patient,
-        "ACTResult": _coagulation.ACTResult,
-        "CoagPanelResult": _coagulation.CoagPanelResult,
-        "ROTEMChannelResult": _coagulation.ROTEMChannelResult,
-        "ROTEMResult": _coagulation.ROTEMResult,
-        "list_disturbance_profiles": _disturbances.list_disturbance_profiles,
-        "PRBC_STORAGE_DAYS_RANGE": _fluid_balance.PRBC_STORAGE_DAYS_RANGE,
-        "GlucoseResult": _glucose_mod.GlucoseResult,
-        "METHEMOGLOBIN_AGENTS": _methemoglobin.METHEMOGLOBIN_AGENTS,
-        "MAX_IAP_MMHG": _pneumoperitoneum.MAX_IAP_MMHG,
-        "MIN_IAP_MMHG": _pneumoperitoneum.MIN_IAP_MMHG,
-        "SHOCK_ENERGY_J": _resuscitation.SHOCK_ENERGY_J,
-        "ShockResult": _resuscitation.ShockResult,
-        "Scenario": _scenarios_base.Scenario,
-        "CaseRun": _scenarios_runtime.CaseRun,
-    }
-    for name, value in runtime_exports.items():
-        g.setdefault(name, value)
-    _INTUBATION_TECHNIQUE_SET = frozenset(_airway_crisis.INTUBATION_TECHNIQUES)
-    _RUNTIME_LOADED = True
+    """No-op kept for callers expecting eager runtime module loading."""
 
 
-_LAZY_RUNTIME_NAMES = frozenset({
-    "SimulationEngine",
-    "Patient",
-    "SimulationConfig",
-    "RhythmType",
-    "AirwayType",
-    "WaveformSample",
+__all__ = [
     "CONFIG_CHOICES",
+    "AirwayType",
     "CaseRun",
+    "Patient",
+    "RhythmType",
     "Scenario",
-})
-
-
-def __getattr__(name: str):
-    if name in _LAZY_RUNTIME_NAMES:
-        preload_runtime()
-        return globals()[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    "SimulationConfig",
+    "SimulationEngine",
+    "WaveformSample",
+    "WebSession",
+    "catalog",
+    "catalog_data",
+    "preload_runtime",
+]
 
 PATIENT_FIELDS = (
     "age",
@@ -322,39 +224,6 @@ EVENT_COMMANDS = frozenset({
 ENDED_CASE_COMMANDS = frozenset({"dismiss_feedback", "case_finish"})
 
 LoopPoint = tuple[float | None, float | None, float | None]  # Paw, flow, volume above breath start
-
-
-def catalog_data() -> dict:
-    """Return the choices the setup screen offers as a plain dict."""
-    return {
-        "version": __version__,
-        "scenarios": [
-            {
-                "id": spec.id,
-                "label": spec.label,
-                "summary": spec.summary,
-                "category": spec.category if spec.category is not None else ("crisis" if spec.surgery else "routine"),
-                "start_mode": spec.start_mode,
-                "maint_type": spec.maint_type,
-                "central_line": spec.central_line,
-            }
-            for spec in SCENARIO_REGISTRY
-        ],
-        "ranges": {
-            "age": domain.AGE_RANGE_YEARS,
-            "weight": domain.WEIGHT_RANGE_KG,
-            "height": domain.HEIGHT_RANGE_CM,
-            "baseline_hb": domain.HEMOGLOBIN_RANGE_G_DL,
-            "baseline_glucose": domain.BASELINE_GLUCOSE_RANGE_MG_DL,
-            "creatinine_clearance_ml_min": domain.CREATININE_CLEARANCE_RANGE_ML_MIN,
-            "gestational_age_weeks": domain.GESTATIONAL_AGE_RANGE_WEEKS,
-        },
-    }
-
-
-def catalog() -> str:
-    """Return the choices the setup screen offers, as JSON."""
-    return json.dumps(catalog_data(), separators=_JSON_SEPARATORS)
 
 
 def _num(value, digits=None):
@@ -525,7 +394,6 @@ class WebSession:
     _CMD_SIGNATURES: ClassVar[dict[object, inspect.Signature]] = {}
 
     def __init__(self, params: dict, recordings_dir: str | None = None, *, retain_recordings: bool = False):
-        preload_runtime()
         if not isinstance(params, dict):
             raise ValueError("Session settings must be a dict")
         params = dict(params)
@@ -575,11 +443,14 @@ class WebSession:
         self.speed = 1.0
         self.achieved_speed = 1.0
         self.ended = False
+        self._end_reason: str | None = None
         self.lagging = False
         self.notice: str | None = None
         self._clinical_feedback: dict | None = None
         self._observed_shock: tuple[float, bool] | None = None
-        self._download: dict[str, str] | None = None
+        self._download: tuple[str, bytes] | None = None
+        self._last_download_bytes: bytes | None = None
+        self._binary_download_mode = False
         self._accumulator = 0.0
         self._last_wave_time = -math.inf
         self._last_wave_buffer: np.ndarray | None = None
@@ -733,6 +604,12 @@ class WebSession:
         self._last_wave_buffer = None
         return buf
 
+    def take_download_buffer(self) -> memoryview | None:
+        """Return and clear raw UTF-8 CSV bytes staged by advance_packed() or command_packed()."""
+        raw = self._last_download_bytes
+        self._last_download_bytes = None
+        return None if raw is None else memoryview(raw)
+
     def _step_cap(self) -> float:
         """Maximum outer engine step (s) for the current speed; waveforms remain 100 Hz."""
         base = self.engine.config.dt
@@ -790,24 +667,40 @@ class WebSession:
                 self._accumulator >= base_step - 1e-12
                 and steps < max_steps
                 and not engine.irreversible_arrest
+                and not engine.max_time_reached
             ):
+                remaining_time = MAX_SIMULATION_TIME_S - engine.state.time
+                if remaining_time <= 1e-9:
+                    break
                 sim_step = self._next_step_dt(base_step, cap_step)
+                if sim_step > remaining_time:
+                    sim_step = remaining_time
+                prev_t = engine.state.time
+                actual_step = 0.0
                 try:
                     if self.case_run is not None:
                         self.case_run.before_step()
-                    engine.step(sim_step)
+                    prev_t = engine.state.time
+                    engine.step(sim_step if sim_step >= MIN_DT_S else base_step)
+                    actual_step = max(0.0, engine.state.time - prev_t)
                     self._observe_shock()
                 except RecordingError as error:
+                    actual_step = max(0.0, engine.state.time - prev_t)
                     self._pause()
-                    self._download = self._take_recording(engine.recorder)
+                    self._download = self._take_recording_bytes(engine.recorder)
                     saved = "; the recorded part was downloaded" if self._download else ""
-                    self.notice = f"{error}. The CSV is incomplete{saved}. The simulation is paused."
+                    state_note = (
+                        "The simulation has ended."
+                        if (engine.irreversible_arrest or engine.max_time_reached)
+                        else "The simulation is paused."
+                    )
+                    self.notice = f"{error}. The CSV is incomplete{saved}. {state_note}"
                     break
                 finally:
                     # The model step completes before a recording write can fail.
                     if self.case_run is not None:
-                        self.case_run.observe(sim_step)
-                self._accumulator = max(0.0, self._accumulator - sim_step)
+                        self.case_run.observe(actual_step)
+                self._accumulator = max(0.0, self._accumulator - (actual_step if actual_step > 0.0 else sim_step))
                 steps += 1
                 trend_eps = 1e-9 * max(1.0, abs(engine.state.time))
                 if engine.state.time >= self._next_trend_time - trend_eps:
@@ -821,19 +714,27 @@ class WebSession:
                 rate = (engine.state.time - start_time) / real_dt
                 self.achieved_speed += weight * (rate - self.achieved_speed)
                 self.lagging = self.achieved_speed < 0.9 * self.speed
-            if engine.irreversible_arrest:
+            end_reason = (
+                "cardiac_arrest"
+                if engine.irreversible_arrest
+                else ("time_limit" if engine.max_time_reached else None)
+            )
+            if end_reason is not None:
+                self._end_reason = end_reason
                 self.ended = True
                 self._pause()
                 if self.case_run is not None:
-                    self._finish_case("cardiac_arrest")
-                else:
-                    download = self._cmd_record(False)
+                    self._finish_case(end_reason)
+                elif self._download is None:
+                    download = self._stop_recording_bytes()
                     if download is not None:
                         self._download = download
 
     def close(self) -> None:
         """Pause and finish any recording before disconnect or shutdown."""
         self._pause()
+        self._download = None
+        self._last_download_bytes = None
         self.engine.stop_recording()
 
     def _pause(self):
@@ -850,6 +751,9 @@ class WebSession:
         self._update_scenario()
         notice, self.notice = self.notice, None
         download, self._download = self._download, None
+        if binary_waves:
+            self._last_download_bytes = None
+        download_payload = self._format_download(download, binary=binary_waves)
         state = self.engine.state
         trends = list(self._trend_pending)
         self._trend_pending.clear()
@@ -879,10 +783,11 @@ class WebSession:
             "achieved_speed": round(self.achieved_speed, 1),
             "lagging": self.lagging,
             "ended": self.ended,
+            "end_reason": self._end_reason,
             "arrest_reason": state.arrest_reason if state.cardiac_arrest else None,
             "recording": self._recording(),
             "notice": notice,
-            "download": download,
+            "download": download_payload,
             "vitals": self._vitals(rhythm=rhythm),
             "nmb": self.engine.nmb.snapshot(state.time),
             "nmb_trend": nmb_trend,
@@ -917,31 +822,7 @@ class WebSession:
         self._timeline_cursor = (actions, len(actions))
 
     def _sample_trends(self) -> None:
-        engine = self.engine
-        s = engine.state
-        arterial = engine.config.arterial_line_enabled
-        if arterial:
-            pressure = _num(s.art_map, 1)
-            pressure_time: float | None = s.time
-        elif s.nibp_timestamp is None or s.nibp_measurement_failed:
-            pressure = None
-            pressure_time = None
-        else:
-            pressure = _num(s.nibp_map, 1)
-            pressure_time = s.nibp_timestamp
-        exhaled = (s.etco2_signal_valid or engine.etco2_readout.gas_valid) and not s.esophageal_intubation
-        sample = {
-            "time": _num(s.time, 3),
-            "hr": None if engine.hemo.state.rhythm_type == RhythmType.VFIB else _num(s.display_hr, 1),
-            "etco2": _num(s.display_etco2, 1) if s.etco2_signal_valid else None,
-            "bis": _num(s.display_bis, 1),
-            "map": pressure,
-            "map_time": None if pressure_time is None else _num(pressure_time, 3),
-            "spo2": _num(s.display_spo2, 1) if s.spo2_signal_valid else None,
-            "temp": _num(s.temp_c, 1),
-            "mac": _num(s.et_mac, 2) if exhaled else None,
-            "net": _num(s.net_fluid_ml, 0),
-        }
+        sample = build_trend_point(self.engine, self.engine.state.time, use_live_nibp=True)
         self._trend_history.append(sample)
         self._trend_pending.append(sample)
 
@@ -1715,6 +1596,15 @@ class WebSession:
             raise ValueError("Command arguments must be a JSON object")
         return json.dumps(self.apply_command(name, parsed), separators=_JSON_SEPARATORS)
 
+    def command_packed(self, name: str, args_json: str = "{}") -> str:
+        """JSON command entry point for Pyodide, staging CSV downloads as binary buffers."""
+        self._last_download_bytes = None
+        self._binary_download_mode = True
+        try:
+            return self.command(name, args_json)
+        finally:
+            self._binary_download_mode = False
+
     def apply_command(self, name: str, args: dict):
         """Apply one learner control and return its result."""
         if not isinstance(name, str) or not name:
@@ -1743,8 +1633,6 @@ class WebSession:
         if raw_func is not None and getattr(handler, "__self__", None) is self:
             sig = self._CMD_SIGNATURES.get(raw_func)
             if sig is None:
-                import inspect
-
                 sig = inspect.signature(raw_func)
                 self._CMD_SIGNATURES[raw_func] = sig
             try:
@@ -1753,8 +1641,6 @@ class WebSession:
                 raise ValueError(f"Invalid arguments for command {name!r}: {exc}") from exc
             result = raw_func(*bound.args, **bound.kwargs)
         else:
-            import inspect
-
             try:
                 bound = inspect.signature(handler).bind(**args)
             except TypeError as exc:
@@ -1769,7 +1655,7 @@ class WebSession:
 
     def _cmd_run(self, running: bool):
         running = _require_bool("running", running)
-        if running and not self.ended:
+        if running and not self.ended and not self.engine.max_time_reached:
             self.engine.start()
             self._accumulator = 0.0
             self._reset_speed_average()
@@ -2942,11 +2828,13 @@ class WebSession:
     def _finish_case(self, reason: str) -> dict:
         assert self.case_run is not None
         report = self.case_run.finish(reason)
+        self._end_reason = report["reason"]
         self._pause()
         self.ended = True
-        download = self._cmd_record(False)
-        if download is not None:
-            self._download = download
+        if self._download is None:
+            download = self._stop_recording_bytes()
+            if download is not None:
+                self._download = download
         return report
 
     def _cmd_alarm_limits(self, limits: dict):
@@ -2989,17 +2877,9 @@ class WebSession:
     def _cmd_nmb_measure(self):
         self.engine.nmb.measure(self.engine.state.time)
 
-    def _cmd_record(self, active: bool):
-        """Start recording, or stop it and return {"filename", "csv"} to download, if any."""
-        active = _require_bool("active", active)
+    def _stop_recording_bytes(self) -> tuple[str, bytes] | None:
+        """Stop an active recording and return (filename, raw_utf8_bytes), if non-retained."""
         engine = self.engine
-        if active:
-            try:
-                engine.start_recording(output_dir=self._get_recordings_dir())
-            except RecordingError:
-                self._take_recording(engine.recorder)
-                raise
-            return None
         recorder = engine.recorder
         if recorder is None or not recorder.is_recording:
             return None
@@ -3007,19 +2887,41 @@ class WebSession:
             engine.stop_recording()
         except RecordingError as error:
             self.notice = f"{error}. The CSV may be incomplete."
-        return self._take_recording(recorder)
+        return self._take_recording_bytes(recorder)
 
-    def _take_recording(self, recorder) -> dict[str, str] | None:
-        """Move a finished recording into a download; retained recordings stay on disk."""
-        if self.retain_recordings:
+    def _cmd_record(self, active: bool):
+        """Start recording, or stop it and return a download payload, if any."""
+        active = _require_bool("active", active)
+        engine = self.engine
+        if active:
+            try:
+                engine.start_recording(output_dir=self._get_recordings_dir())
+            except RecordingError:
+                self._take_recording_bytes(engine.recorder)
+                raise
+            return None
+        return self._format_download(self._stop_recording_bytes(), binary=self._binary_download_mode)
+
+    def _format_download(self, download: tuple[str, bytes] | None, *, binary: bool) -> dict | None:
+        if download is None:
+            return None
+        filename, raw = download
+        if binary:
+            self._last_download_bytes = raw
+            return {"filename": filename, "binary": True}
+        return {"filename": filename, "csv": raw.decode("utf-8")}
+
+    def _take_recording_bytes(self, recorder) -> tuple[str, bytes] | None:
+        """Move a finished recording into raw UTF-8 bytes; retained recordings stay on disk."""
+        if self.retain_recordings or recorder is None:
             return None
         try:
-            with open(recorder.file_path, encoding="utf-8") as file:
-                text = file.read()
+            with open(recorder.file_path, "rb") as file:
+                raw = file.read()
             os.remove(recorder.file_path)
         except OSError:
             return None
-        return {"filename": recorder.filename, "csv": text}
+        return (recorder.filename, raw)
 
     def _recording(self) -> bool:
         recorder = self.engine.recorder

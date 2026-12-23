@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Capped simulation sessions at 12 simulated hours across the engine, CLI, and
+  browser UI, transferred hosted CSV exports as binary UTF-8 buffers, and split
+  the setup catalog into a zero-NumPy module.
 - Added Rohrer airway-device resistance, emergence cough waveforms, parenchymal
   ARDS viscoelastic relaxation, refined capnogram morphology, and pulsatile cardiogenic respiratory oscillations.
 - Updated the patient monitor with adjustable priority-coded alarms, apnea

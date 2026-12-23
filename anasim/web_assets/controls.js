@@ -2050,41 +2050,21 @@ export class Controls {
       this.bloodGases.push(result.blood_gas);
       this.showBloodGases();
     };
-    const actBtn = $("c-act");
-    if (actBtn) {
-      actBtn.onclick = async () => {
-        const result = await this.performAction(actBtn, "act");
-        if (this.destroyed || result === undefined) return;
-        (this.acts ??= []).push(result.act);
-        this.showActs();
-      };
-    }
-    const coagBtn = $("c-coag-panel");
-    if (coagBtn) {
-      coagBtn.onclick = async () => {
-        const result = await this.performAction(coagBtn, "coag_panel");
-        if (this.destroyed || result === undefined) return;
-        (this.coagPanels ??= []).push(result.coag_panel);
-        this.showCoagPanels();
-      };
-    }
-    const rotemBtn = $("c-rotem");
-    if (rotemBtn) {
-      rotemBtn.onclick = async () => {
-        const result = await this.performAction(rotemBtn, "rotem");
-        if (this.destroyed || result === undefined) return;
-        (this.rotems ??= []).push(result.rotem);
-        this.showRotems();
-      };
-    }
-    const glucoseBtn = $("c-glucose");
-    if (glucoseBtn) {
-      glucoseBtn.onclick = async () => {
-        const result = await this.performAction(glucoseBtn, "glucose");
-        if (this.destroyed || result === undefined) return;
-        (this.glucoses ??= []).push(result.glucose);
-        this.showGlucoses();
-      };
+    for (const [btnId, cmd, field, listKey, showMethod] of [
+      ["c-act", "act", "act", "acts", "showActs"],
+      ["c-coag-panel", "coag_panel", "coag_panel", "coagPanels", "showCoagPanels"],
+      ["c-rotem", "rotem", "rotem", "rotems", "showRotems"],
+      ["c-glucose", "glucose", "glucose", "glucoses", "showGlucoses"],
+    ]) {
+      const btn = $(btnId);
+      if (btn) {
+        btn.onclick = async () => {
+          const result = await this.performAction(btn, cmd);
+          if (this.destroyed || result === undefined) return;
+          (this[listKey] ??= []).push(result[field]);
+          this[showMethod]();
+        };
+      }
     }
     this.showBloodGases();
     this.showActs();
@@ -2173,25 +2153,30 @@ export class Controls {
     return td;
   }
 
-  showCoagPanels(syncVisibility = true) {
-    if (!this.coagPanels) return;
+  showLabSeries(listKey, shownKey, pendingId, resultsId, rows, syncVisibility = true) {
+    const items = this[listKey];
+    if (!items) return;
     if (syncVisibility) this.syncLabsVisibility();
-    if (this.coagPanels.length === 0 && this.shownCoagPanels === 0) return;
-    const status = this.el("coag-pending");
-    const container = this.el("coag-results");
+    if (items.length === 0 && this[shownKey] === 0) return;
+    const status = this.el(pendingId);
+    const container = this.el(resultsId);
     if (!status || !container) return;
     let readyCount = 0;
-    for (let i = 0; i < this.coagPanels.length; i++) {
-      if (this.coagPanels[i].ready_at <= this.time) readyCount += 1;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].ready_at <= this.time) readyCount += 1;
     }
-    this.syncPendingLabStatus(status, this.coagPanels, readyCount);
-    if (readyCount === this.shownCoagPanels) return;
-    this.shownCoagPanels = readyCount;
+    this.syncPendingLabStatus(status, items, readyCount);
+    if (readyCount === this[shownKey]) return;
+    this[shownKey] = readyCount;
     setHidden(container, readyCount === 0);
     const table = container.querySelector?.("table");
     if (!table) return;
-    const ready = this.coagPanels.filter((result) => result.ready_at <= this.time);
-    this.renderLabTable(table, coagRows, ready.reverse());
+    const ready = items.filter((result) => result.ready_at <= this.time);
+    this.renderLabTable(table, rows, ready.reverse());
+  }
+
+  showCoagPanels(syncVisibility = true) {
+    this.showLabSeries("coagPanels", "shownCoagPanels", "coag-pending", "coag-results", coagRows, syncVisibility);
   }
 
   showRotems(syncVisibility = true) {
@@ -2413,45 +2398,11 @@ export class Controls {
   }
 
   showGlucoses(syncVisibility = true) {
-    if (!this.glucoses) return;
-    if (syncVisibility) this.syncLabsVisibility();
-    if (this.glucoses.length === 0 && this.shownGlucoses === 0) return;
-    const status = this.el("glucose-pending");
-    const container = this.el("glucose-results");
-    if (!status || !container) return;
-    let readyCount = 0;
-    for (let i = 0; i < this.glucoses.length; i++) {
-      if (this.glucoses[i].ready_at <= this.time) readyCount += 1;
-    }
-    this.syncPendingLabStatus(status, this.glucoses, readyCount);
-    if (readyCount === this.shownGlucoses) return;
-    this.shownGlucoses = readyCount;
-    setHidden(container, readyCount === 0);
-    const table = container.querySelector?.("table");
-    if (!table) return;
-    const ready = this.glucoses.filter((result) => result.ready_at <= this.time);
-    this.renderLabTable(table, glucoseRows, ready.reverse());
+    this.showLabSeries("glucoses", "shownGlucoses", "glucose-pending", "glucose-results", glucoseRows, syncVisibility);
   }
 
   showActs(syncVisibility = true) {
-    if (!this.acts) return;
-    if (syncVisibility) this.syncLabsVisibility();
-    if (this.acts.length === 0 && this.shownActs === 0) return;
-    const status = this.el("act-pending");
-    const container = this.el("act-results");
-    if (!status || !container) return;
-    let readyCount = 0;
-    for (let i = 0; i < this.acts.length; i++) {
-      if (this.acts[i].ready_at <= this.time) readyCount += 1;
-    }
-    this.syncPendingLabStatus(status, this.acts, readyCount);
-    if (readyCount === this.shownActs) return;
-    this.shownActs = readyCount;
-    setHidden(container, readyCount === 0);
-    const table = container.querySelector?.("table");
-    if (!table) return;
-    const ready = this.acts.filter((result) => result.ready_at <= this.time);
-    this.renderLabTable(table, actRows, ready.reverse());
+    this.showLabSeries("acts", "shownActs", "act-pending", "act-results", actRows, syncVisibility);
   }
 
   // Results post at their ready time on the simulation clock.
@@ -2656,44 +2607,36 @@ export class Controls {
     $("c-mh").onclick = () => this.send("malignant_hyperthermia", { active: !this.state.malignant_hyperthermia });
   }
 
-  syncHemorrhageRate(rate) {
-    const select = this.el("c-hem-rate");
-    const text = String(rate);
-    if (this.observedHemorrhageRate && this.observedHemorrhageRate.value !== text) {
-      this.observedHemorrhageRate.remove?.();
-      this.observedHemorrhageRate = null;
+  syncObservedSelect(selectId, value, propKey, { force = false } = {}) {
+    const select = this.el(selectId);
+    const text = String(value);
+    if (this[propKey] && this[propKey].value !== text) {
+      this[propKey].remove?.();
+      this[propKey] = null;
     }
     if (select.value === text) return;
     if (select.options) {
       const observed = select.querySelector?.("option[data-observed]");
       if (observed && observed.value !== text) observed.remove();
-      if (!Array.from(select.options).some(option => option.value === text)) {
-        const option = new Option(String(rate), text);
+      if (!Array.from(select.options).some((option) => option.value === text)) {
+        const option = new Option(text, text);
         option.disabled = true;
         option.dataset.observed = "true";
         select.add(option);
-        this.observedHemorrhageRate = option;
+        this[propKey] = option;
       }
     }
-    setValue(select, text);
+    if (force) select.value = text;
+    else setValue(select, text);
+  }
+
+  syncHemorrhageRate(rate) {
+    this.syncObservedSelect("c-hem-rate", rate, "observedHemorrhageRate");
   }
 
   syncRhythm(rhythm) {
-    const select = this.el("c-rhythm");
-    if (this.observedRhythm && this.observedRhythm.value !== rhythm) {
-      this.observedRhythm.remove();
-      this.observedRhythm = null;
-    }
-    if (select.value === rhythm) return;
-    if (!Array.from(select.options).some(option => option.value === rhythm)) {
-      const option = new Option(rhythm, rhythm);
-      option.disabled = true;
-      option.dataset.observed = "true";
-      select.add(option);
-      this.observedRhythm = option;
-    }
     // Rhythm is a live observation, including while this control has focus.
-    select.value = rhythm;
+    this.syncObservedSelect("c-rhythm", rhythm, "observedRhythm", { force: true });
   }
 
   syncEventSection(name, states, listStates = true) {
@@ -2719,6 +2662,19 @@ export class Controls {
     setText(this.el("clinical-feedback-text"), feedback?.message ?? "");
   }
 
+  syncResusSummary(c, time) {
+    const resusSummary = this.el("resus-summary");
+    if (!resusSummary) return;
+    const defibStatus = c.defibrillator?.status ?? "idle";
+    const rParts = [];
+    if (c.compressions?.active) rParts.push(`CPR ${minutesSeconds(time - c.compressions.since)}`);
+    if (defibStatus === "charging") rParts.push("Charging");
+    else if (defibStatus === "ready") rParts.push(`Ready ${c.defibrillator?.energy_j ?? 200} J`);
+    else if (defibStatus === "waiting_for_r") rParts.push("Sync wait");
+    setHidden(resusSummary, rParts.length === 0);
+    if (rParts.length > 0) setText(resusSummary, rParts.join(" · "));
+  }
+
   syncTick(time, ended = false, alarms = null) {
     const c = this.state;
     if (!c) return;
@@ -2736,16 +2692,7 @@ export class Controls {
     if (c.compressions?.active) {
       const compStatus = this.el("c-compressions-status");
       if (compStatus) setText(compStatus, `Compressing for ${minutesSeconds(time - c.compressions.since)}`);
-      const resusSummary = this.el("resus-summary");
-      if (resusSummary) {
-        const defibStatus = c.defibrillator?.status ?? "idle";
-        const rParts = [`CPR ${minutesSeconds(time - c.compressions.since)}`];
-        if (defibStatus === "charging") rParts.push("Charging");
-        else if (defibStatus === "ready") rParts.push(`Ready ${c.defibrillator?.energy_j ?? 200} J`);
-        else if (defibStatus === "waiting_for_r") rParts.push("Sync wait");
-        setHidden(resusSummary, false);
-        setText(resusSummary, rParts.join(" · "));
-      }
+      this.syncResusSummary(c, time);
     }
     const hasPending = (list) => list?.some?.((item) => item.ready_at > prevTime - 1e-6) ?? false;
     if (hasPending(this.bloodGases)) this.showBloodGases(false);
@@ -2896,16 +2843,7 @@ export class Controls {
       );
       if (urgent && !this.resusWasUrgent) resusMod.open = true;
       this.resusWasUrgent = urgent;
-      const resusSummary = this.el("resus-summary");
-      if (resusSummary) {
-        const rParts = [];
-        if (compressions.active) rParts.push(`CPR ${minutesSeconds(time - compressions.since)}`);
-        if (defibStatus === "charging") rParts.push("Charging");
-        else if (defibStatus === "ready") rParts.push(`Ready ${c.defibrillator?.energy_j ?? 200} J`);
-        else if (defibStatus === "waiting_for_r") rParts.push("Sync wait");
-        setHidden(resusSummary, rParts.length === 0);
-        if (rParts.length > 0) setText(resusSummary, rParts.join(" · "));
-      }
+      this.syncResusSummary(c, time);
     }
     if (c.pacemaker) this.syncPacemaker(c.pacemaker);
     if (c.extracorporeal) this.syncExtracorporeal(c.extracorporeal);

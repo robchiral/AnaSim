@@ -71,7 +71,7 @@ let last = null;
 let lastControls = null;
 let sessionStartChain = Promise.resolve();
 let sessionGen = 0;
-let arrestShown = false;
+let endShown = false;
 let lastStepStatusKey = null;
 let lastClockSecond = -1;
 let lastClockStart = null;
@@ -475,7 +475,7 @@ async function startSession(sessionInfo, gen) {
   info = sessionInfo;
   audio.resetSession(info.sample_interval);
   destroySessionUi();
-  arrestShown = false;
+  endShown = false;
   lastStepStatusKey = null;
   delete $("step-instruction").dataset.instruction;
   $("setup-start").disabled = false;
@@ -526,15 +526,24 @@ function onTick(snap) {
     casePanel.freezeControls();
     limits?.setDisabled(true);
   }
-  if (snap.download) download(snap.download.filename, snap.download.csv);
+  if (snap.download) download(snap.download.filename, snap.download.bytes ?? snap.download.csv);
   if (snap.notice) alertDialog("Recording failed", snap.notice);
-  if (snap.ended && snap.arrest_reason && !arrestShown && !snap.scenario?.debrief) {
-    arrestShown = true;
-    confirmDialog(
-      "Simulation endpoint reached",
-      `Cardiac arrest: ${snap.arrest_reason}.\n\nProlonged ischemia has left the heart unable to recover.`,
-      [["Review final state", "outlined"], ["Start a new session", "primary"]],
-    ).then((choice) => choice === 1 && newSession());
+  if (snap.ended && !endShown && !snap.scenario?.debrief) {
+    if (snap.end_reason === "cardiac_arrest" && snap.arrest_reason) {
+      endShown = true;
+      confirmDialog(
+        "Simulation endpoint reached",
+        `Cardiac arrest: ${snap.arrest_reason}.\n\nProlonged ischemia has left the heart unable to recover.`,
+        [["Review final state", "outlined"], ["Start a new session", "primary"]],
+      ).then((choice) => choice === 1 && newSession());
+    } else if (snap.end_reason === "time_limit") {
+      endShown = true;
+      confirmDialog(
+        "Simulation time limit reached",
+        "This session reached the 12-hour simulation limit.\n\nReview the final state or start a new session.",
+        [["Review final state", "outlined"], ["Start a new session", "primary"]],
+      ).then((choice) => choice === 1 && newSession());
+    }
   }
 }
 
@@ -650,7 +659,7 @@ $("record").onclick = async () => {
   audioOptions.open = false;
   if (!last) return;
   const result = await command("record", { active: !last.recording });
-  if (result && result.csv) download(result.filename, result.csv);
+  if (result && (result.bytes || result.csv)) download(result.filename, result.bytes ?? result.csv);
 };
 $("new-session").onclick = () => {
   audioOptions.open = false;
@@ -735,15 +744,15 @@ document.addEventListener("keydown", (event) => {
 async function newSession() {
   if (last?.recording) {
     const result = await command("record", { active: false });
-    if (result && result.csv) download(result.filename, result.csv);
+    if (result && (result.bytes || result.csv)) download(result.filename, result.bytes ?? result.csv);
   }
   // The old session may already have stopped; the next one replaces it either way.
   await send("run", { running: false }).catch(() => {});
   show("setup");
 }
 
-function download(filename, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+function download(filename, data) {
+  const url = URL.createObjectURL(new Blob([data], { type: "text/csv;charset=utf-8" }));
   const link = Object.assign(document.createElement("a"), { href: url, download: filename });
   document.body.append(link);
   link.click();

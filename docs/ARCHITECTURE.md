@@ -146,17 +146,20 @@ snapshot, and the browser polls every 50 ms while running and every 5 seconds
 while paused.
 
 The hosted app runs Python and NumPy inside a Pyodide web worker, and stopping
-a recording triggers a CSV download. On load, `worker.js` imports `anasim.web`
-and posts the setup catalog immediately while NumPy, `preload_runtime()`, and
-the lazy-loaded session UI modules in `app.js` finish loading in the background
-before session creation. During playback, the worker calls `advance_packed()`
-and `take_wave_buffer()` to transfer the seven waveform channels as a contiguous
-`float32` `ArrayBuffer` instead of JSON lists, omits unchanged `controls`
-payloads from packed snapshots, and renders waveform sweeps incrementally on the
-canvas in `monitor.js`. Snapshots also carry learner actions for the trends
-timeline, without hidden case events.
-[`build_web.py`](../scripts/build_web.py) assembles the hosted bundle, and
-[pages.yml](../.github/workflows/pages.yml) publishes it.
+a recording triggers a CSV download. On load, `worker.js` imports the
+[`web_catalog.py`](../anasim/web_catalog.py) module and posts the setup catalog
+immediately while NumPy, `anasim.web`, and the lazy-loaded session UI modules in
+`app.js` finish loading in the background before session creation. During
+playback, the worker calls `advance_packed()`, `command_packed()`,
+`take_wave_buffer()`, and `take_download_buffer()` to transfer the seven
+waveform channels as a contiguous `float32` `ArrayBuffer` and CSV exports as
+transferable UTF-8 `Uint8Array` buffers instead of JSON strings, omits unchanged
+`controls` payloads from packed snapshots, and renders waveform sweeps
+incrementally on the canvas in `monitor.js`. Sessions stop cleanly at the
+12-hour simulation limit (`MAX_SIMULATION_TIME_S`), finishing active cases and
+recordings. Snapshots also carry learner actions for the trends timeline,
+without hidden case events. [`build_web.py`](../scripts/build_web.py) assembles
+the hosted bundle, and [pages.yml](../.github/workflows/pages.yml) publishes it.
 
 ## Validation
 

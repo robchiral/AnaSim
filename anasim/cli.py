@@ -7,13 +7,13 @@ import time
 from dataclasses import fields
 from pathlib import Path
 
-from anasim.core.constants import MIN_DT_S
+from anasim.core.constants import MAX_SIMULATION_TIME_S, MIN_DT_S
 from anasim.core.engine import SimulationConfig, SimulationEngine
 from anasim.core.enums import RhythmType
 from anasim.core.recorder import RecordingError
 from anasim.patient.patient import Patient
 
-MAX_HEADLESS_DURATION_S = 86400.0 * 7.0  # 7 simulated days
+MAX_HEADLESS_DURATION_S = MAX_SIMULATION_TIME_S  # 12 simulated hours
 
 PATIENT_CONFIG_FIELDS = {
     model_field.name for model_field in fields(Patient) if model_field.init
@@ -98,7 +98,7 @@ def run_headless(args):
                 engine.recorder.log(engine.state, force=True)
             for i in range(steps):
                 engine.step(sim_config.dt)
-                if engine.irreversible_arrest:
+                if engine.irreversible_arrest or engine.max_time_reached:
                     if engine.recorder and engine.recorder.is_recording:
                         engine.recorder.log(engine.state, force=True)
                     break
