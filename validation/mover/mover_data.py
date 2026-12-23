@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import threading
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -84,6 +85,9 @@ VASOACTIVE_DRUGS = frozenset(
 )
 
 
+_DUCKDB_LOCAL = threading.local()
+
+
 def _duckdb() -> Any:
     try:
         import duckdb
@@ -92,6 +96,25 @@ def _duckdb() -> Any:
             "duckdb is required to query MOVER CSV/Parquet files (pip install duckdb)."
         ) from exc
     return duckdb
+
+
+def _duckdb_conn() -> Any:
+    pid = os.getpid()
+    if getattr(_DUCKDB_LOCAL, "pid", None) == pid:
+        con = getattr(_DUCKDB_LOCAL, "con", None)
+        if con is not None:
+            return con
+    con = _duckdb().connect()
+    raw_threads = os.environ.get("DUCKDB_THREADS") or os.environ.get("LSB_DJOB_NUMPROC")
+    if raw_threads:
+        try:
+            n_threads = max(1, min(8, int(raw_threads)))
+            con.execute(f"SET threads = {n_threads}")
+        except ValueError:
+            pass
+    _DUCKDB_LOCAL.pid = pid
+    _DUCKDB_LOCAL.con = con
+    return con
 
 
 def _emr_csv(mover_dir: Path, filename: str) -> Path:
@@ -655,7 +678,7 @@ def load_cohort(
 ) -> list[dict[str, Any]]:
     """Query rows from `cohort.parquet` as a list of dicts."""
     cohort_path, _ = ensure_cache(mover_dir, cache_dir)
-    con = _duckdb().connect()
+    con = _duckdb_conn()
     cur = con.execute(f"SELECT * FROM read_parquet('{cohort_path!s}') WHERE {where} ORDER BY log_id")
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
@@ -670,8 +693,8 @@ def load_meds_for_logs(
     if not log_ids:
         return {}
     _, meds_path = ensure_cache(mover_dir, cache_dir)
-    con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS log_id", [list(log_ids)])
+    con = _duckdb_conn()
+    con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS log_id", [list(log_ids)])
     cur = con.execute(
         f"""
         SELECT m.log_id, m.ts, m.drug, m.kind, m.val, m.unit, m.action
@@ -727,8 +750,8 @@ def load_flowsheet_subset(
             f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
             f"strict_mode=false, union_by_name=true)"
         )
-    con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
+    con = _duckdb_conn()
+    con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     name_filter = ""
     if display_names:
         quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
@@ -773,8 +796,8 @@ def find_log_ids_with_display_names(
             f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
             f"strict_mode=false, union_by_name=true)"
         )
-    con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
+    con = _duckdb_conn()
+    con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
     rows = con.execute(
         f"""
@@ -825,8 +848,8 @@ def load_flowsheet_values_all_splits(
             f"read_csv({parts_sql}, header=true, all_varchar=true, ignore_errors=true, "
             f"strict_mode=false, union_by_name=true)"
         )
-    con = _duckdb().connect()
-    con.execute("CREATE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
+    con = _duckdb_conn()
+    con.execute("CREATE OR REPLACE TEMP TABLE ids AS SELECT unnest(?::VARCHAR[]) AS LOG_ID", [list(log_ids)])
     quoted = ",".join("'" + n.replace("'", "''") + "'" for n in display_names)
     rows = con.execute(
         f"""
@@ -1237,7 +1260,7 @@ if __name__ == "__main__":
     parser.add_argument("--rebuild", action="store_true")
     args = parser.parse_args()
     c_path, m_path = ensure_cache(args.mover_dir, args.cache, rebuild=args.rebuild)
-    con = _duckdb().connect()
+    con = _duckdb_conn()
     n_c = con.execute(f"SELECT COUNT(*) FROM read_parquet('{c_path}')").fetchone()[0]
     n_m = con.execute(f"SELECT COUNT(*) FROM read_parquet('{m_path}')").fetchone()[0]
     print(f"Cached {n_c} screened unique-MRN GA patients -> {c_path}")

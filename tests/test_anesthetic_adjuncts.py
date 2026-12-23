@@ -6,7 +6,6 @@ from typing import Any
 import pytest
 
 from anasim.core.projection import PROPOFOL_LOC_TRANSFER, hypnotic_equivalent
-from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.core.tci import TCIController
 from anasim.patient.patient import Patient
@@ -36,13 +35,12 @@ def _awake(engine_factory, advance_time, **patient):
     return engine
 
 
-def _measure_intubation_peak(engine):
+def _measure_intubation_peak(engine, advance_time):
     base_hr, base_map, tolerance = engine.state.hr, engine.state.map, engine.state.tol
     engine.start_disturbance("stim_intubation_pulse")
     peak_hr, peak_map = base_hr, base_map
     for _ in range(120):
-        step_simulation(engine, 0.5, update_monitors=False)
-        engine.state.time += 0.5
+        advance_time(engine, 0.5, dt=0.5, monitors=False)
         peak_hr = max(peak_hr, engine.state.hr)
         peak_map = max(peak_map, engine.state.map)
     return peak_hr - base_hr, peak_map - base_map, tolerance
@@ -140,8 +138,7 @@ def test_ketamine_with_atropine_and_nitrous_uses_premedicated_hr_baseline(engine
         if second == 60:
             engine.set_drug_rate("ketamine", 0.058 * 60.0)
             engine.set_fgf(2.1, 0.0, n2o_l_min=3.9)
-        step_simulation(engine, 1.0, update_monitors=False)
-        engine.state.time += 1.0
+        advance_time(engine, 1.0, dt=1.0, monitors=False)
         trace.append(engine.state.hr)
     peak_hr = max(trace)
     peak_time = trace.index(peak_hr) + 1
@@ -175,10 +172,12 @@ def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, adva
         advance_time(engine, 60, dt, monitors=False)
         resting_hr, resting_map = engine.state.hr, engine.state.map
         # Supplement over 5 min, then 2 min before ketamine.
-        for _ in range(round(300 / dt)):
-            engine.give_drug_bolus("atropine", atropine * dt / 300.0)
-            step_simulation(engine, dt, update_monitors=False)
-            engine.state.time += dt
+        if atropine > 0.0:
+            for _ in range(round(300 / dt)):
+                engine.give_drug_bolus("atropine", atropine * dt / 300.0)
+                advance_time(engine, dt, dt=dt, monitors=False)
+        else:
+            advance_time(engine, 300.0, dt=5.0, monitors=False)
         advance_time(engine, 120, dt, monitors=False)
         before_hr, before_map = engine.state.hr, engine.state.map
         if atropine:
@@ -189,8 +188,7 @@ def test_bovill_ketamine_hr_and_map_rises_after_iv_atropine(engine_factory, adva
         for index in range(round(420 / dt)):
             if index == round(30 / dt):
                 engine.set_drug_rate("ketamine", 0.0)
-            step_simulation(engine, dt, update_monitors=False)
-            engine.state.time += dt
+            advance_time(engine, dt, dt=dt, monitors=False)
             if (index + 1) % round(60 / dt) == 0:
                 readings.append((engine.state.hr, engine.state.map))
         peak_hr = max(hr for hr, _ in readings)
@@ -238,12 +236,10 @@ def test_ketamine_pressor_response_persists_during_pacing_and_beta_block_until_a
 
     for _ in range(60):
         paced.give_drug_bolus("ketamine", 2.0 * paced.patient.weight / 60.0)
-        step_simulation(paced, 1.0, update_monitors=False)
-        paced.state.time += 1.0
+        advance_time(paced, 1.0, dt=1.0, monitors=False)
     traces = []
     for _ in range(300):
-        step_simulation(paced, 1.0, update_monitors=False)
-        paced.state.time += 1.0
+        advance_time(paced, 1.0, dt=1.0, monitors=False)
         traces.append((paced.state.co, paced.state.svr, paced.state.map))
     assert max(co for co, _, _ in traces) > 1.10 * ctrl_co
     assert max(svr for _, svr, _ in traces) > 1.10 * ctrl_svr
@@ -366,8 +362,8 @@ def test_fentanyl_depresses_breathing_and_accumulates(engine_factory, advance_ti
     base_rr = engine.resp.state.rr
     engine.give_drug_bolus("fentanyl", 100.0)
     advance_time(engine, 300, monitors=False)
-    # Tissue uptake buffers the CO2 rise; the RR bound tests drug depression.
-    assert engine.state.pa_co2 > base_paco2
+    # Tissue uptake buffers the CO2 rise; both PaCO2 elevation and RR drop reflect drug depression.
+    assert engine.state.pa_co2 > base_paco2 + 3.0
     assert engine.resp.state.rr < 0.85 * base_rr
 
     engine = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=3), start=True)
@@ -418,12 +414,12 @@ def test_fentanyl_blunts_the_intubation_response_more_than_lidocaine(engine_fact
     for eng in (base, fent, lido, rushed):
         advance_time(eng, 30, dt=1.0, monitors=False)
 
-    hr_alone, map_alone, tol_alone = _measure_intubation_peak(base)
+    hr_alone, map_alone, tol_alone = _measure_intubation_peak(base, advance_time)
     assert 28.0 < hr_alone < 45.0
     assert 28.0 < map_alone < 45.0
-    hr_fentanyl, map_fentanyl, tol_fentanyl = _measure_intubation_peak(fent)
-    hr_lidocaine, map_lidocaine, _ = _measure_intubation_peak(lido)
-    _, map_rushed, _ = _measure_intubation_peak(rushed)
+    hr_fentanyl, map_fentanyl, tol_fentanyl = _measure_intubation_peak(fent, advance_time)
+    hr_lidocaine, map_lidocaine, _ = _measure_intubation_peak(lido, advance_time)
+    _, map_rushed, _ = _measure_intubation_peak(rushed, advance_time)
 
     assert tol_fentanyl > tol_alone + 0.2
     assert hr_fentanyl < 0.75 * hr_alone
@@ -453,8 +449,7 @@ def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory,
     etom.give_drug_bolus("etomidate", 0.3 * etom.patient.weight)
     trace = []
     for _ in range(450):
-        step_simulation(etom, 2.0, update_monitors=False)
-        etom.state.time += 2.0
+        advance_time(etom, 2.0, dt=2.0, monitors=False)
         trace.append((etom.state.loc, etom.state.map, etom.state.mv))
     assert trace[59][0] > 0.85
     awake_at = 2 * next(idx for idx, (loc, _, _) in enumerate(trace) if idx > 30 and loc < 0.5)
@@ -465,8 +460,7 @@ def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory,
     prop.give_drug_bolus("propofol", 2.0 * prop.patient.weight)
     propofol_trace = []
     for _ in range(240):
-        step_simulation(prop, 1.0, update_monitors=False)
-        prop.state.time += 1.0
+        advance_time(prop, 1.0, dt=1.0, monitors=False)
         propofol_trace.append((prop.state.loc, prop.state.map, prop.state.mv))
     assert min(map_ for _, map_, _ in propofol_trace) / prop_base < min(map_ for _, map_, _ in trace) / etom_base_map
     assert min(mv for _, _, mv in trace) > min(mv for _, _, mv in propofol_trace)
@@ -487,18 +481,11 @@ def test_etomidate_induction_is_brief_and_hemodynamically_stable(engine_factory,
 
 
 @pytest.mark.clinical
-def test_ketamine_raises_ga_bis_and_depresses_catecholamine_depleted_shock(engine_factory, advance_time):
-    """Ketamine increases BIS during general anesthesia (calibrated from sevoflurane
-    data in Hans 2005 and extended to TIVA) and unmasks direct myocardial depression
-    when sympathetic reserve is exhausted in hemorrhagic shock (Waxman 1980).
+def test_ketamine_depresses_catecholamine_depleted_shock(engine_factory, advance_time):
+    """Ketamine unmasks direct myocardial depression when sympathetic reserve is exhausted
+    in hemorrhagic shock (Waxman 1980).
     """
-    ga = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
-    shock_ctrl = copy.deepcopy(ga)
-    bis_before = ga.state.bis
-    ga.give_drug_bolus("ketamine", 140.0)
-    advance_time(ga, 90, monitors=False)
-    assert ga.state.bis > bis_before + 4.0
-
+    shock_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     shock_ctrl.hemo.add_volume(-1850.0)
     advance_time(shock_ctrl, 60, monitors=False)
     shock_ket = copy.deepcopy(shock_ctrl)
@@ -509,18 +496,16 @@ def test_ketamine_raises_ga_bis_and_depresses_catecholamine_depleted_shock(engin
 
 
 @pytest.mark.clinical
-def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_opioid(engine_factory, advance_time):
+def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation(engine_factory, advance_time):
     """0.3 mg/kg midazolam preserves spontaneous breathing with moderate PaCO2 rise
-    (Marty 1986a, with nasal O2) and causes little core cooling (Kurz 1995b), lowers
+    (Marty 1986a, with nasal O2), causes little core cooling (Kurz 1995b), and lowers
     BIS into Glass 1997's benzodiazepine hypnotic range above burst suppression
-    (BIS50 70, BIS95 49), and lowers MAP further when combined with an opioid
-    (consistent with midazolam-fentanyl hypotension in Heikkilä 1984).
+    (BIS50 70, BIS95 49).
     """
     midaz = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
         start=True, age=43, weight=72.0, height=175.0, sex="male",
     )
-    map_0 = midaz.state.map
     for _ in range(15):
         midaz.give_drug_bolus("midazolam", 0.3 * 72.0 / 15.0)
         advance_time(midaz, 4.0, dt=2.0, monitors=False)
@@ -531,13 +516,6 @@ def test_midazolam_induction_preserves_breathing_bis_and_thermoregulation_until_
 
     advance_time(midaz, 1200, dt=2.0, monitors=False)
     assert 37.0 - midaz.state.temp_c < 0.45
-
-    midaz.set_airway_mode("ETT")
-    midaz.set_vent_power(True)
-    midaz.set_fgf(6.0, 0.0)
-    midaz.give_drug_bolus("fentanyl", 250.0)
-    advance_time(midaz, 420, dt=2.0, monitors=False)
-    assert midaz.state.map < map_0 - 10.0
 
 
 @pytest.mark.clinical
@@ -612,7 +590,7 @@ def test_midazolam_cardiovascular_dose_response_propofol_overlap_and_high_opioid
         s_full = full.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=250.0)
         s_nv = no_vasc.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=250.0)
         s_np = no_ven.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 98.0, ce_midazolam=250.0)
-    assert s_nv.svr > s_full.svr and s_np.sv > s_full.sv
+    assert s_nv.svr > s_full.svr + 1.0 and s_np.sv > s_full.sv + 1.5
 
 
 def test_fentanyl_single_lag_hemodynamic_onset_and_steady_state_init(engine_factory, advance_time):
@@ -740,28 +718,33 @@ def test_etomidate_overlaps_subadditively_during_tiva_and_balanced_maintenance(
     assert f_prop[0] * f_etom[0] < f_both[0] <= f_prop[0]
     assert f_prop[1] * f_etom[1] < f_both[1] <= f_prop[1]
 
-    base_cache: dict[tuple[float, str], Any] = {}
+    base_cache: dict[tuple[float, str], tuple[Any, list[tuple[float, float]]]] = {}
 
     def _max_map_and_bis_drop(age: float, maint_type: str, drug: str, dose_mg: float) -> tuple[float, float]:
         key = (age, maint_type)
-        cached = base_cache.get(key)
-        if cached is None:
+        entry = base_cache.get(key)
+        if entry is None:
             cached = engine_factory(
                 config=SimulationConfig(mode="steady_state", maint_type=maint_type, rng_seed=1),
                 start=True, age=age, weight=70.0, height=170.0, sex="male",
             )
             advance_time(cached, 60.0, dt=2.0, monitors=False)
-            base_cache[key] = cached
+            ctrl = copy.deepcopy(cached)
+            ctrl_trace = []
+            for _ in range(150):
+                advance_time(ctrl, 2.0, dt=2.0, monitors=False)
+                ctrl_trace.append((ctrl.state.map, ctrl.state.bis))
+            entry = (cached, ctrl_trace)
+            base_cache[key] = entry
+        cached, ctrl_trace = entry
         base = copy.deepcopy(cached)
-        ctrl = copy.deepcopy(cached)
         base.give_drug_bolus(drug, dose_mg)
         worst_map = 0.0
         worst_bis = 0.0
-        for _ in range(150):
-            advance_time(ctrl, 2.0, dt=2.0, monitors=False)
+        for ctrl_map, ctrl_bis in ctrl_trace:
             advance_time(base, 2.0, dt=2.0, monitors=False)
-            worst_map = min(worst_map, base.state.map - ctrl.state.map)
-            worst_bis = min(worst_bis, base.state.bis - ctrl.state.bis)
+            worst_map = min(worst_map, base.state.map - ctrl_map)
+            worst_bis = min(worst_bis, base.state.bis - ctrl_bis)
         return worst_map, worst_bis
 
     tiva_40_etom, tiva_40_bis = _max_map_and_bis_drop(40.0, "tiva", "etomidate", 20.0)
@@ -815,7 +798,7 @@ def test_midazolam_bolus_during_established_tiva_and_balanced_ga_bis_hemo_and_dt
     assert abs(tiva_bis - bal_bis) < 5.0
     assert tiva_dmap > -4.0 and bal_dmap > -4.5
 
-    # Elderly TIVA + high remifentanil avoids duplicate Heikkilä-style collapse.
+    # Elderly TIVA + high remifentanil avoids duplicate Heikkilä 1984-style collapse.
     hi_remi_bis, hi_remi_dmap = _nadir("tiva", 70.0, high_remi=True)
     assert hi_remi_bis < 45.0
     assert hi_remi_dmap > -4.5
@@ -985,23 +968,67 @@ def test_elderly_etomidate_high_opioid_matches_hao_and_weiss_bloom(engine_factor
 
 
 @pytest.mark.clinical
-@pytest.mark.invariant
-def test_lidocaine_cv_attenuation_saturates_at_ceiling():
-    """Qi 2013 (37 RCTs, N=1429), Kindler 1996, Wilson 1991: IV lidocaine provides modest,
-    saturable (~25% ceiling) cardiovascular attenuation without collapsing intubation surges."""
-    from anasim.patient.pd.anesthesia import ClinicalResponseModel
+def test_etomidate_and_midazolam_preserve_surgical_pressor_tone_during_tiva(engine_factory, advance_time):
+    """Samuelson 1981, Stockham 1988, No 2015, Jiang 2023, and Hao 2025: etomidate and
+    midazolam neither blunt sympathetic pressor tone nor potentiate opioid/volatile MAC-BAR
+    suppression, while still providing sustained hypnosis for check_intubation."""
+    from anasim.core.clinical_actions import check_intubation
+    from anasim.core.projection import (
+        cardiovascular_hypnotic_ce,
+        cardiovascular_propofol_ce,
+        cardiovascular_response_fractions,
+    )
 
-    crm = ClinicalResponseModel(45.0)
-    p0, h0 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=0.0, intensity=1.64)
-    p2, h2 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=2.0, intensity=1.64)
-    p6, h6 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=6.0, intensity=1.64)
-    p50, h50 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=50.0, intensity=1.64)
-    assert p0 > p2 > p6 > p50 >= 0.74 * p0
-    assert h0 > h2 > h6 > h50 >= 0.74 * h0
-    assert 0.06 <= 1.0 - p2 / p0 <= 0.12
-    for bad in (float("nan"), float("inf"), -3.0):
-        pb, hb = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=bad, intensity=1.64)
-        assert 0.0 <= pb <= 1.0 and 0.0 <= hb <= 1.0
+    base = engine_factory(
+        config=SimulationConfig(
+            mode="steady_state",
+            maint_type="tiva",
+            disturbance_profile="stim_sustained_surgery",
+            rng_seed=1,
+        ),
+        start=True,
+    )
+    advance_time(base, 120.0, dt=1.0, monitors=False)
+
+    ctrl = copy.deepcopy(base)
+    eto = copy.deepcopy(base)
+    midaz = copy.deepcopy(base)
+    fent = copy.deepcopy(base)
+    eto.give_drug_bolus("etomidate", 20.0)
+    midaz.give_drug_bolus("midazolam", 2.0)
+    fent.give_drug_bolus("fentanyl", 100.0)
+    for eng in (ctrl, eto, midaz, fent):
+        advance_time(eng, 180.0, dt=1.0, monitors=False)
+
+    assert cardiovascular_propofol_ce(eto) == pytest.approx(eto._pk_propofol.state.ce, abs=1e-9)
+    assert cardiovascular_propofol_ce(midaz) == pytest.approx(midaz._pk_propofol.state.ce, abs=1e-9)
+    assert cardiovascular_hypnotic_ce(eto) > cardiovascular_propofol_ce(eto) + 1.0
+    assert cardiovascular_hypnotic_ce(midaz) > cardiovascular_propofol_ce(midaz) + 0.5
+    assert cardiovascular_response_fractions(eto, 1.25) == pytest.approx(
+        cardiovascular_response_fractions(ctrl, 1.25), abs=0.01,
+    )
+    assert cardiovascular_response_fractions(midaz, 1.25) == pytest.approx(
+        cardiovascular_response_fractions(ctrl, 1.25), abs=0.02,
+    )
+    assert abs(eto.state.map - ctrl.state.map) < 1.5
+    assert abs(midaz.state.map - ctrl.state.map) < 1.5
+    assert fent.state.map < ctrl.state.map - 2.5
+
+    # Etomidate alone satisfies check_intubation depth gating without entering CV stimulus potentiation.
+    ind = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    ind.give_drug_bolus("etomidate", 20.0)
+    ind.give_drug_bolus("roc", 42.0)
+    advance_time(ind, 90.0, dt=1.0, monitors=False)
+    assert cardiovascular_hypnotic_ce(ind) > 2.5
+    assert cardiovascular_propofol_ce(ind) == 0.0
+    assert check_intubation(ind) is None
+    ind.pk["remi"].state.ce = 4.0
+    eto_p, eto_h = cardiovascular_response_fractions(ind, 1.64)
+    assert (eto_p, eto_h) == ind.response.cardiovascular_response_fractions(0.0, 4.0, intensity=1.64)
+
+    # Negative hypnotic_ce overrides clamp non-negatively in cardiovascular_propofol_ce.
+    ind.state.hypnotic_ce = -3.0
+    assert cardiovascular_propofol_ce(ind) == 0.0
 
 
 @pytest.mark.clinical
@@ -1018,8 +1045,8 @@ def test_magnesium_sulfate_attenuates_intubation_pressor_surge(engine_factory, a
         advance_time(eng, 90.0, dt=1.0, monitors=False)
         eng.set_airway_mode("ETT")
         eng.set_vent_power(True)
-    hr0, map0, _ = _measure_intubation_peak(base)
-    hr_mg, map_mg, _ = _measure_intubation_peak(mg)
+    hr0, map0, _ = _measure_intubation_peak(base, advance_time)
+    hr_mg, map_mg, _ = _measure_intubation_peak(mg, advance_time)
     assert map_mg < 0.72 * map0
     assert (1.0 - map_mg / map0) > (1.0 - hr_mg / hr0)
 

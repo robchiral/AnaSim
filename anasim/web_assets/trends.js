@@ -136,6 +136,10 @@ export class Trends {
     this.dialog.close();
     this.trigger.setAttribute("aria-expanded", "false");
     this.trigger.focus({ preventScroll: true });
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame);
+      this.frame = null;
+    }
     if (this._drawTimer !== null) {
       clearTimeout(this._drawTimer);
       this._drawTimer = null;
@@ -166,7 +170,10 @@ export class Trends {
     this.legend.hidden = false;
     this.table.hidden = true;
     this.trigger.setAttribute("aria-expanded", "false");
-    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame);
+      this.frame = null;
+    }
     if (this._drawTimer !== null) {
       clearTimeout(this._drawTimer);
       this._drawTimer = null;

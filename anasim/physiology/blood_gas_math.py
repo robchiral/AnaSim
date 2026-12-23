@@ -162,13 +162,15 @@ def po2_and_sat_from_content(
     solubility: float = O2_SOLUBILITY,
 ) -> tuple[float, float]:
     """Invert total blood O2 content (STPD L/L) to (PO2 mmHg, saturation fraction)."""
-    if not (0.0 < p50 < _INF and 0.0 < solubility < _INF and -_INF < hb < _INF):
+    if not (0.0 < p50 < _INF and 0.0 < solubility < _INF and -_INF < hb < _INF and -_INF < content < _INF):
         if not (0.0 < p50 < _INF):
             raise ValueError("p50 must be positive and finite")
         if not (0.0 < solubility < _INF):
             raise ValueError("solubility must be positive and finite")
-        raise ValueError("hb must be finite")
-    if not (0.0 < content < _INF):
+        if not (-_INF < hb < _INF):
+            raise ValueError("hb must be finite")
+        raise ValueError("O2 content must be finite")
+    if content <= 0.0:
         return 0.0, 0.0
     bound_capacity = O2_PER_HB * hb if hb > 0.0 else 0.0
     upper = content / solubility
@@ -216,8 +218,8 @@ def po2_and_sat_from_content(
         step = residual / derivative
         candidate = pressure - step
         if lower < candidate < upper:
-            if abs(step) <= 1e-6 * (pressure if pressure > 1e-3 else 1e-3):
-                sat_next = saturation - saturation_derivative * step
+            if abs(step) <= 1e-4 * (pressure if pressure > 1e-3 else 1e-3):
+                sat_next = (content - solubility * candidate) / bound_capacity
                 if sat_next <= 0.0:
                     sat_next = 0.0
                 elif sat_next >= 1.0:

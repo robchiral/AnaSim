@@ -31,7 +31,6 @@ from validation.vitaldb import vitaldb_data  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     CACHE,
     DEFAULT_WORKERS,
-    REMI_RATES,
     Excluded,
     amount,
     domain_cases,
@@ -40,6 +39,9 @@ from validation.vitaldb.vitaldb_data import (  # noqa: E402
 )
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     SAMPLE_SECONDS,
+    is_base_hemo_case,
+    is_sevo_anesthetic,
+    is_tiva_anesthetic,
     mean_ci,
     prepare_anesthetic_replay,
     procedure,
@@ -47,6 +49,7 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     report_header,
     run_hemo_pool,
     run_hemodynamic_replay,
+    unwrap_syringe_volume,
 )
 
 # VitalDB Orchestra standard syringe concentrations (Lee 2022).
@@ -67,13 +70,7 @@ def _active_pressor(tracks: dict[str, str]) -> str | None:
 
 def _unwrap_zero_resets(values: np.ndarray) -> np.ndarray:
     """Unwrap cumulative syringe-pump volume across genuine syringe resets to zero."""
-    total = values.copy()
-    offset = 0.0
-    for index in range(1, len(values)):
-        if values[index] < values[index - 1] - 0.25 and values[index] <= 0.25:
-            offset += values[index - 1]
-        total[index] = values[index] + offset
-    return total
+    return unwrap_syringe_volume(values, zero_resets_only=True)
 
 
 def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
@@ -81,29 +78,11 @@ def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
         return False
     if "Solar8000/ART_MBP" not in tracks or "Solar8000/HR" not in tracks:
         return False
-    if any(f"Orchestra/{drug}_RATE" in tracks for drug in OTHER_VASO):
+    if not is_base_hemo_case(
+        case, tracks, excluded_infusions=OTHER_VASO, max_ebl=1500.0, asa_levels=("1", "2", "3", "4"),
+    ):
         return False
-    if amount(case, "intraop_rbc") > 0 or amount(case, "intraop_ffp") > 0 or amount(case, "intraop_ebl") > 1500:
-        return False
-    if case["asa"] not in ("1", "2", "3", "4") or case["preop_htn"] not in ("0", "1"):
-        return False
-    has_tiva = (
-        "Orchestra/PPF20_RATE" in tracks
-        and "Orchestra/PPF20_VOL" in tracks
-        and "Primus/MAC" in tracks
-        and "Primus/FIN2O" in tracks
-        and any(name in tracks for name in REMI_RATES)
-        and all(amount(case, k) == 0 for k in ("intraop_ppf", "intraop_mdz", "intraop_ftn", "intraop_epi"))
-    )
-    has_sevo = (
-        "Primus/INSP_SEVO" in tracks
-        and "Primus/FIN2O" in tracks
-        and "Orchestra/PPF20_RATE" not in tracks
-        and 0.0 <= amount(case, "intraop_ppf") <= 3.0 * float(case["weight"])
-        and amount(case, "intraop_ftn") <= 3.0 * float(case["weight"])
-        and all(amount(case, k) == 0 for k in ("intraop_mdz", "intraop_epi"))
-    )
-    return has_tiva or has_sevo
+    return is_tiva_anesthetic(case, tracks) or is_sevo_anesthetic(case, tracks, allow_zero_propofol=True)
 
 
 def _find_step_ups(
@@ -200,20 +179,7 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
             if rec_vol > 1.0 and abs(int_vol - rec_vol) > max(1.0, 0.15 * rec_vol):
                 raise Excluded("pressor rate and volume disagree")
 
-        pred_with = run_hemodynamic_replay(
-            case, patient, grid, onset=onset, events=setup["events"],
-            propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
-            inspired_sevo=setup["inspired"], vasopressor_ug_s={drug: p_ug_s},
-            vent_schedule=vent_prof,
-        )
-        pred_without = run_hemodynamic_replay(
-            case, patient, grid, onset=onset, events=setup["events"],
-            propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
-            inspired_sevo=setup["inspired"],
-            vent_schedule=vent_prof,
-        )
-
-        # Evaluate active-infusion samples during surgery (from opstart + 600 s to full_end).
+        # Verify active-infusion arterial-line window before running dual full-case replays.
         art_track = load(tracks["Solar8000/ART_MBP"])
         hr_track = load(tracks["Solar8000/HR"])
         sample = np.arange(max(opstart + 600.0, onset + 600.0), full_end, SAMPLE_SECONDS)
@@ -229,6 +195,19 @@ def evaluate(candidate: tuple[dict[str, str], dict[str, str]], dt: float) -> dic
         )
         if active.sum() * SAMPLE_SECONDS < 300.0:
             raise Excluded("less than 5 min active infusion with arterial line")
+
+        pred_with = run_hemodynamic_replay(
+            case, patient, grid, onset=onset, events=setup["events"],
+            propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
+            inspired_sevo=setup["inspired"], vasopressor_ug_s={drug: p_ug_s},
+            vent_schedule=vent_prof,
+        )
+        pred_without = run_hemodynamic_replay(
+            case, patient, grid, onset=onset, events=setup["events"],
+            propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
+            inspired_sevo=setup["inspired"],
+            vent_schedule=vent_prof,
+        )
 
         ts = sample[active]
         mod_w_map = np.interp(ts, grid, pred_with[:, 0])

@@ -119,7 +119,7 @@ class MalignantHyperthermia:
                 and succinylcholine_cp <= 0.01
             ):
                 self._suppression_dwell_s += dt
-                if self._suppression_dwell_s >= 360.0:
+                if self._suppression_dwell_s + 1e-9 >= 360.0:
                     self._controlled = True
             else:
                 self._suppression_dwell_s = 0.0

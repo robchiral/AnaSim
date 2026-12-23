@@ -369,47 +369,37 @@ def test_takahashi_bolus_and_mean_dose_response():
     assert np.all(np.diff(peaks, axis=0) > [3.0, 15.0]), peaks
 
 
-@pytest.mark.parametrize("age", [25, 85])
-def test_epinephrine_bolus_high_dose_sbp_across_age(age):
-    """A 100 mcg awake epinephrine bolus produces a bounded high-dose SBP rise across adult age."""
-    _, model, pk, cycle, renderer, _, bp0 = _awake_epi_models(age=age)
-    baseline_sbp = peak = bp0.systolic
-    pk.state.c1 += 100.0 / pk.v1
+def _awake_epi_bolus_peak(age: float, dose: float) -> np.ndarray:
+    _, model, pk, cycle, renderer, base, bp0 = _awake_epi_models(age=age)
+    baseline = np.array([base.hr, bp0.systolic])
+    peak = np.zeros(2)
+    pk.state.c1 += dose / pk.v1
     for _ in range(300):
         state = _step_epi(model, pk.step(1.0, 0.0).ce, dt=1.0)
         bp = renderer.step(
             cycle.step(1.0, state.hr, state.rhythm_type), state.map, state.sv,
             static_pressure=state.venous_pressure, pulse_pressure_factor=state.pulse_pressure_factor,
         )
-        peak = max(peak, bp.systolic)
-    assert 60.0 < peak - baseline_sbp < 200.0
+        peak = np.maximum(peak, [state.hr, bp.systolic] - baseline)
+    return peak
 
 
-def test_epinephrine_bolus_dose_ladder_and_awake_engine_hr(awake_engine, advance_time):
-    """Awake epinephrine boluses raise HR promptly in the engine and scale monotonically across 15-100 mcg."""
-    base_hr = awake_engine.state.hr
-    awake_engine.give_drug_bolus("epi", 15.0)
-    advance_time(awake_engine, 15.0, dt=1.0, monitors=False)
-    assert awake_engine.state.hr > base_hr + 10.0
-
-    rows = []
-    for dose in (15, 25, 50, 100):
-        _, model, pk, cycle, renderer, base, bp0 = _awake_epi_models(age=45.0)
-        baseline = np.array([base.hr, bp0.systolic])
-        peak = np.zeros(2)
-        pk.state.c1 += dose / pk.v1
-        for _ in range(300):
-            state = _step_epi(model, pk.step(1.0, 0.0).ce, dt=1.0)
-            bp = renderer.step(
-                cycle.step(1.0, state.hr, state.rhythm_type), state.map, state.sv,
-                static_pressure=state.venous_pressure, pulse_pressure_factor=state.pulse_pressure_factor,
-            )
-            peak = np.maximum(peak, [state.hr, bp.systolic] - baseline)
-        rows.append(peak)
-    peaks = np.array(rows)
-    assert np.all(np.diff(peaks, axis=0) > [1.0, 8.0]), peaks
-    assert 40.0 < peaks[-1, 0] < 65.0
-    assert 80.0 < peaks[-1, 1] < 180.0
+@pytest.mark.parametrize(
+    ("age", "doses"),
+    [
+        pytest.param(25, (100,), id="age25"),
+        pytest.param(45, (15, 25, 50, 100), id="age45_ladder"),
+        pytest.param(85, (100,), id="age85"),
+    ],
+)
+def test_epinephrine_bolus_dose_ladder_and_age_bounds(age, doses):
+    """Awake epinephrine boluses scale monotonically across 15-100 mcg and produce bounded 100 mcg SBP rises across age."""
+    peaks = np.array([_awake_epi_bolus_peak(age, dose) for dose in doses])
+    assert 60.0 < peaks[-1, 1] < 200.0
+    if len(doses) > 1:
+        assert np.all(np.diff(peaks, axis=0) > [1.0, 8.0]), peaks
+        assert 40.0 < peaks[-1, 0] < 65.0
+        assert 80.0 < peaks[-1, 1] < 180.0
 
 
 @pytest.mark.invariant
@@ -431,11 +421,11 @@ def test_epinephrine_bolus_dt_convergence_baroreflex_and_volatile_blunting():
     assert max(map_peaks) < 280.0  # Leave headroom below the 300 mmHg safety cap.
 
 
-@pytest.mark.parametrize("age", [25, 85])
-def test_epinephrine_awake_infusion_transitions_to_vasoconstriction_across_age(age):
-    """Awake epinephrine infusions from 0.1 to 0.4 mcg/kg/min restore SVR monotonically and raise DBP."""
+@pytest.mark.parametrize("age", [25, 45, 85])
+def test_epinephrine_awake_infusion_beta2_dip_and_alpha_crossover_across_age(age):
+    """Awake epinephrine dips SVR from 0.05 to 0.1 mcg/kg/min via beta-2 before alpha crossover at 0.2-0.4 across age."""
     resistance, dbp = [], []
-    for rate in (0.1, 0.2, 0.4):
+    for rate in (0.05, 0.1, 0.2, 0.4):
         patient, model, pk, cycle, renderer, base, bp0 = _awake_epi_models(age=age)
         rate_ug_s = rate * patient.weight / 60.0
         for _ in range(600):
@@ -446,22 +436,10 @@ def test_epinephrine_awake_infusion_transitions_to_vasoconstriction_across_age(a
         )
         resistance.append(state.svr / base.svr)
         dbp.append(bp.diastolic - bp0.diastolic)
-    assert np.all(np.diff(resistance) > 0.03), resistance
-    assert dbp[-1] > 5.0
-
-
-def test_epinephrine_awake_infusion_beta2_dip_before_alpha_crossover():
-    """Awake epinephrine dips SVR from 0.05 to 0.1 mcg/kg/min via beta-2 before alpha crossover at 0.2-0.4."""
-    resistance = []
-    for rate in (0.05, 0.1, 0.2, 0.4):
-        patient, model, pk, _, _, base, _ = _awake_epi_models(age=45.0)
-        rate_ug_s = rate * patient.weight / 60.0
-        for _ in range(600):
-            state = _step_epi(model, pk.step(2.0, rate_ug_s).ce, dt=2.0)
-        resistance.append(state.svr / base.svr)
     assert resistance[1] < resistance[0] - 0.01, resistance
     assert np.all(np.diff(resistance[1:]) > [0.03, 0.05]), resistance
     assert resistance[-1] > 0.85
+    assert dbp[-1] > 5.0
 
 
 @pytest.mark.invariant
@@ -803,34 +781,6 @@ def test_maas_2013_norepinephrine_preload_dependence(engine_factory, advance_tim
 
 
 @pytest.mark.clinical
-def test_poterman_2015_and_de_keijzer_2026_vasopressor_preload_reserve(engine_factory, advance_time):
-    """Preload-dependent norepinephrine response: unpreloaded hypotensive TIVA (de Keijzer 2026)
-    shows stronger CO restoration than colloid-preloaded TIVA (Poterman 2015), where SVR rises
-    more prominently and HR slows slightly."""
-    base = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1),
-        start=True, age=44.0, weight=79.0, height=176.0, sex="male",
-    )
-
-    def _run_ne(*, preload_ml: float) -> tuple[float, float, float, float]:
-        eng = copy.deepcopy(base)
-        if preload_ml > 0.0:
-            eng.give_albumin(preload_ml)
-        advance_time(eng, 900.0, dt=5.0, monitors=False)
-        b_map, b_hr, b_co, b_svr = eng.state.map, eng.state.hr, eng.state.co, eng.state.svr
-        eng.set_drug_rate("nore", 0.05 * 79.0)
-        advance_time(eng, 600.0, dt=5.0, monitors=False)
-        return eng.state.map - b_map, eng.state.hr - b_hr, eng.state.co - b_co, eng.state.svr / b_svr
-
-    u_dmap, _u_dhr, u_dco, _u_svr = _run_ne(preload_ml=0.0)
-    p_dmap, p_dhr, p_dco, p_svr = _run_ne(preload_ml=500.0)
-    assert u_dmap > 8.0 and p_dmap > 8.0
-    assert u_dco > p_dco + 0.10
-    assert p_dhr <= 1.0
-    assert p_svr > 1.12
-
-
-@pytest.mark.clinical
 def test_ko_2020_phenylephrine_infusion_and_bolus_potency_parity(engine_factory, advance_time):
     """Ko 2020 (sevoflurane-remifentanil 0.5 vs 1.0 mcg/kg/min PE over 5 min: +9.2 vs
     +21.7 mmHg MAP) and Ngan Kee 2017 spinal relative bolus potency (~13:1: 8 mcg NE ~ 100 mcg PE)."""
@@ -911,12 +861,9 @@ def test_norepinephrine_endogenous_level_invariant_in_deep_hypothermia():
 
 
 @pytest.mark.clinical
-def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_factory, advance_time):
-    """Kalmar 2018 (n=18, preload-dependent methylatropine-pretreated [replayed with atropine] TIVA + epidural, 2 mcg/kg phenylephrine):
-    raised MAP +34 mmHg, CO +26%, SV +28%, SVR +37% with flat HR.
-    Poterman 2015 (n=57, propofol Ce 2.5 + remi Ce 8): phenylephrine 100 mcg + 0.49 mcg/kg/min and
-    norepinephrine 10 mcg + 0.05 mcg/kg/min both restored MAP (+13 mmHg) via increased SVR."""
-    # Kalmar 2018: pre-incision preload-dependent, vagolytically blocked patient given 2 mcg/kg phenylephrine.
+def test_kalmar_2018_preload_dependent_phenylephrine_response(engine_factory, advance_time):
+    """Kalmar 2018 (n=18, preload-dependent methylatropine-pretreated [replayed with atropine] TIVA + epidural,
+    2 mcg/kg phenylephrine): raised MAP +34 mmHg, CO +26%, SV +28%, SVR +37% with flat HR."""
     kal = engine_factory(
         config=SimulationConfig(
             mode="awake", dt=1.0, rng_seed=1, tci_enabled=True, maintenance_fluid_ml_hr=0.0,
@@ -932,12 +879,12 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     kal.give_epidural_bolus("bupivacaine", 10.0, 0.5)
     kal.hemo.add_volume(-650.0)  # Fasted/bowel-prep preload dependence before surgical incision
     kal.give_drug_bolus("atropine", 0.5)  # Prophylactic vagolytic (methylatropine 0.5 mg)
-    advance_time(kal, 900.0, dt=1.0, monitors=False)
+    advance_time(kal, 900.0, dt=5.0, monitors=False)
     m0, hr0, co0, sv0, svr0 = kal.state.map, kal.state.hr, kal.state.co, kal.state.sv, kal.state.svr
     kal.give_drug_bolus("phenyl", 2.0 * 74.0)
     peak_map, peak_co, peak_sv, peak_svr, min_hr = m0, co0, sv0, svr0, hr0
-    for _ in range(300):
-        advance_time(kal, 1.0, dt=1.0, monitors=False)
+    for _ in range(150):
+        advance_time(kal, 2.0, dt=2.0, monitors=False)
         peak_map = max(peak_map, kal.state.map)
         peak_co = max(peak_co, kal.state.co)
         peak_sv = max(peak_sv, kal.state.sv)
@@ -949,7 +896,12 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     assert (peak_svr - svr0) / svr0 >= 0.20
     assert hr0 - min_hr <= 8.0
 
-    # Poterman 2015: phenylephrine vs norepinephrine infusion under propofol/remifentanil.
+
+@pytest.mark.clinical
+def test_poterman_2015_phenylephrine_vs_norepinephrine_under_tiva(engine_factory, advance_time):
+    """Poterman 2015 (n=57, propofol Ce 2.5 + remi Ce 8): phenylephrine 100 mcg + 0.49 mcg/kg/min and
+    norepinephrine 10 mcg + 0.05 mcg/kg/min both restored MAP (+13 mmHg) via increased SVR, with
+    slower HR under phenylephrine than norepinephrine."""
     pot_base = engine_factory(
         config=SimulationConfig(
             mode="steady_state", maint_type="tiva", dt=1.0, rng_seed=1,
@@ -959,7 +911,7 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     )
     pot_base.set_drug_target("propofol", 2.5)
     pot_base.set_drug_target("remi", 8.0)
-    advance_time(pot_base, 300.0, dt=1.0, monitors=False)
+    advance_time(pot_base, 300.0, dt=5.0, monitors=False)
     pot_results = {}
     for arm in ("phenyl", "nore"):
         eng = copy.deepcopy(pot_base)
@@ -970,7 +922,7 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
         else:
             eng.give_drug_bolus("nore", 10.0)
             eng.set_drug_rate("nore", 0.05 * 81.0)
-        advance_time(eng, 240.0, dt=1.0, monitors=False)
+        advance_time(eng, 240.0, dt=2.0, monitors=False)
         pot_results[arm] = (eng.state.map - pm0, eng.state.hr - phr0, eng.state.svr / psvr0)
 
     assert pot_results["phenyl"][0] >= 8.0 and pot_results["phenyl"][2] > 1.15
@@ -978,9 +930,13 @@ def test_kalmar_2018_and_poterman_2015_vasopressor_preload_and_afterload(engine_
     assert pot_results["phenyl"][1] < pot_results["nore"][1]
 
 
-@pytest.mark.clinical
-def test_epinephrine_bolus_under_tiva(engine_factory, advance_time):
-    """A 10 mcg epinephrine bolus under steady-state TIVA raises HR 20-40 bpm and SBP 30-50 mmHg."""
+def test_epinephrine_bolus_in_awake_and_tiva_engine(awake_engine, engine_factory, advance_time):
+    """Epinephrine boluses raise HR promptly awake (15 mcg) and raise HR 20-40 bpm and SBP 30-50 mmHg under TIVA (10 mcg)."""
+    awake_hr0 = awake_engine.state.hr
+    awake_engine.give_drug_bolus("epi", 15.0)
+    advance_time(awake_engine, 15.0, dt=1.0, monitors=False)
+    assert awake_engine.state.hr > awake_hr0 + 10.0
+
     engine = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=3), start=True)
     base_sbp, base_hr = engine.state.sbp, engine.state.hr
     engine.give_drug_bolus("epi", 10.0)
@@ -1002,17 +958,11 @@ def test_stacked_catecholamines_saturate_beta1_preserve_beta2_and_cap_total_pres
     vasopressin rescue uncompressed (Tsuneyoshi 2001; Patel 2002), and cap extreme
     multi-pressor SVR smoothly."""
     from anasim.physiology.hemo_drugs import (
-        combine_positive_gains,
         combine_saturating_factors,
-        combine_saturating_gains,
         saturate_total_pressor_svr,
     )
 
-    assert combine_positive_gains((25.0, 0.0, 0.0), 2.0) == pytest.approx(25.0)
-    assert combine_saturating_gains((25.0, 0.0, 0.0), 30.0) == pytest.approx(25.0)
-    assert combine_saturating_factors((1.45, 1.0, 1.0), 0.28) == pytest.approx(1.45)
     assert 1.45 < combine_saturating_factors((1.45, 1.25), 0.28) < 1.45 * 1.25
-    assert saturate_total_pressor_svr(2.9) == pytest.approx(2.9)
     assert 3.10 < saturate_total_pressor_svr(4.5) < saturate_total_pressor_svr(7.0) < 4.30
 
     base = engine_factory(

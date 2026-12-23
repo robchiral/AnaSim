@@ -72,20 +72,23 @@ def _controlled(patient, cardiac_output=3.0):
 
 
 @pytest.mark.invariant
-@pytest.mark.parametrize("dt", [0.1, 1.0])
-def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patient, dt):
+def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patient):
     model, settings = _controlled(patient, cardiac_output=5.0)
-    hemodiluted = copy.deepcopy(model) if dt == 1.0 else None
-    hemodiluted_settings = dict(settings) if dt == 1.0 else None
+    fine = copy.deepcopy(model)
     initial_pressure, initial_ph = model.state.pa_co2, model.state.ph
     initial_tissue = model.gas_transport.tissue_co2_l
     initial_carbon = _carbon_l(model)
     produced = model.gas_transport.produced_l
     exhaled = model.gas_transport.exhaled_l
     settings["cardiac_output"] = 0.0
-    for _ in range(round(60.0 / dt)):
-        model.step(dt, **settings)
+    for _ in range(60):
+        model.step(1.0, **settings)
+    for _ in range(600):
+        fine.step(0.1, **settings)
     assert model.state.etco2 < 5.0
+    assert fine.state.etco2 == pytest.approx(model.state.etco2, abs=0.25)
+    assert fine.state.p_alveolar_co2 == pytest.approx(model.state.p_alveolar_co2, abs=0.25)
+    assert fine.state.pa_co2 == pytest.approx(model.state.pa_co2, abs=1e-7)
     for _ in range(840):
         model.step(1.0, **settings)
     assert model.state.pa_co2 == pytest.approx(initial_pressure, abs=1e-7)
@@ -107,19 +110,22 @@ def test_ventilated_arrest_washes_out_lung_co2_and_isolates_arterial_blood(patie
     assert model.state.pa_co2 > initial_pressure - 3.0
     assert model.gas_transport.tissue_co2_l < retained
 
-    if hemodiluted is not None and hemodiluted_settings is not None:
-        # Ventilation set for PaCO2 40 clears 5% of production when only lung tissue produces CO2.
-        hemodiluted_settings.update(
-            cardiac_output=0.0,
-            hb_g_dl=9.0,
-            hematocrit=hemodiluted.baseline_hct * 9.0 / hemodiluted.baseline_hb,
-        )
-        for _ in range(1800):
-            hemodiluted.step(1.0, **hemodiluted_settings)
-        assert hemodiluted.state.p_alveolar_co2 == pytest.approx(
-            40.0 * hemodiluted.LUNG_TISSUE_FRACTION, rel=0.01,
-        )
-        assert hemodiluted.state.etco2 < 2.0
+
+@pytest.mark.invariant
+def test_ventilated_arrest_with_hemodilution_equilibrates_alveolar_co2(patient):
+    """During zero cardiac output, alveolar CO2 settles to the lung-tissue fraction of baseline."""
+    hemodiluted, settings = _controlled(patient, cardiac_output=5.0)
+    settings.update(
+        cardiac_output=0.0,
+        hb_g_dl=9.0,
+        hematocrit=hemodiluted.baseline_hct * 9.0 / hemodiluted.baseline_hb,
+    )
+    for _ in range(1800):
+        hemodiluted.step(1.0, **settings)
+    assert hemodiluted.state.p_alveolar_co2 == pytest.approx(
+        40.0 * hemodiluted.LUNG_TISSUE_FRACTION, rel=0.01,
+    )
+    assert hemodiluted.state.etco2 < 2.0
 
 
 @pytest.mark.clinical
@@ -180,9 +186,11 @@ def test_base_excess_keeps_patient_reference_through_hemodilution(patient_factor
 @pytest.mark.clinical
 def test_preceding_hypocapnia_and_prolonged_apnea_depend_on_stored_co2(patient):
     """Gentz 1998 and Eger and Severinghaus 1961 used brief and sustained preceding hyperventilation."""
+    base_model, base_settings = _controlled(patient)
     first_minutes = []
     for preparation in (0, 600, 4200):
-        model, settings = _controlled(patient)
+        model = copy.deepcopy(base_model)
+        settings = dict(base_settings)
         if preparation:
             settings["mech_vt_l"] = model.vd_deadspace + 1.6 * (settings["mech_vt_l"] - model.vd_deadspace)
             for _ in range(preparation):
@@ -203,28 +211,29 @@ def test_preceding_hypocapnia_and_prolonged_apnea_depend_on_stored_co2(patient):
 
 
 @pytest.mark.clinical
-def test_taskar_and_henneberg_co2_store_equilibration_benchmarks(patient_factory):
-    """Taskar 1995 (+/-10% VT, including slower asymmetric 20-min vs 5-min tau) and
-    Henneberg 1987 (+15% VT, -14% cooling, 6-min apnea): verify normalized VCO2 and
-    PaCO2 trajectories and 25-50 min VCO2 store equilibration.
+def test_taskar_1995_ventilation_step_co2_store_asymmetry(patient_factory):
+    """Taskar 1995 (+/-10% VT): verify normalized VCO2 and PaCO2 trajectories and slower
+    asymmetric 20-min vs 5-min equilibration during hypoventilation than hyperventilation.
     """
     patient = patient_factory(age=59, weight=76.0, height=174.0, sex="male")
+    base = RespiratoryModel(patient)
+    base.vco2 = 199.0
+    base.paco2_setpoint = 37.5
+    base.state.p_alveolar_co2 = base.state.pa_co2 = 37.5
+    base.equilibrate_oxygen(0.40)
+    base.equilibrate_blood_gases(base.baseline_co_l_min, 0.199)
+    vt0 = base.vd_deadspace + base.co2_constant * 199.0 / 37.5 / 16.0
+    for _ in range(300):
+        base.step(
+            1.0, ce_prop=3.0, ce_remi=2.0, ce_roc=5.0, fio2=0.40,
+            mech_rr=16.0, mech_vt_l=vt0, measured_breaths=True,
+            cardiac_output=base.baseline_co_l_min, unconscious=1.0,
+        )
+
     ratios_20m = {}
     taus_20m = {}
     for sign, factor in ((1.0, 1.10), (-1.0, 0.90)):
-        model = RespiratoryModel(patient)
-        model.vco2 = 199.0
-        model.paco2_setpoint = 37.5
-        model.state.p_alveolar_co2 = model.state.pa_co2 = 37.5
-        model.equilibrate_oxygen(0.40)
-        model.equilibrate_blood_gases(model.baseline_co_l_min, 0.199)
-        vt0 = model.vd_deadspace + model.co2_constant * 199.0 / 37.5 / 16.0
-        for _ in range(300):
-            model.step(
-                1.0, ce_prop=3.0, ce_remi=2.0, ce_roc=5.0, fio2=0.40,
-                mech_rr=16.0, mech_vt_l=vt0, measured_breaths=True,
-                cardiac_output=model.baseline_co_l_min, unconscious=1.0,
-            )
+        model = copy.deepcopy(base)
         paco2_0 = model.state.pa_co2
         dvt_pct = (factor - 1.0) * 100.0
         samples = {}
@@ -267,7 +276,12 @@ def test_taskar_and_henneberg_co2_store_equilibration_benchmarks(patient_factory
     assert ratios_20m[-1.0] > ratios_20m[1.0]
     assert taus_20m[-1.0] > taus_20m[1.0]
 
-    # Henneberg 1987: +15% VT and -14% cooling take ~35-40 min to settle within +/-5 mL/min.
+
+@pytest.mark.clinical
+def test_henneberg_1987_co2_store_equilibration_and_apnea(patient_factory):
+    """Henneberg 1987: +15% VT and -14% cooling take 25-50 min to settle within +/-5 mL/min,
+    low cardiac output slows equilibration, and 6-min apnea from PaCO2 46 reaches 68-75 mmHg.
+    """
     icu_patient = patient_factory(age=55, weight=70.0, height=175.0, sex="male")
     icu_ref = RespiratoryModel(icu_patient)
     vt_icu = icu_ref.vd_deadspace + icu_ref.co2_constant * 240.0 / 40.0 / 12.0

@@ -35,7 +35,7 @@ from anasim.extracorporeal import (
     recirculation_fraction,
 )
 from anasim.machine.circuit import CircleSystem
-from anasim.machine.gas_supply import FAILSAFE_CUTOFF_PSIG
+from anasim.machine.gas_supply import FAILSAFE_CUTOFF_PSIG, PIPELINE_LOW_PSIG
 from anasim.machine.ventilator import (
     MIN_DELIVERABLE_PRESSURE_CMH2O,
     MIN_DELIVERABLE_RR,
@@ -173,6 +173,7 @@ from .action_log import (
     ACTION_FONA,
     ACTION_GLUCOSE,
     ACTION_INTUBATION_ATTEMPT,
+    ACTION_LINE,
     ACTION_LIPID_INFUSION,
     ACTION_MAGNESIUM_INFUSION,
     ACTION_NEURAXIAL,
@@ -231,6 +232,13 @@ class _PKDict(dict[str, MammillaryPK]):
         if owner is not None and getattr(owner, "pk", None) is self:
             owner._refresh_pk_caches()
 
+    def __getitem__(self, key: str) -> MammillaryPK:
+        model = super().__getitem__(key)
+        owner = self._owner
+        if owner is not None and getattr(owner, "pk", None) is self:
+            owner._activate_pk_key(key)
+        return model
+
     def __setitem__(self, key: str, value: MammillaryPK) -> None:
         super().__setitem__(key, value)
         self._notify()
@@ -273,6 +281,29 @@ class _PKDict(dict[str, MammillaryPK]):
             self._notify()
 
 
+class _InfusionRateDict(dict[str, float]):
+    """Infusion rate dict that activates PK tracking when a positive rate is set."""
+
+    def __init__(self, *args, owner: SimulationEngine | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._owner = owner
+
+    def __setitem__(self, key: str, value: float) -> None:
+        super().__setitem__(key, value)
+        if value > 0.0:
+            owner = self._owner
+            if owner is not None and getattr(owner, "infusion_rates", None) is self:
+                owner._activate_pk_key(key)
+
+    def update(self, *args, **kwargs) -> None:
+        super().update(*args, **kwargs)
+        owner = self._owner
+        if owner is not None and getattr(owner, "infusion_rates", None) is self:
+            for key, value in self.items():
+                if value > 0.0:
+                    owner._activate_pk_key(key)
+
+
 @dataclass(slots=True)
 class PendingInfusion:
     remaining_ml: float
@@ -281,6 +312,19 @@ class PendingInfusion:
     retention_fraction: float | None = None
     label: str = "crystalloid"
     storage_days: float = DEFAULT_PRBC_STORAGE_DAYS
+
+
+def _snap_tiny_zero(value: Any, eps: float = 1e-9) -> Any:
+    """Snap positive sub-epsilon numeric control inputs to 0.0 without altering validation errors."""
+    if isinstance(value, bool):
+        return value
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return value
+    if 0.0 < num <= eps:
+        return 0.0
+    return value
 
 
 class SimulationEngine(DrugControllerMixin):
@@ -301,7 +345,10 @@ class SimulationEngine(DrugControllerMixin):
         self.airway_tuning = AirwayTuning()
 
         # Infusion rates (model units/s) and active TCI controllers, by drug key.
-        self.infusion_rates = {spec.key: 0.0 for spec in DRUG_REGISTRY if spec.has_infusion}
+        self.infusion_rates: dict[str, float] = _InfusionRateDict(
+            {spec.key: 0.0 for spec in DRUG_REGISTRY if spec.has_infusion},
+            owner=self,
+        )
         self.tci: dict[str, TCIController] = {}
         self._pump_needs_reset: set[str] = set()
         self._next_nibp_time = 0.0
@@ -347,9 +394,17 @@ class SimulationEngine(DrugControllerMixin):
         self._inter_neo_ce_nmj = self._last_inter_neo_ce_nmj = 0.0
         self._inter_sux_c1 = self._last_inter_sux_c1 = 0.0
         self._applied_inter_prop_cp = -1.0
+        self._applied_midaz_prop_cp = -1.0
         self._applied_inter_midaz_cp = -1.0
         self._applied_inter_neo_c1 = -1.0
         self._applied_inter_neo_ce_nmj = -1.0
+        self._pk_hemo_pending: tuple[float, float, float, float, float, float, float] | None = None
+        self._pk_hemo_gen: int = 0
+        self._pk_hemo_applied_gen: list[int] = []
+        self._active_pk_all: set[int] = set()
+        self._active_pk_step: set[str] = set()
+        self._nmb_idle_clean: bool = False
+        self._resp_fluid_sync_snap: tuple | None = None
         self._coronary_substep_hook = runtime_core._CoronarySubstepHook(self)
         self._pending_cpg_k_meq: float = 0.0
         self._pending_cpg_mg_mmol: float = 0.0
@@ -456,12 +511,16 @@ class SimulationEngine(DrugControllerMixin):
         self._impedance_apnea_s = 0.0
         self._last_propofol_cv_violation = False
         self._applied_inter_prop_cp = -1.0
+        self._applied_midaz_prop_cp = -1.0
         self._applied_inter_midaz_cp = -1.0
         self._applied_inter_neo_c1 = -1.0
         self._applied_inter_neo_ce_nmj = -1.0
+        self._nmb_idle_clean = False
+        self._resp_fluid_sync_snap = None
         self.state.temp_c = self.patient.baseline_temp
         self.state.fluid_warmer = self.config.fluid_warmer_enabled
         initialize_engine_state(self)
+        self._rebuild_active_pk()
         self.actions = ActionLog()
         projection_core.sync_state_from_models(self)
         self._bis_anesthetized = self.config.mode == "steady_state" or self.state.display_bis < 65.0
@@ -493,7 +552,28 @@ class SimulationEngine(DrugControllerMixin):
             rate = self.patient.weight
         else:
             rate = bounded_number("maintenance fluid rate", ml_hr, 0.0, 5000.0, unit="mL/hr")
+            rate = 0.0 if rate <= 1e-9 else rate
         self.maintenance_fluid_rate_ml_min = rate / 60.0
+
+    def set_arterial_line(self, placed: bool) -> None:
+        """Place or remove an invasive arterial line during the session."""
+        placed = _require_bool("placed", placed)
+        if self.config.arterial_line_enabled == placed:
+            return
+        self.config.arterial_line_enabled = placed
+        self.actions.record(
+            self.state.time, ACTION_LINE, label="arterial_on" if placed else "arterial_off",
+        )
+
+    def set_central_line(self, placed: bool) -> None:
+        """Place or remove a central venous line during the session."""
+        placed = _require_bool("placed", placed)
+        if self.config.central_line_enabled == placed:
+            return
+        self.config.central_line_enabled = placed
+        self.actions.record(
+            self.state.time, ACTION_LINE, label="central_on" if placed else "central_off",
+        )
 
     def get_continuous_fluid_rate(self) -> float:
         """Return current continuous IV fluid rate in mL/hr."""
@@ -667,7 +747,7 @@ class SimulationEngine(DrugControllerMixin):
             bmi=self.patient.bmi,
             baseline_map=self.patient.baseline_map,
         )
-        resting_sbp, resting_dbp = self.arterial_waveform.steady_pressures(
+        resting_sbp, resting_dbp = self.arterial_waveform.reference_pressures(
             self.patient.baseline_map, self.hemo.base_sv, self.hemo.base_hr,
         )
         self.hemo.calibrate_coronary(resting_sbp, resting_dbp)
@@ -687,47 +767,48 @@ class SimulationEngine(DrugControllerMixin):
     def _refresh_pk_caches(self) -> None:
         """Cache direct PK references and step/sync tuples from self.pk."""
         pk = self.pk
-        propofol = pk["propofol"]
+        raw_get = dict.__getitem__
+        propofol = raw_get(pk, "propofol")
         assert isinstance(propofol, PropofolPKEleveld)
         self._pk_propofol = propofol
-        self._pk_remi = pk["remi"]
-        self._pk_fentanyl = pk["fentanyl"]
-        morphine = pk["morphine"]
+        self._pk_remi = raw_get(pk, "remi")
+        self._pk_fentanyl = raw_get(pk, "fentanyl")
+        morphine = raw_get(pk, "morphine")
         assert isinstance(morphine, MorphinePK)
         self._pk_morphine = morphine
-        self._pk_hydromorphone = pk["hydromorphone"]
-        self._pk_atropine = pk["atropine"]
-        midazolam = pk["midazolam"]
+        self._pk_hydromorphone = raw_get(pk, "hydromorphone")
+        self._pk_atropine = raw_get(pk, "atropine")
+        midazolam = raw_get(pk, "midazolam")
         assert isinstance(midazolam, MidazolamPK)
         self._pk_midazolam = midazolam
-        self._pk_etomidate = pk["etomidate"]
-        self._pk_ketamine = pk["ketamine"]
-        self._pk_dexmedetomidine = pk["dexmedetomidine"]
-        self._pk_lidocaine = pk["lidocaine"]
-        self._pk_bupivacaine = pk["bupivacaine"]
-        self._pk_ropivacaine = pk["ropivacaine"]
-        self._pk_roc = pk["roc"]
-        sux = pk["succinylcholine"]
+        self._pk_etomidate = raw_get(pk, "etomidate")
+        self._pk_ketamine = raw_get(pk, "ketamine")
+        self._pk_dexmedetomidine = raw_get(pk, "dexmedetomidine")
+        self._pk_lidocaine = raw_get(pk, "lidocaine")
+        self._pk_bupivacaine = raw_get(pk, "bupivacaine")
+        self._pk_ropivacaine = raw_get(pk, "ropivacaine")
+        self._pk_roc = raw_get(pk, "roc")
+        sux = raw_get(pk, "succinylcholine")
         assert isinstance(sux, SuccinylcholinePK)
         self._pk_succinylcholine = sux
-        neo = pk["neostigmine"]
+        neo = raw_get(pk, "neostigmine")
         assert isinstance(neo, NeostigminePK)
         self._pk_neostigmine = neo
-        nore = pk["nore"]
+        nore = raw_get(pk, "nore")
         assert isinstance(nore, NorepinephrinePK)
         self._pk_nore = nore
-        self._pk_amiodarone = pk["amiodarone"]
-        heparin = pk["heparin"]
+        self._pk_amiodarone = raw_get(pk, "amiodarone")
+        heparin = raw_get(pk, "heparin")
         assert isinstance(heparin, HeparinPK)
         self._pk_heparin = heparin
-        protamine = pk["protamine"]
+        protamine = raw_get(pk, "protamine")
         assert isinstance(protamine, ProtaminePK)
         self._pk_protamine = protamine
-        self._pk_insulin = pk["insulin"]
-        self._pk_txa = pk["txa"]
+        self._pk_insulin = raw_get(pk, "insulin")
+        self._pk_txa = raw_get(pk, "txa")
 
         sync_entries = tuple(
-            (pk[spec.key], spec.ce_field, spec.cp_field)
+            (raw_get(pk, spec.key), spec.ce_field, spec.cp_field)
             for spec in DRUG_REGISTRY
             if spec.ce_field is not None or spec.cp_field is not None
         )
@@ -742,6 +823,17 @@ class SimulationEngine(DrugControllerMixin):
             )
         }
         has_infusion_by_key = {spec.key: spec.has_infusion for spec in DRUG_REGISTRY}
+        pk_items = tuple(pk.items())
+        self._pk_all_idx_by_key: dict[str, int] = {key: idx for idx, (key, _) in enumerate(pk_items)}
+        self._pk_key_by_all_idx: tuple[str | None, ...] = tuple(key for key, _ in pk_items) + (None, None)
+        self._sug_all_idx: int = len(pk_items)
+        self._cplx_all_idx: int = len(pk_items) + 1
+        self._midaz_all_idx: int = self._pk_all_idx_by_key["midazolam"]
+        self._pk_non_step_infusion_idxs: dict[int, str] = {
+            self._pk_all_idx_by_key[key]: key
+            for key in ("roc", "heparin", "protamine")
+            if key in self._pk_all_idx_by_key
+        }
         self._pk_step_entries = tuple(
             (
                 key,
@@ -752,9 +844,13 @@ class SimulationEngine(DrugControllerMixin):
                 has_infusion_by_key.get(key, False),
                 sync_idx_by_key.get(key, -1),
             )
-            for key, model in pk.items()
+            for key, model in pk_items
             if key not in ("heparin", "protamine", "roc")
         )
+        self._pk_step_by_key: dict[str, tuple[MammillaryPK, bool, bool, int, int]] = {
+            key: (model, is_simple, has_infusion, sync_idx, self._pk_all_idx_by_key[key])
+            for key, model, is_simple, has_infusion, sync_idx in self._pk_step_entries
+        }
         self._pk_all_entries = tuple(
             (
                 model,
@@ -762,15 +858,70 @@ class SimulationEngine(DrugControllerMixin):
                 and model._extra_site_0 is None
                 and model._extra_getter is None,
             )
-            for model in pk.values()
+            for _, model in pk_items
         ) + (
             (self.tof_pd.sugammadex, True),
             (self.tof_pd.complex, True),
         )
         self._pk_all_models = tuple(model for model, _ in self._pk_all_entries)
         self._pk_synced: set[int] = set(range(len(sync_entries)))
+        self._pk_hemo_pending = None
+        self._pk_hemo_gen = 0
+        self._pk_hemo_applied_gen = [0] * len(self._pk_all_entries)
+        self._pk_hemo_scale_cache = None
         self._last_pk_circulation = None
         self._last_synced_circulation = None
+        self._rebuild_active_pk()
+
+    def _activate_pk_index(self, all_idx: int) -> None:
+        """Mark a PK entry active and flush deferred hemodynamic scaling."""
+        if all_idx not in self._active_pk_all:
+            self._active_pk_all.add(all_idx)
+            if self._pk_hemo_applied_gen[all_idx] != self._pk_hemo_gen:
+                pending = self._pk_hemo_pending
+                if pending is not None:
+                    self._pk_all_entries[all_idx][0]._pending_hemo = pending
+                self._pk_hemo_applied_gen[all_idx] = self._pk_hemo_gen
+
+    def _activate_pk_key(self, key: str) -> None:
+        """Mark a drug PK model active and flush deferred hemodynamic/interaction updates."""
+        all_idx = self._pk_all_idx_by_key.get(key)
+        if all_idx is None:
+            return
+        if all_idx not in self._active_pk_all:
+            self._active_pk_all.add(all_idx)
+            if self._pk_hemo_applied_gen[all_idx] != self._pk_hemo_gen:
+                pending = self._pk_hemo_pending
+                if pending is not None:
+                    self._pk_all_entries[all_idx][0]._pending_hemo = pending
+                self._pk_hemo_applied_gen[all_idx] = self._pk_hemo_gen
+            if key == "midazolam" and self._inter_prop_cp != self._applied_midaz_prop_cp:
+                self._pk_midazolam.update_propofol(self._inter_prop_cp)
+                self._applied_midaz_prop_cp = self._inter_prop_cp
+        if key in self._pk_step_by_key:
+            self._active_pk_step.add(key)
+
+    def _rebuild_active_pk(self) -> None:
+        """Rebuild active PK sets from current compartment mass, basal rates, and infusion rates."""
+        active_all: set[int] = set()
+        active_step: set[str] = set()
+        rates = self.infusion_rates
+        step_by_key = self._pk_step_by_key
+        key_by_idx = self._pk_key_by_all_idx
+        for idx, (model, is_simple) in enumerate(self._pk_all_entries):
+            key = key_by_idx[idx]
+            rate = rates.get(key, 0.0) if key is not None else 0.0
+            if is_simple:
+                s = model.state
+                is_active = bool(rate or model.basal_input_rate or s.c1 or s.ce or s.c2 or s.c3)
+            else:
+                is_active = bool(rate or model.basal_input_rate or model._has_active_hemo_state())
+            if is_active:
+                active_all.add(idx)
+                if key is not None and key in step_by_key:
+                    active_step.add(key)
+        self._active_pk_all = active_all
+        self._active_pk_step = active_step
 
     @property
     def pk_nore(self) -> NorepinephrinePK:
@@ -780,12 +931,17 @@ class SimulationEngine(DrugControllerMixin):
     def set_fgf(self, o2_l_min: float, air_l_min: float, n2o_l_min: float = 0.0):
         """Set fresh gas flows in L/min."""
         validated = tuple(
-            (gas, f"fgf_{gas}", bounded_number(f"{gas} flow", requested, 0.0, 30.0, unit="L/min"))
+            (
+                gas,
+                f"fgf_{gas}",
+                0.0 if flow <= 1e-9 else flow,
+            )
             for gas, requested in (
                 ("o2", o2_l_min),
                 ("air", air_l_min),
                 ("n2o", n2o_l_min),
             )
+            for flow in (bounded_number(f"{gas} flow", requested, 0.0, 30.0, unit="L/min"),)
         )
         for gas, attr, flow in validated:
             if getattr(self.circuit, attr) != flow:
@@ -814,7 +970,11 @@ class SimulationEngine(DrugControllerMixin):
     def set_oxygen_supply_connected(self, connected: bool):
         """Connect or isolate the oxygen source feeding the flowmeter."""
         connected = _require_bool("connected", connected)
-        if self.circuit.oxygen_supply_connected == connected:
+        o2 = self.circuit.gas_supply.o2
+        if connected:
+            if o2.pipeline_connected and o2.effective_pipeline_psig >= PIPELINE_LOW_PSIG:
+                return
+        elif not o2.pipeline_connected and not o2.cylinder_valve_open:
             return
         self.circuit.oxygen_supply_connected = connected
         self._sync_paused_respiratory_projection()
@@ -896,6 +1056,7 @@ class SimulationEngine(DrugControllerMixin):
     def set_vaporizer(self, percent: float):
         """Set the sevoflurane vaporizer dial (%); it stays off when sevoflurane is disabled."""
         pct = bounded_number("vaporizer setting", percent, 0.0, 8.0, unit="%")
+        pct = 0.0 if pct <= 1e-6 else pct
         if not self.config.sevoflurane_enabled:
             return
         prev_setting = self.vaporizer.state.setting
@@ -974,7 +1135,7 @@ class SimulationEngine(DrugControllerMixin):
     def set_magnesium_infusion(self, g_hr: float):
         """Set continuous IV magnesium sulfate infusion rate in g/hr (0 to 10 g/hr)."""
         val = bounded_number("magnesium infusion", g_hr, 0.0, 10.0, unit="g/hr")
-        new_rate = 0.0 if val < 1e-9 else val
+        new_rate = 0.0 if val <= 1e-9 else val
         if abs(new_rate - self.magnesium_infusion_g_hr) <= 1e-12:
             return
         self.magnesium_infusion_g_hr = new_rate
@@ -1119,7 +1280,7 @@ class SimulationEngine(DrugControllerMixin):
 
     def set_lipid_infusion(self, ml_min: float):
         val = bounded_number("lipid infusion", ml_min, 0.0, 200.0, unit="mL/min")
-        new_rate = 0.0 if val < 1e-9 else val
+        new_rate = 0.0 if val <= 1e-9 else val
         if abs(new_rate - self.lipid_infusion_ml_min) <= 1e-12:
             return
         self.lipid_infusion_ml_min = new_rate
@@ -1165,8 +1326,10 @@ class SimulationEngine(DrugControllerMixin):
 
         if drug_name.strip().casefold() == "sugammadex":
             amount = bounded_number("sugammadex bolus amount", amount, 0.0, 10000.0, unit="mg")
-            if amount == 0.0:
+            if amount <= 1e-9:
                 return
+            self._activate_pk_index(self._sug_all_idx)
+            self._activate_pk_index(self._cplx_all_idx)
             self.tof_pd.give_sugammadex(amount)
             self.actions.record(
                 self.state.time, ACTION_DRUG_BOLUS, label="sugammadex", amount=amount
@@ -1179,7 +1342,7 @@ class SimulationEngine(DrugControllerMixin):
         amount = bounded_number(
             f"{spec.key} bolus amount", amount, 0.0, 10.0 * spec.max_bolus, unit=spec.bolus_unit,
         )
-        if amount == 0.0:
+        if amount <= 1e-9:
             return
         model = self.pk[spec.key]
         dose = amount * spec.bolus_model_scale
@@ -1946,6 +2109,8 @@ class SimulationEngine(DrugControllerMixin):
         """Start surgical venous air entrainment (VAE)."""
         rate = bounded_number("VAE entrainment rate", rate_ml_min, 0.0, 300.0, unit="mL/min")
         init_bolus = bounded_number("VAE initial bolus", initial_bolus_ml, 0.0, 600.0, unit="mL")
+        rate = 0.0 if rate <= 1e-6 else rate
+        init_bolus = 0.0 if init_bolus <= 1e-6 else init_bolus
         if rate <= 0.0 and init_bolus <= 0.0:
             raise ValueError("VAE requires a positive entrainment rate or initial bolus")
         self._log_event("venous_air_embolism", True, amount=rate)
@@ -2040,7 +2205,7 @@ class SimulationEngine(DrugControllerMixin):
         accidental_intravascular = _require_bool("accidental_intravascular", accidental_intravascular)
         vol = bounded_number("epidural volume", volume_ml, 1.0, 30.0, unit="mL")
         drug_norm = drug.strip().lower()
-        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
+        max_conc = 2.0 if drug_norm == "lidocaine" else (0.75 if drug_norm == "ropivacaine" else 0.5)
         conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         if accidental_intrathecal and accidental_intravascular:
             raise ValueError("Cannot trigger both accidental intrathecal and intravascular injection")
@@ -2066,6 +2231,7 @@ class SimulationEngine(DrugControllerMixin):
             self._last_crisis_drug = drug_norm
             self._last_crisis_elapsed_s = 0.0
             if la_pk is not None:
+                self._activate_pk_key(drug_norm)
                 la_pk.state.c1 += dose_mg / la_pk.v1
             if with_epinephrine:
                 epi_pk = self.pk["epi"]
@@ -2082,6 +2248,7 @@ class SimulationEngine(DrugControllerMixin):
             projection_core.sync_pk_state(self)
         elif not accidental_intrathecal:
             if isinstance(la_pk, _EpiduralAbsorptionPK):
+                self._activate_pk_key(drug_norm)
                 la_pk.add_epidural_dose(dose_mg, with_epinephrine=with_epinephrine)
             suffix = "_epi" if with_epinephrine else ""
             self.actions.record(
@@ -2323,7 +2490,7 @@ class SimulationEngine(DrugControllerMixin):
         if drug_norm not in NEURAXIAL_DRUGS:
             raise ValueError(f"Unsupported epidural drug: {drug!r}")
         rate = bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
-        rate = 0.0 if rate < 1e-9 else rate
+        rate = 0.0 if rate <= 1e-9 else rate
         max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
         conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         if rate == 0.0:
@@ -2846,7 +3013,8 @@ class SimulationEngine(DrugControllerMixin):
 
     def set_mask_seal(self, seal: float):
         """Set the facemask seal fraction, from 0 (open leak) to 1 (tight seal)."""
-        self.mask_seal = bounded_number("mask seal", seal, 0.0, 1.0)
+        val = bounded_number("mask seal", seal, 0.0, 1.0)
+        self.mask_seal = 0.0 if val <= 1e-9 else val
         self.state.mask_seal = self.mask_seal
         self._interrupt_disconnected_capno()
         self._sync_paused_respiratory_projection()
@@ -3040,20 +3208,27 @@ class SimulationEngine(DrugControllerMixin):
             self._apply_cpb_reservoir_fluid_mix(vol, norm_kind, hct, fluid_temp)
 
     def _mix_pending_cpb_reservoir_fluids(self, max_ml: float) -> float:
-        """Mix up to max_ml of queued prime or reservoir fluids progressively into patient pools."""
+        """Mix up to max_ml of queued reservoir then tubing prime fluids into patient pools."""
         if not self._pending_cpb_reservoir_fluids or not math.isfinite(max_ml) or max_ml <= 0.0:
             return 0.0
+        # Drain reservoir contents ahead of fixed tubing prime so emptying the reservoir
+        # always delivers added blood/fluids rather than stranding them behind tubing prime.
+        ordered = [
+            item for item in self._pending_cpb_reservoir_fluids if item[4] != "tubing_prime"
+        ] + [
+            item for item in self._pending_cpb_reservoir_fluids if item[4] == "tubing_prime"
+        ]
         budget = float(max_ml)
         mixed_total = 0.0
         remaining: list[tuple[float, str, float, float | None, str]] = []
-        for idx, (vol, norm_kind, hct, fluid_temp, src) in enumerate(self._pending_cpb_reservoir_fluids):
+        for idx, (vol, norm_kind, hct, fluid_temp, src) in enumerate(ordered):
             if budget <= 1e-6:
-                remaining.extend(self._pending_cpb_reservoir_fluids[idx:])
+                remaining.extend(ordered[idx:])
                 break
-            take = min(vol, budget)
+            take = vol if vol - budget <= 1e-6 else budget
             self._apply_cpb_reservoir_fluid_mix(take, norm_kind, hct, fluid_temp)
             mixed_total += take
-            budget -= take
+            budget = max(0.0, budget - take)
             left = vol - take
             if left > 1e-6:
                 remaining.append((left, norm_kind, hct, fluid_temp, src))
@@ -3328,14 +3503,19 @@ class SimulationEngine(DrugControllerMixin):
         hemo_st = self.hemo.state
         pulm_flow = hemo_st.pulmonary_flow if self.extracorporeal.is_active else None
         iso_cpb_ml = projection_core.isolated_cpb_volume_ml(self)
+        hb = self.hemo.hb_conc
+        hct = self.hemo.get_hematocrit()
+        bv_ml = self.hemo.blood_volume
+        circ = self.hemo.circulation_fraction(hemo_st.co)
         self.resp.sync_fluid_balance_now(
-            self.hemo.hb_conc,
-            self.hemo.get_hematocrit(),
-            self.hemo.blood_volume,
-            circulation=self.hemo.circulation_fraction(hemo_st.co),
+            hb,
+            hct,
+            bv_ml,
+            circulation=circ,
             pulmonary_flow=pulm_flow,
             isolated_volume_ml=iso_cpb_ml,
         )
+        projection_core.record_resp_fluid_sync(self, hb, hct, bv_ml, circ, pulm_flow, iso_cpb_ml)
         resp_state = self.resp.state
         self.state.pa_co2 = float(resp_state.pa_co2)
         self.state.ph = float(resp_state.ph)
@@ -3409,13 +3589,13 @@ class SimulationEngine(DrugControllerMixin):
                     tubing_share = clamp01(float(st.primed_volume_ml) / prime_ml)
                     tubing_rem = rem_prime * tubing_share
                     res_rem = rem_prime - tubing_rem
-                    if tubing_rem > 1e-6:
-                        self._pending_cpb_reservoir_fluids.append(
-                            (tubing_rem, prime_label, prime_hematocrit, prime_temp, "tubing_prime"),
-                        )
                     if res_rem > 1e-6:
                         self._pending_cpb_reservoir_fluids.append(
                             (res_rem, prime_label, prime_hematocrit, prime_temp, "reservoir_prime"),
+                        )
+                    if tubing_rem > 1e-6:
+                        self._pending_cpb_reservoir_fluids.append(
+                            (tubing_rem, prime_label, prime_hematocrit, prime_temp, "tubing_prime"),
                         )
                 else:
                     self._pending_cpb_reservoir_fluids.append(
@@ -3454,7 +3634,8 @@ class SimulationEngine(DrugControllerMixin):
         self._refresh_extracorporeal_line_pressures()
         projection_core.project_extracorporeal(self)
         monitor_core.refresh_instant_alarms(self)
-        self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label=action_label, amount=blood_flow_l_min)
+        if action_label:
+            self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label=action_label, amount=blood_flow_l_min)
 
     def _start_extracorporeal(
         self,
@@ -3489,8 +3670,14 @@ class SimulationEngine(DrugControllerMixin):
         )
         hc_on = _require_bool("heater_cooler_on", heater_cooler_on)
         sevo_pct = bounded_number("oxygenator sevoflurane", sweep_sevo_percent, 0.0, 8.0, unit="%")
+        sevo_pct = 0.0 if sevo_pct <= 1e-6 else sevo_pct
         if not self.config.sevoflurane_enabled:
             sevo_pct = 0.0
+        blood_flow_l_min = _snap_tiny_zero(blood_flow_l_min)
+        sweep_gas_l_min = _snap_tiny_zero(sweep_gas_l_min)
+        sweep_fco2 = _snap_tiny_zero(sweep_fco2)
+        lv_vent_l_min = _snap_tiny_zero(lv_vent_l_min)
+        venous_clamp_open = _snap_tiny_zero(venous_clamp_open)
         norm_label, hct = self._resolve_prime_fluid(prime_label, prime_hematocrit)
         common_kwargs: dict[str, Any] = {
             "blood_flow_l_min": blood_flow_l_min,
@@ -3517,6 +3704,7 @@ class SimulationEngine(DrugControllerMixin):
         )
         start_kwargs: dict[str, Any] = {**common_kwargs, "heater_cooler_on": hc_on, "core_temp_c": self.state.temp_c}
         if mode == "vv_ecmo":
+            fresh = not ec.is_vv
             if ec.is_active and not ec.is_vv:
                 was_arterial = ec.is_arterial_support
                 self.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
@@ -3531,6 +3719,7 @@ class SimulationEngine(DrugControllerMixin):
                 cannulation=CannulationType.FEM_JUG if cannulation is None else cannulation,
             )
         elif mode == "va_ecmo":
+            fresh = not ec.is_va
             if ec.is_active and not ec.is_va:
                 self.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
             prime_ml = ec.start_va_ecmo(
@@ -3540,6 +3729,7 @@ class SimulationEngine(DrugControllerMixin):
             )
             ec.set_bypass_alarm_mode(alarm_mode)
         else:
+            fresh = not ec.is_cpb
             if ec.is_active and not ec.is_cpb:
                 self.stop_extracorporeal(reinfuse=False)
             prime_ml = ec.start_cpb(
@@ -3551,7 +3741,9 @@ class SimulationEngine(DrugControllerMixin):
                 venous_clamp_open=venous_clamp_open,
                 bypass_alarm_mode=alarm_mode,
             )
-        self._finish_extracorporeal_start(f"start_{mode}", blood_flow_l_min, prime_ml, norm_label, hct)
+        self._finish_extracorporeal_start(
+            f"start_{mode}" if fresh else "", blood_flow_l_min, prime_ml, norm_label, hct,
+        )
 
     def start_vv_ecmo(
         self,
@@ -3708,9 +3900,15 @@ class SimulationEngine(DrugControllerMixin):
             pending_to_flush = queued_pending
         elif reinfuse_reservoir and self.extracorporeal.is_cpb:
             # Return drained patient blood and added reservoir fluids while discarding fixed tubing prime
-            # (trimming unmixed tubing/reservoir prime first so drained patient RBCs are never sacrificed).
+            # (trimming unmixed tubing prime first and capping flushed additions to current reservoir volume).
             unmixed_tubing_ml = sum(vol for vol, _, _, _, src in queued_pending if src == "tubing_prime")
-            pending_to_flush = [item for item in queued_pending if item[4] == "reservoir_added"]
+            res_cap = max(0.0, float(self.extracorporeal.state.reservoir_volume_ml))
+            for vol, norm_kind, hct, fluid_temp, src in queued_pending:
+                if src != "reservoir_added" or res_cap <= 1e-6:
+                    continue
+                take = vol if vol - res_cap <= 1e-6 else res_cap
+                pending_to_flush.append((take, norm_kind, hct, fluid_temp, src))
+                res_cap = max(0.0, res_cap - take)
             prime_to_discard = max(0.0, float(self.extracorporeal.state.primed_volume_ml) - unmixed_tubing_ml)
             discard_ml = min(prev_ec_vol, prime_to_discard)
         else:
@@ -3828,6 +4026,7 @@ class SimulationEngine(DrugControllerMixin):
         self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label="stop")
 
     def set_ecmo_flow(self, l_min: float) -> None:
+        l_min = _snap_tiny_zero(l_min)
         prev = self.extracorporeal.state.target_blood_flow_l_min
         self.extracorporeal.set_blood_flow(l_min)
         self._apply_closed_circuit_drainage_limit()
@@ -3837,6 +4036,7 @@ class SimulationEngine(DrugControllerMixin):
             self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label="flow", amount=l_min)
 
     def set_ecmo_sweep(self, l_min: float) -> None:
+        l_min = _snap_tiny_zero(l_min)
         prev = self.extracorporeal.state.sweep_gas_l_min
         self.extracorporeal.set_sweep_gas(l_min)
         self._sync_extracorporeal_state(refresh_gases=True)
@@ -3851,6 +4051,7 @@ class SimulationEngine(DrugControllerMixin):
             self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label="fio2", amount=fio2)
 
     def set_ecmo_fco2(self, fco2: float) -> None:
+        fco2 = _snap_tiny_zero(fco2)
         prev = self.extracorporeal.state.sweep_fco2
         self.extracorporeal.set_sweep_fco2(fco2)
         self._sync_extracorporeal_state(refresh_gases=True)
@@ -3859,6 +4060,7 @@ class SimulationEngine(DrugControllerMixin):
 
     def set_ecmo_sevo(self, percent: float) -> None:
         val = bounded_number("oxygenator sevoflurane", percent, 0.0, 8.0, unit="%")
+        val = 0.0 if val <= 1e-6 else val
         if not self.config.sevoflurane_enabled:
             if not self.extracorporeal.is_active:
                 raise ValueError("Oxygenator sevoflurane can only be adjusted during active support")
@@ -3887,6 +4089,7 @@ class SimulationEngine(DrugControllerMixin):
             )
 
     def set_cpb_venous_clamp(self, open_fraction: float) -> None:
+        open_fraction = _snap_tiny_zero(open_fraction)
         prev = self.extracorporeal.state.venous_clamp_open
         self.extracorporeal.set_venous_clamp(open_fraction)
         self._sync_extracorporeal_state()
@@ -3997,6 +4200,7 @@ class SimulationEngine(DrugControllerMixin):
             self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label="cardioplegia_stop")
 
     def set_ecmo_lv_vent(self, l_min: float) -> None:
+        l_min = _snap_tiny_zero(l_min)
         prev = self.extracorporeal.state.lv_vent_l_min
         self.extracorporeal.set_lv_vent(l_min)
         self._sync_extracorporeal_state()
@@ -4395,11 +4599,7 @@ class SimulationEngine(DrugControllerMixin):
         energy_j = self.defibrillator.charged_energy_j
         cycle = self.cardiac_cycle.current
         hypoxia, energy_failure, silent = runtime_core.myocardial_substrate(self)
-        last_non_lido_block = (
-            self.toxicity.conduction_block
-            if self.toxicity.dominant_agent in ("bupivacaine", "ropivacaine")
-            else 0.0
-        )
+        last_non_lido_block = self.toxicity.non_lidocaine_conduction_block
         intrinsic_perfusing = runtime_core.is_perfusing(self)
         coronary_ph = projection_core.regional_arterial_gases(self, "coronary")[3]
         rhythm = shock_outcome(
@@ -4494,13 +4694,15 @@ class SimulationEngine(DrugControllerMixin):
         validated_rr = bounded_number("bag rate", rr, *BAG_RR_RANGE, unit="breaths/min")
         validated_vt = bounded_number("bag tidal volume", vt, *BAG_VT_RANGE_L, unit="L")
         if p_max is not None:
-            self.apl_cmh2o = bounded_number("APL valve", p_max, *APL_RANGE_CMH2O, unit="cmH2O")
+            apl = bounded_number("APL valve", p_max, *APL_RANGE_CMH2O, unit="cmH2O")
+            self.apl_cmh2o = 0.0 if apl <= 1e-9 else apl
         self.bag_mask_rr, self.bag_mask_vt = validated_rr, validated_vt
         self._sync_paused_respiratory_projection()
 
     def set_apl_valve(self, cmh2o: float):
         """Set the APL valve for bagging and spontaneous breathing. Zero is fully open."""
-        self.apl_cmh2o = bounded_number("APL valve", cmh2o, *APL_RANGE_CMH2O, unit="cmH2O")
+        apl = bounded_number("APL valve", cmh2o, *APL_RANGE_CMH2O, unit="cmH2O")
+        self.apl_cmh2o = 0.0 if apl <= 1e-9 else apl
         self._sync_paused_respiratory_projection()
 
     def deliver_manual_breath(self):
@@ -4642,8 +4844,8 @@ class SimulationEngine(DrugControllerMixin):
         if peripheral_va and q_art > 0.0:
             from anasim.extracorporeal.system import watershed_ecmo_fractions
 
-            _, f_upper, f_lower = watershed_ecmo_fractions(
-                q_art, max(0.0, float(self.hemo.state.intrinsic_co)), st.cannulation,
+            f_upper, _, f_lower = watershed_ecmo_fractions(
+                q_art, max(0.0, float(self.hemo.state.pulmonary_flow)), st.cannulation,
             )
             w_upper = f_upper * pump_w * sweep_w
             abg_fio2 = (1.0 - w_upper) * float(state.fio2) + w_upper * eff_sweep_fio2
@@ -4901,7 +5103,7 @@ class SimulationEngine(DrugControllerMixin):
             self.recorder.stop()
 
     def step(self, dt: float):
-        """Advance by dt; a RecordingError occurs after the state has advanced."""
+        """Advance by up to dt, stopping at MAX_SIMULATION_TIME_S; a RecordingError occurs after the state has advanced."""
         dt = bounded_number("dt", dt, 0.0, 2.0, unit="s")
         if 0.0 < dt < MIN_DT_S:
             raise ValueError(f"dt must be 0 or at least {MIN_DT_S:g} s")

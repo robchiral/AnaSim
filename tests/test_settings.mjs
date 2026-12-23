@@ -166,6 +166,82 @@ test("NativeTransport create failure emits create_error instead of generic error
   assert.ok(cmdResult && cmdResult.value.ok === true);
 });
 
+test("NativeTransport does not leak poll timer on 409 or network create failure and clears running on server error", async (t) => {
+  const { connect } = await import("../anasim/web_assets/transport.js");
+  const savedFetch = globalThis.fetch;
+  const savedWindow = globalThis.window;
+  const activeTransports = [];
+  t.after(() => {
+    for (const tr of activeTransports) clearTimeout(tr.timer);
+    globalThis.fetch = savedFetch;
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  });
+
+  async function makeTransport(apiHandler) {
+    globalThis.window = { addEventListener() {} };
+    globalThis.fetch = async (url, opts) => {
+      if (url === "runtime.json") return { ok: true, json: async () => ({ backend: "native" }) };
+      const payload = JSON.parse(opts.body);
+      if (payload.type === "init") return { ok: true, json: async () => [{ type: "ready" }] };
+      return apiHandler(payload);
+    };
+    const received = [];
+    const transport = await connect((event) => received.push(event.data));
+    activeTransports.push(transport);
+    return { transport, received };
+  }
+
+  // 1. 409 create failure marks fatal, clears running, and leaves no poll timer.
+  {
+    const { transport, received } = await makeTransport(async () => ({
+      ok: false, status: 409, json: async () => ({ error: "another session active" }),
+    }));
+    transport.postMessage({ type: "create", params: {} });
+    await transport.queue;
+    assert.equal(transport.failed, true);
+    assert.equal(transport.running, false);
+    assert.equal(transport.timer, null);
+    assert.ok(received.some((m) => m.type === "create_error"));
+  }
+
+  // 2. Network error on create marks fatal, clears running, and leaves no poll timer.
+  {
+    const { transport, received } = await makeTransport(async () => {
+      throw new TypeError("network down");
+    });
+    transport.postMessage({ type: "create", params: {} });
+    await transport.queue;
+    assert.equal(transport.failed, true);
+    assert.equal(transport.running, false);
+    assert.equal(transport.timer, null);
+    assert.ok(received.some((m) => m.type === "create_error"));
+  }
+
+  // 3. Server error message clears this.running and stops polling.
+  {
+    let step = 0;
+    const { transport, received } = await makeTransport(async () => {
+      step += 1;
+      if (step === 1) {
+        return { ok: true, json: async () => [{ type: "tick", snap: { running: true, ended: false } }] };
+      }
+      return { ok: true, json: async () => [{ type: "error", message: "engine fault" }] };
+    });
+    transport.postMessage({ type: "poll" });
+    await transport.queue;
+    assert.equal(transport.running, true);
+    clearTimeout(transport.timer);
+    transport.timer = null;
+
+    transport.postMessage({ type: "poll" });
+    await transport.queue;
+    assert.equal(transport.running, false);
+    assert.equal(transport.timer, null);
+    assert.ok(received.some((m) => m.type === "error" && m.message === "engine fault"));
+  }
+});
+
 test("SettingsEditor refresh keeps Apply and Cancel disabled while caseFrozen is true", (t) => {
   const container = setupDom(t);
   const target = makeField();
@@ -246,4 +322,59 @@ test("nudgeNumber preserves fractional min/max bounds and scales step=any fields
   assert.equal(frac.value, "0.4");
   nudgeNumber(frac, -1);
   assert.equal(frac.value, "0.39");
+});
+
+test("connect in pyodide mode adopts an early-booted worker and replays queued messages in order", async (t) => {
+  const { connect } = await import("../anasim/web_assets/transport.js");
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  globalThis.document = {
+    querySelector: (sel) => (sel === 'meta[name="anasim-backend"]' ? { content: "pyodide" } : null),
+  };
+  t.after(() => {
+    if (savedDoc === undefined) delete globalThis.document;
+    else globalThis.document = savedDoc;
+    if (savedWin === undefined) delete globalThis.window;
+    else globalThis.window = savedWin;
+  });
+
+  // 1. Queued messages flush after connect() settles, and post-ready worker error becomes "error".
+  const fakeWorker = { onmessage: null, onerror: null };
+  globalThis.window = {
+    __anasimWorker: {
+      w: fakeWorker,
+      q: [
+        { data: { type: "load_progress", stage: 1, label: "Loading runtime" } },
+        { data: { type: "ready", catalog: { version: "1.0" } } },
+        { data: { type: "_worker_error" } },
+      ],
+    },
+  };
+  let assignedTransport = null;
+  const seenDuringReplay = [];
+  const received = [];
+  assignedTransport = await connect((event) => {
+    seenDuringReplay.push(assignedTransport);
+    received.push(event.data);
+  });
+  assert.equal(assignedTransport, fakeWorker);
+  assert.equal(globalThis.window.__anasimWorker, undefined);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(
+    received.map((m) => m.type),
+    ["load_progress", "ready", "error"],
+  );
+  assert.ok(seenDuringReplay.every((tr) => tr === fakeWorker));
+
+  // 2. A buffered worker error before ready maps to "load_error".
+  const failedWorker = { onmessage: null, onerror: null };
+  globalThis.window = {
+    __anasimWorker: { w: failedWorker, q: [{ data: { type: "_worker_error" } }] },
+  };
+  const failedMsgs = [];
+  await connect((event) => failedMsgs.push(event.data));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(failedMsgs.map((m) => m.type), ["load_error"]);
 });

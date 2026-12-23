@@ -51,23 +51,47 @@ from validation.calibration.target_suite import (  # noqa: E402
     extract_vitaldb_tiva_metrics,
 )
 from validation.stats import sanitize_json, utc_date  # noqa: E402
-from validation.vitaldb import vitaldb_sevo, vitaldb_tiva  # noqa: E402
-from validation.vitaldb.vitaldb_data import CACHE, domain_cases  # noqa: E402
+from validation.vitaldb import vitaldb_data, vitaldb_sevo, vitaldb_tiva  # noqa: E402
+from validation.vitaldb.vitaldb_data import CACHE, domain_cases, numeric_track  # noqa: E402
 from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     _case_duration_key,
     hemo_worker_init,
-    run_hemo_pool,
 )
+
+# Per-worker caches persist across perturbations in the ProcessPoolExecutor.
+_WORKER_TRACK_CACHE: dict[str, tuple[Any, Any]] = {}
+_WORKER_TRACK_CACHE_DIR: Path | None = None
+_WORKER_BIS_LATENCY: dict[int, float] = {}
+# Main-process bis_latency cache shared into worker tasks so each case computes latency once.
+_BIS_LATENCY_CACHE: dict[int, float] = {}
+
+
+def _cached_numeric_track(tid: str) -> tuple[Any, Any]:
+    global _WORKER_TRACK_CACHE_DIR
+    if _WORKER_TRACK_CACHE_DIR != vitaldb_data.CACHE:
+        _WORKER_TRACK_CACHE.clear()
+        _WORKER_TRACK_CACHE_DIR = vitaldb_data.CACHE
+    cached = _WORKER_TRACK_CACHE.get(tid)
+    if cached is None:
+        cached = numeric_track(tid)
+        _WORKER_TRACK_CACHE[tid] = cached
+    return cached
 
 
 def _eval_persistent_case(
-    task: tuple[str, Any, float, dict[str, Any], bool, bool],
-) -> dict[str, Any]:
-    cohort, item, dt, ov, ind_only, maint_open = task
+    task: tuple[str, Any, float, dict[str, Any], bool, bool, float | None],
+) -> tuple[dict[str, Any], float | None]:
+    cohort, item, dt, ov, ind_only, maint_open, cached_lat = task
     hemo_worker_init(ov, CACHE, ind_only, maint_open)
     if cohort == "tiva":
-        return vitaldb_tiva.evaluate(item, dt)
-    return vitaldb_sevo.evaluate(item, dt)
+        return vitaldb_tiva.evaluate(item, dt, track_loader=_cached_numeric_track), None
+    cid = int(item[0]["caseid"])
+    if cached_lat is not None:
+        _WORKER_BIS_LATENCY[cid] = cached_lat
+    res = vitaldb_sevo.evaluate(
+        item, dt, track_loader=_cached_numeric_track, bis_latency_cache=_WORKER_BIS_LATENCY,
+    )
+    return res, _WORKER_BIS_LATENCY.get(cid)
 
 
 def _run_pool_persistent(
@@ -80,20 +104,36 @@ def _run_pool_persistent(
     induction_only: bool = False,
     maint_open_supine: bool = False,
 ) -> list[dict[str, Any]]:
+    is_sevo = cohort == "sevo"
     if executor is None:
-        fn = vitaldb_tiva.evaluate if cohort == "tiva" else vitaldb_sevo.evaluate
-        return run_hemo_pool(
-            fn, pool, dt, 1, override, CACHE,
-            induction_only=induction_only, maint_open_supine=maint_open_supine,
-        )
+        out: list[dict[str, Any]] = []
+        for item in pool:
+            cid = int(item[0]["caseid"])
+            res, lat = _eval_persistent_case(
+                (cohort, item, dt, override, induction_only, maint_open_supine, _BIS_LATENCY_CACHE.get(cid) if is_sevo else None)
+            )
+            if is_sevo and lat is not None:
+                _BIS_LATENCY_CACHE[cid] = lat
+            out.append(res)
+        return out
     order = sorted(range(len(pool)), key=lambda idx: _case_duration_key(pool[idx]), reverse=True)
     tasks = [
-        (cohort, pool[idx], dt, override, induction_only, maint_open_supine)
+        (
+            cohort,
+            pool[idx],
+            dt,
+            override,
+            induction_only,
+            maint_open_supine,
+            _BIS_LATENCY_CACHE.get(int(pool[idx][0]["caseid"])) if is_sevo else None,
+        )
         for idx in order
     ]
     ordered_res = list(executor.map(_eval_persistent_case, tasks, chunksize=1))
-    out: list[dict[str, Any]] = [{}] * len(pool)
-    for orig_idx, res in zip(order, ordered_res, strict=True):
+    out = [{}] * len(pool)
+    for orig_idx, (res, lat) in zip(order, ordered_res, strict=True):
+        if is_sevo and lat is not None:
+            _BIS_LATENCY_CACHE[int(pool[orig_idx][0]["caseid"])] = lat
         out[orig_idx] = res
     return out
 

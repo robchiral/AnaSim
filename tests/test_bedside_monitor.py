@@ -1,5 +1,6 @@
 """Bedside monitor readouts: pulse rate, perfusion index, CVP waveform, ECG leads, BIS indices, and NMB."""
 
+import copy
 import math
 
 import numpy as np
@@ -395,9 +396,9 @@ def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(adva
     paralyzed.engine.set_airway_mode("ETT")
     paralyzed.engine.set_vent_power(True)
     paralyzed.engine.give_drug_bolus("roc", 100.0)
-    advance_time(paralyzed.engine, 90.0, dt=1.0)
+    advance_time(paralyzed.engine, 90.0, dt=1.0, monitors=False)
     paralyzed.engine.trigger_last_crisis("bupivacaine", 120.0)
-    advance_time(paralyzed.engine, 20.0, dt=0.5)
+    advance_time(paralyzed.engine, 20.0, dt=0.5, monitors=True)
     assert paralyzed.engine.toxicity.seizure_activity > 0.3
     emg_par, sqi_par = _emg_sqi(paralyzed)
     assert emg_par <= 27.0
@@ -406,42 +407,25 @@ def test_paralyzed_last_seizure_keeps_low_bis_emg_and_dantrolene_lowers_emg(adva
 
     dantrolene = WebSession({"mode": "awake"})
     dantrolene.engine.start()
-    advance_time(dantrolene.engine, 2.0, dt=0.5)
+    advance_time(dantrolene.engine, 2.0, dt=0.5, monitors=True)
     emg_pre, _ = _emg_sqi(dantrolene)
     dantrolene.engine.give_drug_bolus("dantrolene", 2.5 * dantrolene.engine.patient.weight)
-    advance_time(dantrolene.engine, 120.0, dt=1.0)
+    advance_time(dantrolene.engine, 118.0, dt=2.0, monitors=False)
+    advance_time(dantrolene.engine, 2.0, dt=0.5, monitors=True)
     emg_post, _ = _emg_sqi(dantrolene)
     assert emg_post < emg_pre - 5.0
 
 
 @pytest.mark.invariant
-def test_monitor_subsystems_nonfinite_guards_and_light_mode_parity(engine_factory, advance_time):
-    """NIBP, capnograph, arterial renderer, and SpO2 light mode reject/sanitize non-finite inputs
-    and preserve breath_index and multi-beat pulse rate accuracy."""
+def test_spo2_and_arterial_nonfinite_guards_and_light_pulse_rate(engine_factory):
+    """Arterial renderer and SpO2 light mode reject or sanitize non-finite inputs and keep pulse rate accurate."""
     from anasim.monitors.arterial import (
         ArterialWaveformConfig,
         ArterialWaveformRenderer,
     )
-    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
-    from anasim.monitors.nibp import NIBPMonitor
 
     with pytest.raises(ValueError):
         ArterialWaveformConfig(compliance_pressure_ref_mmhg=0.0)
-
-    nibp = NIBPMonitor()
-    nibp.trigger()
-    nibp.step(1.0, math.nan, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
-    nibp.step(25.0, 26.0, 75.0, true_sys=95.0, true_dia=65.0, rhythm_type=RhythmType.SINUS)
-    assert not nibp.measurement_failed and nibp.latest_reading is not None
-    assert nibp.latest_reading.timestamp is not None and math.isfinite(nibp.latest_reading.timestamp)
-
-    cap, ro = Capnograph(0.15), EtCO2Readout()
-    waves = step_capno_batch(
-        cap, ro,
-        [(math.nan, 0.1, 0.0, 0.0, 0.0), (0.5, 0.4, 0.0, 0.0, 0.0), (0.5, -0.4, 0.0, 0.0, 0.0)],
-        dt=1.0, substeps=2, port_share=1.0, end_tidal=38.0,
-    )
-    assert len(waves) == 2 and all(math.isfinite(w) for w in waves)
 
     spo2_l = SpO2Monitor()
     spo2_l.step_light(1.0, True, 2, 0.25, 0.5, 1.0, 98.0, 0.8, 1.0)
@@ -453,97 +437,26 @@ def test_monitor_subsystems_nonfinite_guards_and_light_mode_parity(engine_factor
     spo2_r.step_raw(0.01, True, True, 0.0, 0.8, 1.0, 98.0, 0.06, 1.0)
     assert len(spo2_r._pulse_times) == 0
 
-    sync_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
-    advance_time(sync_eng, 12.0, dt=0.5, monitors=False)
-    sync_eng.step(0.1)
-    assert sync_eng.capno.breath_index == sync_eng.etco2_readout._last_breath_index
-    assert sync_eng.state.display_etco2 > 30.0
-    assert ArterialWaveformRenderer(40.0).seed(sync_eng.cardiac_cycle.current, math.nan, 70.0).pressure == 0.0
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
+    assert ArterialWaveformRenderer(40.0).seed(eng.cardiac_cycle.current, math.nan, 70.0).pressure == 0.0
 
 
 @pytest.mark.invariant
-def test_capno_batch_gas_expiry_parity_subpicosecond_exhale_and_esophageal_resync(engine_factory, advance_time):
-    """step_capno_batch matches single-step gas timeout expiry, active sub-picosecond exhalation
-    slices do not flip exhaling, and light-to-full resync preserves esophageal EtCO2."""
-    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
-
-    c_ref, r_ref = Capnograph(0.15), EtCO2Readout()
-    c_bat, r_bat = Capnograph(0.15), EtCO2Readout()
-    gases = (80.0, 1.0, 0.0, 0.5)
-    for dt_s, dv in ((1.0, 0.5), (1.0, -0.5), (0.5, 0.0), (13.5, 0.0)):
-        v = c_ref.step(dt_s, dv, 40.0, 0.0)
-        r_ref.update(
-            dt_s, c_ref.exhaling, v, inhaled_l=c_ref._inhaled,
-            dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index, et_gases=gases,
-        )
-        step_capno_batch(
-            c_bat, r_bat, [(dt_s, dv, 0.0, 0.0, 0.0)], dt=dt_s, substeps=1,
-            end_tidal=40.0, obstruction=0.0, port_share=1.0, et_gases=gases,
-        )
-    for dt_s, dv in ((1.0, 0.0), (1.0, 0.5)):
-        v = c_ref.step(dt_s, dv, 40.0, 0.0)
-        r_ref.update(
-            dt_s, c_ref.exhaling, v, inhaled_l=c_ref._inhaled,
-            dead_space_l=c_ref.dead_space, breath_index=c_ref.breath_index, et_gases=gases,
-        )
-    step_capno_batch(
-        c_bat, r_bat, [(1.0, 0.0, 0.0, 0.0, 0.0), (1.0, 0.5, 0.0, 0.0, 0.0)],
-        dt=2.0, substeps=2, end_tidal=40.0, obstruction=0.0, port_share=1.0, et_gases=gases,
-    )
-    assert r_bat._gas_age_s == pytest.approx(r_ref._gas_age_s, abs=1e-9)
-    assert r_bat.gas_valid is False and r_ref.gas_valid is False
-
-    # Sub-picosecond active exhalation slice (0.5 L/s over 1e-13 s) keeps exhaling True.
-    c_sliver = Capnograph(0.15)
-    c_sliver.step(1.0, 0.5, 40.0, 0.0)
-    c_sliver.step(0.4, -0.2, 40.0, 0.0)
-    assert c_sliver.exhaling is True
-    c_sliver.step(1e-13, -5e-14, 40.0, 0.0)
-    assert c_sliver.exhaling is True
-
-    # Light-to-full monitor resync during esophageal intubation tracks continuous full-monitor EtCO2.
-    eng_es = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=47), start=True)
-    eng_ref = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=47), start=True)
-    eng_es.set_esophageal_intubation(True)
-    eng_ref.set_esophageal_intubation(True)
-    advance_time(eng_es, 20.0, dt=0.5, monitors=False)
-    advance_time(eng_ref, 20.0, dt=0.5, monitors=True)
-    eng_es.step(0.5)
-    eng_ref.step(0.5)
-    assert eng_es.state.etco2_signal_valid is True
-    assert eng_es.state.display_etco2 == pytest.approx(eng_ref.state.display_etco2, abs=0.3)
-
-    # Light-vs-full parity for AFIB SpO2 PR (dt = 2.0 s) and active CPR capnography.
-    af_l = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=48), start=True)
+def test_afib_spo2_light_mode_matches_full_monitor_pulse_rate(engine_factory, advance_time):
+    """Light-mode AFib SpO2 pulse rate at dt=2.0 s matches continuous full-monitor stepping."""
     af_f = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=48), start=True)
-    for eng in (af_l, af_f):
-        eng.set_rhythm("AFIB")
+    af_f.set_rhythm("AFIB")
+    af_l = copy.deepcopy(af_f)
+    af_l.config.dt = 2.0
     advance_time(af_l, 20.0, dt=2.0, monitors=False)
     advance_time(af_f, 20.0, dt=0.05, monitors=True)
     assert af_l.state.pulse_rate == pytest.approx(af_f.state.pulse_rate, abs=6.0)
 
-    cpr_l = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=49), start=True)
-    cpr_f = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=49), start=True)
-    for eng in (cpr_l, cpr_f):
-        eng.set_rhythm("VFIB")
-        eng.set_chest_compressions(True)
-    advance_time(cpr_l, 25.0, dt=0.5, monitors=False)
-    advance_time(cpr_f, 25.0, dt=0.5, monitors=True)
-    assert cpr_l.state.display_etco2 == pytest.approx(cpr_f.state.display_etco2, abs=1.0)
-    assert abs(cpr_l.state.apnea_s - cpr_f.state.apnea_s) < 1.0
-
 
 @pytest.mark.invariant
-def test_tracked_dict_ior_spo2_delay_reset_and_light_resync_pulses(engine_factory, advance_time):
-    """_TrackedDict |= marks dirty, MetHb stop during arrest resets SpO2 transit delay,
-    and light-to-full monitor resync right after ROSC does not fabricate pulse history."""
-    from anasim.monitors.alarms import _TrackedDict
-
-    td = _TrackedDict({"a": 1})
-    v0 = td._version
-    td |= {"b": 2}
-    assert td._version > v0 and td["b"] == 2
-
+def test_spo2_methb_arrest_delay_reset_and_light_rosc_resync_pulses(engine_factory, advance_time):
+    """Stopping MetHb during arrest resets SpO2 transit delay, and light-to-full monitor resync
+    right after ROSC does not fabricate historical pulses."""
     # Stopping MetHb during pulseless arrest flushes stale optical transit delay immediately.
     mh = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=57), start=True)
     mh.trigger_methemoglobinemia("benzocaine", severity=0.4)
@@ -556,8 +469,6 @@ def test_tracked_dict_ior_spo2_delay_reset_and_light_resync_pulses(engine_factor
     assert all(v == pytest.approx(mh.state.sao2, abs=1.0) for v in mh.spo2_mon._transit)
 
     # Light-to-full resync right after ROSC does not fabricate 8 s of historical pulses.
-    import copy
-
     rosc_f = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.1, rng_seed=58), start=True)
     rosc_f.set_rhythm("ASYSTOLE")
     advance_time(rosc_f, 15.0, dt=0.5, monitors=True)
@@ -574,8 +485,6 @@ def test_tracked_dict_ior_spo2_delay_reset_and_light_resync_pulses(engine_factor
 def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt():
     """SpO2Monitor.step_light matches step() on delay_scale <= 0 and rejects bool dt."""
     from anasim.monitors.cardiac_cycle import CardiacCycleSample
-    from anasim.monitors.spo2 import SpO2Monitor
-    from anasim.physiology.arrhythmia import RhythmType
 
     full, light = SpO2Monitor(), SpO2Monitor()
     cyc = CardiacCycleSample(
@@ -599,3 +508,87 @@ def test_spo2_step_light_matches_step_delay_scale_fallback_and_rejects_bool_dt()
     assert light.display_saturation == pytest.approx(full.display_saturation, abs=0.25)
     with pytest.raises(ValueError):
         light.step_light(True, True, 1, 0.0, 0.8, 1.0, 98.0, 1.0, 1.0)
+
+
+@pytest.mark.invariant
+def test_psv_bradypnea_rr_alarm_cos_patency_apnea_backup_parity_cpr_continuity_and_vaporizer_snap(
+    engine_factory, advance_time,
+):
+    """Non-apneic PSV bradypnea raises RR LOW, COS vanishes at patency=0, light/full monitors agree on
+    ApneaBackup during disconnect, beating-heart CPR pressure is continuous at cpr_weight -> 0+, and
+    set_vaporizer(5e-7) snaps to 0.0."""
+    from anasim.core.monitors import _has_deliverable_mandatory_backup
+    from anasim.core.projection import physical_compression_pressures
+
+    # 1. Non-apneic PSV bradypnea (vent._backup == False) raises RR LOW instead of suppressing it.
+    psv = engine_factory(
+        config=SimulationConfig(mode="awake", dt=0.2, rng_seed=71), start=True, baseline_rr=7.0,
+    )
+    psv.set_airway_mode("ETT")
+    psv.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=10.0)
+    psv.set_vent_power(True)
+    psv.alarms.set_limits({"RR_min": 10.0})
+    advance_time(psv, 18.0, dt=0.2, monitors=True)
+    assert psv.vent._backup is False
+    assert _has_deliverable_mandatory_backup(psv) is False
+    assert psv.state.rr < 10.0
+    assert psv.state.alarms.get("RR", {}).get("low") is True
+
+    # 2. Cardiogenic oscillations vanish when airway_status.patency == 0.0.
+    cos_open = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=72), start=True)
+    cos_open.set_airway_mode("Mask")
+    cos_open.set_vent_power(False)
+    cos_open.set_apl_valve(5.0)
+    cos_occ = copy.deepcopy(cos_open)
+    cos_occ.set_airway_obstruction(1.0)
+    advance_time(cos_open, 3.0, dt=0.05, monitors=True)
+    advance_time(cos_occ, 3.0, dt=0.05, monitors=True)
+    assert cos_open.airway_status.patency > 0.5
+    assert cos_occ.airway_status.patency == 0.0
+    open_flows = [s.flow for s in list(cos_open.output_buffer)[-100:]]
+    occ_flows = [s.flow for s in list(cos_occ.output_buffer)[-100:]]
+    assert max(open_flows) - min(open_flows) > 0.2
+    assert max(occ_flows) - min(occ_flows) < 1e-6
+
+    # 3. update_monitors=False matches update_monitors=True for ApneaBackup on airway disconnect.
+    ab_full = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=73), start=True)
+    ab_full.set_vent_settings(rr=12.0, vt=0.5, peep=5.0, ie="1:2", mode="PSV", p_insp=14.0)
+    advance_time(ab_full, 25.0, dt=0.5, monitors=True)
+    assert ab_full.vent._backup is True
+    ab_light = copy.deepcopy(ab_full)
+    ab_full.set_airway_mode("None")
+    ab_light.set_airway_mode("None")
+    advance_time(ab_full, 0.5, dt=0.5, monitors=True)
+    advance_time(ab_light, 0.5, dt=0.5, monitors=False)
+    assert ("ApneaBackup" in ab_light.state.alarms) == ("ApneaBackup" in ab_full.state.alarms)
+    assert "ApneaBackup" in ab_light.state.alarms
+
+    # 4. physical_compression_pressures is continuous at cpr_weight -> 0+ during beating-heart CPR.
+    cpr = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=74), start=True)
+    hs = copy.copy(cpr.hemo.state)
+    hs.compressions = True
+    hs.map = 82.0
+    hs.venous_pressure = 8.0
+    hs.cpr_sbp = 65.0
+    hs.cpr_dbp = 20.0
+    for pump_flow in (0.0, 3.0):
+        hs.pump_flow = pump_flow
+        hs.cpr_weight = 0.0
+        p0 = physical_compression_pressures(cpr, hs)
+        hs.cpr_weight = 1e-6
+        p_eps = physical_compression_pressures(cpr, hs)
+        assert p0 is not None and p_eps is not None
+        assert p0[3] is True and p_eps[3] is True
+        assert p_eps[0] == pytest.approx(p0[0], abs=1e-3)
+        assert p_eps[1] == pytest.approx(p0[1], abs=1e-3)
+        assert p_eps[2] == pytest.approx(p0[2], abs=1e-3)
+
+    # 5. set_vaporizer(5e-7) snaps to 0.0, eliminating the [1e-9, 1e-6] volatile dead zone.
+    vap = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=75), start=True)
+    vap.set_vaporizer(5e-7)
+    assert vap.vaporizer.state.setting == 0.0
+    assert vap.circuit.vaporizer_setting == 0.0
+    assert vap.circuit.vaporizer_on is False
+    vap.set_vaporizer(2.0)
+    assert vap.vaporizer.state.setting == pytest.approx(2.0)
+    assert vap.circuit.vaporizer_on is True

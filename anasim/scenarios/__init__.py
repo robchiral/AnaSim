@@ -45,6 +45,7 @@ class ScenarioSpec:
     builder: Callable[[], Scenario]
     surgery: bool = False  # Starts with sustained surgical stimulation in progress
     category: Literal["routine", "crisis"] | None = None  # Defaults to crisis when surgery=True
+    arterial_line: bool = False  # Case starts with an invasive arterial line in place
     central_line: bool = False  # Case starts with a central line in place
 
 
@@ -251,6 +252,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_vv_ecmo_ards"),
+        arterial_line=True,
     ),
     ScenarioSpec(
         "va_ecmo_harlequin",
@@ -259,6 +261,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_va_ecmo_harlequin"),
+        arterial_line=True,
     ),
     ScenarioSpec(
         "cpb_weaning",
@@ -267,6 +270,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_cpb_weaning"),
+        arterial_line=True,
     ),
     ScenarioSpec(
         "protamine_reversal",
@@ -275,6 +279,7 @@ SCENARIO_REGISTRY = (
         "steady_state",
         "tiva",
         _lazy_builder("extracorporeal", "create_protamine_reversal"),
+        arterial_line=True,
     ),
 )
 

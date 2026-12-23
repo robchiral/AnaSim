@@ -104,6 +104,9 @@ __all__ = [
     "hemo_worker_init",
     "induction_only_mode",
     "induction_ventilation_profile",
+    "is_base_hemo_case",
+    "is_sevo_anesthetic",
+    "is_tiva_anesthetic",
     "maint_open_supine_only",
     "mean_ci",
     "pre_induction",
@@ -120,8 +123,88 @@ __all__ = [
     "step_headless",
     "surgery_subgroup_table_lines",
     "treated",
+    "unwrap_syringe_volume",
     "window_medians",
 ]
+
+_VASOACTIVE_AND_DEX: tuple[str, ...] = (*VASOACTIVE, "DEX2", "DEX4")
+
+
+def is_base_hemo_case(
+    case: dict[str, str],
+    tracks: dict[str, str],
+    *,
+    excluded_infusions: Sequence[str] = _VASOACTIVE_AND_DEX,
+    max_ebl: float = 500.0,
+    asa_levels: Sequence[str] = ("1", "2", "3"),
+) -> bool:
+    """Common VitalDB hemodynamic screen for infusions, transfusion, blood loss, ASA, and HTN."""
+    return (
+        not any(f"Orchestra/{drug}_RATE" in tracks for drug in excluded_infusions)
+        and amount(case, "intraop_rbc") == 0
+        and amount(case, "intraop_ffp") == 0
+        and amount(case, "intraop_ebl") <= max_ebl
+        and case["asa"] in asa_levels
+        and case["preop_htn"] in ("0", "1")
+    )
+
+
+def is_tiva_anesthetic(
+    case: dict[str, str],
+    tracks: dict[str, str],
+    *,
+    require_tracks: bool = True,
+) -> bool:
+    """Return True when tracks and drug totals match a propofol-remifentanil TIVA case."""
+    if require_tracks and not (
+        "Orchestra/PPF20_RATE" in tracks
+        and "Orchestra/PPF20_VOL" in tracks
+        and "Primus/MAC" in tracks
+        and "Primus/FIN2O" in tracks
+    ):
+        return False
+    return (
+        any(name in tracks for name in REMI_RATES)
+        and all(amount(case, key) == 0 for key in ("intraop_ppf", "intraop_mdz", "intraop_ftn", "intraop_epi"))
+    )
+
+
+def is_sevo_anesthetic(
+    case: dict[str, str],
+    tracks: dict[str, str],
+    *,
+    require_tracks: bool = True,
+    require_exp_sevo: bool = False,
+    allow_zero_propofol: bool = False,
+) -> bool:
+    """Return True when tracks and drug totals match a bolus-propofol sevoflurane case."""
+    if "Orchestra/PPF20_RATE" in tracks:
+        return False
+    if require_tracks and not ("Primus/INSP_SEVO" in tracks and "Primus/FIN2O" in tracks):
+        return False
+    if require_exp_sevo and "Primus/EXP_SEVO" not in tracks:
+        return False
+    weight = float(case["weight"])
+    ppf = amount(case, "intraop_ppf")
+    ppf_ok = (0.0 <= ppf <= 3.0 * weight) if allow_zero_propofol else (0.0 < ppf <= 3.0 * weight)
+    return (
+        ppf_ok
+        and amount(case, "intraop_ftn") <= 3.0 * weight
+        and amount(case, "intraop_mdz") == 0
+        and amount(case, "intraop_epi") == 0
+    )
+
+
+def unwrap_syringe_volume(values: np.ndarray, *, zero_resets_only: bool = False) -> np.ndarray:
+    """Unwrap cumulative syringe-pump volume across syringe swaps."""
+    total = values.copy()
+    offset = 0.0
+    for index in range(1, len(values)):
+        dropped = values[index] < values[index - 1] - 0.25
+        if dropped and (not zero_resets_only or values[index] <= 0.25):
+            offset += values[index - 1]
+        total[index] = values[index] + offset
+    return total
 
 
 def treated(case: dict[str, Any]) -> bool:
@@ -150,13 +233,7 @@ def delivery(
     rate, volume = track_loader(tracks["Orchestra/PPF20_RATE"]), track_loader(tracks["Orchestra/PPF20_VOL"])
     if volume[1][0] > 0.05 or volume[1][0] < 0 or rate[1][0] != 0:
         raise Excluded("propofol delivery began before recording")
-    raw, total, offset = volume[1], volume[1].copy(), 0.0
-    for index in range(1, len(raw)):
-        dropped = raw[index] < raw[index - 1] - 0.25
-        if dropped and (not unwrap_zero_resets_only or raw[index] <= 0.25):
-            offset += raw[index - 1]
-        total[index] = raw[index] + offset
-    volume = (volume[0], total)
+    volume = (volume[0], unwrap_syringe_volume(volume[1], zero_resets_only=unwrap_zero_resets_only))
     if np.any((rate[1] < 0) | (rate[1] > 1500)) or volume[1][-1] < 5:
         raise Excluded("invalid or insufficient propofol delivery")
     active = np.flatnonzero(rate[1] > 0.1)
@@ -756,27 +833,39 @@ class RecordedSevo:
     """Drive volatile uptake and monitor inspired state with recorded inspired gas."""
 
     def __init__(self, engine: SimulationEngine, *, fixed_co: float | None = None):
-        self.fi_pct = 0.0
-        pk = engine.pk_sevo
+        self._pk = engine.pk_sevo
+        self._fi_pct = 0.0
+        pk = self._pk
+        pk._recorded_fi_agent = 0.0
         preview, step, commit = pk.preview_exchange, pk.step, pk.commit_integration
 
         def sevo_preview(dt, _fi, va, co, *args, **kwargs):
-            fi = self.fi_pct / 100.0
+            fi = self._fi_pct / 100.0
             if "circuit_fi_agent" in kwargs:
                 kwargs["circuit_fi_agent"] = fi
             return preview(dt, fi, va, co if fixed_co is None else fixed_co, *args, **kwargs)
 
         def sevo_step(dt, _fi, va, co, **kwargs):
-            return step(dt, self.fi_pct / 100.0, va, co if fixed_co is None else fixed_co, **kwargs)
+            return step(dt, self._fi_pct / 100.0, va, co if fixed_co is None else fixed_co, **kwargs)
 
         def sevo_commit(result, dt, temp_c=37.0):
             # The machine projects its own inspired concentration after preview.
             commit(result, dt, temp_c=temp_c)
-            engine.state.fi_sevo = self.fi_pct
+            engine.state.fi_sevo = self._fi_pct
 
         pk.preview_exchange = sevo_preview  # type: ignore[assignment,method-assign]
         pk.step = sevo_step  # type: ignore[assignment,method-assign]
         pk.commit_integration = sevo_commit  # type: ignore[method-assign]
+
+    @property
+    def fi_pct(self) -> float:
+        return self._fi_pct
+
+    @fi_pct.setter
+    def fi_pct(self, value: float) -> None:
+        val = float(value)
+        self._fi_pct = val
+        self._pk._recorded_fi_agent = val / 100.0
 
 
 def run_hemodynamic_replay(

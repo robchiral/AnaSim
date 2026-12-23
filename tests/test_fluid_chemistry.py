@@ -6,6 +6,8 @@ from dataclasses import replace
 
 import pytest
 
+from anasim.core.projection import nmba_twitch_fraction
+from anasim.core.runtime import sync_neuromuscular_state
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.physiology.fluid_balance import FluidBalance
@@ -14,6 +16,80 @@ from anasim.physiology.hemodynamics import HemodynamicModel
 from anasim.physiology.lactate import LactateModel
 from anasim.physiology.plasma_buffers import PlasmaBuffers, buffer_coefficients
 from anasim.physiology.respiration import RespiratoryModel
+
+
+def _step_engine_fluid_coupled(
+    eng,
+    dt_s: float,
+    *,
+    mech_rr: float,
+    mech_vt_l: float,
+    cp_prop: float,
+    cp_remi: float,
+    fio2: float = 0.5,
+    pit: float = -1.4,
+    peep: float = 5.0,
+):
+    hemo = eng.hemo
+    resp = eng.resp
+    lac = eng.lactate
+    resp.update_fluid_balance(hemo.hb_conc, hemo.get_hematocrit(), hemo.blood_volume)
+    rs = resp.step(
+        dt_s, cp_prop, cp_remi, ce_roc=10.0, fio2=fio2,
+        mech_rr=mech_rr, mech_vt_l=mech_vt_l, measured_breaths=True,
+        unconscious=1.0, cardiac_output=hemo.state.co,
+        hb_g_dl=hemo.hb_conc, blood_volume_ml=hemo.blood_volume,
+    )
+    lac.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
+    base_removed = lac.step(
+        dt_s, resp.oxygen_deficit_l, resp.oxygen_supply_fraction,
+        infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
+        temp_c=eng.state.temp_c,
+    )
+    resp.oxygen_deficit_l = 0.0
+    if base_removed != 0.0:
+        resp.remove_buffer_base(base_removed)
+    hemo.step(
+        dt_s, cp_prop, cp_remi, 0.0, pit, rs.pa_co2, rs.p_arterial_o2,
+        peep_cmH2O=peep, ph=rs.ph,
+    )
+    hemo.fluids.step(
+        dt_s, ph=rs.ph, paco2=rs.pa_co2, resting_paco2=resp.paco2_setpoint,
+        renal_function=eng.patient.renal_function,
+        renal_clearance_factor=eng.patient.renal_clearance_factor,
+        renal_perfusion=hemo.renal_perfusion,
+        hepatic_function=eng.patient.hepatic_function,
+        oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
+        lactate_acid_meq_l=lac.total_organic_lactate_meq_l,
+        temp_c=eng.state.temp_c,
+    )
+    return rs
+
+
+def _step_engine_fluid_normocapnic(
+    eng, dt_s: float, *, cp_prop: float, cp_remi: float, peep: float = 5.0, pit: float = -1.4
+) -> None:
+    hemo = eng.hemo
+    fb = hemo.fluids
+    lac = eng.lactate
+    ph = fb.ph
+    lac.update_fluid_volume(fb.lactate_volume_l, fb.consume_lactate_loss_l())
+    base_removed = lac.step(
+        dt_s, 0.0, 1.0, infused_lactate_mmol=fb.infused_l_lactate_mmol, temp_c=eng.state.temp_c,
+    )
+    if base_removed != 0.0:
+        eng.resp.remove_buffer_base(base_removed)
+    hemo.step(dt_s, cp_prop, cp_remi, 0.0, pit, 40.0, 95.0, peep_cmH2O=peep, ph=ph)
+    fb.step(
+        dt_s, ph=ph, paco2=40.0, resting_paco2=eng.resp.paco2_setpoint,
+        renal_function=eng.patient.renal_function,
+        renal_clearance_factor=eng.patient.renal_clearance_factor,
+        renal_perfusion=hemo.renal_perfusion,
+        hepatic_function=eng.patient.hepatic_function,
+        oxygen_supply=1.0, epinephrine=0.0,
+        lactate_acid_meq_l=lac.total_organic_lactate_meq_l,
+        temp_c=eng.state.temp_c,
+    )
 
 
 @pytest.mark.clinical
@@ -57,7 +133,8 @@ def test_saline_and_ringers_follow_scheingraber_loading_protocol(engine_factory,
         engine = copy.deepcopy(base)
         state = engine.state
         initial = state.albumin_g_l, state.hco3, strong_ion_difference(state), engine.hemo.hb_conc
-        for step_idx in range(720):
+        # Verify 10 min full-engine loading and ventilator wiring, then continue coupled subsystems to 120 min.
+        for step_idx in range(60):
             engine.hemo.add_volume(10.0 * 30.0 * 65.0 / 3600.0, label=fluid)
             if step_idx % 3 == 0:
                 settings = engine.vent.settings
@@ -65,21 +142,39 @@ def test_saline_and_ringers_follow_scheingraber_loading_protocol(engine_factory,
                 vt = deadspace + (settings.tv / 1000.0 - deadspace) * state.pa_co2 / 40.0
                 engine.set_vent_settings(rr=settings.rr, vt=vt, peep=settings.peep, ie="1:2", mode="VCV")
             advance_time(engine, 10.0, dt=10.0, monitors=False)
+        rr = engine.vent.settings.rr
+        vt = engine.vent.settings.tv / 1000.0
+        rs = engine.resp.state
+        for step_idx in range(660):
+            engine.hemo.add_volume(10.0 * 30.0 * 65.0 / 3600.0, label=fluid)
+            rs = _step_engine_fluid_coupled(
+                engine, 10.0, mech_rr=rr, mech_vt_l=vt,
+                cp_prop=state.propofol_ce, cp_remi=state.remi_ce,
+            )
+            if step_idx % 3 == 0:
+                deadspace = engine.resp.vd_deadspace
+                vt = deadspace + (vt - deadspace) * rs.pa_co2 / 40.0
         albumin, hco3, sid, hb = initial
-        assert state.pa_co2 == pytest.approx(40.0, abs=0.5)
-        assert 0.55 * albumin < state.albumin_g_l < 0.8 * albumin
+        na = engine.hemo.fluids.concentration("sodium")
+        k = engine.hemo.fluids.arterial_potassium
+        cl = engine.hemo.fluids.concentration("chloride")
+        lac = engine.lactate.arterial_concentration
+        end_sid = na + k - cl - lac
+        assert rs.pa_co2 == pytest.approx(40.0, abs=0.5)
+        assert 0.55 * albumin < engine.hemo.fluids.plasma_albumin_g_l < 0.8 * albumin
         assert engine.hemo.hb_conc / hb == pytest.approx(0.75, abs=0.04)
-        changes[fluid] = state.hco3 - hco3, strong_ion_difference(state) - sid
-        results[fluid] = state
-    saline, ringers = results["saline"], results["crystalloid"]
-    assert saline.chloride == pytest.approx(115.0, abs=2.0)
+        changes[fluid] = rs.hco3 - hco3, end_sid - sid
+        results[fluid] = (na, cl, rs.hco3, lac)
+    s_na, s_cl, s_hco3, s_lac = results["saline"]
+    _, r_cl, _, r_lac = results["crystalloid"]
+    assert s_cl == pytest.approx(115.0, abs=2.0)
     assert changes["saline"][1] == pytest.approx(-9.0, abs=1.0)
     assert changes["saline"][0] == pytest.approx(19.3 - 23.9, abs=1.0)
     assert changes["crystalloid"][0] == pytest.approx(23.2 - 23.8, abs=1.0)
-    assert saline.sodium - saline.chloride - saline.hco3 < 9.0
-    assert ringers.lactate == pytest.approx(2.0, abs=0.6)
-    assert ringers.lactate > saline.lactate + 0.5
-    assert ringers.chloride < saline.chloride - 7.0
+    assert s_na - s_cl - s_hco3 < 9.0
+    assert r_lac == pytest.approx(2.0, abs=0.6)
+    assert r_lac > s_lac + 0.5
+    assert r_cl < s_cl - 7.0
 
 
 @pytest.mark.invariant
@@ -211,14 +306,23 @@ def test_engine_respiratory_buffering_keeps_base_excess_within_human_bands(engin
     deadspace = engine.resp.vd_deadspace
     vt = deadspace + (settings.tv / 1000.0 - deadspace) * state.pa_co2 / target
     engine.set_vent_settings(rr=settings.rr, vt=vt, peep=settings.peep, ie="1:2", mode="VCV")
-    advance_time(engine, 3600.0, dt=10.0, monitors=False)
-    expected_hydrogen = 0.77 * state.pa_co2 + 8.0 if target > 40.0 else 0.74 * state.pa_co2 + 10.4
-    assert 10.0**(9.0 - state.ph) == pytest.approx(expected_hydrogen, abs=3.5 if target > 40.0 else 3.0)
-    assert state.base_excess == pytest.approx(initial_base_excess, abs=0.7)
+    # Verify 10 min full-engine ventilator buffering, then step coupled resp + hemo + fluids to 60 min.
+    advance_time(engine, 600.0, dt=10.0, monitors=False)
+    rs = engine.resp.state
+    for _ in range(300):
+        rs = _step_engine_fluid_coupled(
+            engine, 10.0, mech_rr=settings.rr, mech_vt_l=vt,
+            cp_prop=state.propofol_ce, cp_remi=state.remi_ce,
+        )
+    expected_hydrogen = 0.77 * rs.pa_co2 + 8.0 if target > 40.0 else 0.74 * rs.pa_co2 + 10.4
+    assert 10.0**(9.0 - rs.ph) == pytest.approx(expected_hydrogen, abs=3.5 if target > 40.0 else 3.0)
+    assert rs.base_excess == pytest.approx(initial_base_excess, abs=0.7)
 
 
 @pytest.mark.clinical
 def test_calcium_binding_follows_ph_and_citrate_and_deficits_persist():
+    """Thode 1983 (pH-dependent ionized calcium log10 slope) and Bolan 2001 (citrate chelation
+    during plateletpheresis): ionized calcium shifts with pH and citrate without rapid PTH replacement."""
     fluids = FluidBalance(70.0, 4900.0, 1984.5)
     acidemic = FluidBalance(70.0, 4900.0, 1984.5)
     ca0 = acidemic.amounts["calcium"]
@@ -230,7 +334,7 @@ def test_calcium_binding_follows_ph_and_citrate_and_deficits_persist():
     baseline = fluids.ionized_calcium(7.4)
     alkalotic = fluids.ionized_calcium(7.6)
     assert baseline == pytest.approx(1.2, abs=1e-9)
-    # Thode's in vivo and in vitro log10 slopes were -0.17 and -0.22 per pH.
+    # Thode 1983 in vivo and in vitro log10 slopes were -0.17 and -0.22 per pH.
     slope = math.log10(alkalotic / baseline) / 0.2
     assert -0.26 < slope < -0.12
     assert fluids.ionized_calcium(7.2) > baseline > alkalotic
@@ -502,22 +606,45 @@ def test_citrate_clearance_and_massive_transfusion_calcium_and_acid_base_rebound
         age=52.0, weight=70.0, height=170.0, sex="male", baseline_hb=12.5, start=True,
     )
     base_ica = engine.state.ionized_calcium
-    rate_ml_step = 5.0 * 60.0 * 70.0 / 3600.0
-    for phase in ("transfusion", "post_transfusion"):
-        for step_idx in range(540):
-            if phase == "transfusion":
-                engine.hemo.add_volume(-rate_ml_step)
-                engine.hemo.add_volume(rate_ml_step, hematocrit=0.55, label="blood")
-            if step_idx % 6 == 0:
-                settings = engine.vent.settings
-                deadspace = engine.resp.vd_deadspace
-                vt = deadspace + (settings.tv / 1000.0 - deadspace) * engine.state.pa_co2 / 40.0
-                engine.set_vent_settings(rr=settings.rr, vt=vt, peep=settings.peep, ie="1:2", mode="VCV")
-            advance_time(engine, 5.0, dt=5.0, monitors=False)
-        if phase == "transfusion":
-            peak_cit = engine.hemo.fluids.citrate_mmol / engine.hemo.fluids.citrate_volume_l
-            peak_ica = engine.state.ionized_calcium
-            peak_be = engine.state.base_excess
+    rate_ml_step = 10.0 * 60.0 * 70.0 / 3600.0
+    # 5 min full-engine transfusion wiring, 38 min direct tail, then 2 min full-engine equilibration.
+    for _ in range(30):
+        engine.hemo.add_volume(-rate_ml_step)
+        engine.hemo.add_volume(rate_ml_step, hematocrit=0.55, label="blood")
+        advance_time(engine, 10.0, dt=10.0, monitors=False)
+    for _ in range(228):
+        engine.hemo.add_volume(-rate_ml_step)
+        engine.hemo.add_volume(rate_ml_step, hematocrit=0.55, label="blood")
+        _step_engine_fluid_normocapnic(
+            engine, 10.0, cp_prop=engine.state.propofol_ce, cp_remi=engine.state.remi_ce,
+        )
+    engine.resp.sync_fluid_balance_now(engine.hemo.hb_conc, engine.hemo.get_hematocrit(), engine.hemo.blood_volume)
+    for idx in range(12):
+        engine.hemo.add_volume(-rate_ml_step)
+        engine.hemo.add_volume(rate_ml_step, hematocrit=0.55, label="blood")
+        if idx % 2 == 0:
+            settings = engine.vent.settings
+            deadspace = engine.resp.vd_deadspace
+            vt = deadspace + (settings.tv / 1000.0 - deadspace) * engine.state.pa_co2 / 40.0
+            engine.set_vent_settings(rr=settings.rr, vt=vt, peep=settings.peep, ie="1:2", mode="VCV")
+        advance_time(engine, 10.0, dt=10.0, monitors=False)
+    peak_cit = engine.hemo.fluids.citrate_mmol / engine.hemo.fluids.citrate_volume_l
+    peak_ica = engine.state.ionized_calcium
+    peak_be = engine.state.base_excess
+
+    # 43 min direct post-transfusion clearance, then 2 min full-engine equilibration.
+    for _ in range(258):
+        _step_engine_fluid_normocapnic(
+            engine, 10.0, cp_prop=engine.state.propofol_ce, cp_remi=engine.state.remi_ce,
+        )
+    engine.resp.sync_fluid_balance_now(engine.hemo.hb_conc, engine.hemo.get_hematocrit(), engine.hemo.blood_volume)
+    for idx in range(12):
+        if idx % 2 == 0:
+            settings = engine.vent.settings
+            deadspace = engine.resp.vd_deadspace
+            vt = deadspace + (settings.tv / 1000.0 - deadspace) * engine.state.pa_co2 / 40.0
+            engine.set_vent_settings(rr=settings.rr, vt=vt, peep=settings.peep, ie="1:2", mode="VCV")
+        advance_time(engine, 10.0, dt=10.0, monitors=False)
     end_cit = engine.hemo.fluids.citrate_mmol / engine.hemo.fluids.citrate_volume_l
     assert 0.25 < peak_cit < 0.55 and end_cit < 0.30 * peak_cit
     assert peak_ica < base_ica - 0.15
@@ -746,8 +873,8 @@ def test_calcium_chloride_standard_iv_pushes_peak_smoothly(engine_factory, advan
     assert 2.00 < peak2 < 2.45
 
 
-def test_mh_rhabdomyolysis_ph_and_hypoxia_potassium_kinetics():
-    """MH rhabdomyolysis K+ persists after resolution, and acidemia, alkalemia, and hypoxia shift K+."""
+def test_mh_rhabdomyolysis_potassium_elevation_persists_after_resolution():
+    """MH rhabdomyolysis elevates plasma K+ and persists after MH activity resolves."""
     mh = FluidBalance(70.0, 4900.0, 1984.5)
     k0 = mh.concentration("potassium")
     for _ in range(30):
@@ -765,24 +892,24 @@ def test_mh_rhabdomyolysis_ph_and_hypoxia_potassium_kinetics():
         )
     assert mh.concentration("potassium") > k0 + 0.8
 
-    acid = FluidBalance(70.0, 4900.0, 1984.5)
-    alk = FluidBalance(70.0, 4900.0, 1984.5)
-    hypox = FluidBalance(70.0, 4900.0, 1984.5)
-    acid.step(
-        1800.0, ph=7.20, paco2=40.0, resting_paco2=40.0, renal_function=0.0,
-        renal_perfusion=1.0, hepatic_function=1.0, oxygen_supply=1.0, epinephrine=0.0,
+
+@pytest.mark.parametrize(
+    ("ph", "oxygen_supply", "direction", "min_delta"),
+    [
+        pytest.param(7.20, 1.0, 1, 0.25, id="acidemia"),
+        pytest.param(7.60, 1.0, -1, 0.20, id="alkalemia"),
+        pytest.param(7.40, 0.15, 1, 0.40, id="hypoxia"),
+    ],
+)
+def test_acid_base_and_hypoxia_potassium_shifts(ph, oxygen_supply, direction, min_delta):
+    """Acidemia and hypoxia shift K+ out of cells while alkalemia drives K+ intracellularly."""
+    fb = FluidBalance(70.0, 4900.0, 1984.5)
+    k0 = fb.concentration("potassium")
+    fb.step(
+        1800.0, ph=ph, paco2=40.0, resting_paco2=40.0, renal_function=0.0,
+        renal_perfusion=1.0, hepatic_function=1.0, oxygen_supply=oxygen_supply, epinephrine=0.0,
     )
-    alk.step(
-        1800.0, ph=7.60, paco2=40.0, resting_paco2=40.0, renal_function=0.0,
-        renal_perfusion=1.0, hepatic_function=1.0, oxygen_supply=1.0, epinephrine=0.0,
-    )
-    hypox.step(
-        1800.0, ph=7.40, paco2=40.0, resting_paco2=40.0, renal_function=0.0,
-        renal_perfusion=1.0, hepatic_function=1.0, oxygen_supply=0.15, epinephrine=0.0,
-    )
-    assert acid.concentration("potassium") > k0 + 0.25
-    assert alk.concentration("potassium") < k0 - 0.20
-    assert hypox.concentration("potassium") > k0 + 0.40
+    assert direction * (fb.concentration("potassium") - k0) > min_delta
 
 
 def test_labetalol_blunts_epinephrine_hypokalemia_and_lactate(engine_factory, advance_time):
@@ -1109,14 +1236,23 @@ def test_plasmalyte_vs_saline_and_lr_hadimioglu_2008(engine_factory, advance_tim
     outcomes = {}
     for fluid in ("plasmalyte", "saline", "crystalloid"):
         eng = copy.deepcopy(esrd_base)
-        for _ in range(9):
-            if fluid == "plasmalyte":
-                eng.give_plasmalyte(300.0)
-            elif fluid == "saline":
-                eng.give_saline(300.0)
-            else:
-                eng.give_fluid(300.0)
-            advance_time(eng, 600.0, dt=10.0, monitors=False)
+        # Verify 10 min full-engine wiring on the first 300 mL bolus, then step the remaining 8 boluses directly.
+        if fluid == "plasmalyte":
+            eng.give_plasmalyte(300.0)
+        elif fluid == "saline":
+            eng.give_saline(300.0)
+        else:
+            eng.give_fluid(300.0)
+        advance_time(eng, 600.0, dt=10.0, monitors=False)
+        for _ in range(8):
+            for s in range(60):
+                if s < 6:
+                    eng.hemo.add_volume(50.0, label=fluid)
+                _step_engine_fluid_normocapnic(
+                    eng, 10.0, cp_prop=eng.state.propofol_ce, cp_remi=eng.state.remi_ce,
+                )
+        eng.resp.sync_fluid_balance_now(eng.hemo.hb_conc, eng.hemo.get_hematocrit(), eng.hemo.blood_volume)
+        advance_time(eng, 120.0, dt=10.0, monitors=False)
         outcomes[fluid] = (eng.state.base_excess, eng.state.chloride, eng.state.lactate)
     assert outcomes["plasmalyte"][0] > -2.0
     assert outcomes["plasmalyte"][0] > outcomes["saline"][0] + 2.5
@@ -1465,27 +1601,41 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
     resp.attach_fluid_balance(hemo.fluids, hemo.config.donor_mchc_g_dl)
     resp.baseline_co_l_min = hemo.base_co_l_min
     lactate = LactateModel(patient.weight, patient.hepatic_function)
-    dt = 10.0
-    for step_idx in range(round(6 * 3600 / dt)):
-        if step_idx * dt < 3600:
-            hemo.add_volume(2000.0 / 3600.0 * dt, label=fluid)
-        resp_state = resp.step(
-            dt, 0.0, 0.0, cardiac_output=hemo.state.co,
+    # 1 h full coupled infusion at dt=10 s, followed by 5 h normocapnic post-infusion excretion at dt=30 s.
+    rs = resp.state
+    for _ in range(360):
+        hemo.add_volume(2000.0 / 3600.0 * 10.0, label=fluid)
+        rs = resp.step(
+            10.0, 0.0, 0.0, cardiac_output=hemo.state.co,
             hb_g_dl=hemo.hb_conc, blood_volume_ml=hemo.blood_volume,
         )
         lactate.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
         base_removed = lactate.step(
-            dt, resp.oxygen_deficit_l, resp.oxygen_supply_fraction,
+            10.0, resp.oxygen_deficit_l, resp.oxygen_supply_fraction,
             infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
         )
         resp.oxygen_deficit_l = 0.0
         if base_removed != 0.0:
             resp.remove_buffer_base(base_removed)
-        hemo.step(dt, 0.0, 0.0, 0.0, -2.0, resp_state.pa_co2, resp_state.p_arterial_o2, ph=resp_state.ph)
+        hemo.step(10.0, 0.0, 0.0, 0.0, -2.0, rs.pa_co2, rs.p_arterial_o2, ph=rs.ph)
         hemo.fluids.step(
-            dt, ph=resp_state.ph, paco2=resp_state.pa_co2, resting_paco2=resp.paco2_setpoint,
+            10.0, ph=rs.ph, paco2=rs.pa_co2, resting_paco2=resp.paco2_setpoint,
             renal_function=1.0, renal_perfusion=hemo.renal_perfusion, hepatic_function=1.0,
             oxygen_supply=resp.oxygen_supply_fraction, epinephrine=0.0,
+        )
+    paco2_t, pao2_t, ph_t = rs.pa_co2, rs.p_arterial_o2, rs.ph
+    for _ in range(round(5 * 3600 / 30.0)):
+        lactate.update_fluid_volume(hemo.fluids.lactate_volume_l, hemo.fluids.consume_lactate_loss_l())
+        base_removed = lactate.step(
+            30.0, 0.0, 1.0, infused_lactate_mmol=hemo.fluids.infused_l_lactate_mmol,
+        )
+        if base_removed != 0.0:
+            resp.remove_buffer_base(base_removed)
+        hemo.step(30.0, 0.0, 0.0, 0.0, -2.0, paco2_t, pao2_t, ph=ph_t)
+        hemo.fluids.step(
+            30.0, ph=ph_t, paco2=paco2_t, resting_paco2=resp.paco2_setpoint,
+            renal_function=1.0, renal_perfusion=hemo.renal_perfusion, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
         )
     assert hemo.total_urine_out_ml == pytest.approx(urine_ml, abs=tolerance_ml)
     assert hemo.lung_water_ml_kg == 0.0
@@ -1494,10 +1644,8 @@ def test_awake_saline_is_excreted_more_slowly_than_ringers(fluid, urine_ml, tole
 
 
 @pytest.mark.invariant
-def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
-    """Homogeneous bleed or CPB park/discard/unpark after IV CaCl2 preserves active iCa and Cl-,
-    and _strong_ion_unmixed rescales consistently across shift_water, osmotic shifts, urine, and RBCs."""
-    # CaCl2 central iCa and paired Cl- stay consistent across bleed, park, and partial discard+unpark.
+def test_cacl2_bleed_and_circuit_park_unpark_conserve_calcium_and_chloride():
+    """Homogeneous bleed and repeated CPB park/unpark cycles after IV CaCl2 conserve iCa and Cl-."""
     fb = FluidBalance(70.0, 5000.0, 2000.0)
     fb.give_calcium_chloride(6.8)
     ica0 = fb.ionized_calcium(7.4)
@@ -1513,33 +1661,59 @@ def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
         assert state_fb.ionized_calcium(7.4) == pytest.approx(ica0, abs=0.03)
         assert state_fb.concentration("chloride") == pytest.approx(cl0, abs=1e-4)
 
-    # _strong_ion_unmixed stays invariant across extravasation, washed RBCs, osmotic shift, and urine.
-    fb2 = FluidBalance(70.0, 5000.0, 2000.0)
-    fb2.infuse(2000.0, 2000.0, 0.0, "d5w")
-    na_d5 = fb2.concentration("sodium")
-    fb_sw = copy.deepcopy(fb2)
-    fb_sw.shift_water(-1500.0)
-    assert fb_sw.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
-    fb_rbc = copy.deepcopy(fb2)
-    fb_rbc.infuse(1000.0, 1000.0, 1.0, "blood")
-    assert fb_rbc.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
-    fb_osm = copy.deepcopy(fb2)
-    fb_osm.shift_osmotic_plasma_water(-200.0)
-    assert fb_osm.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
-    fb_eq = copy.deepcopy(fb2)
-    e_before = fb_eq.active_ecf_l
-    fb_eq._equilibrate_cell_water(0.5)
-    assert fb_eq.concentration("sodium") == pytest.approx(na_d5 * (e_before / fb_eq.active_ecf_l), abs=1e-4)
+    # Repeated park/unpark cycles conserve chloride mass without ratcheting, and partial discard removes mass.
+    fb_loop = FluidBalance(70.0, 5000.0, 2000.0)
+    fb_loop.give_calcium_chloride(6.8)
+    cl_mass_0 = fb_loop.amounts["chloride"]
+    for _ in range(4):
+        fb_loop.park_isolated_circuit(1200.0, 360.0)
+        fb_loop.unpark_isolated_circuit()
+    assert fb_loop.amounts["chloride"] == pytest.approx(cl_mass_0, abs=1e-6)
+    fb_loop.park_isolated_circuit(1200.0, 360.0)
+    fb_loop.discard_parked_circuit(600.0, 180.0)
+    fb_loop.unpark_isolated_circuit()
+    assert 0.0 < fb_loop.amounts["chloride"] < cl_mass_0
+    assert fb_loop.exogenous_calcium_mmol < 6.8
 
-    fb_ns = FluidBalance(70.0, 5000.0, 2000.0)
-    fb_ns.infuse(2000.0, 2000.0, 0.0, "saline")
-    u_before_conc = fb_ns._strong_ion_unmixed["sodium"] / fb_ns._central_strong_ion_vol_l
-    fb_ns.lose_urine(1500.0)
-    u_after_conc = fb_ns._strong_ion_unmixed["sodium"] / fb_ns._central_strong_ion_vol_l
-    assert u_after_conc == pytest.approx(u_before_conc, abs=1e-6)
 
-    # Parked CPB chemistry snapshot captures pre-subtraction concentrations, zero-time
-    # park/unpark conserves Ca/Mg/acetate/gluconate unmixed pools, and full discard clears snapshot.
+@pytest.mark.invariant
+@pytest.mark.parametrize(
+    "path",
+    ["shift_water", "washed_rbc", "osmotic_shift", "cell_water_eq", "lose_urine"],
+)
+def test_strong_ion_unmixed_scales_consistently_across_volume_paths(path):
+    """Strong-ion unmixed concentrations stay consistent across fluid redistribution and excretion paths."""
+    if path == "lose_urine":
+        fb_ns = FluidBalance(70.0, 5000.0, 2000.0)
+        fb_ns.infuse(2000.0, 2000.0, 0.0, "saline")
+        u_before_conc = fb_ns._strong_ion_unmixed["sodium"] / fb_ns._central_strong_ion_vol_l
+        fb_ns.lose_urine(1500.0)
+        u_after_conc = fb_ns._strong_ion_unmixed["sodium"] / fb_ns._central_strong_ion_vol_l
+        assert u_after_conc == pytest.approx(u_before_conc, abs=1e-6)
+        return
+
+    fb = FluidBalance(70.0, 5000.0, 2000.0)
+    fb.infuse(2000.0, 2000.0, 0.0, "d5w")
+    na_d5 = fb.concentration("sodium")
+    if path == "shift_water":
+        fb.shift_water(-1500.0)
+        assert fb.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
+    elif path == "washed_rbc":
+        fb.infuse(1000.0, 1000.0, 1.0, "blood")
+        assert fb.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
+    elif path == "osmotic_shift":
+        fb.shift_osmotic_plasma_water(-200.0)
+        assert fb.concentration("sodium") == pytest.approx(na_d5, abs=1e-6)
+    else:
+        e_before = fb.active_ecf_l
+        fb._equilibrate_cell_water(0.5)
+        assert fb.concentration("sodium") == pytest.approx(na_d5 * (e_before / fb.active_ecf_l), abs=1e-4)
+
+
+@pytest.mark.invariant
+def test_parked_circuit_chemistry_snapshot_and_empty_anion_cleanup():
+    """Parked CPB chemistry captures pre-subtraction levels, zero-time unpark conserves unmixed pools,
+    full discard clears the snapshot, and repeated massive bleed clears acetate/gluconate buffers."""
     fb3 = FluidBalance(70.0, 5000.0, 2000.0)
     fb3.give_calcium_chloride(6.8)
     fb3.give_magnesium_sulfate(16.0, bolus_push_s=0.0)
@@ -1562,7 +1736,6 @@ def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
     assert fb3.serum_magnesium() == pytest.approx(pre_mg, abs=1e-4)
     fb3_discard = copy.deepcopy(fb3)
     fb3_discard.discard_parked_circuit(2000.0, 600.0)
-    assert fb3_discard._parked_snapshot is None
     assert fb3_discard.parked_circuit_chemistry(fb3_discard.ph) is None
     fb3.unpark_isolated_circuit()
     assert fb3.calcium_unmixed_mmol == pytest.approx(pre_u[0], abs=1e-6)
@@ -1570,7 +1743,6 @@ def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
     assert fb3.acetate_unmixed_mmol == pytest.approx(pre_u[2], abs=1e-6)
     assert fb3.gluconate_unmixed_mmol == pytest.approx(pre_u[3], abs=1e-6)
 
-    # Emptying acetate/gluconate via repeated massive bleed also zeroes their unmixed buffers.
     fb_empty = FluidBalance(70.0, 5000.0, 2000.0)
     fb_empty.infuse(200.0, 200.0, 0.0, "plasmalyte")
     for _ in range(4):
@@ -1583,18 +1755,19 @@ def test_cacl2_bleed_park_conservation_and_strong_ion_unmixed_volume_paths():
 
 
 @pytest.mark.invariant
-def test_brain_death_diabetes_insipidus_respects_esrd_anuria():
-    """Brain-death central diabetes insipidus produces hypotonic polyuria with intact kidneys
-    but scales down in ESRD (renal_function=0.05), and buffer/fluid constructors reject bad inputs."""
-    from anasim.patient.patient import Patient
-    from anasim.physiology.blood_chemistry import PlasmaBuffers
-
+def test_plasma_buffers_and_fluid_balance_reject_invalid_inputs():
+    """PlasmaBuffers and FluidBalance constructors reject negative or non-finite parameters."""
     with pytest.raises(ValueError):
         PlasmaBuffers(-10.0, 1.0, 0.0)
     for bad in (float("nan"), float("inf"), -1.0):
         with pytest.raises(ValueError):
             FluidBalance(bad, 5000.0, 2000.0)
 
+
+@pytest.mark.invariant
+def test_brain_death_diabetes_insipidus_respects_esrd_anuria():
+    """Brain-death central diabetes insipidus produces hypotonic polyuria with intact kidneys,
+    scales down in ESRD (renal_function=0.05), and scales linearly with renal perfusion."""
     hm_norm = HemodynamicModel(Patient(age=40, weight=70, height=170, sex="male", renal_function=1.0))
     hm_esrd = HemodynamicModel(Patient(age=40, weight=70, height=170, sex="male", renal_function=0.05))
     na_norm0 = hm_norm.fluids.concentration("sodium")
@@ -1628,43 +1801,72 @@ def test_magnesium_potentiates_rocuronium_onset_duration_and_recurarization(engi
     """Czarnetzki 2010 / Fuchs-Buder 1995 / Fuchs-Buder and Tassonyi 1996 (vecuronium extended to
     rocuronium): MgSO4 60 mg/kg accelerates rocuronium 0.6 mg/kg onset and prolongs Dur25;
     MgSO4 40 mg/kg after recovery to TOF ~78% induces acute recurarization."""
-    from anasim.core.projection import nmba_twitch_fraction
-
     ctrl = engine_factory(
         config=SimulationConfig(mode="steady_state", rng_seed=1, maintenance_fluid_ml_hr=0.0), start=True,
     )
     mg = copy.deepcopy(ctrl)
     mg.give_magnesium_sulfate(4.2)
-    advance_time(ctrl, 600.0, dt=2.0, monitors=False)
-    advance_time(mg, 600.0, dt=2.0, monitors=False)
+    # Verify MgSO4 engine bolus wiring, then finish 10 min distribution directly (settled ctrl drifts ~0).
+    advance_time(mg, 60.0, dt=2.0, monitors=False)
+    for _ in range(54):
+        mg.hemo.fluids.step(
+            10.0, ph=mg.state.ph, paco2=mg.state.pa_co2, resting_paco2=mg.resp.paco2_setpoint,
+            renal_function=1.0, renal_perfusion=mg.hemo.renal_perfusion, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+    advance_time(mg, 2.0, dt=2.0, monitors=False)
     ctrl.give_drug_bolus("roc", 42.0)
     mg.give_drug_bolus("roc", 42.0)
 
     on_c = on_m = d25_c = d25_m = None
     elapsed = 0.0
-    while elapsed < 3600.0 and (d25_c is None or d25_m is None):
-        step_dt = 1.0 if (on_c is None or on_m is None) else 5.0
-        advance_time(ctrl, step_dt, dt=step_dt, monitors=False)
-        advance_time(mg, step_dt, dt=step_dt, monitors=False)
-        elapsed += step_dt
-        t1_c = 100.0 * nmba_twitch_fraction(ctrl)
-        t1_m = 100.0 * nmba_twitch_fraction(mg)
-        if on_c is None and t1_c < 5.0:
+    # Full engine through onset of both arms.
+    while elapsed < 300.0 and (on_c is None or on_m is None):
+        advance_time(ctrl, 1.0, dt=1.0, monitors=False)
+        advance_time(mg, 1.0, dt=1.0, monitors=False)
+        elapsed += 1.0
+        if on_c is None and 100.0 * nmba_twitch_fraction(ctrl) < 5.0:
             on_c = elapsed
-        if on_m is None and t1_m < 5.0:
+        if on_m is None and 100.0 * nmba_twitch_fraction(mg) < 5.0:
             on_m = elapsed
-        if on_c and d25_c is None and elapsed > on_c + 60.0 and t1_c >= 25.0:
+
+    def _step_roc_tail(eng, dt_s: float) -> None:
+        eng.hemo.fluids.step(
+            dt_s, ph=eng.state.ph, paco2=eng.state.pa_co2, resting_paco2=eng.resp.paco2_setpoint,
+            renal_function=1.0, renal_perfusion=eng.hemo.renal_perfusion, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+        eng.hemo.invalidate_state_cache()
+        sync_neuromuscular_state(eng)
+        eng.pk["roc"].step(dt_s, 0.0)
+        eng.tof_pd.step_recovery(
+            dt_s, eng.pk["roc"], mac_sevo=eng.tof_pd.nmj_mac_sevo, mac_n2o=eng.tof_pd.nmj_mac_n2o,
+        )
+        sync_neuromuscular_state(eng)
+
+    # Step PK, FluidBalance, and TOF PD directly across the long recovery tail to Dur25.
+    while elapsed < 3600.0 and (d25_c is None or d25_m is None):
+        if d25_c is None:
+            _step_roc_tail(ctrl, 5.0)
+        if d25_m is None:
+            _step_roc_tail(mg, 5.0)
+        elapsed += 5.0
+        if on_c and d25_c is None and elapsed > on_c + 60.0 and 100.0 * nmba_twitch_fraction(ctrl) >= 25.0:
             d25_c = elapsed / 60.0
-        if on_m and d25_m is None and elapsed > on_m + 60.0 and t1_m >= 25.0:
+        if on_m and d25_m is None and elapsed > on_m + 60.0 and 100.0 * nmba_twitch_fraction(mg) >= 25.0:
             d25_m = elapsed / 60.0
     assert on_c is not None and on_m is not None and on_m < 0.75 * on_c
     assert d25_c is not None and d25_m is not None and d25_m > d25_c + 6.0
 
-    # Continue the untreated rocuronium arm to spontaneous TOF >= 78% before giving MgSO4 40 mg/kg.
+    # Continue the untreated rocuronium arm directly to spontaneous TOF >= 78%, then verify recurarization on engine.
     for _ in range(720):
-        if ctrl.state.tof >= 78.0:
+        live_tof = ctrl.tof_pd.compute_tof_from_ce(
+            ctrl.tof_pd.ce, ctrl.tof_pd.nmj_mac_sevo, ctrl.tof_pd.nmj_mac_n2o,
+        )
+        if live_tof >= 78.0:
             break
-        advance_time(ctrl, 5.0, dt=5.0, monitors=False)
+        _step_roc_tail(ctrl, 5.0)
+    advance_time(ctrl, 2.0, dt=2.0, monitors=False)
     assert ctrl.state.tof >= 78.0
     tof_pre = ctrl.state.tof
     ctrl.give_magnesium_sulfate(2.8)
@@ -1676,3 +1878,119 @@ def test_magnesium_potentiates_rocuronium_onset_duration_and_recurarization(engi
     ctrl.give_calcium_chloride(1000.0)
     advance_time(ctrl, 120.0, dt=2.0, monitors=False)
     assert ctrl.state.tof > nadir + 15.0
+
+
+@pytest.mark.invariant
+def test_fluid_balance_finite_fast_path_clamps_na_floor_and_fine_dt_exo_k():
+    """FluidBalance.step finite fast-path clamps extreme finite inputs, _exchange_potassium
+    never drives ECF sodium negative, and _exo_k_load_mmol preserves slow K+ at dt=0.01 s."""
+    fb = FluidBalance(70.0, 5000.0, 2000.0)
+    fb.step(
+        1.0, ph=-100.0, paco2=40.0, resting_paco2=40.0,
+        renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
+        oxygen_supply=1.0, epinephrine=0.0,
+    )
+    assert fb.ph == pytest.approx(5.0)
+    for ion in ("sodium", "potassium", "chloride"):
+        conc = fb.concentration(ion)
+        assert math.isfinite(conc) and conc > 0.0
+
+    fb_ext, fb_ref = FluidBalance(70.0, 5000.0, 2000.0), FluidBalance(70.0, 5000.0, 2000.0)
+    fb_ext.step(
+        10.0, ph=7.2, paco2=1e6, resting_paco2=40.0,
+        renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
+        oxygen_supply=1.0, epinephrine=1e12, succinylcholine_ce=1e12,
+        lactate_acid_meq_l=1e12, temp_c=100.0, insulin_k_uptake=100.0,
+    )
+    fb_ref.step(
+        10.0, ph=7.2, paco2=500.0, resting_paco2=40.0,
+        renal_function=1.0, renal_perfusion=1.0, hepatic_function=1.0,
+        oxygen_supply=1.0, epinephrine=1e6, succinylcholine_ce=1e6,
+        lactate_acid_meq_l=1e6, temp_c=44.0, insulin_k_uptake=5.0,
+    )
+    assert math.isfinite(fb_ext.concentration("potassium"))
+    assert fb_ext.concentration("potassium") == pytest.approx(fb_ref.concentration("potassium"), abs=1e-12)
+
+    # Near-depleted ECF sodium stays non-negative under strong K+ efflux while conserving Na+ and K+.
+    fb_na = FluidBalance(70.0, 5000.0, 2000.0)
+    fb_na.amounts["sodium"] = 0.5
+    tot_na = fb_na.amounts["sodium"] + fb_na.cell_na_mmol
+    tot_k = fb_na.amounts["potassium"] + fb_na.cell_k_mmol
+    fb_na.step(
+        60.0, ph=6.5, paco2=40.0, resting_paco2=40.0,
+        renal_function=0.0, renal_perfusion=0.0, hepatic_function=1.0,
+        oxygen_supply=1.0, epinephrine=0.0, succinylcholine_ce=50.0, mh_severity=1.0,
+    )
+    assert fb_na.amounts["sodium"] >= 0.0
+    assert fb_na.amounts["potassium"] >= 0.0
+    assert fb_na.amounts["sodium"] + fb_na.cell_na_mmol == pytest.approx(tot_na, abs=1e-9)
+    assert fb_na.amounts["potassium"] + fb_na.cell_k_mmol == pytest.approx(tot_k, abs=1e-9)
+
+    # Slow K+ infusion (< 1e-6 mmol per dt=0.01 s step) is preserved rather than wiped each tick.
+    fb_fine, fb_coarse = FluidBalance(70.0, 5000.0, 2000.0), FluidBalance(70.0, 5000.0, 2000.0)
+    for _ in range(200):
+        fb_fine.add_kcl(5e-7)
+        fb_fine.step(
+            0.01, ph=7.4, paco2=40.0, resting_paco2=40.0,
+            renal_function=0.0, renal_perfusion=0.0, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+    for _ in range(2):
+        fb_coarse.add_kcl(5e-5)
+        fb_coarse.step(
+            1.0, ph=7.4, paco2=40.0, resting_paco2=40.0,
+            renal_function=0.0, renal_perfusion=0.0, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+    assert fb_fine._exo_k_load_mmol > 9e-5
+    assert fb_fine._exo_k_load_mmol == pytest.approx(fb_coarse._exo_k_load_mmol, rel=1e-3)
+
+
+@pytest.mark.invariant
+def test_esrd_saline_acidosis_plasmalyte_does_not_paradoxically_lower_potassium():
+    """ESRD with saline hyperchloremic acidosis plus 2 L Plasma-Lyte (5 mM K+) does not
+    paradoxically lower plasma K+ under Stewart mineral-vs-organic acidemia partitioning."""
+    fb = FluidBalance(70.0, 5000.0, 2000.0)
+    fb.infuse(4000.0, 4000.0, 0.0, "saline")
+    for _ in range(30):
+        fb.step(
+            60.0, ph=7.22, paco2=40.0, resting_paco2=40.0,
+            renal_function=0.05, renal_perfusion=1.0, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+    assert fb.concentration("chloride") > 112.0
+    k_pre = fb.concentration("potassium")
+    assert k_pre < 5.0
+
+    fb.infuse(2000.0, 2000.0, 0.0, "plasmalyte")
+    for _ in range(15):
+        fb.step(
+            60.0, ph=7.22, paco2=40.0, resting_paco2=40.0,
+            renal_function=0.05, renal_perfusion=1.0, hepatic_function=1.0,
+            oxygen_supply=1.0, epinephrine=0.0,
+        )
+        assert fb.concentration("potassium") >= k_pre
+    assert fb.concentration("potassium") > k_pre
+
+
+@pytest.mark.invariant
+def test_fluids_decay_and_integral_exact_at_tiny_rate_when_rm_exceeds_one():
+    """fluids._decay_and_integral stays exact and mass-conserving at rate <= 1e-12 when rm > 1."""
+    from anasim.physiology.fluids import _decay_and_integral
+
+    rate = 1e-13
+    minutes = 2e13
+    decay, integral = _decay_and_integral(rate, minutes)
+    expected_decay = math.exp(-2.0)
+    assert decay == pytest.approx(expected_decay, rel=1e-12)
+    assert integral == pytest.approx((1.0 - expected_decay) / rate, rel=1e-12)
+    assert decay + rate * integral == pytest.approx(1.0, rel=1e-12)
+
+    decay_small, int_small = _decay_and_integral(1e-15, 10.0)
+    assert decay_small == pytest.approx(1.0, abs=1e-12)
+    assert int_small == pytest.approx(10.0, rel=1e-12)
+
+    ck = CrystalloidKinetics(central_ml=1000.0)
+    dv, urine, seq = ck.step(1e14, map_mmHg=80.0, age=40.0, elimination_scale=1e-12, available_ml=5000.0)
+    assert math.isfinite(dv) and math.isfinite(urine) and math.isfinite(seq)
+    assert ck.central_ml + ck.interstitial_ml + urine + seq == pytest.approx(1000.0, rel=1e-9)

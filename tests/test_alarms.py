@@ -24,6 +24,28 @@ def test_alarm_needs_a_continuous_violation_for_its_delay():
     assert sounded == [False, False, False, True]
 
 
+@pytest.mark.invariant
+@pytest.mark.parametrize("mutation", ["setitem", "ior"])
+def test_alarm_system_in_place_delay_mutation_takes_effect_immediately(mutation):
+    """Mutating AlarmSystem.delays via [] or |= invalidates cached rule delays immediately."""
+    alarms = AlarmSystem(delays={"MAP": 30.0})
+    assert "MAP" not in alarms.update({"MAP": 50.0}, dt=5.0)
+    if mutation == "setitem":
+        alarms.delays["MAP"] = 0.0
+    else:
+        alarms.delays |= {"MAP": 0.0}
+    assert alarms.update({"MAP": 50.0}, dt=0.5)["MAP"]["low"] is True
+
+
+@pytest.mark.invariant
+def test_alarm_zero_dt_preserves_accumulated_violation_timer():
+    """Zero-dt alarm evaluation preserves an accumulated violation timer without resetting it."""
+    alarms = AlarmSystem(delays={"HR": 10.0})
+    assert "HR" not in alarms.update({"HR": 35.0}, dt=6.0)
+    assert "HR" not in alarms.update({"HR": 35.0}, dt=0.0)
+    assert alarms.update({"HR": 35.0}, dt=4.5)["HR"]["low"] is True
+
+
 def test_pea_arrest_alarms_without_arterial_line(engine_factory, advance_time):
     """Pulseless arrest without an arterial line triggers low SpO2 and MAP alarms."""
     engine = engine_factory(
@@ -75,18 +97,26 @@ def test_pregnancy_adapts_low_etco2_alarm_limit(engine_factory, advance_time):
     assert "EtCO2" not in gravid.state.alarms
 
 
-def test_apnea_triggers_low_rr_alarm_after_delay(engine_factory, advance_time):
-    """Drug-induced apnea waits for the configured alarm delay before raising RR LOW."""
-    apneic = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+def test_apnea_triggers_low_rr_and_impedance_apnea_alarms_after_delays(engine_factory, advance_time):
+    """Drug-induced apnea without an airway waits for the RR delay, then raises thoracic-impedance Apnea."""
+    apneic = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    advance_time(apneic, 5.0, dt=0.5)
+    assert apneic.state.apnea_s == 0.0
     apneic.give_drug_bolus("propofol", 200.0)
     apneic.give_drug_bolus("remi", 150.0)
-    while apneic.state.rr >= 5.0 and apneic.state.time < 60.0:
+    bolus_time = apneic.state.time
+    while apneic.state.rr >= 5.0 and apneic.state.time - bolus_time < 60.0:
         advance_time(apneic, 0.5, dt=0.5)
     assert apneic.state.rr < 5.0 and "RR" not in apneic.state.alarms
     advance_time(apneic, 10.0, dt=0.5)
     assert "RR" not in apneic.state.alarms
     advance_time(apneic, 10.0, dt=0.5)
     assert apneic.state.rr == 0.0 and apneic.state.alarms["RR"]["low"] is True
+
+    remaining_s = max(0.0, 90.0 - (apneic.state.time - bolus_time))
+    advance_time(apneic, remaining_s, dt=0.5)
+    assert apneic.resp.state.effort_rr < 1.0
+    assert apneic.state.apnea_s > 20.0 and apneic.state.alarms["Apnea"]["high"] is True
 
 
 @pytest.mark.parametrize(
@@ -157,7 +187,8 @@ def test_lethal_rhythm_alarms_and_st_blanking(engine_factory, advance_time):
     """VFIB and asystole trigger lethal rhythm alarms and blank displayed ST depression."""
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
     engine.set_rhythm("VFIB")
-    advance_time(engine, 60.0, dt=1.0)
+    advance_time(engine, 58.0, dt=1.0, monitors=False)
+    advance_time(engine, 2.0, dt=1.0, monitors=True)
     assert engine.state.alarms["VFIB"]["high"] is True
     assert engine.state.st_depression_mv == 0.0
     assert engine.hemo.coronary.st_depression_mv > 0.1
@@ -333,29 +364,12 @@ def test_ventilator_low_rr_alarm_fires_for_non_delivering_and_bradypneic_setting
     assert eng.state.alarms["RR"]["low"] is True
 
 
-def test_alarm_system_in_place_delay_mutation_takes_effect_immediately():
-    """Mutating AlarmSystem.delays in place invalidates cached rule delays immediately."""
-    alarms = AlarmSystem(delays={"MAP": 30.0})
-    assert "MAP" not in alarms.update({"MAP": 50.0}, dt=5.0)
-    alarms.delays["MAP"] = 0.0
-    assert alarms.update({"MAP": 50.0}, dt=0.5)["MAP"]["low"] is True
-
-
 @pytest.mark.invariant
 def test_zero_delay_startup_alarm_fires_at_t0(engine_factory):
     """A patient starting hypotensive immediately activates the 0-delay MAP low alarm at t=0."""
     cfg = SimulationConfig(mode="awake", dt=0.5, rng_seed=39)
     hypo_init = engine_factory(config=cfg, start=False, baseline_map=50.0)
     assert hypo_init.state.alarms["MAP"]["low"] is True
-
-
-@pytest.mark.invariant
-def test_alarm_zero_dt_preserves_accumulated_violation_timer():
-    """Zero-dt alarm evaluation preserves an accumulated violation timer without resetting it."""
-    alarms = AlarmSystem(delays={"HR": 10.0})
-    assert "HR" not in alarms.update({"HR": 35.0}, dt=6.0)
-    assert "HR" not in alarms.update({"HR": 35.0}, dt=0.0)
-    assert alarms.update({"HR": 35.0}, dt=4.5)["HR"]["low"] is True
 
 
 def test_empty_dialed_vaporizer_keeps_bis_high_alarm_active(engine_factory):
@@ -436,18 +450,6 @@ def test_capnography_apnea_alarm_counts_seconds_since_the_last_detected_breath(e
     eng.set_vent_power(True)
     advance_time(eng, 12.0, dt=0.5)
     assert eng.state.apnea_s < 8.0 and "Apnea" not in eng.state.alarms
-
-
-def test_impedance_apnea_alarm_without_an_airway(engine_factory, advance_time):
-    """Without capnography, thoracic impedance times apnea from the loss of respiratory effort."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=46), start=True)
-    advance_time(eng, 5.0, dt=0.5)
-    assert eng.state.apnea_s == 0.0
-    eng.give_drug_bolus("propofol", 200.0)
-    eng.give_drug_bolus("remi", 150.0)
-    advance_time(eng, 90.0, dt=0.5)
-    assert eng.resp.state.effort_rr < 1.0
-    assert eng.state.apnea_s > 20.0 and eng.state.alarms["Apnea"]["high"] is True
 
 
 @pytest.mark.invariant

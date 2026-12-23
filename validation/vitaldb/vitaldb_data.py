@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import functools
 import gzip
+import importlib
 import io
 import math
 import os
@@ -14,8 +15,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +36,10 @@ from anasim.patient.patient import Patient  # noqa: E402
 from validation.stats import demographics_in_domain as _demographics_in_domain  # noqa: E402
 
 _DUCKDB_LOCAL = threading.local()
+_ZIP_LOCAL = threading.local()
 
 CACHE = ROOT / ".vitaldb_cache"
+TRACK_ARCHIVE_NAME = "tracks.zip"
 DEFAULT_WORKERS = os.cpu_count() or 8
 API = "https://api.vitaldb.net"
 SOURCE = "https://doi.org/10.1038/s41597-022-01411-5"
@@ -52,48 +56,186 @@ class Excluded(ValueError):
     """A recording fails a prespecified input or measurement quality rule."""
 
 
+def _track_zip(cache_dir: Path) -> tuple[zipfile.ZipFile, frozenset[str]] | None:
+    """Return a fork- and thread-safe read-only handle to `<cache_dir>/tracks.zip` if present."""
+    zip_path = cache_dir / TRACK_ARCHIVE_NAME
+    try:
+        st = zip_path.stat()
+    except OSError:
+        return None
+    stamp = (st.st_mtime_ns, st.st_size)
+    resolved = zip_path.resolve()
+    pid = os.getpid()
+    if getattr(_ZIP_LOCAL, "pid", None) != pid:
+        _ZIP_LOCAL.pid = pid
+        _ZIP_LOCAL.handles = {}
+    handles: dict[Path, tuple[tuple[int, int], zipfile.ZipFile, frozenset[str]]] = _ZIP_LOCAL.handles
+    cached = handles.get(resolved)
+    if cached is not None and cached[0] == stamp:
+        return cached[1], cached[2]
+    if cached is not None:
+        try:
+            cached[1].close()
+        except Exception:
+            pass
+    zf = zipfile.ZipFile(resolved, "r")
+    names = frozenset(zf.namelist())
+    handles[resolved] = (stamp, zf, names)
+    return zf, names
+
+
+def _zip_has_member(cache_dir: Path, name: str) -> bool:
+    entry = _track_zip(cache_dir)
+    return entry is not None and name in entry[1]
+
+
+def _zip_read_member(cache_dir: Path, name: str) -> bytes | None:
+    entry = _track_zip(cache_dir)
+    if entry is None or name not in entry[1]:
+        return None
+    return entry[0].read(name)
+
+
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+@functools.lru_cache(maxsize=1)
+def _zstd_backend() -> tuple[str, Any]:
+    try:
+        return "stdlib", importlib.import_module("compression.zstd")
+    except ImportError:
+        try:
+            return "zstandard", importlib.import_module("zstandard")
+        except ImportError as exc:
+            raise RuntimeError(
+                "zstd-compressed VitalDB tracks.zip requires Python 3.14+ or the 'zstandard' package."
+            ) from exc
+
+
+def _zstd_compress(raw: bytes, level: int) -> bytes:
+    kind, mod = _zstd_backend()
+    if kind == "stdlib":
+        return bytes(mod.compress(raw, level=level))
+    return bytes(mod.ZstdCompressor(level=level).compress(raw))
+
+
+def _zstd_decompress(raw: bytes) -> bytes:
+    kind, mod = _zstd_backend()
+    if kind == "stdlib":
+        return bytes(mod.decompress(raw))
+    return bytes(mod.ZstdDecompressor().decompress(raw))
+
+
+def _decompress_raw(raw: bytes) -> bytes:
+    if raw.startswith(b"\x1f\x8b"):
+        return gzip.decompress(raw)
+    if raw.startswith(_ZSTD_MAGIC):
+        return _zstd_decompress(raw)
+    return raw
+
+
+def _recompress_track_for_zip(args: tuple[Path, int]) -> tuple[str, bytes]:
+    path, level = args
+    raw = _decompress_raw(path.read_bytes())
+    return path.name, _zstd_compress(raw, level)
+
+
+def pack_track_cache(
+    cache: Path | None = None,
+    *,
+    output: Path | None = None,
+    remove_csvs: bool = False,
+    zstd_level: int | None = None,
+    workers: int = DEFAULT_WORKERS,
+) -> Path:
+    """Pack all 40-char hex VitalDB track CSVs in ``cache`` into a single ZIP_STORED ``tracks.zip``.
+
+    When ``zstd_level`` is None, stores each existing gzipped CSV verbatim (~0.8% overhead).
+    When ``zstd_level`` is set (e.g. 15), recompresses each track with zstd in parallel (~24% smaller
+    than gzip with faster decompression and identical O(1) random access).
+    """
+    cache_dir = CACHE if cache is None else cache
+    out_path = (cache_dir / TRACK_ARCHIVE_NAME) if output is None else output
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    csvs = sorted(
+        p for p in cache_dir.iterdir()
+        if p.is_file() and p.suffix == ".csv" and len(p.stem) == 40
+    )
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+            if zstd_level is None:
+                for p in csvs:
+                    zf.write(p, arcname=p.name)
+            elif workers > 1 and len(csvs) > 32:
+                tasks = [(p, zstd_level) for p in csvs]
+                with ProcessPoolExecutor(max_workers=workers) as pool:
+                    for name, payload in pool.map(_recompress_track_for_zip, tasks, chunksize=64):
+                        zf.writestr(name, payload)
+            else:
+                for p in csvs:
+                    name, payload = _recompress_track_for_zip((p, zstd_level))
+                    zf.writestr(name, payload)
+        os.replace(tmp_path, out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if remove_csvs:
+        for p in csvs:
+            p.unlink(missing_ok=True)
+    return out_path
+
+
 def fetch(name: str, url: str, *, cache: Path | None = None) -> str:
-    """Read a VitalDB CSV from the local cache, downloading atomically with retries on first access."""
+    """Read a VitalDB CSV from the local cache (or tracks.zip), downloading atomically on first access."""
     cache_dir = CACHE if cache is None else cache
     path = cache_dir / name
-    if not path.exists():
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        last_error: Exception | None = None
-        for attempt in range(3):
-            try:
+    if path.exists():
+        raw = path.read_bytes()
+    else:
+        archived = _zip_read_member(cache_dir, name)
+        if archived is not None:
+            raw = archived
+        else:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            last_error: Exception | None = None
+            for attempt in range(3):
                 try:
-                    with urllib.request.urlopen(url, timeout=180) as response:
-                        tmp.write_bytes(response.read())
-                except urllib.error.URLError:
-                    # Some Python installs lack CA certificates; curl uses the system store.
-                    subprocess.run(["curl", "-sf", "-m", "180", "-o", str(tmp), url], check=True)
-                os.replace(tmp, path)
-                last_error = None
-                break
-            except Exception as exc:
-                last_error = exc
-                tmp.unlink(missing_ok=True)
-                if attempt < 2:
-                    time.sleep(1.0 + attempt)
-        if last_error is not None:
-            raise last_error
-    raw = path.read_bytes()
-    if raw.startswith(b"\x1f\x8b"):
-        raw = gzip.decompress(raw)
-    return raw.decode("utf-8-sig")
+                    try:
+                        with urllib.request.urlopen(url, timeout=180) as response:
+                            tmp.write_bytes(response.read())
+                    except urllib.error.URLError:
+                        # Some Python installs lack CA certificates; curl uses the system store.
+                        subprocess.run(["curl", "-sf", "-m", "180", "-o", str(tmp), url], check=True)
+                    os.replace(tmp, path)
+                    last_error = None
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    tmp.unlink(missing_ok=True)
+                    if attempt < 2:
+                        time.sleep(1.0 + attempt)
+            if last_error is not None:
+                raise last_error
+            raw = path.read_bytes()
+    return _decompress_raw(raw).decode("utf-8-sig")
+
+
+def is_cached_file(name: str, *, cache: Path | None = None) -> bool:
+    """Return True if a VitalDB cache file (catalog or track CSV) exists on disk or inside tracks.zip."""
+    cache_dir = CACHE if cache is None else cache
+    return (cache_dir / name).exists() or _zip_has_member(cache_dir, name)
 
 
 def is_track_cached(tid: str, *, cache: Path | None = None) -> bool:
-    """Return True if a VitalDB track CSV is already present in the local cache."""
-    cache_dir = CACHE if cache is None else cache
-    return (cache_dir / f"{tid}.csv").exists()
+    """Return True if a VitalDB track CSV is already present on disk or inside tracks.zip."""
+    return is_cached_file(f"{tid}.csv", cache=cache)
 
 
 def prefetch_tracks(tids: Iterable[str], *, workers: int = 16, cache: Path | None = None) -> int:
     """Download any missing VitalDB track CSVs in parallel; returns count fetched."""
     cache_dir = CACHE if cache is None else cache
-    missing = sorted({tid for tid in tids if not (cache_dir / f"{tid}.csv").exists()})
+    missing = sorted({tid for tid in tids if not is_track_cached(tid, cache=cache_dir)})
     if not missing:
         return 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -105,15 +247,20 @@ _ORIG_FETCH = fetch
 
 
 def _duckdb_conn():
-    con = getattr(_DUCKDB_LOCAL, "con", None)
-    if con is not None:
-        return con
+    pid = os.getpid()
+    if getattr(_DUCKDB_LOCAL, "pid", None) == pid:
+        con = getattr(_DUCKDB_LOCAL, "con", None)
+        if con is not None:
+            return con
     try:
         import duckdb
     except ImportError:
+        _DUCKDB_LOCAL.pid = pid
         _DUCKDB_LOCAL.con = False
         return False
     con = duckdb.connect()
+    con.execute("SET threads = 1")
+    _DUCKDB_LOCAL.pid = pid
     _DUCKDB_LOCAL.con = con
     return con
 
@@ -155,30 +302,51 @@ def _load_track_duckdb(path: Path, wave: bool) -> tuple[np.ndarray, np.ndarray] 
     return t_filled[v_ok], v_sub[v_ok]
 
 
-def load_track(tid: str, wave: bool = False, *, cache: Path | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Waveform rows carry a time only at segment starts; numeric rows always do."""
-    cache_dir = CACHE if cache is None else cache
-    path = cache_dir / f"{tid}.csv"
-    if fetch is _ORIG_FETCH and path.is_file():
-        fast = _load_track_duckdb(path, wave)
-        if fast is not None:
-            return fast
-    times, values = [], []
-    t = None
-    lines = iter(fetch(f"{tid}.csv", f"{API}/{tid}", cache=cache).splitlines())
+def _parse_track_text(text: str, wave: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Parse VitalDB track CSV text with exact segment-offset timestamps matching DuckDB."""
+    lines = iter(text.splitlines())
     next(lines, None)
+    times: list[float] = []
+    values: list[float] = []
+    if not wave:
+        for line in lines:
+            stamp, _, value = line.partition(",")
+            if stamp and value:
+                times.append(float(stamp))
+                values.append(float(value))
+        return np.array(times, dtype=float), np.array(values, dtype=float)
+    seg_t: float | None = None
+    step = 0
     for line in lines:
         stamp, _, value = line.partition(",")
         if stamp:
-            t = float(stamp)
-        elif wave and t is not None:
-            t += WAVE_DT
+            seg_t = float(stamp)
+            step = 0
+        elif seg_t is not None:
+            step += 1
         else:
             continue
         if value:
-            times.append(t)
+            times.append(seg_t + step * WAVE_DT)
             values.append(float(value))
     return np.array(times, dtype=float), np.array(values, dtype=float)
+
+
+def load_track(tid: str, wave: bool = False, *, cache: Path | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Waveform rows carry a time only at segment starts; numeric rows always do."""
+    cache_dir = CACHE if cache is None else cache
+    name = f"{tid}.csv"
+    path = cache_dir / name
+    if fetch is _ORIG_FETCH:
+        if path.is_file():
+            fast = _load_track_duckdb(path, wave)
+            if fast is not None:
+                return fast
+        else:
+            archived = _zip_read_member(cache_dir, name)
+            if archived is not None:
+                return _parse_track_text(_decompress_raw(archived).decode("utf-8-sig"), wave)
+    return _parse_track_text(fetch(name, f"{API}/{tid}", cache=cache), wave)
 
 
 def numeric_track(tid: str, *, cache: Path | None = None) -> tuple[np.ndarray, np.ndarray]:

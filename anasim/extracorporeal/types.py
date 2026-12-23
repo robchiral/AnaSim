@@ -54,7 +54,7 @@ class ExtracorporealConfig:
     default_membrane_area_m2: float = 1.8  # Standard adult hollow-fiber PMP/PPL oxygenator
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class ExtracorporealState:
     """Public state and telemetry for the extracorporeal circuit."""
 

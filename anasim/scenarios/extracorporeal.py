@@ -375,7 +375,7 @@ def create_va_ecmo_harlequin() -> Scenario:
         name="VA ECMO differential hypoxia",
         setup_engine=_prepare_va_ecmo_harlequin,
         briefing=(
-            "A patient on peripheral femoral VA ECMO (3.0 L/min) has a recovering left ventricle with "
+            "A patient on peripheral femoral VA ECMO has a recovering left ventricle with "
             "severe pulmonary edema/ARDS on low FiO₂ ventilation. Right-hand pulse oximetry is falling "
             "despite high ECMO oxygenator output."
         ),
@@ -535,11 +535,14 @@ def _require_ventilate_and_fill(engine) -> tuple[bool, str]:
 
 def _cpb_unclamped_before_stop(engine) -> bool:
     """Return whether the aortic cross-clamp was released before the latest CPB stop."""
+    active_cpb = True
     clamped = True
     unclamped_cleanly = False
     for record in engine.actions.since_case(ACTION_EXTRACORPOREAL):
         if record.label == "start_cpb":
-            clamped = False
+            if not active_cpb:
+                clamped = False
+            active_cpb = True
         elif record.label == "cross_clamp_off":
             clamped = False
         elif record.label in ("cross_clamp_on", "cardioplegia_on") or (
@@ -549,6 +552,7 @@ def _cpb_unclamped_before_stop(engine) -> bool:
             clamped = True
         elif record.label == "stop":
             unclamped_cleanly = not clamped
+            active_cpb = False
     return unclamped_cleanly
 
 

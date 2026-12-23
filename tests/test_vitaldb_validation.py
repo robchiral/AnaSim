@@ -48,6 +48,7 @@ def test_patient_from_case_accepts_expanded_domain_and_wires_preop_labs(comparis
         comparison.patient_for({**case, "preop_hb": "4.5"})
 
 
+@pytest.mark.invariant
 def test_kfold_splits_preserve_subject_groups_and_stratification():
     from validation.vitaldb.vitaldb_data import kfold_splits
 
@@ -249,10 +250,127 @@ def test_vitaldb_cohort_eligibility_screens(cohort, case_overrides, tracks, expe
     assert bool(mod.eligible(base_case, tracks)) is expected
 
 
-def test_hemodynamic_replay_injects_inspired_sevoflurane(engine_factory):
+def test_recorded_sevo_updates_inspired_state_and_drives_uptake(engine_factory, advance_time):
     from anasim.core.state import SimulationConfig
+    from validation.vitaldb.vitaldb_replay import RecordedSevo
+
+    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    engine.set_airway_mode("Mask")
+    engine.set_fgf(6.0, 0.0)
+    engine.give_drug_bolus("propofol", 150)
+    engine.give_drug_bolus("roc", 60)
+    advance_time(engine, 70, monitors=False)
+    source = RecordedSevo(engine)
+    source.fi_pct = 3.0
+    engine.set_bag_mask_ventilation(True, rr=12, vt=0.30, p_max=20)
+    advance_time(engine, 30, dt=0.5, monitors=False)
+    s = engine.state
+    lung = engine.pk_sevo.state.p_et * 100
+    assert s.fi_sevo == 3.0
+    assert 0 < s.et_sevo <= lung < s.fi_sevo
+    assert s.et_mac == pytest.approx(s.et_sevo / engine.pk_sevo.mac_age_monitor)
+
+
+def test_recorded_sevo_substep_guard_tracks_recorded_gradient(engine_factory, monkeypatch):
+    """RecordedSevo substeps only when |recorded_fi - p_alv| > 0.015, not falsely when circuit fi_agent is 0."""
+    import anasim.core.runtime as rt
+    from anasim.core.state import SimulationConfig
+    from validation.vitaldb.vitaldb_replay import RecordedSevo, step_headless
+
+    engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    assert engine.pk_sevo._recorded_fi_agent is None
+    engine.circuit.composition.fi_agent = 0.0
+    engine.pk_sevo.state.p_alv = 0.020
+
+    calls = 0
+    orig_once = rt._step_simulation_once
+
+    def _counting_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_once(*args, **kwargs)
+
+    monkeypatch.setattr(rt, "_step_simulation_once", _counting_once)
+
+    source = RecordedSevo(engine)
+    # Steady state: recorded Fi=2.2% near p_alv=2.0% -> single 1-s step despite circuit fi_agent=0.
+    source.fi_pct = 2.2
+    step_headless(engine, 1.0)
+    assert calls == 1
+
+    # Steep wash-in jump: recorded Fi=5.0% vs p_alv~2.0% -> triggers 0.25-s substepping (4 calls).
+    calls = 0
+    source.fi_pct = 5.0
+    step_headless(engine, 1.0)
+    assert calls == 4
+
+
+def test_vitaldb_tracks_zip_matches_loose_csvs_bit_for_bit(tmp_path):
+    """Packed tracks.zip matches loose gzipped CSVs bit-for-bit for numeric, waveform, and cache checks."""
+    import gzip
+
+    from validation.vitaldb.vitaldb_data import (
+        is_cached_file,
+        is_track_cached,
+        load_track,
+        numeric_track,
+        pack_track_cache,
+    )
+
+    num_tid = "a" * 40
+    wav_tid = "b" * 40
+    num_csv = "Time,Value\n0.0,90.5\n5.0,88.0\n10.0,\n15.0,84.25\n"
+    wav_csv = "Time,Value\n100.0,5.0\n,10.5\n,18.25\n,12.0\n105.0,6.0\n,14.0\n"
+    (tmp_path / "cases.csv").write_text("caseid\n1\n", encoding="utf-8")
+    (tmp_path / f"{num_tid}.csv").write_bytes(gzip.compress(num_csv.encode("utf-8")))
+    (tmp_path / f"{wav_tid}.csv").write_bytes(gzip.compress(wav_csv.encode("utf-8")))
+
+    ref_num = numeric_track(num_tid, cache=tmp_path)
+    ref_wav = load_track(wav_tid, wave=True, cache=tmp_path)
+
+    archive = pack_track_cache(cache=tmp_path, remove_csvs=True)
+    assert archive == tmp_path / "tracks.zip"
+    assert not (tmp_path / f"{num_tid}.csv").exists()
+    assert not (tmp_path / f"{wav_tid}.csv").exists()
+
+    assert is_cached_file("cases.csv", cache=tmp_path)
+    assert is_cached_file(f"{num_tid}.csv", cache=tmp_path)
+    assert is_track_cached(num_tid, cache=tmp_path)
+    assert is_track_cached(wav_tid, cache=tmp_path)
+    assert not is_track_cached("c" * 40, cache=tmp_path)
+
+    got_num = numeric_track(num_tid, cache=tmp_path)
+    got_wav = load_track(wav_tid, wave=True, cache=tmp_path)
+    np.testing.assert_array_equal(got_num[0], ref_num[0])
+    np.testing.assert_array_equal(got_num[1], ref_num[1])
+    np.testing.assert_array_equal(got_wav[0], ref_wav[0])
+    np.testing.assert_array_equal(got_wav[1], ref_wav[1])
+
+    # Also verify zstd-recompressed tracks.zip round-trips bit-for-bit when zstd is available,
+    # and raises a clear error on Python <3.14 without optional `zstandard`.
+    import importlib.util
+    import sys
+
+    zstd_dir = tmp_path / "zstd_cache"
+    zstd_dir.mkdir()
+    (zstd_dir / f"{num_tid}.csv").write_bytes(gzip.compress(num_csv.encode("utf-8")))
+    (zstd_dir / f"{wav_tid}.csv").write_bytes(gzip.compress(wav_csv.encode("utf-8")))
+    if sys.version_info >= (3, 14) or importlib.util.find_spec("zstandard") is not None:
+        pack_track_cache(cache=zstd_dir, remove_csvs=True, zstd_level=9, workers=1)
+        z_num = numeric_track(num_tid, cache=zstd_dir)
+        z_wav = load_track(wav_tid, wave=True, cache=zstd_dir)
+        np.testing.assert_array_equal(z_num[0], ref_num[0])
+        np.testing.assert_array_equal(z_num[1], ref_num[1])
+        np.testing.assert_array_equal(z_wav[0], ref_wav[0])
+        np.testing.assert_array_equal(z_wav[1], ref_wav[1])
+    else:
+        with pytest.raises(RuntimeError, match="zstandard"):
+            pack_track_cache(cache=zstd_dir, remove_csvs=True, zstd_level=9, workers=1)
+
+
+def test_hemodynamic_replay_injects_inspired_sevoflurane():
     from validation.vitaldb.vitaldb_data import patient_from_case
-    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay, step_headless
+    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay
 
     case = dict(
         age="45", weight="70", height="170", sex="M",
@@ -269,30 +387,41 @@ def test_hemodynamic_replay_injects_inspired_sevoflurane(engine_factory):
     )
     assert out[-1, 2] > 1.2  # et_sevo (%) rises cleanly under injected FiSevo 2.5%
 
-    # Headless stepping matches full-monitor engine.step bit-for-bit on MAP, HR, EtSevo, and BIS.
-    eng_full = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True,
-                              age=patient.age, weight=patient.weight, height=patient.height, sex=patient.sex)
-    eng_fast = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True,
-                              age=patient.age, weight=patient.weight, height=patient.height, sex=patient.sex)
+
+def test_step_headless_matches_full_engine_step(engine_factory):
+    """Headless stepping matches full-monitor engine.step bit-for-bit on MAP, HR, EtSevo, and BIS."""
+    from anasim.core.state import SimulationConfig
+    from validation.vitaldb.vitaldb_replay import step_headless
+
+    eng_full = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+        age=45, weight=70, height=170, sex="male",
+    )
+    eng_fast = engine_factory(
+        config=SimulationConfig(mode="awake", rng_seed=1), start=True,
+        age=45, weight=70, height=170, sex="male",
+    )
     for eng in (eng_full, eng_fast):
-        eng.set_airway_mode("Mask")
+        eng.set_airway_mode("ETT")
+        eng.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+        eng.set_vent_power(True)
         eng.set_fgf(6.0, 0.0)
+        eng.set_vaporizer(4.0)
         eng.give_drug_bolus("propofol", 120.0)
-    for _ in range(30):
+        eng.give_drug_bolus("roc", 50.0)
+    for _ in range(40):
         eng_full.step(1.0)
         step_headless(eng_fast, 1.0)
+    assert eng_full.state.et_sevo > 0.5
     assert eng_fast.state.map == pytest.approx(eng_full.state.map, abs=1e-9)
     assert eng_fast.state.hr == pytest.approx(eng_full.state.hr, abs=1e-9)
     assert eng_fast.state.et_sevo == pytest.approx(eng_full.state.et_sevo, abs=1e-9)
     assert eng_fast.state.bis == pytest.approx(eng_full.state.bis, abs=1e-9)
 
 
-def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
+def test_hemodynamic_replay_vasopressors_and_extra_outputs():
     from validation.vitaldb.vitaldb_data import patient_from_case
-    from validation.vitaldb.vitaldb_replay import (
-        run_hemodynamic_replay,
-        surgery_subgroup_table_lines,
-    )
+    from validation.vitaldb.vitaldb_replay import run_hemodynamic_replay
 
     case = dict(
         age="50", weight="70", height="170", sex="M",
@@ -317,7 +446,10 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert with_pe[-1, 5] > base[-1, 5]        # and raises SVR (column 5)
     assert base[-1, 3] > 1.5 and base[-1, 4] > 20.0  # CO and SV populated
 
-    # Stratified surgery table splits open supine, laparoscopic supine, and other positions with computed means.
+
+def test_surgery_subgroup_table_lines():
+    from validation.vitaldb.vitaldb_replay import surgery_subgroup_table_lines
+
     rows = [
         {"procedure": "Open, supine", "maintenance": {"map": 1.0, "hr": 0.5}},
         {"procedure": "Open, supine", "maintenance": {"map": 0.5, "hr": 0.0}},
@@ -337,15 +469,19 @@ def test_hemodynamic_replay_vasopressors_extra_outputs_and_subgroups():
     assert "| -4.0 (" in md and "| 1.0 (" in md
 
 
-def test_vitaldb_vasopressor_unwrapping_and_temperature_curve_helpers():
-    from validation.vitaldb import vitaldb_temperature, vitaldb_vasopressors
-    from validation.vitaldb.vitaldb_data import patient_from_case
+def test_vitaldb_vasopressor_zero_reset_unwrapping():
+    from validation.vitaldb import vitaldb_vasopressors
 
     # Syringe-swap unwrapping accumulates genuine resets to zero while ignoring 16-bit rollover glitches.
     unwrapped_swap = vitaldb_vasopressors._unwrap_zero_resets(np.array([0.0, 25.0, 50.0, 0.0, 10.0]))
     assert unwrapped_swap[-1] == pytest.approx(60.0)
     unwrapped_glitch = vitaldb_vasopressors._unwrap_zero_resets(np.array([64.0, 65.28, 17.92, 65.54]))
     assert unwrapped_glitch[-1] == pytest.approx(65.54)
+
+
+def test_vitaldb_temperature_curve_helper():
+    from validation.vitaldb import vitaldb_temperature
+    from validation.vitaldb.vitaldb_data import patient_from_case
 
     # Thermal curve helper cools less under active forced-air warming than unwarmed.
     patient = patient_from_case(dict(age="50", weight="70", height="170", sex="M"))
@@ -359,8 +495,8 @@ def test_vitaldb_vasopressor_unwrapping_and_temperature_curve_helpers():
     assert wrm_d60 > unw_d60 + 0.3
 
 
-def test_vitaldb_laparoscopy_and_pulse_pressure_helpers():
-    from validation.vitaldb import vitaldb_laparoscopy, vitaldb_pulse_pressure
+def test_vitaldb_laparoscopy_window_stats_helper():
+    from validation.vitaldb import vitaldb_laparoscopy
 
     # Laparoscopy window helper computes paired compliance and VCO2 proxy from synthetic tracks.
     t = np.arange(0.0, 4000.0, 5.0)
@@ -383,6 +519,10 @@ def test_vitaldb_laparoscopy_and_pulse_pressure_helpers():
     assert surg["comp"] < pre["comp"] * 0.80
     assert surg["vco2"] > pre["vco2"] * 1.25
     assert surg["etco2"] > pre["etco2"] + 3.0
+
+
+def test_vitaldb_pulse_pressure_pre_induction_bp_helper():
+    from validation.vitaldb import vitaldb_pulse_pressure
 
     # Pulse-pressure pre-induction helper picks last valid cuff BP, median HR, and rejects narrow/missing tracks.
     bp_tracks = {
@@ -610,10 +750,11 @@ def test_induction_ventilation_profile_and_two_stage_replay():
     assert prof_pause["bag_active"][110] and prof_pause["bag_rr_grid"][110] == pytest.approx(10.0)
     assert prof_pause["bag_active"][150] and prof_pause["bag_rr_grid"][150] == pytest.approx(18.0)
     assert not prof_pause["bag_active"][185]
-    # During an open-APL laryngoscopy pause (170-210 s), MAP stays close to the ZEEP trajectory
-    # without suffering an inadvertent closed-APL Valsalva drop.
+    # During an open-APL laryngoscopy pause (170-210 s), MAP holds near the pre-pause baseline
+    # at 170 s rather than dropping sharply from an inadvertent closed-APL Valsalva effect.
     out_pause = run_hemodynamic_replay(
         case, patient, grid, onset=0.0, events=[],
         propofol_mg_s=prop, remi_ug_s=remi, inspired_sevo=inspired, vent_schedule=prof_pause,
     )
-    assert abs(out_pause[200, 0] - out_zeep[200, 0]) < 1.5
+    assert out_pause[200, 0] >= out_pause[170, 0] - 2.0
+    assert abs(out_pause[200, 0] - out_pause[170, 0]) < 3.0

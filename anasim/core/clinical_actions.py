@@ -411,13 +411,25 @@ def check_sugammadex_dose(engine: SimulationEngine, mg_per_kg: float) -> ActionF
         roc_pk.c1 > 1e-4
         or roc_pk.ce > 1e-4
         or engine.tof_pd.complex.state.c1 > 1e-4
-        or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 0.0
+        or engine.actions.total(ACTION_DRUG_BOLUS, "roc") > 1e-6
         or any(
-            r.amount > 0.0
+            r.amount > 1e-6
             for r in engine.actions.since_case(ACTION_INFUSION_RATE, ACTION_TCI_TARGET, labels=("roc",))
         )
     )
     if not roc_exposed:
+        if nmba_twitch_fraction(engine) < 0.90 or engine.state.tof < 90.0:
+            return ActionFeedback(
+                "sugammadex_unnecessary",
+                "No residual rocuronium block remains; sugammadex does not reverse "
+                "depolarizing (succinylcholine) paralysis.",
+            )
+        if engine.state.twitch < 90.0:
+            return ActionFeedback(
+                "sugammadex_unnecessary",
+                "No residual rocuronium block remains; sugammadex does not reverse "
+                "non-steroidal neuromuscular weakness.",
+            )
         return None
     nmj = engine.tof_pd
     muscle_sevo = nmj.nmj_mac_sevo
@@ -569,8 +581,11 @@ def check_drug_administration(
             "Magnesium is cleared exclusively by the kidneys; severe renal impairment risks hypermagnesemic respiratory and cardiac toxicity.",
         ))
     if key == "methylene_blue":
+        cum_mb = engine.methemoglobin.cumulative_mb_mg_kg
         added_mg_kg = (amount / engine.patient.weight) if (amount is not None and amount > 0.0) else 0.0
-        if engine.methemoglobin.cumulative_mb_mg_kg + added_mg_kg > 7.0 + 1e-9:
+        if (amount is not None and cum_mb + added_mg_kg > 7.0 + 1e-9) or (
+            amount is None and cum_mb >= 7.0 - 1e-9
+        ):
             warnings.append(ActionFeedback(
                 "methylene_blue_max_dose",
                 "Methylene blue held: cumulative dose exceeds 7 mg/kg (risk of paradoxical methemoglobinemia and serotonin toxicity).",
@@ -725,7 +740,7 @@ def check_extracorporeal_stop(engine: SimulationEngine) -> ActionFeedback | None
         )
     if engine.extracorporeal.cardioplegia.protection > 0.05:
         return ActionFeedback(
-            "cpb_stop_while_clamped",
+            "cpb_stop_during_washout",
             "Residual cardioplegic arrest is still washing out after cross-clamp release; wait for cardiac electrical recovery before separating from CPB.",
         )
     return None
@@ -762,7 +777,7 @@ def check_volatile_in_mh(engine: SimulationEngine, percent: float) -> ActionFeed
     """Warn if volatile anesthetic is delivered to an MH-susceptible or active MH patient."""
     if (
         engine.config.sevoflurane_enabled
-        and percent > 0.0
+        and percent > 1e-6
         and (engine.malignant_hyperthermia.active or engine.malignant_hyperthermia.susceptible)
     ):
         return ActionFeedback(
@@ -780,7 +795,7 @@ def check_ecmo_volatile(engine: SimulationEngine, sweep_sevo_percent: float) -> 
     pmp_fb = None
     if (
         engine.config.sevoflurane_enabled
-        and sweep_sevo_percent > 0.0
+        and sweep_sevo_percent > 1e-6
         and engine.extracorporeal.is_active
         and engine.extracorporeal.state.membrane_type is MembraneType.PMP
     ):

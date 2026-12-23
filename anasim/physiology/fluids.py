@@ -19,9 +19,9 @@ def _decay_and_integral(rate: float, minutes: float) -> tuple[float, float]:
     rm = rate * minutes
     if rm <= 1.0:
         om_e = -math.expm1(-rm)
-        return 1.0 - om_e, (minutes if rate <= 1e-12 else om_e / rate)
+        return 1.0 - om_e, (minutes if rm <= 1e-12 else om_e / rate)
     decay = math.exp(-rm)
-    return decay, (minutes if rate <= 1e-12 else (1.0 - decay) / rate)
+    return decay, (1.0 - decay) / rate
 
 
 @dataclass(slots=True)
@@ -125,7 +125,7 @@ class CrystalloidKinetics:
                 c_new = (central + d * peripheral * minutes) * decay
                 ramp_int = (
                     0.5 * minutes * minutes
-                    if a <= 1e-6
+                    if a * minutes <= 1e-5
                     else (1.0 - (1.0 + a * minutes) * decay) / (a * a)
                 )
                 c_int = central * int_exp + d * peripheral * ramp_int

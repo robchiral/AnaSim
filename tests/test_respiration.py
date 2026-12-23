@@ -459,12 +459,13 @@ def test_low_flow_shallow_breaths_and_high_peep_widen_paco2_etco2_gap(
 def test_low_cardiac_output_amplifies_atelectatic_shunt(engine_factory, advance_time):
     """ZEEP atelectasis shunts 1-12% of cardiac output (Tokics 1996). Blood loss
     lowers mixed venous O2, so the same shunt lowers PaO2 further."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state"), start=True)
+    base.set_fgf(10.0, 0.0)
+    base.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=0, ie="1:2")
     endpoints = []
     # Keep delivery above critical so this comparison isolates the shunt effect.
     for loss in (0.0, 0.3):
-        engine = engine_factory(config=SimulationConfig(mode="steady_state"), start=True)
-        engine.set_fgf(10.0, 0.0)
-        engine.set_vent_settings(mode="VCV", rr=12, vt=0.5, peep=0, ie="1:2")
+        engine = copy.deepcopy(base)
         engine.hemo.add_volume(-loss * engine.hemo.blood_volume)
         advance_time(engine, 240.0, dt=1.0, monitors=False)
         assert engine.state.fio2 > 0.95
@@ -1055,14 +1056,8 @@ def test_methemoglobin_oxidation_and_reduction_preserve_dissolved_po2(engine_fac
 
 
 @pytest.mark.clinical
-def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(engine_factory, advance_time):
-    """Opioid bolus ventilatory depression:
-    - Babenco 2000: 0.5 mcg/kg remifentanil cuts hypercapnic CO2 slope >50% and acts mainly on VT.
-    - Gelberg 2012: 1 mcg/kg fentanyl ~ 0.5 mcg/kg remifentanil (~0.50 nadir at ~5 vs ~3 min).
-    - Ferguson and Drummond 2006: 0.5 mcg/kg fentanyl under 1.35 MAC sevoflurane slows RR ~42% and raises VT ~12%.
-    - Egan 2004: room-air rapid remifentanil boluses desaturate in 2-4 min with greater depth in older adults.
-    """
-    # Babenco 2000: 0.5 mcg/kg remifentanil at fixed hypercapnia (46 vs 56 mmHg)
+def test_babenco_2000_remifentanil_bolus_hypercapnic_slope_and_vt_drop():
+    """Babenco 2000: 0.5 mcg/kg remifentanil cuts hypercapnic CO2 slope >50% and acts mainly on VT."""
     babenco_patient = Patient(age=27, weight=70, height=180, sex="male", baseline_rr=14.1)
 
     def _run_remi_clamped(pco2: float, dose_mcg_kg: float) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
@@ -1096,7 +1091,10 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
     assert n46[2] / b46[2] < n46[1] / b46[1] - 0.15  # VT falls more than RR in awake hypercapnia
     assert 120.0 <= t46 <= 210.0
 
-    # Gelberg 2012: fentanyl 1.0 mcg/kg matches ~0.50 nadir later (~4.5-6 min) than remi 0.5 mcg/kg
+
+@pytest.mark.clinical
+def test_gelberg_2012_fentanyl_bolus_nadir_timing_and_magnitude():
+    """Gelberg 2012: 1.0 mcg/kg fentanyl reaches ~0.50 VE nadir around 4.5-6 min."""
     gelberg_patient = Patient(age=32, weight=70, height=180, sex="male", baseline_rr=13.0, baseline_vt=8000.0 / 13.0)
     resp_f = RespiratoryModel(gelberg_patient)
     resp_f.vd_deadspace += 0.095
@@ -1119,7 +1117,10 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
     assert 0.38 <= min_mv_f / base_mv_f <= 0.64
     assert 240.0 <= t_nadir_f <= 420.0
 
-    # Ferguson and Drummond 2006: 1.35 MAC sevoflurane + 0.5 mcg/kg fentanyl at PaCO2 52.1 mmHg
+
+@pytest.mark.clinical
+def test_ferguson_drummond_2006_sevoflurane_fentanyl_rate_slowing_and_vt_rise():
+    """Ferguson and Drummond 2006: 0.5 mcg/kg fentanyl under 1.35 MAC sevoflurane slows RR ~42% and raises VT ~12%."""
     ferg_patient = Patient(age=40, weight=70, height=170, sex="male")
     resp_s = RespiratoryModel(ferg_patient)
     pk_s = FentanylPK(ferg_patient)
@@ -1142,7 +1143,10 @@ def test_fast_opioid_boluses_match_babenco_gelberg_ferguson_and_egan_age_shift(e
     assert 0.05 <= (max_vt_s / base_vt_s - 1.0) <= 0.25
     assert -0.45 <= (min_mv_s / base_mv_s - 1.0) <= -0.25
 
-    # Egan 2004: room-air rapid 75 mcg remifentanil bolus desaturates in 2-4 min, more deeply in older adults
+
+@pytest.mark.clinical
+def test_egan_2004_remifentanil_room_air_bolus_age_desaturation(engine_factory, advance_time):
+    """Egan 2004: room-air rapid 75 mcg remifentanil bolus desaturates in 2-4 min, more deeply in older adults."""
     nadirs = {}
     times = {}
     for age in (28, 67):
@@ -1370,6 +1374,7 @@ def test_propofol_sedation_preserves_respiratory_rate_while_lowering_tidal_volum
     the hypercapnic rate slope while preserving resting respiratory rate before deep-bolus slowing."""
     pt = Patient(age=55.0, weight=75.0, height=170.0, sex="male", baseline_rr=15.0)
     base = _breath(pt, ce_prop=0.0)
+    states = {}
     for ce in (1.0, 1.5, 2.0, 2.5):
         rm = RespiratoryModel(pt)
         rm.initialize_drug_effects(ce, 0.0)
@@ -1377,9 +1382,10 @@ def test_propofol_sedation_preserves_respiratory_rate_while_lowering_tidal_volum
             st = rm.step(1.0, ce_prop=ce, ce_remi=0.0, fio2=0.35, unconscious=min(1.0, max(0.0, (ce - 1.8) / 1.5)))
         assert abs(st.rr - base.rr) <= 1.2
         assert st.vt < base.vt
+        states[ce] = st
     # At Ce = 2.5 mcg/mL, tidal volume falls substantially while rate remains near baseline.
-    assert st.vt / base.vt < 0.72
-    assert st.rr / base.rr > 0.95
+    assert states[2.5].vt / base.vt < 0.72
+    assert states[2.5].rr / base.rr > 0.95
     # Deep propofol still reduces rate as medullary suppression approaches apnea.
     deep = _breath(pt, ce_prop=6.0)
     assert deep.rr < base.rr * 0.80
@@ -1448,18 +1454,16 @@ def test_sevoflurane_potentiates_hypercapnic_opioid_depression_while_hypoxic_dri
 
 
 @pytest.mark.clinical
-def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_hvr(
-    engine_factory, advance_time,
-):
-    """Morphine and hydromorphone share anesthetic leftward C50 shifting for hypercapnic
-    control and rate (Olofsen 2010; Dahan 2001 alfentanil-sevoflurane extended) while
-    keeping Olofsen 2026 single-drug values exact at c50_factor=1.0 and hypoxic drive additive."""
+@pytest.mark.invariant
+def test_morphine_hydromorphone_c50_shift_and_unshifted_hvr_separation():
+    """Morphine and hydromorphone share anesthetic leftward C50 shifting (Olofsen 2010;
+    Dahan 2001 extended) while keeping Olofsen 2026 single-drug values exact at c50_factor=1.0,
+    staying bounded on non-finite/extreme inputs, and separating unshifted HVR from shifted CO2 drive."""
     from anasim.patient.pd.anesthesia import (
         opioid_controller_fraction,
         opioid_rate_fraction,
     )
 
-    # Single-drug Olofsen 2026 identity and monotonicity in c50_factor.
     for morph, hydro in ((12.0, 0.0), (0.0, 2.0), (8.0, 1.0)):
         c_base = opioid_controller_fraction(morph, hydro)
         r_base = opioid_rate_fraction(morph, hydro)
@@ -1470,24 +1474,50 @@ def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_
         assert opioid_controller_fraction(morph, hydro, c50_factor=1.5) > c_base
         assert opioid_rate_fraction(morph, hydro, c50_factor=1.5) > r_base
 
-    # Defensive non-finite / negative / boundary inputs.
+    # Defensive non-finite, negative, and unbounded c50_factor inputs stay finite and ordered.
     assert opioid_controller_fraction(0.0, 0.0, c50_factor=0.5) == 1.0
     assert opioid_rate_fraction(-5.0, float("nan"), c50_factor=0.5) == 1.0
-    assert opioid_controller_fraction(10.0, 0.0, c50_factor=float("nan")) == pytest.approx(
-        opioid_controller_fraction(10.0, 0.0, c50_factor=1.0), rel=1e-12,
-    )
-    assert opioid_controller_fraction(10.0, 0.0, c50_factor=-1.0) == pytest.approx(
-        opioid_controller_fraction(10.0, 0.0, c50_factor=0.2), rel=1e-12,
-    )
-    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("nan")) == pytest.approx(
-        opioid_rate_fraction(0.0, 2.0, c50_factor=1.0), rel=1e-12,
-    )
-    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("inf")) == pytest.approx(
-        opioid_rate_fraction(0.0, 2.0, c50_factor=10.0), rel=1e-12,
-    )
+    c_m10 = opioid_controller_fraction(10.0, 0.0)
+    r_h2 = opioid_rate_fraction(0.0, 2.0)
+    assert opioid_controller_fraction(10.0, 0.0, c50_factor=float("nan")) == pytest.approx(c_m10, rel=1e-12)
+    assert opioid_rate_fraction(0.0, 2.0, c50_factor=float("nan")) == pytest.approx(r_h2, rel=1e-12)
+    c_neg = opioid_controller_fraction(10.0, 0.0, c50_factor=-1.0)
+    r_inf = opioid_rate_fraction(0.0, 2.0, c50_factor=float("inf"))
+    assert 0.0 < c_neg < c_m10
+    assert r_h2 < r_inf <= 1.0
 
-    # Engine-level: sub-anesthetic sevoflurane and midazolam potentiate morphine hypercapnic depression
-    # beyond both morphine alone and each co-agent alone.
+    # RespiratoryModel HVR stays unshifted when opioid_hvr_fraction is passed separately.
+    pt = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
+    c50_fac = RespiratoryModel._anesthetic_opioid_c50_factor(0.0, 0.25)
+    unshifted = opioid_controller_fraction(12.0, 0.0)
+    shifted = opioid_controller_fraction(12.0, 0.0, c50_factor=c50_fac)
+    assert shifted < unshifted
+
+    def _step_hvr_drive(hvr_frac: float | None) -> float:
+        rm = RespiratoryModel(pt)
+        for _ in range(120):
+            rm.state.pa_co2 = rm.state.p_alveolar_co2 = 40.0
+            rm.state.p_arterial_o2 = 48.0
+            st = rm.step(
+                1.0,
+                ce_prop=0.0,
+                ce_remi=0.0,
+                mac_sevo=0.25,
+                fio2=0.14,
+                opioid_controller_fraction=shifted,
+                opioid_hvr_fraction=hvr_frac,
+            )
+        return float(st.mv)
+
+    assert _step_hvr_drive(unshifted) > _step_hvr_drive(None)
+
+
+@pytest.mark.clinical
+def test_sevoflurane_and_midazolam_potentiate_morphine_respiratory_depression(
+    engine_factory, advance_time,
+):
+    """Sub-anesthetic sevoflurane and midazolam potentiate morphine hypercapnic ventilatory
+    depression supra-additively relative to single-agent reductions (Olofsen 2010; Dahan 2001)."""
     base_awake = engine_factory(
         config=SimulationConfig(mode="awake", rng_seed=1),
         start=True, age=35.0, weight=70.0, height=175.0, sex="male",
@@ -1520,35 +1550,8 @@ def test_morphine_and_hydromorphone_anesthetic_respiratory_synergy_and_additive_
     assert mv_morph < mv_base - 0.3
     assert mv_morph_sevo < min(mv_morph, mv_sevo_only) - 0.15
     assert mv_morph_midaz < min(mv_morph, mv_midaz_only) - 0.15
-    # Verify supra-additive drop relative to single-agent reductions.
     assert (mv_base - mv_morph_sevo) > (mv_base - mv_morph) + (mv_base - mv_sevo_only)
     assert (mv_base - mv_morph_midaz) > (mv_base - mv_morph) + (mv_base - mv_midaz_only)
-
-    # RespiratoryModel HVR stays unshifted when opioid_hvr_fraction is passed separately from shifted controller fraction.
-    pt = Patient(age=40.0, weight=70.0, height=170.0, sex="male")
-    c50_fac = RespiratoryModel._anesthetic_opioid_c50_factor(0.0, 0.25)
-    unshifted = opioid_controller_fraction(12.0, 0.0)
-    shifted = opioid_controller_fraction(12.0, 0.0, c50_factor=c50_fac)
-    assert shifted < unshifted
-
-    def _step_hvr_drive(hvr_frac: float | None) -> float:
-        rm = RespiratoryModel(pt)
-        for _ in range(120):
-            rm.state.pa_co2 = rm.state.p_alveolar_co2 = 40.0
-            rm.state.p_arterial_o2 = 48.0
-            st = rm.step(
-                1.0,
-                ce_prop=0.0,
-                ce_remi=0.0,
-                mac_sevo=0.25,
-                fio2=0.14,
-                opioid_controller_fraction=shifted,
-                opioid_hvr_fraction=hvr_frac,
-            )
-        return float(st.mv)
-
-    # Separating unshifted HVR from shifted hypercapnic controller avoids double-depressing hypoxic rescue.
-    assert _step_hvr_drive(unshifted) > _step_hvr_drive(None)
 
 
 @pytest.mark.clinical
@@ -1560,9 +1563,23 @@ def test_nitrous_oxide_hypoxic_ventilatory_depression_matches_literature():
 
     def _hvr(*, mac_n2o: float = 0.0, mac_sevo: float = 0.0) -> float:
         rm = RespiratoryModel(pt)
+        base_mv = 0.0
+        for _ in range(180):
+            rm.state.pa_co2 = rm.state.p_alveolar_co2 = 40.0
+            rm.state.p_arterial_o2 = 120.0
+            rm.state.p_alveolar_o2 = 125.0
+            base_mv = rm.step(
+                1.0, ce_prop=0.0, ce_remi=0.0, mac_sevo=mac_sevo, mac_n2o=mac_n2o, fio2=0.5,
+            ).mv
+        hyp_mv = 0.0
         for _ in range(90):
-            drive = rm._step_hypoxic_control(1.0, 0.0, mac_sevo, mac_n2o=mac_n2o, pao2_override=48.0)
-        return float(drive)
+            rm.state.pa_co2 = rm.state.p_alveolar_co2 = 40.0
+            rm.state.p_arterial_o2 = 48.0
+            rm.state.p_alveolar_o2 = 53.0
+            hyp_mv = rm.step(
+                1.0, ce_prop=0.0, ce_remi=0.0, mac_sevo=mac_sevo, mac_n2o=mac_n2o, fio2=0.14,
+            ).mv
+        return float(hyp_mv - base_mv)
 
     h0 = _hvr()
     r_01 = _hvr(mac_n2o=0.10) / h0
@@ -1640,3 +1657,61 @@ def test_nociceptive_respiratory_drive_stimulates_spontaneous_ventilation(engine
     for bad in (float("nan"), float("inf"), -2.0):
         st = rm.step(1.0, ce_prop=0.0, ce_remi=0.0, nociceptive_drive=bad)
         assert math.isfinite(st.mv) and math.isfinite(st.pa_co2)
+
+
+@pytest.mark.invariant
+def test_respiration_extreme_inputs_huge_dt_and_blood_gas_nonfinite_content(patient):
+    """RespiratoryModel.step bounds extreme N2O uptake, lung volume, and dt cleanly, and
+    po2_and_sat_from_content rejects non-finite O2 content with ValueError."""
+    rm_inf = RespiratoryModel(patient)
+    st_inf = rm_inf.step(
+        1e9, ce_prop=0.0, ce_remi=0.0,
+        n2o_uptake_l_min=math.inf, lung_volume_l=1e308, vq_mismatch=0.5,
+    )
+    assert math.isfinite(st_inf.pa_co2) and st_inf.pa_co2 > 0.0
+    assert math.isfinite(st_inf.p_arterial_o2) and st_inf.p_arterial_o2 >= 0.0
+    assert math.isfinite(st_inf.sao2) and 0.0 <= st_inf.sao2 <= 100.0
+
+    # Extreme finite inputs clamp identically to the 50.0 ceilings.
+    rm_a, rm_b = RespiratoryModel(patient), RespiratoryModel(patient)
+    st_a = rm_a.step(
+        1.0, ce_prop=0.0, ce_remi=0.0,
+        n2o_uptake_l_min=1e308, lung_volume_l=1e308, vq_mismatch=0.5,
+    )
+    st_b = rm_b.step(
+        1.0, ce_prop=0.0, ce_remi=0.0,
+        n2o_uptake_l_min=50.0, lung_volume_l=50.0, vq_mismatch=0.5,
+    )
+    assert st_a.pa_co2 == pytest.approx(st_b.pa_co2, abs=1e-9)
+    assert st_a.p_arterial_o2 == pytest.approx(st_b.p_arterial_o2, abs=1e-9)
+
+    for bad_content in (math.inf, -math.inf, math.nan):
+        with pytest.raises(ValueError, match="O2 content must be finite"):
+            po2_and_sat_from_content(bad_content, 14.0, 27.0, 40.0)
+    assert po2_and_sat_from_content(0.0, 14.0, 27.0, 40.0) == (0.0, 0.0)
+    assert po2_and_sat_from_content(-0.01, 14.0, 27.0, 40.0) == (0.0, 0.0)
+
+
+@pytest.mark.invariant
+def test_airway_crisis_repeated_activate_esophageal_resets_mechanics():
+    """Repeated activate_esophageal resets _exp_trough_vol and other esophageal mechanics state."""
+    from anasim.physiology.airway_crisis import AirwayCrisisModel
+
+    crisis = AirwayCrisisModel()
+    crisis.activate_esophageal(gastric_co2_mmhg=15.0, vent_breath_count=2)
+    crisis.esophageal_mech.volume = 0.35
+    crisis.esophageal_mech._exp_trough_vol = 0.20
+    crisis.esophageal_mech._unrefilled_absorption_l = 0.12
+    crisis.esophageal_mech._prev_ee_excess_l = 0.08
+    crisis.esophageal_breaths_delivered = 4
+
+    crisis.activate_esophageal(gastric_co2_mmhg=10.0, vent_breath_count=5)
+    assert crisis.esophageal_mech._exp_trough_vol is None
+    assert crisis.esophageal_mech._unrefilled_absorption_l == 0.0
+    assert crisis.esophageal_mech._prev_ee_excess_l is None
+    assert crisis.esophageal_mech.volume == 0.0
+    assert crisis.esophageal_breaths_delivered == 0
+    assert crisis.esophageal_co2_mmhg == 10.0
+
+    with pytest.raises(ValueError):
+        crisis.activate_esophageal(vent_breath_count=True)

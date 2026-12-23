@@ -1,5 +1,6 @@
 import copy
 import sys
+import weakref
 from dataclasses import astuple, replace
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from anasim.physiology.disturbances import PROFILE_SPECS
 
 DEFAULT_PATIENT: dict[str, Any] = dict(age=40, weight=70, height=170, sex="male")
 _STEADY_STATE_CACHE: dict[tuple[Any, ...], SimulationEngine | None] = {}
-_SCENARIO_PREPARE_CACHE: dict[tuple[Any, ...], SimulationEngine] = {}
+_SCENARIO_PREPARE_CACHE: dict[tuple[Any, ...], tuple[SimulationEngine, tuple[tuple[str, bool, Any], ...]]] = {}
 _SEED0_ARR_STATE = np.random.default_rng([0, 2]).bit_generator.state
 
 
@@ -100,15 +101,50 @@ def _cache_web_steady_state_engines():
             repr(PROFILE_SPECS["stim_intubation_pulse"]),
         )
         template = _SCENARIO_PREPARE_CACHE.get(key)
+        closure = getattr(self.setup_engine, "__closure__", None) or ()
         if template is None:
             orig_prepare(self, engine)
-            _SCENARIO_PREPARE_CACHE[key] = copy.deepcopy(engine)
+            closure_state = []
+            for cell in closure:
+                val = cell.cell_contents
+                if isinstance(val, weakref.WeakKeyDictionary):
+                    closure_state.append(
+                        ("weakkey", engine in val, copy.deepcopy(val.get(engine)))
+                    )
+                else:
+                    closure_state.append(("value", False, copy.deepcopy(val)))
+            _SCENARIO_PREPARE_CACHE[key] = (copy.deepcopy(engine), tuple(closure_state))
             return
-        clone = copy.deepcopy(template)
+        cached_engine, saved_closure = template
+        clone = copy.deepcopy(cached_engine)
         if engine.config.rng_seed is None:
             _reseed_engine_rngs(clone)
         engine.__dict__.clear()
         engine.__dict__.update(clone.__dict__)
+        for cell, (kind, present, saved) in zip(closure, saved_closure, strict=True):
+            if kind == "weakkey":
+                mapping = cell.cell_contents
+                if isinstance(mapping, weakref.WeakKeyDictionary):
+                    if present:
+                        mapping[engine] = copy.deepcopy(saved)
+                    else:
+                        mapping.pop(engine, None)
+            else:
+                cur = cell.cell_contents
+                restored = copy.deepcopy(saved)
+                if isinstance(cur, list) and isinstance(restored, list):
+                    cur[:] = restored
+                elif isinstance(cur, dict) and isinstance(restored, dict):
+                    cur.clear()
+                    cur.update(restored)
+                elif isinstance(cur, set) and isinstance(restored, set):
+                    cur.clear()
+                    cur.update(restored)
+                elif hasattr(cur, "__dict__") and type(cur) is type(restored):
+                    cur.__dict__.clear()
+                    cur.__dict__.update(restored.__dict__)
+                else:
+                    cell.cell_contents = restored
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(anasim_web, "SimulationEngine", _build_engine)

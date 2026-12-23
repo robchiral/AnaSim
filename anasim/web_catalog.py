@@ -23,6 +23,7 @@ def catalog_data() -> dict:
                 "category": spec.category if spec.category is not None else ("crisis" if spec.surgery else "routine"),
                 "start_mode": spec.start_mode,
                 "maint_type": spec.maint_type,
+                "arterial_line": spec.arterial_line,
                 "central_line": spec.central_line,
             }
             for spec in SCENARIO_REGISTRY

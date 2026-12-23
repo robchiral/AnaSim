@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -22,9 +23,10 @@ from anasim.patient.pk_models import (
 )
 
 
+@pytest.mark.invariant
 def test_anasim_runtime_has_no_scipy_imports():
     """Runtime anasim package and browser worker must stay free of scipy imports."""
-    root = Path("anasim")
+    root = Path(__file__).resolve().parents[1] / "anasim"
     offenders: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -92,8 +94,40 @@ def test_expm_matches_scipy_across_scales_and_pk_matrices():
 
 
 @pytest.mark.invariant
-def test_brentq_matches_scipy_and_checks_brackets():
-    """Brent root finder matches scipy.optimize.brentq and validates brackets cleanly."""
+def test_expm_scaling_trace_and_overflow_edge_cases():
+    """expm guards large trace shifts, balances extreme off-diagonal scales, and avoids int8 overflow at N >= 256."""
+    a_big = np.array([[-500.0, 1.0], [0.0, -500.0]])
+    out_big = expm(a_big)
+    assert np.all(np.isfinite(out_big))
+    assert out_big[0, 0] == pytest.approx(0.0, abs=1e-12)
+
+    out_1x1 = expm(np.array([[-800.0]]))
+    assert np.all(np.isfinite(out_1x1)) and out_1x1[0, 0] == pytest.approx(0.0, abs=1e-12)
+
+    a_ext = np.array([[-1.0, 1e12, 0.0], [1e-12, -2.0, 1e8], [0.0, 1e-8, -3.0]])
+    np.testing.assert_allclose(expm(a_ext), scipy_expm(a_ext), rtol=1e-7, atol=1e-12)
+
+    # Large off-diagonal nilpotent-shifted Jordan block does not underflow/overflow during squaring.
+    a_jordan = np.array([[-100.0, 1e6], [0.0, -100.0]])
+    np.testing.assert_allclose(expm(a_jordan), scipy_expm(a_jordan), rtol=1e-7, atol=1e-12)
+
+    # Negative-trace balanced matrix must not prematurely underflow to 0.0 before unbalancing.
+    a_bal = np.array([[-300.0, 1e12, 0.0], [0.0, -300.0, 1e12], [0.0, 0.0, -300.0]])
+    got_b = expm(a_bal)
+    ref_b = scipy_expm(a_bal)
+    assert got_b[0, 2] > 0.0
+    np.testing.assert_allclose(got_b, ref_b, rtol=1e-6, atol=0.0)
+
+    # Overflow squaring keeps non-zero entries at N >= 256 without int8 wrap-around.
+    big = np.full((256, 256), 0.01)
+    big[0, 0] = 800.0
+    exp_big = expm(big)
+    assert not np.any(exp_big == 0.0) and np.isinf(exp_big[0, 0])
+
+
+@pytest.mark.invariant
+def test_brentq_matches_scipy_and_guards_invalid_inputs():
+    """Brent root finder matches scipy.optimize.brentq and rejects invalid brackets or NaN inputs."""
     cases = [
         (lambda x: x**3 - 2.0 * x - 5.0, 1.0, 3.0),
         (lambda x: math.exp(-x) - x, 0.0, 2.0),
@@ -107,15 +141,22 @@ def test_brentq_matches_scipy_and_checks_brackets():
 
     assert brentq(lambda x: x - 2.0, 2.0, 5.0) == 2.0
     assert brentq(lambda x: x - 5.0, 2.0, 5.0) == 5.0
+    assert brentq(lambda x: x - 1.25, 0.0, 2.0, rtol=1e-15) == pytest.approx(1.25, abs=1e-12)
     with pytest.raises(ValueError, match="different signs"):
         brentq(lambda x: x * x + 1.0, 0.0, 2.0)
     with pytest.raises(RuntimeError, match="converge"):
         brentq(lambda x: x - 0.5, 0.0, 10.0, maxiter=1)
+    with pytest.raises(ValueError):
+        brentq(lambda x: x - 1.0, float("nan"), 2.0)
+    with pytest.raises(ValueError):
+        brentq(lambda x: x - 0.5, False, True)
+    with pytest.raises(ValueError):
+        brentq(lambda x: float("nan") if x > 0.5 else x - 1.0, 0.0, 2.0)
 
 
 @pytest.mark.invariant
-def test_minimize_bounded_matches_lbfgsb_on_interior_and_bound_optima():
-    """Projected BFGS matches L-BFGS-B for smooth 2D interior and box-constrained problems."""
+def test_minimize_bounded_matches_lbfgsb_and_handles_edge_cases():
+    """Projected BFGS matches L-BFGS-B on smooth 2D problems and guards empty, negative, large, narrow, and invalid inputs."""
     def bowl(x: np.ndarray) -> float:
         return 3.0 * (x[0] - 0.82) ** 2 + 1.5 * (x[1] - 1.35) ** 2 + 0.4 * (x[0] - 0.82) * (x[1] - 1.35)
 
@@ -130,20 +171,7 @@ def test_minimize_bounded_matches_lbfgsb_on_interior_and_bound_optima():
     ref_c = scipy_minimize(bowl, (1.2, 0.5), bounds=bounds_clipped, method="L-BFGS-B").x
     np.testing.assert_allclose(got_c, ref_c, atol=1e-7)
 
-
-@pytest.mark.invariant
-def test_expm_large_trace_and_minimize_bounded_edge_cases():
-    """expm guards huge trace shifts against overflow; minimize_bounded handles n=0, large scales, and negative minima."""
-    a_big = np.array([[-500.0, 1.0], [0.0, -500.0]])
-    out_big = expm(a_big)
-    assert np.all(np.isfinite(out_big))
-    assert out_big[0, 0] == pytest.approx(0.0, abs=1e-12)
-
-    out_1x1 = expm(np.array([[-800.0]]))
-    assert np.all(np.isfinite(out_1x1)) and out_1x1[0, 0] == pytest.approx(0.0, abs=1e-12)
-
-    x_empty = minimize_bounded(lambda x: 4.2, [], [])
-    assert x_empty.size == 0
+    assert minimize_bounded(lambda x: 4.2, [], []).size == 0
 
     # Objective crosses zero toward a negative minimum; solver must not stop early at f(x) <= ftol.
     x_neg = minimize_bounded(lambda x: float((x[0] - 3.0) ** 2 - 10.0), [0.0], [(0.0, 10.0)])
@@ -152,28 +180,6 @@ def test_expm_large_trace_and_minimize_bounded_edge_cases():
     # Large-coordinate objective uses scaled finite-difference steps.
     x_hi = minimize_bounded(lambda x: float(((x[0] - 1.25e5) / 1e3) ** 2), [1.0e5], [(0.5e5, 2.0e5)])
     assert x_hi[0] == pytest.approx(1.25e5, rel=1e-5)
-
-
-@pytest.mark.invariant
-def test_expm_extreme_offdiagonal_scaling_matches_reference():
-    """_balance_pow2 accurately balances extreme 1e12 off-diagonal scaling without diagonal drift."""
-    a_ext = np.array([[-1.0, 1e12, 0.0], [1e-12, -2.0, 1e8], [0.0, 1e-8, -3.0]])
-    got = expm(a_ext)
-    ref = scipy_expm(a_ext)
-    np.testing.assert_allclose(got, ref, rtol=1e-7, atol=1e-12)
-
-    # Large off-diagonal nilpotent-shifted Jordan block does not underflow/overflow during squaring.
-    a_jordan = np.array([[-100.0, 1e6], [0.0, -100.0]])
-    got_j = expm(a_jordan)
-    ref_j = scipy_expm(a_jordan)
-    np.testing.assert_allclose(got_j, ref_j, rtol=1e-7, atol=1e-12)
-
-    # Negative-trace balanced matrix must not prematurely underflow to 0.0 before unbalancing.
-    a_bal = np.array([[-300.0, 1e12, 0.0], [0.0, -300.0, 1e12], [0.0, 0.0, -300.0]])
-    got_b = expm(a_bal)
-    ref_b = scipy_expm(a_bal)
-    assert got_b[0, 2] > 0.0
-    np.testing.assert_allclose(got_b, ref_b, rtol=1e-6, atol=0.0)
 
     # Narrow box constraints (span <= 1e-8) still locate interior optima without boundary trapping.
     for span in (1e-8, 1e-12):
@@ -188,21 +194,6 @@ def test_expm_extreme_offdiagonal_scaling_matches_reference():
             [(1.0, 1.0 + span)],
         )
         assert abs(x_narrow[0] - target) < 0.05 * span
-
-
-@pytest.mark.invariant
-def test_solver_nan_guards_and_arterial_lag_dt_invariance():
-    """brentq/minimize_bounded reject or avoid NaN poisoning, advance_arterial_lag is dt-invariant,
-    commit_arterial_step freezes arterial values at zero circulation, and expm overflow squaring stays safe at N >= 256."""
-    from anasim.core.utils import advance_arterial_lag, commit_arterial_step
-
-    with pytest.raises(ValueError):
-        brentq(lambda x: x - 1.0, float("nan"), 2.0)
-    with pytest.raises(ValueError):
-        brentq(lambda x: x - 0.5, False, True)
-    with pytest.raises(ValueError):
-        brentq(lambda x: float("nan") if x > 0.5 else x - 1.0, 0.0, 2.0)
-    assert brentq(lambda x: x - 1.25, 0.0, 2.0, rtol=1e-15) == pytest.approx(1.25, abs=1e-12)
 
     x_nan = minimize_bounded(
         lambda x: float("nan") if x[0] > 1.5 else float((x[0] - 0.8) ** 2),
@@ -222,26 +213,64 @@ def test_solver_nan_guards_and_arterial_lag_dt_invariance():
         with pytest.raises(ValueError):
             minimize_bounded(lambda x: float(x[0] ** 2), bad_x0, bad_bounds)
 
-    # Exact closed-form arterial transit lag matches across fine vs coarse dt (including 1e-10 ramps).
-    val_fine = 0.0
-    for _ in range(10):
-        val_fine = advance_arterial_lag(val_fine, 10.0, 10.0, 0.5, 0.8, 8.0)
-    val_coarse = advance_arterial_lag(0.0, 10.0, 10.0, 5.0, 0.8, 8.0)
-    assert val_fine == pytest.approx(val_coarse, rel=1e-12, abs=1e-12)
-    assert 0.0 < val_fine < 10.0
 
-    tiny_fine = 0.0
-    for i in range(20):
-        tiny_fine = advance_arterial_lag(tiny_fine, i * 1e-10 / 20.0, (i + 1) * 1e-10 / 20.0, 0.1, 0.01, 8.0)
-    tiny_coarse = advance_arterial_lag(0.0, 0.0, 1e-10, 2.0, 0.01, 8.0)
-    assert tiny_fine == pytest.approx(tiny_coarse, rel=1e-3)
+@pytest.mark.invariant
+def test_expm_overflow_block_preserves_decoupled_finite_block_and_silent_unbalance():
+    """Overflowing mixed-sign blocks do not halt squaring of decoupled finite blocks,
+    and _unbalance suppresses RuntimeWarning on extreme scale ratios."""
+    finite_block = np.array([[-0.5, 0.3], [0.2, -0.7]])
+    block_diag = np.zeros((4, 4), dtype=float)
+    block_diag[:2, :2] = np.array([[800.0, 800.0], [-800.0, 800.0]])
+    block_diag[2:, 2:] = finite_block
 
-    # Zero circulation freezes arterial state across instantaneous central steps.
-    assert commit_arterial_step(4.0, 4.0, 7.0, circulation=0.0) == pytest.approx(4.0)
-    assert commit_arterial_step(4.0, 4.0, 7.0, circulation=1.0) == pytest.approx(7.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        got = expm(block_diag)
+        scale_mat = np.array([[100.0, 1e300], [1e-300, 100.0]])
+        got_scaled = expm(scale_mat)
 
-    # Overflow squaring keeps non-zero entries at N >= 256 without int8 wrap-around.
-    big = np.full((256, 256), 0.01)
-    big[0, 0] = 800.0
-    exp_big = expm(big)
-    assert not np.any(exp_big == 0.0) and np.isinf(exp_big[0, 0])
+    np.testing.assert_allclose(got[2:, 2:], scipy_expm(finite_block), rtol=1e-10, atol=1e-10)
+    np.testing.assert_array_equal(got[:2, 2:], 0.0)
+    np.testing.assert_array_equal(got[2:, :2], 0.0)
+    assert math.isinf(got_scaled[0, 1])
+    assert got_scaled[0, 0] == pytest.approx(math.exp(100.0) * math.cosh(1.0), rel=1e-10)
+
+
+@pytest.mark.invariant
+def test_minimize_bounded_tight_and_extreme_boxes_converge_cleanly():
+    """minimize_bounded handles sub-4e-14 boxes near zero, ULP-scale boxes at 1e10, and [-1e308, 1e308]."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+
+        # Tight box near zero (span < 4e-14).
+        span_zero = 2e-14
+        target_zero = 1.1e-14
+        x_zero = minimize_bounded(
+            lambda x: float(((x[0] - target_zero) / span_zero) ** 2),
+            [0.2e-14],
+            [(0.0, span_zero)],
+        )
+        assert math.isfinite(x_zero[0])
+        assert abs(x_zero[0] - target_zero) < 0.05 * span_zero
+
+        # Tight box at 1e10 near float64 ULP resolution.
+        base = 1e10
+        ulp_base = math.ulp(base)
+        span_hi = 20.0 * ulp_base
+        target_hi = base + 0.6 * span_hi
+        x_hi = minimize_bounded(
+            lambda x: float(((x[0] - target_hi) / span_hi) ** 2),
+            [base + 0.1 * span_hi],
+            [(base, base + span_hi)],
+        )
+        assert math.isfinite(x_hi[0])
+        assert abs(x_hi[0] - target_hi) <= 2.0 * ulp_base
+
+        # Full-range finite box whose hi - lo would overflow float64.
+        x_wide = minimize_bounded(
+            lambda x: float((x[0] - 1.5) ** 2),
+            [5.0],
+            [(-1e308, 1e308)],
+        )
+        assert math.isfinite(x_wide[0])
+        assert x_wide[0] == pytest.approx(1.5, abs=1e-6)

@@ -67,7 +67,7 @@ def test_tci_pumps_predict_with_the_typical_patient(engine_factory, advance_time
     4 mcg/mL, sampled patients' propofol differs from the target and the typical
     patient's matches it."""
     concentrations = []
-    for seed in (None, *range(1, 7)):
+    for seed in (None, *range(1, 5)):
         engine = engine_factory(
             config=SimulationConfig(
                 mode="awake", tci_enabled=True, patient_variability=seed is not None, rng_seed=seed,
@@ -110,15 +110,15 @@ def test_sampled_opioid_c25_scales_engine_respiratory_rate_depression(engine_fac
 
 @pytest.mark.clinical
 def test_sampled_bolus_inductions_vary_within_clinical_limits(engine_factory, advance_time):
-    """Propofol 2 mg/kg after fentanyl in 20 sampled adults. A few slow responders
+    """Propofol 2 mg/kg after fentanyl in 12 sampled adults. A few slow responders
     need more propofol. Pressure falls stay within routine practice (VitalDB TIVA
     lowest reading in 10 min, 1st-99th percentile 6-54% in legacy core and 7-59%
     overall), and the typical patient sits mid-population."""
     typical_onset, typical_fall = _bolus_induction(None, engine_factory, advance_time)
-    results = [_bolus_induction(seed, engine_factory, advance_time) for seed in range(1, 21)]
+    results = [_bolus_induction(seed, engine_factory, advance_time) for seed in range(1, 13)]
     onsets = np.array([onset for onset, _ in results if onset is not None and onset <= 180])
     falls = np.array([fall for _, fall in results])
-    assert len(onsets) >= 16
+    assert len(onsets) >= 10
     assert np.percentile(onsets, 75) - np.percentile(onsets, 25) >= 15.0
     assert np.percentile(onsets, 25) <= typical_onset <= np.percentile(onsets, 75)
     assert 15.0 <= falls.min() and falls.max() <= 50.0

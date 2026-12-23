@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
 class HemodynamicConfig:
     """Parameters for HemodynamicModel. Sources are in docs/REFERENCES.md."""
 
@@ -228,6 +228,16 @@ class HemodynamicConfig:
     # opioid-potentiated collapse emerges at high cardiac-anesthesia fentanyl doses
     # (Heikkilä 1984).
     midazolam_cv_c50: float = 115.0  # ng/mL
+    midazolam_cv_gamma: float = 1.5
+    midazolam_symp_tpr: float = 0.20
+    midazolam_direct_tpr: float = 0.02
+    midazolam_venous_gain: float = 0.55
+    midazolam_venous_overlap_p: float = 2.2
+    midazolam_high_opioid_c50: float = 14.0  # ng/mL remifentanil equivalent
+    midazolam_high_opioid_tpr: float = 0.14
+    midazolam_high_opioid_pooling: float = 0.45
+    midazolam_baro_brady_depth: float = 0.60
+    midazolam_baro_tachy_depth: float = 0.45
 
     # Dexmedetomidine biphasic alpha-2A (central sympatholysis) and alpha-2B
     # (peripheral vasoconstriction) hemodynamics: Ebert 2000, Bloor 1992,
@@ -244,19 +254,9 @@ class HemodynamicConfig:
     dex_nore_depth: float = 0.55  # Endogenous NE withdrawal enhancing exogenous alpha-1 sensitivity
     dex_vasc_c50: float = 2.95  # ng/mL peripheral alpha-2B vasoconstriction (ce_vasc; Colin 2017b EC50_Hyper 2.66)
     dex_vasc_gamma: float = 1.80
-    dex_vasc_svr_emax: float = 1.92  # Direct smooth-muscle SVR gain (Ebert +67%, Snapir +59%, Bloor +100% bolus)
-    dex_vasc_venous_fraction: float = 0.48  # Alpha-2B venoconstriction (Ebert CVP +3.7, PCWP +5 mmHg)
-    dex_vasc_pvr_emax: float = 1.75  # Pulmonary vasoconstriction (Ebert PVR +155%, MPAP +44%)
-    midazolam_cv_gamma: float = 1.5
-    midazolam_symp_tpr: float = 0.20
-    midazolam_direct_tpr: float = 0.02
-    midazolam_venous_gain: float = 0.55
-    midazolam_venous_overlap_p: float = 2.2
-    midazolam_high_opioid_c50: float = 14.0  # ng/mL remifentanil equivalent
-    midazolam_high_opioid_tpr: float = 0.14
-    midazolam_high_opioid_pooling: float = 0.45
-    midazolam_baro_brady_depth: float = 0.60
-    midazolam_baro_tachy_depth: float = 0.45
+    dex_vasc_svr_emax: float = 1.92  # Direct smooth-muscle SVR gain (Ebert 2000 +67%, Snapir 2006 +59%, Bloor 1992 +100% bolus)
+    dex_vasc_venous_fraction: float = 0.48  # Alpha-2B venoconstriction (Ebert 2000 CVP +3.7, PCWP +5 mmHg)
+    dex_vasc_pvr_emax: float = 1.75  # Pulmonary vasoconstriction (Ebert 2000 PVR +155%, MPAP +44%)
     # Etomidate cardiovascular PD: preserves baroreflex (Ebert 1992) and minimal
     # fall alone at 0.3 mg/kg (Gooding and Corssen 1977), with rapid direct arterial
     # relaxation on hypothermic CPB (Boer 1991) and slower-equilibrating MAP lag
@@ -274,12 +274,12 @@ class HemodynamicConfig:
     etomidate_high_dose_sv: float = 0.14
     etomidate_anesthetic_overlap_p: float = 4.0  # Strong sub-additive overlap with propofol/sevoflurane TPR and SV
     etomidate_age_sensitivity: float = 0.016  # fractional sensitivity gain per year above 45
-    # Propofol's resistance effect and venous pooling scale with pre-induction
+    # Anesthetic sympatholytic resistance and venous pooling (propofol, sevoflurane,
+    # midazolam, etomidate-opioid, and dexmedetomidine) scale with pre-induction
     # MAP around the reference (fractional gain per mmHg), since higher pressure
-    # reflects more sympathetic tone. The maximum MAP fall rose 0.44 points per
-    # mmHg of baseline in Morley 2010 (n=130; the reference is their mean), about
-    # 0.33 after correcting for regression to the mean; VitalDB TIVA cases show
-    # the same slope.
+    # reflects more sympathetic tone. Calibrated to propofol in Morley 2010 (n=130;
+    # maximum MAP fall rose 0.44 points per mmHg of baseline around their 97 mmHg
+    # mean, ~0.33 after correcting for regression to the mean) and VitalDB TIVA cases.
     propofol_baseline_sensitivity: float = 0.018
     propofol_baseline_map_ref: float = 97.0
     propofol_baseline_gain_range: tuple[float, float] = (0.5, 1.5)

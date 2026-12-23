@@ -56,6 +56,8 @@ _ENDOGENOUS_REDUCTASE_PER_MIN = 0.0012
 _MB_REDUCTASE_MAX_PER_MIN = 0.042
 _MB_EC50_UG_ML = 0.25
 MAX_METHYLENE_BLUE_MG_KG = 7.0
+_MAX_CUMULATIVE_MB_MG = 1e9
+_MAX_OPTICAL_LOAD_MG_KG = 1e6
 
 
 def methylene_blue_vasoplegia_svr_factor(methylene_blue_ce: float, vasoplegia_severity: float = 1.0) -> float:
@@ -93,7 +95,7 @@ class MethemoglobinModel:
     """Tracks arterial and systemic methemoglobin fraction and methylene blue rescue."""
 
     def __init__(self, weight_kg: float = 70.0) -> None:
-        self.weight_kg = max(1.0, float(weight_kg))
+        self.weight_kg = clamp(finite_number("weight_kg", weight_kg), 1.0, 400.0)
         self._max_mb_mg = MAX_METHYLENE_BLUE_MG_KG * self.weight_kg
         self.methb_fraction = 0.0  # 0.0 at rest (zero perturbation unless triggered); up to 0.85
         self._arterial_methb = 0.0
@@ -152,9 +154,10 @@ class MethemoglobinModel:
 
     @staticmethod
     def _optical_dip_for_load(load_mg_kg: float) -> float:
-        if load_mg_kg <= 0.0:
+        load = saturate_nonneg(load_mg_kg, _MAX_OPTICAL_LOAD_MG_KG)
+        if load <= 0.0:
             return 0.0
-        return clamp(60.0 * (load_mg_kg / (load_mg_kg + 0.75)), 0.0, 65.0)
+        return clamp(60.0 * (load / (load + 0.75)), 0.0, 65.0)
 
     def dilute_red_cells(
         self, prev_rbc_ml: float, added_donor_rbc_ml: float, *, circulation: float | None = None,
@@ -314,7 +317,10 @@ class MethemoglobinModel:
         dose_val = finite_number("methylene blue dose", dose_mg)
         if dose_val <= 0.0:
             return
-        self.cumulative_mb_mg += dose_val
+        self.cumulative_mb_mg = min(
+            _MAX_CUMULATIVE_MB_MG,
+            self.cumulative_mb_mg + min(dose_val, _MAX_CUMULATIVE_MB_MG),
+        )
         # IV methylene blue causes a large transient optical SpO2 dip lasting ~4-5 min
         # (Kessler 1986: 99% -> 65% after 100 mg IV in 91 kg, 5 min recovery; Rong 2019:
         # n=103, 100 mg IV, median nadir 51%, median 49% relative drop [IQR 37-81%], duration 285 s).
@@ -323,10 +329,14 @@ class MethemoglobinModel:
             if circulation is None or not math.isfinite(circulation)
             else clamp01(circulation)
         )
-        dose_mg_kg = dose_val / self.weight_kg
+        dose_mg_kg = min(dose_val / self.weight_kg, _MAX_OPTICAL_LOAD_MG_KG)
         prev_load = self._mb_optical_load_mg_kg
-        self._mb_optical_load_mg_kg += dose_mg_kg * circ
-        self._pending_mb_optical_load_mg_kg += dose_mg_kg * (1.0 - circ)
+        self._mb_optical_load_mg_kg = min(
+            _MAX_OPTICAL_LOAD_MG_KG, self._mb_optical_load_mg_kg + dose_mg_kg * circ,
+        )
+        self._pending_mb_optical_load_mg_kg = min(
+            _MAX_OPTICAL_LOAD_MG_KG, self._pending_mb_optical_load_mg_kg + dose_mg_kg * (1.0 - circ),
+        )
         self._arterial_mb_optical_load = max(
             0.0,
             commit_arterial_step(self._arterial_mb_optical_load, prev_load, self._mb_optical_load_mg_kg, circ),

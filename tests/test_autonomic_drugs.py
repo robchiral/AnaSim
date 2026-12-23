@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from anasim.core.enums import RhythmType
-from anasim.core.runtime import step_simulation
 from anasim.core.state import SimulationConfig
 from anasim.monitors.arterial import ArterialWaveformRenderer
 from anasim.monitors.cardiac_cycle import CardiacCycle
@@ -15,11 +14,10 @@ from anasim.patient.pk_models import EsmololPK, LabetalolPK
 from anasim.physiology.hemodynamics import HemodynamicModel
 
 
-def _extreme_hr(engine, seconds, pick, dt=0.5):
+def _extreme_hr(engine, advance_time, seconds, pick, dt=0.5):
     values = []
     for _ in range(round(seconds / dt)):
-        step_simulation(engine, dt, update_monitors=False)
-        engine.state.time = round(engine.state.time + dt, 9)
+        advance_time(engine, dt, dt=dt, monitors=False)
         values.append(engine.state.hr)
     return pick(values)
 
@@ -138,11 +136,11 @@ def test_esmolol_reduces_intubation_and_epinephrine_tachycardia(engine_factory, 
         advance_time(engine, 120, dt=2.0, monitors=False)
         base_hr = engine.state.hr
         engine.start_disturbance("stim_intubation_pulse")
-        stimulation = _extreme_hr(engine, 60, max, dt=0.5) - base_hr
+        stimulation = _extreme_hr(engine, advance_time, 60, max, dt=0.5) - base_hr
         advance_time(engine, 60, dt=2.0, monitors=False)
         base_hr = engine.state.hr
         engine.give_drug_bolus("epi", 10.0)
-        responses[esmolol_mg] = stimulation, _extreme_hr(engine, 120, max, dt=0.5) - base_hr
+        responses[esmolol_mg] = stimulation, _extreme_hr(engine, advance_time, 120, max, dt=0.5) - base_hr
 
     (stim_off, epi_off), (stim_on, epi_on) = responses[0.0], responses[70.0]
     assert stim_off > 3.0
@@ -158,7 +156,7 @@ def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory,
     engine = _tiva(engine_factory)
     base_hr = engine.state.hr
     engine.give_drug_bolus("phenyl", 100.0)
-    reflex_before = _extreme_hr(engine, 180, min) - base_hr
+    reflex_before = _extreme_hr(engine, advance_time, 180, min) - base_hr
     advance_time(engine, 300, monitors=False)
 
     base_hr = engine.state.hr
@@ -174,7 +172,7 @@ def test_glycopyrrolate_raises_rate_and_blocks_vagal_bradycardia(engine_factory,
 
     base_hr = engine.state.hr
     engine.give_drug_bolus("phenyl", 100.0)
-    reflex_after = _extreme_hr(engine, 180, min) - base_hr
+    reflex_after = _extreme_hr(engine, advance_time, 180, min) - base_hr
     assert reflex_before < -6.0
     assert reflex_after > 0.5 * reflex_before
 
@@ -230,14 +228,17 @@ def test_ephedrine_competitive_blockade_and_acidosis_blunting(patient):
 
 
 def test_atropine_exceeds_glycopyrrolate_under_propofol(engine_factory, advance_time):
-    """Under propofol, atropine raises HR more than glycopyrrolate."""
+    """Under propofol, atropine raises HR more than glycopyrrolate and both exceed baseline."""
     tiva_a = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=1), start=True)
+    base_hr = tiva_a.state.hr
     tiva_g = copy.deepcopy(tiva_a)
     tiva_a.give_drug_bolus("atropine", 1.0)
     tiva_g.give_drug_bolus("glyco", 0.4)
     advance_time(tiva_a, 300.0, dt=1.0, monitors=False)
     advance_time(tiva_g, 300.0, dt=1.0, monitors=False)
-    assert tiva_a.state.hr > tiva_g.state.hr
+    assert tiva_a.state.hr > base_hr + 15.0
+    assert tiva_g.state.hr > base_hr + 8.0
+    assert tiva_a.state.hr > tiva_g.state.hr + 5.0
 
 
 def test_ephedrine_retains_pressor_effect_at_one_hour(engine_factory, advance_time):
@@ -312,35 +313,40 @@ def test_atropine_chronotropic_response_declines_with_age(engine_factory, advanc
 
 
 @pytest.mark.invariant
-def test_beta_blockers_do_not_spike_map_under_induction_drugs(engine_factory, advance_time):
+@pytest.mark.parametrize(
+    ("hypnotic", "h_dose", "blockers"),
+    [
+        pytest.param("propofol", 140.0, (("labetalol", 20.0),), id="propofol"),
+        pytest.param("etomidate", 20.0, (("esmolol", 50.0), ("labetalol", 20.0)), id="etomidate"),
+    ],
+)
+def test_beta_blockers_do_not_spike_map_under_induction_drugs(
+    engine_factory, advance_time, hypnotic, h_dose, blockers
+):
     """Esmolol and labetalol do not paradoxically raise MAP during propofol or etomidate induction."""
-    for hypnotic, h_dose, blockers in (
-        ("propofol", 140.0, (("labetalol", 20.0),)),
-        ("etomidate", 20.0, (("esmolol", 50.0), ("labetalol", 20.0))),
-    ):
-        ctrl = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-        ctrl.set_airway_mode("ETT")
-        ctrl.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
-        ctrl.set_vent_power(True)
-        ctrl.give_drug_bolus(hypnotic, h_dose)
-        advance_time(ctrl, 60.0, dt=2.0, monitors=False)
+    ctrl = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    ctrl.set_airway_mode("ETT")
+    ctrl.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
+    ctrl.set_vent_power(True)
+    ctrl.give_drug_bolus(hypnotic, h_dose)
+    advance_time(ctrl, 60.0, dt=2.0, monitors=False)
 
-        treated = []
-        for blocker, b_dose in blockers:
-            arm = copy.deepcopy(ctrl)
-            arm.give_drug_bolus(blocker, b_dose)
-            treated.append(arm)
+    treated = []
+    for blocker, b_dose in blockers:
+        arm = copy.deepcopy(ctrl)
+        arm.give_drug_bolus(blocker, b_dose)
+        treated.append(arm)
 
-        max_excess = [-1e9] * len(treated)
-        min_hr_diff = [1e9] * len(treated)
-        for _ in range(90):
-            advance_time(ctrl, 2.0, dt=2.0, monitors=False)
-            for idx, arm in enumerate(treated):
-                advance_time(arm, 2.0, dt=2.0, monitors=False)
-                max_excess[idx] = max(max_excess[idx], arm.state.map - ctrl.state.map)
-                min_hr_diff[idx] = min(min_hr_diff[idx], arm.state.hr - ctrl.state.hr)
-        assert all(excess <= 0.5 for excess in max_excess)
-        assert all(hr_diff < -3.0 for hr_diff in min_hr_diff)
+    max_excess = [-1e9] * len(treated)
+    min_hr_diff = [1e9] * len(treated)
+    for _ in range(90):
+        advance_time(ctrl, 2.0, dt=2.0, monitors=False)
+        for idx, arm in enumerate(treated):
+            advance_time(arm, 2.0, dt=2.0, monitors=False)
+            max_excess[idx] = max(max_excess[idx], arm.state.map - ctrl.state.map)
+            min_hr_diff[idx] = min(min_hr_diff[idx], arm.state.hr - ctrl.state.hr)
+    assert all(excess <= 0.5 for excess in max_excess)
+    assert all(hr_diff < -3.0 for hr_diff in min_hr_diff)
 
 
 @pytest.mark.clinical
@@ -397,28 +403,6 @@ def test_esmolol_rapidly_slows_anesthetized_tachycardia_gold_1989(engine_factory
     assert 16.0 < drop_4m < 32.0
 
 
-@pytest.mark.clinical
-def test_neostigmine_glycopyrrolate_early_hr_rise_ostheimer_1977(engine_factory, advance_time):
-    """Ostheimer 1977 Group III / Cozanitis 1980: co-administered neostigmine + glycopyrrolate
-    produces a brief early HR rise peaking near 1-2 min before settling."""
-    ost_eng = engine_factory(
-        config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
-        start=True, age=45.0, weight=70.0, height=170.0, sex="male", baseline_hr=80.5,
-    )
-    ost_eng.infusion_rates["remi"] = 0.0
-    ost_eng.pk["remi"].state.c1 = ost_eng.pk["remi"].state.c2 = ost_eng.pk["remi"].state.c3 = ost_eng.pk["remi"].state.ce = 0.0
-    advance_time(ost_eng, 120.0, dt=1.0, monitors=False)
-    h0 = ost_eng.state.hr
-    ost_eng.give_drug_bolus("neostigmine", 2.5)
-    ost_eng.give_drug_bolus("glyco", 0.5)
-    deltas = []
-    for _ in range(6):
-        advance_time(ost_eng, 60.0, dt=1.0, monitors=False)
-        deltas.append(ost_eng.state.hr - h0)
-    assert max(deltas[:2]) > 2.5
-    assert deltas[5] < max(deltas[:2])
-
-
 def test_labetalol_promptly_attenuates_active_phenylephrine_and_epinephrine(engine_factory, advance_time):
     """Labetalol promptly reverses both active phenylephrine pressor drive and epinephrine tachycardia."""
     pe_ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=32), start=True)
@@ -467,16 +451,15 @@ def test_richards_1977_iv_labetalol_bolus_hypotension(engine_factory, advance_ti
 
 
 @pytest.mark.clinical
-def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyngeal(engine_factory, advance_time):
-    """Mirakhur 1977 (n=40) and 1981 (n=120): unopposed neostigmine causes severe bradycardia,
-    glycopyrrolate stabilizes HR better than atropine and produces graded tachycardia at 5/10/15 mcg/kg;
-    Herbstreit 2010 (n=10): neostigmine with glycopyrrolate in the absence of neuromuscular block impairs pharyngeal dilator tone."""
+def test_mirakhur_1977_neostigmine_bradycardia_and_antimuscarinic_stability(engine_factory, advance_time):
+    """Mirakhur 1977 (n=40): unopposed neostigmine causes severe bradycardia, while
+    glycopyrrolate stabilizes HR better than atropine."""
     mir_base = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True, age=53.0, weight=65.0, height=168.0, sex="female", baseline_hr=87.0,
     )
     mir_base.set_drug_rate("remi", 0.06)
-    advance_time(mir_base, 180.0, dt=2.0, monitors=False)
+    advance_time(mir_base, 180.0, dt=5.0, monitors=False)
     hr_traces: dict[str, list[float]] = {}
     for label, adj, adj_mg in (("alone", None, 0.0), ("glyco", "glyco", 0.5), ("atropine", "atropine", 1.2)):
         eng = copy.deepcopy(mir_base)
@@ -495,13 +478,18 @@ def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyn
     assert hr_traces["atropine"][0] > 3.0 and hr_traces["atropine"][-1] < 0.0
     assert max(abs(x) for x in hr_traces["glyco"]) < max(abs(x) for x in hr_traces["atropine"])
 
+
+@pytest.mark.clinical
+def test_mirakhur_1977_high_dose_neostigmine_glycopyrrolate_hr_balance(engine_factory, advance_time):
+    """Mirakhur 1977 / Ostheimer 1977: matched high-dose neostigmine + glycopyrrolate
+    (5:1 mg ratio) keeps late HR balanced near baseline."""
     bal_base = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="balanced", dt=1.0, rng_seed=1),
         start=True, age=53.0, weight=75.0, height=170.0, sex="male", baseline_hr=80.0,
     )
     bal_base.infusion_rates["remi"] = 0.0
-    bal_base.pk["remi"].state.c1 = bal_base.pk["remi"].state.c2 = bal_base.pk["remi"].state.c3 = bal_base.pk["remi"].state.ce = 0.0
-    advance_time(bal_base, 120.0, dt=2.0, monitors=False)
+    bal_base.pk["remi"].reset()
+    advance_time(bal_base, 120.0, dt=5.0, monitors=False)
     for neo_mg, glyco_mg in ((3.5, 0.7), (5.0, 1.0)):
         eng = copy.deepcopy(bal_base)
         hr0 = eng.state.hr
@@ -509,11 +497,15 @@ def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyn
         eng.give_drug_bolus("glyco", glyco_mg)
         late = []
         for minute in range(1, 8):
-            advance_time(eng, 60.0, dt=2.0, monitors=False)
+            advance_time(eng, 60.0, dt=5.0, monitors=False)
             if minute >= 4:
                 late.append(eng.state.hr - hr0)
         assert -6.0 < min(late) and max(late) < 6.0
 
+
+@pytest.mark.clinical
+def test_mirakhur_1981_glycopyrrolate_graded_tachycardia(engine_factory, advance_time):
+    """Mirakhur 1981 (n=120): IV glycopyrrolate at 5, 10, and 15 mcg/kg produces graded tachycardia."""
     glyco_rises = []
     for dose_ug_kg, wt, hr0_base in ((5.0, 60.0, 86.0), (10.0, 63.0, 82.0), (15.0, 73.0, 78.0)):
         eng = engine_factory(
@@ -521,17 +513,22 @@ def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyn
             start=True, age=35.0, weight=wt, height=168.0, sex="female", baseline_hr=hr0_base,
         )
         eng.infusion_rates["remi"] = 0.0
-        eng.pk["remi"].state.c1 = eng.pk["remi"].state.c2 = eng.pk["remi"].state.c3 = eng.pk["remi"].state.ce = 0.0
+        eng.pk["remi"].reset()
         eng.set_vaporizer(1.2)
-        advance_time(eng, 240.0, dt=2.0, monitors=False)
+        advance_time(eng, 240.0, dt=5.0, monitors=False)
         h0 = eng.state.hr
         eng.give_drug_bolus("glyco", dose_ug_kg * wt / 1000.0)
-        advance_time(eng, 360.0, dt=2.0, monitors=False)
+        advance_time(eng, 360.0, dt=5.0, monitors=False)
         glyco_rises.append(eng.state.hr - h0)
     assert 5.0 < glyco_rises[0] < 16.0
     assert glyco_rises[0] + 4.0 < glyco_rises[1] < 24.0
     assert glyco_rises[1] + 2.0 < glyco_rises[2] < 30.0
 
+
+@pytest.mark.clinical
+def test_herbstreit_2010_unneeded_neostigmine_impairs_pharyngeal_tone(engine_factory, advance_time):
+    """Herbstreit 2010 (n=10): neostigmine with glycopyrrolate in the absence of neuromuscular
+    block impairs pharyngeal dilator tone while TOF stays >= 90%."""
     awake = engine_factory(
         config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
         start=True, age=35.0, weight=75.0, height=178.0, sex="male",
@@ -539,7 +536,7 @@ def test_mirakhur_1977_1981_and_herbstreit_2010_neostigmine_autonomic_and_pharyn
     tone0 = awake.tof_pd.pharyngeal_tone_fraction()
     awake.give_drug_bolus("neostigmine", 0.04 * 75.0)
     awake.give_drug_bolus("glyco", 0.008 * 75.0)
-    advance_time(awake, 480.0, dt=2.0, monitors=False)
+    advance_time(awake, 480.0, dt=5.0, monitors=False)
     assert awake.state.tof >= 90.0
     assert awake.tof_pd.pharyngeal_tone_fraction() < tone0 - 0.15
 

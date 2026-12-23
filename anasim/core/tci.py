@@ -175,10 +175,14 @@ def _obs_idx_for(n_comp: int, target_id: int) -> np.ndarray:
     return arr
 
 
-_COARSE_T_600 = np.arange(0, 600, 24, dtype=float)[:, None]
-_COARSE_T_600.flags.writeable = False
-_FINE_T_24 = np.arange(1, 25, dtype=float)[:, None]
-_FINE_T_24.flags.writeable = False
+_T_49 = np.concatenate(
+    (np.arange(0, 600, 24, dtype=float), np.arange(1, 25, dtype=float))
+)[:, None]
+_T_49.flags.writeable = False
+_EMPTY_BOOL = np.zeros(0, dtype=bool)
+_EMPTY_BOOL.flags.writeable = False
+_EMPTY_FLOAT = np.zeros(0, dtype=float)
+_EMPTY_FLOAT.flags.writeable = False
 
 
 def _phi_spectral(lam: float, dt: float) -> float:
@@ -193,11 +197,27 @@ def _phi_spectral(lam: float, dt: float) -> float:
 def _spectral_exp_steps(lams_arr: np.ndarray, steps: int) -> np.ndarray:
     """Compute E[k, j] = exp((k + 1) * PREDICTION_GRID_S * lams[j]) for k = 0..steps-1."""
     if steps == 600 and PREDICTION_GRID_S == 1.0:
-        ec = np.exp(_COARSE_T_600 * lams_arr)
-        ef = np.exp(_FINE_T_24 * lams_arr)
+        e49 = np.exp(_T_49 * lams_arr)
+        ec = e49[:25]
+        ef = e49[25:]
         return (ec[:, None, :] * ef[None, :, :]).reshape(600, lams_arr.size)
     t_grid = np.arange(1, steps + 1, dtype=float)[:, None] * PREDICTION_GRID_S
     return np.exp(t_grid * lams_arr)
+
+
+def _materialize_factored_resp_free(
+    spec: tuple[np.ndarray, np.ndarray, np.ndarray, int, int, int, int],
+) -> np.ndarray:
+    """Expand factored Kronecker spectral rows into a dense matrix for repeated solves."""
+    ec, ef, exp_stop, post_start, post_count, sel_start, sel_stop = spec
+    m = ec.shape[1]
+    E_steps = (ec[:, None, :] * ef[None, :, :]).reshape(600, m)
+    if sel_stop <= 600:
+        return E_steps[sel_start:sel_stop]
+    E_all = np.empty((600 + post_count, m), dtype=float)
+    E_all[:600] = E_steps
+    E_all[600:] = E_steps[post_start:600] * exp_stop
+    return E_all[sel_start:sel_stop]
 
 
 def _spectral_3comp(
@@ -591,7 +611,16 @@ class TCIController:
 
     @property
     def _free_response(self) -> np.ndarray:
-        base = self._free_base_E @ self._resp_P_target if self._resp_P_target is not None else self._free_base
+        if self._resp_P_target is not None:
+            if self._free_base_E is not None:
+                base = self._free_base_E @ self._resp_P_target
+            else:
+                assert self._factored_base_ec_ef is not None
+                ec, ef = self._factored_base_ec_ef
+                E_steps = (ec[:, None, :] * ef[None, :, :]).reshape(600, ec.shape[1])
+                base = E_steps @ self._resp_P_target
+        else:
+            base = self._free_base
         if not self._obs_reduced:
             return base
         full = np.zeros((self._predictions, self.n_state), dtype=float)
@@ -663,6 +692,154 @@ class TCIController:
         unit_all = np.zeros(total, dtype=float)
         basal_all = np.zeros(total, dtype=float) if self.basal_input_rate else None
         self._resp_P_target: np.ndarray | None = None
+        self._resp_basal: np.ndarray | None = None
+        self._factored_spec: tuple[np.ndarray, np.ndarray, np.ndarray, int, int, int, int] | None = None
+        self._factored_base_ec_ef: tuple[np.ndarray, np.ndarray] | None = None
+        self._factored_calls: int = 0
+        self._free_base_E: np.ndarray | None = None
+        factored_fast = (
+            spectral is not None
+            and steps == 600
+            and PREDICTION_GRID_S == 1.0
+            and not has_partial
+            and mid_count == 0
+        )
+
+        if factored_fast:
+            assert spectral is not None
+            lams, p_c1, p_target, pb_c1, pb_target = spectral
+            lams_arr = np.asarray(lams, dtype=float)
+            self._resp_P_target = p_target
+            e49 = np.exp(_T_49 * lams_arr)
+            ec = e49[:25]
+            ef = e49[25:]
+            self._factored_base_ec_ef = (ec, ef)
+
+            exp_stop = np.array(
+                [math.exp(lam * self.control_time) if lam * self.control_time > -745.0 else 0.0 for lam in lams],
+                dtype=float,
+            )
+            phi_stop = np.array([_phi_spectral(lam, self.control_time) for lam in lams], dtype=float)
+            w_stop = pb_target * phi_stop
+
+            self._stop_c1_free = exp_stop @ p_c1
+            self._stop_c1_unit = float(phi_stop @ pb_c1)
+            self._stop_c1_basal = self._stop_c1_unit * self.basal_input_rate
+            self._stop_target_free = exp_stop @ p_target
+            self._stop_target_unit = float(w_stop.sum())
+            self._stop_target_basal = self._stop_target_unit * self.basal_input_rate
+
+            w_pre = pb_target / lams_arr
+            w_pre_sum = float(w_pre.sum())
+            k = min(pulse_steps, 600)
+            if k > 0:
+                if k <= 24:
+                    unit_all[:k] = ef[:k] @ w_pre - w_pre_sum
+                else:
+                    n_rows = (k + 23) // 24
+                    unit_all[:k] = np.matmul(ec[:n_rows], (ef * w_pre).T).ravel()[:k] - w_pre_sum
+            if post_count > 0:
+                # unit_all[k:600] and unit_all[600:600+post_count] concatenate into all 600 rows of E_steps @ w_stop.
+                np.matmul(ec, (ef * w_stop).T, out=unit_all[k : k + 600].reshape(25, 24))
+            elif k < 600:
+                u_post_buf = np.empty((25, 24), dtype=float)
+                np.matmul(ec, (ef * w_stop).T, out=u_post_buf)
+                unit_all[k:600] = u_post_buf.ravel()[: 600 - k]
+
+            if basal_all is not None:
+                cs_basal = np.empty(600, dtype=float)
+                np.matmul(ec, (ef * w_pre).T, out=cs_basal.reshape(25, 24))
+                cs_basal -= w_pre_sum
+                np.multiply(cs_basal, self.basal_input_rate, out=basal_all[:600])
+                if post_count > 0:
+                    basal_all[600:total] = (unit_all[600:total] + cs_basal[post_start:600]) * self.basal_input_rate
+
+            self._free_base = _EMPTY_FLOAT
+            self._unit_base = unit_all[:600]
+            self._basal_base = basal_all[:600] if basal_all is not None else None
+
+            base_max = float(self._unit_base.max())
+            post_max = float(unit_all[600:total].max()) if extra > 0 else 0.0
+            unit_scale = base_max if base_max >= post_max else post_max
+            sub_pulse_steps = pulse_steps - 1
+            cut = (
+                min(sub_pulse_steps, 600)
+                if (self.target_compartment == "effect_site" and sub_pulse_steps > 0 and self.control_time <= 20.0)
+                else 0
+            )
+            thresh_base = 1e-6 * base_max
+            thresh_post = 1e-6 * unit_scale
+            sel: slice | np.ndarray | None
+            sel_bounds: tuple[int, int] | None = None
+            if (
+                base_max > 0.0
+                and float(unit_all[cut:600].min()) > thresh_base
+                and (extra == 0 or float(unit_all[600:total].min()) > thresh_post)
+            ):
+                sel_bounds = (cut, total)
+                sel = slice(cut, total)
+            else:
+                full_mask = np.empty(total, dtype=bool)
+                base_mask = full_mask[:600]
+                np.greater(self._unit_base, thresh_base, out=base_mask)
+                if cut > 0 and base_mask[cut:].any():
+                    base_mask[:cut] = False
+                if extra > 0:
+                    np.greater(unit_all[600:total], thresh_post, out=full_mask[600:total])
+                idx = np.flatnonzero(full_mask)
+                if idx.size == 0:
+                    sel = None
+                elif int(idx[-1]) - int(idx[0]) + 1 == idx.size:
+                    sel_bounds = (int(idx[0]), int(idx[-1]) + 1)
+                    sel = slice(sel_bounds[0], sel_bounds[1])
+                else:
+                    sel = idx
+
+            if sel is None:
+                self._resp_free = _EMPTY_FLOAT
+                self._resp_unit = _EMPTY_FLOAT
+                self._inv_resp_unit = _EMPTY_FLOAT
+                self._resp_basal = None
+                self._has_responsive = False
+                self._has_sub_pulse = False
+                self._sub_mask = _EMPTY_BOOL
+                self._post_mask = _EMPTY_BOOL
+                self._sub_inv_unit = _EMPTY_FLOAT
+                self._post_inv_unit = _EMPTY_FLOAT
+            else:
+                if sel_bounds is not None:
+                    self._resp_free = _EMPTY_FLOAT
+                    self._factored_spec = (ec, ef, exp_stop, post_start, post_count, sel_bounds[0], sel_bounds[1])
+                else:
+                    E_steps = (ec[:, None, :] * ef[None, :, :]).reshape(600, m)
+                    if extra > 0:
+                        E_all_full = np.empty((total, m), dtype=float)
+                        E_all_full[:600] = E_steps
+                        E_all_full[600:total] = E_steps[post_start:600] * exp_stop
+                        self._resp_free = E_all_full[sel]
+                    else:
+                        self._resp_free = E_steps[sel]
+                self._resp_unit = unit_all[sel]
+                self._inv_resp_unit = 1.0 / self._resp_unit
+                self._resp_basal = basal_all[sel] if basal_all is not None else None
+                self._has_responsive = True
+                if self.target_compartment == "effect_site" and sub_pulse_steps > 0 and self.control_time > 20.0:
+                    sub_full = np.zeros(total, dtype=bool)
+                    sub_full[: min(sub_pulse_steps, 600)] = True
+                    sub_slice = sub_full[sel]
+                    self._has_sub_pulse = bool(sub_slice.any())
+                    self._sub_mask = sub_slice
+                    self._post_mask = ~sub_slice
+                    self._sub_inv_unit = self._inv_resp_unit[sub_slice] if self._has_sub_pulse else _EMPTY_FLOAT
+                    self._post_inv_unit = self._inv_resp_unit[self._post_mask] if self._has_sub_pulse else self._inv_resp_unit
+                else:
+                    self._has_sub_pulse = False
+                    self._sub_mask = _EMPTY_BOOL
+                    self._post_mask = _EMPTY_BOOL
+                    self._sub_inv_unit = _EMPTY_FLOAT
+                    self._post_inv_unit = self._inv_resp_unit
+            self._signature = signature if signature is not None else _pk_signature(pk_model)
+            return
 
         if spectral is not None:
             lams, p_c1, p_target, pb_c1, pb_target = spectral
@@ -711,10 +888,10 @@ class TCIController:
                 else:
                     unit[k:] = E_steps[: steps - k] @ w_stop
 
-            cs_basal: np.ndarray | None = None
+            cs_basal_full: np.ndarray | None = None
             if basal_all is not None:
-                cs_basal = E_steps @ w_pre - w_pre_sum
-                basal_all[:steps] = cs_basal * self.basal_input_rate
+                cs_basal_full = E_steps @ w_pre - w_pre_sum
+                basal_all[:steps] = cs_basal_full * self.basal_input_rate
 
             if has_partial:
                 E_all[steps] = exp_stop
@@ -757,8 +934,8 @@ class TCIController:
                     post_unit = E_post @ w_stop
                     unit_all[row_idx:total] = post_unit
                     if basal_all is not None:
-                        assert cs_basal is not None
-                        basal_all[row_idx:total] = (post_unit + cs_basal[post_start:steps]) * self.basal_input_rate
+                        assert cs_basal_full is not None
+                        basal_all[row_idx:total] = (post_unit + cs_basal_full[post_start:steps]) * self.basal_input_rate
                     unit_scale = max(unit_scale, float(post_unit.max()))
                 np.greater(unit_all[predictions:total], 1e-6 * unit_scale, out=full_mask[predictions:total])
 
@@ -881,7 +1058,7 @@ class TCIController:
             self._resp_free = free_all[:0]
             self._resp_unit = unit_all[:0]
             self._inv_resp_unit = unit_all[:0]
-            self._resp_basal: np.ndarray | None = None
+            self._resp_basal = None
             self._has_responsive = False
             self._has_sub_pulse = False
             self._sub_mask = np.zeros(0, dtype=bool)
@@ -938,7 +1115,32 @@ class TCIController:
             x = x_full[: self._obs_m]
         else:
             x = x_full[self._obs_idx]
-        if self._resp_P_target is not None:
+        if self._factored_spec is not None:
+            assert self._resp_P_target is not None
+            z = self._resp_P_target @ x
+            self._factored_calls += 1
+            if self._factored_calls >= 2:
+                self._resp_free = _materialize_factored_resp_free(self._factored_spec)
+                self._factored_spec = None
+                free = self._resp_free @ z
+            else:
+                ec, ef, exp_stop, post_start, post_count, sel_start, sel_stop = self._factored_spec
+                if sel_stop <= 600:
+                    free_600 = np.empty(600, dtype=float)
+                    np.matmul(ec, (ef * z).T, out=free_600.reshape(25, 24))
+                    free = free_600[sel_start:sel_stop]
+                else:
+                    free_buf = np.empty(600 + post_count, dtype=float)
+                    np.matmul(ec, (ef * z).T, out=free_buf[:600].reshape(25, 24))
+                    wz = exp_stop * z
+                    if post_start >= 576:
+                        free_buf[600:] = ef[post_start - 576 :] @ (ec[24] * wz)
+                    else:
+                        c0 = post_start // 24
+                        r0 = post_start - 24 * c0
+                        free_buf[600:] = np.matmul(ec[c0:], (ef * wz).T).ravel()[r0:]
+                    free = free_buf[sel_start:sel_stop]
+        elif self._resp_P_target is not None:
             free = self._resp_free @ (self._resp_P_target @ x)
         else:
             free = self._resp_free @ x
@@ -991,16 +1193,24 @@ class TCIController:
 
     def step(self, target: float | None = None, sim_time: float | None = None) -> float:
         """Advance one sampling interval and return the infusion rate (model units/s)."""
+        clean_target: float | None = None
+        if target is not None:
+            clean_target = max(0.0, finite_number("target", target))
+        clean_time: float | None = None
         if sim_time is not None:
             if isinstance(sim_time, bool):
                 raise ValueError("sim_time must be a number")
-            if not math.isfinite(sim_time):
+            try:
+                t_val = float(sim_time)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("sim_time must be a number") from exc
+            if not math.isfinite(t_val):
                 return self.infusion_rate
-            self._time = float(sim_time)
-        if target is not None:
-            clean_target = max(0.0, finite_number("target", target))
-            if clean_target != self.target:
-                self.set_target(clean_target)
+            clean_time = t_val
+        if clean_time is not None:
+            self._time = clean_time
+        if clean_target is not None and clean_target != self.target:
+            self.set_target(clean_target)
         time_eps = 1e-9 * max(1.0, abs(self._time))
         if self._time + time_eps >= self._next_update:
             if self.target <= 0.0:

@@ -14,12 +14,21 @@ from anasim.core.state import SimulationConfig
 pytestmark = pytest.mark.clinical
 
 
-def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engine_factory, advance_time):
+@pytest.mark.parametrize(
+    ("age", "weight", "n2o_l", "o2_l", "bolus_mg", "maint_sevo", "duration_s", "prop_bounds", "sevo_bounds"),
+    [
+        pytest.param(59.0, 73.0, 4.0, 2.0, 167.0, 2.0, 180, (0.16, 0.36), (0.04, 0.22), id="thwaites_1997"),
+        pytest.param(77.0, 70.0, 3.0, 3.0, 180.0, 1.5, 360, (0.24, 0.45), (0.10, 0.30), id="kirkbride_2001"),
+    ],
+)
+def test_propofol_vs_sevoflurane_induction_benchmarks(
+    engine_factory, advance_time, age, weight, n2o_l, o2_l, bolus_mg, maint_sevo, duration_s, prop_bounds, sevo_bounds,
+):
     """Thwaites 1997 (n=102, age ~59, 66.7% N2O): 8% sevoflurane induction dropped MAP less than
-    propofol 167 mg over 57 s (-8.5% vs -20.3% at 2 min; -7.7% vs -21.8% at 3 min).
+    propofol 167 mg (infused here over 60 s vs 57 s in the study) at the 3-min endpoint (-7.7% vs -21.8%).
     Kirkbride 2001 (n=45 elderly >75 yr, 50% N2O): 6-min MAP drop was 34 +/- 7% (SD) with propofol
     versus 21 +/- 6% with 8% sevoflurane."""
-    def _run_induction(*, age: float, weight: float, n2o_l: float, o2_l: float, arm: str, duration_s: int) -> float:
+    def _run_induction(arm: str) -> float:
         eng = engine_factory(
             config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1, maintenance_fluid_ml_hr=0.0),
             start=True, age=age, weight=weight, height=170.0, sex="female",
@@ -31,30 +40,23 @@ def test_thwaites_1997_and_kirkbride_2001_propofol_vs_sevoflurane_induction(engi
         eng.set_vent_power(True)
         eng.set_fgf(o2_l, 0.0, n2o_l)
         if arm == "propofol":
-            bolus = 167.0 if age < 70 else 180.0
             for _ in range(60):
-                eng.give_drug_bolus("propofol", bolus / 60.0)
+                eng.give_drug_bolus("propofol", bolus_mg / 60.0)
                 advance_time(eng, 1.0, dt=1.0, monitors=False)
-            eng.set_vaporizer(2.0 if age < 70 else 1.5)
+            eng.set_vaporizer(maint_sevo)
             advance_time(eng, float(duration_s - 60), dt=2.0, monitors=False)
         else:
             eng.set_vaporizer(8.0)
             advance_time(eng, 120.0, dt=2.0, monitors=False)
-            eng.set_vaporizer(2.0 if age < 70 else 1.5)
+            eng.set_vaporizer(maint_sevo)
             advance_time(eng, float(duration_s - 120), dt=2.0, monitors=False)
         return (map0 - eng.state.map) / map0
 
-    thw_prop = _run_induction(age=59.0, weight=73.0, n2o_l=4.0, o2_l=2.0, arm="propofol", duration_s=180)
-    thw_sevo = _run_induction(age=59.0, weight=73.0, n2o_l=4.0, o2_l=2.0, arm="sevo", duration_s=180)
-    assert 0.16 <= thw_prop <= 0.36
-    assert 0.04 <= thw_sevo <= 0.22
-    assert thw_prop - thw_sevo >= 0.08
-
-    kirk_prop = _run_induction(age=77.0, weight=70.0, n2o_l=3.0, o2_l=3.0, arm="propofol", duration_s=360)
-    kirk_sevo = _run_induction(age=77.0, weight=70.0, n2o_l=3.0, o2_l=3.0, arm="sevo", duration_s=360)
-    assert 0.24 <= kirk_prop <= 0.45
-    assert 0.10 <= kirk_sevo <= 0.30
-    assert kirk_prop - kirk_sevo >= 0.08
+    prop_drop = _run_induction("propofol")
+    sevo_drop = _run_induction("sevo")
+    assert prop_bounds[0] <= prop_drop <= prop_bounds[1]
+    assert sevo_bounds[0] <= sevo_drop <= sevo_bounds[1]
+    assert prop_drop - sevo_drop >= 0.08
 
 
 def test_reich_2005_and_schonberger_2022_elderly_propofol_vs_etomidate(engine_factory, advance_time):

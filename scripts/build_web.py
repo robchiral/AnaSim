@@ -12,15 +12,20 @@ import functools
 import hashlib
 import html
 import http.server
+import importlib.util
 import io
 import json
+import marshal
 import re
 import shutil
+import struct
 import tokenize
 import zipfile
 from pathlib import Path
 
 PYODIDE_VERSION = "314.0.7"
+# Python 3.14 bytecode magic matching Pyodide 314.0.7 (Python 3.14.2); falls back to .py on other interpreters.
+PYODIDE_BYTECODE_MAGIC = bytes.fromhex("2b0e0d0a")
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "build" / "web"
 
@@ -121,21 +126,40 @@ def _strip_python_source(source: str, filename: str) -> bytes:
     return stripped.encode("utf-8")
 
 
+def _emit_bytecode() -> bool:
+    """Emit precompiled .pyc files only when the build Python matches Pyodide's bytecode ABI."""
+    return PYODIDE_VERSION.startswith("314.") and importlib.util.MAGIC_NUMBER == PYODIDE_BYTECODE_MAGIC
+
+
+def _compile_python_source(stripped_source: bytes, filename: str) -> bytes:
+    """Compile stripped Python source into a deterministic PEP 552 .pyc payload."""
+    code = compile(stripped_source, filename, "exec", optimize=0)
+    header = importlib.util.MAGIC_NUMBER + struct.pack("<III", 0, 0, len(stripped_source) & 0xFFFFFFFF)
+    return header + marshal.dumps(code)
+
+
 def package_zip() -> bytes:
-    """Zip Python sources and the license with fixed timestamps for content-based names."""
+    """Zip Python modules and the license with fixed timestamps for content-based names."""
+    emit_pyc = _emit_bytecode()
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in [ROOT / "LICENSE", *sorted((ROOT / "anasim").rglob("*.py"))]:
-            rel = path.relative_to(ROOT).as_posix()
-            if rel in BROWSER_EXCLUDED_MODULES:
+            src_rel = path.relative_to(ROOT).as_posix()
+            if src_rel in BROWSER_EXCLUDED_MODULES:
                 continue
-            info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+            if path.suffix == ".py":
+                stripped = _strip_python_source(path.read_text(encoding="utf-8"), src_rel)
+                if emit_pyc:
+                    arc_name = f"{src_rel}c"
+                    payload = _compile_python_source(stripped, src_rel)
+                else:
+                    arc_name = src_rel
+                    payload = stripped
+            else:
+                arc_name = src_rel
+                payload = path.read_bytes()
+            info = zipfile.ZipInfo(arc_name, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            payload = (
-                _strip_python_source(path.read_text(encoding="utf-8"), rel)
-                if path.suffix == ".py"
-                else path.read_bytes()
-            )
             archive.writestr(info, payload, compresslevel=9)
     return buffer.getvalue()
 
@@ -199,11 +223,12 @@ def build(
     document = index.read_text()
     preload_tags = (
         '  <meta name="anasim-backend" content="pyodide">\n'
-        f'  <link rel="preload" href="{name}" as="fetch" crossorigin>\n'
-        f'  <link rel="preload" href="{pyodide_url}pyodide.mjs" as="script" crossorigin>\n'
-        f'  <link rel="preload" href="{pyodide_url}pyodide.asm.wasm" as="fetch" crossorigin>\n'
+        '  <script>if(!matchMedia("screen and (max-width: 999px)").matches){'
+        'const w=new Worker("worker.js",{type:"module"}),q=[];'
+        'w.onmessage=e=>q.push(e);'
+        'w.onerror=()=>q.push({data:{type:"_worker_error"}});'
+        'window.__anasimWorker={w,q};}</script>\n'
         '  <link rel="modulepreload" href="app.js">\n'
-        '  <link rel="modulepreload" href="worker.js">\n'
         '  <link rel="modulepreload" href="transport.js">\n'
         '  <link rel="modulepreload" href="display.js">\n'
         '  <link rel="modulepreload" href="alarms.js">\n'

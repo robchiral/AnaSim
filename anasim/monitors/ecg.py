@@ -246,6 +246,8 @@ class ECGMonitor:
         self._f_envelope = _DriftingOscillator(0.3, 0.1, tau_s=2.0)
         self._rhythm: RhythmType | None = None
         self._rr_s = (0.0, 0.0, 0.0)
+        self._next_lead_s = _INF
+        self._latest_rr_s = 0.0
         self._waves: list[tuple[float, float, float, float, float]] = []
         self._waves_min_t = _INF
         self._waves_max_t = -_INF
@@ -260,6 +262,12 @@ class ECGMonitor:
         self._shock_artifact_s = 0.0
         self._last_paced_wide = False
         self._last_pacing_spikes: tuple[float, ...] = ()
+        self._last_cond_failure = -1.0
+        self._last_sodium_block = -1.0
+        self._last_potassium = -1.0
+        self._last_hyperk_block = -1.0
+        self._last_magnesium_block = -1.0
+        self._last_ionized_calcium = -1.0
         self._lead = "II"
         self._lead_gains = _LEAD_GAINS["II"]
 
@@ -298,7 +306,7 @@ class ECGMonitor:
             prev_rr = prev_in if prev_in is not None else rr_interval_s
             self._rr_s = (prev_rr, prev_rr, rr_interval_s)
         elif beat_started:
-            prev_rr = prev_in if prev_in is not None else self._rr_s[2]
+            prev_rr = prev_in if prev_in is not None else self._latest_rr_s
             self._rr_s = (self._rr_s[1], prev_rr, rr_interval_s)
         else:
             prev_rr = prev_in if prev_in is not None else self._rr_s[1]
@@ -352,7 +360,14 @@ class ECGMonitor:
         cond_safe = clamp01(conduction_failure)
         sod_safe = clamp01(sodium_block)
         self._vulnerable_key = (
-            rhythm_type, cond_safe, sod_safe, hyperk, mg, bool(paced_wide_qrs), ica_safe, round(rr_into_current, 6),
+            rhythm_type,
+            cond_safe if cond_safe > _QRS_WIDENING[0] else 0.0,
+            sod_safe,
+            hyperk,
+            mg,
+            bool(paced_wide_qrs),
+            ica_safe if ica_safe < 1.10 else 1.20,
+            round(rr_into_current, 6),
         )
         if morphology.t_amplitude:
             peak, width = _t_wave(
@@ -381,6 +396,7 @@ class ECGMonitor:
         )
         cached_prec_rr = -1.0
         cached_beat_waves: tuple[tuple[float, float, float], ...] = ()
+        shift_aai = has_atrial_spike and not has_ventricular_spike
         for r_time, preceding_rr in beats:
             is_next = r_time > 0.0
             if preceding_rr != cached_prec_rr:
@@ -416,10 +432,22 @@ class ECGMonitor:
             # Shift all pacing spikes uniformly ahead of the P-wave for atrial-only
             # pacing (AAI, including N:1 exit-block spikes) so fixed-rate inter-spike
             # intervals stay uniform while intrinsic AV conduction prolongs PR.
-            shift_aai = has_atrial_spike and not has_ventricular_spike
             for spike_offset in pacing_spikes:
                 adj_offset = spike_offset - pr_shift_s if shift_aai else spike_offset
                 spike_times.append(r_time + adj_offset)
+        next_lead = max(0.0, rr_to_next - next_min_t) if next_min_t < _INF else _INF
+        if pacing_spikes:
+            min_spike_off = min(pacing_spikes) - (pr_shift_s if shift_aai else 0.0)
+            if -min_spike_off > next_lead:
+                next_lead = -min_spike_off
+        self._next_lead_s = next_lead + 1e-9
+        self._latest_rr_s = rr_to_next
+        self._last_cond_failure = conduction_failure if conduction_failure > _P_FADE[0] else 0.0
+        self._last_sodium_block = sodium_block if sodium_block > 0.0 else 0.0
+        self._last_potassium = potassium if (potassium < 3.5 or potassium > 5.3) else 4.0
+        self._last_hyperk_block = hyperkalemia_block if hyperkalemia_block > 0.0 else 0.0
+        self._last_magnesium_block = magnesium_block if magnesium_block > 0.0 else 0.0
+        self._last_ionized_calcium = ionized_calcium if ionized_calcium < 1.10 else 1.20
         self._waves = waves
         self._waves_min_t = min_t
         self._waves_max_t = max_t
@@ -464,7 +492,14 @@ class ECGMonitor:
             else cycle.rr_interval_s
         )
         req_key = (
-            cycle.rhythm_type, cond_safe, sod_safe, hyperk, mg, bool(paced_wide_qrs), ica_safe, round(rr_for_t, 6),
+            cycle.rhythm_type,
+            cond_safe if cond_safe > _QRS_WIDENING[0] else 0.0,
+            sod_safe,
+            hyperk,
+            mg,
+            bool(paced_wide_qrs),
+            ica_safe if ica_safe < 1.10 else 1.20,
+            round(rr_for_t, 6),
         )
         if (
             cycle.rhythm_type == self._rhythm
@@ -561,16 +596,49 @@ class ECGMonitor:
             val = amplitude * (self._vf_main.step(dt, self.rng) + 0.5 * self._vf_slow.step(dt, self.rng))
             return shock_spike if shock_spike is not None else val + self.rng.random() * 0.10 - 0.05 + artifact
 
+        rr_s = self._rr_s
+        rr2 = rr_s[2]
+        rr_changed = rr_interval_s != rr2 and abs(rr_interval_s - rr2) > 1e-6
         if (
             beat_started
             or rhythm_type is not self._rhythm
             or paced_wide_qrs is not self._last_paced_wide
-            or (rr_interval_s != self._rr_s[2] and abs(rr_interval_s - self._rr_s[2]) > 1e-6)
+            or (
+                rr_changed
+                and elapsed_s
+                >= (rr_interval_s if rr_interval_s < rr2 else rr2)
+                - self._next_lead_s
+                - (0.5 * (dt if dt > 1e-4 else 1e-4) if pacing_spikes else 0.0)
+            )
+            or (
+                conduction_failure != self._last_cond_failure
+                and (conduction_failure > _P_FADE[0] or self._last_cond_failure > 0.0)
+            )
+            or (
+                sodium_block != self._last_sodium_block
+                and (sodium_block > 0.0 or self._last_sodium_block > 0.0)
+            )
+            or (
+                potassium != self._last_potassium
+                and (potassium < 3.5 or potassium > 5.3 or self._last_potassium != 4.0)
+            )
+            or (
+                hyperkalemia_block != self._last_hyperk_block
+                and (hyperkalemia_block > 0.0 or self._last_hyperk_block > 0.0)
+            )
+            or (
+                magnesium_block != self._last_magnesium_block
+                and (magnesium_block > 0.0 or self._last_magnesium_block > 0.0)
+            )
+            or (
+                ionized_calcium != self._last_ionized_calcium
+                and (ionized_calcium < 1.10 or self._last_ionized_calcium < 1.10)
+            )
             or (
                 previous_rr_s is not None
-                and previous_rr_s != self._rr_s[1]
+                and previous_rr_s != rr_s[1]
                 and 0.0 < previous_rr_s < _INF
-                and abs(previous_rr_s - self._rr_s[1]) > 1e-6
+                and abs(previous_rr_s - rr_s[1]) > 1e-6
             )
             or (pacing_spikes is not self._last_pacing_spikes and pacing_spikes != self._last_pacing_spikes)
         ):
@@ -583,6 +651,8 @@ class ECGMonitor:
                 ionized_calcium=ionized_calcium,
                 previous_rr_s=previous_rr_s,
             )
+        elif rr_changed:
+            self._latest_rr_s = rr_interval_s
 
         if shock_spike is not None:
             return shock_spike
@@ -603,10 +673,15 @@ class ECGMonitor:
             for s_center in self._spike_times:
                 if t_low <= s_center < t_high:
                     val += 1.45
-        safe_st = clamp_finite(st_depression_mv, 0.0, 100.0, 0.0)
-        total_st_mv = safe_st + self._hypok_st_mv
-        if total_st_mv > 0.0:
-            val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
+        if st_depression_mv != 0.0 or self._hypok_st_mv > 0.0:
+            safe_st = (
+                st_depression_mv
+                if 0.0 <= st_depression_mv <= 100.0
+                else clamp_finite(st_depression_mv, 0.0, 100.0, 0.0)
+            )
+            total_st_mv = safe_st + self._hypok_st_mv
+            if total_st_mv > 0.0:
+                val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
 
         if rhythm_type is RhythmType.AFIB:
             f_amplitude = 0.05 * self._lead_gains[0] * (1.0 + 0.4 * self._f_envelope.step(dt, self.rng))
@@ -660,10 +735,15 @@ class ECGMonitor:
                 if low < elapsed_s < high:
                     offset = elapsed_s - center
                     val += amplitude * _exp(neg_half_inv_var * offset * offset)
-        safe_st = clamp_finite(st_depression_mv, 0.0, 100.0, 0.0)
-        total_st_mv = safe_st + self._hypok_st_mv
-        if total_st_mv > 0.0:
-            val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
+        if st_depression_mv != 0.0 or self._hypok_st_mv > 0.0:
+            safe_st = (
+                st_depression_mv
+                if 0.0 <= st_depression_mv <= 100.0
+                else clamp_finite(st_depression_mv, 0.0, 100.0, 0.0)
+            )
+            total_st_mv = safe_st + self._hypok_st_mv
+            if total_st_mv > 0.0:
+                val -= total_st_mv * self._st_scale * self._st_profile(elapsed_s)
         return float(val)
 
     def step(self, dt: float, cycle: CardiacCycleSample, st_depression_mv: float = 0.0,
@@ -694,7 +774,7 @@ class ECGMonitor:
             cycle.elapsed_s,
             cycle.rr_interval_s,
             cycle.rhythm_type,
-            st_depression_mv,
+            clamp_finite(st_depression_mv, 0.0, 100.0, 0.0),
             conduction_failure,
             sodium_block,
             potassium,

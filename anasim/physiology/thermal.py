@@ -101,23 +101,29 @@ class ThermalModel:
         # Two-compartment peripheral tissue temperature tracked continuously so
         # extracorporeal cooling/rewarming and post-CPB afterdrop (Rajek 1998;
         # Rajek 2000) engage and disengage with zero enthalpy discontinuity.
-        k_cp_0 = 24.0 * self._bsa_scale
-        periph_eff_0 = 0.80 * self.awake_conductance
-        periph_cond_0 = (
-            (periph_eff_0 * k_cp_0) / (k_cp_0 - periph_eff_0)
-            if k_cp_0 > periph_eff_0 + 0.5
-            else periph_eff_0
-        )
-        self.peripheral_temp_c = float(
-            clamp(
-                (k_cp_0 * patient.baseline_temp + periph_cond_0 * self.tuning.ambient_temp_c)
-                / max(1.0, k_cp_0 + periph_cond_0),
-                15.0,
-                self.tuning.temp_max_c,
-            )
-        )
+        self.peripheral_temp_c = self._equilibrium_peripheral_temp(patient.baseline_temp, 0.0)
         self._extracorporeal_thermal_engaged = False
         self._thermal_2cpt_weight = 0.0
+
+    def _equilibrium_peripheral_temp(self, core_temp_c: float, depth_index: float) -> float:
+        """Steady-state passive peripheral shell temperature (°C) at core_temp_c and depth_index."""
+        t_core = clamp_finite(core_temp_c, 15.0, self.tuning.temp_max_c, self.baseline_temp)
+        depth = clamp01(depth_index)
+        cond = self.awake_conductance + (self._anesthetized_conductance - self.awake_conductance) * depth
+        k_cp_ref = (24.0 + 28.0 * depth) * self._bsa_scale
+        periph_eff = 0.80 * cond
+        periph_cond = (
+            (periph_eff * k_cp_ref) / (k_cp_ref - periph_eff)
+            if k_cp_ref > periph_eff + 0.5
+            else periph_eff
+        )
+        t_periph = (k_cp_ref * t_core + periph_cond * self.tuning.ambient_temp_c) / max(1.0, k_cp_ref + periph_cond)
+        if depth > 0.0:
+            for _ in range(8):
+                eff_vc = 0.20 * clamp01((35.5 - t_periph) / 4.5)
+                k_cp = (24.0 + 28.0 * depth * (1.0 - 0.65 * eff_vc)) * self._bsa_scale
+                t_periph = (k_cp * t_core + periph_cond * self.tuning.ambient_temp_c) / max(1.0, k_cp + periph_cond)
+        return float(clamp(t_periph, 15.0, self.tuning.temp_max_c))
 
     def add_fluid_heat_j(
         self, volume_ml: float, infusate_temp_c: float, core_temp_c: float, *, is_blood: bool = False,
@@ -128,10 +134,16 @@ class ThermalModel:
             return
         specific_heat_j_per_ml_c = 3.85 if is_blood else 4.186
         heat_j = volume_ml * specific_heat_j_per_ml_c * (infusate_temp_c - core_temp_c)
+        if not math.isfinite(heat_j):
+            return
         if extracorporeal:
-            self._pending_ec_heat_j += heat_j
+            updated = self._pending_ec_heat_j + heat_j
+            if math.isfinite(updated):
+                self._pending_ec_heat_j = updated
         else:
-            self._pending_fluid_heat_j += heat_j
+            updated = self._pending_fluid_heat_j + heat_j
+            if math.isfinite(updated):
+                self._pending_fluid_heat_j = updated
 
     def scale_pending_extracorporeal_heat(self, keep_fraction: float) -> None:
         """Scale unmixed extracorporeal fluid heat on partial or complete circuit discard."""
@@ -270,8 +282,8 @@ class ThermalModel:
         tuning = self.tuning
         if math.isfinite(temp_c + prop_ce + mac):
             safe_temp = clamp(temp_c, 10.0, 45.0)
-            safe_prop = prop_ce if prop_ce > 0.0 else 0.0
-            safe_mac = mac if mac > 0.0 else 0.0
+            safe_prop = clamp(prop_ce, 0.0, 1e6)
+            safe_mac = clamp(mac, 0.0, 1e6)
         else:
             safe_temp = clamp_finite(temp_c, 10.0, 45.0, 37.0)
             safe_prop = clamp_finite(prop_ce, 0.0, 1e6, 0.0)
@@ -307,9 +319,10 @@ class ThermalModel:
         )
 
     def settle_at_depth(self) -> None:
-        """Start as if the current depth had been held: no shivering, redistribution complete."""
+        """Start as if the current depth had been held: no shivering, redistribution and shell settled."""
         self.shiver_level = 0.0
         self.redistributed_heat_j = self.redistribution_target_j(self.depth_index)
+        self.peripheral_temp_c = self._equilibrium_peripheral_temp(self.baseline_temp, self.depth_index)
 
     def step_shivering(
         self, dt: float, temp_c: float, bis: float, opioid_effect: float, muscle_factor: float,
@@ -368,6 +381,7 @@ class ThermalModel:
         """
         if not math.isfinite(dt) or dt <= 0.0 or not math.isfinite(temp_c):
             return float(temp_c) if math.isfinite(temp_c) else self.baseline_temp
+        dt = min(dt, 3600.0)
         if math.isfinite(
             warmer_target_c + extracorporeal_heat_w + neuraxial_vc_shift_c + neuraxial_sweat_shift_c + dex_vc_shift_c
         ):

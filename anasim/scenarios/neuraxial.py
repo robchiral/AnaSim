@@ -3,11 +3,8 @@
 import math
 
 from anasim.core.action_log import (
-    ACTION_DRUG_BOLUS,
     ACTION_EVENT_START,
     ACTION_FLUID,
-    ACTION_INFUSION_RATE,
-    ACTION_TCI_TARGET,
 )
 from anasim.core.projection import (
     assisted_positive_pressure,
@@ -25,20 +22,15 @@ from .base import (
     ScenarioStep,
     action_taken_in_case,
     create_observe_step,
+    drug_given_since_event,
     format_unmet_int,
     monitor_value,
     patient_stable,
     require_map_at_least,
     require_oxygen_flow,
     require_oxygenation,
+    setup_epidural_topup,
 )
-
-
-def _setup_high_spinal(engine) -> None:
-    """Awake patient with an epidural catheter in place just before a surgical top-up bolus."""
-    engine.place_epidural(True)
-    engine.set_fgf(10.0, 0.0, 0.0)
-    engine.set_apl_valve(20.0)
 
 
 def _trigger_high_spinal(engine) -> None:
@@ -57,22 +49,12 @@ def _high_spinal_onset_reached(engine) -> bool:
 
 
 def _vasoactive_given(engine) -> bool:
-    boluses = engine.actions.since_event(
+    return drug_given_since_event(
+        engine,
         "high_spinal",
-        ACTION_DRUG_BOLUS,
-        labels=("atropine", "glyco", "ephedrine", "epi", "nore", "vaso"),
+        bolus_labels=("atropine", "glyco", "ephedrine", "epi", "nore", "vaso"),
+        infusion_labels=("nore", "epi", "vaso"),
     )
-    infusions = engine.actions.since_event(
-        "high_spinal",
-        ACTION_INFUSION_RATE,
-        labels=("nore", "epi", "vaso"),
-    )
-    tci_targets = engine.actions.since_event(
-        "high_spinal",
-        ACTION_TCI_TARGET,
-        labels=("nore", "epi", "vaso"),
-    )
-    return any(r.amount > 0 for r in (*boluses, *infusions, *tci_targets))
 
 
 def _fluid_given(engine) -> bool:
@@ -108,7 +90,7 @@ def create_high_spinal() -> Scenario:
     def prepare(engine) -> None:
         nonlocal observe_done
         observe_done = False
-        _setup_high_spinal(engine)
+        setup_epidural_topup(engine)
 
     def mark_observed(_engine) -> None:
         nonlocal observe_done

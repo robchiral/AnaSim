@@ -9,6 +9,8 @@ from anasim.core.constants import BLOOD_VOLUME_MIN
 from anasim.core.utils import clamp01, hill_function
 from anasim.patient.domain import bounded_number, finite_number
 
+from .fluid_balance import FLUID_COMPOSITIONS
+
 if TYPE_CHECKING:
     from .hemodynamics import HemodynamicModel
 
@@ -34,6 +36,11 @@ def add_volume(
     hematocrit = bounded_number("hematocrit", hematocrit, 0.0, MAX_HEMATOCRIT)
     if amount_ml == 0:
         return
+    if amount_ml > 0:
+        if not isinstance(label, str) or label not in FLUID_COMPOSITIONS:
+            raise ValueError(f"Unknown fluid label: {label!r}")
+        if hematocrit == 0.0 and label == "blood":
+            raise ValueError("Blood administration requires hematocrit > 0")
     prev_co = model._prev_co
     if abs(amount_ml) > 10.0:
         model._prev_co = None
@@ -62,8 +69,6 @@ def add_volume(
             if not suppress_tde:
                 model.tde_sv = max(0.0, model.tde_sv - actual_loss * gain)
     else:
-        if hematocrit == 0.0 and label == "blood":
-            raise ValueError("Blood administration requires hematocrit > 0")
         if hematocrit > 0:
             model.total_blood_in_ml += amount_ml
             blood_ret = cfg.blood_retention_fraction if retention_fraction is None else clamp01(retention_fraction)
@@ -252,8 +257,8 @@ def step_intravascular_volume(
         )
         anaph_leak_ml = 0.0
         if anaph_leak_rate_per_s > 0.0 and anaph_sev > 0.0:
-            # Fisher 1986: anaphylactic plasma extravasation approaches an ~35% BV
-            # ceiling as interstitial pressure rises rather than leaking without bound.
+            # Fisher 1986 inferred ~35% BV plasma escape within 10-15 min; taper
+            # toward an asymptotic cap (40% BV0) as interstitial pressure rises.
             anaph_cap_ml = cfg.anaphylaxis_leak_cap_fraction * model.blood_volume_0
             anaph_headroom = max(0.0, anaph_cap_ml - model._anaphylaxis_leak_ml)
             if anaph_headroom > 0.0:

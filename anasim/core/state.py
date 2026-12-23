@@ -247,9 +247,10 @@ class SimulationState:
     flow: float = 0.0
     volume: float = 0.0
     # Last completed breath at the airway (cmH2O). Pplat is end-inspiratory
-    # pressure without flow, NaN when the last mandatory breath had none; PEEP
-    # is end-expiratory airway pressure, so auto-PEEP shows only in Pplat and
-    # the flow trace. Dynamic compliance is VTe / (Ppeak - PEEP), mL/cmH2O.
+    # pressure without flow, NaN when unassisted, in non-mandatory modes, or
+    # when the last mandatory breath had none; PEEP is end-expiratory airway
+    # pressure, so auto-PEEP shows only in Pplat and the flow trace. Dynamic
+    # compliance is VTe / (Ppeak - PEEP), mL/cmH2O.
     paw_peak: float = 0.0
     paw_plat: float = 0.0
     paw_mean: float = 0.0

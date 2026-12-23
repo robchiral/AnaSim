@@ -82,11 +82,19 @@ class LocalServer(ThreadingHTTPServer):
             self.last_seen = self.last_tick = time.monotonic()
             messages = [{"type": "ready", "catalog": catalog_data()}]
             if self.session is not None:
-                self.session.replay_waves()
-                messages.append({"type": "created", "info": self.session.info_data()})
-                messages.append({"type": "tick", "snap": self.session.snapshot()})
-                if self.error:
+                try:
+                    self.session.replay_waves()
+                    info = self.session.info_data()
+                    snap = self.session.snapshot()
+                except Exception as error:
+                    self.finish_recording()
+                    self.error = str(error)
                     messages.append({"type": "error", "message": self.error})
+                else:
+                    messages.append({"type": "created", "info": info})
+                    messages.append({"type": "tick", "snap": snap})
+                    if self.error:
+                        messages.append({"type": "error", "message": self.error})
             return messages
         if client != self.client:
             raise PermissionError("This connection has closed")
@@ -100,6 +108,8 @@ class LocalServer(ThreadingHTTPServer):
                 if not isinstance(params, dict):
                     raise ValueError("Session settings must be a JSON object")
                 session = WebSession(params, self.recordings_dir, retain_recordings=True)
+                info = session.info_data()
+                snap = session.snapshot()
             except Exception as error:  # reported like the browser worker does
                 return [{"type": "create_error", "message": str(error)}]
             self.finish_recording()
@@ -107,15 +117,21 @@ class LocalServer(ThreadingHTTPServer):
             self.error = None
             self.last_tick = time.monotonic()
             return [
-                {"type": "created", "info": session.info_data()},
-                {"type": "tick", "snap": session.snapshot()},
+                {"type": "created", "info": info},
+                {"type": "tick", "snap": snap},
             ]
         if kind == "poll":
             if self.error:
                 return [{"type": "error", "message": self.error}]
-            return [] if self.session is None else [
-                {"type": "tick", "snap": self.session.snapshot()}
-            ]
+            if self.session is None:
+                return []
+            try:
+                snap = self.session.snapshot()
+            except Exception as error:
+                self.finish_recording()
+                self.error = str(error)
+                return [{"type": "error", "message": self.error}]
+            return [{"type": "tick", "snap": snap}]
         if kind == "cmd":
             result = {"type": "result", "id": message["id"]}
             try:
@@ -125,7 +141,13 @@ class LocalServer(ThreadingHTTPServer):
             except Exception as error:  # reported like the browser worker does
                 result["error"] = str(error)
                 return [result]
-            return [result, {"type": "tick", "snap": self.session.snapshot()}]
+            try:
+                snap = self.session.snapshot()
+            except Exception as error:
+                self.finish_recording()
+                self.error = str(error)
+                return [result, {"type": "error", "message": self.error}]
+            return [result, {"type": "tick", "snap": snap}]
         raise ValueError(f"Unknown message: {kind!r}")
 
     def server_close(self):

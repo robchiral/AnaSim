@@ -426,7 +426,8 @@ class CardioplegiaController:
         unthrottled_ml = 0.0
         rec: CardioplegiaRecipe | None = None
         blood_frac = 0.0
-        if self.active_infusion and self.remaining_ml > 1e-6:
+        max_del: float | None = None
+        if self.active_infusion and self.remaining_ml > 0.0:
             rec = self.recipe(self.protocol, self.phase)
             blood_frac = 1.0 - rec.crystalloid_fraction
             unthrottled_ml = min(self.remaining_ml, self.flow_ml_min * (dt / 60.0))
@@ -442,9 +443,13 @@ class CardioplegiaController:
             self.infusion_stalled = False
 
         if rec is not None and delivered_ml > 1e-9:
+            rem_after = max(0.0, self.remaining_ml - delivered_ml)
+            if rem_after <= 1e-6 and (max_del is None or delivered_ml + rem_after <= max_del + 1e-12):
+                delivered_ml = self.remaining_ml
+                rem_after = 0.0
             self._dose_delivered_ml += delivered_ml
-            self.remaining_ml = max(0.0, self.remaining_ml - delivered_ml)
-            if self.remaining_ml <= 1e-6:
+            self.remaining_ml = rem_after
+            if self.remaining_ml <= 0.0:
                 self.active_infusion = False
                 self.remaining_ml = 0.0
             meaningful_dose = self._dose_delivered_ml >= 1.0 or self.remaining_ml <= 1e-6
@@ -515,7 +520,7 @@ class CardioplegiaController:
             if self.protection >= 0.25:
                 self._arrest_achieved = True
             adequate_vol_ml = min(100.0, 0.25 * rec.default_volume_ml)
-            adequate_dose = self._dose_delivered_ml >= adequate_vol_ml and self.protection >= 0.25
+            adequate_dose = self._dose_delivered_ml + 1e-6 >= adequate_vol_ml and self.protection >= 0.25
             if adequate_dose:
                 self.time_since_dose_s = 0.0
                 self.breakthrough = False

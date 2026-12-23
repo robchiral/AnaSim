@@ -2,70 +2,51 @@
 
 ## Unreleased
 
-- Capped simulation sessions at 12 simulated hours across the engine, CLI, and
-  browser UI, transferred hosted CSV exports as binary UTF-8 buffers, and split
-  the setup catalog into a zero-NumPy module.
-- Added Rohrer airway-device resistance, emergence cough waveforms, parenchymal
-  ARDS viscoelastic relaxation, refined capnogram morphology, and pulsatile cardiogenic respiratory oscillations.
+- Added a 12-hour simulation runtime limit across the engine, CLI, and browser
+  app.
+- Refined airway-device resistance, ARDS viscoelastic mechanics, capnogram
+  morphology, and cardiogenic respiratory oscillations.
 - Updated the patient monitor with adjustable priority-coded alarms, apnea
-  detection, lead V5, and optional CVP.
-- Updated the browser layout onto one screen with trend action markers, a
-  record table, and keyboard shortcuts.
-- Improved the workspace layout with separate patient and machine displays,
-  in-session line placement, and extreme-low HR and MAP alarms.
+  detection, extreme-low HR and MAP alarms, lead V5, and optional CVP.
+- Updated the browser workspace onto one screen with separate patient and
+  machine displays, in-session line placement, trend action markers, a record
+  table, and keyboard shortcuts.
 - Added bedside physical exam and focused ultrasound assessments derived from
   live physiology.
-- Added a clinical intubation stimulation profile and recalibrated anesthetic
-  and vasoactive hemodynamic responses.
+- Added dexmedetomidine with plasma and effect-site TCI, reversible sedation,
+  biphasic hemodynamics, and multi-organ pharmacology.
 - Added eCPR support for cardiac arrest and positive-pressure hemodynamic
   penalties during CPR.
-- Added hyperthermia cardiovascular and febrile thermoregulatory responses.
-- Added hypokalemia and hypocalcemia ECG morphology and arrhythmia responses.
-- Added transient optical pulse-oximetry desaturation after intravenous
-  methylene blue.
-- Added tranexamic acid, heparin-specific ROTEM differentiation, and acidemic
-  or thrombolytic hyperfibrinolysis.
-- Added acute strong-ion equilibration for rapid crystalloid and bypass prime
-  loads.
-- Added session blocking guardrails and preserved concurrent clinical safety
-  warnings for unsafe actions.
-- Added an epidural catheter removal control and calibrated gestational
-  neuraxial spread.
-- Recalibrated BIS EMG responses for paralysis, sedation, and seizure artifact.
-- Recalibrated sevoflurane, etomidate, ketamine, and midazolam BIS responses
-  across solo and combined anesthesia.
-- Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage,
-  vasoplegia, thermal alarms, and cardioplegia handling.
-- Improved airway, respiratory, and neuromuscular mechanics across obesity,
-  laparoscopy, opioid reversal, and extubation.
-- Improved multi-drug stimulation attenuation across opioids, hypnotics, and
-  adjuvants, decoupling BIS arousal from heart-rate blunting.
-- Added tracheal extubation surges, emergence tube bucking, noxious BIS
-  arousal, and nociceptive ventilatory drive.
-- Added stimulation and responsiveness checks for eFONA, SGA, and oral-airway
-  placement, and simplified difficult-airway controls.
+- Added hyperthermia cardiovascular and febrile thermoregulatory responses, and
+  hypokalemia and hypocalcemia ECG and arrhythmia responses.
+- Added tranexamic acid, heparin-specific ROTEM differentiation, acidemic or
+  thrombolytic hyperfibrinolysis, and acute strong-ion equilibration.
 - Added inhaled albuterol, sevoflurane and magnesium bronchodilation, and
   unopposed neostigmine bronchospasm.
 - Added pulmonary vascular resistance and hypoxic pulmonary vasoconstriction
   responses to blood gases, anesthetics, and vasoactive drugs.
-- Added magnesium neuromuscular potentiation, morphine histamine release, and
-  hypoxic-hypercapnic chemoreflex synergy.
-- Added laparoscopic atelectasis and updated pregnancy propofol sensitivity and
-  late-pregnancy insulin resistance.
-- Recalibrated vasopressor, beta-blocker, atropine, anaphylaxis,
-  fluid-distribution, and forced-air warming responses.
-- Improved arterial pulse amplification, non-diabetic glucose handling, and
-  ESRD potassium kinetics.
-- Added dexmedetomidine with plasma and effect-site TCI, reversible sedation,
-  biphasic hemodynamics, and multi-organ pharmacology.
+- Added session blocking guardrails, preserved concurrent clinical safety
+  warnings, and added stimulation and responsiveness checks for airway tools.
+- Added an epidural catheter removal control, 0.75% ropivacaine bolus support,
+  and calibrated gestational neuraxial spread.
+- Added tracheal extubation surges, emergence tube bucking, and improved
+  multi-drug stimulation attenuation and noxious BIS arousal.
+- Recalibrated BIS and BIS EMG responses across sevoflurane, etomidate,
+  ketamine, midazolam, paralysis, sedation, and seizure artifact.
+- Recalibrated intubation stimulation, vasopressor, beta-blocker, atropine,
+  anaphylaxis, fluid-distribution, and forced-air warming responses.
+- Improved ECMO and cardiopulmonary bypass gas exchange, venous drainage,
+  vasoplegia, thermal alarms, and cardioplegia handling.
+- Improved airway, respiratory, and neuromuscular mechanics across obesity,
+  laparoscopy, opioid reversal, magnesium potentiation, and extubation.
+- Improved arterial pulse amplification, pregnancy anesthetic and glucose
+  physiology, ESRD potassium kinetics, and methylene-blue pulse-oximetry shifts.
 - Sped up simulation stepping, TCI control, monitor rendering, and Pyodide
   browser startup.
-- Fixed post-resuscitation stroke-volume overshoot and acute-anemia
-  compensation in chronic anemia.
 - Fixed fluid, solute, drug, extracorporeal, and step-size conservation edge
   cases.
-- Fixed clinical, ventilator, monitor, alarm, startup, scenario, and
-  browser-control edge cases.
+- Fixed clinical, hemodynamic, ventilator, monitor, alarm, startup, scenario,
+  and browser-control edge cases.
 
 ## 26.12 - 2026-12-01
 

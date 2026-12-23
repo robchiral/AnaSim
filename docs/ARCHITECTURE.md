@@ -24,7 +24,7 @@ configuration, units, and scripted runs.
 | [`machine/`](../anasim/machine/) | Models medical gas supply (pipelines and backup cylinders), breathing circuit, vaporizer, and ventilator |
 | [`monitors/`](../anasim/monitors/) and [`core/monitors.py`](../anasim/core/monitors.py) | Produce measurements, waveforms, and alarms |
 | [`scenarios/`](../anasim/scenarios/) | Defines cases, events, pre-case setup, guided steps, and debrief outcomes |
-| [`web.py`](../anasim/web.py) and [`web_assets/`](../anasim/web_assets/) | Connect the engine and cases to the browser interface |
+| [`web.py`](../anasim/web.py), [`web_catalog.py`](../anasim/web_catalog.py), and [`web_assets/`](../anasim/web_assets/) | Connect the engine, setup catalog, and cases to the browser interface |
 | [`cli.py`](../anasim/cli.py) and [`local.py`](../anasim/local.py) | Run headless simulations and the local web server |
 
 ## Runtime
@@ -48,9 +48,9 @@ Each call to `SimulationEngine.step()` runs these stages in order:
    laparoscopic crisis models and apply their metabolic, mechanical, and shunt
    effects.
 6. Advance respiratory mechanics, lung and oxygenator gas exchange, metabolic
-   models, cardioplegia, post-bypass vasoplegia, coupled hemodynamics, coronary
-   perfusion, and fluid balance, temporary pacing and cardiac rhythm, and
-   regional arterial ECMO/CPB gas mixing.
+   models, cardioplegia, and post-bypass vasoplegia. Apply temporary pacing,
+   advance coupled hemodynamics, coronary perfusion, and fluid balance, refresh
+   pacing and cardiac rhythm, and update regional arterial ECMO/CPB gas mixing.
 7. Update core temperature, refresh post-temperature respiratory gases and
    coagulation state, copy physiology outputs into `SimulationState`, and
    update cerebral oxygenation and function.
@@ -114,10 +114,11 @@ such as requesting hemostasis, guided steps, and debrief outcomes. `CaseRun` in
 [`scenarios/runtime.py`](../anasim/scenarios/runtime.py) fires events, evaluates
 case outcomes, tracks safety events and hints, and compiles the debrief, while
 `WebSession` manages guided step progression and disables instructor event
-controls during a case. Ending a case, completing the final guided step, or
-reaching irreversible cardiac arrest pauses the simulation, stops recording,
-and locks treatment controls and the debrief. Open simulations also stop
-recording and disable treatment controls at irreversible arrest.
+controls during a case. Ending a case, completing the final guided step,
+reaching irreversible cardiac arrest, or hitting the 12-hour runtime limit
+pauses the simulation, stops recording, and locks treatment controls and the
+debrief. Open simulations also stop recording and disable treatment controls at
+irreversible arrest or the 12-hour limit.
 
 [`clinical_actions.py`](../anasim/core/clinical_actions.py) checks intubation
 conditions, blocking safety guardrails, and non-blocking clinical safety
@@ -153,10 +154,11 @@ immediately while NumPy, `anasim.web`, and the lazy-loaded session UI modules in
 playback, the worker calls `advance_packed()`, `command_packed()`,
 `take_wave_buffer()`, and `take_download_buffer()` to transfer the seven
 waveform channels as a contiguous `float32` `ArrayBuffer` and CSV exports as
-transferable UTF-8 `Uint8Array` buffers instead of JSON strings, omits unchanged
-`controls` payloads from packed snapshots, and renders waveform sweeps
-incrementally on the canvas in `monitor.js`. Sessions stop cleanly at the
-12-hour simulation limit (`MAX_SIMULATION_TIME_S`), finishing active cases and
+transferable UTF-8 `Uint8Array` buffers instead of JSON strings.
+`WebSession.snapshot(binary_waves=True)` omits unchanged `controls` payloads
+from packed snapshots, and `monitor.js` renders waveform sweeps incrementally on
+the canvas on the main UI thread. Sessions stop cleanly at the 12-hour
+simulation limit (`MAX_SIMULATION_TIME_S`), finishing active cases and
 recordings. Snapshots also carry learner actions for the trends timeline,
 without hidden case events. [`build_web.py`](../scripts/build_web.py) assembles
 the hosted bundle, and [pages.yml](../.github/workflows/pages.yml) publishes it.

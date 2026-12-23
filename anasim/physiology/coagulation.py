@@ -15,6 +15,8 @@ from anasim.core.utils import (
 )
 from anasim.patient.pk_models import HeparinPK, ProtaminePK
 
+from .embolism import THROMBOLYSIS_BLEED_MULTIPLIER
+
 # Stoichiometry: 1 mg protamine neutralizes ~100 U unfractionated heparin in plasma.
 HEPARIN_UNITS_PER_MG_PROTAMINE = 100.0
 BASELINE_ACT_S = 120.0
@@ -136,16 +138,16 @@ class ROTEMChannelResult:
             self.mcf_mm < 2.0
             or self.tau_s is None
             or not math.isfinite(elapsed_run_s)
-            or elapsed_run_s < self.ct_s
+            or elapsed_run_s + 1e-7 < self.ct_s
         ):
             return 0.0
         end_post = max(780.0, ROTEM_RUN_DURATION_S - self.ct_s)
-        t_post = min(end_post, elapsed_run_s - self.ct_s)
+        t_post = max(0.0, min(end_post, elapsed_run_s - self.ct_s))
         return self._amplitude_at_post(t_post, end_post)
 
     def progress_at(self, elapsed_run_s: float) -> dict[str, float | bool | None]:
         """Time-gated channel metrics available at elapsed_run_s seconds after assay start."""
-        if not math.isfinite(elapsed_run_s) or elapsed_run_s < self.ct_s:
+        if not math.isfinite(elapsed_run_s) or elapsed_run_s + 1e-7 < self.ct_s:
             return {
                 "ct_s": None, "cft_s": None, "alpha_deg": None, "a5_mm": None,
                 "a10_mm": None, "mcf_mm": None, "ml_pct": None, "complete": False,
@@ -156,21 +158,21 @@ class ROTEMChannelResult:
                 "a10_mm": 0.0, "mcf_mm": 0.0, "ml_pct": None, "complete": True,
             }
         end_post = max(780.0, ROTEM_RUN_DURATION_S - self.ct_s)
-        t_post = min(end_post, elapsed_run_s - self.ct_s)
-        cft_val = self.cft_s if (self.cft_s is not None and t_post >= self.cft_s) else None
+        t_post = max(0.0, min(end_post, elapsed_run_s - self.ct_s))
+        cft_val = self.cft_s if (self.cft_s is not None and t_post + 1e-7 >= self.cft_s) else None
         alpha_ready = (
-            (self.cft_s is not None and t_post >= self.cft_s)
-            or (self.cft_s is None and t_post >= 120.0)
+            (self.cft_s is not None and t_post + 1e-7 >= self.cft_s)
+            or (self.cft_s is None and t_post + 1e-7 >= 120.0)
         )
-        a5_val = self.a5_mm if t_post >= 300.0 else None
-        a10_val = self.a10_mm if t_post >= 600.0 else None
+        a5_val = self.a5_mm if t_post + 1e-7 >= 300.0 else None
+        a10_val = self.a10_mm if t_post + 1e-7 >= 600.0 else None
         t_peak = self._peak_time_post(end_post)
         # Live running peak amplitude updates smoothly once clot starts forming (>=60 s post-CT).
-        if t_post < 60.0:
+        if t_post + 1e-7 < 60.0:
             mcf_live: float | None = None
         else:
             mcf_live = self._amplitude_at_post(min(t_post, t_peak), end_post)
-        if t_post >= 780.0 and mcf_live and mcf_live > 0.0:
+        if t_post + 1e-7 >= 780.0 and mcf_live and mcf_live > 0.0:
             amp_now = self._amplitude_at_post(t_post, end_post)
             ml_cap = clamp_finite(self.ml_pct, 0.0, 100.0, 0.0) if self.ml_pct is not None else 100.0
             ml_live: float | None = clamp(100.0 * (1.0 - amp_now / mcf_live), 0.0, ml_cap)
@@ -184,7 +186,7 @@ class ROTEMChannelResult:
             "a10_mm": a10_val,
             "mcf_mm": mcf_live,
             "ml_pct": ml_live,
-            "complete": elapsed_run_s >= ROTEM_RUN_DURATION_S,
+            "complete": elapsed_run_s + 1e-7 >= ROTEM_RUN_DURATION_S,
         }
 
 
@@ -220,8 +222,9 @@ class ROTEMResult:
         if not math.isfinite(now) or not math.isfinite(self.started_at):
             return {"status": "preparing", "elapsed_run_s": 0.0}
         elapsed = now - self.started_at
-        if elapsed < 0.0:
+        if elapsed + 1e-7 < 0.0:
             return {"status": "preparing", "elapsed_run_s": 0.0}
+        elapsed = max(0.0, elapsed)
         ex = self.extem.progress_at(elapsed)
         inn = self.intem.progress_at(elapsed)
         hep = self.heptem.progress_at(elapsed)
@@ -233,9 +236,10 @@ class ROTEMResult:
             ratio: float | None = hep_ct / in_ct
         else:
             ratio = None
+        is_complete = elapsed + 1e-7 >= ROTEM_RUN_DURATION_S
         return {
-            "status": "complete" if elapsed >= ROTEM_RUN_DURATION_S else "running",
-            "elapsed_run_s": min(ROTEM_RUN_DURATION_S, elapsed),
+            "status": "complete" if is_complete else "running",
+            "elapsed_run_s": ROTEM_RUN_DURATION_S if is_complete else min(ROTEM_RUN_DURATION_S, elapsed),
             "extem": ex,
             "intem": inn,
             "heptem": hep,
@@ -513,7 +517,7 @@ class CoagulationModel:
         cpb_plt_bleed = 0.20 * clamp01(st.cpb_platelet_dysfunction)
         # Systemic fibrinolysis (alteplase/tPA or trauma hyperfibrinolysis) degrades hemostatic plugs;
         # calibrated to Marti 2015 bleeding OR 2.91 and reversibly inhibited by TXA (Picetti 2019).
-        lysis_bleed = 0.65 * clamp01(self._last_lysis)
+        lysis_bleed = THROMBOLYSIS_BLEED_MULTIPLIER * clamp01(self._last_lysis)
         return 1.0 + hep_bleed + dil_bleed + cold_bleed + acid_bleed + ca_bleed + cpb_plt_bleed + lysis_bleed
 
     def _consume_pending_bleed(self) -> None:
@@ -1423,18 +1427,22 @@ class CoagulationModel:
     ) -> CoagulationState:
         if not math.isfinite(dt) or dt < 0.0:
             return self.state
+        dt = min(dt, 3600.0)
         if math.isfinite(
             heparin_rate_u_s + protamine_rate_mg_s + temp_c + ph + hematocrit
             + baseline_hct + ionized_calcium_mmol_l + circulation + plasma_volume_ml
         ):
-            if heparin_rate_u_s < 0.0:
-                heparin_rate_u_s = 0.0
-            if protamine_rate_mg_s < 0.0:
-                protamine_rate_mg_s = 0.0
-            hematocrit = clamp(hematocrit, 0.05, 0.75)
-            baseline_hct = clamp(baseline_hct, 0.05, 0.75)
-            if ionized_calcium_mmol_l < 0.1:
-                ionized_calcium_mmol_l = 0.1
+            heparin_rate_u_s = 0.0 if heparin_rate_u_s < 0.0 else (1e6 if heparin_rate_u_s > 1e6 else heparin_rate_u_s)
+            protamine_rate_mg_s = (
+                0.0 if protamine_rate_mg_s < 0.0 else (1e6 if protamine_rate_mg_s > 1e6 else protamine_rate_mg_s)
+            )
+            temp_c = 15.0 if temp_c < 15.0 else (44.0 if temp_c > 44.0 else temp_c)
+            ph = 6.0 if ph < 6.0 else (8.2 if ph > 8.2 else ph)
+            hematocrit = 0.05 if hematocrit < 0.05 else (0.75 if hematocrit > 0.75 else hematocrit)
+            baseline_hct = 0.05 if baseline_hct < 0.05 else (0.75 if baseline_hct > 0.75 else baseline_hct)
+            ionized_calcium_mmol_l = (
+                0.1 if ionized_calcium_mmol_l < 0.1 else (10.0 if ionized_calcium_mmol_l > 10.0 else ionized_calcium_mmol_l)
+            )
             circ = clamp01(circulation)
         else:
             heparin_rate_u_s = clamp_finite(heparin_rate_u_s, 0.0, 1e6, 0.0)
@@ -1549,6 +1557,14 @@ class CoagulationModel:
                 p_vol, p_ret = self._pending_transfusions[label]
                 dv = p_vol * flush_frac
                 dr = p_ret * flush_frac
+                rem_v = max(0.0, p_vol - dv)
+                rem_r = max(0.0, p_ret - dr)
+                if rem_v < 1e-6 and rem_r < 1e-6 and circ >= 0.01:
+                    dv = p_vol
+                    dr = p_ret
+                    del self._pending_transfusions[label]
+                else:
+                    self._pending_transfusions[label] = (rem_v, rem_r)
                 if dv > 0.0:
                     self.record_transfusion(
                         label,
@@ -1560,12 +1576,6 @@ class CoagulationModel:
                     )
                     pv_mixed += dr
                     bv_mixed += dr
-                rem_v = max(0.0, p_vol - dv)
-                rem_r = max(0.0, p_ret - dr)
-                if rem_v < 1e-3:
-                    del self._pending_transfusions[label]
-                else:
-                    self._pending_transfusions[label] = (rem_v, rem_r)
 
         pv_now = max(500.0, plasma_volume_ml)
         bv_now = max(1000.0, (pv_now / 0.58) if blood_volume_ml is None else blood_volume_ml)
@@ -1727,10 +1737,12 @@ class CoagulationModel:
             if self._pending_bolus_vaso_ug_ml > 0.0 and h > 0.0:
                 flush_frac = -math.expm1(-h * circ / 10.0)
                 transfer = self._pending_bolus_vaso_ug_ml * flush_frac
+                rem_pending = max(0.0, self._pending_bolus_vaso_ug_ml - transfer)
+                if protamine_rate_mg_s <= 0.0 and circ >= 0.01 and rem_pending < 1e-6:
+                    transfer = self._pending_bolus_vaso_ug_ml
+                    rem_pending = 0.0
                 self._vaso_exposure_ug_ml += transfer
-                self._pending_bolus_vaso_ug_ml = max(0.0, self._pending_bolus_vaso_ug_ml - transfer)
-                if self._pending_bolus_vaso_ug_ml < 1e-6:
-                    self._pending_bolus_vaso_ug_ml = 0.0
+                self._pending_bolus_vaso_ug_ml = rem_pending
                 has_hep_flush = heparin_pk.state.c1 > 50.0 or self._arterial_hep_u_ml > 0.05
                 if self.reaction_armed and has_hep_flush and self._vaso_exposure_ug_ml > 0.15:
                     self.reaction_active = True
@@ -1801,7 +1813,7 @@ class CoagulationModel:
                 if self.reaction_active:
                     if protamine_rate_mg_s <= 0.0 and inst_complex_rate < 0.5:
                         self._reaction_quiet_s += h * circ
-                        if self._reaction_quiet_s >= 300.0:
+                        if self._reaction_quiet_s + 1e-9 >= 300.0:
                             self.reaction_active = False
                             self._reaction_quiet_s = 0.0
                     else:
@@ -1899,7 +1911,9 @@ class CoagulationModel:
             ph = 6.0 if ph < 6.0 else (8.2 if ph > 8.2 else ph)
             hematocrit = 0.05 if hematocrit < 0.05 else (0.75 if hematocrit > 0.75 else hematocrit)
             baseline_hct = 0.05 if baseline_hct < 0.05 else (0.75 if baseline_hct > 0.75 else baseline_hct)
-            ionized_calcium_mmol_l = 0.1 if ionized_calcium_mmol_l < 0.1 else ionized_calcium_mmol_l
+            ionized_calcium_mmol_l = (
+                0.1 if ionized_calcium_mmol_l < 0.1 else (10.0 if ionized_calcium_mmol_l > 10.0 else ionized_calcium_mmol_l)
+            )
         else:
             circ = clamp_finite(circulation, 0.0, 1.0, 0.0)
             temp_c = clamp_finite(temp_c, 15.0, 44.0, 37.0)

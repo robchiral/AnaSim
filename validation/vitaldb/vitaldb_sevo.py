@@ -29,7 +29,6 @@ from anasim.core.state import SimulationConfig  # noqa: E402
 from validation.vitaldb.vitaldb_data import (  # noqa: E402
     REMI_RATES,
     REMI_UG_PER_ML,
-    VASOACTIVE,
     Excluded,
     amount,
     covered,
@@ -54,8 +53,11 @@ from validation.vitaldb.vitaldb_replay import (  # noqa: E402
     hemo_summary_table_lines,
     induction_only_mode,
     induction_ventilation_profile,
+    is_base_hemo_case,
+    is_sevo_anesthetic,
     mean_ci,
     pre_induction,
+    prepare_anesthetic_replay,
     procedure,
     readings,
     report_footer,
@@ -82,17 +84,7 @@ INTUBATION_S = 210.0
 
 
 def eligible(case: dict[str, str], tracks: dict[str, str]) -> bool:
-    weight = float(case["weight"])
-    return (
-        0.0 < amount(case, "intraop_ppf") <= 3.0 * weight
-        and amount(case, "intraop_ftn") <= 3.0 * weight
-        and "Orchestra/PPF20_RATE" not in tracks
-        and not any(f"Orchestra/{drug}_RATE" in tracks for drug in (*VASOACTIVE, "DEX2", "DEX4"))
-        and all(amount(case, key) == 0 for key in ("intraop_mdz", "intraop_epi", "intraop_rbc", "intraop_ffp"))
-        and amount(case, "intraop_ebl") <= 500
-        and case["asa"] in ("1", "2", "3")
-        and case["preop_htn"] in ("0", "1")
-    )
+    return is_base_hemo_case(case, tracks) and is_sevo_anesthetic(case, tracks, require_tracks=False)
 
 
 def bis_drop_time(
@@ -122,12 +114,14 @@ def bis_latency(case: dict[str, str], patient) -> float:
     engine.start()
     engine.set_airway_mode("Mask")
     engine.set_fgf(6.0, 0.0)
-    if amount(case, "intraop_ftn"):
-        engine.give_drug_bolus("fentanyl", amount(case, "intraop_ftn"))
-    for _ in range(120):
-        step_headless(engine, 1.0)
+    ftn = amount(case, "intraop_ftn")
+    if ftn:
+        engine.give_drug_bolus("fentanyl", ftn)
+        for _ in range(120):
+            step_headless(engine, 1.0)
+    ppf_rate = amount(case, "intraop_ppf") / 20.0
     for second in range(300):
-        engine.infusion_rates["propofol"] = amount(case, "intraop_ppf") / 20.0 if second < 20 else 0.0
+        engine.infusion_rates["propofol"] = ppf_rate if second < 20 else 0.0
         step_headless(engine, 1.0)
         if engine.state.bis < 60.0:
             return second + 1.0
@@ -154,58 +148,20 @@ def _evaluate_maintenance_no_bis(
         incision, opend = float(case["opstart"]), float(case["opend"])
         if opend - (incision + 900.0) < 600.0:
             return None
-        gases = {name: load(tracks[name]) for name in ("Primus/INSP_SEVO", "Primus/FIN2O")}
-        if np.max(gases["Primus/FIN2O"][1]) > 1:
-            return None
-        sevo_t, sevo_v = gases["Primus/INSP_SEVO"]
-        pos_sevo = sevo_t[sevo_v > 0.5]
-        if not len(pos_sevo) or np.any((sevo_v < 0) | (sevo_v > 8)):
-            return None
-        first_sevo = float(pos_sevo[0])
-        onset = min(first_sevo - 60.0, incision - 300.0)
-        end = min(opend, float(sevo_t[-1]))
-        if end - (incision + 900.0) < 600.0 or incision - onset < 300.0:
-            return None
-        covered(gases["Primus/INSP_SEVO"], first_sevo, end, 30.0)
-        baseline_map, baseline_hr = pre_induction(tracks, onset, track_loader=load)
-        patient = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
-        start = onset - 180.0
-        grid = time_grid(start, end, dt)
-        step_dt = np.diff(grid)
-        remi_name = next((name for name in REMI_RATES if name in tracks), None)
-        if remi_name:
-            remi = load(tracks[remi_name])
-            if np.any((remi[1] < 0) | (remi[1] > 1500)):
-                return None
-            remi_ml_h = np.nan_to_num(held(remi, grid[:-1], 60.0), nan=0.0)
-            remi_ug_s = remi_ml_h * REMI_UG_PER_ML[remi_name] / 3600.0
-        else:
-            remi_ug_s = np.zeros(len(step_dt), dtype=float)
-        inspired = np.nan_to_num(held(gases["Primus/INSP_SEVO"], grid, 30.0))
-        propofol_rate = amount(case, "intraop_ppf") / 20.0
-        propofol_mg_s = np.where((grid[:-1] >= onset) & (grid[:-1] < onset + 20.0), propofol_rate, 0.0)
-        ebl = amount(case, "intraop_ebl")
-        bleed = ebl / max(1.0, (opend - incision) / 60.0)
-        vt_default = min(0.6, 0.008 * patient.predicted_body_weight())
-        vent_prof = induction_ventilation_profile(
-            tracks, onset, incision,
-            default_vt_l=vt_default, default_intubation_s=INTUBATION_S, grid=grid, track_loader=load,
+        setup = prepare_anesthetic_replay(
+            case, tracks, is_tiva=False, dt=dt, load=load,
+            intubation_sevo_s=INTUBATION_S,
+            min_post_opstart_s=600.0,
+            require_post_opstart_offset_s=900.0,
         )
-        events = [
-            (vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE)),
-            (incision, lambda e: e.start_disturbance("stim_sustained_surgery")),
-            (opend, lambda e: e.stop_disturbance()),
-        ]
-        if amount(case, "intraop_ftn"):
-            events.append((onset - 120.0, lambda e: e.give_drug_bolus("fentanyl", amount(case, "intraop_ftn"))))
-        if ebl:
-            events += [(incision, lambda e: e.start_hemorrhage(bleed)), (opend, lambda e: e.stop_hemorrhage())]
+        patient = setup["patient"]
+        grid = setup["grid"]
         predicted = run_hemodynamic_replay(
-            case, patient, grid, onset=onset, events=events,
-            propofol_mg_s=propofol_mg_s, remi_ug_s=remi_ug_s, inspired_sevo=inspired,
-            vent_schedule=vent_prof,
+            case, patient, grid, onset=setup["onset"], events=setup["events"],
+            propofol_mg_s=setup["propofol_mg_s"], remi_ug_s=setup["remi_ug_s"],
+            inspired_sevo=setup["inspired"], vent_schedule=setup["vent_prof"],
         )
-        maint = window_medians(tracks, grid, predicted, incision + 900.0, end, track_loader=load)
+        maint = window_medians(tracks, grid, predicted, incision + 900.0, setup["full_end"], track_loader=load)
         if not maint:
             return None
         return {
@@ -218,7 +174,13 @@ def _evaluate_maintenance_no_bis(
         return None
 
 
-def evaluate(candidate, dt: float) -> dict[str, Any]:
+def evaluate(
+    candidate,
+    dt: float,
+    *,
+    track_loader: Callable[[str], tuple[np.ndarray, np.ndarray]] | None = None,
+    bis_latency_cache: dict[int, float] | None = None,
+) -> dict[str, Any]:
     case, tracks = candidate
     legacy_sevo_core = is_legacy_core(case) and case["asa"] in ("1", "2") and case["preop_htn"] == "0"
     row: dict[str, Any] = dict(
@@ -231,33 +193,40 @@ def evaluate(candidate, dt: float) -> dict[str, Any]:
         hypertensive=case["preop_htn"] == "1",
         legacy_core=legacy_sevo_core,
     )
-    load = functools.cache(numeric_track)
+    load = functools.cache(numeric_track) if track_loader is None else track_loader
     try:
         drop = bis_drop_time(tracks, track_loader=load)
-        sizing = patient_from_case(case)
-        onset = drop - bis_latency(case, sizing) + BIS_LAG_S
-        incision, opend = float(case["opstart"]), float(case["opend"])
-        if incision - onset < 300:
-            raise Excluded("less than five minutes from induction to incision")
         gases = {name: load(tracks[name]) for name in ("Primus/INSP_SEVO", "Primus/FIN2O")}
         if np.max(gases["Primus/FIN2O"][1]) > 1:
             raise Excluded("nitrous oxide exposure")
         sevo_t, sevo_v = gases["Primus/INSP_SEVO"]
-        if np.any(sevo_v[sevo_t < onset] > 0.5):
-            raise Excluded("sevoflurane before induction")
         if np.max(sevo_v) < 0.5 or np.any((sevo_v < 0) | (sevo_v > 8)):
             raise Excluded("insufficient or invalid sevoflurane")
+        remi_name = next((name for name in REMI_RATES if name in tracks), None)
+        remi = load(tracks[remi_name]) if remi_name else None
+        if remi is not None and np.any((remi[1] < 0) | (remi[1] > 1500)):
+            raise Excluded("invalid remifentanil delivery")
+        sizing = patient_from_case(case)
+        cid = int(case["caseid"])
+        if bis_latency_cache is not None and cid in bis_latency_cache:
+            latency = bis_latency_cache[cid]
+        else:
+            latency = bis_latency(case, sizing)
+            if bis_latency_cache is not None:
+                bis_latency_cache[cid] = latency
+        onset = drop - latency + BIS_LAG_S
+        incision, opend = float(case["opstart"]), float(case["opend"])
+        if incision - onset < 300:
+            raise Excluded("less than five minutes from induction to incision")
+        if np.any(sevo_v[sevo_t < onset] > 0.5):
+            raise Excluded("sevoflurane before induction")
         end = min(opend, float(sevo_t[-1]))
         start = onset - 180.0
         covered(gases["Primus/INSP_SEVO"], onset, end, 30.0)
-        remi_name = next((name for name in REMI_RATES if name in tracks), None)
         grid_end = incision if induction_only_mode() else max(incision, end)
         grid = time_grid(start, grid_end, dt)
         step_dt = np.diff(grid)
-        if remi_name:
-            remi = load(tracks[remi_name])
-            if np.any((remi[1] < 0) | (remi[1] > 1500)):
-                raise Excluded("invalid remifentanil delivery")
+        if remi_name and remi is not None:
             remi_ug = delivered_volume(remi, grid) * REMI_UG_PER_ML[remi_name]
             remi_ug_s = np.diff(remi_ug) / step_dt
         else:

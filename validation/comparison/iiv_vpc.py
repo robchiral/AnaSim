@@ -153,8 +153,15 @@ def _vitaldb_windows(seconds: np.ndarray, pct_vals: np.ndarray, incision_rel: fl
     return out
 
 
-def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], int]) -> dict[str, Any] | None:
-    (case, tracks), n_reps = args
+def _shard_batch_size(n_steps: int, n_reps: int, *, target_steps: int = 12_000, max_batch: int = 25) -> int:
+    """Choose replicate shard size targeting ~12k simulation seconds per worker task."""
+    if n_reps <= 1:
+        return max(1, n_reps)
+    return max(1, min(n_reps, max_batch, round(target_steps / max(1, n_steps))))
+
+
+def _prepare_vitaldb_vpc_case(candidate: tuple[dict[str, Any], dict[str, str]]) -> dict[str, Any] | None:
+    case, tracks = candidate
     load = functools.cache(numeric_track)
     try:
         prep = prepare_tiva_case(case, tracks, dt=1.0, induction_only=True, track_loader=load)
@@ -170,7 +177,7 @@ def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], in
         used_mask = (seconds < 600.0) | (seconds >= max(300.0, incision_rel - 600.0))
         cid = int(case["caseid"])
         if not used_mask.any():
-            return {"caseid": cid, "obs": {}, "typ": {}, "reps": [{} for _ in range(n_reps)]}
+            return {"caseid": cid, "empty": True, "obs": {}, "typ": {}}
         used_times = times[used_mask]
         used_seconds = seconds[used_mask]
         stop_len = _trim_grid_len(grid, float(np.max(used_times)))
@@ -197,9 +204,49 @@ def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], in
     typ_cuff = cuff_model(used_times, sim_grid, typ_map)
     typ_win = _vitaldb_windows(used_seconds, 100.0 * (typ_cuff / baseline_map - 1.0), incision_rel)
 
-    n_all_times = len(times)
+    return {
+        "caseid": cid,
+        "empty": False,
+        "case": case,
+        "onset": onset,
+        "incision_rel": incision_rel,
+        "baseline_map": baseline_map,
+        "baseline_hr": baseline_hr,
+        "used_times": used_times,
+        "used_seconds": used_seconds,
+        "used_mask": used_mask,
+        "n_all_times": len(times),
+        "sim_grid": sim_grid,
+        "sim_prop": sim_prop,
+        "sim_remi": sim_remi,
+        "vent_prof": vent_prof,
+        "obs": obs_win,
+        "typ": typ_win,
+    }
+
+
+def _run_vitaldb_rep_shard(
+    args: tuple[int, dict[str, Any], int, int],
+) -> tuple[int, int, list[dict[str, float]]]:
+    case_idx, prep, rep_start, rep_end = args
+    cid = prep["caseid"]
+    case = prep["case"]
+    onset = prep["onset"]
+    incision_rel = prep["incision_rel"]
+    baseline_map = prep["baseline_map"]
+    baseline_hr = prep["baseline_hr"]
+    used_times = prep["used_times"]
+    used_seconds = prep["used_seconds"]
+    used_mask = prep["used_mask"]
+    n_all_times = prep["n_all_times"]
+    sim_grid = prep["sim_grid"]
+    sim_prop = prep["sim_prop"]
+    sim_remi = prep["sim_remi"]
+    vent_prof = prep["vent_prof"]
+    events = [(vent_prof["intub_s"], lambda e: e.start_disturbance(INTUBATION_PROFILE))]
+
     rep_wins: list[dict[str, float]] = []
-    for rep in range(n_reps):
+    for rep in range(rep_start, rep_end):
         pat_rep = patient_from_case(case, baseline_map=baseline_map, baseline_hr=baseline_hr)
         rep_map = run_hemodynamic_replay(
             case, pat_rep, sim_grid, onset=onset, events=events,
@@ -213,12 +260,36 @@ def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], in
             mask=used_mask,
         )
         rep_wins.append(_vitaldb_windows(used_seconds, 100.0 * (rep_cuff / baseline_map - 1.0), incision_rel))
+    return case_idx, rep_start, rep_wins
 
-    return {"caseid": cid, "obs": obs_win, "typ": typ_win, "reps": rep_wins}
+
+def _eval_vitaldb_vpc_case(args: tuple[tuple[dict[str, Any], dict[str, str]], int]) -> dict[str, Any] | None:
+    candidate, n_reps = args
+    prep = _prepare_vitaldb_vpc_case(candidate)
+    if prep is None:
+        return None
+    if prep["empty"]:
+        return {"caseid": prep["caseid"], "obs": {}, "typ": {}, "reps": [{} for _ in range(n_reps)]}
+    _, _, rep_wins = _run_vitaldb_rep_shard((0, prep, 0, n_reps))
+    return {"caseid": prep["caseid"], "obs": prep["obs"], "typ": prep["typ"], "reps": rep_wins}
 
 
-def _eval_mover_vpc_case(args: tuple[dict[str, Any], int, bool]) -> dict[str, Any] | None:
-    payload, n_reps, include_no_noise = args
+def _mover_wins(t_eval: np.ndarray, m_eval: np.ndarray, baseline_map: float) -> dict[str, float]:
+    pct = 100.0 * (m_eval / baseline_map - 1.0)
+    out: dict[str, float] = {}
+    for label, lo, hi, inclusive_hi in (
+        ("1-2 min", 60.0, 120.0, False),
+        ("2-5 min", 120.0, 300.0, False),
+        ("5-10 min", 300.0, 600.0, True),
+    ):
+        sel = (t_eval >= lo) & (t_eval <= hi if inclusive_hi else t_eval < hi)
+        if sel.any():
+            out[label] = float(pct[sel].mean())
+    out["lowest in 10 min"] = float(pct.min())
+    return out
+
+
+def _prepare_mover_vpc_case(payload: dict[str, Any]) -> dict[str, Any] | None:
     row = payload["row"]
     meds = payload["meds"]
     bp_t = np.asarray(payload["bp_t"], dtype=float)
@@ -256,43 +327,69 @@ def _eval_mover_vpc_case(args: tuple[dict[str, Any], int, bool]) -> dict[str, An
     u_prop = u_prop_full[:stop_len - 1]
     u_remi = u_remi_full[:stop_len - 1]
 
-    def _cuff_sample(m_arr: np.ndarray) -> np.ndarray:
-        return sample_mover_bp(t_eval, grid, m_arr, is_aline=is_aline)
-
-    def _mover_wins(m_eval: np.ndarray) -> dict[str, float]:
-        pct = 100.0 * (m_eval / baseline_map - 1.0)
-        out: dict[str, float] = {}
-        for label, lo, hi, inclusive_hi in (("1-2 min", 60.0, 120.0, False), ("2-5 min", 120.0, 300.0, False), ("5-10 min", 300.0, 600.0, True)):
-            sel = (t_eval >= lo) & (t_eval <= hi if inclusive_hi else t_eval < hi)
-            if sel.any():
-                out[label] = float(pct[sel].mean())
-        out["lowest in 10 min"] = float(pct.min())
-        return out
-
-    obs_win = _mover_wins(rec_map)
+    obs_win = _mover_wins(t_eval, rec_map, baseline_map)
     pat0 = patient_from_mover(row, baseline_map=baseline_map, baseline_hr=baseline_hr, use_preop_labs=True)
     typ_map = _replay_induction_map(
         pat0, grid, u_prop, u_remi,
         vent_s=t_intub_s, intub_s=t_intub_s, fluid_ml_hr=150.0,
         variability=False, seed=1,
     )
-    typ_win = _mover_wins(_cuff_sample(typ_map))
+    typ_win = _mover_wins(t_eval, sample_mover_bp(t_eval, grid, typ_map, is_aline=is_aline), baseline_map)
+
+    return {
+        "log_id": row["log_id"],
+        "row": row,
+        "is_aline": is_aline,
+        "t_intub_s": t_intub_s,
+        "baseline_map": baseline_map,
+        "baseline_hr": baseline_hr,
+        "t_eval": t_eval,
+        "grid": grid,
+        "u_prop": u_prop,
+        "u_remi": u_remi,
+        "obs": obs_win,
+        "typ": typ_win,
+    }
+
+
+def _run_mover_rep_shard(
+    args: tuple[int, dict[str, Any], int, int, bool],
+) -> tuple[int, int, list[dict[str, float]], list[dict[str, float]]]:
+    case_idx, prep, rep_start, rep_end, include_no_noise = args
+    row = prep["row"]
+    is_aline = prep["is_aline"]
+    t_intub_s = prep["t_intub_s"]
+    baseline_map = prep["baseline_map"]
+    baseline_hr = prep["baseline_hr"]
+    t_eval = prep["t_eval"]
+    grid = prep["grid"]
+    u_prop = prep["u_prop"]
+    u_remi = prep["u_remi"]
 
     lid_hash = zlib.crc32(str(row["log_id"]).encode("utf-8")) % 100_000
     rep_wins: list[dict[str, float]] = []
     rep_wins_no_noise: list[dict[str, float]] = []
-    for rep in range(n_reps):
+    for rep in range(rep_start, rep_end):
         pat_r = patient_from_mover(row, baseline_map=baseline_map, baseline_hr=baseline_hr, use_preop_labs=True)
         r_map = _replay_induction_map(
             pat_r, grid, u_prop, u_remi,
             vent_s=t_intub_s, intub_s=t_intub_s, fluid_ml_hr=150.0,
             variability=True, seed=1000 * lid_hash + rep + 1,
         )
-        sampled = _cuff_sample(r_map)
-        rep_wins.append(_mover_wins(_with_residual(sampled, 7919 * lid_hash + rep)))
+        sampled = sample_mover_bp(t_eval, grid, r_map, is_aline=is_aline)
+        rep_wins.append(_mover_wins(t_eval, _with_residual(sampled, 7919 * lid_hash + rep), baseline_map))
         if include_no_noise:
-            rep_wins_no_noise.append(_mover_wins(sampled))
-    out: dict[str, Any] = {"log_id": row["log_id"], "obs": obs_win, "typ": typ_win, "reps": rep_wins}
+            rep_wins_no_noise.append(_mover_wins(t_eval, sampled, baseline_map))
+    return case_idx, rep_start, rep_wins, rep_wins_no_noise
+
+
+def _eval_mover_vpc_case(args: tuple[dict[str, Any], int, bool]) -> dict[str, Any] | None:
+    payload, n_reps, include_no_noise = args
+    prep = _prepare_mover_vpc_case(payload)
+    if prep is None:
+        return None
+    _, _, rep_wins, rep_wins_no_noise = _run_mover_rep_shard((0, prep, 0, n_reps, include_no_noise))
+    out: dict[str, Any] = {"log_id": prep["log_id"], "obs": prep["obs"], "typ": prep["typ"], "reps": rep_wins}
     if include_no_noise:
         out["reps_no_noise"] = rep_wins_no_noise
     return out
@@ -380,18 +477,35 @@ def main() -> None:
             for case, tracks in domain_cases(REQUIRED, open_supine_only=False, cache=VITALDB_CACHE)
             if eligible(case, tracks)
         ]
-        # Longest inductions first, one case per task, so no worker finishes last with a long case.
         v_cands.sort(key=lambda ct: float(ct[0]["opstart"]) - float(ct[0]["anestart"]), reverse=True)
         with ProcessPoolExecutor(
             max_workers=max(1, args.workers),
             initializer=_set_residual_sd,
             initargs=(args.residual_sd,),
         ) as pool:
-            v_rows = [
-                r
-                for r in pool.map(_eval_vitaldb_vpc_case, [(c, args.vitaldb_reps) for c in v_cands], chunksize=1)
-                if r is not None
+            v_prepped = [p for p in pool.map(_prepare_vitaldb_vpc_case, v_cands, chunksize=4) if p is not None]
+            v_rows: list[dict[str, Any]] = [
+                {
+                    "caseid": p["caseid"],
+                    "obs": p["obs"],
+                    "typ": p["typ"],
+                    "reps": [{} for _ in range(args.vitaldb_reps)],
+                }
+                for p in v_prepped
             ]
+            shards: list[tuple[int, int, dict[str, Any], int, int]] = []
+            for case_idx, p in enumerate(v_prepped):
+                if p["empty"]:
+                    continue
+                n_steps = len(p["sim_grid"])
+                batch = _shard_batch_size(n_steps, args.vitaldb_reps)
+                for rep_start in range(0, args.vitaldb_reps, batch):
+                    rep_end = min(args.vitaldb_reps, rep_start + batch)
+                    shards.append((n_steps * (rep_end - rep_start), case_idx, p, rep_start, rep_end))
+            shards.sort(key=lambda item: item[0], reverse=True)
+            shard_args = [(case_idx, p, rep_start, rep_end) for _, case_idx, p, rep_start, rep_end in shards]
+            for case_idx, rep_start, rep_wins in pool.map(_run_vitaldb_rep_shard, shard_args, chunksize=1):
+                v_rows[case_idx]["reps"][rep_start : rep_start + len(rep_wins)] = rep_wins
         result["vitaldb_tiva"] = _summarize_vpc(
             v_rows, ("1-2 min", "2-5 min", "lowest in 10 min", "10 min before incision"),
         )
@@ -412,15 +526,33 @@ def main() -> None:
             initializer=_set_residual_sd,
             initargs=(args.residual_sd,),
         ) as pool:
-            m_rows = [
-                r
-                for r in pool.map(
-                    _eval_mover_vpc_case,
-                    [(t, args.mover_reps, include_no_noise) for t in m_tasks],
-                    chunksize=1,
-                )
-                if r is not None
+            m_prepped = [p for p in pool.map(_prepare_mover_vpc_case, m_tasks, chunksize=2) if p is not None]
+            m_rows: list[dict[str, Any]] = [
+                {
+                    "log_id": p["log_id"],
+                    "obs": p["obs"],
+                    "typ": p["typ"],
+                    "reps": [{} for _ in range(args.mover_reps)],
+                    **({"reps_no_noise": [{} for _ in range(args.mover_reps)]} if include_no_noise else {}),
+                }
+                for p in m_prepped
             ]
+            m_shards: list[tuple[int, int, dict[str, Any], int, int, bool]] = []
+            for case_idx, p in enumerate(m_prepped):
+                n_steps = len(p["grid"])
+                batch = _shard_batch_size(n_steps, args.mover_reps)
+                for rep_start in range(0, args.mover_reps, batch):
+                    rep_end = min(args.mover_reps, rep_start + batch)
+                    m_shards.append((n_steps * (rep_end - rep_start), case_idx, p, rep_start, rep_end, include_no_noise))
+            m_shards.sort(key=lambda item: item[0], reverse=True)
+            m_shard_args = [
+                (case_idx, p, rep_start, rep_end, inc_nn)
+                for _, case_idx, p, rep_start, rep_end, inc_nn in m_shards
+            ]
+            for case_idx, rep_start, rep_wins, rep_wins_nn in pool.map(_run_mover_rep_shard, m_shard_args, chunksize=1):
+                m_rows[case_idx]["reps"][rep_start : rep_start + len(rep_wins)] = rep_wins
+                if include_no_noise:
+                    m_rows[case_idx]["reps_no_noise"][rep_start : rep_start + len(rep_wins_nn)] = rep_wins_nn
         mover_windows = ("1-2 min", "2-5 min", "5-10 min", "lowest in 10 min")
         result["mover_tiva"] = _summarize_vpc(m_rows, mover_windows)
         if args.mover_no_noise_output is not None:

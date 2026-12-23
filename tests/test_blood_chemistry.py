@@ -184,8 +184,6 @@ def test_refsum_1997_extreme_acidemia_bohr_saturation():
 @pytest.mark.invariant
 def test_solve_contents_matches_evaluate_at_extreme_alkalosis():
     """Fast-convergence exit and Newton solve return exact rbc_bicarbonate, plasma_base, and rbc_base."""
-    from anasim.physiology.blood_chemistry import extracellular_contents
-
     bc = BloodChemistry(13.5 / 1.6114, 0.405)
     target = bc.evaluate(9.5, 40.0, 0.98)
     fluid_co2, fluid_base, _, _ = extracellular_contents(9.5, 40.0, bc.extracellular_buffers)

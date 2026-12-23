@@ -86,17 +86,20 @@ def test_high_ventilation_and_flow_substepping_preserves_volatile_uptake(patient
 
 
 @pytest.mark.invariant
-def test_volatile_pk_sex_ffm_scaling_and_zero_lung_volume_guard(patient_factory):
-    """Male fat-free mass yields larger vessel-rich volume than a matched female,
-    and zero lung_volume_l integrates without ZeroDivisionError.
-    """
+def test_volatile_pk_sex_ffm_scaling(patient_factory):
+    """Male fat-free mass yields larger vessel-rich volume and smaller fat volume than a matched female."""
     male = VolatilePK(patient_factory(age=40, weight=70, height=170, sex="male"), name="Sevo", lambda_b_g=0.65, mac_40=2.0)
     female = VolatilePK(patient_factory(age=40, weight=70, height=170, sex="female"), name="Sevo", lambda_b_g=0.65, mac_40=2.0)
     assert male.v_vrg > female.v_vrg * 1.15
     assert female.v_fat > male.v_fat
 
-    male.step(0.1, 0.02, alveolar_vent_l=4.0, cardiac_output_l=5.0, lung_volume_l=0.0)
-    assert math.isfinite(male.state.p_alv) and male.state.p_alv == 0.0 and male.state.mac == 0.0
+
+@pytest.mark.invariant
+def test_volatile_pk_zero_lung_volume_guard(patient_factory):
+    """Zero lung_volume_l integrates without ZeroDivisionError and leaves alveolar pressure at zero."""
+    pk = VolatilePK(patient_factory(age=40, weight=70, height=170, sex="male"), name="Sevo", lambda_b_g=0.65, mac_40=2.0)
+    pk.step(0.1, 0.02, alveolar_vent_l=4.0, cardiac_output_l=5.0, lung_volume_l=0.0)
+    assert math.isfinite(pk.state.p_alv) and pk.state.p_alv == 0.0 and pk.state.mac == 0.0
 
 
 def test_low_cardiac_output_accelerates_brain_volatile_equilibration(engine_factory, advance_time):
@@ -229,15 +232,11 @@ def test_n2o_and_sevoflurane_interaction_by_endpoint():
         )
 
 
-def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factory, advance_time):
-    """High-flow N2O accelerates early sevoflurane wash-in, and switching from 75% N2O to room air
-    transiently dilutes alveolar O2 unless O2 is given.
-    """
+def test_n2o_second_gas_concentrating_effect(engine_factory, advance_time):
+    """High-flow N2O accelerates early sevoflurane wash-in, while complete obstruction blocks uptake."""
     sevo_air = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     sevo_n2o = copy.deepcopy(sevo_air)
     blocked = copy.deepcopy(sevo_air)
-    ctrl_air = copy.deepcopy(sevo_air)
-    wash_air = copy.deepcopy(sevo_air)
     blocked.set_airway_mode("ETT")
     blocked.set_vent_settings(rr=12, vt=0.5, peep=5.0, ie="1:2", mode="VCV")
     blocked.set_vent_power(True)
@@ -254,6 +253,12 @@ def test_n2o_second_gas_concentrating_effect_and_diffusion_hypoxia(engine_factor
         advance_time(model, 90.0, dt=1.0, monitors=False)
     assert sevo_n2o.state.et_sevo > sevo_air.state.et_sevo + 0.08
 
+
+def test_n2o_diffusion_hypoxia_and_washout_guards(engine_factory, advance_time):
+    """Switching from 75% N2O to room air transiently dilutes alveolar O2 unless O2 is given,
+    while obstruction blocks washout and apnea does not raise alveolar N2."""
+    ctrl_air = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+    wash_air = copy.deepcopy(ctrl_air)
     for model, fgf, warmup_s in ((wash_air, (2.0, 0.0, 6.0), 600.0), (ctrl_air, (0.5, 7.5, 0.0), 60.0)):
         model.set_airway_mode("ETT")
         model.set_vent_settings(rr=10, vt=0.45, peep=5.0, ie="1:2", mode="VCV")

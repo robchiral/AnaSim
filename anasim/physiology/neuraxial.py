@@ -22,6 +22,17 @@ from anasim.patient.domain import bounded_number, finite_number
 
 NEURAXIAL_DRUGS = ("bupivacaine", "ropivacaine", "lidocaine")
 SPINAL_BARICITIES = ("hyperbaric", "isobaric")
+# Standard surgical/cesarean epidural bolus concentration caps (%) vs continuous infusion caps (%).
+EPIDURAL_BOLUS_MAX_CONC_PCT = {
+    "bupivacaine": 0.5,
+    "ropivacaine": 0.75,
+    "lidocaine": 2.0,
+}
+EPIDURAL_INFUSION_MAX_CONC_PCT = {
+    "bupivacaine": 0.5,
+    "ropivacaine": 0.5,
+    "lidocaine": 2.0,
+}
 
 _NEURAXIAL_SPINAL_EQUIV = {
     "bupivacaine": 1.0,
@@ -573,20 +584,20 @@ class NeuraxialModel:
         accidental_intravascular: bool = False,
     ) -> None:
         """Administer an epidural bolus, or accidental intrathecal/intravascular injection."""
-        drug_norm = str(drug).strip().lower()
+        if not isinstance(drug, str):
+            raise ValueError(
+                f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
+            )
+        drug_norm = drug.strip().lower()
         if drug_norm not in NEURAXIAL_DRUGS:
             raise ValueError(
                 f"Unsupported neuraxial drug {drug!r}; choose bupivacaine, ropivacaine, or lidocaine"
             )
-        raw_vol = finite_number("epidural bolus volume", volume_ml)
-        if raw_vol <= 0.0:
-            raise ValueError("epidural bolus volume must be positive")
-        vol = clamp(raw_vol, 0.0, 30.0)
-        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
-        raw_conc = finite_number("epidural concentration", concentration_pct)
-        if raw_conc <= 0.0:
-            raise ValueError("epidural concentration must be positive")
-        conc = clamp(raw_conc, 0.0, max_conc)
+        vol = bounded_number("epidural bolus volume", volume_ml, 1.0, 30.0, unit="mL")
+        max_conc = EPIDURAL_BOLUS_MAX_CONC_PCT[drug_norm]
+        conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
+        if accidental_intrathecal and accidental_intravascular:
+            raise ValueError("Cannot trigger both accidental intrathecal and intravascular injection")
         self.epidural_catheter = True
         dose_mg = vol * conc * 10.0  # 1% = 10 mg/mL
         if accidental_intravascular:
@@ -707,7 +718,7 @@ class NeuraxialModel:
         rate = bounded_number("epidural infusion rate", ml_hr, 0.0, 25.0, unit="mL/hr")
         if rate < 1e-9:
             rate = 0.0
-        max_conc = 2.0 if drug_norm == "lidocaine" else 0.5
+        max_conc = EPIDURAL_INFUSION_MAX_CONC_PCT[drug_norm]
         conc = bounded_number("epidural concentration", concentration_pct, 0.05, max_conc, unit="%")
         if rate > 0.0:
             self.epidural_catheter = True

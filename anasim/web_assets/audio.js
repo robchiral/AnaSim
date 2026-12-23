@@ -47,7 +47,7 @@ export class MonitorAudio {
         this.silencedAlarms.clear();
       } else {
         this.silencedUntil = performance.now() + SILENCE_MS;
-        this.silencedAlarms = this.alarmSignatures(this.snapshot);
+        this.silencedAlarms = this.alarmSignatures(this.snapshot, true);
       }
       this.stopNotes("alarm");
       this.nextAlarm = 0;
@@ -109,9 +109,9 @@ export class MonitorAudio {
     }
   }
 
-  alarmSignatures(snap) {
+  alarmSignatures(snap, includeSuppressed = false) {
     if (!snap) return new Map();
-    return activeAlarmSignatures(snap.alarms, { controls: snap.controls, vitals: snap.vitals });
+    return activeAlarmSignatures(snap.alarms, { controls: snap.controls, vitals: snap.vitals, includeSuppressed });
   }
 
   clearSilenceTimer() {
@@ -332,9 +332,10 @@ export class MonitorAudio {
       return;
     }
     const sigs = this.snapshot ? this.alarmSignatures(this.snapshot) : null;
+    const allSigs = this.snapshot ? this.alarmSignatures(this.snapshot, true) : null;
     if (sigs && wallNow < this.silencedUntil) {
       for (const name of HIGH_PRIORITY_ALARMS) {
-        if (!sigs.has(name)) this.silencedAlarms.delete(name);
+        if (!allSigs.has(name)) this.silencedAlarms.delete(name);
       }
       let unacknowledged = false;
       for (const [name, signature] of sigs) {
@@ -346,8 +347,15 @@ export class MonitorAudio {
       if (unacknowledged) {
         this.silencedUntil = 0;
         this.silencedAlarms.clear();
+      } else {
+        for (const [name, signature] of allSigs) {
+          if (!sigs.has(name) && !HIGH_PRIORITY_ALARMS.has(name) && !this.silencedAlarms.has(name)) {
+            this.silencedAlarms.set(name, signature);
+          }
+        }
       }
-    } else if (wallNow >= this.silencedUntil && this.silencedAlarms.size > 0) {
+    } else if (wallNow >= this.silencedUntil && (this.silencedUntil > 0 || this.silencedAlarms.size > 0)) {
+      this.silencedUntil = 0;
       this.silencedAlarms.clear();
     }
     if (!this.playing(wallNow)) {

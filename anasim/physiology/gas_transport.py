@@ -8,6 +8,8 @@ and exchange with blood along the local CO2 dissociation slope.
 import math
 from typing import NamedTuple
 
+from anasim.patient.domain import finite_number
+
 from .blood_chemistry import (
     MOLAR_GAS_VOLUME_STPD_L_MMOL,
     BloodChemistry,
@@ -44,26 +46,43 @@ class GasTransport:
     def __init__(self, weight: float, blood_volume_l: float, *,
                  extracellular_volume_l: float | None = None,
                  extracellular_buffers: PlasmaBuffers | None = None):
+        weight = finite_number("weight", weight)
+        blood_volume_l = finite_number("blood_volume_l", blood_volume_l)
+        if weight <= 0.0:
+            raise ValueError("Blood gas transport requires a positive weight")
         if blood_volume_l <= 0.0:
             raise ValueError("Blood gas transport requires a positive blood volume")
-        self.capillary_fraction = 0.070 * weight / 70.0 / blood_volume_l
+        capillary_fraction = 0.070 * weight / 70.0 / blood_volume_l
+        if not math.isfinite(capillary_fraction) or capillary_fraction >= 0.8:
+            raise ValueError("Blood volume is too small for pulmonary and arterial pools")
+        if extracellular_volume_l is None:
+            ecv = 2.0 * blood_volume_l
+            if not math.isfinite(ecv):
+                raise ValueError("Blood gas transport requires a finite extracellular volume")
+        else:
+            ecv = finite_number("extracellular_volume_l", extracellular_volume_l)
+            if ecv <= 0.0:
+                raise ValueError("Blood gas transport requires a positive extracellular volume")
+        self.capillary_fraction = capillary_fraction
         self._blood_volume = 0.0
         self.resize_blood(blood_volume_l)
         # Normal pulmonary capillary volume is about 60-75 mL. The arterial
         # share is a reduced-compartment assumption. Without a fluid balance, the
         # extracellular pool is plasma-equivalent fluid at twice the blood volume (Wooten 2003).
-        self.extracellular_volume = (2.0 * blood_volume_l if extracellular_volume_l is None
-                                     else extracellular_volume_l)
+        self.extracellular_volume = ecv
         scale = weight / 70.0 * self.EFFECTIVE_STORE_FRACTION
         gross_capacities = (0.01748986 * scale, 0.10237336 * scale)
+        total_gross = sum(gross_capacities)
+        if total_gross <= 0.0 or not math.isfinite(total_gross):
+            raise ValueError("Blood gas transport requires a positive tissue CO2 budget")
         carbon, _, base_ph, base_co2 = extracellular_contents(7.4, 40.0, extracellular_buffers)
         carbon_ph = math.log(10.0) * base_co2 * 40.0
         extracellular_capacity = self.extracellular_volume * CO2_L_PER_MMOL * (
             carbon / 40.0 - carbon_ph * base_co2 / base_ph)
         # The tissue budget already includes extracellular CO2, so subtract
         # the explicit pool's reference capacity.
-        remaining = 1.0 - extracellular_capacity / sum(gross_capacities)
-        if remaining <= 0.0:
+        remaining = 1.0 - extracellular_capacity / total_gross
+        if not math.isfinite(remaining) or remaining <= 0.0:
             raise ValueError("Extracellular CO2 capacity exceeds the effective tissue budget")
         self.capacities = tuple(capacity * remaining / CO2_L_PER_MMOL for capacity in gross_capacities)
         self.co2 = [0.0, 0.0, 0.0]  # mmol/L blood, pulmonary/arterial/venous.
@@ -80,22 +99,29 @@ class GasTransport:
         self.co2_removed_ecmo_l = 0.0
 
     def resize_blood(self, volume: float) -> None:
-        if not math.isfinite(volume) or volume <= 0.0:
+        volume = finite_number("blood_volume_l", volume)
+        if volume <= 0.0:
             raise ValueError("Blood gas transport requires a positive blood volume")
         pulmonary = self.capillary_fraction * volume
         arterial = 0.2 * volume
-        target = (pulmonary, arterial, volume - pulmonary - arterial)
+        venous = volume - pulmonary - arterial
+        if not math.isfinite(venous) or venous <= 0.0:
+            raise ValueError("Blood gas transport requires a positive blood volume")
+        target = (pulmonary, arterial, venous)
         if volume == self._blood_volume and getattr(self, "volumes", None) == target:
             return
         self._blood_volume = volume
         self.volumes = target
 
     def set_volumes(self, pulmonary: float, arterial: float, venous: float) -> None:
-        if not (math.isfinite(pulmonary) and math.isfinite(arterial) and math.isfinite(venous)):
-            raise ValueError("Blood gas transport requires positive pool volumes")
+        pulmonary = finite_number("pulmonary", pulmonary)
+        arterial = finite_number("arterial", arterial)
+        venous = finite_number("venous", venous)
         if pulmonary <= 0.0 or arterial <= 0.0 or venous <= 0.0:
             raise ValueError("Blood gas transport requires positive pool volumes")
         total = pulmonary + arterial + venous
+        if not math.isfinite(total):
+            raise ValueError("Blood gas transport requires finite total pool volume")
         self._blood_volume = total
         self.volumes = (pulmonary, arterial, venous)
 

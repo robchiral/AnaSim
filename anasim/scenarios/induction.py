@@ -63,8 +63,8 @@ def _maintained(engine) -> bool:
     hypnotic_running = infusion_running(engine, "propofol", "ketamine", "midazolam")
     volatile_delivering = (
         engine.circuit.vaporizer_on
-        and engine.circuit.vaporizer_setting > 0.0
-        and engine.circuit.fgf_total() > 0.0
+        and engine.circuit.vaporizer_setting > 1e-6
+        and engine.circuit.fgf_total() > 1e-6
     )
     return (hypnotic_running or volatile_delivering) and loss_of_response(engine, dex_sedation=False) > 0.9
 

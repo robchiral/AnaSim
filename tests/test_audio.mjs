@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
+import { activeAlarmSignatures, describeAlarms } from "../anasim/web_assets/alarms.js";
 import { MonitorAudio } from "../anasim/web_assets/audio.js";
 import { createIndexDocument, resolvePython } from "./dom_harness.mjs";
 
@@ -394,8 +395,8 @@ test("semantic alarm escalations break active silence", async (t) => {
   assert.equal(notes("alarm").length, afterO2Low + 10);
 });
 
-test("muted paused silence clears on timer expiry and synthesized O2 disconnect sounds high priority", async (t) => {
-  const { audio, notes, advance, snap } = setup(t);
+test("muted paused silence clears on timer expiry", async (t) => {
+  const { audio, advance, snap } = setup(t);
   const timeouts = new Map();
   let nextTimeoutId = 1;
   t.mock.method(globalThis, "setTimeout", (cb, delay) => {
@@ -423,9 +424,10 @@ test("muted paused silence clears on timer expiry and synthesized O2 disconnect 
   }
   assert.equal(audio.banner.dataset.silenced, "false");
   assert.equal(audio.silencedAlarms.size, 0);
+});
 
-  // Synthesized O2 supply disconnect (with empty snap.alarms) triggers high-priority audio and silence control.
-  audio.resetSession(0.05);
+test("synthesized O2 supply disconnect sounds high priority", async (t) => {
+  const { audio, notes, snap } = setup(t);
   await audio.setEnabled(true);
   const beforeSynth = notes("alarm").length;
   audio.update(snap(3.0, { alarms: {}, controls: { o2_connected: false } }));
@@ -551,4 +553,62 @@ test("sample-anchored scheduling keeps fast cadence uniform and resets peak acro
   advance(250);
   audio.update(snap(2.0, { waves: { pleth: [0.02, 0.0, 0.08, 0.3, 0.4] } }));
   assert.equal(notes("pulse").length, startGap + 2, "next real upstroke after the gap triggers normally");
+});
+
+test("ApneaBackup suppresses RR, parent de-escalation retains silence, unseen high-priority sounds, and silencedUntil resets", async (t) => {
+  const { audio, notes, advance, snap } = setup(t);
+  await audio.setEnabled(true);
+
+  // 1. ApneaBackup suppresses RR low in both signatures and banner descriptions.
+  const sigs = activeAlarmSignatures({ ApneaBackup: "low", RR: "low" });
+  assert.equal(sigs.has("ApneaBackup"), true);
+  assert.equal(sigs.has("RR"), false);
+  const bannerKeys = describeAlarms({ ApneaBackup: "low", RR: "low" }).messages.map((m) => m.key);
+  assert.ok(bannerKeys.includes("ApneaBackup") && !bannerKeys.includes("RR"));
+
+  audio.update(snap(0, { alarms: { ApneaBackup: "low" } }));
+  audio.silence.onclick();
+  const afterBackupSilence = notes("alarm").length;
+  advance(500);
+  audio.update(snap(0.5, { alarms: { ApneaBackup: "low", RR: "low" } }));
+  assert.equal(audio.banner.dataset.silenced, "true");
+  assert.equal(notes("alarm").length, afterBackupSilence);
+
+  // 2. Silencing MAPExtreme retains silence when suppressed MAP develops and de-escalates to MAP.
+  audio.resetSession(0.05);
+  audio.update(snap(1.0, { alarms: { MAPExtreme: "low" } }));
+  audio.silence.onclick();
+  const afterMapSilence = notes("alarm").length;
+  advance(500);
+  audio.update(snap(1.5, { alarms: { MAPExtreme: "low", MAP: "low" } }));
+  assert.equal(audio.banner.dataset.silenced, "true");
+  advance(500);
+  audio.update(snap(2.0, { alarms: { MAP: "low" } }));
+  assert.equal(audio.banner.dataset.silenced, "true");
+  assert.equal(notes("alarm").length, afterMapSilence);
+
+  // 3. Silencing VTACH does not suppress an unseen HIGH_PRIORITY_ALARMS alarm (HRExtreme) when VTACH clears.
+  audio.resetSession(0.05);
+  audio.update(snap(2.5, { alarms: { VTACH: "high" } }));
+  audio.silence.onclick();
+  const afterVtSilence = notes("alarm").length;
+  advance(500);
+  audio.update(snap(3.0, { alarms: { VTACH: "high", HRExtreme: "low", HR: "low" } }));
+  assert.equal(audio.banner.dataset.silenced, "true");
+  advance(500);
+  audio.update(snap(3.5, { alarms: { HRExtreme: "low", HR: "low" } }));
+  assert.equal(audio.banner.dataset.silenced, "false");
+  assert.equal(audio.countdown.hidden, true);
+  assert.equal(notes("alarm").length, afterVtSilence + 10);
+
+  // 4. silencedUntil resets to 0 after 2-minute expiry (even after alarms clear).
+  audio.resetSession(0.05);
+  audio.update(snap(4.0, { alarms: { SpO2: "low" } }));
+  audio.silence.onclick();
+  assert.ok(audio.silencedUntil > 0);
+  audio.update(snap(4.5, { alarms: {} }));
+  advance(120_500);
+  audio.update(snap(5.0, { alarms: {} }));
+  assert.equal(audio.silencedUntil, 0);
+  assert.equal(audio.silencedAlarms.size, 0);
 });

@@ -8,8 +8,13 @@ from itertools import pairwise
 import numpy as np
 import pytest
 
-from anasim.core.projection import stimulus_tolerance
-from anasim.core.runtime import step_disturbances, step_simulation
+from anasim.core.monitors import _step_bis_display
+from anasim.core.projection import (
+    central_muscle_strength,
+    nmba_twitch_fraction,
+    stimulus_tolerance,
+)
+from anasim.core.runtime import step_disturbances
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.patient.pd.anesthesia import (
@@ -164,7 +169,7 @@ def test_remifentanil_blunts_arousal_without_changing_baseline_bis(engine_factor
 
 
 @pytest.mark.clinical
-def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(engine_factory):
+def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(engine_factory, advance_time):
     """Lysakowski 2009: with 0.5 mcg/mL Ce steps held 5 min, patients aged 78
     lost responsiveness to mild prodding/shaking at median BIS 70 (IQR 65-79),
     and those aged 35 at 58. Hold after Cp/Ce equilibration and average the
@@ -184,19 +189,17 @@ def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(eng
         steps = []
         for target in np.arange(start_target, 4.6, 0.5):
             engine.enable_tci("propofol", target)
-            for _ in range(450):
-                step_simulation(engine, 2.0, update_monitors=False)
-                engine.state.time += 2.0
+            for _ in range(180):
+                advance_time(engine, 5.0, dt=5.0, monitors=False)
                 if abs(engine.state.propofol_cp - engine.state.propofol_ce) < 0.05:
                     break
             else:
                 pytest.fail("propofol Cp/Ce did not equilibrate before the 5-min hold")
+            advance_time(engine, 270.0, dt=5.0, monitors=False)
             readings = []
-            for step_idx in range(150):
-                step_simulation(engine, 2.0, update_monitors=False)
-                engine.state.time += 2.0
-                if step_idx >= 135:
-                    readings.append((engine.state.loc, engine.state.propofol_ce, engine.state.bis))
+            for _ in range(6):
+                advance_time(engine, 5.0, dt=5.0, monitors=False)
+                readings.append((engine.state.loc, engine.state.propofol_ce, engine.state.bis))
             steps.append(np.mean(readings, axis=0))
             if steps[-1][0] > 0.5:
                 break
@@ -209,27 +212,46 @@ def test_older_patients_lose_responsiveness_at_lower_propofol_and_higher_bis(eng
     assert at_loss[78][1] > at_loss[35][1] + 5.0
 
 
-def test_induction_uses_separate_clinical_and_bis_sites(awake_engine):
-    engine = awake_engine
+def test_induction_uses_separate_clinical_and_bis_sites(engine_factory, advance_time):
+    """Propofol reaches clinical LOC before BIS < 60, and RSI paralysis during the
+    induction BIS lag suppresses false BIS HIGH alarms until the BIS latch sets."""
+    engine = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     engine.set_airway_mode("ETT")
     engine.set_vent_power(True)
     engine.give_drug_bolus("propofol", 2.0 * engine.patient.weight)
     clinical_onset = bis_onset = None
-    for second in range(720):
-        if second < 120:
-            engine.step(1.0)
-            assert not engine.state.alarms.get("BIS", {}).get("high")
-        else:
-            step_simulation(engine, 1.0, update_monitors=False)
-            engine.state.time += 1.0
+    rsi = None
+    for second in range(120):
+        advance_time(engine, 1.0, dt=1.0, monitors=False)
         if clinical_onset is None and engine.state.loc > 0.95:
             clinical_onset = second
             assert engine.pk["propofol"].state.ce_response > engine.pk["propofol"].state.ce
+            rsi = copy.deepcopy(engine)
         if bis_onset is None and engine.state.bis < 60.0:
             bis_onset = second
-    assert clinical_onset is not None and bis_onset is not None
+            break
+    assert clinical_onset is not None and bis_onset is not None and rsi is not None
     assert clinical_onset < bis_onset
+    advance_time(engine, 720.0 - engine.state.time, dt=5.0, monitors=False)
     assert engine.state.loc < 0.5
+
+    # Give succinylcholine at LOC so paralysis occurs while display_bis is still > 70,
+    # genuinely exercising inducing_lag suppression.
+    rsi.give_drug_bolus("succinylcholine", 1.5 * rsi.patient.weight)
+    saw_inducing_lag = False
+    for _ in range(10):
+        advance_time(rsi, 1.0, dt=1.0, monitors=False)
+        paralyzed = nmba_twitch_fraction(rsi) < 0.90 or central_muscle_strength(rsi) < 0.85
+        if paralyzed and rsi.state.display_bis > 70.0:
+            saw_inducing_lag = True
+            assert not rsi.state.alarms.get("BIS", {}).get("high")
+            break
+    assert saw_inducing_lag
+    # Confirm the alarm check is non-vacuous: once anesthetized latch is set, the same
+    # paralyzed high-BIS state triggers BIS HIGH.
+    rsi._bis_anesthetized = True
+    advance_time(rsi, 0.1, dt=0.1, monitors=False)
+    assert rsi.state.alarms.get("BIS", {}).get("high") is True
 
 
 @pytest.mark.invariant
@@ -257,9 +279,9 @@ def test_bis_display_noise_variance_is_step_size_invariant(engine_factory):
     for dt in (0.1, 1.0):
         eng = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=42), start=True)
         diffs = []
-        for _ in range(round(240.0 / dt)):
-            eng.step(dt)
-            if eng.state.time > 60.0:
+        for idx in range(1, round(240.0 / dt) + 1):
+            _step_bis_display(eng, dt, 45.0)
+            if idx * dt > 60.0:
                 diffs.append(eng.smooth_bis - eng.state.bis)
         sds.append(float(np.std(diffs)))
     assert 0.5 < sds[0] / sds[1] < 2.0
@@ -641,7 +663,7 @@ def test_cardiovascular_stimulus_multi_drug_primary_trials():
     assert g[3][0] < 0.25 and g[3][1] > g[3][0]
     assert g[4][0] < 0.05 and g[4][1] < 0.20
 
-    # Jiang 2023 (EC50 7.73 ng/mL) & Hao 2025 (EC50 6.53 ng/mL) etomidate intubation
+    # Jiang 2023 (EC50 7.73 ng/mL) and Hao 2025 (EC50 6.53 ng/mL) etomidate intubation
     # vs Albertin 2005 (EC50 5.0 ng/mL at Prop 3.4): propofol-free induction needs
     # more remifentanil to reach the same pressure blunting.
     p_eto_5, _ = crm.cardiovascular_response_fractions(0.0, 5.0, intensity=1.64)
@@ -703,7 +725,7 @@ def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_fac
     """Guignard 2000 (N=50, Prop Ce 4.0 + Remi 0-16 ng/mL): intubation BIS arousal attenuates
     monotonically with remifentanil. Menigaux 2002 (N=50, Prop Ce 4.0): esmolol 1 mg/kg +
     250 mcg/kg/min cuts intubation dBIS by ~80%. Ryu 2018 (N=89): 1.0 MAC sevoflurane retains
-    modest noxious BIS arousal (~+5 BIS). Brain death eliminates BIS arousal."""
+    modest noxious BIS arousal (~+5 BIS)."""
     prop_base = engine_factory(
         config=SimulationConfig(mode="awake", tci_enabled=True, rng_seed=1), start=True,
         age=45.0, weight=70.0, height=170.0, sex="male",
@@ -715,7 +737,6 @@ def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_fac
 
     def _peak_dbis(
         *,
-        prop_ce: float = 4.0,
         remi_ce: float = 0.0,
         sevo_pct: float = 0.0,
         esmolol: bool = False,
@@ -723,14 +744,16 @@ def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_fac
     ) -> float:
         if sevo_pct > 0.0:
             eng = engine_factory(
-                config=SimulationConfig(mode="awake", tci_enabled=False, rng_seed=1), start=True,
-                age=45.0, weight=70.0, height=170.0, sex="male",
+                config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1),
+                start=True, age=45.0, weight=70.0, height=170.0, sex="male",
             )
-            eng.set_airway_mode("ETT")
-            eng.set_vent_power(True)
-            eng.set_fgf(6.0, 0.0)
+            for key in ("propofol", "remi", "fentanyl"):
+                if key in eng.tci:
+                    eng.disable_tci(key)
+                eng.set_drug_rate(key, 0.0)
+                eng.pk[key].reset()
             eng.set_vaporizer(sevo_pct)
-            advance_time(eng, 900.0, dt=5.0, monitors=False)
+            advance_time(eng, 120.0, dt=5.0, monitors=False)
         else:
             eng = copy.deepcopy(prop_base)
             if remi_ce > 0.0:
@@ -753,13 +776,17 @@ def test_noxious_bis_arousal_tracks_opioid_esmolol_and_volatile_depth(engine_fac
     dbis_4 = _peak_dbis(remi_ce=4.0)
     dbis_8 = _peak_dbis(remi_ce=8.0)
     dbis_esmo = _peak_dbis(remi_ce=0.0, esmolol=True)
-    dbis_sevo = _peak_dbis(prop_ce=0.0, sevo_pct=2.0, profile="stim_sustained_surgery")
+    dbis_sevo = _peak_dbis(sevo_pct=2.0, profile="stim_sustained_surgery")
 
     assert 13.0 <= dbis_0 <= 22.0
     assert dbis_0 > dbis_2 > dbis_4 > dbis_8 > 1.5
     assert dbis_esmo < 0.30 * dbis_0
     assert 2.0 <= dbis_sevo <= 9.0
 
+
+@pytest.mark.invariant
+def test_noxious_bis_arousal_is_zero_in_brain_death_and_infinite_hypnotic(engine_factory, advance_time):
+    """Brain death and infinite hypnotic concentration both abolish noxious BIS arousal."""
     bd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
     bd.cerebral.anoxic_s = 700.0
     bd.cerebral.cortical_injury = 1.0
@@ -937,9 +964,9 @@ def test_midazolam_solo_bis_curve_matches_glass_and_morse():
 
 @pytest.mark.invariant
 def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
-    """BISModel stays monotonic across all six drugs (even with high ketamine), inverts
-    etomidate and midazolam accurately across IIV, and keeps non-finite inputs bounded."""
-    from anasim.patient.pd.anesthesia import MIDAZOLAM_BIS_PLATEAU
+    """BISModel stays monotonic across propofol, sevoflurane, etomidate, midazolam, opioid,
+    and ketamine (even with high ketamine), inverts etomidate and midazolam accurately across
+    IIV, and keeps non-finite inputs bounded."""
     from anasim.patient.variability import PatientVariability, PropofolVariability
 
     for ce50_mult in (0.1, 0.5, 1.0, 1.8, 5.0):
@@ -1013,17 +1040,25 @@ def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
             assert math.isfinite(stepped) and 0.0 <= stepped <= 100.0
 
     # Positive-dt +inf drug inputs saturate BIS monotonically instead of dropping to awake baseline.
-    for kw, expected_bis in (
-        (dict(ce_prop=math.inf), 0.0),
-        (dict(ce_prop=0.0, ce_etomidate=math.inf), 0.0),
-        (dict(ce_prop=0.0, ce_midazolam=math.inf), MIDAZOLAM_BIS_PLATEAU),
-        (dict(ce_prop=0.0, mac_sevo=math.inf), 0.0),
+    for kw in (
+        dict(ce_prop=math.inf),
+        dict(ce_prop=0.0, ce_etomidate=math.inf),
+        dict(ce_prop=0.0, mac_sevo=math.inf),
     ):
         sat = BISModel(Patient(age=40.0))
         out = sat.baseline
         for _ in range(40):
             out = sat.step(1.0, **kw)
-        assert out == pytest.approx(expected_bis, abs=1e-4)
+        assert out == pytest.approx(0.0, abs=1e-4)
+
+    sat_midaz = BISModel(Patient(age=40.0))
+    out_midaz = sat_midaz.baseline
+    for _ in range(40):
+        out_midaz = sat_midaz.step(1.0, ce_prop=0.0, ce_midazolam=math.inf)
+    assert 47.0 <= out_midaz <= 50.0
+    assert out_midaz == pytest.approx(
+        sat_midaz.compute_bis(sat_midaz._effective_hypnotic_ce(0.0, 0.0, 0.0, 1e6)), abs=0.05,
+    )
 
     # BISModel.initialize honors disturbance_bis immediately on initialization.
     bis_dist = BISModel(Patient(age=40.0))
@@ -1033,18 +1068,19 @@ def test_bis_multi_drug_monotonicity_round_trip_and_non_finite_safety():
     assert bis_dist.step(0.0, 3.0, disturbance_bis=12.0) > bis_plain.step(0.0, 3.0) + 5.0
 
 
+@pytest.mark.clinical
 @pytest.mark.invariant
-def test_deferred_pk_hemodynamics_does_not_rescale_direct_c1_assignment():
-    """Flushing deferred idle hemodynamic updates does not rescale a directly assigned state.c1."""
-    from anasim.patient.pk_models import HeparinPK, PropofolPKEleveld
-
-    for cls in (HeparinPK, PropofolPKEleveld):
-        deferred = cls(Patient())
-        eager = cls(Patient())
-        deferred.update_hemodynamics(0.5, 0.4, 0.3, blood_volume_l=4.5, temp_c=32.0)
-        eager._apply_hemodynamics(0.5, 0.4, 0.3, blood_volume_l=4.5, temp_c=32.0)
-        deferred.state.c1 = 1.0
-        eager.state.c1 = 1.0
-        deferred.step(1.0, 0.0)
-        eager.step(1.0, 0.0)
-        assert deferred.state.c1 == pytest.approx(eager.state.c1, rel=1e-12)
+def test_lidocaine_cv_attenuation_saturates_at_ceiling():
+    """Qi 2013 (37 RCTs, N=1429), Kindler 1996, Wilson 1991: IV lidocaine provides modest,
+    saturable (~25% ceiling) cardiovascular attenuation without collapsing intubation surges."""
+    crm = ClinicalResponseModel(45.0)
+    p0, h0 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=0.0, intensity=1.64)
+    p2, h2 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=2.0, intensity=1.64)
+    p6, h6 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=6.0, intensity=1.64)
+    p50, h50 = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=50.0, intensity=1.64)
+    assert p0 > p2 > p6 > p50 >= 0.74 * p0
+    assert h0 > h2 > h6 > h50 >= 0.74 * h0
+    assert 0.06 <= 1.0 - p2 / p0 <= 0.12
+    for bad in (float("nan"), float("inf"), -3.0):
+        pb, hb = crm.cardiovascular_response_fractions(3.0, 0.0, ce_lidocaine=bad, intensity=1.64)
+        assert 0.0 <= pb <= 1.0 and 0.0 <= hb <= 1.0

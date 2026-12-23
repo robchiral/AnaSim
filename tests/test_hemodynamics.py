@@ -88,6 +88,7 @@ def test_intubation_retains_ebert_peak_response(age, propofol, sevo, hr_peak, ma
     assert map_rise == pytest.approx(map_peak, abs=8.0)
 
 
+@pytest.mark.invariant
 @pytest.mark.parametrize("renal_function", [1.0, 0.4])
 def test_urine_output_tapers_with_pressure_and_preserves_fluid_balance(renal_function):
     patient = Patient(renal_function=renal_function)
@@ -342,7 +343,7 @@ def test_poterman_high_dose_remifentanil_with_and_without_atropine():
 
 def _kazama_sbp(age, target, ic50, gamma):
     """Model SBP fall (%) after 25 min at constant plasma propofol, and the fall
-    Kazama's curve predicts as a share of the fall from baseline to 80 mmHg."""
+    the Kazama 1999 curve predicts as a share of the fall from baseline to 80 mmHg."""
     patient = Patient(age=age, weight=70, height=170, sex="male", baseline_map=(130.0 + 2.0 * 80.0) / 3.0)
     hemo = HemodynamicModel(patient)
     nore = NorepinephrinePK(patient)
@@ -774,23 +775,22 @@ class TestReflexesAndHypoxia:
     """Fast baroreflex and myocardial hypoxia in the integrated engine."""
 
     @staticmethod
-    def _step_until_sao2_below(engine, sao2, max_seconds=600.0):
+    def _step_until_sao2_below(engine, advance_time, sao2, max_seconds=600.0):
         for _ in range(int(max_seconds / 0.5)):
             if engine.state.sao2 <= sao2:
                 return True
-            engine.step(0.5)
+            advance_time(engine, 0.5, dt=0.5, monitors=False)
         return False
 
-    def test_severe_hypoxemia_slows_the_heart_and_oxygen_rescues(self, engine_factory):
+    def test_severe_hypoxemia_slows_the_heart_and_oxygen_rescues(self, engine_factory, advance_time):
         engine = engine_factory(config=SimulationConfig(dt=0.5, rng_seed=1), start=True)
         engine.give_drug_bolus("propofol", 140.0)
         engine.give_drug_bolus("roc", 42.0)
-        assert self._step_until_sao2_below(engine, 60.0)
+        assert self._step_until_sao2_below(engine, advance_time, 60.0)
         hr_at_60 = engine.state.hr
-        assert self._step_until_sao2_below(engine, 35.0)
+        assert self._step_until_sao2_below(engine, advance_time, 35.0)
         assert engine.state.hr < hr_at_60 - 10.0
-        for _ in range(30):
-            engine.step(0.5)
+        advance_time(engine, 15.0, dt=0.5, monitors=True)
         assert engine.state.spo2_signal_valid
         assert engine.state.display_spo2 < 40.0
         assert engine.state.alarms["SpO2"]["low"]
@@ -799,8 +799,8 @@ class TestReflexesAndHypoxia:
         engine.set_fgf(10.0, 0.0)
         engine.set_bag_mask_ventilation(True, 12.0, 0.5, p_max=20.0)
         depressed_map = engine.state.map
-        for _ in range(360):
-            engine.step(0.5)
+        advance_time(engine, 165.0, dt=0.5, monitors=False)
+        advance_time(engine, 15.0, dt=0.5, monitors=True)
         assert engine.state.sao2 > 97.0
         assert engine.state.display_spo2 > 94.0
         assert "SpO2" not in engine.state.alarms
@@ -834,8 +834,8 @@ class TestReflexesAndHypoxia:
         assert brady.hemo._unstim_rate == 0.0 and brady.hemo._unstim_rate_unloaded == 0.0
 
     @pytest.mark.invariant
-    def test_arrest_hemorrhagic_afib_and_hypothermia_baroreflex_bounds(self, engine_factory, advance_time):
-        """VFIB arrest, hemorrhagic or hypertensive AFib, and severe hypothermia bound baroreflex channels without inversion."""
+    def test_vfib_arrest_bounds_baroreflex_channels_and_svr(self, engine_factory, advance_time):
+        """VFIB arrest keeps baroreflex vascular/rate channels at zero and omits baroreflex SVR boost."""
         arrest = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
         arrest.set_rhythm("VFIB")
         advance_time(arrest, 120, monitors=False)
@@ -847,14 +847,22 @@ class TestReflexesAndHypoxia:
             assert arrest.hemo.smoothed_baro_vasc == 0.0
             assert arrest.hemo._unstim_rate == 0.0 and arrest.hemo._unstim_rate_unloaded == 0.0
 
-        # Hemorrhagic shock in AFib does not invert vascular baroreflex.
+        vf = _model()
+        vf.rhythm_type = RhythmType.VFIB
+        for _ in range(60):
+            s_vf = vf.step(1.0, 0, 0, 0, -2, 40, 95)
+        assert s_vf.svr <= vf.base_tpr * 16.67 * 1.15
+
+    @pytest.mark.invariant
+    def test_afib_baroreflex_bounds_under_hemorrhage_and_hypertension(self, engine_factory, advance_time):
+        """Hemorrhagic shock in AFib does not invert vascular baroreflex, and hypertensive AFib
+        above the 110 bpm RVR floor does not engage ectopic baro_vasc."""
         afib_shock = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
         afib_shock.set_rhythm("AFIB")
         afib_shock.hemo.add_volume(-1500.0)
         advance_time(afib_shock, 60.0, dt=1.0, monitors=False)
         assert afib_shock.hemo.smoothed_baro_vasc >= 0.0
 
-        # Hypertensive AFib above the 110 bpm RVR floor does not engage ectopic baro_vasc.
         afib_htn = _model()
         afib_htn.rhythm_type = RhythmType.AFIB
         afib_htn.smoothed_epi_hr = 35.0
@@ -864,13 +872,9 @@ class TestReflexesAndHypoxia:
         assert afib_htn.state.hr > 115.0
         assert afib_htn.smoothed_baro_vasc == 0.0
 
-        # VFIB omits baroreflex SVR boost; severe hypothermia blunts hemorrhage tachycardia.
-        vf = _model()
-        vf.rhythm_type = RhythmType.VFIB
-        for _ in range(60):
-            s_vf = vf.step(1.0, 0, 0, 0, -2, 40, 95)
-        assert s_vf.svr <= vf.base_tpr * 16.67 * 1.15
-
+    @pytest.mark.invariant
+    def test_severe_hypothermia_blunts_hemorrhage_tachycardia(self):
+        """Severe hypothermia blunts compensatory tachycardia during acute hemorrhage."""
         hypo = _model()
         hypo.add_volume(-1200.0)
         for _ in range(60):
@@ -1110,12 +1114,14 @@ def test_alpha_blockade_preserves_vasopressin_svr_and_ephedrine_tolerance():
     b0_delta = blocked.delta_tpr_vasopressors
     blocked.step(1.0, 0, 0, 0, -2, 40, 95, ce_labetalol=500.0, ce_vaso=40.0)
     b1_delta = blocked.delta_tpr_vasopressors
+    assert (u1_delta - u0_delta) > 0.005
     assert (u1_delta - u0_delta) == pytest.approx(b1_delta - b0_delta, rel=1e-9)
 
     eph_a, eph_b = _model(), _model()
     for _ in range(60):
         eph_a.step(1.0, 0, 0, 0, -2, 40, 95, ce_ephedrine=80.0)
         eph_b.step(1.0, 0, 0, 0, -2, 40, 95, ce_ephedrine=80.0, ce_labetalol=300.0)
+    assert eph_a._ephedrine_tolerance_ce > 1.0
     assert eph_a._ephedrine_tolerance_ce == pytest.approx(eph_b._ephedrine_tolerance_ce, rel=1e-9)
 
 
@@ -1183,6 +1189,7 @@ def test_pulmonary_congestion_balances_rv_and_lv_output(engine_factory, advance_
     hfref_eng.give_fluid(1000.0)
     advance_time(hfref_eng, 300.0, dt=1.0, monitors=False)
     hs_hfref = hfref_eng.hemo.state
+    assert hfref_eng.hemo._pulmonary_congestion_ml > 20.0
     assert hs_hfref.rv_co == pytest.approx(hs_hfref.intrinsic_co, abs=0.25)
 
     last_lv = _model()
@@ -1281,21 +1288,38 @@ def test_hfpef_atrial_pacing_lowers_sv_and_preserves_co(engine_factory, advance_
 
 
 @pytest.mark.clinical
-def test_brain_death_abolishes_atropine_and_laryngoscopy_but_retains_spinal_pressor(
+def test_brain_death_abolishes_baroreflex_atropine_and_laryngoscopy_but_retains_spinal_pressor(
     engine_factory, advance_time,
 ):
-    """Brain death abolishes atropine HR rise and laryngoscopy reflex while retaining an attenuated
-    somatic spinal pressor response to incision (Vaghadia 1986; Hüttemann 2000; Conci 2001;
-    Wetzel 1985; Pennefather 1993)."""
+    """Brain death abolishes vasopressin reflex bradycardia (Ebert 1986; Pennefather 1995),
+    atropine HR rise in sinus and sinus bradycardia (Vaghadia 1986), and laryngoscopy reflex
+    (Hüttemann 2000; Conci 2001) while retaining an attenuated somatic spinal pressor response
+    to surgical incision (Wetzel 1985; Pennefather 1993)."""
     bd = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=1), start=True)
     bd.cerebral.anoxic_s = 700.0
     bd.cerebral.cortical_injury = 1.0
     bd.cerebral.brainstem_injury = 1.0
-    advance_time(bd, 30.0, dt=0.5, monitors=False)
+    advance_time(bd, 25.0, dt=0.5, monitors=False)
+
+    hr_pre_vaso, map_pre_vaso = bd.state.hr, bd.state.map
+    bd.give_drug_bolus("vaso", 2.0)
+    advance_time(bd, 60.0, dt=0.5, monitors=False)
+    assert bd.state.map > map_pre_vaso + 5.0
+    assert abs(bd.state.hr - hr_pre_vaso) < 0.8
+
     hr_pre = bd.state.hr
     bd.give_drug_bolus("atropine", 2.0)
-    advance_time(bd, 60.0, dt=0.5, monitors=False)
+    advance_time(bd, 45.0, dt=0.5, monitors=False)
     assert abs(bd.state.hr - hr_pre) < 0.5
+
+    bd.set_rhythm("SINUS_BRADY")
+    advance_time(bd, 10.0, dt=0.5, monitors=False)
+    hr_sb = bd.state.hr
+    bd.give_drug_bolus("atropine", 2.0)
+    advance_time(bd, 45.0, dt=0.5, monitors=False)
+    assert abs(bd.state.hr - hr_sb) < 0.8
+
+    bd.set_rhythm("SINUS")
     bd.start_disturbance("stim_sustained_surgery")
     advance_time(bd, 20.0, dt=0.5, monitors=False)
     assert bd.hemo.dist_svr > 0.0
@@ -1321,35 +1345,11 @@ def test_stop_disturbance_preserves_cardiac_cycle_phase(engine_factory, advance_
     assert live.cardiac_cycle.current.phase == pytest.approx(phase_before, abs=1e-9)
 
 
-@pytest.mark.clinical
-def test_brain_death_abolishes_vasopressin_reflex_and_atropine_tone(engine_factory, advance_time):
-    """Brain death abolishes vasopressin reflex bradycardia (Ebert 1986; Pennefather 1995),
-    SINUS_BRADY atropine rise, and resting beta/alpha blocker tone while decaying reflex smoothers."""
-    bd = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=2), start=True)
-    bd.cerebral.anoxic_s = 700.0
-    bd.cerebral.cortical_injury = 1.0
-    bd.cerebral.brainstem_injury = 1.0
-    advance_time(bd, 20.0, dt=0.5, monitors=False)
-    hr_pre_vaso, map_pre_vaso = bd.state.hr, bd.state.map
-    bd.give_drug_bolus("vaso", 2.0)
-    advance_time(bd, 60.0, dt=0.5, monitors=False)
-    assert bd.state.map > map_pre_vaso + 5.0
-    assert abs(bd.state.hr - hr_pre_vaso) < 0.8
-
-    bd.set_rhythm("SINUS_BRADY")
-    advance_time(bd, 10.0, dt=0.5, monitors=False)
-    hr_sb = bd.state.hr
-    bd.give_drug_bolus("atropine", 2.0)
-    advance_time(bd, 45.0, dt=0.5, monitors=False)
-    assert abs(bd.state.hr - hr_sb) < 0.8
-
-    bd.hemo.smoothed_baro_hr = 20.0
-    bd.hemo.smoothed_baro_vasc = -0.3
-    bd.set_rhythm("VFIB")
-    advance_time(bd, 60.0, dt=1.0, monitors=False)
-    assert abs(bd.hemo.smoothed_baro_hr) < 2.0
-    assert abs(bd.hemo.smoothed_baro_vasc) < 0.05
-
+@pytest.mark.invariant
+def test_brain_death_decays_baroreflex_smoothers_and_removes_resting_blocker_tone(
+    engine_factory, advance_time,
+):
+    """Brain death decays residual baroreflex smoothers during arrest and removes resting beta/alpha blocker tone."""
     bd_ctrl = engine_factory(config=SimulationConfig(mode="awake", dt=1.0, rng_seed=8), start=True)
     bd_ctrl.cerebral.cortical_injury = 1.0
     bd_ctrl.cerebral.dysfunction = 1.0
@@ -1362,6 +1362,13 @@ def test_brain_death_abolishes_vasopressin_reflex_and_atropine_tone(engine_facto
     advance_time(bd_bb, 120.0, dt=1.0, monitors=False)
     assert bd_bb.state.hr == pytest.approx(bd_ctrl.state.hr, abs=0.2)
     assert bd_bb.state.map == pytest.approx(bd_ctrl.state.map, abs=0.5)
+
+    bd_ctrl.hemo.smoothed_baro_hr = 20.0
+    bd_ctrl.hemo.smoothed_baro_vasc = -0.3
+    bd_ctrl.set_rhythm("VFIB")
+    advance_time(bd_ctrl, 60.0, dt=1.0, monitors=False)
+    assert abs(bd_ctrl.hemo.smoothed_baro_hr) < 2.0
+    assert abs(bd_ctrl.hemo.smoothed_baro_vasc) < 0.05
 
 
 @pytest.mark.clinical
@@ -1382,7 +1389,6 @@ def test_meyfroidt_2019_brain_death_vasoplegia_cdi_pupils_and_flat_bis(engine_fa
     eng.set_vent_power(True)
     eng.cerebral.cortical_injury = 1.0
     eng.cerebral.brainstem_injury = 1.0
-    eng.cerebral.o2_reserve = 0.0
     eng.give_drug_bolus("fentanyl", 500.0)
     advance_time(eng, 1800.0, dt=5.0, monitors=False)
     advance_time(eng, 10.0, dt=1.0, monitors=True)
@@ -1513,22 +1519,22 @@ def test_lepage_1991_propofol_bolus_lowers_map_and_sv(engine_factory, advance_ti
 
 
 @pytest.mark.clinical
-def test_robinson_1997_propofol_infusion_dose_response(engine_factory, advance_time):
+def test_robinson_1997_propofol_infusion_dose_response():
     """Robinson 1997: steady propofol infusions (125 vs 200 mcg/kg/min) in young adults
     lower MAP monotonically with near-constant HR."""
-    rob = engine_factory(
-        config=SimulationConfig(mode="awake", rng_seed=1),
-        start=True, age=24, weight=72.0, height=176.0, sex="male", baseline_map=86.0, baseline_hr=63.0,
-    )
-    rob.set_airway_mode("ETT")
-    rob.set_vent_power(True)
-    rm0, rh0 = rob.state.map, rob.state.hr
-    rob.set_drug_rate("propofol", 125.0)
-    advance_time(rob, 900.0, dt=5.0, monitors=False)
-    m_low, h_low = rob.state.map, rob.state.hr
-    rob.set_drug_rate("propofol", 200.0)
-    advance_time(rob, 900.0, dt=5.0, monitors=False)
-    m_high, h_high = rob.state.map, rob.state.hr
+    patient = Patient(age=24, weight=72.0, height=176.0, sex="male", baseline_map=86.0, baseline_hr=63.0)
+    hemo = HemodynamicModel(patient)
+    pk = PropofolPKEleveld(patient, concomitant_opioids=False)
+    awake = hemo.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    rm0, rh0 = awake.map, awake.hr
+    for _ in range(900):
+        cp = pk.step(1.0, 125.0 * 72.0 / 60000.0).c1
+        st_low = hemo.step(1.0, cp, 0.0, 0.0, -2.0, 40.0, 95.0)
+    m_low, h_low = st_low.map, st_low.hr
+    for _ in range(900):
+        cp = pk.step(1.0, 200.0 * 72.0 / 60000.0).c1
+        st_high = hemo.step(1.0, cp, 0.0, 0.0, -2.0, 40.0, 95.0)
+    m_high, h_high = st_high.map, st_high.hr
     assert rm0 - 25.0 < m_high < m_low < rm0 - 8.0
     assert abs(h_low - rh0) < 10.0 and abs(h_high - rh0) < 10.0
 
@@ -1733,7 +1739,6 @@ def test_midazolam_propofol_opioid_venous_pooling_floor():
     assert 55.0 < st_combo.map < st_awake.map - 15.0
 
 
-@pytest.mark.clinical
 def test_propofol_induction_blunts_phenylephrine_reflex_bradycardia(engine_factory, advance_time):
     """Rapid baroreflex transit blunts reflex bradycardia shortly after propofol induction."""
     awake = engine_factory(
@@ -1835,26 +1840,6 @@ def test_sepsis_does_not_raise_febrile_hemorrhagic_svr_and_vasodilators_stay_add
             ce_phenyl=80.0, ce_vaso=120.0, ce_mil=300.0, ce_dobu=300.0,
         )
     assert st_c.svr < st_p.svr * 0.85
-
-
-@pytest.mark.invariant
-def test_zero_flow_arrest_freezes_arterial_hb_and_hct_until_rosc(engine_factory, advance_time):
-    """Zero-flow arrest freezes arterial Hb and Hct across IV fluid boluses until circulation resumes."""
-    arrest = engine_factory(
-        config=SimulationConfig(mode="steady_state", dt=0.5, maintenance_fluid_ml_hr=0.0, rng_seed=9),
-        start=True,
-    )
-    arrest.set_rhythm("ASYSTOLE")
-    advance_time(arrest, 5.0, dt=0.5, monitors=False)
-    hct_before = arrest.state.hct
-    hb_before = arrest.state.hb_g_dl
-    arrest.hemo.add_volume(1500.0, label="crystalloid")
-    advance_time(arrest, 20.0, dt=0.5, monitors=False)
-    assert arrest.state.hct == pytest.approx(hct_before, abs=1e-4)
-    assert arrest.state.hb_g_dl == pytest.approx(hb_before, abs=1e-3)
-    arrest.set_rhythm("SINUS")
-    advance_time(arrest, 30.0, dt=0.5, monitors=False)
-    assert arrest.state.hct < hct_before - 0.03
 
 
 @pytest.mark.invariant
@@ -1967,14 +1952,20 @@ def test_stressed_volume_continuity_and_dhca_baroreflex_hold():
 
 @pytest.mark.invariant
 def test_initialize_steady_state_acidosis_scaling_and_nonfinite_guards():
-    """initialize_steady_state scales norepinephrine by acidosis_factor and sanitizes non-finite inputs."""
+    """initialize_steady_state scales norepinephrine by acidosis pH and sanitizes non-finite inputs."""
+    m_norm = _model()
+    m_norm.initialize_steady_state(
+        cp_prop=2.0, cp_remi=0.0, ce_nore=10.0, pit=-2.0, paco2=40.0, pao2=95.0, ph=7.4,
+    )
+    norm_map = m_norm.state.map
+
     m_acid = _model()
-    m_acid.acidosis_factor = 0.5
     m_acid.initialize_steady_state(
-        cp_prop=2.0, cp_remi=0.0, ce_nore=10.0, pit=-2.0, paco2=40.0, pao2=95.0,
+        cp_prop=2.0, cp_remi=0.0, ce_nore=10.0, pit=-2.0, paco2=40.0, pao2=95.0, ph=7.0,
     )
     map_init = m_acid.state.map
-    st_next = m_acid.step(0.0, 2.0, 0.0, 10.0, -2.0, 40.0, 95.0)
+    st_next = m_acid.step(0.0, 2.0, 0.0, 10.0, -2.0, 40.0, 95.0, ph=7.0)
+    assert map_init < norm_map - 15.0
     assert st_next.map == pytest.approx(map_init, abs=0.25)
 
     m_nan = _model()
@@ -2139,3 +2130,195 @@ def test_crystalloid_redistribution_scales_with_baseline_map():
     assert norm.crystalloid.interstitial_ml > 50.0
     assert htn.crystalloid.interstitial_ml > 50.0
     assert htn.crystalloid.interstitial_ml <= norm.crystalloid.interstitial_ml * 1.15
+
+
+@pytest.mark.invariant
+def test_step_finite_fast_path_clamping_huge_dt_and_atomic_invalid_fluid_label():
+    """HemodynamicModel.step clamps extreme finite inputs and huge dt, and add_volume rejects
+    invalid fluid labels atomically without mutating blood volume."""
+    m_ext = _model()
+    m_cap = _model()
+    st_ext = m_ext.step(
+        1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+        ecmo_arterial_flow_l_min=1e308, osmotic_diuresis_ml_min=1e308,
+    )
+    st_cap = m_cap.step(
+        1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+        ecmo_arterial_flow_l_min=20.0, osmotic_diuresis_ml_min=1e4,
+    )
+    assert m_ext._ecmo_arterial_flow_l_min == 20.0
+    assert st_ext.map == pytest.approx(st_cap.map, abs=1e-9)
+    assert m_ext.blood_volume == pytest.approx(m_cap.blood_volume, abs=1e-9)
+
+    m_huge = _model()
+    st_huge = m_huge.step(
+        1e9, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0,
+        ecmo_arterial_flow_l_min=1e308, osmotic_diuresis_ml_min=1e308,
+    )
+    assert math.isfinite(st_huge.map) and math.isfinite(st_huge.co) and math.isfinite(st_huge.hr)
+    assert math.isfinite(m_huge.blood_volume) and m_huge.blood_volume >= 500.0
+
+    m_vol = _model()
+    m_vol.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    bv0, hb0, rbc0 = m_vol.blood_volume, m_vol.hb_mass, m_vol.red_cell_volume_ml
+    prev_co0, blood_in0, plasma0 = m_vol._prev_co, m_vol.total_blood_in_ml, m_vol.fluids.plasma_l
+    for bad_label in ("unknown_fluid", 123):
+        with pytest.raises((KeyError, ValueError)):
+            m_vol.add_volume(250.0, label=bad_label)  # type: ignore[arg-type]
+        assert m_vol.blood_volume == bv0
+        assert m_vol.hb_mass == hb0
+        assert m_vol.red_cell_volume_ml == rbc0
+        assert m_vol._prev_co == prev_co0
+        assert m_vol.total_blood_in_ml == blood_in0
+        assert m_vol.fluids.plasma_l == plasma0
+
+
+@pytest.mark.invariant
+def test_combine_saturating_gains_overflow_and_inf_handling():
+    """combine_saturating_gains saturates finitely on large finite values and propagates +inf."""
+    from anasim.physiology.hemo_drugs import (
+        combine_positive_gains,
+        combine_saturating_factors,
+        combine_saturating_gains,
+    )
+
+    val = combine_saturating_gains((1e308, 1e308), 2.0)
+    assert math.isfinite(val)
+    assert val == pytest.approx(1e308, rel=1e-12)
+    assert combine_saturating_gains((1e308, 1e308), 1e-320) == pytest.approx(1e308, rel=1e-12)
+    assert combine_saturating_gains((math.inf, 1.0), 2.0) == math.inf
+    assert combine_positive_gains((math.inf, 1.0), 2.0) == math.inf
+    assert combine_saturating_factors((math.inf, 0.5), 2.0) == math.inf
+    assert combine_saturating_factors((math.inf, 0.0), 2.0) == 0.0
+
+
+@pytest.mark.invariant
+def test_catechol_gain_albuterol_brady_and_venous_recruitment_attenuation():
+    """Albuterol obeys catechol_gain blunting and drives _adrenergic_chrono in SINUS_BRADY;
+    epinephrine and dexmedetomidine venous recruitment attenuate in acidemia and sepsis."""
+    pt = Patient(age=40, weight=70, height=175, sex="male")
+
+    def _alb_response(ph: float, sepsis: float) -> tuple[float, float]:
+        m0, m1 = HemodynamicModel(pt), HemodynamicModel(pt)
+        m0.sepsis_severity = m1.sepsis_severity = sepsis
+        for _ in range(90):
+            s0 = m0.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph)
+            s1 = m1.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph, ce_albuterol_sys=25.0)
+        return s1.hr - s0.hr, (s0.svr - s1.svr) / s0.svr
+
+    hr_norm, svr_norm = _alb_response(7.4, 0.0)
+    hr_acid, svr_acid = _alb_response(7.0, 0.0)
+    hr_sep, svr_sep = _alb_response(7.4, 0.7)
+    assert 0.0 < hr_acid < hr_norm - 0.5
+    assert 0.0 < hr_sep < hr_norm - 1.5
+    assert 0.0 < svr_acid < svr_norm - 0.005
+    assert 0.0 < svr_sep < svr_norm - 0.005
+
+    brady_ctrl, brady_alb = HemodynamicModel(pt), HemodynamicModel(pt)
+    brady_ctrl.rhythm_type = brady_alb.rhythm_type = RhythmType.SINUS_BRADY
+    for _ in range(30):
+        sb0 = brady_ctrl.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+        sb1 = brady_alb.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ce_albuterol_sys=25.0)
+    assert brady_alb._adrenergic_chrono > 10.0
+    assert sb1.hr > sb0.hr + 10.0
+
+    # Epinephrine venous alpha recruitment (under propofol venodilation) attenuates in acidemia and sepsis.
+    epi_vals: dict[str, tuple[float, float]] = {}
+    for label, ph, sepsis in (("norm", 7.4, 0.0), ("acid", 7.0, 0.0), ("sepsis", 7.4, 0.7)):
+        mc, me = HemodynamicModel(pt), HemodynamicModel(pt)
+        mc.sepsis_severity = me.sepsis_severity = sepsis
+        for _ in range(90):
+            mc.step(1.0, 4.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph)
+            me.step(1.0, 4.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph, ce_epi=20.0)
+        epi_vals[label] = (me._epi_venous_alpha, me._calc_stressed_volume() - mc._calc_stressed_volume())
+    assert 0.0 < epi_vals["acid"][0] < epi_vals["norm"][0] * 0.90
+    assert 0.0 < epi_vals["sepsis"][0] < epi_vals["norm"][0] * 0.75
+    assert 0.0 < epi_vals["acid"][1] < epi_vals["norm"][1] * 0.92
+    assert 0.0 < epi_vals["sepsis"][1] < epi_vals["norm"][1] * 0.80
+
+    # Dexmedetomidine venous recruitment attenuates in acidemia and sepsis.
+    dex_dsv: dict[str, float] = {}
+    for label, ph, sepsis in (("norm", 7.4, 0.0), ("acid", 7.0, 0.0), ("sepsis", 7.4, 0.7)):
+        mc, md = HemodynamicModel(pt), HemodynamicModel(pt)
+        mc.sepsis_severity = md.sepsis_severity = sepsis
+        for _ in range(90):
+            mc.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph)
+            md.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ph=ph, ce_dex_vasc=10.0)
+        dex_dsv[label] = md._calc_stressed_volume() - mc._calc_stressed_volume()
+    assert 0.0 < dex_dsv["acid"] < dex_dsv["norm"] * 0.90
+    assert 0.0 < dex_dsv["sepsis"] < dex_dsv["norm"] * 0.75
+
+
+@pytest.mark.invariant
+def test_low_va_ecmo_flow_map_continuity_and_arrhythmia_pacing_symmetry():
+    """Low VA-ECMO flow keeps MAP >= perfusion_map continuously; post-shock escape accounts for
+    LAST/Mg, VTACH degeneration includes toxic_stress, and DDD AFib exit block matches VVI spikes."""
+    import itertools
+
+    from anasim.physiology.arrhythmia import ArrhythmiaModel
+    from anasim.physiology.pacing import CardiacPacemaker
+
+    # Low VA-ECMO flow (0 < pf < 0.15 L/min) stays continuous without dipping below perfusion_map.
+    base = _model()
+    base.step(1.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0)
+    maps = []
+    for pf in (0.0, 0.01, 0.05, 0.10, 0.14, 0.15):
+        m = copy.deepcopy(base)
+        st = m.step(0.0, 0.0, 0.0, 0.0, -2.0, 40.0, 95.0, ecmo_arterial_flow_l_min=pf)
+        assert st.map >= st.perfusion_map - 1e-9
+        maps.append(st.map)
+    for a, b in itertools.pairwise(maps):
+        assert 0.0 <= b - a < 1.0
+
+    # Post-shock asystole escape accounts for last_block and hypermagnesemia.
+    escape_times: dict[str, int] = {}
+    for label, last_blk, mg_mmol in (
+        ("base", 0.0, 0.85),
+        ("last", 0.95, 0.85),
+        ("mg", 0.0, 12.0),
+    ):
+        arr = ArrhythmiaModel(np.random.default_rng(7))
+        arr.after_shock(
+            RhythmType.VFIB, RhythmType.ASYSTOLE,
+            ischemia=0.0, hypoxia=0.0, energy_failure=0.0, energy_reserve=1.0, perfusing=True,
+        )
+        r = RhythmType.ASYSTOLE
+        for t_s in range(1, 1000):
+            r = arr.step(
+                1.0, r, ischemia=0.0, hypoxia=0.0, energy_failure=0.0,
+                electrically_silent=False, perfusing=True, lidocaine=0.0, amiodarone=0.0,
+                last_block=last_blk, magnesium_mmol_l=mg_mmol,
+            )
+            if r != RhythmType.ASYSTOLE:
+                escape_times[label] = t_s
+                break
+    assert escape_times["last"] > 3 * escape_times["base"]
+    assert escape_times["mg"] > 3 * escape_times["base"]
+
+    # VTACH degeneration includes toxic_stress even without ischemia, hypoxia, or electrolyte derangement.
+    arr_clean = ArrhythmiaModel(np.random.default_rng(11))
+    arr_toxic = ArrhythmiaModel(np.random.default_rng(11))
+    r_clean = r_toxic = RhythmType.VTACH
+    for _ in range(300):
+        r_clean = arr_clean.step(
+            1.0, r_clean, ischemia=0.0, hypoxia=0.0, energy_failure=0.0,
+            electrically_silent=False, perfusing=True, lidocaine=0.0, amiodarone=0.0, toxic_stress=0.0,
+        )
+        if r_toxic == RhythmType.VTACH:
+            r_toxic = arr_toxic.step(
+                1.0, r_toxic, ischemia=0.0, hypoxia=0.0, energy_failure=0.0,
+                electrically_silent=False, perfusing=True, lidocaine=0.0, amiodarone=0.0, toxic_stress=1.0,
+            )
+    assert r_clean == RhythmType.VTACH
+    assert r_toxic == RhythmType.VFIB
+
+    # DDD in AFib with hypothermic 2:1 exit block still emits non-captured spikes (symmetric with VVI).
+    pm_ddd = CardiacPacemaker()
+    pm_ddd.configure(mode="ddd", route="epicardial", rate_bpm=70.0, output_ma=15.0)
+    pm_vvi = CardiacPacemaker()
+    pm_vvi.configure(mode="vvi", route="epicardial", rate_bpm=130.0, output_ma=15.0)
+    assert pm_ddd.max_one_to_one_rate_bpm(22.0) < pm_ddd.upper_tracking_rate_bpm
+    st_ddd = pm_ddd.evaluate(intrinsic_hr=90.0, intrinsic_rhythm=RhythmType.AFIB, temp_c=22.0)
+    st_vvi = pm_vvi.evaluate(intrinsic_hr=90.0, intrinsic_rhythm=RhythmType.AFIB, temp_c=22.0)
+    assert st_ddd.delivering_spikes is True and st_ddd.captured is False and st_ddd.inhibited is False
+    assert st_vvi.delivering_spikes is True and st_vvi.captured is False and st_vvi.inhibited is False

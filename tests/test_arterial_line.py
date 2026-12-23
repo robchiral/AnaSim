@@ -1,3 +1,4 @@
+import copy
 import math
 from itertools import pairwise
 
@@ -248,16 +249,14 @@ def test_filter_matches_continuous_second_order_system(damping):
         assert reading.pressure == pytest.approx(max(0.0, reference[0]), abs=1e-7)
 
 
-def test_stopping_compressions_holds_then_clears_pulsatile_numerics(engine_factory):
+def test_stopping_compressions_holds_then_clears_pulsatile_numerics(engine_factory, advance_time):
     engine = engine_factory(config=SimulationConfig(mode="steady_state", rng_seed=7), start=True)
     engine.set_rhythm("VFIB")
-    for _ in range(150):
-        engine.step(0.1)
+    advance_time(engine, 15.0, dt=0.1)
     assert math.isnan(engine.state.art_sbp) and math.isnan(engine.state.art_dbp)
 
     engine.set_chest_compressions(True)
-    for _ in range(100):
-        engine.step(0.1)
+    advance_time(engine, 10.0, dt=0.1)
     cpr_sbp, cpr_dbp, cpr_map = engine.state.art_sbp, engine.state.art_dbp, engine.state.art_map
     assert 60.0 < cpr_sbp < 80.0 and 20.0 < cpr_dbp < 30.0
 
@@ -289,6 +288,7 @@ def test_stopping_compressions_holds_then_clears_pulsatile_numerics(engine_facto
     assert engine.state.art_sbp > engine.state.art_dbp + 20.0
 
 
+@pytest.mark.invariant
 def test_pea_runoff_rejects_nonpulsatile_organized_cycles():
     cycle = CardiacCycle(np.random.default_rng(3))
     renderer = ArterialWaveformRenderer(age=50)
@@ -507,13 +507,12 @@ def test_extreme_tachycardia_monitors_stay_finite():
         assert math.isfinite(pleth_v) and math.isfinite(spo2_v)
 
 
-def test_arterial_monitor_rejects_monotonic_cpb_ramp_as_pulsatile_beat(engine_factory):
+def test_arterial_monitor_rejects_monotonic_cpb_ramp_as_pulsatile_beat(engine_factory, advance_time):
     """Non-pulsatile CPB flow ramps do not trigger fake arterial beat detection or stall art_map."""
     eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=44), start=True)
     eng.start_cpb(blood_flow_l_min=2.0, sweep_gas_l_min=2.0)
     eng.set_cpb_cross_clamp(True)
-    for _ in range(100):
-        eng.step(0.05)
+    advance_time(eng, 5.0, dt=0.05)
     eng.set_ecmo_flow(5.5)
     for _ in range(200):
         eng.step(0.05)
@@ -537,32 +536,66 @@ def test_light_to_full_arterial_resync_preserves_beating_heart_cpr_envelope(engi
 
 
 @pytest.mark.invariant
-def test_arterial_light_mode_cpb_bp_order_and_mid_beat_seed(engine_factory, advance_time):
-    """Low-flow cross-clamped CPB preserves sbp >= map >= dbp in light mode across organized rhythms,
-    ArterialWaveformRenderer limits static-floor mean overshoot, and mid_beat seed holds the beat."""
+def test_arterial_renderer_static_floor_preserves_bp_order_and_mean_bound():
+    """ArterialWaveformRenderer limits static-floor mean overshoot and preserves dbp <= map <= sbp."""
     renderer = ArterialWaveformRenderer(age=40)
     for mean_p, static_p in ((70.0, 70.0), (70.0, 68.0)):
         sbp, dbp = renderer.reference_pressures(mean_p, 50.0, 75.0, static_pressure=static_p)
-        pp, shape_mean = renderer._steady_pp_and_shape(mean_p, static_p, 50.0, 75.0, 1.0)
-        assert dbp + pp * shape_mean <= mean_p + 0.15
         assert dbp <= mean_p <= sbp
+        cycle = CardiacCycle(np.random.default_rng(1))
+        renderer.seed(cycle.seed(75.0, RhythmType.SINUS), mean_p, 50.0, static_pressure=static_p)
+        beat = [
+            renderer.step(
+                cycle.step(0.001, 75.0, RhythmType.SINUS), mean_p, 50.0,
+                dt=0.001, static_pressure=static_p,
+            ).pressure
+            for _ in range(800)
+        ]
+        assert float(np.mean(beat)) <= mean_p + 0.15
 
+
+@pytest.mark.invariant
+def test_light_mode_cross_clamped_cpb_preserves_bp_order(engine_factory, advance_time):
+    """Low-flow cross-clamped CPB preserves dbp <= map <= sbp in light mode across organized rhythms."""
+    base = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
+    base.give_drug_bolus("heparin", 25000.0)
+    base.start_cpb(blood_flow_l_min=0.6, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
+    base.set_cpb_cross_clamp(True)
     for rhythm in ("SINUS", "VTACH"):
-        cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=46), start=True)
-        cpb.give_drug_bolus("heparin", 25000.0)
-        cpb.start_cpb(blood_flow_l_min=0.6, sweep_gas_l_min=2.0, prime_volume_ml=0.0)
-        cpb.set_cpb_cross_clamp(True)
+        cpb = copy.deepcopy(base)
         cpb.set_rhythm(rhythm)
         advance_time(cpb, 5.0, dt=0.5, monitors=False)
         assert cpb.state.dbp <= cpb.state.map + 1e-6 <= cpb.state.sbp + 1e-6
 
-    cycle = CardiacCycle(np.random.default_rng(11))
-    beat = cycle.seed(70.0, RhythmType.SINUS)
-    art = renderer.seed(beat, 85.0, 70.0, static_pressure=8.0)
-    mon = ArterialLineMonitor()
-    mon.seed(art, mid_beat=True)
-    # Advancing a short partial slice (0.1 s < 1 beat) holds the seeded systolic/diastolic values.
-    beat_next = cycle.step(0.1, 70.0, RhythmType.SINUS)
-    art_next = renderer.step(beat_next, 85.0, 70.0, dt=0.1, static_pressure=8.0)
-    read_next = mon.step(0.1, beat_next, art_next)
-    assert math.isfinite(read_next.systolic) and read_next.systolic > read_next.diastolic
+
+@pytest.mark.invariant
+def test_arterial_monitor_mid_beat_seed_discards_partial_first_beat():
+    """Seeding ArterialLineMonitor mid-beat discards the partial first beat when mid_beat=True
+    and publishes the truncated beat when mid_beat=False."""
+    renderer = ArterialWaveformRenderer(age=40)
+    results = {}
+    for mid_beat in (True, False):
+        cycle = CardiacCycle(np.random.default_rng(11))
+        beat = cycle.seed(70.0, RhythmType.SINUS)
+        for _ in range(10):
+            beat = cycle.step(0.01, 70.0, RhythmType.SINUS)
+        assert beat.elapsed_s == pytest.approx(0.10, abs=1e-6)
+        art = renderer.seed(beat, 85.0, 70.0, static_pressure=8.0)
+        mon = ArterialLineMonitor()
+        seeded = mon.seed(art, mid_beat=mid_beat)
+        for _ in range(100):
+            beat = cycle.step(0.01, 70.0, RhythmType.SINUS)
+            art = renderer.step(beat, 85.0, 70.0, dt=0.01, static_pressure=8.0)
+            reading = mon.step(0.01, beat, art)
+            if beat.beat_started:
+                break
+        assert beat.beat_started
+        results[mid_beat] = (seeded, reading, len(mon._recent_beats))
+
+    seed_t, read_t, n_t = results[True]
+    seed_f, read_f, n_f = results[False]
+    assert n_t == 0
+    assert read_t.mean == pytest.approx(seed_t.mean, abs=1e-9)
+    assert read_t.systolic == pytest.approx(seed_t.systolic, abs=1e-9)
+    assert n_f == 1
+    assert read_f.mean > seed_f.mean + 0.5

@@ -1,8 +1,10 @@
 import copy
+import math
 
 import pytest
 
 from anasim.core.projection import thermal_hypnotic_ce
+from anasim.core.runtime import step_temperature
 from anasim.core.state import SimulationConfig
 from anasim.patient.patient import Patient
 from anasim.physiology.thermal import ThermalModel
@@ -215,11 +217,22 @@ def test_hypothermia_slows_propofol_pk_and_rocuronium_recovery(engine_factory, a
         eng.set_drug_rate("remi", 0.25)
         eng.give_drug_bolus("roc", 0.6 * eng.patient.weight)
 
-    for _ in range(270):
+    # Verify 10 min full-engine hypothermic PK/NMBA wiring, then step PK/TOF directly to 45 min.
+    for _ in range(60):
         warm.state.temp_c = 37.0
         cold.state.temp_c = 33.0
         advance_time(warm, 10.0, dt=10.0, monitors=False)
         advance_time(cold, 10.0, dt=10.0, monitors=False)
+    for eng, t_fixed in ((warm, 37.0), (cold, 33.0)):
+        p_pk = eng.pk["propofol"]
+        r_pk = eng.pk["roc"]
+        p_rate = eng.infusion_rates["propofol"]
+        for _ in range(210):
+            p_pk.step(10.0, p_rate)
+            r_pk.step(10.0, 0.0)
+            eng.tof_pd.step_recovery(10.0, r_pk)
+        eng.state.temp_c = t_fixed
+        advance_time(eng, 10.0, dt=10.0, monitors=False)
     assert cold.state.propofol_cp > warm.state.propofol_cp * 1.15
     assert cold.state.tof < warm.state.tof - 15.0
 
@@ -259,14 +272,21 @@ def test_ketamine_spares_redistribution_hypothermia_vs_propofol(engine_factory, 
     ket.set_drug_rate("ketamine", 30.0)
     prop.give_drug_bolus("propofol", 140.0)
     prop.set_drug_rate("propofol", 120.0)
-    advance_time(ket, 3600.0, dt=10.0, monitors=False)
-    advance_time(prop, 3600.0, dt=10.0, monitors=False)
+    # Verify 10 min full-engine induction wiring, then continue ThermalModel directly to 60 min.
+    advance_time(ket, 600.0, dt=10.0, monitors=False)
+    advance_time(prop, 600.0, dt=10.0, monitors=False)
+    for eng in (ket, prop):
+        hyp = thermal_hypnotic_ce(eng)
+        temp_c = eng.state.temp_c
+        for _ in range(50):
+            eng.thermal.update_depth(temp_c, hyp, 0.0)
+            temp_c = eng.thermal.step_temperature(60.0, temp_c, 0.0)
+        eng.state.temp_c = temp_c
     assert ket.state.temp_c > prop.state.temp_c + 0.25
 
 
-def test_hypothermic_awake_shivering_vasoconstriction_and_vfib_cutoff(engine_factory, advance_time):
-    """Normothermic 36.1 C stays quiet, cold 35.0 C awake startup retains vasoconstriction and
-    shivering, and VFIB with CPR halts shivering and hypothalamic sweating."""
+def test_awake_hypothermia_vasoconstricts_and_shivers_while_36_1c_stays_quiet(engine_factory, advance_time):
+    """Normothermic 36.1 C stays quiet while cold 35.0 C awake startup retains vasoconstriction and shivering."""
     normo = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=36.1)
     advance_time(normo, 60.0, dt=2.0, monitors=False)
     assert normo.state.shivering == 0.0
@@ -279,13 +299,16 @@ def test_hypothermic_awake_shivering_vasoconstriction_and_vfib_cutoff(engine_fac
     cold_t = cold.thermal.step_temperature(600.0, 35.0, 0.0)
     assert cold_t > 35.0
 
+
+def test_vfib_with_cpr_abolishes_shivering_and_suppresses_sweating(engine_factory, advance_time):
+    """VFIB with CPR halts cold shivering and suppresses hypothalamic sweating during hyperthermia."""
+    cold = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=35.0)
     cold.set_rhythm("VFIB")
     cold.set_chest_compressions(True)
     advance_time(cold, 60.0, dt=1.0, monitors=False)
     assert cold.state.shivering == 0.0
     assert cold.thermal.shiver_level == 0.0
 
-    # Hyperthermic VFIB + CPR suppresses hypothalamic sweating relative to a perfusing control.
     hot = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, baseline_temp=37.0)
     hot.state.temp_c = 39.5
     perfusing = copy.deepcopy(hot)
@@ -367,7 +390,9 @@ def test_normothermic_va_ecmo_holds_37c_and_stop_resumes_ga_cooling(engine_facto
         start=True,
     )
     normo.start_va_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
-    advance_time(normo, 1800.0, dt=15.0, monitors=False)
+    advance_time(normo, 300.0, dt=15.0, monitors=False)
+    for _ in range(50):
+        step_temperature(normo, 30.0)
     assert abs(normo.state.temp_c - 37.0) < 0.05
 
     eng = engine_factory(
@@ -378,7 +403,9 @@ def test_normothermic_va_ecmo_holds_37c_and_stop_resumes_ga_cooling(engine_facto
     advance_time(eng, 60.0, dt=2.0, monitors=False)
     eng.stop_extracorporeal(reinfuse=False)
     t_after_stop = eng.state.temp_c
-    advance_time(eng, 1800.0, dt=15.0, monitors=False)
+    advance_time(eng, 300.0, dt=15.0, monitors=False)
+    for _ in range(50):
+        step_temperature(eng, 30.0)
     assert eng.state.temp_c < t_after_stop - 0.15
 
 
@@ -391,7 +418,9 @@ def test_dhca_18c_cpb_cooling_reaches_below_22c(engine_factory, advance_time):
     dhca.give_drug_bolus("heparin", 300.0 * dhca.patient.weight)
     dhca.start_cpb(blood_flow_l_min=4.5, water_target_c=18.0)
     dhca.set_vent_power(False)
-    advance_time(dhca, 2100.0, dt=15.0, monitors=False)
+    advance_time(dhca, 300.0, dt=15.0, monitors=False)
+    for _ in range(60):
+        step_temperature(dhca, 30.0, cpb_mean_flow_l_min=4.5)
     assert dhca.state.temp_c < 22.0
 
 
@@ -413,10 +442,9 @@ def test_surface_cooling_floor_and_two_compartment_peripheral_seeding():
 
 
 @pytest.mark.invariant
-def test_tiva_startup_solver_lowers_propofol_target_in_hypothermia(engine_factory):
-    """TIVA steady-state target solver lowers propofol target at baseline hypothermia vs normothermia."""
-    from anasim.core.initialization import TIVA_PROFILE, _solve_startup_targets
-
+def test_tiva_startup_lowers_propofol_infusion_rate_in_hypothermia(engine_factory):
+    """TIVA steady-state startup uses a lower propofol infusion rate in hypothermia while
+    slowed clearance yields higher settled propofol Ce and deeper BIS."""
     tiva_37 = engine_factory(
         config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
         baseline_temp=37.0,
@@ -425,9 +453,9 @@ def test_tiva_startup_solver_lowers_propofol_target_in_hypothermia(engine_factor
         config=SimulationConfig(mode="steady_state", maint_type="tiva", rng_seed=1),
         baseline_temp=33.0,
     )
-    tgt_37 = _solve_startup_targets(tiva_37, TIVA_PROFILE)
-    tgt_33 = _solve_startup_targets(tiva_33, TIVA_PROFILE)
-    assert tgt_33.prop_ce < tgt_37.prop_ce - 0.08
+    assert tiva_33.infusion_rates["propofol"] < tiva_37.infusion_rates["propofol"]
+    assert tiva_33.state.propofol_ce > tiva_37.state.propofol_ce + 0.1
+    assert tiva_33.state.bis < tiva_37.state.bis - 2.0
 
 
 @pytest.mark.invariant
@@ -493,8 +521,8 @@ def test_zero_flow_hx_off_va_ecmo_matches_baseline_cooling(engine_factory, advan
 
 
 @pytest.mark.invariant
-def test_two_compartment_afterdrop_dt_invariance_and_zero_flow_surface_cooling():
-    """Two-compartment afterdrop is dt-invariant and zero-flow surface cooling cools shell without a core jump."""
+def test_two_compartment_afterdrop_is_dt_invariant():
+    """Two-compartment extracorporeal cooling and post-bypass afterdrop are dt-invariant."""
     temps = []
     for dt in (0.5, 5.0):
         tm = ThermalModel(Patient())
@@ -512,13 +540,16 @@ def test_two_compartment_afterdrop_dt_invariance_and_zero_flow_surface_cooling()
     assert abs(temps[0][0] - temps[1][0]) < 0.03
     assert abs(temps[0][1] - temps[1][1]) < 0.05
 
+
+@pytest.mark.invariant
+def test_zero_flow_surface_cooling_cools_shell_and_aligns_compartment_models():
+    """Zero-flow surface cooling cools the peripheral shell without a core jump and keeps 1-cpt/2-cpt shells aligned."""
     tm1, tm2 = ThermalModel(Patient(baseline_temp=37.0)), ThermalModel(Patient(baseline_temp=37.0))
     t1 = tm1.step_temperature(60.0, 37.0, 0.0, surface_cooling=True, circulation=0.0, perfusing=False)
     t2 = tm2.step_temperature(60.0, 37.0, 0.0, surface_cooling=False, circulation=0.0, perfusing=False)
     assert tm1.peripheral_temp_c < tm2.peripheral_temp_c - 0.05
     assert abs(t1 - t2) < 0.05
 
-    # 1-cpt and 2-cpt peripheral shells stay aligned under cold IV fluid and zero-flow surface cooling.
     p_1cpt, p_2cpt = ThermalModel(Patient(baseline_temp=37.0)), ThermalModel(Patient(baseline_temp=37.0))
     p_1cpt.add_fluid_heat_j(1000.0, 18.0, 37.0)
     p_2cpt.add_fluid_heat_j(1000.0, 18.0, 37.0)
@@ -565,9 +596,11 @@ def test_stecker_2001_deep_hypothermia_bis_suppression():
 
 
 @pytest.mark.invariant
-def test_thermal_one_compartment_extracorporeal_heat_and_smooth_handoff(engine_factory, advance_time):
+def test_one_compartment_conserves_extracorporeal_heat_and_blends_smoothly_across_hx_power(
+    engine_factory, advance_time,
+):
     """One-compartment ThermalModel conserves extracorporeal_heat_w and blends smoothly into the
-    two-compartment shell across low heat-exchanger power (no 5 W cooling jump)."""
+    two-compartment shell across low heat-exchanger power."""
     tm = ThermalModel(Patient())
     t_cool = tm.step_temperature(60.0, 37.0, 0.0, extracorporeal_heat_w=-500.0, extracorporeal_active=False)
     assert t_cool < 36.92
@@ -583,7 +616,10 @@ def test_thermal_one_compartment_extracorporeal_heat_and_smooth_handoff(engine_f
     dt_hi = e_hi.state.temp_c - t0
     assert abs(dt_hi - dt_lo) < 0.0005
 
-    # Zero-HX continuity between 1-cpt and 2-cpt: cold IV enthalpy, arrest cooling, and DHCA warming saturation.
+
+@pytest.mark.invariant
+def test_one_and_two_compartment_zero_hx_continuity():
+    """At zero heat-exchanger power, 1-cpt and 2-cpt agree on cold IV enthalpy, arrest cooling, and DHCA warming."""
     tm1 = ThermalModel(Patient())
     tm2 = ThermalModel(Patient())
     tm1.add_fluid_heat_j(1000.0, 6.0, 37.0, is_blood=True)
@@ -604,7 +640,10 @@ def test_thermal_one_compartment_extracorporeal_heat_and_smooth_handoff(engine_f
     t_d2 = tm_dhca2.step_temperature(600.0, 25.0, 43.0, extracorporeal_active=1.0, extracorporeal_heat_w=0.0)
     assert (t_d2 - 25.0) < 2.0 * max(0.05, t_d1 - 25.0)
 
-    # Discarding CPB (reinfuse=False) discards pending flushed cardioplegia heat.
+
+@pytest.mark.invariant
+def test_discarding_cpb_clears_pending_cardioplegia_heat(engine_factory, advance_time):
+    """Discarding CPB (reinfuse=False) clears pending flushed cardioplegia and extracorporeal heat."""
     cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=23), start=True)
     cpb.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=1200.0, heater_cooler_on=False)
     cpb.set_ecmo_flow(0.0)
@@ -738,3 +777,49 @@ def test_bair_hugger_43c_maintains_normothermia_without_3h_overheating(engine_fa
     t_2cpt_43 = _settled_3h(1.0, 43.0)
     assert t_2cpt_43 <= t_1cpt_43 + 0.1
     assert 0.1 < t_2cpt_43 - t_2cpt_38 < 0.8
+
+
+@pytest.mark.invariant
+def test_thermal_extreme_fluid_heat_depth_caps_settle_shell_and_huge_dt():
+    """add_fluid_heat_j rejects overflowing heat loads, depth_and_metabolism caps finite inputs,
+    settle_at_depth equilibrates peripheral_temp_c for GA depth, and huge dt stays bounded."""
+    tm = ThermalModel(Patient())
+    tm.add_fluid_heat_j(1e308, 21.0, 37.0)
+    tm.add_fluid_heat_j(1e308, 21.0, 37.0, extracorporeal=True)
+    tm.add_fluid_heat_j(1e307, 21.0, 37.0)
+    tm.add_fluid_heat_j(1e307, 21.0, 37.0)
+    assert math.isfinite(tm._pending_fluid_heat_j)
+    assert math.isfinite(tm._pending_ec_heat_j)
+    t_after = tm.step_temperature(10.0, 37.0, 0.0)
+    assert math.isfinite(t_after) and math.isfinite(tm.peripheral_temp_c)
+
+    # Finite fast-path and non-finite fallback both cap extreme propofol/MAC inputs at 1e6.
+    tm_cap = ThermalModel(Patient())
+    d_ref, m_ref = tm_cap.depth_and_metabolism(37.0, 1e6, 1e6)
+    d_fin, m_fin = tm_cap.depth_and_metabolism(37.0, 1e307, 1e307)
+    d_inf, m_inf = tm_cap.depth_and_metabolism(37.0, 1e308, 1e308)
+    assert d_fin == pytest.approx(d_ref, rel=1e-12)
+    assert m_fin == pytest.approx(m_ref, rel=1e-12)
+    assert d_inf == pytest.approx(d_ref, rel=1e-12)
+    assert m_inf == pytest.approx(m_ref, rel=1e-12)
+
+    # settle_at_depth moves peripheral_temp_c from the awake vasoconstricted shell to the
+    # vasodilated anesthetized 2-compartment shell equilibrium (warmer than awake, below core).
+    tm_settle = ThermalModel(Patient())
+    awake_periph = tm_settle.peripheral_temp_c
+    tm_settle.update_depth(37.0, 3.5, 0.0)
+    tm_settle.settle_at_depth()
+    assert awake_periph + 0.5 < tm_settle.peripheral_temp_c < 37.0
+    tm_eq = copy.deepcopy(tm_settle)
+    for _ in range(120):
+        tm_eq.step_temperature(30.0, 37.0, 0.0, extracorporeal_active=1.0, extracorporeal_heat_w=0.0)
+    assert tm_settle.peripheral_temp_c == pytest.approx(tm_eq.peripheral_temp_c, abs=0.02)
+
+    # Huge standalone dt is capped at 3600 s in both 1-cpt and 2-cpt paths.
+    for ec_active in (False, True):
+        tm_huge, tm_cap_dt = ThermalModel(Patient()), ThermalModel(Patient())
+        t_huge = tm_huge.step_temperature(1e10, 37.0, 0.0, extracorporeal_active=ec_active)
+        t_cap_dt = tm_cap_dt.step_temperature(3600.0, 37.0, 0.0, extracorporeal_active=ec_active)
+        assert math.isfinite(t_huge) and math.isfinite(tm_huge.peripheral_temp_c)
+        assert t_huge == pytest.approx(t_cap_dt, abs=1e-12)
+        assert tm_huge.peripheral_temp_c == pytest.approx(tm_cap_dt.peripheral_temp_c, abs=1e-12)

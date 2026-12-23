@@ -5,6 +5,7 @@ esmolol, protamine, and tranexamic acid, mU/sec for vasopressin and insulin,
 U/sec for heparin, and ug/sec for the other drugs.
 """
 
+import math
 from functools import lru_cache
 
 from anasim.patient.domain import finite_number
@@ -99,19 +100,37 @@ def convert_rate(
         weight = None
     if from_norm == to_norm:
         return val
-    if "/kg/" in from_norm or "/kg/" in to_norm:
-        if weight is None:
-            raise ValueError("Weight-based rate conversion requires a positive finite weight_kg")
-        if "/kg/" in from_norm:
-            val *= weight
-            from_norm = from_norm.replace("/kg/", "/")
-        if "/kg/" in to_norm:
-            val /= weight
-            to_norm = to_norm.replace("/kg/", "/")
-        if from_norm == to_norm:
-            return val
-    src = _RATE_TO_CANONICAL.get(from_norm)
-    dst = _RATE_TO_CANONICAL.get(to_norm)
-    if src is not None and dst is not None and src[0] == dst[0]:
-        return val * (src[1] / dst[1])
-    raise ValueError(f"Unsupported rate conversion: {from_unit} -> {to_unit}")
+    from_per_kg = "/kg/" in from_norm
+    to_per_kg = "/kg/" in to_norm
+    if from_per_kg != to_per_kg and weight is None:
+        raise ValueError("Weight-based rate conversion requires a positive finite weight_kg")
+    src_base = from_norm.replace("/kg/", "/") if from_per_kg else from_norm
+    dst_base = to_norm.replace("/kg/", "/") if to_per_kg else to_norm
+    src = _RATE_TO_CANONICAL.get(src_base)
+    dst = _RATE_TO_CANONICAL.get(dst_base)
+    if src is None or dst is None or src[0] != dst[0]:
+        raise ValueError(f"Unsupported rate conversion: {from_unit} -> {to_unit}")
+    if src_base == dst_base:
+        if from_per_kg and not to_per_kg:
+            assert weight is not None
+            out = val * weight
+        elif to_per_kg and not from_per_kg:
+            assert weight is not None
+            out = val / weight
+        else:
+            out = val
+    else:
+        scale = src[1] / dst[1]
+        if from_per_kg and not to_per_kg:
+            assert weight is not None
+            factor = scale * weight
+            out = val * factor if math.isfinite(factor) else (val * scale) * weight
+        elif to_per_kg and not from_per_kg:
+            assert weight is not None
+            factor = scale / weight
+            out = val * factor if (math.isfinite(factor) and factor != 0.0) else (val / weight) * scale
+        else:
+            out = val * scale
+    if not math.isfinite(out):
+        raise ValueError(f"Rate conversion overflows float64: '{from_unit}' -> '{to_unit}'")
+    return out

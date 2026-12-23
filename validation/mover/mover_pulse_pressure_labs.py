@@ -21,6 +21,8 @@ import numpy as np
 
 from anasim.core.engine import SimulationEngine
 from anasim.core.state import SimulationConfig
+from anasim.monitors.arterial import ArterialWaveformRenderer
+from anasim.physiology.hemodynamics import HemodynamicModel
 from anasim.physiology.pneumoperitoneum import DEFAULT_IAP_MMHG
 from validation.mover.mover_data import (
     CACHE_DIR,
@@ -221,10 +223,20 @@ def _evaluate_pulse_pressure(
                     pass
         base_hr = float(np.median(hrs)) if hrs else 72.0
         patient = patient_from_mover(row, baseline_map=obs_map, baseline_hr=base_hr, use_preop_labs=False)
-        eng = SimulationEngine(patient, SimulationConfig(mode="awake", rng_seed=1))
-        eng.start()
-        st = eng.state
-        mod_pp = float(st.sbp - st.dbp)
+        hemo = HemodynamicModel(patient)
+        aw = ArterialWaveformRenderer(
+            patient.age, bsa=patient.bsa, bmi=patient.bmi, baseline_map=patient.baseline_map
+        )
+        mod_sbp, mod_dbp = aw.reference_pressures(
+            hemo.state.map,
+            hemo.state.sv,
+            hemo.state.hr,
+            pulse_pressure_factor=hemo.state.pulse_pressure_factor,
+            static_pressure=hemo.state.venous_pressure,
+        )
+        mod_sbp = float(mod_sbp)
+        mod_dbp = float(mod_dbp)
+        mod_pp = mod_sbp - mod_dbp
         obs_pp = float(obs_sbp - obs_dbp)
         awake_res.append(
             {
@@ -234,12 +246,12 @@ def _evaluate_pulse_pressure(
                 "obs_sbp": obs_sbp,
                 "obs_dbp": obs_dbp,
                 "obs_pp": obs_pp,
-                "mod_sbp": float(st.sbp),
-                "mod_dbp": float(st.dbp),
+                "mod_sbp": mod_sbp,
+                "mod_dbp": mod_dbp,
                 "mod_pp": mod_pp,
                 "pp_err": mod_pp - obs_pp,
-                "sbp_err": float(st.sbp) - obs_sbp,
-                "dbp_err": float(st.dbp) - obs_dbp,
+                "sbp_err": mod_sbp - obs_sbp,
+                "dbp_err": mod_dbp - obs_dbp,
             }
         )
 

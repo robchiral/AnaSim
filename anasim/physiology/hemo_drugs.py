@@ -62,12 +62,19 @@ def saturate_total_pressor_svr(factor: float, knee: float = 3.10, cap: float = 4
 
 def combine_positive_gains(gains: tuple[float, ...], exponent: float) -> float:
     """Sub-additive L_p combination of nonnegative gains preserving single-agent exactness."""
-    pos = [g for g in gains if g > 0.0 and math.isfinite(g)]
+    pos: list[float] = []
+    for g in gains:
+        if g == math.inf:
+            return math.inf
+        if g > 0.0:
+            pos.append(g)
     if not pos:
         return 0.0
-    if len(pos) == 1 or exponent <= 1.0:
+    if len(pos) == 1 or math.isnan(exponent) or exponent <= 1.0:
         return sum(pos)
     scale = max(pos)
+    if math.isinf(exponent):
+        return scale
     return scale * (sum((g / scale) ** exponent for g in pos) ** (1.0 / exponent))
 
 
@@ -79,14 +86,15 @@ def combine_saturating_gains(gains: tuple[float, ...], scale: float) -> float:
     total = 0.0
     peak = 0.0
     for g in gains:
-        if g > 0.0 and math.isfinite(g):
+        if g == math.inf:
+            return math.inf
+        if g > 0.0:
             count += 1
             if count == 1:
                 first = g
                 peak = g
-            else:
-                if g > peak:
-                    peak = g
+            elif g > peak:
+                peak = g
             total += g
     if count == 0:
         return 0.0
@@ -95,15 +103,17 @@ def combine_saturating_gains(gains: tuple[float, ...], scale: float) -> float:
     if scale <= 0.0 or not math.isfinite(scale):
         return total
     inv_scale = 1.0 / scale
+    if not math.isfinite(inv_scale):
+        return peak
     if peak * inv_scale > 50.0:
         exp_sum = 0.0
         for g in gains:
-            if g > 0.0 and math.isfinite(g):
+            if g > 0.0:
                 exp_sum += math.exp((g - peak) * inv_scale)
         return peak + scale * math.log(exp_sum)
     sinh_sum = 0.0
     for g in gains:
-        if g > 0.0 and math.isfinite(g):
+        if g > 0.0:
             sinh_sum += math.sinh(g * inv_scale)
     return scale * math.asinh(sinh_sum)
 
@@ -113,19 +123,26 @@ def combine_saturating_factors(factors: tuple[float, ...], scale: float) -> floa
     pos_count = 0
     first_pos = 1.0
     neg_prod = 1.0
+    has_pos_inf = False
     for f in factors:
-        if not math.isfinite(f):
+        if math.isnan(f):
             continue
-        if f > 1.0:
+        if f == math.inf:
+            has_pos_inf = True
+            pos_count += 1
+            first_pos = math.inf
+        elif f > 1.0:
             pos_count += 1
             first_pos = f
         elif f < 1.0:
             neg_prod *= f if f > 0.0 else 0.0
+    if has_pos_inf:
+        return 0.0 if neg_prod == 0.0 else math.inf
     if pos_count == 0:
         return neg_prod
     if pos_count == 1:
         return neg_prod * first_pos
-    pos_logs = tuple(math.log(f) for f in factors if math.isfinite(f) and f > 1.0)
+    pos_logs = tuple(math.log(f) for f in factors if f > 1.0)
     if scale <= 0.0 or not math.isfinite(scale):
         return neg_prod * math.exp(min(700.0, sum(pos_logs)))
     return neg_prod * math.exp(min(700.0, combine_saturating_gains(pos_logs, scale)))

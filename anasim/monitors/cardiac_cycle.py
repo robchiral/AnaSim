@@ -194,7 +194,7 @@ class CardiacCycle:
         return self._sample(beat_started=self._organized)
 
     def _update_display_hr(self) -> None:
-        if self._elapsed_s >= 8.0:
+        if self._elapsed_s + 1e-9 >= 8.0:
             self._recent_rr.clear()
             self._recent_rr_total = 0.0
             self._display_hr = 0.0
@@ -208,7 +208,7 @@ class CardiacCycle:
             return
         total = self._recent_rr_total
         popped = False
-        while len(recent) > 1 and total - recent[0] + self._elapsed_s >= 8.0:
+        while len(recent) > 1 and total - recent[0] + self._elapsed_s + 1e-9 >= 8.0:
             total -= recent.popleft()
             popped = True
         if popped:
@@ -286,13 +286,17 @@ class CardiacCycle:
             if remaining > 0.0:
                 self._rr_interval_s = self._elapsed_s + remaining * (new_mean_rr / prev_mean_rr)
         self._paced_capture = paced
+        if dt > 3600.0:
+            dt = 3600.0
         self._elapsed_s += dt
         beats_started = 1 if seeded_beat else 0
         beat_started = False
-        while self._elapsed_s >= self._rr_interval_s:
+        while self._elapsed_s + 1e-9 >= self._rr_interval_s:
             completed_rr = self._rr_interval_s
             self._previous_rr_s = completed_rr
             self._elapsed_s -= completed_rr
+            if self._elapsed_s < 0.0:
+                self._elapsed_s = 0.0
             if completed_rr < 8.0:
                 self._measured_hr = 60.0 / completed_rr
                 self._recent_rr.append(completed_rr)
@@ -312,9 +316,9 @@ class CardiacCycle:
             self._recent_rr_total = sum(self._recent_rr)
 
         recent = self._recent_rr
-        if beat_started or self._elapsed_s >= 8.0 or (
+        if beat_started or self._elapsed_s + 1e-9 >= 8.0 or (
             self._elapsed_s > 1.5 * recent[-1]
-            or (len(recent) > 1 and self._recent_rr_total - recent[0] + self._elapsed_s >= 8.0)
+            or (len(recent) > 1 and self._recent_rr_total - recent[0] + self._elapsed_s + 1e-9 >= 8.0)
             if recent
             else self._elapsed_s > max(1.5 * self._mean_rr_s, 1.0)
         ):
@@ -333,6 +337,7 @@ class CardiacCycle:
         """Advance the beat clock and report any beat boundaries crossed."""
         if isinstance(dt, bool) or not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("cardiac cycle dt must be finite and greater than zero")
+        dt = min(float(dt), 3600.0)
         hr = min(400.0, float(hr)) if math.isfinite(hr) else (400.0 if hr > 0.0 else 0.0)
         conduction_failure = (
             conduction_failure
@@ -386,8 +391,10 @@ class CompressionClock:
             self._elapsed_s = 0.0
         else:
             self._elapsed_s += dt
-            if self._elapsed_s >= self.period_s:
+            if self._elapsed_s + 1e-9 >= self.period_s:
                 self._elapsed_s %= self.period_s
+                if self._elapsed_s + 1e-9 >= self.period_s:
+                    self._elapsed_s = 0.0
                 started = True
         return CardiacCycleSample(
             self._elapsed_s / self.period_s, started, self.period_s,

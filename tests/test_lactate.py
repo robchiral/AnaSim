@@ -9,7 +9,12 @@ from anasim.core.projection import step_respiration
 from anasim.core.runtime import step_lactate
 from anasim.core.state import SimulationConfig
 from anasim.physiology.fluid_balance import FLUID_COMPOSITIONS
-from anasim.physiology.lactate import LactateModel
+from anasim.physiology.lactate import (
+    ANAEROBIC_PER_O2,
+    O2_L_PER_MMOL,
+    SEPSIS_PRODUCTION,
+    LactateModel,
+)
 from anasim.physiology.respiration import RespiratoryModel
 
 _RINGERS = FLUID_COMPOSITIONS["crystalloid"]
@@ -154,9 +159,11 @@ def test_septic_plateau_matches_reported_lactate_and_clearance():
         normal.step(10.0, 0.0, 1.0)
         septic.step(10.0, 0.0, 1.0, sepsis_severity=1.0)
         hepatic.step(10.0, 0.0, 1.0, sepsis_severity=1.0)
-    assert septic.concentration == pytest.approx(3.2, abs=2.6)
+    assert septic.concentration == pytest.approx(3.7, abs=1.0)
     # After 6 hours, elimination matches the septic production rate.
-    clearance_ml_kg_min = 1000.0 * 2.4 * septic.basal_mmol_min / septic.concentration / 70.0
+    clearance_ml_kg_min = (
+        1000.0 * (1.0 + SEPSIS_PRODUCTION) * septic.basal_mmol_min / septic.concentration / 70.0
+    )
     assert clearance_ml_kg_min == pytest.approx(7.9, abs=1.7)
     assert hepatic.concentration > septic.concentration > normal.concentration
 
@@ -221,7 +228,7 @@ def test_mixed_lactate_sources_match_an_independent_ode_solution():
     model = LactateModel(70.0)
     # Hold sources and organ factors constant while saturation changes. The
     # reference integrates both pools together with adaptive RK45 steps.
-    endogenous_source = model.basal_mmol_min + 0.56 * 0.1 / 0.022414
+    endogenous_source = model.basal_mmol_min + ANAEROBIC_PER_O2 * 0.1 / O2_L_PER_MMOL
     infused_source = 0.5 * L_LACTATE_MMOL_L / 60.0
 
     def balance(_time, amounts):
@@ -302,8 +309,8 @@ def test_compensated_blood_loss_preserves_lactate_and_base_excess(engine_factory
 
 
 @pytest.mark.invariant
-def test_volume_changes_preserve_lactate_buffer_base_accounting(engine_factory, advance_time):
-    """Normoxic volume expansion adds no metabolic acid, and post-shock recovery clears base_removed_mmol."""
+def test_normoxic_volume_expansion_adds_no_metabolic_acid(engine_factory, advance_time):
+    """Normoxic saline expansion adds no endogenous lactate or base_removed_mmol."""
     engine = engine_factory(
         config=SimulationConfig(mode="steady_state", maintenance_fluid_ml_hr=0.0, rng_seed=1),
         start=True,
@@ -313,6 +320,10 @@ def test_volume_changes_preserve_lactate_buffer_base_accounting(engine_factory, 
     assert engine.resp.oxygen_supply_fraction == 1.0
     assert engine.lactate.base_removed_mmol == pytest.approx(0.0, abs=1e-6)
 
+
+@pytest.mark.invariant
+def test_post_shock_volume_changes_preserve_lactate_buffer_base_recovery():
+    """Post-shock recovery returns lactate and base_removed_mmol to baseline across volume expansion and loss."""
     shock = LactateModel(70.0)
     for _ in range(180):
         shock.step(1.0, 0.15 / 60.0, 0.6)
@@ -324,7 +335,10 @@ def test_volume_changes_preserve_lactate_buffer_base_accounting(engine_factory, 
     assert shock.concentration == pytest.approx(0.9, abs=1e-3)
     assert shock.base_removed_mmol == pytest.approx(0.0, abs=1e-3)
 
-    # Complete arrest (oxygen_supply == 0) halts oxidative clearance without division by zero.
+
+@pytest.mark.invariant
+def test_zero_oxygen_supply_halts_lactate_clearance_without_division_by_zero():
+    """Complete arrest (oxygen_supply == 0) halts oxidative clearance without division by zero."""
     arrest = LactateModel(70.0)
     arrest.endogenous_mmol = 100.0
     arrest.step(60.0, 0.0, 0.0)

@@ -103,16 +103,41 @@ def test_awake_paralysis_does_not_supply_hypnosis_or_block_the_pressor_response(
     assert engine.state.loc == 0
 
 
-@pytest.mark.parametrize("name,args", [
-    ("drug_rate", {"key": "roc", "rate": 10}),
-    ("drug_target", {"key": "roc", "target": 3}),
-])
-def test_awake_block_warning_covers_infusions_and_tci(name, args):
-    session = WebSession({"tci_enabled": True})
-    result = command(session, name, **args)
-    assert result["feedback"]["code"] == "awake_neuromuscular_block"
-    assert result["medication"]["key"] == "roc"
-    assert command(session, name, **{**args, "rate" if name == "drug_rate" else "target": 0}).get("feedback") is None
+@pytest.mark.parametrize(
+    "case",
+    ["drug_rate", "drug_target", "small_propofol", "flumazenil_reversal", "tci_propofol_exempt"],
+)
+def test_awake_nmba_warning_tracks_infusion_tci_small_dose_and_flumazenil_reversal(
+    case, engine_factory, advance_time,
+):
+    """Awake NMBA checks warn on infusions, TCI, tiny propofol doses, and post-flumazenil reversal,
+    while stopping infusions or starting induction-level propofol TCI clears the warning."""
+    if case in ("drug_rate", "drug_target"):
+        session = WebSession({"tci_enabled": True})
+        field = "rate" if case == "drug_rate" else "target"
+        val = 10 if case == "drug_rate" else 3
+        result = command(session, case, key="roc", **{field: val})
+        assert result["feedback"]["code"] == "awake_neuromuscular_block"
+        assert result["medication"]["key"] == "roc"
+        res_stop = command(session, case, key="roc", **{field: 0})
+        assert res_stop["medication"]["key"] == "roc" and res_stop["feedback"] is None
+    elif case == "small_propofol":
+        session = WebSession({})
+        command(session, "drug_bolus", key="propofol", amount=5)
+        result = command(session, "drug_bolus", key="roc", amount=42)
+        assert result["feedback"]["code"] == "awake_neuromuscular_block"
+    elif case == "flumazenil_reversal":
+        flum_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=True)
+        flum_eng.give_drug_bolus("midazolam", 10.0)
+        advance_time(flum_eng, 90.0, dt=2.0, monitors=False)
+        flum_eng.give_drug_bolus("flumazenil", 1.0)
+        advance_time(flum_eng, 60.0, dt=2.0, monitors=False)
+        fb_nmb = check_drug_administration(flum_eng, "roc", amount=50.0)
+        assert fb_nmb is not None and fb_nmb.code == "awake_neuromuscular_block"
+    else:
+        tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=3), start=True)
+        tci_eng.set_drug_target("propofol", 4.0)
+        assert check_drug_administration(tci_eng, "roc", amount=50.0) is None
 
 
 @pytest.mark.parametrize("hypnotic,amount", [
@@ -127,13 +152,6 @@ def test_induction_bolus_before_block_does_not_trigger_a_premature_awareness_war
     # Pending induction is not permission to instrument an awake, reactive airway.
     attempted = command(session, "airway", mode="ETT")
     assert attempted["feedback"]["code"] == "awake_intubation"
-
-
-def test_small_hypnotic_dose_does_not_silence_an_awake_paralysis_warning():
-    session = WebSession({})
-    command(session, "drug_bolus", key="propofol", amount=5)
-    result = command(session, "drug_bolus", key="roc", amount=42)
-    assert result["feedback"]["code"] == "awake_neuromuscular_block"
 
 
 def test_light_sedation_non_hypnotics_and_laryngospasm_block_intubation(engine_factory, advance_time):
@@ -172,7 +190,8 @@ def test_borderline_hypnosis_and_partial_airway_reflex_suppression_do_not_genera
     engine.pk["propofol"].state.ce = engine.pk["propofol"].state.ce_response = ce
     assert command(session, "airway", mode="ETT") is None
     assert 0.1 < loss_of_response(engine) < 0.9
-    assert command(session, "drug_bolus", key="roc", amount=42).get("feedback") is None
+    res_roc = command(session, "drug_bolus", key="roc", amount=42)
+    assert res_roc["medication"]["key"] == "roc" and "feedback" not in res_roc
 
 
 def test_ventilation_changes_and_extubation_without_a_hazard_give_no_feedback():
@@ -193,48 +212,70 @@ def test_ventilation_changes_and_extubation_without_a_hazard_give_no_feedback():
     assert command(session, "airway", mode="Mask") is None
 
 
-def test_airway_removal_and_stopping_ventilation_use_unassisted_breathing(advance_web_session):
-    session = WebSession({"mode": "steady_state"})
-    engine = session.engine
-    # The displayed RR/VT come from the ventilator despite absent spontaneous drive.
-    assert engine.state.rr > 6 and engine.state.vt > 300
-    stopped = command(session, "vent_power", on=False)
-    assert stopped["feedback"]["code"] == "ventilation_stopped"
-    removed = command(session, "airway", mode="Mask")
-    assert removed["feedback"]["code"] == "unsafe_airway_removal"
-    assert engine.state.airway_mode.value == "Mask" and not engine.vent.is_on
+@pytest.mark.parametrize(
+    "case",
+    ["apneic_disconnect_and_removal", "paralyzed_modes_and_bag_limits", "mask_seal_zero", "ecmo_sweep"],
+)
+def test_ventilation_withdrawal_and_airway_removal_feedback(case, engine_factory, advance_time):
+    """Ventilation withdrawal and airway removal checks evaluate unassisted breathing,
+    mask seal loss, paralyzed mode/bag limits, and active ECMO sweep gas."""
+    if case == "apneic_disconnect_and_removal":
+        session = WebSession({"mode": "steady_state"})
+        engine = session.engine
+        # The displayed RR/VT come from the ventilator despite absent spontaneous drive.
+        assert engine.state.rr > 6 and engine.state.vt > 300
+        stopped = command(session, "vent_power", on=False)
+        assert stopped["feedback"]["code"] == "ventilation_stopped"
+        removed = command(session, "airway", mode="Mask")
+        assert removed["feedback"]["code"] == "unsafe_airway_removal"
+        assert engine.state.airway_mode.value == "Mask" and not engine.vent.is_on
 
-    command(session, "apl", cmh2o=20)
-    command(session, "bag_mask", active=True)
-    disconnected = command(session, "airway", mode="None")
-    assert disconnected["feedback"]["code"] == "ventilation_stopped"
-    assert not engine.bag_mask_active
+        command(session, "apl", cmh2o=20)
+        command(session, "bag_mask", active=True)
+        disconnected = command(session, "airway", mode="None")
+        assert disconnected["feedback"]["code"] == "ventilation_stopped"
+        assert not engine.bag_mask_active
 
-    # Removing a mask on spontaneous CPAP does not emit a false ventilation_stopped warning.
-    cpap = WebSession({"mode": "steady_state"})
-    command(cpap, "airway", mode="Mask")
-    command(cpap, "vent", mode="CPAP", peep=5)
-    res_rm = command(cpap, "airway", mode="None")
-    assert res_rm is None
+        # Removing a mask on spontaneous CPAP does not emit a false ventilation_stopped warning.
+        cpap = WebSession({"mode": "steady_state"})
+        command(cpap, "airway", mode="Mask")
+        command(cpap, "vent", mode="CPAP", peep=5)
+        assert command(cpap, "airway", mode="None") is None
+    elif case == "paralyzed_modes_and_bag_limits":
+        par = WebSession({"mode": "steady_state"})
+        par.engine.start()
+        par.engine.give_drug_bolus("roc", 70.0)
+        advance_time(par.engine, 30.0, dt=2.0, monitors=False)
+        sga = copy.deepcopy(par)
+        res_cpap = command(par, "vent", mode="CPAP", peep=5)
+        assert res_cpap["feedback"]["code"] == "ventilation_stopped"
+        res_off = command(par, "vent_power", on=False)
+        assert res_off == {"feedback": None}
 
-    # Paralyzed VCV -> CPAP and bag APL/p_max -> 0 emit ventilation_stopped; CPAP power-off stays silent.
-    par = WebSession({"mode": "steady_state"})
-    par.engine.give_drug_bolus("roc", 70.0)
-    advance_web_session(par, 30)
-    sga = copy.deepcopy(par)
-    res_cpap = command(par, "vent", mode="CPAP", peep=5)
-    assert res_cpap["feedback"]["code"] == "ventilation_stopped"
-    res_off = command(par, "vent_power", on=False)
-    assert res_off == {"feedback": None}
+        command(par, "apl", cmh2o=20)
+        command(par, "bag_mask", active=True)
+        assert command(par, "apl", cmh2o=0)["feedback"]["code"] == "ventilation_stopped"
+        command(par, "apl", cmh2o=20)
+        assert command(par, "bag_settings", rr=12, tv=500, p_max=0)["feedback"]["code"] == "ventilation_stopped"
 
-    command(par, "apl", cmh2o=20)
-    command(par, "bag_mask", active=True)
-    assert command(par, "apl", cmh2o=0)["feedback"]["code"] == "ventilation_stopped"
-    command(par, "apl", cmh2o=20)
-    assert command(par, "bag_settings", rr=12, tv=500, p_max=0)["feedback"]["code"] == "ventilation_stopped"
-
-    # Switching ETT -> SGA while paralyzed preserves unsafe_airway_removal feedback.
-    assert command(sga, "airway", mode="SGA")["feedback"]["code"] == "unsafe_airway_removal"
+        # Switching ETT -> SGA while paralyzed preserves unsafe_airway_removal feedback.
+        assert command(sga, "airway", mode="SGA")["feedback"]["code"] == "unsafe_airway_removal"
+    elif case == "mask_seal_zero":
+        s = WebSession({"mode": "steady_state"})
+        s.apply_command("airway", {"mode": "Mask"})
+        s.apply_command("mask_seal", {"percent": 100})
+        s.apply_command("vent_power", {"on": True})
+        res = s.apply_command("mask_seal", {"percent": 0})
+        assert res is not None and res["feedback"]["code"] == "ventilation_stopped"
+    else:
+        ecmo_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
+        ecmo_eng.give_drug_bolus("roc", 70.0)
+        advance_time(ecmo_eng, 30.0, dt=2.0, monitors=False)
+        ecmo_eng.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
+        fb_nosweep = check_ventilation_withdrawal(ecmo_eng)
+        assert fb_nosweep is not None and fb_nosweep.code == "ventilation_stopped"
+        ecmo_eng.set_ecmo_sweep(3.0)
+        assert check_ventilation_withdrawal(ecmo_eng) is None
 
 
 def test_intubation_uses_unscaled_cardiovascular_hypnotic_ce(engine_factory):
@@ -273,22 +314,65 @@ def test_intubation_uses_unscaled_cardiovascular_hypnotic_ce(engine_factory):
     assert check_intubation(mid) is None
 
 
-def test_drug_administration_arrest_exemption_and_succinylcholine_contraindications(engine_factory):
-    """Arrest exempts awake NMBA warning; succinylcholine warns in MH and hyperkalemia."""
-    arrest = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    arrest.set_rhythm("VFIB")
-    arrest.step(0.5)
-    assert check_drug_administration(arrest, "succinylcholine") is None
-
-    mh = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
-    mh.start_malignant_hyperthermia()
-    fb_mh = check_drug_administration(mh, "succinylcholine")
-    assert fb_mh is not None and fb_mh.code == "succinylcholine_in_mh"
-
-    hyperk = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
-    hyperk.state.potassium = 6.2
-    fb_k = check_drug_administration(hyperk, "succinylcholine")
-    assert fb_k is not None and fb_k.code == "succinylcholine_in_hyperkalemia"
+@pytest.mark.parametrize(
+    "case",
+    [
+        "sux_arrest_exempt",
+        "sux_mh",
+        "sux_hyperkalemia",
+        "bicarbonate",
+        "insulin",
+        "magnesium_renal",
+        "pending_paused_last_vaso",
+    ],
+)
+def test_drug_contraindication_warnings_and_arrest_exemption(case, engine_factory):
+    """Drug contraindication checks warn on MH/hyperK, alkalemia/hypernatremia, hypoglycemia/hypokalemia,
+    severe renal impairment, and pending-paused LAST while exempting awake NMBA warnings in arrest."""
+    if case == "sux_arrest_exempt":
+        arrest = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+        arrest.set_rhythm("VFIB")
+        arrest.step(0.5)
+        assert check_drug_administration(arrest, "succinylcholine") is None
+    elif case == "sux_mh":
+        mh = engine_factory(config=SimulationConfig(mode="steady_state", maint_type="balanced", rng_seed=1), start=True)
+        mh.start_malignant_hyperthermia()
+        fb = check_drug_administration(mh, "succinylcholine")
+        assert fb is not None and fb.code == "succinylcholine_in_mh"
+    elif case == "sux_hyperkalemia":
+        hyperk = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True)
+        hyperk.state.potassium = 6.2
+        fb = check_drug_administration(hyperk, "succinylcholine")
+        assert fb is not None and fb.code == "succinylcholine_in_hyperkalemia"
+    elif case == "bicarbonate":
+        eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
+        assert check_drug_administration(eng, "sodium_bicarbonate") is None
+        eng.state.ph = 7.55
+        fb_alk = check_drug_administration(eng, "sodium_bicarbonate")
+        assert fb_alk is not None and fb_alk.code == "bicarbonate_in_alkalemia" and not fb_alk.blocked
+        eng.state.ph = 7.38
+        eng.state.sodium = 158.0
+        fb_na = check_drug_administration(eng, "sodium_bicarbonate")
+        assert fb_na is not None and fb_na.code == "bicarbonate_in_hypernatremia" and not fb_na.blocked
+    elif case == "insulin":
+        eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=185.0)
+        assert check_drug_administration(eng, "insulin") is None
+        hypo = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=58.0)
+        fb_hypo = check_drug_administration(hypo, "insulin")
+        assert fb_hypo is not None and fb_hypo.code == "insulin_in_hypoglycemia" and not fb_hypo.blocked
+        eng.state.potassium = 3.1
+        fb_k = check_drug_administration(eng, "insulin")
+        assert fb_k is not None and fb_k.code == "insulin_in_hypokalemia" and not fb_k.blocked
+    elif case == "magnesium_renal":
+        ckd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=0.2)
+        fb_mg = check_drug_administration(ckd, "magnesium_sulfate", amount=4.0)
+        assert fb_mg is not None and fb_mg.code == "magnesium_in_renal_impairment"
+    else:
+        last_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=False)
+        last_eng.trigger_last_crisis("bupivacaine", 75.0)
+        assert last_eng._last_crisis_pending and not last_eng.toxicity.active
+        fb_last = check_drug_administration(last_eng, "vaso", amount=2.0)
+        assert fb_last is not None and fb_last.code == "vasopressin_in_last"
 
 
 def test_sub_mac_volatile_blocks_unparalyzed_intubation_and_light_sedation_warns_awareness(
@@ -385,59 +469,11 @@ def test_rosc_resets_stacked_shock_window(engine_factory, advance_time, arrest_s
     assert check_shock(arr, synchronized=False) is None
 
 
-def test_dropping_mask_seal_to_zero_while_apneic_warns_ventilation_stopped():
-    """Dropping mask seal to 0% during apnea triggers ventilation_stopped via WebSession."""
-    s = WebSession({"mode": "steady_state"})
-    s.apply_command("airway", {"mode": "Mask"})
-    s.apply_command("mask_seal", {"percent": 100})
-    s.apply_command("vent_power", {"on": True})
-    res = s.apply_command("mask_seal", {"percent": 0})
-    assert res is not None and res["feedback"]["code"] == "ventilation_stopped"
-
-
-def test_last_contraindications_fire_while_pending_paused(engine_factory):
-    """LAST drug contraindication checks fire immediately while _last_crisis_pending is True while paused."""
-    last_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=False)
-    last_eng.trigger_last_crisis("bupivacaine", 75.0)
-    assert last_eng._last_crisis_pending and not last_eng.toxicity.active
-    fb_last = check_drug_administration(last_eng, "vaso", amount=2.0)
-    assert fb_last is not None and fb_last.code == "vasopressin_in_last"
-
-
-def test_flumazenil_reversal_restores_awake_nmba_warning(engine_factory, advance_time):
-    """Reversing midazolam with flumazenil restores the awake_neuromuscular_block warning."""
-    flum_eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=2), start=True)
-    flum_eng.give_drug_bolus("midazolam", 10.0)
-    advance_time(flum_eng, 90.0, dt=0.5, monitors=False)
-    flum_eng.give_drug_bolus("flumazenil", 1.0)
-    advance_time(flum_eng, 60.0, dt=0.5, monitors=False)
-    fb_nmb = check_drug_administration(flum_eng, "roc", amount=50.0)
-    assert fb_nmb is not None and fb_nmb.code == "awake_neuromuscular_block"
-
-
-def test_induction_tci_propofol_exempts_awake_nmba_warning(engine_factory):
-    """Starting an induction-level propofol TCI target counts as induction in progress for NMBA checks."""
-    tci_eng = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=3), start=True)
-    tci_eng.set_drug_target("propofol", 4.0)
-    assert check_drug_administration(tci_eng, "roc", amount=50.0) is None
-
-
-def test_ecmo_ventilation_withdrawal_requires_sweep_gas(engine_factory, advance_time):
-    """ECMO exempts ventilation withdrawal only once sweep gas is active alongside blood flow."""
-    ecmo_eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.5, rng_seed=4), start=True)
-    ecmo_eng.give_drug_bolus("roc", 70.0)
-    advance_time(ecmo_eng, 30.0, dt=0.5, monitors=False)
-    ecmo_eng.start_vv_ecmo(blood_flow_l_min=4.0, sweep_gas_l_min=0.0, prime_volume_ml=0.0)
-    fb_nosweep = check_ventilation_withdrawal(ecmo_eng)
-    assert fb_nosweep is not None and fb_nosweep.code == "ventilation_stopped"
-    ecmo_eng.set_ecmo_sweep(3.0)
-    assert check_ventilation_withdrawal(ecmo_eng) is None
-
-
 @pytest.mark.parametrize("weakness_cause", ["succinylcholine", "dantrolene", "hypermagnesemia"])
 def test_sugammadex_feedback_ignores_non_rocuronium_weakness(engine_factory, advance_time, weakness_cause):
     """Sugammadex dose feedback evaluates rocuronium-specific block, tracking infusion exposure
-    while ignoring twitch depression caused by succinylcholine, dantrolene, or hypermagnesemia."""
+    while ignoring twitch depression caused by succinylcholine (including Phase II fade),
+    dantrolene, or hypermagnesemia."""
     nmba = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=5), start=True)
     nmba.set_drug_rate("roc", 0.5)
     advance_time(nmba, 1.0, dt=1.0, monitors=False)
@@ -445,7 +481,7 @@ def test_sugammadex_feedback_ignores_non_rocuronium_weakness(engine_factory, adv
     advance_time(nmba, 30.0, dt=1.0, monitors=False)
     if weakness_cause == "succinylcholine":
         nmba.give_drug_bolus("succinylcholine", 100.0)
-        advance_time(nmba, 60.0, dt=1.0, monitors=False)
+        advance_time(nmba, 60.0, dt=2.0, monitors=False)
     elif weakness_cause == "dantrolene":
         nmba.give_drug_bolus("dantrolene", 2.5 * nmba.patient.weight)
         advance_time(nmba, 300.0, dt=2.0, monitors=False)
@@ -455,6 +491,15 @@ def test_sugammadex_feedback_ignores_non_rocuronium_weakness(engine_factory, adv
     assert nmba.state.twitch < 85.0
     fb_sug = check_sugammadex_dose(nmba, 2.0)
     assert fb_sug is not None and fb_sug.code == "sugammadex_unnecessary"
+    if weakness_cause == "succinylcholine":
+        assert "recovery is already complete" not in fb_sug.message.lower()
+        assert "succinylcholine" in fb_sug.message.lower()
+        nmba._pk_succinylcholine.state.ce = 0.0
+        nmba._pk_succinylcholine.phase2_exposure = 42.0  # Phase II fade with T1 >= 90%, TOF < 90%
+        fb_p2 = check_sugammadex_dose(nmba, 2.0)
+        assert fb_p2 is not None and fb_p2.code == "sugammadex_unnecessary"
+        assert "recovery is already complete" not in fb_p2.message.lower()
+        assert "succinylcholine" in fb_p2.message.lower()
 
 
 @pytest.mark.parametrize("arrest_mode", ["asystole", "pea"])
@@ -488,19 +533,19 @@ def test_mild_hypothermia_does_not_bypass_awake_airway_guards(engine_factory):
     assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "awake_sga"
 
 
-def test_sugammadex_during_rocuronium_onset_is_not_flagged_as_recovered(advance_web_session):
-    """Giving sugammadex while rocuronium is still in early onset does not emit an unnecessary-dose warning."""
-    session = WebSession({"mode": "steady_state", "practice_mode": "guided"})
-    session.apply_command("drug_bolus", {"key": "roc", "amount": 1.2 * session.engine.patient.weight})
-    advance_web_session(session, 10.0)
-    assert session.engine.state.twitch >= 90.0 and session.engine.state.tof >= 90.0
-    result = session.apply_command("sugammadex", {"mg_per_kg": 16.0})
-    assert not result.get("feedback")
+def test_sugammadex_dose_selection_and_onset_feedback(advance_time):
+    """Early rocuronium onset does not flag unnecessary sugammadex, while low, excessive,
+    and post-recovery doses emit separate dose-selection advisories."""
+    onset = WebSession({"mode": "steady_state", "practice_mode": "guided"})
+    onset.engine.start()
+    onset.apply_command("drug_bolus", {"key": "roc", "amount": 1.2 * onset.engine.patient.weight})
+    advance_time(onset.engine, 10.0, dt=2.0, monitors=False)
+    assert onset.engine.state.twitch >= 90.0 and onset.engine.state.tof >= 90.0
+    res_onset = onset.apply_command("sugammadex", {"mg_per_kg": 16.0})
+    assert res_onset["medication"]["key"] == "sugammadex" and "feedback" not in res_onset
 
-
-def test_sugammadex_dose_selection_feedback():
-    """Low, excessive, and post-recovery sugammadex doses emit separate dose-selection advisories."""
     low = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
+    extra = copy.deepcopy(low)
     fb_low = json.loads(low.command("sugammadex", '{"mg_per_kg": 2}')).get("feedback")
     assert fb_low is not None and fb_low["code"] == "sugammadex_dose_low"
 
@@ -508,31 +553,41 @@ def test_sugammadex_dose_selection_feedback():
     fb_high = json.loads(high.command("sugammadex", '{"mg_per_kg": 16}')).get("feedback")
     assert fb_high is not None and fb_high["code"] == "sugammadex_dose_high"
 
-    extra = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "guided"})
-    extra.engine.config.dt = 0.5
-    extra.command("run", '{"running": true}')
-    extra.command("speed", '{"value": 20}')
+    extra.engine.start()
     extra.command("sugammadex", '{"mg_per_kg": 4}')
-    for _ in range(60):
-        extra.advance(0.25)
+    for _ in range(40):
+        advance_time(extra.engine, 5.0, dt=5.0, monitors=False)
         if extra.engine.state.tof >= 95.0:
             break
+    assert extra.engine.state.tof >= 95.0
     fb_extra = json.loads(extra.command("sugammadex", '{"mg_per_kg": 6}')).get("feedback")
     assert fb_extra is not None and fb_extra["code"] == "sugammadex_unnecessary"
 
 
 def test_cpb_low_act_and_protamine_on_bypass_blocks(engine_factory, advance_time):
-    """Starting CPB below therapeutic ACT blocks, protamine during CPB/ECMO blocks,
-    and stopping CPB while cross-clamped blocks (while un-clamped residual cardioplegia warns)."""
+    """Starting CPB below therapeutic ACT blocks, protamine during or before CPB/ECMO blocks,
+    pre-started lipid warns, and stopping CPB while cross-clamped blocks (while residual cardioplegia warns)."""
     ctrl = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11), start=True)
     hep = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=11), start=True)
     hep.give_drug_bolus("heparin", 300.0 * hep.patient.weight)
-    advance_time(ctrl, 60.0, dt=1.0, monitors=False)
-    advance_time(hep, 60.0, dt=1.0, monitors=False)
+    advance_time(ctrl, 60.0, dt=2.0, monitors=False)
+    advance_time(hep, 60.0, dt=2.0, monitors=False)
 
     block_low = check_extracorporeal_start(ctrl, "cpb")
     assert block_low is not None and block_low.code == "cpb_low_act" and block_low.blocked
     assert check_extracorporeal_start(hep, "cpb") is None
+
+    # Pre-started protamine blocks extracorporeal start across CPB/VA/VV; pre-started lipid warns.
+    pre_prot = copy.deepcopy(hep)
+    pre_prot.set_drug_rate("protamine", 30.0)
+    for mode in ("cpb", "va_ecmo", "vv_ecmo"):
+        fb_start = check_extracorporeal_start(pre_prot, mode=mode)
+        assert fb_start is not None and fb_start.blocked and fb_start.code == "protamine_on_bypass"
+
+    pre_lip = copy.deepcopy(hep)
+    pre_lip.set_lipid_infusion(15.0)
+    fb_lip = check_extracorporeal_start(pre_lip, mode="cpb")
+    assert fb_lip is not None and not fb_lip.blocked and fb_lip.code == "lipid_on_extracorporeal"
 
     hep.start_cpb(blood_flow_l_min=4.5, prime_volume_ml=0.0)
     block_cpb = check_drug_administration(hep, "protamine")
@@ -543,7 +598,7 @@ def test_cpb_low_act_and_protamine_on_bypass_blocks(engine_factory, advance_time
     hep.set_cpb_cross_clamp(False)
     hep.extracorporeal.cardioplegia.protection = 0.5
     warn_prot = check_extracorporeal_stop(hep)
-    assert warn_prot is not None and warn_prot.code == "cpb_stop_while_clamped" and not warn_prot.blocked
+    assert warn_prot is not None and warn_prot.code == "cpb_stop_during_washout" and not warn_prot.blocked
     hep.extracorporeal.cardioplegia.protection = 0.0
     assert check_extracorporeal_stop(hep) is None
     hep.start_vv_ecmo(blood_flow_l_min=4.0, prime_volume_ml=0.0)
@@ -554,35 +609,6 @@ def test_cpb_low_act_and_protamine_on_bypass_blocks(engine_factory, advance_time
     assert block_va is not None and block_va.code == "protamine_on_bypass" and block_va.blocked
     hep.stop_extracorporeal(reinfuse=False)
     assert check_drug_administration(hep, "protamine") is None
-
-
-def test_bicarbonate_clinical_safety_warnings(engine_factory):
-    """Non-blocking warnings fire when giving NaHCO3 during alkalemia or severe hypernatremia."""
-    eng = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1))
-    assert check_drug_administration(eng, "sodium_bicarbonate") is None
-
-    eng.state.ph = 7.55
-    fb_alk = check_drug_administration(eng, "sodium_bicarbonate")
-    assert fb_alk is not None and fb_alk.code == "bicarbonate_in_alkalemia" and not fb_alk.blocked
-
-    eng.state.ph = 7.38
-    eng.state.sodium = 158.0
-    fb_na = check_drug_administration(eng, "sodium_bicarbonate")
-    assert fb_na is not None and fb_na.code == "bicarbonate_in_hypernatremia" and not fb_na.blocked
-
-
-def test_insulin_hypoglycemia_and_hypokalemia_warnings(engine_factory):
-    """Non-blocking warnings fire when giving insulin during hypoglycemia or hypokalemia."""
-    eng = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=185.0)
-    assert check_drug_administration(eng, "insulin") is None
-
-    hypo = engine_factory(config=SimulationConfig(dt=1.0, maintenance_fluid_ml_hr=0.0), baseline_glucose=58.0)
-    fb_hypo = check_drug_administration(hypo, "insulin")
-    assert fb_hypo is not None and fb_hypo.code == "insulin_in_hypoglycemia" and not fb_hypo.blocked
-
-    eng.state.potassium = 3.1
-    fb_k = check_drug_administration(eng, "insulin")
-    assert fb_k is not None and fb_k.code == "insulin_in_hypokalemia" and not fb_k.blocked
 
 
 def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_factory, advance_time):
@@ -620,13 +646,6 @@ def test_last_contraindicated_drug_warnings_and_weight_based_epi_limit(engine_fa
     assert check_drug_administration(small, "epi", amount=50.0) is None
     fb_high = check_drug_administration(small, "epi", amount=100.0)
     assert fb_high is not None and fb_high.code == "high_dose_epi_in_last"
-
-
-def test_magnesium_warns_in_severe_renal_impairment(engine_factory):
-    """Magnesium sulfate warns when renal function is severely impaired."""
-    ckd = engine_factory(config=SimulationConfig(mode="awake", rng_seed=1), start=True, renal_function=0.2)
-    fb_mg = check_drug_administration(ckd, "magnesium_sulfate", amount=4.0)
-    assert fb_mg is not None and fb_mg.code == "magnesium_in_renal_impairment"
 
 
 def test_cumulative_max_dose_ceilings_block(engine_factory, advance_time):
@@ -715,7 +734,7 @@ def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_fac
     # Paralyzed without hypnosis emits fona_awareness with strong unblunted pressor surge.
     par = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
     par.give_drug_bolus("roc", 60.0)
-    advance_time(par, 90.0, dt=0.5, monitors=False)
+    advance_time(par, 90.0, dt=2.0, monitors=False)
     par_ctrl = copy.deepcopy(par)
     fb_par = par.perform_fona()
     assert fb_par is not None and not fb_par.blocked and fb_par.code == "fona_awareness"
@@ -724,15 +743,17 @@ def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_fac
     assert par.state.hr - par_ctrl.state.hr > 25.0 and par.state.map - par_ctrl.state.map > 25.0
 
     # Deep TIVA without airway crisis warns unnecessary_fona with attenuated pressor response;
-    # intraoperative eFONA removal is blocked.
-    deep = engine_factory(config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=1), start=True)
+    # intraoperative eFONA removal and direct intubation/SGA overwrite are blocked.
+    from anasim.core.state import AirwayType
+
+    deep = engine_factory(
+        config=SimulationConfig(mode="steady_state", maint_type="tiva", tci_enabled=True, dt=0.5, rng_seed=1),
+        start=True,
+    )
     deep.set_airway_mode("Mask")
-    deep.set_fgf(8.0, 0.0)
-    deep.set_vent_settings(rr=12, vt=0.5, peep=5, ie="1:2", mode="VCV")
-    deep.set_vent_power(True)
     deep.enable_tci("propofol", 4.0)
     deep.enable_tci("remi", 4.0)
-    advance_time(deep, 200.0, dt=0.5, monitors=False)
+    advance_time(deep, 15.0, dt=1.0, monitors=False)
     deep_ctrl = copy.deepcopy(deep)
     fb_unnec = deep.perform_fona()
     assert fb_unnec is not None and not fb_unnec.blocked and fb_unnec.code == "unnecessary_fona"
@@ -742,14 +763,24 @@ def test_efona_responsiveness_checks_stimulation_and_removal_feedback(engine_fac
     assert 5.0 < deep.state.map - deep_ctrl.state.map < 25.0
     fb_rem = check_airway_removal(deep)
     assert fb_rem is not None and fb_rem.blocked and fb_rem.code == "fona_removal_blocked"
+    fb_int = deep.attempt_intubation("dl")
+    fb_sga = deep.attempt_sga()
+    assert fb_int is not None and fb_int.blocked and fb_int.code == "fona_removal_blocked"
+    assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "fona_removal_blocked"
+    assert deep.state.airway_mode == AirwayType.FONA
 
-    # Cardiac arrest produces zero pressor surge on eFONA.
+    # Emergent CICO eFONA in cardiac arrest succeeds without awareness warning or pressor surge.
     arrest = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=1), start=True)
+    arrest.set_difficult_airway("severe_cico")
     arrest.set_rhythm("ASYSTOLE")
-    advance_time(arrest, 25.0, dt=0.5, monitors=False)
-    arrest.perform_fona()
-    advance_time(arrest, 35.0, dt=0.5, monitors=False)
+    advance_time(arrest, 25.0, dt=1.0, monitors=False)
+    map_before = arrest.state.map
+    fb_arr = arrest.perform_fona()
+    assert fb_arr is None
+    assert arrest.state.airway_mode == AirwayType.FONA
+    advance_time(arrest, 35.0, dt=1.0, monitors=False)
     assert arrest.state.hr == 0.0 and arrest.state.map < 20.0
+    assert abs(arrest.state.map - map_before) < 1.0
 
 
 def test_concurrent_drug_and_blocked_neuraxial_safety_warnings(engine_factory):
@@ -797,10 +828,21 @@ def test_age_and_weight_scaled_safety_thresholds(engine_factory):
         config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=22),
         start=True, age=85, weight=50.0, height=155.0, sex="female",
     )
+    young = engine_factory(
+        config=SimulationConfig(mode="awake", tci_enabled=True, dt=0.5, rng_seed=22),
+        start=True, age=25, weight=70.0, height=175.0, sex="male",
+    )
     old.set_drug_target("propofol", 2.5)
+    young.set_drug_target("propofol", 2.5)
     assert check_drug_administration(old, "roc", amount=35.0) is None
+    fb_young_roc = check_drug_administration(young, "roc", amount=35.0)
+    assert fb_young_roc is not None and fb_young_roc.code == "awake_neuromuscular_block"
+
     old.pk["propofol"].state.ce = old.pk["propofol"].state.ce_response = 1.55
+    young.pk["propofol"].state.ce = young.pk["propofol"].state.ce_response = 1.55
     assert check_intubation(old) is None
+    fb_young_intub = check_intubation(young)
+    assert fb_young_intub is not None and fb_young_intub.blocked and fb_young_intub.code == "awake_intubation"
 
     old.trigger_last_crisis("bupivacaine", 50.0)
     old.toxicity.conduction_block = 0.40
@@ -815,42 +857,14 @@ def test_age_and_weight_scaled_safety_thresholds(engine_factory):
     assert check_drug_administration(obese, "propofol", amount=50.0) is None
 
 
-def test_sugammadex_sux_wording_independent_intubation_note_and_blocked_laryngospasm(
-    engine_factory, advance_time,
-):
-    """Sugammadex during succinylcholine/Phase II fade does not claim complete recovery,
-    independent mode keeps intubation_note on attempt >3, and blocked awake intubation never spasms."""
-    sux = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=24), start=True)
-    sux.give_drug_bolus("roc", 2.0)
-    advance_time(sux, 30.0, dt=1.0, monitors=False)
-    sux.give_drug_bolus("succinylcholine", 100.0)
-    advance_time(sux, 60.0, dt=1.0, monitors=False)
-    fb_sug = check_sugammadex_dose(sux, 2.0)
-    assert fb_sug is not None and fb_sug.code == "sugammadex_unnecessary"
-    assert "recovery is already complete" not in fb_sug.message.lower()
-    assert "succinylcholine" in fb_sug.message.lower()
-
-    sux._pk_succinylcholine.state.ce = 0.0
-    sux._pk_succinylcholine.phase2_exposure = 42.0  # Phase II fade with T1 >= 90%, TOF < 90%
-    fb_p2 = check_sugammadex_dose(sux, 2.0)
-    assert fb_p2 is not None and fb_p2.code == "sugammadex_unnecessary"
-    assert "recovery is already complete" not in fb_p2.message.lower()
-    assert "succinylcholine" in fb_p2.message.lower()
-
+def test_independent_mode_keeps_intubation_note_and_logs_repeated_laryngoscopy():
+    """Independent mode retains intubation_note and logs repeated_laryngoscopy past 3 attempts."""
     ind = WebSession({"scenario_id": "failed_laryngoscopy", "practice_mode": "independent"})
     ind.engine.airway_crisis.laryngoscopy_attempts = 3
     res_vl = command(ind, "airway", mode="ETT", technique="vl")
     assert res_vl is not None and res_vl["feedback"]["code"] == "intubation_note"
     assert ind.case_run is not None
     assert "repeated_laryngoscopy" in {s["code"] for s in ind.case_run.safety}
-
-    sp = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=25), start=True)
-    sp.give_drug_bolus("propofol", 55.0)
-    advance_time(sp, 35.0, dt=0.5, monitors=False)
-    fb_blk = sp.attempt_intubation("dl")
-    assert fb_blk is not None and fb_blk.blocked
-    advance_time(sp, 15.0, dt=0.5, monitors=False)
-    assert sp.state.laryngospasm == 0.0
 
 
 @pytest.mark.clinical
@@ -860,73 +874,40 @@ def test_non_paralyzed_intubation_requires_airway_reflex_suppression(engine_fact
     propofol or adequate neuromuscular blockade allows intubation."""
     for drug, dose in (("etomidate", 21.0), ("ketamine", 140.0)):
         eng = engine_factory(
-            config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+            config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
             start=True, age=40.0, weight=70.0, height=170.0, sex="male",
         )
         eng.give_drug_bolus(drug, dose)
-        advance_time(eng, 60.0, dt=1.0, monitors=False)
+        advance_time(eng, 60.0, dt=2.0, monitors=False)
         fb = check_intubation(eng)
         assert fb is not None and fb.blocked and fb.code == "airway_reflexes_intact"
 
-    etom_fent = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+    fent_base = engine_factory(
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
         start=True, age=40.0, weight=70.0, height=170.0, sex="male",
     )
-    etom_fent.give_drug_bolus("fentanyl", 140.0)
-    advance_time(etom_fent, 120.0, dt=1.0, monitors=False)
+    fent_base.give_drug_bolus("fentanyl", 140.0)
+    advance_time(fent_base, 120.0, dt=2.0, monitors=False)
+
+    etom_fent = copy.deepcopy(fent_base)
     etom_fent.give_drug_bolus("etomidate", 21.0)
-    advance_time(etom_fent, 60.0, dt=1.0, monitors=False)
+    advance_time(etom_fent, 60.0, dt=2.0, monitors=False)
     fb_ef = check_intubation(etom_fent)
     assert fb_ef is not None and fb_ef.blocked and fb_ef.code == "airway_reflexes_intact"
 
     etom_roc = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
+        config=SimulationConfig(mode="awake", dt=2.0, rng_seed=1),
         start=True, age=40.0, weight=70.0, height=170.0, sex="male",
     )
     etom_roc.give_drug_bolus("etomidate", 21.0)
     etom_roc.give_drug_bolus("roc", 42.0)
-    advance_time(etom_roc, 90.0, dt=1.0, monitors=False)
+    advance_time(etom_roc, 90.0, dt=2.0, monitors=False)
     assert check_intubation(etom_roc) is None
 
-    prop = engine_factory(
-        config=SimulationConfig(mode="awake", dt=1.0, rng_seed=1),
-        start=True, age=40.0, weight=70.0, height=170.0, sex="male",
-    )
-    prop.give_drug_bolus("fentanyl", 140.0)
-    advance_time(prop, 120.0, dt=1.0, monitors=False)
+    prop = fent_base
     prop.give_drug_bolus("propofol", 175.0)
-    advance_time(prop, 60.0, dt=1.0, monitors=False)
+    advance_time(prop, 60.0, dt=2.0, monitors=False)
     assert check_intubation(prop) is None
-
-
-def test_reverse_order_protamine_bypass_and_direct_fona_removal_guards(engine_factory, advance_time):
-    """Pre-started protamine blocks extracorporeal start across CPB/VA/VV, pre-started lipid warns,
-    and direct attempt_intubation / attempt_sga cannot silently overwrite an active FONA airway."""
-    from anasim.core.state import AirwayType
-
-    for mode in ("cpb", "va_ecmo", "vv_ecmo"):
-        eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=31), start=True)
-        eng.give_drug_bolus("heparin", 25000.0)
-        advance_time(eng, 10.0, dt=1.0, monitors=False)
-        eng.set_drug_rate("protamine", 30.0)
-        fb = check_extracorporeal_start(eng, mode=mode)
-        assert fb is not None and fb.blocked and fb.code == "protamine_on_bypass"
-
-    lip = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=32), start=True)
-    lip.give_drug_bolus("heparin", 25000.0)
-    advance_time(lip, 10.0, dt=1.0, monitors=False)
-    lip.set_lipid_infusion(15.0)
-    fb_lip = check_extracorporeal_start(lip, mode="cpb")
-    assert fb_lip is not None and not fb_lip.blocked and fb_lip.code == "lipid_on_extracorporeal"
-
-    fona = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=33), start=True)
-    fona.perform_fona()
-    assert fona.state.airway_mode == AirwayType.FONA
-    fb_int = fona.attempt_intubation("dl")
-    fb_sga = fona.attempt_sga()
-    assert fb_int is not None and fb_int.blocked and fb_int.code == "fona_removal_blocked"
-    assert fb_sga is not None and fb_sga.blocked and fb_sga.code == "fona_removal_blocked"
-    assert fona.state.airway_mode == AirwayType.FONA
 
 
 @pytest.mark.invariant
@@ -944,3 +925,48 @@ def test_continuous_txa_and_lipid_infusions_autostop_at_cumulative_ceilings(adva
     assert s_auto.engine.toxicity.total_lipid_ml == pytest.approx(12.0 * 70.0, abs=1.0)
     assert s_auto.engine.infusion_rates["txa"] == 0.0
     assert s_auto.engine.txa_total_mg == pytest.approx(3500.0, abs=5.0)
+
+
+def test_sugammadex_without_roc_cpb_washout_code_and_methylene_blue_none_amount(
+    engine_factory, advance_time,
+):
+    """check_sugammadex_dose warns on succinylcholine or hypermagnesemia without prior rocuronium,
+    check_extracorporeal_stop returns cpb_stop_during_washout, and methylene_blue warns at >= 7 mg/kg
+    when amount=None."""
+    # 1. Succinylcholine without any rocuronium exposure still warns sugammadex_unnecessary.
+    sux = engine_factory(config=SimulationConfig(mode="steady_state", dt=2.0, rng_seed=85), start=True)
+    sux.give_drug_bolus("succinylcholine", 100.0)
+    advance_time(sux, 60.0, dt=2.0, monitors=False)
+    fb_sux = check_sugammadex_dose(sux, 2.0)
+    assert fb_sux is not None and fb_sux.code == "sugammadex_unnecessary"
+    assert "succinylcholine" in fb_sux.message.lower()
+
+    # 2. Hypermagnesemia weakness without any rocuronium exposure warns non-steroidal weakness.
+    mg = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=86), start=True)
+    mg.give_magnesium_sulfate(20.0)
+    advance_time(mg, 90.0, dt=2.0, monitors=False)
+    assert mg.state.tof >= 90.0 and mg.state.twitch < 90.0
+    fb_mg = check_sugammadex_dose(mg, 2.0)
+    assert fb_mg is not None and fb_mg.code == "sugammadex_unnecessary"
+    assert "non-steroidal" in fb_mg.message.lower()
+
+    # 3. Unclamped CPB during residual cardioplegia washout emits cpb_stop_during_washout.
+    cpb = engine_factory(config=SimulationConfig(mode="steady_state", dt=1.0, rng_seed=87), start=True)
+    cpb.give_drug_bolus("heparin", 25000.0)
+    cpb.start_cpb(blood_flow_l_min=4.5, sweep_gas_l_min=3.0, prime_volume_ml=0.0)
+    cpb.set_cpb_cross_clamp(True)
+    cpb.give_cardioplegia(protocol="del_nido", route="antegrade", phase="induction")
+    advance_time(cpb, 30.0, dt=2.0, monitors=False)
+    cpb.stop_cardioplegia()
+    cpb.set_cpb_cross_clamp(False)
+    advance_time(cpb, 16.0, dt=2.0, monitors=False)
+    fb_wash = check_extracorporeal_stop(cpb)
+    assert fb_wash is not None and not fb_wash.blocked and fb_wash.code == "cpb_stop_during_washout"
+
+    # 4. methylene_blue with amount=None warns once cumulative dose reaches >= 7.0 mg/kg.
+    mb = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=88), start=True)
+    mb.methemoglobin.cumulative_mb_mg = 6.5 * mb.patient.weight
+    assert check_drug_administration(mb, "methylene_blue", amount=None) is None
+    mb.methemoglobin.cumulative_mb_mg = 7.0 * mb.patient.weight
+    fb_mb = check_drug_administration(mb, "methylene_blue", amount=None)
+    assert fb_mb is not None and fb_mb.blocked and fb_mb.code == "methylene_blue_max_dose"

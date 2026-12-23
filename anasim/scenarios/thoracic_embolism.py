@@ -9,12 +9,10 @@ from anasim.core.action_log import (
     ACTION_EVENT_START,
     ACTION_FGF,
     ACTION_INFUSION_RATE,
+    ACTION_POSITION,
     ACTION_TCI_TARGET,
 )
-from anasim.core.projection import (
-    assisted_positive_pressure,
-    is_arterial_mechanical_perfusing,
-)
+from anasim.core.projection import assisted_positive_pressure
 from anasim.core.state import AirwayType
 
 from .base import (
@@ -26,10 +24,12 @@ from .base import (
     ScenarioStep,
     action_taken_in_case,
     create_observe_step,
+    drug_given_since_event,
     effective_sao2,
     equilibrate_maintenance_fio2,
     format_unmet_int,
     full_cpb_bypass,
+    has_arterial_ecmo_support,
     is_circulating,
     monitor_value,
     patient_stable,
@@ -89,17 +89,6 @@ def _setup_embolism_fio2(engine) -> None:
     equilibrate_maintenance_fio2(engine, target_fio2=0.45, min_air_l_min=1.2, air_vo2_factor=4.5)
 
 
-def _arterial_ecmo_support(engine) -> bool:
-    flow = engine.extracorporeal.state.blood_flow_l_min
-    return (
-        not engine.state.cardiac_arrest
-        and not engine.hemo.compressions
-        and is_arterial_mechanical_perfusing(engine)
-        and math.isfinite(flow)
-        and flow >= 2.0
-    )
-
-
 def _check_embolism_stable(
     engine,
     *,
@@ -114,7 +103,7 @@ def _check_embolism_stable(
     if not resolved:
         return False, unresolved_msg
     missing = []
-    arterial_support = _arterial_ecmo_support(engine)
+    arterial_support = has_arterial_ecmo_support(engine)
     if not arterial_support and (not math.isfinite(obstruction) or obstruction >= max_obstruction):
         missing.append(obstruction_msg)
     if not full_cpb_bypass(engine):
@@ -161,7 +150,7 @@ def _ventilated_airway(engine) -> tuple[bool, str]:
 
 
 def _require_monitored_map_ecmo(engine, threshold: float = 65.0) -> tuple[bool, str]:
-    if not _arterial_ecmo_support(engine):
+    if not has_arterial_ecmo_support(engine):
         return require_map_at_least(threshold)(engine)
     return require_ecmo_monitored_map(engine, threshold)
 
@@ -175,16 +164,12 @@ def _ptx_decompressed(engine) -> bool:
 
 
 def _pressor_used(engine, event_name: str) -> bool:
-    boluses = engine.actions.since_event(
-        event_name, ACTION_DRUG_BOLUS, labels=("nore", "epi", "phenyl", "ephedrine", "vaso"),
+    return drug_given_since_event(
+        engine,
+        event_name,
+        bolus_labels=("nore", "epi", "phenyl", "ephedrine", "vaso"),
+        infusion_labels=("nore", "epi", "phenyl", "vaso"),
     )
-    infusions = engine.actions.since_event(
-        event_name, ACTION_INFUSION_RATE, labels=("nore", "epi", "phenyl", "vaso"),
-    )
-    tci_targets = engine.actions.since_event(
-        event_name, ACTION_TCI_TARGET, labels=("nore", "epi", "phenyl", "vaso"),
-    )
-    return any(r.amount > 0 for r in (*boluses, *infusions, *tci_targets))
 
 
 def create_tension_pneumothorax() -> Scenario:
@@ -500,11 +485,15 @@ def create_venous_air_embolism() -> Scenario:
                     action_taken_in_case(e, ACTION_EVENT_START, "venous_air_embolism")
                     and (
                         _pressor_used(e, "venous_air_embolism")
-                        or e.hemo.position == "left_lateral"
+                        or bool(
+                            e.actions.since_event(
+                                "venous_air_embolism", ACTION_POSITION, labels=("left_lateral",),
+                            )
+                        )
                         or (
                             _vae_stopped(e)
                             and (
-                                _arterial_ecmo_support(e)
+                                has_arterial_ecmo_support(e)
                                 or (math.isfinite(e.embolism.vae_obstruction) and e.embolism.vae_obstruction < 0.30)
                             )
                             and is_circulating(e, allow_va_ecmo=True)
@@ -522,7 +511,7 @@ def create_venous_air_embolism() -> Scenario:
                 check=lambda e: (
                     _vae_stopped(e)
                     and (
-                        _arterial_ecmo_support(e)
+                        has_arterial_ecmo_support(e)
                         or (math.isfinite(e.embolism.vae_obstruction) and e.embolism.vae_obstruction < 0.30)
                     )
                     and (full_cpb_bypass(e) or _ventilated_airway(e)[0])
@@ -551,7 +540,7 @@ def _pe_reperfused(engine) -> bool:
         return False
     return bool(
         engine.actions.since_event("pulmonary_embolism", ACTION_EMBOLISM_TREAT, labels=("thrombolysis",))
-    ) or _arterial_ecmo_support(engine)
+    ) or has_arterial_ecmo_support(engine)
 
 
 def create_pulmonary_embolism() -> Scenario:
@@ -571,7 +560,7 @@ def create_pulmonary_embolism() -> Scenario:
     def check_rv_support(engine) -> tuple[bool, str]:
         va_ok = (
             action_taken_in_case(engine, ACTION_EVENT_START, "pulmonary_embolism")
-            and _arterial_ecmo_support(engine)
+            and has_arterial_ecmo_support(engine)
         )
         met = _pressor_used(engine, "pulmonary_embolism") or va_ok
         return met, "" if met else "Start norepinephrine (or vasopressin/epinephrine, or VA ECMO) for RV perfusion"
@@ -711,7 +700,7 @@ def create_pulmonary_embolism() -> Scenario:
                 check=lambda e: (
                     _pe_reperfused(e)
                     and (
-                        _arterial_ecmo_support(e)
+                        has_arterial_ecmo_support(e)
                         or (math.isfinite(e.embolism.pe_obstruction) and e.embolism.pe_obstruction < 0.35)
                     )
                     and (full_cpb_bypass(e) or _ventilated_airway(e)[0])

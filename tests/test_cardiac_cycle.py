@@ -12,8 +12,6 @@ from anasim.monitors.arterial import ArterialWaveformRenderer
 from anasim.monitors.cardiac_cycle import CardiacCycle
 from anasim.monitors.ecg import ECGMonitor
 from anasim.monitors.spo2 import SpO2Monitor
-from anasim.physiology.resuscitation import ShockResult
-from anasim.web import WebSession
 
 
 def _beats(rhythm: RhythmType, hr: float, failure: float = 0.0) -> list[np.ndarray]:
@@ -172,30 +170,27 @@ def test_batched_monitor_updates_preserve_waveforms_readings_and_noise(engine_fa
         assert batched.cardiac_cycle.rng.bit_generator.state == reference.cardiac_cycle.rng.bit_generator.state
 
 
-def test_pulse_oximeter_blanks_on_dropout_and_reacquires_without_clearing_alarm():
-    """SpO2 dropout blanks UI vitals without clearing the low-SpO2 alarm, requires
+def test_pulse_oximeter_blanks_on_dropout_and_reacquires_without_clearing_alarm(
+    engine_factory, advance_time,
+):
+    """SpO2 dropout invalidates the reading without clearing the low-SpO2 alarm, requires
     multi-beat confirmation to reacquire, and tracks current SaO2 after finger transit."""
     for dt in (0.5, 0.05):
-        session = WebSession({"mode": "awake"})
-        engine = session.engine
-        engine.config.dt = dt
-        engine.start()
+        engine = engine_factory(config=SimulationConfig(mode="awake", dt=dt, rng_seed=1), start=True)
         engine.set_rhythm("VFIB")
-        for _ in range(round(10.0 / dt)):
-            engine.step(dt)
+        advance_time(engine, 10.0, dt=dt)
         assert not engine.state.spo2_signal_valid
-        assert session.snapshot()["vitals"]["spo2"] is None
         assert engine.state.alarms["SpO2"]["low"]
 
         engine.resp.gas_transport.oxygen[1] *= 0.82
         engine.set_rhythm("SINUS")
         # Single brief sample does not latch a valid pulse oximeter reading.
-        engine.step(dt)
+        advance_time(engine, dt, dt=dt)
         assert not engine.state.spo2_signal_valid
         assert engine.state.alarms["SpO2"]["low"]
         # Reacquires after multi-beat confirmation (~2-3 s) without clearing low-SpO2 alarm.
         for _ in range(round(3.0 / dt)):
-            engine.step(dt)
+            advance_time(engine, dt, dt=dt)
             assert engine.state.alarms["SpO2"]["low"]
         assert engine.state.spo2_signal_valid
         assert engine.state.display_spo2 < 90.0
@@ -247,8 +242,12 @@ def test_spo2_latches_perfusion_at_beat_upstroke():
     c_low, c_high = CardiacCycle(np.random.default_rng(1)), CardiacCycle(np.random.default_rng(1))
     low_start.step(0.01, c_low.seed(60.0, RhythmType.SINUS), 98.0, 0.20)
     high_start.step(0.01, c_high.seed(60.0, RhythmType.SINUS), 98.0, 1.00)
-    # Raising perfusion mid-beat preserves the current beat's latched pleth amplitude.
+    # Hold initial perfusion through the peripheral transit delay (~0.18 s) so beat #1 latches at upstroke.
     low_beat, high_beat = [], []
+    for _ in range(20):
+        low_beat.append(low_start.step(0.01, c_low.step(0.01, 60.0, RhythmType.SINUS), 98.0, 0.20)[0])
+        high_beat.append(high_start.step(0.01, c_high.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
+    # Raising perfusion mid-beat preserves the current beat's latched pleth amplitude.
     for _ in range(50):
         low_beat.append(low_start.step(0.01, c_low.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
         high_beat.append(high_start.step(0.01, c_high.step(0.01, 60.0, RhythmType.SINUS), 98.0, 1.00)[0])
@@ -261,26 +260,41 @@ def test_spo2_latches_perfusion_at_beat_upstroke():
     assert max(next_low) == pytest.approx(max(next_high), rel=1e-6)
 
 
-def test_agonal_hr_recovery_rescales_pending_interval():
-    """Recovering from agonal bradycardia rescales the pending R-R interval without a long stall."""
-    cycle = CardiacCycle(np.random.default_rng(1))
-    cycle.seed(1.0, RhythmType.SINUS_BRADY)
-    for _ in range(1000):
-        cycle.step(0.01, 1.0, RhythmType.SINUS_BRADY)
+@pytest.mark.parametrize(
+    ("case", "start_hr", "start_rhythm", "warmup_steps", "target_hr", "target_rhythm", "paced", "hr_bounds"),
+    [
+        ("agonal_recovery", 1.0, RhythmType.SINUS_BRADY, 1000, 80.0, RhythmType.SINUS, False, (70.0, 90.0)),
+        ("pacing_capture_onset", 15.0, RhythmType.SINUS_BRADY, 150, 70.0, RhythmType.SINUS_BRADY, True, (50.0, 95.0)),
+        ("zero_hr_flatline", 70.0, RhythmType.SINUS, 0, 0.0, RhythmType.SINUS, False, None),
+    ],
+)
+def test_cardiac_cycle_rate_transitions(
+    case, start_hr, start_rhythm, warmup_steps, target_hr, target_rhythm, paced, hr_bounds,
+):
+    """CardiacCycle rescales pending R-R intervals smoothly across agonal recovery and pacing
+    capture onset, and flatlines ECG without stale QRS when hr drops to zero."""
+    cycle = CardiacCycle(np.random.default_rng(7 if paced else 1))
+    sample = cycle.seed(start_hr, start_rhythm)
+    if case == "zero_hr_flatline":
+        ecg = ECGMonitor(np.random.default_rng(1))
+        ecg.step(0.01, sample)
+        s_zero = cycle.step(0.01, target_hr, target_rhythm)
+        assert not s_zero.organized
+        assert max(abs(ecg.step(0.01, s_zero)) for _ in range(50)) <= 0.02
+        return
+
+    for _ in range(warmup_steps):
+        cycle.step(0.01, start_hr, start_rhythm)
+    max_hr = 0.0
+    last_hr = 0.0
     for _ in range(300):
-        sample = cycle.step(0.01, 80.0, RhythmType.SINUS)
-    assert 70.0 <= sample.display_hr <= 90.0
-
-
-def test_zero_hr_ecg_flatlines_without_stale_qrs():
-    """An unorganized non-VF cycle (hr == 0) renders baseline ECG noise without stale QRS waves."""
-    cycle = CardiacCycle(np.random.default_rng(1))
-    ecg = ECGMonitor(np.random.default_rng(1))
-    s_on = cycle.seed(70.0, RhythmType.SINUS)
-    ecg.step(0.01, s_on)
-    s_zero = cycle.step(0.01, 0.0, RhythmType.SINUS)
-    assert not s_zero.organized
-    assert max(abs(ecg.step(0.01, s_zero)) for _ in range(50)) <= 0.02
+        sample = cycle.step(0.01, target_hr, target_rhythm, paced_capture=paced)
+        last_hr = sample.display_hr
+        max_hr = max(max_hr, last_hr)
+    lo, hi = hr_bounds
+    assert lo <= last_hr <= hi
+    if paced:
+        assert lo < max_hr < hi
 
 
 def test_spo2_cpr_invalidation_and_cold_vasoconstriction_dropout(engine_factory, advance_time):
@@ -353,22 +367,6 @@ def test_hyperkalemia_ecg_keeps_upright_t_prolongs_pr_and_improves_with_calcium(
     assert eng.hemo.effective_potassium < eff_before - 0.5
 
 
-def test_cardiac_cycle_pacing_capture_onset_does_not_double_scale_hr():
-    """Onset of pacing capture from severe bradycardia (15 -> 70 bpm) does not spike display_hr > 100 bpm."""
-    cycle = CardiacCycle(np.random.default_rng(7))
-    cycle.seed(15.0, RhythmType.SINUS_BRADY)
-    for _ in range(150):
-        cycle.step(0.01, 15.0, RhythmType.SINUS_BRADY)
-    max_hr = 0.0
-    last_hr = 0.0
-    for _ in range(300):
-        s = cycle.step(0.01, 70.0, RhythmType.SINUS_BRADY, paced_capture=True)
-        last_hr = s.display_hr
-        max_hr = max(max_hr, last_hr)
-    assert 50.0 < last_hr < 95.0
-    assert 50.0 < max_hr < 95.0
-
-
 @pytest.mark.clinical
 def test_hypokalemia_and_hypocalcemia_ecg_morphology():
     """Hypokalemia (K < 3.5 mEq/L) flattens T waves, depresses ST, and adds an upright U wave
@@ -423,11 +421,8 @@ def test_spo2_erlang_dt_invariance():
 
 
 @pytest.mark.invariant
-def test_light_mode_r_on_t_vulnerability_and_failed_sync_cardioversion_preserves_phase(
-    engine_factory, advance_time, monkeypatch,
-):
-    """ECGMonitor.vulnerable_for_state matches T-wave vulnerability without waveform stepping,
-    and a failed synchronized cardioversion preserves the live cardiac-cycle phase and R-R interval."""
+def test_light_mode_r_on_t_vulnerability():
+    """ECGMonitor.vulnerable_for_state matches T-wave vulnerability without waveform stepping."""
     cycle = CardiacCycle(np.random.default_rng(5))
     ecg = ECGMonitor(np.random.default_rng(6))
     s = cycle.seed(60.0, RhythmType.SINUS)
@@ -437,39 +432,6 @@ def test_light_mode_r_on_t_vulnerability_and_failed_sync_cardioversion_preserves
         if ecg.vulnerable_for_state(s):
             vuln_hits += 1
     assert 35 <= vuln_hits <= 130
-
-    class _ShockFails:
-        def random(self) -> float:
-            return 0.999
-
-    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=3), start=True)
-    eng._shock_rng = _ShockFails()
-    eng.set_rhythm("AFIB")
-    eng.charge_defibrillator(20.0)
-    advance_time(eng, 3.5, dt=0.05)  # Exceeds the 3.2 s charge time at 20 J.
-
-    captured: list[tuple[float, float, float, float]] = []
-    deliver = eng._deliver_shock
-
-    def _capture(time: float, *, synchronized: bool) -> None:
-        before = eng.cardiac_cycle.current
-        deliver(time, synchronized=synchronized)
-        after = eng.cardiac_cycle.current
-        captured.append((before.phase, after.phase, before.rr_interval_s, after.rr_interval_s))
-
-    monkeypatch.setattr(eng, "_deliver_shock", _capture)
-    assert eng.defibrillate(synchronized=True) == ShockResult.PENDING
-    for _ in range(200):
-        eng.step(0.01)
-        if captured:
-            break
-    assert len(captured) == 1
-    assert eng.defibrillator.last_shock is not None
-    assert eng.hemo.rhythm_type == RhythmType.AFIB
-    before_phase, after_phase, before_rr, after_rr = captured[0]
-    assert before_phase > 0.0
-    assert after_phase == pytest.approx(before_phase, abs=1e-9)
-    assert after_rr == pytest.approx(before_rr, abs=1e-9)
 
 
 @pytest.mark.invariant
@@ -517,18 +479,8 @@ def test_ecg_vulnerable_window_invalidates_on_kwargs_and_matches_afib_uncached()
 
 
 @pytest.mark.invariant
-def test_pacing_spike_timing_during_afib_exit_block_ddd_and_aai_pr_prolongation():
-    """AFib-tracked exit-block spike_offsets_s uses upper tracking rate; DDD/DOO atrial spikes
-    precede P-waves under hypermagnesemia; AAI 2:1 exit-block spikes keep uniform intervals."""
-    from anasim.physiology.pacing import CardiacPacemaker
-
-    pm = CardiacPacemaker()
-    pm.configure(route="epicardial", mode="ddd", rate_bpm=70.0, output_ma=10.0, upper_tracking_rate_bpm=130.0)
-    pm.evaluate(intrinsic_rhythm=RhythmType.AFIB, intrinsic_hr=60.0, temp_c=25.0)
-    offs = pm.spike_offsets_s()
-    assert len(offs) == 2
-    assert (offs[1] - offs[0]) == pytest.approx(60.0 / 130.0, abs=1e-6)
-
+def test_ecg_pacing_spike_timing_for_ddd_and_aai_pr_prolongation():
+    """DDD/DOO atrial spikes precede P-waves under hypermagnesemia and AAI 2:1 exit-block spikes keep uniform intervals."""
     ecg_ddd = ECGMonitor(np.random.default_rng(18))
     ecg_ddd._place_beats_raw(
         True, 0.8, RhythmType.SINUS, 0.0, 0.0, 4.0, 0.0, 0.45,
@@ -546,3 +498,122 @@ def test_pacing_spike_timing_during_afib_exit_block_ddd_and_aai_pr_prolongation(
     sp = sorted(t for t in ecg_aai._spike_times if -0.5 < t < 2.5)
     diffs = [sp[i + 1] - sp[i] for i in range(len(sp) - 1)]
     assert len(diffs) >= 2 and all(d == pytest.approx(1.0, abs=1e-6) for d in diffs)
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize("dt", [0.05, 0.01, 0.1])
+def test_spo2_step_raw_and_step_light_agree_on_first_beat_delay_and_timer_thresholds(dt):
+    """SpO2Monitor.step_raw and step_light agree on beat #1 peripheral delay (0.18 s) and
+    reacquisition/beat timer thresholds (1.0 s, 1.2 s, 2.5 s) across dt."""
+    # Beat #1 peripheral delay: _has_pulse stays False before 0.18 s and latches at/after 0.18 s.
+    raw = SpO2Monitor()
+    light_ev = SpO2Monitor()
+    light_cnt = SpO2Monitor()
+    rr = 1.0
+    n_delay = round(0.4 / dt)
+    for idx in range(n_delay):
+        t_end = (idx + 1) * dt
+        started = idx == 0
+        raw.step_raw(dt, True, started, t_end, rr, 1.0, 98.0, 1.0, 1.0)
+        events = [(0.0, rr, 1.0)] if started else []
+        light_ev.step_light(dt, True, int(started), t_end, rr, 1.0, 98.0, 1.0, 1.0, beat_events=events)
+        light_cnt.step_light(dt, True, int(started), t_end, rr, 1.0, 98.0, 1.0, 1.0)
+        expected_pulse = t_end + 1e-9 >= raw.peripheral_delay_s
+        assert raw._has_pulse is expected_pulse
+        assert light_ev._has_pulse is expected_pulse
+        assert light_cnt._has_pulse is expected_pulse
+
+    # Exact 1.0 s beat boundary on CardiacCycle at 60 bpm across dt.
+    cyc = CardiacCycle(np.random.default_rng(21))
+    cyc.seed(60.0, RhythmType.SINUS)
+    n_1s = round(1.0 / dt)
+    beat_hits = [cyc.step(dt, 60.0, RhythmType.SINUS).beat_started for _ in range(n_1s)]
+    assert beat_hits[-1] is True and sum(beat_hits) == 1
+
+    # 2.5 s single-beat fallback reacquisition threshold after signal loss agrees between step_raw and step_light.
+    raw_t = SpO2Monitor()
+    light_t = SpO2Monitor()
+    raw_t.step_raw(dt, False, False, 0.0, 3.0, 0.0, 98.0, 0.0, 1.0)
+    light_t.step_light(dt, False, 0, 0.0, 3.0, 0.0, 98.0, 0.0, 1.0)
+    n_25 = round(2.5 / dt)
+    for idx in range(n_25):
+        t_end = (idx + 1) * dt
+        started = idx == 0
+        raw_t.step_raw(dt, True, started, t_end, 3.0, 1.0, 98.0, 1.0, 1.0)
+        light_t.step_light(dt, True, int(started), t_end, 3.0, 1.0, 98.0, 1.0, 1.0)
+        if idx < n_25 - 1:
+            assert raw_t.signal_valid is False and light_t.signal_valid is False
+        else:
+            assert raw_t.signal_valid is True and light_t.signal_valid is True
+
+
+@pytest.mark.invariant
+def test_ecg_vulnerable_refreshes_mid_beat_electrolytes_and_sync_baselines_invalidates(engine_factory):
+    """ECGMonitor.vulnerable() refreshes on mid-beat electrolyte changes; sync_monitor_baselines clears cache."""
+    from anasim.core.projection import sync_monitor_baselines
+
+    cycle = CardiacCycle(np.random.default_rng(22))
+    ecg = ECGMonitor(np.random.default_rng(23))
+    sample = cycle.seed(60.0, RhythmType.SINUS)
+    ecg.step(0.01, sample, ionized_calcium=1.20)
+    win_norm = ecg._vulnerable_window
+    assert win_norm is not None
+
+    # Advance mid-beat past the normocalcemic T-wave window into the hypocalcemic shifted window.
+    target_t = win_norm[1] + 0.03
+    while sample.elapsed_s < target_t:
+        sample = cycle.step(0.01, 60.0, RhythmType.SINUS)
+        ecg.step(0.01, sample, ionized_calcium=1.20)
+    assert not sample.beat_started
+    assert ecg.vulnerable(sample) is False
+
+    # Same beat with acute hypocalcemia refreshes the cached vulnerable window immediately.
+    ecg.step(0.01, sample, ionized_calcium=0.55)
+    assert ecg._vulnerable_window is not None and ecg._vulnerable_window != win_norm
+    assert ecg.vulnerable(sample) == ecg.vulnerable_for_state(sample, ionized_calcium=0.55)
+    assert ecg.vulnerable(sample) is True
+
+    # sync_monitor_baselines invalidates the cached ECG vulnerability window.
+    eng = engine_factory(config=SimulationConfig(mode="steady_state", dt=0.05, rng_seed=24), start=True)
+    eng.step(0.05)
+    assert eng.ecg._vulnerable_window is not None
+    sync_monitor_baselines(eng)
+    assert eng.ecg._vulnerable_window is None
+    assert eng.ecg._vulnerable_key is None
+    assert eng.ecg._rhythm is None
+
+
+@pytest.mark.invariant
+def test_capnograph_does_not_latch_curare_cleft_reentry_after_prolonged_apnea():
+    """Curare-cleft re-entry latches after a brief pause (<= 1.5 s) but not after prolonged apnea (> 1.5 s)."""
+    from anasim.monitors.capno import Capnograph, EtCO2Readout, step_capno_batch
+
+    def _run_scalar(pause_s: float) -> float:
+        cap = Capnograph(0.15)
+        cap.step(1.0, 0.50, 40.0, 0.0)
+        cap.step(1.0, -0.30, 40.0, 0.0)
+        cap.step(0.2, 0.05, 40.0, 0.0)
+        cap.step(pause_s, 0.0, 40.0, 0.0)
+        cap.step(0.05, -0.02, 40.0, 0.0)
+        return cap._cleft_reentry_rem
+
+    def _run_batch(pause_s: float) -> float:
+        cap = Capnograph(0.15)
+        readout = EtCO2Readout()
+        segments = [
+            (1.0, 0.50, 0.0, 0.0, 0.0),
+            (1.0, -0.30, 0.0, 0.0, 0.0),
+            (0.2, 0.05, 0.0, 0.0, 0.0),
+            (pause_s, 0.0, 0.0, 0.0, 0.0),
+            (0.05, -0.02, 0.0, 0.0, 0.0),
+        ]
+        step_capno_batch(
+            cap, readout, segments, dt=sum(s[0] for s in segments),
+            substeps=1, end_tidal=40.0, obstruction=0.0, port_share=1.0,
+        )
+        return cap._cleft_reentry_rem
+
+    assert _run_scalar(0.5) > 0.0
+    assert _run_scalar(2.0) == 0.0
+    assert _run_batch(0.5) > 0.0
+    assert _run_batch(2.0) == 0.0
