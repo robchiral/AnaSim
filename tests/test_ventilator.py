@@ -2171,3 +2171,22 @@ def test_ards_parenchymal_injury_prolongs_viscoelastic_tau_without_affecting_nor
     assert paused.resp_mech.viscoelastic_tau == pytest.approx(0.82 * 1.95, abs=1e-6)
     paused.stop_events()
     assert paused.resp_mech.viscoelastic_tau == pytest.approx(0.82, abs=1e-6)
+
+
+@pytest.mark.invariant
+def test_prolonged_apnea_clamps_adaptive_knots_without_nan_or_blowup():
+    """Prolonged apnea (>60 s) with quadratic Rohrer tube resistance stays finite and resumes ventilation cleanly."""
+    lung = RespiratoryMechanics(compliance=0.05, resistance=8.0)
+    lung.configure_airway_device("ETT", sex="male")
+    vent = AnesthesiaVentilator()
+    vent.is_on = False
+    for _ in range(180):
+        vent.step(1.0, lung, "spontaneous")
+        assert math.isfinite(lung.volume) and math.isfinite(lung.p2)
+    # Driven Rohrer expiration past 60 s must also avoid 0 * inf NaN.
+    vent.step(5.0, lung, "spontaneous", spontaneous_peep=10.0)
+    assert math.isfinite(lung.volume) and math.isfinite(lung.p2)
+    vent.is_on = True
+    for _ in range(100):
+        vent.step(0.05, lung, "mechanical")
+    assert math.isfinite(lung.volume) and lung.volume > 0.0

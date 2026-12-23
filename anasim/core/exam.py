@@ -92,6 +92,40 @@ def _join_clauses(parts: list[str]) -> str:
     return "; ".join([first, *cleaned[1:]])
 
 
+def _nmb_and_mg_status(engine: SimulationEngine) -> tuple[bool, bool, bool, bool, bool]:
+    """Return (nmba_paralyzed, mg_paralyzed, weak_nmb, hypermag_weak, hypermag_dtr_loss)."""
+    nmba_t1 = nmba_twitch_fraction(engine)
+    tof_frac = clamp_finite(engine.state.tof, 0.0, 100.0, 100.0) / 100.0
+    mg_mmol = float(engine.hemo.effective_magnesium)
+    mg_strength = magnesium_muscle_strength(mg_mmol)
+    nmba_paralyzed = nmba_t1 < 0.25
+    mg_paralyzed = mg_strength < 0.25
+    weak_nmb = (not nmba_paralyzed) and (nmba_t1 < 0.90 or tof_frac < 0.90)
+    hypermag_weak = (not mg_paralyzed) and mg_strength < 0.90
+    return nmba_paralyzed, mg_paralyzed, weak_nmb, hypermag_weak, mg_mmol >= 3.5
+
+
+def _append_motor_weakness(
+    parts: list[str],
+    status: ExamStatus,
+    *,
+    weak_nmb: bool,
+    hypermag_weak: bool,
+    hypermag_dtr_loss: bool,
+    nmb_clause: str,
+) -> ExamStatus:
+    if weak_nmb:
+        status = _elevate(status, "caution")
+        parts.append(nmb_clause)
+    if hypermag_weak:
+        status = _elevate(status, "caution")
+        parts.append("absent DTRs, generalized weakness (hypermagnesemia)")
+    elif hypermag_dtr_loss:
+        status = _elevate(status, "caution")
+        parts.append("diminished/absent DTRs (hypermagnesemia)")
+    return status
+
+
 def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     sync_inhaled_agents(engine)
     sync_pk_state(engine)
@@ -107,16 +141,8 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
     hypo_gly = cereb.hypoglycemic_dysfunction
     co2_narc = cereb.co2_narcosis
 
-    nmba_t1 = nmba_twitch_fraction(engine)
-    tof_frac = clamp_finite(state.tof, 0.0, 100.0, 100.0) / 100.0
-    mg_mmol = float(engine.hemo.effective_magnesium)
-    mg_strength = magnesium_muscle_strength(mg_mmol)
-    nmba_paralyzed = nmba_t1 < 0.25
-    mg_paralyzed = mg_strength < 0.25
+    nmba_paralyzed, mg_paralyzed, weak_nmb, hypermag_weak, hypermag_dtr_loss = _nmb_and_mg_status(engine)
     paralyzed = nmba_paralyzed or mg_paralyzed
-    weak_nmb = (not nmba_paralyzed) and (nmba_t1 < 0.90 or tof_frac < 0.90)
-    hypermag_weak = (not mg_paralyzed) and mg_strength < 0.90
-    hypermag_dtr_loss = mg_mmol >= 3.5
 
     parts: list[str] = []
     status: ExamStatus = "normal"
@@ -209,37 +235,20 @@ def _exam_neuro(engine: SimulationEngine) -> ExamFinding:
         else:
             parts.append("obtunded; sluggish to voice")
             status = "caution"
-        if weak_nmb:
-            status = _elevate(status, "caution")
-            parts.append("weak grip (residual NMB)")
-        if hypermag_weak:
-            status = _elevate(status, "caution")
-            parts.append("absent DTRs, generalized weakness (hypermagnesemia)")
-        elif hypermag_dtr_loss:
-            status = _elevate(status, "caution")
-            parts.append("diminished/absent DTRs (hypermagnesemia)")
-    elif unconscious >= 0.05:
-        parts.append("awake, drowsy; opens eyes & follows commands; airway reflexes intact")
-        if weak_nmb:
-            status = _elevate(status, "caution")
-            parts.append("weak grip/head lift (residual NMB)")
-        if hypermag_weak:
-            status = _elevate(status, "caution")
-            parts.append("absent DTRs, generalized weakness (hypermagnesemia)")
-        elif hypermag_dtr_loss:
-            status = _elevate(status, "caution")
-            parts.append("diminished/absent DTRs (hypermagnesemia)")
+        status = _append_motor_weakness(
+            parts, status, weak_nmb=weak_nmb, hypermag_weak=hypermag_weak,
+            hypermag_dtr_loss=hypermag_dtr_loss, nmb_clause="weak grip (residual NMB)",
+        )
     else:
-        parts.append("awake, alert; follows commands; airway reflexes intact")
-        if weak_nmb:
-            status = _elevate(status, "caution")
-            parts.append("weak grip/head lift (residual NMB)")
-        if hypermag_weak:
-            status = _elevate(status, "caution")
-            parts.append("absent DTRs, generalized weakness (hypermagnesemia)")
-        elif hypermag_dtr_loss:
-            status = _elevate(status, "caution")
-            parts.append("diminished/absent DTRs (hypermagnesemia)")
+        parts.append(
+            "awake, drowsy; opens eyes & follows commands; airway reflexes intact"
+            if unconscious >= 0.05
+            else "awake, alert; follows commands; airway reflexes intact"
+        )
+        status = _append_motor_weakness(
+            parts, status, weak_nmb=weak_nmb, hypermag_weak=hypermag_weak,
+            hypermag_dtr_loss=hypermag_dtr_loss, nmb_clause="weak grip/head lift (residual NMB)",
+        )
 
     can_report_symptoms = (
         circulating
@@ -701,39 +710,32 @@ def _exam_cardiac(engine: SimulationEngine) -> ExamFinding:
         status = "critical"
         parts.append(f"compressed, underfilled ventricles with mediastinal shift ({echo_tag})")
     else:
+        def _note_depressed_lv(clause: str) -> None:
+            nonlocal status
+            status = _elevate(status, "critical" if state.map < 65.0 else "caution")
+            parts.append(clause)
+            if state.myocardial_ischemia >= 0.25:
+                parts.append("regional wall motion abnormality")
+
         if bv_ratio < 0.85 and state.lap < 7.5:
             status = _elevate(status, "caution")
+            cavity_clause = (
+                "small end-diastolic cavity" if assisted_positive_pressure(engine) else "collapsible IVC"
+            )
             if depressed_lv:
-                status = _elevate(status, "critical" if state.map < 65.0 else "caution")
-                parts.append(
-                    "underfilled LV; small end-diastolic cavity"
-                    if assisted_positive_pressure(engine)
-                    else "underfilled LV; collapsible IVC"
-                )
-                parts.append("depressed LV contractility")
-                if state.myocardial_ischemia >= 0.25:
-                    parts.append("regional wall motion abnormality")
+                parts.append(f"underfilled LV; {cavity_clause}")
+                _note_depressed_lv("depressed LV contractility")
             else:
-                parts.append(
-                    "underfilled hyperdynamic LV; small end-diastolic cavity"
-                    if assisted_positive_pressure(engine)
-                    else "underfilled hyperdynamic LV; collapsible IVC"
-                )
+                parts.append(f"underfilled hyperdynamic LV; {cavity_clause}")
         elif (engine.sepsis.severity >= 0.35 or ec.state.post_cpb_vasoplegia >= 0.30) and svr_ratio < 0.72:
             if depressed_lv:
-                status = _elevate(status, "critical" if state.map < 65.0 else "caution")
-                parts.append("vasoplegia with depressed LV contractility")
-                if state.myocardial_ischemia >= 0.25:
-                    parts.append("regional wall motion abnormality")
+                _note_depressed_lv("vasoplegia with depressed LV contractility")
             else:
                 if state.map < 65.0:
                     status = _elevate(status, "caution")
                 parts.append("hyperdynamic LV with vasoplegia")
         elif depressed_lv:
-            status = _elevate(status, "critical" if state.map < 65.0 else "caution")
-            parts.append("depressed LV contractility")
-            if state.myocardial_ischemia >= 0.25:
-                parts.append("regional wall motion abnormality")
+            _note_depressed_lv("depressed LV contractility")
         elif not has_embolic_or_rv:
             hfpef = engine.patient.heart_failure == "hfpef"
             if hemo_state.paced_capture:
@@ -779,13 +781,7 @@ def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
     circulating = _is_circulating(engine)
     unconscious = loss_of_response(engine)
     ga_drug_unconscious = loss_of_response(engine, include_non_drug=False, dex_sedation=False)
-    nmba_t1 = nmba_twitch_fraction(engine)
-    tof_frac = clamp_finite(state.tof, 0.0, 100.0, 100.0) / 100.0
-    mg_strength = magnesium_muscle_strength(float(engine.hemo.effective_magnesium))
-    nmba_paralyzed = nmba_t1 < 0.25
-    mg_paralyzed = mg_strength < 0.25
-    weak_nmb = (not nmba_paralyzed) and (nmba_t1 < 0.90 or tof_frac < 0.90)
-    hypermag_weak = (not mg_paralyzed) and mg_strength < 0.90
+    nmba_paralyzed, mg_paralyzed, weak_nmb, hypermag_weak, _ = _nmb_and_mg_status(engine)
 
     if state.cardiac_arrest or not circulating:
         parts = ["sensory/motor level not testable during cardiac arrest"]
@@ -809,30 +805,26 @@ def _exam_neuraxial(engine: SimulationEngine) -> ExamFinding:
         elif check.sensory_level >= 19.0:
             status = "caution"
 
+        lvl = check.sensory_level
+        risk_suffix = "; respiratory risk" if lvl >= 23.0 else ("; cardioaccelerator block" if lvl >= 19.0 else "")
         if nmba_paralyzed or mg_paralyzed:
             cause = "neuromuscular block" if nmba_paralyzed else "severe hypermagnesemia"
             status = _elevate(status, "critical")
-            if check.sensory_level < 0.5:
+            if lvl < 0.5:
                 parts = [f"no sensory block; motor/Bromage untestable ({cause})"]
-            elif check.sensory_level >= 27.5:
+            elif lvl >= 27.5:
                 parts = [f"total spinal ({check.sensory_label}); motor/Bromage masked by {cause}"]
-            elif check.sensory_level >= 23.0:
-                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause}); respiratory risk"]
-            elif check.sensory_level >= 19.0:
-                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause}); cardioaccelerator block"]
             else:
-                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause})"]
+                parts = [f"sensory {check.sensory_label}; motor/Bromage untestable ({cause}){risk_suffix}"]
         else:
-            if check.sensory_level < 0.5:
+            if lvl < 0.5:
                 parts = ["no active block (Bromage 0)"]
-            elif check.sensory_level >= 27.5:
+            elif lvl >= 27.5:
                 parts = [f"total spinal ({check.sensory_label}); apnea & loss of consciousness"]
-            elif check.sensory_level >= 23.0:
-                parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}); respiratory risk"]
-            elif check.sensory_level >= 19.0:
-                parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}); cardioaccelerator block"]
             else:
-                parts = [f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage})"]
+                parts = [
+                    f"sensory {check.sensory_label}, motor {check.motor_label} (Bromage {check.bromage}){risk_suffix}",
+                ]
             if weak_nmb:
                 status = _elevate(status, "caution")
                 parts.append("motor exam confounded by residual NMB")

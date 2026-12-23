@@ -205,33 +205,42 @@ def _require_confirmed_block_recovery(engine) -> tuple[bool, str]:
     return _check_block_recovery(engine, require_recent=False)
 
 
-def _require_extubation_readiness(engine) -> tuple[bool, str]:
-    """Check clinical wakefulness past Stage II, measured breathing, oxygenation, and block recovery."""
+def _check_spontaneous_recovery(
+    engine,
+    *,
+    require_block: bool,
+    pre_extubation: bool,
+) -> tuple[bool, str]:
+    """Check wakefulness past Stage II, unassisted spontaneous ventilation, oxygenation, and optional block recovery."""
     resp = engine.resp.state
     rr = engine.state.rr
     breathing = math.isfinite(rr) and math.isfinite(resp.rr) and rr > 8 and resp.rr > 8 and not resp.apnea
     minimum_vt = 5.0 * engine.patient.predicted_body_weight()
     volume_ok = math.isfinite(engine.state.vt) and engine.state.vt > minimum_vt
-    block_recovered, block_message = _require_confirmed_block_recovery(engine)
     spo2 = monitor_value(engine, "spo2")
     oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
     loc = loss_of_response(engine, dex_sedation=False) if engine._pk_dexmedetomidine.state.ce_response > 0.0 else engine.state.loc
     awake = math.isfinite(loc) and loc < 0.20
     msgs = []
     if not awake:
-        msgs.append(
-            "Patient still unconscious (check Neuro exam)"
-            if (not math.isfinite(loc) or loc >= 0.85)
-            else "Continue anesthetic washout (Stage II risk; check Neuro exam)"
-        )
+        if pre_extubation:
+            msgs.append(
+                "Patient still unconscious (check Neuro exam)"
+                if (not math.isfinite(loc) or loc >= 0.85)
+                else "Continue anesthetic washout (Stage II risk; check Neuro exam)"
+            )
+        else:
+            msgs.append("Continue monitoring wakefulness (check Neuro exam)")
     if not breathing:
         shown_rr = min(rr, resp.rr) if (math.isfinite(rr) and math.isfinite(resp.rr)) else math.nan
         msgs.append(f"Spontaneous RR: {format_unmet_int(shown_rr, low=8)}/8+")
     if not volume_ok:
         shown_min_vt = int(display_int(minimum_vt))
         msgs.append(f"VTe: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
-    if not block_recovered:
-        msgs.append(block_message)
+    if require_block:
+        block_recovered, block_message = _require_confirmed_block_recovery(engine)
+        if not block_recovered:
+            msgs.append(block_message)
     if not oxygenated:
         msgs.append(
             f"SpO₂: {format_unmet_int(spo2, low=94.0)}%/94%+"
@@ -241,37 +250,16 @@ def _require_extubation_readiness(engine) -> tuple[bool, str]:
     if assisted_positive_pressure(engine) or engine.bag_mask_active:
         msgs.append("Stop assisted ventilation")
     return not msgs, join_messages(msgs)
+
+
+def _require_extubation_readiness(engine) -> tuple[bool, str]:
+    """Check clinical wakefulness past Stage II, measured breathing, oxygenation, and block recovery."""
+    return _check_spontaneous_recovery(engine, require_block=True, pre_extubation=True)
 
 
 def _require_recovery_breathing(engine) -> tuple[bool, str]:
     """Check post-extubation wakefulness, unassisted spontaneous ventilation, and oxygenation."""
-    resp = engine.resp.state
-    rr = engine.state.rr
-    breathing = math.isfinite(rr) and math.isfinite(resp.rr) and rr > 8 and resp.rr > 8 and not resp.apnea
-    minimum_vt = 5.0 * engine.patient.predicted_body_weight()
-    volume_ok = math.isfinite(engine.state.vt) and engine.state.vt > minimum_vt
-    spo2 = monitor_value(engine, "spo2")
-    oxygenated = engine.state.spo2_signal_valid and math.isfinite(spo2) and spo2 >= 94.0
-    loc = loss_of_response(engine, dex_sedation=False) if engine._pk_dexmedetomidine.state.ce_response > 0.0 else engine.state.loc
-    awake = math.isfinite(loc) and loc < 0.20
-    msgs = []
-    if not awake:
-        msgs.append("Continue monitoring wakefulness (check Neuro exam)")
-    if not breathing:
-        shown_rr = min(rr, resp.rr) if (math.isfinite(rr) and math.isfinite(resp.rr)) else math.nan
-        msgs.append(f"Spontaneous RR: {format_unmet_int(shown_rr, low=8)}/8+")
-    if not volume_ok:
-        shown_min_vt = int(display_int(minimum_vt))
-        msgs.append(f"VTe: {format_unmet_int(engine.state.vt, low=shown_min_vt)}/{shown_min_vt}+ mL")
-    if not oxygenated:
-        msgs.append(
-            f"SpO₂: {format_unmet_int(spo2, low=94.0)}%/94%+"
-            if engine.state.spo2_signal_valid
-            else "Awaiting valid SpO₂"
-        )
-    if assisted_positive_pressure(engine) or engine.bag_mask_active:
-        msgs.append("Stop assisted ventilation")
-    return not msgs, join_messages(msgs)
+    return _check_spontaneous_recovery(engine, require_block=False, pre_extubation=False)
 
 
 def _require_tube_removed(engine) -> tuple[bool, str]:

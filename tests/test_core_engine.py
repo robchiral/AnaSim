@@ -1055,3 +1055,43 @@ def test_fast_path_guards_commit_live_pk_pools_and_decay_toxicity_state(engine_f
     advance_time(eng, 1.0, dt=1.0, monitors=False)
     assert eng.toxicity._bupi_channel_ce < 2.0
     assert eng.toxicity.neural_depression < 0.5
+
+
+@pytest.mark.invariant
+def test_simulation_engine_enforces_12h_max_runtime_and_flushes_csv(engine_factory, tmp_path):
+    """SimulationEngine stops cleanly at MAX_SIMULATION_TIME_S (12 h), refuses resume, and flushes one final CSV row."""
+    from pathlib import Path
+
+    from anasim.core.constants import MAX_SIMULATION_TIME_S, MIN_DT_S
+
+    eng = engine_factory(config=SimulationConfig(mode="awake", dt=0.5, rng_seed=65), start=True)
+    eng.start_recording(output_dir=str(tmp_path), sample_interval_sec=1.0)
+    rec_path = eng.recorder.file_path
+    assert rec_path is not None
+    eng.state.time = MAX_SIMULATION_TIME_S - 0.3
+    eng.step(1.0)
+    assert eng.state.time == MAX_SIMULATION_TIME_S
+    assert eng.max_time_reached is True
+    assert eng.running is False
+    eng.start()
+    assert eng.running is False
+    eng.step(0.5)
+    assert eng.state.time == MAX_SIMULATION_TIME_S
+    eng.stop_recording()
+    rows = Path(rec_path).read_text().strip().splitlines()
+    times = [float(r.split(",")[0]) for r in rows[1:]]
+    assert times[-1] == pytest.approx(MAX_SIMULATION_TIME_S)
+    assert len(times) == len(set(times))
+
+    # Sub-MIN_DT_S remainder snaps to MAX_SIMULATION_TIME_S cleanly.
+    tiny = engine_factory(config=SimulationConfig(mode="awake", dt=0.05, rng_seed=66), start=True)
+    tiny.state.time = MAX_SIMULATION_TIME_S - (MIN_DT_S * 0.25)
+    tiny.step(0.05)
+    assert tiny.state.time == MAX_SIMULATION_TIME_S
+    assert tiny.running is False and tiny.max_time_reached is True
+
+    # Extracorporeal start helpers still reject non-bool bypass_alarm_mode=None.
+    with pytest.raises(ValueError):
+        tiny.start_va_ecmo(bypass_alarm_mode=None)
+    with pytest.raises(ValueError):
+        tiny.start_cpb(bypass_alarm_mode=None)

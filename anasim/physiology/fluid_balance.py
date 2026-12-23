@@ -242,6 +242,19 @@ FLUID_COMPOSITIONS = {
 }
 _IONS = ("sodium", "potassium", "chloride", "calcium", "magnesium", "phosphate")
 _STRONG_UNMIXED_IONS = ("sodium", "potassium", "chloride")
+_ARTERIAL_SCALAR_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("_arterial_na", "_last_central_na", False),
+    ("_arterial_k", "_last_central_k", False),
+    ("_arterial_cl", "_last_central_cl", False),
+    ("_arterial_mg", "_last_central_mg", False),
+    ("_arterial_acetate", "_last_central_acetate", False),
+    ("_arterial_gluconate", "_last_central_gluconate", False),
+    ("_arterial_citrate", "_last_central_citrate", False),
+    ("_arterial_alb", "_last_central_alb", False),
+    ("_arterial_plasma_alb", "_last_central_plasma_alb", False),
+    ("_arterial_phosphate", "_last_central_phosphate", False),
+    ("_arterial_dpg", "_last_central_dpg", True),
+)
 _PARKED_SOLUTE_ATTRS = (
     ("glucose_mmol", "ecf"),
     ("citrate_mmol", "cit"),
@@ -516,44 +529,33 @@ class FluidBalance:
         total = val * a_from + cit_conc * val / (_CITRATE_KD + val)
         return _solve_citrate_ca_free(total, a_to, cit_conc)
 
+    def _arterial_sample(self, art: float, last: float, current: float, *, unit: bool = False) -> float:
+        val = commit_arterial_step(art, last, current, self._circulation)
+        return clamp01(val) if unit else (val if val > 0.0 else 0.0)
+
     @property
     def arterial_sodium(self) -> float:
         """Arterial-sample sodium (mmol/L); frozen during zero-flow arrest."""
+        curr = self.concentration("sodium")
         if self._arterial_synced:
-            val = self.concentration("sodium")
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_na, self._last_central_na, self.concentration("sodium"), self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_na, self._last_central_na, curr)
 
     @property
     def arterial_potassium(self) -> float:
         """Arterial-sample potassium (mmol/L); frozen during zero-flow arrest and lags tissue efflux during low flow."""
+        curr = self.concentration("potassium")
         if self._arterial_synced:
-            val = self.concentration("potassium")
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_k, self._last_central_k, self.concentration("potassium"), self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_k, self._last_central_k, curr)
 
     @property
     def arterial_chloride(self) -> float:
         """Arterial-sample chloride (mmol/L); frozen during zero-flow arrest."""
+        curr = self.concentration("chloride")
         if self._arterial_synced:
-            val = self.concentration("chloride")
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_cl, self._last_central_cl, self.concentration("chloride"), self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_cl, self._last_central_cl, curr)
 
     def serum_magnesium(self) -> float:
         """Serum magnesium (mmol/L), including central bolus pass not yet mixed across ECF."""
@@ -566,15 +568,10 @@ class FluidBalance:
     @property
     def arterial_magnesium(self) -> float:
         """Arterial-sample magnesium (mmol/L); frozen during zero-flow arrest."""
+        curr = self.serum_magnesium()
         if self._arterial_synced:
-            val = self.serum_magnesium()
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_mg, self._last_central_mg, self.serum_magnesium(), self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_mg, self._last_central_mg, curr)
 
     @property
     def plasma_acetate(self) -> float:
@@ -592,15 +589,10 @@ class FluidBalance:
     @property
     def arterial_acetate(self) -> float:
         """Arterial-sample acetate (mmol/L); frozen during zero-flow arrest."""
+        curr = self.plasma_acetate
         if self._arterial_synced:
-            val = self.plasma_acetate
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_acetate, self._last_central_acetate, self.plasma_acetate, self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_acetate, self._last_central_acetate, curr)
 
     @property
     def plasma_gluconate(self) -> float:
@@ -618,58 +610,34 @@ class FluidBalance:
     @property
     def arterial_gluconate(self) -> float:
         """Arterial-sample gluconate (mmol/L); frozen during zero-flow arrest."""
+        curr = self.plasma_gluconate
         if self._arterial_synced:
-            val = self.plasma_gluconate
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_gluconate, self._last_central_gluconate, self.plasma_gluconate, self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_gluconate, self._last_central_gluconate, curr)
 
     @property
     def arterial_rbc_23dpg_fraction(self) -> float:
         """Arterial-sample RBC 2,3-DPG fraction (0-1); frozen during zero-flow arrest."""
+        curr = self.rbc_23dpg_fraction
         if self._arterial_synced:
-            return clamp01(self.rbc_23dpg_fraction)
-        return clamp01(
-            commit_arterial_step(
-                self._arterial_dpg, self._last_central_dpg, self.rbc_23dpg_fraction, self._circulation,
-            ),
-        )
+            return clamp01(curr)
+        return self._arterial_sample(self._arterial_dpg, self._last_central_dpg, curr, unit=True)
 
     @property
     def arterial_plasma_albumin_g_l(self) -> float:
         """Arterial-sample plasma albumin (g/L); frozen during zero-flow arrest."""
+        curr = self.plasma_albumin_g_l
         if self._arterial_synced:
-            val = self.plasma_albumin_g_l
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_plasma_alb,
-                self._last_central_plasma_alb,
-                self.plasma_albumin_g_l,
-                self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_plasma_alb, self._last_central_plasma_alb, curr)
 
     @property
     def arterial_phosphate(self) -> float:
         """Arterial-sample phosphate (mmol/L); frozen during zero-flow arrest."""
+        curr = self.amounts["phosphate"] / self.active_ecf_l
         if self._arterial_synced:
-            val = self.amounts["phosphate"] / self.active_ecf_l
-            return val if val > 0.0 else 0.0
-        return max(
-            0.0,
-            commit_arterial_step(
-                self._arterial_phosphate,
-                self._last_central_phosphate,
-                self.concentration("phosphate"),
-                self._circulation,
-            ),
-        )
+            return curr if curr > 0.0 else 0.0
+        return self._arterial_sample(self._arterial_phosphate, self._last_central_phosphate, curr)
 
     def arterial_ionized_calcium(self, ph: float) -> float:
         """Arterial-sample ionized calcium (mmol/L); frozen during zero-flow arrest and lags peripheral infusion during low flow."""
@@ -1558,26 +1526,41 @@ class FluidBalance:
         self.urine_pending_l += volume * clamp01(solute_fraction)
         self._blood_sync.blood_urine_l += volume
 
+    def _central_arterial_snapshot(
+        self,
+        ph: float | None = None,
+        *,
+        ph_validated: bool = False,
+    ) -> tuple[float, float, tuple[float, ...]]:
+        """Read current central concentrations corresponding to the lagged arterial fields."""
+        ecf_l = self.active_ecf_l
+        inv_ecf = 1.0 / ecf_l
+        snap_ph = self.ph if ph is None else ph
+        gl = self.plasma_gluconate
+        ecf_alb = (self.active_plasma_albumin_g + self.interstitial_albumin_g) * inv_ecf
+        ica, _ = self._ionized_calcium_pair(
+            snap_ph, ecf_alb, gl, active_ecf=ecf_l, ph_validated=ph_validated,
+        )
+        cit = self.citrate_mmol / (ecf_l + 0.1 * self.lean_mass_kg) if self.citrate_mmol > 0.0 else 0.0
+        scalars = (
+            self.concentration("sodium"),
+            self.concentration("potassium"),
+            self.concentration("chloride"),
+            self.serum_magnesium(),
+            self.plasma_acetate,
+            gl,
+            cit,
+            ecf_alb,
+            self.plasma_albumin_g_l,
+            self.amounts["phosphate"] * inv_ecf,
+            self.rbc_23dpg_fraction,
+        )
+        return snap_ph, ica, scalars
+
     def _commit_arterial_deltas(self, ph: float | None = None) -> None:
         """Commit any unstepped central concentration changes under the current circulation."""
         circ = self._circulation
-        ecf_l = self.active_ecf_l
-        inv_ecf = 1.0 / ecf_l
-        amounts = self.amounts
-        na = self.concentration("sodium")
-        k = self.concentration("potassium")
-        cl = self.concentration("chloride")
-        mg = self.serum_magnesium()
-        ac = self.plasma_acetate
-        gl = self.plasma_gluconate
-        cit = self.citrate_mmol / self.citrate_volume_l if self.citrate_mmol > 0.0 else 0.0
-        snap_ph = self.ph if ph is None else ph
-        ecf_alb = (self.active_plasma_albumin_g + self.interstitial_albumin_g) * inv_ecf
-        ica, _ = self._ionized_calcium_pair(snap_ph, ecf_alb, gl, active_ecf=ecf_l)
-        plasma_alb = self.plasma_albumin_g_l
-        phos = amounts["phosphate"] * inv_ecf
-        dpg = self.rbc_23dpg_fraction
-
+        snap_ph, ica, scalars = self._central_arterial_snapshot(ph)
         art_ica_base = self._rescale_ica(
             self._arterial_ica, self._arterial_ica_ph, snap_ph, self._arterial_alb, self._arterial_gluconate,
             self._arterial_citrate,
@@ -1586,82 +1569,27 @@ class FluidBalance:
             self._last_central_ica, self._arterial_ica_ph, snap_ph, self._last_central_alb, self._last_central_gluconate,
             self._last_central_citrate,
         )
+        for (art_attr, last_attr, is_unit), val in zip(_ARTERIAL_SCALAR_SPECS, scalars, strict=True):
+            if circ > 0.0:
+                stepped = commit_arterial_step(getattr(self, art_attr), getattr(self, last_attr), val, circ)
+                setattr(self, art_attr, clamp01(stepped) if is_unit else max(0.0, stepped))
+            setattr(self, last_attr, val)
         if circ > 0.0:
-            self._arterial_na = max(0.0, commit_arterial_step(self._arterial_na, self._last_central_na, na, circ))
-            self._arterial_k = max(0.0, commit_arterial_step(self._arterial_k, self._last_central_k, k, circ))
-            self._arterial_cl = max(0.0, commit_arterial_step(self._arterial_cl, self._last_central_cl, cl, circ))
-            self._arterial_mg = max(0.0, commit_arterial_step(self._arterial_mg, self._last_central_mg, mg, circ))
-            self._arterial_acetate = max(
-                0.0, commit_arterial_step(self._arterial_acetate, self._last_central_acetate, ac, circ),
-            )
-            self._arterial_gluconate = max(
-                0.0, commit_arterial_step(self._arterial_gluconate, self._last_central_gluconate, gl, circ),
-            )
-            self._arterial_citrate = max(
-                0.0, commit_arterial_step(self._arterial_citrate, self._last_central_citrate, cit, circ),
-            )
             self._arterial_ica = max(0.0, commit_arterial_step(art_ica_base, last_ica_base, ica, circ))
-            self._arterial_alb = max(
-                0.0, commit_arterial_step(self._arterial_alb, self._last_central_alb, ecf_alb, circ),
-            )
-            self._arterial_plasma_alb = max(
-                0.0, commit_arterial_step(self._arterial_plasma_alb, self._last_central_plasma_alb, plasma_alb, circ),
-            )
-            self._arterial_phosphate = max(
-                0.0, commit_arterial_step(self._arterial_phosphate, self._last_central_phosphate, phos, circ),
-            )
-            self._arterial_dpg = clamp01(
-                commit_arterial_step(self._arterial_dpg, self._last_central_dpg, dpg, circ),
-            )
         else:
             self._arterial_ica = max(0.0, art_ica_base)
         self._arterial_ica_ph = snap_ph
-
-        self._last_central_na = na
-        self._last_central_k = k
-        self._last_central_cl = cl
-        self._last_central_mg = mg
-        self._last_central_acetate = ac
-        self._last_central_gluconate = gl
-        self._last_central_citrate = cit
         self._last_central_ica = ica
-        self._last_central_alb = ecf_alb
-        self._last_central_plasma_alb = plasma_alb
-        self._last_central_phosphate = phos
-        self._last_central_dpg = dpg
 
     def _snapshot_central_to_arterial(self, ph: float | None = None) -> None:
         """Capture current central concentrations into arterial/last-central fields when leaving circ == 1."""
-        ecf_l = self.active_ecf_l
-        inv_ecf = 1.0 / ecf_l
-        amounts = self.amounts
-        na = max(0.0, self.concentration("sodium"))
-        k = max(0.0, self.concentration("potassium"))
-        cl = max(0.0, self.concentration("chloride"))
-        mg = max(0.0, self.serum_magnesium())
-        ac = max(0.0, self.plasma_acetate)
-        gl = max(0.0, self.plasma_gluconate)
-        cit = max(0.0, self.citrate_mmol / (ecf_l + 0.1 * self.lean_mass_kg) if self.citrate_mmol > 0.0 else 0.0)
-        snap_ph = self.ph if ph is None else ph
-        ecf_alb = max(0.0, (self.active_plasma_albumin_g + self.interstitial_albumin_g) * inv_ecf)
-        ica, _ = self._ionized_calcium_pair(snap_ph, ecf_alb, gl, active_ecf=ecf_l)
-        ica = max(0.0, ica)
-        plasma_alb = max(0.0, self.plasma_albumin_g_l)
-        phos = max(0.0, amounts["phosphate"] * inv_ecf)
-        dpg = clamp01(self.rbc_23dpg_fraction)
-        self._arterial_na = self._last_central_na = na
-        self._arterial_k = self._last_central_k = k
-        self._arterial_cl = self._last_central_cl = cl
-        self._arterial_mg = self._last_central_mg = mg
-        self._arterial_acetate = self._last_central_acetate = ac
-        self._arterial_gluconate = self._last_central_gluconate = gl
-        self._arterial_citrate = self._last_central_citrate = cit
-        self._arterial_ica = self._last_central_ica = ica
+        snap_ph, ica, scalars = self._central_arterial_snapshot(ph)
+        for (art_attr, last_attr, is_unit), val in zip(_ARTERIAL_SCALAR_SPECS, scalars, strict=True):
+            clamped = clamp01(val) if is_unit else max(0.0, val)
+            setattr(self, art_attr, clamped)
+            setattr(self, last_attr, clamped)
+        self._arterial_ica = self._last_central_ica = max(0.0, ica)
         self._arterial_ica_ph = snap_ph
-        self._arterial_alb = self._last_central_alb = ecf_alb
-        self._arterial_plasma_alb = self._last_central_plasma_alb = plasma_alb
-        self._arterial_phosphate = self._last_central_phosphate = phos
-        self._arterial_dpg = self._last_central_dpg = dpg
 
     def sync_circulation(self, circulation: float, ph: float | None = None) -> None:
         """Commit unstepped central changes under the prior circulation before updating circulation."""
@@ -1743,18 +1671,8 @@ class FluidBalance:
         circ = self._circulation
         synced = self._arterial_synced
         if not synced:
-            before_na = self._last_central_na
-            before_k = self._last_central_k
-            before_cl = self._last_central_cl
-            before_mg = self._last_central_mg
-            before_ac = self._last_central_acetate
-            before_gl = self._last_central_gluconate
-            before_cit = self._last_central_citrate
+            before_scalars = tuple(getattr(self, last_attr) for _, last_attr, _ in _ARTERIAL_SCALAR_SPECS)
             before_ica = self._last_central_ica
-            before_alb = self._last_central_alb
-            before_plasma_alb = self._last_central_plasma_alb
-            before_phos = self._last_central_phosphate
-            before_dpg = self._last_central_dpg
 
         if circ > 0.0:
             unm_map = self._strong_ion_unmixed
@@ -1824,80 +1742,25 @@ class FluidBalance:
         )
         if synced:
             return osmotic_plasma_ml
-        ecf_l = self.active_ecf_l
-        inv_ecf = 1.0 / ecf_l
-        amounts = self.amounts
-        after_na = self.concentration("sodium")
-        after_k = self.concentration("potassium")
-        after_cl = self.concentration("chloride")
-        after_mg = self.serum_magnesium()
-        after_ac = self.plasma_acetate
-        after_gl = self.plasma_gluconate
-        after_cit = self.citrate_mmol / (ecf_l + 0.1 * self.lean_mass_kg) if self.citrate_mmol > 0.0 else 0.0
-        after_alb = (self.active_plasma_albumin_g + self.interstitial_albumin_g) * inv_ecf
-        after_ica, _ = self._ionized_calcium_pair(ph, after_alb, after_gl, active_ecf=ecf_l, ph_validated=True)
-        after_plasma_alb = self.plasma_albumin_g_l
-        after_phos = amounts["phosphate"] * inv_ecf
-        after_dpg = self.rbc_23dpg_fraction
-
-        if circ > 0.0:
-            self._arterial_na = max(0.0, advance_arterial_lag(self._arterial_na, before_na, after_na, dt, circ, 8.0))
-            self._arterial_k = max(0.0, advance_arterial_lag(self._arterial_k, before_k, after_k, dt, circ, 8.0))
-            self._arterial_cl = max(0.0, advance_arterial_lag(self._arterial_cl, before_cl, after_cl, dt, circ, 8.0))
-            self._arterial_mg = max(0.0, advance_arterial_lag(self._arterial_mg, before_mg, after_mg, dt, circ, 8.0))
-            self._arterial_acetate = max(
-                0.0, advance_arterial_lag(self._arterial_acetate, before_ac, after_ac, dt, circ, 8.0),
-            )
-            self._arterial_gluconate = max(
-                0.0, advance_arterial_lag(self._arterial_gluconate, before_gl, after_gl, dt, circ, 8.0),
-            )
-            self._arterial_citrate = max(
-                0.0, advance_arterial_lag(self._arterial_citrate, before_cit, after_cit, dt, circ, 8.0),
-            )
-            self._arterial_ica = max(
-                0.0, advance_arterial_lag(self._arterial_ica, before_ica, after_ica, dt, circ, 8.0),
-            )
-            self._arterial_alb = max(
-                0.0, advance_arterial_lag(self._arterial_alb, before_alb, after_alb, dt, circ, 8.0),
-            )
-            self._arterial_plasma_alb = max(
-                0.0, advance_arterial_lag(self._arterial_plasma_alb, before_plasma_alb, after_plasma_alb, dt, circ, 8.0),
-            )
-            self._arterial_phosphate = max(
-                0.0, advance_arterial_lag(self._arterial_phosphate, before_phos, after_phos, dt, circ, 8.0),
-            )
-            self._arterial_dpg = clamp01(
-                advance_arterial_lag(self._arterial_dpg, before_dpg, after_dpg, dt, circ, 8.0),
-            )
-        self._arterial_ica_ph = ph
-
-        self._last_central_na = after_na
-        self._last_central_k = after_k
-        self._last_central_cl = after_cl
-        self._last_central_mg = after_mg
-        self._last_central_acetate = after_ac
-        self._last_central_gluconate = after_gl
-        self._last_central_citrate = after_cit
-        self._last_central_ica = after_ica
-        self._last_central_alb = after_alb
-        self._last_central_plasma_alb = after_plasma_alb
-        self._last_central_phosphate = after_phos
-        self._last_central_dpg = after_dpg
-        if (
-            circ == 1.0
-            and self._arterial_na == after_na
-            and self._arterial_k == after_k
-            and self._arterial_cl == after_cl
-            and self._arterial_mg == after_mg
-            and self._arterial_acetate == after_ac
-            and self._arterial_gluconate == after_gl
-            and self._arterial_citrate == after_cit
-            and self._arterial_ica == after_ica
-            and self._arterial_alb == after_alb
-            and self._arterial_plasma_alb == after_plasma_alb
-            and self._arterial_phosphate == after_phos
-            and self._arterial_dpg == after_dpg
+        _, after_ica, after_scalars = self._central_arterial_snapshot(ph, ph_validated=True)
+        all_synced = circ == 1.0
+        for (art_attr, last_attr, is_unit), before_val, after_val in zip(
+            _ARTERIAL_SCALAR_SPECS, before_scalars, after_scalars, strict=True,
         ):
+            if circ > 0.0:
+                lagged = advance_arterial_lag(getattr(self, art_attr), before_val, after_val, dt, circ, 8.0)
+                art_val = clamp01(lagged) if is_unit else max(0.0, lagged)
+                setattr(self, art_attr, art_val)
+            else:
+                art_val = getattr(self, art_attr)
+            setattr(self, last_attr, after_val)
+            if all_synced and art_val != after_val:
+                all_synced = False
+        if circ > 0.0:
+            self._arterial_ica = max(0.0, advance_arterial_lag(self._arterial_ica, before_ica, after_ica, dt, circ, 8.0))
+        self._arterial_ica_ph = ph
+        self._last_central_ica = after_ica
+        if all_synced and self._arterial_ica == after_ica:
             self._arterial_synced = True
         self._ica_cache_key = None
         self._ica_cache_val = 0.0

@@ -1186,6 +1186,17 @@ class PatientEffort:
         rt_e2_tau = rt + e2 * tau
         e2_tau = e2 * tau
         exp_fn = math.exp
+
+        def _cg(t_val: float) -> tuple[float, float]:
+            wt = w * t_val
+            if wt < 1e-4:
+                decay = exp_fn(s * t_val)
+                wt2 = wt * wt
+                return decay * (1.0 + 0.5 * wt2), decay * t_val * (1.0 + wt2 / 6.0)
+            fast = exp_fn(spw * t_val)
+            slow = exp_fn(smw * t_val)
+            return 0.5 * (fast + slow), (fast - slow) * half_inv_w
+
         knots = self._knots
         values = self._values
         v = 0.0
@@ -1213,17 +1224,7 @@ class PatientEffort:
             flow0 = z1 + slope
             cg = cg_cache.get(duration)
             if cg is None:
-                wt = w * duration
-                if wt < 1e-4:
-                    decay = exp_fn(s * duration)
-                    wt2 = wt * wt
-                    c = decay * (1.0 + 0.5 * wt2)
-                    g = decay * duration * (1.0 + wt2 / 6.0)
-                else:
-                    fast = exp_fn(spw * duration)
-                    slow = exp_fn(smw * duration)
-                    c = 0.5 * (fast + slow)
-                    g = (fast - slow) * half_inv_w
+                c, g = _cg(duration)
                 cg_cache[duration] = (c, g)
             else:
                 c, g = cg
@@ -1235,31 +1236,11 @@ class PatientEffort:
                     gz1_cur: float = gz1,
                     slope_cur: float = slope,
                 ) -> float:
-                    wt_t = w * t_val
-                    if wt_t < 1e-4:
-                        dec_t = exp_fn(s * t_val)
-                        wt_t2 = wt_t * wt_t
-                        c_t = dec_t * (1.0 + 0.5 * wt_t2)
-                        g_t = dec_t * t_val * (1.0 + wt_t2 / 6.0)
-                    else:
-                        f_t = exp_fn(spw * t_val)
-                        sl_t = exp_fn(smw * t_val)
-                        c_t = 0.5 * (f_t + sl_t)
-                        g_t = (f_t - sl_t) * half_inv_w
+                    c_t, g_t = _cg(t_val)
                     return c_t * z1_cur + g_t * gz1_cur + slope_cur
 
                 t_peak = find_root(_seg_flow, 0.0, duration, flow0, flow_end)
-                wt_p = w * t_peak
-                if wt_p < 1e-4:
-                    dec_p = exp_fn(s * t_peak)
-                    wt_p2 = wt_p * wt_p
-                    c_p = dec_p * (1.0 + 0.5 * wt_p2)
-                    g_p = dec_p * t_peak * (1.0 + wt_p2 / 6.0)
-                else:
-                    f_p = exp_fn(spw * t_peak)
-                    sl_p = exp_fn(smw * t_peak)
-                    c_p = 0.5 * (f_p + sl_p)
-                    g_p = (f_p - sl_p) * half_inv_w
+                c_p, g_p = _cg(t_peak)
                 return c_p * y1 + g_p * gy1 + pv + slope * t_peak
             v = c * y1 + g * gy1 + pv + slope * duration
             p2 = c * y2 + g * gy2 + pp

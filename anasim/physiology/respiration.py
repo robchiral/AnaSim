@@ -2591,25 +2591,15 @@ class RespiratoryModel:
             alveolar_vent_l_min=max(0.0, alveolar_vent_l_min) + refill_cfl_est,
         )
 
-    def oxygen_exchange_l_min(
-        self, fio2: float, alveolar_ventilation: float,
-        airway_patency: float, vq_mismatch: float, dt: float = 1.0,
-        apneic_flow_limit_l_min: float | None = None,
-        n2o_uptake_l_min: float = 0.0,
-        lung_volume_l: float | None = None,
-        cardiac_output: float = 5.0,
-        shunt_fraction: float = 0.0,
-        *,
-        exchange: PassiveExchangeTerms | None = None,
-        effective_va_l_min: float | None = None,
-        ecmo_flow: float = 0.0,
-        alveolar_vent_l_min: float | None = None,
-    ) -> float:
-        """Net O2 transport from inspired gas into the lung and blood stores, STPD L/min."""
-        if math.isnan(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
-            return 0.0
+    def _prepare_exchange_inputs(
+        self, gas_fraction: float, alveolar_ventilation: float, airway_patency: float,
+        vq_mismatch: float, dt: float, apneic_flow_limit_l_min: float | None,
+        n2o_uptake_l_min: float, lung_volume_l: float | None, cardiac_output: float,
+        shunt_fraction: float, effective_va_l_min: float | None, ecmo_flow: float,
+        alveolar_vent_l_min: float | None,
+    ) -> tuple[float, float, float, float | None, float | None, float, int]:
         patency = clamp01(airway_patency)
-        fio2 = clamp_finite(fio2, 0.0, 1.0, 0.0)
+        gas_fraction = clamp_finite(gas_fraction, 0.0, 1.0, 0.0)
         alveolar_ventilation = clamp_finite(alveolar_ventilation, 0.0, 200.0, 0.0)
         vq_mismatch = clamp_finite(vq_mismatch, 0.0, 1.0, 0.0)
         n2o_uptake_l_min = clamp_finite(n2o_uptake_l_min, -1e4, 1e4, 0.0)
@@ -2636,6 +2626,32 @@ class RespiratoryModel:
             dt, cardiac_output, shunt_fraction,
             ecmo_flow=ecmo_flow, alveolar_vent_l_min=vent_cfl,
             airway_patency=patency, apneic_flow_limit_l_min=apneic_flow_limit_l_min,
+        )
+        return patency, gas_fraction, n2o_uptake_l_min, lung_volume_l, apneic_flow_limit_l_min, ventilation, count
+
+    def oxygen_exchange_l_min(
+        self, fio2: float, alveolar_ventilation: float,
+        airway_patency: float, vq_mismatch: float, dt: float = 1.0,
+        apneic_flow_limit_l_min: float | None = None,
+        n2o_uptake_l_min: float = 0.0,
+        lung_volume_l: float | None = None,
+        cardiac_output: float = 5.0,
+        shunt_fraction: float = 0.0,
+        *,
+        exchange: PassiveExchangeTerms | None = None,
+        effective_va_l_min: float | None = None,
+        ecmo_flow: float = 0.0,
+        alveolar_vent_l_min: float | None = None,
+    ) -> float:
+        """Net O2 transport from inspired gas into the lung and blood stores, STPD L/min."""
+        if math.isnan(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
+            return 0.0
+        patency, fio2, n2o_uptake_l_min, lung_volume_l, apneic_flow_limit_l_min, ventilation, count = (
+            self._prepare_exchange_inputs(
+                fio2, alveolar_ventilation, airway_patency, vq_mismatch, dt,
+                apneic_flow_limit_l_min, n2o_uptake_l_min, lung_volume_l,
+                cardiac_output, shunt_fraction, effective_va_l_min, ecmo_flow, alveolar_vent_l_min,
+            )
         )
         if count == 1:
             terms = (
@@ -2743,34 +2759,12 @@ class RespiratoryModel:
         """Net N2 transport from inspired gas into the lung gas store, STPD L/min."""
         if math.isnan(airway_patency) or airway_patency <= 0.0 or not math.isfinite(dt) or dt <= 0.0:
             return 0.0
-        patency = clamp01(airway_patency)
-        target_fn2 = clamp_finite(target_fn2, 0.0, 1.0, 0.0)
-        alveolar_ventilation = clamp_finite(alveolar_ventilation, 0.0, 200.0, 0.0)
-        vq_mismatch = clamp_finite(vq_mismatch, 0.0, 1.0, 0.0)
-        n2o_uptake_l_min = clamp_finite(n2o_uptake_l_min, -1e4, 1e4, 0.0)
-        cardiac_output = clamp_finite(cardiac_output, 0.0, 60.0, 0.0)
-        shunt_fraction = clamp_finite(shunt_fraction, 0.0, 0.95, 0.0)
-        ecmo_flow = clamp_finite(ecmo_flow, 0.0, 60.0, 0.0)
-        if apneic_flow_limit_l_min is not None and not math.isfinite(apneic_flow_limit_l_min):
-            apneic_flow_limit_l_min = None
-        if lung_volume_l is not None:
-            lung_volume_l = max(0.10, float(lung_volume_l)) if math.isfinite(lung_volume_l) else None
-        if effective_va_l_min is not None:
-            effective_va_l_min = clamp_finite(effective_va_l_min, 0.0, 200.0, 0.0)
-        ventilation = (
-            max(0.0, effective_va_l_min)
-            if effective_va_l_min is not None
-            else self.effective_va(alveolar_ventilation, vq_mismatch)
-        )
-        vent_cfl = (
-            max(0.0, float(alveolar_vent_l_min))
-            if (alveolar_vent_l_min is not None and math.isfinite(alveolar_vent_l_min))
-            else max(alveolar_ventilation, self.state.va)
-        )
-        count = self._exchange_substep_count(
-            dt, cardiac_output, shunt_fraction,
-            ecmo_flow=ecmo_flow, alveolar_vent_l_min=vent_cfl,
-            airway_patency=patency, apneic_flow_limit_l_min=apneic_flow_limit_l_min,
+        patency, target_fn2, n2o_uptake_l_min, lung_volume_l, apneic_flow_limit_l_min, ventilation, count = (
+            self._prepare_exchange_inputs(
+                target_fn2, alveolar_ventilation, airway_patency, vq_mismatch, dt,
+                apneic_flow_limit_l_min, n2o_uptake_l_min, lung_volume_l,
+                cardiac_output, shunt_fraction, effective_va_l_min, ecmo_flow, alveolar_vent_l_min,
+            )
         )
         sub_dt = dt / count
         start_frc = self.frc

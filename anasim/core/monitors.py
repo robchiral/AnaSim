@@ -1486,3 +1486,55 @@ def refresh_instant_alarms(engine: SimulationEngine) -> None:
         for key in _BYPASS_SILENCED_KEYS:
             state.alarms.pop(key, None)
     _apply_instant_alarms(engine, bypass_silence, vent_active=vent_active)
+
+
+def build_trend_point(
+    engine: SimulationEngine,
+    time_s: float,
+    *,
+    nibp_override: tuple[float, float] | None = None,
+    use_live_nibp: bool = False,
+) -> dict:
+    """Format one numeric trend sample shared by live web sessions and scenario pre-roll."""
+    s = engine.state
+    if engine.config.arterial_line_enabled:
+        map_val = display_tenths(float(s.art_map)) if math.isfinite(s.art_map) else None
+        map_time: float | None = round(float(time_s), 3) if math.isfinite(time_s) else None
+    elif use_live_nibp:
+        if s.nibp_timestamp is None or s.nibp_measurement_failed:
+            map_val = None
+            map_time = None
+        else:
+            map_val = display_tenths(float(s.nibp_map)) if math.isfinite(s.nibp_map) else None
+            map_time = round(float(s.nibp_timestamp), 3) if math.isfinite(s.nibp_timestamp) else None
+    elif nibp_override is not None:
+        map_val = display_tenths(float(nibp_override[0])) if math.isfinite(nibp_override[0]) else None
+        map_time = round(float(nibp_override[1]), 3) if math.isfinite(nibp_override[1]) else None
+    else:
+        map_val = None
+        map_time = None
+    exhaled = (s.etco2_signal_valid or engine.etco2_readout.gas_valid) and not s.esophageal_intubation
+    return {
+        "time": round(float(time_s), 3) if math.isfinite(time_s) else None,
+        "hr": (
+            None
+            if engine.hemo.state.rhythm_type == RhythmType.VFIB
+            else (display_tenths(float(s.display_hr)) if math.isfinite(s.display_hr) else None)
+        ),
+        "etco2": (
+            display_tenths(float(s.display_etco2))
+            if (s.etco2_signal_valid and math.isfinite(s.display_etco2))
+            else None
+        ),
+        "bis": display_tenths(float(s.display_bis)) if math.isfinite(s.display_bis) else None,
+        "map": map_val,
+        "map_time": map_time,
+        "spo2": (
+            display_tenths(float(s.display_spo2))
+            if (s.spo2_signal_valid and math.isfinite(s.display_spo2))
+            else None
+        ),
+        "temp": display_tenths(float(s.temp_c)) if math.isfinite(s.temp_c) else None,
+        "mac": round(float(s.et_mac), 2) if (exhaled and math.isfinite(s.et_mac)) else None,
+        "net": display_int(float(s.net_fluid_ml)) if math.isfinite(s.net_fluid_ml) else None,
+    }

@@ -11,7 +11,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from anasim.core.recorder import RecordingError
-from anasim.web import WebSession, catalog_data
+from anasim.web import WebSession
+from anasim.web_catalog import catalog_data
 
 ASSETS = Path(__file__).with_name("web_assets")
 ASSET_NAMES = frozenset(p.name for p in ASSETS.iterdir() if p.is_file())

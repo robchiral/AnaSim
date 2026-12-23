@@ -10,6 +10,7 @@ class RecordingError(RuntimeError):
 HR_MIN = 10.0  # bpm
 HR_MAX = 220.0  # bpm
 MIN_DT_S = 1e-6  # Minimum supported positive step or sample interval (s)
+MAX_SIMULATION_TIME_S = 12.0 * 3600.0  # Maximum simulation duration per session (12 simulated hours)
 MAX_INFUSION_RATE_INTERNAL = 1e5  # Upper safety cap on model-unit infusion rate (/s)
 CIRCULATION_LIMIT_FRACTION = 0.3  # Below this share of resting CO, drug transport is flow-limited.
 BLOOD_VOLUME_MIN = 500.0  # mL

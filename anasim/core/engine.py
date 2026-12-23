@@ -12,6 +12,7 @@ from anasim.core.constants import (
     APL_DEFAULT_CMH2O,
     APL_RANGE_CMH2O,
     CPB_REPERFUSION_FLOW_L_MIN,
+    MAX_SIMULATION_TIME_S,
     MIN_DT_S,
     O2_FLUSH_DURATION_S,
     AirwayTuning,
@@ -117,10 +118,7 @@ from anasim.physiology.malignant_hyperthermia import (
     MalignantHyperthermia,
     triggering_exposure,
 )
-from anasim.physiology.methemoglobin import (
-    MethemoglobinModel,
-    methylene_blue_vasoplegia_svr_factor,
-)
+from anasim.physiology.methemoglobin import MethemoglobinModel
 from anasim.physiology.neuraxial import (
     NEURAXIAL_DRUGS,
     NeuraxialLevelCheck,
@@ -1389,16 +1387,11 @@ class SimulationEngine(DrugControllerMixin):
         if not getattr(self, "_initialized", True):
             return
         ecmo = self.extracorporeal
-        ecmo_art = ecmo.is_arterial_support
-        ecmo_cpb = ecmo.is_cpb
-        ecmo_art_flow = ecmo.state.blood_flow_l_min if ecmo_art else 0.0
+        ecmo_art_flow = ecmo.state.blood_flow_l_min if ecmo.is_arterial_support else 0.0
         ecmo_ven_drain = (
             ecmo.state.venous_drainage_l_min
-            if ecmo_cpb
+            if ecmo.is_cpb
             else (ecmo_art_flow if ecmo.is_va else None)
-        )
-        cpb_open_drainage, cpb_reservoir_ml = projection_core.cpb_open_drainage_state(
-            self, ecmo_art_flow, ecmo_ven_drain,
         )
         resp_state = self.resp.state
         _, hemo_pao2, hemo_paco2, _ = projection_core.regional_arterial_gases(self, "upper")
@@ -1413,18 +1406,6 @@ class SimulationEngine(DrugControllerMixin):
             dist_hr, dist_sv, dist_svr = dist_eff.hr, dist_eff.sv, dist_eff.svr
         else:
             dist_hr = dist_sv = dist_svr = 0.0
-        pace_discomfort = self.pacemaker.status.discomfort_stress
-        crisis_hr = (
-            self.malignant_hyperthermia.heart_rate_increase
-            + self.toxicity.heart_rate_increase
-            + self.opioid_toxicity.heart_rate_increase
-            + 18.0 * pace_discomfort
-        )
-        crisis_svr = (
-            self.toxicity.svr_increase
-            + self.opioid_toxicity.svr_increase
-            + 2.5 * pace_discomfort
-        )
         nal_dr = projection_core.naloxone_dose_ratio(self)
         inv_dr = 1.0 / nal_dr if nal_dr > 1.0 else 1.0
         hemo_remi_cp = self.pk["remi"].state.c1 * inv_dr
@@ -1454,97 +1435,31 @@ class SimulationEngine(DrugControllerMixin):
             sepsis_severity=self.sepsis.severity,
             dex_vc_shift_c=dex_vc_shift,
         )
-        sevo_mac_art = self.pk_sevo.state.p_art * 100.0 / self.pk_sevo.mac_age
-        n2o_mac_art = self.pk_n2o.state.p_art * 100.0 / self.pk_n2o.mac_age
-        pneumo_mcfp_add, pneumo_rvr_factor = self.pneumoperitoneum.venous_return_effects(
-            self.hemo._last_mcfp, self.hemo._last_rap_tm,
-        )
-        self.hemo.post_shock_asystole = self.arrhythmias.post_shock_asystole
-        self.hemo.step(
+        runtime_core.step_hemodynamics_from_engine(
+            self,
             0.0,
-            self.pk["propofol"].state.c1 * self.pk["propofol"].effect_input_fraction,
-            hemo_remi_cp,
-            self.pk_nore.state.ce,
             pit=pit_now,
-            paco2=hemo_paco2,
-            pao2=hemo_pao2,
             dist_hr=dist_hr,
             dist_sv=dist_sv,
             dist_svr=dist_svr,
-            crisis_hr=crisis_hr,
-            crisis_svr=crisis_svr,
-            mac_sevo=sevo_mac_art,
-            ce_epi=self.pk["epi"].state.ce + hypo_epi_cv + self.neuraxial.absorbed_epi_ng_ml,
-            ce_phenyl=self.pk["phenyl"].state.ce,
-            ce_vaso=self.pk["vaso"].state.ce,
-            ce_dobu=self.pk["dobu"].state.ce,
-            ce_mil=self.pk["milri"].state.ce,
-            ce_esmolol=self.pk["esmolol"].state.ce,
-            ce_labetalol=self.pk["labetalol"].state.ce,
-            ce_glyco=self.pk["glyco"].state.ce,
-            ce_atropine=self.pk["atropine"].state.ce + 0.088 * self._pk_atropine.state.ce_hr,
-            ce_ephedrine=self.pk["ephedrine"].state.ce,
-            ce_neostigmine=self.pk["neostigmine"].state.ce,
-            ce_amiodarone=self.pk["amiodarone"].state.ce,
-            ce_amiodarone_vasc=self.pk["amiodarone"].state.ce_cv,
-            ce_amiodarone_hr=self.pk["amiodarone"].state.ce_hr,
-            sodium_block=self.toxicity.conduction_block,
-            toxic_contractility_loss=self.toxicity.contractility_loss,
-            cns_depression=self.toxicity.neural_depression,
-            ce_ketamine=self.pk["ketamine"].state.ce_cv,
-            ce_ketamine_hr=self.pk["ketamine"].state.ce_hr,
-            ce_dex_cv=self._pk_dexmedetomidine.state.ce_cv,
-            ce_dex_vasc=self._pk_dexmedetomidine.state.ce_vasc,
-            ce_dex_hr=self._pk_dexmedetomidine.state.ce_hr,
-            temp_c=self.state.temp_c,
-            myocardial_temp_c=projection_core.effective_myocardial_temp_c(self),
-            peep_cmH2O=total_peep,
-            sao2=hemo_sao2,
-            remifentanil_cp=hemo_remi_cp,
-            ce_slow_opioid=hemo_slow_opioid,
-            morphine_histamine=self._pk_morphine.histamine_level,
-            ce_albuterol_sys=self.pk_albuterol.systemic_ce,
-            ph=hemo_ph,
-            ph_37=hemo_ph_37,
-            ce_midazolam=projection_core.effective_midazolam_ce(self, self.pk["midazolam"].state.ce),
-            ce_etomidate=self.pk["etomidate"].state.ce,
-            mac_n2o=n2o_mac_art,
+            pace_discomfort=self.pacemaker.status.discomfort_stress,
+            mac_sevo=self.pk_sevo.state.p_art * 100.0 / self.pk_sevo.mac_age,
+            mac_n2o=self.pk_n2o.state.p_art * 100.0 / self.pk_n2o.mac_age,
+            hypo_epi_cv=hypo_epi_cv,
+            total_peep=total_peep,
+            ecmo_art_flow=ecmo_art_flow,
+            ecmo_ven_drain=ecmo_ven_drain,
+            hemo_paco2=hemo_paco2,
+            hemo_pao2=hemo_pao2,
+            hemo_sao2=hemo_sao2,
+            hemo_ph=hemo_ph,
+            hemo_ph_37=hemo_ph_37,
+            vc_threshold_c=vc_threshold_c,
+            nal_dr=nal_dr,
+            hemo_remi_cp=hemo_remi_cp,
+            hemo_slow_opioid=hemo_slow_opioid,
             shivering=self.thermal.shiver_level,
-            ecmo_arterial_flow_l_min=ecmo_art_flow,
-            ecmo_venous_drain_l_min=ecmo_ven_drain,
-            lv_vent_l_min=ecmo.state.lv_vent_l_min if ecmo_art else 0.0,
-            aortic_cross_clamp=ecmo.state.aortic_cross_clamp if ecmo_art else False,
-            cardioplegia_arrest=ecmo.state.cardioplegia_arrest if ecmo_art else False,
-            cpb_open_drainage=cpb_open_drainage,
-            cpb_reservoir_ml=cpb_reservoir_ml,
-            protamine_svr_factor=self.coagulation.state.protamine_svr_factor,
-            protamine_venous_pool_frac=self.coagulation.state.protamine_venous_pool_frac,
-            protamine_pvr_factor=self.coagulation.state.protamine_pvr_factor,
-            embolic_pvr_factor=self.embolism.pvr_factor,
-            pneumo_svr_factor=self.pneumoperitoneum.svr_factor,
-            pneumo_pvr_factor=self.pneumoperitoneum.pvr_factor,
-            pneumo_rvr_factor=pneumo_rvr_factor,
-            pneumo_mcfp_add=pneumo_mcfp_add,
-            pneumo_icp_add=self.pneumoperitoneum.intracavitary_pressure_add_mmhg,
-            pneumo_renal_factor=self.pneumoperitoneum.renal_perfusion_factor,
-            pneumo_vagal_hr_delta=self.pneumoperitoneum.vagal_hr_delta_bpm,
-            extra_vasoplegia_svr_factor=ecmo.vasoplegia_svr_factor,
-            methylene_blue_svr_factor=methylene_blue_vasoplegia_svr_factor(
-                self.pk["methylene_blue"].state.ce,
-                vasoplegia_severity=clamp01(
-                    max(self.sepsis.severity, self.anaphylaxis.severity, ecmo.state.post_cpb_vasoplegia)
-                ),
-            ),
-            neuraxial_svr_factor=self.neuraxial.svr_factor,
-            neuraxial_venous_pool_frac=self.neuraxial.venous_pool_fraction,
-            neuraxial_symp_vasc_block=self.neuraxial.symp_vasc_block,
-            neuraxial_cardioaccel_block=self.neuraxial.cardioaccelerator_block,
-            neuraxial_vasomotor_frac=self.neuraxial.effective_vasomotor_fraction,
-            osmotic_diuresis_ml_min=0.0,
-            vasoconstriction_threshold_c=vc_threshold_c,
-            toxic_lung_water_ml_min=self.toxicity.vaso_lung_water_ml_min,
-            brainstem_viability=self.cerebral.brainstem_viability,
-            naloxone_dr=nal_dr,
+            from_pk=True,
         )
 
     def _paused_et_scale(self, sealed: bool, sampling_ok: bool) -> float:
@@ -3541,56 +3456,102 @@ class SimulationEngine(DrugControllerMixin):
         monitor_core.refresh_instant_alarms(self)
         self.actions.record(self.state.time, ACTION_EXTRACORPOREAL, label=action_label, amount=blood_flow_l_min)
 
-    def _prepare_extracorporeal_start(
+    def _start_extracorporeal(
         self,
         mode: str,
         *,
-        heater_cooler_on: bool,
-        sweep_sevo_percent: float,
-        prime_label: str,
-        prime_hematocrit: float | None,
         blood_flow_l_min: float,
         sweep_gas_l_min: float,
         sweep_fio2: float,
-        sweep_fco2: float = 0.0,
+        sweep_sevo_percent: float,
+        membrane_type: MembraneType | str,
+        membrane_area_m2: float | None,
+        prime_volume_ml: float | None,
+        prime_label: str,
+        prime_hematocrit: float | None,
+        heater_cooler_on: bool,
+        water_target_c: float,
+        arterial_cannula_fr: int | None,
+        venous_cannula_fr: int | None,
         cannulation: CannulationType | str | None = None,
-        membrane_type: MembraneType | str = MembraneType.PMP,
-        membrane_area_m2: float | None = None,
-        prime_volume_ml: float | None = None,
+        sweep_fco2: float = 0.0,
         initial_reservoir_ml: float = 800.0,
         blood_gas_strategy: BloodGasManagement | str = BloodGasManagement.ALPHA_STAT,
-        water_target_c: float = 37.0,
         lv_vent_l_min: float = 0.0,
         venous_clamp_open: float = 1.0,
-        arterial_cannula_fr: int | None = None,
-        venous_cannula_fr: int | None = None,
-    ) -> tuple[bool, float, str, float]:
-        """Validate common extracorporeal start arguments and prime fluid parameters."""
+        bypass_alarm_mode: bool | None = None,
+    ) -> None:
+        """Validate, transition modes if needed, and start VV ECMO, VA ECMO, or CPB."""
+        alarm_mode = (
+            _require_bool("bypass_alarm_mode", bypass_alarm_mode)
+            if mode != "vv_ecmo"
+            else False
+        )
         hc_on = _require_bool("heater_cooler_on", heater_cooler_on)
         sevo_pct = bounded_number("oxygenator sevoflurane", sweep_sevo_percent, 0.0, 8.0, unit="%")
         if not self.config.sevoflurane_enabled:
             sevo_pct = 0.0
         norm_label, hct = self._resolve_prime_fluid(prime_label, prime_hematocrit)
-        self.extracorporeal.validate_start(
+        common_kwargs: dict[str, Any] = {
+            "blood_flow_l_min": blood_flow_l_min,
+            "sweep_gas_l_min": sweep_gas_l_min,
+            "sweep_fio2": sweep_fio2,
+            "sweep_sevo_percent": sevo_pct,
+            "membrane_type": membrane_type,
+            "membrane_area_m2": membrane_area_m2,
+            "prime_volume_ml": prime_volume_ml,
+            "water_target_c": water_target_c,
+            "arterial_cannula_fr": arterial_cannula_fr,
+            "venous_cannula_fr": venous_cannula_fr,
+        }
+        ec = self.extracorporeal
+        ec.validate_start(
             mode,
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
+            **common_kwargs,
             sweep_fco2=sweep_fco2,
-            sweep_sevo_percent=sevo_pct,
             cannulation=cannulation,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
             initial_reservoir_ml=initial_reservoir_ml,
             blood_gas_strategy=blood_gas_strategy,
-            water_target_c=water_target_c,
             lv_vent_l_min=lv_vent_l_min,
             venous_clamp_open=venous_clamp_open,
-            arterial_cannula_fr=arterial_cannula_fr,
-            venous_cannula_fr=venous_cannula_fr,
         )
-        return hc_on, sevo_pct, norm_label, hct
+        start_kwargs: dict[str, Any] = {**common_kwargs, "heater_cooler_on": hc_on, "core_temp_c": self.state.temp_c}
+        if mode == "vv_ecmo":
+            if ec.is_active and not ec.is_vv:
+                was_arterial = ec.is_arterial_support
+                self.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
+                if was_arterial and (
+                    self.hemo.rhythm_type not in PULSELESS_RHYTHMS or self.hemo._pacing_captured
+                ):
+                    self._sync_pulmonary_pressures(settle_pulmonary_transit=True)
+                    self.hemo.invalidate_state_cache()
+                    runtime_core.sync_all_circulation(self, self.hemo.circulation_fraction(self.hemo.state.co))
+            prime_ml = ec.start_vv_ecmo(
+                **start_kwargs,
+                cannulation=CannulationType.FEM_JUG if cannulation is None else cannulation,
+            )
+        elif mode == "va_ecmo":
+            if ec.is_active and not ec.is_va:
+                self.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
+            prime_ml = ec.start_va_ecmo(
+                **start_kwargs,
+                cannulation=CannulationType.PERIPHERAL_FEM if cannulation is None else cannulation,
+                lv_vent_l_min=lv_vent_l_min,
+            )
+            ec.set_bypass_alarm_mode(alarm_mode)
+        else:
+            if ec.is_active and not ec.is_cpb:
+                self.stop_extracorporeal(reinfuse=False)
+            prime_ml = ec.start_cpb(
+                **start_kwargs,
+                sweep_fco2=sweep_fco2,
+                initial_reservoir_ml=initial_reservoir_ml,
+                blood_gas_strategy=blood_gas_strategy,
+                lv_vent_l_min=lv_vent_l_min,
+                venous_clamp_open=venous_clamp_open,
+                bypass_alarm_mode=alarm_mode,
+            )
+        self._finish_extracorporeal_start(f"start_{mode}", blood_flow_l_min, prime_ml, norm_label, hct)
 
     def start_vv_ecmo(
         self,
@@ -3611,48 +3572,23 @@ class SimulationEngine(DrugControllerMixin):
         venous_cannula_fr: int | None = None,
     ) -> None:
         """Initiate venovenous ECMO with optional circuit prime hemodilution."""
-        heater_cooler_on, sevo_pct, norm_label, hct = self._prepare_extracorporeal_start(
+        self._start_extracorporeal(
             "vv_ecmo",
-            heater_cooler_on=heater_cooler_on,
+            blood_flow_l_min=blood_flow_l_min,
+            sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2,
             sweep_sevo_percent=sweep_sevo_percent,
+            cannulation=cannulation,
+            membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml,
             prime_label=prime_label,
             prime_hematocrit=prime_hematocrit,
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            cannulation=cannulation,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
-            water_target_c=water_target_c,
-            arterial_cannula_fr=arterial_cannula_fr,
-            venous_cannula_fr=venous_cannula_fr,
-        )
-        if self.extracorporeal.is_active and not self.extracorporeal.is_vv:
-            was_arterial = self.extracorporeal.is_arterial_support
-            self.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
-            if was_arterial and (
-                self.hemo.rhythm_type not in PULSELESS_RHYTHMS or self.hemo._pacing_captured
-            ):
-                self._sync_pulmonary_pressures(settle_pulmonary_transit=True)
-                self.hemo.invalidate_state_cache()
-                runtime_core.sync_all_circulation(self, self.hemo.circulation_fraction(self.hemo.state.co))
-        prime_ml = self.extracorporeal.start_vv_ecmo(
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            sweep_sevo_percent=sevo_pct,
-            cannulation=cannulation,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
             heater_cooler_on=heater_cooler_on,
             water_target_c=water_target_c,
             arterial_cannula_fr=arterial_cannula_fr,
             venous_cannula_fr=venous_cannula_fr,
-            core_temp_c=self.state.temp_c,
         )
-        self._finish_extracorporeal_start("start_vv_ecmo", blood_flow_l_min, prime_ml, norm_label, hct)
 
     def start_va_ecmo(
         self,
@@ -3675,45 +3611,25 @@ class SimulationEngine(DrugControllerMixin):
         venous_cannula_fr: int | None = None,
     ) -> None:
         """Initiate venoarterial ECMO (peripheral femoral or central)."""
-        bypass_alarm_mode = _require_bool("bypass_alarm_mode", bypass_alarm_mode)
-        heater_cooler_on, sevo_pct, norm_label, hct = self._prepare_extracorporeal_start(
+        self._start_extracorporeal(
             "va_ecmo",
-            heater_cooler_on=heater_cooler_on,
+            blood_flow_l_min=blood_flow_l_min,
+            sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2,
             sweep_sevo_percent=sweep_sevo_percent,
+            cannulation=cannulation,
+            membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml,
             prime_label=prime_label,
             prime_hematocrit=prime_hematocrit,
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            cannulation=cannulation,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
-            water_target_c=water_target_c,
-            lv_vent_l_min=lv_vent_l_min,
-            arterial_cannula_fr=arterial_cannula_fr,
-            venous_cannula_fr=venous_cannula_fr,
-        )
-        if self.extracorporeal.is_active and not self.extracorporeal.is_va:
-            self.stop_extracorporeal(reinfuse=False, reinfuse_reservoir=True)
-        prime_ml = self.extracorporeal.start_va_ecmo(
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            sweep_sevo_percent=sevo_pct,
-            cannulation=cannulation,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
             heater_cooler_on=heater_cooler_on,
             water_target_c=water_target_c,
             lv_vent_l_min=lv_vent_l_min,
+            bypass_alarm_mode=bypass_alarm_mode,
             arterial_cannula_fr=arterial_cannula_fr,
             venous_cannula_fr=venous_cannula_fr,
-            core_temp_c=self.state.temp_c,
         )
-        self.extracorporeal.set_bypass_alarm_mode(bool(bypass_alarm_mode))
-        self._finish_extracorporeal_start("start_va_ecmo", blood_flow_l_min, prime_ml, norm_label, hct)
 
     def start_cpb(
         self,
@@ -3739,40 +3655,19 @@ class SimulationEngine(DrugControllerMixin):
         venous_cannula_fr: int | None = None,
     ) -> None:
         """Initiate cardiopulmonary bypass with an open venous reservoir."""
-        bypass_alarm_mode = _require_bool("bypass_alarm_mode", bypass_alarm_mode)
-        heater_cooler_on, sevo_pct, norm_label, hct = self._prepare_extracorporeal_start(
+        self._start_extracorporeal(
             "cpb",
-            heater_cooler_on=heater_cooler_on,
+            blood_flow_l_min=blood_flow_l_min,
+            sweep_gas_l_min=sweep_gas_l_min,
+            sweep_fio2=sweep_fio2,
+            sweep_fco2=sweep_fco2,
             sweep_sevo_percent=sweep_sevo_percent,
+            membrane_type=membrane_type,
+            membrane_area_m2=membrane_area_m2,
+            prime_volume_ml=prime_volume_ml,
+            initial_reservoir_ml=initial_reservoir_ml,
             prime_label=prime_label,
             prime_hematocrit=prime_hematocrit,
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            sweep_fco2=sweep_fco2,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
-            initial_reservoir_ml=initial_reservoir_ml,
-            blood_gas_strategy=blood_gas_strategy,
-            water_target_c=water_target_c,
-            lv_vent_l_min=lv_vent_l_min,
-            venous_clamp_open=venous_clamp_open,
-            arterial_cannula_fr=arterial_cannula_fr,
-            venous_cannula_fr=venous_cannula_fr,
-        )
-        if self.extracorporeal.is_active and not self.extracorporeal.is_cpb:
-            self.stop_extracorporeal(reinfuse=False)
-        prime_ml = self.extracorporeal.start_cpb(
-            blood_flow_l_min=blood_flow_l_min,
-            sweep_gas_l_min=sweep_gas_l_min,
-            sweep_fio2=sweep_fio2,
-            sweep_fco2=sweep_fco2,
-            sweep_sevo_percent=sevo_pct,
-            membrane_type=membrane_type,
-            membrane_area_m2=membrane_area_m2,
-            prime_volume_ml=prime_volume_ml,
-            initial_reservoir_ml=initial_reservoir_ml,
             blood_gas_strategy=blood_gas_strategy,
             heater_cooler_on=heater_cooler_on,
             water_target_c=water_target_c,
@@ -3781,9 +3676,7 @@ class SimulationEngine(DrugControllerMixin):
             bypass_alarm_mode=bypass_alarm_mode,
             arterial_cannula_fr=arterial_cannula_fr,
             venous_cannula_fr=venous_cannula_fr,
-            core_temp_c=self.state.temp_c,
         )
-        self._finish_extracorporeal_start("start_cpb", blood_flow_l_min, prime_ml, norm_label, hct)
 
     def stop_extracorporeal(self, *, reinfuse: bool = False, reinfuse_reservoir: bool = False) -> None:
         """Stop active ECMO or CPB support.
@@ -4639,6 +4532,9 @@ class SimulationEngine(DrugControllerMixin):
         self.actions.record(self.state.time, ACTION_O2_FLUSH, amount=duration)
 
     def start(self):
+        if self.max_time_reached:
+            self.running = False
+            return
         self.running = True
 
     def stop(self):
@@ -5011,14 +4907,33 @@ class SimulationEngine(DrugControllerMixin):
             raise ValueError(f"dt must be 0 or at least {MIN_DT_S:g} s")
         if dt == 0.0 or not self.running:
             return
-        runtime_core.step_simulation(self, dt)
-        self.state.time = round(self.state.time + dt, 9)
+        remaining = MAX_SIMULATION_TIME_S - self.state.time
+        if remaining <= 1e-9:
+            self.running = False
+            return
+        step_dt = min(dt, remaining)
+        reached_limit = (remaining - step_dt) <= 1e-9
+        if step_dt >= MIN_DT_S:
+            runtime_core.step_simulation(self, step_dt)
+            self.state.time = (
+                MAX_SIMULATION_TIME_S if reached_limit else round(self.state.time + step_dt, 9)
+            )
+        else:
+            self.state.time = MAX_SIMULATION_TIME_S
+            reached_limit = True
+        if reached_limit:
+            self.running = False
         output = self.output_buffer
         cutoff = self.state.time - OUTPUT_WINDOW_S
         while len(output) > 1 and output[0].time < cutoff:
             output.popleft()
         if self.recorder and self.recorder.is_recording:
-            self.recorder.log(self.state)
+            self.recorder.log(self.state, force=reached_limit)
+
+    @property
+    def max_time_reached(self) -> bool:
+        """Whether the simulation clock has reached MAX_SIMULATION_TIME_S."""
+        return self.state.time >= MAX_SIMULATION_TIME_S - 1e-9
 
     @property
     def waveform_interval(self) -> float:

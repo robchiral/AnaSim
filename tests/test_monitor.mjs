@@ -478,6 +478,22 @@ test("case instructions collapse on request and reopen at the next step", (t) =>
   assert.equal(elements.get("case-collapse").getAttribute("aria-expanded"), "false");
   panel.update(step(1));
   assert.equal(elements.get("scenario").dataset.collapsed, undefined);
+  panel.info = BASE_INFO;
+  panel.renderReview({
+    name: "TIVA induction",
+    mode: "guided",
+    reason: "time_limit",
+    duration: 43200,
+    hints_used: 0,
+    outcomes: [],
+    safety_events: [],
+    learning_points: [],
+    physiology: { lowest_map: 80, lowest_spo2: 98, hypotension_s: 0, hypoxemia_s: 0 },
+    timeline: [],
+  });
+  const banner = elements.get("case-review-content").children.find((el) => el.className === "case-arrest-banner");
+  assert.ok(banner);
+  assert.equal(banner.textContent, "The case ended at the 12-hour simulation limit.");
   panel.destroy();
 });
 

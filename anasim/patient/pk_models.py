@@ -1828,24 +1828,17 @@ class _EpiduralAbsorptionPK(MammillaryPK):
             k_fast = math.log(2.0) / self._EPI_T_HALF_FAST_MIN
             k_slow = math.log(2.0) / self._EPI_T_HALF_SLOW_MIN
             absorbed_mg = 0.0
-            if self._epi_fast_mg > 0.0:
-                df = self._epi_fast_mg * -math.expm1(-k_fast * dt_eff_min)
-                self._epi_fast_mg = max(0.0, self._epi_fast_mg - df)
-                if self._epi_fast_mg < 1e-12:
-                    self._epi_fast_mg = 0.0
-                absorbed_mg += df
-            if self._epi_fast_epi_mg > 0.0:
-                dfe = self._epi_fast_epi_mg * -math.expm1(-k_fast * self._EPI_VASOCONSTRICTOR_SCALE * dt_eff_min)
-                self._epi_fast_epi_mg = max(0.0, self._epi_fast_epi_mg - dfe)
-                if self._epi_fast_epi_mg < 1e-12:
-                    self._epi_fast_epi_mg = 0.0
-                absorbed_mg += dfe
-            if self._epi_slow_mg > 0.0:
-                ds = self._epi_slow_mg * -math.expm1(-k_slow * dt_eff_min)
-                self._epi_slow_mg = max(0.0, self._epi_slow_mg - ds)
-                if self._epi_slow_mg < 1e-12:
-                    self._epi_slow_mg = 0.0
-                absorbed_mg += ds
+            for attr, rate in (
+                ("_epi_fast_mg", k_fast),
+                ("_epi_fast_epi_mg", k_fast * self._EPI_VASOCONSTRICTOR_SCALE),
+                ("_epi_slow_mg", k_slow),
+            ):
+                rem = getattr(self, attr)
+                if rem > 0.0:
+                    dm = rem * -math.expm1(-rate * dt_eff_min)
+                    rem = max(0.0, rem - dm)
+                    setattr(self, attr, 0.0 if rem < 1e-12 else rem)
+                    absorbed_mg += dm
             absorbed_rate = absorbed_mg / dt_sec
         return super().step(dt_sec, input_rate_per_sec + absorbed_rate)
 
